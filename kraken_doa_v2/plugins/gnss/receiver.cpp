@@ -1,5 +1,4 @@
-// The GPS receiver: rings, tracking, bit / frame sync, acquisition scheduling
-// (receiver.hpp)
+// The GNSS receiver: rings, tracking, acquisition scheduling (receiver.hpp)
 
 #include "receiver.hpp"
 #include "linalg.hpp"
@@ -8,6 +7,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <numeric>
 
 namespace gnss {
 
@@ -17,18 +17,53 @@ constexpr double CN0_LOCK = 25.0;      // dB-Hz: under this for LOSS_MS = lost
 constexpr double LOSS_MS = 1500;
 constexpr double PULL_IN_MS = 300;     // FLL alone, then the PLL
 constexpr double PULL_IN_MAX_MS = 2500;
-constexpr int CN0_WIN = 100;           // epochs per C/N0 estimate
-constexpr size_t MAX_BITS = 1500;
 constexpr double ACQ_MAX_AGE_S = 0.8;  // a collected block is searched for at most this long
 constexpr double SECOND_EVERY_MS = 2500;
-constexpr int NOISE_PRN = 36;          // a code nobody sends (IS-GPS-200: 33-37 reserved): the noise correlator
+constexpr double SIDE_GUARD_MS = 50;   // BOC: a side correlator above the prompt this long = on a side peak
+constexpr double FDMA_KEY_S = 7200;    // a channel k's satellite (a decoder named it) is assumed on it this long
+constexpr int SEC_TEST_EP = 50;        // the secondary code is tested every this many epochs
+constexpr double SEC_SYNC_M = 0.6;     // ... found: this share of the prompts' magnitudes fits one phase ...
+constexpr double SEC_LOST_M = 0.3;     // ... lost: under this three tests in a row
 
-void make_ext(const std::array<float, CODE_LEN>& code, std::vector<float>& ext) {
-    ext.resize(CODE_LEN + 3);
-    ext[0] = code[CODE_LEN - 1];
-    for (int i = 0; i < CODE_LEN; i++) ext[static_cast<size_t>(i) + 1] = code[static_cast<size_t>(i)];
-    ext[CODE_LEN + 1] = code[0];
-    ext[CODE_LEN + 2] = code[1];
+// The cross-correlation guards were tuned on C/A codes: a strong signal's code
+// correlates with another of its family on lines 1 / T = 1 kHz apart, ~21 dB
+// under its peak. For any pair of signals the lines are 1000 / lcm(periods) Hz
+// apart (C/A beside Galileo E1: 250 Hz) and the longer codes' level is lower
+// (SigDef::xcorr_db): the C/A tolerance (at most 15 % of the spacing) and margin
+// (raised by the level's difference) carried over. false: no line can matter -
+// the margin needed is more than any two satellites' C/N0 differ
+bool xc_pair(int pa, double xa, int pb, double xb, double tol_ca, double margin_ca, double* spacing, double* tol, double* margin) {
+    *spacing = 1000.0 / std::lcm(pa, pb);
+    *tol = std::min(tol_ca, 0.15 * *spacing);
+    *margin = margin_ca + (std::max(xa, xb) - 21);
+    return *margin <= 30;
+}
+
+// a pass's search of signal d: 8 blocks x 1 ms, x 4 ms, then x 10 ms of coherent
+// integration for a 1 ms code (the GPS passes); a longer code takes as many of
+// its periods (at most acq_kc_max coherent) as give the same integration time -
+// B1C's pass 0 is one 10 ms period, not eight
+void pass_params(int pass, const SigDef& d, int* K, int* Kc) {
+    const int kc_ms = pass == 0 ? 1 : pass == 1 ? 4 : 10;
+    *Kc = std::clamp(kc_ms / d.period_ms, 1, d.acq_kc_max);
+    if (pass >= 1 && d.acq_blocks_deep) *K = d.acq_blocks_deep;
+    else *K = std::max(1, static_cast<int>(std::lround(8.0 * kc_ms / (d.period_ms * *Kc))));
+}
+
+// the secondary code's test window: four periods, 100 .. 400 epochs
+size_t sec_window(const SecCode& s) { return std::clamp<size_t>(4 * s.code.size(), 100, 400); }
+
+// the code with one chip either side (index + 1); a code shorter than chips
+// (the noise correlator's of another family) is repeated
+void make_ext(const std::vector<int8_t>& code, int chips, std::vector<float>& ext) {
+    const int n = static_cast<int>(code.size());
+    ext.assign(static_cast<size_t>(chips) + 3, 0.0f);
+    if (n == 0) return;
+    auto at = [&](int i) { return static_cast<float>(code[static_cast<size_t>(((i % n) + n) % n)]); };
+    ext[0] = at(chips - 1);
+    for (int i = 0; i < chips; i++) ext[static_cast<size_t>(i) + 1] = at(i);
+    ext[static_cast<size_t>(chips) + 1] = at(0);
+    ext[static_cast<size_t>(chips) + 2] = at(1);
 }
 
 double wrap_mod(double x, double m) {
@@ -41,33 +76,131 @@ double wrap_mod(double x, double m) {
 Receiver::Receiver() { reset(); }
 
 void Receiver::reset() {
-    ch.assign(MAX_CH, Channel{});
-    iu = IonoUtc{};
-    eph_store_.clear();
+    ch.clear();
+    ch.resize(MAX_CH);
+    ctx.reset();
     clock_hz = NAN;
     bad_.clear();
-    acq_k_ = acq_want_ = 0;
-    acq_list_.clear();
-    acq_i_ = 0;
-    acq_pass_ = 0;
-    pass0_next_ = 1;
-    shallow_ms_ = -1e18;
+    acq_want_ = 0;
+    acq_buf_.clear();
+    for (auto& L : lists_) L.restart();
+    turn_ = 0;
     loss_ms_.clear();
-    acq_active_ = false;
-    acq_credit_ = 0;
     acq_credit_end_ = end_;
-    acq_next_pass_ms_ = 0;
-    retry_at_.assign(80, 0);
-    second_prn_ = -1;
+    retry_at_.clear();
+    second_on_ = false;
     second_next_ms_ = 0;
     seconds.clear();
+    rekeys.clear();
     reacq_.clear();
     acq_stats = AcqStats{};
 }
 
-bool Receiver::tracked(int prn) const {
+void Receiver::set_band(double rf_hz, const std::array<bool, NUM_SYS>& on) {
+    const double rf = std::isfinite(rf_hz) ? rf_hz : L1_HZ;   // unknown: the plugin's fixed frequency
+    if (band_set_ && rf == rf_set_ && on == sys_on_) return;
+    band_set_ = true;
+    rf_set_ = rf;
+    rf_ = rf;
+    sys_on_ = on;
+    sigs_.clear();
+    for (Sig s : sigs_in_band(rf))
+        if (code_available(s) && on[static_cast<size_t>(sig_def(s).sys)]) sigs_.push_back(s);
+    // a signal no longer searched (its system turned off): its channels and searches go
+    auto searched = [&](Sig s) { return std::find(sigs_.begin(), sigs_.end(), s) != sigs_.end(); };
+    int dropped = 0;
+    for (auto& c : ch)
+        if (c.st != ChState::IDLE && !searched(c.sig)) {
+            c.st = ChState::IDLE;
+            dropped++;
+        }
+    if (dropped) {
+        char b[96];
+        snprintf(b, sizeof b, "%d satellite(s) dropped: their system is turned off", dropped);
+        ctx.notes.push_back(b);
+    }
+    reacq_.erase(std::remove_if(reacq_.begin(), reacq_.end(), [&](const Reacq& r) { return !searched(r.t.sig); }), reacq_.end());
+    if (second_on_ && !searched(second_sig_)) second_on_ = false;
+    build_targets();
+}
+
+void Receiver::build_targets() {
+    // one list per SigDef::acq_with present, in Sig order of the leaders (the
+    // C/A family first); in each the ranging signals' satellites first in Sig
+    // order, then the others (SBAS: geostationary, few, seldom weak). A PRN
+    // whose code generator gives no code isn't searched (a module limiting a
+    // signal to the satellites that send it)
+    std::vector<AcqList> old;
+    old.swap(lists_);
+    for (Sig s : sigs_) {
+        const Sig lead = sig_def(s).acq_with;
+        bool have = false;
+        for (const auto& L : lists_) have = have || L.lead == lead;
+        if (have) continue;
+        AcqList L;
+        L.lead = lead;
+        L.share = sig_def(lead).acq_share;
+        lists_.push_back(L);
+    }
+    std::sort(lists_.begin(), lists_.end(), [](const AcqList& a, const AcqList& b) { return sig_index(a.lead) < sig_index(b.lead); });
+    for (auto& L : lists_) {
+        for (int last = 0; last < 2; last++)
+            for (Sig s : sigs_) {
+                const SigDef& d = sig_def(s);
+                if (d.acq_with != L.lead || d.in_pvt == (last == 1)) continue;
+                if (d.fdma_step_hz != 0) {
+                    for (int k : fdma_in_band(d, rf_)) L.targets.push_back({s, k, key_of(d, k), carrier_of(d, k)});
+                } else {
+                    for (int p = d.prn_lo; p <= d.prn_hi; p++)
+                        if (!primary_code(s, p, d.pilot && !d.data).empty()) L.targets.push_back({s, p, key_of(d, p), d.carrier_hz});
+                }
+            }
+        // its costliest search (the deepest pass, the clock unknown): the credit it may save up
+        for (Sig s : sigs_) {
+            const SigDef& d = sig_def(s);
+            if (d.acq_with != L.lead) continue;
+            for (int pass = 0; pass <= 2; pass++) {
+                int K, Kc;
+                pass_params(pass, d, &K, &Kc);
+                L.max_cost = std::max(L.max_cost, Acquirer::cost(K, 10000, Kc, period_samples(d), Acquirer::components(s)));
+            }
+        }
+        // a list that was there (a system turned on / off beside it) keeps its
+        // passes and credit, and of its pass the satellites still searched
+        for (auto& o : old) {
+            if (o.lead != L.lead) continue;
+            const std::vector<Target> left(o.left.begin() + static_cast<long>(std::min(o.i, o.left.size())), o.left.end());
+            AcqList keep = std::move(o);
+            keep.targets = std::move(L.targets);
+            keep.max_cost = L.max_cost;
+            keep.share = L.share;
+            keep.left.clear();
+            keep.i = 0;
+            for (const Target& t : left)
+                for (const Target& u : keep.targets)
+                    if (u.sig == t.sig && u.prn == t.prn) keep.left.push_back(t);
+            L = std::move(keep);
+        }
+    }
+    if (turn_ >= lists_.size()) turn_ = 0;
+}
+
+Receiver::AcqList* Receiver::list_of(Sig s) {
+    for (auto& L : lists_)
+        if (L.lead == sig_def(s).acq_with) return &L;
+    return nullptr;
+}
+
+double Receiver::centre_of(const Target& t) const {
+    const double fo = t.carrier_hz - rf_;
+    if (!std::isfinite(clock_hz)) return fo;
+    // the oscillator's offset scales with the carrier (clock_hz is at L1)
+    return fo - (t.carrier_hz == L1_HZ ? clock_hz : clock_hz * (t.carrier_hz / L1_HZ));
+}
+
+bool Receiver::tracked(int prn, Sig s) const {
     for (const auto& c : ch)
-        if (c.st != ChState::IDLE && c.prn == prn) return true;
+        if (c.st != ChState::IDLE && c.sig == s && c.prn == prn) return true;
     return false;
 }
 
@@ -154,16 +287,13 @@ void Receiver::push(const cf* const* x, int m, size_t n, bool cal) {
     }
     while (!bad_.empty() && bad_.front().second + Ring::SZ < end_) bad_.pop_front();
     // acquisition block collection (calibration noise restarts it)
-    if (acq_want_ > 0 && acq_k_ < acq_want_) {
+    if (acq_want_ > 0 && acq_buf_.size() < acq_want_) {
         if (cal) {
-            acq_k_ = 0;
             acq_buf_.clear();
         } else {
             if (acq_buf_.empty()) acq_t0_ = end_;
-            const size_t want = static_cast<size_t>(acq_want_) * NS;
-            const size_t take = std::min(n, want - acq_buf_.size());
+            const size_t take = std::min(n, acq_want_ - acq_buf_.size());
             for (size_t i = 0; i < take; i++) acq_buf_.push_back(trk_.b[static_cast<size_t>((end_ + i) & Ring::MASK)]);
-            acq_k_ = static_cast<int>(acq_buf_.size() / NS);
         }
     }
     end_ += n;
@@ -215,7 +345,7 @@ void Receiver::cov_update() {
             if (weights_.empty()) {
                 char b[128];
                 snprintf(b, sizeof b, "Anti-jam on: the array nulls the interference (J/N %+.1f dB)", coh_jn_db_);
-                notes.push_back(b);
+                ctx.notes.push_back(b);
             }
             const cd s0 = w[0];
             weights_.resize(static_cast<size_t>(m));
@@ -226,7 +356,7 @@ void Receiver::cov_update() {
         }
     } else if (!weights_.empty()) {
         weights_.clear();
-        notes.push_back("Anti-jam off (no interference above the noise)");
+        ctx.notes.push_back("Anti-jam off (no interference above the noise)");
     }
 }
 
@@ -248,7 +378,7 @@ void Receiver::set_notches(const std::vector<double>& f) {
         keep.push_back(nt);
         char b[96];
         snprintf(b, sizeof b, "Notch on at %+.1f kHz (every antenna alike)", fz / 1e3);
-        notes.push_back(b);
+        ctx.notes.push_back(b);
     }
     bool changed = keep.size() != notch_.size();
     for (const auto& nt : notch_) {
@@ -258,7 +388,7 @@ void Receiver::set_notches(const std::vector<double>& f) {
             changed = true;
             char b[96];
             snprintf(b, sizeof b, "Notch off at %+.1f kHz", nt.f / 1e3);
-            notes.push_back(b);
+            ctx.notes.push_back(b);
         }
     }
     notch_ = keep;
@@ -280,6 +410,7 @@ bool Receiver::overlaps_bad(uint64_t a, uint64_t b) const {
 
 void Receiver::step(double host_t) {
     (void)host_t;
+    ctx.host_t = time_of(static_cast<double>(end_));
     const auto t0 = std::chrono::steady_clock::now();
     for (auto& c : ch)
         if (c.st != ChState::IDLE) track(c);
@@ -297,7 +428,7 @@ void Receiver::track(Channel& c) {
 }
 
 bool Receiver::epoch(Channel& c) {
-    const double Ls = CODE_LEN / c.code_rate * FS;
+    const double Ls = c.chips / c.code_rate * FS;
     const double ce = std::ceil(c.t_epoch);
     if (ce < 0) {   // (never: a channel starts inside the ring)
         c.st = ChState::IDLE;
@@ -308,149 +439,25 @@ bool Receiver::epoch(Channel& c) {
     if (n1 > end_) return false;
     if (n0 + Ring::SZ < end_ + 16) {   // fell out of the ring (a stall)
         c.st = ChState::IDLE;
-        notes.push_back(prn_name(c.prn) + ": dropped (fell behind the input)");
+        ctx.notes.push_back(sat_name(c.key) + ": dropped (fell behind the input)");
         return false;
     }
     const size_t len = static_cast<size_t>(n1 - n0);
     const bool coast = overlaps_bad(n0, n1);
     const bool want_ant = !coast && c.cap_left > 0 && m_ >= 2;
     if (!coast) {
-        // code replicas for samples n0 - 1 .. n1 (prompt at [i + 1], early [i + 2], late [i])
-        pc_.resize(len + 2);
-        nc_.resize(len + 2);
-        const double r = c.code_rate / FS;
-        int64_t acc = std::llround((static_cast<double>(n0) - 1 - c.t_epoch) * r * 4294967296.0);
-        const int64_t stp = std::llround(r * 4294967296.0);
-        const float* ce_ = c.code_ext.data();
-        const float* ne_ = c.noise_ext.data();
-        for (size_t i = 0; i < len + 2; i++) {
-            int idx = static_cast<int>(acc >> 32) + 1;
-            idx = std::clamp(idx, 0, CODE_LEN + 2);
-            pc_[i] = ce_[idx];
-            nc_[i] = ne_[idx];
-            acc += stp;
-        }
-        // carrier: z[i] = exp(-j 2 pi (phase + fc i / FS)), 16 at a time
-        zr_.resize(len + 16);
-        zi_.resize(len + 16);
-        float tr[16], ti[16];
-        for (int j = 0; j < 16; j++) {
-            const double a = -2 * M_PI * c.fc * j / FS;
-            tr[j] = static_cast<float>(std::cos(a));
-            ti[j] = static_cast<float>(std::sin(a));
-        }
-        const std::complex<double> s16 = std::polar(1.0, -2 * M_PI * c.fc * 16 / FS);
-        std::complex<double> base = std::polar(1.0, -2 * M_PI * c.phase);
-        float* __restrict zr = zr_.data();
-        float* __restrict zi = zi_.data();
-        for (size_t b = 0; b < len; b += 16) {
-            const float br = static_cast<float>(base.real()), bi = static_cast<float>(base.imag());
-            for (int j = 0; j < 16; j++) {
-                zr[b + static_cast<size_t>(j)] = br * tr[j] - bi * ti[j];
-                zi[b + static_cast<size_t>(j)] = br * ti[j] + bi * tr[j];
-            }
-            base = base * s16;
-        }
-        const float* __restrict xf = reinterpret_cast<const float*>(trk_.get(n0, len, tmp_));
-        float er = 0, ei = 0, pr = 0, pim = 0, lr = 0, li = 0, nr = 0, ni = 0;
-        const float* __restrict pcp = pc_.data();
-        const float* __restrict ncp = nc_.data();
-        // 8 lanes of partial sums: each lane's order is fixed, so the compiler
-        // vectorises it without -ffast-math's reassociation
-        constexpr size_t LN = 8;
-        float lane[8][LN] = {};
-        size_t i = 0;
-        for (; i + LN <= len; i += LN)
-            for (size_t l = 0; l < LN; l++) {
-                const size_t q = i + l;
-                const float xr = xf[2 * q], xi = xf[2 * q + 1];
-                const float a = xr * zr[q] - xi * zi[q], bq = xr * zi[q] + xi * zr[q];
-                const float p = pcp[q + 1], e = pcp[q + 2], lt = pcp[q], nn = ncp[q + 1];
-                lane[0][l] += a * p;
-                lane[1][l] += bq * p;
-                lane[2][l] += a * e;
-                lane[3][l] += bq * e;
-                lane[4][l] += a * lt;
-                lane[5][l] += bq * lt;
-                lane[6][l] += a * nn;
-                lane[7][l] += bq * nn;
-            }
-        for (; i < len; i++) {
-            const float xr = xf[2 * i], xi = xf[2 * i + 1];
-            const float a = xr * zr[i] - xi * zi[i], bq = xr * zi[i] + xi * zr[i];
-            pr += a * pcp[i + 1];
-            pim += bq * pcp[i + 1];
-            er += a * pcp[i + 2];
-            ei += bq * pcp[i + 2];
-            lr += a * pcp[i];
-            li += bq * pcp[i];
-            nr += a * ncp[i + 1];
-            ni += bq * ncp[i + 1];
-        }
-        for (size_t l = 0; l < LN; l++) {
-            pr += lane[0][l];
-            pim += lane[1][l];
-            er += lane[2][l];
-            ei += lane[3][l];
-            lr += lane[4][l];
-            li += lane[5][l];
-            nr += lane[6][l];
-            ni += lane[7][l];
-        }
-        c.E = {er, ei};
-        c.P = {pr, pim};
-        c.L = {lr, li};
-        c.N = {nr, ni};
-        if (want_ant) {
-            if (c.cap.epochs == 0) {
-                c.cap.m = m_;
-                c.cap.R.assign(static_cast<size_t>(m_ * m_), 0.0);
-                c.cap.n0 = n0;
-                c.cap.sig = c.cap.noise = c.cap.samples = 0;
-            }
-            std::complex<double> pa[MAX_ANT];
-            for (int k = 0; k < m_; k++) {
-                const float* __restrict xa = reinterpret_cast<const float*>(ant_[static_cast<size_t>(k)].get(n0, len, tmp2_[k]));
-                float sr = 0, si = 0;
-                float ar[LN] = {}, ai[LN] = {};
-                size_t q0 = 0;
-                for (; q0 + LN <= len; q0 += LN)
-                    for (size_t l = 0; l < LN; l++) {
-                        const size_t q = q0 + l;
-                        const float xr = xa[2 * q], xi = xa[2 * q + 1];
-                        ar[l] += (xr * zr[q] - xi * zi[q]) * pcp[q + 1];
-                        ai[l] += (xr * zi[q] + xi * zr[q]) * pcp[q + 1];
-                    }
-                for (; q0 < len; q0++) {
-                    const float xr = xa[2 * q0], xi = xa[2 * q0 + 1];
-                    sr += (xr * zr[q0] - xi * zi[q0]) * pcp[q0 + 1];
-                    si += (xr * zi[q0] + xi * zr[q0]) * pcp[q0 + 1];
-                }
-                for (size_t l = 0; l < LN; l++) {
-                    sr += ar[l];
-                    si += ai[l];
-                }
-                pa[k] = {sr, si};
-            }
-            for (int a = 0; a < m_; a++)
-                for (int b = 0; b < m_; b++) c.cap.R[static_cast<size_t>(a * m_ + b)] += pa[a] * std::conj(pa[b]);
-            c.cap.epochs++;
-            c.cap.n1 = n1;
-            c.cap.sig += std::norm(c.P);
-            c.cap.noise += std::norm(c.N);
-            c.cap.samples += static_cast<double>(len);
-            if (--c.cap_left == 0) c.cap_ready = true;
-        }
+        if (c.hard) correlate_hard(c, n0, len, want_ant);
+        else correlate_bl(c, n0, len, want_ant);
     } else if (c.cap_left > 0) {   // a capture broken by calibration noise: dropped
         c.cap_left = 0;
         c.cap.epochs = 0;
     }
-    c.ms++;
+    c.ep++;
     c.t_epoch += Ls;
     c.phase = wrap_mod(c.phase + c.fc * static_cast<double>(len) / FS, 1.0);
     // the carrier's cycles (the Doppler averaged over a second: the velocity)
     c.cyc += c.fc * static_cast<double>(len) / FS;
-    if (c.ms % 100 == 0) {
+    if (c.ms() % 100 == 0) {
         c.cyc_hist.push_back({c.t_epoch, c.cyc});
         if (c.cyc_hist.size() > 11) c.cyc_hist.pop_front();
     }
@@ -458,27 +465,470 @@ bool Receiver::epoch(Channel& c) {
         c.fl_have = false;
         c.fl_n = 0;
         c.fl_sum = 0;
-        c.bit_bad = true;
-        // the bit clock keeps running through the gap
-        if (c.bit_phase >= 0) {
-            const uint64_t e = c.ms - 1;
-            if (static_cast<int>(e % 20) == c.bit_phase) {
-                c.bit_acc = 0;
-                c.bit_cnt = 0;
-                c.bit_bad = true;
-            }
-            c.bit_cnt++;
-            if (c.bit_cnt == 20) nav_bit(c, 0, false, e - 19);
-        }
+        // the symbol clock keeps running through the gap
+        if (c.nav) c.nav->gap(static_cast<int64_t>(c.ep - 1));
         return true;
     }
     loops(c, static_cast<double>(len) / FS);
     return true;
 }
 
+// carrier wipe-off + E / P / L / N against hard chips (the GPS C/A hot loop)
+void Receiver::correlate_hard(Channel& c, uint64_t n0, size_t len, bool want_ant) {
+    // code replicas for samples n0 - 1 .. n1 (prompt at [i + 1], early [i + 2], late [i])
+    pc_.resize(len + 2);
+    nc_.resize(len + 2);
+    const double r = c.code_rate / FS;
+    int64_t acc = std::llround((static_cast<double>(n0) - 1 - c.t_epoch) * r * 4294967296.0);
+    const int64_t stp = std::llround(r * 4294967296.0);
+    const float* __restrict ce_ = c.code_ext.data();
+    const float* __restrict ne_ = c.noise_ext.data();
+    float* __restrict pcw = pc_.data();
+    float* __restrict ncw = nc_.data();
+    const int imax = c.chips + 2;
+    // the chip index (acc >> 32) + 1 only rises: clamped to 0..imax at the
+    // ends (the epoch begins inside chip 0, so in practice never), the run
+    // between without the clamp - this loop is most of the tracking time
+    const size_t nrep = len + 2;
+    size_t ir = 0;
+    for (; ir < nrep && (acc >> 32) + 1 < 0; ir++, acc += stp) {
+        pcw[ir] = ce_[0];
+        ncw[ir] = ne_[0];
+    }
+    const int64_t lim = static_cast<int64_t>(imax) << 32;   // idx <= imax  <=>  acc < imax << 32
+    size_t run = 0;
+    if (stp > 0 && acc < lim) run = static_cast<size_t>((lim - acc + stp - 1) / stp);
+    const size_t ir_end = std::min(nrep, ir + run);
+    for (; ir < ir_end; ir++) {
+        const int idx = static_cast<int>(acc >> 32) + 1;
+        pcw[ir] = ce_[idx];
+        ncw[ir] = ne_[idx];
+        acc += stp;
+    }
+    for (; ir < nrep; ir++, acc += stp) {
+        const int idx = std::clamp(static_cast<int>(acc >> 32) + 1, 0, imax);
+        pcw[ir] = ce_[idx];
+        ncw[ir] = ne_[idx];
+    }
+    // carrier: z[i] = exp(-j 2 pi (phase + fc i / FS)), 16 at a time
+    zr_.resize(len + 16);
+    zi_.resize(len + 16);
+    float tr[16], ti[16];
+    for (int j = 0; j < 16; j++) {
+        const double a = -2 * M_PI * c.fc * j / FS;
+        tr[j] = static_cast<float>(std::cos(a));
+        ti[j] = static_cast<float>(std::sin(a));
+    }
+    const std::complex<double> s16 = std::polar(1.0, -2 * M_PI * c.fc * 16 / FS);
+    std::complex<double> base = std::polar(1.0, -2 * M_PI * c.phase);
+    float* __restrict zr = zr_.data();
+    float* __restrict zi = zi_.data();
+    for (size_t b = 0; b < len; b += 16) {
+        const float br = static_cast<float>(base.real()), bi = static_cast<float>(base.imag());
+        for (int j = 0; j < 16; j++) {
+            zr[b + static_cast<size_t>(j)] = br * tr[j] - bi * ti[j];
+            zi[b + static_cast<size_t>(j)] = br * ti[j] + bi * tr[j];
+        }
+        base = base * s16;
+    }
+    const float* __restrict xf = reinterpret_cast<const float*>(trk_.get(n0, len, tmp_));
+    float er = 0, ei = 0, pr = 0, pim = 0, lr = 0, li = 0, nr = 0, ni = 0;
+    const float* __restrict pcp = pc_.data();
+    const float* __restrict ncp = nc_.data();
+    // 8 lanes of partial sums: each lane's order is fixed, so the compiler
+    // vectorises it without -ffast-math's reassociation
+    constexpr size_t LN = 8;
+    float lane[8][LN] = {};
+    size_t i = 0;
+    for (; i + LN <= len; i += LN)
+        for (size_t l = 0; l < LN; l++) {
+            const size_t q = i + l;
+            const float xr = xf[2 * q], xi = xf[2 * q + 1];
+            const float a = xr * zr[q] - xi * zi[q], bq = xr * zi[q] + xi * zr[q];
+            const float p = pcp[q + 1], e = pcp[q + 2], lt = pcp[q], nn = ncp[q + 1];
+            lane[0][l] += a * p;
+            lane[1][l] += bq * p;
+            lane[2][l] += a * e;
+            lane[3][l] += bq * e;
+            lane[4][l] += a * lt;
+            lane[5][l] += bq * lt;
+            lane[6][l] += a * nn;
+            lane[7][l] += bq * nn;
+        }
+    for (; i < len; i++) {
+        const float xr = xf[2 * i], xi = xf[2 * i + 1];
+        const float a = xr * zr[i] - xi * zi[i], bq = xr * zi[i] + xi * zr[i];
+        pr += a * pcp[i + 1];
+        pim += bq * pcp[i + 1];
+        er += a * pcp[i + 2];
+        ei += bq * pcp[i + 2];
+        lr += a * pcp[i];
+        li += bq * pcp[i];
+        nr += a * ncp[i + 1];
+        ni += bq * ncp[i + 1];
+    }
+    for (size_t l = 0; l < LN; l++) {
+        pr += lane[0][l];
+        pim += lane[1][l];
+        er += lane[2][l];
+        ei += lane[3][l];
+        lr += lane[4][l];
+        li += lane[5][l];
+        nr += lane[6][l];
+        ni += lane[7][l];
+    }
+    c.E = {er, ei};
+    c.P = {pr, pim};
+    c.L = {lr, li};
+    c.N = {nr, ni};
+    c.D = c.P;
+    if (want_ant) {
+        std::complex<double> pa[MAX_ANT];
+        for (int k = 0; k < m_; k++) {
+            const float* __restrict xa = reinterpret_cast<const float*>(ant_[static_cast<size_t>(k)].get(n0, len, tmp2_[k]));
+            float sr = 0, si = 0;
+            float ar[LN] = {}, ai[LN] = {};
+            size_t q0 = 0;
+            for (; q0 + LN <= len; q0 += LN)
+                for (size_t l = 0; l < LN; l++) {
+                    const size_t q = q0 + l;
+                    const float xr = xa[2 * q], xi = xa[2 * q + 1];
+                    ar[l] += (xr * zr[q] - xi * zi[q]) * pcp[q + 1];
+                    ai[l] += (xr * zi[q] + xi * zr[q]) * pcp[q + 1];
+                }
+            for (; q0 < len; q0++) {
+                const float xr = xa[2 * q0], xi = xa[2 * q0 + 1];
+                sr += (xr * zr[q0] - xi * zi[q0]) * pcp[q0 + 1];
+                si += (xr * zi[q0] + xi * zr[q0]) * pcp[q0 + 1];
+            }
+            for (size_t l = 0; l < LN; l++) {
+                sr += ar[l];
+                si += ai[l];
+            }
+            pa[k] = {sr, si};
+        }
+        capture_add(c, pa, n0, n0 + len, len);
+    }
+}
+
+namespace {
+
+// sum over the samples of (x z) w_k for NR real replicas w_k (out: re, im per
+// replica) - the hard path's 8 fixed lanes, so it vectorises without
+// -ffast-math's reassociation
+template <int NR>
+void corr_lanes(const float* __restrict xf, const float* __restrict zr, const float* __restrict zi, const float* const* w, size_t len,
+                float* out) {
+    constexpr size_t LN = 8;
+    const float* __restrict wk[NR];
+    for (int k = 0; k < NR; k++) wk[k] = w[k];
+    float lane[2 * NR][LN] = {};
+    size_t i = 0;
+    for (; i + LN <= len; i += LN)
+        for (size_t l = 0; l < LN; l++) {
+            const size_t q = i + l;
+            const float xr = xf[2 * q], xi = xf[2 * q + 1];
+            const float a = xr * zr[q] - xi * zi[q], b = xr * zi[q] + xi * zr[q];
+            for (int k = 0; k < NR; k++) {
+                lane[2 * k][l] += a * wk[k][q];
+                lane[2 * k + 1][l] += b * wk[k][q];
+            }
+        }
+    float s[2 * NR] = {};
+    for (; i < len; i++) {
+        const float xr = xf[2 * i], xi = xf[2 * i + 1];
+        const float a = xr * zr[i] - xi * zi[i], b = xr * zi[i] + xi * zr[i];
+        for (int k = 0; k < NR; k++) {
+            s[2 * k] += a * wk[k][i];
+            s[2 * k + 1] += b * wk[k][i];
+        }
+    }
+    for (int k = 0; k < 2 * NR; k++)
+        for (size_t l = 0; l < LN; l++) s[k] += lane[k][l];
+    for (int k = 0; k < 2 * NR; k++) out[k] = s[k];
+}
+
+}  // namespace
+
+// the same against the band-limited replica table (BOC(1,1), BPSK(2)): the
+// loops' component E / P / L at +-dll_d chips and VE / VL at its side peaks
+// (+-0.625 chip at +-1.2 MHz: the side-peak guard, BOC only), the data
+// component's prompt D (signals with a pilot), the noise correlator N
+void Receiver::correlate_bl(Channel& c, uint64_t n0, size_t len, bool want_ant) {
+    const Replica& rl = *c.rep_loop;
+    const Replica* rd = c.rep_data ? c.rep_data.get() : nullptr;
+    const Replica* rn = c.rep_noise ? c.rep_noise.get() : nullptr;
+    const int os = rl.os();
+    const int32_t dE = static_cast<int32_t>(std::lround(c.dll_d * os));
+    const bool side = c.def->mod == Mod::BOC11 && rl.side_peak() > 0;
+    const int32_t dV = side ? static_cast<int32_t>(std::lround(rl.side_peak() * os)) : 0;
+    // the prompt's table index per sample (nearest, 1 / os chip), 32.32 fixed
+    // point: the epoch begins inside chip 0 and ends inside the next period's
+    // first chip, so with the offsets it stays inside the table's margin (kept
+    // there anyway)
+    const int32_t lo = -rl.margin() + std::max(dE, dV), hi = static_cast<int32_t>(rl.size()) + rl.margin() - 1 - std::max(dE, dV);
+    const double r = c.code_rate / FS * os;
+    int64_t acc = std::llround((static_cast<double>(n0) - c.t_epoch) * r * 4294967296.0) + (int64_t(1) << 31);
+    const int64_t stp = std::llround(r * 4294967296.0);
+    for (auto& v : blr_) v.resize(len);
+    bi_.resize(len);
+    for (size_t i = 0; i < len; i++) {
+        bi_[i] = std::clamp(static_cast<int32_t>(acc >> 32), lo, hi);
+        acc += stp;
+    }
+    // the replicas: 0 P, 1 E, 2 L, 3 N, 4 D, 5 VE, 6 VL
+    const float* __restrict tl = rl.table();
+    const int32_t* __restrict bi = bi_.data();
+    float* __restrict wp = blr_[0].data();
+    float* __restrict we = blr_[1].data();
+    float* __restrict wl = blr_[2].data();
+    for (size_t i = 0; i < len; i++) {
+        const int32_t j = bi[i];
+        wp[i] = tl[j];
+        we[i] = tl[j + dE];
+        wl[i] = tl[j - dE];
+    }
+    if (rn) {
+        const float* __restrict tn = rn->table();
+        float* __restrict wn = blr_[3].data();
+        for (size_t i = 0; i < len; i++) wn[i] = tn[bi[i]];
+    } else {
+        std::fill(blr_[3].begin(), blr_[3].end(), 0.0f);
+    }
+    if (rd) {
+        const float* __restrict td = rd->table();
+        float* __restrict wd = blr_[4].data();
+        for (size_t i = 0; i < len; i++) wd[i] = td[bi[i]];
+    }
+    if (side) {
+        float* __restrict wve = blr_[5].data();
+        float* __restrict wvl = blr_[6].data();
+        for (size_t i = 0; i < len; i++) {
+            wve[i] = tl[bi[i] + dV];
+            wvl[i] = tl[bi[i] - dV];
+        }
+    }
+    // carrier: z[i] = exp(-j 2 pi (phase + fc i / FS)), 16 at a time
+    zr_.resize(len + 16);
+    zi_.resize(len + 16);
+    float tr[16], ti[16];
+    for (int j = 0; j < 16; j++) {
+        const double a = -2 * M_PI * c.fc * j / FS;
+        tr[j] = static_cast<float>(std::cos(a));
+        ti[j] = static_cast<float>(std::sin(a));
+    }
+    const std::complex<double> s16 = std::polar(1.0, -2 * M_PI * c.fc * 16 / FS);
+    std::complex<double> base = std::polar(1.0, -2 * M_PI * c.phase);
+    for (size_t b = 0; b < len; b += 16) {
+        const float br = static_cast<float>(base.real()), bim = static_cast<float>(base.imag());
+        for (int j = 0; j < 16; j++) {
+            zr_[b + static_cast<size_t>(j)] = br * tr[j] - bim * ti[j];
+            zi_[b + static_cast<size_t>(j)] = br * ti[j] + bim * tr[j];
+        }
+        base = base * s16;
+    }
+    const float* xf = reinterpret_cast<const float*>(trk_.get(n0, len, tmp_));
+    float s[8], s2[6] = {};
+    const float* w4[4] = {wp, we, wl, blr_[3].data()};
+    corr_lanes<4>(xf, zr_.data(), zi_.data(), w4, len, s);
+    if (rd && side) {
+        const float* w3[3] = {blr_[4].data(), blr_[5].data(), blr_[6].data()};
+        corr_lanes<3>(xf, zr_.data(), zi_.data(), w3, len, s2);
+    } else if (rd) {
+        const float* w1[1] = {blr_[4].data()};
+        corr_lanes<1>(xf, zr_.data(), zi_.data(), w1, len, s2);
+    } else if (side) {
+        const float* w2[2] = {blr_[5].data(), blr_[6].data()};
+        corr_lanes<2>(xf, zr_.data(), zi_.data(), w2, len, s2 + 2);
+    }
+    // the table's power is below 1 (the band keeps part of it): scaled so that
+    // C/N0 and the captures compare with the hard-chip signals'
+    const float g = static_cast<float>(1.0 / std::max(1e-6, rl.rms()));
+    const float gn = static_cast<float>(1.0 / std::max(1e-6, rn ? rn->rms() : 1.0));
+    const float gd = static_cast<float>(1.0 / std::max(1e-6, rd ? rd->rms() : 1.0));
+    c.P = {s[0] * g, s[1] * g};
+    c.E = {s[2] * g, s[3] * g};
+    c.L = {s[4] * g, s[5] * g};
+    c.N = {s[6] * gn, s[7] * gn};
+    c.D = rd ? cf(s2[0] * gd, s2[1] * gd) : c.P;
+    // B1C: the data in quadrature with the pilot the PLL holds on the real axis - turned back (x -j)
+    if (rd && c.def->data_quad) c.D = cf(c.D.imag(), -c.D.real());
+    c.VE = {s2[2] * g, s2[3] * g};
+    c.VL = {s2[4] * g, s2[5] * g};
+    if (want_ant) {
+        std::complex<double> pa[MAX_ANT];
+        const float* w1[1] = {wp};
+        for (int k = 0; k < m_; k++) {
+            const float* xa = reinterpret_cast<const float*>(ant_[static_cast<size_t>(k)].get(n0, len, tmp2_[k]));
+            float sa[2];
+            corr_lanes<1>(xa, zr_.data(), zi_.data(), w1, len, sa);
+            pa[k] = {sa[0] * g, sa[1] * g};
+        }
+        capture_add(c, pa, n0, n0 + len, len);
+    }
+}
+
+void Receiver::capture_add(Channel& c, const std::complex<double>* pa, uint64_t n0, uint64_t n1, size_t len) {
+    if (c.cap.epochs == 0) {
+        c.cap.m = m_;
+        c.cap.R.assign(static_cast<size_t>(m_ * m_), 0.0);
+        c.cap.n0 = n0;
+        c.cap.sig = c.cap.noise = c.cap.samples = 0;
+    }
+    for (int a = 0; a < m_; a++)
+        for (int b = 0; b < m_; b++) c.cap.R[static_cast<size_t>(a * m_ + b)] += pa[a] * std::conj(pa[b]);
+    c.cap.epochs++;
+    c.cap.n1 = n1;
+    c.cap.sig += std::norm(c.P);
+    c.cap.noise += std::norm(c.N);
+    c.cap.samples += static_cast<double>(len);
+    if (--c.cap_left == 0) c.cap_ready = true;
+}
+
+void Receiver::wipe(Channel& c, int64_t k) {
+    SecCode& s = c.sec;
+    int w = 1;
+    if (!s.code.empty()) {
+        if (c.st == ChState::TRACK) {
+            // the prompts' real parts (as received) for the tests; a short gap
+            // (calibration noise: no correlation) is held as zeros
+            const int64_t nxt = s.hist_k0 + static_cast<int64_t>(s.hist.size());
+            if (s.hist.empty() || k < nxt || k - nxt > SEC_TEST_EP) {
+                s.hist.clear();
+                s.hist_k0 = k;
+            }
+            while (s.hist_k0 + static_cast<int64_t>(s.hist.size()) < k) s.hist.push_back(0.0f);
+            s.hist.push_back(c.P.real());
+            const size_t W = sec_window(s);
+            while (s.hist.size() > W) {
+                s.hist.pop_front();
+                s.hist_k0++;
+            }
+            if (s.hist.size() == W && k % SEC_TEST_EP == 0) sec_test(c);
+        }
+        if (s.synced) {
+            const int64_t n = static_cast<int64_t>(s.code.size());
+            w = s.code[static_cast<size_t>(((k - s.k0) % n + n) % n)] * s.sign;
+        }
+    }
+    // the decoder's own known signs (the GLONASS meander), a signal without a pilot
+    if (!c.def->pilot && c.nav && c.nav->wipe(k) < 0) w = -w;
+    if (w < 0) c.P = -c.P;
+    if (c.def->pilot) {
+        if (s.synced && s.sign < 0) c.D = -c.D;   // the data: only the pilot's polarity
+    } else if (w < 0) {
+        c.D = -c.D;
+    }
+}
+
+void Receiver::sec_test(Channel& c) {
+    SecCode& s = c.sec;
+    const int n = static_cast<int>(s.code.size());
+    const int W = static_cast<int>(s.hist.size());
+    double tot = 0;
+    for (float v : s.hist) tot += std::fabs(v);
+    if (n == 0 || tot <= 0) return;
+    // m(phi): the window cut where the code starts (on a signal without a pilot
+    // a data bit edge: the NH code is one bit long), each piece's |sum of the
+    // prompts x the chips| added up, over sum |prompts| - 1 when every sign fits
+    auto metric = [&](int phi, double* sum_out) {
+        double m = 0, piece = 0, sum = 0;
+        int ci = static_cast<int>(((s.hist_k0 - phi) % n + n) % n);
+        for (int i = 0; i < W; i++) {
+            if (ci == 0 && i > 0) {
+                m += std::fabs(piece);
+                piece = 0;
+            }
+            const double v = static_cast<double>(s.hist[static_cast<size_t>(i)]) * s.code[static_cast<size_t>(ci)];
+            piece += v;
+            sum += v;
+            if (++ci == n) ci = 0;
+        }
+        *sum_out = sum;
+        return (m + std::fabs(piece)) / tot;
+    };
+    char b[160];
+    if (!s.synced) {
+        // the phase that fits clearly better than any other, twice in a row
+        int best = -1;
+        double mb = 0, m2 = 0, sb = 0;
+        for (int phi = 0; phi < n; phi++) {
+            double sum;
+            const double m = metric(phi, &sum);
+            if (m > mb) {
+                m2 = mb;
+                mb = m;
+                best = phi;
+                sb = sum;
+            } else if (m > m2) {
+                m2 = m;
+            }
+        }
+        if (best < 0 || mb < SEC_SYNC_M || m2 >= SEC_SYNC_M * mb) {
+            s.hits = 0;
+            return;
+        }
+        if (best == s.cand) s.hits++;
+        else {
+            s.cand = best;
+            s.hits = 1;
+        }
+        if (s.hits < 2) return;
+        s.synced = true;
+        s.k0 = best;
+        s.miss = 0;
+        s.sign = c.def->pilot && sb < 0 ? -1 : 1;
+        if (c.nav) c.nav->secondary_sync(s.k0, n);
+        snprintf(b, sizeof b, "%s: secondary code found (%d chips, %.0f %% of the prompts fit, the next phase %.0f %%)", sat_name(c.key).c_str(), n,
+                 100 * mb, 100 * m2);
+        ctx.log.push_back(b);
+        return;
+    }
+    double sum;
+    const double m = metric(static_cast<int>(s.k0 % n), &sum);
+    if (m < SEC_LOST_M) {
+        if (++s.miss >= 3) {
+            s.synced = false;
+            s.cand = -1;
+            s.hits = 0;
+            s.sign = 1;
+            if (c.nav) c.nav->secondary_sync(-1, n);
+            ctx.log.push_back(sat_name(c.key) + ": secondary code lost");
+        }
+        return;
+    }
+    s.miss = 0;
+    // a pilot's sign turned over: the PLL slipped half a cycle
+    if (c.def->pilot && m >= 0.5 && (sum < 0) != (s.sign < 0)) {
+        s.sign = -s.sign;
+        ctx.log.push_back(sat_name(c.key) + ": pilot polarity turned (a half-cycle slip of the PLL)");
+    }
+}
+
 void Receiver::loops(Channel& c, double T) {
-    const double ms_track = static_cast<double>(c.ms) - c.t_start;
-    // C/N0 and phase lock (every CN0_WIN epochs)
+    const int64_t k = static_cast<int64_t>(c.ep) - 1;   // this epoch
+    wipe(c, k);
+    const double ms_track = static_cast<double>(c.ms()) - c.t_start;
+    // the coherent sums (FLL assist, phase lock): one epoch while a secondary
+    // code isn't wiped yet (its chips may flip the sign every epoch), then
+    // within the symbols of a signal without a pilot - its decoder's, before
+    // one SigDef's (a pilot has none), aligned to their edges once known
+    const bool sec_wait = !c.sec.code.empty() && !c.sec.synced;
+    uint64_t sym = 0;
+    if (!c.def->pilot) sym = static_cast<uint64_t>(std::max(1, c.nav ? c.nav->sym_epochs() : c.def->sym_ms / c.pms));
+    // the sign may change between neighbouring epochs more often than at GPS's
+    // 20 ms bit edges: a two-quadrant FLL, phase-lock sums kept to the symbols
+    const bool flips = sec_wait || (sym > 0 && sym < 20);
+    uint64_t fe_n = static_cast<uint64_t>(c.sum_ep), off = 0;
+    if (sec_wait) {
+        fe_n = 1;
+    } else if (sym > 0) {
+        fe_n = std::min(fe_n, sym);
+        while (sym % fe_n) fe_n--;   // a divisor of the symbol
+        const int sp = c.nav ? c.nav->sym_phase() : -1;
+        off = sp >= 0 ? static_cast<uint64_t>(sp) : 0;
+    }
+    // C/N0 and phase lock (every cn0_ep epochs = 100 ms)
     const double I = c.P.real(), Q = c.P.imag();
     c.s_acc += std::norm(c.P);
     c.n_acc += std::norm(c.N);
@@ -486,16 +936,30 @@ void Receiver::loops(Channel& c, double T) {
     // under ~40 dB-Hz; a bit edge inside 10 ms only shortens the sum)
     c.ic += I;
     c.qc += Q;
-    if (++c.icn == 10) {
+    // (kept to the symbols once tracking - in the pull-in only while a secondary
+    // code flips every epoch: before, the indicator only seeds its average)
+    bool pdone;
+    if (!sec_wait && (!flips || c.st != ChState::TRACK)) {
+        pdone = ++c.icn == c.pli_ep;
+    } else {
+        c.icn++;
+        pdone = (c.ep + fe_n * (off / fe_n + 1) - off) % fe_n == 0;
+        if (pdone && c.icn != static_cast<int>(fe_n)) {   // (re)aligned: start over
+            c.ic = c.qc = 0;
+            c.icn = 0;
+            pdone = false;
+        }
+    }
+    if (pdone) {
         const double ip = c.ic * c.ic + c.qc * c.qc;
         c.pli_acc += ip > 0 ? (c.ic * c.ic - c.qc * c.qc) / ip : 0;
         c.pli_n++;
         c.ic = c.qc = 0;
         c.icn = 0;
     }
-    if (++c.acc_n >= CN0_WIN) {
+    if (++c.acc_n >= c.cn0_ep) {
         const double snr = (c.s_acc - c.n_acc) / std::max(1e-30, c.n_acc);
-        const double cn0 = 10 * std::log10(std::max(1e-4, snr)) + 30;
+        const double cn0 = 10 * std::log10(std::max(1e-4, snr)) + c.cn0_off;
         const double pli = c.pli_n ? c.pli_acc / c.pli_n : 0;
         c.pli_n = 0;
         if (c.cn0 == 0) {
@@ -507,25 +971,27 @@ void Receiver::loops(Channel& c, double T) {
         }
         c.s_acc = c.n_acc = c.pli_acc = 0;
         c.acc_n = 0;
-        if (c.cn0 < CN0_LOCK) c.low_ms += CN0_WIN;
+        if (c.cn0 < CN0_LOCK) c.low_ms += c.cn0_ep * c.pms;
         else c.low_ms = 0;
     }
     // carrier: FLL (pull-in), then the FLL-assisted Costas PLL. The FLL's
-    // discriminator compares sums of fl_len ms (atan: a data bit's sign flip
-    // between two sums doesn't matter; four quadrants for 1 ms in the pull-in).
-    // While tracking the 10 ms sums keep to the bit edges once they are known
-    // (1 ms products at 34 dB-Hz left ~7 Hz rms in the FLL assist: the PLL
-    // never locked under ~35 dB-Hz)
+    // discriminator compares sums of fl_len epochs (atan: a data bit's sign flip
+    // between two sums doesn't matter; four quadrants for 1 ms in the pull-in,
+    // unless the sign may flip from one epoch to the next - a secondary code,
+    // short symbols: each flip read as 1 / 2T would kick the loop).
+    // While tracking the sums of sum_ep epochs (10 ms) keep to the symbol edges
+    // once they are known (1 ms products at 34 dB-Hz left ~7 Hz rms in the FLL
+    // assist: the PLL never locked under ~35 dB-Hz)
     double fe = 0, Tf = 0;
     c.fl_sum += c.P;
     c.fl_n++;
     bool fdone;
+    const int fl_len = sec_wait ? 1 : c.fl_len;
     if (c.st == ChState::PULL_IN) {
-        fdone = c.fl_n >= c.fl_len;
+        fdone = c.fl_n >= fl_len;
     } else {
-        const uint64_t off = c.bit_phase >= 0 ? static_cast<uint64_t>(c.bit_phase) : 0;
-        fdone = (c.ms + 20 - off) % 10 == 0;
-        if (fdone && c.fl_n != 10) {   // (re)aligned to the bits: start over
+        fdone = (c.ep + fe_n * (off / fe_n + 1) - off) % fe_n == 0;
+        if (fdone && c.fl_n != static_cast<int>(fe_n)) {   // (re)aligned to the symbols: start over
             c.fl_sum = 0;
             c.fl_n = 0;
             c.fl_have = false;
@@ -536,7 +1002,7 @@ void Receiver::loops(Channel& c, double T) {
         if (c.fl_have) {
             const cf d = c.fl_sum * std::conj(c.fl_prev);
             Tf = c.fl_n * T;
-            if (c.fl_n == 1) fe = std::atan2(d.imag(), d.real()) / (2 * M_PI * Tf);
+            if (c.fl_n == 1 && !flips) fe = std::atan2(d.imag(), d.real()) / (2 * M_PI * Tf);
             else if (d.real() != 0) fe = std::atan(d.imag() / d.real()) / (2 * M_PI * Tf);
         }
         c.fl_prev = c.fl_sum;
@@ -545,12 +1011,12 @@ void Receiver::loops(Channel& c, double T) {
         c.fl_n = 0;
     }
     if (c.st == ChState::PULL_IN) {
-        const double bf = c.fl_len > 1 ? 8.0 : ms_track < 100 ? 40.0 : 15.0;
+        const double bf = fl_len * c.pms > 1 ? 8.0 : ms_track < 100 ? 40.0 : 15.0;
         c.f_int += 4 * bf * Tf * fe;
         c.fc = c.f_int;
         if (ms_track >= PULL_IN_MS && c.cn0 >= CN0_LOCK + 1) {
             c.st = ChState::TRACK;
-            if (!c.acq_note.empty()) notes.push_back(c.acq_note);
+            if (!c.acq_note.empty()) ctx.notes.push_back(c.acq_note);
             c.acq_note.clear();
             c.fl_sum = 0;
             c.fl_n = 0;
@@ -569,251 +1035,48 @@ void Receiver::loops(Channel& c, double T) {
     // code: early-minus-late envelope, carrier aided
     const double eE = std::abs(c.E), eL = std::abs(c.L);
     const double D = eE + eL > 0 ? (eE - eL) / (eE + eL) : 0;
-    const double d = c.code_rate / FS;   // the E / L offset in chips (one sample)
-    const double err = -(1 - d) * D;     // true minus local delay, chips
+    double err;                          // true minus local delay, chips
+    if (c.hard) {
+        const double d = c.code_rate / FS;   // the E / L offset in chips (one sample)
+        err = -(1 - d) * D;
+    } else {
+        err = c.dll_g != 0 ? D / c.dll_g : 0;
+        // BOC: the prompt on a side peak shows as a side correlator above it -
+        // the replica jumps that far (the table's side-peak offset) that way
+        if (c.def->mod == Mod::BOC11 && c.rep_loop->side_peak() > 0) {
+            const double p = std::abs(c.P), ve = std::abs(c.VE), vl = std::abs(c.VL);
+            if (ve > p && ve >= vl) c.side_n = std::max(0, c.side_n) + 1;
+            else if (vl > p) c.side_n = std::min(0, c.side_n) - 1;
+            else c.side_n = 0;
+            if (std::abs(c.side_n) * c.pms >= SIDE_GUARD_MS) {
+                c.t_epoch += (c.side_n > 0 ? -1 : 1) * c.rep_loop->side_peak() * FS / c.code_rate;
+                c.side_n = 0;
+                ctx.log.push_back(sat_name(c.key) + std::string(": off a BOC side peak"));
+            }
+        }
+    }
     const double bd = c.st == ChState::PULL_IN ? 3.0 : (ms_track < 3000 ? 1.0 : 0.5);
-    c.code_rate = CHIP_HZ * (1 + c.doppler() / L1_HZ) - 4 * bd * err;
-    // phase lock (for the bits)
-    if (c.st == ChState::TRACK && c.pli > 0.6 && c.cn0 >= CN0_LOCK + 2) c.locked_ms++;
+    c.code_rate = c.chip_hz * (1 + c.doppler() / c.carrier_hz) - 4 * bd * err;
+    // phase lock (for the symbols)
+    if (c.st == ChState::TRACK && c.pli > 0.6 && c.cn0 >= CN0_LOCK + 2) c.locked_ms += c.pms;
     else c.locked_ms = 0;
-    // bit sync + bits (GPS LNAV, 50 bit/s; SBAS data is not decoded)
-    if (c.sbas || c.st != ChState::TRACK) return;
-    const uint64_t e = c.ms - 1;   // this epoch's index
-    // a bit is only refused for a gap or a lost signal: the words' parity judges the rest
-    const bool lk = c.cn0 >= CN0_LOCK;
-    if (c.bit_phase < 0) {
-        // the prompts are kept until the bit edges are known: the bits are then
-        // rebuilt back to the lock (a subframe 1 that began meanwhile isn't lost)
-        if (c.ih.empty() || c.ih_ms0 + c.ih.size() != e) {
-            c.ih.clear();
-            c.ih_ok.clear();
-            c.ih_ms0 = e;
-        }
-        c.ih.push_back(static_cast<float>(I));
-        c.ih_ok.push_back(lk ? 1 : 0);
-        if (c.ih.size() > 8000) {
-            c.ih.pop_front();
-            c.ih_ok.pop_front();
-            c.ih_ms0++;
-        }
-        // bit sync: the 20 ms windows without a bit edge inside sum the most
-        // energy (a data transition inside one cancels part of it). Tried every
-        // 200 ms over up to 3 s of the prompts since the phase lock; the same
-        // phase three times in a row. (Counting 1 ms sign changes - the usual
-        // way - fails under ~38 dB-Hz: noise flips every ~10 ms there)
-        if (c.locked_ms < 100) {
-            c.bs_hits = 0;
-            return;
-        }
-        if (e % 200 != 0) return;
-        const uint64_t locked = std::min<uint64_t>(static_cast<uint64_t>(c.locked_ms), 3000);
-        const uint64_t a0 = std::max<uint64_t>(c.ih_ms0, e + 1 - std::min<uint64_t>(locked, e + 1));
-        if (e + 1 - a0 < 600) return;
-        double En[20] = {};
-        for (uint64_t k = 0; k < 20; k++) {
-            uint64_t s = a0 + (k + 20 - a0 % 20) % 20;
-            int nbits = 0;
-            for (; s + 20 <= e + 1; s += 20) {
-                double acc = 0;
-                bool ok = true;
-                for (uint64_t q = s; q < s + 20; q++) {
-                    acc += c.ih[static_cast<size_t>(q - c.ih_ms0)];
-                    ok = ok && c.ih_ok[static_cast<size_t>(q - c.ih_ms0)];
-                }
-                if (!ok) continue;
-                En[k] += acc * acc;
-                nbits++;
-            }
-            if (nbits) En[k] /= nbits;
-        }
-        int b = 0;
-        double mean = 0, lo = 1e300;
-        for (int k = 0; k < 20; k++) {
-            if (En[k] > En[b]) b = k;
-            mean += En[k] / 20;
-            lo = std::min(lo, En[k]);
-        }
-        // a peak, and enough data transitions to tell (not all bits alike)
-        const bool peak = En[b] > En[(b + 1) % 20] && En[b] > En[(b + 19) % 20] && En[b] >= 1.15 * mean && lo <= 0.85 * En[b];
-        if (!peak) c.bs_hits = 0;
-        else if (c.bs_cand == b) c.bs_hits++;
-        else {
-            c.bs_cand = b;
-            c.bs_hits = 1;
-        }
-        if (c.bs_hits < 3) return;
-        c.bit_phase = b;
-        // the bits since the history began, then the one in progress
-        uint64_t s = c.ih_ms0;
-        while (static_cast<int>(s % 20) != b) s++;
-        for (; s + 20 <= e + 1; s += 20) {
-            double acc = 0;
-            bool ok = true;
-            for (uint64_t q = s; q < s + 20; q++) {
-                acc += c.ih[static_cast<size_t>(q - c.ih_ms0)];
-                ok = ok && c.ih_ok[static_cast<size_t>(q - c.ih_ms0)];
-            }
-            nav_bit(c, acc < 0 ? 1 : 0, ok, s);
-        }
-        c.bit_acc = 0;
-        c.bit_cnt = 0;
-        c.bit_bad = false;
-        for (uint64_t q = s; q <= e; q++) {
-            c.bit_acc += c.ih[static_cast<size_t>(q - c.ih_ms0)];
-            c.bit_cnt++;
-            c.bit_bad = c.bit_bad || !c.ih_ok[static_cast<size_t>(q - c.ih_ms0)];
-        }
-        c.ih.clear();
-        c.ih_ok.clear();
-        return;
+    // the navigation decoder: the data component's prompt of every phase-tracked epoch
+    if (!c.nav || c.st != ChState::TRACK) return;
+    c.nav->epoch(k, c.D, c.cn0 >= CN0_LOCK, c.locked_ms);
+    if (c.nav->key != c.key) {
+        // a GLONASS slot learnt: the decoder moves its outputs over; the next
+        // channel on this k starts with that key
+        rekeys.push_back({c.key, c.nav->key});
+        if (c.def->fdma_step_hz != 0) ctx.fdma_key[c.prn] = {c.nav->key, ctx.host_t};
+        c.key = c.nav->key;
     }
-    if (static_cast<int>(e % 20) == c.bit_phase) {
-        c.bit_acc = 0;
-        c.bit_cnt = 0;
-        c.bit_bad = !lk;
-    }
-    c.bit_acc += I;
-    c.bit_cnt++;
-    if (!lk) c.bit_bad = true;
-    if (c.bit_cnt == 20) nav_bit(c, c.bit_acc < 0 ? 1 : 0, !c.bit_bad, e - 19);
-}
-
-void Receiver::nav_bit(Channel& c, uint8_t bit, bool ok, uint64_t start) {
-    if (c.bits.empty()) c.bit_ms0 = start;
-    else if (c.bit_ms0 + 20 * c.bits.size() != start) {   // a hole: start over
-        c.bits.clear();
-        c.bit_ok.clear();
-        c.bit_ms0 = start;
-        c.frame = false;
-    }
-    c.bits.push_back(bit);
-    c.bit_ok.push_back(ok ? 1 : 0);
-    c.bit_bad = false;
-    while (c.bits.size() > MAX_BITS) {
-        c.bits.pop_front();
-        c.bit_ok.pop_front();
-        c.bit_ms0 += 20;
-        if (c.sf_pos > 0) c.sf_pos--;
-        else c.frame = false;
-    }
-    if (!c.frame) frame_search(c);
-    while (c.frame && c.bits.size() >= c.sf_pos + 300) {
-        const size_t at = c.sf_pos;
-        c.sf_pos += 300;
-        subframe(c, at);
-    }
-}
-
-namespace {
-uint32_t word_at(const std::deque<uint8_t>& b, size_t at) {
-    uint32_t w = 0;
-    for (size_t i = 0; i < 30; i++) w = (w << 1) | b[at + i];
-    return w;
-}
-}  // namespace
-
-void Receiver::frame_search(Channel& c) {
-    if (c.bits.size() < 62) return;
-    const size_t s = c.bits.size() - 60;
-    for (size_t i = s - 2; i < c.bits.size(); i++)
-        if (!c.bit_ok[i]) return;
-    const unsigned prev = (static_cast<unsigned>(c.bits[s - 2]) << 1) | c.bits[s - 1];
-    uint32_t d1 = 0, d2 = 0;
-    const uint32_t w1 = word_at(c.bits, s), w2 = word_at(c.bits, s + 30);
-    if (!lnav_check(w1, prev, &d1) || (d1 >> 16) != 0x8B) return;
-    if (!lnav_check(w2, w1 & 3, &d2)) return;
-    const int sfid = static_cast<int>((d2 >> 2) & 7);
-    const int tow = static_cast<int>(d2 >> 7);
-    if (sfid < 1 || sfid > 5 || tow >= 100800) return;
-    c.frame = true;
-    c.sf_pos = s;
-    c.sf_fail = 0;
-}
-
-void Receiver::subframe(Channel& c, size_t at) {
-    if (at < 2) {
-        c.frame = false;
-        return;
-    }
-    uint32_t d[10];
-    unsigned prev = (static_cast<unsigned>(c.bits[at - 2]) << 1) | c.bits[at - 1];
-    bool all = true, tlm_how = true;
-    for (int w = 0; w < 10; w++) {
-        const size_t p = at + 30 * static_cast<size_t>(w);
-        bool ok = true;
-        for (size_t i = 0; i < 30; i++) ok = ok && c.bit_ok[p + i];
-        const uint32_t raw = word_at(c.bits, p);
-        if (!ok || !lnav_check(raw, prev, &d[w])) {
-            all = false;
-            if (w < 2) tlm_how = false;
-            d[w] = 0;
-        }
-        prev = raw & 3;
-    }
-    if (!tlm_how || (d[0] >> 16) != 0x8B) {
-        c.parity_fail++;
-        if (++c.sf_fail >= 2) c.frame = false;
-        return;
-    }
-    c.sf_fail = 0;
-    if (!all) c.parity_fail++;
-    int tow = 0, alert = 0;
-    const int sfid = static_cast<int>((d[1] >> 2) & 7);
-    // the subframe's first bit: its start epoch and GPS time
-    const uint64_t ms_sf = c.bit_ms0 + 20 * at;
-    const int tw = static_cast<int>(d[1] >> 7);
-    double ts = (tw - 1) * 6.0;
-    if (ts < 0) ts += WEEK_S;
-    if (c.have_time) {
-        const double pred = wrap_mod(c.tow_ref + static_cast<double>(ms_sf - c.ms_ref) / 1000.0, WEEK_S);
-        const double dt = wrap_week(ts - pred);
-        if (std::fabs(dt) > 0.0005) {
-            c.time_jumps++;
-            c.last_jump_s = dt;
-            char b[160];
-            snprintf(b, sizeof b, "%s: transmit time jumped %+.3f s (subframe %d says TOW %.0f s)", prn_name(c.prn).c_str(), dt,
-                     sfid, ts);
-            notes.push_back(b);
-        }
-    }
-    c.have_time = true;
-    c.ms_ref = ms_sf;
-    c.tow_ref = ts;
-    c.subframes++;
-    if (!all) return;   // the fields only from a whole subframe
-    Ephemeris before = c.eph_new;
-    const int id = lnav_subframe(d, &c.eph_new, &iu, &tow, &alert);
-    (void)before;
-    if (id == 1 && c.eph_new.week10 >= 0) c.week = 2048 + c.eph_new.week10;   // weeks 2048.. = 2019-04-07 .. 2038
-    if (id >= 1 && id <= 3 && c.eph_new.complete()) {
-        Ephemeris n = c.eph_new;
-        n.prn = c.prn;
-        if (c.eph_ok && c.eph.iode2 == n.iode2) {
-            // the same issue of data again: it must not have changed
-            const bool same = std::fabs(c.eph.sqrta - n.sqrta) < 1e-6 && std::fabs(c.eph.m0 - n.m0) < 1e-9 &&
-                              std::fabs(c.eph.omega0 - n.omega0) < 1e-9 && std::fabs(c.eph.toe - n.toe) < 1 &&
-                              std::fabs(c.eph.af0 - n.af0) < 1e-12 && std::fabs(c.eph.e - n.e) < 1e-10;
-            if (!same) {
-                c.eph_mismatch++;
-                notes.push_back(prn_name(c.prn) + ": ephemeris changed without a new issue of data (IODE " +
-                                  std::to_string(n.iode2) + ")");
-            }
-        } else if (!c.eph_ok || c.eph.iode2 != n.iode2) {
-            if (!c.eph_ok) notes.push_back(prn_name(c.prn) + ": ephemeris decoded (IODE " + std::to_string(n.iode2) + ")");
-            else notes.push_back(prn_name(c.prn) + ": new ephemeris (IODE " + std::to_string(n.iode2) + ")");
-        }
-        n.t_complete = time_of(static_cast<double>(end_));
-        c.eph = n;
-        c.eph_ok = true;
-        eph_store_[c.prn] = n;
-    }
-    c.last_sf_t = time_of(static_cast<double>(end_));
 }
 
 bool Receiver::tx_time(const Channel& c, double n, double* t) const {
-    if (!c.have_time || c.st != ChState::TRACK) return false;
-    const double tt = c.tow_ref + static_cast<double>(c.ms - c.ms_ref) / 1000.0 + (n - c.t_epoch) * c.code_rate / FS / CHIP_HZ;
-    *t = wrap_mod(tt, WEEK_S);
+    double t0;
+    if (c.st != ChState::TRACK || !c.nav || !c.nav->time_at(static_cast<int64_t>(c.ep), &t0)) return false;
+    const double tt = t0 + (n - c.t_epoch) * c.code_rate / FS / c.chip_hz;
+    *t = wrap_mod(tt, sys_period_s(c.sys()));
     return true;
 }
 
@@ -823,53 +1086,135 @@ void Receiver::request_capture(Channel& c, int epochs) {
     c.cap_left = epochs;
 }
 
-void Receiver::start_channel(const AcqResult& r) {
+void Receiver::start_channel(const AcqResult& r, const Target& t) {
     Channel* slotp = nullptr;
     int used = 0;
     for (auto& c : ch) {
         if (c.st != ChState::IDLE) used++;
         else if (!slotp) slotp = &c;
     }
-    if (!slotp || used >= max_ch) return;
+    if (!slotp || used >= max_ch) {
+        slotp = make_room(t);
+        if (!slotp) return;
+    }
     Channel& c = *slotp;
     c = Channel{};
-    c.prn = r.prn;
-    c.sbas = is_sbas(r.prn);
-    make_ext(ca_code(r.prn), c.code_ext);
-    make_ext(ca_code(NOISE_PRN), c.noise_ext);
-    c.f_off = f_off;
+    const SigDef& d = sig_def(t.sig);
+    // FDMA: a channel k a decoder named lately starts with that satellite's
+    // key (and its kept ephemeris); its decoder re-keys it if another came
+    int key = t.key;
+    if (d.fdma_step_hz != 0) {
+        auto it = ctx.fdma_key.find(t.prn);
+        if (it != ctx.fdma_key.end() && ctx.host_t - it->second.t < FDMA_KEY_S) key = it->second.key;
+    }
+    c.key = key;
+    c.sig = t.sig;
+    c.def = &d;
+    c.prn = t.prn;
+    c.pms = d.period_ms;
+    c.chips = d.chips;
+    c.chip_hz = d.chip_hz;
+    c.carrier_hz = t.carrier_hz;
+    c.hard = !d.bandlimit;
+    if (c.hard) {
+        make_ext(primary_code(t.sig, t.prn, d.pilot), c.chips, c.code_ext);
+        make_ext(primary_code(d.noise_sig, d.noise_prn), c.chips, c.noise_ext);
+    } else {
+        c.rep_loop = get_replica(t.sig, t.prn, d.pilot);
+        if (d.pilot && d.data) c.rep_data = get_replica(t.sig, t.prn, false);
+        c.rep_noise = get_replica(d.noise_sig, d.noise_prn, false);
+        if (!c.rep_loop) return;
+        // the tables are read at the loops' table's index: one of another length
+        // (a module's noise code of another family) is not used
+        if (c.rep_data && c.rep_data->size() != c.rep_loop->size()) {
+            ctx.log.push_back(sat_name(key) + ": its data code's length differs from the pilot's - data not read");
+            c.rep_data = nullptr;
+        }
+        if (!c.rep_noise || c.rep_noise->size() != c.rep_loop->size()) c.rep_noise = get_replica(t.sig, 0, false);
+        if (c.rep_noise && c.rep_noise->size() != c.rep_loop->size()) c.rep_noise = nullptr;
+        // E / L at whole table entries: the gain for the offset actually used
+        const int os = c.rep_loop->os();
+        c.dll_d = static_cast<double>(std::lround(d.dll_d_chips * os)) / os;
+        c.dll_g = c.rep_loop->dll_gain(c.dll_d);
+    }
+    // the counts in ms of signal: 100 ms C/N0 windows, 10 ms coherent sums
+    c.cn0_ep = std::max(1, 100 / c.pms);
+    c.cn0_off = c.pms == 1 ? 30.0 : 10 * std::log10(1000.0 / c.pms);
+    // a pilot carries part of the signal's power: C/N0 is the whole signal's
+    if (d.loop_share < 1) c.cn0_off += 10 * std::log10(1 / d.loop_share);
+    // (the phase lock's free-running 10 ms - a signal whose sign flips more often
+    // than GPS's keeps its sums to the symbols instead once tracking, see loops)
+    c.pli_ep = std::max(1, 10 / c.pms);
+    c.sum_ep = std::max(1, std::min(10 / c.pms, d.sum_epochs));
+    c.sec.code = secondary_code(t.sig, t.prn, d.pilot);   // the loops' component's (the pilot's, if any)
+    c.f_off = t.carrier_hz - rf_;
     c.fc = c.f_int = r.freq;
-    c.fl_len = r.cn0 >= 37 ? 1 : 5;
-    c.code_rate = CHIP_HZ * (1 + c.doppler() / L1_HZ);
-    const double Ls = CODE_LEN / c.code_rate * FS;
+    c.fl_len = r.cn0 >= 37 ? 1 : std::max(1, 5 / c.pms);
+    c.code_rate = c.chip_hz * (1 + c.doppler() / c.carrier_hz);
+    const double Ls = c.chips / c.code_rate * FS;
     // the latest code period that starts with its samples still in the ring
     const double first = static_cast<double>(acq_t0_) + r.code_start;
-    const double target = static_cast<double>(end_) - 2.0 * NS;
+    const double target = static_cast<double>(end_) - 2.0 * period_samples(d);
     const double k = std::max(0.0, std::floor((target - first) / Ls));
     c.t_epoch = first + k * Ls;
     c.st = ChState::PULL_IN;
     c.t_start = 0;
-    c.ms = 0;
-    // its ephemeris from before a loss (checked for its age at the fix)
-    auto es = eph_store_.find(r.prn);
-    if (es != eph_store_.end()) {
-        c.eph = es->second;
-        c.eph_ok = true;
-    }
+    c.ep = 0;
+    c.nav = make_navdec(t.sig, key, t.prn, &ctx);
     char b[160];
-    snprintf(b, sizeof b, "%s acquired: %+.0f Hz Doppler, ~%.0f dB-Hz (peak %.1f x the mean)", prn_name(r.prn).c_str(),
-             r.freq - f_off, r.cn0, r.metric);
+    snprintf(b, sizeof b, "%s acquired: %+.0f Hz Doppler, ~%.0f dB-Hz (peak %.1f x the mean)", sat_name(key).c_str(),
+             r.freq - c.f_off, r.cn0, r.metric);
     c.acq_note = b;   // told once the pull-in succeeded (a false alarm leaves no trace in the event log)
-    log.push_back(b);
+    ctx.log.push_back(b);
 }
 
-bool Receiver::xcorr_suspect(const AcqResult& r) const {
-    // a strong signal's code correlates with another code at -21..-24 dB on
-    // lines a whole kHz apart: a deep search finds them (under ~30 dB-Hz)
+Channel* Receiver::make_room(const Target& t) {
+    if (!sig_def(t.sig).in_pvt) return nullptr;
+    // a satellite that isn't ranging (SBAS, L1C) gives way to one that is: the weakest
+    Channel* v = nullptr;
+    for (auto& c : ch)
+        if (c.st != ChState::IDLE && !c.def->in_pvt && (!v || c.cn0 < v->cn0)) v = &c;
+    // else, with several systems, a system short of its share of the slots
+    // takes one from a system over its share: its weakest satellite without
+    // an ephemeris (it gives the fix nothing yet)
+    if (!v) {
+        std::array<bool, NUM_SYS> sys{};
+        int systems = 0;
+        for (Sig s : sigs_) {
+            const SigDef& d = sig_def(s);
+            if (!d.in_pvt || sys[static_cast<size_t>(d.sys)]) continue;
+            sys[static_cast<size_t>(d.sys)] = true;
+            systems++;
+        }
+        if (systems > 1) {
+            std::array<int, NUM_SYS> n{};
+            for (const auto& c : ch)
+                if (c.st != ChState::IDLE && c.def->in_pvt) n[static_cast<size_t>(c.sys())]++;
+            const int share = max_ch / systems;
+            if (n[static_cast<size_t>(sig_def(t.sig).sys)] < share)
+                for (auto& c : ch)
+                    if (c.st != ChState::IDLE && c.def->in_pvt && n[static_cast<size_t>(c.sys())] > share && !eph_of(c) && (!v || c.cn0 < v->cn0))
+                        v = &c;
+        }
+    }
+    if (v) {
+        ctx.log.push_back(sat_name(v->key) + " dropped: its slot goes to " + sat_name(t.key));
+        v->st = ChState::IDLE;
+    }
+    return v;
+}
+
+bool Receiver::xcorr_suspect(const AcqResult& r, const Target& t) const {
+    // a strong signal's code correlates with another code of its family at
+    // -21..-24 dB on lines a whole code-rate apart (1 kHz for 1 ms): a deep
+    // search finds them (under ~30 dB-Hz); other periods / families: xc_pair
+    const SigDef& d = sig_def(t.sig);
     for (const auto& o : ch) {
-        if (o.st == ChState::IDLE || o.prn == r.prn || o.cn0 < r.cn0 + 10) continue;
+        if (o.st == ChState::IDLE || (o.sig == t.sig && o.prn == t.prn)) continue;
+        double sp, tol, mg;
+        if (!xc_pair(o.pms, o.def->xcorr_db, d.period_ms, d.xcorr_db, 30, 10, &sp, &tol, &mg) || o.cn0 < r.cn0 + mg) continue;
         const double df = r.freq - o.fc;
-        if (std::fabs(df - 1000 * std::round(df / 1000)) < 30) return true;
+        if (std::fabs(df - sp * std::round(df / sp)) < tol) return true;
     }
     return false;
 }
@@ -880,17 +1225,17 @@ void Receiver::housekeeping() {
         if (c.st == ChState::IDLE) continue;
         if (c.low_ms > LOSS_MS) {
             char b[96];
-            snprintf(b, sizeof b, "%s lost (C/N0 %.0f dB-Hz)", prn_name(c.prn).c_str(), c.cn0);
-            if (c.acq_note.empty()) notes.push_back(b);   // (a pull-in that never succeeded: only the debug log)
-            else log.push_back(b);
-            retry_at_[static_cast<size_t>(slot(c.prn))] = now + 500;
+            snprintf(b, sizeof b, "%s lost (C/N0 %.0f dB-Hz)", sat_name(c.key).c_str(), c.cn0);
+            if (c.acq_note.empty()) ctx.notes.push_back(b);   // (a pull-in that never succeeded: only the debug log)
+            else ctx.log.push_back(b);
+            retry_at_[tkey(c.sig, c.prn)] = now + 500;
             // a satellite that was tracked is searched for first, around its
             // Doppler, for 4 s (dozens of tries; while any such is waiting the
             // passes don't run - 30 s held back the satellites a new signal
             // brought at other Dopplers: the debug playback switching scenes)
             if (c.st == ChState::TRACK) {
-                reacq_.push_back({c.prn, c.fc, now + 4000});
-                if (!c.sbas) loss_ms_.push_back(now);
+                reacq_.push_back({{c.sig, c.prn, c.key, c.carrier_hz}, c.fc, now + 4000});
+                if (c.def->in_pvt) loss_ms_.push_back(now);
             }
             c.st = ChState::IDLE;
         }
@@ -902,212 +1247,270 @@ void Receiver::housekeeping() {
     while (!loss_ms_.empty() && now - loss_ms_.front() > 2000) loss_ms_.pop_front();
     if (loss_ms_.size() >= 3) {
         loss_ms_.clear();
-        if (acq_pass_ >= 1) {
-            acq_pass_ = 0;
-            pass0_next_ = 1;
-            acq_active_ = false;
-            acq_next_pass_ms_ = now;
-            acq_want_ = 0;
-        }
+        bool any = false;
+        for (auto& L : lists_)
+            if (L.pass >= 1) {
+                L.pass = 0;
+                L.pass0_next = 1;
+                L.active = false;
+                L.next_pass_ms = now;
+                any = true;
+            }
+        if (any) acq_want_ = 0;
     }
-    // the same PRN twice, and cross-correlation: a channel 18 dB under another
-    // whose Doppler is a whole number of kHz away, for half a second (a
-    // jammer switching on dents C/N0 for a moment)
+    // the same satellite twice, and cross-correlation: a channel 18 dB under
+    // another whose Doppler is a whole number of code rates (1 kHz) away, for
+    // half a second (a jammer switching on dents C/N0 for a moment); other
+    // periods / code families: their lines and level (xc_pair)
     for (auto& a : ch) {
         if (a.st == ChState::IDLE) continue;
         bool xc = false;
         for (auto& b : ch) {
             if (&a == &b || b.st == ChState::IDLE || b.cn0 == 0 || a.cn0 == 0) continue;
-            if (a.prn == b.prn && a.cn0 < b.cn0) {
+            if (a.sig == b.sig && a.prn == b.prn && a.cn0 < b.cn0) {
                 a.st = ChState::IDLE;
                 break;
             }
+            double sp, tol, mg;
+            if (!xc_pair(b.pms, b.def->xcorr_db, a.pms, a.def->xcorr_db, 40, 18, &sp, &tol, &mg)) continue;
             // (a false lock happens at the acquisition: only young channels)
             const double df = a.fc - b.fc;
-            const double r = std::fabs(df - 1000 * std::round(df / 1000));
-            if (a.ms < 3000 && r < 40 && a.cn0 < b.cn0 - 18) {
+            const double r = std::fabs(df - sp * std::round(df / sp));
+            if (a.ms() < 3000 && r < tol && a.cn0 < b.cn0 - mg) {
                 xc = true;
-                if (a.xc_ms0 == 0) a.xc_ms0 = a.ms;
-                if (a.ms - a.xc_ms0 >= 500) {
-                    (a.acq_note.empty() ? notes : log).push_back(prn_name(a.prn) + " dropped: a cross-correlation of " + prn_name(b.prn));
-                    retry_at_[static_cast<size_t>(slot(a.prn))] = now + 20000;
+                if (a.xc_ep0 == 0) a.xc_ep0 = a.ep;
+                if ((a.ep - a.xc_ep0) * static_cast<uint64_t>(a.pms) >= 500) {
+                    (a.acq_note.empty() ? ctx.notes : ctx.log).push_back(sat_name(a.key) + " dropped: a cross-correlation of " + sat_name(b.key));
+                    retry_at_[tkey(a.sig, a.prn)] = now + 20000;
                     a.st = ChState::IDLE;
                 }
                 break;
             }
         }
-        if (!xc) a.xc_ms0 = 0;
+        if (!xc) a.xc_ep0 = 0;
     }
 }
 
 void Receiver::acquisition() {
     const double now = now_ms();
-    // the CPU budget, in FFTs per second of input: 6x for the first two
+    if (lists_.empty()) {   // nothing searchable in the VFO's band
+        acq_credit_end_ = end_;
+        acq_want_ = 0;
+        return;
+    }
+    // the CPU budget, in FFTs per second of input: 6x for a list's first two
     // passes and while fewer than 4 satellites are tracked (a cold start: the
-    // sooner a satellite is tracked, the sooner its subframe 1 comes)
+    // sooner a satellite is tracked, the sooner its subframe 1 comes). Several
+    // lists share it by their acq_share, each saving up its own credit
     int ntrk = 0;
-    for (const auto& c : ch) ntrk += c.st != ChState::IDLE && !c.sbas;
-    const double budget = (acq_pass_ < 2 || ntrk < 4) ? 6 * acq_budget : acq_budget;
-    acq_credit_ += static_cast<double>(end_ - acq_credit_end_) / FS * budget;
+    for (const auto& c : ch) ntrk += c.st != ChState::IDLE && c.def->in_pvt;
+    const bool solo = lists_.size() == 1;
+    double shares = 0;
+    for (const auto& L : lists_) shares += L.share;
+    const double dt = static_cast<double>(end_ - acq_credit_end_) / FS;
     acq_credit_end_ = end_;
-    acq_credit_ = std::min(acq_credit_, std::max(2 * budget, 12000.0));   // (the largest search fits)
-    // passes over the PRNs not tracked (SBAS from the second pass); between the
-    // deep ones a quick 8 x 1 ms sweep at least every 30 s (a satellite rising:
-    // found in a second, not after the next ~100 s deep pass)
-    if (!acq_active_ && now >= acq_next_pass_ms_) {
-        if (acq_pass_ >= 2 && now - shallow_ms_ >= 30000) {
-            acq_pass_ = 0;
-            pass0_next_ = 2;
+    for (auto& L : lists_) {
+        double budget = (L.pass < 2 || ntrk < 4) ? 6 * acq_budget : acq_budget;
+        if (!solo) budget *= L.share / shares;
+        L.credit += dt * budget;
+        L.credit = std::min(L.credit, std::max(2 * budget, std::max(12000.0, 1.1 * L.max_cost)));   // (its largest search fits)
+    }
+    // each list's passes over its satellites not tracked (SBAS from the second
+    // pass); between the deep ones a quick sweep at least every 30 s (a
+    // satellite rising: found in a second, not after the next ~100 s deep pass)
+    for (auto& L : lists_) {
+        if (!L.active && now >= L.next_pass_ms) {
+            if (L.pass >= 2 && now - L.shallow_ms >= 30000) {
+                L.pass = 0;
+                L.pass0_next = 2;
+            }
+            if (L.pass == 0) L.shallow_ms = now;
+            L.left.clear();
+            for (const Target& t : L.targets)
+                if (L.pass >= sig_def(t.sig).acq_from_pass && !tracked(t.prn, t.sig) && retry_ok(t, now)) L.left.push_back(t);
+            L.i = 0;
+            L.active = true;
         }
-        if (acq_pass_ == 0) shallow_ms_ = now;
-        acq_list_.clear();
-        for (int p = 1; p <= NUM_GPS; p++)
-            if (!tracked(p) && retry_at_[static_cast<size_t>(slot(p))] <= now) acq_list_.push_back(p);
-        if (sbas && acq_pass_ >= 1)
-            for (int p = 120; p <= 158; p++)
-                if (!tracked(p) && retry_at_[static_cast<size_t>(slot(p))] <= now) acq_list_.push_back(p);
-        acq_i_ = 0;
-        acq_active_ = true;
+        if (L.active && L.i >= L.left.size()) {
+            L.active = false;
+            acq_stats.passes++;
+            L.next_pass_ms = now + (L.pass == 0 ? 200 : L.pass == 1 ? 1000 : 3000);
+            L.pass = L.pass == 0 ? L.pass0_next : std::min(L.pass + 1, 2);
+        }
     }
-    if (acq_active_ && acq_i_ >= acq_list_.size()) {
-        acq_active_ = false;
-        acq_stats.passes++;
-        acq_next_pass_ms_ = now + (acq_pass_ == 0 ? 200 : acq_pass_ == 1 ? 1000 : 3000);
-        acq_pass_ = acq_pass_ == 0 ? pass0_next_ : std::min(acq_pass_ + 1, 2);
-    }
-    // blocks x coherent ms: 8 x 1 (strong satellites, quickly), 8 x 4 (~33
-    // dB-Hz), then 8 x 10 over and over (the deep search, ~29 dB-Hz: weak
-    // satellites, low ones, the R820T's noise figure at L-band)
-    const int K = 8;
-    const int Kc = acq_pass_ == 0 ? 1 : acq_pass_ == 1 ? 4 : 10;
     // the band the satellites can be in: +-10 kHz, or +-5 kHz (a static
     // receiver's Doppler) around the receiver oscillator's offset once a fix
     // or a satellite's ephemeris gave it
     const bool clk = std::isfinite(clock_hz);
-    const double center = clk ? f_off - clock_hz : f_off;
     const double span = clk ? 5000 : 10000;
     // first the satellites lost a moment ago: 10 ms, +-1 kHz around their Doppler
-    reacq_.erase(std::remove_if(reacq_.begin(), reacq_.end(), [&](const Reacq& r) { return r.until < now || tracked(r.prn); }),
+    reacq_.erase(std::remove_if(reacq_.begin(), reacq_.end(), [&](const Reacq& r) { return r.until < now || tracked(r.t.prn, r.t.sig); }),
                  reacq_.end());
     if (!reacq_.empty()) {
-        constexpr int KR = 10;
-        const double age_r = static_cast<double>(end_ - acq_t0_) / FS;
-        if (acq_want_ != KR || (acq_k_ >= acq_want_ && age_r > ACQ_MAX_AGE_S)) {
-            acq_want_ = KR;
-            acq_k_ = 0;
-            acq_buf_.clear();
-            acq_buf_.reserve(static_cast<size_t>(KR) * NS);
+        const Reacq r = reacq_.front();
+        AcqList* LR = list_of(r.t.sig);
+        if (!LR) {
+            reacq_.erase(reacq_.begin());
             return;
         }
-        if (acq_k_ < acq_want_) return;
-        const double cost = Acquirer::cost(KR, 1000, 1);
-        if (acq_credit_ < cost) return;
-        acq_credit_ -= cost;
-        const Reacq r = reacq_.front();
+        const SigDef& d = sig_def(r.t.sig);
+        const int ns = period_samples(d);
+        const int KR = std::max(1, 10 / d.period_ms);
+        const size_t want = static_cast<size_t>(KR) * static_cast<size_t>(ns);
+        const double age_r = static_cast<double>(end_ - acq_t0_) / FS;
+        if (acq_want_ != want || (acq_buf_.size() >= acq_want_ && age_r > ACQ_MAX_AGE_S)) {
+            acq_want_ = want;
+            acq_buf_.clear();
+            acq_buf_.reserve(want);
+            return;
+        }
+        if (acq_buf_.size() < acq_want_) return;
+        const double cost = Acquirer::cost(KR, 1000, 1, ns, Acquirer::components(r.t.sig));
+        if (LR->credit < cost) return;
+        LR->credit -= cost;
         reacq_.erase(reacq_.begin());
         AcqResult a;
-        acq_.search(r.prn, acq_buf_.data(), KR, r.fc, 1000, &a);
+        acq_.search(r.t.sig, r.t.prn, acq_buf_.data(), KR, r.fc, 1000, &a);
         acq_stats.searched++;
-        if (a.found && a.second_ratio > 1.15 && !xcorr_suspect(a)) {
+        if (a.found && a.second_ratio > 1.15 && !xcorr_suspect(a, r.t)) {
             acq_stats.found++;
-            start_channel(a);
+            start_channel(a, r.t);
         } else {
             reacq_.push_back(r);   // again, until it expires
         }
         return;
     }
-    // between passes: a second-signal search of a tracked GPS satellite (spoofing check)
-    if (!acq_active_ && second_prn_ < 0 && now >= second_next_ms_ && acq_pass_ >= 2) {
+    // between the first list's passes: a second-signal search of a tracked
+    // ranging satellite (spoofing check)
+    const AcqList& L0 = lists_[0];
+    if (!L0.active && !second_on_ && now >= second_next_ms_ && L0.pass >= 2) {
         std::vector<const Channel*> cand;
         for (const auto& c : ch)
-            if (c.st == ChState::TRACK && !c.sbas && c.cn0 > 30) cand.push_back(&c);
+            if (c.st == ChState::TRACK && c.def->in_pvt && c.cn0 > 30) cand.push_back(&c);
         if (!cand.empty()) {
-            second_prn_ = cand[second_rr_++ % cand.size()]->prn;
+            const Channel* c = cand[second_rr_++ % cand.size()];
+            second_on_ = true;
+            second_prn_ = c->prn;
+            second_sig_ = c->sig;
             second_next_ms_ = now + SECOND_EVERY_MS;
         }
     }
-    if (!acq_active_ && second_prn_ < 0) {
+    // the next satellite of a pass and its search (SBAS - geostationary,
+    // seldom weak - keeps the 1 ms one); its block is only collected once the
+    // credit for its search is there (it is searched right after). Several
+    // lists: in turn, one whose credit isn't there yet waits without holding
+    // the others back; one list: as the GPS receiver this was (it waits, and
+    // the second-signal search only runs between its passes)
+    AcqList* L = nullptr;
+    size_t Lj = 0;
+    Target tg;
+    int Kp = 20, Kcp = 1, ns = NS, comps = 1;
+    for (size_t q = 0; q < lists_.size() && !L; q++) {
+        const size_t j = (turn_ + q) % lists_.size();
+        AcqList& A = lists_[j];
+        if (!A.active) continue;
+        while (A.i < A.left.size() && tracked(A.left[A.i].prn, A.left[A.i].sig)) A.i++;
+        if (A.i >= A.left.size()) {
+            if (solo) return;
+            continue;
+        }
+        const Target& t = A.left[A.i];
+        const SigDef& d = sig_def(t.sig);
+        int k, kc;
+        pass_params(A.pass, d, &k, &kc);
+        const int n = period_samples(d), nc = Acquirer::components(t.sig);
+        if (A.credit < Acquirer::cost(k, span, kc, n, nc)) {
+            if (solo) {
+                acq_want_ = 0;
+                return;
+            }
+            continue;
+        }
+        L = &A;
+        Lj = j;
+        tg = t;
+        Kp = k;
+        Kcp = kc;
+        ns = n;
+        comps = nc;
+    }
+    if (!L && !second_on_) {
         acq_want_ = 0;
         return;
     }
-    // the next PRN of the pass and its search (SBAS - geostationary, seldom
-    // weak - keeps the 1 ms one); its block is only collected once the credit
-    // for its search is there (it is searched right after)
-    int prn = 0, Kp = 20, Kcp = 1;
-    if (acq_active_) {
-        while (acq_i_ < acq_list_.size() && tracked(acq_list_[acq_i_])) acq_i_++;
-        if (acq_i_ >= acq_list_.size()) return;
-        prn = acq_list_[acq_i_];
-        Kp = acq_pass_ >= 1 && is_sbas(prn) ? 20 : K;
-        Kcp = acq_pass_ >= 1 && is_sbas(prn) ? 1 : Kc;
-        if (acq_credit_ < Acquirer::cost(Kp, span, Kcp)) {
-            acq_want_ = 0;
-            return;
-        }
+    if (!L) {
+        ns = period_samples(sig_def(second_sig_));
+        comps = Acquirer::components(second_sig_);
     }
-    // collect a block of Kw ms (searched for at most ACQ_MAX_AGE_S)
-    const int Kw = acq_active_ ? Kp * Kcp : 20;   // ms
+    // collect a block of Kw code periods (searched for at most ACQ_MAX_AGE_S)
+    const int Kw = L ? Kp * Kcp : std::max(1, 20 / sig_def(second_sig_).period_ms);
+    const size_t want = static_cast<size_t>(Kw) * static_cast<size_t>(ns);
     const double age_s = static_cast<double>(end_ - acq_t0_) / FS;
-    if (acq_want_ != Kw || (acq_k_ >= acq_want_ && age_s > ACQ_MAX_AGE_S)) {
-        acq_want_ = Kw;
-        acq_k_ = 0;
+    if (acq_want_ != want || (acq_buf_.size() >= acq_want_ && age_s > ACQ_MAX_AGE_S)) {
+        acq_want_ = want;
         acq_buf_.clear();
-        acq_buf_.reserve(static_cast<size_t>(Kw) * NS);
+        acq_buf_.reserve(want);
         return;
     }
-    if (acq_k_ < acq_want_) return;
-    if (acq_active_) {
-        const double cost = Acquirer::cost(Kp, span, Kcp);
-        if (acq_credit_ < cost) return;
-        acq_i_++;
-        acq_credit_ -= cost;
+    if (acq_buf_.size() < acq_want_) return;
+    if (L) {
+        const double cost = Acquirer::cost(Kp, span, Kcp, ns, comps);
+        if (L->credit < cost) return;
+        L->i++;
+        L->credit -= cost;
+        turn_ = (Lj + 1) % lists_.size();
         AcqResult r;
-        acq_.search(prn, acq_buf_.data(), Kp, center, span, &r, -1, 3.5, Kcp);
+        acq_.search(tg.sig, tg.prn, acq_buf_.data(), Kp, centre_of(tg), span, &r, -1, 3.5, Kcp);
         acq_stats.searched++;
-        if (r.found && r.second_ratio > 1.15 && !xcorr_suspect(r)) {
+        if (r.found && r.second_ratio > 1.15 && !xcorr_suspect(r, tg)) {
             acq_stats.found++;
-            start_channel(r);
-        } else if (acq_pass_ >= 2) {
-            retry_at_[static_cast<size_t>(slot(prn))] = now + (is_sbas(prn) ? 60000 : 20000);
+            start_channel(r, tg);
+        } else if (L->pass >= 2) {
+            retry_at_[tkey(tg.sig, tg.prn)] = now + sig_def(tg.sig).retry_ms;
         }
         return;
     }
     // the second-signal search: the tracked signal's code phase masked out
     const Channel* c = nullptr;
     for (const auto& q : ch)
-        if (q.st == ChState::TRACK && q.prn == second_prn_) c = &q;
-    if (!c) {
-        second_prn_ = -1;
+        if (q.st == ChState::TRACK && q.sig == second_sig_ && q.prn == second_prn_) c = &q;
+    AcqList* L2 = list_of(second_sig_);
+    if (!c || !L2) {
+        second_on_ = false;
         return;
     }
     const double span2 = 1500;
-    const double cost = Acquirer::cost(20, span2, 1);
-    if (acq_credit_ < cost) return;
-    acq_credit_ -= cost;
-    const double Ls = CODE_LEN / c->code_rate * FS;
+    const double cost = Acquirer::cost(Kw, span2, 1, ns, comps);
+    if (L2->credit < cost) return;
+    L2->credit -= cost;
+    const double Ls = c->chips / c->code_rate * FS;
     const double x = c->t_epoch - static_cast<double>(acq_t0_);
     const double code0 = x - std::floor(x / Ls) * Ls;
     AcqResult r;
-    acq_.search(second_prn_, acq_buf_.data(), 20, c->fc, span2, &r, code0, 4.0);
+    acq_.search(c->sig, c->prn, acq_buf_.data(), Kw, c->fc, span2, &r, code0, 4.0);
     Second s;
-    s.prn = second_prn_;
+    s.key = c->key;
+    s.sig = c->sig;
     s.t = time_of(static_cast<double>(end_));
     s.cn0 = r.cn0;
     s.cn0_main = c->cn0;
     double dc = r.code_start - code0;
-    dc -= NS * std::round(dc / NS);
-    s.dcode_chips = dc * CODE_LEN / NS;
+    dc -= ns * std::round(dc / ns);
+    s.dcode_chips = dc * c->chips / ns;
     s.dfreq = r.freq - c->fc;
-    // within 18 dB of the tracked one (its own correlation sidelobes are -24 dB)
-    s.found = r.found && r.cn0 >= c->cn0 - 18;
+    // within 18 dB of the tracked one (its own correlation sidelobes are -24 dB;
+    // a longer code's lower)
+    s.found = r.found && r.cn0 >= c->cn0 - (18 + (c->def->xcorr_db - 21));
     // and not a cross-correlation of another, far stronger signal
     for (const auto& o : ch) {
-        if (o.st == ChState::IDLE || o.prn == second_prn_) continue;
+        if (o.st == ChState::IDLE || (o.sig == c->sig && o.prn == c->prn)) continue;
+        double sp, tol, mg;
+        if (!xc_pair(o.pms, o.def->xcorr_db, c->pms, c->def->xcorr_db, 60, 15, &sp, &tol, &mg)) continue;
         const double df = r.freq - o.fc;
-        if (std::fabs(df - 1000 * std::round(df / 1000)) < 60 && o.cn0 > r.cn0 + 15) s.found = false;
+        if (std::fabs(df - sp * std::round(df / sp)) < tol && o.cn0 > r.cn0 + mg) s.found = false;
     }
     seconds.push_back(s);
-    second_prn_ = -1;
+    second_on_ = false;
 }
 
 }  // namespace gnss

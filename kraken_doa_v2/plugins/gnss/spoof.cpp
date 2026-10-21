@@ -46,6 +46,7 @@ void Spoof::reset() {
     jam_.clear();
     levels_.clear();
     pc_t_ = -1;
+    systime_t_ = -1;
     pos_bad_s_ = 0;
     dist_m_ = -1;
     clk_jump_t_ = drift_jump_t_ = -1;
@@ -65,17 +66,17 @@ void Spoof::flag(const std::string& key, int weight, const std::string& text) {
 }
 
 void Spoof::second_signal(const Receiver::Second& s) {
-    SatInfo& v = sats_[s.prn];
-    v.prn = s.prn;
+    SatInfo& v = sats_[s.key];
+    v.key = s.key;
     if (s.found) {
         v.second = s;
         v.second_t = s.t;
     }
 }
 
-void Spoof::add_signature(int prn, const std::vector<cd>& R, int m, double cn0, double t, bool clean) {
-    SatInfo& v = sats_[prn];
-    v.prn = prn;
+void Spoof::add_signature(int key, const std::vector<cd>& R, int m, double cn0, double t, bool clean) {
+    SatInfo& v = sats_[key];
+    v.key = key;
     std::vector<cd> u;
     const double q = main_vec(R, m, &u);
     double lam = 0;   // u^H R u
@@ -96,13 +97,13 @@ void Spoof::add_signature(int prn, const std::vector<cd>& R, int m, double cn0, 
     v.sig_q = main_vec(v.S, m, &v.u);
 }
 
-bool Spoof::signature_ok(int prn) const {
-    auto it = sats_.find(prn);
+bool Spoof::signature_ok(int key) const {
+    auto it = sats_.find(key);
     return it != sats_.end() && it->second.last_ok;
 }
 
-const SatInfo* Spoof::sat(int prn) const {
-    auto it = sats_.find(prn);
+const SatInfo* Spoof::sat(int key) const {
+    auto it = sats_.find(key);
     return it == sats_.end() ? nullptr : &it->second;
 }
 
@@ -131,6 +132,24 @@ void Spoof::fix(const Fix& f, double t_s, const Fix* prev, double prev_t_s) {
 void Spoof::pc_clock(double diff_s, double t) {
     pc_diff_ = diff_s;
     pc_t_ = t;
+}
+
+void Spoof::system_time(const std::string& what, double t) {
+    systime_ = what;
+    systime_t_ = t;
+}
+
+void Spoof::rekey(int old_key, int new_key) {
+    auto it = sats_.find(old_key);
+    if (it == sats_.end()) return;
+    if (!sats_.count(new_key)) {
+        SatInfo v = it->second;
+        v.key = new_key;
+        sats_[new_key] = v;
+    }
+    sats_.erase(old_key);
+    for (int& k : group_)
+        if (k == old_key) k = new_key;
 }
 
 void Spoof::spatial(int m) {
@@ -188,8 +207,8 @@ void Spoof::spatial(int m) {
     group_cov_.assign(static_cast<size_t>(m * m), 0.0);
     std::string names;
     for (size_t i : best) {
-        group_.push_back(c[i]->prn);
-        names += (names.empty() ? "" : " ") + prn_name(c[i]->prn);
+        group_.push_back(c[i]->key);
+        names += (names.empty() ? "" : " ") + sat_name(c[i]->key);
         for (size_t k = 0; k < group_cov_.size(); k++) group_cov_[k] += c[i]->S[k] / std::max(1.0, c[i]->sig_n);
     }
     for (size_t i : best) {
@@ -217,21 +236,29 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
     else
         for (const auto& c : rx.ch) {
             double tt;
-            if (c.st == ChState::TRACK && rx.tx_time(c, c.t_epoch, &tt)) tg = std::max(tg, tt + 0.075);
+            if (c.st == ChState::TRACK && rx.tx_time(c, c.t_epoch, &tt)) {
+                const double g = sys_to_gpst(c.sys(), tt, rx.ctx.tr);
+                if (std::isfinite(g)) tg = std::max(tg, g + 0.075);
+            }
         }
     std::map<int, const Channel*> live;
     for (const auto& c : rx.ch)
-        if (c.st != ChState::IDLE) live[c.prn] = &c;
+        if (c.st != ChState::IDLE) {
+            // a satellite tracked on two signals (L1C + C/A): its ranging one
+            auto it = live.find(c.key);
+            if (it == live.end() || (!it->second->def->in_pvt && c.def->in_pvt)) live[c.key] = &c;
+        }
     // per satellite: its predicted direction and sub-satellite point, C/N0 history
     for (auto& [p, ch] : live) {
         SatInfo& v = sats_[p];
-        v.prn = p;
+        v.key = p;
         v.below = v.dop_bad = v.raim = false;
-        v.time_jumps = ch->time_jumps;
-        if (ch->eph_ok && tg >= 0) {
+        v.time_jumps = ch->nav ? ch->nav->time_jumps : 0;
+        const Eph* eph = rx.eph_of(*ch);
+        if (eph && tg >= 0) {
             Vec3 s;
             double dt;
-            sat_pos(ch->eph, tg - 0.075, &s, &dt);
+            sat_pos(*eph, gpst_to_sys(ch->sys(), tg - 0.075, rx.ctx.tr), &s, &dt);
             double la, lo, h;
             ecef_to_lla(s, &la, &lo, &h);
             v.sub_lat = la;
@@ -249,7 +276,7 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
             while (!v.cn0.empty() && t - v.cn0.front().first > 120) v.cn0.pop_front();
             // the best level of the last minutes (decays 0.5 dB / min)
             v.best = std::max(v.best - 0.5 / 60, ch->cn0);
-            if (ch->ms >= 5000 && ch->low_ms == 0) {
+            if (ch->ms() >= 5000 && ch->low_ms == 0) {
                 v.lvl.push_back({t, ch->cn0});
                 while (t - v.lvl.front().first > 60) v.lvl.pop_front();
             }
@@ -285,7 +312,7 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
     spatial(m);
     if (!group_.empty()) {
         std::string names;
-        for (int p : group_) names += (names.empty() ? "" : ", ") + prn_name(p);
+        for (int p : group_) names += (names.empty() ? "" : ", ") + sat_name(p);
         std::string txt = names + " arrive from ONE direction (spatial signatures " + fmt("%.2f alike", group_rho_) + ")";
         if (group_sep_ > 0) txt += fmt(" though from the sky they would be %.0f°+ apart", group_sep_);
         txt += " - a transmitter on the ground, not satellites";
@@ -297,7 +324,7 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
         int n = 0;
         for (const auto& [p, v] : sats_)
             if (live.count(p) && v.second_t >= 0 && t - v.second_t < SECOND_HOLD_S) {
-                names += (names.empty() ? "" : ", ") + prn_name(p) +
+                names += (names.empty() ? "" : ", ") + sat_name(p) +
                          fmt(" (%+.1f chips", v.second.dcode_chips) + fmt(", %+.0f Hz", v.second.dfreq) +
                          fmt(", %.0f dB-Hz", v.second.cn0) + ")";
                 n++;
@@ -320,7 +347,7 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
         int n = 0;
         for (const auto& [p, v] : sats_)
             if (live.count(p) && v.below) {
-                names += (names.empty() ? "" : ", ") + prn_name(p) + fmt(" (%.0f°)", v.el);
+                names += (names.empty() ? "" : ", ") + sat_name(p) + fmt(" (%.0f°)", v.el);
                 n++;
             }
         if (n) flag("horizon", 3, "received though below the horizon: " + names);
@@ -336,9 +363,9 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
             int nd = 0;
             for (const auto& q : *meas)
                 if (q.used && std::fabs(q.dop_resid) > 25) {
-                    dn += (dn.empty() ? "" : ", ") + prn_name(q.prn) + fmt(" (%+.0f Hz)", q.dop_resid);
+                    dn += (dn.empty() ? "" : ", ") + sat_name(q.key) + fmt(" (%+.0f Hz)", q.dop_resid);
                     nd++;
-                    auto it = sats_.find(q.prn);
+                    auto it = sats_.find(q.key);
                     if (it != sats_.end()) it->second.dop_bad = true;
                 }
             if (nd) flag("doppler", nd >= 2 ? 2 : 1, "Doppler that doesn't fit the others: " + dn);
@@ -346,7 +373,7 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
         if (f->excluded) {
             auto it = sats_.find(f->excluded);
             if (it != sats_.end()) it->second.raim = true;
-            names = prn_name(f->excluded) + fmt(" (%+.0f m)", f->excluded_resid);
+            names = sat_name(f->excluded) + fmt(" (%+.0f m)", f->excluded_resid);
             n = 1;
         }
         if (n) flag("raim", 1, "a satellite inconsistent with the others (RAIM): " + names);
@@ -359,12 +386,12 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
         std::string names, big;
         int n = 0;
         for (const auto& [p, c] : live)
-            if (c->time_jumps > 0 && t - c->last_sf_t < 60) {
-                if (std::fabs(c->last_jump_s) >= 1) {
-                    big = fmt("%+.1f s", c->last_jump_s);
+            if (c->nav && c->nav->time_jumps > 0 && t - c->nav->last_frame_t < 60) {
+                if (std::fabs(c->nav->last_jump_s) >= 1) {
+                    big = fmt("%+.1f s", c->nav->last_jump_s);
                     continue;
                 }
-                names += (names.empty() ? "" : ", ") + prn_name(p) + fmt(" (%+.3f s)", c->last_jump_s);
+                names += (names.empty() ? "" : ", ") + sat_name(p) + fmt(" (%+.3f s)", c->nav->last_jump_s);
                 n++;
             }
         const bool clk = clk_jump_t_ >= 0 && t - clk_jump_t_ < 30;
@@ -378,6 +405,8 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
         if (drift_jump_t_ >= 0 && t - drift_jump_t_ < 30)
             flag("drift", 1, fmt("the receiver clock's drift jumped %+.3f ppm", drift_jump_));
     }
+    // 6b. one system's time against the others' (the inter-system biases are ns .. us)
+    if (systime_t_ >= 0 && t - systime_t_ < 30) flag("systime", 2, systime_ + " - one system's time is faked or misread");
     // 7. GPS time against this PC's clock
     if (pc_t_ >= 0 && t - pc_t_ < 5 && std::fabs(pc_diff_) > 2) {
         const double a = std::fabs(pc_diff_);
@@ -388,7 +417,7 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
     // 8. C/N0: unusually strong, or all alike
     std::vector<double> cn;
     for (const auto& [p, c] : live)
-        if (c->st == ChState::TRACK && !c->sbas && c->cn0 > 25) cn.push_back(c->cn0);
+        if (c->st == ChState::TRACK && c->def->in_pvt && c->cn0 > 25) cn.push_back(c->cn0);
     if (cn.size() >= 4) {
         int strong = 0;
         double mean = 0, var = 0;
@@ -482,7 +511,7 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
     {
         std::string names;
         for (const auto& [p, c] : live)
-            if (c->eph_mismatch > 0) names += (names.empty() ? "" : ", ") + prn_name(p);
+            if (c->nav && c->nav->eph_mismatch > 0) names += (names.empty() ? "" : ", ") + sat_name(p);
         if (!names.empty()) flag("ephemeris", 2, "ephemeris changed without a new issue of data: " + names);
     }
     // 11. a weak coherent signal in the band while satellites are tracked
@@ -535,8 +564,8 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
     }
 }
 
-std::string Spoof::sat_flags(int prn) const {
-    auto it = sats_.find(prn);
+std::string Spoof::sat_flags(int key) const {
+    auto it = sats_.find(key);
     if (it == sats_.end()) return "";
     const SatInfo& v = it->second;
     std::string f;
@@ -550,9 +579,9 @@ std::string Spoof::sat_flags(int prn) const {
     return f.empty() ? "ok" : f;
 }
 
-std::vector<std::pair<std::string, std::string>> Spoof::sat_detail(int prn) const {
+std::vector<std::pair<std::string, std::string>> Spoof::sat_detail(int key) const {
     std::vector<std::pair<std::string, std::string>> d;
-    auto it = sats_.find(prn);
+    auto it = sats_.find(key);
     if (it == sats_.end()) return d;
     const SatInfo& v = it->second;
     if (v.alike) d.push_back({"⚠ Same direction as", v.alike_with});

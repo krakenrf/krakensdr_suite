@@ -1,4 +1,4 @@
-# GPS L1 C/A decoder + jamming / spoofing monitor (`gps`)
+# GNSS receiver (GPS L1 C/A today) + jamming / spoofing monitor (`gnss`)
 
 A software GPS receiver for the KrakenSDR: the L1 C/A signal on 1575.42 MHz
 at the VFO's full 2.4 MHz (picking the decoder tunes the VFO and the
@@ -163,7 +163,9 @@ signature test leaves pairs close in the sky out by their ephemeris.
 
 | key | default | |
 |---|---|---|
+| `band` | auto | the band the VFO sits on: auto (the band the VFO is in, else L1 1575.42 MHz), L1, B1I (BeiDou 1561.098 MHz), G1 (GLONASS channels k = -2..+1, 1601.719 MHz), L5 (NavIC 1176.45 MHz) - the plugin asks the host to tune there |
 | `anti_jam` | 1 | notches + power inversion (above) |
+| `gps`, `gal`, `bds`, `qzss`, `glo`, `irn` | 1 | search that system's satellites (only GPS is decoded so far; the others need their code / message modules) |
 | `sbas` | 1 | also search SBAS PRN 120-158 (tracked, C/N0, bearing; their data isn't decoded) |
 | `pc_clock` | 1 | the PC clock check (turn off for recordings / the debug playback) |
 | `sats_map` | 1 | the sub-satellite points on the map |
@@ -172,19 +174,29 @@ signature test leaves pairs close in the sky out by their ephemeris.
 
 ## Files
 
-`gps.hpp` constants, C/A + SBAS codes (IS-GPS-200 Table 3-Ia / RTCA DO-229
-G2 delays), WGS 84 · `nav.cpp` LNAV parity / fields / encoder, orbit, clock,
-Klobuchar, troposphere · `acq.cpp` parallel code-phase search (pffft, 1-10
-ms coherent) · `receiver.cpp` rings, notches, antenna covariance + power
-inversion, tracking, bits, subframes, acquisition scheduling (passes 8 x 1 /
-8 x 4 / 8 x 10 ms, priority re-acquisition near the last Doppler, the
-second-signal search), the captures (every antenna's prompt) ·
-`pvt.cpp` least squares, DOP, RAIM, velocity · `monitor.cpp` the band ·
+`gnss.hpp` constants, the systems and satellite keys / names (G05, S122,
+E11, C30, J01, R07, I05), WGS 84 · `signals.cpp` the signal table (every
+system's L1 / B1I / G1 / L5 signals: carrier, code, period, modulation),
+the bands, the code and self-test registries · `codes_gps.cpp` GPS C/A +
+SBAS codes (IS-GPS-200 Table 3-Ia / RTCA DO-229 G2 delays) + their
+self-test · `replica.cpp` band-limited replica tables (BOC(1,1) / BPSK(2) at
++-1.2 MHz) · `eph.cpp` ephemerides of every system (Kepler, BeiDou GEO,
+GLONASS Runge-Kutta), system times, Klobuchar, troposphere ·
+`navdec.cpp` the navigation decoder interface + registry · `nav_lnav.cpp`
+GPS / QZSS LNAV: parity / fields / encoder, bit + frame sync, ephemeris
+collector · `acq.cpp` parallel code-phase search (pffft, any code period,
+1-10 periods coherent) · `receiver.cpp` rings, notches, antenna covariance +
+power inversion, tracking (hard chips and band-limited), acquisition
+scheduling over the band's signals (passes 8 x 1 / 8 x 4 / 8 x 10 ms,
+priority re-acquisition near the last Doppler, the second-signal search),
+the captures (every antenna's prompt) · `pvt.cpp` least squares with a
+receiver clock per system, DOP, RAIM, velocity · `monitor.cpp` the band ·
 `spoof.cpp` the checks · `linalg.hpp` Hermitian Jacobi / solve ·
-`decoder.cpp` the plugin · `tools/gps_gen.cpp` the test scenes ·
-`tools/testsignals.json` the debug playback's entries.
+`decoder.cpp` the plugin · `tools/gnss_gen.cpp` the test scenes ·
+`tools/testsignals.json` the debug playback's entries. Self-tests (ICD
+check values): `GNSS_SELFTEST=1 decoder --file ...` prints them to stderr.
 
-`tools/gps_gen.cpp OUT.cu8 --lat L --lon L [options]`: every antenna of
+`tools/gnss_gen.cpp OUT.cu8 --lat L --lon L [options]`: every antenna of
 kraken_doa's UCA (cu8 sample-major + .json sidecar), a synthetic constellation
 with real LNAV (or `--sky PRN:az:el,...`: satellites placed at those
 directions from the station, orbits built through them), transmit times from
@@ -192,8 +204,9 @@ the satellite clocks, Earth rotation, ionosphere / troposphere, the receiver
 oscillator (`--clock-ppm`), `--jammer cw|chirp|noise|pulse` (`--jam-bearing`,
 `--jam-jnr`, `--jam-at`, `--jam-freq`, `--jam-sweep-mhz`, `--jam-period-us`),
 `--spoofer` (`--spoof-bearing`, `--spoof-db`, `--spoof-north/-east`, `--spoof-at`,
-`--no-genuine`). It includes `../nav.cpp` (one translation unit, as the debug
-playback compiles generators).
+`--no-genuine`). It includes `../codes_gps.cpp`, `../eph.cpp`, `../nav_lnav.cpp`,
+`../navdec.cpp` and `../signals.cpp` (one translation unit, as the debug playback
+compiles generators).
 
 ## Tests (2026-10-21, Windows PC; offline `decoder --file ... --channels 5 --uca 0.08`)
 

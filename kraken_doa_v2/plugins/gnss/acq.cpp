@@ -1,6 +1,7 @@
 // Acquisition: parallel code-phase search over Doppler bins (acq.hpp)
 
 #include "acq.hpp"
+#include "replica.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -8,44 +9,82 @@
 namespace gnss {
 
 namespace {
-// the fine-bin DFT's cost per ms term and lag, in 2400-point FFTs (measured
-// 1 / 38000 on an x86-64-v3 desktop; NEON is 4 lanes wide - taken as half that)
+// the fine-bin DFT's cost per period term and lag, in 2400-point FFTs per
+// 2400 samples (measured 1 / 38000 on an x86-64-v3 desktop; NEON is 4 lanes
+// wide - taken as half that)
 constexpr double DFT_UNIT = 1.0 / 20000;
-// fine bins per 500 Hz coarse bin: 2 Kc (Kc = 1: the coarse bin itself)
+// fine bins per coarse bin: 2 Kc (Kc = 1: the coarse bin itself)
 int fine_bins(int Kc) { return Kc > 1 ? 2 * Kc : 1; }
 }  // namespace
 
-Acquirer::Acquirer() {
-    in_ = kfft_alloc_complex(NS);
-    out_ = kfft_alloc_complex(NS);
-    tmp_ = kfft_alloc_complex(NS);
-    res_ = kfft_alloc_complex(NS);
-    fwd_ = kfft_plan_dft_1d(NS, in_, out_, KFFT_FORWARD);
-    inv_ = kfft_plan_dft_1d(NS, tmp_, res_, KFFT_BACKWARD);
+Acquirer::Plan::~Plan() {
+    kfft_destroy_plan(fwd);
+    kfft_destroy_plan(inv);
+    kfft_free(in);
+    kfft_free(out);
+    kfft_free(tmp);
+    kfft_free(res);
 }
 
-Acquirer::~Acquirer() {
-    kfft_destroy_plan(fwd_);
-    kfft_destroy_plan(inv_);
-    kfft_free(in_);
-    kfft_free(out_);
-    kfft_free(tmp_);
-    kfft_free(res_);
-}
+Acquirer::Acquirer() { plan(NS); }
 
-const std::vector<cf>& Acquirer::code_fft(int prn) {
-    std::vector<cf>& f = codef_[prn];
-    if (!f.empty()) return f;
-    const auto code = ca_code(prn);
-    for (int n = 0; n < NS; n++) {
-        const int chip = static_cast<int>(static_cast<int64_t>(n) * CODE_LEN / NS);
-        in_[n][0] = code[static_cast<size_t>(chip)];
-        in_[n][1] = 0;
+Acquirer::~Acquirer() = default;
+
+Acquirer::Plan& Acquirer::plan(int ns) {
+    std::unique_ptr<Plan>& p = plans_[ns];
+    if (!p) {
+        p = std::make_unique<Plan>();
+        p->n = ns;
+        p->in = kfft_alloc_complex(ns);
+        p->out = kfft_alloc_complex(ns);
+        p->tmp = kfft_alloc_complex(ns);
+        p->res = kfft_alloc_complex(ns);
+        p->fwd = kfft_plan_dft_1d(ns, p->in, p->out, KFFT_FORWARD);
+        p->inv = kfft_plan_dft_1d(ns, p->tmp, p->res, KFFT_BACKWARD);
     }
-    kfft_execute(fwd_);
-    f.resize(NS);
-    for (int k = 0; k < NS; k++) f[static_cast<size_t>(k)] = std::conj(cf(out_[k][0], out_[k][1]));
-    return f;
+    return *p;
+}
+
+int Acquirer::components(Sig s) {
+    const SigDef& d = sig_def(s);
+    return d.pilot && d.data ? 2 : 1;
+}
+
+const std::vector<std::vector<cf>>& Acquirer::code_fft(Sig s, int prn, Plan& p) {
+    const long long key = static_cast<long long>(sig_index(s)) * 100000 + prn + 1000;
+    std::vector<std::vector<cf>>& v = codef_[key];
+    if (!v.empty()) return v;
+    const SigDef& d = sig_def(s);
+    const int ns = p.n;
+    // the components: data (or the only one), then the pilot
+    std::vector<bool> comp;
+    if (!d.pilot) comp = {false};
+    else if (d.data) comp = {false, true};
+    else comp = {true};
+    for (bool pilot : comp) {
+        if (d.bandlimit) {
+            const auto rep = get_replica(s, prn, pilot);
+            const std::vector<float> smp = rep ? rep->sampled(ns) : std::vector<float>(static_cast<size_t>(ns), 0.0f);
+            for (int n = 0; n < ns; n++) {
+                p.in[n][0] = smp[static_cast<size_t>(n)];
+                p.in[n][1] = 0;
+            }
+        } else {
+            // hard chips at the nominal chip rate
+            const auto code = primary_code(s, prn, pilot);
+            const int chips = static_cast<int>(code.size());
+            for (int n = 0; n < ns; n++) {
+                const int chip = chips ? static_cast<int>(static_cast<int64_t>(n) * chips / ns) : 0;
+                p.in[n][0] = chips ? static_cast<float>(code[static_cast<size_t>(chip)]) : 0.0f;
+                p.in[n][1] = 0;
+            }
+        }
+        kfft_execute(p.fwd);
+        std::vector<cf> f(static_cast<size_t>(ns));
+        for (int k = 0; k < ns; k++) f[static_cast<size_t>(k)] = std::conj(cf(p.out[k][0], p.out[k][1]));
+        v.push_back(std::move(f));
+    }
+    return v;
 }
 
 double Acquirer::threshold(int K, double cells, double pfa) {
@@ -72,127 +111,143 @@ double Acquirer::threshold(int K, double cells, double pfa) {
     return hi / K;
 }
 
-double Acquirer::cost(int K, double span, int Kc) {
+double Acquirer::cost(int K, double span, int Kc, int ns, int comps) {
     Kc = std::clamp(Kc, 1, KC_MAX);
-    const int nbc = 2 * std::max(0, static_cast<int>(std::floor(span / 500.0))) + 1;
-    const double per_block = 2.0 * Kc + nbc * Kc + (Kc > 1 ? nbc * fine_bins(Kc) * (Kc - 1) * NS * DFT_UNIT : 0.0);
+    const double hb = FS / (2.0 * ns);   // the coarse bins' spacing (500 Hz for 1 ms)
+    const int nbc = 2 * std::max(0, static_cast<int>(std::floor(span / hb))) + 1;
+    if (ns == NS && comps == 1) {
+        const double per_block = 2.0 * Kc + nbc * Kc + (Kc > 1 ? nbc * fine_bins(Kc) * (Kc - 1) * NS * DFT_UNIT : 0.0);
+        return K * per_block;
+    }
+    // an ns-point FFT against a 2400-point one
+    const double f = ns * std::log2(static_cast<double>(ns)) / (NS * std::log2(static_cast<double>(NS)));
+    const double per_block = (2.0 * Kc + comps * nbc * Kc) * f + (Kc > 1 ? comps * nbc * fine_bins(Kc) * (Kc - 1) * ns * DFT_UNIT : 0.0);
     return K * per_block;
 }
 
-void Acquirer::search(int prn, const cf* x, int K, double f_center, double span, AcqResult* r, double mask_code,
+void Acquirer::search(Sig s, int prn, const cf* x, int K, double f_center, double span, AcqResult* r, double mask_code,
                       double mask_w, int Kc) {
     Kc = std::clamp(Kc, 1, KC_MAX);
-    const std::vector<cf>& C = code_fft(prn);
-    const int J = std::max(0, static_cast<int>(std::floor(span / 500.0)));
-    const int nbc = 2 * J + 1;      // coarse bins, 500 Hz apart
-    const int nf = fine_bins(Kc);   // the fine ones in each, 500 / nf Hz apart: a carrier
+    const SigDef& sd = sig_def(s);
+    Plan& pl = plan(period_samples(sd));
+    const int ns = pl.n;
+    const double T = ns / FS;              // the code period, s
+    const double hb = FS / (2.0 * ns);     // half an FFT bin (500 Hz for 1 ms)
+    const std::vector<std::vector<cf>>& CC = code_fft(s, prn, pl);
+    const int nc = static_cast<int>(CC.size());
+    const int J = std::max(0, static_cast<int>(std::floor(span / hb)));
+    const int nbc = 2 * J + 1;      // coarse bins, hb apart
+    const int nf = fine_bins(Kc);   // the fine ones in each, hb / nf apart: a carrier
     const int nbt = nbc * nf;       // between two loses <= 0.2 dB over the block, one at a
-    const double h = 500.0 / nf;    // coarse bin's edge <= 0.9 dB within each ms
-    grid_.assign(static_cast<size_t>(nbt) * NS, 0.0f);
-    X0_.resize(static_cast<size_t>(Kc) * NS);
-    X5_.resize(static_cast<size_t>(Kc) * NS);
-    cre_.resize(static_cast<size_t>(Kc) * NS);
-    cim_.resize(static_cast<size_t>(Kc) * NS);
-    sre_.resize(NS);
-    sim_.resize(NS);
+    const double h = hb / nf;       // coarse bin's edge <= 0.9 dB within each period
+    grid_.assign(static_cast<size_t>(nbt) * ns, 0.0f);
+    X0_.resize(static_cast<size_t>(Kc) * ns);
+    X5_.resize(static_cast<size_t>(Kc) * ns);
+    cre_.resize(static_cast<size_t>(Kc) * ns);
+    cim_.resize(static_cast<size_t>(Kc) * ns);
+    sre_.resize(static_cast<size_t>(ns));
+    sim_.resize(static_cast<size_t>(ns));
     // fine bin i at (i - (nf - 1) / 2) x h from its coarse bin: the phase step
-    // e^-j 2 pi delta x 1 ms from one ms to the next
+    // e^-j 2 pi delta x T from one period to the next
     std::vector<float> twr(static_cast<size_t>(nf) * Kc), twi(static_cast<size_t>(nf) * Kc);
     for (int i = 0; i < nf; i++)
         for (int m = 0; m < Kc; m++) {
             const double d = (i - 0.5 * (nf - 1)) * h;
-            const double a = -2 * M_PI * d * m * 1e-3;
+            const double a = -2 * M_PI * d * m * T;
             twr[static_cast<size_t>(i * Kc + m)] = static_cast<float>(std::cos(a));
             twi[static_cast<size_t>(i * Kc + m)] = static_cast<float>(std::sin(a));
         }
-    // the mixers to the centre and to centre + 500 Hz (continuous over a block)
-    const double w0 = -2 * M_PI * f_center / FS, w5 = -2 * M_PI * (f_center + 500) / FS;
+    // the mixers to the centre and to centre + hb (continuous over a block)
+    const double w0 = -2 * M_PI * f_center / FS, w5 = -2 * M_PI * (f_center + hb) / FS;
     for (int k = 0; k < K; k++) {
-        const cf* xb = x + static_cast<size_t>(k) * Kc * NS;
+        const cf* xb = x + static_cast<size_t>(k) * Kc * ns;
         for (int hh = 0; hh < 2; hh++) {
             const double w = hh ? w5 : w0;
             const cf step = std::polar(1.0f, static_cast<float>(w));
             cf z(1, 0);
             std::vector<cf>& X = hh ? X5_ : X0_;
             for (int m = 0; m < Kc; m++) {
-                const cf* xm = xb + static_cast<size_t>(m) * NS;
-                for (int n = 0; n < NS; n++) {
+                const cf* xm = xb + static_cast<size_t>(m) * ns;
+                for (int n = 0; n < ns; n++) {
                     const cf v = cmul(xm[n], z);
-                    in_[n][0] = v.real();
-                    in_[n][1] = v.imag();
+                    pl.in[n][0] = v.real();
+                    pl.in[n][1] = v.imag();
                     z = cmul(z, step);
                     if ((n & 255) == 255) z /= std::abs(z);
                 }
-                kfft_execute(fwd_);
-                cf* Xm = X.data() + static_cast<size_t>(m) * NS;
-                for (int n = 0; n < NS; n++) Xm[n] = cf(out_[n][0], out_[n][1]);
+                kfft_execute(pl.fwd);
+                cf* Xm = X.data() + static_cast<size_t>(m) * ns;
+                for (int n = 0; n < ns; n++) Xm[n] = cf(pl.out[n][0], pl.out[n][1]);
             }
         }
         for (int j = -J; j <= J; j++) {
-            // coarse bin j = centre + j x 500 Hz: even j = X0 shifted by j / 2
-            // kHz bins, odd = X5 by (j - 1) / 2
+            // coarse bin j = centre + j x hb: even j = X0 shifted by j / 2
+            // whole bins, odd = X5 by (j - 1) / 2
             const std::vector<cf>& X = (j & 1) ? X5_ : X0_;
             const int mb = (j & 1) ? (j - 1) / 2 : j / 2;
-            const int mm = ((mb % NS) + NS) % NS;
-            for (int m = 0; m < Kc; m++) {
-                const cf* Xm = X.data() + static_cast<size_t>(m) * NS;
-                // two runs without the wrap test
-                auto mulrun = [&](int q0, int q1, int src0) {
-                    const cf* __restrict xs = Xm + src0;
-                    const cf* __restrict cs = C.data();
-                    for (int q = q0; q < q1; q++) {
-                        const cf a = xs[q - q0], b = cs[q];
-                        tmp_[q][0] = a.real() * b.real() - a.imag() * b.imag();
-                        tmp_[q][1] = a.real() * b.imag() + a.imag() * b.real();
-                    }
-                };
-                mulrun(0, NS - mm, mm);
-                mulrun(NS - mm, NS, 0);
-                kfft_execute(inv_);
-                float* __restrict cr = cre_.data() + static_cast<size_t>(m) * NS;
-                float* __restrict ci = cim_.data() + static_cast<size_t>(m) * NS;
-                for (int n = 0; n < NS; n++) {
-                    cr[n] = res_[n][0];
-                    ci[n] = res_[n][1];
-                }
-            }
-            float* gj = &grid_[static_cast<size_t>((j + J) * nf) * NS];
-            if (Kc == 1) {
-                const float* __restrict cr = cre_.data();
-                const float* __restrict ci = cim_.data();
-                for (int n = 0; n < NS; n++) gj[n] += cr[n] * cr[n] + ci[n] * ci[n];
-                continue;
-            }
-            for (int i = 0; i < nf; i++) {
-                float* __restrict sr = sre_.data();
-                float* __restrict si = sim_.data();
-                std::copy(cre_.begin(), cre_.begin() + NS, sre_.begin());
-                std::copy(cim_.begin(), cim_.begin() + NS, sim_.begin());
-                for (int m = 1; m < Kc; m++) {
-                    const float a = twr[static_cast<size_t>(i * Kc + m)], b = twi[static_cast<size_t>(i * Kc + m)];
-                    const float* __restrict cr = cre_.data() + static_cast<size_t>(m) * NS;
-                    const float* __restrict ci = cim_.data() + static_cast<size_t>(m) * NS;
-                    for (int n = 0; n < NS; n++) {
-                        sr[n] += cr[n] * a - ci[n] * b;
-                        si[n] += cr[n] * b + ci[n] * a;
+            const int mm = ((mb % ns) + ns) % ns;
+            float* gj = &grid_[static_cast<size_t>((j + J) * nf) * ns];
+            for (int c = 0; c < nc; c++) {
+                const std::vector<cf>& C = CC[static_cast<size_t>(c)];
+                for (int m = 0; m < Kc; m++) {
+                    const cf* Xm = X.data() + static_cast<size_t>(m) * ns;
+                    // two runs without the wrap test
+                    auto mulrun = [&](int q0, int q1, int src0) {
+                        const cf* __restrict xs = Xm + src0;
+                        const cf* __restrict cs = C.data();
+                        for (int q = q0; q < q1; q++) {
+                            const cf a = xs[q - q0], b = cs[q];
+                            pl.tmp[q][0] = a.real() * b.real() - a.imag() * b.imag();
+                            pl.tmp[q][1] = a.real() * b.imag() + a.imag() * b.real();
+                        }
+                    };
+                    mulrun(0, ns - mm, mm);
+                    mulrun(ns - mm, ns, 0);
+                    kfft_execute(pl.inv);
+                    float* __restrict cr = cre_.data() + static_cast<size_t>(m) * ns;
+                    float* __restrict ci = cim_.data() + static_cast<size_t>(m) * ns;
+                    for (int n = 0; n < ns; n++) {
+                        cr[n] = pl.res[n][0];
+                        ci[n] = pl.res[n][1];
                     }
                 }
-                float* __restrict g = gj + static_cast<size_t>(i) * NS;
-                for (int n = 0; n < NS; n++) g[n] += sr[n] * sr[n] + si[n] * si[n];
+                if (Kc == 1) {
+                    const float* __restrict cr = cre_.data();
+                    const float* __restrict ci = cim_.data();
+                    for (int n = 0; n < ns; n++) gj[n] += cr[n] * cr[n] + ci[n] * ci[n];
+                    continue;
+                }
+                for (int i = 0; i < nf; i++) {
+                    float* __restrict sr = sre_.data();
+                    float* __restrict si = sim_.data();
+                    std::copy(cre_.begin(), cre_.begin() + ns, sre_.begin());
+                    std::copy(cim_.begin(), cim_.begin() + ns, sim_.begin());
+                    for (int m = 1; m < Kc; m++) {
+                        const float a = twr[static_cast<size_t>(i * Kc + m)], b = twi[static_cast<size_t>(i * Kc + m)];
+                        const float* __restrict cr = cre_.data() + static_cast<size_t>(m) * ns;
+                        const float* __restrict ci = cim_.data() + static_cast<size_t>(m) * ns;
+                        for (int n = 0; n < ns; n++) {
+                            sr[n] += cr[n] * a - ci[n] * b;
+                            si[n] += cr[n] * b + ci[n] * a;
+                        }
+                    }
+                    float* __restrict g = gj + static_cast<size_t>(i) * ns;
+                    for (int n = 0; n < ns; n++) g[n] += sr[n] * sr[n] + si[n] * si[n];
+                }
             }
         }
     }
     // peak, mean, and the best elsewhere
-    auto cdist = [](double a, double b) {
+    auto cdist = [ns](double a, double b) {
         double d = std::fabs(a - b);
-        return std::min(d, NS - d);
+        return std::min(d, ns - d);
     };
     double sum = 0;
     float best = -1;
     int bj = 0, bn = 0;
     for (int j = 0; j < nbt; j++) {
-        const float* g = &grid_[static_cast<size_t>(j) * NS];
-        for (int n = 0; n < NS; n++) {
+        const float* g = &grid_[static_cast<size_t>(j) * ns];
+        for (int n = 0; n < ns; n++) {
             sum += g[n];
             if (mask_code >= 0 && cdist(n, mask_code) <= mask_w) continue;
             if (g[n] > best) {
@@ -202,42 +257,46 @@ void Acquirer::search(int prn, const cf* x, int K, double f_center, double span,
             }
         }
     }
-    const double mean = sum / (static_cast<double>(nbt) * NS);
+    const double mean = sum / (static_cast<double>(nbt) * ns);
     float other = 0;
     for (int j = 0; j < nbt; j++) {
-        const float* g = &grid_[static_cast<size_t>(j) * NS];
-        for (int n = 0; n < NS; n++) {
+        const float* g = &grid_[static_cast<size_t>(j) * ns];
+        for (int n = 0; n < ns; n++) {
             if (cdist(n, bn) <= 3.5) continue;
             if (mask_code >= 0 && cdist(n, mask_code) <= mask_w) continue;
             other = std::max(other, g[n]);
         }
     }
+    r->sig = s;
     r->prn = prn;
     r->metric = mean > 0 ? best / mean : 0;
     r->second_ratio = other > 0 ? best / other : 0;
-    r->thresh = threshold(K, static_cast<double>(nbt) * NS, 1e-4);
+    r->thresh = threshold(K * nc, static_cast<double>(nbt) * ns, 1e-4);
     r->found = r->metric > r->thresh;
     // sub-sample code phase and sub-bin frequency (parabolas on the magnitude / power)
-    const float* g = &grid_[static_cast<size_t>(bj) * NS];
-    const double ym = std::sqrt(g[(bn + NS - 1) % NS]), y0 = std::sqrt(g[bn]), yp = std::sqrt(g[(bn + 1) % NS]);
+    const float* g = &grid_[static_cast<size_t>(bj) * ns];
+    const double ym = std::sqrt(g[(bn + ns - 1) % ns]), y0 = std::sqrt(g[bn]), yp = std::sqrt(g[(bn + 1) % ns]);
     double dn = 0;
     const double den = ym - 2 * y0 + yp;
     if (den < 0) dn = std::clamp(0.5 * (ym - yp) / den, -0.5, 0.5);
     double cs = bn + dn;
-    if (cs < 0) cs += NS;
+    if (cs < 0) cs += ns;
     r->code_start = cs;
     double df = 0;
     if (bj > 0 && bj < nbt - 1) {
-        const double fm = grid_[static_cast<size_t>(bj - 1) * NS + static_cast<size_t>(bn)];
+        const double fm = grid_[static_cast<size_t>(bj - 1) * ns + static_cast<size_t>(bn)];
         const double f0 = g[bn];
-        const double fp = grid_[static_cast<size_t>(bj + 1) * NS + static_cast<size_t>(bn)];
+        const double fp = grid_[static_cast<size_t>(bj + 1) * ns + static_cast<size_t>(bn)];
         const double d2 = fm - 2 * f0 + fp;
         if (d2 < 0) df = std::clamp(0.5 * (fm - fp) / d2, -0.5, 0.5);
     }
     // the rows are evenly spaced: row r at f_center + (r - (nbt - 1) / 2) x h
     r->freq = f_center + h * (bj - 0.5 * (nbt - 1) + df);
-    // SNR per Kc ms -> per Hz
-    r->cn0 = 10 * std::log10(std::max(1e-3, r->metric - 1)) + 30 - 10 * std::log10(static_cast<double>(Kc));
+    // SNR per Kc periods -> per Hz (1 / T: 30 dB for 1 ms); two components'
+    // powers summed over twice the noise: the metric reads their sum's SNR / 2
+    const double per_hz = ns == NS ? 30.0 : 10 * std::log10(FS / ns);
+    r->cn0 = 10 * std::log10(std::max(1e-3, r->metric - 1)) + per_hz - 10 * std::log10(static_cast<double>(Kc));
+    if (nc > 1) r->cn0 += 10 * std::log10(static_cast<double>(nc));
 }
 
 }  // namespace gnss

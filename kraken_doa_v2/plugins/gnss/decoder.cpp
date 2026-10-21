@@ -1,9 +1,13 @@
-// GPS L1 C/A decoder with a jamming / spoofing monitor.
+// GNSS decoder (every constellation's signals in the VFO's band) with a
+// jamming / spoofing monitor.
 //
-// The VFO sits on 1575.42 MHz at 2.4 MHz (picking the decoder tunes it): the
-// whole C/A main lobe. receiver.cpp acquires every PRN (GPS 1-32, SBAS
-// 120-158), tracks them, decodes the LNAV message (ephemeris, clock, time,
-// ionosphere / UTC); pvt.cpp solves position / velocity / time once a second.
+// The VFO sits on 1575.42 MHz at 2.4 MHz (picking the decoder tunes it; the
+// `band` option moves it to BeiDou B1I, GLONASS G1 or NavIC L5): the main
+// lobes of every signal there (signals.hpp). receiver.cpp acquires every
+// satellite of every signal whose code is registered, tracks them, hands
+// each channel's data to its navigation decoder (navdec.hpp: GPS LNAV -
+// ephemeris, clock, time, ionosphere / UTC); pvt.cpp solves position /
+// velocity / time once a second (a receiver clock per system group).
 //
 // With every antenna (coherent mode, DoA on) each satellite's signal is
 // de-spread on every antenna: its spatial covariance goes to kraken_doa as a
@@ -30,9 +34,12 @@
 #include "monitor.hpp"
 #include "pvt.hpp"
 #include "receiver.hpp"
+#include "signals.hpp"
 #include "spoof.hpp"
 
 #include <algorithm>
+#include <array>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -73,20 +80,35 @@ std::string gps_utc(int week, double tow, int leap) {
 
 const char* state_name(const gnss::Channel& c) {
     if (c.st == gnss::ChState::PULL_IN) return "pull-in";
-    if (c.sbas) return "tracking";
-    if (c.eph_ok) return "ephemeris";
-    if (c.have_time) return "frame sync";
-    if (c.bit_phase >= 0) return "bit sync";
-    return "tracking";
+    if (!c.nav) return "tracking";
+    return c.nav->state();
 }
 
-class GpsDecoder : public kp::Decoder {
+// what a system's navigation message calls its frames (the table's details)
+const char* frame_word(gnss::Sys s) {
+    switch (s) {
+    case gnss::Sys::GAL: return "pages";
+    case gnss::Sys::GLO: return "strings";
+    case gnss::Sys::SBAS: return "messages";
+    default: return "subframes";
+    }
+}
+
+class GnssDecoder : public kp::Decoder {
 public:
-    explicit GpsDecoder(kp::Host& h) : Decoder(h) {
+    explicit GnssDecoder(kp::Host& h) : Decoder(h) {
+        sys_on_.fill(true);
         host.table_columns(COLS);
         host.table_keep(600);
+        // GNSS_SELFTEST=1: the codes', orbits' and tables' self-tests (offline tests)
+        if (getenv("GNSS_SELFTEST")) {
+            std::vector<std::string> rep;
+            const int fails = gnss::run_selftests(&rep);
+            for (const auto& l : rep) fprintf(stderr, "selftest: %s\n", l.c_str());
+            fprintf(stderr, "selftest: %d failed\n", fails);
+        }
     }
-    ~GpsDecoder() override {
+    ~GnssDecoder() override {
         // GPS_PROFILE=1: where the time went (offline tests)
         if (getenv("GPS_PROFILE"))
             fprintf(stderr, "profile: monitor %.2f s, rings %.2f s, tracking %.2f s, acquisition %.2f s (%d searches)\n", cpu_mon_,
@@ -111,13 +133,27 @@ public:
         for (const char* f : {"Fix", "Position", "Distance from station", "Velocity", "GPS time", "PC clock", "Receiver clock",
                               "Satellites", "Accuracy"})
             host.fact(f, "");
+        if (!signals_fact_.empty()) host.fact("Signals", "");
+        signals_fact_.clear();
         host.spatial_remove("");
     }
 
     void option(const std::string& key, const std::string& value) override {
         const bool on = value != "0";
-        if (key == "sbas") rx_.sbas = value.empty() || on;
-        else if (key == "anti_jam") anti_jam_ = value.empty() || on;
+        static const std::pair<const char*, gnss::Sys> SYS_KEYS[] = {{"gps", gnss::Sys::GPS},  {"sbas", gnss::Sys::SBAS},
+                                                                     {"gal", gnss::Sys::GAL},  {"bds", gnss::Sys::BDS},
+                                                                     {"qzss", gnss::Sys::QZSS}, {"glo", gnss::Sys::GLO},
+                                                                     {"irn", gnss::Sys::IRN}};
+        for (const auto& [k, s] : SYS_KEYS)
+            if (key == k) {
+                sys_on_[static_cast<size_t>(s)] = value.empty() || on;
+                return;
+            }
+        if (key == "band") {
+            const std::string b = value.empty() ? "auto" : value;
+            if (b != band_) tune_asked_ = false;
+            band_ = b;
+        } else if (key == "anti_jam") anti_jam_ = value.empty() || on;
         else if (key == "pc_clock") pc_clock_ = value.empty() || on;
         else if (key == "sats_map") {
             sats_map_ = value.empty() || on;
@@ -155,6 +191,10 @@ private:
     std::map<std::string, Row> rows_;
     bool started_ = false;
     bool anti_jam_ = true, pc_clock_ = true, sats_map_ = true;
+    std::array<bool, gnss::NUM_SYS> sys_on_{};
+    std::string band_ = "auto";
+    bool tune_asked_ = false;
+    std::string signals_fact_;   // the "Signals" fact last sent
     std::vector<std::vector<cf>> conj_;
     double last_out_ = -1e9, last_pvt_ = -1e9;
     bool have_fix_ = false, fix_on_map_ = false;
@@ -167,14 +207,37 @@ private:
 
     double now() const { return host.time(); }
 
+    // the satellite's id: its name, a second signal of it (L1C beside C/A) with the signal's tag
+    std::string chan_id(const gnss::Channel& c) const {
+        const std::string id = gnss::sat_name(c.key);
+        if (c.sig == gnss::Sig::GPS_L1C || c.sig == gnss::Sig::QZS_L1C) return id + "-L1C";
+        return id;
+    }
+
+    // band: auto = stay on the band the VFO is in (L1 when it is in none);
+    // else that band - asked for once per setting (flarm / cells do the same)
+    void band_tune(double rf) {
+        if (!std::isfinite(rf) || tune_asked_) return;
+        const gnss::Band* want = nullptr;
+        if (band_ == "auto") {
+            if (gnss::sigs_in_band(rf).empty()) want = gnss::band_by_key("L1");
+        } else if (const gnss::Band* b = gnss::band_by_key(band_)) {
+            if (std::fabs(rf - b->centre_hz) > 1e3) want = b;
+        }
+        if (!want) return;
+        tune_asked_ = true;
+        if (host.tune(want->centre_hz)) host.event(fmt("Tuning to %.3f MHz: ", want->centre_hz / 1e6) + want->name, 30.0);
+    }
+
     void run(const kp::cf* const* x0, int m, size_t n) {
         if (!started_) {
             rx_.t0_host = host.time() - static_cast<double>(rx_.end()) / gnss::FS;
             started_ = true;
         }
-        // RF: L1's place in the input; a mirrored input is turned upright
+        // RF: every signal's place in the input; a mirrored input is turned upright
         const double rf = host.rf_hz();
-        rx_.f_off = std::isfinite(rf) ? gnss::L1_HZ - rf : 0.0;
+        rx_.set_band(rf, sys_on_);
+        band_tune(rf);
         const kp::cf* const* x = x0;
         std::vector<const kp::cf*> ptrs;
         if (host.rf_inverted()) {
@@ -198,10 +261,12 @@ private:
         rx_.step(host.time());
         cpu_mon_ += std::chrono::duration<double>(c1 - c0).count();
         cpu_push_ += std::chrono::duration<double>(c2 - c1).count();
-        for (const auto& s : rx_.notes) host.event(s, 0.0);
-        rx_.notes.clear();
-        for (const auto& s : rx_.log) host.log(s);
-        rx_.log.clear();
+        for (const auto& s : rx_.ctx.notes) host.event(s, 0.0);
+        rx_.ctx.notes.clear();
+        for (const auto& s : rx_.ctx.log) host.log(s);
+        rx_.ctx.log.clear();
+        for (const auto& [o, nk] : rx_.rekeys) rekey(o, nk);
+        rx_.rekeys.clear();
         captures(m);
         for (const auto& s : rx_.seconds) spoof_.second_signal(s);
         rx_.seconds.clear();
@@ -223,6 +288,20 @@ private:
         return nullptr;
     }
 
+    // a decoder learnt who a satellite is (GLONASS: Rk+n -> its slot): its
+    // table row, talker, map point and spoofing entry move to the new name
+    void rekey(int old_key, int new_key) {
+        const std::string a = gnss::sat_name(old_key);
+        host.table_remove(a);
+        host.talker_forget(a);
+        auto it = rows_.find(a);
+        if (it != rows_.end()) {
+            if (it->second.on_map) host.map_remove(a);
+            rows_.erase(it);
+        }
+        spoof_.rekey(old_key, new_key);
+    }
+
     // each satellite's per-antenna prompts -> its spatial covariance (by code)
     void captures(int m) {
         if (m < 2) return;
@@ -238,14 +317,15 @@ private:
                 spatial_report(c, Rin, m);
             }
             // the next capture: 50 ms of every second (kraken_doa averages each
-            // satellite's packets over 10 s)
-            if (c.cap_left == 0 && !c.cap_ready && c.cn0 > 30 && c.ms % 1000 < 20) rx_.request_capture(c, 50);
+            // satellite's packets over 10 s) - at least 10 epochs (a 10 ms code: 100 ms)
+            if (c.cap_left == 0 && !c.cap_ready && c.cn0 > 30 && c.ms() % 1000 < 20) rx_.request_capture(c, std::max(10, 50 / c.pms));
         }
     }
 
     void spatial_report(gnss::Channel& c, const std::vector<std::complex<double>>& Rin, int m) {
         const gnss::SpatialCap& cp = c.cap;
-        if (cp.m != m || cp.epochs < 10 || static_cast<int>(Rin.size()) != m * m) return;
+        // (at least 2 m snapshots: the m x m covariance of fewer is rank-deficient)
+        if (cp.m != m || cp.epochs < std::max(10, 2 * m) || static_cast<int>(Rin.size()) != m * m) return;
         using cd = std::complex<double>;
         // sum P P^H per epoch = the antennas' noise + jammer covariance per
         // sample x the samples (Rin: a jammer de-spread leaks into every
@@ -305,17 +385,23 @@ private:
             na += std::norm(a[static_cast<size_t>(i)]);
         }
         na = std::sqrt(std::max(na, 1e-300));
-        // its covariance: the steering vector, a little noise for MUSIC's noise subspace
+        // its covariance: the steering vector, a little noise for MUSIC's noise
+        // subspace (the diagonal real by construction: a a* left a rounding
+        // residue in its imaginary part that depended on how the compiler fused it)
         std::vector<cd> R(static_cast<size_t>(m * m));
         for (int i = 0; i < m; i++)
             for (int k = 0; k < m; k++)
-                R[static_cast<size_t>(i * m + k)] = a[static_cast<size_t>(i)] * std::conj(a[static_cast<size_t>(k)]) / (na * na) +
-                                                    (i == k ? 0.01 : 0.0);
-        spoof_.add_signature(c.prn, R, m, c.cn0, now(), clean);
+                R[static_cast<size_t>(i * m + k)] = i == k ? cd(std::norm(a[static_cast<size_t>(i)]) / (na * na) + 0.01, 0.0)
+                                                           : a[static_cast<size_t>(i)] * std::conj(a[static_cast<size_t>(k)]) / (na * na);
+        // a satellite tracked on two signals reports its ranging one's
+        if (!c.def->in_pvt && c.sys() != gnss::Sys::SBAS)
+            for (const auto& o : rx_.ch)
+                if (o.st == gnss::ChState::TRACK && o.key == c.key && o.def->in_pvt) return;
+        spoof_.add_signature(c.key, R, m, c.cn0, now(), clean);
         kp::Talker t;
-        t.id = gnss::prn_name(c.prn);
-        const auto* sv = spoof_.sat(c.prn);
-        std::string lab = c.sbas ? "SBAS" : "GPS";
+        t.id = gnss::sat_name(c.key);
+        const auto* sv = spoof_.sat(c.key);
+        std::string lab = gnss::sys_name(c.sys());
         if (sv && sv->have_dir) lab += fmt2(" · az %.0f° el %.0f°", sv->az, sv->el);
         lab += fmt(" · %.0f dB-Hz", c.cn0);
         t.label = lab;
@@ -327,20 +413,38 @@ private:
         t.m = m;
         t.cov.resize(R.size());
         for (size_t i = 0; i < R.size(); i++) t.cov[i] = kp::cf(static_cast<float>(R[i].real()), static_cast<float>(R[i].imag()));
-        if (spoof_.signature_ok(c.prn)) host.talker(t);
+        if (spoof_.signature_ok(c.key)) host.talker(t);
     }
 
     // transmit times taken at one moment differ only by the transit times (~20
     // ms apart): satellites more than 0.1 s from the rest kept a time from
     // before a jump of the whole signal (a recording looping; a spoofer's
-    // switch-over) - their frame sync too. The group confirmed by a subframe
-    // most recently stays; the others are left out until their next subframe
-    // (two such satellites cost the fix 20 s of every loop of the debug playback)
+    // switch-over) - their frame sync too. The group confirmed by a frame
+    // most recently stays; the others are left out until their next frame
+    // (two such satellites cost the fix 20 s of every loop of the debug playback).
+    // Within each clock group: its satellites' frames come at its system's pace
+    // (GPS 6 s, Galileo / GLONASS 2 s, B1C 18 s) - across systems the freshest
+    // frame would always be the fastest system's
     void consistent_times(std::vector<gnss::Channel*>& mch) {
         if (meas_.size() < 2) return;
-        std::vector<size_t> ord(meas_.size());
-        for (size_t i = 0; i < ord.size(); i++) ord[i] = i;
-        auto rel = [&](size_t i) { return gnss::wrap_week(meas_[i].t_tx - meas_[0].t_tx); };
+        std::vector<char> keep(meas_.size(), 1);
+        for (int g = 0; g < gnss::NUM_CLK; g++) {
+            std::vector<size_t> idx;
+            for (size_t i = 0; i < meas_.size(); i++)
+                if (gnss::clock_group(meas_[i].sys) == g) idx.push_back(i);
+            if (idx.size() >= 2) group_times(idx, mch, keep);
+        }
+        system_times(keep);
+        std::vector<gnss::Meas> kept;
+        for (size_t i = 0; i < meas_.size(); i++)
+            if (keep[i]) kept.push_back(meas_[i]);
+        meas_ = kept;
+    }
+
+    // one clock group's satellites (meas_ indexes idx): the test above
+    void group_times(const std::vector<size_t>& idx, std::vector<gnss::Channel*>& mch, std::vector<char>& keep) {
+        std::vector<size_t> ord = idx;
+        auto rel = [&](size_t i) { return gnss::wrap_week(meas_[i].t_gps() - meas_[idx[0]].t_gps()); };
         std::sort(ord.begin(), ord.end(), [&](size_t a, size_t b) { return rel(a) < rel(b); });
         std::vector<int> grp(meas_.size(), 0);
         int ng = 0;
@@ -349,64 +453,111 @@ private:
             grp[ord[k]] = ng;
         }
         if (ng == 0) return;
-        // each group's freshest subframe (ms since it began) and its size
+        // each group's freshest frame (ms since it began) and its size
         std::vector<uint64_t> fresh(static_cast<size_t>(ng) + 1, UINT64_MAX);
         std::vector<int> size(static_cast<size_t>(ng) + 1, 0);
-        for (size_t i = 0; i < meas_.size(); i++) {
+        for (size_t i : idx) {
             const auto g = static_cast<size_t>(grp[i]);
-            fresh[g] = std::min(fresh[g], mch[i]->ms - mch[i]->ms_ref);
+            const gnss::Channel& c = *mch[i];
+            const uint64_t age = (c.ep - static_cast<uint64_t>(c.nav->ref_epoch())) * static_cast<uint64_t>(c.pms);
+            fresh[g] = std::min(fresh[g], age);
             size[g]++;
         }
         size_t best = 0;
         for (size_t g = 1; g < fresh.size(); g++)
             if (fresh[g] < fresh[best] || (fresh[g] == fresh[best] && size[g] > size[best])) best = g;
         double tb = 0;
-        for (size_t i = 0; i < meas_.size(); i++)
+        for (size_t i : idx)
             if (static_cast<size_t>(grp[i]) == best) tb = rel(i);
         std::string who;
         double off = 0;
-        std::vector<gnss::Meas> keep;
-        for (size_t i = 0; i < meas_.size(); i++) {
-            if (static_cast<size_t>(grp[i]) == best) {
-                keep.push_back(meas_[i]);
-                continue;
-            }
-            who += (who.empty() ? "" : ", ") + gnss::prn_name(meas_[i].prn);
+        for (size_t i : idx) {
+            if (static_cast<size_t>(grp[i]) == best) continue;
+            keep[i] = 0;
+            who += (who.empty() ? "" : ", ") + gnss::sat_name(meas_[i].key);
             off = rel(i) - tb;
-            mch[i]->have_time = false;
-            mch[i]->frame = false;
+            mch[i]->nav->drop_time();
         }
-        meas_ = keep;
         host.event(who + fmt(": transmit time %+.1f s off the other satellites'", off) +
                        " - left out until the next subframe (a jump of the whole signal?)",
                    30);
+    }
+
+    // between the clock groups the times agree to the inter-system biases (ns ..
+    // us): a group more than 0.1 s from the one with the most satellites (GPS on
+    // a tie) has one system's time wrong - faked, or misread - and is left out of
+    // this fix; which one isn't known, so no satellite's time is dropped: it goes
+    // to the spoofing checks
+    void system_times(std::vector<char>& keep) {
+        std::array<int, gnss::NUM_CLK> n{};
+        std::array<std::vector<double>, gnss::NUM_CLK> rel;
+        size_t anchor = meas_.size();
+        for (size_t i = 0; i < meas_.size(); i++)
+            if (keep[i]) {
+                if (anchor == meas_.size()) anchor = i;
+                const int g = gnss::clock_group(meas_[i].sys);
+                n[static_cast<size_t>(g)]++;
+                rel[static_cast<size_t>(g)].push_back(gnss::wrap_week(meas_[i].t_gps() - meas_[anchor].t_gps()));
+            }
+        int ref = 0, groups = 0;
+        for (int g = 0; g < gnss::NUM_CLK; g++) {
+            groups += n[static_cast<size_t>(g)] > 0;
+            if (n[static_cast<size_t>(g)] > n[static_cast<size_t>(ref)]) ref = g;
+        }
+        if (groups < 2) return;
+        auto med = [](std::vector<double> v) {
+            std::nth_element(v.begin(), v.begin() + static_cast<long>(v.size() / 2), v.end());
+            return v[v.size() / 2];
+        };
+        const double tr = med(rel[static_cast<size_t>(ref)]);
+        for (int g = 0; g < gnss::NUM_CLK; g++) {
+            if (g == ref || !n[static_cast<size_t>(g)]) continue;
+            const double off = med(rel[static_cast<size_t>(g)]) - tr;
+            if (std::fabs(off) <= 0.1) continue;
+            for (size_t i = 0; i < meas_.size(); i++)
+                if (keep[i] && gnss::clock_group(meas_[i].sys) == g) keep[i] = 0;
+            const std::string txt = std::string(gnss::clock_group_name(g)) + fmt(" transmit times %+.3f s off ", off) +
+                                    gnss::clock_group_name(ref) + "'s";
+            host.event(txt + " - left out of the fix (one system's time faked or misread?)", 30);
+            spoof_.system_time(txt, now());
+        }
     }
 
     void pvt() {
         // a common receive instant: the earliest epoch still to come
         double nr = 1e300;
         for (const auto& c : rx_.ch)
-            if (c.st == gnss::ChState::TRACK && c.have_time) nr = std::min(nr, c.t_epoch);
+            if (c.st == gnss::ChState::TRACK && c.nav && c.nav->time_known()) nr = std::min(nr, c.t_epoch);
         meas_.clear();
         std::vector<gnss::Channel*> mch;
         if (nr < 1e299) {
             for (auto& c : rx_.ch) {
-                if (c.st != gnss::ChState::TRACK || c.sbas || !c.eph_ok || !c.have_time || c.locked_ms < 500 || c.cn0 < 28)
+                if (c.st != gnss::ChState::TRACK || !c.def->in_pvt || !c.nav || !c.nav->time_known() || c.locked_ms < 500 || c.cn0 < 28)
                     continue;
-                if (c.eph.health != 0) continue;
+                const gnss::Eph* eph = rx_.eph_of(c);
+                if (!eph || eph->health != 0) continue;
                 double t;
                 if (!rx_.tx_time(c, nr, &t)) continue;
                 // an ephemeris kept from before a loss: only while it is fresh
-                if (std::fabs(gnss::wrap_week(t - c.eph.toe)) > (c.eph.fit4h ? 4 : 6) * 3600.0) continue;
+                if (gnss::eph_stale(*eph, t)) continue;
+                // the system's time -> GPS time (GLONASS: by its date, else near the last fix)
+                const double tg = gnss::sys_to_gpst(c.sys(), t, rx_.ctx.tr, have_fix_ ? fix_.t_rx : NAN);
+                if (!std::isfinite(tg)) continue;
                 gnss::Meas q;
-                q.prn = c.prn;
+                q.key = c.key;
+                q.sys = c.sys();
                 q.t_tx = t;
+                q.to_gpst = tg - t;
                 q.doppler = c.doppler_avg();
                 q.cn0 = c.cn0;
-                q.eph = &c.eph;
+                q.lambda = gnss::C / c.carrier_hz;
+                q.iono_scale = (gnss::L1_HZ / c.carrier_hz) * (gnss::L1_HZ / c.carrier_hz);
+                q.eph = eph;
+                // corrections a module registered (SBAS ...: none so far)
+                gnss::correct_meas(rx_.ctx, q, have_fix_ ? &fix_.pos : nullptr);
                 meas_.push_back(q);
                 mch.push_back(&c);
-                if (c.week > 0) week_ = c.week;
+                if (c.nav->gps_week() > 0) week_ = c.nav->gps_week();
             }
         }
         consistent_times(mch);
@@ -422,16 +573,21 @@ private:
                 double dtc;
                 gnss::sat_pos(*q.eph, q.t_tx, &p, &dtc, &v);
                 const gnss::Vec3 u = (1.0 / gnss::norm(p - pos)) * (p - pos);
-                d.push_back(-gnss::dot(v, u) / gnss::LAMBDA - q.doppler);
+                const double dc = -gnss::dot(v, u) / q.lambda - q.doppler;
+                d.push_back(q.lambda == gnss::LAMBDA ? dc : dc * (q.lambda / gnss::LAMBDA));   // (at L1)
             }
             std::nth_element(d.begin(), d.begin() + static_cast<long>(d.size() / 2), d.end());
             const double c = d[d.size() / 2];
             if (std::fabs(c) < 20000) rx_.clock_hz = c;
         }
-        if (meas_.size() < 4) {
+        // 3 + a receiver clock per system group present
+        const int need = std::max(4, gnss::unknowns(meas_));
+        if (static_cast<int>(meas_.size()) < need) {
             if (have_fix_ && now() - rx_.time_of(fix_n_) > 10) {
                 have_fix_ = false;
-                host.event("No fix: fewer than 4 satellites with an ephemeris", 0.0);
+                host.event(need > 4 ? fmt("No fix: fewer than %.0f satellites with an ephemeris (3 + a receiver clock per system)", need)
+                                    : std::string("No fix: fewer than 4 satellites with an ephemeris"),
+                           0.0);
             }
             return;
         }
@@ -444,7 +600,7 @@ private:
             pg = &fix_.pos;
         }
         gnss::Fix f;
-        if (!gnss::solve(meas_, rx_.iu, guess, pg, &f) || f.used < 4 || f.pdop > 50 || !std::isfinite(f.lat)) {
+        if (!gnss::solve(meas_, rx_.ctx.iu, guess, pg, &f) || f.used < 4 || f.pdop > 50 || !std::isfinite(f.lat)) {
             if (have_fix_ && now() - rx_.time_of(fix_n_) > 10) have_fix_ = false;
             return;
         }
@@ -455,7 +611,7 @@ private:
         bool cont = false;
         if (have_fix_)
             for (const auto& c : rx_.ch)
-                if (c.st == gnss::ChState::TRACK && rx_.time_of(c.t_epoch) - c.ms * 1e-3 < rx_.time_of(fix_n_)) cont = true;
+                if (c.st == gnss::ChState::TRACK && rx_.time_of(c.t_epoch) - c.ms() * 1e-3 < rx_.time_of(fix_n_)) cont = true;
         spoof_.fix(f, nr / gnss::FS, cont ? &fix_ : nullptr, cont ? fix_n_ / gnss::FS : 0);
         fix_ = f;
         fix_n_ = nr;
@@ -469,53 +625,62 @@ private:
         // the oscillator's offset narrows the search for the other satellites
         if (f.have_vel) rx_.clock_hz = f.drift_hz;
         if (f.excluded)
-            host.event("RAIM: " + gnss::prn_name(f.excluded) + fmt(" left out of the fix (residual %.0f m)", f.excluded_resid), 60);
+            host.event("RAIM: " + gnss::sat_name(f.excluded) + fmt(" left out of the fix (residual %.0f m)", f.excluded_resid), 60);
     }
 
     void outputs(int m) {
         // satellites
         std::map<int, const gnss::Meas*> mm;
-        for (const auto& q : meas_) mm[q.prn] = &q;
-        int trk = 0, gpsn = 0, sb = 0, eph = 0;
+        for (const auto& q : meas_) mm[q.key] = &q;
+        int trk = 0, eph = 0;
+        std::array<int, gnss::NUM_SYS> nsys{};
         std::map<std::string, bool> live;
         for (const auto& c : rx_.ch) {
             if (c.st == gnss::ChState::IDLE) continue;
             trk++;
-            if (c.sbas) sb++;
-            else gpsn++;
-            if (c.eph_ok) eph++;
-            const std::string id = gnss::prn_name(c.prn);
+            nsys[static_cast<size_t>(c.sys())]++;
+            const gnss::Eph* e = rx_.eph_of(c);
+            if (e) eph++;
+            const std::string id = chan_id(c);
             live[id] = true;
-            const gnss::Meas* q = mm.count(c.prn) ? mm[c.prn] : nullptr;
-            const auto* sv = spoof_.sat(c.prn);
+            const gnss::Meas* q = mm.count(c.key) && c.def->in_pvt ? mm[c.key] : nullptr;
+            const auto* sv = spoof_.sat(c.key);
             std::string az, el;
             if (sv && sv->have_dir) {
                 az = fmt("%.0f", sv->az);
                 el = fmt("%.0f", sv->el);
             }
             std::string data;
-            if (c.eph_ok) data = "IODE " + std::to_string(c.eph.iode2) + (c.eph.health ? " UNHEALTHY" : "");
-            else if (c.have_time) data = std::to_string(c.subframes) + " subframes";
+            if (e) data = "IODE " + std::to_string(e->iode) + (e->health ? " UNHEALTHY" : "");
+            else if (c.nav && c.nav->time_known()) data = std::to_string(c.nav->frames) + " " + frame_word(c.sys());
             std::string state = state_name(c);
             if (q && q->used) state = "in fix";
-            const std::string checks = spoof_.sat_flags(c.prn);
-            host.table_row(id, {id + (c.sbas ? " (SBAS)" : ""), state, fmt("%.1f", c.cn0), fmt("%+.0f", c.doppler()), az, el,
-                                data, q && q->used ? fmt("%+.1f", q->resid) : "", checks});
+            const std::string checks = spoof_.sat_flags(c.key);
+            const bool sb = c.sys() == gnss::Sys::SBAS;
+            host.table_row(id, {id + (sb ? " (SBAS)" : ""), state, fmt("%.1f", c.cn0), fmt("%+.0f", c.doppler()), az, el, data,
+                                q && q->used ? fmt("%+.1f", q->resid) : "", checks});
             std::vector<std::pair<std::string, std::string>> det;
-            det.push_back({"PRN", std::to_string(c.prn) + (c.sbas ? " (SBAS geostationary)" : " (GPS)")});
-            det.push_back({"Tracking", std::string(state) + fmt(", %.1f s", c.ms / 1000.0)});
+            if (c.sys() == gnss::Sys::GPS && c.sig == gnss::Sig::GPS_CA) det.push_back({"PRN", std::to_string(c.prn) + " (GPS)"});
+            else if (sb) det.push_back({"PRN", std::to_string(c.prn) + " (SBAS geostationary)"});
+            else if (c.sys() == gnss::Sys::GLO) det.push_back({"Channel", fmt("k %+.0f", c.prn) + " (" + c.def->name + ")"});
+            else det.push_back({"PRN", std::to_string(c.prn) + " (" + c.def->name + ")"});
+            det.push_back({"Tracking", std::string(state) + fmt(", %.1f s", c.ms() / 1000.0)});
             det.push_back({"C/N0", fmt("%.1f dB-Hz", c.cn0)});
             det.push_back({"Doppler", fmt("%+.1f Hz", c.doppler())});
             det.push_back({"Phase lock", fmt("%.2f", c.pli)});
-            if (!c.sbas) {
-                det.push_back({"Subframes", std::to_string(c.subframes) + (c.parity_fail ? fmt(" (%.0f with parity errors)", c.parity_fail) : "")});
-                if (c.eph_ok) {
-                    det.push_back({"Ephemeris", "IODE " + std::to_string(c.eph.iode2) + ", toe " + fmt("%.0f s", c.eph.toe) +
-                                                    ", URA " + std::to_string(c.eph.ura) + (c.eph.health ? ", unhealthy" : ", healthy")});
-                    det.push_back({"Orbit", fmt("sqrt(A) %.3f m^0.5", c.eph.sqrta) + fmt(", e %.5f", c.eph.e) +
-                                                fmt(", i %.2f°", c.eph.i0 * 180 / M_PI)});
+            if (c.nav) {
+                std::string fw = frame_word(c.sys());
+                fw[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(fw[0])));
+                det.push_back({fw, std::to_string(c.nav->frames) + (c.nav->frame_fail ? fmt(" (%.0f with parity errors)", c.nav->frame_fail) : "")});
+                if (e) {
+                    det.push_back({"Ephemeris", "IODE " + std::to_string(e->iode) + ", toe " + fmt("%.0f s", e->toe) + ", URA " +
+                                                    std::to_string(e->ura) + (e->health ? ", unhealthy" : ", healthy")});
+                    if (e->kind == gnss::Eph::Kind::KEPLER)
+                        det.push_back({"Orbit", fmt("sqrt(A) %.3f m^0.5", e->sqrta) + fmt(", e %.5f", e->e) + fmt(", i %.2f°", e->i0 * 180 / M_PI)});
                 }
-                if (c.time_jumps) det.push_back({"⚠ Time jumps", fmt("%.0f", c.time_jumps) + fmt(" (last %+.3f s)", c.last_jump_s)});
+                if (c.nav->time_jumps)
+                    det.push_back({"⚠ Time jumps", fmt("%.0f", c.nav->time_jumps) + fmt(" (last %+.3f s)", c.nav->last_jump_s)});
+                for (const auto& l : c.nav->details()) det.push_back(l);
             }
             if (q) {
                 det.push_back({"Pseudorange residual", fmt("%+.1f m", q->resid) + (q->used ? "" : " (not used)")});
@@ -525,7 +690,7 @@ private:
                 if (sv->have_dir) det.push_back({"Direction (ephemeris)", fmt2("azimuth %.1f°, elevation %.1f°", sv->az, sv->el)});
                 if (sv->sig_n) det.push_back({"Spatial signature", fmt("%.0f captures", sv->sig_n) + fmt(", %.0f %% one direction", 100 * sv->sig_q)});
             }
-            for (const auto& l : spoof_.sat_detail(c.prn)) det.push_back(l);
+            for (const auto& l : spoof_.sat_detail(c.key)) det.push_back(l);
             host.table_detail(id, det);
             // its sub-satellite point: the DF panel compares the bearing with it
             Row& r = rows_[id];
@@ -537,7 +702,7 @@ private:
                 p.label = id;
                 p.kind = "point";
                 p.altitude_m = static_cast<float>(sv->alt_m);
-                p.info = "Satellite: " + id + (c.sbas ? " (SBAS)" : " (GPS)") + fmt("\nC/N0: %.1f dB-Hz", c.cn0) +
+                p.info = "Satellite: " + id + " (" + gnss::sys_name(c.sys()) + ")" + fmt("\nC/N0: %.1f dB-Hz", c.cn0) +
                          fmt2("\nAzimuth / elevation: %.1f° / %.1f°", sv->az, sv->el) +
                          "\nPosition: the sub-satellite point (the satellite is overhead there)";
                 p.ttl_s = 60;
@@ -553,13 +718,48 @@ private:
                 ++it;
             }
         }
-        host.fact("Satellites", fmt("%.0f tracked", trk) + fmt(" (%.0f GPS", gpsn) + fmt(", %.0f SBAS)", sb) +
-                                    fmt(", %.0f with an ephemeris", eph));
+        // per system: GPS and SBAS always, the others when tracked
+        std::string per = fmt(" (%.0f GPS", nsys[static_cast<size_t>(gnss::Sys::GPS)]) + fmt(", %.0f SBAS", nsys[static_cast<size_t>(gnss::Sys::SBAS)]);
+        for (gnss::Sys s : {gnss::Sys::GAL, gnss::Sys::BDS, gnss::Sys::QZSS, gnss::Sys::GLO, gnss::Sys::IRN})
+            if (nsys[static_cast<size_t>(s)]) per += fmt(", %.0f ", nsys[static_cast<size_t>(s)]) + gnss::sys_name(s);
+        host.fact("Satellites", fmt("%.0f tracked", trk) + per + ")" + fmt(", %.0f with an ephemeris", eph));
+        // the signals searched, when it is more than GPS L1 C/A + SBAS (or none:
+        // why - the band's signals not supported yet, or their systems off)
+        bool gps_only = true;
+        {
+            std::string sl;
+            bool other = rx_.signals().empty();
+            for (gnss::Sig s : rx_.signals()) {
+                sl += (sl.empty() ? "" : ", ") + std::string(gnss::sig_def(s).name);
+                other = other || (s != gnss::Sig::GPS_CA && s != gnss::Sig::SBAS_L1);
+            }
+            gps_only = !other;
+            std::string why = "none - no signal of a system turned on is in the VFO's band";
+            if (sl.empty()) {
+                std::string ns;
+                for (gnss::Sig s : gnss::sigs_in_band(rx_.rf_hz()))
+                    if (!gnss::code_available(s) && sys_on_[static_cast<size_t>(gnss::sig_def(s).sys)])
+                        ns += (ns.empty() ? "" : ", ") + std::string(gnss::sig_def(s).name);
+                if (!ns.empty()) why = "none - " + ns + ": not supported yet";
+            }
+            // (sent only when it changes: GPS alone never sends it, as before)
+            const std::string v = !other ? "" : sl.empty() ? why : sl;
+            if (v != signals_fact_) host.fact("Signals", v);
+            signals_fact_ = v;
+        }
         // the fix
         const double* st = station();
         if (have_fix_) {
             const gnss::Fix& f = fix_;
-            host.fact("Fix", fmt("3D, %.0f satellites", f.used) + (f.excluded ? " (" + gnss::prn_name(f.excluded) + " left out)" : ""));
+            int nsy = 0;
+            std::string per_sys;
+            for (int s = 0; s < gnss::NUM_SYS; s++)
+                if (f.used_sys[static_cast<size_t>(s)]) {
+                    nsy++;
+                    per_sys += (per_sys.empty() ? "" : ", ") + fmt("%.0f ", f.used_sys[static_cast<size_t>(s)]) + gnss::sys_name(static_cast<gnss::Sys>(s));
+                }
+            host.fact("Fix", fmt("3D, %.0f satellites", f.used) + (nsy > 1 ? " (" + per_sys + ")" : "") +
+                                 (f.excluded ? " (" + gnss::sat_name(f.excluded) + " left out)" : ""));
             host.fact("Position", fmt2("%.6f, %.6f", f.lat, f.lon) + fmt(", %.0f m (ellipsoid)", f.h));
             host.fact("Accuracy", fmt("HDOP %.1f", f.hdop) + fmt(", VDOP %.1f", f.vdop) + fmt(", residuals %.1f m rms", f.rms));
             if (f.have_vel) {
@@ -567,13 +767,19 @@ private:
                 double crs = std::atan2(f.ve, f.vn) * 180 / M_PI;
                 if (crs < 0) crs += 360;
                 host.fact("Velocity", fmt("%.2f m/s", sp) + (sp > 0.5 ? fmt(" course %.0f°", crs) : "") + fmt(", vertical %+.2f m/s", f.vu));
-                host.fact("Receiver clock", fmt("%+.3f ppm", f.drift_hz / gnss::L1_HZ * 1e6) + fmt(" (%+.0f Hz at L1)", f.drift_hz));
+                // the inter-system biases (receiver group delays + the systems' time offsets)
+                std::string isb;
+                for (int g = 0; g < gnss::NUM_CLK; g++)
+                    if (f.group_on[static_cast<size_t>(g)] && g != f.ref_group)
+                        isb += std::string("; ") + gnss::clock_group_name(g) + " - " + gnss::clock_group_name(f.ref_group) +
+                               fmt(" %+.1f ns", f.isb_s[static_cast<size_t>(g)] * 1e9);
+                host.fact("Receiver clock", fmt("%+.3f ppm", f.drift_hz / gnss::L1_HZ * 1e6) + fmt(" (%+.0f Hz at L1)", f.drift_hz) + isb);
             }
             if (st) host.fact("Distance from station", fmt("%.0f m", gnss::ground_dist_m(st[0], st[1], f.lat, f.lon)));
             if (week_ > 0) {
-                const int leap = rx_.iu.utc ? rx_.iu.dtls : gnss::LEAP_DEFAULT;
+                const int leap = rx_.ctx.iu.utc ? rx_.ctx.iu.dtls : gnss::LEAP_DEFAULT;
                 host.fact("GPS time", gps_utc(week_, f.t_rx, leap) + " UTC" + fmt(" (week %.0f", week_) + fmt(", TOW %.1f s)", f.t_rx) +
-                                          (rx_.iu.utc ? "" : " - leap seconds assumed"));
+                                          (rx_.ctx.iu.utc ? "" : " - leap seconds assumed"));
                 if (pc_clock_) {
                     const double unix_gps = 315964800.0 + week_ * gnss::WEEK_S + f.t_rx - leap;
                     const double pc = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
@@ -597,16 +803,19 @@ private:
             p.ttl_s = 60;
             host.map_point(p);
             fix_on_map_ = true;
-        } else {
+        } else if (gps_only) {
             host.fact("Fix", trk ? "none yet: " + std::string(eph < 4 ? "waiting for ephemerides (subframes 1-3, up to 30 s per satellite)"
                                                                       : "no solution")
                                  : "none: no satellite (an active GPS antenna on the bias tee?)");
+        } else {
+            host.fact("Fix", trk ? "none yet: " + std::string(eph < 4 ? "waiting for ephemerides (up to 30 s per satellite)" : "no solution")
+                                 : "none: no satellite (an active GNSS antenna on the bias tee?)");
         }
         // a valid frame a second while a satellite's data is read (phase locked)
         // or there is a fix: the decoder's state, the Digital squelch (under a
         // jammer the satellites are often tracked with no fix)
         bool reading = false;
-        for (const auto& c : rx_.ch) reading = reading || (c.st == gnss::ChState::TRACK && !c.sbas && c.locked_ms > 1000);
+        for (const auto& c : rx_.ch) reading = reading || (c.st == gnss::ChState::TRACK && c.def->in_pvt && c.locked_ms > 1000);
         if (have_fix_ || reading) host.valid();
         // the monitor's and the spoofing check's facts
         for (const auto& [k, v] : mon_.facts(m)) host.fact(k, v);
@@ -630,37 +839,52 @@ private:
 
 }  // namespace
 
-KRAKEN_PLUGIN(GpsDecoder, {.id = "gnss",
-                           .name = "GNSS (+ jamming / spoofing monitor)",
-                           .description = "GPS L1 C/A on 1575.42 MHz: satellites, navigation data, position / time fix; "
-                                          "a DoA per satellite and per jammer with the array; jamming (power, coherence, "
-                                          "CW / swept / pulsed / noise) and spoofing checks (one direction for all "
-                                          "satellites, two signals of one PRN, position / time / Doppler / C/N0 "
-                                          "consistency). Needs an active GPS antenna (bias tee). Picking it tunes the VFO "
-                                          "to 1575.42 MHz at 2.4 MHz",
-                           .version = "1.0",
-                           .sample_rate = gnss::FS,
-                           .min_vfo_rate = 2.0e6,
-                           .author = "KrakenSDR",
-                           .options = {{"anti_jam", "Anti-jam", "1", "0=Off|1=On",
-                                        "With every antenna: the array nulls jammers before the satellites are tracked "
-                                        "(power inversion, only while a jammer is there)"},
-                                       {"sbas", "SBAS satellites", "1", "0=Off|1=On",
-                                        "Also look for the SBAS geostationary satellites (PRN 120-158: WAAS, EGNOS, "
-                                        "SouthPAN, MSAS ...) - their bearings are fixed"},
-                                       {"pc_clock", "Compare with this PC's clock", "1", "0=Off|1=On",
-                                        "Compare GPS time with this computer's clock (a spoofer's time may be off) - turn "
-                                        "it off when playing recordings"},
-                                       {"sats_map", "Satellites on the map", "1", "0=Off|1=On",
-                                        "Each satellite's sub-satellite point on the 🗺 Map (with Plot on map): the DF "
-                                        "panel then compares its bearing with the direction it should come from"},
-                                       {"pos_tol", "Position check", "300", "100=100 m|300=300 m|1000=1 km|10000=10 km",
-                                        "A fix farther than this from the station's location (Station Information) "
-                                        "counts as a spoofing sign"},
-                                       {"cpu", "CPU use", "1", "0=Low (8 satellites)|1=Normal (12)|2=High (16)",
-                                        "How many satellites are tracked and how fast new ones are searched for"}},
-                           .map = true,
-                           .manual_only = true,
-                           .fixed_freq_hz = gnss::L1_HZ,
-                           .talkers = true,
-                           .multichannel = true})
+KRAKEN_PLUGIN(GnssDecoder,
+              {.id = "gnss",
+               .name = "GNSS (GPS, Galileo, BeiDou, GLONASS, QZSS, SBAS, NavIC + jamming / spoofing monitor)",
+               .description = "Satellite navigation on 1575.42 MHz (the Band option: BeiDou B1I 1561.098, GLONASS G1 1601.719, "
+                              "NavIC L5 1176.45 MHz): satellites, navigation data, position / time fix with a receiver clock "
+                              "per system; a DoA per satellite and per jammer with the array; jamming (power, coherence, CW / "
+                              "swept / pulsed / noise) and spoofing checks (one direction for all satellites, two signals of one "
+                              "PRN, position / time / Doppler / C/N0 consistency). Decoded so far: GPS L1 C/A (navigation data, "
+                              "fix) and SBAS (tracked, its messages not yet); the other systems' signals are searched once their "
+                              "codes are added. Needs an active GNSS antenna (bias tee). Picking it tunes the VFO to 1575.42 MHz "
+                              "at 2.4 MHz",
+               .version = "2.0",
+               .sample_rate = gnss::FS,
+               .min_vfo_rate = 2.0e6,
+               .author = "KrakenSDR",
+               .options = {{"band", "Band", "auto",
+                            "auto=Auto (L1, or the band the VFO is on)|L1=L1 1575.42 MHz (GPS, Galileo, BeiDou B1C, QZSS, SBAS)|"
+                            "B1I=BeiDou B1I 1561.098 MHz|G1=GLONASS L1OF 1601.719 MHz|L5=NavIC L5 1176.45 MHz",
+                            "The band the receiver listens on (one at a time: the VFO's 2.4 MHz). Picking a band retunes the "
+                            "receiver there once; Auto stays on the band the VFO is tuned to (L1 when it is on none)"},
+                           {"anti_jam", "Anti-jam", "1", "0=Off|1=On",
+                            "With every antenna: the array nulls jammers before the satellites are tracked "
+                            "(power inversion, only while a jammer is there)"},
+                           {"gps", "GPS satellites", "1", "0=Off|1=On", "Search for the GPS satellites (PRN 1-32)"},
+                           {"sbas", "SBAS satellites", "1", "0=Off|1=On",
+                            "Also look for the SBAS geostationary satellites (PRN 120-158: WAAS, EGNOS, "
+                            "SouthPAN, MSAS ...) - their bearings are fixed"},
+                           {"gal", "Galileo satellites", "1", "0=Off|1=On", "Search for the Galileo satellites (E1, L1 band)"},
+                           {"bds", "BeiDou satellites", "1", "0=Off|1=On", "Search for the BeiDou satellites (B1C on L1, B1I on its own band)"},
+                           {"qzss", "QZSS satellites", "1", "0=Off|1=On", "Search for the QZSS satellites (Japan's, L1 C/A + L1C)"},
+                           {"glo", "GLONASS satellites", "1", "0=Off|1=On", "Search for the GLONASS satellites (G1 band)"},
+                           {"irn", "NavIC satellites", "1", "0=Off|1=On", "Search for the NavIC satellites (India's, L5 band)"},
+                           {"pc_clock", "Compare with this PC's clock", "1", "0=Off|1=On",
+                            "Compare GPS time with this computer's clock (a spoofer's time may be off) - turn "
+                            "it off when playing recordings"},
+                           {"sats_map", "Satellites on the map", "1", "0=Off|1=On",
+                            "Each satellite's sub-satellite point on the 🗺 Map (with Plot on map): the DF "
+                            "panel then compares its bearing with the direction it should come from"},
+                           {"pos_tol", "Position check", "300", "100=100 m|300=300 m|1000=1 km|10000=10 km",
+                            "A fix farther than this from the station's location (Station Information) "
+                            "counts as a spoofing sign"},
+                           {"cpu", "CPU use", "1", "0=Low (8 satellites)|1=Normal (12)|2=High (16)",
+                            "How many satellites are tracked and how fast new ones are searched for"}},
+               .map = true,
+               .manual_only = true,
+               .fixed_freq_hz = gnss::L1_HZ,
+               .talkers = true,
+               .multichannel = true,
+               .tunes = true})

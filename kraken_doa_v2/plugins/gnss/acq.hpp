@@ -1,35 +1,43 @@
 #pragma once
 
-// Acquisition: the parallel code-phase search. Every ms of the input is mixed
-// to the search's centre (and once more to centre + 500 Hz) and FFT'd; each
-// coarse Doppler bin (500 Hz apart) = that spectrum shifted by whole kHz,
-// times the conjugate spectrum of the PRN's code, inverse FFT -> the 1 ms
-// correlation at every code phase. Kc of those (a block, coherent) are summed
-// with the phase steps of Kc fine bins 500 / Kc Hz apart (a small DFT across
-// the ms - the cost grows with Kc, not Kc^2 as one long FFT per bin would);
-// |.|^2 of K blocks summed (non-coherent). The peak against the grid's mean is
-// tested against the Gamma(K) false-alarm threshold. A block of 4-10 ms (the
-// deep search) gains 6-10 dB over 1 ms coherent; a data bit edge inside a
+// Acquisition: the parallel code-phase search, for any signal (signals.hpp).
+// Every code period T of the input (ns samples: 2400 for 1 ms - GPS, SBAS,
+// QZSS C/A, GLONASS, NavIC, BeiDou B1I -, 9600 for Galileo E1's 4 ms, 24000
+// for the 10 ms of B1C / L1C) is mixed to the search's centre (and once more
+// to centre + 1 / 2T) and FFT'd; each coarse Doppler bin (1 / 2T apart: 500 Hz
+// for 1 ms) = that spectrum shifted by whole bins, times the conjugate
+// spectrum of the code, inverse FFT -> the correlation over one period at
+// every code phase. Kc of those (a block, coherent) are summed with the phase
+// steps of Kc fine bins 1 / (2 T Kc) apart (a small DFT across the periods -
+// the cost grows with Kc, not Kc^2 as one long FFT per bin would); |.|^2 of K
+// blocks summed (non-coherent). A signal with a data and a pilot component
+// (Galileo E1-B / E1-C, B1C) is searched on both, their powers summed (their
+// relative signs are unknown). The peak against the grid's mean is tested
+// against the Gamma(K x components) false-alarm threshold. A block of 4-10
+// periods (the deep search) gains 6-10 dB over one; a data bit edge inside a
 // block costs that block part of its sum. A second search with the tracked
 // signal's code phase masked out looks for another signal of the same PRN
 // (spoofing: the genuine signal and a counterfeit one at once).
 
 #include "gnss.hpp"
 #include "kraken_fft.hpp"
+#include "signals.hpp"
 
 #include <complex>
 #include <map>
+#include <memory>
 #include <vector>
 
 namespace gnss {
 
-constexpr int NS = 2400;      // samples per ms = per code period
-constexpr int KC_MAX = 10;    // the longest coherent block, ms
+constexpr int NS = 2400;      // samples per ms (a 1 ms code period)
+constexpr int KC_MAX = 10;    // the longest coherent block, code periods
 
 struct AcqResult {
-    int prn = 0;
+    Sig sig = Sig::GPS_CA;
+    int prn = 0;             // the code searched (GLONASS: the FDMA channel k)
     bool found = false;
-    double code_start = 0;   // sample index (in the searched block, 0..NS) where a code period begins
+    double code_start = 0;   // sample index (in the searched block, 0..ns) where a code period begins
     double freq = 0;         // carrier at baseband, Hz
     double metric = 0;       // peak / grid mean
     double thresh = 0;       // the detection threshold of this search
@@ -43,26 +51,37 @@ public:
     ~Acquirer();
     Acquirer(const Acquirer&) = delete;
     Acquirer& operator=(const Acquirer&) = delete;
-    // K blocks of Kc ms of x (K x Kc x NS samples). Doppler bins every 500 /
-    // Kc Hz over f_center +- (span + 250). mask_code >= 0: code phases within
+    // K blocks of Kc code periods of x (K x Kc x ns samples, ns = the period
+    // of signal s) for its code prn. Doppler bins every 1 / (2 T Kc) Hz over
+    // f_center +- (span + 1 / 4T). mask_code >= 0: code phases within
     // +-mask_w samples of it (all Doppler bins) are left out - the search for
     // a second signal
-    void search(int prn, const cf* x, int K, double f_center, double span, AcqResult* r, double mask_code = -1,
+    void search(Sig s, int prn, const cf* x, int K, double f_center, double span, AcqResult* r, double mask_code = -1,
                 double mask_w = 3.5, int Kc = 1);
     // false-alarm threshold (peak / mean) for K blocks over `cells` cells, probability pfa
     static double threshold(int K, double cells, double pfa);
-    // the cost of a search in 2400-point FFTs (the acquisition budget's unit)
-    static double cost(int K, double span, int Kc);
+    // the cost of a search in 2400-point FFTs (the acquisition budget's unit);
+    // ns = the code period in samples, comps = the components searched
+    static double cost(int K, double span, int Kc, int ns = NS, int comps = 1);
+    // the components a search of signal s correlates (1 or 2)
+    static int components(Sig s);
 
 private:
-    kfft_plan fwd_ = nullptr, inv_ = nullptr;
-    kfft_complex *in_ = nullptr, *out_ = nullptr, *tmp_ = nullptr, *res_ = nullptr;
-    std::vector<cf> X0_, X5_;               // the block's spectra per ms (mixed to the centre / + 500 Hz)
-    std::vector<float> cre_, cim_;          // one coarse bin's 1 ms correlations, per ms
+    struct Plan {
+        int n = 0;
+        kfft_plan fwd = nullptr, inv = nullptr;
+        kfft_complex *in = nullptr, *out = nullptr, *tmp = nullptr, *res = nullptr;
+        ~Plan();
+    };
+    std::map<int, std::unique_ptr<Plan>> plans_;   // by period length
+    std::vector<cf> X0_, X5_;               // the block's spectra per period (mixed to the centre / + 1 / 2T)
+    std::vector<float> cre_, cim_;          // one coarse bin's period correlations, per period
     std::vector<float> sre_, sim_;          // a fine bin's coherent sum
     std::vector<float> grid_;
-    std::map<int, std::vector<cf>> codef_;  // prn -> conj(FFT(code)), made on first use
-    const std::vector<cf>& code_fft(int prn);
+    // (signal, prn) -> conj(FFT(code)) per component, made on first use
+    std::map<long long, std::vector<std::vector<cf>>> codef_;
+    Plan& plan(int ns);
+    const std::vector<std::vector<cf>>& code_fft(Sig s, int prn, Plan& p);
 };
 
 }  // namespace gnss

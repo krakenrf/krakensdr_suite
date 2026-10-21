@@ -32,7 +32,7 @@
 namespace gnss {
 
 struct SatInfo {
-    int prn = 0;
+    int key = 0;                           // the satellite (gnss.hpp)
     bool have_dir = false, have_pos = false;
     double az = 0, el = 0;                 // predicted from its ephemeris (degrees)
     double sub_lat = 0, sub_lon = 0, alt_m = 0;
@@ -64,16 +64,20 @@ public:
     double pos_tol_m = 300;
     void second_signal(const Receiver::Second& s);
     // clean: the satellite's own power outweighs the interference leaking into it
-    void add_signature(int prn, const std::vector<cd>& R, int m, double cn0, double t, bool clean);
-    bool signature_ok(int prn) const;
-    const SatInfo* sat(int prn) const;
+    void add_signature(int key, const std::vector<cd>& R, int m, double cn0, double t, bool clean);
+    bool signature_ok(int key) const;
+    const SatInfo* sat(int key) const;
     void fix(const Fix& f, double t_s, const Fix* prev, double prev_t_s);
     void pc_clock(double diff_s, double t);
+    // one system's transmit times off the others' (decoder.cpp's consistency test)
+    void system_time(const std::string& what, double t);
+    // a decoder learnt who a satellite is (GLONASS: its slot): its entry moves over
+    void rekey(int old_key, int new_key);
     // once a second
     void evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* meas, const double* station, const Monitor& mon,
                   double t, int m);
-    std::string sat_flags(int prn) const;
-    std::vector<std::pair<std::string, std::string>> sat_detail(int prn) const;
+    std::string sat_flags(int key) const;
+    std::vector<std::pair<std::string, std::string>> sat_detail(int key) const;
     std::vector<std::pair<std::string, std::string>> facts() const;
     std::vector<kp::Talker> talkers();
     std::string verdict() const;
@@ -86,15 +90,17 @@ private:
         int weight = 0;
         double since = -1, last = -1, told = -1e9;
     };
-    std::map<int, SatInfo> sats_;
+    std::map<int, SatInfo> sats_;            // by satellite key
     std::deque<double> gap_t_;   // seconds most satellites dropped at once (the last minute)
     std::map<std::string, Check> checks_;   // active findings
     int score_ = 0;
     std::string verdict_ = "no data yet", jam_ = "", levels_ = "";
     double pc_diff_ = 0, pc_t_ = -1;
+    std::string systime_;
+    double systime_t_ = -1;
     double pos_bad_s_ = 0, dist_m_ = -1;
     double clk_jump_ = 0, clk_jump_t_ = -1, drift_jump_ = 0, drift_jump_t_ = -1;
-    std::vector<int> group_;                // PRNs sharing one signature
+    std::vector<int> group_;                // satellites (keys) sharing one signature
     double group_rho_ = 0, group_sep_ = 0;
     std::vector<cd> group_cov_;
     int group_m_ = 0;

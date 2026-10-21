@@ -1,23 +1,44 @@
 #pragma once
 
-// The GPS receiver: sample rings (the tracking stream + every antenna),
-// acquisition scheduling, tracking channels (FLL-assisted Costas PLL,
-// carrier-aided DLL, C/N0), bit / frame sync and LNAV subframes, transmit
-// times for the pseudoranges, and per-antenna prompt correlations for each
+// The GNSS receiver: sample rings (the tracking stream + every antenna),
+// acquisition scheduling over every signal the VFO holds (signals.hpp),
+// tracking channels (FLL-assisted Costas PLL, carrier-aided DLL, C/N0), one
+// navigation decoder per channel (navdec.hpp: bit / frame sync, ephemeris,
+// the transmit time), and per-antenna prompt correlations for each
 // satellite's spatial covariance ("separation by code": the satellites are
 // far below the noise - only after despreading do their directions show).
+//
+// A channel's epoch is one code period of its signal (1 ms GPS / SBAS / QZSS
+// C/A, GLONASS, NavIC, B1I; 4 ms Galileo E1; 10 ms B1C / L1C). Every count of
+// the loops is in milliseconds of signal (epochs x period), so a 1 ms signal
+// runs exactly the GPS receiver this was. Hard-chip signals (BPSK at <= 1.023
+// Mchip/s) correlate against their chips (the GPS hot loop); band-limited
+// ones (BOC(1,1), BPSK(2)) against the replica table (replica.hpp); a signal
+// with a pilot tracks the pilot and gives the data component's prompt to its
+// decoder. A secondary code on the loops' component (E1-C CS25, the B1C / L1C
+// pilot overlays, B1I's NH) is synchronised from the prompts and wiped off:
+// until then the loops' coherent sums are one epoch long (a sign may flip
+// every epoch) and the FLL's discriminator two-quadrant. After it they follow
+// the symbols (SigDef::sym_ms, the decoder's sym_epochs / sym_phase / wipe).
+//
+// Acquisition: one search list per SigDef::acq_with (the C/A family - GPS,
+// QZSS, SBAS - is one; every other signal its own), each with its own passes
+// and its share of the budget, served in turn - an expensive signal's deep
+// pass doesn't hold the others back.
 //
 // Sample positions are absolute (uint64, samples since the decoder
 // started); a position n is Host::time() t0 + n / FS.
 
 #include "acq.hpp"
-#include "nav.hpp"
+#include "navdec.hpp"
+#include "replica.hpp"
 
 #include <array>
 #include <complex>
 #include <cstdint>
 #include <deque>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -55,75 +76,80 @@ struct SpatialCap {
 
 enum class ChState { IDLE, PULL_IN, TRACK };
 
+// the secondary code of a channel's loops' component (registered with its
+// primary code, signals.hpp): found from the signs of the prompts, then wiped
+struct SecCode {
+    std::vector<int8_t> code;      // one chip per epoch; empty = none
+    bool synced = false;
+    int64_t k0 = 0;                // synced: epoch k carries chip (k - k0) mod its length
+    int sign = 1;                  // a pilot's polarity (Costas leaves it open; the code tells): +1 / -1
+    std::deque<float> hist;        // the prompts' real parts (PLL locked) since hist_k0, for the tests
+    int64_t hist_k0 = 0;
+    int cand = -1, hits = 0;       // the phase the last tests agreed on, how many in a row
+    int miss = 0;                  // synced: tests in a row the phase failed
+};
+
 struct Channel {
-    int prn = 0;
-    bool sbas = false;
+    int key = 0;                   // the satellite (gnss.hpp)
+    Sig sig = Sig::GPS_CA;
+    const SigDef* def = &sig_def(Sig::GPS_CA);
+    int prn = 0;                   // the code (GLONASS: the FDMA channel k)
+    int pms = 1;                   // the code period = one epoch, ms
+    int chips = CODE_LEN;
+    double chip_hz = CHIP_HZ;      // nominal chip rate
+    double carrier_hz = L1_HZ;     // this satellite's nominal carrier (GLONASS: its FDMA channel's)
     ChState st = ChState::IDLE;
-    std::vector<float> code_ext;   // chips -1 .. 1024 (index + 1)
+    bool hard = true;              // hard chips (code_ext) - else the band-limited replicas below
+    std::vector<float> code_ext;   // chips -1 .. chips (index + 1)
     std::vector<float> noise_ext;  // the noise correlator's code, the same way
+    std::shared_ptr<const Replica> rep_loop, rep_data, rep_noise;   // band-limited: the loops' component (pilot, else data), data, noise
+    double dll_g = 0;              // band-limited: the E-L discriminator's gain (replica.hpp)
+    double dll_d = 0;              // its E / L offset, chips
+    int side_n = 0;                // BOC side-peak guard: consecutive epochs a side correlator beat the prompt (+ early, - late)
+    // per-signal counts (epochs) - for a 1 ms signal the GPS numbers
+    int cn0_ep = 100;              // epochs per C/N0 estimate (100 ms)
+    double cn0_off = 30;           // 10 log10 (1 / period) (+ the loops' component's power share)
+    int pli_ep = 10;               // epochs per phase-lock sum (10 ms)
+    int sum_ep = 10;               // epochs per FLL-assist sum while tracking (fewer: within the symbols)
+    SecCode sec;                   // the loops' component's secondary code (none: GPS C/A)
     // NCOs
     double t_epoch = 0;            // absolute sample (fractional) where the current code period begins
-    uint64_t ms = 0;               // code periods processed since the start
+    uint64_t ep = 0;               // code periods processed since the start
     double phase = 0;              // carrier phase (cycles) at sample ceil(t_epoch)
     double fc = 0;                 // carrier, Hz at baseband
     double code_rate = CHIP_HZ;    // chips / s
     double f_int = 0;              // the carrier loop's frequency integrator
     double t_start = 0;            // ms when tracking began
-    double f_off = 0;              // L1's place at baseband (Doppler = fc - f_off)
-    // the latest correlations
-    cf E, P, L, N;
-    // the FLL's prompt sums: fl_len ms in the pull-in (5 for a satellite found
-    // under 37 dB-Hz - 1 ms products are too noisy there), 10 ms while tracking
+    double f_off = 0;              // the nominal carrier's place at baseband (Doppler = fc - f_off)
+    // the latest correlations (P: the loops' component; D: the data component's prompt - turned onto
+    // the real axis for data_quad, both with the known signs wiped; VE / VL: at the BOC side peaks)
+    cf E, P, L, N, D, VE, VL;
+    // the FLL's prompt sums: fl_len epochs in the pull-in (5 ms for a satellite found
+    // under 37 dB-Hz - 1 ms products are too noisy there), sum_ep while tracking
     cf fl_sum, fl_prev;
     int fl_n = 0, fl_len = 1;
     bool fl_have = false;
     // C/N0 + lock
     double s_acc = 0, n_acc = 0, pli_acc = 0;
     int acc_n = 0, pli_n = 0;
-    double ic = 0, qc = 0;         // 10 ms coherent sums (the phase lock indicator)
+    double ic = 0, qc = 0;         // coherent sums (the phase lock indicator)
     int icn = 0;
     double cyc = 0;                // carrier cycles since the start
     std::deque<std::pair<double, double>> cyc_hist;   // (sample, cycles) every 100 ms
     double cn0 = 0;                // dB-Hz (smoothed)
     double pli = 0;                // phase lock indicator (cos 2 phi, smoothed)
     double low_ms = 0;             // ms with C/N0 under the lock limit
-    int locked_ms = 0;             // consecutive ms in phase lock
-    uint64_t xc_ms0 = 0;           // a cross-correlation suspicion began (ms), 0 = none
+    int64_t locked_ms = 0;         // consecutive ms in phase lock (a geostationary satellite: for weeks)
+    uint64_t xc_ep0 = 0;           // a cross-correlation suspicion began (epoch), 0 = none
     std::string acq_note;          // "acquired: ..." - an event once the pull-in succeeds
-    // bit sync
-    std::deque<float> ih;          // prompts (I) until the bit edges are known
-    std::deque<uint8_t> ih_ok;
-    uint64_t ih_ms0 = 0;
-    int bit_phase = -1;
-    int bs_cand = -1, bs_hits = 0; // the bit phase the last energy tests agreed on, how often
-    double bit_acc = 0;
-    int bit_cnt = 0;
-    bool bit_bad = false;          // a coasted epoch inside the bit
-    // navigation bits (raw sign, 1 = negative), with the ms index of each bit's start
-    std::deque<uint8_t> bits;
-    std::deque<uint8_t> bit_ok;
-    uint64_t bit_ms0 = 0;          // ms index of bits[0]
-    bool frame = false;
-    size_t sf_pos = 0;             // index in bits of the next subframe's first bit
-    int sf_fail = 0;
-    // transmit time: epoch ms_ref began at tow_ref (GPS seconds of week)
-    bool have_time = false;
-    uint64_t ms_ref = 0;
-    double tow_ref = 0;
-    int week = -1;
-    int subframes = 0, parity_fail = 0;
-    double last_sf_t = -1;         // Host time of the last good subframe
-    // ephemeris: being collected / in use
-    Ephemeris eph_new, eph;
-    bool eph_ok = false;
+    // the navigation decoder (nullptr: a signal without one - SBAS today)
+    std::unique_ptr<NavDec> nav;
     // per-antenna capture (spatial covariance)
     int cap_left = 0;
     SpatialCap cap;
     bool cap_ready = false;
-    // anomalies seen (spoofing checks)
-    int time_jumps = 0;
-    double last_jump_s = 0;
-    int eph_mismatch = 0;
+    Sys sys() const { return sat_sys(key); }
+    uint64_t ms() const { return ep * static_cast<uint64_t>(pms); }   // tracked for this long
     double doppler() const { return fc - f_off; }
     // the Doppler averaged over the last second (the carrier's cycles: the PLL
     // keeps the phase, so this is the signal's mean frequency)
@@ -163,34 +189,45 @@ public:
     double coh_jn_db() const { return coh_jn_db_; }
     // track every channel as far as the data goes, one acquisition step
     void step(double host_t);
+    // what is searched: the VFO's RF (the input's 0 Hz, NAN = assume L1) and
+    // the systems turned on; the signals inside the band whose code is
+    // registered. Cheap when nothing changed (call it every block)
+    void set_band(double rf_hz, const std::array<bool, NUM_SYS>& sys_on);
+    const std::vector<Sig>& signals() const { return sigs_; }
+    double rf_hz() const { return rf_; }
     // options
-    bool sbas = true;
-    double f_off = 0;              // L1 at baseband (Hz): L1 - the VFO's RF
     double clock_hz = NAN;         // the receiver oscillator's offset at L1 from the fix (NAN = unknown)
-    double acq_budget = 1500;      // FFTs per second of input (x4 while fewer than 4 satellites are tracked)
+    double acq_budget = 1500;      // FFTs per second of input (x6 while fewer than 4 satellites are tracked)
     int max_ch = 12;
 
     // the state for the decoder
     std::vector<Channel> ch;        // MAX_CH slots (st IDLE = free)
-    IonoUtc iu;
+    NavCtx ctx;                     // ephemerides, ionosphere / UTC, time relations, events (navdec.hpp)
     uint64_t end() const { return end_; }
     int m() const { return m_; }
     double t0_host = 0;             // Host::time() of sample 0
     double time_of(double n) const { return t0_host + n / FS; }
-    // transmit time (GPS s of week) of channel c's signal at absolute sample n
+    // transmit time (its system's time) of channel c's signal at absolute sample n
     bool tx_time(const Channel& c, double n, double* t) const;
+    // the ephemeris in use for channel c's satellite (nullptr: none yet)
+    const Eph* eph_of(const Channel& c) const {
+        auto it = ctx.eph.find(c.key);
+        return it == ctx.eph.end() ? nullptr : &it->second;
+    }
     AcqStats acq_stats;
     double cpu_track = 0, cpu_acq = 0;   // seconds spent (the offline profile)
-    // second-signal (spoofing) search results: PRN -> the latest finding
+    // second-signal (spoofing) search results: the latest findings
     struct Second {
-        int prn = 0;
+        int key = 0;
+        Sig sig = Sig::GPS_CA;
         double t = -1;              // Host time
         double dcode_chips = 0, dfreq = 0, cn0 = 0, cn0_main = 0;
         bool found = false;
     };
     std::vector<Second> seconds;    // appended; the decoder takes them
-    std::vector<std::string> log;   // debug lines
-    std::vector<std::string> notes; // events for the decoder (it takes them)
+    // satellites a decoder re-keyed (GLONASS: Rk+n -> its slot): (old key, new key),
+    // appended; the decoder moves its table row / talker / spoofing entry over
+    std::vector<std::pair<int, int>> rekeys;
     // per-antenna raw covariance of the latest block (for the noise correction of the captures)
     void request_capture(Channel& c, int epochs);
 
@@ -215,31 +252,64 @@ private:
     std::vector<float> pc_;         // per epoch: prompt code -1..len
     std::vector<float> nc_;
     std::vector<float> zr_, zi_;
-    bool acq_active_ = false;
+    std::vector<int32_t> bi_;       // band-limited: per sample, the prompt's table index
+    std::vector<float> blr_[7];     // band-limited: per sample, the replicas P, E, L, N, D, VE, VL
     std::deque<std::pair<uint64_t, uint64_t>> bad_;   // calibration / gaps
+    // what is searched (set_band)
+    double rf_ = NAN, rf_set_ = NAN;
+    std::array<bool, NUM_SYS> sys_on_{};
+    bool band_set_ = false;
+    std::vector<Sig> sigs_;
+    struct Target {
+        Sig sig = Sig::GPS_CA;
+        int prn = 0;                // the code (GLONASS: k)
+        int key = 0;
+        double carrier_hz = L1_HZ;
+    };
+    // one acquisition list: its signals' satellites, its passes, its credit
+    struct AcqList {
+        Sig lead = Sig::GPS_CA;     // SigDef::acq_with of its signals
+        double share = 1;           // its part of the budget (of the lists present)
+        double max_cost = 0;        // its costliest search (the credit it may save up)
+        std::vector<Target> targets;   // every satellite of its signals, in search order
+        std::vector<Target> left;   // left in this pass
+        size_t i = 0;
+        int pass = 0;
+        int pass0_next = 1;         // the pass after a pass 0 (2: a quick sweep between deep ones)
+        bool active = false;
+        double shallow_ms = -1e18;  // the last pass 0 began (ms)
+        double next_pass_ms = 0;
+        double credit = 0;
+        void restart() {            // the state of a new run (the targets stay)
+            left.clear();
+            i = 0;
+            pass = 0;
+            pass0_next = 1;
+            active = false;
+            shallow_ms = -1e18;
+            next_pass_ms = 0;
+            credit = 0;
+        }
+    };
+    std::vector<AcqList> lists_;    // in Sig order of their leaders (the C/A family first)
+    size_t turn_ = 0;               // the list served next (several lists: in turn)
     // acquisition
     Acquirer acq_;
     std::vector<cf> acq_buf_;
-    int acq_k_ = 0;                 // blocks in acq_buf_
-    int acq_want_ = 0;              // blocks wanted
+    size_t acq_want_ = 0;           // samples wanted
     uint64_t acq_t0_ = 0;           // absolute sample of acq_buf_[0]
-    std::vector<int> acq_list_;     // PRNs left in this pass
-    size_t acq_i_ = 0;
-    int acq_pass_ = 0;
-    int pass0_next_ = 1;            // the pass after a pass 0 (2: a quick sweep between deep ones)
-    double shallow_ms_ = -1e18;     // the last pass 0 began (ms)
     std::deque<double> loss_ms_;    // satellites lost in the last 2 s (ms)
-    double acq_credit_ = 0;
     uint64_t acq_credit_end_ = 0;
-    double acq_next_pass_ms_ = 0;
-    std::vector<double> retry_at_; // per PRN slot: no search before this (ms)
+    std::map<int, double> retry_at_;  // per signal + satellite: no search before this (ms)
     struct Reacq {
-        int prn = 0;
+        Target t;
         double fc = 0;              // its carrier when it was lost
         double until = 0;           // ms
     };
     std::vector<Reacq> reacq_;      // lost satellites: searched first, near their Doppler
-    int second_prn_ = -1;           // a second-signal search of this tracked PRN is collected
+    bool second_on_ = false;        // a second-signal search of this tracked satellite is collected
+    Sig second_sig_ = Sig::GPS_CA;
+    int second_prn_ = 0;
     double second_next_ms_ = 0;
     size_t second_rr_ = 0;
 
@@ -247,17 +317,26 @@ private:
     bool overlaps_bad(uint64_t a, uint64_t b) const;
     void track(Channel& c);
     bool epoch(Channel& c);
+    void correlate_hard(Channel& c, uint64_t n0, size_t len, bool want_ant);
+    void correlate_bl(Channel& c, uint64_t n0, size_t len, bool want_ant);
+    void capture_add(Channel& c, const std::complex<double>* pa, uint64_t n0, uint64_t n1, size_t len);
     void loops(Channel& c, double T);
-    void nav_bit(Channel& c, uint8_t bit, bool ok, uint64_t start_ms);
-    std::map<int, Ephemeris> eph_store_;   // the last ephemeris of every PRN (kept across losses)
-    void frame_search(Channel& c);
-    void subframe(Channel& c, size_t at);
-    void start_channel(const AcqResult& r);
-    bool xcorr_suspect(const AcqResult& r) const;   // on a stronger tracked signal's cross-correlation line
+    void wipe(Channel& c, int64_t k);     // the secondary code / the decoder's known signs off epoch k's prompts
+    void sec_test(Channel& c);            // the secondary code's synchronisation / its check
+    void start_channel(const AcqResult& r, const Target& t);
+    Channel* make_room(const Target& t);  // all slots used: a channel the new satellite may replace (nullptr: none)
+    bool xcorr_suspect(const AcqResult& r, const Target& t) const;   // on a stronger tracked signal's cross-correlation line
     void acquisition();
     void housekeeping();
-    int slot(int prn) const { return is_sbas(prn) ? prn - 120 + 33 : prn; }
-    bool tracked(int prn) const;
+    void build_targets();
+    AcqList* list_of(Sig s);   // the list a signal is searched in (nullptr: not searched)
+    double centre_of(const Target& t) const;   // the search's centre (Hz at baseband)
+    static int tkey(Sig s, int prn) { return sig_index(s) * 10000 + prn + 100; }
+    bool retry_ok(const Target& t, double now) const {
+        auto it = retry_at_.find(tkey(t.sig, t.prn));
+        return it == retry_at_.end() || it->second <= now;
+    }
+    bool tracked(int prn, Sig s) const;   // a channel of signal s on code prn (GLONASS: channel k)
 };
 
 }  // namespace gnss

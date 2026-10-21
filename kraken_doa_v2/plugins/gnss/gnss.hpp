@@ -1,8 +1,10 @@
 #pragma once
 
-// GPS L1 C/A: constants (IS-GPS-200), the C/A and SBAS spreading codes, the
-// receiver's sample rate. Shared by the decoder and tools/gps_gen.cpp.
+// GNSS constants, satellite identities (every system), coordinates. Shared
+// by the decoder and tools/gnss_gen.cpp. Signals and their codes:
+// signals.hpp; orbits and system times: eph.hpp.
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <complex>
@@ -23,69 +25,69 @@ inline cf cmul(cf a, cf b) {
 
 constexpr double FS = 2.4e6;                  // input rate (the KrakenSDR's 2.4 MHz, no decimation)
 constexpr double L1_HZ = 1575.42e6;
-constexpr double CHIP_HZ = 1.023e6;
-constexpr int CODE_LEN = 1023;
+constexpr double CHIP_HZ = 1.023e6;           // GPS C/A
+constexpr int CODE_LEN = 1023;                // GPS C/A
 constexpr double C = 299792458.0;             // m/s
 constexpr double LAMBDA = C / L1_HZ;          // 0.1903 m
 constexpr double PI = 3.1415926535898;        // IS-GPS-200's pi (orbit computations)
-constexpr double MU = 3.986005e14;            // WGS 84 Earth gravitational parameter
-constexpr double OMEGA_E = 7.2921151467e-5;   // Earth rotation rate, rad/s
-constexpr double F_REL = -4.442807633e-10;    // relativistic clock term, s / sqrt(m)
+constexpr double MU = 3.986005e14;            // WGS 84 Earth gravitational parameter (GPS, QZSS, NavIC)
+constexpr double OMEGA_E = 7.2921151467e-5;   // Earth rotation rate, rad/s (GPS, QZSS, NavIC, Galileo)
+constexpr double F_REL = -4.442807633e-10;    // relativistic clock term, s / sqrt(m) (GPS)
 constexpr double WGS84_A = 6378137.0;
 constexpr double WGS84_F = 1.0 / 298.257223563;
 constexpr double WEEK_S = 604800.0;
 // GPS time - UTC before a UTC parameter set (subframe 4 page 18) is decoded
 constexpr int LEAP_DEFAULT = 18;
-
-// PRNs: GPS 1..32; SBAS 120..158 (same signal, 250 bit/s FEC data)
 constexpr int NUM_GPS = 32;
-inline bool is_sbas(int prn) { return prn >= 120 && prn <= 158; }
-inline std::string prn_name(int prn) {
-    char b[16];
-    snprintf(b, sizeof b, is_sbas(prn) ? "S%d" : "G%02d", prn);
-    return b;
-}
 
-// G2 delay (chips) of each PRN: IS-GPS-200 Table 3-Ia (1..37), SBAS from
-// RTCA DO-229 (120..158)
-inline int g2_delay(int prn) {
-    static const short gps_d[37] = {5,   6,   7,   8,   17,  18,  139, 140, 141, 251, 252, 254, 255,
-                                    256, 257, 258, 469, 470, 471, 472, 473, 474, 509, 512, 513, 514,
-                                    515, 516, 859, 860, 861, 862, 863, 950, 947, 948, 950};
-    static const short sbas_d[39] = {145, 175, 52,  21,  237, 235, 886, 657, 634, 762, 355, 1012, 176,
-                                     603, 130, 359, 595, 68,  386, 797, 456, 499, 883, 307, 127,  211,
-                                     121, 118, 163, 628, 853, 484, 289, 811, 202, 1021, 463, 568, 904};
-    if (prn >= 1 && prn <= 37) return gps_d[prn - 1];
-    if (is_sbas(prn)) return sbas_d[prn - 120];
-    return -1;
-}
+// ---- satellite identities ----
+// A satellite is an int KEY = system * 1000 + its number: GPS = the PRN (so
+// GPS keys are the PRNs they always were), SBAS 1000 + PRN (120-158),
+// Galileo 2000 + PRN, BeiDou 3000 + PRN, QZSS 4000 + PRN (193-202), GLONASS
+// 5000 + orbital slot (1-24) once string 4 named it - before that 5100 + k + 7
+// (the FDMA channel k = -7..+6, all a receiver knows at first), NavIC 6000 +
+// PRN. Talker ids, table keys and map point ids are sat_name(key).
+enum class Sys : int { GPS = 0, SBAS = 1, GAL = 2, BDS = 3, QZSS = 4, GLO = 5, IRN = 6 };
+constexpr int NUM_SYS = 7;
+constexpr int sat_key(Sys s, int num) { return static_cast<int>(s) * 1000 + num; }
+inline Sys sat_sys(int key) { return static_cast<Sys>(key / 1000); }
+inline int sat_num(int key) { return key % 1000; }
+// GLONASS before its slot is known: the FDMA channel k
+constexpr int glo_fcn_key(int k) { return sat_key(Sys::GLO, 100 + k + 7); }
+inline bool glo_is_fcn(int key) { return sat_sys(key) == Sys::GLO && sat_num(key) >= 100; }
+inline int glo_fcn_of(int key) { return sat_num(key) - 100 - 7; }
 
-// The 1023 chips of a PRN's code as 0 / 1 (chip 0 first). G1 = 1 + x^3 + x^10,
-// G2 = 1 + x^2 + x^3 + x^6 + x^8 + x^9 + x^10, both from all ones; the code
-// = G1 xor G2 delayed by the PRN's G2 delay. PRN 1 starts 1100100000 (octal 1440)
-inline std::array<uint8_t, CODE_LEN> ca_bits(int prn) {
-    std::array<uint8_t, CODE_LEN> g1{}, g2{}, out{};
-    unsigned r1 = 0x3FF, r2 = 0x3FF;   // bit 9 = stage 10 (the output)
-    for (int i = 0; i < CODE_LEN; i++) {
-        g1[static_cast<size_t>(i)] = (r1 >> 9) & 1;
-        g2[static_cast<size_t>(i)] = (r2 >> 9) & 1;
-        const unsigned f1 = ((r1 >> 2) ^ (r1 >> 9)) & 1;
-        const unsigned f2 = ((r2 >> 1) ^ (r2 >> 2) ^ (r2 >> 5) ^ (r2 >> 7) ^ (r2 >> 8) ^ (r2 >> 9)) & 1;
-        r1 = ((r1 << 1) | f1) & 0x3FF;
-        r2 = ((r2 << 1) | f2) & 0x3FF;
+inline const char* sys_name(Sys s) {
+    switch (s) {
+    case Sys::GPS: return "GPS";
+    case Sys::SBAS: return "SBAS";
+    case Sys::GAL: return "Galileo";
+    case Sys::BDS: return "BeiDou";
+    case Sys::QZSS: return "QZSS";
+    case Sys::GLO: return "GLONASS";
+    case Sys::IRN: return "NavIC";
     }
-    const int d = g2_delay(prn);
-    for (int i = 0; i < CODE_LEN; i++)
-        out[static_cast<size_t>(i)] = g1[static_cast<size_t>(i)] ^ g2[static_cast<size_t>((i - d + CODE_LEN) % CODE_LEN)];
-    return out;
+    return "?";
 }
 
-// the chips as +1 (bit 0) / -1 (bit 1)
-inline std::array<float, CODE_LEN> ca_code(int prn) {
-    const auto b = ca_bits(prn);
-    std::array<float, CODE_LEN> c{};
-    for (int i = 0; i < CODE_LEN; i++) c[static_cast<size_t>(i)] = b[static_cast<size_t>(i)] ? -1.0f : 1.0f;
-    return c;
+// G05, S122, E11, C30, J02 (= PRN 194), R07, Rk+3 (slot unknown: channel k), I05
+inline std::string sat_name(int key) {
+    const int n = sat_num(key);
+    char b[24];
+    switch (sat_sys(key)) {
+    case Sys::GPS: snprintf(b, sizeof b, "G%02d", n); break;
+    case Sys::SBAS: snprintf(b, sizeof b, "S%d", n); break;
+    case Sys::GAL: snprintf(b, sizeof b, "E%02d", n); break;
+    case Sys::BDS: snprintf(b, sizeof b, "C%02d", n); break;
+    case Sys::QZSS: snprintf(b, sizeof b, "J%02d", n >= 193 ? n - 192 : n); break;
+    case Sys::GLO:
+        if (n >= 100) snprintf(b, sizeof b, "Rk%+d", n - 100 - 7);
+        else snprintf(b, sizeof b, "R%02d", n);
+        break;
+    case Sys::IRN: snprintf(b, sizeof b, "I%02d", n); break;
+    default: snprintf(b, sizeof b, "?%d", key); break;
+    }
+    return b;
 }
 
 // ---- coordinates ----

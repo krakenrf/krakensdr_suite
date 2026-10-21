@@ -1,9 +1,9 @@
-// GPS L1 C/A test scenes for the gps plugin: every antenna of kraken_doa's
+// GPS L1 C/A test scenes for the gnss plugin: every antenna of kraken_doa's
 // UCA (clockwise, ANT0 on +x) at 2.4 MHz, cu8 sample-major (antenna 0..M-1
 // of sample 0, then sample 1 ...) + a .json sidecar - the format of the
 // debug playback's wide scenes.
 //
-//   gps_gen OUT.cu8 --lat L --lon L [options]
+//   gnss_gen OUT.cu8 --lat L --lon L [options]
 //
 // A synthetic constellation (31 satellites, 6 planes, i 55 deg) with real
 // LNAV: subframes 1-3 (ephemeris / clock), 4 page 18 (ionosphere / UTC),
@@ -24,11 +24,19 @@
 // C/N0) and the jammer / spoofer.
 //
 // One translation unit (the debug playback compiles a generator alone): the
-// plugin's nav.cpp is included for the LNAV encoder and the orbit model.
+// plugin's sources are included for the LNAV encoder (nav_lnav.cpp, with the
+// decoder it shares the message code with), the orbit model (eph.cpp) and
+// the C/A codes (codes_gps.cpp, through the code registry of signals.cpp).
 
-#include "../nav.cpp"
+#include "../codes_gps.cpp"
+#include "../eph.cpp"
+#include "../nav_lnav.cpp"
+#include "../navdec.cpp"
+#include "../signals.cpp"
+#include "eph.hpp"
 #include "gnss.hpp"
-#include "nav.hpp"
+#include "nav_lnav.hpp"
+#include "signals.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -46,7 +54,8 @@ namespace {
 
 struct Sat {
     int prn = 0;
-    Ephemeris e;
+    LnavEph e;                                 // what it broadcasts (the LNAV encoder's)
+    Eph ge;                                    // the same for the orbit model
     double az = 0, el = 0, cn0 = 0, amp = 0;
     std::vector<std::complex<double>> steer;   // per antenna
     std::array<float, CODE_LEN> code{};
@@ -102,7 +111,7 @@ double delay(const Sat& s, const Vec3& rx, double t_rx, double* t_sv) {
     double tau = 0.075, dt = 0;
     Vec3 p;
     for (int it = 0; it < 4; it++) {
-        sat_pos(s.e, t_rx - tau, &p, &dt);
+        sat_pos(s.ge, t_rx - tau, &p, &dt);
         const double th = OMEGA_E * tau;
         const Vec3 q{std::cos(th) * p.x + std::sin(th) * p.y, -std::sin(th) * p.x + std::cos(th) * p.y, p.z};
         double az, el;
@@ -114,15 +123,15 @@ double delay(const Sat& s, const Vec3& rx, double t_rx, double* t_sv) {
 }
 
 // a GPS-like constellation (prn 1..31) with ephemerides valid around toe
-std::vector<Ephemeris> constellation(double toe, std::mt19937& rng) {
+std::vector<LnavEph> constellation(double toe, std::mt19937& rng) {
     std::uniform_real_distribution<double> U(0, 1);
-    std::vector<Ephemeris> v;
+    std::vector<LnavEph> v;
     const double slots[6][6] = {{0, 62, 103, 183, 271, -1}, {12, 96, 147, 222, 330, -1}, {30, 105, 192, 250, 320, -1},
                                 {44, 126, 173, 252, 300, -1}, {8, 79, 135, 213, 287, -1}, {55, 116, 190, 266, 343, -1}};
     int prn = 1;
     for (int pl = 0; pl < 6 && prn <= 31; pl++)
         for (int k = 0; k < 6 && slots[pl][k] >= 0 && prn <= 31; k++) {
-            Ephemeris e;
+            LnavEph e;
             e.prn = prn++;
             e.sqrta = 5153.6 + 0.2 * (U(rng) - 0.5);
             e.e = 0.001 + 0.015 * U(rng);
@@ -153,7 +162,7 @@ std::vector<Ephemeris> constellation(double toe, std::mt19937& rng) {
             e.have1 = e.have2 = e.have3 = true;
             // the encoder's resolution (the satellites send exactly these values)
             uint32_t d[10];
-            Ephemeris r = e;
+            LnavEph r = e;
             int tow;
             for (int sf = 1; sf <= 3; sf++) {
                 lnav_build(sf, e, g_iu, 1, g_week, d);
@@ -168,7 +177,7 @@ std::vector<Ephemeris> constellation(double toe, std::mt19937& rng) {
 // a satellite placed at azimuth / elevation (deg) from rx at GPS time t0: a
 // near-circular GPS-like orbit through that point (inclination >= 55 deg,
 // enough for the point's latitude), its ephemeris referenced to toe
-Ephemeris placed(int prn, const Vec3& rx, double az_deg, double el_deg, double t0, double toe, std::mt19937& rng) {
+LnavEph placed(int prn, const Vec3& rx, double az_deg, double el_deg, double t0, double toe, std::mt19937& rng) {
     std::uniform_real_distribution<double> U(0, 1);
     const double A = 26559700.0;
     // the point at that direction at the orbit's radius: rx + d u, |rx + d u| = A
@@ -183,7 +192,7 @@ Ephemeris placed(int prn, const Vec3& rx, double az_deg, double el_deg, double t
     const double d = -b + std::sqrt(b * b - c);
     const Vec3 p = rx + d * u;
     // the orbit: circular-ish, argument of latitude uu and node W with p on it at t0
-    Ephemeris eph;
+    LnavEph eph;
     eph.prn = prn;
     eph.e = 0.002 + 0.006 * U(rng);
     const double pz = p.z / norm(p);
@@ -217,7 +226,7 @@ Ephemeris placed(int prn, const Vec3& rx, double az_deg, double el_deg, double t
     eph.have1 = eph.have2 = eph.have3 = true;
     // the encoder's resolution (the satellite sends exactly these values)
     uint32_t dd[10];
-    Ephemeris r = eph;
+    LnavEph r = eph;
     int tow;
     for (int sf = 1; sf <= 3; sf++) {
         lnav_build(sf, eph, g_iu, 1, g_week, dd);
@@ -247,7 +256,7 @@ bool arg_f(int argc, char** argv, const char* k) {
 
 int main(int argc, char** argv) {
     if (argc < 2 || argv[1][0] == '-') {
-        fprintf(stderr, "usage: gps_gen OUT.cu8 --lat L --lon L [options] (see the source)\n");
+        fprintf(stderr, "usage: gnss_gen OUT.cu8 --lat L --lon L [options] (see the source)\n");
         return 2;
     }
     const std::string out = argv[1];
@@ -299,7 +308,7 @@ int main(int argc, char** argv) {
     const Vec3 rx = lla_to_ecef(lat, lon, alt);
     // --sky PRN:az:el,... = these satellites exactly there (the scene's
     // bearings known in advance wherever the station is); else a constellation
-    std::vector<Ephemeris> eph;
+    std::vector<LnavEph> eph;
     const std::string sky = arg_s(argc, argv, "--sky", "");
     if (!sky.empty()) {
         size_t a0 = 0;
@@ -325,11 +334,12 @@ int main(int argc, char** argv) {
         Sat s;
         s.prn = e.prn;
         s.e = e;
+        s.ge = lnav_to_eph(e, sat_key(Sys::GPS, e.prn));
         double tsv;
         const double tau = delay(s, rx, tow0, &tsv);
         Vec3 p;
         double dt;
-        sat_pos(e, tow0 - tau, &p, &dt);
+        sat_pos(s.ge, tow0 - tau, &p, &dt);
         az_el(rx, p, &s.az, &s.el);
         if (s.el > 5) sats.push_back(s);
     }
@@ -357,7 +367,8 @@ int main(int argc, char** argv) {
         s.cn0 = cn0_base + 10 * (std::sin(s.el * M_PI / 180) - std::sin(50 * M_PI / 180)) + Ucn(rng);
         s.amp = std::sqrt(std::pow(10.0, s.cn0 / 10) * sig2 / FS);
         s.steer = steer(wrap360(heading - s.az), s.el);
-        s.code = ca_code(s.prn);
+        const auto chips = primary_code(Sig::GPS_CA, s.prn);
+        for (int i = 0; i < CODE_LEN; i++) s.code[static_cast<size_t>(i)] = chips[static_cast<size_t>(i)];
     }
     // the spoofer's copies: every PRN from one direction, for the fake position
     std::vector<Sat> fakes;
@@ -524,7 +535,7 @@ int main(int argc, char** argv) {
     for (size_t i = 0; i < sats.size(); i++) {
         const Sat& s = sats[i];
         fprintf(fs, "%s\n  {\"name\": \"%s\", \"azimuth\": %.2f, \"elevation\": %.2f, \"bearing\": %.2f, \"cn0\": %.1f}", i ? "," : "",
-                prn_name(s.prn).c_str(), s.az, s.el, wrap360(heading - s.az), s.cn0);
+                sat_name(sat_key(Sys::GPS, s.prn)).c_str(), s.az, s.el, wrap360(heading - s.az), s.cn0);
     }
     if (jammed)
         fprintf(fs, ",\n  {\"name\": \"Jammer\", \"kind\": \"%s\", \"bearing\": %.2f, \"jnr_db\": %.1f, \"at\": %.2f, \"until\": %.2f}",
