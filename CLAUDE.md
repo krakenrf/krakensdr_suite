@@ -859,7 +859,10 @@ decoders `kraken_doa_v2/plugins/`
   FM lines, impulses, carriers. ID separation: a packet per pulse on its
   own 1 kHz channel, DF kind `collar` 🐾, `names` option. kraken_doa:
   packet channels <= 10 kHz in a wide VFO are decimated before the
-  filter - `narrow_cov`).
+  filter - `narrow_cov`) and gps (GPS L1 C/A, fixed 1575.42 MHz at 2.4
+  MHz, manual only, multichannel: a software receiver with a position /
+  time fix, a DoA per satellite by code, a jamming monitor with anti-jam
+  and spoofing checks - see *🛰 GPS* below).
   Plugins learn the VFO's RF from `kp::Host::rf_hz()` (wire RF, 7). Each decimator (VFO) runs one
   plugin, or AUTO (every plugin the user left ticked for "Auto detect" in the
   sidebar's plugin list - all by default, `PLUGIN_AUTO:id:0|1`, persisted as
@@ -992,7 +995,7 @@ DECIMATORS snapshot head as list positions ("0,2", "-1" = none)
   crash is reported and restarted with a back-off; a
   rebuild (atomic rename) restarts running decoders. Shipped: p25, dmr,
   tetra, dstar, nxdn, mpt1327, pocsag, aprs (written by the AI
-  Signal Lab, the assistant's predecessor), adsb, ais, radiosonde, dme, ils, ism, radar, ssr1030, uat, flarm, ctcss, beacon406, lora, wildlife, dtv and cells (ARRAY
+  Signal Lab, the assistant's predecessor), adsb, ais, radiosonde, dme, ils, ism, radar, ssr1030, uat, flarm, ctcss, beacon406, lora, wildlife, gps, dtv and cells (ARRAY
   plugins: every antenna's samples, see *Digital TV* / *LTE / 5G NR Cell
   Decoder* below; both read the signals' own broadcast information). A
   plugin folder may also hold `CXXFLAGS` (extra compiler flags - only
@@ -1238,7 +1241,7 @@ spreadsheet re-saved (timestamps as 1.68843E+12 = rounded to 2.8 h, padded
 rows, ';' + decimal commas, UTF-16) is read too: times rebuilt from the
 track (`lrRetime`), "The drive took N min" corrects the pace
 
-**📡 DoA per talker (P25 / DMR / NXDN unit IDs, D-STAR callsigns, ADS-B aircraft, AIS ships, DME beacons, ISM devices, APRS stations, radiosondes, TETRA cells, MPT1327 sites, VOR / ILS idents, pulse radars, 1030 MHz interrogators, UAT aircraft / ground stations, FLARM / OGN aircraft, CTCSS tones / DCS codes, 406 MHz distress beacons, LoRa / Meshtastic nodes / LoRaWAN DevAddrs / gateways / off-plan LoRa transmitters, wildlife collars / tags)** (details:
+**📡 DoA per talker (P25 / DMR / NXDN unit IDs, D-STAR callsigns, ADS-B aircraft, AIS ships, DME beacons, ISM devices, APRS stations, radiosondes, TETRA cells, MPT1327 sites, VOR / ILS idents, pulse radars, 1030 MHz interrogators, UAT aircraft / ground stations, FLARM / OGN aircraft, CTCSS tones / DCS codes, 406 MHz distress beacons, LoRa / Meshtastic nodes / LoRaWAN DevAddrs / gateways / off-plan LoRa transmitters, wildlife collars / tags, GPS satellites (by code) / jammers / spoofers)** (details:
 `kraken_doa_v2/CLAUDE.md` *DoA per talker*). **ID separation is a core part
 of every decoder** (the user's rule, 2026-10-15): if the signal carries a
 coded ID per transmitter, the plugin reports it as a talker and is tested
@@ -1407,6 +1410,46 @@ aircraft by their broadcasts; plugin ~4 % of a core. Mode S bits need a
 response close to the KrakenSDR's (a different synthetic receiver: none
 decoded); coexists with dme (6X interrogations on 1030 MHz)
 
+**🛰 GPS L1 C/A + jamming / spoofing monitor** (details:
+`kraken_doa_v2/plugins/gps/README.md`, `kraken_doa_v2/CLAUDE.md` *GPS*): the
+plugin `gps` (`fixed_freq_hz` 1575.42 MHz, 2.4 MHz, manual only, talkers,
+map, multichannel; needs active GPS antennas on the bias tees) is a software
+receiver - FFT acquisition of GPS 1-32 + SBAS 120-158 (passes of 8 x 1, 8 x
+4, then 8 x 10 ms coherent - a DFT across the 1 ms correlations -, +-5 kHz
+around the oscillator once the first ephemeris gives it, priority
+re-acquisition near the last Doppler, strong satellites' cross-correlation
+lines refused), FLL-assisted Costas PLL (5 / 10 ms FLL sums for weak
+satellites) + carrier-aided DLL, bit sync by energy, bit / frame sync rebuilt
+back to the lock, LNAV (ephemeris, clock, page 18 ionosphere / UTC, parity),
+least-squares position / velocity / time with DOP and RAIM - down to ~29
+dB-Hz (a 28-35 dB-Hz one-antenna scene: fix at 40 s). Satellites are ~20 dB
+under the noise: each one's prompt on every antenna, whitened by the
+antennas' noise + jammer covariance, gives its steering vector - a talker
+per satellite BY CODE
+(`G05`, `S122`, `kp::Talker::cov`), and its sub-satellite point on the map
+makes the 📡 DF panel's Δ pos the DF error against the sky. Jamming
+(`monitor.cpp`): power vs the learned floor, the antennas' coherence (J/N
+without a floor), spectrum lines, the envelope's periodicity (swept PPD-type
+/ pulsed), kurtosis -> CW / narrowband / swept / pulsed / wideband noise /
+in-band signal, a talker per jammer (`Jammer`, `CW +150 kHz`, `In-band
+signal`); anti-jam = the same notch on every antenna per line + power
+inversion (nulls) above +3 dB J/N. Spoofing (`spoof.cpp`, a score): every PRN
+from ONE spatial signature (geometry- and calibration-free: \|u_i^H u_j\|² of
+satellites the ephemeris puts apart), a second signal of one PRN, the fix vs
+the station's location, below the horizon, Doppler / pseudorange residuals,
+time / clock jumps (whole seconds = "replay"; satellites whose time stayed
+from before such a jump are left out of the fix till their next subframe),
+the PC clock, C/N0 strong / uniform / moving together (steady tracking only),
+ephemeris without a new IODE, a weak coherent in-band source -> `Spoofer`
+talker. Open: a satellite inside the array's beam around a strong SWEPT
+jammer reads a few degrees towards it (README *Limits*). NEW host API: `kp::Host::calibrating()`
+(wire CAL 10: heimdall's noise-source bursts / the retune hold - the data
+receiver passes `doa_is_calibrating() || doa_retune_hold_active()` with each
+block); the gps monitor skips them, its loops coast. UI kinds `gnss` 🛰 /
+`jammer` ⚠ 🎭. Tested: gps-sdr-sim (real 2022 ephemeris) fix 2 m; generator
+scenes - bearings within 0.2° (to 56° elevation), jammers' bearings exact,
+spoofer flagged in 3-5 s; ~5 % of a desktop core for 5 antennas
+
 **🧪 Debug playback (sidebar "🧪 Debug Playback")** (details:
 `kraken_doa_v2/CLAUDE.md` *Debug playback*): a decoder's synthetic
 multi-antenna test transmission (known IDs + bearings) played through the
@@ -1425,8 +1468,8 @@ user's settings back; doa_settings.json / heimdall_settings.conf
 untouched), web mapper / decoder log / Voice to Text / incidents / DoA
 recording paused, a red "DEBUG PLAYBACK - not live" banner + spectrum
 overlay. A playback never outruns the pipeline (a busy machine plays it
-slower than real time instead of dropping packets). 32 entries in 25
-catalogues - every decoder has its own (p25, dmr, radiosonde last)
+slower than real time instead of dropping packets). 38 entries in 26
+catalogues (`make_testsignal.py --check`, 2026-10-21) - every decoder has its own (p25, dmr, radiosonde last; gps 4)
 
 **📼 IQ & audio recorder + playback of recordings (sidebar "📼 IQ & Audio
 Recorder")** (details: `kraken_doa_v2/CLAUDE.md` *📼 IQ & audio recorder*,

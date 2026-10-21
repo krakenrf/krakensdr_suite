@@ -1,0 +1,601 @@
+// Spoofing checks and the jamming verdict (spoof.hpp)
+
+#include "spoof.hpp"
+#include "linalg.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+
+namespace gps {
+
+namespace {
+
+std::string fmt(const char* f, double v) {
+    char b[128];
+    snprintf(b, sizeof b, f, v);
+    return b;
+}
+constexpr double SIG_TAU_S = 30;       // a signature's memory
+constexpr double ALIKE_RHO = 0.9;      // |u_i^H u_j|^2 at least this = the same direction
+constexpr double SEP_DEG = 25;         // ... while their predicted directions are this far apart
+constexpr double CHECK_HOLD_S = 15;    // a finding stays this long after it was last seen
+constexpr double SECOND_HOLD_S = 90;
+
+// angle (deg) between two directions given as az / el
+double sep_deg(double az1, double el1, double az2, double el2) {
+    const double d = M_PI / 180;
+    const double c = std::sin(el1 * d) * std::sin(el2 * d) + std::cos(el1 * d) * std::cos(el2 * d) * std::cos((az1 - az2) * d);
+    return std::acos(std::clamp(c, -1.0, 1.0)) / d;
+}
+
+double median(std::vector<double> v) {
+    if (v.empty()) return 0;
+    std::nth_element(v.begin(), v.begin() + static_cast<long>(v.size() / 2), v.end());
+    return v[v.size() / 2];
+}
+
+}  // namespace
+
+void Spoof::reset() {
+    sats_.clear();
+    gap_t_.clear();
+    checks_.clear();
+    score_ = 0;
+    verdict_ = "no data yet";
+    jam_.clear();
+    levels_.clear();
+    pc_t_ = -1;
+    pos_bad_s_ = 0;
+    dist_m_ = -1;
+    clk_jump_t_ = drift_jump_t_ = -1;
+    group_.clear();
+    group_cov_.clear();
+    last_verdict_.clear();
+    events.clear();
+}
+
+void Spoof::flag(const std::string& key, int weight, const std::string& text) {
+    Check& c = checks_[key];
+    if (c.since < 0) c.since = t_;
+    c.key = key;
+    c.last = t_;
+    c.weight = weight;
+    c.text = text;
+}
+
+void Spoof::second_signal(const Receiver::Second& s) {
+    SatInfo& v = sats_[s.prn];
+    v.prn = s.prn;
+    if (s.found) {
+        v.second = s;
+        v.second_t = s.t;
+    }
+}
+
+void Spoof::add_signature(int prn, const std::vector<cd>& R, int m, double cn0, double t, bool clean) {
+    SatInfo& v = sats_[prn];
+    v.prn = prn;
+    std::vector<cd> u;
+    const double q = main_vec(R, m, &u);
+    double lam = 0;   // u^H R u
+    for (int a = 0; a < m; a++)
+        for (int b = 0; b < m; b++)
+            lam += (std::conj(u[static_cast<size_t>(a)]) * R[static_cast<size_t>(a * m + b)] * u[static_cast<size_t>(b)]).real();
+    v.last_ok = clean && lam > 0 && q >= 0.4 && cn0 >= 30;
+    if (!v.last_ok) return;
+    if (v.sig_m != m) {
+        v.S.assign(static_cast<size_t>(m * m), 0.0);
+        v.sig_m = m;
+        v.sig_n = 0;
+    }
+    const double k = v.sig_t >= 0 ? std::exp(-(t - v.sig_t) / SIG_TAU_S) : 0.0;
+    for (size_t i = 0; i < v.S.size(); i++) v.S[i] = k * v.S[i] + R[i] / lam;
+    v.sig_n = k * v.sig_n + 1;
+    v.sig_t = t;
+    v.sig_q = main_vec(v.S, m, &v.u);
+}
+
+bool Spoof::signature_ok(int prn) const {
+    auto it = sats_.find(prn);
+    return it != sats_.end() && it->second.last_ok;
+}
+
+const SatInfo* Spoof::sat(int prn) const {
+    auto it = sats_.find(prn);
+    return it == sats_.end() ? nullptr : &it->second;
+}
+
+void Spoof::fix(const Fix& f, double t_s, const Fix* prev, double prev_t_s) {
+    if (!prev || !prev->ok) return;
+    const double ds = t_s - prev_t_s;
+    if (ds <= 0 || ds > 30) return;
+    // GPS time must advance with the sample clock (the oscillator's few ppm aside)
+    const double dg = wrap_week(f.t_rx - prev->t_rx);
+    const double pred = ds * (1 - prev->drift_hz / L1_HZ);
+    const double jump = dg - pred;
+    if (std::fabs(jump) > 50e-6 + 20e-6 * ds) {
+        clk_jump_ = jump;
+        clk_jump_t_ = t_;
+    }
+    // and the oscillator drifts slowly (a TCXO: ~0.01 ppm / s)
+    if (f.have_vel && prev->have_vel) {
+        const double dd = (f.drift_hz - prev->drift_hz) / L1_HZ * 1e6;
+        if (std::fabs(dd) > 0.05 * std::max(1.0, ds)) {
+            drift_jump_ = dd;
+            drift_jump_t_ = t_;
+        }
+    }
+}
+
+void Spoof::pc_clock(double diff_s, double t) {
+    pc_diff_ = diff_s;
+    pc_t_ = t;
+}
+
+void Spoof::spatial(int m) {
+    group_.clear();
+    group_cov_.clear();
+    if (m < 2) return;
+    std::vector<SatInfo*> c;
+    for (auto& [p, v] : sats_) {
+        v.alike = false;
+        v.alike_with.clear();
+        if (v.sig_m == m && v.sig_n >= 3 && v.sig_q >= 0.5 && t_ - v.sig_t < 10) c.push_back(&v);
+    }
+    const size_t n = c.size();
+    if (n < 2) return;
+    std::vector<double> rho(n * n, 0);
+    for (size_t i = 0; i < n; i++)
+        for (size_t j = i + 1; j < n; j++) {
+            cd d = 0;
+            for (int k = 0; k < m; k++) d += std::conj(c[i]->u[static_cast<size_t>(k)]) * c[j]->u[static_cast<size_t>(k)];
+            rho[i * n + j] = rho[j * n + i] = std::norm(d);
+        }
+    // pairs that look alike although the sky says they should differ (or the
+    // sky isn't known yet)
+    auto suspicious = [&](size_t i, size_t j) {
+        if (rho[i * n + j] < ALIKE_RHO) return false;
+        if (c[i]->have_dir && c[j]->have_dir) return sep_deg(c[i]->az, c[i]->el, c[j]->az, c[j]->el) >= SEP_DEG;
+        return true;
+    };
+    // the largest group of mutually alike satellites (greedy from each seed)
+    std::vector<size_t> best;
+    for (size_t s = 0; s < n; s++) {
+        std::vector<size_t> g{s};
+        for (size_t j = 0; j < n; j++) {
+            if (j == s) continue;
+            bool ok = true;
+            for (size_t q : g) ok = ok && rho[q * n + j] >= ALIKE_RHO - 0.05;
+            if (ok && suspicious(s, j)) g.push_back(j);
+        }
+        if (g.size() > best.size()) best = g;
+    }
+    bool known = true;
+    for (size_t i : best) known = known && c[i]->have_dir;
+    // 3 satellites that should be apart, or 4 when the sky isn't known
+    if (best.size() < (known ? 3u : 4u)) return;
+    double rmin = 1, smin = 360;
+    for (size_t a = 0; a < best.size(); a++)
+        for (size_t b = a + 1; b < best.size(); b++) {
+            rmin = std::min(rmin, rho[best[a] * n + best[b]]);
+            if (c[best[a]]->have_dir && c[best[b]]->have_dir)
+                smin = std::min(smin, sep_deg(c[best[a]]->az, c[best[a]]->el, c[best[b]]->az, c[best[b]]->el));
+        }
+    group_rho_ = rmin;
+    group_sep_ = known ? smin : -1;
+    group_m_ = m;
+    group_cov_.assign(static_cast<size_t>(m * m), 0.0);
+    std::string names;
+    for (size_t i : best) {
+        group_.push_back(c[i]->prn);
+        names += (names.empty() ? "" : " ") + prn_name(c[i]->prn);
+        for (size_t k = 0; k < group_cov_.size(); k++) group_cov_[k] += c[i]->S[k] / std::max(1.0, c[i]->sig_n);
+    }
+    for (size_t i : best) {
+        c[i]->alike = true;
+        c[i]->alike_with = names;
+    }
+}
+
+void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* meas, const double* station, const Monitor& mon,
+                     double t, int m) {
+    t_ = t;
+    // the reference position: the station's (its height from the fix), else the fix
+    bool have_ref = false;
+    Vec3 ref;
+    if (station) {
+        ref = lla_to_ecef(station[0], station[1], f ? f->h : 0.0);
+        have_ref = true;
+    } else if (f) {
+        ref = f->pos;
+        have_ref = true;
+    }
+    // GPS time now: the fix's, else the newest transmit time + a typical transit
+    double tg = -1;
+    if (f) tg = f->t_rx;
+    else
+        for (const auto& c : rx.ch) {
+            double tt;
+            if (c.st == ChState::TRACK && rx.tx_time(c, c.t_epoch, &tt)) tg = std::max(tg, tt + 0.075);
+        }
+    std::map<int, const Channel*> live;
+    for (const auto& c : rx.ch)
+        if (c.st != ChState::IDLE) live[c.prn] = &c;
+    // per satellite: its predicted direction and sub-satellite point, C/N0 history
+    for (auto& [p, ch] : live) {
+        SatInfo& v = sats_[p];
+        v.prn = p;
+        v.below = v.dop_bad = v.raim = false;
+        v.time_jumps = ch->time_jumps;
+        if (ch->eph_ok && tg >= 0) {
+            Vec3 s;
+            double dt;
+            sat_pos(ch->eph, tg - 0.075, &s, &dt);
+            double la, lo, h;
+            ecef_to_lla(s, &la, &lo, &h);
+            v.sub_lat = la;
+            v.sub_lon = lo;
+            v.alt_m = h;
+            v.have_pos = true;
+            if (have_ref) {
+                az_el(ref, s, &v.az, &v.el);
+                v.have_dir = true;
+                v.below = v.el < -5 && ch->st == ChState::TRACK && ch->cn0 > 30;
+            }
+        }
+        if (ch->st == ChState::TRACK && ch->cn0 > 0) {
+            v.cn0.push_back({t, ch->cn0});
+            while (!v.cn0.empty() && t - v.cn0.front().first > 120) v.cn0.pop_front();
+            // the best level of the last minutes (decays 0.5 dB / min)
+            v.best = std::max(v.best - 0.5 / 60, ch->cn0);
+            if (ch->ms >= 5000 && ch->low_ms == 0) {
+                v.lvl.push_back({t, ch->cn0});
+                while (t - v.lvl.front().first > 60) v.lvl.pop_front();
+            }
+        }
+    }
+    // a gap of the whole signal (a looping recording, a blockage): most of
+    // the satellites tracked a second ago lost or 3 dB down at once - those
+    // seconds stay out of the levels-together test (at a debug playback's
+    // loop seam every level dipped 5-20 dB for a second before the losses)
+    {
+        int seen = 0, fell = 0;
+        for (const auto& [p, v] : sats_) {
+            if (!v.was_live) continue;
+            seen++;
+            const size_t n = v.cn0.size();
+            if (!live.count(p) || n < 2 || v.cn0[n - 1].first != t) fell++;
+            else if (v.cn0[n - 1].second < v.cn0[n - 2].second - 3) fell++;
+        }
+        if (seen >= 3 && fell >= 0.6 * seen) gap_t_.push_back(t);
+        while (!gap_t_.empty() && t - gap_t_.front() > 60) gap_t_.pop_front();
+    }
+    for (auto& [p, v] : sats_) {
+        const bool l = live.count(p) > 0;
+        if (v.was_live && !l)
+            while (!v.lvl.empty() && v.lvl.back().first > t - 6) v.lvl.pop_back();
+        v.was_live = l;
+    }
+    for (auto it = sats_.begin(); it != sats_.end();) {
+        if (!live.count(it->first) && t - it->second.sig_t > 120 && t - it->second.second_t > SECOND_HOLD_S) it = sats_.erase(it);
+        else ++it;
+    }
+    // 1. one direction for several satellites (the array)
+    spatial(m);
+    if (!group_.empty()) {
+        std::string names;
+        for (int p : group_) names += (names.empty() ? "" : ", ") + prn_name(p);
+        std::string txt = names + " arrive from ONE direction (spatial signatures " + fmt("%.2f alike", group_rho_) + ")";
+        if (group_sep_ > 0) txt += fmt(" though from the sky they would be %.0f°+ apart", group_sep_);
+        txt += " - a transmitter on the ground, not satellites";
+        flag("spatial", group_.size() >= 4 ? 4 : 3, txt);
+    }
+    // 2. a second signal of a tracked PRN
+    {
+        std::string names;
+        int n = 0;
+        for (const auto& [p, v] : sats_)
+            if (live.count(p) && v.second_t >= 0 && t - v.second_t < SECOND_HOLD_S) {
+                names += (names.empty() ? "" : ", ") + prn_name(p) +
+                         fmt(" (%+.1f chips", v.second.dcode_chips) + fmt(", %+.0f Hz", v.second.dfreq) +
+                         fmt(", %.0f dB-Hz", v.second.cn0) + ")";
+                n++;
+            }
+        if (n) flag("second", n >= 2 ? 3 : 2, "two signals of one PRN: " + names);
+    }
+    // 3. the fix against the station's location
+    if (f && station) {
+        dist_m_ = ground_dist_m(station[0], station[1], f->lat, f->lon);
+        const double tol = std::max(pos_tol_m, 6 * f->hdop * 5);
+        if (dist_m_ > tol) pos_bad_s_ += 1;
+        else pos_bad_s_ = 0;
+        if (pos_bad_s_ >= 3)
+            flag("position", 3, (dist_m_ >= 2000 ? fmt("the fix is %.1f km", dist_m_ / 1000) : fmt("the fix is %.0f m", dist_m_)) +
+                                    " from the station's location (Station Information)");
+    }
+    // 4. satellites that should be below the horizon
+    {
+        std::string names;
+        int n = 0;
+        for (const auto& [p, v] : sats_)
+            if (live.count(p) && v.below) {
+                names += (names.empty() ? "" : ", ") + prn_name(p) + fmt(" (%.0f°)", v.el);
+                n++;
+            }
+        if (n) flag("horizon", 3, "received though below the horizon: " + names);
+    }
+    // 5. Doppler and pseudorange residuals of the fix
+    if (f && f->used >= 5) {
+        std::string names;
+        int n = 0;
+        // Dopplers that don't fit one velocity + clock drift (a signal made for
+        // another place, or moving differently)
+        if (meas && f->have_vel) {
+            std::string dn;
+            int nd = 0;
+            for (const auto& q : *meas)
+                if (q.used && std::fabs(q.dop_resid) > 25) {
+                    dn += (dn.empty() ? "" : ", ") + prn_name(q.prn) + fmt(" (%+.0f Hz)", q.dop_resid);
+                    nd++;
+                    auto it = sats_.find(q.prn);
+                    if (it != sats_.end()) it->second.dop_bad = true;
+                }
+            if (nd) flag("doppler", nd >= 2 ? 2 : 1, "Doppler that doesn't fit the others: " + dn);
+        }
+        if (f->excluded) {
+            auto it = sats_.find(f->excluded);
+            if (it != sats_.end()) it->second.raim = true;
+            names = prn_name(f->excluded) + fmt(" (%+.0f m)", f->excluded_resid);
+            n = 1;
+        }
+        if (n) flag("raim", 1, "a satellite inconsistent with the others (RAIM): " + names);
+        if (f->rms > 60) flag("resid", 2, fmt("pseudorange residuals %.0f m rms - the signals don't fit one position", f->rms));
+    }
+    // 6. transmit-time jumps, receiver clock jumps. A jump of whole seconds is
+    // the whole signal starting over in time - a replayed (meaconing) signal,
+    // or a recording looping: one finding, however many satellites show it
+    {
+        std::string names, big;
+        int n = 0;
+        for (const auto& [p, c] : live)
+            if (c->time_jumps > 0 && t - c->last_sf_t < 60) {
+                if (std::fabs(c->last_jump_s) >= 1) {
+                    big = fmt("%+.1f s", c->last_jump_s);
+                    continue;
+                }
+                names += (names.empty() ? "" : ", ") + prn_name(p) + fmt(" (%+.3f s)", c->last_jump_s);
+                n++;
+            }
+        const bool clk = clk_jump_t_ >= 0 && t - clk_jump_t_ < 30;
+        if (clk && std::fabs(clk_jump_) >= 1) big = fmt("%+.1f s", clk_jump_);
+        if (!big.empty())
+            flag("replay", 2, "GPS time jumped " + big +
+                                  " - the signal starts over in time: replayed (meaconing), or a recording looping");
+        if (n) flag("tjump", 2, "transmit time jumped while tracked: " + names);
+        if (clk && std::fabs(clk_jump_) < 1)
+            flag("clock", 2, fmt("the receiver's GPS time jumped %+.1f us between fixes", clk_jump_ * 1e6));
+        if (drift_jump_t_ >= 0 && t - drift_jump_t_ < 30)
+            flag("drift", 1, fmt("the receiver clock's drift jumped %+.3f ppm", drift_jump_));
+    }
+    // 7. GPS time against this PC's clock
+    if (pc_t_ >= 0 && t - pc_t_ < 5 && std::fabs(pc_diff_) > 2) {
+        const double a = std::fabs(pc_diff_);
+        flag("pcclock", 2, "GPS time differs from this computer's clock by " +
+                               (a >= 86400 ? fmt("%.1f days", a / 86400) : a >= 3600 ? fmt("%.1f h", a / 3600) : fmt("%.1f s", pc_diff_)) +
+                               " (a recording? turn the option off for those)");
+    }
+    // 8. C/N0: unusually strong, or all alike
+    std::vector<double> cn;
+    for (const auto& [p, c] : live)
+        if (c->st == ChState::TRACK && !c->sbas && c->cn0 > 25) cn.push_back(c->cn0);
+    if (cn.size() >= 4) {
+        int strong = 0;
+        double mean = 0, var = 0;
+        for (double v : cn) {
+            strong += v > 53;
+            mean += v;
+        }
+        mean /= cn.size();
+        for (double v : cn) var += (v - mean) * (v - mean);
+        const double sd = std::sqrt(var / cn.size());
+        if (strong >= 3) flag("strong", 1, fmt("%.0f satellites above 53 dB-Hz - stronger than signals from orbit", strong));
+        if (cn.size() >= 6 && sd < 0.8) flag("uniform", 1, fmt("every satellite at the same level (C/N0 spread %.1f dB)", sd));
+        levels_ = fmt("C/N0 %.0f", *std::min_element(cn.begin(), cn.end())) + fmt("-%.0f dB-Hz", *std::max_element(cn.begin(), cn.end())) +
+                  fmt(" (median %.1f)", median(cn));
+    } else if (!cn.empty()) {
+        levels_ = fmt("C/N0 median %.1f dB-Hz", median(cn));
+    } else {
+        levels_.clear();
+    }
+    // 9. levels that rise and fall together (one transmitter's path): the
+    // mean correlation of the last 40 s of C/N0, detrended and clipped to +-3
+    // dB, over the seconds every satellite compared was tracked steadily (a gap
+    // of the whole signal - a looping recording, a blockage - drops every level
+    // at once: that is the C/N0-drop check's, not one path's)
+    {
+        std::map<double, int> at;
+        std::vector<const SatInfo*> cand;
+        for (const auto& [p, v] : sats_) {
+            if (!live.count(p)) continue;
+            int n = 0;
+            for (const auto& q : v.lvl)
+                if (t - q.first <= 40.5) n++;
+            if (n < 30) continue;
+            cand.push_back(&v);
+            for (const auto& q : v.lvl)
+                if (t - q.first <= 40.5) at[q.first]++;
+        }
+        std::vector<double> common;
+        for (const auto& [tt, n] : at) {
+            bool gap = false;
+            for (double g : gap_t_) gap = gap || (tt >= g - 4 && tt <= g + 8);
+            if (n == static_cast<int>(cand.size()) && !gap) common.push_back(tt);
+        }
+        std::vector<std::vector<double>> ser;
+        for (const SatInfo* v : (common.size() >= 25 ? cand : std::vector<const SatInfo*>{})) {
+            std::vector<double> s;
+            size_t j = 0;
+            for (const auto& q : v->lvl) {
+                while (j < common.size() && common[j] < q.first) j++;
+                if (j < common.size() && common[j] == q.first) s.push_back(q.second);
+            }
+            // detrend
+            double mx = 0, my = 0, sxx = 0, sxy = 0;
+            for (size_t i = 0; i < s.size(); i++) {
+                mx += i;
+                my += s[i];
+            }
+            mx /= s.size();
+            my /= s.size();
+            for (size_t i = 0; i < s.size(); i++) {
+                sxx += (i - mx) * (i - mx);
+                sxy += (i - mx) * (s[i] - my);
+            }
+            const double b = sxx > 0 ? sxy / sxx : 0;
+            double e = 0;
+            for (size_t i = 0; i < s.size(); i++) {
+                s[i] = std::clamp(s[i] - (my + b * (i - mx)), -3.0, 3.0);
+                e += s[i] * s[i];
+            }
+            if (e / s.size() > 0.25) ser.push_back(s);   // only satellites that do move (> 0.5 dB rms)
+        }
+        if (ser.size() >= 4) {
+            double sum = 0;
+            int k = 0;
+            for (size_t a = 0; a < ser.size(); a++)
+                for (size_t b = a + 1; b < ser.size(); b++) {
+                    double sab = 0, saa = 0, sbb = 0;
+                    for (size_t i = 0; i < ser[a].size(); i++) {
+                        sab += ser[a][i] * ser[b][i];
+                        saa += ser[a][i] * ser[a][i];
+                        sbb += ser[b][i] * ser[b][i];
+                    }
+                    sum += sab / std::sqrt(std::max(1e-12, saa * sbb));
+                    k++;
+                }
+            const double r = sum / k;
+            if (r > 0.7) flag("together", 1, fmt("the satellites' levels rise and fall together (r = %.2f): one path?", r));
+        }
+    }
+    // 10. an ephemeris that changed without a new issue of data
+    {
+        std::string names;
+        for (const auto& [p, c] : live)
+            if (c->eph_mismatch > 0) names += (names.empty() ? "" : ", ") + prn_name(p);
+        if (!names.empty()) flag("ephemeris", 2, "ephemeris changed without a new issue of data: " + names);
+    }
+    // 11. a weak coherent signal in the band while satellites are tracked
+    // (weak: a strong jammer is "in-band signal" too for the evaluations
+    // before its kind is settled - a +20 dB chirp was called a spoofer's PRNs)
+    const Interference& in = mon.state();
+    if (m >= 2 && in.valid && in.kind == "in-band signal" && in.coh_jn_db <= 3 && cn.size() >= 4)
+        flag("inband", 1, fmt("a weak signal from one direction in the band (J/N %+.1f dB) - a spoofer's sum of PRNs looks so", in.coh_jn_db));
+    // expire, score, verdict
+    score_ = 0;
+    for (auto it = checks_.begin(); it != checks_.end();) {
+        if (t - it->second.last > CHECK_HOLD_S) it = checks_.erase(it);
+        else {
+            score_ += it->second.weight;
+            ++it;
+        }
+    }
+    for (auto& [k, c] : checks_)
+        if (c.since == t && t - c.told > 300) {
+            events.push_back(std::string(c.weight >= 3 ? "⚠ SPOOFING SIGN: " : "Spoofing check: ") + c.text);
+            c.told = t;
+        }
+    if (live.empty()) verdict_ = "no satellites";
+    else if (score_ >= 3) verdict_ = "⚠ SPOOFING LIKELY";
+    else if (score_ >= 1) verdict_ = "suspicious";
+    else verdict_ = "no signs of spoofing";
+    if (verdict_ != last_verdict_) {
+        if (verdict_ == "⚠ SPOOFING LIKELY") events.push_back("⚠ GPS SPOOFING LIKELY (score " + std::to_string(score_) + ")");
+        else if (last_verdict_ == "⚠ SPOOFING LIKELY" || last_verdict_ == "suspicious")
+            events.push_back("Spoofing check: " + verdict_);
+        last_verdict_ = verdict_;
+    }
+    // jamming: the monitor's interference + C/N0 falling on every satellite
+    {
+        std::vector<double> drops;
+        for (const auto& [p, v] : sats_)
+            if (live.count(p) && live[p]->st == ChState::TRACK && !v.cn0.empty()) drops.push_back(v.best - v.cn0.back().second);
+        const double drop = drops.size() >= 3 ? median(drops) : 0;
+        std::string j;
+        if (in.valid && !in.kind.empty()) {
+            j = (in.jn_db >= 10 || drop >= 6 ? "⚠ JAMMED: " : "interference: ") + in.kind + fmt(", J/N %+.1f dB", in.jn_db);
+            if (drop >= 3) j += fmt(", C/N0 down %.1f dB on every satellite", drop);
+            if (live.empty() && in.jn_db >= 10) j += " - no satellite received";
+        } else if (drop >= 6) {
+            j = fmt("C/N0 down %.1f dB on every satellite (a jammer, or the antenna blocked)", drop);
+        } else {
+            j = "no";
+        }
+        jam_ = j;
+    }
+}
+
+std::string Spoof::sat_flags(int prn) const {
+    auto it = sats_.find(prn);
+    if (it == sats_.end()) return "";
+    const SatInfo& v = it->second;
+    std::string f;
+    auto add = [&](const char* s) { f += (f.empty() ? "" : ", ") + std::string(s); };
+    if (v.alike) add("⚠ one direction");
+    if (v.second_t >= 0 && t_ - v.second_t < SECOND_HOLD_S) add("⚠ 2nd signal");
+    if (v.below) add("⚠ below horizon");
+    if (v.raim) add("RAIM");
+    if (v.dop_bad) add("Doppler");
+    if (v.time_jumps) add("time jump");
+    return f.empty() ? "ok" : f;
+}
+
+std::vector<std::pair<std::string, std::string>> Spoof::sat_detail(int prn) const {
+    std::vector<std::pair<std::string, std::string>> d;
+    auto it = sats_.find(prn);
+    if (it == sats_.end()) return d;
+    const SatInfo& v = it->second;
+    if (v.alike) d.push_back({"⚠ Same direction as", v.alike_with});
+    if (v.second_t >= 0 && t_ - v.second_t < SECOND_HOLD_S)
+        d.push_back({"⚠ Second signal", fmt("%+.2f chips", v.second.dcode_chips) + fmt(" (%+.0f m)", v.second.dcode_chips * C / CHIP_HZ) +
+                                            fmt(", %+.0f Hz", v.second.dfreq) + fmt(", %.1f dB-Hz", v.second.cn0) +
+                                            fmt(" (the tracked one %.1f)", v.second.cn0_main)});
+    if (v.below) d.push_back({"⚠ Below the horizon", fmt("elevation %.1f° from the station", v.el)});
+    return d;
+}
+
+std::vector<std::pair<std::string, std::string>> Spoof::facts() const {
+    std::vector<std::pair<std::string, std::string>> f;
+    std::string s = verdict_;
+    std::vector<const Check*> v;
+    for (const auto& [k, c] : checks_) v.push_back(&c);
+    std::sort(v.begin(), v.end(), [](const Check* a, const Check* b) { return a->weight > b->weight; });
+    for (size_t i = 0; i < v.size() && i < 3; i++) s += (i ? "; " : ": ") + v[i]->text;
+    f.push_back({"Spoofing check", s});
+    f.push_back({"Jamming", jam_});
+    f.push_back({"Signal levels", levels_});
+    return f;
+}
+
+std::vector<kp::Talker> Spoof::talkers() {
+    std::vector<kp::Talker> out;
+    if (group_.empty() || group_m_ < 2) return out;
+    kp::Talker t;
+    t.id = "Spoofer";
+    t.label = std::to_string(group_.size()) + " PRNs from one direction";
+    t.start_s = t_ - 0.2;
+    t.end_s = t_;
+    t.packet = true;
+    t.avg_s = 10;
+    t.keep_s = 1800;
+    t.m = group_m_;
+    t.cov.resize(group_cov_.size());
+    for (size_t i = 0; i < group_cov_.size(); i++)
+        t.cov[i] = kp::cf(static_cast<float>(group_cov_[i].real()), static_cast<float>(group_cov_[i].imag()));
+    out.push_back(t);
+    return out;
+}
+
+std::string Spoof::verdict() const { return verdict_; }
+
+}  // namespace gps

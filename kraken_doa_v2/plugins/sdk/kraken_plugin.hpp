@@ -290,6 +290,12 @@ public:
     // Seconds of input processed so far (sample clock - deterministic in
     // offline tests, unlike the wall clock)
     virtual double time() const = 0;
+    // true while the samples process() / process_multi() get are heimdall's
+    // noise source (a calibration burst: the antennas are switched off), or
+    // the moments right after a retune - broadband noise that is no signal.
+    // A decoder that measures the band itself (the gps plugin's jamming
+    // monitor) ignores them. Always false offline and in an older host
+    virtual bool calibrating() const { return false; }
     // The rate process() / process_multi() get (Hz): Info::sample_rate, or
     // the VFO's rate for a plugin that declares 0 - known from the
     // constructor on. NAN = an older host
@@ -435,6 +441,9 @@ constexpr float MC_SCALE = 8192.0f;
 // float64 rate, float64 t0, then n x m int16 I/Q pairs (sample-major:
 // sample 0 of antenna 0..m-1, sample 1...); value = int16 * scale
 constexpr uint32_t SAMPLES_ARRAY = 9;
+// 1 byte 0 / 1: the samples that follow are calibration noise (Host::calibrating);
+// sent when it changes. Plugins of an older SDK ignore it
+constexpr uint32_t CAL = 10;
 // plugin -> kraken_doa
 constexpr uint32_t FACT = 16;          // key '\0' value ("" value = remove)
 constexpr uint32_t EVENT = 17;         // float32 dedup_s, text

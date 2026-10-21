@@ -1,0 +1,107 @@
+#pragma once
+
+// Spoofing checks and the jamming verdict.
+//
+// The strongest test needs the array but neither its geometry nor its
+// calibration: each satellite's spatial signature u (the main eigenvector of
+// its de-spread covariance) - genuine satellites come from all over the sky,
+// a terrestrial spoofer sends every PRN from ONE antenna, so its PRNs share
+// one signature: |u_i^H u_j|^2 ~ 1 for all of them. A per-antenna phase or
+// gain error multiplies every u alike and cancels in |u_i^H u_j|. With the
+// ephemerides the satellites' predicted directions say which pairs should
+// differ (two satellites close in the sky look alike too).
+//
+// The rest work with one antenna: a second signal of a tracked PRN, a fix far
+// from the station's location, satellites that should be below the horizon,
+// Doppler residuals, transmit-time jumps, receiver clock jumps, GPS time
+// against the PC's clock, RAIM residuals, unusually strong / uniform C/N0,
+// signal levels that rise and fall together (one transmitter's path), an
+// ephemeris that changed without a new issue of data.
+
+#include "kraken_plugin.hpp"
+#include "monitor.hpp"
+#include "pvt.hpp"
+#include "receiver.hpp"
+
+#include <deque>
+#include <map>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace gps {
+
+struct SatInfo {
+    int prn = 0;
+    bool have_dir = false, have_pos = false;
+    double az = 0, el = 0;                 // predicted from its ephemeris (degrees)
+    double sub_lat = 0, sub_lon = 0, alt_m = 0;
+    // spatial signature: sum of normalised covariances (decaying, ~30 s)
+    std::vector<cd> S;
+    int sig_m = 0;
+    double sig_n = 0, sig_q = 0;           // captures in it, the main eigenvalue's share
+    double sig_t = -1;
+    bool last_ok = false;
+    std::vector<cd> u;                     // main eigenvector of S
+    // C/N0 history (1 Hz) and its best level (jamming: drops)
+    std::deque<std::pair<double, double>> cn0;
+    double best = 0;
+    // the same while tracked steadily (5 s after the acquisition, the last 6 s
+    // before a loss dropped): levels that move together
+    std::deque<std::pair<double, double>> lvl;
+    bool was_live = false;
+    // findings
+    double second_t = -1;
+    Receiver::Second second;
+    bool below = false, alike = false, dop_bad = false, raim = false;
+    int time_jumps = 0;
+    std::string alike_with;
+};
+
+class Spoof {
+public:
+    void reset();
+    double pos_tol_m = 300;
+    void second_signal(const Receiver::Second& s);
+    // clean: the satellite's own power outweighs the interference leaking into it
+    void add_signature(int prn, const std::vector<cd>& R, int m, double cn0, double t, bool clean);
+    bool signature_ok(int prn) const;
+    const SatInfo* sat(int prn) const;
+    void fix(const Fix& f, double t_s, const Fix* prev, double prev_t_s);
+    void pc_clock(double diff_s, double t);
+    // once a second
+    void evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* meas, const double* station, const Monitor& mon,
+                  double t, int m);
+    std::string sat_flags(int prn) const;
+    std::vector<std::pair<std::string, std::string>> sat_detail(int prn) const;
+    std::vector<std::pair<std::string, std::string>> facts() const;
+    std::vector<kp::Talker> talkers();
+    std::string verdict() const;
+    std::vector<std::string> events;
+    int score() const { return score_; }
+
+private:
+    struct Check {
+        std::string key, text;
+        int weight = 0;
+        double since = -1, last = -1, told = -1e9;
+    };
+    std::map<int, SatInfo> sats_;
+    std::deque<double> gap_t_;   // seconds most satellites dropped at once (the last minute)
+    std::map<std::string, Check> checks_;   // active findings
+    int score_ = 0;
+    std::string verdict_ = "no data yet", jam_ = "", levels_ = "";
+    double pc_diff_ = 0, pc_t_ = -1;
+    double pos_bad_s_ = 0, dist_m_ = -1;
+    double clk_jump_ = 0, clk_jump_t_ = -1, drift_jump_ = 0, drift_jump_t_ = -1;
+    std::vector<int> group_;                // PRNs sharing one signature
+    double group_rho_ = 0, group_sep_ = 0;
+    std::vector<cd> group_cov_;
+    int group_m_ = 0;
+    double t_ = 0;
+    std::string last_verdict_;
+    void flag(const std::string& key, int weight, const std::string& text);
+    void spatial(int m);
+};
+
+}  // namespace gps

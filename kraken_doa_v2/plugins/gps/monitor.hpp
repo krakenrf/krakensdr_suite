@@ -1,0 +1,137 @@
+#pragma once
+
+// The band monitor: what is in the 2.4 MHz around L1 besides the satellites
+// (which are ~20 dB under the receiver's noise and invisible here).
+//
+// Every 0.25 s of input:
+// - power against the receiver's own noise floor (learned: follows a lower
+//   level at once, a higher one only while the antennas say it is noise)
+// - the antennas' covariance: receiver noise is independent per antenna, one
+//   transmitter isn't - its eigenvalues give the interference-to-noise ratio
+//   J/N of each source without any learned floor, and its main eigenvector
+//   its direction (a talker with that covariance: its bearing on the 📡 DF
+//   panel, its heat map while driving)
+// - the spectrum (1024 bins, 2.3 kHz): narrowband lines (CW / narrowband
+//   jammers), each with its own covariance from every antenna's FFT bins
+// - the envelope's spectrum: a swept (chirp) jammer - the "personal privacy
+//   device" type - passes through the band once per sweep: pulses at the
+//   sweep rate; the instantaneous frequency inside them ramps (chirp) or
+//   doesn't (pulsed)
+// - amplitude statistics (kurtosis: 2 for noise, ~1 for a CW, more for
+//   pulses) and ADC clipping
+// Interference above the noise turns on the power-inversion weights (the
+// array's nulls on the jammers) for the tracking.
+
+#include "gps.hpp"
+#include "kraken_fft.hpp"
+#include "kraken_plugin.hpp"
+
+#include <complex>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace gps {
+
+using cf = std::complex<float>;
+using cd = std::complex<double>;
+
+struct Line {
+    double f_hz = 0;      // centre, Hz at baseband
+    double bw_hz = 0;     // width
+    double jn_db = 0;     // its power against the band's noise power
+    double peak_db = 0;   // its peak bin over the floor bin
+    std::vector<cd> cov;  // m x m from every antenna's bins (m >= 2)
+    std::string id;
+};
+
+struct Interference {
+    bool valid = false;        // an evaluation exists
+    bool cal = false;          // the last block was calibration noise
+    double power_db = 0;       // band power over the learned floor
+    double coh_jn_db = -99;    // the strongest coherent source's J/N (antennas >= 2), dB
+    int sources = 0;           // eigenvalues clearly above the noise
+    double kurt = 2;           // E|x|^4 / (E|x|^2)^2
+    double clip = 0;           // fraction of clipped samples
+    double env_ratio = 0;      // envelope spectrum peak / median
+    double env_f_hz = 0;       // its frequency (sweep / pulse rate)
+    double sweep_mhz_us = 0;   // chirp rate inside the pulses (MHz / us), 0 = none seen
+    double flatness = 1;       // spectral flatness (1 = white)
+    std::vector<Line> lines;
+    std::string kind;          // "" none, "CW", "narrowband", "swept (chirp)", "pulsed", "wideband noise", "in-band signal"
+    double jn_db = -99;        // the interference's J/N overall (dB)
+    std::vector<cd> cov;       // m x m per sample (the latest evaluation)
+};
+
+class Monitor {
+public:
+    Monitor();
+    ~Monitor();
+    Monitor(const Monitor&) = delete;
+    Monitor& operator=(const Monitor&) = delete;
+    void reset();
+    // a block of every antenna (abs = the receiver's sample position of x[k][0])
+    void feed(const cf* const* x, int m, size_t n, bool cal, double t, uint64_t abs);
+    const Interference& state() const { return st_; }
+    // the narrowband interference to notch (Hz at baseband): lines that matter
+    std::vector<double> notch_freqs() const;
+    std::vector<std::pair<std::string, std::string>> facts(int m) const;
+    std::vector<kp::Talker> talkers();
+    bool plot_due();
+    kp::Plot plot() const;
+    std::vector<std::string> events;
+    // the time (Host time) the interference began, -1 = none
+    double since() const { return since_; }
+    bool jammed() const { return !st_.kind.empty() && st_.jn_db >= 10; }
+
+private:
+    static constexpr int NF = 1024;          // spectrum FFT
+    static constexpr int NE = 8192;          // envelope FFT
+    static constexpr double EVAL_S = 0.25;
+    int m_ = 0;
+    kfft_plan fft_ = nullptr, efft_ = nullptr;
+    kfft_complex *fin_ = nullptr, *fout_ = nullptr, *eout_ = nullptr;
+    float* ein_ = nullptr;
+    std::vector<float> win_;
+    // accumulators of the current evaluation window
+    std::vector<double> psd_;               // averaged over antennas and frames
+    int frames_ = 0;
+    std::vector<cd> R_;                     // every 4th sample
+    double rn_ = 0;
+    double p2_ = 0, p4_ = 0, np_ = 0, clipn_ = 0;
+    std::vector<double> envs_;              // envelope power spectra, summed
+    int env_n_ = 0;
+    std::vector<float> ebuf_;               // envelope samples being collected
+    std::vector<cf> xbuf_[8];               // the last NF samples of each antenna (spectrum frames)
+    size_t fill_ = 0, since_frame_ = 0;
+    std::vector<cf> pulse_;                 // samples of antenna 0 for the chirp-rate check
+    double sweep_acc_ = 0, sweep_w_ = 0;
+    uint64_t win_samples_ = 0;
+    double t_win_ = 0;
+    uint64_t abs_end_ = 0;
+    // line covariances (bins chosen at the last evaluation)
+    std::vector<int> line_bins_;
+    std::vector<std::vector<cd>> line_R_;
+    // learned state
+    double floor_ = -1;                     // band power of the receiver's noise
+    bool have_floor_ = false;
+    Interference st_;
+    std::vector<cd> rcov_;
+    double since_ = -1, last_seen_ = -1;
+    struct Held {
+        double f = 0, last = 0;
+    };
+    std::vector<Held> held_;   // lines kept notched for a while after they were last seen
+    std::string last_kind_, kind_cand_;
+    int kind_n_ = 0;
+    double t_now_ = 0;
+    double last_plot_ = -1e9;
+    std::vector<float> plot_y_;
+    std::vector<kp::Talker> pending_;
+    uint64_t abs_win0_ = 0;
+    void evaluate();
+    void frame(int m);
+    void reset_window();
+};
+
+}  // namespace gps

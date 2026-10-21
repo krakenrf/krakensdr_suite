@@ -1024,8 +1024,11 @@ void DataReceiver::decimation_processor_thread() {
                             mc_m = m;
                         }
                     }
+                    // calibration noise / the retune hold: the plugins learn it
+                    // (kp::Host::calibrating - the gps plugin's jamming monitor)
+                    const bool dcal = doa_is_calibrating() || doa_retune_hold_active();
                     dd->push(src->data(), n, result.decimated_data.output_rate_hz, rf,
-                             result.decimated_data.stream_pos, mc, mc_m);
+                             result.decimated_data.stream_pos, mc, mc_m, dcal);
                 }
             }
 

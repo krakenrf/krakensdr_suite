@@ -176,15 +176,17 @@ public:
     // mc: every antenna of a coherent array for multichannel plugins
     // (kp::Info::multichannel; the pipeline fills it only while
     // wants_multichannel()): n samples x mc_m antennas, sample by sample,
-    // antenna 0 first, value x MC_SCALE
+    // antenna 0 first, value x MC_SCALE. cal: the block is heimdall's
+    // noise-source calibration (or the retune hold), not the antennas - the
+    // plugins learn it as kp::Host::calibrating()
     void push(const std::complex<float>* x, size_t n, float rate_hz, double rf_hz, uint64_t pos = NO_POS,
-              const std::complex<int16_t>* mc = nullptr, int mc_m = 0);
+              const std::complex<int16_t>* mc = nullptr, int mc_m = 0, bool cal = false);
     static constexpr float MC_SCALE = 8192.0f;   // = kp::wire::MC_SCALE
     // a multichannel plugin runs (the pipeline then hands every antenna over)
     bool wants_multichannel() const { return want_mc_.load(std::memory_order_relaxed); }
     // Synchronous processing (offline tests; threaded = false)
     void process(const std::complex<float>* x, size_t n, float rate_hz, double rf_hz, uint64_t pos = NO_POS,
-                 const std::complex<int16_t>* mc = nullptr, int mc_m = 0);
+                 const std::complex<int16_t>* mc = nullptr, int mc_m = 0, bool cal = false);
 
     // Talker spans (kp::Host::talker) of this decoder's plugins go to h -
     // the VFO's per-talker DoA (talker_doa.hpp). Called on the worker thread.
@@ -277,6 +279,7 @@ private:
         // am > 0: an array block (push_array), x = am antennas x ns samples, antenna-major
         int am = 0;
         size_t ns = 0;
+        bool cal = false;   // heimdall's calibration noise (kp::Host::calibrating)
     };
     std::atomic<bool> want_mc_{false};
     std::mutex q_mu_;

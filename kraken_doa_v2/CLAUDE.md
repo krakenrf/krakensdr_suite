@@ -401,7 +401,7 @@ Edit `include/config.hpp`:
   ssr1030 (see *1030 MHz interrogations*), uat (see *UAT*), flarm (see
   *FLARM / OGN*), ctcss (see *CTCSS / DCS*), beacon406 (see *406 MHz
   distress beacons*), lora (see *LoRa / Meshtastic / LoRaWAN*), wildlife (see
-  *Wildlife collars*), dtv and cells
+  *Wildlife collars*), gps (see *GPS*), dtv and cells
   (ARRAY plugins - see *Digital TV* and *LTE / 5G NR Cell Decoder*)
 - Which plugins run in Auto detect is the USER's choice: the "Auto detect"
   tick per plugin in the sidebar's plugin list (Digital Decoders box), all on by
@@ -4654,6 +4654,174 @@ Edit `include/config.hpp`:
   playback on the live kraken_doa: all five entries 19 / 19 talkers within
   3.9 deg, settings files byte-identical
 
+**GPS (`plugins/gps/`, README.md there):**
+- The user's request (2026-10-21): a GPS decoder plugin that also tries to
+  detect terrestrial GPS jammers and fake (spoofed) GPS signals. `gps`:
+  `fixed_freq_hz` 1575.42 MHz, `sample_rate` = 2.4 MHz (one code period =
+  2400 samples exactly), `min_vfo_rate` 2 MHz, manual only, talkers, map,
+  multichannel (every antenna in coherent mode with DoA on; one antenna
+  otherwise - the receiver and the non-spatial checks work the same)
+- `receiver.cpp`: rings of 2^18 samples (the tracking stream + every
+  antenna), absolute sample positions (Host time = t0 + n / FS). Acquisition
+  (`acq.cpp`): every ms mixed to the centre and +500 Hz, FFT'd once; each
+  500 Hz coarse Doppler bin = a whole-kHz shift x conj(code FFT), inverse
+  FFT = the 1 ms correlations; Kc of them summed coherently in 2 Kc fine bins
+  (a small DFT across the ms: cost ~ Kc, where one Kc-ms FFT per bin - the
+  first deep search - was ~ Kc^2, 6100 FFTs per 8 x 4 ms search), K blocks
+  non-coherently; Gamma(K) threshold, pfa 1e-4 per search (noise only: 0 of
+  832 searches over it). Passes over the untracked PRNs: 8 x 1, 8 x 4, then 8
+  x 10 ms over and over (~29 dB-Hz; SBAS 20 x 1), +-10 kHz, +-5 kHz around
+  the receiver's oscillator once the first ephemeris + the station's location
+  (or a fix) give it (`Receiver::clock_hz`); a budget in 2400-point FFTs per
+  second of input (`cpu` option: 700 / 1500 / 5000, x6 for the first two
+  passes or < 4 satellites; `Acquirer::cost`, the DFT's term measured), a
+  block collected only once the credit for its search is there and searched
+  at most 0.8 s after it was taken (the code phase is carried on by the aided
+  rate), lost satellites first (`reacq_`: 10 ms, +-1 kHz around their last
+  carrier, for 4 s - a loop of the debug playback re-acquires all within 0.3
+  s; it was 30 s, and the passes wait while it holds any: after the playback
+  switched from its CW to its chirp scene the satellites at new Dopplers came
+  34-37 s late, in one e2e run never), 3+ satellites lost within 2 s
+  (`loss_ms_`) start the passes over at 8 x 1 ms, a quick 8 x 1 ms sweep at
+  least every 30 s between the deep passes (`shallow_ms_`, then straight back
+  to the deep one: `pass0_next_`), every 2.5 s between passes a tracked PRN
+  searched with its code phase masked (the second-signal check). A peak within 30 Hz of a whole-kHz offset from a
+  tracked satellite 10 dB stronger = its cross-correlation, not started
+  (`xcorr_suspect`; deep searches find those lines at -21..-24 dB). "acquired"
+  events only once the pull-in succeeded (`Channel::acq_note`; a failed one
+  is only in the plugin log). Tracking per code period: replica + noise-code
+  (PRN 36, sent by nobody) per sample, carrier 16 at a time, E / P / L / N in
+  8 float lanes (GCC doesn't vectorise float reductions without -ffast-math:
+  2.5x faster than the plain loop); pull-in FLL on 1 ms products 40 -> 15 Hz
+  (found >= 37 dB-Hz) or on 5 ms sums at 8 Hz (weaker: 1 ms products left
+  20-30 Hz rms at 34 dB-Hz) for 300 ms, then Costas PLL 15 -> 10 Hz + a 1 Hz
+  FLL assist on 10 ms sums kept to the bit edges (`fl_*`; 1 ms ones left ~7
+  Hz rms and the PLL never locked under ~35 dB-Hz), DLL E/L +-1 sample (0.43
+  chip), 3 -> 1 -> 0.5 Hz; C/N0 from the prompt vs the noise correlator per
+  100 ms, phase lock from 10 ms coherent sums; lost < 25 dB-Hz for 1.5 s, a
+  pull-in under 20 dB-Hz after 0.5 s dropped; cross-correlation = a young
+  channel 18 dB under another, a whole kHz away, for 0.5 s. Bit sync by
+  ENERGY: of the 20 bit phases the one whose 20 ms windows sum the most
+  (every 200 ms over up to 3 s of the prompts since the lock, the same phase
+  3 times; counting 1 ms sign changes failed under ~38 dB-Hz); the prompts
+  are kept until the bit edges are known and the bits rebuilt back to the
+  lock (otherwise a subframe 1 starting meanwhile was lost: ephemeris 30 s
+  later); frame sync = preamble + TLM / HOW parity (polarity-transparent
+  parity); an ephemeris kept per PRN across losses (`eph_store_`, used while
+  < 4 h old). `tx_time` = TOW of the subframe + ms + code phase. Weak scene
+  (28-35 dB-Hz, one antenna): first fix at 40 s - before, 2 satellites, no
+  data
+- Calibration noise: NEW `kp::Host::calibrating()` (kraken_plugin.hpp, wire
+  CAL 10, a byte sent before the samples when it changes; `WireHost::cal_`).
+  kraken_doa: `DigitalDecoder::push(.., cal)` (Block::cal) -> Engine
+  `cal_` -> `send_settings` sends W_CAL per runner (`cal_sent`); the data
+  receiver passes `doa_is_calibrating() || doa_retune_hold_active()`. The
+  gps receiver marks such samples `bad_`: epochs over them coast (no loop
+  update, no C/N0, bit marked bad), the acquisition block restarts, the
+  monitor learns nothing from them. Plugins that never call it are unchanged
+- `pvt.cpp`: Gauss-Newton on pseudoranges at a common receive sample (the
+  earliest next epoch), Earth rotation during the transit, satellite clock +
+  relativity + TGD, Klobuchar, a simple troposphere, weights by elevation,
+  5° mask, RAIM (6+ satellites, rms > 25 m: the one satellite whose removal
+  halves the rms); DOP in ENU; velocity + oscillator drift from the
+  Dopplers (averaged over 1 s from the carrier's cycles - the instantaneous
+  NCO frequency jittered 0.4 m/s). The next fix starts from the predicted
+  GPS time. `decoder.cpp consistent_times`: transmit times > 0.1 s from the
+  others' (kept from before a jump of the whole signal - satellites near 0
+  Hz Doppler stay locked through a debug playback's loop seam) -> left out,
+  `have_time` + `frame` cleared until their next subframe; the group with the
+  most recent subframe wins (the fix was lost ~20 s of every loop before).
+  Valid frames: one a second while a GPS channel is phase locked > 1 s or
+  there is a fix (the Digital squelch / decoder state under jamming)
+- Spatial covariance per satellite (`decoder.cpp spatial_report`): 50 epochs
+  of every antenna's prompt each second (the replica of the tracking loop:
+  phases need no calibration), sum P P^H / samples = Rin (the notched
+  antennas' covariance per sample, `Receiver::cov()`) + the satellite.
+  Whitened by Rin^-1/2 the satellite is the one eigenvalue above 1; its
+  eigenvector de-whitened = the steering vector -> t.cov = a a^H + 0.01 I.
+  Subtracting samples x Rin instead (the first version) is exact only for a
+  white jammer: under a CW it left the jammer's leak (it depends on each
+  code's spectral line) and EVERY satellite came out at the jammer's bearing
+  (a false "one direction" spoofing alarm). Accepted when the satellite's
+  eigenvalue is 6 / sqrt(epochs) over the rest and 4 / sqrt over the second.
+  OPEN: a satellite inside the (0.08 m test) array's beam around a +20 dB
+  SWEPT jammer reads 2-8 deg towards it (noise jammer there: 0.5 deg); the
+  prompts hold a satellite x jammer cross term (the chirp's lines, 1000 / 9
+  kHz apart, land on whole kHz from the carrier). Tried without effect:
+  whitening by the SAME code 511 chips off its peak (a "far" correlator -
+  REVERTED: it also caught the other spoofed PRNs' deterministic code
+  sidelobes and pulled the playback spoofer's G05 to 306 deg, out of the
+  one-direction group), averaging the captures before the eigenvector,
+  fitting the jammer's power in the prompts (R - sigma^2 I - beta v v^H rank
+  1). With anti-jam off the bearing was right only because that satellite
+  fell under the 30 dB-Hz capture limit
+- Monitor (`monitor.cpp`, raw antennas, every 0.25 s): see the README's
+  table. Lines: the -6 dB-over-floor run, width = bins within 25 dB of the
+  peak (a +25 dB CW's Hann sidelobes reached far: it was called
+  "narrowband"), CW <= 5 bins; with periodic envelope pulses, lines weaker
+  than the whole interference are its comb (they were reported as separate
+  "CW" jammers, and would have been notched) - spread > 0.8 MHz = swept,
+  else pulsed (the generator's sweep, band-limited by an amplitude window,
+  has an irregular comb: the decision may not rely on exact comb spacing).
+  A kind change needs 3 evaluations. Narrowband lines (J/N > -8 dB, <= 30
+  kHz, held 2 s) -> `Receiver::set_notches`: a complex single-pole notch
+  (r 0.98) per line on EVERY antenna alike; the receiver's covariance
+  restarts when notches change (its average still held the CW and called
+  for a null the notch had made needless). Power inversion in
+  `Receiver::cov_update` on the notched data: on > +3 dB coherent J/N for 1
+  s, off < -3 dB for 2 s, w = (R + 0.1 sigma^2 I)^-1 e0 / w0
+- Spoofing (`spoof.cpp`): the README's table. The spatial test: per PRN a
+  30 s decaying sum of its normalised covariances, its main eigenvector u;
+  a group of mutually alike (|u_i^H u_j|^2 >= 0.9 - 0.05) satellites whose
+  ephemeris directions are >= 25° apart (pairs close in the sky look alike
+  too: the generator's constellation had G27 / G28 1° apart), >= 3 (>= 4
+  with unknown directions). Clock / time jumps compare fixes only across a
+  satellite tracked all the while; jumps >= 1 s are one "replay" finding
+  (weight 2: a looping recording - the debug playback - is exactly that,
+  and stacking it with the per-satellite and clock findings made a clean
+  scene "SPOOFING LIKELY"). "Levels together" (weight 1) uses its own level
+  history (`SatInfo::lvl`: only while tracked 5 s, the last 6 s before a
+  loss dropped), the seconds common to every satellite compared, none within
+  -4..+8 s of a second where >= 60 % of the satellites tracked a second
+  before were lost or 3 dB down (`gap_t_`: at the playback's seams every
+  level dipped 5-20 dB for a second BEFORE the losses - an offline loop
+  never showed it), residuals clipped +-3 dB: every level dropping at a loop
+  seam had made the looped open-sky entry "SPOOFING LIKELY" (replay 2 +
+  together 1)
+- Generator `tools/gps_gen.cpp` (includes `../nav.cpp`: one translation unit
+  for make_testsignal.py / the Windows prebuild): `--sky PRN:az:el,...`
+  builds each orbit through that direction from the station (inclination >=
+  55° and the point's latitude, radius 26560 km at the start) - bearings
+  known wherever the user's station is; delays every 1 ms (geometry with
+  Earth rotation, Klobuchar, troposphere), phase recursion per ms segment,
+  noise per antenna, cu8 at 0.25 rms (a pulsed jammer's peaks <= 0.7)
+- Catalogue (`tools/testsignals.json`): gps-open-sky (26 s, 624 MB),
+  gps-cw-jammer (10 s), gps-chirp-jammer (10 s; checks G21 / G29, not the
+  satellites 30 deg beside the jammer - OPEN above), gps-spoofer (26 s); all
+  with `pc_clock` 0 (a cached scene is replayed days later)
+- UI: kraken_doa.html `rdfKind`: pl gps -> `gnss` (tid G## / S###, 🛰,
+  RDF_POS_KINDS - the sub-satellite map points) or `jammer` (⚠, 🎭 for
+  "Spoofer"); RDF_PK_UNIT / RDF_KIND_WORD / RDF_SORT_DEF / heads entries
+- Tests (job scratch 76ba0268 `.tmp` of the worktree): gps-sdr-sim built
+  from source (MIT, not in the repo) with its bundled real ephemeris
+  brdc0010.22n, Tokyo 45 s + noise for 40-49 dB-Hz: 11 / 11 satellites,
+  10 ephemerides, fix 1.5 m (height -2 m: gps-sdr-sim has no troposphere);
+  generator scenes: the README's table; noise only: 0 events; the sky
+  looped (`cat` twice): re-acquired in 0.3 s, the fix continues. End to end
+  through a TEST kraken_doa's debug playback (ports 4707x-4709x, scratch
+  `.tmp\kbuild` / `krun` / `ktest\t_gps.py`, a subagent): 24 / 24 expect
+  rows, 0.0-0.3 deg, before the weak-signal work - its four findings (fix
+  lost per loop, the false LIKELY, no valid frames under jamming, the chirp
+  bias) led to the changes above; a rerun of those found the far
+  correlator's spoofer regression and the 30 s re-search starving the
+  passes; the final build again 24 / 24 (chirp G29 +3.9 deg, the rest <=
+  0.6), fix through every seam, open sky "suspicious" only. The in-band
+  spoofing hint only for a coherent J/N <= +3 dB (a +20 dB chirp is "in-band
+  signal" until its kind settles and was called a spoofer's PRNs). Every changed file
+  compiled for Linux (zig 0.16 c++ -target x86_64-linux-gnu; its
+  -fsyntax-only fails with "FileNotFound": use -c -o) and Windows (MinGW).
+  Not yet tried live (needs GPS antennas on the array)
+
 **ILS / VOR / marker (`plugins/ils/`, README.md there):**
 - 48 kHz (`min_vfo_rate` 48 kHz: the VOR subcarrier reaches +-10.4 kHz).
   Every 0.5 s the last 1 s: one complex FFT (1 Hz bins); carrier = the
@@ -5394,7 +5562,8 @@ Edit `include/config.hpp`:
   gets the VFO's complex baseband at `sample_rate`; `kp::Host`: fact / event /
   valid / audio (8 kHz) + audio_channel (whose talker channel - Voice to
   Text) / voice_state / freq_error / verbose / voice_wanted /
-  time / log, map_point / table_* / message / raw (data log) / talker +
+  time / log, calibrating (heimdall's noise-source bursts / the retune
+  hold: wire CAL 10, see *GPS*), map_point / table_* / message / raw (data log) / talker +
   talker_end (DoA per radio, see *DoA per talker*) / station / tune
   (retune request, `Info::tunes` plugins only - see *LTE / 5G NR Cell
   Decoder*) / table_detail (a table row's label / value lines) / rf_hz +

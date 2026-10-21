@@ -13610,7 +13610,7 @@ explorer .                      # the folder with cdecoder.exe and sdecoder.exe`
                         device: ['name', 1], path: ['info', 1], cell: ['info', 1], station: ['dist', 1], sonde: ['dist', 1],
                         site: ['name', 1], navaid: ['name', 1], radar: ['name', 1], interrogator: ['name', 1],
                         gs: ['name', 1], flarm: ['dist', 1], sar: ['heard', 1], collar: ['name', 1], node: ['dist', 1],
-                        talker: ['heard', 1]};
+                        gnss: ['name', 1], jammer: ['heard', 1], talker: ['heard', 1]};
   const RDF_SORT_KEYS = {
     vfo: t => t.vfo,
     name: t => rdfShortName(t).toLowerCase(),
@@ -13926,13 +13926,20 @@ explorer .                      # the folder with cdecoder.exe and sdecoder.exe`
                        wildlife: 'collar'};
   // kinds that report where they are (their decoder's map points, same id):
   // Dist / Δ pos columns, the position check
-  const RDF_POS_KINDS = new Set(['aircraft', 'ship', 'station', 'sonde', 'gs', 'flarm', 'sar', 'node']);
+  // (GPS satellites: their sub-satellite points - the bearing to one is the
+  // satellite's azimuth, so Δ pos is the DF error against the sky)
+  const RDF_POS_KINDS = new Set(['aircraft', 'ship', 'station', 'sonde', 'gs', 'flarm', 'sar', 'node', 'gnss']);
   // what one of their packets is called
   const RDF_PK_UNIT = {beacon: 'pulse pair', device: 'transmission', site: 'slot', sonde: 'frame', navaid: 'block', radar: 'pulse',
-                       interrogator: 'interrogation', gs: 'frame', sar: 'burst', node: 'frame', collar: 'pulse'};
+                       interrogator: 'interrogation', gs: 'frame', sar: 'burst', node: 'frame', collar: 'pulse',
+                       gnss: 'capture', jammer: 'report'};
   // how a kind is named in "Every ...", counts and the position check
-  const RDF_KIND_WORD = {flarm: 'aircraft', gs: 'ground station', sar: 'distress beacon'};
+  const RDF_KIND_WORD = {flarm: 'aircraft', gs: 'ground station', sar: 'distress beacon', gnss: 'satellite',
+                         jammer: 'interference source'};
   function rdfKind(t) {
+    // the gps plugin: satellites (G05, S122) by their de-spread covariance,
+    // and the band's interference - Jammer, CW lines, In-band signal, Spoofer
+    if (t.pk && t.pl === 'gps') return /^[GS]\d+$/.test(t.tid) ? 'gnss' : 'jammer';
     // a plugin's spatial talker: a mobile network cell (cells plugin, by
     // its physical cell ID) or a path of a TV signal (dtv plugin with path
     // separation, by delay: a reflection, or another SFN transmitter)
@@ -13969,9 +13976,10 @@ explorer .                      # the folder with cdecoder.exe and sdecoder.exe`
       const l = t.label || '';
       return /paraglider|hang glider|parachute/.test(l) ? '🪂 ' : /helicopter/.test(l) ? '🚁 ' : /balloon|airship/.test(l) ? '🎈 ' : '✈ ';
     }
+    if (k === 'jammer') return t.tid === 'Spoofer' ? '🎭 ' : '⚠ ';
     return {ship: '⛴ ', aircraft: '✈ ', beacon: '📡 ', device: '📟 ', path: '📶 ', cell: '📱 ', station: '📻 ',
             sonde: '🎈 ', site: '🗼 ', navaid: '🧭 ', radar: '📡 ', gs: '🗼 ', tone: '🔔 ', sar: '🆘 ', node: '📶 ',
-            collar: '🐾 '}[k] || '';
+            collar: '🐾 ', gnss: '🛰 '}[k] || '';
   }
   function rdfKinds(ts) {   // one word for a list of talkers: the common kind, else 'talker'
     const ks = new Set(ts.map(rdfKind));
@@ -14090,6 +14098,8 @@ explorer .                      # the folder with cdecoder.exe and sdecoder.exe`
                     sar: ['Beacon ID', 'Status · type · country · ID', 'Bursts'],
                     collar: ['Collar (MHz)', 'Name · ppm · mode', 'Pulses'],
                     node: ['Node', 'Name · packet', 'Frames'],
+                    gnss: ['Satellite', 'Direction · C/N0', 'Captures'],
+                    jammer: ['Source', 'Kind · J/N', 'Reports'],
                     talker: ['ID', 'Info', 'Tx']};
       const head = heads[kinds] || heads.talker;
       // position columns while a listed talker has a reported position (its
