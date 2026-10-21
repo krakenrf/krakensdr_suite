@@ -22,7 +22,7 @@
 // Interference above the noise turns on the power-inversion weights (the
 // array's nulls on the jammers) for the tracking.
 
-#include "gps.hpp"
+#include "gnss.hpp"
 #include "kraken_fft.hpp"
 #include "kraken_plugin.hpp"
 
@@ -31,7 +31,7 @@
 #include <utility>
 #include <vector>
 
-namespace gps {
+namespace gnss {
 
 using cf = std::complex<float>;
 using cd = std::complex<double>;
@@ -134,4 +134,4 @@ private:
     void reset_window();
 };
 
-}  // namespace gps
+}  // namespace gnss

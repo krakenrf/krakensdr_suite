@@ -29,7 +29,7 @@
 #include <utility>
 #include <vector>
 
-namespace gps {
+namespace gnss {
 
 struct SatInfo {
     int prn = 0;
@@ -104,4 +104,4 @@ private:
     void spatial(int m);
 };
 
-}  // namespace gps
+}  // namespace gnss

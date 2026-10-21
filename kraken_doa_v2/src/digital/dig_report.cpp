@@ -39,6 +39,7 @@ std::string mode_string(Mode m, const std::string& plugin_id) {
 // plugins that were renamed: saved settings still name the old id
 static std::string renamed_plugin(const std::string& id) {
     if (id == "sfn") return "dtv";   // SFN Separation -> Digital TV (2026-10)
+    if (id == "gps") return "gnss";  // GPS L1 C/A -> GNSS, every constellation (2026-10)
     return id;
 }
 

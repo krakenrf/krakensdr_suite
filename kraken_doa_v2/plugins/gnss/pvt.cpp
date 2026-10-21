@@ -5,7 +5,7 @@
 #include <algorithm>
 #include <cmath>
 
-namespace gps {
+namespace gnss {
 
 namespace {
 
@@ -311,4 +311,4 @@ bool solve(std::vector<Meas>& m, const IonoUtc& iu, double t_rx_guess, const Vec
     return true;
 }
 
-}  // namespace gps
+}  // namespace gnss

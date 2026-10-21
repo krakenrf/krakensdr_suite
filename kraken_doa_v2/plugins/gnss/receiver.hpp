@@ -21,7 +21,7 @@
 #include <string>
 #include <vector>
 
-namespace gps {
+namespace gnss {
 
 constexpr int MAX_ANT = 8;
 constexpr int MAX_CH = 16;
@@ -260,4 +260,4 @@ private:
     bool tracked(int prn) const;
 };
 
-}  // namespace gps
+}  // namespace gnss

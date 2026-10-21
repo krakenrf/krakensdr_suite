@@ -10,7 +10,7 @@
 #include <cstdio>
 #include <string>
 
-namespace gps {
+namespace gnss {
 
 using cf = std::complex<float>;
 using cd = std::complex<double>;
@@ -140,4 +140,4 @@ inline double ground_dist_m(double lat1, double lon1, double lat2, double lon2) 
     return 2 * 6371008.8 * std::asin(std::min(1.0, std::sqrt(a)));
 }
 
-}  // namespace gps
+}  // namespace gnss

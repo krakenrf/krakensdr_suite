@@ -9,7 +9,7 @@
 #include <cmath>
 #include <cstdio>
 
-namespace gps {
+namespace gnss {
 
 namespace {
 
@@ -1110,4 +1110,4 @@ void Receiver::acquisition() {
     second_prn_ = -1;
 }
 
-}  // namespace gps
+}  // namespace gnss

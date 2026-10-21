@@ -5,7 +5,7 @@
 #include <algorithm>
 #include <cmath>
 
-namespace gps {
+namespace gnss {
 
 namespace {
 // the fine-bin DFT's cost per ms term and lag, in 2400-point FFTs (measured
@@ -240,4 +240,4 @@ void Acquirer::search(int prn, const cf* x, int K, double f_center, double span,
     r->cn0 = 10 * std::log10(std::max(1e-3, r->metric - 1)) + 30 - 10 * std::log10(static_cast<double>(Kc));
 }
 
-}  // namespace gps
+}  // namespace gnss

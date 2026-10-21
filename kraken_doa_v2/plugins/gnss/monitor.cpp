@@ -7,7 +7,7 @@
 #include <cmath>
 #include <cstdio>
 
-namespace gps {
+namespace gnss {
 
 namespace {
 
@@ -566,4 +566,4 @@ kp::Plot Monitor::plot() const {
     return p;
 }
 
-}  // namespace gps
+}  // namespace gnss

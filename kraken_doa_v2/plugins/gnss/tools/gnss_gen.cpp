@@ -27,7 +27,7 @@
 // plugin's nav.cpp is included for the LNAV encoder and the orbit model.
 
 #include "../nav.cpp"
-#include "gps.hpp"
+#include "gnss.hpp"
 #include "nav.hpp"
 
 #include <algorithm>
@@ -40,7 +40,7 @@
 #include <string>
 #include <vector>
 
-using namespace gps;
+using namespace gnss;
 
 namespace {
 

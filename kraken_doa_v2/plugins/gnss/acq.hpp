@@ -14,14 +14,14 @@
 // signal's code phase masked out looks for another signal of the same PRN
 // (spoofing: the genuine signal and a counterfeit one at once).
 
-#include "gps.hpp"
+#include "gnss.hpp"
 #include "kraken_fft.hpp"
 
 #include <complex>
 #include <map>
 #include <vector>
 
-namespace gps {
+namespace gnss {
 
 constexpr int NS = 2400;      // samples per ms = per code period
 constexpr int KC_MAX = 10;    // the longest coherent block, ms
@@ -65,4 +65,4 @@ private:
     const std::vector<cf>& code_fft(int prn);
 };
 
-}  // namespace gps
+}  // namespace gnss

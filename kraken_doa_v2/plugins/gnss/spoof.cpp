@@ -7,7 +7,7 @@
 #include <cmath>
 #include <cstdio>
 
-namespace gps {
+namespace gnss {
 
 namespace {
 
@@ -598,4 +598,4 @@ std::vector<kp::Talker> Spoof::talkers() {
 
 std::string Spoof::verdict() const { return verdict_; }
 
-}  // namespace gps
+}  // namespace gnss

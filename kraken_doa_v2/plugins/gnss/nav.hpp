@@ -5,12 +5,12 @@
 // clock at a transmit time. Used by the decoder (decode) and by
 // tools/gps_gen.cpp (encode).
 
-#include "gps.hpp"
+#include "gnss.hpp"
 
 #include <cstdint>
 #include <vector>
 
-namespace gps {
+namespace gnss {
 
 // 30-bit LNAV word: bit 29 = D1 (sent first) .. bit 0 = D30.
 // d24 = the 24 source bits (bit 23 = d1). prev = D29*, D30* of the word before
@@ -73,4 +73,4 @@ double tropo_m(double el_deg, double h_m);
 // (tow = the TOW count of the NEXT subframe)
 void lnav_build(int sfid, const Ephemeris& e, const IonoUtc& iu, int tow, int week, uint32_t d[10]);
 
-}  // namespace gps
+}  // namespace gnss

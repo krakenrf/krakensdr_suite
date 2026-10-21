@@ -8,7 +8,7 @@
 #include <complex>
 #include <vector>
 
-namespace gps {
+namespace gnss {
 
 // A (m x m, row-major, Hermitian) -> eigenvalues ascending in *lam, the
 // eigenvectors as the COLUMNS of *V (V[i * m + k] = component i of vector k)
@@ -109,4 +109,4 @@ inline double main_vec(const std::vector<std::complex<double>>& R, int m, std::v
     return tr > 0 ? std::max(0.0, lam[static_cast<size_t>(m - 1)]) / tr : 0;
 }
 
-}  // namespace gps
+}  // namespace gnss

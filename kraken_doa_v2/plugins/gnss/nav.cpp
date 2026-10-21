@@ -5,7 +5,7 @@
 #include <algorithm>
 #include <cmath>
 
-namespace gps {
+namespace gnss {
 
 namespace {
 
@@ -288,4 +288,4 @@ void lnav_build(int sfid, const Ephemeris& e, const IonoUtc& iu, int tow, int we
     }
 }
 
-}  // namespace gps
+}  // namespace gnss

@@ -11,7 +11,7 @@
 #include <string>
 #include <vector>
 
-namespace gps {
+namespace gnss {
 
 struct Meas {
     int prn = 0;
@@ -51,4 +51,4 @@ struct Fix {
 // (a first fix: from the transmit times). iono: the broadcast parameters.
 bool solve(std::vector<Meas>& m, const IonoUtc& iu, double t_rx_guess, const Vec3* pos_guess, Fix* f);
 
-}  // namespace gps
+}  // namespace gnss

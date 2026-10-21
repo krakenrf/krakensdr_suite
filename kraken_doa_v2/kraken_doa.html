@@ -13939,7 +13939,10 @@ explorer .                      # the folder with cdecoder.exe and sdecoder.exe`
   function rdfKind(t) {
     // the gps plugin: satellites (G05, S122) by their de-spread covariance,
     // and the band's interference - Jammer, CW lines, In-band signal, Spoofer
-    if (t.pk && t.pl === 'gps') return /^[GS]\d+$/.test(t.tid) ? 'gnss' : 'jammer';
+    // gnss (was gps): satellites G05 / E11 / C30 / J02 / I05 / S122 / R07 (GLONASS slot; Rk+3 = its
+    // frequency channel until the slot is decoded), the rest are jammers / spoofers
+    if (t.pk && (t.pl === 'gnss' || t.pl === 'gps'))
+      return /^([GECJI]\d{2}|S1\d\d|R\d{2}|Rk[+-]\d+)$/.test(t.tid) ? 'gnss' : 'jammer';
     // a plugin's spatial talker: a mobile network cell (cells plugin, by
     // its physical cell ID) or a path of a TV signal (dtv plugin with path
     // separation, by delay: a reflection, or another SFN transmitter)
