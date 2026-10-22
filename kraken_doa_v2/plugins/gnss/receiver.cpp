@@ -1638,18 +1638,21 @@ double Receiver::refine_freq(const Channel& c) const {
 // there (the NavIC watchdog pulled its channel in again instead: with the coarse refine
 // switched off, 8 NavIC L5 + 8 B1C scenes, the same 19 moves and 104 ephemerides either way,
 // re-pulling every kind 102). And:
-//  - an SBAS GEO under 32 dB-Hz that decoded no message in 30 s (they decode down to ~28
-//    dB-Hz): a strong GPS satellite's cross-correlation a few Hz off its line, tracked at
-//    ~27 dB-Hz for good - nothing to move: dropped, searched again in a minute (a stronger
-//    one without messages stays: its decoder's finding, nav_sbas.cpp). Not one lost anyway
-//    (the loss is handled after this)
+//  - an SBAS GEO (or a QZSS L1S channel: the same messages and code family) under 32 dB-Hz
+//    that decoded no message in 30 s (they decode down to ~28 dB-Hz): a strong GPS
+//    satellite's cross-correlation a few Hz off its line, tracked at ~27 dB-Hz for good -
+//    nothing to move: dropped, searched again in a minute (a stronger one without messages
+//    stays: its decoder's finding, nav_sbas.cpp). Not one lost anyway (the loss is handled
+//    after this)
 // true: c was dropped
 bool Receiver::false_lock(Channel& c, double now) {
     if (c.st != ChState::TRACK) {
         c.fl_bad_ms = 0;
         return false;
     }
-    if (c.sys() == Sys::SBAS && c.low_ms <= LOSS_MS && c.nav && navdec_available(c.sig) && c.nav->frames == 0 && c.ms() > 30000 && c.cn0 < 32) {
+    // (by the signal: QZSS L1S - the same messages on a C/A code - is keyed to its satellite)
+    const bool sbas_msg = c.sig == Sig::SBAS_L1 || c.sig == Sig::QZS_L1S;
+    if (sbas_msg && c.low_ms <= LOSS_MS && c.nav && navdec_available(c.sig) && c.nav->frames == 0 && c.ms() > 30000 && c.cn0 < 32) {
         ctx.log.push_back(sig_name(c.key, *c.def) + " dropped: no message in 30 s (a false lock)");
         retry_at_[tkey(c.sig, c.prn)] = now + 60000;
         c.st = ChState::IDLE;
