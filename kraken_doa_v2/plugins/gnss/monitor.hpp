@@ -60,6 +60,11 @@ struct Interference {
     std::vector<Line> lines;
     std::string kind;          // "" none, "CW", "narrowband", "swept (chirp)", "pulsed", "wideband noise", "in-band signal"
     double jn_db = -99;        // the interference's J/N overall (dB)
+    // DME / TACAN ground replies (pulse pairs 12 / 30 us apart): aeronautical, not jamming -
+    // its pulses are no interference "kind"; 0 pairs = none seen
+    int dme_pairs = 0;
+    char dme_mode = 0;         // 'X' / 'Y'
+    double dme_rate = 0, dme_peak_db = 0;   // pairs / s, the strongest pulse over the mean power
     std::vector<cd> cov;       // m x m per sample (the latest evaluation)
 };
 
@@ -106,6 +111,10 @@ private:
     size_t fill_ = 0, since_frame_ = 0;
     std::vector<cf> pulse_;                 // samples of antenna 0 for the chirp-rate check
     double sweep_acc_ = 0, sweep_w_ = 0;
+    // DME / TACAN pulse pairs among the strong pulses (absolute sample of the last two peaks)
+    uint64_t dme_last_ = 0, dme_prev_ = 0;
+    int dme_pulses_ = 0, dme_x_ = 0, dme_y_ = 0;
+    double dme_peak_ = 0, dme_since_ = -1, dme_seen_ = -1;
     uint64_t win_samples_ = 0;
     double t_win_ = 0;
     uint64_t abs_end_ = 0;

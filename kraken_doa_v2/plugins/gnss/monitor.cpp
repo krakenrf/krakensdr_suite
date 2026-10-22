@@ -62,6 +62,8 @@ void Monitor::reset() {
     pending_.clear();
     plot_y_.clear();
     m_ = 0;
+    dme_last_ = dme_prev_ = 0;
+    dme_since_ = dme_seen_ = -1;
     reset_window();
 }
 
@@ -75,6 +77,8 @@ void Monitor::reset_window() {
     env_n_ = 0;
     ebuf_.clear();
     sweep_acc_ = sweep_w_ = 0;
+    dme_pulses_ = dme_x_ = dme_y_ = 0;
+    dme_peak_ = 0;
     win_samples_ = 0;
     for (auto& R : line_R_) std::fill(R.begin(), R.end(), cd(0));
 }
@@ -191,6 +195,32 @@ void Monitor::feed(const cf* const* x, int m, size_t n, bool cal, double t, uint
                 }
             }
             i = j + 1;
+        }
+    }
+    // DME / TACAN pulse pairs (ICAO Annex 10 Vol I 3.5: Gaussian pulses of 3.5 us
+    // half-amplitude width - a strong one stays over 3x the mean power for < 8 us - 12 us
+    // apart in X mode, 30 us in Y; a pair stands apart from the pulse before it): the
+    // strong pulses of antenna 0 and how many of them pair so (evaluate() decides)
+    {
+        const double mean = np_ > 0 ? p2_ / np_ : 0;
+        for (size_t i = 0; i < n && mean > 0; i++) {
+            if (std::norm(x0[i]) < 8 * mean) continue;
+            size_t j = i, pk = i;
+            for (; j < n && std::norm(x0[j]) >= 3 * mean; j++)
+                if (std::norm(x0[j]) > std::norm(x0[pk])) pk = j;
+            if (j - i <= 20) {
+                const uint64_t pa = abs + pk;
+                const double sp = static_cast<double>(pa - dme_last_), before = static_cast<double>(dme_last_ - dme_prev_);
+                if (dme_last_ && before > 2.2 * sp) {
+                    if (std::fabs(sp - 12e-6 * FS) <= 3) dme_x_++;
+                    else if (std::fabs(sp - 30e-6 * FS) <= 3) dme_y_++;
+                }
+                dme_pulses_++;
+                dme_peak_ = std::max(dme_peak_, std::norm(x0[pk]) / mean);
+                dme_prev_ = dme_last_;
+                dme_last_ = pa;
+            }
+            i = j;
         }
     }
     // spectrum frames (NF points every 4 NF samples): antenna 0, the others
@@ -404,7 +434,19 @@ void Monitor::evaluate() {
     if (s.lines.size() > 8) s.lines.resize(8);
     double line_jn = -99;
     for (const auto& L : s.lines) line_jn = std::max(line_jn, L.jn_db);
-    if (pulses && (std::fabs(s.sweep_mhz_us) > 0.02 || comb_span > 0.8e6 || (comb_span == 0 && s.flatness > 0.4)))
+    // the pulses are DME / TACAN ground replies (962-1213 MHz - in NavIC L5's window
+    // 89X / 90X at 1176 / 1177 MHz, 88X / 91X just outside): most strong pulses in pairs
+    // 12 / 30 us apart. Aeronautical, not jamming - no interference kind (a CW line beside
+    // them still is one)
+    const int dme_pairs = dme_x_ + dme_y_;
+    const bool dme = pulses && dme_pairs >= 20 && 2.0 * dme_pairs >= 0.6 * dme_pulses_;
+    if (dme) {
+        s.dme_pairs = dme_pairs;
+        s.dme_mode = dme_x_ >= dme_y_ ? 'X' : 'Y';
+        s.dme_rate = dme_pairs / std::max(1e-3, static_cast<double>(win_samples_) / FS);
+        s.dme_peak_db = db(dme_peak_);
+        if (!s.lines.empty() && line_jn > excess_db - 3 && line_jn > -15) s.kind = s.lines[0].bw_hz <= 5 * FS / NF ? "CW" : "narrowband";
+    } else if (pulses && (std::fabs(s.sweep_mhz_us) > 0.02 || comb_span > 0.8e6 || (comb_span == 0 && s.flatness > 0.4)))
         s.kind = "swept (chirp)";
     else if (pulses) s.kind = "pulsed";
     else if (!s.lines.empty() && line_jn > excess_db - 3 && line_jn > -15) s.kind = s.lines[0].bw_hz <= 5 * FS / NF ? "CW" : "narrowband";
@@ -441,9 +483,36 @@ void Monitor::evaluate() {
         since_ = -1;
         last_kind_.clear();
     }
+    if (dme) {
+        if (dme_since_ < 0) {
+            char b[200];
+            snprintf(b, sizeof b, "DME/TACAN pulses in the band (%c channel: pairs %d us apart, ~%.0f pairs / s, up to %+.0f dB) - "
+                                  "aeronautical replies, not jamming",
+                     s.dme_mode, s.dme_mode == 'X' ? 12 : 30, s.dme_rate, s.dme_peak_db);
+            events.push_back(b);
+            dme_since_ = t_now_;
+        }
+        dme_seen_ = t_now_;
+    } else if (dme_since_ >= 0 && t_now_ - dme_seen_ > 10) {
+        dme_since_ = -1;
+    }
     // talkers: the coherent source (its covariance), and each line with one
     if (m >= 2) {
         const double a = std::max(t_win_, t_now_ - 0.24), e = t_now_;
+        if (dme && s.kind.empty() && s.coh_jn_db > -10) {   // the DME station's bearing
+            kp::Talker t;
+            t.id = "DME/TACAN";
+            t.label = std::string("DME/TACAN ") + s.dme_mode + fmt(" · J/N %+.0f dB", s.coh_jn_db);
+            t.start_s = a;
+            t.end_s = e;
+            t.packet = true;
+            t.avg_s = 3;
+            t.keep_s = 1800;
+            t.m = m;
+            t.cov.resize(R.size());
+            for (size_t i = 0; i < R.size(); i++) t.cov[i] = kp::cf(static_cast<float>(R[i].real()), static_cast<float>(R[i].imag()));
+            pending_.push_back(t);
+        }
         if (s.coh_jn_db > -10 && (s.kind == "swept (chirp)" || s.kind == "pulsed" || s.kind == "wideband noise" ||
                                   s.kind == "in-band signal")) {
             kp::Talker t;
@@ -511,8 +580,15 @@ std::vector<std::pair<std::string, std::string>> Monitor::facts(int m) const {
     const Interference& s = st_;
     if (!s.valid) return f;
     std::string intf;
-    if (s.kind.empty()) intf = "none";
-    else {
+    if (s.kind.empty()) {
+        intf = "none";
+        if (s.dme_pairs) {
+            char b[160];
+            snprintf(b, sizeof b, " (DME/TACAN pulses: %c channel, ~%.0f pairs / s, up to %+.0f dB - aeronautical, not jamming)", s.dme_mode,
+                     s.dme_rate, s.dme_peak_db);
+            intf += b;
+        }
+    } else {
         intf = s.kind + fmt(", J/N %+.1f dB", s.jn_db);
         if (s.kind == "swept (chirp)" || s.kind == "pulsed") {
             intf += fmt(", every %.1f us", 1e6 / std::max(1.0, s.env_f_hz));
