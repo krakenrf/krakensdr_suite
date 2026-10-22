@@ -83,13 +83,15 @@ double rms_of(const std::vector<float>& t) {
     return std::sqrt(s / static_cast<double>(t.size() - 1));
 }
 
-// ---- the OSNMA field provider (gal_osnma_gen.hpp installs the real one; default: zeros) ----
-// the 40-bit OSNMA field of satellite `sv` in the page part of sub-frame gst_sf, page j (0..14)
-using OsnmaFieldFn = void (*)(int64_t gst_sf, int sv, int j, uint8_t out40[40]);
-OsnmaFieldFn g_osnma_field = nullptr;
-// built once with every Galileo satellite of the scene + the environment (gal_osnma_gen.hpp)
-using OsnmaReadyFn = void (*)(const GenEnv& env, const std::vector<int>& svs, const std::map<int, inav::Message>& msgs);
-OsnmaReadyFn g_osnma_ready = nullptr;
+// ---- the OSNMA field provider (gal_osnma_gen.hpp, included below after GalSat / inav::Message) ----
+bool osnma_active();   // --gal-osnma given and the chain built
+// the 40-bit OSNMA field of satellite `sv` in page j (0..14) of sub-frame gst_sf (zeros when off)
+void osnma_field(int64_t gst_sf, int sv, int j, uint8_t out40[40]);
+// a forge mode changes a word the satellite transmits (gal_osnma_gen.hpp): e.g. Crs of word 3
+void osnma_nav_forge(int sv, inav::Message* m);
+// build the test OSNMA chain (--gal-osnma) over the satellites' real nav data; prints the test
+// Merkle root (a sidecar line for --opt osnma_root=...). svs = the Galileo SVIDs, msgs their messages
+void osnma_build(const GenEnv& env, const std::vector<int>& svs, const std::map<int, inav::Message>& msgs);
 
 // the I/NAV word type of page j (0..14) of a 30 s sub-frame: ephemeris (words 1-4) twice,
 // word 5 (BGD / GST / ionosphere), 6 (GST-UTC), 7-10 (the almanac triple + GGTO in word 10),
@@ -143,7 +145,8 @@ struct GalSat : SatGenOf<GalSat> {
         odd[1] = 0;
         std::memcpy(odd + 2, w + 112, 16);
         uint8_t of[40] = {};
-        if (g_osnma_field) g_osnma_field(sub0, prn, j, of);
+        // absolute GST sub-frame (WN * 604800 + TOW), matching the decoder's osnma::Page::gst
+        osnma_field(static_cast<int64_t>(gal_week) * 604800 + sub0, prn, j, of);
         std::memcpy(odd + 18, of, 40);
         // SAR = start bit 1 + 21 spare (Table 64), spare 0, SSP 0 (not CRC-covered)
         odd[58] = 1;
@@ -197,7 +200,7 @@ struct GalSat : SatGenOf<GalSat> {
         snprintf(b, sizeof b,
                  ", \"iodnav\": %d%s, \"eph\": [%.17g, %.17g, %.17g, %.17g, %.17g, %.17g, %.17g, %.17g, %.17g, %.17g, %.17g, "
                  "%.17g, %.17g, %.17g, %.17g, %.17g, %.17g, %.17g, %.17g, %.17g]",
-                 e.iode, g_osnma_field ? ", \"osnma\": true" : "", e.toe, e.toc, e.sqrta, e.e, e.i0, e.omega0, e.omega, e.m0, e.dn,
+                 e.iode, osnma_active() ? ", \"osnma\": true" : "", e.toe, e.toc, e.sqrta, e.e, e.i0, e.omega0, e.omega, e.m0, e.dn,
                  e.idot, e.omegadot, e.cuc, e.cus, e.crc, e.crs, e.cic, e.cis, e.af0, e.af1, e.af2);
         return b;
     }
@@ -369,10 +372,17 @@ void ready(const GenEnv& env, const std::vector<SatGen*>& sats) {
     }
     for (SatGen* g : sats)
         if (auto* s = dynamic_cast<GalSat*>(g)) s->alm = list;
-    if (env.opt_f("--gal-osnma") && g_osnma_ready) g_osnma_ready(env, svs, msgs);
+    if (env.opt_f("--gal-osnma")) {
+        osnma_build(env, svs, msgs);   // over the genuine nav data
+        // the nav forgery changes the words a satellite transmits AFTER the tags are made
+        for (SatGen* g : sats)
+            if (auto* s = dynamic_cast<GalSat*>(g)) osnma_nav_forge(s->prn, &s->msg);
+    }
 }
 
 const GenReg reg_gen_gal(Sys::GAL, "L1", place, constellation, ready);
 
 }  // namespace gen_gal_impl
 }  // namespace
+
+#include "gal_osnma_gen.hpp"
