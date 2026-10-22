@@ -155,6 +155,10 @@ public:
             const std::string b = value.empty() ? "auto" : value;
             if (b != band_) tune_asked_ = false;
             band_ = b;
+        } else if (key == "glo_window") {
+            const std::string w = value.empty() ? "auto" : value;
+            if (w != glo_window_) tune_asked_ = false;
+            glo_window_ = w;
         } else if (key == "anti_jam") anti_jam_ = value.empty() || on;
         else if (key == "pc_clock") pc_clock_ = value.empty() || on;
         else if (key == "sats_map") {
@@ -195,6 +199,7 @@ private:
     bool anti_jam_ = true, pc_clock_ = true, sats_map_ = true;
     std::array<bool, gnss::NUM_SYS> sys_on_{};
     std::string band_ = "auto";
+    std::string glo_window_ = "auto";
     bool tune_asked_ = false;
     size_t lines_n_ = 0;     // narrowband lines the monitor has (notch_freqs)
     double line_t_ = -1e9;   // when the last one came
@@ -220,14 +225,31 @@ private:
         return id;
     }
 
-    // band: auto = stay on the band the VFO is in (L1 when it is in none);
-    // else that band - asked for once per setting (flarm / cells do the same)
+    // GLONASS: one 2.4 MHz VFO holds 4 of the FDMA channels; these 4 windows cover
+    // k -7..+7 (carriers +-281.25 / +-843.75 kHz from the centre; glo_window 1-4).
+    // auto = the G1 band's window (k -2..+1)
+    const gnss::Band* glo_band() const {
+        static const gnss::Band W[4] = {{"G1", "GLONASS L1OF 1598.906 MHz (channels k = -7..-4)", 1598.90625e6},
+                                        {"G1", "GLONASS L1OF 1601.156 MHz (channels k = -3..0)", 1601.15625e6},
+                                        {"G1", "GLONASS L1OF 1603.406 MHz (channels k = +1..+4)", 1603.40625e6},
+                                        {"G1", "GLONASS L1OF 1605.094 MHz (channels k = +4..+7)", 1605.09375e6}};
+        const int w = atoi(glo_window_.c_str());
+        return w >= 1 && w <= 4 ? &W[w - 1] : gnss::band_by_key("G1");
+    }
+
+    // band: auto = stay on the band the VFO is in (L1 when it is in none; on
+    // GLONASS a chosen glo_window); else that band - asked for once per setting
+    // (flarm / cells do the same)
     void band_tune(double rf) {
         if (!std::isfinite(rf) || tune_asked_) return;
         const gnss::Band* want = nullptr;
         if (band_ == "auto") {
-            if (gnss::sigs_in_band(rf).empty()) want = gnss::band_by_key("L1");
-        } else if (const gnss::Band* b = gnss::band_by_key(band_)) {
+            const std::vector<gnss::Sig> in = gnss::sigs_in_band(rf);
+            if (in.empty()) want = gnss::band_by_key("L1");
+            else if (glo_window_ != "auto" && std::find(in.begin(), in.end(), gnss::Sig::GLO_G1) != in.end() &&
+                     std::fabs(rf - glo_band()->centre_hz) > 1e3)
+                want = glo_band();
+        } else if (const gnss::Band* b = band_ == "G1" ? glo_band() : gnss::band_by_key(band_)) {
             if (std::fabs(rf - b->centre_hz) > 1e3) want = b;
         }
         if (!want) return;
@@ -933,6 +955,12 @@ KRAKEN_PLUGIN(GnssDecoder,
                             "B1I=BeiDou B1I 1561.098 MHz|G1=GLONASS L1OF 1601.719 MHz|L5=NavIC L5 1176.45 MHz",
                             "The band the receiver listens on (one at a time: the VFO's 2.4 MHz). Picking a band retunes the "
                             "receiver there once; Auto stays on the band the VFO is tuned to (L1 when it is on none)"},
+                           {"glo_window", "GLONASS channels", "auto",
+                            "auto=Auto (k -2..+1, 1601.719 MHz)|1=k -7..-4 (1598.906 MHz)|2=k -3..0 (1601.156 MHz)|"
+                            "3=k +1..+4 (1603.406 MHz)|4=k +4..+7 (1605.094 MHz)",
+                            "GLONASS sends each satellite on its own frequency channel k (-7..+7); the VFO's 2.4 MHz "
+                            "hold 4 of them (~2 satellites in view on average). On the G1 band, picking a window retunes "
+                            "there once; Auto = channels -2..+1"},
                            {"anti_jam", "Anti-jam", "1", "0=Off|1=On",
                             "With every antenna: the array nulls jammers before the satellites are tracked "
                             "(power inversion, only while a jammer is there)"},
