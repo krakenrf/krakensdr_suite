@@ -1125,8 +1125,31 @@ void Receiver::sec_test(Channel& c) {
         }
         if (best < 0 || mb < SEC_SYNC_M || m2 >= SEC_SYNC_M * mb) {
             s.hits = 0;
+            // a pilot strong enough to sync (>= 28 dB-Hz as read) but no phase fits: its carrier
+            // an odd multiple of 1 / 2T off - the Costas loop's other stable point, the prompts'
+            // sign turning every epoch (B1C: 7 % of its acquisitions held 50 Hz off for good, C/N0
+            // 4 dB low, never decoded). Its halves' estimate (refine_freq: +-1 / T) moves it - 3 s
+            // after the window filled, then every 2 s
+            if (!c.def->pilot || c.cn0 < 28) {
+                s.fails = 0;
+                return;
+            }
+            if (++s.fails < 6 || s.fails % 4 != 2) return;
+            const double f = refine_freq(c), df = f - c.fc;
+            if (std::fabs(df) < 300.0 / c.pms || std::fabs(df) > 950.0 / c.pms) return;
+            snprintf(b, sizeof b, "%s: secondary code not found at %.0f dB-Hz - carrier moved %+.1f Hz (a false lock)", sat_name(c.key).c_str(),
+                     c.cn0, df);
+            ctx.log.push_back(b);
+            c.f_int += df;
+            c.fc = f;
+            c.fl_sum = 0;
+            c.fl_n = 0;
+            c.fl_have = false;
+            s.hist.clear();
+            s.fails = 0;
             return;
         }
+        s.fails = 0;
         if (best == s.cand) s.hits++;
         else {
             s.cand = best;
@@ -1460,9 +1483,13 @@ void Receiver::start_channel(const AcqResult& r, const Target& t) {
         // (a correction past 1.5 of the search's bin spacing, 1 / 2T - the search may
         // pick the bin next to the signal's, but not one further - is the estimate's
         // noise: the search's frequency kept; a third of a bin, 94 Hz for E1, refused
-        // a right correction of a 38 dB-Hz E1 found a bin off, which then false-locked)
+        // a right correction of a 38 dB-Hz E1 found a bin off, which then false-locked.
+        // A pilot with a secondary code: 0.95 / T - the search's block isn't aligned to
+        // the code's epoch, a chip of the overlay turning inside it splits the peak, up to
+        // 0.74 / T off (B1C found 73-89 Hz off, refined to within 6 Hz, refused at 75 Hz:
+        // then held on an alias); its halves' estimate holds +-1 / T)
         const double f = refine_freq(c);
-        if (std::fabs(f - c.fc) <= 750.0 / c.pms) {
+        if (std::fabs(f - c.fc) <= (d.pilot && !c.sec.code.empty() ? 950.0 : 750.0) / c.pms) {
             c.fc = c.f_int = f;
             c.code_rate = c.chip_hz * (1 + c.doppler() / c.carrier_hz);
         }

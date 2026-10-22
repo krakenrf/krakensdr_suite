@@ -110,6 +110,7 @@ struct SecCode {
     int64_t hist_k0 = 0;
     int cand = -1, hits = 0;       // the phase the last tests agreed on, how many in a row
     int miss = 0;                  // synced: tests in a row the phase failed
+    int fails = 0;                 // not synced: tests in a row that found no phase (a pilot at >= 28 dB-Hz)
 };
 
 struct Channel {
