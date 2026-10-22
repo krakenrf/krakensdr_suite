@@ -258,12 +258,15 @@ void Acquirer::search(Sig s, int prn, const cf* x, int K, double f_center, doubl
         }
     }
     const double mean = sum / (static_cast<double>(nbt) * ns);
-    float other = 0;
+    float other = 0, masked = 0;
     for (int j = 0; j < nbt; j++) {
         const float* g = &grid_[static_cast<size_t>(j) * ns];
         for (int n = 0; n < ns; n++) {
+            if (mask_code >= 0 && cdist(n, mask_code) <= mask_w) {
+                masked = std::max(masked, g[n]);
+                continue;
+            }
             if (cdist(n, bn) <= 3.5) continue;
-            if (mask_code >= 0 && cdist(n, mask_code) <= mask_w) continue;
             other = std::max(other, g[n]);
         }
     }
@@ -297,6 +300,8 @@ void Acquirer::search(Sig s, int prn, const cf* x, int K, double f_center, doubl
     const double per_hz = ns == NS ? 30.0 : 10 * std::log10(FS / ns);
     r->cn0 = 10 * std::log10(std::max(1e-3, r->metric - 1)) + per_hz - 10 * std::log10(static_cast<double>(Kc));
     if (nc > 1) r->cn0 += 10 * std::log10(static_cast<double>(nc));
+    r->masked_cn0 = r->cn0 + 10 * std::log10(std::max(1e-3, (mean > 0 ? masked / mean : 0) - 1)) -
+                    10 * std::log10(std::max(1e-3, r->metric - 1));
 }
 
 }  // namespace gnss

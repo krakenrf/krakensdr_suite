@@ -53,6 +53,7 @@ struct SatInfo {
     // before a loss dropped): levels that move together
     std::deque<std::pair<double, double>> lvl;
     bool was_live = false;
+    double lost_t = -1;                    // when it was last lost (tracked the second before, not now)
     // findings
     double second_t = -1;
     Receiver::Second second;
@@ -66,9 +67,6 @@ public:
     void reset();
     double pos_tol_m = 300;
     void second_signal(const Receiver::Second& s);
-    // the second signals found since t are void (a narrowband line came on: the
-    // searches correlated it, not a signal - decoder.cpp)
-    void forget_seconds(double since_t);
     // clean: the satellite's own power outweighs the interference leaking into it
     void add_signature(int key, const std::vector<cd>& R, int m, double cn0, double t, bool clean);
     bool signature_ok(int key) const;

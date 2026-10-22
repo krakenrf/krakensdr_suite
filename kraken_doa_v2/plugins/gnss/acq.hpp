@@ -43,6 +43,8 @@ struct AcqResult {
     double thresh = 0;       // the detection threshold of this search
     double cn0 = 0;          // dB-Hz estimate
     double second_ratio = 0; // the peak / the highest peak elsewhere (cross-correlation / spoofing guard)
+    double masked_cn0 = 0;   // a second-signal search (mask_code >= 0): the peak inside the mask - the
+                             // tracked signal in the same block - as dB-Hz
 };
 
 class Acquirer {

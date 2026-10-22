@@ -81,11 +81,6 @@ void Spoof::second_signal(const Receiver::Second& s) {
     }
 }
 
-void Spoof::forget_seconds(double since_t) {
-    for (auto& [k, v] : sats_)
-        if (v.second_t >= since_t) v.second_t = -1;
-}
-
 void Spoof::add_signature(int key, const std::vector<cd>& R, int m, double cn0, double t, bool clean) {
     using namespace spoof_impl;
     SatInfo& v = sats_[key];
@@ -323,9 +318,28 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
     }
     for (auto& [p, v] : sats_) {
         const bool l = live.count(p) > 0;
-        if (v.was_live && !l)
+        if (v.was_live && !l) {
             while (!v.lvl.empty() && v.lvl.back().first > t - 6) v.lvl.pop_back();
+            v.lost_t = t;
+        }
         v.was_live = l;
+    }
+    // a second signal found just before its own satellite was lost, or around a gap of
+    // the whole signal (a recording's loop seam, a blockage), is what replaced the
+    // tracked one - not a second one (receiver.cpp's second_real drops it when its block
+    // holds the tracked one no more; this catches a block that straddled the change)
+    {
+        bool voided = false;
+        for (auto& [p, v] : sats_) {
+            if (v.second_t < 0) continue;
+            bool gone = v.lost_t >= v.second_t && v.lost_t <= v.second_t + 4;
+            for (double g : gap_t_) gone = gone || (g >= v.second_t - 2 && g <= v.second_t + 4);
+            if (gone) {
+                v.second_t = -1;
+                voided = true;
+            }
+        }
+        if (voided) checks_.erase("second");
     }
     for (auto it = sats_.begin(); it != sats_.end();) {
         if (!live.count(it->first) && t - it->second.sig_t > 120 && t - it->second.second_t > SECOND_HOLD_S) it = sats_.erase(it);

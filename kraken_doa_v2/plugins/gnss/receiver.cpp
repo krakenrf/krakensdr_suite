@@ -18,6 +18,9 @@ constexpr double PULL_IN_MS = 300;     // FLL alone, then the PLL
 constexpr double PULL_IN_MAX_MS = 2500;
 constexpr double ACQ_MAX_AGE_S = 0.8;  // a collected block is searched for at most this long
 constexpr double SECOND_EVERY_MS = 2500;
+constexpr double SECOND_PEAK_RATIO = 1.15;   // a second signal's peak over its best elsewhere (the passes' hits)
+constexpr double SECOND_MAIN_DB = 4;   // ... the tracked one in the same block within this of its C/N0
+constexpr double SECOND_MAIN_MIN = 30; // ... and at least this (dB-Hz)
 constexpr double SIDE_GUARD_MS = 50;   // BOC: a side correlator above the prompt this long = on a side peak
 constexpr double FDMA_KEY_S = 7200;    // a channel k's satellite (a decoder named it) is assumed on it this long
 constexpr int SEC_TEST_EP = 50;        // the secondary code is tested every this many epochs
@@ -1886,6 +1889,14 @@ void Receiver::acquisition() {
 
 bool Receiver::second_real(const Channel& c, const AcqResult& r, double code0) const {
     if (!r.found) return false;
+    // a peak, as a pass's hit: a narrowband line (a CW in the band, notched or not yet)
+    // leaks into every code phase alike - its best barely above its best elsewhere
+    // (1.00-1.06 under a +25 dB CW; a copy of the code 1.6-17)
+    if (r.second_ratio <= SECOND_PEAK_RATIO) return false;
+    // and beside the tracked signal in the same block: without it there (a loop seam of a
+    // recording, the signal blocked) the search found what replaced it, not a second one
+    // (the mask's own noise reads 25-29 dB-Hz; second_pick searches only those over 30)
+    if (r.masked_cn0 < std::max(c.cn0 - SECOND_MAIN_DB, SECOND_MAIN_MIN)) return false;
     // within 18 dB of the tracked one (its own correlation sidelobes are -24 dB);
     // other codes: above their own sidelobe at that offset and frequency
     if (c.def->xc_lines) {
