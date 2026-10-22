@@ -18,12 +18,16 @@
 // ECDSA P-256 key pair + Merkle tree + DSM-KROOT / DSM-PKR + TESLA chain + MACK
 // with tags over the satellites' real nav data) - the plugin authenticates every
 // satellite with --opt osnma_root=<the test root printed in the sidecar>.
-// Forgeries for spoofing tests: --gal-osnma-forge tag|nav|key|kroot|replay|strip.
+// Forgeries for spoofing tests: --gal-osnma-forge tag|nav|key|kroot|replay|strip - every
+// satellite's (a whole-constellation simulator), or with --spoofer only the spoofer's copies'
+// (the genuine satellites keep the real chain).
 //
 // Options:
 //   --gal-osnma            on: the test OSNMA chain (off: a 40-bit zero field = no OSNMA)
-//   --gal-osnma-forge K     tag|nav|key|kroot|replay|strip (combine with --spoof-sys GAL)
+//   --gal-osnma-forge K     tag|nav|key|kroot|replay|strip (with --spoofer --spoof-sys GAL: its copies')
 //   --gal-bw HZ            the band-limiting low-pass cut-off (default 1.2e6)
+//   --gal-ggto NS          GST - GPST (ns; default 0) - the signals' time and the broadcast GGTO
+//   --gal-ggto-bcast NS    ... the broadcast GGTO alone (default --gal-ggto's): a GGTO the signals contradict
 
 #include "../nav_inav.cpp"
 
@@ -85,18 +89,23 @@ double rms_of(const std::vector<float>& t) {
 
 // ---- the OSNMA field provider (gal_osnma_gen.hpp, included below after GalSat / inav::Message) ----
 bool osnma_active();   // --gal-osnma given and the chain built
-// the 40-bit OSNMA field of satellite `sv` in page j (0..14) of sub-frame gst_sf (zeros when off)
-void osnma_field(int64_t gst_sf, int sv, int j, uint8_t out40[40]);
+// the 40-bit OSNMA field of satellite `sv` in page j (0..14) of sub-frame gst_sf (zeros when off);
+// spoofed = the spoofer's copy of it (with --spoofer a forge mode is the spoofer's alone)
+void osnma_field(int64_t gst_sf, int sv, int j, bool spoofed, uint8_t out40[40]);
 // a forge mode changes a word the satellite transmits (gal_osnma_gen.hpp): e.g. Crs of word 3
-void osnma_nav_forge(int sv, inav::Message* m);
+void osnma_nav_forge(int sv, bool spoofed, inav::Message* m);
 // build the test OSNMA chain (--gal-osnma) over the satellites' real nav data; prints the test
 // Merkle root (a sidecar line for --opt osnma_root=...). svs = the Galileo SVIDs, msgs their messages
 void osnma_build(const GenEnv& env, const std::vector<int>& svs, const std::map<int, inav::Message>& msgs);
 
-// the I/NAV word type of page j (0..14) of a 30 s sub-frame: ephemeris (words 1-4) twice,
-// word 5 (BGD / GST / ionosphere), 6 (GST-UTC), 7-10 (the almanac triple + GGTO in word 10),
-// 0 (the spare word's GST). The receiver reads by word type, not by position (SPEC 4.5)
-constexpr int WORD_SCHED[15] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 0, 1, 2, 3, 4};
+// the I/NAV word type of page j (0..14) of a 30 s sub-frame: the ephemeris (words 1-4) and word 5
+// (health / BGD / GST / ionosphere - the decoder takes no ephemeris before its health) twice, 6
+// (GST-UTC), the almanac in pages 6 / 7 - words 7 + 8 in one sub-frame, 9 + 10 (+ GGTO) in the
+// next, as ICD Table 39 has them (ALM_A / ALM_B: SV1 = 7 + 8, SV2 = word 8 + the next sub-frame's
+// word 9, SV3 = 9 + 10 - the decoder must pair them so), 0 (the spare word's GST). The receiver
+// reads by word type, not by position (SPEC 4.5)
+constexpr int ALM_A = -1, ALM_B = -2;
+constexpr int WORD_SCHED[15] = {1, 2, 3, 4, 5, 6, ALM_A, ALM_B, 0, 0, 5, 1, 2, 3, 4};
 
 struct Page {
     std::array<uint8_t, 500> sym{};   // even part (250) then odd part (250), levels 0/1 (level = 1 - 2*bit)
@@ -114,27 +123,34 @@ struct GalSat : SatGenOf<GalSat> {
     const Page* cur = nullptr;
     int64_t cur_even_sec = -1;
 
-    // the page whose even part starts at GST second `even_sec` (an odd GST second)
+    // the page whose even part starts at GST second `even_sec` (an odd GST second; counted from
+    // the start of gal_week, NOT wrapped - a scene may cross the week's end)
     void build(int64_t even_sec, Page& pg) const {
         const int64_t sub0 = ((even_sec - 1) / 30) * 30;   // the sub-frame's T0
         const int j = static_cast<int>((even_sec - 1 - sub0) / 2);   // page 0..14
         inav::Message m = msg;
-        m.eph.wn = gal_week;
-        m.eph.tow = static_cast<double>(even_sec);
-        // the almanac triple for this sub-frame (24 sub-frames cover all satellites)
+        if (spoof) osnma_nav_forge(prn, true, &m);   // (a nav forgery with a spoofer: its copies only)
+        // the week turns at TOW 604800 (WN 12 bits): the words' WN / TOW as the satellites send them
+        m.eph.wn = static_cast<int>((gal_week + even_sec / 604800) % 4096);
+        m.eph.tow = static_cast<double>(even_sec % 604800);
+        // the almanac triple of this sub-frame pair (words 7 + 8, then 9 + 10: Table 39)
         int sv1 = 0, sv2 = 0, sv3 = 0;
+        const int64_t sfi = (even_sec - 1) / 30;
         if (alm && !alm->empty()) {
-            const int64_t sfi = (even_sec - 1) / 30;
+            const int64_t tri = sfi / 2;
             const int n = static_cast<int>(alm->size());
-            sv1 = (*alm)[static_cast<size_t>((3 * sfi) % n)].svid;
-            sv2 = (*alm)[static_cast<size_t>((3 * sfi + 1) % n)].svid;
-            sv3 = (*alm)[static_cast<size_t>((3 * sfi + 2) % n)].svid;
-            m.alm[sv1] = (*alm)[static_cast<size_t>((3 * sfi) % n)];
-            m.alm[sv2] = (*alm)[static_cast<size_t>((3 * sfi + 1) % n)];
-            m.alm[sv3] = (*alm)[static_cast<size_t>((3 * sfi + 2) % n)];
+            sv1 = (*alm)[static_cast<size_t>((3 * tri) % n)].svid;
+            sv2 = (*alm)[static_cast<size_t>((3 * tri + 1) % n)].svid;
+            sv3 = (*alm)[static_cast<size_t>((3 * tri + 2) % n)].svid;
+            m.alm[sv1] = (*alm)[static_cast<size_t>((3 * tri) % n)];
+            m.alm[sv2] = (*alm)[static_cast<size_t>((3 * tri + 1) % n)];
+            m.alm[sv3] = (*alm)[static_cast<size_t>((3 * tri + 2) % n)];
         }
+        int wt = WORD_SCHED[j];
+        if (wt == ALM_A) wt = sfi % 2 == 0 ? 7 : 9;
+        else if (wt == ALM_B) wt = sfi % 2 == 0 ? 8 : 10;
         uint8_t w[128];
-        inav::encode_word(WORD_SCHED[j], m, sv1, sv2, sv3, w);
+        inav::encode_word(wt, m, sv1, sv2, sv3, w);
         // even part: [0,0] + word[0:112] + tail; odd part: [1,0] + word[112:128] + OSNMA(40)
         // + SAR(22) + spare(2) + CRC(24) + SSP(8) + tail(6)
         uint8_t even[120] = {}, odd[120] = {};
@@ -146,7 +162,7 @@ struct GalSat : SatGenOf<GalSat> {
         std::memcpy(odd + 2, w + 112, 16);
         uint8_t of[40] = {};
         // absolute GST sub-frame (WN * 604800 + TOW), matching the decoder's osnma::Page::gst
-        osnma_field(static_cast<int64_t>(gal_week) * 604800 + sub0, prn, j, of);
+        osnma_field(static_cast<int64_t>(gal_week) * 604800 + sub0, prn, j, spoof, of);
         std::memcpy(odd + 18, of, 40);
         // SAR = start bit 1 + 21 spare (Table 64), spare 0, SSP 0 (not CRC-covered)
         odd[58] = 1;
@@ -248,7 +264,10 @@ std::unique_ptr<SatGen> make_sat(const GenEnv& env, int prn, const KeplerSet& k,
     s->key = sat_key(Sys::GAL, prn);
     s->sig = Sig::GAL_E1;
     s->fc = sig_def(Sig::GAL_E1).carrier_hz;
-    s->t_off = sys_offset_s(Sys::GAL, env.leap());
+    // --gal-ggto NS: GST runs NS ns ahead of GPS time (the broadcast GGTO says so, unless
+    // --gal-ggto-bcast NS makes it say another value - the receiver's GGTO check)
+    const double ggto_ns = env.opt_d("--gal-ggto", 0);
+    s->t_off = sys_offset_s(Sys::GAL, env.leap()) + ggto_ns * 1e-9;
     s->real = true;
     int gw;
     double sow;
@@ -270,7 +289,7 @@ std::unique_ptr<SatGen> make_sat(const GenEnv& env, int prn, const KeplerSet& k,
     inav::decode_word5(w5, &q, &io);
     q.svid = prn;
     s->msg.eph = q;
-    // GST-UTC + GGTO = GPS (these scenes: GST = GPST, 0 offset)
+    // GST-UTC + GGTO (GST = GPST unless --gal-ggto)
     s->msg.utc.ok = true;
     s->msg.utc.dtls = env.leap();
     s->msg.utc.dtlsf = env.leap();
@@ -278,6 +297,7 @@ std::unique_ptr<SatGen> make_sat(const GenEnv& env, int prn, const KeplerSet& k,
     s->msg.utc.dn = 1;
     s->msg.ggto.ok = true;
     s->msg.ggto.wn0g = gw & 0x3F;
+    s->msg.ggto.a0g = env.opt_d("--gal-ggto-bcast", ggto_ns) * 1e-9;
     s->ge = inav::to_eph(q, s->key, gw);
     // codes, band-limited (cached per PRN)
     const double bw = env.opt_d("--gal-bw", 1.2e6);
@@ -374,9 +394,10 @@ void ready(const GenEnv& env, const std::vector<SatGen*>& sats) {
         if (auto* s = dynamic_cast<GalSat*>(g)) s->alm = list;
     if (env.opt_f("--gal-osnma")) {
         osnma_build(env, svs, msgs);   // over the genuine nav data
-        // the nav forgery changes the words a satellite transmits AFTER the tags are made
+        // the nav forgery changes the words a satellite transmits AFTER the tags are made (without
+        // a spoofer here, every satellite's; with one, build() changes its copies' only)
         for (SatGen* g : sats)
-            if (auto* s = dynamic_cast<GalSat*>(g)) osnma_nav_forge(s->prn, &s->msg);
+            if (auto* s = dynamic_cast<GalSat*>(g)) osnma_nav_forge(s->prn, false, &s->msg);
     }
 }
 

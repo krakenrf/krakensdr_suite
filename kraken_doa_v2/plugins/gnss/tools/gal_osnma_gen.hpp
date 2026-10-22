@@ -15,7 +15,8 @@
 //
 // Forgeries (--gal-osnma-forge): tag (a tag wrong), nav (nav data changed after tagging),
 // key (a TESLA key not of the chain), kroot (a KROOT signed by a key not in the tree),
-// replay (an earlier sub-frame's OSNMA replayed), strip (no OSNMA sent).
+// replay (an earlier sub-frame's OSNMA replayed), strip (no OSNMA sent) - by every satellite,
+// or with --spoofer by the spoofer's copies only (the genuine satellites send the real chain).
 
 #include "../crypto.hpp"   // gnss::crypto::sha256 / hmac_sha256 / Curve + crypto_impl (already in this TU)
 
@@ -26,7 +27,9 @@
 #include <cstdio>
 #include <cstring>
 #include <map>
+#include <numeric>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -280,11 +283,13 @@ Nav make_nav(const inav::Message& m) {
 struct Osn {
     bool active = false;
     std::string forge;            // "" or tag/nav/key/kroot/replay/strip
+    bool spoofer_only = false;    // --spoofer: the forge is the spoofer's copies' alone
     int64_t gst0 = 0;             // chain GST0 (a whole hour <= scene start)
     int nmas = 2;                 // Operational (2); Test = 1
     std::vector<uint8_t> alpha;   // 48 bits
     std::map<int64_t, std::vector<uint8_t>> chain;   // index -> 128-bit key
     std::vector<uint8_t> dsm_kroot, dsm_pkr;         // the assembled DSMs (bits)
+    std::vector<uint8_t> dsm_kroot_forged;           // forge kroot: signed by a key not in the tree
     std::vector<int> svs;                            // the transmitting satellites (rank = index)
     std::map<int, Nav> nav;                          // per SVID
     std::string root_hex;
@@ -292,6 +297,9 @@ struct Osn {
     int n_keys = 0;
 };
 Osn g_osn;
+
+// does the forge mode apply to this signal (the spoofer's copy or a genuine satellite)?
+bool forging(bool spoofed) { return g_osn.active && !g_osn.forge.empty() && (!g_osn.spoofer_only || spoofed); }
 
 int key_index(int64_t gst_sf) { return static_cast<int>((gst_sf - g_osn.gst0) / 30) + 1; }
 const std::vector<uint8_t>& chain_key(int64_t gst_sf) {
@@ -302,7 +310,7 @@ const std::vector<uint8_t>& chain_key(int64_t gst_sf) {
 }
 
 // one satellite's HKROOT (120 bits) + MACK (480 bits) of sub-frame gst_sf
-void build_fields(int64_t gst_sf, int sv, std::vector<uint8_t>* hk, std::vector<uint8_t>* mk) {
+void build_fields(int64_t gst_sf, int sv, bool forged, std::vector<uint8_t>* hk, std::vector<uint8_t>* mk) {
     // the NMA header: nmas, cid 0, cpks 1 nominal, reserved 0
     std::vector<uint8_t> nma;
     put_bits(nma, static_cast<uint64_t>(g_osn.nmas), 2);
@@ -321,12 +329,18 @@ void build_fields(int64_t gst_sf, int sv, std::vector<uint8_t>* hk, std::vector<
     const int nbk = static_cast<int>(g_osn.dsm_kroot.size()) / 104, nbp = static_cast<int>(g_osn.dsm_pkr.size()) / 104;
     const int cycle = nbk + nbp;
     const int nsat = std::max(1, static_cast<int>(g_osn.svs.size()));
-    const int slot = static_cast<int>((((gst_sf - g_osn.gst0) / 30) * nsat + rank) % cycle);
+    // with nsat sharing a factor with the cycle (21: 3, 6, 7, 9, 12 ... satellites) the ranks rotate
+    // each sub-frame: else a satellite the receiver doesn't track left the same blocks out every
+    // time - 7 satellites, one not tracked: the DSMs never complete
+    const int64_t kidx = (gst_sf - g_osn.gst0) / 30;
+    const int r2 = std::gcd(nsat, cycle) > 1 ? static_cast<int>((rank + kidx) % nsat) : rank;
+    const int slot = static_cast<int>((kidx * nsat + r2) % cycle);
     *hk = nma;
     if (slot < nbk) {
         put_bits(*hk, 0, 4);   // DSM ID 0 = DSM-KROOT
         put_bits(*hk, static_cast<uint64_t>(slot), 4);
-        hk->insert(hk->end(), g_osn.dsm_kroot.begin() + 104 * slot, g_osn.dsm_kroot.begin() + 104 * (slot + 1));
+        const std::vector<uint8_t>& kr = forged && g_osn.forge == "kroot" ? g_osn.dsm_kroot_forged : g_osn.dsm_kroot;
+        hk->insert(hk->end(), kr.begin() + 104 * slot, kr.begin() + 104 * (slot + 1));
     } else {
         const int bid = slot - nbk;
         put_bits(*hk, 12, 4);   // DSM ID 12 = DSM-PKR
@@ -392,7 +406,7 @@ void build_fields(int64_t gst_sf, int sv, std::vector<uint8_t>* hk, std::vector<
     for (const auto& f : flex) msg_ms.insert(msg_ms.end(), f.begin(), f.end());
     std::vector<uint8_t> macseq = hmac_trunc(k1, msg_ms, 12);
     // forge: a wrong Tag0
-    if (g_osn.forge == "tag") tag0[0] ^= 1;
+    if (forged && g_osn.forge == "tag") tag0[0] ^= 1;
     mack.insert(mack.end(), tag0.begin(), tag0.end());
     mack.insert(mack.end(), macseq.begin(), macseq.end());
     put_bits(mack, 1, 4);   // COP0
@@ -404,26 +418,27 @@ void build_fields(int64_t gst_sf, int sv, std::vector<uint8_t>* hk, std::vector<
     }
     // the TESLA key of this sub-frame (forge key: a key not of the chain)
     std::vector<uint8_t> key_field;
-    if (g_osn.forge == "key") put_bytes_bits(key_field, g_osn.wrong_key.data(), LK);
+    if (forged && g_osn.forge == "key") put_bytes_bits(key_field, g_osn.wrong_key.data(), LK);
     else key_field = chain_key(gst_sf);
     mack.insert(mack.end(), key_field.begin(), key_field.end());
     while (mack.size() < 480) mack.push_back(0);
     *mk = mack;
 }
 
-std::map<std::pair<int64_t, int>, std::pair<std::vector<uint8_t>, std::vector<uint8_t>>> g_field_cache;
+std::map<std::tuple<int64_t, int, bool>, std::pair<std::vector<uint8_t>, std::vector<uint8_t>>> g_field_cache;
 
-void osnma_field(int64_t gst_sf, int sv, int j, uint8_t out40[40]) {
+void osnma_field(int64_t gst_sf, int sv, int j, bool spoofed, uint8_t out40[40]) {
     std::memset(out40, 0, 40);
-    if (!g_osn.active || g_osn.forge == "strip") return;
+    const bool f = forging(spoofed);
+    if (!g_osn.active || (f && g_osn.forge == "strip")) return;
     int64_t src = gst_sf;
-    if (g_osn.forge == "replay") src = gst_sf - 30;   // an earlier sub-frame's OSNMA replayed
+    if (f && g_osn.forge == "replay") src = gst_sf - 30;   // an earlier sub-frame's OSNMA replayed
     if (src < g_osn.gst0) return;
-    const auto key = std::make_pair(src, sv);
+    const auto key = std::make_tuple(src, sv, f);
     auto it = g_field_cache.find(key);
     if (it == g_field_cache.end()) {
         std::vector<uint8_t> hk, mk;
-        build_fields(src, sv, &hk, &mk);
+        build_fields(src, sv, f, &hk, &mk);
         if (g_field_cache.size() > 4096) g_field_cache.clear();
         it = g_field_cache.emplace(key, std::make_pair(hk, mk)).first;
     }
@@ -435,8 +450,8 @@ void osnma_field(int64_t gst_sf, int sv, int j, uint8_t out40[40]) {
 
 bool osnma_active() { return g_osn.active; }
 
-void osnma_nav_forge(int sv, inav::Message* m) {
-    if (g_osn.active && g_osn.forge == "nav" && !g_osn.svs.empty() && sv == g_osn.svs[0])
+void osnma_nav_forge(int sv, bool spoofed, inav::Message* m) {
+    if (forging(spoofed) && g_osn.forge == "nav" && !g_osn.svs.empty() && sv == g_osn.svs[0])
         m->eph.crs += 2.0;   // change Crs on one satellite after its tags were made over the genuine value
 }
 
@@ -444,6 +459,7 @@ void osnma_build(const GenEnv& env, const std::vector<int>& svs, const std::map<
     g_osn = Osn{};
     g_osn.active = true;
     g_osn.forge = env.opt_s("--gal-osnma-forge", "");
+    g_osn.spoofer_only = env.opt_f("--spoofer");
     g_osn.nmas = 2;
     g_osn.svs = svs;
     for (const auto& [sv, m] : msgs) g_osn.nav[sv] = make_nav(m);
@@ -494,10 +510,14 @@ void osnma_build(const GenEnv& env, const std::vector<int>& svs, const std::map<
             put_bits(b, static_cast<uint64_t>(i + 1), 4);
             put_bytes_bits(b, pub[i].data(), 264);
         } else {
+            // 312 bits of OAM: SHA-256("OAM") then zeros (it read 7 bytes past the 32-byte hash:
+            // stack garbage in leaf 15 made the test root differ from scene to scene)
             put_bits(b, 4, 4);
             put_bits(b, 0, 4);
             const auto oh = sha256v({'O', 'A', 'M'});
-            put_bytes_bits(b, oh.data(), 312);
+            std::array<uint8_t, 39> oam{};
+            std::memcpy(oam.data(), oh.data(), oh.size());
+            put_bytes_bits(b, oam.data(), 312);
         }
         return pack_bits(b);
     };
@@ -568,27 +588,31 @@ void osnma_build(const GenEnv& env, const std::vector<int>& svs, const std::map<
         const auto M = pack_bits(msg);
         std::array<uint8_t, 32> mh{};
         gnss::crypto::sha256(M.data(), M.size(), mh.data());
-        Be dsign = d[0];
-        if (g_osn.forge == "kroot") dsign = d[5];   // a key NOT at leaf 0 (PKID 1): the signature won't verify
-        Be r, s;
-        ec.sign(dsign, mh, &r, &s);
-        std::vector<uint8_t> b;
-        put_bits(b, 2, 4);   // NBDK 2 -> 8 blocks
-        put_bits(b, static_cast<uint64_t>(pkid), 4);
-        b.insert(b.end(), body.begin(), body.end());
-        put_bytes_bits(b, r.data(), 256);
-        put_bytes_bits(b, s.data(), 256);
-        // PDK = trunc(l_PDK, SHA-256(M || DS)), l_PDK = 8*104 - 104 - 128 - 512 = 88
-        std::vector<uint8_t> mds = msg;
-        put_bytes_bits(mds, r.data(), 256);
-        put_bytes_bits(mds, s.data(), 256);
-        const auto pdk = sha256v(mds);
-        put_bytes_bits(b, pdk.data(), 8 * 104 - 104 - LK - 512);
-        g_osn.dsm_kroot = b;
+        // signed with leaf 0's key (PKID 1); forge kroot: with a key NOT at leaf 0 - the signature won't verify
+        auto kroot = [&](const Be& dsign) {
+            Be r, s;
+            ec.sign(dsign, mh, &r, &s);
+            std::vector<uint8_t> b;
+            put_bits(b, 2, 4);   // NBDK 2 -> 8 blocks
+            put_bits(b, static_cast<uint64_t>(pkid), 4);
+            b.insert(b.end(), body.begin(), body.end());
+            put_bytes_bits(b, r.data(), 256);
+            put_bytes_bits(b, s.data(), 256);
+            // PDK = trunc(l_PDK, SHA-256(M || DS)), l_PDK = 8*104 - 104 - 128 - 512 = 88
+            std::vector<uint8_t> mds = msg;
+            put_bytes_bits(mds, r.data(), 256);
+            put_bytes_bits(mds, s.data(), 256);
+            const auto pdk = sha256v(mds);
+            put_bytes_bits(b, pdk.data(), 8 * 104 - 104 - LK - 512);
+            return b;
+        };
+        g_osn.dsm_kroot = kroot(d[0]);
+        if (g_osn.forge == "kroot") g_osn.dsm_kroot_forged = kroot(d[5]);
     }
     g_field_cache.clear();
-    fprintf(stderr, "Galileo OSNMA: test Merkle root %s (use --opt osnma_root=%s)%s\n", g_osn.root_hex.c_str(),
-            g_osn.root_hex.c_str(), g_osn.forge.empty() ? "" : (" FORGE=" + g_osn.forge).c_str());
+    fprintf(stderr, "Galileo OSNMA: test Merkle root %s (use --opt osnma_root=%s)%s%s\n", g_osn.root_hex.c_str(),
+            g_osn.root_hex.c_str(), g_osn.forge.empty() ? "" : (" FORGE=" + g_osn.forge).c_str(),
+            g_osn.forge.empty() ? "" : g_osn.spoofer_only ? " (the spoofer's copies)" : " (every satellite)");
 }
 
 // the NMA header bits (nmas, cid 0, cpks 1) - used by the KROOT signed message
