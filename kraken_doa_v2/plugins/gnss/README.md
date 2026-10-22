@@ -14,7 +14,7 @@ every jammer and a spoofer.
 - **Systems** (each section below): GPS L1 C/A + L1C, **GLONASS L1OF**,
   **BeiDou B1I** and **B1C**, **QZSS** L1C/A / L1C/B / L1S / L1C, **SBAS** L1
   (messages decoded, corrections in the fix on request), **NavIC** L5 SPS and
-  NVS-01's L1 SPS. Galileo: not yet.
+  NVS-01's L1 SPS, **Galileo E1** (I/NAV + OSNMA authentication).
 - **Jamming**: what is in the band besides the satellites (which are ~20 dB
   under the receiver's noise and invisible there): power against the
   receiver's floor, the antennas' coherence, narrowband lines, swept and
@@ -636,13 +636,94 @@ say which). Time = ITOW x 7200 + (TOI - 1) x 18 s (TOI counts the next
 frame). In the fix NavIC has a receiver clock of its own (the NavIC - GPS
 bias in Receiver clock).
 
-## Galileo E1 (not yet)
+## Galileo E1 (OS + I/NAV + OSNMA)
 
-The core handles E1's BOC(1,1) band-limited tracking, the 4 ms code and its
-CS25 secondary code, and the library holds the E1 codes (`codes_gal.cpp`)
-and OSNMA's cryptography (`osnma.cpp`, `crypto.cpp`), but no module registers
-the E1 codes or an I/NAV decoder yet: the `gal` option has no effect, no
-Galileo satellite is searched.
+Galileo's open service on E1 (1575.42 MHz, the same L1 VFO as GPS): the E1-B
+data component (I/NAV) and the E1-C pilot (CS25 secondary code), tracked as a
+band-limited sine-phased BOC(1,1) replica, with each satellite's ephemeris /
+clock in the fix and its **OSNMA** navigation-data authentication. `gal` on by
+default; `codes_gal_reg.cpp` registers the E1-B / E1-C codes, `nav_inav.cpp`
+the I/NAV decoder, `osnma.cpp` / `crypto.cpp` the authentication.
+
+- **Tracking**: E1-B + E1-C enter the one carrier in phase, the pilot with a
+  minus sign, half the power each (ICD Eq. 11; the BOC(6,1) part of CBOC lies
+  outside the 2.4 MHz). The CS25 25-chip secondary on the pilot is synced and
+  wiped like the other secondary codes. Acquisition gates the **E20 false
+  acquisition** (~1.2 kHz from a real E-PRN): an E1 channel that decodes no
+  I/NAV page within 30 s and has no ephemeris / almanac, below 36 dB-Hz, is
+  dropped and its Doppler remembered for 10 min so the search doesn't lock
+  onto it again (`receiver.cpp`, `nopage_`).
+- **I/NAV** (`nav_inav.cpp`, 250 sym/s on E1-B): page part = sync(10) + 240
+  coded symbols (rate 1/2 K=7 convolutional, G2 inverted, 30x8 interleaver),
+  CRC-24Q over the 196 covered bits of the even + odd page; word types 1-5
+  (ephemeris / clock, BGD(E1,E5b) for the single-frequency E1 user, SISA,
+  health / DVS, ionosphere), 6 (GST-UTC), 7-10 (almanac + GGTO), 0 (spare,
+  GST). GST = WN (from GST week 0, GPS week 1024) + TOW. The ephemeris is the
+  Galileo Kepler set; no NeQuick-G - the GPS Klobuchar ionosphere is used when
+  present. Fix: a Galileo receiver clock of its own (GGTO / the GPS - Galileo
+  inter-system bias in the least-squares fix).
+- **OSNMA** (`osnma.cpp`, fed page by page by the I/NAV decoder): the open
+  service navigation message authentication - DSM-PKR (a public key with a
+  Merkle proof), DSM-KROOT (ECDSA P-256 / P-521 over the chain root), the
+  TESLA key chain, the MAC tags (ADKD 0 ephemeris / clock, 4 GST-UTC / GST-GPS,
+  12 slow-MAC), MACSEQ, and the time-synchronisation rule. **Trust anchor**:
+  only the compiled-in operational Merkle root (832E15ED...); a public key
+  enters only through a Merkle proof against it, a DSM-KROOT only with such a
+  key, tags / keys only through a verified DSM-KROOT. A failed tag or key is a
+  **strong spoofing sign** (hint weight 3 into the spoofing monitor);
+  "OSNMA expected but absent / stripped" is a weaker hint (weight 2). Events
+  go to the decoder log; the summary shows how many satellites are
+  authenticated (ADKD 0, the ephemeris / clock in the fix).
+  - **Time source** (`osnma_cold_start`): OSNMA needs a coarse receiver time
+    within 15 s to stop replay. Live, that is the PC clock (NTP; `pc_clock`).
+    Playing a recording, the wall clock is not the scene time - set
+    `osnma_cold_start` (and `pc_clock` off) to take the receiver's OWN decoded
+    GNSS time as the coarse time (a cold start with no NTP; a replayed signal
+    is then not caught until a trusted clock is available).
+  - **Options**: `osnma` (on), `osnma_root` (a 64-hex Merkle root override -
+    the generator prints a test root), `osnma_cold_start` (above).
+
+### Tests (Galileo)
+
+- **Self-test** (`GNSS_SELFTEST=1`): `codes_gal` (E1-B / E1-C PRN 1-50
+  CRC-checked against the ICD attachments, 2046 ones each, CS25),
+  `nav_inav` (word 1-10 + Eph + almanac round trips), `crypto` (SHA-256 /
+  512 / SHA3, HMAC, AES / CMAC, P-256 / P-521), `navdec` (13 signals) - all
+  ok.
+- **Generator** (`tools/gen_gal.hpp` + `tools/gal_osnma_gen.hpp`): the
+  band-limited I/NAV signal and, with `--gal-osnma`, a TEST OSNMA chain (a
+  test ECDSA P-256 key pair + 16-leaf Merkle tree + DSM-PKR / DSM-KROOT +
+  TESLA chain + MACK tags over the satellites' real nav data) - the plugin
+  authenticates it with `--opt osnma_root=<the root printed>`. Forgeries
+  `--gal-osnma-forge tag|nav|key|kroot|replay|strip` (combine with
+  `--spoof-sys GAL`).
+- **OSNMA chain** (page-level driver, the generator's fields straight into
+  `osnma::Engine`): clean authenticates every satellite (10/10, tags ok,
+  0 failed); `tag` -> failed tags, `nav` -> the forged satellite fails,
+  `key` -> the TESLA key fails and nothing authenticates, `kroot` -> the
+  KROOT signature fails, `replay` -> stale OSNMA (no authentication),
+  `strip` -> no OSNMA present. Each the expected verdict.
+- **Official GSC vectors through the plugin**: the European GSC OSNMA test
+  vector configuration_1 (Receiver Guidelines Annex B), fed page by page
+  into the plugin's `osnma::Engine` with the GSC Merkle tree 1 root and
+  public key PKID 1: **0 authentication failures** - DSM-KROOT verified,
+  120 TESLA keys ok, 12532 tags ok, 24 satellites authenticated (= the
+  reference receiver osnma_rx.py).
+- **Signal, end to end** (generated 2.4 MHz scenes, offline `decoder --file`):
+  Galileo alone (9 satellites, 3D fix at the station in ~35 s); the OSNMA test
+  chain fully authenticated on the IQ (DSM-PKR / DSM-KROOT verified, the TESLA
+  chain in force, all 9 satellites' ADKD 0 authenticated by ~220 s, 213 tags
+  verified / 0 failed, no signs of spoofing - with `osnma_cold_start`); a
+  forged-tag scene flags the tags and raises the spoofing hint. GPS + Galileo
+  together: one fix with the GPS - Galileo bias, a direction per satellite of
+  both systems. Weakest satellites tracked ~37 dB-Hz.
+- **GPS regression**: with `gal` (and every non-GPS system) off, every stored
+  GPS / jammer / spoofer scene decodes byte-for-byte as before the Galileo
+  work (12 / 12 identical).
+- Real E1 recordings (Pocket SDR 2022, ION GNSS+ 2017): the E1 satellites
+  acquire and track (E02 / E07 / E08 / E12) and the pilot's CS25 syncs within
+  ~1 s; the 1.5-2 s snippets hold no full page set, so no decoded ephemeris
+  from them (expected). gps-sdr-sim L1 scenes give the GPS fix as before.
 
 ## Jamming detection
 
@@ -760,7 +841,10 @@ signature test leaves pairs close in the sky out by their ephemeris.
 | `gps` | 1 | the GPS satellites (PRN 1-32) |
 | `sbas` | 1 | the SBAS GEOs (PRN 120-158): tracked and decoded, not in the fix |
 | `sbas_corr` | 0 | 1 = SBAS corrections in the fix, 2 = also from a GEO in test mode (MT0) |
-| `gal` | 1 | Galileo - no effect yet (*Galileo E1*) |
+| `gal` | 1 | the Galileo satellites (E1 OS / I/NAV, L1 band; *Galileo E1*) |
+| `osnma` | 1 | authenticate the Galileo navigation data with OSNMA (*Galileo E1*) |
+| `osnma_root` | "" | a 64-hex Merkle-root override (a test chain's; empty = the operational root) |
+| `osnma_cold_start` | 0 | seed the OSNMA time from the receiver's own GNSS time (no PC clock / NTP; for recordings) |
 | `bds` | 1 | BeiDou: B1C on L1, B1I on its own band |
 | `qzss` | 1 | QZSS: its satellites (L1C/A or L1C/B), L1S and the QZSS L1C |
 | `l1c` | 1 | the L1C signals (pilot + CNAV-2) of the GPS III and QZSS satellites tracked on C/A - not in the fix, their orbit checked against the C/A's |
@@ -788,7 +872,11 @@ registration (the library's self-test runs once, from the B1C file) ·
 GLONASS row's tuning (retry 5 s) + its self-test · `codes_irn.cpp` /
 `codes_irn_reg.cpp` NavIC L5 Gold codes and L1 IZ4 codes + overlay, the
 rows' tuning (`pull_refine`, L1's `AcqAid::FIX` + NVS-01's
-nominal slot) · `codes_gal.cpp` Galileo E1 (not registered yet) ·
+nominal slot) · `codes_gal.cpp` / `codes_gal_reg.cpp` Galileo E1-B / E1-C
+codes + CS25, registered · `nav_inav.cpp` the Galileo I/NAV decoder (word
+codec, ephemeris / almanac, OSNMA page feed) · `osnma.cpp` the OSNMA receiver
+(DSM-PKR / DSM-KROOT / TESLA / tags, Merkle trust anchor) · `crypto.cpp`
+SHA-2 / SHA-3 / HMAC / AES-CMAC / ECDSA P-256 / P-521 ·
 `replica.cpp` band-limited replica tables (BOC(1,1) / BPSK(2) at +-1.2 MHz;
 complex ones for a carrier off the VFO's centre) · `eph.cpp` ephemerides of
 every system (Kepler incl. CNAV-type terms, BeiDou GEO, GLONASS Runge-Kutta,

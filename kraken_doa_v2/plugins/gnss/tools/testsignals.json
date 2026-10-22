@@ -1,345 +1,1343 @@
 [
-{
- "id": "gnss-open-sky",
- "title": "GPS: nine satellites, a position fix",
- "description": "tools/gps_gen.cpp, 26 s looped: nine GPS L1 C/A satellites with real LNAV data (ephemeris, clock, ionosphere / UTC, parity) placed at known directions from the station (G02 az 20 el 10, G05 40/60, G12 100/35, G14 135/75, G17 160/20, G21 210/45, G25 260/25, G29 300/55, G31 340/15), 39-47 dB-Hz, the receiver's oscillator +0.3 ppm. Expect every satellite acquired within ~3 s, a talker per satellite at its bearing (array-relative = 360 - azimuth; G14 near the zenith has none worth checking), and a 3D fix at the station's location after ~22 s (subframes 1-3 = the ephemeris). No jamming, no spoofing. The loop restarts GPS time: every satellite is lost and found again within a second.",
- "rf_hz": 1575420000.0,
- "tuner_offset_hz": 0,
- "seconds": 26,
- "vfo": {"bw_khz": 2400, "opts": {"pc_clock": "0"}},
- "steps": [["{tools}/gnss_gen.cpp", "out.cu8", "--lat", "{lat}", "--lon", "{lon}", "--seconds", "26", "--seed", "11",
-            "--sky", "5:40:60,12:100:35,17:160:20,21:210:45,25:260:25,29:300:55,31:340:15,2:20:10,14:135:75"]],
- "output": "out.cu8",
- "expect": [
-  {"tid": "G02", "bearing": 340}, {"tid": "G05", "bearing": 320}, {"tid": "G12", "bearing": 260},
-  {"tid": "G17", "bearing": 200}, {"tid": "G21", "bearing": 150}, {"tid": "G25", "bearing": 100},
-  {"tid": "G29", "bearing": 60}, {"tid": "G31", "bearing": 20},
-  {"event": "First fix"}
- ],
- "tol_deg": 5
-},
-{
- "id": "gnss-sbas-sky",
- "title": "SBAS: two GEOs' message streams + seven GPS satellites",
- "description": "tools/gnss_gen.cpp (gen_sbas.hpp), 36 s looped: GPS satellites as in gnss-open-sky and two SBAS GEOs, S122 at azimuth 30 and S137 at 330 (geostationary where the station's sky has a GEO there - the southern hemisphere's -, else an inclined geosynchronous orbit through that direction, which sends no GEO navigation / almanac: their fields can't hold it), each sending the SBAS message stream: PRN mask, fast / long-term corrections, GEO navigation (MT9), almanacs (MT17), network time, the ionosphere grid. The GPS satellites fly orbits / clocks ~5 m off their broadcast ones; the corrections (option SBAS corrections on) remove it. Expect S122 / S137 acquired after ~8 s, 'S122: messages decoded', their PRN mask (and GEO navigation) events, a talker per GEO at its bearing (array-relative 330 / 30) and per GPS satellite, the first fix after ~22 s; each GEO's row lists the message types, the corrections and how many GPS satellites they corrected.",
- "rf_hz": 1575420000.0,
- "tuner_offset_hz": 0,
- "seconds": 36,
- "vfo": {"bw_khz": 2400, "opts": {"pc_clock": "0", "sbas_corr": "1"}},
- "steps": [["{tools}/gnss_gen.cpp", "out.cu8", "--lat", "{lat}", "--lon", "{lon}", "--seconds", "36", "--seed", "41", "--sats", "12", "--sbas-err", "5",
-            "--sky", "5:40:60,12:100:35,17:160:20,21:210:45,25:260:25,29:300:55,31:340:15,S122:30:35:44,S137:330:30:42"]],
- "output": "out.cu8",
- "expect": [
-  {"tid": "S122", "bearing": 330}, {"tid": "S137", "bearing": 30}, {"tid": "G05", "bearing": 320}, {"tid": "G21", "bearing": 150},
-  {"event": "messages decoded"}, {"event": "PRN mask"}, {"event": "First fix"}
- ],
- "tol_deg": 5
-},
-{
- "id": "gnss-sbas-spoofer",
- "title": "SBAS + GPS spoofer: every PRN, the GEOs too, from one direction",
- "description": "tools/gnss_gen.cpp (gen_sbas.hpp), 30 s looped: the satellites of gnss-sbas-sky and a transmitter at bearing 300 sending all of them - the two SBAS GEOs with their message streams too - 6 dB stronger, as received 3 km north. The GEOs' own navigation messages (MT9) put them far apart in the sky, their signals come from one place: expect '⚠ SPOOFING SIGN: ... arrive from ONE direction' with S122 / S137 among the satellites, the 'Spoofer' talker and every satellite (S122, S137 included) at 300, and later the fix 3 km off.",
- "rf_hz": 1575420000.0,
- "tuner_offset_hz": 0,
- "seconds": 30,
- "vfo": {"bw_khz": 2400, "opts": {"pc_clock": "0"}},
- "steps": [["{tools}/gnss_gen.cpp", "out.cu8", "--lat", "{lat}", "--lon", "{lon}", "--seconds", "30", "--seed", "42", "--sats", "12",
-            "--sky", "5:40:60,12:100:35,17:160:20,21:210:45,25:260:25,29:300:55,31:340:15,S122:30:35:44,S137:330:30:42",
-            "--spoofer", "--spoof-sys", "GPS,SBAS", "--spoof-bearing", "300", "--spoof-db", "6", "--spoof-north", "3000"]],
- "output": "out.cu8",
- "expect": [
-  {"tid": "Spoofer", "bearing": 300}, {"tid": "S122", "bearing": 300}, {"tid": "S137", "bearing": 300}, {"tid": "G05", "bearing": 300},
-  {"event": "SPOOFING"}
- ],
- "tol_deg": 5
-},
-{
- "id": "gnss-sbas-geo-spoofer",
- "title": "SBAS: the GEOs faked from one place, GPS genuine",
- "description": "tools/gnss_gen.cpp (gen_sbas.hpp), 50 s looped: the GPS satellites and the SBAS GEOs of the station's sky (the allocated ones above 5 deg; none above ~75 deg latitude) - but the GEOs' signals (their message streams, MT9 putting them where they belong) come only from a transmitter at bearing 300, the genuine ones are gone. The GEOs often sit too close together in the sky for the one-direction test (New Zealand's 8-20 deg apart); the array's geometry fitted on the GPS satellites' signatures shows each GEO coming from elsewhere than its orbit's direction. Expect the GEOs acquired after ~8 s, their talkers at 300, and after ~35 s '⚠ SPOOFING SIGN: S1xx (from az ..., its orbit's az ...) ... from where its orbit (MT9 / MT17) puts it', each GEO's row checked '⚠ direction'; GPS and the fix stay clean.",
- "rf_hz": 1575420000.0,
- "tuner_offset_hz": 0,
- "seconds": 50,
- "vfo": {"bw_khz": 2400, "opts": {"pc_clock": "0"}},
- "steps": [["{tools}/gnss_gen.cpp", "out.cu8", "--lat", "{lat}", "--lon", "{lon}", "--seconds", "50", "--seed", "43", "--const", "GPS,SBAS", "--sats", "13",
-            "--spoofer", "--spoof-sys", "SBAS", "--no-genuine", "--spoof-bearing", "300", "--spoof-db", "0"]],
- "output": "out.cu8",
- "expect": [
-  {"bearing": 300}, {"event": "from where its orbit"}
- ],
- "tol_deg": 5
-},
-{
- "id": "gnss-cw-jammer",
- "title": "GPS: a CW jammer (+150 kHz, J/N +25 dB)",
- "description": "tools/gps_gen.cpp, 10 s looped: six satellites and, from 2 s on, a CW carrier 150 kHz above L1 at J/N +25 dB from bearing 120. Expect the jamming alarm (CW), a talker 'CW +150 kHz' at 120 (its own covariance from every antenna's spectrum bin), the notch on every antenna (the satellites stay tracked), and the satellites' bearings.",
- "rf_hz": 1575420000.0,
- "tuner_offset_hz": 0,
- "seconds": 10,
- "vfo": {"bw_khz": 2400, "opts": {"pc_clock": "0"}},
- "steps": [["{tools}/gnss_gen.cpp", "out.cu8", "--lat", "{lat}", "--lon", "{lon}", "--seconds", "10", "--seed", "12",
-            "--sky", "5:40:50,12:100:35,17:160:20,21:210:45,25:260:25,29:300:40",
-            "--jammer", "cw", "--jam-freq", "150000", "--jam-bearing", "120", "--jam-jnr", "25", "--jam-at", "2"]],
- "output": "out.cu8",
- "expect": [
-  {"tid": "CW +150 kHz", "bearing": 120}, {"tid": "G17", "bearing": 200}, {"tid": "G25", "bearing": 100},
-  {"event": "JAMMING"}, {"event": "Notch on"}
- ],
- "tol_deg": 5
-},
-{
- "id": "gnss-chirp-jammer",
- "title": "GPS: a swept (chirp) jammer, J/N +20 dB",
- "description": "tools/gps_gen.cpp, 10 s looped: six satellites and, from 2 s on, a 'personal privacy device'-type jammer sweeping 16 MHz every 9 us through the band, J/N +20 dB from bearing 230. Expect the jamming alarm (swept, every 9.0 us), a talker 'Jammer' at 230, anti-jam on (the array's power-inversion null: the satellites stay tracked) and the satellites' bearings, still measured under the jammer (whitened). G12 and G17, 30 deg either side of the jammer and inside this small array's beam around it, come out a few degrees towards it (README: Limits) - they are not checked.",
- "rf_hz": 1575420000.0,
- "tuner_offset_hz": 0,
- "seconds": 10,
- "vfo": {"bw_khz": 2400, "opts": {"pc_clock": "0"}},
- "steps": [["{tools}/gnss_gen.cpp", "out.cu8", "--lat", "{lat}", "--lon", "{lon}", "--seconds", "10", "--seed", "13",
-            "--sky", "5:40:50,12:100:35,17:160:20,21:210:45,25:260:25,29:300:40",
-            "--jammer", "chirp", "--jam-bearing", "230", "--jam-jnr", "20", "--jam-at", "2"]],
- "output": "out.cu8",
- "expect": [
-  {"tid": "Jammer", "bearing": 230}, {"tid": "G21", "bearing": 150}, {"tid": "G29", "bearing": 60},
-  {"event": "JAMMING"}, {"event": "Anti-jam on"}
- ],
- "tol_deg": 5
-},
-{
- "id": "gnss-spoofer",
- "title": "GPS: a spoofer on the ground (+6 dB, a position 3 km away)",
- "description": "tools/gps_gen.cpp, 26 s looped: the nine satellites of gps-open-sky, and a transmitter at bearing 300 (on the horizon) sending every one of their PRNs 6 dB stronger, as they would be received 3 km north of the station. The receiver locks onto the counterfeit signals. Expect within seconds '⚠ SPOOFING SIGN: ... arrive from ONE direction' (every PRN's spatial signature alike - a test that needs neither the array's geometry nor its calibration), the 'Spoofer' talker and every satellite at 300, a second signal of a PRN (the genuine one), uniform C/N0, a weak coherent in-band signal from 300, and after the fix (~22 s) 'the fix is 3.0 km from the station's location'.",
- "rf_hz": 1575420000.0,
- "tuner_offset_hz": 0,
- "seconds": 26,
- "vfo": {"bw_khz": 2400, "opts": {"pc_clock": "0"}},
- "steps": [["{tools}/gnss_gen.cpp", "out.cu8", "--lat", "{lat}", "--lon", "{lon}", "--seconds", "26", "--seed", "11",
-            "--sky", "5:40:60,12:100:35,17:160:20,21:210:45,25:260:25,29:300:55,31:340:15,2:20:10,14:135:75",
-            "--spoofer", "--spoof-bearing", "300", "--spoof-db", "6", "--spoof-north", "3000"]],
- "output": "out.cu8",
- "expect": [
-  {"tid": "Spoofer", "bearing": 300}, {"tid": "G05", "bearing": 300}, {"tid": "G17", "bearing": 300},
-  {"event": "SPOOFING"}, {"event": "from the station's location"}
- ],
- "tol_deg": 5
-},
-{
- "id": "gnss-glo-open-sky",
- "title": "GLONASS: four satellites on four FDMA channels, a position fix",
- "description": "tools/gnss_gen.cpp, 24 s looped, the G1 band (1601.719 MHz: channels k -2..+1): four GLONASS L1OF satellites with real navigation strings (ephemeris in PZ-90.11, clock, time, almanac; Hamming codes, meander, time marks) at known directions from the station - R09 (k -2) az 40 el 60, R16 (k -1) 130/35, R11 (k 0) 220/45, R01 (k +1) 310/25 - 40-47 dB-Hz. Expect the four channels acquired within ~0.5 s as Rk-2 .. Rk+1, renamed by their slot (string 4) at ~12 s - a frame starts 4 s in -, the ephemerides then and a 3D fix at the station's location at ~14 s (GLONASS alone: it sends no ionosphere model, so the height is a few tens of m off). A talker per satellite at its bearing (array-relative = 360 - azimuth). No jamming, no spoofing. The loop restarts GLONASS time: every satellite is lost and found again.",
- "rf_hz": 1601718750.0,
- "tuner_offset_hz": 0,
- "seconds": 24,
- "vfo": {"bw_khz": 2400, "opts": {"pc_clock": "0"}},
- "steps": [["{tools}/gnss_gen.cpp", "out.cu8", "--lat", "{lat}", "--lon", "{lon}", "--band", "G1", "--tow", "345614",
-            "--seconds", "24", "--seed", "31", "--sky", "R09:40:60:47,R16:130:35:44,R11:220:45:42,R01:310:25:40"]],
- "output": "out.cu8",
- "expect": [
-  {"tid": "R09", "bearing": 320}, {"tid": "R16", "bearing": 230}, {"tid": "R11", "bearing": 140},
-  {"tid": "R01", "bearing": 50},
-  {"event": "First fix"}
- ],
- "tol_deg": 5
-},
-{
- "id": "gnss-glo-cw-jammer",
- "title": "GLONASS: a CW jammer inside channel k -1 (J/N +25 dB)",
- "description": "tools/gnss_gen.cpp, 16 s looped, the G1 band: the four satellites of gnss-glo-open-sky and, from 2 s on, a CW carrier 1 kHz above channel k -1's carrier (-280.25 kHz from the centre) at J/N +25 dB from bearing 200 - inside R16's signal. Expect the jamming alarm (CW), a talker 'CW -280 kHz' at 200, the notch on every antenna (R16 and the others stay tracked; no 'second signal' from the line), the satellites renamed by their slots at ~12 s at their bearings, and a fix at ~14 s.",
- "rf_hz": 1601718750.0,
- "tuner_offset_hz": 0,
- "seconds": 16,
- "vfo": {"bw_khz": 2400, "opts": {"pc_clock": "0"}},
- "steps": [["{tools}/gnss_gen.cpp", "out.cu8", "--lat", "{lat}", "--lon", "{lon}", "--band", "G1", "--tow", "345614",
-            "--seconds", "16", "--seed", "32", "--sky", "R09:40:60:47,R16:130:35:44,R11:220:45:42,R01:310:25:40",
-            "--jammer", "cw", "--jam-freq", "-280250", "--jam-bearing", "200", "--jam-jnr", "25", "--jam-at", "2"]],
- "output": "out.cu8",
- "expect": [
-  {"tid": "CW -280 kHz", "bearing": 200}, {"tid": "R09", "bearing": 320}, {"tid": "R11", "bearing": 140},
-  {"event": "JAMMING"}, {"event": "Notch on"}
- ],
- "tol_deg": 5
-},
-{
- "id": "gnss-glo-spoofer",
- "title": "GLONASS: a spoofer on the ground (+6 dB, a position 3 km away)",
- "description": "tools/gnss_gen.cpp, 24 s looped, the G1 band: the four satellites of gnss-glo-open-sky, and a transmitter at bearing 300 (on the horizon) sending every one of their FDMA channels 6 dB stronger, as they would be received 3 km north of the station. The receiver locks onto the counterfeit signals. Expect within seconds '⚠ SPOOFING SIGN: ... arrive from ONE direction', the 'Spoofer' talker and every satellite at 300, a second signal of a channel (the genuine one, a few chips away), and after the fix (~14 s) 'the fix is 3.0 km from the station's location'.",
- "rf_hz": 1601718750.0,
- "tuner_offset_hz": 0,
- "seconds": 24,
- "vfo": {"bw_khz": 2400, "opts": {"pc_clock": "0"}},
- "steps": [["{tools}/gnss_gen.cpp", "out.cu8", "--lat", "{lat}", "--lon", "{lon}", "--band", "G1", "--tow", "345614",
-            "--seconds", "24", "--seed", "31", "--sky", "R09:40:60:47,R16:130:35:44,R11:220:45:42,R01:310:25:40",
-            "--spoofer", "--spoof-sys", "GLO", "--spoof-bearing", "300", "--spoof-db", "6", "--spoof-north", "3000"]],
- "output": "out.cu8",
- "expect": [
-  {"tid": "Spoofer", "bearing": 300}, {"tid": "R09", "bearing": 300}, {"tid": "R11", "bearing": 300},
-  {"event": "SPOOFING"}, {"event": "from the station's location"}
- ],
- "tol_deg": 5
-},
-{
- "id": "gnss-bds-b1i-sky",
- "title": "BeiDou B1I: eight satellites (MEO, IGSO, GEO), a fix",
- "description": "tools/gnss_gen.cpp (gen_bds_b1i.hpp), 32 s looped, the B1I band (1561.098 MHz): six D1 satellites (MEO C19 az 40 el 50, C22 150/35, C35 200/45, C42 80/52, C27 250/20; IGSO C08 300/40, 40-46 dB-Hz, the NH code) and two GEOs with the 500 bit/s D2 message (C01 at azimuth 311, C04 at 338 - their elevations follow from the station's latitude; from the northern hemisphere no GEO stands there and they are left out). Real D1 / D2 navigation messages. Expect every satellite acquired within ~2 s, the NH code synchronised on the D1 satellites, a talker per satellite at its bearing (array-relative = 360 - azimuth), the D1 ephemerides ~20 s in and a 3D BeiDou-only fix at the station's location, the GEOs' ephemerides (10 D2 pages) ~30 s in. The loop restarts BeiDou time: every satellite is lost and found again.",
- "rf_hz": 1561098000.0,
- "tuner_offset_hz": 0,
- "seconds": 32,
- "vfo": {"bw_khz": 2400, "opts": {"pc_clock": "0", "band": "B1I"}},
- "steps": [["{tools}/gnss_gen.cpp", "out.cu8", "--band", "B1I", "--lat", "{lat}", "--lon", "{lon}", "--seconds", "32", "--seed", "21",
-            "--week", "2441", "--tow", "180012", "--sats", "12",
-            "--sky", "C19:40:50:46,C22:150:35:43,C35:200:45:45,C42:80:52:44,C27:250:20:40,C08:300:40:42,C01:311:34:44,C04:338:47:46"]],
- "output": "out.cu8",
- "expect": [
-  {"tid": "C19", "bearing": 320}, {"tid": "C22", "bearing": 210}, {"tid": "C35", "bearing": 160},
-  {"tid": "C42", "bearing": 280}, {"tid": "C27", "bearing": 110}, {"tid": "C08", "bearing": 60},
-  {"event": "First fix"}
- ],
- "tol_deg": 5
-},
-{
- "id": "gnss-bds-b1i-spoofer",
- "title": "BeiDou B1I: a BeiDou spoofer on the ground (+6 dB, a position 3 km away)",
- "description": "tools/gnss_gen.cpp, 32 s looped, the B1I band: the satellites of gnss-bds-b1i-sky and a transmitter at bearing 300 (on the horizon) sending every BeiDou PRN 6 dB stronger, as received 3 km north of the station (--spoof-sys BDS). Expect within seconds '⚠ SPOOFING SIGN: ... arrive from ONE direction', the 'Spoofer' talker and every satellite at 300, second signals of PRNs (the genuine ones), uniform C/N0, a weak coherent in-band signal from 300, and after the fix (~21 s) 'the fix is 3.0 km from the station's location'.",
- "rf_hz": 1561098000.0,
- "tuner_offset_hz": 0,
- "seconds": 32,
- "vfo": {"bw_khz": 2400, "opts": {"pc_clock": "0", "band": "B1I"}},
- "steps": [["{tools}/gnss_gen.cpp", "out.cu8", "--band", "B1I", "--lat", "{lat}", "--lon", "{lon}", "--seconds", "32", "--seed", "21",
-            "--week", "2441", "--tow", "180012", "--sats", "12",
-            "--sky", "C19:40:50:46,C22:150:35:43,C35:200:45:45,C42:80:52:44,C27:250:20:40,C08:300:40:42,C01:311:34:44,C04:338:47:46",
-            "--spoofer", "--spoof-sys", "BDS", "--spoof-bearing", "300", "--spoof-db", "6", "--spoof-north", "3000"]],
- "output": "out.cu8",
- "expect": [
-  {"tid": "Spoofer", "bearing": 300}, {"tid": "C19", "bearing": 300}, {"tid": "C22", "bearing": 300},
-  {"event": "SPOOFING"}, {"event": "from the station's location"}
- ],
- "tol_deg": 5
-},
-{
- "id": "gnss-qzss-sky",
- "title": "QZSS: four satellites (L1C/A, L1C/B, L1S, L1C) beside GPS, one fix",
- "description": "tools/gnss_gen.cpp (gen_qzss.hpp), 40 s looped: QZS-2 J02 (L1C/A PRN 194) az 20 el 70, QZS-4 J03 (195) az 150 el 45, QZS-1R J04 sending L1C/B (PRN 203) az 260 el 35, QZS-3 J07 (geostationary, 199: its direction follows from the station's location) - each with its L1S (SLAS null messages) and L1C (pilot + CNAV-2) - and five GPS satellites (L1C on those whose orbit CNAV-2 can carry), 38-47 dB-Hz. Expect every satellite acquired (the L1C/B one late, ~30 s: L1C/B is searched blind only in the deep pass - its 1 / 4 ms searches false-locked - or narrow once J02's almanac page gives its Doppler, at 10 s), a talker per satellite at its bearing (array-relative = 360 - azimuth; J02 near the zenith not checked), the ephemerides at ~28 s, a 3D fix of GPS + QZSS with one receiver clock (QZSST = GPST), and on the L1C channels that got a slot the CNAV-2 cross-check (the table's CNAV-2 vs LNAV: orbit 0 m). CPU use High (16 channels): L1S / L1C use the spare ones.",
- "rf_hz": 1575420000.0,
- "tuner_offset_hz": 0,
- "seconds": 40,
- "vfo": {"bw_khz": 2400, "opts": {"pc_clock": "0", "cpu": "2"}},
- "steps": [["{tools}/gnss_gen.cpp", "out.cu8", "--lat", "{lat}", "--lon", "{lon}", "--seconds", "40", "--tow", "345590", "--seed", "41",
-            "--sats", "14", "--add", "L1C",
-            "--sky", "J02:20:70:47,J03:150:45:44,J203:260:35:41,J07:200:40:38,G05:40:60:45,G12:100:35:43,G21:210:45:44,G29:330:55:46,G17:160:20:40"]],
- "output": "out.cu8",
- "expect": [
-  {"tid": "J03", "bearing": 210}, {"tid": "J04", "bearing": 100}, {"tid": "G12", "bearing": 260}, {"tid": "G21", "bearing": 150},
-  {"event": "First fix"}, {"event": "CNAV-2 decoded"}
- ],
- "tol_deg": 5
-},
-{
- "id": "gnss-qzss-spoofer",
- "title": "QZSS: a spoofer that fakes only QZSS (+6 dB, 3 km away) among genuine GPS",
- "description": "tools/gnss_gen.cpp (gen_qzss.hpp), 30 s looped: four QZSS satellites (J02 / J03 L1C/A, J04 / J05 L1C/B) and four genuine GPS satellites; a transmitter at bearing 300 on the horizon sends the four QZSS signals 6 dB stronger, as they would be received 3 km north. The receiver locks onto the counterfeit QZSS signals, the GPS satellites stay genuine. Expect the QZSS talkers and the 'Spoofer' talker at 300 while GPS keeps its bearings, '⚠ SPOOFING' within seconds (a second signal of a QZSS PRN - the genuine one - and, once their signatures are in, 'arrive from ONE direction'), and after the fix (~29 s) the residuals / the distance from the station.",
- "rf_hz": 1575420000.0,
- "tuner_offset_hz": 0,
- "seconds": 30,
- "vfo": {"bw_khz": 2400, "opts": {"pc_clock": "0"}},
- "steps": [["{tools}/gnss_gen.cpp", "out.cu8", "--lat", "{lat}", "--lon", "{lon}", "--seconds", "30", "--tow", "345590", "--seed", "44",
-            "--sats", "14", "--sky", "J02:20:70:47,J03:150:45:44,J203:260:35:41,J204:60:50:42,G05:40:60:45,G12:100:35:43,G21:210:45:44,G29:330:55:46",
-            "--spoofer", "--spoof-sys", "QZSS", "--spoof-bearing", "300", "--spoof-db", "6", "--spoof-north", "3000"]],
- "output": "out.cu8",
- "expect": [
-  {"tid": "Spoofer", "bearing": 300}, {"tid": "J02", "bearing": 300}, {"tid": "J03", "bearing": 300}, {"tid": "G12", "bearing": 260},
-  {"tid": "G21", "bearing": 150}, {"event": "SPOOFING"}
- ],
- "tol_deg": 5
-},
-{
- "id": "gnss-b1c-sky",
- "title": "BeiDou B1C: six satellites, B-CNAV1, a fix from BeiDou alone",
- "description": "tools/gnss_gen.cpp (gen_bds_b1c.hpp), 36 s looped: six BeiDou-3 satellites sending B1C (data with real B-CNAV1 frames - ephemeris with A-dot / delta-n-dot, clock, group delays, almanac pages; the pilot with its 1800-chip secondary code), band-limited to the receiver's 2.4 MHz, at known directions from the station (C07 IGSO az 20 el 45, C11 150/35, C12 250/50, C14 320/25, C19 80/60, C20 200/30), 39-46 dB-Hz. The VFO searches BeiDou only (GPS / SBAS off) at the high CPU setting, so the blind B1C search (63 PRNs, on the pilot) finds all six within ~4 s. Expect a talker per satellite at its bearing, each one's secondary code found ~5 s after it, the B-CNAV1 frame that starts at 12 s decoded at 30 s ('C07: ephemeris decoded'), and a 3D fix from BeiDou alone at ~31 s. The loop restarts BeiDou time: every satellite is lost and found again.",
- "rf_hz": 1575420000.0,
- "tuner_offset_hz": 0,
- "seconds": 36,
- "vfo": {"bw_khz": 2400, "opts": {"pc_clock": "0", "gps": "0", "sbas": "0", "cpu": "2"}},
- "steps": [["{tools}/gnss_gen.cpp", "out.cu8", "--lat", "{lat}", "--lon", "{lon}", "--seconds", "36", "--seed", "21", "--tow", "345602",
-            "--sky", "C07:20:45,C11:150:35,C12:250:50,C14:320:25,C19:80:60,C20:200:30"]],
- "output": "out.cu8",
- "expect": [
-  {"tid": "C07", "bearing": 340}, {"tid": "C11", "bearing": 210}, {"tid": "C12", "bearing": 110},
-  {"tid": "C14", "bearing": 40}, {"tid": "C19", "bearing": 280}, {"tid": "C20", "bearing": 160},
-  {"event": "ephemeris decoded"}, {"event": "First fix"}
- ],
- "tol_deg": 5
-},
-{
- "id": "gnss-b1c-spoofer",
- "title": "BeiDou B1C faked beside genuine GPS (+6 dB, one direction)",
- "description": "tools/gnss_gen.cpp, 30 s looped: six GPS and four BeiDou B1C satellites at known directions, and a transmitter at bearing 300 (on the horizon) that fakes only the BeiDou ones (--spoof-sys BDS), 6 dB stronger, for a position 3 km north. The receiver locks onto the counterfeit B1C signals while GPS stays genuine (fix from GPS at ~22 s). Expect 'two signals of one PRN' (the genuine B1C beside the fake) at ~18 s, 'GNSS SPOOFING LIKELY' at ~21 s, 'C07, C11, C12, C19 arrive from ONE direction' (their spatial signatures alike - no array calibration needed), the 'Spoofer' talker and the four BeiDou talkers at 300, the GPS satellites at their own bearings.",
- "rf_hz": 1575420000.0,
- "tuner_offset_hz": 0,
- "seconds": 30,
- "vfo": {"bw_khz": 2400, "opts": {"pc_clock": "0", "cpu": "2"}},
- "steps": [["{tools}/gnss_gen.cpp", "out.cu8", "--lat", "{lat}", "--lon", "{lon}", "--seconds", "30", "--seed", "22", "--sats", "10",
-            "--sky", "G05:40:60,G12:100:35,G17:160:20,G21:210:45,G25:260:25,G29:300:55,C07:20:45,C11:150:35,C12:250:50,C19:80:60",
-            "--spoofer", "--spoof-sys", "BDS", "--spoof-bearing", "300", "--spoof-db", "6", "--spoof-north", "3000"]],
- "output": "out.cu8",
- "expect": [
-  {"tid": "Spoofer", "bearing": 300}, {"tid": "C07", "bearing": 300}, {"tid": "C19", "bearing": 300},
-  {"tid": "G05", "bearing": 320}, {"tid": "G21", "bearing": 150},
-  {"event": "SPOOFING"}, {"event": "ONE direction"}
- ],
- "tol_deg": 5
-}
-,
-{
- "id": "gnss-navic-l5-sky",
- "title": "NavIC L5: six satellites, a NavIC-only fix",
- "description": "tools/gnss_gen.cpp (gen_irn.hpp), 30 s looped, band L5 (1176.45 MHz): six NavIC satellites with the real L5 SPS message (SF1 / SF2 ephemeris + clock, SF3 / SF4 MT11 ionosphere, MT26 time offsets, MT7 almanacs; K = 7 code, 73 x 8 interleaver, CRC-24Q) at known directions (I10 az 300 el 27, I03 340/45, I05 260/30, I02 40/55, I09 150/20, I06 200/65; all placed on IGSO orbits so the directions are the same at any station - the real I03 / I06 / I10 are geostationary), 36-44 dB-Hz. Expect every satellite acquired within ~3 s, a talker per satellite at its bearing (array-relative = 360 - azimuth; I06 near the zenith not checked), the ephemerides after ~27 s (subframes 1 + 2: a master frame is 48 s) and a 3D fix from NavIC alone at ~28 s. Needs nothing on L1: the VFO sits on 1176.45 MHz.",
- "rf_hz": 1176450000.0,
- "tuner_offset_hz": 0,
- "seconds": 30,
- "vfo": {"bw_khz": 2400, "opts": {"pc_clock": "0"}},
- "steps": [["{tools}/gnss_gen.cpp", "out.cu8", "--lat", "{lat}", "--lon", "{lon}", "--band", "L5", "--seconds", "30", "--tow", "345597",
-            "--seed", "51", "--irn-geo", "0", "--sky", "I10:300:27:44,I03:340:45:42,I05:260:30:41,I02:40:55:40,I09:150:20:38,I06:200:65:36"]],
- "output": "out.cu8",
- "expect": [
-  {"tid": "I10", "bearing": 60}, {"tid": "I03", "bearing": 20}, {"tid": "I05", "bearing": 100},
-  {"tid": "I02", "bearing": 320}, {"tid": "I09", "bearing": 210},
-  {"event": "First fix"}
- ],
- "tol_deg": 5
-},
-{
- "id": "gnss-navic-l5-spoofer",
- "title": "NavIC L5: a spoofer on the ground (+6 dB, a position 3 km away)",
- "description": "tools/gnss_gen.cpp (gen_irn.hpp), 30 s looped, band L5: the six satellites of gnss-navic-l5-sky and a transmitter at bearing 120 (on the horizon) sending every NavIC PRN 6 dB stronger, as received 3 km north of the station (--spoof-sys IRN). The receiver locks onto the counterfeit signals. Expect within seconds a weak coherent in-band signal, uniform C/N0, '⚠ SPOOFING SIGN: ... arrive from ONE direction' at ~5 s with the 'Spoofer' talker and every satellite at 120, a second signal of a PRN (the genuine one - NavIC's second-signal finding counts once a search right after the first finds it again: ~6 s) - 'GNSS SPOOFING LIKELY' - and the fix (~28 s) 3 km north.",
- "rf_hz": 1176450000.0,
- "tuner_offset_hz": 0,
- "seconds": 30,
- "vfo": {"bw_khz": 2400, "opts": {"pc_clock": "0"}},
- "steps": [["{tools}/gnss_gen.cpp", "out.cu8", "--lat", "{lat}", "--lon", "{lon}", "--band", "L5", "--seconds", "30", "--tow", "345597",
-            "--seed", "52", "--irn-geo", "0", "--sky", "I10:300:27:44,I03:340:45:42,I05:260:30:41,I02:40:55:40,I09:150:20:38,I06:200:65:36",
-            "--spoofer", "--spoof-sys", "IRN", "--spoof-bearing", "120", "--spoof-db", "6", "--spoof-north", "3000"]],
- "output": "out.cu8",
- "expect": [
-  {"tid": "Spoofer", "bearing": 120}, {"tid": "I03", "bearing": 120}, {"tid": "I10", "bearing": 120},
-  {"event": "ONE direction"}
- ],
- "tol_deg": 5
-},
-{
- "id": "gnss-navic-l1-nvs01",
- "title": "GPS + NavIC L1 (NVS-01): its BOC(1,1) pilot, overlay and frames beside GPS (made for Auckland)",
- "description": "tools/gnss_gen.cpp (gen_irn.hpp), 60 s looped, band L1: six GPS satellites (LNAV) and NVS-01 (I10) on its geostationary slot (129.5 E: az 300 el 27 from Auckland) sending NavIC L1 SPS - pilot (IZ4 code x the 1800-chip overlay) on I, data on Q, sine BOC(1,1), 18 s frames of BCH(52,9) TOI + LDPC SF2 (CNAV-like ephemeris) / SF3 (MT17). Whether NVS-01 still transmits L1 in 2026 is not known. The scene is made for Auckland whatever the station's location: NavIC L1 is searched only once the receiver has its own fix, around the Doppler NVS-01's slot gives there (never blind, never with the slot under the horizon - GPS's cold start keeps the whole budget) - so the fix lands in Auckland (with the station elsewhere, the spoofing check's 'far from the station's location' is expected). Expect the GPS fix at ~22 s, I10 acquired ~2 s later, its overlay synced ~5 s after that, its first frame decoded at the next 18 s frame boundary (~57 s: the interleaver orientation is found by trying both - this scene uses the L1 ICD's literal reading), I10 then in the fix with its own receiver clock (NavIC - GPS), and every satellite's bearing.",
- "rf_hz": 1575420000.0,
- "tuner_offset_hz": 0,
- "seconds": 60,
- "vfo": {"bw_khz": 2400, "opts": {"pc_clock": "0"}},
- "steps": [["{tools}/gnss_gen.cpp", "out.cu8", "--lat", "-36.85", "--lon", "174.76", "--seconds", "60", "--tow", "345597", "--seed", "53",
-            "--sky", "G05:40:60:45,G12:100:35:43,G17:160:20:40,G21:210:45:44,G25:260:25:41,G29:330:55:44,I10:300:27:42"]],
- "output": "out.cu8",
- "expect": [
-  {"tid": "I10", "bearing": 60}, {"tid": "G12", "bearing": 260}, {"tid": "G17", "bearing": 200}, {"tid": "G25", "bearing": 100},
-  {"event": "First fix"}, {"event": "NavIC L1 ephemeris decoded"}
- ],
- "tol_deg": 5
-}
+ {
+  "id": "gnss-open-sky",
+  "title": "GPS: nine satellites, a position fix",
+  "description": "tools/gps_gen.cpp, 26 s looped: nine GPS L1 C/A satellites with real LNAV data (ephemeris, clock, ionosphere / UTC, parity) placed at known directions from the station (G02 az 20 el 10, G05 40/60, G12 100/35, G14 135/75, G17 160/20, G21 210/45, G25 260/25, G29 300/55, G31 340/15), 39-47 dB-Hz, the receiver's oscillator +0.3 ppm. Expect every satellite acquired within ~3 s, a talker per satellite at its bearing (array-relative = 360 - azimuth; G14 near the zenith has none worth checking), and a 3D fix at the station's location after ~22 s (subframes 1-3 = the ephemeris). No jamming, no spoofing. The loop restarts GPS time: every satellite is lost and found again within a second.",
+  "rf_hz": 1575420000.0,
+  "tuner_offset_hz": 0,
+  "seconds": 26,
+  "vfo": {
+   "bw_khz": 2400,
+   "opts": {
+    "pc_clock": "0"
+   }
+  },
+  "steps": [
+   [
+    "{tools}/gnss_gen.cpp",
+    "out.cu8",
+    "--lat",
+    "{lat}",
+    "--lon",
+    "{lon}",
+    "--seconds",
+    "26",
+    "--seed",
+    "11",
+    "--sky",
+    "5:40:60,12:100:35,17:160:20,21:210:45,25:260:25,29:300:55,31:340:15,2:20:10,14:135:75"
+   ]
+  ],
+  "output": "out.cu8",
+  "expect": [
+   {
+    "tid": "G02",
+    "bearing": 340
+   },
+   {
+    "tid": "G05",
+    "bearing": 320
+   },
+   {
+    "tid": "G12",
+    "bearing": 260
+   },
+   {
+    "tid": "G17",
+    "bearing": 200
+   },
+   {
+    "tid": "G21",
+    "bearing": 150
+   },
+   {
+    "tid": "G25",
+    "bearing": 100
+   },
+   {
+    "tid": "G29",
+    "bearing": 60
+   },
+   {
+    "tid": "G31",
+    "bearing": 20
+   },
+   {
+    "event": "First fix"
+   }
+  ],
+  "tol_deg": 5
+ },
+ {
+  "id": "gnss-sbas-sky",
+  "title": "SBAS: two GEOs' message streams + seven GPS satellites",
+  "description": "tools/gnss_gen.cpp (gen_sbas.hpp), 36 s looped: GPS satellites as in gnss-open-sky and two SBAS GEOs, S122 at azimuth 30 and S137 at 330 (geostationary where the station's sky has a GEO there - the southern hemisphere's -, else an inclined geosynchronous orbit through that direction, which sends no GEO navigation / almanac: their fields can't hold it), each sending the SBAS message stream: PRN mask, fast / long-term corrections, GEO navigation (MT9), almanacs (MT17), network time, the ionosphere grid. The GPS satellites fly orbits / clocks ~5 m off their broadcast ones; the corrections (option SBAS corrections on) remove it. Expect S122 / S137 acquired after ~8 s, 'S122: messages decoded', their PRN mask (and GEO navigation) events, a talker per GEO at its bearing (array-relative 330 / 30) and per GPS satellite, the first fix after ~22 s; each GEO's row lists the message types, the corrections and how many GPS satellites they corrected.",
+  "rf_hz": 1575420000.0,
+  "tuner_offset_hz": 0,
+  "seconds": 36,
+  "vfo": {
+   "bw_khz": 2400,
+   "opts": {
+    "pc_clock": "0",
+    "sbas_corr": "1"
+   }
+  },
+  "steps": [
+   [
+    "{tools}/gnss_gen.cpp",
+    "out.cu8",
+    "--lat",
+    "{lat}",
+    "--lon",
+    "{lon}",
+    "--seconds",
+    "36",
+    "--seed",
+    "41",
+    "--sats",
+    "12",
+    "--sbas-err",
+    "5",
+    "--sky",
+    "5:40:60,12:100:35,17:160:20,21:210:45,25:260:25,29:300:55,31:340:15,S122:30:35:44,S137:330:30:42"
+   ]
+  ],
+  "output": "out.cu8",
+  "expect": [
+   {
+    "tid": "S122",
+    "bearing": 330
+   },
+   {
+    "tid": "S137",
+    "bearing": 30
+   },
+   {
+    "tid": "G05",
+    "bearing": 320
+   },
+   {
+    "tid": "G21",
+    "bearing": 150
+   },
+   {
+    "event": "messages decoded"
+   },
+   {
+    "event": "PRN mask"
+   },
+   {
+    "event": "First fix"
+   }
+  ],
+  "tol_deg": 5
+ },
+ {
+  "id": "gnss-sbas-spoofer",
+  "title": "SBAS + GPS spoofer: every PRN, the GEOs too, from one direction",
+  "description": "tools/gnss_gen.cpp (gen_sbas.hpp), 30 s looped: the satellites of gnss-sbas-sky and a transmitter at bearing 300 sending all of them - the two SBAS GEOs with their message streams too - 6 dB stronger, as received 3 km north. The GEOs' own navigation messages (MT9) put them far apart in the sky, their signals come from one place: expect '\u00e2\u0161\u00a0 SPOOFING SIGN: ... arrive from ONE direction' with S122 / S137 among the satellites, the 'Spoofer' talker and every satellite (S122, S137 included) at 300, and later the fix 3 km off.",
+  "rf_hz": 1575420000.0,
+  "tuner_offset_hz": 0,
+  "seconds": 30,
+  "vfo": {
+   "bw_khz": 2400,
+   "opts": {
+    "pc_clock": "0"
+   }
+  },
+  "steps": [
+   [
+    "{tools}/gnss_gen.cpp",
+    "out.cu8",
+    "--lat",
+    "{lat}",
+    "--lon",
+    "{lon}",
+    "--seconds",
+    "30",
+    "--seed",
+    "42",
+    "--sats",
+    "12",
+    "--sky",
+    "5:40:60,12:100:35,17:160:20,21:210:45,25:260:25,29:300:55,31:340:15,S122:30:35:44,S137:330:30:42",
+    "--spoofer",
+    "--spoof-sys",
+    "GPS,SBAS",
+    "--spoof-bearing",
+    "300",
+    "--spoof-db",
+    "6",
+    "--spoof-north",
+    "3000"
+   ]
+  ],
+  "output": "out.cu8",
+  "expect": [
+   {
+    "tid": "Spoofer",
+    "bearing": 300
+   },
+   {
+    "tid": "S122",
+    "bearing": 300
+   },
+   {
+    "tid": "S137",
+    "bearing": 300
+   },
+   {
+    "tid": "G05",
+    "bearing": 300
+   },
+   {
+    "event": "SPOOFING"
+   }
+  ],
+  "tol_deg": 5
+ },
+ {
+  "id": "gnss-sbas-geo-spoofer",
+  "title": "SBAS: the GEOs faked from one place, GPS genuine",
+  "description": "tools/gnss_gen.cpp (gen_sbas.hpp), 50 s looped: the GPS satellites and the SBAS GEOs of the station's sky (the allocated ones above 5 deg; none above ~75 deg latitude) - but the GEOs' signals (their message streams, MT9 putting them where they belong) come only from a transmitter at bearing 300, the genuine ones are gone. The GEOs often sit too close together in the sky for the one-direction test (New Zealand's 8-20 deg apart); the array's geometry fitted on the GPS satellites' signatures shows each GEO coming from elsewhere than its orbit's direction. Expect the GEOs acquired after ~8 s, their talkers at 300, and after ~35 s '\u00e2\u0161\u00a0 SPOOFING SIGN: S1xx (from az ..., its orbit's az ...) ... from where its orbit (MT9 / MT17) puts it', each GEO's row checked '\u00e2\u0161\u00a0 direction'; GPS and the fix stay clean.",
+  "rf_hz": 1575420000.0,
+  "tuner_offset_hz": 0,
+  "seconds": 50,
+  "vfo": {
+   "bw_khz": 2400,
+   "opts": {
+    "pc_clock": "0"
+   }
+  },
+  "steps": [
+   [
+    "{tools}/gnss_gen.cpp",
+    "out.cu8",
+    "--lat",
+    "{lat}",
+    "--lon",
+    "{lon}",
+    "--seconds",
+    "50",
+    "--seed",
+    "43",
+    "--const",
+    "GPS,SBAS",
+    "--sats",
+    "13",
+    "--spoofer",
+    "--spoof-sys",
+    "SBAS",
+    "--no-genuine",
+    "--spoof-bearing",
+    "300",
+    "--spoof-db",
+    "0"
+   ]
+  ],
+  "output": "out.cu8",
+  "expect": [
+   {
+    "bearing": 300
+   },
+   {
+    "event": "from where its orbit"
+   }
+  ],
+  "tol_deg": 5
+ },
+ {
+  "id": "gnss-cw-jammer",
+  "title": "GPS: a CW jammer (+150 kHz, J/N +25 dB)",
+  "description": "tools/gps_gen.cpp, 10 s looped: six satellites and, from 2 s on, a CW carrier 150 kHz above L1 at J/N +25 dB from bearing 120. Expect the jamming alarm (CW), a talker 'CW +150 kHz' at 120 (its own covariance from every antenna's spectrum bin), the notch on every antenna (the satellites stay tracked), and the satellites' bearings.",
+  "rf_hz": 1575420000.0,
+  "tuner_offset_hz": 0,
+  "seconds": 10,
+  "vfo": {
+   "bw_khz": 2400,
+   "opts": {
+    "pc_clock": "0"
+   }
+  },
+  "steps": [
+   [
+    "{tools}/gnss_gen.cpp",
+    "out.cu8",
+    "--lat",
+    "{lat}",
+    "--lon",
+    "{lon}",
+    "--seconds",
+    "10",
+    "--seed",
+    "12",
+    "--sky",
+    "5:40:50,12:100:35,17:160:20,21:210:45,25:260:25,29:300:40",
+    "--jammer",
+    "cw",
+    "--jam-freq",
+    "150000",
+    "--jam-bearing",
+    "120",
+    "--jam-jnr",
+    "25",
+    "--jam-at",
+    "2"
+   ]
+  ],
+  "output": "out.cu8",
+  "expect": [
+   {
+    "tid": "CW +150 kHz",
+    "bearing": 120
+   },
+   {
+    "tid": "G17",
+    "bearing": 200
+   },
+   {
+    "tid": "G25",
+    "bearing": 100
+   },
+   {
+    "event": "JAMMING"
+   },
+   {
+    "event": "Notch on"
+   }
+  ],
+  "tol_deg": 5
+ },
+ {
+  "id": "gnss-chirp-jammer",
+  "title": "GPS: a swept (chirp) jammer, J/N +20 dB",
+  "description": "tools/gps_gen.cpp, 10 s looped: six satellites and, from 2 s on, a 'personal privacy device'-type jammer sweeping 16 MHz every 9 us through the band, J/N +20 dB from bearing 230. Expect the jamming alarm (swept, every 9.0 us), a talker 'Jammer' at 230, anti-jam on (the array's power-inversion null: the satellites stay tracked) and the satellites' bearings, still measured under the jammer (whitened). G12 and G17, 30 deg either side of the jammer and inside this small array's beam around it, come out a few degrees towards it (README: Limits) - they are not checked.",
+  "rf_hz": 1575420000.0,
+  "tuner_offset_hz": 0,
+  "seconds": 10,
+  "vfo": {
+   "bw_khz": 2400,
+   "opts": {
+    "pc_clock": "0"
+   }
+  },
+  "steps": [
+   [
+    "{tools}/gnss_gen.cpp",
+    "out.cu8",
+    "--lat",
+    "{lat}",
+    "--lon",
+    "{lon}",
+    "--seconds",
+    "10",
+    "--seed",
+    "13",
+    "--sky",
+    "5:40:50,12:100:35,17:160:20,21:210:45,25:260:25,29:300:40",
+    "--jammer",
+    "chirp",
+    "--jam-bearing",
+    "230",
+    "--jam-jnr",
+    "20",
+    "--jam-at",
+    "2"
+   ]
+  ],
+  "output": "out.cu8",
+  "expect": [
+   {
+    "tid": "Jammer",
+    "bearing": 230
+   },
+   {
+    "tid": "G21",
+    "bearing": 150
+   },
+   {
+    "tid": "G29",
+    "bearing": 60
+   },
+   {
+    "event": "JAMMING"
+   },
+   {
+    "event": "Anti-jam on"
+   }
+  ],
+  "tol_deg": 5
+ },
+ {
+  "id": "gnss-spoofer",
+  "title": "GPS: a spoofer on the ground (+6 dB, a position 3 km away)",
+  "description": "tools/gps_gen.cpp, 26 s looped: the nine satellites of gps-open-sky, and a transmitter at bearing 300 (on the horizon) sending every one of their PRNs 6 dB stronger, as they would be received 3 km north of the station. The receiver locks onto the counterfeit signals. Expect within seconds '\u00e2\u0161\u00a0 SPOOFING SIGN: ... arrive from ONE direction' (every PRN's spatial signature alike - a test that needs neither the array's geometry nor its calibration), the 'Spoofer' talker and every satellite at 300, a second signal of a PRN (the genuine one), uniform C/N0, a weak coherent in-band signal from 300, and after the fix (~22 s) 'the fix is 3.0 km from the station's location'.",
+  "rf_hz": 1575420000.0,
+  "tuner_offset_hz": 0,
+  "seconds": 26,
+  "vfo": {
+   "bw_khz": 2400,
+   "opts": {
+    "pc_clock": "0"
+   }
+  },
+  "steps": [
+   [
+    "{tools}/gnss_gen.cpp",
+    "out.cu8",
+    "--lat",
+    "{lat}",
+    "--lon",
+    "{lon}",
+    "--seconds",
+    "26",
+    "--seed",
+    "11",
+    "--sky",
+    "5:40:60,12:100:35,17:160:20,21:210:45,25:260:25,29:300:55,31:340:15,2:20:10,14:135:75",
+    "--spoofer",
+    "--spoof-bearing",
+    "300",
+    "--spoof-db",
+    "6",
+    "--spoof-north",
+    "3000"
+   ]
+  ],
+  "output": "out.cu8",
+  "expect": [
+   {
+    "tid": "Spoofer",
+    "bearing": 300
+   },
+   {
+    "tid": "G05",
+    "bearing": 300
+   },
+   {
+    "tid": "G17",
+    "bearing": 300
+   },
+   {
+    "event": "SPOOFING"
+   },
+   {
+    "event": "from the station's location"
+   }
+  ],
+  "tol_deg": 5
+ },
+ {
+  "id": "gnss-glo-open-sky",
+  "title": "GLONASS: four satellites on four FDMA channels, a position fix",
+  "description": "tools/gnss_gen.cpp, 24 s looped, the G1 band (1601.719 MHz: channels k -2..+1): four GLONASS L1OF satellites with real navigation strings (ephemeris in PZ-90.11, clock, time, almanac; Hamming codes, meander, time marks) at known directions from the station - R09 (k -2) az 40 el 60, R16 (k -1) 130/35, R11 (k 0) 220/45, R01 (k +1) 310/25 - 40-47 dB-Hz. Expect the four channels acquired within ~0.5 s as Rk-2 .. Rk+1, renamed by their slot (string 4) at ~12 s - a frame starts 4 s in -, the ephemerides then and a 3D fix at the station's location at ~14 s (GLONASS alone: it sends no ionosphere model, so the height is a few tens of m off). A talker per satellite at its bearing (array-relative = 360 - azimuth). No jamming, no spoofing. The loop restarts GLONASS time: every satellite is lost and found again.",
+  "rf_hz": 1601718750.0,
+  "tuner_offset_hz": 0,
+  "seconds": 24,
+  "vfo": {
+   "bw_khz": 2400,
+   "opts": {
+    "pc_clock": "0"
+   }
+  },
+  "steps": [
+   [
+    "{tools}/gnss_gen.cpp",
+    "out.cu8",
+    "--lat",
+    "{lat}",
+    "--lon",
+    "{lon}",
+    "--band",
+    "G1",
+    "--tow",
+    "345614",
+    "--seconds",
+    "24",
+    "--seed",
+    "31",
+    "--sky",
+    "R09:40:60:47,R16:130:35:44,R11:220:45:42,R01:310:25:40"
+   ]
+  ],
+  "output": "out.cu8",
+  "expect": [
+   {
+    "tid": "R09",
+    "bearing": 320
+   },
+   {
+    "tid": "R16",
+    "bearing": 230
+   },
+   {
+    "tid": "R11",
+    "bearing": 140
+   },
+   {
+    "tid": "R01",
+    "bearing": 50
+   },
+   {
+    "event": "First fix"
+   }
+  ],
+  "tol_deg": 5
+ },
+ {
+  "id": "gnss-glo-cw-jammer",
+  "title": "GLONASS: a CW jammer inside channel k -1 (J/N +25 dB)",
+  "description": "tools/gnss_gen.cpp, 16 s looped, the G1 band: the four satellites of gnss-glo-open-sky and, from 2 s on, a CW carrier 1 kHz above channel k -1's carrier (-280.25 kHz from the centre) at J/N +25 dB from bearing 200 - inside R16's signal. Expect the jamming alarm (CW), a talker 'CW -280 kHz' at 200, the notch on every antenna (R16 and the others stay tracked; no 'second signal' from the line), the satellites renamed by their slots at ~12 s at their bearings, and a fix at ~14 s.",
+  "rf_hz": 1601718750.0,
+  "tuner_offset_hz": 0,
+  "seconds": 16,
+  "vfo": {
+   "bw_khz": 2400,
+   "opts": {
+    "pc_clock": "0"
+   }
+  },
+  "steps": [
+   [
+    "{tools}/gnss_gen.cpp",
+    "out.cu8",
+    "--lat",
+    "{lat}",
+    "--lon",
+    "{lon}",
+    "--band",
+    "G1",
+    "--tow",
+    "345614",
+    "--seconds",
+    "16",
+    "--seed",
+    "32",
+    "--sky",
+    "R09:40:60:47,R16:130:35:44,R11:220:45:42,R01:310:25:40",
+    "--jammer",
+    "cw",
+    "--jam-freq",
+    "-280250",
+    "--jam-bearing",
+    "200",
+    "--jam-jnr",
+    "25",
+    "--jam-at",
+    "2"
+   ]
+  ],
+  "output": "out.cu8",
+  "expect": [
+   {
+    "tid": "CW -280 kHz",
+    "bearing": 200
+   },
+   {
+    "tid": "R09",
+    "bearing": 320
+   },
+   {
+    "tid": "R11",
+    "bearing": 140
+   },
+   {
+    "event": "JAMMING"
+   },
+   {
+    "event": "Notch on"
+   }
+  ],
+  "tol_deg": 5
+ },
+ {
+  "id": "gnss-glo-spoofer",
+  "title": "GLONASS: a spoofer on the ground (+6 dB, a position 3 km away)",
+  "description": "tools/gnss_gen.cpp, 24 s looped, the G1 band: the four satellites of gnss-glo-open-sky, and a transmitter at bearing 300 (on the horizon) sending every one of their FDMA channels 6 dB stronger, as they would be received 3 km north of the station. The receiver locks onto the counterfeit signals. Expect within seconds '\u00e2\u0161\u00a0 SPOOFING SIGN: ... arrive from ONE direction', the 'Spoofer' talker and every satellite at 300, a second signal of a channel (the genuine one, a few chips away), and after the fix (~14 s) 'the fix is 3.0 km from the station's location'.",
+  "rf_hz": 1601718750.0,
+  "tuner_offset_hz": 0,
+  "seconds": 24,
+  "vfo": {
+   "bw_khz": 2400,
+   "opts": {
+    "pc_clock": "0"
+   }
+  },
+  "steps": [
+   [
+    "{tools}/gnss_gen.cpp",
+    "out.cu8",
+    "--lat",
+    "{lat}",
+    "--lon",
+    "{lon}",
+    "--band",
+    "G1",
+    "--tow",
+    "345614",
+    "--seconds",
+    "24",
+    "--seed",
+    "31",
+    "--sky",
+    "R09:40:60:47,R16:130:35:44,R11:220:45:42,R01:310:25:40",
+    "--spoofer",
+    "--spoof-sys",
+    "GLO",
+    "--spoof-bearing",
+    "300",
+    "--spoof-db",
+    "6",
+    "--spoof-north",
+    "3000"
+   ]
+  ],
+  "output": "out.cu8",
+  "expect": [
+   {
+    "tid": "Spoofer",
+    "bearing": 300
+   },
+   {
+    "tid": "R09",
+    "bearing": 300
+   },
+   {
+    "tid": "R11",
+    "bearing": 300
+   },
+   {
+    "event": "SPOOFING"
+   },
+   {
+    "event": "from the station's location"
+   }
+  ],
+  "tol_deg": 5
+ },
+ {
+  "id": "gnss-bds-b1i-sky",
+  "title": "BeiDou B1I: eight satellites (MEO, IGSO, GEO), a fix",
+  "description": "tools/gnss_gen.cpp (gen_bds_b1i.hpp), 32 s looped, the B1I band (1561.098 MHz): six D1 satellites (MEO C19 az 40 el 50, C22 150/35, C35 200/45, C42 80/52, C27 250/20; IGSO C08 300/40, 40-46 dB-Hz, the NH code) and two GEOs with the 500 bit/s D2 message (C01 at azimuth 311, C04 at 338 - their elevations follow from the station's latitude; from the northern hemisphere no GEO stands there and they are left out). Real D1 / D2 navigation messages. Expect every satellite acquired within ~2 s, the NH code synchronised on the D1 satellites, a talker per satellite at its bearing (array-relative = 360 - azimuth), the D1 ephemerides ~20 s in and a 3D BeiDou-only fix at the station's location, the GEOs' ephemerides (10 D2 pages) ~30 s in. The loop restarts BeiDou time: every satellite is lost and found again.",
+  "rf_hz": 1561098000.0,
+  "tuner_offset_hz": 0,
+  "seconds": 32,
+  "vfo": {
+   "bw_khz": 2400,
+   "opts": {
+    "pc_clock": "0",
+    "band": "B1I"
+   }
+  },
+  "steps": [
+   [
+    "{tools}/gnss_gen.cpp",
+    "out.cu8",
+    "--band",
+    "B1I",
+    "--lat",
+    "{lat}",
+    "--lon",
+    "{lon}",
+    "--seconds",
+    "32",
+    "--seed",
+    "21",
+    "--week",
+    "2441",
+    "--tow",
+    "180012",
+    "--sats",
+    "12",
+    "--sky",
+    "C19:40:50:46,C22:150:35:43,C35:200:45:45,C42:80:52:44,C27:250:20:40,C08:300:40:42,C01:311:34:44,C04:338:47:46"
+   ]
+  ],
+  "output": "out.cu8",
+  "expect": [
+   {
+    "tid": "C19",
+    "bearing": 320
+   },
+   {
+    "tid": "C22",
+    "bearing": 210
+   },
+   {
+    "tid": "C35",
+    "bearing": 160
+   },
+   {
+    "tid": "C42",
+    "bearing": 280
+   },
+   {
+    "tid": "C27",
+    "bearing": 110
+   },
+   {
+    "tid": "C08",
+    "bearing": 60
+   },
+   {
+    "event": "First fix"
+   }
+  ],
+  "tol_deg": 5
+ },
+ {
+  "id": "gnss-bds-b1i-spoofer",
+  "title": "BeiDou B1I: a BeiDou spoofer on the ground (+6 dB, a position 3 km away)",
+  "description": "tools/gnss_gen.cpp, 32 s looped, the B1I band: the satellites of gnss-bds-b1i-sky and a transmitter at bearing 300 (on the horizon) sending every BeiDou PRN 6 dB stronger, as received 3 km north of the station (--spoof-sys BDS). Expect within seconds '\u00e2\u0161\u00a0 SPOOFING SIGN: ... arrive from ONE direction', the 'Spoofer' talker and every satellite at 300, second signals of PRNs (the genuine ones), uniform C/N0, a weak coherent in-band signal from 300, and after the fix (~21 s) 'the fix is 3.0 km from the station's location'.",
+  "rf_hz": 1561098000.0,
+  "tuner_offset_hz": 0,
+  "seconds": 32,
+  "vfo": {
+   "bw_khz": 2400,
+   "opts": {
+    "pc_clock": "0",
+    "band": "B1I"
+   }
+  },
+  "steps": [
+   [
+    "{tools}/gnss_gen.cpp",
+    "out.cu8",
+    "--band",
+    "B1I",
+    "--lat",
+    "{lat}",
+    "--lon",
+    "{lon}",
+    "--seconds",
+    "32",
+    "--seed",
+    "21",
+    "--week",
+    "2441",
+    "--tow",
+    "180012",
+    "--sats",
+    "12",
+    "--sky",
+    "C19:40:50:46,C22:150:35:43,C35:200:45:45,C42:80:52:44,C27:250:20:40,C08:300:40:42,C01:311:34:44,C04:338:47:46",
+    "--spoofer",
+    "--spoof-sys",
+    "BDS",
+    "--spoof-bearing",
+    "300",
+    "--spoof-db",
+    "6",
+    "--spoof-north",
+    "3000"
+   ]
+  ],
+  "output": "out.cu8",
+  "expect": [
+   {
+    "tid": "Spoofer",
+    "bearing": 300
+   },
+   {
+    "tid": "C19",
+    "bearing": 300
+   },
+   {
+    "tid": "C22",
+    "bearing": 300
+   },
+   {
+    "event": "SPOOFING"
+   },
+   {
+    "event": "from the station's location"
+   }
+  ],
+  "tol_deg": 5
+ },
+ {
+  "id": "gnss-qzss-sky",
+  "title": "QZSS: four satellites (L1C/A, L1C/B, L1S, L1C) beside GPS, one fix",
+  "description": "tools/gnss_gen.cpp (gen_qzss.hpp), 40 s looped: QZS-2 J02 (L1C/A PRN 194) az 20 el 70, QZS-4 J03 (195) az 150 el 45, QZS-1R J04 sending L1C/B (PRN 203) az 260 el 35, QZS-3 J07 (geostationary, 199: its direction follows from the station's location) - each with its L1S (SLAS null messages) and L1C (pilot + CNAV-2) - and five GPS satellites (L1C on those whose orbit CNAV-2 can carry), 38-47 dB-Hz. Expect every satellite acquired (the L1C/B one late, ~30 s: L1C/B is searched blind only in the deep pass - its 1 / 4 ms searches false-locked - or narrow once J02's almanac page gives its Doppler, at 10 s), a talker per satellite at its bearing (array-relative = 360 - azimuth; J02 near the zenith not checked), the ephemerides at ~28 s, a 3D fix of GPS + QZSS with one receiver clock (QZSST = GPST), and on the L1C channels that got a slot the CNAV-2 cross-check (the table's CNAV-2 vs LNAV: orbit 0 m). CPU use High (16 channels): L1S / L1C use the spare ones.",
+  "rf_hz": 1575420000.0,
+  "tuner_offset_hz": 0,
+  "seconds": 40,
+  "vfo": {
+   "bw_khz": 2400,
+   "opts": {
+    "pc_clock": "0",
+    "cpu": "2"
+   }
+  },
+  "steps": [
+   [
+    "{tools}/gnss_gen.cpp",
+    "out.cu8",
+    "--lat",
+    "{lat}",
+    "--lon",
+    "{lon}",
+    "--seconds",
+    "40",
+    "--tow",
+    "345590",
+    "--seed",
+    "41",
+    "--sats",
+    "14",
+    "--add",
+    "L1C",
+    "--sky",
+    "J02:20:70:47,J03:150:45:44,J203:260:35:41,J07:200:40:38,G05:40:60:45,G12:100:35:43,G21:210:45:44,G29:330:55:46,G17:160:20:40"
+   ]
+  ],
+  "output": "out.cu8",
+  "expect": [
+   {
+    "tid": "J03",
+    "bearing": 210
+   },
+   {
+    "tid": "J04",
+    "bearing": 100
+   },
+   {
+    "tid": "G12",
+    "bearing": 260
+   },
+   {
+    "tid": "G21",
+    "bearing": 150
+   },
+   {
+    "event": "First fix"
+   },
+   {
+    "event": "CNAV-2 decoded"
+   }
+  ],
+  "tol_deg": 5
+ },
+ {
+  "id": "gnss-qzss-spoofer",
+  "title": "QZSS: a spoofer that fakes only QZSS (+6 dB, 3 km away) among genuine GPS",
+  "description": "tools/gnss_gen.cpp (gen_qzss.hpp), 30 s looped: four QZSS satellites (J02 / J03 L1C/A, J04 / J05 L1C/B) and four genuine GPS satellites; a transmitter at bearing 300 on the horizon sends the four QZSS signals 6 dB stronger, as they would be received 3 km north. The receiver locks onto the counterfeit QZSS signals, the GPS satellites stay genuine. Expect the QZSS talkers and the 'Spoofer' talker at 300 while GPS keeps its bearings, '\u00e2\u0161\u00a0 SPOOFING' within seconds (a second signal of a QZSS PRN - the genuine one - and, once their signatures are in, 'arrive from ONE direction'), and after the fix (~29 s) the residuals / the distance from the station.",
+  "rf_hz": 1575420000.0,
+  "tuner_offset_hz": 0,
+  "seconds": 30,
+  "vfo": {
+   "bw_khz": 2400,
+   "opts": {
+    "pc_clock": "0"
+   }
+  },
+  "steps": [
+   [
+    "{tools}/gnss_gen.cpp",
+    "out.cu8",
+    "--lat",
+    "{lat}",
+    "--lon",
+    "{lon}",
+    "--seconds",
+    "30",
+    "--tow",
+    "345590",
+    "--seed",
+    "44",
+    "--sats",
+    "14",
+    "--sky",
+    "J02:20:70:47,J03:150:45:44,J203:260:35:41,J204:60:50:42,G05:40:60:45,G12:100:35:43,G21:210:45:44,G29:330:55:46",
+    "--spoofer",
+    "--spoof-sys",
+    "QZSS",
+    "--spoof-bearing",
+    "300",
+    "--spoof-db",
+    "6",
+    "--spoof-north",
+    "3000"
+   ]
+  ],
+  "output": "out.cu8",
+  "expect": [
+   {
+    "tid": "Spoofer",
+    "bearing": 300
+   },
+   {
+    "tid": "J02",
+    "bearing": 300
+   },
+   {
+    "tid": "J03",
+    "bearing": 300
+   },
+   {
+    "tid": "G12",
+    "bearing": 260
+   },
+   {
+    "tid": "G21",
+    "bearing": 150
+   },
+   {
+    "event": "SPOOFING"
+   }
+  ],
+  "tol_deg": 5
+ },
+ {
+  "id": "gnss-b1c-sky",
+  "title": "BeiDou B1C: six satellites, B-CNAV1, a fix from BeiDou alone",
+  "description": "tools/gnss_gen.cpp (gen_bds_b1c.hpp), 36 s looped: six BeiDou-3 satellites sending B1C (data with real B-CNAV1 frames - ephemeris with A-dot / delta-n-dot, clock, group delays, almanac pages; the pilot with its 1800-chip secondary code), band-limited to the receiver's 2.4 MHz, at known directions from the station (C07 IGSO az 20 el 45, C11 150/35, C12 250/50, C14 320/25, C19 80/60, C20 200/30), 39-46 dB-Hz. The VFO searches BeiDou only (GPS / SBAS off) at the high CPU setting, so the blind B1C search (63 PRNs, on the pilot) finds all six within ~4 s. Expect a talker per satellite at its bearing, each one's secondary code found ~5 s after it, the B-CNAV1 frame that starts at 12 s decoded at 30 s ('C07: ephemeris decoded'), and a 3D fix from BeiDou alone at ~31 s. The loop restarts BeiDou time: every satellite is lost and found again.",
+  "rf_hz": 1575420000.0,
+  "tuner_offset_hz": 0,
+  "seconds": 36,
+  "vfo": {
+   "bw_khz": 2400,
+   "opts": {
+    "pc_clock": "0",
+    "gps": "0",
+    "sbas": "0",
+    "cpu": "2"
+   }
+  },
+  "steps": [
+   [
+    "{tools}/gnss_gen.cpp",
+    "out.cu8",
+    "--lat",
+    "{lat}",
+    "--lon",
+    "{lon}",
+    "--seconds",
+    "36",
+    "--seed",
+    "21",
+    "--tow",
+    "345602",
+    "--sky",
+    "C07:20:45,C11:150:35,C12:250:50,C14:320:25,C19:80:60,C20:200:30"
+   ]
+  ],
+  "output": "out.cu8",
+  "expect": [
+   {
+    "tid": "C07",
+    "bearing": 340
+   },
+   {
+    "tid": "C11",
+    "bearing": 210
+   },
+   {
+    "tid": "C12",
+    "bearing": 110
+   },
+   {
+    "tid": "C14",
+    "bearing": 40
+   },
+   {
+    "tid": "C19",
+    "bearing": 280
+   },
+   {
+    "tid": "C20",
+    "bearing": 160
+   },
+   {
+    "event": "ephemeris decoded"
+   },
+   {
+    "event": "First fix"
+   }
+  ],
+  "tol_deg": 5
+ },
+ {
+  "id": "gnss-b1c-spoofer",
+  "title": "BeiDou B1C faked beside genuine GPS (+6 dB, one direction)",
+  "description": "tools/gnss_gen.cpp, 30 s looped: six GPS and four BeiDou B1C satellites at known directions, and a transmitter at bearing 300 (on the horizon) that fakes only the BeiDou ones (--spoof-sys BDS), 6 dB stronger, for a position 3 km north. The receiver locks onto the counterfeit B1C signals while GPS stays genuine (fix from GPS at ~22 s). Expect 'two signals of one PRN' (the genuine B1C beside the fake) at ~18 s, 'GNSS SPOOFING LIKELY' at ~21 s, 'C07, C11, C12, C19 arrive from ONE direction' (their spatial signatures alike - no array calibration needed), the 'Spoofer' talker and the four BeiDou talkers at 300, the GPS satellites at their own bearings.",
+  "rf_hz": 1575420000.0,
+  "tuner_offset_hz": 0,
+  "seconds": 30,
+  "vfo": {
+   "bw_khz": 2400,
+   "opts": {
+    "pc_clock": "0",
+    "cpu": "2"
+   }
+  },
+  "steps": [
+   [
+    "{tools}/gnss_gen.cpp",
+    "out.cu8",
+    "--lat",
+    "{lat}",
+    "--lon",
+    "{lon}",
+    "--seconds",
+    "30",
+    "--seed",
+    "22",
+    "--sats",
+    "10",
+    "--sky",
+    "G05:40:60,G12:100:35,G17:160:20,G21:210:45,G25:260:25,G29:300:55,C07:20:45,C11:150:35,C12:250:50,C19:80:60",
+    "--spoofer",
+    "--spoof-sys",
+    "BDS",
+    "--spoof-bearing",
+    "300",
+    "--spoof-db",
+    "6",
+    "--spoof-north",
+    "3000"
+   ]
+  ],
+  "output": "out.cu8",
+  "expect": [
+   {
+    "tid": "Spoofer",
+    "bearing": 300
+   },
+   {
+    "tid": "C07",
+    "bearing": 300
+   },
+   {
+    "tid": "C19",
+    "bearing": 300
+   },
+   {
+    "tid": "G05",
+    "bearing": 320
+   },
+   {
+    "tid": "G21",
+    "bearing": 150
+   },
+   {
+    "event": "SPOOFING"
+   },
+   {
+    "event": "ONE direction"
+   }
+  ],
+  "tol_deg": 5
+ },
+ {
+  "id": "gnss-navic-l5-sky",
+  "title": "NavIC L5: six satellites, a NavIC-only fix",
+  "description": "tools/gnss_gen.cpp (gen_irn.hpp), 30 s looped, band L5 (1176.45 MHz): six NavIC satellites with the real L5 SPS message (SF1 / SF2 ephemeris + clock, SF3 / SF4 MT11 ionosphere, MT26 time offsets, MT7 almanacs; K = 7 code, 73 x 8 interleaver, CRC-24Q) at known directions (I10 az 300 el 27, I03 340/45, I05 260/30, I02 40/55, I09 150/20, I06 200/65; all placed on IGSO orbits so the directions are the same at any station - the real I03 / I06 / I10 are geostationary), 36-44 dB-Hz. Expect every satellite acquired within ~3 s, a talker per satellite at its bearing (array-relative = 360 - azimuth; I06 near the zenith not checked), the ephemerides after ~27 s (subframes 1 + 2: a master frame is 48 s) and a 3D fix from NavIC alone at ~28 s. Needs nothing on L1: the VFO sits on 1176.45 MHz.",
+  "rf_hz": 1176450000.0,
+  "tuner_offset_hz": 0,
+  "seconds": 30,
+  "vfo": {
+   "bw_khz": 2400,
+   "opts": {
+    "pc_clock": "0"
+   }
+  },
+  "steps": [
+   [
+    "{tools}/gnss_gen.cpp",
+    "out.cu8",
+    "--lat",
+    "{lat}",
+    "--lon",
+    "{lon}",
+    "--band",
+    "L5",
+    "--seconds",
+    "30",
+    "--tow",
+    "345597",
+    "--seed",
+    "51",
+    "--irn-geo",
+    "0",
+    "--sky",
+    "I10:300:27:44,I03:340:45:42,I05:260:30:41,I02:40:55:40,I09:150:20:38,I06:200:65:36"
+   ]
+  ],
+  "output": "out.cu8",
+  "expect": [
+   {
+    "tid": "I10",
+    "bearing": 60
+   },
+   {
+    "tid": "I03",
+    "bearing": 20
+   },
+   {
+    "tid": "I05",
+    "bearing": 100
+   },
+   {
+    "tid": "I02",
+    "bearing": 320
+   },
+   {
+    "tid": "I09",
+    "bearing": 210
+   },
+   {
+    "event": "First fix"
+   }
+  ],
+  "tol_deg": 5
+ },
+ {
+  "id": "gnss-navic-l5-spoofer",
+  "title": "NavIC L5: a spoofer on the ground (+6 dB, a position 3 km away)",
+  "description": "tools/gnss_gen.cpp (gen_irn.hpp), 30 s looped, band L5: the six satellites of gnss-navic-l5-sky and a transmitter at bearing 120 (on the horizon) sending every NavIC PRN 6 dB stronger, as received 3 km north of the station (--spoof-sys IRN). The receiver locks onto the counterfeit signals. Expect within seconds a weak coherent in-band signal, uniform C/N0, '\u00e2\u0161\u00a0 SPOOFING SIGN: ... arrive from ONE direction' at ~5 s with the 'Spoofer' talker and every satellite at 120, a second signal of a PRN (the genuine one - NavIC's second-signal finding counts once a search right after the first finds it again: ~6 s) - 'GNSS SPOOFING LIKELY' - and the fix (~28 s) 3 km north.",
+  "rf_hz": 1176450000.0,
+  "tuner_offset_hz": 0,
+  "seconds": 30,
+  "vfo": {
+   "bw_khz": 2400,
+   "opts": {
+    "pc_clock": "0"
+   }
+  },
+  "steps": [
+   [
+    "{tools}/gnss_gen.cpp",
+    "out.cu8",
+    "--lat",
+    "{lat}",
+    "--lon",
+    "{lon}",
+    "--band",
+    "L5",
+    "--seconds",
+    "30",
+    "--tow",
+    "345597",
+    "--seed",
+    "52",
+    "--irn-geo",
+    "0",
+    "--sky",
+    "I10:300:27:44,I03:340:45:42,I05:260:30:41,I02:40:55:40,I09:150:20:38,I06:200:65:36",
+    "--spoofer",
+    "--spoof-sys",
+    "IRN",
+    "--spoof-bearing",
+    "120",
+    "--spoof-db",
+    "6",
+    "--spoof-north",
+    "3000"
+   ]
+  ],
+  "output": "out.cu8",
+  "expect": [
+   {
+    "tid": "Spoofer",
+    "bearing": 120
+   },
+   {
+    "tid": "I03",
+    "bearing": 120
+   },
+   {
+    "tid": "I10",
+    "bearing": 120
+   },
+   {
+    "event": "ONE direction"
+   }
+  ],
+  "tol_deg": 5
+ },
+ {
+  "id": "gnss-navic-l1-nvs01",
+  "title": "GPS + NavIC L1 (NVS-01): its BOC(1,1) pilot, overlay and frames beside GPS (made for Auckland)",
+  "description": "tools/gnss_gen.cpp (gen_irn.hpp), 60 s looped, band L1: six GPS satellites (LNAV) and NVS-01 (I10) on its geostationary slot (129.5 E: az 300 el 27 from Auckland) sending NavIC L1 SPS - pilot (IZ4 code x the 1800-chip overlay) on I, data on Q, sine BOC(1,1), 18 s frames of BCH(52,9) TOI + LDPC SF2 (CNAV-like ephemeris) / SF3 (MT17). Whether NVS-01 still transmits L1 in 2026 is not known. The scene is made for Auckland whatever the station's location: NavIC L1 is searched only once the receiver has its own fix, around the Doppler NVS-01's slot gives there (never blind, never with the slot under the horizon - GPS's cold start keeps the whole budget) - so the fix lands in Auckland (with the station elsewhere, the spoofing check's 'far from the station's location' is expected). Expect the GPS fix at ~22 s, I10 acquired ~2 s later, its overlay synced ~5 s after that, its first frame decoded at the next 18 s frame boundary (~57 s: the interleaver orientation is found by trying both - this scene uses the L1 ICD's literal reading), I10 then in the fix with its own receiver clock (NavIC - GPS), and every satellite's bearing.",
+  "rf_hz": 1575420000.0,
+  "tuner_offset_hz": 0,
+  "seconds": 60,
+  "vfo": {
+   "bw_khz": 2400,
+   "opts": {
+    "pc_clock": "0"
+   }
+  },
+  "steps": [
+   [
+    "{tools}/gnss_gen.cpp",
+    "out.cu8",
+    "--lat",
+    "-36.85",
+    "--lon",
+    "174.76",
+    "--seconds",
+    "60",
+    "--tow",
+    "345597",
+    "--seed",
+    "53",
+    "--sky",
+    "G05:40:60:45,G12:100:35:43,G17:160:20:40,G21:210:45:44,G25:260:25:41,G29:330:55:44,I10:300:27:42"
+   ]
+  ],
+  "output": "out.cu8",
+  "expect": [
+   {
+    "tid": "I10",
+    "bearing": 60
+   },
+   {
+    "tid": "G12",
+    "bearing": 260
+   },
+   {
+    "tid": "G17",
+    "bearing": 200
+   },
+   {
+    "tid": "G25",
+    "bearing": 100
+   },
+   {
+    "event": "First fix"
+   },
+   {
+    "event": "NavIC L1 ephemeris decoded"
+   }
+  ],
+  "tol_deg": 5
+ },
+ {
+  "id": "gnss-gal-osnma-sky",
+  "title": "Galileo + GPS: OSNMA-authenticated sky, a position fix",
+  "description": "tools/gnss_gen.cpp + tools/gal_osnma_gen.hpp, 240 s (NOT looped - OSNMA needs fresh sub-frames): eight Galileo E1 satellites (E02 az 20 el 10, E01 40/60, E08 100/35, E11 160/20, E17 210/45, E18 260/25, E19 300/55, E24 340/15) with I/NAV and a TEST OSNMA chain (--gal-osnma: a test ECDSA P-256 key pair + Merkle tree + DSM-PKR / DSM-KROOT + TESLA chain + MAC tags over the real nav data), and three GPS L1 C/A satellites (G05 70/50, G12 130/40, G25 250/30) for the joint fix. Decoded with the test Merkle root (osnma_root) and osnma_cold_start (no PC clock when playing a recording). Expect every satellite acquired, a talker per satellite at its bearing (array-relative = 360 - azimuth), a 3D GPS + Galileo fix at the station (with the GPS - Galileo inter-system bias) after ~30 s, and - once the DSM-PKR / DSM-KROOT and the TESLA chain come in (~220 s) - 'OSNMA authenticated' for every Galileo satellite (the ephemeris / clock cryptographically verified). No jamming, no spoofing.",
+  "rf_hz": 1575420000.0,
+  "tuner_offset_hz": 0,
+  "seconds": 240,
+  "vfo": {
+   "bw_khz": 2400,
+   "opts": {
+    "pc_clock": "0",
+    "osnma_cold_start": "1",
+    "osnma_root": "776532CEF80533A685BA0E5DD3D54323E10D28423215C4A1F6B35E393423BA87"
+   }
+  },
+  "steps": [
+   [
+    "{tools}/gnss_gen.cpp",
+    "out.cu8",
+    "--lat",
+    "{lat}",
+    "--lon",
+    "{lon}",
+    "--seconds",
+    "240",
+    "--seed",
+    "21",
+    "--sky",
+    "E02:20:10,E01:40:60,E08:100:35,E11:160:20,E17:210:45,E18:260:25,E19:300:55,E24:340:15,5:70:50,12:130:40,25:250:30",
+    "--gal-osnma"
+   ]
+  ],
+  "output": "out.cu8",
+  "expect": [
+   {
+    "tid": "E01",
+    "bearing": 320
+   },
+   {
+    "tid": "E11",
+    "bearing": 200
+   },
+   {
+    "tid": "E19",
+    "bearing": 60
+   },
+   {
+    "tid": "G05",
+    "bearing": 290
+   },
+   {
+    "tid": "G25",
+    "bearing": 110
+   },
+   {
+    "event": "First fix"
+   },
+   {
+    "event": "OSNMA authenticated"
+   }
+  ],
+  "tol_deg": 5
+ },
+ {
+  "id": "gnss-gal-spoofer",
+  "title": "Galileo spoofer on the ground, OSNMA stripped (+6 dB, 3 km away)",
+  "description": "tools/gnss_gen.cpp + tools/gal_osnma_gen.hpp, 40 s looped: five genuine Galileo satellites (E01 az 40 el 60, E08 100/35, E11 160/20, E17 210/45, E19 300/55) that distribute OSNMA, and a transmitter at bearing 300 (on the horizon) replaying every one of their PRNs 6 dB stronger from a position 3 km north of the station, with the OSNMA field STRIPPED (--gal-osnma --gal-osnma-forge strip: a spoofer cannot forge OSNMA, so it removes it). The receiver locks onto the counterfeit signals. Expect within seconds the 'Spoofer' talker and every satellite at bearing 300 (their spatial signatures alike - 'arrive from ONE direction', needing no array geometry / calibration), the spoofing event, and the OSNMA-absent spoofing hint ('OSNMA expected but absent / stripped'); after the fix the position is 3 km from the station. The loop restarts Galileo time.",
+  "rf_hz": 1575420000.0,
+  "tuner_offset_hz": 0,
+  "seconds": 40,
+  "vfo": {
+   "bw_khz": 2400,
+   "opts": {
+    "pc_clock": "0",
+    "osnma_cold_start": "1",
+    "osnma_root": "776532CEF80533A685BA0E5DD3D54323E10D28423215C4A1F6B35E393423BA87"
+   }
+  },
+  "steps": [
+   [
+    "{tools}/gnss_gen.cpp",
+    "out.cu8",
+    "--lat",
+    "{lat}",
+    "--lon",
+    "{lon}",
+    "--seconds",
+    "40",
+    "--seed",
+    "21",
+    "--sky",
+    "E01:40:60,E08:100:35,E11:160:20,E17:210:45,E19:300:55",
+    "--gal-osnma",
+    "--gal-osnma-forge",
+    "strip",
+    "--spoofer",
+    "--spoof-sys",
+    "GAL",
+    "--spoof-bearing",
+    "300",
+    "--spoof-db",
+    "6",
+    "--spoof-north",
+    "3000"
+   ]
+  ],
+  "output": "out.cu8",
+  "expect": [
+   {
+    "tid": "Spoofer",
+    "bearing": 300
+   },
+   {
+    "tid": "E01",
+    "bearing": 300
+   },
+   {
+    "tid": "E11",
+    "bearing": 300
+   },
+   {
+    "event": "SPOOFING"
+   }
+  ],
+  "tol_deg": 5
+ }
 ]
