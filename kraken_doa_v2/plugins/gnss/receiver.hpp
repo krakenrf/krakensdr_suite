@@ -491,6 +491,10 @@ private:
     bool false_lock(Channel& c, double now);
     void build_targets();
     AcqList* list_of(Sig s);   // the list a signal is searched in (nullptr: not searched)
+    bool alone_ = false;       // GPS + SBAS alone (build_targets): the GPS receiver as it was
+    // a signal refined before its pull-in and watched for a false lock as SigDef::pull_refine
+    // asks - and GPS / QZSS C/A whenever other lists are searched beside them
+    bool pull_refine(const SigDef& d) const;
     double centre_of(const Target& t) const;   // the search's centre (Hz at baseband)
     bool ranging_tracked(int key) const;       // the satellite is tracked on a signal that goes into the fix
     static int tkey(Sig s, int prn) { return sig_index(s) * 10000 + prn + 100; }

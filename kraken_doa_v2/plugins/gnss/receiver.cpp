@@ -238,6 +238,15 @@ void Receiver::build_targets() {
         }
     }
     if (turn_ >= lists_.size()) turn_ = 0;
+    alone_ = lists_.size() == 1 && lists_[0].lead == Sig::GPS_CA;
+}
+
+bool Receiver::pull_refine(const SigDef& d) const {
+    // GPS / QZSS C/A beside other lists too: the C/A family's 1 ms code with 20 ms bits, found in
+    // the same coarse bins, false-locks the same way - 50 Hz (the tracking FLL's alias) off for
+    // good (Tokyo: J07 at 43 dB-Hz 53 Hz off its own L1S, G32 at 37; 6 such channels in 16 runs);
+    // GPS + SBAS alone keep the GPS receiver's behaviour (bit-identical)
+    return d.pull_refine || (!alone_ && d.xc_lines && !d.pilot && d.sym_ms >= 20);
 }
 
 bool Receiver::gate_open(Sig lead) const {
@@ -1516,7 +1525,7 @@ void Receiver::start_channel(const AcqResult& r, const Target& t) {
     // SigDef::pull_refine's 1 ms code found in a search's coarse 500 Hz bins (its peak's
     // interpolation up to ~60 Hz off, the 5 ms FLL's +-50 Hz: NavIC L5 at 33-37 dB-Hz sat
     // 100 Hz off, in 9 of 60 channels; a deep search's 25 Hz bins are more exact than this)
-    const bool coarse = d.pull_refine && c.hard && r.bin_hz > 100;
+    const bool coarse = pull_refine(d) && c.hard && r.bin_hz > 100;
     if ((!c.hard && c.pms >= 4) || short_sym || coarse) {
         // (a correction past 1.5 of the search's bin spacing, 1 / 2T - the search may
         // pick the bin next to the signal's, but not one further - is the estimate's
@@ -1565,7 +1574,7 @@ double Receiver::refine_freq(const Channel& c) const {
     // SigDef::pull_refine's 1 ms code with 20 ms symbols: neighbouring whole periods' prompts,
     // 1 ms apart (+-500 Hz holds the coarse bins' error) - a symbol edge between two turns one
     // product in 20 over, which only shortens the sum; ~3x less noise than the halves
-    const bool whole = c.def->pull_refine && c.hard && !c.def->pilot && c.def->sym_ms / c.pms >= 20;
+    const bool whole = pull_refine(*c.def) && c.hard && !c.def->pilot && c.def->sym_ms / c.pms >= 20;
     cd later = 0;
     bool have_later = false;
     for (int j = 1; j <= jmax; j++) {
@@ -1615,7 +1624,8 @@ double Receiver::refine_freq(const Channel& c) const {
 //    dB-Hz as read (sec_test: SecCode::fails) - the Costas loop's other stable point, an odd
 //    multiple of 1 / 2T off, the prompts' sign turning every epoch (B1C: 7 % of its
 //    acquisitions held 50 Hz off for good, C/N0 4 dB low, never decoded)
-//  - SigDef::pull_refine (data only): C/N0 >= CN0_LOCK + 3 but no phase lock - a multiple
+//  - SigDef::pull_refine (data only; and GPS / QZSS C/A beside other lists - Receiver::
+//    pull_refine): C/N0 >= CN0_LOCK + 3 but no phase lock - a multiple
 //    of 1 / 2T of the FLL's sums off (the pull-in's 5 ms: 100 Hz, tracking's 10 ms: 50 Hz;
 //    NavIC L5 found ~60 Hz off at 33-37 dB-Hz, kicked by DME pulses)
 // either for FALSE_LOCK_MS (then every FALSE_LOCK_AGAIN_MS): the carrier refined from the
@@ -1646,7 +1656,7 @@ bool Receiver::false_lock(Channel& c, double now) {
     const bool sec = c.def->pilot && !c.sec.code.empty();
     const char* why = nullptr;
     if (sec && !c.sec.synced && c.sec.fails > 0 && c.cn0 >= 28) why = "secondary code not found";
-    else if (c.def->pull_refine && c.cn0 >= CN0_LOCK + 3 && c.pli < 0.5 * c.pli_lock) why = "no phase lock";
+    else if (pull_refine(*c.def) && c.cn0 >= CN0_LOCK + 3 && c.pli < 0.5 * c.pli_lock) why = "no phase lock";
     if (!why) {
         c.fl_bad_ms = 0;
         return false;
