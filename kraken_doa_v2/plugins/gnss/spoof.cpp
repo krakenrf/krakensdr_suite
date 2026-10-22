@@ -213,8 +213,22 @@ void Spoof::spatial(int m) {
     }
     bool known = true;
     for (size_t i : best) known = known && c[i]->have_dir;
-    // 3 satellites that should be apart, or 4 when the sky isn't known
-    if (best.size() < (known ? 3u : 4u)) return;
+    // 3 directions that should be apart, or 4 when the sky isn't known: members whose
+    // orbits put them within SEP_DEG of each other count as one direction (each without
+    // one as its own) - the pairs above are only the seed's, and a seed without a direction
+    // made every member "apart": Tokyo's J07 + S129 (127 E) and S137 + I10 (129.7 E), 3 deg
+    // apart in the sky, read as one transmitter while I10's orbit wasn't decoded yet
+    size_t dirs = 0;
+    std::vector<size_t> seen;
+    for (size_t i : best) {
+        bool near = false;
+        if (c[i]->have_dir)
+            for (size_t q : seen) near = near || sep_deg(c[i]->az, c[i]->el, c[q]->az, c[q]->el) < SEP_DEG;
+        if (near) continue;
+        if (c[i]->have_dir) seen.push_back(i);
+        dirs++;
+    }
+    if (dirs < (known ? 3u : 4u)) return;
     double rmin = 1, smin = 360;
     for (size_t a = 0; a < best.size(); a++)
         for (size_t b = a + 1; b < best.size(); b++) {
