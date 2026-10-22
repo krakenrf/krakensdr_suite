@@ -50,6 +50,10 @@ struct SatInfo {
     double sig_t = -1;
     bool last_ok = false;
     std::vector<cd> u;                     // main eigenvector of S
+    // the same of its second signal (L1C / L1S beside the ranging one: xsys.cpp compares them)
+    std::vector<cd> S2, u2;
+    int sig2_m = 0;
+    double sig2_n = 0, sig2_q = 0, sig2_t = -1;
     // C/N0 history (1 Hz) and its best level (jamming: drops)
     std::deque<std::pair<double, double>> cn0;
     double best = 0;
@@ -84,6 +88,8 @@ public:
     void second_signal(const Receiver::Second& s);
     // clean: the satellite's own power outweighs the interference leaking into it
     void add_signature(int key, const std::vector<cd>& R, int m, double cn0, double t, bool clean);
+    // ... of the satellite's second signal (not its ranging one)
+    void add_signature_alt(int key, const std::vector<cd>& R, int m, double cn0, double t, bool clean);
     bool signature_ok(int key) const;
     // the band holds more than GPS C/A + SBAS (decoder.cpp): the per-system C/N0 drops in the
     // jamming verdict and their fact (with those two alone the GPS receiver's texts as they were)

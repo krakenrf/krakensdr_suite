@@ -28,6 +28,10 @@
 // should be below the horizon, Doppler that doesn't fit the position, time /
 // clock jumps, pseudorange residuals, unusual or uniform C/N0, signal levels
 // that rise and fall together, ephemeris changes without a new issue of data.
+// Beside other systems (xsys.cpp): each system's time against the others' and the
+// offsets they broadcast, each system's own position, the time at the station's
+// location when there are too few satellites for a fix, a satellite's two signals
+// against each other.
 
 #include "kraken_plugin.hpp"
 #include "linalg.hpp"
@@ -37,6 +41,7 @@
 #include "receiver.hpp"
 #include "signals.hpp"
 #include "spoof.hpp"
+#include "xsys.hpp"
 
 #include <algorithm>
 #include <array>
@@ -127,9 +132,9 @@ public:
         rx_.reset();
         mon_.reset();
         spoof_.reset();
+        xc_.reset();
         have_fix_ = false;
         fixes_ = 0;
-        ggto_bad_ = 0;
         last_out_ = -1e9;
         host.table_columns(COLS);
         for (const char* f : {"Fix", "Position", "Distance from station", "Velocity", "GPS time", "PC clock", "Receiver clock",
@@ -137,6 +142,11 @@ public:
             host.fact(f, "");
         if (!signals_fact_.empty()) host.fact("Signals", "");
         signals_fact_.clear();
+        if (xfacts_) {
+            for (const auto& [k, v] : xc_.facts()) host.fact(k, "");
+            host.fact("C/N0 per system", "");
+        }
+        xfacts_ = false;
         host.spatial_remove("");
     }
 
@@ -184,6 +194,7 @@ public:
             rx_.max_ch = c == 0 ? 8 : c == 1 ? 12 : 16;
         } else if (key == "pos_tol") {
             spoof_.pos_tol_m = value.empty() ? 300 : std::clamp(atof(value.c_str()), 20.0, 1e6);
+            xc_.pos_tol_m = spoof_.pos_tol_m;
         } else if (key == "osnma_root") {
             // other roots beside the compiled-in operational one: the engine rebuilt with them
             // (osnma itself is read from NavCtx::opt - kept across a reset, like the engine)
@@ -207,8 +218,11 @@ private:
     gnss::Receiver rx_;
     gnss::Monitor mon_;
     gnss::Spoof spoof_;
-    // the band holds more than GPS C/A + SBAS (with those two alone everything is the GPS receiver's)
-    bool multi_ = false;
+    gnss::XCheck xc_;
+    // the band holds more than GPS C/A + SBAS (the cross-system / cross-signal checks run;
+    // with those two alone everything is the GPS receiver's), its facts were sent
+    bool multi_ = false, xfacts_ = false;
+    std::vector<gnss::SpoofHint> xh_;
     std::map<std::string, Row> rows_;
     bool started_ = false;
     bool anti_jam_ = true, pc_clock_ = true, sats_map_ = true, osnma_cold_ = false;
@@ -330,6 +344,11 @@ private:
             rx_.ctx.log.clear();
             for (const auto& h : rx_.ctx.hints) spoof_.hint(h, now());
             rx_.ctx.hints.clear();
+            if (multi_) {
+                xh_.clear();
+                xc_.signals(rx_, spoof_, now(), &xh_);
+                for (const auto& h : xh_) spoof_.hint(h, now());
+            }
             spoof_.evaluate(rx_, have_fix_ ? &fix_ : nullptr, have_fix_ ? &meas_ : nullptr, station(), mon_, now(), m);
             for (const auto& e : spoof_.events) host.event(e, 0.0);
             spoof_.events.clear();
@@ -345,8 +364,8 @@ private:
         return nullptr;
     }
 
-    // the band's signals hold more than GPS C/A + SBAS: the monitor's texts name the L1 band's
-    // systems, the jamming verdict gives
+    // the band's signals hold more than GPS C/A + SBAS: the checks across systems and signals
+    // run (xsys.cpp), the monitor's texts name the L1 band's systems, the jamming verdict gives
     // each system's C/N0 drop. With GPS + SBAS alone none of it: the GPS receiver's outputs
     void update_multi() {
         bool other = false;
@@ -378,6 +397,22 @@ private:
         }
         mon_.set_systems(lab);
     }
+
+    // the clock groups' broadcast offsets to GPS time (system - GPS, s) for xsys.cpp: Galileo's
+    // GGTO, BeiDou's BGTO (B-CNAV1) / A0GPS (D1 / D2), NavIC's MT26 / MT17. (GLONASS's tau_GPS
+    // isn't used: GLONASS is never in a fix with GPS here - its own band)
+    void set_bcast(double t_gps) {
+        xc_.bcast.fill(NAN);
+        double g;
+        if (ggto_at(t_gps, &g)) xc_.bcast[1] = g;
+        const gnss::TimeRefs& tr = rx_.ctx.tr;
+        if (tr.bdgp) xc_.bcast[2] = tr.bdgp_a0;
+        if (tr.irgp) xc_.bcast[4] = tr.irgp_a0;
+        // a BeiDou - GPS offset far from what it is (tens of ns): NavIC's own check does the same
+        if (tr.bdgp && std::fabs(tr.bdgp_a0) > 1e-6)
+            spoof_.hint({"bds_bgto", 0, 1, fmt("BeiDou - GPS time offset broadcast %+.0f ns (normally tens of ns)", tr.bdgp_a0 * 1e9)}, now());
+    }
+    static bool enough(const std::vector<gnss::Meas>& v) { return static_cast<int>(v.size()) >= std::max(4, gnss::unknowns(v)); }
 
     // a decoder learnt who a satellite is (GLONASS: Rk+n -> its slot): its
     // table row, talker, map point and spoofing entry move to the new name
@@ -486,10 +521,14 @@ private:
             for (int k = 0; k < m; k++)
                 R[static_cast<size_t>(i * m + k)] = i == k ? cd(std::norm(a[static_cast<size_t>(i)]) / (na * na) + 0.01, 0.0)
                                                            : a[static_cast<size_t>(i)] * std::conj(a[static_cast<size_t>(k)]) / (na * na);
-        // a satellite tracked on two signals reports its ranging one's
+        // a satellite tracked on two signals reports its ranging one's (the other's signature is
+        // kept beside it: xsys.cpp compares the two)
         if (!c.def->in_pvt && c.sys() != gnss::Sys::SBAS)
             for (const auto& o : rx_.ch)
-                if (o.st == gnss::ChState::TRACK && o.key == c.key && o.def->in_pvt) return;
+                if (o.st == gnss::ChState::TRACK && o.key == c.key && o.def->in_pvt) {
+                    if (multi_) spoof_.add_signature_alt(c.key, R, m, c.cn0, now(), clean);
+                    return;
+                }
         spoof_.add_signature(c.key, R, m, c.cn0, now(), clean);
         kp::Talker t;
         t.id = gnss::sat_name(c.key);
@@ -746,7 +785,35 @@ private:
             }
         }
         consistent_times(mch);
+        // (every system's satellites, for the checks across systems: before the one-direction
+        // PRNs and the second-signal systems leave the fix)
+        const std::vector<gnss::Meas> all = multi_ ? meas_ : std::vector<gnss::Meas>{};
         drop_alike();
+        // the start of the fix's iteration: the last fix carried on (nr: none without a time)
+        double guess = 0;
+        const gnss::Vec3* pg = nullptr;
+        if (have_fix_ && nr < 1e299) {
+            const double ds = (nr - fix_n_) / gnss::FS;
+            guess = gnss::wrap_week(fix_.t_rx + ds * (1 - fix_.drift_hz / gnss::L1_HZ));
+            if (guess < 0) guess += gnss::WEEK_S;
+            pg = &fix_.pos;
+        }
+        // beside other systems: each system's own position (a system far from the station's /
+        // the others' leaves the fix) - xsys.cpp
+        if (multi_) {
+            xh_.clear();
+            xc_.positions(all, rx_.ctx.iu, guess, pg, station(), fixes_ == 0, &xh_);
+            for (const auto& h : xh_) spoof_.hint(h, now());
+            std::vector<gnss::Meas> keep;
+            for (const auto& q : meas_)
+                if (!xc_.left_out(q.sys)) keep.push_back(q);
+            if (keep.size() < meas_.size() && enough(keep)) {
+                meas_ = keep;
+                host.event(xc_.left_out_names() + std::string(xc_.left_out_names().empty() ? "QZSS" : "") +
+                               " left out of the fix: its own position / time disagrees with the others' (spoofed?)",
+                           60);
+            }
+        }
         // before a fix: the receiver oscillator's offset from the satellites
         // with an ephemeris and the station's location (their Doppler is known
         // there) - the acquisition then searches +-5 kHz instead of +-10
@@ -775,19 +842,22 @@ private:
                                     : std::string("No fix: fewer than 4 satellites with an ephemeris"),
                            0.0);
             }
+            // beside other systems / in a band of its own: the time at the station's location from
+            // the satellites there are, their ranges against each other there - xsys.cpp
+            if (multi_ && st && !meas_.empty() && nr < 1e299) {
+                set_bcast(meas_[0].t_gps());
+                xh_.clear();
+                xc_.timing(meas_, rx_.ctx.iu, st, nr, now(), need, &xh_);
+                for (const auto& h : xh_) spoof_.hint(h, now());
+            } else {
+                xc_.no_timing();
+            }
             return;
-        }
-        double guess = 0;
-        const gnss::Vec3* pg = nullptr;
-        if (have_fix_) {
-            const double ds = (nr - fix_n_) / gnss::FS;
-            guess = gnss::wrap_week(fix_.t_rx + ds * (1 - fix_.drift_hz / gnss::L1_HZ));
-            if (guess < 0) guess += gnss::WEEK_S;
-            pg = &fix_.pos;
         }
         gnss::Fix f;
         if (!gnss::solve(meas_, rx_.ctx.iu, guess, pg, &f) || f.used < 4 || f.pdop > 50 || !std::isfinite(f.lat)) {
             if (have_fix_ && now() - rx_.time_of(fix_n_) > 10) have_fix_ = false;
+            xc_.no_timing();
             return;
         }
         const bool first = !have_fix_ && fixes_ == 0;
@@ -812,6 +882,13 @@ private:
         if (f.have_vel) rx_.clock_hz = f.drift_hz;
         if (f.excluded)
             host.event("RAIM: " + gnss::sat_name(f.excluded) + fmt(" left out of the fix (residual %.0f m)", f.excluded_resid), 60);
+        // beside other systems: each system's time against the others' and the broadcast offsets
+        if (multi_) {
+            set_bcast(f.t_rx);
+            xh_.clear();
+            xc_.times(f, meas_, all, rx_.ctx.iu, now(), &xh_);
+            for (const auto& h : xh_) spoof_.hint(h, now());
+        }
     }
 
     // the broadcast GST - GPST (GGTO, I/NAV word 10: A0G + A1G (t - t0G), WN0G its 6 week LSBs) at
@@ -825,21 +902,7 @@ private:
         *out = tr.ggto_a0 + tr.ggto_a1 * (t - tr.ggto_t0 + static_cast<double>(dw) * gnss::WEEK_S);
         return true;
     }
-    // the measured Galileo - GPS time against the broadcast GGTO, every fix: off by more than
-    // GGTO_TOL_NS for GGTO_RUN fixes in a row - one system's signals carry a time the other's don't
-    // agree with (a spoofer faking one of them) - a hint. (Receiver delays: a few ns, the generator's
-    // BOC vs C/A +2..+4)
-    static constexpr double GGTO_TOL_NS = 300;
-    static constexpr int GGTO_RUN = 10;
-    int ggto_bad_ = 0;
-    void ggto_check(double diff_ns) {
-        if (std::fabs(diff_ns) <= GGTO_TOL_NS) {
-            ggto_bad_ = 0;
-            return;
-        }
-        if (++ggto_bad_ >= GGTO_RUN)
-            spoof_.hint({"ggto", 0, 1, fmt("Galileo - GPS time %+.0f ns off the broadcast GGTO (one system's time disagrees)", diff_ns)}, now());
-    }
+    // (the measured offsets against the broadcast ones - GGTO's among them: xsys.cpp, XCheck::times)
 
     // the receiver's GST estimate for the OSNMA time-synchronisation rule: the PC clock (when
     // pc_clock is on) or an AUTHENTICATED Galileo fix, else unknown (NaN). GST = GPS time minus
@@ -1028,10 +1091,12 @@ private:
                                fmt(" time %+.1f ns", off_ns);
                         if (g == gnss::clock_group(gnss::Sys::GAL) && f.ref_group == 0) {
                             double ggto = NAN;
-                            if (ggto_at(f.t_rx, &ggto)) {
-                                isb += fmt(" (GGTO broadcast %+.1f ns)", ggto * 1e9);
-                                ggto_check(off_ns - ggto * 1e9);
-                            }
+                            if (ggto_at(f.t_rx, &ggto)) isb += fmt(" (GGTO broadcast %+.1f ns)", ggto * 1e9);
+                        } else if (f.ref_group == 0 && (g == 2 || g == 4)) {
+                            // (BeiDou's BGTO / A0GPS, NavIC's MT26 / MT17)
+                            const gnss::TimeRefs& tr = rx_.ctx.tr;
+                            if (g == 2 && tr.bdgp) isb += fmt(" (broadcast %+.1f ns)", tr.bdgp_a0 * 1e9);
+                            if (g == 4 && tr.irgp) isb += fmt(" (broadcast %+.1f ns)", tr.irgp_a0 * 1e9);
                         }
                     }
                 host.fact("Receiver clock", fmt("%+.3f ppm", f.drift_hz / gnss::L1_HZ * 1e6) + fmt(" (%+.0f Hz at L1)", f.drift_hz) + isb);
@@ -1096,6 +1161,15 @@ private:
             host.fact("Anti-jam", aj);
         }
         for (const auto& [k, v] : spoof_.facts()) host.fact(k, v);
+        // the cross-system / cross-signal checks' (beside other systems; cleared when they go)
+        if (multi_) {
+            for (const auto& [k, v] : xc_.facts()) host.fact(k, v);
+            xfacts_ = true;
+        } else if (xfacts_) {
+            for (const auto& [k, v] : xc_.facts()) host.fact(k, "");
+            host.fact("C/N0 per system", "");
+            xfacts_ = false;
+        }
         for (const auto& [k, v] : osnma_facts_) host.fact(k, v);   // Galileo OSNMA (nav_inav.cpp)
         // jammer / spoofer talkers
         for (const auto& t : mon_.talkers()) host.talker(t);

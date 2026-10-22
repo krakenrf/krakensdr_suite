@@ -1,0 +1,792 @@
+// Cross-system and cross-signal spoofing checks (xsys.hpp)
+
+#include "xsys.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+
+namespace gnss {
+
+// (a namespace of the file's own inside the anonymous one: see spoof.cpp)
+namespace {
+namespace xsys_impl {
+
+std::string fmt(const char* f, double v) {
+    char b[160];
+    snprintf(b, sizeof b, f, v);
+    return b;
+}
+double median(std::vector<double> v) {
+    if (v.empty()) return 0;
+    std::nth_element(v.begin(), v.begin() + static_cast<long>(v.size() / 2), v.end());
+    return v[v.size() / 2];
+}
+// a distance as the facts give them
+std::string dist_txt(double m) { return m >= 2000 ? fmt("%.1f km", m / 1000) : fmt("%.0f m", m); }
+// a time offset: ns under 10 us, else us / ms / s
+std::string dt_txt(double s) {
+    const double a = std::fabs(s);
+    if (a < 10e-6) return fmt("%+.0f ns", s * 1e9);
+    if (a < 10e-3) return fmt("%+.2f us", s * 1e6);
+    if (a < 1) return fmt("%+.2f ms", s * 1e3);
+    return fmt("%+.1f s", s);
+}
+// the clock group's own broadcast offset name (system time - GPS time)
+const char* bcast_name(int g) {
+    switch (g) {
+    case 1: return "GGTO";
+    case 2: return "BeiDou - GPS offset (BGTO / A0GPS)";
+    case 3: return "tau_GPS";
+    case 4: return "NavIC - GPS offset (MT26 / MT17)";
+    default: return "offset";
+    }
+}
+
+constexpr double TIME_TOL_S = 300e-9;   // an offset this far from the broadcast one ...
+constexpr int TIME_RUN = 10;            // ... in this many fixes in a row (GPS / Galileo receiver delays: a few ns;
+                                        // the generator's BOC vs C/A +2..+4)
+constexpr double STEP_MIN_S = 150e-9;   // a step of a system's offset: at least this and 8 MAD of its last fixes
+constexpr double STEP_HOLD_S = 120;     // its finding held this long
+constexpr int POS_RUN = 3;              // a system's own position far this many seconds in a row: flagged, left out
+constexpr int POS_CLEAR = 5;            // ... near again this many: back
+constexpr double TM_TOL_M = 300;        // the station's ranges: a residual this far (the height unknown: x 2)
+constexpr int TM_RUN = 3;
+constexpr double JUMP_S = 1e-6, JUMP_PER_S2 = 5e-9;   // the timing solution's step limit (+ x the gap's seconds squared)
+constexpr double CODE_TOL_S = 300e-9;   // C/A vs L1C code phase (the same satellite clock: a few ns apart)
+constexpr double DOP_TOL_HZ = 10;       // their Dopplers (one carrier, both PLL-tracked: < 1 Hz)
+constexpr double DIR_RHO = 0.5;         // their spatial signatures |u^H u2|^2 at least this
+constexpr int SIG_RUN = 5;
+constexpr double L1C_MISS_S = 90;       // a satellite that sends L1C without it this long (C/A strong, slots free)
+
+// a measurement's pseudorange residual at a known position P (m, before the receiver
+// clock): pr - (range - satellite clock + atmosphere), pr from the receive time t_rx (GPS s
+// of week); *sin_el = sin(elevation), *dop_m = its Doppler's range rate residual for a
+// receiver standing still (m/s: -lambda f - v_sat . u = lambda_L1 x the oscillator's offset)
+bool resid_at(const Meas& q, const Vec3& P, double lat, double lon, double h, const IonoUtc& iu, double t_rx, double* r, double* sin_el,
+              double* el_deg, double* dop_m) {
+    if (!q.eph) return false;
+    double dt = 0;
+    Vec3 p, v;
+    sat_pos(*q.eph, q.t_tx, &p, &dt);
+    sat_pos(*q.eph, q.t_tx - dt, &p, &dt, &v);
+    double pr = C * wrap_week(t_rx - q.t_gps());
+    if (q.corrected()) {
+        p = p + q.dsat;
+        dt += q.dclk_s;
+        pr += q.dpr_m;
+    }
+    const double rho0 = norm(p - P);
+    const double th = OMEGA_E * rho0 / C;
+    const Vec3 s{std::cos(th) * p.x + std::sin(th) * p.y, -std::sin(th) * p.x + std::cos(th) * p.y, p.z};
+    const Vec3 d = s - P;
+    const double rho = norm(d);
+    double az, el;
+    az_el(P, s, &az, &el);
+    double corr;
+    if (std::isfinite(q.iono_m)) corr = q.iono_m + tropo_m(el, h);
+    else corr = C * klobuchar(iu, lat, lon, az, std::max(el, 0.0), t_rx) * q.iono_scale + tropo_m(el, h);
+    *r = pr - (rho - C * dt + corr);
+    *sin_el = std::sin(el * M_PI / 180);
+    *el_deg = el;
+    const Vec3 u = (1.0 / rho) * d;
+    *dop_m = -q.lambda * q.doppler - dot(v, u);
+    return std::isfinite(*r);
+}
+
+}  // namespace xsys_impl
+}  // namespace
+
+void XCheck::reset() {
+    sf_ = {};
+    out_.fill(false);
+    h_known_ = false;
+    gt_ = {};
+    qz_bad_ = 0;
+    qz_out_ = false;
+    qz_off_ = NAN;
+    tm_ = tm_prev_ = Timing{};
+    tm_prev_t_ = -1e9;
+    kp_bad_.clear();
+    pend_t_ = jump_t_ = -1e9;
+    pairs_.clear();
+    l1c_seen_.clear();
+    l1c_miss_.clear();
+    sig_fact_.clear();
+}
+
+std::string XCheck::left_out_names() const {
+    std::string s;
+    for (int i = 0; i < NUM_SYS; i++)
+        if (out_[static_cast<size_t>(i)]) s += (s.empty() ? "" : ", ") + std::string(sys_name(static_cast<Sys>(i)));
+    return s;
+}
+
+// ---- POSITION ----
+
+void XCheck::positions(const std::vector<Meas>& meas, const IonoUtc& iu, double t_guess, const Vec3* pg, const double* st, bool first,
+                       std::vector<SpoofHint>* out) {
+    using namespace xsys_impl;
+    std::array<int, NUM_SYS> n{};
+    for (const auto& q : meas) n[static_cast<size_t>(q.sys)]++;
+    int systems = 0;
+    for (int c : n) systems += c > 0;
+    for (int s = 0; s < NUM_SYS; s++) {
+        SysFix& f = sf_[static_cast<size_t>(s)];
+        f.ok = false;
+        f.far = false;
+        f.n = n[static_cast<size_t>(s)];
+        f.dist = f.spread = -1;
+    }
+    if (systems < 2) {
+        for (auto& f : sf_) {
+            f.far_n = f.near_n = 0;
+            f.flagged = false;
+        }
+        out_.fill(false);
+        return;
+    }
+    // each system with >= 4 satellites solved alone
+    for (int s = 0; s < NUM_SYS; s++) {
+        SysFix& f = sf_[static_cast<size_t>(s)];
+        if (f.n < 4) continue;
+        std::vector<Meas> m;
+        for (const auto& q : meas)
+            if (static_cast<int>(q.sys) == s) m.push_back(q);
+        Fix fx;
+        if (!solve(m, iu, t_guess, pg, &fx) || fx.used < 4 || fx.pdop > 50 || !std::isfinite(fx.lat)) continue;
+        f.ok = true;
+        f.pos = fx.pos;
+        f.lat = fx.lat;
+        f.lon = fx.lon;
+        f.h = fx.h;
+        f.hdop = fx.hdop;
+        f.t_rx = fx.t_rx;
+    }
+    auto tol_of = [&](const SysFix& f) { return std::max(pos_tol_m, 30 * f.hdop); };
+    // the reference: the station's location; without it the systems' own fixes - a system
+    // apart from two others that agree with each other
+    Vec3 P;
+    bool have_p = false, p_h_known = h_known_;
+    double plat = 0, plon = 0, ph = h_known_ ? h_ : 0;
+    if (st) {
+        plat = st[0];
+        plon = st[1];
+        for (int s = 0; s < NUM_SYS; s++) {
+            SysFix& f = sf_[static_cast<size_t>(s)];
+            if (!f.ok) continue;
+            f.dist = ground_dist_m(st[0], st[1], f.lat, f.lon);
+            f.far = f.dist > tol_of(f);
+        }
+        P = lla_to_ecef(plat, plon, ph);
+        have_p = true;
+    } else {
+        for (int s = 0; s < NUM_SYS; s++) {
+            SysFix& f = sf_[static_cast<size_t>(s)];
+            if (!f.ok) continue;
+            // two other systems agreeing with each other, this one far from both
+            std::vector<int> o;
+            for (int k = 0; k < NUM_SYS; k++)
+                if (k != s && sf_[static_cast<size_t>(k)].ok) o.push_back(k);
+            for (size_t a = 0; a < o.size() && !f.far; a++)
+                for (size_t b = a + 1; b < o.size() && !f.far; b++) {
+                    const SysFix &A = sf_[static_cast<size_t>(o[a])], &B = sf_[static_cast<size_t>(o[b])];
+                    const double ab = ground_dist_m(A.lat, A.lon, B.lat, B.lon);
+                    const double da = ground_dist_m(f.lat, f.lon, A.lat, A.lon), db = ground_dist_m(f.lat, f.lon, B.lat, B.lon);
+                    if (ab <= std::max(tol_of(A), tol_of(B)) && da > std::max(tol_of(f), tol_of(A)) && db > std::max(tol_of(f), tol_of(B))) {
+                        f.far = true;
+                        f.dist = std::min(da, db);
+                    }
+                }
+        }
+        // the position of the systems that agree (not far; two or more of them agreeing with
+        // each other - one alone might be the faked one): the others' clock-only check below
+        int k = 0;
+        bool agree = true;
+        Vec3 acc;
+        for (int s = 0; s < NUM_SYS; s++) {
+            const SysFix& f = sf_[static_cast<size_t>(s)];
+            if (!f.ok || f.far) continue;
+            for (int q = 0; q < s; q++) {
+                const SysFix& o = sf_[static_cast<size_t>(q)];
+                if (o.ok && !o.far && ground_dist_m(f.lat, f.lon, o.lat, o.lon) > std::max(tol_of(f), tol_of(o))) agree = false;
+            }
+            acc = acc + f.pos;
+            k++;
+            ph = f.h;
+        }
+        if (k >= 2 && agree && k < systems) {
+            P = (1.0 / k) * acc;
+            ecef_to_lla(P, &plat, &plon, &ph);
+            have_p = true;
+            p_h_known = true;
+        }
+    }
+    // a system with 2-3 satellites: its own clock at that position - its ranges' spread
+    if (have_p) {
+        double tmax = -1e30;
+        for (const auto& q : meas) tmax = std::max(tmax, q.t_gps());
+        const double trx = t_guess > 0 ? t_guess : tmax + 0.075;
+        for (int s = 0; s < NUM_SYS; s++) {
+            SysFix& f = sf_[static_cast<size_t>(s)];
+            if (f.ok || f.n < 2) continue;
+            std::vector<double> r;
+            for (const auto& q : meas) {
+                if (static_cast<int>(q.sys) != s) continue;
+                double x, se, el, dm;
+                if (resid_at(q, P, plat, plon, ph, iu, trx, &x, &se, &el, &dm)) r.push_back(x);
+            }
+            if (r.size() < 2) continue;
+            double mean = 0;
+            for (double x : r) mean += x / static_cast<double>(r.size());
+            double sp = 0;
+            for (double x : r) sp = std::max(sp, std::fabs(x - mean));
+            f.spread = sp;
+            f.far = sp > pos_tol_m * (p_h_known ? 1 : 2);
+        }
+    }
+    // every system far from the station: the whole sky faked, or the station's location
+    // wrong - the fix's own check says so; none is singled out
+    int eval = 0, far = 0;
+    for (const auto& f : sf_)
+        if (f.ok || f.spread >= 0) {
+            eval++;
+            far += f.far;
+        }
+    if (far == eval)
+        for (auto& f : sf_) f.far = false;
+    // hysteresis -> flagged (left out of the fix; an own fix far before the first fix at once - it
+    // would pull that fix: a QZSS-spoofed sky's first fix was 6 km under the ground. A clock-only
+    // spread then only far beyond the limit: the station's height isn't known yet)
+    for (int s = 0; s < NUM_SYS; s++) {
+        SysFix& f = sf_[static_cast<size_t>(s)];
+        if (f.far) {
+            f.far_n++;
+            f.near_n = 0;
+            if (f.far_n >= (first && (f.ok || f.spread > 5 * pos_tol_m) ? 1 : POS_RUN)) f.flagged = true;
+        } else {
+            f.far_n = 0;
+            if (f.flagged && (f.ok || f.spread >= 0) && ++f.near_n >= POS_CLEAR) f.flagged = false;
+            if (!f.n) f.flagged = false;
+        }
+        out_[static_cast<size_t>(s)] = f.flagged;
+    }
+    // the findings
+    for (int s = 0; s < NUM_SYS; s++) {
+        const SysFix& f = sf_[static_cast<size_t>(s)];
+        if (!f.flagged || !f.far) continue;
+        std::string others;
+        for (int k = 0; k < NUM_SYS; k++) {
+            const SysFix& o = sf_[static_cast<size_t>(k)];
+            if (k == s || !o.ok || o.far) continue;
+            others += (others.empty() ? "" : ", ") + std::string(sys_name(static_cast<Sys>(k))) + "'s " +
+                      (st ? dist_txt(ground_dist_m(st[0], st[1], o.lat, o.lon)) : std::string("agreeing"));
+        }
+        const std::string nm = sys_name(static_cast<Sys>(s));
+        std::string txt;
+        if (f.ok)
+            txt = nm + "'s own fix (" + std::to_string(f.n) + " satellites) is " + dist_txt(f.dist) +
+                  (st ? " from the station's location" : " from the other systems' fixes") + (others.empty() ? "" : " (" + others + ")");
+        else
+            txt = nm + "'s " + std::to_string(f.n) + " satellites' ranges disagree by " + dist_txt(f.spread) + " at " +
+                  (st ? "the station's location" : "the other systems' position") + " (its own clock; too few for a fix of its own)";
+        txt += " - its signals are not the satellites' (left out of the fix)";
+        out->push_back({"xpos|" + nm, 0, 3, txt});
+    }
+    // without the station: two systems' own fixes apart, nothing to tell which
+    if (!st) {
+        std::vector<int> ok;
+        for (int s = 0; s < NUM_SYS; s++)
+            if (sf_[static_cast<size_t>(s)].ok) ok.push_back(s);
+        if (ok.size() == 2) {
+            const SysFix &A = sf_[static_cast<size_t>(ok[0])], &B = sf_[static_cast<size_t>(ok[1])];
+            const double d = ground_dist_m(A.lat, A.lon, B.lat, B.lon);
+            if (d > std::max(tol_of(A), tol_of(B)))
+                out->push_back({"xpos2", 0, 2,
+                                std::string(sys_name(static_cast<Sys>(ok[0]))) + "'s and " + sys_name(static_cast<Sys>(ok[1])) + "'s own fixes " +
+                                    dist_txt(d) + " apart - one system's signals faked (the station's location would tell which)"});
+        }
+    }
+}
+
+// ---- TIME ----
+
+void XCheck::offset(int g, int ref, double off, double t, std::vector<SpoofHint>* out) {
+    using namespace xsys_impl;
+    GroupTime& G = gt_[static_cast<size_t>(g)];
+    if (G.ref != ref) {
+        G.hist.clear();
+        G.ref = ref;
+        G.bad_n = 0;
+    }
+    G.last = off;
+    G.hist.push_back({t, off});
+    while (G.hist.size() > 60 || (!G.hist.empty() && t - G.hist.front().first > 120)) G.hist.pop_front();
+    const double bg = bcast[static_cast<size_t>(g)], br = ref == 0 ? 0.0 : bcast[static_cast<size_t>(ref)];
+    G.diff = NAN;
+    if (!std::isfinite(bg) || !std::isfinite(br)) {
+        G.bad_n = 0;
+        return;
+    }
+    G.diff = off - (bg - br);
+    G.bad_n = std::fabs(G.diff) > TIME_TOL_S ? G.bad_n + 1 : 0;
+    if (G.bad_n < TIME_RUN) return;
+    const int w = std::fabs(G.diff) >= 1e-6 ? 2 : 1;
+    if (g == 1 && ref == 0 && std::fabs(G.diff) < 1e-6)   // (Galileo's as it was)
+        out->push_back({"ggto", 0, 1, fmt("Galileo - GPS time %+.0f ns off the broadcast GGTO (one system's time disagrees)", G.diff * 1e9)});
+    else
+        out->push_back({std::string("xtime|") + clock_group_name(g), 0, w,
+                        std::string(clock_group_name(g)) + " - " + clock_group_name(ref) + " time " + dt_txt(G.diff) + " off the broadcast " +
+                            (ref == 0 ? bcast_name(g) : "offsets") + " (one system's time disagrees)"});
+}
+
+// a step of a group's offset: its last 3 fixes all beyond the earlier ones' median, together
+void XCheck::steps(double t) {
+    using namespace xsys_impl;
+    std::array<double, NUM_CLK> step{};
+    std::array<bool, NUM_CLK> stepped{};
+    int ref = -1, present = 0;
+    for (int g = 0; g < NUM_CLK; g++) {
+        GroupTime& G = gt_[static_cast<size_t>(g)];
+        if (G.hist.empty() || t - G.hist.back().first > 2) continue;
+        present++;
+        ref = G.ref;
+        if (G.hist.size() < 13) continue;
+        std::vector<double> base, last;
+        for (size_t i = 0; i < G.hist.size(); i++) (i + 3 < G.hist.size() ? base : last).push_back(G.hist[i].second);
+        if (base.size() > 30) base.erase(base.begin(), base.end() - 30);
+        const double b = median(base);
+        std::vector<double> dev;
+        for (double x : base) dev.push_back(std::fabs(x - b));
+        const double thr = std::max(STEP_MIN_S, 8 * 1.4826 * median(dev));
+        bool all = true;
+        int sgn = 0;
+        double lo = 1e30, hi = -1e30;
+        for (double x : last) {
+            const double d = x - b;
+            all = all && std::fabs(d) > thr && (sgn == 0 || (d > 0) == (sgn > 0));
+            sgn = d > 0 ? 1 : -1;
+            lo = std::min(lo, x);
+            hi = std::max(hi, x);
+        }
+        if (!all || hi - lo > thr / 2) continue;
+        stepped[static_cast<size_t>(g)] = true;
+        step[static_cast<size_t>(g)] = median(last) - b;
+    }
+    if (ref < 0) return;
+    // every other group (two or more) stepped alike against the reference: the reference's time stepped
+    std::vector<int> st;
+    for (int g = 0; g < NUM_CLK; g++)
+        if (stepped[static_cast<size_t>(g)]) st.push_back(g);
+    if (st.empty()) return;
+    bool alike = st.size() >= 2 && static_cast<int>(st.size()) == present;
+    for (size_t i = 1; i < st.size(); i++)
+        alike = alike && std::fabs(step[static_cast<size_t>(st[i])] - step[static_cast<size_t>(st[0])]) <=
+                             std::max(100e-9, 0.2 * std::fabs(step[static_cast<size_t>(st[0])]));
+    std::string txt;
+    if (alike) {
+        std::string names;
+        for (int g : st) names += (names.empty() ? "" : ", ") + std::string(clock_group_name(g));
+        txt = std::string(clock_group_name(ref)) + "'s time stepped " + dt_txt(-step[static_cast<size_t>(st[0])]) + fmt(" at %.0f s", t) +
+              " against " + names + " (steady among themselves): " + clock_group_name(ref) + "'s signals' time changed (faked?)";
+    }
+    for (int g : st) {
+        GroupTime& G = gt_[static_cast<size_t>(g)];
+        if (!alike) {
+            G.step_txt = std::string(clock_group_name(g)) + " - " + clock_group_name(ref) + " time stepped " + dt_txt(step[static_cast<size_t>(g)]) +
+                         fmt(" at %.0f s", t) +
+                         (present >= 2 ? " while the other systems' stayed: " + std::string(clock_group_name(g)) + "'s signals' time changed (faked?)"
+                                       : std::string(": one of the two systems' time changed (faked?)"));
+        } else {
+            G.step_txt = txt;
+        }
+        G.step = step[static_cast<size_t>(g)];
+        G.step_t = t;
+        // the new level is the base from now on
+        while (G.hist.size() > 3) G.hist.pop_front();
+    }
+}
+
+// the steps' findings, held STEP_HOLD_S (one per text: a reference's step names every group alike)
+void XCheck::step_hints(double t, std::vector<SpoofHint>* out) const {
+    using namespace xsys_impl;
+    std::vector<std::string> told;
+    for (const auto& G : gt_) {
+        if (t - G.step_t >= STEP_HOLD_S || G.step_txt.empty()) continue;
+        if (std::find(told.begin(), told.end(), G.step_txt) != told.end()) continue;
+        told.push_back(G.step_txt);
+        out->push_back({"xstep|" + G.step_txt, 0, 2, G.step_txt});
+    }
+}
+
+void XCheck::times(const Fix& f, const std::vector<Meas>& meas, const std::vector<Meas>& all, const IonoUtc& iu, double t,
+                   std::vector<SpoofHint>* out) {
+    using namespace xsys_impl;
+    note_height(f.h);
+    tm_.ok = false;
+    const int ref = f.ref_group;
+    // the systems in the reference's clock group changed (one left out, back): the offsets' history
+    // starts over - it moves that clock (QZSS 3.9 us off, left out: Galileo's and BeiDou's offsets
+    // to GPS "stepped" 0.9 / 1.1 us). (Another group leaving the fix goes on by its own fix)
+    {
+        int mask = 1 << (8 + ref);
+        for (int s = 0; s < NUM_SYS; s++)
+            if (f.used_sys[static_cast<size_t>(s)] && clock_group(static_cast<Sys>(s)) == ref) mask |= 1 << s;
+        if (mask != comp_)
+            for (auto& G : gt_) G.hist.clear();
+        comp_ = mask;
+    }
+    for (int g = 0; g < NUM_CLK; g++) {
+        if (g == ref) continue;
+        if (f.group_on[static_cast<size_t>(g)]) {
+            offset(g, ref, -f.isb_s[static_cast<size_t>(g)], t, out);
+            continue;
+        }
+        // a system not in the fix (left out: its position, its PRNs from one direction or with
+        // second signals): its own fix's time against the fix's
+        for (int s = 0; s < NUM_SYS; s++)
+            if (clock_group(static_cast<Sys>(s)) == g && sf_[static_cast<size_t>(s)].ok) {
+                offset(g, ref, wrap_week(sf_[static_cast<size_t>(s)].t_rx - f.t_rx), t, out);
+                break;
+            }
+    }
+    // QZSS runs on GPS time (QZSST = GPST): its satellites' mean residual at the fix's position and
+    // GPS time (in the fix or left out of it: all = the measurements before the exclusions)
+    {
+        int ngps = 0;
+        std::vector<double> rq;
+        for (const auto& q : meas)
+            if (q.used && q.sys == Sys::GPS) ngps++;
+        for (const auto& q : all) {
+            double r, se, el, dm;
+            if (q.sys == Sys::QZSS && resid_at(q, f.pos, f.lat, f.lon, f.h, iu, f.t_rx, &r, &se, &el, &dm)) rq.push_back(r);
+        }
+        qz_off_ = NAN;
+        if (ngps >= 5 && !rq.empty() && f.ref_group == 0) {
+            double s = 0;
+            for (double x : rq) s += x / static_cast<double>(rq.size());
+            qz_off_ = s / C;
+            qz_bad_ = std::fabs(qz_off_) > TIME_TOL_S ? qz_bad_ + 1 : 0;
+            // (left out from 1 us on: its satellites would pull the GPS group's clock)
+            qz_out_ = qz_bad_ >= TIME_RUN && std::fabs(qz_off_) >= 1e-6;
+            if (qz_bad_ >= TIME_RUN)
+                out->push_back({"xtime|QZSS", 0, std::fabs(qz_off_) >= 1e-6 ? 2 : 1,
+                                "QZSS time " + dt_txt(qz_off_) + " off GPS time (its satellites' mean residual; QZSST = GPST) - one system's time disagrees" +
+                                    (qz_out_ ? " (left out of the fix)" : "")});
+        } else {
+            qz_bad_ = 0;
+            qz_out_ = false;
+        }
+    }
+    steps(t);
+    step_hints(t, out);
+}
+
+// ---- known-position TIMING ----
+
+void XCheck::timing(std::vector<Meas>& meas, const IonoUtc& iu, const double* st, double n_rx, double t, int need,
+                    std::vector<SpoofHint>* out) {
+    using namespace xsys_impl;
+    tm_ = Timing{};
+    if (!st || meas.empty()) return;
+    const double ph = h_known_ ? h_ : 0;
+    const Vec3 P = lla_to_ecef(st[0], st[1], ph);
+    double tmax = -1e30;
+    for (const auto& q : meas) tmax = std::max(tmax, q.t_gps());
+    const double trx = tmax + 0.075;
+    const size_t n = meas.size();
+    std::vector<double> r(n, NAN), se(n, 0), el(n, 0), dm(n, NAN);
+    std::vector<char> ok(n, 0);
+    for (size_t i = 0; i < n; i++) ok[i] = resid_at(meas[i], P, st[0], st[1], ph, iu, trx, &r[i], &se[i], &el[i], &dm[i]) && el[i] > -5;
+    // each clock group's clock (the height too with 3+ satellites when it isn't known)
+    std::array<double, NUM_CLK> b{};
+    std::array<int, NUM_CLK> ng{};
+    std::vector<double> e(n, 0);
+    for (int g = 0; g < NUM_CLK; g++) {
+        std::vector<size_t> ix;
+        for (size_t i = 0; i < n; i++)
+            if (ok[i] && clock_group(meas[i].sys) == g) ix.push_back(i);
+        ng[static_cast<size_t>(g)] = static_cast<int>(ix.size());
+        if (ix.empty()) continue;
+        double sw = 0, sx = 0, sy = 0, sxx = 0, sxy = 0, lo = 1, hi = -1;
+        for (size_t i : ix) {
+            const double w = el[i] >= 30 ? 1.0 : std::max(0.15, se[i] / 0.5);
+            sw += w;
+            sx += w * se[i];
+            sy += w * r[i];
+            sxx += w * se[i] * se[i];
+            sxy += w * se[i] * r[i];
+            lo = std::min(lo, se[i]);
+            hi = std::max(hi, se[i]);
+        }
+        double bb = sy / sw, c = 0;
+        const double den = sw * sxx - sx * sx;
+        if (!h_known_ && ix.size() >= 3 && hi - lo >= 0.3 && std::fabs(den) > 1e-9) {
+            c = (sw * sxy - sx * sy) / den;
+            bb = (sy - c * sx) / sw;
+        }
+        b[static_cast<size_t>(g)] = bb;
+        for (size_t i : ix) e[i] = r[i] - bb - c * se[i];
+    }
+    int ref = -1, groups = 0, cnt = 0;
+    for (int g = 0; g < NUM_CLK; g++)
+        if (ng[static_cast<size_t>(g)]) {
+            groups++;
+            cnt += ng[static_cast<size_t>(g)];
+            if (ref < 0) ref = g;
+        }
+    if (ref < 0) return;
+    tm_.ok = true;
+    tm_.n = cnt;
+    tm_.groups = groups;
+    tm_.need = need;
+    tm_.n_rx = n_rx;
+    tm_.t_rx = trx - b[static_cast<size_t>(ref)] / C;
+    {
+        std::string s;
+        for (int g = 0; g < NUM_CLK; g++)
+            if (ng[static_cast<size_t>(g)])
+                s += (s.empty() ? "" : ", ") + std::string(clock_group_name(g)) + " " + std::to_string(ng[static_cast<size_t>(g)]);
+        tm_.sys = s;
+    }
+    double ss = 0;
+    for (size_t i = 0; i < n; i++)
+        if (ok[i]) {
+            ss += e[i] * e[i];
+            if (std::fabs(e[i]) > std::fabs(tm_.worst_m) || tm_.worst.empty()) {
+                tm_.worst_m = e[i];
+                tm_.worst = sat_name(meas[i].key);
+            }
+        }
+    tm_.rms = std::sqrt(ss / std::max(1, cnt));
+    // the oscillator from the Dopplers (the station standing still)
+    {
+        std::vector<double> d;
+        for (size_t i = 0; i < n; i++)
+            if (ok[i] && std::isfinite(dm[i])) d.push_back(dm[i] / LAMBDA);
+        if (!d.empty()) {
+            tm_.drift = median(d);
+            tm_.have_drift = true;
+        }
+    }
+    // the ranges' consistency: a group's 2+ satellites (a spoofed one's range is off)
+    const double tol = TM_TOL_M * (h_known_ ? 1 : 2);
+    for (int g = 0; g < NUM_CLK; g++) {
+        if (ng[static_cast<size_t>(g)] < 2) continue;
+        size_t w = n;
+        for (size_t i = 0; i < n; i++)
+            if (ok[i] && clock_group(meas[i].sys) == g && (w == n || std::fabs(e[i]) > std::fabs(e[w]))) w = i;
+        if (w == n) continue;
+        const int key = meas[w].key;
+        // (counted per group: which satellite is the worst may change from second to second)
+        int& bad = kp_bad_[-1 - g];
+        if (std::fabs(e[w]) <= tol) {
+            bad = 0;
+            continue;
+        }
+        if (++bad < TM_RUN) continue;
+        std::string txt;
+        if (ng[static_cast<size_t>(g)] == 2) {
+            std::string other;
+            for (size_t i = 0; i < n; i++)
+                if (ok[i] && i != w && clock_group(meas[i].sys) == g) other = sat_name(meas[i].key);
+            txt = sat_name(key) + " and " + other + ": their ranges disagree by " + dist_txt(2 * std::fabs(e[w])) +
+                  " at the station's location (" + clock_group_name(g) + "'s own clock";
+        } else {
+            txt = sat_name(key) + "'s range " + dist_txt(std::fabs(e[w])) + (e[w] > 0 ? " long" : " short") + " against the other " +
+                  clock_group_name(g) + " satellites' at the station's location (their own clock";
+        }
+        txt += fmt("; no fix: %.0f satellites needed) - a spoofed satellite, or the station's location wrong", need);
+        out->push_back({std::string("xkp|") + clock_group_name(g), key, 2, txt});
+    }
+    // the other groups' offsets to the reference (against the broadcast ones, steps)
+    for (int g = 0; g < NUM_CLK; g++)
+        if (g != ref && ng[static_cast<size_t>(g)]) offset(g, ref, -(b[static_cast<size_t>(g)] - b[static_cast<size_t>(ref)]) / C, t, out);
+    steps(t);
+    step_hints(t, out);
+    // the time against the sample clock: a step of it (the signals' time changed). Across a
+    // change of the satellites too (a takeover: all of them lost, the counterfeits found) - the
+    // set moves the time by its residuals only (m: ns); the oscillator's drift rate (a TCXO's
+    // 0.01 ppm / s) grows quadratically over a gap
+    if (tm_prev_.ok && t - tm_prev_t_ <= 30) {
+        const double ds = (tm_.n_rx - tm_prev_.n_rx) / FS;
+        const double drift = tm_.have_drift ? tm_.drift : tm_prev_.drift;
+        const double jump = wrap_week(tm_.t_rx - (tm_prev_.t_rx + ds * (1 - drift / L1_HZ)));
+        const double lim = JUMP_S + JUMP_PER_S2 * ds * ds;
+        if (std::fabs(jump) > lim) {
+            pend_jump_ = jump;
+            pend_t_ = t;
+        } else if (t - pend_t_ < 3) {
+            // (the step held: the next second follows from the new time)
+            jump_ = pend_jump_;
+            jump_t_ = t;
+            pend_t_ = -1e9;
+        }
+    }
+    tm_prev_ = tm_;
+    tm_prev_t_ = t;
+    if (t - jump_t_ < STEP_HOLD_S) {
+        const std::string who = clock_group_name(ref);
+        if (std::fabs(jump_) >= 1)
+            out->push_back({"xkp_jump", 0, 2, who + " time jumped " + fmt("%+.1f s", jump_) +
+                                                  " (at the station's location, no fix) - the signal starts over in time: replayed (meaconing), or a recording looping"});
+        else
+            out->push_back({"xkp_jump", 0, 2, who + " time jumped " + dt_txt(jump_) +
+                                                  " between seconds (at the station's location, no fix) - its signals' time changed (faked?)"});
+    }
+}
+
+// ---- cross-SIGNAL ----
+
+void XCheck::signals(const Receiver& rx, const Spoof& sp, double t, std::vector<SpoofHint>* out) {
+    using namespace xsys_impl;
+    std::map<int, const Channel*> rng;                 // the satellite's ranging channel (tracked)
+    std::map<int, std::vector<const Channel*>> other;  // its second signals (L1C, L1S)
+    std::map<int, bool> has_l1c;                       // an L1C channel of it in any state
+    int tracked = 0;
+    bool l1c_now = false;
+    for (const auto& c : rx.ch) {
+        if (c.st == ChState::IDLE) continue;
+        tracked += c.sig != Sig::SBAS_L1;   // (the GEOs have slots beside max_ch)
+        const bool l1c = c.sig == Sig::GPS_L1C || c.sig == Sig::QZS_L1C;
+        if (l1c) has_l1c[c.key] = true;
+        if (c.st != ChState::TRACK) continue;
+        if (c.def->in_pvt) rng[c.key] = &c;
+        else if (l1c || c.sig == Sig::QZS_L1S) other[c.key].push_back(&c);
+        if (l1c && c.locked_ms > 1000) {
+            l1c_now = true;
+            l1c_seen_[c.key] = t;
+        }
+    }
+    int pairs = 0, bad = 0;
+    double wcode = 0, wdop = 0, wrho = 1;
+    for (const auto& [key, v] : other) {
+        auto it = rng.find(key);
+        if (it == rng.end()) continue;
+        const Channel& A = *it->second;
+        if (A.locked_ms < 2000) continue;
+        for (const Channel* B : v) {
+            if (B->ms() < 3000) continue;
+            Pair& p = pairs_[key * 16 + sig_index(B->sig)];
+            p.t = t;
+            pairs++;
+            std::string why;
+            // code phase (C/A vs L1C: the same satellite clock, the codes' epochs together on its
+            // time; not L1S - an SBAS-format signal, its code timing not taken to be the C/A's)
+            if (B->sig != Sig::QZS_L1S && B->locked_ms > 1000) {
+                const double s = (A.t_epoch - B->t_epoch) / FS * B->code_rate / B->chip_hz;
+                double f = s - std::floor(s / 1e-3) * 1e-3;
+                if (f > 0.5e-3) f -= 1e-3;
+                p.code_ns = f * 1e9;
+                p.code_n = std::fabs(f) > CODE_TOL_S ? p.code_n + 1 : 0;
+                wcode = std::max(wcode, std::fabs(f));
+                if (p.code_n >= SIG_RUN) why += (why.empty() ? "" : ", ") + std::string("code ") + dt_txt(f) + " apart";
+            }
+            // Doppler (one carrier: both read the same within a Hz)
+            p.dop_hz = A.doppler_avg() - B->doppler_avg();
+            p.dop_n = std::fabs(p.dop_hz) > DOP_TOL_HZ ? p.dop_n + 1 : 0;
+            wdop = std::max(wdop, std::fabs(p.dop_hz));
+            if (p.dop_n >= SIG_RUN) why += (why.empty() ? "" : ", ") + fmt("Doppler %+.0f Hz apart", p.dop_hz);
+            // the spatial signatures (the array): one antenna sends both
+            p.rho = -1;
+            const SatInfo* si = sp.sat(key);
+            if (si && si->sig_n >= 5 && si->sig2_n >= 5 && si->sig_q >= 0.6 && si->sig2_q >= 0.6 && si->u.size() == si->u2.size() &&
+                !si->u.empty() && t - si->sig_t < 10 && t - si->sig2_t < 10) {
+                cd d = 0;
+                for (size_t k = 0; k < si->u.size(); k++) d += std::conj(si->u[k]) * si->u2[k];
+                p.rho = std::norm(d);
+                wrho = std::min(wrho, p.rho);
+                p.dir_n = p.rho < DIR_RHO ? p.dir_n + 1 : 0;
+                if (p.dir_n >= SIG_RUN) why += (why.empty() ? "" : ", ") + fmt("directions %.2f alike", p.rho);
+            } else {
+                p.dir_n = 0;
+            }
+            if (why.empty()) continue;
+            bad++;
+            out->push_back({"xsig|" + sat_name(key) + "|" + B->def->tag, key, 2,
+                            sat_name(key) + ": its " + B->def->tag + " and its " + A.def->tag + " are not one transmitter's (" + why +
+                                ") - one of the two signals is not the satellite's"});
+        }
+    }
+    for (auto it = pairs_.begin(); it != pairs_.end();) {
+        if (t - it->second.t > 5) it = pairs_.erase(it);
+        else ++it;
+    }
+    // L1C missing on a satellite that sends it (every QZSS satellite; a GPS PRN whose L1C was
+    // tracked this session) while L1C comes from others - a C/A alone: a simulator's, as a rule
+    for (auto it = l1c_miss_.begin(); it != l1c_miss_.end();) {
+        if (!rng.count(it->first) || has_l1c.count(it->first)) it = l1c_miss_.erase(it);
+        else ++it;
+    }
+    for (const auto& [key, A] : rng) {
+        const Sys s = sat_sys(key);
+        if (s != Sys::GPS && s != Sys::QZSS) continue;
+        const Sig l1c = s == Sys::GPS ? Sig::GPS_L1C : Sig::QZS_L1C;
+        const auto& sl = rx.signals();
+        const bool on = !rx.sig_off[static_cast<size_t>(sig_index(l1c))] && std::find(sl.begin(), sl.end(), l1c) != sl.end();
+        const bool sends = s == Sys::QZSS || l1c_seen_.count(key);
+        if (!on || !sends || !l1c_now || has_l1c.count(key) || A->cn0 < 40 || tracked >= rx.max_ch) {
+            l1c_miss_.erase(key);
+            continue;
+        }
+        if (!l1c_miss_.count(key)) l1c_miss_[key] = t;
+        if (t - l1c_miss_[key] < L1C_MISS_S) continue;
+        std::string from;
+        for (const auto& [k2, v2] : other)
+            for (const Channel* c : v2)
+                if ((c->sig == Sig::GPS_L1C || c->sig == Sig::QZS_L1C) && from.size() < 40) from += (from.empty() ? "" : ", ") + sat_name(k2);
+        out->push_back({"xl1c|" + sat_name(key), key, 1,
+                        sat_name(key) + ": no L1C though its " + A->def->tag + fmt(" is at %.0f dB-Hz", A->cn0) +
+                            (s == Sys::QZSS ? " (every QZSS satellite sends L1C)" : " (its L1C was received earlier)") +
+                            (from.empty() ? "" : " and L1C comes from " + from) + " - a signal of the satellite missing (a simulator's C/A alone?)"});
+    }
+    sig_fact_.clear();
+    if (pairs)
+        sig_fact_ = std::to_string(pairs) + (pairs == 1 ? " satellite" : " satellites") + " on two signals: " +
+                    (bad ? std::to_string(bad) + " NOT one transmitter's" : std::string("one transmitter's")) + " (code within " + dt_txt(wcode).substr(1) +
+                    fmt(", Doppler within %.1f Hz", wdop) + (wrho < 1 ? fmt(", directions %.2f+ alike", wrho) : std::string()) + ")";
+}
+
+// ---- facts ----
+
+std::vector<std::pair<std::string, std::string>> XCheck::facts() const {
+    using namespace xsys_impl;
+    std::vector<std::pair<std::string, std::string>> f;
+    // each system's own position
+    {
+        std::string s;
+        for (int i = 0; i < NUM_SYS; i++) {
+            const SysFix& x = sf_[static_cast<size_t>(i)];
+            if (!x.ok && x.spread < 0) continue;
+            s += (s.empty() ? "" : "; ") + std::string(sys_name(static_cast<Sys>(i))) + " " +
+                 (x.ok ? (x.dist >= 0 ? dist_txt(x.dist) + " from the station" : std::string("fix")) : "ranges within " + dist_txt(x.spread)) +
+                 (x.flagged ? " (left out)" : "");
+        }
+        f.push_back({"Systems' own fixes", s});
+    }
+    // the systems' time offsets against the broadcast ones
+    {
+        std::string s;
+        for (int g = 0; g < NUM_CLK; g++) {
+            const GroupTime& G = gt_[static_cast<size_t>(g)];
+            if (!std::isfinite(G.last) || G.hist.empty()) continue;
+            s += (s.empty() ? "" : "; ") + std::string(clock_group_name(g)) + " - " + clock_group_name(G.ref) + " " + dt_txt(G.last) +
+                 (std::isfinite(G.diff) ? ", " + dt_txt(G.diff).substr(0) + " off the broadcast" : std::string(", nothing broadcast to compare"));
+        }
+        if (std::isfinite(qz_off_)) s += (s.empty() ? "" : "; ") + std::string("QZSS - GPS ") + dt_txt(qz_off_) + " (its residuals)";
+        f.push_back({"System times", s});
+    }
+    // known-position timing
+    {
+        std::string s;
+        if (tm_.ok)
+            s = tm_.sys + fmt(" satellites at the station's location (no fix: %.0f needed)", tm_.need) + fmt(": residuals %.0f m rms", tm_.rms) +
+                (tm_.rms > 50 ? " (" + tm_.worst + fmt(" %+.0f m)", tm_.worst_m) : std::string()) +
+                (tm_.have_drift ? fmt(", receiver clock %+.3f ppm", tm_.drift / L1_HZ * 1e6) : std::string()) + fmt(", TOW %.3f s", tm_.t_rx);
+        f.push_back({"Time (station's position)", s});
+    }
+    f.push_back({"Satellites on two signals", sig_fact_});
+    return f;
+}
+
+}  // namespace gnss

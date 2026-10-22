@@ -110,6 +110,29 @@ void Spoof::add_signature(int key, const std::vector<cd>& R, int m, double cn0, 
     v.sig_q = main_vec(v.S, m, &v.u);
 }
 
+void Spoof::add_signature_alt(int key, const std::vector<cd>& R, int m, double cn0, double t, bool clean) {
+    using namespace spoof_impl;
+    SatInfo& v = sats_[key];
+    v.key = key;
+    std::vector<cd> u;
+    const double q = main_vec(R, m, &u);
+    double lam = 0;
+    for (int a = 0; a < m; a++)
+        for (int b = 0; b < m; b++)
+            lam += (std::conj(u[static_cast<size_t>(a)]) * R[static_cast<size_t>(a * m + b)] * u[static_cast<size_t>(b)]).real();
+    if (!(clean && lam > 0 && q >= 0.4 && cn0 >= 30)) return;
+    if (v.sig2_m != m) {
+        v.S2.assign(static_cast<size_t>(m * m), 0.0);
+        v.sig2_m = m;
+        v.sig2_n = 0;
+    }
+    const double k = v.sig2_t >= 0 ? std::exp(-(t - v.sig2_t) / SIG_TAU_S) : 0.0;
+    for (size_t i = 0; i < v.S2.size(); i++) v.S2[i] = k * v.S2[i] + R[i] / lam;
+    v.sig2_n = k * v.sig2_n + 1;
+    v.sig2_t = t;
+    v.sig2_q = main_vec(v.S2, m, &v.u2);
+}
+
 bool Spoof::signature_ok(int key) const {
     auto it = sats_.find(key);
     return it != sats_.end() && it->second.last_ok;
