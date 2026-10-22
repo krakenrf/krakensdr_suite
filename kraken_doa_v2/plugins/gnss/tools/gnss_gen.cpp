@@ -26,7 +26,10 @@
 //            --jam-freq HZ (cw / pulse carrier, from the band's centre)  --jam-sweep-mhz W --jam-period-us P (chirp)
 //   --spoofer --spoof-bearing B --spoof-db DB (over the genuine) --spoof-north M --spoof-east M
 //            --spoof-at T0 --spoof-sys SYS,... (the systems it fakes; default all) --no-genuine (the faked
-//            systems' genuine signals left out)
+//            systems' genuine signals left out) --genuine-until T1 (... from T1 s on: a takeover - the
+//            receiver loses them and finds the spoofer's copies) --spoof-dt-us DT (the spoofer's clock:
+//            its copies' extra delay, us; default 1.234 + its 800 m distance = 3.9025) --spoof-no-add (its
+//            copies without the signals modules add - L1C: a C/A-only spoofer)
 //   a module's own options: --<sys>-<name> (its header lists them)
 // The sidecar's "truth" lists each satellite (azimuth, elevation, array bearing, C/N0; "signal" unless GPS
 // L1 C/A, + what its module adds) and the jammer / spoofer.
@@ -257,6 +260,9 @@ int main(int argc, char** argv) {
     const double sp_n = arg_d(argc, argv, "--spoof-north", 3000), sp_e = arg_d(argc, argv, "--spoof-east", 0);
     const double sp_at = arg_d(argc, argv, "--spoof-at", 0);
     const bool genuine = !arg_f(argc, argv, "--no-genuine");
+    const double gen_until = arg_d(argc, argv, "--genuine-until", 1e9);
+    const double sp_dt = arg_d(argc, argv, "--spoof-dt-us", NAN) * 1e-6;
+    const bool sp_noadd = arg_f(argc, argv, "--spoof-no-add");
     {
         const std::string side0 = out.substr(0, out.rfind('.')) + ".json";
         for (int i = 2; i < argc; i++)
@@ -487,7 +493,8 @@ int main(int argc, char** argv) {
         for (const auto& t : sats) {
             if (!spoof_sys[static_cast<size_t>(sat_sys(t.s->key))]) continue;
             Tx f{t.s->clone(), {}};
-            for (const auto& c : t.add) f.add.push_back(c->clone());
+            if (!sp_noadd)
+                for (const auto& c : t.add) f.add.push_back(c->clone());
             f.s->spoof = true;
             f.s->cn0 = cn0_base + sp_db;
             f.s->amp = std::sqrt(std::pow(10.0, f.s->cn0 / 10) * sig2 / FS);
@@ -543,13 +550,16 @@ int main(int argc, char** argv) {
         for (Tx* tx : all) {
             SatGen* s = tx->s.get();
             if (s->spoof && t_file0 + n / FS < sp_at) continue;
+            // (a faked system's genuine signal ends at --genuine-until: from i_to on, below)
+            const bool cut = spoofer && !s->spoof && spoof_sys[static_cast<size_t>(sat_sys(s->key))] && gen_until < secs;
+            if (cut && t_file0 >= gen_until) continue;
             const Vec3& pos = s->spoof ? rx_fake : rx;
             // delays every 1 ms (+ an extra point), linear in between
             const size_t nms = static_cast<size_t>(n * tstep / 1e-3) + 2;
             std::vector<double> tau(nms), tsv(nms);
             for (size_t k = 0; k < nms; k++) tau[k] = sat_delay(*s, pos, t0 + k * 1e-3, &tsv[k]);
             // the spoofer's own clock: a constant extra delay of 1.234 us + its distance
-            const double extra = s->spoof ? 1.234e-6 + 800.0 / C : 0.0;
+            const double extra = s->spoof ? (std::isfinite(sp_dt) ? sp_dt : 1.234e-6 + 800.0 / C) : 0.0;
             // the baseband phase: -fc tau (the carrier's delay) + (fc - rf) t (its offset from
             // the band's centre) - ppm rf t (the oscillator's error), t from sample 0
             const double fcv = s->fc;
@@ -578,6 +588,8 @@ int main(int argc, char** argv) {
                 // spoofer's copy from its start on (i_from)
                 size_t i_from = ia;
                 while (i_from < ib && s->spoof && t_file0 + i_from / FS < sp_at) i_from++;
+                size_t i_to = ib;
+                while (cut && i_to > i_from && t_file0 + (i_to - 1) / FS >= gen_until) i_to--;
                 const size_t len = ib - i_from;
                 if (buf.size() < len) {
                     buf.resize(len);
@@ -594,7 +606,7 @@ int main(int argc, char** argv) {
                 }
                 if (real) {
                     for (size_t i = ia; i < ib; i++) {
-                        if (i < i_from) {
+                        if (i < i_from || i >= i_to) {
                             z = cmul_pinned(z, zs);
                             continue;
                         }
@@ -606,7 +618,7 @@ int main(int argc, char** argv) {
                     }
                 } else {
                     for (size_t i = ia; i < ib; i++) {
-                        if (i < i_from) {
+                        if (i < i_from || i >= i_to) {
                             z = cmul_pinned(z, zs);
                             continue;
                         }
@@ -694,6 +706,8 @@ int main(int argc, char** argv) {
                     "\"fake_east_m\": %.0f, \"at\": %.2f, \"genuine\": %s",
                 sp_b, sp_db, sp_n, sp_e, sp_at, genuine ? "true" : "false");
         if (!spoof_sys_arg.empty()) fprintf(fs, ", \"systems\": \"%s\"", spoof_sys_arg.c_str());
+        if (gen_until < secs) fprintf(fs, ", \"genuine_until\": %.2f", gen_until);
+        if (std::isfinite(sp_dt)) fprintf(fs, ", \"clock_us\": %.4f", sp_dt * 1e6);
         fprintf(fs, "}");
     }
     fprintf(fs, "\n ]}\n");
