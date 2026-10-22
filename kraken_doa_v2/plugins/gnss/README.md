@@ -123,21 +123,29 @@ plugin acquired 2 of 10 such GPS satellites and read no data):
   Systems other than GPS + SBAS have search lists of their own sharing the
   budget, aided by an ephemeris / almanac or the same satellite on another
   signal (a satellite under the horizon of the receiver's own fix skipped,
-  every 4th time searched blind anyway).
+  every 4th time searched blind anyway). GPS's own list keeps the GPS
+  receiver's whole budget beside them (at its share the systems searched where
+  none are in view cost GPS its cold start), the others get their shares of
+  it on top.
 - **Channels**: the `cpu` option's 8 / 12 / 16, + up to 3 SBAS GEOs beside
-  them. With several systems each keeps up to its share: a system under its
-  share takes the slot of one without an ephemeris, else the lowest satellite
-  of a system over its share and over 6 satellites; within a system a
-  satellite found 3 dB stronger takes the slot of its weakest one without an
-  ephemeris (tracked >= 2 s); a satellite with no slot it could get isn't
-  searched.
+  them (never the others' to take, also with every slot busy). With several
+  systems each keeps up to its share - the slots over the systems with a
+  satellite tracked (a system searched where none is in view takes none): a
+  system under its share takes the slot of one without an ephemeris, else the
+  lowest satellite of a system over its share and over 6 satellites; within a
+  system a satellite found 3 dB stronger takes the slot of its weakest one
+  without an ephemeris (tracked >= 2 s); a satellite with no slot it could get
+  isn't searched. A signal that doesn't range (L1S, L1C) gives way to one that
+  does, and is searched again first for 4 s once a slot is free (the new one
+  may have been a false alarm).
 - **Pull-in**: the FLL compares 5 ms prompt sums for a satellite found under
   37 dB-Hz (1 ms products left ~20-30 Hz rms of frequency noise at 34 dB-Hz),
   1 ms above; while tracking the FLL assist uses 10 ms sums kept to the bit
   edges (1 ms ones left ~7 Hz rms: the PLL never locked under ~35 dB-Hz). The
   carrier is refined from the ring before the pull-in where the search's bins
   are wider than the pull-in's FLL holds (a 4 / 10 ms band-limited code, a
-  1 ms code with short symbols, NavIC's coarse finds).
+  1 ms code with short symbols, NavIC's coarse finds - and GPS / QZSS C/A's
+  whenever other systems are searched beside them).
 - **Bit sync** by energy: of the 20 possible bit phases the one whose 20 ms
   windows hold no bit edge sums the most (tried every 200 ms over up to 3 s of
   the prompts since the phase lock, the same phase three times). Counting 1
@@ -153,18 +161,25 @@ signal itself gives:
 - a pilot with a secondary code (B1C, L1C, NavIC L1): no phase of the code
   fits the prompts' signs at >= 28 dB-Hz - the Costas loop's other stable
   point (B1C: 7 % of its acquisitions held 50 Hz off for good before);
-- a data-only signal flagged `SigDef::pull_refine` (NavIC L5 / L1): C/N0 >=
-  28 dB-Hz but no phase lock (NavIC L5 sat 50-130 Hz off, kicked by DME
-  pulses).
+- a data-only signal flagged `SigDef::pull_refine` (NavIC L5 / L1), and GPS /
+  QZSS C/A whenever other systems are searched beside them
+  (`Receiver::pull_refine`): C/N0 >= 28 dB-Hz but no phase lock (NavIC L5 sat
+  50-130 Hz off, kicked by DME pulses; QZSS J07 at 43 dB-Hz 53 Hz off its own
+  L1S in Tokyo).
 
 For 3 s (then every 2 s while it stays) the carrier is refined from the ring
 and moved by the offset when that is more than 0.6 of the alias (30 Hz for
 both loops) and within what the estimate holds (0.75 / T, 0.95 / T with a
 secondary code): the NCO and the loop's integrator moved, the FLL's sums and
-the secondary-code test started over. A third sign: an SBAS GEO under 32
-dB-Hz that decoded no message in 30 s (a GPS satellite's cross-correlation)
-is dropped and searched again a minute later. GPS C/A has none of these
-(its behaviour is the GPS receiver's, bit-identical).
+the secondary-code test started over. A third sign: an SBAS GEO (or a QZSS
+L1S channel) under 32 dB-Hz that decoded no message in 30 s (a GPS
+satellite's cross-correlation) is dropped and searched again a minute later.
+GPS + SBAS alone keep the GPS receiver's behaviour (bit-identical: GPS C/A
+has no refine and no watchdog there); with any other system on (the
+default) GPS / QZSS C/A get both - 6 C/A channels in 16 multi-system runs
+held 50 Hz off for good before, none after, and in 26 weak one-antenna GPS
+skies at 47 N the default settings fixed 26 instead of 22 (median 46 s
+instead of 61; GPS alone 26, 49.5 s).
 
 ## GLONASS L1OF
 
@@ -357,7 +372,9 @@ talkers the satellites are `C07`, `C19` ...
   alone it needs 4 satellites (and their geometry: 4 on a cone gave PDOP 78 -
   no fix until a 5th).
 - **Channels**: 8 GPS + 9 B1C in view at `cpu` Normal (12): 6 + 6 tracked
-  (before the per-system shares: 8 GPS + 4 B1C).
+  (before the per-system shares: 8 GPS + 4 B1C). The shares go over the
+  systems with a satellite tracked: with QZSS and NavIC counted where none
+  are in view (47 N 8 E, 8 GPS + 8 B1C) it was 8 + 4 again; now 6 + 6.
 - **Details** of a satellite: SOH, orbit (MEO / IGSO), health + integrity
   flags, IODE / IODC, group delays, the data polarity, whether the secondary
   code's epoch was the frame start, LDPC iterations.
@@ -373,7 +390,9 @@ talkers the satellites are `C07`, `C19` ...
   others still give a fix: a spoofer of BeiDou alone (+6 dB, no genuine B1C)
   put the GPS + BeiDou fix 2.4 km off and 2.3 km under the ground; now the fix
   stays GPS's (event "N satellite(s) arriving from one direction left out of
-  the fix"). One system alone keeps its (spoofed, flagged) fix. B1C's own:
+  the fix"). So does a system two or more of whose satellites show a second
+  signal (below, *Two signals of one PRN*). One system alone keeps its
+  (spoofed, flagged) fix. B1C's own:
   once the secondary code is synchronised the data's sign is absolute - a
   frame whose data / pilot relation is the wrong way round (two in a row) is
   the hint `b1c_quad` (weight 2). B1C has no navigation-message
@@ -575,11 +594,11 @@ week = GPS week - 1024 (its era 2019-04-07 .. 2038-11-20).
   and an L5-band interference monitor
 - Spoofing: the generic checks plus NavIC's own hints (subframes out of the
   SF1-SF4 order, a NavIC - GPS offset far from a few ns). "Two signals of one
-  PRN" counts on NavIC only when a second search right after the first finds
-  the second signal again where it was (the core's `SigDef::second_twice`):
-  every NavIC satellite's Doppler lies inside the others' +-1.5 kHz
-  second-signal search (GEO / IGSO), and their summed cross-correlations give
-  one-off peaks just over the threshold
+  PRN" counts only when a second search right after the first finds the
+  second signal again where it was (the core's rule for every signal beside
+  other lists, found on NavIC first): every NavIC satellite's Doppler lies
+  inside the others' +-1.5 kHz second-signal search (GEO / IGSO), and their
+  summed cross-correlations give one-off peaks just over the threshold
 - DME / TACAN (the band monitor; only where the VFO's 2.4 MHz overlaps
   962-1213 MHz - on L1 such pulse pairs stay a jammer's "pulsed"): the
   ground replies of channels 89X / 90X (1176 / 1177 MHz) lie inside the L5
@@ -673,8 +692,8 @@ satellite); the modules add their own findings (`NavCtx::hints`).
 
 | check | weight | how |
 |---|---|---|
-| **one direction** | 3-4 | each satellite's spatial signature u (main eigenvector of its de-spread covariance, ~30 s): a terrestrial spoofer sends every PRN from one antenna, so its PRNs share one u - \|u_i^H u_j\|² >= 0.9 for 3 satellites whose ephemeris directions are >= 25° apart (4 when the sky isn't known yet; SBAS GEOs with their MT9 / MT17 directions). **Needs neither the array's geometry nor its calibration**: a per-antenna phase / gain error multiplies every u alike and cancels. Satellites whose signature a jammer's leak would dominate are left out. A fix of several systems leaves the one-direction satellites out when the others still give a fix |
-| two signals of one PRN | 2-3 | now and then a search of a tracked PRN with its code phase masked out (+-4 samples, +-1.5 kHz; GLONASS every other time its channel's whole Doppler range): another peak within 18 dB (its own correlation sidelobes are -24 dB) that is no cross-correlation of the far stronger PRNs = the genuine and a counterfeit signal at once - below |
+| **one direction** | 3-4 | each satellite's spatial signature u (main eigenvector of its de-spread covariance, ~30 s): a terrestrial spoofer sends every PRN from one antenna, so its PRNs share one u - \|u_i^H u_j\|² >= 0.9 for 3 satellites whose ephemeris directions are >= 25° apart (4 when the sky isn't known yet; SBAS GEOs with their MT9 / MT17 directions). **Needs neither the array's geometry nor its calibration**: a per-antenna phase / gain error multiplies every u alike and cancels. Satellites whose signature a jammer's leak would dominate are left out. Members whose orbits put them within 25° of each other count as one direction (co-located geostationary satellites - Tokyo's QZS-3 / MSAS and NVS-01, 3° apart - are no group of their own; each member without a known direction counts as one). A fix of several systems leaves the one-direction satellites out when the others still give a fix |
+| two signals of one PRN | 2-3 | now and then a search of a tracked PRN with its code phase masked out (+-4 samples, +-1.5 kHz; GLONASS every other time its channel's whole Doppler range): another peak within 18 dB (its own correlation sidelobes are -24 dB) that is no cross-correlation of the far stronger PRNs, found again by the search right after = the genuine and a counterfeit signal at once - below. A fix of several systems leaves out a system two or more of whose satellites show one, when the others still give a fix |
 | position | 3 | the fix more than the "Position check" option (300 m; at least 30 HDOP-metres) from the station's location (Station Information) for 3 s |
 | below the horizon | 3 | a satellite received at > 30 dB-Hz although its ephemeris puts it under -5° elevation |
 | Doppler | 1-2 | Doppler residuals > 25 Hz after the velocity + clock-drift fit |
@@ -711,8 +730,21 @@ correlations ruled out: C/A family - a peak on a 1 kHz line of a 15 dB
 stronger satellite, or of an SBAS GEO 6 dB stronger (the GEOs share one
 Doppler, the oscillator's: their leakage adds up in a GPS satellite's
 search); other codes - the strong satellites' predicted cross-correlations
-summed, the partial correlations of their sign flips included. NavIC: found
-again by the search right after (`second_twice`).
+summed, the partial correlations of their sign flips included. Beside other
+systems' lists (every signal; GPS + SBAS alone keep the one search) it must
+be found again by the search right after, where the first one found it: the
+satellites' summed cross-correlations give one-off peaks just over the
+threshold (NavIC's GEO / IGSO; GPS beside the other systems: the real ION
+recording's G21 at +480.8 chips, Tokyo's G03 at +263.1 chips - both gone). A
+spoofer's copy is flagged one search (~2.5 s) later.
+
+A system two or more of whose satellites show a second signal (which of the
+two a channel holds isn't known, and the copies pull it) leaves a fix of
+several systems when the others still give one: a GPS-only spoofer at +6 dB
+beside the genuine signals kept every GPS satellite in the fix before
+(residuals 13 m rms, the height 65 m off, BeiDou - GPS -68 ns); now "GPS left
+out of the fix: two signals of several of its PRNs" and the fix is BeiDou's,
+QZSS's and NavIC's (6 satellites there - HDOP 9.7, 26 m).
 
 Satellites at high elevation have little azimuth on a horizontal array (their
 phases across it shrink with cos el): their bearings mean little; the
@@ -755,7 +787,7 @@ registration (the library's self-test runs once, from the B1C file) ·
 `sig_glo.cpp` / `codes_glo.cpp` the L1OF code registered for k -7..+7, the
 GLONASS row's tuning (retry 5 s) + its self-test · `codes_irn.cpp` /
 `codes_irn_reg.cpp` NavIC L5 Gold codes and L1 IZ4 codes + overlay, the
-rows' tuning (`pull_refine`, `second_twice`, L1's `AcqAid::FIX` + NVS-01's
+rows' tuning (`pull_refine`, L1's `AcqAid::FIX` + NVS-01's
 nominal slot) · `codes_gal.cpp` Galileo E1 (not registered yet) ·
 `replica.cpp` band-limited replica tables (BOC(1,1) / BPSK(2) at +-1.2 MHz;
 complex ones for a carrier off the VFO's centre) · `eph.cpp` ephemerides of
@@ -1233,15 +1265,7 @@ them (`.tmp` suites, the same scenes and recordings):
 - GPS regression (the 12 stored scenes, every other system off, SBAS as the
   baseline searched it): 11 / 12 identical - the spoofer scene's S128 row
   gains its SBAS decoder's two detail lines. With every system on (the
-  default; 47 N 8 E, GPS-only scenes): the strong scenes keep their first fix
-  (22 s, 37 s for gps-sdr-sim's Tokyo), its accuracy and the spoofer's
-  SPOOFING LIKELY, the jammer scenes their verdicts; GPS acquisitions come
-  0.05-0.5 s later (the several-list scheduler, the budget shared with the
-  B1C / QZSS / L1C searches, which find nothing there - no region gating). The
-  one-antenna weak sky (27-33 dB-Hz, 75 s) loses its fix (40 s with the others
-  off; its ephemerides then miss the frames that had fit): with `bds=0` it has
-  one at 46 s, with `qzss=0` at 52 s, with `bds=0 qzss=0 l1c=0` at 40 s again
-  - turn the systems off that can't be in view where the signals are weak.
+  default) see *After the merged build's verification* below.
 - CPU (an every-system Auckland L1 sky: 8 GPS, 6 BeiDou B1C, 2 QZSS, 2 SBAS,
   NVS-01, L1C on the GPS III / QZSS satellites; 5 antennas, 60 s, process CPU
   of the offline decoder on this PC): every system on, `cpu` Normal, 12.2-14.0
@@ -1251,6 +1275,70 @@ them (`.tmp` suites, the same scenes and recordings):
   system at `cpu` High 19.1 % (18 tracked: 8 GPS, 2 SBAS, 5 BeiDou, 2 QZSS, 1
   NavIC; search 4.6 s). About 1.5x GPS-only at Normal, 2.2x at High; a
   Raspberry Pi 5 core is ~3-4x slower.
+
+### After the merged build's verification (2026-10-23)
+
+An independent verification of the merged build found what the merge broke
+or made worse; fixed (each test against the merged build before the fixes,
+the same scenes):
+
+- GPS's cold start with every system on (the default): GPS's list keeps the
+  GPS receiver's whole search budget (it got 2 / 5.25 of it beside B1C, QZSS
+  and L1C, searched at 47 N 8 E where none are in view), and GPS / QZSS C/A
+  are refined before the pull-in and watched for false locks whenever other
+  lists are searched (*False locks*). Ten one-antenna GPS skies (47 N, 30 s):
+  satellites found within 3 s 52 (before 40; GPS alone 53), ephemerides by 30
+  s 52 (39; 50), fixes at 22 s 9 of 10 (6; 8). 26 weak one-antenna skies
+  (31-33 dB-Hz, 90 s): fixed 26 (22), median 46 s (61; GPS alone 26, 49.5 s).
+  The regression sky: 9 satellites with an ephemeris (7; GPS alone 9). C/A
+  channels held 50 Hz off for good in 16 multi-system runs: 0 of 194 (6 of
+  197 - J07 at 43 dB-Hz 53 Hz off its own L1S, G32, J02, G29, G31). The
+  one-antenna weak regression scene (75 s) still has no fix with every
+  system on: G27 (31 dB-Hz) misses its one 8 x 4 ms search at 8.5 s (GPS
+  alone found it in its search at 8.2 s), and the deep pass (~100 s over the
+  PRNs) doesn't come back to it within the scene
+- A false "SPOOFING LIKELY" on a clean sky in Tokyo: QZS-3's J07 + S129 (127
+  E) and S137 + NVS-01 (129.7 E), 3 deg apart, read as one transmitter while
+  NVS-01's orbit wasn't decoded yet (the group's pairs were only checked
+  against the sky from its seed). Members within 25 deg of each other count
+  as one direction now: no alarm (`cpu` Normal and High), I10 in the fix;
+  at High 16 satellites in the fix (13) and 18 / 18 ephemerides (16). The
+  spoofer scenes flag as before (one direction at 5 s with nothing genuine)
+- "Two signals of one PRN" from the satellites' summed cross-correlations on
+  clean data (the real ION recording's G21 at 21 s, Tokyo's G03 at 108 s,
+  the QZSS sky's G25): a second signal counts beside other lists only when
+  the search right after finds it again (NavIC's rule, every signal now; a
+  10 ms code's frequency within 2 / T). Gone; spoofers flag 0-8 s later -
+  BeiDou +3 dB 59 s (53), every system 44 s (41) / 5 s (3), GPS-only +6 dB
+  38 s (33), GLONASS / B1I spoofers' second signal 8 s (6, one direction at 5
+  s as before); the QZSS-only spoofer at 21 s - its 6 s before came from a
+  false second signal of the genuine G12
+- SBAS GEOs at `cpu` High: with every slot busy (16 + 3) a ranging satellite
+  took a GEO's slot (Tokyo, 3 GEOs + 20 satellites: 0 SBAS and 19 ranging -
+  over the 16). Now 3 SBAS + 16 ranging; the ION recording's GEOs found at
+  7.3-8.9 s (11.6-14.2), S120 31 messages (26)
+- Slots shared over the systems in view: 8 GPS + 8 B1C at 47 N gave 8 + 4
+  (QZSS and NavIC counted); 6 + 6 now. The B1C clean sky (NZ) 12 in the fix
+  (11), its SIF scene 11 (10); the SBAS clean sky 10 (9). A non-ranging
+  signal (L1S / L1C) that gave its slot to a newly found satellite is
+  searched again first for 4 s (a false alarm at 26 dB-Hz lost 0.5 s later
+  took J02's L1S for good)
+- A spoofed system stays out of a fix of several: two or more of its PRNs
+  with a second signal -> "GPS left out of the fix: two signals of several of
+  its PRNs" (a GPS-only spoofer at +6 dB beside the genuine signals: before
+  every GPS satellite stayed in, residuals 13 m rms, the height 65 m off; now
+  BeiDou + QZSS + NavIC, 6 satellites, HDOP 9.7, 26 m; BeiDou +3 dB: BeiDou
+  left out, GPS's fix 1 m)
+- QZSS L1S channels get SBAS's no-message drop (a C/A cross-correlation
+  tracked at ~27 dB-Hz without messages)
+- GPS regression with the other systems off: 12 / 12 identical to the merged
+  build before these fixes (GPS + SBAS alone keep the GPS receiver's code
+  paths). Every system's suite (82 tests): 33 identical, the rest as above -
+  QZSS's sky 10 in the fix (9), its gps=0 sky a fix at 47 s with 5 (53 s, 4);
+  NavIC's L5 tests identical
+- CPU (the every-system Auckland sky, 120 s, 5 antennas, this PC): Normal
+  11.0 % of real time (10.8-10.9), High 17.3-17.4 % (16.8-17.2), GPS only 7.5
+  % (unchanged)
 
 ## Limits
 
@@ -1274,13 +1362,22 @@ them (`.tmp` suites, the same scenes and recordings):
 - Weak satellites need time: ~30 dB-Hz is found by the deep search (8 x 10 ms)
   in one pass over the PRNs (~30 s at the normal budget), then 30 s of
   subframes for the ephemeris
-- GPS C/A channels pulled in from a coarse first-pass detection can stay
-  locked off-frequency (5 of 26 weak skies): the false-lock watchdog isn't on
-  for GPS C/A (it would change GPS's output; NavIC's `pull_refine` gave 0 of
-  48 in a test build) - a decision for later
-- Several systems on one band share the search budget: with B1C, QZSS and L1C
-  on, GPS's weak cold start and the other systems' first fixes come later;
+- GPS + SBAS alone (every other system off) keep the GPS receiver's code
+  paths, bit-identical: there GPS C/A channels pulled in from a coarse
+  first-pass detection can stay locked off-frequency (5 of 26 weak skies) -
+  the refine + watchdog GPS / QZSS C/A get beside other systems would change
+  GPS-alone's output (the watchdog alone, in the verification's test build,
+  changed 5 of the 12 regression scenes, all for the better: the chirp / CW
+  scenes' G25 off its false lock, gps-sdr-sim's G12 to frame sync, the loop
+  scene's fix 10 satellites instead of 9) - a decision for later
+- Several systems on one band share the search budget: GPS keeps its whole
+  budget, the others share theirs - their first fixes come later beside GPS;
   turn the systems off that can't be in view (no region gating)
+- A satellite genuinely in a spoofer's direction looks like its PRNs (the
+  same signature) and is left out with them (the GPS-only spoofer scene's
+  J07 / I10 at the spoofer's azimuth)
+- A system left out for its second signals leaves the others' fix - with
+  few of them, poor geometry (6 satellites over 3 clocks: HDOP ~10)
 - GPS almanac pages are not read (GPS searches stay blind; the other systems'
   searches use an almanac once a decoder provides one); not yet tried on the
   live array (it needs GNSS antennas) - expect the R820T's noise figure at
@@ -1341,10 +1438,10 @@ them (`.tmp` suites, the same scenes and recordings):
 - Blind acquisition down to ~31 dB-Hz (in band), aimed by an orbit 30 dB-Hz
   (29 / 27 dB-Hz not found in 360 s); the message itself decodes down to ~24
   dB-Hz
-- While B1C's search runs GPS gets 2/3 of the acquisition budget (a system none
-  of whose satellites two whole passes found keeps a quarter of its share -
-  B1C's passes take minutes, so that helps only in the long run). Turn `bds`
-  off to give GPS everything
+- GPS keeps its whole acquisition budget beside B1C; B1C and the other lists
+  get their shares of it on top (a system none of whose satellites two whole passes found
+  keeps a quarter of its share - B1C's passes take minutes, so that helps only
+  in the long run). Turn `bds` off where no BeiDou is in view
 - CPU: at `cpu` Normal B1C has up to 6 of the 12 channels; a Raspberry Pi 5 is
   ~3-4x slower per core - turn `bds` off there if the plugin's share of a core
   matters
