@@ -119,6 +119,11 @@ const SatInfo* Spoof::sat(int key) const {
     return it == sats_.end() ? nullptr : &it->second;
 }
 
+bool Spoof::second_now(int key) const {
+    const SatInfo* v = sat(key);
+    return v && v->second_t >= 0 && t_ - v->second_t < spoof_impl::SECOND_HOLD_S;
+}
+
 void Spoof::fix(const Fix& f, double t_s, const Fix* prev, double prev_t_s) {
     if (!prev || !prev->ok) return;
     const double ds = t_s - prev_t_s;

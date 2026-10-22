@@ -86,6 +86,8 @@ public:
     void add_signature(int key, const std::vector<cd>& R, int m, double cn0, double t, bool clean);
     bool signature_ok(int key) const;
     const SatInfo* sat(int key) const;
+    // a second signal of the satellite's PRN found lately (the "two signals of one PRN" finding)
+    bool second_now(int key) const;
     void fix(const Fix& f, double t_s, const Fix* prev, double prev_t_s);
     void pc_clock(double diff_s, double t);
     // one system's transmit times off the others' (decoder.cpp's consistency test)

@@ -563,11 +563,21 @@ private:
     // the satellites the spatial test found arriving from ONE direction (spoof.cpp: a
     // spoofer's) leave a fix of several systems when the others still make one - a
     // spoofer of one system (BeiDou only, +6 dB) put the GPS + BeiDou fix 2.4 km off and
-    // 2.3 km under the ground; GPS alone was right. One system alone keeps its fix (flagged)
+    // 2.3 km under the ground; GPS alone was right. One system alone keeps its fix (flagged).
+    // So does a system two or more of whose PRNs show a second signal (the "two signals of one
+    // PRN" finding: a spoofer's copies beside the genuine signals - which of the two a channel
+    // holds isn't known, and the copies pull it): a GPS-only spoofer at +6 dB kept every GPS
+    // satellite in the GPS + BeiDou + QZSS fix, residuals 13 m rms, the height 65 m off and
+    // BeiDou - GPS -68 ns (one satellite left out by RAIM)
     void drop_alike() {
         std::array<bool, gnss::NUM_CLK> grp{};
+        std::array<int, gnss::NUM_SYS> sec{};
         int groups = 0, alike = 0;
         std::vector<gnss::Meas> rest;
+        // (counted over the tracked satellites: a channel the copy took over is left out of
+        // this fix for its time - consistent_times - and would hide the system's finding)
+        for (const auto& c : rx_.ch)
+            if (c.st == gnss::ChState::TRACK && c.def->in_pvt && spoof_.second_now(c.key)) sec[static_cast<size_t>(c.sys())]++;
         for (const auto& q : meas_) {
             const auto g = static_cast<size_t>(gnss::clock_group(q.sys));
             groups += !grp[g];
@@ -576,9 +586,21 @@ private:
             if (sv && sv->alike) alike++;
             else rest.push_back(q);
         }
-        if (groups < 2 || !alike || static_cast<int>(rest.size()) < std::max(4, gnss::unknowns(rest))) return;
-        meas_ = rest;
-        host.event(fmt("%.0f satellite(s) arriving from one direction left out of the fix (spoofed?)", alike), 60);
+        if (groups < 2) return;
+        auto enough = [](const std::vector<gnss::Meas>& v) { return static_cast<int>(v.size()) >= std::max(4, gnss::unknowns(v)); };
+        if (alike && enough(rest)) {
+            meas_ = rest;
+            host.event(fmt("%.0f satellite(s) arriving from one direction left out of the fix (spoofed?)", alike), 60);
+        }
+        std::vector<gnss::Meas> keep;
+        std::string who;
+        for (const auto& q : meas_)
+            if (sec[static_cast<size_t>(q.sys)] < 2) keep.push_back(q);
+        for (int s = 0; s < gnss::NUM_SYS; s++)
+            if (sec[static_cast<size_t>(s)] >= 2) who += (who.empty() ? "" : ", ") + std::string(gnss::sys_name(static_cast<gnss::Sys>(s)));
+        if (who.empty() || keep.size() == meas_.size() || !enough(keep)) return;
+        meas_ = keep;
+        host.event(who + " left out of the fix: two signals of several of its PRNs (spoofed?)", 60);
     }
 
     // where and when the receiver is, for the receiver's aided searches (signals
