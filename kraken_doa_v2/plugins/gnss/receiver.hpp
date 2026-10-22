@@ -66,6 +66,9 @@ namespace gnss {
 
 constexpr int MAX_ANT = 8;
 constexpr int MAX_CH = 16;
+// SBAS GEOs tracked beside the max_ch others (within MAX_CH): they don't range, cost
+// little (a 1 ms code) - at 12 a GPS sky took every slot, found GEOs never got one
+constexpr int GEO_SLOTS = 3;
 
 // a sample ring of the tracking stream or one antenna
 struct Ring {
@@ -230,7 +233,7 @@ public:
     // options
     double clock_hz = NAN;         // the receiver oscillator's offset at L1 from the fix (NAN = unknown)
     double acq_budget = 1500;      // FFTs per second of input (x6 while fewer than 4 satellites are tracked)
-    int max_ch = 12;
+    int max_ch = 12;               // channels (+ up to GEO_SLOTS SBAS GEOs beside them)
     // where and when the receiver is, for the aided searches (the decoder sets it
     // once a second): the position (the fix's, else the station's) and GPS time
     // (s of week) at absolute sample n (the fix's, else a tracked satellite's
@@ -358,6 +361,15 @@ private:
         double until = 0;           // ms
     };
     std::vector<Reacq> reacq_;      // lost satellites: searched first, near their Doppler
+    // an SBAS GEO received (its messages decoded) and lost - a blockage: it comes back where
+    // it was (its Doppler barely moves), but the next deep pass reaches it only after minutes.
+    // For 10 min a lost satellite's search (reacq_) around that carrier every 5 s
+    struct GeoLost {
+        Reacq r;                    // its target and carrier when lost
+        double clock_hz = NAN;      // the oscillator's offset then (its carrier follows it)
+        double t_ms = 0, next_ms = 0;
+    };
+    std::map<int, GeoLost> geo_lost_;   // per signal + satellite (tkey)
     // aided searches that can't be trusted for good (a wrong station location, orbit
     // or clock offset): per signal + satellite (tkey) the times its orbit put it
     // below the horizon, and the narrow searches in a row that missed it - every
@@ -397,6 +409,7 @@ private:
     void wipe(Channel& c, int64_t k);     // the secondary code / the decoder's known signs off epoch k's prompts
     void sec_test(Channel& c);            // the secondary code's synchronisation / its check
     void start_channel(const AcqResult& r, const Target& t);
+    Channel* slot_for(const AcqResult& r, const Target& t);   // the free slot a new channel takes (nullptr: none)
     // a new channel's carrier refined before the pull-in: the prompt's second half
     // against its first half over the code periods still in the ring (no sign flips
     // inside a period: four quadrants, +-1 / T) - the search's bins are 1 / 2T apart,
@@ -405,7 +418,9 @@ private:
     // shorter than 20 ms (SBAS, GLONASS, B1I, L1S): its search's 500 Hz bins against
     // the FLL's +-250 Hz
     double refine_freq(const Channel& c) const;
-    Channel* make_room(const Target& t, double cn0);  // all slots used: a channel the new satellite (found at cn0 dB-Hz) may replace (nullptr: none)
+    // all slots used: a channel the new satellite (found at cn0 dB-Hz) may replace (nullptr: none);
+    // keep_geo: not a GEO in its own slots (a free slot is there - the count is full)
+    Channel* make_room(const Target& t, double cn0, bool keep_geo);
     bool xcorr_suspect(const AcqResult& r, const Target& t) const;   // a stronger tracked signal's cross-correlation
     // a young channel explained by another (stronger) signal's predicted cross-correlation
     // (codes not of the C/A family; worked out every 100 ms); *by = that channel

@@ -101,6 +101,7 @@ void Receiver::reset() {
     loss_ms_.clear();
     acq_credit_end_ = end_;
     retry_at_.clear();
+    geo_lost_.clear();
     second_on_ = false;
     second_next_ms_ = 0;
     seconds.clear();
@@ -1345,17 +1346,36 @@ void Receiver::request_capture(Channel& c, int epochs) {
     c.cap_left = epochs;
 }
 
-void Receiver::start_channel(const AcqResult& r, const Target& t) {
+Channel* Receiver::slot_for(const AcqResult& r, const Target& t) {
+    // an SBAS GEO (not ranging) beside the max_ch others, GEO_SLOTS of them; past those
+    // it counts as the others
+    auto geo = [](const SigDef& d) { return d.sys == Sys::SBAS && !d.in_pvt; };
     Channel* slotp = nullptr;
-    int used = 0;
+    int used = 0, geos = 0;
     for (auto& c : ch) {
-        if (c.st != ChState::IDLE) used++;
+        if (c.st != ChState::IDLE) (geo(*c.def) ? geos : used)++;
         else if (!slotp) slotp = &c;
     }
-    if (!slotp || used >= max_ch) {
-        slotp = make_room(t, r.cn0);
-        if (!slotp) return;
+    used += std::max(0, geos - GEO_SLOTS);
+    const bool is_geo = geo(sig_def(t.sig));
+    if (slotp && (used < max_ch || (is_geo && geos < GEO_SLOTS))) return slotp;
+    if (!is_geo) return make_room(t, r.cn0, slotp != nullptr);
+    // a GEO with no room: it replaces one tracked 10 s+ without a message (a false lock -
+    // a strong satellite's cross-correlation) or 6 dB weaker than it was found
+    Channel* v = nullptr;
+    for (auto& c : ch)
+        if (c.st != ChState::IDLE && geo(*c.def) && ((c.nav && c.nav->frames == 0 && c.ms() > 10000) || c.cn0 < r.cn0 - 6) && (!v || c.cn0 < v->cn0))
+            v = &c;
+    if (v) {
+        ctx.log.push_back(sig_name(v->key, *v->def) + " dropped: its slot goes to " + sig_name(t.key, sig_def(t.sig)));
+        v->st = ChState::IDLE;
     }
+    return v;
+}
+
+void Receiver::start_channel(const AcqResult& r, const Target& t) {
+    Channel* slotp = slot_for(r, t);
+    if (!slotp) return;
     Channel& c = *slotp;
     c = Channel{};
     const SigDef& d = sig_def(t.sig);
@@ -1531,12 +1551,13 @@ double Receiver::pli_limit(const Channel& c) const {
     return f10 > 0 ? 0.6 * f(cn * ms / 1000) / f10 : 0.6;
 }
 
-Channel* Receiver::make_room(const Target& t, double cn0) {
+Channel* Receiver::make_room(const Target& t, double cn0, bool keep_geo) {
     if (!sig_def(t.sig).in_pvt) return nullptr;
     // a satellite that isn't ranging (SBAS, L1C) gives way to one that is: the weakest
+    // (a GEO in its own slots not, while a slot is free: the others' count is full)
     Channel* v = nullptr;
     for (auto& c : ch)
-        if (c.st != ChState::IDLE && !c.def->in_pvt && (!v || c.cn0 < v->cn0)) v = &c;
+        if (c.st != ChState::IDLE && !c.def->in_pvt && !(keep_geo && c.sys() == Sys::SBAS) && (!v || c.cn0 < v->cn0)) v = &c;
     // else, with several systems, a system short of its share of the slots
     // takes one from a system over its share: its weakest satellite without
     // an ephemeris (it gives the fix nothing yet)
@@ -1661,8 +1682,35 @@ void Receiver::housekeeping() {
                 reacq_.push_back({{c.sig, c.prn, c.key, c.carrier_hz}, c.fc, now + 4000});
                 if (c.def->in_pvt) loss_ms_.push_back(now);
             }
+            if (c.sys() == Sys::SBAS && c.nav && c.nav->frames > 0)
+                geo_lost_[tkey(c.sig, c.prn)] = {{{c.sig, c.prn, c.key, c.carrier_hz}, c.fc, 0}, clock_hz, now, now + 5000};
             c.st = ChState::IDLE;
         }
+        // an SBAS channel that decoded no message in 30 s (they decode down to ~28 dB-Hz):
+        // a false lock - a strong GPS satellite's cross-correlation a few Hz off its line,
+        // tracked at ~27 dB-Hz for good - searched again in a minute
+        else if (c.sys() == Sys::SBAS && c.st == ChState::TRACK && c.nav && navdec_available(c.sig) && c.nav->frames == 0 && c.ms() > 30000) {
+            ctx.log.push_back(sig_name(c.key, *c.def) + " dropped: no message in 30 s (a false lock)");
+            retry_at_[tkey(c.sig, c.prn)] = now + 60000;
+            c.st = ChState::IDLE;
+        }
+    }
+    // a GEO lost lately (geo_lost_): a lost satellite's search for 100 ms (a search or a
+    // few) around its carrier - moved by the oscillator's offset since - every 5 s
+    for (auto it = geo_lost_.begin(); it != geo_lost_.end();) {
+        GeoLost& g = it->second;
+        if (now - g.t_ms > 600000 || tracked(g.r.t.prn, g.r.t.sig)) {
+            it = geo_lost_.erase(it);
+            continue;
+        }
+        if (now >= g.next_ms) {
+            g.next_ms = now + 5000;
+            bool queued = false;
+            for (const auto& r : reacq_) queued = queued || (r.t.sig == g.r.t.sig && r.t.prn == g.r.t.prn);
+            const double fc = g.r.fc - (std::isfinite(clock_hz) && std::isfinite(g.clock_hz) ? clock_hz - g.clock_hz : 0.0);
+            if (!queued) reacq_.push_back({g.r.t, fc, now + 100});
+        }
+        ++it;
     }
     // three or more satellites lost within 2 s (a gap of the whole signal: a
     // blockage, a recording looping, the debug playback switching scenes):
@@ -1992,6 +2040,10 @@ bool Receiver::second_real(const Channel& c, const AcqResult& r, double code0) c
         if (o.st == ChState::IDLE || (o.sig == c.sig && o.prn == c.prn)) continue;
         if (line_pair(*o.def, *c.def)) {
             if (on_line(r.freq - o.fc, 60) && o.cn0 > r.cn0 + 15) found = false;
+            // the SBAS GEOs share one Doppler (the oscillator's): a GPS satellite's search
+            // across it gets all their leakage at once - a peak just over the threshold
+            // there (~33 dB-Hz) is that, not a second signal (Tokyo, three GEOs at 42 dB-Hz)
+            if (o.sys() == Sys::SBAS && on_line(r.freq - o.fc, 60) && o.cn0 > r.cn0 + 6) found = false;
         } else if (o.cn0 > r.cn0 + 10) {
             const double lag = static_cast<double>(acq_t0_) + r.code_start - o.t_epoch;
             double xc = 0;
