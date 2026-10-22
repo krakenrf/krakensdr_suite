@@ -146,8 +146,8 @@ plugin acquired 2 of 10 such GPS satellites and read no data):
   edges (1 ms ones left ~7 Hz rms: the PLL never locked under ~35 dB-Hz). The
   carrier is refined from the ring before the pull-in where the search's bins
   are wider than the pull-in's FLL holds (a 4 / 10 ms band-limited code, a
-  1 ms code with short symbols, NavIC's coarse finds - and GPS / QZSS C/A's
-  whenever other systems are searched beside them).
+  1 ms code with short symbols, NavIC's coarse finds - and GPS / QZSS C/A's,
+  with GPS alone too).
 - **Bit sync** by energy: of the 20 possible bit phases the one whose 20 ms
   windows hold no bit edge sums the most (tried every 200 ms over up to 3 s of
   the prompts since the phase lock, the same phase three times). Counting 1
@@ -164,8 +164,7 @@ signal itself gives:
   fits the prompts' signs at >= 28 dB-Hz - the Costas loop's other stable
   point (B1C: 7 % of its acquisitions held 50 Hz off for good before);
 - a data-only signal flagged `SigDef::pull_refine` (NavIC L5 / L1), and GPS /
-  QZSS C/A whenever other systems are searched beside them
-  (`Receiver::pull_refine`): C/N0 >= 28 dB-Hz but no phase lock (NavIC L5 sat
+  QZSS C/A (`Receiver::pull_refine`): C/N0 >= 28 dB-Hz but no phase lock (NavIC L5 sat
   50-130 Hz off, kicked by DME pulses; QZSS J07 at 43 dB-Hz 53 Hz off its own
   L1S in Tokyo).
 
@@ -176,12 +175,26 @@ secondary code): the NCO and the loop's integrator moved, the FLL's sums and
 the secondary-code test started over. A third sign: an SBAS GEO (or a QZSS
 L1S channel) under 32 dB-Hz that decoded no message in 30 s (a GPS
 satellite's cross-correlation) is dropped and searched again a minute later.
-GPS + SBAS alone keep the GPS receiver's behaviour (bit-identical: GPS C/A
-has no refine and no watchdog there); with any other system on (the
-default) GPS / QZSS C/A get both - 6 C/A channels in 16 multi-system runs
-held 50 Hz off for good before, none after, and in 26 weak one-antenna GPS
-skies at 47 N the default settings fixed 26 instead of 22 (median 46 s
-instead of 61; GPS alone 26, 49.5 s).
+GPS / QZSS C/A get both, beside other systems (6 C/A channels in 16
+multi-system runs held 50 Hz off for good before, none after; in 26 weak
+one-antenna GPS skies at 47 N the default settings fixed 26 instead of 22,
+median 46 s instead of 61) and - since 2026-10-23 - with GPS + SBAS alone
+too, where the GPS receiver had neither.
+
+**GPS alone: the pull-in refine** (the GPS regression with every other
+system off, before / after; FL = channels left at >= 33 dB-Hz without a
+phase lock at the scene's end):
+
+| Scene | Before | After |
+|---|---|---|
+| CW jammer (10 s) | G25 held 95 Hz off (phase lock -0.19), no bit sync | G25 locked (0.98), bit sync |
+| Chirp jammer (10 s) | G25 95 Hz off (-0.05) | G25 locked (0.98), bit sync |
+| Loop (56 s, the sky twice) | G25 false-locked after the seam, 9 in the fix | 10 in the fix, HDOP 0.7 (0.8) |
+| gps-sdr-sim Tokyo (45 s) | G12 50 Hz off for 43 s (-0.33), no subframe | G12 locked: frame sync, 4 subframes (one watchdog move) |
+| Sky, spoofer, noise, pulse | - | the same results; C/N0 / Doppler / residual readings 0.1 apart |
+| Placed, quiet, weak, weak1 | - | identical |
+
+The regression's new baseline is that run (`.tmp\reg_base_final`).
 
 ## GLONASS L1OF
 

@@ -249,11 +249,12 @@ void Receiver::build_targets() {
 }
 
 bool Receiver::pull_refine(const SigDef& d) const {
-    // GPS / QZSS C/A beside other lists too: the C/A family's 1 ms code with 20 ms bits, found in
-    // the same coarse bins, false-locks the same way - 50 Hz (the tracking FLL's alias) off for
-    // good (Tokyo: J07 at 43 dB-Hz 53 Hz off its own L1S, G32 at 37; 6 such channels in 16 runs);
-    // GPS + SBAS alone keep the GPS receiver's behaviour (bit-identical)
-    return d.pull_refine || (!alone_ && d.xc_lines && !d.pilot && d.sym_ms >= 20);
+    // GPS / QZSS C/A too: the C/A family's 1 ms code with 20 ms bits, found in the same coarse
+    // bins, false-locks the same way - 50 Hz (the tracking FLL's alias) off for good (Tokyo: J07
+    // at 43 dB-Hz 53 Hz off its own L1S, G32 at 37; 6 such channels in 16 runs). Beside other
+    // lists since the integration; with GPS + SBAS alone too since (the GPS regression's scenes
+    // before / after: README, "GPS alone: the pull-in refine")
+    return d.pull_refine || (d.xc_lines && !d.pilot && d.sym_ms >= 20);
 }
 
 bool Receiver::gate_open(Sig lead) const {
@@ -1633,8 +1634,8 @@ double Receiver::refine_freq(const Channel& c) const {
 //    dB-Hz as read (sec_test: SecCode::fails) - the Costas loop's other stable point, an odd
 //    multiple of 1 / 2T off, the prompts' sign turning every epoch (B1C: 7 % of its
 //    acquisitions held 50 Hz off for good, C/N0 4 dB low, never decoded)
-//  - SigDef::pull_refine (data only; and GPS / QZSS C/A beside other lists - Receiver::
-//    pull_refine): C/N0 >= CN0_LOCK + 3 but no phase lock - a multiple
+//  - SigDef::pull_refine (data only; and GPS / QZSS C/A - Receiver::pull_refine): C/N0 >=
+//    CN0_LOCK + 3 but no phase lock - a multiple
 //    of 1 / 2T of the FLL's sums off (the pull-in's 5 ms: 100 Hz, tracking's 10 ms: 50 Hz;
 //    NavIC L5 found ~60 Hz off at 33-37 dB-Hz, kicked by DME pulses)
 // either for FALSE_LOCK_MS (then every FALSE_LOCK_AGAIN_MS): the carrier refined from the
