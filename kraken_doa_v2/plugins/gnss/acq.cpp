@@ -15,6 +15,11 @@ namespace {
 constexpr double DFT_UNIT = 1.0 / 20000;
 // fine bins per coarse bin: 2 Kc (Kc = 1: the coarse bin itself)
 int fine_bins(int Kc) { return Kc > 1 ? 2 * Kc : 1; }
+// a pilot + data signal whose pilot holds >= 70 % of the power in the band (B1C:
+// 72.5 %) is searched on the pilot alone: the data's second component costs twice
+// the FFTs for ~1 dB (Pd 0.78 vs 0.57 at 28 dB-Hz, 8 x 10 ms; twice the pilot's
+// blocks instead: 0.997 - the receiver's aided searches of 10 ms codes take that)
+bool pilot_only(const SigDef& d) { return d.pilot && d.data && d.loop_share >= 0.7; }
 }  // namespace
 
 Acquirer::Plan::~Plan() {
@@ -47,7 +52,7 @@ Acquirer::Plan& Acquirer::plan(int ns) {
 
 int Acquirer::components(Sig s) {
     const SigDef& d = sig_def(s);
-    return d.pilot && d.data ? 2 : 1;
+    return d.pilot && d.data && !pilot_only(d) ? 2 : 1;
 }
 
 const std::vector<std::vector<cf>>& Acquirer::code_fft(Sig s, int prn, Plan& p) {
@@ -59,7 +64,7 @@ const std::vector<std::vector<cf>>& Acquirer::code_fft(Sig s, int prn, Plan& p) 
     // the components: data (or the only one), then the pilot
     std::vector<bool> comp;
     if (!d.pilot) comp = {false};
-    else if (d.data) comp = {false, true};
+    else if (d.data && !pilot_only(d)) comp = {false, true};
     else comp = {true};
     for (bool pilot : comp) {
         if (d.bandlimit) {
@@ -317,6 +322,8 @@ void Acquirer::search(Sig s, int prn, const cf* x, int K, double f_center, doubl
     const double per_hz = ns == NS ? 30.0 : 10 * std::log10(FS / ns);
     r->cn0 = 10 * std::log10(std::max(1e-3, r->metric - 1)) + per_hz - 10 * std::log10(static_cast<double>(Kc));
     if (nc > 1) r->cn0 += 10 * std::log10(static_cast<double>(nc));
+    else if (pilot_only(sd)) r->cn0 += 10 * std::log10(1 / sd.loop_share);   // (the whole signal's)
+    // (on the same scale as cn0: the whole signal's)
     r->masked_cn0 = r->cn0 + 10 * std::log10(std::max(1e-3, (mean > 0 ? masked / mean : 0) - 1)) -
                     10 * std::log10(std::max(1e-3, r->metric - 1));
 }

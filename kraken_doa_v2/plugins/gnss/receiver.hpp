@@ -334,6 +334,7 @@ private:
         double next_pass_ms = 0;
         double credit = 0;
         double look_ms = -1e18;     // waiting for a blind search's credit: the last look further on for an aided one
+        int empty = 0;              // passes in a row that ended with none of its satellites tracked
         void restart() {            // the state of a new run (the targets stay)
             left.clear();
             i = 0;
@@ -344,6 +345,7 @@ private:
             next_pass_ms = 0;
             credit = 0;
             look_ms = -1e18;
+            empty = 0;
         }
     };
     std::vector<AcqList> lists_;    // in Sig order of their leaders (the C/A family first)
@@ -422,6 +424,8 @@ private:
     // all slots used: a channel the new satellite (found at cn0 dB-Hz) may replace (nullptr: none);
     // keep_geo: not a GEO in its own slots (a free slot is there - the count is full)
     Channel* make_room(const Target& t, double cn0, bool keep_geo);
+    int victim_of(const Target& t, double cn0, bool keep_geo) const;   // ... its index (-1: none), nothing dropped
+    bool room_for(const Target& t) const;   // a slot free, or one make_room would give it (else not searched)
     bool xcorr_suspect(const AcqResult& r, const Target& t) const;   // a stronger tracked signal's cross-correlation
     // a young channel explained by another (stronger) signal's predicted cross-correlation
     // (codes not of the C/A family; worked out every 100 ms); *by = that channel

@@ -39,6 +39,8 @@ constexpr int AID_MISS_BLIND = 2;      // narrow searches in a row that missed: 
 constexpr double ALM_MAX_S = 3 * 86400.0;   // an almanac older than this isn't used (toe: seconds of week)
 constexpr double REPLACE_DB = 3;       // every slot used: a satellite this much stronger takes one without an ephemeris ...
 constexpr uint64_t REPLACE_MIN_MS = 2000;   // ... tracked at least this long (its C/N0 measured)
+constexpr int KEEP_SYS = 6;            // several systems: one keeps this many slots of its satellites (make_room)
+constexpr double EMPTY_SHARE = 0.25;   // ... a list none of whose satellites two passes found: this part of its share
 
 // The C/A family's cross-correlation guards (SigDef::xc_lines on both signals:
 // 1023-chip codes of 1 ms - GPS, SBAS, QZSS, NavIC L5): a strong signal's code
@@ -1579,16 +1581,26 @@ double Receiver::pli_limit(const Channel& c) const {
 }
 
 Channel* Receiver::make_room(const Target& t, double cn0, bool keep_geo) {
-    if (!sig_def(t.sig).in_pvt) return nullptr;
+    const int i = victim_of(t, cn0, keep_geo);
+    if (i < 0) return nullptr;
+    Channel* v = &ch[static_cast<size_t>(i)];
+    ctx.log.push_back(sig_name(v->key, *v->def) + " dropped: its slot goes to " + sig_name(t.key, sig_def(t.sig)));
+    v->st = ChState::IDLE;
+    return v;
+}
+
+int Receiver::victim_of(const Target& t, double cn0, bool keep_geo) const {
+    if (!sig_def(t.sig).in_pvt) return -1;
     // a satellite that isn't ranging (SBAS, L1C) gives way to one that is: the weakest
     // (a GEO in its own slots not, while a slot is free: the others' count is full)
-    Channel* v = nullptr;
-    for (auto& c : ch)
-        if (c.st != ChState::IDLE && !c.def->in_pvt && !(keep_geo && c.sys() == Sys::SBAS) && (!v || c.cn0 < v->cn0)) v = &c;
+    int v = -1;
+    auto weaker = [&](size_t i) { return v < 0 || ch[i].cn0 < ch[static_cast<size_t>(v)].cn0; };
+    for (size_t i = 0; i < ch.size(); i++)
+        if (ch[i].st != ChState::IDLE && !ch[i].def->in_pvt && !(keep_geo && ch[i].sys() == Sys::SBAS) && weaker(i)) v = static_cast<int>(i);
     // else, with several systems, a system short of its share of the slots
     // takes one from a system over its share: its weakest satellite without
     // an ephemeris (it gives the fix nothing yet)
-    if (!v) {
+    if (v < 0) {
         std::array<bool, NUM_SYS> sys{};
         int systems = 0;
         for (Sig s : sigs_) {
@@ -1602,10 +1614,30 @@ Channel* Receiver::make_room(const Target& t, double cn0, bool keep_geo) {
             for (const auto& c : ch)
                 if (c.st != ChState::IDLE && c.def->in_pvt) n[static_cast<size_t>(c.sys())]++;
             const int share = max_ch / systems;
-            if (n[static_cast<size_t>(sig_def(t.sig).sys)] < share)
-                for (auto& c : ch)
-                    if (c.st != ChState::IDLE && c.def->in_pvt && n[static_cast<size_t>(c.sys())] > share && !eph_of(c) && (!v || c.cn0 < v->cn0))
-                        v = &c;
+            if (n[static_cast<size_t>(sig_def(t.sig).sys)] < share) {
+                for (size_t i = 0; i < ch.size(); i++) {
+                    const Channel& c = ch[i];
+                    if (c.st != ChState::IDLE && c.def->in_pvt && n[static_cast<size_t>(c.sys())] > share && !eph_of(c) && weaker(i))
+                        v = static_cast<int>(i);
+                }
+                // ... else from a system over its share AND over KEEP_SYS satellites: its
+                // lowest one (8 GPS kept 4 slots of 12 for BeiDou's 10 for good - every
+                // B1C satellite found beyond them dropped unseen: their fix was enough)
+                double low = 91;
+                int lv = -1;
+                for (size_t i = 0; v < 0 && i < ch.size(); i++) {
+                    const Channel& c = ch[i];
+                    if (c.st == ChState::IDLE || !c.def->in_pvt || n[static_cast<size_t>(c.sys())] <= std::max(share, KEEP_SYS)) continue;
+                    double el = 90, dop = 0;
+                    const Eph* e = eph_of(c);
+                    if (!e || !predict(*e, c.carrier_hz, &el, &dop)) el = 90;
+                    if (el < low) {
+                        low = el;
+                        lv = static_cast<int>(i);
+                    }
+                }
+                if (v < 0) v = lv;
+            }
         }
     }
     // else its own system's weakest satellite without an ephemeris (it gives the
@@ -1614,18 +1646,35 @@ Channel* Receiver::make_room(const Target& t, double cn0, bool keep_geo) {
     // than slots (BeiDou B1I: 15-20 in Asia) stronger ones found later never got
     // one - real B1I recording at 12 slots: C59 / C41 (45 dB-Hz) left out beside
     // 38-40 dB-Hz ones. (The one that gave way was the weakest: it takes no slot back)
-    if (!v) {
+    if (v < 0) {
         const Sys sy = sig_def(t.sig).sys;
-        for (auto& c : ch)
+        for (size_t i = 0; i < ch.size(); i++) {
+            const Channel& c = ch[i];
             if (c.st == ChState::TRACK && c.def->in_pvt && c.sys() == sy && c.ms() >= REPLACE_MIN_MS && !eph_of(c) &&
-                c.cn0 + REPLACE_DB <= cn0 && (!v || c.cn0 < v->cn0))
-                v = &c;
-    }
-    if (v) {
-        ctx.log.push_back(sig_name(v->key, *v->def) + " dropped: its slot goes to " + sig_name(t.key, sig_def(t.sig)));
-        v->st = ChState::IDLE;
+                c.cn0 + REPLACE_DB <= cn0 && weaker(i))
+                v = static_cast<int>(i);
+        }
     }
     return v;
+}
+
+bool Receiver::room_for(const Target& t) const {
+    // slot_for's rules, nothing dropped: an SBAS GEO beside the max_ch others (GEO_SLOTS of
+    // them), a free slot under max_ch, else a channel make_room would give it - its C/N0
+    // isn't known before the search: any it could be REPLACE_DB stronger than counts; a GEO
+    // with no room: any GEO it could replace (one without a message, or 6 dB weaker)
+    auto geo = [](const SigDef& d) { return d.sys == Sys::SBAS && !d.in_pvt; };
+    int used = 0, geos = 0;
+    bool idle = false;
+    for (const auto& c : ch) {
+        if (c.st != ChState::IDLE) (geo(*c.def) ? geos : used)++;
+        else idle = true;
+    }
+    used += std::max(0, geos - GEO_SLOTS);
+    const bool is_geo = geo(sig_def(t.sig));
+    if (idle && (used < max_ch || (is_geo && geos < GEO_SLOTS))) return true;
+    if (!is_geo) return victim_of(t, 1e9, idle) >= 0;
+    return geos > 0;
 }
 
 bool Receiver::xcorr_suspect(const AcqResult& r, const Target& t) const {
@@ -1815,6 +1864,16 @@ void Receiver::acquisition() {
     std::array<char, NUM_SIG> wants;
     wants.fill(1);
     double shares = 0;
+    // (a list none of whose satellites its last two passes found - a system not in the sky
+    // here, an antenna that can't see it: a quarter of its share - B1C's blind search took a
+    // third of the budget for good beside GPS with no BeiDou in the sky. A cold start's own
+    // budget for GPS instead was tried: 26 weak-sky seeds, fixes 81 % vs 96 % - more C/A
+    // channels pulled in from a coarse first-pass detection held a false lock)
+    auto share_of = [&](const AcqList& L) {
+        bool any = false;
+        for (const auto& c : ch) any = any || (c.st != ChState::IDLE && c.def->acq_with == L.lead);
+        return L.empty >= 2 && !any ? L.share * EMPTY_SHARE : L.share;
+    };
     if (!solo) {
         // (the list of the satellite whose second-signal check is due - acquisition_multi's pick)
         const Channel* sc = second_pick(now);
@@ -1823,7 +1882,7 @@ void Receiver::acquisition() {
             bool w = (L.active && L.i < L.left.size()) || (sc && sc->def->acq_with == L.lead);
             for (const auto& r : reacq_) w = w || sig_def(r.t.sig).acq_with == L.lead;
             wants[j] = w;
-            if (w) shares += L.share;
+            if (w) shares += share_of(L);
         }
     }
     const double dt = static_cast<double>(end_ - acq_credit_end_) / FS;
@@ -1832,7 +1891,7 @@ void Receiver::acquisition() {
         AcqList& L = lists_[j];
         if (!wants[j] || (!solo && !(shares > 0))) continue;
         double budget = (L.pass < 2 || ntrk < 4) ? 6 * acq_budget : acq_budget;
-        if (!solo) budget *= L.share / shares;
+        if (!solo) budget *= share_of(L) / shares;
         L.credit += dt * budget;
         L.credit = std::min(L.credit, std::max(2 * budget, std::max(12000.0, 1.1 * L.max_cost)));   // (its largest search fits)
     }
@@ -1855,6 +1914,9 @@ void Receiver::acquisition() {
         if (L.active && L.i >= L.left.size()) {
             L.active = false;
             acq_stats.passes++;
+            bool any = false;
+            for (const auto& c : ch) any = any || (c.st != ChState::IDLE && c.def->acq_with == L.lead);
+            L.empty = any ? 0 : L.empty + 1;
             L.next_pass_ms = now + (L.pass == 0 ? 200 : L.pass == 1 ? 1000 : 3000);
             L.pass = L.pass == 0 ? L.pass0_next : std::min(L.pass + 1, 2);
         }
@@ -2188,6 +2250,12 @@ void Receiver::acquisition_multi(double now) {
                 A.i++;
                 continue;
             }
+            // no slot it could get (all used, none make_room gives it): not searched - B1C
+            // beside 8 GPS found the same 5 satellites 9 times in 300 s, each dropped unseen
+            if (!room_for(t)) {
+                A.i++;
+                continue;
+            }
             double centre = 0, span = 0;
             bool below = false;
             const int aided = aid_of(t, &centre, &span, &below);
@@ -2208,9 +2276,11 @@ void Receiver::acquisition_multi(double now) {
                 A.i++;
                 continue;
             }
-            // aided: narrow, so the deepest pass's integration costs little
+            // aided: narrow, so the deepest pass's integration costs little (a 10 ms code:
+            // twice its blocks - B1C's 8 x 10 ms found nothing under 31 dB-Hz, 16-24 found 28-30)
             int K, Kc;
             pass_params(aided ? 2 : A.pass, d, &K, &Kc);
+            if (aided && d.period_ms >= 10) K *= 2;
             if (!aided) {
                 centre = centre_of(t);
                 span = span0;
@@ -2241,12 +2311,13 @@ void Receiver::acquisition_multi(double now) {
                 for (size_t u = A.i + 1; u < A.left.size() && pick == A.left.size(); u++) {
                     const Target& v = A.left[u];
                     const SigDef& dv = sig_def(v.sig);
-                    if (tracked(v.prn, v.sig) || (dv.in_pvt && ranging_tracked(v.key))) continue;
+                    if (tracked(v.prn, v.sig) || (dv.in_pvt && ranging_tracked(v.key)) || !room_for(v)) continue;
                     double cv = 0, sv = 0;
                     bool bv = false;
                     if (!aid_of(v, &cv, &sv, &bv) || bv) continue;
                     int Kv, Kcv;
                     pass_params(2, dv, &Kv, &Kcv);
+                    if (dv.period_ms >= 10) Kv *= 2;
                     if (A.credit >= Acquirer::cost(Kv, sv, Kcv, period_samples(dv), Acquirer::components(v.sig))) pick = u;
                 }
                 if (pick == A.left.size()) break;
