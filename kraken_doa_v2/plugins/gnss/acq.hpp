@@ -59,9 +59,12 @@ public:
     // of signal s) for its code prn. Doppler bins every 1 / (2 T Kc) Hz over
     // f_center +- (span + 1 / 4T). mask_code >= 0: code phases within
     // +-mask_w samples of it (all Doppler bins) are left out - the search for
-    // a second signal
+    // a second signal. sec: the secondary code's chips (+1 / -1) the periods carry -
+    // period m of block k has chip (sec_c0 + k Kc + m) mod sec_len -, wiped before
+    // the coherent sum (B1I D1's NH: the caller aligns x to the code epochs and the
+    // blocks to the data bits, from the satellite's predicted time - Receiver)
     void search(Sig s, int prn, const cf* x, int K, double f_center, double span, AcqResult* r, double mask_code = -1,
-                double mask_w = 3.5, int Kc = 1);
+                double mask_w = 3.5, int Kc = 1, const int8_t* sec = nullptr, int sec_len = 0, int sec_c0 = 0);
     // false-alarm threshold (peak / mean) for K blocks over `cells` cells, probability pfa
     static double threshold(int K, double cells, double pfa);
     // the cost of a search in 2400-point FFTs (the acquisition budget's unit);

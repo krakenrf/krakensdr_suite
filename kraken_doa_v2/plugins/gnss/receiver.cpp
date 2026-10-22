@@ -310,6 +310,32 @@ int Receiver::aid_of(const Target& t, double* centre, double* span, bool* below)
     return 1;
 }
 
+bool Receiver::sv_time_at(const Target& t, double n, double* tsv) const {
+    // (the station's location and a satellite's time + a typical transit - the aid
+    // before a fix - are off by up to tens of ms: only the receiver's own fix)
+    if (!aid.pos_fix || !aid.time_ok || glo_is_fcn(t.key)) return false;
+    const double tg = aid.t_gps + (n - aid.n) / FS;
+    const Eph* e = nullptr;
+    if (auto it = ctx.eph.find(t.key); it != ctx.eph.end() && !eph_stale(it->second, gpst_to_sys(it->second.sys, tg, ctx.tr)))
+        e = &it->second;
+    else if (auto ia = ctx.alm.find(t.key); ia != ctx.alm.end() && (ia->second.t_complete < 0 || ctx.host_t - ia->second.t_complete <= ALM_MAX_S))
+        e = &ia->second;
+    if (!e) return false;
+    const double ts = gpst_to_sys(e->sys, tg, ctx.tr);
+    if (!std::isfinite(ts)) return false;
+    // the transit (Earth's rotation during it: < 0.2 us - under a sample)
+    double tau = 0.075, dt = 0;
+    for (int i = 0; i < 3; i++) {
+        Vec3 p;
+        sat_pos(*e, ts - tau, &p, &dt);
+        const double r = norm(p - aid.pos);
+        if (!std::isfinite(r) || r < 1e6) return false;
+        tau = r / C;
+    }
+    *tsv = wrap_mod(ts - tau + dt, WEEK_S);   // t_sv = t + its clock's offset: the code epochs run on its clock
+    return std::isfinite(*tsv);
+}
+
 const std::vector<float>& Receiver::code_samples(Sig s, int prn) const {
     const long long key = static_cast<long long>(sig_index(s)) * 4096 + prn + 2048;
     auto it = smp_.find(key);
@@ -1982,7 +2008,7 @@ bool Receiver::second_real(const Channel& c, const AcqResult& r, double code0) c
 // waits without holding the others back), its block collected, then searched
 void Receiver::acquisition_multi(double now) {
     if (job_.kind != Job::NONE) {
-        const size_t want = static_cast<size_t>(job_.K) * static_cast<size_t>(job_.Kc) * static_cast<size_t>(period_samples(sig_def(job_.t.sig)));
+        const size_t want = static_cast<size_t>(job_.K * job_.Kc + job_.extra) * static_cast<size_t>(period_samples(sig_def(job_.t.sig)));
         const double age_s = static_cast<double>(end_ - acq_t0_) / FS;
         if (acq_want_ != want || (acq_buf_.size() >= acq_want_ && age_s > ACQ_MAX_AGE_S)) {   // (re)collect
             acq_want_ = want;
@@ -2107,6 +2133,20 @@ void Receiver::acquisition_multi(double now) {
                 centre = centre_of(t);
                 span = span0;
             }
+            // by its orbit, with the receiver's own fix, a secondary code whose chips
+            // span the data bits (B1I D1's NH): its time known to ~us, the blocks are
+            // aligned to its code epochs and bit halves and the code wiped - 8 x 10 ms
+            // coherent instead of 80 x 1 ms (blind D1 searches found ~35 dB-Hz)
+            bool sec = false;
+            if (aided == 1 && !d.pilot && aid.pos_fix) {
+                const size_t nsec = secondary_code(t.sig, t.prn, false).size();
+                double tsv;
+                if (nsec >= 2 * static_cast<size_t>(KC_MAX) && nsec % KC_MAX == 0 && sv_time_at(t, static_cast<double>(end_), &tsv)) {
+                    sec = true;
+                    K = 8;
+                    Kc = KC_MAX;
+                }
+            }
             const double cost = Acquirer::cost(K, span, Kc, period_samples(d), Acquirer::components(t.sig));
             if (!take(A, cost)) {
                 // this list waits for its credit - unless an aided (narrow, cheap)
@@ -2145,6 +2185,8 @@ void Receiver::acquisition_multi(double now) {
             job_.cost = cost;
             job_.aided = aided != 0;
             job_.aid = aided;
+            job_.sec = sec;
+            job_.extra = sec ? KC_MAX + 2 : 0;   // (to the next bit half: <= 10 ms, + an epoch)
             return;
         }
     }
@@ -2199,7 +2241,34 @@ void Receiver::run_job() {
         return;
     }
     AcqResult r;
-    acq_.search(t.sig, t.prn, acq_buf_.data(), job_.K, job_.centre, job_.span, &r, -1, 3.5, job_.Kc);
+    bool searched = false;
+    if (job_.sec) {
+        // the block from the first code epoch at a bit half (its satellite time a
+        // multiple of 10 ms): every period one chip of the secondary code, every
+        // block within one data bit; the found code start back in acq_buf_'s samples
+        const std::vector<int8_t> sec = secondary_code(t.sig, t.prn, false);
+        const int ns = period_samples(sig_def(t.sig));
+        const double half = static_cast<double>(job_.Kc) * ns / FS;   // s (the secondary code's chips: one per period)
+        double tsv;
+        if (!sec.empty() && sv_time_at(t, static_cast<double>(acq_t0_), &tsv)) {
+            const double tb = std::ceil(tsv / half - 1e-9) * half;
+            const int64_t off = std::llround((tb - tsv) * FS);
+            const int c0 = static_cast<int>(std::llround(std::fmod(tb, sec.size() * (static_cast<double>(ns) / FS)) * FS / ns)) %
+                           static_cast<int>(sec.size());
+            if (off >= 0 && static_cast<size_t>(off) + static_cast<size_t>(job_.K * job_.Kc) * ns <= acq_buf_.size()) {
+                acq_.search(t.sig, t.prn, acq_buf_.data() + off, job_.K, job_.centre, job_.span, &r, -1, 3.5, job_.Kc, sec.data(),
+                            static_cast<int>(sec.size()), c0);
+                r.code_start += static_cast<double>(off);
+                searched = true;
+            }
+        }
+        // (not known now after all: the same samples 1 ms coherent)
+        if (!searched) {
+            acq_.search(t.sig, t.prn, acq_buf_.data(), job_.K * job_.Kc, job_.centre, job_.span, &r);
+            searched = true;
+        }
+    }
+    if (!searched) acq_.search(t.sig, t.prn, acq_buf_.data(), job_.K, job_.centre, job_.span, &r, -1, 3.5, job_.Kc);
     acq_stats.searched++;
     const bool hit = r.found && r.second_ratio > 1.15 && !xcorr_suspect(r, t);
     // the narrow searches by its orbit that missed in a row (aid_of then searches

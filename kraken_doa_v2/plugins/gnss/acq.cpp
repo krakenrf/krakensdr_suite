@@ -126,7 +126,7 @@ double Acquirer::cost(int K, double span, int Kc, int ns, int comps) {
 }
 
 void Acquirer::search(Sig s, int prn, const cf* x, int K, double f_center, double span, AcqResult* r, double mask_code,
-                      double mask_w, int Kc) {
+                      double mask_w, int Kc, const int8_t* sec, int sec_len, int sec_c0) {
     Kc = std::clamp(Kc, 1, KC_MAX);
     const SigDef& sd = sig_def(s);
     Plan& pl = plan(period_samples(sd));
@@ -211,6 +211,17 @@ void Acquirer::search(Sig s, int prn, const cf* x, int K, double f_center, doubl
                         ci[n] = pl.res[n][1];
                     }
                 }
+                // the secondary code's chips off the periods (a sign: exact)
+                if (sec && sec_len > 0)
+                    for (int m = 0; m < Kc; m++) {
+                        if (sec[(sec_c0 + k * Kc + m) % sec_len] >= 0) continue;
+                        float* __restrict cr = cre_.data() + static_cast<size_t>(m) * ns;
+                        float* __restrict ci = cim_.data() + static_cast<size_t>(m) * ns;
+                        for (int n = 0; n < ns; n++) {
+                            cr[n] = -cr[n];
+                            ci[n] = -ci[n];
+                        }
+                    }
                 if (Kc == 1) {
                     const float* __restrict cr = cre_.data();
                     const float* __restrict ci = cim_.data();

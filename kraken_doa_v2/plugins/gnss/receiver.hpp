@@ -375,6 +375,8 @@ private:
         bool aided = false;
         int aid = 0;                // aid_of's: 1 its orbit, 2 the same satellite on another signal
         bool wide = false;          // SECOND of an FDMA channel: its whole Doppler range (centre, span)
+        bool sec = false;           // a secondary code wiped (sv_time_at aligns the blocks: K x Kc coherent)
+        int extra = 0;              // periods collected beyond K x Kc (the alignment's offset)
     };
     Job job_;
     // the cross-correlation estimates' sampled codes (one period at FS, the loops' component)
@@ -428,6 +430,12 @@ private:
     // it or, from the station's location only / every BELOW_BLIND-th time, searches
     // it blind)
     int aid_of(const Target& t, double* centre, double* span, bool* below) const;
+    // the satellite's clock time (its system's seconds of week) of the signal that
+    // reaches the receiver at sample n - from the receiver's own fix (Aid::pos_fix)
+    // and its orbit (an ephemeris in its fit, else an almanac): ~ us, so the code
+    // epochs and a secondary code's chips are known (B1I D1's NH: 10 ms coherent
+    // aided searches instead of 1 ms ones); false: not known well enough
+    bool sv_time_at(const Target& t, double n, double* tsv) const;
     // the phase lock's limit of channel c for its coherent sums' length (Channel::pli_lock)
     double pli_limit(const Channel& c) const;
     void housekeeping();
