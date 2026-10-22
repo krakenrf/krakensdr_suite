@@ -168,6 +168,7 @@ public:
             glo_window_ = w;
         } else if (key == "anti_jam") anti_jam_ = value.empty() || on;
         else if (key == "pc_clock") pc_clock_ = value.empty() || on;
+        else if (key == "osnma_cold_start") osnma_cold_ = value.empty() || on;
         else if (key == "sats_map") {
             sats_map_ = value.empty() || on;
             if (!sats_map_)
@@ -210,7 +211,7 @@ private:
     gnss::Spoof spoof_;
     std::map<std::string, Row> rows_;
     bool started_ = false;
-    bool anti_jam_ = true, pc_clock_ = true, sats_map_ = true;
+    bool anti_jam_ = true, pc_clock_ = true, sats_map_ = true, osnma_cold_ = false;
     std::array<bool, gnss::NUM_SYS> sys_on_{};
     std::string band_ = "auto";
     std::string glo_window_ = "auto";
@@ -793,7 +794,13 @@ private:
             bool gal_in_fix = false;
             for (const auto& q : meas_)
                 if (q.sys == gnss::Sys::GAL) gal_in_fix = true;
-            if (os && os->authenticated && gal_in_fix)
+            // normally only an already-AUTHENTICATED fix seeds the coarse time (a plain fix's time
+            // could be spoofed, defeating replay detection). osnma_cold_start takes the receiver's
+            // OWN decoded GNSS time instead - the cold-start coarse time of a receiver with no PC
+            // clock / NTP (and the only way to test OSNMA on an offline recording, whose scene time
+            // is not the wall clock): a replayed signal is then not caught until a trusted clock is
+            // available. It tracks the stream exactly (rx_gst advances with host.time()).
+            if (gal_in_fix && ((os && os->authenticated) || osnma_cold_))
                 gst = static_cast<double>(week_ - gnss::inav::GAL_GPS_WEEK_OFF) * gnss::WEEK_S + fix_.t_rx;
         }
         rx_.ctx.rx_gst = gst;
@@ -1081,6 +1088,11 @@ KRAKEN_PLUGIN(GnssDecoder,
                            {"pc_clock", "Compare with this PC's clock", "1", "0=Off|1=On",
                             "Compare GPS time with this computer's clock (a spoofer's time may be off) - turn "
                             "it off when playing recordings"},
+                           {"osnma_cold_start", "OSNMA without a PC clock", "0", "0=Off|1=On",
+                            "Seed the OSNMA time from the receiver's OWN decoded GNSS time instead of the PC clock "
+                            "(a cold start with no NTP, and the only way to authenticate an offline recording whose "
+                            "time is not the wall clock). A replayed signal is then not caught until a trusted clock "
+                            "is available. Needs pc_clock off"},
                            {"sats_map", "Satellites on the map", "1", "0=Off|1=On",
                             "Each satellite's sub-satellite point on the 🗺 Map (with Plot on map): the DF "
                             "panel then compares its bearing with the direction it should come from"},
