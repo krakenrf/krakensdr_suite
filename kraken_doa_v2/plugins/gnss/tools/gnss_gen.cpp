@@ -124,7 +124,7 @@
 // QZSS C/A, L1C/B, L1S + SBAS + GPS / QZSS L1C:
 #include "gen_qzss.hpp"
 // NavIC L5 (band L5):
-// #include "gen_irn.hpp"
+#include "gen_irn.hpp"
 // ---- end of the modules ----
 // SBAS L1 (GEO message streams, the GPS satellites' corrections):
 #include "gen_sbas.hpp"
