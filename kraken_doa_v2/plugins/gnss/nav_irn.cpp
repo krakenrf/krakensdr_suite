@@ -301,6 +301,7 @@ Eph irn_to_eph(const IrnEph& n, int key) {
     Eph e;
     e.key = key;
     e.sys = Sys::IRN;
+    e.msg = EphMsg::IRN_L5;
     e.toe = n.toe;
     e.toc = n.toc;
     e.sqrta = n.sqrta;
@@ -364,7 +365,9 @@ std::string ns_text(double s) {
 // code-epoch starts (3.6) - found by energy as LNAV's bits are; then 600-symbol subframes
 class IrnL5 : public NavDec {
 public:
-    IrnL5(int key_, NavCtx* ctx_) : NavDec(key_, ctx_) {}
+    // an ephemeris under this key that L5 didn't give (the L1 SPS message's, kept from the L1
+    // band): L5's last one back, else none until L5 gives one (navdec.hpp)
+    IrnL5(int key_, NavCtx* ctx_) : NavDec(key_, ctx_) { eph_claim(ctx, key, EphMsg::IRN_L5, "L5"); }
 
     void epoch(int64_t k, cf prompt, bool lk, int64_t locked_ms) override {
         const uint64_t e = static_cast<uint64_t>(k);
@@ -704,18 +707,17 @@ private:
                 n.i0 = sf2_.i0;
                 Eph e = irn_to_eph(n, key);
                 e.t_complete = ctx->host_t;
-                auto it = ctx->eph.find(key);
-                const bool have = it != ctx->eph.end();
-                if (have && it->second.iode == e.iode && it->second.toe == e.toe) {
-                    const Eph& o = it->second;
-                    const bool same = o.sqrta == e.sqrta && o.m0 == e.m0 && o.omega0 == e.omega0 && o.af0 == e.af0 && o.e == e.e &&
-                                      o.i0 == e.i0 && o.omega == e.omega && o.af1 == e.af1;
+                const Eph* o = eph_last(ctx, key, EphMsg::IRN_L5);   // (like with like: not the L1 message's)
+                const bool have = o != nullptr;
+                if (have && o->iode == e.iode && o->toe == e.toe) {
+                    const bool same = o->sqrta == e.sqrta && o->m0 == e.m0 && o->omega0 == e.omega0 && o->af0 == e.af0 && o->e == e.e &&
+                                      o->i0 == e.i0 && o->omega == e.omega && o->af1 == e.af1;
                     if (!same) {
                         eph_mismatch++;
                         ctx->notes.push_back(sat_name(key) + ": ephemeris changed without a new issue of data (IODEC " +
                                              std::to_string(e.iode) + ")");
                     }
-                    e.t_complete = o.t_complete;   // (the same set again)
+                    e.t_complete = o->t_complete;   // (the same set again)
                 } else {
                     ctx->notes.push_back(sat_name(key) + (have ? ": new ephemeris (IODEC " : ": ephemeris decoded (IODEC ") +
                                          std::to_string(e.iode) + ")");
@@ -730,7 +732,7 @@ private:
                              n.omegadot, n.i0);
                     ctx->log.push_back(b);
                 }
-                ctx->eph[key] = e;
+                eph_store(ctx, e);
             }
             return true;
         }

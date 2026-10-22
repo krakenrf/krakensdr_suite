@@ -181,6 +181,7 @@ Eph irn_l1_to_eph(const IrnL1Eph& n, int key) {
     Eph e;
     e.key = key;
     e.sys = Sys::IRN;
+    e.msg = EphMsg::IRN_L1;
     e.toe = e.toc = n.toec;
     e.sqrta = std::sqrt(IRN_L1_A_REF + n.da);
     e.adot = n.adot;
@@ -221,7 +222,9 @@ constexpr int FRAME = 1800;   // symbols (= 10 ms epochs) per 18 s frame
 
 class IrnL1 : public NavDec {
 public:
-    IrnL1(int key_, NavCtx* ctx_) : NavDec(key_, ctx_) {}
+    // an ephemeris under this key that the L1 SPS message didn't give (L5's, kept from the L5
+    // band): L1's last one back, else none until L1 gives one (navdec.hpp)
+    IrnL1(int key_, NavCtx* ctx_) : NavDec(key_, ctx_) { eph_claim(ctx, key, EphMsg::IRN_L1, "L1"); }
 
     void epoch(int64_t k, cf prompt, bool ok, int64_t locked_ms) override {
         (void)locked_ms;
@@ -345,16 +348,14 @@ private:
         {
             Eph n = irn_l1_to_eph(e, key);
             n.t_complete = ctx->host_t;
-            auto it = ctx->eph.find(key);
-            const bool have = it != ctx->eph.end() && it->second.adot == n.adot;   // (an L5 one has none)
-            if (have && it->second.iode == n.iode && it->second.toe == n.toe) {
-                const Eph& o = it->second;
-                if (o.sqrta != n.sqrta || o.m0 != n.m0 || o.af0 != n.af0 || o.e != n.e || o.omega0 != n.omega0) {
+            const Eph* o = eph_last(ctx, key, EphMsg::IRN_L1);   // (like with like: not L5's)
+            if (o && o->iode == n.iode && o->toe == n.toe) {
+                if (o->sqrta != n.sqrta || o->m0 != n.m0 || o->af0 != n.af0 || o->e != n.e || o->omega0 != n.omega0) {
                     eph_mismatch++;
                     ctx->notes.push_back(sat_name(key) + ": NavIC L1 ephemeris changed without a new issue of data (IODEC " +
                                          std::to_string(n.iode) + ")");
                 }
-                n.t_complete = o.t_complete;
+                n.t_complete = o->t_complete;
             } else {
                 ctx->notes.push_back(sat_name(key) + ": NavIC L1 ephemeris decoded (IODEC " + std::to_string(n.iode) + ")");
                 char b[700];
@@ -365,7 +366,7 @@ private:
                          e.omegadot, e.i0, e.idot, e.af0, e.af1, e.tgd, e.isc1);
                 ctx->log.push_back(b);
             }
-            ctx->eph[key] = n;
+            eph_store(ctx, n);
         }
         if (r.ok3) {
             IrnL1Msg m;

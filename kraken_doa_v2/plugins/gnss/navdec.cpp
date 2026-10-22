@@ -145,4 +145,25 @@ std::unique_ptr<NavDec> make_navdec(Sig s, int key, int prn, NavCtx* ctx) {
 
 bool navdec_available(Sig s) { return navdec_impl::factories()[sig_index(s)] != nullptr; }
 
+Eph* eph_last(NavCtx* ctx, int key, EphMsg m) {
+    auto& last = ctx->state<EphByMsg>().last;
+    auto it = last.find({key, m});
+    return it == last.end() ? nullptr : &it->second;
+}
+
+void eph_store(NavCtx* ctx, const Eph& e) {
+    ctx->state<EphByMsg>().last[{e.key, e.msg}] = e;
+    ctx->eph[e.key] = e;
+}
+
+void eph_claim(NavCtx* ctx, int key, EphMsg m, const char* sig) {
+    auto it = ctx->eph.find(key);
+    if (it == ctx->eph.end() || it->second.msg == m) return;
+    const Eph* own = eph_last(ctx, key, m);
+    ctx->log.push_back(sat_name(key) + ": an ephemeris of its other message not used for " + sig +
+                       (own ? " - this message's last one back" : " - none until this message gives one"));
+    if (own) it->second = *own;
+    else ctx->eph.erase(it);
+}
+
 }  // namespace gnss

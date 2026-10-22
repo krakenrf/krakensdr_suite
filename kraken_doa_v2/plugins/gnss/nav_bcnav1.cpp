@@ -108,7 +108,9 @@ struct Cand {
 
 class Bcnav1 : public NavDec {
 public:
-    Bcnav1(int key_, NavCtx* ctx_) : NavDec(key_, ctx_) {}
+    // an ephemeris under this key that B-CNAV1 didn't give (D1 / D2's, kept from the B1I
+    // band): its own last one back, else none until B-CNAV1 gives one (navdec.hpp)
+    Bcnav1(int key_, NavCtx* ctx_) : NavDec(key_, ctx_) { eph_claim(ctx, key, EphMsg::BDS_BCNAV1, "B1C"); }
 
     void epoch(int64_t k, cf prompt, bool ok, int64_t locked_ms) override {
         (void)locked_ms;
@@ -432,19 +434,19 @@ private:
         Eph e = bcnav1_eph(f, key);
         e.health = health();
         e.t_complete = ctx->host_t;
-        auto it = ctx->eph.find(key);
-        if (it != ctx->eph.end() && it->second.iode == e.iode && it->second.iodc == e.iodc) {
+        // (like with like: B-CNAV1's last one - a D1 / D2 one of the same number is another
+        // issue count, AODE)
+        const Eph* o = eph_last(ctx, key, EphMsg::BDS_BCNAV1);
+        if (o && o->iode == e.iode && o->iodc == e.iodc) {
             // the same issue of data again: it must not have changed
-            const Eph& o = it->second;
-            const bool same = o.toe == e.toe && o.sqrta == e.sqrta && o.m0 == e.m0 && o.omega0 == e.omega0 && o.e == e.e &&
-                              o.i0 == e.i0 && o.af0 == e.af0 && o.af1 == e.af1 && o.adot == e.adot && o.dndot == e.dndot;
+            const bool same = o->toe == e.toe && o->sqrta == e.sqrta && o->m0 == e.m0 && o->omega0 == e.omega0 && o->e == e.e &&
+                              o->i0 == e.i0 && o->af0 == e.af0 && o->af1 == e.af1 && o->adot == e.adot && o->dndot == e.dndot;
             if (!same) {
                 eph_mismatch++;
                 ctx->notes.push_back(sat_name(key) + ": ephemeris changed without a new issue of data (IODE " + std::to_string(e.iode) + ")");
             }
         } else {
-            ctx->notes.push_back(sat_name(key) + (it == ctx->eph.end() ? ": ephemeris decoded (IODE " : ": new ephemeris (IODE ") +
-                                 std::to_string(e.iode) + ")");
+            ctx->notes.push_back(sat_name(key) + (!o ? ": ephemeris decoded (IODE " : ": new ephemeris (IODE ") + std::to_string(e.iode) + ")");
             // every field at full precision (debug: the tests compare them with the generator's)
             char b[700];
             snprintf(b, sizeof b,
@@ -456,7 +458,7 @@ private:
         }
         iode_ = e.iode;
         iodc_ = e.iodc;
-        ctx->eph[key] = e;
+        eph_store(ctx, e);
     }
 
     // Eph::health (0 = usable): HS (Table 7-22), else 4 = DIF - the message's error exceeds the
@@ -470,7 +472,8 @@ private:
         sif_ = p.sif;
         aif_ = p.aif;
         auto it = ctx->eph.find(key);
-        if (it != ctx->eph.end()) it->second.health = health();
+        if (it != ctx->eph.end() && it->second.msg == EphMsg::BDS_BCNAV1) it->second.health = health();
+        if (Eph* l = eph_last(ctx, key, EphMsg::BDS_BCNAV1)) l->health = health();
         char b[200];
         switch (p.page) {
         case 1:
@@ -579,7 +582,23 @@ bool selftest(std::string* why) {
     bcnav1_sf2_encode(g, b2);
     const Eph e = bcnav1_eph(g, sat_key(Sys::BDS, 30));
     const bool eph_ok = e.adot == g.adot && e.dndot == g.dn0dot && near(e.sqrta * e.sqrta, BCNAV1_AREF_MEO + g.da, 1e-6) &&
-                        e.tgd == g.tgd_b1cp && !e.geo && e.sys == Sys::BDS;
+                        e.tgd == g.tgd_b1cp && !e.geo && e.sys == Sys::BDS && e.msg == EphMsg::BDS_BCNAV1;
+    // a D1 / D2 ephemeris under its key (kept over a band switch): a starting B-CNAV1
+    // decoder drops it, or puts its own last one back (Eph::msg, navdec.hpp eph_claim)
+    bool claim_ok;
+    {
+        NavCtx cx;
+        Eph d12 = e;
+        d12.msg = EphMsg::BDS_D1D2;
+        d12.tgd = 7e-9;
+        cx.eph[e.key] = d12;
+        auto dec = make_bcnav1(e.key, &cx);
+        const bool dropped = !cx.eph.count(e.key);
+        eph_store(&cx, e);
+        cx.eph[e.key] = d12;
+        dec = make_bcnav1(e.key, &cx);
+        claim_ok = dropped && cx.eph.count(e.key) && cx.eph[e.key].msg == EphMsg::BDS_BCNAV1 && cx.eph[e.key].tgd == e.tgd;
+    }
     Bcnav1Sf3 p;
     p.page = 4;
     p.hs = 0;
@@ -611,7 +630,11 @@ bool selftest(std::string* why) {
                "round trip differs";
         return false;
     }
-    *why = "B-CNAV1 subframe 2 / 3 (page 4) field round trips, Eph";
+    if (!claim_ok) {
+        *why = "a D1 / D2 ephemeris under a B1C key";
+        return false;
+    }
+    *why = "B-CNAV1 subframe 2 / 3 (page 4) field round trips, Eph; another message's ephemeris";
     return true;
 }
 
@@ -696,6 +719,7 @@ Eph bcnav1_eph(const Bcnav1Sf2& f, int key) {
     Eph e;
     e.key = key;
     e.sys = Sys::BDS;
+    e.msg = EphMsg::BDS_BCNAV1;
     e.kind = Eph::Kind::KEPLER;
     e.geo = f.sat_type == BDS_SAT_GEO;
     e.toe = f.toe;

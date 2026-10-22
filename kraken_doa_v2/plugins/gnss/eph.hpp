@@ -64,9 +64,17 @@ struct TimeRefs {
 // a GLONASS one whose k isn't known): matches no channel
 constexpr int GLO_K_NONE = -100;
 
+// the navigation message an ephemeris came from. A satellite that sends two keeps both under
+// its one key - BeiDou D1 / D2 (B1I) and B-CNAV1 (B1C), NavIC L5 and L1 SPS: their elements,
+// issue numbers and group delays (Eph::tgd is that signal's) differ; which one ctx->eph holds:
+// navdec.hpp, eph_claim / eph_store. OTHER: a satellite with one message (GPS / QZSS LNAV,
+// GLONASS, SBAS ...)
+enum class EphMsg : uint8_t { OTHER, BDS_D1D2, BDS_BCNAV1, IRN_L5, IRN_L1 };
+
 struct Eph {
     int key = 0;
     Sys sys = Sys::GPS;
+    EphMsg msg = EphMsg::OTHER;
     // KEPLER: the elements below; GLO: GLONASS's state at tb; STATE: an ECEF state at toe
     // (SBAS GEO message type 9) carried quadratically, clock af0 + af1 (t - toe).
     // toe of a STATE is GPS seconds of week (wrap_week) - MT9's t0 is a time of day:

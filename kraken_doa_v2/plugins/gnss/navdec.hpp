@@ -220,4 +220,26 @@ bool navdec_available(Sig s);
 // a phase lock of 0.32). Its frames stay 0, time_known() false
 std::unique_ptr<NavDec> make_symsync(Sig s, int key, int prn, NavCtx* ctx);
 
+// ---- a satellite with two messages under one key (Eph::msg) ----
+// ctx->eph holds one ephemeris per key - the fix's and the searches'. For a satellite that
+// sends two (BeiDou D1 / D2 + B-CNAV1, NavIC L5 + L1 SPS) the rule is: the message of the
+// signal TRACKED NOW. Its pseudoranges are corrected with that message's group delay
+// (Eph::tgd), and the other message's elements may be another issue; both signals are never
+// tracked at once (B1I / B1C, L5 / L1: more than the 2.4 MHz apart), so the other message's is
+// one kept from the other band. A decoder of such a message therefore
+//  - starts with eph_claim(): another message's ephemeris under its key gives way to its own
+//    message's last one (eph_last), or is removed until its own comes (its channel is
+//    tracked already: the aided search that needed it is done);
+//  - checks "changed without a new issue of data" against its own message's last one only
+//    (eph_last - AODE, IODE, IODEC count apart: another message's of the same number isn't
+//    the same set);
+//  - stores with eph_store(): ctx->eph (replacing another message's) and its message's last
+struct EphByMsg {
+    std::map<std::pair<int, EphMsg>, Eph> last;   // (key, message) -> the last ephemeris of that message
+};
+Eph* eph_last(NavCtx* ctx, int key, EphMsg m);
+void eph_store(NavCtx* ctx, const Eph& e);
+// sig: the decoder's signal for the log line ("B1I")
+void eph_claim(NavCtx* ctx, int key, EphMsg m, const char* sig);
+
 }  // namespace gnss

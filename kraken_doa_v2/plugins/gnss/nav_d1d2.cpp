@@ -450,14 +450,10 @@ constexpr int MAX_CORR_W15 = 4;    // ... a D2 subframe 1 page, of the 9 blocks 
 constexpr int D2_SF1_BITS = 150;   // D2 subframe 1: only words 1-5 carry data, bits 151-300 are reserved (5.3.3.1, Fig. 5-14)
 constexpr size_t KEEP_BITS = 660;
 
-// The ephemerides the D1 / D2 decoders stored, per satellite key. ctx->eph is
-// shared with the B1C decoder (B-CNAV1: the same satellites under the same keys,
-// its own elements and TGD_B1Cp where D1 / D2 have TGD1 - 5.2.4.10), so "changed
-// without a new AODE" compares a D1 / D2 ephemeris with the last D1 / D2 one, and
-// a B1I channel starting after a band switch doesn't fix with another message's
-struct D1D2Eph {
-    std::map<int, Eph> mine;
-};
+// ctx->eph is shared with the B1C decoder (B-CNAV1: the same satellites under the same
+// keys, its own elements and TGD_B1Cp where D1 / D2 have TGD1 - 5.2.4.10): Eph::msg tells
+// them apart - "changed without a new AODE" compares with the last D1 / D2 one, and a B1I
+// channel starting after a band switch doesn't fix with B-CNAV1's (navdec.hpp, eph_claim)
 bool same_eph(const Eph& a, const Eph& b) {
     return a.t_complete == b.t_complete && a.toe == b.toe && a.iode == b.iode && a.sqrta == b.sqrta && a.tgd == b.tgd;
 }
@@ -473,15 +469,7 @@ public:
         // an ephemeris under this key that D1 / D2 didn't give (B1C's, kept from
         // the L1 band - the aided search had it): this decoder's last one back
         // (pvt drops it when stale), else none until D1 / D2 gives one
-        D1D2Eph& ds = ctx->state<D1D2Eph>();
-        auto it = ctx->eph.find(key);
-        const auto im = ds.mine.find(key);
-        if (it != ctx->eph.end() && (im == ds.mine.end() || !same_eph(it->second, im->second))) {
-            ctx->log.push_back(sat_name(key) + ": an ephemeris of another message (B1C?) not used for B1I" +
-                               (im != ds.mine.end() ? " - the last D1 / D2 one back" : ""));
-            if (im != ds.mine.end()) it->second = im->second;
-            else ctx->eph.erase(it);
-        }
+        eph_claim(ctx, key, EphMsg::BDS_D1D2, "B1I");
     }
 
     void epoch(int64_t k, cf prompt, bool ok, int64_t locked_ms) override {
@@ -915,23 +903,21 @@ private:
             for (int f = AL0; f <= BE3; f++) s[f] = sext(static_cast<Fld>(f), vi[f]);
         }
         ne.t_complete = ctx->host_t;
-        // (like with like: this decoder's last ephemeris, not another message's - D1D2Eph)
-        D1D2Eph& ds = ctx->state<D1D2Eph>();
-        auto it = ds.mine.find(key);
-        const bool have = it != ds.mine.end();
-        if (have && it->second.toe == ne.toe && it->second.iode == ne.iode) {
-            const Eph& o = it->second;
-            const bool same = o.sqrta == ne.sqrta && o.m0 == ne.m0 && o.omega0 == ne.omega0 && o.af0 == ne.af0 && o.e == ne.e &&
-                              o.i0 == ne.i0 && o.omega == ne.omega;
+        // (like with like: this message's last ephemeris, not B-CNAV1's - eph_last)
+        Eph* o = eph_last(ctx, key, EphMsg::BDS_D1D2);
+        const bool have = o != nullptr;
+        if (have && o->toe == ne.toe && o->iode == ne.iode) {
+            const bool same = o->sqrta == ne.sqrta && o->m0 == ne.m0 && o->omega0 == ne.omega0 && o->af0 == ne.af0 && o->e == ne.e &&
+                              o->i0 == ne.i0 && o->omega == ne.omega;
             if (same) {
-                it->second.t_complete = ne.t_complete;
-                ctx->eph[key] = it->second;
+                o->t_complete = ne.t_complete;
+                eph_store(ctx, *o);
                 return;
             }
         }
         // (a new / changed one only: the plugin's log tail stays readable)
         ctx->log.push_back(sat_name(key) + ": ephemeris fields " + join(s, NEPH));
-        if (have && it->second.toe == ne.toe && it->second.iode == ne.iode) {
+        if (have && o->toe == ne.toe && o->iode == ne.iode) {
             eph_mismatch++;
             ctx->notes.push_back(sat_name(key) + ": ephemeris changed without a new toe / AODE (toe " +
                                  std::to_string(static_cast<int>(ne.toe)) + ")");
@@ -941,8 +927,7 @@ private:
                      have ? "new ephemeris" : "ephemeris decoded", ne.iode, ne.toe, ne.week);
             ctx->notes.push_back(b);
         }
-        ds.mine[key] = ne;
-        ctx->eph[key] = ne;
+        eph_store(ctx, ne);
     }
 
     void alm_page(const uint8_t* L, int sv, bool d2) {
@@ -1235,18 +1220,20 @@ bool selftest(std::string* why) {
         }
     }
     // another message's ephemeris under a B1I key (B1C's, kept over a band switch):
-    // a starting B1I decoder drops it, or puts its own last one back
+    // a starting B1I decoder drops it, or puts its own last one back (Eph::msg)
     {
         NavCtx cx;
         const int k = sat_key(Sys::BDS, 19);
         Eph other = b1i::to_eph(eph_of(C19_INTS), k, false), mine = other;
         other.tgd = 7e-9;
         other.t_complete = 5;
+        other.msg = EphMsg::BDS_BCNAV1;
         mine.t_complete = 3;
+        mine.msg = EphMsg::BDS_D1D2;
         cx.eph[k] = other;
         auto d = make_d1d2(k, &cx);
         const bool dropped = !cx.eph.count(k);
-        cx.state<D1D2Eph>().mine[k] = mine;
+        eph_store(&cx, mine);
         cx.eph[k] = other;
         d = make_d1d2(k, &cx);
         const bool back = cx.eph.count(k) && same_eph(cx.eph[k], mine);
@@ -1395,6 +1382,7 @@ Eph to_eph(const Ephem& e, int key, bool geo) {
     Eph n;
     n.key = key;
     n.sys = Sys::BDS;
+    n.msg = EphMsg::BDS_D1D2;
     n.kind = Eph::Kind::KEPLER;
     n.geo = geo;
     n.toe = e.toe;
