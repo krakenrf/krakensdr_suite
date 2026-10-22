@@ -66,6 +66,9 @@ public:
     void reset();
     double pos_tol_m = 300;
     void second_signal(const Receiver::Second& s);
+    // the second signals found since t are void (a narrowband line came on: the
+    // searches correlated it, not a signal - decoder.cpp)
+    void forget_seconds(double since_t);
     // clean: the satellite's own power outweighs the interference leaking into it
     void add_signature(int key, const std::vector<cd>& R, int m, double cn0, double t, bool clean);
     bool signature_ok(int key) const;

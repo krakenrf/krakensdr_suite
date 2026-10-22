@@ -81,6 +81,11 @@ void Spoof::second_signal(const Receiver::Second& s) {
     }
 }
 
+void Spoof::forget_seconds(double since_t) {
+    for (auto& [k, v] : sats_)
+        if (v.second_t >= since_t) v.second_t = -1;
+}
+
 void Spoof::add_signature(int key, const std::vector<cd>& R, int m, double cn0, double t, bool clean) {
     using namespace spoof_impl;
     SatInfo& v = sats_[key];

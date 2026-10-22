@@ -129,6 +129,8 @@ public:
         have_fix_ = false;
         fixes_ = 0;
         last_out_ = -1e9;
+        lines_n_ = 0;
+        line_t_ = -1e9;
         host.table_columns(COLS);
         for (const char* f : {"Fix", "Position", "Distance from station", "Velocity", "GPS time", "PC clock", "Receiver clock",
                               "Satellites", "Accuracy"})
@@ -194,6 +196,8 @@ private:
     std::array<bool, gnss::NUM_SYS> sys_on_{};
     std::string band_ = "auto";
     bool tune_asked_ = false;
+    size_t lines_n_ = 0;     // narrowband lines the monitor has (notch_freqs)
+    double line_t_ = -1e9;   // when the last one came
     std::string signals_fact_;   // the "Signals" fact last sent
     std::vector<std::vector<cf>> conj_;
     double last_out_ = -1e9, last_pvt_ = -1e9;
@@ -272,7 +276,21 @@ private:
         for (const auto& h : rx_.ctx.hints) spoof_.hint(h, now());
         rx_.ctx.hints.clear();
         captures(m);
-        for (const auto& s : rx_.seconds) spoof_.second_signal(s);
+        // a narrowband line not notched (anti-jam off, or the notch on for < 1 s - a
+        // search's block can be 0.8 s old): a second-signal search over it finds the
+        // line's own correlation with the code (a CW at J/N +25 dB is ~60 dB-Hz in 1 ms),
+        // not a signal; those found just before the line was seen are void too
+        const size_t nl = mon_.notch_freqs().size();
+        if (nl > lines_n_) {
+            line_t_ = now();
+            spoof_.forget_seconds(now() - 2.0);
+        }
+        lines_n_ = nl;
+        const bool dirty = nl > 0 && (!anti_jam_ || now() - line_t_ < 1.0);
+        for (auto s : rx_.seconds) {
+            if (dirty) s.found = false;
+            spoof_.second_signal(s);
+        }
         rx_.seconds.clear();
         if (now() - last_pvt_ >= 1.0) {
             last_pvt_ = now();
