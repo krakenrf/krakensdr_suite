@@ -122,7 +122,7 @@
 // GLONASS L1OF (band G1, its FDMA windows):
 #include "gen_glo.hpp"
 // QZSS C/A, L1C/B, L1S + SBAS + GPS / QZSS L1C:
-// #include "gen_qzss.hpp"
+#include "gen_qzss.hpp"
 // NavIC L5 (band L5):
 // #include "gen_irn.hpp"
 // ---- end of the modules ----
