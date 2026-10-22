@@ -54,6 +54,22 @@
  "tol_deg": 5
 },
 {
+ "id": "gnss-sbas-geo-spoofer",
+ "title": "SBAS: the GEOs faked from one place, GPS genuine",
+ "description": "tools/gnss_gen.cpp (gen_sbas.hpp), 50 s looped: the GPS satellites and the SBAS GEOs of the station's sky (the allocated ones above 5 deg; none above ~75 deg latitude) - but the GEOs' signals (their message streams, MT9 putting them where they belong) come only from a transmitter at bearing 300, the genuine ones are gone. The GEOs often sit too close together in the sky for the one-direction test (New Zealand's 8-20 deg apart); the array's geometry fitted on the GPS satellites' signatures shows each GEO coming from elsewhere than its orbit's direction. Expect the GEOs acquired after ~8 s, their talkers at 300, and after ~35 s '⚠ SPOOFING SIGN: S1xx (from az ..., its orbit's az ...) ... from where its orbit (MT9 / MT17) puts it', each GEO's row checked '⚠ direction'; GPS and the fix stay clean.",
+ "rf_hz": 1575420000.0,
+ "tuner_offset_hz": 0,
+ "seconds": 50,
+ "vfo": {"bw_khz": 2400, "opts": {"pc_clock": "0"}},
+ "steps": [["{tools}/gnss_gen.cpp", "out.cu8", "--lat", "{lat}", "--lon", "{lon}", "--seconds", "50", "--seed", "43", "--const", "GPS,SBAS", "--sats", "13",
+            "--spoofer", "--spoof-sys", "SBAS", "--no-genuine", "--spoof-bearing", "300", "--spoof-db", "0"]],
+ "output": "out.cu8",
+ "expect": [
+  {"bearing": 300}, {"event": "from where its orbit"}
+ ],
+ "tol_deg": 5
+},
+{
  "id": "gnss-cw-jammer",
  "title": "GPS: a CW jammer (+150 kHz, J/N +25 dB)",
  "description": "tools/gps_gen.cpp, 10 s looped: six satellites and, from 2 s on, a CW carrier 150 kHz above L1 at J/N +25 dB from bearing 120. Expect the jamming alarm (CW), a talker 'CW +150 kHz' at 120 (its own covariance from every antenna's spectrum bin), the notch on every antenna (the satellites stay tracked), and the satellites' bearings.",
