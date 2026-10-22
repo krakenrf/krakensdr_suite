@@ -629,6 +629,7 @@ public:
     void epoch(int64_t k, cf prompt, bool ok, int64_t locked_ms) override {
         (void)locked_ms;
         ok_ = ok;
+        if (t_start_ < 0) t_start_ = ctx->host_t;
         in(k, prompt, false);
     }
     void gap(int64_t k) override { in(k, cf(0, 0), true); }
@@ -665,6 +666,7 @@ private:
     int frames_ph_ = 0;     // messages since the phase was set
     int miss_run_ = 0;      // expected messages that failed in a row (the C/N0 over the lock limit)
     bool ok_ = false;       // the receiver's C/N0 over its lock limit (epoch())
+    double t_start_ = -1;   // host time of the channel's first epoch
     double ren_[2] = {};    // the two phases' 2-epoch sums' energy once the phase is known (decaying)
     // symbol accumulation
     int64_t sym_k0_ = -1;   // epoch of symbol 0
@@ -818,6 +820,14 @@ private:
         if (!sopen_) return;
         sopen_ = false;
         symbol(k - 1, sacc_ + v);
+        // no message has passed its CRC 30 s after the channel began while the symbols are
+        // clean: not an SBAS stream as it should be (a weak false lock - a cross-correlation -
+        // is dropped by the receiver instead)
+        if (!frames && ctx->host_t - t_start_ > 30 && ctx->host_t - hint_t_ > 1 && esn0_db() > 6) {
+            hint_t_ = ctx->host_t;
+            ctx->hints.push_back({"sbas_crc", key, 1, name() + fmt(": no message passed its CRC in %.0f s", ctx->host_t - t_start_) +
+                                                          fmt(" at Es/N0 %.0f dB (a clean signal decodes every one)", esn0_db())});
+        }
         // no message long after the phase was set while the symbols are clear: the
         // other phase (an energy test fooled at the start)
         if (!frames_ph_ && phase_t_ >= 0 && ctx->host_t - phase_t_ > FLIP_S * (flips_ + 1) && flips_ < 4) {
@@ -970,7 +980,9 @@ private:
         const State& s = ctx->state<State>();
         double tn;
         if (had) t_msg_ = std::fmod(t_prev + static_cast<double>(km - k_prev) / 1000.0, WEEK_S);
-        if (!gps_time_at(s, ctx->host_t, &tn)) return;
+        // (only a GPS time taken since this channel began: one from before - the whole
+        // signal lost at a looping recording's seam - may be the old time, 120 s off)
+        if (s.gps_off_t < t_start_ || !gps_time_at(s, ctx->host_t, &tn)) return;
         const double t_tx = tn - 0.005 - static_cast<double>(k_cur_ - km) / 1000.0 - GEO_TRANSIT;
         const double sec = std::round(t_tx);
         if (std::fabs(t_tx - sec) > 0.2) return;
@@ -1998,19 +2010,25 @@ bool st_stream(std::string* why) {
     const int key = sat_key(Sys::SBAS, 122);
     auto d = make_navdec(Sig::SBAS_L1, key, 122, &ctx);
     // host time = receive time - 100 s; GPS time from a GPS satellite's subframe 4 ending at
-    // TOW s0 - 6 (its transit 77 ms, as the hook assumes)
+    // TOW s0 + 6 (its transit 77 ms, as the hook assumes) - after the channel began (one
+    // from before it isn't taken: nav_sbas.cpp resolve_time)
     const double transit = 0.125;
-    {
-        uint32_t w[10] = {};
-        w[1] = static_cast<uint32_t>((s0 - 6) / 6) << 7;
-        ctx.host_t = (s0 - 6) + GPS_TRANSIT + 0.005 - 100;
-        gps_page(w, 5, &ctx);
-    }
+    const double h_gps = (s0 + 6) + GPS_TRANSIT + 0.005 - 100;
+    bool paged = false;
     const double sig = std::pow(10.0, -2.0 / 20);   // Es/N0 +2 dB per symbol
     for (size_t i = 0; i < sym.size(); i++)
         for (int r = 0; r < 2; r++) {
             const int64_t k = static_cast<int64_t>(2 * i) + r;
             ctx.host_t = s0 + k / 1000.0 + transit - 100;
+            if (!paged && ctx.host_t >= h_gps) {
+                paged = true;
+                uint32_t w[10] = {};
+                w[1] = static_cast<uint32_t>((s0 + 6) / 6) << 7;
+                const double h = ctx.host_t;
+                ctx.host_t = h_gps;
+                gps_page(w, 5, &ctx);
+                ctx.host_t = h;
+            }
             const double v = (sym[i] ? -1.0 : 1.0) + sig * N(rng);   // (two epochs: the symbol's noise sigma^2 = sig^2 / 2)
             d->epoch(k, cf(static_cast<float>(-0.5 * v), static_cast<float>(0.3 * N(rng))), true, 1000);
         }
