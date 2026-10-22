@@ -42,6 +42,7 @@ constexpr double REPLACE_DB = 3;       // every slot used: a satellite this much
 constexpr uint64_t REPLACE_MIN_MS = 2000;   // ... tracked at least this long (its C/N0 measured)
 constexpr int KEEP_SYS = 6;            // several systems: one keeps this many slots of its satellites (make_room)
 constexpr double EMPTY_SHARE = 0.25;   // ... a list none of whose satellites two passes found: this part of its share
+constexpr uint64_t FALSE_LOCK_MS = 3000;     // SigDef::pull_refine: C/N0 without phase lock this long = a false lock?
 
 // The C/A family's cross-correlation guards (SigDef::xc_lines on both signals:
 // 1023-chip codes of 1 ms - GPS, SBAS, QZSS, NavIC L5): a strong signal's code
@@ -107,6 +108,7 @@ void Receiver::reset() {
     geo_lost_.clear();
     second_on_ = false;
     second_next_ms_ = 0;
+    second_pend_ = SecondPend{};
     seconds.clear();
     rekeys.clear();
     reacq_.clear();
@@ -115,6 +117,7 @@ void Receiver::reset() {
     job_ = Job{};
     aid = Aid{};
     acq_stats = AcqStats{};
+    gate_check_ms_ = 0;
 }
 
 void Receiver::set_band(double rf_hz, const std::array<bool, NUM_SYS>& on) {
@@ -208,7 +211,38 @@ void Receiver::build_targets() {
             L = std::move(keep);
         }
     }
+    // a list all of whose signals are AcqAid::FIX is there only while gate_open: before the
+    // receiver's own fix the GPS receiver's scheduler runs as it was (gated_: their satellites,
+    // for acquisition()'s check every second)
+    gated_.clear();
+    gate_open_.clear();
+    for (size_t j = 0; j < lists_.size();) {
+        bool fix = true;
+        for (Sig s : sigs_)
+            if (sig_def(s).acq_with == lists_[j].lead && sig_def(s).acq_aid != AcqAid::FIX) fix = false;
+        if (!fix) {
+            j++;
+            continue;
+        }
+        for (const Target& t : lists_[j].targets) gated_.push_back({lists_[j].lead, t});
+        if (gate_open(lists_[j].lead)) {
+            gate_open_.push_back(lists_[j].lead);
+            j++;
+        } else {
+            lists_.erase(lists_.begin() + static_cast<long>(j));
+        }
+    }
     if (turn_ >= lists_.size()) turn_ = 0;
+}
+
+bool Receiver::gate_open(Sig lead) const {
+    if (!aid.pos_fix) return false;
+    for (const Gated& g : gated_) {
+        double centre, span;
+        bool below;
+        if (g.lead == lead && aid_of(g.t, &centre, &span, &below)) return true;   // (below: 0)
+    }
+    return false;
 }
 
 Receiver::AcqList* Receiver::list_of(Sig s) {
@@ -270,7 +304,9 @@ int Receiver::aid_of(const Target& t, double* centre, double* span, bool* below)
     if (d.acq_aid == AcqAid::ONLY) return 0;
     // narrow searches by its orbit missed it twice in a row: this one blind (the
     // station's location, the orbit or the oscillator's offset may be wrong)
-    if (auto im = aid_miss_.find(tkey(t.sig, t.prn)); im != aid_miss_.end() && im->second >= AID_MISS_BLIND) return 0;
+    // (AcqAid::FIX: never blind)
+    if (auto im = aid_miss_.find(tkey(t.sig, t.prn)); d.acq_aid != AcqAid::FIX && im != aid_miss_.end() && im->second >= AID_MISS_BLIND)
+        return 0;
     // its orbit: an ephemeris still in its fit, else an almanac under ALM_MAX_S old
     // (host time since it came; its toe alone can't tell a week); FDMA: the
     // satellites they put on channel k (antipodal pairs share one - the higher)
@@ -303,6 +339,14 @@ int Receiver::aid_of(const Target& t, double* centre, double* span, bool* below)
         if (it != ctx.eph.end() && fresh(it->second)) consider(it->second, true);
         else if (auto ia = ctx.alm.find(t.key); ia != ctx.alm.end() && alm_ok(ia->second)) consider(ia->second, false);
     }
+    // nothing of it decoded yet: its nominal orbit (a GEO's slot, SigDef::nominal) with the
+    // Doppler uncertainty it states
+    double nom_hz = 0;
+    if (!any && d.nominal && d.fdma_step_hz == 0) {
+        Eph e;
+        nom_hz = d.nominal(t.prn, &e);
+        if (nom_hz > 0) consider(e, false);
+    }
     if (!any) return 0;
     if (best_el < BELOW_DEG) {   // (the caller decides: skipped or blind)
         *below = true;
@@ -311,7 +355,7 @@ int Receiver::aid_of(const Target& t, double* centre, double* span, bool* below)
     // (the oscillator's offset unknown: a Doppler alone doesn't narrow the search)
     if (!std::isfinite(clock_hz)) return 0;
     *centre = (t.carrier_hz - rf_) + best_dop - clock_hz * (t.carrier_hz / L1_HZ);
-    *span = from_eph ? AID_EPH_HZ : AID_ALM_HZ;
+    *span = from_eph ? AID_EPH_HZ : nom_hz > 0 ? nom_hz : AID_ALM_HZ;
     return 1;
 }
 
@@ -1481,8 +1525,12 @@ void Receiver::start_channel(const AcqResult& r, const Target& t) {
     // the carrier refined first where the search's bins are wider than the pull-in's
     // two-quadrant FLL holds: a 4 / 10 ms band-limited code (bins 1 / 2T apart, the
     // FLL +-1 / 4T), a 1 ms code with short symbols (500 Hz bins, +-250 Hz: SBAS /
-    // GLONASS found 100-250 Hz off false-locked on a multiple of 1 / 2T at 33-38 dB-Hz)
-    if ((!c.hard && c.pms >= 4) || short_sym) {
+    // GLONASS found 100-250 Hz off false-locked on a multiple of 1 / 2T at 33-38 dB-Hz), and
+    // SigDef::pull_refine's 1 ms code found in a search's coarse 500 Hz bins (its peak's
+    // interpolation up to ~60 Hz off, the 5 ms FLL's +-50 Hz: NavIC L5 at 33-37 dB-Hz sat
+    // 100 Hz off, in 9 of 60 channels; a deep search's 25 Hz bins are more exact than this)
+    const bool coarse = d.pull_refine && c.hard && r.bin_hz > 100;
+    if ((!c.hard && c.pms >= 4) || short_sym || coarse) {
         // (a correction past 1.5 of the search's bin spacing, 1 / 2T - the search may
         // pick the bin next to the signal's, but not one further - is the estimate's
         // noise: the search's frequency kept; a third of a bin, 94 Hz for E1, refused
@@ -1527,12 +1575,21 @@ double Receiver::refine_freq(const Channel& c) const {
     // the channel's code periods back from its first epoch, as many as the ring
     // holds (<= 40; a 1 ms code: <= 100, the halves' products are noisier)
     const int jmax = std::max(40, 100 / c.pms);
+    // SigDef::pull_refine's 1 ms code with 20 ms symbols: neighbouring whole periods' prompts,
+    // 1 ms apart (+-500 Hz holds the coarse bins' error) - a symbol edge between two turns one
+    // product in 20 over, which only shortens the sum; ~3x less noise than the halves
+    const bool whole = c.def->pull_refine && c.hard && !c.def->pilot && c.def->sym_ms / c.pms >= 20;
+    cd later = 0;
+    bool have_later = false;
     for (int j = 1; j <= jmax; j++) {
         const double s = c.t_epoch - j * Ls;
         if (s < lo) break;
         const uint64_t n0 = static_cast<uint64_t>(std::ceil(s));
         const size_t len = static_cast<size_t>(std::ceil(s + Ls) - std::ceil(s));
-        if (n0 + len > end_ || overlaps_bad(n0, n0 + len)) continue;
+        if (n0 + len > end_ || overlaps_bad(n0, n0 + len)) {
+            have_later = false;
+            continue;
+        }
         const cf* x = trk_.get(n0, len, tmp);
         const size_t h = len / 2;
         // the carrier wiped at fc (the phase reference cancels in the product)
@@ -1547,12 +1604,22 @@ double Receiver::refine_freq(const Channel& c) const {
             (i < h ? p1 : p2) += cd(x[i]) * z * v;
             z *= st;
         }
+        if (whole) {
+            // (j runs back in time: the period after this one is `later`)
+            if (have_later) {
+                acc += later * std::conj(p1 + p2);
+                used++;
+            }
+            later = p1 + p2;
+            have_later = true;
+            continue;
+        }
         acc += p2 * std::conj(p1);
         used++;
     }
     if (!used || !(std::abs(acc) > 0)) return c.fc;
-    // the halves' centres are half a period apart
-    return c.fc + std::arg(acc) / (2 * M_PI * (Ls / 2) / FS);
+    // the halves' centres are half a period apart (whole periods: one)
+    return c.fc + std::arg(acc) / (2 * M_PI * (whole ? Ls : Ls / 2) / FS);
 }
 
 double Receiver::pli_limit(const Channel& c) const {
@@ -1754,6 +1821,34 @@ void Receiver::housekeeping() {
     for (auto& c : ch) {
         if (c.st == ChState::IDLE) continue;
         c.pli_lock = pli_limit(c);
+        // SigDef::pull_refine: C/N0 but no phase lock for FALSE_LOCK_MS - its carrier a
+        // multiple of 1 / 2T of the FLL's sums off (the pull-in's 5 ms: 100 Hz, tracking's
+        // 10 ms: 50 Hz - found ~60 Hz off, kicked by DME pulses): refined from the ring and
+        // pulled in again when that finds it off (a weak or jammed one in lock reads near 0)
+        if (c.def->pull_refine && c.st == ChState::TRACK) {
+            if (!(c.cn0 >= CN0_LOCK + 3 && c.pli < 0.5 * c.pli_lock)) {
+                c.fl_bad_ms = 0;
+            } else if (!c.fl_bad_ms) {
+                c.fl_bad_ms = c.ms();
+            } else if (c.ms() - c.fl_bad_ms >= FALSE_LOCK_MS) {
+                c.fl_bad_ms = 0;
+                const double f = refine_freq(c), df = f - c.fc;
+                if (std::fabs(df) >= 25 && std::fabs(df) <= 750.0 / c.pms) {
+                    char b[160];
+                    snprintf(b, sizeof b, "%s: no phase lock at %.0f dB-Hz - its carrier %+.0f Hz off, pulled in again",
+                             sig_name(c.key, *c.def).c_str(), c.cn0, df);
+                    ctx.log.push_back(b);
+                    c.fc = c.f_int = f;
+                    c.code_rate = c.chip_hz * (1 + c.doppler() / c.carrier_hz);
+                    c.st = ChState::PULL_IN;
+                    c.t_start = static_cast<double>(c.ms());
+                    c.fl_sum = c.fl_prev = 0;
+                    c.fl_n = 0;
+                    c.fl_have = false;
+                    c.locked_ms = 0;
+                }
+            }
+        }
         if (c.low_ms > LOSS_MS) {
             char b[96];
             snprintf(b, sizeof b, "%s lost (C/N0 %.0f dB-Hz)", sig_name(c.key, *c.def).c_str(), c.cn0);
@@ -1856,6 +1951,24 @@ void Receiver::housekeeping() {
 
 void Receiver::acquisition() {
     const double now = now_ms();
+    // the AcqAid::FIX lists come and go with the receiver's own fix and their orbits
+    if (!gated_.empty() && now >= gate_check_ms_) {
+        gate_check_ms_ = now + 1000;
+        std::vector<Sig> open;
+        for (const Gated& g : gated_)
+            if (std::find(open.begin(), open.end(), g.lead) == open.end() && gate_open(g.lead)) open.push_back(g.lead);
+        if (open != gate_open_) {
+            // (a search being collected: its credit - and a lost satellite's search - back)
+            if (job_.kind != Job::NONE) {
+                if (AcqList* L = list_of(job_.t.sig)) L->credit += job_.cost;
+                if (job_.kind == Job::REACQ) reacq_.push_back({job_.t, job_.fc, job_.until});
+            }
+            job_ = Job{};
+            acq_want_ = 0;
+            second_on_ = false;
+            build_targets();
+        }
+    }
     if (lists_.empty()) {   // nothing searchable in the VFO's band
         acq_credit_end_ = end_;
         acq_want_ = 0;
@@ -2276,8 +2389,9 @@ void Receiver::acquisition_multi(double now) {
                 // under the horizon of the receiver's own fix: not searched - but every
                 // BELOW_BLIND-th time blind (a wrong fix mustn't hide a system for good);
                 // of the station's location only (it may be wrong): blind
+                // (AcqAid::FIX: never searched under the horizon)
                 int& nb = below_n_[tkey(t.sig, t.prn)];
-                const bool skip = aid.pos_fix && nb % BELOW_BLIND != BELOW_BLIND - 1;
+                const bool skip = d.acq_aid == AcqAid::FIX || (aid.pos_fix && nb % BELOW_BLIND != BELOW_BLIND - 1);
                 nb++;
                 if (skip) {
                     retry_at_[tkey(t.sig, t.prn)] = now + BELOW_RETRY_MS;
@@ -2285,7 +2399,8 @@ void Receiver::acquisition_multi(double now) {
                     continue;
                 }
             }
-            if (d.acq_aid == AcqAid::ONLY && aided != 2) {
+            // (AcqAid::FIX: only aided, by the receiver's own fix - its list's next pass looks again)
+            if ((d.acq_aid == AcqAid::ONLY && aided != 2) || (d.acq_aid == AcqAid::FIX && (!aided || !aid.pos_fix))) {
                 A.i++;
                 continue;
             }
@@ -2361,6 +2476,10 @@ void Receiver::acquisition_multi(double now) {
 
 const Channel* Receiver::second_pick(double now) const {
     if (now < second_next_ms_) return nullptr;
+    // (SigDef::second_twice: a second signal found once - that satellite again first)
+    if (second_pend_.key)
+        for (const auto& c : ch)
+            if (c.st == ChState::TRACK && c.key == second_pend_.key && c.def->in_pvt && c.cn0 > 30) return &c;
     // the tracked ranging satellites in slot order, in turn (second_rr_)
     size_t n = 0;
     for (const auto& c : ch) n += c.st == ChState::TRACK && c.def->in_pvt && c.cn0 > 30;
@@ -2398,6 +2517,28 @@ void Receiver::run_job() {
         s.dcode_chips = dc * c->chips / ns;
         s.dfreq = r.freq - c->fc;
         s.found = second_real(*c, r, code0);
+        // SigDef::second_twice: found once = searched again at once; it counts when that search
+        // finds it where this one did (its code offset may drift by its relative Doppler)
+        if (s.found && c->def->second_twice) {
+            const SecondPend& p = second_pend_;
+            const double dt = (now - p.t_ms) / 1000;
+            double dd = std::fmod(s.dcode_chips - p.dcode, c->chips);
+            if (dd > c->chips / 2.0) dd -= c->chips;
+            if (dd < -c->chips / 2.0) dd += c->chips;
+            const bool again = dt < 60 && std::fabs(s.dfreq - p.dfreq) <= 150 &&
+                               std::fabs(dd) <= 1.5 + std::fabs(s.dfreq) / c->carrier_hz * c->chip_hz * dt;
+            if (p.key != c->key) {
+                second_pend_ = {c->key, s.dcode_chips, s.dfreq, now};
+                ctx.log.push_back(sig_name(c->key, *c->def) + ": a second signal? searched again");
+                s.found = false;
+            } else {
+                // (the search again: found elsewhere - both one-offs)
+                if (!again) s.found = false;
+                second_pend_ = SecondPend{};
+            }
+        } else if (c->def->second_twice && second_pend_.key == c->key) {
+            second_pend_ = SecondPend{};   // (not there again: a one-off)
+        }
         seconds.push_back(s);
         return;
     }

@@ -317,6 +317,7 @@ void Acquirer::search(Sig s, int prn, const cf* x, int K, double f_center, doubl
     }
     // the rows are evenly spaced: row r at f_center + (r - (nbt - 1) / 2) x h
     r->freq = f_center + h * (bj - 0.5 * (nbt - 1) + df);
+    r->bin_hz = h;
     // SNR per Kc periods -> per Hz (1 / T: 30 dB for 1 ms); two components'
     // powers summed over twice the noise: the metric reads their sum's SNR / 2
     const double per_hz = ns == NS ? 30.0 : 10 * std::log10(FS / ns);

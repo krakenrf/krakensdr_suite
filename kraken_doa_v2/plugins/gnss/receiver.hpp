@@ -181,6 +181,8 @@ struct Channel {
     int cap_left = 0;
     SpatialCap cap;
     bool cap_ready = false;
+    // SigDef::pull_refine: since when (ms of signal) it has C/N0 but no phase lock (0 = it hasn't)
+    uint64_t fl_bad_ms = 0;
     Sys sys() const { return sat_sys(key); }
     uint64_t ms() const { return ep * static_cast<uint64_t>(pms); }   // tracked for this long
     double doppler() const { return fc - f_off; }
@@ -383,6 +385,12 @@ private:
     int second_prn_ = 0;
     double second_next_ms_ = 0;
     size_t second_rr_ = 0;
+    // SigDef::second_twice: a second signal found once, to be found again (key 0 = none)
+    struct SecondPend {
+        int key = 0;
+        double dcode = 0, dfreq = 0, t_ms = 0;
+    };
+    SecondPend second_pend_;
     // acquisition_multi: the search whose block is being collected
     struct Job {
         enum Kind { NONE, PASS, REACQ, SECOND } kind = NONE;
@@ -398,6 +406,17 @@ private:
         int extra = 0;              // periods collected beyond K x Kc (the alignment's offset)
     };
     Job job_;
+    // AcqAid::FIX: the lists all of whose signals are such (build_targets) - their satellites,
+    // and the ones that are there now: only once the receiver has its own fix and an orbit
+    // puts one of their satellites above the horizon (checked every second)
+    struct Gated {
+        Sig lead = Sig::GPS_CA;
+        Target t;
+    };
+    std::vector<Gated> gated_;
+    std::vector<Sig> gate_open_;
+    double gate_check_ms_ = 0;
+    bool gate_open(Sig lead) const;
     // the cross-correlation estimates' sampled codes (one period at FS, the loops' component)
     mutable std::map<long long, std::vector<float>> smp_;
 

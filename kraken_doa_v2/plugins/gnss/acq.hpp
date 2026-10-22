@@ -47,6 +47,7 @@ struct AcqResult {
                              // tracked signal in the same block - as dB-Hz
     double row_ratio = 0;    // the peak's Doppler row's mean / the grid's mean: a narrowband line (a CW not
                              // notched yet) lifts whole rows, a signal one peak (~1 + metric / ns)
+    double bin_hz = 0;       // the search's Doppler bins' spacing (500 Hz: a 1 ms code's single periods)
 };
 
 class Acquirer {

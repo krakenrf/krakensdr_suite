@@ -65,8 +65,14 @@ enum class Mod { BPSK, BOC11 };
 // receiver's position and time (a narrow, cheap search; a satellite below the
 // horizon is not searched), or from the same satellite tracked on another signal;
 // ONLY = searched only beside the same satellite on another signal (L1C: its C/A
-// gives the Doppler)
-enum class AcqAid { NO, YES, ONLY };
+// gives the Doppler); FIX = searched only once the receiver has its OWN fix and
+// only around the Doppler its orbit predicts there (an ephemeris / almanac, else
+// SigDef::nominal), never blind, never under the horizon - its list isn't even
+// there before (GPS keeps its scheduler): an optional satellite that mustn't
+// take the budget of a cold start (NavIC L1: NVS-01 alone, on one GEO slot)
+enum class AcqAid { NO, YES, ONLY, FIX };
+
+struct Eph;
 
 struct SigDef {
     // ---- identity (a module's SigTuneReg can't change these) ----
@@ -120,6 +126,23 @@ struct SigDef {
     Sig acq_with;                // searched in the acquisition list of this signal ...
     double acq_share;            // ... whose share of the acquisition budget this is (the leader's row counts)
     AcqAid acq_aid;
+    // (not in the table's columns: these defaults, a module's SigTuneReg sets them)
+    // a satellite's orbit before anything of it was decoded (a GEO's slot): fills *e (an
+    // LNAV-type Kepler set, toe in GPS seconds of week) and returns the Doppler uncertainty
+    // of what it predicts (Hz: the aided search's half span); 0 = none for this PRN
+    double (*nominal)(int prn, Eph* e) = nullptr;
+    // a 1 ms code with 20 ms symbols found in coarse bins (500 Hz: the interpolated peak up to
+    // ~60 Hz off) gets its carrier refined from neighbouring periods before the pull-in (whose
+    // 5 ms FLL holds +-50 Hz); a tracked channel with C/N0 but no phase lock for 3 s - a false
+    // lock a multiple of 1 / 2T of the FLL's sums off - is refined and pulled in again
+    // (receiver.cpp; GPS C/A keeps the GPS receiver's behaviour, bit-identical)
+    bool pull_refine = false;
+    // a second signal of one of its satellites (the spoofing check) counts only when the next
+    // search of it - right after - finds it again where the first one did: with GEO / IGSO
+    // satellites every other one's Doppler is inside the +-1.5 kHz search, the sum of their
+    // cross-correlations gives one-off peaks over the threshold (NavIC: 3 in 900 s of a clean
+    // sky, 6 PRNs on a real recording; GPS C/A keeps the one-search rule, bit-identical)
+    bool second_twice = false;
 };
 
 const SigDef& sig_def(Sig s);
