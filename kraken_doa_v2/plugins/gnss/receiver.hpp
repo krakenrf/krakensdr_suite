@@ -407,8 +407,12 @@ private:
     // how much of signal a (code pa, as received) shows in a correlator of signal b
     // (code pb) whose code period starts lag samples after a's, the carriers df Hz
     // apart (a's - b's): |sum a b e^(j 2 pi df n / FS)|^2 over b's period against a
-    // matched correlation's (1 = 0 dB), the most of three neighbouring samples
-    double xc_power(Sig sa, int pa, Sig sb, int pb, double lag, double df) const;
+    // matched correlation's (1 = 0 dB), the most of three neighbouring samples.
+    // win >= 0: summed over a search's period that starts at b's sample win (time
+    // order), and also with a's sign flipped at its epoch's start inside it (data /
+    // secondary-code chips: a partial correlation, up to ~2 dB over the full
+    // period's for B1I) - the larger of the two
+    double xc_power(Sig sa, int pa, Sig sb, int pb, double lag, double df, double win = -1) const;
     const std::vector<float>& code_samples(Sig s, int prn) const;
     // a second-signal search's peak r is another signal of channel c's PRN (not its
     // own code's sidelobe, not another signal's cross-correlation); code0 = c's code start

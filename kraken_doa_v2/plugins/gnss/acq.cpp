@@ -274,6 +274,12 @@ void Acquirer::search(Sig s, int prn, const cf* x, int K, double f_center, doubl
     r->prn = prn;
     r->metric = mean > 0 ? best / mean : 0;
     r->second_ratio = other > 0 ? best / other : 0;
+    {
+        double rs = 0;
+        const float* gr = &grid_[static_cast<size_t>(bj) * ns];
+        for (int n = 0; n < ns; n++) rs += gr[n];
+        r->row_ratio = mean > 0 ? rs / ns / mean : 0;
+    }
     r->thresh = threshold(K * nc, static_cast<double>(nbt) * ns, 1e-4);
     r->found = r->metric > r->thresh;
     // sub-sample code phase and sub-bin frequency (parabolas on the magnitude / power)

@@ -45,6 +45,8 @@ struct AcqResult {
     double second_ratio = 0; // the peak / the highest peak elsewhere (cross-correlation / spoofing guard)
     double masked_cn0 = 0;   // a second-signal search (mask_code >= 0): the peak inside the mask - the
                              // tracked signal in the same block - as dB-Hz
+    double row_ratio = 0;    // the peak's Doppler row's mean / the grid's mean: a narrowband line (a CW not
+                             // notched yet) lifts whole rows, a signal one peak (~1 + metric / ns)
 };
 
 class Acquirer {

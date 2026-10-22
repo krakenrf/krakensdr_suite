@@ -18,7 +18,8 @@ constexpr double PULL_IN_MS = 300;     // FLL alone, then the PLL
 constexpr double PULL_IN_MAX_MS = 2500;
 constexpr double ACQ_MAX_AGE_S = 0.8;  // a collected block is searched for at most this long
 constexpr double SECOND_EVERY_MS = 2500;
-constexpr double SECOND_PEAK_RATIO = 1.15;   // a second signal's peak over its best elsewhere (the passes' hits)
+constexpr double SECOND_PEAK_RATIO = 1.15;   // a second signal's peak over its best elsewhere (the passes' hits): at most = a line
+constexpr double ROW_LINE = 1.2;       // ... its Doppler row's mean over the grid's: more = a line (second_real)
 constexpr double SECOND_MAIN_DB = 4;   // ... the tracked one in the same block within this of its C/N0
 constexpr double SECOND_MAIN_MIN = 30; // ... and at least this (dB-Hz)
 constexpr double SIDE_GUARD_MS = 50;   // BOC: a side correlator above the prompt this long = on a side peak
@@ -329,7 +330,7 @@ const std::vector<float>& Receiver::code_samples(Sig s, int prn) const {
     return smp_[key] = std::move(v);
 }
 
-double Receiver::xc_power(Sig sa, int pa, Sig sb, int pb, double lag, double df) const {
+double Receiver::xc_power(Sig sa, int pa, Sig sb, int pb, double lag, double df, double win) const {
     const std::vector<float>& A = code_samples(sa, pa);
     const std::vector<float>& B = code_samples(sb, pb);
     const int64_t na = static_cast<int64_t>(A.size()), nb = static_cast<int64_t>(B.size());
@@ -342,6 +343,29 @@ double Receiver::xc_power(Sig sa, int pa, Sig sb, int pb, double lag, double df)
     const double w = 2 * M_PI * df / FS;
     const int64_t l0 = std::llround(lag);
     double best = 0;
+    if (win >= 0 && std::isfinite(win)) {
+        // the search's period in time order from b's sample i0; a's samples before
+        // its epoch's start (j wrapping to 0) belong to its previous epoch - the sign
+        // may differ there (the strong signal's data / NH chip)
+        const int64_t i0 = std::llround(win) % nb;
+        const cd st = std::polar(1.0, w);
+        for (int64_t dl = -1; dl <= 1; dl++) {
+            int64_t i = i0, j = (((i0 + l0 + dl) % na) + na) % na;
+            cd z(1, 0), pre = 0, post = 0;
+            bool after = false;
+            for (int64_t t = 0; t < nb; t++) {
+                if ((t & 1023) == 0) z = std::polar(1.0, w * static_cast<double>(t));   // (no drift)
+                if (j == 0 && t > 0) after = true;
+                const double v = static_cast<double>(A[static_cast<size_t>(j)]) * B[static_cast<size_t>(i)];
+                (after ? post : pre) += v * z;
+                z *= st;
+                if (++i == nb) i = 0;
+                if (++j == na) j = 0;
+            }
+            best = std::max(best, std::max(std::norm(pre + post), std::norm(post - pre)) / (ea * eb));
+        }
+        return best;
+    }
     for (int64_t dl = -1; dl <= 1; dl++) {
         // b's sample i meets a's sample (i + lag) mod na
         int64_t j = ((l0 + dl) % na + na) % na;
@@ -1904,34 +1928,51 @@ void Receiver::acquisition() {
 
 bool Receiver::second_real(const Channel& c, const AcqResult& r, double code0) const {
     if (!r.found) return false;
-    // a peak, as a pass's hit: a narrowband line (a CW in the band, notched or not yet)
-    // leaks into every code phase alike - its best barely above its best elsewhere
-    // (1.00-1.06 under a +25 dB CW; a copy of the code 1.6-17)
-    if (r.second_ratio <= SECOND_PEAK_RATIO) return false;
+    // a peak, as a pass's hit - not a narrowband line in the block (a CW in the band,
+    // switched on and not notched yet, or notched and leaking): a line lifts a whole
+    // Doppler row, every code phase alike, so its best is barely above its best
+    // elsewhere (second_ratio 1.00-1.06 under a +25 dB CW; a copy of the code 1.6-17)
+    // and its row's mean stands over the grid's (row_ratio > ROW_LINE; a signal
+    // raises one peak, ~1 + metric / ns - B1I: C04's check 20-40 ms after a +25 dB CW
+    // came on read 7x the mean). One test, the line's two signatures: either = a line
+    if (r.second_ratio <= SECOND_PEAK_RATIO || r.row_ratio > ROW_LINE) return false;
     // and beside the tracked signal in the same block: without it there (a loop seam of a
     // recording, the signal blocked) the search found what replaced it, not a second one
     // (the mask's own noise reads 25-29 dB-Hz; second_pick searches only those over 30)
     if (r.masked_cn0 < std::max(c.cn0 - SECOND_MAIN_DB, SECOND_MAIN_MIN)) return false;
     // within 18 dB of the tracked one (its own correlation sidelobes are -24 dB);
-    // other codes: above their own sidelobe at that offset and frequency
+    // other codes: above their own sidelobe at that offset and frequency - over the
+    // search's 1 ms periods, which a signal's data / secondary-code sign flip cuts
+    // into partial correlations (win: the search's period starts at b's sample
+    // ns - code_start; B1I next to 52-55 dB-Hz GEOs: a "second signal" of a 33
+    // dB-Hz satellite the full period's prediction let through)
+    const SigDef& cd0 = *c.def;
+    const double win = wrap_mod(static_cast<double>(period_samples(cd0)) - r.code_start, period_samples(cd0));
     if (c.def->xc_lines) {
         if (r.cn0 < c.cn0 - 18) return false;
     } else {
-        const double xc = xc_power(c.sig, c.prn, c.sig, c.prn, r.code_start - code0, c.fc - r.freq);
+        const double xc = xc_power(c.sig, c.prn, c.sig, c.prn, r.code_start - code0, c.fc - r.freq, win);
         if (r.cn0 < c.cn0 + 10 * std::log10(std::max(xc, 1e-12)) + XC_MARGIN_DB) return false;
     }
-    // and not a cross-correlation of another, far stronger signal
+    // and not a cross-correlation of the far stronger signals - other codes: their
+    // predicted powers summed (two GEOs at one Doppler both leak into a code: 24 + 23
+    // dB-Hz, each under the 33 dB-Hz peak by itself), at the search's frequency within
+    // half a bin (a peak in its edge bin: the cross-correlation may lie past it)
     bool found = true;
+    double xp = 0;
+    const double hb = FS / (2.0 * period_samples(cd0));
     for (const auto& o : ch) {
         if (o.st == ChState::IDLE || (o.sig == c.sig && o.prn == c.prn)) continue;
         if (line_pair(*o.def, *c.def)) {
             if (on_line(r.freq - o.fc, 60) && o.cn0 > r.cn0 + 15) found = false;
         } else if (o.cn0 > r.cn0 + 10) {
             const double lag = static_cast<double>(acq_t0_) + r.code_start - o.t_epoch;
-            const double xc = xc_power(o.sig, o.prn, c.sig, c.prn, lag, o.fc - r.freq);
-            if (r.cn0 < o.cn0 + 10 * std::log10(std::max(xc, 1e-12)) + XC_MARGIN_DB) found = false;
+            double xc = 0;
+            for (double e : {-0.5, 0.0, 0.5}) xc = std::max(xc, xc_power(o.sig, o.prn, c.sig, c.prn, lag, o.fc - r.freq + e * hb, win));
+            xp += std::pow(10.0, (o.cn0 + 10 * std::log10(std::max(xc, 1e-12))) / 10);
         }
     }
+    if (xp > 0 && r.cn0 < 10 * std::log10(xp) + XC_MARGIN_DB) found = false;
     return found;
 }
 
