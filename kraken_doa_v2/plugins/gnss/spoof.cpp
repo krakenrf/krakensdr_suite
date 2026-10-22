@@ -606,21 +606,27 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
     // the whole signal starting over in time - a replayed (meaconing) signal,
     // or a recording looping: one finding, however many satellites show it
     {
-        std::string names, big;
+        std::string names, big, scale = "GPS";
         int n = 0;
         for (const auto& [p, c] : live)
             if (c->nav && c->nav->time_jumps > 0 && t - c->nav->last_frame_t < 60) {
                 if (std::fabs(c->nav->last_jump_s) >= 1) {
                     big = fmt("%+.1f s", c->nav->last_jump_s);
+                    // (its own system's time: BeiDou's satellites say BDT)
+                    const Sys s = sat_sys(p);
+                    scale = s == Sys::QZSS || s == Sys::SBAS ? "GPS" : sys_name(s);
                     continue;
                 }
                 names += (names.empty() ? "" : ", ") + sat_name(p) + fmt(" (%+.3f s)", c->nav->last_jump_s);
                 n++;
             }
         const bool clk = clk_jump_t_ >= 0 && t - clk_jump_t_ < 30;
-        if (clk && std::fabs(clk_jump_) >= 1) big = fmt("%+.1f s", clk_jump_);
+        if (clk && std::fabs(clk_jump_) >= 1) {
+            big = fmt("%+.1f s", clk_jump_);
+            scale = "GPS";   // (the fix's time)
+        }
         if (!big.empty())
-            flag("replay", 2, "GPS time jumped " + big +
+            flag("replay", 2, scale + " time jumped " + big +
                                   " - the signal starts over in time: replayed (meaconing), or a recording looping");
         if (n) flag("tjump", 2, "transmit time jumped while tracked: " + names);
         if (clk && std::fabs(clk_jump_) < 1)

@@ -559,6 +559,27 @@ private:
         }
     }
 
+    // the satellites the spatial test found arriving from ONE direction (spoof.cpp: a
+    // spoofer's) leave a fix of several systems when the others still make one - a
+    // spoofer of one system (BeiDou only, +6 dB) put the GPS + BeiDou fix 2.4 km off and
+    // 2.3 km under the ground; GPS alone was right. One system alone keeps its fix (flagged)
+    void drop_alike() {
+        std::array<bool, gnss::NUM_CLK> grp{};
+        int groups = 0, alike = 0;
+        std::vector<gnss::Meas> rest;
+        for (const auto& q : meas_) {
+            const auto g = static_cast<size_t>(gnss::clock_group(q.sys));
+            groups += !grp[g];
+            grp[g] = true;
+            const gnss::SatInfo* sv = spoof_.sat(q.key);
+            if (sv && sv->alike) alike++;
+            else rest.push_back(q);
+        }
+        if (groups < 2 || !alike || static_cast<int>(rest.size()) < std::max(4, gnss::unknowns(rest))) return;
+        meas_ = rest;
+        host.event(fmt("%.0f satellite(s) arriving from one direction left out of the fix (spoofed?)", alike), 60);
+    }
+
     // where and when the receiver is, for the receiver's aided searches (signals
     // whose SigDef::acq_aid allows them - not GPS C/A or SBAS): the fix, else the
     // station's location and a tracked satellite's transmit time + a typical transit
@@ -646,6 +667,7 @@ private:
             }
         }
         consistent_times(mch);
+        drop_alike();
         // before a fix: the receiver oscillator's offset from the satellites
         // with an ephemeris and the station's location (their Doppler is known
         // there) - the acquisition then searches +-5 kHz instead of +-10
