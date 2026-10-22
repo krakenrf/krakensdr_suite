@@ -215,7 +215,7 @@ struct Geo {                        // what one SBAS satellite (or QZSS L1S sign
         bool vel = false;           // velocity code 1: rates about t0
         Vec3 d, dv;                 // m, m/s (ECEF)
         double daf0 = 0, daf1 = 0;  // s, s/s
-        double t0 = 0;              // GPS s of week the rates refer to (velocity code 1)
+        double t0 = 0;              // the time of day (s) the rates refer to (velocity code 1)
         double t = -1;              // host time
     };
     std::array<Lc, MAX_SLOTS> lc{};

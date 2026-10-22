@@ -889,6 +889,16 @@ private:
         k_msg_ = km;
         pre_msg_ = pre;
         resolve_time(km, pre, had, k_prev, t_prev);
+        // (offline tests: --opt sbas_dump=1 logs every message - its GPS second, the bits as hex)
+        if (auto io = ctx->opt.find("sbas_dump"); io != ctx->opt.end() && io->second == "1") {
+            std::string hx;
+            for (int i = 0; i < MSG_BITS + 6; i += 4) {
+                int v = 0;
+                for (int j = 0; j < 4; j++) v = (v << 1) | (i + j < MSG_BITS ? m[i + j] : 0);
+                hx += "0123456789abcdef"[v];
+            }
+            ctx->log.push_back(name() + (have_time_ ? fmt(" msg %.0f ", t_msg_) : std::string(" msg ? ")) + hx);
+        }
         // an MT9 / MT17 that came before any time said its date: now
         if (nav_pending_ && g.nav) nav_pending_ = !geo_nav(g);
         if (alm_pending_) {
@@ -1130,8 +1140,6 @@ private:
 
     void long_half(Geo& g, const LongHalf& h) {
         if (h.iodp != g.iodp || g.mask.empty()) return;
-        double tnow = 0;
-        const bool tk = now_gps(&tnow);
         for (int k = 0; k < (h.vcode ? 1 : 2); k++) {
             const LongSat& s = h.s[k];
             if (s.slot < 1 || s.slot > static_cast<int>(g.mask.size())) continue;
@@ -1142,8 +1150,7 @@ private:
             c.daf0 = s.daf0;
             c.dv = h.vcode ? Vec3{h.dvx, h.dvy, h.dvz} : Vec3{};
             c.daf1 = h.vcode ? h.daf1 : 0;
-            c.t0 = tk ? tnow : 0;
-            if (h.vcode && !tod_to_gps(h.t0, &c.t0)) continue;   // (rates without a date: not usable)
+            c.t0 = h.vcode ? h.t0 : 0;   // (a time of day: the rates' dt wraps within the day)
             c.t = ctx->host_t;
         }
     }
