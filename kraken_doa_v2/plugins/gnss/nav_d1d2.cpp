@@ -392,14 +392,16 @@ const Bch& bch() {
 }
 
 // 300 soft values (polarity applied) -> the layout; the blocks corrected, and
-// whether word 1's block and word 2's two (FraID, SOW) needed none
-int decode_subframe(const float* s, uint8_t* L, bool* hdr_clean) {
+// whether word 1's block and word 2's two (FraID, SOW) needed none; *n15 = the
+// blocks corrected in words 1-5 (D2 subframe 1 carries data in those only)
+int decode_subframe(const float* s, uint8_t* L, bool* hdr_clean, int* n15 = nullptr) {
     const Bch& B = bch();
-    int n = 0;
+    int n = 0, n5 = 0;
     bool ch = false;
     for (int i = 0; i < 15; i++) L[i] = s[i] < 0 ? 1 : 0;
     uint16_t c = B.decode(s + 15, &ch);
     n += ch;
+    n5 += ch;
     *hdr_clean = !ch;
     for (int i = 0; i < 15; i++) L[15 + i] = static_cast<uint8_t>((c >> (14 - i)) & 1u);
     for (int w = 1; w < 10; w++) {
@@ -411,6 +413,7 @@ int decode_subframe(const float* s, uint8_t* L, bool* hdr_clean) {
         bool c1f = false, c2f = false;
         const uint16_t c1 = B.decode(b1, &c1f), c2 = B.decode(b2, &c2f);
         n += c1f + c2f;
+        if (w < 5) n5 += c1f + c2f;
         if (w == 1) *hdr_clean = *hdr_clean && !c1f && !c2f;
         uint8_t* o = L + 30 * w;
         for (int j = 0; j < 11; j++) {
@@ -422,6 +425,7 @@ int decode_subframe(const float* s, uint8_t* L, bool* hdr_clean) {
             o[26 + j] = static_cast<uint8_t>((c2 >> (3 - j)) & 1u);
         }
     }
+    if (n15) *n15 = n5;
     return n;
 }
 
@@ -442,7 +446,21 @@ double wrap_pos(double t, double per) {
 // ---------------------------------------------------------------- the decoder
 constexpr int MAX_CORR_SYNC = 4;   // blocks corrected (of 19) a subframe may need to give the frame sync
 constexpr int MAX_CORR = 7;        // ... to count once in sync
+constexpr int MAX_CORR_W15 = 4;    // ... a D2 subframe 1 page, of the 9 blocks of words 1-5 (the rest is reserved)
+constexpr int D2_SF1_BITS = 150;   // D2 subframe 1: only words 1-5 carry data, bits 151-300 are reserved (5.3.3.1, Fig. 5-14)
 constexpr size_t KEEP_BITS = 660;
+
+// The ephemerides the D1 / D2 decoders stored, per satellite key. ctx->eph is
+// shared with the B1C decoder (B-CNAV1: the same satellites under the same keys,
+// its own elements and TGD_B1Cp where D1 / D2 have TGD1 - 5.2.4.10), so "changed
+// without a new AODE" compares a D1 / D2 ephemeris with the last D1 / D2 one, and
+// a B1I channel starting after a band switch doesn't fix with another message's
+struct D1D2Eph {
+    std::map<int, Eph> mine;
+};
+bool same_eph(const Eph& a, const Eph& b) {
+    return a.t_complete == b.t_complete && a.toe == b.toe && a.iode == b.iode && a.sqrta == b.sqrta && a.tgd == b.tgd;
+}
 
 class D1D2 : public NavDec {
 public:
@@ -451,6 +469,18 @@ public:
         if (geo_) {
             st_[0].phase = 0;
             st_[1].phase = 1;
+        }
+        // an ephemeris under this key that D1 / D2 didn't give (B1C's, kept from
+        // the L1 band - the aided search had it): this decoder's last one back
+        // (pvt drops it when stale), else none until D1 / D2 gives one
+        D1D2Eph& ds = ctx->state<D1D2Eph>();
+        auto it = ctx->eph.find(key);
+        const auto im = ds.mine.find(key);
+        if (it != ctx->eph.end() && (im == ds.mine.end() || !same_eph(it->second, im->second))) {
+            ctx->log.push_back(sat_name(key) + ": an ephemeris of another message (B1C?) not used for B1I" +
+                               (im != ds.mine.end() ? " - the last D1 / D2 one back" : ""));
+            if (im != ds.mine.end()) it->second = im->second;
+            else ctx->eph.erase(it);
         }
     }
 
@@ -697,10 +727,14 @@ private:
         for (size_t i = 0; i < 300; i++) soft[i] = s.pol * s.bits[at + i];
         uint8_t L[300];
         bool hc = false;
-        const int nc = decode_subframe(soft, L, &hc);
+        int n15 = 0;
+        const int nc = decode_subframe(soft, L, &hc, &n15);
         int pre_err = 0;
         for (int i = 0; i < 11; i++) pre_err += L[i] != PRE[i];
-        if (nc > MAX_CORR || pre_err > 2 || !plausible(L)) {
+        // a D2 subframe 1 page is judged on its words 1-5: errors in its reserved
+        // half threw good pages away (a weak GEO's ephemeris ~1 dB later)
+        const bool d2p = geo_ && fraid_of(L) == 1;
+        if ((d2p ? n15 > MAX_CORR_W15 : nc > MAX_CORR) || pre_err > 2 || !plausible(L)) {
             frame_fail++;
             if (++s.fails >= 2) lost(s);
             return;
@@ -719,7 +753,7 @@ private:
         }
         frames++;
         last_frame_t = ctx->host_t;
-        if (geo_) d2_content(L, fraid, sow, nc == 0);
+        if (geo_) d2_content(L, fraid, sow, (d2p ? n15 : nc) == 0);
         else d1_content(L, fraid, sow, nc == 0);
     }
 
@@ -769,7 +803,8 @@ private:
 
     // a slot's content (D1 SF1-3 / D2 SF1 page: its ephemeris; almanac pages ...)
     // is used from a subframe that needed no correction, or once two copies agree
-    bool confirmed(int slot, const uint8_t* L, bool clean) {
+    // (over the bits that carry data: a D2 subframe 1 page's first 150)
+    bool confirmed(int slot, const uint8_t* L, bool clean, size_t bits = 300) {
         if (clean) {
             pend_.erase(slot);
             return true;
@@ -778,7 +813,7 @@ private:
         std::copy(L, L + 300, a.begin());
         // (the header - SOW - differs between copies: compare from word 2's bit 13 on)
         auto it = pend_.find(slot);
-        const bool same = it != pend_.end() && std::equal(a.begin() + 42, a.end(), it->second.begin() + 42);
+        const bool same = it != pend_.end() && std::equal(a.begin() + 42, a.begin() + static_cast<long>(bits), it->second.begin() + 42);
         pend_[slot] = a;
         return same;
     }
@@ -812,7 +847,7 @@ private:
     void d2_content(const uint8_t* L, int fraid, int sow, bool clean) {
         if (fraid == 1) {
             const int pnum = static_cast<int>(bits_u(L, 42, 4));
-            if (pnum < 1 || pnum > 10 || !confirmed(pnum, L, clean)) return;
+            if (pnum < 1 || pnum > 10 || !confirmed(pnum, L, clean, D2_SF1_BITS)) return;
             std::copy(L, L + 300, eph_lay_[static_cast<size_t>(pnum)].begin());
             eph_sow_[static_cast<size_t>(pnum)] = sow;
             eph_have_[static_cast<size_t>(pnum)] = true;
@@ -880,14 +915,17 @@ private:
             for (int f = AL0; f <= BE3; f++) s[f] = sext(static_cast<Fld>(f), vi[f]);
         }
         ne.t_complete = ctx->host_t;
-        auto it = ctx->eph.find(key);
-        const bool have = it != ctx->eph.end();
+        // (like with like: this decoder's last ephemeris, not another message's - D1D2Eph)
+        D1D2Eph& ds = ctx->state<D1D2Eph>();
+        auto it = ds.mine.find(key);
+        const bool have = it != ds.mine.end();
         if (have && it->second.toe == ne.toe && it->second.iode == ne.iode) {
             const Eph& o = it->second;
             const bool same = o.sqrta == ne.sqrta && o.m0 == ne.m0 && o.omega0 == ne.omega0 && o.af0 == ne.af0 && o.e == ne.e &&
                               o.i0 == ne.i0 && o.omega == ne.omega;
             if (same) {
                 it->second.t_complete = ne.t_complete;
+                ctx->eph[key] = it->second;
                 return;
             }
         }
@@ -903,6 +941,7 @@ private:
                      have ? "new ephemeris" : "ephemeris decoded", ne.iode, ne.toe, ne.week);
             ctx->notes.push_back(b);
         }
+        ds.mine[key] = ne;
         ctx->eph[key] = ne;
     }
 
@@ -971,7 +1010,7 @@ private:
         if (a0 == 0 && a1 == 0) return;
         if (!ctx->tr.bdgp || ctx->tr.bdgp_a0 != a0) {
             char b[120];
-            snprintf(b, sizeof b, "%s: BDT - GPST = 14 s %+.1f ns (A1 %+.2f ns/s)", sat_name(key).c_str(), a0 * 1e9, a1 * 1e9);
+            snprintf(b, sizeof b, "%s: BDT - GPST = -14 s %+.1f ns (A1 %+.2f ns/s)", sat_name(key).c_str(), a0 * 1e9, a1 * 1e9);
             ctx->notes.push_back(b);
         }
         ctx->tr.bdgp = true;
@@ -1077,6 +1116,16 @@ bool selftest(std::string* why) {
                 *why = std::string(t.what) + ": a single error per block not corrected";
                 return false;
             }
+        }
+        // a correction in word 8 counts in the total, not in words 1-5's
+        float s3[300];
+        std::copy(soft, soft + 300, s3);
+        s3[30 * 7 + 4] = -s3[30 * 7 + 4];
+        uint8_t d3[300];
+        int n15 = -1;
+        if (decode_subframe(s3, d3, &hc, &n15) != 1 || n15 != 0) {
+            *why = std::string(t.what) + ": the corrections in words 1-5";
+            return false;
         }
     }
     for (int pass = 0; pass < 2; pass++) {
@@ -1185,8 +1234,30 @@ bool selftest(std::string* why) {
             return false;
         }
     }
+    // another message's ephemeris under a B1I key (B1C's, kept over a band switch):
+    // a starting B1I decoder drops it, or puts its own last one back
+    {
+        NavCtx cx;
+        const int k = sat_key(Sys::BDS, 19);
+        Eph other = b1i::to_eph(eph_of(C19_INTS), k, false), mine = other;
+        other.tgd = 7e-9;
+        other.t_complete = 5;
+        mine.t_complete = 3;
+        cx.eph[k] = other;
+        auto d = make_d1d2(k, &cx);
+        const bool dropped = !cx.eph.count(k);
+        cx.state<D1D2Eph>().mine[k] = mine;
+        cx.eph[k] = other;
+        d = make_d1d2(k, &cx);
+        const bool back = cx.eph.count(k) && same_eph(cx.eph[k], mine);
+        d = make_d1d2(k, &cx);   // (its own: kept)
+        if (!dropped || !back || !cx.eph.count(k) || !same_eph(cx.eph[k], mine)) {
+            *why = "another message's ephemeris under a B1I key";
+            return false;
+        }
+    }
     *why = "13 test-vector subframes (D1 SF1-3, D2 pages 1-10): bits, fields, encoder, ML 1-error correction; orbits; almanac / "
-           "UTC pages; ionosphere";
+           "UTC pages; ionosphere; another message's ephemeris";
     return true;
 }
 const SelftestReg st_nav_d1d2("nav_d1d2", selftest);
