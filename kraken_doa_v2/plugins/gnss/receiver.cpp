@@ -44,6 +44,10 @@ constexpr int KEEP_SYS = 6;            // several systems: one keeps this many s
 constexpr double EMPTY_SHARE = 0.25;   // ... a list none of whose satellites two passes found: this part of its share
 constexpr uint64_t FALSE_LOCK_MS = 3000;     // a sign of a false lock this long: the carrier refined (false_lock) ...
 constexpr uint64_t FALSE_LOCK_AGAIN_MS = 2000;   // ... and again every this long while it stays
+constexpr uint64_t NOPAGE_MS = 30000;  // Galileo E1 without an orbit of its satellite: no I/NAV page this long = no satellite ...
+constexpr double NOPAGE_CN0 = 36;      // ... under this C/N0 (dB-Hz) ...
+constexpr double NOPAGE_KEEP_MS = 600000;   // ... its carrier remembered this long ...
+constexpr double NOPAGE_HZ = 150;      // ... and a search finding the PRN within this of it again refused
 
 // The C/A family's cross-correlation guards (SigDef::xc_lines on both signals:
 // 1023-chip codes of 1 ms - GPS, SBAS, QZSS, NavIC L5): a strong signal's code
@@ -111,6 +115,7 @@ void Receiver::reset() {
     acq_credit_end_ = end_;
     retry_at_.clear();
     geo_lost_.clear();
+    nopage_.clear();
     second_on_ = false;
     second_next_ms_ = 0;
     second_pend_ = SecondPend{};
@@ -1652,6 +1657,22 @@ bool Receiver::false_lock(Channel& c, double now) {
     }
     // (by the signal: QZSS L1S - the same messages on a C/A code - is keyed to its satellite)
     const bool sbas_msg = c.sig == Sig::SBAS_L1 || c.sig == Sig::QZS_L1S;
+    // a Galileo E1 channel of a satellite no orbit speaks for (no ephemeris, no almanac) that
+    // decoded no I/NAV page in NOPAGE_MS under NOPAGE_CN0: no satellite - the research's E20,
+    // found at +1.2 kHz in two unrelated recordings (28-33 dB-Hz, never an ephemeris; the same raw
+    // baseband Doppler and code phase in both: an artefact). Dropped, its carrier remembered
+    // NOPAGE_KEEP_MS (run_job refuses that PRN within NOPAGE_HZ of it), searched again in a minute
+    if (c.sig == Sig::GAL_E1 && c.low_ms <= LOSS_MS && c.nav && navdec_available(c.sig) && c.nav->frames == 0 && c.ms() > NOPAGE_MS &&
+        c.cn0 < NOPAGE_CN0 && !ctx.eph.count(c.key) && !ctx.alm.count(c.key)) {
+        char b[160];
+        snprintf(b, sizeof b, "%s dropped: no I/NAV page in %.0f s and no orbit of it (%.0f dB-Hz at %+.0f Hz - not a satellite)",
+                 sig_name(c.key, *c.def).c_str(), NOPAGE_MS / 1000.0, c.cn0, c.doppler());
+        ctx.log.push_back(b);
+        nopage_[tkey(c.sig, c.prn)] = {c.fc, now + NOPAGE_KEEP_MS};
+        retry_at_[tkey(c.sig, c.prn)] = now + 60000;
+        c.st = ChState::IDLE;
+        return true;
+    }
     if (sbas_msg && c.low_ms <= LOSS_MS && c.nav && navdec_available(c.sig) && c.nav->frames == 0 && c.ms() > 30000 && c.cn0 < 32) {
         ctx.log.push_back(sig_name(c.key, *c.def) + " dropped: no message in 30 s (a false lock)");
         retry_at_[tkey(c.sig, c.prn)] = now + 60000;
@@ -2634,7 +2655,13 @@ void Receiver::run_job() {
     }
     if (!searched) acq_.search(t.sig, t.prn, acq_buf_.data(), job_.K, job_.centre, job_.span, &r, -1, 3.5, job_.Kc);
     acq_stats.searched++;
-    const bool hit = r.found && r.second_ratio > 1.15 && !xcorr_suspect(r, t);
+    bool hit = r.found && r.second_ratio > 1.15 && !xcorr_suspect(r, t);
+    // (a PRN dropped for decoding nothing - false_lock's NOPAGE rule - found again where it was)
+    if (hit && !nopage_.empty()) {
+        auto it = nopage_.find(tkey(t.sig, t.prn));
+        if (it != nopage_.end() && it->second.second < now) nopage_.erase(it);
+        else if (it != nopage_.end() && std::fabs(r.freq - it->second.first) <= NOPAGE_HZ) hit = false;
+    }
     // the narrow searches by its orbit that missed in a row (aid_of then searches
     // it once blind - which starts the count over)
     if (job_.kind == Job::PASS) {

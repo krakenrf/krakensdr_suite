@@ -378,6 +378,10 @@ private:
         double t_ms = 0, next_ms = 0;
     };
     std::map<int, GeoLost> geo_lost_;   // per signal + satellite (tkey)
+    // a PRN dropped for decoding nothing (false_lock: Galileo E1 without a page or an orbit):
+    // per signal + satellite (tkey) its carrier then (Hz at baseband) and until when (ms) a
+    // search finding it there again is refused
+    std::map<int, std::pair<double, double>> nopage_;
     // aided searches that can't be trusted for good (a wrong station location, orbit
     // or clock offset): per signal + satellite (tkey) the times its orbit put it
     // below the horizon, and the narrow searches in a row that missed it - every
