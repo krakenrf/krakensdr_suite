@@ -959,20 +959,22 @@ private:
 KRAKEN_PLUGIN(GnssDecoder,
               {.id = "gnss",
                .name = "GNSS (GPS, Galileo, BeiDou, GLONASS, QZSS, SBAS, NavIC + jamming / spoofing monitor)",
-               .description = "Satellite navigation on 1575.42 MHz (the Band option: BeiDou B1I 1561.098, GLONASS G1 1601.719, "
-                              "NavIC L5 1176.45 MHz): satellites, navigation data, position / time fix with a receiver clock "
-                              "per system; a DoA per satellite and per jammer with the array; jamming (power, coherence, CW / "
-                              "swept / pulsed / noise) and spoofing checks (one direction for all satellites, two signals of one "
-                              "PRN, position / time / Doppler / C/N0 consistency). Decoded so far: GPS L1 C/A (navigation data, "
-                              "fix) and SBAS (tracked, its messages not yet); the other systems' signals are searched once their "
-                              "codes are added. Needs an active GNSS antenna (bias tee). Picking it tunes the VFO to 1575.42 MHz "
-                              "at 2.4 MHz",
+               .description = "Satellite navigation receiver on one band at a time (the Band option). L1 1575.42 MHz: GPS "
+                              "L1 C/A + L1C (CNAV-2), QZSS L1 C/A, L1C/B, L1S (SLAS) and L1C, SBAS L1 messages (their "
+                              "corrections in the fix on request), BeiDou B1C (B-CNAV1), NavIC L1 SPS (NVS-01, searched "
+                              "once there is a fix); BeiDou B1I 1561.098 MHz (D1 / D2); GLONASS L1OF 1601.719 MHz (four "
+                              "FDMA channels per window); NavIC L5 1176.45 MHz. Galileo: not yet. Navigation data, a "
+                              "position / time fix with a receiver clock per system; a DoA per satellite and per jammer "
+                              "with the array; jamming (power, coherence, CW / swept / pulsed / noise; notches, nulling) "
+                              "and spoofing checks (one direction for all satellites, two signals of one PRN, position / "
+                              "time / Doppler / C/N0 consistency, each system's message checks). Needs an active GNSS "
+                              "antenna (bias tee). Picking it tunes the VFO to 1575.42 MHz at 2.4 MHz",
                .version = "2.0",
                .sample_rate = gnss::FS,
                .min_vfo_rate = 2.0e6,
                .author = "KrakenSDR",
                .options = {{"band", "Band", "auto",
-                            "auto=Auto (L1, or the band the VFO is on)|L1=L1 1575.42 MHz (GPS, Galileo, BeiDou B1C, QZSS, SBAS)|"
+                            "auto=Auto (L1, or the band the VFO is on)|L1=L1 1575.42 MHz (GPS, BeiDou B1C, QZSS, SBAS, NavIC L1)|"
                             "B1I=BeiDou B1I 1561.098 MHz|G1=GLONASS L1OF 1601.719 MHz|L5=NavIC L5 1176.45 MHz",
                             "The band the receiver listens on (one at a time: the VFO's 2.4 MHz). Picking a band retunes the "
                             "receiver there once; Auto stays on the band the VFO is tuned to (L1 when it is on none)"},
