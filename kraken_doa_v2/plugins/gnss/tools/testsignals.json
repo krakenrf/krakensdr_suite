@@ -310,7 +310,7 @@
 {
  "id": "gnss-navic-l5-spoofer",
  "title": "NavIC L5: a spoofer on the ground (+6 dB, a position 3 km away)",
- "description": "tools/gnss_gen.cpp (gen_irn.hpp), 30 s looped, band L5: the six satellites of gnss-navic-l5-sky and a transmitter at bearing 120 (on the horizon) sending every NavIC PRN 6 dB stronger, as received 3 km north of the station (--spoof-sys IRN). The receiver locks onto the counterfeit signals. Expect within seconds a weak coherent in-band signal, uniform C/N0, a second signal of a PRN (the genuine one) - 'GNSS SPOOFING LIKELY' - and '⚠ SPOOFING SIGN: ... arrive from ONE direction' at ~5 s with the 'Spoofer' talker and every satellite at 120; the fix (~28 s) lies 3 km north.",
+ "description": "tools/gnss_gen.cpp (gen_irn.hpp), 30 s looped, band L5: the six satellites of gnss-navic-l5-sky and a transmitter at bearing 120 (on the horizon) sending every NavIC PRN 6 dB stronger, as received 3 km north of the station (--spoof-sys IRN). The receiver locks onto the counterfeit signals. Expect within seconds a weak coherent in-band signal, uniform C/N0, '⚠ SPOOFING SIGN: ... arrive from ONE direction' at ~5 s with the 'Spoofer' talker and every satellite at 120, a second signal of a PRN (the genuine one - NavIC's second-signal finding counts once a search right after the first finds it again: ~6 s) - 'GNSS SPOOFING LIKELY' - and the fix (~28 s) 3 km north.",
  "rf_hz": 1176450000.0,
  "tuner_offset_hz": 0,
  "seconds": 30,
@@ -327,14 +327,14 @@
 },
 {
  "id": "gnss-navic-l1-nvs01",
- "title": "GPS + NavIC L1 (NVS-01): its BOC(1,1) pilot, overlay and frames beside GPS",
- "description": "tools/gnss_gen.cpp (gen_irn.hpp), 40 s looped, band L1: six GPS satellites (LNAV) and NVS-01 (I10) sending NavIC L1 SPS - pilot (IZ4 code x the 1800-chip overlay) on I, data on Q, sine BOC(1,1), 18 s frames of BCH(52,9) TOI + LDPC SF2 (CNAV-like ephemeris) / SF3 (MT17) - placed at az 300 el 27 (where NVS-01 is seen from New Zealand). Whether NVS-01 still transmits L1 in 2026 is not known. Expect the GPS fix at ~22 s, I10 acquired by a blind 10 ms BOC search within ~15 s, its overlay synced ~5 s later, its first frame decoded at the next 18 s frame boundary (~39 s: the interleaver orientation is found by trying both - this scene uses the L1 ICD's literal reading), I10 then in the fix with its own receiver clock (NavIC - GPS), and every satellite's bearing.",
+ "title": "GPS + NavIC L1 (NVS-01): its BOC(1,1) pilot, overlay and frames beside GPS (made for Auckland)",
+ "description": "tools/gnss_gen.cpp (gen_irn.hpp), 60 s looped, band L1: six GPS satellites (LNAV) and NVS-01 (I10) on its geostationary slot (129.5 E: az 300 el 27 from Auckland) sending NavIC L1 SPS - pilot (IZ4 code x the 1800-chip overlay) on I, data on Q, sine BOC(1,1), 18 s frames of BCH(52,9) TOI + LDPC SF2 (CNAV-like ephemeris) / SF3 (MT17). Whether NVS-01 still transmits L1 in 2026 is not known. The scene is made for Auckland whatever the station's location: NavIC L1 is searched only once the receiver has its own fix, around the Doppler NVS-01's slot gives there (never blind, never with the slot under the horizon - GPS's cold start keeps the whole budget) - so the fix lands in Auckland (with the station elsewhere, the spoofing check's 'far from the station's location' is expected). Expect the GPS fix at ~22 s, I10 acquired ~2 s later, its overlay synced ~5 s after that, its first frame decoded at the next 18 s frame boundary (~57 s: the interleaver orientation is found by trying both - this scene uses the L1 ICD's literal reading), I10 then in the fix with its own receiver clock (NavIC - GPS), and every satellite's bearing.",
  "rf_hz": 1575420000.0,
  "tuner_offset_hz": 0,
- "seconds": 40,
+ "seconds": 60,
  "vfo": {"bw_khz": 2400, "opts": {"pc_clock": "0"}},
- "steps": [["{tools}/gnss_gen.cpp", "out.cu8", "--lat", "{lat}", "--lon", "{lon}", "--seconds", "40", "--tow", "345597", "--seed", "53",
-            "--irn-geo", "0", "--sky", "G05:40:60:45,G12:100:35:43,G17:160:20:40,G21:210:45:44,G25:260:25:41,G29:330:55:44,I10:300:27:42"]],
+ "steps": [["{tools}/gnss_gen.cpp", "out.cu8", "--lat", "-36.85", "--lon", "174.76", "--seconds", "60", "--tow", "345597", "--seed", "53",
+            "--sky", "G05:40:60:45,G12:100:35:43,G17:160:20:40,G21:210:45:44,G25:260:25:41,G29:330:55:44,I10:300:27:42"]],
  "output": "out.cu8",
  "expect": [
   {"tid": "I10", "bearing": 60}, {"tid": "G12", "bearing": 260}, {"tid": "G17", "bearing": 200}, {"tid": "G25", "bearing": 100},
