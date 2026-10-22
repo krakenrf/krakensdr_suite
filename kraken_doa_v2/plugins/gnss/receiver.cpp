@@ -42,7 +42,8 @@ constexpr double REPLACE_DB = 3;       // every slot used: a satellite this much
 constexpr uint64_t REPLACE_MIN_MS = 2000;   // ... tracked at least this long (its C/N0 measured)
 constexpr int KEEP_SYS = 6;            // several systems: one keeps this many slots of its satellites (make_room)
 constexpr double EMPTY_SHARE = 0.25;   // ... a list none of whose satellites two passes found: this part of its share
-constexpr uint64_t FALSE_LOCK_MS = 3000;     // SigDef::pull_refine: C/N0 without phase lock this long = a false lock?
+constexpr uint64_t FALSE_LOCK_MS = 3000;     // a sign of a false lock this long: the carrier refined (false_lock) ...
+constexpr uint64_t FALSE_LOCK_AGAIN_MS = 2000;   // ... and again every this long while it stays
 
 // The C/A family's cross-correlation guards (SigDef::xc_lines on both signals:
 // 1023-chip codes of 1 ms - GPS, SBAS, QZSS, NavIC L5): a strong signal's code
@@ -69,6 +70,10 @@ void pass_params(int pass, const SigDef& d, int* K, int* Kc) {
 
 // the secondary code's test window: four periods, 100 .. 400 epochs
 size_t sec_window(const SecCode& s) { return std::clamp<size_t>(4 * s.code.size(), 100, 400); }
+
+// how far refine_freq's estimate holds (Hz): 0.75 / T, a pilot with a secondary code 0.95 / T
+// (start_channel says why)
+double refine_max_hz(const Channel& c) { return (c.def->pilot && !c.sec.code.empty() ? 950.0 : 750.0) / c.pms; }
 
 // the code with one chip either side (index + 1); a code shorter than chips
 // (the noise correlator's of another family) is repeated
@@ -1173,28 +1178,9 @@ void Receiver::sec_test(Channel& c) {
         }
         if (best < 0 || mb < SEC_SYNC_M || m2 >= SEC_SYNC_M * mb) {
             s.hits = 0;
-            // a pilot strong enough to sync (>= 28 dB-Hz as read) but no phase fits: its carrier
-            // an odd multiple of 1 / 2T off - the Costas loop's other stable point, the prompts'
-            // sign turning every epoch (B1C: 7 % of its acquisitions held 50 Hz off for good, C/N0
-            // 4 dB low, never decoded). Its halves' estimate (refine_freq: +-1 / T) moves it - 3 s
-            // after the window filled, then every 2 s
-            if (!c.def->pilot || c.cn0 < 28) {
-                s.fails = 0;
-                return;
-            }
-            if (++s.fails < 6 || s.fails % 4 != 2) return;
-            const double f = refine_freq(c), df = f - c.fc;
-            if (std::fabs(df) < 300.0 / c.pms || std::fabs(df) > 950.0 / c.pms) return;
-            snprintf(b, sizeof b, "%s: secondary code not found at %.0f dB-Hz - carrier moved %+.1f Hz (a false lock)", sat_name(c.key).c_str(),
-                     c.cn0, df);
-            ctx.log.push_back(b);
-            c.f_int += df;
-            c.fc = f;
-            c.fl_sum = 0;
-            c.fl_n = 0;
-            c.fl_have = false;
-            s.hist.clear();
-            s.fails = 0;
+            // a pilot strong enough to sync (>= 28 dB-Hz as read) but no phase fits: one sign
+            // of a false lock (the watchdog, false_lock(), acts on it)
+            s.fails = c.def->pilot && c.cn0 >= 28 ? s.fails + 1 : 0;
             return;
         }
         s.fails = 0;
@@ -1541,7 +1527,7 @@ void Receiver::start_channel(const AcqResult& r, const Target& t) {
         // 0.74 / T off (B1C found 73-89 Hz off, refined to within 6 Hz, refused at 75 Hz:
         // then held on an alias); its halves' estimate holds +-1 / T)
         const double f = refine_freq(c);
-        if (std::fabs(f - c.fc) <= (d.pilot && !c.sec.code.empty() ? 950.0 : 750.0) / c.pms) {
+        if (std::fabs(f - c.fc) <= refine_max_hz(c)) {
             c.fc = c.f_int = f;
             c.code_rate = c.chip_hz * (1 + c.doppler() / c.carrier_hz);
         }
@@ -1621,6 +1607,72 @@ double Receiver::refine_freq(const Channel& c) const {
     if (!used || !(std::abs(acc) > 0)) return c.fc;
     // the halves' centres are half a period apart (whole periods: one)
     return c.fc + std::arg(acc) / (2 * M_PI * (whole ? Ls : Ls / 2) / FS);
+}
+
+// The false-lock watchdog (from housekeeping): C/N0 without the lock the signal itself
+// would show. The sign of it by what the signal carries:
+//  - a pilot with a secondary code: no phase of the code fits the prompts' signs at >= 28
+//    dB-Hz as read (sec_test: SecCode::fails) - the Costas loop's other stable point, an odd
+//    multiple of 1 / 2T off, the prompts' sign turning every epoch (B1C: 7 % of its
+//    acquisitions held 50 Hz off for good, C/N0 4 dB low, never decoded)
+//  - SigDef::pull_refine (data only): C/N0 >= CN0_LOCK + 3 but no phase lock - a multiple
+//    of 1 / 2T of the FLL's sums off (the pull-in's 5 ms: 100 Hz, tracking's 10 ms: 50 Hz;
+//    NavIC L5 found ~60 Hz off at 33-37 dB-Hz, kicked by DME pulses)
+// either for FALSE_LOCK_MS (then every FALSE_LOCK_AGAIN_MS): the carrier refined from the
+// ring (refine_freq) and moved where that finds it more than 0.6 of the loop's alias (1 / 2T
+// of its sums) off - a weak or jammed one in lock reads near 0 - within what the estimate
+// holds (refine_max_hz). One move for both: the NCO and the loop's integrator by the
+// offset, the FLL's sums and the secondary-code test started over - the PLL locks from
+// there (the NavIC watchdog pulled its channel in again instead: with the coarse refine
+// switched off, 8 NavIC L5 + 8 B1C scenes, the same 19 moves and 104 ephemerides either way,
+// re-pulling every kind 102). And:
+//  - an SBAS GEO under 32 dB-Hz that decoded no message in 30 s (they decode down to ~28
+//    dB-Hz): a strong GPS satellite's cross-correlation a few Hz off its line, tracked at
+//    ~27 dB-Hz for good - nothing to move: dropped, searched again in a minute (a stronger
+//    one without messages stays: its decoder's finding, nav_sbas.cpp). Not one lost anyway
+//    (the loss is handled after this)
+// true: c was dropped
+bool Receiver::false_lock(Channel& c, double now) {
+    if (c.st != ChState::TRACK) {
+        c.fl_bad_ms = 0;
+        return false;
+    }
+    if (c.sys() == Sys::SBAS && c.low_ms <= LOSS_MS && c.nav && navdec_available(c.sig) && c.nav->frames == 0 && c.ms() > 30000 && c.cn0 < 32) {
+        ctx.log.push_back(sig_name(c.key, *c.def) + " dropped: no message in 30 s (a false lock)");
+        retry_at_[tkey(c.sig, c.prn)] = now + 60000;
+        c.st = ChState::IDLE;
+        return true;
+    }
+    const bool sec = c.def->pilot && !c.sec.code.empty();
+    const char* why = nullptr;
+    if (sec && !c.sec.synced && c.sec.fails > 0 && c.cn0 >= 28) why = "secondary code not found";
+    else if (c.def->pull_refine && c.cn0 >= CN0_LOCK + 3 && c.pli < 0.5 * c.pli_lock) why = "no phase lock";
+    if (!why) {
+        c.fl_bad_ms = 0;
+        return false;
+    }
+    const uint64_t ms = c.ms();
+    if (!c.fl_bad_ms) {
+        c.fl_bad_ms = ms;
+        c.fl_try_ms = ms + FALSE_LOCK_MS;
+    }
+    if (ms < c.fl_try_ms) return false;
+    c.fl_try_ms = ms + FALSE_LOCK_AGAIN_MS;
+    const double f = refine_freq(c), df = f - c.fc;
+    const double alias = 1000.0 / (2.0 * c.pms * c.sum_ep);
+    if (std::fabs(df) < 0.6 * alias || std::fabs(df) > refine_max_hz(c)) return false;
+    char b[160];
+    snprintf(b, sizeof b, "%s: %s at %.0f dB-Hz - its carrier %+.1f Hz off, moved (a false lock)", sig_name(c.key, *c.def).c_str(), why, c.cn0, df);
+    ctx.log.push_back(b);
+    c.f_int += df;
+    c.fc = f;
+    c.fl_sum = 0;
+    c.fl_n = 0;
+    c.fl_have = false;
+    c.sec.hist.clear();
+    c.sec.fails = 0;
+    c.fl_bad_ms = 0;
+    return false;
 }
 
 double Receiver::pli_limit(const Channel& c) const {
@@ -1822,34 +1874,7 @@ void Receiver::housekeeping() {
     for (auto& c : ch) {
         if (c.st == ChState::IDLE) continue;
         c.pli_lock = pli_limit(c);
-        // SigDef::pull_refine: C/N0 but no phase lock for FALSE_LOCK_MS - its carrier a
-        // multiple of 1 / 2T of the FLL's sums off (the pull-in's 5 ms: 100 Hz, tracking's
-        // 10 ms: 50 Hz - found ~60 Hz off, kicked by DME pulses): refined from the ring and
-        // pulled in again when that finds it off (a weak or jammed one in lock reads near 0)
-        if (c.def->pull_refine && c.st == ChState::TRACK) {
-            if (!(c.cn0 >= CN0_LOCK + 3 && c.pli < 0.5 * c.pli_lock)) {
-                c.fl_bad_ms = 0;
-            } else if (!c.fl_bad_ms) {
-                c.fl_bad_ms = c.ms();
-            } else if (c.ms() - c.fl_bad_ms >= FALSE_LOCK_MS) {
-                c.fl_bad_ms = 0;
-                const double f = refine_freq(c), df = f - c.fc;
-                if (std::fabs(df) >= 25 && std::fabs(df) <= 750.0 / c.pms) {
-                    char b[160];
-                    snprintf(b, sizeof b, "%s: no phase lock at %.0f dB-Hz - its carrier %+.0f Hz off, pulled in again",
-                             sig_name(c.key, *c.def).c_str(), c.cn0, df);
-                    ctx.log.push_back(b);
-                    c.fc = c.f_int = f;
-                    c.code_rate = c.chip_hz * (1 + c.doppler() / c.carrier_hz);
-                    c.st = ChState::PULL_IN;
-                    c.t_start = static_cast<double>(c.ms());
-                    c.fl_sum = c.fl_prev = 0;
-                    c.fl_n = 0;
-                    c.fl_have = false;
-                    c.locked_ms = 0;
-                }
-            }
-        }
+        if (false_lock(c, now)) continue;
         if (c.low_ms > LOSS_MS) {
             char b[96];
             snprintf(b, sizeof b, "%s lost (C/N0 %.0f dB-Hz)", sig_name(c.key, *c.def).c_str(), c.cn0);
@@ -1866,16 +1891,6 @@ void Receiver::housekeeping() {
             }
             if (c.sys() == Sys::SBAS && c.nav && c.nav->frames > 0)
                 geo_lost_[tkey(c.sig, c.prn)] = {{{c.sig, c.prn, c.key, c.carrier_hz}, c.fc, 0}, clock_hz, now, now + 5000};
-            c.st = ChState::IDLE;
-        }
-        // an SBAS channel under 32 dB-Hz that decoded no message in 30 s (they decode down
-        // to ~28 dB-Hz): a false lock - a strong GPS satellite's cross-correlation a few Hz
-        // off its line, tracked at ~27 dB-Hz for good - searched again in a minute (a
-        // stronger one without messages stays: its decoder's finding, nav_sbas.cpp)
-        else if (c.sys() == Sys::SBAS && c.st == ChState::TRACK && c.nav && navdec_available(c.sig) && c.nav->frames == 0 && c.ms() > 30000 &&
-                 c.cn0 < 32) {
-            ctx.log.push_back(sig_name(c.key, *c.def) + " dropped: no message in 30 s (a false lock)");
-            retry_at_[tkey(c.sig, c.prn)] = now + 60000;
             c.st = ChState::IDLE;
         }
     }

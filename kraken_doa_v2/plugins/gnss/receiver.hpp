@@ -110,7 +110,7 @@ struct SecCode {
     int64_t hist_k0 = 0;
     int cand = -1, hits = 0;       // the phase the last tests agreed on, how many in a row
     int miss = 0;                  // synced: tests in a row the phase failed
-    int fails = 0;                 // not synced: tests in a row that found no phase (a pilot at >= 28 dB-Hz)
+    int fails = 0;                 // not synced: tests in a row that found no phase (a pilot at >= 28 dB-Hz: a false lock?)
 };
 
 struct Channel {
@@ -181,8 +181,9 @@ struct Channel {
     int cap_left = 0;
     SpatialCap cap;
     bool cap_ready = false;
-    // SigDef::pull_refine: since when (ms of signal) it has C/N0 but no phase lock (0 = it hasn't)
-    uint64_t fl_bad_ms = 0;
+    // the false-lock watchdog (Receiver::false_lock): since when (ms of signal) it shows a sign
+    // of one (0 = it doesn't), when its carrier is refined next
+    uint64_t fl_bad_ms = 0, fl_try_ms = 0;
     Sys sys() const { return sat_sys(key); }
     uint64_t ms() const { return ep * static_cast<uint64_t>(pms); }   // tracked for this long
     double doppler() const { return fc - f_off; }
@@ -483,6 +484,9 @@ private:
     // the phase lock's limit of channel c for its coherent sums' length (Channel::pli_lock)
     double pli_limit(const Channel& c) const;
     void housekeeping();
+    // the false-lock watchdog of a tracked channel (receiver.cpp): its carrier moved off a
+    // false lock, or the channel dropped (true)
+    bool false_lock(Channel& c, double now);
     void build_targets();
     AcqList* list_of(Sig s);   // the list a signal is searched in (nullptr: not searched)
     double centre_of(const Target& t) const;   // the search's centre (Hz at baseband)

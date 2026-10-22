@@ -16,7 +16,7 @@ namespace codes_irn_reg_impl {
 
 const CodeReg reg_codes_irn_reg_l5(Sig::IRN_L5, irn_l5_primary);
 // L5: GPS C/A's tracking, but its coarse finds refined before the pull-in and its false locks
-// pulled in again (SigDef::pull_refine) - found 58-63 Hz off at 33-37 dB-Hz, 9 of 60 channels
+// moved back (SigDef::pull_refine) - found 58-63 Hz off at 33-37 dB-Hz, 9 of 60 channels
 // sat 50-100 Hz off for good (no phase lock, no ephemeris; GPS keeps its behaviour)
 // A second signal of a PRN counts when it is found twice in a row (SigDef::second_twice): every
 // NavIC satellite's Doppler lies inside the other's +-1.5 kHz second-signal search (GEO / IGSO),

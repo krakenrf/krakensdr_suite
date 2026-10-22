@@ -134,8 +134,9 @@ struct SigDef {
     // a 1 ms code with 20 ms symbols found in coarse bins (500 Hz: the interpolated peak up to
     // ~60 Hz off) gets its carrier refined from neighbouring periods before the pull-in (whose
     // 5 ms FLL holds +-50 Hz); a tracked channel with C/N0 but no phase lock for 3 s - a false
-    // lock a multiple of 1 / 2T of the FLL's sums off - is refined and pulled in again
-    // (receiver.cpp; GPS C/A keeps the GPS receiver's behaviour, bit-identical)
+    // lock a multiple of 1 / 2T of the FLL's sums off - gets its carrier refined and moved
+    // there (receiver.cpp, Receiver::false_lock; GPS C/A keeps the GPS receiver's behaviour,
+    // bit-identical)
     bool pull_refine = false;
     // a second signal of one of its satellites (the spoofing check) counts only when the next
     // search of it - right after - finds it again where the first one did: with GEO / IGSO
