@@ -71,5 +71,59 @@
   {"event": "SPOOFING"}, {"event": "from the station's location"}
  ],
  "tol_deg": 5
+},
+{
+ "id": "gnss-glo-open-sky",
+ "title": "GLONASS: four satellites on four FDMA channels, a position fix",
+ "description": "tools/gnss_gen.cpp, 24 s looped, the G1 band (1601.719 MHz: channels k -2..+1): four GLONASS L1OF satellites with real navigation strings (ephemeris in PZ-90.11, clock, time, almanac; Hamming codes, meander, time marks) at known directions from the station - R09 (k -2) az 40 el 60, R16 (k -1) 130/35, R11 (k 0) 220/45, R01 (k +1) 310/25 - 40-47 dB-Hz. Expect the four channels acquired within ~0.5 s as Rk-2 .. Rk+1, renamed by their slot (string 4) at ~12 s - a frame starts 4 s in -, the ephemerides then and a 3D fix at the station's location at ~14 s (GLONASS alone: it sends no ionosphere model, so the height is a few tens of m off). A talker per satellite at its bearing (array-relative = 360 - azimuth). No jamming, no spoofing. The loop restarts GLONASS time: every satellite is lost and found again.",
+ "rf_hz": 1601718750.0,
+ "tuner_offset_hz": 0,
+ "seconds": 24,
+ "vfo": {"bw_khz": 2400, "opts": {"pc_clock": "0"}},
+ "steps": [["{tools}/gnss_gen.cpp", "out.cu8", "--lat", "{lat}", "--lon", "{lon}", "--band", "G1", "--tow", "345614",
+            "--seconds", "24", "--seed", "31", "--sky", "R09:40:60:47,R16:130:35:44,R11:220:45:42,R01:310:25:40"]],
+ "output": "out.cu8",
+ "expect": [
+  {"tid": "R09", "bearing": 320}, {"tid": "R16", "bearing": 230}, {"tid": "R11", "bearing": 140},
+  {"tid": "R01", "bearing": 50},
+  {"event": "First fix"}
+ ],
+ "tol_deg": 5
+},
+{
+ "id": "gnss-glo-cw-jammer",
+ "title": "GLONASS: a CW jammer inside channel k -1 (J/N +25 dB)",
+ "description": "tools/gnss_gen.cpp, 16 s looped, the G1 band: the four satellites of gnss-glo-open-sky and, from 2 s on, a CW carrier 1 kHz above channel k -1's carrier (-280.25 kHz from the centre) at J/N +25 dB from bearing 200 - inside R16's signal. Expect the jamming alarm (CW), a talker 'CW -280 kHz' at 200, the notch on every antenna (R16 and the others stay tracked; no 'second signal' from the line), the satellites renamed by their slots at ~12 s at their bearings, and a fix at ~14 s.",
+ "rf_hz": 1601718750.0,
+ "tuner_offset_hz": 0,
+ "seconds": 16,
+ "vfo": {"bw_khz": 2400, "opts": {"pc_clock": "0"}},
+ "steps": [["{tools}/gnss_gen.cpp", "out.cu8", "--lat", "{lat}", "--lon", "{lon}", "--band", "G1", "--tow", "345614",
+            "--seconds", "16", "--seed", "32", "--sky", "R09:40:60:47,R16:130:35:44,R11:220:45:42,R01:310:25:40",
+            "--jammer", "cw", "--jam-freq", "-280250", "--jam-bearing", "200", "--jam-jnr", "25", "--jam-at", "2"]],
+ "output": "out.cu8",
+ "expect": [
+  {"tid": "CW -280 kHz", "bearing": 200}, {"tid": "R09", "bearing": 320}, {"tid": "R11", "bearing": 140},
+  {"event": "JAMMING"}, {"event": "Notch on"}
+ ],
+ "tol_deg": 5
+},
+{
+ "id": "gnss-glo-spoofer",
+ "title": "GLONASS: a spoofer on the ground (+6 dB, a position 3 km away)",
+ "description": "tools/gnss_gen.cpp, 24 s looped, the G1 band: the four satellites of gnss-glo-open-sky, and a transmitter at bearing 300 (on the horizon) sending every one of their FDMA channels 6 dB stronger, as they would be received 3 km north of the station. The receiver locks onto the counterfeit signals. Expect within seconds '⚠ SPOOFING SIGN: ... arrive from ONE direction', the 'Spoofer' talker and every satellite at 300, a second signal of a channel (the genuine one, a few chips away), and after the fix (~14 s) 'the fix is 3.0 km from the station's location'.",
+ "rf_hz": 1601718750.0,
+ "tuner_offset_hz": 0,
+ "seconds": 24,
+ "vfo": {"bw_khz": 2400, "opts": {"pc_clock": "0"}},
+ "steps": [["{tools}/gnss_gen.cpp", "out.cu8", "--lat", "{lat}", "--lon", "{lon}", "--band", "G1", "--tow", "345614",
+            "--seconds", "24", "--seed", "31", "--sky", "R09:40:60:47,R16:130:35:44,R11:220:45:42,R01:310:25:40",
+            "--spoofer", "--spoof-sys", "GLO", "--spoof-bearing", "300", "--spoof-db", "6", "--spoof-north", "3000"]],
+ "output": "out.cu8",
+ "expect": [
+  {"tid": "Spoofer", "bearing": 300}, {"tid": "R09", "bearing": 300}, {"tid": "R11", "bearing": 300},
+  {"event": "SPOOFING"}, {"event": "from the station's location"}
+ ],
+ "tol_deg": 5
 }
 ]
