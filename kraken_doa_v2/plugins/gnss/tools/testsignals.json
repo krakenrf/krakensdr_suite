@@ -19,6 +19,41 @@
  "tol_deg": 5
 },
 {
+ "id": "gnss-sbas-sky",
+ "title": "SBAS: two GEOs' message streams + seven GPS satellites",
+ "description": "tools/gnss_gen.cpp (gen_sbas.hpp), 36 s looped: GPS satellites as in gnss-open-sky and two SBAS GEOs, S122 at azimuth 30 and S137 at 330 (geostationary where the station's sky has a GEO there - the southern hemisphere's -, else an inclined geosynchronous orbit through that direction, which sends no GEO navigation / almanac: their fields can't hold it), each sending the SBAS message stream: PRN mask, fast / long-term corrections, GEO navigation (MT9), almanacs (MT17), network time, the ionosphere grid. The GPS satellites fly orbits / clocks ~5 m off their broadcast ones; the corrections (option SBAS corrections on) remove it. Expect S122 / S137 acquired after ~8 s, 'S122: messages decoded', their PRN mask (and GEO navigation) events, a talker per GEO at its bearing (array-relative 330 / 30) and per GPS satellite, the first fix after ~22 s; each GEO's row lists the message types, the corrections and how many GPS satellites they corrected.",
+ "rf_hz": 1575420000.0,
+ "tuner_offset_hz": 0,
+ "seconds": 36,
+ "vfo": {"bw_khz": 2400, "opts": {"pc_clock": "0", "sbas_corr": "1"}},
+ "steps": [["{tools}/gnss_gen.cpp", "out.cu8", "--lat", "{lat}", "--lon", "{lon}", "--seconds", "36", "--seed", "41", "--sats", "12", "--sbas-err", "5",
+            "--sky", "5:40:60,12:100:35,17:160:20,21:210:45,25:260:25,29:300:55,31:340:15,S122:30:35:44,S137:330:30:42"]],
+ "output": "out.cu8",
+ "expect": [
+  {"tid": "S122", "bearing": 330}, {"tid": "S137", "bearing": 30}, {"tid": "G05", "bearing": 320}, {"tid": "G21", "bearing": 150},
+  {"event": "messages decoded"}, {"event": "PRN mask"}, {"event": "First fix"}
+ ],
+ "tol_deg": 5
+},
+{
+ "id": "gnss-sbas-spoofer",
+ "title": "SBAS + GPS spoofer: every PRN, the GEOs too, from one direction",
+ "description": "tools/gnss_gen.cpp (gen_sbas.hpp), 30 s looped: the satellites of gnss-sbas-sky and a transmitter at bearing 300 sending all of them - the two SBAS GEOs with their message streams too - 6 dB stronger, as received 3 km north. The GEOs' own navigation messages (MT9) put them far apart in the sky, their signals come from one place: expect '⚠ SPOOFING SIGN: ... arrive from ONE direction' with S122 / S137 among the satellites, the 'Spoofer' talker and every satellite (S122, S137 included) at 300, and later the fix 3 km off.",
+ "rf_hz": 1575420000.0,
+ "tuner_offset_hz": 0,
+ "seconds": 30,
+ "vfo": {"bw_khz": 2400, "opts": {"pc_clock": "0"}},
+ "steps": [["{tools}/gnss_gen.cpp", "out.cu8", "--lat", "{lat}", "--lon", "{lon}", "--seconds", "30", "--seed", "42", "--sats", "12",
+            "--sky", "5:40:60,12:100:35,17:160:20,21:210:45,25:260:25,29:300:55,31:340:15,S122:30:35:44,S137:330:30:42",
+            "--spoofer", "--spoof-sys", "GPS,SBAS", "--spoof-bearing", "300", "--spoof-db", "6", "--spoof-north", "3000"]],
+ "output": "out.cu8",
+ "expect": [
+  {"tid": "Spoofer", "bearing": 300}, {"tid": "S122", "bearing": 300}, {"tid": "S137", "bearing": 300}, {"tid": "G05", "bearing": 300},
+  {"event": "SPOOFING"}
+ ],
+ "tol_deg": 5
+},
+{
  "id": "gnss-cw-jammer",
  "title": "GPS: a CW jammer (+150 kHz, J/N +25 dB)",
  "description": "tools/gps_gen.cpp, 10 s looped: six satellites and, from 2 s on, a CW carrier 150 kHz above L1 at J/N +25 dB from bearing 120. Expect the jamming alarm (CW), a talker 'CW +150 kHz' at 120 (its own covariance from every antenna's spectrum bin), the notch on every antenna (the satellites stay tracked), and the satellites' bearings.",

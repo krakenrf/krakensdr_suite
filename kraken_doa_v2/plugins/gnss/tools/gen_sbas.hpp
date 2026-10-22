@@ -21,6 +21,7 @@
 //   --sbas-givei N  the grid's GIVEI (default 5)
 //   --sbas-spid N   the service provider ID in MT17 (default 8 = SouthPAN)
 //   --sbas-mt9-static  MT9 as SouthPAN fills it: the GEO's slot on the equator, no rates
+//   --sbas-badcrc N every Nth message with a broken CRC (the decoder's CRC finding)
 //   --sbas-dump     every message built to stderr: "SBASMSG prn tow hex" (the decoder's
 //                   --opt sbas_dump=1 logs what it decoded the same way)
 
@@ -45,6 +46,7 @@ struct Scene {
     std::vector<int> bands;                // the bands used
     int ura = 15, givei = 5, spid = 8;
     bool mt0 = false, dump = false, mt9_static = false;
+    int badcrc = 0;
     int nblk() const { return std::max(1, static_cast<int>((mask.size() + 12) / 13)); }
     int slot_of(int pos) const {
         for (size_t i = 0; i < mask.size(); i++)
@@ -132,6 +134,10 @@ struct SbasSat : SatGenOf<SbasSat> {
             break;
         }
         case 9: {
+            if (igso && !s.mt9_static) {   // (MT9 holds no orbit that far off the equator - |Z| <= 6711 km: a null message)
+                encode_null(b, 63);
+                break;
+            }
             GeoNav g;
             g.t0 = std::floor(tod / 16) * 16;
             g.ura = s.ura;
@@ -292,6 +298,8 @@ struct SbasSat : SatGenOf<SbasSat> {
         default: encode_null(b, 63); break;
         }
         frame(b, static_cast<int>(((i % 3) + 3) % 3));
+        // --sbas-badcrc N: every Nth message's CRC broken (a stream that isn't what it should be)
+        if (s.badcrc > 0 && i % s.badcrc == 0) b[MSG_BITS - 1] ^= 1;
         if (sc->dump) {   // --sbas-dump: every message (PRN, GPS second of week, the bits as hex)
             std::string hx;
             for (int q = 0; q < MSG_BITS + 6; q += 4) {
@@ -355,7 +363,8 @@ std::unique_ptr<SatGen> make_geo(const GenEnv& env, int prn, double az, double e
     sat_pos(s->ge, env.tow0, &p, &dt);
     az_el(env.rx, p, &a2, &e2);
     if (exact && (std::fabs(std::remainder(a2 - az, 360.0)) > 0.5 || e2 < 5)) {
-        fprintf(stderr, "%s: no geostationary orbit at azimuth %.1f from here (the nearest: az %.1f el %.1f) - an inclined geosynchronous one through az %.1f el %.1f\n",
+        fprintf(stderr, "%s: no geostationary orbit at azimuth %.1f from here (the nearest: az %.1f el %.1f) - an inclined geosynchronous one through "
+                        "az %.1f el %.1f (no MT9 / MT17 of it: their fields hold no such orbit)\n",
                 sat_name(s->key).c_str(), az, a2, e2, az, el);
         k = orbit_through(ORBIT_SBAS_IGSO, env.rx, az, el, env.tow0, env.toe, rng);
         s->ge = kepler_eph(Sys::SBAS, s->key, k, env.toe);
@@ -415,6 +424,7 @@ void ready(const GenEnv& env, const std::vector<SatGen*>& sats) {
     sc->mt0 = env.opt_f("--sbas-mt0");
     sc->dump = env.opt_f("--sbas-dump");
     sc->mt9_static = env.opt_f("--sbas-mt9-static");
+    sc->badcrc = std::max(0, static_cast<int>(env.opt_d("--sbas-badcrc", 0)));
     const double err = env.opt_d("--sbas-err", 0);
     std::vector<int> prns;
     for (SatGen* s : gps) prns.push_back(sat_num(s->key));
@@ -462,7 +472,7 @@ void ready(const GenEnv& env, const std::vector<SatGen*>& sats) {
         if (sc->bands.empty() || sc->bands.back() != q.first) sc->bands.push_back(q.first);
     for (SbasSat* g : geos) {
         g->sc = sc;
-        sc->geos.push_back(g);
+        if (!g->igso) sc->geos.push_back(g);   // (MT17 can't hold an inclined orbit either)
     }
     fprintf(stderr, "SBAS: %zu GEO(s), mask %zu satellites, %zu IGPs in %zu band(s)%s%s\n", geos.size(), sc->mask.size(), sc->igp.size(),
             sc->bands.size(), sc->mt0 ? ", test mode (MT0/2)" : "", err > 0 ? ", GPS orbit / clock errors (--sbas-err)" : "");

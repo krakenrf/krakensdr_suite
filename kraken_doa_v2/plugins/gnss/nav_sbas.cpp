@@ -676,6 +676,8 @@ private:
     double hint_t_ = -1;
     std::string hint_mt9_, hint_coh_;
     bool nav_pending_ = false, alm_pending_ = false;   // an MT9 / MT17 without a date yet
+    std::deque<std::pair<double, std::array<uint8_t, MSG_BITS>>> held_;   // messages waiting for their mask
+    double t_now_ = 0;   // the host time of the message parse() is reading
     bool told_first_ = false, told_test_ = false, told_nav_ = false, told_mask_ = false, told_time_ = false, told_slot_ = false;
     int told_iodp_ = -1;
     std::string slot_note_;
@@ -906,7 +908,7 @@ private:
             for (const auto& [prn, e] : g.alm) alm_pending_ = !geo_alm(e, g.alm_t0) || alm_pending_;
         }
         if (g.l1s) parse_l1s(m, mt, g);
-        else parse(m, mt, g);
+        else parse(m, mt, g, ctx->host_t);
     }
 
     // the message's GPS second: its own stream gives it mod 3 (the preamble), the GPS
@@ -969,11 +971,11 @@ private:
         return true;
     }
 
-    void parse(const uint8_t* m, int mt, Geo& g) {
-        const double now = ctx->host_t;
+    void parse(const uint8_t* m, int mt, Geo& g, double now) {
+        t_now_ = now;
         switch (mt) {
         case 0: {
-            g.test_t = now;
+            g.test_t = std::max(g.test_t, now);
             // "MT0/2" (DO-229F A.4.4.1, SouthPAN): the test message carries MT2's content
             const bool content = bits_any(m + 14, 212);
             g.mt0_content = content;
@@ -985,7 +987,7 @@ private:
             if (content) {
                 FastMsg f;
                 decode(m, &f);
-                fast(g, f, 0);
+                if (!fast(g, f, 0)) hold(m, now);
             }
             break;
         }
@@ -1011,12 +1013,13 @@ private:
                 ctx->notes.push_back(name() + fmt(": PRN mask (MT1): %.0f satellites", static_cast<double>(g.mask.size())) +
                                      fmt(" (%.0f GPS)", ngps) + fmt(", IODP %.0f", k.iodp));
             }
+            replay(g, -1);
             break;
         }
         case 2: case 3: case 4: case 5: {
             FastMsg f;
             decode(m, &f);
-            fast(g, f, (mt - 2) * 13);
+            if (!fast(g, f, (mt - 2) * 13)) hold(m, now);
             break;
         }
         case 6: {
@@ -1079,12 +1082,17 @@ private:
             g.iodi[b] = q.iodi;
             g.band_t[b] = now;
             g.nbands = q.nbands;
+            replay(g, q.band);
             break;
         }
         case 24: {
             MixedMsg q;
             decode(m, &q);
-            if (q.iodp == g.iodp) {
+            if (q.iodp != g.iodp || g.mask.empty()) {
+                hold(m, now);
+                break;
+            }
+            {
                 FastMsg f;
                 f.iodf = q.iodf;
                 f.iodp = q.iodp;
@@ -1101,6 +1109,10 @@ private:
         case 25: {
             LongMsg q;
             decode(m, &q);
+            if (q.h[0].iodp != g.iodp || g.mask.empty()) {
+                hold(m, now);
+                break;
+            }
             long_half(g, q.h[0]);
             long_half(g, q.h[1]);
             break;
@@ -1110,7 +1122,10 @@ private:
             decode(m, &q);
             if (q.band < 0 || q.band >= NUM_BANDS) break;
             const size_t b = static_cast<size_t>(q.band);
-            if (g.band_t[b] <= 0 || g.iodi[b] != q.iodi) break;
+            if (g.band_t[b] <= 0 || g.iodi[b] != q.iodi) {
+                hold(m, now);
+                break;
+            }
             for (int i = 0; i < 15; i++) {
                 const size_t j = static_cast<size_t>(q.block * 15 + i);
                 if (j >= g.igp[b].size()) break;
@@ -1125,8 +1140,36 @@ private:
         }
     }
 
-    void fast(Geo& g, const FastMsg& f, int slot0) {
-        if (f.iodp != g.iodp || g.mask.empty()) return;
+    // a message whose mask (MT1's IODP / MT18's IODI) hasn't come yet: kept 2 min and taken
+    // when it does (at the start the mask came a minute after the corrections otherwise)
+    void hold(const uint8_t* m, double now) {
+        std::array<uint8_t, MSG_BITS> a;
+        std::copy(m, m + MSG_BITS, a.begin());
+        held_.push_back({now, a});
+        while (held_.size() > 64) held_.pop_front();
+    }
+    // band < 0: the PRN mask came (MT0 / 2-5 / 24 / 25 of its IODP); else that band's IGP mask (its MT26)
+    void replay(Geo& g, int band) {
+        const double now = t_now_;
+        std::deque<std::pair<double, std::array<uint8_t, MSG_BITS>>> keep, take;
+        for (auto& h : held_) {
+            if (now - h.first > 120) continue;
+            const uint8_t* m = h.second.data();
+            const int mt = msg_type(m);
+            bool fits = false;
+            if (band < 0 && (mt == 0 || (mt >= 2 && mt <= 5))) fits = static_cast<int>(bits_u(m, 16, 2)) == g.iodp;
+            else if (band < 0 && mt == 24) fits = static_cast<int>(bits_u(m, 110, 2)) == g.iodp;
+            else if (band < 0 && mt == 25) fits = static_cast<int>(bits_u(m, 14 + (bits_u(m, 14, 1) ? 104 : 103), 2)) == g.iodp;
+            else if (band >= 0 && mt == 26) fits = static_cast<int>(bits_u(m, 14, 4)) == band && static_cast<int>(bits_u(m, 217, 2)) == g.iodi[static_cast<size_t>(band)];
+            (fits ? take : keep).push_back(h);
+        }
+        held_ = keep;
+        for (const auto& h : take) parse(h.second.data(), msg_type(h.second.data()), g, h.first);
+        t_now_ = now;
+    }
+
+    bool fast(Geo& g, const FastMsg& f, int slot0) {
+        if (f.iodp != g.iodp || g.mask.empty()) return false;
         for (int i = 0; i < 13; i++) {
             const int j = slot0 + i;
             if (j >= static_cast<int>(g.mask.size()) || f.udrei[i] < 0) continue;
@@ -1134,8 +1177,9 @@ private:
             c.prc = f.prc[i];
             c.udrei = f.udrei[i];
             c.iodf = f.iodf;
-            c.t = ctx->host_t;
+            c.t = t_now_;
         }
+        return true;
     }
 
     void long_half(Geo& g, const LongHalf& h) {
@@ -1151,7 +1195,7 @@ private:
             c.dv = h.vcode ? Vec3{h.dvx, h.dvy, h.dvz} : Vec3{};
             c.daf1 = h.vcode ? h.daf1 : 0;
             c.t0 = h.vcode ? h.t0 : 0;   // (a time of day: the rates' dt wraps within the day)
-            c.t = ctx->host_t;
+            c.t = t_now_;
         }
     }
 
@@ -1301,7 +1345,7 @@ std::vector<std::pair<std::string, std::string>> SbasDec::details() const {
     std::vector<std::pair<std::string, std::string>> d;
     const Geo* g = geo_const();
     const PrnInfo* pi = sat_sys(key) == Sys::SBAS ? prn_info(sat_num(key)) : nullptr;
-    if (pi) d.push_back({"SBAS", std::string(pi->system) + (std::isfinite(pi->lon) ? fmt(" (allocated %.1f°E)", pi->lon) : "")});
+    if (pi) d.push_back({"SBAS", std::string(pi->system) + (std::isfinite(pi->lon) ? fmt(" (PRN allocation 2026: %.1f°E)", pi->lon) : " (PRN allocation 2026)")});
     if (phase_ >= 0) d.push_back({"Symbols", fmt("Es/N0 %.1f dB", esn0_db()) + (flips_ ? fmt(" (phase tried %.0f times)", flips_ + 1) : "")});
     if (!g) return d;
     std::string types;
@@ -1930,7 +1974,80 @@ bool st_stream(std::string* why) {
     return true;
 }
 
+// QZSS L1S: SLAS messages (IS-QZSS-L1S-009) as a stream through the decoder of QZS_L1S -
+// the satellite's key is its QZSS C/A satellite's, nothing goes into ctx->eph
+bool st_l1s(std::string* why) {
+    std::vector<uint8_t> bits;
+    for (int i = 0; i < 12; i++) {
+        uint8_t m[MSG_BITS];
+        switch (i % 6) {
+        case 0: {
+            SlasStations q;
+            for (int k = 0; k < 5; k++) {
+                q.code[k] = k < 2 ? k : 63;
+                q.lat[k] = 43.15 - 5 * k;
+                q.lon[k] = 141.22 - k;
+                q.hgt[k] = 50;
+            }
+            encode(q, m);
+            break;
+        }
+        case 1: {
+            SlasMask q;
+            q.iodp = 1;
+            for (int k : {0, 2, 4, 64 + 1}) q.mask[k] = 1;   // GPS 1, 3, 5; QZSS 194
+            encode(q, m);
+            break;
+        }
+        case 2: {
+            SlasDgps q;
+            q.gms = 1;
+            for (int k = 0; k < 4; k++) {
+                q.sv[k] = 1;
+                q.prc[k] = 0.04 * (k + 1);
+            }
+            encode(q, m);
+            break;
+        }
+        case 3: {
+            SlasHealth q;
+            q.h[2] = 1;
+            encode(q, m);
+            break;
+        }
+        case 4: encode_null(m, 43); break;
+        default: encode_null(m, 63); break;
+        }
+        frame(m, i % 3);
+        bits.insert(bits.end(), m, m + MSG_BITS);
+    }
+    std::vector<uint8_t> sym(bits.size() * 2);
+    unsigned reg = 0;
+    conv_encode(bits.data(), static_cast<int>(bits.size()), sym.data(), CONV_STD, &reg);
+    NavCtx ctx;
+    const int key = sat_key(Sys::QZSS, 194);
+    auto d = make_navdec(Sig::QZS_L1S, key, 184, &ctx);
+    if (!d) return *why = "no L1S decoder", false;
+    for (size_t i = 0; i < sym.size(); i++)
+        for (int r = 0; r < 2; r++) {
+            const int64_t k = static_cast<int64_t>(2 * i + r);
+            ctx.host_t = k / 1000.0;
+            d->epoch(k, cf(sym[i] ? -1.0f : 1.0f, 0), true, 1000);
+        }
+    const State* st = ctx.find_state<State>();
+    if (!st || !st->geo.count(key)) return *why = "L1S: no state", false;
+    const Geo& g = st->geo.at(key);
+    int nm = 0;
+    for (uint8_t v : g.smask.mask) nm += v;
+    if (d->frames < 11 || !g.l1s || g.stations.size() != 2 || nm != 4 || !g.dgps.count(1) || std::fabs(g.dgps.at(1).prc[3] - 0.16) > 1e-9 ||
+        !g.shealth.h[2] || g.dc_reports < 1 || !ctx.eph.empty())
+        return *why = "L1S: " + std::to_string(d->frames) + " of 12 messages, its state", false;
+    *why = std::to_string(d->frames) + " / 12 SLAS messages (MT47, 48, 50, 51, 43, 63): stations, mask, DGPS, health; no ephemeris touched";
+    return true;
+}
+
 const SelftestReg st_nav_sbas_codec("sbas_codec", st_codec);
+const SelftestReg st_nav_sbas_l1s("sbas_l1s", st_l1s);
 const SelftestReg st_nav_sbas_vectors("sbas_vectors", st_vectors);
 const SelftestReg st_nav_sbas_stream("sbas_stream", st_stream);
 
