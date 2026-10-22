@@ -9,7 +9,11 @@
 
 namespace gnss {
 
+// a namespace of the file's own inside the anonymous one: tools/gnss_gen.cpp
+// #includes plugin .cpp files into one translation unit, where every file's
+// anonymous namespace is the same one (monitor.cpp has an fmt of its own)
 namespace {
+namespace spoof_impl {
 
 std::string fmt(const char* f, double v) {
     char b[128];
@@ -35,6 +39,7 @@ double median(std::vector<double> v) {
     return v[v.size() / 2];
 }
 
+}  // namespace spoof_impl
 }  // namespace
 
 void Spoof::reset() {
@@ -77,6 +82,7 @@ void Spoof::second_signal(const Receiver::Second& s) {
 }
 
 void Spoof::add_signature(int key, const std::vector<cd>& R, int m, double cn0, double t, bool clean) {
+    using namespace spoof_impl;
     SatInfo& v = sats_[key];
     v.key = key;
     std::vector<cd> u;
@@ -163,6 +169,7 @@ void Spoof::rekey(int old_key, int new_key) {
 }
 
 void Spoof::spatial(int m) {
+    using namespace spoof_impl;
     group_.clear();
     group_cov_.clear();
     if (m < 2) return;
@@ -229,6 +236,7 @@ void Spoof::spatial(int m) {
 
 void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* meas, const double* station, const Monitor& mon,
                      double t, int m) {
+    using namespace spoof_impl;
     t_ = t;
     // the reference position: the station's (its height from the fix), else the fix
     bool have_ref = false;
@@ -618,6 +626,7 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
 }
 
 std::string Spoof::sat_flags(int key) const {
+    using namespace spoof_impl;
     auto it = sats_.find(key);
     if (it == sats_.end()) return "";
     const SatInfo& v = it->second;
@@ -633,6 +642,7 @@ std::string Spoof::sat_flags(int key) const {
 }
 
 std::vector<std::pair<std::string, std::string>> Spoof::sat_detail(int key) const {
+    using namespace spoof_impl;
     std::vector<std::pair<std::string, std::string>> d;
     auto it = sats_.find(key);
     if (it == sats_.end()) return d;

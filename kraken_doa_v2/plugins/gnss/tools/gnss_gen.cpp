@@ -1,42 +1,131 @@
-// GPS L1 C/A test scenes for the gnss plugin: every antenna of kraken_doa's
-// UCA (clockwise, ANT0 on +x) at 2.4 MHz, cu8 sample-major (antenna 0..M-1
-// of sample 0, then sample 1 ...) + a .json sidecar - the format of the
-// debug playback's wide scenes.
+// GNSS test scenes for the gnss plugin: every antenna of kraken_doa's UCA
+// (clockwise, ANT0 on +x) at 2.4 MHz, cu8 sample-major (antenna 0..M-1 of sample
+// 0, then sample 1 ...) + a .json sidecar of the truth - the format of the debug
+// playback's wide scenes. Each system's signals come from a module
+// (tools/gen_<sys>.hpp, below); this file is the scene: orbits -> delays,
+// Doppler, directions, power, the receiver's oscillator, noise, jammers, spoofer.
 //
 //   gnss_gen OUT.cu8 --lat L --lon L [options]
 //
-// A synthetic constellation (31 satellites, 6 planes, i 55 deg) with real
-// LNAV: subframes 1-3 (ephemeris / clock), 4 page 18 (ionosphere / UTC),
-// parity; transmit times from the satellite clock, Earth rotation during the
-// transit, Klobuchar ionosphere + troposphere, the receiver oscillator's
-// offset (--clock-ppm). Each satellite arrives from its direction (azimuth,
-// elevation: the phases scaled by cos el). Options:
-//   --seconds S  --channels M (5)  --radius R (0.08 m = half-wavelength spacing)
+//   --sky NAME:az:el[:cn0],...  these satellites exactly there at sample 0 (the scene's bearings known in
+//                advance wherever the station is): NAME as the plugin names satellites - G05, E11, C30, J02
+//                (= PRN 194), S122, R07 (GLONASS slot) or Rk+3 (channel k, slot unknown), I05, or a bare
+//                number (a GPS PRN); cn0 = its C/N0 in dB-Hz (default: --cn0 by elevation). An orbit through
+//                that direction with the system's constants (GEOs: the longitude of that azimuth)
+//   --const SYS,...  without --sky: these systems' default constellations (GPS in L1; else every module's)
+//   --band L1|B1I|G1|L5  the band (default L1; the VFO is tuned to its centre), --rf HZ the centre elsewhere
+//                (the GLONASS windows: 1601.71875e6 + n 562.5e3 ...; --rf alone picks the nearest band)
+//   --add NAME,...  extra signals modules add to other systems' satellites (GenAddReg: L1C ...)
+//   --seconds S  --channels M (5)  --radius R (0.08 m = half-wavelength spacing at L1)
 //   --heading H  (the array's ANT0 direction, compass deg; array bearing = H - azimuth)
-//   --cn0 DB     (45: a satellite at 50 deg; lower ones weaker)  --sats N (10)
-//   --week W --tow T  (GPS time of sample 0; default week 2390, 2 s before a frame)
+//   --cn0 DB     (45: a satellite at 50 deg; lower ones weaker)  --sats N (10, the most kept, highest
+//                first - --sky entries too: a bigger sky needs --sats)
+//   --week W --tow T  (GPS time of sample 0; default week 2390, 3 s before a GPS frame)
 //   --clock-ppm P (0.3)  --seed S  --format cu8|cf32
 //   --jammer cw|chirp|noise|pulse --jam-bearing B --jam-jnr DB --jam-at T0 --jam-until T1
-//            --jam-freq HZ (cw / pulse carrier)  --jam-sweep-mhz W --jam-period-us P (chirp)
+//            --jam-freq HZ (cw / pulse carrier, from the band's centre)  --jam-sweep-mhz W --jam-period-us P (chirp)
 //   --spoofer --spoof-bearing B --spoof-db DB (over the genuine) --spoof-north M --spoof-east M
-//            --spoof-at T0 --no-genuine (only the counterfeit signals)
-// The sidecar's "truth" lists each satellite (azimuth, elevation, array bearing,
-// C/N0) and the jammer / spoofer.
+//            --spoof-at T0 --spoof-sys SYS,... (the systems it fakes; default all) --no-genuine (the faked
+//            systems' genuine signals left out)
+//   a module's own options: --<sys>-<name> (its header lists them)
+// The sidecar's "truth" lists each satellite (azimuth, elevation, array bearing, C/N0; "signal" unless GPS
+// L1 C/A, + what its module adds) and the jammer / spoofer.
 //
-// One translation unit (the debug playback compiles a generator alone): the
-// plugin's sources are included for the LNAV encoder (nav_lnav.cpp, with the
-// decoder it shares the message code with), the orbit model (eph.cpp) and
-// the C/A codes (codes_gps.cpp, through the code registry of signals.cpp).
+// ---- generator modules (DESIGN.md section 15) ----
+// A system's signal generation is ONE header tools/gen_<sys>.hpp + its #include line in the block below
+// (each system has its own line there: a module changes only its line). The interface is gen_core.hpp:
+//  - a satellite: struct XSat : gen::SatGenOf<XSat> - sets key (sat_key), sig, fc (its carrier; FDMA:
+//    carrier_of), t_off (sys_offset_s: its system time - GPS time), ge (the Eph of the orbit + clock it
+//    flies = its message's, encoded + decoded), real; overrides fill(t0, dt, k0, n, out) = the
+//    baseband signal (code x subcarrier x symbols x secondary code of every component, power 1) at
+//    the satellite clock's times t0 + k dt, k = k0 .. k0 + n - 1, in its own system time (not
+//    wrapped) -> out[k - k0]; optionally truth()
+//  - placement: place(env, sky entry, rng, &why) -> the satellite at that direction: orbit_through(an
+//    OrbitSpec: ORBIT_GAL, ORBIT_BDS_MEO / _IGSO / _GEO, ORBIT_GLO, ORBIT_QZO, ORBIT_SBAS_GEO, ORBIT_IRN_GEO /
+//    _IGSO ...) gives Kepler elements; the module builds its ephemeris and message from them
+//  - registration: const gen::GenReg reg_gen_<sys>(Sys::X, "<band>", place[, constellation[, ready]]);
+//    one module per system and band (BeiDou: B1C in "L1", B1I in "B1I"); a signal added to another
+//    system's satellites: gen::GenAddReg(Sys::GPS, "L1", "L1C", make) + a SigCompOf<T>
+//  - helpers: sys_time / glo_date (system weeks, GLONASS N4 / NT), kepler_eph, chip_at, boc11, unit_at,
+//    FrameCache (the message's frames), env.opt_d / opt_s / opt_f (its --<sys>-* options), g_iu / g_week
+//  The core does the rest for every satellite alike: delays (Earth rotation, ionosphere scaled to fc,
+//  troposphere, its clock), the carrier and Doppler, the oscillator, the steering vectors at its
+//  wavelength, C/N0, the spoofer's copies (clone()) and the jammers.
+// Minimal module (NavIC L5's shape; a real one encodes the message and decodes it back for ge):
+//      #pragma once
+//      namespace {
+//      namespace gen_irn_impl {
+//      using namespace gen;
+//      struct IrnSat : SatGenOf<IrnSat> {
+//          std::vector<int8_t> code;   // irn_l5_code(prn)
+//          void fill(double t0, double dt, size_t k0, size_t n, cd* out) override {
+//              for (size_t k = k0; k < k0 + n; k++) {
+//                  const double t = t0 + k * dt;   // IRNSST = GPS seconds (wrap it into the week)
+//                  out[k - k0] = cd(code[static_cast<size_t>(chip_at(t, 1.023e6, 1023))] * symbol_at(t), 0);
+//              }
+//          }
+//      };
+//      std::unique_ptr<SatGen> place(const GenEnv& env, const SkySat& w, std::mt19937& rng, std::string* why) {
+//          if (w.num < 1 || w.num > 14) { *why = "NavIC PRN 1-14"; return nullptr; }
+//          auto s = std::make_unique<IrnSat>();
+//          s->key = sat_key(Sys::IRN, w.num); s->sig = Sig::IRN_L5; s->fc = sig_def(Sig::IRN_L5).carrier_hz;
+//          s->t_off = sys_offset_s(Sys::IRN, env.leap());
+//          const KeplerSet k = orbit_through(w.num <= 3 ? ORBIT_IRN_GEO : ORBIT_IRN_IGSO, env.rx, w.az, w.el,
+//                                            env.tow0, env.toe, rng);
+//          s->ge = kepler_eph(Sys::IRN, s->key, k, env.toe);   // + clock; really: encoded + decoded
+//          s->code = irn_l5_code(w.num);
+//          return s;
+//      }
+//      const GenReg reg_gen_irn(Sys::IRN, "L5", place);
+//      }  // namespace gen_irn_impl
+//      }  // namespace
+// Names: this is ONE translation unit - a module's names go into its namespace gen_<sys>_impl inside the
+// anonymous one (as above), its registration objects are reg_gen_<sys>[_<what>]. Plugin sources: the
+// shared ones are included once, below (a module never includes those again); a source only one module
+// uses (its own nav_<msg>.cpp) is included at the top of its header. Test a module: build this file
+// (see below), generate a short scene with --sky of its satellites, decode it with the plugin (decoder
+// --file x.cu8 --channels 5 --uca 0.08 --station LAT,LON) - and the GPS scenes stay byte-identical
+// (.tmp/genmod/gencmp.ps1: the generator before the modules vs now on 15 argument sets).
+//
+// Build: g++ -std=c++20 -O2 -march=x86-64-v3 -D_USE_MATH_DEFINES -Wall -Wextra -I.. -o build/gnss_gen gnss_gen.cpp
+// (sdk/tools/make_testsignal.py compiles it with its own flags for the debug playback; plugins/Makefile
+// prebuilds it on Windows into tools/build/gnss_gen.exe).
 
+// ---- the plugin's sources the generator and its modules use (each once in this translation unit) ----
+#include "../codes_bds.cpp"
+#include "../codes_ca.cpp"
+#include "../codes_gal.cpp"
+#include "../codes_glo.cpp"
 #include "../codes_gps.cpp"
+#include "../codes_irn.cpp"
+#include "../codes_l1c.cpp"
+#include "../codes_qzs.cpp"
+#include "../crypto.cpp"
 #include "../eph.cpp"
+#include "../fec.cpp"
+#include "../ldpc.cpp"
 #include "../nav_lnav.cpp"
 #include "../navdec.cpp"
+#include "../osnma.cpp"
 #include "../signals.cpp"
-#include "eph.hpp"
-#include "gnss.hpp"
-#include "nav_lnav.hpp"
-#include "signals.hpp"
+
+#include "gen_core.hpp"
+
+// ---- the generator modules: one line per system (each module changes only its own line) ----
+#include "gen_gps.hpp"   // GPS L1 C/A + LNAV
+// Galileo E1 B/C + I/NAV:
+// #include "gen_gal.hpp"
+// BeiDou B1C + B-CNAV1 (band L1):
+// #include "gen_bds_b1c.hpp"
+// BeiDou B1I D1 / D2 (band B1I):
+// #include "gen_bds_b1i.hpp"
+// GLONASS L1OF (band G1, its FDMA windows):
+// #include "gen_glo.hpp"
+// QZSS C/A, L1C/B, L1S + SBAS + GPS / QZSS L1C:
+// #include "gen_qzss.hpp"
+// NavIC L5 (band L5):
+// #include "gen_irn.hpp"
+// ---- end of the modules ----
 
 #include <algorithm>
 #include <cmath>
@@ -45,73 +134,47 @@
 #include <cstring>
 #include <map>
 #include <random>
+#include <set>
 #include <string>
 #include <vector>
 
 using namespace gnss;
 
 namespace {
+namespace gen {
 
-struct Sat {
-    int prn = 0;
-    LnavEph e;                                 // what it broadcasts (the LNAV encoder's)
-    Eph ge;                                    // the same for the orbit model
-    double az = 0, el = 0, cn0 = 0, amp = 0;
-    std::vector<std::complex<double>> steer;   // per antenna
-    std::array<float, CODE_LEN> code{};
-    bool spoof = false;                        // the counterfeit copy
-    // per-ms delay table (seconds), filled per block
-    std::vector<double> tau;
-    std::map<long long, std::array<uint8_t, 300>> sf_cache;
-    long long bit_key = -1;
-    int bit_val = 0;
+// z * w, its rounding pinned to what the GPS generator's build (-O2 -march=x86-64-v3) made of
+// `z *= zs`: GCC contracts a complex product into fused multiply-adds, and WHICH product of
+// the imaginary part it fuses followed the surrounding code (after the split into modules it
+// fused the other one: every phasor step an ulp off, the cf32 scenes no longer byte-identical).
+// Spelled out it no longer depends on the code around it. Without FMA (no contraction) the
+// plain product, as before
+inline std::complex<double> cmul_pinned(const std::complex<double>& z, const std::complex<double>& w) {
+#ifdef __FMA__
+    return {std::fma(z.real(), w.real(), -(z.imag() * w.imag())), std::fma(z.imag(), w.real(), z.real() * w.imag())};
+#else
+    return z * w;
+#endif
+}
+
+// a satellite the core generates (genuine or the spoofer's copy) + its added components
+struct Tx {
+    std::unique_ptr<SatGen> s;
+    std::vector<std::unique_ptr<SigComp>> add;
 };
 
-IonoUtc g_iu;
-int g_week = 2390;
-
-// the 300 bits of subframe index idx (= floor(t_sv / 6)) of satellite s
-const std::array<uint8_t, 300>& subframe_bits(Sat& s, long long idx) {
-    auto it = s.sf_cache.find(idx);
-    if (it != s.sf_cache.end()) return it->second;
-    const int sfid = static_cast<int>(idx % 5) + 1;
-    const int tow = static_cast<int>((idx + 1) % 100800);
-    uint32_t d[10];
-    lnav_build(sfid, s.e, g_iu, tow, g_week, d);
-    std::array<uint8_t, 300> b{};
-    unsigned prev = 0;
-    for (int w = 0; w < 10; w++) {
-        const uint32_t word = (w == 1 || w == 9) ? lnav_encode_nib(d[w], prev) : lnav_encode(d[w], prev);
-        for (int i = 0; i < 30; i++) b[static_cast<size_t>(w * 30 + i)] = (word >> (29 - i)) & 1;
-        prev = word & 3;
-    }
-    if (s.sf_cache.size() > 8) s.sf_cache.clear();
-    return s.sf_cache[idx] = b;
-}
-
-// the nav bit (0/1) at satellite time t_sv (s of week)
-int nav_bit(Sat& s, double t_sv) {
-    const long long key = static_cast<long long>(std::floor(t_sv * 50));
-    if (key == s.bit_key) return s.bit_val;
-    s.bit_key = key;
-    double t = std::fmod(t_sv, WEEK_S);
-    if (t < 0) t += WEEK_S;
-    const long long idx = static_cast<long long>(std::floor(t / 6.0));
-    const int bit = static_cast<int>(std::floor((t - idx * 6.0) / 0.02));
-    s.bit_val = subframe_bits(s, idx)[static_cast<size_t>(std::clamp(bit, 0, 299))];
-    return s.bit_val;
-}
-
-// the signal's delay (s) from transmission to reception at GPS time t_rx for
-// a receiver at rx: geometry (Earth rotation during the transit), ionosphere,
-// troposphere; *t_sv = the satellite clock's reading at transmission
-double delay(const Sat& s, const Vec3& rx, double t_rx, double* t_sv) {
+// the signal's delay (s) from transmission to reception at GPS time t_rx for a
+// receiver at rx: geometry (Earth rotation during the transit), ionosphere,
+// troposphere; *t_sv = the satellite clock's reading at transmission (GPS time scale).
+// L1 carriers: the GPS generator's expression as it was (its scenes byte-identical);
+// delay_band(): the same with the ionosphere scaled to the carrier
+double delay(const SatGen& s, const Vec3& rx, double t_rx, double* t_sv) {
     double lat, lon, h;
     ecef_to_lla(rx, &lat, &lon, &h);
     double tau = 0.075, dt = 0;
     Vec3 p;
     for (int it = 0; it < 4; it++) {
-        sat_pos(s.ge, t_rx - tau, &p, &dt);
+        sat_pos(s.ge, t_rx - tau + s.t_off, &p, &dt);
         const double th = OMEGA_E * tau;
         const Vec3 q{std::cos(th) * p.x + std::sin(th) * p.y, -std::sin(th) * p.x + std::cos(th) * p.y, p.z};
         double az, el;
@@ -121,140 +184,50 @@ double delay(const Sat& s, const Vec3& rx, double t_rx, double* t_sv) {
     *t_sv = t_rx - tau + dt;
     return tau;
 }
-
-// a GPS-like constellation (prn 1..31) with ephemerides valid around toe
-std::vector<LnavEph> constellation(double toe, std::mt19937& rng) {
-    std::uniform_real_distribution<double> U(0, 1);
-    std::vector<LnavEph> v;
-    const double slots[6][6] = {{0, 62, 103, 183, 271, -1}, {12, 96, 147, 222, 330, -1}, {30, 105, 192, 250, 320, -1},
-                                {44, 126, 173, 252, 300, -1}, {8, 79, 135, 213, 287, -1}, {55, 116, 190, 266, 343, -1}};
-    int prn = 1;
-    for (int pl = 0; pl < 6 && prn <= 31; pl++)
-        for (int k = 0; k < 6 && slots[pl][k] >= 0 && prn <= 31; k++) {
-            LnavEph e;
-            e.prn = prn++;
-            e.sqrta = 5153.6 + 0.2 * (U(rng) - 0.5);
-            e.e = 0.001 + 0.015 * U(rng);
-            e.i0 = (55.0 + 1.5 * (U(rng) - 0.5)) * PI / 180;
-            e.omega0 = (pl * 60.0 + 17 + 2 * (U(rng) - 0.5)) * PI / 180;
-            if (e.omega0 > PI) e.omega0 -= 2 * PI;
-            e.omega = (360 * U(rng) - 180) * PI / 180;
-            e.m0 = (slots[pl][k] + 10 * (U(rng) - 0.5)) * PI / 180;
-            if (e.m0 > PI) e.m0 -= 2 * PI;
-            e.dn = 4.5e-9 + 1e-9 * (U(rng) - 0.5);
-            e.omegadot = -8.1e-9 + 0.4e-9 * (U(rng) - 0.5);
-            e.idot = 2e-10 * (U(rng) - 0.5);
-            e.cuc = 3e-6 * (U(rng) - 0.5);
-            e.cus = 1.2e-5 * (U(rng) - 0.5);
-            e.crc = 300 * (U(rng) - 0.5);
-            e.crs = 150 * (U(rng) - 0.5);
-            e.cic = 2e-7 * (U(rng) - 0.5);
-            e.cis = 2e-7 * (U(rng) - 0.5);
-            e.toe = toe;
-            e.toc = toe;
-            e.af0 = 4e-4 * (U(rng) - 0.5);
-            e.af1 = 2e-11 * (U(rng) - 0.5);
-            e.af2 = 0;
-            e.tgd = -4e-9 * U(rng);
-            e.ura = 0;
-            e.health = 0;
-            e.iodc = e.iode2 = e.iode3 = (40 + 7 * e.prn) & 0xFF;
-            e.have1 = e.have2 = e.have3 = true;
-            // the encoder's resolution (the satellites send exactly these values)
-            uint32_t d[10];
-            LnavEph r = e;
-            int tow;
-            for (int sf = 1; sf <= 3; sf++) {
-                lnav_build(sf, e, g_iu, 1, g_week, d);
-                lnav_subframe(d, &r, nullptr, &tow);
-            }
-            r.prn = e.prn;
-            v.push_back(r);
-        }
-    return v;
-}
-
-// a satellite placed at azimuth / elevation (deg) from rx at GPS time t0: a
-// near-circular GPS-like orbit through that point (inclination >= 55 deg,
-// enough for the point's latitude), its ephemeris referenced to toe
-LnavEph placed(int prn, const Vec3& rx, double az_deg, double el_deg, double t0, double toe, std::mt19937& rng) {
-    std::uniform_real_distribution<double> U(0, 1);
-    const double A = 26559700.0;
-    // the point at that direction at the orbit's radius: rx + d u, |rx + d u| = A
+double delay_band(const SatGen& s, const Vec3& rx, double t_rx, double* t_sv) {
     double lat, lon, h;
     ecef_to_lla(rx, &lat, &lon, &h);
-    const double la = lat * M_PI / 180, lo = lon * M_PI / 180, az = az_deg * M_PI / 180, el = el_deg * M_PI / 180;
-    const Vec3 e{-std::sin(lo), std::cos(lo), 0};
-    const Vec3 n{-std::sin(la) * std::cos(lo), -std::sin(la) * std::sin(lo), std::cos(la)};
-    const Vec3 up{std::cos(la) * std::cos(lo), std::cos(la) * std::sin(lo), std::sin(la)};
-    const Vec3 u = (std::cos(el) * std::sin(az)) * e + (std::cos(el) * std::cos(az)) * n + std::sin(el) * up;
-    const double b = dot(rx, u), c = dot(rx, rx) - A * A;
-    const double d = -b + std::sqrt(b * b - c);
-    const Vec3 p = rx + d * u;
-    // the orbit: circular-ish, argument of latitude uu and node W with p on it at t0
-    LnavEph eph;
-    eph.prn = prn;
-    eph.e = 0.002 + 0.006 * U(rng);
-    const double pz = p.z / norm(p);
-    const double inc = std::max(55.0 * M_PI / 180, std::asin(std::min(0.999, std::fabs(pz))) + 0.03);
-    double uu = std::asin(std::clamp(pz / std::sin(inc), -1.0, 1.0));
-    if (U(rng) < 0.5) uu = M_PI - uu;   // ascending or descending pass
-    const double xp = std::cos(uu), yp = std::sin(uu) * std::cos(inc);
-    const double W = std::atan2(p.y, p.x) - std::atan2(yp, xp);   // the node at t0 (ECEF)
-    // at t0 (tk = t0 - toe): W = omega0 + (omegadot - OMEGA_E) tk - OMEGA_E toe
-    eph.omegadot = -8.1e-9;
-    const double tk = wrap_week(t0 - toe);
-    double om0 = W - (eph.omegadot - OMEGA_E) * tk + OMEGA_E * toe;
-    om0 = std::remainder(om0, 2 * PI);
-    eph.omega0 = om0;
-    eph.i0 = inc;
-    eph.idot = 0;
-    eph.omega = (360 * U(rng) - 180) * PI / 180;
-    // the anomaly at t0: true anomaly = uu - omega -> eccentric -> mean, back to toe
-    const double nu = uu - eph.omega;
-    const double E = 2 * std::atan(std::sqrt((1 - eph.e) / (1 + eph.e)) * std::tan(nu / 2));
-    const double M = E - eph.e * std::sin(E);
-    eph.sqrta = std::sqrt(A / (1 - eph.e * std::cos(E)));   // the radius at t0 = A
-    eph.dn = 0;
-    const double n0 = std::sqrt(MU / std::pow(eph.sqrta, 6));
-    eph.m0 = std::remainder(M - n0 * tk, 2 * PI);
-    eph.toe = eph.toc = toe;
-    eph.af0 = 4e-4 * (U(rng) - 0.5);
-    eph.af1 = 2e-11 * (U(rng) - 0.5);
-    eph.tgd = -4e-9 * U(rng);
-    eph.iodc = eph.iode2 = eph.iode3 = (40 + 7 * prn) & 0xFF;
-    eph.have1 = eph.have2 = eph.have3 = true;
-    // the encoder's resolution (the satellite sends exactly these values)
-    uint32_t dd[10];
-    LnavEph r = eph;
-    int tow;
-    for (int sf = 1; sf <= 3; sf++) {
-        lnav_build(sf, eph, g_iu, 1, g_week, dd);
-        lnav_subframe(dd, &r, nullptr, &tow);
+    const double iono = (L1_HZ / s.fc) * (L1_HZ / s.fc);   // the ionosphere's group delay goes as 1 / f^2
+    double tau = 0.075, dt = 0;
+    Vec3 p;
+    for (int it = 0; it < 4; it++) {
+        sat_pos(s.ge, t_rx - tau + s.t_off, &p, &dt);
+        const double th = OMEGA_E * tau;
+        const Vec3 q{std::cos(th) * p.x + std::sin(th) * p.y, -std::sin(th) * p.x + std::cos(th) * p.y, p.z};
+        double az, el;
+        az_el(rx, q, &az, &el);
+        tau = norm(q - rx) / C + iono * klobuchar(g_iu, lat, lon, az, std::max(el, 0.0), t_rx) + tropo_m(el, h) / C;
     }
-    r.prn = prn;
-    return r;
+    *t_sv = t_rx - tau + dt;
+    return tau;
+}
+double sat_delay(const SatGen& s, const Vec3& rx, double t_rx, double* t_sv) {
+    return s.fc == L1_HZ ? delay(s, rx, t_rx, t_sv) : delay_band(s, rx, t_rx, t_sv);
 }
 
-double arg_d(int argc, char** argv, const char* k, double def) {
-    for (int i = 1; i + 1 < argc; i++)
-        if (!strcmp(argv[i], k)) return atof(argv[i + 1]);
-    return def;
-}
-std::string arg_s(int argc, char** argv, const char* k, const char* def) {
-    for (int i = 1; i + 1 < argc; i++)
-        if (!strcmp(argv[i], k)) return argv[i + 1];
-    return def;
-}
-bool arg_f(int argc, char** argv, const char* k) {
-    for (int i = 1; i < argc; i++)
-        if (!strcmp(argv[i], k)) return true;
-    return false;
+// a system list "GPS,GAL,..." (parse_sys's names) -> flags; false + *bad on an unknown one
+bool sys_list(const std::string& s, std::array<bool, NUM_SYS>* on, std::string* bad) {
+    on->fill(false);
+    size_t a = 0;
+    while (a < s.size()) {
+        size_t b = s.find(',', a);
+        if (b == std::string::npos) b = s.size();
+        Sys sy;
+        if (!parse_sys(s.substr(a, b - a), &sy)) {
+            *bad = s.substr(a, b - a);
+            return false;
+        }
+        (*on)[static_cast<size_t>(sy)] = true;
+        a = b + 1;
+    }
+    return true;
 }
 
+}  // namespace gen
 }  // namespace
 
 int main(int argc, char** argv) {
+    using namespace gen;
     if (argc < 2 || argv[1][0] == '-') {
         fprintf(stderr, "usage: gnss_gen OUT.cu8 --lat L --lon L [options] (see the source)\n");
         return 2;
@@ -290,6 +263,46 @@ int main(int argc, char** argv) {
                 return 2;
             }
     }
+    // the band: --band, else the one nearest --rf, else L1
+    const std::string band_arg = arg_s(argc, argv, "--band", "");
+    const double rf_arg = arg_d(argc, argv, "--rf", 0);
+    const Band* band = nullptr;
+    if (!band_arg.empty()) {
+        band = band_by_key(band_arg);
+        if (!band) {
+            std::string keys;
+            for (const Band& b : bands()) keys += std::string(keys.empty() ? "" : ", ") + b.key;
+            fprintf(stderr, "--band %s: not a band (%s)\n", band_arg.c_str(), keys.c_str());
+            return 2;
+        }
+    } else if (rf_arg > 0) {
+        for (const Band& b : bands())
+            if (!band || std::fabs(b.centre_hz - rf_arg) < std::fabs(band->centre_hz - rf_arg)) band = &b;
+        if (std::fabs(band->centre_hz - rf_arg) > 30e6) {
+            fprintf(stderr, "--rf %.0f: no band near it - give --band too\n", rf_arg);
+            return 2;
+        }
+    } else {
+        band = band_by_key("L1");
+    }
+    const double rf = rf_arg > 0 ? rf_arg : band->centre_hz;
+    // one module per system and band
+    for (size_t i = 0; i < gen_table().size(); i++)
+        for (size_t j = i + 1; j < gen_table().size(); j++)
+            if (gen_table()[i].sys == gen_table()[j].sys && !strcmp(gen_table()[i].band, gen_table()[j].band)) {
+                fprintf(stderr, "two generator modules for %s in band %s\n", sys_name(gen_table()[i].sys), gen_table()[i].band);
+                return 2;
+            }
+    std::array<bool, NUM_SYS> spoof_sys;
+    spoof_sys.fill(true);
+    const std::string spoof_sys_arg = arg_s(argc, argv, "--spoof-sys", "");
+    if (!spoof_sys_arg.empty()) {
+        std::string bad;
+        if (!sys_list(spoof_sys_arg, &spoof_sys, &bad)) {
+            fprintf(stderr, "--spoof-sys: '%s' is not a system (GPS, SBAS, GAL, BDS, QZSS, GLO, IRN)\n", bad.c_str());
+            return 2;
+        }
+    }
 
     std::mt19937 rng(seed);
     g_iu.iono = g_iu.utc = true;
@@ -306,92 +319,179 @@ int main(int argc, char** argv) {
     // the ephemeris at the 2-hour boundary before the start
     const double toe = std::floor(tow0 / 7200.0) * 7200.0;
     const Vec3 rx = lla_to_ecef(lat, lon, alt);
-    // --sky PRN:az:el,... = these satellites exactly there (the scene's
-    // bearings known in advance wherever the station is); else a constellation
-    std::vector<LnavEph> eph;
+    GenEnv env;
+    env.argc = argc;
+    env.argv = argv;
+    env.lat = lat;
+    env.lon = lon;
+    env.alt = alt;
+    env.rx = rx;
+    env.week = g_week;
+    env.tow0 = tow0;
+    env.toe = toe;
+    env.seconds = secs;
+    env.rf = rf;
+    env.band = band->key;
+    // --sky NAME:az:el[:cn0],... = these satellites exactly there (the scene's
+    // bearings known in advance wherever the station is); else constellations
+    std::vector<std::unique_ptr<SatGen>> made;
     const std::string sky = arg_s(argc, argv, "--sky", "");
+    size_t sky_n = 0;
     if (!sky.empty()) {
         size_t a0 = 0;
         while (a0 < sky.size()) {
             size_t b0 = sky.find(',', a0);
             if (b0 == std::string::npos) b0 = sky.size();
-            int prn = 0;
-            double az = 0, el = 0;
-            if (sscanf(sky.substr(a0, b0 - a0).c_str(), "%d:%lf:%lf", &prn, &az, &el) == 3 && prn >= 1 && prn <= 32)
-                eph.push_back(placed(prn, rx, az, el, tow0, toe, rng));
+            const std::string item = sky.substr(a0, b0 - a0);
             a0 = b0 + 1;
+            SkySat w;
+            std::string why;
+            if (!parse_sky(item, &w, &why)) {
+                fprintf(stderr, "--sky %s: %s - left out\n", item.c_str(), why.c_str());
+                continue;
+            }
+            const GenEntry* g = find_gen(w.sys, band->key);
+            if (!g) {
+                fprintf(stderr, "--sky %s: no generator module for %s in band %s - left out\n", item.c_str(), sys_name(w.sys), band->key);
+                continue;
+            }
+            std::unique_ptr<SatGen> s = g->place(env, w, rng, &why);
+            if (!s) {
+                fprintf(stderr, "--sky %s: %s - left out\n", item.c_str(), why.c_str());
+                continue;
+            }
+            if (std::isfinite(w.cn0)) s->cn0_set = w.cn0;
+            made.push_back(std::move(s));
+            sky_n++;
         }
     } else {
-        eph = constellation(toe, rng);
+        std::string cl = arg_s(argc, argv, "--const", "");
+        if (cl.empty()) {
+            if (!strcmp(band->key, "L1")) cl = "GPS";
+            else
+                for (const GenEntry& g : gen_table())
+                    if (!strcmp(g.band, band->key) && g.constellation) cl += std::string(cl.empty() ? "" : ",") + sys_name(g.sys);
+            if (cl.empty()) fprintf(stderr, "no module has a default constellation in band %s - give --sky\n", band->key);
+        }
+        std::array<bool, NUM_SYS> on;
+        std::string bad;
+        if (!sys_list(cl, &on, &bad)) {
+            fprintf(stderr, "--const: '%s' is not a system\n", bad.c_str());
+            return 2;
+        }
+        for (int si = 0; si < NUM_SYS; si++) {
+            if (!on[static_cast<size_t>(si)]) continue;
+            const GenEntry* g = find_gen(static_cast<Sys>(si), band->key);
+            if (!g || !g->constellation) {
+                fprintf(stderr, "--const: no %s constellation in band %s - give --sky\n", sys_name(static_cast<Sys>(si)), band->key);
+                continue;
+            }
+            for (auto& s : g->constellation(env, rng)) made.push_back(std::move(s));
+        }
     }
     // a fake position for the spoofer: north / east of the true one
     const double dlat = sp_n / 6371000.0 * 180 / M_PI, dlon = sp_e / (6371000.0 * std::cos(lat * M_PI / 180)) * 180 / M_PI;
     const Vec3 rx_fake = lla_to_ecef(lat + dlat, lon + dlon, alt);
 
-    // visible satellites, highest first
-    std::vector<Sat> sats;
-    for (const auto& e : eph) {
-        Sat s;
-        s.prn = e.prn;
-        s.e = e;
-        s.ge = lnav_to_eph(e, sat_key(Sys::GPS, e.prn));
+    // visible satellites inside the band, highest first
+    std::vector<Tx> sats;
+    for (auto& sp : made) {
+        SatGen& s = *sp;
         double tsv;
-        const double tau = delay(s, rx, tow0, &tsv);
+        const double tau = sat_delay(s, rx, tow0, &tsv);
         Vec3 p;
         double dt;
-        sat_pos(s.ge, tow0 - tau, &p, &dt);
+        sat_pos(s.ge, tow0 - tau + s.t_off, &p, &dt);
         az_el(rx, p, &s.az, &s.el);
-        if (s.el > 5) sats.push_back(s);
+        const bool in_band = std::fabs(s.fc - rf) < FS / 2;
+        if (s.el > 5 && in_band) sats.push_back({std::move(sp), {}});
+        else if (sky_n)
+            fprintf(stderr, "%s: %s - left out\n", sat_name(s.key).c_str(), !in_band ? "its carrier is outside the band" : "below 5 deg elevation");
     }
-    std::sort(sats.begin(), sats.end(), [](const Sat& a, const Sat& b) { return a.el > b.el; });
-    if (static_cast<int>(sats.size()) > nsat) sats.resize(static_cast<size_t>(nsat));
+    std::sort(sats.begin(), sats.end(), [](const Tx& a, const Tx& b) { return a.s->el > b.s->el; });
+    if (static_cast<int>(sats.size()) > nsat) {
+        if (sky_n) fprintf(stderr, "--sats %d: the %zu lowest satellites left out\n", nsat, sats.size() - static_cast<size_t>(nsat));
+        sats.resize(static_cast<size_t>(nsat));
+    }
     // noise and signal levels: noise power 1 per complex sample before scaling
     const double sig2 = 1.0;
-    auto steer = [&](double bearing_deg, double el_deg) {
+    auto steer = [&](double bearing_deg, double el_deg, double lambda) {
         std::vector<std::complex<double>> v(static_cast<size_t>(M));
         const double th = bearing_deg * M_PI / 180, ce = std::cos(el_deg * M_PI / 180);
         for (int k = 0; k < M; k++) {
             const double ea = -2 * M_PI * k / M;
-            const double ph = 2 * M_PI * R / LAMBDA * (std::cos(ea) * std::cos(th) + std::sin(ea) * std::sin(th)) * ce;
+            const double ph = 2 * M_PI * R / lambda * (std::cos(ea) * std::cos(th) + std::sin(ea) * std::sin(th)) * ce;
             v[static_cast<size_t>(k)] = std::polar(1.0, ph);
         }
         return v;
     };
+    auto lambda_of = [](double f) { return f == L1_HZ ? LAMBDA : C / f; };
     auto wrap360 = [](double x) {
         x = std::fmod(x, 360.0);
         return x < 0 ? x + 360 : x;
     };
     std::uniform_real_distribution<double> Ucn(-1.5, 1.5);
-    for (auto& s : sats) {
+    for (auto& t : sats) {
+        SatGen& s = *t.s;
         // an antenna's gain falls ~10 dB from the zenith to the horizon; +-1.5 dB per satellite
         s.cn0 = cn0_base + 10 * (std::sin(s.el * M_PI / 180) - std::sin(50 * M_PI / 180)) + Ucn(rng);
+        if (std::isfinite(s.cn0_set)) s.cn0 = s.cn0_set;
         s.amp = std::sqrt(std::pow(10.0, s.cn0 / 10) * sig2 / FS);
-        s.steer = steer(wrap360(heading - s.az), s.el);
-        const auto chips = primary_code(Sig::GPS_CA, s.prn);
-        for (int i = 0; i < CODE_LEN; i++) s.code[static_cast<size_t>(i)] = chips[static_cast<size_t>(i)];
+        s.steer = steer(wrap360(heading - s.az), s.el, lambda_of(s.fc));
     }
-    // the spoofer's copies: every PRN from one direction, for the fake position
-    std::vector<Sat> fakes;
+    // signals the modules add to other systems' satellites (--add NAME,...)
+    const std::string add_arg = arg_s(argc, argv, "--add", "");
+    if (!add_arg.empty()) {
+        std::set<std::string> want, used;
+        size_t a0 = 0;
+        while (a0 < add_arg.size()) {
+            size_t b0 = add_arg.find(',', a0);
+            if (b0 == std::string::npos) b0 = add_arg.size();
+            want.insert(add_arg.substr(a0, b0 - a0));
+            a0 = b0 + 1;
+        }
+        for (auto& t : sats)
+            for (const AddEntry& ae : add_table())
+                if (want.count(ae.name) && ae.sys == sat_sys(t.s->key) && !strcmp(ae.band, band->key)) {
+                    used.insert(ae.name);
+                    if (auto c = ae.make(env, *t.s)) {
+                        c->name = ae.name;
+                        t.add.push_back(std::move(c));
+                    }
+                }
+        for (const std::string& w : want)
+            if (!used.count(w)) fprintf(stderr, "--add %s: no module adds it to a satellite of this scene\n", w.c_str());
+    }
+    // the modules' last look at the scene (almanacs, SBAS masks ...)
+    {
+        std::vector<SatGen*> list;
+        for (auto& t : sats) list.push_back(t.s.get());
+        for (const GenEntry& g : gen_table())
+            if (g.ready && !strcmp(g.band, band->key)) g.ready(env, list);
+    }
+    // the spoofer's copies: every PRN of the systems it fakes from one direction, for the fake position
+    std::vector<Tx> fakes;
     if (spoofer) {
-        const auto st = steer(sp_b, 0);
-        for (const auto& s : sats) {
-            Sat f = s;
-            f.spoof = true;
-            f.cn0 = cn0_base + sp_db;
-            f.amp = std::sqrt(std::pow(10.0, f.cn0 / 10) * sig2 / FS);
-            f.steer = st;
-            f.sf_cache.clear();
-            fakes.push_back(f);
+        const auto st = steer(sp_b, 0, LAMBDA);
+        for (const auto& t : sats) {
+            if (!spoof_sys[static_cast<size_t>(sat_sys(t.s->key))]) continue;
+            Tx f{t.s->clone(), {}};
+            for (const auto& c : t.add) f.add.push_back(c->clone());
+            f.s->spoof = true;
+            f.s->cn0 = cn0_base + sp_db;
+            f.s->amp = std::sqrt(std::pow(10.0, f.s->cn0 / 10) * sig2 / FS);
+            f.s->steer = f.s->fc == L1_HZ ? st : steer(sp_b, 0, lambda_of(f.s->fc));
+            fakes.push_back(std::move(f));
         }
     }
-    std::vector<Sat*> all;
-    if (genuine || !spoofer)
-        for (auto& s : sats) all.push_back(&s);
+    std::vector<Tx*> all;
+    for (auto& t : sats)
+        if (genuine || !spoofer || !spoof_sys[static_cast<size_t>(sat_sys(t.s->key))]) all.push_back(&t);
     for (auto& f : fakes) all.push_back(&f);
     // jammer
     const bool jammed = !jam.empty();
     const double J = jammed ? std::pow(10.0, jam_jnr / 10) * sig2 : 0;
-    const auto jst = steer(jam_b, 0);
+    const auto jst = steer(jam_b, 0, lambda_of(rf));
     // a chirp's power inside the band: the window's mean square over a sweep
     auto chirp_w = [](double f) {
         const double af = std::fabs(f);
@@ -405,7 +505,6 @@ int main(int argc, char** argv) {
         chirp_ms += chirp_w(f) * chirp_w(f) / 10000;
     }
     const double pulse_duty = 0.2;
-    // the output's scale: total rms ~0.25 full scale (no clipping by the jammer)
     // the output's scale: total rms ~0.25 of full scale, a pulsed jammer's
     // peaks under ~0.7 (no clipping)
     const double peak_factor = jam == "chirp" ? 1 / std::max(0.05, chirp_ms) : jam == "pulse" ? 1 / pulse_duty : 1;
@@ -421,6 +520,7 @@ int main(int argc, char** argv) {
     std::vector<std::complex<double>> acc(BLK * static_cast<size_t>(M));
     std::vector<uint8_t> ou8;
     std::vector<float> of32;
+    std::vector<cd> buf(4096), tmp(4096);   // one millisecond of a satellite's signal
     double jphase = 0;
     for (size_t b0 = 0; b0 < N; b0 += BLK) {
         const size_t n = std::min(BLK, N - b0);
@@ -429,15 +529,20 @@ int main(int argc, char** argv) {
         const double t0 = tow0 + static_cast<double>(b0) / (FS * (1 + ppm * 1e-6));
         const double tstep = 1.0 / (FS * (1 + ppm * 1e-6));
         const double t_file0 = static_cast<double>(b0) / FS;
-        for (Sat* s : all) {
+        for (Tx* tx : all) {
+            SatGen* s = tx->s.get();
             if (s->spoof && t_file0 + n / FS < sp_at) continue;
             const Vec3& pos = s->spoof ? rx_fake : rx;
             // delays every 1 ms (+ an extra point), linear in between
             const size_t nms = static_cast<size_t>(n * tstep / 1e-3) + 2;
             std::vector<double> tau(nms), tsv(nms);
-            for (size_t k = 0; k < nms; k++) tau[k] = delay(*s, pos, t0 + k * 1e-3, &tsv[k]);
+            for (size_t k = 0; k < nms; k++) tau[k] = sat_delay(*s, pos, t0 + k * 1e-3, &tsv[k]);
             // the spoofer's own clock: a constant extra delay of 1.234 us + its distance
             const double extra = s->spoof ? 1.234e-6 + 800.0 / C : 0.0;
+            // the baseband phase: -fc tau (the carrier's delay) + (fc - rf) t (its offset from
+            // the band's centre) - ppm rf t (the oscillator's error), t from sample 0
+            const double fcv = s->fc;
+            const double kv = ppm * 1e-6 * rf - (s->fc - rf);
             for (size_t k = 0; k + 1 < nms; k++) {
                 // the samples received in [t0 + k ms, t0 + (k + 1) ms): phase and
                 // satellite time linear in the sample index
@@ -450,7 +555,7 @@ int main(int argc, char** argv) {
                     const double fr = (tr - (t0 + k * 1e-3)) / 1e-3;
                     *ta = tau[k] + fr * (tau[k + 1] - tau[k]) + extra;
                     *ts = tsv[k] + fr * (tsv[k + 1] - tsv[k]) - extra;
-                    *ph = -L1_HZ * *ta - ppm * 1e-6 * L1_HZ * (tr - tow0);
+                    *ph = -fcv * *ta - kv * (tr - tow0);
                 };
                 double ta0, ts0, ph0, ta1, ts1, ph1;
                 at(ia, &ta0, &ts0, &ph0);
@@ -458,19 +563,48 @@ int main(int argc, char** argv) {
                 const double dts = ts1 - ts0, dph = ph1 - ph0;
                 std::complex<double> z = std::polar(1.0, 2 * M_PI * (ph0 - std::floor(ph0)));
                 const std::complex<double> zs = std::polar(1.0, 2 * M_PI * dph);
-                for (size_t i = ia; i < ib; i++) {
-                    if (s->spoof && t_file0 + i / FS < sp_at) {
-                        z *= zs;
-                        continue;
+                // the satellite's signal over these samples (its own time: GPS + t_off) - a
+                // spoofer's copy from its start on (i_from)
+                size_t i_from = ia;
+                while (i_from < ib && s->spoof && t_file0 + i_from / FS < sp_at) i_from++;
+                const size_t len = ib - i_from;
+                if (buf.size() < len) {
+                    buf.resize(len);
+                    tmp.resize(len);
+                }
+                bool real = s->real;
+                if (len) {
+                    s->fill(ts0 + s->t_off, dts, i_from - ia, len, buf.data());
+                    for (const auto& c : tx->add) {
+                        c->fill(*s, ts0 + s->t_off, dts, i_from - ia, len, tmp.data());
+                        for (size_t j = 0; j < len; j++) buf[j] += c->gain * tmp[j];
+                        real = real && c->real;
                     }
-                    const double ts = ts0 + (i - ia) * dts;
-                    const double ms = ts * 1000 - std::floor(ts * 1000);
-                    const int chip = std::min(CODE_LEN - 1, static_cast<int>(ms * CODE_LEN));
-                    const double cv = s->code[static_cast<size_t>(chip)] * (nav_bit(*s, ts) ? -1.0 : 1.0);
-                    const std::complex<double> v = (s->amp * cv) * z;
-                    std::complex<double>* o = &acc[i * static_cast<size_t>(M)];
-                    for (int a2 = 0; a2 < M; a2++) o[a2] += v * s->steer[static_cast<size_t>(a2)];
-                    z *= zs;
+                }
+                if (real) {
+                    for (size_t i = ia; i < ib; i++) {
+                        if (i < i_from) {
+                            z = cmul_pinned(z, zs);
+                            continue;
+                        }
+                        const double cv = buf[i - i_from].real();
+                        const std::complex<double> v = (s->amp * cv) * z;
+                        std::complex<double>* o = &acc[i * static_cast<size_t>(M)];
+                        for (int a2 = 0; a2 < M; a2++) o[a2] += v * s->steer[static_cast<size_t>(a2)];
+                        z = cmul_pinned(z, zs);
+                    }
+                } else {
+                    for (size_t i = ia; i < ib; i++) {
+                        if (i < i_from) {
+                            z = cmul_pinned(z, zs);
+                            continue;
+                        }
+                        const cd c = buf[i - i_from];
+                        const cd v(s->amp * (c.real() * z.real() - c.imag() * z.imag()), s->amp * (c.real() * z.imag() + c.imag() * z.real()));
+                        std::complex<double>* o = &acc[i * static_cast<size_t>(M)];
+                        for (int a2 = 0; a2 < M; a2++) o[a2] += v * s->steer[static_cast<size_t>(a2)];
+                        z = cmul_pinned(z, zs);
+                    }
                 }
             }
         }
@@ -527,23 +661,30 @@ int main(int argc, char** argv) {
     const std::string side = out.substr(0, out.rfind('.')) + ".json";
     FILE* fs = fopen(side.c_str(), "w");
     if (!fs) return 1;
-    fprintf(fs, "{\"rate\": %.0f, \"channels\": %d, \"rf_hz\": %.1f, \"radius_m\": %.4f, \"format\": \"%s\",\n", FS, M, L1_HZ, R,
+    fprintf(fs, "{\"rate\": %.0f, \"channels\": %d, \"rf_hz\": %.1f, \"radius_m\": %.4f, \"format\": \"%s\",\n", FS, M, rf, R,
             fmtout.c_str());
     fprintf(fs, " \"station\": [%.7f, %.7f], \"alt_m\": %.1f, \"heading\": %.1f, \"week\": %d, \"tow\": %.3f, \"clock_ppm\": %.3f,\n",
             lat, lon, alt, heading, g_week, tow0, ppm);
     fprintf(fs, " \"truth\": [");
     for (size_t i = 0; i < sats.size(); i++) {
-        const Sat& s = sats[i];
-        fprintf(fs, "%s\n  {\"name\": \"%s\", \"azimuth\": %.2f, \"elevation\": %.2f, \"bearing\": %.2f, \"cn0\": %.1f}", i ? "," : "",
-                sat_name(sat_key(Sys::GPS, s.prn)).c_str(), s.az, s.el, wrap360(heading - s.az), s.cn0);
+        const SatGen& s = *sats[i].s;
+        fprintf(fs, "%s\n  {\"name\": \"%s\", \"azimuth\": %.2f, \"elevation\": %.2f, \"bearing\": %.2f, \"cn0\": %.1f", i ? "," : "",
+                sat_name(s.key).c_str(), s.az, s.el, wrap360(heading - s.az), s.cn0);
+        if (s.sig != Sig::GPS_CA) fprintf(fs, ", \"signal\": \"%s\", \"carrier_hz\": %.1f", sig_def(s.sig).name, s.fc);
+        for (size_t c = 0; c < sats[i].add.size(); c++)
+            fprintf(fs, "%s\"%s\"%s", c ? ", " : ", \"added\": [", sats[i].add[c]->name.c_str(), c + 1 == sats[i].add.size() ? "]" : "");
+        fprintf(fs, "%s}", s.truth().c_str());
     }
     if (jammed)
         fprintf(fs, ",\n  {\"name\": \"Jammer\", \"kind\": \"%s\", \"bearing\": %.2f, \"jnr_db\": %.1f, \"at\": %.2f, \"until\": %.2f}",
                 jam.c_str(), jam_b, jam_jnr, jam_at, std::min(jam_until, secs));
-    if (spoofer)
+    if (spoofer) {
         fprintf(fs, ",\n  {\"name\": \"Spoofer\", \"bearing\": %.2f, \"db_over_genuine\": %.1f, \"fake_north_m\": %.0f, "
-                    "\"fake_east_m\": %.0f, \"at\": %.2f, \"genuine\": %s}",
+                    "\"fake_east_m\": %.0f, \"at\": %.2f, \"genuine\": %s",
                 sp_b, sp_db, sp_n, sp_e, sp_at, genuine ? "true" : "false");
+        if (!spoof_sys_arg.empty()) fprintf(fs, ", \"systems\": \"%s\"", spoof_sys_arg.c_str());
+        fprintf(fs, "}");
+    }
     fprintf(fs, "\n ]}\n");
     fclose(fs);
     fprintf(stderr, "wrote %s (%zu samples x %d antennas, %zu satellites)\n", out.c_str(), N, M, sats.size());

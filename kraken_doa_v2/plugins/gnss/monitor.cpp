@@ -9,7 +9,11 @@
 
 namespace gnss {
 
+// a namespace of the file's own inside the anonymous one: tools/gnss_gen.cpp
+// #includes plugin .cpp files into one translation unit, where every file's
+// anonymous namespace is the same one (spoof.cpp has an fmt of its own)
 namespace {
+namespace monitor_impl {
 
 std::string fmt(const char* f, double v) {
     char b[96];
@@ -21,6 +25,7 @@ constexpr double CLIP = 0.98;          // |I| or |Q| of a clipped 8-bit sample (
 constexpr double LINE_DB = 12;         // a spectrum bin this far over the floor = a line
 constexpr double ENV_RATIO = 5;        // envelope spectrum peak / median = periodic pulses
 
+}  // namespace monitor_impl
 }  // namespace
 
 Monitor::Monitor() {
@@ -75,6 +80,7 @@ void Monitor::reset_window() {
 }
 
 void Monitor::feed(const cf* const* x, int m, size_t n, bool cal, double t, uint64_t abs) {
+    using namespace monitor_impl;
     t_now_ = t + static_cast<double>(n) / FS;
     abs_end_ = abs + n;
     st_.cal = cal;
@@ -237,6 +243,7 @@ void Monitor::frame(int m) {
 }
 
 void Monitor::evaluate() {
+    using namespace monitor_impl;
     const int m = m_;
     Interference s;
     s.valid = true;
@@ -499,6 +506,7 @@ void Monitor::evaluate() {
 }
 
 std::vector<std::pair<std::string, std::string>> Monitor::facts(int m) const {
+    using namespace monitor_impl;
     std::vector<std::pair<std::string, std::string>> f;
     const Interference& s = st_;
     if (!s.valid) return f;
@@ -547,6 +555,7 @@ bool Monitor::plot_due() {
 }
 
 kp::Plot Monitor::plot() const {
+    using namespace monitor_impl;
     kp::Plot p;
     p.title = "GPS band spectrum (2.4 MHz around the VFO)";
     p.x_unit = "kHz";

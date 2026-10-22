@@ -215,15 +215,19 @@ in the headers of `signals.hpp` and `navdec.hpp`.
 
 `tools/gnss_gen.cpp OUT.cu8 --lat L --lon L [options]`: every antenna of
 kraken_doa's UCA (cu8 sample-major + .json sidecar), a synthetic constellation
-with real LNAV (or `--sky PRN:az:el,...`: satellites placed at those
-directions from the station, orbits built through them), transmit times from
-the satellite clocks, Earth rotation, ionosphere / troposphere, the receiver
-oscillator (`--clock-ppm`), `--jammer cw|chirp|noise|pulse` (`--jam-bearing`,
-`--jam-jnr`, `--jam-at`, `--jam-freq`, `--jam-sweep-mhz`, `--jam-period-us`),
-`--spoofer` (`--spoof-bearing`, `--spoof-db`, `--spoof-north/-east`, `--spoof-at`,
-`--no-genuine`). It includes `../codes_gps.cpp`, `../eph.cpp`, `../nav_lnav.cpp`,
-`../navdec.cpp` and `../signals.cpp` (one translation unit, as the debug playback
-compiles generators).
+with real LNAV (or `--sky NAME:az:el[:cn0],...`: satellites placed at those
+directions from the station, orbits built through them with their system's
+constants; NAME as the plugin names satellites - G05, E11, C30, J02, S122, R07 /
+Rk+3, I05 - or a bare GPS PRN), `--band L1|B1I|G1|L5` (`--rf HZ` to centre it
+elsewhere), transmit times from the satellite clocks, Earth rotation,
+ionosphere / troposphere, the receiver oscillator (`--clock-ppm`), `--jammer
+cw|chirp|noise|pulse` (`--jam-bearing`, `--jam-jnr`, `--jam-at`, `--jam-freq`,
+`--jam-sweep-mhz`, `--jam-period-us`), `--spoofer` (`--spoof-bearing`,
+`--spoof-db`, `--spoof-north/-east`, `--spoof-at`, `--spoof-sys SYS,...`,
+`--no-genuine`). Each system's signals come from a module `tools/gen_<sys>.hpp`
+(the interface: `tools/gen_core.hpp`; GPS L1 C/A + LNAV is `gen_gps.hpp`); the
+generator is one translation unit that includes the plugin's sources (as the
+debug playback compiles generators).
 
 ## Tests (2026-10-21, Windows PC; offline `decoder --file ... --channels 5 --uca 0.08`)
 
