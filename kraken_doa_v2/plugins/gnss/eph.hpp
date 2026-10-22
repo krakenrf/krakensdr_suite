@@ -91,7 +91,7 @@ struct Eph {
     // n = sqrt(mu / A0^3) + dn + dndot tk / 2; 0 for LNAV / I/NAV / D1 / D2
     double adot = 0, dndot = 0;
     double af0 = 0, af1 = 0, af2 = 0;
-    double tgd = 0;                          // the group delay a single-frequency user of THIS signal applies (GPS TGD, Galileo BGD E1/E5a, BeiDou TGD1 ...)
+    double tgd = 0;                          // the group delay a single-frequency user of THIS signal applies (GPS TGD, Galileo I/NAV BGD(E1,E5b) for the E1 user, BeiDou TGD1 ...)
     int week = -1;                           // the system's week number (GPS: full, from the 10-bit one)
     int iode = -1, iodc = -1, health = 0;
     int ura = 0;                             // the accuracy index as broadcast (GPS URA, Galileo SISA ...)

@@ -53,6 +53,7 @@
 #include "signals.hpp"
 
 #include <cstdint>
+#include <limits>
 #include <map>
 #include <memory>
 #include <string>
@@ -107,6 +108,13 @@ struct NavCtx {
     // the plugin's options as decoder.cpp got them (key -> value as sent, "" = default):
     // a module's own switches (SBAS: sbas_corr) - kept by reset()
     std::map<std::string, std::string> opt;
+    // the receiver's OWN GST estimate for the Galileo OSNMA time-synchronisation rule (seconds;
+    // NaN = unknown): only the PC clock (when pc_clock is on) or an AUTHENTICATED Galileo fix may
+    // set it (decoder.cpp fills it each second); rx_gst_host = the Host::time() it is valid at,
+    // pc_clock = the plugin's option. Kept across reset() (a setting, not learnt state), like opt
+    double rx_gst = std::numeric_limits<double>::quiet_NaN();
+    double rx_gst_host = 0;
+    bool pc_clock = false;
     // a module's shared state (see above)
     template <class T>
     T& state() {
