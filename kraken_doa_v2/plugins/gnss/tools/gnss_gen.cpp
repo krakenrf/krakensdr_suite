@@ -113,8 +113,8 @@
 
 // ---- the generator modules: one line per system (each module changes only its own line) ----
 #include "gen_gps.hpp"   // GPS L1 C/A + LNAV
-// Galileo E1 B/C + I/NAV:
-// #include "gen_gal.hpp"
+// Galileo E1 B/C + I/NAV + OSNMA:
+#include "gen_gal.hpp"
 // BeiDou B1C + B-CNAV1 (band L1):
 #include "gen_bds_b1c.hpp"
 // BeiDou B1I D1 / D2 (band B1I):

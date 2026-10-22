@@ -489,8 +489,8 @@ private:
         const int64_t end = sym_k0_ + static_cast<int64_t>(sym_.size());   // one past the newest
         if (!locked_) {
             // the sync 0101100000 (both polarities) at p AND p + 250 (the next part), same polarity
-            const int64_t p = end - PART - 10;
-            if (p >= sym_k0_ && p + 2 * PART + 10 <= end) {
+            const int64_t p = end - PART - 10;   // the sync at p and at p + 250 (the next part)
+            if (p >= sym_k0_ && p + PART + 10 <= end) {
                 int pol = sync_pol(p);
                 if (pol && pol == sync_pol(p + PART)) {
                     locked_ = true;
