@@ -246,7 +246,9 @@ double sys_to_gpst(Sys s, double t, const TimeRefs& tr, double hint) {
             int64_t day = eph_impl::days_from_civil(1996 + 4 * (tr.glo_n4 - 1), 1, 1) + tr.glo_nt - 1 - eph_impl::days_from_civil(1980, 1, 6);
             if (tr.glo_nt_tod >= 0 && t < tr.glo_nt_tod - 43200) day++;
             else if (tr.glo_nt_tod >= 0 && t > tr.glo_nt_tod + 43200) day--;
-            return eph_impl::wrap_to(static_cast<double>(day) * 86400.0 + sod, WEEK_S);
+            // (the day reduced to its weekday first: day x 86400 is ~1.4e9 s, where a double
+            // keeps only 0.24 us - pseudoranges off by tens of metres)
+            return eph_impl::wrap_to(static_cast<double>((day % 7 + 7) % 7) * 86400.0 + sod, WEEK_S);
         }
         if (!std::isfinite(hint)) return NAN;
         const double sg = eph_impl::wrap_to(sod, 86400.0);
