@@ -126,6 +126,8 @@
 // NavIC L5 (band L5):
 // #include "gen_irn.hpp"
 // ---- end of the modules ----
+// SBAS L1 (GEO message streams, the GPS satellites' corrections):
+#include "gen_sbas.hpp"
 
 #include <algorithm>
 #include <cmath>
