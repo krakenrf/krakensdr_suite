@@ -25,6 +25,8 @@ constexpr double ALIKE_RHO = 0.9;      // |u_i^H u_j|^2 at least this = the same
 constexpr double SEP_DEG = 25;         // ... while their predicted directions are this far apart
 constexpr double CHECK_HOLD_S = 15;    // a finding stays this long after it was last seen
 constexpr double SECOND_HOLD_S = 90;
+// an inclined geosynchronous orbit's north-south speed at 15 deg: OMEGA_E x 42164 km x sin 15 deg
+constexpr double GSO_NS_MS = 7.2921151467e-5 * 42164e3 * 0.25881904510252074;
 
 // angle (deg) between two directions given as az / el
 double sep_deg(double az1, double el1, double az2, double el2) {
@@ -61,6 +63,8 @@ void Spoof::reset() {
     group_cov_.clear();
     last_verdict_.clear();
     events.clear();
+    arr_n_ = arr_m_ = 0;
+    arr_t_ = -1e9;
 }
 
 void Spoof::flag(const std::string& key, int weight, const std::string& text) {
@@ -234,6 +238,142 @@ void Spoof::spatial(int m) {
     }
 }
 
+// An SBAS GEO alone against its orbit's direction. The one-direction test needs
+// satellites 25 deg apart in the sky; a spoofer of the GEOs only, where they sit
+// closer (New Zealand's 8-20 deg apart: never), went unseen. The array's geometry
+// isn't known here, but the ranging satellites give it: each antenna's position in
+// the horizontal plane relative to antenna 0 and its phase offset, fitted to their
+// signatures' phases at their orbits' directions (u_k u_0* = e^{j (c_k + 2 pi / lambda
+// (x_k E + y_k N))}, E / N the direction's east / north share): a grid of +-0.4 m
+// (UCAs to r = 0.2 m), then 1 mm around its best. Usable with >= 6 such satellites
+// above 10 deg whose fit holds on every antenna (coherence >= 0.9: a spoofer of
+// every PRN - left out as alike -, multipath, a tilted or 3D array fail it; then no
+// check). The GEO's signature against the one the fit predicts from its MT9 / MT17
+// direction: |a^H u|^2 / m under 0.5 (the 0.08 m UCA: ~25 deg off) and its best fit
+// over the sky 20 deg+ away, 10 evaluations in a row
+void Spoof::direction(int m) {
+    using namespace spoof_impl;
+    for (auto& [p, v] : sats_) v.dir_ok = false;
+    if (m < 2) return;
+    const size_t M = static_cast<size_t>(m);
+    auto good = [&](const SatInfo& v) {
+        return v.sig_m == m && v.u.size() == M && v.sig_n >= 5 && v.sig_q >= 0.8 && t_ - v.sig_t < 10 && v.have_dir && v.carrier_hz > 0;
+    };
+    auto horiz = [](const SatInfo& v, double* e, double* n) {
+        const double d = M_PI / 180;
+        *e = std::cos(v.el * d) * std::sin(v.az * d);
+        *n = std::cos(v.el * d) * std::cos(v.az * d);
+    };
+    // the fit: every 5 s
+    if (t_ - arr_t_ >= 5 || arr_m_ != m) {
+        arr_t_ = t_;
+        arr_m_ = m;
+        arr_n_ = 0;
+        std::vector<const SatInfo*> ref;
+        for (const auto& [p, v] : sats_)
+            if (good(v) && v.ranging && !v.alike && v.el >= 10) ref.push_back(&v);
+        if (ref.size() >= 6) {
+            const size_t N = ref.size();
+            constexpr int G = 81;               // -0.4 .. 0.4 m in 1 cm
+            std::vector<double> E(N), Nn(N), K(N);
+            for (size_t i = 0; i < N; i++) {
+                horiz(*ref[i], &E[i], &Nn[i]);
+                K[i] = 2 * M_PI * ref[i]->carrier_hz / C;
+            }
+            arr_x_.assign(M, 0.0);
+            arr_y_.assign(M, 0.0);
+            arr_c_.assign(M, 0.0);
+            double worst = 1;
+            for (size_t k = 1; k < M; k++) {
+                std::vector<cd> z(N);
+                for (size_t i = 0; i < N; i++) {
+                    const cd q = ref[i]->u[k] * std::conj(ref[i]->u[0]);
+                    z[i] = std::abs(q) > 0 ? q / std::abs(q) : cd(0, 0);
+                }
+                // F(x, y) = sum_i z_i e^{-j K (x E + y N)}, separable in x and y
+                std::vector<cd> A(N * G), B(N * G);
+                for (size_t i = 0; i < N; i++)
+                    for (int g = 0; g < G; g++) {
+                        const double x = -0.4 + 0.01 * g;
+                        A[i * G + static_cast<size_t>(g)] = z[i] * std::polar(1.0, -K[i] * x * E[i]);
+                        B[i * G + static_cast<size_t>(g)] = std::polar(1.0, -K[i] * x * Nn[i]);
+                    }
+                double bx = 0, by = 0, best = -1;
+                for (int gx = 0; gx < G; gx++)
+                    for (int gy = 0; gy < G; gy++) {
+                        cd s = 0;
+                        for (size_t i = 0; i < N; i++) s += A[i * G + static_cast<size_t>(gx)] * B[i * G + static_cast<size_t>(gy)];
+                        if (std::norm(s) > best) {
+                            best = std::norm(s);
+                            bx = -0.4 + 0.01 * gx;
+                            by = -0.4 + 0.01 * gy;
+                        }
+                    }
+                cd fb = 0;
+                const double cx = bx, cy = by;
+                for (int dx = -10; dx <= 10; dx++)
+                    for (int dy = -10; dy <= 10; dy++) {
+                        const double x = cx + 0.001 * dx, y = cy + 0.001 * dy;
+                        cd s = 0;
+                        for (size_t i = 0; i < N; i++) s += z[i] * std::polar(1.0, -K[i] * (x * E[i] + y * Nn[i]));
+                        if (std::norm(s) >= std::norm(fb)) {
+                            fb = s;
+                            bx = x;
+                            by = y;
+                        }
+                    }
+                arr_x_[k] = bx;
+                arr_y_[k] = by;
+                arr_c_[k] = std::arg(fb);
+                worst = std::min(worst, std::abs(fb) / static_cast<double>(N));
+            }
+            arr_coh_ = worst;
+            if (worst >= 0.9) arr_n_ = static_cast<int>(N);
+        }
+    }
+    // the GEOs (whose messages decode: a cross-correlation false lock is the other satellite's signal)
+    for (auto& [p, v] : sats_) {
+        if (sat_sys(p) != Sys::SBAS || !v.decoded || !good(v)) {
+            if (sat_sys(p) == Sys::SBAS && t_ - v.sig_t > 10) v.dir_n = 0;
+            continue;
+        }
+        if (!arr_n_) {
+            v.dir_n = 0;
+            continue;
+        }
+        const double K = 2 * M_PI * v.carrier_hz / C;
+        double nu = 0;
+        for (const cd& q : v.u) nu += std::norm(q);
+        auto match = [&](double e, double n) {
+            cd s = 0;
+            for (size_t k = 0; k < M; k++) s += std::conj(std::polar(1.0, arr_c_[k] + K * (arr_x_[k] * e + arr_y_[k] * n))) * v.u[k];
+            return std::norm(s) / (static_cast<double>(m) * std::max(nu, 1e-30));
+        };
+        double e, n;
+        horiz(v, &e, &n);
+        v.dir_ok = true;
+        v.dir_rho = match(e, n);
+        v.dir_off = -1;
+        if (v.dir_rho < 0.5) {
+            // where it fits best: 3 deg steps over the sky
+            double best = -1;
+            const double d = M_PI / 180;
+            for (int ia = 0; ia < 120; ia++)
+                for (int ie = 0; ie < 30; ie++) {
+                    const double az = 3.0 * ia, el = 3.0 * ie;
+                    const double r = match(std::cos(el * d) * std::sin(az * d), std::cos(el * d) * std::cos(az * d));
+                    if (r > best) {
+                        best = r;
+                        v.dir_az = az;
+                        v.dir_el = el;
+                    }
+                }
+            v.dir_off = sep_deg(v.az, v.el, v.dir_az, v.dir_el);
+        }
+        v.dir_n = v.dir_rho < 0.5 && v.dir_off > 20 ? v.dir_n + 1 : 0;
+    }
+}
+
 void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* meas, const double* station, const Monitor& mon,
                      double t, int m) {
     using namespace spoof_impl;
@@ -272,6 +412,9 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
         v.key = p;
         v.below = v.dop_bad = v.raim = false;
         v.time_jumps = ch->nav ? ch->nav->time_jumps : 0;
+        v.carrier_hz = ch->carrier_hz;
+        v.ranging = ch->def->in_pvt;
+        v.decoded = ch->nav && ch->nav->frames > 0;
         const Eph* eph = rx.eph_of(*ch);
         if (eph && tg >= 0) {
             Vec3 s;
@@ -289,9 +432,15 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
                 v.below = v.el < -5 && ch->st == ChState::TRACK && ch->cn0 > 30;
             }
             // an SBAS GEO's Doppler against its orbit's (MT9 / MT17) for this place and the
-            // receiver clock: an inclined GEO's is ~28 Hz per degree of inclination (the
-            // research's SPEC 7.2), an MT9 without its rates (SouthPAN) says 0 - far off,
-            // the signal isn't that satellite's (misidentified or counterfeit)
+            // receiver clock: far off, the signal isn't that satellite's (misidentified or
+            // counterfeit). How far it may be: a ranging-grade MT9 (URA < 15) has the GEO's
+            // real rates - 150 Hz; one not for ranging (SouthPAN's: no rates at all) or an
+            // MT17 almanac (rates in 10 / 41 m/s steps, Z within -328..+287 m/s) leaves out an
+            // inclined GEO's north-south motion - up to GSO_NS_MS along the Earth's axis
+            // (15 deg, an uncontrolled geosynchronous orbit's most), seen through the line of
+            // sight's Z share (~0.1 from 37 S: ~28 Hz per degree - Inmarsat-4 F2 at 5.3 deg
+            // ~150 Hz, Luch-5A at 9.1 deg ~250 Hz; 150 Hz flagged SouthPAN's own) - + 100 Hz
+            // for its east-west / eccentric motion
             const double clk = f && f->have_vel ? f->drift_hz : rx.clock_hz;
             if (ch->sys() == Sys::SBAS && have_ref && std::isfinite(clk) && ch->st == ChState::TRACK && ch->ms() > 3000 && ch->cn0 > 30) {
                 Vec3 sv;
@@ -300,11 +449,13 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
                 const Vec3 vr = f && f->have_vel ? f->vel : Vec3{};
                 const double lam = C / ch->carrier_hz;
                 const double pred = -dot(sv - vr, u) / lam - clk * LAMBDA / lam;
+                const bool fine = eph->kind == Eph::Kind::STATE && eph->ura < 15 && eph->iode >= 0;
                 v.geo_dop = ch->doppler_avg() - pred;
-                v.geo_dop_n = std::fabs(v.geo_dop) > 150 ? v.geo_dop_n + 1 : 0;
+                v.geo_dop_tol = fine ? 150 : 250 + std::fabs(u.z) * GSO_NS_MS / lam;
+                v.geo_dop_n = std::fabs(v.geo_dop) > v.geo_dop_tol ? v.geo_dop_n + 1 : 0;
                 if (v.geo_dop_n >= 5)
                     flag("geodop|" + std::to_string(p), 1, sat_name(p) + fmt(": Doppler %+.0f Hz off what its orbit (MT9 / MT17) predicts here", v.geo_dop) +
-                                                                " - not that geostationary satellite's signal?");
+                                                                fmt(" (%.0f allowed)", v.geo_dop_tol) + " - not that geostationary satellite's signal?");
             }
         }
         if (ch->st == ChState::TRACK && ch->cn0 > 0) {
@@ -372,6 +523,23 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
         if (group_sep_ > 0) txt += fmt(" though from the sky they would be %.0f°+ apart", group_sep_);
         txt += " - a transmitter on the ground, not satellites";
         flag("spatial", group_.size() >= 4 ? 4 : 3, txt);
+    }
+    // 1b. an SBAS GEO from elsewhere than its orbit's direction (the array fitted on the others)
+    direction(m);
+    {
+        std::string names;
+        int n = 0;
+        double off = 0;
+        for (const auto& [p, v] : sats_)
+            if (v.dir_ok && v.dir_n >= 10) {
+                names += (names.empty() ? "" : ", ") + sat_name(p) + fmt(" (from az %.0f°", v.dir_az) + fmt(" el %.0f°", v.dir_el) +
+                         fmt(", its orbit's az %.0f°", v.az) + fmt(" el %.0f°)", v.el);
+                off = n ? std::min(off, v.dir_off) : v.dir_off;
+                n++;
+            }
+        if (n)
+            flag("geodir", n >= 2 ? 3 : 2, names + fmt(" - %.0f°+ from where its orbit (MT9 / MT17) puts it", off) +
+                                               fmt(" (the array's geometry fitted on %.0f satellites): not that satellite's signal", arr_n_));
     }
     // 2. a second signal of a tracked PRN
     {
@@ -670,6 +838,7 @@ std::string Spoof::sat_flags(int key) const {
     std::string f;
     auto add = [&](const char* s) { f += (f.empty() ? "" : ", ") + std::string(s); };
     if (v.alike) add("⚠ one direction");
+    if (v.dir_ok && v.dir_n >= 10) add("⚠ direction");
     if (v.second_t >= 0 && t_ - v.second_t < SECOND_HOLD_S) add("⚠ 2nd signal");
     if (v.below) add("⚠ below horizon");
     if (v.raim) add("RAIM");
@@ -685,6 +854,13 @@ std::vector<std::pair<std::string, std::string>> Spoof::sat_detail(int key) cons
     if (it == sats_.end()) return d;
     const SatInfo& v = it->second;
     if (v.alike) d.push_back({"⚠ Same direction as", v.alike_with});
+    if (v.dir_ok)
+        d.push_back({v.dir_n >= 10 ? "⚠ Direction" : "Direction",
+                     fmt("signature %.2f of its orbit's", v.dir_rho) +
+                         (v.dir_off >= 0 ? fmt(", best from az %.0f°", v.dir_az) + fmt(" el %.0f°", v.dir_el) + fmt(" (%.0f° off)", v.dir_off) : std::string()) +
+                         fmt(" - the array fitted on %.0f satellites", arr_n_)});
+    if (v.geo_dop_tol > 0)
+        d.push_back({v.geo_dop_n >= 5 ? "⚠ Doppler vs its orbit" : "Doppler vs its orbit", fmt("%+.0f Hz", v.geo_dop) + fmt(" (%.0f allowed)", v.geo_dop_tol)});
     if (v.second_t >= 0 && t_ - v.second_t < SECOND_HOLD_S)
         d.push_back({"⚠ Second signal", fmt("%+.2f chips", v.second.dcode_chips) + fmt(" (%+.0f m)", v.second.dcode_chips * C / CHIP_HZ) +
                                             fmt(", %+.0f Hz", v.second.dfreq) + fmt(", %.1f dB-Hz", v.second.cn0) +

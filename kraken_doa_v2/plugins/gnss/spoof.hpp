@@ -10,6 +10,10 @@
 // gain error multiplies every u alike and cancels in |u_i^H u_j|. With the
 // ephemerides the satellites' predicted directions say which pairs should
 // differ (two satellites close in the sky look alike too).
+// An SBAS GEO is also checked alone: the array's geometry fitted on the
+// ranging satellites' signatures at their orbits' directions predicts the
+// GEO's from its MT9 / MT17 direction (a spoofer of the GEOs only, which sit
+// too close together for the test above in many places).
 //
 // The rest work with one antenna: a second signal of a tracked PRN, a fix far
 // from the station's location, satellites that should be below the horizon,
@@ -60,8 +64,17 @@ struct SatInfo {
     bool below = false, alike = false, dop_bad = false, raim = false;
     int time_jumps = 0;
     int geo_dop_n = 0;                     // SBAS: evaluations in a row its Doppler was off its orbit's
-    double geo_dop = 0;                    // ... by this much (Hz)
+    double geo_dop = 0, geo_dop_tol = 0;   // ... by this much (Hz), and what its orbit's grade allows
     std::string alike_with;
+    // the direction check (Spoof::direction): its live channel's carrier, whether it ranges,
+    // whether its messages decode (SBAS)
+    double carrier_hz = 0;
+    bool ranging = false, decoded = false;
+    // SBAS: its signature against the one the fitted array predicts from its orbit's direction
+    bool dir_ok = false;                   // checked this evaluation
+    double dir_rho = 0;                    // |a^H u|^2 / m (1 = the orbit's direction)
+    double dir_az = 0, dir_el = 0, dir_off = -1;   // where it best fits (when rho < 0.5), degrees off the orbit's
+    int dir_n = 0;                         // evaluations in a row it came from elsewhere
 };
 
 class Spoof {
@@ -120,8 +133,14 @@ private:
     int group_m_ = 0;
     double t_ = 0;
     std::string last_verdict_;
+    // the array fitted on the ranging satellites (direction()): per antenna its position in
+    // the horizontal plane relative to antenna 0 (east, north, m) and phase offset (rad)
+    std::vector<double> arr_x_, arr_y_, arr_c_;
+    int arr_m_ = 0, arr_n_ = 0;            // antennas, satellites it was fitted on (0 = no usable fit)
+    double arr_coh_ = 0, arr_t_ = -1e9;    // its worst antenna's coherence, when fitted
     void flag(const std::string& key, int weight, const std::string& text);
     void spatial(int m);
+    void direction(int m);
 };
 
 }  // namespace gnss
