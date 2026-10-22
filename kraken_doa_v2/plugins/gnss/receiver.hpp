@@ -424,7 +424,8 @@ private:
     // all slots used: a channel the new satellite (found at cn0 dB-Hz) may replace (nullptr: none);
     // keep_geo: not a GEO in its own slots (a free slot is there - the count is full)
     Channel* make_room(const Target& t, double cn0, bool keep_geo);
-    int victim_of(const Target& t, double cn0, bool keep_geo) const;   // ... its index (-1: none), nothing dropped
+    // ... its index (-1: none), nothing dropped; ahead: asked before the search (room_for)
+    int victim_of(const Target& t, double cn0, bool keep_geo, bool ahead = false) const;
     bool room_for(const Target& t) const;   // a slot free, or one make_room would give it (else not searched)
     bool xcorr_suspect(const AcqResult& r, const Target& t) const;   // a stronger tracked signal's cross-correlation
     // a young channel explained by another (stronger) signal's predicted cross-correlation

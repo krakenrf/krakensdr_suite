@@ -21,6 +21,7 @@ constexpr double SECOND_EVERY_MS = 2500;
 constexpr double SECOND_PEAK_RATIO = 1.15;   // a second signal's peak over its best elsewhere (the passes' hits): at most = a line
 constexpr double ROW_LINE = 1.2;       // ... its Doppler row's mean over the grid's: more = a line (second_real)
 constexpr double SECOND_MAIN_DB = 4;   // ... the tracked one in the same block within this of its C/N0
+constexpr double SECOND_MAIN_BOC_DB = 4;   // ... + this for a BOC code (its peak on the sample grid)
 constexpr double SECOND_MAIN_MIN = 30; // ... and at least this (dB-Hz)
 constexpr double SIDE_GUARD_MS = 50;   // BOC: a side correlator above the prompt this long = on a side peak
 constexpr double FDMA_KEY_S = 7200;    // a channel k's satellite (a decoder named it) is assumed on it this long
@@ -1589,7 +1590,7 @@ Channel* Receiver::make_room(const Target& t, double cn0, bool keep_geo) {
     return v;
 }
 
-int Receiver::victim_of(const Target& t, double cn0, bool keep_geo) const {
+int Receiver::victim_of(const Target& t, double cn0, bool keep_geo, bool ahead) const {
     if (!sig_def(t.sig).in_pvt) return -1;
     // a satellite that isn't ranging (SBAS, L1C) gives way to one that is: the weakest
     // (a GEO in its own slots not, while a slot is free: the others' count is full)
@@ -1645,12 +1646,14 @@ int Receiver::victim_of(const Target& t, double cn0, bool keep_geo) const {
     // went first come first served in PRN order, and with more satellites in view
     // than slots (BeiDou B1I: 15-20 in Asia) stronger ones found later never got
     // one - real B1I recording at 12 slots: C59 / C41 (45 dB-Hz) left out beside
-    // 38-40 dB-Hz ones. (The one that gave way was the weakest: it takes no slot back)
+    // 38-40 dB-Hz ones. (The one that gave way was the weakest: it takes no slot back.)
+    // ahead (room_for, before the search): its tracking time not yet - it is by the time
+    // the search ends (C59's pass came 0.3 s before C03 had its 2 s: never searched)
     if (v < 0) {
         const Sys sy = sig_def(t.sig).sys;
         for (size_t i = 0; i < ch.size(); i++) {
             const Channel& c = ch[i];
-            if (c.st == ChState::TRACK && c.def->in_pvt && c.sys() == sy && c.ms() >= REPLACE_MIN_MS && !eph_of(c) &&
+            if (c.st == ChState::TRACK && c.def->in_pvt && c.sys() == sy && (ahead || c.ms() >= REPLACE_MIN_MS) && !eph_of(c) &&
                 c.cn0 + REPLACE_DB <= cn0 && weaker(i))
                 v = static_cast<int>(i);
         }
@@ -1661,8 +1664,10 @@ int Receiver::victim_of(const Target& t, double cn0, bool keep_geo) const {
 bool Receiver::room_for(const Target& t) const {
     // slot_for's rules, nothing dropped: an SBAS GEO beside the max_ch others (GEO_SLOTS of
     // them), a free slot under max_ch, else a channel make_room would give it - its C/N0
-    // isn't known before the search: any it could be REPLACE_DB stronger than counts; a GEO
-    // with no room: any GEO it could replace (one without a message, or 6 dB weaker)
+    // isn't known before the search: taken as its system's strongest tracked one (one found
+    // later rarely beats it; "any C/N0" searched on for stronger ones beside a weak sky -
+    // B1C's one-antenna weak scene found C07 28 s later); a GEO with no room: any GEO it
+    // could replace (one without a message, or 6 dB weaker)
     auto geo = [](const SigDef& d) { return d.sys == Sys::SBAS && !d.in_pvt; };
     int used = 0, geos = 0;
     bool idle = false;
@@ -1673,7 +1678,12 @@ bool Receiver::room_for(const Target& t) const {
     used += std::max(0, geos - GEO_SLOTS);
     const bool is_geo = geo(sig_def(t.sig));
     if (idle && (used < max_ch || (is_geo && geos < GEO_SLOTS))) return true;
-    if (!is_geo) return victim_of(t, 1e9, idle) >= 0;
+    if (!is_geo) {
+        double best = 0;
+        for (const auto& c : ch)
+            if (c.st == ChState::TRACK && c.def->in_pvt && c.sys() == sig_def(t.sig).sys) best = std::max(best, c.cn0);
+        return victim_of(t, best, idle, true) >= 0;
+    }
     return geos > 0;
 }
 
@@ -2104,8 +2114,11 @@ bool Receiver::second_real(const Channel& c, const AcqResult& r, double code0) c
     if (r.second_ratio <= SECOND_PEAK_RATIO || r.row_ratio > ROW_LINE) return false;
     // and beside the tracked signal in the same block: without it there (a loop seam of a
     // recording, the signal blocked) the search found what replaced it, not a second one
-    // (the mask's own noise reads 25-29 dB-Hz; second_pick searches only those over 30)
-    if (r.masked_cn0 < std::max(c.cn0 - SECOND_MAIN_DB, SECOND_MAIN_MIN)) return false;
+    // (the mask's own noise reads 25-29 dB-Hz; second_pick searches only those over 30).
+    // A BOC code's narrow peak loses more on the search's sample grid: the tracked one read
+    // 1.0-7.5 dB under its loop's C/N0 in B1C's spoofer scenes (C/A, B1I, GLONASS: -2.7..+2.9)
+    const double main_db = SECOND_MAIN_DB + (c.def->mod == Mod::BOC11 ? SECOND_MAIN_BOC_DB : 0);
+    if (r.masked_cn0 < std::max(c.cn0 - main_db, SECOND_MAIN_MIN)) return false;
     // within 18 dB of the tracked one (its own correlation sidelobes are -24 dB);
     // other codes: above their own sidelobe at that offset and frequency - over the
     // search's 1 ms periods, which a signal's data / secondary-code sign flip cuts
