@@ -1996,7 +1996,7 @@ void Receiver::acquisition() {
     // lists share it by their acq_share, each saving up its own credit - the
     // lists with something to search now: one between its passes, or whose
     // satellites can't be searched now (L1C beside a C/A not tracked) gives its
-    // share to the others (with every L1 module in, GPS kept 2 / 5.25 of it)
+    // share to the others - GPS's list aside: it keeps the whole (below)
     int ntrk = 0;
     for (const auto& c : ch) ntrk += c.st != ChState::IDLE && c.def->in_pvt;
     const bool solo = lists_.size() == 1;
@@ -2005,9 +2005,7 @@ void Receiver::acquisition() {
     double shares = 0;
     // (a list none of whose satellites its last two passes found - a system not in the sky
     // here, an antenna that can't see it: a quarter of its share - B1C's blind search took a
-    // third of the budget for good beside GPS with no BeiDou in the sky. A cold start's own
-    // budget for GPS instead was tried: 26 weak-sky seeds, fixes 81 % vs 96 % - more C/A
-    // channels pulled in from a coarse first-pass detection held a false lock)
+    // third of the budget for good beside GPS with no BeiDou in the sky)
     auto share_of = [&](const AcqList& L) {
         bool any = false;
         for (const auto& c : ch) any = any || (c.st != ChState::IDLE && c.def->acq_with == L.lead);
@@ -2026,11 +2024,18 @@ void Receiver::acquisition() {
     }
     const double dt = static_cast<double>(end_ - acq_credit_end_) / FS;
     acq_credit_end_ = end_;
+    // GPS's own list keeps the GPS receiver's whole budget beside the others (they get their
+    // shares of it on top): at its share, B1C / QZSS / L1C searched where none are in view cost
+    // GPS its cold start - 10 one-antenna skies at 47 N: 40 instead of GPS alone's 53 satellites
+    // found in 3 s, 39 instead of 50 ephemerides by 30 s, 6 fixes at 22 s instead of 8; now 52 /
+    // 52 / 9, and 26 weak skies 26 fixed (22). (B1C's earlier try of a cold-start budget of its
+    // own for GPS, 81 % fixed, failed on the C/A false locks from more coarse finds - refined
+    // away now, pull_refine.) CPU +1-2 %
     for (size_t j = 0; j < lists_.size(); j++) {
         AcqList& L = lists_[j];
         if (!wants[j] || (!solo && !(shares > 0))) continue;
         double budget = (L.pass < 2 || ntrk < 4) ? 6 * acq_budget : acq_budget;
-        if (!solo) budget *= share_of(L) / shares;
+        if (!solo && L.lead != Sig::GPS_CA) budget *= share_of(L) / shares;
         L.credit += dt * budget;
         L.credit = std::min(L.credit, std::max(2 * budget, std::max(12000.0, 1.1 * L.max_cost)));   // (its largest search fits)
     }
