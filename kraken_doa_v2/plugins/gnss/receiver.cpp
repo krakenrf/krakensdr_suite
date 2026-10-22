@@ -1425,7 +1425,9 @@ Channel* Receiver::slot_for(const AcqResult& r, const Target& t) {
     used += std::max(0, geos - GEO_SLOTS);
     const bool is_geo = geo(sig_def(t.sig));
     if (slotp && (used < max_ch || (is_geo && geos < GEO_SLOTS))) return slotp;
-    if (!is_geo) return make_room(t, r.cn0, slotp != nullptr);
+    // (the GEOs in their own GEO_SLOTS aren't the others' to take - also with every slot
+    // busy: at cpu = 2 the 16 + 3 fill MAX_CH, and the GEOs gave theirs to ranging ones)
+    if (!is_geo) return make_room(t, r.cn0, slotp != nullptr || geos <= GEO_SLOTS);
     // a GEO with no room: it replaces one tracked 10 s+ without a message (a false lock -
     // a strong satellite's cross-correlation) or 6 dB weaker than it was found
     Channel* v = nullptr;
@@ -1723,7 +1725,7 @@ Channel* Receiver::make_room(const Target& t, double cn0, bool keep_geo) {
 int Receiver::victim_of(const Target& t, double cn0, bool keep_geo, bool ahead) const {
     if (!sig_def(t.sig).in_pvt) return -1;
     // a satellite that isn't ranging (SBAS, L1C) gives way to one that is: the weakest
-    // (a GEO in its own slots not, while a slot is free: the others' count is full)
+    // (a GEO in its own GEO_SLOTS not - keep_geo)
     int v = -1;
     auto weaker = [&](size_t i) { return v < 0 || ch[i].cn0 < ch[static_cast<size_t>(v)].cn0; };
     for (size_t i = 0; i < ch.size(); i++)
@@ -1812,7 +1814,7 @@ bool Receiver::room_for(const Target& t) const {
         double best = 0;
         for (const auto& c : ch)
             if (c.st == ChState::TRACK && c.def->in_pvt && c.sys() == sig_def(t.sig).sys) best = std::max(best, c.cn0);
-        return victim_of(t, best, idle, true) >= 0;
+        return victim_of(t, best, idle || geos <= GEO_SLOTS, true) >= 0;
     }
     return geos > 0;
 }

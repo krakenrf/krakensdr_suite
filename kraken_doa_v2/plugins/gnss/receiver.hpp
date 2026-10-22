@@ -444,7 +444,8 @@ private:
     // the FLL's +-250 Hz
     double refine_freq(const Channel& c) const;
     // all slots used: a channel the new satellite (found at cn0 dB-Hz) may replace (nullptr: none);
-    // keep_geo: not a GEO in its own slots (a free slot is there - the count is full)
+    // keep_geo: not a GEO in its own GEO_SLOTS (a free slot is there - the others' count is
+    // full -, or no more GEOs than those slots)
     Channel* make_room(const Target& t, double cn0, bool keep_geo);
     // ... its index (-1: none), nothing dropped; ahead: asked before the search (room_for)
     int victim_of(const Target& t, double cn0, bool keep_geo, bool ahead = false) const;
