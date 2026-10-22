@@ -403,6 +403,22 @@ void Monitor::evaluate() {
             char id[40];
             snprintf(id, sizeof id, "CW %+.0f kHz", std::round(L.f_hz / 1e3));
             L.id = id;
+            // in a GLONASS window: by the FDMA channel it hits (its carrier within half the
+            // channels' spacing of it) - "CW on GLONASS k=+1"
+            int glo_lo, glo_hi;
+            if (glo_window(&glo_lo, &glo_hi)) {
+                const double fa = rf_ + L.f_hz;
+                const int k = static_cast<int>(std::lround((fa - 1602e6) / 562.5e3));
+                if (k >= -7 && k <= 7 && std::fabs(fa - (1602e6 + 562.5e3 * k)) <= 281.25e3) {
+                    int same = 0;
+                    char g[40];
+                    snprintf(g, sizeof g, "CW on GLONASS k=%+d", k);
+                    for (const auto& o : s.lines) same += o.id.rfind(g, 0) == 0;
+                    if (same) snprintf(id, sizeof id, "%s #%d", g, same + 1);
+                    else snprintf(id, sizeof id, "%s", g);
+                    L.id = id;
+                }
+            }
             // its covariance from the previous window's bins, when that bin was watched
             for (size_t l = 0; l < line_bins_.size(); l++)
                 if (std::abs(line_bins_[l] - pk) <= 1 && m >= 2 && frames_ > 0) L.cov = line_R_[l];
@@ -724,14 +740,39 @@ bool Monitor::plot_due() {
     return true;
 }
 
-std::string Monitor::band_name() const {
-    // (L1 - or not known - keeps the GPS receiver's texts)
-    if (!std::isfinite(rf_) || std::fabs(rf_ - L1_HZ) < FS / 2) return "GPS band";
+const Band* Monitor::band() const {
+    if (!std::isfinite(rf_)) return nullptr;
     const Band* best = nullptr;
     for (const Band& b : bands())
         if (std::fabs(rf_ - b.centre_hz) < FS / 2 && (!best || std::fabs(rf_ - b.centre_hz) < std::fabs(rf_ - best->centre_hz))) best = &b;
+    return best;
+}
+
+bool Monitor::glo_window(int* lo, int* hi) const {
+    const Band* b = band();
+    if (!b || std::string(b->key) != "G1") return false;
+    *lo = 99;
+    *hi = -99;
+    for (int k = -7; k <= 7; k++)
+        if (std::fabs(1602e6 + 562.5e3 * k - rf_) <= 0.9e6) {
+            *lo = std::min(*lo, k);
+            *hi = std::max(*hi, k);
+        }
+    return *lo <= *hi;
+}
+
+std::string Monitor::band_name() const {
+    // (L1 - or not known - keeps the GPS receiver's texts; beside other systems it names them)
+    if (!std::isfinite(rf_) || std::fabs(rf_ - L1_HZ) < FS / 2) return sys_label_.empty() ? "GPS band" : sys_label_ + " band";
+    const Band* best = band();
     if (best && std::string(best->key) == "L5") return "NavIC L5 band";
     if (best && std::string(best->key) == "B1I") return "BeiDou B1I band";
+    int lo, hi;
+    if (glo_window(&lo, &hi)) {
+        char b[64];
+        snprintf(b, sizeof b, "GLONASS window k %+d..%+d", lo, hi);
+        return b;
+    }
     if (best && std::string(best->key) == "G1") return "GLONASS G1 band";
     return monitor_impl::fmt("%.3f MHz band", rf_ / 1e6);
 }

@@ -207,6 +207,8 @@ private:
     gnss::Receiver rx_;
     gnss::Monitor mon_;
     gnss::Spoof spoof_;
+    // the band holds more than GPS C/A + SBAS (with those two alone everything is the GPS receiver's)
+    bool multi_ = false;
     std::map<std::string, Row> rows_;
     bool started_ = false;
     bool anti_jam_ = true, pc_clock_ = true, sats_map_ = true, osnma_cold_ = false;
@@ -279,6 +281,7 @@ private:
         rx_.set_band(rf, sys_on_);
         band_tune(rf);
         mon_.set_rf(rf);   // (the band its texts name; DME pulses only within 962-1213 MHz)
+        update_multi();
         const kp::cf* const* x = x0;
         std::vector<const kp::cf*> ptrs;
         if (host.rf_inverted()) {
@@ -340,6 +343,40 @@ private:
         static thread_local double st[2];
         if (host.station(&st[0], &st[1])) return st;
         return nullptr;
+    }
+
+    // the band's signals hold more than GPS C/A + SBAS: the monitor's texts name the L1 band's
+    // systems, the jamming verdict gives
+    // each system's C/N0 drop. With GPS + SBAS alone none of it: the GPS receiver's outputs
+    void update_multi() {
+        bool other = false;
+        std::array<bool, gnss::NUM_SIG> on{};
+        for (gnss::Sig s : rx_.signals()) {
+            other = other || (s != gnss::Sig::GPS_CA && s != gnss::Sig::SBAS_L1);
+            on[static_cast<size_t>(gnss::sig_index(s))] = true;
+        }
+        multi_ = other;
+        spoof_.multi = other;
+        std::string lab;
+        if (other) {
+            using S = gnss::Sig;
+            struct Name {
+                const char* nm;
+                S s[4];
+            };
+            static const Name L1[] = {{"GPS", {S::GPS_CA, S::GPS_L1C, S::COUNT, S::COUNT}},
+                                      {"Galileo", {S::GAL_E1, S::COUNT, S::COUNT, S::COUNT}},
+                                      {"BeiDou B1C", {S::BDS_B1C, S::COUNT, S::COUNT, S::COUNT}},
+                                      {"QZSS", {S::QZS_CA, S::QZS_CB, S::QZS_L1S, S::QZS_L1C}},
+                                      {"SBAS", {S::SBAS_L1, S::COUNT, S::COUNT, S::COUNT}},
+                                      {"NavIC L1", {S::IRN_L1, S::COUNT, S::COUNT, S::COUNT}}};
+            for (const Name& n : L1) {
+                bool any = false;
+                for (S s : n.s) any = any || (s != S::COUNT && on[static_cast<size_t>(gnss::sig_index(s))]);
+                if (any) lab += (lab.empty() ? "" : " / ") + std::string(n.nm);
+            }
+        }
+        mon_.set_systems(lab);
     }
 
     // a decoder learnt who a satellite is (GLONASS: Rk+n -> its slot): its

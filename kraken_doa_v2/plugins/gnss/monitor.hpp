@@ -37,6 +37,7 @@ namespace gnss {
 
 using cf = std::complex<float>;
 using cd = std::complex<double>;
+struct Band;   // signals.hpp
 
 struct Line {
     double f_hz = 0;      // centre, Hz at baseband
@@ -96,8 +97,12 @@ public:
     void set_rf(double rf_hz) { rf_ = rf_hz; }
     // the VFO's 2.4 MHz overlaps the DME / TACAN replies' 962-1213 MHz (NavIC L5's holds 89X / 90X)
     bool dme_band() const { return std::isfinite(rf_) && rf_ + FS / 2 > 961.5e6 && rf_ - FS / 2 < 1213.5e6; }
-    // "GPS band" on L1 (and an unknown RF), else the band the VFO is on ("NavIC L5 band")
+    // "GPS band" on L1 (and an unknown RF; with other systems searched there the systems:
+    // set_systems), else the band the VFO is on ("NavIC L5 band", "GLONASS window k -2..+1")
     std::string band_name() const;
+    // the L1 band's systems as the texts name it ("GPS / Galileo / BeiDou B1C / QZSS / SBAS";
+    // "" = GPS + SBAS alone: "GPS band" as the GPS receiver said)
+    void set_systems(const std::string& s) { sys_label_ = s; }
     // a block of every antenna (abs = the receiver's sample position of x[k][0])
     void feed(const cf* const* x, int m, size_t n, bool cal, double t, uint64_t abs);
     const Interference& state() const { return st_; }
@@ -144,6 +149,11 @@ private:
     };
     std::vector<DmePulse> dme_p_;           // this window's strong short pulses
     double rf_ = NAN;
+    std::string sys_label_;
+    // the band the VFO is on (nullptr: none / L1 by an unknown RF); a GLONASS window's FDMA
+    // channels (k lo..hi whose carriers are within 0.9 MHz of the centre)
+    const Band* band() const;
+    bool glo_window(int* lo, int* hi) const;
     uint64_t win_samples_ = 0;
     double t_win_ = 0;
     uint64_t abs_end_ = 0;

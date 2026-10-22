@@ -85,6 +85,9 @@ public:
     // clean: the satellite's own power outweighs the interference leaking into it
     void add_signature(int key, const std::vector<cd>& R, int m, double cn0, double t, bool clean);
     bool signature_ok(int key) const;
+    // the band holds more than GPS C/A + SBAS (decoder.cpp): the per-system C/N0 drops in the
+    // jamming verdict and their fact (with those two alone the GPS receiver's texts as they were)
+    bool multi = false;
     const SatInfo* sat(int key) const;
     // a second signal of the satellite's PRN found lately (the "two signals of one PRN" finding)
     bool second_now(int key) const;
@@ -117,7 +120,7 @@ private:
     std::deque<double> gap_t_;   // seconds most satellites dropped at once (the last minute)
     std::map<std::string, Check> checks_;   // active findings
     int score_ = 0;
-    std::string verdict_ = "no data yet", jam_ = "", levels_ = "";
+    std::string verdict_ = "no data yet", jam_ = "", levels_ = "", drops_ = "";
     double pc_diff_ = 0, pc_t_ = -1;
     std::string systime_;
     double systime_t_ = -1;

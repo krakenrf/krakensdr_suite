@@ -52,6 +52,7 @@ void Spoof::reset() {
     verdict_ = "no data yet";
     jam_.clear();
     levels_.clear();
+    drops_.clear();
     pc_t_ = -1;
     systime_t_ = -1;
     hints_.clear();
@@ -841,11 +842,44 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
         for (const auto& [p, v] : sats_)
             if (live.count(p) && live[p]->st == ChState::TRACK && !v.cn0.empty()) drops.push_back(v.best - v.cn0.back().second);
         const double drop = drops.size() >= 3 ? median(drops) : 0;
+        // per system (several in the band): a jammer can sit on one system's spectrum - a
+        // narrowband one on the B1C pilot's BOC lobe, on one GLONASS channel - and leave the
+        // others: which systems lost C/N0 (their median drop from the best of the last minutes)
+        std::string only;   // the systems down >= 3 dB while another one isn't
+        double only_db = 0;
+        drops_.clear();
+        if (multi) {
+            std::map<std::string, std::vector<double>> per;
+            for (const auto& [p, v] : sats_) {
+                if (!live.count(p) || live[p]->st != ChState::TRACK || v.cn0.empty()) continue;
+                const Channel* c = live[p];
+                std::string nm = sys_name(sat_sys(p));
+                if (c->sys() == Sys::BDS) nm += c->sig == Sig::BDS_B1I ? " B1I" : " B1C";
+                per[nm].push_back(v.best - v.cn0.back().second);
+            }
+            double lo = 1e9, rest = 0;
+            for (const auto& [nm, d] : per) lo = std::min(lo, median(d));
+            for (const auto& [nm, d] : per) {
+                const double md = median(d);
+                drops_ += (drops_.empty() ? "" : ", ") + nm + fmt(" %.1f dB", md) + " (" + std::to_string(d.size()) + ")";
+                if (per.size() >= 2 && md >= 3 && md >= lo + 3) {
+                    only += (only.empty() ? "" : ", ") + nm + fmt(" %.1f dB", md);
+                    only_db = std::max(only_db, md);
+                } else {
+                    rest = std::max(rest, md);
+                }
+            }
+            if (!only.empty()) only += rest < 1.5 ? std::string(" only") : fmt(" (the others' up to %.1f dB)", rest);
+            if (!drops_.empty()) drops_ = "down from their best of the last minutes: " + drops_;
+        }
         std::string j;
         if (in.valid && !in.kind.empty()) {
-            j = (in.jn_db >= 10 || drop >= 6 ? "⚠ JAMMED: " : "interference: ") + in.kind + fmt(", J/N %+.1f dB", in.jn_db);
-            if (drop >= 3) j += fmt(", C/N0 down %.1f dB on every satellite", drop);
+            j = (in.jn_db >= 10 || drop >= 6 || only_db >= 6 ? "⚠ JAMMED: " : "interference: ") + in.kind + fmt(", J/N %+.1f dB", in.jn_db);
+            if (!only.empty()) j += ", C/N0 down most on " + only;
+            else if (drop >= 3) j += fmt(", C/N0 down %.1f dB on every satellite", drop);
             if (live.empty() && in.jn_db >= 10) j += " - no satellite received";
+        } else if (!only.empty() && only_db >= 6) {
+            j = "C/N0 down most on " + only + " (a jammer on that system's spectrum?)";
         } else if (drop >= 6) {
             j = fmt("C/N0 down %.1f dB on every satellite (a jammer, or the antenna blocked)", drop);
         } else {
@@ -903,6 +937,7 @@ std::vector<std::pair<std::string, std::string>> Spoof::facts() const {
     for (size_t i = 0; i < v.size() && i < 3; i++) s += (i ? "; " : ": ") + v[i]->text;
     f.push_back({"Spoofing check", s});
     f.push_back({"Jamming", jam_});
+    if (multi) f.push_back({"C/N0 per system", drops_});
     f.push_back({"Signal levels", levels_});
     if (!auth_.empty()) f.push_back({"Authentication", auth_});   // (only once a decoder authenticates)
     return f;
