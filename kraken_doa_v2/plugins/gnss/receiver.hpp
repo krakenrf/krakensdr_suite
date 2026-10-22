@@ -399,7 +399,7 @@ private:
     // shorter than 20 ms (SBAS, GLONASS, B1I, L1S): its search's 500 Hz bins against
     // the FLL's +-250 Hz
     double refine_freq(const Channel& c) const;
-    Channel* make_room(const Target& t);  // all slots used: a channel the new satellite may replace (nullptr: none)
+    Channel* make_room(const Target& t, double cn0);  // all slots used: a channel the new satellite (found at cn0 dB-Hz) may replace (nullptr: none)
     bool xcorr_suspect(const AcqResult& r, const Target& t) const;   // a stronger tracked signal's cross-correlation
     // a young channel explained by another (stronger) signal's predicted cross-correlation
     // (codes not of the C/A family; worked out every 100 ms); *by = that channel

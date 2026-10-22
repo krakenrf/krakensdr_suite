@@ -36,6 +36,8 @@ constexpr double BELOW_RETRY_MS = 60000;
 constexpr int BELOW_BLIND = 4;         // ... but every 4th time searched blind (a wrong / spoofed fix)
 constexpr int AID_MISS_BLIND = 2;      // narrow searches in a row that missed: then once blind
 constexpr double ALM_MAX_S = 3 * 86400.0;   // an almanac older than this isn't used (toe: seconds of week)
+constexpr double REPLACE_DB = 3;       // every slot used: a satellite this much stronger takes one without an ephemeris ...
+constexpr uint64_t REPLACE_MIN_MS = 2000;   // ... tracked at least this long (its C/N0 measured)
 
 // The C/A family's cross-correlation guards (SigDef::xc_lines on both signals:
 // 1023-chip codes of 1 ms - GPS, SBAS, QZSS, NavIC L5): a strong signal's code
@@ -1300,7 +1302,7 @@ void Receiver::start_channel(const AcqResult& r, const Target& t) {
         else if (!slotp) slotp = &c;
     }
     if (!slotp || used >= max_ch) {
-        slotp = make_room(t);
+        slotp = make_room(t, r.cn0);
         if (!slotp) return;
     }
     Channel& c = *slotp;
@@ -1478,7 +1480,7 @@ double Receiver::pli_limit(const Channel& c) const {
     return f10 > 0 ? 0.6 * f(cn * ms / 1000) / f10 : 0.6;
 }
 
-Channel* Receiver::make_room(const Target& t) {
+Channel* Receiver::make_room(const Target& t, double cn0) {
     if (!sig_def(t.sig).in_pvt) return nullptr;
     // a satellite that isn't ranging (SBAS, L1C) gives way to one that is: the weakest
     Channel* v = nullptr;
@@ -1506,6 +1508,19 @@ Channel* Receiver::make_room(const Target& t) {
                     if (c.st != ChState::IDLE && c.def->in_pvt && n[static_cast<size_t>(c.sys())] > share && !eph_of(c) && (!v || c.cn0 < v->cn0))
                         v = &c;
         }
+    }
+    // else its own system's weakest satellite without an ephemeris (it gives the
+    // fix nothing yet), tracked a while, REPLACE_DB under the new one: the slots
+    // went first come first served in PRN order, and with more satellites in view
+    // than slots (BeiDou B1I: 15-20 in Asia) stronger ones found later never got
+    // one - real B1I recording at 12 slots: C59 / C41 (45 dB-Hz) left out beside
+    // 38-40 dB-Hz ones. (The one that gave way was the weakest: it takes no slot back)
+    if (!v) {
+        const Sys sy = sig_def(t.sig).sys;
+        for (auto& c : ch)
+            if (c.st == ChState::TRACK && c.def->in_pvt && c.sys() == sy && c.ms() >= REPLACE_MIN_MS && !eph_of(c) &&
+                c.cn0 + REPLACE_DB <= cn0 && (!v || c.cn0 < v->cn0))
+                v = &c;
     }
     if (v) {
         ctx.log.push_back(sig_name(v->key, *v->def) + " dropped: its slot goes to " + sig_name(t.key, sig_def(t.sig)));
