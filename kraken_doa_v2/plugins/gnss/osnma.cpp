@@ -268,7 +268,7 @@ enum Cnt : int {
     C_pages, C_pages_dummy, C_pages_late, C_pages_time_dropped, C_pages_misaligned, C_pages_bad_svid, C_pages_future,
     C_gst_words, C_gst_mismatch, C_gst_rx_fail,
     C_sf_osnma, C_sf_incomplete, C_sf_no_osnma, C_hdr_disagree,
-    C_dsm_blocks, C_dsm_changed, C_dsm_timeout,
+    C_dsm_blocks, C_dsm_changed, C_dsm_timeout, C_dsm_fail_repeat,
     C_pkr_ok, C_pkr_pdp_ok, C_pkr_pdp_bad, C_pkr_fail, C_pkr_rejected,
     C_kroot_ok, C_kroot_pdk_ok, C_kroot_pdk_bad, C_kroot_fail, C_kroot_wait, C_kroot_rejected, C_kroot_repeat,
     C_kroot_not_broadcast, C_ecdsa_deferred,
@@ -284,7 +284,7 @@ const char* const CNT_NAME[C_N] = {
     "pages", "pages_dummy", "pages_late", "pages_time_dropped", "pages_misaligned", "pages_bad_svid", "pages_far_ahead",
     "gst_words", "gst_word_vs_page_time_mismatch", "gst_rx_check_failed",
     "subframes_osnma", "subframes_incomplete", "subframes_no_osnma", "nma_header_disagreement",
-    "dsm_blocks", "dsm_content_changed", "dsm_timeout",
+    "dsm_blocks", "dsm_content_changed", "dsm_timeout", "dsm_failed_still_broadcast",
     "dsm_pkr_ok", "dsm_pkr_pdp_ok", "dsm_pkr_pdp_bad", "dsm_pkr_fail", "dsm_pkr_rejected",
     "dsm_kroot_ok", "dsm_kroot_pdk_ok", "dsm_kroot_pdk_bad", "dsm_kroot_fail", "dsm_kroot_waiting_pk",
     "dsm_kroot_rejected", "dsm_kroot_repeat",
@@ -379,6 +379,7 @@ struct Engine::Impl {
     std::vector<RootSt> roots;
     std::vector<Pk> pks;
     int pk_force = -1, pk_force_root = -1;
+    bool fail_cached_ = false;                   // try_pkr / try_kroot: a failure known from before (dsm_complete)
     std::vector<Chain> chains;
     int64_t next_uid = 1;
     std::deque<std::array<uint8_t, 6>> revoked_alpha;   // chains revoked: never learnt again after they expire
@@ -838,7 +839,7 @@ struct Engine::Impl {
             int att[4] = {-1, -1, -1, -1}, na = 1;
             for (int b = 0; b < 16 && na < 4; b++)
                 if (no[b] >= 2) att[na++] = b;
-            bool ok = false, pending = false;
+            bool ok = false, pending = false, again = false;
             for (int a = 0; a < na && !ok && !pending && !oam && no[0]; a++) {
                 const int swap = att[a];
                 auto pick = [&](int b) -> const BlkCand& { return d.c[b][ord[b][b == swap ? 1 : 0]]; };
@@ -852,11 +853,21 @@ struct Engine::Impl {
                 for (int b = 0; b < nb; b++) std::memcpy(buf + 13 * b, pick(b).b, 13);
                 Bytes32 h;
                 crypto::sha256(buf, static_cast<size_t>(13 * nb), h.data());
+                fail_cached_ = false;
                 const int res = pkr ? try_pkr(T, id, buf, nb, h) : try_kroot(T, id, buf, nb, h, d);
                 ok = res == RS_OK;
                 pending = res == RS_PENDING;
+                // the first choice failed before (its verdict cached: no event) and a block of it came
+                // in this sub-frame: a failed DSM still being broadcast
+                if (a == 0 && res == RS_FAIL && fail_cached_)
+                    for (int b = 0; b < nb && !again; b++) again = pick(b).last == T;
             }
             if (oam) return;                     // nothing is verifiable any more (do_alert cleared every DSM)
+            if (again) {
+                cnt[C_dsm_fail_repeat]++;
+                emit(Ev::DsmFailRepeat, T, 0, 0, -1, id,
+                     fmt("%s (DSM ID %d) that FAILED verification is still being broadcast", pkr ? "DSM-PKR" : "DSM-KROOT", id));
+            }
             if (ok) { d = Dsm{}; continue; }     // verified (or a repeat): collect the next broadcast afresh
             // not verified within 13 h / 1 h: discarded ([RG] 3.2 / 3.3) - a complete one waiting for its key stays
             if (!pending && T - d.t_first > (pkr ? 13 * 3600 : 3600)) {
@@ -867,7 +878,10 @@ struct Engine::Impl {
     }
 
     int try_pkr(int64_t T, int id, const uint8_t* buf, int nb, const Bytes32& h) {
-        if (const DsmDone* c = cached(h, -1)) return c->res == RS_OK ? RS_OK : RS_FAIL;   // a repeat / known bad
+        if (const DsmDone* c = cached(h, -1)) {   // a repeat / known bad
+            fail_cached_ = c->res == RS_FAIL;
+            return c->res == RS_OK ? RS_OK : RS_FAIL;
+        }
         const int res = verify_pkr(T, id, buf, nb);
         remember(h, -1, res);
         return res;
@@ -982,7 +996,10 @@ struct Engine::Impl {
             }
             if (!c) fresh.push_back(H);
         }
-        if (fresh.empty()) return RS_FAIL;       // every header failed before
+        if (fresh.empty()) {                     // every header failed before
+            fail_cached_ = true;
+            return RS_FAIL;
+        }
         return verify_kroot(T, id, buf, nb, h, fresh);
     }
 
@@ -1573,8 +1590,10 @@ struct Engine::Impl {
         if (svid < 1 || svid > MAX_SVID || (adkd != 0 && adkd != 4 && adkd != 12)) return false;
         const int64_t now = now_gst >= 0 ? now_gst : last_sf;
         if (!usable_at(now)) return false;
+        // (not data received after now: a caller whose time went back - a replay, a looped recording -
+        // took the newest record, from its "future", as current)
         for (const AuthRec& r : hist[static_cast<size_t>(svid)][static_cast<size_t>(adkd_index(adkd))])
-            if (r.gst >= 0 && (!id || r.id == *id) && now - r.gst <= max_age_s) return true;
+            if (r.gst >= 0 && (!id || r.id == *id) && now - r.gst <= max_age_s && r.gst <= now + 30) return true;
         return false;
     }
 
@@ -1801,7 +1820,7 @@ const char* ev_name(Ev e) {
                                     "KrootVerified", "KrootFailed", "KrootRejected", "KrootNoKey", "PkInForce",
                                     "PkDiscarded", "MerkleRenewal", "ChainNew", "ChainInForce", "ChainRevoked",
                                     "KeyFailed", "KeyDisagree", "TagFailed", "MacseqFailed", "TimeSync",
-                                    "DontUse", "NmaStale"};
+                                    "DontUse", "NmaStale", "DsmFailRepeat"};
     const size_t i = static_cast<size_t>(e);
     return i < sizeof n / sizeof n[0] ? n[i] : "?";
 }

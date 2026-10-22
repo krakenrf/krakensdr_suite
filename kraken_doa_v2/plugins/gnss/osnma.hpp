@@ -129,6 +129,8 @@ enum class Ev : uint8_t {
     TimeSync,       // time-synchronisation level changed (id = 2 all tags / 1 slow MAC only / 0 none)
     DontUse,        // NMAS = Don't use, verified (by a tag or a DSM-KROOT): nothing authenticates
     NmaStale,       // no DSM-KROOT verified the broadcast header for nma_check_max_age_s: authentication suspended
+    DsmFailRepeat,  // a DSM-KROOT / DSM-PKR that FAILED before (its verdict cached, no new KrootFailed / PkrFailed)
+                    // is still being broadcast: a block of it in this sub-frame (id = DSM ID; once per sub-frame)
 };
 
 struct Event {
@@ -192,9 +194,11 @@ public:
     const AdkdState& state(int svid, int adkd) const;   // adkd 0, 4 or 12
     // Is THIS navigation data (id = nav_data_id() of the words in use) of svid authenticated:
     // verified by tags worth >= Lt_min, received within max_age_s before now_gst (< 0: the newest
-    // processed sub-frame)? ADKD 12 authenticates ADKD 0's words (slow MAC): a caller that accepts
-    // either asks for both. False after an alert, while a verified Don't use is in force, while the
-    // NMA status is stale, and for data of a chain revoked since.
+    // processed sub-frame) - and not after it (more than a sub-frame): data "received" in the
+    // caller's future (its time went back - a replay, a looped recording) doesn't count? ADKD 12
+    // authenticates ADKD 0's words (slow MAC): a caller that accepts either asks for both. False
+    // after an alert, while a verified Don't use is in force, while the NMA status is stale, and
+    // for data of a chain revoked since.
     bool data_authenticated(int svid, int adkd, uint64_t data_id, int64_t now_gst = -1, int64_t max_age_s = 600) const;
     // Some data of svid / adkd was authenticated within max_age_s (same conditions) - for display
     // only: it says nothing about the words a caller is using.
