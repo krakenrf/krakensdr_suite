@@ -288,4 +288,58 @@
  ],
  "tol_deg": 5
 }
+,
+{
+ "id": "gnss-navic-l5-sky",
+ "title": "NavIC L5: six satellites, a NavIC-only fix",
+ "description": "tools/gnss_gen.cpp (gen_irn.hpp), 30 s looped, band L5 (1176.45 MHz): six NavIC satellites with the real L5 SPS message (SF1 / SF2 ephemeris + clock, SF3 / SF4 MT11 ionosphere, MT26 time offsets, MT7 almanacs; K = 7 code, 73 x 8 interleaver, CRC-24Q) at known directions (I10 az 300 el 27, I03 340/45, I05 260/30, I02 40/55, I09 150/20, I06 200/65; all placed on IGSO orbits so the directions are the same at any station - the real I03 / I06 / I10 are geostationary), 36-44 dB-Hz. Expect every satellite acquired within ~3 s, a talker per satellite at its bearing (array-relative = 360 - azimuth; I06 near the zenith not checked), the ephemerides after ~27 s (subframes 1 + 2: a master frame is 48 s) and a 3D fix from NavIC alone at ~28 s. Needs nothing on L1: the VFO sits on 1176.45 MHz.",
+ "rf_hz": 1176450000.0,
+ "tuner_offset_hz": 0,
+ "seconds": 30,
+ "vfo": {"bw_khz": 2400, "opts": {"pc_clock": "0"}},
+ "steps": [["{tools}/gnss_gen.cpp", "out.cu8", "--lat", "{lat}", "--lon", "{lon}", "--band", "L5", "--seconds", "30", "--tow", "345597",
+            "--seed", "51", "--irn-geo", "0", "--sky", "I10:300:27:44,I03:340:45:42,I05:260:30:41,I02:40:55:40,I09:150:20:38,I06:200:65:36"]],
+ "output": "out.cu8",
+ "expect": [
+  {"tid": "I10", "bearing": 60}, {"tid": "I03", "bearing": 20}, {"tid": "I05", "bearing": 100},
+  {"tid": "I02", "bearing": 320}, {"tid": "I09", "bearing": 210},
+  {"event": "First fix"}
+ ],
+ "tol_deg": 5
+},
+{
+ "id": "gnss-navic-l5-spoofer",
+ "title": "NavIC L5: a spoofer on the ground (+6 dB, a position 3 km away)",
+ "description": "tools/gnss_gen.cpp (gen_irn.hpp), 30 s looped, band L5: the six satellites of gnss-navic-l5-sky and a transmitter at bearing 120 (on the horizon) sending every NavIC PRN 6 dB stronger, as received 3 km north of the station (--spoof-sys IRN). The receiver locks onto the counterfeit signals. Expect within seconds a weak coherent in-band signal, uniform C/N0, a second signal of a PRN (the genuine one) - 'GNSS SPOOFING LIKELY' - and '⚠ SPOOFING SIGN: ... arrive from ONE direction' at ~5 s with the 'Spoofer' talker and every satellite at 120; the fix (~28 s) lies 3 km north.",
+ "rf_hz": 1176450000.0,
+ "tuner_offset_hz": 0,
+ "seconds": 30,
+ "vfo": {"bw_khz": 2400, "opts": {"pc_clock": "0"}},
+ "steps": [["{tools}/gnss_gen.cpp", "out.cu8", "--lat", "{lat}", "--lon", "{lon}", "--band", "L5", "--seconds", "30", "--tow", "345597",
+            "--seed", "52", "--irn-geo", "0", "--sky", "I10:300:27:44,I03:340:45:42,I05:260:30:41,I02:40:55:40,I09:150:20:38,I06:200:65:36",
+            "--spoofer", "--spoof-sys", "IRN", "--spoof-bearing", "120", "--spoof-db", "6", "--spoof-north", "3000"]],
+ "output": "out.cu8",
+ "expect": [
+  {"tid": "Spoofer", "bearing": 120}, {"tid": "I03", "bearing": 120}, {"tid": "I10", "bearing": 120},
+  {"event": "ONE direction"}
+ ],
+ "tol_deg": 5
+},
+{
+ "id": "gnss-navic-l1-nvs01",
+ "title": "GPS + NavIC L1 (NVS-01): its BOC(1,1) pilot, overlay and frames beside GPS",
+ "description": "tools/gnss_gen.cpp (gen_irn.hpp), 40 s looped, band L1: six GPS satellites (LNAV) and NVS-01 (I10) sending NavIC L1 SPS - pilot (IZ4 code x the 1800-chip overlay) on I, data on Q, sine BOC(1,1), 18 s frames of BCH(52,9) TOI + LDPC SF2 (CNAV-like ephemeris) / SF3 (MT17) - placed at az 300 el 27 (where NVS-01 is seen from New Zealand). Whether NVS-01 still transmits L1 in 2026 is not known. Expect the GPS fix at ~22 s, I10 acquired by a blind 10 ms BOC search within ~15 s, its overlay synced ~5 s later, its first frame decoded at the next 18 s frame boundary (~39 s: the interleaver orientation is found by trying both - this scene uses the L1 ICD's literal reading), I10 then in the fix with its own receiver clock (NavIC - GPS), and every satellite's bearing.",
+ "rf_hz": 1575420000.0,
+ "tuner_offset_hz": 0,
+ "seconds": 40,
+ "vfo": {"bw_khz": 2400, "opts": {"pc_clock": "0"}},
+ "steps": [["{tools}/gnss_gen.cpp", "out.cu8", "--lat", "{lat}", "--lon", "{lon}", "--seconds", "40", "--tow", "345597", "--seed", "53",
+            "--irn-geo", "0", "--sky", "G05:40:60:45,G12:100:35:43,G17:160:20:40,G21:210:45:44,G25:260:25:41,G29:330:55:44,I10:300:27:42"]],
+ "output": "out.cu8",
+ "expect": [
+  {"tid": "I10", "bearing": 60}, {"tid": "G12", "bearing": 260}, {"tid": "G17", "bearing": 200}, {"tid": "G25", "bearing": 100},
+  {"event": "First fix"}, {"event": "NavIC L1 ephemeris decoded"}
+ ],
+ "tol_deg": 5
+}
 ]

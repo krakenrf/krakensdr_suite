@@ -17,10 +17,13 @@
 //   --irn-idle LIST   PRNs that send the idle pattern in SF1 / SF2 (no ephemeris: 2026's
 //                     "messaging only" satellites)
 //   --irn-text TEXT   an MT18 text message (up to 4 blocks of 25 characters)
-//   --irn-irgp-ns X   the NavIC - GPS time offset MT26 broadcasts (ns; default 0: the
-//                     scene's IRNSST is GPS time)
+//   --irn-irgp-ns X   the NavIC - GPS time offset MT26 (L1: MT17) broadcasts (ns; default
+//                     0: the scene's IRNSST is GPS time)
+// The same PRNs in band L1 (a second module below, GenReg (IRN, "L1")): NVS-01's NavIC L1
+// SPS beside GPS - --irn-l1-ilv icd|l1c picks its interleaver's orientation.
 
 #include "../nav_irn.cpp"
+#include "../nav_irn_l1.cpp"
 
 namespace {
 namespace gen_irn_impl {
@@ -310,6 +313,127 @@ void ready(const GenEnv& env, const std::vector<SatGen*>& sats) {
 }
 
 const GenReg reg_gen_irn(Sys::IRN, "L5", place, constellation, ready);
+
+// ---- NavIC L1 SPS (band L1, beside GPS): NVS-01 / NVS-02's signal (L1 ICD) ----
+// The pilot on I (IZ4 pilot code x the 1800-chip overlay, chip 0 at the 18 s frame's
+// start), the data on Q (IZ4 data code x the frame's symbols, 100 sps), both x sine-phased
+// BOC(1,1) - their BOC(6,1) parts lie outside 2.4 MHz; the in-band powers 6/11 : 4/11
+// (L1 ICD Table 3) as 0.6 / 0.4 of the whole. Frames: SF1 TOI (BCH), SF2 = the CNAV-like
+// ephemeris + clock (A_ref + dA), SF3 MT17 (UTC + NavIC - GPS) / MT0 in turn, LDPC + CRC,
+// interleaved (ldpc.cpp irn_l1_encode).
+//   --irn-l1-ilv icd|l1c  the interleaver's orientation (default icd: the L1 ICD 5.4 read
+//                         literally; l1c: the GPS-L1C-like transpose)
+struct IrnL1Sat : SatGenOf<IrnL1Sat> {
+    int prn = 0;
+    IrnL1Eph eph;
+    double irgp_s = 0;
+    bool ilv_l1c = false;
+    std::vector<float> pilot, data, ovl;
+    FrameCache<std::array<uint8_t, 1800>> frames;
+
+    // frame f = floor(t / 18) of IRNSS time (unwrapped): TOI = the next frame's 18 s epoch in
+    // its 2-hour ITOW epoch (1 .. 400), ITOW / WN of the frame
+    void build(int64_t f, std::array<uint8_t, 1800>& out) {
+        const int64_t wk = f / 33600;   // 33600 frames a week
+        const double tf = static_cast<double>(f - wk * 33600) * 18.0;
+        IrnL1Eph e = eph;
+        e.itow = static_cast<int>(tf / 7200);
+        e.wn = (g_week - 1024 + static_cast<int>(wk)) & 8191;
+        const int toi = static_cast<int>(std::fmod(tf, 7200.0) / 18) + 1;
+        IrnL1Msg m;
+        if (f % 2 == 0) {
+            m.id = 17;
+            m.dtls = g_iu.dtls;
+            m.a0utc = 9.4e-9;
+            m.gnss[0] = 0;
+            m.valid[0] = 1;
+            m.a0g[0] = irgp_s;
+        }
+        uint8_t sf2[576], sf3[250];
+        irn_l1_sf2_build(e, sf2);
+        irn_l1_sf3_build(m, sf3);
+        irn_l1_encode(toi, sf2, sf3, out.data(), ilv_l1c ? ILV_IRN_L1_L1C : ILV_IRN_L1_ICD);
+    }
+
+    void fill(double t0, double dt, size_t k0, size_t n, cd* out) override {
+        static const double AP = std::sqrt(0.6), AD = std::sqrt(0.4);
+        int64_t cur = -1;
+        const std::array<uint8_t, 1800>* fr = nullptr;
+        for (size_t k = k0; k < k0 + n; k++) {
+            const double t = t0 + k * dt;
+            const int64_t ep = unit_at(t, 0.01);   // 10 ms code periods: one symbol / overlay chip each
+            const int64_t f = ep >= 0 ? ep / 1800 : (ep - 1799) / 1800;
+            if (f != cur) {
+                cur = f;
+                fr = &frames.get(f, [&](int64_t idx, std::array<uint8_t, 1800>& o) { build(idx, o); });
+            }
+            const size_t e = static_cast<size_t>(ep - f * 1800);
+            const size_t c = static_cast<size_t>(chip_at(t, 1.023e6, IRN_L1_CODE_CHIPS));
+            const double sc = boc11(t * 1.023e6);
+            const double pv = AP * pilot[c] * ovl[e] * sc, dv = AD * data[c] * ((*fr)[e] ? -1.0 : 1.0) * sc;
+            out[k - k0] = cd(pv, dv);
+        }
+    }
+    std::string truth() const override {
+        char b[200];
+        snprintf(b, sizeof b, ", \"l1_interleaver\": \"%s\", \"iodec\": %d, \"toec\": %.0f, \"da\": %.17g", ilv_l1c ? "l1c" : "icd",
+                 eph.iodec, eph.toec, eph.da);
+        return b;
+    }
+};
+
+std::unique_ptr<SatGen> place_l1(const GenEnv& env, const SkySat& w, std::mt19937& rng, std::string* why) {
+    if (w.num < 1 || w.num > IRN_L1_PRN_MAX) {
+        *why = "NavIC L1 PRN 1-64 (NVS-01 = I10)";
+        return nullptr;
+    }
+    std::uniform_real_distribution<double> U(0, 1);
+    const KeplerSet k = orbit_through(is_geo(env, w.num) ? ORBIT_IRN_GEO : ORBIT_IRN_IGSO, env.rx, w.az, w.el, env.tow0, env.toe, rng);
+    auto s = std::make_unique<IrnL1Sat>();
+    s->prn = w.num;
+    s->key = sat_key(Sys::IRN, w.num);
+    s->sig = Sig::IRN_L1;
+    s->fc = sig_def(Sig::IRN_L1).carrier_hz;
+    s->t_off = sys_offset_s(Sys::IRN, env.leap());
+    s->real = false;
+    const double P = PI;
+    IrnL1Eph e;
+    e.iodec = static_cast<int>(env.toe / 7200) % 16;
+    e.toec = env.toe;
+    e.da = k.sqrta * k.sqrta - IRN_L1_A_REF;
+    e.dn0 = k.dn / P;
+    e.m0 = k.m0 / P;
+    e.e = k.e;
+    e.omega = k.omega / P;
+    e.omega0 = k.omega0 / P;
+    e.omegadot = k.omegadot / P;
+    e.i0 = k.i0 / P;
+    e.idot = k.idot / P;
+    e.af0 = 8e-4 * (U(rng) - 0.5);
+    e.af1 = 4e-11 * (U(rng) - 0.5);
+    e.tgd = -6e-9 * U(rng);
+    e.isc1 = 2e-9 * (U(rng) - 0.5);
+    e.cuc = 4e-6 * (U(rng) - 0.5);
+    e.cus = 1.6e-5 * (U(rng) - 0.5);
+    e.crc = 500 * (U(rng) - 0.5);
+    e.crs = 200 * (U(rng) - 0.5);
+    e.rsf = 1;
+    e.prn = w.num;
+    // the values as SF2 carries them (encoded + decoded)
+    uint8_t sf2[576];
+    irn_l1_sf2_build(e, sf2);
+    irn_l1_sf2_parse(sf2, &s->eph);
+    s->ge = irn_l1_to_eph(s->eph, s->key);
+    s->irgp_s = env.opt_d("--irn-irgp-ns", 0) * 1e-9;
+    s->ilv_l1c = env.opt_s("--irn-l1-ilv", "icd") == "l1c";
+    const auto pc = irn_l1_pilot_code(w.num), dc = irn_l1_data_code(w.num), oc = irn_l1_overlay_code(w.num);
+    s->pilot.assign(pc.begin(), pc.end());
+    s->data.assign(dc.begin(), dc.end());
+    s->ovl.assign(oc.begin(), oc.end());
+    return s;
+}
+
+const GenReg reg_gen_irn_l1(Sys::IRN, "L1", place_l1);
 
 }  // namespace gen_irn_impl
 }  // namespace
