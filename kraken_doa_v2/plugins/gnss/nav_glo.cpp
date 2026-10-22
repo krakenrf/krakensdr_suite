@@ -77,6 +77,13 @@ double wrap_mod(double x, double m) {
     return x < 0 ? x + m : x;
 }
 
+// string 1's t_k in range (Table 4.5: hours 0-23, minutes 0-59 - the fields hold up to 31 / 63)
+bool str1_time_ok(const uint8_t* s) { return get(s, 76, 5) <= 23 && get(s, 71, 6) <= 59; }
+
+// another satellite's transmit time stands in for this one's within this (s): transits
+// differ by <= ~25 ms, the satellites' clocks by ~1 ms, the host's blocks by a few ms
+constexpr double OTHERS_TOL_S = 0.15;
+
 }  // namespace nav_glo_impl
 }  // namespace
 
@@ -364,7 +371,10 @@ namespace {
 namespace nav_glo_impl {
 
 // what every GLONASS decoder of a receiver shares: the almanac's date (string 5
-// of any satellite) and the almanac entries waiting for it
+// of any satellite) and the almanac entries waiting for it; the time of day of a
+// satellite whose own string 1 gave it (the others' strings start within ~25 ms of
+// its: one time scale, 19100 km orbits - a satellite found again names its strings
+// by it, not 30 s later by its own string 1)
 struct GloShared {
     int na = 0, n4 = 0;
     double na_t = -1;                     // host time string 5 came
@@ -372,6 +382,8 @@ struct GloShared {
     std::map<int, GloAlmSat> raw;         // slot -> the latest almanac (details)
     GloStr14 s14;
     bool have14 = false;
+    double tod = 0, tod_host = -1;        // a satellite's transmit time (Moscow s of day) at host time tod_host
+    int tod_key = 0;                      // ... which
 };
 
 const char* type_name(int m) { return m == 0 ? "GLONASS" : m == 1 ? "GLONASS-M" : m == 2 ? "GLONASS (M = 2)" : "GLONASS (M = 3)"; }
@@ -421,6 +433,7 @@ public:
     int64_t ref_epoch() const override { return have_time_ ? k_ref_ : -1; }
     void drop_time() override {
         have_time_ = false;
+        borrowed_ = false;
         if (stage_ == 2) lose_sync();
     }
     int sym_phase() const override {
@@ -532,9 +545,14 @@ private:
     int tm_miss_ = 0;
     // time: epoch k_ref_ began at t_ref_ (Moscow seconds of day, the satellite's clock)
     bool have_time_ = false;
+    bool borrowed_ = false;               // ... taken from another satellite (GloShared), until its own string 1
     int64_t k_ref_ = 0;
     double t_ref_ = 0;
     int m_bad_ = 0;
+    int64_t k_last_ = -1;                 // the newest epoch (at about ctx->host_t)
+    // a string 1 that moved the time kept: its offset and epoch, until the next agrees
+    double pend_dt_ = 0;
+    int64_t pend_k_ = -1;
     // strings 1-4 of the latest frames: the string, its frame's first epoch
     struct Part {
         bool ok = false;
@@ -558,6 +576,7 @@ private:
     // one epoch of the prompts (a gap: good false, p 0)
     void tick(int64_t k, cf p, bool ok, int64_t locked_ms) {
         const bool good = ok && locked_ms >= 20;
+        k_last_ = k;
         if (stage_ == 0) {
             // kept until the symbol phase is known: the symbols are then rebuilt back to
             // the lock (a time mark meanwhile isn't lost - as LNAV's bits)
@@ -814,6 +833,7 @@ private:
         if (h == GloHam::OK) n_ok_++;
         else n_corr_++;
         frames++;
+        if (!have_time_ && m != 1) borrow_time(m, ks);   // (string 1 brings its own)
         // the time: string m of a frame starts at its t_k + 2 (m - 1) s (4.3.2)
         if (have_time_) {
             double t;
@@ -838,15 +858,42 @@ private:
         }
         const int64_t fse = ks - 2000 * (m - 1);
         if (m == 1) {
+            // a string 1 out of range passed the Hamming check but holds no time (minutes
+            // 60-63 would move it by an hour)
+            if (!str1_time_ok(str)) return;
             GloImm g;
             glo_decode_imm(1, str, &g);
-            if (g.tk >= 86400 || (g.tk % 3600) / 60 > 59) return;
             if (have_time_) {
                 double t;
                 time_at(ks, &t);
                 const double dt = wrap_day(g.tk - t);
-                if (std::fabs(dt) > 0.0005) jump(dt, "string 1 says the frame began " + hhmmss(g.tk));
+                if (std::fabs(dt) > 0.0005) {
+                    double te;
+                    if (borrowed_) {
+                        jump(dt, "its string 1 says the frame began " + hhmmss(g.tk) + ", not the other satellites' time");
+                    } else if (pend_k_ >= 0 && std::fabs(wrap_day(dt - pend_dt_)) < 0.0005) {
+                        jump(dt, "string 1 says the frame began " + hhmmss(g.tk) + ", twice");
+                    } else if (others_time(ks, &te) && std::fabs(wrap_day(g.tk - te)) < OTHERS_TOL_S) {
+                        jump(dt, "string 1 says the frame began " + hhmmss(g.tk) + ", as the other satellites' time");
+                    } else {
+                        // one string 1 against the time kept (three bit errors the Hamming
+                        // code takes for one would move it by minutes or hours) and the
+                        // others': the next, 30 s on, must say the same; the time isn't
+                        // lent meanwhile
+                        pend_dt_ = dt;
+                        pend_k_ = ks;
+                        char b[200];
+                        snprintf(b, sizeof b, "%s: string 1 says the frame began %s, %+.3f s from the time kept - the next string 1 decides",
+                                 sat_name(key).c_str(), hhmmss(g.tk).c_str(), dt);
+                        ctx->log.push_back(b);
+                        GloShared& sh = ctx->state<GloShared>();
+                        if (sh.tod_key == key) sh.tod_host = -1;
+                        return;
+                    }
+                }
             }
+            pend_k_ = -1;
+            borrowed_ = false;
             have_time_ = true;
             t_ref_ = g.tk;
             k_ref_ = ks;
@@ -894,6 +941,43 @@ private:
             almanac(m, str, ks);
         }
         date();
+        double t;
+        if (have_time_ && !borrowed_ && pend_k_ < 0 && time_at(k_last_, &t)) {
+            GloShared& sh = ctx->state<GloShared>();
+            sh.tod = t;
+            sh.tod_host = ctx->host_t;
+            sh.tod_key = key;
+        }
+    }
+
+    // the time of day another satellite's own string 1 gave it (GloShared), at this
+    // channel's epoch ks: its transmit time now, back to ks - within ~25 ms of this one's
+    // (the transit times differ by that, the clocks by ~1 ms). Only from a string it decoded
+    // within the last 3 s (a jump of the whole signal - a recording's loop seam - leaves no
+    // satellite with a fresh one before its own string 1)
+    bool others_time(int64_t ks, double* te) const {
+        const GloShared* sh = ctx->find_state<GloShared>();
+        if (!sh || sh->tod_host < 0 || sh->tod_key == key || ctx->host_t - sh->tod_host > 3 || k_last_ < ks) return false;
+        *te = sh->tod + (ctx->host_t - sh->tod_host) - static_cast<double>(k_last_ - ks) * 1e-3;
+        return true;
+    }
+
+    // a string m without the time: the even second nearest the others' time, if string m
+    // starts there (4.3.2)
+    void borrow_time(int m, int64_t ks) {
+        double te;
+        if (!others_time(ks, &te)) return;
+        const GloShared* sh = ctx->find_state<GloShared>();
+        const double ts = 2 * std::round(te / 2);
+        if (std::fabs(ts - te) > OTHERS_TOL_S || glo_string_of(wrap_mod(ts, 86400.0) + 0.5) != m) return;
+        have_time_ = true;
+        borrowed_ = true;
+        t_ref_ = wrap_mod(ts, 86400.0);
+        k_ref_ = ks;
+        m_bad_ = 0;
+        last_frame_t = ctx->host_t;
+        ctx->log.push_back(sat_name(key) + ": string " + std::to_string(m) + " at " + hhmmss(t_ref_) + " Moscow by " + sat_name(sh->tod_key) +
+                           "'s time, until its own string 1");
     }
 
     // the date: NT of string 4 (the day it was sent) + N4 of string 5, once the time
@@ -1106,6 +1190,20 @@ bool st_strings(std::string* why) {
             *why = "H_nA <-> k";
             return false;
         }
+    // t_k out of range (minutes 60-63, hours 24-31) is no time
+    GloImm e;
+    e.tk = 86370;
+    uint8_t s[85];
+    glo_encode_imm(1, e, s);
+    bool ok = str1_time_ok(s);
+    put(s, 71, 6, 63);
+    ok = ok && !str1_time_ok(s);
+    glo_encode_imm(1, e, s);
+    put(s, 76, 5, 24);
+    if (!ok || str1_time_ok(s)) {
+        *why = "string 1: the t_k range";
+        return false;
+    }
     return true;
 }
 
@@ -1189,28 +1287,57 @@ bool st_decoder(std::string* why, int* strings) {
         glo_encode_imm(m, imm, s);
         glo_decode_imm(m, s, &want);
     }
-    std::mt19937 rng(5);
+    std::mt19937 rng(5), rng2(7);
     std::normal_distribution<float> G(0, 1);
     const double tod0 = 37213.4;   // 10:20:13.4 Moscow: mid-string, frame 1
-    const int64_t K = 76000;
-    uint8_t sym[200];
-    int64_t si_have = -1;
+    const int64_t K = 80000;
+    // the symbol (0 / 1) a satellite sends at time of day tod; the frame of 37260 s says
+    // in its string 1 that it began at 37290 - one string 1 against the time kept, which
+    // the next (37290 s) confirms
+    struct Tx {
+        int64_t si = -1;
+        uint8_t sym[200];
+    };
+    auto symbol = [&](Tx& x, double tod) {
+        const int64_t si = static_cast<int64_t>(std::floor(tod / 2 + 1e-9));
+        if (si != x.si) {
+            const double ts = 2.0 * static_cast<double>(si);
+            GloImm im = imm;
+            im.tk = static_cast<int>(ts - std::fmod(ts, 30.0));
+            if (im.tk == 37260) im.tk = 37290;
+            uint8_t str[85];
+            glo_build_string(glo_frame_of(ts), glo_string_of(ts), im, s5, alm, s14, str);
+            glo_string_stream(str, x.sym);
+            x.si = si;
+        }
+        return x.sym[std::min(199, static_cast<int>((tod - 2.0 * static_cast<double>(si)) * 100 + 1e-6))];
+    };
+    // a second satellite, 20 ms further away, from 37235 to 37246 s - no string 1 in it (the
+    // first one has its time from 37232 s on):
+    // its time of day by the first one's (borrow_time; before the first one's lone string 1,
+    // whose time isn't lent while it waits for the next)
+    GloNav d2(glo_fcn_key(2), &ctx);
+    d2.sig = Sig::GLO_G1;
+    d2.prn = 2;
+    const int64_t K2a = 21600, K2b = 32600;
+    Tx tx, tx2;
     const float pol = -1;
     for (int64_t k = 0; k < K; k++) {
+        ctx.host_t = static_cast<double>(k) * 1e-3;
         const double tod = tod0 + static_cast<double>(k) * 1e-3;
-        const int64_t si = static_cast<int64_t>(std::floor(tod / 2 + 1e-9));
-        if (si != si_have) {
-            const double ts = 2.0 * static_cast<double>(si);
-            imm.tk = static_cast<int>(ts - std::fmod(ts, 30.0));
-            uint8_t str[85];
-            glo_build_string(glo_frame_of(ts), glo_string_of(ts), imm, s5, alm, s14, str);
-            glo_string_stream(str, sym);
-            si_have = si;
-        }
-        const int j = std::min(199, static_cast<int>((tod - 2.0 * static_cast<double>(si)) * 100 + 1e-6));
-        cf p((sym[j] ? -1.0f : 1.0f) * pol + G(rng), G(rng));
+        cf p((symbol(tx, tod) ? -1.0f : 1.0f) * pol + G(rng), G(rng));
         if (d.wipe(k) < 0) p = -p;
         d.epoch(k, p, true, 1000 + k);
+        if (k >= K2a && k < K2b) {
+            cf p2((symbol(tx2, tod - 0.020) ? -1.0f : 1.0f) + G(rng2), G(rng2));
+            if (d2.wipe(k) < 0) p2 = -p2;
+            d2.epoch(k, p2, true, 1000 + k - K2a);
+        }
+    }
+    double t2;
+    if (!d2.time_at(K2b, &t2) || std::fabs(t2 - (tod0 + K2b * 1e-3 - 0.020)) > 1e-6 || d2.time_jumps) {
+        *why = "decoder: the second satellite's time from the first's (" + std::to_string(d2.frames) + " strings)";
+        return false;
     }
     *strings = d.frames;
     const int slot_key = sat_key(Sys::GLO, 7);
@@ -1254,8 +1381,10 @@ bool selftest(std::string* why) {
     double km = 0;
     int n = 0;
     if (!st_strings(why) || !st_almanac(why, &km) || !st_decoder(why, &n)) return false;
-    char b[200];
-    snprintf(b, sizeof b, "strings 1-15 round trip (300 x), almanac %.2f km from the ICD example, decoder: %d strings at 30 dB-Hz, ephemeris = sent, time, date, R07",
+    char b[320];
+    snprintf(b, sizeof b,
+             "strings 1-15 round trip (300 x), t_k range, almanac %.2f km from the ICD example, decoder: %d strings at 30 dB-Hz, ephemeris = sent, "
+             "time (a lone wrong string 1 outvoted), date, R07, a second satellite timed by the first",
              km, n);
     *why = b;
     return true;

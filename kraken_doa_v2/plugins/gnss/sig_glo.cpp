@@ -17,6 +17,11 @@ namespace sig_glo_impl {
 
 std::vector<int8_t> g1_code(int k, bool) { return k >= -7 && k <= 7 ? glo_l1of_code() : std::vector<int8_t>{}; }
 
+// a channel a deep or aided search missed is searched again after 5 s, not 20: a window
+// holds 4 channels, and a satellite blocked for a few seconds came back up to 20 s after
+// its signal (the verification's scene: off 12-20 s, found again at 39.5 s)
+void tune(SigDef& d) { d.retry_ms = 5000; }
+
 bool selftest(std::string* why) {
     if (!codes_glo_selftest(why)) return false;
     // every channel of the row gets the code, none outside it
@@ -33,6 +38,7 @@ bool selftest(std::string* why) {
 }
 
 const CodeReg reg_sig_glo_g1(Sig::GLO_G1, g1_code);
+const SigTuneReg tune_sig_glo_g1(Sig::GLO_G1, tune);
 const SelftestReg st_codes_glo("codes_glo", selftest);
 
 }  // namespace sig_glo_impl
