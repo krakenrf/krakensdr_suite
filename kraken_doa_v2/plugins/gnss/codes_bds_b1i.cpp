@@ -57,7 +57,20 @@ bool selftest(std::string* why) {
     return true;
 }
 
+// The replica's band (acquisition + tracking): +-1.04 MHz, not the 2.4 MHz's
+// +-1.2. The monitor finds and notches lines in the inner 7/8 of the band only
+// (+-1.05 MHz: the edges roll off - monitor.cpp), so a CW between that and the
+// edge stayed inside every correlation: on the Pocket SDR recording (Tokyo,
+// 2022-01-14) its 24 MHz x 65 = 1560.000 MHz reference spur (-1.098 MHz, J/N
+// ~+1 dB) lifted whole Doppler rows of the second-signal searches over their
+// threshold - "two signals of one PRN" for 5 of 12 genuine satellites,
+// SPOOFING LIKELY. Costs 0.28 dB of B1I's power with a flat band (BPSK(2):
+// 83 % within +-1.2 MHz, 78 % within +-1.04); the RTL's own filter passes
+// little of what is cut
+void tune(SigDef& d) { d.rep_bw_hz = 1.04e6; }
+
 const CodeReg reg_codes_bds_b1i(Sig::BDS_B1I, bds_b1i_primary, bds_b1i_secondary);
+const SigTuneReg tune_codes_bds_b1i(Sig::BDS_B1I, tune);
 const SelftestReg st_codes_bds_b1i("codes_bds_b1i", selftest);
 
 }  // namespace codes_bds_b1i_impl
