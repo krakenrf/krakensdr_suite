@@ -121,13 +121,13 @@
 #include "gen_bds_b1i.hpp"
 // GLONASS L1OF (band G1, its FDMA windows):
 #include "gen_glo.hpp"
-// QZSS C/A, L1C/B, L1S + SBAS + GPS / QZSS L1C:
+// QZSS C/A, L1C/B, L1S (SLAS messages) + GPS / QZSS L1C:
 #include "gen_qzss.hpp"
-// NavIC L5 (band L5):
+// NavIC L5 SPS (band L5) + L1 SPS (band L1, NVS-01):
 #include "gen_irn.hpp"
-// ---- end of the modules ----
 // SBAS L1 (GEO message streams, the GPS satellites' corrections):
 #include "gen_sbas.hpp"
+// ---- end of the modules ----
 
 #include <algorithm>
 #include <cmath>
@@ -295,6 +295,15 @@ int main(int argc, char** argv) {
                 fprintf(stderr, "two generator modules for %s in band %s\n", sys_name(gen_table()[i].sys), gen_table()[i].band);
                 return 2;
             }
+    // ... and one added component of a name per system and band (GenAddReg: --add picks the first)
+    for (size_t i = 0; i < add_table().size(); i++)
+        for (size_t j = i + 1; j < add_table().size(); j++) {
+            const AddEntry &a = add_table()[i], &b = add_table()[j];
+            if (a.sys == b.sys && !strcmp(a.band, b.band) && !strcmp(a.name, b.name)) {
+                fprintf(stderr, "two generator modules add %s to %s in band %s\n", a.name, sys_name(a.sys), a.band);
+                return 2;
+            }
+        }
     std::array<bool, NUM_SYS> spoof_sys;
     spoof_sys.fill(true);
     const std::string spoof_sys_arg = arg_s(argc, argv, "--spoof-sys", "");

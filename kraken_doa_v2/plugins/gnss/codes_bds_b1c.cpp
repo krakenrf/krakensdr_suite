@@ -14,6 +14,8 @@ namespace gnss {
 namespace {
 namespace codes_bds_b1c_impl {
 
+// the BeiDou code library's own test (B1C's 378 ICD check values, B1I's Gold codes, NH):
+// once, here (codes_bds_b1i.cpp tests only the B1I specifics - both ran it until the merge)
 bool selftest(std::string* why) { return codes_bds_selftest(why); }
 
 const CodeReg reg_codes_bds_b1c(Sig::BDS_B1C, bds_b1c_primary, bds_b1c_secondary);

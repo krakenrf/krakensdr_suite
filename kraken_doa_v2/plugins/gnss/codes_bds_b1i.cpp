@@ -14,17 +14,13 @@ namespace gnss {
 namespace {
 namespace codes_bds_b1i_impl {
 
-// the library's own test (Gold-code properties, the research's first / last 11
-// chips of every PRN, NH) plus the B1I specifics the receiver relies on: the
-// first 24 chips of the research's check table (b1i_code_checkvalues.txt, its
-// hex column - an independent rendering of the same codes), NH on exactly the
-// D1 PRNs, the row's carrier / chip rate / one period = 2400 samples
+// the B1I specifics the receiver relies on (the library's own test - Gold-code
+// properties, the research's first / last 11 chips of every PRN, NH - runs once,
+// from codes_bds_b1c.cpp): the first 24 chips of the research's check table
+// (b1i_code_checkvalues.txt, its hex column - an independent rendering of the same
+// codes), NH on exactly the D1 PRNs, the row's carrier / chip rate / one period =
+// 2400 samples
 bool selftest(std::string* why) {
-    std::string w;
-    if (!codes_bds_selftest(&w)) {
-        *why = w;
-        return false;
-    }
     static const struct {
         int prn;
         uint32_t first24;
@@ -53,7 +49,7 @@ bool selftest(std::string* why) {
         *why = "the B1I row's carrier / chip rate / period";
         return false;
     }
-    *why = w + "; B1I hex check values, NH on D1 PRNs only";
+    *why = "B1I hex check values, NH on D1 PRNs only, the row";
     return true;
 }
 
