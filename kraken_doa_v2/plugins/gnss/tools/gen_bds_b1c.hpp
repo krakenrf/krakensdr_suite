@@ -19,8 +19,12 @@
 // PRN assignment), with A-dot / delta-n-dot. GEOs (C01-C05, C59-C63) send no B1C.
 // --const BDS: 24 MEO (Walker 24/3/1, C19-C42) + 3 IGSO (C06-C08).
 // Options: --bds-bw HZ (the band-limiting low-pass's cut-off, 1.1e6), --bds-iono A1,...
-// (BDGIM alpha1..9 in TECu for page 1)
+// (BDGIM alpha1..9 in TECu for page 1; default: fitted to the scene's ionosphere - GPS's
+// Klobuchar, which the core gives every satellite - so a receiver applying BDGIM sees
+// what it would of Klobuchar), --bds-sif PRN (that satellite's pages say SIF = 1: signal
+// abnormal, Table 7-23 - the receiver leaves it out of the fix)
 
+#include "../bdgim.cpp"
 #include "../nav_bcnav1.cpp"
 
 namespace {
@@ -107,7 +111,7 @@ struct B1cSat : SatGenOf<B1cSat> {
     double ad = 0, ap = 0;                      // amplitudes: data 1/4, pilot 29/44 of the in-band power
     std::shared_ptr<std::vector<Bcnav1Alm>> alm;   // the scene's BeiDou satellites (ready())
     double alpha[9] = {};
-    int dtls = 4;
+    int dtls = 4, sif = 0;
     FrameCache<Frame> frames;
     FrameRef cur;
 
@@ -125,6 +129,7 @@ struct B1cSat : SatGenOf<B1cSat> {
         Bcnav1Sf3 p;
         p.page = static_cast<int>(fi % 4) + 1;
         p.hs = 0;
+        p.sif = sif;
         const int na = alm ? static_cast<int>(alm->size()) : 0;
         switch (p.page) {
         case 1:
@@ -254,10 +259,8 @@ std::unique_ptr<SatGen> make_sat(const GenEnv& env, int prn, int sat_type, const
     s->sec = bds_b1c_pilot_secondary(prn);
     s->ad = std::sqrt(0.25 / (0.25 + 29.0 / 44)) / rms_of(*s->td);
     s->ap = std::sqrt((29.0 / 44) / (0.25 + 29.0 / 44)) / rms_of(*s->tp);
-    // BDGIM page 1 (the receiver applies GPS's Klobuchar today; values of a quiet day)
+    // BDGIM page 1: --bds-iono, else fitted to the scene's Klobuchar (ready())
     const std::string io = env.opt_s("--bds-iono", "");
-    const double a_def[9] = {12.5, 2.0, 3.25, 1.5, 0.5, 0.25, -0.5, 0.125, -0.25};
-    for (int i = 0; i < 9; i++) s->alpha[i] = a_def[i];
     if (!io.empty()) {
         size_t a0 = 0;
         for (int i = 0; i < 9 && a0 < io.size(); i++) {
@@ -268,6 +271,7 @@ std::unique_ptr<SatGen> make_sat(const GenEnv& env, int prn, int sat_type, const
         }
     }
     s->dtls = env.leap() - 14;
+    s->sif = static_cast<int>(env.opt_d("--bds-sif", 0)) == prn ? 1 : 0;
     return s;
 }
 
@@ -332,8 +336,136 @@ std::vector<std::unique_ptr<SatGen>> constellation(const GenEnv& env, std::mt199
     return v;
 }
 
-// the almanacs of the scene's BeiDou satellites, into every B1C satellite's page 2 / 4
+// BDGIM alpha1..9 matching the scene's ionosphere: least squares on the slant delays of
+// GPS's Klobuchar (g_iu - the core delays every satellite by it) seen from the station
+// (az every 30 deg, el 10-90 deg) at the scene's start, +10 and +20 min, each alpha inside
+// its field (Table 7-10: alpha1 / 3 / 4 >= 0, alpha5 <= 0 - its scale is -2^-3 -, the
+// ranges): a primal active-set solution of the bounded problem, a whisper of ridge on
+// alpha2..9 (over one station's cap the low-degree terms are nearly collinear). *rms: the
+// residual after the message's 0.125 TECu steps (m, at L1)
+void fit_alpha(const GenEnv& env, double al[9], double* rms) {
+    const double lo[9] = {0, -16, 0, 0, -31.875, -16, -16, -16, -16}, hi[9] = {127.875, 15.875, 31.875, 31.875, 0, 15.875, 15.875, 15.875, 15.875};
+    const double d2r = PI / 180, k = 40.28e16 / (L1_HZ * L1_HZ);
+    struct Row {
+        double a[9], y;
+    };
+    std::vector<Row> rows;
+    for (double dt : {0.0, 600.0, 1200.0})
+        for (double el = 10; el <= 90; el += 10)
+            for (double az = 0; az < 360; az += el >= 90 ? 360 : 30) {
+                const double t = env.tow0 + dt;
+                const double mjd = 44244.0 + 7.0 * env.week + t / 86400;
+                double a0, a[9], mf;
+                bdgim_terms(env.lat * d2r, env.lon * d2r, az * d2r, el * d2r, mjd, &a0, a, &mf);
+                Row r;
+                for (int i = 0; i < 9; i++) r.a[i] = mf * k * a[i];
+                r.y = C * klobuchar(g_iu, env.lat, env.lon, az, el, wrap_week(t)) - mf * k * a0;
+                rows.push_back(r);
+            }
+    // the normal equations Q x = g
+    double Q[9][9] = {}, g[9] = {};
+    for (const Row& r : rows)
+        for (int i = 0; i < 9; i++) {
+            g[i] += r.a[i] * r.y;
+            for (int j = 0; j < 9; j++) Q[i][j] += r.a[i] * r.a[j];
+        }
+    for (int i = 1; i < 9; i++) Q[i][i] += 1e-6 * static_cast<double>(rows.size());
+    // the free ones' x with the bound ones held (Gauss-Jordan on the free block)
+    auto solve_free = [&](const bool* fr, const double* x, double* z) {
+        int idx[9], n = 0;
+        for (int i = 0; i < 9; i++) {
+            z[i] = x[i];
+            if (fr[i]) idx[n++] = i;
+        }
+        double M[9][10] = {};
+        for (int p = 0; p < n; p++) {
+            double b = g[idx[p]];
+            for (int j = 0; j < 9; j++)
+                if (!fr[j]) b -= Q[idx[p]][j] * x[j];
+            for (int q = 0; q < n; q++) M[p][q] = Q[idx[p]][idx[q]];
+            M[p][n] = b;
+        }
+        for (int c = 0; c < n; c++) {
+            int pv = c;
+            for (int r = c + 1; r < n; r++)
+                if (std::fabs(M[r][c]) > std::fabs(M[pv][c])) pv = r;
+            for (int q = 0; q <= n; q++) std::swap(M[c][q], M[pv][q]);
+            if (M[c][c] == 0) continue;
+            for (int r = 0; r < n; r++) {
+                if (r == c) continue;
+                const double f = M[r][c] / M[c][c];
+                for (int q = c; q <= n; q++) M[r][q] -= f * M[c][q];
+            }
+        }
+        for (int p = 0; p < n; p++) z[idx[p]] = M[p][p] != 0 ? M[p][n] / M[p][p] : 0;
+    };
+    double x[9] = {};   // (0 is inside every field)
+    bool fr[9];
+    std::fill(fr, fr + 9, true);
+    for (int it = 0; it < 60; it++) {
+        double z[9];
+        solve_free(fr, x, z);
+        // the step towards z as far as the bounds allow; a free one reaching its bound is held
+        double step = 1;
+        int hit = -1;
+        for (int i = 0; i < 9; i++) {
+            if (!fr[i] || z[i] == x[i]) continue;
+            const double b = z[i] < lo[i] ? lo[i] : z[i] > hi[i] ? hi[i] : z[i];
+            if (b == z[i]) continue;
+            const double s = (b - x[i]) / (z[i] - x[i]);
+            if (s < step) {
+                step = s;
+                hit = i;
+            }
+        }
+        for (int i = 0; i < 9; i++)
+            if (fr[i]) x[i] += step * (z[i] - x[i]);
+        if (hit >= 0) {
+            x[hit] = z[hit] < lo[hit] ? lo[hit] : hi[hit];
+            fr[hit] = false;
+            continue;
+        }
+        // at the free ones' optimum: release the held one whose gradient points inside the most
+        int rel = -1;
+        double worst = 1e-12;
+        for (int i = 0; i < 9; i++) {
+            if (fr[i]) continue;
+            double gr = -g[i];
+            for (int j = 0; j < 9; j++) gr += Q[i][j] * x[j];
+            const double v = x[i] <= lo[i] ? -gr : gr;   // > 0: moving inside lowers the cost
+            if (v > worst) {
+                worst = v;
+                rel = i;
+            }
+        }
+        if (rel < 0) break;
+        fr[rel] = true;
+    }
+    double ss = 0;
+    for (const Row& r : rows) {
+        double m = 0;
+        for (int i = 0; i < 9; i++) m += r.a[i] * std::round(x[i] * 8) / 8;
+        ss += (m - r.y) * (m - r.y);
+    }
+    *rms = std::sqrt(ss / static_cast<double>(rows.size()));
+    for (int i = 0; i < 9; i++) al[i] = x[i];
+}
+
+// the almanacs of the scene's BeiDou satellites, into every B1C satellite's page 2 / 4;
+// page 1's BDGIM fitted to the scene (unless --bds-iono)
 void ready(const GenEnv& env, const std::vector<SatGen*>& sats) {
+    if (env.opt_s("--bds-iono", "").empty()) {
+        double al[9], rms = 0;
+        bool any = false;
+        for (SatGen* g : sats) any = any || dynamic_cast<B1cSat*>(g);
+        if (any) {
+            fit_alpha(env, al, &rms);
+            for (SatGen* g : sats)
+                if (auto* s = dynamic_cast<B1cSat*>(g)) std::copy(al, al + 9, s->alpha);
+            fprintf(stderr, "B1C: BDGIM alpha %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f TECu - the scene's Klobuchar within %.2f m rms (L1)\n", al[0],
+                    al[1], al[2], al[3], al[4], al[5], al[6], al[7], al[8], rms);
+        }
+    }
     auto list = std::make_shared<std::vector<Bcnav1Alm>>();
     int wn;
     double sow;
