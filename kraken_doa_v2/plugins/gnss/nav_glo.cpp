@@ -955,6 +955,14 @@ private:
         } else {
             ctx->notes.push_back(sat_name(key) + (it == ctx->eph.end() ? ": ephemeris decoded (tb " : ": new ephemeris (tb ") + tbs +
                                  " Moscow" + (e.health ? ", UNHEALTHY)" : ")"));
+            // every field (offline comparisons against what was sent)
+            char b[600];
+            snprintf(b, sizeof b,
+                     "%s: ephemeris k %d tb %d x %.17g y %.17g z %.17g vx %.17g vy %.17g vz %.17g ax %.17g ay %.17g az %.17g "
+                     "tau %.17g gamma %.17g dtau %.17g nt %d n %d m %d bn %d ln %d ft %d p1 %d p2 %d p3 %d p4 %d en %d",
+                     sat_name(key).c_str(), prn, g.tb, g.x, g.y, g.z, g.vx, g.vy, g.vz, g.ax, g.ay, g.az, g.tau, g.gamma, g.dtau, g.nt,
+                     g.n, g.m, g.bn, g.ln, g.ft, g.p1, g.p2, g.p3, g.p4, g.en);
+            ctx->log.push_back(b);
         }
         ctx->eph[key] = e;
     }

@@ -120,7 +120,7 @@
 // BeiDou B1I D1 / D2 (band B1I):
 // #include "gen_bds_b1i.hpp"
 // GLONASS L1OF (band G1, its FDMA windows):
-// #include "gen_glo.hpp"
+#include "gen_glo.hpp"
 // QZSS C/A, L1C/B, L1S + SBAS + GPS / QZSS L1C:
 // #include "gen_qzss.hpp"
 // NavIC L5 (band L5):
