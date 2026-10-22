@@ -186,6 +186,7 @@ private:
     int wn_ = -1;
     // what the table shows
     int soh_ = -1, sat_type_ = 0, hs_ = -1, iode_ = -1, iodc_ = -1, last_it_ = -1, pol_post_ = 0;
+    int quad_bad_ = 0;                // frames in a row whose data / pilot relation was the wrong way round
     bool have_tgd_ = false;
     double tgd_ = 0, isc_ = 0;
 
@@ -207,6 +208,9 @@ private:
             }
         }
         if (y_.empty()) k0_ = k;
+        // a finding is sent again while it holds (it expires 15 s after the last)
+        if (quad_bad_ >= 2 && k % 100 == 0)
+            ctx->hints.push_back({"b1c_quad", key, 2, sat_name(key) + ": B1C data / pilot phase not the ICD's (data on I, pilot on +Q)"});
         y_.push_back(v);
         seg_of_.push_back(seg_);
         while (y_.size() > MAX_SYMS) {
@@ -305,7 +309,7 @@ private:
         const bool good = r.ok2 || r.ok3;
         if (!good) {
             if (synced) frame_fail++;
-            if (synced && have_time_) advance(s, -1, nullptr);
+            if (synced && have_time_) advance(s, -1, 0.0f, nullptr);
             return false;
         }
         last_it_ = std::max(r.it2, r.it3);
@@ -314,6 +318,11 @@ private:
         // pilot's (the ICD's relation read through data_quad: inverted)
         if (sec_k0_ >= 0) {
             pol_post_ = post;
+            // the ICD's relation (data on I, pilot on +Q: eq. 4-11) reads as -1 here - on the
+            // air too (Pocket SDR's 2022 recording, every satellite); +1 = the data's carrier
+            // 180 deg from where the ICD puts it against the pilot's: a signal not made as a
+            // satellite makes it (two frames in a row - spoof.cpp scores the hint)
+            quad_bad_ = post > 0 ? quad_bad_ + 1 : 0;
             const int at = ((s - sec_k0_) % FRAME + FRAME) % FRAME == 0 ? 1 : -1;
             if (at != sec_frame_) {
                 char b[160];
@@ -326,7 +335,7 @@ private:
         const int soh = r.sf1 >= 0 && r.sf1_corr >= 0.3f ? r.sf1 : -1;
         Bcnav1Sf2 f2;
         if (r.ok2) bcnav1_sf2_decode(sf2, &f2);
-        advance(s, soh, r.ok2 ? &f2 : nullptr);
+        advance(s, soh, r.sf1_corr, r.ok2 ? &f2 : nullptr);
         frames += (r.ok2 ? 1 : 0) + (r.ok3 ? 1 : 0);
         if (!r.ok2 || !r.ok3) frame_fail++;
         last_frame_t = ctx->host_t;
@@ -341,7 +350,7 @@ private:
 
     // the time of the frame starting at epoch s: from its SOH (+ HOW / WN of subframe 2), else
     // carried on from the reference
-    void advance(int64_t s, int soh, const Bcnav1Sf2* f2) {
+    void advance(int64_t s, int soh, float soh_corr, const Bcnav1Sf2* f2) {
         if (soh >= 0) soh_ = soh;
         const bool how_ok = f2 && f2->how >= 0 && f2->how <= 167 && soh >= 0 && soh <= 199;
         double pred = 0;
@@ -368,7 +377,10 @@ private:
         }
         if (have_time_) {
             const double dt = wrap_week(t - pred);
-            if (std::fabs(dt) > 0.0005) {
+            // a jump only from a clear subframe 1 with a good subframe 2 (its CRC doesn't
+            // cover the SOH: a weak SOH word that decoded wrong must not read as a jump)
+            if (std::fabs(dt) > 0.0005 && !(soh_corr >= 0.6f && how_ok)) t = pred;
+            else if (std::fabs(dt) > 0.0005) {
                 time_jumps++;
                 last_jump_s = dt;
                 char b[160];

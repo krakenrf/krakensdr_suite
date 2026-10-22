@@ -250,5 +250,42 @@
   {"tid": "G21", "bearing": 150}, {"event": "SPOOFING"}
  ],
  "tol_deg": 5
+},
+{
+ "id": "gnss-b1c-sky",
+ "title": "BeiDou B1C: six satellites, B-CNAV1, a fix from BeiDou alone",
+ "description": "tools/gnss_gen.cpp (gen_bds_b1c.hpp), 36 s looped: six BeiDou-3 satellites sending B1C (data with real B-CNAV1 frames - ephemeris with A-dot / delta-n-dot, clock, group delays, almanac pages; the pilot with its 1800-chip secondary code), band-limited to the receiver's 2.4 MHz, at known directions from the station (C07 IGSO az 20 el 45, C11 150/35, C12 250/50, C14 320/25, C19 80/60, C20 200/30), 39-46 dB-Hz. The VFO searches BeiDou only (GPS / SBAS off) at the high CPU setting, so the blind B1C search (63 PRNs) finds all six within ~8 s. Expect a talker per satellite at its bearing, each one's secondary code found ~5 s after it, the B-CNAV1 frame that starts at 12 s decoded at 30 s ('C07: ephemeris decoded'), and a 3D fix from BeiDou alone at ~31 s. The loop restarts BeiDou time: every satellite is lost and found again.",
+ "rf_hz": 1575420000.0,
+ "tuner_offset_hz": 0,
+ "seconds": 36,
+ "vfo": {"bw_khz": 2400, "opts": {"pc_clock": "0", "gps": "0", "sbas": "0", "cpu": "2"}},
+ "steps": [["{tools}/gnss_gen.cpp", "out.cu8", "--lat", "{lat}", "--lon", "{lon}", "--seconds", "36", "--seed", "21", "--tow", "345602",
+            "--sky", "C07:20:45,C11:150:35,C12:250:50,C14:320:25,C19:80:60,C20:200:30"]],
+ "output": "out.cu8",
+ "expect": [
+  {"tid": "C07", "bearing": 340}, {"tid": "C11", "bearing": 210}, {"tid": "C12", "bearing": 110},
+  {"tid": "C14", "bearing": 40}, {"tid": "C19", "bearing": 280}, {"tid": "C20", "bearing": 160},
+  {"event": "ephemeris decoded"}, {"event": "First fix"}
+ ],
+ "tol_deg": 5
+},
+{
+ "id": "gnss-b1c-spoofer",
+ "title": "BeiDou B1C faked beside genuine GPS (+6 dB, one direction)",
+ "description": "tools/gnss_gen.cpp, 30 s looped: six GPS and four BeiDou B1C satellites at known directions, and a transmitter at bearing 300 (on the horizon) that fakes only the BeiDou ones (--spoof-sys BDS), 6 dB stronger, for a position 3 km north. The receiver locks onto the counterfeit B1C signals while GPS stays genuine (fix from GPS at ~22 s). Expect 'two signals of one PRN' (the genuine B1C beside the fake) at ~18 s, 'GNSS SPOOFING LIKELY' at ~21 s, 'C07, C11, C12, C19 arrive from ONE direction' (their spatial signatures alike - no array calibration needed), the 'Spoofer' talker and the four BeiDou talkers at 300, the GPS satellites at their own bearings.",
+ "rf_hz": 1575420000.0,
+ "tuner_offset_hz": 0,
+ "seconds": 30,
+ "vfo": {"bw_khz": 2400, "opts": {"pc_clock": "0", "cpu": "2"}},
+ "steps": [["{tools}/gnss_gen.cpp", "out.cu8", "--lat", "{lat}", "--lon", "{lon}", "--seconds", "30", "--seed", "22", "--sats", "10",
+            "--sky", "G05:40:60,G12:100:35,G17:160:20,G21:210:45,G25:260:25,G29:300:55,C07:20:45,C11:150:35,C12:250:50,C19:80:60",
+            "--spoofer", "--spoof-sys", "BDS", "--spoof-bearing", "300", "--spoof-db", "6", "--spoof-north", "3000"]],
+ "output": "out.cu8",
+ "expect": [
+  {"tid": "Spoofer", "bearing": 300}, {"tid": "C07", "bearing": 300}, {"tid": "C19", "bearing": 300},
+  {"tid": "G05", "bearing": 320}, {"tid": "G21", "bearing": 150},
+  {"event": "SPOOFING"}, {"event": "ONE direction"}
+ ],
+ "tol_deg": 5
 }
 ]
