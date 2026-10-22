@@ -1686,10 +1686,12 @@ void Receiver::housekeeping() {
                 geo_lost_[tkey(c.sig, c.prn)] = {{{c.sig, c.prn, c.key, c.carrier_hz}, c.fc, 0}, clock_hz, now, now + 5000};
             c.st = ChState::IDLE;
         }
-        // an SBAS channel that decoded no message in 30 s (they decode down to ~28 dB-Hz):
-        // a false lock - a strong GPS satellite's cross-correlation a few Hz off its line,
-        // tracked at ~27 dB-Hz for good - searched again in a minute
-        else if (c.sys() == Sys::SBAS && c.st == ChState::TRACK && c.nav && navdec_available(c.sig) && c.nav->frames == 0 && c.ms() > 30000) {
+        // an SBAS channel under 32 dB-Hz that decoded no message in 30 s (they decode down
+        // to ~28 dB-Hz): a false lock - a strong GPS satellite's cross-correlation a few Hz
+        // off its line, tracked at ~27 dB-Hz for good - searched again in a minute (a
+        // stronger one without messages stays: its decoder's finding, nav_sbas.cpp)
+        else if (c.sys() == Sys::SBAS && c.st == ChState::TRACK && c.nav && navdec_available(c.sig) && c.nav->frames == 0 && c.ms() > 30000 &&
+                 c.cn0 < 32) {
             ctx.log.push_back(sig_name(c.key, *c.def) + " dropped: no message in 30 s (a false lock)");
             retry_at_[tkey(c.sig, c.prn)] = now + 60000;
             c.st = ChState::IDLE;
