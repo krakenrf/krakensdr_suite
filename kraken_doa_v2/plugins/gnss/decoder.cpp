@@ -32,6 +32,7 @@
 #include "kraken_plugin.hpp"
 #include "linalg.hpp"
 #include "monitor.hpp"
+#include "nav_inav.hpp"
 #include "pvt.hpp"
 #include "receiver.hpp"
 #include "signals.hpp"
@@ -181,6 +182,13 @@ public:
             rx_.max_ch = c == 0 ? 8 : c == 1 ? 12 : 16;
         } else if (key == "pos_tol") {
             spoof_.pos_tol_m = value.empty() ? 300 : std::clamp(atof(value.c_str()), 20.0, 1e6);
+        } else if (key == "osnma") {
+            rx_.ctx.state<gnss::inav::OsnmaState>().off = !(value.empty() || on);
+        } else if (key == "osnma_root") {
+            // the compiled-in operational root is overridden (or restored with ""): rebuild the engine
+            gnss::inav::OsnmaState& os = rx_.ctx.state<gnss::inav::OsnmaState>();
+            os.eng.reset();
+            os.root_hex.clear();
         }
     }
 
@@ -208,6 +216,7 @@ private:
     std::string glo_window_ = "auto";
     bool tune_asked_ = false;
     std::string signals_fact_;   // the "Signals" fact last sent
+    std::vector<std::pair<std::string, std::string>> osnma_facts_;   // the OSNMA facts (nav_inav.cpp)
     std::vector<std::vector<cf>> conj_;
     double last_out_ = -1e9, last_pvt_ = -1e9;
     bool have_fix_ = false, fix_on_map_ = false;
@@ -308,6 +317,17 @@ private:
         if (now() - last_pvt_ >= 1.0) {
             last_pvt_ = now();
             pvt();
+            update_osnma_time();
+            bool gal = false;
+            for (const auto& c : rx_.ch)
+                if (c.st != gnss::ChState::IDLE && c.sys() == gnss::Sys::GAL) gal = true;
+            gnss::inav::osnma_tick(rx_.ctx, gal, &osnma_facts_);
+            for (const auto& s : rx_.ctx.notes) host.event(s, 0.0);
+            rx_.ctx.notes.clear();
+            for (const auto& s : rx_.ctx.log) host.log(s);
+            rx_.ctx.log.clear();
+            for (const auto& h : rx_.ctx.hints) spoof_.hint(h, now());
+            rx_.ctx.hints.clear();
             spoof_.evaluate(rx_, have_fix_ ? &fix_ : nullptr, have_fix_ ? &meas_ : nullptr, station(), mon_, now(), m);
             for (const auto& e : spoof_.events) host.event(e, 0.0);
             spoof_.events.clear();
@@ -758,6 +778,28 @@ private:
             host.event("RAIM: " + gnss::sat_name(f.excluded) + fmt(" left out of the fix (residual %.0f m)", f.excluded_resid), 60);
     }
 
+    // the receiver's GST estimate for the OSNMA time-synchronisation rule: the PC clock (when
+    // pc_clock is on) or an AUTHENTICATED Galileo fix, else unknown (NaN). GST = GPS time minus
+    // the 1024-week epoch offset, with the leap seconds (GPS - UTC) for the PC clock
+    void update_osnma_time() {
+        rx_.ctx.pc_clock = pc_clock_;
+        double gst = NAN;
+        const int leap = rx_.ctx.tr.leap_known ? rx_.ctx.tr.leap : gnss::LEAP_DEFAULT;
+        if (pc_clock_) {
+            const double u = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
+            gst = u - 315964800.0 + leap - static_cast<double>(gnss::inav::GAL_GPS_WEEK_OFF) * gnss::WEEK_S;
+        } else if (have_fix_ && week_ > 0) {
+            const auto* os = rx_.ctx.find_state<gnss::inav::OsnmaState>();
+            bool gal_in_fix = false;
+            for (const auto& q : meas_)
+                if (q.sys == gnss::Sys::GAL) gal_in_fix = true;
+            if (os && os->authenticated && gal_in_fix)
+                gst = static_cast<double>(week_ - gnss::inav::GAL_GPS_WEEK_OFF) * gnss::WEEK_S + fix_.t_rx;
+        }
+        rx_.ctx.rx_gst = gst;
+        rx_.ctx.rx_gst_host = now();
+    }
+
     void outputs(int m) {
         // satellites
         std::map<int, const gnss::Meas*> mm;
@@ -969,6 +1011,7 @@ private:
             host.fact("Anti-jam", aj);
         }
         for (const auto& [k, v] : spoof_.facts()) host.fact(k, v);
+        for (const auto& [k, v] : osnma_facts_) host.fact(k, v);   // Galileo OSNMA (nav_inav.cpp)
         // jammer / spoofer talkers
         for (const auto& t : mon_.talkers()) host.talker(t);
         for (const auto& t : spoof_.talkers()) host.talker(t);
@@ -983,9 +1026,10 @@ KRAKEN_PLUGIN(GnssDecoder,
                .name = "GNSS (GPS, Galileo, BeiDou, GLONASS, QZSS, SBAS, NavIC + jamming / spoofing monitor)",
                .description = "Satellite navigation receiver on one band at a time (the Band option). L1 1575.42 MHz: GPS "
                               "L1 C/A + L1C (CNAV-2), QZSS L1 C/A, L1C/B, L1S (SLAS) and L1C, SBAS L1 messages (their "
-                              "corrections in the fix on request), BeiDou B1C (B-CNAV1), NavIC L1 SPS (NVS-01, searched "
+                              "corrections in the fix on request), Galileo E1 (I/NAV + OSNMA authentication), BeiDou "
+                              "B1C (B-CNAV1), NavIC L1 SPS (NVS-01, searched "
                               "once there is a fix); BeiDou B1I 1561.098 MHz (D1 / D2); GLONASS L1OF 1601.719 MHz (four "
-                              "FDMA channels per window); NavIC L5 1176.45 MHz. Galileo: not yet. Navigation data, a "
+                              "FDMA channels per window); NavIC L5 1176.45 MHz. Navigation data, a "
                               "position / time fix with a receiver clock per system; a DoA per satellite and per jammer "
                               "with the array; jamming (power, coherence, CW / swept / pulsed / noise; notches, nulling) "
                               "and spoofing checks (one direction for all satellites, two signals of one PRN, position / "
@@ -1018,6 +1062,14 @@ KRAKEN_PLUGIN(GnssDecoder,
                             "ionosphere grid (sbas_corr.cpp). Test mode: a GEO sending MT0 ('do not use for "
                             "safety-of-life') - SouthPAN does so in its early open service; 2 uses its corrections anyway"},
                            {"gal", "Galileo satellites", "1", "0=Off|1=On", "Search for the Galileo satellites (E1, L1 band)"},
+                           {"osnma", "Galileo OSNMA", "1", "0=Off|1=On",
+                            "Authenticate the Galileo navigation data with OSNMA (the open-service message "
+                            "authentication): the broadcast ephemerides / clock / time of each satellite are "
+                            "checked cryptographically against the compiled-in operational Merkle root. A failed "
+                            "tag or key is a strong spoofing sign"},
+                           {"osnma_root", "OSNMA Merkle root (hex)", "", "",
+                            "Override the OSNMA trust anchor with a 64-hex-digit Merkle root (a test chain's; empty "
+                            "= the operational Galileo root). The generator prints its test root in the scene's sidecar"},
                            {"bds", "BeiDou satellites", "1", "0=Off|1=On", "Search for the BeiDou satellites (B1C on L1, B1I on its own band)"},
                            {"qzss", "QZSS satellites", "1", "0=Off|1=On", "Search for the QZSS satellites (Japan's: L1 C/A or L1C/B, L1C, L1S)"},
                            {"l1c", "L1C signals", "1", "0=Off|1=On",
