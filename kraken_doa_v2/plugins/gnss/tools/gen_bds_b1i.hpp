@@ -148,7 +148,8 @@ struct B1iSat : SatGenOf<B1iSat> {
         }
     }
     std::string truth() const override {
-        return std::string(", \"message\": \"") + (geo ? "D2\", \"geo\": true" : "D1\"") + ", \"prn\": " + std::to_string(prn);
+        return std::string(", \"message\": \"") + (geo ? "D2\", \"geo\": true" : "D1\"") + ", \"prn\": " + std::to_string(prn) +
+               ", \"eph\": \"" + b1i::fields_text(msg.eph, msg.iono) + "\"";
     }
 };
 

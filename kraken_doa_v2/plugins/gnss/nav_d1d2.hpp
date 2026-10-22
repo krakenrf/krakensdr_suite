@@ -13,6 +13,7 @@
 #include "eph.hpp"
 
 #include <cstdint>
+#include <string>
 
 namespace gnss {
 namespace b1i {
@@ -97,6 +98,10 @@ Eph to_eph(const Ephem& e, int key, bool geo);
 Eph alm_to_eph(const Alm& a, int key, bool geo, int week);
 // URA bound (m) of URAI N (Table 5-4); NAN for N = 15 (no prediction)
 double ura_m(int urai);
+// the ephemeris + ionosphere fields as the message carries them (integers, the
+// ICD's order of D1 subframes 1-3, comma-separated): the decoder's debug log
+// and the generator's sidecar, for a field-by-field comparison in tests
+std::string fields_text(const Ephem& e, const Iono& io);
 
 // The ionospheric delay on B1I (s) for a receiver at lat / lon (deg), a
 // satellite at az / el (deg) and BDT seconds of week t (5.2.4.7): the vertical

@@ -428,6 +428,12 @@ int decode_subframe(const float* s, uint8_t* L, bool* hdr_clean) {
 int fraid_of(const uint8_t* L) { return static_cast<int>(bits_u(L, 15, 3)); }
 int sow_of(const uint8_t* L) { return static_cast<int>((bits_u(L, 18, 8) << 12) | bits_u(L, 30, 12)); }
 
+std::string join(const int64_t* v, int n) {
+    std::string out;
+    for (int i = 0; i < n; i++) out += (i ? "," : "") + std::to_string(v[i]);
+    return out;
+}
+
 double wrap_pos(double t, double per) {
     t = std::fmod(t, per);
     return t < 0 ? t + per : t;
@@ -867,6 +873,12 @@ private:
         if (s[TOC] != s[TOE] || s[SQRTA] == 0) return;   // (a mixed pair: RTKLIB's test too)
         const Ephem e = eph_of(s);
         Eph ne = b1i::to_eph(e, key, geo_);
+        // (the ionosphere's fields: D1 subframe 1 / D2 page 2 - in the units above)
+        if (geo_) {
+            uint64_t vi[NF] = {};
+            get_fields(D2_EPH, 2, eph_lay_[2].data(), vi);
+            for (int f = AL0; f <= BE3; f++) s[f] = sext(static_cast<Fld>(f), vi[f]);
+        }
         ne.t_complete = ctx->host_t;
         auto it = ctx->eph.find(key);
         const bool have = it != ctx->eph.end();
@@ -878,6 +890,10 @@ private:
                 it->second.t_complete = ne.t_complete;
                 return;
             }
+        }
+        // (a new / changed one only: the plugin's log tail stays readable)
+        ctx->log.push_back(sat_name(key) + ": ephemeris fields " + join(s, NEPH));
+        if (have && it->second.toe == ne.toe && it->second.iode == ne.iode) {
             eph_mismatch++;
             ctx->notes.push_back(sat_name(key) + ": ephemeris changed without a new toe / AODE (toe " +
                                  std::to_string(static_cast<int>(ne.toe)) + ")");
@@ -918,6 +934,12 @@ private:
         auto it = ctx->alm.find(k);
         if (it == ctx->alm.end()) alm_n_++;
         else e.health = it->second.health;
+        if (it == ctx->alm.end() || it->second.toe != e.toe) {
+            char b[160];
+            snprintf(b, sizeof b, "%s: almanac of %s (toa %.0f s, sqrt(A) %.3f, e %.5f, i %.3f deg)", sat_name(key).c_str(),
+                     sat_name(k).c_str(), e.toe, e.sqrta, e.e, e.i0 * 180 / PI);
+            ctx->log.push_back(b);
+        }
         ctx->alm[k] = e;
     }
     void health_page(const uint8_t* L, int first, int n, bool with_toa) {
@@ -947,6 +969,11 @@ private:
         const double a0 = phys(A0GPS, sext(A0GPS, v[A0GPS])), a1 = phys(A1GPS, sext(A1GPS, v[A1GPS]));
         // ("not broadcast temporarily", 5.2.4.19: zero - the fix's inter-system bias absorbs it)
         if (a0 == 0 && a1 == 0) return;
+        if (!ctx->tr.bdgp || ctx->tr.bdgp_a0 != a0) {
+            char b[120];
+            snprintf(b, sizeof b, "%s: BDT - GPST = 14 s %+.1f ns (A1 %+.2f ns/s)", sat_name(key).c_str(), a0 * 1e9, a1 * 1e9);
+            ctx->notes.push_back(b);
+        }
         ctx->tr.bdgp = true;
         ctx->tr.bdgp_a0 = a0;
         ctx->tr.bdgp_a1 = a1;
@@ -957,6 +984,13 @@ private:
         const int dtls = static_cast<int>(sext(DTLS, v[DTLS]));
         // GPS - UTC = (BDT - UTC) + 14 s; a GPS satellite's own page 18 says the same
         if (dtls < 0 || dtls > 60) return;
+        if (!ctx->tr.leap_known || ctx->tr.leap != dtls + 14) {
+            char b[160];
+            snprintf(b, sizeof b, "%s: BDT - UTC %d s (GPS - UTC %d s), leap second week %d (mod 256) day %d -> %d s, A0 %.1f ns",
+                     sat_name(key).c_str(), dtls, dtls + 14, static_cast<int>(v[WNLSF]), static_cast<int>(v[DNLS]),
+                     static_cast<int>(sext(DTLSF, v[DTLSF])), phys(A0UTC, sext(A0UTC, v[A0UTC])) * 1e9);
+            ctx->notes.push_back(b);
+        }
         ctx->tr.leap = dtls + 14;
         ctx->tr.leap_known = true;
     }
@@ -1272,6 +1306,13 @@ Iono quantised(const Iono& io) {
     Iono q = iono_of(v);
     q.ok = io.ok;
     return q;
+}
+
+std::string fields_text(const Ephem& e, const Iono& io) {
+    using namespace nav_d1d2_impl;
+    int64_t v[NF] = {};
+    eph_raw(e, io, v);
+    return join(v, NEPH);
 }
 
 double ura_m(int urai) {

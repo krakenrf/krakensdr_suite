@@ -125,5 +125,43 @@
   {"event": "SPOOFING"}, {"event": "from the station's location"}
  ],
  "tol_deg": 5
+},
+{
+ "id": "gnss-bds-b1i-sky",
+ "title": "BeiDou B1I: eight satellites (MEO, IGSO, GEO), a fix",
+ "description": "tools/gnss_gen.cpp (gen_bds_b1i.hpp), 32 s looped, the B1I band (1561.098 MHz): six D1 satellites (MEO C19 az 40 el 50, C22 150/35, C35 200/45, C42 80/52, C27 250/20; IGSO C08 300/40, 40-46 dB-Hz, the NH code) and two GEOs with the 500 bit/s D2 message (C01 at azimuth 311, C04 at 338 - their elevations follow from the station's latitude; from the northern hemisphere no GEO stands there and they are left out). Real D1 / D2 navigation messages. Expect every satellite acquired within ~2 s, the NH code synchronised on the D1 satellites, a talker per satellite at its bearing (array-relative = 360 - azimuth), the D1 ephemerides ~20 s in and a 3D BeiDou-only fix at the station's location, the GEOs' ephemerides (10 D2 pages) ~30 s in. The loop restarts BeiDou time: every satellite is lost and found again.",
+ "rf_hz": 1561098000.0,
+ "tuner_offset_hz": 0,
+ "seconds": 32,
+ "vfo": {"bw_khz": 2400, "opts": {"pc_clock": "0", "band": "B1I"}},
+ "steps": [["{tools}/gnss_gen.cpp", "out.cu8", "--band", "B1I", "--lat", "{lat}", "--lon", "{lon}", "--seconds", "32", "--seed", "21",
+            "--week", "2441", "--tow", "180012", "--sats", "12",
+            "--sky", "C19:40:50:46,C22:150:35:43,C35:200:45:45,C42:80:52:44,C27:250:20:40,C08:300:40:42,C01:311:34:44,C04:338:47:46"]],
+ "output": "out.cu8",
+ "expect": [
+  {"tid": "C19", "bearing": 320}, {"tid": "C22", "bearing": 210}, {"tid": "C35", "bearing": 160},
+  {"tid": "C42", "bearing": 280}, {"tid": "C27", "bearing": 110}, {"tid": "C08", "bearing": 60},
+  {"event": "First fix"}
+ ],
+ "tol_deg": 5
+},
+{
+ "id": "gnss-bds-b1i-spoofer",
+ "title": "BeiDou B1I: a BeiDou spoofer on the ground (+6 dB, a position 3 km away)",
+ "description": "tools/gnss_gen.cpp, 32 s looped, the B1I band: the satellites of gnss-bds-b1i-sky and a transmitter at bearing 300 (on the horizon) sending every BeiDou PRN 6 dB stronger, as received 3 km north of the station (--spoof-sys BDS). Expect within seconds '⚠ SPOOFING SIGN: ... arrive from ONE direction', the 'Spoofer' talker and every satellite at 300, second signals of PRNs (the genuine ones), uniform C/N0, a weak coherent in-band signal from 300, and after the fix (~21 s) 'the fix is 3.0 km from the station's location'.",
+ "rf_hz": 1561098000.0,
+ "tuner_offset_hz": 0,
+ "seconds": 32,
+ "vfo": {"bw_khz": 2400, "opts": {"pc_clock": "0", "band": "B1I"}},
+ "steps": [["{tools}/gnss_gen.cpp", "out.cu8", "--band", "B1I", "--lat", "{lat}", "--lon", "{lon}", "--seconds", "32", "--seed", "21",
+            "--week", "2441", "--tow", "180012", "--sats", "12",
+            "--sky", "C19:40:50:46,C22:150:35:43,C35:200:45:45,C42:80:52:44,C27:250:20:40,C08:300:40:42,C01:311:34:44,C04:338:47:46",
+            "--spoofer", "--spoof-sys", "BDS", "--spoof-bearing", "300", "--spoof-db", "6", "--spoof-north", "3000"]],
+ "output": "out.cu8",
+ "expect": [
+  {"tid": "Spoofer", "bearing": 300}, {"tid": "C19", "bearing": 300}, {"tid": "C22", "bearing": 300},
+  {"event": "SPOOFING"}, {"event": "from the station's location"}
+ ],
+ "tol_deg": 5
 }
 ]
