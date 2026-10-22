@@ -374,6 +374,7 @@ private:
         double fc = 0, until = 0;   // REACQ: its carrier when lost, how long it is searched for
         bool aided = false;
         int aid = 0;                // aid_of's: 1 its orbit, 2 the same satellite on another signal
+        bool wide = false;          // SECOND of an FDMA channel: its whole Doppler range (centre, span)
     };
     Job job_;
     // the cross-correlation estimates' sampled codes (one period at FS, the loops' component)

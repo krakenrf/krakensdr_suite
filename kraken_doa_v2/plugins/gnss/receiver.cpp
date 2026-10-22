@@ -1981,17 +1981,31 @@ void Receiver::acquisition_multi(double now) {
             second_rr_ += c != nullptr;
             second_next_ms_ = now + SECOND_EVERY_MS;
         } else {
-            const int K = std::max(1, 20 / c->pms);
-            const double cost = Acquirer::cost(K, 1500, 1, period_samples(*c->def), Acquirer::components(c->sig));
+            // an FDMA channel (GLONASS: every satellite the same code, k shared by antipodal
+            // satellites that are never in view together - a second signal on k at any Doppler
+            // is a spoofer's): every other round its whole Doppler range, as the passes search
+            // it, in 10 ms (about the narrow search's cost)
+            size_t n = 0;
+            for (const auto& q : ch) n += q.st == ChState::TRACK && q.def->in_pvt && q.cn0 > 30;
+            const bool wide = c->def->fdma_step_hz != 0 && n && (second_rr_ / n) % 2 == 1;
+            const Target tc{c->sig, c->prn, c->key, c->carrier_hz};
+            const int K = std::max(1, (wide ? 10 : 20) / c->pms);
+            const double span = wide ? span0 : 1500;
+            const double cost = Acquirer::cost(K, span, 1, period_samples(*c->def), Acquirer::components(c->sig));
             if (take(*L2, cost)) {
                 second_rr_++;
                 second_next_ms_ = now + SECOND_EVERY_MS;
                 job_ = Job{};
                 job_.kind = Job::SECOND;
-                job_.t = {c->sig, c->prn, c->key, c->carrier_hz};
+                job_.t = tc;
                 job_.lead = L2->lead;
                 job_.K = K;
                 job_.cost = cost;
+                job_.wide = wide;
+                if (wide) {
+                    job_.centre = centre_of(tc);
+                    job_.span = span;
+                }
                 return;
             }
         }
@@ -2107,7 +2121,8 @@ void Receiver::run_job() {
         const double x = c->t_epoch - static_cast<double>(acq_t0_);
         const double code0 = x - std::floor(x / Ls) * Ls;
         AcqResult r;
-        acq_.search(c->sig, c->prn, acq_buf_.data(), job_.K, c->fc, 1500, &r, code0, 4.0);
+        if (job_.wide) acq_.search(c->sig, c->prn, acq_buf_.data(), job_.K, job_.centre, job_.span, &r, code0, 4.0);
+        else acq_.search(c->sig, c->prn, acq_buf_.data(), job_.K, c->fc, 1500, &r, code0, 4.0);
         Second s;
         s.key = c->key;
         s.sig = c->sig;
