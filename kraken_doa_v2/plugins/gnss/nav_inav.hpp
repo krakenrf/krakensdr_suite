@@ -17,6 +17,7 @@
 
 #include <array>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -96,11 +97,16 @@ bool decode_word5(const uint8_t w5[128], Ephem* e, Iono* io);   // BGD / health 
 bool decode_word6(const uint8_t w6[128], Utc* u, int* tow);
 bool decode_word10(const uint8_t w10[128], Ggto* g);
 bool decode_word0(const uint8_t w0[128], int* wn, int* tow);    // spare word: GST when time field = '10'
+// the almanac (Table 39): SV1 = words 7 + 8 of a sub-frame, SV2 = word 8 + word 9 of the NEXT
+// sub-frame, SV3 = words 9 + 10 of that one (t0a / WNa: SV1 from word 7, SV2 and SV3 from word 9).
+// decode_alm_sv(1 | 2 | 3, the pair's earlier word, the later, a): false unless the types and the
+// pair's IODa fit. decode_alm: the four words of ONE batch (7 + 8 and the 9 + 10 after them)
+bool decode_alm_sv(int sv, const uint8_t wa[128], const uint8_t wb[128], Alm* a);
 bool decode_alm(const uint8_t w7[128], const uint8_t w8[128], const uint8_t w9[128], const uint8_t w10[128], Alm a[3]);
 int word_type(const uint8_t w[128]);
 
 // the Eph (eph.hpp) the ephemeris flies (Galileo Kepler constants; the E1 user's
-// BGD(E1,E5b) as tgd); week = the GPS week of toe
+// BGD(E1,E5b) as tgd); week = the GST week of toe (Eph::week: the system's own)
 Eph to_eph(const Ephem& e, int key, int gal_week);
 // the Eph of an almanac satellite (the aided acquisition); gal_week = the week t0a is in
 Eph alm_to_eph(const Alm& a, int key, int gal_week);
@@ -109,25 +115,52 @@ Eph alm_to_eph(const Alm& a, int key, int gal_week);
 // comparison with the generator (the decoder's debug log, the sidecar's "eph")
 std::string fields_text(const Ephem& e);
 
-// ---- OSNMA receiver state: one osnma::Engine per NavCtx (ctx->state<OsnmaState>()),
-// fed by every E1-B channel's Inav decoder, read by the fix / the spoofing checks ----
+// ---- OSNMA receiver state: one osnma::Engine per NavCtx (osnma_state(ctx): a KEPT state - a
+// receiver reset, a retune, keeps the public key / TESLA chain learnt, which another DSM-PKR
+// renews only every few hours), fed by every E1-B channel's Inav decoder, read by the fix /
+// the spoofing checks ----
 struct OsnmaState {
-    std::unique_ptr<osnma::Engine> eng;   // built on first use (reads the osnma_root option)
-    bool off = false;                     // osnma option 0: not run
-    std::string root_hex;                 // the root it was built with ("" = compiled-in operational)
-    bool authenticated = false;           // at least one satellite's ADKD-0 data is authenticated now
-    int sv_auth = 0;                      // satellites authenticated in the last 10 min (a fact)
-    int64_t last_sf = -1;                 // its newest processed sub-frame (GST)
+    std::unique_ptr<osnma::Engine> eng;   // built on first use from the osnma_root option
+    std::string root_opt;                 // the osnma_root option it was built with
+    std::vector<std::string> roots_hex;   // its Merkle roots ([0] = the compiled-in operational one)
+    std::map<std::string, int> pkid_floor;   // root (hex) -> the PKID in force when an engine was replaced
+    bool authenticated = false;           // a satellite's navigation data in use is authenticated now
+    int sv_auth = 0;                      // ... how many (the decoders' verdicts, a fact)
+    int64_t last_sf = -1;                 // the engine's newest processed sub-frame (GST)
+    // the decoders' verdicts: PRN -> (auth +1 / 0 / -1, the Host time it was given)
+    std::map<int, std::pair<int, double>> sat_auth;
+    // osnma_tick's bookkeeping for the "absent" sign and the held findings
+    int64_t sf_prev = -1;
+    double sf_t = -1e9;                   // when a new sub-frame was last processed
+    int no_osnma_sfs = 0;                 // processed sub-frames in a row without OSNMA
+    double chain_t = -1;                  // since when the broadcast chain is in force
+    double seen_t = -1e9;                 // OSNMA last received in force
+    double auth_t = -1e9;                 // a satellite last authenticated
+    double repeat_note_t = -1e9;          // the last "still broadcast" note
+    bool nmt_noted = false;
+    struct Held {
+        std::string check;
+        int key = 0, weight = 0;
+        std::string text;
+        double until = 0;
+    };
+    std::vector<Held> held;               // findings kept alive (a failure seen once a sub-frame / once)
     OsnmaState();
     ~OsnmaState();
 };
+OsnmaState& osnma_state(NavCtx& ctx);
+const OsnmaState* find_osnma(const NavCtx& ctx);
+bool osnma_off(const NavCtx& ctx);   // the osnma option is 0
+// the osnma_root option changed (ctx.opt holds the new value): the engine is rebuilt with the new
+// roots at the next page, the PKID in force kept as its root's floor ([RG] 4.2.2)
+void osnma_root_changed(NavCtx& ctx);
 
 // Drain the OSNMA engine's events (-> ctx->notes), its spoofing findings (-> ctx->hints,
-// weighted: a failed tag / key is strong), and refresh the facts snapshot (`facts` <- the
-// "OSNMA" lines). Call once per second from decoder.cpp; a no-op without an engine. `galileo`
-// = Galileo satellites are tracked; `authed_any` = any satellite authenticated now (an
-// "OSNMA expected but absent" hint when Galileo is tracked, OSNMA was broadcast and nothing
-// authenticates).
+// weighted: a failed tag / key / DSM is strong, held while the failure recurs), and refresh
+// the facts snapshot (`facts` <- the "OSNMA" lines). Call once per second from decoder.cpp; a
+// no-op without an engine. `galileo` = Galileo satellites are tracked: an "OSNMA absent" sign
+// when, with a usable receiver time, OSNMA is broadcast but nothing authenticates for minutes,
+// or OSNMA received before is gone from every satellite.
 void osnma_tick(NavCtx& ctx, bool galileo, std::vector<std::pair<std::string, std::string>>* facts);
 
 }  // namespace inav

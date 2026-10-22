@@ -83,7 +83,9 @@ struct SpoofHint {
 // .cpp, so one used by two files (nav_sbas.cpp's decoder and the MeasCorrReg
 // that reads it in sbas_corr.cpp) goes into a header of the module's own in a
 // named namespace (sbas.hpp: namespace gnss::sbas { struct State { ... }; });
-// one file's own may stay file-local
+// one file's own may stay file-local. State a new decoder run must NOT lose -
+// keys learnt from a message sent once in hours (Galileo OSNMA's public key and
+// TESLA chain: a DSM-PKR every ~6 h) - is kept_state<T>() instead: reset() keeps it
 struct NavCtx {
     std::map<int, Eph> eph;            // the latest complete ephemeris per satellite key (kept across losses)
     // almanacs (or any reduced orbit: Kepler / STATE; GLONASS's as Kepler elements
@@ -109,25 +111,31 @@ struct NavCtx {
     // a module's own switches (SBAS: sbas_corr) - kept by reset()
     std::map<std::string, std::string> opt;
     // the receiver's OWN GST estimate for the Galileo OSNMA time-synchronisation rule (seconds;
-    // NaN = unknown): only the PC clock (when pc_clock is on) or an AUTHENTICATED Galileo fix may
-    // set it (decoder.cpp fills it each second); rx_gst_host = the Host::time() it is valid at,
-    // pc_clock = the plugin's option. Kept across reset() (a setting, not learnt state), like opt
+    // NaN = unknown): the PC clock (pc_clock on), an AUTHENTICATED Galileo fix, or with
+    // osnma_cold_start the receiver's own decoded time (decoder.cpp fills it each second);
+    // rx_gst_host = the Host::time() it is valid at
     double rx_gst = std::numeric_limits<double>::quiet_NaN();
     double rx_gst_host = 0;
-    bool pc_clock = false;
     // a module's shared state (see above)
     template <class T>
     T& state() {
-        std::shared_ptr<void>& p = ext_[std::type_index(typeid(T))];
-        if (!p) p = std::make_shared<T>();
-        return *static_cast<T*>(p.get());
+        return get<T>(ext_);
     }
     template <class T>
     const T* find_state() const {
-        auto it = ext_.find(std::type_index(typeid(T)));
-        return it == ext_.end() ? nullptr : static_cast<const T*>(it->second.get());
+        return find<T>(ext_);
     }
-    // a new decoder run (the receiver's reset): notes / log / hints are left to be taken
+    // ... and one reset() keeps (see above)
+    template <class T>
+    T& kept_state() {
+        return get<T>(kept_);
+    }
+    template <class T>
+    const T* find_kept_state() const {
+        return find<T>(kept_);
+    }
+    // a new decoder run (the receiver's reset): notes / log / hints are left to be taken,
+    // opt / rx_gst and the kept states stay
     void reset() {
         eph.clear();
         alm.clear();
@@ -138,7 +146,19 @@ struct NavCtx {
     }
 
 private:
-    std::map<std::type_index, std::shared_ptr<void>> ext_;
+    using States = std::map<std::type_index, std::shared_ptr<void>>;
+    States ext_, kept_;
+    template <class T>
+    static T& get(States& m) {
+        std::shared_ptr<void>& p = m[std::type_index(typeid(T))];
+        if (!p) p = std::make_shared<T>();
+        return *static_cast<T*>(p.get());
+    }
+    template <class T>
+    static const T* find(const States& m) {
+        auto it = m.find(std::type_index(typeid(T)));
+        return it == m.end() ? nullptr : static_cast<const T*>(it->second.get());
+    }
 };
 
 class NavDec {

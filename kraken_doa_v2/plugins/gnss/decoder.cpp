@@ -184,13 +184,10 @@ public:
             rx_.max_ch = c == 0 ? 8 : c == 1 ? 12 : 16;
         } else if (key == "pos_tol") {
             spoof_.pos_tol_m = value.empty() ? 300 : std::clamp(atof(value.c_str()), 20.0, 1e6);
-        } else if (key == "osnma") {
-            rx_.ctx.state<gnss::inav::OsnmaState>().off = !(value.empty() || on);
         } else if (key == "osnma_root") {
-            // the compiled-in operational root is overridden (or restored with ""): rebuild the engine
-            gnss::inav::OsnmaState& os = rx_.ctx.state<gnss::inav::OsnmaState>();
-            os.eng.reset();
-            os.root_hex.clear();
+            // other roots beside the compiled-in operational one: the engine rebuilt with them
+            // (osnma itself is read from NavCtx::opt - kept across a reset, like the engine)
+            gnss::inav::osnma_root_changed(rx_.ctx);
         }
     }
 
@@ -811,14 +808,13 @@ private:
     // pc_clock is on) or an AUTHENTICATED Galileo fix, else unknown (NaN). GST = GPS time minus
     // the 1024-week epoch offset, with the leap seconds (GPS - UTC) for the PC clock
     void update_osnma_time() {
-        rx_.ctx.pc_clock = pc_clock_;
-        double gst = NAN;
+        double gst = NAN, at = now();
         const int leap = rx_.ctx.tr.leap_known ? rx_.ctx.tr.leap : gnss::LEAP_DEFAULT;
         if (pc_clock_) {
             const double u = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
             gst = u - 315964800.0 + leap - static_cast<double>(gnss::inav::GAL_GPS_WEEK_OFF) * gnss::WEEK_S;
         } else if (have_fix_ && week_ > 0) {
-            const auto* os = rx_.ctx.find_state<gnss::inav::OsnmaState>();
+            const auto* os = gnss::inav::find_osnma(rx_.ctx);
             bool gal_in_fix = false;
             for (const auto& q : meas_)
                 if (q.sys == gnss::Sys::GAL) gal_in_fix = true;
@@ -827,12 +823,17 @@ private:
             // OWN decoded GNSS time instead - the cold-start coarse time of a receiver with no PC
             // clock / NTP (and the only way to test OSNMA on an offline recording, whose scene time
             // is not the wall clock): a replayed signal is then not caught until a trusted clock is
-            // available. It tracks the stream exactly (rx_gst advances with host.time()).
-            if (gal_in_fix && ((os && os->authenticated) || osnma_cold_))
-                gst = static_cast<double>(week_ - gnss::inav::GAL_GPS_WEEK_OFF) * gnss::WEEK_S + fix_.t_rx;
+            // available. The fix's time is that of ITS receive sample (up to 10 s old): at = then, so
+            // rx_gst runs on with host.time() from there (it was paired with now: behind by the fix's
+            // age - the unsafe direction for TESLA). The fix past the week's turn: the next week
+            if (gal_in_fix && ((os && os->authenticated) || osnma_cold_)) {
+                const int wk = week_ + (std::isfinite(week_t_) && fix_.t_rx < week_t_ - gnss::WEEK_S / 2 ? 1 : 0);
+                gst = static_cast<double>(wk - gnss::inav::GAL_GPS_WEEK_OFF) * gnss::WEEK_S + fix_.t_rx;
+                at = rx_.time_of(fix_n_);
+            }
         }
         rx_.ctx.rx_gst = gst;
-        rx_.ctx.rx_gst_host = now();
+        rx_.ctx.rx_gst_host = at;
     }
 
     void outputs(int m) {
@@ -1114,9 +1115,11 @@ KRAKEN_PLUGIN(GnssDecoder,
                             "authentication): the broadcast ephemerides / clock / time of each satellite are "
                             "checked cryptographically against the compiled-in operational Merkle root. A failed "
                             "tag or key is a strong spoofing sign"},
-                           {"osnma_root", "OSNMA Merkle root (hex)", "", "",
-                            "Override the OSNMA trust anchor with a 64-hex-digit Merkle root (a test chain's; empty "
-                            "= the operational Galileo root). The generator prints its test root in the scene's sidecar"},
+                           {"osnma_root", "OSNMA Merkle roots (hex)", "", "",
+                            "More OSNMA trust anchors beside the compiled-in operational Galileo root: 64-hex-digit "
+                            "Merkle roots, comma-separated - the next tree's root the GSC publishes before a Merkle "
+                            "tree renewal (else OSNMA stops at the renewal), or a test chain's (the generator prints "
+                            "its test root in the scene's sidecar)"},
                            {"bds", "BeiDou satellites", "1", "0=Off|1=On", "Search for the BeiDou satellites (B1C on L1, B1I on its own band)"},
                            {"qzss", "QZSS satellites", "1", "0=Off|1=On", "Search for the QZSS satellites (Japan's: L1 C/A or L1C/B, L1C, L1S)"},
                            {"l1c", "L1C signals", "1", "0=Off|1=On",
