@@ -270,6 +270,7 @@ private:
         const double rf = host.rf_hz();
         rx_.set_band(rf, sys_on_);
         band_tune(rf);
+        mon_.set_rf(rf);   // (the band its texts name; DME pulses only within 962-1213 MHz)
         const kp::cf* const* x = x0;
         std::vector<const kp::cf*> ptrs;
         if (host.rf_inverted()) {
@@ -890,7 +891,8 @@ private:
             if (week_ > 0) {
                 // (the fix past the week's turn since the decoder's frame: the next week)
                 const int wk = week_ + (std::isfinite(week_t_) && f.t_rx < week_t_ - gnss::WEEK_S / 2 ? 1 : 0);
-                // (GPS's page 18; else another system's UTC parameters - BeiDou's BDT - UTC + 14 s - in TimeRefs)
+                // (GPS's page 18; else another system's UTC parameters in TimeRefs - BeiDou's BDT - UTC +
+                // 14 s, NavIC MT9 / MT26, QZSS's page ...)
                 const bool lk = rx_.ctx.iu.utc || rx_.ctx.tr.leap_known;
                 const int leap = rx_.ctx.iu.utc ? rx_.ctx.iu.dtls : lk ? rx_.ctx.tr.leap : gnss::LEAP_DEFAULT;
                 host.fact("GPS time", gps_utc(wk, f.t_rx, leap) + " UTC" + fmt(" (week %.0f", wk) + fmt(", TOW %.1f s)", f.t_rx) +

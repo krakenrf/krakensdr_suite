@@ -2,6 +2,7 @@
 
 #include "monitor.hpp"
 #include "linalg.hpp"
+#include "signals.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -21,6 +22,12 @@ std::string fmt(const char* f, double v) {
     return b;
 }
 double db(double x) { return 10 * std::log10(std::max(x, 1e-30)); }
+// the DME stations' channels: their replies sit on whole MHz (962-1213) - "1176 MHz", "1176 / 1177 MHz"
+std::string dme_carriers(const Interference& s) {
+    std::string t;
+    for (const auto& d : s.dmes) t += (t.empty() ? "" : " / ") + fmt("%.0f", d.mhz);
+    return t.empty() ? std::string("?") : t + " MHz";
+}
 constexpr double CLIP = 0.98;          // |I| or |Q| of a clipped 8-bit sample (the input's +-1 scale)
 constexpr double LINE_DB = 12;         // a spectrum bin this far over the floor = a line
 constexpr double ENV_RATIO = 5;        // envelope spectrum peak / median = periodic pulses
@@ -79,6 +86,7 @@ void Monitor::reset_window() {
     sweep_acc_ = sweep_w_ = 0;
     dme_pulses_ = dme_x_ = dme_y_ = 0;
     dme_peak_ = 0;
+    dme_p_.clear();
     win_samples_ = 0;
     for (auto& R : line_R_) std::fill(R.begin(), R.end(), cd(0));
 }
@@ -201,7 +209,8 @@ void Monitor::feed(const cf* const* x, int m, size_t n, bool cal, double t, uint
     // half-amplitude width - a strong one stays over 3x the mean power for < 8 us - 12 us
     // apart in X mode, 30 us in Y; a pair stands apart from the pulse before it): the
     // strong pulses of antenna 0 and how many of them pair so (evaluate() decides)
-    {
+    // (only where the band holds DME: 962-1213 MHz)
+    if (dme_band()) {
         const double mean = np_ > 0 ? p2_ / np_ : 0;
         for (size_t i = 0; i < n && mean > 0; i++) {
             if (std::norm(x0[i]) < 8 * mean) continue;
@@ -209,6 +218,21 @@ void Monitor::feed(const cf* const* x, int m, size_t n, bool cal, double t, uint
             for (; j < n && std::norm(x0[j]) >= 3 * mean; j++)
                 if (std::norm(x0[j]) > std::norm(x0[pk])) pk = j;
             if (j - i <= 20) {
+                // its carrier and every antenna's covariance from its strong core (samples over 8x
+                // the mean): a DME station is told apart by its carrier, its bearing from the cores
+                if (dme_p_.size() < 8000) {
+                    DmePulse p;
+                    p.R.assign(static_cast<size_t>(m_ * m_), 0.0);
+                    cd rot = 0;
+                    for (size_t q = i; q < j; q++) {
+                        if (std::norm(x0[q]) < 8 * mean) continue;
+                        if (q > i) rot += cd(cmul(x0[q], std::conj(x0[q - 1])));
+                        for (int a = 0; a < m_; a++)
+                            for (int b = 0; b < m_; b++) p.R[static_cast<size_t>(a * m_ + b)] += cd(x[a][q]) * std::conj(cd(x[b][q]));
+                    }
+                    p.f = std::arg(rot) / (2 * M_PI) * FS;
+                    dme_p_.push_back(std::move(p));
+                }
                 const uint64_t pa = abs + pk;
                 const double sp = static_cast<double>(pa - dme_last_), before = static_cast<double>(dme_last_ - dme_prev_);
                 if (dme_last_ && before > 2.2 * sp) {
@@ -293,6 +317,7 @@ void Monitor::evaluate() {
     const double P = np_ > 0 ? p2_ / np_ : 0;
     s.kurt = P > 0 ? (p4_ / np_) / (P * P) : 2;
     s.clip = np_ > 0 ? clipn_ / np_ : 0;
+    s.saturated = s.clip > SATURATED;
     // coherence: eigenvalues of R normalised by the antennas' noise
     double sig2 = P;
     if (m >= 2) {
@@ -308,7 +333,8 @@ void Monitor::evaluate() {
         if (m >= 3 && lam[static_cast<size_t>(m - 2)] > 1.3 * lam[0]) noise = lam[0];
         sig2 = std::max(noise, 1e-30);
         const double l1 = lam[static_cast<size_t>(m - 1)];
-        s.coh_jn_db = db((l1 - sig2) / (m * sig2));
+        // (capped: an ADC saturated by one signal has no noise left - +302 dB was read)
+        s.coh_jn_db = std::min(JN_MAX, db((l1 - sig2) / (m * sig2)));
         int src = 0;
         for (int i = 0; i < m; i++)
             if (lam[static_cast<size_t>(i)] > 1.25 * sig2) src++;
@@ -372,7 +398,7 @@ void Monitor::evaluate() {
             }
             L.f_hz = (pk + dpk - NF / 2) * FS / NF;
             L.bw_hz = (wb - wa + 1) * FS / NF;
-            L.jn_db = db(pw / noise_band);
+            L.jn_db = std::min(JN_MAX, db(pw / noise_band));
             L.peak_db = db(ps[static_cast<size_t>(pk)] / med);
             char id[40];
             snprintf(id, sizeof id, "CW %+.0f kHz", std::round(L.f_hz / 1e3));
@@ -431,25 +457,78 @@ void Monitor::evaluate() {
         if (n >= 2) comb_span = hi - lo;
         s.lines = keep;
     }
+    // the pulses are DME / TACAN ground replies: most strong pulses in pairs 12 / 30 us
+    // apart, and the VFO's band within their 962-1213 MHz (NavIC L5's window holds 89X /
+    // 90X at 1176 / 1177 MHz, 88X / 91X just outside; on L1 such pairs are a jammer's).
+    // Aeronautical, not a jammer: the kind DME_KIND, its J/N the average power's (a CW
+    // line beside them still is one - not their own carrier's line, the pulses' spectrum
+    // peaks there: a CW talker 450 kHz under L5 was the DME)
+    const int dme_pairs = dme_x_ + dme_y_;
+    const bool dme = dme_band() && pulses && dme_pairs >= 20 && 2.0 * dme_pairs >= 0.6 * dme_pulses_;
+    if (dme) {
+        // the stations: the pulses' carriers in groups (within 20 kHz of the next; a group of
+        // >= 15 % of them is one), their cores' covariances summed - two channels in the band
+        // at once (89X + 90X) are two stations with their own bearings
+        std::vector<size_t> ix(dme_p_.size());
+        for (size_t i = 0; i < ix.size(); i++) ix[i] = i;
+        std::sort(ix.begin(), ix.end(), [&](size_t a, size_t b) { return dme_p_[a].f < dme_p_[b].f; });
+        const int need = std::max(10, static_cast<int>(0.15 * static_cast<double>(ix.size())));
+        for (size_t a = 0; a < ix.size();) {
+            size_t b = a + 1;
+            while (b < ix.size() && dme_p_[ix[b]].f - dme_p_[ix[b - 1]].f < 20e3) b++;
+            if (static_cast<int>(b - a) >= need) {
+                Interference::Dme d;
+                d.pulses = static_cast<int>(b - a);
+                d.cov.assign(static_cast<size_t>(m * m), 0.0);
+                double fs = 0;
+                for (size_t k = a; k < b; k++) {
+                    fs += dme_p_[ix[k]].f;
+                    for (size_t q = 0; q < d.cov.size() && q < dme_p_[ix[k]].R.size(); q++) d.cov[q] += dme_p_[ix[k]].R[q];
+                }
+                d.f_hz = fs / static_cast<double>(b - a);
+                d.mhz = std::round((rf_ + d.f_hz) / 1e6);
+                // (one channel's pulses split in two groups: one station)
+                bool merged = false;
+                for (auto& o : s.dmes)
+                    if (o.mhz == d.mhz) {
+                        o.f_hz = (o.f_hz * o.pulses + d.f_hz * d.pulses) / (o.pulses + d.pulses);
+                        o.pulses += d.pulses;
+                        for (size_t q = 0; q < o.cov.size(); q++) o.cov[q] += d.cov[q];
+                        merged = true;
+                    }
+                if (!merged) s.dmes.push_back(d);
+            }
+            a = b;
+        }
+        std::sort(s.dmes.begin(), s.dmes.end(), [](const Interference::Dme& a, const Interference::Dme& b) { return a.pulses > b.pulses; });
+        if (s.dmes.size() > 3) s.dmes.resize(3);
+        if (!s.dmes.empty()) s.dme_f_hz = s.dmes[0].f_hz;
+        // (their own carriers' lines: the pulses' spectrum peaks there - no CW)
+        s.lines.erase(std::remove_if(s.lines.begin(), s.lines.end(),
+                                     [&](const Line& L) {
+                                         for (const auto& d : s.dmes)
+                                             if (std::fabs(L.f_hz - d.f_hz) < 50e3) return true;
+                                         return false;
+                                     }),
+                      s.lines.end());
+    }
     if (s.lines.size() > 8) s.lines.resize(8);
     double line_jn = -99;
     for (const auto& L : s.lines) line_jn = std::max(line_jn, L.jn_db);
-    // the pulses are DME / TACAN ground replies (962-1213 MHz - in NavIC L5's window
-    // 89X / 90X at 1176 / 1177 MHz, 88X / 91X just outside): most strong pulses in pairs
-    // 12 / 30 us apart. Aeronautical, not jamming - no interference kind (a CW line beside
-    // them still is one)
-    const int dme_pairs = dme_x_ + dme_y_;
-    const bool dme = pulses && dme_pairs >= 20 && 2.0 * dme_pairs >= 0.6 * dme_pulses_;
     if (dme) {
         s.dme_pairs = dme_pairs;
         s.dme_mode = dme_x_ >= dme_y_ ? 'X' : 'Y';
         s.dme_rate = dme_pairs / std::max(1e-3, static_cast<double>(win_samples_) / FS);
         s.dme_peak_db = db(dme_peak_);
         if (!s.lines.empty() && line_jn > excess_db - 3 && line_jn > -15) s.kind = s.lines[0].bw_hz <= 5 * FS / NF ? "CW" : "narrowband";
+        else s.kind = DME_KIND;
     } else if (pulses && (std::fabs(s.sweep_mhz_us) > 0.02 || comb_span > 0.8e6 || (comb_span == 0 && s.flatness > 0.4)))
         s.kind = "swept (chirp)";
     else if (pulses) s.kind = "pulsed";
-    else if (!s.lines.empty() && line_jn > excess_db - 3 && line_jn > -15) s.kind = s.lines[0].bw_hz <= 5 * FS / NF ? "CW" : "narrowband";
+    // (a saturated ADC: the J/N readings are capped, the lines' own their clipping's harmonics -
+    // a line is what saturates it: a clipped CW read as an "in-band signal")
+    else if (!s.lines.empty() && ((line_jn > excess_db - 3 && line_jn > -15) || s.saturated))
+        s.kind = s.lines[0].bw_hz <= 5 * FS / NF ? "CW" : "narrowband";
     else if (excess_db > 0 && s.flatness > 0.5) s.kind = "wideband noise";
     else if (excess_db > -6) s.kind = "in-band signal";
     s.jn_db = std::max(excess_db, line_jn);
@@ -465,13 +544,21 @@ void Monitor::evaluate() {
     } else {
         kind_n_ = 0;
     }
-    // events: start / end of the interference
+    // events: start / end of the interference (DME: one event, below)
+    const std::string band = band_name();
     if (!s.kind.empty()) {
         if (since_ < 0) {
             since_ = t_now_;
-            char b[200];
-            snprintf(b, sizeof b, "%s in the GPS band: %s, J/N %+.1f dB%s", s.jn_db >= 10 ? "⚠ JAMMING" : "Interference",
-                     s.kind.c_str(), s.jn_db, s.lines.empty() ? "" : (" (" + s.lines[0].id + ")").c_str());
+            char b[260];
+            if (s.kind != DME_KIND)
+                snprintf(b, sizeof b, "%s in the %s: %s, J/N %+.1f dB%s%s", s.jn_db >= 10 ? "⚠ JAMMING" : "Interference", band.c_str(),
+                         s.kind.c_str(), s.jn_db, s.lines.empty() ? "" : (" (" + s.lines[0].id + ")").c_str(),
+                         s.saturated ? " - the receiver is SATURATED (lower the gain): the J/N is a lower bound" : "");
+            else
+                snprintf(b, sizeof b, "Interference in the %s: DME/TACAN pulses (%c channel%s %s: pairs %d us apart, ~%.0f pairs / s, up to "
+                                      "%+.0f dB, J/N %+.1f dB averaged) - aeronautical replies, not a jammer",
+                         band.c_str(), s.dme_mode, s.dmes.size() > 1 ? "s" : "", dme_carriers(s).c_str(), s.dme_mode == 'X' ? 12 : 30,
+                         s.dme_rate, s.dme_peak_db, s.jn_db);
             events.push_back(b);
         } else if (s.kind != last_kind_ && !last_kind_.empty()) {
             events.push_back("Interference now " + s.kind + fmt(", J/N %+.1f dB", s.jn_db));
@@ -483,15 +570,17 @@ void Monitor::evaluate() {
         since_ = -1;
         last_kind_.clear();
     }
+    // (DME beside a CW line - the kind is the line's: the pulses told once on their own)
     if (dme) {
-        if (dme_since_ < 0) {
+        if (dme_since_ < 0 && s.kind != DME_KIND) {
             char b[200];
-            snprintf(b, sizeof b, "DME/TACAN pulses in the band (%c channel: pairs %d us apart, ~%.0f pairs / s, up to %+.0f dB) - "
-                                  "aeronautical replies, not jamming",
-                     s.dme_mode, s.dme_mode == 'X' ? 12 : 30, s.dme_rate, s.dme_peak_db);
+            snprintf(b, sizeof b, "DME/TACAN pulses in the %s (%c channel%s %s: pairs %d us apart, ~%.0f pairs / s, up to %+.0f dB) - "
+                                  "aeronautical replies, not a jammer",
+                     band.c_str(), s.dme_mode, s.dmes.size() > 1 ? "s" : "", dme_carriers(s).c_str(), s.dme_mode == 'X' ? 12 : 30,
+                     s.dme_rate, s.dme_peak_db);
             events.push_back(b);
-            dme_since_ = t_now_;
         }
+        if (dme_since_ < 0) dme_since_ = t_now_;
         dme_seen_ = t_now_;
     } else if (dme_since_ >= 0 && t_now_ - dme_seen_ > 10) {
         dme_since_ = -1;
@@ -499,18 +588,22 @@ void Monitor::evaluate() {
     // talkers: the coherent source (its covariance), and each line with one
     if (m >= 2) {
         const double a = std::max(t_win_, t_now_ - 0.24), e = t_now_;
-        if (dme && s.kind.empty() && s.coh_jn_db > -10) {   // the DME station's bearing
+        // each DME station's bearing (by its channel: "DME/TACAN 1176 MHz"), from its pulses' cores
+        for (const auto& d : s.dmes) {
+            if (!dme || d.cov.size() != R.size()) continue;
             kp::Talker t;
-            t.id = "DME/TACAN";
-            t.label = std::string("DME/TACAN ") + s.dme_mode + fmt(" · J/N %+.0f dB", s.coh_jn_db);
+            t.id = fmt("DME/TACAN %.0f MHz", d.mhz);
+            t.label = std::string("DME/TACAN ") + s.dme_mode + fmt(" · peaks %+.0f dB", s.dme_peak_db);
             t.start_s = a;
             t.end_s = e;
             t.packet = true;
+            t.freq_hz = d.f_hz;
+            t.bw_hz = 300e3;
             t.avg_s = 3;
             t.keep_s = 1800;
             t.m = m;
-            t.cov.resize(R.size());
-            for (size_t i = 0; i < R.size(); i++) t.cov[i] = kp::cf(static_cast<float>(R[i].real()), static_cast<float>(R[i].imag()));
+            t.cov.resize(d.cov.size());
+            for (size_t i = 0; i < d.cov.size(); i++) t.cov[i] = kp::cf(static_cast<float>(d.cov[i].real()), static_cast<float>(d.cov[i].imag()));
             pending_.push_back(t);
         }
         if (s.coh_jn_db > -10 && (s.kind == "swept (chirp)" || s.kind == "pulsed" || s.kind == "wideband noise" ||
@@ -582,14 +675,15 @@ std::vector<std::pair<std::string, std::string>> Monitor::facts(int m) const {
     std::string intf;
     if (s.kind.empty()) {
         intf = "none";
-        if (s.dme_pairs) {
-            char b[160];
-            snprintf(b, sizeof b, " (DME/TACAN pulses: %c channel, ~%.0f pairs / s, up to %+.0f dB - aeronautical, not jamming)", s.dme_mode,
-                     s.dme_rate, s.dme_peak_db);
-            intf += b;
-        }
     } else {
         intf = s.kind + fmt(", J/N %+.1f dB", s.jn_db);
+        if (s.dme_pairs) {
+            char b[200];
+            snprintf(b, sizeof b, " (DME/TACAN pulses: %c channel%s %s, ~%.0f pairs / s, up to %+.0f dB - aeronautical, not a jammer)",
+                     s.dme_mode, s.dmes.size() > 1 ? "s" : "", dme_carriers(s).c_str(), s.dme_rate, s.dme_peak_db);
+            intf += b;
+        }
+        if (s.saturated) intf += " - the receiver is SATURATED (lower the gain): the J/N is a lower bound";
         if (s.kind == "swept (chirp)" || s.kind == "pulsed") {
             intf += fmt(", every %.1f us", 1e6 / std::max(1.0, s.env_f_hz));
             if (s.kind == "swept (chirp)" && std::fabs(s.sweep_mhz_us) > 0.02) intf += fmt(" (sweep %.2f MHz/us)", s.sweep_mhz_us);
@@ -630,10 +724,22 @@ bool Monitor::plot_due() {
     return true;
 }
 
+std::string Monitor::band_name() const {
+    // (L1 - or not known - keeps the GPS receiver's texts)
+    if (!std::isfinite(rf_) || std::fabs(rf_ - L1_HZ) < FS / 2) return "GPS band";
+    const Band* best = nullptr;
+    for (const Band& b : bands())
+        if (std::fabs(rf_ - b.centre_hz) < FS / 2 && (!best || std::fabs(rf_ - b.centre_hz) < std::fabs(rf_ - best->centre_hz))) best = &b;
+    if (best && std::string(best->key) == "L5") return "NavIC L5 band";
+    if (best && std::string(best->key) == "B1I") return "BeiDou B1I band";
+    if (best && std::string(best->key) == "G1") return "GLONASS G1 band";
+    return monitor_impl::fmt("%.3f MHz band", rf_ / 1e6);
+}
+
 kp::Plot Monitor::plot() const {
     using namespace monitor_impl;
     kp::Plot p;
-    p.title = "GPS band spectrum (2.4 MHz around the VFO)";
+    p.title = band_name() + " spectrum (2.4 MHz around the VFO)";
     p.x_unit = "kHz";
     p.y_unit = "dB over the floor";
     p.x0 = -FS / 2 / 1e3;

@@ -18,7 +18,9 @@
 //   sweep rate; the instantaneous frequency inside them ramps (chirp) or
 //   doesn't (pulsed)
 // - amplitude statistics (kurtosis: 2 for noise, ~1 for a CW, more for
-//   pulses) and ADC clipping
+//   pulses) and ADC clipping (over 5 %: saturated, the J/N readings capped)
+// - where the band holds DME / TACAN replies (962-1213 MHz: NavIC L5): their
+//   pulse pairs, each station by its carrier with its own covariance
 // Interference above the noise turns on the power-inversion weights (the
 // array's nulls on the jammers) for the tracking.
 
@@ -58,15 +60,30 @@ struct Interference {
     double sweep_mhz_us = 0;   // chirp rate inside the pulses (MHz / us), 0 = none seen
     double flatness = 1;       // spectral flatness (1 = white)
     std::vector<Line> lines;
-    std::string kind;          // "" none, "CW", "narrowband", "swept (chirp)", "pulsed", "wideband noise", "in-band signal"
+    std::string kind;          // "" none, "CW", "narrowband", "swept (chirp)", "pulsed", "wideband noise", "in-band signal",
+                               // DME_KIND
     double jn_db = -99;        // the interference's J/N overall (dB)
-    // DME / TACAN ground replies (pulse pairs 12 / 30 us apart): aeronautical, not jamming -
-    // its pulses are no interference "kind"; 0 pairs = none seen
+    // DME / TACAN ground replies (pulse pairs 12 / 30 us apart) - only where the VFO's band
+    // overlaps their 962-1213 MHz (NavIC L5: 89X / 90X): aeronautical, not a jammer, the kind
+    // DME_KIND (its J/N the average power's: their duty cycle is ~2 %); 0 pairs = none seen
     int dme_pairs = 0;
     char dme_mode = 0;         // 'X' / 'Y'
     double dme_rate = 0, dme_peak_db = 0;   // pairs / s, the strongest pulse over the mean power
+    double dme_f_hz = 0;       // the strongest station's carrier (Hz at baseband): its spectrum's line there is the
+                               // DME's, not a CW
+    struct Dme {
+        double f_hz = 0;       // a station's carrier (its pulses' own frequency, Hz at baseband)
+        double mhz = 0;        // its channel: the reply frequency, whole MHz (1176 = 89X)
+        int pulses = 0;
+        std::vector<cd> cov;   // m x m from its pulses' cores, every antenna (its bearing)
+    };
+    std::vector<Dme> dmes;     // the stations, most pulses first (two channels in the band: 89X + 90X)
+    bool saturated = false;    // clip > SATURATED: J/N readings are lower bounds (capped at JN_MAX)
     std::vector<cd> cov;       // m x m per sample (the latest evaluation)
 };
+constexpr const char* DME_KIND = "pulsed (DME/TACAN)";
+constexpr double JN_MAX = 60;           // dB: an ADC full of one signal reads more (a covariance without noise)
+constexpr double SATURATED = 0.05;      // samples at the ADC's rails: the receiver is saturated
 
 class Monitor {
 public:
@@ -75,6 +92,12 @@ public:
     Monitor(const Monitor&) = delete;
     Monitor& operator=(const Monitor&) = delete;
     void reset();
+    // the VFO's RF (NAN = L1): which band the texts name, whether DME pulses can be in it
+    void set_rf(double rf_hz) { rf_ = rf_hz; }
+    // the VFO's 2.4 MHz overlaps the DME / TACAN replies' 962-1213 MHz (NavIC L5's holds 89X / 90X)
+    bool dme_band() const { return std::isfinite(rf_) && rf_ + FS / 2 > 961.5e6 && rf_ - FS / 2 < 1213.5e6; }
+    // "GPS band" on L1 (and an unknown RF), else the band the VFO is on ("NavIC L5 band")
+    std::string band_name() const;
     // a block of every antenna (abs = the receiver's sample position of x[k][0])
     void feed(const cf* const* x, int m, size_t n, bool cal, double t, uint64_t abs);
     const Interference& state() const { return st_; }
@@ -115,6 +138,12 @@ private:
     uint64_t dme_last_ = 0, dme_prev_ = 0;
     int dme_pulses_ = 0, dme_x_ = 0, dme_y_ = 0;
     double dme_peak_ = 0, dme_since_ = -1, dme_seen_ = -1;
+    struct DmePulse {
+        double f = 0;                       // its carrier (its core's phase steps)
+        std::vector<cd> R;                  // its core's m x m
+    };
+    std::vector<DmePulse> dme_p_;           // this window's strong short pulses
+    double rf_ = NAN;
     uint64_t win_samples_ = 0;
     double t_win_ = 0;
     uint64_t abs_end_ = 0;
