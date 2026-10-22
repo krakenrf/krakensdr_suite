@@ -130,6 +130,7 @@ public:
         have_time_ = false;
         fsync_ = false;
         cand_.clear();
+        last_pol_ = 0;
     }
     void secondary_sync(int64_t k0, int period) override {
         sec_k0_ = k0 >= 0 && period > 0 ? k0 % period : -1;
@@ -153,6 +154,13 @@ public:
         if (soh_ >= 0) d.push_back({"SOH", std::to_string(soh_) + " (" + std::to_string(soh_ * 18) + " s of the hour)"});
         if (sat_type_ > 0) d.push_back({"Orbit", sat_type_ == BDS_SAT_MEO ? "MEO" : sat_type_ == BDS_SAT_IGSO ? "IGSO" : "GEO"});
         if (hs_ >= 0) d.push_back({"Health (HS)", hs_ == 0 ? "healthy" : hs_ == 1 ? "unhealthy / in test" : "reserved " + std::to_string(hs_)});
+        if (hs_ >= 0) {
+            std::string f = dif_ || sif_ || aif_ ? "" : "none set";
+            if (sif_) f += "SIF: signal abnormal - not used";
+            if (dif_) f += std::string(f.empty() ? "" : "; ") + "DIF: message error over its predicted accuracy - not used";
+            if (aif_) f += std::string(f.empty() ? "" : "; ") + "AIF: SISMAI invalid";
+            d.push_back({"Integrity flags", f});
+        }
         if (iode_ >= 0) {
             snprintf(b, sizeof b, "%d / %d", iode_, iodc_);
             d.push_back({"IODE / IODC", b});
@@ -186,6 +194,8 @@ private:
     int wn_ = -1;
     // what the table shows
     int soh_ = -1, sat_type_ = 0, hs_ = -1, iode_ = -1, iodc_ = -1, last_it_ = -1, pol_post_ = 0;
+    int dif_ = 0, sif_ = 0, aif_ = 0;  // subframe 3's integrity flags (Table 7-23), the latest page
+    int last_pol_ = 0;                // the last good frame's polarity after its subframe 1 (0 = none yet)
     int quad_bad_ = 0;                // frames in a row whose data / pilot relation was the wrong way round
     bool have_tgd_ = false;
     double tgd_ = 0, isc_ = 0;
@@ -283,15 +293,28 @@ private:
         if (s < k0_ || s + FRAME > k0_ + static_cast<int64_t>(y_.size())) return false;
         uint8_t cw[21];
         short_encode(BDS_SF1_PRN, static_cast<uint32_t>(prn), cw);
+        // (in sync: a subframe 1 erased - a calibration gap, a fade - or too weak to say
+        // reads ~0: the previous frame's polarity, stable once the pilot's is known; the
+        // other one tried too if that fails - c >= 0 took +1 and lost the frame)
+        bool weak = false;
         if (pol == 0) {
-            double c = 0;
-            for (int j = 0; j < 21; j++) c += cw[j] ? -sym(s + j) : sym(s + j);
-            pol = c >= 0 ? 1 : -1;
+            double c = 0, a = 0;
+            for (int j = 0; j < 21; j++) {
+                c += cw[j] ? -sym(s + j) : sym(s + j);
+                a += std::fabs(sym(s + j));
+            }
+            weak = !(a > 0) || std::fabs(c) < 0.3 * a;
+            pol = weak && last_pol_ ? last_pol_ : c >= 0 ? 1 : -1;
         }
         float buf[FRAME];
         for (int j = 0; j < FRAME; j++) buf[j] = static_cast<float>(pol) * sym(s + j);
         uint8_t sf2[600], sf3[264];
         FrameResult r = bcnav1_decode(buf, sf2, sf3, prn, 0, 50);
+        if (!r.ok2 && !r.ok3 && weak) {
+            pol = -pol;
+            for (int j = 0; j < FRAME; j++) buf[j] = -buf[j];
+            r = bcnav1_decode(buf, sf2, sf3, prn, 0, 50);
+        }
         // the pilot's polarity became known inside the frame: the symbols after that
         // may have the other sign
         int64_t flip = -1;
@@ -312,6 +335,7 @@ private:
             if (synced && have_time_) advance(s, -1, 0.0f, nullptr);
             return false;
         }
+        last_pol_ = post;   // (the next frame's subframe 1 comes after the flip, if any)
         last_it_ = std::max(r.it2, r.it3);
         // with the secondary code synchronised: is its epoch the frame start (Pocket SDR's
         // assumption, not in the ICD), and the data's sign then - absolute, from the
@@ -406,7 +430,7 @@ private:
             return;
         }
         Eph e = bcnav1_eph(f, key);
-        e.health = hs_ > 0 ? hs_ : 0;
+        e.health = health();
         e.t_complete = ctx->host_t;
         auto it = ctx->eph.find(key);
         if (it != ctx->eph.end() && it->second.iode == e.iode && it->second.iodc == e.iodc) {
@@ -435,10 +459,18 @@ private:
         ctx->eph[key] = e;
     }
 
+    // Eph::health (0 = usable): HS (Table 7-22), else 4 = DIF - the message's error exceeds the
+    // predicted accuracy - or 8 = SIF - the signal is abnormal (Table 7-23). AIF only says
+    // whether SISMAI is valid (an integrity index, unpublished) - shown, not used
+    int health() const { return (hs_ > 0 ? hs_ : 0) | (dif_ ? 4 : 0) | (sif_ ? 8 : 0); }
+
     void page(const Bcnav1Sf3& p) {
         hs_ = p.hs;
+        dif_ = p.dif;
+        sif_ = p.sif;
+        aif_ = p.aif;
         auto it = ctx->eph.find(key);
-        if (it != ctx->eph.end()) it->second.health = p.hs;
+        if (it != ctx->eph.end()) it->second.health = health();
         char b[200];
         switch (p.page) {
         case 1:
@@ -446,6 +478,22 @@ private:
             if (!ctx->tr.leap_known && p.dtls > 0 && p.dtls < 60) {
                 ctx->tr.leap = p.dtls + 14;
                 ctx->tr.leap_known = true;
+            }
+            // BDGIM for the fix (bdgim_corr.cpp), dated by this frame (BDT -> GPS time: +14 s)
+            if (have_time_ && wn_ >= 0) {
+                bds::Iono& io = ctx->state<bds::Iono>();
+                const bool news = !io.ok || !std::equal(p.alpha, p.alpha + 9, io.alpha);
+                std::copy(p.alpha, p.alpha + 9, io.alpha);
+                const double tg = t_ref_ + 14.0;
+                io.gps_ref = std::fmod(tg, WEEK_S);
+                io.mjd_ref = 44244.0 + 7.0 * (wn_ + 1356 + (tg >= WEEK_S ? 1 : 0)) + io.gps_ref / 86400;   // (GPS week 0 = MJD 44244)
+                io.ok = true;
+                io.key = key;
+                if (news) {
+                    snprintf(b, sizeof b, "%s: BDGIM alpha %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f TECu", sat_name(key).c_str(), p.alpha[0],
+                             p.alpha[1], p.alpha[2], p.alpha[3], p.alpha[4], p.alpha[5], p.alpha[6], p.alpha[7], p.alpha[8]);
+                    ctx->log.push_back(b);
+                }
             }
             break;
         case 2:

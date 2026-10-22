@@ -81,4 +81,25 @@ void bcnav1_sf3_decode(const uint8_t* bits240, Bcnav1Sf3* p);
 // i = 55 deg / 0, e = 0)
 Eph bcnav1_alm_eph(const Bcnav1Alm& a, int key);
 
+// BDGIM, the single-frequency ionosphere model of page 1 (7.8.2, bdgim.cpp): the slant
+// delay (m) at carrier f_hz of a signal arriving from azimuth az / elevation el (rad) at
+// a receiver at lat / lon (rad), at mjd (days, Modified Julian Date): page 1's alpha1-9
+// (TECu) on the ICD's predicted background A0 (its non-broadcast coefficients, Table
+// 7-12). *vtec: the pierce point's vertical TEC (TECu), *mf: the mapping function
+double bdgim_delay(const double alpha[9], double lat, double lon, double az, double el, double mjd, double f_hz, double* vtec = nullptr,
+                   double* mf = nullptr);
+// the same split for a fit (the generator's): *a0 = A0, a[9] = A1..A9 at that pierce point
+void bdgim_terms(double lat, double lon, double az, double el, double mjd, double* a0, double a[9], double* mf);
+
+namespace bds {
+// page 1's BDGIM, for the fix (NavCtx::state: nav_bcnav1.cpp writes it, bdgim_corr.cpp's
+// MeasCorrReg reads it)
+struct Iono {
+    bool ok = false;
+    double alpha[9] = {};
+    double gps_ref = 0, mjd_ref = 0;   // when it came: GPS second of week, and its MJD (GPS time)
+    int key = 0;                       // the satellite it came from
+};
+}  // namespace bds
+
 }  // namespace gnss
