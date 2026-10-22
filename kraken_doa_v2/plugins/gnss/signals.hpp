@@ -138,12 +138,6 @@ struct SigDef {
     // there (receiver.cpp, Receiver::false_lock; GPS / QZSS C/A get it beside other lists -
     // Receiver::pull_refine -, GPS + SBAS alone keep the GPS receiver's behaviour, bit-identical)
     bool pull_refine = false;
-    // a second signal of one of its satellites (the spoofing check) counts only when the next
-    // search of it - right after - finds it again where the first one did: with GEO / IGSO
-    // satellites every other one's Doppler is inside the +-1.5 kHz search, the sum of their
-    // cross-correlations gives one-off peaks over the threshold (NavIC: 3 in 900 s of a clean
-    // sky, 6 PRNs on a real recording; GPS C/A keeps the one-search rule, bit-identical)
-    bool second_twice = false;
 };
 
 const SigDef& sig_def(Sig s);

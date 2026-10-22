@@ -2507,7 +2507,7 @@ void Receiver::acquisition_multi(double now) {
 
 const Channel* Receiver::second_pick(double now) const {
     if (now < second_next_ms_) return nullptr;
-    // (SigDef::second_twice: a second signal found once - that satellite again first)
+    // (a second signal found once - that satellite again first: run_job)
     if (second_pend_.key)
         for (const auto& c : ch)
             if (c.st == ChState::TRACK && c.key == second_pend_.key && c.def->in_pvt && c.cn0 > 30) return &c;
@@ -2548,15 +2548,25 @@ void Receiver::run_job() {
         s.dcode_chips = dc * c->chips / ns;
         s.dfreq = r.freq - c->fc;
         s.found = second_real(*c, r, code0);
-        // SigDef::second_twice: found once = searched again at once; it counts when that search
-        // finds it where this one did (its code offset may drift by its relative Doppler)
-        if (s.found && c->def->second_twice) {
+        // found once = searched again at once; it counts when that search finds it where this
+        // one did (its code offset may drift by its relative Doppler) - every signal beside other
+        // lists (GPS + SBAS alone keep the one search, acquisition()): the satellites' summed
+        // cross-correlations give one-off peaks just over the threshold - NavIC's GEO / IGSO
+        // inside each other's +-1.5 kHz (3 in 900 s of a clean sky, 6 PRNs on a real 2019
+        // recording), GPS beside the other systems' signals (the real ION recording's G21 at
+        // +480.8 chips, 34 dB-Hz; Tokyo's G03 at +263.1 chips, 33 dB-Hz). A spoofer's copy stays:
+        // flagged one search (2.5 s) later. Its frequency within 150 Hz - 2 / T for a code longer
+        // than 1 ms: two 10 ms periods read a 40 dB-Hz copy up to ~80 Hz off either way (B1C's
+        // +3 dB spoofer: C07 at -2.5 chips -82, then +79 Hz); the code phase within 1.5 of its
+        // chips is the test there
+        if (s.found) {
             const SecondPend& p = second_pend_;
             const double dt = (now - p.t_ms) / 1000;
             double dd = std::fmod(s.dcode_chips - p.dcode, c->chips);
             if (dd > c->chips / 2.0) dd -= c->chips;
             if (dd < -c->chips / 2.0) dd += c->chips;
-            const bool again = dt < 60 && std::fabs(s.dfreq - p.dfreq) <= 150 &&
+            const double tol_hz = c->pms > 1 ? std::max(150.0, 2000.0 / c->pms) : 150.0;
+            const bool again = dt < 60 && std::fabs(s.dfreq - p.dfreq) <= tol_hz &&
                                std::fabs(dd) <= 1.5 + std::fabs(s.dfreq) / c->carrier_hz * c->chip_hz * dt;
             if (p.key != c->key) {
                 second_pend_ = {c->key, s.dcode_chips, s.dfreq, now};
@@ -2567,7 +2577,7 @@ void Receiver::run_job() {
                 if (!again) s.found = false;
                 second_pend_ = SecondPend{};
             }
-        } else if (c->def->second_twice && second_pend_.key == c->key) {
+        } else if (second_pend_.key == c->key) {
             second_pend_ = SecondPend{};   // (not there again: a one-off)
         }
         seconds.push_back(s);

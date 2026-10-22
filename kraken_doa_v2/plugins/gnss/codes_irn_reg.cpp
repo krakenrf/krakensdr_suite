@@ -17,15 +17,10 @@ namespace codes_irn_reg_impl {
 const CodeReg reg_codes_irn_reg_l5(Sig::IRN_L5, irn_l5_primary);
 // L5: GPS C/A's tracking, but its coarse finds refined before the pull-in and its false locks
 // moved back (SigDef::pull_refine) - found 58-63 Hz off at 33-37 dB-Hz, 9 of 60 channels
-// sat 50-100 Hz off for good (no phase lock, no ephemeris; GPS keeps its behaviour)
-// A second signal of a PRN counts when it is found twice in a row (SigDef::second_twice): every
-// NavIC satellite's Doppler lies inside the other's +-1.5 kHz second-signal search (GEO / IGSO),
-// their cross-correlations' sum gave one-off peaks just over the threshold - 3 "spoofing" alarms
-// in 900 s of a clean sky, 6 PRNs flagged on the real 2019 recording
-void tune_l5(SigDef& d) {
-    d.pull_refine = true;
-    d.second_twice = true;
-}
+// sat 50-100 Hz off for good (no phase lock, no ephemeris; GPS keeps its behaviour). (A second
+// signal of a PRN counts when the search right after finds it again - receiver.cpp's run_job, for
+// every signal now: NavIC's GEO / IGSO Dopplers lie inside each other's +-1.5 kHz search)
+void tune_l5(SigDef& d) { d.pull_refine = true; }
 const SigTuneReg tune_codes_irn_reg_l5(Sig::IRN_L5, tune_l5);
 // L1 SPS: the data / pilot IZ4 codes, the pilot's 1800-chip overlay (the loops' component's
 // secondary code)
@@ -67,7 +62,6 @@ void tune_l1(SigDef& d) {
     d.retry_ms = 5000;
     d.nominal = nominal_l1;
     d.pull_refine = true;
-    d.second_twice = true;
 }
 const SigTuneReg tune_codes_irn_reg_l1(Sig::IRN_L1, tune_l1);
 

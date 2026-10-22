@@ -388,7 +388,7 @@ private:
     int second_prn_ = 0;
     double second_next_ms_ = 0;
     size_t second_rr_ = 0;
-    // SigDef::second_twice: a second signal found once, to be found again (key 0 = none)
+    // a second signal found once, to be found again (run_job; key 0 = none)
     struct SecondPend {
         int key = 0;
         double dcode = 0, dfreq = 0, t_ms = 0;
