@@ -104,6 +104,9 @@ struct NavCtx {
         double t = 0;
     };
     std::map<int, FdmaKey> fdma_key;
+    // the plugin's options as decoder.cpp got them (key -> value as sent, "" = default):
+    // a module's own switches (SBAS: sbas_corr) - kept by reset()
+    std::map<std::string, std::string> opt;
     // a module's shared state (see above)
     template <class T>
     T& state() {

@@ -139,6 +139,7 @@ public:
     }
 
     void option(const std::string& key, const std::string& value) override {
+        rx_.ctx.opt[key] = value;   // (the modules' own options: navdec.hpp NavCtx::opt)
         const bool on = value != "0";
         static const std::pair<const char*, gnss::Sys> SYS_KEYS[] = {{"gps", gnss::Sys::GPS},  {"sbas", gnss::Sys::SBAS},
                                                                      {"gal", gnss::Sys::GAL},  {"bds", gnss::Sys::BDS},
@@ -964,6 +965,10 @@ KRAKEN_PLUGIN(GnssDecoder,
                            {"sbas", "SBAS satellites", "1", "0=Off|1=On",
                             "Also look for the SBAS geostationary satellites (PRN 120-158: WAAS, EGNOS, "
                             "SouthPAN, MSAS ...) - their bearings are fixed"},
+                           {"sbas_corr", "SBAS corrections", "0", "0=Off|1=On|2=On, also in test mode (MT0)",
+                            "Correct the GPS satellites with an SBAS satellite's fast / long-term corrections and its "
+                            "ionosphere grid (sbas_corr.cpp). Test mode: a GEO sending MT0 ('do not use for "
+                            "safety-of-life') - SouthPAN does so in its early open service; 2 uses its corrections anyway"},
                            {"gal", "Galileo satellites", "1", "0=Off|1=On", "Search for the Galileo satellites (E1, L1 band)"},
                            {"bds", "BeiDou satellites", "1", "0=Off|1=On", "Search for the BeiDou satellites (B1C on L1, B1I on its own band)"},
                            {"qzss", "QZSS satellites", "1", "0=Off|1=On", "Search for the QZSS satellites (Japan's: L1 C/A or L1C/B, L1C, L1S)"},
