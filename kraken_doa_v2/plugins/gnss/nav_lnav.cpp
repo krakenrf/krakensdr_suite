@@ -524,6 +524,10 @@ private:
         }
         sf_fail_ = 0;
         if (!all) frame_fail++;
+        // QZSS: the HOW's alert flag = don't use the signal (IS-QZSS-PNT-006 5.4.1) - its
+        // default message on an error (Table 4.1.1-4) sends it with words 3-10 failing
+        // parity, so it is read from a good TLM / HOW alone
+        if (sat_sys(key) == Sys::QZSS) qzss_alert(((d[1] >> 6) & 1) != 0);
         int tow = 0, alert = 0;
         const int sfid = static_cast<int>((d[1] >> 2) & 7);
         // the subframe's first bit: its start epoch and GPS time
@@ -587,10 +591,31 @@ private:
                 else ctx->notes.push_back(sat_name(key) + ": new ephemeris (IODE " + std::to_string(n.iode2) + ")");
             }
             n.t_complete = ctx->host_t;
-            ctx->eph[key] = lnav_to_eph(n, key);
+            Eph eph = lnav_to_eph(n, key);
+            if (sat_sys(key) == Sys::QZSS) eph.health = qzss_health(n.health);
+            ctx->eph[key] = eph;
         }
         last_frame_t = ctx->host_t;
     }
+
+    // QZSS's 6 health bits (IS-QZSS-PNT-006 4.1.2.3 (4), Tables 4.1.2-5-1 / -2): the L1
+    // health of the signal sent (MSB) + L1C/A, L2C, L5, L1C, L1C/B - the bit of the one
+    // NOT sent is always 1 (L1C/B's while L1C/A is sent, and the other way round): the
+    // ranging signal is usable when the MSB and its own bit are 0 (Eph::health 0 then;
+    // else the 6 bits). + QZ_ALERT while the HOW's alert flag is set
+    static constexpr int QZ_ALERT = 0x40;
+    int qzss_health(int raw) const {
+        const int own = sig == Sig::QZS_CB ? 0x01 : 0x10;
+        return ((raw & (0x20 | own)) ? raw : 0) | (qz_alert_ ? QZ_ALERT : 0);
+    }
+    void qzss_alert(bool on) {
+        if (on != qz_alert_)
+            ctx->notes.push_back(sat_name(key) + (on ? ": alert flag set - not used (IS-QZSS-PNT 5.4.1)" : ": alert flag cleared"));
+        qz_alert_ = on;
+        auto it = ctx->eph.find(key);
+        if (it != ctx->eph.end()) it->second.health = on ? (it->second.health | QZ_ALERT) : (it->second.health & ~QZ_ALERT);
+    }
+    bool qz_alert_ = false;
 };
 
 std::unique_ptr<NavDec> make_lnav(int key, NavCtx* ctx) { return std::make_unique<Lnav>(key, ctx); }
