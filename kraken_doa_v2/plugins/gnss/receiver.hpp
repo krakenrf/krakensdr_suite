@@ -222,6 +222,9 @@ public:
     // the systems turned on; the signals inside the band whose code is
     // registered. Cheap when nothing changed (call it every block)
     void set_band(double rf_hz, const std::array<bool, NUM_SYS>& sys_on);
+    // signals switched off on their own (an option of the decoder: GPS / QZSS L1C, a
+    // signal of a system that stays on) - set_band() drops them like a system's
+    std::array<bool, NUM_SIG> sig_off{};
     const std::vector<Sig>& signals() const { return sigs_; }
     double rf_hz() const { return rf_; }
     // options
@@ -303,6 +306,7 @@ private:
     // what is searched (set_band)
     double rf_ = NAN, rf_set_ = NAN;
     std::array<bool, NUM_SYS> sys_on_{};
+    std::array<bool, NUM_SIG> sig_off_{};
     bool band_set_ = false;
     std::vector<Sig> sigs_;
     struct Target {

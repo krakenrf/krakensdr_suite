@@ -149,6 +149,13 @@ public:
                 sys_on_[static_cast<size_t>(s)] = value.empty() || on;
                 return;
             }
+        // GPS / QZSS L1C: a signal of satellites tracked on C/A anyway (their pilot, CNAV-2
+        // as a cross-check) - its own switch, GPS / QZSS stay on
+        if (key == "l1c") {
+            const bool v = value.empty() || on;
+            for (gnss::Sig s : {gnss::Sig::GPS_L1C, gnss::Sig::QZS_L1C}) rx_.sig_off[static_cast<size_t>(gnss::sig_index(s))] = !v;
+            return;
+        }
         if (key == "band") {
             const std::string b = value.empty() ? "auto" : value;
             if (b != band_) tune_asked_ = false;
@@ -960,6 +967,10 @@ KRAKEN_PLUGIN(GnssDecoder,
                            {"gal", "Galileo satellites", "1", "0=Off|1=On", "Search for the Galileo satellites (E1, L1 band)"},
                            {"bds", "BeiDou satellites", "1", "0=Off|1=On", "Search for the BeiDou satellites (B1C on L1, B1I on its own band)"},
                            {"qzss", "QZSS satellites", "1", "0=Off|1=On", "Search for the QZSS satellites (Japan's: L1 C/A or L1C/B, L1C, L1S)"},
+                           {"l1c", "L1C signals", "1", "0=Off|1=On",
+                            "Also track the L1C signal (pilot + CNAV-2 data) of the GPS III and QZSS satellites "
+                            "tracked on C/A: a second signal of each, its orbit checked against the C/A's (spoofing) - "
+                            "more CPU"},
                            {"glo", "GLONASS satellites", "1", "0=Off|1=On", "Search for the GLONASS satellites (G1 band)"},
                            {"irn", "NavIC satellites", "1", "0=Off|1=On", "Search for the NavIC satellites (India's: L5 band; NVS-01's L1 SPS)"},
                            {"pc_clock", "Compare with this PC's clock", "1", "0=Off|1=On",

@@ -115,15 +115,16 @@ void Receiver::reset() {
 
 void Receiver::set_band(double rf_hz, const std::array<bool, NUM_SYS>& on) {
     const double rf = std::isfinite(rf_hz) ? rf_hz : L1_HZ;   // unknown: the plugin's fixed frequency
-    if (band_set_ && rf == rf_set_ && on == sys_on_) return;
+    if (band_set_ && rf == rf_set_ && on == sys_on_ && sig_off == sig_off_) return;
     band_set_ = true;
     rf_set_ = rf;
     rf_ = rf;
     sys_on_ = on;
+    sig_off_ = sig_off;
     sigs_.clear();
     for (Sig s : sigs_in_band(rf))
-        if (code_available(s) && on[static_cast<size_t>(sig_def(s).sys)]) sigs_.push_back(s);
-    // a signal no longer searched (its system turned off): its channels and searches go
+        if (code_available(s) && on[static_cast<size_t>(sig_def(s).sys)] && !sig_off[static_cast<size_t>(sig_index(s))]) sigs_.push_back(s);
+    // a signal no longer searched (its system or itself turned off): its channels and searches go
     auto searched = [&](Sig s) { return std::find(sigs_.begin(), sigs_.end(), s) != sigs_.end(); };
     int dropped = 0;
     for (auto& c : ch)
@@ -133,7 +134,7 @@ void Receiver::set_band(double rf_hz, const std::array<bool, NUM_SYS>& on) {
         }
     if (dropped) {
         char b[96];
-        snprintf(b, sizeof b, "%d satellite(s) dropped: their system is turned off", dropped);
+        snprintf(b, sizeof b, "%d satellite(s) dropped: their system or signal is turned off", dropped);
         ctx.notes.push_back(b);
     }
     reacq_.erase(std::remove_if(reacq_.begin(), reacq_.end(), [&](const Reacq& r) { return !searched(r.t.sig); }), reacq_.end());
