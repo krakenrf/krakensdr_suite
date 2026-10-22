@@ -599,14 +599,24 @@ constexpr double TEST_HOLD_S = 60;     // MT0: the GEO's data not used for a min
 // satellite, received a transit later (the bit's last epoch within the last block, ~5 ms
 // before the newest sample). A subframe rebuilt from the prompts kept before the bit sync
 // is older: its offset comes out smaller - a lower one than the last (within a minute) is
-// such a one and kept out
+// such a one and kept out, unless the same satellite's next subframe (6 / 12 s on) says the
+// same: GPS time went back (a looping recording's seam, a replay) - rebuilt ones come in
+// one burst at the bit sync, the live one after them is higher again
 void gps_page(const uint32_t d[10], int key, NavCtx* ctx) {
-    (void)key;
     const int tow = static_cast<int>((d[1] >> 7) & 0x1FFFF);
     if (tow >= 100800) return;
     State& s = ctx->state<State>();
     const double off = std::fmod(tow * 6.0, WEEK_S) + GPS_TRANSIT + 0.005 - ctx->host_t;
-    if (std::isfinite(s.gps_off) && ctx->host_t - s.gps_off_t < 60 && wrap_week(off - s.gps_off) < -0.05) return;
+    if (std::isfinite(s.gps_off) && ctx->host_t - s.gps_off_t < 60 && wrap_week(off - s.gps_off) < -0.05) {
+        auto it = s.gps_low.find(key);
+        const bool again = it != s.gps_low.end() && std::fabs(wrap_week(off - it->second[0])) < 0.05 &&
+                           ctx->host_t - it->second[1] > 5 && ctx->host_t - it->second[1] < 13;
+        s.gps_low[key] = {off, ctx->host_t};
+        if (!again) return;
+        s.gps_low.clear();
+    } else {
+        s.gps_low.erase(key);
+    }
     s.gps_off = off;
     s.gps_off_t = ctx->host_t;
 }
@@ -617,8 +627,8 @@ public:
     SbasDec(int key_, NavCtx* ctx_) : NavDec(key_, ctx_), vit_{ViterbiStream(CONV_STD, DEPTH), ViterbiStream(CONV_STD, DEPTH)} {}
 
     void epoch(int64_t k, cf prompt, bool ok, int64_t locked_ms) override {
-        (void)ok;
         (void)locked_ms;
+        ok_ = ok;
         in(k, prompt, false);
     }
     void gap(int64_t k) override { in(k, cf(0, 0), true); }
@@ -652,6 +662,10 @@ private:
     int64_t hist_k0_ = 0;
     double phase_t_ = -1;   // host time the phase was set
     int flips_ = 0;
+    int frames_ph_ = 0;     // messages since the phase was set
+    int miss_run_ = 0;      // expected messages that failed in a row (the C/N0 over the lock limit)
+    bool ok_ = false;       // the receiver's C/N0 over its lock limit (epoch())
+    double ren_[2] = {};    // the two phases' 2-epoch sums' energy once the phase is known (decaying)
     // symbol accumulation
     int64_t sym_k0_ = -1;   // epoch of symbol 0
     int64_t sym_n_ = 0;     // symbols emitted
@@ -672,7 +686,8 @@ private:
     std::deque<std::pair<int64_t, bool>> expect_;   // the last expected messages: (epoch, good)
     bool have_time_ = false;
     double t_msg_ = 0;      // GPS second (of week) the message at k_msg_ began
-    int cycle_bad_ = 0, gps_bad_ = 0;
+    int gps_bad_ = 0;
+    double cycle_bad_t_ = -1;   // host time of the last message whose preamble broke the cycle
     double hint_t_ = -1;
     std::string hint_mt9_, hint_coh_;
     bool nav_pending_ = false, alm_pending_ = false;   // an MT9 / MT17 without a date yet
@@ -702,8 +717,29 @@ private:
         cand_ = -1;
         hits_ = 0;
         n_in_ = 0;
+        flips_ = 0;
+        frames_ph_ = 0;
+        miss_run_ = 0;
+        ren_[0] = ren_[1] = 0;
         hist_.clear();
         open_streams();
+    }
+    // the symbols' phase was right, then the expected messages fail while the other phase's
+    // 2-epoch sums hold more energy than this one's: the epochs slipped by one (1 ms)
+    // against the symbols - every sum straddles an edge and nothing would decode again (the
+    // phase was tested only before the first message). The other phase; the time goes until
+    // a message re-anchors it (k_msg_ kept: the slip then shows as a timing jump, as a 2 ms
+    // one does). A weak signal's failures leave both phases' energies alike: no switch
+    void slipped() {
+        ctx->notes.push_back(name() + ": its messages stopped decoding, the other symbol phase holds the energy - a 1 ms slip, symbol sync again");
+        phase_ = 1 - phase_;
+        phase_t_ = ctx->host_t;
+        frames_ph_ = 0;
+        miss_run_ = 0;
+        ren_[0] = ren_[1] = 0;
+        open_streams();
+        have_time_ = false;
+        expect_.clear();
     }
     void open_streams() {
         sym_k0_ = -1;
@@ -750,6 +786,12 @@ private:
             }
             return;
         }
+        // the two phases' energies on (~1 s memory): a slip's evidence (slipped())
+        if (!erased && prev_p_ != cf(0, 0)) {
+            const size_t ph = static_cast<size_t>(((k - 1) % 2 + 2) % 2);
+            ren_[ph] = 0.998 * ren_[ph] + std::norm(p + prev_p_);
+        }
+        prev_p_ = erased ? cf(0, 0) : p;
         symbol_epoch(k, erased ? 0.0f : p.real());
     }
 
@@ -757,6 +799,9 @@ private:
     void set_phase(int b) {
         phase_ = b;
         phase_t_ = ctx->host_t;
+        frames_ph_ = 0;
+        miss_run_ = 0;
+        ren_[0] = ren_[1] = 0;
         open_streams();
         const std::deque<cf> h = std::move(hist_);
         hist_.clear();
@@ -775,7 +820,7 @@ private:
         symbol(k - 1, sacc_ + v);
         // no message long after the phase was set while the symbols are clear: the
         // other phase (an energy test fooled at the start)
-        if (!frames && phase_t_ >= 0 && ctx->host_t - phase_t_ > FLIP_S * (flips_ + 1) && flips_ < 4) {
+        if (!frames_ph_ && phase_t_ >= 0 && ctx->host_t - phase_t_ > FLIP_S * (flips_ + 1) && flips_ < 4) {
             flips_++;
             phase_ = 1 - phase_;
             open_streams();
@@ -800,12 +845,13 @@ private:
         sym_n_ = n + 1;
     }
 
-    // Es/N0 (dB) of the symbols from their 2nd / 4th moments (A^4 = (3 M2^2 - M4) / 2)
+    // Es/N0 (dB) of the symbols from their 2nd / 4th moments (A^4 = (3 M2^2 - M4) / 2): a
+    // real symbol A + n has A^2 / sigma^2 = 2 Es / N0 (sigma^2 = N0 / 2 per dimension)
     double esn0_db() const {
         const double a4 = (3 * m2_ * m2_ - m4_) / 2;
         if (!(a4 > 0) || !(m2_ > 0)) return -99;
         const double a2 = std::sqrt(a4), n2 = m2_ - a2;
-        return n2 > 0 ? 10 * std::log10(a2 / n2) : 40;
+        return n2 > 0 ? 10 * std::log10(a2 / (2 * n2)) : 40;
     }
 
     void add_bit(int p, uint8_t bit) {
@@ -834,12 +880,16 @@ private:
         if (idx >= 0) {
             if (inv)
                 for (uint8_t& x : m) x ^= 1;
+            miss_run_ = 0;
+            frames_ph_++;
             message(m, idx, km, p);
             if (expected || sync_p_ == p) note_expect(km, true);
         } else if (expected && km != k_fail_) {
             k_fail_ = km;
             frame_fail++;
             note_expect(km, false);
+            // 5 s of them, the other phase's sums 10 % stronger (the search's test): a slip
+            if (ok_ && ++miss_run_ >= 5 && ren_[static_cast<size_t>(1 - phase_)] > 1.1 * ren_[static_cast<size_t>(phase_)]) slipped();
         }
     }
 
@@ -877,10 +927,12 @@ private:
                 ctx->notes.push_back(name() + fmt(": message timing jumped %+.3f s", last_jump_s));
                 have_time_ = false;
             } else if (d > 0 && (pre_msg_ + d / 1000) % 3 != pre) {
-                cycle_bad_++;
+                cycle_bad_t_ = ctx->host_t;
             }
         }
-        if (cycle_bad_ && ctx->host_t - hint_t_ > 1) {
+        // (a minute after the last break: the hint stays while it keeps happening, not for
+        // the channel's life)
+        if (cycle_bad_t_ >= 0 && ctx->host_t - cycle_bad_t_ < 60 && ctx->host_t - hint_t_ > 1) {
             hint_t_ = ctx->host_t;
             ctx->hints.push_back({"sbas_cycle", key, 1, name() + ": its preambles don't cycle 0x53 / 0x9A / 0xC6 second by second"});
         }
@@ -1434,7 +1486,10 @@ std::vector<std::pair<std::string, std::string>> SbasDec::details() const {
                                                 (g->u.tow ? fmt(", TOW %.0f s", g->u.tow) : std::string(", no TOW")) + " (tail UNVERIFIED)"});
     d.push_back({"Time", have_time_ ? "message stream + GPS time (preamble cycle fits)" : "unknown (GPS time needed)"});
     if (const State* s = ctx->find_state<State>(); s && s->corr_t >= 0) {
-        if (s->corr_geo == key && s->corr_n) d.push_back({"Corrections", fmt("applied to %.0f GPS satellites", s->corr_n) + fmt(" (%.0f with the ionosphere grid)", s->corr_iono)});
+        if (s->corr_geo == key && (s->corr_n || s->corr_iono))
+            d.push_back({"Corrections", fmt("fast + long-term to %.0f GPS satellites", s->corr_n) + fmt(", the ionosphere grid to %.0f", s->corr_iono)});
+        else if (s->corr_geo == key)
+            d.push_back({"Corrections", "this GEO's, none applied yet (no long-term correction for an ephemeris' IODE, no grid point around a pierce point)"});
         else if (!s->corr_why.empty()) d.push_back({"Corrections", s->corr_why});
     }
     return d;
@@ -2046,7 +2101,76 @@ bool st_l1s(std::string* why) {
     return true;
 }
 
+// the decoder's own troubles: the epochs slipping one (1 ms) against the symbols mid-stream
+// (it takes the other phase and decodes on, the slip a timing jump; before: nothing decoded
+// again), the Es/N0 it shows against the true one, and GPS time going back (a looping
+// recording's seam: the SBAS time follows the next subframes, not a minute later)
+bool st_robust(std::string* why) {
+    std::mt19937 rng(5);
+    std::normal_distribution<double> N(0, 1);
+    const double s0 = 345600 - 96;
+    std::vector<uint8_t> bits;
+    for (int i = 0; i < 40; i++) {
+        uint8_t m[MSG_BITS];
+        if (i % 2) {
+            encode_null(m, 63);
+        } else {
+            MaskMsg k;
+            k.pos = {1, 3, 5};
+            k.iodp = 2;
+            encode(k, m);
+        }
+        frame(m, static_cast<int>(std::fmod(s0 + i, 3.0)));
+        bits.insert(bits.end(), m, m + MSG_BITS);
+    }
+    std::vector<uint8_t> sym(bits.size() * 2);
+    unsigned reg = 0;
+    conv_encode(bits.data(), static_cast<int>(bits.size()), sym.data(), CONV_STD, &reg);
+    NavCtx ctx;
+    const int key = sat_key(Sys::SBAS, 126);
+    auto d = make_navdec(Sig::SBAS_L1, key, 126, &ctx);
+    const double sig = std::pow(10.0, -8.0 / 20);   // Es/N0 8 dB (two epochs per symbol: its noise sigma^2 = sig^2 / 2)
+    int64_t k = 0;
+    for (size_t e = 0; e < sym.size() * 2; e++) {
+        if (e == 30001) continue;   // (one epoch lost mid-symbol at 15 s: every later one a ms early)
+        const double v = (sym[e / 2] ? -1.0 : 1.0) + sig * N(rng);
+        ctx.host_t = static_cast<double>(k) / 1000;
+        d->epoch(k++, cf(static_cast<float>(0.5 * v), 0), true, 1000);
+    }
+    double es = -99;
+    for (const auto& [l, v] : d->details())
+        if (l == "Symbols") es = std::atof(v.c_str() + 6);   // "Es/N0 x dB"
+    bool told = false;
+    for (const std::string& n : ctx.notes) told = told || n.find("1 ms slip") != std::string::npos;
+    if (d->frames < 30 || d->time_jumps != 1 || std::fabs(d->last_jump_s + 0.001) > 1e-9 || !told)
+        return *why = "slip: " + std::to_string(d->frames) + " of 40 messages, " + std::to_string(d->time_jumps) + " timing jumps", false;
+    if (std::fabs(es - 8) > 1) return *why = fmt("Es/N0 shown %.1f dB for 8", es), false;
+    // GPS time back by 120 s between two subframes of G05: kept out once, taken the next
+    // time; a burst of lower ones (rebuilt at a bit sync) then the live one: not taken
+    NavCtx c2;
+    uint32_t w[10] = {};
+    auto page = [&](double tow_s, double host) {
+        w[1] = static_cast<uint32_t>(tow_s / 6) << 7;
+        c2.host_t = host;
+        gps_page(w, sat_key(Sys::GPS, 5), &c2);
+        return c2.state<State>().gps_off;
+    };
+    const double h0 = 1200 + GPS_TRANSIT + 0.005 - 100;   // offset 100 s
+    page(1200, h0);
+    page(1206, h0 + 6);
+    if (std::fabs(page(1092, h0 + 12) - 100) > 1e-6 || std::fabs(page(1098, h0 + 18) + 20) > 1e-6)
+        return *why = "GPS time back: not followed at the next subframe", false;
+    page(1110, h0 + 30);
+    page(1104, h0 + 30);   // (a rebuilt one: 6 s older, offset -26)
+    if (std::fabs(page(1110, h0 + 30) + 20) > 1e-6 || std::fabs(page(1116, h0 + 36) + 20) > 1e-6)
+        return *why = "GPS time: a rebuilt subframe taken", false;
+    *why = std::to_string(d->frames) + " / 40 messages across a 1 ms slip (a -1 ms timing jump), Es/N0 shown " + fmt("%.1f dB for 8", es) +
+           "; GPS time back 120 s followed at the next subframe, a rebuilt one kept out";
+    return true;
+}
+
 const SelftestReg st_nav_sbas_codec("sbas_codec", st_codec);
+const SelftestReg st_nav_sbas_robust("sbas_robust", st_robust);
 const SelftestReg st_nav_sbas_l1s("sbas_l1s", st_l1s);
 const SelftestReg st_nav_sbas_vectors("sbas_vectors", st_vectors);
 const SelftestReg st_nav_sbas_stream("sbas_stream", st_stream);

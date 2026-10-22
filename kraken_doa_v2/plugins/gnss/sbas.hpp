@@ -255,6 +255,9 @@ struct State {
     // TOW): the integer second of the SBAS messages (their own stream says it
     // only mod 3; SouthPAN's MT12 says nothing)
     double gps_off = NAN, gps_off_t = -1;
+    // a lower offset a GPS satellite gave (by key: the offset, host time) - taken when its
+    // next subframe says the same (GPS time went back: a recording looping, a replay)
+    std::map<int, std::array<double, 2>> gps_low;
     // what the corrections did in the last fix (sbas_corr.cpp, through the const NavCtx)
     mutable int corr_n = 0, corr_iono = 0, corr_geo = 0;
     mutable double corr_t = -1;
