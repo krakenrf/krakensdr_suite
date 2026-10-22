@@ -47,6 +47,8 @@ void Spoof::reset() {
     levels_.clear();
     pc_t_ = -1;
     systime_t_ = -1;
+    hints_.clear();
+    auth_.clear();
     pos_bad_s_ = 0;
     dist_m_ = -1;
     clk_jump_t_ = drift_jump_t_ = -1;
@@ -137,6 +139,14 @@ void Spoof::pc_clock(double diff_s, double t) {
 void Spoof::system_time(const std::string& what, double t) {
     systime_ = what;
     systime_t_ = t;
+}
+
+void Spoof::hint(const SpoofHint& h, double t) {
+    if (h.check.empty() || h.weight <= 0) return;
+    Hint& e = hints_[h.check + "|" + std::to_string(h.key)];
+    e.h = h;
+    e.h.weight = std::min(h.weight, 3);
+    e.t = t;
 }
 
 void Spoof::rekey(int old_key, int new_key) {
@@ -407,6 +417,45 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
     }
     // 6b. one system's time against the others' (the inter-system biases are ns .. us)
     if (systime_t_ >= 0 && t - systime_t_ < 30) flag("systime", 2, systime_ + " - one system's time is faked or misread");
+    // 6c. navigation-message authentication (the decoders': OSNMA ...): a failed
+    // check is a strong sign; how many are authenticated, a fact
+    {
+        std::string bad;
+        std::map<std::string, std::pair<int, int>> per;   // scheme -> (authenticated, failed)
+        for (const auto& [p, c] : live) {
+            if (!c->nav || !c->nav->auth) continue;
+            auto& n = per[*c->nav->auth_by ? c->nav->auth_by : "authentication"];
+            if (c->nav->auth > 0) n.first++;
+            else {
+                n.second++;
+                bad += (bad.empty() ? "" : ", ") + sat_name(p);
+            }
+        }
+        if (!bad.empty()) flag("auth", 3, "navigation data failed its authentication: " + bad);
+        std::string a;
+        for (const auto& [k, n] : per)
+            a += (a.empty() ? "" : "; ") + k + ": " + std::to_string(n.first) + " authenticated" +
+                 (n.second ? ", " + std::to_string(n.second) + " FAILED" : "");
+        if (!a.empty() || !auth_.empty()) auth_ = a.empty() ? "none at the moment" : a;
+    }
+    // 6d. a GLONASS satellite on an FDMA channel its almanac gives another (an
+    // almanac without its k says nothing)
+    for (const auto& [p, c] : live) {
+        if (c->def->fdma_step_hz == 0 || glo_is_fcn(p)) continue;
+        auto it = rx.ctx.alm.find(p);
+        if (it != rx.ctx.alm.end() && it->second.k != GLO_K_NONE && it->second.k != c->prn)
+            flag("fdma|" + std::to_string(p), 2,
+                 sat_name(p) + " on channel k " + fmt("%+.0f", c->prn) + fmt(", its almanac gives it k %+.0f", it->second.k));
+    }
+    // 6e. the modules' own findings, while they keep coming
+    for (auto it = hints_.begin(); it != hints_.end();) {
+        if (t - it->second.t > CHECK_HOLD_S) {
+            it = hints_.erase(it);
+            continue;
+        }
+        flag("m|" + it->first, it->second.h.weight, it->second.h.text);
+        ++it;
+    }
     // 7. GPS time against this PC's clock
     if (pc_t_ >= 0 && t - pc_t_ < 5 && std::fabs(pc_diff_) > 2) {
         const double a = std::fabs(pc_diff_);
@@ -539,7 +588,11 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
     else if (score_ >= 1) verdict_ = "suspicious";
     else verdict_ = "no signs of spoofing";
     if (verdict_ != last_verdict_) {
-        if (verdict_ == "⚠ SPOOFING LIKELY") events.push_back("⚠ GPS SPOOFING LIKELY (score " + std::to_string(score_) + ")");
+        // (GPS when only GPS / SBAS are tracked - the evidence may be another system's)
+        bool other = false;
+        for (const auto& [p, c] : live) other = other || (c->sys() != Sys::GPS && c->sys() != Sys::SBAS);
+        if (verdict_ == "⚠ SPOOFING LIKELY")
+            events.push_back(std::string(other ? "⚠ GNSS" : "⚠ GPS") + " SPOOFING LIKELY (score " + std::to_string(score_) + ")");
         else if (last_verdict_ == "⚠ SPOOFING LIKELY" || last_verdict_ == "suspicious")
             events.push_back("Spoofing check: " + verdict_);
         last_verdict_ = verdict_;
@@ -603,6 +656,7 @@ std::vector<std::pair<std::string, std::string>> Spoof::facts() const {
     f.push_back({"Spoofing check", s});
     f.push_back({"Jamming", jam_});
     f.push_back({"Signal levels", levels_});
+    if (!auth_.empty()) f.push_back({"Authentication", auth_});   // (only once a decoder authenticates)
     return f;
 }
 

@@ -60,11 +60,20 @@ struct TimeRefs {
     double irgp_a0 = 0, irgp_a1 = 0;
 };
 
+// Eph::k of an orbit without a GLONASS FDMA channel (every other system's, or
+// a GLONASS one whose k isn't known): matches no channel
+constexpr int GLO_K_NONE = -100;
+
 struct Eph {
     int key = 0;
     Sys sys = Sys::GPS;
     // KEPLER: the elements below; GLO: GLONASS's state at tb; STATE: an ECEF state at toe
-    // (SBAS GEO message type 9) carried quadratically, clock af0 + af1 (t - toe)
+    // (SBAS GEO message type 9) carried quadratically, clock af0 + af1 (t - toe).
+    // toe of a STATE is GPS seconds of week (wrap_week) - MT9's t0 is a time of day:
+    // the module turns it into the GPS second of week it means (the day from the
+    // receiver's time). A GLONASS ALMANAC in Kepler form (kind KEPLER, sys GLO, k set)
+    // counts GPS seconds of week too (toe = its t_lambda as GPS time): GLONASS seconds
+    // of day would wrap after 12 h (the receiver predicts it with GPS time)
     enum class Kind { KEPLER, GLO, STATE } kind = Kind::KEPLER;
     bool geo = false;                        // BeiDou GEO (the -5 deg frame rotation)
     // Kepler (GPS / QZSS / Galileo / BeiDou / NavIC), the satellite's system time (s of week)
@@ -79,12 +88,17 @@ struct Eph {
     int iode = -1, iodc = -1, health = 0;
     int ura = 0;                             // the accuracy index as broadcast (GPS URA, Galileo SISA ...)
     double ura_m = 0;                        // the same in metres (0 = unknown)
-    bool fit4h = true;                       // LNAV: the fit-interval flag is 0 (GPS: a 4 h fit; QZSS: 2 h)
+    bool fit4h = true;                       // LNAV: the fit-interval flag is 0 (GPS: a 4 h fit; QZSS: always - its fit
+                                             // interval is in the IODC's 2 MSBs, eph_stale reads it)
     // GLONASS: tb (s of day, GLONASS time), the PZ-90.11 state at tb (m, m/s), the
     // luni-solar accelerations (m/s^2), clock: t_GLO = t_sv + tau - gamma (t - tb).
     // STATE (SBAS): x .. az = the WGS-84 state at toe (m, m/s, m/s^2)
     double tb = 0, x = 0, y = 0, z = 0, vx = 0, vy = 0, vz = 0, ax = 0, ay = 0, az = 0, gamma = 0, tau = 0, dtau = 0;
-    int k = 0, nt = 0, n4 = 0;
+    // GLONASS: k = the satellite's FDMA channel (set it in ephemerides and almanacs:
+    // the aided acquisition finds the satellites on a channel by it, the spoofing
+    // check compares it with the channel tracked; GLO_K_NONE = not known - 0 is a
+    // channel); nt / n4 = its date
+    int k = GLO_K_NONE, nt = 0, n4 = 0;
     double t_complete = -1;                  // Host::time() when it became complete
 };
 

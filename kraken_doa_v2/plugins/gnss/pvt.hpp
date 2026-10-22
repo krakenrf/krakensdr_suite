@@ -62,8 +62,9 @@ struct Meas {
     bool corrected() const { return dsat.x != 0 || dsat.y != 0 || dsat.z != 0 || dclk_s != 0 || dpr_m != 0 || std::isfinite(iono_m); }
 };
 
-// A module with corrections for the fix (SBAS: nav_sbas.cpp, its state in a
-// NavCtx member) registers a function that fills a measurement's correction
+// A module with corrections for the fix (SBAS: its decoder's state, read with
+// ctx.find_state<T>() - navdec.hpp: T in a named namespace when the decoder is
+// another file) registers a function that fills a measurement's correction
 // fields; decoder.cpp runs every one on every measurement before the fix
 // (rx_pos: the last fix's position for pierce points etc.; nullptr before one)
 struct NavCtx;

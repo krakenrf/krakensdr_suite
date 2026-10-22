@@ -220,8 +220,15 @@ bool eph_stale(const Eph& e, double t) {
     // SBAS GEO navigation data: DO-229's en-route timeout (sent every 120 s)
     if (e.kind == Eph::Kind::STATE) return std::fabs(wrap_week(t - e.toe)) > 360.0;
     if (e.sys == Sys::GPS) return std::fabs(wrap_week(t - e.toe)) > (e.fit4h ? 4 : 6) * 3600.0;
-    // QZSS (IS-QZSS-PNT: the fit-interval flag 0 = a 2 h fit, updated every 15 min)
-    if (e.sys == Sys::QZSS) return std::fabs(wrap_week(t - e.toe)) > (e.fit4h ? 2 : 4) * 3600.0;
+    // QZSS (IS-QZSS-PNT Table 4.1.2-6 / 4.1.2-15): the IODC's 2 MSBs give the fit
+    // interval - 15 / 30 / 60 / 120 min (the fit-interval flag is always 0 = 2 h),
+    // updated hourly: a kept ephemeris (QZO e ~ 0.075) is used up to that long from
+    // toe (where toe sits inside the interval isn't stated: the whole of it, not half)
+    if (e.sys == Sys::QZSS) {
+        static const double FIT_S[4] = {900, 1800, 3600, 7200};
+        const double fit = e.iodc >= 0 ? FIT_S[(e.iodc >> 8) & 3] : 7200;
+        return std::fabs(wrap_week(t - e.toe)) > (e.fit4h ? fit : 4 * 3600.0);
+    }
     return std::fabs(wrap_week(t - e.toe)) > 4 * 3600.0;
 }
 

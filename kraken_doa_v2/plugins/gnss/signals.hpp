@@ -33,33 +33,69 @@
 
 namespace gnss {
 
-enum class Sig : int { GPS_CA, SBAS_L1, QZS_CA, GAL_E1, BDS_B1C, GPS_L1C, QZS_L1C, BDS_B1I, GLO_G1, IRN_L5, COUNT };
+// The rows are in this order (signals.cpp); new signals go at the end (the
+// indexes key caches and registries)
+enum class Sig : int {
+    GPS_CA,    // GPS L1 C/A
+    SBAS_L1,   // SBAS L1 (C/A family, 250 bit/s FEC-coded messages)
+    QZS_CA,    // QZSS L1 C/A (PRN 193-202, GPS LNAV)
+    GAL_E1,    // Galileo E1-B (data, I/NAV) + E1-C (pilot, CS25)
+    BDS_B1C,   // BeiDou B1C data (B-CNAV1) + pilot (1800-chip secondary code)
+    GPS_L1C,   // GPS L1C (pilot tracked beside the satellite's C/A)
+    QZS_L1C,   // QZSS L1C
+    BDS_B1I,   // BeiDou B1I (its own band: D1 with the NH code, D2 on the GEOs)
+    GLO_G1,    // GLONASS L1OF (FDMA, its own band)
+    IRN_L5,    // NavIC L5 SPS (its own band)
+    QZS_CB,    // QZSS L1C/B: the C/A code (PRN 203-206) x BOC(1,1), LNAV - sent instead of L1C/A by QZS-1R / 6 / 7
+    QZS_L1S,   // QZSS L1S (SLAS, C/A codes 184-189, SBAS-like 250 bit/s messages)
+    IRN_L1,    // NavIC L1 SPS (NVS-01: BOC(1,1) data on Q + pilot on I with an 1800-chip overlay)
+    COUNT
+};
 constexpr int NUM_SIG = static_cast<int>(Sig::COUNT);
 inline int sig_index(Sig s) { return static_cast<int>(s); }
 
 // BOC11: what a 2.4 MHz receiver sees of CBOC (Galileo E1), TMBOC (GPS /
-// QZSS L1C) and QMBOC (BeiDou B1C): their BOC(6,1) part lies outside +-1.2 MHz
+// QZSS L1C), QMBOC (BeiDou B1C) and SBOC (NavIC L1): their BOC(6,1) part lies
+// outside +-1.2 MHz
 enum class Mod { BPSK, BOC11 };
 
+// the acquisition's aid for a signal (receiver.hpp): NO = searched blind, as the
+// GPS receiver this was (GPS C/A, SBAS - their output stays bit-identical); YES =
+// aided when it can be - its Doppler predicted from an ephemeris / almanac and the
+// receiver's position and time (a narrow, cheap search; a satellite below the
+// horizon is not searched), or from the same satellite tracked on another signal;
+// ONLY = searched only beside the same satellite on another signal (L1C: its C/A
+// gives the Doppler)
+enum class AcqAid { NO, YES, ONLY };
+
 struct SigDef {
+    // ---- identity (a module's SigTuneReg can't change these) ----
     Sig sig;
     Sys sys;
     const char* name;            // "Galileo E1"
+    const char* tag;             // short: "E1"; a satellite's second signal (not its ranging one) is named "G05-L1C"
     double carrier_hz;           // nominal RF; GLONASS: channel k = 0 (1602 MHz)
     double fdma_step_hz;         // GLONASS: carrier_hz + k * this (562.5 kHz); else 0
     double chip_hz;              // primary chips / s
     int chips;                   // primary code length
     int period_ms;               // one code period = one tracking epoch (1, 4, 10 ms)
     Mod mod;
-    bool bandlimit;              // tracked with the band-limited replica table (replica.hpp), not hard chips
     bool pilot;                  // a pilot component: the loops track it, the data component feeds the NavDec
-    bool data;                   // a data component with a navigation message (L1C: false - presence, C/N0, DoA only)
-    int prn_lo, prn_hi;          // search range (GLONASS: the FDMA channels k)
-    bool in_pvt;                 // its pseudoranges go into the fix (SBAS, L1C: no)
+    int key_off;                 // the satellite's key = sat_key(sys, prn + this): a signal on its own PRN numbers
+                                 // (QZSS L1S 184 -> J02 = 194: +10). One no offset fits (QZSS L1C/B: 203 / 204 /
+                                 // 205 / 206 = the C/A PRNs 196 / 197 / 200 / 201) takes a per-PRN map in
+                                 // signals.cpp (KEY_MAP) instead, its row 0
+    // ---- the rest: a module may tune its own row (SigTuneReg) ----
+    bool bandlimit;              // tracked with the band-limited replica table (replica.hpp), not hard chips
+    bool data;                   // a data component with a navigation message for its NavDec (L1C: false until a
+                                 // CNAV-2 module - the acquisition then also searches the data code)
+    int prn_lo, prn_hi;          // search range (GLONASS: the FDMA channels k); a PRN whose code
+                                 // generator returns no code isn't searched
+    bool in_pvt;                 // its pseudoranges go into the fix (SBAS, L1C, L1S: no)
     double max_off_hz;           // usable while |carrier - the VFO's RF| <= this (enough of the main lobe inside 2.4 MHz)
     // acquisition
     int acq_from_pass;           // searched from this pass on (SBAS: 1 - after the quick sweep)
-    int acq_blocks_deep;         // blocks per search in passes >= 1 (0 = the receiver's 8; SBAS 20)
+    int acq_blocks_deep;         // blocks per search in passes >= 1 (0 = 8 x the pass's integration time)
     int acq_kc_max;              // coherent code periods per block at most (data / secondary code flips limit it)
     double retry_ms;             // a deep pass that missed it searches it again after this
     // tracking
@@ -67,24 +103,32 @@ struct SigDef {
                                  // loops' prompt keeps its sign that long (a secondary code wiped, the symbols known)
     Sig noise_sig;               // the noise correlator's code: a code nobody sends ...
     int noise_prn;               // ... (0 = a fixed pseudo-random chip sequence, band-limited signals)
-    double dll_d_chips;          // band-limited: early / late at +-this many chips (hard chips: +-1 sample)
+    double dll_d_chips;          // band-limited: early / late at +-this many chips (rounded to the table's 1/16 chip;
+                                 // hard chips: +-1 sample)
     int sym_ms;                  // the loops' prompt keeps its sign at least this long before any wipe-off: the
                                  // data symbols of a signal without a pilot (SBAS 2, GLONASS 10 = the meander,
                                  // B1I 2 = D2; its NH code is a secondary code); 0 = a pilot (no data on it).
                                  // Its NavDec's sym_epochs() takes over once there is one
-    bool data_quad;              // the data component in quadrature with the pilot (B1C): D turned by -90 deg
-    double loop_share;           // the loops' component's share of the signal's power (C/N0 = the whole signal's)
-    double xcorr_db;             // how far under its peak a code of this family correlates with another (the
-                                 // cross-correlation guards; C/A 21 dB, longer codes more)
-    double rep_bw_hz;            // band-limited: the replica keeps +-this around the carrier (the 2.4 MHz band)
-    Sig acq_with;                // searched in the acquisition list of this signal (the C/A family: GPS_CA) ...
+    bool data_quad;              // the data component in quadrature with the pilot (B1C, NavIC L1): D turned by -90 deg
+    double loop_share;           // the loops' component's share of the signal's in-band power (the C/N0 reported
+                                 // is the whole signal's: E1-C 0.5, the B1C / L1C pilot's BOC(1,1) 29/44 of 0.909)
+    bool xc_lines;               // the cross-correlation guards: true = the C/A family's (lines 1 kHz apart, the
+                                 // GPS thresholds - both signals must be such); false = the predicted cross-
+                                 // correlation of the two codes themselves at their code offset and frequency
+    double rep_bw_hz;            // band-limited: the replica keeps +-this around the VFO's centre (the 2.4 MHz band;
+                                 // the real RTL's edge may want less - to be checked on recordings)
+    Sig acq_with;                // searched in the acquisition list of this signal ...
     double acq_share;            // ... whose share of the acquisition budget this is (the leader's row counts)
+    AcqAid acq_aid;
 };
 
 const SigDef& sig_def(Sig s);
-// a signal's tuning values (acquisition / tracking, never its identity: carrier,
-// codes, PRNs) changed by its module from its own file - applied at static
-// initialisation, before anything reads the table
+// a signal's tuning values (everything below "identity" in SigDef: acquisition,
+// tracking, PRN range, in_pvt, data ...) changed by its module from its own file -
+// applied at static initialisation, before anything reads the table. The identity
+// fields are put back after the function (a module can't move a carrier or a code
+// length). One module per row: two tuners of one row run in an unspecified order,
+// so the self-test fails on it (as on two CodeRegs / NavRegs of one signal)
 using SigTuneFn = void (*)(SigDef& d);
 struct SigTuneReg {
     SigTuneReg(Sig s, SigTuneFn fn);
@@ -93,7 +137,8 @@ struct SigTuneReg {
 inline int period_samples(const SigDef& d) { return static_cast<int>(FS * d.period_ms / 1000 + 0.5); }
 // a satellite's carrier (GLONASS: channel k = prn)
 inline double carrier_of(const SigDef& d, int prn) { return d.fdma_step_hz != 0 ? d.carrier_hz + prn * d.fdma_step_hz : d.carrier_hz; }
-// the key of a satellite found by a search for prn of signal d (GLONASS: its FDMA channel's key)
+// the key of a satellite found by a search for prn of signal d (GLONASS: its FDMA
+// channel's key; SigDef::key_off / signals.cpp's KEY_MAP: the satellite's own number)
 int key_of(const SigDef& d, int prn);
 bool carrier_in_band(const SigDef& d, double carrier_hz, double rf_hz);
 // every signal with a carrier inside the VFO's band (rf_hz = the VFO's RF), whether

@@ -177,24 +177,41 @@ signature test leaves pairs close in the sky out by their ephemeris.
 `gnss.hpp` constants, the systems and satellite keys / names (G05, S122,
 E11, C30, J01, R07, I05), WGS 84 · `signals.cpp` the signal table (every
 system's L1 / B1I / G1 / L5 signals: carrier, code, period, modulation),
-the bands, the code and self-test registries · `codes_gps.cpp` GPS C/A +
-SBAS codes (IS-GPS-200 Table 3-Ia / RTCA DO-229 G2 delays) + their
-self-test · `replica.cpp` band-limited replica tables (BOC(1,1) / BPSK(2) at
-+-1.2 MHz) · `eph.cpp` ephemerides of every system (Kepler, BeiDou GEO,
-GLONASS Runge-Kutta), system times, Klobuchar, troposphere ·
-`navdec.cpp` the navigation decoder interface + registry · `nav_lnav.cpp`
-GPS / QZSS LNAV: parity / fields / encoder, bit + frame sync, ephemeris
-collector · `acq.cpp` parallel code-phase search (pffft, any code period,
-1-10 periods coherent) · `receiver.cpp` rings, notches, antenna covariance +
-power inversion, tracking (hard chips and band-limited), acquisition
-scheduling over the band's signals (passes 8 x 1 / 8 x 4 / 8 x 10 ms,
-priority re-acquisition near the last Doppler, the second-signal search),
-the captures (every antenna's prompt) · `pvt.cpp` least squares with a
-receiver clock per system, DOP, RAIM, velocity · `monitor.cpp` the band ·
+the bands, the code, per-signal tuning and self-test registries ·
+`codes_gps.cpp` GPS C/A + SBAS codes (IS-GPS-200 Table 3-Ia / RTCA DO-229
+G2 delays) + their self-test · `replica.cpp` band-limited replica tables
+(BOC(1,1) / BPSK(2) at +-1.2 MHz; complex ones for a carrier off the VFO's
+centre) · `eph.cpp` ephemerides of every system (Kepler incl. CNAV-type
+terms, BeiDou GEO, GLONASS Runge-Kutta, SBAS ECEF states), system times,
+Klobuchar, troposphere · `navdec.cpp` the navigation decoder interface +
+registry (shared ephemerides / almanacs / time relations, a module's own
+state, spoofing hints) + the stand-in of a signal with short symbols and no
+decoder (SBAS today: finds its 2 ms symbols' phase by energy, so the
+tracking's sums keep to them) · `nav_lnav.cpp` GPS / QZSS LNAV (L1 C/A and
+L1C/B): parity / fields / encoder, bit + frame sync, ephemeris collector,
+the week's turn, a hook for a system's own subframe 4 / 5 pages · `acq.cpp`
+parallel code-phase search (pffft, any code period, 1-10 periods coherent) ·
+`receiver.cpp` rings, notches, antenna covariance + power inversion,
+tracking (hard chips and band-limited, secondary codes synced and wiped,
+the phase lock's limit scaled to short sums), acquisition scheduling over
+the band's signals (passes 8 x 1 / 8 x 4 / 8 x 10 ms, priority
+re-acquisition near the last Doppler, the second-signal search; GPS + SBAS
+keep the GPS receiver's scheduler, other signals get their own search lists
+sharing the budget while they have something to search, and searches aided
+by an ephemeris / almanac or the same satellite on another signal - a
+satellite under the horizon of the receiver's own fix skipped, every 4th
+time searched blind anyway, two narrow misses in a row then blind), the
+captures (every antenna's prompt) ·
+`pvt.cpp` least squares with a receiver clock per system, DOP, RAIM,
+velocity, outside corrections (`MeasCorrReg`; `pvt_gps.cpp` the GPS-only
+solver) · `monitor.cpp` the band ·
 `spoof.cpp` the checks · `linalg.hpp` Hermitian Jacobi / solve ·
 `decoder.cpp` the plugin · `tools/gnss_gen.cpp` the test scenes ·
 `tools/testsignals.json` the debug playback's entries. Self-tests (ICD
 check values): `GNSS_SELFTEST=1 decoder --file ...` prints them to stderr.
+A new system is added as new files only (its codes, its navigation
+decoder, its tuning through `SigTuneReg`) - the registration patterns are
+in the headers of `signals.hpp` and `navdec.hpp`.
 
 `tools/gnss_gen.cpp OUT.cu8 --lat L --lon L [options]`: every antenna of
 kraken_doa's UCA (cu8 sample-major + .json sidecar), a synthetic constellation
@@ -254,11 +271,13 @@ MB/s of every antenna on the pipe (as with ism / adsb / lora).
   in one pass over the PRNs (~30 s at the normal budget), then 30 s of
   subframes for the ephemeris
 - Not done: SBAS message decoding (no SBAS positions / corrections), other
-  GNSS (Galileo E1 shares 1575.42 MHz but is BOC(1,1); GLONASS L1 1602 MHz;
-  BeiDou B1I 1561 MHz), almanac pages (with them a weak satellite could be
-  searched at its predicted Doppler only); not yet tried on the live array (it
-  needs GPS antennas) - expect the R820T's noise figure at L-band to cost a
-  few dB of C/N0 against a dedicated receiver
+  GNSS (the receiver core handles Galileo E1, BeiDou B1C / B1I, GLONASS
+  L1OF, QZSS, NavIC already - their codes and navigation decoders are not
+  in yet, so it searches GPS + SBAS only), GPS almanac pages (GPS searches
+  stay blind; the other systems' searches use an almanac once a decoder
+  provides one); not yet tried on the live array (it needs GPS antennas) -
+  expect the R820T's noise figure at L-band to cost a few dB of C/N0 against
+  a dedicated receiver
 
 ## Sources
 

@@ -203,14 +203,16 @@ private:
     int fixes_ = 0;
     std::vector<gnss::Meas> meas_;
     int week_ = -1;
+    double week_t_ = NAN;   // the GPS time week_ is the week of (the decoder's time reference; NAN = unknown)
     double cpu_mon_ = 0, cpu_push_ = 0;
 
     double now() const { return host.time(); }
 
-    // the satellite's id: its name, a second signal of it (L1C beside C/A) with the signal's tag
+    // the satellite's id: its name; a second signal of it (one that doesn't go
+    // into the fix - L1C beside C/A, QZSS L1S) with the signal's tag: G05-L1C
     std::string chan_id(const gnss::Channel& c) const {
         const std::string id = gnss::sat_name(c.key);
-        if (c.sig == gnss::Sig::GPS_L1C || c.sig == gnss::Sig::QZS_L1C) return id + "-L1C";
+        if (!c.def->in_pvt && c.sys() != gnss::Sys::SBAS) return id + "-" + c.def->tag;
         return id;
     }
 
@@ -267,6 +269,8 @@ private:
         rx_.ctx.log.clear();
         for (const auto& [o, nk] : rx_.rekeys) rekey(o, nk);
         rx_.rekeys.clear();
+        for (const auto& h : rx_.ctx.hints) spoof_.hint(h, now());
+        rx_.ctx.hints.clear();
         captures(m);
         for (const auto& s : rx_.seconds) spoof_.second_signal(s);
         rx_.seconds.clear();
@@ -317,8 +321,10 @@ private:
                 spatial_report(c, Rin, m);
             }
             // the next capture: 50 ms of every second (kraken_doa averages each
-            // satellite's packets over 10 s) - at least 10 epochs (a 10 ms code: 100 ms)
-            if (c.cap_left == 0 && !c.cap_ready && c.cn0 > 30 && c.ms() % 1000 < 20) rx_.request_capture(c, std::max(10, 50 / c.pms));
+            // satellite's packets over 10 s) - at least 10 epochs (a 10 ms code:
+            // 100 ms) and the 2 m spatial_report takes
+            if (c.cap_left == 0 && !c.cap_ready && c.cn0 > 30 && c.ms() % 1000 < 20)
+                rx_.request_capture(c, std::max({10, 2 * m, 50 / c.pms}));
         }
     }
 
@@ -523,7 +529,40 @@ private:
         }
     }
 
+    // where and when the receiver is, for the receiver's aided searches (signals
+    // whose SigDef::acq_aid allows them - not GPS C/A or SBAS): the fix, else the
+    // station's location and a tracked satellite's transmit time + a typical transit
+    void update_aid() {
+        gnss::Receiver::Aid a;
+        const double* st = station();
+        if (have_fix_) {
+            a.pos_ok = true;
+            a.pos_fix = true;
+            a.pos = fix_.pos;
+            a.time_ok = true;
+            a.t_gps = fix_.t_rx;
+            a.n = fix_n_;
+        } else {
+            if (st) {
+                a.pos_ok = true;
+                a.pos = gnss::lla_to_ecef(st[0], st[1], 0);
+            }
+            for (const auto& c : rx_.ch) {
+                double t;
+                if (c.st != gnss::ChState::TRACK || !rx_.tx_time(c, c.t_epoch, &t)) continue;
+                const double g = gnss::sys_to_gpst(c.sys(), t, rx_.ctx.tr);
+                if (!std::isfinite(g)) continue;
+                a.time_ok = true;
+                a.t_gps = g + 0.075;
+                a.n = c.t_epoch;
+                if (gnss::clock_group(c.sys()) == 0) break;   // (GPS time itself, else go on looking)
+            }
+        }
+        rx_.aid = a;
+    }
+
     void pvt() {
+        update_aid();
         // a common receive instant: the earliest epoch still to come
         double nr = 1e300;
         for (const auto& c : rx_.ch)
@@ -557,7 +596,18 @@ private:
                 gnss::correct_meas(rx_.ctx, q, have_fix_ ? &fix_.pos : nullptr);
                 meas_.push_back(q);
                 mch.push_back(&c);
-                if (c.nav->gps_week() > 0) week_ = c.nav->gps_week();
+                if (c.nav->gps_week() > 0) {
+                    // the week is its time reference's (the frame's start): the fix
+                    // may lie past the week's turn since (week_t_)
+                    week_ = c.nav->gps_week();
+                    double tr;
+                    week_t_ = NAN;
+                    if (c.nav->ref_epoch() >= 0 && c.nav->time_at(c.nav->ref_epoch(), &tr)) {
+                        const double per = gnss::sys_period_s(c.sys());
+                        tr = std::fmod(tr, per);
+                        week_t_ = gnss::sys_to_gpst(c.sys(), tr < 0 ? tr + per : tr, rx_.ctx.tr, have_fix_ ? fix_.t_rx : NAN);
+                    }
+                }
             }
         }
         consistent_times(mch);
@@ -668,7 +718,7 @@ private:
             det.push_back({"C/N0", fmt("%.1f dB-Hz", c.cn0)});
             det.push_back({"Doppler", fmt("%+.1f Hz", c.doppler())});
             det.push_back({"Phase lock", fmt("%.2f", c.pli)});
-            if (c.nav) {
+            if (c.nav && gnss::navdec_available(c.sig)) {   // (not the symbol-sync stand-in: it decodes nothing)
                 std::string fw = frame_word(c.sys());
                 fw[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(fw[0])));
                 det.push_back({fw, std::to_string(c.nav->frames) + (c.nav->frame_fail ? fmt(" (%.0f with parity errors)", c.nav->frame_fail) : "")});
@@ -680,6 +730,10 @@ private:
                 }
                 if (c.nav->time_jumps)
                     det.push_back({"⚠ Time jumps", fmt("%.0f", c.nav->time_jumps) + fmt(" (last %+.3f s)", c.nav->last_jump_s)});
+                if (c.nav->auth)
+                    det.push_back({c.nav->auth > 0 ? "Authentication" : "⚠ Authentication",
+                                   std::string(*c.nav->auth_by ? c.nav->auth_by : "navigation data") +
+                                       (c.nav->auth > 0 ? ": authenticated" : ": FAILED")});
                 for (const auto& l : c.nav->details()) det.push_back(l);
             }
             if (q) {
@@ -777,11 +831,13 @@ private:
             }
             if (st) host.fact("Distance from station", fmt("%.0f m", gnss::ground_dist_m(st[0], st[1], f.lat, f.lon)));
             if (week_ > 0) {
+                // (the fix past the week's turn since the decoder's frame: the next week)
+                const int wk = week_ + (std::isfinite(week_t_) && f.t_rx < week_t_ - gnss::WEEK_S / 2 ? 1 : 0);
                 const int leap = rx_.ctx.iu.utc ? rx_.ctx.iu.dtls : gnss::LEAP_DEFAULT;
-                host.fact("GPS time", gps_utc(week_, f.t_rx, leap) + " UTC" + fmt(" (week %.0f", week_) + fmt(", TOW %.1f s)", f.t_rx) +
+                host.fact("GPS time", gps_utc(wk, f.t_rx, leap) + " UTC" + fmt(" (week %.0f", wk) + fmt(", TOW %.1f s)", f.t_rx) +
                                           (rx_.ctx.iu.utc ? "" : " - leap seconds assumed"));
                 if (pc_clock_) {
-                    const double unix_gps = 315964800.0 + week_ * gnss::WEEK_S + f.t_rx - leap;
+                    const double unix_gps = 315964800.0 + wk * gnss::WEEK_S + f.t_rx - leap;
                     const double pc = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
                     spoof_.pc_clock(unix_gps - pc, now());
                     host.fact("PC clock", fmt("GPS - this computer: %+.1f s", unix_gps - pc));
@@ -868,9 +924,9 @@ KRAKEN_PLUGIN(GnssDecoder,
                             "SouthPAN, MSAS ...) - their bearings are fixed"},
                            {"gal", "Galileo satellites", "1", "0=Off|1=On", "Search for the Galileo satellites (E1, L1 band)"},
                            {"bds", "BeiDou satellites", "1", "0=Off|1=On", "Search for the BeiDou satellites (B1C on L1, B1I on its own band)"},
-                           {"qzss", "QZSS satellites", "1", "0=Off|1=On", "Search for the QZSS satellites (Japan's, L1 C/A + L1C)"},
+                           {"qzss", "QZSS satellites", "1", "0=Off|1=On", "Search for the QZSS satellites (Japan's: L1 C/A or L1C/B, L1C, L1S)"},
                            {"glo", "GLONASS satellites", "1", "0=Off|1=On", "Search for the GLONASS satellites (G1 band)"},
-                           {"irn", "NavIC satellites", "1", "0=Off|1=On", "Search for the NavIC satellites (India's, L5 band)"},
+                           {"irn", "NavIC satellites", "1", "0=Off|1=On", "Search for the NavIC satellites (India's: L5 band; NVS-01's L1 SPS)"},
                            {"pc_clock", "Compare with this PC's clock", "1", "0=Off|1=On",
                             "Compare GPS time with this computer's clock (a spoofer's time may be off) - turn "
                             "it off when playing recordings"},

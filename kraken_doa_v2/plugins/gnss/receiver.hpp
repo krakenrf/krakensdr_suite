@@ -21,10 +21,30 @@
 // every epoch) and the FLL's discriminator two-quadrant. After it they follow
 // the symbols (SigDef::sym_ms, the decoder's sym_epochs / sym_phase / wipe).
 //
-// Acquisition: one search list per SigDef::acq_with (the C/A family - GPS,
-// QZSS, SBAS - is one; every other signal its own), each with its own passes
-// and its share of the budget, served in turn - an expensive signal's deep
-// pass doesn't hold the others back.
+// Acquisition: one search list per SigDef::acq_with (GPS + SBAS is one, the
+// QZSS signals one, every other signal its own), each with its own passes and
+// its share of the budget, served in turn - an expensive signal's deep pass
+// doesn't hold the others back. GPS + SBAS alone run the GPS receiver's
+// scheduler as it was (bit-identical); with any other list a job at a time is
+// collected and searched, lists in turn (acquisition_multi), the budget shared
+// by the lists with something to search. Searches of signals whose
+// SigDef::acq_aid allows it are aided: a satellite whose orbit (NavCtx::eph,
+// else an almanac of NavCtx::alm under 3 days old) puts it below the horizon
+// of the receiver's own fix isn't searched (but every 4th time, blind - a
+// wrong fix mustn't hide a system for good; from the station's location only:
+// blind), one above it is searched narrowly around its predicted Doppler
+// (once the oscillator's offset is known) at the deepest pass's integration -
+// after two narrow misses in a row once blind - and the same satellite
+// tracked on another signal gives the Doppler outright (L1C beside its C/A:
+// AcqAid::ONLY). A list waiting for a blind search's credit takes an aided
+// one further on that fits meanwhile. The decoder supplies where and when the
+// receiver is (Receiver::aid).
+//
+// Cross-correlation guards: C/A-family codes (SigDef::xc_lines on both) keep
+// the GPS receiver's rules (lines a whole kHz apart, fixed margins); any other
+// pair is judged by the two codes' own cross-correlation at their code offset
+// and frequency difference (xc_power): a candidate no stronger than a tracked
+// signal's predicted cross-correlation peak (+ 6 dB) is one.
 //
 // Sample positions are absolute (uint64, samples since the decoder
 // started); a position n is Host::time() t0 + n / FS.
@@ -138,9 +158,18 @@ struct Channel {
     std::deque<std::pair<double, double>> cyc_hist;   // (sample, cycles) every 100 ms
     double cn0 = 0;                // dB-Hz (smoothed)
     double pli = 0;                // phase lock indicator (cos 2 phi, smoothed)
+    // the phase lock's limit for pli: 0.6 for 10 ms sums (GPS); shorter sums read
+    // lower in noise at the same lock (E[cos 2 phi] = 1 - (1 - e^-rho) / rho, rho
+    // the sum's SNR), so their limit is scaled to what 10 ms would read (housekeeping)
+    double pli_lock = 0.6;
     double low_ms = 0;             // ms with C/N0 under the lock limit
     int64_t locked_ms = 0;         // consecutive ms in phase lock (a geostationary satellite: for weeks)
     uint64_t xc_ep0 = 0;           // a cross-correlation suspicion began (epoch), 0 = none
+    // codes not of the C/A family: the strongest other signal's predicted cross-correlation
+    // into this channel (dB-Hz, from xc_power), worked out every 100 ms while young
+    double xc_pred = -99;
+    uint64_t xc_ms = UINT64_MAX;
+    int xc_key = 0;
     std::string acq_note;          // "acquired: ..." - an event once the pull-in succeeds
     // the navigation decoder (nullptr: a signal without one - SBAS today)
     std::unique_ptr<NavDec> nav;
@@ -199,6 +228,21 @@ public:
     double clock_hz = NAN;         // the receiver oscillator's offset at L1 from the fix (NAN = unknown)
     double acq_budget = 1500;      // FFTs per second of input (x6 while fewer than 4 satellites are tracked)
     int max_ch = 12;
+    // where and when the receiver is, for the aided searches (the decoder sets it
+    // once a second): the position (the fix's, else the station's) and GPS time
+    // (s of week) at absolute sample n (the fix's, else a tracked satellite's
+    // transmit time + a typical transit)
+    struct Aid {
+        bool pos_ok = false;
+        bool pos_fix = false;      // the position is the receiver's own fix (not the station's - which may be wrong)
+        Vec3 pos;
+        bool time_ok = false;
+        double t_gps = 0, n = 0;
+    };
+    Aid aid;
+    // satellite e's elevation (deg) and Doppler (Hz, without the oscillator) on
+    // carrier carrier_hz now, from aid's position and time; false: not known
+    bool predict(const Eph& e, double carrier_hz, double* el, double* dop) const;
 
     // the state for the decoder
     std::vector<Channel> ch;        // MAX_CH slots (st IDLE = free)
@@ -254,6 +298,7 @@ private:
     std::vector<float> zr_, zi_;
     std::vector<int32_t> bi_;       // band-limited: per sample, the prompt's table index
     std::vector<float> blr_[7];     // band-limited: per sample, the replicas P, E, L, N, D, VE, VL
+    std::vector<float> blri_[6];    // ... a complex replica's imaginary parts: P, E, L, D, VE, VL
     std::deque<std::pair<uint64_t, uint64_t>> bad_;   // calibration / gaps
     // what is searched (set_band)
     double rf_ = NAN, rf_set_ = NAN;
@@ -280,6 +325,7 @@ private:
         double shallow_ms = -1e18;  // the last pass 0 began (ms)
         double next_pass_ms = 0;
         double credit = 0;
+        double look_ms = -1e18;     // waiting for a blind search's credit: the last look further on for an aided one
         void restart() {            // the state of a new run (the targets stay)
             left.clear();
             i = 0;
@@ -289,6 +335,7 @@ private:
             shallow_ms = -1e18;
             next_pass_ms = 0;
             credit = 0;
+            look_ms = -1e18;
         }
     };
     std::vector<AcqList> lists_;    // in Sig order of their leaders (the C/A family first)
@@ -307,11 +354,30 @@ private:
         double until = 0;           // ms
     };
     std::vector<Reacq> reacq_;      // lost satellites: searched first, near their Doppler
+    // aided searches that can't be trusted for good (a wrong station location, orbit
+    // or clock offset): per signal + satellite (tkey) the times its orbit put it
+    // below the horizon, and the narrow searches in a row that missed it - every
+    // BELOW_BLIND-th / after AID_MISS_BLIND such it is searched blind instead
+    std::map<int, int> below_n_, aid_miss_;
     bool second_on_ = false;        // a second-signal search of this tracked satellite is collected
     Sig second_sig_ = Sig::GPS_CA;
     int second_prn_ = 0;
     double second_next_ms_ = 0;
     size_t second_rr_ = 0;
+    // acquisition_multi: the search whose block is being collected
+    struct Job {
+        enum Kind { NONE, PASS, REACQ, SECOND } kind = NONE;
+        Target t;
+        Sig lead = Sig::GPS_CA;     // its list
+        int K = 1, Kc = 1, pass = 0;
+        double centre = 0, span = 0, cost = 0;
+        double fc = 0, until = 0;   // REACQ: its carrier when lost, how long it is searched for
+        bool aided = false;
+        int aid = 0;                // aid_of's: 1 its orbit, 2 the same satellite on another signal
+    };
+    Job job_;
+    // the cross-correlation estimates' sampled codes (one period at FS, the loops' component)
+    mutable std::map<long long, std::vector<float>> smp_;
 
     double now_ms() const { return static_cast<double>(end_) / FS * 1000.0; }
     bool overlaps_bad(uint64_t a, uint64_t b) const;
@@ -324,13 +390,46 @@ private:
     void wipe(Channel& c, int64_t k);     // the secondary code / the decoder's known signs off epoch k's prompts
     void sec_test(Channel& c);            // the secondary code's synchronisation / its check
     void start_channel(const AcqResult& r, const Target& t);
+    // a new channel's carrier refined before the pull-in: the prompt's second half
+    // against its first half over the code periods still in the ring (no sign flips
+    // inside a period: four quadrants, +-1 / T) - the search's bins are 1 / 2T apart,
+    // the pull-in's two-quadrant FLL of a signal whose sign flips each epoch holds
+    // only +-1 / 4T (Galileo E1 +-62 Hz, B1C +-25 Hz); a 1 ms code with symbols
+    // shorter than 20 ms (SBAS, GLONASS, B1I, L1S): its search's 500 Hz bins against
+    // the FLL's +-250 Hz
+    double refine_freq(const Channel& c) const;
     Channel* make_room(const Target& t);  // all slots used: a channel the new satellite may replace (nullptr: none)
-    bool xcorr_suspect(const AcqResult& r, const Target& t) const;   // on a stronger tracked signal's cross-correlation line
+    bool xcorr_suspect(const AcqResult& r, const Target& t) const;   // a stronger tracked signal's cross-correlation
+    // a young channel explained by another (stronger) signal's predicted cross-correlation
+    // (codes not of the C/A family; worked out every 100 ms); *by = that channel
+    bool xc_computed(Channel& a, const Channel** by);
+    // how much of signal a (code pa, as received) shows in a correlator of signal b
+    // (code pb) whose code period starts lag samples after a's, the carriers df Hz
+    // apart (a's - b's): |sum a b e^(j 2 pi df n / FS)|^2 over b's period against a
+    // matched correlation's (1 = 0 dB), the most of three neighbouring samples
+    double xc_power(Sig sa, int pa, Sig sb, int pb, double lag, double df) const;
+    const std::vector<float>& code_samples(Sig s, int prn) const;
+    // a second-signal search's peak r is another signal of channel c's PRN (not its
+    // own code's sidelobe, not another signal's cross-correlation); code0 = c's code start
+    bool second_real(const Channel& c, const AcqResult& r, double code0) const;
     void acquisition();
+    void acquisition_multi(double now);
+    void run_job();
+    // the tracked satellite whose second-signal check is due (acquisition_multi; nullptr: none)
+    const Channel* second_pick(double now) const;
+    // the aid for target t (SigDef::acq_aid): 2 = the same satellite on another
+    // signal, 1 = its orbit (an ephemeris / almanac), 0 = none (a blind search);
+    // *below: its orbit puts it under the horizon (0 then - acquisition_multi skips
+    // it or, from the station's location only / every BELOW_BLIND-th time, searches
+    // it blind)
+    int aid_of(const Target& t, double* centre, double* span, bool* below) const;
+    // the phase lock's limit of channel c for its coherent sums' length (Channel::pli_lock)
+    double pli_limit(const Channel& c) const;
     void housekeeping();
     void build_targets();
     AcqList* list_of(Sig s);   // the list a signal is searched in (nullptr: not searched)
     double centre_of(const Target& t) const;   // the search's centre (Hz at baseband)
+    bool ranging_tracked(int key) const;       // the satellite is tracked on a signal that goes into the fix
     static int tkey(Sig s, int prn) { return sig_index(s) * 10000 + prn + 100; }
     bool retry_ok(const Target& t, double now) const {
         auto it = retry_at_.find(tkey(t.sig, t.prn));

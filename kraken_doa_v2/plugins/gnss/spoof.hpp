@@ -16,7 +16,10 @@
 // Doppler residuals, transmit-time jumps, receiver clock jumps, GPS time
 // against the PC's clock, RAIM residuals, unusually strong / uniform C/N0,
 // signal levels that rise and fall together (one transmitter's path), an
-// ephemeris that changed without a new issue of data.
+// ephemeris that changed without a new issue of data, one system's time off
+// the others', a GLONASS satellite on an FDMA channel its almanac doesn't give
+// it; and what the modules report: navigation-message authentication
+// (NavDec::auth - OSNMA ...) and their own findings (NavCtx::hints).
 
 #include "kraken_plugin.hpp"
 #include "monitor.hpp"
@@ -71,6 +74,8 @@ public:
     void pc_clock(double diff_s, double t);
     // one system's transmit times off the others' (decoder.cpp's consistency test)
     void system_time(const std::string& what, double t);
+    // a module's finding (NavCtx::hints): scored like the checks below while it keeps coming
+    void hint(const SpoofHint& h, double t);
     // a decoder learnt who a satellite is (GLONASS: its slot): its entry moves over
     void rekey(int old_key, int new_key);
     // once a second
@@ -98,6 +103,12 @@ private:
     double pc_diff_ = 0, pc_t_ = -1;
     std::string systime_;
     double systime_t_ = -1;
+    struct Hint {
+        SpoofHint h;
+        double t = -1;
+    };
+    std::map<std::string, Hint> hints_;     // by check + satellite
+    std::string auth_;                      // the authentication fact ("" until a decoder authenticates)
     double pos_bad_s_ = 0, dist_m_ = -1;
     double clk_jump_ = 0, clk_jump_t_ = -1, drift_jump_ = 0, drift_jump_t_ = -1;
     std::vector<int> group_;                // satellites (keys) sharing one signature

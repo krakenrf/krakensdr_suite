@@ -29,12 +29,25 @@
 //   On a pilot signal the pilot's polarity is known from it: the data prompt
 //   then has an absolute sign (the data symbol x the ICD's fixed data / pilot
 //   relation - check it against your sync pattern once)
-// - the data component of B1C (in quadrature with its pilot) is turned onto
-//   the real axis (SigDef::data_quad)
+// - the data component of B1C / NavIC L1 (in quadrature with its pilot) is
+//   turned onto the real axis (SigDef::data_quad)
 // - the coherent sums of its loops follow the symbols the decoder reports
 //   (sym_epochs / sym_phase), and a sign the decoder knows beyond them
 //   (wipe(): the GLONASS meander once the time mark is found) is taken off
-//   the prompts of a signal without a pilot, the loops' and the decoder's
+//   the prompts of a signal without a pilot, the loops' and the decoder's.
+//   Until the decoder knows its symbol phase the sums are aligned to k %
+//   sym_epochs() == 0: a decoder whose symbols are short (GLONASS's 10 ms
+//   meander, SBAS / D2's 2 ms) keeps them clean by saying a short
+//   sym_epochs() (1, 2 ...) until it has the phase, the real one after
+// - every epoch's data prompt reaches epoch(), in order; the decoder does its
+//   own symbol / frame sync (bit sync, preambles, the time mark, Viterbi ...)
+// - re-keying (GLONASS: the slot from string 4): set `key`; the receiver moves
+//   ctx->eph[old] to the new key, decoder.cpp the table row / talker / map
+//   point / spoofing entry, and the next channel on that FDMA k starts with it
+// - almanacs into ctx->alm[key] let the acquisition of the other satellites
+//   of the system skip those below the horizon and search the rest narrowly
+// - authentication (OSNMA ...): set `auth` / `auth_by`; other spoofing
+//   findings: ctx->hints (spoof.cpp scores both)
 
 #include "eph.hpp"
 #include "signals.hpp"
@@ -43,36 +56,78 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <typeindex>
+#include <typeinfo>
 #include <utility>
 #include <vector>
 
 namespace gnss {
 
+// a module's spoofing finding (spoof.cpp scores it with its own checks): sent
+// again each time it is seen - a finding not seen for 15 s expires
+struct SpoofHint {
+    std::string check;   // an id unique to the module and the kind: "osnma_tag", "glo_k" ...
+    int key = 0;         // the satellite it concerns (0 = none / the whole system)
+    int weight = 1;      // 1 a hint, 2 a sign, 3 a strong sign (3 or more in all = "spoofing likely")
+    std::string text;    // what the facts / the event log say: "E11: an OSNMA tag failed"
+};
+
 // what the receiver and every decoder share. A module whose state spans
-// satellites (SBAS corrections, OSNMA keys / TESLA chain) adds ONE member
-// here - the one shared header such a module touches
+// satellites (SBAS corrections, OSNMA keys / TESLA chain, almanac collectors)
+// keeps it in its OWN struct, made on first use:
+//   SbasState& s = ctx->state<SbasState>();          // one per NavCtx (reset() drops it)
+//   const SbasState* s = ctx.find_state<SbasState>();   // (a const NavCtx: nullptr = none yet)
+// so no module edits this header. The state is found by its TYPE (typeid): a
+// struct in an anonymous / <file>_impl namespace is a different type in every
+// .cpp, so one used by two files (nav_sbas.cpp's decoder and the MeasCorrReg
+// that reads it in sbas_corr.cpp) goes into a header of the module's own in a
+// named namespace (sbas.hpp: namespace gnss::sbas { struct State { ... }; });
+// one file's own may stay file-local
 struct NavCtx {
     std::map<int, Eph> eph;            // the latest complete ephemeris per satellite key (kept across losses)
+    // almanacs (or any reduced orbit: Kepler / STATE; GLONASS's as Kepler elements
+    // with Eph::k = its FDMA channel) per satellite key: the acquisition predicts a
+    // satellite's Doppler and visibility from its ephemeris, else from these
+    std::map<int, Eph> alm;
     IonoUtc iu;                        // GPS Klobuchar + UTC (LNAV page 18, GPS satellites only)
     TimeRefs tr;                       // the systems' time relations (eph.hpp)
     std::vector<std::string> notes;    // events for the decoder's log (taken by decoder.cpp)
     std::vector<std::string> log;      // debug lines (Host::log)
+    std::vector<SpoofHint> hints;      // spoofing findings (taken by decoder.cpp -> spoof.cpp)
     double host_t = 0;                 // Host::time() of the receiver's newest sample
     // FDMA (GLONASS): the satellite a channel k turned out to carry (a decoder
     // re-keyed it, string 4's slot) and when - the next channel on k starts with
-    // that key (and its kept ephemeris) at once; its decoder re-keys if it differs
+    // that key (and its kept ephemeris) at once, unless that satellite is below
+    // the horizon by then; its decoder re-keys if it differs
     struct FdmaKey {
         int key = 0;
         double t = 0;
     };
     std::map<int, FdmaKey> fdma_key;
-    // a new decoder run (the receiver's reset): notes / log are left to be taken
+    // a module's shared state (see above)
+    template <class T>
+    T& state() {
+        std::shared_ptr<void>& p = ext_[std::type_index(typeid(T))];
+        if (!p) p = std::make_shared<T>();
+        return *static_cast<T*>(p.get());
+    }
+    template <class T>
+    const T* find_state() const {
+        auto it = ext_.find(std::type_index(typeid(T)));
+        return it == ext_.end() ? nullptr : static_cast<const T*>(it->second.get());
+    }
+    // a new decoder run (the receiver's reset): notes / log / hints are left to be taken
     void reset() {
         eph.clear();
+        alm.clear();
         iu = IonoUtc{};
         tr = TimeRefs{};
         fdma_key.clear();
+        ext_.clear();
     }
+
+private:
+    std::map<std::type_index, std::shared_ptr<void>> ext_;
 };
 
 class NavDec {
@@ -120,13 +175,17 @@ public:
         (void)k0;
         (void)period;
     }
-    // the GPS week of the decoded time (-1 = unknown): the fix's date
+    // the GPS week of the decoded time at the time reference - time_at(ref_epoch())
+    // as GPS time (-1 = unknown): the fix's date (decoder.cpp adds the week that
+    // turns between that frame and the fix). Follow the week's turn at TOW 0 (LNAV:
+    // subframe 1 says it only 6 s later)
     virtual int gps_week() const { return -1; }
     virtual const char* state() const = 0;     // "tracking", "bit sync", "frame sync", "ephemeris" ...
     // extra table details of this satellite (label, value)
     virtual std::vector<std::pair<std::string, std::string>> details() const { return {}; }
 
-    int key;                                    // the satellite (a decoder may re-key it: a GLONASS slot learnt)
+    int key;                                    // the satellite (a decoder may re-key it: a GLONASS slot learnt -
+                                                // the receiver moves its ctx->eph entry and tells decoder.cpp)
     NavCtx* const ctx;
     Sig sig = Sig::GPS_CA;                      // its signal and code (GLONASS: the FDMA channel k) - set by
     int prn = 0;                                // make_navdec right after the factory (not in the constructor)
@@ -135,6 +194,11 @@ public:
     double last_jump_s = 0;
     double last_frame_t = -1;                   // Host time of the last good frame
     int eph_mismatch = 0;                       // ephemeris changed without a new issue of data
+    // navigation-message authentication (Galileo OSNMA, QZSS QZNMA): 0 = none / not
+    // yet, +1 = its data authenticated, -1 = a check failed (a strong spoofing sign);
+    // auth_by names the scheme ("OSNMA") for the facts
+    int auth = 0;
+    const char* auth_by = "";
 };
 
 using NavFactory = std::unique_ptr<NavDec> (*)(int key, NavCtx* ctx);
@@ -144,5 +208,13 @@ struct NavReg {
 // the decoder of signal s's data component for satellite key (code prn); nullptr: none registered
 std::unique_ptr<NavDec> make_navdec(Sig s, int key, int prn, NavCtx* ctx);
 bool navdec_available(Sig s);
+// a signal without a pilot and with symbols shorter than 20 ms (SigDef::sym_ms)
+// but no decoder registered (SBAS today): a stand-in that decodes nothing and
+// only finds the symbols' phase - by energy, LNAV's bit sync over the 2 / 10 ms
+// symbols; a signal with a secondary code (B1I D1's NH) from its sync, the bit
+// = one code period - so the receiver's coherent sums keep to them (cut at k %
+// sym_ms instead they straddled the edges half the time: SBAS at 44 dB-Hz read
+// a phase lock of 0.32). Its frames stay 0, time_known() false
+std::unique_ptr<NavDec> make_symsync(Sig s, int key, int prn, NavCtx* ctx);
 
 }  // namespace gnss

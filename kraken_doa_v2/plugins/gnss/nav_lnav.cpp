@@ -1,6 +1,6 @@
 // GPS / QZSS LNAV: parity, subframe fields, the encoder (IS-GPS-200 20.3), and
-// the navigation decoder of GPS L1 C/A (and QZSS L1 C/A): bit sync, frame
-// sync, subframes, ephemeris, transmit time (nav_lnav.hpp, navdec.hpp)
+// the navigation decoder of GPS L1 C/A (and QZSS L1 C/A, L1C/B): bit sync,
+// frame sync, subframes, ephemeris, transmit time (nav_lnav.hpp, navdec.hpp)
 
 #include "nav_lnav.hpp"
 #include "navdec.hpp"
@@ -281,6 +281,12 @@ uint32_t word_at(const std::deque<uint8_t>& b, size_t at) {
     return w;
 }
 
+// the modules' subframe 4 / 5 readers per system (LnavPageReg)
+std::vector<LnavPageFn>* page_hooks() {
+    static std::vector<LnavPageFn> t[NUM_SYS];
+    return t;
+}
+
 // LNAV on a 1 ms code (GPS / QZSS L1 C/A): 50 bit/s = 20 epochs per bit
 class Lnav : public NavDec {
 public:
@@ -526,7 +532,8 @@ private:
         double ts = (tw - 1) * 6.0;
         if (ts < 0) ts += WEEK_S;
         if (have_time_) {
-            const double pred = wrap_mod(tow_ref_ + static_cast<double>(ms_sf - ms_ref_) / 1000.0, WEEK_S);
+            const double run = tow_ref_ + static_cast<double>(ms_sf - ms_ref_) / 1000.0;
+            const double pred = wrap_mod(run, WEEK_S);
             const double dt = wrap_week(ts - pred);
             if (std::fabs(dt) > 0.0005) {
                 time_jumps++;
@@ -536,6 +543,10 @@ private:
                          ts);
                 ctx->notes.push_back(b);
             }
+            // the week turned (TOW 0) since the last subframe: the week of the time
+            // reference follows - else the fix is dated a week early until the
+            // next subframe 1 (gps_week: the week of time_at(ref_epoch()))
+            if (week_ >= 0 && run >= WEEK_S && std::fabs(dt) < 1) week_ += static_cast<int>(run / WEEK_S);
         }
         have_time_ = true;
         ms_ref_ = ms_sf;
@@ -548,6 +559,8 @@ private:
         const bool gps = sat_sys(key) == Sys::GPS;
         IonoUtc& iu = gps ? ctx->iu : qz;
         const int id = lnav_subframe(d, &eph_new_, &iu, &tow, &alert);
+        if (id == 4 || id == 5)
+            for (LnavPageFn fn : page_hooks()[static_cast<size_t>(sat_sys(key))]) fn(d, key, ctx);
         if (id == 4 && iu.utc) {
             ctx->tr.leap = iu.dtls;
             ctx->tr.leap_known = true;
@@ -584,8 +597,13 @@ std::unique_ptr<NavDec> make_lnav(int key, NavCtx* ctx) { return std::make_uniqu
 
 const NavReg reg_nav_lnav_gps(Sig::GPS_CA, make_lnav);
 const NavReg reg_nav_lnav_qzss(Sig::QZS_CA, make_lnav);
+const NavReg reg_nav_lnav_qzss_cb(Sig::QZS_CB, make_lnav);   // L1C/B: the same LNAV on a BOC(1,1) C/A code
 
 }  // namespace nav_lnav_impl
 }  // namespace
+
+LnavPageReg::LnavPageReg(Sys s, LnavPageFn fn) {
+    if (fn) nav_lnav_impl::page_hooks()[static_cast<size_t>(s)].push_back(fn);
+}
 
 }  // namespace gnss

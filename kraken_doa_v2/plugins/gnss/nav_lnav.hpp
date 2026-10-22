@@ -45,6 +45,18 @@ Eph lnav_to_eph(const LnavEph& l, int key);
 // the NEXT subframe) in *tow.
 int lnav_subframe(const uint32_t d[10], LnavEph* eph, IonoUtc* iu, int* tow, int* alert = nullptr);
 
+// A module's reader of the subframes 4 / 5 of its system's satellites (QZSS: the
+// almanac of data ID 3 -> ctx->alm, from a nav_qzss.cpp of its own - the LNAV
+// decoder itself stays GPS's): called for every parity-checked subframe 4 / 5 of
+// a satellite of system s with its 10 x 24 source bits (field n of IS-GPS-200's
+// numbering: bits b .. b + n - 1 of d[(b - 1) / 30], word-wise as lnav_subframe
+// reads them) and the satellite's key. Several per system may register
+struct NavCtx;
+using LnavPageFn = void (*)(const uint32_t d[10], int key, NavCtx* ctx);
+struct LnavPageReg {
+    LnavPageReg(Sys s, LnavPageFn fn);
+};
+
 // Encoding (tools/gnss_gen.cpp): the 10 x 24 source bits of subframes 1, 2, 3
 // and of a subframe 4 / 5 page (page 18 of subframe 4 = ionosphere + UTC;
 // others: almanac-shaped filler for subframe 5 / spares), with the TLM / HOW
