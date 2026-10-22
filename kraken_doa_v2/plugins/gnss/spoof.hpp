@@ -59,6 +59,8 @@ struct SatInfo {
     Receiver::Second second;
     bool below = false, alike = false, dop_bad = false, raim = false;
     int time_jumps = 0;
+    int geo_dop_n = 0;                     // SBAS: evaluations in a row its Doppler was off its orbit's
+    double geo_dop = 0;                    // ... by this much (Hz)
     std::string alike_with;
 };
 

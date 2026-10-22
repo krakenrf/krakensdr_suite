@@ -288,6 +288,24 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
                 v.have_dir = true;
                 v.below = v.el < -5 && ch->st == ChState::TRACK && ch->cn0 > 30;
             }
+            // an SBAS GEO's Doppler against its orbit's (MT9 / MT17) for this place and the
+            // receiver clock: an inclined GEO's is ~28 Hz per degree of inclination (the
+            // research's SPEC 7.2), an MT9 without its rates (SouthPAN) says 0 - far off,
+            // the signal isn't that satellite's (misidentified or counterfeit)
+            const double clk = f && f->have_vel ? f->drift_hz : rx.clock_hz;
+            if (ch->sys() == Sys::SBAS && have_ref && std::isfinite(clk) && ch->st == ChState::TRACK && ch->ms() > 3000 && ch->cn0 > 30) {
+                Vec3 sv;
+                sat_pos(*eph, gpst_to_sys(ch->sys(), tg - 0.075, rx.ctx.tr), &s, &dt, &sv);
+                const Vec3 u = (1.0 / norm(s - ref)) * (s - ref);
+                const Vec3 vr = f && f->have_vel ? f->vel : Vec3{};
+                const double lam = C / ch->carrier_hz;
+                const double pred = -dot(sv - vr, u) / lam - clk * LAMBDA / lam;
+                v.geo_dop = ch->doppler_avg() - pred;
+                v.geo_dop_n = std::fabs(v.geo_dop) > 150 ? v.geo_dop_n + 1 : 0;
+                if (v.geo_dop_n >= 5)
+                    flag("geodop|" + std::to_string(p), 1, sat_name(p) + fmt(": Doppler %+.0f Hz off what its orbit (MT9 / MT17) predicts here", v.geo_dop) +
+                                                                " - not that geostationary satellite's signal?");
+            }
         }
         if (ch->st == ChState::TRACK && ch->cn0 > 0) {
             v.cn0.push_back({t, ch->cn0});
