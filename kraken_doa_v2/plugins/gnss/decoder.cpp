@@ -591,6 +591,11 @@ private:
             if (c.st == gnss::ChState::TRACK && c.nav && c.nav->time_known()) nr = std::min(nr, c.t_epoch);
         meas_.clear();
         std::vector<gnss::Channel*> mch;
+        // the corrections' receiver position (pierce points): the last fix, before
+        // one the station's location (a first BeiDou fix lacked its ionosphere: 5-11 m off)
+        const double* stp = station();
+        const gnss::Vec3 st_pos = stp ? gnss::lla_to_ecef(stp[0], stp[1], 0) : gnss::Vec3{};
+        const gnss::Vec3* corr_pos = have_fix_ ? &fix_.pos : stp ? &st_pos : nullptr;
         if (nr < 1e299) {
             for (auto& c : rx_.ch) {
                 if (c.st != gnss::ChState::TRACK || !c.def->in_pvt || !c.nav || !c.nav->time_known() || c.locked_ms < 500 || c.cn0 < 28)
@@ -615,7 +620,7 @@ private:
                 q.iono_scale = (gnss::L1_HZ / c.carrier_hz) * (gnss::L1_HZ / c.carrier_hz);
                 q.eph = eph;
                 // corrections a module registered (SBAS ...: none so far)
-                gnss::correct_meas(rx_.ctx, q, have_fix_ ? &fix_.pos : nullptr);
+                gnss::correct_meas(rx_.ctx, q, corr_pos);
                 meas_.push_back(q);
                 mch.push_back(&c);
                 if (c.nav->gps_week() > 0) {
@@ -855,9 +860,11 @@ private:
             if (week_ > 0) {
                 // (the fix past the week's turn since the decoder's frame: the next week)
                 const int wk = week_ + (std::isfinite(week_t_) && f.t_rx < week_t_ - gnss::WEEK_S / 2 ? 1 : 0);
-                const int leap = rx_.ctx.iu.utc ? rx_.ctx.iu.dtls : gnss::LEAP_DEFAULT;
+                // (GPS's page 18; else another system's UTC parameters - BeiDou's BDT - UTC + 14 s - in TimeRefs)
+                const bool lk = rx_.ctx.iu.utc || rx_.ctx.tr.leap_known;
+                const int leap = rx_.ctx.iu.utc ? rx_.ctx.iu.dtls : lk ? rx_.ctx.tr.leap : gnss::LEAP_DEFAULT;
                 host.fact("GPS time", gps_utc(wk, f.t_rx, leap) + " UTC" + fmt(" (week %.0f", wk) + fmt(", TOW %.1f s)", f.t_rx) +
-                                          (rx_.ctx.iu.utc ? "" : " - leap seconds assumed"));
+                                          (lk ? "" : " - leap seconds assumed"));
                 if (pc_clock_) {
                     const double unix_gps = 315964800.0 + wk * gnss::WEEK_S + f.t_rx - leap;
                     const double pc = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();

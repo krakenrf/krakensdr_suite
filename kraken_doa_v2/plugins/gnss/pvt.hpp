@@ -66,7 +66,8 @@ struct Meas {
 // ctx.find_state<T>() - navdec.hpp: T in a named namespace when the decoder is
 // another file) registers a function that fills a measurement's correction
 // fields; decoder.cpp runs every one on every measurement before the fix
-// (rx_pos: the last fix's position for pierce points etc.; nullptr before one)
+// (rx_pos: the last fix's position for pierce points etc.; before one the
+// station's location, height 0, when known; else nullptr)
 struct NavCtx;
 using MeasCorrFn = void (*)(const NavCtx& ctx, Meas& q, const Vec3* rx_pos);
 struct MeasCorrReg {

@@ -17,9 +17,10 @@ namespace gnss {
 namespace {
 namespace nav_d1d2_corr_impl {
 
-// before the first fix (rx_pos null) the measurement keeps the default (GPS's
-// Klobuchar if one came, else none); the solution's iterations move the
-// receiver by metres - the pierce point by less
+// rx_pos: the last fix, before one the station's location (pvt.hpp); none known
+// (null): the measurement keeps the default (GPS's Klobuchar if one came, else
+// none). The solution's iterations move the receiver by metres - the pierce
+// point by less
 void correct(const NavCtx& ctx, Meas& q, const Vec3* rx_pos) {
     if (q.sys != Sys::BDS || !rx_pos || !q.eph || std::isfinite(q.iono_m)) return;
     if (std::fabs(C / q.lambda - b1i::B1I_HZ) > 1e6) return;   // (the model is B1I's delay)
