@@ -129,6 +129,7 @@ public:
         spoof_.reset();
         have_fix_ = false;
         fixes_ = 0;
+        ggto_bad_ = 0;
         last_out_ = -1e9;
         host.table_columns(COLS);
         for (const char* f : {"Fix", "Position", "Distance from station", "Velocity", "GPS time", "PC clock", "Receiver clock",
@@ -779,6 +780,33 @@ private:
             host.event("RAIM: " + gnss::sat_name(f.excluded) + fmt(" left out of the fix (residual %.0f m)", f.excluded_resid), 60);
     }
 
+    // the broadcast GST - GPST (GGTO, I/NAV word 10: A0G + A1G (t - t0G), WN0G its 6 week LSBs) at
+    // GPS time t (s of week, the fix's week); false when none was decoded
+    bool ggto_at(double t, double* out) const {
+        const gnss::TimeRefs& tr = rx_.ctx.tr;
+        if (!tr.ggto || week_ <= 0) return false;
+        const int wk = week_ + (std::isfinite(week_t_) && t < week_t_ - gnss::WEEK_S / 2 ? 1 : 0) - gnss::inav::GAL_GPS_WEEK_OFF;
+        int dw = ((wk - tr.ggto_wn) % 64 + 64) % 64;
+        if (dw >= 32) dw -= 64;
+        *out = tr.ggto_a0 + tr.ggto_a1 * (t - tr.ggto_t0 + static_cast<double>(dw) * gnss::WEEK_S);
+        return true;
+    }
+    // the measured Galileo - GPS time against the broadcast GGTO, every fix: off by more than
+    // GGTO_TOL_NS for GGTO_RUN fixes in a row - one system's signals carry a time the other's don't
+    // agree with (a spoofer faking one of them) - a hint. (Receiver delays: a few ns, the generator's
+    // BOC vs C/A +2..+4)
+    static constexpr double GGTO_TOL_NS = 300;
+    static constexpr int GGTO_RUN = 10;
+    int ggto_bad_ = 0;
+    void ggto_check(double diff_ns) {
+        if (std::fabs(diff_ns) <= GGTO_TOL_NS) {
+            ggto_bad_ = 0;
+            return;
+        }
+        if (++ggto_bad_ >= GGTO_RUN)
+            spoof_.hint({"ggto", 0, 1, fmt("Galileo - GPS time %+.0f ns off the broadcast GGTO (one system's time disagrees)", diff_ns)}, now());
+    }
+
     // the receiver's GST estimate for the OSNMA time-synchronisation rule: the PC clock (when
     // pc_clock is on) or an AUTHENTICATED Galileo fix, else unknown (NaN). GST = GPS time minus
     // the 1024-week epoch offset, with the leap seconds (GPS - UTC) for the PC clock
@@ -950,12 +978,24 @@ private:
                 double crs = std::atan2(f.ve, f.vn) * 180 / M_PI;
                 if (crs < 0) crs += 360;
                 host.fact("Velocity", fmt("%.2f m/s", sp) + (sp > 0.5 ? fmt(" course %.0f°", crs) : "") + fmt(", vertical %+.2f m/s", f.vu));
-                // the inter-system biases (receiver group delays + the systems' time offsets)
+                // the systems' time offsets as measured (beyond their whole seconds, + the receiver's
+                // group delay differences): a system's clock unknown is the receiver clock MINUS its
+                // time's offset, so system - reference time = -isb (shown as +isb it had GGTO's
+                // opposite sign); Galileo's beside the broadcast GGTO (word 10)
                 std::string isb;
                 for (int g = 0; g < gnss::NUM_CLK; g++)
-                    if (f.group_on[static_cast<size_t>(g)] && g != f.ref_group)
+                    if (f.group_on[static_cast<size_t>(g)] && g != f.ref_group) {
+                        const double off_ns = -f.isb_s[static_cast<size_t>(g)] * 1e9;
                         isb += std::string("; ") + gnss::clock_group_name(g) + " - " + gnss::clock_group_name(f.ref_group) +
-                               fmt(" %+.1f ns", f.isb_s[static_cast<size_t>(g)] * 1e9);
+                               fmt(" time %+.1f ns", off_ns);
+                        if (g == gnss::clock_group(gnss::Sys::GAL) && f.ref_group == 0) {
+                            double ggto = NAN;
+                            if (ggto_at(f.t_rx, &ggto)) {
+                                isb += fmt(" (GGTO broadcast %+.1f ns)", ggto * 1e9);
+                                ggto_check(off_ns - ggto * 1e9);
+                            }
+                        }
+                    }
                 host.fact("Receiver clock", fmt("%+.3f ppm", f.drift_hz / gnss::L1_HZ * 1e6) + fmt(" (%+.0f Hz at L1)", f.drift_hz) + isb);
             }
             if (st) host.fact("Distance from station", fmt("%.0f m", gnss::ground_dist_m(st[0], st[1], f.lat, f.lon)));
