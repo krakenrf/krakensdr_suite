@@ -1718,6 +1718,11 @@ Channel* Receiver::make_room(const Target& t, double cn0, bool keep_geo) {
     if (i < 0) return nullptr;
     Channel* v = &ch[static_cast<size_t>(i)];
     ctx.log.push_back(sig_name(v->key, *v->def) + " dropped: its slot goes to " + sig_name(t.key, sig_def(t.sig)));
+    // a signal that doesn't range gave its slot to one found a moment ago, which may be a false
+    // alarm (G02 at 26 dB-Hz, lost 0.5 s later, took J02's L1S for good): it is searched again
+    // first, as a lost one is, while a slot is there for it (acquisition_multi; the GPS
+    // receiver alone as it was)
+    if (!alone_ && !v->def->in_pvt && v->st == ChState::TRACK) reacq_.push_back({{v->sig, v->prn, v->key, v->carrier_hz}, v->fc, now_ms() + 4000});
     v->st = ChState::IDLE;
     return v;
 }
@@ -1732,16 +1737,21 @@ int Receiver::victim_of(const Target& t, double cn0, bool keep_geo, bool ahead) 
         if (ch[i].st != ChState::IDLE && !ch[i].def->in_pvt && !(keep_geo && ch[i].sys() == Sys::SBAS) && weaker(i)) v = static_cast<int>(i);
     // else, with several systems, a system short of its share of the slots
     // takes one from a system over its share: its weakest satellite without
-    // an ephemeris (it gives the fix nothing yet)
+    // an ephemeris (it gives the fix nothing yet). The systems sharing them: those with a
+    // satellite tracked, and the new one's (every system searched counted, QZSS and NavIC
+    // where none are in view gave GPS + BeiDou a share of 3 of 12: 9 + 3 - the B1C report's
+    // 6 + 6, its clean sky's 12 in the fix, became 10)
     if (v < 0) {
         std::array<bool, NUM_SYS> sys{};
         int systems = 0;
-        for (Sig s : sigs_) {
-            const SigDef& d = sig_def(s);
-            if (!d.in_pvt || sys[static_cast<size_t>(d.sys)]) continue;
-            sys[static_cast<size_t>(d.sys)] = true;
+        auto count = [&](Sys s) {
+            if (sys[static_cast<size_t>(s)]) return;
+            sys[static_cast<size_t>(s)] = true;
             systems++;
-        }
+        };
+        for (const auto& c : ch)
+            if (c.st != ChState::IDLE && c.def->in_pvt) count(c.sys());
+        count(sig_def(t.sig).sys);
         if (systems > 1) {
             std::array<int, NUM_SYS> n{};
             for (const auto& c : ch)
@@ -2332,13 +2342,14 @@ void Receiver::acquisition_multi(double now) {
         L.credit -= cost;
         return true;
     };
-    // 1. a satellite lost a moment ago: 10 ms, +-1 kHz around its Doppler (its list's credit)
+    // 1. a satellite lost a moment ago: 10 ms, +-1 kHz around its Doppler (its list's credit) -
+    // while a slot is there for it (one that gave its slot waits: make_room)
     reacq_.erase(std::remove_if(reacq_.begin(), reacq_.end(), [&](const Reacq& r) { return r.until < now || tracked(r.t.prn, r.t.sig); }),
                  reacq_.end());
     for (size_t i = 0; i < reacq_.size(); i++) {
         const Reacq r = reacq_[i];
         AcqList* LR = list_of(r.t.sig);
-        if (!LR) continue;
+        if (!LR || !room_for(r.t)) continue;
         const SigDef& d = sig_def(r.t.sig);
         const int K = std::max(1, 10 / d.period_ms);
         const double cost = Acquirer::cost(K, 1000, 1, period_samples(d), Acquirer::components(r.t.sig));
