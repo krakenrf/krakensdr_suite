@@ -116,7 +116,7 @@
 // Galileo E1 B/C + I/NAV:
 // #include "gen_gal.hpp"
 // BeiDou B1C + B-CNAV1 (band L1):
-// #include "gen_bds_b1c.hpp"
+#include "gen_bds_b1c.hpp"
 // BeiDou B1I D1 / D2 (band B1I):
 #include "gen_bds_b1i.hpp"
 // GLONASS L1OF (band G1, its FDMA windows):
