@@ -467,9 +467,11 @@ void XCheck::times(const Fix& f, const std::vector<Meas>& meas, const std::vecto
             for (double x : rq) s += x / static_cast<double>(rq.size());
             qz_off_ = s / C;
             qz_bad_ = std::fabs(qz_off_) > TIME_TOL_S ? qz_bad_ + 1 : 0;
-            // (left out from 1 us on: its satellites would pull the GPS group's clock)
-            qz_out_ = qz_bad_ >= TIME_RUN && std::fabs(qz_off_) >= 1e-6;
-            if (qz_bad_ >= TIME_RUN)
+            // (left out from 1 us on, after 3 fixes: its satellites pull the GPS group's clock and with
+            // it the fix - a QZSS-only time spoofer's 3.9 us made residuals of 352 m rms)
+            const bool big = std::fabs(qz_off_) >= 1e-6;
+            qz_out_ = big && qz_bad_ >= 3;
+            if (qz_bad_ >= (big ? 3 : TIME_RUN))
                 out->push_back({"xtime|QZSS", 0, std::fabs(qz_off_) >= 1e-6 ? 2 : 1,
                                 "QZSS time " + dt_txt(qz_off_) + " off GPS time (its satellites' mean residual; QZSST = GPST) - one system's time disagrees" +
                                     (qz_out_ ? " (left out of the fix)" : "")});
