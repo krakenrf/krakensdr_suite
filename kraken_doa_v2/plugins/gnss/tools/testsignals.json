@@ -163,5 +163,41 @@
   {"event": "SPOOFING"}, {"event": "from the station's location"}
  ],
  "tol_deg": 5
+},
+{
+ "id": "gnss-qzss-sky",
+ "title": "QZSS: four satellites (L1C/A, L1C/B, L1S, L1C) beside GPS, one fix",
+ "description": "tools/gnss_gen.cpp (gen_qzss.hpp), 40 s looped: QZS-2 J02 (L1C/A PRN 194) az 20 el 70, QZS-4 J03 (195) az 150 el 45, QZS-1R J04 sending L1C/B (PRN 203) az 260 el 35, QZS-3 J07 (geostationary, 199: its direction follows from the station's location) - each with its L1S (SLAS null messages) and L1C (pilot + CNAV-2) - and five GPS satellites (L1C on those whose orbit CNAV-2 can carry), 38-47 dB-Hz. Expect every satellite acquired (the L1C/B one late, ~30 s: L1C/B is searched blind only in the deep pass - its 1 / 4 ms searches false-locked - or narrow once J02's almanac page gives its Doppler, at 10 s), a talker per satellite at its bearing (array-relative = 360 - azimuth; J02 near the zenith not checked), the ephemerides at ~28 s, a 3D fix of GPS + QZSS with one receiver clock (QZSST = GPST), and on the L1C channels that got a slot the CNAV-2 cross-check (the table's CNAV-2 vs LNAV: orbit 0 m). CPU use High (16 channels): L1S / L1C use the spare ones.",
+ "rf_hz": 1575420000.0,
+ "tuner_offset_hz": 0,
+ "seconds": 40,
+ "vfo": {"bw_khz": 2400, "opts": {"pc_clock": "0", "cpu": "2"}},
+ "steps": [["{tools}/gnss_gen.cpp", "out.cu8", "--lat", "{lat}", "--lon", "{lon}", "--seconds", "40", "--tow", "345590", "--seed", "41",
+            "--sats", "14", "--add", "L1C",
+            "--sky", "J02:20:70:47,J03:150:45:44,J203:260:35:41,J07:200:40:38,G05:40:60:45,G12:100:35:43,G21:210:45:44,G29:330:55:46,G17:160:20:40"]],
+ "output": "out.cu8",
+ "expect": [
+  {"tid": "J03", "bearing": 210}, {"tid": "J04", "bearing": 100}, {"tid": "G12", "bearing": 260}, {"tid": "G21", "bearing": 150},
+  {"event": "First fix"}, {"event": "CNAV-2 decoded"}
+ ],
+ "tol_deg": 5
+},
+{
+ "id": "gnss-qzss-spoofer",
+ "title": "QZSS: a spoofer that fakes only QZSS (+6 dB, 3 km away) among genuine GPS",
+ "description": "tools/gnss_gen.cpp (gen_qzss.hpp), 30 s looped: four QZSS satellites (J02 / J03 L1C/A, J04 / J05 L1C/B) and four genuine GPS satellites; a transmitter at bearing 300 on the horizon sends the four QZSS signals 6 dB stronger, as they would be received 3 km north. The receiver locks onto the counterfeit QZSS signals, the GPS satellites stay genuine. Expect the QZSS talkers and the 'Spoofer' talker at 300 while GPS keeps its bearings, '⚠ SPOOFING' within seconds (a second signal of a QZSS PRN - the genuine one - and, once their signatures are in, 'arrive from ONE direction'), and after the fix (~29 s) the residuals / the distance from the station.",
+ "rf_hz": 1575420000.0,
+ "tuner_offset_hz": 0,
+ "seconds": 30,
+ "vfo": {"bw_khz": 2400, "opts": {"pc_clock": "0"}},
+ "steps": [["{tools}/gnss_gen.cpp", "out.cu8", "--lat", "{lat}", "--lon", "{lon}", "--seconds", "30", "--tow", "345590", "--seed", "44",
+            "--sats", "14", "--sky", "J02:20:70:47,J03:150:45:44,J203:260:35:41,J204:60:50:42,G05:40:60:45,G12:100:35:43,G21:210:45:44,G29:330:55:46",
+            "--spoofer", "--spoof-sys", "QZSS", "--spoof-bearing", "300", "--spoof-db", "6", "--spoof-north", "3000"]],
+ "output": "out.cu8",
+ "expect": [
+  {"tid": "Spoofer", "bearing": 300}, {"tid": "J02", "bearing": 300}, {"tid": "J03", "bearing": 300}, {"tid": "G12", "bearing": 260},
+  {"tid": "G21", "bearing": 150}, {"event": "SPOOFING"}
+ ],
+ "tol_deg": 5
 }
 ]
