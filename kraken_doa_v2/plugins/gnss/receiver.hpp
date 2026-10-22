@@ -340,6 +340,7 @@ private:
         double credit = 0;
         double look_ms = -1e18;     // waiting for a blind search's credit: the last look further on for an aided one
         int empty = 0;              // passes in a row that ended with none of its satellites tracked
+        int searched = 0, no_room = 0;   // this pass: searches begun / satellites skipped, no slot for them
         void restart() {            // the state of a new run (the targets stay)
             left.clear();
             i = 0;
@@ -351,6 +352,7 @@ private:
             credit = 0;
             look_ms = -1e18;
             empty = 0;
+            searched = no_room = 0;
         }
     };
     std::vector<AcqList> lists_;    // in Sig order of their leaders (the C/A family first)

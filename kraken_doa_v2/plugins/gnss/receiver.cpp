@@ -41,6 +41,8 @@ constexpr double ALM_MAX_S = 3 * 86400.0;   // an almanac older than this isn't 
 constexpr double REPLACE_DB = 3;       // every slot used: a satellite this much stronger takes one without an ephemeris ...
 constexpr uint64_t REPLACE_MIN_MS = 2000;   // ... tracked at least this long (its C/N0 measured)
 constexpr int KEEP_SYS = 6;            // several systems: one keeps this many slots of its satellites (make_room)
+constexpr int KEEP_MIN = 4;            // ... and no system is taken below this many for one without an ephemeris
+constexpr uint64_t ON_WAY_MS = 60000;  // ... nor a satellite with bit / frame sync and no ephemeris yet, tracked under this
 constexpr double EMPTY_SHARE = 0.25;   // ... a list none of whose satellites two passes found: this part of its share
 constexpr uint64_t FALSE_LOCK_MS = 3000;     // a sign of a false lock this long: the carrier refined (false_lock) ...
 constexpr uint64_t FALSE_LOCK_AGAIN_MS = 2000;   // ... and again every this long while it stays
@@ -1781,10 +1783,20 @@ int Receiver::victim_of(const Target& t, double cn0, bool keep_geo, bool ahead) 
             for (const auto& c : ch)
                 if (c.st != ChState::IDLE && c.def->in_pvt) n[static_cast<size_t>(c.sys())]++;
             const int share = max_ch / systems;
+            // a satellite without an ephemeris on its way to one (bit / frame sync, tracked under
+            // ON_WAY_MS) isn't taken: the every-system sky's first Galileo satellites took four GPS
+            // ones 4-20 s in (G22 1.3 s before its ephemeris; the "lowest" rule below took the first
+            // channels, every elevation 90 without an orbit), and the first fix had 7 satellites, HDOP
+            // 2.6, instead of 12 / 1.1 - the newcomers get their share once those have ephemerides
+            auto on_way = [&](const Channel& c) {
+                return !eph_of(c) && c.nav && c.ms() < ON_WAY_MS && (c.nav->time_known() || c.nav->sym_phase() >= 0);
+            };
             if (n[static_cast<size_t>(sig_def(t.sig).sys)] < share) {
+                // (nor below KEEP_MIN of a system: under four it adds its clock and little else)
                 for (size_t i = 0; i < ch.size(); i++) {
                     const Channel& c = ch[i];
-                    if (c.st != ChState::IDLE && c.def->in_pvt && n[static_cast<size_t>(c.sys())] > share && !eph_of(c) && weaker(i))
+                    if (c.st != ChState::IDLE && c.def->in_pvt && n[static_cast<size_t>(c.sys())] > std::max(share, KEEP_MIN) && !eph_of(c) &&
+                        !on_way(c) && weaker(i))
                         v = static_cast<int>(i);
                 }
                 // ... else from a system over its share AND over KEEP_SYS satellites: its
@@ -1794,7 +1806,7 @@ int Receiver::victim_of(const Target& t, double cn0, bool keep_geo, bool ahead) 
                 int lv = -1;
                 for (size_t i = 0; v < 0 && i < ch.size(); i++) {
                     const Channel& c = ch[i];
-                    if (c.st == ChState::IDLE || !c.def->in_pvt || n[static_cast<size_t>(c.sys())] <= std::max(share, KEEP_SYS)) continue;
+                    if (c.st == ChState::IDLE || !c.def->in_pvt || n[static_cast<size_t>(c.sys())] <= std::max(share, KEEP_SYS) || on_way(c)) continue;
                     double el = 90, dop = 0;
                     const Eph* e = eph_of(c);
                     if (!e || !predict(*e, c.carrier_hz, &el, &dop)) el = 90;
@@ -2100,6 +2112,16 @@ void Receiver::acquisition() {
                 if (L.pass >= sig_def(t.sig).acq_from_pass && !tracked(t.prn, t.sig) && retry_ok(t, now)) L.left.push_back(t);
             L.i = 0;
             L.active = true;
+            L.searched = L.no_room = 0;
+        }
+        if (L.active && L.i >= L.left.size() && L.searched == 0 && L.no_room > 0) {
+            // a pass with no search: no slot for any of its satellites (the others' on their way
+            // to an ephemeris - victim_of) - not counted; the same pass again in a second. It
+            // moved on to the deep passes at a quarter of its share (EMPTY_SHARE): the every-
+            // system sky with Galileo off found no BeiDou satellite in 60 s - 31-36 s before
+            L.active = false;
+            L.next_pass_ms = now + 1000;
+            continue;
         }
         if (L.active && L.i >= L.left.size()) {
             L.active = false;
@@ -2448,6 +2470,7 @@ void Receiver::acquisition_multi(double now) {
             // beside 8 GPS found the same 5 satellites 9 times in 300 s, each dropped unseen
             if (!room_for(t)) {
                 A.i++;
+                A.no_room++;
                 continue;
             }
             double centre = 0, span = 0;
@@ -2521,6 +2544,7 @@ void Receiver::acquisition_multi(double now) {
                 continue;
             }
             A.i++;
+            A.searched++;
             turn_ = (j + 1) % lists_.size();
             job_ = Job{};
             job_.kind = Job::PASS;
