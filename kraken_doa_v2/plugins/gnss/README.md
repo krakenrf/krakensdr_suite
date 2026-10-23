@@ -1187,7 +1187,17 @@ s at Low / Normal / High; the clean sky at Low / Normal / High and its 10-min
 loop: no finding (genuine B1C / Galileo PRNs found by the audit from their
 own directions). CPU of the clean 10-min loop (desktop core, 5 antennas):
 Low 8.4 -> 9.4 %, Normal 11.2 -> 12.2 %, High 13.8 -> 13.9 % (the starved
-lists' shares, which they spent on nothing before). A spoofer of PRNs the audit
+lists' shares, which they spent on nothing before). A cold start costs more
+(the adversarial verification: the 90 s clean sky, quiet machine, repeated):
+Low 8.5 -> 10.7 % (+26 %; acquisition 0.76 -> 2.74 s), Normal 12.4 -> 14.2 %,
+High 16.3 -> 16.5 %; over the loop's first minutes ~+2 points - on a
+Raspberry Pi 5 core (3-4x slower) ~6-8 points: turn the systems off that
+aren't in view (`bds`, `gal` ...) where that matters. Not caught by the
+audit: a spoofer at the genuine signals' own power - the audit takes one copy
+per PRN (the stronger peak, at random then) and runs no second-signal search
+for its satellites: with `--spoof-db 0` the B1C spoofer at Normal and the
+Galileo one at Low gave nothing within 75 s (as before the audit); and the B1C
+spoofer at Low comes late: one direction at 97 s (a 180 s scene). A spoofer of PRNs the audit
 hasn't found before (none of them in view genuinely) waits for the next blind
 sweep at 1x: B1C ~6 min at Normal; one that copies satellites the audit
 already holds is seen within seconds (the 2-s searches find its stronger
@@ -2016,7 +2026,7 @@ GLONASS (k -2..+1) Auckland, NavIC L5 20 N 78 E, 60 s):
 |---|---|---|---|---|
 | GPS | none | def: one direction 5 s (LIKELY), second signal 8 s, GPS's own fix 3.0 km at the first fix (33 s, "can't be left out": Galileo has 2 ephemerides), "GPS time +1417 ns off QZSS time" 48 s, GPS out 52 s - genuine QZSS untouched; cpu2: 5 s, the first fix right (32 s), GPS out 33 s | (= the all-GPS spoofer) | def: second signal 8 s, LIKELY 13 s, own fix 33 s, GPS out 52 s; cpu2: LIKELY 16 s, out 33 s |
 | Galileo | none | def: "E03 and E07 ranges disagree by 2.4 km at the station" 24 s (LIKELY), Galileo out AT the first fix (33 s, its 2 satellites 1201 m apart), one direction 42 s, GGTO -3902 ns 61 s; cpu2: one direction 18 s, own fix 3.0 km 35 s, GGTO 47 s | def: LIKELY 32 s, out at the first fix; cpu2: 18 s | time only (+2 us): GGTO -1998 ns 47 s ("suspicious"; with the array: one direction 18-42 s) |
-| BeiDou B1C | none | def: not tracked (*Limits*) - the audit finds C23 / C25 / C32 / C37 at 40-56 s, one direction 61 s (LIKELY; nothing before the audit); cpu2: one direction + second signal 29 s (LIKELY), 2 satellites 973 m 43 s, BGTO -3910 ns 68 s | def: the audit's one direction 63 s (LIKELY; nothing before); cpu2: 29 s, BGTO 68 s | position only (2.5 km), cpu2: RAIM 41 s, own fix 2.5 km 43 s (LIKELY); def: not tracked |
+| BeiDou B1C | none | def: not tracked (*Limits*) - the audit finds C23 / C25 / C32 / C37 at 40-56 s, one direction 61 s (LIKELY; nothing before the audit); Low (180 s): the audit's one direction 97 s; cpu2: one direction + second signal 29 s (LIKELY), 2 satellites 973 m 43 s, BGTO -3910 ns 68 s | def: the audit's one direction 63 s (LIKELY; nothing before); cpu2: 29 s, BGTO 68 s | position only (2.5 km), cpu2: RAIM 41 s, own fix 2.5 km 43 s (LIKELY); def: not tracked |
 | QZSS | none | def: second signal 23 s, RAIM 33 s (LIKELY), QZSS time +6434 ns 35 s, out 36 s; cpu2: 13 s (LIKELY 21 s), out 33 s | def: RAIM 33 s, LIKELY 35 s; cpu2: out + LIKELY 35 s | def: second signal 21 s, LIKELY 39 s, out 41 s; cpu2: LIKELY 18 s |
 | SBAS | none | GEO direction vs MT9 44 s (LIKELY) | 44 s | (needs the array) |
 | BeiDou B1I | none | one direction 5 s (LIKELY), second signal 6 s, the fix 3.0 km 23 s | 5 s, 23 s | second signal 6 s (LIKELY), 23 s |
@@ -2040,6 +2050,64 @@ LIKELY at the first one - the playback entry `gnss-gal-osnma-forgery` 131 s). Re
 regression with the other systems off = `reg_base_final` (12 / 12); with the
 defaults only the "profile: N searches" line (1-3 fewer: the region gating);
 self-tests 0 failed; Linux / Windows compile checks pass.
+
+### After the adversarial verification (2026-10-23)
+
+An adversarial verification of the five commits before (264e007..f3f4d94:
+OSNMA on genuine data, the audit, the forgery playback, the zenith rule,
+the critic's leftovers) - attacks, strong satellites, jammers with anti-jam
+off - found what got fixed here; everything with the final build, 5
+antennas UCA 0.08 m unless said:
+
+- Withholding OSNMA (new in 3945455): the "absent" sign needed TESLA keys
+  arriving, so a spoofer zeroing the last page's OSNMA field on every
+  satellite (the key's last bits, the DSM's last byte) silenced it for good -
+  264e007 had raised it from +6 to +56 min, then "stale" (no DSM-KROOT)
+  stopped it. Now a received page with a zero field counts as withheld, not
+  lost, and withheld fields keep the sign (and override "stale"): the July
+  2025 pages attacked from 8 h on - sign from +6 min to the end, 5.9 h
+  (*Tests (Galileo)*); the genuine sets, the 18 test vectors (36 outputs
+  identical to before) and the forgeries: unchanged
+- A strong GPS satellite's cross-correlation as QZSS (Auckland, G05 57
+  dB-Hz): J01 at +80 Hz of G05's line, moved onto it by the watchdog after
+  the acquisition's check, decoded G05's data - SPOOFING LIKELY at 69 s at
+  `cpu` Normal ("QZSS time -98 us off GPS"). Now dropped 0.5 s after the
+  move, with the data checks as backstops (*False locks*): "suspicious" only
+  (the 3 satellites over 53 dB-Hz) at every `cpu`; the Tokyo strong sky as
+  before
+- A pulsed jammer (+24 dB J/N, anti-jam off) acquired as satellites that
+  don't exist, all from the jammer's direction: "G16, S128, S130, S149, J05
+  ... arrive from ONE direction" - SPOOFING LIKELY at 45-58 s in both pulse
+  scenes at Low / Normal / High (264e007 too). Satellites first tracked under
+  a jammer (J/N >= +6 dB) now count only once their data decodes, and get no
+  second-signal finding until then (*Spoofing checks*): no finding in any of
+  the 7 runs; anti-jam on as before (none)
+- The zenith rule judged nothing before a satellite's direction was known:
+  G14 at 75° (placed sky) and J02 at 75° (Tokyo) were published 170° wrong
+  for 20-21 s. Now held while in phase on every antenna (*Near the zenith*):
+  never published; the regression's 10 s scenes lost exactly their
+  satellites above 66°, whose bearings were 160-185° off. `zenith_of` now
+  every 1° of azimuth: 4 x 0.08 m 12 -> 10° (an independent numpy model: 10);
+  the 2-antenna line stays 10° - the model's 14° took every grid point within
+  0.1 % of the maximum for a peak, on a line's flat endfire pattern (the
+  MUSIC peak there is el off: at el 12° 12° off)
+- Documented, not changed: what the audit misses (a spoofer at the genuine
+  signals' power: one copy per PRN; B1C at Low 97 s), its cold-start CPU at
+  Low (+26 %) - *Spoofing checks* (the audit); the Galmon root cause's wording
+  (word type 16, sent in pages 8 and 15, names no time: page 15 filed as page
+  8 - *Real recordings*)
+
+Re-run with the final build: the whole detection matrix above (every cell's
+first findings as before - L1 spoofers, takeover, equal-power spoofers, the
+clean sky at Low / Normal / High, its 630 s loop with the same "No fix"
+counts and search counts, without a station, every L1 jammer incl. anti-jam
+off, the BOC-lobe CW, GLONASS / B1I / NavIC L5 clean and spoofed); the OSNMA
+generator scenes (the clean sky authenticated, every forgery LIKELY, `strip`
+nothing - as before); the real recordings; the GPS regression with the other
+systems off = `reg_base_final` in 7 of 12 scenes, the other 5 only by the
+satellites above the zenith limit no longer published (with the defaults the
+same 5 against the build before); self-tests 0 failed; Linux / Windows
+compile checks pass.
 
 ### End to end through kraken_doa (2026-10-23)
 

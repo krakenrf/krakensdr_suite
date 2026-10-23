@@ -1447,12 +1447,13 @@ hit one ("C/N0 down most on Galileo"), a talker per jammer / DME station;
 anti-jam = the same notch on every antenna per line + power inversion above
 +3 dB J/N. Spoofing (`spoof.cpp` + `xsys.cpp`, a score): every PRN from ONE
 spatial signature (geometry- and calibration-free; a satellite with no slot
-- B1C beside a rich L1 sky - by its acquisition's signature: the audit), a second signal of one
+- B1C beside a rich L1 sky - by its acquisition's signature: the audit; a satellite acquired under
+a jammer counts once its data decodes), a second signal of one
 PRN, the fix vs the station's location, below the horizon, residuals,
 time / clock jumps (whole seconds = "replay"), the PC clock, C/N0 strong /
 uniform / together, ephemeris without a new issue, each system's own checks
 (GLONASS almanac / tb, L1C vs LNAV, SBAS GEO direction / Doppler / CRCs,
-B1C data sign, NavIC subframes, OSNMA failures / absence), and across
+B1C data sign, NavIC subframes, OSNMA failures / absence / withheld fields), and across
 systems: each system's time vs its broadcast offset (GGTO, BGTO, NavIC) and
 its steps, each system's own position, ranges / time at the station without
 a fix, one satellite's two signals - a system found faked leaves the fix
@@ -1469,7 +1470,8 @@ then PRN; the system letter in its colour; a satellite glyph on the map),
 m, the GSC OSNMA test vectors (0 failures), real recordings of every system
 (ephemerides = the broadcast RINEX, fixes 2.4-5.3 m, no false finding), a
 detection matrix of every system's spoofers / jammers, the GPS regression
-with the other systems off unchanged; end to end through a test kraken_doa's debug playback all 21 entries, 121 / 121 expect rows, the settings byte-identical after every Stop, and the page's GNSS UI checked in a headless Chrome; ~11 % of a
+with the other systems off unchanged but for satellites above the zenith limit
+no longer given a (wrong) bearing; end to end through a test kraken_doa's debug playback all 21 entries, 121 / 121 expect rows, the settings byte-identical after every Stop, and the page's GNSS UI checked in a headless Chrome; ~11 % of a
 desktop core for 5 antennas with every system on (GPS alone 7.5 %)
 
 **🧪 Debug playback (sidebar "🧪 Debug Playback")** (details:
