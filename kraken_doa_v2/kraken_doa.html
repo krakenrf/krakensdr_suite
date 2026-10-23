@@ -12765,6 +12765,13 @@ explorer .                      # the folder with cdecoder.exe and sdecoder.exe`
       const [x, y] = mapProj(la, lo);
       x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y);
     }
+    // x wraps (the map draws the world copy nearest the view): the shortest arc holding every
+    // point - across the antimeridian too (from New Zealand GNSS sub-satellite points east of
+    // 180° made the box the whole world)
+    const xs = ll.map(([la, lo]) => mapProj(la, lo)[0]).sort((a, b) => a - b);
+    let gap = 1 - xs[xs.length - 1] + xs[0], at = 0;
+    for (let i = 1; i < xs.length; i++) if (xs[i] - xs[i - 1] > gap) { gap = xs[i] - xs[i - 1]; at = i; }
+    x0 = xs[at]; x1 = x0 + (1 - gap);
     // margins: labels right of the markers, the zoom buttons, the status line
     const span = Math.max((x1 - x0) / Math.max(1, mapW - 220), (y1 - y0) / Math.max(1, mapH - 130), 1e-9);
     mapState.z = Math.max(MAP_MIN_Z, Math.min(13, Math.log2(1 / (span * 256))));
@@ -13313,6 +13320,13 @@ explorer .                      # the folder with cdecoder.exe and sdecoder.exe`
       c.beginPath(); c.rect(-2.5, 5, 5, 4); c.fill(); c.stroke();
     } else if (p.k === 'station') {
       c.beginPath(); c.moveTo(0, -8); c.lineTo(7, 6); c.lineTo(-7, 6); c.closePath(); c.fill(); c.stroke();
+    } else if (mapGnssSat(p)) {
+      // a GNSS satellite's sub-satellite point: a satellite - the body in the
+      // VFO's colour, the solar panels in its system's (GNSS_SYS)
+      c.fillStyle = mapGnssSat(p).col;
+      c.beginPath(); c.rect(-10.5, -2.5, 6, 5); c.rect(4.5, -2.5, 6, 5); c.fill(); c.stroke();
+      c.fillStyle = col;
+      c.beginPath(); c.rect(-4, -4, 8, 8); c.fill(); c.stroke();
     } else {
       c.beginPath(); c.arc(0, 0, p.k === 'person' ? 5 : 6, 0, 2 * Math.PI); c.fill(); c.stroke();
     }
@@ -13321,7 +13335,16 @@ explorer .                      # the folder with cdecoder.exe and sdecoder.exe`
   function mapAltText(p) {
     if (!Number.isFinite(p.a)) return '';
     if (p.k === 'aircraft') return p.a <= 0 ? 'GND' : Math.round(p.a / 0.3048 / 100) * 100 + ' ft';
+    if (p.a >= 100000) return Math.round(p.a / 1000) + ' km';   // a satellite (its sub-satellite point)
     return Math.round(p.a) + ' m';
+  }
+  // a GNSS decoder's satellite point (gnssSat) or null
+  function mapGnssSat(p) { return (p.p === 'gnss' || p.p === 'gps') ? gnssSat(p.i) : null; }
+  // a satellite's second-signal point (G05-L1C, J02-L1S) beside its own: not drawn
+  // (the same sub-satellite point under two labels)
+  function mapGnssDup(p) {
+    const g = mapGnssSat(p);
+    return !!g && !!g.sig && mapPts.has(p.v + '|' + p.p + '|' + p.i.slice(0, p.i.length - g.sig.length - 1));
   }
 
   function mapDrawNow() {
@@ -13358,6 +13381,7 @@ explorer .                      # the folder with cdecoder.exe and sdecoder.exe`
     const now = Date.now();
     const vis = [];
     for (const [k, p] of mapPts) {
+      if (mapGnssDup(p)) { p.sx = p.sy = undefined; continue; }
       const [x, y] = mapLatLonToScreen(p.la, p.lo);
       p.sx = x; p.sy = y;
       if (x < -60 || y < -40 || x > mapW + 60 || y > mapH + 40) continue;
@@ -13366,7 +13390,7 @@ explorer .                      # the folder with cdecoder.exe and sdecoder.exe`
     if (mapState.trails) {
       c.lineWidth = 1.6;
       for (const [, p] of mapPts) {
-        if (!p.trail || p.trail.length < 2) continue;
+        if (!p.trail || p.trail.length < 2 || p.sx === undefined) continue;
         c.strokeStyle = getDecimatorColor(p.v);
         c.globalAlpha = 0.55;
         c.beginPath();
@@ -13613,7 +13637,14 @@ explorer .                      # the folder with cdecoder.exe and sdecoder.exe`
                         gnss: ['name', 1], jammer: ['heard', 1], talker: ['heard', 1]};
   const RDF_SORT_KEYS = {
     vfo: t => t.vfo,
-    name: t => rdfShortName(t).toLowerCase(),
+    // GNSS satellites by system (GPS, Galileo, BeiDou, GLONASS, QZSS, NavIC,
+    // SBAS), then number (G05 before G12; GLONASS slots before the unnamed
+    // channels), the band's jammers / spoofer / DME stations after them
+    name: t => {
+      const g = rdfIsGnss(t) && gnssSat(t.tid);
+      if (g) return '0' + g.order + String(g.n + 100).padStart(4, '0');
+      return (rdfIsGnss(t) ? '1' : '') + rdfShortName(t).toLowerCase();
+    },
     // spatial talkers (sp: [delay, power, ...]): paths by delay, cells by power (strongest first)
     info: t => t.sp ? (t.pl === 'cells' ? -t.sp[1] : t.sp[0])
                     : (rdfKind(t) === 'aircraft' ? t.tid : t.label || '').toLowerCase() || null,
@@ -13634,14 +13665,14 @@ explorer .                      # the folder with cdecoder.exe and sdecoder.exe`
   // and lengths start with the most)
   function rdfSetSort(col) {
     if (!RDF_SORT_KEYS[col]) return;
-    const kinds = rdfKinds(rdfTalkers()), [c, d] = rdfSortOf(kinds);
+    const kinds = rdfListKind(rdfTalkers()), [c, d] = rdfSortOf(kinds);
     mapState.rdfSort = Object.assign({}, mapState.rdfSort, {[kinds]: [col, c === col ? -d : ['tx', 'dur', 'air'].includes(col) ? -1 : 1]});
     mapSave();
     rdfRenderPanel();
   }
   function rdfTalkersListed() {
     const rows = rdfTalkers().map(t => [t, t.pk ? rdfPosCheck(t) : null]);
-    const [col, dir] = rdfSortOf(rdfKinds(rows.map(([t]) => t))), key = RDF_SORT_KEYS[col];
+    const [col, dir] = rdfSortOf(rdfListKind(rows.map(([t]) => t))), key = RDF_SORT_KEYS[col];
     const cmp = (x, y) => typeof x === 'string' ? x.localeCompare(y) : x - y;
     return rows.sort(([a, ca], [b, cb]) => {
       if (!!a.pk !== !!b.pk) return a.pk ? 1 : -1;
@@ -13926,8 +13957,8 @@ explorer .                      # the folder with cdecoder.exe and sdecoder.exe`
                        wildlife: 'collar'};
   // kinds that report where they are (their decoder's map points, same id):
   // Dist / Δ pos columns, the position check
-  // (GPS satellites: their sub-satellite points - the bearing to one is the
-  // satellite's azimuth, so Δ pos is the DF error against the sky)
+  // (GNSS satellites of every system: their sub-satellite points - the bearing
+  // to one is the satellite's azimuth, so Δ pos is the DF error against the sky)
   const RDF_POS_KINDS = new Set(['aircraft', 'ship', 'station', 'sonde', 'gs', 'flarm', 'sar', 'node', 'gnss']);
   // what one of their packets is called
   const RDF_PK_UNIT = {beacon: 'pulse pair', device: 'transmission', site: 'slot', sonde: 'frame', navaid: 'block', radar: 'pulse',
@@ -13936,13 +13967,39 @@ explorer .                      # the folder with cdecoder.exe and sdecoder.exe`
   // how a kind is named in "Every ...", counts and the position check
   const RDF_KIND_WORD = {flarm: 'aircraft', gs: 'ground station', sar: 'distress beacon', gnss: 'satellite',
                          jammer: 'interference source'};
+  // The gnss plugin (was gps) names its satellites by system letter + number:
+  // G05 GPS, E11 Galileo, C19 BeiDou (B1I / B1C), R09 GLONASS (its slot; Rk-2 =
+  // its FDMA channel until string 4 names the slot), J02 QZSS (an L1C/B one
+  // under its C/A number), I10 NavIC, S122 SBAS. A satellite's second signal
+  // has a table row / map point of its own (G05-L1C, J02-L1S) but no talker of
+  // its own (its talker is the satellite's). [system, list order, colour]
+  const GNSS_SYS = {G: ['GPS', 0, '#4fc3f7'], E: ['Galileo', 1, '#ffd54f'], C: ['BeiDou', 2, '#ef5350'],
+                    R: ['GLONASS', 3, '#ce93d8'], J: ['QZSS', 4, '#81c784'], I: ['NavIC', 5, '#ffab91'],
+                    S: ['SBAS', 6, '#b0bec5']};
+  // {sys, name, order, col, n (sort number), sig ('' or the second signal's tag)} or null
+  function gnssSat(id) {
+    const m = /^(?:([GECJI])(\d{2})|(S)(1\d\d)|(R)(\d{2})|(R)k([+-]\d+))(?:-([A-Z0-9]+))?$/.exec(id || '');
+    if (!m) return null;
+    const L = m[1] || m[3] || m[5] || m[7], s = GNSS_SYS[L];
+    // GLONASS: slots 1-24 first, then the channels not yet named (k -7..+6)
+    const n = m[2] || m[4] || m[6] ? +(m[2] || m[4] || m[6]) : 200 + +m[8];
+    return {sys: L, name: s[0], order: s[1], col: s[2], n, sig: m[9] || ''};
+  }
+  function rdfIsGnss(t) { return !!t.pk && (t.pl === 'gnss' || t.pl === 'gps'); }
+  // the DF list's name cell: a satellite's system letter in its system's colour
+  function rdfGnssName(t) {
+    const g = rdfIsGnss(t) && gnssSat(t.tid);
+    return g ? `<b style="color:${g.col}">${digEsc(t.tid.slice(0, 1))}</b>${digEsc(t.tid.slice(1))}` : digEsc(t.tid);
+  }
+  function rdfGnssTip(t) {
+    const g = rdfIsGnss(t) && gnssSat(t.tid);
+    return g ? `${g.name} satellite ${t.tid}${/^Rk/.test(t.tid) ? ' (GLONASS frequency channel k ' + t.tid.slice(2) + ', slot not decoded yet)' : ''}` : '';
+  }
   function rdfKind(t) {
-    // the gps plugin: satellites (G05, S122) by their de-spread covariance,
-    // and the band's interference - Jammer, CW lines, In-band signal, Spoofer
-    // gnss (was gps): satellites G05 / E11 / C30 / J02 / I05 / S122 / R07 (GLONASS slot; Rk+3 = its
-    // frequency channel until the slot is decoded), the rest are jammers / spoofers
-    if (t.pk && (t.pl === 'gnss' || t.pl === 'gps'))
-      return /^([GECJI]\d{2}|S1\d\d|R\d{2}|Rk[+-]\d+)$/.test(t.tid) ? 'gnss' : 'jammer';
+    // the gnss plugin: satellites by their de-spread covariance ('gnss'), DME
+    // / TACAN stations on L5 (beacons, as the dme plugin's), the rest of the
+    // band's interference - Jammer, CW lines, In-band signal, Spoofer
+    if (rdfIsGnss(t)) return gnssSat(t.tid) ? 'gnss' : /^DME/.test(t.tid) ? 'beacon' : 'jammer';
     // a plugin's spatial talker: a mobile network cell (cells plugin, by
     // its physical cell ID) or a path of a TV signal (dtv plugin with path
     // separation, by delay: a reflection, or another SFN transmitter)
@@ -13965,6 +14022,9 @@ explorer .                      # the folder with cdecoder.exe and sdecoder.exe`
   function rdfMapPt(t) {
     const pre = t.vfo + '|', suf = '|' + t.tid;
     for (const [k, q] of mapPts) if (k.startsWith(pre) && k.endsWith(suf) && k.split('|').length === 3) return q;
+    // a GNSS satellite tracked on its second signal alone (L1C, L1S): its point is "G05-L1C"
+    if (rdfKind(t) === 'gnss')
+      for (const [k, q] of mapPts) if (k.startsWith(pre) && q.i && q.i.startsWith(t.tid + '-') && k.split('|').length === 3) return q;
     return null;
   }
   function rdfIcon(t) {
@@ -13987,6 +14047,11 @@ explorer .                      # the folder with cdecoder.exe and sdecoder.exe`
   function rdfKinds(ts) {   // one word for a list of talkers: the common kind, else 'talker'
     const ks = new Set(ts.map(rdfKind));
     return ks.size === 1 ? [...ks][0] : 'talker';
+  }
+  // the DF list's columns and order: the kind's, and a GNSS VFO's satellites
+  // listed with its jammers / spoofer / DME stations keep the satellites' ones
+  function rdfListKind(ts) {
+    return ts.length && ts.every(rdfIsGnss) && ts.some(t => rdfKind(t) === 'gnss') ? 'gnss' : rdfKinds(ts);
   }
   function rdfPlural(k) { k = RDF_KIND_WORD[k] || k; return k === 'aircraft' ? 'aircraft' : k + 's'; }
   function rdfSigned(x) { const r = Math.round(x * 10) / 10; return (r >= 0 ? '+' : '−') + Math.abs(r).toFixed(1) + '°'; }
@@ -14031,7 +14096,8 @@ explorer .                      # the folder with cdecoder.exe and sdecoder.exe`
         const sub = ap ? [ap.cs ? t.tid : '', ap.rest].filter(Boolean).join(' · ') : t.label || '';
         // DME beacons: pulse pairs, ISM devices: transmissions, TETRA / MPT1327
         // sites: slots ... (RDF_PK_UNIT); only some report a position
-        const unit = RDF_PK_UNIT[rdfKind(t)] || 'packet', pos = RDF_POS_KINDS.has(rdfKind(t));
+        // (the gnss plugin's DME stations / jammers: a report per 0.25 s of the band monitor)
+        const unit = (rdfIsGnss(t) && rdfKind(t) !== 'gnss' ? 'report' : RDF_PK_UNIT[rdfKind(t)]) || 'packet', pos = RDF_POS_KINDS.has(rdfKind(t));
         let line = `<b style="color:${getDecimatorColor(t.vfo)}">${rdfIcon(t)}${digEsc(rdfShortName(t))}</b>${sub ? ' ' + digEsc(sub) : ''} · ` +
           (t.active ? '<span class="g">heard now</span>' : `heard ${rdfAge(t.age)} ago`) + ` · ${t.tx} ${unit}${t.tx === 1 ? '' : 's'}`;
         if (t.doa !== null) line += ` · bearing ${rdfBearingTxt(t)} (~${t.tx_frames} ${unit}${t.tx_frames === 1 ? '' : 's'} averaged, ${Math.round(100 * t.conf)} %)`;
@@ -14101,10 +14167,10 @@ explorer .                      # the folder with cdecoder.exe and sdecoder.exe`
                     sar: ['Beacon ID', 'Status · type · country · ID', 'Bursts'],
                     collar: ['Collar (MHz)', 'Name · ppm · mode', 'Pulses'],
                     node: ['Node', 'Name · packet', 'Frames'],
-                    gnss: ['Satellite', 'Direction · C/N0', 'Captures'],
+                    gnss: ['Satellite', 'System · direction · C/N0', 'Captures'],
                     jammer: ['Source', 'Kind · J/N', 'Reports'],
                     talker: ['ID', 'Info', 'Tx']};
-      const head = heads[kinds] || heads.talker;
+      const lkind = rdfListKind(ts), head = heads[lkind] || heads.talker;
       // position columns while a listed talker has a reported position (its
       // decoder's map point + the station): kinds that can report one (not DME
       // beacons / ISM devices / sites / navaids / radars / interrogators) -
@@ -14113,7 +14179,7 @@ explorer .                      # the folder with cdecoder.exe and sdecoder.exe`
       const posCols = listed.some(([t, c]) => c && RDF_POS_KINDS.has(rdfKind(t)));
       // transmitters named by their tone (ctcss): the transmissions' lengths
       const toneCols = ts.some(t => rdfKind(t) === 'tone');
-      const [scol, sdir] = rdfSortOf(kinds);
+      const [scol, sdir] = rdfSortOf(lkind);
       const th = (col, text, tip) => `<th data-sort="${col}" title="${tip ? digEsc(tip) + ' - ' : ''}Sort by this column (again: reversed)">` +
         `${text}${col === scol ? (sdir > 0 ? ' ▲' : ' ▼') : ''}</th>`;
       tl = '<table><tr><th></th>' + (multi ? th('vfo', 'VFO') : '') + th('name', head[0]) + th('info', head[1]) +
@@ -14128,7 +14194,7 @@ explorer .                      # the folder with cdecoder.exe and sdecoder.exe`
         tl += `<tr class="t${k === tsel ? ' sel' : ''}" data-k="${digEsc(k)}" title="${digEsc(tip)}">` +
           `<td class="air">${t.active ? '●' : ''}</td>` + (multi ? `<td>D${t.vfo}</td>` : '') +
           (air ? `<td><b>${rdfIcon(t)}${digEsc(ap.cs)}</b></td><td class="dim">${digEsc(t.tid)}</td>`
-               : `<td><span class="clip nm" title="${digEsc(t.tid)}">${rdfIcon(t)}${digEsc(t.tid)}</span>` +
+               : `<td><span class="clip nm" title="${digEsc(rdfGnssTip(t) || t.tid)}">${rdfIcon(t)}${rdfGnssName(t)}</span>` +
                  (t.sp && t.sp[3] && rdfKind(t) === 'path' ? '<span class="ref" title="The main (strongest) path: the other paths\' delays are counted from it">main</span>' : '') + '</td>' +
                  `<td class="dim"><span class="clip" title="${digEsc(t.label || '')}">${digEsc(t.label || '')}</span></td>`) +
           (posCols ? `<td class="n">${c ? (c.km < 10 ? c.km.toFixed(1) : Math.round(c.km)) + ' km' : ''}</td>` : '') +
