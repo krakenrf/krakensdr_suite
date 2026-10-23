@@ -103,6 +103,18 @@ struct SpatialCap {
     double samples = 0;                    // sum of the epochs' lengths
 };
 
+// a satellite a search found that got no slot (every one used, none make_room gives it): its
+// per-antenna correlations at the found code phase and Doppler over the samples still in the
+// antennas' rings - the spoofing checks' spatial signature of a satellite not tracked (the audit:
+// Receiver, spoof.cpp)
+struct AcqSig {
+    int key = 0;
+    Sig sig = Sig::GPS_CA;
+    double t = 0;                          // Host time
+    double cn0 = 0, carrier_hz = 0;        // the search's estimate, its nominal carrier
+    SpatialCap cap;
+};
+
 enum class ChState { IDLE, PULL_IN, TRACK };
 
 // the secondary code of a channel's loops' component (registered with its
@@ -285,6 +297,8 @@ public:
         bool found = false;
     };
     std::vector<Second> seconds;    // appended; the decoder takes them
+    // the audit's signatures of satellites found with no slot (AcqSig): appended, the decoder takes them
+    std::vector<AcqSig> acq_sigs;
     // satellites a decoder re-keyed (GLONASS: Rk+n -> its slot): (old key, new key),
     // appended; the decoder moves its table row / talker / spoofing entry over
     std::vector<std::pair<int, int>> rekeys;
@@ -345,6 +359,8 @@ private:
         double look_ms = -1e18;     // waiting for a blind search's credit: the last look further on for an aided one
         int empty = 0;              // passes in a row that ended with none of its satellites tracked
         int searched = 0, no_room = 0;   // this pass: searches begun / satellites skipped, no slot for them
+        int audited = 0;            // ... searches of satellites with no slot (the audit)
+        int audit_passes = 0;       // passes in a row with such searches (from the second: no cold-start budget)
         void restart() {            // the state of a new run (the targets stay)
             left.clear();
             i = 0;
@@ -356,7 +372,7 @@ private:
             credit = 0;
             look_ms = -1e18;
             empty = 0;
-            searched = no_room = 0;
+            searched = no_room = audited = audit_passes = 0;
         }
     };
     std::vector<AcqList> lists_;    // in Sig order of their leaders (the C/A family first)
@@ -406,7 +422,7 @@ private:
     SecondPend second_pend_;
     // acquisition_multi: the search whose block is being collected
     struct Job {
-        enum Kind { NONE, PASS, REACQ, SECOND } kind = NONE;
+        enum Kind { NONE, PASS, REACQ, SECOND, AUDIT } kind = NONE;   // AUDIT: an audit_mem_ satellite found again
         Target t;
         Sig lead = Sig::GPS_CA;     // its list
         int K = 1, Kc = 1, pass = 0;
@@ -417,8 +433,29 @@ private:
         bool wide = false;          // SECOND of an FDMA channel: its whole Doppler range (centre, span)
         bool sec = false;           // a secondary code wiped (sv_time_at aligns the blocks: K x Kc coherent)
         int extra = 0;              // periods collected beyond K x Kc (the alignment's offset)
+        bool audit = false;         // PASS: a satellite with no slot (room_for), searched for its signature
     };
     Job job_;
+    // The audit (m >= 2, several lists): a satellite a list's pass can't give a slot is searched
+    // anyway, at the pass-0 integration; found, its per-antenna correlations over the rings
+    // (acq_capture) go out as an AcqSig, and it is found again every AUDIT_EVERY_MS around where
+    // it was (Job::AUDIT, cheap) instead of in the passes - so a spoofer of a system that gets no
+    // slot (B1C beside a rich L1 sky at cpu 1, Galileo at cpu 0) still shows its PRNs' one direction.
+    // A hit with a slot free by then starts the channel as a pass's would
+    struct AuditMem {
+        Target t;
+        double fc = 0;              // its carrier when last found (Hz at baseband)
+        double t_ms = -1e18, next_ms = 0;
+        int hits = 0;               // times found
+        int miss = 0;               // searches in a row that didn't find it there
+        std::shared_ptr<const Replica> rep;   // a band-limited code's replica (kept: built once)
+    };
+    std::map<int, AuditMem> audit_mem_;   // per signal + satellite (tkey)
+    bool audit_ok(const Target& t) const;   // t may be searched with no slot (the audit)
+    void audit_hit(const Target& t, const AcqResult& r);
+    // per-antenna prompts of satellite t found at r (code start in acq_buf_'s samples, carrier)
+    // over the code periods still in the antennas' rings, in pieces of <= 2 ms; false: too few
+    bool acq_capture(const Target& t, const AcqResult& r, const Replica* rep, SpatialCap* cap) const;
     // AcqAid::FIX: the lists all of whose signals are such (build_targets) - their satellites,
     // and the ones that are there now: only once the receiver has its own fix and an orbit
     // puts one of their satellites above the horizon (checked every second)
@@ -443,7 +480,7 @@ private:
     void loops(Channel& c, double T);
     void wipe(Channel& c, int64_t k);     // the secondary code / the decoder's known signs off epoch k's prompts
     void sec_test(Channel& c);            // the secondary code's synchronisation / its check
-    void start_channel(const AcqResult& r, const Target& t);
+    bool start_channel(const AcqResult& r, const Target& t);   // false: no slot for it
     Channel* slot_for(const AcqResult& r, const Target& t);   // the free slot a new channel takes (nullptr: none)
     // a new channel's carrier refined before the pull-in: the prompt's second half
     // against its first half over the code periods still in the ring (no sign flips
@@ -460,6 +497,16 @@ private:
     // ... its index (-1: none), nothing dropped; ahead: asked before the search (room_for)
     int victim_of(const Target& t, double cn0, bool keep_geo, bool ahead = false) const;
     bool room_for(const Target& t) const;   // a slot free, or one make_room would give it (else not searched)
+    // a free slot isn't t's: its system has fewer than 2 satellites (tracked + being searched again)
+    // while a ranging satellite of a system with 2+ waits for its re-acquisition (reacq_: every
+    // satellite is lost at once at a recording's loop seam / a blockage - a lone B1C satellite, or
+    // one the audit holds, took QZSS's slot there, and the fix lost a clock group's satellites)
+    bool newcomer_waits(const Target& t) const;
+    struct LostSat {
+        Target t;
+        double t_ms = 0;            // when it was lost
+    };
+    std::map<int, LostSat> lost_;   // ranging satellites lost from tracking lately, per signal + satellite (tkey)
     bool xcorr_suspect(const AcqResult& r, const Target& t) const;   // a stronger tracked signal's cross-correlation
     // a young channel explained by another (stronger) signal's predicted cross-correlation
     // (codes not of the C/A family; worked out every 100 ms); *by = that channel

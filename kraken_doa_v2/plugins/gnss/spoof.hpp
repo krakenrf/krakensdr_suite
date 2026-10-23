@@ -14,6 +14,11 @@
 // ranging satellites' signatures at their orbits' directions predicts the
 // GEO's from its MT9 / MT17 direction (a spoofer of the GEOs only, which sit
 // too close together for the test above in many places).
+// Satellites a search found with no slot to track them (the receiver's audit -
+// a system short of slots: B1C beside a rich L1 sky) take part with the
+// signature of their acquisition: in the one-direction test (alike to 0.97
+// while no orbit gives their direction) and, an ephemeris / almanac giving it,
+// in the GEOs' direction test.
 //
 // The rest work with one antenna: a second signal of a tracked PRN, a fix far
 // from the station's location, satellites that should be below the horizon,
@@ -79,6 +84,11 @@ struct SatInfo {
     double dir_rho = 0;                    // |a^H u|^2 / m (1 = the orbit's direction)
     double dir_az = 0, dir_el = 0, dir_off = -1;   // where it best fits (when rho < 0.5), degrees off the orbit's
     int dir_n = 0;                         // evaluations in a row it came from elsewhere
+    // the audit (Receiver::acq_sigs): when its signature last came from a search with no slot to
+    // track it; acq_only = not tracked and that recent - its direction (have_dir) then from an
+    // ephemeris / almanac only, judged against the fitted array like a GEO's (direction())
+    double acq_t = -1;
+    bool acq_only = false;
 };
 
 class Spoof {
@@ -90,6 +100,8 @@ public:
     void add_signature(int key, const std::vector<cd>& R, int m, double cn0, double t, bool clean);
     // ... of the satellite's second signal (not its ranging one)
     void add_signature_alt(int key, const std::vector<cd>& R, int m, double cn0, double t, bool clean);
+    // ... of a satellite the audit found with no slot (carrier_hz: its nominal carrier)
+    void add_signature_acq(int key, const std::vector<cd>& R, int m, double cn0, double t, bool clean, double carrier_hz);
     bool signature_ok(int key) const;
     // the band holds more than GPS C/A + SBAS (decoder.cpp): the per-system C/N0 drops in the
     // jamming verdict and their fact (with those two alone the GPS receiver's texts as they were)

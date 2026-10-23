@@ -1444,7 +1444,8 @@ DME / wideband noise / in-band signal, the band's systems named and the most
 hit one ("C/N0 down most on Galileo"), a talker per jammer / DME station;
 anti-jam = the same notch on every antenna per line + power inversion above
 +3 dB J/N. Spoofing (`spoof.cpp` + `xsys.cpp`, a score): every PRN from ONE
-spatial signature (geometry- and calibration-free), a second signal of one
+spatial signature (geometry- and calibration-free; a satellite with no slot
+- B1C beside a rich L1 sky - by its acquisition's signature: the audit), a second signal of one
 PRN, the fix vs the station's location, below the horizon, residuals,
 time / clock jumps (whole seconds = "replay"), the PC clock, C/N0 strong /
 uniform / together, ephemeris without a new issue, each system's own checks

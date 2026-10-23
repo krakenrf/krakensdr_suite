@@ -4706,7 +4706,15 @@ Edit `include/config.hpp`:
   to 3 SBAS GEOs + ONE for a second signal (L1C / L1S, in turns: 60 s on, 5
   min off), shared over the systems in view (a system short of its share
   takes a slot of one over it - without an ephemeris first, never one 6 dB
-  stronger than the newcomer; the one that gave way is searched again first).
+  stronger than the newcomer; the one that gave way is searched again first;
+  a satellite whose clock group has < 2 takes no free slot for 20 s after a
+  ranging one of a group with 2+ was lost - loop seams, `newcomer_waits`).
+  The AUDIT (an array, a list with < 4 tracked): a satellite with no slot is
+  searched anyway (half pass 0's blocks), found -> its per-antenna
+  correlations over the rings (`acq_capture`, `AcqSig`) = its spatial
+  signature, found again every 2 s (3 times) then 5 s within 150 Hz
+  (`audit_mem_`, Job::AUDIT) - the one-direction test sees the spoofer of a
+  system with no slot (B1C at Normal, Galileo at Low).
   Tracking per code period: FLL-assisted Costas PLL + carrier-aided DLL, hard
   chips or band-limited replicas (BOC(1,1), BPSK(2) at +-1.2 MHz), secondary
   codes (NH, CS25, L1CO, B1C / NavIC L1 overlays) synced from the prompts'
@@ -4775,7 +4783,9 @@ Edit `include/config.hpp`:
   0, "suspicious" 1-2, "⚠ SPOOFING LIKELY" 3+, held 15 s): one direction
   (|u_i^H u_j|^2 >= 0.9 for 3 satellites the ephemeris puts >= 25 deg apart -
   needs neither the array's geometry nor its calibration; members within 25
-  deg of each other count as one), two signals of one PRN (a peak beside the
+  deg of each other count as one; the audit's satellites by their
+  acquisition's signature, 0.97 alike without an orbit, and with one judged
+  against the fitted array like a GEO), two signals of one PRN (a peak beside the
   tracked one, no cross-correlation, found again by the next search), the fix
   vs the station (`pos_tol`), below the horizon (only by a healthy, fresh
   ephemeris), Doppler / RAIM, transmit-time / clock jumps (whole seconds =
@@ -4807,8 +4817,8 @@ Edit `include/config.hpp`:
   already-authenticated Galileo fix; `osnma_cold_start` takes the receiver's
   OWN GNSS time (no NTP, recordings - OSNMA then can't catch a replay). A
   satellite is authenticated by an ADKD 0 tag for its ephemeris in use within
-  180 s (ADKD 12: 480 s); a failed tag weighs 2 (3 when a satellite fails
-  twice in 10 min), TESLA key / MACSEQ / DSM failures 3; an unknown Merkle
+  180 s (ADKD 12: 480 s); a failed tag, TESLA key / MACSEQ / DSM failures
+  weigh 3 (in a MACK whose NMAS says Don't use: a note); an unknown Merkle
   tree is a FACT ("not in osnma_root (renewed?)"), not a finding; "OSNMA
   absent" only after it was received (stripped: 1 for 10 min, then 2) or with
   a chain in force and nothing authenticated for 5 / 12 min
@@ -4864,11 +4874,12 @@ Edit `include/config.hpp`:
   absent" needs keys arriving / 5 sub-frames without it - no finding on
   either set), GATEMAN chirp (no false finding at +10 dB); the detection
   matrix (README *After the detection verification*: every system's spoofer
-  flagged - one direction at 5 s where the array sees it, B1C at `cpu` High
-  only; every band's CW / noise at onset + 1 s; clean 10-min loops: none); the
-  GPS regression with the other systems off = `reg_base_final` (12 / 12);
-  CPU every system at `cpu` Normal ~11 % of a desktop core for 5 antennas (GPS
-  alone 7.5 %, High 17 %; a Pi 5 core ~3-4x slower)
+  flagged - one direction at 5 s where the array sees it; B1C at `cpu` Normal
+  by the audit at 61 s (High 29 s), Galileo at Low 54 s; every band's CW /
+  noise at onset + 1 s; clean 10-min loops: none); the GPS regression with the
+  other systems off = `reg_base_final` (12 / 12); CPU every system at `cpu`
+  Normal ~12 % of a desktop core for 5 antennas (the audit +1 point; GPS alone
+  7.5 %, High 14-17 %; a Pi 5 core ~3-4x slower)
 - End to end (2026-10-23, `.tmp\ktest\t_gnss.py` of the job scratch): a TEST
   kraken_doa (ports 4707x-4709x, no heimdall, its own folder / settings,
   `KRAKEN_PLUGIN_DIR` = the worktree's plugins, below-normal priority beside
@@ -4893,14 +4904,16 @@ Edit `include/config.hpp`:
   20-170 deg on the spoofers' faked satellites; 0 page errors
 - Limits (README *Limits*): a satellite inside the array's beam around a
   strong SWEPT jammer reads a few degrees towards it; no azimuth near the
-  zenith; at `cpu` Normal a rich L1 sky gives B1C no slot (a B1C spoofer is
-  unseen - and not in the fix; High sees it); GLONASS: 4 of 15 channels per
+  zenith; at `cpu` Normal a rich L1 sky gives B1C no slot (not in the fix; a
+  B1C spoofer seen by the audit later - 61 s against High's 29 s - and only
+  with an array; PRNs it hasn't found yet wait for its next blind sweep, ~6 min
+  at Normal); GLONASS: 4 of 15 channels per
   tuning (rarely a fix), pull-in under ~32 dB-Hz unreliable; NavIC L1 not
   verified on air (whether NVS-01 sends it is unknown); OSNMA can't tell a
   spoofer that never sends it from a sky without it, a replay under 165 s
   stays authenticated by the slow MAC, with `osnma_cold_start` none is caught;
-  the playback loops (OSNMA authenticates in the first pass only; after the
-  L1 loop's seams the fix is gone ~4 s longer); not tried on the live array
+  the playback loops (OSNMA authenticates in the first pass only); not
+  tried on the live array
   (needs active GNSS antennas on the bias tees)
 
 **ILS / VOR / marker (`plugins/ils/`, README.md there):**

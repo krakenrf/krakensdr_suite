@@ -328,6 +328,8 @@ private:
         for (const auto& h : rx_.ctx.hints) spoof_.hint(h, now());
         rx_.ctx.hints.clear();
         captures(m);
+        for (const auto& a : rx_.acq_sigs) acq_report(a, m);
+        rx_.acq_sigs.clear();
         for (const auto& s : rx_.seconds) spoof_.second_signal(s);
         rx_.seconds.clear();
         if (now() - last_pvt_ >= 1.0) {
@@ -450,10 +452,53 @@ private:
         }
     }
 
+    // a satellite the audit found with no slot (Receiver::acq_sigs): its signature for the
+    // spoofing checks (no talker: its direction from its orbit isn't known to be right)
+    void acq_report(const gnss::AcqSig& a, int m) {
+        std::vector<std::complex<double>> R;
+        bool clean = false;
+        if (steering(a.cap, rx_.cov(), m, &R, &clean)) spoof_.add_signature_acq(a.key, R, m, a.cn0, now(), clean, a.carrier_hz);
+    }
+
     void spatial_report(gnss::Channel& c, const std::vector<std::complex<double>>& Rin, int m) {
         const gnss::SpatialCap& cp = c.cap;
+        using cd = std::complex<double>;
+        std::vector<cd> R;
+        bool clean = false;
+        if (!steering(cp, Rin, m, &R, &clean)) return;
+        // a satellite tracked on two signals reports its ranging one's (the other's signature is
+        // kept beside it: xsys.cpp compares the two)
+        if (!c.def->in_pvt && c.sys() != gnss::Sys::SBAS)
+            for (const auto& o : rx_.ch)
+                if (o.st == gnss::ChState::TRACK && o.key == c.key && o.def->in_pvt) {
+                    if (multi_) spoof_.add_signature_alt(c.key, R, m, c.cn0, now(), clean);
+                    return;
+                }
+        spoof_.add_signature(c.key, R, m, c.cn0, now(), clean);
+        kp::Talker t;
+        t.id = gnss::sat_name(c.key);
+        const auto* sv = spoof_.sat(c.key);
+        std::string lab = gnss::sys_name(c.sys());
+        if (sv && sv->have_dir) lab += fmt2(" · az %.0f° el %.0f°", sv->az, sv->el);
+        lab += fmt(" · %.0f dB-Hz", c.cn0);
+        t.label = lab;
+        t.start_s = rx_.time_of(static_cast<double>(cp.n0));
+        t.end_s = rx_.time_of(static_cast<double>(cp.n1));
+        t.packet = true;
+        t.avg_s = 10;
+        t.keep_s = 300;
+        t.m = m;
+        t.cov.resize(R.size());
+        for (size_t i = 0; i < R.size(); i++) t.cov[i] = kp::cf(static_cast<float>(R[i].real()), static_cast<float>(R[i].imag()));
+        if (spoof_.signature_ok(c.key)) host.talker(t);
+    }
+
+    // a capture's steering vector as a covariance (*R, m x m) and whether the satellite stands
+    // clear of the noise and interference in it (*clean); false: not enough epochs / no Rin
+    static bool steering(const gnss::SpatialCap& cp, const std::vector<std::complex<double>>& Rin, int m, std::vector<std::complex<double>>* Rout,
+                         bool* clean_out) {
         // (at least 2 m snapshots: the m x m covariance of fewer is rank-deficient)
-        if (cp.m != m || cp.epochs < std::max(10, 2 * m) || static_cast<int>(Rin.size()) != m * m) return;
+        if (cp.m != m || cp.epochs < std::max(10, 2 * m) || static_cast<int>(Rin.size()) != m * m) return false;
         using cd = std::complex<double>;
         // sum P P^H per epoch = the antennas' noise + jammer covariance per
         // sample x the samples (Rin: a jammer de-spread leaks into every
@@ -516,36 +561,14 @@ private:
         // its covariance: the steering vector, a little noise for MUSIC's noise
         // subspace (the diagonal real by construction: a a* left a rounding
         // residue in its imaginary part that depended on how the compiler fused it)
-        std::vector<cd> R(static_cast<size_t>(m * m));
+        std::vector<cd>& R = *Rout;
+        R.assign(static_cast<size_t>(m * m), 0.0);
         for (int i = 0; i < m; i++)
             for (int k = 0; k < m; k++)
                 R[static_cast<size_t>(i * m + k)] = i == k ? cd(std::norm(a[static_cast<size_t>(i)]) / (na * na) + 0.01, 0.0)
                                                            : a[static_cast<size_t>(i)] * std::conj(a[static_cast<size_t>(k)]) / (na * na);
-        // a satellite tracked on two signals reports its ranging one's (the other's signature is
-        // kept beside it: xsys.cpp compares the two)
-        if (!c.def->in_pvt && c.sys() != gnss::Sys::SBAS)
-            for (const auto& o : rx_.ch)
-                if (o.st == gnss::ChState::TRACK && o.key == c.key && o.def->in_pvt) {
-                    if (multi_) spoof_.add_signature_alt(c.key, R, m, c.cn0, now(), clean);
-                    return;
-                }
-        spoof_.add_signature(c.key, R, m, c.cn0, now(), clean);
-        kp::Talker t;
-        t.id = gnss::sat_name(c.key);
-        const auto* sv = spoof_.sat(c.key);
-        std::string lab = gnss::sys_name(c.sys());
-        if (sv && sv->have_dir) lab += fmt2(" · az %.0f° el %.0f°", sv->az, sv->el);
-        lab += fmt(" · %.0f dB-Hz", c.cn0);
-        t.label = lab;
-        t.start_s = rx_.time_of(static_cast<double>(cp.n0));
-        t.end_s = rx_.time_of(static_cast<double>(cp.n1));
-        t.packet = true;
-        t.avg_s = 10;
-        t.keep_s = 300;
-        t.m = m;
-        t.cov.resize(R.size());
-        for (size_t i = 0; i < R.size(); i++) t.cov[i] = kp::cf(static_cast<float>(R[i].real()), static_cast<float>(R[i].imag()));
-        if (spoof_.signature_ok(c.key)) host.talker(t);
+        *clean_out = clean;
+        return true;
     }
 
     // transmit times taken at one moment differ only by the transit times (~20

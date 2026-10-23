@@ -2,6 +2,7 @@
 
 #include "receiver.hpp"
 #include "linalg.hpp"
+#include "pvt.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -53,6 +54,21 @@ constexpr uint64_t NOPAGE_MS = 30000;  // Galileo E1 without an orbit of its sat
 constexpr double NOPAGE_CN0 = 36;      // ... under this C/N0 (dB-Hz) ...
 constexpr double NOPAGE_KEEP_MS = 600000;   // ... its carrier remembered this long ...
 constexpr double NOPAGE_HZ = 150;      // ... and a search finding the PRN within this of it again refused
+// the audit (receiver.hpp AuditMem): a satellite found with no slot is found again this often
+// (its first AUDIT_FAST finds: the one-direction test wants 3 signatures), then every AUDIT_SLOW_MS ...
+constexpr double AUDIT_EVERY_MS = 2000;
+constexpr int AUDIT_FAST = 3;
+constexpr double AUDIT_SLOW_MS = 5000;
+constexpr double AUDIT_SPAN_HZ = 150;  // ... within this of its last carrier (+ 1 / 4T) ...
+constexpr double AUDIT_INT_MS = 8;     // ... over this much signal (pass 1's coherent blocks) ...
+constexpr int AUDIT_MISS = 3;          // ... until it is missed this many times in a row (the passes look again)
+constexpr double AUDIT_KEEP_MS = 60000;   // (not found for this long: forgotten)
+constexpr size_t AUDIT_MAX = 16;       // satellites remembered at once
+constexpr int AUDIT_PIECE_MS = 2;      // its prompts in pieces of at most this (a Doppler off by a bin's half: <= 0.2 dB)
+// a ranging satellite lost from tracking keeps a free slot from a satellite whose clock group has
+// fewer than 2 this long (newcomer_waits; reacq_'s 4 s didn't always find QZSS again - its list's
+// quarter share waited for credit - and a lone B1C satellite took its slot for the rest of the loop)
+constexpr double LOST_GUARD_MS = 20000;
 
 // The C/A family's cross-correlation guards (SigDef::xc_lines on both signals:
 // 1023-chip codes of 1 ms - GPS, SBAS, QZSS, NavIC L5): a strong signal's code
@@ -171,6 +187,9 @@ void Receiver::reset() {
     second_next_ms_ = 0;
     second_pend_ = SecondPend{};
     seconds.clear();
+    acq_sigs.clear();
+    audit_mem_.clear();
+    lost_.clear();
     rekeys.clear();
     reacq_.clear();
     below_n_.clear();
@@ -1481,7 +1500,8 @@ Channel* Receiver::slot_for(const AcqResult& r, const Target& t) {
     }
     used += std::max(0, geos - GEO_SLOTS) + std::max(0, secs - SEC_SLOTS);
     const bool is_geo = geo(sig_def(t.sig)), is_sec = second_sig(sig_def(t.sig));
-    if (slotp && (used < max_ch || (is_geo && geos < GEO_SLOTS) || (is_sec && secs < SEC_SLOTS))) return slotp;
+    if (slotp && (used < max_ch || (is_geo && geos < GEO_SLOTS) || (is_sec && secs < SEC_SLOTS)))
+        return !is_geo && !is_sec && newcomer_waits(t) ? nullptr : slotp;
     // a second signal with no room: the satellites take turns - the one tracked SEC_ROTATE_MS
     // gives way, and waits SEC_AGAIN_MS
     if (is_sec) {
@@ -1510,9 +1530,9 @@ Channel* Receiver::slot_for(const AcqResult& r, const Target& t) {
     return v;
 }
 
-void Receiver::start_channel(const AcqResult& r, const Target& t) {
+bool Receiver::start_channel(const AcqResult& r, const Target& t) {
     Channel* slotp = slot_for(r, t);
-    if (!slotp) return;
+    if (!slotp) return false;
     Channel& c = *slotp;
     c = Channel{};
     const SigDef& d = sig_def(t.sig);
@@ -1550,7 +1570,7 @@ void Receiver::start_channel(const AcqResult& r, const Target& t) {
         c.rep_loop = get_replica(t.sig, t.prn, d.pilot, centre);
         if (d.pilot && d.data) c.rep_data = get_replica(t.sig, t.prn, false, centre);
         c.rep_noise = get_replica(d.noise_sig, d.noise_prn, false);
-        if (!c.rep_loop) return;
+        if (!c.rep_loop) return false;
         // the tables are read at the loops' table's index: one of another length
         // (a module's noise code of another family) is not used
         if (c.rep_data && c.rep_data->size() != c.rep_loop->size()) {
@@ -1625,6 +1645,161 @@ void Receiver::start_channel(const AcqResult& r, const Target& t) {
              r.freq - c.f_off, r.cn0, r.metric);
     c.acq_note = b;   // told once the pull-in succeeded (a false alarm leaves no trace in the event log)
     ctx.log.push_back(b);
+    return true;
+}
+
+bool Receiver::newcomer_waits(const Target& t) const {
+    if (alone_ || !sig_def(t.sig).in_pvt) return false;
+    const double now = now_ms();
+    auto waiting = [&](const LostSat& l) { return now - l.t_ms <= LOST_GUARD_MS && !tracked(l.t.prn, l.t.sig) && !ranging_tracked(l.t.key); };
+    // a clock group's ranging satellites tracked + lost lately (a satellite adds to the fix only
+    // with another of its clock - QZSS beside GPS does, a lone B1C satellite doesn't)
+    auto count = [&](int g) {
+        int n = 0;
+        for (const auto& c : ch) n += c.st != ChState::IDLE && c.def->in_pvt && clock_group(c.sys()) == g;
+        for (const auto& [k, l] : lost_) n += waiting(l) && clock_group(sig_def(l.t.sig).sys) == g;
+        return n;
+    };
+    const int gt = clock_group(sig_def(t.sig).sys);
+    if (count(gt) >= 2) return false;
+    for (const auto& [k, l] : lost_)
+        if (l.t.key != t.key && waiting(l) && clock_group(sig_def(l.t.sig).sys) != gt && count(clock_group(sig_def(l.t.sig).sys)) >= 2) return true;
+    return false;
+}
+
+bool Receiver::audit_ok(const Target& t) const {
+    if (m_ < 2 || alone_ || !sig_def(t.sig).in_pvt) return false;
+    // its list with fewer than KEEP_MIN satellites tracked (none in a sky that fills the slots before
+    // it gets one): with more, the tracked ones carry the checks, and its PRNs not in view would be
+    // searched for nothing at every pass (the clean 10-min loop at cpu High: 22 s of searches, 7 before)
+    const Sig lead = sig_def(t.sig).acq_with;
+    int n = 0;
+    for (const auto& c : ch) n += c.st != ChState::IDLE && c.def->in_pvt && c.def->acq_with == lead;
+    return n < KEEP_MIN;
+}
+
+void Receiver::audit_hit(const Target& t, const AcqResult& r) {
+    const int k = tkey(t.sig, t.prn);
+    if (!audit_mem_.count(k) && audit_mem_.size() >= AUDIT_MAX) return;
+    AuditMem& e = audit_mem_[k];
+    const SigDef& d = sig_def(t.sig);
+    if (d.bandlimit && !e.rep) {
+        const double f_off = t.carrier_hz - rf_;
+        e.rep = get_replica(t.sig, t.prn, d.pilot, std::fabs(f_off) >= 1000 ? -f_off : 0.0);
+    }
+    if (e.t_ms < -1e17) {
+        char b[160];
+        snprintf(b, sizeof b, "%s found (%+.0f Hz Doppler, ~%.0f dB-Hz) with no slot to track it: its spatial signature taken (the audit)",
+                 sig_name(t.key, d).c_str(), r.freq - (t.carrier_hz - rf_), r.cn0);
+        ctx.log.push_back(b);
+    }
+    e.t = t;
+    e.fc = r.freq;
+    e.t_ms = now_ms();
+    e.hits++;
+    e.next_ms = e.t_ms + (e.hits < AUDIT_FAST ? AUDIT_EVERY_MS : AUDIT_SLOW_MS);
+    e.miss = 0;
+    AcqSig a;
+    if (!acq_capture(t, r, e.rep.get(), &a.cap)) return;
+    a.key = t.key;
+    a.sig = t.sig;
+    a.t = time_of(static_cast<double>(end_));
+    a.cn0 = r.cn0;
+    a.carrier_hz = t.carrier_hz;
+    acq_sigs.push_back(std::move(a));
+}
+
+bool Receiver::acq_capture(const Target& t, const AcqResult& r, const Replica* rep, SpatialCap* cap) const {
+    const SigDef& d = sig_def(t.sig);
+    if (m_ < 2 || static_cast<int>(ant_.size()) != m_ || (d.bandlimit && !rep)) return false;
+    std::vector<int8_t> code;
+    if (!rep) {
+        code = primary_code(t.sig, t.prn, d.pilot);
+        if (code.empty()) return false;
+    }
+    const int nch = static_cast<int>(code.size());
+    const double rate = d.chip_hz * (1 + (r.freq - (t.carrier_hz - rf_)) / t.carrier_hz);   // chips / s
+    const double Ls = d.chips / rate * FS;   // a code period, samples
+    const double lo = static_cast<double>(end_) - static_cast<double>(Ring::SZ) + 64, hi = static_cast<double>(end_);
+    const double first = static_cast<double>(acq_t0_) + r.code_start;
+    // the code periods still in the rings (none with calibration noise)
+    struct Span {
+        uint64_t n0;
+        size_t len;
+        double s;
+    };
+    std::vector<Span> sp;
+    for (double k = std::ceil((lo - first) / Ls); first + (k + 1) * Ls <= hi; k++) {
+        const double s = first + k * Ls;
+        const uint64_t n0 = static_cast<uint64_t>(std::ceil(s));
+        const size_t len = static_cast<size_t>(std::ceil(s + Ls) - std::ceil(s));
+        if (n0 + len <= end_ && !overlaps_bad(n0, n0 + len)) sp.push_back({n0, len, s});
+    }
+    if (sp.empty()) return false;
+    // a period's replica x the carrier wipe (dt: the code start moved by dt samples); a band-limited
+    // table scaled to unit power per sample like the channels' (correlate_bl), complex conjugated
+    const bool cplx = rep && rep->is_complex();
+    const double g = rep ? 1.0 / std::max(1e-6, rep->rms()) : 1.0;
+    std::vector<cd> w;
+    std::vector<cf> tmp;
+    auto make = [&](const Span& p, double dt) {
+        w.resize(p.len);
+        cd z = std::polar(1.0, -2 * M_PI * std::fmod(r.freq * static_cast<double>(p.n0) / FS, 1.0));
+        const cd st = std::polar(1.0, -2 * M_PI * r.freq / FS);
+        for (size_t i = 0; i < p.len; i++) {
+            const double ph = (static_cast<double>(p.n0 + i) - p.s - dt) * rate / FS;
+            cd v;
+            if (rep) {
+                v = cplx ? cd(rep->at(ph), -rep->at_im(ph)) : cd(rep->at(ph), 0.0);
+            } else {
+                int ci = static_cast<int>(std::floor(ph)) % nch;
+                if (ci < 0) ci += nch;
+                v = code[static_cast<size_t>(ci)];
+            }
+            w[i] = g * v * z;
+            z *= st;
+            if ((i & 1023) == 1023) z /= std::abs(z);
+        }
+    };
+    auto corr = [&](const Ring& ring, const Span& p, size_t a0, size_t a1) {
+        const cf* x = ring.get(p.n0 + a0, a1 - a0, tmp);
+        cd acc = 0;
+        for (size_t i = a0; i < a1; i++) acc += cd(x[i - a0]) * w[i];
+        return acc;
+    };
+    // the code start refined on the tracking stream (the search's is a sub-sample parabola - a BOC
+    // peak loses ~2 dB 0.25 sample off): the power 0.3 sample either side, a parabola
+    double pw[3] = {0, 0, 0};
+    for (int j = 0; j < 3; j++)
+        for (const Span& p : sp) {
+            make(p, 0.3 * (j - 1));
+            pw[j] += std::norm(corr(trk_, p, 0, p.len));
+        }
+    const int jb = pw[0] > pw[1] && pw[0] >= pw[2] ? 0 : pw[2] > pw[1] ? 2 : 1;
+    const double den = pw[0] - 2 * pw[1] + pw[2];
+    const double dt = jb == 1 && den < 0 ? 0.15 * (pw[0] - pw[2]) / den : 0.3 * (jb - 1);
+    // every antenna's prompts, each period in pieces of <= AUDIT_PIECE_MS (no sign flips inside a
+    // period: the data / secondary-code chips turn at its edges)
+    const int pieces = std::max(1, d.period_ms / AUDIT_PIECE_MS);
+    *cap = SpatialCap{};
+    cap->m = m_;
+    cap->R.assign(static_cast<size_t>(m_ * m_), 0.0);
+    cap->n0 = sp.front().n0;
+    for (const Span& p : sp) {
+        make(p, dt);
+        for (int q = 0; q < pieces; q++) {
+            const size_t a0 = p.len * static_cast<size_t>(q) / static_cast<size_t>(pieces);
+            const size_t a1 = p.len * static_cast<size_t>(q + 1) / static_cast<size_t>(pieces);
+            cd pa[MAX_ANT];
+            for (int a = 0; a < m_; a++) pa[a] = corr(ant_[static_cast<size_t>(a)], p, a0, a1);
+            for (int a = 0; a < m_; a++)
+                for (int b = 0; b < m_; b++) cap->R[static_cast<size_t>(a * m_ + b)] += pa[a] * std::conj(pa[b]);
+            cap->epochs++;
+            cap->samples += static_cast<double>(a1 - a0);
+        }
+        cap->n1 = p.n0 + p.len;
+    }
+    return cap->epochs >= std::max(10, 2 * m_);
 }
 
 double Receiver::refine_freq(const Channel& c) const {
@@ -1934,7 +2109,8 @@ bool Receiver::room_for(const Target& t) const {
     }
     used += std::max(0, geos - GEO_SLOTS) + std::max(0, secs - SEC_SLOTS);
     const bool is_geo = geo(sig_def(t.sig)), is_sec = second_sig(sig_def(t.sig));
-    if (idle && (used < max_ch || (is_geo && geos < GEO_SLOTS) || (is_sec && secs < SEC_SLOTS))) return true;
+    if (idle && (used < max_ch || (is_geo && geos < GEO_SLOTS) || (is_sec && secs < SEC_SLOTS)))
+        return is_geo || is_sec || !newcomer_waits(t);
     if (is_sec) return sec_turn(ch) >= 0;
     if (!is_geo) {
         double best = 0;
@@ -2026,11 +2202,16 @@ void Receiver::housekeeping() {
             if (c.st == ChState::TRACK) {
                 reacq_.push_back({{c.sig, c.prn, c.key, c.carrier_hz}, c.fc, now + 4000});
                 if (c.def->in_pvt) loss_ms_.push_back(now);
+                if (c.def->in_pvt && !alone_) lost_[tkey(c.sig, c.prn)] = {{c.sig, c.prn, c.key, c.carrier_hz}, now};
             }
             if (c.sys() == Sys::SBAS && c.nav && c.nav->frames > 0)
                 geo_lost_[tkey(c.sig, c.prn)] = {{{c.sig, c.prn, c.key, c.carrier_hz}, c.fc, 0}, clock_hz, now, now + 5000};
             c.st = ChState::IDLE;
         }
+    }
+    for (auto it = lost_.begin(); it != lost_.end();) {
+        if (now - it->second.t_ms > LOST_GUARD_MS || tracked(it->second.t.prn, it->second.t.sig)) it = lost_.erase(it);
+        else ++it;
     }
     // a GEO lost lately (geo_lost_): a lost satellite's search for 100 ms (a search or a
     // few) around its carrier - moved by the oscillator's offset since - every 5 s
@@ -2144,11 +2325,14 @@ void Receiver::acquisition() {
     // (a list none of whose satellites its last two passes found - a system not in the sky
     // here, an antenna that can't see it: a quarter of its share - B1C's blind search took a
     // third of the budget for good beside GPS with no BeiDou in the sky)
-    auto share_of = [&](const AcqList& L) {
+    // (one of its satellites tracked, or found by the audit: the system is in the sky)
+    auto list_has = [&](const AcqList& L) {
         bool any = false;
         for (const auto& c : ch) any = any || (c.st != ChState::IDLE && c.def->acq_with == L.lead);
-        return L.empty >= 2 && !any ? L.share * EMPTY_SHARE : L.share;
+        for (const auto& [k, e] : audit_mem_) any = any || sig_def(e.t.sig).acq_with == L.lead;
+        return any;
     };
+    auto share_of = [&](const AcqList& L) { return L.empty >= 2 && !list_has(L) ? L.share * EMPTY_SHARE : L.share; };
     if (!solo) {
         // (the list of the satellite whose second-signal check is due - acquisition_multi's pick)
         const Channel* sc = second_pick(now);
@@ -2156,6 +2340,7 @@ void Receiver::acquisition() {
             const AcqList& L = lists_[j];
             bool w = (L.active && L.i < L.left.size()) || (sc && sc->def->acq_with == L.lead);
             for (const auto& r : reacq_) w = w || sig_def(r.t.sig).acq_with == L.lead;
+            for (const auto& [k, e] : audit_mem_) w = w || (now >= e.next_ms && sig_def(e.t.sig).acq_with == L.lead);
             wants[j] = w;
             if (w) shares += share_of(L);
         }
@@ -2172,7 +2357,9 @@ void Receiver::acquisition() {
     for (size_t j = 0; j < lists_.size(); j++) {
         AcqList& L = lists_[j];
         if (!wants[j] || (!solo && !(shares > 0))) continue;
-        double budget = (L.pass < 2 || ntrk < 4) ? 6 * acq_budget : acq_budget;
+        // (a list whose passes are the audit's - no slot for its satellites -: the cold start's 6x for
+        // its first such pass only; every quick sweep at 6x would hold the budget 6x for good)
+        double budget = (ntrk < 4 || (L.pass < 2 && L.audit_passes == 0)) ? 6 * acq_budget : acq_budget;
         if (!solo && L.lead != Sig::GPS_CA) budget *= share_of(L) / shares;
         L.credit += dt * budget;
         L.credit = std::min(L.credit, std::max(2 * budget, std::max(12000.0, 1.1 * L.max_cost)));   // (its largest search fits)
@@ -2192,7 +2379,7 @@ void Receiver::acquisition() {
                 if (L.pass >= sig_def(t.sig).acq_from_pass && !tracked(t.prn, t.sig) && retry_ok(t, now)) L.left.push_back(t);
             L.i = 0;
             L.active = true;
-            L.searched = L.no_room = 0;
+            L.searched = L.no_room = L.audited = 0;
         }
         if (L.active && L.i >= L.left.size() && L.searched == 0 && L.no_room > 0) {
             // a pass with no search: no slot for any of its satellites (the others' on their way
@@ -2206,9 +2393,8 @@ void Receiver::acquisition() {
         if (L.active && L.i >= L.left.size()) {
             L.active = false;
             acq_stats.passes++;
-            bool any = false;
-            for (const auto& c : ch) any = any || (c.st != ChState::IDLE && c.def->acq_with == L.lead);
-            L.empty = any ? 0 : L.empty + 1;
+            L.empty = list_has(L) ? 0 : L.empty + 1;
+            L.audit_passes = L.audited > 0 ? L.audit_passes + 1 : 0;
             L.next_pass_ms = now + (L.pass == 0 ? 200 : L.pass == 1 ? 1000 : 3000);
             L.pass = L.pass == 0 ? L.pass0_next : std::min(L.pass + 1, 2);
         }
@@ -2532,6 +2718,41 @@ void Receiver::acquisition_multi(double now) {
             }
         }
     }
+    // 2b. the audit's satellites (audit_mem_): each found again every AUDIT_EVERY_MS around its
+    // last carrier - its signature kept fresh (its list's credit); one with a slot by then is tracked
+    {
+        AuditMem* due = nullptr;
+        for (auto it = audit_mem_.begin(); it != audit_mem_.end();) {
+            AuditMem& e = it->second;
+            if (tracked(e.t.prn, e.t.sig) || ranging_tracked(e.t.key) || now - e.t_ms > AUDIT_KEEP_MS || !list_of(e.t.sig)) {
+                it = audit_mem_.erase(it);
+                continue;
+            }
+            if (now >= e.next_ms && (!due || e.next_ms < due->next_ms)) due = &e;
+            ++it;
+        }
+        if (due) {
+            AcqList* LA = list_of(due->t.sig);
+            const SigDef& d = sig_def(due->t.sig);
+            int K, Kc;
+            pass_params(1, d, &K, &Kc);
+            K = std::max(1, static_cast<int>(std::ceil(AUDIT_INT_MS / (Kc * d.period_ms))));
+            const double cost = Acquirer::cost(K, AUDIT_SPAN_HZ, Kc, period_samples(d), Acquirer::components(due->t.sig));
+            if (take(*LA, cost)) {
+                job_ = Job{};
+                job_.kind = Job::AUDIT;
+                job_.t = due->t;
+                job_.lead = LA->lead;
+                job_.K = K;
+                job_.Kc = Kc;
+                job_.centre = due->fc;
+                job_.span = AUDIT_SPAN_HZ;
+                job_.cost = cost;
+                due->next_ms = now + AUDIT_EVERY_MS;
+                return;
+            }
+        }
+    }
     // 3. the lists' passes, in turn: each one's next satellite that can be searched now
     for (size_t q = 0; q < lists_.size(); q++) {
         const size_t j = (turn_ + q) % lists_.size();
@@ -2541,8 +2762,8 @@ void Receiver::acquisition_multi(double now) {
             const Target& t = A.left[A.i];
             const SigDef& d = sig_def(t.sig);
             // tracked; or the satellite tracked on another ranging signal already
-            // (QZSS L1C/A or L1C/B - never both)
-            if (tracked(t.prn, t.sig) || (d.in_pvt && ranging_tracked(t.key))) {
+            // (QZSS L1C/A or L1C/B - never both); or one the audit finds again (2b)
+            if (tracked(t.prn, t.sig) || (d.in_pvt && ranging_tracked(t.key)) || audit_mem_.count(tkey(t.sig, t.prn))) {
                 A.i++;
                 continue;
             }
@@ -2555,11 +2776,15 @@ void Receiver::acquisition_multi(double now) {
                 continue;
             }
             // no slot it could get (all used, none make_room gives it): not searched - B1C
-            // beside 8 GPS found the same 5 satellites 9 times in 300 s, each dropped unseen
-            if (!room_for(t)) {
-                A.i++;
+            // beside 8 GPS found the same 5 satellites 9 times in 300 s, each dropped unseen -
+            // but with an array the audit's: at the pass-0 integration, for its spatial signature
+            const bool no_room = !room_for(t);
+            if (no_room) {
                 A.no_room++;
-                continue;
+                if (!audit_ok(t)) {
+                    A.i++;
+                    continue;
+                }
             }
             double centre = 0, span = 0;
             bool below = false;
@@ -2586,8 +2811,11 @@ void Receiver::acquisition_multi(double now) {
             // aided: narrow, so the deepest pass's integration costs little (a 10 ms code:
             // twice its blocks - B1C's 8 x 10 ms found nothing under 31 dB-Hz, 16-24 found 28-30)
             int K, Kc;
-            pass_params(aided ? 2 : A.pass, d, &K, &Kc);
+            pass_params(aided ? 2 : no_room ? 0 : A.pass, d, &K, &Kc);
             if (aided && d.period_ms >= 10) K *= 2;
+            // (the audit's blind search: half pass 0's blocks - a spoofer outshines the satellites it
+            // replaces, and the sweep over a system's PRNs is twice as fast: Galileo's at cpu 0)
+            if (no_room && !aided) K = std::max(1, K / 2);
             if (!aided) {
                 centre = centre_of(t);
                 span = span0;
@@ -2618,7 +2846,9 @@ void Receiver::acquisition_multi(double now) {
                 for (size_t u = A.i + 1; u < A.left.size() && pick == A.left.size(); u++) {
                     const Target& v = A.left[u];
                     const SigDef& dv = sig_def(v.sig);
-                    if (tracked(v.prn, v.sig) || (dv.in_pvt && ranging_tracked(v.key)) || !room_for(v)) continue;
+                    if (tracked(v.prn, v.sig) || (dv.in_pvt && ranging_tracked(v.key)) || audit_mem_.count(tkey(v.sig, v.prn)) ||
+                        (!room_for(v) && !audit_ok(v)))
+                        continue;
                     double cv = 0, sv = 0;
                     bool bv = false;
                     if (!aid_of(v, &cv, &sv, &bv) || bv) continue;
@@ -2633,9 +2863,11 @@ void Receiver::acquisition_multi(double now) {
             }
             A.i++;
             A.searched++;
+            A.audited += no_room;
             turn_ = (j + 1) % lists_.size();
             job_ = Job{};
             job_.kind = Job::PASS;
+            job_.audit = no_room;
             job_.t = t;
             job_.lead = A.lead;
             job_.K = K;
@@ -2733,7 +2965,7 @@ void Receiver::run_job() {
         return;
     }
     // the satellite was found meanwhile (a lost one's search, another list): its credit back
-    if (tracked(t.prn, t.sig)) {
+    if (tracked(t.prn, t.sig) || (job_.kind == Job::AUDIT && ranging_tracked(t.key))) {
         if (L) L->credit += job_.cost;
         return;
     }
@@ -2783,7 +3015,14 @@ void Receiver::run_job() {
     }
     if (hit) {
         acq_stats.found++;
-        start_channel(r, t);
+        // no slot for it after all (the audit's satellite, or the slot it was searched for taken
+        // meanwhile): its signature, and the audit finds it again
+        if (start_channel(r, t)) audit_mem_.erase(tkey(t.sig, t.prn));
+        else if (audit_ok(t)) audit_hit(t, r);
+    } else if (job_.kind == Job::AUDIT) {
+        // missed AUDIT_MISS times in a row: forgotten (the passes look for it again)
+        auto it = audit_mem_.find(tkey(t.sig, t.prn));
+        if (it != audit_mem_.end() && ++it->second.miss >= AUDIT_MISS) audit_mem_.erase(it);
     } else if (job_.kind == Job::REACQ) {
         // again, until it expires
         for (auto& q : reacq_)

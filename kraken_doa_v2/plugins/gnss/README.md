@@ -153,7 +153,15 @@ plugin acquired 2 of 10 such GPS satellites and read no data):
   lowest satellite of a system over its share and over 6 satellites; within a
   system a satellite found 3 dB stronger takes the slot of its weakest one
   without an ephemeris (tracked >= 2 s); a satellite with no slot it could get
-  isn't searched. A signal that doesn't range (L1S, L1C) gives way to one that
+  isn't searched for tracking - with an array the audit searches it for its
+  spatial signature (*Spoofing checks*). A satellite whose clock group (GPS +
+  QZSS share one) has fewer than 2 satellites takes no free slot for 20 s
+  after a ranging satellite of a group with 2+ was lost: at a recording's loop
+  seam / a blockage every satellite is lost at once, and a lone B1C satellite
+  (one clock unknown, nothing for the fix) took a QZSS one's slot - the fix was
+  gone 4 s at 5 of the clean L1 loop's 6 seams at `cpu` Normal, now at 1; at
+  Low QZSS lost its 2 slots for good to a lone Galileo + BeiDou satellite (the
+  audit's finds), now kept. A signal that doesn't range (L1S, L1C) gives way to one that
   does, and is searched again first for 4 s once a slot is free (the new one
   may have been a false alarm).
 - **Pull-in**: the FLL compares 5 ms prompt sums for a satellite found under
@@ -955,7 +963,7 @@ satellite); the modules add their own findings (`NavCtx::hints`).
 
 | check | weight | how |
 |---|---|---|
-| **one direction** | 3-4 | each satellite's spatial signature u (main eigenvector of its de-spread covariance, ~30 s): a terrestrial spoofer sends every PRN from one antenna, so its PRNs share one u - \|u_i^H u_j\|² >= 0.9 for 3 satellites whose ephemeris directions are >= 25° apart (4 when the sky isn't known yet; SBAS GEOs with their MT9 / MT17 directions). **Needs neither the array's geometry nor its calibration**: a per-antenna phase / gain error multiplies every u alike and cancels. Satellites whose signature a jammer's leak would dominate are left out. Members whose orbits put them within 25° of each other count as one direction (co-located geostationary satellites - Tokyo's QZS-3 / MSAS and NVS-01, 3° apart - are no group of their own; each member without a known direction counts as one). A fix of several systems leaves the one-direction satellites out when the others still give a fix |
+| **one direction** | 3-4 | each satellite's spatial signature u (main eigenvector of its de-spread covariance, ~30 s): a terrestrial spoofer sends every PRN from one antenna, so its PRNs share one u - \|u_i^H u_j\|² >= 0.9 for 3 satellites whose ephemeris directions are >= 25° apart (4 when the sky isn't known yet; SBAS GEOs with their MT9 / MT17 directions). **Needs neither the array's geometry nor its calibration**: a per-antenna phase / gain error multiplies every u alike and cancels. Satellites whose signature a jammer's leak would dominate are left out. Members whose orbits put them within 25° of each other count as one direction (co-located geostationary satellites - Tokyo's QZS-3 / MSAS and NVS-01, 3° apart - are no group of their own; each member without a known direction counts as one). A fix of several systems leaves the one-direction satellites out when the others still give a fix. Satellites found with no slot to track them take part with their acquisition's signature (the audit, below: 0.97 alike while no orbit gives their direction) |
 | two signals of one PRN | 2-3 | now and then a search of a tracked PRN with its code phase masked out (+-4 samples, +-1.5 kHz; GLONASS every other time its channel's whole Doppler range): another peak within 18 dB (its own correlation sidelobes are -24 dB) that is no cross-correlation of the far stronger PRNs, found again by the search right after = the genuine and a counterfeit signal at once - below. A fix of several systems leaves out a system two or more of whose satellites show one, when the others still give a fix |
 | position | 3 | the fix more than the "Position check" option (300 m; at least 30 HDOP-metres) from the station's location (Station Information) for 3 s |
 | below the horizon | 3 | a satellite received at > 30 dB-Hz although its ephemeris - healthy and inside its fit interval - puts it under -5° elevation (a stale or unhealthy ephemeris is no evidence: real B1I's C58 sent a 21.7 h old one with SatH1 = 1 and came out at -43°, SPOOFING LIKELY) |
@@ -973,7 +981,7 @@ satellite); the modules add their own findings (`NavCtx::hints`).
 | L1C vs LNAV (GPS III, QZSS) | 3 | a satellite's L1C (CNAV-2) orbit more than 100 m from its C/A's LNAV: "one of the two signals is not the satellite's" |
 | QZSS alert | - | the alert flag (HOW bit 18) takes the satellite out of the fix (UNHEALTHY), not a finding |
 | B1C data / pilot (BeiDou) | 2 | `b1c_quad`: the data's absolute sign (known once the secondary code is synced) the wrong way round in two frames in a row |
-| GEO direction (SBAS) | 2-3 | the array's geometry fitted on the ranging satellites' signatures at their orbits' directions (>= 6 above 10 deg, used only when the fit holds on every antenna); a GEO whose signature is under 0.5 of the one the fit predicts from its MT9 / MT17 direction, its best fit 20 deg+ away, for 10 s: "S124 (from az 60°, its orbit's az 5° ...) - 60°+ from where its orbit puts it" (two GEOs or more: a strong sign). Catches a spoofer of the GEOs only where they sit too close together for the one-direction test (New Zealand's S124 / S139 / S141, 8-20 deg apart) |
+| GEO direction (SBAS) | 2-3 | the array's geometry fitted on the ranging satellites' signatures at their orbits' directions (>= 6 above 10 deg, used only when the fit holds on every antenna); a GEO whose signature is under 0.5 of the one the fit predicts from its MT9 / MT17 direction, its best fit 20 deg+ away, for 10 s: "S124 (from az 60°, its orbit's az 5° ...) - 60°+ from where its orbit puts it" (two GEOs or more: a strong sign). Catches a spoofer of the GEOs only where they sit too close together for the one-direction test (New Zealand's S124 / S139 / S141, 8-20 deg apart). The same for a satellite found with no slot whose orbit an ephemeris / almanac gives (the audit, below) |
 | GEO Doppler (SBAS) | 2 | a GEO's Doppler off its orbit's (MT9 / MT17) prediction at the station: 150 Hz against a ranging-grade MT9 (URA < 15); against an MT9 not for ranging or an almanac, 250 Hz + what a GEO inclined up to 15 deg can add (~670 Hz from 37 S, ~270 Hz near the equator) |
 | SBAS messages | 1-2 | an MT9 and another GEO's MT17 of it more than 200 km apart (DO-229's coherency test), an MT9 that is no geostationary orbit, a preamble cycle that breaks or doesn't fit GPS time, messages failing their CRC on a clean signal (10 of the last 20 that came at Es/N0 > 6 dB - each message's own Es/N0: under a jammer S122 decoded 0 of 60 and 29 of 30 after it, and the jammed ones were judged against the Es/N0 after, SPOOFING LIKELY on real data -, or none in 30 s); a GEO far (> 10 deg) from its PRN's 2026 allocation is an event, not a finding |
 | NavIC | 1-2 | subframes out of the SF1-SF4 order (not from a satellite that never sent SF1 / SF2 - messages only - nor with its Alert flag set: real I05 / I07 sent nothing but CRC-valid SF4s with Alert set in 2025), a NavIC - GPS offset far from a few ns |
@@ -1017,6 +1025,53 @@ beside the genuine signals kept every GPS satellite in the fix before
 (residuals 13 m rms, the height 65 m off, BeiDou - GPS -68 ns); now "GPS left
 out of the fix: two signals of several of its PRNs" and the fix is BeiDou's,
 QZSS's and NavIC's (6 satellites there - HDOP 9.7, 26 m).
+
+**Satellites with no slot (the audit, `receiver.cpp`, with an array beside
+other systems' lists):** at `cpu` Normal a rich L1 sky fills the 12 slots
+before B1C gets one, at Low (8) Galileo gets none - such a system's spoofer
+went unseen (harmless to the fix, which doesn't use them, but unseen). A
+satellite a list's pass can't give a slot is now searched anyway - in a list
+with fewer than 4 of its satellites tracked (with more, the tracked ones
+carry the checks, and its PRNs not in view would be searched for nothing at
+every pass: the clean 10-min loop at `cpu` High took 22 s of searches, 7
+before) -, at half pass 0's integration (a spoofer outshines the satellites
+it replaces; the sweep over a system's PRNs twice as fast), its list's credit
+at its share - the cold start's 6x for the first such pass, 1x after. Found, it gets no slot
+(a hit that a slot fits by then starts its channel as a pass's would): its
+per-antenna correlations at the found code phase (refined +-0.3 sample on the
+tracking stream - a BOC peak loses ~2 dB a quarter sample off) and Doppler
+over the ~100 ms still in the antennas' rings, in pieces of <= 2 ms (no sign
+flips inside a code period), whitened like a tracked satellite's capture ->
+its spatial signature (`AcqSig` -> `Spoof::add_signature_acq`). It is then
+found again within 150 Hz of its carrier (8 ms of signal, cheap) every 2 s
+for its first 3 finds, every 5 s after, instead of in the passes, and
+forgotten after 3 misses. In the one-direction
+test such a satellite counts with a signature up to 20 s old; without an orbit
+for its direction (no ephemeris / almanac: B1C beside L1 has none) it must be
+alike to 0.97 instead of 0.9 - it stays without a direction for good, unlike a
+tracked satellite before its ephemeris, and four satellites within ~12 deg of
+each other (0.9 on the 0.08 m test array) happen in a rich sky now and then,
+within ~6 deg (0.97) hardly; one transmitter's PRNs read 0.99-1.00. With an
+orbit (an almanac of a tracked satellite of its system) it is also judged like
+an SBAS GEO against the fitted array ("found by the search, no slot to track;
+... from elsewhere than its orbit puts it", weight 2, 3 for two or more). The
+group's finding names them: "C23, C25, C32, C37 arrive from ONE direction
+(spatial signatures 1.00 alike) (C23, C25, C32, C37: found by the search, no
+slot to track) - a transmitter on the ground". Verification (Tokyo L1 sky of
+the matrix, 75 s, 5 antennas): the B1C spoofer at `cpu` Normal - its 4 PRNs
+found 40-56 s in, LIKELY at 61 s (nothing before; High: 29 s as before); the
+Galileo spoofer at Low - found 6-46 s, LIKELY at 54 s (nothing before); the
+QZSS spoofer (QZSS has slots at every setting) as before: LIKELY 39 / 33 / 21
+s at Low / Normal / High; the clean sky at Low / Normal / High and its 10-min
+loop: no finding (genuine B1C / Galileo PRNs found by the audit from their
+own directions). CPU of the clean 10-min loop (desktop core, 5 antennas):
+Low 8.4 -> 9.4 %, Normal 11.2 -> 12.2 %, High 13.8 -> 13.9 % (the starved
+lists' shares, which they spent on nothing before). A spoofer of PRNs the audit
+hasn't found before (none of them in view genuinely) waits for the next blind
+sweep at 1x: B1C ~6 min at Normal; one that copies satellites the audit
+already holds is seen within seconds (the 2-s searches find its stronger
+copy). Without an array (one antenna) nothing changes: the audit needs the
+signature. A satellite has no talker from its audit (no DoA in the 📡 DF list).
 
 Satellites at high elevation have little azimuth on a horizontal array (their
 phases across it shrink with cos el): their bearings mean little; the
@@ -1826,7 +1881,7 @@ GLONASS (k -2..+1) Auckland, NavIC L5 20 N 78 E, 60 s):
 |---|---|---|---|---|
 | GPS | none | def: one direction 5 s (LIKELY), second signal 8 s, GPS's own fix 3.0 km at the first fix (33 s, "can't be left out": Galileo has 2 ephemerides), "GPS time +1417 ns off QZSS time" 48 s, GPS out 52 s - genuine QZSS untouched; cpu2: 5 s, the first fix right (32 s), GPS out 33 s | (= the all-GPS spoofer) | def: second signal 8 s, LIKELY 13 s, own fix 33 s, GPS out 52 s; cpu2: LIKELY 16 s, out 33 s |
 | Galileo | none | def: "E03 and E07 ranges disagree by 2.4 km at the station" 24 s (LIKELY), Galileo out AT the first fix (33 s, its 2 satellites 1201 m apart), one direction 42 s, GGTO -3902 ns 61 s; cpu2: one direction 18 s, own fix 3.0 km 35 s, GGTO 47 s | def: LIKELY 32 s, out at the first fix; cpu2: 18 s | time only (+2 us): GGTO -1998 ns 47 s ("suspicious"; with the array: one direction 18-42 s) |
-| BeiDou B1C | none | def: not tracked (*Limits*), nothing - the false QZSS "replay" is gone; cpu2: one direction + second signal 29 s (LIKELY), 2 satellites 973 m 43 s, BGTO -3910 ns 68 s | def: nothing; cpu2: 29 s, BGTO 68 s | position only (2.5 km), cpu2: RAIM 41 s, own fix 2.5 km 43 s (LIKELY); def: not tracked |
+| BeiDou B1C | none | def: not tracked (*Limits*) - the audit finds C23 / C25 / C32 / C37 at 40-56 s, one direction 61 s (LIKELY; nothing before the audit); cpu2: one direction + second signal 29 s (LIKELY), 2 satellites 973 m 43 s, BGTO -3910 ns 68 s | def: the audit's one direction 63 s (LIKELY; nothing before); cpu2: 29 s, BGTO 68 s | position only (2.5 km), cpu2: RAIM 41 s, own fix 2.5 km 43 s (LIKELY); def: not tracked |
 | QZSS | none | def: second signal 23 s, RAIM 33 s (LIKELY), QZSS time +6434 ns 35 s, out 36 s; cpu2: 13 s (LIKELY 21 s), out 33 s | def: RAIM 33 s, LIKELY 35 s; cpu2: out + LIKELY 35 s | def: second signal 21 s, LIKELY 39 s, out 41 s; cpu2: LIKELY 18 s |
 | SBAS | none | GEO direction vs MT9 44 s (LIKELY) | 44 s | (needs the array) |
 | BeiDou B1I | none | one direction 5 s (LIKELY), second signal 6 s, the fix 3.0 km 23 s | 5 s, 23 s | second signal 6 s (LIKELY), 23 s |
@@ -1840,10 +1895,11 @@ wideband noise (+15 dB) at onset + 1 s with the right kind, J/N and bearing
 named under the noise. Few satellites, clean: GLONASS 3 at +-2 ppm and NavIC 3
 at +2 ppm 1 m residuals and the oscillator to 0.001 ppm; 2 GLONASS at 3600 m
 and 2 NavIC at 4300 m nothing (false findings before). The loops (L1 630 s,
-the others 600 s): no finding; after the L1 loop's 2nd-5th seams the fix is
-gone ~4 s longer than before ("No fix" 10 s after the seam) - the second-
-signal slot's searches changed which satellites hold the slots (3 Galileo + 1
-B1C instead of 4 Galileo; B1I / NavIC had such gaps before). The OSNMA forged-
+the others 600 s): no finding; after the L1 loop's seams the fix was gone ~4
+s longer than before at 5 of 6 seams ("No fix" 10 s after the seam) - a lone
+satellite of a system took the free slot while a ranging one waited to be
+found again; the clock-group rule (*Channels*) leaves 1 (B1I / NavIC had such
+gaps before). The OSNMA forged-
 tag scene: LIKELY at 191 s as before. Real recordings: above. The GPS
 regression with the other systems off = `reg_base_final` (12 / 12); with the
 defaults only the "profile: N searches" line (1-3 fewer: the region gating);
@@ -1947,9 +2003,12 @@ scene), 20-170° on the spoofer scenes' faked satellites; 0 page errors.
   first fix: three GPS satellites gave way to Galileo ones whose ephemerides
   didn't come in the recording). At `cpu` Normal a rich L1 sky (6 GPS + 4
   Galileo + 2 QZSS = the 12) gives B1C no slot at all (a system keeps 6 of
-  its satellites, and 4 with ephemerides aren't taken for one without): a B1C
-  spoofer is then not seen - and not in the fix either; `cpu` High tracks it
-  (one direction at 29 s in the verification scene)
+  its satellites, and 4 with ephemerides aren't taken for one without), at
+  Low Galileo none: such a system isn't in the fix, and its spoofer is seen
+  only by the audit's signatures (*Spoofing checks*) - later than with slots
+  (the B1C spoofer: one direction at 61 s at Normal, 29 s at High; a spoofer
+  of PRNs the audit hasn't found yet waits for its next blind sweep at 1x -
+  B1C ~6 min at Normal), and only with an array: one antenna doesn't see it
 - A satellite genuinely in a spoofer's direction looks like its PRNs (the
   same signature) and is left out with them (the GPS-only spoofer scene's
   J07 / I10 at the spoofer's azimuth)

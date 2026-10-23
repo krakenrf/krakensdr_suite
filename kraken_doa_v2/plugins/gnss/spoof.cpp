@@ -25,6 +25,15 @@ constexpr double ALIKE_RHO = 0.9;      // |u_i^H u_j|^2 at least this = the same
 constexpr double SEP_DEG = 25;         // ... while their predicted directions are this far apart
 constexpr double CHECK_HOLD_S = 15;    // a finding stays this long after it was last seen
 constexpr double SECOND_HOLD_S = 90;
+// the audit's satellites (found, no slot): a signature this fresh counts (each is found again every
+// ~2 s - the passes' other searches come first) ...
+constexpr double ACQ_FRESH_S = 20;
+// ... and one without an orbit for its direction is alike to this: it stays so for good (a tracked
+// satellite gets its ephemeris within a minute); four satellites within ~12 deg of each other -
+// 0.9 on the 0.08 m test array - happen in a rich sky now and then, within ~6 deg (0.97) hardly,
+// and one transmitter's PRNs read 0.99 - 1.00
+constexpr double ALIKE_RHO_ACQ = 0.97;
+constexpr double ALM_MAX_S = 3 * 86400.0;   // an almanac this old at most gives a direction (receiver.cpp's)
 // an inclined geosynchronous orbit's north-south speed at 15 deg: OMEGA_E x 42164 km x sin 15 deg
 constexpr double GSO_NS_MS = 7.2921151467e-5 * 42164e3 * 0.25881904510252074;
 
@@ -134,6 +143,15 @@ void Spoof::add_signature_alt(int key, const std::vector<cd>& R, int m, double c
     v.sig2_q = main_vec(v.S2, m, &v.u2);
 }
 
+void Spoof::add_signature_acq(int key, const std::vector<cd>& R, int m, double cn0, double t, bool clean, double carrier_hz) {
+    add_signature(key, R, m, cn0, t, clean);
+    SatInfo& v = sats_[key];
+    if (!v.last_ok) return;
+    v.acq_t = t;
+    v.carrier_hz = carrier_hz;
+    v.ranging = true;
+}
+
 bool Spoof::signature_ok(int key) const {
     auto it = sats_.find(key);
     return it != sats_.end() && it->second.last_ok;
@@ -211,7 +229,7 @@ void Spoof::spatial(int m) {
     for (auto& [p, v] : sats_) {
         v.alike = false;
         v.alike_with.clear();
-        if (v.sig_m == m && v.sig_n >= 3 && v.sig_q >= 0.5 && t_ - v.sig_t < 10) c.push_back(&v);
+        if (v.sig_m == m && v.sig_n >= 3 && v.sig_q >= 0.5 && t_ - v.sig_t < (v.acq_only ? ACQ_FRESH_S : 10)) c.push_back(&v);
     }
     const size_t n = c.size();
     if (n < 2) return;
@@ -222,10 +240,14 @@ void Spoof::spatial(int m) {
             for (int k = 0; k < m; k++) d += std::conj(c[i]->u[static_cast<size_t>(k)]) * c[j]->u[static_cast<size_t>(k)];
             rho[i * n + j] = rho[j * n + i] = std::norm(d);
         }
+    // alike: ALIKE_RHO, ALIKE_RHO_ACQ beside a satellite the audit found whose orbit isn't known
+    auto need = [&](size_t i, size_t j) {
+        return (c[i]->acq_only && !c[i]->have_dir) || (c[j]->acq_only && !c[j]->have_dir) ? ALIKE_RHO_ACQ : ALIKE_RHO;
+    };
     // pairs that look alike although the sky says they should differ (or the
     // sky isn't known yet)
     auto suspicious = [&](size_t i, size_t j) {
-        if (rho[i * n + j] < ALIKE_RHO) return false;
+        if (rho[i * n + j] < need(i, j)) return false;
         if (c[i]->have_dir && c[j]->have_dir) return sep_deg(c[i]->az, c[i]->el, c[j]->az, c[j]->el) >= SEP_DEG;
         return true;
     };
@@ -236,7 +258,7 @@ void Spoof::spatial(int m) {
         for (size_t j = 0; j < n; j++) {
             if (j == s) continue;
             bool ok = true;
-            for (size_t q : g) ok = ok && rho[q * n + j] >= ALIKE_RHO - 0.05;
+            for (size_t q : g) ok = ok && rho[q * n + j] >= need(q, j) - 0.05;
             if (ok && suspicious(s, j)) g.push_back(j);
         }
         if (g.size() > best.size()) best = g;
@@ -315,7 +337,7 @@ void Spoof::direction(int m) {
         arr_n_ = 0;
         std::vector<const SatInfo*> ref;
         for (const auto& [p, v] : sats_)
-            if (good(v) && v.ranging && !v.alike && v.el >= 10) ref.push_back(&v);
+            if (good(v) && v.ranging && !v.alike && !v.acq_only && v.el >= 10) ref.push_back(&v);
         if (ref.size() >= 6) {
             const size_t N = ref.size();
             constexpr int G = 81;               // -0.4 .. 0.4 m in 1 cm
@@ -375,10 +397,15 @@ void Spoof::direction(int m) {
             if (worst >= 0.9) arr_n_ = static_cast<int>(N);
         }
     }
-    // the GEOs (whose messages decode: a cross-correlation false lock is the other satellite's signal)
+    // the GEOs (whose messages decode: a cross-correlation false lock is the other satellite's signal),
+    // and the audit's satellites whose orbit gives their direction (signatures from their searches)
+    auto good_acq = [&](const SatInfo& v) {
+        return v.acq_only && v.sig_m == m && v.u.size() == M && v.sig_n >= 3 && v.sig_q >= 0.8 && t_ - v.sig_t < ACQ_FRESH_S && v.have_dir &&
+               v.carrier_hz > 0;
+    };
     for (auto& [p, v] : sats_) {
-        if (sat_sys(p) != Sys::SBAS || !v.decoded || !good(v)) {
-            if (sat_sys(p) == Sys::SBAS && t_ - v.sig_t > 10) v.dir_n = 0;
+        if ((sat_sys(p) != Sys::SBAS || !v.decoded || !good(v)) && !good_acq(v)) {
+            if (sat_sys(p) == Sys::SBAS ? t_ - v.sig_t > 10 : !v.acq_only) v.dir_n = 0;
             continue;
         }
         if (!arr_n_) {
@@ -518,6 +545,28 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
             }
         }
     }
+    // the audit's satellites (found, no slot): their orbits' directions - an ephemeris in its fit,
+    // else an almanac (a GLONASS one in Kepler form counts GPS seconds: not used); none = unknown
+    for (auto& [p, v] : sats_) {
+        v.acq_only = !live.count(p) && v.acq_t >= 0 && t - v.acq_t < ACQ_FRESH_S;
+        if (!v.acq_only) continue;
+        v.have_dir = v.have_pos = false;
+        if (tg < 0 || !have_ref) continue;
+        const Eph* e = nullptr;
+        if (auto ie = rx.ctx.eph.find(p); ie != rx.ctx.eph.end() && !eph_stale(ie->second, gpst_to_sys(ie->second.sys, tg - 0.075, rx.ctx.tr)))
+            e = &ie->second;
+        else if (auto ia = rx.ctx.alm.find(p);
+                 ia != rx.ctx.alm.end() && (ia->second.t_complete < 0 || rx.ctx.host_t - ia->second.t_complete <= ALM_MAX_S))
+            e = &ia->second;
+        if (!e || (e->sys == Sys::GLO && e->kind == Eph::Kind::KEPLER)) continue;
+        const double ts = gpst_to_sys(e->sys, tg - 0.075, rx.ctx.tr);
+        if (!std::isfinite(ts)) continue;
+        Vec3 s;
+        double dt;
+        sat_pos(*e, ts, &s, &dt);
+        az_el(ref, s, &v.az, &v.el);
+        v.have_dir = std::isfinite(v.az) && std::isfinite(v.el);
+    }
     // a gap of the whole signal (a looping recording, a blockage): most of
     // the satellites tracked a second ago lost or 3 dB down at once - those
     // seconds stay out of the levels-together test (at a debug playback's
@@ -570,29 +619,46 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
     // 1. one direction for several satellites (the array)
     spatial(m);
     if (!group_.empty()) {
-        std::string names;
-        for (int p : group_) names += (names.empty() ? "" : ", ") + sat_name(p);
+        std::string names, acq;
+        for (int p : group_) {
+            names += (names.empty() ? "" : ", ") + sat_name(p);
+            auto it = sats_.find(p);
+            if (it != sats_.end() && it->second.acq_only) acq += (acq.empty() ? "" : ", ") + sat_name(p);
+        }
         std::string txt = names + " arrive from ONE direction (spatial signatures " + fmt("%.2f alike", group_rho_) + ")";
         if (group_sep_ > 0) txt += fmt(" though from the sky they would be %.0f°+ apart", group_sep_);
+        if (!acq.empty()) txt += " (" + acq + ": found by the search, no slot to track)";
         txt += " - a transmitter on the ground, not satellites";
         flag("spatial", group_.size() >= 4 ? 4 : 3, txt);
     }
     // 1b. an SBAS GEO from elsewhere than its orbit's direction (the array fitted on the others)
     direction(m);
+    // (and a satellite the audit found, with no slot, from elsewhere than its orbit's direction)
     {
-        std::string names;
-        int n = 0;
-        double off = 0;
+        std::string names, anames;
+        int n = 0, na = 0;
+        double off = 0, aoff = 0;
         for (const auto& [p, v] : sats_)
             if (v.dir_ok && v.dir_n >= 10) {
-                names += (names.empty() ? "" : ", ") + sat_name(p) + fmt(" (from az %.0f°", v.dir_az) + fmt(" el %.0f°", v.dir_el) +
-                         fmt(", its orbit's az %.0f°", v.az) + fmt(" el %.0f°)", v.el);
-                off = n ? std::min(off, v.dir_off) : v.dir_off;
-                n++;
+                const std::string s = sat_name(p) + fmt(" (from az %.0f°", v.dir_az) + fmt(" el %.0f°", v.dir_el) +
+                                      fmt(", its orbit's az %.0f°", v.az) + fmt(" el %.0f°)", v.el);
+                if (v.acq_only) {
+                    anames += (anames.empty() ? "" : ", ") + s;
+                    aoff = na ? std::min(aoff, v.dir_off) : v.dir_off;
+                    na++;
+                } else {
+                    names += (names.empty() ? "" : ", ") + s;
+                    off = n ? std::min(off, v.dir_off) : v.dir_off;
+                    n++;
+                }
             }
         if (n)
             flag("geodir", n >= 2 ? 3 : 2, names + fmt(" - %.0f°+ from where its orbit (MT9 / MT17) puts it", off) +
                                                fmt(" (the array's geometry fitted on %.0f satellites): not that satellite's signal", arr_n_));
+        if (na)
+            flag("acqdir", na >= 2 ? 3 : 2, anames + fmt(" - %.0f°+ from where its orbit puts it", aoff) +
+                                                fmt(" (found by the search, no slot to track; the array's geometry fitted on %.0f satellites):", arr_n_) +
+                                                " not that satellite's signal");
     }
     // 2. a second signal of a tracked PRN
     {
