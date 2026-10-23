@@ -54,6 +54,35 @@ double median(std::vector<double> v) {
 }  // namespace spoof_impl
 }  // namespace
 
+namespace {
+namespace spoof_impl {
+
+// BOC(1,1)'s power spectrum at x = f / fc: sinc^2(x) tan^2(pi x / 2) (its main lobes at ~+-0.8 fc)
+double boc11_psd(double x) {
+    const double sc = std::fabs(x) < 1e-9 ? 1.0 : std::sin(M_PI * x) / (M_PI * x);
+    if (std::fabs(std::cos(M_PI * x / 2)) < 1e-9) return 4 / (M_PI * M_PI * x * x);   // (tan x sin 2x = 2 sin^2 x at pi / 2)
+    const double t = std::tan(M_PI * x / 2);
+    return sc * sc * t * t;
+}
+// a signal's power spectrum at f (Hz from its carrier) over its own peak (BPSK: sinc^2(f / fc));
+// >= 0.5 = its main lobe
+double psd_rel(Mod mod, double chip_hz, double f) {
+    const double x = f / chip_hz;
+    if (mod == Mod::BPSK) {
+        const double sc = std::fabs(x) < 1e-9 ? 1.0 : std::sin(M_PI * x) / (M_PI * x);
+        return sc * sc;
+    }
+    static const double peak = [] {
+        double mx = 0;
+        for (int i = 1; i < 2000; i++) mx = std::max(mx, boc11_psd(i * 0.001));
+        return mx;
+    }();
+    return boc11_psd(x) / peak;
+}
+
+}  // namespace spoof_impl
+}  // namespace
+
 void Spoof::reset() {
     sats_.clear();
     gap_t_.clear();
@@ -1097,15 +1126,25 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
         drops_.clear();
         if (multi) {
             std::map<std::string, std::vector<double>> per;
+            // a narrowband jammer's line inside the system's main lobe (its PSD there >= half its
+            // peak - a CW 1 MHz off L1 sits on the BOC(1,1) lobes of Galileo / B1C, in a C/A null):
+            // spectral evidence that names a system with ONE satellite down too
+            std::map<std::string, bool> lobe;
             for (const auto& [p, v] : sats_) {
                 if (!live.count(p) || live[p]->st != ChState::TRACK || v.cn0.empty()) continue;
                 const Channel* c = live[p];
                 std::string nm = sys_name(sat_sys(p));
                 if (c->sys() == Sys::BDS) nm += c->sig == Sig::BDS_B1I ? " B1I" : " B1C";
                 per[nm].push_back(v.best - v.cn0.back().second);
+                if (in.valid && in.kind != DME_KIND)
+                    for (const Line& l : in.lines) {
+                        if (in.dme_pairs > 0 && std::fabs(l.f_hz - in.dme_f_hz) < 30e3) continue;   // (a DME carrier's line)
+                        if (psd_rel(c->def->mod, c->def->chip_hz, l.f_hz - (c->carrier_hz - rx.rf_hz())) >= 0.5) lobe[nm] = true;
+                    }
             }
             // a system is named only with 2+ of its satellites down (one satellite's fade - the one SBAS
-            // GEO, the NavIC L1 satellite, a lone B1C - is no jammer), and not for a WIDEBAND noise
+            // GEO, the NavIC L1 satellite, a lone B1C - is no jammer) or a lone one with a jammer's
+            // line in its main lobe (`lobe`), and not for a WIDEBAND noise
             // jammer: it covers every system, the BOC signals just lose more of it ("C/N0 down most
             // on BeiDou B1C" under one)
             const bool wide = in.valid && in.kind == "wideband noise";
@@ -1119,7 +1158,9 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
             for (const auto& [nm, d] : per) {
                 const double md = median(d);
                 drops_ += (drops_.empty() ? "" : ", ") + nm + fmt(" %.1f dB", md) + " (" + std::to_string(d.size()) + ")";
-                if (!wide && named >= 2 && std::count_if(d.begin(), d.end(), [](double x) { return x >= 3; }) >= 2 && md >= lo + 3) {
+                const auto down = std::count_if(d.begin(), d.end(), [](double x) { return x >= 3; });
+                // (a lone satellite: with the jammer's line in its lobe, beside a system of 2+ to compare)
+                if (!wide && ((named >= 2 && down >= 2) || (d.size() == 1 && lobe.count(nm) && named >= 1 && down == 1)) && md >= lo + 3) {
                     only += (only.empty() ? "" : ", ") + nm + fmt(" %.1f dB", md);
                     only_db = std::max(only_db, md);
                 } else if (d.size() >= 2) {
@@ -1277,6 +1318,19 @@ bool zenith_selftest(std::string* why) {
     return true;
 }
 const SelftestReg st_spoof_zenith("spoof_zenith", zenith_selftest);
+
+// psd_rel: a CW 1 MHz off L1 in BOC(1,1)'s main lobe and C/A's null, 150 kHz off in C/A's main
+// lobe and near BOC(1,1)'s centre null
+bool psd_selftest(std::string* why) {
+    const double fc = 1.023e6;
+    const double b1 = psd_rel(Mod::BOC11, fc, 1e6), c1 = psd_rel(Mod::BPSK, fc, 1e6), b0 = psd_rel(Mod::BOC11, fc, 150e3),
+                 c0 = psd_rel(Mod::BPSK, fc, 150e3), bp = psd_rel(Mod::BOC11, fc, 0.8 * fc);
+    char b[200];
+    snprintf(b, sizeof b, "psd_rel at 1 MHz: BOC(1,1) %.2f, BPSK %.4f; at 150 kHz: %.2f, %.2f; BOC(1,1) at 0.8 fc %.2f", b1, c1, b0, c0, bp);
+    *why = b;
+    return b1 >= 0.5 && c1 < 0.01 && b0 < 0.2 && c0 > 0.9 && bp > 0.95 && bp <= 1.0001;
+}
+const SelftestReg st_spoof_psd("spoof_psd", psd_selftest);
 
 }  // namespace spoof_impl
 }  // namespace

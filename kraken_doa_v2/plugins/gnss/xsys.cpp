@@ -206,7 +206,7 @@ void XCheck::positions(const std::vector<Meas>& meas, const IonoUtc& iu, double 
     // the reference: the station's location; without it the systems' own fixes - a system
     // apart from two others that agree with each other
     Vec3 P;
-    bool have_p = false, p_h_known = h_known_;
+    bool have_p = false, p_h_known = h_known_, p_h_meas = false;
     double plat = 0, plon = 0, ph = h_known_ ? h_ : 0;
     if (st) {
         plat = st[0];
@@ -259,6 +259,7 @@ void XCheck::positions(const std::vector<Meas>& meas, const IonoUtc& iu, double 
             ecef_to_lla(P, &plat, &plon, &ph);
             have_p = true;
             p_h_known = true;
+            p_h_meas = true;
         }
     }
     // a system with 2-3 satellites: its own clock at that position - its ranges' spread (the
@@ -287,6 +288,7 @@ void XCheck::positions(const std::vector<Meas>& meas, const IonoUtc& iu, double 
             for (double x : e) sp = std::max(sp, std::fabs(x));
             f.spread = sp;
             f.h_free = !p_h_known;
+            f.h_meas = p_h_meas;
             f.far = sp > pos_tol_m;
         }
     }
@@ -303,13 +305,14 @@ void XCheck::positions(const std::vector<Meas>& meas, const IonoUtc& iu, double 
     // hysteresis -> flagged (left out of the fix; an own fix far before the first fix at once - it
     // would pull that fix: a QZSS-spoofed sky's first fix was 6 km under the ground. A clock-only
     // spread then at once too when no height explains it (free height: what is left of the QZSS
-    // spoofer's 3 km was 570-610 m), at a height taken for known only far beyond the limit)
+    // spoofer's 3 km was 570-610 m) or at the height the other systems' fixes measure (no
+    // station location), at the station's height from the good fixes only far beyond the limit)
     for (int s = 0; s < NUM_SYS; s++) {
         SysFix& f = sf_[static_cast<size_t>(s)];
         if (f.far) {
             f.far_n++;
             f.near_n = 0;
-            if (f.far_n >= (first && (f.ok || f.spread > (f.h_free ? 1 : 5) * pos_tol_m) ? 1 : POS_RUN)) f.flagged = true;
+            if (f.far_n >= (first && (f.ok || f.spread > (f.h_free || f.h_meas ? 1 : 5) * pos_tol_m) ? 1 : POS_RUN)) f.flagged = true;
         } else {
             f.far_n = 0;
             if (f.flagged && (f.ok || f.spread >= 0) && ++f.near_n >= POS_CLEAR) f.flagged = false;

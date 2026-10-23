@@ -4790,7 +4790,9 @@ Edit `include/config.hpp`:
   weak - the playback's GLONASS CW entry had none in 1 run of 2); the verdict names the band's systems ("GPS / Galileo / BeiDou
   B1C / QZSS / SBAS band", "GLONASS window k -2..+1"), the fact "C/N0 per
   system", a system with 2+ satellites down >= 3 dB more than the least hit
-  named (never under wideband noise). Anti-jam: lines (J/N > -8 dB, < 30 kHz)
+  named - one with a lone satellite only when a monitor line lies in its
+  signal's main lobe (`psd_rel`: a CW 1 MHz off L1 names B1C beside Galileo,
+  not GPS C/A) - never under wideband noise. Anti-jam: lines (J/N > -8 dB, < 30 kHz)
   notched alike on every antenna (complex single pole, r 0.98; the covariance
   restarts with the notches), then power inversion (> +3 dB coherent J/N for
   1 s, off under -3 dB for 2 s, w = (R + 0.1 sigma^2 I)^-1 e0)

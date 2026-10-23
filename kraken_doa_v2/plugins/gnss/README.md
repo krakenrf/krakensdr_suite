@@ -983,16 +983,22 @@ alone keep the GPS receiver's texts):
   the last minutes: BeiDou B1C 16.9 dB (1), GPS 8.7 dB (5), Galileo 11.8 dB
   (4)" (satellites in brackets), and a system with 2 or more satellites down
   >= 3 dB, its median >= 3 dB more than the least-hit system's (of those with
-  2+ satellites), is named in the verdict: "⚠ JAMMED: CW, J/N +20.0 dB, C/N0
-  down most on Galileo 11.8 dB (the others' up to 8.7 dB)" (the lone B1C
-  satellite there isn't named) - a jammer on one system's spectrum (a narrowband
-  one on the BOC(1,1) lobes of Galileo E1 / BeiDou B1C at +-1 MHz, where GPS
-  C/A has its first null; one on a GLONASS channel). Without an interference
-  verdict a system down >= 6 dB that way is "C/N0 down most on ... (a jammer
-  on that system's spectrum?)". Never from one satellite (a lone SBAS GEO,
-  NavIC L1 or B1C satellite fading), nor under **wideband noise**: it covers
-  every system - the BOC signals just lose a little more of it (+15 dB noise
-  read "down most on BeiDou B1C 4.6 dB" before)
+  2+ satellites), is named in the verdict - a jammer on one system's spectrum
+  (a narrowband one on the BOC(1,1) lobes of Galileo E1 / BeiDou B1C at +-1
+  MHz, where GPS C/A has its first null; one on a GLONASS channel). A system
+  with ONE satellite there is named only on spectral evidence: a monitor line
+  (not a DME carrier's) inside that satellite's signal's main lobe - its power
+  spectrum at the line >= half its peak (BPSK sinc^2, BOC(1,1) sinc^2 tan^2;
+  `psd_rel` in spoof.cpp, self-test `spoof_psd`: at 1 MHz BOC(1,1) 0.81, C/A
+  0.0005) - beside a system of 2+ to compare: "⚠ JAMMED: CW, J/N +20.0 dB,
+  C/N0 down most on BeiDou B1C 16.9 dB, Galileo 11.8 dB (the others' up to
+  8.7 dB)" (the lone B1C satellite was left out after F5 below: "down most on
+  Galileo 11.8 dB"). Without an interference verdict a system down >= 6 dB
+  that way is "C/N0 down most on ... (a jammer on that system's spectrum?)".
+  Never from one satellite's fade (a lone SBAS GEO, NavIC L1 or B1C satellite
+  with no line on its spectrum), nor under **wideband noise**: it covers every
+  system - the BOC signals just lose a little more of it (+15 dB noise read
+  "down most on BeiDou B1C 4.6 dB" before)
 
 **Anti-jam** (option `anti_jam`, on): narrowband lines (J/N > -8 dB,
 narrower than 30 kHz) are **notched out of every antenna with the same
@@ -1879,7 +1885,7 @@ redistributed, the CC-BY ones are credited here.
 | Recording | Provenance / terms | Result |
 |---|---|---|
 | ION GNSS SDR sample, RTL-SDR L1, 60 s (2017-09-10 22:56 UTC, 52.18 N 4.49 E) | sdr.ion.org, the standard's RTL_SDR/RTLSDR_Bands-L1 sample; no data licence | 10 GPS + 5 Galileo ephemerides at `cpu` High (11 GPS + 1 Galileo at Normal: 12 slots) = the RINEX; Dopplers within 0.2 Hz; Galileo transmit times within +-3 m at the true position (an independent Galileo-only fix 7.5 m off); the fix 2.4 m horizontal; no finding. G28 (49 dB-Hz) kept now - it was dropped for a "J07" never in view there - the fix 9 satellites at the end (8) |
-| Pocket SDR E1, 30 s (2022-01-14 00:55, 35.87 N 138.39 E) | gpspp.sakura.ne.jp/pocketsdr (MAX2771, 2 bit, 24 MS/s); no licence stated | GPS / QZSS ephemerides = the RINEX (J04's health 126 = 62 + the alert flag: kept out); Galileo within +-0.8 m, Galileo - GPS -2.8 ns (GGTO -0.06 ns); OSNMA's cold start takes the time of a GPS / QZSS-only fix now ("no receiver time" before) |
+| Pocket SDR E1, 30 s (2022-01-14 00:55, 35.87 N 138.39 E) | gpspp.sakura.ne.jp/pocketsdr (MAX2771, 2 bit, 24 MS/s); no licence stated | GPS / QZSS ephemerides = the RINEX (J04's health 126 = 62 + the alert flag: kept out); Galileo within +-0.8 m, Galileo - GPS -2.8 ns (GGTO -0.06 ns); OSNMA's cold start takes the time of a GPS / QZSS-only fix now ("no receiver time" before). The "C/N0 down" fact at its end (final_critic item 6, taken for the last partial block) is the recording's: its samples slip ~2 at 29.715 s (G12's C/A code phase 724 -> 722 samples within 10 ms, an independent numpy correlation, `.tmp\zen\tailphase.py` of the job), every channel loses lock (the BOC side-peak events at 29.76 / 29.82 s) and the last evaluation (30.0 s) shows it - with `--seconds 29.9955` it ends at 29.0 s without; C/N0 is updated only per whole code period (no partial-block path), so nothing changed |
 | Pocket SDR 8-band, the first 150 s of 300 s (2025-03-27 02:48, 35.93 N 138.43 E) | as above (16 MS/s RAW32, unpacked by Pocket SDR's documented rule); no licence stated | L1: 9 GPS + 4 Galileo ephemerides = the RINEX, B1C orbits = the D1 ones within 0.03-0.14 m, NVS-01's NavIC L1 orbit = its L5 record within 0.4 m (the first check of NavIC L1 on air), Galileo within +-0.4 m, the fix 2.6 m; QZSS page 55 = the SV configuration (was shown as text "))abbboobooo???"). B1I: 11 D1 / D2 ephemerides (the GEOs too) = the RINEX, a BeiDou-only fix 4 m; "C58 below the horizon (-43 deg)" -> SPOOFING LIKELY and "levels together (r 0.75)" gone. GLONASS: five windows, 6 satellites' ephemerides exact, residuals +-6 m, their combined fix 5.3 m. NavIC L5: I10 = the RINEX; I05 / I07 (SF4 only, Alert set): no "subframe order" finding now |
 | NavIC L5, 113 s (2019-05-08 04:26) | Zenodo 10.5281/zenodo.5699785, A. Dey (BITS Pilani K.K. Birla Goa Campus), CC-BY-4.0 | 7 ephemerides = the RINEX (BRDM00DLR_R); the fix within 3 m of an independent NavIC-only solution; the real CW line at +3 kHz seen at J/N -8.5 dB; unchanged |
 | CTTC, 100 s (2013-04-04, 41.27 N 1.99 E) | GNSS-SDR's sample on SourceForge (USRP1, 4 MS/s); terms not stated | 9 GPS ephemerides = the RINEX; the Galileo IOV satellites decoded UNHEALTHY as in the RINEX, within +-7 m; dated 2013-04-04 (week 1734 from Galileo's GST week) - it said 2032 (week 2758); the leap seconds no longer 35 from an unhealthy IOV satellite (UTC 19 s off) - "assumed" (2 s) until a second source agrees |
@@ -1920,8 +1926,10 @@ An independent verification of the checks across systems (the matrix below,
   QZSS named whenever it is out
 - F5 / F6: one satellite's fade named a system, and wideband noise "C/N0 down
   most on BeiDou B1C 4.6 dB" - see *Jamming detection*. (The BOC-lobe CW
-  scene's lone B1C satellite isn't named any more: "C/N0 down most on Galileo
-  11.8 dB"; wanting EVERY satellite of a system down there named none)
+  scene's lone B1C satellite was then not named: "C/N0 down most on Galileo
+  11.8 dB"; wanting EVERY satellite of a system down there named none. Since
+  the spectral-evidence rule it is again: "BeiDou B1C 16.9 dB, Galileo 11.8
+  dB")
 - P1: a false QZSS frame sync -> "transmit time jumped -259444 s" -> a replay
   finding on a clean sky: gone (frame sync + jump confirmation, *Spoofing
   checks*)
@@ -1933,7 +1941,12 @@ An independent verification of the checks across systems (the matrix below,
   left out at once: with the free height, the QZSS C/A spoofer's 3 km (beside
   genuine L1C) left a spread of 565 m, under the 1500 m the at-once rule asked
   for at 0 m - the first fix would have been 6 km under the ground again; it
-  is right (QZSS out at 29 s)
+  is right (QZSS out at 29 s). Without the station's location the reference
+  is the position two other systems' own fixes agree on, its height measured
+  by them: the 1x limit there too (it asked 5x, as for a station height taken
+  from earlier fixes - final_critic item 5). In the scenes at hand the first
+  fix always came before two systems had fixes of their own (the QZSS spoofer
+  without a station at Normal / High, the clean Tokyo sky): no output changed
 
 The matrix with the final build (the first finding of each kind, s; LIKELY =
 the "SPOOFING LIKELY" event; L1 = Tokyo, 18 satellites: GPS 6, Galileo 4,

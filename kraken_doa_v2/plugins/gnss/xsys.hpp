@@ -71,7 +71,9 @@ public:
 
 private:
     struct SysFix {
-        bool ok = false, far = false, flagged = false, h_free = false;
+        // h_free: its spread taken at any height; h_meas: at the height the other systems' own
+        // fixes measured (no station location) - else the station's from the good fixes
+        bool ok = false, far = false, flagged = false, h_free = false, h_meas = false;
         int n = 0, far_n = 0, near_n = 0;
         // its own fix (ok) or, with 2-3 satellites, its ranges' spread by its own clock (spread >= 0)
         double lat = 0, lon = 0, h = 0, hdop = 0, dist = -1, t_rx = 0, spread = -1;
