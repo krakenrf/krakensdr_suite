@@ -142,6 +142,10 @@ struct Event {
     // itself (its Tag0 verified, MACSEQ not failed) and PRND's data wasn't verified otherwise (its
     // data is suspect), else PRNA (its MACK is suspect: one bad channel can't blame the others)
     int blame = 0;
+    // TagFailed / MacseqFailed in a MACK whose Tag0 verified NMAS = Don't use: the system's own word
+    // that nothing is to be used then ([RG]: no authentication) - logged, not a sign (the genuine
+    // 13 Dec 2023 revocation: the revoked chain's last MACK's MACSEQ failed, its tags verified)
+    bool dont_use = false;
     std::string text;                        // one line for the event log
 };
 

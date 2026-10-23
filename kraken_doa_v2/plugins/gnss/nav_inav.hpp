@@ -136,6 +136,9 @@ struct OsnmaState {
     double chain_t = -1;                  // since when the broadcast chain is in force
     double seen_t = -1e9;                 // OSNMA last received in force
     double auth_t = -1e9;                 // a satellite last authenticated
+    int64_t keys_prev = -1;               // the engine's verified TESLA keys at the last tick ...
+    double key_t = -1e9;                  // ... when that count last grew (a key arrived) ...
+    double key_run_t = -1e9;              // ... and since when keys keep arriving (gaps < KEY_GAP_S)
     double repeat_note_t = -1e9;          // the last "still broadcast" note
     bool nmt_noted = false;
     // a DSM-PKR whose Merkle proof matches none of the roots: a tree this receiver doesn't know (the
@@ -144,7 +147,6 @@ struct OsnmaState {
     // weight-3 finding 40,000 times, SPOOFING LIKELY for 4 days)
     bool pkr_unknown = false;
     double pkr_note_t = -1e9;
-    std::map<int, double> tag_fail_t;     // satellite -> its last failed tag (Host time)
     struct Held {
         std::string check;
         int key = 0, weight = 0;

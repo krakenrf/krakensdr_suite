@@ -274,7 +274,7 @@ enum Cnt : int {
     C_kroot_not_broadcast, C_ecdsa_deferred,
     C_maclt_bad,
     C_key_ok, C_key_fail, C_key_derived, C_key_disagree, C_key_steps,
-    C_macseq_ok, C_macseq_fail, C_macseq_noflex_ok, C_macseq_noflex_fail, C_macseq_incomplete,
+    C_macseq_ok, C_macseq_fail, C_macseq_noflex_ok, C_macseq_noflex_fail, C_macseq_incomplete, C_macseq_fail_du, C_tag_fail_du,
     C_tag_flx_unauth, C_tag_maclt, C_tag_reserved, C_tag_missing, C_tag_revoked, C_tag_nma_stale,
     C_auth_dont_use, C_blame_tx,
     C_mack_never, C_events_dropped,
@@ -291,7 +291,7 @@ const char* const CNT_NAME[C_N] = {
     "kroot_header_not_broadcast", "ecdsa_deferred",
     "chain_maclt_unknown_or_nt_mismatch",
     "tesla_key_ok", "tesla_key_fail", "tesla_key_derived", "key_disagreement_between_svs", "tesla_key_too_many_steps",
-    "macseq_ok", "macseq_fail", "macseq_noflex_ok", "macseq_noflex_fail", "macseq_incomplete",
+    "macseq_ok", "macseq_fail", "macseq_noflex_ok", "macseq_noflex_fail", "macseq_incomplete", "macseq_fail_dont_use", "tag_fail_dont_use",
     "tag_flx_unauthenticated", "tag_maclt_mismatch", "tag_reserved_skipped", "tag_missing_pages",
     "tag_revoked_chain", "tag_nma_stale",
     "auth_skipped_dont_use", "fail_blamed_on_transmitter",
@@ -445,7 +445,7 @@ struct Engine::Impl {
     }
 
     // ---------------------------------------------------------------- helpers
-    void emit(Ev type, int64_t T, int sv, int prnd, int adkd, int id, std::string text, int blame = 0) {
+    void emit(Ev type, int64_t T, int sv, int prnd, int adkd, int id, std::string text, int blame = 0, bool dont_use = false) {
         if (events.size() >= 2000) {             // the caller stopped draining: keep the newest
             events.erase(events.begin(), events.begin() + 500);
             cnt[C_events_dropped] += 500;
@@ -458,6 +458,7 @@ struct Engine::Impl {
         e.adkd = adkd;
         e.id = id;
         e.blame = blame;
+        e.dont_use = dont_use;
         e.text = std::move(text);
         events.push_back(std::move(e));
     }
@@ -1433,7 +1434,7 @@ struct Engine::Impl {
     }
 
     void process_tags() {
-        struct TagFail { int prna, prnd, adkd, ctr, cop; int64_t T; uint64_t id; bool dummy, mack_ok; };
+        struct TagFail { int prna, prnd, adkd, ctr, cop; int64_t T; uint64_t id; bool dummy, mack_ok, du; };
         std::vector<TagFail> fails;              // booked after the round: the blame needs its verified data
         for (Mack& m : macks) {
             if (m.done0 && m.done12) continue;
@@ -1445,6 +1446,7 @@ struct Engine::Impl {
             const int lt = ct->lt, lk = ct->lk, nt = (480 - lk) / (lt + 16);
             const std::vector<Slot>* seq = ct->tags_ok ? slots(*ct, m.T) : nullptr;
             const int nmas = m.nma >> 6;
+            bool macseq_failed = false;          // (its event after Tag0: see below)
             if (do0 && m.flx < 0) {              // MACSEQ with the key and MAC of Tag0 ([SIS] 6.6, [RG] 5.5.3)
                 BitW w;
                 w.put(static_cast<uint64_t>(m.sv), 8);
@@ -1462,8 +1464,8 @@ struct Engine::Impl {
                     const bool ok = mac(k1.ch->mf, k1.k->k.data(), k1.ch->lk, w.buf, w.bytes(), h) &&
                                     getbits(h, 0, 12) == getbits(m.mk, lt, 12);
                     if (any) {
-                        cnt[ok ? C_macseq_ok : C_macseq_fail]++;
-                        if (!ok) emit(Ev::MacseqFailed, m.T, m.sv, 0, -1, -1, fmt("MACSEQ FAILED E%02d %s: its FLX tags discarded", m.sv, gst_txt(m.T).c_str()));
+                        if (ok) cnt[C_macseq_ok]++;
+                        macseq_failed = !ok;
                     } else {
                         cnt[ok ? C_macseq_noflex_ok : C_macseq_noflex_fail]++;
                     }
@@ -1526,10 +1528,25 @@ struct Engine::Impl {
                 } else {
                     tag_fail[ai][kind][du]++;
                     fails.push_back({m.sv, prnd, adkd, i + 1, cop, m.T, dummy ? 0 : bits_id(w.buf, start, w.n - start),
-                                     dummy != 0, false});
+                                     dummy != 0, false, false});
                 }
             }
-            for (size_t f = f0; f < fails.size(); f++) fails[f].mack_ok = m.tag0 == 1 && !m.macseq_bad;
+            // in a MACK whose Tag0 verified NMAS = Don't use the system itself says nothing is to be
+            // used (Event::dont_use): logged, not a sign - genuine 13 Dec 2023 TOW 305970, the revoked
+            // chain's last MACK (CID 0 -> 1): its tags verified with the next chain's key as [SIS] 5.8.2
+            // says, its MACSEQ did not; the FLX tags are discarded either way
+            const bool du = m.tag0 == 1 && nmas == 3;
+            if (macseq_failed) {
+                cnt[du ? C_macseq_fail_du : C_macseq_fail]++;
+                emit(Ev::MacseqFailed, m.T, m.sv, 0, -1, -1,
+                     fmt("MACSEQ FAILED E%02d %s: its FLX tags discarded%s", m.sv, gst_txt(m.T).c_str(),
+                         du ? " (NMAS Don't use, verified by its Tag0: not a sign)" : ""),
+                     0, du);
+            }
+            for (size_t f = f0; f < fails.size(); f++) {
+                fails[f].mack_ok = m.tag0 == 1 && !m.macseq_bad;
+                fails[f].du = du;
+            }
             if (do0) m.done0 = true;
             if (do12) m.done12 = true;
         }
@@ -1537,6 +1554,14 @@ struct Engine::Impl {
         // itself and PRND's data wasn't verified otherwise - else the transmitter's MACK is (one bad
         // channel must not mark the satellites it names as failed)
         for (const TagFail& f : fails) {
+            if (f.du) {                          // (a verified Don't use: nothing is authenticated, nothing blamed)
+                cnt[C_tag_fail_du]++;
+                emit(Ev::TagFailed, f.T, f.prna, f.prnd, f.adkd, f.ctr,
+                     fmt("TAG FAILED: E%02d tag %d (ADKD %d) for E%02d, sub-frame %s, COP %d (NMAS Don't use, verified by its Tag0: not a sign)",
+                         f.prna, f.ctr, f.adkd, f.prnd, gst_txt(f.T).c_str(), f.cop),
+                     0, true);
+                continue;
+            }
             const bool self = f.prnd == f.prna;
             const bool data_side = self || (f.mack_ok && !f.dummy && !data_verified(f.prnd, f.adkd, f.id));
             const int blame = data_side ? f.prnd : f.prna;
@@ -1696,6 +1721,7 @@ struct Engine::Impl {
                     s.tags_ok += tag_ok[a][k][du][0] + tag_ok[a][k][du][1];
                     s.tags_fail += tag_fail[a][k][du];
                 }
+        s.tags_fail -= cnt[C_tag_fail_du];   // (under a verified Don't use: not failures of the data)
         s.keys_ok = cnt[C_key_ok];
         s.keys_fail = cnt[C_key_fail];
         s.macseq_fail = cnt[C_macseq_fail];

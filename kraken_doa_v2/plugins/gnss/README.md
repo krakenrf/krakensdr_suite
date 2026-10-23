@@ -749,19 +749,29 @@ the I/NAV decoder, `osnma.cpp` / `crypto.cpp` the authentication.
     and alert vectors kept 24-25 satellites "authenticated"); two failed tags
     in a row mark it FAILED
   - **Spoofing findings**: a failed tag / key / MACSEQ, keys that disagree, a
-    DSM-KROOT or DSM-PKR that fails verification - weight 3, held 45 s (DSM
+    DSM-KROOT or DSM-PKR that fails verification - weight 3, every one (genuine
+    broadcasts gave none in ~430,000 tags - *Tests*, real data), held 45 s (DSM
     failures 90 s) so a one-off failure doesn't only flash; a failed DSM that
     is still being broadcast is found again every sub-frame it comes (a note
-    every 10 min). A DSM-PKR of a tree whose root isn't known, during a
+    every 10 min). A tag / MACSEQ failure in a MACK whose Tag0 verified NMAS =
+    Don't use is a note, not a finding: the system itself says nothing is to be
+    used then (the genuine 13 Dec 2023 revocation: the revoked chain's last
+    MACK's MACSEQ failed while its tags verified with the next chain's key; a
+    spoofer can't make such a Tag0). A DSM-PKR of a tree whose root isn't known, during a
     verified Merkle-tree renewal (NMT, CPKS 6), is a note ("add the new tree's
     root to osnma_root"), not a finding. **OSNMA absent** (weight 2), only
     with a receiver time (time level >= 1), sub-frames arriving and no Don't
-    use / alert / stale header: (a) the chain in force but nothing
-    authenticated for 5 min (12 min while only the slow MAC applies) since the
-    chain / the last authentication; (b) OSNMA received within the last 30
-    min but no satellite carrying it for 2 sub-frames ("stripped"). OSNMA that
-    was never received gives no finding (a region / time without it, or a
-    spoofer that stripped it from the start)
+    use / alert / stale header: (a) the chain in force and TESLA keys verified
+    all along (no gap over 2 min: the MACKs arrive complete enough to check
+    tags - pages lost to a weak signal or a station log's gaps make no keys),
+    but nothing authenticated for 5 min (12 min while only the slow MAC
+    applies) since the chain / the last authentication / the keys began; (b)
+    OSNMA received within the last 30 min but no satellite carrying it for 5
+    sub-frames ("stripped": weight 1, 2 after 10 min - the satellites sending
+    OSNMA hand over now and then, and in the Galmon logs no tracked satellite
+    carried it for 60-90 s seven times in 10 days). OSNMA that was never
+    received gives no finding (a region / time without it, or a spoofer that
+    stripped it from the start)
   - **State**: the engine (keys, chain, PKID floors, what is authenticated)
     lives in `NavCtx::kept_state` - a decoder reset (a retune, RESET) doesn't
     lose it; `osnma` off only stops feeding it
@@ -967,7 +977,7 @@ satellite); the modules add their own findings (`NavCtx::hints`).
 | GEO Doppler (SBAS) | 2 | a GEO's Doppler off its orbit's (MT9 / MT17) prediction at the station: 150 Hz against a ranging-grade MT9 (URA < 15); against an MT9 not for ranging or an almanac, 250 Hz + what a GEO inclined up to 15 deg can add (~670 Hz from 37 S, ~270 Hz near the equator) |
 | SBAS messages | 1-2 | an MT9 and another GEO's MT17 of it more than 200 km apart (DO-229's coherency test), an MT9 that is no geostationary orbit, a preamble cycle that breaks or doesn't fit GPS time, messages failing their CRC on a clean signal (10 of the last 20 that came at Es/N0 > 6 dB - each message's own Es/N0: under a jammer S122 decoded 0 of 60 and 29 of 30 after it, and the jammed ones were judged against the Es/N0 after, SPOOFING LIKELY on real data -, or none in 30 s); a GEO far (> 10 deg) from its PRN's 2026 allocation is an event, not a finding |
 | NavIC | 1-2 | subframes out of the SF1-SF4 order (not from a satellite that never sent SF1 / SF2 - messages only - nor with its Alert flag set: real I05 / I07 sent nothing but CRC-valid SF4s with Alert set in 2025), a NavIC - GPS offset far from a few ns |
-| OSNMA (Galileo) | 1-3 | a failed tag (2; 3 once a second failure is booked to the same satellite within 10 min), TESLA key / MACSEQ, keys that disagree, a DSM-KROOT failing verification (3, held 45 / 90 s; a failed DSM still broadcast found again); a DSM-PKR whose Merkle proof matches none of the roots is a FACT, not a finding ("a Merkle tree not in osnma_root (renewed?): nothing can be authenticated" - a forged one can't pass the proof either; genuine December 2023 data under the tree before 2024-01-15 gave SPOOFING LIKELY for 4 days); OSNMA absent - received before and stripped now (1 for the first 10 min - every satellite really sent zeros for ~2 min on 2025-07-08 -, then 2), or a chain in force and nothing authenticated for 5 / 12 min (2) - *Galileo E1* |
+| OSNMA (Galileo) | 1-3 | a failed tag, TESLA key / MACSEQ, keys that disagree, a DSM-KROOT failing verification (3, held 45 / 90 s; a failed DSM still broadcast found again; a tag / MACSEQ failure in a MACK whose Tag0 verified NMAS = Don't use: a note); a DSM-PKR whose Merkle proof matches none of the roots is a FACT, not a finding ("a Merkle tree not in osnma_root (renewed?): nothing can be authenticated" - a forged one can't pass the proof either; genuine December 2023 data under the tree before 2024-01-15 gave SPOOFING LIKELY for 4 days); OSNMA absent - received before and on no satellite for 5 sub-frames (1 for the first 10 min, then 2: the Galmon logs had 60-90 s without it seven times), or a chain in force, its keys verified all along, and nothing authenticated for 5 / 12 min (2) - *Galileo E1* |
 | system time vs broadcast | 1-2 | (L1, several systems) each clock group's offset to the fix's reference group - the inter-system bias, or by a system's own fix when it is out of the combined one - more than 300 ns from the offset the systems broadcast, 10 fixes in a row: Galileo GGTO (I/NAV word 10), BeiDou BDT - GPST (B-CNAV1 BGTO / D1 A0GPS), NavIC - GPS (MT26 / MT17); QZSS runs on GPS time: its satellites' mean residual at the fix against the GPS satellites' (from 1 us on QZSS also leaves the fix after 3 fixes - it shares GPS's clock) - not while GPS itself is suspect (GPS's own fix far from the station, or flagged): then QZSS agreeing at the station names GPS instead ("GPS time +1417 ns off QZSS time ... while QZSS's satellites agree at the station's location and GPS's own position doesn't", weight 1; a GPS spoofer had genuine QZSS "-1110 ns off GPS" and left out before). Weight 2 from 1 us on ("BeiDou - GPS time -3905 ns off the broadcast BeiDou - GPS offset (BGTO / A0GPS)") |
 | system time step | 2 | a clock group's offset stepping (its last 3 fixes all > max(150 ns, 8 MAD) from the median of the 10-30 before, together): "BeiDou - GPS time stepped -3903 ns at 87 s while the other systems' stayed" - one system's signals taken over; every other group stepping alike = the reference's ("GPS's time stepped ..."). Held 2 min; the history starts over when the reference's clock group changes (a system leaving it moves that clock) |
 | system position | 3 | (L1, several systems) each system with >= 4 satellites solved alone, 2-3 by their own clock at the station's location (or where two other systems agree): its fix more than the Position check (300 m, 30 HDOP-metres) from the station - without it, from two other systems that agree -, or its ranges' spread beyond it, 3 s in a row (an own fix before the first combined one: at once): "Galileo's own fix (4 satellites) is 3.0 km from the station's location - its signals are not the satellites' (left out of the fix)". The system leaves the fix while the others still give one - else the text says it can't be ("(it can't be left out of the fix: too few satellites of the other systems)"); every system far = the fix's own position check (none singled out); two systems apart without the station: weight 2, which one isn't known. The station's height (Station Information has none): the median of the last good fixes' heights (within the position check of the station, residuals <= 30 m rms, no system flagged - a spoofed compromise fix's 2358 m made genuine QZSS's ranges "disagree by 376 m" before); none yet: a 2-3 satellite system's own height is fitted within -500..9000 m |
@@ -1755,7 +1765,7 @@ redistributed, the CC-BY ones are credited here.
 | Pocket SDR 8-band, the first 150 s of 300 s (2025-03-27 02:48, 35.93 N 138.43 E) | as above (16 MS/s RAW32, unpacked by Pocket SDR's documented rule); no licence stated | L1: 9 GPS + 4 Galileo ephemerides = the RINEX, B1C orbits = the D1 ones within 0.03-0.14 m, NVS-01's NavIC L1 orbit = its L5 record within 0.4 m (the first check of NavIC L1 on air), Galileo within +-0.4 m, the fix 2.6 m; QZSS page 55 = the SV configuration (was shown as text "))abbboobooo???"). B1I: 11 D1 / D2 ephemerides (the GEOs too) = the RINEX, a BeiDou-only fix 4 m; "C58 below the horizon (-43 deg)" -> SPOOFING LIKELY and "levels together (r 0.75)" gone. GLONASS: five windows, 6 satellites' ephemerides exact, residuals +-6 m, their combined fix 5.3 m. NavIC L5: I10 = the RINEX; I05 / I07 (SF4 only, Alert set): no "subframe order" finding now |
 | NavIC L5, 113 s (2019-05-08 04:26) | Zenodo 10.5281/zenodo.5699785, A. Dey (BITS Pilani K.K. Birla Goa Campus), CC-BY-4.0 | 7 ephemerides = the RINEX (BRDM00DLR_R); the fix within 3 m of an independent NavIC-only solution; the real CW line at +3 kHz seen at J/N -8.5 dB; unchanged |
 | CTTC, 100 s (2013-04-04, 41.27 N 1.99 E) | GNSS-SDR's sample on SourceForge (USRP1, 4 MS/s); terms not stated | 9 GPS ephemerides = the RINEX; the Galileo IOV satellites decoded UNHEALTHY as in the RINEX, within +-7 m; dated 2013-04-04 (week 1734 from Galileo's GST week) - it said 2032 (week 2758); the leap seconds no longer 35 from an unhealthy IOV satellite (UTC 19 s off) - "assumed" (2 s) until a second source agrees |
-| Galmon OSNMA page logs (Madrid E1-B pages): December 2023 (684 k pages) and July 2025 (7 days, 1.86 M) | Zenodo 10532634 / 15869591, CC-BY-4.0 | through the plugin's I/NAV decoder + OSNMA engine: July 2025 - a live DSM-PKR verified with the compiled-in root, 142 DSM-KROOTs, 16,532 TESLA keys, 306,757 tags, none failed, the chain renewal followed; the 2-min all-zeros stretch is a weight-1 hint (2 before). December 2023 (under the tree before 2024-01-15): a fact "Merkle tree not in osnma_root" (a weight-3 finding 40,000 times before); with that root passed: the public-key revocation exercise followed (PKID 2), DSM-KROOT failures 12 -> 0 (blocks of earlier broadcasts mixed in), 11 tag failures left - weight 2 each (*Limits*) |
+| Galmon OSNMA page logs (Madrid E1-B pages): December 2023 (684 k pages) and July 2025 (7 days, 1.86 M) | Zenodo 10532634 / 15869591, CC-BY-4.0 | through the plugin's I/NAV decoder + OSNMA engine: July 2025 - a live DSM-PKR verified with the compiled-in root, 142 DSM-KROOTs, 16,532 TESLA keys, 306,756 tags, none failed, the chain renewal followed, no finding (the 60 s without OSNMA on any satellite: under the 5 sub-frames). December 2023 (under the tree before 2024-01-15): a fact "Merkle tree not in osnma_root" (a weight-3 finding 40,000 times before); with that root passed: the public-key revocation exercise followed (PKID 2), DSM-KROOT failures 12 -> 0 (blocks of earlier broadcasts mixed in). Its 11 tag failures (19 with the engine fed directly), all at MACK tag position 5, were the station's log: page 8 (WT16, T + 15) logged a second time - or only - with the OSNMA field of the sub-frame's LAST page (its HKROOT byte, the TESLA key's bits 112-127, 16 padding zeros; in all 180 such fields whose key is known, those 16 bits are the key's), and the converter kept that copy; the last page itself is missing from the log almost always. An independent verifier written from the ICD (Python) failed the same 28 tags on the log as converted, 0 of 37,338 with those copies left out; OSNMAlib (EUPL, run as a tool) 88 failed -> 0 of 87,497. Those fields put back in the last page they belong to complete the keys: 120,632 tags (verifier) / 111,245 (plugin) / 122,432 (OSNMAlib), none failed, every key hashing into the chain, the plugin 6-7 satellites authenticated - and no finding (with the log's gaps alone "OSNMA absent" fired for hours: no complete key - now gated on keys arriving). The revoked chain's last MACK (TOW 305970, NMAS Don't use, CID 0 -> 1): its tags verify with the next chain's key, its MACSEQ doesn't (verifier and plugin alike; OSNMAlib checks nothing under Don't use) - a note |
 | GATEMAN chirp, added to the 2025 L1 sky from 60 s | Zenodo 2654322, CC-BY-4.0 (a 10 MHz chirp from a vector signal transceiver, 20 MS/s) | "swept (chirp), J/N +10.3 / +20.1 dB" at 61 s, its end at 123 s; at +10 dB the fix kept and no finding - "SPOOFING LIKELY (score 4)" at 122 s before (SBAS / L1S CRC failures judged against the Es/N0 after the jammer, levels together) |
 
 The Galileo transmit time is right on all four recordings with Galileo, which
@@ -2113,14 +2123,12 @@ scene), 20-170° on the spoofer scenes' faked satellites; 0 page errors.
   broadcast +9 ns, a wideband front end's 1-3 ns: the RTL's group delay for
   BOC against BPSK - it enters the fix as Galileo's clock, and the GGTO check
   (300 ns) tolerates it
-- OSNMA on genuine December 2023 pages (Galmon) under the tree in force then
-  (passed as `osnma_root`): 19 tag failures (11 by the plugin's path), every
-  one at MACK tag position 5 - no other data window (+-12 subframes) or key
-  (T-30..T+390 s) verifies them, so not a data-selection error here; the
-  cause is unknown (a weight-2 finding each, 3 when a satellite fails twice
-  within 10 min). July 2025 (306,757 tags): none. That data set's "no recent
-  DSM-KROOT" suspensions come from its own gaps (26,442 incomplete sub-frames
-  against 3,050 complete), not the plugin
+- OSNMA on genuine broadcasts: no tag failed in ~430,000 (Galmon December
+  2023 + July 2025, *Tests*) - the December 2023 log's 11 "failures" were its
+  own: a page logged with another page's OSNMA field. The ICD notes one way a
+  genuine tag can fail: the DVS bits differing between E1 and E5b in a
+  sub-frame (an E1-only receiver may then fail that ADKD 0 tag) - not seen
+  in these 10 days; it would be a weight-3 finding for 45 s
 - OSNMA itself can't tell a spoofer that never sends OSNMA from a sky without
   it: an "OSNMA absent" finding needs OSNMA received before (within 30 min),
   or a chain in force. A spoofer that strips OSNMA from the start is left to

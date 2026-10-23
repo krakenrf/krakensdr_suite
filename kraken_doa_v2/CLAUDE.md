@@ -4857,8 +4857,12 @@ Edit `include/config.hpp`:
   fix 2.4 m), Pocket SDR 2022 / 2025 (GPS, Galileo, B1C, B1I GEOs, GLONASS,
   NVS-01's L1 = its L5 orbit within 0.4 m; fixes 2.6-5.3 m), NavIC L5 Zenodo
   2019 (a NavIC-only fix in Goa), CTTC 2013, Galmon OSNMA pages (July 2025:
-  306 757 tags, none failed; December 2023: 11 tag failures at MACK position
-  5, unexplained), GATEMAN chirp (no false finding at +10 dB); the detection
+  306 756 tags, none failed; December 2023: 111 245, none failed, once the
+  log's own defect is undone - page 8 logged with the last page's OSNMA field,
+  the 11 "failures" at MACK tag position 5; an independent ICD verifier and
+  OSNMAlib agree; tag failures weigh 3 again, Don't-use MACKs a note, "OSNMA
+  absent" needs keys arriving / 5 sub-frames without it - no finding on
+  either set), GATEMAN chirp (no false finding at +10 dB); the detection
   matrix (README *After the detection verification*: every system's spoofer
   flagged - one direction at 5 s where the array sees it, B1C at `cpu` High
   only; every band's CW / noise at onset + 1 s; clean 10-min loops: none); the
