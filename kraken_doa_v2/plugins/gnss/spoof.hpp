@@ -124,6 +124,7 @@ private:
     };
     std::map<int, SatInfo> sats_;            // by satellite key
     std::deque<double> gap_t_;   // seconds most satellites dropped at once (the last minute)
+    std::deque<double> jam_t_;   // seconds the monitor saw interference (the last minute)
     std::map<std::string, Check> checks_;   // active findings
     int score_ = 0;
     std::string verdict_ = "no data yet", jam_ = "", levels_ = "", drops_ = "";

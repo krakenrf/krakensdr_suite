@@ -47,6 +47,7 @@ double median(std::vector<double> v) {
 void Spoof::reset() {
     sats_.clear();
     gap_t_.clear();
+    jam_t_.clear();
     checks_.clear();
     score_ = 0;
     verdict_ = "no data yet";
@@ -459,6 +460,10 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
         v.ranging = ch->def->in_pvt;
         v.decoded = ch->nav && ch->nav->frames > 0;
         const Eph* eph = rx.eph_of(*ch);
+        // (an ephemeris past its fit interval puts the satellite anywhere: real B1I's C58 sent one
+        // 21.7 h old - and unhealthy - and came out "below the horizon (-43 deg)" -> SPOOFING LIKELY)
+        if (eph && tg >= 0 && eph_stale(*eph, gpst_to_sys(ch->sys(), tg - 0.075, rx.ctx.tr))) eph = nullptr;
+        if (!eph) v.have_pos = v.have_dir = false;
         if (eph && tg >= 0) {
             Vec3 s;
             double dt;
@@ -472,7 +477,8 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
             if (have_ref) {
                 az_el(ref, s, &v.az, &v.el);
                 v.have_dir = true;
-                v.below = v.el < -5 && ch->st == ChState::TRACK && ch->cn0 > 30;
+                // (an unhealthy satellite's orbit may be off: under a manoeuvre, in test)
+                v.below = eph->health == 0 && v.el < -5 && ch->st == ChState::TRACK && ch->cn0 > 30;
             }
             // an SBAS GEO's Doppler against its orbit's (MT9 / MT17) for this place and the
             // receiver clock: far off, the signal isn't that satellite's (misidentified or
@@ -527,6 +533,10 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
         }
         if (seen >= 3 && fell >= 0.6 * seen) gap_t_.push_back(t);
         while (!gap_t_.empty() && t - gap_t_.front() > 60) gap_t_.pop_front();
+        // interference moves every satellite's C/N0 together too (its noise, not one signal path:
+        // "levels together" fired after every jammer, and on real B1I after an 8 s in-band signal)
+        if (mon.state().valid && !mon.state().kind.empty() && mon.state().kind != DME_KIND) jam_t_.push_back(t);
+        while (!jam_t_.empty() && t - jam_t_.front() > 60) jam_t_.pop_front();
     }
     for (auto& [p, v] : sats_) {
         const bool l = live.count(p) > 0;
@@ -770,6 +780,7 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
         for (const auto& [tt, n] : at) {
             bool gap = false;
             for (double g : gap_t_) gap = gap || (tt >= g - 4 && tt <= g + 8);
+            for (double g : jam_t_) gap = gap || (tt >= g - 4 && tt <= g + 8);
             if (n == static_cast<int>(cand.size()) && !gap) common.push_back(tt);
         }
         std::vector<std::vector<double>> ser;
@@ -880,15 +891,25 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
                 if (c->sys() == Sys::BDS) nm += c->sig == Sig::BDS_B1I ? " B1I" : " B1C";
                 per[nm].push_back(v.best - v.cn0.back().second);
             }
+            // a system is named only with 2+ of its satellites down (one satellite's fade - the one SBAS
+            // GEO, the NavIC L1 satellite, a lone B1C - is no jammer), and not for a WIDEBAND noise
+            // jammer: it covers every system, the BOC signals just lose more of it ("C/N0 down most
+            // on BeiDou B1C" under one)
+            const bool wide = in.valid && in.kind == "wideband noise";
             double lo = 1e9, rest = 0;
-            for (const auto& [nm, d] : per) lo = std::min(lo, median(d));
+            int named = 0;
+            for (const auto& [nm, d] : per)
+                if (d.size() >= 2) {
+                    lo = std::min(lo, median(d));
+                    named++;
+                }
             for (const auto& [nm, d] : per) {
                 const double md = median(d);
                 drops_ += (drops_.empty() ? "" : ", ") + nm + fmt(" %.1f dB", md) + " (" + std::to_string(d.size()) + ")";
-                if (per.size() >= 2 && md >= 3 && md >= lo + 3) {
+                if (!wide && named >= 2 && std::count_if(d.begin(), d.end(), [](double x) { return x >= 3; }) >= 2 && md >= lo + 3) {
                     only += (only.empty() ? "" : ", ") + nm + fmt(" %.1f dB", md);
                     only_db = std::max(only_db, md);
-                } else {
+                } else if (d.size() >= 2) {
                     rest = std::max(rest, md);
                 }
             }
