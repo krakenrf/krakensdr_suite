@@ -43,9 +43,12 @@ once.
 | `L5` | 1176.45 MHz | NavIC L5 SPS | NavIC L5 | `irn` |
 
 Satellite keys / talker ids: `G05` (GPS), `E11` (Galileo), `S122` (SBAS), `J02` (QZSS: PRN
-194; an L1C/B one under its C/A number), `C19` (BeiDou), `R09` / `Rk-2`
-(GLONASS: its slot, or its FDMA channel until string 4 names the slot), `I10`
-(NavIC); a satellite's second signal is `G05-L1C`, `J02-L1S`.
+194; an L1C/B one under its C/A number, an L1S channel under its satellite's),
+`C19` (BeiDou), `R09` / `Rk-2` (GLONASS: its slot, or its FDMA channel until
+string 4 names the slot), `I10` (NavIC). A satellite's second signal has a
+table row and map point of its own, `G05-L1C` / `J02-L1S`, but no talker of its
+own: the talker is the satellite's (its ranging signal's signature; a second
+signal tracked alone reports under the satellite's id).
 
 ## What it shows
 
@@ -89,8 +92,16 @@ Satellite keys / talker ids: `G05` (GPS), `E11` (Galileo), `S122` (SBAS), `J02` 
     every antenna's FFT bin), `In-band signal` (a weak coherent source under
     the noise - often a spoofer's PRNs together), `Spoofer` (the covariance of
     the satellites that share one signature), `DME/TACAN 1176 MHz` (L5)
-  - UI kinds (kraken_doa.html): `gnss` 🛰 (list Satellite / Direction · C/N0 /
-    Captures, Dist + Δ pos from the sub-satellite points) and `jammer` ⚠ / 🎭
+  - UI kinds (kraken_doa.html, the 📡 DF panel): `gnss` 🛰 for every system's
+    satellites (list Satellite / System · direction · C/N0 / Captures, Dist +
+    Δ pos from the sub-satellite points; sorted by system - GPS, Galileo,
+    BeiDou, GLONASS, QZSS, NavIC, SBAS - then number, the system letter in its
+    colour), `beacon` 📡 for the DME / TACAN stations, `jammer` ⚠ / 🎭 for the
+    rest; a list of only this plugin's talkers keeps the satellites' columns
+    and order, its jammers / spoofer / DME after the satellites. On the 🗺 Map
+    each sub-satellite point is a satellite (body in the VFO's colour, panels
+    in the system's), its altitude in km; a second signal's point beside its
+    satellite's own isn't drawn twice
 - Valid frames (the decoder's state, the Digital squelch): one a second while
   a satellite's data is being read (phase locked > 1 s) or there is a fix -
   under a jammer the satellites are often tracked without a fix.
@@ -876,8 +887,12 @@ slope), **pulsed** (periodic pulses bunched around a carrier), **pulsed
 (excess power, flat), **in-band signal** (a coherent source -6..0 dB under
 the noise). A kind changes only after 3 evaluations in a row. "Jamming"
 combines it with the satellites: ⚠ JAMMED at J/N >= +10 dB or C/N0 down >= 6
-dB on every satellite. Events: "⚠ JAMMING in the GPS band: ...", "Interference
-now ...", "Interference ended after N s".
+dB on every satellite. Events: "⚠ JAMMING in the GPS band: ..." (once per
+interference, when its J/N first reaches +10 dB - a jammer switched on inside
+an evaluation window is first seen weak, and the headline used to come only
+with the first evaluation: 2 of 20 start offsets of the GLONASS CW scene had
+none), else "Interference in the ...", "Interference now ...", "Interference
+ended after N s".
 
 **Per system** (where the band holds more than GPS C/A + SBAS; GPS + SBAS
 alone keep the GPS receiver's texts):
@@ -1053,27 +1068,29 @@ either `cpu` setting.
 
 ## Options
 
-| key | default | |
-|---|---|---|
-| `band` | auto | the band the VFO sits on: auto (the band the VFO is in, else L1 1575.42 MHz), L1, B1I (BeiDou 1561.098 MHz), G1 (GLONASS, `glo_window`'s channels), L5 (NavIC 1176.45 MHz) - the plugin asks the host to tune there |
-| `glo_window` | auto | GLONASS: which 4 FDMA channels the VFO takes on the G1 band (table in *GLONASS L1OF*) |
-| `anti_jam` | 1 | notches + power inversion (*Jamming detection*) |
-| `gps` | 1 | the GPS satellites (PRN 1-32) |
-| `sbas` | 1 | the SBAS GEOs (PRN 120-158): tracked and decoded, not in the fix |
-| `sbas_corr` | 0 | 1 = SBAS corrections in the fix, 2 = also from a GEO in test mode (MT0) |
-| `gal` | 1 | the Galileo satellites (E1 OS / I/NAV, L1 band; *Galileo E1*) |
-| `osnma` | 1 | authenticate the Galileo navigation data with OSNMA (*Galileo E1*) |
-| `osnma_root` | "" | more OSNMA trust anchors beside the compiled-in operational root: 64-hex Merkle roots, comma / space separated (the next tree's before a Merkle-tree renewal, a test chain's) |
-| `osnma_cold_start` | 0 | seed the OSNMA time from the receiver's own GNSS time (no PC clock / NTP; for recordings) |
-| `bds` | 1 | BeiDou: B1C on L1, B1I on its own band |
-| `qzss` | 1 | QZSS: its satellites (L1C/A or L1C/B), L1S and the QZSS L1C |
-| `l1c` | 1 | the L1C signals (pilot + CNAV-2) of the GPS III and QZSS satellites tracked on C/A - not in the fix, their orbit checked against the C/A's |
-| `glo` | 1 | the GLONASS channels on the G1 band |
-| `irn` | 1 | NavIC: L5 on its band, NVS-01's L1 SPS beside GPS |
-| `pc_clock` | 1 | the PC clock check (turn off for recordings / the debug playback) |
-| `sats_map` | 1 | the sub-satellite points on the map |
-| `pos_tol` | 300 | the position check's distance (m) |
-| `cpu` | 1 | 0: 8 channels, 700 FFT/s of search; 1: 12, 1500; 2: 16, 5000 (x6 for a cold start); up to 3 SBAS GEOs beside them |
+In the order `decoder --info` lists them (the decoder tab shows its labels):
+
+| key | label | default | |
+|---|---|---|---|
+| `band` | Band | auto | auto (the band the VFO is on, else L1 1575.42 MHz), L1, B1I (BeiDou 1561.098 MHz), G1 (GLONASS 1601.719 MHz, `glo_window`'s channels), L5 (NavIC 1176.45 MHz) - picking one retunes the receiver there once (`Host::tune`) |
+| `glo_window` | GLONASS channels | auto | which 4 FDMA channels the VFO takes on the G1 band: auto = k -2..+1 (1601.719 MHz), 1 = k -7..-4, 2 = k -3..0, 3 = k +1..+4, 4 = k +4..+7 (*GLONASS L1OF*) |
+| `anti_jam` | Anti-jam | 1 | notches + power inversion (*Jamming detection*) |
+| `gps` | GPS satellites | 1 | the GPS satellites (PRN 1-32) |
+| `sbas` | SBAS satellites | 1 | the SBAS GEOs (PRN 120-158): tracked and decoded, not in the fix |
+| `sbas_corr` | SBAS corrections | 0 | 1 = SBAS corrections in the fix, 2 = also from a GEO in test mode (MT0) |
+| `gal` | Galileo satellites | 1 | the Galileo satellites (E1 OS / I/NAV, L1 band; *Galileo E1*) |
+| `osnma` | Galileo OSNMA | 1 | authenticate the Galileo navigation data with OSNMA (*Galileo E1*) |
+| `osnma_root` | OSNMA Merkle roots (hex) | "" | more OSNMA trust anchors beside the compiled-in operational root: 64-hex Merkle roots, comma / space separated (the next tree's before a Merkle-tree renewal, a test chain's) |
+| `bds` | BeiDou satellites | 1 | BeiDou: B1C on L1, B1I on its own band |
+| `qzss` | QZSS satellites | 1 | QZSS: its satellites (L1C/A or L1C/B), L1S and the QZSS L1C |
+| `l1c` | L1C signals | 1 | the L1C signals (pilot + CNAV-2) of the GPS III and QZSS satellites tracked on C/A - not in the fix, their orbit checked against the C/A's |
+| `glo` | GLONASS satellites | 1 | the GLONASS channels on the G1 band |
+| `irn` | NavIC satellites | 1 | NavIC: L5 on its band, NVS-01's L1 SPS beside GPS |
+| `pc_clock` | Compare with this PC's clock | 1 | the PC clock check (turn off for recordings / the debug playback) |
+| `osnma_cold_start` | OSNMA without a PC clock | 0 | seed the OSNMA time from the receiver's own GNSS time (no PC clock / NTP; for recordings - needs `pc_clock` off) |
+| `sats_map` | Satellites on the map | 1 | the sub-satellite points on the map (with Plot on map) |
+| `pos_tol` | Position check | 300 | the position check's distance: 100 / 300 / 1000 / 10000 m |
+| `cpu` | CPU use | 1 | 0 = Low: 8 channels, 700 FFT/s of search; 1 = Normal: 12, 1500; 2 = High: 16, 5000 (x6 for a cold start); up to 3 SBAS GEOs and one second-signal slot beside them |
 
 ## Files
 
@@ -1250,6 +1267,19 @@ Galileo PRN +6 dB from bearing 300, OSNMA stripped from its copies; OSNMA
 plays no part in the verdict - the one-direction, second-signal and position
 checks do).
 
+kraken_doa starts the decoder ~1.2 s into a playback (the session is set up
+then), and after every loop seam the satellites are found again within ~0.3 s
+but need ~2 s more for their bit / frame sync: a message whose only frame of
+the loop starts in its first ~2 s is never read. The B1I entries therefore
+start at GPS TOW 180010 (BeiDou D1 subframe 1 and the D2 GEOs' page 1 at 4 s;
+it was 180012 - 2 s, and only the IGSO / GEO ephemerides came through the
+pipeline, no fix). The GLONASS CW entry's line is the talker `CW on GLONASS
+k=-1` (named by the FDMA channel it hits). The QZSS spoofer's L1C/B satellites
+aren't tracked within its 30 s loop at the default `cpu`: with two QZSS
+satellites there is no one-direction group (no `Spoofer` talker) - its entry
+checks the `In-band signal` talker (the spoofer's PRNs together) at 300 and
+"QZSS left out of the fix".
+
 ## Tests
 
 Windows PC (Ryzen 9 9950X3D), offline `decoder --file ... --channels 5 --uca
@@ -1289,7 +1319,7 @@ antenna on the pipe (as with ism / adsb / lora).
 | the verification's independent generator (numpy, real BRDC00WRD 2026/293 records, its own light time / string timing; nothing from the plugin) | fixes 0-3 m at Auckland / Helsinki, across Moscow midnight and the GPS week; bearings within 0.5° (to 67° elevation); deliberately wrong clock signs / time-mark position: 191 km / 1.5 km / 406 m - the timing is pinned |
 | outage (independent generator, one antenna, 75 s: R15 off 0-8 s, R16 off 12-20 s) | R15 found at 13.8 s (was 24.3), R16 again at 24.3 s (was 39.5), R16 timed by R09's string at 28.1 s (before: its own string 1 at ~61 s); first fix at 42 s (was 66), 3 m |
 | weak, one antenna | acquisition to 27-28 dB-Hz. Independent generator (33 / 31 / 30 / 29 dB-Hz, 75 s, 0.5 ppm clock): all four locked, strings and ephemerides, first fix at 42 s, 9 m (before the 5 s retry: the 29 dB-Hz one never decoded, no fix); its 28 dB-Hz satellite is acquired but not locked. The plugin's generator (36 / 33 / 30 / 27 and 32 / 31 / 29 / 25 dB-Hz): locked + ephemeris at 32-33 dB-Hz and above, at 29-31 dB-Hz the pull-in ended 50-100 Hz off (*Limits*) |
-| CW 1 kHz above channel k -1 (inside R16's signal), J/N +25 dB from 200° | notched at 5.2 s, `CW -280 kHz` at 200.0°, every satellite kept, ephemerides at 28.8 s, fix 10 m, bearings within 0.3°; no spoofing sign |
+| CW 1 kHz above channel k -1 (inside R16's signal), J/N +25 dB from 200° | notched at 5.2 s, `CW -280 kHz` (named `CW on GLONASS k=-1` since the per-system jamming work) at 200.0°, every satellite kept, ephemerides at 28.8 s, fix 10 m, bearings within 0.3°; no spoofing sign |
 | jammers with anti-jam off and on (CW +15 / +20 dB inside k -1, chirp +20, pulsed +20, noise +15 dB) | no second signal counted in any (with anti-jam off 9-10 of 10-11 searches "found" the line, all rejected as no peak); CW notched / array nulls with anti-jam on; under the +20 dB chirp only 1 of 4 ephemerides in 30 s (anti-jam on or off: the strings fail) |
 | wideband noise J/N +15 dB from 100° | anti-jam on at 6.0 s, `Jammer` at 100.0°, fix 2 m, bearings within 1.7° |
 | spoofer at 300°, every channel +6 dB, as seen 3 km north (`--spoof-sys GLO`) | "one direction" at 5 s -> SPOOFING LIKELY (score 4); every satellite and `Spoofer` at 300.0°; the genuine signals as second signals (-4.7 chips); the fix 3.0 km off at 33 s. The verification's independent spoofer (+3 dB): two signals at 3 s, one direction at 5 s (score 6), 3.0 km at 16 s |
@@ -1317,7 +1347,7 @@ included).
 | self-tests (`GNSS_SELFTEST=1`) | the codes' ICD / check values, NH on D1 PRNs only; 13 D1 / D2 test-vector subframes bit for bit (encoder + decoder), ML correction, words 1-5's corrections, orbits, almanac / UTC pages, the ionosphere model, another message's ephemeris under a B1I key |
 | sky, 11 satellites (8 D1 MEO / IGSO + 2 GEOs + C20 at 70 deg), 36-46 dB-Hz, 80 s | all acquired 0.35-5.7 s, NH synced; 35 ephemeris fields of all 11 = the generator's; D1 ephemerides at 32.1 s, GEOs 41.7 s; first fix 33 s 0.9 m / -1 m (before the first-fix ionosphere: +10 m), final 1.2 m / -3 m (HDOP 0.9, 0.4 m rms); bearings within 0.1 deg up to 56 deg elevation, GEOs included (C20 at 70 deg: beyond the array) |
 | verifier's independent generator, Auckland, 13 satellites, 80 s | 12 tracked (12 slots: C25, the weakest at 38.8 dB-Hz, left out), all in the fix; first fix 1.1 m / +1 m, final 0.7 m / -1 m; bearings within 0.1 deg (C31 at 72 deg: beyond) |
-| playback `gnss-bds-b1i-sky` (generated by make_testsignal.py, 32 s; and looped 3x) | D1 ephemerides 20.1 s, fix 21 s (34 m, truth 30), GEOs 29.7 s, bearings within 0.1 deg; looped: "fix again" at 47 / 79 s (33 m - before the first-fix ionosphere 46 m), no false spoofing sign at the seams |
+| playback `gnss-bds-b1i-sky` (generated by make_testsignal.py, 32 s; and looped 3x) | D1 ephemerides 20.1 s, fix 21 s (34 m, truth 30), GEOs 29.7 s, bearings within 0.1 deg; looped: "fix again" at 47 / 79 s (33 m - before the first-fix ionosphere 46 m), no false spoofing sign at the seams. Through kraken_doa (2026-10-23) that scene gave no fix: its only D1 subframe 1 came 2 s in, before the decoder (started ~1.2 s into a playback) or a channel found again after a seam had its frame sync - the entry starts at TOW 180010 now (subframe 1 at 4 s): fed live (`--serve`) from 0 / 1.3 / 2 s in, the fix at 21-22 s and every ephemeris by the second pass |
 | D2 page judging (decoder fed independently encoded prompts, 8 seeds x 180 s) | GEO ephemeris at Eb/N0 4.0 / 4.5 / 5.0 dB: 0 / 0 / 1 of 8 -> 2 / 4 / 8 of 8; at 6 / 7 dB 100 / 60 s -> 66 / 41 s; D1 unchanged |
 | weak GEOs, 1 antenna, 180 s (C01 35, C04 34, C59 33 dB-Hz + 4 strong D1) | D2 ephemerides C01 80.7 -> 62.7 s, C04 161.7 -> 101.7 s; C59 (33, 16 deg) not acquired |
 | weak D1, aided, 1 antenna, 330 s (5 strong + C25 33, C24 32, C21 31, C22 30, C23 29 dB-Hz) | first fix 42 s; C25 / C24 found 45 / 99 s by aided 10 ms searches (peak 9-10x the mean; the 1 ms search: ~2x); C21 and C23 (29 dB-Hz) 16-22 s after their almanac pages (from the GEOs' D2 SF5), C23's ephemeris at 302 s - before: C23 never; C22 not found (its scene orbit can't be encoded in the almanac) |
@@ -1808,6 +1838,58 @@ tag scene: LIKELY at 191 s as before. Real recordings: above. The GPS
 regression with the other systems off = `reg_base_final` (12 / 12); with the
 defaults only the "profile: N searches" line (1-3 fewer: the region gating);
 self-tests 0 failed; Linux / Windows compile checks pass.
+
+### End to end through kraken_doa (2026-10-23)
+
+Every entry of `tools/testsignals.json` generated by `PLAYBACK_GEN` and played
+by `PLAYBACK_START` over the WebSocket of a TEST kraken_doa (ports
+4707x-4709x, nothing on its data port, its own folder and settings, the
+plugins of this tree, below-normal priority beside the live stack; station
+Auckland), each expect row checked every second as the page's Check does,
+the settings file compared after every Stop (harness `.tmp\ktest\t_gnss.py`
+of the job scratch). The first pass found four things, fixed: the B1I sky had
+no fix through the pipeline (its D1 subframe 1 came before the decoder's
+start - *Debug playback*), the GLONASS CW talker's name, the QZSS spoofer's
+`Spoofer` row (two QZSS satellites: no one-direction group), and a missing
+"⚠ JAMMING" event in 1 of 2 runs of the GLONASS CW entry (*Jamming
+detection*). With the final build:
+
+| entry | rows | all passed by | largest bearing error |
+|---|---|---|---|
+| gnss-open-sky | 9 / 9 | 22 s | 0.1° |
+| gnss-sbas-sky | 7 / 7 | 22 s | 0.2° |
+| gnss-sbas-spoofer | 5 / 5 | 13 s | 0.3° |
+| gnss-sbas-geo-spoofer | 2 / 2 | 32 s | 0.0° |
+| gnss-cw-jammer | 5 / 5 | 10 s | 0.1° |
+| gnss-chirp-jammer | 5 / 5 | 15 s | 3.2° (G29 near the swept jammer's beam, *Limits*) |
+| gnss-spoofer | 5 / 5 | 24 s | 4.3° (the faked G05, expected at the spoofer's 300) |
+| gnss-glo-open-sky | 5 / 5 | 15 s | 0.2° |
+| gnss-glo-cw-jammer | 5 / 5 | 13 s | 0.2° |
+| gnss-glo-spoofer | 5 / 5 | 17 s | 0.4° |
+| gnss-bds-b1i-sky | 7 / 7 | 23 s | 0.2° |
+| gnss-bds-b1i-spoofer | 5 / 5 | 25 s | 0.0° |
+| gnss-qzss-sky | 6 / 6 | 69 s (CNAV-2) | 0.0° |
+| gnss-qzss-spoofer | 7 / 7 | 29 s | 0.2° |
+| gnss-b1c-sky | 8 / 8 | 31 s | 0.3° |
+| gnss-b1c-spoofer | 7 / 7 | 20 s | 0.1° |
+| gnss-navic-l5-sky | 6 / 6 | 28 s | 0.3° |
+| gnss-navic-l5-spoofer | 4 / 4 | 7 s | 1.1° |
+| gnss-navic-l1-nvs01 | 6 / 6 | 58 s | 0.1° |
+| gnss-gal-osnma-sky | 8 / 8 | 161 s (OSNMA authenticated) | 0.3° |
+| gnss-gal-spoofer | 4 / 4 | 25 s | 0.7° |
+
+121 / 121 rows; doa_settings.json byte-identical after every Stop; no
+refusal notice, one plugin start per entry, 0 samples dropped. The DF status listed every
+system's satellites (G, E, C - B1I and B1C -, R / Rk, J, I, S) and the band's
+`Jammer`, `CW +150 kHz`, `CW on GLONASS k=-1`, `In-band signal` and `Spoofer`.
+The page (headless Chrome over the DevTools protocol on the test build:
+`.tmp\ktest\t_ui_gnss.py`, two live playbacks + every entry's captured rdf /
+map messages): every talker's kind (`gnss` / `jammer`, a synthetic DME
+station `beacon`), the list sorted by system then number, the second-signal
+points (G05-L1C, J02-L1S ...) hidden beside their satellites; Δ pos (DF
+bearing - the bearing to the sub-satellite point) within 0.6° on every
+system's clean scene below 65° elevation (2.3° on the 3-antenna Galileo
+scene), 20-170° on the spoofer scenes' faked satellites; 0 page errors.
 
 ## Limits
 

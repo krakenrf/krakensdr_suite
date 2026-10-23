@@ -63,12 +63,16 @@ plugins/
 │                         the raw samples, pulse trains (period, modes from the collar's own rate),
 │                         region / vendor profiles (profiles.hpp), coded (Lotek / Motus-style) tags;
 │                         a packet talker per collar on its 1 kHz channel
-├── gps/                  GPS L1 C/A (fixed 1575.42 MHz, 2.4 MHz, multichannel): a software receiver
-│                         (FFT acquisition, PLL / DLL tracking, LNAV, least-squares fix) + a jamming
-│                         monitor (antenna coherence, lines, sweeps; notches + power inversion) and
-│                         spoofing checks (every PRN from one direction ...); a talker per satellite
-│                         by code (its de-spread covariance), per jammer, the spoofer;
-│                         Host::calibrating() to ignore heimdall's noise-source bursts
+├── gnss/                 GNSS receiver (was gps; 2.4 MHz, one band per tuning - L1 / B1I / G1 / L5,
+│                         `fixed_freq_hz` L1 + the `band` option's Host::tune; multichannel): GPS L1
+│                         C/A + L1C, Galileo E1 (I/NAV + OSNMA), BeiDou B1I / B1C, GLONASS L1OF,
+│                         QZSS, SBAS, NavIC L5 / L1 - FFT acquisition, PLL / DLL tracking, each
+│                         system's message, a least-squares fix with a clock per system; a jamming
+│                         monitor (antenna coherence, lines, sweeps, DME; notches + power
+│                         inversion) and spoofing checks (one direction, second signals, across
+│                         systems ...); a talker per satellite by code (its de-spread covariance),
+│                         per jammer / DME station, the spoofer; a module per system (registries
+│                         in signals.hpp / navdec.hpp); Host::calibrating() for heimdall's noise bursts
 └── <id>/                 ONE plugin = one folder, named by its id
     ├── decoder.cpp       required: the decoder class + KRAKEN_PLUGIN(...)
     ├── *.cpp / *.hpp     optional extra sources (all .cpp files are compiled)
@@ -239,7 +243,7 @@ Older hosts refuse such a plugin ("bad sample_rate").
 | `host.freq_error(hz)` | measured carrier offset (+ = above the VFO centre): the host slowly re-centres the input. Optional |
 | `host.verbose()` | the panel's "Log all messages" option |
 | `host.time()` | seconds of input processed so far (sample clock) - use it for timeouts, not the wall clock |
-| `host.calibrating()` | true while the samples are heimdall's noise source (a calibration burst: the antennas are switched off) or the moments after a retune - broadband noise, no signal. A decoder that measures the band itself (the gps plugin's jamming monitor) ignores them, a tracking loop coasts. Wire CAL (10, one byte, sent when it changes, before the samples); always false offline and in an older host |
+| `host.calibrating()` | true while the samples are heimdall's noise source (a calibration burst: the antennas are switched off) or the moments after a retune - broadband noise, no signal. A decoder that measures the band itself (the gnss plugin's jamming monitor) ignores them, a tracking loop coasts. Wire CAL (10, one byte, sent when it changes, before the samples); always false offline and in an older host |
 | `host.sample_rate()` | the rate `process()` gets (Hz): `Info::sample_rate`, or the VFO's for a plugin that declares 0 |
 | `host.log(text)` | debug output (stderr) |
 | `host.map_point(p)` | a position on the web UI's 🗺 Map (`kp::MapPoint`, below) |
