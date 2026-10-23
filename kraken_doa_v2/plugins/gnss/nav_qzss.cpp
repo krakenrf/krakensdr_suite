@@ -121,10 +121,13 @@ void page(const uint32_t d[10], int key, NavCtx* ctx) {
         return;
     }
     if (svid == 55) {
-        const std::string t = qzs_text_parse(d);
+        // word 3's first 16 bits 0x2929 ("))"): no text - the SV configuration (4.1.2.6.4; real J02 /
+        // J03 / J07 in 2025 were logged as the "special message" "))abbboobooo???...")
+        const bool cfg = get(d, 69, 16) == 0x2929;
+        const std::string t = cfg ? std::string("\x01") : qzs_text_parse(d);
         if (s.text[key] != t) {
             s.text[key] = t;
-            ctx->log.push_back(sat_name(key) + ": QZSS special message \"" + t + "\"");
+            ctx->log.push_back(sat_name(key) + (cfg ? ": QZSS SV configuration page (page 55, not text)" : ": QZSS special message \"" + t + "\""));
         }
         return;
     }

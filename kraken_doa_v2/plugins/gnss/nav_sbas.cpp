@@ -685,7 +685,13 @@ private:
     int pre_msg_ = -1;
     int sync_p_ = -1;
     int64_t k_fail_ = -1;   // the latest expected message that failed (counted once)
-    std::deque<std::pair<int64_t, bool>> expect_;   // the last expected messages: (epoch, good)
+    // the last expected messages: epoch, good, the Es/N0 then (dB)
+    struct Expect {
+        int64_t km;
+        bool good;
+        double esn0;
+    };
+    std::deque<Expect> expect_;
     bool have_time_ = false;
     double t_msg_ = 0;      // GPS second (of week) the message at k_msg_ began
     int gps_bad_ = 0;
@@ -904,12 +910,14 @@ private:
     }
 
     void note_expect(int64_t km, bool good) {
-        if (!expect_.empty() && expect_.back().first == km) return;
-        expect_.push_back({km, good});
+        if (!expect_.empty() && expect_.back().km == km) return;
+        expect_.push_back({km, good, esn0_db()});
         while (expect_.size() > 20) expect_.pop_front();
-        // a clear signal whose messages fail: not an SBAS stream as it should be
+        // a clear signal whose messages fail: not an SBAS stream as it should be - counted only
+        // where the signal was clear THEN (a jammer's seconds: S122 decoded 0 of 60 messages under
+        // a chirp and 29 of 30 after it, and the failures were judged against the Es/N0 after)
         int bad = 0;
-        for (const auto& e : expect_) bad += !e.second;
+        for (const auto& e : expect_) bad += !e.good && e.esn0 > 6;
         if (expect_.size() >= 20 && bad >= 10 && esn0_db() > 6)
             ctx->hints.push_back({"sbas_crc", key, 1, name() + fmt(": %.0f of its last 20 messages failed their CRC", bad) +
                                                           fmt(" at Es/N0 %.0f dB (a clean signal decodes them all)", esn0_db())});

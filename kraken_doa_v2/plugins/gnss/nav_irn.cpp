@@ -557,6 +557,7 @@ private:
     int last_towc_ = 0, last_sfid_ = 0;
     uint64_t last_ep_ = 0;             // epoch of the last good subframe
     int sf_order_ = 0;
+    bool sf12_seen_ = false;   // an SF1 / SF2 came (a satellite in message-only mode sends none)
     int sync_bad_ = 0;                 // sync words found whose subframe failed the CRC
     int idle34_ = 0;                   // SF3 / SF4 idle patterns (CRC corrupted on purpose)
     bool alert_ = false, idle_ = false;
@@ -659,8 +660,11 @@ private:
             // the week turned since the last subframe (TOW 0)
             if (week_ >= 0 && run >= WEEK_S && std::fabs(dt) < 1) week_ += static_cast<int>(run / WEEK_S);
         }
-        // the master frame: SF1 .. SF4 in turn, TOWC + 1 each (5.9, Fig. 10)
-        if (last_sfid_ && ep_sf == last_ep_ + static_cast<uint64_t>(SYM * SF)) {
+        // the master frame: SF1 .. SF4 in turn, TOWC + 1 each (5.9, Fig. 10) - not from a satellite
+        // that sends messages only (never SF1 / SF2) or with its Alert flag set: real I05 / I07 in
+        // 2025 sent nothing but CRC-valid SF4s with Alert set ("out of the SF1-SF4 order")
+        if (sub.sfid <= 2) sf12_seen_ = true;
+        if (last_sfid_ && sf12_seen_ && !sub.alert && ep_sf == last_ep_ + static_cast<uint64_t>(SYM * SF)) {
             if (sub.sfid != last_sfid_ % 4 + 1) {
                 sf_order_++;
                 ctx->hints.push_back({"irn_sf_order", key, 1, sat_name(key) + ": NavIC subframes out of the SF1-SF4 order"});
