@@ -830,17 +830,17 @@ private:
         // the others' leaves the fix) - xsys.cpp
         if (multi_) {
             xh_.clear();
-            xc_.positions(all, rx_.ctx.iu, guess, pg, station(), fixes_ == 0, &xh_);
-            for (const auto& h : xh_) spoof_.hint(h, now());
+            xc_.positions(all, rx_.ctx.iu, guess, pg, station(), fixes_ == 0);
             std::vector<gnss::Meas> keep;
             for (const auto& q : meas_)
                 if (!xc_.left_out(q.sys)) keep.push_back(q);
-            if (keep.size() < meas_.size() && enough(keep)) {
+            const bool applied = keep.size() < meas_.size() && enough(keep);
+            if (applied) {
                 meas_ = keep;
-                host.event(xc_.left_out_names() + std::string(xc_.left_out_names().empty() ? "QZSS" : "") +
-                               " left out of the fix: its own position / time disagrees with the others' (spoofed?)",
-                           60);
+                host.event(xc_.left_out_names() + " left out of the fix: its own position / time disagrees with the others' (spoofed?)", 60);
             }
+            xc_.position_hints(station(), meas_, &xh_);
+            for (const auto& h : xh_) spoof_.hint(h, now());
         }
         // before a fix: the receiver oscillator's offset from the satellites
         // with an ephemeris and the station's location (their Doppler is known
@@ -914,7 +914,7 @@ private:
         if (multi_) {
             set_bcast(f.t_rx);
             xh_.clear();
-            xc_.times(f, meas_, all, rx_.ctx.iu, now(), &xh_);
+            xc_.times(f, meas_, all, rx_.ctx.iu, station(), now(), &xh_);
             for (const auto& h : xh_) spoof_.hint(h, now());
         }
     }

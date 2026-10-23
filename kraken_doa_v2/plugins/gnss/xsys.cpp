@@ -50,8 +50,11 @@ constexpr double STEP_MIN_S = 150e-9;   // a step of a system's offset: at least
 constexpr double STEP_HOLD_S = 120;     // its finding held this long
 constexpr int POS_RUN = 3;              // a system's own position far this many seconds in a row: flagged, left out
 constexpr int POS_CLEAR = 5;            // ... near again this many: back
-constexpr double TM_TOL_M = 300;        // the station's ranges: a residual this far (the height unknown: x 2)
+constexpr double TM_TOL_M = 300;        // the station's ranges: a residual this far (no height in H_MIN..H_MAX explains)
 constexpr int TM_RUN = 3;
+constexpr double H_MIN_M = -500, H_MAX_M = 9000;   // the station's height while no good fix gave it
+constexpr double FIX_OK_RMS_M = 30;     // a fix whose height is taken / whose GPS clock QZSS is compared with
+constexpr int HEIGHTS = 30;             // good fixes' heights kept (their median)
 constexpr double JUMP_S = 1e-6, JUMP_PER_S2 = 5e-9;   // the timing solution's step limit (+ x the gap's seconds squared)
 constexpr double CODE_TOL_S = 300e-9;   // C/A vs L1C code phase (the same satellite clock: a few ns apart)
 constexpr double DOP_TOL_HZ = 10;       // their Dopplers (one carrier, both PLL-tracked: < 1 Hz)
@@ -94,19 +97,47 @@ bool resid_at(const Meas& q, const Vec3& P, double lat, double lon, double h, co
     return std::isfinite(*r);
 }
 
+// a clock group's residuals r (m, at an assumed height h0) with their sin(elevation) se and
+// weights w: r = b + c se - its clock b and, while the station's height isn't known (free_h),
+// c = h0 - the true height, kept to a height within H_MIN..H_MAX (going up shortens a range by
+// h sin(el): 2 satellites fit exactly while their height lies in there - before, 0 m was
+// assumed and a station at 3600 m had two genuine GLONASS satellites "2.9 km apart");
+// residuals e = r - b - c se
+void fit_group(const std::vector<double>& r, const std::vector<double>& se, const std::vector<double>& w, bool free_h, double h0, double* b,
+               double* c, std::vector<double>* e) {
+    double sw = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
+    for (size_t i = 0; i < r.size(); i++) {
+        sw += w[i];
+        sx += w[i] * se[i];
+        sy += w[i] * r[i];
+        sxx += w[i] * se[i] * se[i];
+        sxy += w[i] * se[i] * r[i];
+    }
+    *c = 0;
+    const double den = sw * sxx - sx * sx;
+    if (free_h && r.size() >= 2 && den > 1e-9 * sw * sw) *c = std::clamp((sw * sxy - sx * sy) / den, h0 - H_MAX_M, h0 - H_MIN_M);
+    *b = (sy - *c * sx) / sw;
+    e->resize(r.size());
+    for (size_t i = 0; i < r.size(); i++) (*e)[i] = r[i] - *b - *c * se[i];
+}
+
 }  // namespace xsys_impl
 }  // namespace
 
 void XCheck::reset() {
     sf_ = {};
     out_.fill(false);
+    tried_.fill(false);
+    gone_.fill(false);
     h_known_ = false;
+    hs_.clear();
     gt_ = {};
-    qz_bad_ = 0;
+    qz_bad_ = gq_bad_ = 0;
     qz_out_ = false;
     qz_off_ = NAN;
-    tm_ = tm_prev_ = Timing{};
-    tm_prev_t_ = -1e9;
+    tm_ = Timing{};
+    st_t_.clear();
+    tm_drift_ = 0;
     kp_bad_.clear();
     pend_t_ = jump_t_ = -1e9;
     pairs_.clear();
@@ -118,14 +149,22 @@ void XCheck::reset() {
 std::string XCheck::left_out_names() const {
     std::string s;
     for (int i = 0; i < NUM_SYS; i++)
-        if (out_[static_cast<size_t>(i)]) s += (s.empty() ? "" : ", ") + std::string(sys_name(static_cast<Sys>(i)));
+        if (left_out(static_cast<Sys>(i))) s += (s.empty() ? "" : ", ") + std::string(sys_name(static_cast<Sys>(i)));
     return s;
+}
+
+void XCheck::note_height(double h) {
+    using namespace xsys_impl;
+    if (!std::isfinite(h) || h < H_MIN_M || h > H_MAX_M) return;
+    hs_.push_back(h);
+    while (hs_.size() > static_cast<size_t>(HEIGHTS)) hs_.pop_front();
+    h_ = xsys_impl::median(std::vector<double>(hs_.begin(), hs_.end()));
+    h_known_ = true;
 }
 
 // ---- POSITION ----
 
-void XCheck::positions(const std::vector<Meas>& meas, const IonoUtc& iu, double t_guess, const Vec3* pg, const double* st, bool first,
-                       std::vector<SpoofHint>* out) {
+void XCheck::positions(const std::vector<Meas>& meas, const IonoUtc& iu, double t_guess, const Vec3* pg, const double* st, bool first) {
     using namespace xsys_impl;
     std::array<int, NUM_SYS> n{};
     for (const auto& q : meas) n[static_cast<size_t>(q.sys)]++;
@@ -222,7 +261,8 @@ void XCheck::positions(const std::vector<Meas>& meas, const IonoUtc& iu, double 
             p_h_known = true;
         }
     }
-    // a system with 2-3 satellites: its own clock at that position - its ranges' spread
+    // a system with 2-3 satellites: its own clock at that position - its ranges' spread (the
+    // height not known: what no height within H_MIN..H_MAX explains - fit_group)
     if (have_p) {
         double tmax = -1e30;
         for (const auto& q : meas) tmax = std::max(tmax, q.t_gps());
@@ -230,19 +270,24 @@ void XCheck::positions(const std::vector<Meas>& meas, const IonoUtc& iu, double 
         for (int s = 0; s < NUM_SYS; s++) {
             SysFix& f = sf_[static_cast<size_t>(s)];
             if (f.ok || f.n < 2) continue;
-            std::vector<double> r;
+            std::vector<double> r, ses;
             for (const auto& q : meas) {
                 if (static_cast<int>(q.sys) != s) continue;
                 double x, se, el, dm;
-                if (resid_at(q, P, plat, plon, ph, iu, trx, &x, &se, &el, &dm)) r.push_back(x);
+                if (resid_at(q, P, plat, plon, ph, iu, trx, &x, &se, &el, &dm)) {
+                    r.push_back(x);
+                    ses.push_back(se);
+                }
             }
             if (r.size() < 2) continue;
-            double mean = 0;
-            for (double x : r) mean += x / static_cast<double>(r.size());
+            double b, c;
+            std::vector<double> e;
+            fit_group(r, ses, std::vector<double>(r.size(), 1.0), !p_h_known, ph, &b, &c, &e);
             double sp = 0;
-            for (double x : r) sp = std::max(sp, std::fabs(x - mean));
+            for (double x : e) sp = std::max(sp, std::fabs(x));
             f.spread = sp;
-            f.far = sp > pos_tol_m * (p_h_known ? 1 : 2);
+            f.h_free = !p_h_known;
+            f.far = sp > pos_tol_m;
         }
     }
     // every system far from the station: the whole sky faked, or the station's location
@@ -257,13 +302,14 @@ void XCheck::positions(const std::vector<Meas>& meas, const IonoUtc& iu, double 
         for (auto& f : sf_) f.far = false;
     // hysteresis -> flagged (left out of the fix; an own fix far before the first fix at once - it
     // would pull that fix: a QZSS-spoofed sky's first fix was 6 km under the ground. A clock-only
-    // spread then only far beyond the limit: the station's height isn't known yet)
+    // spread then at once too when no height explains it (free height: what is left of the QZSS
+    // spoofer's 3 km was 570-610 m), at a height taken for known only far beyond the limit)
     for (int s = 0; s < NUM_SYS; s++) {
         SysFix& f = sf_[static_cast<size_t>(s)];
         if (f.far) {
             f.far_n++;
             f.near_n = 0;
-            if (f.far_n >= (first && (f.ok || f.spread > 5 * pos_tol_m) ? 1 : POS_RUN)) f.flagged = true;
+            if (f.far_n >= (first && (f.ok || f.spread > (f.h_free ? 1 : 5) * pos_tol_m) ? 1 : POS_RUN)) f.flagged = true;
         } else {
             f.far_n = 0;
             if (f.flagged && (f.ok || f.spread >= 0) && ++f.near_n >= POS_CLEAR) f.flagged = false;
@@ -271,6 +317,20 @@ void XCheck::positions(const std::vector<Meas>& meas, const IonoUtc& iu, double 
         }
         out_[static_cast<size_t>(s)] = f.flagged;
     }
+}
+
+void XCheck::position_hints(const double* st, const std::vector<Meas>& fix_meas, std::vector<SpoofHint>* out) {
+    using namespace xsys_impl;
+    // (a system is out when none of its satellites is left in the fix - by this check or another:
+    // the one-direction PRNs ...; GPS faked beside 2 Galileo + 2 QZSS satellites stayed in it and
+    // the text said it was out)
+    std::array<bool, NUM_SYS> in{};
+    for (const auto& q : fix_meas) in[static_cast<size_t>(q.sys)] = true;
+    for (int s = 0; s < NUM_SYS; s++) {
+        tried_[static_cast<size_t>(s)] = left_out(static_cast<Sys>(s));
+        gone_[static_cast<size_t>(s)] = !in[static_cast<size_t>(s)];
+    }
+    auto tol_of = [&](const SysFix& f) { return std::max(pos_tol_m, 30 * f.hdop); };
     // the findings
     for (int s = 0; s < NUM_SYS; s++) {
         const SysFix& f = sf_[static_cast<size_t>(s)];
@@ -289,8 +349,11 @@ void XCheck::positions(const std::vector<Meas>& meas, const IonoUtc& iu, double 
                   (st ? " from the station's location" : " from the other systems' fixes") + (others.empty() ? "" : " (" + others + ")");
         else
             txt = nm + "'s " + std::to_string(f.n) + " satellites' ranges disagree by " + dist_txt(f.spread) + " at " +
-                  (st ? "the station's location" : "the other systems' position") + " (its own clock; too few for a fix of its own)";
-        txt += " - its signals are not the satellites' (left out of the fix)";
+                  (st ? "the station's location" : "the other systems' position") +
+                  (f.h_free ? " (its own clock, at any height from -500 to 9000 m; too few for a fix of its own)"
+                            : " (its own clock; too few for a fix of its own)");
+        txt += std::string(" - its signals are not the satellites'") +
+               (gone_[static_cast<size_t>(s)] ? " (left out of the fix)" : " (it can't be left out of the fix: too few satellites of the other systems)");
         out->push_back({"xpos|" + nm, 0, 3, txt});
     }
     // without the station: two systems' own fixes apart, nothing to tell which
@@ -419,10 +482,20 @@ void XCheck::step_hints(double t, std::vector<SpoofHint>* out) const {
     }
 }
 
-void XCheck::times(const Fix& f, const std::vector<Meas>& meas, const std::vector<Meas>& all, const IonoUtc& iu, double t,
+void XCheck::times(const Fix& f, const std::vector<Meas>& meas, const std::vector<Meas>& all, const IonoUtc& iu, const double* st, double t,
                    std::vector<SpoofHint>* out) {
     using namespace xsys_impl;
-    note_height(f.h);
+    // GPS itself in doubt: its own fix far from the station's location / the agreeing systems'
+    const SysFix& GP = sf_[static_cast<size_t>(Sys::GPS)];
+    const bool gps_doubt = GP.flagged || GP.far;
+    // the station's height: only from a good fix (near the station, small residuals, no system
+    // flagged - F1 of the verification: a GPS-spoofed compromise fix's 2358 m)
+    {
+        bool good = f.rms <= FIX_OK_RMS_M && !qz_out_ && !gps_doubt;
+        for (const auto& x : sf_) good = good && !x.flagged;
+        if (st) good = good && ground_dist_m(st[0], st[1], f.lat, f.lon) <= pos_tol_m;
+        if (good) note_height(f.h);
+    }
     tm_.ok = false;
     const int ref = f.ref_group;
     // the systems in the reference's clock group changed (one left out, back): the offsets' history
@@ -451,12 +524,19 @@ void XCheck::times(const Fix& f, const std::vector<Meas>& meas, const std::vecto
             }
     }
     // QZSS runs on GPS time (QZSST = GPST): its satellites' mean residual at the fix's position and
-    // GPS time (in the fix or left out of it: all = the measurements before the exclusions)
+    // GPS time (in the fix or left out of it: all = the measurements before the exclusions) against
+    // the GPS satellites' (QZSS in the fix pulls the shared clock: GPS's residuals then share a bias)
     {
         int ngps = 0;
+        double sg = 0;
         std::vector<double> rq;
-        for (const auto& q : meas)
-            if (q.used && q.sys == Sys::GPS) ngps++;
+        for (const auto& q : meas) {
+            double r, se, el, dm;
+            if (q.used && q.sys == Sys::GPS && resid_at(q, f.pos, f.lat, f.lon, f.h, iu, f.t_rx, &r, &se, &el, &dm)) {
+                ngps++;
+                sg += r;
+            }
+        }
         for (const auto& q : all) {
             double r, se, el, dm;
             if (q.sys == Sys::QZSS && resid_at(q, f.pos, f.lat, f.lon, f.h, iu, f.t_rx, &r, &se, &el, &dm)) rq.push_back(r);
@@ -465,18 +545,38 @@ void XCheck::times(const Fix& f, const std::vector<Meas>& meas, const std::vecto
         if (ngps >= 5 && !rq.empty() && f.ref_group == 0) {
             double s = 0;
             for (double x : rq) s += x / static_cast<double>(rq.size());
-            qz_off_ = s / C;
-            qz_bad_ = std::fabs(qz_off_) > TIME_TOL_S ? qz_bad_ + 1 : 0;
-            // (left out from 1 us on, after 3 fixes: its satellites pull the GPS group's clock and with
-            // it the fix - a QZSS-only time spoofer's 3.9 us made residuals of 352 m rms)
+            qz_off_ = (s - sg / ngps) / C;
             const bool big = std::fabs(qz_off_) >= 1e-6;
-            qz_out_ = big && qz_bad_ >= 3;
-            if (qz_bad_ >= (big ? 3 : TIME_RUN))
-                out->push_back({"xtime|QZSS", 0, std::fabs(qz_off_) >= 1e-6 ? 2 : 1,
-                                "QZSS time " + dt_txt(qz_off_) + " off GPS time (its satellites' mean residual; QZSST = GPST) - one system's time disagrees" +
-                                    (qz_out_ ? " (left out of the fix)" : "")});
+            if (gps_doubt) {
+                // GPS itself in doubt (its own fix far / flagged): GPS time is no reference - the
+                // faked GPS made genuine QZSS "1110 ns off GPS" and left it out (F2).
+                // QZSS agreeing at the station's location then points at GPS
+                qz_bad_ = 0;
+                qz_out_ = false;
+                const SysFix& Q = sf_[static_cast<size_t>(Sys::QZSS)];
+                const bool qz_fine = st && Q.n >= 2 && !Q.flagged && !Q.far && (Q.ok ? Q.dist >= 0 : Q.spread >= 0);
+                gq_bad_ = big && qz_fine ? gq_bad_ + 1 : 0;
+                if (gq_bad_ >= TIME_RUN)
+                    out->push_back({"xtime|GPS-QZSS", 0, 1,
+                                    "GPS time " + dt_txt(-qz_off_) + " off QZSS time (QZSST = GPST) while QZSS's satellites agree at the station's "
+                                    "location and GPS's own position doesn't - GPS's signals' time is not the satellites'"});
+            } else {
+                gq_bad_ = 0;
+                qz_bad_ = std::fabs(qz_off_) > TIME_TOL_S ? qz_bad_ + 1 : 0;
+                // (left out from 1 us on, after 3 fixes: its satellites pull the GPS group's clock and with
+                // it the fix - a QZSS-only time spoofer's 3.9 us made residuals of 352 m rms)
+                qz_out_ = big && qz_bad_ >= 3;
+                const bool really = tried_[static_cast<size_t>(Sys::QZSS)], gone = gone_[static_cast<size_t>(Sys::QZSS)];
+                if (qz_bad_ >= (big ? 3 : TIME_RUN))
+                    out->push_back({"xtime|QZSS", 0, big ? 2 : 1,
+                                    "QZSS time " + dt_txt(qz_off_) + " off GPS time (its satellites' mean residual; QZSST = GPST) - one system's time disagrees" +
+                                        (!qz_out_ ? std::string()
+                                                  : !really ? std::string(" (to be left out of the fix)")
+                                                            : gone ? std::string(" (left out of the fix)")
+                                                                       : std::string(" (it can't be left out of the fix: too few satellites of the other systems)"))});
+            }
         } else {
-            qz_bad_ = 0;
+            qz_bad_ = gq_bad_ = 0;
             qz_out_ = false;
         }
     }
@@ -500,36 +600,40 @@ void XCheck::timing(std::vector<Meas>& meas, const IonoUtc& iu, const double* st
     std::vector<double> r(n, NAN), se(n, 0), el(n, 0), dm(n, NAN);
     std::vector<char> ok(n, 0);
     for (size_t i = 0; i < n; i++) ok[i] = resid_at(meas[i], P, st[0], st[1], ph, iu, trx, &r[i], &se[i], &el[i], &dm[i]) && el[i] > -5;
-    // each clock group's clock (the height too with 3+ satellites when it isn't known)
+    // each clock group's clock - and, while the height isn't known, ONE height for all of them within
+    // H_MIN..H_MAX that fits the satellites best (r = b_group + c sin(el), c = assumed - true height,
+    // the groups' clocks eliminated: c from the deviations from each group's mean; a station at
+    // 3600 m had "2.9 km apart" from two genuine GLONASS satellites with 0 m assumed)
     std::array<double, NUM_CLK> b{};
     std::array<int, NUM_CLK> ng{};
-    std::vector<double> e(n, 0);
-    for (int g = 0; g < NUM_CLK; g++) {
-        std::vector<size_t> ix;
-        for (size_t i = 0; i < n; i++)
-            if (ok[i] && clock_group(meas[i].sys) == g) ix.push_back(i);
-        ng[static_cast<size_t>(g)] = static_cast<int>(ix.size());
-        if (ix.empty()) continue;
-        double sw = 0, sx = 0, sy = 0, sxx = 0, sxy = 0, lo = 1, hi = -1;
-        for (size_t i : ix) {
-            const double w = el[i] >= 30 ? 1.0 : std::max(0.15, se[i] / 0.5);
-            sw += w;
-            sx += w * se[i];
-            sy += w * r[i];
-            sxx += w * se[i] * se[i];
-            sxy += w * se[i] * r[i];
-            lo = std::min(lo, se[i]);
-            hi = std::max(hi, se[i]);
-        }
-        double bb = sy / sw, c = 0;
-        const double den = sw * sxx - sx * sx;
-        if (!h_known_ && ix.size() >= 3 && hi - lo >= 0.3 && std::fabs(den) > 1e-9) {
-            c = (sw * sxy - sx * sy) / den;
-            bb = (sy - c * sx) / sw;
-        }
-        b[static_cast<size_t>(g)] = bb;
-        for (size_t i : ix) e[i] = r[i] - bb - c * se[i];
+    std::vector<double> e(n, 0), w(n, 0);
+    std::array<double, NUM_CLK> sw{}, sr{}, ssv{};
+    for (size_t i = 0; i < n; i++) {
+        if (!ok[i]) continue;
+        const size_t g = static_cast<size_t>(clock_group(meas[i].sys));
+        w[i] = el[i] >= 30 ? 1.0 : std::max(0.15, se[i] / 0.5);
+        ng[g]++;
+        sw[g] += w[i];
+        sr[g] += w[i] * r[i];
+        ssv[g] += w[i] * se[i];
     }
+    double c = 0;
+    if (!h_known_) {
+        double num = 0, den = 0, tot = 0;
+        for (size_t i = 0; i < n; i++) {
+            if (!ok[i]) continue;
+            const size_t g = static_cast<size_t>(clock_group(meas[i].sys));
+            const double dr = r[i] - sr[g] / sw[g], ds = se[i] - ssv[g] / sw[g];
+            num += w[i] * dr * ds;
+            den += w[i] * ds * ds;
+            tot += w[i];
+        }
+        if (den > 1e-9 * tot) c = std::clamp(num / den, ph - H_MAX_M, ph - H_MIN_M);
+    }
+    for (int g = 0; g < NUM_CLK; g++)
+        if (ng[static_cast<size_t>(g)]) b[static_cast<size_t>(g)] = (sr[static_cast<size_t>(g)] - c * ssv[static_cast<size_t>(g)]) / sw[static_cast<size_t>(g)];
+    for (size_t i = 0; i < n; i++)
+        if (ok[i]) e[i] = r[i] - b[static_cast<size_t>(clock_group(meas[i].sys))] - c * se[i];
     int ref = -1, groups = 0, cnt = 0;
     for (int g = 0; g < NUM_CLK; g++)
         if (ng[static_cast<size_t>(g)]) {
@@ -572,7 +676,7 @@ void XCheck::timing(std::vector<Meas>& meas, const IonoUtc& iu, const double* st
         }
     }
     // the ranges' consistency: a group's 2+ satellites (a spoofed one's range is off)
-    const double tol = TM_TOL_M * (h_known_ ? 1 : 2);
+    const double tol = TM_TOL_M;
     for (int g = 0; g < NUM_CLK; g++) {
         if (ng[static_cast<size_t>(g)] < 2) continue;
         size_t w = n;
@@ -593,10 +697,10 @@ void XCheck::timing(std::vector<Meas>& meas, const IonoUtc& iu, const double* st
             for (size_t i = 0; i < n; i++)
                 if (ok[i] && i != w && clock_group(meas[i].sys) == g) other = sat_name(meas[i].key);
             txt = sat_name(key) + " and " + other + ": their ranges disagree by " + dist_txt(2 * std::fabs(e[w])) +
-                  " at the station's location (" + clock_group_name(g) + "'s own clock";
+                  " at the station's location (" + clock_group_name(g) + "'s own clock" + (h_known_ ? "" : ", at any height from -500 to 9000 m");
         } else {
             txt = sat_name(key) + "'s range " + dist_txt(std::fabs(e[w])) + (e[w] > 0 ? " long" : " short") + " against the other " +
-                  clock_group_name(g) + " satellites' at the station's location (their own clock";
+                  clock_group_name(g) + " satellites' at the station's location (their own clock" + (h_known_ ? "" : " and height");
         }
         txt += fmt("; no fix: %.0f satellites needed) - a spoofed satellite, or the station's location wrong", need);
         out->push_back({std::string("xkp|") + clock_group_name(g), key, 2, txt});
@@ -606,27 +710,44 @@ void XCheck::timing(std::vector<Meas>& meas, const IonoUtc& iu, const double* st
         if (g != ref && ng[static_cast<size_t>(g)]) offset(g, ref, -(b[static_cast<size_t>(g)] - b[static_cast<size_t>(ref)]) / C, t, out);
     steps(t);
     step_hints(t, out);
-    // the time against the sample clock: a step of it (the signals' time changed). Across a
-    // change of the satellites too (a takeover: all of them lost, the counterfeits found) - the
-    // set moves the time by its residuals only (m: ns); the oscillator's drift rate (a TCXO's
-    // 0.01 ppm / s) grows quadratically over a gap
-    if (tm_prev_.ok && t - tm_prev_t_ <= 30) {
-        const double ds = (tm_.n_rx - tm_prev_.n_rx) / FS;
-        const double drift = tm_.have_drift ? tm_.drift : tm_prev_.drift;
-        const double jump = wrap_week(tm_.t_rx - (tm_prev_.t_rx + ds * (1 - drift / L1_HZ)));
-        const double lim = JUMP_S + JUMP_PER_S2 * ds * ds;
-        if (std::fabs(jump) > lim) {
-            pend_jump_ = jump;
-            pend_t_ = t;
-        } else if (t - pend_t_ < 3) {
-            // (the step held: the next second follows from the new time)
-            jump_ = pend_jump_;
-            jump_t_ = t;
-            pend_t_ = -1e9;
+    // the time against the sample clock: a step of it (the signals' time changed). Each satellite's
+    // own receive-time estimate against its last one (<= 30 s back: across a takeover too - all
+    // lost, the counterfeits found under the same PRNs), the median of them: a change of the set or
+    // of the height fitted moves the solution's time by the residuals (2 NavIC satellites at 4300 m
+    // "jumped -3464 ns"), not each satellite's. The oscillator's drift rate (a TCXO's 0.01 ppm / s)
+    // grows quadratically over a gap
+    {
+        const double drift = tm_.have_drift ? tm_.drift : tm_drift_;
+        if (tm_.have_drift) tm_drift_ = tm_.drift;
+        std::vector<double> jumps, lims;
+        for (size_t i = 0; i < n; i++) {
+            if (!ok[i]) continue;
+            const double ti = trx - r[i] / C;
+            SatTime& S = st_t_[meas[i].key];
+            if (t - S.t <= 30 && t > S.t && S.h == ph) {
+                const double ds = (n_rx - S.n_rx) / FS;
+                jumps.push_back(wrap_week(ti - (S.t_rx + ds * (1 - drift / L1_HZ))));
+                lims.push_back(JUMP_S + JUMP_PER_S2 * ds * ds);
+            }
+            S = {ti, n_rx, t, ph};
+        }
+        for (auto it = st_t_.begin(); it != st_t_.end();) {
+            if (t - it->second.t > 30) it = st_t_.erase(it);
+            else ++it;
+        }
+        if (!jumps.empty()) {
+            const double jump = median(jumps), lim = median(lims);
+            if (std::fabs(jump) > lim) {
+                pend_jump_ = jump;
+                pend_t_ = t;
+            } else if (t - pend_t_ < 3) {
+                // (the step held: the next second follows from the new time)
+                jump_ = pend_jump_;
+                jump_t_ = t;
+                pend_t_ = -1e9;
+            }
         }
     }
-    tm_prev_ = tm_;
-    tm_prev_t_ = t;
     if (t - jump_t_ < STEP_HOLD_S) {
         const std::string who = clock_group_name(ref);
         if (std::fabs(jump_) >= 1)

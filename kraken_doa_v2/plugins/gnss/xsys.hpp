@@ -48,14 +48,17 @@ public:
     // other exclusions - one-direction PRNs ...); the systems to leave out of the fix are
     // left_out() afterwards. station: lat / lon (deg) or nullptr; first: no fix yet
     void positions(const std::vector<Meas>& meas, const IonoUtc& iu, double t_guess, const Vec3* pos_guess, const double* station,
-                   bool first, std::vector<SpoofHint>* out);
+                   bool first);
     // (QZSS too while its time is off GPS's: it shares GPS's receiver clock and would pull the fix)
     bool left_out(Sys s) const { return out_[static_cast<size_t>(s)] || (s == Sys::QZSS && qz_out_); }
     std::string left_out_names() const;
+    // the findings of positions(), once the decoder knows which systems really left the fix
+    // (fix_meas: the fix's measurements - left_out() ones go only with enough of the others)
+    void position_hints(const double* station, const std::vector<Meas>& fix_meas, std::vector<SpoofHint>* out);
     // TIME, after the combined fix (meas: its measurements, solved; all: those before the
     // systems were left out)
-    void times(const Fix& f, const std::vector<Meas>& meas, const std::vector<Meas>& all, const IonoUtc& iu, double t,
-               std::vector<SpoofHint>* out);
+    void times(const Fix& f, const std::vector<Meas>& meas, const std::vector<Meas>& all, const IonoUtc& iu, const double* station,
+               double t, std::vector<SpoofHint>* out);
     // known-position TIMING: no fix (too few satellites), the station known; n_rx = the
     // receive sample (FS units), t_guess = a GPS time near it (<= 0: from the transmit times)
     void timing(std::vector<Meas>& meas, const IonoUtc& iu, const double* station, double n_rx, double t, int need,
@@ -64,16 +67,11 @@ public:
     void no_timing() { tm_.ok = false; }
     // cross-SIGNAL, from the receiver's channels and the satellites' signatures
     void signals(const Receiver& rx, const Spoof& sp, double t, std::vector<SpoofHint>* out);
-    // a fix's height (the station's location has none)
-    void note_height(double h) {
-        h_ = h;
-        h_known_ = true;
-    }
     std::vector<std::pair<std::string, std::string>> facts() const;
 
 private:
     struct SysFix {
-        bool ok = false, far = false, flagged = false;
+        bool ok = false, far = false, flagged = false, h_free = false;
         int n = 0, far_n = 0, near_n = 0;
         // its own fix (ok) or, with 2-3 satellites, its ranges' spread by its own clock (spread >= 0)
         double lat = 0, lon = 0, h = 0, hdop = 0, dist = -1, t_rx = 0, spread = -1;
@@ -81,8 +79,15 @@ private:
     };
     std::array<SysFix, NUM_SYS> sf_{};
     std::array<bool, NUM_SYS> out_{};
+    std::array<bool, NUM_SYS> tried_{};          // left_out() at the last decision ...
+    std::array<bool, NUM_SYS> gone_{};           // ... and the systems with no satellite left in the fix
+    // the station's height (its location has none): the median of the last good fixes' (near
+    // the station, residuals small, no system flagged) - a spoofed compromise fix's 2358 m made
+    // genuine QZSS's ranges "disagree by 376 m" at the station
     double h_ = 0;
     bool h_known_ = false;
+    std::deque<double> hs_;
+    void note_height(double h);
     // TIME: per clock group, the offset to the reference group (s) over the last fixes
     struct GroupTime {
         std::deque<std::pair<double, double>> hist;   // (t, offset)
@@ -94,7 +99,7 @@ private:
     };
     std::array<GroupTime, NUM_CLK> gt_{};
     int comp_ = -1;                              // the systems in the last fix / timing solution (bits by Sys)
-    int qz_bad_ = 0;
+    int qz_bad_ = 0, gq_bad_ = 0;                // QZSS off GPS (GPS trusted) / GPS off QZSS (GPS's own fix far)
     bool qz_out_ = false;
     double qz_off_ = NAN;
     void offset(int g, int ref, double off, double t, std::vector<SpoofHint>* out);
@@ -109,8 +114,15 @@ private:
         std::string sys, worst;
         double worst_m = 0;
     };
-    Timing tm_, tm_prev_;
-    double tm_prev_t_ = -1e9;
+    Timing tm_;
+    // per satellite its own receive-time estimate at the station (trx - its residual / c, at the
+    // assumed height): the time's steadiness from the satellites in both solutions - a change of
+    // the set (or of the height fitted) moved the solution's time itself by its residuals
+    struct SatTime {
+        double t_rx = 0, n_rx = 0, t = -1e9, h = 0;
+    };
+    std::map<int, SatTime> st_t_;
+    double tm_drift_ = 0;
     std::map<int, int> kp_bad_;                  // -1 - clock group -> evaluations in a row its ranges disagreed
     double pend_jump_ = 0, pend_t_ = -1e9;       // a time step seen once, confirmed by the next solution
     double jump_ = 0, jump_t_ = -1e9;
