@@ -4761,7 +4761,21 @@ Edit `include/config.hpp`:
   `R09` / `Rk-2`, `J02` (an L1C/B one under its C/A number), `I10`, `S122` -
   label "GPS · az 160° el 20° · 41 dB-Hz", avg 10 s, kept 5 min (a re-keyed
   GLONASS name: `talker_forget`); a satellite on two signals reports its
-  ranging one's (the second's signature goes to xsys); the band's `Jammer`,
+  ranging one's (the second's signature goes to xsys); none for a satellite
+  too near the zenith (option `zenith`, decoder.cpp `zen_holds`: kraken_doa's
+  MUSIC steers the horizontal array in azimuth only, and a high satellite
+  comes out at a wrong - often the opposite - bearing; held back, not marked:
+  kraken_doa draws a bearing from the covariance whatever the label says;
+  `talker_forget` on crossing. Auto: with the array's geometry fitted on the
+  satellites - spoof.cpp's direction-check fit, 6+ above 10 deg, kept 5 min -
+  per satellite where the azimuth-only spectrum of its direction on that
+  array peaks > 10 deg off (`Spoof::azimuth_error`; a line array's mirror tie
+  counts as right) or above 80 deg, unless its signature fits a horizon
+  source >= 0.8 where the array tells them apart (`horizon_fit`: a spoofer's
+  copy keeps its bearing); without the fit above 70 deg; else the option's
+  elevation. `zenith_of` = every azimuth right up to: 5 x 0.08 m UCA at L1
+  66 deg, 0.12 m 40, 0.06 m 80 (cap), 4 x 0.08 m 12; fact "DoA near the
+  zenith"); the band's `Jammer`,
   `CW +150 kHz` (in a GLONASS window `CW on GLONASS k=-1`), `In-band signal`,
   `DME/TACAN 1176 MHz`, `Spoofer`. Map points (Plot on map, `sats_map`): each
   satellite's sub-satellite point (id = its table row: a second signal alone
@@ -4907,7 +4921,8 @@ Edit `include/config.hpp`:
   20-170 deg on the spoofers' faked satellites; 0 page errors
 - Limits (README *Limits*): a satellite inside the array's beam around a
   strong SWEPT jammer reads a few degrees towards it; no azimuth near the
-  zenith; at `cpu` Normal a rich L1 sky gives B1C no slot (not in the fix; a
+  zenith (held back - before the ephemeris / almanac gives its direction a
+  satellite isn't judged; without the array fit the 70 deg rule); at `cpu` Normal a rich L1 sky gives B1C no slot (not in the fix; a
   B1C spoofer seen by the audit later - 61 s against High's 29 s - and only
   with an array; PRNs it hasn't found yet wait for its next blind sweep, ~6 min
   at Normal); GLONASS: 4 of 15 channels per

@@ -1436,8 +1436,10 @@ registries of `signals.hpp` / `navdec.hpp`). Satellites are ~20 dB under the
 noise: each one's prompt on every antenna, whitened by the antennas' noise +
 jammer covariance, gives its steering vector - a talker per satellite BY
 CODE (`G05`, `E11`, `C19`, `R09` / `Rk-2`, `J02`, `I10`, `S122`;
-`kp::Talker::cov`), and its sub-satellite point on the map makes the 📡 DF
-panel's Δ pos the DF error against the sky. Jamming (`monitor.cpp`): power
+`kp::Talker::cov`; none where the array's azimuth-only bearing of a satellite
+near the zenith would be wrong - option `zenith`), and its sub-satellite point
+on the map makes the 📡 DF panel's Δ pos the DF error against the sky.
+Jamming (`monitor.cpp`): power
 vs the learned floor, the antennas' coherence (J/N without a floor), lines,
 the envelope's periodicity, kurtosis -> CW / narrowband / swept / pulsed /
 DME / wideband noise / in-band signal, the band's systems named and the most

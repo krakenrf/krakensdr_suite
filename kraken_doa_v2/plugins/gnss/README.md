@@ -87,7 +87,8 @@ signal tracked alone reports under the satellite's id).
     eigenvector de-whitened = its steering vector (with a jammer leaking into
     every correlator from its own direction this still gives the satellite's
     - but see *Limits*); label "GPS · az 160° el 20° · 41 dB-Hz"; avg 10 s,
-    kept 5 min
+    kept 5 min; none for a satellite too near the zenith for its bearing
+    (*Near the zenith*, below)
   - `Jammer` (wideband / swept / pulsed), `CW +150 kHz` (each narrowband line:
     every antenna's FFT bin), `In-band signal` (a weak coherent source under
     the noise - often a spoofer's PRNs together), `Spoofer` (the covariance of
@@ -102,6 +103,61 @@ signal tracked alone reports under the satellite's id).
     each sub-satellite point is a satellite (body in the VFO's colour, panels
     in the system's), its altitude in km; a second signal's point beside its
     satellite's own isn't drawn twice
+- **Near the zenith** (option `zenith`; `Spoof::azimuth_error`,
+  `zenith_of`, `horizon_fit`): kraken_doa's MUSIC steers a horizontal array
+  (UCA / ULA) in azimuth only, and a satellite at elevation el reaches it
+  like a horizon source on the array shrunk by cos el - from some elevation
+  on another azimuth fits that better than its own, mostly the opposite one
+  (in the tests J02 at 75° read 0.5° for its 170°, G14 at 75° 170° off); on
+  a line array the error near its axis grows with el. Such a satellite's
+  talker is held back (`talker_forget` when it crosses): no bearing in the 📡
+  DF list or on the map, its table row says "Bearing (DoA): none: at 75°
+  elevation, this array's azimuth-only bearing would be 170° off", the fact
+  "DoA near the zenith" names the rule and the satellites held back; its
+  signature still takes part in the spoofing checks. Held back rather than
+  published with a "no azimuth" note: a talker carries its covariance and
+  kraken_doa draws a bearing from it whatever its label says. Which ones
+  (`zenith` auto):
+  - with the array's geometry fitted on the satellites (the direction check's
+    fit: antenna positions + their phase offsets, 6+ satellites above 10°,
+    *Spoofing checks*; the last good one kept 5 min): EACH satellite by its
+    own direction - the azimuth-only spectrum of a source there on that
+    array (its phase offsets included, 1° grid, a line array's mirror tie
+    counted as right) peaks > 10° from its azimuth (back under 7°), or it is
+    above 80°. Unless its signature fits a source at the horizon on that
+    array (>= 0.8 of a perfect fit) where the array can tell (its genuine
+    satellites above the limit fit <= 0.6: the 0.08 m UCA's 0.19, not the 4 x
+    0.08 m's 1.00): a spoofer's copy of a high satellite keeps its bearing -
+    the spoofer's
+  - without a fit: above 70° (back under 68°)
+  - `zenith` 40-80: above that (2° hysteresis); 90 = off
+
+  The elevation from the satellite's ephemeris, else an almanac; neither (the
+  first ~20-40 s): not judged. The fact also gives `zenith_of`: the highest
+  elevation (2° steps, <= 80) up to which every azimuth (every 3°) is right on
+  the fitted array. At L1 (the self-test checks 5 x 0.06 / 0.08 / 0.12 m, 4 x
+  0.08 m, 0.08 m with +-3° and a 2-antenna line: 10°; a numpy copy,
+  `.tmp\zen\zen4.py` of the job):
+
+  | UCA | every azimuth right up to | with +-3° / +-10° phase offsets |
+  |---|---|---|
+  | 5 x 0.06 m | 80° (the cap) | 80° / 70° |
+  | 5 x 0.08 m (0.5 lambda spacing) | 66° | 64° / 62° |
+  | 5 x 0.10 m | 52° | 52° / 50° |
+  | 5 x 0.12 m | 40° | 38° / 34° |
+  | 4 x 0.06 m | 70° | 68° / 64° |
+  | 4 x 0.08 m | 12° | 8° / fails at the horizon (a calibration matter) |
+  | 7 x 0.10 m | 60° | 58° / 56° |
+  | 8 x 0.15 m | 42° | 40° / 40° |
+
+  Tests (5 x 0.08 m): the Tokyo sky of 18 - fitted on 12 satellites, J02 at
+  75° held back from 20 s (its almanac from J04; its 19 packets before that
+  kraken_doa then forgets), G06 at 65° kept (300.0°, truth 300), every other
+  bearing unchanged; the regression's placed sky: G14 at 75° held back from
+  21 s, nothing else changed; the QZSS spoofer (75 s, no fit: the spoofed
+  satellites spoil it): J02 at 75° held back by the 70° rule; the playback
+  entry `gnss-qzss-spoofer` (its J02 at 70.0°, the spoofer's at 300°): kept,
+  its row met offline.
 - Valid frames (the decoder's state, the Digital squelch): one a second while
   a satellite's data is being read (phase locked > 1 s) or there is a fix -
   under a jammer the satellites are often tracked without a fix.
@@ -1154,6 +1210,7 @@ In the order `decoder --info` lists them (the decoder tab shows its labels):
 | `pc_clock` | Compare with this PC's clock | 1 | the PC clock check (turn off for recordings / the debug playback) |
 | `osnma_cold_start` | OSNMA without a PC clock | 0 | seed the OSNMA time from the receiver's own GNSS time (no PC clock / NTP; for recordings - needs `pc_clock` off) |
 | `sats_map` | Satellites on the map | 1 | the sub-satellite points on the map (with Plot on map) |
+| `zenith` | No bearing above | auto | no DoA talker for a satellite too near the zenith: auto = where this array's azimuth-only bearing would be > 10° off (from the geometry fitted on the satellites; above 70° until then), 40 / 50 / 60 / 70 / 80 = above that elevation, 90 = off (*Near the zenith*) |
 | `pos_tol` | Position check | 300 | the position check's distance: 100 / 300 / 1000 / 10000 m |
 | `cpu` | CPU use | 1 | 0 = Low: 8 channels, 700 FFT/s of search; 1 = Normal: 12, 1500; 2 = High: 16, 5000 (x6 for a cold start); up to 3 SBAS GEOs and one second-signal slot beside them |
 
@@ -1982,7 +2039,12 @@ scene), 20-170° on the spoofer scenes' faked satellites; 0 page errors.
   close to the jammer are also attenuated by the anti-jam null (this array's
   null is wide): they take longer to re-acquire
 - Satellites near the zenith have no usable azimuth on a horizontal array
-  (their phases shrink with cos el)
+  (their phases shrink with cos el): held back where this array's bearing
+  would be wrong (*Near the zenith*); a satellite whose ephemeris / almanac
+  isn't known yet isn't judged (its first ~20-40 s), and without the array
+  fit (too few clean satellites - a spoofer of a few satellites spoils it)
+  the rule is 70° - over a 0.08 m UCA's 66°, and a spoofer's copy of a high
+  satellite then loses its bearing too
 - Weak satellites need time: ~30 dB-Hz is found by the deep search (8 x 10 ms)
   in one pass over the PRNs (~30 s at the normal budget), then 30 s of
   subframes for the ephemeris
@@ -2209,7 +2271,8 @@ scene), 20-170° on the spoofer scenes' faked satellites; 0 page errors.
   in a cold start with every system on, satellites under ~36 dB-Hz wait for
   the deep pass - turn off the systems not in view
 - Satellites above ~70 deg elevation have no usable bearing on the horizontal
-  array (E01 at 75 deg, E12 at 80 deg off in the tests), as for every system;
+  array (E01 at 75 deg, E12 at 80 deg off in the tests) - held back there now
+  (*Near the zenith*), as for every system;
   with only two antennas the spatial test can call genuine satellites "one
   direction" (the playback entry uses three)
 - "OSNMA authenticated" events of a sub-frame can come up to a second before

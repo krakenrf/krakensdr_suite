@@ -2,6 +2,7 @@
 
 #include "spoof.hpp"
 #include "linalg.hpp"
+#include "signals.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -76,6 +77,12 @@ void Spoof::reset() {
     events.clear();
     arr_n_ = arr_m_ = 0;
     arr_t_ = -1e9;
+    arr_zen_ = -1;
+    zen_hmax_ = 1;
+    zen_t_ = -1e9;
+    zen_n_ = 0;
+    zen_x_.clear();
+    zen_a_.clear();
 }
 
 void Spoof::flag(const std::string& key, int weight, const std::string& text) {
@@ -317,6 +324,112 @@ void Spoof::spatial(int m) {
 // check). The GEO's signature against the one the fit predicts from its MT9 / MT17
 // direction: |a^H u|^2 / m under 0.5 (the 0.08 m UCA: ~25 deg off) and its best fit
 // over the sky 20 deg+ away, 10 evaluations in a row
+namespace {
+namespace spoof_impl {
+
+// kraken_doa's azimuth-only (el = 0) steering on a horizontal array, 1-deg grid: A[g * M + k] =
+// conj of antenna k's phase for azimuth g (east / north positions, K = 2 pi f / c)
+std::vector<cd> az_only_steering(const std::vector<double>& x, const std::vector<double>& y, double K) {
+    const size_t M = x.size();
+    const double d = M_PI / 180;
+    std::vector<cd> A(360 * M);
+    for (int g = 0; g < 360; g++)
+        for (size_t k = 0; k < M; k++) A[static_cast<size_t>(g) * M + k] = std::polar(1.0, -K * (x[k] * std::sin(g * d) + y[k] * std::cos(g * d)));
+    return A;
+}
+// a source at (az0, el) - the array's phase offsets c in its signal, as kraken_doa's data carries
+// them: how far (deg) the azimuth-only spectrum's peak lies from az0 (a tie within 0.1 % - a line
+// array's mirror - counts as right) and, *fit, its peak over m^2 (1 = a horizon source)
+double az_only_error(const std::vector<cd>& A, const std::vector<double>& x, const std::vector<double>& y, const std::vector<double>& c,
+                     double K, double az0, double el, double* fit = nullptr) {
+    const size_t M = x.size();
+    const double d = M_PI / 180, ce = std::cos(el * d);
+    std::vector<cd> u(M);
+    for (size_t k = 0; k < M; k++) u[k] = std::polar(1.0, c[k] + K * ce * (x[k] * std::sin(az0 * d) + y[k] * std::cos(az0 * d)));
+    double p[360], pm = 0;
+    for (int g = 0; g < 360; g++) {
+        cd s = 0;
+        for (size_t k = 0; k < M; k++) s += A[static_cast<size_t>(g) * M + k] * u[k];
+        p[g] = std::norm(s);
+        pm = std::max(pm, p[g]);
+    }
+    if (fit) *fit = pm / static_cast<double>(M * M);
+    double err = 180;
+    for (int g = 0; g < 360; g++) {
+        const double v = p[g];
+        if (v < 0.999 * pm || v < p[(g + 1) % 360] || v < p[(g + 359) % 360]) continue;
+        err = std::min(err, std::fabs(std::remainder(g - az0, 360.0)));
+    }
+    return err;
+}
+
+}  // namespace spoof_impl
+}  // namespace
+
+double Spoof::zenith_of(const std::vector<double>& x, const std::vector<double>& y, const std::vector<double>& c, double K, double* hmax) {
+    // A horizontal array's azimuth-only (el = 0) steering vector of azimuth az is a satellite's
+    // at elevation el with the array shrunk by cos(el): at some elevation the shrunk pattern
+    // fits another azimuth better (a 5-element UCA of 0.08 m at L1: the opposite one from
+    // ~68 deg; 0.12 m: from ~42 deg; 4 elements of 0.08 m: from ~14 deg) - kraken_doa's MUSIC
+    // then shows a wrong bearing; on a line array the error near its axis grows with el.
+    // The worst error over azimuths every 3 deg
+    using namespace spoof_impl;
+    const size_t M = x.size();
+    if (hmax) *hmax = 1;
+    if (M < 2 || y.size() != M || c.size() != M) return -1;
+    const std::vector<cd> A = az_only_steering(x, y, K);
+    // the limit: up to 80 deg (a satellite higher has no usable azimuth on any such array); the
+    // horizon fit (*hmax) of every elevation above it up to 88
+    double last = -1, hm = 0;
+    bool over = false;
+    for (int el = 0; el <= 88; el += 2) {
+        if (!over && el > 80) over = true;
+        if (over && !hmax) break;
+        double worst = 0;
+        for (int az0 = 0; az0 < 360 && (over || worst <= 10); az0 += 3) {
+            double f;
+            const double e = az_only_error(A, x, y, c, K, az0, el, &f);
+            if (over) hm = std::max(hm, f);
+            else worst = std::max(worst, e);
+        }
+        if (over) continue;
+        if (worst > 10) {
+            if (last < 0) break;   // (not even at the horizon)
+            over = true;
+            el -= 2;               // this elevation again, for the horizon fit
+            continue;
+        }
+        last = el;
+    }
+    if (hmax) *hmax = last < 0 ? 1 : hm;
+    return last;
+}
+
+double Spoof::azimuth_error(double az, double el) const {
+    if (zenith_fit() < 0 || zen_x_.size() < 2) return -1;
+    if (zen_a_.size() != 360 * zen_x_.size()) zen_a_ = spoof_impl::az_only_steering(zen_x_, zen_y_, zen_k_);
+    return spoof_impl::az_only_error(zen_a_, zen_x_, zen_y_, zen_c_, zen_k_, az, el);
+}
+
+double Spoof::horizon_fit(int key) const {
+    const size_t M = zen_x_.size();
+    if (zenith_fit() < 0 || zen_hmax_ >= 0.6 || M < 2) return -1;
+    auto it = sats_.find(key);
+    if (it == sats_.end()) return -1;
+    const SatInfo& v = it->second;
+    if (v.u.size() != M || v.sig_n < 3 || v.sig_q < 0.8 || t_ - v.sig_t > 20) return -1;
+    double nu = 0;
+    for (const cd& q : v.u) nu += std::norm(q);
+    double best = 0;
+    for (int g = 0; g < 360; g++) {
+        const double e = std::sin(g * M_PI / 180), n = std::cos(g * M_PI / 180);
+        cd s = 0;
+        for (size_t k = 0; k < M; k++) s += std::conj(std::polar(1.0, zen_c_[k] + zen_k_ * (zen_x_[k] * e + zen_y_[k] * n))) * v.u[k];
+        best = std::max(best, std::norm(s) / (static_cast<double>(M) * std::max(nu, 1e-30)));
+    }
+    return best;
+}
+
 void Spoof::direction(int m) {
     using namespace spoof_impl;
     for (auto& [p, v] : sats_) v.dir_ok = false;
@@ -394,7 +507,26 @@ void Spoof::direction(int m) {
                 worst = std::min(worst, std::abs(fb) / static_cast<double>(N));
             }
             arr_coh_ = worst;
-            if (worst >= 0.9) arr_n_ = static_cast<int>(N);
+            if (worst >= 0.9) {
+                arr_n_ = static_cast<int>(N);
+                std::vector<double> ks(K);
+                std::nth_element(ks.begin(), ks.begin() + static_cast<long>(N / 2), ks.end());
+                // (worked out again only when the fit moved: ~10 ms)
+                bool same = zen_x_.size() == M && std::fabs(zen_k_ - ks[N / 2]) < 1e-6 * zen_k_;
+                for (size_t k = 0; same && k < M; k++)
+                    same = std::fabs(zen_x_[k] - arr_x_[k]) < 0.003 && std::fabs(zen_y_[k] - arr_y_[k]) < 0.003 &&
+                           std::fabs(std::remainder(zen_c_[k] - arr_c_[k], 2 * M_PI)) < 0.05;
+                if (!same) {
+                    zen_a_.clear();
+                    zen_x_ = arr_x_;
+                    zen_y_ = arr_y_;
+                    zen_c_ = arr_c_;
+                    zen_k_ = ks[N / 2];
+                    arr_zen_ = zenith_of(arr_x_, arr_y_, arr_c_, zen_k_, &zen_hmax_);
+                }
+                zen_t_ = t_;
+                zen_n_ = arr_n_;
+            }
         }
     }
     // the GEOs (whose messages decode: a cross-correlation false lock is the other satellite's signal),
@@ -491,6 +623,21 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
         // 21.7 h old - and unhealthy - and came out "below the horizon (-43 deg)" -> SPOOFING LIKELY)
         if (eph && tg >= 0 && eph_stale(*eph, gpst_to_sys(ch->sys(), tg - 0.075, rx.ctx.tr))) eph = nullptr;
         if (!eph) v.have_pos = v.have_dir = false;
+        // its elevation from an almanac while no ephemeris gives it (the zenith rule only:
+        // decoder.cpp holds back the DoA of a satellite near the zenith)
+        v.have_alm_el = false;
+        if (!eph && tg >= 0 && have_ref)
+            if (auto ia = rx.ctx.alm.find(p); ia != rx.ctx.alm.end() && (ia->second.t_complete < 0 || rx.ctx.host_t - ia->second.t_complete <= ALM_MAX_S) &&
+                                              !(ia->second.sys == Sys::GLO && ia->second.kind == Eph::Kind::KEPLER)) {
+                const double ts = gpst_to_sys(ia->second.sys, tg - 0.075, rx.ctx.tr);
+                Vec3 s;
+                double dt;
+                if (std::isfinite(ts)) {
+                    sat_pos(ia->second, ts, &s, &dt);
+                    az_el(ref, s, &v.alm_az, &v.alm_el);
+                    v.have_alm_el = std::isfinite(v.alm_az) && std::isfinite(v.alm_el);
+                }
+            }
         if (eph && tg >= 0) {
             Vec3 s;
             double dt;
@@ -1073,5 +1220,65 @@ std::vector<kp::Talker> Spoof::talkers() {
 }
 
 std::string Spoof::verdict() const { return verdict_; }
+
+namespace {
+namespace spoof_impl {
+
+// zenith_of on arrays worked out independently (a Python model of the same azimuth-only
+// steering, .tmp of the job): a 5-element UCA of 0.08 m at L1 holds to 66-68 deg, 0.12 m to
+// 40-44, 0.06 m everywhere (80), 4 elements of 0.08 m only to 12; a 2-antenna line (its
+// mirror a tie) and phase offsets of a few degrees still give a limit
+bool zenith_selftest(std::string* why) {
+    const double K = 2 * M_PI * L1_HZ / C;
+    auto uca = [&](int m, double r, double perr, double* hmax = nullptr) {
+        std::vector<double> x(static_cast<size_t>(m)), y(static_cast<size_t>(m)), c(static_cast<size_t>(m));
+        for (int k = 0; k < m; k++) {
+            x[static_cast<size_t>(k)] = r * std::cos(2 * M_PI * k / m) - r;   // relative to antenna 0
+            y[static_cast<size_t>(k)] = -r * std::sin(2 * M_PI * k / m);
+            c[static_cast<size_t>(k)] = k ? perr * M_PI / 180 * ((k % 2) ? 1 : -1) : 0;
+        }
+        return Spoof::zenith_of(x, y, c, K, hmax);
+    };
+    struct Case {
+        int m;
+        double r, perr, lo, hi;
+    } cases[] = {{5, 0.08, 0, 64, 68}, {5, 0.12, 0, 38, 44}, {5, 0.06, 0, 80, 80}, {4, 0.08, 0, 10, 14}, {5, 0.08, 3, 60, 68}};
+    for (const Case& q : cases) {
+        const double z = uca(q.m, q.r, q.perr);
+        if (z < q.lo || z > q.hi) {
+            char b[160];
+            snprintf(b, sizeof b, "zenith_of: %d elements r %.2f m (phase %.0f deg): %.0f, not %.0f-%.0f", q.m, q.r, q.perr, z, q.lo, q.hi);
+            *why = b;
+            return false;
+        }
+    }
+    const double line = Spoof::zenith_of({0, 0.095}, {0, 0}, {0, 0}, K);
+    if (line < 0) {
+        *why = "zenith_of: a 2-antenna line judged unusable at the horizon";
+        return false;
+    }
+    // the horizon fit of a satellite above the limit: low on the 0.08 m UCA (a spoofer's copy
+    // there fits ~1: told apart), high on the 4-element one (not told apart)
+    double h5 = 1, h4 = 0;
+    uca(5, 0.08, 0, &h5);
+    uca(4, 0.08, 0, &h4);
+    if (h5 >= 0.6 || h4 < 0.6) {
+        char b[160];
+        snprintf(b, sizeof b, "zenith_of: horizon fit above the limit %.2f (5 x 0.08 m, want < 0.6) / %.2f (4 x 0.08 m, want >= 0.6)", h5, h4);
+        *why = b;
+        return false;
+    }
+    char b[240];
+    snprintf(b, sizeof b,
+             "zenith_of: UCA 5 x 0.08 m at L1 %.0f deg (horizon fit above it %.2f), 0.12 m %.0f, 0.06 m %.0f, 4 x 0.08 m %.0f (%.2f), "
+             "5 x 0.08 m with 3-deg phases %.0f; a line %.0f",
+             uca(5, 0.08, 0), h5, uca(5, 0.12, 0), uca(5, 0.06, 0), uca(4, 0.08, 0), h4, uca(5, 0.08, 3), line);
+    *why = b;
+    return true;
+}
+const SelftestReg st_spoof_zenith("spoof_zenith", zenith_selftest);
+
+}  // namespace spoof_impl
+}  // namespace
 
 }  // namespace gnss

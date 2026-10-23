@@ -51,6 +51,7 @@
 #include <cstdio>
 #include <ctime>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -136,9 +137,10 @@ public:
         have_fix_ = false;
         fixes_ = 0;
         last_out_ = -1e9;
+        zen_hidden_.clear();
         host.table_columns(COLS);
         for (const char* f : {"Fix", "Position", "Distance from station", "Velocity", "GPS time", "PC clock", "Receiver clock",
-                              "Satellites", "Accuracy"})
+                              "Satellites", "Accuracy", "DoA near the zenith"})
             host.fact(f, "");
         if (!signals_fact_.empty()) host.fact("Signals", "");
         signals_fact_.clear();
@@ -192,6 +194,8 @@ public:
             const int c = value.empty() ? 1 : std::clamp(atoi(value.c_str()), 0, 2);
             rx_.acq_budget = c == 0 ? 700 : c == 1 ? 1500 : 5000;
             rx_.max_ch = c == 0 ? 8 : c == 1 ? 12 : 16;
+        } else if (key == "zenith") {
+            zen_opt_ = value.empty() || value == "auto" ? -1 : std::clamp(atoi(value.c_str()), 10, 90);
         } else if (key == "pos_tol") {
             spoof_.pos_tol_m = value.empty() ? 300 : std::clamp(atof(value.c_str()), 20.0, 1e6);
             xc_.pos_tol_m = spoof_.pos_tol_m;
@@ -226,6 +230,10 @@ private:
     std::map<std::string, Row> rows_;
     bool started_ = false;
     bool anti_jam_ = true, pc_clock_ = true, sats_map_ = true, osnma_cold_ = false;
+    // no DoA talker for a satellite above the zenith limit (zen_limit): kraken_doa's MUSIC on a
+    // horizontal array would show a wrong bearing there (zenith option: -1 = auto)
+    int zen_opt_ = -1;
+    std::set<int> zen_hidden_;              // satellites (keys) whose talker is held back
     std::array<bool, gnss::NUM_SYS> sys_on_{};
     std::string band_ = "auto";
     std::string glo_window_ = "auto";
@@ -428,6 +436,7 @@ private:
             rows_.erase(it);
         }
         spoof_.rekey(old_key, new_key);
+        if (zen_hidden_.erase(old_key)) zen_hidden_.insert(new_key);
     }
 
     // each satellite's per-antenna prompts -> its spatial covariance (by code)
@@ -490,7 +499,57 @@ private:
         t.m = m;
         t.cov.resize(R.size());
         for (size_t i = 0; i < R.size(); i++) t.cov[i] = kp::cf(static_cast<float>(R[i].real()), static_cast<float>(R[i].imag()));
-        if (spoof_.signature_ok(c.key)) host.talker(t);
+        if (spoof_.signature_ok(c.key) && !near_zenith(c.key, sv)) host.talker(t);
+    }
+
+    // the zenith rule's limit for the facts: the zenith option, else the array's own
+    // (Spoof::zenith_of on the geometry fitted on the satellites: every azimuth right up to it;
+    // the last good fit kept 5 min), else 70 deg. *why: where it came from
+    double zen_limit(std::string* why = nullptr) const {
+        if (zen_opt_ >= 0) {
+            if (why) *why = zen_opt_ >= 90 ? "the zenith option off" : "the zenith option";
+            return zen_opt_;
+        }
+        int n = 0;
+        const double f = spoof_.zenith_fit(&n);
+        if (f >= 0) {
+            if (why) *why = fmt("the array fitted on %.0f satellites", n);
+            return f;
+        }
+        if (why) *why = "the default: the array not fitted on the satellites yet";
+        return 70;
+    }
+    // a satellite held back (2 deg / 3 deg of hysteresis; forgotten in kraken_doa when it crosses):
+    // with the zenith option, above it; auto with the array fitted, where this array's
+    // azimuth-only bearing of its direction would be > 10 deg off (Spoof::azimuth_error - a line
+    // array's satellites near its axis too), or above 80 deg; auto without a fit, above 70 deg -
+    // unless its signal comes from low down after all (a spoofer's copy: its bearing is the
+    // spoofer's; Spoof::horizon_fit). *err: the error it would have (-1 = by elevation only)
+    bool zen_holds(int key, const gnss::SatInfo* sv, bool hid, double* err = nullptr) const {
+        if (err) *err = -1;
+        // (its direction from its ephemeris, else an almanac; unknown: not judged)
+        if (!sv || !(sv->have_dir || sv->have_alm_el)) return false;
+        const double az = sv->have_dir ? sv->az : sv->alm_az, el = sv->have_dir ? sv->el : sv->alm_el;
+        bool hold;
+        if (zen_opt_ >= 0) hold = zen_opt_ < 90 && el > (hid ? zen_opt_ - 2 : zen_opt_);
+        else if (spoof_.zenith_fit() >= 0) {
+            const double e = spoof_.azimuth_error(az, el);
+            if (err) *err = e;
+            hold = el > (hid ? 78 : 80) || e > (hid ? 7 : 10);
+        } else hold = el > (hid ? 68 : 70);
+        return hold && spoof_.horizon_fit(key) < (hid ? 0.85 : 0.8);
+    }
+    bool near_zenith(int key, const gnss::SatInfo* sv) {
+        const bool hid = zen_hidden_.count(key) > 0;
+        if (!zen_holds(key, sv, hid)) {
+            zen_hidden_.erase(key);
+            return false;
+        }
+        if (!hid) {
+            zen_hidden_.insert(key);
+            host.talker_forget(gnss::sat_name(key));
+        }
+        return true;
     }
 
     // a capture's steering vector as a covariance (*R, m x m) and whether the satellite stands
@@ -1054,6 +1113,13 @@ private:
                 if (sv->have_dir) det.push_back({"Direction (ephemeris)", fmt2("azimuth %.1f°, elevation %.1f°", sv->az, sv->el)});
                 if (sv->sig_n) det.push_back({"Spatial signature", fmt("%.0f captures", sv->sig_n) + fmt(", %.0f %% one direction", 100 * sv->sig_q)});
             }
+            if (zen_hidden_.count(c.key) && sv) {
+                double e;
+                zen_holds(c.key, sv, true, &e);
+                det.push_back({"Bearing (DoA)", fmt("none: at %.0f° elevation", sv->have_dir ? sv->el : sv->alm_el) +
+                                                    (e >= 0 ? fmt(", this array's azimuth-only bearing would be %.0f° off", e)
+                                                            : fmt(", above %.0f°", zen_limit()) + " - the array's azimuth-only bearing isn't usable there")});
+            }
             for (const auto& l : spoof_.sat_detail(c.key)) det.push_back(l);
             host.table_detail(id, det);
             // its sub-satellite point: the DF panel compares the bearing with it
@@ -1213,6 +1279,19 @@ private:
             host.fact("Anti-jam", aj);
         }
         for (const auto& [k, v] : spoof_.facts()) host.fact(k, v);
+        if (m >= 2) {
+            std::string why;
+            const double lim = zen_limit(&why);
+            std::string v = lim >= 90 ? "every satellite gets a bearing (" + why + ")"
+                            : zen_opt_ < 0 && spoof_.zenith_fit() >= 0
+                                ? "no bearing where this array's would be > 10° off" + fmt(" (every azimuth right up to %.0f° elevation; ", lim) +
+                                      why + ")"
+                                : fmt("no bearing above %.0f° elevation (", lim) + why + ")";
+            std::string hid;
+            for (int k : zen_hidden_) hid += (hid.empty() ? "" : ", ") + gnss::sat_name(k);
+            if (!hid.empty()) v += "; held back: " + hid;
+            host.fact("DoA near the zenith", v);
+        }
         // the cross-system / cross-signal checks' (beside other systems; cleared when they go)
         if (multi_) {
             for (const auto& [k, v] : xc_.facts()) host.fact(k, v);
@@ -1302,6 +1381,12 @@ KRAKEN_PLUGIN(GnssDecoder,
                            {"sats_map", "Satellites on the map", "1", "0=Off|1=On",
                             "Each satellite's sub-satellite point on the 🗺 Map (with Plot on map): the DF "
                             "panel then compares its bearing with the direction it should come from"},
+                           {"zenith", "No bearing above", "auto", "auto=Auto (where this array's would be wrong, else 70°)|40=40°|50=50°|60=60°|70=70°|80=80°|90=Off",
+                            "A satellite too near the zenith gets no DoA in the 📡 DF list: kraken_doa's MUSIC steers a "
+                            "horizontal array in azimuth only, and near the zenith that puts a satellite at a wrong "
+                            "(often the opposite) bearing. Auto: where this array's bearing of the satellite's direction "
+                            "would be > 10° off - from the array's geometry fitted on the satellites (6+ above 10°); above "
+                            "70° until then. A number: above that elevation"},
                            {"pos_tol", "Position check", "300", "100=100 m|300=300 m|1000=1 km|10000=10 km",
                             "A fix farther than this from the station's location (Station Information) "
                             "counts as a spoofing sign"},

@@ -89,6 +89,9 @@ struct SatInfo {
     // ephemeris / almanac only, judged against the fitted array like a GEO's (direction())
     double acq_t = -1;
     bool acq_only = false;
+    // tracked, no ephemeris yet: its direction from an almanac (degrees)
+    bool have_alm_el = false;
+    double alm_az = 0, alm_el = 0;
 };
 
 class Spoof {
@@ -127,6 +130,29 @@ public:
     std::string verdict() const;
     std::vector<std::string> events;
     int score() const { return score_; }
+    // the elevation (degrees) up to which azimuth-only steering on the array fitted on the
+    // satellites (kraken_doa's MUSIC on a horizontal array) still finds a satellite's azimuth
+    // within 10 deg - the last good fit's, kept 5 min; -1 = none to judge it by. *n_sats: the
+    // satellites it was fitted on
+    double zenith_fit(int* n_sats = nullptr) const {
+        const bool ok = zen_t_ > -1e8 && t_ - zen_t_ < ZEN_KEEP_S && arr_zen_ >= 0;
+        if (n_sats) *n_sats = ok ? zen_n_ : 0;
+        return ok ? arr_zen_ : -1;
+    }
+    // how well the satellite's signature fits a source at the HORIZON on that array (max over
+    // azimuths of |a^H u|^2 / m |u|^2, 1 = one): a satellite above the zenith limit whose signal
+    // comes from low down (a spoofer's copy, a reflection) has a bearing after all. -1 = can't
+    // tell: no fit, no fresh signature, or an array whose genuine high satellites fit the
+    // horizon too (zenith_of's *hmax >= 0.6)
+    double horizon_fit(int key) const;
+    // the error (deg) of the azimuth-only bearing kraken_doa's MUSIC would give a satellite at
+    // (az, el) on that array (a line array's mirror counts as right); -1 = no fit
+    double azimuth_error(double az, double el) const;
+    // zenith_of for any array (east / north positions m, phase offsets rad, K = 2 pi f / c):
+    // 2-deg steps, <= 80; -1 = it fails at the horizon already (no geometry to judge by).
+    // *hmax: the best horizon fit of a source above that limit
+    static double zenith_of(const std::vector<double>& x, const std::vector<double>& y, const std::vector<double>& c, double K,
+                            double* hmax = nullptr);
 
 private:
     struct Check {
@@ -162,6 +188,12 @@ private:
     std::vector<double> arr_x_, arr_y_, arr_c_;
     int arr_m_ = 0, arr_n_ = 0;            // antennas, satellites it was fitted on (0 = no usable fit)
     double arr_coh_ = 0, arr_t_ = -1e9;    // its worst antenna's coherence, when fitted
+    double arr_zen_ = -1, zen_hmax_ = 1;  // zenith_of() of the last good fit
+    std::vector<double> zen_x_, zen_y_, zen_c_;   // the fit it was worked out on
+    mutable std::vector<cd> zen_a_;        // its azimuth-only steering grid (azimuth_error)
+    double zen_k_ = 0, zen_t_ = -1e9;      // ... its carrier's wavenumber, when it was last good
+    int zen_n_ = 0;
+    static constexpr double ZEN_KEEP_S = 300;
     void flag(const std::string& key, int weight, const std::string& text);
     void spatial(int m);
     void direction(int m);
