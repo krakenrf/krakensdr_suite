@@ -2633,12 +2633,13 @@ Edit `include/config.hpp`:
   8091 packets - spectrum, waterfall, VFO, decoder, DoA, the 📡 DF panel.
   Catalogue IN THE PLUGINS: `plugins/<id>/tools/testsignals.json` (a list;
   format + how to add one: plugins/SDK.md *Test transmissions for the debug
-  playback*). 55 entries in 26 catalogues (`make_testsignal.py --check`,
+  playback*). 56 entries in 26 catalogues (`make_testsignal.py --check`,
   2026-10-23) - EVERY decoder: ais, aprs, dstar, nxdn, tetra, mpt1327, ils
   (VOR), ctcss, radar, ssr1030, uat, flarm, beacon406, lora (six), wildlife
   (five), dtv, cells, adsb, dme, ism, pocsag, v23_telemetry, p25, dmr,
   radiosonde (the last three since 2026-10-16 - their earlier tests used
-  public recordings), gnss (21: every system's sky, spoofer, jammers - see
+  public recordings), gnss (22: every system's sky, spoofer, jammers, an
+  OSNMA forgery - see
   *GNSS*)
 - Generation: `PLAYBACK_GEN:<id>` forks `python3 -I
   plugins/sdk/tools/make_testsignal.py <id> --plugins DIR --cache
@@ -4832,12 +4833,14 @@ Edit `include/config.hpp`:
   `--gal-osnma` (a TEST chain: test P-256 key, 16-leaf Merkle tree, root
   776532CE...BA87) + `--gal-osnma-forge tag|nav|key|kroot|replay|strip`,
   `--sbas-err` / `--sbas-mt0` ...; cu8 of every antenna + sidecar
-- Catalogue (`tools/testsignals.json`, 21 entries, `pc_clock` 0): GPS
+- Catalogue (`tools/testsignals.json`, 22 entries, `pc_clock` 0): GPS
   open-sky / cw-jammer / chirp-jammer / spoofer, SBAS sky / spoofer /
   geo-spoofer, GLONASS open-sky / cw-jammer / spoofer, B1I sky / spoofer, B1C
   sky / spoofer, QZSS sky / spoofer, NavIC L5 sky / spoofer + L1 nvs01 (made
   for Auckland: its slot must be up at the fix), Galileo osnma-sky (200 s on 3
-  antennas - 5 would be 5.8 GB, over the cache's 3 GB) / spoofer
+  antennas - 5 would be 5.8 GB, over the cache's 3 GB) / osnma-forgery (2
+  antennas - the playback's minimum -, E01's data forged: tag failure +
+  SPOOFING LIKELY at 131 s, the genuine six authenticated) / spoofer
 - UI (kraken_doa.html): `GNSS_SYS` (letter -> system, list order, colour),
   `gnssSat(id)`, `rdfIsGnss`; `rdfKind`: a satellite id -> `gnss` 🛰,
   `DME/TACAN ...` -> `beacon` 📡, the rest `jammer` ⚠ (🎭 Spoofer);

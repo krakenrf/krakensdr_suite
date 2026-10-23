@@ -1488,8 +1488,8 @@ user's settings back; doa_settings.json / heimdall_settings.conf
 untouched), web mapper / decoder log / Voice to Text / incidents / DoA
 recording paused, a red "DEBUG PLAYBACK - not live" banner + spectrum
 overlay. A playback never outruns the pipeline (a busy machine plays it
-slower than real time instead of dropping packets). 55 entries in 26
-catalogues (`make_testsignal.py --check`, 2026-10-23) - every decoder has its own (p25, dmr, radiosonde last; gnss 21)
+slower than real time instead of dropping packets). 56 entries in 26
+catalogues (`make_testsignal.py --check`, 2026-10-23) - every decoder has its own (p25, dmr, radiosonde last; gnss 22)
 
 **📼 IQ & audio recorder + playback of recordings (sidebar "📼 IQ & Audio
 Recorder")** (details: `kraken_doa_v2/CLAUDE.md` *📼 IQ & audio recorder*,

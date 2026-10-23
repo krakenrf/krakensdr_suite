@@ -1308,7 +1308,7 @@ the plugin's sources (as the debug playback compiles generators):
   Nth message's CRC broken; `--sbas-dump` every message to stderr (the
   decoder's `--opt sbas_dump=1` logs what it decoded the same way)
 
-## Debug playback (`tools/testsignals.json`, 21 entries)
+## Debug playback (`tools/testsignals.json`, 22 entries)
 
 GPS: `gnss-open-sky`, `gnss-cw-jammer`, `gnss-chirp-jammer`, `gnss-spoofer` ·
 GLONASS: `gnss-glo-open-sky`, `gnss-glo-cw-jammer`, `gnss-glo-spoofer` ·
@@ -1327,10 +1327,16 @@ Galileo: `gnss-gal-osnma-sky` (200 s on THREE antennas, r 55 mm - five would
 be 5.8 GB, over the cache's 3 GB: ten Galileo with the test OSNMA chain + two
 GPS, the other systems off; fix ~35 s, DSM-KROOT ~160 s, then every Galileo
 satellite authenticated - in the first pass only: after the loop's seam the
-signal's time is 200 s back), `gnss-gal-spoofer` (40 s: a spoofer of every
-Galileo PRN +6 dB from bearing 300, OSNMA stripped from its copies; OSNMA
-plays no part in the verdict - the one-direction, second-signal and position
-checks do).
+signal's time is 200 s back), `gnss-gal-osnma-forgery` (200 s on TWO
+antennas, r 47.5 mm as a ULA - the playback needs at least two, and one more
+would not fit the cache with the sky entry's: seven Galileo with the test
+chain, E01's navigation data forged (`--gal-osnma-forge nav`); offline the
+first fix at 35 s, the six genuine satellites authenticated at 130 s, "⚠ OSNMA:
+TAG FAILED: E01 tag 1 ... booked to E01" and SPOOFING LIKELY at 131 s - every
+expect row; no spatial finding with the two antennas), `gnss-gal-spoofer` (40
+s: a spoofer of every Galileo PRN +6 dB from bearing 300, OSNMA stripped from
+its copies; OSNMA plays no part in the verdict - the one-direction,
+second-signal and position checks do).
 
 kraken_doa starts the decoder ~1.2 s into a playback (the session is set up
 then), and after every loop seam the satellites are found again within ~0.3 s
@@ -1900,7 +1906,8 @@ s longer than before at 5 of 6 seams ("No fix" 10 s after the seam) - a lone
 satellite of a system took the free slot while a ranging one waited to be
 found again; the clock-group rule (*Channels*) leaves 1 (B1I / NavIC had such
 gaps before). The OSNMA forged-
-tag scene: LIKELY at 191 s as before. Real recordings: above. The GPS
+tag scene: LIKELY at 191 s as before (since 3945455 a failed tag weighs 3:
+LIKELY at the first one - the playback entry `gnss-gal-osnma-forgery` 131 s). Real recordings: above. The GPS
 regression with the other systems off = `reg_base_final` (12 / 12); with the
 defaults only the "profile: N searches" line (1-3 fewer: the region gating);
 self-tests 0 failed; Linux / Windows compile checks pass.
