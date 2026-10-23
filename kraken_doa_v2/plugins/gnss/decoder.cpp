@@ -954,7 +954,8 @@ private:
             // available. The fix's time is that of ITS receive sample (up to 10 s old): at = then, so
             // rx_gst runs on with host.time() from there (it was paired with now: behind by the fix's
             // age - the unsafe direction for TESLA). The fix past the week's turn: the next week
-            if (gal_in_fix && ((os && os->authenticated) || osnma_cold_)) {
+            // (cold start: any fix's time - a GPS / QZSS-only fix gave "no receiver time" on a recording)
+            if ((gal_in_fix && os && os->authenticated) || osnma_cold_) {
                 const int wk = week_ + (std::isfinite(week_t_) && fix_.t_rx < week_t_ - gnss::WEEK_S / 2 ? 1 : 0);
                 gst = static_cast<double>(wk - gnss::inav::GAL_GPS_WEEK_OFF) * gnss::WEEK_S + fix_.t_rx;
                 at = rx_.time_of(fix_n_);

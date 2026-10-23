@@ -301,6 +301,7 @@ const char* const CNT_NAME[C_N] = {
 enum Res : int { RS_OK, RS_FAIL, RS_REJECT, RS_PENDING };
 
 constexpr int ECDSA_PER_SUBFRAME = 16;           // bounds the work junk DSMs can cause (P-521: ~2.7 ms each)
+constexpr int64_t DSM_GEN_S = 3600;              // a DSM block not received for this long: an earlier broadcast's
 
 struct Key { Bytes32 k{}; bool kroot = false; };
 
@@ -746,7 +747,8 @@ struct Engine::Impl {
         if (lvl >= 0 && lvl != time_rep) {
             static const char* const what[3] = {"OSNMA unusable", "slow MAC (ADKD 12) only", "all tags"};
             emit(Ev::TimeSync, T, 0, 0, -1, lvl,
-                 fmt("time synchronisation: %s (GST_Rx - GST_SIS %.1f s, B %.1f s)", what[lvl], last_offset, cfg.time_unc_s));
+                 std::isfinite(last_offset) ? fmt("time synchronisation: %s (GST_Rx - GST_SIS %.1f s, B %.1f s)", what[lvl], last_offset, cfg.time_unc_s)
+                                            : fmt("time synchronisation: %s (no receiver time, B %.1f s)", what[lvl], cfg.time_unc_s));
             time_rep = lvl;
         }
         const bool stale = nma_stale(T);
@@ -782,6 +784,13 @@ struct Engine::Impl {
             bool full = false;
             for (int i = 0; i < d.nc[bid]; i++) full |= d.c[bid][i].valid == 0x1FFF;
             if (full) cnt[C_dsm_changed]++;
+            // a block of an earlier broadcast (not seen for DSM_GEN_S) gives way to the new content: the
+            // IDs come back with new contents every few hours, and a DSM collected for 21 h while its
+            // key was missing had a mix of generations - its best-supported block per BID the oldest
+            // ("DSM-KROOT signature FAILED" 12 times on genuine December 2023 data)
+            for (int i = 0; i < d.nc[bid];)
+                if (T - d.c[bid][i].last > DSM_GEN_S) d.c[bid][i] = d.c[bid][--d.nc[bid]];
+                else i++;
             if (d.nc[bid] < 3) {
                 ci = d.nc[bid]++;
             } else {                             // replace the least supported (then the oldest)
@@ -823,12 +832,16 @@ struct Engine::Impl {
             Dsm& d = dsm[static_cast<size_t>(id)];
             if (!d.any()) continue;
             const bool pkr = id >= 12;           // [SIS] 3.2.1.1: 0-11 DSM-KROOT, 12-15 DSM-PKR
-            // complete contents per BID, the best supported (then the newest) first
+            // complete contents per BID, the best supported (then the newest) first - only blocks of one
+            // broadcast: within DSM_GEN_S of the DSM's newest block (one DSM takes minutes to send)
+            int64_t newest = INT64_MIN;
+            for (int b = 0; b < 16; b++)
+                for (int i = 0; i < d.nc[b]; i++) newest = std::max(newest, d.c[b][i].last);
             int ord[16][3], no[16];
             for (int b = 0; b < 16; b++) {
                 no[b] = 0;
                 for (int i = 0; i < d.nc[b]; i++)
-                    if (d.c[b][i].valid == 0x1FFF) ord[b][no[b]++] = i;
+                    if (d.c[b][i].valid == 0x1FFF && newest - d.c[b][i].last <= DSM_GEN_S) ord[b][no[b]++] = i;
                 small_sort(ord[b], no[b], [&](int x, int y) {
                     const BlkCand& a = d.c[b][x];
                     const BlkCand& c = d.c[b][y];
@@ -976,7 +989,11 @@ struct Engine::Impl {
             return pop(d.hsv[x]) != pop(d.hsv[y]) ? pop(d.hsv[x]) > pop(d.hsv[y]) : d.hlast[x] > d.hlast[y];
         });
         std::vector<int> fresh;
+        int64_t newest = INT64_MIN;                  // (the headers of the blocks' broadcast only, as the blocks)
+        for (int b = 0; b < 16; b++)
+            for (int i = 0; i < d.nc[b]; i++) newest = std::max(newest, d.c[b][i].last);
         for (int i = 0; i < d.nh; i++) {
+            if (newest - d.hlast[ord[i]] > DSM_GEN_S) continue;
             const int H = d.hdr[ord[i]];
             DsmDone* c = cached_mut(h, H);
             if (c && c->res == RS_OK) {          // a repeat ([RG] 4.2.1: the header verified again)
@@ -1716,7 +1733,8 @@ struct Engine::Impl {
 MerkleRoot operational_root() {
     // In force since 2024-01-15 (GSC OSNMA_MerkleTree_20251209100000_newPKID_2.xml, as
     // redistributed by OSNMAlib - data only; SPEC 10.2). PKID 1 and PKID 2 both hash to it
-    // and verify DSM-KROOTs Galileo broadcast; NOT yet checked against a live DSM-PKR.
+    // and verify DSM-KROOTs Galileo broadcast; a live DSM-PKR (PKID 1, July 2025 - Galmon's
+    // page log, Zenodo 15869591) verified against it.
     MerkleRoot r;
     parse_merkle_root("832E15EDE55655EAC6E399A539477B7C034CCE24C3C93FFC904ACD9BF842F04E", &r);
     return r;

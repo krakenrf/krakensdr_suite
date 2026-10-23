@@ -138,6 +138,13 @@ struct OsnmaState {
     double auth_t = -1e9;                 // a satellite last authenticated
     double repeat_note_t = -1e9;          // the last "still broadcast" note
     bool nmt_noted = false;
+    // a DSM-PKR whose Merkle proof matches none of the roots: a tree this receiver doesn't know (the
+    // one in force before / after a renewal) - a note, not a finding: a forged one can't pass the proof
+    // either, so it can't do harm (genuine December 2023 data under the tree before 2024-01-15: a
+    // weight-3 finding 40,000 times, SPOOFING LIKELY for 4 days)
+    bool pkr_unknown = false;
+    double pkr_note_t = -1e9;
+    std::map<int, double> tag_fail_t;     // satellite -> its last failed tag (Host time)
     struct Held {
         std::string check;
         int key = 0, weight = 0;

@@ -1106,6 +1106,8 @@ constexpr double HOLD_FAIL_S = 45, HOLD_DSM_S = 90;
 // new IODnav, the first data after the chain came into force, need ~1-2 / ~7 min)
 constexpr double ABSENT_ALL_S = 300, ABSENT_SLOW_S = 720;
 constexpr double SEEN_KEEP_S = 1800;   // OSNMA received this recently and now gone from every satellite: a sign
+constexpr double STRIP_SURE_S = 600;   // ... of weight 2 once it has been gone this long (1 before)
+constexpr double TAG_FAIL_RUN_S = 600; // a second tag failure booked to a satellite within this: weight 3 (2 alone)
 
 void osnma_tick(NavCtx& ctx, bool galileo, std::vector<std::pair<std::string, std::string>>* facts) {
     using namespace osnma;
@@ -1136,6 +1138,7 @@ void osnma_tick(NavCtx& ctx, bool galileo, std::vector<std::pair<std::string, st
     };
     for (const Event& ev : e.take_events()) {
         // events worth the decoder's log; the rest (page counters) stay inside
+        if (ev.type == Ev::PkrVerified) os.pkr_unknown = false;
         switch (ev.type) {
         case Ev::PkrVerified:
         case Ev::KrootVerified:
@@ -1155,24 +1158,41 @@ void osnma_tick(NavCtx& ctx, bool galileo, std::vector<std::pair<std::string, st
         case Ev::KeyDisagree: {
             ctx.notes.push_back("⚠ OSNMA: " + ev.text);
             const int k = ev.blame ? ev.blame : ev.svid;
-            hold("osnma_fail", k ? sat_key(Sys::GAL, k) : 0, 3, "OSNMA: " + ev.text, HOLD_FAIL_S, false);
+            // one tag failing alone - among thousands verified, the data's other tags fine - is a
+            // sign of weight 2: genuine December 2023 broadcasts had 11 such in 3 days (no data or key
+            // within 12 sub-frames made them verify); a forgery fails every tag of the data: a second
+            // failure booked to that satellite within TAG_FAIL_RUN_S makes it 3
+            int w = 3;
+            if (ev.type == Ev::TagFailed) {
+                auto it = os.tag_fail_t.find(k);
+                w = it != os.tag_fail_t.end() && now - it->second <= TAG_FAIL_RUN_S ? 3 : 2;
+                os.tag_fail_t[k] = now;
+            }
+            hold("osnma_fail", k ? sat_key(Sys::GAL, k) : 0, w, "OSNMA: " + ev.text, HOLD_FAIL_S, false);
             break;
         }
-        case Ev::KrootFailed:
         case Ev::PkrFailed:
-            if (ev.type == Ev::PkrFailed && nmt(s0)) {
+            if (nmt(s0)) {
                 if (!os.nmt_noted)
                     ctx.notes.push_back("OSNMA: " + ev.text + " - a Merkle tree renewal is announced (CPKS = NMT): add the new tree's "
                                         "root to osnma_root (comma-separated) to keep authenticating after it");
                 os.nmt_noted = true;
                 break;
             }
+            os.pkr_unknown = true;
+            if (now - os.pkr_note_t >= 600) {   // (in the log once in 10 min)
+                ctx.notes.push_back("OSNMA: " + ev.text + " - a Merkle tree this receiver doesn't know (renewed?): add its root to "
+                                    "osnma_root to authenticate under it (a forged key can't pass the proof either)");
+                os.pkr_note_t = now;
+            }
+            break;
+        case Ev::KrootFailed:
             ctx.notes.push_back("⚠ OSNMA: " + ev.text);
-            hold(ev.type == Ev::PkrFailed ? "osnma_pkr" : "osnma_kroot", 0, 3, "OSNMA: " + ev.text, HOLD_DSM_S, true);
+            hold("osnma_kroot", 0, 3, "OSNMA: " + ev.text, HOLD_DSM_S, true);
             break;
         case Ev::DsmFailRepeat: {
             const bool pkr = ev.id >= 12;   // DSM IDs 12-15: DSM-PKR
-            if (pkr && nmt(s0)) break;
+            if (pkr) break;                 // (an unknown tree's DSM-PKR, still broadcast: noted above)
             const char* check = pkr ? "osnma_pkr" : "osnma_kroot";
             bool had = false;
             for (const OsnmaState::Held& h : os.held) had = had || h.check == check;
@@ -1239,8 +1259,10 @@ void osnma_tick(NavCtx& ctx, bool galileo, std::vector<std::pair<std::string, st
                      (now - since) / 60);
             ctx.hints.push_back({"osnma_absent", 0, 2, b});
         } else if (s.sv_osnma == 0 && os.no_osnma_sfs >= 2 && now - os.seen_t <= SEEN_KEEP_S) {
+            // (a sign only after STRIP_SURE_S: on 2025-07-08 every satellite really sent zeros in
+            // the OSNMA field for ~2 minutes - a hint until then)
             snprintf(b, sizeof b, "Galileo OSNMA was received %.0f min ago but no satellite carries it now (stripped?)", (now - os.seen_t) / 60);
-            ctx.hints.push_back({"osnma_absent", 0, 2, b});
+            ctx.hints.push_back({"osnma_absent", 0, now - os.seen_t >= STRIP_SURE_S ? 2 : 1, b});
         }
     }
     if (facts) {
@@ -1252,6 +1274,7 @@ void osnma_tick(NavCtx& ctx, bool galileo, std::vector<std::pair<std::string, st
         else if (s.time_level == 0 && s.sv_osnma > 0) st = "no receiver time: nothing can be authenticated (pc_clock off - osnma_cold_start for a recording)";
         else if (s.chain) st = "key in force, waiting for tags";
         else if (s.pks > 0) st = "public key held, waiting for the key chain";
+        else if (os.pkr_unknown) st = "the DSM-PKR is of a Merkle tree not in osnma_root (renewed?): nothing can be authenticated";
         else st = "waiting for the signal (key window up to 6 h)";
         if (s.pkid >= 0) {
             char b[64];
