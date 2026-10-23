@@ -4872,11 +4872,15 @@ Edit `include/config.hpp`:
 - Catalogue (`tools/testsignals.json`, 22 entries, `pc_clock` 0): GPS
   open-sky / cw-jammer / chirp-jammer / spoofer, SBAS sky / spoofer /
   geo-spoofer, GLONASS open-sky / cw-jammer / spoofer, B1I sky / spoofer, B1C
-  sky / spoofer, QZSS sky / spoofer, NavIC L5 sky / spoofer + L1 nvs01 (made
+  sky / spoofer, QZSS sky / spoofer (its J02 at 60 deg: no array fit there,
+  so the zenith rule's 70 deg default would hold it), NavIC L5 sky / spoofer + L1 nvs01 (made
   for Auckland: its slot must be up at the fix), Galileo osnma-sky (200 s on 3
-  antennas - 5 would be 5.8 GB, over the cache's 3 GB) / osnma-forgery (2
-  antennas - the playback's minimum -, E01's data forged: tag failure +
-  SPOOFING LIKELY at 131 s, the genuine six authenticated) / spoofer
+  antennas - 5 would be 5.8 GB, over the cache's 3 GB) / osnma-forgery (260 s
+  on 2 antennas - the playback's minimum -, E01's data forged: tag failure +
+  SPOOFING LIKELY at 131 s offline, 131-192 s through the pipeline - a
+  satellite found late gets the DSM blocks a 90 s cycle later -, the genuine
+  six authenticated) / spoofer. Bearing rows only for satellites below the
+  zenith limit of the entry's array
 - UI (kraken_doa.html): `GNSS_SYS` (letter -> system, list order, colour),
   `gnssSat(id)`, `rdfIsGnss`; `rdfKind`: a satellite id -> `gnss` 🛰,
   `DME/TACAN ...` -> `beacon` 📡, the rest `jammer` ⚠ (🎭 Spoofer);
@@ -4925,7 +4929,7 @@ Edit `include/config.hpp`:
   desktop core for 5 antennas (the audit +1 point, a cold start's first
   minutes +2 - Low 8.5 -> 10.7 %; GPS alone 7.5 %, High 14-17 %; a Pi 5 core
   ~3-4x slower)
-- End to end (2026-10-23, `.tmp\ktest\t_gnss.py` of the job scratch): a TEST
+- End to end (2026-10-23 / 24, `.tmp\ktest\t_gnss.py` of the job scratch): a TEST
   kraken_doa (ports 4707x-4709x, no heimdall, its own folder / settings,
   `KRAKEN_PLUGIN_DIR` = the worktree's plugins, below-normal priority beside
   the live stack, station Auckland) generated (`PLAYBACK_GEN`) and played every
@@ -4938,10 +4942,23 @@ Edit `include/config.hpp`:
   k=-1`, the QZSS spoofer's `Spoofer` row (2 QZSS satellites tracked in the
   loop: no one-direction group) became the `In-band signal` + "QZSS left out"
   rows, and the monitor's "⚠ JAMMING" event (missing in 1 run of 2); the
-  final build 121 / 121, bearings within 0.3 deg on the clean skies (the
-  chirp's G29 3.2, the spoofer's faked G05 4.3, the 3-antenna Galileo 0.3),
-  OSNMA authenticated at 161 s, doa_settings.json byte-identical after every
-  Stop, 0 samples dropped. UI (`.tmp\ktest\t_ui_gnss.py`: headless Chrome over
+  final build 121 / 121. Again 2026-10-24 after the zenith rule / audit /
+  cross-correlation / jammer / OSNMA commits (264e007..19ce8cf), every one of
+  the 22 entries generated fresh, the harness now keeping the DF list as the
+  page's `rdfOnStatus` does (a full push replaces it - before, a talker
+  kraken_doa had forgotten still passed; the 2026-10-23 run re-checked so:
+  121 / 121): 124 / 125 - `gnss-qzss-spoofer`'s "J02 @ 300" failed from ~30
+  s (no array fit with four genuine satellites: the zenith rule's 70 deg
+  default held the spoofed J02, placed at exactly 70 deg, once its ephemeris
+  came - intended; the entry has J02 at 60 now), and `gnss-gal-osnma-forgery`
+  passed but with its OSNMA verdict at 192 s in one run, 8 s before its 200 s
+  seam (now 260 s: 132 / 162 s); then 125 / 125, bearings within 0.6 deg on
+  the clean skies (the chirp's G29 3.2, the spoofer's faked G05 4.3), OSNMA
+  authenticated at 161 s, the open sky's G14 (75 deg) and the QZSS sky's J02
+  (70 deg) never a talker, doa_settings.json byte-identical after every Stop,
+  0 samples dropped (the test exe renamed `kraken_e2e_test.exe`: another
+  session's `krakensdr.exe` start-up sweep stops every `kraken_doa.exe` of
+  the user). UI (`.tmp\ktest\t_ui_gnss.py`: headless Chrome over
   the DevTools protocol on the test build's page, two live playbacks + the
   captured rdf / map messages of all 21 entries): every kind, the list's
   order / heads / name cells, the glyphs and hidden second-signal points; Δ

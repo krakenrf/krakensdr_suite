@@ -1471,7 +1471,7 @@ m, the GSC OSNMA test vectors (0 failures), real recordings of every system
 (ephemerides = the broadcast RINEX, fixes 2.4-5.3 m, no false finding), a
 detection matrix of every system's spoofers / jammers, the GPS regression
 with the other systems off unchanged but for satellites above the zenith limit
-no longer given a (wrong) bearing; end to end through a test kraken_doa's debug playback all 21 entries, 121 / 121 expect rows, the settings byte-identical after every Stop, and the page's GNSS UI checked in a headless Chrome; ~11 % of a
+no longer given a (wrong) bearing; end to end through a test kraken_doa's debug playback all 22 entries, 125 / 125 expect rows (2026-10-24, after the zenith rule: the QZSS spoofer's J02 moved below the rule's 70° default, the OSNMA forgery entry 260 s long), the settings byte-identical after every Stop, and the page's GNSS UI checked in a headless Chrome; ~11 % of a
 desktop core for 5 antennas with every system on (GPS alone 7.5 %)
 
 **🧪 Debug playback (sidebar "🧪 Debug Playback")** (details:
