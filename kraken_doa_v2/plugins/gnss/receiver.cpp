@@ -1941,6 +1941,7 @@ bool Receiver::false_lock(Channel& c, double now) {
     ctx.log.push_back(b);
     c.f_int += df;
     c.fc = f;
+    c.xc_from_ms = ms;   // (judged as a young channel again)
     c.fl_sum = 0;
     c.fl_n = 0;
     c.fl_have = false;
@@ -2264,14 +2265,14 @@ void Receiver::housekeeping() {
                 break;
             }
             if (!line_pair(*a.def, *b.def)) continue;
-            // (a false lock happens at the acquisition: only young channels)
-            if (a.ms() < 3000 && on_line(a.fc - b.fc, 40) && a.cn0 < b.cn0 - 18) {
+            // (a false lock happens at the acquisition - or a watchdog's move: only young channels)
+            if (a.ms() < a.xc_from_ms + 3000 && on_line(a.fc - b.fc, 40) && a.cn0 < b.cn0 - 18) {
                 xc = true;
                 by = &b;
                 break;
             }
         }
-        if (!xc && a.st != ChState::IDLE && a.ms() < 3000 && a.cn0 != 0) xc = xc_computed(a, &by);
+        if (!xc && a.st != ChState::IDLE && a.ms() < a.xc_from_ms + 3000 && a.cn0 != 0) xc = xc_computed(a, &by);
         if (xc) {
             if (a.xc_ep0 == 0) a.xc_ep0 = a.ep;
             if ((a.ep - a.xc_ep0) * static_cast<uint64_t>(a.pms) >= 500) {
@@ -2281,6 +2282,34 @@ void Receiver::housekeeping() {
             }
         }
         if (!xc) a.xc_ep0 = 0;
+    }
+    // ... and at any age by its data (navdec.hpp): an orbit its system doesn't fly, or another
+    // satellite's clock / orbit subframe bit for bit - the weaker of the two dropped (>= 18 dB:
+    // a cross-correlation; closer, both kept - the spoofing checks judge them)
+    for (auto& a : ch) {
+        if (a.st == ChState::IDLE || !a.nav) continue;
+        const int dk = a.nav->dup_key;
+        a.nav->dup_key = 0;
+        if (a.nav->foreign_orbit) {
+            ctx.notes.push_back(sig_name(a.key, *a.def) + " dropped: its data names an orbit not of its system (another satellite's: a cross-correlation)");
+            retry_at_[tkey(a.sig, a.prn)] = now + 20000;
+            a.st = ChState::IDLE;
+            continue;
+        }
+        if (!dk) continue;
+        for (auto& b : ch) {
+            if (&a == &b || b.st == ChState::IDLE || b.key != dk) continue;
+            Channel& w = a.cn0 < b.cn0 ? a : b;
+            const Channel& s = &w == &a ? b : a;
+            if (w.cn0 >= s.cn0 - 18) break;
+            char t[200];
+            snprintf(t, sizeof t, "%s dropped: a cross-correlation of %s (its data, %.0f dB weaker)", sig_name(w.key, *w.def).c_str(),
+                     sig_name(s.key, *s.def).c_str(), s.cn0 - w.cn0);
+            ctx.notes.push_back(t);
+            retry_at_[tkey(w.sig, w.prn)] = now + 20000;
+            w.st = ChState::IDLE;
+            break;
+        }
     }
 }
 

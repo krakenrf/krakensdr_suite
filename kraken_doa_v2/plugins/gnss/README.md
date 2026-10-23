@@ -261,6 +261,26 @@ one-antenna GPS skies at 47 N the default settings fixed 26 instead of 22,
 median 46 s instead of 61) and - since 2026-10-23 - with GPS + SBAS alone
 too, where the GPS receiver had neither.
 
+**A cross-correlation after a move, and by its data** (the adversarial
+verification, Auckland, G05 at 57 dB-Hz, no QZSS in the sky): QZSS J01 was
+found 80 Hz off G05's line (the acquisition's 40 Hz guard missed it), the
+watchdog moved its carrier onto G05's (+995 / +994 Hz) at 3 and 9 s - past the
+cross-correlation check, which looked at a channel's first 3 s only - and J01
+decoded G05's subframes as its own: an ephemeris of sqrt A 5172.9 (a GPS
+orbit), RAIM -18 km, "QZSS time -98 us off GPS", SPOOFING LIKELY at 69 s.
+Now every move starts the channel's 3 s again (`Channel::xc_from_ms`: J01
+dropped 0.5 s after the second move, "a cross-correlation of G05"), and two
+backstops follow the data: a channel whose clock / orbit subframe (1-3,
+words 3-10) is bit for bit another satellite's of the same TOW is the
+other's cross-correlation when 18 dB weaker (`NavDec::dup_key`; with the
+moves' window off: J01 dropped at 56 s "(its data, 24 dB weaker)"); an LNAV
+orbit that isn't its system's (sqrt A outside 5100-5210 for GPS, 6400-6600
+for QZSS - the MEO's 5153.6, the QZO / GEO's 6493.4) isn't stored and its
+channel is dropped (`NavDec::foreign_orbit`; with both off: at 68 s). The
+strong-satellite scenes (Auckland and Tokyo, one satellite of every system
+at 52-57 dB-Hz): "suspicious" at most (3 satellites over 53 dB-Hz, the weak
+in-band signal) at every `cpu`.
+
 **GPS alone: the pull-in refine** (the GPS regression with every other
 system off, before / after; FL = channels left at >= 33 dB-Hz without a
 phase lock at the scene's end):

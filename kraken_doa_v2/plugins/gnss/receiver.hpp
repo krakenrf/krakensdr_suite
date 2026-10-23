@@ -187,6 +187,10 @@ struct Channel {
     double low_ms = 0;             // ms with C/N0 under the lock limit
     int64_t locked_ms = 0;         // consecutive ms in phase lock (a geostationary satellite: for weeks)
     uint64_t xc_ep0 = 0;           // a cross-correlation suspicion began (epoch), 0 = none
+    // ms of signal its cross-correlation window (3 s: a false lock happens at the acquisition)
+    // starts from - the start, and every move of its carrier by the false-lock watchdog (a move
+    // can land it on a strong satellite's line: QZSS J01 on GPS G05, 80 Hz off it when found)
+    uint64_t xc_from_ms = 0;
     // codes not of the C/A family: the strongest other signal's predicted cross-correlation
     // into this channel (dB-Hz, from xc_power), worked out every 100 ms while young
     double xc_pred = -99;

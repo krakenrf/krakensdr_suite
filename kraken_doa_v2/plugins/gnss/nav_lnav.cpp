@@ -6,9 +6,11 @@
 #include "navdec.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <deque>
+#include <map>
 
 namespace gnss {
 
@@ -600,12 +602,13 @@ private:
         IonoUtc qz;
         const bool gps = sat_sys(key) == Sys::GPS;
         IonoUtc& iu = gps ? ctx->iu : qz;
+        if (sfid >= 1 && sfid <= 3) dup_check(sfid, tw, d);
         const int id = lnav_subframe(d, &eph_new_, &iu, &tow, &alert);
         if (id == 4 || id == 5)
             for (LnavPageFn fn : page_hooks()[static_cast<size_t>(sat_sys(key))]) fn(d, key, ctx);
         if (id == 4 && iu.utc) note_leap(ctx->tr, iu.dtls, key, gps ? 3 : 2);   // (QZSS's: another system's)
         if (id == 1 && eph_new_.week10 >= 0) week_ = 2048 + eph_new_.week10;   // weeks 2048.. = 2019-04-07 .. 2038
-        if (id >= 1 && id <= 3 && eph_new_.complete()) {
+        if (id >= 1 && id <= 3 && eph_new_.complete() && !foreign(eph_new_.sqrta)) {
             LnavEph n = eph_new_;
             n.prn = sat_num(key);
             auto it = ctx->eph.find(key);
@@ -631,6 +634,40 @@ private:
             ctx->eph[key] = eph;
         }
         last_frame_t = ctx->host_t;
+    }
+
+    // subframes 1-3 (the satellite's own clock and orbit) bit for bit those of another
+    // satellite at the same TOW: one of the two channels is the other's cross-correlation - a
+    // carrier that the false-lock watchdog moved onto a strong satellite's line (+995 / +994 Hz:
+    // QZSS J01 on GPS G05 at 57 dB-Hz, 26 dB weaker) passed the acquisition's check and decoded
+    // its data as its own. dup_key for the receiver (the weaker one dropped)
+    struct DupState {
+        std::map<int, std::pair<int, std::array<uint32_t, 8>>> sf[3];   // key -> (TOW count, words 3-10)
+    };
+    void dup_check(int sfid, int tw, const uint32_t d[10]) {
+        DupState& s = ctx->state<DupState>();
+        std::array<uint32_t, 8> w;
+        for (int i = 0; i < 8; i++) w[static_cast<size_t>(i)] = d[i + 2];
+        auto& m = s.sf[sfid - 1];
+        for (const auto& [k, v] : m)
+            if (k != key && v.first == tw && v.second == w) dup_key = k;
+        m[key] = {tw, w};
+    }
+    // an orbit the satellite's system doesn't fly (sqrt A, m^1/2: GPS MEO 5153.6, QZSS
+    // 6493.4 - QZO and GEO): another satellite's data, read through a cross-correlation.
+    // Not stored; foreign_orbit for the receiver (once)
+    bool foreign(double sqrta) {
+        const bool qz = sat_sys(key) == Sys::QZSS;
+        const double lo = qz ? 6400 : 5100, hi = qz ? 6600 : 5210;
+        if (sqrta >= lo && sqrta <= hi) return false;
+        if (!foreign_orbit) {
+            char b[200];
+            snprintf(b, sizeof b, "%s: ephemeris not used - its orbit (sqrt A %.1f) is not a %s orbit (another satellite's data: a cross-correlation?)",
+                     sat_name(key).c_str(), sqrta, qz ? "QZSS" : "GPS");
+            ctx->notes.push_back(b);
+        }
+        foreign_orbit = true;
+        return true;
     }
 
     // QZSS's 6 health bits (IS-QZSS-PNT-006 4.1.2.3 (4), Tables 4.1.2-5-1 / -2): the L1

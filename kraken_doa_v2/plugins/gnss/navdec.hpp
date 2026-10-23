@@ -225,6 +225,12 @@ public:
     double last_jump_s = 0;
     double last_frame_t = -1;                   // Host time of the last good frame
     int eph_mismatch = 0;                       // ephemeris changed without a new issue of data
+    // its data is another satellite's - one of the two is the other's cross-correlation (a
+    // strong satellite's code read through a weaker one's carries its data): dup_key = that
+    // satellite (its clock / orbit subframe at the same time, bit for bit), foreign_orbit = an
+    // orbit its own system doesn't fly. The receiver drops the weaker channel / this one
+    int dup_key = 0;
+    bool foreign_orbit = false;
     // navigation-message authentication (Galileo OSNMA, QZSS QZNMA): 0 = none / not
     // yet, +1 = its data authenticated, -1 = a check failed (a strong spoofing sign);
     // auth_by names the scheme ("OSNMA") for the facts
