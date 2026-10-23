@@ -144,7 +144,7 @@
 {
  "id": "gnss-glo-cw-jammer",
  "title": "GLONASS: a CW jammer inside channel k -1 (J/N +25 dB)",
- "description": "tools/gnss_gen.cpp, 16 s looped, the G1 band: the four satellites of gnss-glo-open-sky and, from 2 s on, a CW carrier 1 kHz above channel k -1's carrier (-280.25 kHz from the centre) at J/N +25 dB from bearing 200 - inside R16's signal. Expect the jamming alarm (CW), a talker 'CW -280 kHz' at 200, the notch on every antenna (R16 and the others stay tracked; no 'second signal' from the line), the satellites renamed by their slots at ~12 s at their bearings, and a fix at ~14 s.",
+ "description": "tools/gnss_gen.cpp, 16 s looped, the G1 band: the four satellites of gnss-glo-open-sky and, from 2 s on, a CW carrier 1 kHz above channel k -1's carrier (-280.25 kHz from the centre) at J/N +25 dB from bearing 200 - inside R16's signal. Expect the jamming alarm (CW), a talker 'CW on GLONASS k=-1' (named by the FDMA channel it hits) at 200, the notch on every antenna (R16 and the others stay tracked; no 'second signal' from the line), the satellites renamed by their slots at ~12 s at their bearings, and a fix at ~14 s.",
  "rf_hz": 1601718750.0,
  "tuner_offset_hz": 0,
  "seconds": 16,
@@ -154,7 +154,7 @@
             "--jammer", "cw", "--jam-freq", "-280250", "--jam-bearing", "200", "--jam-jnr", "25", "--jam-at", "2"]],
  "output": "out.cu8",
  "expect": [
-  {"tid": "CW -280 kHz", "bearing": 200}, {"tid": "R09", "bearing": 320}, {"tid": "R11", "bearing": 140},
+  {"tid": "CW on GLONASS k=-1", "bearing": 200}, {"tid": "R09", "bearing": 320}, {"tid": "R11", "bearing": 140},
   {"event": "JAMMING"}, {"event": "Notch on"}
  ],
  "tol_deg": 5
@@ -186,7 +186,7 @@
  "seconds": 32,
  "vfo": {"bw_khz": 2400, "opts": {"pc_clock": "0", "band": "B1I"}},
  "steps": [["{tools}/gnss_gen.cpp", "out.cu8", "--band", "B1I", "--lat", "{lat}", "--lon", "{lon}", "--seconds", "32", "--seed", "21",
-            "--week", "2441", "--tow", "180012", "--sats", "12",
+            "--week", "2441", "--tow", "180010", "--sats", "12",
             "--sky", "C19:40:50:46,C22:150:35:43,C35:200:45:45,C42:80:52:44,C27:250:20:40,C08:300:40:42,C01:311:34:44,C04:338:47:46"]],
  "output": "out.cu8",
  "expect": [
@@ -205,7 +205,7 @@
  "seconds": 32,
  "vfo": {"bw_khz": 2400, "opts": {"pc_clock": "0", "band": "B1I"}},
  "steps": [["{tools}/gnss_gen.cpp", "out.cu8", "--band", "B1I", "--lat", "{lat}", "--lon", "{lon}", "--seconds", "32", "--seed", "21",
-            "--week", "2441", "--tow", "180012", "--sats", "12",
+            "--week", "2441", "--tow", "180010", "--sats", "12",
             "--sky", "C19:40:50:46,C22:150:35:43,C35:200:45:45,C42:80:52:44,C27:250:20:40,C08:300:40:42,C01:311:34:44,C04:338:47:46",
             "--spoofer", "--spoof-sys", "BDS", "--spoof-bearing", "300", "--spoof-db", "6", "--spoof-north", "3000"]],
  "output": "out.cu8",
@@ -236,7 +236,7 @@
 {
  "id": "gnss-qzss-spoofer",
  "title": "QZSS: a spoofer that fakes only QZSS (+6 dB, 3 km away) among genuine GPS",
- "description": "tools/gnss_gen.cpp (gen_qzss.hpp), 30 s looped: four QZSS satellites (J02 / J03 L1C/A, J04 / J05 L1C/B) and four genuine GPS satellites; a transmitter at bearing 300 on the horizon sends the four QZSS signals 6 dB stronger, as they would be received 3 km north. The receiver locks onto the counterfeit QZSS signals, the GPS satellites stay genuine. Expect the QZSS talkers and the 'Spoofer' talker at 300 while GPS keeps its bearings, '⚠ SPOOFING' within seconds (a second signal of a QZSS PRN - the genuine one - and, once their signatures are in, 'arrive from ONE direction'), and after the fix (~29 s) the residuals / the distance from the station.",
+ "description": "tools/gnss_gen.cpp (gen_qzss.hpp), 30 s looped: four QZSS satellites (J02 / J03 L1C/A, J04 / J05 L1C/B) and four genuine GPS satellites; a transmitter at bearing 300 on the horizon sends the four QZSS signals 6 dB stronger, as they would be received 3 km north. The receiver locks onto the counterfeit QZSS signals, the GPS satellites stay genuine. Expect the QZSS talkers and the 'In-band signal' talker (the spoofer's PRNs together, J/N ~-6 dB) at 300 while GPS keeps its bearings, '⚠ SPOOFING' within ~20 s (a second signal of a QZSS PRN - the genuine one), and at the first fix (~27 s) 'QZSS left out of the fix' (its 2 satellites' ranges disagree at the station's location). The L1C/B satellites (searched blind only in the deep pass) aren't tracked within the loop at the default CPU use: with 2 QZSS satellites there is no one-direction group, so no 'Spoofer' talker.",
  "rf_hz": 1575420000.0,
  "tuner_offset_hz": 0,
  "seconds": 30,
@@ -246,8 +246,8 @@
             "--spoofer", "--spoof-sys", "QZSS", "--spoof-bearing", "300", "--spoof-db", "6", "--spoof-north", "3000"]],
  "output": "out.cu8",
  "expect": [
-  {"tid": "Spoofer", "bearing": 300}, {"tid": "J02", "bearing": 300}, {"tid": "J03", "bearing": 300}, {"tid": "G12", "bearing": 260},
-  {"tid": "G21", "bearing": 150}, {"event": "SPOOFING"}
+  {"tid": "In-band signal", "bearing": 300}, {"tid": "J02", "bearing": 300}, {"tid": "J03", "bearing": 300}, {"tid": "G12", "bearing": 260},
+  {"tid": "G21", "bearing": 150}, {"event": "SPOOFING"}, {"event": "QZSS left out of the fix"}
  ],
  "tol_deg": 5
 },

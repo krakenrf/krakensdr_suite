@@ -172,6 +172,7 @@ private:
     std::vector<Held> held_;   // lines kept notched for a while after they were last seen
     std::string last_kind_, kind_cand_;
     int kind_n_ = 0;
+    bool jam_told_ = false;   // this interference's "⚠ JAMMING" event was sent
     double t_now_ = 0;
     double last_plot_ = -1e9;
     std::vector<float> plot_y_;

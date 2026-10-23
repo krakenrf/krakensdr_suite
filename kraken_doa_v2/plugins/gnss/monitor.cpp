@@ -64,6 +64,7 @@ void Monitor::reset() {
     floor_ = -1;
     since_ = last_seen_ = -1;
     last_kind_.clear();
+    jam_told_ = false;
     line_bins_.clear();
     line_R_.clear();
     pending_.clear();
@@ -560,22 +561,36 @@ void Monitor::evaluate() {
     } else {
         kind_n_ = 0;
     }
-    // events: start / end of the interference (DME: one event, below)
+    // events: start / end of the interference (DME: one event, below); "⚠ JAMMING" once per
+    // interference, when its J/N first reaches +10 dB - a jammer switched on inside the
+    // 0.25 s window was first seen weak ("narrowband, J/N +0.2 dB"), then only "Interference
+    // now CW, J/N +25.2 dB" followed (the debug playback's GLONASS CW entry, 1 run of 2)
     const std::string band = band_name();
     if (!s.kind.empty()) {
+        const bool jam = s.kind != DME_KIND && s.jn_db >= 10;
+        auto headline = [&](const char* what) {
+            char b[260];
+            snprintf(b, sizeof b, "%s in the %s: %s, J/N %+.1f dB%s%s", what, band.c_str(), s.kind.c_str(), s.jn_db,
+                     s.lines.empty() ? "" : (" (" + s.lines[0].id + ")").c_str(),
+                     s.saturated ? " - the receiver is SATURATED (lower the gain): the J/N is a lower bound" : "");
+            events.push_back(b);
+        };
         if (since_ < 0) {
             since_ = t_now_;
-            char b[260];
-            if (s.kind != DME_KIND)
-                snprintf(b, sizeof b, "%s in the %s: %s, J/N %+.1f dB%s%s", s.jn_db >= 10 ? "⚠ JAMMING" : "Interference", band.c_str(),
-                         s.kind.c_str(), s.jn_db, s.lines.empty() ? "" : (" (" + s.lines[0].id + ")").c_str(),
-                         s.saturated ? " - the receiver is SATURATED (lower the gain): the J/N is a lower bound" : "");
-            else
+            if (s.kind != DME_KIND) {
+                headline(jam ? "⚠ JAMMING" : "Interference");
+            } else {
+                char b[260];
                 snprintf(b, sizeof b, "Interference in the %s: DME/TACAN pulses (%c channel%s %s: pairs %d us apart, ~%.0f pairs / s, up to "
                                       "%+.0f dB, J/N %+.1f dB averaged) - aeronautical replies, not a jammer",
                          band.c_str(), s.dme_mode, s.dmes.size() > 1 ? "s" : "", dme_carriers(s).c_str(), s.dme_mode == 'X' ? 12 : 30,
                          s.dme_rate, s.dme_peak_db, s.jn_db);
-            events.push_back(b);
+                events.push_back(b);
+            }
+            jam_told_ = jam;
+        } else if (jam && !jam_told_) {
+            headline("⚠ JAMMING");
+            jam_told_ = true;
         } else if (s.kind != last_kind_ && !last_kind_.empty()) {
             events.push_back("Interference now " + s.kind + fmt(", J/N %+.1f dB", s.jn_db));
         }
@@ -585,6 +600,7 @@ void Monitor::evaluate() {
         events.push_back(fmt("Interference ended after %.0f s", last_seen_ - since_));
         since_ = -1;
         last_kind_.clear();
+        jam_told_ = false;
     }
     // (DME beside a CW line - the kind is the line's: the pulses told once on their own)
     if (dme) {
