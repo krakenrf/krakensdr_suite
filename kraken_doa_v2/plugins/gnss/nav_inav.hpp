@@ -17,6 +17,7 @@
 
 #include <array>
 #include <cstdint>
+#include <deque>
 #include <map>
 #include <memory>
 #include <string>
@@ -139,6 +140,13 @@ struct OsnmaState {
     int64_t keys_prev = -1;               // the engine's verified TESLA keys at the last tick ...
     double key_t = -1e9;                  // ... when that count last grew (a key arrived) ...
     double key_run_t = -1e9;              // ... and since when keys keep arriving (gaps < KEY_GAP_S)
+    // the engine's withheld / lost counters (Summary) at each of the last sub-frames processed: the
+    // window of the "withheld" test
+    struct SfMark {
+        int64_t osn = 0, held = 0, lost = 0;
+        std::array<int64_t, 15> slot{};
+    };
+    std::deque<SfMark> sf_marks;
     double repeat_note_t = -1e9;          // the last "still broadcast" note
     bool nmt_noted = false;
     // a DSM-PKR whose Merkle proof matches none of the roots: a tree this receiver doesn't know (the

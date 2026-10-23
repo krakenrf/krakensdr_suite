@@ -1111,6 +1111,13 @@ constexpr double STRIP_SURE_S = 600;   // ... of weight 2 once it has been gone 
 // satellites sending it hand over - Galmon December 2023 / July 2025 logs: 7 such gaps of 60-90 s)
 constexpr int STRIP_SFS = 5;
 constexpr double KEY_GAP_S = 120;      // TESLA keys verified with no longer gaps: the MACKs arrive
+// "withheld": of the satellite sub-frames with OSNMA in the last WITHHELD_SFS processed, at least
+// WITHHELD_MIN and WITHHELD_FRAC had a page that came (CRC-valid) with its OSNMA field zero. The
+// TESLA key is the same on every satellite: stopping it means withholding on all of them (one page
+// zeroed everywhere: 38 of 38 in 5 min); genuine broadcasts (Galmon July 2025): at most 8 of 40 -
+// satellites taking up OSNMA, page 1 - otherwise ~0.5 %, spread over the pages
+constexpr int WITHHELD_SFS = 10, WITHHELD_MIN = 6;
+constexpr double WITHHELD_FRAC = 0.5;
 
 void osnma_tick(NavCtx& ctx, bool galileo, std::vector<std::pair<std::string, std::string>>* facts) {
     using namespace osnma;
@@ -1169,7 +1176,7 @@ void osnma_tick(NavCtx& ctx, bool galileo, std::vector<std::pair<std::string, st
             const int k = ev.blame ? ev.blame : ev.svid;
             // weight 3, every one: genuine broadcasts gave none in 430,000 tags (Galmon December 2023 +
             // July 2025, an independent verifier and OSNMAlib agreeing - the 11 "failures" were the
-            // station's log putting the last page's OSNMA field into page 8's record, README)
+            // station's log filing page 15 as page 8: word type 16, sent in both, names no time, README)
             hold("osnma_fail", k ? sat_key(Sys::GAL, k) : 0, 3, "OSNMA: " + ev.text, HOLD_FAIL_S, false);
             break;
         }
@@ -1237,7 +1244,9 @@ void osnma_tick(NavCtx& ctx, bool galileo, std::vector<std::pair<std::string, st
     // "OSNMA absent": a sign (2) only with a usable receiver time (time_level 0: nothing can
     // authenticate - not the signal's fault), Galileo pages being processed and OSNMA usable:
     //  - broadcast, its chain in force, TESLA keys verified all along (the MACKs complete enough to
-    //    check tags: pages lost - weak signals, a station log's gaps - can't make keys), but no
+    //    check tags: pages lost - weak signals, a station log's gaps - can't make keys) OR pages
+    //    arriving with their OSNMA field withheld (a spoofer zeroing the key's last page stops the keys
+    //    and, with the DSM's last byte, the DSM-KROOT: "stale" excuses nothing then), but no
     //    satellite authenticated for ABSENT_*_S (a cold start's first tags and every new IODnav take
     //    a minute or two: no alarm then - slow MAC only, with the receiver clock 15-165 s off, counts
     //    ADKD 12)
@@ -1251,7 +1260,26 @@ void osnma_tick(NavCtx& ctx, bool galileo, std::vector<std::pair<std::string, st
         os.sf_prev = s.last_sf;
         os.sf_t = now;
         os.no_osnma_sfs = s.sv_osnma == 0 ? os.no_osnma_sfs + 1 : 0;
+        os.sf_marks.push_back({s.sf_osnma, s.sf_withheld, s.sf_lost, s.withheld_slot});
+        while (static_cast<int>(os.sf_marks.size()) > WITHHELD_SFS + 1) os.sf_marks.pop_front();
     }
+    // OSNMA fields WITHHELD (pages received with their field zero) - unlike pages lost to a weak signal
+    // they stop the keys / the DSM-KROOT on purpose, so neither "no keys" nor "stale" excuses them
+    int64_t w_osn = 0, w_held = 0, w_lost = 0;
+    int w_page = 0;
+    if (os.sf_marks.size() >= 2) {
+        const OsnmaState::SfMark &a = os.sf_marks.front(), &b = os.sf_marks.back();
+        w_osn = b.osn - a.osn;
+        w_held = b.held - a.held;
+        w_lost = b.lost - a.lost;
+        int64_t most = 0;
+        for (int j = 0; j < 15; j++)
+            if (b.slot[j] - a.slot[j] > most) {
+                most = b.slot[j] - a.slot[j];
+                w_page = j + 1;
+            }
+    }
+    const bool withheld = w_held >= WITHHELD_MIN && static_cast<double>(w_held) >= WITHHELD_FRAC * static_cast<double>(w_osn);
     if (s.chain && s.sv_osnma > 0) {
         if (os.chain_t < 0) os.chain_t = now;
     } else if (s.sv_osnma > 0) {
@@ -1259,14 +1287,19 @@ void osnma_tick(NavCtx& ctx, bool galileo, std::vector<std::pair<std::string, st
     }
     if (s.sv_osnma > 0 && (s.chain || n_auth)) os.seen_t = now;
     const bool flowing = now - os.sf_t <= 90;
-    if (galileo && flowing && !s.dont_use && !s.alert && !s.nma_stale && s.time_level >= 1) {
+    if (galileo && flowing && !s.dont_use && !s.alert && (!s.nma_stale || withheld) && s.time_level >= 1) {
         const double since = std::max({os.chain_t, os.auth_t, os.key_run_t});
         const double grace = s.time_level >= 2 ? ABSENT_ALL_S : ABSENT_SLOW_S;
         const bool keys = now - os.key_t <= KEY_GAP_S;
-        char b[200];
-        if (s.sv_osnma > 0 && os.chain_t >= 0 && keys && !n_auth && now - since >= grace) {
-            snprintf(b, sizeof b, "Galileo OSNMA is broadcast with its key chain in force, but no satellite's data has authenticated for %.0f min (stripped / forged?)",
-                     (now - since) / 60);
+        char b[260];
+        if (s.sv_osnma > 0 && os.chain_t >= 0 && (keys || withheld) && !n_auth && now - since >= grace) {
+            if (withheld && !keys)
+                snprintf(b, sizeof b, "Galileo OSNMA is broadcast with its key chain in force, but pages arrive with their OSNMA field withheld (zero; "
+                                      "%lld of %lld satellite sub-frames in %d min, mostly page %d) and no satellite's data has authenticated for %.0f min (forged?)",
+                         static_cast<long long>(w_held), static_cast<long long>(w_osn), WITHHELD_SFS / 2, w_page, (now - since) / 60);
+            else
+                snprintf(b, sizeof b, "Galileo OSNMA is broadcast with its key chain in force, but no satellite's data has authenticated for %.0f min (stripped / forged?)",
+                         (now - since) / 60);
             ctx.hints.push_back({"osnma_absent", 0, 2, b});
         } else if (s.sv_osnma == 0 && os.no_osnma_sfs >= STRIP_SFS && now - os.seen_t <= SEEN_KEEP_S) {
             // (a sign only after STRIP_SURE_S: on 2025-07-08 every satellite really sent zeros in
@@ -1297,6 +1330,12 @@ void osnma_tick(NavCtx& ctx, bool galileo, std::vector<std::pair<std::string, st
             char b[96];
             snprintf(b, sizeof b, "%lld verified, %lld failed", static_cast<long long>(s.tags_ok), static_cast<long long>(s.tags_fail));
             facts->push_back({"OSNMA tags", b});
+        }
+        if (withheld) {
+            char b[160];
+            snprintf(b, sizeof b, "⚠ %lld of %lld satellite sub-frames in %d min with a page's OSNMA field zero (mostly page %d; pages lost in %lld)",
+                     static_cast<long long>(w_held), static_cast<long long>(w_osn), WITHHELD_SFS / 2, w_page, static_cast<long long>(w_lost));
+            facts->push_back({"OSNMA withheld", b});
         }
     }
 }

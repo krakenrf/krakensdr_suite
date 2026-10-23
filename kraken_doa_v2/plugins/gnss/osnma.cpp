@@ -267,7 +267,7 @@ std::string gst_txt(int64_t t) {
 enum Cnt : int {
     C_pages, C_pages_dummy, C_pages_late, C_pages_time_dropped, C_pages_misaligned, C_pages_bad_svid, C_pages_future,
     C_gst_words, C_gst_mismatch, C_gst_rx_fail,
-    C_sf_osnma, C_sf_incomplete, C_sf_no_osnma, C_hdr_disagree,
+    C_sf_osnma, C_sf_incomplete, C_sf_no_osnma, C_sf_withheld, C_sf_lost, C_hdr_disagree,
     C_dsm_blocks, C_dsm_changed, C_dsm_timeout, C_dsm_fail_repeat,
     C_pkr_ok, C_pkr_pdp_ok, C_pkr_pdp_bad, C_pkr_fail, C_pkr_rejected,
     C_kroot_ok, C_kroot_pdk_ok, C_kroot_pdk_bad, C_kroot_fail, C_kroot_wait, C_kroot_rejected, C_kroot_repeat,
@@ -283,7 +283,8 @@ enum Cnt : int {
 const char* const CNT_NAME[C_N] = {
     "pages", "pages_dummy", "pages_late", "pages_time_dropped", "pages_misaligned", "pages_bad_svid", "pages_far_ahead",
     "gst_words", "gst_word_vs_page_time_mismatch", "gst_rx_check_failed",
-    "subframes_osnma", "subframes_incomplete", "subframes_no_osnma", "nma_header_disagreement",
+    "subframes_osnma", "subframes_incomplete", "subframes_no_osnma", "subframes_osnma_withheld", "subframes_pages_lost",
+    "nma_header_disagreement",
     "dsm_blocks", "dsm_content_changed", "dsm_timeout", "dsm_failed_still_broadcast",
     "dsm_pkr_ok", "dsm_pkr_pdp_ok", "dsm_pkr_pdp_bad", "dsm_pkr_fail", "dsm_pkr_rejected",
     "dsm_kroot_ok", "dsm_kroot_pdk_ok", "dsm_kroot_pdk_bad", "dsm_kroot_fail", "dsm_kroot_waiting_pk",
@@ -319,6 +320,7 @@ struct RootSt { MerkleRoot r; bool live = true; };
 
 struct SvBuf {
     uint16_t seen = 0, osn = 0;                      // pages received / with a non-zero OSNMA field
+    uint16_t dummy = 0;                              // ... received as the dummy message (no OSNMA by design)
     uint8_t whave = 0;
     int level = 2;                                   // lowest time-synchronisation level of its pages
     uint8_t f[15][5];
@@ -413,6 +415,7 @@ struct Engine::Impl {
     double last_offset = NAN;
     int sv_osnma = 0;
     int64_t last_sf = -1;
+    std::array<int64_t, 15> withheld_slot{};       // withheld OSNMA fields by page (1-15 = index + 1)
     bool stale_rep = false;
     uint16_t nokey_told = 0;
     int du_told = -1, nmt_told = -1;
@@ -602,6 +605,7 @@ struct Engine::Impl {
         const int wt = p.word[0] >> 2;
         if (wt == 63) {
             cnt[C_pages_dummy]++;                // I/NAV dummy message: no OSNMA ([SIS] 2)
+            s.dummy = static_cast<uint16_t>(s.dummy | (1u << j));
         } else {
             gst_check(wt, p.word.data(), t, has_rx, off);
             const int ws = wt_slot(wt);
@@ -686,6 +690,17 @@ struct Engine::Impl {
             if (!s.osn) { cnt[C_sf_no_osnma]++; continue; }
             const bool complete = s.osn == 0x7FFF;
             cnt[complete ? C_sf_osnma : C_sf_incomplete]++;
+            // a page missing from the OSNMA field: never received (lost - a weak signal, a gap) or
+            // received with its CRC but a zero field while the satellite sends OSNMA (WITHHELD - not
+            // the signal's fault; genuine broadcasts: 0.5 % of sub-frames, spread over the pages)
+            const uint16_t miss = static_cast<uint16_t>(0x7FFF & ~s.osn);
+            const uint16_t held = static_cast<uint16_t>(miss & s.seen & ~s.dummy);
+            if (held) {
+                cnt[C_sf_withheld]++;
+                for (int j = 0; j < 15; j++)
+                    if ((held >> j) & 1u) withheld_slot[j]++;
+            }
+            if (miss & ~s.seen) cnt[C_sf_lost]++;
             if (!complete && !cfg.partial_subframes) continue;
             use[sv] = true;
             nos++;
@@ -1712,6 +1727,10 @@ struct Engine::Impl {
         s.dont_use = du_active;
         s.nma_stale = last_sf >= 0 && nma_stale(last_sf);
         s.sv_osnma = sv_osnma;
+        s.sf_osnma = cnt[C_sf_osnma] + cnt[C_sf_incomplete];
+        s.sf_withheld = cnt[C_sf_withheld];
+        s.sf_lost = cnt[C_sf_lost];
+        s.withheld_slot = withheld_slot;
         for (int sv = 1; sv <= MAX_SVID; sv++)
             if (authenticated(sv, 0, nullptr, last_sf, 600)) s.sv_auth++;
         s.last_sf = last_sf;

@@ -166,6 +166,11 @@ struct Summary {
     int sv_osnma = 0;                        // satellites with OSNMA in the newest processed sub-frame
     int sv_auth = 0;                         // satellites with ADKD 0 data authenticated in the last 10 min
     int64_t last_sf = -1;                    // newest processed sub-frame
+    // satellite sub-frames with OSNMA processed so far, of them with a page's OSNMA field WITHHELD
+    // (the page received - CRC-valid, not the dummy message - but its field zero) / with a page LOST
+    // (not received); the withheld fields by page index (0 = page 1)
+    int64_t sf_osnma = 0, sf_withheld = 0, sf_lost = 0;
+    std::array<int64_t, 15> withheld_slot{};
     int64_t tags_ok = 0, tags_fail = 0, keys_ok = 0, keys_fail = 0;
     int64_t macseq_fail = 0, kroot_ok = 0, kroot_fail = 0, pkr_ok = 0, pkr_fail = 0;
 };
