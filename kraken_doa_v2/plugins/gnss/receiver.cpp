@@ -654,7 +654,7 @@ void Receiver::cov_update() {
     excess_ = std::max(0.0, tr / m - noise_);
     // (capped as the monitor's JN_MAX: an ADC saturated by one signal has no noise left - +108 dB was read)
     coh_jn_db_ = std::min(60.0, 10 * std::log10(std::max(1e-6, (lam[static_cast<size_t>(m - 1)] - noise_) / (m * noise_))));
-    // power inversion: on above +3 dB coherent J/N for 0.5 s, off under -3 dB for 2 s
+    // power inversion: on above +3 dB coherent J/N for 1 s, off under -3 dB for 2 s
     if (coh_jn_db_ > 3) {
         pi_on_ += 0.25;
         pi_off_ = 0;

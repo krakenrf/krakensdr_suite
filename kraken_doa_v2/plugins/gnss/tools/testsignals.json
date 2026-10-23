@@ -2,7 +2,7 @@
 {
  "id": "gnss-open-sky",
  "title": "GPS: nine satellites, a position fix",
- "description": "tools/gps_gen.cpp, 26 s looped: nine GPS L1 C/A satellites with real LNAV data (ephemeris, clock, ionosphere / UTC, parity) placed at known directions from the station (G02 az 20 el 10, G05 40/60, G12 100/35, G14 135/75, G17 160/20, G21 210/45, G25 260/25, G29 300/55, G31 340/15), 39-47 dB-Hz, the receiver's oscillator +0.3 ppm. Expect every satellite acquired within ~3 s, a talker per satellite at its bearing (array-relative = 360 - azimuth; G14 near the zenith has none worth checking), and a 3D fix at the station's location after ~22 s (subframes 1-3 = the ephemeris). No jamming, no spoofing. The loop restarts GPS time: every satellite is lost and found again within a second.",
+ "description": "tools/gnss_gen.cpp, 26 s looped: nine GPS L1 C/A satellites with real LNAV data (ephemeris, clock, ionosphere / UTC, parity) placed at known directions from the station (G02 az 20 el 10, G05 40/60, G12 100/35, G14 135/75, G17 160/20, G21 210/45, G25 260/25, G29 300/55, G31 340/15), 39-47 dB-Hz, the receiver's oscillator +0.3 ppm. Expect every satellite acquired within ~3 s, a talker per satellite at its bearing (array-relative = 360 - azimuth; G14 near the zenith has none worth checking), and a 3D fix at the station's location after ~22 s (subframes 1-3 = the ephemeris). No jamming, no spoofing. The loop restarts GPS time: every satellite is lost and found again within a second.",
  "rf_hz": 1575420000.0,
  "tuner_offset_hz": 0,
  "seconds": 26,
@@ -72,7 +72,7 @@
 {
  "id": "gnss-cw-jammer",
  "title": "GPS: a CW jammer (+150 kHz, J/N +25 dB)",
- "description": "tools/gps_gen.cpp, 10 s looped: six satellites and, from 2 s on, a CW carrier 150 kHz above L1 at J/N +25 dB from bearing 120. Expect the jamming alarm (CW), a talker 'CW +150 kHz' at 120 (its own covariance from every antenna's spectrum bin), the notch on every antenna (the satellites stay tracked), and the satellites' bearings.",
+ "description": "tools/gnss_gen.cpp, 10 s looped: six satellites and, from 2 s on, a CW carrier 150 kHz above L1 at J/N +25 dB from bearing 120. Expect the jamming alarm (CW), a talker 'CW +150 kHz' at 120 (its own covariance from every antenna's spectrum bin), the notch on every antenna (the satellites stay tracked), and the satellites' bearings.",
  "rf_hz": 1575420000.0,
  "tuner_offset_hz": 0,
  "seconds": 10,
@@ -90,7 +90,7 @@
 {
  "id": "gnss-chirp-jammer",
  "title": "GPS: a swept (chirp) jammer, J/N +20 dB",
- "description": "tools/gps_gen.cpp, 10 s looped: six satellites and, from 2 s on, a 'personal privacy device'-type jammer sweeping 16 MHz every 9 us through the band, J/N +20 dB from bearing 230. Expect the jamming alarm (swept, every 9.0 us), a talker 'Jammer' at 230, anti-jam on (the array's power-inversion null: the satellites stay tracked) and the satellites' bearings, still measured under the jammer (whitened). G12 and G17, 30 deg either side of the jammer and inside this small array's beam around it, come out a few degrees towards it (README: Limits) - they are not checked.",
+ "description": "tools/gnss_gen.cpp, 10 s looped: six satellites and, from 2 s on, a 'personal privacy device'-type jammer sweeping 16 MHz every 9 us through the band, J/N +20 dB from bearing 230. Expect the jamming alarm (swept, every 9.0 us), a talker 'Jammer' at 230, anti-jam on (the array's power-inversion null: the satellites stay tracked) and the satellites' bearings, still measured under the jammer (whitened). G12 and G17, 30 deg either side of the jammer and inside this small array's beam around it, come out a few degrees towards it (README: Limits) - they are not checked.",
  "rf_hz": 1575420000.0,
  "tuner_offset_hz": 0,
  "seconds": 10,
@@ -108,7 +108,7 @@
 {
  "id": "gnss-spoofer",
  "title": "GPS: a spoofer on the ground (+6 dB, a position 3 km away)",
- "description": "tools/gps_gen.cpp, 26 s looped: the nine satellites of gps-open-sky, and a transmitter at bearing 300 (on the horizon) sending every one of their PRNs 6 dB stronger, as they would be received 3 km north of the station. The receiver locks onto the counterfeit signals. Expect within seconds '⚠ SPOOFING SIGN: ... arrive from ONE direction' (every PRN's spatial signature alike - a test that needs neither the array's geometry nor its calibration), the 'Spoofer' talker and every satellite at 300, a second signal of a PRN (the genuine one), uniform C/N0, a weak coherent in-band signal from 300, and after the fix (~22 s) 'the fix is 3.0 km from the station's location'.",
+ "description": "tools/gnss_gen.cpp, 26 s looped: the nine satellites of gnss-open-sky, and a transmitter at bearing 300 (on the horizon) sending every one of their PRNs 6 dB stronger, as they would be received 3 km north of the station. The receiver locks onto the counterfeit signals. Expect within seconds '⚠ SPOOFING SIGN: ... arrive from ONE direction' (every PRN's spatial signature alike - a test that needs neither the array's geometry nor its calibration), the 'Spoofer' talker and every satellite at 300, a second signal of a PRN (the genuine one), uniform C/N0, a weak coherent in-band signal from 300, and after the fix (~22 s) 'the fix is 3.0 km from the station's location'.",
  "rf_hz": 1575420000.0,
  "tuner_offset_hz": 0,
  "seconds": 26,
