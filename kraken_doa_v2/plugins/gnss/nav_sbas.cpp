@@ -1112,6 +1112,7 @@ private:
         case 12: {
             decode(m, &g.u);
             g.utc = true;
+            note_leap(ctx->tr, g.u.dtls, key, 2);
             break;
         }
         case 17: {

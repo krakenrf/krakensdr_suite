@@ -730,7 +730,35 @@ private:
         rx_.aid = a;
     }
 
+    // an unambiguous GPS week for the 10-bit LNAV / NavIC L5 weeks (gnss::week_near; D6 of the
+    // real-data check: a 2013 recording was dated 2032 - the 2019-2038 era is assumed without one):
+    // a system whose week is unambiguous - Galileo's 12 bits, BeiDou's 13, GLONASS's date - else
+    // this PC's clock while it is trusted (pc_clock)
+    void update_full_week() {
+        int w = -1;
+        for (const auto& c : rx_.ch) {
+            if (c.st != gnss::ChState::TRACK || !c.nav) continue;
+            const gnss::Sys s = c.sys();
+            if (s != gnss::Sys::GAL && s != gnss::Sys::BDS && s != gnss::Sys::GLO) continue;
+            const int g = c.nav->gps_week();
+            if (g > 0) {
+                w = g;
+                break;
+            }
+        }
+        gnss::TimeRefs& tr = rx_.ctx.tr;
+        tr.full_week = w;
+        tr.full_week_pc = false;
+        if (w < 0 && pc_clock_) {
+            const double u = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
+            const int leap = tr.leap_known ? tr.leap : gnss::LEAP_DEFAULT;
+            tr.full_week = static_cast<int>((u - 315964800.0 + leap) / gnss::WEEK_S);
+            tr.full_week_pc = true;
+        }
+    }
+
     void pvt() {
+        update_full_week();
         update_aid();
         // a common receive instant: the earliest epoch still to come
         double nr = 1e300;

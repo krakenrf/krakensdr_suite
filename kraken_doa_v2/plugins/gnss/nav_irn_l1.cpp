@@ -378,9 +378,8 @@ private:
                         ctx->tr.irgp_a0 = m.a0g[i];
                         ctx->tr.irgp_a1 = m.a1g[i];
                     }
-                if (!ctx->tr.leap_known && m.dtls > 0 && m.dtls < 64) {
-                    ctx->tr.leap = m.dtls;
-                    ctx->tr.leap_known = true;
+                if (m.dtls > 0 && m.dtls < 64) {
+                    note_leap(ctx->tr, m.dtls, key, 2);
                 }
             }
         }

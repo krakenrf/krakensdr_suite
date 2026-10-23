@@ -214,10 +214,8 @@ private:
             page_ = cnav2_sf3_page(sf3, &prn);
             Cnav2Utc u;
             // UTC page (GPS 1; QZSS 1 / 61 - UTC(NICT), Japan-area ionosphere): the leap seconds
-            if ((page_ == 1 || (sys == Sys::QZSS && page_ == 61)) && cnav2_sf3p1_decode(sf3, &u) && !ctx->tr.leap_known && u.dtls > 0 &&
-                u.dtls < 64) {
-                ctx->tr.leap = u.dtls;
-                ctx->tr.leap_known = true;
+            if ((page_ == 1 || (sys == Sys::QZSS && page_ == 61)) && cnav2_sf3p1_decode(sf3, &u) && u.dtls > 0 && u.dtls < 64) {
+                note_leap(ctx->tr, u.dtls, key, sys == Sys::GPS ? 3 : 2);
             }
         }
     }

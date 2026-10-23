@@ -765,10 +765,11 @@ private:
         if (words_.count(6)) {
             Utc u;
             int tw;
-            if (nav_inav_impl::decode_word6(words_[6].data(), &u, &tw) && !ctx->tr.leap_known && u.dtls > 0 && u.dtls < 60) {
-                ctx->tr.leap = u.dtls;
-                ctx->tr.leap_known = true;
-            }
+            // (only from a satellite whose word 5 says healthy: CTTC 2013's IOV satellites in test said 35)
+            Ephem h;
+            Iono io;
+            const bool healthy = words_.count(5) && nav_inav_impl::decode_word5(words_[5].data(), &h, &io) && h.e1b_hs == 0 && h.e1b_dvs == 0;
+            if (healthy && nav_inav_impl::decode_word6(words_[6].data(), &u, &tw) && u.dtls > 0 && u.dtls < 60) note_leap(ctx->tr, u.dtls, key, 2);
         }
         // GGTO (word 10) -> ctx->tr (the cross-system time check)
         if (words_.count(10)) {

@@ -115,9 +115,8 @@ void page(const uint32_t d[10], int key, NavCtx* ctx) {
     if (svid == 56 || svid == 61) {
         // UTC(NICT) - QZSST: the leap seconds (= GPS's: QZSST = GPST)
         const int dtls = sget(d, 241, 8);
-        if (!ctx->tr.leap_known && dtls > 0 && dtls < 64) {
-            ctx->tr.leap = dtls;
-            ctx->tr.leap_known = true;
+        if (dtls > 0 && dtls < 64) {
+            note_leap(ctx->tr, dtls, key, 2);
         }
         return;
     }

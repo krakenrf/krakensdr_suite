@@ -58,7 +58,49 @@ struct TimeRefs {
     // NavIC IRNSST - GPST (SPS ICD message type 26)
     bool irgp = false;
     double irgp_a0 = 0, irgp_a1 = 0;
+    // an unambiguous GPS week (-1 none) for the weeks sent mod 1024 (LNAV's 10 bits, NavIC's):
+    // a system's own - Galileo's 12-bit GST week, BeiDou's 13 bits, GLONASS's date - or, pc,
+    // this PC's clock (decoder.cpp, each second). Without one the 2019-2038 era is taken
+    int full_week = -1;
+    bool full_week_pc = false;
+    // the leap seconds' source (note_leap): 3 GPS's own UTC page, 2 another system's agreeing
+    // with a second satellite (a candidate until then), 0 none (LEAP_DEFAULT)
+    int leap_prio = 0;
+    int leap_cand = 0, leap_cand_key = 0;
 };
+
+// a GPS week known mod 1024 (2048 + the 10 bits) in the era of tr.full_week: the nearest to a
+// system's week, the latest not after this PC's (an old recording replayed keeps its date)
+inline int week_near(int week, const TimeRefs& tr) {
+    if (week < 0 || tr.full_week <= 0) return week;
+    if (tr.full_week_pc) return tr.full_week - (((tr.full_week - week) % 1024) + 1024) % 1024;
+    return week + 1024 * static_cast<int>(std::lround(static_cast<double>(tr.full_week - week) / 1024.0));
+}
+
+// a leap-second count (GPS - UTC, s) a satellite broadcast (key: the satellite, prio 3 = GPS's
+// UTC page, else 2): GPS's own is taken at once; another system's once a second satellite sends
+// the same (CTTC 2013: an unhealthy Galileo IOV satellite's word 6 said 35 - the truth 16 -
+// and was taken first-come: the UTC shown 19 s off)
+inline void note_leap(TimeRefs& tr, int dtls, int key, int prio) {
+    if (dtls <= 0 || dtls >= 64) return;
+    if (prio >= 3) {
+        tr.leap = dtls;
+        tr.leap_known = true;
+        tr.leap_prio = prio;
+        return;
+    }
+    if (tr.leap_known && tr.leap_prio >= prio) return;
+    if (tr.leap_cand_key != 0 && tr.leap_cand_key != key && tr.leap_cand == dtls) {
+        tr.leap = dtls;
+        tr.leap_known = true;
+        tr.leap_prio = prio;
+        return;
+    }
+    if (tr.leap_cand_key == 0 || tr.leap_cand != dtls) {
+        tr.leap_cand = dtls;
+        tr.leap_cand_key = key;
+    }
+}
 
 // Eph::k of an orbit without a GLONASS FDMA channel (every other system's, or
 // a GLONASS one whose k isn't known): matches no channel

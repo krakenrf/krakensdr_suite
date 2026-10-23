@@ -1015,8 +1015,7 @@ private:
                      static_cast<int>(sext(DTLSF, v[DTLSF])), phys(A0UTC, sext(A0UTC, v[A0UTC])) * 1e9);
             ctx->notes.push_back(b);
         }
-        ctx->tr.leap = dtls + 14;
-        ctx->tr.leap_known = true;
+        note_leap(ctx->tr, dtls + 14, key, 2);
     }
 };
 

@@ -489,7 +489,8 @@ public:
     }
     int sym_phase() const override { return sym_phase_; }
     int sym_epochs() const override { return SYM; }
-    int gps_week() const override { return week_; }
+    // (NavIC L5's 10-bit week: as LNAV's - TimeRefs::full_week)
+    int gps_week() const override { return week_near(week_, ctx->tr); }
     const char* state() const override {
         if (ctx->eph.count(key)) return "ephemeris";
         if (idle_ || (idle34_ && !frames)) return "no navigation data (idle)";
@@ -759,9 +760,8 @@ private:
             }
             // IRNSST is aligned with GPS time (5.7: 13 s ahead of UTC at its epoch, as GPS): its
             // leap-second count is GPS's (a GPS satellite's page 18 sets it the same)
-            if (!ctx->tr.leap_known && m.utc.dtls > 0 && m.utc.dtls < 64) {
-                ctx->tr.leap = m.utc.dtls;
-                ctx->tr.leap_known = true;
+            if (m.utc.dtls > 0 && m.utc.dtls < 64) {
+                note_leap(ctx->tr, m.utc.dtls, key, 2);
             }
         } else if (m.id == 11) {
             st.iono = true;

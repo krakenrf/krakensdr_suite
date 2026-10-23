@@ -478,9 +478,8 @@ private:
         switch (p.page) {
         case 1:
             // BDT - UTC (Table 7-20): GPS - UTC = BDT - UTC + 14 s
-            if (!ctx->tr.leap_known && p.dtls > 0 && p.dtls < 60) {
-                ctx->tr.leap = p.dtls + 14;
-                ctx->tr.leap_known = true;
+            if (p.dtls > 0 && p.dtls < 60) {
+                note_leap(ctx->tr, p.dtls + 14, key, 2);
             }
             // BDGIM for the fix (bdgim_corr.cpp), dated by this frame (BDT -> GPS time: +14 s)
             if (have_time_ && wn_ >= 0) {

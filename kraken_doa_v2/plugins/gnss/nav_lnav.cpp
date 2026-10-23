@@ -421,7 +421,8 @@ public:
     }
     int sym_phase() const override { return bit_phase_; }
     int sym_epochs() const override { return 20; }
-    int gps_week() const override { return week_; }
+    // (10 bits: in the era of another system's / the PC's week - TimeRefs::full_week - else 2019-2038)
+    int gps_week() const override { return week_near(week_, ctx->tr); }
     const char* state() const override {
         if (ctx->eph.count(key)) return "ephemeris";
         if (have_time_) return "frame sync";
@@ -451,6 +452,12 @@ private:
     uint64_t ms_ref_ = 0;
     double tow_ref_ = 0;
     int week_ = -1;
+    // the time's confirmation: the reference followed by a subframe that agreed; a jump waiting
+    // for the next subframe (its size, subframe, TOW and the time before it)
+    bool ref_ok_ = false, pend_jump_ = false;
+    double pend_dt_ = 0, pend_ts_ = 0, old_tow_ = 0;
+    int pend_sfid_ = 0;
+    uint64_t old_ms_ = 0;
     LnavEph eph_new_;               // being collected
 
     void nav_bit(uint8_t bit, bool ok, uint64_t start) {
@@ -492,6 +499,12 @@ private:
         const int sfid = static_cast<int>((d2 >> 2) & 7);
         const int tow = static_cast<int>(d2 >> 7);
         if (sfid < 1 || sfid > 5 || tow >= 100800) return;
+        // a data word whose first 8 bits happen to be the preamble (1 in 256 - every word passes
+        // parity: an offset of whole words keeps it): QZSS J04's first "subframe 3" began 7 words
+        // before the real TLM and said TOW 258 s -> a -259444 s "jump" (a replay finding) 6 s later.
+        // A real TLM / HOW: the subframe ID follows from the HOW's TOW count (frames start on the
+        // 30 s), and the HOW and the word before the TLM (word 10) end in their t bits' 00
+        if ((tow + 100799) % 5 + 1 != sfid || (prev != 0 && prev != 3) || ((w2 & 3) != 0 && (w2 & 3) != 3)) return;
         frame_ = true;
         sf_pos_ = s;
         sf_fail_ = 0;
@@ -539,19 +552,44 @@ private:
             const double run = tow_ref_ + static_cast<double>(ms_sf - ms_ref_) / 1000.0;
             const double pred = wrap_mod(run, WEEK_S);
             const double dt = wrap_week(ts - pred);
-            if (std::fabs(dt) > 0.0005) {
-                time_jumps++;
-                last_jump_s = dt;
-                char b[160];
-                snprintf(b, sizeof b, "%s: transmit time jumped %+.3f s (subframe %d says TOW %.0f s)", sat_name(key).c_str(), dt, sfid,
-                         ts);
-                ctx->notes.push_back(b);
+            // a jump is reported once the next subframe follows the new time, and only from a time
+            // the subframes had confirmed: a reference from ONE subframe that the next contradicts
+            // was a false frame sync, corrected without a word (a "jump" from it raised a replay
+            // finding on a genuine QZSS satellite); a single bad subframe that the next one
+            // contradicts again (back on the old time) is no jump either. (The reference is always
+            // the latest subframe - set below)
+            if (pend_jump_) {
+                pend_jump_ = false;
+                if (std::fabs(dt) <= 0.0005) {
+                    time_jumps++;
+                    last_jump_s = pend_dt_;
+                    char b[160];
+                    snprintf(b, sizeof b, "%s: transmit time jumped %+.3f s (subframe %d says TOW %.0f s)", sat_name(key).c_str(), pend_dt_,
+                             pend_sfid_, pend_ts_);
+                    ctx->notes.push_back(b);
+                    ref_ok_ = true;
+                } else {
+                    ref_ok_ = std::fabs(wrap_week(ts - wrap_mod(old_tow_ + static_cast<double>(ms_sf - old_ms_) / 1000.0, WEEK_S))) <= 0.0005;
+                }
+            } else if (std::fabs(dt) > 0.0005) {
+                if (ref_ok_) {
+                    pend_jump_ = true;
+                    pend_dt_ = dt;
+                    pend_sfid_ = sfid;
+                    pend_ts_ = ts;
+                    old_ms_ = ms_ref_;
+                    old_tow_ = tow_ref_;
+                }
+                ref_ok_ = false;
+            } else {
+                ref_ok_ = true;
             }
             // the week turned (TOW 0) since the last subframe: the week of the time
             // reference follows - else the fix is dated a week early until the
             // next subframe 1 (gps_week: the week of time_at(ref_epoch()))
             if (week_ >= 0 && run >= WEEK_S && std::fabs(dt) < 1) week_ += static_cast<int>(run / WEEK_S);
         }
+        if (!have_time_) ref_ok_ = pend_jump_ = false;
         have_time_ = true;
         ms_ref_ = ms_sf;
         tow_ref_ = ts;
@@ -565,10 +603,7 @@ private:
         const int id = lnav_subframe(d, &eph_new_, &iu, &tow, &alert);
         if (id == 4 || id == 5)
             for (LnavPageFn fn : page_hooks()[static_cast<size_t>(sat_sys(key))]) fn(d, key, ctx);
-        if (id == 4 && iu.utc) {
-            ctx->tr.leap = iu.dtls;
-            ctx->tr.leap_known = true;
-        }
+        if (id == 4 && iu.utc) note_leap(ctx->tr, iu.dtls, key, gps ? 3 : 2);   // (QZSS's: another system's)
         if (id == 1 && eph_new_.week10 >= 0) week_ = 2048 + eph_new_.week10;   // weeks 2048.. = 2019-04-07 .. 2038
         if (id >= 1 && id <= 3 && eph_new_.complete()) {
             LnavEph n = eph_new_;
