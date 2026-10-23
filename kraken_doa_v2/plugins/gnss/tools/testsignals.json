@@ -236,13 +236,13 @@
 {
  "id": "gnss-qzss-spoofer",
  "title": "QZSS: a spoofer that fakes only QZSS (+6 dB, 3 km away) among genuine GPS",
- "description": "tools/gnss_gen.cpp (gen_qzss.hpp), 30 s looped: four QZSS satellites (J02 / J03 L1C/A, J04 / J05 L1C/B) and four genuine GPS satellites; a transmitter at bearing 300 on the horizon sends the four QZSS signals 6 dB stronger, as they would be received 3 km north. The receiver locks onto the counterfeit QZSS signals, the GPS satellites stay genuine. Expect the QZSS talkers and the 'In-band signal' talker (the spoofer's PRNs together, J/N ~-6 dB) at 300 while GPS keeps its bearings, '⚠ SPOOFING' within ~20 s (a second signal of a QZSS PRN - the genuine one), and at the first fix (~27 s) 'QZSS left out of the fix' (its 2 satellites' ranges disagree at the station's location). The L1C/B satellites (searched blind only in the deep pass) aren't tracked within the loop at the default CPU use: with 2 QZSS satellites there is no one-direction group, so no 'Spoofer' talker.",
+ "description": "tools/gnss_gen.cpp (gen_qzss.hpp), 30 s looped: four QZSS satellites (J02 / J03 L1C/A, J04 / J05 L1C/B) and four genuine GPS satellites; a transmitter at bearing 300 on the horizon sends the four QZSS signals 6 dB stronger, as they would be received 3 km north. The receiver locks onto the counterfeit QZSS signals, the GPS satellites stay genuine. Expect the QZSS talkers and the 'In-band signal' talker (the spoofer's PRNs together, J/N ~-6 dB) at 300 while GPS keeps its bearings, '⚠ SPOOFING' within ~20 s (a second signal of a QZSS PRN - the genuine one), and at the first fix (~27 s) 'QZSS left out of the fix' (its 2 satellites' ranges disagree at the station's location). The L1C/B satellites (searched blind only in the deep pass) aren't tracked within the loop at the default CPU use: with 2 QZSS satellites there is no one-direction group, so no 'Spoofer' talker. J02 is placed at 60° elevation: with four genuine satellites the array isn't fitted, and the zenith rule then holds any satellite above 70° back from the DF list once its ephemeris gives its direction (J02 at 70° left the list at ~30 s).",
  "rf_hz": 1575420000.0,
  "tuner_offset_hz": 0,
  "seconds": 30,
  "vfo": {"bw_khz": 2400, "opts": {"pc_clock": "0"}},
  "steps": [["{tools}/gnss_gen.cpp", "out.cu8", "--lat", "{lat}", "--lon", "{lon}", "--seconds", "30", "--tow", "345590", "--seed", "44",
-            "--sats", "14", "--sky", "J02:20:70:47,J03:150:45:44,J203:260:35:41,J204:60:50:42,G05:40:60:45,G12:100:35:43,G21:210:45:44,G29:330:55:46",
+            "--sats", "14", "--sky", "J02:20:60:47,J03:150:45:44,J203:260:35:41,J204:60:50:42,G05:40:60:45,G12:100:35:43,G21:210:45:44,G29:330:55:46",
             "--spoofer", "--spoof-sys", "QZSS", "--spoof-bearing", "300", "--spoof-db", "6", "--spoof-north", "3000"]],
  "output": "out.cu8",
  "expect": [
