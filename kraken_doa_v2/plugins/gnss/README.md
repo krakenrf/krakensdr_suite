@@ -132,12 +132,27 @@ signal tracked alone reports under the satellite's id).
   - without a fit: above 70° (back under 68°)
   - `zenith` 40-80: above that (2° hysteresis); 90 = off
 
-  The elevation from the satellite's ephemeris, else an almanac; neither (the
-  first ~20-40 s): not judged. The fact also gives `zenith_of`: the highest
-  elevation (2° steps, <= 80) up to which every azimuth (every 3°) is right on
-  the fitted array. At L1 (the self-test checks 5 x 0.06 / 0.08 / 0.12 m, 4 x
-  0.08 m, 0.08 m with +-3° and a 2-antenna line: 10°; a numpy copy,
-  `.tmp\zen\zen4.py` of the job):
+  The elevation from the satellite's ephemeris, else an almanac. Before either
+  (the first ~20-40 s; a 10 s looped playback never gets one) the satellite is
+  judged by its signature alone: nearly in phase on every antenna -
+  \|sum u\|² / (M sum \|u\|²) >= 0.5, the phases shrinking with cos el
+  (heimdall calibrates them) - is near the zenith of a planar array (~65° on
+  the 0.08 m UCA, its limit 66°): held until its direction is known; anything
+  else is published. In the regression's 10 s jammer scenes and weak sky that
+  held exactly the satellites above 66° (G30 83.6°, G28 69.4°, G21 71.3°, G28
+  75.6°, G27 75.3° - their bearings had come out 160-185° wrong) and none
+  below (G17 at 62°); a line array's broadside satellites wait too (in phase
+  at any elevation), a larger array's satellites between its limit and ~70°
+  are published (0.12 m: limit 40°, in phase from ~73°). Holding every
+  satellite without a direction instead left those scenes without a single
+  satellite bearing. The fact also gives `zenith_of`: the highest elevation
+  (2° steps, <= 80) up to which every azimuth (every 1°: every 3° missed 4 x
+  0.08 m's worst ones - 12° then) is right on the fitted array. At L1 (the
+  self-test checks 5 x 0.06 / 0.08 / 0.12 m, 4 x 0.08 m, 0.08 m with +-3° and
+  a 2-antenna line: 10° - its MUSIC peak at az 90° is el off, exactly; a
+  model taking every grid point within 0.1 % of the maximum reads 14°, the
+  line's pattern being flat there; a numpy copy, `.tmp\av\zen6.py` of the
+  job):
 
   | UCA | every azimuth right up to | with +-3° / +-10° phase offsets |
   |---|---|---|
@@ -146,15 +161,18 @@ signal tracked alone reports under the satellite's id).
   | 5 x 0.10 m | 52° | 52° / 50° |
   | 5 x 0.12 m | 40° | 38° / 34° |
   | 4 x 0.06 m | 70° | 68° / 64° |
-  | 4 x 0.08 m | 12° | 8° / fails at the horizon (a calibration matter) |
+  | 4 x 0.08 m | 10° | 6° / fails at the horizon (a calibration matter) |
   | 7 x 0.10 m | 60° | 58° / 56° |
   | 8 x 0.15 m | 42° | 40° / 40° |
 
   Tests (5 x 0.08 m): the Tokyo sky of 18 - fitted on 12 satellites, J02 at
-  75° held back from 20 s (its almanac from J04; its 19 packets before that
-  kraken_doa then forgets), G06 at 65° kept (300.0°, truth 300), every other
-  bearing unchanged; the regression's placed sky: G14 at 75° held back from
-  21 s, nothing else changed; the QZSS spoofer (75 s, no fit: the spoofed
+  75° never published (in phase on every antenna until its direction is
+  known, then above the limit; before the in-phase rule 19 packets 170° off
+  in its first 20 s), G06 at 65° (300.1°, truth 300) from its ephemeris at
+  32 s (in phase just over 0.5 before it), every other bearing unchanged; the
+  regression's placed sky: G14 at 75° never published (before: 21 s, 170°
+  off), its 10 s jammer scenes and weak sky: the satellites above 66° no
+  longer published, nothing else changed; the QZSS spoofer (75 s, no fit: the spoofed
   satellites spoil it): J02 at 75° held back by the 70° rule; the playback
   entry `gnss-qzss-spoofer` (its J02 at 70.0°, the spoofer's at 300°): kept,
   its row met offline.
@@ -1066,8 +1084,8 @@ satellite); the modules add their own findings (`NavCtx::hints`).
 
 | check | weight | how |
 |---|---|---|
-| **one direction** | 3-4 | each satellite's spatial signature u (main eigenvector of its de-spread covariance, ~30 s): a terrestrial spoofer sends every PRN from one antenna, so its PRNs share one u - \|u_i^H u_j\|² >= 0.9 for 3 satellites whose ephemeris directions are >= 25° apart (4 when the sky isn't known yet; SBAS GEOs with their MT9 / MT17 directions). **Needs neither the array's geometry nor its calibration**: a per-antenna phase / gain error multiplies every u alike and cancels. Satellites whose signature a jammer's leak would dominate are left out. Members whose orbits put them within 25° of each other count as one direction (co-located geostationary satellites - Tokyo's QZS-3 / MSAS and NVS-01, 3° apart - are no group of their own; each member without a known direction counts as one). A fix of several systems leaves the one-direction satellites out when the others still give a fix. Satellites found with no slot to track them take part with their acquisition's signature (the audit, below: 0.97 alike while no orbit gives their direction) |
-| two signals of one PRN | 2-3 | now and then a search of a tracked PRN with its code phase masked out (+-4 samples, +-1.5 kHz; GLONASS every other time its channel's whole Doppler range): another peak within 18 dB (its own correlation sidelobes are -24 dB) that is no cross-correlation of the far stronger PRNs, found again by the search right after = the genuine and a counterfeit signal at once - below. A fix of several systems leaves out a system two or more of whose satellites show one, when the others still give a fix |
+| **one direction** | 3-4 | each satellite's spatial signature u (main eigenvector of its de-spread covariance, ~30 s): a terrestrial spoofer sends every PRN from one antenna, so its PRNs share one u - \|u_i^H u_j\|² >= 0.9 for 3 satellites whose ephemeris directions are >= 25° apart (4 when the sky isn't known yet; SBAS GEOs with their MT9 / MT17 directions). **Needs neither the array's geometry nor its calibration**: a per-antenna phase / gain error multiplies every u alike and cancels. Satellites whose signature a jammer's leak would dominate are left out, and so are satellites first tracked (or found by the audit) while a jammer of J/N >= +6 dB was on, until their data decodes (`SatInfo::jam_acq`: a spoofer's PRNs carry data, a jammer's false acquisitions don't - a pulsed jammer with anti-jam off came out as G16, S128, S130, S149, J05 ... "from ONE direction", SPOOFING LIKELY at 45-58 s; nothing now). Members whose orbits put them within 25° of each other count as one direction (co-located geostationary satellites - Tokyo's QZS-3 / MSAS and NVS-01, 3° apart - are no group of their own; each member without a known direction counts as one). A fix of several systems leaves the one-direction satellites out when the others still give a fix. Satellites found with no slot to track them take part with their acquisition's signature (the audit, below: 0.97 alike while no orbit gives their direction) |
+| two signals of one PRN | 2-3 | (not of a satellite tracked since a jammer came on and decoding nothing yet: both "signals" can be the jammer's) now and then a search of a tracked PRN with its code phase masked out (+-4 samples, +-1.5 kHz; GLONASS every other time its channel's whole Doppler range): another peak within 18 dB (its own correlation sidelobes are -24 dB) that is no cross-correlation of the far stronger PRNs, found again by the search right after = the genuine and a counterfeit signal at once - below. A fix of several systems leaves out a system two or more of whose satellites show one, when the others still give a fix |
 | position | 3 | the fix more than the "Position check" option (300 m; at least 30 HDOP-metres) from the station's location (Station Information) for 3 s |
 | below the horizon | 3 | a satellite received at > 30 dB-Hz although its ephemeris - healthy and inside its fit interval - puts it under -5° elevation (a stale or unhealthy ephemeris is no evidence: real B1I's C58 sent a 21.7 h old one with SatH1 = 1 and came out at -43°, SPOOFING LIKELY) |
 | Doppler | 1-2 | Doppler residuals > 25 Hz after the velocity + clock-drift fit |
@@ -2095,7 +2113,9 @@ scene), 20-170° on the spoofer scenes' faked satellites; 0 page errors.
 - Satellites near the zenith have no usable azimuth on a horizontal array
   (their phases shrink with cos el): held back where this array's bearing
   would be wrong (*Near the zenith*); a satellite whose ephemeris / almanac
-  isn't known yet isn't judged (its first ~20-40 s), and without the array
+  isn't known yet (its first ~20-40 s) is judged by its signature only - in
+  phase on every antenna: held; a larger array's satellites between its limit
+  and ~70° get a bearing then (0.12 m: limit 40°) - and without the array
   fit (too few clean satellites - a spoofer of a few satellites spoils it)
   the rule is 70° - over a 0.08 m UCA's 66°, and a spoofer's copy of a high
   satellite then loses its bearing too

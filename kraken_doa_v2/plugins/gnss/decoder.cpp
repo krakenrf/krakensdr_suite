@@ -499,7 +499,29 @@ private:
         t.m = m;
         t.cov.resize(R.size());
         for (size_t i = 0; i < R.size(); i++) t.cov[i] = kp::cf(static_cast<float>(R[i].real()), static_cast<float>(R[i].imag()));
-        if (spoof_.signature_ok(c.key) && !near_zenith(c.key, sv)) host.talker(t);
+        if (spoof_.signature_ok(c.key) && !zen_unsure(sv) && !near_zenith(c.key, sv)) host.talker(t);
+    }
+    // a satellite whose direction isn't known yet (no ephemeris / almanac) can't be judged by the
+    // zenith rule: its talker waits when its signature is nearly in phase on every antenna -
+    // |sum u|^2 / (M sum |u|^2) >= ZEN_INPHASE, a source near the zenith of a planar array (the
+    // phases shrink with cos el; heimdall calibrates the antennas' phases): ~65 deg on the 0.08 m
+    // UCA, whose limit is 66 (the placed sky's G14 at 75 deg was published 170 deg wrong for its
+    // first 21 s, the Tokyo sky's J02 for 20 s). A line array's broadside satellites wait too (in
+    // phase at any elevation). The others are published unjudged - holding every one back left the
+    // 10 s jammer playbacks (no ephemeris in a loop) without a satellite bearing
+    static constexpr double ZEN_INPHASE = 0.5;
+    static double in_phase(const gnss::SatInfo& v) {
+        std::complex<double> s = 0;
+        double p = 0;
+        for (const auto& q : v.u) {
+            s += q;
+            p += std::norm(q);
+        }
+        return v.u.empty() || p <= 0 ? 0 : std::norm(s) / (static_cast<double>(v.u.size()) * p);
+    }
+    bool zen_unsure(const gnss::SatInfo* sv) const {
+        if (zen_opt_ >= 90 || !sv || sv->have_dir || sv->have_alm_el) return false;
+        return in_phase(*sv) >= ZEN_INPHASE;
     }
 
     // the zenith rule's limit for the facts: the zenith option, else the array's own
@@ -1119,7 +1141,9 @@ private:
                 det.push_back({"Bearing (DoA)", fmt("none: at %.0f° elevation", sv->have_dir ? sv->el : sv->alm_el) +
                                                     (e >= 0 ? fmt(", this array's azimuth-only bearing would be %.0f° off", e)
                                                             : fmt(", above %.0f°", zen_limit()) + " - the array's azimuth-only bearing isn't usable there")});
-            }
+            } else if (sv && sv->sig_n && zen_unsure(sv))
+                det.push_back({"Bearing (DoA)", fmt("none yet: in phase on every antenna (%.2f - near the zenith?) and its direction ", in_phase(*sv)) +
+                                                    "(ephemeris / almanac) not known yet"});
             for (const auto& l : spoof_.sat_detail(c.key)) det.push_back(l);
             host.table_detail(id, det);
             // its sub-satellite point: the DF panel compares the bearing with it

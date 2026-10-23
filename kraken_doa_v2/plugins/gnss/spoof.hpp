@@ -91,6 +91,11 @@ struct SatInfo {
     bool acq_only = false;
     // tracked, no ephemeris yet: its direction from an almanac (degrees)
     bool have_alm_el = false;
+    // first tracked (or found by the audit) while a jammer was on (Spoof::jam_now_): out of the
+    // one-direction group until its data decodes - a jammer's energy acquired as satellites that
+    // don't exist, all from its direction (a pulsed jammer, anti_jam off: "G16, S128, S130, J05
+    // arrive from ONE direction" - SPOOFING LIKELY on a jammer)
+    bool jam_acq = false;
     double alm_az = 0, alm_el = 0;
 };
 
@@ -182,6 +187,7 @@ private:
     std::vector<cd> group_cov_;
     int group_m_ = 0;
     double t_ = 0;
+    bool jam_now_ = false;                  // the monitor reports a jammer (JAM_ACQ_JN_DB+, not an in-band signal's level / DME)
     std::string last_verdict_;
     // the array fitted on the ranging satellites (direction()): per antenna its position in
     // the horizontal plane relative to antenna 0 (east, north, m) and phase offset (rad)

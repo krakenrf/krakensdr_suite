@@ -35,6 +35,10 @@ constexpr double ACQ_FRESH_S = 20;
 // and one transmitter's PRNs read 0.99 - 1.00
 constexpr double ALIKE_RHO_ACQ = 0.97;
 constexpr double ALM_MAX_S = 3 * 86400.0;   // an almanac this old at most gives a direction (receiver.cpp's)
+// a jammer this strong (J/N, dB) on when a satellite is first tracked / found: it waits for its
+// data before it counts in the one-direction test (a spoofer's PRNs carry data; a jammer's
+// false acquisitions don't). A spoofer's own sum of PRNs reads ~-3 dB
+constexpr double JAM_ACQ_JN_DB = 6;
 // an inclined geosynchronous orbit's north-south speed at 15 deg: OMEGA_E x 42164 km x sin 15 deg
 constexpr double GSO_NS_MS = 7.2921151467e-5 * 42164e3 * 0.25881904510252074;
 
@@ -87,6 +91,7 @@ void Spoof::reset() {
     sats_.clear();
     gap_t_.clear();
     jam_t_.clear();
+    jam_now_ = false;
     checks_.clear();
     score_ = 0;
     verdict_ = "no data yet";
@@ -184,6 +189,7 @@ void Spoof::add_signature_acq(int key, const std::vector<cd>& R, int m, double c
     SatInfo& v = sats_[key];
     if (!v.last_ok) return;
     v.acq_t = t;
+    v.jam_acq = jam_now_;   // (the audit's satellites decode nothing: found under a jammer, left out while it lasts)
     v.carrier_hz = carrier_hz;
     v.ranging = true;
 }
@@ -265,7 +271,7 @@ void Spoof::spatial(int m) {
     for (auto& [p, v] : sats_) {
         v.alike = false;
         v.alike_with.clear();
-        if (v.sig_m == m && v.sig_n >= 3 && v.sig_q >= 0.5 && t_ - v.sig_t < (v.acq_only ? ACQ_FRESH_S : 10)) c.push_back(&v);
+        if (v.sig_m == m && v.sig_n >= 3 && v.sig_q >= 0.5 && t_ - v.sig_t < (v.acq_only ? ACQ_FRESH_S : 10) && !v.jam_acq) c.push_back(&v);
     }
     const size_t n = c.size();
     if (n < 2) return;
@@ -401,7 +407,8 @@ double Spoof::zenith_of(const std::vector<double>& x, const std::vector<double>&
     // fits another azimuth better (a 5-element UCA of 0.08 m at L1: the opposite one from
     // ~68 deg; 0.12 m: from ~42 deg; 4 elements of 0.08 m: from ~14 deg) - kraken_doa's MUSIC
     // then shows a wrong bearing; on a line array the error near its axis grows with el.
-    // The worst error over azimuths every 3 deg
+    // The worst error over azimuths every degree (every 3 deg missed the worst ones: 12 instead of
+    // 10 deg for 4 x 0.08 m - an independent model on a 0.25 deg grid agrees with these to the step)
     using namespace spoof_impl;
     const size_t M = x.size();
     if (hmax) *hmax = 1;
@@ -415,7 +422,7 @@ double Spoof::zenith_of(const std::vector<double>& x, const std::vector<double>&
         if (!over && el > 80) over = true;
         if (over && !hmax) break;
         double worst = 0;
-        for (int az0 = 0; az0 < 360 && (over || worst <= 10); az0 += 3) {
+        for (int az0 = 0; az0 < 360 && (over || worst <= 10); az0 += over ? 3 : 1) {
             double f;
             const double e = az_only_error(A, x, y, c, K, az0, el, &f);
             if (over) hm = std::max(hm, f);
@@ -562,7 +569,7 @@ void Spoof::direction(int m) {
     // and the audit's satellites whose orbit gives their direction (signatures from their searches)
     auto good_acq = [&](const SatInfo& v) {
         return v.acq_only && v.sig_m == m && v.u.size() == M && v.sig_n >= 3 && v.sig_q >= 0.8 && t_ - v.sig_t < ACQ_FRESH_S && v.have_dir &&
-               v.carrier_hz > 0;
+               v.carrier_hz > 0 && !v.jam_acq;
     };
     for (auto& [p, v] : sats_) {
         if ((sat_sys(p) != Sys::SBAS || !v.decoded || !good(v)) && !good_acq(v)) {
@@ -638,6 +645,10 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
             auto it = live.find(c.key);
             if (it == live.end() || (!it->second->def->in_pvt && c.def->in_pvt)) live[c.key] = &c;
         }
+    {
+        const Interference& in = mon.state();
+        jam_now_ = in.valid && !in.kind.empty() && in.kind != DME_KIND && in.jn_db >= JAM_ACQ_JN_DB;
+    }
     // per satellite: its predicted direction and sub-satellite point, C/N0 history
     for (auto& [p, ch] : live) {
         SatInfo& v = sats_[p];
@@ -647,6 +658,8 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
         v.carrier_hz = ch->carrier_hz;
         v.ranging = ch->def->in_pvt;
         v.decoded = ch->nav && ch->nav->frames > 0;
+        if (!v.was_live) v.jam_acq = jam_now_;
+        if (v.decoded) v.jam_acq = false;
         const Eph* eph = rx.eph_of(*ch);
         // (an ephemeris past its fit interval puts the satellite anywhere: real B1I's C58 sent one
         // 21.7 h old - and unhealthy - and came out "below the horizon (-43 deg)" -> SPOOFING LIKELY)
@@ -836,12 +849,13 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
                                                 fmt(" (found by the search, no slot to track; the array's geometry fitted on %.0f satellites):", arr_n_) +
                                                 " not that satellite's signal");
     }
-    // 2. a second signal of a tracked PRN
+    // 2. a second signal of a tracked PRN (not of one tracked since a jammer was on and decoding
+    // nothing yet: both "signals" can be the jammer's - G16 beside G16 under the pulsed one)
     {
         std::string names;
         int n = 0;
         for (const auto& [p, v] : sats_)
-            if (live.count(p) && v.second_t >= 0 && t - v.second_t < SECOND_HOLD_S) {
+            if (live.count(p) && v.second_t >= 0 && t - v.second_t < SECOND_HOLD_S && !v.jam_acq) {
                 names += (names.empty() ? "" : ", ") + sat_name(p) +
                          fmt(" (%+.1f chips", v.second.dcode_chips) + fmt(", %+.0f Hz", v.second.dfreq) +
                          fmt(", %.0f dB-Hz", v.second.cn0) + ")";
@@ -1267,7 +1281,7 @@ namespace spoof_impl {
 
 // zenith_of on arrays worked out independently (a Python model of the same azimuth-only
 // steering, .tmp of the job): a 5-element UCA of 0.08 m at L1 holds to 66-68 deg, 0.12 m to
-// 40-44, 0.06 m everywhere (80), 4 elements of 0.08 m only to 12; a 2-antenna line (its
+// 40-44, 0.06 m everywhere (80), 4 elements of 0.08 m only to 10; a 2-antenna line (its
 // mirror a tie) and phase offsets of a few degrees still give a limit
 bool zenith_selftest(std::string* why) {
     const double K = 2 * M_PI * L1_HZ / C;
