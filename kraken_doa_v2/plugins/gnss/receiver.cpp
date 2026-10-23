@@ -43,6 +43,9 @@ constexpr uint64_t REPLACE_MIN_MS = 2000;   // ... tracked at least this long (i
 constexpr int KEEP_SYS = 6;            // several systems: one keeps this many slots of its satellites (make_room)
 constexpr int KEEP_MIN = 4;            // ... and no system is taken below this many for one without an ephemeris
 constexpr uint64_t ON_WAY_MS = 60000;  // ... nor a satellite with bit / frame sync and no ephemeris yet, tracked under this
+constexpr double STRONG_DB = 6;        // ... nor one this much stronger than the one found
+constexpr uint64_t SEC_ROTATE_MS = 60000;   // a second signal in its SEC_SLOTS: tracked this long, it gives its turn ...
+constexpr double SEC_AGAIN_MS = 300000;     // ... and waits this long for the next (receiver.hpp)
 constexpr double EMPTY_SHARE = 0.25;   // ... a list none of whose satellites two passes found: this part of its share
 constexpr uint64_t FALSE_LOCK_MS = 3000;     // a sign of a false lock this long: the carrier refined (false_lock) ...
 constexpr uint64_t FALSE_LOCK_AGAIN_MS = 2000;   // ... and again every this long while it stays
@@ -58,6 +61,18 @@ constexpr double NOPAGE_HZ = 150;      // ... and a search finding the PRN withi
 // GPS receiver's rules). Every other pair: xc_power
 bool on_line(double df, double tol) { return std::fabs(df - 1000.0 * std::round(df / 1000.0)) < tol; }
 bool line_pair(const SigDef& a, const SigDef& b) { return a.xc_lines && b.xc_lines; }
+
+// a satellite's second signal (not ranging, not SBAS: L1C beside its C/A, QZSS L1S): SEC_SLOTS of
+// them beside the others (receiver.hpp), the satellites taking turns - the one tracked longest,
+// SEC_ROTATE_MS or more, gives its slot (its index; -1 none)
+bool second_sig(const SigDef& d) { return !d.in_pvt && d.sys != Sys::SBAS; }
+int sec_turn(const std::vector<Channel>& ch) {
+    int v = -1;
+    for (size_t i = 0; i < ch.size(); i++)
+        if (ch[i].st != ChState::IDLE && second_sig(*ch[i].def) && ch[i].ms() >= SEC_ROTATE_MS && (v < 0 || ch[i].ms() > ch[static_cast<size_t>(v)].ms()))
+            v = static_cast<int>(i);
+    return v;
+}
 
 // a satellite's name in the events: a second signal of it (not its ranging one:
 // L1C beside C/A, L1S) with its tag - "G05-L1C" (decoder.cpp's chan_id)
@@ -97,6 +112,40 @@ void make_ext(const std::vector<int8_t>& code, int chips, std::vector<float>& ex
 double wrap_mod(double x, double m) {
     x = std::fmod(x, m);
     return x < 0 ? x + m : x;
+}
+
+// a regional satellite's sub-satellite points over its whole orbit, generously: longitudes
+// lo .. hi (deg E), latitudes within +-lat - QZSS (QZS-3, PRN 199: the GEO at 127 E; the others
+// QZO / GEO 90.5-140 E at up to 41 deg), BeiDou's GEOs (PRN 1-5, 59-63: 58.75-160 E), NavIC
+// (GEOs 32.5-131.5 E, IGSOs 55 / 111.75 E at 29 deg); false: anywhere (MEO, IGSO PRNs not fixed)
+bool region_of(Sys s, int n, double* lo, double* hi, double* lat) {
+    switch (s) {
+    case Sys::QZSS:
+        if (n == 199) *lo = 125, *hi = 129, *lat = 2;
+        else *lo = 85, *hi = 165, *lat = 45;
+        return true;
+    case Sys::BDS:
+        if (n > 5 && n < 59) return false;
+        *lo = 55, *hi = 165, *lat = 3;
+        return true;
+    case Sys::IRN:
+        *lo = 25, *hi = 140, *lat = 32;
+        return true;
+    default: return false;
+    }
+}
+// ... never above REGION_EL_DEG anywhere in that box (at the geostationary height) from P
+constexpr double REGION_EL_DEG = -5;
+bool out_of_region(Sys s, int n, const Vec3& P) {
+    double lo, hi, lat;
+    if (!region_of(s, n, &lo, &hi, &lat)) return false;
+    for (double la = -lat; la <= lat + 1e-9; la += std::max(1.0, lat / 9))
+        for (double lon = lo; lon <= hi + 1e-9; lon += 2.5) {
+            double az, el;
+            az_el(P, lla_to_ecef(la, lon, 35786e3), &az, &el);
+            if (el > REGION_EL_DEG) return false;
+        }
+    return true;
 }
 
 }  // namespace
@@ -1421,18 +1470,30 @@ void Receiver::request_capture(Channel& c, int epochs) {
 }
 
 Channel* Receiver::slot_for(const AcqResult& r, const Target& t) {
-    // an SBAS GEO (not ranging) beside the max_ch others, GEO_SLOTS of them; past those
-    // it counts as the others
+    // an SBAS GEO (not ranging) beside the max_ch others, GEO_SLOTS of them, and a second signal
+    // (L1C, L1S) beside them, SEC_SLOTS; past those they count as the others
     auto geo = [](const SigDef& d) { return d.sys == Sys::SBAS && !d.in_pvt; };
     Channel* slotp = nullptr;
-    int used = 0, geos = 0;
+    int used = 0, geos = 0, secs = 0;
     for (auto& c : ch) {
-        if (c.st != ChState::IDLE) (geo(*c.def) ? geos : used)++;
+        if (c.st != ChState::IDLE) (geo(*c.def) ? geos : second_sig(*c.def) ? secs : used)++;
         else if (!slotp) slotp = &c;
     }
-    used += std::max(0, geos - GEO_SLOTS);
-    const bool is_geo = geo(sig_def(t.sig));
-    if (slotp && (used < max_ch || (is_geo && geos < GEO_SLOTS))) return slotp;
+    used += std::max(0, geos - GEO_SLOTS) + std::max(0, secs - SEC_SLOTS);
+    const bool is_geo = geo(sig_def(t.sig)), is_sec = second_sig(sig_def(t.sig));
+    if (slotp && (used < max_ch || (is_geo && geos < GEO_SLOTS) || (is_sec && secs < SEC_SLOTS))) return slotp;
+    // a second signal with no room: the satellites take turns - the one tracked SEC_ROTATE_MS
+    // gives way, and waits SEC_AGAIN_MS
+    if (is_sec) {
+        const int i = sec_turn(ch);
+        Channel* v = i >= 0 ? &ch[static_cast<size_t>(i)] : nullptr;
+        if (v) {
+            ctx.log.push_back(sig_name(v->key, *v->def) + " gives its turn to " + sig_name(t.key, sig_def(t.sig)));
+            retry_at_[tkey(v->sig, v->prn)] = now_ms() + SEC_AGAIN_MS;
+            v->st = ChState::IDLE;
+        }
+        return v;
+    }
     // (the GEOs in their own GEO_SLOTS aren't the others' to take - also with every slot
     // busy: at cpu = 2 the 16 + 3 fill MAX_CH, and the GEOs gave theirs to ranging ones)
     if (!is_geo) return make_room(t, r.cn0, slotp != nullptr || geos <= GEO_SLOTS);
@@ -1749,7 +1810,9 @@ Channel* Receiver::make_room(const Target& t, double cn0, bool keep_geo) {
     // alarm (G02 at 26 dB-Hz, lost 0.5 s later, took J02's L1S for good): it is searched again
     // first, as a lost one is, while a slot is there for it (acquisition_multi; the GPS
     // receiver alone as it was)
-    if (!alone_ && !v->def->in_pvt && v->st == ChState::TRACK) reacq_.push_back({{v->sig, v->prn, v->key, v->carrier_hz}, v->fc, now_ms() + 4000});
+    // A ranging one too (real ION 2017: G28, the strongest, dropped in its pull-in for QZSS J07 - not
+    // in view there, a cross-correlation dropped 1.8 s later - was never found again)
+    if (!alone_ && v->st == ChState::TRACK) reacq_.push_back({{v->sig, v->prn, v->key, v->carrier_hz}, v->fc, now_ms() + 4000});
     v->st = ChState::IDLE;
     return v;
 }
@@ -1757,11 +1820,14 @@ Channel* Receiver::make_room(const Target& t, double cn0, bool keep_geo) {
 int Receiver::victim_of(const Target& t, double cn0, bool keep_geo, bool ahead) const {
     if (!sig_def(t.sig).in_pvt) return -1;
     // a satellite that isn't ranging (SBAS, L1C) gives way to one that is: the weakest
-    // (a GEO in its own GEO_SLOTS not - keep_geo)
-    int v = -1;
+    // (a GEO in its own GEO_SLOTS not - keep_geo -, nor a second signal in its own SEC_SLOTS)
+    int v = -1, secs = 0;
+    for (const auto& c : ch) secs += c.st != ChState::IDLE && second_sig(*c.def);
     auto weaker = [&](size_t i) { return v < 0 || ch[i].cn0 < ch[static_cast<size_t>(v)].cn0; };
     for (size_t i = 0; i < ch.size(); i++)
-        if (ch[i].st != ChState::IDLE && !ch[i].def->in_pvt && !(keep_geo && ch[i].sys() == Sys::SBAS) && weaker(i)) v = static_cast<int>(i);
+        if (ch[i].st != ChState::IDLE && !ch[i].def->in_pvt && !(keep_geo && ch[i].sys() == Sys::SBAS) &&
+            !(secs <= SEC_SLOTS && second_sig(*ch[i].def)) && weaker(i))
+            v = static_cast<int>(i);
     // else, with several systems, a system short of its share of the slots
     // takes one from a system over its share: its weakest satellite without
     // an ephemeris (it gives the fix nothing yet). The systems sharing them: those with a
@@ -1792,31 +1858,42 @@ int Receiver::victim_of(const Target& t, double cn0, bool keep_geo, bool ahead) 
             auto on_way = [&](const Channel& c) {
                 return !eph_of(c) && c.nav && c.ms() < ON_WAY_MS && (c.nav->time_known() || c.nav->sym_phase() >= 0);
             };
+            // (never one STRONG_DB stronger than the one found: the ION recording's strongest, G28 at
+            // 49 dB-Hz in its pull-in - not "on its way" yet -, went to a cross-correlation; ahead:
+            // its C/N0 not known before the search - make_room decides with it)
+            auto strong = [&](const Channel& c) { return !ahead && c.cn0 > cn0 + STRONG_DB; };
             if (n[static_cast<size_t>(sig_def(t.sig).sys)] < share) {
                 // (nor below KEEP_MIN of a system: under four it adds its clock and little else)
                 for (size_t i = 0; i < ch.size(); i++) {
                     const Channel& c = ch[i];
                     if (c.st != ChState::IDLE && c.def->in_pvt && n[static_cast<size_t>(c.sys())] > std::max(share, KEEP_MIN) && !eph_of(c) &&
-                        !on_way(c) && weaker(i))
+                        !on_way(c) && !strong(c) && weaker(i))
                         v = static_cast<int>(i);
                 }
-                // ... else from a system over its share AND over KEEP_SYS satellites: its
-                // lowest one (8 GPS kept 4 slots of 12 for BeiDou's 10 for good - every
-                // B1C satellite found beyond them dropped unseen: their fix was enough)
+                // ... else from a system over its share AND over KEEP_SYS satellites: one without an
+                // ephemeris (the weakest), else its lowest one (8 GPS kept 4 slots of 12 for BeiDou's
+                // 10 for good - every B1C satellite found beyond them dropped unseen: their fix was
+                // enough; ION's G24 / G18 / G08 in the fix went to Galileo ones that got no ephemeris)
                 double low = 91;
-                int lv = -1;
+                int lv = -1, nv = -1;
                 for (size_t i = 0; v < 0 && i < ch.size(); i++) {
                     const Channel& c = ch[i];
-                    if (c.st == ChState::IDLE || !c.def->in_pvt || n[static_cast<size_t>(c.sys())] <= std::max(share, KEEP_SYS) || on_way(c)) continue;
+                    if (c.st == ChState::IDLE || !c.def->in_pvt || n[static_cast<size_t>(c.sys())] <= std::max(share, KEEP_SYS) || on_way(c) ||
+                        strong(c))
+                        continue;
                     double el = 90, dop = 0;
                     const Eph* e = eph_of(c);
-                    if (!e || !predict(*e, c.carrier_hz, &el, &dop)) el = 90;
+                    if (!e) {
+                        if (nv < 0 || c.cn0 < ch[static_cast<size_t>(nv)].cn0) nv = static_cast<int>(i);
+                        continue;
+                    }
+                    if (!predict(*e, c.carrier_hz, &el, &dop)) el = 90;
                     if (el < low) {
                         low = el;
                         lv = static_cast<int>(i);
                     }
                 }
-                if (v < 0) v = lv;
+                if (v < 0) v = nv >= 0 ? nv : lv;
             }
         }
     }
@@ -1847,16 +1924,18 @@ bool Receiver::room_for(const Target& t) const {
     // later rarely beats it; "any C/N0" searched on for stronger ones beside a weak sky -
     // B1C's one-antenna weak scene found C07 28 s later); a GEO with no room: any GEO it
     // could replace (one without a message, or 6 dB weaker)
+    // (a second signal: its SEC_SLOTS, or the turn of the one tracked longest)
     auto geo = [](const SigDef& d) { return d.sys == Sys::SBAS && !d.in_pvt; };
-    int used = 0, geos = 0;
+    int used = 0, geos = 0, secs = 0;
     bool idle = false;
     for (const auto& c : ch) {
-        if (c.st != ChState::IDLE) (geo(*c.def) ? geos : used)++;
+        if (c.st != ChState::IDLE) (geo(*c.def) ? geos : second_sig(*c.def) ? secs : used)++;
         else idle = true;
     }
-    used += std::max(0, geos - GEO_SLOTS);
-    const bool is_geo = geo(sig_def(t.sig));
-    if (idle && (used < max_ch || (is_geo && geos < GEO_SLOTS))) return true;
+    used += std::max(0, geos - GEO_SLOTS) + std::max(0, secs - SEC_SLOTS);
+    const bool is_geo = geo(sig_def(t.sig)), is_sec = second_sig(sig_def(t.sig));
+    if (idle && (used < max_ch || (is_geo && geos < GEO_SLOTS) || (is_sec && secs < SEC_SLOTS))) return true;
+    if (is_sec) return sec_turn(ch) >= 0;
     if (!is_geo) {
         double best = 0;
         for (const auto& c : ch)
@@ -2464,6 +2543,14 @@ void Receiver::acquisition_multi(double now) {
             // tracked; or the satellite tracked on another ranging signal already
             // (QZSS L1C/A or L1C/B - never both)
             if (tracked(t.prn, t.sig) || (d.in_pvt && ranging_tracked(t.key))) {
+                A.i++;
+                continue;
+            }
+            // a regional satellite whose whole orbit stays under the horizon here (the station's
+            // location / the fix): not searched - real ION 2017 (52 N 4.5 E) gave a slot to "QZSS
+            // J07" (the GEO at 127 E), a cross-correlation, for the strongest GPS satellite's
+            if (aid.pos_ok && out_of_region(d.sys, sat_num(t.key), aid.pos)) {
+                retry_at_[tkey(t.sig, t.prn)] = now + BELOW_RETRY_MS;
                 A.i++;
                 continue;
             }

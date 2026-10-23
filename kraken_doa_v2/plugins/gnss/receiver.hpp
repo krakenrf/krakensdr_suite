@@ -68,9 +68,13 @@ constexpr int MAX_ANT = 8;
 // SBAS GEOs tracked beside the max_ch others: they don't range, cost little (a 1 ms code)
 // - at 12 a GPS sky took every slot, found GEOs never got one
 constexpr int GEO_SLOTS = 3;
-// channel slots: the cpu option's 16 at most + the GEO slots (16 alone left a GEO none
-// once several systems filled the 16 at cpu = 2: an L1 sky with GPS, BeiDou, QZSS, NavIC)
-constexpr int MAX_CH = 16 + GEO_SLOTS;
+// a satellite's second signal (L1C beside its C/A, QZSS L1S) beside them too, the satellites
+// taking turns (SEC_ROTATE_MS each): with every slot ranging - any rich L1 sky - none was ever
+// tracked, and the C/A-vs-L1C check never ran
+constexpr int SEC_SLOTS = 1;
+// channel slots: the cpu option's 16 at most + the GEO and second-signal slots (16 alone left a
+// GEO none once several systems filled the 16 at cpu = 2: an L1 sky with GPS, BeiDou, QZSS, NavIC)
+constexpr int MAX_CH = 16 + GEO_SLOTS + SEC_SLOTS;
 
 // a sample ring of the tracking stream or one antenna
 struct Ring {
