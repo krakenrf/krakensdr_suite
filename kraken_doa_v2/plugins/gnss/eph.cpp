@@ -476,6 +476,42 @@ bool selftest(std::string* why) {
 
 const SelftestReg st_eph("eph", selftest);
 
+// week_near: the 10-bit week (2048 + w10) against a PC week behind / ahead / years off, and a
+// system's week (nearest); w = the true week, pc = the PC's
+bool week_selftest(std::string* why) {
+    struct C { int w, pc; bool is_pc; int want; const char* what; };
+    const C cs[] = {
+        {2445, 2445, true, 2445, "PC right"},
+        {2445, 2443, true, 2445, "PC 2 weeks behind"},
+        {2445, 2444, true, 2445, "PC days behind (last week)"},
+        {2449, 2440, true, 2449, "PC 9 weeks behind"},
+        {3072, 3070, true, 3072, "PC behind across the 1024-week era turn (2038-11)"},
+        {3073, 3071, true, 3073, "... one week later"},
+        {2445, 2460, true, 2445, "PC 15 weeks ahead"},
+        {2445, 2990, true, 2445, "PC 10 years ahead"},
+        {2445, 520, true, 2445, "PC in 1990 (no RTC): WEEK_MIN"},
+        {2600, 2200, true, 2600, "PC 7.7 years behind, after WEEK_MIN + 3 years"},
+        {1750, 2445, true, 1750, "a 2013 recording replayed"},
+        {2187, 2445, true, 2187, "a 2021 recording replayed"},
+        {2445, 2443, false, 2445, "Galileo's week"},
+        {1750, 1751, false, 1750, "a system's week, 2013"},
+    };
+    for (const C& c : cs) {
+        TimeRefs tr;
+        tr.full_week = c.pc;
+        tr.full_week_pc = c.is_pc;
+        const int got = week_near(2048 + c.w % 1024, tr);
+        if (got != c.want) {
+            *why = std::string(c.what) + ": week " + std::to_string(got) + ", not " + std::to_string(c.want);
+            return false;
+        }
+    }
+    *why = std::to_string(sizeof cs / sizeof cs[0]) + " cases";
+    return true;
+}
+
+const SelftestReg st_week("week_near", week_selftest);
+
 }  // namespace eph_impl
 }  // namespace
 

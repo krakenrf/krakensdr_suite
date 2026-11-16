@@ -2289,7 +2289,13 @@ scene), 20-170° on the spoofer scenes' faked satellites; 0 page errors.
 - The 10-bit weeks (LNAV, NavIC L5) take their era from a system whose week
   is unambiguous (Galileo's GST, BeiDou's, GLONASS's date) or the PC clock
   while it is trusted (`pc_clock`); with neither (GPS alone, a recording) a
-  date before 2019-04-07 comes out 1024 weeks late. The leap seconds: GPS's
+  date before 2019-04-07 comes out 1024 weeks late. Against the PC clock the
+  week is the latest not more than 256 weeks (~4.9 years) after the PC's, and
+  a PC clock before 2026-11-01 (GPS week 2443, `WEEK_MIN`) counts as that week:
+  a PC clock behind (a Pi without RTC / NTP - fake-hwclock) dates live data
+  right, a recording up to ~14.7 years old keeps its date (`eph.hpp`
+  `week_near`; it took the latest week not after the PC's, so a clock days
+  behind the week's turn dated LNAV 1024 weeks early). The leap seconds: GPS's
   own UTC page at once, another system's (Galileo word 6 only from a healthy
   satellite, BeiDou, QZSS, NavIC, SBAS MT12) once a second satellite sends the
   same; until then the UTC time says "leap seconds assumed" (18)

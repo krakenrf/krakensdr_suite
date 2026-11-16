@@ -69,11 +69,21 @@ struct TimeRefs {
     int leap_cand = 0, leap_cand_key = 0;
 };
 
+// weeks a PC clock may lag the truth (a Pi without RTC / NTP: fake-hwclock is always behind) -
+// the rest of the 1024 is for old recordings replayed (up to ~14.7 years old)
+constexpr int WEEK_PC_LAG = 256;
+// GPS week 2443 (2026-11-01, this code's date): a PC clock before it is wrong, not a replay
+constexpr int WEEK_MIN = 2443;
+
 // a GPS week known mod 1024 (2048 + the 10 bits) in the era of tr.full_week: the nearest to a
-// system's week, the latest not after this PC's (an old recording replayed keeps its date)
+// system's week; for this PC's the latest not after it + WEEK_PC_LAG, the PC's lifted to
+// WEEK_MIN (an old recording keeps its date, a PC clock days / years behind dates live data right)
 inline int week_near(int week, const TimeRefs& tr) {
     if (week < 0 || tr.full_week <= 0) return week;
-    if (tr.full_week_pc) return tr.full_week - (((tr.full_week - week) % 1024) + 1024) % 1024;
+    if (tr.full_week_pc) {
+        const int top = std::max(tr.full_week, WEEK_MIN) + WEEK_PC_LAG;
+        return top - (((top - week) % 1024) + 1024) % 1024;
+    }
     return week + 1024 * static_cast<int>(std::lround(static_cast<double>(tr.full_week - week) / 1024.0));
 }
 
