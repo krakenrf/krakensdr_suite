@@ -4,6 +4,7 @@
 #include "kraken_fft.hpp"
 
 #include <cmath>
+#include <deque>
 #include <iterator>
 #include <map>
 #include <mutex>
@@ -129,12 +130,30 @@ std::shared_ptr<const Replica> get_replica(Sig s, int prn, bool pilot, double ce
     // (locked: the acquisition may move to a thread of its own one day)
     static std::mutex mu;
     static std::map<long long, std::weak_ptr<const Replica>> cache;
+    // the last KEEP replicas asked for stay alive even when nobody holds them: one
+    // acquisition asks for the same one up to three times (the search's code FFT, the
+    // cross-correlation estimate, the channel) and a weak entry alone was rebuilt each
+    // time - two Bluestein FFTs of chips x 16 points. An entry holds its table + its
+    // autocorrelation, (chips x 16 + margins) floats each, twice for a complex one:
+    // 1.3 MB for B1C / L1C (10230 chips), 2.6 MB off centre, 0.5 MB Galileo E1, so
+    // KEEP 8 pins at most ~21 MB, ~10 MB in the bands' normal (centred) case
+    static std::deque<std::shared_ptr<const Replica>> recent;
+    constexpr size_t KEEP = 8;
+    const auto keep = [&](const std::shared_ptr<const Replica>& sp) {
+        for (auto r = recent.begin(); r != recent.end(); ++r)
+            if (*r == sp) { recent.erase(r); break; }
+        recent.push_front(sp);
+        if (recent.size() > KEEP) recent.pop_back();
+    };
     const std::lock_guard<std::mutex> lock(mu);
     const long long ckhz = std::llround(centre_hz / 1e3);   // the band's middle, kHz (0: symmetric)
     const long long key = ((static_cast<long long>(sig_index(s)) * 4096 + prn + 2048) * 2 + (pilot ? 1 : 0)) * 8192 + ckhz + 4096;
     auto it = cache.find(key);
     if (it != cache.end())
-        if (auto sp = it->second.lock()) return sp;
+        if (auto sp = it->second.lock()) {
+            keep(sp);
+            return sp;
+        }
     const SigDef& d = sig_def(s);
     std::vector<int8_t> chips;
     if (prn == 0) {
@@ -151,6 +170,7 @@ std::shared_ptr<const Replica> get_replica(Sig s, int prn, bool pilot, double ce
     if (chips.empty()) return nullptr;
     auto sp = std::make_shared<const Replica>(chips, d.mod, d.chip_hz, d.rep_bw_hz, 16, static_cast<double>(ckhz) * 1e3);
     cache[key] = sp;
+    keep(sp);
     // forget the entries nobody holds any more
     for (auto e = cache.begin(); e != cache.end();)
         e = e->second.expired() ? cache.erase(e) : std::next(e);
