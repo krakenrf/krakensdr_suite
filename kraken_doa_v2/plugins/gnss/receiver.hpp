@@ -501,6 +501,7 @@ private:
     // ... its index (-1: none), nothing dropped; ahead: asked before the search (room_for)
     int victim_of(const Target& t, double cn0, bool keep_geo, bool ahead = false) const;
     bool room_for(const Target& t) const;   // a slot free, or one make_room would give it (else not searched)
+    void trim();   // max_ch lowered (the cpu option): the least valuable channels over it released
     // a free slot isn't t's: its system has fewer than 2 satellites (tracked + being searched again)
     // while a ranging satellite of a system with 2+ waits for its re-acquisition (reacq_: every
     // satellite is lost at once at a recording's loop seam / a blockage - a lone B1C satellite, or

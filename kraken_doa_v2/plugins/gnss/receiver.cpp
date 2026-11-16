@@ -759,6 +759,7 @@ void Receiver::step(double host_t) {
     (void)host_t;
     ctx.host_t = time_of(static_cast<double>(end_));
     const auto t0 = std::chrono::steady_clock::now();
+    trim();
     for (auto& c : ch)
         if (c.st != ChState::IDLE) track(c);
     housekeeping();
@@ -2095,6 +2096,52 @@ int Receiver::victim_of(const Target& t, double cn0, bool keep_geo, bool ahead) 
         }
     }
     return v;
+}
+
+void Receiver::trim() {
+    // slot_for's count (a GEO / second signal past its own slots counts as the others): never over
+    // max_ch but when the cpu option lowered it - then released one by one, the least valuable first:
+    // a GEO / second signal past its slots (the weakest), else from the system most over its share
+    // (max_ch / systems, victim_of's) its weakest without an ephemeris, else its lowest
+    auto geo = [](const SigDef& d) { return d.sys == Sys::SBAS && !d.in_pvt; };
+    for (;;) {
+        int used = 0, geos = 0, secs = 0;
+        std::array<int, NUM_SYS> n{};
+        int systems = 0;
+        for (const auto& c : ch) {
+            if (c.st == ChState::IDLE) continue;
+            (geo(*c.def) ? geos : second_sig(*c.def) ? secs : used)++;
+            if (c.def->in_pvt && !n[static_cast<size_t>(c.sys())]++) systems++;
+        }
+        if (used + std::max(0, geos - GEO_SLOTS) + std::max(0, secs - SEC_SLOTS) <= max_ch) return;
+        const int share = max_ch / std::max(1, systems);
+        int v = -1, over = 0;
+        double low = 91;
+        bool v_eph = true;
+        for (size_t i = 0; i < ch.size(); i++) {
+            const Channel& c = ch[i];
+            if (c.st == ChState::IDLE) continue;
+            const bool g = geo(*c.def), s = !g && second_sig(*c.def);
+            if (g || s) {
+                if (!((g && geos > GEO_SLOTS) || (s && secs > SEC_SLOTS))) continue;
+                if (v < 0 || over < 1000 || c.cn0 < ch[static_cast<size_t>(v)].cn0) v = static_cast<int>(i), over = 1000;
+                continue;
+            }
+            if (!c.def->in_pvt || over >= 1000) continue;
+            const int o = n[static_cast<size_t>(c.sys())] - share;
+            const Eph* e = eph_of(c);
+            double el = 90, dop = 0;
+            if (e && !predict(*e, c.carrier_hz, &el, &dop)) el = 90;
+            // (more over its share; then without an ephemeris before with one; then the weakest / lowest)
+            const bool better = v < 0 || o > over ||
+                                (o == over && ((!e && v_eph) || ((e != nullptr) == v_eph && (e ? el < low : c.cn0 < ch[static_cast<size_t>(v)].cn0))));
+            if (better) v = static_cast<int>(i), over = o, low = el, v_eph = e != nullptr;
+        }
+        if (v < 0) return;
+        Channel& c = ch[static_cast<size_t>(v)];
+        ctx.log.push_back(sig_name(c.key, *c.def) + " released: fewer channels (cpu option)");
+        c.st = ChState::IDLE;
+    }
 }
 
 bool Receiver::room_for(const Target& t) const {

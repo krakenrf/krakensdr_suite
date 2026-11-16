@@ -219,7 +219,10 @@ plugin acquired 2 of 10 such GPS satellites and read no data):
   receiver's whole budget beside them (at its share the systems searched where
   none are in view cost GPS its cold start), the others get their shares of
   it on top.
-- **Channels**: the `cpu` option's 8 / 12 / 16, + up to 3 SBAS GEOs beside
+- **Channels**: the `cpu` option's 8 / 12 / 16 (lowered: the channels over it
+  released at once, a GEO / second signal past its slots first, then from the
+  system most over its share its weakest without an ephemeris, else its
+  lowest), + up to 3 SBAS GEOs beside
   them (never the others' to take, also with every slot busy). With several
   systems each keeps up to its share - the slots over the systems with a
   satellite tracked (a system searched where none is in view takes none): a
