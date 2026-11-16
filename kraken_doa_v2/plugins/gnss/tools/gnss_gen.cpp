@@ -671,8 +671,8 @@ int main(int argc, char** argv) {
             ou8.resize(2 * cnt);
             for (size_t q = 0; q < cnt; q++) {
                 const std::complex<double> v = (acc[q] + std::complex<double>(G(rng), G(rng))) * scale;
-                ou8[2 * q] = static_cast<uint8_t>(std::clamp(std::lround(127.5 + 127.5 * v.real()), 0L, 255L));
-                ou8[2 * q + 1] = static_cast<uint8_t>(std::clamp(std::lround(127.5 + 127.5 * v.imag()), 0L, 255L));
+                ou8[2 * q] = static_cast<uint8_t>(std::clamp(std::llround(127.5 + 127.5 * v.real()), 0LL, 255LL));
+                ou8[2 * q + 1] = static_cast<uint8_t>(std::clamp(std::llround(127.5 + 127.5 * v.imag()), 0LL, 255LL));
             }
             fwrite(ou8.data(), 1, ou8.size(), fo);
         }

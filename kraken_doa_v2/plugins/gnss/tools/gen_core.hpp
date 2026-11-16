@@ -194,7 +194,7 @@ bool parse_sat_name(const std::string& s, Sys* sys, int* num, int* k) {
     auto whole = [](const std::string& t, int* v) {
         if (t.empty()) return false;
         char* end = nullptr;
-        const long x = strtol(t.c_str(), &end, 10);
+        const long long x = strtoll(t.c_str(), &end, 10);
         if (*end || x < -1000 || x > 1000) return false;
         *v = static_cast<int>(x);
         return true;

@@ -409,7 +409,7 @@ void Monitor::evaluate() {
             int glo_lo, glo_hi;
             if (glo_window(&glo_lo, &glo_hi)) {
                 const double fa = rf_ + L.f_hz;
-                const int k = static_cast<int>(std::lround((fa - 1602e6) / 562.5e3));
+                const int k = static_cast<int>(std::llround((fa - 1602e6) / 562.5e3));
                 if (k >= -7 && k <= 7 && std::fabs(fa - (1602e6 + 562.5e3 * k)) <= 281.25e3) {
                     int same = 0;
                     char g[40];
