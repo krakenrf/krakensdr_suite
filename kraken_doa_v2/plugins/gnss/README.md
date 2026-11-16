@@ -69,7 +69,9 @@ signal tracked alone reports under the satellite's id).
   seconds from GPS page 18, else another system's UTC message), PC clock (GPS
   minus this computer), Satellites (tracked per system, with an ephemeris),
   Signals, Interference, Noise floor, Anti-jam, Jamming, Spoofing check,
-  Signal levels. Beside other systems (*Every check, every system*): C/N0
+  Signal levels (a fact that drops out - OSNMA's when its condition ends or
+  `osnma` goes off, a lost fix's, the zenith one with one antenna - is
+  cleared). Beside other systems (*Every check, every system*): C/N0
   per system, Systems' own fixes (each system's distance from the station /
   its ranges' spread), System times (each system's offset to the reference
   and to the broadcast one), Time (station's position) (no fix: the time,

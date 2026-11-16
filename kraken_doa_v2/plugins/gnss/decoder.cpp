@@ -139,16 +139,9 @@ public:
         last_out_ = -1e9;
         zen_hidden_.clear();
         host.table_columns(COLS);
-        for (const char* f : {"Fix", "Position", "Distance from station", "Velocity", "GPS time", "PC clock", "Receiver clock",
-                              "Satellites", "Accuracy", "DoA near the zenith"})
-            host.fact(f, "");
+        facts_done();   // (nothing sent this pass: every fact cleared)
         if (!signals_fact_.empty()) host.fact("Signals", "");
         signals_fact_.clear();
-        if (xfacts_) {
-            for (const auto& [k, v] : xc_.facts()) host.fact(k, "");
-            host.fact("C/N0 per system", "");
-        }
-        xfacts_ = false;
         host.spatial_remove("");
     }
 
@@ -224,8 +217,8 @@ private:
     gnss::Spoof spoof_;
     gnss::XCheck xc_;
     // the band holds more than GPS C/A + SBAS (the cross-system / cross-signal checks run;
-    // with those two alone everything is the GPS receiver's), its facts were sent
-    bool multi_ = false, xfacts_ = false;
+    // with those two alone everything is the GPS receiver's)
+    bool multi_ = false;
     std::vector<gnss::SpoofHint> xh_;
     std::map<std::string, Row> rows_;
     bool started_ = false;
@@ -265,6 +258,23 @@ private:
 
     double now() const { return host.time(); }
 
+    // a fact of outputs(): those sent there each pass and missing from the next (the OSNMA ones
+    // when their condition ends / osnma is off, the monitor's, a fix's lost, the zenith one with
+    // one antenna ...) are cleared - the host keeps a fact until it gets ""
+    std::set<std::string> facts_sent_, facts_now_;
+    void fact(const std::string& k, const std::string& v) {
+        host.fact(k, v);
+        if (v.empty()) facts_sent_.erase(k);
+        else facts_now_.insert(k);
+    }
+    void facts_done() {
+        for (const auto& k : facts_sent_)
+            if (!facts_now_.count(k)) host.fact(k, "");
+        facts_sent_.swap(facts_now_);
+        facts_now_.clear();
+    }
+
+    // a second signal of a satellite (one that doesn't go into the fix - L1C beside C/A, QZSS L1S)
     // the satellite's id: its name; a second signal of it (one that doesn't go
     // into the fix - L1C beside C/A, QZSS L1S) with the signal's tag: G05-L1C
     std::string chan_id(const gnss::Channel& c) const {
@@ -1213,7 +1223,7 @@ private:
         std::string per = fmt(" (%.0f GPS", nsys[static_cast<size_t>(gnss::Sys::GPS)]) + fmt(", %.0f SBAS", nsys[static_cast<size_t>(gnss::Sys::SBAS)]);
         for (gnss::Sys s : {gnss::Sys::GAL, gnss::Sys::BDS, gnss::Sys::QZSS, gnss::Sys::GLO, gnss::Sys::IRN})
             if (nsys[static_cast<size_t>(s)]) per += fmt(", %.0f ", nsys[static_cast<size_t>(s)]) + gnss::sys_name(s);
-        host.fact("Satellites", fmt("%.0f tracked", trk) + per + ")" + fmt(", %.0f with an ephemeris", eph));
+        fact("Satellites", fmt("%.0f tracked", trk) + per + ")" + fmt(", %.0f with an ephemeris", eph));
         // the signals searched, when it is more than GPS L1 C/A + SBAS (or none:
         // why - the band's signals not supported yet, or their systems off)
         bool gps_only = true;
@@ -1249,15 +1259,15 @@ private:
                     nsy++;
                     per_sys += (per_sys.empty() ? "" : ", ") + fmt("%.0f ", f.used_sys[static_cast<size_t>(s)]) + gnss::sys_name(static_cast<gnss::Sys>(s));
                 }
-            host.fact("Fix", fmt("3D, %.0f satellites", f.used) + (nsy > 1 ? " (" + per_sys + ")" : "") +
+            fact("Fix", fmt("3D, %.0f satellites", f.used) + (nsy > 1 ? " (" + per_sys + ")" : "") +
                                  (f.excluded ? " (" + gnss::sat_name(f.excluded) + " left out)" : ""));
-            host.fact("Position", fmt2("%.6f, %.6f", f.lat, f.lon) + fmt(", %.0f m (ellipsoid)", f.h));
-            host.fact("Accuracy", fmt("HDOP %.1f", f.hdop) + fmt(", VDOP %.1f", f.vdop) + fmt(", residuals %.1f m rms", f.rms));
+            fact("Position", fmt2("%.6f, %.6f", f.lat, f.lon) + fmt(", %.0f m (ellipsoid)", f.h));
+            fact("Accuracy", fmt("HDOP %.1f", f.hdop) + fmt(", VDOP %.1f", f.vdop) + fmt(", residuals %.1f m rms", f.rms));
             if (f.have_vel) {
                 const double sp = std::hypot(f.ve, f.vn);
                 double crs = std::atan2(f.ve, f.vn) * 180 / M_PI;
                 if (crs < 0) crs += 360;
-                host.fact("Velocity", fmt("%.2f m/s", sp) + (sp > 0.5 ? fmt(" course %.0f°", crs) : "") + fmt(", vertical %+.2f m/s", f.vu));
+                fact("Velocity", fmt("%.2f m/s", sp) + (sp > 0.5 ? fmt(" course %.0f°", crs) : "") + fmt(", vertical %+.2f m/s", f.vu));
                 // the systems' time offsets as measured (beyond their whole seconds, + the receiver's
                 // group delay differences): a system's clock unknown is the receiver clock MINUS its
                 // time's offset, so system - reference time = -isb (shown as +isb it had GGTO's
@@ -1278,9 +1288,9 @@ private:
                             if (g == 4 && tr.irgp) isb += fmt(" (broadcast %+.1f ns)", tr.irgp_a0 * 1e9);
                         }
                     }
-                host.fact("Receiver clock", fmt("%+.3f ppm", f.drift_hz / gnss::L1_HZ * 1e6) + fmt(" (%+.0f Hz at L1)", f.drift_hz) + isb);
+                fact("Receiver clock", fmt("%+.3f ppm", f.drift_hz / gnss::L1_HZ * 1e6) + fmt(" (%+.0f Hz at L1)", f.drift_hz) + isb);
             }
-            if (st) host.fact("Distance from station", fmt("%.0f m", gnss::ground_dist_m(st[0], st[1], f.lat, f.lon)));
+            if (st) fact("Distance from station", fmt("%.0f m", gnss::ground_dist_m(st[0], st[1], f.lat, f.lon)));
             if (week_ > 0) {
                 // (the fix past the week's turn since the decoder's frame: the next week)
                 const int wk = week_ + (std::isfinite(week_t_) && f.t_rx < week_t_ - gnss::WEEK_S / 2 ? 1 : 0);
@@ -1288,15 +1298,15 @@ private:
                 // 14 s, NavIC MT9 / MT26, QZSS's page ...)
                 const bool lk = rx_.ctx.iu.utc || rx_.ctx.tr.leap_known;
                 const int leap = rx_.ctx.iu.utc ? rx_.ctx.iu.dtls : lk ? rx_.ctx.tr.leap : gnss::LEAP_DEFAULT;
-                host.fact("GPS time", gps_utc(wk, f.t_rx, leap) + " UTC" + fmt(" (week %.0f", wk) + fmt(", TOW %.1f s)", f.t_rx) +
+                fact("GPS time", gps_utc(wk, f.t_rx, leap) + " UTC" + fmt(" (week %.0f", wk) + fmt(", TOW %.1f s)", f.t_rx) +
                                           (lk ? "" : " - leap seconds assumed"));
                 if (pc_clock_) {
                     const double unix_gps = 315964800.0 + wk * gnss::WEEK_S + f.t_rx - leap;
                     const double pc = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
                     spoof_.pc_clock(unix_gps - pc, now());
-                    host.fact("PC clock", fmt("GPS - this computer: %+.1f s", unix_gps - pc));
+                    fact("PC clock", fmt("GPS - this computer: %+.1f s", unix_gps - pc));
                 } else {
-                    host.fact("PC clock", "");
+                    fact("PC clock", "");
                 }
             }
             kp::MapPoint p;
@@ -1314,11 +1324,11 @@ private:
             host.map_point(p);
             fix_on_map_ = true;
         } else if (gps_only) {
-            host.fact("Fix", trk ? "none yet: " + std::string(eph < 4 ? "waiting for ephemerides (subframes 1-3, up to 30 s per satellite)"
+            fact("Fix", trk ? "none yet: " + std::string(eph < 4 ? "waiting for ephemerides (subframes 1-3, up to 30 s per satellite)"
                                                                       : "no solution")
                                  : "none: no satellite (an active GPS antenna on the bias tee?)");
         } else {
-            host.fact("Fix", trk ? "none yet: " + std::string(eph < 4 ? "waiting for ephemerides (up to 30 s per satellite)" : "no solution")
+            fact("Fix", trk ? "none yet: " + std::string(eph < 4 ? "waiting for ephemerides (up to 30 s per satellite)" : "no solution")
                                  : "none: no satellite (an active GNSS antenna on the bias tee?)");
         }
         // a valid frame a second while a satellite's data is read (phase locked)
@@ -1328,7 +1338,7 @@ private:
         for (const auto& c : rx_.ch) reading = reading || (c.st == gnss::ChState::TRACK && c.def->in_pvt && c.locked_ms > 1000);
         if (have_fix_ || reading) host.valid();
         // the monitor's and the spoofing check's facts
-        for (const auto& [k, v] : mon_.facts(m)) host.fact(k, v);
+        for (const auto& [k, v] : mon_.facts(m)) fact(k, v);
         {
             std::string aj;
             if (!anti_jam_) aj = "off";
@@ -1337,9 +1347,9 @@ private:
                 if (rx_.notches()) aj += std::string(aj.empty() ? "" : "; ") + fmt("%.0f narrowband line(s) notched", rx_.notches());
                 if (aj.empty()) aj = m >= 2 ? "standby (" + std::to_string(m) + " antennas)" : "standby (notches only: one antenna)";
             }
-            host.fact("Anti-jam", aj);
+            fact("Anti-jam", aj);
         }
-        for (const auto& [k, v] : spoof_.facts()) host.fact(k, v);
+        for (const auto& [k, v] : spoof_.facts()) fact(k, v);
         if (m >= 2) {
             std::string why;
             const double lim = zen_limit(&why);
@@ -1351,18 +1361,13 @@ private:
             std::string hid;
             for (int k : zen_hidden_) hid += (hid.empty() ? "" : ", ") + gnss::sat_name(k);
             if (!hid.empty()) v += "; held back: " + hid;
-            host.fact("DoA near the zenith", v);
+            fact("DoA near the zenith", v);
         }
-        // the cross-system / cross-signal checks' (beside other systems; cleared when they go)
-        if (multi_) {
-            for (const auto& [k, v] : xc_.facts()) host.fact(k, v);
-            xfacts_ = true;
-        } else if (xfacts_) {
-            for (const auto& [k, v] : xc_.facts()) host.fact(k, "");
-            host.fact("C/N0 per system", "");
-            xfacts_ = false;
-        }
-        for (const auto& [k, v] : osnma_facts_) host.fact(k, v);   // Galileo OSNMA (nav_inav.cpp)
+        // the cross-system / cross-signal checks' (beside other systems)
+        if (multi_)
+            for (const auto& [k, v] : xc_.facts()) fact(k, v);
+        for (const auto& [k, v] : osnma_facts_) fact(k, v);   // Galileo OSNMA (nav_inav.cpp)
+        facts_done();
         // jammer / spoofer talkers
         for (const auto& t : mon_.talkers()) host.talker(t);
         for (const auto& t : spoof_.talkers()) host.talker(t);
