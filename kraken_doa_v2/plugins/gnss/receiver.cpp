@@ -1720,7 +1720,9 @@ bool Receiver::acq_capture(const Target& t, const AcqResult& r, const Replica* r
     const int nch = static_cast<int>(code.size());
     const double rate = d.chip_hz * (1 + (r.freq - (t.carrier_hz - rf_)) / t.carrier_hz);   // chips / s
     const double Ls = d.chips / rate * FS;   // a code period, samples
-    const double lo = static_cast<double>(end_) - static_cast<double>(Ring::SZ) + 64, hi = static_cast<double>(end_);
+    // (the ring's oldest usable sample, never before the stream's start: a period before it
+    // would be cast to uint64_t from a negative position)
+    const double lo = std::max(0.0, static_cast<double>(end_) - static_cast<double>(Ring::SZ) + 64), hi = static_cast<double>(end_);
     const double first = static_cast<double>(acq_t0_) + r.code_start;
     // the code periods still in the rings (none with calibration noise)
     struct Span {
@@ -1804,7 +1806,10 @@ bool Receiver::acq_capture(const Target& t, const AcqResult& r, const Replica* r
 
 double Receiver::refine_freq(const Channel& c) const {
     const double Ls = c.chips / c.code_rate * FS;
-    const double lo = static_cast<double>(end_) - static_cast<double>(Ring::SZ) + 64;   // the ring's oldest usable sample    const double r = c.code_rate / FS;   // chips per sample
+    // the ring's oldest usable sample - not before the stream's start (a negative position cast to
+    // uint64_t: UB; on aarch64 every period before it read samples 0.. and biased the estimate)
+    const double lo = std::max(0.0, static_cast<double>(end_) - static_cast<double>(Ring::SZ) + 64);
+    const double r = c.code_rate / FS;   // chips per sample
     cd acc = 0;
     int used = 0;
     std::vector<cf> tmp;
