@@ -30,7 +30,8 @@
 // (199 + 189) at 127 E, QZS-6 (205 L1C/B) at 90.5 E.
 // No SBAS module here (gen_sbas.hpp is SBAS's own); L1S carries only null messages
 // until the SBAS codec is merged (nav_sbas.cpp decodes L1S's framing).
-// Options: --qzss-no-l1s; --qzss-bw HZ (the band-limiting low-pass's cut-off,
+// Options: --qzss-no-l1s; --qzss-ca-off T (from T s into the scene the ranging signal -
+// L1C/A / L1C/B - is off, L1S stays: a second signal tracked alone); --qzss-bw HZ (the band-limiting low-pass's cut-off,
 // 1.1e6); --qzss-alert-at T (from T s into the scene every QZS sends its default
 // message - TLM / HOW with the alert flag, words 3-10 1010... with zero parity,
 // IS-QZSS-PNT-006 Table 4.1.1-4); --l1c-prns P,... (the GPS PRNs given L1C by --add
@@ -155,6 +156,7 @@ struct QzssSat : SatGenOf<QzssSat> {
     std::array<float, CODE_LEN> l1s_code{};
     double al1s = 0;
     double alert_at = 1e300;        // GPS time (s, the scene's) from which the default message is sent
+    double ca_off_at = 1e300;       // ... from which the ranging signal is off (L1S alone)
     std::shared_ptr<Scene> scene;
     std::map<long long, std::array<uint8_t, 300>> sf_cache;
     long long bit_key = -1;
@@ -241,7 +243,8 @@ struct QzssSat : SatGenOf<QzssSat> {
             const double ms = ts * 1000 - std::floor(ts * 1000);
             const double nb = nav_bit(ts) ? -1.0 : 1.0;
             double v;
-            if (cb) v = acb * tab_at(tcb->data(), len, ms * CODE_LEN) * nb;
+            if (ts >= ca_off_at) v = 0;
+            else if (cb) v = acb * tab_at(tcb->data(), len, ms * CODE_LEN) * nb;
             else v = code[static_cast<size_t>(std::min(CODE_LEN - 1, static_cast<int>(ms * CODE_LEN)))] * nb;
             double q = 0;
             if (l1s) {
@@ -341,6 +344,8 @@ std::unique_ptr<SatGen> make_sat(const GenEnv& env, int prn, const KeplerSet& k,
     }
     const double al = env.opt_d("--qzss-alert-at", -1);
     if (al >= 0) s->alert_at = env.tow0 + al;
+    const double co = env.opt_d("--qzss-ca-off", -1);
+    if (co >= 0) s->ca_off_at = env.tow0 + co;
     return s;
 }
 

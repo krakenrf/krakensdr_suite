@@ -106,8 +106,10 @@ signal tracked alone reports under the satellite's id).
     rest; a list of only this plugin's talkers keeps the satellites' columns
     and order, its jammers / spoofer / DME after the satellites. On the 🗺 Map
     each sub-satellite point is a satellite (body in the VFO's colour, panels
-    in the system's), its altitude in km; a second signal's point beside its
-    satellite's own isn't drawn twice
+    in the system's), its altitude in km - ONE point per satellite, id = its
+    talker's (the DF panel's Δ pos): a second signal (L1C, L1S) has a row
+    `G05-L1C` of its own only while its ranging signal is tracked too; tracked
+    alone it stands for the satellite (row, talker and point `J02`)
 - **Near the zenith** (option `zenith`; `Spoof::azimuth_error`,
   `zenith_of`, `horizon_fit`): kraken_doa's MUSIC steers a horizontal array
   (UCA / ULA) in azimuth only, and a satellite at elevation el reaches it
@@ -1432,7 +1434,7 @@ the plugin's sources (as the debug playback compiles generators):
   BeiDou satellites as reduced / midi almanacs, BGTO = 0; `--bds-sif PRN` sets
   that satellite's SIF. Frames and the secondary code start at BDT = 0 mod 18 s
 - `gen_qzss.hpp`: QZSS (QZO / GEO orbits, L1C/A, L1C/B, L1S) and the L1C of
-  GPS / QZSS satellites (`--add L1C`, CNAV-2); `--qzss-alert-at S`,
+  GPS / QZSS satellites (`--add L1C`, CNAV-2); `--qzss-alert-at S`, `--qzss-ca-off S`,
   `--l1c-orbit-err M`
 - `gen_irn.hpp`: NavIC L5 (GEO / IGSO orbits, `--irn-geo`) and NVS-01's L1 SPS
   (band L1, on its slot)

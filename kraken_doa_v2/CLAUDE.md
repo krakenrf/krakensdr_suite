@@ -4789,8 +4789,10 @@ Edit `include/config.hpp`:
   0.08 m 10; fact "DoA near the zenith"); the band's `Jammer`,
   `CW +150 kHz` (in a GLONASS window `CW on GLONASS k=-1`), `In-band signal`,
   `DME/TACAN 1176 MHz`, `Spoofer`. Map points (Plot on map, `sats_map`): each
-  satellite's sub-satellite point (id = its table row: a second signal alone
-  is `G05-L1C` / `J02-L1S`) + the fix
+  satellite's sub-satellite point, ONE per satellite (id = its talker and
+  table row `J02`, also on its second signal alone; a second signal's own
+  row `G05-L1C` / `J02-L1S` exists only beside its ranging one and has no
+  point) + the fix
 - Jamming (`monitor.cpp`, every 0.25 s, raw antennas): power over the learned
   floor, the antennas' eigenvalues (J/N without a floor), 1024-bin lines, the
   envelope's periodicity, kurtosis, clipping -> CW / narrowband / swept /
@@ -4892,9 +4894,10 @@ Edit `include/config.hpp`:
   after; the name cell's system letter in the system's colour (tip "GPS
   satellite G05"); the gnss plugin's jammer / DME talkers count "reports";
   `rdfMapPt`: a satellite on its second signal alone finds its `G05-L1C`
-  point; map: `mapGnssSat` = a satellite glyph (body the VFO's colour, panels
-  the system's), `mapGnssDup` hides a second-signal point beside its
-  satellite's own, altitudes >= 100 km in km; `mapFitAll` takes the shortest
+  point (plugins before 2026-11-16; now that point is `G05`); map:
+  `mapGnssSat` = a satellite glyph (body the VFO's colour, panels the
+  system's), `mapGnssDup` hides a second-signal point beside its
+  satellite's own (older plugins - the plugin no longer sends one), altitudes >= 100 km in km; `mapFitAll` takes the shortest
   longitude arc (from New Zealand the sub-satellite points east of 180 deg
   made the fit the whole world)
 - Tests (job scratch 76ba0268 `.tmp` of the worktree; the numbers in the

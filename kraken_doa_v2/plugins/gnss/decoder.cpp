@@ -211,6 +211,7 @@ private:
     struct Row {
         bool on_map = false;
         double t_out = -1e9;
+        std::string sat;   // its satellite's name
     };
     gnss::Receiver rx_;
     gnss::Monitor mon_;
@@ -279,12 +280,18 @@ private:
     }
 
     // a second signal of a satellite (one that doesn't go into the fix - L1C beside C/A, QZSS L1S)
-    // the satellite's id: its name; a second signal of it (one that doesn't go
-    // into the fix - L1C beside C/A, QZSS L1S) with the signal's tag: G05-L1C
+    // whose ranging signal is tracked too (else it stands for the satellite: its talker)
+    bool beside_ranging(const gnss::Channel& c) const {
+        if (c.def->in_pvt || c.sys() == gnss::Sys::SBAS) return false;
+        for (const auto& o : rx_.ch)
+            if (o.st != gnss::ChState::IDLE && o.key == c.key && o.def->in_pvt) return true;
+        return false;
+    }
+    // the satellite's id: its name (= its talker and map point); a second signal beside its
+    // ranging one with the signal's tag: G05-L1C (its own table row, no talker / map point)
     std::string chan_id(const gnss::Channel& c) const {
         const std::string id = gnss::sat_name(c.key);
-        if (!c.def->in_pvt && c.sys() != gnss::Sys::SBAS) return id + "-" + c.def->tag;
-        return id;
+        return beside_ranging(c) ? id + "-" + c.def->tag : id;
     }
 
     // GLONASS: one 2.4 MHz VFO holds 4 of the FDMA channels; these 4 windows cover
@@ -531,12 +538,10 @@ private:
         if (!steering(cp, Rin, m, &R, &clean)) return;
         // a satellite tracked on two signals reports its ranging one's (the other's signature is
         // kept beside it: xsys.cpp compares the two)
-        if (!c.def->in_pvt && c.sys() != gnss::Sys::SBAS)
-            for (const auto& o : rx_.ch)
-                if (o.st == gnss::ChState::TRACK && o.key == c.key && o.def->in_pvt) {
-                    if (multi_) spoof_.add_signature_alt(c.key, R, m, c.cn0, now(), clean);
-                    return;
-                }
+        if (beside_ranging(c)) {
+            if (multi_) spoof_.add_signature_alt(c.key, R, m, c.cn0, now(), clean);
+            return;
+        }
         spoof_.add_signature(c.key, R, m, c.cn0, now(), clean);
         kp::Talker t;
         t.id = gnss::sat_name(c.key);
@@ -1209,7 +1214,8 @@ private:
             host.table_detail(id, det);
             // its sub-satellite point: the DF panel compares the bearing with it
             Row& r = rows_[id];
-            if (sats_map_ && sv && sv->have_pos) {
+            r.sat = gnss::sat_name(c.key);
+            if (sats_map_ && sv && sv->have_pos && !beside_ranging(c)) {   // (one point per satellite)
                 kp::MapPoint p;
                 p.id = id;
                 p.lat = sv->sub_lat;
@@ -1223,12 +1229,18 @@ private:
                 p.ttl_s = 60;
                 host.map_point(p);
                 r.on_map = true;
+            } else if (r.on_map && beside_ranging(c)) {   // (its satellite's own point is there now)
+                host.map_remove(id);
+                r.on_map = false;
             }
         }
         for (auto it = rows_.begin(); it != rows_.end();) {
             if (!live.count(it->first)) {
                 if (it->second.on_map) host.map_remove(it->first);
-                it = rows_.erase(it);   // (its table row ages out)
+                // (its table row ages out - but a second signal's row renamed, its satellite's ranging
+                // signal lost / back: J02-L1S <-> J02, goes now)
+                if (live.count(it->second.sat)) host.table_remove(it->first);
+                it = rows_.erase(it);
             } else {
                 ++it;
             }
