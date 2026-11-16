@@ -207,10 +207,19 @@ bool solve(std::vector<Meas>& m, const IonoUtc& iu, double t_rx_guess, const Vec
         if (cnt >= 4 && cnt < static_cast<int>(n)) {
             Vec3 p2 = pos;
             double b2 = b;
+            // (a failed re-solve leaves its last iteration in these: the first solve's are kept)
+            const std::vector<double> r0 = resid, a0 = az, e0 = el;
+            static thread_local double H0[64][4];
+            std::copy(&H[0][0], &H[0][0] + 64 * 4, &H0[0][0]);
             if (lsq(m, pre, u2, iu, t_rx, &p2, &b2, &resid, &az, &el, H)) {
                 use = u2;
                 pos = p2;
                 b = b2;
+            } else {
+                resid = r0;
+                az = a0;
+                el = e0;
+                std::copy(&H0[0][0], &H0[0][0] + 64 * 4, &H[0][0]);
             }
         }
     }

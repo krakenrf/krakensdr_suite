@@ -274,10 +274,19 @@ bool solve_groups(std::vector<Meas>& m, const IonoUtc& iu, double t_rx_guess, co
             Vec3 p2 = pos;
             double b2[NUM_CLK];
             std::copy(b, b + NUM_CLK, b2);
+            // (a failed re-solve leaves its last iteration in these: the first solve's are kept)
+            const std::vector<double> r0 = resid, a0 = az, e0 = el;
+            static thread_local double H0[64][MAXU];
+            std::copy(&H[0][0], &H[0][0] + 64 * MAXU, &H0[0][0]);
             if (lsq_n(m, pre, u2, iu, t_rx, &p2, b2, &resid, &az, &el, H)) {
                 use = u2;
                 pos = p2;
                 std::copy(b2, b2 + NUM_CLK, b);
+            } else {
+                resid = r0;
+                az = a0;
+                el = e0;
+                std::copy(&H0[0][0], &H0[0][0] + 64 * MAXU, &H[0][0]);
             }
         }
     }
