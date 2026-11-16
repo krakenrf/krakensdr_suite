@@ -84,7 +84,7 @@ inline int week_near(int week, const TimeRefs& tr) {
         const int top = std::max(tr.full_week, WEEK_MIN) + WEEK_PC_LAG;
         return top - (((top - week) % 1024) + 1024) % 1024;
     }
-    return week + 1024 * static_cast<int>(std::lround(static_cast<double>(tr.full_week - week) / 1024.0));
+    return week + 1024 * static_cast<int>(std::llround(static_cast<double>(tr.full_week - week) / 1024.0));
 }
 
 // a leap-second count (GPS - UTC, s) a satellite broadcast (key: the satellite, prio 3 = GPS's

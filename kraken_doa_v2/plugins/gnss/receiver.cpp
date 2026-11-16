@@ -102,7 +102,7 @@ void pass_params(int pass, const SigDef& d, int* K, int* Kc) {
     const int kc_ms = pass == 0 ? 1 : pass == 1 ? 4 : 10;
     *Kc = std::clamp(kc_ms / d.period_ms, 1, d.acq_kc_max);
     if (pass >= 1 && d.acq_blocks_deep) *K = d.acq_blocks_deep;
-    else *K = std::max(1, static_cast<int>(std::lround(8.0 * kc_ms / (d.period_ms * *Kc))));
+    else *K = std::max(1, static_cast<int>(std::llround(8.0 * kc_ms / (d.period_ms * *Kc))));
 }
 
 // the secondary code's test window: four periods, 100 .. 400 epochs
@@ -1006,9 +1006,9 @@ void Receiver::correlate_bl(Channel& c, uint64_t n0, size_t len, bool want_ant) 
     const Replica* rd = c.rep_data ? c.rep_data.get() : nullptr;
     const Replica* rn = c.rep_noise ? c.rep_noise.get() : nullptr;
     const int os = rl.os();
-    const int32_t dE = static_cast<int32_t>(std::lround(c.dll_d * os));
+    const int32_t dE = static_cast<int32_t>(std::llround(c.dll_d * os));
     const bool side = c.def->mod == Mod::BOC11 && rl.side_peak() > 0;
-    const int32_t dV = side ? static_cast<int32_t>(std::lround(rl.side_peak() * os)) : 0;
+    const int32_t dV = side ? static_cast<int32_t>(std::llround(rl.side_peak() * os)) : 0;
     // the prompt's table index per sample (nearest, 1 / os chip), 32.32 fixed
     // point: the epoch begins inside chip 0 and ends inside the next period's
     // first chip, so with the offsets it stays inside the table's margin (kept
@@ -1581,7 +1581,7 @@ bool Receiver::start_channel(const AcqResult& r, const Target& t) {
         if (c.rep_noise && c.rep_noise->size() != c.rep_loop->size()) c.rep_noise = nullptr;
         // E / L at whole table entries: the gain for the offset actually used
         const int os = c.rep_loop->os();
-        c.dll_d = static_cast<double>(std::lround(d.dll_d_chips * os)) / os;
+        c.dll_d = static_cast<double>(std::llround(d.dll_d_chips * os)) / os;
         c.dll_g = c.rep_loop->dll_gain(c.dll_d);
     }
     // the counts in ms of signal: 100 ms C/N0 windows, 10 ms coherent sums
