@@ -1804,8 +1804,7 @@ bool Receiver::acq_capture(const Target& t, const AcqResult& r, const Replica* r
 
 double Receiver::refine_freq(const Channel& c) const {
     const double Ls = c.chips / c.code_rate * FS;
-    const double lo = static_cast<double>(end_) - static_cast<double>(Ring::SZ) + 64;   // the ring's oldest usable sample
-    const double r = c.code_rate / FS;   // chips per sample
+    const double lo = static_cast<double>(end_) - static_cast<double>(Ring::SZ) + 64;   // the ring's oldest usable sample    const double r = c.code_rate / FS;   // chips per sample
     cd acc = 0;
     int used = 0;
     std::vector<cf> tmp;
@@ -2818,6 +2817,7 @@ void Receiver::acquisition_multi(double now) {
             double centre = 0, span = 0;
             bool below = false;
             const int aided = aid_of(t, &centre, &span, &below);
+            int* blind_n = nullptr;   // its blind turn, counted once the search is taken
             if (below) {
                 // under the horizon of the receiver's own fix: not searched - but every
                 // BELOW_BLIND-th time blind (a wrong fix mustn't hide a system for good);
@@ -2825,12 +2825,13 @@ void Receiver::acquisition_multi(double now) {
                 // (AcqAid::FIX: never searched under the horizon)
                 int& nb = below_n_[tkey(t.sig, t.prn)];
                 const bool skip = d.acq_aid == AcqAid::FIX || (aid.pos_fix && nb % BELOW_BLIND != BELOW_BLIND - 1);
-                nb++;
                 if (skip) {
+                    nb++;
                     retry_at_[tkey(t.sig, t.prn)] = now + BELOW_RETRY_MS;
                     A.i++;
                     continue;
                 }
+                blind_n = &nb;   // (a list short of credit comes back to it: still its blind turn)
             }
             // (AcqAid::FIX: only aided, by the receiver's own fix - its list's next pass looks again)
             if ((d.acq_aid == AcqAid::ONLY && aided != 2) || (d.acq_aid == AcqAid::FIX && (!aided || !aid.pos_fix))) {
@@ -2890,6 +2891,7 @@ void Receiver::acquisition_multi(double now) {
                 std::swap(A.left[A.i], A.left[pick]);   // (the blind one comes again later in the pass)
                 continue;
             }
+            if (blind_n) ++*blind_n;
             A.i++;
             A.searched++;
             A.audited += no_room;
