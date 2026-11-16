@@ -226,7 +226,11 @@ private:
     // no DoA talker for a satellite above the zenith limit (zen_limit): kraken_doa's MUSIC on a
     // horizontal array would show a wrong bearing there (zenith option: -1 = auto)
     int zen_opt_ = -1;
-    std::set<int> zen_hidden_;              // satellites (keys) whose talker is held back
+    // satellites (keys) whose talker is held back -> when last tracked: one no longer tracked is
+    // forgotten after ZEN_GRACE_S (near_zenith runs only for tracked ones: a satellite lost while
+    // held back stayed listed for good; the grace keeps a brief loss from flapping)
+    std::map<int, double> zen_hidden_;
+    static constexpr double ZEN_GRACE_S = 10;
     std::array<bool, gnss::NUM_SYS> sys_on_{};
     std::string band_ = "auto";
     std::string glo_window_ = "auto";
@@ -483,7 +487,10 @@ private:
             rows_.erase(it);
         }
         spoof_.rekey(old_key, new_key);
-        if (zen_hidden_.erase(old_key)) zen_hidden_.insert(new_key);
+        if (auto nh = zen_hidden_.extract(old_key)) {
+            nh.key() = new_key;
+            zen_hidden_.insert(std::move(nh));
+        }
     }
 
     // each satellite's per-antenna prompts -> its spatial covariance (by code)
@@ -614,8 +621,8 @@ private:
             zen_hidden_.erase(key);
             return false;
         }
+        zen_hidden_[key] = now();
         if (!hid) {
-            zen_hidden_.insert(key);
             host.talker_forget(gnss::sat_name(key));
         }
         return true;
@@ -1117,6 +1124,13 @@ private:
     }
 
     void outputs(int m) {
+        for (auto it = zen_hidden_.begin(); it != zen_hidden_.end();) {
+            bool tracked = false;
+            for (const auto& c : rx_.ch) tracked = tracked || (c.st != gnss::ChState::IDLE && c.key == it->first);
+            if (tracked) it->second = now();
+            if (now() - it->second > ZEN_GRACE_S) it = zen_hidden_.erase(it);
+            else ++it;
+        }
         // satellites
         std::map<int, const gnss::Meas*> mm;
         for (const auto& q : meas_) mm[q.key] = &q;
@@ -1359,7 +1373,7 @@ private:
                                       why + ")"
                                 : fmt("no bearing above %.0f° elevation (", lim) + why + ")";
             std::string hid;
-            for (int k : zen_hidden_) hid += (hid.empty() ? "" : ", ") + gnss::sat_name(k);
+            for (const auto& [k, t] : zen_hidden_) hid += (hid.empty() ? "" : ", ") + gnss::sat_name(k);
             if (!hid.empty()) v += "; held back: " + hid;
             fact("DoA near the zenith", v);
         }

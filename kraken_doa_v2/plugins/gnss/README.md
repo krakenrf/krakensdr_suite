@@ -118,7 +118,8 @@ signal tracked alone reports under the satellite's id).
   talker is held back (`talker_forget` when it crosses): no bearing in the 📡
   DF list or on the map, its table row says "Bearing (DoA): none: at 75°
   elevation, this array's azimuth-only bearing would be 170° off", the fact
-  "DoA near the zenith" names the rule and the satellites held back; its
+  "DoA near the zenith" names the rule and the satellites held back (one no
+  longer tracked leaves the list 10 s later); its
   signature still takes part in the spoofing checks. Held back rather than
   published with a "no azimuth" note: a talker carries its covariance and
   kraken_doa draws a bearing from it whatever its label says. Which ones
