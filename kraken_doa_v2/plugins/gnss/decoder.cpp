@@ -173,11 +173,11 @@ public:
         }
         if (key == "band") {
             const std::string b = value.empty() ? "auto" : value;
-            if (b != band_) tune_asked_ = false;
+            if (b != band_) tune_new();
             band_ = b;
         } else if (key == "glo_window") {
             const std::string w = value.empty() ? "auto" : value;
-            if (w != glo_window_) tune_asked_ = false;
+            if (w != glo_window_) tune_new();
             glo_window_ = w;
         } else if (key == "anti_jam") anti_jam_ = value.empty() || on;
         else if (key == "pc_clock") pc_clock_ = value.empty() || on;
@@ -238,6 +238,18 @@ private:
     std::string band_ = "auto";
     std::string glo_window_ = "auto";
     bool tune_asked_ = false;
+    // a retune asked for, confirmed by the RF the samples then come at (kraken_doa may refuse one:
+    // 2 s after the last, or deliver_tune - WireHost::tune can't tell): asked again every
+    // TUNE_RETRY_S, TUNE_TRIES times in all, then reported
+    static constexpr double TUNE_RETRY_S = 5;
+    static constexpr int TUNE_TRIES = 3;
+    double tune_to_ = NAN, tune_t_ = 0;
+    int tune_tries_ = 0;
+    void tune_new() {
+        tune_asked_ = false;
+        tune_to_ = NAN;
+        tune_tries_ = 0;
+    }
     std::string signals_fact_;   // the "Signals" fact last sent
     std::vector<std::pair<std::string, std::string>> osnma_facts_;   // the OSNMA facts (nav_inav.cpp)
     std::vector<std::vector<cf>> conj_;
@@ -275,9 +287,9 @@ private:
 
     // band: auto = stay on the band the VFO is in (L1 when it is in none; on
     // GLONASS a chosen glo_window); else that band - asked for once per setting
-    // (flarm / cells do the same)
+    // (flarm / cells do the same), "Tuned" only once the samples come at that RF
     void band_tune(double rf) {
-        if (!std::isfinite(rf) || tune_asked_) return;
+        if (!std::isfinite(rf) || (tune_asked_ && !std::isfinite(tune_to_))) return;
         const gnss::Band* want = nullptr;
         if (band_ == "auto") {
             const std::vector<gnss::Sig> in = gnss::sigs_in_band(rf);
@@ -288,9 +300,34 @@ private:
         } else if (const gnss::Band* b = band_ == "G1" ? glo_band() : gnss::band_by_key(band_)) {
             if (std::fabs(rf - b->centre_hz) > 1e3) want = b;
         }
-        if (!want) return;
-        tune_asked_ = true;
-        if (host.tune(want->centre_hz)) host.event(fmt("Tuning to %.3f MHz: ", want->centre_hz / 1e6) + want->name, 30.0);
+        if (std::isfinite(tune_to_) && std::fabs(rf - tune_to_) <= 1e3) {
+            host.event(fmt("Tuned to %.3f MHz", tune_to_ / 1e6), 30.0);
+            tune_to_ = NAN;
+            return;
+        }
+        if (!want) {
+            tune_to_ = NAN;   // (the band reached another way: the user's retune)
+            return;
+        }
+        if (!tune_asked_) {
+            tune_asked_ = true;
+            if (!host.tune(want->centre_hz)) return;   // (this host can't retune: an offline test)
+            tune_to_ = want->centre_hz;
+            tune_t_ = now();
+            tune_tries_ = 1;
+            host.event(fmt("Retune to %.3f MHz asked: ", want->centre_hz / 1e6) + want->name, 30.0);
+        } else if (std::isfinite(tune_to_) && now() - tune_t_ >= TUNE_RETRY_S) {
+            if (tune_tries_ < TUNE_TRIES) {
+                tune_tries_++;
+                tune_t_ = now();
+                host.tune(tune_to_);
+            } else {
+                host.event(fmt("The receiver didn't retune to %.3f MHz", tune_to_ / 1e6) + fmt(" (asked %.0f times): still on ", tune_tries_) +
+                               fmt("%.3f MHz", rf / 1e6),
+                           0.0);
+                tune_to_ = NAN;
+            }
+        }
     }
 
     void run(const kp::cf* const* x0, int m, size_t n) {

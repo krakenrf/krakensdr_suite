@@ -33,7 +33,10 @@ single-antenna checks also work in independent mode / with DoA off.
 
 One band per tuning (the VFO's 2.4 MHz); `band` = auto stays on the band the
 VFO is on (L1 when it is on none), another value retunes the receiver there
-once.
+once. The event says "Retune to ... asked", and "Tuned to ..." only once the
+samples come at that RF: kraken_doa may refuse a retune (2 s after the last,
+or its own checks) without the plugin hearing of it, so it asks again every
+5 s, 3 times in all, then reports "The receiver didn't retune to ...".
 
 | band | centre | signals | messages | system option |
 |---|---|---|---|---|
