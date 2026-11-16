@@ -526,12 +526,6 @@ private:
     double auth_eval_t_ = -1e9;   // update_auth's last run (Host time)
     bool auth_ever_ = false;      // authenticated once (the event log's first "authenticated")
 
-    static std::string fmt(const char* f, double v) {
-        char b[64];
-        snprintf(b, sizeof b, f, v);
-        return b;
-    }
-
     float sym(int64_t k) const { return sym_[static_cast<size_t>(k - sym_k0_)]; }
 
     void unlock() {

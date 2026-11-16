@@ -125,11 +125,6 @@ void make_ext(const std::vector<int8_t>& code, int chips, std::vector<float>& ex
     ext[static_cast<size_t>(chips) + 2] = at(1);
 }
 
-double wrap_mod(double x, double m) {
-    x = std::fmod(x, m);
-    return x < 0 ? x + m : x;
-}
-
 // a regional satellite's sub-satellite points over its whole orbit, generously: longitudes
 // lo .. hi (deg E), latitudes within +-lat - QZSS (QZS-3, PRN 199: the GEO at 127 E; the others
 // QZO / GEO 90.5-140 E at up to 41 deg), BeiDou's GEOs (PRN 1-5, 59-63: 58.75-160 E), NavIC

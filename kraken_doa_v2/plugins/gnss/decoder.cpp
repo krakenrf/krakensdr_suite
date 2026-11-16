@@ -59,11 +59,8 @@ namespace {
 
 using gnss::cf;
 
-std::string fmt(const char* f, double v) {
-    char b[96];
-    snprintf(b, sizeof b, f, v);
-    return b;
-}
+using gnss::fmt;
+
 std::string fmt2(const char* f, double a, double b) {
     char s[128];
     snprintf(s, sizeof s, f, a, b);
@@ -800,14 +797,10 @@ private:
             if (n[static_cast<size_t>(g)] > n[static_cast<size_t>(ref)]) ref = g;
         }
         if (groups < 2) return;
-        auto med = [](std::vector<double> v) {
-            std::nth_element(v.begin(), v.begin() + static_cast<long>(v.size() / 2), v.end());
-            return v[v.size() / 2];
-        };
-        const double tr = med(rel[static_cast<size_t>(ref)]);
+        const double tr = gnss::median(rel[static_cast<size_t>(ref)]);
         for (int g = 0; g < gnss::NUM_CLK; g++) {
             if (g == ref || !n[static_cast<size_t>(g)]) continue;
-            const double off = med(rel[static_cast<size_t>(g)]) - tr;
+            const double off = gnss::median(rel[static_cast<size_t>(g)]) - tr;
             if (std::fabs(off) <= 0.1) continue;
             for (size_t i = 0; i < meas_.size(); i++)
                 if (keep[i] && gnss::clock_group(meas_[i].sys) == g) keep[i] = 0;
@@ -845,7 +838,6 @@ private:
             else rest.push_back(q);
         }
         if (groups < 2) return;
-        auto enough = [](const std::vector<gnss::Meas>& v) { return static_cast<int>(v.size()) >= std::max(4, gnss::unknowns(v)); };
         if (alike && enough(rest)) {
             meas_ = rest;
             host.event(fmt("%.0f satellite(s) arriving from one direction left out of the fix (spoofed?)", alike), 60);
@@ -1020,8 +1012,7 @@ private:
                 const double dc = -gnss::dot(v, u) / q.lambda - q.doppler;
                 d.push_back(q.lambda == gnss::LAMBDA ? dc : dc * (q.lambda / gnss::LAMBDA));   // (at L1)
             }
-            std::nth_element(d.begin(), d.begin() + static_cast<long>(d.size() / 2), d.end());
-            const double c = d[d.size() / 2];
+            const double c = gnss::median(std::move(d));   // (one per measurement: never empty)
             if (std::fabs(c) < 20000) rx_.clock_hz = c;
         }
         // 3 + a receiver clock per system group present

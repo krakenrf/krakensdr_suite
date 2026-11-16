@@ -10,7 +10,9 @@
 #include <complex>
 #include <cstdint>
 #include <cstdio>
+#include <cstddef>
 #include <string>
+#include <vector>
 
 namespace gnss {
 
@@ -140,6 +142,31 @@ inline double ground_dist_m(double lat1, double lon1, double lat2, double lon2) 
     const double p1 = lat1 * M_PI / 180, p2 = lat2 * M_PI / 180, dl = (lon2 - lon1) * M_PI / 180;
     const double a = std::sin((p2 - p1) / 2) * std::sin((p2 - p1) / 2) + std::cos(p1) * std::cos(p2) * std::sin(dl / 2) * std::sin(dl / 2);
     return 2 * 6371008.8 * std::asin(std::min(1.0, std::sqrt(a)));
+}
+
+// the small helpers every file had a copy of (one place: the generator #includes the files
+// into one translation unit, and a fix had to be made in each copy)
+// x modulo m in [0, m) (fmod keeps x's sign)
+inline double wrap_mod(double x, double m) {
+    x = std::fmod(x, m);
+    return x < 0 ? x + m : x;
+}
+// one number into a printf format: a text longer than the buffer is printed again at its
+// length, never cut (snprintf's count)
+inline std::string fmt(const char* f, double v) {
+    char b[160];
+    const int n = std::snprintf(b, sizeof b, f, v);
+    if (n < 0) return {};
+    if (static_cast<size_t>(n) < sizeof b) return std::string(b, static_cast<size_t>(n));
+    std::string s(static_cast<size_t>(n), '\0');
+    std::snprintf(s.data(), s.size() + 1, f, v);
+    return s;
+}
+// the upper median (element n / 2 of the sorted values; 0 for none)
+inline double median(std::vector<double> v) {
+    if (v.empty()) return 0;
+    std::nth_element(v.begin(), v.begin() + static_cast<std::ptrdiff_t>(v.size() / 2), v.end());
+    return v[v.size() / 2];
 }
 
 }  // namespace gnss

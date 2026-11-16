@@ -12,15 +12,10 @@ namespace gnss {
 
 // a namespace of the file's own inside the anonymous one: tools/gnss_gen.cpp
 // #includes plugin .cpp files into one translation unit, where every file's
-// anonymous namespace is the same one (monitor.cpp has an fmt of its own)
+// anonymous namespace is the same one (fmt / median: gnss.hpp)
 namespace {
 namespace spoof_impl {
 
-std::string fmt(const char* f, double v) {
-    char b[128];
-    snprintf(b, sizeof b, f, v);
-    return b;
-}
 constexpr double SIG_TAU_S = 30;       // a signature's memory
 constexpr double ALIKE_RHO = 0.9;      // |u_i^H u_j|^2 at least this = the same direction
 constexpr double SEP_DEG = 25;         // ... while their predicted directions are this far apart
@@ -47,12 +42,6 @@ double sep_deg(double az1, double el1, double az2, double el2) {
     const double d = M_PI / 180;
     const double c = std::sin(el1 * d) * std::sin(el2 * d) + std::cos(el1 * d) * std::cos(el2 * d) * std::cos((az1 - az2) * d);
     return std::acos(std::clamp(c, -1.0, 1.0)) / d;
-}
-
-double median(std::vector<double> v) {
-    if (v.empty()) return 0;
-    std::nth_element(v.begin(), v.begin() + static_cast<long>(v.size() / 2), v.end());
-    return v[v.size() / 2];
 }
 
 }  // namespace spoof_impl

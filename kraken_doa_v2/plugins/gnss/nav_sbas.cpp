@@ -22,11 +22,6 @@ namespace nav_sbas_impl {
 
 using namespace sbas;
 
-std::string fmt(const char* f, double v) {
-    char b[128];
-    snprintf(b, sizeof b, f, v);
-    return b;
-}
 std::string fmt2(const char* f, double a, double c) {
     char b[160];
     snprintf(b, sizeof b, f, a, c);

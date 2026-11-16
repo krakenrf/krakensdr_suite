@@ -93,11 +93,6 @@ int64_t days_from_civil(int64_t y, int m, int d) {
     return era * 146097 + doe - 719468;
 }
 
-double wrap_to(double t, double period) {
-    t = std::fmod(t, period);
-    return t < 0 ? t + period : t;
-}
-
 }  // namespace eph_impl
 }  // namespace
 
@@ -234,7 +229,7 @@ bool eph_stale(const Eph& e, double t) {
 
 double sys_to_gpst(Sys s, double t, const TimeRefs& tr, double hint) {
     switch (s) {
-    case Sys::BDS: return eph_impl::wrap_to(t + 14.0, WEEK_S);   // BDT began 2006-01-01, 14 leap seconds after GPS time
+    case Sys::BDS: return wrap_mod(t + 14.0, WEEK_S);   // BDT began 2006-01-01, 14 leap seconds after GPS time
     case Sys::GLO: {
         // Moscow time (UTC + 3 h) -> UTC -> GPS
         const double sod = t - 10800.0 + tr.leap;   // GPS seconds since the Moscow day began, -3 h
@@ -248,12 +243,12 @@ double sys_to_gpst(Sys s, double t, const TimeRefs& tr, double hint) {
             else if (tr.glo_nt_tod >= 0 && t > tr.glo_nt_tod + 43200) day--;
             // (the day reduced to its weekday first: day x 86400 is ~1.4e9 s, where a double
             // keeps only 0.24 us - pseudoranges off by tens of metres)
-            return eph_impl::wrap_to(static_cast<double>((day % 7 + 7) % 7) * 86400.0 + sod, WEEK_S);
+            return wrap_mod(static_cast<double>((day % 7 + 7) % 7) * 86400.0 + sod, WEEK_S);
         }
         if (!std::isfinite(hint)) return NAN;
-        const double sg = eph_impl::wrap_to(sod, 86400.0);
+        const double sg = wrap_mod(sod, 86400.0);
         const double dow = std::round((hint - sg) / 86400.0);
-        return eph_impl::wrap_to(dow * 86400.0 + sg, WEEK_S);
+        return wrap_mod(dow * 86400.0 + sg, WEEK_S);
     }
     default: return t;   // GPS, SBAS, QZSS, Galileo, NavIC count GPS seconds of week (fractional offsets aside)
     }
@@ -261,8 +256,8 @@ double sys_to_gpst(Sys s, double t, const TimeRefs& tr, double hint) {
 
 double gpst_to_sys(Sys s, double t, const TimeRefs& tr) {
     switch (s) {
-    case Sys::BDS: return eph_impl::wrap_to(t - 14.0, WEEK_S);
-    case Sys::GLO: return eph_impl::wrap_to(t - tr.leap + 10800.0, 86400.0);
+    case Sys::BDS: return wrap_mod(t - 14.0, WEEK_S);
+    case Sys::GLO: return wrap_mod(t - tr.leap + 10800.0, 86400.0);
     default: return t;
     }
 }

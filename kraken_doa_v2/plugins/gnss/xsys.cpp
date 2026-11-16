@@ -12,16 +12,6 @@ namespace gnss {
 namespace {
 namespace xsys_impl {
 
-std::string fmt(const char* f, double v) {
-    char b[160];
-    snprintf(b, sizeof b, f, v);
-    return b;
-}
-double median(std::vector<double> v) {
-    if (v.empty()) return 0;
-    std::nth_element(v.begin(), v.begin() + static_cast<long>(v.size() / 2), v.end());
-    return v[v.size() / 2];
-}
 // a distance as the facts give them
 std::string dist_txt(double m) { return m >= 2000 ? fmt("%.1f km", m / 1000) : fmt("%.0f m", m); }
 // a time offset: ns under 10 us, else us / ms / s
@@ -158,7 +148,7 @@ void XCheck::note_height(double h) {
     if (!std::isfinite(h) || h < H_MIN_M || h > H_MAX_M) return;
     hs_.push_back(h);
     while (hs_.size() > static_cast<size_t>(HEIGHTS)) hs_.pop_front();
-    h_ = xsys_impl::median(std::vector<double>(hs_.begin(), hs_.end()));
+    h_ = gnss::median(std::vector<double>(hs_.begin(), hs_.end()));
     h_known_ = true;
 }
 

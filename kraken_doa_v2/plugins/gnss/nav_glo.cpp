@@ -72,11 +72,6 @@ void get_axis(const uint8_t* s, double* p, double* v, double* a) {
     *p = get_sm(s, 35, 27, P2_11) * 1000;
 }
 
-double wrap_mod(double x, double m) {
-    x = std::fmod(x, m);
-    return x < 0 ? x + m : x;
-}
-
 // string 1's t_k in range (Table 4.5: hours 0-23, minutes 0-59 - the fields hold up to 31 / 63)
 bool str1_time_ok(const uint8_t* s) { return get(s, 76, 5) <= 23 && get(s, 71, 6) <= 59; }
 

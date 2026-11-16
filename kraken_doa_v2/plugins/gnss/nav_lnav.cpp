@@ -272,11 +272,6 @@ namespace nav_lnav_impl {
 
 constexpr size_t MAX_BITS = 1500;
 
-double wrap_mod(double x, double m) {
-    x = std::fmod(x, m);
-    return x < 0 ? x + m : x;
-}
-
 uint32_t word_at(const std::deque<uint8_t>& b, size_t at) {
     uint32_t w = 0;
     for (size_t i = 0; i < 30; i++) w = (w << 1) | b[at + i];

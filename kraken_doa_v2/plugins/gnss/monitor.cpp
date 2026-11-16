@@ -12,15 +12,10 @@ namespace gnss {
 
 // a namespace of the file's own inside the anonymous one: tools/gnss_gen.cpp
 // #includes plugin .cpp files into one translation unit, where every file's
-// anonymous namespace is the same one (spoof.cpp has an fmt of its own)
+// anonymous namespace is the same one (fmt / median: gnss.hpp)
 namespace {
 namespace monitor_impl {
 
-std::string fmt(const char* f, double v) {
-    char b[96];
-    snprintf(b, sizeof b, f, v);
-    return b;
-}
 double db(double x) { return 10 * std::log10(std::max(x, 1e-30)); }
 // the DME stations' channels: their replies sit on whole MHz (962-1213) - "1176 MHz", "1176 / 1177 MHz"
 std::string dme_carriers(const Interference& s) {
@@ -355,8 +350,7 @@ void Monitor::evaluate() {
     // spectrum: floor = median bin, lines = bins LINE_DB over it
     std::vector<double> ps = psd_;
     std::vector<double> srt(ps.begin() + NF / 16, ps.end() - NF / 16);   // the band edges roll off
-    std::nth_element(srt.begin(), srt.begin() + static_cast<long>(srt.size() / 2), srt.end());
-    const double med = std::max(srt[srt.size() / 2], 1e-30);
+    const double med = std::max(median(std::move(srt)), 1e-30);
     {
         double lg = 0, ar = 0;
         int k = 0;
@@ -433,9 +427,7 @@ void Monitor::evaluate() {
     if (env_n_ > 0) {
         const int k0 = static_cast<int>(2000.0 / (FS / NE)), k1 = static_cast<int>(400000.0 / (FS / NE));
         std::vector<double> e(envs_.begin() + k0, envs_.begin() + k1);
-        std::vector<double> es = e;
-        std::nth_element(es.begin(), es.begin() + static_cast<long>(es.size() / 2), es.end());
-        const double emed = std::max(es[es.size() / 2], 1e-30);
+        const double emed = std::max(median(e), 1e-30);
         size_t bi = 0;
         for (size_t i = 1; i < e.size(); i++)
             if (e[i] > e[bi]) bi = i;
@@ -790,7 +782,7 @@ std::string Monitor::band_name() const {
         return b;
     }
     if (best && std::string(best->key) == "G1") return "GLONASS G1 band";
-    return monitor_impl::fmt("%.3f MHz band", rf_ / 1e6);
+    return gnss::fmt("%.3f MHz band", rf_ / 1e6);
 }
 
 kp::Plot Monitor::plot() const {
