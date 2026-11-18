@@ -24,6 +24,7 @@
 #include "rdf_mapper.hpp"
 #include "array_cal.hpp"
 #include "voice2text.hpp"
+#include "bearing_history.hpp"
 #include "networking/data_receiver.hpp"
 #include "networking/web_mapper.hpp"
 #include "networking/websocket_server.hpp"
@@ -325,6 +326,8 @@ static bool is_query_command(string_view msg) {
            msg.starts_with("LOG_DELETE:") ||   // delete acks via its own list broadcast
            msg.starts_with("AI_") ||           // AI assistant: results come as ai_event / ai_state
            msg.starts_with("PLUGIN") ||        // plugins: own broadcasts
+           // ⏱ bearing history: the selection / a deletion answer with {"brg_hist":...}
+           msg.starts_with("BRG_HIST_SEL:") || msg.starts_with("BRG_HIST_DELETE:") ||
            msg.starts_with("SF_") ||           // 📻 saved frequencies + map markers: {"savedfreq":...} broadcasts
            msg.starts_with("SFSCAN_") ||       // 📻 saved-frequency scan: {"sfscan":...} broadcasts (saves its settings itself)
            msg.starts_with("ARRAY_CAL") ||     // ✈ array calibration: {"array_cal":...} broadcasts
@@ -2210,6 +2213,36 @@ void ControlHandler::handle_message_impl(string_view message) {
     }
     else if (message == "GET_RDF") {
         rdfmap::request_full();   // a page opening the map: every VFO's heat map next push
+    }
+    // ⏱ Bearing history (bearing_history.hpp): recording on / off, its size
+    // limit (both persisted), the selection that feeds a VFO's heat map,
+    // deleting a frequency's history (the selection / delete answer with the
+    // {"brg_hist":..} status push)
+    else if (message.starts_with("BRG_HIST:")) {
+        const bool on = parse_int(message, 9) != 0;
+        bhist::set_enabled(on);
+        g_applied_cmd = string("BRG_HIST:") + (on ? "1" : "0");
+    }
+    else if (message.starts_with("BRG_HIST_MB:")) {
+        const double mb = std::stod(string(message.substr(12)));
+        if (!bhist::set_max_mb(mb)) throw CommandRejected("size limit must be 20-100000 MB");
+        set_applied("BRG_HIST_MB:", mb, 0);
+    }
+    else if (message.starts_with("BRG_HIST_SEL:")) {
+        // BRG_HIST_SEL:<vfo>:<t0,t1,b0,b1;...> ("" = no selection: the live heat map)
+        const string arg(message.substr(13));
+        const size_t c = arg.find(':');
+        if (c == string::npos) throw CommandRejected("format: BRG_HIST_SEL:<vfo>:<t0,t1,b0,b1;...>");
+        string err;
+        if (!bhist::set_selection(std::stoi(arg.substr(0, c)), arg.substr(c + 1), &err)) throw CommandRejected(err);
+        rdfmap::request_full();
+    }
+    else if (message.starts_with("BRG_HIST_DELETE:")) {
+        if (playback::active()) throw CommandRejected("not while a playback runs");
+        bhist::delete_history(std::stoi(string(message.substr(16))));
+    }
+    else if (message == "GET_BRG_HIST") {
+        broadcast(bhist::status_message());
     }
     else if (message == "GET_DECODER_LOG") {
         broadcast(declog::status_message());   // a page opening the sidebar section

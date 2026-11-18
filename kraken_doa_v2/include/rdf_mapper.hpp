@@ -39,6 +39,8 @@
 #include <string>
 #include <vector>
 
+namespace rdf { class Solver; }
+
 namespace rdfmap {
 
 constexpr double FRAME_LAG_S = 0.3;        // a MUSIC frame describes the samples this long before its stamp
@@ -61,6 +63,10 @@ bool set_range_km(double km);
 // -1 = every VFO and talker; a VFO = it and its talkers; vfo + tid = that talker
 void reset(int vfo, const std::string& tid = "");
 void request_full();
+double range_km();
+// ⏱ a solver's {"rdf_grid":..} as the live heat map's (bearing_history.cpp:
+// a selection's); extra = more fields (",\"key\":...")
+std::string grid_message(int vfo, const std::string& tid, double freq_hz, const rdf::Solver& s, const std::string& extra);
 
 // {"rdf":{...}}: station + every VFO's live lobe (north frame, 720 x 0.5 deg,
 // linear min..max like the MUSIC DoA plot), gate state and received level

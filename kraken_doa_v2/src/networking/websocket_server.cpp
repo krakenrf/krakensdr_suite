@@ -12,6 +12,7 @@
 #include "decoder_log.hpp"
 #include "wb_board.hpp"
 #include "rdf_mapper.hpp"
+#include "bearing_history.hpp"
 #include "array_cal.hpp"
 #include "voice2text.hpp"
 #include "scanner_manager.hpp"
@@ -156,6 +157,35 @@ std::unordered_map<ClientWS*, int64_t> g_pending_auth;           // socket -> op
 std::unordered_set<ClientWS*> g_spec_sockets;  // sockets with spectrum views (uWS loop only)
 std::unordered_set<ClientWS*> g_video_sockets;  // sockets subscribed to decoder video (uWS loop only)
 std::unordered_map<std::string, std::pair<int, int64_t>> g_auth_failures;  // ip -> (count, window start)
+
+// ⏱ Bearing history's pages (bearing_history.hpp; uWS loop only): those that
+// asked for a histogram / a lobe (the answer comes later from the history's
+// thread - a serial, as a closed socket's address can come back for the next
+// one) or watch a VFO's live waterfall (its frames after seq)
+struct BhPage { uint64_t serial = 0; int live_vfo = -1; uint64_t seq = 0; };
+std::unordered_map<ClientWS*, BhPage> g_bh_pages;
+uint64_t g_bh_serial = 0;
+void bh_page_command(ClientWS* ws, string_view message) {
+    BhPage& p = g_bh_pages.try_emplace(ws).first->second;
+    if (!p.serial) p.serial = ++g_bh_serial;
+    if (message.starts_with("BRG_HIST_LIVE:")) {
+        int v = -1;
+        const string_view a = message.substr(14);
+        if (std::from_chars(a.data(), a.data() + a.size(), v).ec != std::errc()) v = -1;
+        p.live_vfo = v;
+        p.seq = 0;   // the ring's last frames first
+        return;
+    }
+    const uint64_t serial = p.serial;
+    bhist::query(string(message), [ws, serial](string msg, bool binary) {
+        if (!loop) return;
+        loop->defer([ws, serial, msg = std::move(msg), binary]() {
+            auto it = g_bh_pages.find(ws);
+            if (it == g_bh_pages.end() || it->second.serial != serial) return;   // gone meanwhile
+            ws->send(msg, binary ? uWS::BINARY : uWS::TEXT, binary);
+        });
+    });
+}
 
 int64_t steady_ms() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -903,6 +933,14 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
                 return;
             }
 
+            // --- ⏱ Bearing history (transport-level, this connection only):
+            // a histogram, the lobe at a time, a VFO's live waterfall
+            if (message.starts_with("BRG_HIST_Q:") || message.starts_with("BRG_HIST_AT:") ||
+                message.starts_with("BRG_HIST_LIVE:")) {
+                bh_page_command(ws, message);
+                return;
+            }
+
             ControlHandler::handle_websocket_message(message);
         },
         
@@ -910,6 +948,7 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
             g_pending_auth.erase(ws);
             g_spec_sockets.erase(ws);
             g_video_sockets.erase(ws);
+            g_bh_pages.erase(ws);
             dig::set_video_wanted(!g_video_sockets.empty());
             int remaining = --ws_client_count;  // keep the live dashboard count in sync
             if (remaining < 0) { ws_client_count.store(0); remaining = 0; }
@@ -1046,6 +1085,20 @@ void WebSocketServer::web_server_main() {
                     global_ssl_app->publish(TOPIC_CTL, rdfmap::status_message(), uWS::TEXT, false);
                     for (const auto& m : rdfmap::grid_messages()) global_ssl_app->publish(TOPIC_CTL, m, uWS::TEXT, false);
                 }, 500, 500);
+
+                // ⏱ Bearing history: the live waterfall's frames to the pages
+                // watching a VFO (5 Hz) + the status when it changed (1 Hz)
+                struct us_timer_t* bh_timer = us_create_timer(native_loop, 0, 0);
+                us_timer_set(bh_timer, [](struct us_timer_t* /*timer*/) {
+                    static unsigned tick = 0;
+                    if (!global_ssl_app) return;
+                    for (auto& [ws, p] : g_bh_pages) {
+                        if (p.live_vfo < 0 || ws->getBufferedAmount() > 256 * 1024) continue;
+                        for (const auto& m : bhist::live_rows(p.live_vfo, &p.seq, p.seq ? 200 : 600)) ws->send(m, uWS::BINARY, false);
+                    }
+                    if (++tick % 5 == 0 && global_ssl_app->numSubscribers(TOPIC_CTL) > 0 && bhist::status_changed())
+                        global_ssl_app->publish(TOPIC_CTL, bhist::status_message(), uWS::TEXT, false);
+                }, 200, 200);
 
                 // ✈ Array calibration (packets collected, the latest fit) - every 2 s
                 struct us_timer_t* arraycal_timer = us_create_timer(native_loop, 0, 0);

@@ -163,6 +163,28 @@ are decimal; booleans are `1`/`0` unless noted.
 | `MUSIC_COVARIANCE_ALPHA:<a>` | Temporal covariance smoothing across updates: `R_avg = (1-a)*R_avg + a*R_frame`. `a` is the newest-frame weight, clamped to `0.05..1.0`; `1.0` = off (default). The average resets on retune/topology/config changes. |
 | `EDGE_CLIP:<pct>` | Wideband stitch edge clip. |
 
+### ⏱ Bearing history (`docs/dev/bearing-history.md`)
+Every VFO's bearings kept on the receiver (`bearing_history.sqlite`) for hours
+to days. Times are the receiver's epoch seconds, bearings compass degrees
+(clockwise from north; the array frame in compass sense when the station has
+no heading).
+
+| Command | Meaning |
+|---|---|
+| `BRG_HIST:<0\|1>` | Record (default 1, persisted). |
+| `BRG_HIST_MB:<MB>` | Size limit of the store, 20-100000 (default 500, persisted): past it the oldest seconds go. |
+| `BRG_HIST_SEL:<vfo>:<t0,t1,b0,b1;...>` | The selection on the VFO's current frequency: only its seconds (time t0..t1, peak bearing b0..b1; b0 > b1 wraps through north; b1 - b0 >= 360 = every bearing) feed the VFO's heat map, which then comes as its `rdf_grid` with a `brg_sel` key. Empty = none (the live heat map again). At most 32 regions. Answered by the `brg_hist` push. |
+| `BRG_HIST_DELETE:<vfo\|-1>` | Delete the history of the VFO's frequency (-1: everything). Refused during a playback. |
+| `GET_BRG_HIST` | The `brg_hist` status now. |
+
+Per connection (answered to that connection only, not through the settings sync):
+
+| Command | Answer |
+|---|---|
+| `BRG_HIST_Q:<req>:<vfo>:<t0>:<t1>:<rows>` | Binary type `10` sub `1`: the time x bearing histogram of `[t0, t1)`, `rows` (1-2000) time bins x 360 bearing bins. |
+| `BRG_HIST_AT:<req>:<vfo>:<t0>:<t1>:<bearing\|-1>` | `{"brg_hist_at":{req, vfo, found, t, mhz, nf, conf, peak, north, static, hdg_ok, hdg, lat, lon, snr, lobe}}`: the stored second in `[t0, t1]` whose lobe is strongest at the bearing (-1: the one nearest the middle); `lobe` = base64 of 360 u8 (north frame, 1 deg bins, linear min..max). |
+| `BRG_HIST_LIVE:<vfo\|-1>` | Binary type `10` sub `2`, one per MUSIC frame of that VFO (first the last <= 600 kept), until `-1`. |
+
 ### Beamforming
 | Command | Meaning |
 |---|---|
@@ -327,6 +349,24 @@ correction for these settings is needed.
 
 ---
 
+### 5.5 Bearing history — type `10` (this connection only, after `BRG_HIST_Q` / `BRG_HIST_LIVE`)
+Common header: `type` uint32 = 10, `sub` uint32.
+
+Sub `1`, a histogram: `req` uint32, `vfo` int32, `track` int64, `t0` f64, `t1`
+f64 (epoch s), `rows` uint32, `cols` uint32 (360), `vmax` f32 (the largest
+cell, confidence-weighted frames), `src_s` uint32 (1 = from the seconds, 60 =
+from the minutes), `north` uint32 (1 = compass bearings), then `rows x cols`
+u8 cells (row 0 = the newest, `255 * ln(1 + 4 v) / ln(1 + 4 vmax)`), `rows` u8
+watched fraction, `rows` u8 fraction with frames (the signal there), `rows`
+int8 SNR dB (-128 none), `cols` f32 the bearings of the whole span (frames).
+
+Sub `2`, a live frame: `vfo` int32, `seq` uint32, `t_ms` f64, `freq_hz` f64,
+`peak` f32 (deg), `conf` f32, `hdg` f32 (NaN = none), `flags` uint32 (1
+position, 2 north-referenced, 4 static location, 8 compass, 16 heading good
+for the heat map, 32 a debug playback's, not stored), `lat` f64, `lon` f64
+(NaN = none), then 360 u8 (the lobe, linear min..max, 1 deg bins clockwise
+from north).
+
 ## 6. Control/status messages (JSON text, received down)
 
 Delivered on the always-on control channel:
@@ -345,6 +385,10 @@ Delivered on the always-on control channel:
   2026-10-10 with the eigenvalue squelch methods), `beamforming_status`, phase
   state, etc.
 - `{"decimator_info":[...]}` — reply to `GET_DECIMATOR_INFO`.
+- `{"brg_hist":{on, mb, bytes, file, oldest, sandbox, err, now, vfos:[{vfo,
+  track, mhz, first, last, live, sel:[[t0,t1,b0,b1]...], sel_ver, sel_state,
+  sel_frames, sel_used, sel_places}]}}` — the bearing history (when it
+  changed, at least every 5 s; `now` = the receiver's clock).
 
 ---
 

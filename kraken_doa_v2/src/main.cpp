@@ -29,6 +29,7 @@
 #include "voice2text.hpp"
 #include "decoder_log.hpp"
 #include "rdf_mapper.hpp"
+#include "bearing_history.hpp"
 #include "vfo_level.hpp"
 #include "array_cal.hpp"
 #include "recorder.hpp"
@@ -339,6 +340,9 @@ int main(int argc, char* argv[]) {
     // Mobile DF on the map: DoA lobes + the transmitter heat map (coherent mode)
     rdfmap::start();
 
+    // ⏱ Bearing history: every VFO's bearings over hours to days (bearing_history.sqlite)
+    bhist::start();
+
     // ✈ Array calibration from ADS-B aircraft (array_cal.json + the fit worker)
     array_cal::start();
 
@@ -479,6 +483,7 @@ int main(int argc, char* argv[]) {
     nfloor::save_now();
     v2t::stop();       // before the decoder log's last write
     declog::stop();
+    bhist::stop();     // its last rows written (frame() ignores what rdfmap still sends)
     rdfmap::stop();
     vlvl::stop();
     array_cal::stop();

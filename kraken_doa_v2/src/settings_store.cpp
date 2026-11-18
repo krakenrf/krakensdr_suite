@@ -148,6 +148,9 @@ bool write_file_atomic(const char* path, const std::string& data) {
         // half-width of the grid (km)
         {"rdf_enabled",              "RDF:",                      VType::BOOL,   "1"},
         {"rdf_range_km",             "RDF_RANGE_KM:",             VType::NUMBER, "10"},
+        // ⏱ Bearing history (bearing_history.sqlite): recording on, its size limit (MB)
+        {"brg_hist_enabled",         "BRG_HIST:",                 VType::BOOL,   "1"},
+        {"brg_hist_mb",              "BRG_HIST_MB:",              VType::NUMBER, "500"},
         // 📻 Saved-frequency scan (sf_scanner.hpp): squelch (dB over the
         // noise floor), dwell per band, delay after a transmission, longest
         // stay on one frequency (0 = no limit) - ms. What it scans is kept

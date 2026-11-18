@@ -335,6 +335,21 @@ body.pb-rec #pb-overlay span {color:rgba(190,170,255,.8);border-color:rgba(150,1
 #info-body-voice .info-row select {background:#1a1a2e;border:1px solid #0f3460;color:#e0e0e0;padding:2px 4px;border-radius:3px;font-size:12px}
 .v2t-head {font-size:11px;color:#8aa8c7;margin:0 0 4px;flex-shrink:0}
 .v2t-head:empty {display:none}
+/* ⏱ Bearing history: the bottom panel's tab (⏱ BEARING HISTORY) */
+.bh-side {width:205px;flex-shrink:0;display:flex;flex-direction:column;gap:4px;overflow-y:auto;font-size:11px;color:#aab;scrollbar-width:thin;scrollbar-color:#2a3858 #141428}
+.bh-side select, .bh-side input[type="number"] {background:#1a1a2e;border:1px solid #0f3460;color:#e0e0e0;padding:2px 4px;border-radius:3px;font-size:12px}
+.bh-row {display:flex;gap:4px;align-items:center;flex-wrap:wrap}
+.bh-box {background:#10101e;border:1px solid #0f3460;border-radius:3px;padding:4px 5px}
+.bh-box:empty {display:none}
+.bh-box b {color:#cfd8e3}
+.bh-box .w {color:#ffb74d}
+.bh-reg {display:flex;justify-content:space-between;gap:4px}
+.bh-reg span.x {cursor:pointer;color:#ef9a9a;padding:0 3px}
+.bh-pane {flex:1 1 0;min-width:120px;display:flex;flex-direction:column;min-height:0}
+.bh-pane-h {flex:1.6 1 0}
+.bh-cap {font-size:11px;color:#8aa8c7;margin-bottom:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex-shrink:0}
+.bh-pane canvas {flex:1;min-height:0;width:100%;display:block;background:#0b0b16;border:1px solid #0f3460;border-radius:3px;touch-action:none;cursor:crosshair}
+.bh-doa-tag {background:#4e3b00;color:#ffd54f;border-radius:3px;padding:2px 6px;margin:3px 0;font-size:11px;text-align:center;cursor:pointer}
 .v2t-list {flex:1;overflow-y:auto;min-height:0;scrollbar-color:#2a3858 #141428;scrollbar-width:thin}
 .v2t-row {padding:4px 6px;border-bottom:1px solid #1b2238}
 .v2t-row:hover {background:#141c33}
@@ -2367,6 +2382,7 @@ body.rp-both .rp-vsplit:hover, body.rp-both .rp-vsplit.dragging {background:#1a4
             <button class="btn sm" type="button" id="map-btn" onclick="mapToggle()" title="Street / satellite map in the right-hand pane: positions the decoders report (e.g. ADS-B aircraft)">🗺 Map</button>
             <button class="btn sm" type="button" onclick="infoPanelOpen('dec')" title="Digital decoders: one tab per decoder mode">🔐 Decoders</button>
             <button class="btn sm" type="button" onclick="infoPanelOpen('voice')" title="Voice to Text: what was said on the VFOs with Transcribe ticked">🗣 Voice</button>
+            <button class="btn sm coh-only" type="button" onclick="infoPanelOpen('brg')" title="Bearing history: each VFO's bearings live (waterfall) and over hours to days (histogram) - when an intermittent signal was there, from where; pick its moments for the 📡 DF heat map">⏱ Bearings</button>
           </span>
         </div>
         <!-- Bottom panel: more room for the digital decoders' data and the
@@ -2415,6 +2431,36 @@ body.rp-both .rp-vsplit:hover, body.rp-both .rp-vsplit.dragging {background:#1a4
             </div>
             <div class="v2t-head" id="v2t-tab-head"></div>
             <div class="scroll v2t-list" id="v2t-list"></div>
+          </div>
+          <!-- ⏱ Bearing history (bearing_history.cpp; script block "⏱ BEARING HISTORY"):
+               the live bearing waterfall + the long-term bearing histogram -->
+          <div class="info-body" id="info-body-brg" style="display:none">
+            <div class="bh-side">
+              <div class="bh-row">
+                <select id="bh-vfo" onchange="bhSetVfo(this.value)" title="Whose bearings: a VFO with DoA (its frequency's history)"></select>
+                <label title="Keep every VFO's bearings on the receiver (bearing_history.sqlite, up to the size limit below) - also while no page is open, so a transmitter that came and went is still there"><input type="checkbox" id="bh-on" onchange="send('BRG_HIST:' + (this.checked ? 1 : 0))"> Record</label>
+              </div>
+              <div class="bh-row">
+                <select id="bh-span" onchange="bhSetSpan(+this.value)" title="Time shown by the histogram (mouse wheel over it: zoom)"></select>
+                <button class="btn sm" type="button" onclick="bhPan(-1)" title="Earlier">◀</button>
+                <button class="btn sm" type="button" onclick="bhPan(1)" title="Later">▶</button>
+                <button class="btn sm" type="button" id="bh-now" onclick="bhGoLive()" title="Follow the present">Now</button>
+              </div>
+              <div class="bh-row">
+                <label title="Colour scale of the histogram: the whole span (when the signal was there) or each row on its own (the bearing of weak moments too)">Colour <select id="bh-norm" onchange="bhUi.norm = this.value; bhSave(); bhDraw()"><option value="span">span</option><option value="row">per row</option></select></label>
+              </div>
+              <div class="bh-box" id="bh-view"></div>
+              <div class="bh-box" id="bh-sel"></div>
+              <div class="bh-box" id="bh-store"></div>
+            </div>
+            <div class="bh-pane">
+              <div class="bh-cap" id="bh-wf-cap" title="Every MUSIC frame of the VFO, newest at the top - click a row to see that frame's lobe">Live · each frame</div>
+              <canvas id="bh-wf"></canvas>
+            </div>
+            <div class="bh-pane bh-pane-h">
+              <div class="bh-cap" id="bh-h-cap" title="Bearing (across) over time (down, newest at the top), weighted by the DoA confidence; the strip on the left: green = the signal was there, dark = not (squelch closed), hatched = not recorded; below: the bearings of the span shown. Click: that moment's lobe (DoA display + map). Drag: select a time x bearing region - only the selected moments feed the 📡 DF heat map (Shift: add a region; drag in the left strip: a time range, in the bottom strip: a bearing range)">History</div>
+              <canvas id="bh-hist"></canvas>
+            </div>
           </div>
         </div>
       </div>
@@ -2699,6 +2745,9 @@ let opMode = 'coherent';
 // system_status generic_rtlsdr): no coherent mode, no wideband scan with one
 let genericRtl = false;
 let decListMode = null;      // opMode the VFO cards were built for
+// ⏱ Bearing history (see ⏱ BEARING HISTORY): the past moment shown in a VFO's
+// DoA display and on the map (null = live), the section evaluated
+let bhView = null, bhReady = false;
 let indepTuners = [];        // [{f: Hz, g: dB}] requested per tuner (0 / -999 = none)
 let selTuner = 0;            // pane the top-bar frequency digits + gain edit
 const panes = [];            // one per tuner, see panesBuild
@@ -8472,6 +8521,8 @@ function connect() {
 
     // 🗺 Map open: every point at once instead of only the changing ones
     if (mapState.on) setTimeout(() => { send('GET_MAP'); send('GET_RDF'); }, 900);
+    // ⏱ bearing history: its status; an open tab subscribes again
+    setTimeout(() => { send('GET_BRG_HIST'); bhReconnect(); }, 910);
     // 📻 saved frequencies + map markers (then pushed when they change)
     setTimeout(() => send('GET_SF'), 880);
     setTimeout(() => send('GET_SFSCAN'), 885);
@@ -8548,6 +8599,8 @@ function connect() {
           else if(msg.ai_map) { aimOnLayers(msg.ai_map); }
           else if(msg.ai_page) { aiPageCmd(msg.ai_page); }
           else if(msg.voice2text) { v2tOnMessage(msg.voice2text); }
+          else if(msg.brg_hist) { bhOnStatus(msg.brg_hist); }
+          else if(msg.brg_hist_at) { bhOnAt(msg.brg_hist_at); }
           else if(msg.decimator_added) {
             requestDecimatorInfo(); // Refresh the list
             resetAudioWorklet(); // Reset audio worklet to clear buffers
@@ -8782,6 +8835,7 @@ function connect() {
       if(mt===6) { indepOnFrame(v, e.data); return; }
       if(mt===7) { specOnFrame(v, e.data); return; }
       if(mt===8) { videoOnFrame(v, e.data); return; }
+      if(mt===10) { bhOnBinary(v, e.data); return; }   // ⏱ bearing history
       
       if(mt===1) {
         if(e.data.byteLength<16)return; // Minimum: 4 fields (msgType, sampleCount, sampleRate, opusSize)
@@ -8884,7 +8938,7 @@ function connect() {
           if(spectrum.length===numAngles && numAngles>0) {
             // Update DoA display for this decimator
             const plot=doaPlots[decimatorId];
-            if(plot) {
+            if(plot && !bhHolds(decimatorId)) {   // (⏱ not while it shows a past moment)
               plot.updateData(spectrum,resolution);
               const peakEl=$id(`dpk-${decimatorId}`);
               const offsetEl=$id(`fo-${decimatorId}`);
@@ -12431,11 +12485,13 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     p.style.display = 'flex';
     $id('info-body-dec').style.display = infoTab.startsWith('dig:') ? 'flex' : 'none';
     $id('info-body-voice').style.display = infoTab === 'voice' ? 'flex' : 'none';
+    $id('info-body-brg').style.display = infoTab === 'brg' ? 'flex' : 'none';
     try { localStorage.setItem('kraken_info_panel', JSON.stringify({open: true, tab: infoTab})); } catch (e) {}
     if (!was) setTimeout(() => window.dispatchEvent(new Event('resize')), 0);
     infoRenderTabs();
     infoRenderDecoder(true);
     v2tRenderTab(true);
+    bhSync();
   }
 
   function infoPanelClose() {
@@ -12444,6 +12500,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     p.style.display = 'none';
     try { localStorage.setItem('kraken_info_panel', JSON.stringify({open: false, tab: infoTab})); } catch (e) {}
     videoUpdateSub();   // the panel is gone: drop the VIDEO subscription
+    bhSync();           // ... and the bearing waterfall's
     setTimeout(() => window.dispatchEvent(new Event('resize')), 0);
   }
 
@@ -12481,6 +12538,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     // 🗣 Voice: a dot while a VFO's transmission is being collected, the
     // count of transcripts that came while another tab was shown
     const v2tRec = v2tStatus && (v2tStatus.vfos || []).some(v => v.rec);
+    // ⏱ Bearings (coherent mode): the bearing waterfall + long-term histogram
+    if (opMode === 'coherent' || infoTab === 'brg')
+      html += `<button type="button" class="info-tab${infoTab === 'brg' ? ' sel' : ''}" onclick="infoPanelOpen('brg')" title="Bearing history: every frame's bearing live, and when a signal was there and from where over hours to days - pick moments for the heat map">⏱ Bearings</button>`;
     html += `<button type="button" class="info-tab${infoTab === 'voice' ? ' sel' : ''}" onclick="infoPanelOpen('voice')" title="Voice to Text: transcripts">` +
             (v2tRec ? '<span style="color:#ef5350">&#9679;</span> ' : '') + '🗣 Voice' +
             (v2tUnseen && infoTab !== 'voice' ? ` <span class="v2t-new">${v2tUnseen}</span>` : '') + '</button>';
@@ -15132,6 +15192,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     rgDraw(c);   // (📏 the range estimate: under the DF lobes)
     rdfDraw(c);
     v2tLobeDraw(c);
+    bhMapDraw(c);   // (⏱ the past moment's lobe, from where the station was then)
     lrDraw(c);
     mastDraw(c);
     mapRings(c);
@@ -26966,6 +27027,660 @@ function pbNotice(t) {
   pbToastT = setTimeout(() => { el.style.display = 'none'; }, 6000);
 }
 function pbTick() { if (pbState && pbState.active) pbRender(); }
+
+// ================================================================
+// ⏱ BEARING HISTORY (bearing_history.cpp; docs/dev/bearing-history.md)
+// ================================================================
+// The bottom panel's ⏱ Bearings tab (coherent mode): a VFO's live bearing
+// waterfall (every MUSIC frame a row, newest at the top) and the long-term
+// bearing histogram of its frequency kept on the receiver (time down, bearing
+// across, confidence-weighted; the strip on the left = when the signal was
+// there, the one below = the bearings of the span shown). A click shows that
+// moment's lobe in the VFO's DoA display and on the map (bhView, from where
+// the station was then); a drag selects a region - only the selected moments
+// feed the VFO's 📡 DF heat map (the receiver sends it as the VFO's rdf_grid,
+// so every page shows the same).
+// Receiver -> page:
+//  {"brg_hist":{on, mb, bytes, file, oldest, sandbox, err, now, vfos:[{vfo,
+//   track, mhz, first, last, live, sel:[[t0, t1, b0, b1]...], sel_ver,
+//   sel_state, sel_frames, sel_used, sel_places}]}} (when it changed / 5 s)
+//  binary type 10 sub 1: a histogram (the answer to BRG_HIST_Q, this page only)
+//  binary type 10 sub 2: a live frame (BRG_HIST_LIVE:<vfo>, this page only)
+//  {"brg_hist_at":{req, vfo, found, t, mhz, nf, conf, peak, north, static,
+//   hdg_ok, hdg, lat, lon, snr, lobe (b64 360 x 1 deg, north frame)}}
+// Page -> receiver: BRG_HIST:0|1, BRG_HIST_MB:<MB>, BRG_HIST_SEL:<vfo>:<regions>,
+// BRG_HIST_DELETE:<vfo>, GET_BRG_HIST; per page BRG_HIST_Q, BRG_HIST_AT, BRG_HIST_LIVE
+const BH_SPANS = [[600, '10 min'], [3600, '1 h'], [6 * 3600, '6 h'], [86400, '24 h'], [3 * 86400, '3 days'],
+                  [7 * 86400, '7 days'], [30 * 86400, '30 days'], [90 * 86400, '90 days']];
+const BH_MIN_SPAN = 120, BH_MAX_SPAN = 400 * 86400;
+const BH_WF_MAX = 1200;     // frames the waterfall keeps (the receiver's ring)
+const BH_GUT = 44;          // histogram: time labels | activity strip | matrix
+const BH_ACT = 12, BH_MARG = 22, BH_AX = 13;
+const bhUi = (() => {
+  const d = {vfo: null, span: 3600, live: true, t1: 0, norm: 'span'};
+  try { return Object.assign(d, JSON.parse(localStorage.getItem('kraken_bh') || '{}')); } catch (e) { return d; }
+})();
+function bhSave() { try { localStorage.setItem('kraken_bh', JSON.stringify(bhUi)); } catch (e) {} }
+// dark blue -> cyan -> yellow -> red: the waterfall's and the histogram's colours
+const BH_LUT = (() => {
+  const st = [[0, 8, 10, 30], [0.2, 20, 40, 140], [0.45, 0, 170, 210], [0.7, 240, 230, 40], [0.88, 255, 120, 20], [1, 255, 30, 30]];
+  const lut = new Uint8ClampedArray(256 * 4);
+  for (let i = 0; i < 256; i++) {
+    const x = i / 255;
+    let k = 0;
+    while (k < st.length - 2 && x > st[k + 1][0]) k++;
+    const [x0, ...c0] = st[k], [x1, ...c1] = st[k + 1], f = Math.max(0, Math.min(1, (x - x0) / (x1 - x0)));
+    for (let j = 0; j < 3; j++) lut[i * 4 + j] = c0[j] + f * (c1[j] - c0[j]);
+    lut[i * 4 + 3] = 255;
+  }
+  return lut;
+})();
+let bhStatus = null, bhClockOff = 0, bhHist = null, bhReq = 0, bhAtReq = 0, bhRows = [], bhRowsVfo = null;
+let bhLiveSub = null, bhQueryT = null, bhPress = null, bhBrush = null, bhLastQ = 0, bhTrack = null;
+
+function bhNow() { return Date.now() / 1000 + bhClockOff; }
+function bhShown() { return infoOpen('brg'); }
+function bhVfoIds() { return (decimatorInfo || []).map(d => d.id).sort((a, b) => a - b); }
+function bhVfo() {
+  const ids = bhVfoIds();
+  if (bhUi.vfo !== null && ids.includes(+bhUi.vfo)) return +bhUi.vfo;
+  if (ids.includes(activeDecimatorId)) return activeDecimatorId;
+  return ids.length ? ids[0] : null;
+}
+function bhVfoStatus(v) { return bhStatus && (bhStatus.vfos || []).find(x => x.vfo === v) || null; }
+function bhRange() {
+  const span = Math.max(BH_MIN_SPAN, Math.min(BH_MAX_SPAN, bhUi.span || 3600));
+  const t1 = bhUi.live || !bhUi.t1 ? bhNow() : bhUi.t1;
+  return [t1 - span, t1, span];
+}
+function bhTime(t, withS, withDay) {
+  const d = new Date((t - bhClockOff) * 1000), p2 = n => String(n).padStart(2, '0');
+  const hm = p2(d.getHours()) + ':' + p2(d.getMinutes()) + (withS ? ':' + p2(d.getSeconds()) : '');
+  return withDay ? d.toLocaleDateString(undefined, {month: 'short', day: 'numeric'}) + ' ' + hm : hm;
+}
+function bhDeg(b) { return (Math.round(b * 10) / 10).toFixed(1) + '°'; }
+
+// --- the receiver's status ---------------------------------------------------
+function bhOnStatus(m) {
+  bhStatus = m;
+  if (Number.isFinite(m.now)) bhClockOff = m.now - Date.now() / 1000;
+  if (!bhReady) return;
+  const vs = bhVfoStatus(bhVfo());
+  const tr = vs ? vs.track : null;
+  if (bhView && !$id('bh-doa-tag-' + bhView.vfo)) bhApplyPolar();   // its DoA display was built again
+  if (tr !== bhTrack) {   // another frequency (a retune): its own history
+    bhTrack = tr;
+    bhHist = null;
+    bhQuery(0);
+  }
+  bhRenderSide();
+  bhDraw();
+}
+function bhReconnect() { bhLiveSub = null; bhSync(); }
+// the live waterfall's subscription follows the tab (this page only)
+function bhSync() {
+  if (!bhReady) return;
+  const want = bhShown() && opMode === 'coherent' ? bhVfo() : null;
+  const key = want === null ? -1 : want;
+  if (bhLiveSub !== key) {
+    bhLiveSub = key;
+    send('BRG_HIST_LIVE:' + key);
+    if (key !== bhRowsVfo) { bhRows = []; bhRowsVfo = key; }
+  }
+  if (want !== null) {
+    bhRenderSide();
+    if (!bhHist || bhHist.vfo !== want) bhQuery(0);
+    bhDraw();
+  }
+}
+function bhSetVfo(v) {
+  bhUi.vfo = v === '' ? null : +v;
+  bhSave();
+  bhHist = null;
+  bhTrack = (bhVfoStatus(bhVfo()) || {}).track ?? null;
+  bhSync();
+  bhQuery(0);
+}
+function bhSetSpan(s) {
+  bhUi.span = s;
+  bhSave();
+  bhQuery(0);
+  bhDraw();
+}
+function bhPan(dir) {
+  const [, t1, span] = bhRange();
+  let n = t1 + dir * span / 2;
+  if (n >= bhNow() - 1) { bhUi.live = true; bhUi.t1 = 0; }
+  else { bhUi.live = false; bhUi.t1 = Math.round(n); }
+  bhSave();
+  bhQuery(0);
+  bhDraw();
+}
+function bhGoLive() { bhUi.live = true; bhUi.t1 = 0; bhSave(); bhQuery(0); bhDraw(); }
+
+// --- the histogram: asked for the span shown, one row per pixel row ----------
+function bhGeom() {
+  const cv = $id('bh-hist');
+  const w = cv.clientWidth, h = cv.clientHeight;
+  return {cv, w, h, x0: BH_GUT + BH_ACT + 2, x1: w - 4, y0: 2, y1: h - BH_MARG - BH_AX - 2, my0: h - BH_MARG - BH_AX, my1: h - BH_AX - 2};
+}
+function bhQuery(delay) {
+  clearTimeout(bhQueryT);
+  bhQueryT = setTimeout(() => {
+    if (!bhShown() || opMode !== 'coherent') return;
+    const v = bhVfo();
+    if (v === null) return;
+    const g = bhGeom(), rows = Math.max(20, Math.min(1000, Math.round(g.y1 - g.y0)));
+    const [t0, t1] = bhRange();
+    bhLastQ = Date.now();
+    send(`BRG_HIST_Q:${++bhReq}:${v}:${Math.floor(t0)}:${Math.ceil(t1)}:${rows}`);
+  }, delay ?? 120);
+}
+setInterval(() => {   // following the present: a fresh histogram every 5 s
+  if (bhReady && bhShown() && bhUi.live && Date.now() - bhLastQ > 5000) bhQuery(0);
+}, 1000);
+
+function bhOnBinary(v, buf) {
+  if (buf.byteLength < 12) return;
+  const sub = v.getUint32(4, true);
+  if (sub === 1) {
+    if (buf.byteLength < 60) return;
+    const req = v.getUint32(8, true), vfo = v.getInt32(12, true);
+    if (req !== bhReq) return;   // an older question's
+    const rows = v.getUint32(40, true), cols = v.getUint32(44, true);
+    let o = 60;
+    if (buf.byteLength < o + rows * cols + 3 * rows + cols * 4) return;
+    const H = {vfo, track: Number(v.getBigInt64(16, true)), t0: v.getFloat64(24, true), t1: v.getFloat64(32, true), rows, cols,
+               vmax: v.getFloat32(48, true), src_s: v.getUint32(52, true), north: v.getUint32(56, true) === 1};
+    H.cells = new Uint8Array(buf, o, rows * cols); o += rows * cols;
+    H.mon = new Uint8Array(buf, o, rows); o += rows;
+    H.on = new Uint8Array(buf, o, rows); o += rows;
+    H.snr = new Int8Array(buf, o, rows); o += rows;
+    H.marg = new Float32Array(buf.slice(o, o + cols * 4));
+    bhHist = H;
+    bhDraw();
+    return;
+  }
+  if (sub === 2) {
+    if (buf.byteLength < 64 + 360) return;
+    const vfo = v.getInt32(8, true);
+    if (vfo !== bhLiveSub) return;
+    const r = {seq: v.getUint32(12, true), t: v.getFloat64(16, true), freq: v.getFloat64(24, true), peak: v.getFloat32(32, true),
+               conf: v.getFloat32(36, true), hdg: v.getFloat32(40, true), flags: v.getUint32(44, true),
+               lat: v.getFloat64(48, true), lon: v.getFloat64(56, true), lobe: new Uint8Array(buf.slice(64, 64 + 360))};
+    if (bhRows.length && Math.abs(bhRows[bhRows.length - 1].freq - r.freq) > 10000) bhRows = [];   // retuned
+    if (bhRows.length && r.seq <= bhRows[bhRows.length - 1].seq) return;
+    bhRows.push(r);
+    if (bhRows.length > BH_WF_MAX) bhRows.splice(0, bhRows.length - BH_WF_MAX);
+    bhWfDirty = true;
+  }
+}
+let bhWfDirty = false;
+setInterval(() => { if (bhWfDirty && bhReady && bhShown()) { bhWfDirty = false; bhDrawWf(); } }, 100);
+
+// --- drawing -------------------------------------------------------------------
+function bhFit(cv) {
+  const dpr = window.devicePixelRatio || 1, w = Math.max(1, Math.round(cv.clientWidth * dpr)), h = Math.max(1, Math.round(cv.clientHeight * dpr));
+  if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+  const c = cv.getContext('2d');
+  c.setTransform(dpr, 0, 0, dpr, 0, 0);
+  return c;
+}
+function bhDraw() {
+  if (!bhReady || !bhShown()) return;
+  bhDrawHist();
+  bhDrawWf();
+}
+function bhAxisB(c, x0, x1, y, north) {
+  c.fillStyle = '#8899aa'; c.font = '10px sans-serif'; c.textAlign = 'center'; c.textBaseline = 'top';
+  const lab = north ? ['N', '90', 'S', '270', 'N'] : ['0', '90', '180', '270', '360'];
+  for (let i = 0; i <= 4; i++) {
+    const x = x0 + (x1 - x0) * i / 4;
+    c.fillText(i === 1 && north ? 'E' : i === 3 && north ? 'W' : lab[i], Math.min(Math.max(x, x0 + 5), x1 - 5), y);
+  }
+}
+function bhGridB(c, x0, x1, y0, y1) {
+  c.strokeStyle = 'rgba(255,255,255,0.08)'; c.lineWidth = 1;
+  for (let i = 1; i < 8; i++) { const x = Math.round(x0 + (x1 - x0) * i / 8) + 0.5; c.beginPath(); c.moveTo(x, y0); c.lineTo(x, y1); c.stroke(); }
+}
+function bhTicks(span, px) {
+  const steps = [10, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400, 172800, 604800, 2592000];
+  for (const s of steps) if (px * s / span >= 34) return s;
+  return steps[steps.length - 1];
+}
+function bhDrawHist() {
+  const g = bhGeom(), c = bhFit(g.cv);
+  c.clearRect(0, 0, g.w, g.h);
+  const vfo = bhVfo(), [t0, t1, span] = bhRange(), mh = g.y1 - g.y0, mw = g.x1 - g.x0;
+  const cap = $id('bh-h-cap');
+  if (opMode !== 'coherent' || vfo === null || !bhStatus) {
+    c.fillStyle = '#889'; c.font = '12px sans-serif'; c.textAlign = 'center';
+    c.fillText(opMode !== 'coherent' ? 'Bearing history needs the coherent mode' : !bhStatus ? 'No bearing history (older kraken_doa?)' : 'No VFO', g.w / 2, g.h / 2);
+    if (cap) cap.textContent = 'History';
+    return;
+  }
+  const H = bhHist && bhHist.vfo === vfo ? bhHist : null;
+  if (cap) cap.textContent = `History · D${vfo} ${H ? (H.north ? '· compass bearings' : '· array angles (no heading)') : ''} · ${bhTime(t0, span < 3600, span >= 86400)} – ${bhUi.live ? 'now' : bhTime(t1, span < 3600, span >= 86400)}` +
+                             (H && H.src_s === 60 ? ' · per minute' : '');
+  if (H && H.rows > 0) {
+    // the matrix: its rows were asked for the span then; placed by their own times
+    const rmax = new Float32Array(H.rows).fill(255);
+    if (bhUi.norm === 'row')
+      for (let r = 0; r < H.rows; r++) { let mx = 1; for (let k = 0; k < H.cols; k++) mx = Math.max(mx, H.cells[r * H.cols + k]); rmax[r] = mx; }
+    const off = bhImage(H.rows, H.cols, mw * (window.devicePixelRatio || 1),
+                        (r, k) => Math.round(255 * H.cells[r * H.cols + k] / rmax[r]), r => H.mon[r] === 0);
+    const ya = g.y0 + (t1 - H.t1) / span * mh, yb = g.y0 + (t1 - H.t0) / span * mh;
+    c.save();
+    c.beginPath(); c.rect(g.x0, g.y0, mw, mh); c.clip();
+    c.imageSmoothingEnabled = false;
+    c.drawImage(off, g.x0, ya, mw, yb - ya);
+    c.restore();
+    // activity: green = the signal there (frames), dark = watched without, hatched = not recorded
+    for (let r = 0; r < H.rows; r++) {
+      const y = g.y0 + (t1 - H.t1 + r * (H.t1 - H.t0) / H.rows) / span * mh, hh = Math.max(1, (H.t1 - H.t0) / H.rows / span * mh);
+      if (y + hh < g.y0 || y > g.y1) continue;
+      if (!H.mon[r]) { c.fillStyle = (Math.floor(y / 3) % 2) ? '#2b2b35' : '#18181f'; }
+      else { const f = H.on[r] / 255; c.fillStyle = `rgb(${Math.round(20 + 40 * f)},${Math.round(24 + 160 * f)},${Math.round(30 + 50 * f)})`; }
+      c.fillRect(BH_GUT, y, BH_ACT, hh + 0.5);
+    }
+    // the bearings of the span shown
+    let mm = 0;
+    for (let k = 0; k < H.cols; k++) mm = Math.max(mm, H.marg[k]);
+    c.fillStyle = '#10101e'; c.fillRect(g.x0, g.my0, mw, g.my1 - g.my0);
+    if (mm > 0) {
+      c.fillStyle = '#64b5f6';
+      for (let k = 0; k < H.cols; k++) {
+        const hgt = (g.my1 - g.my0) * Math.sqrt(H.marg[k] / mm);
+        c.fillRect(g.x0 + k * mw / H.cols, g.my1 - hgt, Math.max(1, mw / H.cols), hgt);
+      }
+    }
+  } else {
+    c.fillStyle = '#556'; c.font = '11px sans-serif'; c.textAlign = 'center';
+    c.fillText(H ? 'Nothing recorded in this span' : 'Loading…', g.x0 + mw / 2, g.y0 + mh / 2);
+  }
+  bhGridB(c, g.x0, g.x1, g.y0, g.y1);
+  c.strokeStyle = '#0f3460'; c.strokeRect(g.x0 + 0.5, g.y0 + 0.5, mw, mh);
+  bhAxisB(c, g.x0, g.x1, g.h - BH_AX + 1, !H || H.north);
+  // time labels
+  const tick = bhTicks(span, mh), day = span >= 86400 || tick >= 86400;
+  c.fillStyle = '#8899aa'; c.font = '10px sans-serif'; c.textAlign = 'right'; c.textBaseline = 'middle';
+  // ticks on whole local minutes / hours / days (local = the receiver's time - bhClockOff - the zone offset)
+  const tz = new Date().getTimezoneOffset() * 60, loc = t => t - bhClockOff - tz;
+  for (let t = Math.ceil(loc(t0) / tick) * tick + tz + bhClockOff; t <= t1; t += tick) {
+    const y = g.y0 + (t1 - t) / span * mh;
+    if (y < g.y0 + 5 || y > g.y1 - 4) continue;
+    const midnight = Math.abs(((loc(t) % 86400) + 86400) % 86400) < 1;
+    c.fillText(bhTime(t, tick < 60, day && (midnight || tick >= 86400)), BH_GUT - 3, y);
+    c.strokeStyle = 'rgba(255,255,255,0.07)'; c.beginPath(); c.moveTo(g.x0, Math.round(y) + 0.5); c.lineTo(g.x1, Math.round(y) + 0.5); c.stroke();
+  }
+  // the selection
+  const vs = bhVfoStatus(vfo);
+  for (const r of (vs && vs.sel) || []) bhDrawRegion(c, g, t1, span, r, false);
+  if (bhBrush) bhDrawRegion(c, g, t1, span, bhBrush, true);
+  // the moment shown
+  if (bhView && bhView.vfo === vfo) {
+    const y = g.y0 + (t1 - bhView.t_ms / 1000) / span * mh;
+    if (y >= g.y0 && y <= g.y1) {
+      c.strokeStyle = '#ffd54f'; c.lineWidth = 1.5; c.setLineDash([4, 3]);
+      c.beginPath(); c.moveTo(BH_GUT, y); c.lineTo(g.x1, y); c.stroke(); c.setLineDash([]);
+      const x = g.x0 + bhView.peak / 360 * mw;
+      c.beginPath(); c.arc(x, y, 4, 0, 2 * Math.PI); c.stroke();
+    }
+  }
+}
+// rows x cols values 0..255 (val(r, k)) -> an image at most tw pixels wide: a
+// pixel takes the most of its bins, so a narrow lobe stays visible however
+// narrow the canvas (nearest-neighbour scaling dropped whole columns);
+// hide(r): that row transparent (not recorded)
+function bhImage(rows, cols, tw, val, hide) {
+  const w = Math.max(1, Math.min(cols, Math.round(tw))), off = document.createElement('canvas');
+  off.width = w; off.height = Math.max(1, rows);
+  const oc = off.getContext('2d'), im = oc.createImageData(w, off.height);
+  for (let r = 0; r < rows; r++) {
+    if (hide && hide(r)) continue;
+    for (let j = 0; j < w; j++) {
+      const ka = Math.floor(j * cols / w), kb = Math.max(ka + 1, Math.floor((j + 1) * cols / w));
+      let q = 0;
+      for (let k = ka; k < kb; k++) q = Math.max(q, val(r, k));
+      im.data.set(BH_LUT.subarray(q * 4, q * 4 + 4), (r * w + j) * 4);
+    }
+  }
+  oc.putImageData(im, 0, 0);
+  return off;
+}
+function bhDrawRegion(c, g, t1, span, r, preview) {
+  const [rt0, rt1, b0, b1] = r, mh = g.y1 - g.y0, mw = g.x1 - g.x0;
+  const ya = Math.max(g.y0, g.y0 + (t1 - rt1) / span * mh), yb = Math.min(g.y1, g.y0 + (t1 - rt0) / span * mh);
+  if (yb < g.y0 || ya > g.y1) return;
+  const parts = b1 - b0 >= 360 || (b0 === 0 && b1 === 360) ? [[0, 360]] : b0 <= b1 ? [[b0, b1]] : [[b0, 360], [0, b1]];
+  c.save();
+  for (const [p0, p1] of parts) {
+    const xa = g.x0 + p0 / 360 * mw, xb = g.x0 + p1 / 360 * mw;
+    c.fillStyle = preview ? 'rgba(255,255,255,0.12)' : 'rgba(255,213,79,0.10)';
+    c.fillRect(xa, ya, xb - xa, Math.max(1, yb - ya));
+    c.strokeStyle = preview ? '#fff' : '#ffd54f'; c.lineWidth = 1.2; c.setLineDash([5, 3]);
+    c.strokeRect(xa + 0.5, ya + 0.5, xb - xa - 1, Math.max(1, yb - ya - 1));
+    c.fillStyle = preview ? 'rgba(255,255,255,0.35)' : 'rgba(255,213,79,0.45)';
+    c.fillRect(xa, g.my0, xb - xa, g.my1 - g.my0 > 0 ? 3 : 0);
+  }
+  c.restore();
+}
+function bhDrawWf() {
+  const cv = $id('bh-wf');
+  if (!cv) return;
+  const c = bhFit(cv), w = cv.clientWidth, h = cv.clientHeight, x0 = 40, x1 = w - 4, y0 = 2, y1 = h - BH_AX - 2;
+  c.clearRect(0, 0, w, h);
+  const cap = $id('bh-wf-cap');
+  const rows = bhRows, n = Math.min(rows.length, Math.max(0, Math.floor(y1 - y0)));
+  const north = !rows.length || (rows[rows.length - 1].flags & 2);
+  if (cap) cap.textContent = 'Live · each frame' + (rows.length ? ` · D${bhLiveSub} ${(rows[rows.length - 1].freq / 1e6).toFixed(4)} MHz` + (north ? '' : ' · array angles') : '') +
+                             (rows.length && (rows[rows.length - 1].flags & 32) ? ' · ▶ playback (not stored)' : '');
+  if (!n) {
+    c.fillStyle = '#556'; c.font = '11px sans-serif'; c.textAlign = 'center';
+    c.fillText(bhStatus && !bhStatus.on ? 'Recording is off' : 'Waiting for DoA frames…', (x0 + x1) / 2, (y0 + y1) / 2);
+  } else {
+    const off = bhImage(n, 360, (x1 - x0) * (window.devicePixelRatio || 1), (i, k) => rows[rows.length - 1 - i].lobe[k], null);
+    c.imageSmoothingEnabled = false;
+    c.drawImage(off, x0, y0, x1 - x0, n);
+    // ages at the left
+    const tn = rows[rows.length - 1].t;
+    c.fillStyle = '#8899aa'; c.font = '10px sans-serif'; c.textAlign = 'right'; c.textBaseline = 'middle';
+    let lastY = -100;
+    for (let i = 0; i < n; i++) {
+      const r = rows[rows.length - 1 - i], age = (tn - r.t) / 1000;
+      if (i - lastY < 36 || i > n - 6) continue;
+      const nxt = rows[rows.length - 2 - i];
+      if (i === 0 || (nxt && Math.floor((tn - nxt.t) / 5000) !== Math.floor(age / 5))) {
+        c.fillText(i === 0 ? bhTime(r.t / 1000, true) : '−' + Math.round(age) + ' s', x0 - 3, y0 + Math.max(i, 6));
+        lastY = i;
+      }
+    }
+    // the moment shown
+    if (bhView && bhView.vfo === bhLiveSub) {
+      for (let i = 0; i < n; i++)
+        if (Math.abs(rows[rows.length - 1 - i].t - bhView.t_ms) < 1) {
+          c.strokeStyle = '#ffd54f'; c.setLineDash([4, 3]); c.beginPath(); c.moveTo(x0, y0 + i + 0.5); c.lineTo(x1, y0 + i + 0.5); c.stroke(); c.setLineDash([]);
+        }
+    }
+  }
+  bhGridB(c, x0, x1, y0, y1);
+  c.strokeStyle = '#0f3460'; c.strokeRect(x0 + 0.5, y0 + 0.5, x1 - x0, y1 - y0);
+  bhAxisB(c, x0, x1, h - BH_AX + 1, north);
+}
+
+// --- the side panel: the moment shown, the selection, the store ----------------
+function bhRenderSide() {
+  const vsel = $id('bh-vfo');
+  if (!vsel) return;
+  const ids = bhVfoIds(), v = bhVfo();
+  const opts = ids.map(id => {
+    const s = bhVfoStatus(id), d = decimatorInfo.find(x => x.id === id);
+    const mhz = s ? s.mhz : d ? (vfoCenterMhz(d) + (d.freq_offset_hz || 0) / 1e6) : null;
+    return `<option value="${id}">D${id}${mhz ? ' ' + (+mhz).toFixed(4) + ' MHz' : ''}</option>`;
+  }).join('');
+  if (vsel.dataset.html !== opts) { vsel.dataset.html = opts; vsel.innerHTML = opts; }
+  if (v !== null && vsel.value !== String(v)) vsel.value = String(v);
+  const on = $id('bh-on');
+  if (on && bhStatus) on.checked = !!bhStatus.on;
+  const sp = $id('bh-span');
+  const spans = BH_SPANS.map(([s, n]) => `<option value="${s}">${n}</option>`).join('') +
+                (BH_SPANS.some(([s]) => s === bhUi.span) ? '' : `<option value="${bhUi.span}">${bhSpanName(bhUi.span)}</option>`);
+  if (sp.dataset.html !== spans) { sp.dataset.html = spans; sp.innerHTML = spans; }
+  sp.value = String(bhUi.span);
+  $id('bh-norm').value = bhUi.norm;
+  $id('bh-now').classList.toggle('on', !!bhUi.live);
+  // the moment shown
+  const vw = $id('bh-view');
+  let h = '';
+  if (bhView) {
+    const o = bhView;
+    h = `<div class="bh-reg"><b>⏱ ${bhTime(o.t_ms / 1000, true, true)}</b><span class="x" onclick="bhCloseMoment()" title="Back to the live DoA (Esc)">✕ live</span></div>` +
+        `D${o.vfo}${o.mhz ? ' ' + (+o.mhz).toFixed(4) + ' MHz' : ''} · ${o.north ? bhDeg(o.peak) : bhDeg(o.peak) + ' (array)'}` +
+        ` · conf ${(+o.conf).toFixed(2)}` + (o.snr !== null && o.snr !== undefined ? ` · ${o.snr} dB` : '') +
+        (o.lat === null ? '<br><span class="w">no station position then - not on the map</span>' : o.north ? '' : '<br><span class="w">no heading then - not on the map</span>');
+  }
+  if (vw.dataset.html !== h) { vw.dataset.html = h; vw.innerHTML = h; }
+  // the selection
+  const vs = v !== null ? bhVfoStatus(v) : null, sel = (vs && vs.sel) || [];
+  const span = bhRange()[2];
+  h = '';
+  if (sel.length) {
+    h = '<div class="bh-reg"><b>Selection → 📡 DF heat map</b><span class="x" onclick="bhClearSel()" title="No selection: the heat map from every bearing again">Clear</span></div>';
+    sel.forEach((r, i) => {
+      const allB = r[3] - r[2] >= 360;
+      h += `<div class="bh-reg"><span>${bhTime(r[0], r[1] - r[0] < 3600, span >= 86400)}–${bhTime(r[1], r[1] - r[0] < 3600)} · ${allB ? 'all bearings' : Math.round(r[2]) + '–' + Math.round(r[3]) + '°'}</span>` +
+           `<span class="x" onclick="bhRemoveRegion(${i})" title="Remove this region">✕</span></div>`;
+    });
+    if (vs.sel_state === 'building') h += '<span class="w">building the heat map…</span>';
+    else {
+      h += `${vs.sel_frames} s selected, ${vs.sel_used} with a position and heading → ${vs.sel_places} place${vs.sel_places === 1 ? '' : 's'}`;
+      if (vs.sel_used < vs.sel_frames) h += ` <span class="w" title="Seconds without a station position or with a heading not good enough for the heat map (GPS course while slow / turning) are left out">(${vs.sel_frames - vs.sel_used} left out)</span>`;
+      if (vs.sel_places === 1) h += '<br><span class="w">One place = one bearing (a line, no distance): select moments from more places (drive) for a position</span>';
+      if (!mapState.on || !mapState.rdfHeat) h += '<br>Shown on the 🗺 Map (📡 DF → Heat)';
+    }
+  } else if (vs) {
+    h = '<span title="Drag across the histogram (Shift: add)">No selection: drag over the histogram to pick the moments that feed the 📡 DF heat map</span>';
+  }
+  const se = $id('bh-sel');
+  if (se.dataset.html !== h) { se.dataset.html = h; se.innerHTML = h; }
+  // the store
+  h = '';
+  if (bhStatus) {
+    const mb = b => b >= 1e9 ? (b / 1e9).toFixed(2) + ' GB' : (b / 1e6).toFixed(1) + ' MB';
+    h = `Stored ${mb(bhStatus.bytes || 0)} of <input type="number" id="bh-mb" min="20" max="100000" step="10" style="width:62px" value="${bhStatus.mb}" title="Size limit (MB): past it the oldest seconds go (the per-minute histogram stays longer)" onkeydown="if(event.key==='Enter')this.blur()" onchange="send('BRG_HIST_MB:' + this.value)"> MB` +
+        (bhStatus.oldest ? `<br>since ${bhTime(bhStatus.oldest, false, true)}` : '') +
+        (vs ? `<br>D${v} ${(+vs.mhz).toFixed(4)} MHz since ${bhTime(vs.first, false, true)}` : '') +
+        (bhStatus.sandbox ? '<br><span class="w">▶ a playback runs: nothing is stored</span>' : '') +
+        (bhStatus.err ? `<br><span class="w">${digEsc(bhStatus.err)}</span>` : '') +
+        (vs ? `<div class="bh-row" style="margin-top:3px"><button class="btn sm" type="button" onclick="bhDelete()" title="Delete everything kept for this frequency">🗑 Delete</button></div>` : '');
+  }
+  const st = $id('bh-store');
+  if (st.dataset.html !== h && document.activeElement !== $id('bh-mb')) { st.dataset.html = h; st.innerHTML = h; }
+}
+function bhSpanName(s) { return s >= 86400 ? (s / 86400).toFixed(s % 86400 ? 1 : 0) + ' days' : s >= 3600 ? (s / 3600).toFixed(s % 3600 ? 1 : 0) + ' h' : Math.round(s / 60) + ' min'; }
+function bhDelete() {
+  const v = bhVfo(), vs = bhVfoStatus(v);
+  if (v === null || !vs) return;
+  if (!confirm(`Delete the bearing history of ${(+vs.mhz).toFixed(4)} MHz (D${v}) on the receiver?`)) return;
+  send('BRG_HIST_DELETE:' + v);
+  bhHist = null;
+  setTimeout(() => bhQuery(0), 800);
+}
+
+// --- the selection: regions [t0, t1, b0, b1] (epoch s, compass deg) ------------
+function bhSendSel(regs) {
+  const v = bhVfo();
+  if (v === null) return;
+  send(`BRG_HIST_SEL:${v}:` + regs.map(r => [Math.floor(r[0]), Math.ceil(r[1]), (+r[2]).toFixed(1), (+r[3]).toFixed(1)].join(',')).join(';'));
+}
+function bhCurSel() { const vs = bhVfoStatus(bhVfo()); return ((vs && vs.sel) || []).map(r => r.slice()); }
+function bhClearSel() { bhSendSel([]); }
+function bhRemoveRegion(i) { const s = bhCurSel(); s.splice(i, 1); bhSendSel(s); }
+
+// --- pointer: a click shows a moment, a drag selects ---------------------------
+function bhPos(e) {
+  const g = bhGeom(), r = g.cv.getBoundingClientRect();
+  const x = e.clientX - r.left, y = e.clientY - r.top;
+  const zone = y >= g.my0 - 1 && x >= g.x0 ? 'marg' : x >= BH_GUT - 2 && x < g.x0 ? 'act' : x >= g.x0 && y <= g.y1 ? 'm' : null;
+  const [, t1, span] = bhRange();
+  return {x, y, zone, g, t: t1 - (Math.min(Math.max(y, g.y0), g.y1) - g.y0) / (g.y1 - g.y0) * span,
+          b: Math.min(359.99, Math.max(0, (x - g.x0) / (g.x1 - g.x0) * 360))};
+}
+function bhDown(e) {
+  if (e.button !== 0) return;
+  const p = bhPos(e);
+  if (!p.zone) return;
+  bhPress = {p, shift: e.shiftKey, moved: false};
+  try { e.target.setPointerCapture(e.pointerId); } catch (err) {}
+  e.preventDefault();
+}
+function bhMove(e) {
+  if (!bhPress) return;
+  const p = bhPos(e), a = bhPress.p;
+  if (!bhPress.moved && Math.hypot(p.x - a.x, p.y - a.y) < 5) return;
+  bhPress.moved = true;
+  bhBrush = bhRegionOf(a, p);
+  bhDrawHist();
+}
+function bhRegionOf(a, p) {
+  const [t0v, t1v] = bhRange();
+  if (a.zone === 'marg') {
+    let b0 = Math.min(a.b, p.b), b1 = Math.max(a.b, p.b);
+    return [t0v, t1v, b0, b1];
+  }
+  const ta = Math.min(a.t, p.t), tb = Math.max(a.t, p.t);
+  if (a.zone === 'act') return [ta, tb, 0, 360];
+  return [ta, tb, Math.min(a.b, p.b), Math.max(a.b, p.b)];
+}
+function bhUp(e) {
+  const pr = bhPress;
+  bhPress = null;
+  if (!pr) return;
+  const p = bhPos(e);
+  if (pr.moved) {
+    const r = bhRegionOf(pr.p, p);
+    bhBrush = null;
+    if (r[1] - r[0] >= 1) bhSendSel((pr.shift ? bhCurSel() : []).concat([r]));
+    bhDrawHist();
+    return;
+  }
+  // a click: the strongest moment near that bearing in the row clicked (the
+  // receiver looks at the row's seconds), at least +-2 s
+  const H = bhHist, v = bhVfo();
+  if (v === null || (pr.p.zone !== 'm' && pr.p.zone !== 'act')) return;
+  const [, , span] = bhRange();
+  const bin = H ? Math.max(2, (H.t1 - H.t0) / H.rows) : Math.max(2, span / 300);
+  const t = pr.p.t;
+  send(`BRG_HIST_AT:${++bhAtReq}:${v}:${Math.floor(t - bin / 2 - 1)}:${Math.ceil(t + bin / 2 + 1)}:${pr.p.zone === 'm' ? pr.p.b.toFixed(1) : -1}`);
+}
+function bhWheel(e) {
+  e.preventDefault();
+  const p = bhPos(e), [, t1, span] = bhRange();
+  const f = e.deltaY > 0 ? 1.25 : 0.8, ns = Math.max(BH_MIN_SPAN, Math.min(BH_MAX_SPAN, span * f));
+  const frac = (Math.min(Math.max(p.y, p.g.y0), p.g.y1) - p.g.y0) / (p.g.y1 - p.g.y0);
+  const nt1 = p.t + frac * ns;
+  bhUi.span = Math.round(ns);
+  if (bhUi.live && (frac < 0.1 || nt1 >= bhNow() - 1)) { bhUi.t1 = 0; }
+  else { bhUi.live = nt1 >= bhNow() - 1; bhUi.t1 = bhUi.live ? 0 : Math.round(nt1); }
+  bhSave();
+  bhRenderSide();
+  bhDraw();
+  bhQuery(150);
+}
+// the waterfall: a click shows that frame
+function bhWfClick(e) {
+  const cv = $id('bh-wf'), r = cv.getBoundingClientRect(), i = Math.floor(e.clientY - r.top - 2);
+  const row = bhRows[bhRows.length - 1 - i];
+  if (!row || i < 0) return;
+  const north = !!(row.flags & 2), pos = !!(row.flags & 1);
+  bhShowMoment({vfo: bhLiveSub, t_ms: row.t, src: 'live', lobe: row.lobe, peak: row.peak, conf: row.conf, north,
+                hdg: north ? row.hdg : null, lat: pos ? row.lat : null, lon: pos ? row.lon : null, mhz: row.freq / 1e6, snr: null});
+}
+
+// --- a past moment: the VFO's DoA display + the map ----------------------------
+function bhOnAt(m) {
+  if (m.req !== bhAtReq) return;
+  if (!m.found) { bhToast('Nothing recorded at that moment'); return; }
+  const b = atob(m.lobe), u = new Uint8Array(b.length);
+  for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i);
+  // times are the receiver's clock (epoch ms; bhClockOff turns the page's into it)
+  bhShowMoment({vfo: m.vfo, t_ms: (m.t + 0.5) * 1000, src: 'hist', lobe: u, peak: m.peak, conf: m.conf, north: m.north,
+                hdg: m.hdg, lat: m.lat, lon: m.lon, mhz: m.mhz, snr: m.snr});
+}
+function bhToast(t) { if (typeof pbNotice === 'function') pbNotice(t); }
+function bhShowMoment(o) {
+  if (bhView && bhView.vfo !== o.vfo) bhUnfreeze(bhView.vfo);
+  o.b64 = (() => { let s = ''; for (let i = 0; i < o.lobe.length; i++) s += String.fromCharCode(o.lobe[i]); return btoa(s); })();
+  bhView = o;
+  bhApplyPolar();
+  bhRenderSide();
+  bhDraw();
+  if (mapCv && document.body.classList.contains('rp-map')) mapDraw();
+}
+function bhCloseMoment() {
+  if (!bhView) return;
+  const v = bhView.vfo;
+  bhView = null;
+  bhUnfreeze(v);
+  bhRenderSide();
+  bhDraw();
+  if (mapCv && document.body.classList.contains('rp-map')) mapDraw();
+}
+function bhUnfreeze(v) {
+  const tag = $id('bh-doa-tag-' + v);
+  if (tag) tag.remove();
+}
+// the VFO's DoA display shows the moment (the array frame: the stored heading turns it back)
+function bhApplyPolar() {
+  const o = bhView;
+  if (!o) return;
+  const plot = doaPlots[o.vfo];
+  if (!plot) return;
+  const H = o.north && Number.isFinite(o.hdg) ? o.hdg : 0, spec = new Array(360);
+  for (let az = 0; az < 360; az++) spec[az] = o.lobe[(((Math.round(H - az)) % 360) + 360) % 360] / 255 + 0.002;
+  plot.updateData(spec, 1.0);
+  const pk = $id('dpk-' + o.vfo);
+  if (pk) pk.textContent = plot.getFormattedPeakAngle();
+  const box = $id('doa-container-' + o.vfo);
+  if (box) {
+    let tag = $id('bh-doa-tag-' + o.vfo);
+    if (!tag) {
+      tag = document.createElement('div');
+      tag.id = 'bh-doa-tag-' + o.vfo;
+      tag.className = 'bh-doa-tag';
+      tag.title = 'A past moment from ⏱ Bearings - click to go back to the live DoA';
+      tag.onclick = bhCloseMoment;
+      const h4 = box.querySelector('h4');
+      if (h4) h4.after(tag); else box.prepend(tag);
+    }
+    tag.textContent = '⏱ ' + bhTime(o.t_ms / 1000, true, true) + ' · ✕ live';
+  }
+}
+// hoisted for the DoA handler and mapDrawNow (they can run before this section): globals only
+function bhHolds(id) { return !!(bhView && bhView.vfo === id); }
+function bhMapDraw(c) {
+  const o = bhView;
+  if (!o || !o.north || o.lat === null || o.lat === undefined || !Number.isFinite(o.lat) || opMode !== 'coherent') return;
+  const [sx, sy] = mapLatLonToScreen(o.lat, o.lon), R = 0.3 * Math.min(mapW, mapH);
+  c.save();
+  rdfLobePath(c, o.b64, sx, sy, R);
+  c.globalAlpha = 0.18; c.fillStyle = '#ffd54f'; c.fill();
+  c.globalAlpha = 1; c.strokeStyle = 'rgba(0,0,0,0.75)'; c.lineWidth = 4; c.stroke();
+  c.strokeStyle = '#ffd54f'; c.lineWidth = 2; c.setLineDash([7, 4]); c.stroke();
+  c.setLineDash([]);
+  const a = o.peak * Math.PI / 180, L = 2 * Math.max(mapW, mapH);
+  c.strokeStyle = '#ffd54f'; c.lineWidth = 1.5; c.globalAlpha = 0.8; c.setLineDash([3, 4]);
+  c.beginPath(); c.moveTo(sx, sy); c.lineTo(sx + L * Math.sin(a), sy - L * Math.cos(a)); c.stroke();
+  c.setLineDash([]); c.globalAlpha = 1;
+  c.beginPath(); c.arc(sx, sy, 5, 0, 2 * Math.PI); c.fillStyle = '#ffd54f'; c.fill();
+  rdfMapLabel(c, `⏱ D${o.vfo} ${bhTime(o.t_ms / 1000, true)} ${o.peak.toFixed(1)}°`,
+              sx + 1.08 * R * Math.sin(a) + 4, sy - 1.08 * R * Math.cos(a));
+  c.restore();
+}
+
+(function bhInit() {
+  const h = $id('bh-hist'), w = $id('bh-wf');
+  if (!h || !w) return;
+  h.addEventListener('pointerdown', bhDown);
+  h.addEventListener('pointermove', bhMove);
+  h.addEventListener('pointerup', bhUp);
+  h.addEventListener('pointercancel', () => { bhPress = null; bhBrush = null; bhDrawHist(); });
+  h.addEventListener('wheel', bhWheel, {passive: false});
+  w.addEventListener('click', bhWfClick);
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && bhView && !e.target.closest('input,textarea,select')) bhCloseMoment(); });
+  if (typeof ResizeObserver === 'function') {
+    let rows = 0;
+    new ResizeObserver(() => {
+      if (!bhShown()) return;
+      bhDraw();
+      const g = bhGeom(), n = Math.round(g.y1 - g.y0);
+      if (Math.abs(n - rows) > 8) { rows = n; bhQuery(250); }
+    }).observe(h);
+    new ResizeObserver(() => { if (bhShown()) bhDrawWf(); }).observe(w);
+  }
+  bhReady = true;
+  if (bhShown()) bhSync();
+})();
 
 // ================================================================
 // 📼 RECORDER (recorder.cpp, recorder_audio.cpp; recordings played by playback.cpp)
