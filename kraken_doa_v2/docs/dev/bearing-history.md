@@ -167,6 +167,35 @@ signal on it.
   without, hatched when not recorded; the bottom strip = the span's
   bearings. Both images are max-pooled to the canvas width (`bhImage`):
   nearest-neighbour scaling dropped whole columns - a 1 deg lobe vanished.
+  Bin k is the bearing k (the lobe's sample AT k deg): images and the bottom
+  strip are drawn half a bin to the left, bin 0's left half coming back at
+  the right edge (360) - until 2026-11-19 every ridge sat 0.5 deg east of
+  the axis.
+- Peak line (the user's request 2026-11-19: "Draw a line in the histogram
+  showing the max peak"; "Peak line" tick, on by default, `bhUi.peak` in
+  localStorage `kraken_bh` - a view preference, not receiver state):
+  `bhDrawPeak` puts a point on each row's strongest bearing = the argmax of
+  the very cells the row is drawn from (either colour scale: per row only
+  rescales a row), x = the image column that bin is max-pooled into
+  (`bhPeakCol`), so it sits on the row's brightest pixel. No point for a row
+  not recorded or without frames (the signal off): the line breaks there.
+  Neighbouring rows are joined when their peaks are <= BH_PEAK_JUMP (12
+  deg) apart - across north drawn to the edge and on from the other one
+  (the crossing's height interpolated), never a streak over the plot; a
+  jump to another ridge (the steady A -> the stronger intermittent B)
+  breaks it - a row joined to neither gets a 5 px tick, so a one-row burst
+  still shows. Magenta (not in the colour scale, not the moment's amber nor
+  the selection's yellow), 1.2 px on a thin dark edge (readable on a yellow
+  / red ridge), dashed 3 / 3 so the ridge shows between the dashes; one
+  polyline per unbroken run (a moveTo per segment restarts the dash pattern
+  on every ~1 px row - the line came out solid). A source moving more than
+  12 deg per row (a fast sweep at a long span) is drawn as ticks, not
+  joined: zoom in to join it. The bottom strip gets a magenta tick + the
+  bearing at the span's strongest bearing. Drawing only: under the
+  selection boxes and the moment, pointer handling unchanged. Page-only: no
+  protocol change (the cells were already sent). Same day: the time axis
+  shows a midnight as the date alone ("18 Nov 00:00" was cut off by the
+  44 px gutter).
 - Click (press + release <= 5 px, real pointer events) in the matrix: the
   strongest moment at that bearing in that row (`BRG_HIST_AT`); in the left
   strip: the moment nearest the middle. Drag: a region (Shift: added to
@@ -252,6 +281,26 @@ with real mouse events (clicks, drags, Shift, Esc).
   no console error, and while a selection is set it shows the selection's
   heat map (113 records); the new page with the 944546f receiver - no
   console error, the tab says there is no bearing history.
+- Peak line (2026-11-19, the same TEST setup, 176-row histogram): every
+  drawn point is its row's argmax (all, every test); with the line off the
+  pixel under each point has the LUT colour of that cell (within the
+  white-grid tint) and is the row's top colour-scale value - 173 / 173 (A
+  + B, span scale), 173 / 173 (per-row scale), 80 / 80 (squelch gaps), 127
+  / 127 (7 days, generated, per minute); misses: 1-3 points a run 1 px off
+  in TIME where rows are ~1 px tall (the image's vertical nearest-
+  neighbour sampling; x always exact) and the points under the matrix'
+  frame line. A + B, 10 min: 158 / 158 rows that were wholly B-on or B-off
+  have their point within 3 deg of the scene (on B during bursts, on A
+  otherwise; 17 rows mixing both not scored), 0 segments joining A and B.
+  Squelch gaps: 94 rows without frames / records, 0 with a point. A source
+  sweeping 2 deg/s through north (5 min): 150 points, 2 segments ending at
+  the edges (the crossing), 0 longer than the jump limit. The tick by a
+  real click: off -> 0 points, `peak:false` in localStorage, still off
+  after a reload, on again -> the line back. Click, drag, Shift-drag in
+  the matrix / left strip / bottom strip with the line on: unchanged
+  (moment 200.0 deg, 3 regions, the selection's heat map). 7 and 30 days
+  over the generated history: drawn, no errors. The new page with the
+  944546f receiver: no console error.
 - Not run: the Windows / macOS / glibc syntax checks (no MinGW / zig here),
   a Pi (storage and CPU are x86 numbers), days of real operation (the long
   spans were tested on a generated history).

@@ -2448,6 +2448,7 @@ body.rp-both .rp-vsplit:hover, body.rp-both .rp-vsplit.dragging {background:#1a4
               </div>
               <div class="bh-row">
                 <label title="Colour scale of the histogram: the whole span (when the signal was there) or each row on its own (the bearing of weak moments too)">Colour <select id="bh-norm" onchange="bhUi.norm = this.value; bhSave(); bhDraw()"><option value="span">span</option><option value="row">per row</option></select></label>
+                <label title="A line along the strongest bearing of each row (where the dominant signal was over time; broken where the signal was off or nothing was recorded, and where it jumps to another bearing), and a tick at the strongest bearing of the span in the strip below"><input type="checkbox" id="bh-peak" onchange="bhUi.peak = this.checked; bhSave(); bhDraw()"> Peak line</label>
               </div>
               <div class="bh-box" id="bh-view"></div>
               <div class="bh-box" id="bh-sel"></div>
@@ -27057,7 +27058,7 @@ const BH_WF_MAX = 1200;     // frames the waterfall keeps (the receiver's ring)
 const BH_GUT = 44;          // histogram: time labels | activity strip | matrix
 const BH_ACT = 12, BH_MARG = 22, BH_AX = 13;
 const bhUi = (() => {
-  const d = {vfo: null, span: 3600, live: true, t1: 0, norm: 'span'};
+  const d = {vfo: null, span: 3600, live: true, t1: 0, norm: 'span', peak: true};
   try { return Object.assign(d, JSON.parse(localStorage.getItem('kraken_bh') || '{}')); } catch (e) { return d; }
 })();
 function bhSave() { try { localStorage.setItem('kraken_bh', JSON.stringify(bhUi)); } catch (e) {} }
@@ -27269,11 +27270,16 @@ function bhDrawHist() {
       for (let r = 0; r < H.rows; r++) { let mx = 1; for (let k = 0; k < H.cols; k++) mx = Math.max(mx, H.cells[r * H.cols + k]); rmax[r] = mx; }
     const off = bhImage(H.rows, H.cols, mw * (window.devicePixelRatio || 1),
                         (r, k) => Math.round(255 * H.cells[r * H.cols + k] / rmax[r]), r => H.mon[r] === 0);
+    bhPeakImgW = off.width;
     const ya = g.y0 + (t1 - H.t1) / span * mh, yb = g.y0 + (t1 - H.t0) / span * mh;
     c.save();
     c.beginPath(); c.rect(g.x0, g.y0, mw, mh); c.clip();
     c.imageSmoothingEnabled = false;
-    c.drawImage(off, g.x0, ya, mw, yb - ya);
+    // bin k = the bearing k: centred on the axis' k (half a bin left; the
+    // left half of bin 0 comes back at the right edge, at 360)
+    const hb = 0.5 * mw / H.cols;
+    c.drawImage(off, g.x0 - hb, ya, mw, yb - ya);
+    c.drawImage(off, g.x0 - hb + mw, ya, mw, yb - ya);
     c.restore();
     // activity: green = the signal there (frames), dark = watched without, hatched = not recorded
     for (let r = 0; r < H.rows; r++) {
@@ -27288,11 +27294,16 @@ function bhDrawHist() {
     for (let k = 0; k < H.cols; k++) mm = Math.max(mm, H.marg[k]);
     c.fillStyle = '#10101e'; c.fillRect(g.x0, g.my0, mw, g.my1 - g.my0);
     if (mm > 0) {
+      c.save();
+      c.beginPath(); c.rect(g.x0, g.my0, mw, g.my1 - g.my0); c.clip();
       c.fillStyle = '#64b5f6';
+      const bw = mw / H.cols;
       for (let k = 0; k < H.cols; k++) {
         const hgt = (g.my1 - g.my0) * Math.sqrt(H.marg[k] / mm);
-        c.fillRect(g.x0 + k * mw / H.cols, g.my1 - hgt, Math.max(1, mw / H.cols), hgt);
+        c.fillRect(g.x0 + (k - 0.5) * bw, g.my1 - hgt, Math.max(1, bw), hgt);
+        if (k === 0) c.fillRect(g.x0 + mw - 0.5 * bw, g.my1 - hgt, Math.max(1, bw), hgt);
       }
+      c.restore();
     }
   } else {
     c.fillStyle = '#556'; c.font = '11px sans-serif'; c.textAlign = 'center';
@@ -27310,9 +27321,14 @@ function bhDrawHist() {
     const y = g.y0 + (t1 - t) / span * mh;
     if (y < g.y0 + 5 || y > g.y1 - 4) continue;
     const midnight = Math.abs(((loc(t) % 86400) + 86400) % 86400) < 1;
-    c.fillText(bhTime(t, tick < 60, day && (midnight || tick >= 86400)), BH_GUT - 3, y);
+    // a midnight: the date alone ("18 Nov 00:00" didn't fit the gutter)
+    c.fillText(day && midnight ? new Date((t - bhClockOff) * 1000).toLocaleDateString(undefined, {month: 'short', day: 'numeric'})
+                               : bhTime(t, tick < 60, false), BH_GUT - 3, y);
     c.strokeStyle = 'rgba(255,255,255,0.07)'; c.beginPath(); c.moveTo(g.x0, Math.round(y) + 0.5); c.lineTo(g.x1, Math.round(y) + 0.5); c.stroke();
   }
+  // the strongest bearing of each row + of the span (under the selection and the moment)
+  bhPeakPts = [];
+  if (H && H.rows > 0 && bhUi.peak !== false) bhDrawPeak(c, g, H, t1, span);
   // the selection
   const vs = bhVfoStatus(vfo);
   for (const r of (vs && vs.sel) || []) bhDrawRegion(c, g, t1, span, r, false);
@@ -27326,6 +27342,97 @@ function bhDrawHist() {
       const x = g.x0 + bhView.peak / 360 * mw;
       c.beginPath(); c.arc(x, y, 4, 0, 2 * Math.PI); c.stroke();
     }
+  }
+}
+// ⏱ The peak line: each row's strongest bearing = the argmax of the very cells
+// the row is drawn from (the same in either colour scale - per row only
+// rescales), placed in the image column that bin is max-pooled into (bhImage),
+// so it lies on the brightest pixel of the row. No point for a row without a
+// record or without frames (the signal off). Neighbouring rows are joined
+// when their peaks are at most BH_PEAK_JUMP apart (across north: drawn to the
+// edge and on from the other one); a jump to another ridge (the steady A ->
+// the stronger intermittent B) breaks the line - no slash over the data; a
+// row joined to neither gets a short tick. Magenta (in no colour of the scale,
+// not the moment's amber nor the selection's yellow), 1.2 px on a thin dark
+// edge (readable on the yellow / red of a strong ridge too), dashed 3 / 3:
+// the ridge under it shows between the dashes. bhPeakPts: the points (tests)
+const BH_PEAK_JUMP = 12, BH_PEAK_COL = '#ff4dff';
+let bhPeakPts = [], bhPeakImgW = 360;
+function bhPeakCol(k, cols, w) {   // the image column bin k is max-pooled into
+  if (w >= cols) return k;
+  let j = Math.floor(k * w / cols);
+  for (let d = -1; d <= 1; d++) {
+    const jj = j + d, ka = Math.floor(jj * cols / w), kb = Math.max(ka + 1, Math.floor((jj + 1) * cols / w));
+    if (jj >= 0 && jj < w && k >= ka && k < kb) return jj;
+  }
+  return j;
+}
+function bhDrawPeak(c, g, H, t1, span) {
+  const mw = g.x1 - g.x0, mh = g.y1 - g.y0, bin = (H.t1 - H.t0) / H.rows, w = Math.min(H.cols, bhPeakImgW);
+  const hb = 0.5 * mw / H.cols, xOf = k => g.x0 - hb + (bhPeakCol(k, H.cols, w) + 0.5) / w * mw;   // as the image is drawn
+  const pts = new Array(H.rows).fill(null);
+  for (let r = 0; r < H.rows; r++) {
+    if (!H.mon[r] || !H.on[r]) continue;
+    let best = 0, bk = -1;
+    for (let k = 0; k < H.cols; k++) { const v = H.cells[r * H.cols + k]; if (v > best) { best = v; bk = k; } }
+    if (bk < 0) continue;
+    const y = g.y0 + (t1 - H.t1 + (r + 0.5) * bin) / span * mh;
+    if (y < g.y0 || y > g.y1) continue;
+    pts[r] = {r, k: bk, b: bk * 360 / H.cols, x: xOf(bk), y};
+    bhPeakPts.push(pts[r]);
+  }
+  const segs = [];   // [x0, y0, x1, y1]
+  const joined = new Array(H.rows).fill(false);
+  for (let r = 0; r + 1 < H.rows; r++) {
+    const a = pts[r], b = pts[r + 1];
+    if (!a || !b) continue;
+    const d = b.b - a.b, dw = ((d + 540) % 360) - 180;
+    if (Math.abs(dw) > BH_PEAK_JUMP) continue;
+    joined[r] = joined[r + 1] = true;
+    if (Math.abs(d) <= 180) { segs.push([a.x, a.y, b.x, b.y]); continue; }
+    // across north: to the edge, on from the other edge (the crossing's height interpolated)
+    const left = dw < 0;   // down through 0 (a near 0, b near 360): a leaves at the left edge, b comes in at the right
+    const da = left ? a.b : 360 - a.b, f = da / Math.abs(dw), yc = a.y + f * (b.y - a.y);
+    segs.push([a.x, a.y, left ? g.x0 : g.x1, yc]);
+    segs.push([left ? g.x1 : g.x0, yc, b.x, b.y]);
+  }
+  bhPeakPts.segs = segs;
+  c.save();
+  c.beginPath(); c.rect(g.x0, g.y0, mw, mh); c.clip();
+  c.lineCap = 'round';
+  const path = () => {
+    // one polyline per unbroken run (a moveTo per segment restarted the dash
+    // pattern on every row: the line came out solid)
+    c.beginPath();
+    let lx = NaN, ly = NaN;
+    for (const [x0, y0, x1, y1] of segs) {
+      if (x0 !== lx || y0 !== ly) c.moveTo(x0, y0);
+      c.lineTo(x1, y1);
+      lx = x1; ly = y1;
+    }
+    for (const p of bhPeakPts) if (!joined[p.r]) { c.moveTo(p.x - 2.5, p.y); c.lineTo(p.x + 2.5, p.y); }
+  };
+  path();
+  c.setLineDash([3, 3]);
+  c.strokeStyle = 'rgba(0,0,0,0.6)'; c.lineWidth = 2.4; c.stroke();
+  c.strokeStyle = BH_PEAK_COL; c.lineWidth = 1.2; c.stroke();
+  c.restore();
+  // the span's strongest bearing in the strip below: a tick + its bearing
+  let mk = -1, mm = 0;
+  for (let k = 0; k < H.cols; k++) if (H.marg[k] > mm) { mm = H.marg[k]; mk = k; }
+  if (mk >= 0) {
+    const x = g.x0 + mk / H.cols * mw, b = mk * 360 / H.cols;
+    c.save();
+    c.strokeStyle = BH_PEAK_COL; c.lineWidth = 1.5;
+    c.beginPath(); c.moveTo(x, g.my0); c.lineTo(x, g.my1); c.stroke();
+    c.font = 'bold 10px sans-serif'; c.textBaseline = 'top';
+    const txt = Math.round(b) % 360 + '°', tw = c.measureText(txt).width;
+    const tx = x + 3 + tw > g.x1 ? x - 3 - tw : x + 3;
+    c.textAlign = 'left';
+    c.lineWidth = 3; c.strokeStyle = 'rgba(0,0,0,0.85)'; c.strokeText(txt, tx, g.my0 + 1);
+    c.fillStyle = BH_PEAK_COL; c.fillText(txt, tx, g.my0 + 1);
+    c.restore();
+    bhPeakPts.span = {k: mk, b, x};
   }
 }
 // rows x cols values 0..255 (val(r, k)) -> an image at most tw pixels wide: a
@@ -27381,7 +27488,13 @@ function bhDrawWf() {
   } else {
     const off = bhImage(n, 360, (x1 - x0) * (window.devicePixelRatio || 1), (i, k) => rows[rows.length - 1 - i].lobe[k], null);
     c.imageSmoothingEnabled = false;
-    c.drawImage(off, x0, y0, x1 - x0, n);
+    // (bin k = the bearing k: half a bin left, as the histogram)
+    const hb = 0.5 * (x1 - x0) / 360;
+    c.save();
+    c.beginPath(); c.rect(x0, y0, x1 - x0, n); c.clip();
+    c.drawImage(off, x0 - hb, y0, x1 - x0, n);
+    c.drawImage(off, x0 - hb + (x1 - x0), y0, x1 - x0, n);
+    c.restore();
     // ages at the left
     const tn = rows[rows.length - 1].t;
     c.fillStyle = '#8899aa'; c.font = '10px sans-serif'; c.textAlign = 'right'; c.textBaseline = 'middle';
@@ -27428,6 +27541,7 @@ function bhRenderSide() {
   if (sp.dataset.html !== spans) { sp.dataset.html = spans; sp.innerHTML = spans; }
   sp.value = String(bhUi.span);
   $id('bh-norm').value = bhUi.norm;
+  $id('bh-peak').checked = bhUi.peak !== false;
   $id('bh-now').classList.toggle('on', !!bhUi.live);
   // the moment shown
   const vw = $id('bh-view');
