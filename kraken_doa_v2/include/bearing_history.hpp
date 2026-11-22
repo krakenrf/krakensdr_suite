@@ -1,9 +1,9 @@
 #pragma once
 
-// ⏱ Bearing history (coherent mode, every VFO with DoA): an always-on,
+// Bearing history (coherent mode, every VFO with DoA): an always-on,
 // bounded store of each VFO's MUSIC bearings over hours to days, for the
 // page's live azimuth-versus-time waterfall and long-term bearing histogram
-// (kraken_doa.html "⏱ BEARING HISTORY"; docs/dev/bearing-history.md).
+// (kraken_doa.html "BEARING HISTORY"; docs/dev/bearing-history.md).
 //
 // Feed: rdf_mapper's sampler hands every NEW frame of a VFO with DoA to
 // frame() (not stale after a retune - isResultStale -, with the station's

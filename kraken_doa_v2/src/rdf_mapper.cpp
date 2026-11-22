@@ -113,7 +113,7 @@ struct Shared {
         rdf::Estimate est;
         std::string grid;                  // the last {"rdf_grid":..}
         uint64_t grid_ver = 0, sent_ver = 0;
-        uint64_t bh_sent = 0;              // ⏱ the bearing-history selection's map sent instead (bearing_history.hpp)
+        uint64_t bh_sent = 0;              // the bearing-history selection's map sent instead (bearing_history.hpp)
         // talkers (tid != ""): talker_doa.hpp's view; lobe / peak = its latest
         // transmission (held = rotated with an old heading, not current)
         std::string label;
@@ -365,7 +365,7 @@ void sampler() {
             Fix f;
             double yaw = 0;
             if (k.tid.empty()) {
-                // ⏱ every VFO frame into the bearing history, with or without a fix (bearing_history.hpp)
+                // every VFO frame into the bearing history, with or without a fix (bearing_history.hpp)
                 Fix bfix{};
                 double byaw = 0;
                 const bool pos = fix_ok && fix_at(track, stamp - static_cast<int64_t>(FRAME_LAG_S * 1000), &bfix, &byaw);
@@ -1116,7 +1116,7 @@ std::vector<std::string> grid_messages() {
     std::vector<std::string> out;
     for (auto& [k, v] : S.v) {
         if (k.tid.empty()) {
-            // ⏱ a bearing-history selection on the VFO: the heat map of only its
+            // a bearing-history selection on the VFO: the heat map of only its
             // seconds instead (bearing_history.hpp); cleared: the live one again
             std::string sm;
             uint64_t sv = 0;

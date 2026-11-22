@@ -64,7 +64,7 @@ bool set_range_km(double km);
 void reset(int vfo, const std::string& tid = "");
 void request_full();
 double range_km();
-// ⏱ a solver's {"rdf_grid":..} as the live heat map's (bearing_history.cpp:
+// a solver's {"rdf_grid":..} as the live heat map's (bearing_history.cpp:
 // a selection's); extra = more fields (",\"key\":...")
 std::string grid_message(int vfo, const std::string& tid, double freq_hz, const rdf::Solver& s, const std::string& extra);
 

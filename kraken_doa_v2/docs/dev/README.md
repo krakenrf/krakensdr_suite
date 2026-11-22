@@ -18,6 +18,7 @@ every session needs and points here.
 | `digital-squelch.md` | Digital squelch |
 | `digital-voice.md` | Digital voice |
 | `doa-per-talker.md` | DoA per talker |
+| `drive-mode.md` | Drive mode: DF from a vehicle (the map full-window, one big bearing, big buttons, Day / Night) |
 | `fft-pffft.md` | FFT (pffft) |
 | `fixed-frequency-decoders.md` | Fixed-frequency decoders |
 | `incident-map.md` | Incident map |
@@ -27,6 +28,7 @@ every session needs and points here.
 | `map.md` | Map (right-hand pane) and decoder map points |
 | `mobile-df.md` | Mobile direction finding |
 | `noise-floor.md` | Noise floor (the spectrum's 0 dB) |
+| `bearing-spectrum.md` | Bearing spectrum: the spectrum coloured by direction (type 9) |
 | `operating-modes.md` | Operating modes, VFO cards, VFO tuning step, spectrum zoom |
 | `osm-masts.md` | OpenStreetMap masts layer |
 | `overview.md` | Overview: build, architecture, threads, components |
@@ -38,6 +40,7 @@ every session needs and points here.
 | `plugin-analog-id.md` | Analog FM IDs plugin |
 | `plugin-analogtv.md` | Analog TV plugin (PAL / NTSC luma, the video display) |
 | `plugin-beacon406.md` | 406 MHz distress beacons plugin |
+| `plugin-beacon121.md` | 121.5 / 243 MHz swept-tone distress beacons plugin |
 | `plugin-cells.md` | LTE / 5G NR Cell Decoder plugin |
 | `plugin-dab.md` | DAB / DAB+ plugin |
 | `plugin-dme.md` | DME / TACAN plugin |

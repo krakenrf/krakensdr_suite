@@ -22,6 +22,7 @@
 #include "networking/gpsd_client.hpp"
 #include "station_info.hpp"
 #include "signal_processing/fft_processor.hpp"
+#include "signal_processing/bin_doa.hpp"
 #include "doa_logger.hpp"
 #include "utils/status_dashboard.hpp"
 #include "utils/platform.hpp"
@@ -66,6 +67,7 @@ struct PerSocketData {
     };
     std::array<SpecView, 1 + MAX_CHANNELS> views{};  // 0 = main, 1 + ch = tuner ch
     double main_step_hz = 0;   // point spacing of its last main frame (beamformed overlays follow it)
+    bool bin_doa = false;      // 🎨 BIN_DOA_VIEW:1 - it takes type 9 frames (bin_doa.hpp)
 };
 
 // Data-stream subscription bits (the heavy/optional streams).
@@ -156,9 +158,10 @@ constexpr int64_t AUTH_FAILURE_WINDOW_MS = 60000;  // ...per window, then refuse
 std::unordered_map<ClientWS*, int64_t> g_pending_auth;           // socket -> opened (steady ms)
 std::unordered_set<ClientWS*> g_spec_sockets;  // sockets with spectrum views (uWS loop only)
 std::unordered_set<ClientWS*> g_video_sockets;  // sockets subscribed to decoder video (uWS loop only)
+std::unordered_set<ClientWS*> g_bin_doa_sockets;  // 🎨 sockets taking type 9 (uWS loop only)
 std::unordered_map<std::string, std::pair<int, int64_t>> g_auth_failures;  // ip -> (count, window start)
 
-// ⏱ Bearing history's pages (bearing_history.hpp; uWS loop only): those that
+// Bearing history's pages (bearing_history.hpp; uWS loop only): those that
 // asked for a histogram / a lobe (the answer comes later from the history's
 // thread - a serial, as a closed socket's address can come back for the next
 // one) or watch a VFO's live waterfall (its frames after seq)
@@ -332,8 +335,17 @@ void send_spectrum_views(const SpectrumSnapshot& snap, const vector<BeamformedSp
         if (!(ud->sub_mask & SUB_FFT) || ws->getBufferedAmount() > SPEC_MAX_BUFFERED) continue;
         for (int d = first; d <= last; d++) {
             const auto& v = ud->views[d];
+            // 🎨 the bearing spectrum (coherent mode): type 9 for the same
+            // points, sent first so the page colours the frame it draws
+            const bool brg = d == 0 && ud->bin_doa && !snap.independent && snap.marker != 0xFE && bin_doa::enabled();
+            SpectrumViewCut cut;
             const string m = MessageBuilders::build_spectrum_view(snap, d, v.lo_hz, v.hi_hz, v.bins, v.seq,
-                                                                  d == 0 ? &ud->main_step_hz : nullptr);
+                                                                  d == 0 ? &ud->main_step_hz : nullptr,
+                                                                  brg ? &cut : nullptr);
+            if (brg && !m.empty()) {
+                const string b = bin_doa::build_frame(snap.disp[0], cut, v.seq);
+                if (!b.empty()) ws->send(b, uWS::BINARY, true);
+            }
             if (!m.empty()) ws->send(m, uWS::BINARY, true);
         }
         for (const auto& bf : bfs) {
@@ -932,8 +944,19 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
                 handle_fft_view(ws, message.substr(9));
                 return;
             }
+            // 🎨 BIN_DOA_VIEW:1|0 (transport-level, this connection only):
+            // the page takes type 9 frames with its main view's frames
+            // (bin_doa.hpp); answered with the mode's state
+            if (message.starts_with("BIN_DOA_VIEW:")) {
+                const bool on = message.substr(13) == "1";
+                ws->getUserData()->bin_doa = on;
+                if (on) g_bin_doa_sockets.insert(ws); else g_bin_doa_sockets.erase(ws);
+                bin_doa::set_viewers(static_cast<int>(g_bin_doa_sockets.size()));
+                ws->send(bin_doa::state_json(), uWS::TEXT);
+                return;
+            }
 
-            // --- ⏱ Bearing history (transport-level, this connection only):
+            // --- Bearing history (transport-level, this connection only):
             // a histogram, the lobe at a time, a VFO's live waterfall
             if (message.starts_with("BRG_HIST_Q:") || message.starts_with("BRG_HIST_AT:") ||
                 message.starts_with("BRG_HIST_LIVE:")) {
@@ -941,7 +964,8 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
                 return;
             }
 
-            ControlHandler::handle_websocket_message(message);
+            // a page's own command (power commands are taken only from here)
+            ControlHandler::handle_page_message(message);
         },
         
         .close = [](auto* ws, int code, string_view reason) {
@@ -950,6 +974,7 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
             g_video_sockets.erase(ws);
             g_bh_pages.erase(ws);
             dig::set_video_wanted(!g_video_sockets.empty());
+            if (g_bin_doa_sockets.erase(ws)) bin_doa::set_viewers(static_cast<int>(g_bin_doa_sockets.size()));
             int remaining = --ws_client_count;  // keep the live dashboard count in sync
             if (remaining < 0) { ws_client_count.store(0); remaining = 0; }
             std::cout << "[WS] Client DISCONNECTED! Code=" << code
@@ -1086,7 +1111,7 @@ void WebSocketServer::web_server_main() {
                     for (const auto& m : rdfmap::grid_messages()) global_ssl_app->publish(TOPIC_CTL, m, uWS::TEXT, false);
                 }, 500, 500);
 
-                // ⏱ Bearing history: the live waterfall's frames to the pages
+                // Bearing history: the live waterfall's frames to the pages
                 // watching a VFO (5 Hz) + the status when it changed (1 Hz)
                 struct us_timer_t* bh_timer = us_create_timer(native_loop, 0, 0);
                 us_timer_set(bh_timer, [](struct us_timer_t* /*timer*/) {
@@ -1107,21 +1132,28 @@ void WebSocketServer::web_server_main() {
                     global_ssl_app->publish(TOPIC_CTL, array_cal::status_message(), uWS::TEXT, false);
                 }, 2000, 2000);
 
-                // 🗣 Voice to Text: new transcripts as they come (1 Hz), the
-                // status when it changed (a connecting page asks with GET_VOICE2TEXT)
+                // 🗣 Voice to Text: new transcripts as they come and the live
+                // rows (Live text) when they changed - every 250 ms, the new
+                // transcripts first, so a final replaces its live row in the
+                // same tick -; the status when it changed, once a second (a
+                // connecting page asks with GET_VOICE2TEXT)
                 struct us_timer_t* v2t_timer = us_create_timer(native_loop, 0, 0);
                 us_timer_set(v2t_timer, [](struct us_timer_t* /*timer*/) {
                     static std::string last_status;
+                    static unsigned tick = 0;
                     if (!global_ssl_app) return;
-                    const std::string fresh = v2t::take_new_message();
+                    std::string fresh, live;
+                    v2t::take_pushes(&fresh, &live);   // (one lock: a final with its row's removal)
                     if (global_ssl_app->numSubscribers(TOPIC_CTL) == 0) return;
                     if (!fresh.empty()) global_ssl_app->publish(TOPIC_CTL, fresh, uWS::TEXT, false);
+                    if (!live.empty()) global_ssl_app->publish(TOPIC_CTL, live, uWS::TEXT, false);
+                    if (tick++ % 4) return;
                     std::string st = v2t::status_message();
                     if (st != last_status) {
                         global_ssl_app->publish(TOPIC_CTL, st, uWS::TEXT, false);
                         last_status = std::move(st);
                     }
-                }, 1000, 1000);
+                }, 250, 250);
 
                 // 🧪 Debug playback: status when it changed, every 2 s while
                 // playing / generating

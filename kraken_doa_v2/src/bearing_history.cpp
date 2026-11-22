@@ -1,4 +1,4 @@
-// ⏱ Bearing history: the always-on, bounded store behind the page's bearing
+// Bearing history: the always-on, bounded store behind the page's bearing
 // waterfall and long-term bearing histogram (bearing_history.hpp,
 // docs/dev/bearing-history.md).
 #include "bearing_history.hpp"

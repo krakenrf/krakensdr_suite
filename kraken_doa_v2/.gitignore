@@ -81,7 +81,7 @@ decoder_logs/
 # mobile DF heat map session (rdf_mapper.cpp)
 rdf_session.bin
 rdf_session.bin.tmp
-# ⏱ bearing history (bearing_history.cpp; *.sqlite is ignored above too)
+# bearing history (bearing_history.cpp; *.sqlite is ignored above too)
 bearing_history.sqlite
 bearing_history.sqlite-wal
 bearing_history.sqlite-shm
