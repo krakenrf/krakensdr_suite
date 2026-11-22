@@ -2879,7 +2879,11 @@ void ControlHandler::handle_message_impl(string_view message) {
         broadcast(build_log_list_json());  // final size reflected
     }
     else if (message.starts_with("LOG_INTERVAL:")) {
-        double sec = std::clamp(static_cast<double>(parse_float(message, 13)), 0.001, 60.0);  // the logger's clamp
+        // (0 or less - a damaged saved value is written out as 0 - is the 1 s
+        // default: the interval drives the always-on store, not only a session)
+        double sec = static_cast<double>(parse_float(message, 13));
+        if (!(sec > 0)) sec = 1.0;
+        sec = std::clamp(sec, 0.001, 60.0);  // the logger's clamp
         doa_logger.setIntervalSeconds(sec);
         set_applied("LOG_INTERVAL:", sec, 3);
         cout << "DoA log interval set to " << sec << " s" << endl;

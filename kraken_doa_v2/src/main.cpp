@@ -24,6 +24,7 @@
 #include "app_version.hpp"
 #include "channel_manager.hpp"
 #include "settings_store.hpp"
+#include "utils/parse_num.hpp"
 #include "doa_logger.hpp"
 #include "ai_manager.hpp"
 #include "incidents.hpp"
@@ -367,11 +368,17 @@ int main(int argc, char* argv[]) {
     // trim with the default limit what a larger saved one keeps
     for (const auto& c : SettingsStore::apply_commands()) {
         if (c.rfind("BRG_HIST_MB:", 0) == 0) {
-            if (!bhist::set_max_mb(std::atof(c.c_str() + 12))) bhist::set_max_mb(bhist::DEFAULT_MB);
+            char* end = nullptr;
+            const double v = std::strtod(c.c_str() + 12, &end);
+            if (end == c.c_str() + 12 || *end != 0 || !bhist::set_max_mb(v)) bhist::set_max_mb(bhist::DEFAULT_MB);
         } else if (c.rfind("BRG_HIST:", 0) == 0) {
             bhist::set_enabled(std::atoi(c.c_str() + 9) != 0);
         } else if (c.rfind("LOG_INTERVAL:", 0) == 0) {
-            doa_logger.setIntervalSeconds(std::atof(c.c_str() + 13));
+            // missing, damaged (the settings file writes a non-number as 0) or
+            // non-positive: the 1 s default, not every frame
+            char* end = nullptr;
+            const double v = std::strtod(c.c_str() + 13, &end);
+            doa_logger.setIntervalSeconds(end != c.c_str() + 13 && *end == 0 && is_finite_value(v) && v > 0 ? v : 1.0);
         }
     }
     bhist::start();

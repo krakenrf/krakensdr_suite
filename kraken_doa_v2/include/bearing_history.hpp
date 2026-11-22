@@ -56,8 +56,10 @@
 #include "decimator_manager.hpp"
 #include "doa_logger.hpp"
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -149,7 +151,9 @@ void export_cancel();
 // with the HTTP status (200: path = the file, to stream and remove; else
 // path = the message), the rows, the first stored second of the span
 using StreamDone = std::function<void(int status, const std::string& path, int64_t rows, int64_t first_s)>;
-bool export_stream(const Span& sp, StreamDone done, std::string* err);
+// gone: set when the client goes away - the export then ends at its next step
+// (waiting or halfway) with 499 and its place in the queue is free
+bool export_stream(const Span& sp, StreamDone done, std::string* err, std::shared_ptr<std::atomic<bool>> gone = nullptr);
 
 // --- the legacy DoA Recording session (LOG_START .. LOG_STOP; doa_logger.hpp)
 struct SessionInfo {
