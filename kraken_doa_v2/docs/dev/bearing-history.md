@@ -1234,3 +1234,54 @@ for a full disk):
 - Not run: the Windows (MinGW) / glibc (zig) syntax checks, a Pi, a real
   SD card (the slow medium was the shim), the Digital squelch's publish
   path.
+
+2026-11-22, the page after an independent review (ten findings on the page
+and the `&max=` thinning; bt-store 704c4e8 merged; the same TEST setup):
+
+- The reviewer's scripts before / after: the panel on a newly selected VFO
+  (card click) at 0.5 s - before: the select, the graph and the live frames
+  still on D0 (the waterfall stayed on D0 until the panel was reopened);
+  after: all on the new VFO at 0.5 s. Esc in Settings with a history replay
+  loaded - before: the replay unloaded; after: only Settings closed. The
+  strip closed during a Replay's fetch - before: loaded 4 s later anyway;
+  after: never loaded, the fetch aborted. A pin on a VFO then removed and a
+  new VFO with the same id - before: born frozen with the old moment's tag;
+  after: born live. A damaged `kraken_bh` span - before: NaN in the
+  caption, the questions and the span select's HTML; after: 1 h.
+- The transitions (`t_trans`, 36 checks, real clicks / keys): every row of
+  the table above, the Esc order (a page dialog, Settings, the power and the
+  saved-frequency dialogs, a tooltip, drive mode: each alone; Esc on its own
+  lets go of the replay, Play takes it again), a replay of D0 playing while
+  the pointer is on D1's waterfall (its moment shown steadily, 8 / 8
+  samples), a file opened during a Replay's fetch (the file stays). All pass.
+- The thinning (a generated 24 h of two VFOs at 1 s): see (c') - k 87, 994
+  rows, the 20 s burst kept; both tracks 994 + 994 in time order; an aborted
+  CSV export of 172,800 rows stopped within 0.1 s; a thinned page replay (a
+  TEST page asking for 1,000 rows) holds a row 217.5 s, 0 of 200 playhead
+  positions without a row; the read cap's 413 (a TEST build capped at
+  100,000). Replays of the dense history thinned per track: 40,440 -
+  119,465 rows in 1.3 - 4.2 s.
+- The ticks across DST (Europe/Zurich, America/New_York): every day tick a
+  local midnight; 6 h ticks on whole local hours.
+- The live waterfall at 1x / 4x / 6x CPU throttling: a new frame 0.3 - 3.2
+  ms (was 3 - 36 ms), the image byte-identical to one made whole.
+- Found in the same classes while testing: a pin taken from the moment shown
+  kept the clock icon (two objects of the same moment) - fixed; the closed
+  strip kept a stale "Fetching..." message - fixed; the box's export name
+  field's Enter also closed the alert it opened (stage 2) - fixed; the
+  tooltip, the map's menu / selection and the wideband sheet did not say
+  they took Esc - now they do.
+- The STORE worker's suites on the merged tree (its scripts copied with
+  this job's ports; its reference-logger build made from this tree): the
+  every-frame drive - 24,123 / 24,124 rows matched by stamp, SQLite all
+  24,124 by VFO + bearing + blob; the replayed CSV export 0.2 m from the
+  logger CSV's estimate, the SQLite export 71.6 m (the same 71.6 m with
+  bt-store's own page: this drive's data - the u8 spectrum - not the page;
+  the logger's own SQLite 50.1 m); the legacy sequence (22 checks; the
+  "-wal left" line is its read-only reader, as before), noise / retune /
+  playback / power / restart, the contract, 8081 and the web mapper, the
+  stage-1 page (all OK after 3 min of uptime - a click 2 min back hit the
+  receiver's restart gap the first time) and main's page, the migration of
+  the real database's copy, the size limit (1 s x 12, 0.1 s x 4, every frame
+  x 6 VFOs: at 20 MB it sat at 37.9 MB - the last 10 minutes are kept; the
+  box now says so in its title), a session's 104,189 rows = the store's.
