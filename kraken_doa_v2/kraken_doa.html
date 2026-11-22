@@ -32128,7 +32128,9 @@ function bhWantView() {
 function bhApplyView(force) {
   if (!bhReady) return;
   const o = bhWantView();
-  const same = o === bhView || (o && bhView && o.key && o.key === bhView.key && o.src === bhView.src);
+  // (a replay's moment is made again at every tick: the same row = the same moment; any
+  // other moment is the object itself - a pin taken from the same row is shown as the pin)
+  const same = o === bhView || (o && bhView && o.src === 'replay' && bhView.src === 'replay' && o.key === bhView.key);
   if (!same) { bhSetView(o); return; }
   if (force && bhView) { bhApplyPolar(); bhRenderSide(); bhDrawSoon(); }
 }
