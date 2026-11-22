@@ -190,7 +190,9 @@ std::atomic<double> g_mb{DEFAULT_MB};
 std::atomic<bool> g_stop{false};
 std::atomic<bool> g_running{false};
 std::atomic<int> g_interval_ms{1000};       // the legacy rows' interval (LOG_INTERVAL:)
-std::atomic<bool> g_mb_known{false};        // the persisted size limit is set: nothing is trimmed before
+std::atomic<bool> g_mb_known{false};
+std::atomic<bool> g_restored{false};        // the settings replay ran: the tuning is known (before it the
+                                            // receiver takes heimdall's data for its default 100 MHz)        // the persisted size limit is set: nothing is trimmed before
 std::atomic<uint64_t> g_delivered{0};       // legacy rows numbered up to this are written (or dropped) by the worker
 std::atomic<bool> g_sess_any{false};        // a session wants the rows the worker writes
 std::atomic<bool> g_files_changed{false};
@@ -906,7 +908,7 @@ struct Worker {
                 }
                 was_on = on;
             }
-            if (on && !sandbox && db.db) {
+            if (on && !sandbox && db.db && g_restored.load()) {
                 for (const auto& f : fr)
                     if (!(f.flags & F_SANDBOX)) take(f);
                 for (auto& [q, r] : rr) take_rec(q, std::move(r));
@@ -1767,7 +1769,9 @@ void stop() {
 }
 
 void music_frame(const DecimatorManager::DecimatorInstance& dec) {
-    if (!g_on.load(std::memory_order_relaxed) || !g_running.load(std::memory_order_relaxed) || !g_db_ready.load()) return;
+    if (!g_on.load(std::memory_order_relaxed) || !g_running.load(std::memory_order_relaxed) || !g_db_ready.load() ||
+        !g_restored.load(std::memory_order_relaxed))
+        return;
     if (!dec.music_processor) return;
     const int64_t stamp = dec.music_processor->getResultStampMs();
     if (stamp <= 0) return;
@@ -1790,6 +1794,8 @@ void music_frame(const DecimatorManager::DecimatorInstance& dec) {
         qr.emplace_back(++g_rec_seq, std::move(r));
     }
 }
+
+void settings_restored() { g_restored = true; }
 
 void set_interval_ms(int ms) {
     ms = std::clamp(ms, 1, 60000);

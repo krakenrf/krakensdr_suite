@@ -104,6 +104,10 @@ void frame(const Frame& f);
 // lock + a compare)
 void music_frame(const DecimatorManager::DecimatorInstance& dec);
 
+// the startup settings replay ran (control_handler): before it nothing is
+// stored - the receiver doesn't know its frequency yet (it takes heimdall's
+// data for its default 100 MHz), rows would land on a wrong track
+void settings_restored();
 void set_enabled(bool on);
 bool enabled();
 bool set_max_mb(double mb);
