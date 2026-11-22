@@ -2,8 +2,8 @@
 
 *Italic* topic names refer to the other files in this folder.
 
-**⏱ Bearing history (coherent mode, every VFO with DoA; `src/bearing_history.cpp`,
-`include/bearing_history.hpp`, kraken_doa.html "⏱ BEARING HISTORY"):**
+**Bearing history (coherent mode, every VFO with DoA; `src/bearing_history.cpp`,
+`include/bearing_history.hpp`, kraken_doa.html "BEARING HISTORY"):**
 
 ## What it is for
 
@@ -21,7 +21,7 @@ signal on it.
 
 - An intermittent interferer is caught by what ran BEFORE anyone noticed,
   so the history is kept by the receiver whether or not a page is open
-  (`BRG_HIST:1`, the default), not by the page or the user's 📝 DoA
+  (`BRG_HIST:1`, the default), not by the page or the user's DoA
   Recording. Not built on `doa_logger`: that is a user-started, user-named
   export (the DOA_value.html line / the Android app's SQLite layout, 360
   dB values, the station's CURRENT heading, one row per interval) - it has
@@ -90,9 +90,13 @@ signal on it.
   `BRG_HIST_MB:<MB>` (both in the settings schema, after RDF_RANGE_KM:),
   `BRG_HIST_SEL:<vfo>:<t0,t1,b0,b1;...>` / `BRG_HIST_DELETE:<vfo|-1>`
   (is_query_command: not echoed, not in doa_settings.json - answered by
-  the status push), `GET_BRG_HIST`.
-- Per page, transport level in websocket_server.cpp like FFT_VIEW (read-only
-  bulk data, answered to the asking page only - never broadcast):
+  the status push), `GET_BRG_HIST`. They reach the dispatcher through
+  `ControlHandler::handle_page_message` like every page command since
+  main's power commands (the transport commands below are taken before it).
+- Per page, transport level in websocket_server.cpp like FFT_VIEW and
+  main's BIN_DOA_VIEW (read-only bulk data, answered to the asking page
+  only - never broadcast; type 10 is the next free binary type after the
+  bearing spectrum's 9):
   `BRG_HIST_Q:<req>:<vfo>:<t0>:<t1>:<rows>` -> binary type 10 sub 1,
   `BRG_HIST_AT:<req>:<vfo>:<t0>:<t1>:<bearing|-1>` -> `{"brg_hist_at":..}`,
   `BRG_HIST_LIVE:<vfo|-1>` -> binary type 10 sub 2 per frame (first the
@@ -150,17 +154,52 @@ signal on it.
   A retuned VFO shows its new frequency's live map; back on the old one,
   the selection is in force again.
 
-## The page (⏱ Bearings tab of the bottom panel, coherent mode)
+## The page ("Bearings" in the panel under the waterfall, coherent mode)
 
-- Opened by the tab (`infoTab` 'brg') or the waterfall bar's ⏱ Bearings
-  button. Left: VFO, Record, span (10 min .. 90 days; mouse wheel over the
-  histogram zooms around the pointer), ◀ ▶ Now (follow the present: asked
-  again every 5 s), colour scale (span / per row), the moment shown, the
-  selection (regions with ✕, Clear, frames / used / places, "one place =
-  one bearing"), the store (size of limit - editable -, since when,
-  🗑 Delete this frequency's history).
+- Where it lives (since the merge with main's redesign, 2026-11-22): the
+  panel under the waterfall shows one feature at a time - the decoders, the
+  transcripts or the bearings - and the rail opens each: Decoders,
+  Transcription, **Bearings** (`#rail-brg`, `coh-only`, icon `bhist`: a
+  framed plot with a wandering line - a bearing over time). The rail button
+  toggles the panel like its neighbours (`railPanel('brg')`, `infoKind()`;
+  `railSync` lights it). With the bearings shown the panel's top line is
+  the name "Bearings" (`.info-title`, as Transcription's) with a `?`
+  (`bhHelp()`: how the two plots are read, click, drag, the strips) - the
+  long explanations that were the captions' titles are there now; All
+  decoders is hidden. On a phone the rail buttons are in the drawer's
+  Panels box (`rail-panels` -> `mobile-display-slot`), Bearings with them.
+  Before the merge it was a tab (Bearings, with a stopwatch emoji) beside
+  the decoders' and the Voice tab, plus a button on the waterfall's control
+  bar - main removed both the bar and the shared tab strip.
+- Left column (`.bh-side`): VFO select and the Record switch; the span
+  (10 min .. 90 days; the mouse wheel over the histogram zooms around the
+  pointer), Earlier / Later (`chev-l` / `chev-r` icon buttons), Now (follow
+  the present: asked again every 5 s; lit while following); Scale (Span /
+  Per row) and the Peak line switch; then three notes (`.bh-box`): the
+  moment shown (its time, a Live button with the close icon, VFO, MHz,
+  bearing, conf, SNR; "Not on the map: no position / no heading" with the
+  reason in the title), the selection (Selection + Clear, one row per
+  region with a close icon button, "N s · N used · N places", "One place: a
+  bearing line", "Heat not shown on the map" - the reasons in titles), the
+  store ("Stored X of [limit] MB" - editable -, since when, this
+  frequency's first second, "Playback: not stored", a red Delete with the
+  trash icon). Delete asks with the page's dialog (`uiConfirm`, "Delete
+  bearing history", danger, the verb Delete) and sends `BRG_HIST_DELETE`
+  only if the VFO still watches the track it asked about.
+- Colours (*theme.md*): the controls, notes, canvas wells, frames, axis
+  text and the not-recorded hatching are palette tokens (the canvas uses
+  the tokens' hex: --s0 well, --s1 strip well, --l1 frames, --t4 axis text,
+  --t5 / --t6 notes, --s4 / --s2 hatching); the moment (its line on the
+  plots, the DoA display's tag, the lobe on the map) is the log replay's
+  amber (--warn-t2 `#fdd89e`, `BH_MOMENT_COL` in the globals block: a moment
+  that is not live, as a replay); the selection is the accent (--ac-t2, the
+  drag preview --t0). Data colours, kept as they were: the waterfall /
+  histogram colour scale (`BH_LUT`), the peak line's magenta
+  (`BH_PEAK_COL`, chosen to be in no colour of the scale), the activity
+  strip's green ramp (how much of a row had frames) and the bottom strip's
+  bars (`#64b5f6`, the span's bearing distribution).
 - Waterfall (`bh-wf`): one row per frame, newest on top, 1 px each
-  (`BRG_HIST_LIVE` while the tab is shown - nothing otherwise); a click
+  (`BRG_HIST_LIVE` while the panel shows the bearings - nothing otherwise); a click
   shows that frame. Histogram (`bh-hist`): time down (newest on top),
   bearing across (N E S W; "array angles" without a heading), the strip on
   the left = green when the signal was there (frames), dark when watched
@@ -172,7 +211,7 @@ signal on it.
   the right edge (360) - until 2026-11-19 every ridge sat 0.5 deg east of
   the axis.
 - Peak line (the user's request 2026-11-19: "Draw a line in the histogram
-  showing the max peak"; "Peak line" tick, on by default, `bhUi.peak` in
+  showing the max peak"; the "Peak line" switch, on by default, `bhUi.peak` in
   localStorage `kraken_bh` - a view preference, not receiver state):
   `bhDrawPeak` puts a point on each row's strongest bearing = the argmax of
   the very cells the row is drawn from (either colour scale: per row only
@@ -185,7 +224,7 @@ signal on it.
   jump to another ridge (the steady A -> the stronger intermittent B)
   breaks it - a row joined to neither gets a 5 px tick, so a one-row burst
   still shows. Magenta (not in the colour scale, not the moment's amber nor
-  the selection's yellow), 1.2 px on a thin dark edge (readable on a yellow
+  the selection's azure), 1.2 px on a thin dark edge (readable on a yellow
   / red ridge), dashed 3 / 3 so the ridge shows between the dashes; one
   polyline per unbroken run (a moveTo per segment restarts the dash pattern
   on every ~1 px row - the line came out solid). A source moving more than
@@ -206,8 +245,9 @@ signal on it.
 - A moment (`bhView`, globals block - the DoA handler and `mapDrawNow`
   read it): the VFO's DoA display shows its lobe (turned back to the array
   frame by the heading stored with it; `bhHolds` keeps the type 3 frames
-  off it) with a "⏱ time · ✕ live" tag, and the map draws it from where the
-  station was then (amber, dashed, `bhMapDraw`). ✕ / Esc: live again.
+  off it) with a tag (clock icon, the time, close icon, "Live"; amber), and
+  the map draws it from where the station was then (amber, dashed,
+  `bhMapDraw`). The tag, the note's Live button or Esc: live again.
 
 ## Cost
 
@@ -304,3 +344,68 @@ with real mouse events (clicks, drags, Shift, Esc).
 - Not run: the Windows / macOS / glibc syntax checks (no MinGW / zig here),
   a Pi (storage and CPU are x86 numbers), days of real operation (the long
   spans were tested on a generated history).
+
+2026-11-22, after merging main (a35f848: the page's redesign - rail, palette,
+icon set, the page's own dialogs, drive mode -, the bearing spectrum's type
+9, `handle_page_message`), the same TEST setup (ports 2958x / 2959x, the
+first round's scripts with the selectors updated) on a build of the merged
+tree (kraken_doa and all 33 plugins built):
+
+- The panel (new suite, 27 checks, real clicks): the rail's Bearings opens
+  the panel on the bearings (Decoders / Transcription bodies hidden), lit,
+  the title "Bearings" with a `?` whose tip shows on hover, All decoders
+  hidden, `BRG_HIST_LIVE:0` sent; a second click closes it, unlit,
+  `BRG_HIST_LIVE:-1`; Decoders -> Bearings -> Transcription switch with the
+  right button lit and the live subscription dropped; no pictograph in the
+  panel's text, titles and labels; every `<use>` resolves; computed colours
+  on their tokens (notes --s2 / --l1, plot wells --s0, selects --s1, text
+  --t3), Record and Peak line are switches; a click in the histogram puts
+  the tag (clock, time, close, Live) on the DoA display in the amber tokens,
+  Esc removes it; Delete opens the page's dialog ("Delete bearing history",
+  red Delete, the focus on Cancel), Esc sends nothing, Delete sends
+  `BRG_HIST_DELETE:0` once (the history gone: 0 rows); no native dialog, no
+  JS error; on a phone (420 px, touch) Bearings is in the drawer's Panels
+  box. All pass.
+- Static A / B: a click on a B burst -> lobe 200.09 deg, the DoA display
+  held at 200.1 deg for 1 s+; the drag over B (175-225 deg) -> 30 s, 1
+  place, the heat map = one bearing line at 200.1 deg (`brg_sel`); Esc:
+  live (60.0 deg); Clear: the live map (0 records).
+- Drive (2 laps): live heat map 177 records, estimate 35 m from A; the B
+  periods by a drag over the bottom strip: 194 s, 194 used, 109 places,
+  built in 2 s, estimate 30 m from B (r95 286 m); a click on a B moment:
+  23.2 deg vs the true 23.0 deg from where the vehicle was; Clear: the live
+  estimate again (35 m from A).
+- Squelch on, A off: B on & frames 31, B on & none 2, B off & frames 4, B
+  off & none 86; SNR median 51 dB on, 6 dB off. Noise source 10 s: 0 of 9
+  inside seconds stored, 10 / 10 before, 7 / 7 after.
+- Retune 433 -> 434 MHz: track 2, no selection there, the live map; back:
+  track 1 and its selection (107 s) in force. Restart (SIGTERM, start): the
+  history before it and the selection (115 s) back, its heat map rebuilt.
+- Size limit 20 MB over a generated 5-day history (35 MB): used 19.8 MB 80 s
+  after the start, seconds trimmed to the last 66 h, the minutes all kept
+  (120 h); file 20.8 MB + WAL 4.2 MB.
+- Debug playback (ctcss-four-tones): 4 rows stored after it started (the
+  seconds before it, flushed), the live rows flagged 32, status sandbox; 11
+  rows again in the 15 s after Stop.
+- Peak line: A / B 10 min 36 / 36 points on their row's argmax, 35 / 35 on
+  the LUT colour of the row's top cell, 32 / 32 scored rows within 3 deg of
+  the scene, no segment joining A and B; the switch by a real click: off ->
+  0 points, kept over a reload, on again. Squelch gaps (30 min, span and
+  per-row scale): 77 / 76 points all on the argmax, 96 / 97 rows without
+  frames and none with a point. Sweep 2 deg/s through north (5 min): 170 /
+  170 on the argmax, 4 edge segments (two crossings), none longer than the
+  jump limit; 6 points of 169 one pixel off in time on the image (rows
+  ~1.7 s, the source moving ~3.5 deg a row - the vertical sampling noted in
+  the first round). 7 days / 30 days / 6 h over the generated history (per
+  minute): 124 / 29 / 170 points, all on the argmax, no errors.
+- Click / drag / Shift-drag in the matrix, the left strip and the bottom
+  strip: 3 regions (180-220 deg; a time range, every bearing; 50-70 deg),
+  cleared again.
+- Compatibility: main's page (a35f848) with the merged receiver - no console
+  error, the selection's heat map shown (`brg_sel`, 1 record); the merged
+  page with main's receiver - no console error, the panel says there is no
+  bearing history.
+- Seen in the screenshots: a 1 deg wide ridge (the steady A, full scale)
+  over 7 days lies wholly under the dashed peak line (they mark the same
+  bins); with the line off it shows red. Not run: the Windows / macOS /
+  glibc syntax checks, a Pi.

@@ -128,6 +128,7 @@ the pane tab and the "Pick on map" button is the same symbol).
 | `range` | range from signal strength |
 | `array` | the Array Calculator; the top bar's operating Mode (how the array's tuners are used) |
 | `chart` | telemetry history |
+| `bhist` | the bearing history (the rail's Bearings, the panel's title: a framed plot with a wandering line - a bearing over time; 2026-11-22, *bearing-history.md*) |
 | `terminal` `tool` | the assistant's shell, other tools |
 | `package` | an archive recording |
 | `hash` `id` `bell` | a selcall / DTMF sequence, a radio's ID, a tone (analog FM) |

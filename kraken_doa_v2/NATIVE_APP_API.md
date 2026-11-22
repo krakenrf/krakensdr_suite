@@ -167,7 +167,8 @@ are decimal; booleans are `1`/`0` unless noted.
 Every VFO's bearings kept on the receiver (`bearing_history.sqlite`) for hours
 to days. Times are the receiver's epoch seconds, bearings compass degrees
 (clockwise from north; the array frame in compass sense when the station has
-no heading).
+no heading). A receiver without the bearing history sends no `brg_hist` status
+and answers none of these: treat its absence as "not available".
 
 | Command | Meaning |
 |---|---|

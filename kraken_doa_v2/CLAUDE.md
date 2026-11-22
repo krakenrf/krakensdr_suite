@@ -236,7 +236,7 @@ the job's scratch directory (not committed). The established setup:
 | Incident map (pager addresses) | `incident-map.md` |
 | Mobile direction finding; log replay | `mobile-df.md`, `log-replay.md` |
 | Drive mode (the map full-window, one big bearing, big buttons, Day / Night, wake lock) | `drive-mode.md` |
-| Bearing history: the bearing waterfall, the long-term histogram, its store, the selection that feeds the heat map | `bearing-history.md` |
+| Bearing history (the rail's Bearings): the bearing waterfall, the long-term histogram, its store, the selection that feeds the heat map | `bearing-history.md` |
 | Range from signal strength (level -> dBm, calibration, the sweep, the posterior); a VFO's level on mouseover | `range.md` |
 | Array calibration from ADS-B (experimental) | `array-calibration.md` |
 | Debug playback | `debug-playback.md` |

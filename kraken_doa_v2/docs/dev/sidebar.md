@@ -473,6 +473,7 @@ sends):
 | Continuous scanner: Start in Wideband | alert | Coherent mode needed (warn) | leave Wideband mode first | OK | - |
 | Settings: Reset Settings to Default | confirm | Reset settings | Reset all settings to their defaults? The page will reload. | Reset | `RESET_SETTINGS`, reload |
 | IQ & Audio Recorder: a recording's trash | confirm | Delete recording | `"<name>"` from the receiver? This cannot be undone. | Delete | `RECORDER_DELETE:<name>` |
+| Bearings: Delete (a frequency's history; added 2026-11-22 with the bearing history, *bearing-history.md*) | confirm | Delete bearing history (trash) | Everything kept for `<MHz>` MHz (D`<n>`) on the receiver? This cannot be undone. | Delete | `BRG_HIST_DELETE:<vfo>`, only if the VFO still watches that frequency's track |
 | IQ & Audio Recorder: > 1.5 GB without streaming | confirm | Download into memory (harmless) | the size held in memory; where to copy it from (a selectable line) | Download | the download, as before |
 | Array calculator: copy refused | prompt | Copy the CSV / positions | the text, selected | Copy / Close | the older copy command |
 
