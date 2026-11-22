@@ -398,8 +398,13 @@ old DoA Recording box, or nothing).
   shimmer at each 5 s question); zoomed in a row is several pixels tall
   (nearest-neighbour scaling of the image: no seams at any device pixel
   ratio). Rows nothing was recorded for stay transparent (and hatched in
-  the strip): that is a real gap, not a stripe. If the store keeps rows
-  shorter than a second one day, `bhBins`' floor of 1 s is the one to lower.
+  the strip): that is a real gap, not a stripe. The graph stays at whole
+  seconds at any row interval (decided 2026-11-22, stage 2): it draws the
+  per-second table (`secs` / `mins`), which is the same at 0.1 s or every
+  frame - the rows of the legacy table are not drawn. Sub-second detail is
+  in the live waterfall (every frame) and in the replay (every row);
+  checked at 0.1 s and every frame: 0 blank rows, a pointer moment, the
+  replay's rows (below).
   The image is made once per histogram, colour scale and width (`H.img`);
   each row's argmax once per histogram (`H.pk`).
 - Peak line (the user's request 2026-11-19: "Draw a line in the histogram

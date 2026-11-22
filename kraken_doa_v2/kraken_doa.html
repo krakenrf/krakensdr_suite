@@ -2826,7 +2826,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
             </select>
           </div>
           <div class="ctrl-row">
-            <input type="text" id="dr-x-name" placeholder="(auto-named)" aria-label="File name" title="The file's name in the list below (a new name; empty: from the span's date and time)" style="flex:1;min-width:0" onkeydown="if(event.key==='Enter')drExport()">
+            <input type="text" id="dr-x-name" placeholder="(auto-named)" aria-label="File name" title="The file's name in the list below (a new name; empty: from the span's date and time)" style="flex:1;min-width:0" onkeydown="if(event.key==='Enter'){event.preventDefault();drExport()}">
             <button class="btn sm" type="button" id="dr-x-btn" onclick="drExport()" title="Write the span to a file"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span>Export</span></button>
           </div>
           <div class="dr-note" id="dr-x-state"></div>
@@ -18319,7 +18319,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
            ['rdfLines', 'Lines', 'Bearing lines: from each lobe\'s peak to the edge of the map (one radio / aircraft: also its earlier bearings), and the bearings taken while driving'],
            ['rdfHeat', 'Heat', 'Where the transmitter probably is (one VFO at a time)']],
       tools: [['vs', 'Viewshed', 'Viewshed: the ground in line of sight of an antenna at the station or any place you pick (right-click the map, a marker or a mast), over the terrain, anywhere in the world (terrain loaded online) - or, in its Signal mode, how reliably the signal gets there, also without line of sight (path loss over the terrain, link budget, clutter, fading)'],
-              ['lr', 'Replay', 'Replay a DoA log of a drive on the map: the KrakenSDR Android app\'s (.csv / .sqlite) or a DoA Recording of this receiver - its track, bearings, lobes and the heat map of where the transmitter is, at any speed, back and forth. Read in this browser - nothing is uploaded (or drop the file on the map)'],
+              ['lr', 'Replay', 'Replay a DoA log of a drive on the map: the KrakenSDR Android app\'s (.csv / .sqlite) or a file of this receiver\'s DoA Recording - its track, bearings, lobes and the heat map of where the transmitter is, at any speed, back and forth. Read in this browser - nothing is uploaded (or drop the file on the map). The Bearings panel\'s Replay plays a span straight from the recording'],
               ['rg', 'Range', 'Range from signal strength: where the transmitter of the selected lobe probably is - its measured level against the path loss over the terrain (ITU-R P.1812) and your estimate of its EIRP', 'coh-only']]
     };
     groups = groups || ['base', 'show', 'df', 'tools'];
