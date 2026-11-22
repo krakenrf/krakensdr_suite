@@ -398,6 +398,14 @@ old DoA Recording box, or nothing).
   the old "every k-th row" kept 1 - by chance: a burst shorter than k rows
   was lost k - 20 times in k); `track=-1&max=2000` -> 994 + 994 rows, in time
   order, the burst kept.
+  A thinned stream still reads every row of the span, so it reads at most
+  `STREAM_MAX_READ` = 2,000,000 rows (413 "N rows in this span: more than
+  2000000 are not read for a replay - choose a shorter span"; the page adds
+  "zoom the graph in"): measured 385,815 rows read to send 1,000 in 1.5 s
+  on x86 (~4 us a row) - the cap ~8 s there, estimated ~40 s on a Pi 4 (not
+  measured); 2,000,000 rows = 23 days of one VFO at 1 s, ~8 h at every
+  frame. Checked with a TEST build capped at 100,000: 172,800 rows -> 413
+  with that text, 86,400 -> 200.
 - An aborted request (the page closed the strip, opened another log or
   pressed Replay again) stops the export: the route's abort flag is shared
   with the job (`export_stream(..., cancel)`), checked at every chunk - a

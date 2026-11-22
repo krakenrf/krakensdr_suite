@@ -206,8 +206,9 @@ rows than that, k = ceil(rows / max) and of each k consecutive rows of one VFO
 and frequency the one with the highest confidence is sent (each track thinned
 alike, also with `track=-1`; time order kept; about `max` rows, at most one
 more per track), and the answer carries `X-Kraken-Every: k` (1 = every row;
-also sent without `max`). The page's replay asks for at most 120,000. Closing
-the request stops the export.
+also sent without `max`). With `max` the span may hold at most 2,000,000 rows
+(they are all read; else `413`). The page's replay asks for at most 120,000.
+Closing the request stops the export.
 
 The legacy formats (the KrakenSDR Android app's; `docs/dev/log-replay.md`):
 CSV = one `DOA_value.html` line per row, SQLite = `entries` + `meta`
