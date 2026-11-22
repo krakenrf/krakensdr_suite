@@ -868,7 +868,8 @@ old DoA Recording box, or nothing).
   deleted, so the store can exceed the limit by that; since bt-store
   58ac271, before it two 10-minute windows), Rows every N s
   (`LOG_INTERVAL:`; 0 or less typed is not sent and the box shows the
-  interval in force - the box's range is 1 ms - 60 s; since 58ac271 a live
+  interval in force, with a notice "Rows every: 1 ms - 60 s - still every
+  N s" - the box's range is 1 ms - 60 s; since 58ac271 a live
   0 / negative from elsewhere is the fastest rate, 1 ms, as on the old
   receiver, a damaged saved value 1 s; one row per interval on a grid of due times; what it
   costs per VFO and day is in the box's `?`: 1 s ~25 MB, 0.1 s ~165 MB,

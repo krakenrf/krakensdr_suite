@@ -17404,7 +17404,13 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
   }
   function drSetInterval(v) {
     let s = parseFloat(v);
-    if (!(s > 0)) { drRender(true); return; }
+    // (0 or less typed: not sent - it is no interval; the box shows the one in force again and says so.
+    // A script's LOG_INTERVAL:0 is the receiver's fastest rate, 1 ms - shown as 0.001)
+    if (!(s > 0)) {
+      drRender(true);
+      if (bhStatus) bhToast(`Rows every: 1 ms - 60 s - still every ${+(bhStatus.interval_ms / 1000).toFixed(3)} s`);
+      return;
+    }
     send('LOG_INTERVAL:' + Math.max(0.001, Math.min(60, s)));
   }
   function drMb(b) { return b >= 1e9 ? (b / 1e9).toFixed(2) + ' GB' : (b / 1e6).toFixed(1) + ' MB'; }
