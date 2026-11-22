@@ -1609,3 +1609,51 @@ things), the same TEST setup and shim:
 - Not run: the MinGW / zig syntax checks (neither is installed here;
   `clang++ -fsyntax-only` on bearing_trim.cpp is clean, and it uses no
   `long`), a Pi.
+
+2026-11-23, the page after a second review (seven items A-G; bt-store
+58ac271 / f6dedc9 merged; TEST build with the plugins, a fake heimdall):
+
+- B, a receiver restarted with the panel open (`t_restart.py`, the TEST
+  receiver stopped and started for real, twice): before, the waterfall and
+  its peak line stood still until the new frame numbers passed the old ones
+  (about as long as the receiver had run), a click made while it was down
+  never pinned, a closed export result hid the restarted receiver's export
+  #1; now frames again 2.5 s after the restart without reopening the panel,
+  the image's top = the newest frame, the click pinned, the export shown, a
+  held replay still loaded and holding across it, Replay works after it.
+  The reviewer's `t_rv5` (restarted from outside): 698 rows at seq 18,879,
+  then 38 / 68 / ... from seq 75. Found on the way: the first status of a
+  receiver that just started lists no VFO (a VFO is listed from its first
+  frames), which the page took for another track - pins and a click's
+  question dropped; a status without VFOs now keeps them (reproduced on
+  the page before: pin dropped). The transitions table's "DoA off: the
+  VFO leaves the status, the pin goes" was never what the receiver does
+  (`vfo_track` is never emptied): DoA off keeps the pin, the frames stop.
+- A / G (`t_esc.py`, against main's page, one real Esc each, 20
+  situations): this page = main with nothing of Bearings held; with a pin
+  and with a held replay the other feature's result = main's and Bearings
+  unchanged; with nothing else open Esc lets go. One setup difference: the
+  custom drop-down's button shows a focus tooltip on main and not here
+  (the Bearings panel open changes the layout) - the state after the press
+  is the same. The reviewer's `t_rv3` (the map menu with a pin: the menu
+  closes, the pin stays) and `t_rv4` (drive mode with a tooltip: one Esc
+  leaves it, as on main).
+- C: Replay pressed and the strip hidden at once: nothing loads, no message
+  (`t_trans` T8b, `t_rv3` HIDE); the map hidden during the fetch: the
+  replay loads, the pane stays on MUSIC DoA (T7b).
+- D: the side box's lead and Live titles and the DoA tag read in `t_rv3`.
+- E (`t_rpgate.py`, 24 h of two tracks at 1 s, a page copy capped at
+  50,000): estimates 3,612 / 43,500 / 86,940 for 3,600 / 43,200 / 86,400
+  stored; 24 h off (title on hover: "Too long for a replay ... Zoom the
+  graph in"), a press fetches nothing; 12 h on.
+- F (`t_thin_gap.py`): see (c'); before (the build without the gap) the
+  burst lost, after kept; the budget 1,090 rows for max 1000.
+- The box against 58ac271: "Rows every" 0 typed -> not sent, the notice
+  "Rows every: 1 ms - 60 s - still every 1 s"; a script's LOG_INTERVAL:0 ->
+  the status 1 ms, the box 0.001; the over-limit title names what was
+  recorded last.
+- Rerun on the merged tree: every page suite (stages 1, 2, the review
+  rounds, `t_trans` 38 rows) and the store's `t_all3.sh` on the merged
+  build (trim_fuzz 5000 random stores 0 failures; t_regress with only the
+  known -wal line; sff, limitA, sess_all, startup, clock_all, n234 with the
+  throttled 499 line, interval live vs saved, interval_noh, pace).
