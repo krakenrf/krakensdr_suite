@@ -17416,7 +17416,11 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
       since.title = S.trimmed ? 'The size limit deleted what was recorded before ' + bhTime(S.trimmed, false, true) : 'The first row kept';
     }
     const used = $id('dr-used');
-    if (used) used.textContent = drMb(S.bytes || 0);
+    if (used) {
+      used.textContent = drMb(S.bytes || 0);
+      // (a little over the limit is normal: the last 10 minutes are never deleted)
+      used.title = S.mb && S.bytes > S.mb * 1e6 ? 'Over the limit by what the last 10 minutes hold: they are never deleted - older rows go as newer ones come' : '';
+    }
     const mb = $id('dr-mb');
     if (mb && (force || document.activeElement !== mb) && +mb.value !== S.mb) mb.value = S.mb;
     const iv = $id('dr-int');
