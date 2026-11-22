@@ -851,9 +851,9 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
             const std::string dl = "bearings_" + std::to_string(sp.t0_ms / 1000) + "-" + std::to_string(sp.t1_ms / 1000) +
                                    (sp.track >= 0 ? "_track" + std::to_string(sp.track) : std::string()) +
                                    (sp.fmt == DoaFormat::CSV ? ".csv" : ".sqlite");
-            // (shared with the export thread: an aborted request stops the export)
+            // (atomic: the export thread reads it to stop an export nobody waits for)
             auto aborted = std::make_shared<std::atomic<bool>>(false);
-            res->onAborted([aborted]() { aborted->store(true); });
+            res->onAborted([aborted]() { *aborted = true; });
             const bool ok = bhist::export_stream(sp, [res, aborted, dl](int code, const std::string& path, int64_t rows, int64_t first, int64_t every) {
                 auto drop = [](const std::string& f) { std::error_code ec; std::filesystem::remove(f, ec); };
                 if (!loop) { if (code == 200) drop(path); return; }

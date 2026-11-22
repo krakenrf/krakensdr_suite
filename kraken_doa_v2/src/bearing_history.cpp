@@ -56,7 +56,8 @@ constexpr size_t QUEUE_MAX = 20000;         // frames waiting for the thread
 constexpr size_t RQUEUE_MAX = 20000;        // legacy rows waiting for the thread
 constexpr int64_t KEEP_S = 600;             // the size limit never deletes the last 10 minutes
 constexpr int64_t SYNC_MS = 30000;          // a session's file is made durable this often (as the logger did)
-constexpr int EXPORT_CHUNK = 500;           // rows read + written per step of an export
+constexpr int EXPORT_CHUNK = 500;
+constexpr size_t HANDOFF_MAX = 10000;       // rows waiting for a session's file at most (~3 KB each: ~30 MB)           // rows read + written per step of an export
 constexpr double CSV_ROW_BYTES = 2400, SQL_ROW_BYTES = 460;   // an exported row's size (estimates for the free-space check)
 constexpr int64_t FREE_RESERVE = 100LL << 20; // an export leaves this much of the disk free
 constexpr double BASE_SIGMA_DEG = 2.0;      // as rdf_mapper: MUSIC / site spread of one frame
@@ -170,7 +171,7 @@ struct Shared {
     std::mutex mu;
     std::map<int64_t, Track> tracks;
     std::map<int, int64_t> vfo_track;      // a VFO's current (or last) track
-    std::map<int, int64_t> vfo_seen_ms;    // when a VFO was last watched
+    std::map<int, int64_t> vfo_seen_ms;    // when a VFO was last watched (steady ms)
     int64_t bytes = 0, file_bytes = 0, oldest_s = 0, rows_s = 0;
     int64_t recs_since_s = 0;              // the legacy rows are stored from then on (format 2; older seconds: rebuilt from secs)
     int64_t trimmed_s = 0;                 // the size limit deleted everything before this
@@ -198,9 +199,13 @@ std::atomic<bool> g_sess_any{false};        // a session wants the rows the work
 std::atomic<bool> g_files_changed{false};
 std::atomic<bool> g_db_ready{false};
 
-// --- the legacy rows' pacing per VFO (cap_mu): the frame stamp last taken
+// --- the legacy rows' pacing per VFO (cap_mu): the frame stamp last taken and
+// the next row's due time (a grid of the interval)
+struct Pace {
+    int64_t last = 0, due = 0;
+};
 std::mutex cap_mu;
-std::map<int, int64_t> cap_last;
+std::map<int, Pace> cap_last;
 
 // --- the live waterfall's rings (live_mu) -------------------------------------
 struct LiveRing {
@@ -514,6 +519,7 @@ struct Worker {
         if (multi_tuner_mode() || !doa_enabled.load() || doa_is_calibrating()) return;
         const double centre = ChannelManager::get_frequency(active_channel.load());
         const int64_t s = t / 1000;
+        const int64_t ts = steady_ms();   // (the retune grace and "gone": not the wall clock, which can jump)
         for (const auto& dec : decimator_manager.getAllDecimators()) {
             if (!dec || !dec->music_processor || dec->being_deleted.load()) continue;
             auto& mp = *dec->music_processor;
@@ -521,14 +527,14 @@ struct Worker {
             const int id = dec->id;
             const double freq = centre + dec->frequency_offset_hz.load();
             auto vf = vfo_freq.find(id);
-            if (vf == vfo_freq.end() || std::fabs(vf->second - freq) > RETUNE_HZ) vfo_moved_ms[id] = t;
+            if (vf == vfo_freq.end() || std::fabs(vf->second - freq) > RETUNE_HZ) vfo_moved_ms[id] = ts;
             vfo_freq[id] = freq;
             // just moved and its DoA still the old frequency's (the retune hold): not watched yet
-            if (mp.isResultStale() && t - vfo_moved_ms[id] < RETUNE_GRACE_MS) continue;
+            if (mp.isResultStale() && ts - vfo_moved_ms[id] < RETUNE_GRACE_MS) continue;
             const int64_t tr = track_for(id, freq);
             {
                 std::lock_guard<std::mutex> lk(SH().mu);
-                SH().vfo_seen_ms[id] = t;
+                SH().vfo_seen_ms[id] = ts;
             }
             if (!tr) continue;
             Sec& x = secs[{tr, s}];
@@ -543,7 +549,7 @@ struct Worker {
         for (auto& [id, tr] : SH().tracks)
             if (tr.vfo >= 0) {
                 auto it = SH().vfo_seen_ms.find(tr.vfo);
-                if (it == SH().vfo_seen_ms.end() || t - it->second > GONE_MS) {
+                if (it == SH().vfo_seen_ms.end() || ts - it->second > GONE_MS) {
                     tr.vfo = -1;
                     mark_changed();
                 }
@@ -553,7 +559,8 @@ struct Worker {
     // ---- seconds / minutes that are complete
     void close(int64_t t, bool all) {
         for (auto it = secs.begin(); it != secs.end();) {
-            if (!all && (it->first.second + 1) * 1000 + CLOSE_LAG_MS > t) {
+            // (one in the clock's future - it went back - is closed now, not when it catches up)
+            if (!all && (it->first.second + 1) * 1000 + CLOSE_LAG_MS > t && it->first.second * 1000 < t + 5000) {
                 ++it;
                 continue;
             }
@@ -570,7 +577,7 @@ struct Worker {
         }
         const int64_t open_s = (t - CLOSE_LAG_MS) / 1000 - 1;
         for (auto it = mins.begin(); it != mins.end();) {
-            if (!all && it->first.second + 60 > open_s) {
+            if (!all && it->first.second + 60 > open_s && it->first.second < open_s + 120) {
                 ++it;
                 continue;
             }
@@ -758,10 +765,17 @@ struct Worker {
     // ---- the size limit. Past it the oldest data goes first: seconds and rows
     // an hour at a time while they reach back more than 2 h (the minutes stay),
     // then minutes older than the oldest second a day at a time, then seconds,
-    // rows and minutes 10 minutes at a time - never anything of the last
-    // KEEP_S (10 min): the store shrinks from its old end only and can exceed
-    // the limit by at most what 10 minutes add. Not before the persisted limit
-    // is known (g_mb_known: main applies it before start()).
+    // rows and minutes 10 minutes at a time (steps sized to the excess). Never
+    // deleted: the last KEEP_S (10 min) before the newest stored second, and the
+    // last KEEP_S before now. "2 h" and "10 min" are measured from the newest
+    // stored second, not from the wall clock: after the clock went back past
+    // the stored data it is no reference (nothing was older than now - 10 min:
+    // the limit stopped working), and after it jumped forward it would protect
+    // nothing. So the store shrinks from its old end only (by timestamp; rows
+    // recorded after a backward jump carry the earlier times and go first,
+    // except the clock's last 10 minutes) and exceeds the limit by at most what
+    // two 10-minute windows add (one when the clock is right). Not before the
+    // persisted limit is known (g_mb_known: main applies it before start()).
     void bound(int64_t t) {
         if (!db.db || !g_mb_known.load()) return;
         const double mb = g_mb.load();
@@ -769,18 +783,31 @@ struct Worker {
             return (db.scalar("PRAGMA page_count") - db.scalar("PRAGMA freelist_count")) * db.scalar("PRAGMA page_size");
         };
         const int64_t now_s = t / 1000;
+        // the clock's present (rows recorded in its last 10 minutes)
+        const int64_t pa = now_s - KEEP_S, pb = now_s + 60;
+        char q[400];
+        // the oldest second of a table outside the present window (0: none); scale 1000 for recs (ms)
+        auto oldest = [&](const char* tb, int64_t scale) {
+            snprintf(q, sizeof q, "SELECT IFNULL(MIN(t), 0) FROM %s WHERE t < %lld OR t >= %lld", tb, static_cast<long long>(pa * scale),
+                     static_cast<long long>(pb * scale));
+            return db.scalar(q) / scale;
+        };
         int64_t u = used(), prev_cut = -1, prev_cut_m = -1;
         for (int guard = 0; guard < 4000 && u > mb * 1e6; guard++) {
-            int64_t s0 = db.scalar("SELECT IFNULL(MIN(t), 0) FROM secs");
-            const int64_t r0 = db.scalar("SELECT IFNULL(MIN(t), 0) FROM recs") / 1000;
+            // the reference: the newest stored second
+            const int64_t ref = std::max({db.scalar("SELECT IFNULL(MAX(t), 0) FROM secs"), db.scalar("SELECT IFNULL(MAX(t), 0) FROM recs") / 1000,
+                                          db.scalar("SELECT IFNULL(MAX(t), 0) FROM mins")});
+            if (!ref) break;
+            int64_t s0 = oldest("secs", 1);
+            const int64_t r0 = oldest("recs", 1000);
             if (r0 && (!s0 || r0 < s0)) s0 = r0;
-            const int64_t m0 = db.scalar("SELECT IFNULL(MIN(t), 0) FROM mins");
-            char sql[320];
+            const int64_t m0 = oldest("mins", 1);
+            // a cut from x stops below the present window when that lies above x
+            auto below_present = [&](int64_t x, int64_t cap) { return x < pa && pa < cap ? pa : cap; };
             // a step from `from` of at most `maxs` seconds, shorter where the rows
             // are dense (every frame x several VFOs: an hour can be hundreds of
-            // MB) - about what the excess needs, at least a minute
+            // MB) - about what the excess needs, at least 10 s
             auto step = [&](int64_t from, int64_t maxs) {
-                char q[200];
                 snprintf(q, sizeof q, "SELECT COUNT(*) FROM recs WHERE t >= %lld AND t < %lld", static_cast<long long>(from) * 1000,
                          static_cast<long long>(from + maxs) * 1000);
                 const int64_t nr = db.scalar(q);
@@ -789,33 +816,38 @@ struct Worker {
                 const double frees = nr * 200.0 + db.scalar(q) * 120.0;   // ~bytes a row / a second
                 const double excess = u - mb * 1e6;
                 if (!(frees > 0)) return maxs;
-                return std::clamp<int64_t>(std::llround(maxs * std::min(1.0, 1.2 * excess / frees)), 60, maxs);
+                return std::clamp<int64_t>(std::llround(maxs * std::min(1.0, 1.2 * excess / frees)), 10, maxs);
             };
-            int64_t cut = 0, cut_m = 0;   // seconds + rows before cut; minutes before cut_m
-            if (s0 && s0 < now_s - 2 * 3600) {
-                cut = std::min(s0 + step(s0, 3600), now_s - 2 * 3600);
-            } else if (m0 && m0 < (s0 ? s0 : now_s - KEEP_S)) {
-                cut_m = std::min(m0 + 86400, s0 ? s0 : now_s - KEEP_S);
+            int64_t lo = 0, cut = 0, lo_m = 0, cut_m = 0;   // seconds + rows in [lo, cut); minutes in [lo_m, cut_m)
+            if (s0 && s0 < ref - 2 * 3600) {
+                lo = s0;
+                cut = std::min(s0 + step(s0, 3600), below_present(s0, ref - 2 * 3600));
+            } else if (m0 && m0 < (s0 ? s0 : ref - KEEP_S)) {
+                lo_m = m0;
+                cut_m = std::min(m0 + 86400, below_present(m0, s0 ? s0 : ref - KEEP_S));
             } else {
                 const int64_t base = s0 && m0 ? std::min(s0, m0) : std::max(s0, m0);
                 if (!base) break;
-                cut = cut_m = std::min(base + step(base, 600), now_s - KEEP_S);
-                if (cut <= base) break;   // only the last 10 minutes left: kept
+                lo = lo_m = base;
+                cut = cut_m = std::min(base + step(base, 600), below_present(base, ref - KEEP_S));
+                if (cut <= base) break;   // only the newest 10 minutes (and the present) left: kept
             }
-            if (cut) {
-                snprintf(sql, sizeof sql, "DELETE FROM secs WHERE t < %lld; DELETE FROM recs WHERE t < %lld",
-                         static_cast<long long>(cut), static_cast<long long>(cut) * 1000);
-                db.exec(sql);
-                snprintf(sql, sizeof sql, "INSERT OR REPLACE INTO meta(key, value) VALUES('trimmed_s', '%lld')",
-                         static_cast<long long>(std::max(cut, trimmed_)));
-                db.exec(sql);
+            if (cut > lo) {
+                snprintf(sql_, sizeof sql_, "DELETE FROM secs WHERE t >= %lld AND t < %lld; DELETE FROM recs WHERE t >= %lld AND t < %lld",
+                         static_cast<long long>(lo), static_cast<long long>(cut), static_cast<long long>(lo) * 1000,
+                         static_cast<long long>(cut) * 1000);
+                db.exec(sql_);
+                // trimmed = "nothing before it is stored any more" (but the present
+                // window, when the clock is behind the data)
                 trimmed_ = std::max(trimmed_, cut);
+                snprintf(sql_, sizeof sql_, "INSERT OR REPLACE INTO meta(key, value) VALUES('trimmed_s', '%lld')", static_cast<long long>(trimmed_));
+                db.exec(sql_);
                 std::lock_guard<std::mutex> lk(SH().mu);
-                SH().trimmed_s = std::max(SH().trimmed_s, cut);
+                SH().trimmed_s = trimmed_;
             }
-            if (cut_m) {
-                snprintf(sql, sizeof sql, "DELETE FROM mins WHERE t < %lld", static_cast<long long>(cut_m));
-                db.exec(sql);
+            if (cut_m > lo_m) {
+                snprintf(sql_, sizeof sql_, "DELETE FROM mins WHERE t >= %lld AND t < %lld", static_cast<long long>(lo_m), static_cast<long long>(cut_m));
+                db.exec(sql_);
             }
             const int64_t u2 = used();
             // a step that deleted nothing twice over (a DELETE failing): stop
@@ -843,6 +875,7 @@ struct Worker {
     }
 
     int64_t trimmed_ = 0;
+    char sql_[400];
 
     void drop_open() {
         secs.clear();
@@ -1121,6 +1154,7 @@ struct Job {
     bool stream = false;
     std::string name, path, tmp;    // file: doa_recordings/<name>, written as <name>.tmp and renamed at the end
     StreamDone done;
+    std::shared_ptr<std::atomic<bool>> gone;   // a stream's client went away (the route's onAborted)
     bool started = false;
     int phase = 0;                  // 0: seconds before recs_since (rebuilt from secs), 1: recs
     int64_t ct = 0, ctr = 0;        // the cursor: the (t, track) read last
@@ -1137,7 +1171,6 @@ struct Job {
     int64_t every = 1;
     std::map<int64_t, ThinGroup> thin;
     std::vector<DoaRecord> held;     // kept, not yet written
-    std::shared_ptr<std::atomic<bool>> cancel;   // a stream nobody waits for any more
     std::string ant, sid;           // phase 0's antenna / station (as now)
     DoaFileWriter w;
 };
@@ -1165,6 +1198,7 @@ struct Sess {
     int64_t synced = 0;                              // steady ms
     bool dirty = false;
     std::vector<DoaRecord> pend;                     // its rows not written yet (export thread)
+    std::atomic<uint64_t> dropped{0};                // rows that found the hand-off full (HANDOFF_MAX)
     DoaFileWriter w;                                 // (export thread)
 };
 std::mutex e_mu;
@@ -1182,7 +1216,19 @@ uint64_t g_job_seq = 0;
 void Worker::hand_to_session() {
     if (!g_sess_any.load() || ready_rec.empty()) return;
     std::lock_guard<std::mutex> lk(e_mu);
-    for (auto& x : ready_rec) g_inbox.emplace_back(x.seq, x.r);
+    for (auto& x : ready_rec) {
+        if (g_inbox.size() < HANDOFF_MAX) {
+            g_inbox.emplace_back(x.seq, x.r);
+            continue;
+        }
+        // the session's file can't keep up (its medium stalls while the store's
+        // doesn't): the row is dropped and counted, memory stays bounded
+        for (auto& o : g_sessions)
+            if (x.seq > o->start_seq && x.seq <= o->stop_seq) {
+                o->dropped++;
+                break;
+            }
+    }
 }
 
 void Worker::mark_flushed() {
@@ -1320,7 +1366,10 @@ struct Reader {
         sqlite3_stmt* st = nullptr;
         if (sqlite3_prepare_v2(db,
                                "SELECT t, track, conf, pk, flags, lat, lon, hdg, lobe FROM secs"
-                               " WHERE (t, track) > (?1, ?2) AND t < ?3 AND nf > 0 AND (?4 < 0 OR track = ?4) ORDER BY t, track LIMIT ?5",
+                               " WHERE (t, track) > (?1, ?2) AND t < ?3 AND nf > 0 AND (?4 < 0 OR track = ?4)"
+                               // (a second with legacy rows - recorded with the clock behind recs_since - is not rebuilt too)
+                               " AND NOT EXISTS (SELECT 1 FROM recs r WHERE r.t >= secs.t * 1000 AND r.t < secs.t * 1000 + 1000 AND r.track = secs.track)"
+                               " ORDER BY t, track LIMIT ?5",
                                -1, &st, nullptr) != SQLITE_OK)
             return -1;
         sqlite3_bind_int64(st, 1, *ct);
@@ -1471,7 +1520,7 @@ bool job_step() {
         return !e_jobs.empty();
     };
     if (!j->stream && g_exp_cancel.exchange(false)) return done(499, "cancelled");
-    if (j->stream && j->cancel && j->cancel->load()) return done(499, "the request was aborted");
+    if (j->gone && j->gone->load()) return done(499, "the client went away");   // (waiting or halfway: its place is free)
     if (g_exp_stop.load()) return done(503, "the receiver is stopping");
     if (!g_rd.open()) return done(503, "the bearing history is not open");
     int64_t since_s, trimmed_s;
@@ -1487,7 +1536,8 @@ bool job_step() {
         j->started = true;
         int64_t n0 = 0;
         if (s_hi > s_lo)
-            n0 = g_rd.scalar("SELECT COUNT(*) FROM secs WHERE t >= ?1 AND t < ?2 AND nf > 0 AND (?3 < 0 OR track = ?3)",
+            n0 = g_rd.scalar("SELECT COUNT(*) FROM secs WHERE t >= ?1 AND t < ?2 AND nf > 0 AND (?3 < 0 OR track = ?3)"
+                             " AND NOT EXISTS (SELECT 1 FROM recs r WHERE r.t >= secs.t * 1000 AND r.t < secs.t * 1000 + 1000 AND r.track = secs.track)",
                              {s_lo, s_hi, j->sp.track});
         int64_t n = g_rd.scalar("SELECT COUNT(*) FROM recs WHERE t >= ?1 AND t < ?2 AND (?3 < 0 OR track = ?3)",
                                 {j->sp.t0_ms, j->sp.t1_ms, j->sp.track});
@@ -1618,9 +1668,11 @@ bool session_step() {
         for (auto& [q, r] : in)
             for (auto& x : ss)
                 if (q > x->start_seq && q <= x->stop_seq) {
-                    x->pend.push_back(std::move(r));
+                    if (x->pend.size() < HANDOFF_MAX) x->pend.push_back(std::move(r));
+                    else x->dropped++;
                     break;
                 }
+
     }
     bool more = false;
     for (size_t k = 0; k < ss.size(); k++) {
@@ -1686,7 +1738,8 @@ bool session_step() {
         }
         if (end) {
             g_files_changed = true;
-            std::cout << "DoaLogger: " << x.name << " finished (" << x.entries << " entries" << (x.err.empty() ? "" : ", " + x.err) << ")" << std::endl;
+            std::cout << "DoaLogger: " << x.name << " finished (" << x.entries << " entries" << (x.dropped ? ", " + std::to_string(x.dropped) + " rows dropped" : std::string())
+                      << (x.err.empty() ? "" : ", " + x.err) << ")" << std::endl;
             sess_cv.notify_all();
             more = true;   // (the next one)
         }
@@ -1781,13 +1834,21 @@ void music_frame(const DecimatorManager::DecimatorInstance& dec) {
     // what the store never keeps: another mode, DoA off, a playback, the noise source
     if (multi_tuner_mode() || !doa_enabled.load(std::memory_order_relaxed) || playback::active() || doa_is_calibrating()) return;
     {
-        // the row interval, as the logger paced itself: a frame at least the
-        // interval after the last one taken (every frame when it is shorter)
+        // the row interval: one row per interval, as the logger wrote them - it
+        // woke at every interval and took the newest frame. A grid of due
+        // times (due += interval), the first frame at or after each: "at least
+        // one interval after the last row" let every row slip by part of a
+        // frame time (1.007 s a row at 1 s, 0.107 s at 0.1 s with ~70 frames/s).
+        // Every frame when the interval is shorter than the frame time. The grid
+        // starts again after a gap (no frame for an interval: the squelch, a
+        // retune) and when the clock went back.
         std::lock_guard<std::mutex> lk(cap_mu);
-        int64_t& last = cap_last[dec.id];
-        if (stamp == last) return;
-        if (last > 0 && stamp > last && stamp - last < g_interval_ms.load(std::memory_order_relaxed)) return;
-        last = stamp;
+        Pace& p = cap_last[dec.id];
+        if (stamp == p.last) return;
+        const int64_t iv = g_interval_ms.load(std::memory_order_relaxed);
+        if (p.due > 0 && stamp < p.due && stamp >= p.due - iv) return;
+        p.due = p.due > 0 && stamp >= p.due && stamp < p.due + iv ? p.due + iv : stamp + iv;
+        p.last = stamp;
     }
     DoaRecord r;
     if (!capture_doa_record(dec, now_ms(), station_info.resolve(), &r)) return;
@@ -1931,7 +1992,7 @@ void export_cancel() {
         if (!q->stream) g_exp_cancel = true;
 }
 
-bool export_stream(const Span& sp, StreamDone done, std::string* err, std::shared_ptr<std::atomic<bool>> cancel) {
+bool export_stream(const Span& sp, StreamDone done, std::string* err, std::shared_ptr<std::atomic<bool>> gone) {
     if (!g_running.load()) {
         if (err) *err = "the bearing history is not running";
         return false;
@@ -1940,7 +2001,7 @@ bool export_stream(const Span& sp, StreamDone done, std::string* err, std::share
     {
         std::lock_guard<std::mutex> lk(e_mu);
         int n = 0;
-        for (const auto& q : e_jobs) n += q->stream;
+        for (const auto& q : e_jobs) n += q->stream && !(q->gone && q->gone->load());   // (a gone one ends at its next step)
         if (n >= 4) {
             if (err) *err = "busy: other replays are being prepared";
             return false;
@@ -1950,7 +2011,7 @@ bool export_stream(const Span& sp, StreamDone done, std::string* err, std::share
     j->sp = sp;
     j->stream = true;
     j->done = std::move(done);
-    j->cancel = std::move(cancel);
+    j->gone = std::move(gone);
     j->tmp = doa_recordings_dir() + "/bhx-" + std::to_string(j->id) + (sp.fmt == DoaFormat::CSV ? ".csv" : ".sqlite") + ".tmp";
     {
         std::lock_guard<std::mutex> lk(e_mu);
@@ -2076,7 +2137,8 @@ SessionInfo session_info() {
     i.t1_ms = x->t1;
     i.bytes = x->bytes;
     i.entries = x->entries;
-    i.err = x->err;
+    i.err = x->dropped ? std::to_string(x->dropped) + " rows dropped: the file can't keep up (its medium is too slow)" + (x->err.empty() ? "" : "; " + x->err)
+                       : x->err;
     return i;
 }
 
