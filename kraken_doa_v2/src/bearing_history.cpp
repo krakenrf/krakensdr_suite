@@ -199,9 +199,13 @@ std::atomic<bool> g_sess_any{false};        // a session wants the rows the work
 std::atomic<bool> g_files_changed{false};
 std::atomic<bool> g_db_ready{false};
 
-// --- the legacy rows' pacing per VFO (cap_mu): the frame stamp last taken
+// --- the legacy rows' pacing per VFO (cap_mu): the frame stamp last taken and
+// the next row's due time (a grid of the interval)
+struct Pace {
+    int64_t last = 0, due = 0;
+};
 std::mutex cap_mu;
-std::map<int, int64_t> cap_last;
+std::map<int, Pace> cap_last;
 
 // --- the live waterfall's rings (live_mu) -------------------------------------
 struct LiveRing {
@@ -1773,13 +1777,21 @@ void music_frame(const DecimatorManager::DecimatorInstance& dec) {
     // what the store never keeps: another mode, DoA off, a playback, the noise source
     if (multi_tuner_mode() || !doa_enabled.load(std::memory_order_relaxed) || playback::active() || doa_is_calibrating()) return;
     {
-        // the row interval, as the logger paced itself: a frame at least the
-        // interval after the last one taken (every frame when it is shorter)
+        // the row interval: one row per interval, as the logger wrote them - it
+        // woke at every interval and took the newest frame. A grid of due
+        // times (due += interval), the first frame at or after each: "at least
+        // one interval after the last row" let every row slip by part of a
+        // frame time (1.007 s a row at 1 s, 0.107 s at 0.1 s with ~70 frames/s).
+        // Every frame when the interval is shorter than the frame time. The grid
+        // starts again after a gap (no frame for an interval: the squelch, a
+        // retune) and when the clock went back.
         std::lock_guard<std::mutex> lk(cap_mu);
-        int64_t& last = cap_last[dec.id];
-        if (stamp == last) return;
-        if (last > 0 && stamp > last && stamp - last < g_interval_ms.load(std::memory_order_relaxed)) return;
-        last = stamp;
+        Pace& p = cap_last[dec.id];
+        if (stamp == p.last) return;
+        const int64_t iv = g_interval_ms.load(std::memory_order_relaxed);
+        if (p.due > 0 && stamp < p.due && stamp >= p.due - iv) return;
+        p.due = p.due > 0 && stamp >= p.due && stamp < p.due + iv ? p.due + iv : stamp + iv;
+        p.last = stamp;
     }
     DoaRecord r;
     if (!capture_doa_record(dec, now_ms(), station_info.resolve(), &r)) return;
