@@ -1426,7 +1426,7 @@ void finish_job(Job& j, int code0, const std::string& msg0) {
             const int64_t t = steady_ms();
             if (t - logged_ms >= 60000) {
                 std::cerr << "Bearing history: a stream export ended (" << code << ") after " << j.rows << " rows: " << msg;
-                if (quiet) std::cerr << " (and " << quiet << " more in the last minute)";
+                if (quiet) std::cerr << " (and " << quiet << " more not logged since the last such line)";
                 std::cerr << std::endl;
                 logged_ms = t;
                 quiet = 0;
