@@ -446,6 +446,24 @@ old DoA Recording box, or nothing).
   the old "every k-th row" kept 1 - by chance: a burst shorter than k rows
   was lost k - 20 times in k); `track=-1&max=2000` -> 994 + 994 rows, in time
   order, the burst kept.
+  A group also closes at a gap in its track's rows longer than
+  max(`THIN_GAP_MIN_MS` = 30 s, k x the row interval) (second review F):
+  k x the interval is what a group spans while rows come at the interval,
+  30 s is the page's shortest hold of a replay row (`LR_HOLD`) - so rows on
+  either side of a quiet stretch (squelch closed, DoA off, the VFO
+  elsewhere) never compete, and each side keeps a row the page can show.
+  Each early close adds a row past max: at most max / 10 per request
+  (`gap_left`; then groups straddle gaps as before), so a stream carries at
+  most ~1.1 x max (+ one partial group per track) - the page accepts up to
+  1.1 x its limit + 1000. The interval is the receiver's current one: a
+  span recorded at a longer interval closes more groups early, within that
+  budget. Measured: 3 h of a strong signal (60 deg, confidence 0.9), 3 h
+  nothing, a 5 s weak burst (200 deg, 0.3), 3 h nothing, 3 h strong again,
+  `max=1000` -> k 22, 983 rows; before: the burst lost (it shared a group
+  with strong rows from across the gaps); now one of its rows kept, the
+  dense hours still one row every 22 s, in time order. 24 h of 30 s on /
+  60 s off (a pause after nearly every group): 1,090 rows (the budget's
+  100 used).
   A thinned stream still reads every row of the span, so it reads at most
   `STREAM_MAX_READ` = 2,000,000 rows (413 "N rows in this span: more than
   2000000 are not read for a replay - choose a shorter span"; the page adds
@@ -453,7 +471,20 @@ old DoA Recording box, or nothing).
   on x86 (~4 us a row) - the cap ~8 s there, estimated ~40 s on a Pi 4 (not
   measured); 2,000,000 rows = 23 days of one VFO at 1 s, ~8 h at every
   frame. Checked with a TEST build capped at 100,000: 172,800 rows -> 413
-  with that text, 86,400 -> 200.
+  with that text, 86,400 -> 200. The page says so before the press (second
+  review E, `bhRpBtn` / `bhRpEstimate`): it estimates the span's stored rows
+  from the histogram it shows (each row's fraction with frames x its
+  length = the seconds with rows) x the rows kept a second (one per
+  interval, at most one per MUSIC frame: the live waterfall's rate, else
+  ~70); over `BH_RP_MAX_READ` (= `STREAM_MAX_READ`: keep the two equal)
+  Replay is off (`aria-disabled`, so its title still shows: "Too long for a
+  replay: about N million rows stored in this span - at most 2 million are
+  read. Zoom the graph in ..."; a press does nothing). The estimate uses
+  today's interval: a span recorded at another one is misjudged, and the
+  413 still answers a press it let through. Measured (24 h of two tracks at
+  1 s): 1 h 3,612 for 3,600 stored, 12 h 43,500 for 43,200, 24 h 86,940
+  for 86,400; with a TEST copy capped at 50,000: 24 h off with that title
+  (shown on hover), no fetch on a press; 12 h on again.
 - An aborted request (the page closed the strip, opened another log or
   pressed Replay again) stops the export: the route's abort flag is the
   job's `gone` (`export_stream(..., gone)`), checked at every step - a
@@ -740,28 +771,47 @@ old DoA Recording box, or nothing).
   | DoA switched off (its VFO leaves the status) | Pin / moment gone; on again: nothing comes back by itself |
   | Leaving coherent mode | Pin, pointer moment, hold dropped; live frames unsubscribed; back in coherent: subscribed, no pin |
   | The panel closed / opened | Closed: the pointer's moment ends, live frames unsubscribed, the pin and a replay's hold stay (the tag); opened: subscribed again |
-  | The map hidden (the pane on MUSIC DoA) | A playing replay pauses (as before); its hold stays |
-  | The strip hidden (Layers -> Replay off) | The replay stays loaded but lets go of the DoA display and the graph's playhead; shown again: held again |
+  | The map hidden (the pane on MUSIC DoA, or closed) | A playing replay pauses (as before); its hold stays. During a Replay's fetch: the replay loads without bringing the map back (it shows when the map does) |
+  | The strip hidden (Layers -> Replay off) | The replay stays loaded but lets go of the DoA display and the graph's playhead; shown again: held again. During a Replay's fetch: the fetch stops (the receiver's export with it), nothing loads, no message left |
   | The strip closed (x) | The replay gone; its fetch in progress aborted; live |
   | A file replay opened while a history replay is open (or being fetched) | The history replay replaced, the fetch aborted and its answer dropped; nothing held |
   | A history replay opened while a file replay is open | Replaced; the pin cleared; the replay holds |
   | A Replay pressed again / another log opened during a fetch | The older fetch aborted (the receiver stops its export), its answer never loads |
-  | Drive mode entered / left | Nothing changes; Esc there only leaves drive mode |
-  | A reconnect | The live subscription renewed; pins kept while their VFO is still on its track (checked at the next status) |
+  | Drive mode entered / left | Nothing changes; Esc there leaves drive mode as on main (a tooltip or not) and touches nothing of Bearings |
+  | A reconnect (also to a restarted receiver, which numbers its frames from 0 and its exports from 1 again) | The live frames start over (a new waterfall image; a frame numbered below the newest also counts as a restart), the subscription renewed, the histogram asked again, a question out on the old socket asked again (a click made while the receiver was away still pins); the answers kept (the store survives a restart; a new track clears them); pins and a loaded replay kept while their VFO is still on their track (checked at the next status); a closed export result is known by its id, name and start, so the restarted receiver's export #1 shows; a Replay fetch cut off ends with its error |
   | A history replay playing while the panel shows another VFO | The pointer on that VFO's plots shows its own moments (steadily); leaving: the replay's playhead again |
 
-- Esc, innermost first (finding 2): the page's dialogs (`uiDlg`, they stop
-  it), help mode, a tooltip, Settings, the saved-frequency and power
-  dialogs, the custom drop-down, a map menu or selection, the wideband
-  sheet, drive mode - each takes it (`preventDefault`; the tooltip, the map
-  and the wideband sheet were made to); what was open when the key came is
-  noted first (`bhEscOther`, a window capture listener) so a dialog that its
-  own handler just closed doesn't count as "nothing open". Only then does
-  Esc reach the moment: the pin dropped, a history replay let go
-  (`bhCloseMoment`) - never in a text field. Tested with a page dialog,
-  Settings, the power dialog, the saved-frequency dialog, a tooltip, drive
-  mode: each closed alone, the replay held; then Esc alone: the DoA display
-  live, the replay still loaded; Play: held again.
+- Esc: one press, one effect, decided in one place (`bhEscKey` /
+  `bhEscOther`; finding 2, second review A and G). Every other part of the
+  page keeps its own Esc handler exactly as on main - the first version
+  had made the tooltip, the map and the wideband sheet call
+  `preventDefault`, which changed main's drive mode (one Esc with a tooltip
+  showing only hid the tooltip) and still came too late for the map, whose
+  listener is added after Bearings'. Now Bearings acts only when none of
+  them would act on this press, each one's condition as its own handler
+  tests it: the page's dialog (`uiDlgCur`), help mode, a tooltip
+  (`tipFor`), a popover (every `popDismiss` - View, the bias tees, Layers,
+  the decoders' menu, drive's Layers - registered in `popDismissAll`), a
+  sidebar box pressed or dragged (`sbBoxDragState`), a custom drop-down
+  (`ddOpenSel`), the map's menu or its selection (station, viewshed site,
+  path-loss end; not while one is dragged), Settings, saved-frequency
+  picking or its editor, the power dialog, the wideband sheet, drive mode;
+  never in a text field. `bhEscKey` is the page's first keydown listener
+  (window, capture, added in the globals block while the script loads), so
+  it reads that state before any handler has changed it - the order in
+  which the others were added doesn't matter. A new Esc user elsewhere
+  on the page must be added to `bhEscOther`. With nothing of those open
+  Esc lets go of the moment (`bhCloseMoment`: the pin dropped, a history
+  replay let go - it stays loaded). Compared with main's page (`t_esc.py`):
+  20 situations, each with one real Esc - nothing, a page dialog, help
+  mode, a tooltip, the View popover, Layers, a custom drop-down, a box
+  pressed, the map's menu, the station selected, Settings, the
+  saved-frequency editor, picking on the map, the power dialog, the
+  wideband sheet, drive mode, drive mode with a tooltip, drive's Layers,
+  the map search field, a VFO's bandwidth field: this page with nothing of
+  Bearings held = main; with a pin and with a held replay the other
+  feature's result = main and Bearings unchanged; with nothing else open
+  Esc lets go of the pin / the hold (the replay stays loaded).
 - Stored view settings (`kraken_bh`, finding 6): each field checked on load
   (vfo an integer 0-63, span 120 s - 400 days, t1 a plausible epoch, norm
   span / row, live / peak booleans), anything else dropped - a damaged span
@@ -780,12 +830,14 @@ old DoA Recording box, or nothing).
   recording, from the `brg_hist` status (`drRender`): Record (`BRG_HIST:`)
   with its state (Recording / Off / "Playback: paused" / Error), Since (the
   oldest row; the title says what the size limit deleted), Stored X of the
-  limit (`BRG_HIST_MB:`, editable; over it, the title says why: the 10
-  minutes before the newest row and the clock's last 10 minutes are never
-  deleted, so the store can exceed the limit by up to two 10-minute
-  windows), Rows every N s (`LOG_INTERVAL:`; 0 or less typed is not sent
-  and the box shows the interval in force; the receiver applies 0 / negative
-  from elsewhere as 1 s; one row per interval on a grid of due times; what it
+  limit (`BRG_HIST_MB:`, editable; over it, the title says why: what was
+  recorded last - its last 600 seconds, whatever the clock says - is never
+  deleted, so the store can exceed the limit by that; since bt-store
+  58ac271, before it two 10-minute windows), Rows every N s
+  (`LOG_INTERVAL:`; 0 or less typed is not sent and the box shows the
+  interval in force - the box's range is 1 ms - 60 s; since 58ac271 a live
+  0 / negative from elsewhere is the fastest rate, 1 ms, as on the old
+  receiver, a damaged saved value 1 s; one row per interval on a grid of due times; what it
   costs per VFO and day is in the box's `?`: 1 s ~25 MB, 0.1 s ~165 MB,
   every frame ~1.1 GB); a running LOG_START session of an older page or a
   script ("Session: <file> · N rows" + Stop, its `err` - also "N rows
