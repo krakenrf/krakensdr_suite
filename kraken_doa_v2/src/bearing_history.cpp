@@ -1042,6 +1042,7 @@ struct Job {
     int phase = 0;                  // 0: seconds before recs_since (rebuilt from secs), 1: recs
     int64_t ct = 0, ctr = 0;        // the cursor: the (t, track) read last
     int64_t rows = 0, total = 0, first_s = 0;
+    int64_t every = 1, seq = 0;     // a stream thinned to Span::max_rows: every k-th row is written
     std::string ant, sid;           // phase 0's antenna / station (as now)
     DoaFileWriter w;
 };
@@ -1274,7 +1275,7 @@ void finish_job(Job& j, int code, const std::string& msg) {
         std::filesystem::remove(j.tmp + "-shm", ec);
     }
     if (j.stream) {
-        if (j.done) j.done(code, ok ? j.tmp : msg, j.rows, j.first_s);
+        if (j.done) j.done(code, ok ? j.tmp : msg, j.rows, j.first_s, j.every);
         return;
     }
     if (ok) {
@@ -1358,6 +1359,12 @@ bool job_step() {
                 return done(410, "this span is no longer stored: the size limit deleted the history before " + utc_text(trimmed_s));
             return done(404, "no DoA rows in this span");
         }
+        // a replay that asked for at most max_rows: every k-th row (evenly over the span)
+        if (j->stream && j->sp.max_rows > 0 && n > j->sp.max_rows) {
+            j->every = (n + j->sp.max_rows - 1) / j->sp.max_rows;
+            n = (n + j->every - 1) / j->every;
+            j->total = n;
+        }
         if (j->stream && n > STREAM_MAX_ROWS)
             return done(413, std::to_string(n) + " rows: more than " + std::to_string(STREAM_MAX_ROWS) + " - choose a shorter span or one VFO");
         std::error_code ec;
@@ -1400,6 +1407,15 @@ bool job_step() {
         got = g_rd.recs(j->sp.track, j->sp.t1_ms, &j->ct, &j->ctr, EXPORT_CHUNK, &rows);
     }
     if (got < 0) return done(500, std::string("read error: ") + sqlite3_errmsg(g_rd.db));
+    if (j->every > 1) {   // thinned: every k-th row read is kept
+        size_t k = 0;
+        for (size_t i = 0; i < rows.size(); i++)
+            if (j->seq++ % j->every == 0) {
+                if (k != i) rows[k] = std::move(rows[i]);
+                k++;
+            }
+        rows.erase(rows.begin() + static_cast<std::ptrdiff_t>(k), rows.end());
+    }
     if (!rows.empty()) {
         if (!j->first_s) j->first_s = rows.front().source_stamp_ms / 1000;
         std::string err;

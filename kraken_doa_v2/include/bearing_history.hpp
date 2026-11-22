@@ -129,6 +129,7 @@ struct Span {
     int64_t t0_ms = 0, t1_ms = 0;          // [t0, t1)
     int64_t track = -1;                    // a track's rows; -1 = every track (every VFO)
     DoaFormat fmt = DoaFormat::CSV;
+    int64_t max_rows = 0;                  // a stream (the replay): at most this many - every k-th row (0: all)
 };
 // parse "<t0>:<t1>:<track|-1>:<csv|sqlite>" (epoch s, decimals allowed); false + *err
 bool parse_span(const std::string& s, Span* out, std::string* err);
@@ -143,7 +144,8 @@ void export_cancel();
 // the same into a temporary file for the route: done() on the export thread
 // with the HTTP status (200: path = the file, to stream and remove; else
 // path = the message), the rows, the first stored second of the span
-using StreamDone = std::function<void(int status, const std::string& path, int64_t rows, int64_t first_s)>;
+// (every: 1 = every row of the span, k = every k-th - Span::max_rows)
+using StreamDone = std::function<void(int status, const std::string& path, int64_t rows, int64_t first_s, int64_t every)>;
 bool export_stream(const Span& sp, StreamDone done, std::string* err);
 
 // --- the legacy DoA Recording session (LOG_START .. LOG_STOP; doa_logger.hpp)

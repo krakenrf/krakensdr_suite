@@ -827,15 +827,25 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
                 res->writeStatus("400 Bad Request")->end(err);
                 return;
             }
+            // &max=<rows>: at most that many (the replay's limit) - every k-th row of the span, k in X-Kraken-Every
+            const std::string mx(req->getQuery("max"));
+            if (!mx.empty()) {
+                const long long m = strtoll(mx.c_str(), nullptr, 10);
+                if (m < 1000 || m > bhist::STREAM_MAX_ROWS) {
+                    res->writeStatus("400 Bad Request")->end("max must be 1000 - " + std::to_string(bhist::STREAM_MAX_ROWS));
+                    return;
+                }
+                sp.max_rows = m;
+            }
             const std::string dl = "bearings_" + std::to_string(sp.t0_ms / 1000) + "-" + std::to_string(sp.t1_ms / 1000) +
                                    (sp.track >= 0 ? "_track" + std::to_string(sp.track) : std::string()) +
                                    (sp.fmt == DoaFormat::CSV ? ".csv" : ".sqlite");
             auto aborted = std::make_shared<bool>(false);
             res->onAborted([aborted]() { *aborted = true; });
-            const bool ok = bhist::export_stream(sp, [res, aborted, dl](int code, const std::string& path, int64_t rows, int64_t first) {
+            const bool ok = bhist::export_stream(sp, [res, aborted, dl](int code, const std::string& path, int64_t rows, int64_t first, int64_t every) {
                 auto drop = [](const std::string& f) { std::error_code ec; std::filesystem::remove(f, ec); };
                 if (!loop) { if (code == 200) drop(path); return; }
-                loop->defer([res, aborted, dl, code, path, rows, first, drop]() {
+                loop->defer([res, aborted, dl, code, path, rows, first, every, drop]() {
                     if (*aborted) { if (code == 200) drop(path); return; }
                     if (code != 200) {
                         const char* st = code == 404 ? "404 Not Found" : code == 410 ? "410 Gone" : code == 413 ? "413 Payload Too Large"
@@ -846,6 +856,7 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
                     }
                     res->writeHeader("X-Kraken-Rows", std::to_string(rows));
                     res->writeHeader("X-Kraken-First", std::to_string(first));
+                    res->writeHeader("X-Kraken-Every", std::to_string(every));
                     stream_download(res, path, dl);
                     // POSIX: the open file is read to its end; Windows can't
                     // remove an open file - the export thread sweeps it later
