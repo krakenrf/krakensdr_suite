@@ -32569,7 +32569,51 @@ function bhImage(rows, cols, tw, val, hide) {
 // anywhere; two in a row within the jump limit happen by chance, three
 // hardly), no ticks for lone frames.
 const BH_WF_GAP = 1000, BH_WF_RUN = 3;
-let bhWfImg = {key: '', img: null};
+// The waterfall's image: one row per frame, the newest at the top, as tall as the plot
+// (cap rows) and at most 360 wide (bhImage's max-pooling). A new frame shifts it down
+// and paints only its own row; it is made whole again only for another VFO, width or
+// height, or after a gap of more than a plot of frames. (Made whole for every frame it
+// cost 21 / 36 ms a frame at Chromium's 6x CPU throttling on a 313 / 593 px plot - a
+// fifth to a third of a core at 10 frames a second on a Pi- / phone-class browser.)
+let bhWfImg = {};
+function bhWfPaint(data, w, y, lobe) {
+  for (let j = 0, o = y * w * 4; j < w; j++, o += 4) {
+    const ka = Math.floor(j * 360 / w), kb = Math.max(ka + 1, Math.floor((j + 1) * 360 / w));
+    let q = 0;
+    for (let k = ka; k < kb; k++) if (lobe[k] > q) q = lobe[k];
+    data[o] = BH_LUT[q * 4]; data[o + 1] = BH_LUT[q * 4 + 1]; data[o + 2] = BH_LUT[q * 4 + 2]; data[o + 3] = 255;
+  }
+}
+function bhWfImage(rows, cap, iw) {
+  const w = Math.max(1, Math.min(360, Math.round(iw))), W = bhWfImg, newest = rows[rows.length - 1].seq;
+  let k = -1;   // frames newer than the image's top one (-1: made whole)
+  if (W.cv && W.vfo === bhLiveSub && W.w === w && W.cap === cap && W.rows === rows) {
+    k = 0;
+    while (k < rows.length && rows[rows.length - 1 - k].seq !== W.top) k++;
+    if (k >= cap || k >= rows.length) k = -1;
+  }
+  if (k === 0) return W;
+  if (k < 0) {
+    const cv = W.cv && W.w === w && W.cap === cap ? W.cv : document.createElement('canvas');
+    cv.width = w; cv.height = cap;
+    const cx = cv.getContext('2d'), n = Math.min(rows.length, cap), im = cx.createImageData(w, cap);
+    for (let i = 0; i < n; i++) bhWfPaint(im.data, w, i, rows[rows.length - 1 - i].lobe);
+    cx.putImageData(im, 0, 0);
+    bhWfImg = {cv, cx, vfo: bhLiveSub, w, cap, rows, top: newest, made: (W.made || 0) + 1, shifted: W.shifted || 0};
+    return bhWfImg;
+  }
+  // k new frames: the image k rows down, the new rows painted at the top
+  const cx = W.cx;
+  cx.globalCompositeOperation = 'copy';
+  cx.drawImage(W.cv, 0, 0, w, cap - k, 0, k, w, cap - k);
+  cx.globalCompositeOperation = 'source-over';
+  const im = cx.createImageData(w, k);
+  for (let i = 0; i < k; i++) bhWfPaint(im.data, w, i, rows[rows.length - 1 - i].lobe);
+  cx.putImageData(im, 0, 0);
+  W.top = newest;
+  W.shifted = (W.shifted || 0) + 1;
+  return W;
+}
 function bhWfGeom() {
   const cv = $id('bh-wf'), w = cv.clientWidth, h = cv.clientHeight;
   return {cv, w, h, x0: 40, x1: w - 4, y0: 2, y1: h - BH_AX - 2};
@@ -32589,17 +32633,15 @@ function bhDrawWf() {
     c.fillStyle = '#707883'; c.font = '11px sans-serif'; c.textAlign = 'center';
     c.fillText(bhStatus && !bhStatus.on ? 'Recording is off' : 'Waiting for DoA frames…', (x0 + x1) / 2, (y0 + y1) / 2);
   } else {
-    // (made again only when a frame came or the size changed - not for a pointer move)
-    const iw = (x1 - x0) * (window.devicePixelRatio || 1), ik = `${bhLiveSub}:${rows[rows.length - 1].seq}:${n}:${Math.round(iw)}`;
-    if (bhWfImg.key !== ik) bhWfImg = {key: ik, img: bhImage(n, 360, iw, (i, k) => rows[rows.length - 1 - i].lobe[k], null)};
-    const off = bhWfImg.img;
+    // (only the new frames' rows painted - nothing for a pointer move)
+    const W = bhWfImage(rows, Math.max(1, Math.floor(y1 - y0)), (x1 - x0) * (window.devicePixelRatio || 1)), off = W.cv;
     c.imageSmoothingEnabled = false;
     // (bin k = the bearing k: half a bin left, as the histogram)
     const mw = x1 - x0, hb = 0.5 * mw / 360;
     c.save();
     c.beginPath(); c.rect(x0, y0, mw, n); c.clip();
-    c.drawImage(off, x0 - hb, y0, mw, n);
-    c.drawImage(off, x0 - hb + mw, y0, mw, n);
+    c.drawImage(off, 0, 0, W.w, n, x0 - hb, y0, mw, n);
+    c.drawImage(off, 0, 0, W.w, n, x0 - hb + mw, y0, mw, n);
     c.restore();
     // ages at the left
     const tn = rows[rows.length - 1].t;
@@ -32616,7 +32658,7 @@ function bhDrawWf() {
     }
     // the peak line (the same switch as the history's)
     if (bhUi.peak !== false) {
-      const pw = off.width, pts = new Array(n);
+      const pw = W.w, pts = new Array(n);
       for (let i = 0; i < n; i++) {
         const r = rows[rows.length - 1 - i];
         pts[i] = {i, k: r.pk, b: r.pk, x: x0 - hb + (bhPeakCol(r.pk, 360, pw) + 0.5) / pw * mw, y: y0 + i + 0.5};
