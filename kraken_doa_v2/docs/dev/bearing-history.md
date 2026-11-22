@@ -455,9 +455,12 @@ old DoA Recording box, or nothing).
   frame. Checked with a TEST build capped at 100,000: 172,800 rows -> 413
   with that text, 86,400 -> 200.
 - An aborted request (the page closed the strip, opened another log or
-  pressed Replay again) stops the export: the route's abort flag is shared
-  with the job (`export_stream(..., cancel)`), checked at every chunk - a
-  CSV of 172,800 rows aborted after 1 s: its temporary file gone 0.1 s later.
+  pressed Replay again) stops the export: the route's abort flag is the
+  job's `gone` (`export_stream(..., gone)`), checked at every step - a
+  waiting job leaves the queue, a running one ends with 499. On the merged
+  tree (bt-store aad0353): a CSV of 172,800 rows aborted after 1 s, its
+  temporary file gone 0.1 s later; thinning (`&max=`) and the read cap
+  unchanged by it.
 - A script that exercises (a)-(c) against a TEST build: the job's scratch
   `store/contract.sh` (2026-11-22).
 
@@ -777,10 +780,17 @@ old DoA Recording box, or nothing).
   recording, from the `brg_hist` status (`drRender`): Record (`BRG_HIST:`)
   with its state (Recording / Off / "Playback: paused" / Error), Since (the
   oldest row; the title says what the size limit deleted), Stored X of the
-  limit (`BRG_HIST_MB:`, editable), Rows every N s (`LOG_INTERVAL:`; what it
+  limit (`BRG_HIST_MB:`, editable; over it, the title says why: the 10
+  minutes before the newest row and the clock's last 10 minutes are never
+  deleted, so the store can exceed the limit by up to two 10-minute
+  windows), Rows every N s (`LOG_INTERVAL:`; 0 or less typed is not sent
+  and the box shows the interval in force; the receiver applies 0 / negative
+  from elsewhere as 1 s; one row per interval on a grid of due times; what it
   costs per VFO and day is in the box's `?`: 1 s ~25 MB, 0.1 s ~165 MB,
   every frame ~1.1 GB); a running LOG_START session of an older page or a
-  script ("Session: <file> · N rows" + Stop, its `err`); Export: Span (the
+  script ("Session: <file> · N rows" + Stop, its `err` - also "N rows
+  dropped: the file can't keep up (its medium is too slow)" from the capped
+  hand-off, while the session runs and after it); Export: Span (the
   Bearings graph's, the last 10 min / hour / day - the receiver's clock),
   VFO (every VFO or one track), Format (SQLite / Legacy CSV - `LOG_FORMAT:`,
   so it persists and every page shows it), a name (empty: from the span,
@@ -1409,4 +1419,41 @@ same TEST setup and shim:
   every frame and live with a session (104,187 = 104,187), the 560 MB store
   kept with its 2000 MB limit, the loop 6 ms at most on the slow medium,
   rotation, the clock jump, the startup gate.
+
+2026-11-23, the merged tree (bt-replay with bt-store aad0353 - one row per
+interval - and main da35b40), a full TEST build with the plugins; every
+suite of both workers rerun on it:
+
+- The page's suites (stage 1, stage 2, the review round, the transitions
+  table, the reviewer's scripts): as before. t_rpsync's strip check had the
+  VFO's frequency written into it (433.0500); D0 sat at 433.1000 in this run
+  and the strip said so - the check now reads the panel's VFO.
+- Abort on the merged tree (the route's flag is now the store's `gone`): a
+  CSV of 172,800 rows aborted after 1 s - its temporary file gone 0.1 s
+  later; a second Replay after an abandoned one 0.79 s (alone 0.78 s, the
+  long one 5.64 s). Thinning unchanged: track 1 at max 1000 -> every 87th,
+  994 rows, the burst's 2 rows kept; both tracks 994 + 994 in time order.
+  The page's thinned replay: hold 217.5 s, no playhead position without a
+  row; its strip now dates the span's end when it is on another day.
+- The box: "N rows dropped: the file can't keep up (its medium is too
+  slow)" shown while the session runs and after it; "Rows every" 0 typed is
+  not sent and the box shows the interval in force; LOG_INTERVAL:0 from a
+  script -> 1 s in the status and the box; the over-the-limit title names
+  the two 10-minute windows.
+- The store's suites (t_regress, t_bound_suite sff, t_limitA, t_sess_all,
+  t_startup, t_clock_all, t_n234 - N2 on the merged build only - and
+  t_pace): as on 95c7d3a / aad0353 - the every-frame drive 24,156 matched,
+  estimates 0.1-0.3 m apart; only the known -wal line of the legacy
+  sequence; the size limit at 1 s / 0.1 s / every frame (live + session
+  104,187 = 104,187; sff 38.3 of 20 MB: the kept windows); the clock cases
+  at 20.0 of 20 MB; dropped stream clients (the small export 0.10 s after
+  ten dropped, no temp file left); the stalled session file (RSS +37 MB,
+  8759 rows dropped, the file + dropped = the store's 23,076); damaged
+  intervals -> 1 s; rows per interval against the old logger +0.4 % (1 s),
+  +0.3 % (0.5 s), +2.0 % (0.1 s), 0 % (10 s, 60 s).
+- Compatibility: main's page on this receiver, this page on main's receiver
+  (da35b40): no errors, the box in its legacy form.
+- Palette: `tools/theme_palette.py --check` OK; the CSS's stray literals as
+  on main (98); the new canvas colours are tokens' hex values or data
+  colours (the peak line's magenta, the bearings strip's blue).
 
