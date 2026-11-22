@@ -414,7 +414,7 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .dr-state.on::before {content:'';width:7px;height:7px;border-radius:50%;background:var(--bad)}
 .dr-state .w {color:var(--warn-t)}
 .dr-state .e {color:var(--bad-t)}
-.dr-used {color:var(--t1);font-size:12px}
+.dr-used {color:var(--t1);font-size:12px;white-space:nowrap}
 .dr-sub {margin-top:8px;border-top:1px solid var(--l1);padding-top:2px}
 .dr-note {font-size:11.5px;color:var(--t3);line-height:1.45;margin:3px 0}
 .dr-note:empty {display:none}
@@ -2795,12 +2795,12 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
           <div class="ctrl-row">
             <label title="Space the recording takes on the receiver, of its size limit">Stored</label>
             <span id="dr-used" class="dr-used">&mdash;</span><span class="u">of</span>
-            <input type="number" id="dr-mb" min="20" max="100000" step="10" style="width:72px" aria-label="Size limit" title="Size limit (MB, 20 - 100000): past it the oldest rows go" onkeydown="if(event.key==='Enter')this.blur()" onchange="send('BRG_HIST_MB:' + this.value)">
+            <input type="number" id="dr-mb" min="20" max="100000" step="10" style="width:62px" aria-label="Size limit" title="Size limit (MB, 20 - 100000): past it the oldest rows go" onkeydown="if(event.key==='Enter')this.blur()" onchange="send('BRG_HIST_MB:' + this.value)">
             <span class="u">MB</span>
           </div>
           <div class="ctrl-row">
             <label title="How often a row is kept per VFO (1 ms - 60 s; shorter than a MUSIC frame: every frame)">Rows every</label>
-            <input type="number" id="dr-int" min="0.001" max="60" step="0.001" style="width:72px" aria-label="Row interval" title="1 ms - 60 s" onkeydown="if(event.key==='Enter')this.blur()" onchange="drSetInterval(this.value)">
+            <input type="number" id="dr-int" min="0.001" max="60" step="0.001" style="width:62px" aria-label="Row interval" title="1 ms - 60 s" onkeydown="if(event.key==='Enter')this.blur()" onchange="drSetInterval(this.value)">
             <span class="u">s</span>
           </div>
           <div class="dr-note" id="dr-log"></div>
