@@ -49,8 +49,9 @@
 // answer goes only to that page): BRG_HIST_Q (a histogram, binary type 10 sub
 // 1), BRG_HIST_AT (the lobe at a time, {"brg_hist_at":..}),
 // BRG_HIST_LIVE:<vfo|-1> (the waterfall's frames, binary type 10 sub 2).
-// Route: GET /bearing_history/export?t0=&t1=&track=&fmt= (a span's rows as a
-// legacy CSV / SQLite file, for the page's replay).
+// Route: GET /bearing_history/export?t0=&t1=&track=&fmt= with the header
+// X-Kraken-Export: 1 (a span's rows as a legacy CSV / SQLite file, for the
+// page's replay).
 
 #include "decimator_manager.hpp"
 #include "doa_logger.hpp"
@@ -156,12 +157,20 @@ struct SessionInfo {
     uint64_t bytes = 0, entries = 0;
     std::string err;
 };
-// from now on the stored rows (every VFO) go into doa_recordings/<name> too
-// (added to an existing file, as the logger did); false + *err: refused
+// the rows queued from now on (every VFO, by row number - not by the clock)
+// go into doa_recordings/<name> too (added to an existing file, as the logger
+// did). Never waits: the file is opened on the export thread, a session still
+// being finished is followed by this one. false + *err: refused (no name, CSV
+// onto SQLite, a file export's name, the store can't record)
 bool session_start(DoaFormat fmt, const std::string& name, std::string* err);
-// the rows up to now are written, the file closed (asynchronous)
+// the rows queued up to now are written, then the file closed (asynchronous;
+// SessionInfo::finishing until then)
 void session_stop();
 bool session_wait(int timeout_ms);         // true: no session busy (any more)
 SessionInfo session_info();
+// a session or a file export writes doa_recordings/<name> (LOG_DELETE refuses it)
+bool name_busy(const std::string& name);
+// the store can't write ("" = fine): the database can't be opened / the last write failed
+std::string store_error();
 
 }  // namespace bhist

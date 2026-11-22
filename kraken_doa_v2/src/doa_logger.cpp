@@ -313,11 +313,11 @@ void doa_spectrum_u8(const std::vector<double>& spectrum, std::vector<uint8_t>* 
 }
 
 DoaFileWriter::~DoaFileWriter() {
-    close();
+    close(nullptr);
 }
 
 bool DoaFileWriter::open(DoaFormat fmt, const std::string& path, std::string* err) {
-    close();
+    close(nullptr);
     fmt_ = fmt;
     path_ = path;
     auto fail = [&](const std::string& m) {
@@ -412,35 +412,52 @@ bool DoaFileWriter::open(DoaFormat fmt, const std::string& path, std::string* er
     return true;
 }
 
-void DoaFileWriter::close() {
+bool DoaFileWriter::close(std::string* err) {
     // Final durable flush so a clean Stop leaves a complete, self-contained file.
+    // Every step's result counts: a full disk must not end as a finished file.
+    bool ok = true;
+    auto fail = [&](const std::string& m) {
+        if (ok && err) *err = m;
+        ok = false;
+    };
     if (ins_) { sqlite3_finalize(ins_); ins_ = nullptr; }
     if (db_) {
         // Fold the WAL into the main DB and fsync, so the .sqlite is complete
         // on its own (closing the last connection also checkpoints, but be explicit).
-        sqlite3_exec(db_, "PRAGMA wal_checkpoint(TRUNCATE);", nullptr, nullptr, nullptr);
-        sqlite3_close(db_);
+        if (sqlite3_exec(db_, "PRAGMA wal_checkpoint(TRUNCATE);", nullptr, nullptr, nullptr) != SQLITE_OK)
+            fail(std::string("SQLite checkpoint failed: ") + sqlite3_errmsg(db_));
+        if (sqlite3_close(db_) != SQLITE_OK) {
+            fail(std::string("SQLite close failed: ") + sqlite3_errmsg(db_));
+            sqlite3_close_v2(db_);
+        }
         db_ = nullptr;
     }
     if (csv_) {
-        std::fflush(csv_);
-        ::fsync(::fileno(csv_));
-        std::fclose(csv_);
+        if (std::fflush(csv_) != 0) fail("CSV write failed (disk full?)");
+        if (::fsync(::fileno(csv_)) != 0) fail("CSV sync failed");
+        if (std::fclose(csv_) != 0) fail("CSV close failed");
         csv_ = nullptr;
     }
+    return ok;
 }
 
 // Force everything written so far all the way to the storage medium so a sudden
 // power loss can't discard it. CSV -> fsync the file; SQLite -> checkpoint the
 // WAL into the main DB (which fsyncs it) and truncate the WAL.
-void DoaFileWriter::sync() {
+bool DoaFileWriter::sync(std::string* err) {
     if (csv_) {
-        std::fflush(csv_);
-        ::fsync(::fileno(csv_));
+        if (std::fflush(csv_) != 0 || ::fsync(::fileno(csv_)) != 0) {
+            if (err) *err = "CSV write / sync failed (disk full?)";
+            return false;
+        }
     }
     if (db_) {
-        sqlite3_exec(db_, "PRAGMA wal_checkpoint(TRUNCATE);", nullptr, nullptr, nullptr);
+        if (sqlite3_exec(db_, "PRAGMA wal_checkpoint(TRUNCATE);", nullptr, nullptr, nullptr) != SQLITE_OK) {
+            if (err) *err = std::string("SQLite checkpoint failed: ") + sqlite3_errmsg(db_);
+            return false;
+        }
     }
+    return true;
 }
 
 bool DoaFileWriter::sqlite_row(const DoaRecord& rec, std::string* err) {
@@ -486,27 +503,34 @@ bool DoaFileWriter::write(const std::vector<DoaRecord>& recs, std::string* err) 
         for (const auto& r : recs) {
             std::string line = format_doa_csv_line(r);
             if (std::fputs(line.c_str(), csv_) == EOF) {
-                if (err) *err = "CSV write failed";
+                if (err) *err = "CSV write failed (disk full?)";
                 return false;
             }
         }
-        std::fflush(csv_);
+        if (std::fflush(csv_) != 0) {
+            if (err) *err = "CSV write failed (disk full?)";
+            return false;
+        }
         return true;
     }
 
     // SQLite: one transaction per call.
     if (!db_ || !ins_) return false;
-    char* e = nullptr;
-    sqlite3_exec(db_, "BEGIN", nullptr, nullptr, &e);
-    if (e) { sqlite3_free(e); e = nullptr; }
+    if (sqlite3_exec(db_, "BEGIN", nullptr, nullptr, nullptr) != SQLITE_OK) {
+        if (err) *err = std::string("SQLite BEGIN failed: ") + sqlite3_errmsg(db_);
+        return false;
+    }
 
     bool ok = true;
     for (const auto& r : recs) {
         if (!sqlite_row(r, err)) { ok = false; break; }
     }
 
-    sqlite3_exec(db_, ok ? "COMMIT" : "ROLLBACK", nullptr, nullptr, &e);
-    if (e) sqlite3_free(e);
+    if (ok && sqlite3_exec(db_, "COMMIT", nullptr, nullptr, nullptr) != SQLITE_OK) {
+        if (err) *err = std::string("SQLite COMMIT failed: ") + sqlite3_errmsg(db_);
+        ok = false;
+    }
+    if (!ok) sqlite3_exec(db_, "ROLLBACK", nullptr, nullptr, nullptr);
     return ok;
 }
 
@@ -636,13 +660,16 @@ void DoaLogger::appendStatusJson(std::string& out) const {
         const bool active = si.running || si.finishing;
         fname = active ? si.name : filename_;
         fmt = active ? si.fmt : format_;
-        // a refused start, else the session's own (a write failed)
-        err = !last_error_.empty() ? last_error_ : si.err;
+        // a refused start, else the session's own (a write failed), else the
+        // store's while it runs (its rows don't reach the file then)
+        err = !last_error_.empty() ? last_error_ : !si.err.empty() ? si.err : active ? bhist::store_error() : std::string();
     }
 
     out += "\"recording\":{";
     out += "\"running\":";
-    out += si.running ? "true" : "false";
+    // (true until the file is complete: an older page shows Stopped - and
+    // offers the file - only then, as the logger's synchronous stop() did)
+    out += si.running || si.finishing ? "true" : "false";
     out += ",\"format\":\"";
     out += doa_format_name(fmt);
     out += "\",\"file\":\"";

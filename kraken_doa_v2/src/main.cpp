@@ -361,7 +361,19 @@ int main(int argc, char* argv[]) {
     // Mobile DF on the map: DoA lobes + the transmitter heat map (coherent mode)
     rdfmap::start();
 
-    // Bearing history: every VFO's bearings over hours to days (bearing_history.sqlite)
+    // Bearing history: every VFO's bearings over hours to days (bearing_history.sqlite).
+    // Its persisted size limit, on / off and row interval first: the settings
+    // replay runs only once heimdall answers, and the size check must never
+    // trim with the default limit what a larger saved one keeps
+    for (const auto& c : SettingsStore::apply_commands()) {
+        if (c.rfind("BRG_HIST_MB:", 0) == 0) {
+            if (!bhist::set_max_mb(std::atof(c.c_str() + 12))) bhist::set_max_mb(bhist::DEFAULT_MB);
+        } else if (c.rfind("BRG_HIST:", 0) == 0) {
+            bhist::set_enabled(std::atoi(c.c_str() + 9) != 0);
+        } else if (c.rfind("LOG_INTERVAL:", 0) == 0) {
+            doa_logger.setIntervalSeconds(std::atof(c.c_str() + 13));
+        }
+    }
     bhist::start();
 
     // ✈ Array calibration from ADS-B aircraft (array_cal.json + the fit worker)

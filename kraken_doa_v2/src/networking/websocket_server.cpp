@@ -818,6 +818,15 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
                 res->writeStatus("401 Unauthorized")->end("Access token required");
                 return;
             }
+            // A custom header: a request from another site (an <img>, a form, a
+            // fetch without it) has none, and a cross-site fetch with it needs a
+            // CORS preflight this server never grants - so only a page of this
+            // receiver can start the (heavy) export. The Origin check above lets
+            // a request without Origin through, and there is no token by default.
+            if (req->getHeader("x-kraken-export") != "1") {
+                res->writeStatus("403 Forbidden")->end("X-Kraken-Export: 1 required");
+                return;
+            }
             const std::string t0(req->getQuery("t0")), t1(req->getQuery("t1")), fmt(req->getQuery("fmt"));
             std::string track(req->getQuery("track"));
             if (track.empty()) track = "-1";
