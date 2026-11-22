@@ -46,6 +46,7 @@
 #include <algorithm>
 #include <thread>
 #include <functional>
+#include <atomic>
 #include <memory>
 #include <vector>
 
@@ -836,7 +837,8 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
                 res->writeStatus("400 Bad Request")->end(err);
                 return;
             }
-            // &max=<rows>: at most that many (the replay's limit) - every k-th row of the span, k in X-Kraken-Every
+            // &max=<rows>: at most ~that many (the replay's limit) - of each k rows of a VFO's (per track) the one
+            // with the highest confidence, in time order; k in X-Kraken-Every. With track=-1 every track is thinned alike
             const std::string mx(req->getQuery("max"));
             if (!mx.empty()) {
                 const long long m = strtoll(mx.c_str(), nullptr, 10);
@@ -849,8 +851,9 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
             const std::string dl = "bearings_" + std::to_string(sp.t0_ms / 1000) + "-" + std::to_string(sp.t1_ms / 1000) +
                                    (sp.track >= 0 ? "_track" + std::to_string(sp.track) : std::string()) +
                                    (sp.fmt == DoaFormat::CSV ? ".csv" : ".sqlite");
-            auto aborted = std::make_shared<bool>(false);
-            res->onAborted([aborted]() { *aborted = true; });
+            // (shared with the export thread: an aborted request stops the export)
+            auto aborted = std::make_shared<std::atomic<bool>>(false);
+            res->onAborted([aborted]() { aborted->store(true); });
             const bool ok = bhist::export_stream(sp, [res, aborted, dl](int code, const std::string& path, int64_t rows, int64_t first, int64_t every) {
                 auto drop = [](const std::string& f) { std::error_code ec; std::filesystem::remove(f, ec); };
                 if (!loop) { if (code == 200) drop(path); return; }
@@ -871,7 +874,7 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
                     // remove an open file - the export thread sweeps it later
                     drop(path);
                 });
-            }, &err);
+            }, &err, aborted);
             if (!ok) res->writeStatus("503 Service Unavailable")->end(err);
         })
         .get("/voice_clip/*", [](auto* res, auto* req) {

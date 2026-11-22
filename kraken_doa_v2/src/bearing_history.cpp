@@ -1123,7 +1123,19 @@ struct Job {
     int phase = 0;                  // 0: seconds before recs_since (rebuilt from secs), 1: recs
     int64_t ct = 0, ctr = 0;        // the cursor: the (t, track) read last
     int64_t rows = 0, total = 0, first_s = 0;
-    int64_t every = 1, seq = 0;     // a stream thinned to Span::max_rows: every k-th row is written
+    // A stream thinned to Span::max_rows: one row of each k of a VFO's rows
+    // (per VFO and frequency, so every track keeps the same share), the one
+    // with the highest confidence (a burst wins over MUSIC frames on noise);
+    // the kept rows go out in time order (held until no open group can still
+    // give an earlier one)
+    struct ThinGroup {
+        int64_t n = 0, t0 = 0;      // rows in it, the first one's time
+        DoaRecord best;
+    };
+    int64_t every = 1;
+    std::map<int64_t, ThinGroup> thin;
+    std::vector<DoaRecord> held;     // kept, not yet written
+    std::shared_ptr<std::atomic<bool>> cancel;   // a stream nobody waits for any more
     std::string ant, sid;           // phase 0's antenna / station (as now)
     DoaFileWriter w;
 };
@@ -1437,6 +1449,7 @@ void sweep_streams(const std::string& keep, bool all) {
     for (const auto& f : old) std::filesystem::remove(f, ec);
 }
 
+void thin_rows(Job& j, std::vector<DoaRecord>* rows, bool last);
 // one step of the front job: true = more to do
 bool job_step() {
     Job* j = nullptr;
@@ -1456,6 +1469,7 @@ bool job_step() {
         return !e_jobs.empty();
     };
     if (!j->stream && g_exp_cancel.exchange(false)) return done(499, "cancelled");
+    if (j->stream && j->cancel && j->cancel->load()) return done(499, "the request was aborted");
     if (g_exp_stop.load()) return done(503, "the receiver is stopping");
     if (!g_rd.open()) return done(503, "the bearing history is not open");
     int64_t since_s, trimmed_s;
@@ -1483,7 +1497,7 @@ bool job_step() {
                 return done(410, "this span is no longer stored: the size limit deleted the history before " + utc_text(trimmed_s));
             return done(404, "no DoA rows in this span");
         }
-        // a replay that asked for at most max_rows: every k-th row (evenly over the span)
+        // a replay that asked for at most max_rows: one row of each k (thin_rows)
         if (j->stream && j->sp.max_rows > 0 && n > j->sp.max_rows) {
             j->every = (n + j->sp.max_rows - 1) / j->sp.max_rows;
             n = (n + j->every - 1) / j->every;
@@ -1534,15 +1548,8 @@ bool job_step() {
         got = g_rd.recs(j->sp.track, j->sp.t1_ms, &j->ct, &j->ctr, EXPORT_CHUNK, &rows);
     }
     if (got < 0) return done(500, std::string("read error: ") + sqlite3_errmsg(g_rd.db));
-    if (j->every > 1) {   // thinned: every k-th row read is kept
-        size_t k = 0;
-        for (size_t i = 0; i < rows.size(); i++)
-            if (j->seq++ % j->every == 0) {
-                if (k != i) rows[k] = std::move(rows[i]);
-                k++;
-            }
-        rows.erase(rows.begin() + static_cast<std::ptrdiff_t>(k), rows.end());
-    }
+    const bool last = j->phase == 1 && got < EXPORT_CHUNK;
+    if (j->every > 1) thin_rows(*j, &rows, last);
     if (!rows.empty()) {
         if (!j->first_s) j->first_s = rows.front().source_stamp_ms / 1000;
         std::string err;
@@ -1552,6 +1559,39 @@ bool job_step() {
     if (j->phase == 1 && got < EXPORT_CHUNK) return done(200, "");
     set_exp(*j, "running", "");
     return true;
+}
+
+// the thinning of a stream (Job::every > 1): rows in, the rows to write now out
+void thin_rows(Job& j, std::vector<DoaRecord>* rows, bool last) {
+    for (auto& r : *rows) {
+        // a track: the VFO and its frequency (5 kHz steps; the rebuilt rows of
+        // the old format are all "VFO 0" with their track's frequency)
+        const int64_t key = (static_cast<int64_t>(r.decimator_id) << 40) ^ static_cast<int64_t>(r.freq_hz / 5000);
+        auto& g = j.thin[key];
+        if (g.n == 0 || r.confidence > g.best.confidence) {
+            if (g.n == 0) g.t0 = r.source_stamp_ms;
+            g.best = std::move(r);
+        }
+        if (++g.n >= j.every) {
+            j.held.push_back(std::move(g.best));
+            g = Job::ThinGroup{};
+        }
+    }
+    rows->clear();
+    int64_t mark = INT64_MAX;   // no open group can give a row before this
+    for (auto it = j.thin.begin(); it != j.thin.end();) {
+        if (it->second.n == 0) { it = j.thin.erase(it); continue; }
+        if (last) j.held.push_back(std::move(it->second.best));
+        else mark = std::min(mark, it->second.t0);
+        ++it;
+    }
+    if (last) j.thin.clear();
+    std::stable_sort(j.held.begin(), j.held.end(),
+                     [](const DoaRecord& a, const DoaRecord& b) { return a.source_stamp_ms < b.source_stamp_ms; });
+    size_t k = 0;
+    while (k < j.held.size() && (last || j.held[k].source_stamp_ms < mark)) k++;
+    rows->assign(std::make_move_iterator(j.held.begin()), std::make_move_iterator(j.held.begin() + static_cast<std::ptrdiff_t>(k)));
+    j.held.erase(j.held.begin(), j.held.begin() + static_cast<std::ptrdiff_t>(k));
 }
 
 // the sessions: the worker's rows into their files, in order; true = more to do
@@ -1882,7 +1922,7 @@ void export_cancel() {
         if (!q->stream) g_exp_cancel = true;
 }
 
-bool export_stream(const Span& sp, StreamDone done, std::string* err) {
+bool export_stream(const Span& sp, StreamDone done, std::string* err, std::shared_ptr<std::atomic<bool>> cancel) {
     if (!g_running.load()) {
         if (err) *err = "the bearing history is not running";
         return false;
@@ -1901,6 +1941,7 @@ bool export_stream(const Span& sp, StreamDone done, std::string* err) {
     j->sp = sp;
     j->stream = true;
     j->done = std::move(done);
+    j->cancel = std::move(cancel);
     j->tmp = doa_recordings_dir() + "/bhx-" + std::to_string(j->id) + (sp.fmt == DoaFormat::CSV ? ".csv" : ".sqlite") + ".tmp";
     {
         std::lock_guard<std::mutex> lk(e_mu);
