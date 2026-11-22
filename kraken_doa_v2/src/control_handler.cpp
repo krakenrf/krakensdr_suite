@@ -3025,6 +3025,7 @@ void ControlHandler::apply_persisted_settings() {
     auto commands = SettingsStore::apply_commands();
     if (commands.empty()) {
         declog::settings_restored();
+        bhist::settings_restored();
         return;
     }
     cout << "Restoring " << commands.size() << " persisted setting(s)" << endl;
@@ -3037,4 +3038,6 @@ void ControlHandler::apply_persisted_settings() {
     g_replaying_settings.store(false);
     // the decoder log's retention pass waited for the stored Keep / Then compressed days
     declog::settings_restored();
+    bhist::settings_restored();   // the tuning is known: the bearing history may store
+
 }
