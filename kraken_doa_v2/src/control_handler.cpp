@@ -2880,10 +2880,13 @@ void ControlHandler::handle_message_impl(string_view message) {
         broadcast(build_log_list_json());  // final size reflected
     }
     else if (message.starts_with("LOG_INTERVAL:")) {
-        // (0 or less - a damaged saved value is written out as 0 - is the 1 s
-        // default: the interval drives the always-on store, not only a session)
+        // 0 or less: sent live, the fastest rate (the old receiver's clamp:
+        // every frame); from the saved settings (the replay, RESET_SETTINGS)
+        // the 1 s default - the file writes a damaged value out as 0, and the
+        // interval drives the always-on store, not only a session. A live 0 is
+        // saved as applied (0.001), so it stays the fastest after a restart.
         double sec = static_cast<double>(parse_float(message, 13));
-        if (!(sec > 0)) sec = 1.0;
+        if (!(sec > 0)) sec = g_replaying_settings.load() ? 1.0 : 0.001;
         sec = std::clamp(sec, 0.001, 60.0);  // the logger's clamp
         doa_logger.setIntervalSeconds(sec);
         set_applied("LOG_INTERVAL:", sec, 3);
