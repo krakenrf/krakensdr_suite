@@ -1452,7 +1452,10 @@ suite of both workers rerun on it:
   intervals -> 1 s; rows per interval against the old logger +0.4 % (1 s),
   +0.3 % (0.5 s), +2.0 % (0.1 s), 0 % (10 s, 60 s).
 - Compatibility: main's page on this receiver, this page on main's receiver
-  (da35b40): no errors, the box in its legacy form.
+  (93be402): no errors, the box in its legacy form. main 93be402 (the
+  Inmarsat decoders) merged after the round; on that tree the build with
+  every plugin, the transitions table, t_rpsync, the box, the dropped-rows /
+  interval / limit points, DST and main's page again.
 - Palette: `tools/theme_palette.py --check` OK; the CSS's stray literals as
   on main (98); the new canvas colours are tokens' hex values or data
   colours (the peak line's magenta, the bearings strip's blue).
