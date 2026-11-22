@@ -1164,11 +1164,14 @@ struct Job {
     // with the highest confidence (a burst wins over MUSIC frames on noise);
     // the kept rows go out in time order (held until no open group can still
     // give an earlier one)
+    // A group also closes at a gap in its rows longer than gap_ms (thin_rows), so
+    // rows far apart in time - two bursts hours apart - never compete; at most
+    // max_rows / 10 groups close early that way (each adds a row past max_rows)
     struct ThinGroup {
-        int64_t n = 0, t0 = 0;      // rows in it, the first one's time
+        int64_t n = 0, t0 = 0, tl = 0;   // rows in it, the first one's time, the last one's
         DoaRecord best;
     };
-    int64_t every = 1;
+    int64_t every = 1, gap_ms = 0, gap_left = 0;
     std::map<int64_t, ThinGroup> thin;
     std::vector<DoaRecord> held;     // kept, not yet written
     std::string ant, sid;           // phase 0's antenna / station (as now)
@@ -1557,6 +1560,10 @@ bool job_step() {
             j->every = (n + j->sp.max_rows - 1) / j->sp.max_rows;
             n = (n + j->every - 1) / j->every;
             j->total = n;
+            // the gap that closes a group: what a group spans when the rows come at the
+            // row interval (every x the interval), at least THIN_GAP_MIN_MS
+            j->gap_ms = std::max<int64_t>(THIN_GAP_MIN_MS, j->every * std::max(1, g_interval_ms.load()));
+            j->gap_left = j->sp.max_rows / 10;
         }
         if (j->stream && n > STREAM_MAX_ROWS)
             return done(413, std::to_string(n) + " rows: more than " + std::to_string(STREAM_MAX_ROWS) + " - choose a shorter span or one VFO");
@@ -1623,10 +1630,18 @@ void thin_rows(Job& j, std::vector<DoaRecord>* rows, bool last) {
         // the old format are all "VFO 0" with their track's frequency)
         const int64_t key = (static_cast<int64_t>(r.decimator_id) << 40) ^ static_cast<int64_t>(r.freq_hz / 5000);
         auto& g = j.thin[key];
+        const int64_t t = r.source_stamp_ms;
+        // a gap since the group's last row: the group ends there (its best row kept)
+        if (g.n > 0 && t - g.tl > j.gap_ms && j.gap_left > 0) {
+            j.gap_left--;
+            j.held.push_back(std::move(g.best));
+            g = Job::ThinGroup{};
+        }
         if (g.n == 0 || r.confidence > g.best.confidence) {
-            if (g.n == 0) g.t0 = r.source_stamp_ms;
+            if (g.n == 0) g.t0 = t;
             g.best = std::move(r);
         }
+        g.tl = std::max(g.tl, t);
         if (++g.n >= j.every) {
             j.held.push_back(std::move(g.best));
             g = Job::ThinGroup{};

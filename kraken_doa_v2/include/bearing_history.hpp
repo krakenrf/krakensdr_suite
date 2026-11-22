@@ -74,7 +74,12 @@ constexpr int64_t STREAM_MAX_ROWS = 400000; // rows one /bearing_history/export 
 // rows a thinned stream (&max=) may read: it reads the whole span to keep one of
 // each k - a long span would keep the export thread (and the replay waiting)
 // busy for minutes on a Pi (measured: bearing-history.md, (c'))
-constexpr int64_t STREAM_MAX_READ = 2000000;
+constexpr int64_t STREAM_MAX_READ = 2000000;   // (the page's BH_RP_MAX_READ: keep equal)
+// a thinning group closes at a gap in its rows longer than max(this, every x the row
+// interval) - what a group spans at the interval; this: the page's shortest hold of a
+// replay row (LR_HOLD) - so rows across a quiet stretch never compete and each side
+// keeps a row the page can show
+constexpr int64_t THIN_GAP_MIN_MS = 30000;
 
 // frame flags (stored per second, sent with the live rows)
 constexpr uint32_t F_POS = 1;              // the station's position is known
