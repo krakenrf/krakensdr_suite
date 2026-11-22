@@ -393,6 +393,9 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .bh-row > select {flex:1;min-width:0}
 .bh-row label {display:flex;align-items:center;gap:5px;white-space:nowrap;cursor:pointer}
 .bh-row .btn.sm .ic {font-size:13px}
+/* Replay over the receiver's read cap: looks off, keeps its title (the reason) - bhRpBtn */
+.bh-row .btn[aria-disabled="true"] {opacity:.45;cursor:default}
+.bh-row .btn[aria-disabled="true"]:hover {background:var(--l2);border-color:var(--l4)}
 .bh-box {background:var(--s2);border:1px solid var(--l1);border-radius:5px;padding:4px 6px;line-height:1.45}
 .bh-box:empty {display:none}
 .bh-box b {color:var(--t1);font-weight:600}
@@ -4328,6 +4331,11 @@ let decListMode = null;      // opMode the VFO cards were built for
 // colour (--warn-t2, the log replay's: a moment that is not live)
 let bhView = null, bhReady = false;
 const BH_MOMENT_COL = '#fdd89e';
+// every popover's popDismiss (BEARING HISTORY: Esc is Bearings' only when none is open)
+const popDismissAll = [];
+// Esc for Bearings (bhEscKey): the page's first keydown listener - added here, while the script
+// loads, before any other - so it sees what is open before any handler has closed it
+window.addEventListener('keydown', e => bhEscKey(e), true);
 let indepTuners = [];        // [{f: Hz, g: dB}] requested per tuner (0 / -999 = none)
 let selTuner = 0;            // pane the top-bar frequency digits + gain edit
 const panes = [];            // one per tuner, see panesBuild
@@ -5845,6 +5853,7 @@ function popPlace(pop, r, o) {
 // it when the popover opens (the window's size then). A press on a ? help-mode button never gets
 // here (pageTipInit stops it on window first), so a popover stays open to be explained.
 function popDismiss(o) {
+  popDismissAll.push(o);   // (bhEscOther: is a popover open)
   let win = '';
   document.addEventListener('pointerdown', e => {
     const b = o.btn();
@@ -16540,7 +16549,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
   let recordingRunning = false;
   let drMode = null;       // 'new' | 'legacy' | null: not known yet
   let drSysN = 0;          // system_status messages seen (the brg_hist status comes soon after connecting)
-  let drXHidden = 0;       // the export whose result this page closed (its id)
+  let drXHidden = '';      // the export whose result this page closed (drXKey: a restarted receiver numbers its exports from 1 again)
+  const drXKey = X => `${X.id}|${X.name}|${X.t0}`;
   let recFiles = [];        // [{name,size,mtime}] from LOG_LIST
   let recSelected = null;   // selected filename
 
@@ -17442,8 +17452,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     // the export: progress + Cancel, then its result (until closed here)
     const X = S.export;
     let xh = '';
-    if (X && X.id !== drXHidden) {
-      const x = `<button type="button" class="bh-x" onclick="drXHidden = ${X.id}; drRender()" aria-label="Close" title="Close">${icon('close')}</button>`;
+    if (X && drXKey(X) !== drXHidden) {
+      const x = `<button type="button" class="bh-x" onclick="drXHidden = this.dataset.k; drRender()" data-k="${escapeHtml(drXKey(X))}" aria-label="Close" title="Close">${icon('close')}</button>`;
       if (X.state === 'running')
         xh = `<div class="dr-row"><span><b>${escapeHtml(X.name || 'export')}</b> ${(X.rows | 0).toLocaleString()} of ${(X.total | 0).toLocaleString()} rows</span>` +
              `<button type="button" class="btn sm" onclick="send('BRG_HIST_EXPORT_CANCEL')">Cancel</button></div>` +
@@ -17486,7 +17496,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
       uiAlert({title: 'The name is taken', icon: 'doc', text: [{b: name}, ' is in the list already: choose another name.']});
       return;
     }
-    drXHidden = 0;
+    drXHidden = '';
     send(`BRG_HIST_EXPORT:${t0.toFixed(3)}:${t1.toFixed(3)}:${track}:${fmt}:${name}`);
     el.value = '';
   }
@@ -18287,10 +18297,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
         return;
       }
       if (e.key !== 'Escape') return;
-      const menu = $id('map-menu');
-      if (menu && menu.style.display !== 'none') e.preventDefault();   // (Esc taken: the menu)
       mapMenuClose();
-      if ((mapStSel || vsSel || plSel) && !mapObjDrag) { e.preventDefault(); mapSelectObj(null); mapDraw(); }
+      if ((mapStSel || vsSel || plSel) && !mapObjDrag) { mapSelectObj(null); mapDraw(); }
     });
     window.addEventListener('blur', mapMenuClose);
     mapUpdateControls();
@@ -29136,6 +29144,11 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
   function lrToggle(on) {
     lrOpen = on === undefined ? !lrOpen : !!on;
     if (!lrOpen) lrPlay(false);
+    if (!lrOpen && bhReady && bhRpFetch) {   // hidden while a Replay is fetched: the fetch stops (the receiver's export with it), nothing loads
+      bhRpCancel();
+      lrLoadSeq++;
+      lrLoadMsg = null;
+    }
     if (lrOpen && !mapIsOn()) mapToggle(true);
     else if (lrOpen && mapState.tab === 'doa') rpShow('map');
     lrRender();
@@ -29194,7 +29207,10 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     lrPlay(false);
     lrLoadMsg = {busy: `Reading ${name} (${formatBytes(buf.byteLength + (wal ? wal.byteLength : 0))})…`};
     lr = null;
-    lrToggle(true);
+    // (a history replay whose fetch ended after the map was hidden - the pane on MUSIC DoA or
+    // closed: loaded without bringing the map back; it shows when the map does)
+    if (src && src.quiet) { lrOpen = true; lrRender(); mapUpdateControls(); }
+    else lrToggle(true);
     bhOnReplay();
     const id = ++lrLoadSeq;
     lrLoadName = name;
@@ -30113,7 +30129,7 @@ function updateCalIndicator(phaseState, noiseOn, wideband, cooldownActive) {
     wbSheetLive();
     wbSheetSetRange(wbSheetRange);
   }
-  function wbSheetKey(e) { if (e.key === 'Escape') { e.preventDefault(); wbSheetClose(); } }
+  function wbSheetKey(e) { if (e.key === 'Escape') wbSheetClose(); }
   function wbSheetClose() {
     const bg = $id('wb-sheet-bg');
     if (!bg) return;
@@ -31271,7 +31287,7 @@ function pageTipInit() {
   W.addEventListener('keydown', e => {
     if (e.key !== 'Escape') return;
     if (helpMode) { helpModeSet(false); eat(e); }      // Esc only leaves help mode (a dialog stays open)
-    else if (tipFor) { tipHide(); e.preventDefault(); }   // (Esc taken: the tooltip)
+    else if (tipFor) tipHide();
   }, cap);
   // the anchor moved away under the fixed bubble
   W.addEventListener('scroll', e => {
@@ -32070,7 +32086,28 @@ function bhOnStatus(m) {
   drRender();   // (the DoA Recording box)
   bhReconcile();
 }
-function bhReconnect() { bhLiveSub = null; bhReconcile(); }
+// A reconnect - perhaps to a receiver that restarted (its frames numbered from 0
+// again, its exports from 1, nothing of the old connection's questions known):
+// the live frames start over (a new array: the waterfall's image is made again),
+// a question out on the old socket is asked again, the histogram too. What
+// stays: the history's answers (the store survives a restart; a new track there
+// clears them in bhReconcile), pins and a loaded replay (checked against the next
+// status: alive while their VFO is still on their track).
+function bhReconnect() {
+  bhLiveSub = null;
+  bhRows = []; bhRowsVfo = null;
+  const q = bhAtFly;
+  bhAtFly = null;
+  if (q) {
+    const ask = {vfo: q.vfo, track: q.track, t0: q.t0, t1: q.t1, b: q.b, key: q.key};
+    if (bhPinKey === q.key) bhAtPinQ = bhAtPinQ || ask;            // a click waiting for its answer
+    else if (bhHover && bhHover.key === q.key) bhAtWant = bhAtWant || ask;   // the pointer still there
+  }
+  bhAtLast = 0;
+  bhReconcile();
+  if (bhReady && bhShown() && opMode === 'coherent') bhQuery(0);
+  bhAtPump();
+}
 // --- the state's lifetime, in one place (bearing-history.md, "Transitions") ---
 // What the panel works on (its VFO and that VFO's track), the live frames'
 // subscription, the questions out, the pointer's moment, the pinned moment and
@@ -32258,6 +32295,7 @@ function bhOnBinary(v, buf) {
     }
     bhHist = H;
     bhDraw();
+    bhRpBtn();   // (Replay: the span's rows estimated again)
     return;
   }
   if (sub === 2) {
@@ -32268,7 +32306,8 @@ function bhOnBinary(v, buf) {
                conf: v.getFloat32(36, true), hdg: v.getFloat32(40, true), flags: v.getUint32(44, true),
                lat: v.getFloat64(48, true), lon: v.getFloat64(56, true), lobe: new Uint8Array(buf.slice(64, 64 + 360))};
     if (bhRows.length && Math.abs(bhRows[bhRows.length - 1].freq - r.freq) > 10000) bhRows = [];   // retuned
-    if (bhRows.length && r.seq <= bhRows[bhRows.length - 1].seq) return;
+    if (bhRows.length && r.seq < bhRows[bhRows.length - 1].seq) bhRows = [];   // numbered from 0 again: the receiver restarted
+    if (bhRows.length && r.seq === bhRows[bhRows.length - 1].seq) return;     // (the same frame twice)
     // the strongest bearing of the frame (the peak line): the argmax of the lobe drawn
     let best = -1;
     r.pk = 0;
@@ -32712,10 +32751,10 @@ function bhRenderSide() {
   let h = '';
   if (bhView) {
     const o = bhView, pin = o === bhPin, rp = o.src === 'replay';
-    const lead = rp ? `<b title="The replay's playhead: the map's replay and the DoA display show this row (Live closes the replay)">${icon('replay')} ${bhTime(o.t_ms / 1000, true, true)}</b>`
+    const lead = rp ? `<b title="The replay's playhead: the map's replay and the DoA display show this row (Live or Esc: the DoA display live again - the replay stays on the map; its × in the strip closes it)">${icon('replay')} ${bhTime(o.t_ms / 1000, true, true)}</b>`
                     : `<b${pin ? ' title="Pinned: it stays when the pointer leaves the plots"' : ''}>${pin ? icon('pin') + ' ' : ''}${bhTime(o.t_ms / 1000, true, true)}</b>`;
     h = `<div class="bh-reg">${lead}` +
-        `<button type="button" class="bh-x" onclick="bhCloseMoment()" title="${rp ? 'Close the replay: the live DoA again (Esc)' : 'Back to the live DoA (Esc)'}">${icon('close')}<span>Live</span></button></div>` +
+        `<button type="button" class="bh-x" onclick="bhCloseMoment()" title="${rp ? 'The live DoA again (Esc) - the replay stays on the map: Play or pointing at the graph shows it here again; its × in the strip closes it' : 'Back to the live DoA (Esc)'}">${icon('close')}<span>Live</span></button></div>` +
         (o.gap ? `D${o.vfo} · <span class="w">${rp ? 'No row of the replay here' : 'Nothing recorded'}</span>` :
         `D${o.vfo}${o.mhz ? ' ' + (+o.mhz).toFixed(4) + ' MHz' : ''} · ${!Number.isFinite(o.peak) ? 'no bearing' : o.north ? bhDeg(o.peak) : bhDeg(o.peak) + ' (array)'}` +
         (Number.isFinite(+o.conf) ? ` · conf ${(+o.conf).toFixed(2)}` : '') + (o.snr !== null && o.snr !== undefined ? ` · ${o.snr} dB` : '') +
@@ -32739,11 +32778,44 @@ function bhRenderSide() {
   }
   const st = $id('bh-store');
   if (st.dataset.html !== h) { st.dataset.html = h; st.innerHTML = h; }
+  bhRpBtn();
+}
+// Replay's button: off without a recording of this VFO; over the receiver's read
+// cap (an estimate of the span's stored rows, bhRpEstimate) it says so before the
+// press - aria-disabled, the reason in its title (a disabled button shows none)
+const BH_RP_TIP = 'Play the span the graph shows on the map, from the DoA recording (this VFO\'s frequency): the track, bearings, lobes, the heat map. The graph is then the replay\'s timeline';
+function bhRpBtn() {
   const rb = $id('bh-replay');
-  if (rb) {
-    rb.disabled = !bhStatus || bhStatus.interval_ms === undefined || !vs;
-    rb.classList.toggle('on', bhRpMine());
+  if (!rb) return;
+  const v = bhVfo(), vs = v !== null ? bhVfoStatus(v) : null;
+  rb.disabled = !bhStatus || bhStatus.interval_ms === undefined || !vs;
+  rb.classList.toggle('on', bhRpMine());
+  const n = rb.disabled ? null : bhRpEstimate();
+  const over = n !== null && n > BH_RP_MAX_READ;
+  rb.setAttribute('aria-disabled', over ? 'true' : 'false');
+  const t = over ? `Too long for a replay: about ${(Math.round(n / 1e5) / 10).toLocaleString()} million rows stored in this span - at most ` +
+                   `${(BH_RP_MAX_READ / 1e6).toLocaleString()} million are read. Zoom the graph in (the mouse wheel) or choose a shorter span` : BH_RP_TIP;
+  if (tipText(rb) !== t) rb.title = t;
+}
+// The rows a Replay of the span shown would make the receiver read (it refuses
+// more than STREAM_MAX_READ: 413): the seconds with frames in the histogram's
+// rows (each row's fraction with frames x its length) x the rows kept per second
+// - one per interval, at most one per MUSIC frame (the live waterfall's rate,
+// else ~70 a second). The interval is today's: a span recorded at another one is
+// misjudged - the 413 still says so after the press. null: not known yet.
+const BH_RP_MAX_READ = 2000000;   // = STREAM_MAX_READ (bearing_history.hpp)
+function bhRpEstimate() {
+  const v = bhVfo(), H = bhHist;
+  if (v === null || !H || H.vfo !== v || !H.rows || !bhStatus || !(bhStatus.interval_ms > 0)) return null;
+  const bin = (H.t1 - H.t0) / H.rows;
+  let s = 0;
+  for (let r = 0; r < H.rows; r++) s += H.on[r] / 255 * bin;
+  let fps = 0;
+  if (bhRowsVfo === v && bhRows.length > 20) {
+    const i = Math.max(0, bhRows.length - 200), a = bhRows[i], z = bhRows[bhRows.length - 1];
+    if (z.t - a.t > 2000) fps = (bhRows.length - 1 - i) * 1000 / (z.t - a.t);
   }
+  return Math.round(s * Math.min(1000 / bhStatus.interval_ms, fps > 0 ? fps : 70));
 }
 function bhSpanName(s) { return s >= 86400 ? (s / 86400).toFixed(s % 86400 ? 1 : 0) + ' days' : s >= 3600 ? (s / 3600).toFixed(s % 3600 ? 1 : 0) + ' h' : Math.round(s / 60) + ' min'; }
 // (the page's own dialog: asked about this VFO's track, sent only if the VFO
@@ -32916,14 +32988,31 @@ function bhCloseMoment() {
   return had;
 }
 function bhToast(t) { if (typeof pbNotice === 'function') pbNotice(t); }
-// something above the page that owns Esc (seen as the key comes in)
-let bhEscBusy = false;
+// Esc: one press, one effect, decided here. Every other part of the page that
+// does something on Esc keeps its own handler, unchanged; Bearings acts only when
+// none of them would act on this press - each one's condition as its handler
+// tests it (keep this list in step with them: bearing-history.md, "Esc"). Read
+// before any handler runs (bhEscKey is the page's first keydown listener), so the
+// order the others were added in does not matter.
 function bhEscOther() {
-  const shown = id => { const el = $id(id); return !!el && el.style.display !== 'none' && el.offsetParent !== null; };
-  return !!((typeof uiDlgCur !== 'undefined' && uiDlgCur) || document.body.classList.contains('help-mode') ||
-            (typeof tipFor !== 'undefined' && tipFor) || (typeof setDlgCfg !== 'undefined' && setDlgCfg) ||
-            shown('sf-dlg-bg') || shown('pw-dlg-bg') || shown('wb-sheet-bg') || (typeof driveOn !== 'undefined' && driveOn) ||
-            (typeof ddOpenSel !== 'undefined' && ddOpenSel));
+  const open = id => { const el = $id(id); return !!el && el.style.display !== 'none'; };
+  return !!(uiDlgCur ||                                        // the page's dialog (uiConfirm ...)
+            helpMode || tipFor ||                              // help mode, a tooltip (pageTipInit)
+            popDismissAll.some(o => o.btn()) ||                // a popover: View, bias tees, Layers, the decoders' menu, drive's Layers
+            sbBoxDragState ||                                  // a sidebar box pressed / dragged
+            ddOpenSel ||                                       // a select's list (dd)
+            open('map-menu') || ((mapStSel || vsSel || plSel) && !mapObjDrag) ||   // the map's menu, its selection
+            setDlgCfg ||                                       // Settings
+            sfPicking || (sfDlg && open('sf-dlg-bg')) ||       // saved frequencies: picking on the map, the editor
+            open('pw-dlg-bg') ||                               // restart / shut down
+            $id('wb-sheet-bg') ||                              // the wideband sheet
+            driveOn);                                          // drive mode: Esc leaves it
+}
+function bhEscKey(e) {
+  if (e.key !== 'Escape' || !bhReady || e.defaultPrevented) return;
+  const t = e.target;
+  if (t && t.closest && t.closest('input,textarea,select,[contenteditable]')) return;   // (a field's own Esc)
+  if (!bhEscOther()) bhCloseMoment();
 }
 
 // --- the replay of the span shown (⏯ LOG REPLAY's second source) -----------------
@@ -32935,7 +33024,8 @@ function bhEscOther() {
 // gives way to the replay's); pointing at the graph or the waterfall inside the
 // replay's span moves the playhead there (playing pauses), a click leaves it there
 // (and plays on if it played), leaving puts it back; Esc, the tag, Live: the
-// replay closes, live again.
+// DoA display live again - the replay stays loaded (Play, a seek, pointing at
+// the graph take the moment again); the strip's x closes it.
 // At most BH_RP_MAX_ROWS rows are loaded: a longer span (every MUSIC frame kept: ~70 rows a
 // second - 120,000 rows = ~29 min) comes thinned by the receiver to every k-th row (&max=,
 // X-Kraken-Every). Measured (x86 Chromium): 120,000 rows load in 3.4 s, the browser +335 MB at the
@@ -32966,6 +33056,7 @@ let bhRpBusy = false;
 function bhRpOpen() { return !!(lrReady && lr && lrOpen && lr.src && lr.src.kind === 'hist'); }
 function bhRpMine() { return bhRpOpen() && bhTrack !== null && lr.src.track === bhTrack; }
 async function bhReplay(refresh) {
+  if (!refresh && $id('bh-replay') && $id('bh-replay').getAttribute('aria-disabled') === 'true') return;   // (over the read cap: its title says why)
   let v = bhVfo(), vs = bhVfoStatus(v);
   if (refresh && bhRpOpen()) { v = lr.src.vfo; vs = {track: lr.src.track, mhz: lr.src.mhz}; }
   if (v === null || !vs || !bhStatus || bhStatus.interval_ms === undefined) {
@@ -33000,13 +33091,15 @@ async function bhReplay(refresh) {
     src.rows = +resp.headers.get('X-Kraken-Rows') || 0;
     src.every = +resp.headers.get('X-Kraken-Every') || 1;
     // (a receiver that does not thin - before &max= - sent all of them; thinned per track a
-    // few more than max can come: one partial group per track)
-    if (src.rows > BH_RP_MAX_ROWS + 1000) { lrFail(`${name}: ${src.rows.toLocaleString()} rows - at most ${BH_RP_MAX_ROWS.toLocaleString()} can be replayed here: a shorter span`); return; }
+    // few more than max can come: one partial group per track, and up to max / 10 groups
+    // closed early at a quiet stretch - bearing_history.cpp thin_rows)
+    if (src.rows > BH_RP_MAX_ROWS * 1.1 + 1000) { lrFail(`${name}: ${src.rows.toLocaleString()} rows - at most ${BH_RP_MAX_ROWS.toLocaleString()} can be replayed here: a shorter span`); return; }
     const buf = await resp.arrayBuffer();
     if (stale()) return;
     bhRpFetch = null;
     bhPin = null;   // (the playhead is the moment now)
     bhRpHold = true;
+    src.quiet = !(mapIsOn() && (opMode !== 'coherent' || mapState.tab !== 'doa'));   // the map hidden meanwhile
     lrLoadBuffer(name, buf, null, src);
   } catch (e) {
     if (!stale() && !(e && e.name === 'AbortError')) lrFail(`${name}: ${e && e.message ? e.message : e}`);
@@ -33088,7 +33181,7 @@ function bhApplyPolar() {
       tag = document.createElement('div');
       tag.id = 'bh-doa-tag-' + o.vfo;
       tag.className = 'bh-doa-tag';
-      tag.title = 'A past moment from Bearings (or its replay): click to go back to the live DoA (Esc)';
+      tag.title = 'A past moment from Bearings, or a replay\'s playhead: click for the live DoA again (Esc) - a replay stays on the map';
       tag.onclick = bhCloseMoment;
       const h4 = box.querySelector('h4');
       if (h4) h4.after(tag); else box.prepend(tag);
@@ -33311,16 +33404,7 @@ function bhWfUp(e) {
     cv.addEventListener('mousedown', e => { if (e.button === 1 || e.button === 2) e.preventDefault(); });
     cv.addEventListener('auxclick', e => e.preventDefault());
   }
-  // Esc: the innermost thing first - the page's dialogs (they stop it), help mode, a
-  // tooltip, Settings, the saved-frequency and power dialogs, a map selection or menu,
-  // drive mode (each takes it: preventDefault) - and only when none did, the moment:
-  // live again (bhCloseMoment). What was open when the key came is noted before any
-  // handler runs (window, capture), so a dialog that just closed doesn't count as "none"
-  window.addEventListener('keydown', e => { if (e.key === 'Escape') bhEscBusy = bhEscOther(); }, true);
-  document.addEventListener('keydown', e => {
-    if (e.key !== 'Escape' || e.defaultPrevented || bhEscBusy || e.target.closest('input,textarea,select,[contenteditable]')) return;
-    if (bhCloseMoment()) e.preventDefault();
-  });
+  // (Esc: bhEscKey, added in the globals block)
   if (typeof ResizeObserver === 'function') {
     let rows = 0;
     new ResizeObserver(() => {
