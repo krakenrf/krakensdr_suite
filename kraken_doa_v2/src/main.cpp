@@ -475,7 +475,7 @@ int main(int argc, char* argv[]) {
         incidents::save_now();
         nfloor::save_now();
         declog::stop();
-        doa_logger.stop();
+        doa_logger.stopAndWait(2000);   // the DoA Recording's last rows (bearing_history.hpp)
         rec::stop();              // the writer drops its backlog at once, then the final metadata
     }
 
@@ -491,9 +491,9 @@ int main(int argc, char* argv[]) {
     // join completes promptly).
     gps_client.stop();
 
-    // Stop the DoA logger: flush + close the open file before the decimators
-    // and station/scanner state it reads are torn down.
-    doa_logger.stop();
+    // A DoA Recording session: its last rows into its file, the file closed
+    // (the bearing history writes it; bhist::stop() below would finish it too)
+    doa_logger.stopAndWait(10000);
 
     // 📼 an IQ / audio recording is finished (its metadata written)
     rec::stop();

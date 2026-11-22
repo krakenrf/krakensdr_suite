@@ -113,7 +113,6 @@ struct Shared {
         rdf::Estimate est;
         std::string grid;                  // the last {"rdf_grid":..}
         uint64_t grid_ver = 0, sent_ver = 0;
-        uint64_t bh_sent = 0;              // the bearing-history selection's map sent instead (bearing_history.hpp)
         // talkers (tid != ""): talker_doa.hpp's view; lobe / peak = its latest
         // transmission (held = rotated with an old heading, not current)
         std::string label;
@@ -558,6 +557,8 @@ void sampler() {
                 if (!td || !td->active()) continue;
                 std::vector<tdoa::TalkerFrame> tframes;
                 td->update(mp, &tframes);
+                // (with the Digital squelch the VFO's DoA is published by update(): its DoA row, bearing_history.hpp)
+                bhist::music_frame(*dec);
                 disp[vfo_disp].pk = td->packet_stats();
                 // aircraft packets with their positions -> the array calibration
                 std::vector<tdoa::CalPacket> cps;
@@ -775,10 +776,11 @@ std::string grid_json(const char* name, const rdf::Grid* g) {
            ",\"data\":\"" + b64(r.data(), r.size()) + "\"}";
 }
 
-std::string build_grid(const Key& k, double freq, const rdf::Solver& s, const std::string& extra = "") {
+std::string build_grid(const Key& k, const EVfo& e) {
+    const rdf::Solver& s = e.solver;
     const rdf::Estimate& est = s.estimate();
     std::ostringstream o;
-    o << "{\"rdf_grid\":{\"vfo\":" << k.vfo << ",\"tid\":\"" << json_escape(k.tid) << "\",\"mhz\":" << num(freq / 1e6, 4) << extra << ",\"records\":"
+    o << "{\"rdf_grid\":{\"vfo\":" << k.vfo << ",\"tid\":\"" << json_escape(k.tid) << "\",\"mhz\":" << num(e.freq / 1e6, 4) << ",\"records\":"
       << s.records().size() << ",\"range_km\":" << num(s.range_km(), 1) << ",\"nats\":" << num(NATS_RANGE, 0) << ","
       << grid_json("coarse", s.coarse()) << "," << grid_json("fine", s.fine()) << ",\"est\":";
     if (est.valid)
@@ -943,7 +945,7 @@ void engine() {
             if (!e || !e->dirty || t - e->built_ms < 2000) continue;
             e->dirty = false;
             e->built_ms = t;
-            std::string msg = build_grid(k, e->freq, e->solver);
+            std::string msg = build_grid(k, *e);
             std::lock_guard<std::mutex> lk(SH().mu);
             auto vit = SH().v.find(k);
             if (vit == SH().v.end()) continue;   // gone meanwhile (its REMOVE is queued)
@@ -978,12 +980,6 @@ void stop() {
 }
 
 void set_enabled(bool on) { g_enabled = on; }
-
-double range_km() { return g_range_km.load(); }
-
-std::string grid_message(int vfo, const std::string& tid, double freq_hz, const rdf::Solver& s, const std::string& extra) {
-    return build_grid(Key{vfo, tid}, freq_hz, s, extra);
-}
 
 void set_sandbox(bool on) { push({on ? Job::SANDBOX_ON : Job::SANDBOX_OFF, {}, 0, {}}); }
 
@@ -1115,24 +1111,6 @@ std::vector<std::string> grid_messages() {
     std::lock_guard<std::mutex> lk(S.mu);
     std::vector<std::string> out;
     for (auto& [k, v] : S.v) {
-        if (k.tid.empty()) {
-            // a bearing-history selection on the VFO: the heat map of only its
-            // seconds instead (bearing_history.hpp); cleared: the live one again
-            std::string sm;
-            uint64_t sv = 0;
-            if (bhist::selection_grid(k.vfo, &sm, &sv)) {
-                if (!sm.empty() && (S.full || v.bh_sent != sv)) {
-                    out.push_back(std::move(sm));
-                    v.bh_sent = sv;
-                }
-                continue;
-            }
-            if (v.bh_sent) {
-                v.bh_sent = 0;
-                if (v.grid.empty()) out.push_back(build_grid(k, v.mhz * 1e6, rdf::Solver(rdf::Options{}, g_range_km.load(), 256)));
-                else v.sent_ver = v.grid_ver - 1;
-            }
-        }
         if (v.grid.empty()) continue;
         if (S.full || v.sent_ver != v.grid_ver) {
             out.push_back(v.grid);
