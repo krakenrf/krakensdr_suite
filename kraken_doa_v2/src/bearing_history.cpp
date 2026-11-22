@@ -1499,6 +1499,9 @@ bool job_step() {
                 return done(410, "this span is no longer stored: the size limit deleted the history before " + utc_text(trimmed_s));
             return done(404, "no DoA rows in this span");
         }
+        if (j->stream && j->sp.max_rows > 0 && n > STREAM_MAX_READ)
+            return done(413, std::to_string(n) + " rows in this span: more than " + std::to_string(STREAM_MAX_READ) +
+                             " are not read for a replay - choose a shorter span");
         // a replay that asked for at most max_rows: one row of each k (thin_rows)
         if (j->stream && j->sp.max_rows > 0 && n > j->sp.max_rows) {
             j->every = (n + j->sp.max_rows - 1) / j->sp.max_rows;

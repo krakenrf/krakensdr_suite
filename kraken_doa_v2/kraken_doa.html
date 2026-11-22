@@ -32949,7 +32949,7 @@ function bhExportWhy(status, text) {
          status === 403 ? 'refused by the receiver' + (t ? ' (' + t + ')' : '') :
          status === 404 ? 'nothing recorded in this span' :
          status === 410 ? (t || 'this span is no longer stored: the size limit deleted it') :
-         status === 413 ? (t || 'too many rows: a shorter span') :
+         status === 413 ? (t ? t + ' (zoom the graph in: the mouse wheel)' : 'too many rows: zoom the graph in (the mouse wheel)') :
          status === 429 || status === 503 ? 'the receiver is busy preparing other replays or exports - try again in a moment' + (t ? ' (' + t + ')' : '') :
          status === 507 ? (t || 'not enough free disk space on the receiver') :
          (t || 'HTTP ' + status);

@@ -71,6 +71,10 @@ constexpr double CLAIM_HZ = 5000;          // a frequency within this of a track
 constexpr size_t LIVE_ROWS = 1200;         // frames kept per VFO for the live waterfall
 constexpr double DEFAULT_MB = 500, MIN_MB = 20, MAX_MB = 100000;
 constexpr int64_t STREAM_MAX_ROWS = 400000; // rows one /bearing_history/export request may carry
+// rows a thinned stream (&max=) may read: it reads the whole span to keep one of
+// each k - a long span would keep the export thread (and the replay waiting)
+// busy for minutes on a Pi (measured: bearing-history.md, (c'))
+constexpr int64_t STREAM_MAX_READ = 2000000;
 
 // frame flags (stored per second, sent with the live rows)
 constexpr uint32_t F_POS = 1;              // the station's position is known
