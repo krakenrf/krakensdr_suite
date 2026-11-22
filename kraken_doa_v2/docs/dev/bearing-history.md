@@ -142,7 +142,9 @@ then:
     their VFO and frequency like the seconds.
   - `meta`: format (2), recs_since (the first second with legacy rows: the
     file's creation, or when a format-1 file was first opened by this
-    program), trimmed_s (the size limit deleted everything before it).
+    program), trimmed_s (after the size limit deleted: nothing before it is
+    stored), recent (the last 600 seconds written, in recording order:
+    runs "a:b,a:b" - what the size limit never deletes).
 - Written by the worker thread in one transaction every 5 s (a second is
   closed 1.5 s after its end; the legacy rows need no closing; the timers
   run on the steady clock - a wall-clock jump stops no flush). Every
@@ -152,25 +154,50 @@ then:
   write, and is the running session's `recording.error`.
 - The size limit (`BRG_HIST_MB`, default 500, 20-100000, persisted) is
   checked every 60 s against the USED pages ((page_count - freelist_count) x
-  page_size). The rule (2026-11-22, after a review found the old one wiping
-  the whole store): past the limit the oldest data goes first - seconds and
-  legacy rows while they reach back more than 2 h (an hour at a time, less
-  where the rows are dense: about what the excess needs, at least 10
-  s), then minutes older than the oldest second (a day at a time),
-  then seconds, rows and minutes (10 minutes at a time, or less) - but
-  never anything of the last 10 minutes before the NEWEST STORED second,
-  nor of the clock's last 10 minutes: the history shrinks from its old end
-  (by timestamp) only, `trimmed` is never later than the newest stored
-  second - 10 min, and the store can exceed its limit only by what those 10
-  minutes add (every frame x 6 VFOs: ~48 MB in 10 min - a 20 MB limit then
-  holds them at ~38 MB; twice that after the clock went back, below). "2 h"
-  and "10 min" are measured from the newest stored second, not from the
-  wall clock: once the clock went back past the stored data nothing was
-  "older than now - 10 min" and the limit stopped working (a second review,
-  2026-11-22: 21.9 MB against 20 for good after a 2-day jump back); after a
-  jump forward it would have protected nothing. The old rule cut at "the
-  oldest minute + a day" once the seconds were < 2 h old: every row went
-  and `trimmed` lay a day ahead. SQLite reuses the freed
+  page_size). The rule is `bearing_trim.cpp` (third version, 2026-11-23: the
+  first wiped the whole store, the second trusted the newest stored
+  timestamp, and one row stamped 10 years ahead made the last 2 h of seconds
+  go before days-old minutes and protected itself for good). Timestamps
+  can't be trusted, so "the newest data" is the data RECORDED last:
+  - Protected: every second, row and minute of the last 600 distinct
+    seconds written (seconds and rows; a second written again moves to the
+    end), in recording order - `recent` in the worker, stored in `meta` with
+    each flush, so a restart keeps it; a store from before seeds it once
+    with the 10 minutes up to its newest second the clock can place. A
+    minute is protected when it holds a protected second.
+  - Over the limit, until under it, each step deleting about what the excess
+    needs (at least 10 s of stamps, and at least the oldest row of its
+    class): (1) what is stamped later than now + 10 min - written while the
+    clock was ahead; it can't be placed in time - oldest stamp first; (2)
+    seconds and rows more than 2 h older than the newest second NOT in the
+    future (an hour at a time or less); (3) minutes older than the oldest
+    second (a day at a time or less); (4) seconds, rows and minutes
+    together, oldest first (10 minutes at a time or less).
+  - Invariants, for any contents and any clock (the randomized test,
+    t/trim_fuzz.cpp in the job's scratch, checks each after every trim):
+    (a) after a check the store is within its limit, or only protected data
+    is left - the overshoot is at most the protected data: 600 s of what is
+    recorded (every frame x 6 VFOs: ~48 MB; 1 s x 12 VFOs: ~2 MB); (b) a
+    step always deletes something while something is deletable; (c) the
+    600 seconds recorded last are never deleted; (d) among stamps the clock
+    can place, older goes first, and seconds more than 2 h old go before
+    minutes, minutes before younger seconds; (e) a few absurd stamps (far
+    ahead: step 1; far back, before 1970 too: they are the oldest) neither
+    protect themselves past 600 s of recording nor change what happens to
+    the rest; (f) `trimmed` is the oldest second or row left - never later
+    than the clock (readers clamp it too: the clock may go back between two
+    checks), never claiming that stored data is gone; 0 = no claim (nothing
+    deleted yet, or that second is at or before 1970); (g) the histogram
+    queries and an export of the span recorded last read every row.
+  - Why recording order and not timestamps: after a jump back the rows
+    recorded since carry older stamps than the data before the jump, and
+    after the clock was ahead the old rows carry later ones - by timestamp
+    either would be "the newest" wrongly. The order needs no clock: it is
+    the order the worker writes. A step's `DELETE` filters the protected
+    seconds out (`NOT (t >= a AND t < b+1)` per run of seconds, only the
+    runs within the step's span); the oldest-row queries walk the
+    `(t, track)` key and stop at the first unprotected row.
+  SQLite reuses the freed
   pages, so the file stays at about the limit (+ the WAL, checkpointed at
   1000 pages, capped at 4 MB). Nothing is trimmed before the persisted limit
   is known: main applies `BRG_HIST_MB:` (and `BRG_HIST:`, `LOG_INTERVAL:`)
@@ -180,12 +207,12 @@ then:
 - The wall clock (no RTC on a Pi: it can be behind at boot; NTP / GPS /
   a hand correction move it either way). The store keys everything by it;
   what each use does when it jumps:
-  - The size limit: by the newest stored second (above). After a jump
-    back, rows recorded since carry the earlier times, so they count as
-    older than the data before the jump and go first when the store is over
-    its limit - except the clock's last 10 minutes; after a jump forward the
-    old data is older than 2 h and goes from its old end, the newest 10
-    minutes (the new ones) kept.
+  - The size limit: by recording order (above). After a jump back the
+    data from before it lies in the clock's future and goes first, oldest
+    stamp first, the last 600 seconds recorded kept (those since the jump);
+    after a jump forward the old data is older than 2 h and goes from its
+    old end; rows written while the clock was ahead (then corrected) go
+    first once 600 more seconds were recorded.
   - Seconds / minutes: a second is keyed by its time. After a jump back
     over stored seconds a repeated second is replaced (INSERT OR REPLACE:
     the newer recording wins) and a repeated minute's histogram adds both;
@@ -222,11 +249,14 @@ then:
 
 - The row interval (`LOG_INTERVAL:`, 0.001-60 s, default 1, persisted -
   the logger's setting and clamp; `bhist::set_interval_ms`): applies to the
-  legacy rows only. A missing, damaged (the settings file writes a
-  non-number as 0) or non-positive value is the 1 s default - at startup
-  and through the replay / a command (`LOG_INTERVAL:0` used to mean 1 ms:
-  now that it drives the always-on store, it would write ~1 GB per VFO and
-  day). The per-second history (graph, waterfall, the histogram
+  legacy rows only. Sent live, 0 or less (or below 1 ms) is the fastest
+  rate - every frame, the old receiver's clamp (D4) - and is saved as
+  applied, `0.001`, so it stays the fastest after a restart. Only a SAVED
+  value that is missing, damaged (the settings file writes a non-number as
+  0) or non-positive is the 1 s default: main's reading at startup (before
+  heimdall answers) and the settings replay / RESET_SETTINGS
+  (`g_replaying_settings`) - a damaged file must not turn the always-on
+  store to every frame (~1 GB per VFO and day). The per-second history (graph, waterfall, the histogram
   queries) is the same at any interval. Shorter than the frame time = every
   frame (~70 rows/s per VFO with heimdall's packets) - the logger's "every
   MUSIC frame", kept although it is ~70x the storage of 1 s (see Cost): it
@@ -268,7 +298,9 @@ then:
     for a replay goes before a long file export. A client that goes away
     (uWS onAborted: a reload, a retry, a closed tab) ends its export at the
     next step of 500 rows - halfway or still waiting - and frees its place
-    (499 internally, the temp file removed). Only a page of this
+    (499 internally, the temp file removed; one log line - also for a
+    stream that ends with a read / write error - at most one a minute, the
+    rest counted in the next). Only a page of this
     receiver can ask: the request must carry `X-Kraken-Export: 1` (403
     otherwise) - another site's `<img>` / form / plain fetch has no such
     header, and its fetch with one needs a CORS preflight this server never
@@ -389,10 +421,11 @@ before 2026-11-22 has none of it (no `interval_ms` in `brg_hist`: show the
 old DoA Recording box, or nothing).
 
 - (a) Recording status: `brg_hist.on` (recording; `BRG_HIST:0|1`),
-  `interval_ms` (`LOG_INTERVAL:<s>`, 0.001-60), `bytes` used of `mb` MB
+  `interval_ms` (`LOG_INTERVAL:<s>`, 0.001-60; a live 0 or less: 0.001), `bytes` used of `mb` MB
   (`BRG_HIST_MB:<MB>`, 20-100000), `file` the file's size, `oldest` the
   first stored second, `since` (rows before it are rebuilt, see above),
-  `trimmed` (never later than now - 10 min), `sandbox` (a playback: nothing
+  `trimmed` (0, or nothing before it is stored: the oldest second left after
+  the size limit deleted - never later than `now`), `sandbox` (a playback: nothing
   stored), `err` (the store could not open its file, or its last write
   failed: "cannot write ..."). The legacy session, if one runs: `log` (and
   `system_status.recording`, whose `running` stays true until the file is
@@ -1512,3 +1545,66 @@ suite of both workers rerun on it:
   on main (98); the new canvas colours are tokens' hex values or data
   colours (the peak line's magenta, the bearings strip's blue).
 
+
+2026-11-23, a third review (one hole in the size limit, three small
+things), the same TEST setup and shim:
+
+- The size limit by recording order (`bearing_trim.cpp`, above). The
+  randomized test (t/trim_fuzz.cpp, seed 20261123): 5,000 random stores -
+  old seconds / rows over up to 4 h and minutes over up to 5 days, 0-3
+  absurd stamps (a day to 20 years ahead, 1970-2001, before 1970, 2096+),
+  then 30-1800 s of recording with 0-3 clock jumps either way (2 s to 30
+  years, a quarter with "ahead, then corrected"), 1-12 tracks, 0.1 / 1 /
+  10 s rows, limits from 8 KB to twice the store, a restart (`recent` from
+  its stored text) with the clock 3 days back to 1 h ahead - 22,258 trims,
+  each run to its fixed point and checked for (a)-(g): no failure (72,323
+  steps, 13.0 M rows deleted; 13,441 trims ended over the limit with only
+  protected data, at most 2.15 MB over; the slowest trim 144 ms). Six
+  mutants of the rule (the old reference with future stamps, protection
+  off, future data not first, `trimmed` not clamped, minutes before the
+  2 h rule, the 2 h cut uncapped) each fail it within 300 cases.
+- The reviewer's two runs as fixed cases: 3 h x 12 tracks of seconds and
+  rows + 3 days of minutes (70 MB here): at 40 MB the seconds stay back to
+  2.00 h and the minutes to 19.4 h, with and without one row 10 years
+  ahead (that row deleted first); at 30 MB 1.67 / 1.66 h, again the same
+  with and without. The clock 2 days back past the data: `trimmed` = the
+  first row recorded since (24 s before the clock), those 24 rows kept;
+  2 more days back with nothing recorded: `trimmed` = the clock.
+- Live (t_clock_all, 1.8 h x 12 VFOs, 20 MB, 75 s after the jump): back
+  10 min 20.0 MB, `trimmed` 92 min before the clock; back 3 h / 2 days:
+  20.0 MB, the rows since the jump and the newest stored 10 min kept,
+  `trimmed` 78-79 s before the clock (was 79 min AHEAD of it); forward
+  2 days: the newest (the new rows) kept, `trimmed` 49.7 h back; back 2
+  days + 4 min of every frame x 3 VFOs: 19.9 MB, the 52,415 rows of the
+  present kept, the data from before the jump going first; forward again:
+  19.9 MB; a start 1 day behind the data: 20.0 MB, the newest stored 10 min
+  (7,212 rows) kept, `trimmed` 94 s before the clock. Every histogram and
+  both "newest" exports answered.
+- `LOG_INTERVAL`: live 0 / -1 / 0.0001 / "abc" -> 1 ms (every frame); 2 ->
+  2000 ms; a live 0 is saved as 0.001 and a restart keeps 1 ms. Saved
+  null / "abc" / -5 / 0 -> 1000 ms after the replay and, with no heimdall
+  (no replay: main's reading only), at startup; saved 0.001 -> 1 ms, 0.25
+  -> 250 ms in both.
+- A dropped stream: 11 dropped clients gave one line ("a stream export
+  ended (499) after 15500 rows: the client went away"), a second round a
+  minute later one more with the count of those not logged; the build
+  before logged none.
+- The rest of the suite on the final build: t_regress (the every-frame
+  drive 24,159 / 24,159 rows matched, replays 0.1-0.3 m from the logger's
+  estimate; legacy sequence - only the known -wal artefact of the test's
+  reader -, scenes, power, restart + replay, contract, 8081, web mapper,
+  older pages, the real copy's migration - `recent` seeded with its newest
+  589 s + the live ones -, the size limit at 1 s / 0.1 s / every frame,
+  live with a session: 104,187 = 104,187), sff (every frame x 6 VFOs at
+  20 MB: 40.6 MB - the 600 seconds recorded last, 647 s of clock with the
+  start's gap), t_limitA (the 560 MB store kept with its 2000 MB limit,
+  with and without heimdall, across a restart), t_sess_all (the loop 6 ms
+  at most on the slow medium; rotation; clock jump; LOG_INTERVAL:60;
+  BRG_HIST:0 refused during a session), t_startup, N2 / N3 / N4, and the
+  pacing against the old logger:
+1 s (237 s window): logger 236 rows, store 237 (1.0000 s a row); 0.5 s
+  (177 s): 353 / 354 (0.5000); 0.1 s (177 s): 1,736 / 1,771 (0.0999); 10 s
+  (280 s): 28 / 28; 60 s (480 s): 8 / 8 - as after the grid.
+- Not run: the MinGW / zig syntax checks (neither is installed here;
+  `clang++ -fsyntax-only` on bearing_trim.cpp is clean, and it uses no
+  `long`), a Pi.

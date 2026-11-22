@@ -176,8 +176,8 @@ absence as "not available".
 | Command | Meaning |
 |---|---|
 | `BRG_HIST:<0\|1>` | Record (default 1, persisted). `0` is refused while a `LOG_START` session runs. |
-| `BRG_HIST_MB:<MB>` | Size limit of the store, 20-100000 (default 500, persisted): past it the oldest data goes first, never the 10 minutes before the newest stored second nor the clock's last 10 minutes (the store can exceed the limit by what those add), whatever the wall clock does. |
-| `LOG_INTERVAL:<s>` | The row interval of the stored DoA rows, 0.001-60 s (default 1, persisted; 0 or less = 1 s): one row per VFO and interval (the first MUSIC frame at or after each interval's due time, as the old logger wrote them) - shorter than the frame time = every frame. (The per-second history is not affected.) |
+| `BRG_HIST_MB:<MB>` | Size limit of the store, 20-100000 (default 500, persisted): past it data stamped more than 10 min ahead of the clock goes first, then the oldest (2 h of seconds after the older minutes); never the last 600 seconds recorded (by recording order, not by timestamp - the store can exceed the limit by what those add), whatever the wall clock does. |
+| `LOG_INTERVAL:<s>` | The row interval of the stored DoA rows, 0.001-60 s (default 1, persisted; 0 or less or below 0.001 = 0.001, the fastest - saved as 0.001; only a damaged or non-positive value in the settings file means 1 s): one row per VFO and interval (the first MUSIC frame at or after each interval's due time, as the old logger wrote them) - shorter than the frame time = every frame. (The per-second history is not affected.) |
 | `BRG_HIST_EXPORT:<t0>:<t1>:<track\|-1>:<csv\|sqlite>:<name>` | Write the stored rows of `[t0, t1)` (epoch s, decimals allowed) of one track (`vfos[].track` of the status) or of every VFO (`-1`) into `doa_recordings/<name>` in a legacy format (below). A new file only (an existing name is refused), one export at a time; progress and the result in the status' `export`, the recordings list (`log_list`) is sent again when it is there. |
 | `BRG_HIST_EXPORT_CANCEL` | Stop the running file export (its partial file is removed; `export.state` = `cancelled`). |
 | `BRG_HIST_DELETE:<vfo\|-1>` | Delete the history of the VFO's frequency (-1: everything), its rows too. Refused during a playback. |
@@ -484,8 +484,9 @@ Delivered on the always-on control channel:
   receiver's clock): `mb` the limit, `bytes` used, `file` the file's size,
   `oldest` its first second, `interval_ms` the row interval, `since` the first
   second with stored DoA rows (before: rebuilt), `err` (the store can't open
-  its file, or its last write failed), `trimmed` (0 or the epoch s
-  before which the size limit deleted everything), `export` (null or the last
+  its file, or its last write failed), `trimmed` (0, or after the
+  size limit deleted: the epoch s before which nothing is stored - never later
+  than `now`), `export` (null or the last
   file export: `{id, state: running|done|error|cancelled, name, fmt, t0, t1,
   track, rows, total, pct, bytes, first, err}`), `log` (the LOG_START
   session: `{running, finishing, file, fmt, t0, t1, entries, bytes, err}`).
