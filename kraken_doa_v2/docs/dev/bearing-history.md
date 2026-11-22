@@ -915,3 +915,68 @@ fake heimdall and gpsd of the first round; scratch tests, not committed):
   publish path (`publishFromCovariance` -> the sampler's `music_frame()`:
   built, not exercised - no decoder confirming packets in the scenes),
   days of real operation (the 24 h was generated from real rows).
+
+2026-11-22, stage 2 (the page and the store merged; the replay of a span,
+the graph as its timeline, the DoA Recording box, `&max=`): TEST build of
+the merged tree (ports 2968x / 2969x), the fake heimdall's fixed A / B scene
+and its drive scene (2 laps of the 800 m circle at 15 m/s), headless
+Chromium with real mouse / touch / key events; scratch tests not committed.
+
+- The STORE contract script (status, interval, exports to files, the
+  refusals, the stream as CSV / SQLite, 404 / 400): as described above.
+  `&max=`: a 1.5 h every-frame span of 347,000 rows -> `X-Kraken-Every: 3`,
+  115,751 rows; `max=5` -> 400.
+- Replay of the graph's span (A / B, 10 min, a real click on Replay): 5,548
+  rows; the strip "History D0 433.0500 MHz · from the DoA recording · ...";
+  the DoA tag with the replay icon. A click on a B row of the graph -> the
+  replay's playhead at that time (0.00001 s off; a pixel row is 1.9 s), the
+  playhead drawn there (within 1.5 px), the DoA display = the replay row
+  (200.2 deg); no `BRG_HIST_AT` while the replay is open; pointing at an A
+  row moves the playhead, leaving puts it back (to the ms); Play at 10x for
+  2 s -> 20 s on, the graph's playhead 10 px up, the DoA display following;
+  a click in the middle of the strip's timeline -> the graph's playhead
+  there; Esc -> the replay closed, live. A live-waterfall frame inside a
+  replay reaching the present -> the playhead at its time (to the ms), a
+  click keeps it, a frame newer than the replay moves nothing.
+- Recording during a replay: +19 rows in 20 s of playing (1 s interval).
+- A span reaching the present: "– now (19:26:40)", the refresh button; 12 s
+  later it loaded the newer rows (5,549 -> 5,560) with the playhead kept.
+- Row count (above, the page section): 19 k - 335 k rows, 0.8 - 9.4 s, up
+  to ~2 GB unthinned; thinned to <= 120,000: 3.1 - 4.1 s, +41 - +311 MB.
+- Drive: the history replay of the drive's 719 s (711 rows, 142 bearings
+  in the heat map) - estimate 14 m from A (r95 342 m); the same span
+  exported by the box as SQLite and as CSV and replayed from the list: the
+  same rows and bearings, the estimates 0.0 m and 0.1 m from the history
+  replay's.
+- The box (a dense history with a "trimmed" mark): Record off / on (the
+  panel says "Recording is off"), Rows every 0.5 s / 1 s, the limit 600 /
+  500 MB (typed, Enter), the cost per day in the `?`; Export of the last
+  hour (CSV, every VFO): "15,000 of 141,577 rows | Cancel | 11 %" while
+  running, then done (141,578 rows, 325 MB) and listed; the graph's span
+  as SQLite (one VFO, the extension added); a day's CSV cancelled at 9.8 %
+  (not listed); a span before the trimmed mark -> "Export failed: this span
+  is no longer stored ..." and the panel's Replay of it -> the same reason in
+  the strip (410); a name in the list -> the page's alert (that Enter also
+  closed the alert at once - fixed); the file downloaded (36,864 bytes =
+  the list's), replayed (a file: no history source), deleted with the
+  page's dialog. A LOG_START session of a script: "Session: sess_test.csv ·
+  10 rows" + Stop in the box; Stop ends it, the file listed.
+- main's page (a35f848) on this receiver, real clicks: Start (auto-named
+  SQLite), 12 s, Stop -> the file listed, downloaded, replayed (14 rows); the
+  STORE worker's legacy suite: all as in its run (the "-wal left" line is
+  the test's own reader). This page on main's receiver: no error, no
+  `BRG_HIST_AT` / `BRG_HIST_SEL` / export request, Replay disabled, the box
+  shows the Start / Stop logger - Start, Stop, the file, download, replay by
+  real clicks.
+- File replay unchanged: a CSV dropped (40 rows), an SQLite + -wal pair
+  dropped (64 rows, 30 of them only in the WAL; 8 WAL pages), a -wal alone
+  (the message); the box's Replay.
+- Intervals: 0.1 s -> the graph of whole seconds (0 blank rows after the
+  start), a pointer moment, a replay ~10 rows/s; every frame -> the same
+  graph (0 blank, 0 dark at ratio 1 and 2), the replay ~50-100 rows/s.
+- Drive mode (desktop and phone): the recording goes on (+15 rows in 15 s),
+  Esc leaves it. Phone width: the box fits (no control outside it), Replay by
+  a tap opens the replay on the map.
+- Not run: `tools/replay_validate.mjs` (node 12 here, it needs 18; the
+  engine and the replay worker are untouched), a Pi, a real trackpad, the
+  Windows / macOS / glibc syntax checks.
