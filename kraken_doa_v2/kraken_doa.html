@@ -3431,7 +3431,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
                 <select id="bh-vfo" onchange="bhSetVfo(this.value)" aria-label="VFO" title="Whose bearings: a VFO with DoA (the history of its frequency)"></select>
               </div>
               <div class="bh-row">
-                <select id="bh-span" onchange="bhSetSpan(+this.value)" aria-label="Span" title="Time the histogram shows (the mouse wheel over it zooms)"></select>
+                <select id="bh-span" onchange="bhSetSpan(+this.value)" aria-label="Span" title="Time the histogram shows (the mouse wheel over it zooms, a right or middle button drag moves it)"></select>
                 <button class="btn sm" type="button" onclick="bhPan(-1)" aria-label="Earlier" title="Earlier (half the span)"><svg class="ic" aria-hidden="true"><use href="#i-chev-l"/></svg></button>
                 <button class="btn sm" type="button" onclick="bhPan(1)" aria-label="Later" title="Later (half the span)"><svg class="ic" aria-hidden="true"><use href="#i-chev-r"/></svg></button>
                 <button class="btn sm" type="button" id="bh-now" onclick="bhGoLive()" title="Follow the present (the histogram is asked again every 5 s)">Now</button>
@@ -3444,15 +3444,14 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
                 <label title="A line along the strongest bearing of each row (where the dominant signal was over time; broken where the signal was off or nothing was recorded, and where it jumps to another bearing), and a tick at the strongest bearing of the span in the strip below"><input type="checkbox" class="sw" id="bh-peak" onchange="bhUi.peak = this.checked; bhSave(); bhDraw()"><span>Peak line</span></label>
               </div>
               <div class="bh-box" id="bh-view"></div>
-              <div class="bh-box" id="bh-sel"></div>
               <div class="bh-box" id="bh-store"></div>
             </div>
             <div class="bh-pane">
-              <div class="bh-cap" id="bh-wf-cap" title="Every MUSIC frame of the VFO, newest at the top. Click a row: that frame's lobe">Live</div>
+              <div class="bh-cap" id="bh-wf-cap" title="Every MUSIC frame of the VFO, newest at the top. Point at a row: that frame's lobe; click: keep it">Live</div>
               <canvas id="bh-wf"></canvas>
             </div>
             <div class="bh-pane bh-pane-h">
-              <div class="bh-cap" id="bh-h-cap" title="Bearing (across) over time (down, newest at the top), weighted by the DoA confidence">History</div>
+              <div class="bh-cap" id="bh-h-cap" title="Bearing (across) over time (down, newest at the top), weighted by the DoA confidence. Point: that moment; click: keep it; wheel: zoom; right or middle button drag: earlier / later">History</div>
               <canvas id="bh-hist"></canvas>
             </div>
           </div>
@@ -31710,25 +31709,26 @@ function pbTick() { if (pbState && pbState.active) pbRender(); }
 // BEARING HISTORY (bearing_history.cpp; docs/dev/bearing-history.md)
 // ================================================================
 // The panel under the waterfall as "Bearings" (the rail's Bearings, coherent
-// mode; infoTab 'brg'): a VFO's live bearing
-// waterfall (every MUSIC frame a row, newest at the top) and the long-term
-// bearing histogram of its frequency kept on the receiver (time down, bearing
-// across, confidence-weighted; the strip on the left = when the signal was
-// there, the one below = the bearings of the span shown). A click shows that
-// moment's lobe in the VFO's DoA display and on the map (bhView, from where
-// the station was then); a drag selects a region - only the selected moments
-// feed the VFO's DF heat map (the receiver sends it as the VFO's rdf_grid,
-// so every page shows the same).
+// mode; infoTab 'brg'): a VFO's live bearing waterfall (every MUSIC frame a
+// row, newest at the top) and the long-term bearing histogram of its
+// frequency kept on the receiver (time down, bearing across,
+// confidence-weighted; the strip on the left = when the signal was there, the
+// one below = the bearings of the span shown). Both plots are a timeline:
+// the pointer over them scrubs - the moment under it shows its lobe in the
+// VFO's DoA display and on the map (bhView, from where the station was then);
+// a click pins it; Esc, the tag or leaving the plot with nothing pinned: live
+// again. The right or middle button (two fingers on touch, Shift + wheel)
+// drags the history in time; the wheel zooms.
 // Receiver -> page:
 //  {"brg_hist":{on, mb, bytes, file, oldest, sandbox, err, now, vfos:[{vfo,
-//   track, mhz, first, last, live, sel:[[t0, t1, b0, b1]...], sel_ver,
-//   sel_state, sel_frames, sel_used, sel_places}]}} (when it changed / 5 s)
+//   track, mhz, first, last, live}]}} (when it changed / 5 s; the keys of the
+//   first round's selection - sel, sel_* - are not read)
 //  binary type 10 sub 1: a histogram (the answer to BRG_HIST_Q, this page only)
 //  binary type 10 sub 2: a live frame (BRG_HIST_LIVE:<vfo>, this page only)
 //  {"brg_hist_at":{req, vfo, found, t, mhz, nf, conf, peak, north, static,
 //   hdg_ok, hdg, lat, lon, snr, lobe (b64 360 x 1 deg, north frame)}}
-// Page -> receiver: BRG_HIST:0|1, BRG_HIST_MB:<MB>, BRG_HIST_SEL:<vfo>:<regions>,
-// BRG_HIST_DELETE:<vfo>, GET_BRG_HIST; per page BRG_HIST_Q, BRG_HIST_AT, BRG_HIST_LIVE
+// Page -> receiver: BRG_HIST:0|1, BRG_HIST_MB:<MB>, BRG_HIST_DELETE:<vfo>,
+// GET_BRG_HIST; per page BRG_HIST_Q, BRG_HIST_AT, BRG_HIST_LIVE
 const BH_SPANS = [[600, '10 min'], [3600, '1 h'], [6 * 3600, '6 h'], [86400, '24 h'], [3 * 86400, '3 days'],
                   [7 * 86400, '7 days'], [30 * 86400, '30 days'], [90 * 86400, '90 days']];
 const BH_MIN_SPAN = 120, BH_MAX_SPAN = 400 * 86400;
@@ -31754,8 +31754,23 @@ const BH_LUT = (() => {
   }
   return lut;
 })();
-let bhStatus = null, bhClockOff = 0, bhHist = null, bhReq = 0, bhAtReq = 0, bhRows = [], bhRowsVfo = null;
-let bhLiveSub = null, bhQueryT = null, bhPress = null, bhBrush = null, bhLastQ = 0, bhTrack = null;
+let bhStatus = null, bhClockOff = 0, bhHist = null, bhReq = 0, bhHistReq = 0, bhAtReq = 0, bhRows = [], bhRowsVfo = null;
+let bhLiveSub = null, bhQueryT = null, bhLastQ = 0, bhTrack = null, bhRaf = 0;
+// Scrubbing. bhView (globals block) is the moment shown: the one under the
+// pointer while it is over a plot (bhHover: {src 'hist' | 'wf', key, t}),
+// else the pinned one (bhPin, a click), else none (live). A moment's key
+// names what was asked (VFO, the row's seconds, the bearing), so the same
+// row and bearing is never asked twice.
+let bhPin = null, bhPinKey = null, bhHover = null, bhPress = null, bhWfPress = null, bhGrab = null;
+const bhTouches = new Map();   // touch pointers on the histogram (two: dragging it in time)
+// The receiver is asked (BRG_HIST_AT) at most one question at a time
+// (bhAtFly) and at most one every BH_AT_GAP ms; while one is out only the
+// newest wanted one waits (bhAtWant) - nothing queues up. An answer that is
+// not the one out (lost: no answer in BH_AT_LOST ms) is dropped; answers are
+// kept (bhAtCache) unless they are of the last seconds, still being written.
+const BH_AT_GAP = 50, BH_AT_LOST = 1500, BH_AT_KEEP = 400;
+let bhAtFly = null, bhAtWant = null, bhAtPinQ = null, bhAtLast = 0, bhAtT = null, bhAtSent = 0;
+const bhAtCache = new Map();
 
 function bhNow() { return Date.now() / 1000 + bhClockOff; }
 function bhShown() { return infoOpen('brg'); }
@@ -31780,14 +31795,14 @@ function bhTime(t, withS, withDay) {
 function bhDeg(b) { return (Math.round(b * 10) / 10).toFixed(1) + '°'; }
 // the panel title's ? (infoRenderTabs): how the two plots are read and used
 function bhHelp() {
-  return helpTip('<b>Live</b>: every MUSIC frame of the VFO, newest at the top; click a row for that frame\'s lobe.<br>' +
+  return helpTip('<b>Live</b>: every MUSIC frame of the VFO, newest at the top.<br>' +
     '<b>History</b>: the bearing (across) over time (down, newest at the top), weighted by the DoA confidence, ' +
     'kept on the receiver up to the size limit. The strip on the left: green = the signal was there, dark = not ' +
-    '(squelch closed), hatched = not recorded; the strip below: the bearings of the span shown. The mouse wheel zooms.<br>' +
-    '<b>Click</b>: that moment\'s lobe in the DoA display and on the map, from where the station was then (Esc: live again).<br>' +
-    '<b>Drag</b>: select a time x bearing region - only the selected moments feed the DF heat map (Shift: add a region; ' +
-    'in the left strip: a time range, in the bottom strip: a bearing range). One place gives one bearing line; ' +
-    'moments from several places (a drive) give a position.', true);
+    '(squelch closed), hatched = not recorded; the strip below: the bearings of the span shown. ' +
+    'The magenta line (Peak line): the strongest bearing of each row.<br>' +
+    '<b>Point</b> at either plot: that moment\'s lobe in the DoA display and on the map, from where the station was then. ' +
+    '<b>Click</b>: keep that moment when the pointer leaves (Esc or Live: live again).<br>' +
+    '<b>Wheel</b>: zoom. <b>Right or middle button drag</b> (two fingers on touch, Shift + wheel): earlier / later.', true);
 }
 
 // --- the receiver's status ---------------------------------------------------
@@ -31801,6 +31816,7 @@ function bhOnStatus(m) {
   if (tr !== bhTrack) {   // another frequency (a retune): its own history
     bhTrack = tr;
     bhHist = null;
+    bhAtCache.clear();
     bhQuery(0);
   }
   bhRenderSide();
@@ -31812,6 +31828,7 @@ function bhSync() {
   if (!bhReady) return;
   const want = bhShown() && opMode === 'coherent' ? bhVfo() : null;
   const key = want === null ? -1 : want;
+  if (!bhShown()) bhHoverEnd();   // (a hidden plot sends no pointerleave)
   if (bhLiveSub !== key) {
     bhLiveSub = key;
     send('BRG_HIST_LIVE:' + key);
@@ -31828,6 +31845,7 @@ function bhSetVfo(v) {
   bhSave();
   bhHist = null;
   bhTrack = (bhVfoStatus(bhVfo()) || {}).track ?? null;
+  bhAtCache.clear();
   bhSync();
   bhQuery(0);
 }
@@ -31837,22 +31855,43 @@ function bhSetSpan(s) {
   bhQuery(0);
   bhDraw();
 }
+// the end of the span shown: at the present = following it (Now lit)
+function bhSetEnd(t1) {
+  const was = bhUi.live;
+  if (t1 >= bhNow() - 0.5) { bhUi.live = true; bhUi.t1 = 0; }
+  else { bhUi.live = false; bhUi.t1 = t1; }
+  if (was !== bhUi.live) bhRenderSide();
+}
 function bhPan(dir) {
   const [, t1, span] = bhRange();
-  let n = t1 + dir * span / 2;
-  if (n >= bhNow() - 1) { bhUi.live = true; bhUi.t1 = 0; }
-  else { bhUi.live = false; bhUi.t1 = Math.round(n); }
+  bhSetEnd(Math.round(t1 + dir * span / 2));
   bhSave();
+  bhRenderSide();
   bhQuery(0);
   bhDraw();
 }
-function bhGoLive() { bhUi.live = true; bhUi.t1 = 0; bhSave(); bhQuery(0); bhDraw(); }
+function bhGoLive() { bhUi.live = true; bhUi.t1 = 0; bhSave(); bhRenderSide(); bhQuery(0); bhDraw(); }
 
-// --- the histogram: asked for the span shown, one row per pixel row ----------
+// --- the histogram: asked for the span shown, one row per pixel row at most --
 function bhGeom() {
   const cv = $id('bh-hist');
   const w = cv.clientWidth, h = cv.clientHeight;
   return {cv, w, h, x0: BH_GUT + BH_ACT + 2, x1: w - 4, y0: 2, y1: h - BH_MARG - BH_AX - 2, my0: h - BH_MARG - BH_AX, my1: h - BH_AX - 2};
+}
+// The rows asked for: each a whole number of the store's rows (seconds;
+// from 60 s on whole minutes, the per-minute table's), their edges on
+// multiples of it (they stay put while the span follows the present), at most
+// one row per pixel row. A row shorter than a second (zoomed in, a tall
+// panel) held no stored second every other row or so - drawn as a black line
+// between the rows that did; one of 1.4 s held one second or two - a row
+// bright, the next dim.
+function bhBins(t0, t1, px) {
+  const raw = (t1 - t0) / Math.max(1, px);
+  const bin = raw < 60 ? Math.max(1, Math.ceil(raw)) : 60 * Math.ceil(raw / 60);
+  const e1 = Math.ceil(t1 / bin) * bin;
+  let rows = Math.ceil((e1 - t0) / bin);
+  while (rows > 1 && rows * bin > 400 * 86400) rows--;   // (the receiver's limit)
+  return {bin, rows, t0: e1 - rows * bin, t1: e1};
 }
 function bhQuery(delay) {
   clearTimeout(bhQueryT);
@@ -31860,14 +31899,14 @@ function bhQuery(delay) {
     if (!bhShown() || opMode !== 'coherent') return;
     const v = bhVfo();
     if (v === null) return;
-    const g = bhGeom(), rows = Math.max(20, Math.min(1000, Math.round(g.y1 - g.y0)));
-    const [t0, t1] = bhRange();
+    const g = bhGeom(), [t0, t1] = bhRange();
+    const q = bhBins(t0, t1, Math.max(20, Math.min(1000, Math.round(g.y1 - g.y0))));
     bhLastQ = Date.now();
-    send(`BRG_HIST_Q:${++bhReq}:${v}:${Math.floor(t0)}:${Math.ceil(t1)}:${rows}`);
+    send(`BRG_HIST_Q:${++bhReq}:${v}:${q.t0}:${q.t1}:${q.rows}`);
   }, delay ?? 120);
 }
 setInterval(() => {   // following the present: a fresh histogram every 5 s
-  if (bhReady && bhShown() && bhUi.live && Date.now() - bhLastQ > 5000) bhQuery(0);
+  if (bhReady && bhShown() && bhUi.live && !bhGrab && Date.now() - bhLastQ > 5000) bhQuery(0);
 }, 1000);
 
 function bhOnBinary(v, buf) {
@@ -31876,17 +31915,28 @@ function bhOnBinary(v, buf) {
   if (sub === 1) {
     if (buf.byteLength < 60) return;
     const req = v.getUint32(8, true), vfo = v.getInt32(12, true);
-    if (req !== bhReq) return;   // an older question's
+    // the newest answer so far (while the span is dragged, the answers to
+    // the questions before the last one are shown too, at their own times)
+    if (req <= bhHistReq || req > bhReq) return;
     const rows = v.getUint32(40, true), cols = v.getUint32(44, true);
     let o = 60;
     if (buf.byteLength < o + rows * cols + 3 * rows + cols * 4) return;
     const H = {vfo, track: Number(v.getBigInt64(16, true)), t0: v.getFloat64(24, true), t1: v.getFloat64(32, true), rows, cols,
                vmax: v.getFloat32(48, true), src_s: v.getUint32(52, true), north: v.getUint32(56, true) === 1};
+    if (bhTrack !== null && H.track !== bhTrack) return;   // asked before a retune
+    bhHistReq = req;
     H.cells = new Uint8Array(buf, o, rows * cols); o += rows * cols;
     H.mon = new Uint8Array(buf, o, rows); o += rows;
     H.on = new Uint8Array(buf, o, rows); o += rows;
     H.snr = new Int8Array(buf, o, rows); o += rows;
     H.marg = new Float32Array(buf.slice(o, o + cols * 4));
+    // each row's strongest bearing (the peak line): the argmax of its cells, -1 = none
+    H.pk = new Int16Array(rows).fill(-1);
+    for (let r = 0; r < rows; r++) {
+      if (!H.mon[r] || !H.on[r]) continue;
+      let best = 0;
+      for (let k = 0; k < cols; k++) { const c = H.cells[r * cols + k]; if (c > best) { best = c; H.pk[r] = k; } }
+    }
     bhHist = H;
     bhDraw();
     return;
@@ -31900,6 +31950,10 @@ function bhOnBinary(v, buf) {
                lat: v.getFloat64(48, true), lon: v.getFloat64(56, true), lobe: new Uint8Array(buf.slice(64, 64 + 360))};
     if (bhRows.length && Math.abs(bhRows[bhRows.length - 1].freq - r.freq) > 10000) bhRows = [];   // retuned
     if (bhRows.length && r.seq <= bhRows[bhRows.length - 1].seq) return;
+    // the strongest bearing of the frame (the peak line): the argmax of the lobe drawn
+    let best = -1;
+    r.pk = 0;
+    for (let k = 0; k < 360; k++) if (r.lobe[k] > best) { best = r.lobe[k]; r.pk = k; }
     bhRows.push(r);
     if (bhRows.length > BH_WF_MAX) bhRows.splice(0, bhRows.length - BH_WF_MAX);
     bhWfDirty = true;
@@ -31921,6 +31975,9 @@ function bhDraw() {
   bhDrawHist();
   bhDrawWf();
 }
+function bhDrawSoon() {   // once per frame however often the pointer moves
+  if (!bhRaf) bhRaf = requestAnimationFrame(() => { bhRaf = 0; bhDraw(); });
+}
 function bhAxisB(c, x0, x1, y, north) {
   c.fillStyle = '#8d98a6'; c.font = '10px sans-serif'; c.textAlign = 'center'; c.textBaseline = 'top';
   const lab = north ? ['N', '90', 'S', '270', 'N'] : ['0', '90', '180', '270', '360'];
@@ -31938,6 +31995,18 @@ function bhTicks(span, px) {
   for (const s of steps) if (px * s / span >= 34) return s;
   return steps[steps.length - 1];
 }
+// a moment's line across a plot: the one shown dashed with a ring at its
+// bearing, the pinned one (while another is shown) dotted
+function bhMomentLine(c, o, xa, xb, x0, mw, y, pinned) {
+  c.save();
+  c.strokeStyle = BH_MOMENT_COL;
+  if (pinned) { c.globalAlpha = 0.75; c.lineWidth = 1; c.setLineDash([1, 3]); }
+  else { c.lineWidth = 1.5; c.setLineDash([4, 3]); }
+  c.beginPath(); c.moveTo(xa, y); c.lineTo(xb, y); c.stroke();
+  c.setLineDash([]);
+  if (!pinned && !o.gap && Number.isFinite(o.peak)) { c.beginPath(); c.arc(x0 + o.peak / 360 * mw, y, 4, 0, 2 * Math.PI); c.stroke(); }
+  c.restore();
+}
 function bhDrawHist() {
   const g = bhGeom(), c = bhFit(g.cv);
   c.clearRect(0, 0, g.w, g.h);
@@ -31953,12 +32022,17 @@ function bhDrawHist() {
   if (cap) cap.textContent = `History · D${vfo} ${H ? (H.north ? '· compass bearings' : '· array angles (no heading)') : ''} · ${bhTime(t0, span < 3600, span >= 86400)} – ${bhUi.live ? 'now' : bhTime(t1, span < 3600, span >= 86400)}` +
                              (H && H.src_s === 60 ? ' · per minute' : '');
   if (H && H.rows > 0) {
-    // the matrix: its rows were asked for the span then; placed by their own times
-    const rmax = new Float32Array(H.rows).fill(255);
-    if (bhUi.norm === 'row')
-      for (let r = 0; r < H.rows; r++) { let mx = 1; for (let k = 0; k < H.cols; k++) mx = Math.max(mx, H.cells[r * H.cols + k]); rmax[r] = mx; }
-    const off = bhImage(H.rows, H.cols, mw * (window.devicePixelRatio || 1),
-                        (r, k) => Math.round(255 * H.cells[r * H.cols + k] / rmax[r]), r => H.mon[r] === 0);
+    // the matrix: its rows were asked for the span then; placed by their own
+    // times (made once per histogram, colour scale and width)
+    const dpr = window.devicePixelRatio || 1, ik = bhUi.norm + ':' + Math.round(mw * dpr);
+    if (H.imgKey !== ik) {
+      const rmax = new Float32Array(H.rows).fill(255);
+      if (bhUi.norm === 'row')
+        for (let r = 0; r < H.rows; r++) { let mx = 1; for (let k = 0; k < H.cols; k++) mx = Math.max(mx, H.cells[r * H.cols + k]); rmax[r] = mx; }
+      H.img = bhImage(H.rows, H.cols, mw * dpr, (r, k) => Math.round(255 * H.cells[r * H.cols + k] / rmax[r]), r => H.mon[r] === 0);
+      H.imgKey = ik;
+    }
+    const off = H.img;
     bhPeakImgW = off.width;
     const ya = g.y0 + (t1 - H.t1) / span * mh, yb = g.y0 + (t1 - H.t0) / span * mh;
     c.save();
@@ -32015,23 +32089,17 @@ function bhDrawHist() {
                                : bhTime(t, tick < 60, false), BH_GUT - 3, y);
     c.strokeStyle = 'rgba(255,255,255,0.07)'; c.beginPath(); c.moveTo(g.x0, Math.round(y) + 0.5); c.lineTo(g.x1, Math.round(y) + 0.5); c.stroke();
   }
-  // the strongest bearing of each row + of the span (under the selection and the moment)
+  // the strongest bearing of each row + of the span (under the moment)
   bhPeakPts = [];
   if (H && H.rows > 0 && bhUi.peak !== false) bhDrawPeak(c, g, H, t1, span);
-  // the selection
-  const vs = bhVfoStatus(vfo);
-  for (const r of (vs && vs.sel) || []) bhDrawRegion(c, g, t1, span, r, false);
-  if (bhBrush) bhDrawRegion(c, g, t1, span, bhBrush, true);
-  // the moment shown
-  if (bhView && bhView.vfo === vfo) {
-    const y = g.y0 + (t1 - bhView.t_ms / 1000) / span * mh;
-    if (y >= g.y0 && y <= g.y1) {
-      c.strokeStyle = BH_MOMENT_COL; c.lineWidth = 1.5; c.setLineDash([4, 3]);
-      c.beginPath(); c.moveTo(BH_GUT, y); c.lineTo(g.x1, y); c.stroke(); c.setLineDash([]);
-      const x = g.x0 + bhView.peak / 360 * mw;
-      c.beginPath(); c.arc(x, y, 4, 0, 2 * Math.PI); c.stroke();
-    }
+  // the pointer (at once, before the receiver's answer), the pinned moment, the moment shown
+  const yOf = ms => g.y0 + (t1 - ms / 1000) / span * mh, inM = y => y >= g.y0 && y <= g.y1;
+  if (bhHover && bhHover.src === 'hist' && bhHover.vfo === vfo) {
+    const y = g.y0 + (t1 - bhHover.t) / span * mh;
+    if (inM(y)) { c.save(); c.globalAlpha = 0.45; c.strokeStyle = BH_MOMENT_COL; c.lineWidth = 1; c.beginPath(); c.moveTo(BH_GUT, y); c.lineTo(g.x1, y); c.stroke(); c.restore(); }
   }
+  if (bhPin && bhPin !== bhView && bhPin.vfo === vfo && inM(yOf(bhPin.t_ms))) bhMomentLine(c, bhPin, BH_GUT, g.x1, g.x0, mw, yOf(bhPin.t_ms), true);
+  if (bhView && bhView.vfo === vfo && inM(yOf(bhView.t_ms))) bhMomentLine(c, bhView, BH_GUT, g.x1, g.x0, mw, yOf(bhView.t_ms), false);
 }
 // The peak line: each row's strongest bearing = the argmax of the very cells
 // the row is drawn from (the same in either colour scale - per row only
@@ -32042,11 +32110,12 @@ function bhDrawHist() {
 // edge and on from the other one); a jump to another ridge (the steady A ->
 // the stronger intermittent B) breaks the line - no slash over the data; a
 // row joined to neither gets a short tick. Magenta (a data colour: in no colour
-// of the scale, not the moment's amber nor the selection's azure), 1.2 px on a thin dark
+// of the scale, not the moment's amber), 1.2 px on a thin dark
 // edge (readable on the yellow / red of a strong ridge too), dashed 3 / 3:
-// the ridge under it shows between the dashes. bhPeakPts: the points (tests)
+// the ridge under it shows between the dashes. bhPeakPts: the points (tests).
+// The live waterfall has the same line (bhDrawWf), a frame a row.
 const BH_PEAK_JUMP = 12, BH_PEAK_COL = '#ff4dff';
-let bhPeakPts = [], bhPeakImgW = 360;
+let bhPeakPts = [], bhPeakImgW = 360, bhWfPeak = {pts: [], segs: []};
 function bhPeakCol(k, cols, w) {   // the image column bin k is max-pooled into
   if (w >= cols) return k;
   let j = Math.floor(k * w / cols);
@@ -32056,56 +32125,64 @@ function bhPeakCol(k, cols, w) {   // the image column bin k is max-pooled into
   }
   return j;
 }
+// pts: one per row, top to bottom - {x, y, b (deg)} or null (no point: a
+// break); link(i): may row i join row i + 1 at all (the waterfall: no time
+// gap between the frames); minRun: draw only runs of that many points or
+// more (a lone point gets a 5 px tick when minRun is 1). The segments drawn
+// are returned (tests).
+function bhPeakLine(c, box, pts, link, minRun) {
+  const runs = [];   // [{ix: the points' rows, segs}]: each point joined to the next
+  let cur = null;
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i];
+    if (!a) { cur = null; continue; }
+    if (!cur) { cur = {ix: [i], segs: []}; runs.push(cur); }
+    const b = i + 1 < pts.length ? pts[i + 1] : null;
+    const d = b ? b.b - a.b : 0, dw = ((d + 540) % 360) - 180;
+    if (!b || (link && !link(i)) || Math.abs(dw) > BH_PEAK_JUMP) { cur = null; continue; }
+    cur.ix.push(i + 1);
+    if (Math.abs(d) <= 180) { cur.segs.push([a.x, a.y, b.x, b.y]); continue; }
+    // across north: to the edge, on from the other edge (the crossing's height interpolated)
+    const left = dw < 0;   // down through 0 (a near 0, b near 360): a leaves at the left edge, b comes in at the right
+    const da = left ? a.b : 360 - a.b, f = da / Math.abs(dw), yc = a.y + f * (b.y - a.y);
+    cur.segs.push([a.x, a.y, left ? box.x0 : box.x1, yc]);
+    cur.segs.push([left ? box.x1 : box.x0, yc, b.x, b.y]);
+  }
+  const segs = [];
+  for (const r of runs) if (r.ix.length >= Math.max(2, minRun)) segs.push(...r.segs);
+  c.save();
+  c.beginPath(); c.rect(box.x0, box.y0, box.x1 - box.x0, box.y1 - box.y0); c.clip();
+  c.lineCap = 'round';
+  // one polyline per unbroken run (a moveTo per segment restarted the dash
+  // pattern on every row: the line came out solid)
+  c.beginPath();
+  let lx = NaN, ly = NaN;
+  for (const [x0, y0, x1, y1] of segs) {
+    if (x0 !== lx || y0 !== ly) c.moveTo(x0, y0);
+    c.lineTo(x1, y1);
+    lx = x1; ly = y1;
+  }
+  if (minRun <= 1)
+    for (const r of runs) if (r.ix.length === 1) { const p = pts[r.ix[0]]; c.moveTo(p.x - 2.5, p.y); c.lineTo(p.x + 2.5, p.y); }
+  c.setLineDash([3, 3]);
+  c.strokeStyle = 'rgba(0,0,0,0.6)'; c.lineWidth = 2.4; c.stroke();
+  c.strokeStyle = BH_PEAK_COL; c.lineWidth = 1.2; c.stroke();
+  c.restore();
+  return segs;
+}
 function bhDrawPeak(c, g, H, t1, span) {
   const mw = g.x1 - g.x0, mh = g.y1 - g.y0, bin = (H.t1 - H.t0) / H.rows, w = Math.min(H.cols, bhPeakImgW);
   const hb = 0.5 * mw / H.cols, xOf = k => g.x0 - hb + (bhPeakCol(k, H.cols, w) + 0.5) / w * mw;   // as the image is drawn
   const pts = new Array(H.rows).fill(null);
   for (let r = 0; r < H.rows; r++) {
-    if (!H.mon[r] || !H.on[r]) continue;
-    let best = 0, bk = -1;
-    for (let k = 0; k < H.cols; k++) { const v = H.cells[r * H.cols + k]; if (v > best) { best = v; bk = k; } }
+    const bk = H.pk[r];
     if (bk < 0) continue;
     const y = g.y0 + (t1 - H.t1 + (r + 0.5) * bin) / span * mh;
     if (y < g.y0 || y > g.y1) continue;
     pts[r] = {r, k: bk, b: bk * 360 / H.cols, x: xOf(bk), y};
     bhPeakPts.push(pts[r]);
   }
-  const segs = [];   // [x0, y0, x1, y1]
-  const joined = new Array(H.rows).fill(false);
-  for (let r = 0; r + 1 < H.rows; r++) {
-    const a = pts[r], b = pts[r + 1];
-    if (!a || !b) continue;
-    const d = b.b - a.b, dw = ((d + 540) % 360) - 180;
-    if (Math.abs(dw) > BH_PEAK_JUMP) continue;
-    joined[r] = joined[r + 1] = true;
-    if (Math.abs(d) <= 180) { segs.push([a.x, a.y, b.x, b.y]); continue; }
-    // across north: to the edge, on from the other edge (the crossing's height interpolated)
-    const left = dw < 0;   // down through 0 (a near 0, b near 360): a leaves at the left edge, b comes in at the right
-    const da = left ? a.b : 360 - a.b, f = da / Math.abs(dw), yc = a.y + f * (b.y - a.y);
-    segs.push([a.x, a.y, left ? g.x0 : g.x1, yc]);
-    segs.push([left ? g.x1 : g.x0, yc, b.x, b.y]);
-  }
-  bhPeakPts.segs = segs;
-  c.save();
-  c.beginPath(); c.rect(g.x0, g.y0, mw, mh); c.clip();
-  c.lineCap = 'round';
-  const path = () => {
-    // one polyline per unbroken run (a moveTo per segment restarted the dash
-    // pattern on every row: the line came out solid)
-    c.beginPath();
-    let lx = NaN, ly = NaN;
-    for (const [x0, y0, x1, y1] of segs) {
-      if (x0 !== lx || y0 !== ly) c.moveTo(x0, y0);
-      c.lineTo(x1, y1);
-      lx = x1; ly = y1;
-    }
-    for (const p of bhPeakPts) if (!joined[p.r]) { c.moveTo(p.x - 2.5, p.y); c.lineTo(p.x + 2.5, p.y); }
-  };
-  path();
-  c.setLineDash([3, 3]);
-  c.strokeStyle = 'rgba(0,0,0,0.6)'; c.lineWidth = 2.4; c.stroke();
-  c.strokeStyle = BH_PEAK_COL; c.lineWidth = 1.2; c.stroke();
-  c.restore();
+  bhPeakPts.segs = bhPeakLine(c, g, pts, null, 1);
   // the span's strongest bearing in the strip below: a tick + its bearing
   let mk = -1, mm = 0;
   for (let k = 0; k < H.cols; k++) if (H.marg[k] > mm) { mm = H.marg[k]; mk = k; }
@@ -32144,45 +32221,44 @@ function bhImage(rows, cols, tw, val, hide) {
   oc.putImageData(im, 0, 0);
   return off;
 }
-function bhDrawRegion(c, g, t1, span, r, preview) {
-  const [rt0, rt1, b0, b1] = r, mh = g.y1 - g.y0, mw = g.x1 - g.x0;
-  const ya = Math.max(g.y0, g.y0 + (t1 - rt1) / span * mh), yb = Math.min(g.y1, g.y0 + (t1 - rt0) / span * mh);
-  if (yb < g.y0 || ya > g.y1) return;
-  const parts = b1 - b0 >= 360 || (b0 === 0 && b1 === 360) ? [[0, 360]] : b0 <= b1 ? [[b0, b1]] : [[b0, 360], [0, b1]];
-  c.save();
-  for (const [p0, p1] of parts) {
-    const xa = g.x0 + p0 / 360 * mw, xb = g.x0 + p1 / 360 * mw;
-    c.fillStyle = preview ? 'rgba(255,255,255,0.12)' : 'rgba(163,207,253,0.10)';
-    c.fillRect(xa, ya, xb - xa, Math.max(1, yb - ya));
-    c.strokeStyle = preview ? '#dde4ec' : '#a3cffd'; c.lineWidth = 1.2; c.setLineDash([5, 3]);
-    c.strokeRect(xa + 0.5, ya + 0.5, xb - xa - 1, Math.max(1, yb - ya - 1));
-    c.fillStyle = preview ? 'rgba(255,255,255,0.35)' : 'rgba(163,207,253,0.45)';
-    c.fillRect(xa, g.my0, xb - xa, g.my1 - g.my0 > 0 ? 3 : 0);
-  }
-  c.restore();
+// The live waterfall's peak line: a frame a row (1 px), so the rule differs
+// from the history's - two frames more than BH_WF_GAP ms apart are not
+// joined (no frames came between: the squelch was closed), and only runs of
+// BH_WF_RUN frames or more are drawn (MUSIC on noise puts a frame's maximum
+// anywhere; two in a row within the jump limit happen by chance, three
+// hardly), no ticks for lone frames.
+const BH_WF_GAP = 1000, BH_WF_RUN = 3;
+let bhWfImg = {key: '', img: null};
+function bhWfGeom() {
+  const cv = $id('bh-wf'), w = cv.clientWidth, h = cv.clientHeight;
+  return {cv, w, h, x0: 40, x1: w - 4, y0: 2, y1: h - BH_AX - 2};
 }
 function bhDrawWf() {
   const cv = $id('bh-wf');
   if (!cv) return;
-  const c = bhFit(cv), w = cv.clientWidth, h = cv.clientHeight, x0 = 40, x1 = w - 4, y0 = 2, y1 = h - BH_AX - 2;
+  const c = bhFit(cv), wg = bhWfGeom(), {w, h, x0, x1, y0, y1} = wg;
   c.clearRect(0, 0, w, h);
   const cap = $id('bh-wf-cap');
   const rows = bhRows, n = Math.min(rows.length, Math.max(0, Math.floor(y1 - y0)));
   const north = !rows.length || (rows[rows.length - 1].flags & 2);
   if (cap) cap.textContent = 'Live' + (rows.length ? ` · D${bhLiveSub} ${(rows[rows.length - 1].freq / 1e6).toFixed(4)} MHz` + (north ? '' : ' · array angles') : '') +
                              (rows.length && (rows[rows.length - 1].flags & 32) ? ' · playback, not stored' : '');
+  bhWfPeak = {pts: [], segs: []};
   if (!n) {
     c.fillStyle = '#707883'; c.font = '11px sans-serif'; c.textAlign = 'center';
     c.fillText(bhStatus && !bhStatus.on ? 'Recording is off' : 'Waiting for DoA frames…', (x0 + x1) / 2, (y0 + y1) / 2);
   } else {
-    const off = bhImage(n, 360, (x1 - x0) * (window.devicePixelRatio || 1), (i, k) => rows[rows.length - 1 - i].lobe[k], null);
+    // (made again only when a frame came or the size changed - not for a pointer move)
+    const iw = (x1 - x0) * (window.devicePixelRatio || 1), ik = `${bhLiveSub}:${rows[rows.length - 1].seq}:${n}:${Math.round(iw)}`;
+    if (bhWfImg.key !== ik) bhWfImg = {key: ik, img: bhImage(n, 360, iw, (i, k) => rows[rows.length - 1 - i].lobe[k], null)};
+    const off = bhWfImg.img;
     c.imageSmoothingEnabled = false;
     // (bin k = the bearing k: half a bin left, as the histogram)
-    const hb = 0.5 * (x1 - x0) / 360;
+    const mw = x1 - x0, hb = 0.5 * mw / 360;
     c.save();
-    c.beginPath(); c.rect(x0, y0, x1 - x0, n); c.clip();
-    c.drawImage(off, x0 - hb, y0, x1 - x0, n);
-    c.drawImage(off, x0 - hb + (x1 - x0), y0, x1 - x0, n);
+    c.beginPath(); c.rect(x0, y0, mw, n); c.clip();
+    c.drawImage(off, x0 - hb, y0, mw, n);
+    c.drawImage(off, x0 - hb + mw, y0, mw, n);
     c.restore();
     // ages at the left
     const tn = rows[rows.length - 1].t;
@@ -32197,12 +32273,21 @@ function bhDrawWf() {
         lastY = i;
       }
     }
-    // the moment shown
-    if (bhView && bhView.vfo === bhLiveSub) {
+    // the peak line (the same switch as the history's)
+    if (bhUi.peak !== false) {
+      const pw = off.width, pts = new Array(n);
+      for (let i = 0; i < n; i++) {
+        const r = rows[rows.length - 1 - i];
+        pts[i] = {i, k: r.pk, b: r.pk, x: x0 - hb + (bhPeakCol(r.pk, 360, pw) + 0.5) / pw * mw, y: y0 + i + 0.5};
+      }
+      const link = i => Math.abs(rows[rows.length - 1 - i].t - rows[rows.length - 2 - i].t) <= BH_WF_GAP;
+      bhWfPeak = {pts, segs: bhPeakLine(c, {x0, x1, y0, y1: y0 + n}, pts, link, BH_WF_RUN), imgW: pw};
+    }
+    // the pinned moment and the moment shown, on their frames
+    for (const [o, pinned] of [[bhPin, true], [bhView, false]]) {
+      if (!o || (pinned && o === bhView) || o.vfo !== bhLiveSub) continue;
       for (let i = 0; i < n; i++)
-        if (Math.abs(rows[rows.length - 1 - i].t - bhView.t_ms) < 1) {
-          c.strokeStyle = BH_MOMENT_COL; c.setLineDash([4, 3]); c.beginPath(); c.moveTo(x0, y0 + i + 0.5); c.lineTo(x1, y0 + i + 0.5); c.stroke(); c.setLineDash([]);
-        }
+        if (Math.abs(rows[rows.length - 1 - i].t - o.t_ms) < 1) { bhMomentLine(c, o, x0, x1, x0, mw, y0 + i + 0.5, pinned); break; }
     }
   }
   bhGridB(c, x0, x1, y0, y1);
@@ -32210,7 +32295,7 @@ function bhDrawWf() {
   bhAxisB(c, x0, x1, h - BH_AX + 1, north);
 }
 
-// --- the side panel: the moment shown, the selection, the store ----------------
+// --- the side panel: the moment shown, the store -------------------------------
 function bhRenderSide() {
   const vsel = $id('bh-vfo');
   if (!vsel) return;
@@ -32232,42 +32317,22 @@ function bhRenderSide() {
   $id('bh-norm').value = bhUi.norm;
   $id('bh-peak').checked = bhUi.peak !== false;
   $id('bh-now').classList.toggle('on', !!bhUi.live);
-  // the moment shown
+  // the moment shown (pinned: the pin before its time)
   const vw = $id('bh-view');
   let h = '';
   if (bhView) {
-    const o = bhView;
-    h = `<div class="bh-reg"><b>${bhTime(o.t_ms / 1000, true, true)}</b><button type="button" class="bh-x" onclick="bhCloseMoment()" title="Back to the live DoA (Esc)">${icon('close')}<span>Live</span></button></div>` +
+    const o = bhView, pin = o === bhPin;
+    h = `<div class="bh-reg"><b${pin ? ' title="Pinned: it stays when the pointer leaves the plots"' : ''}>${pin ? icon('pin') + ' ' : ''}${bhTime(o.t_ms / 1000, true, true)}</b>` +
+        `<button type="button" class="bh-x" onclick="bhCloseMoment()" title="Back to the live DoA (Esc)">${icon('close')}<span>Live</span></button></div>` +
+        (o.gap ? `D${o.vfo} · <span class="w">Nothing recorded</span>` :
         `D${o.vfo}${o.mhz ? ' ' + (+o.mhz).toFixed(4) + ' MHz' : ''} · ${o.north ? bhDeg(o.peak) : bhDeg(o.peak) + ' (array)'}` +
         ` · conf ${(+o.conf).toFixed(2)}` + (o.snr !== null && o.snr !== undefined ? ` · ${o.snr} dB` : '') +
         (o.lat === null ? '<br><span class="w" title="The station had no position at that moment: the lobe is not drawn on the map">Not on the map: no position</span>'
-          : o.north ? '' : '<br><span class="w" title="The station had no heading at that moment: the lobe is in array angles, not drawn on the map">Not on the map: no heading</span>');
+          : o.north ? '' : '<br><span class="w" title="The station had no heading at that moment: the lobe is in array angles, not drawn on the map">Not on the map: no heading</span>'));
   }
   if (vw.dataset.html !== h) { vw.dataset.html = h; vw.innerHTML = h; }
-  // the selection
-  const vs = v !== null ? bhVfoStatus(v) : null, sel = (vs && vs.sel) || [];
-  const span = bhRange()[2];
-  h = '';
-  if (sel.length) {
-    h = '<div class="bh-reg"><b title="Only the selected moments feed this VFO\'s DF heat map (every page shows it)">Selection</b><button type="button" class="bh-x" onclick="bhClearSel()" title="No selection: the heat map from every bearing again">Clear</button></div>';
-    sel.forEach((r, i) => {
-      const allB = r[3] - r[2] >= 360;
-      h += `<div class="bh-reg"><span>${bhTime(r[0], r[1] - r[0] < 3600, span >= 86400)}–${bhTime(r[1], r[1] - r[0] < 3600)} · ${allB ? 'all bearings' : Math.round(r[2]) + '–' + Math.round(r[3]) + '°'}</span>` +
-           `<button type="button" class="bh-x" onclick="bhRemoveRegion(${i})" aria-label="Remove" title="Remove this region">${icon('close')}</button></div>`;
-    });
-    if (vs.sel_state === 'building') h += '<span class="w">Building the heat map…</span>';
-    else {
-      h += `<span title="Seconds selected; those with a station position and a heading good enough for the heat map; the places they were recorded at (30 m squares)">${vs.sel_frames} s · ${vs.sel_used} used · ${vs.sel_places} place${vs.sel_places === 1 ? '' : 's'}</span>`;
-      if (vs.sel_used < vs.sel_frames) h += ` <span class="w" title="Seconds without a station position or with a heading not good enough for the heat map (GPS course while slow / turning) are left out">(${vs.sel_frames - vs.sel_used} left out)</span>`;
-      if (vs.sel_places === 1) h += '<br><span class="w" title="Moments from one place give one bearing line, no distance: select moments from several places (a drive) for a position">One place: a bearing line</span>';
-      if (!mapState.on || !mapState.rdfHeat) h += '<br><span title="The selection\'s heat map is on the map\'s DF heat layer (Map, Layers → Heat)">Heat not shown on the map</span>';
-    }
-  } else if (vs) {
-    h = '<span title="Drag across the histogram to pick the moments that feed the DF heat map (Shift: add a region)">No selection</span>';
-  }
-  const se = $id('bh-sel');
-  if (se.dataset.html !== h) { se.dataset.html = h; se.innerHTML = h; }
   // the store
+  const vs = v !== null ? bhVfoStatus(v) : null;
   h = '';
   if (bhStatus) {
     const mb = b => b >= 1e9 ? (b / 1e9).toFixed(2) + ' GB' : (b / 1e6).toFixed(1) + ' MB';
@@ -32295,129 +32360,146 @@ function bhDelete() {
     if (!now || now.track !== track) return;   // retuned / gone meanwhile: not what was asked about
     send('BRG_HIST_DELETE:' + v);
     bhHist = null;
+    bhAtCache.clear();
     setTimeout(() => bhQuery(0), 800);
   });
 }
 
-// --- the selection: regions [t0, t1, b0, b1] (epoch s, compass deg) ------------
-function bhSendSel(regs) {
-  const v = bhVfo();
-  if (v === null) return;
-  send(`BRG_HIST_SEL:${v}:` + regs.map(r => [Math.floor(r[0]), Math.ceil(r[1]), (+r[2]).toFixed(1), (+r[3]).toFixed(1)].join(',')).join(';'));
-}
-function bhCurSel() { const vs = bhVfoStatus(bhVfo()); return ((vs && vs.sel) || []).map(r => r.slice()); }
-function bhClearSel() { bhSendSel([]); }
-function bhRemoveRegion(i) { const s = bhCurSel(); s.splice(i, 1); bhSendSel(s); }
-
-// --- pointer: a click shows a moment, a drag selects ---------------------------
+// --- the pointer on the history ----------------------------------------------
+// zone: 'm' the matrix, 'act' the activity strip and the time labels (a
+// row's moment at any bearing), 'marg' the bearings strip below (no time)
 function bhPos(e) {
   const g = bhGeom(), r = g.cv.getBoundingClientRect();
   const x = e.clientX - r.left, y = e.clientY - r.top;
-  const zone = y >= g.my0 - 1 && x >= g.x0 ? 'marg' : x >= BH_GUT - 2 && x < g.x0 ? 'act' : x >= g.x0 && y <= g.y1 ? 'm' : null;
+  const zone = y >= g.my0 - 1 ? (x >= g.x0 ? 'marg' : null) : y <= g.y1 ? (x < g.x0 ? 'act' : 'm') : null;
   const [, t1, span] = bhRange();
   return {x, y, zone, g, t: t1 - (Math.min(Math.max(y, g.y0), g.y1) - g.y0) / (g.y1 - g.y0) * span,
           b: Math.min(359.99, Math.max(0, (x - g.x0) / (g.x1 - g.x0) * 360))};
 }
-function bhDown(e) {
-  if (e.button !== 0) return;
-  const p = bhPos(e);
-  if (!p.zone) return;
-  bhPress = {p, shift: e.shiftKey, moved: false};
-  try { e.target.setPointerCapture(e.pointerId); } catch (err) {}
-  e.preventDefault();
-}
-function bhMove(e) {
-  if (!bhPress) return;
-  const p = bhPos(e), a = bhPress.p;
-  if (!bhPress.moved && Math.hypot(p.x - a.x, p.y - a.y) < 5) return;
-  bhPress.moved = true;
-  bhBrush = bhRegionOf(a, p);
-  bhDrawHist();
-}
-function bhRegionOf(a, p) {
-  const [t0v, t1v] = bhRange();
-  if (a.zone === 'marg') {
-    let b0 = Math.min(a.b, p.b), b1 = Math.max(a.b, p.b);
-    return [t0v, t1v, b0, b1];
+function bhInside(cv, e) { const r = cv.getBoundingClientRect(); return e.clientX >= r.left && e.clientX < r.right && e.clientY >= r.top && e.clientY < r.bottom; }
+// the question for the moment under p: the stored seconds of the histogram's
+// row there (all of them: a row may be minutes or days), the bearing pointed
+// at (the receiver picks the second whose lobe is strongest there; in the
+// left strip -1: the second nearest the middle)
+function bhAtOf(p) {
+  const v = bhVfo();
+  if (v === null || !bhStatus || (p.zone !== 'm' && p.zone !== 'act')) return null;   // (no status: a receiver without the history)
+  const H = bhHist && bhHist.vfo === v && bhHist.rows ? bhHist : null;
+  let a = null, b = null;
+  if (H) {
+    const bin = (H.t1 - H.t0) / H.rows, r = Math.floor((H.t1 - p.t) / bin);
+    if (r >= 0 && r < H.rows) { a = Math.round(H.t1 - (r + 1) * bin); b = Math.max(a, Math.round(H.t1 - r * bin) - 1); }
   }
-  const ta = Math.min(a.t, p.t), tb = Math.max(a.t, p.t);
-  if (a.zone === 'act') return [ta, tb, 0, 360];
-  return [ta, tb, Math.min(a.b, p.b), Math.max(a.b, p.b)];
+  if (a === null) { const half = Math.max(1, bhRange()[2] / 600); a = Math.floor(p.t - half); b = Math.ceil(p.t + half); }
+  const brg = p.zone === 'm' ? Math.round(p.b) % 360 : -1;
+  return {vfo: v, t0: a, t1: b, b: brg, key: `${v}:${a}:${b}:${brg}`};
 }
-function bhUp(e) {
-  const pr = bhPress;
-  bhPress = null;
-  if (!pr) return;
-  const p = bhPos(e);
-  if (pr.moved) {
-    const r = bhRegionOf(pr.p, p);
-    bhBrush = null;
-    if (r[1] - r[0] >= 1) bhSendSel((pr.shift ? bhCurSel() : []).concat([r]));
-    bhDrawHist();
-    return;
+function bhAtAsk(q) { bhAtWant = q; bhAtPump(); }
+function bhAtPump() {
+  clearTimeout(bhAtT);
+  bhAtT = null;
+  // a click's question first (bhAtPinQ), else the pointer's newest
+  if (bhAtPinQ && bhAtFly && bhAtFly.key === bhAtPinQ.key) bhAtPinQ = null;   // out already: its answer pins
+  if (bhAtWant && ((bhAtFly && bhAtFly.key === bhAtWant.key) || (bhView && bhView.key === bhAtWant.key))) bhAtWant = null;   // asked / shown already
+  const q = bhAtPinQ || bhAtWant;
+  if (!q) return;
+  const now = Date.now();
+  if (bhAtFly && now - bhAtFly.at < BH_AT_LOST) { bhAtT = setTimeout(bhAtPump, BH_AT_LOST - (now - bhAtFly.at) + 5); return; }   // waits for the answer
+  const wait = bhAtLast + BH_AT_GAP - now;
+  if (wait > 0) { bhAtT = setTimeout(bhAtPump, wait); return; }
+  if (q === bhAtPinQ) bhAtPinQ = null; else bhAtWant = null;
+  bhAtFly = Object.assign({req: ++bhAtReq, at: now}, q);
+  bhAtLast = now;
+  bhAtSent++;
+  send(`BRG_HIST_AT:${bhAtFly.req}:${q.vfo}:${q.t0}:${q.t1}:${q.b}`);
+}
+function bhOnAt(m) {
+  const q = bhAtFly;
+  if (!q || m.req !== q.req) return;   // not the question out (a lost one's)
+  bhAtFly = null;
+  let o;
+  if (m.found) {
+    const b = atob(m.lobe), u = new Uint8Array(b.length);
+    for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i);
+    // times are the receiver's clock (epoch ms; bhClockOff turns the page's into it)
+    o = {vfo: m.vfo, t_ms: (m.t + 0.5) * 1000, src: 'hist', lobe: u, peak: m.peak, conf: m.conf, north: m.north,
+         hdg: m.hdg, lat: m.lat, lon: m.lon, mhz: m.mhz, snr: m.snr};
+  } else {
+    o = {vfo: q.vfo, t_ms: 500 * (q.t0 + q.t1 + 1), src: 'hist', gap: true};
   }
-  // a click: the strongest moment near that bearing in the row clicked (the
-  // receiver looks at the row's seconds), at least +-2 s
-  const H = bhHist, v = bhVfo();
-  if (v === null || (pr.p.zone !== 'm' && pr.p.zone !== 'act')) return;
-  const [, , span] = bhRange();
-  const bin = H ? Math.max(2, (H.t1 - H.t0) / H.rows) : Math.max(2, span / 300);
-  const t = pr.p.t;
-  send(`BRG_HIST_AT:${++bhAtReq}:${v}:${Math.floor(t - bin / 2 - 1)}:${Math.ceil(t + bin / 2 + 1)}:${pr.p.zone === 'm' ? pr.p.b.toFixed(1) : -1}`);
+  o.key = q.key;
+  if (q.t1 < bhNow() - 5) {   // (the last seconds may still be written)
+    bhAtCache.set(q.key, o);
+    if (bhAtCache.size > BH_AT_KEEP) bhAtCache.delete(bhAtCache.keys().next().value);
+  }
+  if (bhHover && bhHover.src === 'hist') bhSetView(o);   // (dropped when the pointer has left)
+  if (bhPinKey === q.key) bhPinTo(o);
+  bhAtPump();
 }
-function bhWheel(e) {
-  e.preventDefault();
-  const p = bhPos(e), [, t1, span] = bhRange();
-  const f = e.deltaY > 0 ? 1.25 : 0.8, ns = Math.max(BH_MIN_SPAN, Math.min(BH_MAX_SPAN, span * f));
-  const frac = (Math.min(Math.max(p.y, p.g.y0), p.g.y1) - p.g.y0) / (p.g.y1 - p.g.y0);
-  const nt1 = p.t + frac * ns;
-  bhUi.span = Math.round(ns);
-  if (bhUi.live && (frac < 0.1 || nt1 >= bhNow() - 1)) { bhUi.t1 = 0; }
-  else { bhUi.live = nt1 >= bhNow() - 1; bhUi.t1 = bhUi.live ? 0 : Math.round(nt1); }
-  bhSave();
-  bhRenderSide();
-  bhDraw();
-  bhQuery(150);
+function bhHistScrub(p) {
+  const q = p ? bhAtOf(p) : null;
+  if (!q) { bhHoverEnd(); return; }
+  bhHover = {src: 'hist', vfo: q.vfo, key: q.key, t: p.t};
+  // (a replay could seek to p.t here, before the receiver answers)
+  const o = bhAtCache.get(q.key);
+  if (o) { bhAtWant = null; bhSetView(o); }
+  else bhAtAsk(q);
+  bhDrawSoon();
 }
-// the waterfall: a click shows that frame
-function bhWfClick(e) {
-  const cv = $id('bh-wf'), r = cv.getBoundingClientRect(), i = Math.floor(e.clientY - r.top - 2);
-  const row = bhRows[bhRows.length - 1 - i];
-  if (!row || i < 0) return;
-  const north = !!(row.flags & 2), pos = !!(row.flags & 1);
-  bhShowMoment({vfo: bhLiveSub, t_ms: row.t, src: 'live', lobe: row.lobe, peak: row.peak, conf: row.conf, north,
-                hdg: north ? row.hdg : null, lat: pos ? row.lat : null, lon: pos ? row.lon : null, mhz: row.freq / 1e6, snr: null});
+function bhHistPin(p) {
+  const q = bhAtOf(p);
+  if (!q) return;
+  const o = bhView && bhView.key === q.key ? bhView : bhAtCache.get(q.key);
+  if (o) { bhPinTo(o); return; }
+  bhPinKey = q.key;   // pinned when its answer comes
+  bhAtPinQ = q;
+  bhAtPump();
 }
 
-// --- a past moment: the VFO's DoA display + the map ----------------------------
-function bhOnAt(m) {
-  if (m.req !== bhAtReq) return;
-  if (!m.found) { bhToast('Nothing recorded at that moment'); return; }
-  const b = atob(m.lobe), u = new Uint8Array(b.length);
-  for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i);
-  // times are the receiver's clock (epoch ms; bhClockOff turns the page's into it)
-  bhShowMoment({vfo: m.vfo, t_ms: (m.t + 0.5) * 1000, src: 'hist', lobe: u, peak: m.peak, conf: m.conf, north: m.north,
-                hdg: m.hdg, lat: m.lat, lon: m.lon, mhz: m.mhz, snr: m.snr});
+// --- the moment shown ----------------------------------------------------------
+// bhSetView: what the DoA display, the map and the plots show (null: live)
+function bhSetView(o) {
+  if (bhView === o) return;
+  const old = bhView;
+  if (old && (!o || old.vfo !== o.vfo)) bhUnfreeze(old.vfo);
+  if (o && !o.gap && !o.b64) o.b64 = (() => { let s = ''; for (let i = 0; i < o.lobe.length; i++) s += String.fromCharCode(o.lobe[i]); return btoa(s); })();
+  bhView = o;
+  if (o) bhApplyPolar();
+  bhRenderSide();
+  bhDrawSoon();
+  if (mapCv && document.body.classList.contains('rp-map')) mapDraw();
+}
+// a click: this moment stays when the pointer leaves (a replay's seek would go here too)
+function bhPinTo(o) {
+  bhPinKey = null;
+  bhAtPinQ = null;
+  if (o.gap) { bhToast('Nothing recorded at that moment'); return; }
+  bhPin = o;
+  if (!bhHover) bhSetView(o);
+  else if (bhView === o) bhApplyPolar();   // (its tag: the pin)
+  bhRenderSide();
+  bhDrawSoon();
+}
+// the pointer left the plots: the pinned moment again, or live
+function bhHoverEnd() {
+  if (!bhHover) return;
+  bhHover = null;
+  bhAtWant = null;
+  bhAtPump();   // (a click's question still goes)
+  bhSetView(bhPin);
+  bhDrawSoon();
+}
+// Esc, the tag, the note's Live: nothing pinned, live (until the pointer moves on a plot again)
+function bhCloseMoment() {
+  bhPin = null;
+  bhPinKey = null;
+  bhAtPinQ = null;
+  bhHover = null;
+  bhAtWant = null;
+  clearTimeout(bhAtT);
+  bhSetView(null);
 }
 function bhToast(t) { if (typeof pbNotice === 'function') pbNotice(t); }
-function bhShowMoment(o) {
-  if (bhView && bhView.vfo !== o.vfo) bhUnfreeze(bhView.vfo);
-  o.b64 = (() => { let s = ''; for (let i = 0; i < o.lobe.length; i++) s += String.fromCharCode(o.lobe[i]); return btoa(s); })();
-  bhView = o;
-  bhApplyPolar();
-  bhRenderSide();
-  bhDraw();
-  if (mapCv && document.body.classList.contains('rp-map')) mapDraw();
-}
-function bhCloseMoment() {
-  if (!bhView) return;
-  const v = bhView.vfo;
-  bhView = null;
-  bhUnfreeze(v);
-  bhRenderSide();
-  bhDraw();
-  if (mapCv && document.body.classList.contains('rp-map')) mapDraw();
-}
 function bhUnfreeze(v) {
   const tag = $id('bh-doa-tag-' + v);
   if (tag) tag.remove();
@@ -32429,10 +32511,10 @@ function bhApplyPolar() {
   const plot = doaPlots[o.vfo];
   if (!plot) return;
   const H = o.north && Number.isFinite(o.hdg) ? o.hdg : 0, spec = new Array(360);
-  for (let az = 0; az < 360; az++) spec[az] = o.lobe[(((Math.round(H - az)) % 360) + 360) % 360] / 255 + 0.002;
+  for (let az = 0; az < 360; az++) spec[az] = o.gap ? 0.002 : o.lobe[(((Math.round(H - az)) % 360) + 360) % 360] / 255 + 0.002;
   plot.updateData(spec, 1.0);
   const pk = $id('dpk-' + o.vfo);
-  if (pk) pk.textContent = plot.getFormattedPeakAngle();
+  if (pk) pk.textContent = o.gap ? '—' : plot.getFormattedPeakAngle();
   const box = $id('doa-container-' + o.vfo);
   if (box) {
     let tag = $id('bh-doa-tag-' + o.vfo);
@@ -32445,14 +32527,16 @@ function bhApplyPolar() {
       const h4 = box.querySelector('h4');
       if (h4) h4.after(tag); else box.prepend(tag);
     }
-    tag.innerHTML = icon('clock') + '<span>' + bhTime(o.t_ms / 1000, true, true) + '</span>' + icon('close') + '<span>Live</span>';
+    const html = icon(o === bhPin ? 'pin' : 'clock') + '<span>' + bhTime(o.t_ms / 1000, true, true) + (o.gap ? ' · nothing recorded' : '') + '</span>' +
+                 icon('close') + '<span>Live</span>';
+    if (tag.dataset.html !== html) { tag.dataset.html = html; tag.innerHTML = html; }
   }
 }
 // hoisted for the DoA handler and mapDrawNow (they can run before this section): globals only
 function bhHolds(id) { return !!(bhView && bhView.vfo === id); }
 function bhMapDraw(c) {
   const o = bhView;
-  if (!o || !o.north || o.lat === null || o.lat === undefined || !Number.isFinite(o.lat) || opMode !== 'coherent') return;
+  if (!o || o.gap || !o.north || o.lat === null || o.lat === undefined || !Number.isFinite(o.lat) || opMode !== 'coherent') return;
   const [sx, sy] = mapLatLonToScreen(o.lat, o.lon), R = 0.3 * Math.min(mapW, mapH);
   c.save();
   rdfLobePath(c, o.b64, sx, sy, R);
@@ -32470,16 +32554,189 @@ function bhMapDraw(c) {
   c.restore();
 }
 
+// --- pointer events --------------------------------------------------------------
+// History: the pointer scrubs (a mouse by hovering; touch / pen / a held
+// left button by dragging); a left click or the end of a left drag pins the
+// moment there. The right or the middle button drags the span in time (as
+// grabbing the plot: up = earlier, down = later; at the present it follows it
+// again), as do two fingers on touch; no context menu, no middle-click
+// autoscroll / paste. The wheel zooms around the pointer (a trackpad's
+// two-finger scroll too, in proportion), Shift + wheel moves in time.
+function bhGrabStart(y) {
+  const [, t1, span] = bhRange();
+  bhGrab = {y, t1, span};
+  bhHoverEnd();
+  $id('bh-hist').style.cursor = 'grabbing';
+}
+function bhGrabMove(y) {
+  const g = bhGeom(), mh = Math.max(1, g.y1 - g.y0);
+  bhSetEnd(bhGrab.t1 + (y - bhGrab.y) / mh * bhGrab.span);
+  bhDrawSoon();
+  // a fresh histogram at most every 300 ms while dragging (the old one is drawn at its times meanwhile)
+  const since = Date.now() - bhLastQ;
+  bhQuery(since >= 300 ? 0 : 300 - since);
+}
+function bhGrabEnd() {
+  if (!bhGrab) return;
+  bhGrab = null;
+  if (!bhUi.live) bhUi.t1 = Math.round(bhUi.t1);
+  bhSave();
+  bhRenderSide();
+  bhQuery(0);
+  $id('bh-hist').style.cursor = '';
+}
+function bhTouchY() { let s = 0; for (const y of bhTouches.values()) s += y; return s / Math.max(1, bhTouches.size); }
+function bhDown(e) {
+  const cv = $id('bh-hist');
+  if (e.pointerType === 'touch') {
+    bhTouches.set(e.pointerId, e.clientY);
+    if (bhTouches.size >= 2) {   // two fingers: drag in time
+      if (!bhGrab) { bhPress = null; bhGrabStart(bhTouchY()); }
+      try { cv.setPointerCapture(e.pointerId); } catch (err) {}
+      e.preventDefault();
+      return;
+    }
+  }
+  if (e.button === 1 || e.button === 2) {
+    e.preventDefault();
+    if (bhGrab) return;
+    bhPress = null;
+    bhGrabStart(e.clientY);
+    bhGrab.id = e.pointerId;
+    try { cv.setPointerCapture(e.pointerId); } catch (err) {}
+    return;
+  }
+  if (e.button !== 0 || bhGrab) return;
+  const p = bhPos(e);
+  if (!p.zone || p.zone === 'marg') return;
+  bhPress = {p, id: e.pointerId};
+  try { cv.setPointerCapture(e.pointerId); } catch (err) {}
+  e.preventDefault();
+  bhHistScrub(p);
+}
+function bhMove(e) {
+  if (e.pointerType === 'touch' && bhTouches.has(e.pointerId)) bhTouches.set(e.pointerId, e.clientY);
+  if (bhGrab) { bhGrabMove(bhGrab.id === undefined ? bhTouchY() : e.clientY); return; }
+  if (bhPress ? e.pointerId !== bhPress.id : (e.pointerType === 'touch' || e.buttons)) return;
+  bhHistScrub(bhPos(e));
+}
+function bhUp(e) {
+  const cv = $id('bh-hist');
+  if (e.pointerType === 'touch') bhTouches.delete(e.pointerId);
+  if (bhGrab) {
+    if (bhGrab.id === undefined ? bhTouches.size < 2 : e.pointerId === bhGrab.id) {
+      bhGrabEnd();
+      if (e.pointerType !== 'touch' && bhInside(cv, e)) bhHistScrub(bhPos(e));   // (the mouse is still over it)
+    }
+    return;
+  }
+  const pr = bhPress;
+  bhPress = null;
+  if (!pr || e.pointerId !== pr.id) return;
+  if (bhInside(cv, e)) {
+    const p = bhPos(e);
+    bhHistPin(p);
+    if (e.pointerType !== 'mouse') bhHoverEnd();   // (touch / pen: no hover after the finger is up - the pin shows)
+  } else bhHoverEnd();
+}
+function bhCancel(e) {
+  bhTouches.delete(e.pointerId);
+  bhPress = null;
+  bhGrabEnd();
+  bhHoverEnd();
+}
+function bhWheel(e) {
+  e.preventDefault();
+  const p = bhPos(e), [, t1, span] = bhRange(), mh = Math.max(1, p.g.y1 - p.g.y0);
+  const unit = e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? mh : 1;
+  if (e.shiftKey) {
+    // in time: as a scroll of the plot (down = earlier; Shift turns a wheel's deltaY into deltaX in some browsers)
+    bhSetEnd(t1 - (e.deltaY || e.deltaX) * unit / mh * span);
+    bhSave();
+    bhDrawSoon();
+    bhQuery(150);
+    return;
+  }
+  // zoom: a mouse notch (100 px) x1.25 or x0.8, a trackpad's small steps in proportion
+  const f = Math.exp(Math.max(-0.7, Math.min(0.7, e.deltaY * unit * Math.log(1.25) / 100)));
+  const ns = Math.max(BH_MIN_SPAN, Math.min(BH_MAX_SPAN, span * f));
+  const frac = (Math.min(Math.max(p.y, p.g.y0), p.g.y1) - p.g.y0) / mh;
+  const nt1 = p.t + frac * ns;
+  bhUi.span = Math.round(ns);
+  if (bhUi.live && (frac < 0.1 || nt1 >= bhNow() - 1)) { bhUi.t1 = 0; }
+  else bhSetEnd(Math.round(nt1));
+  bhSave();
+  bhRenderSide();
+  bhDraw();
+  bhQuery(150);
+  if (bhHover) bhHistScrub(bhPos(e));   // (the moment under the pointer of the new span)
+}
+// the live waterfall: a frame a row, already in the page - shown at once
+function bhWfRowAt(e) {
+  const g = bhWfGeom(), r = g.cv.getBoundingClientRect(), i = Math.floor(e.clientY - r.top - g.y0);
+  const n = Math.min(bhRows.length, Math.max(0, Math.floor(g.y1 - g.y0)));
+  return i >= 0 && i < n ? bhRows[bhRows.length - 1 - i] : null;
+}
+function bhWfMoment(row) {
+  if (!row._m) {
+    const north = !!(row.flags & 2), pos = !!(row.flags & 1);
+    row._m = {vfo: bhLiveSub, t_ms: row.t, src: 'live', lobe: row.lobe, peak: row.peak, conf: row.conf, north,
+              hdg: north ? row.hdg : null, lat: pos ? row.lat : null, lon: pos ? row.lon : null, mhz: row.freq / 1e6, snr: null,
+              key: 'wf:' + bhLiveSub + ':' + row.seq};
+  }
+  return row._m;
+}
+function bhWfScrub(e) {
+  const row = bhWfRowAt(e);
+  if (!row) { bhHoverEnd(); return null; }
+  const o = bhWfMoment(row);
+  bhHover = {src: 'wf', vfo: o.vfo, key: o.key, t: o.t_ms / 1000};
+  bhAtWant = null;
+  // (a replay could seek to o.t_ms here)
+  bhSetView(o);
+  return o;
+}
+function bhWfDown(e) {
+  if (e.button !== 0) return;
+  bhWfPress = {id: e.pointerId};
+  try { $id('bh-wf').setPointerCapture(e.pointerId); } catch (err) {}
+  e.preventDefault();
+  bhWfScrub(e);
+}
+function bhWfMove(e) {
+  if (bhWfPress ? e.pointerId !== bhWfPress.id : (e.pointerType === 'touch' || e.buttons)) return;
+  bhWfScrub(e);
+}
+function bhWfUp(e) {
+  const pr = bhWfPress;
+  bhWfPress = null;
+  if (!pr || e.pointerId !== pr.id) return;
+  const o = bhInside($id('bh-wf'), e) ? bhWfScrub(e) : null;
+  if (o) bhPinTo(o);
+  if (!o || e.pointerType !== 'mouse') bhHoverEnd();
+}
+
 (function bhInit() {
   const h = $id('bh-hist'), w = $id('bh-wf');
   if (!h || !w) return;
   h.addEventListener('pointerdown', bhDown);
   h.addEventListener('pointermove', bhMove);
   h.addEventListener('pointerup', bhUp);
-  h.addEventListener('pointercancel', () => { bhPress = null; bhBrush = null; bhDrawHist(); });
+  h.addEventListener('pointercancel', bhCancel);
+  h.addEventListener('pointerleave', () => { if (!bhPress && !bhGrab) bhHoverEnd(); });
   h.addEventListener('wheel', bhWheel, {passive: false});
-  w.addEventListener('click', bhWfClick);
-  document.addEventListener('keydown', e => { if (e.key === 'Escape' && bhView && !e.target.closest('input,textarea,select')) bhCloseMoment(); });
+  w.addEventListener('pointerdown', bhWfDown);
+  w.addEventListener('pointermove', bhWfMove);
+  w.addEventListener('pointerup', bhWfUp);
+  w.addEventListener('pointercancel', () => { bhWfPress = null; bhHoverEnd(); });
+  w.addEventListener('pointerleave', () => { if (!bhWfPress) bhHoverEnd(); });
+  for (const cv of [h, w]) {
+    // no context menu (the right button drags), no middle-click autoscroll / paste
+    cv.addEventListener('contextmenu', e => e.preventDefault());
+    cv.addEventListener('mousedown', e => { if (e.button === 1 || e.button === 2) e.preventDefault(); });
+    cv.addEventListener('auxclick', e => e.preventDefault());
+  }
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && (bhView || bhPin) && !e.target.closest('input,textarea,select')) bhCloseMoment(); });
   if (typeof ResizeObserver === 'function') {
     let rows = 0;
     new ResizeObserver(() => {

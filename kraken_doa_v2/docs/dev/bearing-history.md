@@ -164,7 +164,8 @@ signal on it.
   toggles the panel like its neighbours (`railPanel('brg')`, `infoKind()`;
   `railSync` lights it). With the bearings shown the panel's top line is
   the name "Bearings" (`.info-title`, as Transcription's) with a `?`
-  (`bhHelp()`: how the two plots are read, click, drag, the strips) - the
+  (`bhHelp()`: how the two plots are read, pointing, clicking, the wheel
+  and the drag in time, the strips) - the
   long explanations that were the captions' titles are there now; All
   decoders is hidden. On a phone the rail buttons are in the drawer's
   Panels box (`rail-panels` -> `mobile-display-slot`), Bearings with them.
@@ -173,15 +174,14 @@ signal on it.
   bar - main removed both the bar and the shared tab strip.
 - Left column (`.bh-side`): VFO select and the Record switch; the span
   (10 min .. 90 days; the mouse wheel over the histogram zooms around the
-  pointer), Earlier / Later (`chev-l` / `chev-r` icon buttons), Now (follow
-  the present: asked again every 5 s; lit while following); Scale (Span /
-  Per row) and the Peak line switch; then three notes (`.bh-box`): the
-  moment shown (its time, a Live button with the close icon, VFO, MHz,
-  bearing, conf, SNR; "Not on the map: no position / no heading" with the
-  reason in the title), the selection (Selection + Clear, one row per
-  region with a close icon button, "N s · N used · N places", "One place: a
-  bearing line", "Heat not shown on the map" - the reasons in titles), the
-  store ("Stored X of [limit] MB" - editable -, since when, this
+  pointer, a right / middle button drag moves it in time), Earlier / Later
+  (`chev-l` / `chev-r` icon buttons), Now (follow the present: asked again
+  every 5 s; lit while following); Scale (Span / Per row) and the Peak line
+  switch; then two notes (`.bh-box`): the moment shown (its time - with the
+  pin icon when it is the pinned one -, a Live button with the close icon,
+  VFO, MHz, bearing, conf, SNR; "Nothing recorded" for a row without a
+  stored second; "Not on the map: no position / no heading" with the
+  reason in the title), the store ("Stored X of [limit] MB" - editable -, since when, this
   frequency's first second, "Playback: not stored", a red Delete with the
   trash icon). Delete asks with the page's dialog (`uiConfirm`, "Delete
   bearing history", danger, the verb Delete) and sends `BRG_HIST_DELETE`
@@ -192,15 +192,17 @@ signal on it.
   --t5 / --t6 notes, --s4 / --s2 hatching); the moment (its line on the
   plots, the DoA display's tag, the lobe on the map) is the log replay's
   amber (--warn-t2 `#fdd89e`, `BH_MOMENT_COL` in the globals block: a moment
-  that is not live, as a replay); the selection is the accent (--ac-t2, the
-  drag preview --t0). Data colours, kept as they were: the waterfall /
+  that is not live, as a replay; the pointer's row a thin amber line, a
+  pinned moment that is not the one shown dotted amber). Data colours, kept
+  as they were: the waterfall /
   histogram colour scale (`BH_LUT`), the peak line's magenta
   (`BH_PEAK_COL`, chosen to be in no colour of the scale), the activity
   strip's green ramp (how much of a row had frames) and the bottom strip's
   bars (`#64b5f6`, the span's bearing distribution).
 - Waterfall (`bh-wf`): one row per frame, newest on top, 1 px each
-  (`BRG_HIST_LIVE` while the panel shows the bearings - nothing otherwise); a click
-  shows that frame. Histogram (`bh-hist`): time down (newest on top),
+  (`BRG_HIST_LIVE` while the panel shows the bearings - nothing otherwise;
+  its image is made again only when a frame comes, not for a pointer move).
+  Histogram (`bh-hist`): time down (newest on top),
   bearing across (N E S W; "array angles" without a heading), the strip on
   the left = green when the signal was there (frames), dark when watched
   without, hatched when not recorded; the bottom strip = the span's
@@ -210,6 +212,25 @@ signal on it.
   strip are drawn half a bin to the left, bin 0's left half coming back at
   the right edge (360) - until 2026-11-19 every ridge sat 0.5 deg east of
   the axis.
+- The histogram's rows (`bhBins`, 2026-11-22; the user: "I don't like
+  seeing the black lines in between time frames on the history graph, when
+  zoomed in all the way"): the page asked for one row per pixel row of the
+  span, so zoomed in (the wheel goes down to 2 min) or on a tall panel a
+  row was shorter than a second - 0.39 s at 2 min on a 313 px plot - and
+  most rows held no stored second: not recorded, left transparent, a black
+  line between every two rows that had data (measured on the old page: 187
+  of 313 rows empty; 2-4 rows at 0.98 s). A row of 1.4 s held one second or
+  two, so rows also alternated bright / dim. Now each row is a whole number
+  of the store's rows - seconds, from 60 s on whole minutes (the per-minute
+  table's) - at most one per pixel row, its edges on multiples of it (they
+  stay put while the span follows the present and the image doesn't
+  shimmer at each 5 s question); zoomed in a row is several pixels tall
+  (nearest-neighbour scaling of the image: no seams at any device pixel
+  ratio). Rows nothing was recorded for stay transparent (and hatched in
+  the strip): that is a real gap, not a stripe. If the store keeps rows
+  shorter than a second one day, `bhBins`' floor of 1 s is the one to lower.
+  The image is made once per histogram, colour scale and width (`H.img`);
+  each row's argmax once per histogram (`H.pk`).
 - Peak line (the user's request 2026-11-19: "Draw a line in the histogram
   showing the max peak"; the "Peak line" switch, on by default, `bhUi.peak` in
   localStorage `kraken_bh` - a view preference, not receiver state):
@@ -223,31 +244,103 @@ signal on it.
   (the crossing's height interpolated), never a streak over the plot; a
   jump to another ridge (the steady A -> the stronger intermittent B)
   breaks it - a row joined to neither gets a 5 px tick, so a one-row burst
-  still shows. Magenta (not in the colour scale, not the moment's amber nor
-  the selection's azure), 1.2 px on a thin dark edge (readable on a yellow
+  still shows. Magenta (not in the colour scale, not the moment's amber),
+  1.2 px on a thin dark edge (readable on a yellow
   / red ridge), dashed 3 / 3 so the ridge shows between the dashes; one
   polyline per unbroken run (a moveTo per segment restarts the dash pattern
   on every ~1 px row - the line came out solid). A source moving more than
   12 deg per row (a fast sweep at a long span) is drawn as ticks, not
   joined: zoom in to join it. The bottom strip gets a magenta tick + the
-  bearing at the span's strongest bearing. Drawing only: under the
-  selection boxes and the moment, pointer handling unchanged. Page-only: no
-  protocol change (the cells were already sent). Same day: the time axis
-  shows a midnight as the date alone ("18 Nov 00:00" was cut off by the
-  44 px gutter).
-- Click (press + release <= 5 px, real pointer events) in the matrix: the
-  strongest moment at that bearing in that row (`BRG_HIST_AT`); in the left
-  strip: the moment nearest the middle. Drag: a region (Shift: added to
-  the selection); in the left strip a time range (every bearing), in the
-  bottom strip a bearing range (the span shown). The selection is the
-  receiver's (`BRG_HIST_SEL`), drawn from the `brg_hist` push - every page
-  shows the same.
+  bearing at the span's strongest bearing. Drawing only: under the moment.
+  Page-only: no protocol change (the cells were already sent). Same day:
+  the time axis shows a midnight as the date alone ("18 Nov 00:00" was cut
+  off by the 44 px gutter). The drawing (`bhPeakLine`) is shared with the
+  live waterfall.
+- The peak line on the live waterfall (the user, 2026-11-22: "I want to see
+  the peak line in the live display too"; the same switch): a point per
+  frame on the argmax of the lobe drawn (`r.pk`, the first maximum; x in
+  its max-pooled column), the same jump limit and north crossing. A row
+  there is one frame (~100 ms, 1 px), so two rules differ: frames more
+  than `BH_WF_GAP` (1 s) apart are not joined (no frames came between: the
+  squelch was closed), and only runs of `BH_WF_RUN` (3) frames or more are
+  drawn, without ticks for lone frames - MUSIC on noise puts a frame's
+  maximum anywhere, two in a row land within 12 deg by chance about one
+  time in 15, three hardly ever (measured: 3 of 335 noise frames on the
+  line). A steady signal is one dashed line (its frame-to-frame jitter of a
+  degree or two shows as a slight zig-zag between neighbouring columns: it
+  is drawn where each frame's maximum is, not smoothed).
+- Scrubbing (D6 of the bearing-timeline job, 2026-11-22; the user: "Running
+  the mouse through the history graph should just scrub through the
+  timeline"): both plots are a timeline. The moment under the pointer is
+  shown - its lobe in the VFO's DoA display and on the map from where the
+  station was then - without a click; a click pins it (it stays when the
+  pointer leaves); Esc, the DoA tag, the note's Live button: nothing
+  pinned, live; leaving a plot: the pinned moment again, or live. With a
+  moment pinned the pointer still shows the moment under it (the pinned one
+  is drawn dotted meanwhile). A left drag scrubs and its release pins (as
+  letting go of a playhead); on touch a finger drags and lifting it pins, a
+  tap pins.
+  - The live waterfall's frames are in the page: the frame under the
+    pointer is shown in the same event (`bhWfScrub`).
+  - The history asks the receiver (`BRG_HIST_AT`) for the row under the
+    pointer - all its stored seconds (a row may be seconds or hours) and
+    the bearing pointed at (the receiver picks the second whose lobe is
+    strongest there x its confidence; in the left strip and the time labels
+    -1, the second nearest the middle). A question names the VFO, the row's
+    seconds and the bearing in whole degrees (`bhAtOf`, the key); the same
+    key is never asked twice: a question out, the moment shown, or an
+    answer kept (`bhAtCache`, 400, not for the last 5 s - still being
+    written; emptied on a retune / another VFO / Delete). At most one
+    question is out (`bhAtFly`), at most one every `BH_AT_GAP` (50 ms):
+    while one is out only the newest wanted one waits (`bhAtWant`) and goes
+    when the answer is in - nothing queues up, so a slow receiver (a Pi, a
+    row of days) is asked as fast as it answers and no faster. An answer
+    that is not to the question out (lost: none in 1.5 s) is dropped, one
+    that comes after the pointer left is kept but not shown. A click's
+    question goes before the pointer's (`bhAtPinQ`) and pins when answered
+    (`bhPinKey`). What the receiver sees while the pointer sweeps the plot:
+    about 20 questions a second, one at a time (x86: answered in 1-2 ms
+    median, 10 ms at most, over 6 h - 30 days of generated history). No
+    question at all without a `brg_hist` status (a receiver without the
+    history).
+  - A row with no stored second: a "gap" moment - the DoA display flat with
+    "nothing recorded" in its tag, nothing on the map; a click there says
+    "Nothing recorded at that moment" and pins nothing.
+  - The pointer's row gets a thin amber line at once, before the answer.
+  - Where a replay hooks in (stage 2 of the job): `bhHistScrub()` knows the
+    pointer's time (`p.t`) before the receiver answers, `bhWfScrub()` the
+    frame's, `bhPinTo()` is the pin, `bhHoverEnd()` / `bhCloseMoment()` the
+    return to the pin / to live.
+- Dragging in time (the user: "let me scroll the history window up and down
+  using the right or middle mouse button"): a right or middle button drag on
+  the history moves the span as if the plot were grabbed (up = earlier,
+  down = later, by the distance dragged: 200 px of a 313 px plot of 10 min
+  = 383 s); the histogram already in the page is drawn at its own times
+  while dragging, a new one is asked at most every 300 ms and at the
+  release (the newest answer is drawn even when a later question is out).
+  Following the present (Now) goes off when the span leaves the present
+  and on again when it is dragged back to it (or with Now). No context
+  menu on either plot, no middle-click autoscroll or paste (`contextmenu`,
+  `mousedown` and `auxclick` of those buttons are prevented). Touch: two
+  fingers drag in time (the first finger's scrub is dropped). A trackpad:
+  two-finger scroll zooms like a wheel - in proportion to its small steps
+  (a mouse notch of 100 px = x1.25 or x0.8, as before) -, Shift + scroll
+  moves in time, a two-finger click-drag (the right button) drags. The
+  wheel and the Earlier / Later / Now buttons are unchanged.
 - A moment (`bhView`, globals block - the DoA handler and `mapDrawNow`
-  read it): the VFO's DoA display shows its lobe (turned back to the array
-  frame by the heading stored with it; `bhHolds` keeps the type 3 frames
-  off it) with a tag (clock icon, the time, close icon, "Live"; amber), and
-  the map draws it from where the station was then (amber, dashed,
-  `bhMapDraw`). The tag, the note's Live button or Esc: live again.
+  read it; `bhPin` the pinned one, `bhHover` the plot under the pointer):
+  the VFO's DoA display shows its lobe (turned back to the array frame by
+  the heading stored with it; `bhHolds` keeps the type 3 frames off it)
+  with a tag (clock icon - the pin icon when pinned -, the time, close icon,
+  "Live"; amber), and the map draws it from where the station was then
+  (amber, dashed, `bhMapDraw`; redrawn once per animation frame however
+  fast the pointer moves).
+- The selection (a drag selected time x bearing regions whose seconds fed
+  the VFO's heat map, `BRG_HIST_SEL`, the `brg_sel` grid) is gone from the
+  page (D6): no region drawing, no Shift-drag, no selection note, no
+  `BRG_HIST_SEL`; the status' `sel*` keys of a receiver that still has it
+  are not read. A selection an older page left on such a receiver is
+  neither shown nor cleared by this page (the receiver drops the feature).
 
 ## Cost
 
@@ -409,3 +502,73 @@ tree (kraken_doa and all 33 plugins built):
   over 7 days lies wholly under the dashed peak line (they mark the same
   bins); with the line off it shows red. Not run: the Windows / macOS /
   glibc syntax checks, a Pi.
+
+2026-11-22, the page of the bearing timeline (stage 1: the live peak line,
+the drag in time, the rows, scrubbing, the selection removed from the page;
+page-only - the receiver of the merged tree, TEST ports 2968x / 2969x, the
+same fake heimdall: A 60 deg steady, B 200 deg 15 s of every 60 s; headless
+Chromium with real mouse / touch / key events):
+
+- Black lines: a pixel test over every device-pixel row of the matrix within
+  the time recorded without a break (blank = most of the row not drawn;
+  dark = no ridge in it). The old page, span 2 min: 172 / 216 / 261 / 340
+  blank rows at device pixel ratio 1 / 1.25 / 1.5 / 2 on a 313 px plot (the
+  receiver reported 187 of 313 histogram rows without a second; bins
+  0.387 s), 2-4 on a 123 px plot (0.984 s). The new page: 0 blank and 0
+  dark at ratios 1, 1.25, 1.5, 2 x plots of 123, 313 and 593 px x spans of
+  2 and 10 min (a row 1.0 - 9.9 device px tall), and over a generated week
+  (per minute) at 6 h, 24 h, 7 days (ratios 1, 1.5, 2). At 1 h on that
+  history 3 rows blank = the real gap between the generated week and the
+  receiver's start (mon 0, hatched in the strip), the dim rows = rows where
+  few of the 12 seconds had frames.
+- Peak line on the live waterfall: A / B (335 frames, 33 s): 335 / 335
+  points on their frame's argmax, 333 / 333 on the brightest pixel of their
+  row (2 under the frame line), no segment longer than the jump limit, 0
+  segments joining A and B (ratio 1 and 1.25). A sweeping 10 deg/s through
+  north: 335 / 335 on the argmax, 2 segments ending at the edges (one
+  crossing), none long (ratio 1 and 1.5). MUSIC on noise (A and B off): 3
+  of 335 frames on the line. The history's line unchanged: 149 / 149 and
+  118 / 118 points on the argmax (10 / 2 min), the switch by a real click
+  off / kept over a reload / on.
+- Scrubbing the history (10 min, not following): pointing at a B row ->
+  the moment of a second in that row, 200.07 deg = the store's second, the
+  DoA display at 200.1 deg with the tag, held for 1 s+ against the live
+  frames; an A row -> 60 deg; leaving -> live, no tag. A sweep of the
+  pointer (200 moves in 3.3 s): 67-68 `BRG_HIST_AT` (20 a second, at least
+  49 ms apart), never one sent while another was out, answers 1 ms median
+  / 18 ms at most; at the end the moment shown is in the row under the
+  pointer; the same sweep again asked 31 (the rest answered from the
+  page's store). A click pins (pin icon in the tag); leaving keeps it;
+  pointing elsewhere shows that; leaving again -> the pin; Esc, the tag,
+  the note's Live -> live. A left drag scrubs (25 moments) and its release
+  pins; no `BRG_HIST_SEL` sent in any test, no selection note.
+- Waterfall: pointing at a row shows that frame in the same event (no
+  question); leaving -> live; a click pins the frame.
+- Drag in time (10 min, 313 px plot): the right button 200 px up -> the span
+  383.1 s earlier (want 383.4: the drag took that long from following the
+  present), Now off; the middle button the same; one context menu event
+  fired by the right button, prevented; at most one moment asked; the last
+  histogram asked for the new span; dragged down past the present ->
+  following again (Now lit); Earlier then Now -> off, on. The wheel: x0.8
+  (3600 -> 2880 s); Shift + wheel 100 px -> 920.1 s earlier (= 100 px).
+- Touch (1100 x 900 and a 420 x 860 phone, ratio 2): one finger dragged ->
+  15 / 9 moments along the way, lifted -> that moment pinned; two fingers
+  120 px up -> the span earlier by exactly 120 px, nothing pinned; a tap on
+  the waterfall pins that frame.
+- Long spans (a generated week): a sweep at 6 h / 24 h / 7 days / 30 days
+  -> 29-30 questions (20 a second), one at a time, answered in 1-2 ms
+  median, 5-10 ms at most (x86), the last moment in its row (at 30 days
+  the pointer ended beyond the week: "nothing recorded").
+- Drawing cost per redraw (x86, Chromium): histogram 0.7-1.4 ms, waterfall
+  0.8 ms (6-7 ms when its image was made on every draw - now only when a
+  frame comes), side column 0.2 ms.
+- The panel suite of the merge (23 checks: the rail, the title and its `?`,
+  tokens, switches, the moment's tag now with the pin icon, Esc, Delete
+  with the page's dialog, no native dialog, the phone's drawer): all pass.
+- Compatibility: main's page (a35f848) with this receiver - no console
+  error, DoA live; this page with main's receiver - no console error, no
+  `BRG_HIST_AT` / `BRG_HIST_SEL` sent while pointing, clicking, dragging,
+  the panel says there is no bearing history.
+- Not run: a receiver without the selection (the store's branch was not
+  ready - the page reads none of its keys and sends none of its commands),
+  a real trackpad, a middle-click paste on a real Linux desktop, a Pi.
