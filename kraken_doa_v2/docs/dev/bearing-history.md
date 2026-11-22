@@ -60,9 +60,11 @@ scrub through the timeline." The design settled then (the receiver's part):
   thread, right after its MUSIC published a frame (data_receiver, around
   `processDecimatedIQ`; and from rdf_mapper's sampler after the talker
   update, where the Digital squelch publishes the VFO's DoA -
-  `publishFromCovariance`). When the row interval says so - a frame at least
-  `LOG_INTERVAL` after the last one taken, the logger's own pacing (every
-  frame when the interval is shorter than the frame time) - it captures the
+  `publishFromCovariance`). When the row interval says so - one row per
+  `LOG_INTERVAL`, as the logger wrote them: a grid of due times (due +=
+  interval) and the first frame at or after each (every frame when the
+  interval is shorter than the frame time; the grid starts again after a
+  gap and when the clock went back) - it captures the
   row with `capture_doa_record()` (the one capture of the DOA_value.html
   row: the 8081 page and the web mapper use the same code through
   `capture_doa_records()`) and queues it. Because it runs where the frame is
@@ -147,21 +149,56 @@ scrub through the timeline." The design settled then (the receiver's part):
   page_size). The rule (2026-11-22, after a review found the old one wiping
   the whole store): past the limit the oldest data goes first - seconds and
   legacy rows while they reach back more than 2 h (an hour at a time, less
-  where the rows are dense: about what the excess needs, at least a
-  minute), then minutes older than the oldest second (a day at a time),
+  where the rows are dense: about what the excess needs, at least 10
+  s), then minutes older than the oldest second (a day at a time),
   then seconds, rows and minutes (10 minutes at a time, or less) - but
-  never anything of the last 10 minutes: the history shrinks from its old
-  end only, `trimmed` is never later than now - 10 min, and the store can
-  exceed its limit only by what 10 minutes add (every frame x 6 VFOs: ~48 MB
-  in 10 min - a 20 MB limit then holds those 10 minutes at ~38 MB). The old
-  rule cut at "the oldest minute + a day" once the seconds were < 2 h old:
-  every row went and `trimmed` lay a day ahead. SQLite reuses the freed
+  never anything of the last 10 minutes before the NEWEST STORED second,
+  nor of the clock's last 10 minutes: the history shrinks from its old end
+  (by timestamp) only, `trimmed` is never later than the newest stored
+  second - 10 min, and the store can exceed its limit only by what those 10
+  minutes add (every frame x 6 VFOs: ~48 MB in 10 min - a 20 MB limit then
+  holds them at ~38 MB; twice that after the clock went back, below). "2 h"
+  and "10 min" are measured from the newest stored second, not from the
+  wall clock: once the clock went back past the stored data nothing was
+  "older than now - 10 min" and the limit stopped working (a second review,
+  2026-11-22: 21.9 MB against 20 for good after a 2-day jump back); after a
+  jump forward it would have protected nothing. The old rule cut at "the
+  oldest minute + a day" once the seconds were < 2 h old: every row went
+  and `trimmed` lay a day ahead. SQLite reuses the freed
   pages, so the file stays at about the limit (+ the WAL, checkpointed at
   1000 pages, capped at 4 MB). Nothing is trimmed before the persisted limit
   is known: main applies `BRG_HIST_MB:` (and `BRG_HIST:`, `LOG_INTERVAL:`)
   from doa_settings.json before `bhist::start()` - the settings replay runs
   only once heimdall answers, and with 500 meanwhile a larger store was cut
   to 500 MB at every start.
+- The wall clock (no RTC on a Pi: it can be behind at boot; NTP / GPS /
+  a hand correction move it either way). The store keys everything by it;
+  what each use does when it jumps:
+  - The size limit: by the newest stored second (above). After a jump
+    back, rows recorded since carry the earlier times, so they count as
+    older than the data before the jump and go first when the store is over
+    its limit - except the clock's last 10 minutes; after a jump forward the
+    old data is older than 2 h and goes from its old end, the newest 10
+    minutes (the new ones) kept.
+  - Seconds / minutes: a second is keyed by its time. After a jump back
+    over stored seconds a repeated second is replaced (INSERT OR REPLACE:
+    the newer recording wins) and a repeated minute's histogram adds both;
+    seconds still open "in the future" are closed at once, not when the
+    clock catches up. Flush / size-check timers, the retune grace and a
+    VFO's "gone" use the steady clock.
+  - The legacy rows: keyed by the frame's stamp (ms); a repeat replaces the
+    row. A session takes rows by number (above): no clock involved. The
+    pacing (one row per interval) takes the first frame after a jump back.
+  - `tracks.first_s / last_s`, the status' `since`, `oldest`, `trimmed`, a
+    session's `t0` / `t1`: times as recorded - shown, not used to decide
+    anything, except: `since` - seconds before it are rebuilt for an export;
+    a second that has legacy rows (recorded with the clock behind `since`)
+    is not rebuilt as well (no duplicate rows).
+  - An export or a histogram asks for a span of timestamps: after a jump
+    back the span can hold rows of two real times, interleaved by timestamp
+    (the files say what the clock said). The page asks in the receiver's
+    clock (`now` in the status), so "the last N minutes" is always the
+    clock's.
 - A format-1 file (written before 2026-11-22: no legacy rows) is migrated
   in place the first time this program opens it: `recs` / `strs` created,
   `meta` format 2 + recs_since = now, nothing else touched (its `sel` table,
@@ -179,7 +216,11 @@ scrub through the timeline." The design settled then (the receiver's part):
 
 - The row interval (`LOG_INTERVAL:`, 0.001-60 s, default 1, persisted -
   the logger's setting and clamp; `bhist::set_interval_ms`): applies to the
-  legacy rows only. The per-second history (graph, waterfall, the histogram
+  legacy rows only. A missing, damaged (the settings file writes a
+  non-number as 0) or non-positive value is the 1 s default - at startup
+  and through the replay / a command (`LOG_INTERVAL:0` used to mean 1 ms:
+  now that it drives the always-on store, it would write ~1 GB per VFO and
+  day). The per-second history (graph, waterfall, the histogram
   queries) is the same at any interval. Shorter than the frame time = every
   frame (~70 rows/s per VFO with heimdall's packets) - the logger's "every
   MUSIC frame", kept although it is ~70x the storage of 1 s (see Cost): it
@@ -218,7 +259,10 @@ scrub through the timeline." The design settled then (the receiver's part):
     can't remove an open file: swept when it is 10 min old, and all of them
     at the start). At most 400,000 rows (`STREAM_MAX_ROWS`; a day of 4 VFOs
     at 1 s), one prepared at a time, 4 waiting (503 beyond); a page waiting
-    for a replay goes before a long file export. Only a page of this
+    for a replay goes before a long file export. A client that goes away
+    (uWS onAborted: a reload, a retry, a closed tab) ends its export at the
+    next step of 500 rows - halfway or still waiting - and frees its place
+    (499 internally, the temp file removed). Only a page of this
     receiver can ask: the request must carry `X-Kraken-Export: 1` (403
     otherwise) - another site's `<img>` / form / plain fetch has no such
     header, and its fetch with one needs a CORS preflight this server never
@@ -243,7 +287,11 @@ scrub through the timeline." The design settled then (the receiver's part):
   flush; LOG_STOP posts a flush). The rows reach the file ~0-5 s behind the
   air (the worker writes every 5 s); an older page's Replay of a running
   recording sees the file grow as before; fsync / checkpoint every 30 s as
-  the logger.
+  the logger. The hand-off holds at most 10,000 rows (HANDOFF_MAX, ~30 MB
+  with the spectrum's doubles): a session whose file can't keep up (its
+  medium stalls while the store's doesn't - `doa_recordings/` on another
+  device) drops what doesn't fit, and its error says "N rows dropped: the
+  file can't keep up (its medium is too slow)".
   - `LOG_START` (needs `LOG_FILE:`; makes sure `BRG_HIST` is on - switched
     on, saved and echoed if it was off) only queues the session: refused at
     once for no / a bad name, CSV onto an SQLite file (16 bytes read), a
@@ -845,3 +893,80 @@ for a full disk):
 - Not run: the Windows (MinGW) / glibc (zig) syntax checks, a Pi, a real
   SD card (the slow medium was the shim), the Digital squelch's publish
   path.
+
+2026-11-22, a second review (ThreadSanitizer clean; four new findings), the
+same TEST setup and shim:
+
+- N1 - the size limit after the clock went back: reproduced on 704c4e8 (1.8 h
+  x 12 VFOs, 21.5 MB, BRG_HIST_MB 20, the receiver's clock moved back 3 h /
+  2 days: 21.5 MB after 75 s, nothing trimmed; back 10 min still trimmed).
+  Fixed (measured from the newest stored second, the clock's last 10 min
+  kept). Each case 75 s after the jump, limit 20 MB:
+  - back 10 min: 20.0 MB, the newest stored 10 min (6,750 rows) and the
+    clock's (7,995) kept, `trimmed` 92 min before the clock;
+  - back 3 h: 19.8 MB, the newest stored 10 min (6,676) and the 75 rows
+    recorded since the jump kept, `trimmed` 79 min "ahead" of the clock (the
+    old data's oldest part went);
+  - back 2 days: 19.8 MB, the same;
+  - forward 2 days: 19.8 MB, only the old data's oldest ~10 min went (rows
+    71,587 of 77,770), the newest (the new ones) kept;
+  - back 2 days, 4 min of every frame x 3 VFOs, forward again: 20.0 MB at
+    the end of the 4 min (52,413 rows of the clock's last 10 min kept), 12.8
+    MB 75 s after the jump forward (the dense block went in a 60 s minimum
+    step - the minimum is 10 s now), the newest kept;
+  - a start with the clock 1 day behind the data: 19.8 MB, the newest stored
+    10 min (7,212) and the clock's (90 rows) kept.
+  In every case the histogram of the clock's last 10 min answered and both
+  "newest" exports (the clock's last 5 min, the newest stored 5 min) gave
+  rows.
+- N2 - a dropped client: on 704c4e8 a small replay after a dropped whole-day
+  CSV export waited 14.7 s, and after 1 running + 4 waiting dropped ones
+  every request got 503 "busy" (a temp file left). Fixed: 0.09-0.10 s in
+  every case, no temp file left.
+- N3 - the session's file stalled 90 s (the shim's fputs stall) at every
+  frame x 3 VFOs while the store went on: RSS +38 MB at most (58 -> 96 MB,
+  flat once the hand-off was full), the error "8750 rows dropped: the file
+  can't keep up (its medium is too slow)" from 65 s on, kept after LOG_STOP
+  and in the finished line; the file 14,323 rows = entries, + 8,750
+  dropped = 23,073 = the store's rows in that span.
+- N4 - a saved interval / limit of null, "abc", -5, 0: interval 1000 ms and
+  500 MB after the start and the replay (0.25 s: 250 ms); LOG_INTERVAL:0 /
+  -1: 1000 ms; LOG_INTERVAL:0.0001: 1 ms (the clamp); a non-number is refused.
+- Row pacing (the coordinator's question: an export at 1 s held 698 rows
+  where the old logger's file held 719 for "the same span"). Two causes:
+  the 719 was the logger's whole file (it began 2 s before and ended 8 s
+  after the exported span: 704 rows inside it), and the store's pacing ("a
+  frame at least one interval after the last row") let every row slip by
+  part of a frame time. The old logger (RefLogger, its code, one instance
+  per interval) beside the store over the same windows, before -> after the
+  grid (due += interval):
+  - 1 s (237 s): logger 236 rows (1.0043 s a row); store 235 (1.0085) -> 237 (1.0000)
+  - 0.5 s (177 s): logger 353 (0.5014); store 350 (0.5057) -> 354 (0.5000)
+  - 0.1 s (177 s): logger 1,736 / 1,730 (0.1020-0.1023); store 1,620 (0.1093) -> 1,770 (0.1000)
+  - 10 s (280 s): 28 / 28 both; 60 s (480 s): 8 / 8 both.
+  The store now writes exactly one row per interval; what is left is the old
+  logger's own slip (its 5 ms poll added 0.7-4 ms a row: 0.3-2.3 % fewer
+  rows), not imitated.
+- What remains of the 55 m between the logger's and the export's 1 s
+  estimates: the choice of frames, not their count. Four 1 s subsamples of
+  ONE every-frame logger file (330 rows each, shifted by 0 / 250 / 500 / 750
+  ms) gave estimates 21-32 m from A, up to 11 m apart from each other and
+  55-65 m from the every-frame file's estimate (82 heat records against
+  64-65): at 1 s a replay keeps 1 frame in 70, and which ones moves the
+  estimate by tens of metres. With the same frames (every frame) the export
+  and the logger agree to 0.1-0.4 m. A 2-lap drive at 1 s with the grid:
+  the logger 709 rows, the export 710 over the same span (11 share a
+  stamp; nearest rows: the same bearing in the median, 4 rows > 5 deg); the
+  replays 17 m (the logger's file) and 31-32 m (the export: file, dropped,
+  both streams) from A, 15.3-15.6 m apart - the frame-choice spread above.
+- The regression suite again (t_regress, t_bound_suite, t_bound_live,
+  t_limitA, t_sess_all, t_startup) on 95c7d3a: every check as before - the
+  every-frame drive 24,158 / 24,158 rows matched, replays 0.1-0.2 m from
+  the logger's estimate, the legacy sequence (only the known -wal artefact
+  of the test's reader), noise / retune / playback, power, restart + replay,
+  contract, 8081 and the web mapper, both older pages, the real copy's
+  migration (its old track untouched), the size limit at 1 s / 0.1 s /
+  every frame and live with a session (104,187 = 104,187), the 560 MB store
+  kept with its 2000 MB limit, the loop 6 ms at most on the slow medium,
+  rotation, the clock jump, the startup gate.
+

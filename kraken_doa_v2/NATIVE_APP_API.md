@@ -176,8 +176,8 @@ absence as "not available".
 | Command | Meaning |
 |---|---|
 | `BRG_HIST:<0\|1>` | Record (default 1, persisted). `0` is refused while a `LOG_START` session runs. |
-| `BRG_HIST_MB:<MB>` | Size limit of the store, 20-100000 (default 500, persisted): past it the oldest data goes first, never the last 10 minutes (the store can exceed the limit by what 10 minutes add). |
-| `LOG_INTERVAL:<s>` | The row interval of the stored DoA rows, 0.001-60 s (default 1, persisted): a VFO's row is its first MUSIC frame at least this long after the last one stored - shorter than the frame time = every frame. (The per-second history is not affected.) |
+| `BRG_HIST_MB:<MB>` | Size limit of the store, 20-100000 (default 500, persisted): past it the oldest data goes first, never the 10 minutes before the newest stored second nor the clock's last 10 minutes (the store can exceed the limit by what those add), whatever the wall clock does. |
+| `LOG_INTERVAL:<s>` | The row interval of the stored DoA rows, 0.001-60 s (default 1, persisted; 0 or less = 1 s): one row per VFO and interval (the first MUSIC frame at or after each interval's due time, as the old logger wrote them) - shorter than the frame time = every frame. (The per-second history is not affected.) |
 | `BRG_HIST_EXPORT:<t0>:<t1>:<track\|-1>:<csv\|sqlite>:<name>` | Write the stored rows of `[t0, t1)` (epoch s, decimals allowed) of one track (`vfos[].track` of the status) or of every VFO (`-1`) into `doa_recordings/<name>` in a legacy format (below). A new file only (an existing name is refused), one export at a time; progress and the result in the status' `export`, the recordings list (`log_list`) is sent again when it is there. |
 | `BRG_HIST_EXPORT_CANCEL` | Stop the running file export (its partial file is removed; `export.state` = `cancelled`). |
 | `BRG_HIST_DELETE:<vfo\|-1>` | Delete the history of the VFO's frequency (-1: everything), its rows too. Refused during a playback. |
@@ -196,7 +196,7 @@ parameter; `401` no / a wrong token; `403` no `X-Kraken-Export: 1`; `404` no
 rows in the span; `500` a read / write error; `410` the span
 lies wholly before what the size limit deleted (`trimmed` in the status); `413`
 more than 400,000 rows (pick a shorter span or one track); `503` busy (one
-prepared at a time, 4 waiting) / stopping; `507` not enough disk for the temporary
+prepared at a time, 4 waiting; a request whose client went away ends at once and frees its place) / stopping; `507` not enough disk for the temporary
 file. The body of an error is its reason as text. It is written to a temporary
 file first: the answer starts when the file is complete (~0.1 s per 1000
 rows on x86).
@@ -226,7 +226,8 @@ when the store cannot record or a file export writes that name; it never waits:
 `system_status.recording` = `{running, format, file, bytes, entries,
 interval_ms, error}` as before (`bytes` / `entries` of the session's file;
 `running` stays true until the file is complete after `LOG_STOP`; `error` = a
-write / sync / close error of the file or the store's write error).
+write / sync / close error of the file or the store's write error, or "N rows
+dropped: the file can't keep up (its medium is too slow)").
 
 Per connection (answered to that connection only, not through the settings sync):
 
