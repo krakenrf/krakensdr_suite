@@ -2295,6 +2295,9 @@ void ControlHandler::handle_message_impl(string_view message) {
     // the {"brg_hist":..} status push)
     else if (message.starts_with("BRG_HIST:")) {
         const bool on = parse_int(message, 9) != 0;
+        // a DoA Recording session's rows are the store's: off would leave it
+        // running with nothing going into its file
+        if (!on && doa_logger.isRunning()) throw CommandRejected("a DoA Recording runs (LOG_START): stop it first");
         bhist::set_enabled(on);
         g_applied_cmd = string("BRG_HIST:") + (on ? "1" : "0");
     }
@@ -2895,8 +2898,9 @@ void ControlHandler::handle_message_impl(string_view message) {
     }
     else if (message.starts_with("LOG_DELETE:")) {
         string name = string(message.substr(11));
-        // fs_same_name: on Windows "REC.csv" / "rec.csv." are the active rec.csv too
-        if (doa_logger.isBusy() && fs_same_name(doa_sanitize_filename(name), doa_logger.activeFilename())) {
+        // a session's or a file export's file, while written (fs_same_name: on
+        // Windows "REC.csv" / "rec.csv." are the active rec.csv too)
+        if (bhist::name_busy(name)) {
             cout << "DoA log delete refused (recording in progress): " << name << endl;
         } else {
             bool ok = doa_delete_recording(name);

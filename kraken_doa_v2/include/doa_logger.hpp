@@ -17,7 +17,7 @@
 // (LOG_INTERVAL:) all the time. DoaLogger is what is left of the old
 // recording thread - the LOG_* commands' state: LOG_START marks a session,
 // whose rows the store writes into the named file (in LOG_FORMAT:) as they
-// are stored and to the end at LOG_STOP.
+// are stored, up to LOG_STOP (bhist::session_*).
 
 #include "decimator_manager.hpp"
 
@@ -113,8 +113,9 @@ public:
     bool is_open() const { return csv_ || db_; }
     // CSV lines (flushed) / one SQLite transaction
     bool write(const std::vector<DoaRecord>& recs, std::string* err);
-    void sync();      // durable on the medium: fsync / WAL checkpoint
-    void close();     // the final checkpoint: a self-contained file
+    bool sync(std::string* err);    // durable on the medium: fsync / WAL checkpoint
+    bool close(std::string* err);   // the final checkpoint: a self-contained file
+    // (false + *err: the data may not be on the medium - a full disk)
     // the size of the file as downloaded (SQLite: page_count x page_size)
     uint64_t bytes();
 

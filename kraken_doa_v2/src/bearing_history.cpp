@@ -54,7 +54,7 @@ constexpr int64_t RETUNE_GRACE_MS = 6000;   // after a VFO moved: not watched wh
 constexpr int64_t GONE_MS = 3000;           // a VFO not seen this long lets go of its track
 constexpr size_t QUEUE_MAX = 20000;         // frames waiting for the thread
 constexpr size_t RQUEUE_MAX = 20000;        // legacy rows waiting for the thread
-constexpr int64_t SESSION_MARGIN_MS = 1500; // a session writes the rows this much older than the last flush
+constexpr int64_t KEEP_S = 600;             // the size limit never deletes the last 10 minutes
 constexpr int64_t SYNC_MS = 30000;          // a session's file is made durable this often (as the logger did)
 constexpr int EXPORT_CHUNK = 500;           // rows read + written per step of an export
 constexpr double CSV_ROW_BYTES = 2400, SQL_ROW_BYTES = 460;   // an exported row's size (estimates for the free-space check)
@@ -66,6 +66,11 @@ constexpr double HIST_K = 20.0, HIST_S = 16.0;
 int64_t now_ms() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
                std::chrono::system_clock::now().time_since_epoch()).count();
+}
+// intervals (flush, size check, a session's sync): not the wall clock, which can jump
+int64_t steady_ms() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
 double wrap360(double a) {
@@ -169,7 +174,8 @@ struct Shared {
     int64_t bytes = 0, file_bytes = 0, oldest_s = 0, rows_s = 0;
     int64_t recs_since_s = 0;              // the legacy rows are stored from then on (format 2; older seconds: rebuilt from secs)
     int64_t trimmed_s = 0;                 // the size limit deleted everything before this
-    std::string err;
+    std::string err;                       // the database could not be opened
+    std::string write_err;                 // the last write failed (cleared by the next good one)
     bool sandbox = false;
     uint64_t ver = 1, sent_ver = 0;
     int64_t sent_ms = 0;
@@ -184,7 +190,9 @@ std::atomic<double> g_mb{DEFAULT_MB};
 std::atomic<bool> g_stop{false};
 std::atomic<bool> g_running{false};
 std::atomic<int> g_interval_ms{1000};       // the legacy rows' interval (LOG_INTERVAL:)
-std::atomic<int64_t> g_flushed_ms{0};       // the worker's last write: rows captured before it are in the file
+std::atomic<bool> g_mb_known{false};        // the persisted size limit is set: nothing is trimmed before
+std::atomic<uint64_t> g_delivered{0};       // legacy rows numbered up to this are written (or dropped) by the worker
+std::atomic<bool> g_sess_any{false};        // a session wants the rows the worker writes
 std::atomic<bool> g_files_changed{false};
 std::atomic<bool> g_db_ready{false};
 
@@ -214,7 +222,8 @@ struct QF {
 std::mutex q_mu;
 std::condition_variable q_cv;
 std::deque<QF> qf;
-std::deque<DoaRecord> qr;                  // legacy rows (music_frame)
+std::deque<std::pair<uint64_t, DoaRecord>> qr;   // legacy rows (music_frame), numbered in queue order
+uint64_t g_rec_seq = 0;                    // (q_mu) the number of the last row queued
 std::deque<std::function<void()>> jobs;
 std::thread worker_thr, export_thr;
 
@@ -344,15 +353,22 @@ struct Worker {
     std::map<SK, Min> mins;                // open minutes
     std::vector<std::pair<SK, Sec>> ready; // closed, not written yet
     std::vector<std::pair<SK, Min>> ready_min;
-    std::vector<std::pair<int64_t, DoaRecord>> ready_rec;   // (track, the legacy row), not written yet
+    struct RR {
+        int64_t track;
+        uint64_t seq;
+        DoaRecord r;
+    };
+    std::vector<RR> ready_rec;             // the legacy rows, not written yet
     std::map<std::string, int64_t> sids;   // station IDs (strs)
     std::map<int, double> vfo_freq;        // the frequency each VFO was last seen on
     std::map<int, int64_t> vfo_moved_ms;
-    int64_t flushed_ms = 0, bounded_ms = 0;
-    int64_t swapped_ms = 0;                // the last swap of the queues
+    int64_t flushed_ms = 0, bounded_ms = 0;   // steady clock
+    uint64_t swapped_seq = 0;              // the last row number of the queue taken last
+    int64_t werr_logged_ms = 0;
     bool sandbox = false, was_on = true;
 
-    // ---- tracks
+    // ---- tracks (only this thread changes them; the INSERT runs without mu:
+    // the loop thread's status takes mu)
     int64_t new_track(double freq, const std::string& tid, int vfo) {
         sqlite3_stmt* st = nullptr;
         int64_t id = 0;
@@ -373,12 +389,24 @@ struct Worker {
         t.tid = tid;
         t.first_s = t.last_s = s;
         t.vfo = vfo;
-        SH().tracks[id] = t;   // caller holds mu
+        std::lock_guard<std::mutex> lk(SH().mu);
+        SH().tracks[id] = t;
+        SH().vfo_track[vfo] = id;
+        mark_changed();
         return id;
     }
-    // the track a VFO on freq feeds (caller holds mu): its current one while
-    // within RETUNE_HZ, else the nearest free track within CLAIM_HZ, else a new one
+    // the track a VFO on freq feeds: its current one while within RETUNE_HZ,
+    // else the nearest free track within CLAIM_HZ, else a new one
     int64_t track_for(int vfo, double freq) {
+        {
+            std::lock_guard<std::mutex> lk(SH().mu);
+            const int64_t tr = track_find(vfo, freq);
+            if (tr) return tr;
+        }
+        return new_track(freq, "", vfo);
+    }
+    // (mu held) 0: a new track is needed
+    int64_t track_find(int vfo, double freq) {
         Shared& S = SH();
         auto it = S.vfo_track.find(vfo);
         if (it != S.vfo_track.end()) {
@@ -396,9 +424,8 @@ struct Worker {
                 best = id;
             }
         }
-        if (best) S.tracks[best].vfo = vfo;
-        else best = new_track(freq, "", vfo);
         if (best) {
+            S.tracks[best].vfo = vfo;
             S.vfo_track[vfo] = best;
             mark_changed();
         }
@@ -430,11 +457,7 @@ struct Worker {
 
     // ---- frames -> the open seconds / minutes
     void take(const QF& f) {
-        int64_t tr;
-        {
-            std::lock_guard<std::mutex> lk(SH().mu);
-            tr = track_for(f.vfo, f.freq);
-        }
+        const int64_t tr = track_for(f.vfo, f.freq);
         if (!tr) return;
         const int64_t s = f.t_ms / 1000;
         Sec& x = secs[{tr, s}];
@@ -461,13 +484,9 @@ struct Worker {
     }
 
     // ---- a legacy row (music_frame) -> written with the next flush
-    void take_rec(DoaRecord&& r) {
-        int64_t tr;
-        {
-            std::lock_guard<std::mutex> lk(SH().mu);
-            tr = track_for(r.decimator_id, static_cast<double>(r.freq_hz));
-        }
-        if (tr) ready_rec.emplace_back(tr, std::move(r));
+    void take_rec(uint64_t seq, DoaRecord&& r) {
+        const int64_t tr = track_for(r.decimator_id, static_cast<double>(r.freq_hz));
+        if (tr) ready_rec.push_back(RR{tr, seq, std::move(r)});
     }
     int64_t sid_of(const std::string& s) {
         auto it = sids.find(s);
@@ -504,10 +523,9 @@ struct Worker {
             vfo_freq[id] = freq;
             // just moved and its DoA still the old frequency's (the retune hold): not watched yet
             if (mp.isResultStale() && t - vfo_moved_ms[id] < RETUNE_GRACE_MS) continue;
-            int64_t tr;
+            const int64_t tr = track_for(id, freq);
             {
                 std::lock_guard<std::mutex> lk(SH().mu);
-                tr = track_for(id, freq);
                 SH().vfo_seen_ms[id] = t;
             }
             if (!tr) continue;
@@ -564,8 +582,14 @@ struct Worker {
             mark_flushed();
             return;
         }
-        db.exec("BEGIN");
-        for (const auto& [tr, r] : ready_rec) {
+        // every statement's result counts (a full disk, a read-only medium):
+        // the first failure is the status' error, the transaction rolled back
+        int rc_bad = SQLITE_OK;
+        auto chk = [&](int rc) {
+            if (rc != SQLITE_DONE && rc != SQLITE_OK && rc != SQLITE_ROW && rc_bad == SQLITE_OK) rc_bad = rc;
+        };
+        chk(sqlite3_exec(db.db, "BEGIN", nullptr, nullptr, nullptr));
+        for (const auto& [tr, seq, r] : ready_rec) {
             // every field of the row as the legacy formats hold it: the spectrum
             // as the SQLite format's u8 blob (+ its max), the rest exactly
             std::vector<uint8_t> u;
@@ -592,7 +616,7 @@ struct Worker {
             sqlite3_bind_int(st, 15, compass ? 1 : 0);
             sqlite3_bind_double(st, 16, smax);
             sqlite3_bind_blob(st, 17, z.data(), static_cast<int>(z.size()), SQLITE_TRANSIENT);
-            sqlite3_step(st);
+            chk(sqlite3_step(st));
             sqlite3_reset(st);
             sqlite3_clear_bindings(st);
         }
@@ -643,7 +667,7 @@ struct Worker {
             } else {
                 for (int c = 6; c <= 14; c++) sqlite3_bind_null(st, c);
             }
-            sqlite3_step(st);
+            chk(sqlite3_step(st));
             sqlite3_reset(st);
             sqlite3_clear_bindings(st);
             int64_t& l = last[k.first];
@@ -678,7 +702,7 @@ struct Worker {
             std::string z = deflate_bytes(u, BINS);
             if (z.empty() || z.size() >= static_cast<size_t>(BINS)) z.assign(reinterpret_cast<const char*>(u), BINS);
             sqlite3_bind_blob(st, 7, z.data(), static_cast<int>(z.size()), SQLITE_TRANSIENT);
-            sqlite3_step(st);
+            chk(sqlite3_step(st));
             sqlite3_reset(st);
             sqlite3_clear_bindings(st);
         }
@@ -687,66 +711,116 @@ struct Worker {
             for (const auto& [tr, s] : last) {
                 sqlite3_bind_int64(up, 1, s);
                 sqlite3_bind_int64(up, 2, tr);
-                sqlite3_step(up);
+                chk(sqlite3_step(up));
                 sqlite3_reset(up);
             }
             sqlite3_finalize(up);
         }
-        db.exec("COMMIT");
+        if (rc_bad == SQLITE_OK) chk(sqlite3_exec(db.db, "COMMIT", nullptr, nullptr, nullptr));
+        std::string werr;
+        if (rc_bad != SQLITE_OK) {
+            werr = std::string("cannot write ") + DB_FILE + ": " + sqlite3_errstr(rc_bad);
+            sqlite3_exec(db.db, "ROLLBACK", nullptr, nullptr, nullptr);
+            const int64_t t = steady_ms();
+            if (t - werr_logged_ms > 60000) {
+                werr_logged_ms = t;
+                std::cerr << "Bearing history: " << werr << " (" << ready_rec.size() << " rows, " << ready.size() << " seconds lost)" << std::endl;
+            }
+        }
         {
             std::lock_guard<std::mutex> lk(SH().mu);
-            for (const auto& [tr, s] : last) {
-                auto it = SH().tracks.find(tr);
-                if (it != SH().tracks.end()) it->second.last_s = std::max(it->second.last_s, s);
+            if (werr.empty())
+                for (const auto& [tr, s] : last) {
+                    auto it = SH().tracks.find(tr);
+                    if (it != SH().tracks.end()) it->second.last_s = std::max(it->second.last_s, s);
+                }
+            if (werr.empty()) SH().rows_s += static_cast<int64_t>(ready.size());
+            if (SH().write_err != werr) {
+                SH().write_err = werr;
             }
-            SH().rows_s += static_cast<int64_t>(ready.size());
             mark_changed();
         }
+        // a running session gets the rows (also when the store could not keep
+        // them: its own file may still take them; the store's error is shown)
+        hand_to_session();
         ready.clear();
         ready_min.clear();
         ready_rec.clear();
         mark_flushed();
     }
-    // rows captured before the last swap are in the database now (flush() was
-    // called after it): the session may write them
+    void hand_to_session();
+    // rows numbered up to the last swap are written (or dropped): a session
+    // ending at a number below it is complete
     void mark_flushed();
 
-    // ---- the size limit: the oldest hour of seconds goes (the minutes are
-    // kept until the seconds are down to their last 2 h, then a day of them)
+    // ---- the size limit. Past it the oldest data goes first: seconds and rows
+    // an hour at a time while they reach back more than 2 h (the minutes stay),
+    // then minutes older than the oldest second a day at a time, then seconds,
+    // rows and minutes 10 minutes at a time - never anything of the last
+    // KEEP_S (10 min): the store shrinks from its old end only and can exceed
+    // the limit by at most what 10 minutes add. Not before the persisted limit
+    // is known (g_mb_known: main applies it before start()).
     void bound(int64_t t) {
-        if (!db.db) return;
+        if (!db.db || !g_mb_known.load()) return;
         const double mb = g_mb.load();
         auto used = [&] {
             return (db.scalar("PRAGMA page_count") - db.scalar("PRAGMA freelist_count")) * db.scalar("PRAGMA page_size");
         };
-        int64_t u = used();
-        for (int guard = 0; guard < 2000 && u > mb * 1e6; guard++) {
-            // the seconds and the legacy rows go together (an export of a span
-            // before the cut says so: trimmed_s)
+        const int64_t now_s = t / 1000;
+        int64_t u = used(), prev_cut = -1, prev_cut_m = -1;
+        for (int guard = 0; guard < 4000 && u > mb * 1e6; guard++) {
             int64_t s0 = db.scalar("SELECT IFNULL(MIN(t), 0) FROM secs");
             const int64_t r0 = db.scalar("SELECT IFNULL(MIN(t), 0) FROM recs") / 1000;
             if (r0 && (!s0 || r0 < s0)) s0 = r0;
+            const int64_t m0 = db.scalar("SELECT IFNULL(MIN(t), 0) FROM mins");
             char sql[320];
-            int64_t cut;
-            if (s0 && t / 1000 - s0 > 2 * 3600) {
-                cut = s0 + 3600;
+            // a step from `from` of at most `maxs` seconds, shorter where the rows
+            // are dense (every frame x several VFOs: an hour can be hundreds of
+            // MB) - about what the excess needs, at least a minute
+            auto step = [&](int64_t from, int64_t maxs) {
+                char q[200];
+                snprintf(q, sizeof q, "SELECT COUNT(*) FROM recs WHERE t >= %lld AND t < %lld", static_cast<long long>(from) * 1000,
+                         static_cast<long long>(from + maxs) * 1000);
+                const int64_t nr = db.scalar(q);
+                snprintf(q, sizeof q, "SELECT COUNT(*) FROM secs WHERE t >= %lld AND t < %lld", static_cast<long long>(from),
+                         static_cast<long long>(from + maxs));
+                const double frees = nr * 200.0 + db.scalar(q) * 120.0;   // ~bytes a row / a second
+                const double excess = u - mb * 1e6;
+                if (!(frees > 0)) return maxs;
+                return std::clamp<int64_t>(std::llround(maxs * std::min(1.0, 1.2 * excess / frees)), 60, maxs);
+            };
+            int64_t cut = 0, cut_m = 0;   // seconds + rows before cut; minutes before cut_m
+            if (s0 && s0 < now_s - 2 * 3600) {
+                cut = std::min(s0 + step(s0, 3600), now_s - 2 * 3600);
+            } else if (m0 && m0 < (s0 ? s0 : now_s - KEEP_S)) {
+                cut_m = std::min(m0 + 86400, s0 ? s0 : now_s - KEEP_S);
+            } else {
+                const int64_t base = s0 && m0 ? std::min(s0, m0) : std::max(s0, m0);
+                if (!base) break;
+                cut = cut_m = std::min(base + step(base, 600), now_s - KEEP_S);
+                if (cut <= base) break;   // only the last 10 minutes left: kept
+            }
+            if (cut) {
                 snprintf(sql, sizeof sql, "DELETE FROM secs WHERE t < %lld; DELETE FROM recs WHERE t < %lld",
                          static_cast<long long>(cut), static_cast<long long>(cut) * 1000);
-            } else {
-                const int64_t m0 = db.scalar("SELECT IFNULL(MIN(t), 0) FROM mins");
-                if (!m0 && !s0) break;
-                cut = m0 ? m0 + 86400 : s0 + 3600;
-                snprintf(sql, sizeof sql, "DELETE FROM mins WHERE t < %lld; DELETE FROM secs WHERE t < %lld; DELETE FROM recs WHERE t < %lld",
-                         static_cast<long long>(cut), static_cast<long long>(cut), static_cast<long long>(cut) * 1000);
-            }
-            db.exec(sql);
-            snprintf(sql, sizeof sql, "INSERT OR REPLACE INTO meta(key, value) VALUES('trimmed_s', '%lld')", static_cast<long long>(cut));
-            db.exec(sql);
-            {
+                db.exec(sql);
+                snprintf(sql, sizeof sql, "INSERT OR REPLACE INTO meta(key, value) VALUES('trimmed_s', '%lld')",
+                         static_cast<long long>(std::max(cut, trimmed_)));
+                db.exec(sql);
+                trimmed_ = std::max(trimmed_, cut);
                 std::lock_guard<std::mutex> lk(SH().mu);
                 SH().trimmed_s = std::max(SH().trimmed_s, cut);
             }
-            u = used();
+            if (cut_m) {
+                snprintf(sql, sizeof sql, "DELETE FROM mins WHERE t < %lld", static_cast<long long>(cut_m));
+                db.exec(sql);
+            }
+            const int64_t u2 = used();
+            // a step that deleted nothing twice over (a DELETE failing): stop
+            if (u2 >= u && cut == prev_cut && cut_m == prev_cut_m) break;
+            prev_cut = cut;
+            prev_cut_m = cut_m;
+            u = u2;
         }
         // far more free pages than the rolling deletes need (the limit was
         // lowered, a delete): give them back (a file made with auto_vacuum
@@ -766,6 +840,8 @@ struct Worker {
         mark_changed();
     }
 
+    int64_t trimmed_ = 0;
+
     void drop_open() {
         secs.clear();
         mins.clear();
@@ -781,13 +857,17 @@ struct Worker {
             mark_changed();
         } else {
             load();
+            {
+                std::lock_guard<std::mutex> lk(SH().mu);
+                trimmed_ = SH().trimmed_s;
+            }
             bound(now_ms());
             g_db_ready = true;
         }
-        flushed_ms = bounded_ms = now_ms();
+        flushed_ms = bounded_ms = steady_ms();
         while (!g_stop.load()) {
             std::deque<QF> fr;
-            std::deque<DoaRecord> rr;
+            std::deque<std::pair<uint64_t, DoaRecord>> rr;
             std::deque<std::function<void()>> js;
             int64_t t;
             {
@@ -796,9 +876,10 @@ struct Worker {
                 fr.swap(qf);
                 rr.swap(qr);
                 js.swap(jobs);
-                t = now_ms();   // every row captured before this is taken below
+                swapped_seq = g_rec_seq;   // every row numbered up to this is taken below (or dropped)
+                t = now_ms();
             }
-            swapped_ms = t;
+            const int64_t ts = steady_ms();
             const bool sb = playback::active(), on = g_on.load();
             if (sb != sandbox) {
                 // a debug playback / recording: nothing it brings is stored; its
@@ -828,17 +909,17 @@ struct Worker {
             if (on && !sandbox && db.db) {
                 for (const auto& f : fr)
                     if (!(f.flags & F_SANDBOX)) take(f);
-                for (auto& r : rr) take_rec(std::move(r));
+                for (auto& [q, r] : rr) take_rec(q, std::move(r));
                 watch(t);
                 close(t, false);
             }
-            if (t - flushed_ms >= FLUSH_MS) {
+            if (ts - flushed_ms >= FLUSH_MS) {
                 flush();
-                flushed_ms = t;
+                flushed_ms = ts;
             }
-            if (t - bounded_ms >= BOUND_MS) {
+            if (ts - bounded_ms >= BOUND_MS) {
                 bound(t);
-                bounded_ms = t;
+                bounded_ms = ts;
             }
             for (auto& j : js) j();
         }
@@ -1051,28 +1132,56 @@ struct ExpState {                   // the status' "export" (SH().mu)
     std::string state, name, fmt, err;   // state: "" never, running, done, error, cancelled
     int64_t t0 = 0, t1 = 0, track = -1, rows = 0, total = 0, bytes = 0, first_s = 0;
 };
-struct Session {                    // the LOG_START .. LOG_STOP session (e_mu)
-    bool running = false, finishing = false, final_ready = false;
+// A LOG_START .. LOG_STOP session. Its rows are the store's, handed over by
+// the worker after each write in row-number order (g_rec_seq: given when a
+// row is queued), so the wall clock never decides what goes in: the rows
+// numbered after LOG_START up to LOG_STOP. Sessions are written in order on
+// the export thread; a new one can start while the last one is being
+// finished (its rows wait in `pend`). Only the export thread touches a
+// session's writer; e_mu guards the fields, never held across file I/O.
+struct Sess {
+    uint64_t id = 0;
     DoaFormat fmt = DoaFormat::SQLITE;
-    std::string name, path, err;
-    int64_t t0 = 0, t1 = 0, ct = 0, ctr = 0;
+    std::string name, path;
+    uint64_t start_seq = 0, stop_seq = UINT64_MAX;   // rows numbered (start, stop]
+    int64_t t0 = 0, t1 = 0;                          // epoch ms (status only)
+    bool opened = false, failed = false;
     uint64_t entries = 0, bytes = 0;
-    int64_t synced_ms = 0;
+    std::string err;
+    int64_t synced = 0;                              // steady ms
     bool dirty = false;
-    std::shared_ptr<DoaFileWriter> w;
+    std::vector<DoaRecord> pend;                     // its rows not written yet (export thread)
+    DoaFileWriter w;                                 // (export thread)
 };
 std::mutex e_mu;
 std::condition_variable e_cv, sess_cv;
 std::deque<std::unique_ptr<Job>> e_jobs;
-Session g_sess;
+std::deque<std::shared_ptr<Sess>> g_sessions;       // e_mu: oldest first; done ones leave
+std::shared_ptr<Sess> g_last_sess;                  // e_mu: the newest, kept for the status after it ended
+std::vector<std::pair<uint64_t, DoaRecord>> g_inbox; // e_mu: rows from the worker for the sessions
+uint64_t g_sess_seq = 0;
 ExpState g_exp;
 std::atomic<bool> g_exp_cancel{false};
 std::atomic<bool> g_exp_stop{false};
 uint64_t g_job_seq = 0;
 
+void Worker::hand_to_session() {
+    if (!g_sess_any.load() || ready_rec.empty()) return;
+    std::lock_guard<std::mutex> lk(e_mu);
+    for (auto& x : ready_rec) g_inbox.emplace_back(x.seq, x.r);
+}
+
 void Worker::mark_flushed() {
-    g_flushed_ms = swapped_ms;
+    g_delivered = swapped_seq;
     e_cv.notify_all();
+}
+
+void remove_with_sidecars(const std::string& f) {
+    std::error_code ec;
+    std::filesystem::remove(f, ec);
+    std::filesystem::remove(f + "-wal", ec);
+    std::filesystem::remove(f + "-shm", ec);
+    std::filesystem::remove(f + "-journal", ec);
 }
 
 int64_t floor_div(int64_t a, int64_t b) { return a >= 0 ? a / b : -((-a + b - 1) / b); }
@@ -1129,8 +1238,9 @@ struct Reader {
         }
         return freqs[track] = v;
     }
+    // -1: an error
     int64_t scalar(const char* sql, std::initializer_list<int64_t> args) {
-        int64_t v = 0;
+        int64_t v = -1;
         sqlite3_stmt* st = nullptr;
         if (sqlite3_prepare_v2(db, sql, -1, &st, nullptr) == SQLITE_OK) {
             int i = 1;
@@ -1153,9 +1263,9 @@ struct Reader {
         sqlite3_bind_int64(st, 3, lim);
         sqlite3_bind_int64(st, 4, track);
         sqlite3_bind_int(st, 5, n);
-        int got = 0;
+        int got = 0, rc;
         std::vector<uint8_t> u(BINS);
-        while (sqlite3_step(st) == SQLITE_ROW) {
+        while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
             got++;
             *ct = sqlite3_column_int64(st, 0);
             *ctr = sqlite3_column_int64(st, 1);
@@ -1187,7 +1297,7 @@ struct Reader {
             out->push_back(std::move(r));
         }
         sqlite3_finalize(st);
-        return got;
+        return rc == SQLITE_DONE ? got : -1;   // BUSY / IOERR / CORRUPT: not the end of the span
     }
     // a format-1 history (before recs_since): one row per second with frames,
     // rebuilt from the second's mean lobe (see the doc: what such rows hold)
@@ -1204,9 +1314,9 @@ struct Reader {
         sqlite3_bind_int64(st, 3, lim_s);
         sqlite3_bind_int64(st, 4, track);
         sqlite3_bind_int(st, 5, n);
-        int got = 0;
+        int got = 0, rc;
         uint8_t u[BINS];
-        while (sqlite3_step(st) == SQLITE_ROW) {
+        while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
             got++;
             *ct = sqlite3_column_int64(st, 0);
             *ctr = sqlite3_column_int64(st, 1);
@@ -1249,7 +1359,7 @@ struct Reader {
             out->push_back(std::move(r));
         }
         sqlite3_finalize(st);
-        return got;
+        return rc == SQLITE_DONE ? got : -1;
     }
 };
 Reader g_rd;   // the export thread's
@@ -1265,22 +1375,34 @@ void set_exp(const Job& j, const char* state, const std::string& err) {
     mark_changed();
 }
 
-void finish_job(Job& j, int code, const std::string& msg) {
-    const bool ok = code == 200;
-    j.w.close();
-    std::error_code ec;
-    if (!ok && !j.tmp.empty()) {
-        std::filesystem::remove(j.tmp, ec);
-        std::filesystem::remove(j.tmp + "-wal", ec);
-        std::filesystem::remove(j.tmp + "-shm", ec);
+bool name_in_session(const std::string& base);
+
+void finish_job(Job& j, int code0, const std::string& msg0) {
+    int code = code0;
+    std::string msg = msg0;
+    std::string cerr_;
+    // the file is complete only if its last write reached the medium
+    if (!j.w.close(&cerr_) && code == 200) {
+        code = 500;
+        msg = cerr_;
     }
+    std::error_code ec;
+    if (code == 200 && !j.stream) {
+        // created meanwhile (a LOG_START session of that name, a copy): not replaced
+        if (std::filesystem::exists(j.path, ec) || name_in_session(j.name)) {
+            code = 409;
+            msg = "'" + j.name + "' was created meanwhile - not replaced";
+        }
+    }
+    const bool ok = code == 200;
+    if (!ok && !j.tmp.empty()) remove_with_sidecars(j.tmp);
     if (j.stream) {
         if (j.done) j.done(code, ok ? j.tmp : msg, j.rows, j.first_s, j.every);
         return;
     }
     if (ok) {
         if (fs_replace(j.tmp, j.path) != 0) {
-            std::filesystem::remove(j.tmp, ec);
+            remove_with_sidecars(j.tmp);
             set_exp(j, "error", "cannot rename the file");
             return;
         }
@@ -1347,12 +1469,14 @@ bool job_step() {
     const int64_t s_hi = std::min(floor_div(j->sp.t1_ms - 500 + 999, 1000), since_s);
     if (!j->started) {
         j->started = true;
-        int64_t n = 0;
+        int64_t n0 = 0;
         if (s_hi > s_lo)
-            n += g_rd.scalar("SELECT COUNT(*) FROM secs WHERE t >= ?1 AND t < ?2 AND nf > 0 AND (?3 < 0 OR track = ?3)",
+            n0 = g_rd.scalar("SELECT COUNT(*) FROM secs WHERE t >= ?1 AND t < ?2 AND nf > 0 AND (?3 < 0 OR track = ?3)",
                              {s_lo, s_hi, j->sp.track});
-        n += g_rd.scalar("SELECT COUNT(*) FROM recs WHERE t >= ?1 AND t < ?2 AND (?3 < 0 OR track = ?3)",
-                         {j->sp.t0_ms, j->sp.t1_ms, j->sp.track});
+        int64_t n = g_rd.scalar("SELECT COUNT(*) FROM recs WHERE t >= ?1 AND t < ?2 AND (?3 < 0 OR track = ?3)",
+                                {j->sp.t0_ms, j->sp.t1_ms, j->sp.track});
+        if (n >= 0 && n0 > 0) n += n0;
+        if (n < 0 || (s_hi > s_lo && n0 < 0)) return done(500, std::string("read error: ") + sqlite3_errmsg(g_rd.db));
         j->total = n;
         if (!n) {
             if (trimmed_s && j->sp.t1_ms <= trimmed_s * 1000)
@@ -1374,6 +1498,9 @@ bool job_step() {
             return done(507, "not enough free disk space (" + std::to_string(static_cast<int64_t>(need / 1e6)) + " MB needed)");
         std::string err;
         if (j->stream) sweep_streams(j->tmp, false);
+        // a temp file left by an export that was cut off (a crash, power loss):
+        // never written onto (the writer adds to an existing file)
+        remove_with_sidecars(j->tmp);
         if (!j->w.open(j->sp.fmt, j->tmp, &err)) return done(500, err);
         j->phase = s_hi > s_lo ? 0 : 1;
         j->ct = j->phase == 0 ? s_lo - 1 : j->sp.t0_ms - 1;
@@ -1427,55 +1554,100 @@ bool job_step() {
     return true;
 }
 
-// the session: the rows stored since the last step into its file; true = more to do
+// the sessions: the worker's rows into their files, in order; true = more to do
 bool session_step() {
-    std::shared_ptr<DoaFileWriter> w;
-    int64_t ct, ctr, lim;
-    bool fin;
+    std::vector<std::pair<uint64_t, DoaRecord>> in;
+    std::deque<std::shared_ptr<Sess>> ss;
+    // (read before the inbox: the worker hands rows over before it moves this,
+    // so every row up to it is in the inbox taken below)
+    const uint64_t dl = g_delivered.load();
     {
         std::lock_guard<std::mutex> lk(e_mu);
-        if (!g_sess.w || (!g_sess.running && !g_sess.finishing)) return false;
-        w = g_sess.w;
-        ct = g_sess.ct;
-        ctr = g_sess.ctr;
-        fin = g_sess.final_ready;
-        lim = fin ? g_sess.t1 + 1 : g_flushed_ms.load() - SESSION_MARGIN_MS;
+        in.swap(g_inbox);
+        ss = g_sessions;
     }
-    std::vector<DoaRecord> rows;
-    int got = 0;
-    if (lim > ct && g_rd.open()) got = g_rd.recs(-1, lim, &ct, &ctr, EXPORT_CHUNK, &rows);
-    std::string err;
-    const bool ok = rows.empty() || w->write(rows, &err);
-    const int64_t t = now_ms();
-    std::lock_guard<std::mutex> lk(e_mu);
-    g_sess.ct = ct;
-    g_sess.ctr = ctr;
-    if (!rows.empty()) {
-        if (ok) {
-            g_sess.entries += rows.size();
-            g_sess.dirty = true;
-        } else {
-            g_sess.err = err.empty() ? "write error" : err;
+    if (ss.empty()) return false;
+    // the rows to their sessions (a row belongs to at most one: the ranges follow each other)
+    {
+        std::lock_guard<std::mutex> lk(e_mu);
+        for (auto& [q, r] : in)
+            for (auto& x : ss)
+                if (q > x->start_seq && q <= x->stop_seq) {
+                    x->pend.push_back(std::move(r));
+                    break;
+                }
+    }
+    bool more = false;
+    for (size_t k = 0; k < ss.size(); k++) {
+        Sess& x = *ss[k];
+        if (k > 0) break;   // one at a time, in order: the next waits for this one's end
+        std::vector<DoaRecord> rows;
+        uint64_t stop;
+        {
+            std::lock_guard<std::mutex> lk(e_mu);
+            rows.swap(x.pend);
+            stop = x.stop_seq;
         }
-        g_sess.bytes = w->bytes();
+        std::string err;
+        if (!x.opened && !x.failed) {
+            // the file is opened here, not on the uWS loop (LOG_START only queues)
+            if (x.w.open(x.fmt, x.path, &err)) {
+                x.opened = true;
+            } else {
+                std::lock_guard<std::mutex> lk(e_mu);
+                x.failed = true;
+                x.err = err;
+                std::cerr << "DoaLogger: " << err << std::endl;
+            }
+            g_files_changed = true;
+        }
+        bool wrote = false, ok = true;
+        if (x.opened && !rows.empty()) {
+            ok = x.w.write(rows, &err);
+            wrote = ok;
+        }
+        const int64_t ts = steady_ms();
+        bool synced = false, sync_ok = true;
+        std::string serr;
+        if (x.opened && (x.dirty || wrote) && ts - x.synced >= SYNC_MS) {
+            sync_ok = x.w.sync(&serr);
+            synced = true;
+        }
+        // complete: every row up to its stop is through the worker
+        const bool end = x.failed || (stop != UINT64_MAX && dl >= stop);
+        bool close_ok = true;
+        std::string cerr2;
+        if (end && x.opened) close_ok = x.w.close(&cerr2);
+        const uint64_t b = x.opened || end ? x.w.bytes() : 0;
+        {
+            std::lock_guard<std::mutex> lk(e_mu);
+            if (wrote) {
+                x.entries += rows.size();
+                x.dirty = true;
+            }
+            if (!ok) x.err = err.empty() ? "write error" : err;
+            if (synced) {
+                x.synced = ts;
+                x.dirty = false;
+                if (!sync_ok) x.err = serr;
+            }
+            if (!close_ok) x.err = cerr2;
+            if (x.opened || end) x.bytes = b;
+            if (end) {
+                g_sessions.pop_front();
+                g_last_sess = ss[k];
+                g_sess_any = !g_sessions.empty();
+            }
+        }
+        if (end) {
+            g_files_changed = true;
+            std::cout << "DoaLogger: " << x.name << " finished (" << x.entries << " entries" << (x.err.empty() ? "" : ", " + x.err) << ")" << std::endl;
+            sess_cv.notify_all();
+            more = true;   // (the next one)
+        }
+        if (!ok) std::cerr << "DoaLogger: " << x.name << ": " << err << std::endl;
     }
-    if (g_sess.dirty && t - g_sess.synced_ms >= SYNC_MS) {
-        w->sync();
-        g_sess.synced_ms = t;
-        g_sess.dirty = false;
-    }
-    if (fin && got < EXPORT_CHUNK) {
-        w->close();
-        g_sess.bytes = w->bytes();
-        g_sess.w.reset();
-        g_sess.finishing = false;
-        g_sess.running = false;
-        g_files_changed = true;
-        std::cout << "DoaLogger: " << g_sess.name << " finished (" << g_sess.entries << " entries)" << std::endl;
-        sess_cv.notify_all();
-        return false;
-    }
-    return got >= EXPORT_CHUNK;
+    return more;
 }
 
 void export_main() {
@@ -1490,10 +1662,24 @@ void export_main() {
         more = job_step() || more;
         if (g_exp_stop.load()) {
             std::lock_guard<std::mutex> lk(e_mu);
-            if (!g_sess.running && !g_sess.finishing && e_jobs.empty()) break;
+            if (g_sessions.empty() && e_jobs.empty()) break;
         }
     }
     g_rd.close();
+}
+
+bool name_in_session(const std::string& base) {
+    std::lock_guard<std::mutex> lk(e_mu);
+    for (const auto& x : g_sessions)
+        if (fs_same_name(x->name, base)) return true;
+    return false;
+}
+
+bool name_in_export(const std::string& base) {
+    std::lock_guard<std::mutex> lk(e_mu);
+    for (const auto& q : e_jobs)
+        if (!q->stream && fs_same_name(q->name, base)) return true;
+    return false;
 }
 
 }  // namespace
@@ -1525,16 +1711,15 @@ void stop() {
     if (!g_running.exchange(false)) return;
     g_stop = true;
     q_cv.notify_all();
-    if (worker_thr.joinable()) worker_thr.join();   // its last rows written
+    if (worker_thr.joinable()) worker_thr.join();   // its last rows written and handed over
     {
-        // a session still open: its file gets everything up to now
+        // a session still open: its file gets everything the worker wrote
         std::lock_guard<std::mutex> lk(e_mu);
-        if (g_sess.running) {
-            g_sess.running = false;
-            g_sess.finishing = true;
-            g_sess.t1 = now_ms();
+        const uint64_t dl = g_delivered.load();
+        for (auto& x : g_sessions) {
+            if (x->stop_seq == UINT64_MAX) x->t1 = now_ms();
+            x->stop_seq = std::min(x->stop_seq, dl);
         }
-        if (g_sess.finishing) g_sess.final_ready = true;
     }
     g_exp_stop = true;
     e_cv.notify_all();
@@ -1562,7 +1747,7 @@ void music_frame(const DecimatorManager::DecimatorInstance& dec) {
     {
         std::lock_guard<std::mutex> lk(q_mu);
         if (qr.size() >= RQUEUE_MAX) qr.pop_front();
-        qr.push_back(std::move(r));
+        qr.emplace_back(++g_rec_seq, std::move(r));
     }
 }
 
@@ -1616,12 +1801,9 @@ bool export_file(const Span& sp, const std::string& name, std::string* err) {
         if (err) *err = "the bearing history is not running";
         return false;
     }
-    {
-        const SessionInfo si = session_info();
-        if ((si.running || si.finishing) && fs_same_name(si.name, base)) {
-            if (err) *err = "'" + base + "' is being recorded";
-            return false;
-        }
+    if (name_in_session(base)) {
+        if (err) *err = "'" + base + "' is being recorded";
+        return false;
     }
     auto j = std::make_unique<Job>();
     {
@@ -1734,31 +1916,56 @@ bool session_start(DoaFormat fmt, const std::string& name, std::string* err) {
         if (err) *err = "No recording filename set";
         return false;
     }
-    std::unique_lock<std::mutex> lk(e_mu);
-    // the last session's file being finished (a Stop just before): a moment
-    sess_cv.wait_for(lk, std::chrono::milliseconds(2000), [] { return !g_sess.finishing; });
-    if (g_sess.running) return true;
-    if (g_sess.finishing) {
-        if (err) *err = "the last recording is still being finished - try again";
+    // the rows come from the store: a store that can't write records nothing
+    {
+        std::lock_guard<std::mutex> lk(SH().mu);
+        if (!g_db_ready.load() || !SH().err.empty()) {
+            if (err) *err = std::string("the bearing history is not recording (") + (SH().err.empty() ? "not open yet" : SH().err) + ")";
+            return false;
+        }
+    }
+    if (name_in_export(base)) {
+        if (err) *err = "'" + base + "' is being exported - pick another name";
         return false;
     }
-    auto w = std::make_shared<DoaFileWriter>();
     const std::string path = doa_recordings_dir() + "/" + base;
-    if (!w->open(fmt, path, err)) return false;
-    Session s;
-    s.running = true;
-    s.fmt = fmt;
-    s.name = base;
-    s.path = path;
-    s.t0 = now_ms();
-    s.ct = s.t0 - 1;
-    s.ctr = INT64_MAX;
-    s.bytes = w->bytes();
-    s.synced_ms = s.t0;
-    s.w = std::move(w);
-    g_sess = std::move(s);
+    // CSV text onto an SQLite file: refused at once, as the logger did (16 bytes read)
+    if (fmt == DoaFormat::CSV)
+        if (std::FILE* probe = std::fopen(path.c_str(), "rb")) {
+            char hdr[16] = {};
+            const size_t got = std::fread(hdr, 1, sizeof(hdr), probe);
+            std::fclose(probe);
+            if (got == sizeof(hdr) && std::memcmp(hdr, "SQLite format 3", sizeof(hdr)) == 0) {
+                if (err) *err = "'" + base + "' is an SQLite recording - pick another name, or the SQLite format, to add to it";
+                return false;
+            }
+        }
+    auto x = std::make_shared<Sess>();
+    x->fmt = fmt;
+    x->name = base;
+    x->path = path;
+    x->t0 = now_ms();
+    x->synced = steady_ms();
+    {
+        std::lock_guard<std::mutex> lk(q_mu);
+        x->start_seq = g_rec_seq;   // rows queued from now on
+    }
+    {
+        // the first row of every VFO at once, not up to an interval later (the logger's start)
+        std::lock_guard<std::mutex> lk(cap_mu);
+        cap_last.clear();
+    }
+    {
+        std::lock_guard<std::mutex> lk(e_mu);
+        for (const auto& o : g_sessions)
+            if (o->stop_seq == UINT64_MAX) return true;   // one runs already
+        x->id = ++g_sess_seq;
+        g_sessions.push_back(x);
+        g_last_sess = x;
+        g_sess_any = true;
+    }
     g_files_changed = true;
-    lk.unlock();
+    e_cv.notify_all();
     std::lock_guard<std::mutex> sl(SH().mu);
     mark_changed();
     return true;
@@ -1767,48 +1974,59 @@ bool session_start(DoaFormat fmt, const std::string& name, std::string* err) {
 void session_stop() {
     {
         std::lock_guard<std::mutex> lk(e_mu);
-        if (!g_sess.running) return;
-        g_sess.running = false;
-        g_sess.finishing = true;
-        g_sess.t1 = now_ms();
+        bool any = false;
+        for (auto& x : g_sessions)
+            if (x->stop_seq == UINT64_MAX) {
+                std::lock_guard<std::mutex> ql(q_mu);
+                x->stop_seq = g_rec_seq;   // rows queued up to now
+                x->t1 = now_ms();
+                any = true;
+            }
+        if (!any) return;
     }
-    auto ready = [] {
-        {
-            std::lock_guard<std::mutex> lk(e_mu);
-            g_sess.final_ready = true;
-        }
-        e_cv.notify_all();
-    };
-    if (g_running.load()) {
-        // the worker writes what it holds first (the rows up to now)
-        post([ready] {
-            if (g_worker) g_worker->flush();
-            ready();
-        });
-    } else {
-        ready();
-    }
+    // the worker writes what it holds now (the session ends once it did)
+    if (g_running.load()) post([] { if (g_worker) g_worker->flush(); });
+    e_cv.notify_all();
     std::lock_guard<std::mutex> sl(SH().mu);
     mark_changed();
 }
 
 bool session_wait(int timeout_ms) {
     std::unique_lock<std::mutex> lk(e_mu);
-    return sess_cv.wait_for(lk, std::chrono::milliseconds(timeout_ms), [] { return !g_sess.running && !g_sess.finishing; });
+    return sess_cv.wait_for(lk, std::chrono::milliseconds(timeout_ms), [] { return g_sessions.empty(); });
+}
+
+bool name_busy(const std::string& name) {
+    const std::string base = doa_sanitize_filename(name);
+    return !base.empty() && (name_in_session(base) || name_in_export(base));
+}
+
+std::string store_error() {
+    std::lock_guard<std::mutex> lk(SH().mu);
+    return !SH().err.empty() ? SH().err : SH().write_err;
 }
 
 SessionInfo session_info() {
     std::lock_guard<std::mutex> lk(e_mu);
     SessionInfo i;
-    i.running = g_sess.running;
-    i.finishing = g_sess.finishing;
-    i.fmt = g_sess.fmt;
-    i.name = g_sess.name;
-    i.t0_ms = g_sess.t0;
-    i.t1_ms = g_sess.t1;
-    i.bytes = g_sess.bytes;
-    i.entries = g_sess.entries;
-    i.err = g_sess.err;
+    // the newest session: the one LOG_START made last (running), else the one
+    // being finished, else the last one that ended
+    std::shared_ptr<Sess> x;
+    for (const auto& o : g_sessions)
+        if (o->stop_seq == UINT64_MAX) x = o;
+    if (!x && !g_sessions.empty()) x = g_sessions.back();
+    if (!x) x = g_last_sess;
+    if (!x) return i;
+    const bool live = std::find(g_sessions.begin(), g_sessions.end(), x) != g_sessions.end();
+    i.running = live && x->stop_seq == UINT64_MAX && !x->failed;
+    i.finishing = live && !i.running;
+    i.fmt = x->fmt;
+    i.name = x->name;
+    i.t0_ms = x->t0;
+    i.t1_ms = x->t1;
+    i.bytes = x->bytes;
+    i.entries = x->entries;
+    i.err = x->err;
     return i;
 }
 
@@ -1910,6 +2128,7 @@ bool enabled() { return g_on.load(); }
 bool set_max_mb(double mb) {
     if (!is_finite_value(mb) || mb < MIN_MB || mb > MAX_MB) return false;
     g_mb = mb;
+    g_mb_known = true;   // (the size check may run from now on)
     post([] { if (g_worker) g_worker->bound(now_ms()); });
     return true;
 }
@@ -1960,7 +2179,7 @@ std::string status_message() {
     std::ostringstream o;
     o << "{\"brg_hist\":{\"on\":" << (g_on.load() ? "true" : "false") << ",\"mb\":" << num(g_mb.load(), 0)
       << ",\"bytes\":" << S.bytes << ",\"file\":" << S.file_bytes << ",\"oldest\":" << S.oldest_s
-      << ",\"sandbox\":" << (S.sandbox ? "true" : "false") << ",\"err\":\"" << json_escape(S.err) << "\",\"now\":" << now_ms() / 1000
+      << ",\"sandbox\":" << (S.sandbox ? "true" : "false") << ",\"err\":\"" << json_escape(!S.err.empty() ? S.err : S.write_err) << "\",\"now\":" << now_ms() / 1000
       << ",\"interval_ms\":" << g_interval_ms.load() << ",\"since\":" << S.recs_since_s << ",\"trimmed\":" << S.trimmed_s;
     if (g_exp.id) {
         const double pct = g_exp.total > 0 ? 100.0 * g_exp.rows / g_exp.total : 0.0;
