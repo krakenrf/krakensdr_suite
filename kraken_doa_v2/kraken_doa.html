@@ -17418,8 +17418,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     const used = $id('dr-used');
     if (used) {
       used.textContent = drMb(S.bytes || 0);
-      // (a little over the limit is normal: the last 10 minutes are never deleted)
-      used.title = S.mb && S.bytes > S.mb * 1e6 ? 'Over the limit by what the last 10 minutes hold: they are never deleted - older rows go as newer ones come' : '';
+      // (a little over the limit is normal: two 10-minute windows are never deleted - bearing-history.md)
+      used.title = S.mb && S.bytes > S.mb * 1e6 ? 'Over the limit by what the last minutes hold: the 10 minutes before the newest row and the clock\'s last 10 minutes are never deleted (up to two 10-minute windows) - older rows go as newer ones come' : '';
     }
     const mb = $id('dr-mb');
     if (mb && (force || document.activeElement !== mb) && +mb.value !== S.mb) mb.value = S.mb;
