@@ -163,20 +163,61 @@ are decimal; booleans are `1`/`0` unless noted.
 | `MUSIC_COVARIANCE_ALPHA:<a>` | Temporal covariance smoothing across updates: `R_avg = (1-a)*R_avg + a*R_frame`. `a` is the newest-frame weight, clamped to `0.05..1.0`; `1.0` = off (default). The average resets on retune/topology/config changes. |
 | `EDGE_CLIP:<pct>` | Wideband stitch edge clip. |
 
-### Bearing history (`docs/dev/bearing-history.md`)
+### Bearing history = the DoA recording (`docs/dev/bearing-history.md`)
 Every VFO's bearings kept on the receiver (`bearing_history.sqlite`) for hours
-to days. Times are the receiver's epoch seconds, bearings compass degrees
-(clockwise from north; the array frame in compass sense when the station has
-no heading). A receiver without the bearing history sends no `brg_hist` status
-and answers none of these: treat its absence as "not available".
+to days, always (no start / stop): the per-second history the Bearings panel
+draws, and the DoA rows of the legacy recording formats (the `DOA_value.html`
+row) at the row interval, exportable for any span. Times are the receiver's
+epoch seconds, bearings compass degrees (clockwise from north; the array frame
+in compass sense when the station has no heading). A receiver without the
+bearing history sends no `brg_hist` status and answers none of these: treat its
+absence as "not available".
 
 | Command | Meaning |
 |---|---|
 | `BRG_HIST:<0\|1>` | Record (default 1, persisted). |
-| `BRG_HIST_MB:<MB>` | Size limit of the store, 20-100000 (default 500, persisted): past it the oldest seconds go. |
-| `BRG_HIST_SEL:<vfo>:<t0,t1,b0,b1;...>` | The selection on the VFO's current frequency: only its seconds (time t0..t1, peak bearing b0..b1; b0 > b1 wraps through north; b1 - b0 >= 360 = every bearing) feed the VFO's heat map, which then comes as its `rdf_grid` with a `brg_sel` key. Empty = none (the live heat map again). At most 32 regions. Answered by the `brg_hist` push. |
-| `BRG_HIST_DELETE:<vfo\|-1>` | Delete the history of the VFO's frequency (-1: everything). Refused during a playback. |
+| `BRG_HIST_MB:<MB>` | Size limit of the store, 20-100000 (default 500, persisted): past it the oldest hour of seconds (and their rows) goes. |
+| `LOG_INTERVAL:<s>` | The row interval of the stored DoA rows, 0.001-60 s (default 1, persisted): a VFO's row is its first MUSIC frame at least this long after the last one stored - shorter than the frame time = every frame. (The per-second history is not affected.) |
+| `BRG_HIST_EXPORT:<t0>:<t1>:<track\|-1>:<csv\|sqlite>:<name>` | Write the stored rows of `[t0, t1)` (epoch s, decimals allowed) of one track (`vfos[].track` of the status) or of every VFO (`-1`) into `doa_recordings/<name>` in a legacy format (below). A new file only (an existing name is refused), one export at a time; progress and the result in the status' `export`, the recordings list (`log_list`) is sent again when it is there. |
+| `BRG_HIST_EXPORT_CANCEL` | Stop the running file export (its partial file is removed; `export.state` = `cancelled`). |
+| `BRG_HIST_DELETE:<vfo\|-1>` | Delete the history of the VFO's frequency (-1: everything), its rows too. Refused during a playback. |
 | `GET_BRG_HIST` | The `brg_hist` status now. |
+| `BRG_HIST_SEL:...` | Ignored (the selection that fed the heat map was removed 2026-11; a page from before still sends it). |
+
+`GET /bearing_history/export?t0=<s>&t1=<s>&track=<id|-1>&fmt=<csv|sqlite>`
+(behind the same Host / Origin checks as every route; with a token configured
+it needs `X-Kraken-Token`, as `/recordings/`): the same rows as a download -
+what the page's map replay loads. `200` + the file (`Content-Disposition:
+attachment; filename="bearings_<t0>-<t1>[_track<id>].<csv|sqlite>"`, headers
+`X-Kraken-Rows` = rows, `X-Kraken-First` = the first row's epoch s); `400` a bad
+parameter; `401` no / a wrong token; `404` no rows in the span; `410` the span
+lies wholly before what the size limit deleted (`trimmed` in the status); `413`
+more than 400,000 rows (pick a shorter span or one track); `503` busy (4
+replays being prepared) / stopping; `507` not enough disk for the temporary
+file. The body of an error is its reason as text. It is written to a temporary
+file first: the answer starts when the file is complete (~0.1 s per 1000
+rows on x86).
+
+The legacy formats (the KrakenSDR Android app's; `docs/dev/log-replay.md`):
+CSV = one `DOA_value.html` line per row, SQLite = `entries` + `meta`
+(`format_version` 1, `app` kraken_doa_v2). Rows in time order, every VFO's
+interleaved (SQLite `decimator_id` = the VFO). Spans from before 2026-11-22's
+store format (the bearing history before it kept the DoA rows: the status'
+`since`) are rebuilt from the per-second history: one row per second with
+frames, the spectrum from the second's mean lobe (its dynamic range ~27 dB),
+power `-100` / `power_db` 0, VFO 0, the antenna type and station ID of the
+export's time.
+
+The legacy DoA Recording commands (an older page's DoA Recording box, or
+automation) still work on top of it: `LOG_FORMAT:<csv|sqlite>` (persisted),
+`LOG_FILE:<name>` (a name in `doa_recordings/`), `LOG_START` (makes sure
+`BRG_HIST` is on; from then on every stored row also goes into the file - an
+existing file is added to, CSV is never written into an SQLite file), `LOG_STOP`
+(the rows up to now are written, the file closed; the last ~5 s of rows follow
+within a second), `LOG_LIST` (`{"log_list":{dir, files:[{name, size, mtime}]}}`),
+`LOG_DELETE:<name>` (not the file of a running session).
+`system_status.recording` = `{running, format, file, bytes, entries,
+interval_ms, error}` as before (`bytes` / `entries` of the session's file).
 
 Per connection (answered to that connection only, not through the settings sync):
 
@@ -418,10 +459,16 @@ Delivered on the always-on control channel:
   up), `idle` = nothing to do (no connection takes type 9, no data), `fft` =
   its FFT size, `coverage` = % of the samples used (below 100 when its CPU
   limit is reached). Sent on every change and in answer to `BIN_DOA_VIEW`.
-- `{"brg_hist":{on, mb, bytes, file, oldest, sandbox, err, now, vfos:[{vfo,
-  track, mhz, first, last, live, sel:[[t0,t1,b0,b1]...], sel_ver, sel_state,
-  sel_frames, sel_used, sel_places}]}}` — the bearing history (when it
-  changed, at least every 5 s; `now` = the receiver's clock).
+- `{"brg_hist":{on, mb, bytes, file, oldest, sandbox, err, now, interval_ms,
+  since, trimmed, export, log, vfos:[{vfo, track, mhz, first, last, live}]}}` —
+  the bearing history (when it changed, at least every 5 s; `now` = the
+  receiver's clock): `mb` the limit, `bytes` used, `file` the file's size,
+  `oldest` its first second, `interval_ms` the row interval, `since` the first
+  second with stored DoA rows (before: rebuilt), `trimmed` (0 or the epoch s
+  before which the size limit deleted everything), `export` (null or the last
+  file export: `{id, state: running|done|error|cancelled, name, fmt, t0, t1,
+  track, rows, total, pct, bytes, first, err}`), `log` (the LOG_START
+  session: `{running, finishing, file, fmt, t0, t1, entries, bytes, err}`).
 
 ---
 

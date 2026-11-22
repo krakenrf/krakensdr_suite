@@ -1,9 +1,10 @@
-# Bearing history
+# Bearing history = the DoA recording
 
 *Italic* topic names refer to the other files in this folder.
 
-**Bearing history (coherent mode, every VFO with DoA; `src/bearing_history.cpp`,
-`include/bearing_history.hpp`, kraken_doa.html "BEARING HISTORY"):**
+**Bearing history and DoA recording (coherent mode, every VFO with DoA;
+`src/bearing_history.cpp`, `include/bearing_history.hpp`, the legacy formats
+and commands in `src/doa_logger.cpp`, kraken_doa.html "BEARING HISTORY"):**
 
 ## What it is for
 
@@ -17,34 +18,72 @@ over hours or days (or from a vehicle). The live MUSIC display only shows
 whatever is on the frequency now, and the *Mobile DF* heat map mixes every
 signal on it.
 
+The user's request (2026-11-22): "reconcile this feature along with the DoA
+Recording feature, and the replay feature, because they are essentially doing
+very similar things [...] I want a user to be able to constantly record data,
+play it back whenever (whilst still recording live data), and look at the DOA
+history to select only certain times. [...] I think we can also remove the
+selection feature. Running the mouse through the history graph should just
+scrub through the timeline." The design settled then (the receiver's part):
+- ONE RECORDING: the always-on store is the DoA recording; the `DoaLogger`
+  thread (a user-started second data path into a named file) is gone. The
+  store keeps, besides the per-second history the graph draws, every VFO's
+  rows of the legacy DoA formats (the DOA_value.html row) at the row interval
+  - what `LOG_INTERVAL:` set for the logger, default 1 s.
+- EXPORT: any span of one track or of every VFO, in exactly the logger's
+  formats, by its code (`format_doa_csv_line`, `DoaFileWriter`): as a named
+  file in `doa_recordings/` (listed, downloaded, deleted, replayed as before)
+  or as a download for the page's map replay (*log-replay*: one replay, two
+  sources - a file or the receiver's history). Recording goes on meanwhile.
+- The legacy commands (`LOG_*`) keep working for an older page and for
+  automation: a session's rows are written into its file.
+- The selection (time x bearing regions whose seconds fed a VFO's heat map,
+  `BRG_HIST_SEL`) is removed: the history graph is the timeline.
+
 ## The store (receiver side, always on)
 
 - An intermittent interferer is caught by what ran BEFORE anyone noticed,
   so the history is kept by the receiver whether or not a page is open
-  (`BRG_HIST:1`, the default), not by the page or the user's DoA
-  Recording. Not built on `doa_logger`: that is a user-started, user-named
-  export (the DOA_value.html line / the Android app's SQLite layout, 360
-  dB values, the station's CURRENT heading, one row per interval) - it has
-  neither a size bound, nor the heading at the frame's time, nor the
-  "watched but silent" seconds, and its formats are fixed by the Android
-  app. The two share SQLite and `doa_is_calibrating()`.
-- Feed: rdf_mapper's sampler (10 Hz) hands every NEW frame of a VFO with DoA
-  to `bhist::frame()` (the same frames the heat map takes: not
-  `isResultStale` after a retune, the station's position + heading
-  interpolated to the frame's time - stamp - FRAME_LAG - with the same
-  track, `fix_at`); with or without a fix (no position: the history and
+  (`BRG_HIST:1`, the default). Since 2026-11-22 it is also the DoA
+  recording (above): no recording has to be started any more.
+- Feed 1, the per-second history: rdf_mapper's sampler (10 Hz) hands every
+  NEW frame of a VFO with DoA to `bhist::frame()` (the same frames the heat
+  map takes: not `isResultStale` after a retune, the station's position +
+  heading interpolated to the frame's time - stamp - FRAME_LAG - with the
+  same track, `fix_at`); with or without a fix (no position: the history and
   the waterfall still work, the map doesn't). Frames while the noise source
   calibrates are dropped. `frame()` makes the lobe - the pseudospectrum
   linear, min..max -> 0..255, 360 x 1 deg, turned to the north frame by the
   heading (no heading: the array frame in compass sense, k = 360 - the DoA
   angle; flagged) - and queues it; the worker thread aggregates.
+- Feed 2, the legacy rows: `bhist::music_frame()` on the VFO's pipeline
+  thread, right after its MUSIC published a frame (data_receiver, around
+  `processDecimatedIQ`; and from rdf_mapper's sampler after the talker
+  update, where the Digital squelch publishes the VFO's DoA -
+  `publishFromCovariance`). When the row interval says so - a frame at least
+  `LOG_INTERVAL` after the last one taken, the logger's own pacing (every
+  frame when the interval is shorter than the frame time) - it captures the
+  row with `capture_doa_record()` (the one capture of the DOA_value.html
+  row: the 8081 page and the web mapper use the same code through
+  `capture_doa_records()`) and queues it. Because it runs where the frame is
+  made it gets every frame: the logger polled every 5 ms, and the sampler
+  runs at 10 Hz - MUSIC makes ~70 frames/s with heimdall's 146 packets/s.
+  A cheap check otherwise (an atomic, a lock, a compare). The station
+  (position, heading) is the CURRENT one, as the logger's rows had it
+  (`station_info.resolve()`); the per-second rows keep the interpolated one.
+- What is never stored: frames while the noise source calibrates
+  (`doa_is_calibrating()`), stale frames (a retune), other modes than
+  coherent, DoA off, and anything while a debug playback / recording plays
+  (`playback::active()`: the per-second frames are flagged F_SANDBOX and only
+  shown live, the legacy rows are not even captured).
 - Flags per frame / second: F_POS, F_NORTH (heading known), F_STATIC,
   F_COMPASS, F_HDG_OK (the heading is good enough for the heat map:
   rdf_mapper's gates - a static location, a compass turning <= 30 deg/s, a
   GPS course at >= 2 m/s turning <= 8 deg/s), F_SANDBOX (a playback's).
   The bearing sigma as the heat map's: hypot(2, compass 4 | GPS course 1.5
   + 8 / speed | static 1).
-- `bearing_history.sqlite` (cwd, gitignored - `*.sqlite` already was; WAL):
+- `bearing_history.sqlite` (cwd, gitignored - `*.sqlite` already was; WAL;
+  `meta` format 2):
   - `secs(t, track, nf, snr, sq, conf, pk, flags, lat, lon, hdg, spd, sig,
     lobe)`, PRIMARY KEY (t, track) WITHOUT ROWID: one row per VFO and
     second WHILE THE VFO IS WATCHED (coherent, DoA on, its MUSIC on, not
@@ -61,6 +100,24 @@ signal on it.
     bearing histogram of its FRAMES (sum of conf x the frame's lobe
     normalised to 1, i.e. "frames per degree"), u8 = 20 log2(1 + 16 v),
     deflated. A restart within a minute adds to the stored row.
+  - `recs(t, track, vfo, dt, brg, conf, pw, lp, freq, ant, sid, lat, lon,
+    hdg, hs, smax, spec)`, PRIMARY KEY (t, track) WITHOUT ROWID: the legacy
+    rows, every field of the DOA_value.html / SQLite row as those formats
+    hold it - t = the MUSIC frame's stamp (the CSV's timestamp), dt = the
+    capture time - t (the SQLite `ts_ms` is t + dt), the VFO, the sub-degree
+    bearing (360 - the DoA angle, the array frame) and the confidence, both
+    power figures (pw = the eigenvalue metric the SQLite `power_db` has, lp =
+    the passband's peak in dBFS the CSV's field 4 has), the frequency as the
+    row computes it, the antenna type (0 UCA, 1 ULA, 2 Custom), the station
+    ID (`strs(id, s)`), position, heading + hs (1 = compass: the row's
+    compass field, else its GPS field; the other one is 0 and the sensor
+    follows, exactly as the capture makes them), and the spectrum as the
+    SQLite format's own u8 blob (`doa_spectrum_u8`: the dB-above-minimum
+    values over [0, smax]) + smax; the blob's first byte is its codec (1 =
+    the differences of neighbouring bins deflated - the MUSIC spectrum is
+    smooth: 104 bytes against 162 for the plain deflate -, 0 = as it is).
+    Every value is the capture's to the bit except the spectrum, which is
+    the SQLite file's to the bit and the CSV's within smax / 510 dB.
   - `tracks(id, freq_hz, tid, first_s, last_s)`: a frequency's history. A
     VFO keeps its track while within RETUNE_HZ (10 kHz, as the heat map);
     further, it takes the nearest free track within CLAIM_HZ (5 kHz) of its
@@ -68,31 +125,110 @@ signal on it.
     VFO watches it, and a VFO back on yesterday's frequency continues it.
     `tid` is the talker ID ("" = the VFO's whole signal): per-talker
     histories (doa-per-talker) can be added with the same key as the heat
-    maps' (VFO + talker) - not built.
-  - `sel(track, regs)`: each track's selection (below), kept with it.
+    maps' (VFO + talker) - not built. The legacy rows join the track of
+    their VFO and frequency like the seconds.
+  - `meta`: format (2), recs_since (the first second with legacy rows: the
+    file's creation, or when a format-1 file was first opened by this
+    program), trimmed_s (the size limit deleted everything before it).
 - Written by the worker thread in one transaction every 5 s (a second is
-  closed 1.5 s after its end). The size limit (`BRG_HIST_MB`, default 500,
-  20-100000, persisted) is checked every 60 s against the USED pages
-  ((page_count - freelist_count) x page_size): past it the oldest hour of
-  seconds goes while the seconds reach back more than 2 h, then the oldest
-  day of minutes (+ seconds); SQLite reuses the freed pages, so the file
-  stays at about the limit (+ the WAL, checkpointed at 1000 pages).
+  closed 1.5 s after its end; the legacy rows need no closing). The size
+  limit (`BRG_HIST_MB`, default 500, 20-100000, persisted) is checked every
+  60 s against the USED pages ((page_count - freelist_count) x page_size):
+  past it the oldest hour of seconds AND legacy rows goes while they reach
+  back more than 2 h, then the oldest day of minutes (+ seconds + rows);
+  SQLite reuses the freed pages, so the file stays at about the limit (+ the
+  WAL, checkpointed at 1000 pages, capped at 4 MB).
+- A format-1 file (written before 2026-11-22: no legacy rows) is migrated
+  in place the first time this program opens it: `recs` / `strs` created,
+  `meta` format 2 + recs_since = now, nothing else touched (its `sel` table,
+  the removed selection's, stays and is ignored; its seconds, minutes and
+  tracks read as before).
 - While a debug playback / recording plays (`playback::active()`) nothing
   is stored (frames flagged F_SANDBOX are only shown in the waterfall,
   the open seconds are dropped, the rings cleared when it ends), deletes
-  are refused, a selection change isn't saved.
-- `BRG_HIST:0`: `frame()` returns at once and the worker only answers
-  queries - the waterfall stops too.
+  are refused; an export (it only reads the stored, real rows) works.
+- `BRG_HIST:0`: `frame()` and `music_frame()` return at once and the worker
+  only answers queries and exports - the waterfall stops too.
+
+## The DoA recording: rows, exports, the legacy session
+
+- The row interval (`LOG_INTERVAL:`, 0.001-60 s, default 1, persisted -
+  the logger's setting and clamp; `bhist::set_interval_ms`): applies to the
+  legacy rows only. The per-second history (graph, waterfall, the histogram
+  queries) is the same at any interval. Shorter than the frame time = every
+  frame (~70 rows/s per VFO with heimdall's packets) - the logger's "every
+  MUSIC frame", kept although it is ~70x the storage of 1 s (see Cost): it
+  is the user's choice, the size limit bounds it, and the status shows the
+  interval. An old setting of 0.1 s (from a logger session) now means 10
+  rows/s per VFO all the time: about 6x less history in the same limit.
+- Export (`bhist::export_file` / `export_stream`, the export thread
+  `bhist-export` with its own READ-ONLY connection - WAL: it reads while the
+  worker writes; each chunk of 500 rows is its own short read, so the
+  worker's checkpoints go on): the rows of `[t0, t1)` of one track or every
+  track in time order (every VFO's interleaved, like the logger's file),
+  rebuilt into `DoaRecord`s and written by `DoaFileWriter` (the logger's
+  CSV / SQLite sinks, moved unchanged - `format_doa_csv_line`, the `entries`
+  + `meta` schema, the u8 spectrum). Spans before recs_since (a migrated
+  file) come from `secs`: one row per second with frames, t = the second +
+  500 ms, bearing = the stored peak - heading (the array frame), conf, the
+  position / heading / sensor of the second, the frequency of the track,
+  the spectrum from the second's mean lobe (turned back to the array frame,
+  10 log10 of the linear u8: the dynamic range ends at -27 dB), power -100
+  (the logger's "no FFT yet") and power_db 0 (not stored then), VFO 0, the
+  antenna type and station ID of the export's time.
+  - A file: `doa_recordings/<name>` - a NEW name only, one at a time,
+    written as `<name>.tmp` (hidden from the list) and renamed when complete,
+    so a half-written export never shows; free space checked first (the
+    estimate x rows + 100 MB reserve). Progress / result in the status'
+    `export`; when it is done the recordings list goes to every page again
+    (`take_files_changed()` -> the bh timer runs `LOG_LIST`).
+  - A stream (`GET /bearing_history/export`): the same into
+    `doa_recordings/bhx-<n>.<fmt>.tmp`, then streamed like a recording
+    (`stream_download`) and removed (POSIX: right after it is opened; Windows
+    can't remove an open file: swept when it is 10 min old, and all of them
+    at the start). At most 400,000 rows (`STREAM_MAX_ROWS`; a day of 4 VFOs
+    at 1 s) and 4 waiting; a page waiting for a replay goes before a long
+    file export.
+  - An export never blocks the uWS loop: the command only queues it; the
+    route answers from a deferred callback when the file is complete.
+  - A span the size limit deleted: `trimmed` (`meta` trimmed_s) - an export
+    with no rows whose span ends before it says "no longer stored: the size
+    limit deleted the history before <time>" (HTTP 410); a span reaching
+    into it gives the rows still there (`first` = the first row's second).
+- The legacy session (`DoaLogger`, now only the LOG_* commands' state;
+  `bhist::session_*`): `LOG_START` (needs `LOG_FILE:`; makes sure `BRG_HIST`
+  is on - it is switched on, saved and echoed if it was off) opens the file
+  as the logger did (an existing file is added to; CSV onto an SQLite file
+  is refused at once) and from then on the export thread appends every
+  stored row of every VFO to it - the rows older than the worker's last
+  write - 1.5 s, i.e. ~5 s behind the air (the file exists and grows as it
+  did; an older page's Replay of a running recording sees it); fsync /
+  checkpoint every 30 s as the logger. `LOG_STOP`: the worker writes what it
+  holds, then the rest up to the Stop goes in and the file is closed
+  (`finishing` until then, < 1 s); the list goes to the pages again.
+  `power.cpp`'s sequence waits for it like for the IQ recorder (up to 20 s);
+  main's shutdown `doa_logger.stopAndWait(10 s)` (2 s on Windows' urgent
+  stop); `bhist::stop()` would finish it too. `LOG_DELETE` refuses the
+  session's file while it runs or finishes. `system_status.recording`
+  ({running, format, file, bytes, entries, interval_ms, error}) is the
+  session's: bytes = the file's size as downloaded, entries = rows written
+  into it this session. The settings replay means what it meant:
+  `LOG_INTERVAL:` (the store's row interval) and `LOG_FORMAT:` are
+  persisted, the file name is not and nothing starts by itself.
 
 ## Protocol
 
 - Commands (control_handler.cpp, uWS loop): `BRG_HIST:0|1`,
   `BRG_HIST_MB:<MB>` (both in the settings schema, after RDF_RANGE_KM:),
-  `BRG_HIST_SEL:<vfo>:<t0,t1,b0,b1;...>` / `BRG_HIST_DELETE:<vfo|-1>`
-  (is_query_command: not echoed, not in doa_settings.json - answered by
-  the status push), `GET_BRG_HIST`. They reach the dispatcher through
-  `ControlHandler::handle_page_message` like every page command since
-  main's power commands (the transport commands below are taken before it).
+  `BRG_HIST_DELETE:<vfo|-1>`, `BRG_HIST_EXPORT:<t0>:<t1>:<track|-1>:<csv|sqlite>:<name>`,
+  `BRG_HIST_EXPORT_CANCEL` (is_query_command: not echoed, not in
+  doa_settings.json - answered by the status push), `GET_BRG_HIST`; the
+  LOG_* commands (`LOG_INTERVAL:` / `LOG_FORMAT:` persisted and replayed to
+  pages as before). `BRG_HIST_SEL:` (the removed selection; the page of the
+  first round sends it) is taken and ignored: no error, no log line. They
+  reach the dispatcher through `ControlHandler::handle_page_message` like
+  every page command since main's power commands (the transport commands
+  below are taken before it).
 - Per page, transport level in websocket_server.cpp like FFT_VIEW and
   main's BIN_DOA_VIEW (read-only bulk data, answered to the asking page
   only - never broadcast; type 10 is the next free binary type after the
@@ -103,12 +239,18 @@ signal on it.
   last <= 600 of the ring of 1200). Queries run on the history's thread;
   the answer is deferred onto the loop and sent if the page (a serial per
   socket, `g_bh_pages`) is still there. Layouts: NATIVE_APP_API.md 5.5.
-- `{"brg_hist":{on, mb, bytes, file, oldest, sandbox, err, now, vfos:[{vfo,
-  track, mhz, first, last, live, sel, sel_ver, sel_state, sel_frames,
-  sel_used, sel_places}]}}` to every page when it changed, at least every
-  5 s (the bh timer, 200 ms: also the live frames). `now` = the receiver's
-  clock: the page works in it (`bhClockOff`), so a browser whose clock is
-  off still asks for the right span.
+  Unchanged by the 2026-11-22 rework.
+- Route: `GET /bearing_history/export?t0=<s>&t1=<s>&track=<id|-1>&fmt=<csv|sqlite>`
+  (Host / Origin checks, the API token as `/recordings/`), answers below.
+- `{"brg_hist":{on, mb, bytes, file, oldest, sandbox, err, now, interval_ms,
+  since, trimmed, export, log, vfos:[{vfo, track, mhz, first, last, live}]}}`
+  to every page when it changed, at least every 5 s (the bh timer, 200 ms:
+  also the live frames). `now` = the receiver's clock: the page works in it
+  (`bhClockOff`), so a browser whose clock is off still asks for the right
+  span. 2026-11-22: + interval_ms, since, trimmed, export, log; - the
+  selection's per-VFO keys (sel, sel_ver, sel_state, sel_frames, sel_used,
+  sel_places; an older page reads `vs.sel || []`) and `rdf_grid`'s
+  `brg_sel` (never sent any more).
 - Histogram query: rows bins of (t1 - t0) / rows; bins < 60 s from `secs`
   (each second nf x conf x its lobe normalised), else from `mins`. Cells
   are sent log-scaled (255 ln(1 + 4 v) / ln(1 + 4 vmax)), plus per row the
@@ -118,41 +260,51 @@ signal on it.
   at the clicked bearing (x its confidence): clicking a B ridge in a row
   that also holds A shows B.
 
-## The selection and the heat map (no double counting)
+## For the page: status, export, a span for the replay (the contract)
 
-- Regions are a time range x a bearing range; a second belongs to a region
-  when its time is inside and its PEAK bearing is in the range (the lobe is
-  not cut to the range - that would invent certainty). Overlapping regions
-  count a second once. Seconds without a position, without a heading or
-  with a heading the heat map wouldn't take (F_HDG_OK, static) are left out
-  (`sel_frames` vs `sel_used`).
-- Records: the used seconds are grouped by PLACE (PLACE_M 30 m squares in a
-  local frame around the first) - one record per place, its seconds'
-  lobes (`rdf::north_lobe` of the stored lobe with the stored sigma)
-  combined exactly like `rdf::Gate` combines a window's frames (the
-  normalised geometric mean of the 5 %-floored probabilities; at most 600
-  seconds per place, evenly picked), at their mean position / time. So a
-  fixed station's selection - however many hours - is ONE record: a
-  bearing line, no distance (the page says so); a drive gives a record per
-  30 m of road, close to the live gate's 15-60 m windows. Revisiting a
-  place merges into its record. Not fed through `rdf::Gate` itself: its
-  window would never close at a fixed station (the live map deliberately
-  records nothing there), and it drops windows on time gaps, which a
-  selection of bursts is made of.
-- The records (time-ordered, at most 4000 - evenly thinned, as the live
-  solver) go into a fresh `rdf::Solver` (the user's range, 256 cells) on the
-  history's own solver thread (a day's selection takes seconds on a Pi);
-  the engine is unchanged (rdf_engine.cpp and its JavaScript port are not
-  touched - no replay_validate run needed).
-- rdf_mapper's `grid_messages()` asks `bhist::selection_grid(vfo)`: while
-  the VFO's CURRENT frequency has a selection, the VFO's `rdf_grid` is the
-  selection's (`build_grid` of that solver + `"brg_sel":{track, ver,
-  frames, used, places, regions}`), else the live one (sent again at once
-  when a selection is cleared - an empty grid if the live one has none).
-  Every page, an old one too, shows the selection's heat map, estimate,
-  bearing lines and DF status; the live engine keeps collecting meanwhile.
-  A retuned VFO shows its new frequency's live map; back on the old one,
-  the selection is in force again.
+Everything below works on a page's own socket / origin; a receiver from
+before 2026-11-22 has none of it (no `interval_ms` in `brg_hist`: show the
+old DoA Recording box, or nothing).
+
+- (a) Recording status: `brg_hist.on` (recording; `BRG_HIST:0|1`),
+  `interval_ms` (`LOG_INTERVAL:<s>`, 0.001-60), `bytes` used of `mb` MB
+  (`BRG_HIST_MB:<MB>`, 20-100000), `file` the file's size, `oldest` the
+  first stored second, `since` (rows before it are rebuilt, see above),
+  `trimmed`, `sandbox` (a playback: nothing stored), `err` (the store could
+  not open its file). The legacy session, if one runs: `log` (and
+  `system_status.recording`).
+- (b) A span to a file: `BRG_HIST_EXPORT:<t0>:<t1>:<track|-1>:<csv|sqlite>:<name>`
+  (t epoch s of the receiver's clock, decimals allowed, t1 > t0; track =
+  `vfos[].track`, -1 = every VFO; name a new name in `doa_recordings/`,
+  `doa_sanitize_filename`'s rules - no path, no leading dot, no `"'<>`&`).
+  `brg_hist.export` follows it: `{id, state, name, fmt, t0, t1, track, rows,
+  total, pct, bytes, first, err}`; state `running` -> `done` (bytes = the
+  file's size; then `log_list` comes with the file) | `error` (err: the
+  name exists / is invalid / is being recorded, a bad span, "an export is
+  running", "no DoA rows in this span", "this span is no longer stored:
+  ...", "not enough free disk space (N MB needed)", a write error) |
+  `cancelled` (`BRG_HIST_EXPORT_CANCEL`). A refusal comes the same way (state
+  `error`, a new id) unless another export is running. Then it is an
+  ordinary recording: `recordings/<name>`, `LOG_DELETE:<name>`, the Replay.
+  Example: `BRG_HIST_EXPORT:1795324962:1795325088:-1:csv:bearings_morning.csv`
+  -> `"export":{"id":1,"state":"done","name":"bearings_morning.csv",
+  "fmt":"csv","t0":1795324962.000,"t1":1795325088.000,"track":-1,"rows":125,
+  "total":125,"pct":100.0,"bytes":287133,"first":1795324962,"err":""}`.
+- (c) A span of a track for the replay:
+  `fetch('bearing_history/export?t0=..&t1=..&track=<id>&fmt=sqlite', {headers: token ? {'X-Kraken-Token': token} : {}})`
+  -> `200` with the file (SQLite is ~5x smaller than CSV: ~470 vs ~2300
+  bytes a row) and `X-Kraken-Rows`, `X-Kraken-First`; hand the body to the
+  replay as a dropped file (`lrLoadBuffer(name, buf, null)` - name from
+  `Content-Disposition`, `bearings_<t0>-<t1>_track<id>.sqlite`); errors:
+  400 (bad parameter), 401 (token), 404 (no rows), 410 (trimmed away), 413
+  (> 400,000 rows: a shorter span), 503 (busy / stopping), 507 (disk) with
+  the reason as text. Recording goes on meanwhile; "the last few minutes"
+  = t1 = `now` (rows come ~5 s behind the air: the worker writes every 5 s).
+  The answer starts when the file is complete: 0.02 s for 125 rows, 0.15 s
+  for 5,000 (SQLite, x86), 1.9 s for a day of 3 VFOs at 1 s (259,200 rows,
+  123 MB; see Cost).
+- A script that exercises (a)-(c) against a TEST build: the job's scratch
+  `store/contract.sh` (2026-11-22).
 
 ## The page ("Bearings" in the panel under the waterfall, coherent mode)
 
@@ -344,26 +496,45 @@ signal on it.
 
 ## Cost
 
-- Storage per VFO and day (measured row sizes, x86 build): a clean signal
-  every second ~7.5 MB (lobe ~35 bytes deflated, ~135 bytes a row with the
-  key and the minute rows); MUSIC on noise (squelch off, nothing there)
-  ~150 bytes a row, ~13 MB (such seconds - conf < 0.5 - are kept in 16
-  levels: 121 instead of 365 bytes a lobe); squelch closed (rows without a
-  lobe) ~2 MB; the minutes ~0.2 MB. The default 500 MB = 2-9 weeks of
-  seconds for one VFO, the minutes much longer.
-- CPU (x86, 1 VFO at 10 frames/s): the store's thread 0.017 % of a core
-  (one 10 ms tick in 60 s), 0.05-0.08 % while a page shows the tab (a
-  histogram every 5 s + the live frames); `frame()` 2.7 us a frame
-  (benchmark: 0.003 % of a core per VFO); the solver thread only while a
-  selection is built (~1 s for 113 places). Off (`BRG_HIST:0`): 0.000 %.
-  The whole process' CPU on this shared 16-core box swings by +-5 points
-  between 60 s windows, so on / off is not measurable there.
-- Memory: the live ring 1200 x ~430 bytes per VFO, a selection's solver
-  ~3 MB (as one heat map) while its frequency has one; the page keeps
-  1200 frames and one histogram (<= 360 kB).
+- Storage per VFO and day (measured row sizes, x86 build): the per-second
+  history - a clean signal every second ~7.5 MB (lobe ~35 bytes deflated,
+  ~135 bytes a row with the key and the minute rows); MUSIC on noise (squelch
+  off, nothing there) ~150 bytes a row, ~13 MB (such seconds - conf < 0.5 -
+  are kept in 16 levels: 121 instead of 365 bytes a lobe); squelch closed
+  (rows without a lobe) ~2 MB; the minutes ~0.2 MB. The legacy rows
+  (2026-11-22): ~192 bytes a row in the table (the spectrum 104 bytes:
+  delta + deflate; 161 with a plain deflate) = ~16.6 MB a day at the
+  default 1 s - the whole store ~24-28 MB per VFO and day (a generated
+  24 h x 3 VFOs: 70.8 MB). The default 500 MB = ~18-20 days of one VFO
+  (it was 2-9 weeks before the rows were kept), ~6 days of three; the
+  minutes are kept longer. At the fastest interval (every MUSIC frame,
+  ~70 a second with heimdall's 146 packets/s) the rows are ~13 KB/s =
+  ~1.1 GB per VFO and day: the 500 MB limit then holds ~10 hours (seconds
+  and rows are trimmed together); 0.1 s ~165 MB a day.
+- CPU (x86): the store's thread 0.017 % of a core at 1 VFO before the rows
+  (one 10 ms tick in 60 s); with them 0.021 % at 1 s, 0.117 % at every frame
+  (~70 rows/s); the export thread 0.004 % idle (no session), the session's
+  appends ~0 at 1 s; 0.05-0.08 % while a page shows the panel (a histogram
+  every 5 s + the live frames). `frame()` 2.7 us a frame (benchmark: 0.003 %
+  of a core per VFO); `music_frame()` a lock + a compare per frame, a
+  capture (the DOA_value.html row, as the 8081 page makes it) per row. Off
+  (`BRG_HIST:0`): 0.000 %. The whole process' CPU on this shared 16-core box
+  swings by +-5 points between 60 s windows, so on / off is not measurable
+  there.
+- Memory: the live ring 1200 x ~430 bytes per VFO; an export holds a chunk
+  of 500 rows (~1.5 MB): exporting 24 h x 3 VFOs moved the process' RSS
+  from 46-51 to 50-52 MB. The page keeps 1200 frames and one histogram
+  (<= 360 kB).
 - Queries (x86): a histogram of 1000 rows over 16 h from the seconds (57,600
   rows read + inflated) 89-97 ms, 3 / 30 days from the minutes 27-38 ms;
   176 rows any span ~25 ms.
+- Exports (x86, the export thread, chunks of 500 rows): 24 h x 3 VFOs at
+  1 s (259,200 rows) as CSV 15.4-15.5 s (595 MB, the thread's CPU 15 s -
+  the formatting of 360 numbers a row), as SQLite 3.3 s (123 MB, 1.5 s CPU),
+  the same through the route (SQLite) 2.1 s, its first byte after 1.9 s;
+  the uWS loop meanwhile answered GET_BRG_HIST in 5 ms median, 6 ms 99 %,
+  31 ms at most (146 probes during the CSV export). 125 rows ~0.02 s, 5,122
+  rows 0.15 s (SQLite) / 1 s (CSV).
 
 ## Test history
 
@@ -572,3 +743,106 @@ Chromium with real mouse / touch / key events):
 - Not run: a receiver without the selection (the store's branch was not
   ready - the page reads none of its keys and sends none of its commands),
   a real trackpad, a middle-click paste on a real Linux desktop, a Pi.
+
+2026-11-22, the store as the DoA recording (stage 1 of the bearing-timeline
+job; the receiver only - the page unchanged; TEST ports 2978x / 2979x, the
+fake heimdall and gpsd of the first round; scratch tests, not committed):
+
+- References: a TEST variant ran the OLD logger thread (its code verbatim,
+  5 ms poll, its CSV / SQLite sinks) beside the store in the same process,
+  so both saw the same frames. Rule for "same": every field identical,
+  except the CSV spectrum (within smax / 510 + 0.01 dB: the store keeps the
+  SQLite format's u8 blob + its max), the SQLite ts_ms (the capture time:
+  within 10 ms) and what both read at their own capture moment (below).
+  - Every frame (LOG_INTERVAL 0.001), a 1-lap drive, 352 s: 25,773 rows of
+    the logger, 25,774 exported, 25,773 matched by frame stamp - 0 missed.
+    CSV: fields 0-2 and 4-16 identical except lat / lon / GPS heading in 72
+    rows (the GPS fix moved between the two captures); field 3 (the
+    passband's dBFS, read from the FFT average at the capture) differs by
+    0.2 dB median, 1.1 dB 95 %, 2.3 dB max - the logger's own value depended
+    on its poll moment the same way; the spectrum 0.09 dB median, 0.14 dB
+    max, none over the tolerance. SQLite: all 25,774 rows matched with
+    the spectrum blob identical, every other field identical but lat / lon
+    / gps_heading in 73; ts_ms -1 ms median (-10 .. 0). The same static
+    scene at every frame: 5,121 of 5,122 matched, the same picture
+    (spec_max_db: 546 rows off by 1 ulp - fixed: the rebuilt top bin is
+    the stored max -, the rest to 5e-6 relative: the logger read the
+    spectrum up to 1 ms after the frame).
+  - 1 s (the default): both take one frame a second but not the same one
+    (1-9 rows of ~125 / ~700 share a stamp; the nearest row 225-260 ms
+    apart has the same integer bearing in the median and 95 % of rows,
+    2 / 5 rows > 5 deg - the B switch-overs).
+  - The file and the route's stream of a span: identical bytes (CSV), the
+    same rows (SQLite).
+- The page's replay (the first round's page, headless Chromium, real
+  clicks on the DoA Recording box's list and Replay; a file dropped on the
+  map; the route fetched by the page into `lrLoadBuffer`): the every-frame
+  drive - the logger's CSV (clipped to the span) estimate 35 m from A, the
+  exported CSV 0.1 m from it, the exported SQLite / dropped / streamed
+  SQLite 0.4 m, the streamed CSV 0.1 m. At 1 s (2 laps): the logger's CSV
+  18 m from A, its SQLite 17 m (1.3 m apart), the exports 37-38 m from A
+  (55 m from the logger's: other frames, see above), every source the same
+  estimate to 0.5 m. 0 page exceptions. (`tools/replay_validate.mjs` not
+  run: it needs node 18+ - top-level await, the page's `??` - and only node
+  12 is here; the page's own worker was used. The engine is unchanged.)
+- The legacy commands, as an older page sends them (t_legacy, 22 checks):
+  LOG_FORMAT / LOG_INTERVAL / LOG_FILE / LOG_START -> running with the
+  file; after 20 s the file holds exactly `entries` rows and is listed;
+  LOG_DELETE of it while running refused; LOG_STOP -> not running, the
+  file finished within 1 s: rows = entries (34 CSV / 33 SQLite in 34 s),
+  its size = the list's = the status' bytes, rows from 0.8-1.0 s after the
+  start to 0.01-0.8 s before the stop; a second session on the CSV adds to
+  it; CSV onto an SQLite file and LOG_START without a name refused with the
+  logger's errors; LOG_START with BRG_HIST:0 turns it on (saved, echoed);
+  LOG_DELETE after the stop removes it; BRG_HIST_SEL: no error, no log
+  line. One "failure" explained: a closed SQLite file read by the test's
+  read-only Python connection gets an empty -wal / -shm from that reader
+  (no sidecar is left when nothing reads it - checked).
+- Old pages on the new receiver: the first round's page (Start / Stop /
+  the list / Replay by real clicks, the Bearings panel, a click = a moment,
+  a drag = BRG_HIST_SEL, ignored: the status keeps no selection) and
+  main's page (a35f848: the DoA Recording box, Replay) - 0 page
+  exceptions, every check passed.
+- Shutdown: POWER:shutdown (KRAKEN_POWER_DRY_RUN) with a session running:
+  "power.sqlite finished (15 entries)" before "Power: recordings
+  finished", the last row 0.6 s before the command. SIGTERM with a session:
+  the process gone in 2.0 s, the file finished (28 rows, the last 0.04 s
+  before the signal).
+- Settings replay + restart: LOG_FORMAT:csv and LOG_INTERVAL:0.5 came back
+  (the status 500 ms, the page got both as sync_cmd), nothing recorded
+  into a file by itself; the span across the restart exports (77 rows,
+  rows 0.505 s apart). An every-frame setting in doa_settings.json gave
+  interval 1 ms from the start.
+- Size limit: the generated 24 h x 3 VFOs (70.8 MB) with BRG_HIST_MB:40:
+  used 38.5 MB 8 s later (file 40.4 MB + WAL 4.2), seconds and rows
+  trimmed to the last 13.2 h together, `trimmed` set; a span wholly before
+  it: HTTP 410 / the export's error "no longer stored ... before
+  2026-11-21 16:38:02 UTC"; a span reaching into it: the 62,754 rows left
+  (`first` = the cut).
+- Long exports: see Cost (24 h x 3 VFOs, the loop answering in 5-31 ms).
+- Migration: a copy of the user's real history (the live worktree's, 208 kB,
+  format 1, 2 tracks, 1,259 seconds; its sha256 unchanged after the copy):
+  format 2 at the first open, `sel` left, tracks kept; BRG_HIST_Q over its
+  last old span with VFO 0 back on 99.791 MHz: 77 of 200 rows watched,
+  from the seconds; BRG_HIST_AT found a second; the export of the old span:
+  48 + 1,210 rebuilt rows (= the seconds with frames), every bearing = the
+  stored peak. The first round's TEST history with its old logger's files:
+  the rebuilt rows of a logger session's span: 91 against 91, the nearest
+  rows' bearings identical (median, 95 %, none > 5 deg), power -100 and the
+  floor at ~27 dB as documented; the SQLite schema identical. Its files in
+  `doa_recordings/`: listed, downloaded byte-identical, replayed (Replay
+  button, dropped) - a static station, so no estimate, as before.
+- Never stored: the noise source on for 10 s - 0 rows inside (and 0
+  seconds), 9 in the 10 s before, 8 in the 8 s after, the first 0.3 s after
+  it went off; a debug playback (ctcss-four-tones) - status sandbox, 0 rows
+  with a time inside it (4 written at its start = the seconds before), 13
+  in the 15 s after Stop; retune 433 -> 434 MHz: the rows on track 2
+  (434.05 MHz), back on track 1 (433.05); an export of track 2 holds only
+  434.05 MHz rows.
+- Unchanged: DOA_value.html on 8081 (377 fields, the same layout) and the
+  web mapper's local broadcast (its rows from `capture_doa_records()`).
+- Not run: the Windows (MinGW) / glibc (zig) syntax checks (neither is
+  here), a Pi (storage and CPU are x86 numbers), the Digital squelch's
+  publish path (`publishFromCovariance` -> the sampler's `music_frame()`:
+  built, not exercised - no decoder confirming packets in the scenes),
+  days of real operation (the 24 h was generated from real rows).

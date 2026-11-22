@@ -417,9 +417,10 @@ void sequence(int a, uint64_t gen) {
     // 1. the recordings (asked to stop on the loop thread) write the rest of
     //    their queue and their metadata
     const long long t0 = now_ms();
-    while (rec::writing() && now_ms() - t0 < RECORDING_WAIT_MS)
+    // (the DoA Recording too: LOG_STOP's last rows go into its file)
+    while ((rec::writing() || doa_logger.isBusy()) && now_ms() - t0 < RECORDING_WAIT_MS)
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    if (rec::writing()) std::cerr << "Power: the recording is still being finished - going on" << std::endl;
+    if (rec::writing() || doa_logger.isBusy()) std::cerr << "Power: the recording is still being finished - going on" << std::endl;
     // 2. what the shutdown writes anyway, now (the OS may give the apps
     //    only a few seconds; SIGTERM still runs the full shutdown)
     SettingsStore::flush();

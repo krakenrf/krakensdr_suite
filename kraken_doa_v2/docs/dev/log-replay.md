@@ -12,7 +12,18 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   CSV), plot them on the map, scrub the timeline, replay at various speeds.
   The receiver's own 📝 DoA Recording (doa_logger.cpp) writes the SAME
   formats, so it replays too (its box: 🗺 Replay = `replaySelected()`,
-  fetched from `recordings/<name>` like the download). Opened IN THE
+  fetched from `recordings/<name>` like the download). Since 2026-11-22 the
+  receiver's DoA rows are the bearing history's (*bearing-history.md*: kept
+  all the time at the row interval); its files - a LOG_START..LOG_STOP
+  session, a `BRG_HIST_EXPORT` - and `GET /bearing_history/export` (a span of
+  the history: the replay's second source) are written by the old logger's
+  code (`format_doa_csv_line`, `DoaFileWriter`), so the formats below are
+  unchanged: rows of every VFO interleaved in time order, SQLite
+  `decimator_id` = the VFO, `meta` format_version 1 / app kraken_doa_v2, the
+  WAL folded in once the file is complete (a running session's SQLite file
+  is in WAL mode as before). Rows from before that store format (a migrated
+  history) are rebuilt from its seconds: one a second, power -100,
+  power_db 0, the spectrum's floor at ~27 dB. Opened IN THE
   BROWSER (the map's Layers -> Replay - a map button until 2026-11-18,
   *map.md* - -> the strip's 📂, a file / file pair dropped
   on `#map-pane` - `lrDropInit` -, or that button): nothing goes to the

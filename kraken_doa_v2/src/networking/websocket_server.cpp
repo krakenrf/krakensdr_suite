@@ -38,6 +38,7 @@
 #include <array>
 #include <cctype>
 #include <charconv>
+#include <filesystem>
 #include <type_traits>
 #include <iomanip>
 #include <cstdlib>
@@ -805,6 +806,54 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
                 });
             }).detach();
         })
+        .get("/bearing_history/export", [](auto* res, auto* req) {
+            if (!request_allowed(req)) { refuse_request(res, req); return; }
+            // A span of the DoA recording (the bearing history's legacy rows) as
+            // a legacy CSV / SQLite file - what a page's map replay loads
+            // (bearing_history.hpp). ?t0=<epoch s>&t1=<epoch s>&track=<id|-1>&fmt=csv|sqlite.
+            // Token as for /recordings: bearings and the station location.
+            // Written to a temporary file on the history's export thread, then
+            // streamed from it like a recording.
+            if (auth_required() && !token_matches(req->getHeader("x-kraken-token"))) {
+                res->writeStatus("401 Unauthorized")->end("Access token required");
+                return;
+            }
+            const std::string t0(req->getQuery("t0")), t1(req->getQuery("t1")), fmt(req->getQuery("fmt"));
+            std::string track(req->getQuery("track"));
+            if (track.empty()) track = "-1";
+            bhist::Span sp;
+            std::string err;
+            if (!bhist::parse_span(t0 + ":" + t1 + ":" + track + ":" + (fmt.empty() ? "csv" : fmt), &sp, &err)) {
+                res->writeStatus("400 Bad Request")->end(err);
+                return;
+            }
+            const std::string dl = "bearings_" + std::to_string(sp.t0_ms / 1000) + "-" + std::to_string(sp.t1_ms / 1000) +
+                                   (sp.track >= 0 ? "_track" + std::to_string(sp.track) : std::string()) +
+                                   (sp.fmt == DoaFormat::CSV ? ".csv" : ".sqlite");
+            auto aborted = std::make_shared<bool>(false);
+            res->onAborted([aborted]() { *aborted = true; });
+            const bool ok = bhist::export_stream(sp, [res, aborted, dl](int code, const std::string& path, int64_t rows, int64_t first) {
+                auto drop = [](const std::string& f) { std::error_code ec; std::filesystem::remove(f, ec); };
+                if (!loop) { if (code == 200) drop(path); return; }
+                loop->defer([res, aborted, dl, code, path, rows, first, drop]() {
+                    if (*aborted) { if (code == 200) drop(path); return; }
+                    if (code != 200) {
+                        const char* st = code == 404 ? "404 Not Found" : code == 410 ? "410 Gone" : code == 413 ? "413 Payload Too Large"
+                                       : code == 503 ? "503 Service Unavailable" : code == 507 ? "507 Insufficient Storage"
+                                                     : "500 Internal Server Error";
+                        res->writeStatus(st)->writeHeader("Content-Type", "text/plain; charset=utf-8")->end(path);
+                        return;
+                    }
+                    res->writeHeader("X-Kraken-Rows", std::to_string(rows));
+                    res->writeHeader("X-Kraken-First", std::to_string(first));
+                    stream_download(res, path, dl);
+                    // POSIX: the open file is read to its end; Windows can't
+                    // remove an open file - the export thread sweeps it later
+                    drop(path);
+                });
+            }, &err);
+            if (!ok) res->writeStatus("503 Service Unavailable")->end(err);
+        })
         .get("/voice_clip/*", [](auto* res, auto* req) {
             if (!request_allowed(req)) { refuse_request(res, req); return; }
             // 🗣 Voice to Text: the audio clip of a transcript (<id>.opus in the
@@ -1123,6 +1172,9 @@ void WebSocketServer::web_server_main() {
                     }
                     if (++tick % 5 == 0 && global_ssl_app->numSubscribers(TOPIC_CTL) > 0 && bhist::status_changed())
                         global_ssl_app->publish(TOPIC_CTL, bhist::status_message(), uWS::TEXT, false);
+                    // a DoA recording's file written / finished (an export, a
+                    // session's last rows): every page's recordings list again
+                    if (bhist::take_files_changed()) ControlHandler::handle_websocket_message("LOG_LIST");
                 }, 200, 200);
 
                 // ✈ Array calibration (packets collected, the latest fit) - every 2 s

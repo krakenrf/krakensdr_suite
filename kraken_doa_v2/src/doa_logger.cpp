@@ -1,5 +1,5 @@
 #include "doa_logger.hpp"
-#include "playback.hpp"
+#include "bearing_history.hpp"
 
 #include "globals.hpp"
 #include "config.hpp"
@@ -54,14 +54,20 @@ float vfo_power_dbfs(int tuner_channel, float offset_hz, int bandwidth_hz) {
                       -100.0f, 0.0f);
 }
 
-std::vector<DoaRecord> capture_doa_records() {
-    std::vector<DoaRecord> out;
+bool capture_doa_record(const DecimatorManager::DecimatorInstance& dec_ref, int64_t timestamp,
+                        const StationLocation& sl, DoaRecord* out) {
+    const auto* dec = &dec_ref;
+    if (!dec->music_processor || dec->being_deleted.load()) return false;
+    if (!dec->music_processor->isEnabled()) return false;
+    if (dec->music_processor->isResultStale()) return false;  // bearing from before a retune / VFO move
 
-    int64_t timestamp = chrono::duration_cast<chrono::milliseconds>(
-        chrono::system_clock::now().time_since_epoch()).count();
+    auto [bearing, confidence] = dec->music_processor->getPeakAngleWithConfidence();
+    if (bearing < 0) return false;
 
-    // Station identity + effective location (resolved from the selected source).
-    StationLocation sl = station_info.resolve();
+    auto spectrum = dec->music_processor->getPseudospectrum();
+    int num_angles = dec->music_processor->getNumAngles();
+    if (static_cast<int>(spectrum.size()) != num_angles || num_angles <= 0) return false;
+
     double doa_gps_heading = (sl.heading_valid && !sl.from_compass) ? sl.heading : 0.0;
     double doa_compass_heading = (sl.heading_valid && sl.from_compass) ? sl.heading : 0.0;
     const char* doa_heading_sensor = sl.from_compass ? "Compass" : "GPS";
@@ -71,89 +77,89 @@ std::vector<DoaRecord> capture_doa_records() {
     for (char& c : station_id_csv)
         if (c == ',' || c == '\n' || c == '\r') c = ' ';
 
-    auto all_decimators = decimator_manager.getAllDecimators();
+    float eigen_ratio = dec->music_processor->getEigenvalueRatio();
+    float power_db = 10.0f * std::log10(std::max(eigen_ratio, 0.001f));
 
-    for (const auto& dec : all_decimators) {
-        if (!dec || !dec->music_processor || dec->being_deleted.load()) continue;
-        if (!dec->music_processor->isEnabled()) continue;
-        if (dec->music_processor->isResultStale()) continue;  // bearing from before a retune / VFO move
+    // Field 4 is the passband's peak in dBFS (V1's value; the Android app
+    // maps it to its tone and power trend), not the eigenvalue ratio
+    const int active_ch = active_channel.load();
+    const float legacy_power_db = vfo_power_dbfs(
+        dec->tuner_channel.load(std::memory_order_relaxed), dec->frequency_offset_hz,
+        dec->bandwidth_hz.load(std::memory_order_relaxed));
 
-        auto [bearing, confidence] = dec->music_processor->getPeakAngleWithConfidence();
-        if (bearing < 0) continue;
+    float center_freq = ChannelManager::get_frequency(active_ch);
+    float freq_hz = center_freq + dec->frequency_offset_hz;
 
-        auto spectrum = dec->music_processor->getPseudospectrum();
-        int num_angles = dec->music_processor->getNumAngles();
-        if (static_cast<int>(spectrum.size()) != num_angles || num_angles <= 0) continue;
+    const char* ant_type;
+    switch (dec->music_processor->getArrayTopology()) {
+        case ArrayTopology::UCA: ant_type = "UCA"; break;
+        case ArrayTopology::ULA: ant_type = "ULA"; break;
+        default: ant_type = "Custom"; break;
+    }
 
-        float eigen_ratio = dec->music_processor->getEigenvalueRatio();
-        float power_db = 10.0f * std::log10(std::max(eigen_ratio, 0.001f));
+    // Unit-circle -> compass sense, keeping the sub-degree interpolated value
+    float app_bearing = 360.0f - bearing;
+    if (app_bearing >= 360.0f) app_bearing -= 360.0f;
+    if (app_bearing < 0.0f) app_bearing = 0.0f;
 
-        // Field 4 is the passband's peak in dBFS (V1's value; the Android app
-        // maps it to its tone and power trend), not the eigenvalue ratio
-        const int active_ch = active_channel.load();
-        const float legacy_power_db = vfo_power_dbfs(
-            dec->tuner_channel.load(std::memory_order_relaxed), dec->frequency_offset_hz,
-            dec->bandwidth_hz.load(std::memory_order_relaxed));
+    // The legacy DOA_value.html / CSV format is fixed at one value per
+    // integer degree (360 total): the KrakenSDR Android app parses exactly
+    // 360 spectrum values and breaks on anything else. MUSIC may run at a
+    // finer angular resolution (num_angles > 360, e.g. 3600 at 0.1 deg), so
+    // resample the pseudospectrum onto the 360-point integer-degree grid.
+    // At 1 deg resolution num_angles is already 360 and idx == d, so this is
+    // an exact passthrough (output stays byte-identical to before).
+    constexpr int LEGACY_ANGLES = 360;
+    double max_amp = spectrum.cwiseAbs().maxCoeff();
+    std::vector<double> doa_log(LEGACY_ANGLES);
+    double min_log = 0.0;
+    for (int d = 0; d < LEGACY_ANGLES; d++) {
+        int idx = static_cast<int>(std::lround(
+            static_cast<double>(d) * num_angles / LEGACY_ANGLES));
+        if (idx >= num_angles) idx -= num_angles;  // wrap (360 deg == 0 deg)
+        double val = (max_amp > 1e-15) ? (std::abs(spectrum(idx)) / max_amp)
+                                       : std::abs(spectrum(idx));
+        double log_val = 10.0 * std::log10(std::max(val, 1e-10));
+        if (log_val < -100.0) log_val = -100.0;
+        doa_log[d] = log_val;
+        if (d == 0 || log_val < min_log) min_log = log_val;
+    }
+    double shift = std::abs(min_log);
 
-        float center_freq = ChannelManager::get_frequency(active_ch);
-        float freq_hz = center_freq + dec->frequency_offset_hz;
+    DoaRecord& rec = *out;
+    rec.timestamp_ms = timestamp;
+    rec.source_stamp_ms = dec->music_processor->getResultStampMs();
+    rec.decimator_id = dec->id;
+    rec.app_bearing = app_bearing;
+    rec.confidence = confidence;
+    rec.power_db = power_db;
+    rec.legacy_power_db = legacy_power_db;
+    rec.freq_hz = static_cast<uint64_t>(freq_hz);
+    rec.antenna = ant_type;
+    rec.station_id_csv = std::move(station_id_csv);
+    rec.lat = sl.lat;
+    rec.lon = sl.lon;
+    rec.gps_heading = doa_gps_heading;
+    rec.compass_heading = doa_compass_heading;
+    rec.heading_sensor = doa_heading_sensor;
+    rec.spectrum.resize(LEGACY_ANGLES);
+    for (int i = 0; i < LEGACY_ANGLES; i++) rec.spectrum[i] = doa_log[i] + shift;
+    return true;
+}
 
-        const char* ant_type;
-        switch (dec->music_processor->getArrayTopology()) {
-            case ArrayTopology::UCA: ant_type = "UCA"; break;
-            case ArrayTopology::ULA: ant_type = "ULA"; break;
-            default: ant_type = "Custom"; break;
-        }
+std::vector<DoaRecord> capture_doa_records() {
+    std::vector<DoaRecord> out;
 
-        // Unit-circle -> compass sense, keeping the sub-degree interpolated value
-        float app_bearing = 360.0f - bearing;
-        if (app_bearing >= 360.0f) app_bearing -= 360.0f;
-        if (app_bearing < 0.0f) app_bearing = 0.0f;
+    int64_t timestamp = chrono::duration_cast<chrono::milliseconds>(
+        chrono::system_clock::now().time_since_epoch()).count();
 
-        // The legacy DOA_value.html / CSV format is fixed at one value per
-        // integer degree (360 total): the KrakenSDR Android app parses exactly
-        // 360 spectrum values and breaks on anything else. MUSIC may run at a
-        // finer angular resolution (num_angles > 360, e.g. 3600 at 0.1 deg), so
-        // resample the pseudospectrum onto the 360-point integer-degree grid.
-        // At 1 deg resolution num_angles is already 360 and idx == d, so this is
-        // an exact passthrough (output stays byte-identical to before).
-        constexpr int LEGACY_ANGLES = 360;
-        double max_amp = spectrum.cwiseAbs().maxCoeff();
-        std::vector<double> doa_log(LEGACY_ANGLES);
-        double min_log = 0.0;
-        for (int d = 0; d < LEGACY_ANGLES; d++) {
-            int idx = static_cast<int>(std::lround(
-                static_cast<double>(d) * num_angles / LEGACY_ANGLES));
-            if (idx >= num_angles) idx -= num_angles;  // wrap (360 deg == 0 deg)
-            double val = (max_amp > 1e-15) ? (std::abs(spectrum(idx)) / max_amp)
-                                           : std::abs(spectrum(idx));
-            double log_val = 10.0 * std::log10(std::max(val, 1e-10));
-            if (log_val < -100.0) log_val = -100.0;
-            doa_log[d] = log_val;
-            if (d == 0 || log_val < min_log) min_log = log_val;
-        }
-        double shift = std::abs(min_log);
+    // Station identity + effective location (resolved from the selected source).
+    const StationLocation sl = station_info.resolve();
 
+    for (const auto& dec : decimator_manager.getAllDecimators()) {
+        if (!dec) continue;
         DoaRecord rec;
-        rec.timestamp_ms = timestamp;
-        rec.source_stamp_ms = dec->music_processor->getResultStampMs();
-        rec.decimator_id = dec->id;
-        rec.app_bearing = app_bearing;
-        rec.confidence = confidence;
-        rec.power_db = power_db;
-        rec.legacy_power_db = legacy_power_db;
-        rec.freq_hz = static_cast<uint64_t>(freq_hz);
-        rec.antenna = ant_type;
-        rec.station_id_csv = station_id_csv;
-        rec.lat = sl.lat;
-        rec.lon = sl.lon;
-        rec.gps_heading = doa_gps_heading;
-        rec.compass_heading = doa_compass_heading;
-        rec.heading_sensor = doa_heading_sensor;
-        rec.spectrum.resize(LEGACY_ANGLES);
-        for (int i = 0; i < LEGACY_ANGLES; i++) rec.spectrum[i] = doa_log[i] + shift;
-
-        out.push_back(std::move(rec));
+        if (capture_doa_record(*dec, timestamp, sl, &rec)) out.push_back(std::move(rec));
     }
 
     return out;
@@ -271,7 +277,7 @@ bool doa_delete_recording(const std::string& name) {
 }
 
 // ---------------------------------------------------------------------------
-// DoaLogger
+// The legacy file formats (the old logger's sinks, unchanged)
 // ---------------------------------------------------------------------------
 
 namespace {
@@ -285,109 +291,46 @@ namespace {
     }
 }
 
-DoaLogger::~DoaLogger() {
-    stop();
+const char* doa_format_name(DoaFormat fmt) {
+    return (fmt == DoaFormat::CSV) ? "csv" : "sqlite";
 }
 
-const char* DoaLogger::formatToString(Format fmt) {
-    return (fmt == Format::CSV) ? "csv" : "sqlite";
-}
-
-void DoaLogger::setIntervalSeconds(double seconds) {
-    if (seconds < 0.001) seconds = 0.001;
-    if (seconds > 60.0)  seconds = 60.0;
-    int ms = static_cast<int>(std::lround(seconds * 1000.0));
-    if (ms < 1)     ms = 1;
-    if (ms > 60000) ms = 60000;
-    interval_ms_.store(ms, std::memory_order_relaxed);
-}
-
-void DoaLogger::setFormat(Format fmt) {
-    std::lock_guard<std::mutex> lk(state_mtx_);
-    format_ = fmt;
-}
-
-void DoaLogger::setFormatString(const std::string& s) {
-    setFormat((s == "csv") ? Format::CSV : Format::SQLITE);
-}
-
-void DoaLogger::setFilename(const std::string& name) {
-    std::string base = doa_sanitize_filename(name);  // bare name, "" if invalid
-    std::lock_guard<std::mutex> lk(state_mtx_);
-    filename_ = base;
-}
-
-std::string DoaLogger::filename() const {
-    std::lock_guard<std::mutex> lk(state_mtx_);
-    return filename_;
-}
-
-std::string DoaLogger::activeFilename() const {
-    std::lock_guard<std::mutex> lk(state_mtx_);
-    return active_filename_;
-}
-
-void DoaLogger::setError(const std::string& msg) {
-    {
-        std::lock_guard<std::mutex> lk(state_mtx_);
-        last_error_ = msg;
+void doa_spectrum_u8(const std::vector<double>& spectrum, std::vector<uint8_t>* out, double* maxv_out) {
+    // Quantize the (already >= 0, min-shifted) spectrum to uint8 over [0, max].
+    const int n = static_cast<int>(spectrum.size());
+    double maxv = 0.0;
+    for (double v : spectrum) if (v > maxv) maxv = v;
+    out->assign(n, 0);
+    if (maxv > 1e-12) {
+        for (int i = 0; i < n; i++) {
+            long b = std::lround(spectrum[i] / maxv * 255.0);
+            if (b < 0) b = 0;
+            if (b > 255) b = 255;
+            (*out)[i] = static_cast<uint8_t>(b);
+        }
     }
-    if (!msg.empty()) cerr << "DoaLogger: " << msg << endl;
+    *maxv_out = maxv;
 }
 
-bool DoaLogger::start() {
-    if (running_.load()) return true;
+DoaFileWriter::~DoaFileWriter() {
+    close();
+}
 
-    Format fmt;
-    std::string fname;
-    {
-        std::lock_guard<std::mutex> lk(state_mtx_);
-        fmt = format_;
-        fname = filename_;
-    }
-    if (fname.empty()) {
-        setError("No recording filename set");
+bool DoaFileWriter::open(DoaFormat fmt, const std::string& path, std::string* err) {
+    close();
+    fmt_ = fmt;
+    path_ = path;
+    auto fail = [&](const std::string& m) {
+        if (err) *err = m;
         return false;
-    }
-    std::string full = doa_recordings_dir() + "/" + fname;
-
-    if (!openSink(fmt, full)) return false;  // openSink sets last_error_
-
-    entry_count_.store(0, std::memory_order_relaxed);
-    file_bytes_.store(0, std::memory_order_relaxed);
-    last_stamp_.clear();
-    last_write_ms_.clear();
-    {
-        std::lock_guard<std::mutex> lk(state_mtx_);
-        active_format_ = fmt;
-        active_filename_ = fname;
-        last_error_.clear();
-    }
-
-    running_.store(true);
-    logger_thread_ = std::thread(&DoaLogger::loggerThread, this);
-    refreshFileBytes();
-
-    cout << "DoaLogger: recording started (" << formatToString(fmt) << ") -> " << full << endl;
-    return true;
-}
-
-void DoaLogger::stop() {
-    if (!running_.exchange(false)) return;
-    if (logger_thread_.joinable()) logger_thread_.join();
-    closeSink();
-    refreshFileBytes();
-    cout << "DoaLogger: recording stopped (" << entry_count_.load() << " entries)" << endl;
-}
-
-bool DoaLogger::openSink(Format fmt, const std::string& path) {
+    };
     // Best-effort: create the parent directory so a typed-but-missing folder
     // still works (the browser usually picks an existing one).
     std::error_code ec;
     std::filesystem::path p(path);
     if (p.has_parent_path()) std::filesystem::create_directories(p.parent_path(), ec);
 
-    if (fmt == Format::CSV) {
+    if (fmt == DoaFormat::CSV) {
         // Appending CSV text to an existing SQLite recording of the same name
         // corrupts it (the reverse is refused by SQLite itself: "file is not a
         // database"). Check the 16-byte SQLite header first.
@@ -395,25 +338,20 @@ bool DoaLogger::openSink(Format fmt, const std::string& path) {
             char hdr[16] = {};
             const size_t got = std::fread(hdr, 1, sizeof(hdr), probe);
             std::fclose(probe);
-            if (got == sizeof(hdr) && std::memcmp(hdr, "SQLite format 3", sizeof(hdr)) == 0) {
-                setError("'" + p.filename().string() + "' is an SQLite recording - pick another "
-                         "name, or the SQLite format, to add to it");
-                return false;
-            }
+            if (got == sizeof(hdr) && std::memcmp(hdr, "SQLite format 3", sizeof(hdr)) == 0)
+                return fail("'" + p.filename().string() + "' is an SQLite recording - pick another "
+                            "name, or the SQLite format, to add to it");
         }
-        csv_file_ = std::fopen(path.c_str(), "a");
-        if (!csv_file_) {
-            setError("Cannot open CSV file for append: " + path);
-            return false;
-        }
+        csv_ = std::fopen(path.c_str(), "a");
+        if (!csv_) return fail("Cannot open CSV file for append: " + path);
         return true;
     }
 
     // SQLite
     if (sqlite3_open(path.c_str(), &db_) != SQLITE_OK) {
-        setError(std::string("Cannot open SQLite DB: ") + (db_ ? sqlite3_errmsg(db_) : "unknown"));
+        std::string m = std::string("Cannot open SQLite DB: ") + (db_ ? sqlite3_errmsg(db_) : "unknown");
         if (db_) { sqlite3_close(db_); db_ = nullptr; }
-        return false;
+        return fail(m);
     }
 
     const char* schema =
@@ -436,13 +374,13 @@ bool DoaLogger::openSink(Format fmt, const std::string& path) {
           "spectrum BLOB, spectrum_len INTEGER, spec_min_db REAL, spec_max_db REAL);"
         "CREATE INDEX IF NOT EXISTS idx_entries_ts ON entries(ts_ms);";
 
-    char* err = nullptr;
-    if (sqlite3_exec(db_, schema, nullptr, nullptr, &err) != SQLITE_OK) {
-        setError(std::string("SQLite schema error: ") + (err ? err : "unknown"));
-        if (err) sqlite3_free(err);
+    char* e = nullptr;
+    if (sqlite3_exec(db_, schema, nullptr, nullptr, &e) != SQLITE_OK) {
+        std::string m = std::string("SQLite schema error: ") + (e ? e : "unknown");
+        if (e) sqlite3_free(e);
         sqlite3_close(db_);
         db_ = nullptr;
-        return false;
+        return fail(m);
     }
 
     // Meta rows: set once at creation (OR IGNORE keeps created_utc stable on append).
@@ -465,19 +403,18 @@ bool DoaLogger::openSink(Format fmt, const std::string& path) {
         "antenna,station_id,lat,lon,gps_heading,compass_heading,heading_sensor,"
         "spectrum,spectrum_len,spec_min_db,spec_max_db) "
         "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?);";
-    if (sqlite3_prepare_v2(db_, ins, -1, &insert_stmt_, nullptr) != SQLITE_OK) {
-        setError(std::string("SQLite prepare error: ") + sqlite3_errmsg(db_));
+    if (sqlite3_prepare_v2(db_, ins, -1, &ins_, nullptr) != SQLITE_OK) {
+        std::string m = std::string("SQLite prepare error: ") + sqlite3_errmsg(db_);
         sqlite3_close(db_);
         db_ = nullptr;
-        return false;
+        return fail(m);
     }
-
     return true;
 }
 
-void DoaLogger::closeSink() {
+void DoaFileWriter::close() {
     // Final durable flush so a clean Stop leaves a complete, self-contained file.
-    if (insert_stmt_) { sqlite3_finalize(insert_stmt_); insert_stmt_ = nullptr; }
+    if (ins_) { sqlite3_finalize(ins_); ins_ = nullptr; }
     if (db_) {
         // Fold the WAL into the main DB and fsync, so the .sqlite is complete
         // on its own (closing the last connection also checkpoints, but be explicit).
@@ -485,43 +422,34 @@ void DoaLogger::closeSink() {
         sqlite3_close(db_);
         db_ = nullptr;
     }
-    if (csv_file_) {
-        std::fflush(csv_file_);
-        ::fsync(::fileno(csv_file_));
-        std::fclose(csv_file_);
-        csv_file_ = nullptr;
+    if (csv_) {
+        std::fflush(csv_);
+        ::fsync(::fileno(csv_));
+        std::fclose(csv_);
+        csv_ = nullptr;
     }
 }
 
 // Force everything written so far all the way to the storage medium so a sudden
 // power loss can't discard it. CSV -> fsync the file; SQLite -> checkpoint the
 // WAL into the main DB (which fsyncs it) and truncate the WAL.
-void DoaLogger::syncSink() {
-    if (csv_file_) {
-        std::fflush(csv_file_);
-        ::fsync(::fileno(csv_file_));
+void DoaFileWriter::sync() {
+    if (csv_) {
+        std::fflush(csv_);
+        ::fsync(::fileno(csv_));
     }
     if (db_) {
         sqlite3_exec(db_, "PRAGMA wal_checkpoint(TRUNCATE);", nullptr, nullptr, nullptr);
     }
 }
 
-bool DoaLogger::sqliteWriteRecord(const DoaRecord& rec) {
-    // Quantize the (already >= 0, min-shifted) spectrum to uint8 over [0, max].
-    const int n = static_cast<int>(rec.spectrum.size());
+bool DoaFileWriter::sqlite_row(const DoaRecord& rec, std::string* err) {
+    std::vector<uint8_t> blob;
     double maxv = 0.0;
-    for (double v : rec.spectrum) if (v > maxv) maxv = v;
-    std::vector<uint8_t> blob(n);
-    if (maxv > 1e-12) {
-        for (int i = 0; i < n; i++) {
-            long b = std::lround(rec.spectrum[i] / maxv * 255.0);
-            if (b < 0) b = 0;
-            if (b > 255) b = 255;
-            blob[i] = static_cast<uint8_t>(b);
-        }
-    }
+    doa_spectrum_u8(rec.spectrum, &blob, &maxv);
+    const int n = static_cast<int>(blob.size());
 
-    sqlite3_stmt* st = insert_stmt_;
+    sqlite3_stmt* st = ins_;
     sqlite3_bind_int64 (st, 1,  rec.timestamp_ms);
     sqlite3_bind_int   (st, 2,  rec.decimator_id);
     sqlite3_bind_double(st, 3,  static_cast<double>(rec.app_bearing));
@@ -544,53 +472,45 @@ bool DoaLogger::sqliteWriteRecord(const DoaRecord& rec) {
     sqlite3_reset(st);
     sqlite3_clear_bindings(st);
     if (rc != SQLITE_DONE) {
-        setError(std::string("SQLite insert failed: ") + sqlite3_errmsg(db_));
+        if (err) *err = std::string("SQLite insert failed: ") + sqlite3_errmsg(db_);
         return false;
     }
     return true;
 }
 
-bool DoaLogger::writeRecords(const std::vector<DoaRecord>& recs) {
+bool DoaFileWriter::write(const std::vector<DoaRecord>& recs, std::string* err) {
     if (recs.empty()) return true;
 
-    if (active_format_ == Format::CSV) {
-        if (!csv_file_) return false;
+    if (fmt_ == DoaFormat::CSV) {
+        if (!csv_) return false;
         for (const auto& r : recs) {
             std::string line = format_doa_csv_line(r);
-            if (std::fputs(line.c_str(), csv_file_) == EOF) {
-                setError("CSV write failed");
+            if (std::fputs(line.c_str(), csv_) == EOF) {
+                if (err) *err = "CSV write failed";
                 return false;
             }
         }
-        std::fflush(csv_file_);
+        std::fflush(csv_);
         return true;
     }
 
-    // SQLite: one transaction per tick.
-    if (!db_ || !insert_stmt_) return false;
-    char* err = nullptr;
-    sqlite3_exec(db_, "BEGIN", nullptr, nullptr, &err);
-    if (err) { sqlite3_free(err); err = nullptr; }
+    // SQLite: one transaction per call.
+    if (!db_ || !ins_) return false;
+    char* e = nullptr;
+    sqlite3_exec(db_, "BEGIN", nullptr, nullptr, &e);
+    if (e) { sqlite3_free(e); e = nullptr; }
 
     bool ok = true;
     for (const auto& r : recs) {
-        if (!sqliteWriteRecord(r)) { ok = false; break; }
+        if (!sqlite_row(r, err)) { ok = false; break; }
     }
 
-    sqlite3_exec(db_, ok ? "COMMIT" : "ROLLBACK", nullptr, nullptr, &err);
-    if (err) sqlite3_free(err);
+    sqlite3_exec(db_, ok ? "COMMIT" : "ROLLBACK", nullptr, nullptr, &e);
+    if (e) sqlite3_free(e);
     return ok;
 }
 
-void DoaLogger::refreshFileBytes() {
-    std::string fname;
-    {
-        std::lock_guard<std::mutex> lk(state_mtx_);
-        fname = active_filename_;
-    }
-    if (fname.empty()) return;
-    const std::string path = doa_recordings_dir() + "/" + fname;
-
+uint64_t DoaFileWriter::bytes() {
     // SQLite: report the LOGICAL database size (page_count * page_size). That is
     // the size the .sqlite will have once the WAL is checkpointed - i.e. the size
     // of the file you download - and it grows monotonically with the data. The
@@ -607,114 +527,132 @@ void DoaLogger::refreshFileBytes() {
             }
             return v;
         };
-        uint64_t bytes = pragma_u64("PRAGMA page_count;") * pragma_u64("PRAGMA page_size;");
-        if (bytes) { file_bytes_.store(bytes, std::memory_order_relaxed); return; }
+        uint64_t b = pragma_u64("PRAGMA page_count;") * pragma_u64("PRAGMA page_size;");
+        if (b) return b;
     }
-
-    // CSV (or stopped / PRAGMA failed): the actual file on disk is exact. For a
-    // stopped SQLite recording the WAL has been folded in, so this is the final size.
+    // CSV (or closed / PRAGMA failed): the actual file on disk is exact. For a
+    // closed SQLite file the WAL has been folded in, so this is the final size.
     std::error_code ec;
-    auto s = std::filesystem::file_size(path, ec);
-    if (!ec) file_bytes_.store(static_cast<uint64_t>(s), std::memory_order_relaxed);
+    auto s = std::filesystem::file_size(path_, ec);
+    return ec ? 0 : static_cast<uint64_t>(s);
 }
 
-void DoaLogger::loggerThread() {
-    last_sync_ms_ = chrono::duration_cast<chrono::milliseconds>(
-        chrono::system_clock::now().time_since_epoch()).count();
-    dirty_since_sync_ = false;
+// ---------------------------------------------------------------------------
+// DoaLogger: the LOG_* commands' state (the session is the bearing history's)
+// ---------------------------------------------------------------------------
 
-    while (running_.load(std::memory_order_relaxed)) {
-        int interval_ms = interval_ms_.load(std::memory_order_relaxed);
-        // Poll in small slices: keeps Stop prompt and honors sub-frame intervals.
-        int sleep_ms = (interval_ms < 5) ? interval_ms : 5;
-        if (sleep_ms < 1) sleep_ms = 1;
-        std::this_thread::sleep_for(std::chrono::milliseconds(sleep_ms));
-        if (!running_.load(std::memory_order_relaxed)) break;
+void DoaLogger::setIntervalSeconds(double seconds) {
+    if (!(seconds >= 0.001)) seconds = 0.001;
+    if (seconds > 60.0)  seconds = 60.0;
+    int ms = static_cast<int>(std::lround(seconds * 1000.0));
+    if (ms < 1)     ms = 1;
+    if (ms > 60000) ms = 60000;
+    bhist::set_interval_ms(ms);
+}
 
-        int64_t now_ms = chrono::duration_cast<chrono::milliseconds>(
-            chrono::system_clock::now().time_since_epoch()).count();
+int DoaLogger::intervalMs() const { return bhist::interval_ms(); }
 
-        // Periodic durability flush (runs even during calibration / idle gaps so a
-        // power cut loses at most SYNC_INTERVAL_MS of already-written data).
-        if (dirty_since_sync_ && (now_ms - last_sync_ms_) >= SYNC_INTERVAL_MS) {
-            syncSink();
-            last_sync_ms_ = now_ms;
-            dirty_since_sync_ = false;
-        }
+void DoaLogger::setFormat(Format fmt) {
+    std::lock_guard<std::mutex> lk(mtx_);
+    format_ = fmt;
+}
 
-        if (doa_is_calibrating()) continue;  // skip garbage during retune
+void DoaLogger::setFormatString(const std::string& s) {
+    setFormat((s == "csv") ? Format::CSV : Format::SQLITE);
+}
 
-        // Cheap pre-check before the (heavier) capture: is any decimator due?
-        // Due = produced a NEW frame since its last write AND the requested
-        // interval has elapsed. This is what makes the effective rate
-        // min(requested, data rate) without ever logging a frame twice.
-        bool any_due = false;
-        for (const auto& d : decimator_manager.getAllDecimators()) {
-            if (!d || !d->music_processor || d->being_deleted.load()) continue;
-            if (!d->music_processor->isEnabled()) continue;
-            int64_t stamp = d->music_processor->getResultStampMs();
-            if (stamp == 0) continue;  // nothing computed yet
-            int id = d->id;
-            auto its = last_stamp_.find(id);
-            if (its != last_stamp_.end() && its->second == stamp) continue;  // not new
-            auto itw = last_write_ms_.find(id);
-            if (itw != last_write_ms_.end() && (now_ms - itw->second) < interval_ms) continue;
-            any_due = true;
-            break;
-        }
-        if (!any_due) continue;
-        if (playback::active()) continue;   // debug playback: not recorded
+void DoaLogger::setFilename(const std::string& name) {
+    std::string base = doa_sanitize_filename(name);  // bare name, "" if invalid
+    std::lock_guard<std::mutex> lk(mtx_);
+    filename_ = base;
+}
 
-        std::vector<DoaRecord> records = capture_doa_records();
+std::string DoaLogger::filename() const {
+    std::lock_guard<std::mutex> lk(mtx_);
+    return filename_;
+}
 
-        std::vector<DoaRecord> due;
-        due.reserve(records.size());
-        for (auto& rec : records) {
-            int id = rec.decimator_id;
-            auto its = last_stamp_.find(id);
-            if (its != last_stamp_.end() && its->second == rec.source_stamp_ms) continue;  // dup frame
-            auto itw = last_write_ms_.find(id);
-            if (itw != last_write_ms_.end() && (now_ms - itw->second) < interval_ms) continue;  // throttle
-            due.push_back(std::move(rec));
-        }
-        if (due.empty()) continue;
+bool DoaLogger::isRunning() const { return bhist::session_info().running; }
+bool DoaLogger::isBusy() const {
+    const bhist::SessionInfo si = bhist::session_info();
+    return si.running || si.finishing;
+}
+std::string DoaLogger::activeFilename() const {
+    const bhist::SessionInfo si = bhist::session_info();
+    return si.running || si.finishing ? si.name : std::string();
+}
+uint64_t DoaLogger::fileBytes() const { return bhist::session_info().bytes; }
+uint64_t DoaLogger::entries() const { return bhist::session_info().entries; }
 
-        if (writeRecords(due)) {
-            for (const auto& rec : due) {
-                last_stamp_[rec.decimator_id] = rec.source_stamp_ms;
-                last_write_ms_[rec.decimator_id] = now_ms;
-            }
-            entry_count_.fetch_add(due.size(), std::memory_order_relaxed);
-            dirty_since_sync_ = true;   // mark for the next periodic fsync/checkpoint
-            refreshFileBytes();
-        }
+void DoaLogger::setError(const std::string& msg) {
+    {
+        std::lock_guard<std::mutex> lk(mtx_);
+        last_error_ = msg;
     }
+    if (!msg.empty()) cerr << "DoaLogger: " << msg << endl;
+}
+
+bool DoaLogger::start() {
+    if (isRunning()) return true;
+    Format fmt;
+    std::string fname;
+    {
+        std::lock_guard<std::mutex> lk(mtx_);
+        fmt = format_;
+        fname = filename_;
+    }
+    if (fname.empty()) {
+        setError("No recording filename set");
+        return false;
+    }
+    std::string err;
+    if (!bhist::session_start(fmt, fname, &err)) {
+        setError(err);
+        return false;
+    }
+    setError("");
+    cout << "DoaLogger: recording started (" << doa_format_name(fmt) << ") -> "
+         << doa_recordings_dir() << "/" << fname << endl;
+    return true;
+}
+
+void DoaLogger::stop() {
+    if (!isRunning()) return;
+    bhist::session_stop();
+    cout << "DoaLogger: recording stopped (" << entries() << " entries so far; the rest is written)" << endl;
+}
+
+void DoaLogger::stopAndWait(int timeout_ms) {
+    stop();
+    if (!bhist::session_wait(timeout_ms)) cerr << "DoaLogger: the recording's file is still being finished" << endl;
 }
 
 void DoaLogger::appendStatusJson(std::string& out) const {
-    bool running = running_.load(std::memory_order_relaxed);
+    const bhist::SessionInfo si = bhist::session_info();
     std::string fname, err;
     Format fmt;
     {
-        std::lock_guard<std::mutex> lk(state_mtx_);
-        fname = running ? active_filename_ : filename_;
-        err = last_error_;
-        fmt = running ? active_format_ : format_;
+        std::lock_guard<std::mutex> lk(mtx_);
+        const bool active = si.running || si.finishing;
+        fname = active ? si.name : filename_;
+        fmt = active ? si.fmt : format_;
+        // a refused start, else the session's own (a write failed)
+        err = !last_error_.empty() ? last_error_ : si.err;
     }
 
     out += "\"recording\":{";
     out += "\"running\":";
-    out += running ? "true" : "false";
+    out += si.running ? "true" : "false";
     out += ",\"format\":\"";
-    out += formatToString(fmt);
+    out += doa_format_name(fmt);
     out += "\",\"file\":\"";
     out += json_escape(fname);
     out += "\",\"bytes\":";
-    out += std::to_string(file_bytes_.load(std::memory_order_relaxed));
+    out += std::to_string(si.bytes);
     out += ",\"entries\":";
-    out += std::to_string(entry_count_.load(std::memory_order_relaxed));
+    out += std::to_string(si.entries);
     out += ",\"interval_ms\":";
-    out += std::to_string(interval_ms_.load(std::memory_order_relaxed));
+    out += std::to_string(bhist::interval_ms());
     out += ",\"error\":\"";
     out += json_escape(err);
     out += "\"}";

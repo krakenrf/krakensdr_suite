@@ -330,8 +330,10 @@ static bool is_query_command(string_view msg) {
            msg.starts_with("LOG_DELETE:") ||   // delete acks via its own list broadcast
            msg.starts_with("AI_") ||           // AI assistant: results come as ai_event / ai_state
            msg.starts_with("PLUGIN") ||        // plugins: own broadcasts
-           // bearing history: the selection / a deletion answer with {"brg_hist":...}
+           // bearing history: a deletion / an export answer with {"brg_hist":...};
+           // BRG_HIST_SEL: (the removed selection, from an older page) is ignored
            msg.starts_with("BRG_HIST_SEL:") || msg.starts_with("BRG_HIST_DELETE:") ||
+           msg.starts_with("BRG_HIST_EXPORT") ||
            msg.starts_with("SF_") ||           // 📻 saved frequencies + map markers: {"savedfreq":...} broadcasts
            msg.starts_with("SFSCAN_") ||       // 📻 saved-frequency scan: {"sfscan":...} broadcasts (saves its settings itself)
            msg.starts_with("ARRAY_CAL") ||     // ✈ array calibration: {"array_cal":...} broadcasts
@@ -933,7 +935,7 @@ static void broadcast_recording_status() {
 static std::string build_log_list_json() {
     // For the file currently being recorded, report the live logical size (same
     // as the status panel) instead of the lagging on-disk main-file size.
-    bool running = doa_logger.isRunning();
+    bool running = doa_logger.isBusy();
     std::string active = running ? doa_logger.activeFilename() : std::string();
     uint64_t active_bytes = running ? doa_logger.fileBytes() : 0;
 
@@ -2287,10 +2289,10 @@ void ControlHandler::handle_message_impl(string_view message) {
     else if (message == "GET_RDF") {
         rdfmap::request_full();   // a page opening the map: every VFO's heat map next push
     }
-    // Bearing history (bearing_history.hpp): recording on / off, its size
-    // limit (both persisted), the selection that feeds a VFO's heat map,
-    // deleting a frequency's history (the selection / delete answer with the
-    // {"brg_hist":..} status push)
+    // Bearing history = the DoA recording (bearing_history.hpp): recording
+    // on / off, its size limit (both persisted), deleting a frequency's
+    // history, exporting a span to a file (the delete / export answer with
+    // the {"brg_hist":..} status push)
     else if (message.starts_with("BRG_HIST:")) {
         const bool on = parse_int(message, 9) != 0;
         bhist::set_enabled(on);
@@ -2302,13 +2304,18 @@ void ControlHandler::handle_message_impl(string_view message) {
         set_applied("BRG_HIST_MB:", mb, 0);
     }
     else if (message.starts_with("BRG_HIST_SEL:")) {
-        // BRG_HIST_SEL:<vfo>:<t0,t1,b0,b1;...> ("" = no selection: the live heat map)
-        const string arg(message.substr(13));
-        const size_t c = arg.find(':');
-        if (c == string::npos) throw CommandRejected("format: BRG_HIST_SEL:<vfo>:<t0,t1,b0,b1;...>");
+        // the selection that fed a VFO's heat map was removed (the history
+        // graph is the timeline now): a page from before sends it - nothing
+        // to do, nothing to say
+    }
+    else if (message.starts_with("BRG_HIST_EXPORT:")) {
+        // BRG_HIST_EXPORT:<t0>:<t1>:<track|-1>:<csv|sqlite>:<name> -> doa_recordings/<name>
+        // (a refusal is also the status' export: {"state":"error","err":..})
         string err;
-        if (!bhist::set_selection(std::stoi(arg.substr(0, c)), arg.substr(c + 1), &err)) throw CommandRejected(err);
-        rdfmap::request_full();
+        if (!bhist::export_command(string(message.substr(16)), &err)) throw CommandRejected(err);
+    }
+    else if (message == "BRG_HIST_EXPORT_CANCEL") {
+        bhist::export_cancel();
     }
     else if (message.starts_with("BRG_HIST_DELETE:")) {
         if (playback::active()) throw CommandRejected("not while a playback runs");
@@ -2849,8 +2856,15 @@ void ControlHandler::handle_message_impl(string_view message) {
         send_control_command(server_json.str());
         // Browsers pick up the change from the EDGE_CLIP sync_cmd echo.
     }
-    // --- Local DoA recording ---
+    // --- Local DoA recording (the legacy commands; the rows are the bearing
+    // history's, doa_logger.hpp) ---
     else if (message.starts_with("LOG_START")) {
+        // a session needs the recording on (the store keeps its rows)
+        if (!bhist::enabled() && !doa_logger.filename().empty()) {
+            bhist::set_enabled(true);
+            if (!g_replaying_settings.load()) SettingsStore::record("BRG_HIST:1");
+            broadcast(make_sync_cmd_json("BRG_HIST:1"));
+        }
         bool ok = doa_logger.start();
         broadcast_recording_status();
         broadcast(build_log_list_json());  // new file appears in the list
@@ -2882,7 +2896,7 @@ void ControlHandler::handle_message_impl(string_view message) {
     else if (message.starts_with("LOG_DELETE:")) {
         string name = string(message.substr(11));
         // fs_same_name: on Windows "REC.csv" / "rec.csv." are the active rec.csv too
-        if (doa_logger.isRunning() && fs_same_name(doa_sanitize_filename(name), doa_logger.activeFilename())) {
+        if (doa_logger.isBusy() && fs_same_name(doa_sanitize_filename(name), doa_logger.activeFilename())) {
             cout << "DoA log delete refused (recording in progress): " << name << endl;
         } else {
             bool ok = doa_delete_recording(name);
