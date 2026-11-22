@@ -3,6 +3,7 @@
 // legacy rows, their exports and the LOG_* session (bearing_history.hpp,
 // docs/dev/bearing-history.md).
 #include "bearing_history.hpp"
+#include "bearing_trim.hpp"
 
 #include "channel_manager.hpp"
 #include "decimator_manager.hpp"
@@ -49,12 +50,13 @@ namespace {
 const char* const DB_FILE = "bearing_history.sqlite";
 constexpr int64_t FLUSH_MS = 5000;          // rows are written in one transaction this often
 constexpr int64_t BOUND_MS = 60000;         // the size limit is checked this often
+
+int64_t floor_div(int64_t a, int64_t b) { return a >= 0 ? a / b : -((-a + b - 1) / b); }
 constexpr int64_t CLOSE_LAG_MS = 1500;      // a second is closed this long after its end (frames come late)
 constexpr int64_t RETUNE_GRACE_MS = 6000;   // after a VFO moved: not watched while its DoA is stale
 constexpr int64_t GONE_MS = 3000;           // a VFO not seen this long lets go of its track
 constexpr size_t QUEUE_MAX = 20000;         // frames waiting for the thread
 constexpr size_t RQUEUE_MAX = 20000;        // legacy rows waiting for the thread
-constexpr int64_t KEEP_S = 600;             // the size limit never deletes the last 10 minutes
 constexpr int64_t SYNC_MS = 30000;          // a session's file is made durable this often (as the logger did)
 constexpr int EXPORT_CHUNK = 500;
 constexpr size_t HANDOFF_MAX = 10000;       // rows waiting for a session's file at most (~3 KB each: ~30 MB)           // rows read + written per step of an export
@@ -174,7 +176,7 @@ struct Shared {
     std::map<int, int64_t> vfo_seen_ms;    // when a VFO was last watched (steady ms)
     int64_t bytes = 0, file_bytes = 0, oldest_s = 0, rows_s = 0;
     int64_t recs_since_s = 0;              // the legacy rows are stored from then on (format 2; older seconds: rebuilt from secs)
-    int64_t trimmed_s = 0;                 // the size limit deleted everything before this
+    int64_t trimmed_s = 0;                 // after the size limit deleted: nothing before this is stored (0: no claim)
     std::string err;                       // the database could not be opened
     std::string write_err;                 // the last write failed (cleared by the next good one)
     bool sandbox = false;
@@ -715,6 +717,26 @@ struct Worker {
             sqlite3_reset(st);
             sqlite3_clear_bindings(st);
         }
+        // the seconds written now join the last recorded ones (the size limit
+        // never deletes those: bearing_trim.hpp); stored with the rows
+        std::deque<int64_t> rc = recent_;
+        {
+            std::set<int64_t> wr;
+            for (const auto& [tr, seq, r] : ready_rec) wr.insert(floor_div(r.source_stamp_ms > 0 ? r.source_stamp_ms : r.timestamp_ms, 1000));
+            for (const auto& e : ready) wr.insert(e.first.second);
+            for (int64_t x : wr) bhist::trim::note(rc, x);
+            if (!wr.empty()) {
+                sqlite3_stmt* mr = nullptr;
+                if (sqlite3_prepare_v2(db.db, "INSERT OR REPLACE INTO meta(key, value) VALUES('recent', ?)", -1, &mr, nullptr) == SQLITE_OK) {
+                    const std::string enc = bhist::trim::encode(rc);
+                    sqlite3_bind_text(mr, 1, enc.c_str(), -1, SQLITE_TRANSIENT);
+                    chk(sqlite3_step(mr));
+                    sqlite3_finalize(mr);
+                } else {
+                    chk(SQLITE_ERROR);
+                }
+            }
+        }
         sqlite3_stmt* up = nullptr;
         if (sqlite3_prepare_v2(db.db, "UPDATE tracks SET last_s=MAX(last_s, ?) WHERE id=?", -1, &up, nullptr) == SQLITE_OK) {
             for (const auto& [tr, s] : last) {
@@ -727,6 +749,7 @@ struct Worker {
         }
         if (rc_bad == SQLITE_OK) chk(sqlite3_exec(db.db, "COMMIT", nullptr, nullptr, nullptr));
         std::string werr;
+        if (rc_bad == SQLITE_OK) recent_.swap(rc);
         if (rc_bad != SQLITE_OK) {
             werr = std::string("cannot write ") + DB_FILE + ": " + sqlite3_errstr(rc_bad);
             sqlite3_exec(db.db, "ROLLBACK", nullptr, nullptr, nullptr);
@@ -762,99 +785,28 @@ struct Worker {
     // ending at a number below it is complete
     void mark_flushed();
 
-    // ---- the size limit. Past it the oldest data goes first: seconds and rows
-    // an hour at a time while they reach back more than 2 h (the minutes stay),
-    // then minutes older than the oldest second a day at a time, then seconds,
-    // rows and minutes 10 minutes at a time (steps sized to the excess). Never
-    // deleted: the last KEEP_S (10 min) before the newest stored second, and the
-    // last KEEP_S before now. "2 h" and "10 min" are measured from the newest
-    // stored second, not from the wall clock: after the clock went back past
-    // the stored data it is no reference (nothing was older than now - 10 min:
-    // the limit stopped working), and after it jumped forward it would protect
-    // nothing. So the store shrinks from its old end only (by timestamp; rows
-    // recorded after a backward jump carry the earlier times and go first,
-    // except the clock's last 10 minutes) and exceeds the limit by at most what
-    // two 10-minute windows add (one when the clock is right). Not before the
-    // persisted limit is known (g_mb_known: main applies it before start()).
+    // ---- the size limit: bearing_trim.hpp has the rule (the data recorded
+    // last - by recording order, recent_ - is never deleted; stamps the clock
+    // can't place go first; then the oldest, 2 h of seconds after the old
+    // minutes). Not before the persisted limit is known (g_mb_known: main
+    // applies it before start()).
     void bound(int64_t t) {
         if (!db.db || !g_mb_known.load()) return;
         const double mb = g_mb.load();
-        auto used = [&] {
-            return (db.scalar("PRAGMA page_count") - db.scalar("PRAGMA freelist_count")) * db.scalar("PRAGMA page_size");
-        };
-        const int64_t now_s = t / 1000;
-        // the clock's present (rows recorded in its last 10 minutes)
-        const int64_t pa = now_s - KEEP_S, pb = now_s + 60;
-        char q[400];
-        // the oldest second of a table outside the present window (0: none); scale 1000 for recs (ms)
-        auto oldest = [&](const char* tb, int64_t scale) {
-            snprintf(q, sizeof q, "SELECT IFNULL(MIN(t), 0) FROM %s WHERE t < %lld OR t >= %lld", tb, static_cast<long long>(pa * scale),
-                     static_cast<long long>(pb * scale));
-            return db.scalar(q) / scale;
-        };
-        int64_t u = used(), prev_cut = -1, prev_cut_m = -1;
-        for (int guard = 0; guard < 4000 && u > mb * 1e6; guard++) {
-            // the reference: the newest stored second
-            const int64_t ref = std::max({db.scalar("SELECT IFNULL(MAX(t), 0) FROM secs"), db.scalar("SELECT IFNULL(MAX(t), 0) FROM recs") / 1000,
-                                          db.scalar("SELECT IFNULL(MAX(t), 0) FROM mins")});
-            if (!ref) break;
-            int64_t s0 = oldest("secs", 1);
-            const int64_t r0 = oldest("recs", 1000);
-            if (r0 && (!s0 || r0 < s0)) s0 = r0;
-            const int64_t m0 = oldest("mins", 1);
-            // a cut from x stops below the present window when that lies above x
-            auto below_present = [&](int64_t x, int64_t cap) { return x < pa && pa < cap ? pa : cap; };
-            // a step from `from` of at most `maxs` seconds, shorter where the rows
-            // are dense (every frame x several VFOs: an hour can be hundreds of
-            // MB) - about what the excess needs, at least 10 s
-            auto step = [&](int64_t from, int64_t maxs) {
-                snprintf(q, sizeof q, "SELECT COUNT(*) FROM recs WHERE t >= %lld AND t < %lld", static_cast<long long>(from) * 1000,
-                         static_cast<long long>(from + maxs) * 1000);
-                const int64_t nr = db.scalar(q);
-                snprintf(q, sizeof q, "SELECT COUNT(*) FROM secs WHERE t >= %lld AND t < %lld", static_cast<long long>(from),
-                         static_cast<long long>(from + maxs));
-                const double frees = nr * 200.0 + db.scalar(q) * 120.0;   // ~bytes a row / a second
-                const double excess = u - mb * 1e6;
-                if (!(frees > 0)) return maxs;
-                return std::clamp<int64_t>(std::llround(maxs * std::min(1.0, 1.2 * excess / frees)), 10, maxs);
-            };
-            int64_t lo = 0, cut = 0, lo_m = 0, cut_m = 0;   // seconds + rows in [lo, cut); minutes in [lo_m, cut_m)
-            if (s0 && s0 < ref - 2 * 3600) {
-                lo = s0;
-                cut = std::min(s0 + step(s0, 3600), below_present(s0, ref - 2 * 3600));
-            } else if (m0 && m0 < (s0 ? s0 : ref - KEEP_S)) {
-                lo_m = m0;
-                cut_m = std::min(m0 + 86400, below_present(m0, s0 ? s0 : ref - KEEP_S));
-            } else {
-                const int64_t base = s0 && m0 ? std::min(s0, m0) : std::max(s0, m0);
-                if (!base) break;
-                lo = lo_m = base;
-                cut = cut_m = std::min(base + step(base, 600), below_present(base, ref - KEEP_S));
-                if (cut <= base) break;   // only the newest 10 minutes (and the present) left: kept
-            }
-            if (cut > lo) {
-                snprintf(sql_, sizeof sql_, "DELETE FROM secs WHERE t >= %lld AND t < %lld; DELETE FROM recs WHERE t >= %lld AND t < %lld",
-                         static_cast<long long>(lo), static_cast<long long>(cut), static_cast<long long>(lo) * 1000,
-                         static_cast<long long>(cut) * 1000);
-                db.exec(sql_);
-                // trimmed = "nothing before it is stored any more" (but the present
-                // window, when the clock is behind the data)
-                trimmed_ = std::max(trimmed_, cut);
-                snprintf(sql_, sizeof sql_, "INSERT OR REPLACE INTO meta(key, value) VALUES('trimmed_s', '%lld')", static_cast<long long>(trimmed_));
-                db.exec(sql_);
-                std::lock_guard<std::mutex> lk(SH().mu);
-                SH().trimmed_s = trimmed_;
-            }
-            if (cut_m > lo_m) {
-                snprintf(sql_, sizeof sql_, "DELETE FROM mins WHERE t >= %lld AND t < %lld", static_cast<long long>(lo_m), static_cast<long long>(cut_m));
-                db.exec(sql_);
-            }
-            const int64_t u2 = used();
-            // a step that deleted nothing twice over (a DELETE failing): stop
-            if (u2 >= u && cut == prev_cut && cut_m == prev_cut_m) break;
-            prev_cut = cut;
-            prev_cut_m = cut_m;
-            u = u2;
+        const bhist::trim::Result r = bhist::trim::run(db.db, mb * 1e6, floor_div(t, 1000), recent_, trimmed_);
+        if (r.error && steady_ms() - trim_err_logged_ms > 60000) {
+            trim_err_logged_ms = steady_ms();
+            std::cerr << "Bearing history: the size limit could not delete: " << sqlite3_errmsg(db.db) << std::endl;
+        }
+        const int64_t u = r.used;
+        if (r.trimmed != trimmed_) {
+            // trimmed = "nothing before it is stored" (the oldest second or row
+            // left, never later than the clock)
+            trimmed_ = r.trimmed;
+            snprintf(sql_, sizeof sql_, "INSERT OR REPLACE INTO meta(key, value) VALUES('trimmed_s', '%lld')", static_cast<long long>(trimmed_));
+            db.exec(sql_);
+            std::lock_guard<std::mutex> lk(SH().mu);
+            SH().trimmed_s = trimmed_;
         }
         // far more free pages than the rolling deletes need (the limit was
         // lowered, a delete): give them back (a file made with auto_vacuum
@@ -875,7 +827,25 @@ struct Worker {
     }
 
     int64_t trimmed_ = 0;
+    int64_t trim_err_logged_ms = -1000000;
+    std::deque<int64_t> recent_;   // the last seconds recorded, in recording order (bearing_trim.hpp)
     char sql_[400];
+
+    // meta 'recent'; a store from before it: the 10 minutes up to its newest
+    // second the clock can place (what the size limit protected then)
+    void load_recent() {
+        const std::string v = db.text("SELECT value FROM meta WHERE key='recent'");
+        if (!v.empty()) {
+            recent_ = bhist::trim::decode(v);
+            return;
+        }
+        const int64_t lim = floor_div(now_ms(), 1000) + bhist::trim::FUTURE_S;
+        snprintf(sql_, sizeof sql_, "SELECT MAX(x) FROM (SELECT MAX(t) AS x FROM secs WHERE t <= %lld UNION ALL SELECT MAX(t) / 1000 FROM recs WHERE t <= %lld)",
+                 static_cast<long long>(lim), static_cast<long long>(lim) * 1000);
+        const int64_t ref = db.scalar(sql_);
+        if (ref > 0)
+            for (int64_t x = ref - bhist::trim::PROTECT_S + 1; x <= ref; x++) bhist::trim::note(recent_, x);
+    }
 
     void drop_open() {
         secs.clear();
@@ -892,6 +862,7 @@ struct Worker {
             mark_changed();
         } else {
             load();
+            load_recent();
             {
                 std::lock_guard<std::mutex> lk(SH().mu);
                 trimmed_ = SH().trimmed_s;
@@ -1232,8 +1203,6 @@ void remove_with_sidecars(const std::string& f) {
     std::filesystem::remove(f + "-journal", ec);
 }
 
-int64_t floor_div(int64_t a, int64_t b) { return a >= 0 ? a / b : -((-a + b - 1) / b); }
-
 std::string utc_text(int64_t s) {
     std::time_t t = static_cast<std::time_t>(s);
     std::tm tmv{};
@@ -1448,6 +1417,23 @@ void finish_job(Job& j, int code0, const std::string& msg0) {
     const bool ok = code == 200;
     if (!ok && !j.tmp.empty()) remove_with_sidecars(j.tmp);
     if (j.stream) {
+        // a stream that went wrong (the client went away, a read or write
+        // error; not the answers it gets - 404, 410, 413): one line, at most
+        // one a minute (a client retrying in a loop), the rest counted
+        if (code == 499 || code >= 500) {
+            static int64_t logged_ms = -1000000;
+            static int quiet = 0;
+            const int64_t t = steady_ms();
+            if (t - logged_ms >= 60000) {
+                std::cerr << "Bearing history: a stream export ended (" << code << ") after " << j.rows << " rows: " << msg;
+                if (quiet) std::cerr << " (and " << quiet << " more in the last minute)";
+                std::cerr << std::endl;
+                logged_ms = t;
+                quiet = 0;
+            } else {
+                quiet++;
+            }
+        }
         if (j.done) j.done(code, ok ? j.tmp : msg, j.rows, j.first_s);
         return;
     }
@@ -1514,7 +1500,7 @@ bool job_step() {
     {
         std::lock_guard<std::mutex> lk(SH().mu);
         since_s = SH().recs_since_s;
-        trimmed_s = SH().trimmed_s;
+        trimmed_s = std::min(SH().trimmed_s, now_ms() / 1000);   // (the clock went back since the last check)
     }
     // the seconds of the old format: s * 1000 + 500 in [t0, t1), before recs_since
     const int64_t s_lo = floor_div(j->sp.t0_ms - 500 + 999, 1000);
@@ -2235,7 +2221,7 @@ std::string status_message() {
     o << "{\"brg_hist\":{\"on\":" << (g_on.load() ? "true" : "false") << ",\"mb\":" << num(g_mb.load(), 0)
       << ",\"bytes\":" << S.bytes << ",\"file\":" << S.file_bytes << ",\"oldest\":" << S.oldest_s
       << ",\"sandbox\":" << (S.sandbox ? "true" : "false") << ",\"err\":\"" << json_escape(!S.err.empty() ? S.err : S.write_err) << "\",\"now\":" << now_ms() / 1000
-      << ",\"interval_ms\":" << g_interval_ms.load() << ",\"since\":" << S.recs_since_s << ",\"trimmed\":" << S.trimmed_s;
+      << ",\"interval_ms\":" << g_interval_ms.load() << ",\"since\":" << S.recs_since_s << ",\"trimmed\":" << std::max<int64_t>(0, std::min(S.trimmed_s, now_ms() / 1000));
     if (g_exp.id) {
         const double pct = g_exp.total > 0 ? 100.0 * g_exp.rows / g_exp.total : 0.0;
         o << ",\"export\":{\"id\":" << g_exp.id << ",\"state\":\"" << g_exp.state << "\",\"name\":\"" << json_escape(g_exp.name)
