@@ -11,8 +11,7 @@ and commands in `src/doa_logger.cpp`, kraken_doa.html "BEARING HISTORY"):**
 The user's request (2026-11-18): "a bearing over time azimuth versus time
 waterfall and long term bearing histogram for catching intermittent
 interferers. The user should be able to click on the histogram to see the
-lobe at that time, and highlight specific parts of the histogram to
-contribute to the heat map." The case: an interferer that keys up for
+lobe at that time [...]" The case: an interferer that keys up for
 seconds or minutes at unpredictable times, watched from a fixed station
 over hours or days (or from a vehicle). The live MUSIC display only shows
 whatever is on the frequency now, and the *Mobile DF* heat map mixes every
@@ -22,9 +21,9 @@ The user's request (2026-11-22): "reconcile this feature along with the DoA
 Recording feature, and the replay feature, because they are essentially doing
 very similar things [...] I want a user to be able to constantly record data,
 play it back whenever (whilst still recording live data), and look at the DOA
-history to select only certain times. [...] I think we can also remove the
-selection feature. Running the mouse through the history graph should just
-scrub through the timeline." The design settled then (the receiver's part):
+history to select only certain times. [...] Running the mouse through the
+history graph should just scrub through the timeline." The design settled
+then:
 - ONE RECORDING: the always-on store is the DoA recording; the `DoaLogger`
   thread (a user-started second data path into a named file) is gone. The
   store keeps, besides the per-second history the graph draws, every VFO's
@@ -37,8 +36,15 @@ scrub through the timeline." The design settled then (the receiver's part):
   sources - a file or the receiver's history). Recording goes on meanwhile.
 - The legacy commands (`LOG_*`) keep working for an older page and for
   automation: a session's rows are written into its file.
-- The selection (time x bearing regions whose seconds fed a VFO's heat map,
-  `BRG_HIST_SEL`) is removed: the history graph is the timeline.
+- ONE REPLAY: the map's replay (strip, transport, engine, heat map) takes
+  the history as a second source besides a file - the Bearings panel's
+  Replay plays the span its graph shows, from the receiver's rows, while the
+  recording goes on.
+- THE GRAPH IS THE TIMELINE: the pointer over the history graph (and the
+  live waterfall) shows that moment, a click keeps it; with a history
+  replay open the graph is the replay's timeline (its playhead drawn and
+  moved there). The first round's drag-to-pick regions of the graph, whose
+  seconds fed the VFO's heat map (`BRG_HIST_SEL`), were removed for it.
 
 ## The store (receiver side, always on)
 
@@ -141,7 +147,7 @@ scrub through the timeline." The design settled then (the receiver's part):
 - A format-1 file (written before 2026-11-22: no legacy rows) is migrated
   in place the first time this program opens it: `recs` / `strs` created,
   `meta` format 2 + recs_since = now, nothing else touched (its `sel` table,
-  the removed selection's, stays and is ignored; its seconds, minutes and
+  of the first round's regions, stays and is ignored; its seconds, minutes and
   tracks read as before).
 - While a debug playback / recording plays (`playback::active()`) nothing
   is stored (frames flagged F_SANDBOX are only shown in the waterfall,
@@ -224,8 +230,8 @@ scrub through the timeline." The design settled then (the receiver's part):
   `BRG_HIST_EXPORT_CANCEL` (is_query_command: not echoed, not in
   doa_settings.json - answered by the status push), `GET_BRG_HIST`; the
   LOG_* commands (`LOG_INTERVAL:` / `LOG_FORMAT:` persisted and replayed to
-  pages as before). `BRG_HIST_SEL:` (the removed selection; the page of the
-  first round sends it) is taken and ignored: no error, no log line. They
+  pages as before). `BRG_HIST_SEL:` (the first round's page sends it; the
+  feature is gone) is taken and ignored: no error, no log line. They
   reach the dispatcher through `ControlHandler::handle_page_message` like
   every page command since main's power commands (the transport commands
   below are taken before it).
@@ -248,8 +254,8 @@ scrub through the timeline." The design settled then (the receiver's part):
   also the live frames). `now` = the receiver's clock: the page works in it
   (`bhClockOff`), so a browser whose clock is off still asks for the right
   span. 2026-11-22: + interval_ms, since, trimmed, export, log; - the
-  selection's per-VFO keys (sel, sel_ver, sel_state, sel_frames, sel_used,
-  sel_places; an older page reads `vs.sel || []`) and `rdf_grid`'s
+  first round's per-VFO keys sel, sel_ver, sel_state, sel_frames, sel_used,
+  sel_places (an older page reads `vs.sel || []`) and `rdf_grid`'s
   `brg_sel` (never sent any more).
 - Histogram query: rows bins of (t1 - t0) / rows; bins < 60 s from `secs`
   (each second nf x conf x its lobe normalised), else from `mins`. Cells
@@ -303,6 +309,11 @@ old DoA Recording box, or nothing).
   The answer starts when the file is complete: 0.02 s for 125 rows, 0.15 s
   for 5,000 (SQLite, x86), 1.9 s for a day of 3 VFOs at 1 s (259,200 rows,
   123 MB; see Cost).
+- (c') Thinning (stage 2): `&max=<rows>` (1000 - 400,000) - more rows in
+  the span: every k-th (k = ceil(rows / max)), `X-Kraken-Every: k` (1 when
+  not thinned); the 413 limit applies to the rows sent. On the export
+  thread (`Job::every` / `seq`, the rows of each chunk filtered before the
+  writer); a file export (`BRG_HIST_EXPORT`) is never thinned.
 - A script that exercises (a)-(c) against a TEST build: the job's scratch
   `store/contract.sh` (2026-11-22).
 
@@ -324,20 +335,28 @@ old DoA Recording box, or nothing).
   Before the merge it was a tab (Bearings, with a stopwatch emoji) beside
   the decoders' and the Voice tab, plus a button on the waterfall's control
   bar - main removed both the bar and the shared tab strip.
-- Left column (`.bh-side`): VFO select and the Record switch; the span
-  (10 min .. 90 days; the mouse wheel over the histogram zooms around the
-  pointer, a right / middle button drag moves it in time), Earlier / Later
-  (`chev-l` / `chev-r` icon buttons), Now (follow the present: asked again
-  every 5 s; lit while following); Scale (Span / Per row) and the Peak line
-  switch; then two notes (`.bh-box`): the moment shown (its time - with the
-  pin icon when it is the pinned one -, a Live button with the close icon,
-  VFO, MHz, bearing, conf, SNR; "Nothing recorded" for a row without a
-  stored second; "Not on the map: no position / no heading" with the
-  reason in the title), the store ("Stored X of [limit] MB" - editable -, since when, this
-  frequency's first second, "Playback: not stored", a red Delete with the
-  trash icon). Delete asks with the page's dialog (`uiConfirm`, "Delete
-  bearing history", danger, the verb Delete) and sends `BRG_HIST_DELETE`
-  only if the VFO still watches the track it asked about.
+- Left column (`.bh-side`): the VFO select; the span (10 min .. 90 days;
+  the mouse wheel over the histogram zooms around the pointer, a right /
+  middle button drag moves it in time), Earlier / Later (`chev-l` /
+  `chev-r` icon buttons), Now (follow the present: asked again every 5 s;
+  lit while following); Scale (Span / Per row); **Replay** (below) and the
+  Peak line switch; then two notes (`.bh-box`): the moment shown (its time -
+  with the pin icon when it is the pinned one, the replay icon when it is a
+  replay's playhead -, a Live button with the close icon, VFO, MHz,
+  bearing, conf, SNR; "Nothing recorded" for a row without a stored second;
+  "Not on the map: no position / no heading" with the reason in the
+  title), and this frequency's history ("Recording is off" when it is,
+  "D0 433.0500 MHz since ..", "Playback: not stored", an error, a red
+  Delete with the trash icon). Delete asks with the page's dialog
+  (`uiConfirm`, "Delete bearing history", danger, the verb Delete) and sends
+  `BRG_HIST_DELETE` only if the VFO still watches the track it asked about.
+- Every control has one home (2026-11-22, stage 2): the DoA Recording box
+  (below) holds the recording's settings and its files - Record on / off,
+  the size limit, the row interval, Export, the list; the panel holds the
+  views (VFO, span, scale, peak line), the moment, Replay and the one
+  destructive act on one frequency's history (Delete). Until then the panel
+  had its own Record switch and the editable size limit (stage 1: "Stored X
+  of [limit] MB").
 - Colours (*theme.md*): the controls, notes, canvas wells, frames, axis
   text and the not-recorded hatching are palette tokens (the canvas uses
   the tokens' hex: --s0 well, --s1 strip well, --l1 frames, --t4 axis text,
@@ -459,10 +478,10 @@ old DoA Recording box, or nothing).
     "nothing recorded" in its tag, nothing on the map; a click there says
     "Nothing recorded at that moment" and pins nothing.
   - The pointer's row gets a thin amber line at once, before the answer.
-  - Where a replay hooks in (stage 2 of the job): `bhHistScrub()` knows the
-    pointer's time (`p.t`) before the receiver answers, `bhWfScrub()` the
-    frame's, `bhPinTo()` is the pin, `bhHoverEnd()` / `bhCloseMoment()` the
-    return to the pin / to live.
+  - With a history replay of this frequency open (below) the pointer moves
+    the replay's playhead instead (`bhRpPoint` from `bhHistScrub` /
+    `bhWfScrub`, `bhRpPin` from `bhHistPin` / the waterfall's release,
+    `bhRpLeave` from `bhHoverEnd`): no `BRG_HIST_AT` then.
 - Dragging in time (the user: "let me scroll the history window up and down
   using the right or middle mouse button"): a right or middle button drag on
   the history moves the span as if the plot were grabbed (up = earlier,
@@ -487,12 +506,75 @@ old DoA Recording box, or nothing).
   "Live"; amber), and the map draws it from where the station was then
   (amber, dashed, `bhMapDraw`; redrawn once per animation frame however
   fast the pointer moves).
-- The selection (a drag selected time x bearing regions whose seconds fed
-  the VFO's heat map, `BRG_HIST_SEL`, the `brg_sel` grid) is gone from the
-  page (D6): no region drawing, no Shift-drag, no selection note, no
-  `BRG_HIST_SEL`; the status' `sel*` keys of a receiver that still has it
-  are not read. A selection an older page left on such a receiver is
-  neither shown nor cleared by this page (the receiver drops the feature).
+- Replay (D5, 2026-11-22 stage 2; `bhReplay`, the panel's button): the span
+  the graph shows (whole seconds), of the panel's VFO's frequency (its
+  track; one VFO only - every VFO's rows are the box's Export + Replay),
+  fetched as SQLite from `GET bearing_history/export` with `max=120000`
+  (`BH_RP_MAX_ROWS`) and the header `X-Kraken-Export: 1` (`BH_EXPORT_HDR` /
+  `bhExportHeaders()`, the one place; + the token) and handed to the map's
+  replay (`lrLoadBuffer(name, buf, null, src)`, *log-replay.md*): the strip
+  says "History D0 433.0500 MHz", "from the DoA recording · <span> · N
+  rows" (+ "every 3rd row: a long span" when thinned). A refusal is said in
+  words (`bhExportWhy`: 401 the token, 403 refused, 404 nothing recorded,
+  410 the size limit deleted it, 413 too many rows, 429 / 503 busy, 507
+  the disk). The recording goes on meanwhile (measured below).
+  - A span that reaches the present (Now lit, or its end within 5 s of now)
+    is marked so (`src.now`, "– now (19:17:28)") and the strip gets a
+    refresh button (`#lr-newer`): the span from its start to now again, the
+    playhead and play state kept (`src.keepT`) - the rows recorded since
+    come in on request; nothing reloads by itself (a replay that changes
+    under the user's playhead would be confusing; the rows reach the store
+    ~5 s behind the air anyway).
+  - Row count: the replay keeps every row's arrays and the display lobe in
+    the page and the worker. Measured (x86 Chromium, static scene, the heat
+    job trivial; every-frame rows, ~68 a second): 19,405 rows load in 0.8 s
+    (+114 MB at the peak), 59,718 in 1.8 s (+210 MB), 120,086 in 3.4 s
+    (+335 MB), 240,748 in 6.8 s (+753 MB), 334,743 in 9.4 s with the
+    browser at ~2 GB; a seek + map + graph redraw 3 ms at 19 k rows, 14 ms
+    at 335 k. So at most 120,000 rows: longer spans come from the receiver
+    thinned to every k-th row (`&max=`, `X-Kraken-Every`) - 1 h of every
+    frame (~240,000) as every 3rd: 114,152 rows in 3.6 s; 1.5 h: 114,249 in
+    4.1 s. At 1 s per row 120,000 rows are 33 h of one VFO (not thinned).
+  - The graph is the replay's timeline (D6): while a history replay of the
+    panel's frequency is open, its playhead is THE moment - the DoA display
+    shows the replay's row at the playhead (its logged spectrum, `bhRpMoment`,
+    the tag with the replay icon), the map shows the replay (the amber
+    moment lobe of `bhMapDraw` gives way to it), the graph draws the
+    playhead (amber with a black edge and a marker in the gutter, a ring at
+    the row's bearing; `bhRpHead`) and the replay's span as an amber bar
+    left of the activity strip. Pointing at the graph (or at the live
+    waterfall) inside the replay's span moves the playhead there (playing
+    pauses), a click or the end of a drag leaves it there (and plays on if
+    it played), leaving puts it back; outside the span only the pointer's
+    line shows. Play, the strip's timeline, ← → and a click on the track
+    move it and the graph follows (`bhOnReplay`, called by the replay). Esc,
+    the DoA tag, the note's Live: the replay closes and the DoA display is
+    live again. A file replay is not touched by any of this; a history
+    replay of another frequency than the panel's leaves the graph as it is.
+  - Compatibility: a receiver without the history's rows (no `interval_ms`
+    in `brg_hist`, or no `brg_hist` - main's) gets no question: Replay is
+    disabled, the box shows the old Start / Stop logger.
+- The DoA Recording box (sidebar, `data-sb` "doa-recording" as before; the
+  script's "DoA Recording controls"; 2026-11-22 stage 2) for the always-on
+  recording, from the `brg_hist` status (`drRender`): Record (`BRG_HIST:`)
+  with its state (Recording / Off / "Playback: paused" / Error), Since (the
+  oldest row; the title says what the size limit deleted), Stored X of the
+  limit (`BRG_HIST_MB:`, editable), Rows every N s (`LOG_INTERVAL:`; what it
+  costs per VFO and day is in the box's `?`: 1 s ~25 MB, 0.1 s ~165 MB,
+  every frame ~1.1 GB); a running LOG_START session of an older page or a
+  script ("Session: <file> · N rows" + Stop, its `err`); Export: Span (the
+  Bearings graph's, the last 10 min / hour / day - the receiver's clock),
+  VFO (every VFO or one track), Format (SQLite / Legacy CSV - `LOG_FORMAT:`,
+  so it persists and every page shows it), a name (empty: from the span,
+  `bearings_20261122_190711-191711_433.050MHz.sqlite`; refused with the
+  page's alert when it cannot be a file name or is in the list) ->
+  `BRG_HIST_EXPORT`; the status' `export` shows its progress (rows of total,
+  a bar, Cancel = `BRG_HIST_EXPORT_CANCEL`), then the result (done with rows
+  and size, the error, cancelled; any `err` it carries; a close mark hides
+  it on this page) - only "done" says done; then the Files list (as before:
+  Download, Replay, Delete). The Start / Stop logger's controls are kept
+  only for an older receiver (`#dr-legacy`, shown when six system_status
+  messages came without a new-style `brg_hist`).
 
 ## Cost
 
@@ -553,26 +635,19 @@ with real mouse events (clicks, drags, Shift, Esc).
   200 at their times (screenshots). A click on a B burst row in the
   histogram: lobe 200.07 deg at that second, the DoA display frozen on it
   (200.1 deg, not overwritten by the live frames for 1 s+), the map lobe
-  from the station; Esc: live again. Drag over B (175-225 deg, 15 min):
-  152 s selected, 1 place -> the VFO's heat map = ONE bearing line at
-  200.1 deg (`brg_sel` in its rdf_grid), "one place" note; Clear: the live
-  map back (0 records at a static station).
+  from the station; Esc: live again.
 - Drive (2 laps, A 3 km at 250 deg and B 2.5 km at 40 deg from the circle's
   centre): live heat map (every bearing, 171 records) estimate 29 m from A,
-  5343 m from B; the B periods selected with a drag over the bottom strip
-  (10-75 deg): 196 s, 194 used (2 without a heading), 113 places ->
-  estimate 19 m from B (r95 286 m), 5332 m from A; built in ~1 s. A click
+  5343 m from B. A click
   on a B moment while driving: lobe 26.4 deg vs the true bearing to B from
   where the vehicle was then 26.7 deg (-0.3 deg), drawn from that position.
 - Squelch (A off, FFT squelch 10 dB): of 123 s, B on & frames 31, B off &
   no frames 86, 6 disagreeing at the switch-overs; the strip shows the
   bursts green, the gaps dark; SNR median 51 dB on, 7 dB off.
 - Noise source on for 10 s: no rows for those seconds (not watched).
-- Retune 433 -> 434 MHz: a new track (434.05 MHz), the waterfall cleared,
-  the selection of 433.05 not applied (the live map); back to 433: track 1
-  continues (its history before), its selection in force again.
-- Restart (SIGTERM, start again): the 546 s before it in the histogram, the
-  selection restored and its heat map rebuilt.
+- Retune 433 -> 434 MHz: a new track (434.05 MHz), the waterfall cleared;
+  back to 433: track 1 continues (its history before).
+- Restart (SIGTERM, start again): the 546 s before it in the histogram.
 - Size limit: a 5-day history (generated from real rows, 37 MB) with
   BRG_HIST_MB 20: used 19.9-20.0 MB after the start, seconds trimmed to the
   last 62 h, the minutes all kept (120 h); with auto_vacuum INCREMENTAL the
@@ -582,8 +657,7 @@ with real mouse events (clicks, drags, Shift, Esc).
   seconds before it, flushed), live rows flagged 32, status sandbox; rows
   again after Stop.
 - Compatibility: the page of 944546f (before this) with the new receiver -
-  no console error, and while a selection is set it shows the selection's
-  heat map (113 records); the new page with the 944546f receiver - no
+  no console error; the new page with the 944546f receiver - no
   console error, the tab says there is no bearing history.
 - Peak line (2026-11-19, the same TEST setup, 176-row histogram): every
   drawn point is its row's argmax (all, every test); with the line off the
@@ -600,9 +674,8 @@ with real mouse events (clicks, drags, Shift, Esc).
   sweeping 2 deg/s through north (5 min): 150 points, 2 segments ending at
   the edges (the crossing), 0 longer than the jump limit. The tick by a
   real click: off -> 0 points, `peak:false` in localStorage, still off
-  after a reload, on again -> the line back. Click, drag, Shift-drag in
-  the matrix / left strip / bottom strip with the line on: unchanged
-  (moment 200.0 deg, 3 regions, the selection's heat map). 7 and 30 days
+  after a reload, on again -> the line back. A click with the line on:
+  unchanged (moment 200.0 deg). 7 and 30 days
   over the generated history: drawn, no errors. The new page with the
   944546f receiver: no console error.
 - Not run: the Windows / macOS / glibc syntax checks (no MinGW / zig here),
@@ -631,20 +704,14 @@ tree (kraken_doa and all 33 plugins built):
   JS error; on a phone (420 px, touch) Bearings is in the drawer's Panels
   box. All pass.
 - Static A / B: a click on a B burst -> lobe 200.09 deg, the DoA display
-  held at 200.1 deg for 1 s+; the drag over B (175-225 deg) -> 30 s, 1
-  place, the heat map = one bearing line at 200.1 deg (`brg_sel`); Esc:
-  live (60.0 deg); Clear: the live map (0 records).
-- Drive (2 laps): live heat map 177 records, estimate 35 m from A; the B
-  periods by a drag over the bottom strip: 194 s, 194 used, 109 places,
-  built in 2 s, estimate 30 m from B (r95 286 m); a click on a B moment:
-  23.2 deg vs the true 23.0 deg from where the vehicle was; Clear: the live
-  estimate again (35 m from A).
+  held at 200.1 deg for 1 s+; Esc: live (60.0 deg).
+- Drive (2 laps): live heat map 177 records, estimate 35 m from A; a click
+  on a B moment: 23.2 deg vs the true 23.0 deg from where the vehicle was.
 - Squelch on, A off: B on & frames 31, B on & none 2, B off & frames 4, B
   off & none 86; SNR median 51 dB on, 6 dB off. Noise source 10 s: 0 of 9
   inside seconds stored, 10 / 10 before, 7 / 7 after.
-- Retune 433 -> 434 MHz: track 2, no selection there, the live map; back:
-  track 1 and its selection (107 s) in force. Restart (SIGTERM, start): the
-  history before it and the selection (115 s) back, its heat map rebuilt.
+- Retune 433 -> 434 MHz: track 2; back: track 1. Restart (SIGTERM, start):
+  the history before it back.
 - Size limit 20 MB over a generated 5-day history (35 MB): used 19.8 MB 80 s
   after the start, seconds trimmed to the last 66 h, the minutes all kept
   (120 h); file 20.8 MB + WAL 4.2 MB.
@@ -662,11 +729,8 @@ tree (kraken_doa and all 33 plugins built):
   ~1.7 s, the source moving ~3.5 deg a row - the vertical sampling noted in
   the first round). 7 days / 30 days / 6 h over the generated history (per
   minute): 124 / 29 / 170 points, all on the argmax, no errors.
-- Click / drag / Shift-drag in the matrix, the left strip and the bottom
-  strip: 3 regions (180-220 deg; a time range, every bearing; 50-70 deg),
-  cleared again.
 - Compatibility: main's page (a35f848) with the merged receiver - no console
-  error, the selection's heat map shown (`brg_sel`, 1 record); the merged
+  error; the merged
   page with main's receiver - no console error, the panel says there is no
   bearing history.
 - Seen in the screenshots: a 1 deg wide ridge (the steady A, full scale)
@@ -675,7 +739,7 @@ tree (kraken_doa and all 33 plugins built):
   glibc syntax checks, a Pi.
 
 2026-11-22, the page of the bearing timeline (stage 1: the live peak line,
-the drag in time, the rows, scrubbing, the selection removed from the page;
+the drag in time, the rows, scrubbing, the drag-to-pick regions removed;
 page-only - the receiver of the merged tree, TEST ports 2968x / 2969x, the
 same fake heimdall: A 60 deg steady, B 200 deg 15 s of every 60 s; headless
 Chromium with real mouse / touch / key events):
@@ -712,7 +776,7 @@ Chromium with real mouse / touch / key events):
   page's store). A click pins (pin icon in the tag); leaving keeps it;
   pointing elsewhere shows that; leaving again -> the pin; Esc, the tag,
   the note's Live -> live. A left drag scrubs (25 moments) and its release
-  pins; no `BRG_HIST_SEL` sent in any test, no selection note.
+  pins; no `BRG_HIST_SEL` sent in any test.
 - Waterfall: pointing at a row shows that frame in the same event (no
   question); leaving -> live; a click pins the frame.
 - Drag in time (10 min, 313 px plot): the right button 200 px up -> the span
@@ -740,8 +804,8 @@ Chromium with real mouse / touch / key events):
   error, DoA live; this page with main's receiver - no console error, no
   `BRG_HIST_AT` / `BRG_HIST_SEL` sent while pointing, clicking, dragging,
   the panel says there is no bearing history.
-- Not run: a receiver without the selection (the store's branch was not
-  ready - the page reads none of its keys and sends none of its commands),
+- Not run then: the store's reworked receiver (not ready; run in stage 2,
+  below),
   a real trackpad, a middle-click paste on a real Linux desktop, a Pi.
 
 2026-11-22, the store as the DoA recording (stage 1 of the bearing-timeline
@@ -800,7 +864,7 @@ fake heimdall and gpsd of the first round; scratch tests, not committed):
   (no sidecar is left when nothing reads it - checked).
 - Old pages on the new receiver: the first round's page (Start / Stop /
   the list / Replay by real clicks, the Bearings panel, a click = a moment,
-  a drag = BRG_HIST_SEL, ignored: the status keeps no selection) and
+  a drag = BRG_HIST_SEL, ignored) and
   main's page (a35f848: the DoA Recording box, Replay) - 0 page
   exceptions, every check passed.
 - Shutdown: POWER:shutdown (KRAKEN_POWER_DRY_RUN) with a session running:

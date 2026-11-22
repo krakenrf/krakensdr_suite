@@ -17422,7 +17422,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     const L = S.log;
     set('dr-log', L && (L.running || L.finishing) ?
       `<div class="dr-row"><span title="LOG_START from an older page or a script: the rows recorded go into this file too until LOG_STOP">Session: <b>${escapeHtml(L.file || '')}</b> · ${(L.entries | 0).toLocaleString()} rows${L.finishing ? ' · finishing…' : ''}</span>` +
-      (L.finishing ? '' : `<button type="button" class="btn sm" onclick="send('LOG_STOP')" title="End the session (the file stays in the list)">${icon('stop')}<span>Stop</span></button>`) + '</div>' : '');
+      (L.finishing ? '' : `<button type="button" class="btn sm" onclick="send('LOG_STOP')" title="End the session (the file stays in the list)">${icon('stop')}<span>Stop</span></button>`) + '</div>' +
+      (L.err ? `<span class="e">${escapeHtml(L.err)}</span>` : '') :
+      L && L.err ? `<span class="e" title="The last Start / Stop session (an older page or a script)">Session: ${escapeHtml(L.err)}</span>` : '');
     // the export's VFO: every VFO or one frequency
     const xv = $id('dr-x-vfo');
     if (xv) {
@@ -17445,6 +17447,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
         xh = `<div class="dr-row"><span class="e">Export failed: ${escapeHtml(X.err || 'error')}</span>${x}</div>`;
       else if (X.state === 'cancelled')
         xh = `<div class="dr-row"><span>Export cancelled</span>${x}</div>`;
+      // (only "done" says done; any error the status carries is shown)
+      if (X.err && X.state !== 'error') xh += `<span class="e">${escapeHtml(X.err)}</span>`;
     }
     set('dr-x-state', xh);
     const xb = $id('dr-x-btn');

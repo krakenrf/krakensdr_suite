@@ -222,7 +222,10 @@ No sliders, no text boxes, no dialogs of its own (Reset's question is the
 DF panel's), no warnings as paragraphs, no spectrum, no DF talker list, no
 tools (viewshed, range, replay - their drawings stay on the map if they
 were on). Not changed: how bearings are computed or collected (the receiver
-does the same with or without drive mode), DoA Recording (keeps running),
+does the same with or without drive mode), DoA Recording (always on since
+2026-11-22, *bearing-history.md*: it records the drive whether or not drive
+mode is on; the drive is replayed afterwards from the Bearings panel's
+Replay or an exported file),
 the rest of the page's colours. No route recording.
 
 ## Not verified

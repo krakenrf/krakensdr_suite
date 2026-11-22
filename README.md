@@ -317,8 +317,11 @@ Direction finding needs Coherent mode.
   transmitter probably is, using the terrain. It is only as good as the
   power estimate and the receiver's level calibration.
 - **Replay.** The map's **Layers** → **Replay** plays back a drive logged by the
-  KrakenSDR Android app (CSV or SQLite) or by this receiver's **DoA
-  Recording**. The file is read in your browser and not uploaded.
+  KrakenSDR Android app (CSV or SQLite) or a file of this receiver's **DoA
+  Recording**; the file is read in your browser and not uploaded. The
+  **Bearings** panel's **Replay** plays the span its graph shows straight from
+  the receiver's recording (which goes on meanwhile), and pointing at the
+  graph moves the replay to that moment.
 - **Array calibration from aircraft** (experimental). ADS-B aircraft report
   where they are, so they can calibrate the cable lengths, antenna positions
   and rotation of the array: sidebar → **Experimental**.
@@ -402,7 +405,8 @@ active frequency, so that all are heard, decoded and transcribed at once.
   compressed day with `zcat adsb/adsb-2026-11-01.jsonl.gz` (or `zgrep`).
   How often an aircraft's or a ship's position is written is the decoder's
   **Positions every** (in its tab, beside Logging).
-- **DoA Recording**: the bearings to CSV or SQLite.
+- **DoA Recording**: every VFO's bearings, kept all the time up to a size
+  limit (the Bearings panel's history); any span exported to CSV or SQLite.
 - **Voice to Text**: tick **Transcribe** on a VFO and what is said there
   is written down by a speech-to-text model running on the receiver. No
   account, nothing sent anywhere. It works on analog voice and on decoded

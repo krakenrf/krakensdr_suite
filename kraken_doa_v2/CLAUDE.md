@@ -236,7 +236,7 @@ the job's scratch directory (not committed). The established setup:
 | Incident map (pager addresses) | `incident-map.md` |
 | Mobile direction finding; log replay | `mobile-df.md`, `log-replay.md` |
 | Drive mode (the map full-window, one big bearing, big buttons, Day / Night, wake lock) | `drive-mode.md` |
-| Bearing history = the DoA recording (the rail's Bearings): the bearing waterfall, the long-term histogram, its store, the DoA rows at the row interval, exports (files, the replay's download), the LOG_* commands | `bearing-history.md` |
+| Bearing history = the DoA recording (the rail's Bearings, the DoA Recording box): the bearing waterfall, the long-term histogram as the timeline (scrub, the replay's playhead), its store, the DoA rows at the row interval, exports (files, the replay's download), the LOG_* commands | `bearing-history.md` |
 | Range from signal strength (level -> dBm, calibration, the sweep, the posterior); a VFO's level on mouseover | `range.md` |
 | Array calibration from ADS-B (experimental) | `array-calibration.md` |
 | Debug playback | `debug-playback.md` |

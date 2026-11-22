@@ -462,6 +462,9 @@ sends):
 | DoA Recording: Download failed (HTTP, error) | 2 x alert | Download failed | `<name>: HTTP <n>` / the error | OK | - |
 | DoA Recording: Replay failed (HTTP, error) | 2 x alert | Could not load the recording | `<name>: HTTP <n>` / the error | OK | - |
 | DoA Recording: Delete | confirm | Delete recording | `"<name>"? This cannot be undone.` | Delete | `LOG_DELETE:<name>` |
+| DoA Recording: Export with a name that cannot be a file (added 2026-11-22, the always-on recording, *bearing-history.md*) | alert | Not a file name | A file name without : / \ " ' < > backtick & that does not start with a dot. | OK | - |
+| DoA Recording: Export with a name in the list | alert | The name is taken | `<name>` is in the list already: choose another name. | OK | - |
+| Bearings: Replay against a receiver without the recording / a VFO without history (added 2026-11-22) | alert | Replay (replay icon) | This receiver keeps no DoA rows to replay (an older kraken_doa): record with its DoA Recording box and replay the file. / This VFO has no recorded history yet. | OK | - |
 | Map menu: Set station here (GPS / mobile) | confirm | Use a fixed location (harmless) | The station's position comes from the GPS / the mobile app now. Use a fixed location here instead? | Use fixed location | `LOCATION_SOURCE:static`, then `STATIC_LOCATION:...` |
 | DF panel Reset, drive mode's Reset | 2 x confirm | Reset bearings | Forget the bearings collected for `<kind> <radio>` / `D<n>` and its radios / every VFO and radio? | Reset | `RDF_RESET:<vfo>:<tid>` / `:<vfo>` / `:-1` |
 | Map marker: Delete | confirm | Delete marker | `"<name>"?` Its N saved frequencies stay in the list, without a location. | Delete | `SF_LOC_DEL:<id>` |

@@ -331,7 +331,7 @@ static bool is_query_command(string_view msg) {
            msg.starts_with("AI_") ||           // AI assistant: results come as ai_event / ai_state
            msg.starts_with("PLUGIN") ||        // plugins: own broadcasts
            // bearing history: a deletion / an export answer with {"brg_hist":...};
-           // BRG_HIST_SEL: (the removed selection, from an older page) is ignored
+           // BRG_HIST_SEL: (a command of the first bearing-history pages) is ignored
            msg.starts_with("BRG_HIST_SEL:") || msg.starts_with("BRG_HIST_DELETE:") ||
            msg.starts_with("BRG_HIST_EXPORT") ||
            msg.starts_with("SF_") ||           // 📻 saved frequencies + map markers: {"savedfreq":...} broadcasts
@@ -2304,7 +2304,7 @@ void ControlHandler::handle_message_impl(string_view message) {
         set_applied("BRG_HIST_MB:", mb, 0);
     }
     else if (message.starts_with("BRG_HIST_SEL:")) {
-        // the selection that fed a VFO's heat map was removed (the history
+        // the first bearing-history pages' regions that fed a VFO's heat map are gone (the history
         // graph is the timeline now): a page from before sends it - nothing
         // to do, nothing to say
     }

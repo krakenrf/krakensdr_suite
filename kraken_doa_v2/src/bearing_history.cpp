@@ -258,7 +258,7 @@ struct Db {
             " nfr INTEGER, snr INTEGER, hist BLOB, PRIMARY KEY(t, track)) WITHOUT ROWID;"
             // format 2: the legacy DoA rows (a format-1 file - the bearing
             // history before it was the DoA recording - gets them from now on;
-            // its sel table, the removed selection's, is left alone)
+            // its sel table, of the first round's regions, is left alone)
             "CREATE TABLE IF NOT EXISTS recs(t INTEGER NOT NULL, track INTEGER NOT NULL, vfo INTEGER, dt INTEGER,"
             " brg REAL, conf REAL, pw REAL, lp REAL, freq INTEGER, ant INTEGER, sid INTEGER, lat REAL, lon REAL,"
             " hdg REAL, hs INTEGER, smax REAL, spec BLOB, PRIMARY KEY(t, track)) WITHOUT ROWID;"

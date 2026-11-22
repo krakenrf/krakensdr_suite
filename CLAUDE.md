@@ -196,8 +196,9 @@ the end of `kraken_doa_v2/CLAUDE.md`). Decoders also have
   a VFO's level on mouseover), `incident-map.md`, `mobile-df.md`,
   `log-replay.md`, `drive-mode.md` (DF from a vehicle: the map
   full-window, one big bearing, big buttons, a Day look),
-  `bearing-history.md` (bearing waterfall + long-term histogram; a
-  selection feeds the heat map)
+  `bearing-history.md` (= the DoA recording, always on: bearing
+  waterfall, long-term histogram as the timeline, exports, the replay of
+  a span)
 - Recording and playback: `recorder.md` (`SIGMF.md`), `debug-playback.md`,
   `decoder-log.md`, `voice-to-text.md`
 - Other: `ai-assistant.md`, `web-mapper.md`, `array-calibration.md`

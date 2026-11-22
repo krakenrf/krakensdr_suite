@@ -182,7 +182,7 @@ absence as "not available".
 | `BRG_HIST_EXPORT_CANCEL` | Stop the running file export (its partial file is removed; `export.state` = `cancelled`). |
 | `BRG_HIST_DELETE:<vfo\|-1>` | Delete the history of the VFO's frequency (-1: everything), its rows too. Refused during a playback. |
 | `GET_BRG_HIST` | The `brg_hist` status now. |
-| `BRG_HIST_SEL:...` | Ignored (the selection that fed the heat map was removed 2026-11; a page from before still sends it). |
+| `BRG_HIST_SEL:...` | Ignored (a command of the first bearing-history pages, before 2026-11-22; such a page still sends it). |
 
 `GET /bearing_history/export?t0=<s>&t1=<s>&track=<id|-1>&fmt=<csv|sqlite>`
 (behind the same Host / Origin checks as every route; with a token configured
@@ -197,6 +197,12 @@ replays being prepared) / stopping; `507` not enough disk for the temporary
 file. The body of an error is its reason as text. It is written to a temporary
 file first: the answer starts when the file is complete (~0.1 s per 1000
 rows on x86).
+
+Optional `&max=<rows>` (1000 - 400,000; else `400`): when the span holds more
+rows than that, every k-th row is sent (k = ceil(rows / max), evenly over the
+span, of every track asked), and the answer carries `X-Kraken-Every: k` (1 =
+every row; also sent without `max`). The page's replay asks for at most
+120,000.
 
 The legacy formats (the KrakenSDR Android app's; `docs/dev/log-replay.md`):
 CSV = one `DOA_value.html` line per row, SQLite = `entries` + `meta`

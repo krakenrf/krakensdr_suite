@@ -29,6 +29,25 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   on `#map-pane` - `lrDropInit` -, or that button): nothing goes to the
   receiver, no command, no route, no library (sql.js etc. would need a CDN
   or a vendored file + route: the page parses everything itself)
+- The second source (2026-11-22, the bearing-timeline job; D5 / D6 in
+  *bearing-history.md*): the Bearings panel's **Replay** (`bhReplay`) fetches
+  the span its history graph shows, of the panel's VFO's frequency (its
+  track), from `GET bearing_history/export?...&fmt=sqlite&max=120000` (the
+  request header `X-Kraken-Export: 1` - `bhExportHeaders()`, the one place -
+  and the token) and hands the body to `lrLoadBuffer(name, buf, null, src)`:
+  the same worker, parser, engine and strip as a file. `lr.src` = {kind
+  'hist', vfo, track, mhz, t0, t1, now, rows, every}; the strip names it
+  ("History D0 433.0500 MHz", "from the DoA recording · <span> · N rows"),
+  and a span that reached the present gets a refresh button (`#lr-newer`:
+  [t0, now] again, the playhead kept, playing on). Above 120,000 rows the
+  receiver sends every k-th row (`X-Kraken-Every`; measured in
+  *bearing-history.md*, Cost). Only the panel's VFO (one track): every
+  VFO's rows are an Export + the box's Replay. While it is open the
+  replay's playhead is the moment of the Bearings panel: the graph draws
+  it, pointing at the graph moves it, the DoA display shows its row
+  (`bhOnReplay`, called from `lrSeekAxis` / `lrTick` / `lrSeekRow` /
+  `lrSetSig` / `lrClose` / `lrLoadBuffer`); Esc closes it. A file replay is
+  unchanged (`lr.src` null: no hooks act).
 - Formats (the Android code: `data/log/FastLogParser.kt`, `LogEntry.kt`,
   `data/log/SqliteLogFormat.kt`, `HeatMap.kt`): CSV without a header, ", "
   separated (the app's reserved fields "R,R,R,R" without spaces; the

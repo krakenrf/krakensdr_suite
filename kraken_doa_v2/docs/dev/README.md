@@ -9,7 +9,7 @@ every session needs and points here.
 | `ai-assistant.md` | AI assistant |
 | `array-calculator.md` | Antenna array calculator |
 | `array-calibration.md` | Array calibration from ADS-B aircraft |
-| `bearing-history.md` | Bearing history = the DoA recording (the rail's Bearings): bearing waterfall, long-term histogram, the store, the DoA rows, exports, LOG_* |
+| `bearing-history.md` | Bearing history = the DoA recording (the rail's Bearings, the DoA Recording box): bearing waterfall, long-term histogram as the timeline, the store, the DoA rows, exports, the replay of a span, LOG_* |
 | `configuration.md` | Configuration, MUSIC DoA, UCA element ordering |
 | `debug-playback.md` | Debug playback |
 | `decoder-log.md` | Decoder data log |
