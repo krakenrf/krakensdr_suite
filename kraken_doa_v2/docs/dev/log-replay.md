@@ -40,14 +40,18 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   ("History D0 433.0500 MHz", "from the DoA recording · <span> · N rows"),
   and a span that reached the present gets a refresh button (`#lr-newer`:
   [t0, now] again, the playhead kept, playing on). Above 120,000 rows the
-  receiver sends every k-th row (`X-Kraken-Every`; measured in
-  *bearing-history.md*, Cost). Only the panel's VFO (one track): every
+  receiver sends one row of each k, the strongest (`X-Kraken-Every`;
+  *bearing-history.md*); such a replay shows a row until the next kept one
+  (`lr.hold`, 2.5 x the median spacing, at least `LR_HOLD`; a file keeps
+  `LR_HOLD`). The fetch is tied to the load sequence and aborted when the
+  strip closes or another log opens: a stale answer never loads. Only the panel's VFO (one track): every
   VFO's rows are an Export + the box's Replay. While it is open the
   replay's playhead is the moment of the Bearings panel: the graph draws
   it, pointing at the graph moves it, the DoA display shows its row
   (`bhOnReplay`, called from `lrSeekAxis` / `lrTick` / `lrSeekRow` /
-  `lrSetSig` / `lrClose` / `lrLoadBuffer`); Esc closes it. A file replay is
-  unchanged (`lr.src` null: no hooks act).
+  `lrSetSig` / `lrClose` / `lrLoadBuffer` / `lrToggle`); Esc lets go of the
+  DoA display (the replay stays; Play, a seek or the graph take it again),
+  its x closes it. A file replay is unchanged (`lr.src` null: no hooks act).
 - Formats (the Android code: `data/log/FastLogParser.kt`, `LogEntry.kt`,
   `data/log/SqliteLogFormat.kt`, `HeatMap.kt`): CSV without a header, ", "
   separated (the app's reserved fields "R,R,R,R" without spaces; the

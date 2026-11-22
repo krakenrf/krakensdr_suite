@@ -309,11 +309,26 @@ old DoA Recording box, or nothing).
   The answer starts when the file is complete: 0.02 s for 125 rows, 0.15 s
   for 5,000 (SQLite, x86), 1.9 s for a day of 3 VFOs at 1 s (259,200 rows,
   123 MB; see Cost).
-- (c') Thinning (stage 2): `&max=<rows>` (1000 - 400,000) - more rows in
-  the span: every k-th (k = ceil(rows / max)), `X-Kraken-Every: k` (1 when
-  not thinned); the 413 limit applies to the rows sent. On the export
-  thread (`Job::every` / `seq`, the rows of each chunk filtered before the
-  writer); a file export (`BRG_HIST_EXPORT`) is never thinned.
+- (c') Thinning (stage 2; reworked after the review): `&max=<rows>` (1000 -
+  400,000) - more rows in the span: k = ceil(rows / max), `X-Kraken-Every: k`
+  (1 when not thinned); of each k consecutive rows OF ONE VFO AND FREQUENCY
+  (a track: the VFO id and the frequency in 5 kHz steps) the row with the
+  highest confidence is sent - a burst wins over MUSIC frames on noise, and
+  each track keeps the same share (with `track=-1` too: the same k for every
+  track, ~max rows in all, at most one partial group more per track); the
+  rows go out in time order (a kept row waits until no open group of
+  another track can still give an earlier one). The 413 limit applies to
+  the rows sent. On the export thread (`thin_rows`, `Job::thin` / `held`); a
+  file export (`BRG_HIST_EXPORT`) is never thinned. Measured on a generated
+  24 h of two VFOs at 1 s (noise rows at confidence 0.05, a 20 s burst at
+  1.0): `track=1&max=1000` -> k 87, 994 rows, the burst kept (2 of its rows;
+  the old "every k-th row" kept 1 - by chance: a burst shorter than k rows
+  was lost k - 20 times in k); `track=-1&max=2000` -> 994 + 994 rows, in time
+  order, the burst kept.
+- An aborted request (the page closed the strip, opened another log or
+  pressed Replay again) stops the export: the route's abort flag is shared
+  with the job (`export_stream(..., cancel)`), checked at every chunk - a
+  CSV of 172,800 rows aborted after 1 s: its temporary file gone 0.1 s later.
 - A script that exercises (a)-(c) against a TEST build: the job's scratch
   `store/contract.sh` (2026-11-22).
 
@@ -450,8 +465,9 @@ old DoA Recording box, or nothing).
   timeline"): both plots are a timeline. The moment under the pointer is
   shown - its lobe in the VFO's DoA display and on the map from where the
   station was then - without a click; a click pins it (it stays when the
-  pointer leaves); Esc, the DoA tag, the note's Live button: nothing
-  pinned, live; leaving a plot: the pinned moment again, or live. With a
+  pointer leaves); Esc (when nothing above the page takes it - below), the
+  DoA tag, the note's Live button: nothing pinned, live; leaving a plot: the
+  pinned moment again, or live. With a
   moment pinned the pointer still shows the moment under it (the pinned one
   is drawn dotted meanwhile). A left drag scrubs and its release pins (as
   letting go of a playhead); on touch a finger drags and lifting it pins, a
@@ -537,9 +553,13 @@ old DoA Recording box, or nothing).
     (+335 MB), 240,748 in 6.8 s (+753 MB), 334,743 in 9.4 s with the
     browser at ~2 GB; a seek + map + graph redraw 3 ms at 19 k rows, 14 ms
     at 335 k. So at most 120,000 rows: longer spans come from the receiver
-    thinned to every k-th row (`&max=`, `X-Kraken-Every`) - 1 h of every
-    frame (~240,000) as every 3rd: 114,152 rows in 3.6 s; 1.5 h: 114,249 in
-    4.1 s. At 1 s per row 120,000 rows are 33 h of one VFO (not thinned).
+    thinned to one row of each k (`&max=`, `X-Kraken-Every`; the strongest of
+    each k, see (c')) - 1 h of every frame (~240,000) with k 3: 114,152 rows
+    in 3.6 s; 1.5 h: 114,249 in 4.1 s. At 1 s per row 120,000 rows are 33 h
+    of one VFO (not thinned). A thinned replay keeps a row on show until the
+    next kept one: `lr.hold` = 2.5 x the median spacing of its rows, at
+    least `LR_HOLD` (30 s) - at k 87 (a day at 1 s with max 1000, a TEST
+    page) 217.5 s, and no playhead position of 200 without a row.
   - The graph is the replay's timeline (D6): while a history replay of the
     panel's frequency is open, its playhead is THE moment - the DoA display
     shows the replay's row at the playhead (its logged spectrum, `bhRpMoment`,
@@ -553,12 +573,76 @@ old DoA Recording box, or nothing).
     it played), leaving puts it back; outside the span only the pointer's
     line shows. Play, the strip's timeline, ← → and a click on the track
     move it and the graph follows (`bhOnReplay`, called by the replay). Esc,
-    the DoA tag, the note's Live: the replay closes and the DoA display is
-    live again. A file replay is not touched by any of this; a history
-    replay of another frequency than the panel's leaves the graph as it is.
+    the DoA tag, the note's Live: the DoA display is live again - the replay
+    stays loaded and on the map (a fetched span is expensive to lose by
+    accident: the review's finding 2); Play, a seek in the strip, a click on
+    the track or pointing at the graph take the moment again; the strip's x
+    closes it. A file replay is not touched by any of this; a history replay
+    of another frequency than the panel's leaves the graph as it is (the
+    pointer on that graph shows its own moments, even while the replay
+    plays).
   - Compatibility: a receiver without the history's rows (no `interval_ms`
     in `brg_hist`, or no `brg_hist` - main's) gets no question: Replay is
     disabled, the box shows the old Start / Stop logger.
+- The state's lifetime (the review of 2026-11-22: the panel did not follow
+  the selected VFO, a pin outlived its VFO and a retune, Esc of a dialog
+  unloaded a replay, a cancelled fetch loaded later). Everything the panel
+  holds belongs to a VFO on a track - the panel's VFO and its track
+  (`bhCurVfo`, `bhTrack`), the live frames (`bhLiveSub`), the questions out
+  (`bhAtFly` / `bhAtWant` / `bhAtPinQ`) and their answers (`bhAtCache`), the
+  histogram, the pointer and its moment (`bhHover`, `bhHoverView`), the pin
+  (`bhPin`; a moment records its VFO and track), a history replay's hold on
+  its VFO's DoA display (`bhRpHold`) and the Replay's fetch (`bhRpFetch`).
+  `bhReconcile()` re-derives them in one place whenever an input changes,
+  and `bhApplyView()` picks the one moment shown: the pointer on a history
+  replay's plot -> the playhead; the pointer's moment; the pin; a held
+  replay's playhead; else live. Each transition, what follows it, and its
+  test (scratch `t_trans.py`, real clicks / keys; all pass):
+
+  | Transition | After it |
+  |---|---|
+  | Another VFO selected (its card, the panel's select; `bhUi.vfo` empty = follow the selected VFO) | Panel, select, graph, live frames and waterfall caption on it at once (<= 0.6 s, not at the next 5 s status); the old VFO's questions, answers and the pointer's moment dropped; pins of other VFOs kept |
+  | A VFO added | Nothing changes unless it becomes the panel's VFO |
+  | A VFO removed | Its pin, pointer moment and hold gone (its tag with them); the panel falls back to the selected / first VFO; a new VFO with the same id starts live (no tag, `bhHolds` false) |
+  | A VFO retuned to another track (> 10 kHz) | Its pin / moment gone; the panel's graph, cache and live frames on the new track; the DoA display live; its offset readout (`fo-`) updates even while a moment is held |
+  | DoA switched off (its VFO leaves the status) | Pin / moment gone; on again: nothing comes back by itself |
+  | Leaving coherent mode | Pin, pointer moment, hold dropped; live frames unsubscribed; back in coherent: subscribed, no pin |
+  | The panel closed / opened | Closed: the pointer's moment ends, live frames unsubscribed, the pin and a replay's hold stay (the tag); opened: subscribed again |
+  | The map hidden (the pane on MUSIC DoA) | A playing replay pauses (as before); its hold stays |
+  | The strip hidden (Layers -> Replay off) | The replay stays loaded but lets go of the DoA display and the graph's playhead; shown again: held again |
+  | The strip closed (x) | The replay gone; its fetch in progress aborted; live |
+  | A file replay opened while a history replay is open (or being fetched) | The history replay replaced, the fetch aborted and its answer dropped; nothing held |
+  | A history replay opened while a file replay is open | Replaced; the pin cleared; the replay holds |
+  | A Replay pressed again / another log opened during a fetch | The older fetch aborted (the receiver stops its export), its answer never loads |
+  | Drive mode entered / left | Nothing changes; Esc there only leaves drive mode |
+  | A reconnect | The live subscription renewed; pins kept while their VFO is still on its track (checked at the next status) |
+  | A history replay playing while the panel shows another VFO | The pointer on that VFO's plots shows its own moments (steadily); leaving: the replay's playhead again |
+
+- Esc, innermost first (finding 2): the page's dialogs (`uiDlg`, they stop
+  it), help mode, a tooltip, Settings, the saved-frequency and power
+  dialogs, the custom drop-down, a map menu or selection, the wideband
+  sheet, drive mode - each takes it (`preventDefault`; the tooltip, the map
+  and the wideband sheet were made to); what was open when the key came is
+  noted first (`bhEscOther`, a window capture listener) so a dialog that its
+  own handler just closed doesn't count as "nothing open". Only then does
+  Esc reach the moment: the pin dropped, a history replay let go
+  (`bhCloseMoment`) - never in a text field. Tested with a page dialog,
+  Settings, the power dialog, the saved-frequency dialog, a tooltip, drive
+  mode: each closed alone, the replay held; then Esc alone: the DoA display
+  live, the replay still loaded; Play: held again.
+- Stored view settings (`kraken_bh`, finding 6): each field checked on load
+  (vfo an integer 0-63, span 120 s - 400 days, t1 a plausible epoch, norm
+  span / row, live / peak booleans), anything else dropped - a damaged span
+  had gone into the span select's HTML and the questions as NaN.
+- Time ticks (finding 10): put on the local grid with the zone offset of
+  each tick's own instant (the offset of now had put the day ticks of a span
+  across a DST change at 23:00 / 01:00, labelled as times); tested in
+  Europe/Zurich (7 days across 25 Oct, 2 days at 6 h ticks) and New York (1
+  Nov): every tick on a local midnight / whole 6 h.
+- The live waterfall's image is made incrementally (a new frame shifts it
+  and paints its row): at Chromium's 6x CPU throttling a new frame costs
+  1.8 ms (313 px plot) / 3.2 ms (593 px), was 21 / 36 ms; made whole 6 /
+  11 ms; byte-identical to the image made whole after 177 / 87 updates.
 - The DoA Recording box (sidebar, `data-sb` "doa-recording" as before; the
   script's "DoA Recording controls"; 2026-11-22 stage 2) for the always-on
   recording, from the `brg_hist` status (`drRender`): Record (`BRG_HIST:`)

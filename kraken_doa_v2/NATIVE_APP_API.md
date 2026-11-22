@@ -199,10 +199,12 @@ file first: the answer starts when the file is complete (~0.1 s per 1000
 rows on x86).
 
 Optional `&max=<rows>` (1000 - 400,000; else `400`): when the span holds more
-rows than that, every k-th row is sent (k = ceil(rows / max), evenly over the
-span, of every track asked), and the answer carries `X-Kraken-Every: k` (1 =
-every row; also sent without `max`). The page's replay asks for at most
-120,000.
+rows than that, k = ceil(rows / max) and of each k consecutive rows of one VFO
+and frequency the one with the highest confidence is sent (each track thinned
+alike, also with `track=-1`; time order kept; about `max` rows, at most one
+more per track), and the answer carries `X-Kraken-Every: k` (1 = every row;
+also sent without `max`). The page's replay asks for at most 120,000. Closing
+the request stops the export.
 
 The legacy formats (the KrakenSDR Android app's; `docs/dev/log-replay.md`):
 CSV = one `DOA_value.html` line per row, SQLite = `entries` + `meta`
