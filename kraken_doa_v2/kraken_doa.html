@@ -32124,7 +32124,9 @@ let bhRpFetch = null;      // the Replay's fetch in progress {ctl, seq}
 function bhReconcile() {
   if (!bhReady) return;
   const v = opMode === 'coherent' ? bhVfo() : null;
-  const s = v === null ? null : bhVfoStatus(v), tr = s ? s.track : null;
+  // (a VFO the status does not list yet - a receiver that just started lists a VFO
+  // from its first frames on - keeps its track: not known is not another one)
+  const s = v === null ? null : bhVfoStatus(v), tr = s ? s.track : v !== null && v === bhCurVfo ? bhTrack : null;
   if (v !== bhCurVfo || tr !== bhTrack) {
     // another VFO or frequency: its own history; what was asked / pointed at for the old one goes
     bhCurVfo = v;
@@ -32146,13 +32148,15 @@ function bhReconcile() {
   bhRenderSide();
   bhDraw();
 }
-// a moment is alive while its VFO exists, has DoA (in the status) and watches
-// the same track as when the moment was taken (not after a retune / removal)
+// a moment is alive while its VFO exists and watches the same track as when the
+// moment was taken (not after a retune / removal). A VFO the status does not list
+// is not known yet (a receiver lists a VFO from its first frames after it starts;
+// DoA switched off leaves it listed): alive
 function bhMomentAlive(o) {
   if (!o || opMode !== 'coherent' || !(decimatorInfo || []).some(d => d.id === o.vfo)) return false;
   if (o.track === undefined || o.track === null || !bhStatus) return true;
   const s = bhVfoStatus(o.vfo);
-  return !!s && s.track === o.track;
+  return !s || s.track === o.track;
 }
 // a history replay holds its VFO's DoA display: open (not only loaded - the
 // strip shown), not let go (Esc / Live), and that VFO still on the replay's track
