@@ -75,7 +75,12 @@ scrub through the timeline." The design settled then (the receiver's part):
   (`doa_is_calibrating()`), stale frames (a retune), other modes than
   coherent, DoA off, and anything while a debug playback / recording plays
   (`playback::active()`: the per-second frames are flagged F_SANDBOX and only
-  shown live, the legacy rows are not even captured).
+  shown live, the legacy rows are not even captured), and anything before
+  the startup settings replay (`bhist::settings_restored()`, called where
+  the decoder log's is): until then the receiver takes heimdall's data -
+  flowing up to 3 s before the replay - for its default 100 MHz, and a
+  watched second landed on a 100 MHz track (seen 2026-11-22 in 2 of ~6
+  TEST starts).
 - Flags per frame / second: F_POS, F_NORTH (heading known), F_STATIC,
   F_COMPASS, F_HDG_OK (the heading is good enough for the heat map:
   rdf_mapper's gates - a static location, a compass turning <= 30 deg/s, a
@@ -131,13 +136,32 @@ scrub through the timeline." The design settled then (the receiver's part):
     file's creation, or when a format-1 file was first opened by this
     program), trimmed_s (the size limit deleted everything before it).
 - Written by the worker thread in one transaction every 5 s (a second is
-  closed 1.5 s after its end; the legacy rows need no closing). The size
-  limit (`BRG_HIST_MB`, default 500, 20-100000, persisted) is checked every
-  60 s against the USED pages ((page_count - freelist_count) x page_size):
-  past it the oldest hour of seconds AND legacy rows goes while they reach
-  back more than 2 h, then the oldest day of minutes (+ seconds + rows);
-  SQLite reuses the freed pages, so the file stays at about the limit (+ the
-  WAL, checkpointed at 1000 pages, capped at 4 MB).
+  closed 1.5 s after its end; the legacy rows need no closing; the timers
+  run on the steady clock - a wall-clock jump stops no flush). Every
+  statement's result is checked: a failed write (a full disk, a read-only
+  medium) rolls the transaction back, is the status' `err` ("cannot write
+  bearing_history.sqlite: ...", logged once a minute) until the next good
+  write, and is the running session's `recording.error`.
+- The size limit (`BRG_HIST_MB`, default 500, 20-100000, persisted) is
+  checked every 60 s against the USED pages ((page_count - freelist_count) x
+  page_size). The rule (2026-11-22, after a review found the old one wiping
+  the whole store): past the limit the oldest data goes first - seconds and
+  legacy rows while they reach back more than 2 h (an hour at a time, less
+  where the rows are dense: about what the excess needs, at least a
+  minute), then minutes older than the oldest second (a day at a time),
+  then seconds, rows and minutes (10 minutes at a time, or less) - but
+  never anything of the last 10 minutes: the history shrinks from its old
+  end only, `trimmed` is never later than now - 10 min, and the store can
+  exceed its limit only by what 10 minutes add (every frame x 6 VFOs: ~48 MB
+  in 10 min - a 20 MB limit then holds those 10 minutes at ~38 MB). The old
+  rule cut at "the oldest minute + a day" once the seconds were < 2 h old:
+  every row went and `trimmed` lay a day ahead. SQLite reuses the freed
+  pages, so the file stays at about the limit (+ the WAL, checkpointed at
+  1000 pages, capped at 4 MB). Nothing is trimmed before the persisted limit
+  is known: main applies `BRG_HIST_MB:` (and `BRG_HIST:`, `LOG_INTERVAL:`)
+  from doa_settings.json before `bhist::start()` - the settings replay runs
+  only once heimdall answers, and with 500 meanwhile a larger store was cut
+  to 500 MB at every start.
 - A format-1 file (written before 2026-11-22: no legacy rows) is migrated
   in place the first time this program opens it: `recs` / `strs` created,
   `meta` format 2 + recs_since = now, nothing else touched (its `sel` table,
@@ -148,7 +172,8 @@ scrub through the timeline." The design settled then (the receiver's part):
   the open seconds are dropped, the rings cleared when it ends), deletes
   are refused; an export (it only reads the stored, real rows) works.
 - `BRG_HIST:0`: `frame()` and `music_frame()` return at once and the worker
-  only answers queries and exports - the waterfall stops too.
+  only answers queries and exports - the waterfall stops too. Refused while
+  a LOG_START session runs (its rows are the store's).
 
 ## The DoA recording: rows, exports, the legacy session
 
@@ -176,10 +201,15 @@ scrub through the timeline." The design settled then (the receiver's part):
   10 log10 of the linear u8: the dynamic range ends at -27 dB), power -100
   (the logger's "no FFT yet") and power_db 0 (not stored then), VFO 0, the
   antenna type and station ID of the export's time.
-  - A file: `doa_recordings/<name>` - a NEW name only, one at a time,
-    written as `<name>.tmp` (hidden from the list) and renamed when complete,
-    so a half-written export never shows; free space checked first (the
-    estimate x rows + 100 MB reserve). Progress / result in the status'
+  - A file: `doa_recordings/<name>` - a NEW name only (not a session's, not
+    another export's), one at a time, written as `<name>.tmp` (hidden from
+    the list; one left by an export that was cut off is removed first, with
+    its -wal / -shm) and renamed when complete - only if every write, the
+    final sync / checkpoint and the close succeeded, and the name is still
+    free (a file of that name made meanwhile is not replaced: error "was
+    created meanwhile"), so a half-written export never shows; free space
+    checked first (the estimate x rows + 100 MB reserve). A read error
+    (BUSY, IOERR, CORRUPT) ends it as an error, never as a shorter "done". Progress / result in the status'
     `export`; when it is done the recordings list goes to every page again
     (`take_files_changed()` -> the bh timer runs `LOG_LIST`).
   - A stream (`GET /bearing_history/export`): the same into
@@ -187,8 +217,14 @@ scrub through the timeline." The design settled then (the receiver's part):
     (`stream_download`) and removed (POSIX: right after it is opened; Windows
     can't remove an open file: swept when it is 10 min old, and all of them
     at the start). At most 400,000 rows (`STREAM_MAX_ROWS`; a day of 4 VFOs
-    at 1 s) and 4 waiting; a page waiting for a replay goes before a long
-    file export.
+    at 1 s), one prepared at a time, 4 waiting (503 beyond); a page waiting
+    for a replay goes before a long file export. Only a page of this
+    receiver can ask: the request must carry `X-Kraken-Export: 1` (403
+    otherwise) - another site's `<img>` / form / plain fetch has no such
+    header, and its fetch with one needs a CORS preflight this server never
+    answers (the Origin check lets a request without Origin through, and
+    there is no token by default: a ~1 GB CSV temp file per request was
+    there for any site to start).
   - An export never blocks the uWS loop: the command only queues it; the
     route answers from a deferred callback when the file is complete.
   - A span the size limit deleted: `trimmed` (`meta` trimmed_s) - an export
@@ -196,25 +232,56 @@ scrub through the timeline." The design settled then (the receiver's part):
     limit deleted the history before <time>" (HTTP 410); a span reaching
     into it gives the rows still there (`first` = the first row's second).
 - The legacy session (`DoaLogger`, now only the LOG_* commands' state;
-  `bhist::session_*`): `LOG_START` (needs `LOG_FILE:`; makes sure `BRG_HIST`
-  is on - it is switched on, saved and echoed if it was off) opens the file
-  as the logger did (an existing file is added to; CSV onto an SQLite file
-  is refused at once) and from then on the export thread appends every
-  stored row of every VFO to it - the rows older than the worker's last
-  write - 1.5 s, i.e. ~5 s behind the air (the file exists and grows as it
-  did; an older page's Replay of a running recording sees it); fsync /
-  checkpoint every 30 s as the logger. `LOG_STOP`: the worker writes what it
-  holds, then the rest up to the Stop goes in and the file is closed
-  (`finishing` until then, < 1 s); the list goes to the pages again.
-  `power.cpp`'s sequence waits for it like for the IQ recorder (up to 20 s);
-  main's shutdown `doa_logger.stopAndWait(10 s)` (2 s on Windows' urgent
-  stop); `bhist::stop()` would finish it too. `LOG_DELETE` refuses the
-  session's file while it runs or finishes. `system_status.recording`
-  ({running, format, file, bytes, entries, interval_ms, error}) is the
-  session's: bytes = the file's size as downloaded, entries = rows written
-  into it this session. The settings replay means what it meant:
-  `LOG_INTERVAL:` (the store's row interval) and `LOG_FORMAT:` are
-  persisted, the file name is not and nothing starts by itself.
+  `bhist::session_*`). Every queued legacy row gets a number (`g_rec_seq`,
+  given under the queue's lock, so in queue order); a session is the rows
+  numbered after its LOG_START up to its LOG_STOP - no clock decides (a
+  wall clock moved back mid-session lost the rest of it when the session
+  walked the rows by time). The worker hands each written batch to the
+  export thread (`hand_to_session`, also when the store's own write
+  failed), which writes it into the file; a session is complete once the
+  worker has passed its LOG_STOP's number (`g_delivered`, moved after each
+  flush; LOG_STOP posts a flush). The rows reach the file ~0-5 s behind the
+  air (the worker writes every 5 s); an older page's Replay of a running
+  recording sees the file grow as before; fsync / checkpoint every 30 s as
+  the logger.
+  - `LOG_START` (needs `LOG_FILE:`; makes sure `BRG_HIST` is on - switched
+    on, saved and echoed if it was off) only queues the session: refused at
+    once for no / a bad name, CSV onto an SQLite file (16 bytes read), a
+    name a file export is writing, or a store that can't record ("the
+    bearing history is not recording (...)"); the file is opened on the
+    export thread (an open that fails ends it with the error in the status).
+    It never waits: a LOG_STOP / LOG_FILE / LOG_START in a row (automation
+    rotating files) queues the next session while the last one is being
+    finished - the files are written in order, back to back. The row
+    pacing restarts at LOG_START (the first row of every VFO comes with its
+    next frame, as the logger cleared its pacing), so even `LOG_INTERVAL:60`
+    gives a short session one row per VFO.
+  - `LOG_STOP`: the rest up to it goes in, the file is closed (< 1 s on
+    x86; the final checkpoint / fsync on a slow medium longer).
+    `recording.running` stays true until then - an older page shows Stopped,
+    and offers the file, only once it is complete (the logger's stop() was
+    synchronous).
+  - The uWS loop never waits for file I/O: e_mu (the sessions' state, which
+    the 500 ms status reads) is never held across a write, sync, checkpoint
+    or close.
+  - Errors: a failed write / flush / sync / checkpoint / close of the file
+    (a full disk), or the store's own write error, is `recording.error` (and
+    `log.err`) while it runs and after; the finished line in the log names
+    it. A full disk never ends as a cleanly "written" file.
+  - `power.cpp`'s sequence waits for it like for the IQ recorder (up to 20
+    s); main's shutdown `doa_logger.stopAndWait(10 s)` (2 s on Windows'
+    urgent stop); `bhist::stop()` finishes every session with the rows the
+    worker wrote. `LOG_DELETE` refuses a file a session or a file export
+    writes. `system_status.recording` ({running, format, file, bytes,
+    entries, interval_ms, error}) is the newest session's: bytes = the file's
+    size as downloaded, entries = rows written into it. The settings replay
+    means what it meant: `LOG_INTERVAL:` (the store's row interval) and
+    `LOG_FORMAT:` are persisted, the file name is not and nothing starts by
+    itself.
+  - CSV on Windows: the file is opened in text mode, as the old logger did,
+    so its lines end in CR LF there - the file and the route's stream are
+    identical to each other, and to `DOA_value.html`'s lines but for the line
+    ends (identical on Linux and macOS).
 
 ## Protocol
 
@@ -241,7 +308,8 @@ scrub through the timeline." The design settled then (the receiver's part):
   socket, `g_bh_pages`) is still there. Layouts: NATIVE_APP_API.md 5.5.
   Unchanged by the 2026-11-22 rework.
 - Route: `GET /bearing_history/export?t0=<s>&t1=<s>&track=<id|-1>&fmt=<csv|sqlite>`
-  (Host / Origin checks, the API token as `/recordings/`), answers below.
+  with the header `X-Kraken-Export: 1` (Host / Origin checks, the API token
+  as `/recordings/`), answers below.
 - `{"brg_hist":{on, mb, bytes, file, oldest, sandbox, err, now, interval_ms,
   since, trimmed, export, log, vfos:[{vfo, track, mhz, first, last, live}]}}`
   to every page when it changed, at least every 5 s (the bh timer, 200 ms:
@@ -270,9 +338,12 @@ old DoA Recording box, or nothing).
   `interval_ms` (`LOG_INTERVAL:<s>`, 0.001-60), `bytes` used of `mb` MB
   (`BRG_HIST_MB:<MB>`, 20-100000), `file` the file's size, `oldest` the
   first stored second, `since` (rows before it are rebuilt, see above),
-  `trimmed`, `sandbox` (a playback: nothing stored), `err` (the store could
-  not open its file). The legacy session, if one runs: `log` (and
-  `system_status.recording`).
+  `trimmed` (never later than now - 10 min), `sandbox` (a playback: nothing
+  stored), `err` (the store could not open its file, or its last write
+  failed: "cannot write ..."). The legacy session, if one runs: `log` (and
+  `system_status.recording`, whose `running` stays true until the file is
+  complete and whose `error` carries a write error of the file or the
+  store).
 - (b) A span to a file: `BRG_HIST_EXPORT:<t0>:<t1>:<track|-1>:<csv|sqlite>:<name>`
   (t epoch s of the receiver's clock, decimals allowed, t1 > t0; track =
   `vfos[].track`, -1 = every VFO; name a new name in `doa_recordings/`,
@@ -282,7 +353,8 @@ old DoA Recording box, or nothing).
   file's size; then `log_list` comes with the file) | `error` (err: the
   name exists / is invalid / is being recorded, a bad span, "an export is
   running", "no DoA rows in this span", "this span is no longer stored:
-  ...", "not enough free disk space (N MB needed)", a write error) |
+  ...", "not enough free disk space (N MB needed)", "read error: ...", a
+  write / close error, "'<name>' was created meanwhile - not replaced") |
   `cancelled` (`BRG_HIST_EXPORT_CANCEL`). A refusal comes the same way (state
   `error`, a new id) unless another export is running. Then it is an
   ordinary recording: `recordings/<name>`, `LOG_DELETE:<name>`, the Replay.
@@ -291,14 +363,15 @@ old DoA Recording box, or nothing).
   "fmt":"csv","t0":1795324962.000,"t1":1795325088.000,"track":-1,"rows":125,
   "total":125,"pct":100.0,"bytes":287133,"first":1795324962,"err":""}`.
 - (c) A span of a track for the replay:
-  `fetch('bearing_history/export?t0=..&t1=..&track=<id>&fmt=sqlite', {headers: token ? {'X-Kraken-Token': token} : {}})`
+  `fetch('bearing_history/export?t0=..&t1=..&track=<id>&fmt=sqlite', {cache: 'no-store', headers: Object.assign({'X-Kraken-Export': '1'}, token ? {'X-Kraken-Token': token} : {})})`
   -> `200` with the file (SQLite is ~5x smaller than CSV: ~470 vs ~2300
   bytes a row) and `X-Kraken-Rows`, `X-Kraken-First`; hand the body to the
   replay as a dropped file (`lrLoadBuffer(name, buf, null)` - name from
   `Content-Disposition`, `bearings_<t0>-<t1>_track<id>.sqlite`); errors:
-  400 (bad parameter), 401 (token), 404 (no rows), 410 (trimmed away), 413
-  (> 400,000 rows: a shorter span), 503 (busy / stopping), 507 (disk) with
-  the reason as text. Recording goes on meanwhile; "the last few minutes"
+  400 (bad parameter), 401 (token), 403 (no `X-Kraken-Export: 1`), 404 (no
+  rows), 410 (trimmed away), 413 (> 400,000 rows: a shorter span), 500 (a
+  read / write error), 503 (busy / stopping), 507 (disk) with the reason as
+  text. Recording goes on meanwhile; "the last few minutes"
   = t1 = `now` (rows come ~5 s behind the air: the worker writes every 5 s).
   The answer starts when the file is complete: 0.02 s for 125 rows, 0.15 s
   for 5,000 (SQLite, x86), 1.9 s for a day of 3 VFOs at 1 s (259,200 rows,
@@ -683,3 +756,92 @@ fake heimdall and gpsd of the first round; scratch tests, not committed):
   publish path (`publishFromCovariance` -> the sampler's `music_frame()`:
   built, not exercised - no decoder confirming packets in the scenes),
   days of real operation (the 24 h was generated from real rows).
+
+2026-11-22, after an independent review of the stage-1 store (ten findings +
+three older weaknesses; the same TEST setup; an LD_PRELOAD shim for a slow
+medium - every fsync / fdatasync 500 ms -, a wall clock moved on demand and
+reads of the database failing on demand; `ulimit -f` with SIGXFSZ ignored
+for a full disk):
+
+- Size limit (the store was wiped when the seconds were < 2 h old: a 1.8 h
+  x 12 VFO history with BRG_HIST_MB:20 had 0 rows, 0 minutes and `trimmed` 22
+  h ahead 3 s later - reproduced on the build before). Now, generated
+  histories with live rows on top, the history shrinks from its old end
+  only, `trimmed` 10-100 min in the past, the last 5 min exported every
+  time: 1 s x 12 VFOs (21.5 MB) at 20 MB -> 19.6 MB, 1.7 h kept; 0.1 s x 4
+  VFOs (72 MB) at 50 MB -> 48.0 MB (1.7 h), at 20 MB -> 19.1 MB (42 min);
+  every frame (70 rows/s) x 6 VFOs (116 MB) at 100 MB -> 97.8 MB (21 min), at
+  20 MB -> 37.9 MB: the last 10 minutes (the floor); unchanged 70 s later
+  (no sawtooth); at 500 MB nothing trimmed. Live (every frame x 3 VFOs on
+  1.5 h of generated seconds, a 20 MB limit, a LOG_START session for 11
+  min): 7.6 -> 17.0 MB in 4 min untrimmed, then the old end went (oldest
+  5,380 -> 1,835 -> 607 s), at the floor 607-613 s (25.7 MB: the last 10
+  minutes), `trimmed` 607-5,380 s in the past, the last 5 min exported
+  every minute; the session's file 147,213 rows, its last 8 min = the
+  store's rows of that span (104,187 = 104,187).
+- The persisted limit first: a 560 MB store with brg_hist_mb 2000: 75 s
+  after a start without heimdall, 75 s more with it, 75 s after a restart -
+  never trimmed (status mb 2000, 560 MB used); the build before cut it to
+  474 MB within 20 s of a start without heimdall.
+- The loop and the session's file I/O (every fsync 500 ms): GET_BRG_HIST
+  answered in 5 ms median, 6 ms at most over 2,629 probes during two 70 s
+  sessions (two 30 s syncs each) and their LOG_STOPs; the build before:
+  3,030 ms at most (a sync under e_mu). "running" stays true until the file
+  is complete (1.0-1.5 s after LOG_STOP on that medium) and then the file
+  holds exactly `entries` rows; the build before showed Stopped after 0.05 s
+  with 61 of the 67 rows in the file. LOG_STOP / LOG_FILE: / LOG_START x 6
+  two seconds apart: every start accepted at once (the new file in the
+  status within 0.3 s, no error), the files back to back (0.98-1.00 s
+  between the last row of one and the first of the next at 1 s), the loop
+  6 ms at most; the build before: the old file in the status after the
+  first rotation, the loop 503 ms (99 %).
+- Clock moved back 60 s 15 s into a 45 s session: 45 rows, the one step back
+  at row 15, 30 rows after it (by row number; the build before walked the
+  rows by time).
+- LOG_INTERVAL:60 and a 5 s session: 1 row for 1 VFO (the pacing restarts).
+- BRG_HIST:0 during a session: refused (logged), recording stays on, entries
+  3 -> 8. A store that can't open (not a database): LOG_START refused "the
+  bearing history is not recording (cannot open bearing_history.sqlite)".
+- A full disk (every file limited to 3 MB): the session's CSV hit it after
+  21 s - running, `recording.error` "CSV write failed (disk full?)", kept
+  after LOG_STOP and in the finished log line; an export past it: error, no
+  file, no .tmp; the store at it: `err` "cannot write bearing_history.sqlite:
+  disk I/O error", which a session started then shows as its error.
+- A leftover `a.csv.tmp` (one junk line) / `b.sqlite.tmp` (an old 91-row
+  database): the exports of those names hold 15 / 15 rows, no junk (the
+  build before: 16 lines with the junk, 106 rows).
+- Names: LOG_START on a name being exported: refused "being exported";
+  LOG_DELETE of it refused; a file of that name made during the export:
+  kept, the export "was created meanwhile - not replaced", no .tmp left; an
+  export onto a running session's name: refused (its file exists).
+- A read error halfway (reads of the database failing): the export ends as
+  an error "read error: database disk image is malformed" at 49,000 of
+  259,200 rows, no file; the route: HTTP 500 with the reason.
+- The route: without `X-Kraken-Export: 1` 403; with an evil Origin 403; the
+  CORS preflight (OPTIONS with Access-Control-Request-Headers:
+  x-kraken-export) answered 404 without any Access-Control-Allow-* - a
+  browser blocks the request (a data: page's fetch with the header, a
+  no-cors fetch and an <img>: all failed); the receiver's own page with the
+  header: 200.
+- Startup (found while rerunning the suite): before the settings replay
+  the receiver took heimdall's data for its default 100 MHz - a watched
+  second on a 100 MHz track in 2 of ~6 starts, and the migrated real copy's
+  old 100 MHz track continued (its last_s moved to the start). After the
+  fix: 6 fresh starts, one 433.05 MHz track each, 12 rows; the real copy's
+  track 1 untouched (last_s 1795003168).
+- The earlier suite again on the fixed build: every-frame drive 24,158 /
+  24,158 logger rows matched by stamp, the same fields and tolerances
+  (power 0.3 dB median, lat / lon / heading in 76 rows), SQLite blob in all
+  24,159; the page's replay of the exports 0.1-0.3 m from the logger's
+  estimate (35 m from A), streams likewise; the legacy sequence (22 checks;
+  running until complete: 0.3-0.4 s after LOG_STOP; the -wal failure is
+  the test's read-only reader again), noise 0 rows inside, retune tracks,
+  playback 0 rows inside, power (finished before the sequence went on),
+  restart + settings replay (interval 500 ms back, 77 rows across), the
+  contract script, DOA_value.html (377 fields), the web mapper's local
+  broadcast, both older pages (0 exceptions), the real database's copy
+  (1,258 rebuilt rows, history queries) and the old build's files
+  (byte-identical downloads, replayed).
+- Not run: the Windows (MinGW) / glibc (zig) syntax checks, a Pi, a real
+  SD card (the slow medium was the shim), the Digital squelch's publish
+  path.

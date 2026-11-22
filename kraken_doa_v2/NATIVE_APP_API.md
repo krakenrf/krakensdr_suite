@@ -175,8 +175,8 @@ absence as "not available".
 
 | Command | Meaning |
 |---|---|
-| `BRG_HIST:<0\|1>` | Record (default 1, persisted). |
-| `BRG_HIST_MB:<MB>` | Size limit of the store, 20-100000 (default 500, persisted): past it the oldest hour of seconds (and their rows) goes. |
+| `BRG_HIST:<0\|1>` | Record (default 1, persisted). `0` is refused while a `LOG_START` session runs. |
+| `BRG_HIST_MB:<MB>` | Size limit of the store, 20-100000 (default 500, persisted): past it the oldest data goes first, never the last 10 minutes (the store can exceed the limit by what 10 minutes add). |
 | `LOG_INTERVAL:<s>` | The row interval of the stored DoA rows, 0.001-60 s (default 1, persisted): a VFO's row is its first MUSIC frame at least this long after the last one stored - shorter than the frame time = every frame. (The per-second history is not affected.) |
 | `BRG_HIST_EXPORT:<t0>:<t1>:<track\|-1>:<csv\|sqlite>:<name>` | Write the stored rows of `[t0, t1)` (epoch s, decimals allowed) of one track (`vfos[].track` of the status) or of every VFO (`-1`) into `doa_recordings/<name>` in a legacy format (below). A new file only (an existing name is refused), one export at a time; progress and the result in the status' `export`, the recordings list (`log_list`) is sent again when it is there. |
 | `BRG_HIST_EXPORT_CANCEL` | Stop the running file export (its partial file is removed; `export.state` = `cancelled`). |
@@ -184,16 +184,19 @@ absence as "not available".
 | `GET_BRG_HIST` | The `brg_hist` status now. |
 | `BRG_HIST_SEL:...` | Ignored (the selection that fed the heat map was removed 2026-11; a page from before still sends it). |
 
-`GET /bearing_history/export?t0=<s>&t1=<s>&track=<id|-1>&fmt=<csv|sqlite>`
-(behind the same Host / Origin checks as every route; with a token configured
-it needs `X-Kraken-Token`, as `/recordings/`): the same rows as a download -
-what the page's map replay loads. `200` + the file (`Content-Disposition:
+`GET /bearing_history/export?t0=<s>&t1=<s>&track=<id|-1>&fmt=<csv|sqlite>` with
+the request header **`X-Kraken-Export: 1`** (behind the same Host / Origin
+checks as every route; with a token configured it also needs `X-Kraken-Token`,
+as `/recordings/`): the same rows as a download - what the page's map replay
+loads. The custom header keeps other sites from starting exports (they cannot
+send it without a CORS preflight, which this server never grants). `200` + the file (`Content-Disposition:
 attachment; filename="bearings_<t0>-<t1>[_track<id>].<csv|sqlite>"`, headers
 `X-Kraken-Rows` = rows, `X-Kraken-First` = the first row's epoch s); `400` a bad
-parameter; `401` no / a wrong token; `404` no rows in the span; `410` the span
+parameter; `401` no / a wrong token; `403` no `X-Kraken-Export: 1`; `404` no
+rows in the span; `500` a read / write error; `410` the span
 lies wholly before what the size limit deleted (`trimmed` in the status); `413`
-more than 400,000 rows (pick a shorter span or one track); `503` busy (4
-replays being prepared) / stopping; `507` not enough disk for the temporary
+more than 400,000 rows (pick a shorter span or one track); `503` busy (one
+prepared at a time, 4 waiting) / stopping; `507` not enough disk for the temporary
 file. The body of an error is its reason as text. It is written to a temporary
 file first: the answer starts when the file is complete (~0.1 s per 1000
 rows on x86).
@@ -206,18 +209,24 @@ store format (the bearing history before it kept the DoA rows: the status'
 `since`) are rebuilt from the per-second history: one row per second with
 frames, the spectrum from the second's mean lobe (its dynamic range ~27 dB),
 power `-100` / `power_db` 0, VFO 0, the antenna type and station ID of the
-export's time.
+export's time. On Windows the CSV's lines end in CR LF (the file is written in
+text mode, as the old logger's was); elsewhere they are `DOA_value.html`'s
+bytes.
 
 The legacy DoA Recording commands (an older page's DoA Recording box, or
 automation) still work on top of it: `LOG_FORMAT:<csv|sqlite>` (persisted),
 `LOG_FILE:<name>` (a name in `doa_recordings/`), `LOG_START` (makes sure
 `BRG_HIST` is on; from then on every stored row also goes into the file - an
-existing file is added to, CSV is never written into an SQLite file), `LOG_STOP`
-(the rows up to now are written, the file closed; the last ~5 s of rows follow
-within a second), `LOG_LIST` (`{"log_list":{dir, files:[{name, size, mtime}]}}`),
-`LOG_DELETE:<name>` (not the file of a running session).
+existing file is added to, CSV is never written into an SQLite file; refused
+when the store cannot record or a file export writes that name; it never waits:
+`LOG_STOP` / `LOG_FILE:` / `LOG_START` in a row rotate files back to back),
+`LOG_STOP` (the rows up to now are written, the file closed - within a second),
+`LOG_LIST` (`{"log_list":{dir, files:[{name, size, mtime}]}}`),
+`LOG_DELETE:<name>` (not a file a session or a file export writes).
 `system_status.recording` = `{running, format, file, bytes, entries,
-interval_ms, error}` as before (`bytes` / `entries` of the session's file).
+interval_ms, error}` as before (`bytes` / `entries` of the session's file;
+`running` stays true until the file is complete after `LOG_STOP`; `error` = a
+write / sync / close error of the file or the store's write error).
 
 Per connection (answered to that connection only, not through the settings sync):
 
@@ -464,7 +473,8 @@ Delivered on the always-on control channel:
   the bearing history (when it changed, at least every 5 s; `now` = the
   receiver's clock): `mb` the limit, `bytes` used, `file` the file's size,
   `oldest` its first second, `interval_ms` the row interval, `since` the first
-  second with stored DoA rows (before: rebuilt), `trimmed` (0 or the epoch s
+  second with stored DoA rows (before: rebuilt), `err` (the store can't open
+  its file, or its last write failed), `trimmed` (0 or the epoch s
   before which the size limit deleted everything), `export` (null or the last
   file export: `{id, state: running|done|error|cancelled, name, fmt, t0, t1,
   track, rows, total, pct, bytes, first, err}`), `log` (the LOG_START
