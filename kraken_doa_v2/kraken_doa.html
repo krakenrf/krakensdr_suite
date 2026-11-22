@@ -29754,7 +29754,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
       const I = lr.info, d0 = new Date(lr.o.t[0]).toLocaleDateString(undefined, {year: 'numeric', month: 'short', day: 'numeric'});
       const H = lr.src && lr.src.kind === 'hist' ? lr.src : null;
       $id('lr-fmt').textContent = H
-        ? `from the DoA recording · ${bhTime(H.t0, true, true)} – ${H.now ? 'now (' + bhTime(H.t1, true) + ')' : bhTime(H.t1, true)} · ${I.rows} rows` +
+        ? `from the DoA recording · ${bhTime(H.t0, true, true)} – ${H.now ? 'now (' + bhTime(H.t1, true, !bhSameDay(H.t0, H.t1)) + ')' : bhTime(H.t1, true, !bhSameDay(H.t0, H.t1))} · ${I.rows} rows` +
           (H.every > 1 ? ` (every ${H.every === 2 ? '2nd' : H.every === 3 ? '3rd' : H.every + 'th'} row: a long span)` : '')
         : `${I.format} · ${I.rows} rows${I.bad ? ` (${I.bad} unreadable)` : ''} · ${d0}${I.walBad ? ' · its -wal file does not fit (not used)' : ''}${I.retimed ? ' · times rebuilt' : ''}${I.sep && I.sep !== ',' ? ` · ${I.sep === ';' ? '";"' : 'tab'}-separated` : ''}`;
       $id('lr-fmt').title = [I.format + (I.walFrames ? ` + ${I.walFrames} pages from its -wal file` : ''), I.walBad ? 'its -wal file was not used: ' + I.walBad : '',
@@ -32047,6 +32047,8 @@ function bhTime(t, withS, withDay) {
   const hm = p2(d.getHours()) + ':' + p2(d.getMinutes()) + (withS ? ':' + p2(d.getSeconds()) : '');
   return withDay ? d.toLocaleDateString(undefined, {month: 'short', day: 'numeric'}) + ' ' + hm : hm;
 }
+// two receiver times on one local day (a span's end then needs no date of its own)
+function bhSameDay(a, b) { return new Date((a - bhClockOff) * 1000).toDateString() === new Date((b - bhClockOff) * 1000).toDateString(); }
 function bhDeg(b) { return (Math.round(b * 10) / 10).toFixed(1) + '°'; }
 // the panel title's ? (infoRenderTabs): how the two plots are read and used
 function bhHelp() {
