@@ -1816,3 +1816,107 @@ things), the same TEST setup and shim:
   build (trim_fuzz 5000 random stores 0 failures; t_regress with only the
   known -wal line; sff, limitA, sess_all, startup, clock_all, n234 with the
   throttled 499 line, interval live vs saved, interval_noh, pace).
+
+2026-11-24, the replay in the Bearings window (branch bt-window on 7fc35bb;
+a TEST build with ports 2968x / 2969x, the fake heimdall's A / B scene -
+it got a `flags` command for heimdall's mode bits -, headless Chromium with
+real pointer, key, touch and drag events; scratch `window/t/`, not
+committed):
+
+- File replays (`t_files.py`, 238 checks): eight files - the receiver's
+  CSV and SQLite export, an SQLite + its -wal (30 rows only in the WAL), a
+  bearing-only log of 8 and of 6 fields, the Android app's 4-signal log,
+  redoubt16sept.csv (a 2022 drive + a stray row 3.8 years later), a made
+  log with two signals, a 2 h 30 pause and a stray row 2.5 years later -,
+  each opened by all six ways (the window's Open through the browser's file
+  chooser, a drop on the window, a drop on the map - real drags of files -,
+  Layers -> Replay then Open, the box's Replay, the controls' folder): the
+  window open on it, the graph showing it, the drawings on the map. The
+  file parsed again in Python: every row read, the timeline's length with
+  the pauses shortened = the page's, the graph rows holding this signal =
+  the file's (exactly), each row's peak = the peak of the rows' lobes
+  summed again from the file (the CSVs: 1 - 165 rows a file, all equal;
+  the SQLite files: inside the arc of the logged bearings). Pointing at 5
+  places: the clock = the pointed place (0 ms off on the timeline, the
+  time within a row); leaving puts it back; a click leaves it; a drag
+  follows and stays; the playhead drawn there; the wheel x0.8^3 (span 725
+  -> 371 s), the timeline's band = the view (< 1.5 px), a right drag moves
+  the view inside the replay, All; Play: the playhead up the graph, the
+  strip's timeline draws it at the same clock; the signal select (two
+  files with several signals) switches the graph (the check again for the
+  other signal); Close: the recording's graph, the panel its own height.
+- A long pause and stray rows (gap.csv, redoubt16sept.csv): drawn as
+  marks "+2 h 30 min" and "+2.5 years · 24 May 2029" / "+3.8 years · 22 Jul
+  2026" across the plot; the drives fill the graph; the checks above pass
+  for both.
+- Edge cases (`t_edge.py`): a one-row log and a line of two joined records
+  (the graph one row, the playhead), a spreadsheet's copy (times rebuilt)
+  and its re-time to twice the length (the graph again, a zoomed view
+  kept zoomed), a file that is no log (its reason in the controls, the
+  recording's graph kept).
+- The transitions table (`t_trans2.py`, 41 checks, every row; all pass).
+- Esc (`t_esc.py` against main's page, now 22 situations): unchanged for
+  the 20 of before (the drop-down's setup difference - a focus tooltip on
+  main's page before the press - as in the last round); a file's replay
+  with its timeline focused = main; with a pin of the live plot Esc lets
+  it go; with its speed select focused the field's Esc, Bearings
+  untouched. Keys (`t_keys.py`): the timeline clicked, Space plays, k
+  pauses, -> / <- the next / previous row of the signal, End / Home (the
+  graph's view brought onto the playhead), Space on a focused button is the
+  button's, Home / End in the range field are the field's.
+- Modes and receivers (`t_modes.py`): wideband scan (0x400), independent
+  (0x800), generic RTL-SDRs (0x1800) from the fake heimdall, and main's
+  receiver (no bearing history): the rail's Bearings shown, the window
+  opens, the live plot and the graph say why they are empty ("Live
+  bearings need the coherent mode" / "No live bearings (older
+  kraken_doa?)"...), a file replays, the graph seeks it, plays, Close; no
+  page errors. `t_compat.py` on main's receiver: no history question sent,
+  Replay off, the legacy box. Main's page on this receiver (`t_oldpage2`):
+  passes (the receiver is unchanged).
+- Layout (W10, `t_layout.py`, the page before = 7fc35bb): 1600 x 1100 -
+  without a replay the panel 280 px, the graph's plot 173 px; with one the
+  panel 442 px (the controls 156 px at 704 px wide), the plot 174 px, the
+  waterfall 360 -> 198 px, the spectrum unchanged; before, the strip
+  (513 x 176) lay over the map and lifted its DF card from 798 to 622 px -
+  now the map's panels sit where they sit without a replay. 1366 x 768:
+  the same panel and plot; the spectrum card has ~145 px of the spectrum
+  left and its waterfall (100 px before) is covered - the page's spectrum
+  has a fixed height, as with any panel that tall (drag the panel or the
+  split for more); before, the strip (415 x 228) lifted the DF card from
+  466 to 238 px of a 597 px map. Phone (420 x 860): the panel had 280 px,
+  the plot 55 px, and a replay's controls covered the graph (taps hit
+  them); the window is now as tall as its content there (`#info-panel.brg`,
+  the page scrolls): the plot 245 px, the controls under it; no horizontal
+  scroll at any size. Touch (`t_phone3.py`): the drawer's Bearings by a
+  tap, Open by a tap, a tap on the graph seeks to the tapped place, a
+  finger drag seeks along, two fingers move the replay's view, Play by a
+  tap, the mark on the drawer's Bearings with the window closed.
+- Speed (W11, `t_big.py`, x86 Chromium): the 57,600-row 2 h 2-VFO CSV
+  (172 MB, generated: two transmitters around a circle drive) loads in
+  3.8 s (*log-replay.md*: 3.3 s before, the same work); the graph's
+  per-signal preparation 16 ms, a whole-view graph 17 ms (from every 2nd
+  row while the coarse table is made), then from the table 7 ms; views of
+  50 / 10 / 1 % 24 / 9 / 9 ms; zooming and dragging the graph: the longest
+  frame 33 ms, no long task; playing at 50x: 95 % of frames <= 33 ms. A
+  115,545-row span of the recording (dense rows, not thinned): loaded in
+  3.9 s; preparation 77 ms, the load's longest task 171 ms (its existing
+  handling + the preparation), whole views from the table 7.5 ms; zoom /
+  drag / play: the longest frame 17 ms. Before the coarse table the whole
+  view of that span took 185 - 189 ms, a long task at each zoom step.
+  Memory (the browser's RSS, every process): +754 MB for the CSV (with its
+  heat job), +273 MB for the span.
+- Earlier suites that still apply, rerun on this branch: `t_rpsync` (its
+  pixel <-> time through the replay's view now), `t_wfrp`, `t_scrub`,
+  `t_touch` (tablet, phone), `t_wfpeak`, `t_filereplay`, `t_phone2`,
+  `t_dst`, `t_restart`, `t_thin` (with the 1000-row page copy; the
+  page-replay lines of its first pass are the copy's), `t_rpgate`,
+  `t_abort2`, the reviewer's `t_rv1` - `t_rv4`, `t_rv7`: pass. Changed by
+  design: `t_trans`'s T8 / T8b and `t_rv3`'s HIDE (Layers -> Replay off no
+  longer lets go of the hold nor stops a fetch - `t_trans2` R2 / R9) and
+  T11 (Replay is off while a file is shown); `t_final_page`'s
+  "LOG_INTERVAL:0 -> 1 s" predates bt-store 58ac271 (a live 0 is 1 ms, as
+  documented). Selectors moved: `#map-lr` -> `#lr-strip`, its close
+  button -> `#lr-close`.
+- `tools/theme_palette.py --check`: OK. Not run: the Windows / glibc syntax
+  checks (no MinGW / zig here), `tools/replay_validate.mjs` (node 18
+  needed; the replay's engine and worker are unchanged), a Pi's browser.
