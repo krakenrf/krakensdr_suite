@@ -1993,3 +1993,66 @@ committed):
 - `tools/theme_palette.py --check`: OK. Not run: the Windows / glibc syntax
   checks (no MinGW / zig here), `tools/replay_validate.mjs` (node 18
   needed; the replay's engine and worker are unchanged), a Pi's browser.
+
+2026-11-24, after the review of 958caf9 (eight findings; the reviewer's
+probes `rv1` - `rv7` rerun here against the fixed page, and a test each):
+
+- 1, the axis (`t_files.py` with the graph's axis made again in Python from
+  the rule, `t_axis.py`, `t_build.py`): the rule's cuts / lengths -
+  bursts.csv 0 (19 h 55 min), sparse.csv 0 (5 h 04 min), week.csv 0 (6 d
+  12 h), interval60.csv 0 (24 h), redoubt16sept.csv 1 (the 3.8 years),
+  gap.csv 2 (2.5 years, 2 h 30), twodrives.csv 1 (6 h), the -wal pair 1
+  (its 10 min jump), the bearing-only logs 4 (pauses of the 2021 drive);
+  the page's axis = the rule's in every file. Seeking exact (the clock
+  within a row of the pointed time) at and 1 px next to every cut and at
+  the first and last row, with all of the replay shown and fully zoomed
+  in; playing at 1x across a pause: through it on the graph in 4.0 s (the
+  playback's 4 s), 240 frames, steadily. Labels: always (>= 1; bursts.csv
+  "18:00, 24 Nov, 06:00" over 20 h), >= 11 px apart; marks <= 12, >= 14 px
+  apart. A whole-view draw built from nothing: sparse20k.csv (20,000 rows,
+  61 s apart) 29 ms the first after a load (the preparation + every 2nd
+  row while the table is made), 5.6 ms from the table; bursts / week /
+  big.csv 4.7 - 6.5 ms; playing the 20,000 rows: frames 17 ms (was 83 ms
+  median, 150 ms p95). Budget: <= 8 ms a whole-view draw once the table
+  exists (x86), the first after a load <= 30 ms.
+- 2, scrubbing in every mode (`t_scrubmode.py`, coherent / wideband scan /
+  independent / generic): pointing 3 s at a playing replay's graph while
+  statuses arrive (0 - 2 reconciles), the playhead held; leaving or Esc:
+  back where it was (within 0.6 s of playing), playing on - a file and a
+  span of the recording (coherent). The reviewer's `rv5` (independent:
+  stayed paused at the pointed place) passes. The whole suite once per mode
+  (`run_modes.sh`: t_scrubmode, t_axis, t_keys2, t_edge, t_compact,
+  t_layout2; `run_files_modes.sh`: t_files with every way of opening - the
+  box's Replay in coherent mode only, its box is coherent-only).
+- 3, keys (`t_keys2.py`, the reviewer's `rv7`): after a press on the graph
+  the graph has the focus and Space plays, k pauses, -> / <- step, End /
+  Home - also after a press on Lobe first (Lobe untouched); a focused
+  button: Space its own press only; the speed select: the arrows change the
+  speed, Space no play; the range field: the arrows change the number;
+  nothing scrolled the page in any case.
+- 4, short windows (`t_layout2.py`, `t_compact.py`, the reviewer's `rv1`):
+  plot / spectrum shown / waterfall shown / panel / controls -
+  1600 x 1100: no replay 173 / 280 of 280 / 360 / 280 / -; auto = full
+  174 / 280 / 195 / 445 / 159; compact 173 / 280 / 307 / 333 / 47.
+  1366 x 768: no replay 173 / 280 / 28 / 280; auto = compact 120 / 280 /
+  28 / 280 / 47 (nothing more covered); full (chosen) 174 / 149 / 0 / 445 /
+  159. 1280 x 720: no replay 173 / 266 / 0 / 280; auto = compact 120 /
+  266 / 0 / 280 / 47; full 174 / 101 / 0 / 445 / 159. The panel dragged
+  down as far as it goes: the plot stays 120 px (the drag stops at 282 px).
+  Less / More by real clicks, remembered after a reload and another log.
+- 5, one clock (`t_clock.py`): the browser's clock moved 2 h behind and 2 h
+  ahead of the receiver's (Date shifted before the page loads): the
+  controls' clock, the side column's moment, the caption's span, every
+  label of the graph and the recording's graph show the receiver's time
+  corrected the same way.
+- 6, narrow (`t_narrow.py`, the reviewer's `rv4`): 320, 360, 390 px, full
+  and compact: nothing cut off, the name whole (182 - 280 px), a tap on
+  Close closes, no horizontal scroll.
+- 7 (`t_fail.py`): Replay refused (404) after the window was closed / put on
+  Decoders: the mark in the problem colours; the reason in the controls
+  when the window opens. 8: Export of "the Bearings graph" with a file
+  shown - the page's dialog, nothing sent; with a replay of the recording
+  shown - the part the graph shows; the pause marks' colours are tokens.
+- Found on the way: a short log at 50x ends within a sample (the tests'
+  expectation), the per-mode suites' timeouts; the live plot took no focus
+  on a press either (fixed with the graph's).
