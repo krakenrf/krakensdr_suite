@@ -29270,7 +29270,11 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     lrPlay(false);
     lrLoadMsg = {busy: `Reading ${name} (${formatBytes(buf.byteLength + (wal ? wal.byteLength : 0))})…`};
     lr = null;
-    lrToggle(true, {noMap: !!(src && src.quiet), noWin: !!(src && src.quietWin)});
+    if (src && src.noDraw) {   // (its drawings switched off the map while it was fetched: they stay off)
+      lrOpen = false;
+      if (!src.quietWin && !bhShown()) infoPanelOpen('brg');
+      lrRender(); mapUpdateControls(); mapDraw(); bhOnReplay();
+    } else lrToggle(true, {noMap: !!(src && src.quiet), noWin: !!(src && src.quietWin)});
     const id = ++lrLoadSeq;
     lrLoadName = name;
     lrLoadSrc = src || null;
@@ -33544,6 +33548,7 @@ async function bhReplay(refresh) {
     bhRpHold = true;
     src.quiet = !(mapIsOn() && (opMode !== 'coherent' || mapState.tab !== 'doa'));   // the map hidden meanwhile
     src.quietWin = !bhShown();   // the Bearings window closed meanwhile (the rail's Bearings gets the replay's mark)
+    src.noDraw = !lrOpen;        // Layers -> Replay switched off meanwhile: loaded off the map
     lrLoadBuffer(name, buf, null, src);
   } catch (e) {
     if (!stale() && !(e && e.name === 'AbortError')) lrFail(`${name}: ${e && e.message ? e.message : e}`);
