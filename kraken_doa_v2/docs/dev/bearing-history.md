@@ -1657,3 +1657,37 @@ things), the same TEST setup and shim:
   build (trim_fuzz 5000 random stores 0 failures; t_regress with only the
   known -wal line; sff, limitA, sess_all, startup, clock_all, n234 with the
   throttled 499 line, interval live vs saved, interval_noh, pace).
+
+2026-11-24, main 53327c1 merged (74 commits: the per-receiver HTTPS CA and
+the http -> https redirect on 8080, telemetry / decoder log retention, the
+decoder tabs that hold still, Inmarsat). One textual conflict: both sides
+added a call at the end of `apply_persisted_settings()` (both kept:
+`wb_board_settings_restored()`, then `bhist::settings_restored()`). Nothing
+of main touches the store, its routes, the settings it reads at startup or
+the shutdown sequence; the plugin sandbox's new masks do not cover
+`bearing_history.sqlite` or `doa_recordings/`. The TEST build of the merged
+tree (every plugin, heimdall too), every suite rerun:
+
+- The store's `t_all3.sh`: trim_fuzz 5,000 random stores, 0 failures; the
+  every-frame drive 24,097 / 24,098 matched, estimates 0.1 m apart; size
+  limit, sff, limitA, sess_all, startup, clock_all, n234, interval_noh and
+  pace as before (rows per interval against the old logger +0.0 / +0.6 /
+  +1.7 / 0 / 0 %). Its `t_pages` with this page drives `#dr-legacy`, which
+  the page shows only for a receiver without the recording - it fails the
+  same way on 7fc35bb (it was written for an earlier page); main's page on
+  this receiver: all ok.
+- A TEST receiver run from a folder under `~/.claude` (every job's scratch)
+  can no longer generate debug-playback test signals: main's plugin sandbox
+  masks `$HOME/.claude`, and with it the receiver's own folder. Start TEST
+  receivers with `HOME` pointing elsewhere; then the playback holds the
+  recording as before (0 rows while it plays).
+- The page's suites (`run_all.sh`: stages 1 and 2, the review rounds, the
+  transitions table, drive, thinning, the abandoned Replay, restart) as
+  before; `t_esc` against main's page at 53327c1 as before, plus the Host
+  chip's telemetry sheet (on main it opens in every mode): one Esc closes
+  it, the pin / held replay untouched. Compatibility both ways with main
+  53327c1: no errors, the box in its legacy form against main's receiver.
+  `t_rpsync`'s "the replay row there is B (200 +- 4 deg)" fails now and
+  then on both trees (merged 3 of 9, 7fc35bb 1 of 8): B's bearing in the
+  fake scene strays to 195 / 208 / 210; the display equalled the row each
+  time.
