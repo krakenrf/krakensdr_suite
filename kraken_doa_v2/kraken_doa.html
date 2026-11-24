@@ -418,6 +418,8 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .bh-cap.fx .ic {font-size:11px;flex:none}
 .bh-cap.rp {color:var(--warn-t2)}
 .bh-pane canvas {flex:1;min-height:0;width:100%;display:block;background:var(--s0);border:1px solid var(--l1);border-radius:5px;touch-action:none;cursor:crosshair}
+.bh-pane canvas:focus {outline:none}
+.bh-pane canvas:focus-visible {border-color:var(--ac-l)}
 /* DoA Recording box (the bearing history's recording; script "DoA Recording controls"): its state,
    notes, the export's progress */
 .dr-sw {display:flex;align-items:center;gap:6px;cursor:pointer}
@@ -1076,12 +1078,42 @@ body.rp-both .rp-vsplit:hover, body.rp-both .rp-vsplit.dragging {background:var(
 .lr-t {font-weight:bold;color:var(--warn-t2);white-space:nowrap}
 .lr-nm {color:#fff;font-weight:bold;min-width:0;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .lr-fmt {min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:420px}
-/* the first row (what is loaded, its signal, open / refresh / fit / close) on one line: the texts give way */
-.lr-row.lr-r1 {flex-wrap:nowrap}
+/* the controls' rows: .lr-main wraps; the full form's first line (what is loaded, its signal, open /
+   refresh / fit / close / More) stays one line - the texts give way -, the second (transport, the
+   map's layers) wraps */
+.lr-main {display:flex;flex-wrap:wrap;gap:3px 6px;align-items:center;min-width:0}
+.lr-l1, .lr-l2 {display:flex;flex:1 1 100%;gap:4px 6px;align-items:center;min-width:0}
+.lr-l1 {flex-wrap:nowrap}
+.lr-l2 {flex-wrap:wrap}
+.lr-tp, .lr-lay {display:flex;gap:4px 6px;align-items:center;flex-wrap:wrap}
 .lr-r1 .lr-nm {flex:0 1 auto}
 .lr-r1 .lr-fmt {flex:0 100 auto}
-.lr-r1 select {flex:0 1 auto;min-width:90px}
+.lr-r1 select {flex:0 1 auto;min-width:70px}
 .lr-r1 .map-btn, .lr-r1 .lr-t {flex:none}
+#lr-more .ic {transform:rotate(180deg)}
+/* the compact form (lrUi.ctl / a short window: lrPanelFit) - one line with what scrubbing needs and a
+   thin timeline; More shows the rest */
+.lr-strip.compact {padding:3px 6px}
+.lr-strip.compact .lr-main {flex-wrap:nowrap}
+.lr-strip.compact .lr-l1, .lr-strip.compact .lr-l2, .lr-strip.compact .lr-tp {display:contents}
+.lr-strip.compact .lr-fmt, .lr-strip.compact .lr-fit, .lr-strip.compact .lr-pos, .lr-strip.compact .lr-lay,
+.lr-strip.compact .lr-info, .lr-strip.compact .lr-l2 > .lr-sp, .lr-strip.compact .lr-t > span, .lr-strip.compact #lr-close > span,
+.lr-strip.compact .lr-tp > .map-btn:first-child {display:none}
+.lr-strip.compact .lr-t {order:0}
+.lr-strip.compact .lr-nm {order:1;flex:0 1 auto;min-width:30px;max-width:130px}
+.lr-strip.compact .lr-tp > * {order:2;flex:none}
+.lr-strip.compact #lr-sig {order:3;flex:0 1 auto;min-width:50px}
+.lr-strip.compact .lr-l1 > .lr-sp {order:4}
+.lr-strip.compact .lr-open, .lr-strip.compact #lr-newer, .lr-strip.compact #lr-close, .lr-strip.compact #lr-more {order:5}
+.lr-strip.compact #lr-more .ic {transform:none}
+.lr-strip.compact .lr-tl {height:16px;margin-top:3px}
+/* narrow (a phone): the lines wrap, the name gets a line's room */
+@media (max-width:480px) {
+  .lr-l1, .lr-strip.compact .lr-main {flex-wrap:wrap}
+  .lr-r1 .lr-nm, .lr-strip.compact .lr-nm {flex:1 1 60%;max-width:none}
+  .lr-r1 .lr-fmt {display:none}
+  .lr-r1 select {flex:1 1 90px;min-width:0}
+}
 .lr-dim {color:var(--t4)}
 .lr-sp {flex:1}
 .lr-strip label {display:flex;align-items:center;gap:3px;white-space:nowrap}
@@ -1977,6 +2009,7 @@ body.drive.drive-day .ui-dlg .btn.danger {background:var(--bad);border-color:var
 /* Bearings with a replay loaded while the window shows something else (railSync): the replay's mark */
 .rail-btn .n.lr-n {background:var(--warn-d);border:1px solid var(--warn-m);color:var(--warn-t2);padding:1px 2px;line-height:1;font-size:9px}
 .rail-btn .n.lr-n .ic {display:block}
+.rail-btn .n.lr-n.err {background:var(--bad-d);border-color:var(--bad-m);color:var(--bad-t)}
 #mobile-display-slot .rail-btn .n.lr-n {position:static}
 .rail-ai {margin-top:6px;padding-top:12px;border-top-color:var(--l2);border-radius:0 0 6px 6px}
 .rail-ai .ai-dot {font-size:9px;line-height:1}
@@ -3544,7 +3577,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
             </div>
             <div class="bh-pane bh-pane-h">
               <div class="bh-cap fx" id="bh-h-cap" title="Bearing (across) over time (down, newest at the top), weighted by the DoA confidence. Point: that moment; click: keep it; wheel: zoom; right or middle button drag: earlier / later"><span class="t">History</span></div>
-              <canvas id="bh-hist"></canvas>
+              <canvas id="bh-hist" tabindex="0" aria-label="Bearing history graph"></canvas>
             </div>
             </div>
             <!-- ⏯ a DoA log or a span of the recording played back (⏯ LOG REPLAY): what is loaded, the
@@ -4590,13 +4623,16 @@ let vsWorker = null, vsJob = null, vsSeq = 0, vsWorkerErr = '', vsHovAt = null, 
 // heat map range km), the log loaded (null: none), the strip shown;
 // mapDrawNow -> lrDraw reads them before that section is evaluated (lrReady)
 const lrUi = (() => {
-  const d = {speed: 10, follow: true, track: true, lines: 120, lobe: true, heat: true, power: false, range: 10};
+  // (ctl: the replay's controls in the Bearings window - 'auto' (compact when the window is short),
+  // 'compact', 'full'; More / Less sets it)
+  const d = {speed: 10, follow: true, track: true, lines: 120, lobe: true, heat: true, power: false, range: 10, ctl: 'auto'};
   try {
     const s = JSON.parse(localStorage.getItem('kraken_lr') || '{}');
     if ([0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500].includes(s.speed)) d.speed = s.speed;
     if ([0, 30, 120, 600, -1].includes(s.lines)) d.lines = s.lines;
     for (const k of ['follow', 'track', 'lobe', 'heat', 'power']) if (typeof s[k] === 'boolean') d[k] = s[k];
     if (Number.isInteger(s.range) && s.range >= 1 && s.range <= 50) d.range = s.range;
+    if (['auto', 'compact', 'full'].includes(s.ctl)) d.ctl = s.ctl;
   } catch (e) {}
   return d;
 })();
@@ -4608,6 +4644,9 @@ let lr = null, lrOpen = false, lrReady = false;
 // replay ({a1, span}: its timeline's ms, lr.a's units; null = the whole replay) and whether
 // the next replay move should bring the playhead into that view (a seek from elsewhere)
 let infoLrExtra = 0, bhRv = null, bhRvFollow = false, bhRvNoFollow = false;
+// the panel's lowest height for the drag while a replay's controls show (the graph keeps
+// BH_PLOT_MIN px with the compact controls); 0 = no replay's controls
+let infoLrMinH = 0;
 // 📶 path loss (see 📶 PATH LOSS): the radio + channel settings of the
 // viewshed's signal mode, the link (a viewshed site's id + the far place;
 // localStorage kraken_pl; rebuilt field by field); the link worker, its job
@@ -15544,9 +15583,13 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     // mark on Bearings - the controls are one press away (the replay goes on: its drawings on the map)
     const bn = $id('rail-brg-n');
     if (bn) {
-      const rp = lrReady && (lr || (lrLoadMsg && lrLoadMsg.busy)) && !(open && infoTab === 'brg');
-      const h = rp ? icon('replay') : '';
+      // (a replay that failed - a Replay refused while the window was closed: the mark in the
+      // problem colours with the warning icon; the reason is in the controls when the window opens)
+      const err = lrReady && !!(lrLoadMsg && lrLoadMsg.err) && !(open && infoTab === 'brg');
+      const rp = err || (lrReady && (lr || (lrLoadMsg && lrLoadMsg.busy)) && !(open && infoTab === 'brg'));
+      const h = err ? icon('warn') : rp ? icon('replay') : '';
       if (bn.dataset.html !== h) { bn.dataset.html = h; bn.innerHTML = h; }
+      bn.classList.toggle('err', err);
     }
   }
 
@@ -16077,7 +16120,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
       if (!dragging) return;
       const p = panel();
       // (a replay's controls in the Bearings window: the panel is that much taller - infoLrExtra)
-      const h = Math.max(120 + infoLrExtra, Math.min(Math.max(window.innerHeight * 0.75, 120 + infoLrExtra), startH + (startY - y)));
+      // (a replay's controls showing: never below the height that keeps the graph usable - infoLrMinH, lrPanelFit)
+      const lo = Math.max(120, infoLrMinH);
+      const h = Math.max(lo, Math.min(Math.max(window.innerHeight * 0.75, lo), startH + (startY - y)));
       p.style.height = h + 'px';
     }
     function up() {
@@ -17532,7 +17577,12 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
       [t0, t1] = bhRange();
       // (the graph showing a replay of the recording: the part of it shown, on the recording's clock;
       // a file's replay is not the recording - the recording's span the graph shows without it)
-      if (bhRpOpen()) { const R = bhRvGet(); t0 = lrTimeOf(Math.max(0, R.a1 - R.span)) / 1000; t1 = lrTimeOf(Math.min(lr.A1, R.a1)) / 1000; }
+      if (bhRpOpen()) { const R = bhRvGet(); t0 = lrTOfG(Math.max(0, R.a1 - R.span)) / 1000; t1 = lrTOfG(Math.min(lr.G1, R.a1)) / 1000; }
+      // (a DoA log's replay shown: the graph is not the recording - not silently the span it showed before)
+      else if (bhRpView()) {
+        uiAlert({title: 'Export', icon: 'download', text: 'The Bearings graph shows a DoA log file, not the recording: choose another span, or close the replay (Close, under the graph) to export the span the graph shows.'});
+        return;
+      }
     } else { t1 = bhNow(); t0 = t1 - +sp; }
     const el = $id('dr-x-name');
     let name = el.value.trim();
@@ -29333,6 +29383,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     }
     const S = L.segs[L.segs.length - 1];
     L.A1 = Math.max(1, S.a0 + S.t1 - S.t0);
+    lrGraphAxis(L);
     lr = L;
     lrLoadMsg = null;
     if (!keep && !(L.src && Number.isFinite(L.src.keepT))) bhRv = null;   // (a new replay: the graph shows all of it)
@@ -29426,6 +29477,56 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     const S = g[k], N = g[k + 1], d = a - S.a0;
     if (d <= S.t1 - S.t0 || !N) return S.t0 + Math.min(d, S.t1 - S.t0);
     return S.t1 + (N.t0 - S.t1) * (d - (S.t1 - S.t0)) / LR_GAPC;
+  }
+  // The Bearings graph's axis (2026-11-24, the review's finding 1): REAL time, proportional - the
+  // same rows look the same in the recording's graph and in a replay of it (bursts minutes apart,
+  // rows a minute apart, nightly silences keep their proportions and their time labels). Only a
+  // pause that dominates is cut: one longer than all the rest of the replay put together (longest
+  // first; each cut leaves less, so the next must be longer than what is left) - a stray row years
+  // away, two drives hours apart. Each cut takes `gcut` (2 % of what is left, at least 1 s) and
+  // is marked with its length. (The playback axis - lr.a, the strip's timeline - still shortens
+  // every pause over LR_GAP: playback skips them.) L.gsegs [{t0, t1, g0}], L.gax (each row), L.G1.
+  function lrGraphAxis(L) {
+    const T = L.o.t, n = L.n, gaps = [];
+    for (let i = 1; i < n; i++) if (T[i] > T[i - 1]) gaps.push(i);
+    gaps.sort((x, y) => (T[y] - T[y - 1]) - (T[x] - T[x - 1]));
+    let rest = T[n - 1] - T[0];
+    const cut = new Set();
+    for (const i of gaps) {
+      const d = T[i] - T[i - 1];
+      if (!(d > rest - d) || cut.size >= 64) break;   // (each cut is more than all the rest: a handful at most)
+      cut.add(i);
+      rest -= d;
+    }
+    L.gcut = Math.max(1000, Math.round(0.02 * Math.max(1, rest)));
+    L.gsegs = [];
+    L.gax = new Float64Array(n);
+    for (let i = 0; i < n; i++) {
+      let S = L.gsegs[L.gsegs.length - 1];
+      if (!S || cut.has(i)) { S = {t0: T[i], t1: T[i], g0: S ? S.g0 + (S.t1 - S.t0) + L.gcut : 0}; L.gsegs.push(S); }
+      else S.t1 = T[i];
+      L.gax[i] = S.g0 + T[i] - S.t0;
+    }
+    const Z = L.gsegs[L.gsegs.length - 1];
+    L.G1 = Math.max(1, Z.g0 + Z.t1 - Z.t0);
+  }
+  // a time (ms) -> the graph's axis and back (inside a cut: linear across it)
+  function lrGOf(t) {
+    const g = lr.gsegs;
+    let lo = 0, hi = g.length - 1;
+    while (lo < hi) { const m = (lo + hi + 1) >> 1; if (g[m].t0 <= t) lo = m; else hi = m - 1; }
+    const S = g[lo], N = g[lo + 1];
+    if (t <= S.t0) return S.g0;
+    if (t <= S.t1 || !N) return S.g0 + Math.min(t, S.t1) - S.t0;
+    return S.g0 + S.t1 - S.t0 + lr.gcut * (t - S.t1) / (N.t0 - S.t1);
+  }
+  function lrTOfG(a) {
+    const g = lr.gsegs;
+    let lo = 0, hi = g.length - 1;
+    while (lo < hi) { const m = (lo + hi + 1) >> 1; if (g[m].g0 <= a) lo = m; else hi = m - 1; }
+    const S = g[lo], N = g[lo + 1], d = a - S.g0;
+    if (d <= S.t1 - S.t0 || !N) return S.t0 + Math.max(0, Math.min(d, S.t1 - S.t0));
+    return S.t1 + (N.t0 - S.t1) * (d - (S.t1 - S.t0)) / lr.gcut;
   }
   // the last index of arr (row indices in time order) whose row is at or before t (-1: none)
   function lrBs(arr, t) {
@@ -29783,26 +29884,34 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     if (!show) { lrPanelFit(); return; }
     if (!el.dataset.built) {
       el.dataset.built = 1;
+      // (one flex row that wraps: in the full form its two lines are .lr-l1 / .lr-l2; in the
+      // compact form - .lr-strip.compact - they dissolve (display: contents) into one line with
+      // what scrubbing needs: label (the file's name in its tip), transport, speed, clock, signal,
+      // Open, refresh, Close and More; the rest - name and format, fit, position, the map's layers,
+      // range, the moment's row and the heat map's line - is behind More)
       el.innerHTML = `
-        <div class="lr-row lr-r1">
-          <span class="lr-t">${icon('replay')}<span>Replay</span></span><span class="lr-nm" id="lr-nm"></span><span class="lr-dim lr-fmt" id="lr-fmt"></span>
+        <div class="lr-main">
+         <div class="lr-l1 lr-r1">
+          <span class="lr-t" id="lr-t">${icon('replay')}<span>Replay</span></span><span class="lr-nm" id="lr-nm"></span><span class="lr-dim lr-fmt" id="lr-fmt"></span>
           <select id="lr-sig" onchange="lrSetSig(+this.value)" title="Which signal (frequency / VFO) of the log: the Bearings graph, its lobes, bearings and heat map. The track is the vehicle's - every signal's rows"></select>
           <span class="lr-sp"></span>
-          <button type="button" class="map-btn" onclick="lrOpenDialog()" title="Open another DoA log: the KrakenSDR Android app's (.csv, or .sqlite / .db - pick its -wal file too if there is one) or a DoA Recording of this receiver. It is read in this browser - nothing is uploaded. Or drop the file on this window or the map">${icon('folder')}</button>
+          <button type="button" class="map-btn lr-open" onclick="lrOpenDialog()" title="Open another DoA log: the KrakenSDR Android app's (.csv, or .sqlite / .db - pick its -wal file too if there is one) or a DoA Recording of this receiver. It is read in this browser - nothing is uploaded. Or drop the file on this window or the map">${icon('folder')}</button>
           <button type="button" class="map-btn" id="lr-newer" onclick="bhReplay(true)" title="Load the rows recorded since: the replay goes on to now (the playhead stays)" style="display:none">${icon('refresh')}</button>
-          <button type="button" class="map-btn lr-ld" onclick="lrFitShow()" title="Show the whole drive on the map">${icon('fit')}</button>
+          <button type="button" class="map-btn lr-ld lr-fit" onclick="lrFitShow()" title="Show the whole drive on the map">${icon('fit')}</button>
           <button type="button" class="map-btn" id="lr-close" onclick="lrClose()" title="Close the replay: off the map, and the Bearings graph shows the DoA recording again">${icon('close')}<span>Close</span></button>
-        </div>
-        <div class="lr-msg" id="lr-msg"></div>
-        <div class="lr-ld">
-          <div class="lr-row">
+          <button type="button" class="map-btn lr-ld" id="lr-more" onclick="lrCtlToggle()" aria-expanded="true">${icon('chev-d')}</button>
+         </div>
+         <div class="lr-l2 lr-ld">
+            <span class="lr-tp">
             <button type="button" class="map-btn" onclick="lrSeekAxis(0)" title="To the start (Home)">${icon('first')}</button>
             <button type="button" class="map-btn" onclick="lrStep(-1)" title="The previous row of this signal (←)">${icon('chev-l')}</button>
             <button type="button" class="map-btn lr-play" id="lr-play" onclick="lrPlay()" title="Play / pause (Space)">${icon('play')}</button>
             <button type="button" class="map-btn" onclick="lrStep(1)" title="The next row of this signal (→)">${icon('chev-r')}</button>
             <select id="lr-speed" onchange="lrSet('speed', +this.value)" title="Playback speed (log time per second)">${LR_SPEEDS.map(s => `<option value="${s}">${s}×</option>`).join('')}</select>
             <span class="lr-time" id="lr-time"></span><span class="lr-dim lr-pos" id="lr-pos"></span>
+            </span>
             <span class="lr-sp"></span>
+            <span class="lr-lay">
             <button type="button" class="map-btn" id="lr-b-track" onclick="lrSet('track', !lrUi.track)" title="The vehicle's track: driven solid, still to come dashed. Click it to go to that moment">Track</button>
             <label class="lr-dim" title="Bearing lines: each row's bearing from where it was taken, for the last …">Lines <select id="lr-lines" onchange="lrSet('lines', +this.value)">${LR_LINES.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select></label>
             <button type="button" class="map-btn" id="lr-b-lobe" onclick="lrSet('lobe', !lrUi.lobe)" title="The DoA lobe of the row shown, around the vehicle (the logged spectrum, turned by the heading - linear, like the MUSIC DoA plot)">Lobe</button>
@@ -29810,7 +29919,11 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
             <label class="lr-dim" title="Half-width of the heat map's grid - the grid moves with the vehicle (and keeps a confident estimate inside), as the DF panel's Range">±<input type="number" id="lr-range" min="1" max="50" step="1" style="width:40px" onkeydown="if(event.key==='Enter'){event.target.blur()}" onchange="lrSetRange(this.value)"> km</label>
             <button type="button" class="map-btn" id="lr-b-power" onclick="lrSet('power', !lrUi.power)" title="The signal's power along the way: a dot per row, blue (weak) to red (strong) over this log's range">Power</button>
             <button type="button" class="map-btn" id="lr-b-follow" onclick="lrSet('follow', !lrUi.follow)" title="Keep the vehicle in the middle of the map - the map moves with it (dragging the map turns this off)">Follow</button>
-          </div>
+            </span>
+         </div>
+        </div>
+        <div class="lr-msg" id="lr-msg"></div>
+        <div class="lr-ld">
           <canvas class="lr-tl" id="lr-tl" tabindex="0" title="The timeline: a tick per row of this signal (colour + height = its power), white dots = bearings collected for the heat map. Click or drag to go there; long pauses are shortened (┊)"></canvas>
           <div class="lr-info" id="lr-info"></div>
         </div>`;
@@ -29827,7 +29940,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
         if (lrScrub) lrTlSeek(e);
         else {
           const r = tl.getBoundingClientRect(), a = (e.clientX - r.left) / r.width * lr.A1;
-          tl.title = lrFmtT(lrTimeOf(a)) + ' - click or drag to go there';
+          tl.title = lrFmtT(lrClk(lrTimeOf(a))) + ' - click or drag to go there';
         }
       });
       const end = () => { if (lrScrub && lrScrub.was) lrPlay(true); lrScrub = null; };
@@ -29864,6 +29977,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     if (lr) {
       $id('lr-nm').textContent = lr.name;
       $id('lr-nm').title = lr.name;
+      if (tipText($id('lr-t')) !== 'Replay: ' + lr.name) $id('lr-t').title = 'Replay: ' + lr.name;   // (the compact form: the name in its tip too)
       const I = lr.info, d0 = new Date(lr.o.t[0]).toLocaleDateString(undefined, {year: 'numeric', month: 'short', day: 'numeric'});
       const H = lr.src && lr.src.kind === 'hist' ? lr.src : null;
       $id('lr-fmt').textContent = H
@@ -29888,23 +30002,70 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     lrPanelFit();
     lrRenderDyn(true);
   }
-  // The panel under the waterfall grows by the controls' height while they show (and gives it
-  // back when they go), so the history graph keeps the height it had: the user's own panel height
-  // (dragged, remembered) is what is left without them. At most 75 % of the window, as a drag.
+  // The panel under the waterfall and the replay's controls (the review's finding 4). The user's own
+  // panel height (dragged, remembered) is `base`; while the controls show the panel may grow by
+  // `extra` (infoLrExtra) - but automatically only into the room the spectrum card can give without
+  // being covered (`spare`: its waterfall down to its 100 px minimum; in independent mode its panes
+  // down to 260 px). The controls are full or compact (lrUi.ctl 'compact' / 'full' by More / Less,
+  // else 'auto': full when it fits in that room, compact otherwise). The graph's plot keeps
+  // BH_PLOT_MIN px: below that the controls go compact (even when 'full' was chosen), and if even
+  // the compact ones leave less the panel grows by the difference (covering a little of the card -
+  // the graph's minimum wins), at most to 75 % of the window. The drag's lowest panel height while
+  // the controls show is the one that leaves BH_PLOT_MIN with the compact controls (infoLrMinH).
+  const BH_PLOT_MIN = 120;
   function lrPanelFit() {
     const p = $id('info-panel'), el = $id('lr-strip');
     if (!p || !el) return;
-    // (+ the body's gap; a phone: none - the panel is as tall as its content there, the page scrolls)
+    // (a phone: no growth - the panel is as tall as its content there, the page scrolls; compact only by choice)
     const phone = window.matchMedia && matchMedia('(max-width:768px)').matches;
-    const want = !phone && el.style.display !== 'none' && p.style.display !== 'none' ? el.offsetHeight + 6 : 0;
+    const shown = el.style.display !== 'none' && p.style.display !== 'none';
     const cur = p.getBoundingClientRect().height, base = (p.style.height ? parseFloat(p.style.height) : cur || 280) - infoLrExtra;
-    const h = Math.max(base, Math.min(base + want, Math.max(window.innerHeight * 0.75, base)));
-    const extra = Math.round(h - base);
+    let extra = 0, compact = lrUi.ctl === 'compact';
+    infoLrMinH = 0;
+    if (shown && !phone && bhReady) {
+      const sc = $id('fp') && $id('fp').parentElement, fp = $id('fp'), sp = $id('fp-split');
+      const fpOn = fp && fp.offsetParent, scH = sc ? sc.clientHeight + infoLrExtra : 0;   // (the card's room with no growth)
+      const spare = Math.max(0, fpOn ? scH - fp.offsetHeight - (sp ? sp.offsetHeight : 0) - 100 : scH - 260);
+      // the two forms' heights (+ the body's gap) and the plot now
+      const was = el.classList.contains('compact');
+      el.classList.remove('compact'); const sFull = el.offsetHeight + 6;
+      el.classList.add('compact'); const sComp = el.offsetHeight + 6;
+      el.classList.toggle('compact', was);
+      const sNow = el.offsetHeight + 6, g = bhGeom(), plotNow = g.y1 - g.y0;
+      const plotAt = (x, s) => plotNow + (base + x - cur) - (s - sNow);   // (the plot grows 1:1 with the panel)
+      if (lrUi.ctl === 'auto') compact = !(sFull <= spare && plotAt(sFull, sFull) >= BH_PLOT_MIN);
+      let s = compact ? sComp : sFull;
+      extra = Math.min(s, spare);
+      if (lrUi.ctl === 'full' && plotAt(extra, s) < BH_PLOT_MIN) extra = Math.max(extra, s - (plotAt(0, s) - BH_PLOT_MIN));   // (full chosen: room made for it)
+      const cap = Math.max(0, window.innerHeight * 0.75 - base);
+      if (plotAt(Math.min(extra, cap), s) < BH_PLOT_MIN && !compact) { compact = true; s = sComp; extra = Math.min(s, spare); }
+      if (plotAt(extra, s) < BH_PLOT_MIN) extra = extra + (BH_PLOT_MIN - plotAt(extra, s));
+      extra = Math.round(Math.max(0, Math.min(extra, Math.max(cap, 0))));
+      infoLrMinH = Math.ceil(cur - (plotNow - BH_PLOT_MIN) + (sComp - sNow));   // (the panel at the plot's minimum, compact)
+    }
+    const mb = $id('lr-more');
+    if (mb) {
+      mb.setAttribute('aria-expanded', compact ? 'false' : 'true');
+      const t = compact ? 'More: the file\'s format, fit, position, the map\'s layers, the range, the moment\'s row and the heat map (remembered in this browser)'
+                        : 'Less: one line with what scrubbing needs and a thin timeline - more room for the graph (remembered in this browser)';
+      if (tipText(mb) !== t) mb.title = t;
+    }
+    if (el.classList.contains('compact') !== compact) {
+      el.classList.toggle('compact', compact);
+      if (lr) { lr.tlKey = ''; lrRenderDyn(true); }
+    }
     if (extra === infoLrExtra && (p.style.height || !extra)) return;
+    const h = base + extra;
     infoLrExtra = extra;
     p.style.height = Math.round(h) + 'px';
     clearTimeout(lrPanelFit.t);
     lrPanelFit.t = setTimeout(() => window.dispatchEvent(new Event('resize')), 0);
+  }
+  // More / Less (the controls' last button): compact <-> full, remembered per browser
+  function lrCtlToggle() {
+    const el = $id('lr-strip');
+    lrSet('ctl', el && el.classList.contains('compact') ? 'full' : 'compact');
+    lrPanelFit();
   }
   // the fit button: the whole drive on the map (the drawings on and the map shown first)
   function lrFitShow() {
@@ -29915,7 +30076,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
   function lrRenderDyn(force) {
     const st = $id('lr-strip');
     if (!lr || !$id('lr-time') || !st || st.style.display === 'none') return;
-    $id('lr-time').textContent = (lr.info.retimed ? '≈ ' : '') + lrFmtT(lr.t);
+    // (compact: the time of day only - the date is in the graph's caption)
+    $id('lr-time').textContent = (lr.info.retimed ? '≈ ' : '') + (st.classList.contains('compact') ? bhLocT(lrClk(lr.t), true, false) : lrFmtT(lrClk(lr.t)));
     $id('lr-pos').textContent = lrFmtDur(lr.a) + ' / ' + lrFmtDur(lr.A1);
     const pb = $id('lr-play');
     const pl = lr.playing ? 'pause' : 'play';
@@ -30023,11 +30185,11 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     c.setTransform(1, 0, 0, 1, 0, 0);
     c.drawImage(lr.tlBase, 0, 0);
     c.setTransform(dpr, 0, 0, dpr, 0, 0);
-    // the part the Bearings graph shows, when it is zoomed in: a light band (the two timelines are
-    // one - the graph is this one turned upright, newest at the top, zoomable)
+    // the part the Bearings graph shows, when it is zoomed in: a light band (the graph's real-time
+    // view taken to this playback axis: its ends' times -> lrAxisOf)
     const v = bhReady ? bhRvGet() : null;
-    if (v && (v.a1 - v.span > 1 || v.a1 < lr.A1 - 1)) {
-      const xa = Math.max(0, (v.a1 - v.span) / lr.A1 * w), xb = Math.min(w, v.a1 / lr.A1 * w);
+    if (v && !v.all) {
+      const xa = Math.max(0, lrAxisOf(lrTOfG(Math.max(0, v.a1 - v.span))) / lr.A1 * w), xb = Math.min(w, lrAxisOf(lrTOfG(v.a1)) / lr.A1 * w);
       lrTlView = [xa, xb];
       c.fillStyle = 'rgba(255,255,255,0.10)'; c.fillRect(xa, 0, Math.max(1, xb - xa), h);
       c.fillStyle = '#8d98a6'; c.fillRect(xa, h - 2, Math.max(1, xb - xa), 2);
@@ -32257,6 +32419,10 @@ function bhReconcile() {
   // (a VFO the status does not list yet - a receiver that just started lists a VFO
   // from its first frames on - keeps its track: not known is not another one)
   const s = v === null ? null : bhVfoStatus(v), tr = s ? s.track : v !== null && v === bhCurVfo ? bhTrack : null;
+  // (the pointer on a replay's graph belongs to the replay, not to a VFO or a mode: it and the
+  // playhead it moved stay - the review's finding 2: outside coherent mode every status reset
+  // them and leaving the graph left the replay paused where the pointer had been)
+  const rpHover = bhHover && bhHover.key === 'rp' && bhHover.src === 'hist' && bhRpView() && bhShown();
   if (v !== bhCurVfo || tr !== bhTrack) {
     // another VFO or frequency: its own history; what was asked / pointed at for the old one goes
     bhCurVfo = v;
@@ -32266,10 +32432,12 @@ function bhReconcile() {
     bhAtCache.clear();
     bhAtWant = null; bhAtPinQ = null; bhPinKey = null; bhAtFly = null;
     clearTimeout(bhAtT);
-    bhHover = null; bhHoverView = null; bhRpAnchor = null; bhPress = null; bhWfPress = null;
+    if (!rpHover) { bhRpLeave(); bhHover = null; bhPress = null; }
+    bhHoverView = null; bhWfPress = null;
     if (v !== null && bhShown()) bhQuery(0);
   }
-  if (opMode !== 'coherent' || !bhShown()) { bhHover = null; bhHoverView = null; bhRpAnchor = null; }
+  if (!bhShown()) { bhRpLeave(); bhHover = null; bhHoverView = null; }   // (the window gone: the playhead back where it was)
+  else if (opMode !== 'coherent' && !rpHover) { bhHover = null; bhHoverView = null; }
   bhSync();
   if (bhPin && !bhMomentAlive(bhPin)) bhPin = null;
   if (bhHoverView && !bhMomentAlive(bhHoverView)) bhHoverView = null;
@@ -32344,7 +32512,7 @@ function bhSetSpan(s) {
   if (bhRpView()) {   // a replay: the span of its timeline shown, around the playhead (-1: all of it)
     if (!(s > 0)) { bhRvSet(null); return; }
     const sp = s * 1000;
-    bhRvSet(lr.a + sp / 2, sp);
+    bhRvSet(lrGOf(lr.t) + sp / 2, sp);
     return;
   }
   bhUi.span = s;
@@ -32378,18 +32546,20 @@ function bhGoLive() {
 // With a replay loaded - a file or a span of the recording - the history graph shows THAT
 // replay's bearings for the replay's signal (lr.sel), in the graph's own look, and is the
 // replay's timeline: pointing, a click and a drag seek it, the playhead is drawn on it, the wheel
-// and the drags zoom and move inside it. Its vertical axis is the replay's own timeline (lr.a:
-// lrAxisOf / lrTimeOf - pauses longer than LR_GAP shortened to LR_GAPC, so a stray row years
-// away is 4 s further down, marked with the pause's length) - the strip's horizontal timeline
-// turned upright, newest at the top, so the two agree by construction. The view (bhRv, globals
-// block: {a1, span} in the timeline's ms; null = all of it) is the replay's own; the recording's
-// view (bhUi) is left as it was and comes back when the replay closes.
+// and the drags zoom and move inside it. Its vertical axis is the replay's REAL time (the review's
+// finding 1: on the playback axis, with every pause over 60 s shortened, bursts minutes apart and
+// rows a minute apart lost their proportions and their time labels): proportional like the
+// recording's graph, only a dominating pause cut (lrGraphAxis: lr.gsegs, lr.gax, lr.G1, lrGOf /
+// lrTOfG), newest at the top. The strip's horizontal timeline keeps the playback axis (playback
+// skips pauses); its band shows the part the graph shows. The view (bhRv, globals block: {a1,
+// span} in the graph axis' ms; null = all of it) is the replay's own; the recording's view
+// (bhUi) is left as it was and comes back when the replay closes.
 function bhRpView() { return !!(lrReady && lr && lr.idx); }
-function bhRvMin() { return Math.min(Math.max(10000, 4 * ((lr.gx && lr.gx.step) || 1000)), Math.max(1, lr.A1)); }
-// the view, kept inside the replay (a replay shorter than the shortest span: centred in it)
+function bhRvMin() { return Math.min(Math.max(10000, 4 * ((lr.gx && lr.gx.step) || 1000)), Math.max(1, lr.G1)); }
+// the view, kept inside the replay (a replay shorter than the shortest span: all of it)
 function bhRvGet() {
   if (!bhRpView()) return null;
-  const A1 = Math.max(1, lr.A1), lo = Math.min(bhRvMin(), A1);
+  const A1 = Math.max(1, lr.G1), lo = Math.min(bhRvMin(), A1);
   let span = bhRv ? Math.max(lo, Math.min(A1, bhRv.span)) : A1, a1 = bhRv ? bhRv.a1 : A1;
   a1 = Math.max(span, Math.min(A1, a1));
   return {a1, span, all: span >= A1 - 0.5};
@@ -32399,7 +32569,7 @@ function bhRvSet(a1, span) {
   if (!bhRpView()) return;
   if (a1 === null) bhRv = null;
   else {
-    bhRv = {a1, span: span || (bhRvGet() || {}).span || lr.A1};
+    bhRv = {a1, span: span || (bhRvGet() || {}).span || lr.G1};
     const v = bhRvGet();
     bhRv = {a1: v.a1, span: v.span};
   }
@@ -32419,7 +32589,7 @@ function bhGV() {
 function bhRvKeep() {
   const v = bhRvGet();
   if (!v || v.all) return;
-  const a = lr.a, a0 = v.a1 - v.span;
+  const a = lrGOf(lr.t), a0 = v.a1 - v.span;
   if (a >= a0 && a <= v.a1) return;
   bhRvSet(lr.playing && a > v.a1 && a - v.a1 < v.span ? a + 0.9 * v.span : a + v.span / 2, v.span);
 }
@@ -32439,8 +32609,8 @@ function bhRpGx() {
   const gaps = [];
   for (let k = 0; k < n; k++) {
     const i = idx[k];
-    ax[k] = lr.ax[i];
-    if (k && ax[k] - ax[k - 1] > 0 && o.t[i] - o.t[idx[k - 1]] <= lr.gap) gaps.push(ax[k] - ax[k - 1]);
+    ax[k] = lr.gax[i];
+    if (k && ax[k] - ax[k - 1] > 0) gaps.push(ax[k] - ax[k - 1]);
     // compass bearing B of the array's index j (counter-clockwise from the front): heading - j
     rot[k] = !north ? 0 : Number.isFinite(o.hdg[i]) ? Math.round(o.hdg[i]) % 360 : -1;
     let tot = 0;
@@ -32449,8 +32619,11 @@ function bhRpGx() {
     const c = confOk ? (o.conf[i] > 0 ? o.conf[i] : 0) : 1;
     w[k] = o.lob[i] >= 0 ? (tot > 0 ? c / tot : 0) : c;
   }
+  // the step: the 90th percentile of the spacings up to max(60 s, 3 x the median) - bursts of 1 s
+  // rows minutes apart: 1 s; rows a minute apart: ~1 min; a drive's 1.2 - 2.4 s fixes: ~2.4 s
   gaps.sort((a, b) => a - b);
-  const step = gaps.length ? Math.max(1, gaps[Math.min(gaps.length - 1, Math.floor(gaps.length * 0.9))]) : 1000;
+  const med = gaps.length ? gaps[gaps.length >> 1] : 1000, near = gaps.filter(d => d <= Math.max(60000, 3 * med));
+  const step = near.length ? Math.max(1, Math.round(near[Math.min(near.length - 1, Math.floor(near.length * 0.9))])) : 1000;
   // a row without a spectrum (a bearing-only log: 6 / 8 fields) - a narrow lobe at its bearing (sigma 3 deg)
   const ker = new Float32Array(360);
   let ks = 0;
@@ -32460,12 +32633,12 @@ function bhRpGx() {
   // over the replay), made in slices of ~10 ms after the signal is picked (bhRpBaseWork) - a view of
   // rows at least Bw long is then summed from it (a few ms) instead of from every row (a 115,000-row
   // replay: ~190 ms a view, a long task at every zoom step)
-  const Bw = step * Math.max(1, Math.ceil(Math.max(1, lr.A1) / (step * 2048)));
-  const nb = Math.floor(Math.max(1, lr.A1) / Bw) + 1;
+  const Bw = step * Math.max(1, Math.ceil(Math.max(1, lr.G1) / (step * 2048)));
+  const nb = Math.floor(Math.max(1, lr.G1) / Bw) + 1;
   lr.gx = {ax, rot, w, step, north, ker, H: null, key: '', Bw, nb, base: null, baseK: 0, baseT: 0};
   if (n > 2000) {   // (a small replay: from its rows every time - cheaper than the table)
     lr.gx.base = {cell: new Float32Array(nb * 360), mon: new Uint8Array(nb), on: new Uint8Array(nb), done: false};
-    const AX = lr.ax;
+    const AX = lr.gax;
     for (let i = 0; i < lr.n; i++) lr.gx.base.mon[Math.floor(AX[i] / Bw)] = 255;
     lr.gx.baseT = setTimeout(() => bhRpBaseWork(lr.gx), 0);
   }
@@ -32552,7 +32725,7 @@ function bhRpHist(t0, t1, px) {
     }
   } else {
     // every row of the log in the view: the log ran there
-    const AX = lr.ax;
+    const AX = lr.gax;
     let lo = 0, hi = lr.n;
     while (lo < hi) { const mm = (lo + hi) >> 1; if (AX[mm] < q.e0) lo = mm + 1; else hi = mm; }
     for (let i = lo; i < lr.n && AX[i] < q.e1; i++) mon[rowOf(AX[i])] = 255;
@@ -32779,7 +32952,7 @@ function bhDrawHist() {
     H = bhRpHist(t0, t1, Math.max(20, Math.min(1000, Math.round(mh))));
     const s = lr.sigs[lr.sel], hs = lr.src && lr.src.kind === 'hist' ? lr.src : null;
     const ev = hs && hs.every > 1 ? ` · every ${hs.every === 2 ? '2nd' : hs.every === 3 ? '3rd' : hs.every + 'th'} row` : '';
-    const a = lrTimeOf(Math.max(0, t0 * 1000)), b = lrTimeOf(Math.min(lr.A1, t1 * 1000));
+    const a = lrClk(lrTOfG(Math.max(0, t0 * 1000))), b = lrClk(lrTOfG(Math.min(lr.G1, t1 * 1000)));   // (the page's clock)
     bhCap(icon('replay') + `<span class="t">Replay · ${escapeHtml(lrSigName(s))} · ${H.north ? 'compass bearings' : 'array angles (no heading)'} · ` +
           `${bhLocT(a, span < 3600, true)} – ${bhLocT(b, span < 3600, new Date(a).toDateString() !== new Date(b).toDateString())}${ev}</span>`, true);
   } else {
@@ -32884,51 +33057,68 @@ function bhDrawHist() {
   if (bhPin && bhPin !== bhView && bhPin.vfo === vfo && inM(yOf(bhPin.t_ms))) bhMomentLine(c, bhPin, BH_GUT, g.x1, g.x0, mw, yOf(bhPin.t_ms), true);
   if (bhView && bhView.vfo === vfo && inM(yOf(bhView.t_ms))) bhMomentLine(c, bhView, BH_GUT, g.x1, g.x0, mw, yOf(bhView.t_ms), false);
 }
-// A replay's time labels: its timeline is made of stretches (segments) joined where a pause was
-// shortened; the labels are the times inside each stretch on the local grid of a tick (the
-// replay's own clock, as the strip's time shows it), and each shortened pause is a dashed line
-// across the plot with its length (and the date after it when that is another day)
+// A replay's time labels on the graph's real-time axis: the stretches between the cut pauses
+// (lr.gsegs - a handful at most), in each the times on the local grid of a tick, in the page's
+// clock (lrClk: a replay of the recording corrected for the receiver's clock as the recording's
+// graph is), labels at least 11 px apart; if none falls in the view, the view's top and bottom
+// times. Each cut pause: a dashed line with its length (+ the date when the day changes); at most
+// BH_RP_MARKS drawn, at least 14 px apart (the rest are left out: their stretch's labels say the
+// time anyway). Bounded work: <= 400 ticks, <= the marks.
+const BH_RP_MARKS = 12;
 function bhRpTicks(c, g, t0, t1, span, tick) {
   const mh = g.y1 - g.y0, yA = a => g.y0 + (t1 - a / 1000) / span * mh, A0 = t0 * 1000, A1v = t1 * 1000;
-  const tz = ms => new Date(ms).getTimezoneOffset() * 60000, T = tick * 1000;
+  const tz = ms => new Date(ms).getTimezoneOffset() * 60000, T = tick * 1000, off = lrClk(0);   // (off: clock - log time, ms)
   bhTickPts = [];
   bhRpGaps = [];
-  let lastY = -100, n = 0;
-  for (let k = 0; k < lr.segs.length && n < 400; k++) {
-    const S = lr.segs[k], a0 = S.a0, a1 = S.a0 + S.t1 - S.t0;
-    if (k > 0) {   // the pause before this stretch
-      const P = lr.segs[k - 1], ap = a0 - LR_GAPC / 2, y = yA(ap);
-      if (y >= g.y0 && y <= g.y1) {
-        const gap = S.t0 - P.t1, other = new Date(P.t1).toDateString() !== new Date(S.t0).toDateString();
-        const txt = '+' + bhGapTxt(gap) + (other ? ' · ' + new Date(S.t0).toLocaleDateString(undefined, {year: 'numeric', month: 'short', day: 'numeric'}) : '');
+  const G = lr.gsegs;
+  let lastY = -100, lastMark = -100, n = 0;
+  const label = (y, tl, lab) => {
+    bhTickPts.push({t: tl - off, g: lrGOf(tl - off), label: lab});
+    c.fillStyle = '#8d98a6'; c.font = '10px sans-serif'; c.textAlign = 'right'; c.textBaseline = 'middle';
+    c.fillText(lab, BH_GUT - 3, y);
+    c.strokeStyle = 'rgba(255,255,255,0.07)'; c.beginPath(); c.moveTo(g.x0, Math.round(y) + 0.5); c.lineTo(g.x1, Math.round(y) + 0.5); c.stroke();
+  };
+  for (let k = 0; k < G.length && n < 400; k++) {
+    const S = G[k], g0 = S.g0, g1 = S.g0 + S.t1 - S.t0;
+    if (k > 0 && bhRpGaps.length < BH_RP_MARKS) {   // the cut pause before this stretch
+      const P = G[k - 1], y = yA(g0 - lr.gcut / 2);
+      if (y >= g.y0 && y <= g.y1 && Math.abs(y - lastMark) >= 14) {
+        lastMark = y;
+        const gap = S.t0 - P.t1, other = new Date(P.t1 + off).toDateString() !== new Date(S.t0 + off).toDateString();
+        const txt = '+' + bhGapTxt(gap) + (other ? ' · ' + new Date(S.t0 + off).toLocaleDateString(undefined, {year: 'numeric', month: 'short', day: 'numeric'}) : '');
         c.save();
-        c.strokeStyle = '#446c99'; c.setLineDash([3, 3]); c.lineWidth = 1;
+        c.strokeStyle = '#48a0f4'; c.globalAlpha = 0.7; c.setLineDash([3, 3]); c.lineWidth = 1;
         c.beginPath(); c.moveTo(BH_GUT, Math.round(y) + 0.5); c.lineTo(g.x1, Math.round(y) + 0.5); c.stroke();
-        c.setLineDash([]);
+        c.setLineDash([]); c.globalAlpha = 1;
         c.font = '10px sans-serif'; c.textAlign = 'right'; c.textBaseline = 'bottom';
         const tw = c.measureText(txt).width, ty = y - 12 < g.y0 ? y + 12 : y - 1;   // (above the line; below it at the top)
-        c.fillStyle = 'rgba(11,15,20,0.75)'; c.fillRect(g.x1 - tw - 6, ty - 11, tw + 4, 11);
-        c.fillStyle = '#8fb3dd'; c.fillText(txt, g.x1 - 4, ty);
+        c.fillStyle = 'rgba(11,15,20,0.8)'; c.fillRect(g.x1 - tw - 6, ty - 11, tw + 4, 11);
+        c.fillStyle = '#7ab8f7'; c.fillText(txt, g.x1 - 4, ty);
         c.restore();
         bhRpGaps.push({y, gap, txt});
       }
     }
-    if (a1 < A0 || a0 > A1v) continue;
-    const ta = S.t0 + Math.max(0, A0 - a0), tb = S.t0 + Math.min(a1, A1v) - a0;
+    if (g1 < A0 || g0 > A1v) continue;
+    // (on the page's clock: tl = the clock's time, the row's own time tl - off)
+    const ta = S.t0 + off + Math.max(0, A0 - g0), tb = S.t0 + off + Math.min(g1, A1v) - g0;
     for (let t = Math.ceil((ta - tz(ta)) / T) * T + tz(ta); t <= tb && n < 400; t += T, n++) {
       const tl = Math.round((t - tz(t)) / T) * T + tz(t);   // (back on the local grid across a DST change)
-      const y = yA(a0 + tl - S.t0);
+      const y = yA(g0 + tl - off - S.t0);
       if (y < g.y0 + 5 || y > g.y1 - 4 || Math.abs(y - lastY) < 11) continue;
       lastY = y;
       const midnight = (((tl - tz(tl)) % 86400000) + 86400000) % 86400000 < 1000;
-      const label = tick >= 86400 || (midnight && tick >= 3600) ? new Date(tl).toLocaleDateString(undefined, {month: 'short', day: 'numeric'}) : bhLocT(tl, tick < 60, false);
-      bhTickPts.push({t: tl, a: a0 + tl - S.t0, midnight, label});
-      c.fillStyle = '#8d98a6'; c.textAlign = 'right'; c.textBaseline = 'middle';
-      c.fillText(label, BH_GUT - 3, y);
-      c.strokeStyle = 'rgba(255,255,255,0.07)'; c.beginPath(); c.moveTo(g.x0, Math.round(y) + 0.5); c.lineTo(g.x1, Math.round(y) + 0.5); c.stroke();
+      label(y, tl, tick >= 86400 || (midnight && tick >= 3600) ? new Date(tl).toLocaleDateString(undefined, {month: 'short', day: 'numeric'}) : bhLocT(tl, tick < 60, false));
     }
   }
+  if (!bhTickPts.length) {   // (always times: the view's top and bottom)
+    const top = lrTOfG(Math.min(lr.G1, A1v)) + off, bot = lrTOfG(Math.max(0, A0)) + off, long = span >= 86400;
+    label(g.y0 + 6, top, long ? new Date(top).toLocaleDateString(undefined, {month: 'short', day: 'numeric'}) : bhLocT(top, span < 120, false));
+    if (g.y1 - 6 - (g.y0 + 6) >= 11) label(g.y1 - 6, bot, long ? new Date(bot).toLocaleDateString(undefined, {month: 'short', day: 'numeric'}) : bhLocT(bot, span < 120, false));
+  }
 }
+// a replay's time (ms of its rows) on the page's clock: a replay of the recording has the receiver's
+// clock - corrected as the recording's graph corrects it (bhClockOff); a file is shown as written
+function lrClk(ms) { return bhReady && lr && lr.src && lr.src.kind === 'hist' ? ms - bhClockOff * 1000 : ms; }
 let bhRpGaps = [];   // the pauses marked on the graph last (tests)
 // A replay's span (a bracket at the left of the strip) and its playhead (amber, a marker in the
 // gutter; the ring at the row's bearing when the DoA display shows the replay's row); the pointer's
@@ -32940,10 +33130,10 @@ function bhRpDrawHead(c, g, t1, span) {
     const y = g.y0 + (t1 - bhHover.t) / span * mh;
     if (inM(y)) { c.globalAlpha = 0.45; c.strokeStyle = BH_MOMENT_COL; c.lineWidth = 1; c.beginPath(); c.moveTo(BH_GUT, y); c.lineTo(g.x1, y); c.stroke(); }
   }
-  const ya = Math.max(g.y0, yA(lr.A1)), yb = Math.min(g.y1, yA(0));
+  const ya = Math.max(g.y0, yA(lr.G1)), yb = Math.min(g.y1, yA(0));
   c.fillStyle = BH_MOMENT_COL;
   if (yb > ya) { c.globalAlpha = 0.85; c.fillRect(BH_GUT - 4, ya, 2, Math.max(1, yb - ya)); }
-  const y = yA(lr.a);
+  const ga = lrGOf(lr.t), y = yA(ga);
   if (inM(y)) {
     c.globalAlpha = 1; c.strokeStyle = 'rgba(0,0,0,0.6)'; c.lineWidth = 3;
     c.beginPath(); c.moveTo(BH_GUT, y); c.lineTo(g.x1, y); c.stroke();
@@ -32955,7 +33145,7 @@ function bhRpDrawHead(c, g, t1, span) {
     if (Number.isFinite(b)) { c.beginPath(); c.arc(g.x0 + (((b % 360) + 360) % 360) / 360 * mw, y, 4, 0, 2 * Math.PI); c.stroke(); }
   }
   c.restore();
-  bhRpHead = inM(y) ? {y, t: lr.t, a: lr.a} : null;
+  bhRpHead = inM(y) ? {y, t: lr.t, a: lr.a, g: ga} : null;
 }
 let bhTickPts = [];    // the time ticks drawn last (tests)
 let bhRpHead = null;   // where the replay's playhead was drawn on the graph (tests)
@@ -33214,9 +33404,9 @@ function bhRenderSide() {
   if (RV) {
     // a replay shown: the span of its timeline (the shorter spans, All = the whole replay); Now is All
     const s = Math.round(RV.span / 1000), all = RV.all;
-    const opts2 = BH_SPANS.filter(([x]) => x * 1000 < lr.A1 && x * 1000 >= bhRvMin()).map(([x, nm]) => [x, nm]);
+    const opts2 = BH_SPANS.filter(([x]) => x * 1000 < lr.G1 && x * 1000 >= bhRvMin()).map(([x, nm]) => [x, nm]);
     if (!all && !opts2.some(([x]) => x === s)) opts2.push([s, bhSpanName(s)]), opts2.sort((a, b) => a[0] - b[0]);
-    const spans = opts2.map(([x, nm]) => `<option value="${x}">${nm}</option>`).join('') + `<option value="-1">All · ${lrFmtDur(lr.A1)}</option>`;
+    const spans = opts2.map(([x, nm]) => `<option value="${x}">${nm}</option>`).join('') + `<option value="-1">All · ${lrFmtDur(lr.G1)}</option>`;
     if (sp.dataset.html !== spans) { sp.dataset.html = spans; sp.innerHTML = spans; }
     sp.value = all ? '-1' : String(s);
     if (now.textContent !== 'All') now.textContent = 'All';
@@ -33481,7 +33671,7 @@ function bhHoverEnd() {
 // or a seek in the strip take the moment again; its x closes it). true = there
 // was something to let go
 function bhCloseMoment() {
-  const had = !!(bhPin || bhView || bhPinKey || (bhRpOpen() && bhRpHold));
+  const had = !!(bhPin || bhView || bhPinKey || (bhRpOpen() && bhRpHold) || bhRpAnchor);
   bhPin = null;
   bhPinKey = null;
   bhAtPinQ = null;
@@ -33489,7 +33679,7 @@ function bhCloseMoment() {
   bhHoverView = null;
   bhAtWant = null;
   clearTimeout(bhAtT);
-  bhRpAnchor = null;
+  bhRpLeave();   // (pointing at the replay's graph: the playhead back where it was, playing on if it played)
   bhRpHold = false;
   bhApplyView();
   return had;
@@ -33577,8 +33767,8 @@ async function bhReplay(refresh) {
   let [t0, t1] = bhRange();
   if (sub) {   // (the replay's timeline back to the recording's clock: s)
     const R = bhRvGet();
-    t0 = lrTimeOf(Math.max(0, R.a1 - R.span)) / 1000;
-    t1 = lrTimeOf(Math.min(lr.A1, R.a1)) / 1000;
+    t0 = lrTOfG(Math.max(0, R.a1 - R.span)) / 1000;
+    t1 = lrTOfG(Math.min(lr.G1, R.a1)) / 1000;
   }
   const src = {kind: 'hist', vfo: v, track: vs.track, mhz: +vs.mhz};
   if (refresh && bhRpOpen()) { t0 = lr.src.t0; t1 = bhNow(); src.keepT = lr.t; src.play = lr.playing; }
@@ -33657,8 +33847,8 @@ function bhOnReplay() {
 // VFO): inside the replay the playhead goes there (playing pauses); true = taken
 function bhRpPoint(t, axis) {
   if (!bhRpView()) return false;
-  const a = axis ? t * 1000 : lrAxisOf(t * 1000);
-  if (axis ? a < -1000 || a > lr.A1 + 1000 : t * 1000 < lr.o.t[0] - 1000 || t * 1000 > lr.o.t[lr.n - 1] + 1000) return true;   // outside the replay: the playhead stays
+  const g = axis ? t * 1000 : 0, a = axis ? lrAxisOf(lrTOfG(g)) : lrAxisOf(t * 1000);   // (the graph: its axis -> the time -> the playback axis)
+  if (axis ? g < -1000 || g > lr.G1 + 1000 : t * 1000 < lr.o.t[0] - 1000 || t * 1000 > lr.o.t[lr.n - 1] + 1000) return true;   // outside the replay: the playhead stays
   if (!bhRpAnchor) { bhRpAnchor = {a: lr.a, playing: lr.playing}; lrPlay(false); }
   if (bhRpOpen()) bhRpHold = true;
   bhRvNoFollow = true;   // (the graph moves the playhead: the graph's view stays)
@@ -33847,7 +34037,7 @@ function bhWheel(e) {
     if (e.shiftKey) bhRvSet((t1 - (e.deltaY || e.deltaX) * unit / mh * span) * 1000, span * 1000);
     else {
       const f = Math.exp(Math.max(-0.7, Math.min(0.7, e.deltaY * unit * Math.log(1.25) / 100)));
-      const ns = Math.max(bhRvMin(), Math.min(lr.A1, span * 1000 * f));
+      const ns = Math.max(bhRvMin(), Math.min(lr.G1, span * 1000 * f));
       const frac = (Math.min(Math.max(p.y, p.g.y0), p.g.y1) - p.g.y0) / mh;
       bhRvSet(p.t * 1000 + frac * ns, ns);
     }
@@ -33937,6 +34127,10 @@ function bhWfUp(e) {
   h.addEventListener('pointercancel', bhCancel);
   h.addEventListener('pointerleave', () => { if (!bhPress && !bhGrab) bhHoverEnd(); });
   h.addEventListener('wheel', bhWheel, {passive: false});
+  // the replay's keys on the graph (the review's finding 3: a press on the graph took no focus -
+  // its pointerdown is prevented - so Space went to a button focused before): a press focuses it
+  h.addEventListener('pointerdown', () => { if (bhRpView() && document.activeElement !== h) h.focus({preventScroll: true}); });
+  h.addEventListener('keydown', e => { if (bhRpView()) lrKey(e); });
   w.addEventListener('pointerdown', bhWfDown);
   w.addEventListener('pointermove', bhWfMove);
   w.addEventListener('pointerup', bhWfUp);
