@@ -1691,3 +1691,10 @@ tree (every plugin, heimdall too), every suite rerun:
   then on both trees (merged 3 of 9, 7fc35bb 1 of 8): B's bearing in the
   fake scene strays to 195 / 208 / 210; the display equalled the row each
   time.
+- Then main 70262fe (Signal ID: the classifier service, the Bands bar over
+  every spectrum) merged too - one conflict, the file list in
+  `kraken_doa_v2/CLAUDE.md` (both kept). The build with every plugin,
+  the store's contract and the page's `run_all.sh` again, `t_esc` against
+  main's page at 70262fe and both compatibility directions with it: as
+  above; the history graph's size unchanged (293 x 214 px at 1600 x 1100,
+  3.47 s a pixel row over 600 s).
