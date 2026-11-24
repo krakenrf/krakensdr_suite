@@ -840,7 +840,17 @@ old DoA Recording box, or nothing).
     same way from the replay's rows - one picture for every replay, the one
     the replay plays; a thinned replay shows its kept rows (the caption says
     "every 3rd row"); the recording's own graph (every stored second) comes
-    back with Close.
+    back with Close. Speed (W11): a graph row is a half-open stretch of the
+    timeline (a row on an edge belongs to one graph row); a replay of more
+    than 2,000 rows gets a coarse table - its signal's rows summed per `Bw`
+    (~1/2048 of the replay, a whole number of the step), made in ~10 ms
+    slices after the signal is picked (`bhRpBaseWork`); a view of rows at
+    least `Bw` long is summed from it, a shorter one from the rows; while
+    the table is still being made a long view takes every k-th row's lobe
+    (at most 20,000) and is drawn again from the table when it is done.
+    Rebuilding from rows is throttled while the view moves (at most every
+    4 x its cost, the one before drawn at its own times meanwhile).
+    Measured in the test history.
   - The caption says what the graph shows (`bhCap`): "History · D0 ·
     compass bearings · 12:00 – now" (the recording) or, amber with the
     replay icon, "Replay · 433.0500 MHz · D0 · compass bearings · 24 Nov

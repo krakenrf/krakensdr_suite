@@ -32456,8 +32456,51 @@ function bhRpGx() {
   let ks = 0;
   for (let j = 0; j < 360; j++) { const d = Math.min(j, 360 - j); ker[j] = Math.exp(-d * d / 18); ks += ker[j]; }
   for (let j = 0; j < 360; j++) ker[j] /= ks;
-  lr.gx = {ax, rot, w, step, north, ker, H: null, key: ''};
+  // the coarse table (a big replay zoomed out): the rows summed per Bw of the timeline (~2048 of them
+  // over the replay), made in slices of ~10 ms after the signal is picked (bhRpBaseWork) - a view of
+  // rows at least Bw long is then summed from it (a few ms) instead of from every row (a 115,000-row
+  // replay: ~190 ms a view, a long task at every zoom step)
+  const Bw = step * Math.max(1, Math.ceil(Math.max(1, lr.A1) / (step * 2048)));
+  const nb = Math.floor(Math.max(1, lr.A1) / Bw) + 1;
+  lr.gx = {ax, rot, w, step, north, ker, H: null, key: '', Bw, nb, base: null, baseK: 0, baseT: 0};
+  if (n > 2000) {   // (a small replay: from its rows every time - cheaper than the table)
+    lr.gx.base = {cell: new Float32Array(nb * 360), mon: new Uint8Array(nb), on: new Uint8Array(nb), done: false};
+    const AX = lr.ax;
+    for (let i = 0; i < lr.n; i++) lr.gx.base.mon[Math.floor(AX[i] / Bw)] = 255;
+    lr.gx.baseT = setTimeout(() => bhRpBaseWork(lr.gx), 0);
+  }
   return lr.gx;
+}
+// one row's lobe (or a bearing-only row's narrow lobe) added to a row of 360 cells at c
+function bhRpAdd(G, k, cell, c) {
+  const o = lr.o, i = lr.idx[k], R = G.rot[k], wk = G.w[k];
+  if (R < 0 || !(wk > 0)) return;   // (no heading in a compass graph; weight 0)
+  if (o.lob[i] >= 0) {
+    const b = o.lob[i] * 360, L = o.lobes;
+    // array index j -> compass bearing (R - j) mod 360 (zeros skipped: ~2x faster on sharp lobes)
+    for (let j = 0; j <= R; j++) { const v = L[b + j]; if (v) cell[c + R - j] += wk * v; }
+    for (let j = R + 1; j < 360; j++) { const v = L[b + j]; if (v) cell[c + R - j + 360] += wk * v; }
+  } else {
+    const B = G.north ? o.brg[i] : (Number.isFinite(o.rel[i]) ? o.rel[i] : NaN);
+    if (!Number.isFinite(B)) return;
+    const s = Math.round(B) % 360, K = G.ker;
+    for (let j = 0; j < 360; j++) cell[c + (s + j) % 360] += wk * K[j];
+  }
+}
+function bhRpBaseWork(G) {
+  if (!lr || lr.gx !== G || !G.base || G.base.done) return;
+  const B = G.base, ax = G.ax, t = performance.now();
+  while (G.baseK < ax.length && performance.now() - t < 10) {
+    for (let e = Math.min(ax.length, G.baseK + 256); G.baseK < e; G.baseK++) {
+      const q = Math.floor(ax[G.baseK] / G.Bw);
+      B.on[q] = 255;
+      bhRpAdd(G, G.baseK, B.cell, q * 360);
+    }
+  }
+  if (G.baseK < ax.length) { G.baseT = setTimeout(() => bhRpBaseWork(G), 0); return; }
+  B.done = true;
+  G.H = null; G.key = '';   // (the next draw from the table)
+  bhDrawSoon();
 }
 // The histogram of the replay's rows for the graph's view (t0 / t1: its timeline in s; px:
 // the plot's pixel rows) in the receiver's histogram's form (bhOnBinary: cells log-scaled
@@ -32465,52 +32508,67 @@ function bhRpGx() {
 // row length (stable while the view moves); at most one per pixel row and never shorter than
 // the replay's step. mon: any row of the log there (the log ran: else hatched, a pause or
 // nothing logged); on: a row of this signal there.
-function bhRpBins(t0, t1, px, step) {
+// Rows are half-open stretches of the timeline [e0 + j bin, e0 + (j + 1) bin), j from the bottom
+// (row rows - 1 - j from the top), e1 past the view's end, so a replay row exactly on an edge
+// belongs to one row only - the coarse table's convention.
+function bhRpBins(t0, t1, px, step, Bw) {
   const a0 = t0 * 1000, a1 = t1 * 1000, raw = (a1 - a0) / Math.max(1, px);
-  const bin = step * Math.max(1, Math.ceil(raw / step));
-  const e1 = Math.ceil(a1 / bin) * bin, rows = Math.max(1, Math.ceil((e1 - a0) / bin));
+  // (rows at least the coarse table's Bw long are whole numbers of it: summed from the table)
+  const u = Bw && raw >= Bw ? Bw : step;
+  const bin = u * Math.max(1, Math.ceil(raw / u));
+  const e1 = (Math.floor(a1 / bin) + 1) * bin, rows = Math.max(1, Math.ceil((e1 - a0) / bin));
   return {bin, rows, e0: e1 - rows * bin, e1};
 }
 function bhRpHist(t0, t1, px) {
-  const G = bhRpGx(), q = bhRpBins(t0, t1, px, G.step);
-  const key = [lr.sel, q.e0, q.e1, q.rows].join('|');
+  const G = bhRpGx(), B = G.base && G.base.done ? G.base : null, q = bhRpBins(t0, t1, px, G.step, B ? G.Bw : 0);
+  const key = [lr.sel, q.e0, q.e1, q.rows, B ? 'b' : ''].join('|');
   if (G.H && G.key === key) return G.H;
   const T0 = performance.now();
-  // (a big replay zoomed out takes tens of ms: while the view moves - a drag, the wheel, playing -
-  // it is made again at most every 4 x that, the one before drawn at its own times meanwhile, as
-  // the recording's graph does with the receiver's answers)
+  // (a big replay zoomed out takes tens of ms from its rows: while the view moves - a drag, the
+  // wheel, playing - it is made again at most every 4 x that, the one before drawn at its own times
+  // meanwhile, as the recording's graph does with the receiver's answers)
   if (G.H && G.H.ms > 12 && T0 - G.at < 4 * G.H.ms) {
     clearTimeout(G.redo);
     G.redo = setTimeout(bhDrawSoon, 4 * G.H.ms - (T0 - G.at) + 5);
     return G.H;
   }
-  const o = lr.o, idx = lr.idx, rows = q.rows, bin = q.bin, cols = 360;
+  const rows = q.rows, bin = q.bin, cols = 360;
   const cell = new Float32Array(rows * cols), mon = new Uint8Array(rows), on = new Uint8Array(rows);
-  const rowOf = a => Math.min(rows - 1, Math.max(0, Math.floor((q.e1 - a) / bin)));
-  // every row of the log in the view: the log ran there
-  const AX = lr.ax;
-  let lo = 0, hi = lr.n;
-  while (lo < hi) { const m = (lo + hi) >> 1; if (AX[m] < q.e0) lo = m + 1; else hi = m; }
-  for (let i = lo; i < lr.n && AX[i] <= q.e1; i++) mon[rowOf(AX[i])] = 255;
-  // this signal's rows: their lobes
-  const ax = G.ax;
-  lo = 0; hi = ax.length;
-  while (lo < hi) { const m = (lo + hi) >> 1; if (ax[m] < q.e0) lo = m + 1; else hi = m; }
-  for (let k = lo; k < ax.length && ax[k] <= q.e1; k++) {
-    const r = rowOf(ax[k]), i = idx[k], R = G.rot[k], wk = G.w[k];
-    on[r] = 255;
-    if (R < 0 || !(wk > 0)) continue;   // (no heading in a compass graph; weight 0)
-    const c = r * cols;
-    if (o.lob[i] >= 0) {
-      const b = o.lob[i] * 360, L = o.lobes;
-      // array index j -> compass bearing (R - j) mod 360
-      for (let j = 0; j <= R; j++) cell[c + R - j] += wk * L[b + j];
-      for (let j = R + 1; j < 360; j++) cell[c + R - j + 360] += wk * L[b + j];
-    } else {
-      const B = G.north ? o.brg[i] : (Number.isFinite(o.rel[i]) ? o.rel[i] : NaN);
-      if (!Number.isFinite(B)) continue;
-      const s = Math.round(B) % 360, K = G.ker;
-      for (let j = 0; j < 360; j++) cell[c + (s + j) % 360] += wk * K[j];
+  const rowOf = a => rows - 1 - Math.min(rows - 1, Math.max(0, Math.floor((a - q.e0) / bin)));
+  if (B && bin >= G.Bw && bin % G.Bw === 0) {
+    // from the coarse table: each row the sum of its bin / Bw stretches
+    const m = bin / G.Bw, q0 = q.e0 / G.Bw;
+    for (let j = 0; j < rows; j++) {
+      const r = rows - 1 - j, c = r * cols;
+      for (let s = 0; s < m; s++) {
+        const qq = q0 + j * m + s;
+        if (qq < 0 || qq >= G.nb) continue;
+        if (B.mon[qq]) mon[r] = 255;
+        if (!B.on[qq]) continue;
+        on[r] = 255;
+        const bc = qq * 360;
+        for (let k = 0; k < 360; k++) cell[c + k] += B.cell[bc + k];
+      }
+    }
+  } else {
+    // every row of the log in the view: the log ran there
+    const AX = lr.ax;
+    let lo = 0, hi = lr.n;
+    while (lo < hi) { const mm = (lo + hi) >> 1; if (AX[mm] < q.e0) lo = mm + 1; else hi = mm; }
+    for (let i = lo; i < lr.n && AX[i] < q.e1; i++) mon[rowOf(AX[i])] = 255;
+    // this signal's rows: their lobes
+    const ax = G.ax;
+    lo = 0; hi = ax.length;
+    while (lo < hi) { const mm = (lo + hi) >> 1; if (ax[mm] < q.e0) lo = mm + 1; else hi = mm; }
+    // (the coarse table still being made and many rows shown: every k-th row's lobe for now -
+    // drawn again from the table when it is done; a short view is always every row)
+    let hiK = lo;
+    while (hiK < ax.length && ax[hiK] < q.e1) hiK++;
+    const every = G.base && !G.base.done ? Math.max(1, Math.ceil((hiK - lo) / 20000)) : 1;
+    for (let k = lo; k < hiK; k++) {
+      const r = rowOf(ax[k]);
+      on[r] = 255;
+      if ((k - lo) % every === 0) bhRpAdd(G, k, cell, r * cols);
     }
   }
   let vmax = 0;
