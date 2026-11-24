@@ -271,9 +271,9 @@ Per connection (answered to that connection only, not through the settings sync)
 
 | Command | Answer |
 |---|---|
-| `BRG_HIST_Q:<req>:<vfo>:<t0>:<t1>:<rows>` | Binary type `10` sub `1`: the time x bearing histogram of `[t0, t1)`, `rows` (1-2000) time bins x 360 bearing bins. |
+| `BRG_HIST_Q:<req>:<vfo>:<t0>:<t1>:<rows>` | Binary type `12` sub `1` (10 and 11 are sweep mode's): the time x bearing histogram of `[t0, t1)`, `rows` (1-2000) time bins x 360 bearing bins. |
 | `BRG_HIST_AT:<req>:<vfo>:<t0>:<t1>:<bearing\|-1>` | `{"brg_hist_at":{req, vfo, found, t, mhz, nf, conf, peak, north, static, hdg_ok, hdg, lat, lon, snr, lobe}}`: the stored second in `[t0, t1]` whose lobe is strongest at the bearing (-1: the one nearest the middle); `lobe` = base64 of 360 u8 (north frame, 1 deg bins, linear min..max). |
-| `BRG_HIST_LIVE:<vfo\|-1>` | Binary type `10` sub `2`, one per MUSIC frame of that VFO (first the last <= 600 kept), until `-1`. |
+| `BRG_HIST_LIVE:<vfo\|-1>` | Binary type `12` sub `2`, one per MUSIC frame of that VFO (first the last <= 600 kept), until `-1`. |
 
 ### Beamforming
 | Command | Meaning |
