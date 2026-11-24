@@ -1093,7 +1093,7 @@ body.rp-both .rp-vsplit:hover, body.rp-both .rp-vsplit.dragging {background:var(
 #lr-more .ic {transform:rotate(180deg)}
 /* the compact form (lrUi.ctl / a short window: lrPanelFit) - one line with what scrubbing needs and a
    thin timeline; More shows the rest */
-.lr-strip.compact {padding:3px 6px}
+.lr-strip.compact {padding:2px 6px}
 .lr-strip.compact .lr-main {flex-wrap:nowrap}
 .lr-strip.compact .lr-l1, .lr-strip.compact .lr-l2, .lr-strip.compact .lr-tp {display:contents}
 .lr-strip.compact .lr-fmt, .lr-strip.compact .lr-fit, .lr-strip.compact .lr-pos, .lr-strip.compact .lr-lay,
@@ -3573,7 +3573,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
             </div>
             <div class="bh-pane">
               <div class="bh-cap" id="bh-wf-cap" title="Every MUSIC frame of the VFO, newest at the top. Point at a row: that frame's lobe; click: keep it">Live</div>
-              <canvas id="bh-wf"></canvas>
+              <canvas id="bh-wf" tabindex="-1" aria-label="Live bearing waterfall"></canvas>
             </div>
             <div class="bh-pane bh-pane-h">
               <div class="bh-cap fx" id="bh-h-cap" title="Bearing (across) over time (down, newest at the top), weighted by the DoA confidence. Point: that moment; click: keep it; wheel: zoom; right or middle button drag: earlier / later"><span class="t">History</span></div>
@@ -30036,7 +30036,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
       if (lrUi.ctl === 'auto') compact = !(sFull <= spare && plotAt(sFull, sFull) >= BH_PLOT_MIN);
       let s = compact ? sComp : sFull;
       extra = Math.min(s, spare);
-      if (lrUi.ctl === 'full' && plotAt(extra, s) < BH_PLOT_MIN) extra = Math.max(extra, s - (plotAt(0, s) - BH_PLOT_MIN));   // (full chosen: room made for it)
+      if (lrUi.ctl === 'full') extra = s;   // (full chosen with More: room made for it - the graph keeps its height, the card gives it)
       const cap = Math.max(0, window.innerHeight * 0.75 - base);
       if (plotAt(Math.min(extra, cap), s) < BH_PLOT_MIN && !compact) { compact = true; s = sComp; extra = Math.min(s, spare); }
       if (plotAt(extra, s) < BH_PLOT_MIN) extra = extra + (BH_PLOT_MIN - plotAt(extra, s));
@@ -34129,8 +34129,11 @@ function bhWfUp(e) {
   h.addEventListener('wheel', bhWheel, {passive: false});
   // the replay's keys on the graph (the review's finding 3: a press on the graph took no focus -
   // its pointerdown is prevented - so Space went to a button focused before): a press focuses it
-  h.addEventListener('pointerdown', () => { if (bhRpView() && document.activeElement !== h) h.focus({preventScroll: true}); });
-  h.addEventListener('keydown', e => { if (bhRpView()) lrKey(e); });
+  // (the live plot the same: it moves a history replay of its VFO - and its press is prevented too)
+  for (const cv of [h, w]) {
+    cv.addEventListener('pointerdown', () => { if (bhRpView() && document.activeElement !== cv) cv.focus({preventScroll: true}); });
+    cv.addEventListener('keydown', e => { if (bhRpView()) lrKey(e); });
+  }
   w.addEventListener('pointerdown', bhWfDown);
   w.addEventListener('pointermove', bhWfMove);
   w.addEventListener('pointerup', bhWfUp);
