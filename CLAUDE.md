@@ -197,8 +197,9 @@ the end of `kraken_doa_v2/CLAUDE.md`). Decoders also have
   `log-replay.md`, `drive-mode.md` (DF from a vehicle: the map
   full-window, one big bearing, big buttons, a Day look),
   `bearing-history.md` (= the DoA recording, always on: bearing
-  waterfall, long-term histogram as the timeline, exports, the replay of
-  a span)
+  waterfall, long-term histogram as the timeline, exports; the Bearings
+  window is also every replay's home - its controls, the replay's bearings
+  in the graph as its timeline)
 - Recording and playback: `recorder.md` (`SIGMF.md`), `debug-playback.md`,
   `decoder-log.md`, `voice-to-text.md`
 - Other: `ai-assistant.md`, `web-mapper.md`, `array-calibration.md`

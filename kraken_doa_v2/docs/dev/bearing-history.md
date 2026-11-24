@@ -528,13 +528,21 @@ old DoA Recording box, or nothing).
 - A script that exercises (a)-(c) against a TEST build: the job's scratch
   `store/contract.sh` (2026-11-22).
 
-## The page ("Bearings" in the panel under the waterfall, coherent mode)
+## The page ("Bearings" in the panel under the waterfall, every mode)
 
 - Where it lives (since the merge with main's redesign, 2026-11-22): the
   panel under the waterfall shows one feature at a time - the decoders, the
   transcripts or the bearings - and the rail opens each: Decoders,
-  Transcription, **Bearings** (`#rail-brg`, `coh-only`, icon `bhist`: a
-  framed plot with a wandering line - a bearing over time). The rail button
+  Transcription, **Bearings** (`#rail-brg`, icon `bhist`: a
+  framed plot with a wandering line - a bearing over time). Since
+  2026-11-24 it is the replay's home too (below, "The replay in the
+  window"), so it is in every operating mode and against any receiver (it
+  was `coh-only` until then): outside coherent mode the live plot says "Live
+  bearings need the coherent mode" and the graph "Bearing history needs the
+  coherent mode" (+ "A DoA log can be replayed here: Open, or drop it on
+  this window"); against a receiver without the history (main's, an older
+  one) "No live bearings (older kraken_doa?)" / "No bearing history (older
+  kraken_doa?)" - a file replays all the same. The rail button
   toggles the panel like its neighbours (`railPanel('brg')`, `infoKind()`;
   `railSync` lights it). With the bearings shown the panel's top line is
   the name "Bearings" (`.info-title`, as Transcription's) with a `?`
@@ -550,7 +558,8 @@ old DoA Recording box, or nothing).
   the mouse wheel over the histogram zooms around the pointer, a right /
   middle button drag moves it in time), Earlier / Later (`chev-l` /
   `chev-r` icon buttons), Now (follow the present: asked again every 5 s;
-  lit while following); Scale (Span / Per row); **Replay** (below) and the
+  lit while following); Scale (Span / Per row); **Replay** (below) and
+  **Open** (`#bh-open`, the folder icon: a DoA log file, `lrOpenDialog`); the
   Peak line switch; then two notes (`.bh-box`): the moment shown (its time -
   with the pin icon when it is the pinned one, the replay icon when it is a
   replay's playhead -, a Live button with the close icon, VFO, MHz,
@@ -564,7 +573,8 @@ old DoA Recording box, or nothing).
 - Every control has one home (2026-11-22, stage 2): the DoA Recording box
   (below) holds the recording's settings and its files - Record on / off,
   the size limit, the row interval, Export, the list; the panel holds the
-  views (VFO, span, scale, peak line), the moment, Replay and the one
+  views (VFO, span, scale, peak line), the moment, Replay, Open, a replay's
+  controls (since 2026-11-24, the map's strip until then) and the one
   destructive act on one frequency's history (Delete). Until then the panel
   had its own Record switch and the editable size limit (stage 1: "Stored X
   of [limit] MB").
@@ -728,15 +738,21 @@ old DoA Recording box, or nothing).
   track; one VFO only - every VFO's rows are the box's Export + Replay),
   fetched as SQLite from `GET bearing_history/export` with `max=120000`
   (`BH_RP_MAX_ROWS`) and the header `X-Kraken-Export: 1` (`BH_EXPORT_HDR` /
-  `bhExportHeaders()`, the one place; + the token) and handed to the map's
-  replay (`lrLoadBuffer(name, buf, null, src)`, *log-replay.md*): the strip
-  says "History D0 433.0500 MHz", "from the DoA recording · <span> · N
-  rows" (+ "every 3rd row: a long span" when thinned). A refusal is said in
+  `bhExportHeaders()`, the one place; + the token) and handed to the
+  replay (`lrLoadBuffer(name, buf, null, src)`, *log-replay.md*): its
+  controls under the graph say "History D0 433.0500 MHz", "from the DoA recording · <span> · N
+  rows" (+ "every 3rd row: a long span" when thinned). With a replay of the
+  recording shown, Replay fetches the part of it the graph shows (its
+  timeline back to the recording's clock, `lrTimeOf`) of that replay's track,
+  all its rows - zoom the graph into a thinned replay, press Replay, and the
+  detail comes; with a file shown Replay is off (`aria-disabled`, its title:
+  "A DoA log's replay is shown - close it ... to replay the DoA recording").
+  A refusal is said in
   words (`bhExportWhy`: 401 the token, 403 refused, 404 nothing recorded,
   410 the size limit deleted it, 413 too many rows, 429 / 503 busy, 507
   the disk). The recording goes on meanwhile (measured below).
   - A span that reaches the present (Now lit, or its end within 5 s of now)
-    is marked so (`src.now`, "– now (19:17:28)") and the strip gets a
+    is marked so (`src.now`, "– now (19:17:28)") and its controls get a
     refresh button (`#lr-newer`): the span from its start to now again, the
     playhead and play state kept (`src.keepT`) - the rows recorded since
     come in on request; nothing reloads by itself (a replay that changes
@@ -756,30 +772,144 @@ old DoA Recording box, or nothing).
     next kept one: `lr.hold` = 2.5 x the median spacing of its rows, at
     least `LR_HOLD` (30 s) - at k 87 (a day at 1 s with max 1000, a TEST
     page) 217.5 s, and no playhead position of 200 without a row.
-  - The graph is the replay's timeline (D6): while a history replay of the
-    panel's frequency is open, its playhead is THE moment - the DoA display
+  - The graph is the replay's timeline (D6; since 2026-11-24 for every
+    replay, below): while a history replay is open, its playhead is THE
+    moment of its VFO - the DoA display
     shows the replay's row at the playhead (its logged spectrum, `bhRpMoment`,
     the tag with the replay icon), the map shows the replay (the amber
     moment lobe of `bhMapDraw` gives way to it), the graph draws the
     playhead (amber with a black edge and a marker in the gutter, a ring at
     the row's bearing; `bhRpHead`) and the replay's span as an amber bar
     left of the activity strip. Pointing at the graph (or at the live
-    waterfall) inside the replay's span moves the playhead there (playing
+    waterfall of the replay's VFO and track) moves the playhead there (playing
     pauses), a click or the end of a drag leaves it there (and plays on if
-    it played), leaving puts it back; outside the span only the pointer's
-    line shows. Play, the strip's timeline, ← → and a click on the track
+    it played), leaving puts it back. Play, the controls' timeline, ← → and a click on the track
     move it and the graph follows (`bhOnReplay`, called by the replay). Esc,
     the DoA tag, the note's Live: the DoA display is live again - the replay
-    stays loaded and on the map (a fetched span is expensive to lose by
-    accident: the review's finding 2); Play, a seek in the strip, a click on
-    the track or pointing at the graph take the moment again; the strip's x
-    closes it. A file replay is not touched by any of this; a history replay
-    of another frequency than the panel's leaves the graph as it is (the
-    pointer on that graph shows its own moments, even while the replay
-    plays).
+    stays loaded (a fetched span is expensive to lose by
+    accident: the review's finding 2); Play, a seek, a click on
+    the track or pointing at the graph take the moment again; Close (under
+    the graph) closes it. A file's replay never takes a DoA display (its
+    signal is not a VFO's); the live plot of another VFO than the replay's
+    shows its own moments, even while the replay plays.
   - Compatibility: a receiver without the history's rows (no `interval_ms`
     in `brg_hist`, or no `brg_hist` - main's) gets no question: Replay is
     disabled, the box shows the old Start / Stop logger.
+- The replay in the window (the bearings-window job, 2026-11-24; the user:
+  "When we load a replay file, we should also display the bearing history
+  in the bearing history window. [...] I think we should move the entire
+  replay controls into the Bearings window too, just under the bearing
+  history. This window will be used to scrub through the timeline and
+  control the replays."):
+  - The controls: everything of the map's replay strip (`#map-lr` until
+    then) is now `#lr-strip` in `#info-body-brg`, across the window under
+    the plots' row (`.bh-top`): what is loaded + the signal select, Open /
+    refresh / fit (the drive on the map; turns the drawings on) / **Close**
+    (labelled: the way back to the recording), transport, speed, clock, the
+    map's layer buttons (Track, Lines, Lobe, Heat, ±range, Power, Follow),
+    the horizontal timeline, the moment's row and the heat map's line. The
+    first row stays one line (`.lr-r1`: the texts give way). Nothing of it
+    is on the map any more, which keeps only the replay's drawings; the CSS
+    that lifted the map's panels above the strip (`.map-pane.lr-open`,
+    `--lr-h`) is gone, and Follow / fit centre the map itself. Shown while
+    the window shows the bearings and a replay is loaded, being read /
+    fetched / failed, or asked for (Layers -> Replay with nothing loaded:
+    "Open a DoA log… or drop it here or on the map"; `lrStripWanted`).
+  - Height (`lrPanelFit`, W10): the panel under the waterfall grows by the
+    controls' height while they show and gives it back when they go (the
+    user's own panel height - dragged, `kraken_info_panel_h` - is what is
+    left without them: the drag stores it without `infoLrExtra`), at most to
+    75 % of the window, as a drag. So the graph keeps the height it had and
+    the spectrum / waterfall give the room. Measured in the test history.
+  - What the graph shows (W2): with a replay loaded the history graph shows
+    THAT replay - a file or a span of the recording - for its signal
+    (`lr.sel`), made in the page from the replay's rows (`bhRpGx` once per
+    signal, `bhRpHist` per view), in the graph's own form and look (the
+    histogram's fields as `bhOnBinary` makes them, drawn by `bhDrawHist`):
+    each row's lobe turned to compass bearings by its heading (array angles
+    when most of the signal's rows have none - "array angles (no heading)"
+    in the caption), weighted by its confidence over its lobe's area (as the
+    receiver weighs a second; no confidence in the log: equal), summed per
+    graph row, cells `255 log(1 + 4 v) / log(1 + 4 vmax)`; a row without a
+    spectrum (6 / 8 field logs) is a narrow lobe at its bearing (sigma 3
+    deg). The activity strip: green = rows of this signal there, dark = the
+    log ran (rows of other signals), hatched = nothing logged (a pause). The
+    peak line: each graph row's argmax of its sums before rounding (a broad
+    weak lobe rounds to a plateau). The bearings strip, colour scales, Peak
+    line switch: as for the recording. A span of the recording is drawn the
+    same way from the replay's rows - one picture for every replay, the one
+    the replay plays; a thinned replay shows its kept rows (the caption says
+    "every 3rd row"); the recording's own graph (every stored second) comes
+    back with Close.
+  - The caption says what the graph shows (`bhCap`): "History · D0 ·
+    compass bearings · 12:00 – now" (the recording) or, amber with the
+    replay icon, "Replay · 433.0500 MHz · D0 · compass bearings · 24 Nov
+    17:27:23 – 17:32:03" (its signal, the span shown, "· every 3rd row");
+    its title explains either.
+  - The time axis (W3): the replay's own timeline (`lr.a`, `lrAxisOf` /
+    `lrTimeOf`: pauses longer than `LR_GAP` 60 s take `LR_GAPC` 4 s - a
+    thinned history replay's pauses are longer than 2.5 x its median row
+    spacing, `lr.gap`; before, every row of a k-87 replay had been a stretch
+    of its own), newest at the top: the strip's horizontal timeline turned
+    upright, so the two agree by construction. The labels are the times
+    inside each stretch on the local grid (`bhRpTicks`, the replay's own
+    clock as the strip shows it); each shortened pause is a dashed line
+    across the plot with its length - "+2 h 30 min", "+3.8 years · 22 Jul
+    2026" (the date when the day changes). A stray row years away is 4 s
+    further up, marked so - the drive fills the graph.
+  - The view (`bhRv`, globals block: `{a1, span}` on the timeline; null =
+    all of it): All on loading; the wheel zooms around the pointer, Shift +
+    wheel / the right or middle button drag / two fingers move it, kept
+    inside the replay; the span select lists the shorter spans + "All ·
+    h:mm:ss", Earlier / Later move by half the span, and Now becomes All
+    (lit while all of it shows). The shortest view: 10 s or 4 graph rows. A
+    graph row is never shorter than the 90th percentile of the signal's row
+    spacing (`gx.step`), so zoomed in a row is several pixels tall and the
+    image has no empty lines. The strip's timeline marks the part the graph
+    shows (a light band, `lrTlView`). The recording's view (`bhUi`) is left
+    as it was and comes back with Close.
+  - Seeking on the graph (W3): pointing moves the playhead to the pointed
+    place (playing pauses), leaving puts it back, a click or the end of a
+    left drag leaves it there (playing on if it played) - for every replay;
+    the DoA display is taken only by a history replay (above). While playing
+    the view follows when the playhead leaves it (the next stretch; it stays
+    near the bottom); a seek from elsewhere (the strip's timeline, a key,
+    the map's track) centres the view on it (`bhRvKeep`, `bhRvFollow`); the
+    graph's own seeks never move the view (`bhRvNoFollow`). A pause draws
+    the map and the graph at the exact place (they draw at ~30 fps).
+  - Opening (W6): every way opens the window with the replay - Open (the
+    window), a drop on the window (`lrDropInit` on `#info-body-brg`) or on
+    the map, the DoA Recording box's Replay, Replay (the window), the
+    controls' folder, and **Layers -> Replay**, which now means "the
+    replay's drawings on the map": on = drawn and the window opens on the
+    controls (with nothing loaded they offer to open a log); off = nothing
+    of it on the map - it stays loaded in the window, a history replay
+    keeps its hold, a fetch goes on (and loads off the map). A replay
+    loaded turns the drawings on, except one fetched while they were
+    switched off. A history replay whose fetch ends while the window is
+    closed loads without opening it (`src.quietWin`), as one whose map was
+    hidden does not bring the map back (`src.quiet`). Loading clears the
+    recording's pin and pointer (moments of a graph no longer shown).
+  - The window closed with a replay loaded (or the panel on Decoders /
+    Transcription): nothing is unloaded; the rail's Bearings carries the
+    replay's mark (`#rail-brg-n`, the replay icon in the warning amber;
+    `railSync`; in the phone's drawer the same button) - one press back to
+    the controls; its drawings stay on the map. It plays on while the map
+    shows its drawings or the window shows it, and pauses when nothing does
+    (`lrSeen`; drive mode counts its map, not the hidden window).
+  - Keys in the controls (`lrKey` on `#lr-strip`): Space / k, ← →, Home /
+    End, as on the map before. Esc: Bearings' (`bhEscKey`), unchanged.
+  - The live waterfall stays the receiver's live frames (W4), of the VFO in
+    the select; while a replay is shown the select's title says it is the
+    live plot's and the graph shows the replay (its signal is picked under
+    the graph).
+  - Drive mode: as on main - the map full-window with the replay's
+    drawings if they are on, playing on; the controls were never visible in
+    drive mode (the map's children were hidden) and the window is under it.
+  - Not built (suggested): the scrubbed lobe of a file's replay inside the
+    window (a small polar plot in the side column's moment note) - today
+    the moment's lobe is on the map around the vehicle and the controls'
+    text row describes it.
 - The state's lifetime (the review of 2026-11-22: the panel did not follow
   the selected VFO, a pin outlived its VFO and a retune, Esc of a dialog
   unloaded a replay, a cancelled fetch loaded later). Everything the panel
@@ -793,10 +923,27 @@ old DoA Recording box, or nothing).
   and `bhApplyView()` picks the one moment shown: the pointer on a history
   replay's plot -> the playhead; the pointer's moment; the pin; a held
   replay's playhead; else live. Each transition, what follows it, and its
-  test (scratch `t_trans.py`, real clicks / keys; all pass):
+  test (scratch `t_trans.py`, real clicks / keys; all pass; redone
+  2026-11-24 for the replay in the window - the states: a replay loaded or
+  not, a file or a span of the recording, its drawings on the map or not,
+  the window open or closed - `t_trans2.py`, 41 checks, all pass; the row
+  names R1 ... are its checks'):
 
   | Transition | After it |
   |---|---|
+  | A file opened - Open, a drop on the window or the map, the box's Replay, the controls' folder, Layers -> Replay then Open (R1f) | The window opens on it (also from closed or from Decoders), its controls under the graph, the graph shows the file (caption "Replay · <signal>"), its drawings on the map; the DoA display not taken; the recording's pin / pointer cleared |
+  | Replay (the window) - a span of the recording (R1h) | As a file, and it holds its VFO's DoA display |
+  | Layers -> Replay off with a replay loaded (R2) | Its drawings leave the map (not drawn, the track not clickable); the replay stays loaded and the graph's, a history replay keeps its hold, playing goes on while the window shows it |
+  | Layers -> Replay on (R3, R3b) | Drawn again; the window opens on the replay if it was closed |
+  | Layers -> Replay on with nothing loaded (R4) | The window opens, its controls offer "Open a DoA log… or drop it here or on the map"; off again: the offer goes, the panel its own height |
+  | The window closed, or the panel switched to Decoders / Transcription, with a replay loaded (R5, R7) | Nothing unloaded; the rail's Bearings shows the replay's mark; the panel back to its own height; a history replay keeps its hold; it plays on while its drawings are on a shown map, else pauses (R5b) |
+  | The window opened again (R6) | The controls and the replay's graph back at the playhead, the panel grown by them, the mark gone |
+  | Replay pressed, the window closed during the fetch (R8) | It loads without opening the window (the mark) |
+  | Replay pressed, Layers -> Replay off during the fetch (R9) | The fetch goes on, it loads off the map, in the window (until 2026-11-24: the fetch stopped - the strip was the replay's only home) |
+  | The panel's VFO changed while a replay is shown (R13) | The graph stays the replay's (its caption); the live plot follows the VFO; pointing at that plot shows its own moments (T16) |
+  | Pointing at a file's graph, a live pin, Esc (R11) | The file's playhead moves, the DoA display stays live; a pin of the live plot can be taken; Esc lets it go, the file stays |
+  | Leaving coherent mode with a replay (R14) | The replay stays the graph's, the live plot unsubscribed and says why, no hold shown; back: held again |
+  | Close (R16) | The replay gone (its fetch aborted), off the map, the graph back on the recording at the recording's view of before (`bhUi` untouched by the replay's view), live |
   | Another VFO selected (its card, the panel's select; `bhUi.vfo` empty = follow the selected VFO) | Panel, select, graph, live frames and waterfall caption on it at once (<= 0.6 s, not at the next 5 s status); the old VFO's questions, answers and the pointer's moment dropped; pins of other VFOs kept |
   | A VFO added | Nothing changes unless it becomes the panel's VFO |
   | A VFO removed | Its pin, pointer moment and hold gone (its tag with them); the panel falls back to the selected / first VFO; a new VFO with the same id starts live (no tag, `bhHolds` false) |
@@ -804,15 +951,13 @@ old DoA Recording box, or nothing).
   | DoA switched off | The receiver keeps the VFO on its track (it stays in the status): the pin and its tag stay (a moment is history); the live frames stop and come back with DoA. (Until the second page review this row said the pin goes - the VFO was believed to leave the status; it never does, and the test passed only because its pin came from a frame of the track before) |
   | Leaving coherent mode | Pin, pointer moment, hold dropped; live frames unsubscribed; back in coherent: subscribed, no pin |
   | The panel closed / opened | Closed: the pointer's moment ends, live frames unsubscribed, the pin and a replay's hold stay (the tag); opened: subscribed again |
-  | The map hidden (the pane on MUSIC DoA, or closed) | A playing replay pauses (as before); its hold stays. During a Replay's fetch: the replay loads without bringing the map back (it shows when the map does) |
-  | The strip hidden (Layers -> Replay off) | The replay stays loaded but lets go of the DoA display and the graph's playhead; shown again: held again. During a Replay's fetch: the fetch stops (the receiver's export with it), nothing loads, no message left |
-  | The strip closed (x) | The replay gone; its fetch in progress aborted; live |
-  | A file replay opened while a history replay is open (or being fetched) | The history replay replaced, the fetch aborted and its answer dropped; nothing held |
-  | A history replay opened while a file replay is open | Replaced; the pin cleared; the replay holds |
+  | The map hidden (the pane on MUSIC DoA, or closed) (T7, T7b) | A playing replay plays on while the window shows it (until 2026-11-24 it paused: the strip was on the map), else pauses; its hold stays. During a Replay's fetch: the replay loads without bringing the map back (it shows when the map does) |
+  | A file replay opened while a history replay is open (or being fetched) (T10, T17) | The history replay replaced, the fetch aborted and its answer dropped; nothing held |
+  | Replay while a file replay is shown (T11) | Off (`aria-disabled`, its title: close the file first); after Close: the recording's span, held. (Until 2026-11-24: the file replaced, the replay held) |
   | A Replay pressed again / another log opened during a fetch | The older fetch aborted (the receiver stops its export), its answer never loads |
-  | Drive mode entered / left | Nothing changes; Esc there leaves drive mode as on main (a tooltip or not) and touches nothing of Bearings |
+  | Drive mode entered / left (T12, R10) | Nothing changes; a replay playing with its drawings on plays on in drive mode (its map draws it); Esc there leaves drive mode as on main (a tooltip or not) and touches nothing of Bearings - back: the window on the replay, playing |
   | A reconnect (also to a restarted receiver, which numbers its frames from 0 and its exports from 1 again) | The live frames start over (a new waterfall image; a frame numbered below the newest also counts as a restart), the subscription renewed, the histogram asked again, a question out on the old socket asked again (a click made while the receiver was away still pins); the answers kept (the store survives a restart; a new track clears them); pins and a loaded replay kept while their VFO is still on their track (checked at the next status); a closed export result is known by its id, name and start, so the restarted receiver's export #1 shows; a Replay fetch cut off ends with its error; a status that does not list the VFO yet (a receiver that just started lists a VFO from its first frames) is not another track: pins, a click's question, the graph and the panel's track stay (bhMomentAlive, bhReconcile) |
-  | A history replay playing while the panel shows another VFO | The pointer on that VFO's plots shows its own moments (steadily); leaving: the replay's playhead again |
+  | A history replay playing while the panel shows another VFO (T16) | The pointer on that VFO's live plot shows its own moments (steadily) - the graph is the replay's (its pointer moves the replay); leaving: the replay's playhead again |
 
 - Esc: one press, one effect, decided in one place (`bhEscKey` /
   `bhEscOther`; finding 2, second review A and G). Every other part of the

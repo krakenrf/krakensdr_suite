@@ -318,12 +318,15 @@ Direction finding needs Coherent mode.
   your estimate of the transmitter's power, the map shows how far away the
   transmitter probably is, using the terrain. It is only as good as the
   power estimate and the receiver's level calibration.
-- **Replay.** The map's **Layers** → **Replay** plays back a drive logged by the
+- **Replay.** The **Bearings** window plays back a drive logged by the
   KrakenSDR Android app (CSV or SQLite) or a file of this receiver's **DoA
-  Recording**; the file is read in your browser and not uploaded. The
-  **Bearings** panel's **Replay** plays the span its graph shows straight from
-  the receiver's recording (which goes on meanwhile), and pointing at the
-  graph moves the replay to that moment.
+  Recording** (**Open**, or drop the file on the window or the map; the file
+  is read in your browser and not uploaded), or - its **Replay** - the span
+  its graph shows straight from the receiver's recording (which goes on
+  meanwhile). The graph then shows the replay's bearings over its time and is
+  its timeline: point at it, click or drag to go there; the replay's
+  controls are under the graph, its track, bearings and heat map on the map
+  (the map's **Layers** → **Replay** switches those drawings).
 - **Array calibration from aircraft** (experimental). ADS-B aircraft report
   where they are, so they can calibrate the cable lengths, antenna positions
   and rotation of the array: sidebar → **Experimental**.
@@ -335,7 +338,8 @@ or hides the right-hand pane; its **Map** tab is a street or satellite map
 (outside coherent mode the pane is only the map, and the button says "Map").
 The map's **Layers** button (top left) picks the base map and turns on or off
 what is drawn on it - tracks, masts, the DoA lobes, bearing lines and heat
-map - and the tools with a panel of their own: Viewshed, Replay and Range.
+map - and the tools: Viewshed and Range (a panel of their own) and Replay
+(its drawings; its controls are in the Bearings window).
 
 - **Decoded positions**: aircraft, ships, APRS stations, radios sending
   GPS, sondes and more, with their tracks. Click a marker for its details.

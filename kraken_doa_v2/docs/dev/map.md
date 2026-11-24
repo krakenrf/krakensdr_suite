@@ -121,7 +121,13 @@ nothing and the menu does not open. Its Layers are `mapLayHtml(['base',
   **Show** - Trails, Masts; **Direction finding** (`.coh-only`) - Lobe,
   Lines, Heat (`mapState.rdfLobe / rdfLines / rdfHeat`); **Tools** (a panel
   of their own) - Viewshed, Replay, Range (Range `.coh-only`), a switch each,
-  on while its panel is open (`vsToggle`, `lrToggle`, `rgToggle`). Each row's
+  on while its panel is open (`vsToggle`, `lrToggle`, `rgToggle`). Replay is
+  the exception since 2026-11-24 (*bearing-history.md*, "The replay in the
+  window"): its controls are in the Bearings window, so its switch is "the
+  replay's drawings on the map" - on: drawn, and the Bearings window opens on
+  the replay's controls (with nothing loaded they offer to open a log); off:
+  nothing of it on the map, the replay stays loaded in the window; its title
+  says so. Each row's other
   `title` is the text of the button it replaced. A row is a `<label>`: a
   press on the name works the control.
 - **What stayed on the map**: the navigation column at the top right
@@ -166,7 +172,8 @@ nothing and the menu does not open. Its Layers are `mapLayHtml(['base',
 - **Viewshed and Range got a close cross** (`.map-vs-h .x.cl`, right of
   their fold): their buttons were one press away on the map, the switch is
   two; the cross closes the tool in one (`vsToggle` / `rgToggle`), the
-  Replay strip already had one (`lrClose`). The switches follow all three.
+  Replay strip already had one (`lrClose`; since 2026-11-24 the replay's
+  Close in the Bearings window). The switches follow all three.
 - **Phone**: the button 32 px tall, the popover `min(320px, 100vw - 16px)`
   wide (inside the map pane), rows 42 px, 20 px radios, the switches at
   their touch size.
