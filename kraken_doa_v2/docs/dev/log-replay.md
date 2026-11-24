@@ -11,13 +11,17 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   in the window"): the replay's controls - what was the strip at the bottom of
   the map, `#map-lr` - are `#lr-strip` in the Bearings window, across it under
   the history graph, and the graph shows the replay's bearings (every replay:
-  a file or a span of the recording) in real time - only a pause longer than
-  all the rest put together is cut (`lrGraphAxis`, *bearing-history.md*) -
-  and is its timeline (pointing, a click, a drag seek; the wheel and drags
+  a file or a span of the recording) in real time - pauses are cut only where
+  the recorded time would otherwise be under a third of the axis, the longest
+  first, equal ones alike, at most 24 (`lrGraphAxis`, *bearing-history.md*,
+  with its case table) - and is its timeline (pointing, a click, a drag seek; the wheel and drags
   zoom and move inside it). The playback axis below (pauses over 60 s
   shortened) stays the strip's timeline's; the two meet through the time
-  (`lrTOfG` -> `lrAxisOf`). The controls have a compact form (Less / More,
-  `lrUi.ctl` in `kraken_lr`; automatic in a short window). The map keeps only the replay's drawings; **Layers -> Replay** is
+  (`lrTOfG` -> `lrAxisOf`); the controls' position is that playing time and
+  says so ("play time"), the graph's span select is real time. The controls
+  have a fixed height per form, full or compact (Less / More; automatic in a
+  short window, where More still shows everything; `lrUi.ctl` in
+  `kraken_lr` remembers only a Less where the full ones fit). The map keeps only the replay's drawings; **Layers -> Replay** is
   "its drawings on the map" (on: drawn, and the window opens on the controls;
   off: off the map, still loaded). Every way of opening a log opens the
   window; a log can also be dropped on the window, and the window has its own
@@ -172,7 +176,7 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
     KB; rasters transferred. Progress `pct` + `why` (used / slow / turning /
     dup / nopos / nohdg / nolobe)
 - Page (globals block: `lrUi` - localStorage `kraken_lr` {speed, follow,
-  track, lines (s: 0 off, 30, 120, 600, -1 all), lobe, heat, power, range, ctl (the controls: auto / compact / full)
+  track, lines (s: 0 off, 30, 120, 600, -1 all), lobe, heat, power, range, ctl (the controls: auto / compact; an older full reads as auto)
   km}, rebuilt field by field -, `lr` the log, `lrOpen`, `lrReady`;
   mapDrawNow -> `lrDraw` (after v2tLobeDraw: heat snapshot <= t, track -
   driven solid amber, to come dashed on a dark underlay, broken at pauses -,
@@ -200,7 +204,8 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   bottom of the map, like the path-loss strip, `.map-pane.lr-open` + `--lr-h`
   lifting the map's panels - gone): name / format / signal list, open /
   refresh / fit / Close, transport (⏮ ⏴ ▶ ⏵, speed,
-  date-time, position / length), layer buttons, ±range, the timeline
+  date-time, position / length in playing time - "play time" when pauses
+  are shortened), layer buttons, ±range, the timeline
   canvas (`lrTlDraw`: per pixel column the strongest row - height + colour
   = power over the log's 5-95 % range -, white dots = the bearings that went
   into the heat map, dashed = a shortened pause, green bar = the heat job's

@@ -828,30 +828,64 @@ old DoA Recording box, or nothing).
     fetched / failed, or asked for (Layers -> Replay with nothing loaded:
     "Open a DoA log… or drop it here or on the map"; `lrStripWanted`).
   - Height and the compact form (`lrPanelFit`, W10; revised after the
-    review's finding 4: at 1366 x 768 the full controls covered the
-    waterfall and most of the spectrum, and a drag down crushed the graph to
-    14 px). The user's own panel height (dragged, `kraken_info_panel_h`;
-    the drag stores it without `infoLrExtra`) is the base. While the
-    controls show the panel grows automatically only into the room the
-    spectrum card can give without being covered - its waterfall down to its
-    100 px minimum (independent mode: its panes down to 260 px). The
-    controls are **full** or **compact** (`.lr-strip.compact`: one line -
-    the replay icon with the file's name in its tip, the name shortened,
-    step, play / pause, step, speed, the clock (time of day), the signal,
-    Open, refresh, Close, More - and a 16 px timeline; 47 px against 159).
-    `lrUi.ctl` (`kraken_lr`, per browser): 'auto' (the default: full when
-    it fits that room with the graph's plot >= `BH_PLOT_MIN` = 120 px,
-    compact otherwise), 'compact' or 'full' - Less / More set them. The
-    plot keeps 120 px: below that the controls go compact (also when 'full'
-    was chosen); if even the compact ones leave less the panel grows by the
-    difference (covering a little of the card - the graph's minimum wins),
-    at most to 75 % of the window. A chosen 'full' grows by the full
-    controls' height (the graph keeps its height, the card gives it). The
-    drag's lowest panel height while the controls show is the one that
-    leaves 120 px with the compact controls (`infoLrMinH`). Why 120 px:
-    ~10 graph rows at the default 1 s ... 1 h zooms - enough to see a ridge
-    and point at it; the default 280 px panel with the compact controls
-    gives exactly that. Measured in the test history.
+    review's finding 4 - at 1366 x 768 the full controls covered the
+    waterfall and most of the spectrum, a drag down crushed the graph to
+    14 px - and again after the second review's 1 - 3: the panel's height
+    followed the controls' natural height, so it changed under the pointer
+    while scrubbing, a message made it cover the waterfall after all, and
+    More could do nothing). The user's own panel height (dragged,
+    `kraken_info_panel_h`; the drag stores it without `infoLrExtra`) is the
+    base. While the controls show the panel grows automatically only into
+    the room the spectrum card can give without being covered - its
+    waterfall down to its 100 px minimum (independent mode: its panes down
+    to 260 px). The controls are **full** or **compact**
+    (`.lr-strip.compact`: one line - the replay icon with the file's name in
+    its tip, the name shortened, step, play / pause, step, speed, the clock
+    (time of day), the signal, Open, refresh, Close, More - and a 16 px
+    timeline; 47 px against 159).
+    - Fixed height per form: nothing in them changes height while the user
+      interacts. The moment's row and the heat map's line are two lines
+      always (`.lr-i1`, `.lr-i2`: each shortened to the width, the whole in
+      its tip); the clock and the position have fixed widths per log and
+      form - their widest text, measured once (`lrFixW`) - so a longer
+      month name or 10:00 after 9:59 never moves the transport line's wrap;
+      the first line never wraps. Measured: scrubbing with the pointer
+      (hover and a press-drag, 60 steps) and with a finger, and playing, at
+      1280 x 1024, 1024 x 1366, 1366 x 768, 1600 x 1100 and 390 x 844 - the
+      graph's top and height the same at every step (`t_height.py`; on
+      15e3a06 the graph jumped 16 px at 1280 x 1024 and 1024 x 1366 when the
+      heat map's line - "working it out", "at the grid's edge" - took a
+      third line).
+    - A message is one line (`.lr-msg`, 22 px): the first of reading /
+      fetching, an error, "Times rebuilt" (with its drive length field) and
+      the offer to open a log; its text shortened, the whole in its tip. In
+      the compact form it takes no line: a button in the line (`#lr-mb`,
+      the hourglass or the warning sign, the text in its tip) shows the
+      line on a press and hides it on the next (a new message starts
+      hidden). So the growth rule holds with a message showing:
+      excel360.csv at 1366 x 768 and 1280 x 720 covers no more of the card
+      than no replay does (`t_more.py`).
+    - The forms: 'auto' (the default) is full where it fits that room with
+      the graph's plot >= `BH_PLOT_MIN` = 120 px, compact otherwise; the
+      compact form keeps the plot at 120 px (the panel grows by the
+      difference if it must, at most to 75 % of the window). **More always
+      shows the rest**: where the full controls fit, More is 'auto' again;
+      where they do not, they are shown anyway for this page
+      (`lrCtlSess` = 'full', not stored) - the panel grows over the card up
+      to 75 % of the window, and if that is not enough the plots give way
+      (down to `BH_PLOT_LOW` = 40 px; below that the panel grows on and the
+      window scrolls) until Less or Close. At 1280 x 480 and 1366 x 560,
+      with and without a message, every control is reachable then.
+      Remembered (`lrUi.ctl`, `kraken_lr`): only Less pressed where the
+      full controls fit ('compact'); More there stores 'auto' again. A
+      short window's More is not carried to a big one, and a short window
+      opens compact (what 'auto' gives there) - an older stored 'full'
+      reads as 'auto'.
+    - The drag's lowest panel height while the controls show is the one
+      that leaves 120 px with the compact controls (`infoLrMinH`). Why
+      120 px: ~10 graph rows at the default 1 s ... 1 h zooms - enough to
+      see a ridge and point at it; the default 280 px panel with the
+      compact controls gives exactly that. Measured in the test history.
   - What the graph shows (W2): with a replay loaded the history graph shows
     THAT replay - a file or a span of the recording - for its signal
     (`lr.sel`), made in the page from the replay's rows (`bhRpGx` once per
@@ -901,21 +935,69 @@ old DoA Recording box, or nothing).
     their proportions and their labels, and the marks cost 235 - 310 ms a
     draw. Now the graph is in REAL time, proportional, newest at the top -
     the same rows look the same in the recording's graph and in a replay of
-    it; zoom and pan give the detail. Only a pause that dominates is cut
-    (`lrGraphAxis`: `lr.gsegs`, `lr.gax`, `lr.G1`, `lrGOf` / `lrTOfG`): one
-    longer than all the rest of the replay put together, longest first -
-    each cut leaves less, so the next must be longer than what is left
-    (every cut more than halves the rest: a handful at most, 64 a guard).
-    A cut takes 2 % of what is left (at least 1 s) and is a dashed line
-    with its length (+ the date when the day changes). The rule's cases:
-    the reviewer's bursts.csv (240 bursts 5 min apart) and sparse.csv (rows
-    61 s apart), a week with nightly silences (12 h each) and a 60 s-interval
-    recording - no cut, real time; redoubt16sept.csv - the stray row 3.8
-    years later cut, the drive's 61 s pause in real time; the made
-    gap.csv - 2.5 years and then 2 h 30 cut; two 40 min drives 6 h apart -
-    the 6 h cut. Labels: the times inside each stretch on the local grid of
-    a tick (<= 400), at least 11 px apart, and if none falls in the view
-    its top and bottom times; marks: at most 12, at least 14 px apart. The
+    it; zoom and pan give the detail. Pauses are cut only where that buys
+    the recorded time its room (`lrGraphAxis`: `lr.gsegs`, `lr.gax`,
+    `lr.G1`, `lr.gspan`, `lrGOf` / `lrTOfG`; the coordinator's rule after
+    the second review's 5 - "longer than all the rest together" hung on
+    accidents: one stray row between two drives, or two equal pauses, left
+    each drive 8 - 16 px of the plot):
+    - a pause is a gap between rows longer than max(60 s, 2.5 x the median
+      spacing); recorded time R = the stretches between pauses (each at
+      least the median spacing, >= 1 s - a lone row counts);
+    - R >= 1/3 of the real span (`LR_GFRAC`): no cut;
+    - else the longest pauses first, as few as bring R to 1/3 of the
+      graph's axis, then every pause at least half as long as the shortest
+      one cut (`LR_GTIE`: equal pauses alike), at most 24 (`LR_GMAX`); if
+      that does not get there, none - the log is sparse by nature (bursts
+      minutes apart) and real time with the zoom is the honest picture.
+    - A cut takes 2 % of the uncut rest (at least 1 s). Each cut in view
+      gets a short tick at the plot's left edge (every one: no cut is
+      unmarked); at most 12 of them (`BH_RP_MARKS`), at least 14 px apart,
+      a dashed line across with its length (+ the date when the day
+      changes), a text that would overlap the one before left out (its
+      line stays). The axis is per log: a signal switch keeps it.
+    - The values: 1/3 and 0.5 as given; 24 rather than the first 12 because
+      twenty drives over a month need their 19 pauses cut - with 12 the
+      month stays real time and each 20 min drive is 0.14 px of a 174 px
+      plot, cut each is ~6 px and readable, while an intermittent signal
+      (bursts.csv: 239 pauses) stays far above any such limit.
+    - The cases (`t_cut.py`, the page's cuts = the rule's made again in
+      Python, `rule.py`) - log: pauses, R / span -> cuts, axis; the
+      drives' room on the 174 px plot:
+
+      | log | pauses | R / span | cuts | axis | drives (px) |
+      |---|---|---|---|---|---|
+      | bursts.csv (240 bursts 5 min apart) | 239 | 1 % | 0 (> 24 needed) | 19.9 h real | - |
+      | sparse.csv (rows 61 s apart) | 0 (median 61 s) | 100 % | 0 | 5.1 h | - |
+      | sparse20k.csv (20,000 rows 61 s apart) | 0 | 100 % | 0 | 14.1 d | - |
+      | week.csv (nightly 12 h silences) | 6 | 54 % | 0 | 6.5 d | - |
+      | interval60.csv (60 s rows) | 0 | 100 % | 0 | 24 h | - |
+      | redoubt16sept.csv | 2 | 0 % | 1 (the 3.8 years; the drive's 61 s stays) | 13 min | - |
+      | gap.csv (2.5 years, 2 h 30) | 2 | 0 % | 2 | 31 min | 112 / 56 |
+      | two 40 min drives 6 h apart (drives2.csv) | 1 | 18 % | 1 | 1.4 h | 85 / 85 |
+      | the same with one row between (mid.csv) | 2 | 18 % | 2 | 1.4 h | 84 / 84 |
+      | three 20 min drives, 3 h pauses (eq.csv) | 2 | 14 % | 2 | 1.0 h | 56 x 3 |
+      | five 20 min drives, 3 h pauses (eq5.csv) | 4 | 12 % | 4 | 1.8 h | 32 x 5 |
+      | twenty 20 min drives over a month (month20.csv) | 19 | 1 % | 19 | 9.2 h | 6 x 20 |
+      | the same + 3 stray rows (month20row.csv) | 22 | 1 % | 22 | 9.6 h | 6 x 20 |
+      | two rows 5 h apart (two.csv) | 0 (median 5 h) | 100 % | 0 | 5 h | - |
+      | one row (one.csv) | 0 | - | 0 | one moment | - |
+      | split.csv (X in drive 1, Y in drive 2) | 1 | 18 % | 1 | 1.4 h | 85 / 85 |
+      | bo6.csv (the 2021 drive, bearings only) | 6 | 0 % | 4 | 15 min | - |
+      | pair.sqlite (+ -wal) | 1 | high | 0 (was 1) | 15 min | - |
+      | excel360.csv (times rebuilt) | 0 | 100 % | 0 | 11 min | - |
+
+      Two rows 5 h apart read: "All · 5.0 h", the caption 15:13 - 20:13,
+      the position "0:00 / 0:04 play time"; one row: "All · 0 s", the
+      position "0:00 / 0:00", its row across the plot.
+    Labels: the times inside each stretch on the local grid of a tick
+    (<= 400), at least 11 px apart, and if none falls in the view its top
+    and bottom times. Two lengths (the second review's 6): the graph and
+    the span select are REAL time - All reads the replay's real span, first
+    row to last ("All · 7.3 h", the tip in words with the number of pauses
+    cut) -, the controls' position is playing time and says so when the
+    log has pauses ("0:00 / 1:20:06 play time"; its tip: pauses over a
+    minute play in 4 s, the graph is real time). The
     strip's horizontal timeline keeps the playback axis (playback still
     skips pauses over 60 s); its band shows the graph's view (its ends'
     times taken to that axis). Pointing at a place takes its time
@@ -925,8 +1007,8 @@ old DoA Recording box, or nothing).
   - The view (`bhRv`, globals block: `{a1, span}` on the graph's axis; null =
     all of it): All on loading; the wheel zooms around the pointer, Shift +
     wheel / the right or middle button drag / two fingers move it, kept
-    inside the replay; the span select lists the shorter spans + "All ·
-    h:mm:ss", Earlier / Later move by half the span, and Now becomes All
+    inside the replay; the span select lists the shorter spans + "All · "
+    the real span (`bhDurShort`), Earlier / Later move by half the span, and Now becomes All
     (lit while all of it shows). The shortest view: 10 s or 4 graph rows. A
     graph row is never shorter than the 90th percentile of the signal's row
     spacings up to max(60 s, 3 x their median) (`gx.step`: bursts of 1 s
@@ -973,9 +1055,17 @@ old DoA Recording box, or nothing).
     fails meanwhile - a Replay the receiver refuses after the window was
     closed or switched to Decoders (the review's finding 7) - turns the mark
     into the problem colours with the warning icon (`.lr-n.err`); its reason
-    is in the controls when the window opens.
+    is in the controls when the window opens. Once the window has shown the
+    error it is seen (`lrLoadMsg.seen`, set by `railSync` while the window
+    shows the bearings): no red mark for it afterwards (the second review's
+    4: a Replay refused with the window open turned the mark red on
+    switching to Decoders).
   - Keys (`lrKey`): in the controls (`#lr-strip`) and on the graph and the
-    live plot - a press on either focuses it (the review's finding 3: their
+    live plot - a press on either focuses it. The graph is a Tab stop only
+    while it has keys to offer - a replay shown (`tabIndex` 0, else -1) -
+    and its `aria-label` says what it shows: "Bearing history graph" or
+    "Replay graph: <name>, bearings over time (Space plays, arrows step,
+    Home / End)" (the second review's 7). A press focuses it (the review's finding 3: their
     pointerdown is prevented, so a press took no focus and Space went to a
     button focused before): Space / k, ← →, Home / End. On a focused button
     Space / Enter are the button's own press only; a select's and the
@@ -1034,6 +1124,9 @@ old DoA Recording box, or nothing).
   | Pointing at a replay's graph, in any mode, while statuses and VFO lists arrive; then leaving, or Esc (`t_scrubmode`, after the review) | The playhead held at the pointed place (playing paused) all the while; leaving or Esc: back where it was, playing on - a file or a span of the recording, coherent / wideband / independent / generic |
   | A press on the graph (or the live plot), then a key (`t_keys2`) | The graph takes the focus: Space / k / arrows / Home / End are the replay's, never a button focused before |
   | A Replay refused while the window is closed or on Decoders (`t_fail`) | The rail's mark in the problem colours; the reason in the controls when the window opens |
+  | A Replay refused with the window open, then Decoders (`t_f47`) | No red mark: the error was seen (also after a red mark once the window showed it) |
+  | More pressed where the full controls do not fit (`t_more`) | Full controls anyway: the panel over the card up to 75 % of the window, then the plots down to 40 px; Less or Close: compact; not remembered |
+  | A message while the controls are compact (`t_more`) | Its button in the line (hourglass / warning); a press shows the one line, the next hides it; a new message starts hidden |
   | Less / More (`t_compact`) | The controls compact / full, remembered in this browser (a reload, another log); 'auto' by the window's height until chosen |
   | The window too short, or the panel dragged down (`t_layout2`) | The controls compact, the panel grows no further than the card can give, the graph's plot >= 120 px (the drag stops there) |
   | Another VFO selected (its card, the panel's select; `bhUi.vfo` empty = follow the selected VFO) | Panel, select, graph, live frames and waterfall caption on it at once (<= 0.6 s, not at the next 5 s status); the old VFO's questions, answers and the pointer's moment dropped; pins of other VFOs kept |
@@ -2080,3 +2173,36 @@ probes `rv1` - `rv7` rerun here against the fixed page, and a test each):
   bearings need the coherent mode" ran off both sides of a 129 px pane;
   every state message is wrapped now (`bhCanvasMsg`, above; `t_msgs.py`:
   7 window sizes x 8 receiver states, each line within its plot).
+
+2026-11-24, after the second review (958caf9 -> aeda8a2; seven findings, the
+reviewer's probes `rv8` - `rv14`):
+
+- 1 - 3, the panel's height (`t_height.py`, `t_more.py`): scrubbing (hover
+  and press-drag, 60 steps, each waiting for the moment's row to be
+  written), a finger drag and 3 s of playing at 1280 x 1024, 1024 x 1366
+  (touch), 1366 x 768, 1600 x 1100 and 390 x 844 (touch), the heat map
+  worked out again on a 1 km grid so its line is the longest ("working it
+  out", "at the grid's edge"): the graph's top and height and the panel the
+  same at every step; on 15e3a06 the same test saw the 16 px jump at
+  1280 x 1024 and 1024 x 1366 (the reviewer's). The moment's row and the
+  heat map's line one line each. More at 1280 x 480, 1366 x 560, 1366 x 768
+  and 1280 x 720, with win_a.csv and with excel360.csv ("Times rebuilt"):
+  every control shown and reachable (elementFromPoint after scrolling it
+  into view); the automatic form covers no more of the card than no replay
+  (1366 x 768: spectrum 280, waterfall 28 px either way; 1280 x 720: 266 /
+  0); the message one line (22 px) in the full form, behind its button in
+  the compact one; More on a short window not stored, a reload opens
+  compact; Less where the full controls fit stored, More there stores
+  'auto'.
+- 4, 7 (`t_f47.py`): a Replay refused with the window open, then Decoders:
+  no red mark; refused while closed: red, then seen once the window showed
+  it. Without a replay Tab passes the graph (tabindex -1, "Bearing history
+  graph"); with one it stops there ("Replay graph: win_a.csv, ...");
+  closed: back.
+- 5, 6, the cut rule and its case table above (`t_cut.py`: the page's cuts
+  at the same rows and of the same length as `rule.py`'s for every CSV
+  case; every cut ticked in the whole view, <= 12 lines; the span select's
+  All the real span; a signal switch keeps the axis); `t_files` / `t_axis`
+  make the axis with `rule.py` now - seeks exact at and next to every cut,
+  zoomed into a cut, at the ends, also for gap / eq5 / month20 / mid / two
+  / one.csv.
