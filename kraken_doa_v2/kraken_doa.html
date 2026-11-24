@@ -29494,6 +29494,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     lrRaf = 0;
     if (on) { lr.last = performance.now(); lrRaf = requestAnimationFrame(lrTick); }
     lrRenderDyn(true);
+    if (!on) { mapDraw(); bhOnReplay(); }   // (paused between two drawn frames: the map and the Bearings graph at the exact place)
   }
   function lrTick(now) {
     lrRaf = 0;
@@ -32506,19 +32507,18 @@ function bhRpHist(t0, t1, px) {
   if (lmax > 0) for (let x = 0; x < cells.length; x++) cells[x] = Math.round(255 * Math.log1p(4 * cell[x]) / lmax);
   const H = {vfo: 'rp', rp: true, t0: q.e0 / 1000, t1: q.e1 / 1000, rows, cols, vmax, src_s: 1, north: G.north,
              cells, mon, on, snr: new Int8Array(rows).fill(-128), marg, ms: 0};
-  bhHistPeaks(H);
+  // the peak line: each row's argmax of its sums, before they are rounded to 0..255 (a broad
+  // weak lobe rounds to a plateau - its first bin was taken, degrees off its peak)
+  H.pk = new Int16Array(rows).fill(-1);
+  for (let r = 0; r < rows; r++) {
+    if (!mon[r] || !on[r]) continue;
+    let best = 0;
+    for (let j = 0; j < cols; j++) { const v = cell[r * cols + j]; if (v > best) { best = v; H.pk[r] = j; } }
+    if (H.pk[r] >= 0 && !cells[r * cols + H.pk[r]]) H.pk[r] = -1;   // (nothing drawn there)
+  }
   H.ms = performance.now() - T0;
   G.H = H; G.key = key; G.at = performance.now();
   return H;
-}
-// each row's strongest bearing (the peak line): the argmax of its cells, -1 = none
-function bhHistPeaks(H) {
-  H.pk = new Int16Array(H.rows).fill(-1);
-  for (let r = 0; r < H.rows; r++) {
-    if (!H.mon[r] || !H.on[r]) continue;
-    let best = 0;
-    for (let k = 0; k < H.cols; k++) { const c = H.cells[r * H.cols + k]; if (c > best) { best = c; H.pk[r] = k; } }
-  }
 }
 // a replay loaded (lrLoaded): the graph shows it - nothing of the recording's pins or pointer
 // stays (they were moments of a graph no longer shown)
