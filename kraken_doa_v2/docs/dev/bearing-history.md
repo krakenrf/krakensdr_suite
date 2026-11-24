@@ -807,20 +807,42 @@ old DoA Recording box, or nothing).
     refresh / fit (the drive on the map; turns the drawings on) / **Close**
     (labelled: the way back to the recording), transport, speed, clock, the
     map's layer buttons (Track, Lines, Lobe, Heat, ±range, Power, Follow),
-    the horizontal timeline, the moment's row and the heat map's line. The
-    first row stays one line (`.lr-r1`: the texts give way). Nothing of it
+    the horizontal timeline, the moment's row and the heat map's line, and
+    **More / Less** (`#lr-more`, below). In the full form the first line
+    stays one line (`.lr-l1`: the texts give way), the second wraps; under
+    480 px wide the lines wrap and the name gets a line's room (320 - 390 px:
+    nothing cut off, the name whole, Close reachable). Nothing of it
     is on the map any more, which keeps only the replay's drawings; the CSS
     that lifted the map's panels above the strip (`.map-pane.lr-open`,
     `--lr-h`) is gone, and Follow / fit centre the map itself. Shown while
     the window shows the bearings and a replay is loaded, being read /
     fetched / failed, or asked for (Layers -> Replay with nothing loaded:
     "Open a DoA log… or drop it here or on the map"; `lrStripWanted`).
-  - Height (`lrPanelFit`, W10): the panel under the waterfall grows by the
-    controls' height while they show and gives it back when they go (the
-    user's own panel height - dragged, `kraken_info_panel_h` - is what is
-    left without them: the drag stores it without `infoLrExtra`), at most to
-    75 % of the window, as a drag. So the graph keeps the height it had and
-    the spectrum / waterfall give the room. Measured in the test history.
+  - Height and the compact form (`lrPanelFit`, W10; revised after the
+    review's finding 4: at 1366 x 768 the full controls covered the
+    waterfall and most of the spectrum, and a drag down crushed the graph to
+    14 px). The user's own panel height (dragged, `kraken_info_panel_h`;
+    the drag stores it without `infoLrExtra`) is the base. While the
+    controls show the panel grows automatically only into the room the
+    spectrum card can give without being covered - its waterfall down to its
+    100 px minimum (independent mode: its panes down to 260 px). The
+    controls are **full** or **compact** (`.lr-strip.compact`: one line -
+    the replay icon with the file's name in its tip, the name shortened,
+    step, play / pause, step, speed, the clock (time of day), the signal,
+    Open, refresh, Close, More - and a 16 px timeline; 47 px against 159).
+    `lrUi.ctl` (`kraken_lr`, per browser): 'auto' (the default: full when
+    it fits that room with the graph's plot >= `BH_PLOT_MIN` = 120 px,
+    compact otherwise), 'compact' or 'full' - Less / More set them. The
+    plot keeps 120 px: below that the controls go compact (also when 'full'
+    was chosen); if even the compact ones leave less the panel grows by the
+    difference (covering a little of the card - the graph's minimum wins),
+    at most to 75 % of the window. A chosen 'full' grows by the full
+    controls' height (the graph keeps its height, the card gives it). The
+    drag's lowest panel height while the controls show is the one that
+    leaves 120 px with the compact controls (`infoLrMinH`). Why 120 px:
+    ~10 graph rows at the default 1 s ... 1 h zooms - enough to see a ridge
+    and point at it; the default 280 px panel with the compact controls
+    gives exactly that. Measured in the test history.
   - What the graph shows (W2): with a replay loaded the history graph shows
     THAT replay - a file or a span of the recording - for its signal
     (`lr.sel`), made in the page from the replay's rows (`bhRpGx` once per
@@ -841,7 +863,7 @@ old DoA Recording box, or nothing).
     the replay plays; a thinned replay shows its kept rows (the caption says
     "every 3rd row"); the recording's own graph (every stored second) comes
     back with Close. Speed (W11): a graph row is a half-open stretch of the
-    timeline (a row on an edge belongs to one graph row); a replay of more
+    graph's axis (a row on an edge belongs to one graph row); a replay of more
     than 2,000 rows gets a coarse table - its signal's rows summed per `Bw`
     (~1/2048 of the replay, a whole number of the step), made in ~10 ms
     slices after the signal is picked (`bhRpBaseWork`); a view of rows at
@@ -856,26 +878,51 @@ old DoA Recording box, or nothing).
     replay icon, "Replay · 433.0500 MHz · D0 · compass bearings · 24 Nov
     17:27:23 – 17:32:03" (its signal, the span shown, "· every 3rd row");
     its title explains either.
-  - The time axis (W3): the replay's own timeline (`lr.a`, `lrAxisOf` /
-    `lrTimeOf`: pauses longer than `LR_GAP` 60 s take `LR_GAPC` 4 s - a
-    thinned history replay's pauses are longer than 2.5 x its median row
-    spacing, `lr.gap`; before, every row of a k-87 replay had been a stretch
-    of its own), newest at the top: the strip's horizontal timeline turned
-    upright, so the two agree by construction. The labels are the times
-    inside each stretch on the local grid (`bhRpTicks`, the replay's own
-    clock as the strip shows it); each shortened pause is a dashed line
-    across the plot with its length - "+2 h 30 min", "+3.8 years · 22 Jul
-    2026" (the date when the day changes). A stray row years away is 4 s
-    further up, marked so - the drive fills the graph.
-  - The view (`bhRv`, globals block: `{a1, span}` on the timeline; null =
+  - One clock (the review's finding 5): every time shown for a replay of
+    the recording - the caption, the graph's labels, the controls' clock and
+    the timeline's hover - is on the page's clock corrected as the
+    recording's graph corrects the receiver's (`lrClk`: minus `bhClockOff`),
+    so the side column's moment, the "from the DoA recording" line and the
+    recording's graph say the same; a file is shown as written.
+  - The time axis (W3, revised after the review's finding 1). It was the
+    replay's playback axis - every pause over 60 s shortened to 4 s -, and
+    for the graph's own cases that was wrong: an intermittent transmitter
+    (bursts minutes apart: 239 pause marks over the whole plot, no time
+    label) and a slow recording (rows 61 s apart: 5 h shown as 20 min) lost
+    their proportions and their labels, and the marks cost 235 - 310 ms a
+    draw. Now the graph is in REAL time, proportional, newest at the top -
+    the same rows look the same in the recording's graph and in a replay of
+    it; zoom and pan give the detail. Only a pause that dominates is cut
+    (`lrGraphAxis`: `lr.gsegs`, `lr.gax`, `lr.G1`, `lrGOf` / `lrTOfG`): one
+    longer than all the rest of the replay put together, longest first -
+    each cut leaves less, so the next must be longer than what is left
+    (every cut more than halves the rest: a handful at most, 64 a guard).
+    A cut takes 2 % of what is left (at least 1 s) and is a dashed line
+    with its length (+ the date when the day changes). The rule's cases:
+    the reviewer's bursts.csv (240 bursts 5 min apart) and sparse.csv (rows
+    61 s apart), a week with nightly silences (12 h each) and a 60 s-interval
+    recording - no cut, real time; redoubt16sept.csv - the stray row 3.8
+    years later cut, the drive's 61 s pause in real time; the made
+    gap.csv - 2.5 years and then 2 h 30 cut; two 40 min drives 6 h apart -
+    the 6 h cut. Labels: the times inside each stretch on the local grid of
+    a tick (<= 400), at least 11 px apart, and if none falls in the view
+    its top and bottom times; marks: at most 12, at least 14 px apart. The
+    strip's horizontal timeline keeps the playback axis (playback still
+    skips pauses over 60 s); its band shows the graph's view (its ends'
+    times taken to that axis). Pointing at a place takes its time
+    (`lrTOfG`) to the playback axis (`lrAxisOf`) - exact inside a cut too;
+    playing, the playhead crosses a pause on the graph in the 4 s the
+    playback takes for it.
+  - The view (`bhRv`, globals block: `{a1, span}` on the graph's axis; null =
     all of it): All on loading; the wheel zooms around the pointer, Shift +
     wheel / the right or middle button drag / two fingers move it, kept
     inside the replay; the span select lists the shorter spans + "All ·
     h:mm:ss", Earlier / Later move by half the span, and Now becomes All
     (lit while all of it shows). The shortest view: 10 s or 4 graph rows. A
     graph row is never shorter than the 90th percentile of the signal's row
-    spacing (`gx.step`), so zoomed in a row is several pixels tall and the
-    image has no empty lines. The strip's timeline marks the part the graph
+    spacings up to max(60 s, 3 x their median) (`gx.step`: bursts of 1 s
+    rows -> 1 s, rows a minute apart -> ~1 min), so zoomed in a row is
+    several pixels tall and the image has no empty lines. The strip's timeline marks the part the graph
     shows (a light band, `lrTlView`). The recording's view (`bhUi`) is left
     as it was and comes back with Close.
   - Seeking on the graph (W3): pointing moves the playhead to the pointed
@@ -887,6 +934,13 @@ old DoA Recording box, or nothing).
     the map's track) centres the view on it (`bhRvKeep`, `bhRvFollow`); the
     graph's own seeks never move the view (`bhRvNoFollow`). A pause draws
     the map and the graph at the exact place (they draw at ~30 fps).
+    The same in every operating mode (the review's finding 2: outside
+    coherent mode every status reset the pointer's hold on the replay, so
+    leaving left it paused where the pointer had been): the pointer on a
+    replay's graph belongs to the replay, not to a VFO or a mode
+    (`bhReconcile` keeps it while the window shows the replay); the window
+    closing while pointing, and Esc while pointing (`bhCloseMoment`), put the
+    playhead back and play on as leaving does (`bhRpLeave`).
   - Opening (W6): every way opens the window with the replay - Open (the
     window), a drop on the window (`lrDropInit` on `#info-body-brg`) or on
     the map, the DoA Recording box's Replay, Replay (the window), the
@@ -906,9 +960,23 @@ old DoA Recording box, or nothing).
     `railSync`; in the phone's drawer the same button) - one press back to
     the controls; its drawings stay on the map. It plays on while the map
     shows its drawings or the window shows it, and pauses when nothing does
-    (`lrSeen`; drive mode counts its map, not the hidden window).
-  - Keys in the controls (`lrKey` on `#lr-strip`): Space / k, ← →, Home /
-    End, as on the map before. Esc: Bearings' (`bhEscKey`), unchanged.
+    (`lrSeen`; drive mode counts its map, not the hidden window). A log that
+    fails meanwhile - a Replay the receiver refuses after the window was
+    closed or switched to Decoders (the review's finding 7) - turns the mark
+    into the problem colours with the warning icon (`.lr-n.err`); its reason
+    is in the controls when the window opens.
+  - Keys (`lrKey`): in the controls (`#lr-strip`) and on the graph and the
+    live plot - a press on either focuses it (the review's finding 3: their
+    pointerdown is prevented, so a press took no focus and Space went to a
+    button focused before): Space / k, ← →, Home / End. On a focused button
+    Space / Enter are the button's own press only; a select's and the
+    number field's keys are theirs; nothing scrolls the page. Esc:
+    Bearings' (`bhEscKey`), unchanged.
+  - The DoA Recording box's Export of "the Bearings graph" (the review's
+    finding 8): with a replay of the recording shown, the part the graph
+    shows (its view's ends' times); with a file shown the page's dialog
+    says the graph shows a file, not the recording - choose another span or
+    close the replay - and nothing is exported.
   - The live waterfall stays the receiver's live frames (W4), of the VFO in
     the select; while a replay is shown the select's title says it is the
     live plot's and the graph shows the replay (its signal is picked under
@@ -954,6 +1022,11 @@ old DoA Recording box, or nothing).
   | Pointing at a file's graph, a live pin, Esc (R11) | The file's playhead moves, the DoA display stays live; a pin of the live plot can be taken; Esc lets it go, the file stays |
   | Leaving coherent mode with a replay (R14) | The replay stays the graph's, the live plot unsubscribed and says why, no hold shown; back: held again |
   | Close (R16) | The replay gone (its fetch aborted), off the map, the graph back on the recording at the recording's view of before (`bhUi` untouched by the replay's view), live |
+  | Pointing at a replay's graph, in any mode, while statuses and VFO lists arrive; then leaving, or Esc (`t_scrubmode`, after the review) | The playhead held at the pointed place (playing paused) all the while; leaving or Esc: back where it was, playing on - a file or a span of the recording, coherent / wideband / independent / generic |
+  | A press on the graph (or the live plot), then a key (`t_keys2`) | The graph takes the focus: Space / k / arrows / Home / End are the replay's, never a button focused before |
+  | A Replay refused while the window is closed or on Decoders (`t_fail`) | The rail's mark in the problem colours; the reason in the controls when the window opens |
+  | Less / More (`t_compact`) | The controls compact / full, remembered in this browser (a reload, another log); 'auto' by the window's height until chosen |
+  | The window too short, or the panel dragged down (`t_layout2`) | The controls compact, the panel grows no further than the card can give, the graph's plot >= 120 px (the drag stops there) |
   | Another VFO selected (its card, the panel's select; `bhUi.vfo` empty = follow the selected VFO) | Panel, select, graph, live frames and waterfall caption on it at once (<= 0.6 s, not at the next 5 s status); the old VFO's questions, answers and the pointer's moment dropped; pins of other VFOs kept |
   | A VFO added | Nothing changes unless it becomes the panel's VFO |
   | A VFO removed | Its pin, pointer moment and hold gone (its tag with them); the panel falls back to the selected / first VFO; a new VFO with the same id starts live (no tag, `bhHolds` false) |

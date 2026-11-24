@@ -11,9 +11,13 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   in the window"): the replay's controls - what was the strip at the bottom of
   the map, `#map-lr` - are `#lr-strip` in the Bearings window, across it under
   the history graph, and the graph shows the replay's bearings (every replay:
-  a file or a span of the recording) on the replay's own timeline and is its
-  timeline (pointing, a click, a drag seek; the wheel and drags zoom and move
-  inside it). The map keeps only the replay's drawings; **Layers -> Replay** is
+  a file or a span of the recording) in real time - only a pause longer than
+  all the rest put together is cut (`lrGraphAxis`, *bearing-history.md*) -
+  and is its timeline (pointing, a click, a drag seek; the wheel and drags
+  zoom and move inside it). The playback axis below (pauses over 60 s
+  shortened) stays the strip's timeline's; the two meet through the time
+  (`lrTOfG` -> `lrAxisOf`). The controls have a compact form (Less / More,
+  `lrUi.ctl` in `kraken_lr`; automatic in a short window). The map keeps only the replay's drawings; **Layers -> Replay** is
   "its drawings on the map" (on: drawn, and the window opens on the controls;
   off: off the map, still loaded). Every way of opening a log opens the
   window; a log can also be dropped on the window, and the window has its own
@@ -168,7 +172,7 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
     KB; rasters transferred. Progress `pct` + `why` (used / slow / turning /
     dup / nopos / nohdg / nolobe)
 - Page (globals block: `lrUi` - localStorage `kraken_lr` {speed, follow,
-  track, lines (s: 0 off, 30, 120, 600, -1 all), lobe, heat, power, range
+  track, lines (s: 0 off, 30, 120, 600, -1 all), lobe, heat, power, range, ctl (the controls: auto / compact / full)
   km}, rebuilt field by field -, `lr` the log, `lrOpen`, `lrReady`;
   mapDrawNow -> `lrDraw` (after v2tLobeDraw: heat snapshot <= t, track -
   driven solid amber, to come dashed on a dark underlay, broken at pauses -,
@@ -179,7 +183,8 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   `lrTimeOf`; the Android sample redoubt16sept.csv has a stray 2026 row
   after a 2022 drive - 3.9 years -> 12 min; a history replay the receiver
   thinned: pauses longer than 2.5 x its median row spacing, `lr.gap`; each
-  row's place `lr.ax`); the Bearings graph is this axis upright; playback advances the axis by
+  row's place `lr.ax`); the Bearings graph has its own real-time axis
+  (`lr.gax`); playback advances the axis by
   real time x speed (0.5-500x), redraws <= ~30 fps (a pause redraws the map
   and the graph at the exact place), pauses when nothing shows it - neither
   the map with its drawings on nor the Bearings window (`lrSeen`; until
