@@ -2068,12 +2068,15 @@ probes `rv1` - `rv7` rerun here against the fixed page, and a test each):
   the live plot pinned nothing (`t_touch` phone); the note keeps its room
   there now (64 px). The live plot took no focus on a press either (fixed
   with the graph's). Tests adjusted: a short log at 50x ends within a
-  sample; `t_rpsync` / `t_phone3` read the graph through its axis now.
-- Rerun after the fixes (coherent): `t_trans2` 41 / 41, `t_esc` (nothing,
-  the replay area, its select, a tooltip, a dialog, Layers, drive mode) =
-  main, `t_rpsync`, `t_wfrp`, `t_scrub`, `t_touch` (phone), `t_phone3`,
-  `t_keys`, `t_big` (57,600 rows: whole views 7.7 - 10 ms, zoom / drag frames
-  <= 17 ms, no long task); per mode (coherent / wideband / independent /
-  generic): `t_files` with every way of opening (184 / 172 / 172 / 172
-  checks), `t_scrubmode`, `t_axis`, `t_keys2`, `t_edge`, `t_compact`,
-  `t_layout2` - all pass.
+  sample; `t_rpsync` / `t_phone3` read the graph through its axis now -
+  they had mapped a time to the graph with the playback axis (`lrAxisOf`,
+  a pause over 60 s shortened to 4 s) while the graph is in real time
+  (`lrGOf`): with the scene's one 209 s pause before the clicked row the
+  test aimed 204.7 s off (the page put the replay where the pointer was:
+  bearing A, 60, not the B row the test meant). `t_rpsync`'s B row is now
+  taken from the middle of a burst (one at its edge fell between pixel
+  rows of a 600 s view).
+- Coordinator's look at the 1366 x 768 shot: the live plot's "Live
+  bearings need the coherent mode" ran off both sides of a 129 px pane;
+  every state message is wrapped now (`bhCanvasMsg`, above; `t_msgs.py`:
+  7 window sizes x 8 receiver states, each line within its plot).
