@@ -32897,6 +32897,38 @@ function bhDraw() {
 function bhDrawSoon() {   // once per frame however often the pointer moves
   if (!bhRaf) bhRaf = requestAnimationFrame(() => { bhRaf = 0; bhDraw(); });
 }
+// A state message on a plot, readable at any width: each [text, colour, px] wrapped at word
+// boundaries to the width x0..x1, centred around cy; a word wider than the room shrinks the
+// font (down to 8 px) rather than run off the edges. bhMsgLines: the lines drawn last (tests)
+let bhMsgLines = [];
+function bhCanvasMsg(c, parts, x0, x1, cy) {
+  const W = Math.max(20, x1 - x0), lines = [];
+  for (const [text, col, px] of parts) {
+    let size = px;
+    c.font = size + 'px sans-serif';
+    const longest = Math.max(...text.split(' ').map(w => c.measureText(w).width));
+    while (longest * size / px > W && size > 8) size--;
+    c.font = size + 'px sans-serif';
+    let cur = '';
+    for (const w of text.split(' ')) {
+      const t = cur ? cur + ' ' + w : w;
+      if (cur && c.measureText(t).width > W) { lines.push([cur, col, size]); cur = w; } else cur = t;
+    }
+    if (cur) lines.push([cur, col, size]);
+  }
+  const lh = l => l[2] + 3, tot = lines.reduce((s, l) => s + lh(l), 0);
+  let y = cy - tot / 2;
+  c.save();
+  c.textAlign = 'center'; c.textBaseline = 'top';
+  bhMsgLines = [];
+  for (const l of lines) {
+    c.font = l[2] + 'px sans-serif'; c.fillStyle = l[1];
+    c.fillText(l[0], (x0 + x1) / 2, y);
+    bhMsgLines.push({text: l[0], w: c.measureText(l[0]).width, room: W, x0, x1});
+    y += lh(l);
+  }
+  c.restore();
+}
 function bhAxisB(c, x0, x1, y, north) {
   c.fillStyle = '#8d98a6'; c.font = '10px sans-serif'; c.textAlign = 'center'; c.textBaseline = 'top';
   const lab = north ? ['N', '90', 'S', '270', 'N'] : ['0', '90', '180', '270', '360'];
@@ -32943,10 +32975,9 @@ function bhDrawHist() {
   c.clearRect(0, 0, g.w, g.h);
   const vfo = bhVfo(), V = bhGV(), t0 = V.t0, t1 = V.t1, span = V.span, mh = g.y1 - g.y0, mw = g.x1 - g.x0, rp = V.rp;
   if (!rp && (opMode !== 'coherent' || vfo === null || !bhStatus)) {
-    c.fillStyle = '#7f8995'; c.font = '12px sans-serif'; c.textAlign = 'center';
-    c.fillText(opMode !== 'coherent' ? 'Bearing history needs the coherent mode' : !bhStatus ? 'No bearing history (older kraken_doa?)' : 'No VFO', g.w / 2, g.h / 2 - 8);
-    c.fillStyle = '#707883'; c.font = '11px sans-serif';
-    c.fillText('A DoA log can be replayed here: Open, or drop it on this window', g.w / 2, g.h / 2 + 10);
+    const why = opMode !== 'coherent' ? (genericRtl ? 'No bearing history: generic RTL-SDRs have no coherent mode' : 'Bearing history needs the coherent mode')
+              : !bhStatus ? 'No bearing history (older kraken_doa?)' : 'No VFO';
+    bhCanvasMsg(c, [[why, '#7f8995', 12], ['A DoA log can be replayed here: Open, or drop it on this window', '#707883', 11]], 6, g.w - 6, g.h / 2);
     bhCap('<span class="t">History</span>');
     bhRpHead = null;
     return;
@@ -33013,7 +33044,7 @@ function bhDrawHist() {
     }
   } else {
     c.fillStyle = '#707883'; c.font = '11px sans-serif'; c.textAlign = 'center';
-    c.fillText(H ? (rp ? 'No row of this signal here' : 'Nothing recorded in this span') : 'Loading…', g.x0 + mw / 2, g.y0 + mh / 2);
+    bhCanvasMsg(c, [[H ? (rp ? 'No row of this signal here' : 'Nothing recorded in this span') : 'Loading…', '#707883', 11]], g.x0 + 4, g.x1 - 4, g.y0 + mh / 2);
   }
   bhGridB(c, g.x0, g.x1, g.y0, g.y1);
   c.strokeStyle = '#333b46'; c.strokeRect(g.x0 + 0.5, g.y0 + 0.5, mw, mh);
@@ -33341,10 +33372,14 @@ function bhDrawWf() {
                              (rows.length && (rows[rows.length - 1].flags & 32) ? ' · playback, not stored' : '');
   bhWfPeak = {pts: [], segs: []};
   if (!n) {
-    c.fillStyle = '#707883'; c.font = '11px sans-serif'; c.textAlign = 'center';
-    // (the live parts say why they are empty: the window opens in every mode and against any receiver - a replay plays here)
-    c.fillText(opMode !== 'coherent' ? 'Live bearings need the coherent mode' : !bhStatus ? 'No live bearings (older kraken_doa?)' :
-               bhVfo() === null ? 'No VFO' : bhStatus && !bhStatus.on ? 'Recording is off' : 'Waiting for DoA frames…', (x0 + x1) / 2, (y0 + y1) / 2);
+    // (the live parts say why they are empty: the window opens in every mode and against any receiver - a
+    // replay plays here; wrapped to the plot's width - a narrow pane cut the text off on both sides)
+    const why = opMode !== 'coherent' ? (genericRtl ? 'No live bearings: generic RTL-SDRs have no coherent mode' : 'Live bearings need the coherent mode')
+              : !bhStatus ? 'No live bearings (older kraken_doa?)' : bhVfo() === null ? 'No VFO'
+              : typeof doaEnabled !== 'undefined' && doaEnabled === false ? 'DoA is off (MUSIC DoA box)'
+              : noiseLive ? 'Calibrating: no DoA frames meanwhile'
+              : bhStatus && !bhStatus.on ? 'Recording is off' : 'Waiting for DoA frames…';
+    bhCanvasMsg(c, [[why, '#707883', 11]], x0 + 3, x1 - 3, (y0 + y1) / 2);
   } else {
     // (only the new frames' rows painted - nothing for a pointer move)
     const W = bhWfImage(rows, Math.max(1, Math.floor(y1 - y0)), (x1 - x0) * (window.devicePixelRatio || 1)), off = W.cv;

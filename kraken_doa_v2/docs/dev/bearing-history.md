@@ -542,7 +542,16 @@ old DoA Recording box, or nothing).
   coherent mode" (+ "A DoA log can be replayed here: Open, or drop it on
   this window"); against a receiver without the history (main's, an older
   one) "No live bearings (older kraken_doa?)" / "No bearing history (older
-  kraken_doa?)" - a file replays all the same. The rail button
+  kraken_doa?)" - a file replays all the same. Generic RTL-SDRs: "No live
+  bearings: generic RTL-SDRs have no coherent mode" (and the graph's
+  alike); the live plot without frames also says "DoA is off (MUSIC DoA
+  box)", "Calibrating: no DoA frames meanwhile", "No VFO", "Recording is
+  off", else "Waiting for DoA frames…". Every such message is wrapped to its
+  plot's width at word boundaries (`bhCanvasMsg`; a word wider than the
+  room shrinks the font, down to 8 px) - in a narrow pane (independent
+  mode at 1366 x 768: 129 px) it had been cut off on both sides; checked at
+  1600 / 1366 / 1280 / 1000 / 420 / 320 px wide and with the panes at their
+  120 px minimum (`t_msgs.py`). The rail button
   toggles the panel like its neighbours (`railPanel('brg')`, `infoKind()`;
   `railSync` lights it). With the bearings shown the panel's top line is
   the name "Bearings" (`.info-title`, as Transcription's) with a `?`
