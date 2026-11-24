@@ -761,7 +761,9 @@ body.mode-sweep .coh-only, body.mode-sweep .not-sweep {display:none !important}
 body:not(.mode-sweep) .sweep-only {display:none !important}
 body.mode-sweep .doa-panel {display:none !important}
 body.mode-sweep #fp, body.mode-sweep #wf-container, body.mode-sweep #indep-grid,
-body.mode-sweep #rail-dec, body.mode-sweep #rail-voice, body.mode-sweep #info-panel {display:none !important}
+body.mode-sweep #rail-dec, body.mode-sweep #rail-voice, body.mode-sweep #info-panel:not(.brg) {display:none !important}
+/* (the panel on the Bearings stays: the window is in every mode - a replay plays and is controlled there;
+   docs/dev/bearing-history.md) */
 /* The receiver's OS (system_status.platform, setServerOs): a text naming
    Linux commands or the Pi has a Windows twin; an older backend that doesn't
    say = Linux */
@@ -33410,8 +33412,12 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     infoLrMinH = 0;
     if (shown && !phone && bhReady) {
       const sc = $id('fp') && $id('fp').parentElement, fp = $id('fp'), sp = $id('fp-split');
-      const fpOn = fp && fp.offsetParent, scH = sc ? sc.clientHeight + infoLrExtra : 0;   // (the card's room with no growth)
-      const spare = Math.max(0, fpOn ? scH - fp.offsetHeight - (sp ? sp.offsetHeight : 0) - 100 : scH - 260);
+      const scH = sc ? sc.clientHeight + infoLrExtra : 0;   // (the card's room with no growth)
+      // (the waterfall shown - coherent / wideband scan's, or sweep mode's - down to 100 px; the rest of
+      // the card - its spectrum, sweep mode's lane, the split - stays; independent mode: its panes to 260 px)
+      const wfEl = [$id('wf-container'), $id('swp-wf-box')].find(e => e && e.offsetParent);
+      const rest = wfEl ? [...sc.children].filter(e => e !== wfEl && e.offsetParent && getComputedStyle(e).position !== 'absolute').reduce((n, e) => n + e.offsetHeight, 0) : 0;
+      const spare = Math.max(0, wfEl ? scH - rest - 100 : scH - 260);
       // the two forms' heights (+ the body's gap) and the plot now
       const was = el.classList.contains('compact');
       el.classList.remove('compact'); const sFull = el.offsetHeight + 6;

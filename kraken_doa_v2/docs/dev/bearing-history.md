@@ -538,7 +538,10 @@ old DoA Recording box, or nothing).
   Transcription, **Bearings** (`#rail-brg`, icon `bhist`: a
   framed plot with a wandering line - a bearing over time). Since
   2026-11-24 it is the replay's home too (below, "The replay in the
-  window"), so it is in every operating mode and against any receiver (it
+  window"), so it is in every operating mode - sweep mode too, whose CSS
+  hides the panel under the waterfall except on the Bearings
+  (`#info-panel:not(.brg)`; the growth rule there: sweep mode's waterfall
+  down to 100 px) - and against any receiver (it
   was `coh-only` until then): outside coherent mode the live plot says "Live
   bearings need the coherent mode" and the graph "Bearing history needs the
   coherent mode" (+ "A DoA log can be replayed here: Open, or drop it on
