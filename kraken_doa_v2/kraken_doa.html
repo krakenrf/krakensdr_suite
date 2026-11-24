@@ -33587,6 +33587,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
         // (automatic / compact: only into the spare room - where it is not there the graph gives way,
         // down to BH_PLOT_LOW; only below that the panel grows over the card)
         extra = Math.min(s, spare);
+        // (the plot under BH_PLOT_MIN - a panel dragged low: more growth, as far as the spare room goes)
+        if (plotAt(extra, s) < BH_PLOT_MIN) extra = Math.min(Math.max(spare, extra), extra + (BH_PLOT_MIN - plotAt(extra, s)));
         if (plotAt(extra, s) < BH_PLOT_LOW) extra = Math.min(Math.max(cap, extra), extra + (BH_PLOT_LOW - plotAt(extra, s)));
       }
       extra = Math.round(Math.max(0, extra));
