@@ -21,7 +21,9 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   says so ("play time"), the graph's span select is real time. The controls
   have a fixed height per form, full or compact (Less / More; automatic in a
   short window, where More still shows everything; `lrUi.ctl` in
-  `kraken_lr` remembers only a Less where the full ones fit). The map keeps only the replay's drawings; **Layers -> Replay** is
+  `kraken_lr` remembers only a Less where the full ones fit). Loading a replay
+  never opens a closed right-hand pane (it would narrow the receiver's display
+  above the window); an open one switches to the map. The map keeps only the replay's drawings; **Layers -> Replay** is
   "its drawings on the map" (on: drawn, and the window opens on the controls;
   off: off the map, still loaded). Every way of opening a log opens the
   window; a log can also be dropped on the window, and the window has its own

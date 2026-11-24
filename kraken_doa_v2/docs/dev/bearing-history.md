@@ -842,8 +842,8 @@ old DoA Recording box, or nothing).
     `kraken_info_panel_h`; the drag stores it without `infoLrExtra`) is the
     base. While the controls show the panel grows automatically only into
     the room the spectrum card can give without being covered - its
-    waterfall down to its 100 px minimum (independent mode: its panes down
-    to 260 px). The controls are **full** or **compact**
+    waterfall down to its 100 px minimum (independent mode: its pane grid
+    down to what keeps its layout - below, "The room"). The controls are **full** or **compact**
     (`.lr-strip.compact`: one line - the replay icon with the file's name in
     its tip, the name shortened, step, play / pause, step, speed, the clock
     (time of day), the signal, Open, refresh, Close, More - and a 16 px
@@ -867,13 +867,44 @@ old DoA Recording box, or nothing).
       the compact form it takes no line: a button in the line (`#lr-mb`,
       the hourglass or the warning sign, the text in its tip) shows the
       line on a press and hides it on the next (a new message starts
-      hidden). So the growth rule holds with a message showing:
+      hidden) - but an ERROR shows its line at once in either form, with an
+      x that puts it away (`lrMsgDismiss`; the replay that stays loaded
+      plays on): a failure is told in words (the third review's 4 - a
+      refused Replay of a zoomed part was one small red icon). That one
+      height change, when the error comes, is the exception to the fixed
+      height (which is about scrubbing and playing). An error counts as seen
+      (no red mark on the rail later) only once its line was on screen
+      (`railSync`: the message line shown and in the viewport, not only the
+      window open). So the growth rule holds with a message showing:
       excel360.csv at 1366 x 768 and 1280 x 720 covers no more of the card
       than no replay does (`t_more.py`).
+    - On touch every shortened text reads by press and hold (the third
+      review's 3): the moment's row and the heat map's line are each
+      replaced only when their own text changed and not while a finger is
+      down on the controls (`lrTouchDown`), their tips are their whole text
+      (the heat map's explanations follow in the same tip - no titles inside
+      a line, which a hold would find instead), and the page's tooltip shows
+      a tip that repeats a text cut off by the width (`tipOwner`: an
+      ellipsis; *sidebar.md*).
+    - The room (the third review's 2 and 6: loading a replay never changes
+      what the user could see of the receiver above the window): the
+      waterfall shown (coherent, wideband scan, sweep mode's) gives down to
+      100 px; independent mode's pane grid only down to the height that
+      keeps its columns and every pane in view (`panesNeedH`: rows x the
+      230 px pane minimum; a grid that already scrolls gives nothing). Where
+      the room is not there the controls go compact and the graph gives way,
+      down to `BH_PLOT_LOW` = 40 px; only below that the panel grows over
+      the card. A replay no longer opens a closed right-hand pane (it would
+      narrow the receiver's display: five tuners at 1600 x 1100 went from a
+      3 + 2 grid to one scrolling column); its drawings wait on the map,
+      which the rail's Map, the controls' fit or Layers shows; an open pane
+      switches to the map as before. The panel re-fits whenever the room
+      above changes, whatever changes it (a ResizeObserver on the spectrum
+      card, a MutationObserver on the pane grid's panes: the Bands bar,
+      Signal ID's labels, the certificate banner, the tuner buttons, a pane
+      added or hidden).
     - The forms: 'auto' (the default) is full where it fits that room with
-      the graph's plot >= `BH_PLOT_MIN` = 120 px, compact otherwise; the
-      compact form keeps the plot at 120 px (the panel grows by the
-      difference if it must, at most to 75 % of the window). **More always
+      the graph's plot >= `BH_PLOT_MIN` = 120 px, compact otherwise. **More always
       shows the rest**: where the full controls fit, More is 'auto' again;
       where they do not, they are shown anyway for this page
       (`lrCtlSess` = 'full', not stored) - the panel grows over the card up
@@ -940,64 +971,112 @@ old DoA Recording box, or nothing).
     their proportions and their labels, and the marks cost 235 - 310 ms a
     draw. Now the graph is in REAL time, proportional, newest at the top -
     the same rows look the same in the recording's graph and in a replay of
-    it; zoom and pan give the detail. Pauses are cut only where that buys
-    the recorded time its room (`lrGraphAxis`: `lr.gsegs`, `lr.gax`,
-    `lr.G1`, `lr.gspan`, `lrGOf` / `lrTOfG`; the coordinator's rule after
-    the second review's 5 - "longer than all the rest together" hung on
-    accidents: one stray row between two drives, or two equal pauses, left
-    each drive 8 - 16 px of the plot):
-    - a pause is a gap between rows longer than max(60 s, 2.5 x the median
-      spacing); recorded time R = the stretches between pauses (each at
-      least the median spacing, >= 1 s - a lone row counts);
-    - R >= 1/3 of the real span (`LR_GFRAC`): no cut;
-    - else the longest pauses first, as few as bring R to 1/3 of the
-      graph's axis, then every pause at least half as long as the shortest
-      one cut (`LR_GTIE`: equal pauses alike), at most 24 (`LR_GMAX`); if
-      that does not get there, none - the log is sparse by nature (bursts
-      minutes apart) and real time with the zoom is the honest picture.
-    - A cut takes 2 % of the uncut rest (at least 1 s). Each cut in view
-      gets a short tick at the plot's left edge (every one: no cut is
-      unmarked); at most 12 of them (`BH_RP_MARKS`), at least 14 px apart,
-      a dashed line across with its length (+ the date when the day
-      changes), a text that would overlap the one before left out (its
-      line stays). The axis is per log: a signal switch keeps it.
-    - The values: 1/3 and 0.5 as given; 24 rather than the first 12 because
-      twenty drives over a month need their 19 pauses cut - with 12 the
-      month stays real time and each 20 min drive is 0.14 px of a 174 px
-      plot, cut each is ~6 px and readable, while an intermittent signal
-      (bursts.csv: 239 pauses) stays far above any such limit.
-    - The cases (`t_cut.py`, the page's cuts = the rule's made again in
-      Python, `rule.py`) - log: pauses, R / span -> cuts, axis; the
-      drives' room on the 174 px plot:
+    it; zoom and pan give the detail. Long gaps are cut only where that
+    buys the recorded time its room (`lrGraphCuts` decides, `lrGraphAxis`
+    lays out: `lr.gsegs`, `lr.gcuts`, `lr.gstr`, `lr.gax`, `lr.G1`,
+    `lr.gspan`; `lrGOf` / `lrTOfG`). Third revision (the third review's 1:
+    each earlier rule fixed the logs reported and failed on the next ones -
+    a cap with "none" past it brought the 3-year stray row back for a log
+    of 30 daily drives, and the tie rule tipping past the cap left 33 drives
+    uncut): the rule is now stated as properties for ANY log, made to hold
+    by construction, and checked by a randomized test on the page's own
+    functions with mutants it must catch.
+    - Terms: a row's neighbours within the pause threshold (max(60 s, 2.5 x
+      the median spacing)) make a stretch; a stretch with length is
+      recorded time (R = their sum); a GAP is what lies between two
+      stretches with length, and at either end what lies beyond the first /
+      last one. Lone rows - stray rows, a stretch of one moment - sit inside
+      gaps; in a cut gap they are placed across it in time order.
+    - (a) No gap left takes more than half of the graph's axis: a stray row
+      years away is cut, whatever else the log holds (1 session or 400).
+    - (b) One row added far away (before or after a log that begins / ends
+      with a recorded stretch, or inside a cut gap) adds at most that one
+      cut and leaves every recorded stretch laid out exactly as without it -
+      when it leaves the pause threshold alone (the median of a handful of
+      spacings can move).
+    - (c) The cuts made for room are at most `LR_GMAX`, the longest gaps
+      first; when more would be wanted the longer ones stay cut (never all
+      or nothing).
+    - (d) Gaps of nearly the same length (each within `LR_GTIE` = 0.9 of
+      the next longer) are cut or kept together: a group that does not fit
+      under the cap is kept whole, and so is every shorter one.
+    - (e) No needless cut: none for room when R >= `LR_GFRAC` = 1/3 of the
+      time left, and none once it gets there; an intermittent log (bursts
+      minutes apart: one big group of equal gaps) stays in real time.
+    - (f) Scale-free: only ratios of times decide (the threshold aside) -
+      not the plot's pixels, not the signal shown (the axis is the log's).
+    - (g) The mapping is monotone, every distinct time at its own place,
+      exact at every row (a seek lands on the pointed row), at and next to
+      every cut and at both ends.
+    - How: 1) dominance, for (a) / (b): while the longest gap is more than
+      half of the time left (the span minus the gaps cut), cut it; 2) room,
+      for (c) - (e): the other gaps in groups of near-equal length, longest
+      first, whole groups while the count stays <= `LR_GMAX`, until R >=
+      1/3 of the time left; 3) dominance again - the room cuts shortened the
+      axis, and a gap kept may now be more than half of it (the randomized
+      test found such logs: 8 of 300). A cut gap takes `LR_GCUTF` = 1 % of the uncut
+      time (>= 1 s; it depends on that alone, so (b) keeps the layout).
+    - Conflicts, and how they are resolved: (a) vs (c) - the dominance cuts
+      are not counted against the cap; each more than halves the axis, so a
+      millisecond log of a century has at most ~42 (the test asserts <= 45);
+      (a) vs (e) - a gap alone over half of a log whose R is already a
+      third is cut: (a) wins; (b) vs the tie rule - none, a far row's gap is
+      in a group of its own unless an equal gap exists.
+    - `LR_GMAX` = 24: at the graph's 120 px minimum with R at a third of the
+      axis, 25 stretches still get ~1.6 px each on average (2.3 px at the
+      default 174 px); more cuts would leave stretches no pixel.
+    - The test (`t_ruleprops.js`, node, on the page's `lrGraphCuts`,
+      `lrGraphAxis`, `lrGOf`, `lrTOfG` cut out of `kraken_doa.html`): every
+      fixed case below plus generated logs (1 - 400 sessions, session and
+      gap lengths over six orders of magnitude, ties and near-ties, stray
+      rows, bursts, unsorted and duplicate times, one- and two-row logs),
+      the properties asserted on each; then eleven mutants of the rule (no
+      dominance step, all or nothing past the cap, no tie groups, no cap,
+      cuts past the target, a lone row counted as a stretch, the cut width
+      by the number of cuts, an absolute hour in the target, dominance
+      against the whole span, a group that does not fit skipped, the mapping
+      with one cut width), each of which it must catch. It found, on the way,
+      that `lrGOf` / `lrTOfG` added a 1.6e12 ms time to a place before taking
+      the piece's start off (a place off by 1e-4 ms; now lengths first).
+    - The cases (the page's function; the stretches' room at a 174 px plot):
 
-      | log | pauses | R / span | cuts | axis | drives (px) |
-      |---|---|---|---|---|---|
-      | bursts.csv (240 bursts 5 min apart) | 239 | 1 % | 0 (> 24 needed) | 19.9 h real | - |
-      | sparse.csv (rows 61 s apart) | 0 (median 61 s) | 100 % | 0 | 5.1 h | - |
-      | sparse20k.csv (20,000 rows 61 s apart) | 0 | 100 % | 0 | 14.1 d | - |
-      | week.csv (nightly 12 h silences) | 6 | 54 % | 0 | 6.5 d | - |
-      | interval60.csv (60 s rows) | 0 | 100 % | 0 | 24 h | - |
-      | redoubt16sept.csv | 2 | 0 % | 1 (the 3.8 years; the drive's 61 s stays) | 13 min | - |
-      | gap.csv (2.5 years, 2 h 30) | 2 | 0 % | 2 | 31 min | 112 / 56 |
-      | two 40 min drives 6 h apart (drives2.csv) | 1 | 18 % | 1 | 1.4 h | 85 / 85 |
-      | the same with one row between (mid.csv) | 2 | 18 % | 2 | 1.4 h | 84 / 84 |
-      | three 20 min drives, 3 h pauses (eq.csv) | 2 | 14 % | 2 | 1.0 h | 56 x 3 |
-      | five 20 min drives, 3 h pauses (eq5.csv) | 4 | 12 % | 4 | 1.8 h | 32 x 5 |
-      | twenty 20 min drives over a month (month20.csv) | 19 | 1 % | 19 | 9.2 h | 6 x 20 |
-      | the same + 3 stray rows (month20row.csv) | 22 | 1 % | 22 | 9.6 h | 6 x 20 |
-      | two rows 5 h apart (two.csv) | 0 (median 5 h) | 100 % | 0 | 5 h | - |
-      | one row (one.csv) | 0 | - | 0 | one moment | - |
-      | split.csv (X in drive 1, Y in drive 2) | 1 | 18 % | 1 | 1.4 h | 85 / 85 |
-      | bo6.csv (the 2021 drive, bearings only) | 6 | 0 % | 4 | 15 min | - |
-      | pair.sqlite (+ -wal) | 1 | high | 0 (was 1) | 15 min | - |
-      | excel360.csv (times rebuilt) | 0 | 100 % | 0 | 11 min | - |
+      | log | stretches | gaps | R / span | cuts (dominance) | axis | stretches (px) |
+      |---|---|---|---|---|---|---|
+      | bursts.csv (240 bursts 5 min apart) | 240 | 239 | 1 % | 0 | 19.9 h real | - |
+      | sparse.csv / sparse20k.csv (rows 61 s apart) | 1 | 0 | 100 % | 0 | 5.1 h / 14.1 d | 174 |
+      | week.csv (nightly silences) | 7 | 6 | 54 % | 0 | 6.5 d | - |
+      | interval60.csv | 1 | 0 | 100 % | 0 | 24 h | 174 |
+      | redoubt16sept.csv | 2 | 2 | 0 % | 1 (1: the 3.8 years; the 61 s pause stays) | 13 min | 172 |
+      | gap.csv (2.5 years, 2 h 30) | 3 | 2 | 0 % | 2 (2) | 31 min | 57 - 114 |
+      | drives2.csv (two drives 6 h apart) | 2 | 1 | 18 % | 1 (1) | 1.3 h | 86 / 86 |
+      | mid.csv (the same, one row between) | 2 | 1 (the row inside) | 18 % | 1 (1) | 1.3 h | 86 / 86 |
+      | eq.csv (three drives, equal 3 h gaps) | 3 | 2 | 14 % | 2 | 1.0 h | 57 x 3 |
+      | eq5.csv (five drives) | 5 | 4 | 12 % | 4 | 1.7 h | 34 x 5 |
+      | month20.csv (twenty drives over a month) | 20 | 19 | 1 % | 19 | 7.9 h | 7 x 20 |
+      | month20row.csv (+ 3 stray rows) | 20 | 19 | 1 % | 19 | 7.9 h | 7 x 20 |
+      | month_stray.csv (30 daily drives + a row 3 years later) | 30 | 30 | 0 % | 1 (1: the 2.9 years) | 29.3 d | the month in real time |
+      | month.csv (the same without the row) | 30 | 29 | 2 % | 0 | 29 d | real time |
+      | two_week_stray.csv (14 daily drives + the row) | 14 | 14 | 0 % | 14 (1) | 8.0 h | 11 x 14 |
+      | tie.csv (33 drives: two 10 h, thirty 6 h gaps) | 33 | 32 | 14 % | 2 (the 10 h pair; the 30 others a group past the cap) | 9.1 d | - |
+      | c24.csv (25 drives, 24 equal 6 h gaps) | 25 | 24 | 5 % | 24 | 10.3 h | 5.6 x 25 |
+      | two.csv (two rows 5 h apart) | 1 | 0 | 100 % | 0 | 5 h | 174 |
+      | one.csv (one row) | 0 | 0 | - | 0 | 0 | - |
+      | split.csv / twodrives.csv | 2 | 1 | 18 % | 1 (1) | 1.3 h | 86 / 86 |
+      | bo6.csv / bo8.csv (the 2021 drive) | 2 | 2 | 0 % | 1 (1: 228 days, its rows inside) | 14 min | 52 - 72 |
+      | excel360.csv (times rebuilt in the page) | 1 | 0 | 100 % | 0 | 11 min | 174 |
 
       Two rows 5 h apart read: "All · 5.0 h", the caption 15:13 - 20:13,
       the position "0:00 / 0:04 play time"; one row: "All · 0 s", the
-      position "0:00 / 0:00", its row across the plot.
-    Labels: the times inside each stretch on the local grid of a tick
-    (<= 400), at least 11 px apart, and if none falls in the view its top
-    and bottom times. Two lengths (the second review's 6): the graph and
+      position "0:00 / 0:00", its time once, its row across the plot.
+    Labels (the third review's 5: 24 cut drives over six days had two times
+    and no date): first each recorded stretch's start where it fits (11 px
+    from the labels placed), then the times on a tick's local grid where
+    they still fit; oldest first, the date instead of the time where the
+    day changed since the label before; if none falls in the view, its top
+    and bottom times. Every cut gap in view has a tick at the plot's left
+    edge with a tip (`bhRpCutTip`: "A pause of 6 h 00 min cut short: <both
+    ends' dates and times>"), and at most 12 of them, 14 px apart, a dashed
+    line with its length. Two lengths (the second review's 6): the graph and
     the span select are REAL time - All reads the replay's real span, first
     row to last ("All · 7.3 h", the tip in words with the number of pauses
     cut) -, the controls' position is playing time and says so when the
@@ -1042,7 +1121,10 @@ old DoA Recording box, or nothing).
     the map, the DoA Recording box's Replay, Replay (the window), the
     controls' folder, and **Layers -> Replay**, which now means "the
     replay's drawings on the map": on = drawn and the window opens on the
-    controls (with nothing loaded they offer to open a log); off = nothing
+    controls (with nothing loaded they offer to open a log) - an open
+    right-hand pane switches to the map, a closed one stays closed (since
+    the third review: opening it narrowed the receiver's display above the
+    window; the rail's Map, the controls' fit or Layers shows it); off = nothing
     of it on the map - it stays loaded in the window, a history replay
     keeps its hold, a fetch goes on (and loads off the map). A replay
     loaded turns the drawings on, except one fetched while they were
@@ -2254,3 +2336,53 @@ tree (every plugin, heimdall too), every suite rerun:
   3.47 s a pixel row over 600 s). Then 8f8bbb4 (independent mode's tuner
   buttons over the panes; page only, no conflict): the contract and
   `run_all.sh` once more, `t_esc` against its page - as above.
+
+2026-11-25, main 36d976b merged (sweep mode: it took binary types 10 and 11 -
+the bearing history moved to type 12, `bhist::BRG_HIST_BIN_TYPE`; an older
+page of this branch ignores type 12, a page served by a receiver from before
+the restart hands its type 10 frames to `swpOnFrame`, which drops them
+outside sweep mode; the reviewer ran both pairs), then the third review
+(92b41f2; six findings, probes `rv15` - `rv20`):
+
+- 1, the cut rule as properties (above): `t_ruleprops.js` with seed
+  20261125 - 3,029 logs (29 fixed + 3,000 generated: 144 one- / two-row,
+  179 bursts, 2,410 session logs of which 1,199 with ties, 267 at the cap,
+  901 with stray rows, 592 with duplicate times, 915 shuffled), 0 property
+  failures, 157 s; (b) applied where the row leaves the pause threshold
+  alone (not 289 times) and the log begins / ends with a recorded stretch
+  (not 2,112 times). Eleven mutants, each caught (the first property each
+  failed: no dominance step - (b); all or nothing past the cap - (c), 78
+  dominance cuts; no tie groups - (d) on bursts.csv; no cap - (c); cuts
+  past the target - (e); a lone row as a stretch - (b); the cut width by the
+  number of cuts - (b) layout; an absolute hour in the target - (f);
+  dominance against the whole span - (b); a group that does not fit
+  skipped - (c); the mapping with one cut width - (g)). On the way it found
+  the third pass (a gap kept by the room step over half of the shortened
+  axis: 8 of 300 logs) and the mapping's precision (1e-4 ms off from adding
+  a 1.6e12 ms time to a place). `t_cut.py` (the page's cuts = the
+  description's, `rule.py`), `t_axis.py` (seeks at and next to every cut,
+  whole view and zoomed in) on the fixed cases.
+- 5 (`t_cutlabels.py`): c24.csv - a label at every stretch start that fits
+  (12 of 12 at 1600 x 1100), six dates; month20.csv 10 of 10;
+  two_week_stray.csv 13 of 13; a real pointer on each of the 24 / 19 / 14
+  ticks shows its tip ("A pause of 6 h 00 min cut short: 23 Nov 2026,
+  15:33:15 - 23 Nov 2026, 21:33:20").
+- 2, 6 (`t_indep.py`): 1, 2, 3, 5 and 8 tuners at 1600 x 1100, 1366 x 768
+  and 1280 x 720, `#pane-pick` on All and on one tuner: the columns, rows
+  and panes in view the same without and with a replay, automatic and
+  compact (five tuners at 1600 x 1100: 3 + 2 at 329 px, with the replay
+  260 px, full controls); a tuner hidden and shown: the panel re-fit by
+  itself (`lrPanelFit.runs`), as a fit made then gives; wideband scan and
+  sweep mode: the spectrum the same, the waterfall >= min(its height,
+  100 px), the Bands bar on / off re-fit by itself. On 92b41f2 the same
+  five tuners went to one scrolling column - the replay had opened the
+  right-hand pane.
+- 3 (`t_touch3.py`, 390 x 844, real touch): press and hold on the moment's
+  row and on the heat map's line, while playing and while the heat job ran:
+  the page's tip with the line's whole text, the line the same element
+  before and after. On 92b41f2: no tip (4 of 4 failed).
+- 4 (`t_err3.py`, 1366 x 768, compact): a refused Replay of a zoomed part -
+  its text at once (22 px, one line), seen, no red mark; Decoders, then the
+  window closed: still none; the x puts it away; refused while on Decoders:
+  red, its text at once when the window opens, then seen. On 92b41f2 the
+  first check failed (the text behind the button).

@@ -281,7 +281,10 @@ whole page (`#page-tip`, the `?` tips' look), reached three ways:
 Which help: the closest ancestor-or-self with a `title` / `data-tip`, as
 the browser's own tooltip picks it - a `<label title>` wrapping a control
 counts for the control; an empty one, or one that only repeats the
-element's visible text, means none. The `?` tips are left to their own code.
+element's visible text, means none - unless that text is cut off by the
+width (`scrollWidth > clientWidth`: an ellipsis), then the tip is its
+whole (the replay controls' lines, a long file name; 2026-11-25). The `?`
+tips are left to their own code.
 
 How it works (the "HELP TOOLTIPS" section, `pageTipInit()`): one set of
 listeners on `window` / `document`, nothing per element and no

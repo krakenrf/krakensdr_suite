@@ -1186,6 +1186,7 @@ body.rp-both .rp-vsplit:hover, body.rp-both .rp-vsplit.dragging {background:var(
 .lr-strip.compact .lr-msg {display:none}
 .lr-strip.compact.msg-open .lr-msg:not(:empty) {display:flex}
 .lr-strip .lr-mb.e {color:var(--bad-t)}
+.lr-msg .lr-mx {height:18px;min-width:20px;padding:0 3px;margin-left:4px;flex:none}
 .lr-strip .lr-mb.w {color:var(--warn-t2)}
 /* narrow (a phone): the lines wrap, the name gets a line's room */
 @media (max-width:480px) {
@@ -12985,6 +12986,19 @@ try {
   new ResizeObserver(() => { if (opMode === 'independent') panesResizeSoon(); }).observe($id('indep-grid'));
 } catch (e) {}
 
+// the grid's height that keeps its columns and every shown pane in view (rows x the 230 px minimum): the
+// Bearings panel's growth (lrPanelFit) takes no more than the room above it; already scrolling: none
+function panesNeedH() {
+  const g = $id('indep-grid');
+  const n = panes.filter(p => !p.hidden).length;
+  if (!g || !n) return 0;
+  const cs = getComputedStyle(g), gap = 6;
+  const W = g.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight) - 1;
+  const wanted = n <= 3 ? n : n === 4 ? 2 : n <= 6 ? 3 : 4;
+  const cols = Math.max(1, Math.min(wanted, Math.floor((W + gap) / (360 + gap))));
+  const rows = Math.ceil(n / cols);
+  return rows * 230 + gap * (rows - 1) + parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom) + 1;
+}
 // Pane size: rows of up to 3 (4 tuners = 2 x 2, 5 = 3 + 2, 7-8 = 4 per row),
 // fewer columns when a pane would get narrower than 360 px; the rows share
 // the height (at least 230 px each - the grid scrolls past that). Only the
@@ -18828,7 +18842,12 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
       // (a replay that failed - a Replay refused while the window was closed: the mark in the
       // problem colours with the warning icon; the reason is in the controls when the window opens)
       // (once the window has shown it, it is seen: no red mark for it later - the second review's 4)
-      if (lrReady && lrLoadMsg && lrLoadMsg.err && open && infoTab === 'brg') lrLoadMsg.seen = true;
+      // (seen = its text was on screen: the controls' message line shown, not only the window open -
+      // the third review's 4)
+      if (lrReady && lrLoadMsg && lrLoadMsg.err && open && infoTab === 'brg') {
+        const m = $id('lr-msg'), q = m && m.offsetParent && m.textContent && m.getBoundingClientRect();
+        if (q && q.height > 0 && q.bottom > 0 && q.top < window.innerHeight) lrLoadMsg.seen = true;
+      }
       const err = lrReady && !!(lrLoadMsg && lrLoadMsg.err && !lrLoadMsg.seen) && !(open && infoTab === 'brg');
       const rp = err || (lrReady && (lr || (lrLoadMsg && lrLoadMsg.busy)) && !(open && infoTab === 'brg'));
       const h = err ? icon('warn') : rp ? icon('replay') : '';
@@ -32561,6 +32580,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
   const LR_COL = '#fdd89e';   // the replay's colour (no VFO's: getDecimatorColor)
   const LR_MODES = ['GPS', 'compass', 'KrakenSDR', 'manual'];
   let lrWorker = null, lrLoadSeq = 0, lrJobSeq = 0, lrRaf = 0, lrLastDraw = 0, lrInfoAt = 0, lrInfoT = 0, lrScrub = null;
+  let lrTouchDown = false;   // (a finger down on the controls: their lines are not replaced - lrRenderDyn)
   let lrLoadMsg = null, lrLoadName = '';   // loading / its error; the file being read
   let lrTlView = null;   // where the Bearings graph's view was drawn on the timeline [x0, x1] (tests)
   // where the log being read comes from: null = a file; {kind: 'hist', vfo, track, mhz, t0, t1, now,
@@ -32585,16 +32605,20 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
   }
 
   // --- the drawings on the map: on / off (Layers -> Replay), the log unloaded (✕) ---
-  // On: the map shows (MUSIC DoA alone: the map's tab) and the Bearings window opens on the
-  // replay's controls (with nothing loaded they offer to open a log) - unless o.noMap / o.noWin.
-  // Off: only the drawings leave the map; a replay stays loaded in the Bearings window (a fetch
-  // goes on), playing on while the window shows it.
+  // On: the drawings are on the map - an open right-hand pane shows the map (MUSIC DoA alone: the
+  // map's tab); a closed one stays closed unless o.showMap (the controls' fit, Layers, a drop on the
+  // map): opening it would narrow the receiver's display above the window (independent mode: fewer
+  // pane columns, panes out of view - the third review's 2: loading a replay never changes what the
+  // user could see of the receiver above the window); the rail's Map shows it then. And the Bearings
+  // window opens on the replay's controls (with nothing loaded they offer to open a log) - unless
+  // o.noMap / o.noWin. Off: only the drawings leave the map; a replay stays loaded in the Bearings
+  // window (a fetch goes on), playing on while the window shows it.
   function lrToggle(on, o) {
     lrOpen = on === undefined ? !lrOpen : !!on;
     o = o || {};
     if (lrOpen && !o.noMap) {
-      if (!mapIsOn()) mapToggle(true);
-      else if (mapState.tab === 'doa') rpShow('map');
+      if (rpOpen()) { if (!mapIsOn() || mapState.tab === 'doa') rpShow('map'); }
+      else if (o.showMap) mapToggle(true);
     }
     if (lrOpen && !o.noWin && !bhShown()) infoPanelOpen('brg');
     lrRender();
@@ -32817,65 +32841,145 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     if (d <= S.t1 - S.t0 || !N) return S.t0 + Math.min(d, S.t1 - S.t0);
     return S.t1 + (N.t0 - S.t1) * (d - (S.t1 - S.t0)) / LR_GAPC;
   }
-  // The Bearings graph's axis (2026-11-24, the reviews' findings 1 and 5): REAL time, proportional -
-  // the same rows look the same in the recording's graph and in a replay of it (bursts minutes
-  // apart, rows a minute apart, nightly silences keep their proportions and their time labels).
-  // Pauses are cut only where that buys the recorded time its room: a pause is a gap over
-  // max(LR_GAP, 2.5 x the median spacing); recorded time R = the stretches between pauses (one at
-  // least the median spacing, >= 1 s: a lone row counts). R >= LR_GFRAC of the real span: no cut.
-  // Else the longest pauses first, as few as bring R to LR_GFRAC of the graph's axis - then every
-  // pause at least LR_GTIE x the shortest one cut too (equal pauses alike) - at most LR_GMAX; if
-  // that does not get there, none (sparse by nature: bursts minutes apart - real time and the zoom).
-  // Each cut takes `gcut` (2 % of the uncut rest, at least 1 s) and is marked with its length.
-  // (The playback axis - lr.a, the strip's timeline - still shortens every pause over LR_GAP:
-  // playback skips them.) L.gsegs [{t0, t1, g0}], L.gax (each row), L.G1, L.gspan (the real span).
-  const LR_GFRAC = 1 / 3, LR_GMAX = 24, LR_GTIE = 0.5;
-  function lrGraphAxis(L) {
-    const T = L.o.t, n = L.n, sp = [];
+  // The Bearings graph's axis (2026-11-24; the reviews' findings 1 and 5, the third review's 1): REAL
+  // time, proportional - the same rows look the same in the recording's graph and in a replay of it.
+  // Long gaps are cut where that buys the recorded time its room. The rule (lrGraphCuts) is made to
+  // have these properties for any log, and a randomized test (t_ruleprops.js) checks them on these
+  // functions, with mutants of the rule that it must catch:
+  //  (a) no gap left takes more than half of the graph's axis (a stray row years away is cut, whatever
+  //      else the log holds);
+  //  (b) one row added far away (before, after, or inside a gap that is cut) adds at most that one cut
+  //      and leaves every recorded stretch laid out exactly as without it (if it leaves the pause
+  //      threshold alone - a median of a handful of spacings may move);
+  //  (c) the cuts made for room are at most LR_GMAX, the longest gaps first; when more would be wanted
+  //      the longer ones stay cut (never all or nothing);
+  //  (d) gaps of nearly the same length (each within LR_GTIE of the next longer) are cut or kept
+  //      together: a group that does not fit under LR_GMAX is kept whole, and so is every shorter one;
+  //  (e) no needless cut: none for room when the recorded time is >= LR_GFRAC of the time left, and
+  //      none once it gets there; an intermittent log (bursts minutes apart: one big group of equal
+  //      gaps) stays in real time;
+  //  (f) scale-free: only ratios of times decide (the pause threshold aside) - not the plot's pixels,
+  //      not the signal shown (the axis is the whole log's);
+  //  (g) the mapping lrGOf / lrTOfG is monotone, every distinct time at its own place, exact at every
+  //      row (a seek lands on the pointed row).
+  // How: a row's neighbours within the pause threshold (max(LR_GAP, 2.5 x the median spacing)) make a
+  // stretch; a stretch with length is recorded time (R = their sum); a GAP is what lies between two
+  // stretches with length, and at either end what lies beyond the first / last of them - lone rows
+  // (stray rows, a stretch of one moment) sit inside gaps. 1) Dominance, (a)/(b): while the longest
+  // gap is more than half of the time left (the span minus the gaps cut), cut it. These cuts are not
+  // counted against LR_GMAX: each more than halves the axis, so a millisecond log of a century has
+  // at most ~42 (the conflict between (c) and (a) / (b), resolved for (a) and (b)). 2) Room, (c)-(e):
+  // the other gaps in groups of near-equal length, longest first, whole groups while the count stays
+  // <= LR_GMAX, until R >= LR_GFRAC of the time left. 3) Dominance again: the room cuts shortened
+  // the axis, a gap kept may now be more than half of it - cut (so (a) holds on the final axis; it
+  // can cut past the room's target - (a) over (e)). A cut gap takes LR_GCUTF of the uncut time
+  // (>= 1 s; it depends on that alone, so (b) keeps the layout); the lone rows inside it in time
+  // order across it. LR_GMAX = 24: at the graph's 120 px minimum with R at a third of the axis, 25
+  // stretches still get ~1.6 px each on average (2.3 px at the default 174 px) - more cuts would
+  // leave stretches no pixel. (e) and (a) conflict where one gap alone is over half of a log whose R
+  // is already a third: (a) wins.
+  // L.gsegs [{t0, t1, g0}] (pieces of real time; a lone row in a cut gap: a piece of its own),
+  // L.gcuts [{t0, t1, g0, g1, dom}] (the cut gaps), L.gstr [{t0, t1}] (the stretches with length),
+  // L.gax (each row), L.G1, L.gspan (the real span), L.gdom (the dominance cuts).
+  const LR_GFRAC = 1 / 3, LR_GMAX = 24, LR_GTIE = 0.9, LR_GDOM = 0.5, LR_GCUTF = 0.01;
+  // T: the rows' times, sorted (the reader sorts them). {gaps: [{a, b, len, cut, dom}] (rows a .. b:
+  // its two ends), st: [[first, last]] (the stretches with length), dom, rest (the uncut time), R, thr}
+  function lrGraphCuts(T, n) {
+    const sp = [];
     for (let i = 1; i < n; i++) if (T[i] > T[i - 1]) sp.push(T[i] - T[i - 1]);
     sp.sort((x, y) => x - y);
-    const med = sp.length ? sp[sp.length >> 1] : 0, thr = Math.max(LR_GAP, 2.5 * med), nom = Math.max(1000, Math.min(med, thr));
-    const S = n ? T[n - 1] - T[0] : 0, pauses = [];
-    let R = 0, s0 = T[0];
-    for (let i = 1; i < n; i++) if (T[i] - T[i - 1] > thr) { pauses.push(i); R += Math.max(T[i - 1] - s0, nom); s0 = T[i]; }
-    if (n) R += Math.max(T[n - 1] - s0, nom);
-    let cut = new Set(), rest = S;
-    if (S > 0 && R < LR_GFRAC * S && pauses.length) {
-      const len = i => T[i] - T[i - 1];
-      pauses.sort((x, y) => len(y) - len(x));
-      let k = 0, sm = 0, ok = false;
-      while (k < Math.min(LR_GMAX, pauses.length)) {
-        sm += len(pauses[k++]);
-        if (R >= LR_GFRAC * (S - sm + k * Math.max(1000, Math.round(0.02 * Math.max(1, S - sm))))) { ok = true; break; }
-      }
-      if (ok) {
-        const sh = len(pauses[k - 1]);
-        while (k < pauses.length && len(pauses[k]) >= LR_GTIE * sh) k++;
-        if (k <= LR_GMAX) { cut = new Set(pauses.slice(0, k)); for (const i of cut) rest -= len(i); }
+    const med = sp.length ? sp[sp.length >> 1] : 0, thr = Math.max(LR_GAP, 2.5 * med);
+    const S = n ? T[n - 1] - T[0] : 0, st = [];
+    let a = 0, R = 0;
+    for (let i = 1; i <= n; i++) {
+      if (i < n && T[i] - T[i - 1] <= thr) continue;
+      if (T[i - 1] > T[a]) { st.push([a, i - 1]); R += T[i - 1] - T[a]; }
+      a = i;
+    }
+    const gaps = [];
+    if (st.length) {
+      if (st[0][0] > 0) gaps.push({a: 0, b: st[0][0]});
+      for (let k = 1; k < st.length; k++) gaps.push({a: st[k - 1][1], b: st[k][0]});
+      if (st[st.length - 1][1] < n - 1) gaps.push({a: st[st.length - 1][1], b: n - 1});
+    }
+    for (const g of gaps) { g.len = T[g.b] - T[g.a]; g.cut = false; g.dom = false; }
+    let rest = S, dom = 0;
+    // 1) dominance
+    const byLen = gaps.slice().sort((x, y) => y.len - x.len || x.a - y.a);
+    for (const g of byLen) {
+      if (!(g.len > LR_GDOM * rest)) break;
+      g.cut = true; g.dom = 1; dom++; rest -= g.len;
+    }
+    // 2) room: the other gaps, in groups of near-equal length, longest first
+    if (S > 0 && R < LR_GFRAC * rest) {
+      const ps = byLen.filter(g => !g.cut);
+      let k = 0, p = 0;
+      while (p < ps.length && R < LR_GFRAC * rest) {
+        let q = p + 1;
+        while (q < ps.length && ps[q].len >= LR_GTIE * ps[q - 1].len) q++;   // (the group: each within LR_GTIE of the one before)
+        if (k + (q - p) > LR_GMAX) break;
+        for (let x = p; x < q; x++) { ps[x].cut = true; rest -= ps[x].len; }
+        k += q - p;
+        p = q;
       }
     }
+    // 3) dominance again: the room cuts made the axis shorter - a gap kept may now be more than half of it
+    for (;;) {
+      let m = null;
+      for (const g of gaps) if (!g.cut && (!m || g.len > m.len)) m = g;
+      if (!m || !(m.len > LR_GDOM * rest)) break;
+      m.cut = true; m.dom = 2; dom++; rest -= m.len;   // (dom 2: after the room cuts)
+    }
+    return {gaps, st, dom, rest, R, thr};
+  }
+  function lrGraphAxis(L) {
+    const T = L.o.t, n = L.n, S = n ? T[n - 1] - T[0] : 0;
+    const {gaps, st, dom, rest} = lrGraphCuts(T, n);
+    const C = Math.max(1000, Math.round(LR_GCUTF * Math.max(1, rest)));
     L.gspan = S;
-    L.gcut = Math.max(1000, Math.round(0.02 * Math.max(1, rest)));
+    L.gdom = dom;
+    L.gcut = C;
+    L.gstr = st.map(([x, y]) => ({t0: T[x], t1: T[y]}));
+    L.gcuts = [];
     L.gsegs = [];
     L.gax = new Float64Array(n);
+    const byA = new Map();
+    for (const g of gaps) if (g.cut) byA.set(g.a, g);
+    let off = 0, seg = null;   // (off: the graph's place minus the time, for real-time pieces)
     for (let i = 0; i < n; i++) {
-      let S = L.gsegs[L.gsegs.length - 1];
-      if (!S || cut.has(i)) { S = {t0: T[i], t1: T[i], g0: S ? S.g0 + (S.t1 - S.t0) + L.gcut : 0}; L.gsegs.push(S); }
-      else S.t1 = T[i];
-      L.gax[i] = S.g0 + T[i] - S.t0;
+      const g0 = T[i] - (n ? T[0] : 0) + off;
+      if (!seg) { seg = {t0: T[i], t1: T[i], g0}; L.gsegs.push(seg); } else seg.t1 = T[i];
+      L.gax[i] = g0;
+      const g = byA.get(i);
+      if (!g) continue;
+      // a cut gap from row i to row g.b: C wide, the lone rows inside across it in time order
+      const gA = g0, w = T[g.b] - T[g.a];
+      L.gcuts.push({t0: T[g.a], t1: T[g.b], g0: gA, g1: gA + C, dom: g.dom});
+      for (let x = i + 1; x < g.b; x++) {
+        const gx = T[x] === T[x - 1] ? L.gax[x - 1] : gA + C * (T[x] - T[g.a]) / w;
+        if (T[x] === T[x - 1]) { L.gax[x] = gx; continue; }
+        seg = {t0: T[x], t1: T[x], g0: gx}; L.gsegs.push(seg);
+        L.gax[x] = gx;
+      }
+      off += C - w;
+      seg = null;
+      i = g.b - 1;   // (row g.b starts the next piece)
     }
     const Z = L.gsegs[L.gsegs.length - 1];
-    L.G1 = Math.max(1, Z.g0 + Z.t1 - Z.t0);
+    L.G1 = Math.max(1, Z ? Z.g0 + (Z.t1 - Z.t0) : 0);
   }
-  // a time (ms) -> the graph's axis and back (inside a cut: linear across it)
+  // a time (ms) -> the graph's axis and back: real time inside a piece; between two pieces (a cut gap,
+  // or a lone row's place inside one) linear across the room between them
   function lrGOf(t) {
     const g = lr.gsegs;
     let lo = 0, hi = g.length - 1;
     while (lo < hi) { const m = (lo + hi + 1) >> 1; if (g[m].t0 <= t) lo = m; else hi = m - 1; }
     const S = g[lo], N = g[lo + 1];
     if (t <= S.t0) return S.g0;
-    if (t <= S.t1 || !N) return S.g0 + Math.min(t, S.t1) - S.t0;
-    return S.g0 + S.t1 - S.t0 + lr.gcut * (t - S.t1) / (N.t0 - S.t1);
+    // (lengths first, then the place: a time of 1.6e12 ms added to a place loses its fraction)
+    if (t <= S.t1 || !N) return S.g0 + (Math.min(t, S.t1) - S.t0);
+    const e = S.g0 + (S.t1 - S.t0);
+    return e + (N.g0 - e) * (t - S.t1) / (N.t0 - S.t1);
   }
   function lrTOfG(a) {
     const g = lr.gsegs;
@@ -32883,7 +32987,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     while (lo < hi) { const m = (lo + hi + 1) >> 1; if (g[m].g0 <= a) lo = m; else hi = m - 1; }
     const S = g[lo], N = g[lo + 1], d = a - S.g0;
     if (d <= S.t1 - S.t0 || !N) return S.t0 + Math.max(0, Math.min(d, S.t1 - S.t0));
-    return S.t1 + (N.t0 - S.t1) * (d - (S.t1 - S.t0)) / lr.gcut;
+    const e = S.g0 + (S.t1 - S.t0);
+    return S.t1 + (N.t0 - S.t1) * (a - e) / (N.g0 - e);
   }
   // the last index of arr (row indices in time order) whose row is at or before t (-1: none)
   function lrBs(arr, t) {
@@ -33305,7 +33410,21 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
       tl.addEventListener('pointerup', end);
       tl.addEventListener('pointercancel', end);
       el.addEventListener('keydown', lrKey);
+      el.addEventListener('pointerdown', e => { if (e.pointerType === 'touch') lrTouchDown = true; });
+      const up = e => { if (e.pointerType === 'touch' && lrTouchDown) { lrTouchDown = false; } };
+      window.addEventListener('pointerup', up);
+      window.addEventListener('pointercancel', up);
       if (window.ResizeObserver) new ResizeObserver(() => { lrPanelFit(); if (lr) { lr.tlKey = ''; lrTlDraw(); } }).observe(el);
+      // (the room above the window, whatever changes it - the Bands bar, Signal ID's labels, the
+      // certificate banner, the tuner buttons, a pane added or hidden: the panel re-fits; the third
+      // review's 6. The panel's own growth changes the card too: lrPanelFit then finds nothing to do)
+      const refit = () => { if (lrRefitRaf) return; lrRefitRaf = requestAnimationFrame(() => { lrRefitRaf = 0; if (el.style.display !== 'none') lrPanelFit(); }); };
+      const sc0 = $id('fp') && $id('fp').parentElement;
+      if (window.ResizeObserver && sc0) new ResizeObserver(refit).observe(sc0);
+      if (window.MutationObserver && $id('indep-grid')) {
+        new MutationObserver(refit).observe($id('indep-grid'), {childList: true});   // (a pane added / removed)
+        new MutationObserver(refit).observe($id('indep-grid'), {subtree: true, attributes: true, attributeFilter: ['hidden']});   // (one hidden / shown)
+      }
     }
     el.classList.toggle('loaded', !!lr);
     // The message line (the review's findings 3): at most ONE line in either form - the first of:
@@ -33316,7 +33435,13 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     const msg = $id('lr-msg');
     let mh = '', mt = '', mk = '';
     if (lrLoadMsg && lrLoadMsg.busy) { mk = 'busy'; mt = lrLoadMsg.busy; mh = `<div class="lr-m1 lr-dim" title="${escapeHtml(mt)}">${escapeHtml(mt)}</div>`; }
-    else if (lrLoadMsg && lrLoadMsg.err) { mk = 'err'; mt = lrLoadMsg.err; mh = `<div class="lr-m1 e" title="${escapeHtml(mt)}">${escapeHtml(mt)}</div>`; }
+    else if (lrLoadMsg && lrLoadMsg.err) {
+      // (an error is told in words at once, in either form - its line shows in the compact one too, with
+      // a button that puts it away: the third review's 4)
+      mk = 'err'; mt = lrLoadMsg.err;
+      mh = `<div class="lr-m1 e" title="${escapeHtml(mt)}">${escapeHtml(mt)}</div>` +
+           `<button type="button" class="map-btn lr-mx" onclick="lrMsgDismiss()" title="Put the message away">${icon('close')}</button>`;
+    }
     else if (!lr) mh = `<div class="lr-help lr-m1"><button type="button" class="map-btn" onclick="lrOpenDialog()">${icon('folder')}<span>Open a DoA log…</span></button><span class="lr-ms">or drop it here or on the map</span>` +
       helpTip('Plays back a <b>DoA log</b>: the KrakenSDR Android app\'s log of a drive (<b>.csv</b>, or <b>.sqlite</b> - with its <b>-wal</b> file if there is one) ' +
         'or a file of this receiver\'s <b>DoA Recording</b> (its box: <b>Replay</b>); <b>Replay</b> beside the graph plays the span the graph shows straight from the recording.<br><br>' +
@@ -33344,10 +33469,12 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
       if (mb.dataset.ic !== ic) { mb.dataset.ic = ic; mb.innerHTML = ic ? icon(ic) : ''; }
       const t = mt + ' (press: show the line, again: hide it)';
       if (ic && tipText(mb) !== t) mb.title = t;
-      if (el.dataset.mt !== mt) { el.dataset.mt = mt; el.classList.remove('msg-open'); }   // (a new message: behind its button again)
+      // (a new message: an error shows its line at once, the others start behind the button)
+      if (el.dataset.mt !== mt) { el.dataset.mt = mt; el.classList.toggle('msg-open', mk === 'err'); }
       mb.setAttribute('aria-expanded', el.classList.contains('msg-open') ? 'true' : 'false');
     }
     if (msg.dataset.html !== mh) { msg.dataset.html = mh; msg.innerHTML = mh; }
+    if (typeof railSync === 'function') setTimeout(railSync, 0);   // (after the layout: seen when shown)
     const nw = $id('lr-newer');
     if (nw) nw.style.display = lr && lr.src && lr.src.kind === 'hist' && lr.src.now ? '' : 'none';
     if (lr) {
@@ -33384,24 +33511,27 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     lrPanelFit();
     lrRenderDyn(true);
   }
-  // The panel under the waterfall and the replay's controls (the reviews' findings 4, and 1 - 3 of
-  // the second). The user's own panel height (dragged, remembered) is `base`; while the controls
-  // show the panel may grow by `extra` (infoLrExtra) - automatically only into the room the
-  // spectrum card can give without being covered (`spare`: its waterfall down to its 100 px
-  // minimum; in independent mode its panes down to 260 px). The controls have a fixed height per
-  // form - the texts in them are shortened, a message takes one line (in the compact form none: it
-  // is behind its button) -, so the panel never changes height while the playhead moves or the
-  // pointer is on a plot. The forms: full where it fits in that room with the graph's plot at
-  // BH_PLOT_MIN or more ('auto'), else compact; Less where the full one fits is remembered
-  // (lrUi.ctl 'compact'). More always shows the rest: where it does not fit (lrCtlSess 'full', this
-  // page only - a short window's choice is not carried to a big one) the panel grows up to 75 % of
-  // the window, covering the card, and if that is not enough the plots give way (to BH_PLOT_LOW)
-  // until Less or Close. The compact form's panel keeps the plot at BH_PLOT_MIN (growing by the
-  // difference if it must). The drag's lowest panel height while the controls show leaves
-  // BH_PLOT_MIN with the compact controls (infoLrMinH).
+  // The panel under the waterfall and the replay's controls (the reviews' findings 4, 1 - 3 of the
+  // second, 2, 4 and 6 of the third). The user's own panel height (dragged, remembered) is `base`;
+  // while the controls show the panel may grow by `extra` (infoLrExtra) - automatically only into
+  // the room above that does not change what the user sees of the receiver (`spare`: the waterfall
+  // shown down to 100 px; in independent mode the pane grid down to the height that keeps its
+  // columns and every pane in view - panesNeedH). Where that room is not there the controls go
+  // compact and the graph gives way, down to BH_PLOT_LOW; only below that the panel grows over the
+  // card. The controls have a fixed height per form - the texts in them are shortened, a message
+  // takes one line (in the compact form none but an error: behind its button) -, so the panel never
+  // changes height while the playhead moves or the pointer is on a plot. The forms: full where it
+  // fits in that room with the graph's plot at BH_PLOT_MIN or more ('auto'), else compact; Less
+  // where the full one fits is remembered (lrUi.ctl 'compact'). More always shows the rest: where
+  // it does not fit (lrCtlSess 'full', this page only - a short window's choice is not carried to a
+  // big one) the panel grows up to 75 % of the window, covering the card, and if that is not enough
+  // the plots give way (to BH_PLOT_LOW) until Less or Close. The drag's lowest panel height while
+  // the controls show leaves BH_PLOT_MIN with the compact controls (infoLrMinH). It runs again
+  // whenever the room above changes (observers set up with the controls, lrRender).
   const BH_PLOT_MIN = 120, BH_PLOT_LOW = 40;
-  let lrCtlSess = null, lrFitRoom = true;
+  let lrCtlSess = null, lrFitRoom = true, lrRefitRaf = 0;
   function lrPanelFit() {
+    lrPanelFit.runs = (lrPanelFit.runs || 0) + 1;   // (tests: a re-fit ran)
     const p = $id('info-panel'), el = $id('lr-strip');
     if (!p || !el) return;
     // (a phone: no growth - the panel is as tall as its content there, the page scrolls; compact only by choice)
@@ -33413,11 +33543,14 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     if (shown && !phone && bhReady) {
       const sc = $id('fp') && $id('fp').parentElement, fp = $id('fp'), sp = $id('fp-split');
       const scH = sc ? sc.clientHeight + infoLrExtra : 0;   // (the card's room with no growth)
-      // (the waterfall shown - coherent / wideband scan's, or sweep mode's - down to 100 px; the rest of
-      // the card - its spectrum, sweep mode's lane, the split - stays; independent mode: its panes to 260 px)
+      // (what the user sees of the receiver above the window stays: the waterfall shown - coherent /
+      // wideband scan's, or sweep mode's - gives down to 100 px, the rest of the card - its spectrum,
+      // sweep mode's lane, the split - nothing; independent mode: its pane grid only down to the height
+      // that keeps its columns and every pane in view - panesNeedH, the third review's 2)
       const wfEl = [$id('wf-container'), $id('swp-wf-box')].find(e => e && e.offsetParent);
+      const grid = $id('indep-grid'), gridOn = !wfEl && grid && grid.offsetParent;
       const rest = wfEl ? [...sc.children].filter(e => e !== wfEl && e.offsetParent && getComputedStyle(e).position !== 'absolute').reduce((n, e) => n + e.offsetHeight, 0) : 0;
-      const spare = Math.max(0, wfEl ? scH - rest - 100 : scH - 260);
+      const spare = Math.max(0, wfEl ? scH - rest - 100 : gridOn && typeof panesNeedH === 'function' ? grid.clientHeight + infoLrExtra - panesNeedH() : 0);
       // the two forms' heights (+ the body's gap) and the plot now
       const was = el.classList.contains('compact');
       el.classList.remove('compact'); const sFull = el.offsetHeight + 6;
@@ -33435,8 +33568,10 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
         extra = Math.min(cap, s + Math.max(0, BH_PLOT_MIN - plotAt(s, s)));
         if (plotAt(extra, s) < BH_PLOT_LOW) extra = s + BH_PLOT_LOW - plotAt(s, s);   // (the window scrolls: every control reachable)
       } else {
+        // (automatic / compact: only into the spare room - where it is not there the graph gives way,
+        // down to BH_PLOT_LOW; only below that the panel grows over the card)
         extra = Math.min(s, spare);
-        if (plotAt(extra, s) < BH_PLOT_MIN) extra = Math.min(Math.max(cap, extra), extra + (BH_PLOT_MIN - plotAt(extra, s)));
+        if (plotAt(extra, s) < BH_PLOT_LOW) extra = Math.min(Math.max(cap, extra), extra + (BH_PLOT_LOW - plotAt(extra, s)));
       }
       extra = Math.round(Math.max(0, extra));
       infoLrMinH = Math.ceil(cur - (plotNow - BH_PLOT_MIN) + (sComp - sNow));   // (the panel at the plot's minimum, compact)
@@ -33474,6 +33609,11 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     lrPanelFit();
   }
   // the compact form's message button: the message's line shown / hidden
+  // an error put away (its x): gone from the controls - the replay that stays loaded plays on
+  function lrMsgDismiss() {
+    if (lrLoadMsg && lrLoadMsg.err) { lrLoadMsg.seen = true; if (lr) lrLoadMsg = null; }
+    lrRender();
+  }
   function lrMsgToggle() {
     const el = $id('lr-strip');
     if (!el) return;
@@ -33483,7 +33623,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
   }
   // the fit button: the whole drive on the map (the drawings on and the map shown first)
   function lrFitShow() {
-    lrToggle(true, {noWin: true});
+    lrToggle(true, {noWin: true, showMap: true});
     lrFit();
   }
   // the parts that change while playing: time, play button, timeline, the row / heat line
@@ -33507,6 +33647,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     lrInfoAt = now;
     const o = lr.o, ri = lrRowAt(lr.t), H = lr.heat, f1 = x => Number.isFinite(x) ? x.toFixed(1) : '–';
     let h = '', h2 = '';
+    const h2tip = [];
     if (ri < 0) h += `<span class="lr-dim">${lr.t < o.t[lr.idx[0]] ? 'before this signal\'s first row' : 'no row of this signal in the last ' + Math.round((lr.hold || LR_HOLD) / 1000) + ' s'}</span>`;
     else {
       const sp = o.spd[ri], hm = LR_MODES[o.mode[ri]] || 'GPS';
@@ -33523,25 +33664,38 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
                        [w.nohdg, 'no heading / bearing'], [w.nolobe, 'unusable spectrum']].filter(([n]) => n).map(([n, s]) => `${n} ${s}`);
       // the bearings known AT THIS MOMENT (of the whole log's)
       const now = e ? e.recs : 0, cnt = H.done && now < H.recs ? `${now} of ${H.recs} bearings` : !H.done && now < H.recs ? `${now} bearings so far` : `${H.recs} bearings`;
-      let hh = `<span title="${escapeHtml('The live mobile DF\'s engine on this signal\'s rows: a GPS heading only above 2 m/s and while not turning, the rows combined per 15-60 m driven into one bearing each, the bearings into a likelihood grid ±' + lrUi.range + ' km that moves with the vehicle. The whole log: ' + H.recs + ' bearings from ' + (w.used || 0) + ' rows; rows not used: ' + (skipped.join(', ') || 'none'))}">Heat map: ${cnt}</span>`;
+      // (no titles inside the line: on touch a press and hold must show the LINE's whole text - its
+      // tip says the rest, h2tip; the third review's 3)
+      h2tip.push('The live mobile DF\'s engine on this signal\'s rows: a GPS heading only above 2 m/s and while not turning, the rows combined per 15-60 m driven into one bearing each, the bearings into a likelihood grid ±' + lrUi.range + ' km that moves with the vehicle. The whole log: ' + H.recs + ' bearings from ' + (w.used || 0) + ' rows; rows not used: ' + (skipped.join(', ') || 'none') + '.');
+      let hh = `<span>Heat map: ${cnt}</span>`;
       if (!H.done) hh += ` <span class="g">· working it out ${H.pct} %</span>`;
       if (e) {
         const p = lrPosAt(lr.t), d = p ? mapDistKm(p.lat, p.lon, e.lat, e.lon) * 1000 : NaN;
-        hh += ` · TX <b>±${rdfDist(e.r95)}</b>${e.edge ? ' <span class="w" title="The likely area reaches the edge of the heat map\'s grid: the transmitter may be further out. If it stays so to the end of the drive, try a larger range (±)">at the grid\'s edge</span>' : ''}` +
+        if (e.edge) h2tip.push('At the grid\'s edge: the likely area reaches the edge of the heat map\'s grid - the transmitter may be further out. If it stays so to the end of the drive, try a larger range (±).');
+        hh += ` · TX <b>±${rdfDist(e.r95)}</b>${e.edge ? ' <span class="w">at the grid\'s edge</span>' : ''}` +
               (Number.isFinite(d) ? ` · ${rdfDist(d)} from the vehicle at ${Math.round(mapBearing(p.lat, p.lon, e.lat, e.lon))}°` : '') +
               (e.mass < 0.5 ? ' <span class="w">· ambiguous</span>' : '');
       } else if (H.done && !H.recs) hh += ` · <span class="w">none: ${w.used ? 'the log never moved 15 m at driving speed with this signal' : 'no row could be used (' + (skipped.join(', ') || 'no spectrum or bearing') + ')'}</span>`;
       else if (H.recs && !e && lrUi.heat) hh += ' · <span class="lr-dim">no estimate yet at this moment</span>';
       const si = lrSnapAt(lr.t), off = si >= 0 && H.snaps[si].est ? H.snaps[si].est : null;
       if (off && Math.abs(off.off) >= 2 && Math.abs(off.off) > 2 * off.off_sd && H.recs >= 20)
-        hh += ` · <span class="w" title="The bearings fit best when turned by this much: the array's mounting or the heading source is off by about that">offset ${off.off > 0 ? '+' : ''}${off.off}° ± ${off.off_sd}</span>`;
+      { hh += ` · <span class="w">offset ${off.off > 0 ? '+' : ''}${off.off}° ± ${off.off_sd}</span>`;
+        h2tip.push('Offset: the bearings fit best when turned by this much - the array\'s mounting or the heading source is off by about that.'); }
       h2 = hh;
     }
-    // (two lines, always - the row, the heat map -, each shortened to the width, the whole in its
-    // tip: the controls' height never follows the text as the playhead moves - the review's finding 1)
+    // (two lines, always - the row, the heat map -, each shortened to the width, its whole text in its
+    // tip: the controls' height never follows the text as the playhead moves - the review's finding 1.
+    // Each line is replaced only when its own text changed, and not while a finger is down on the
+    // controls - a press and hold must find the line it pressed: the third review's 3)
     const el = $id('lr-info'), tx = x => { const d = document.createElement('div'); d.innerHTML = x; return d.textContent; };
-    h = `<div class="lr-i1" title="${escapeHtml(tx(h))}">${h}</div><div class="lr-i2"${h2 ? ` title="${escapeHtml(tx(h2))}"` : ''}>${h2 || '&nbsp;'}</div>`;
-    if (el.dataset.html !== h) { el.dataset.html = h; el.innerHTML = h; }
+    if (!el.firstElementChild) el.innerHTML = '<div class="lr-i1"></div><div class="lr-i2"></div>';
+    if (lrTouchDown) { lrInfoT = setTimeout(() => lrRenderDyn(true), 250); return; }
+    const put = (d, html, tip) => {
+      if (d.dataset.html !== html) { d.dataset.html = html; d.innerHTML = html || '&nbsp;'; }
+      if (tipText(d) !== tip) d.title = tip;
+    };
+    put(el.children[0], h, tx(h));
+    put(el.children[1], h2, h2 ? tx(h2) + (h2tip.length ? '\n\n' + h2tip.join('\n') : '') : '');
   }
   // the clock's and the position's widths fixed per log and form (their widest text): a wider time
   // (a longer month name, 10:00 after 9:59) never moves the line's wrap - the controls keep their height
@@ -35218,7 +35372,8 @@ function tipOwner(el) {
     if (n.classList.contains('help') || n.id === 'page-tip') return null;
     if (n.hasAttribute('title') || n.hasAttribute('data-tip')) {
       const t = tipNorm(tipText(n));
-      return t && (n.tagName === 'SELECT' || t !== tipNorm(n.textContent)) ? n : null;
+      // (one that repeats a text cut off by the width - text-overflow: ellipsis - is that text's whole)
+      return t && (n.tagName === 'SELECT' || t !== tipNorm(n.textContent) || n.scrollWidth > n.clientWidth + 1) ? n : null;
     }
   }
   return null;
@@ -36342,7 +36497,7 @@ function bhGoLive() {
 // and the drags zoom and move inside it. Its vertical axis is the replay's REAL time (the review's
 // finding 1: on the playback axis, with every pause over 60 s shortened, bursts minutes apart and
 // rows a minute apart lost their proportions and their time labels): proportional like the
-// recording's graph, only a dominating pause cut (lrGraphAxis: lr.gsegs, lr.gax, lr.G1, lrGOf /
+// recording's graph, long gaps cut only where it buys the recorded time room (lrGraphAxis: lr.gsegs, lr.gax, lr.G1, lrGOf /
 // lrTOfG), newest at the top. The strip's horizontal timeline keeps the playback axis (playback
 // skips pauses); its band shows the part the graph shows. The view (bhRv, globals block: {a1,
 // span} in the graph axis' ms; null = all of it) is the replay's own; the recording's view
@@ -36884,14 +37039,15 @@ function bhDrawHist() {
   if (bhPin && bhPin !== bhView && bhPin.vfo === vfo && inM(yOf(bhPin.t_ms))) bhMomentLine(c, bhPin, BH_GUT, g.x1, g.x0, mw, yOf(bhPin.t_ms), true);
   if (bhView && bhView.vfo === vfo && inM(yOf(bhView.t_ms))) bhMomentLine(c, bhView, BH_GUT, g.x1, g.x0, mw, yOf(bhView.t_ms), false);
 }
-// A replay's time labels on the graph's real-time axis: the stretches between the cut pauses
-// (lr.gsegs - at most LR_GMAX + 1), in each the times on the local grid of a tick, in the page's
-// clock (lrClk: a replay of the recording corrected for the receiver's clock as the recording's
-// graph is), labels at least 11 px apart; if none falls in the view, the view's top and bottom
-// times. Each cut pause in view: a short tick in the plot's left edge (every one - no cut is
-// unmarked); a dashed line across with its length (+ the date when the day changes) for at most
-// BH_RP_MARKS of them, at least 14 px apart (closer ones: the tick; zoomed in they get their
-// line). Bounded work: <= 400 time ticks, <= LR_GMAX cut ticks, <= BH_RP_MARKS lines.
+// A replay's time labels and cut gaps on the graph's real-time axis (lr.gstr, lr.gcuts - at most
+// LR_GMAX + the dominance cuts), in the page's clock (lrClk: a replay of the recording corrected for
+// the receiver's clock as the recording's graph is). Labels at least 11 px apart: each recorded
+// stretch's start where it fits - its date when the day changed since the label before (the third
+// review's 5: 24 cut drives over six days showed two times and no date) -, then the times on a tick's
+// local grid inside it; if none falls in the view, the view's top and bottom times. Each cut gap in
+// view: a short tick at the plot's left edge with a tip (bhRpCutTip), and for at most BH_RP_MARKS
+// of them, at least 14 px apart, a dashed line across with its length (+ the date when the day
+// changes). Bounded work: <= 400 labels looked at, a tick per cut gap.
 const BH_RP_MARKS = 12;
 function bhRpTicks(c, g, t0, t1, span, tick) {
   const mh = g.y1 - g.y0, yA = a => g.y0 + (t1 - a / 1000) / span * mh, A0 = t0 * 1000, A1v = t1 * 1000;
@@ -36899,64 +37055,93 @@ function bhRpTicks(c, g, t0, t1, span, tick) {
   bhTickPts = [];
   bhRpGaps = [];
   bhRpCutTicks = [];
-  const G = lr.gsegs;
-  let lastY = -100, lastMark = -100, lastBox = -100, n = 0;
+  let lastMark = -100, lastBox = -100, lastDay = '';
+  const day = ms => new Date(ms).toDateString();
+  const dateS = ms => new Date(ms).toLocaleDateString(undefined, {month: 'short', day: 'numeric'});
   const label = (y, tl, lab) => {
     bhTickPts.push({t: tl - off, g: lrGOf(tl - off), label: lab});
     c.fillStyle = '#8d98a6'; c.font = '10px sans-serif'; c.textAlign = 'right'; c.textBaseline = 'middle';
     c.fillText(lab, BH_GUT - 3, y);
     c.strokeStyle = 'rgba(255,255,255,0.07)'; c.beginPath(); c.moveTo(g.x0, Math.round(y) + 0.5); c.lineTo(g.x1, Math.round(y) + 0.5); c.stroke();
+    lastDay = day(tl);
   };
-  for (let k = 0; k < G.length && n < 400; k++) {
-    const S = G[k], g0 = S.g0, g1 = S.g0 + S.t1 - S.t0;
-    if (k > 0) {   // the cut pause before this stretch
-      const P = G[k - 1], y = yA(g0 - lr.gcut / 2);
-      if (y >= g.y0 && y <= g.y1) {
-        c.fillStyle = '#48a0f4'; c.fillRect(BH_GUT, Math.round(y) - 1, 6, 2);
-        bhRpCutTicks.push(y);
+  // the cut gaps: a tick at the plot's edge for every one in view (its tip: the gap in words, both ends'
+  // dates and times - bhRpCutTip), a dashed line with its length (+ the date when the day changes) for
+  // at most BH_RP_MARKS of them, at least 14 px apart, a text that would overlap the one before left out
+  for (const K of lr.gcuts) {
+    const y = yA((K.g0 + K.g1) / 2);
+    if (y < g.y0 || y > g.y1) continue;
+    const gap = K.t1 - K.t0, other = day(K.t0 + off) !== day(K.t1 + off);
+    const txt = '+' + bhGapTxt(gap) + (other ? ' · ' + new Date(K.t1 + off).toLocaleDateString(undefined, {year: 'numeric', month: 'short', day: 'numeric'}) : '');
+    const tip = 'A pause of ' + bhGapTxt(gap) + ' cut short: ' + lrFmtT(K.t0 + off) + ' – ' + lrFmtT(K.t1 + off);
+    c.fillStyle = '#48a0f4'; c.fillRect(BH_GUT, Math.round(y) - 1, 6, 2);
+    bhRpCutTicks.push({y, tip});
+    if (bhRpGaps.length < BH_RP_MARKS && Math.abs(y - lastMark) >= 14) {
+      lastMark = y;
+      c.save();
+      c.strokeStyle = '#48a0f4'; c.globalAlpha = 0.7; c.setLineDash([3, 3]); c.lineWidth = 1;
+      c.beginPath(); c.moveTo(BH_GUT, Math.round(y) + 0.5); c.lineTo(g.x1, Math.round(y) + 0.5); c.stroke();
+      c.setLineDash([]); c.globalAlpha = 1;
+      c.font = '10px sans-serif'; c.textAlign = 'right'; c.textBaseline = 'bottom';
+      const tw = c.measureText(txt).width, ty = y - 12 < g.y0 ? y + 12 : y - 1;   // (above the line; below it at the top)
+      if (ty - 11 >= lastBox) {
+        c.fillStyle = 'rgba(11,15,20,0.8)'; c.fillRect(g.x1 - tw - 6, ty - 11, tw + 4, 11);
+        c.fillStyle = '#7ab8f7'; c.fillText(txt, g.x1 - 4, ty);
+        lastBox = ty + 1;
       }
-      if (bhRpGaps.length < BH_RP_MARKS && y >= g.y0 && y <= g.y1 && Math.abs(y - lastMark) >= 14) {
-        lastMark = y;
-        const gap = S.t0 - P.t1, other = new Date(P.t1 + off).toDateString() !== new Date(S.t0 + off).toDateString();
-        const txt = '+' + bhGapTxt(gap) + (other ? ' · ' + new Date(S.t0 + off).toLocaleDateString(undefined, {year: 'numeric', month: 'short', day: 'numeric'}) : '');
-        c.save();
-        c.strokeStyle = '#48a0f4'; c.globalAlpha = 0.7; c.setLineDash([3, 3]); c.lineWidth = 1;
-        c.beginPath(); c.moveTo(BH_GUT, Math.round(y) + 0.5); c.lineTo(g.x1, Math.round(y) + 0.5); c.stroke();
-        c.setLineDash([]); c.globalAlpha = 1;
-        c.font = '10px sans-serif'; c.textAlign = 'right'; c.textBaseline = 'bottom';
-        const tw = c.measureText(txt).width, ty = y - 12 < g.y0 ? y + 12 : y - 1;   // (above the line; below it at the top)
-        if (ty - 11 >= lastBox) {   // (a text that would overlap the one before: its line only)
-          c.fillStyle = 'rgba(11,15,20,0.8)'; c.fillRect(g.x1 - tw - 6, ty - 11, tw + 4, 11);
-          c.fillStyle = '#7ab8f7'; c.fillText(txt, g.x1 - 4, ty);
-          lastBox = ty + 1;
-        }
-        c.restore();
-        bhRpGaps.push({y, gap, txt});
-      }
+      c.restore();
+      bhRpGaps.push({y, gap, txt});
     }
+  }
+  // the time labels: first each recorded stretch's start where it fits (>= 11 px from the labels placed
+  // - a stretch is told by its start), then the times on a tick's local grid inside the stretches where
+  // they still fit; then, oldest first, the date instead of the time where the day changed since the
+  // label before. (<= 400 candidates looked at)
+  const cand = [], placed = [];
+  for (const R of lr.gstr) {
+    if (cand.length >= 400) break;
+    const g0 = lrGOf(R.t0), g1 = lrGOf(R.t1);
     if (g1 < A0 || g0 > A1v) continue;
+    if (g0 >= A0) cand.push({y: yA(g0), tl: R.t0 + off, start: true});
     // (on the page's clock: tl = the clock's time, the row's own time tl - off)
-    const ta = S.t0 + off + Math.max(0, A0 - g0), tb = S.t0 + off + Math.min(g1, A1v) - g0;
-    for (let t = Math.ceil((ta - tz(ta)) / T) * T + tz(ta); t <= tb && n < 400; t += T, n++) {
+    const ta = R.t0 + off + Math.max(0, A0 - g0), tb = R.t0 + off + Math.min(g1, A1v) - g0;
+    for (let t = Math.ceil((ta - tz(ta)) / T) * T + tz(ta); t <= tb && cand.length < 400; t += T) {
       const tl = Math.round((t - tz(t)) / T) * T + tz(t);   // (back on the local grid across a DST change)
-      const y = yA(g0 + tl - off - S.t0);
-      if (y < g.y0 + 5 || y > g.y1 - 4 || Math.abs(y - lastY) < 11) continue;
-      lastY = y;
-      const midnight = (((tl - tz(tl)) % 86400000) + 86400000) % 86400000 < 1000;
-      label(y, tl, tick >= 86400 || (midnight && tick >= 3600) ? new Date(tl).toLocaleDateString(undefined, {month: 'short', day: 'numeric'}) : bhLocT(tl, tick < 60, false));
+      cand.push({y: yA(lrGOf(tl - off)), tl, start: false});
     }
+  }
+  const fits = y => y >= g.y0 + 5 && y <= g.y1 - 4 && placed.every(q => Math.abs(q.y - y) >= 11);
+  for (const q of cand) if (q.start && fits(q.y)) placed.push(q);
+  for (const q of cand) if (!q.start && fits(q.y)) placed.push(q);
+  placed.sort((x, y) => x.tl - y.tl);
+  for (const q of placed) {
+    const midnight = (((q.tl - tz(q.tl)) % 86400000) + 86400000) % 86400000 < 1000;
+    const date = tick >= 86400 || (!q.start && midnight && tick >= 3600) || (lastDay && day(q.tl) !== lastDay);
+    label(q.y, q.tl, date ? dateS(q.tl) : bhLocT(q.tl, tick < 60, false));
   }
   if (!bhTickPts.length) {   // (always times: the view's top and bottom)
     const top = lrTOfG(Math.min(lr.G1, A1v)) + off, bot = lrTOfG(Math.max(0, A0)) + off, long = span >= 86400;
     // (a replay of one moment - every row at one time: its time once, in the middle)
-    label(top === bot ? (g.y0 + g.y1) / 2 : g.y0 + 6, top, long ? new Date(top).toLocaleDateString(undefined, {month: 'short', day: 'numeric'}) : bhLocT(top, span < 120, false));
-    if (top !== bot && g.y1 - 6 - (g.y0 + 6) >= 11) label(g.y1 - 6, bot, long ? new Date(bot).toLocaleDateString(undefined, {month: 'short', day: 'numeric'}) : bhLocT(bot, span < 120, false));
+    label(top === bot ? (g.y0 + g.y1) / 2 : g.y0 + 6, top, long ? dateS(top) : bhLocT(top, span < 120, false));
+    if (top !== bot && g.y1 - 6 - (g.y0 + 6) >= 11) label(g.y1 - 6, bot, long ? dateS(bot) : bhLocT(bot, span < 120, false));
   }
+}
+// the tip of a cut gap's tick (the third review's 5): the graph's title while the pointer (or a finger
+// held down) is within 5 px of a tick at the plot's left edge or in the time labels' gutter
+function bhRpCutTip(e) {
+  const cv = $id('bh-hist');
+  if (!cv) return;
+  let t = '';
+  if (bhRpView() && bhRpCutTicks.length) {
+    const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+    if (x <= BH_GUT + 12) for (const k of bhRpCutTicks) if (Math.abs(k.y - y) <= 5) { t = k.tip; break; }
+  }
+  if (tipText(cv) !== t) cv.title = t;
 }
 // a replay's time (ms of its rows) on the page's clock: a replay of the recording has the receiver's
 // clock - corrected as the recording's graph corrects it (bhClockOff); a file is shown as written
 function lrClk(ms) { return bhReady && lr && lr.src && lr.src.kind === 'hist' ? ms - bhClockOff * 1000 : ms; }
-let bhRpGaps = [], bhRpCutTicks = [];   // the pauses marked on the graph last: lines, ticks (tests)
+let bhRpGaps = [], bhRpCutTicks = [];   // the cut gaps marked on the graph last: lines, ticks ({y, tip}) (tests)
 // A replay's span (a bracket at the left of the strip) and its playhead (amber, a marker in the
 // gutter; the ring at the row's bearing when the DoA display shows the replay's row); the pointer's
 // line while the pointer is on the plot
@@ -37249,7 +37434,7 @@ function bhRenderSide() {
     if (!all && !opts2.some(([x]) => x === s)) opts2.push([s, bhSpanName(s)]), opts2.sort((a, b) => a[0] - b[0]);
     // (All: the replay's REAL span, first row to last - the graph is real time; the cut pauses are
     // marked on it. The controls' position is playing time: pauses over a minute play in 4 s)
-    const nc = lr.gsegs.length - 1, real = bhDurName(lr.gspan);
+    const nc = lr.gcuts.length, real = bhDurName(lr.gspan);
     const spans = opts2.map(([x, nm]) => `<option value="${x}">${nm}</option>`).join('') + `<option value="-1">All · ${bhDurShort(lr.gspan)}</option>`;
     if (sp.dataset.html !== spans) { sp.dataset.html = spans; sp.innerHTML = spans; }
     sp.value = all ? '-1' : String(s);
@@ -37992,6 +38177,8 @@ function bhWfUp(e) {
   h.addEventListener('pointercancel', bhCancel);
   h.addEventListener('pointerleave', () => { if (!bhPress && !bhGrab) bhHoverEnd(); });
   h.addEventListener('wheel', bhWheel, {passive: false});
+  h.addEventListener('pointermove', bhRpCutTip);
+  h.addEventListener('pointerdown', bhRpCutTip);   // (a finger: press and hold shows it)
   // the replay's keys on the graph (the review's finding 3: a press on the graph took no focus -
   // its pointerdown is prevented - so Space went to a button focused before): a press focuses it
   // (the live plot the same: it moves a history replay of its VFO - and its press is prevented too)
