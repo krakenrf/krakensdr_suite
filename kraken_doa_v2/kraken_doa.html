@@ -406,9 +406,17 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .bh-x .ic {font-size:11px}
 .bh-x .ic + span {margin-left:3px}
 .bh-box .u {color:var(--t6)}
+/* the window: the plots' row on top, a replay's controls (.lr-strip) across the window under it */
+#info-body-brg {flex-direction:column;gap:6px}
+.bh-top {flex:1;display:flex;gap:8px;min-height:0;min-width:0}
 .bh-pane {flex:1 1 0;min-width:120px;display:flex;flex-direction:column;min-height:0}
 .bh-pane-h {flex:1.6 1 0}
 .bh-cap {font-size:11px;color:var(--t3);margin-bottom:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex-shrink:0}
+/* the history's caption: what the graph shows - the recording, or a replay (amber, its icon) */
+.bh-cap.fx {display:flex;align-items:center;gap:4px}
+.bh-cap.fx .t {flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bh-cap.fx .ic {font-size:11px;flex:none}
+.bh-cap.rp {color:var(--warn-t2)}
 .bh-pane canvas {flex:1;min-height:0;width:100%;display:block;background:var(--s0);border:1px solid var(--l1);border-radius:5px;touch-action:none;cursor:crosshair}
 /* DoA Recording box (the bearing history's recording; script "DoA Recording controls"): its state,
    notes, the export's progress */
@@ -567,7 +575,8 @@ body.ai-dk-off .ai-dk-hist,body.ai-dk-off .ai-dk-head .ai-on {display:none !impo
 @media (max-width:768px) {
   .info-body {flex-direction:column}
   .info-dec-facts {width:auto;max-height:35%}
-  .bh-side {width:auto;max-height:40%}   /* (bearing history: its column on top, the plots under it) */
+  .bh-top {flex-direction:column}         /* (bearing history: its column on top, the plots under it) */
+  .bh-side {width:auto;max-height:40%}
   .bh-pane {min-height:110px}
 }
 .slider {flex:1;height:5px;-webkit-appearance:none;background:var(--l1);outline:none;border-radius:2px;max-width:120px}
@@ -1054,47 +1063,47 @@ body.rp-both .rp-vsplit:hover, body.rp-both .rp-vsplit.dragging {background:var(
 .map-pane.pl-open .map-mk {bottom:260px;max-height:calc(100% - 380px)}
 .map-pane.pl-open .map-status {bottom:256px}
 .map-pane.pl-open .map-tl {max-height:calc(100% - 310px)}
-/* ⏯ the DoA log replay at the bottom of the map (⏯ LOG REPLAY): the others stand on it (--lr-h = its height) */
-.map-lr {position:absolute;left:6px;right:6px;bottom:20px;z-index:4;background:rgba(17,21,27,.95);border:1px solid var(--warn-m);border-radius:4px;padding:4px 7px 5px;font-size:11px;color:var(--t0);box-sizing:border-box;outline:none}
+/* ⏯ the DoA log replay's controls (⏯ LOG REPLAY): in the Bearings window, across it under the
+   history graph (until 2026-11-24 a strip at the bottom of the map, which the map's panels stood on) */
+.lr-strip {flex-shrink:0;background:var(--s1);border:1px solid var(--warn-m);border-radius:5px;padding:4px 7px 5px;font-size:11px;color:var(--t0);box-sizing:border-box;outline:none}
 .lr-row {display:flex;gap:4px 6px;align-items:center;flex-wrap:wrap}
 .lr-row + .lr-row {margin-top:3px}
 .lr-t {font-weight:bold;color:var(--warn-t2);white-space:nowrap}
 .lr-nm {color:#fff;font-weight:bold;min-width:0;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .lr-fmt {min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:420px}
+/* the first row (what is loaded, its signal, open / refresh / fit / close) on one line: the texts give way */
+.lr-row.lr-r1 {flex-wrap:nowrap}
+.lr-r1 .lr-nm {flex:0 1 auto}
+.lr-r1 .lr-fmt {flex:0 100 auto}
+.lr-r1 select {flex:0 1 auto;min-width:90px}
+.lr-r1 .map-btn, .lr-r1 .lr-t {flex:none}
 .lr-dim {color:var(--t4)}
 .lr-sp {flex:1}
-.map-lr label {display:flex;align-items:center;gap:3px;white-space:nowrap}
-.map-lr .map-btn {height:22px;min-width:24px;padding:0 5px;font-size:12px}
-.map-lr .lr-play {min-width:34px;color:var(--warn-t2)}
-.map-lr select, .map-lr input[type="number"] {background:var(--s3);border:1px solid var(--l4);color:var(--t0);border-radius:3px;font-size:11px;padding:1px 3px;height:22px;box-sizing:border-box}
-.map-lr select {max-width:240px}
+.lr-strip label {display:flex;align-items:center;gap:3px;white-space:nowrap}
+.lr-strip .map-btn {height:22px;min-width:24px;padding:0 5px;font-size:12px;display:inline-flex;align-items:center;gap:3px}
+.lr-strip .lr-play {min-width:34px;color:var(--warn-t2);justify-content:center}
+.lr-strip select, .lr-strip input[type="number"] {background:var(--s3);border:1px solid var(--l4);color:var(--t0);border-radius:3px;font-size:11px;padding:1px 3px;height:22px;box-sizing:border-box}
+.lr-strip select {max-width:240px}
 .lr-time {font-variant-numeric:tabular-nums;color:#fff;white-space:nowrap}
 .lr-pos {font-variant-numeric:tabular-nums;white-space:nowrap}
 .lr-tl {display:block;width:100%;height:36px;margin-top:4px;cursor:pointer;touch-action:none;border-radius:3px;outline:none}
 .lr-tl:focus-visible {box-shadow:0 0 0 1px var(--warn-t2)}
 .lr-info {margin-top:3px;line-height:1.45;color:var(--t0);font-variant-numeric:tabular-nums}
 .lr-info b {color:#fff}
-.map-lr .w {color:var(--warn-t2)}
-.map-lr .e {color:var(--bad-t)}
-.map-lr .g {color:#a2d7aa}
+.lr-strip .w {color:var(--warn-t2)}
+.lr-strip .e {color:var(--bad-t)}
+.lr-strip .g {color:#a2d7aa}
 .lr-msg:empty {display:none}
 .lr-msg {margin-top:3px;line-height:1.45}
 .lr-help {color:var(--t1);margin-top:2px}
 .lr-help .map-btn {height:20px;font-size:11px;margin:0 2px}
 .lr-warn {color:var(--warn-t2);margin-top:2px}
 .lr-warn b {color:var(--warn-t2)}
-.map-lr .lr-warn label {display:inline-flex;color:var(--t0)}
-.map-lr:not(.loaded) .lr-ld {display:none}
-.map-pane.lr-open .map-df, .map-pane.lr-open .map-mk {bottom:calc(var(--lr-h, 150px) + 30px)}
-.map-pane.lr-open .map-mk {max-height:calc(100% - var(--lr-h, 150px) - 150px)}
-.map-pane.lr-open .map-status {bottom:calc(var(--lr-h, 150px) + 26px)}
-.map-pane.lr-open .map-plk {bottom:calc(var(--lr-h, 150px) + 26px)}
-.map-pane.lr-open .map-tl {max-height:calc(100% - var(--lr-h, 150px) - 90px)}
-.map-pane.lr-open.pl-open .map-df, .map-pane.lr-open.pl-open .map-mk {bottom:calc(var(--lr-h, 150px) + 266px)}
-.map-pane.lr-open.pl-open .map-status {bottom:calc(var(--lr-h, 150px) + 262px)}
-.map-pane.lr-open.pl-open .map-tl {max-height:calc(100% - var(--lr-h, 150px) - 330px)}
-/* a file dragged over the map */
-.map-pane.lr-drop::after {content:'Drop the DoA log here (CSV, or SQLite + its -wal file)';position:absolute;inset:8px;border:2px dashed var(--warn-t2);border-radius:6px;background:rgba(17,21,27,.65);color:var(--warn-t2);font-size:15px;display:flex;align-items:center;justify-content:center;text-align:center;padding:20px;z-index:8;pointer-events:none}
+.lr-strip .lr-warn label {display:inline-flex;color:var(--t0)}
+.lr-strip:not(.loaded) .lr-ld {display:none}
+/* a file dragged over the map or the Bearings window */
+.map-pane.lr-drop::after,#info-body-brg.lr-drop::after {content:'Drop the DoA log here (CSV, or SQLite + its -wal file)';position:absolute;inset:8px;border:2px dashed var(--warn-t2);border-radius:6px;background:rgba(17,21,27,.65);color:var(--warn-t2);font-size:15px;display:flex;align-items:center;justify-content:center;text-align:center;padding:20px;z-index:8;pointer-events:none}
+#info-body-brg {position:relative}
 #map-canvas {-webkit-touch-callout:none}
 /* right-click (long-press) menu on the map + the user's markers (📍 MAP MARKERS) */
 .map-menu {position:absolute;z-index:6;min-width:160px;max-width:280px;background:rgba(17,21,27,.97);border:1px solid var(--ac-t);border-radius:4px;padding:3px 0;box-shadow:0 2px 10px rgba(0,0,0,.5);font-size:12px}
@@ -1672,12 +1681,12 @@ input[type="checkbox"],input[type="radio"] {accent-color:var(--ac-h)}
 /* text boxes and selects of the bars, panels and dialogs */
 .top-bar select,.top-bar input[type="number"],.view-pop select,.info-row input[type="text"],.info-row select,
 .tpane-head select,.tpane-head input[type="number"],.sf-dlg input,.sf-dlg select,.sf-dlg textarea,.wb-sheet select,.wb-sheet input[type="number"],
-.ai-dk-set select,.ai-dk-in textarea,.map-vs select,.map-vs input[type="number"],.map-vs input[type="text"],.map-lr select,.map-lr input[type="number"],
+.ai-dk-set select,.ai-dk-in textarea,.map-vs select,.map-vs input[type="number"],.map-vs input[type="text"],.lr-strip select,.lr-strip input[type="number"],
 .map-df select,.map-df input[type="number"],.map-mk input,.map-mk textarea,.map-srch-row input,.dig-set select,.dig-set input[type="number"],.dig-set input[type="text"] {
   background:var(--s1);border:1px solid var(--l2);color:var(--t0);border-radius:5px}
 .top-bar select:focus,.top-bar input[type="number"]:focus,.view-pop select:focus,.info-row input:focus,.info-row select:focus,.tpane-head select:focus,
 .sf-dlg input:focus,.sf-dlg select:focus,.sf-dlg textarea:focus,.wb-sheet select:focus,.ai-dk-set select:focus,.ai-dk-in textarea:focus,.map-vs select:focus,
-.map-vs input:focus,.map-lr select:focus,.map-lr input:focus,.map-df select:focus,.map-df input:focus,.map-mk input:focus,.map-mk textarea:focus,.map-srch-row input:focus {
+.map-vs input:focus,.lr-strip select:focus,.lr-strip input:focus,.map-df select:focus,.map-df input:focus,.map-mk input:focus,.map-mk textarea:focus,.map-srch-row input:focus {
   border-color:var(--ac-l);outline:none;box-shadow:0 0 0 2px rgba(72,160,244,.22)}
 .top-bar select,.top-bar input[type="number"] {height:28px;padding:3px 7px;font-size:12.5px}
 .info-row input[type="text"],.info-row select {height:26px;padding:3px 7px}
@@ -1761,7 +1770,7 @@ body.map-on .doa-header .rp-tab.sel {color:var(--t2);font-weight:600;border-bott
 .map-seg button {border-radius:0}
 .map-seg button:first-child {border-radius:5px 0 0 5px}
 .map-seg button:last-child {border-radius:0 5px 5px 0}
-.map-vs,.map-df,.map-lr,.map-plk,.map-srch,.map-pop,.map-menu,.map-mk,.map-pick,.map-srch-res {border-radius:7px}
+.map-vs,.map-df,.map-plk,.map-srch,.map-pop,.map-menu,.map-mk,.map-pick,.map-srch-res {border-radius:7px}
 .map-vs,.map-df,.map-srch {background:rgba(23,28,35,.94);border-color:var(--l4)}
 /* dialogs and sheets */
 .sf-dlg,.wb-sheet {background:var(--s3);border-color:var(--l4);border-radius:9px}
@@ -1960,6 +1969,10 @@ body.drive.drive-day .ui-dlg .btn.danger {background:var(--bad);border-color:var
 .rail-btn.on {background:var(--ac);border-color:var(--ac-h);color:#fff}
 .rail-btn .n {position:absolute;top:2px;right:1px;min-width:14px;padding:0 3px;border-radius:8px;background:var(--bad);color:#fff;font-size:9.5px;line-height:14px;text-align:center}
 .rail-btn .n:empty {display:none}
+/* Bearings with a replay loaded while the window shows something else (railSync): the replay's mark */
+.rail-btn .n.lr-n {background:var(--warn-d);border:1px solid var(--warn-m);color:var(--warn-t2);padding:1px 2px;line-height:1;font-size:9px}
+.rail-btn .n.lr-n .ic {display:block}
+#mobile-display-slot .rail-btn .n.lr-n {position:static}
 .rail-ai {margin-top:6px;padding-top:12px;border-top-color:var(--l2);border-radius:0 0 6px 6px}
 .rail-ai .ai-dot {font-size:9px;line-height:1}
 /* 🚗 Drive: a face of the page, not a panel - at the rail's foot */
@@ -3496,6 +3509,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
           <!-- Bearing history (bearing_history.cpp; script block "BEARING HISTORY"; the rail's
                Bearings): the live bearing waterfall + the long-term bearing histogram -->
           <div class="info-body" id="info-body-brg" style="display:none">
+            <div class="bh-top">
             <div class="bh-side">
               <div class="bh-row">
                 <select id="bh-vfo" onchange="bhSetVfo(this.value)" aria-label="VFO" title="Whose bearings: a VFO with DoA (the history of its frequency)"></select>
@@ -3509,8 +3523,11 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
               <div class="bh-row">
                 <label title="Colour scale of the histogram: the whole span (when the signal was there) or each row on its own (the bearing of weak moments too)">Scale <select id="bh-norm" onchange="bhUi.norm = this.value; bhSave(); bhDraw()"><option value="span">Span</option><option value="row">Per row</option></select></label>
               </div>
-              <div class="bh-row sws">
+              <div class="bh-row">
                 <button class="btn sm" type="button" id="bh-replay" onclick="bhReplay()" title="Play the span the graph shows on the map, from the DoA recording (this VFO's frequency): the track, bearings, lobes, the heat map. The graph is then the replay's timeline"><svg class="ic" aria-hidden="true"><use href="#i-replay"/></svg><span>Replay</span></button>
+                <button class="btn sm" type="button" id="bh-open" onclick="lrOpenDialog()" aria-label="Open a DoA log" title="Open a DoA log file and replay it here and on the map: the KrakenSDR Android app's (.csv, or .sqlite / .db - pick its -wal file too if there is one) or a file of this receiver's DoA Recording. It is read in this browser - nothing is uploaded. Or drop the file on this window or on the map"><svg class="ic" aria-hidden="true"><use href="#i-folder"/></svg><span>Open</span></button>
+              </div>
+              <div class="bh-row sws">
                 <label title="A line along the strongest bearing of each row (where the dominant signal was over time; broken where the signal was off or nothing was recorded, and where it jumps to another bearing), and a tick at the strongest bearing of the span in the strip below"><input type="checkbox" class="sw" id="bh-peak" onchange="bhUi.peak = this.checked; bhSave(); bhDraw()"><span>Peak line</span></label>
               </div>
               <div class="bh-box" id="bh-view"></div>
@@ -3521,9 +3538,13 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
               <canvas id="bh-wf"></canvas>
             </div>
             <div class="bh-pane bh-pane-h">
-              <div class="bh-cap" id="bh-h-cap" title="Bearing (across) over time (down, newest at the top), weighted by the DoA confidence. Point: that moment; click: keep it; wheel: zoom; right or middle button drag: earlier / later">History</div>
+              <div class="bh-cap fx" id="bh-h-cap" title="Bearing (across) over time (down, newest at the top), weighted by the DoA confidence. Point: that moment; click: keep it; wheel: zoom; right or middle button drag: earlier / later"><span class="t">History</span></div>
               <canvas id="bh-hist"></canvas>
             </div>
+            </div>
+            <!-- ⏯ a DoA log or a span of the recording played back (⏯ LOG REPLAY): what is loaded, the
+                 signal, transport, the map's layers, the timeline, the moment's row + heat map -->
+            <div class="lr-strip" id="lr-strip" tabindex="-1" style="display:none"></div>
           </div>
         </div>
       </div>
@@ -3609,8 +3630,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
           </div>
           <!-- 📶 the path loss link: terrain profile + the models + the budget -->
           <div class="map-plk" id="map-plk" style="display:none"></div>
-          <!-- ⏯ a DoA log played back: transport, timeline, the moment's row + heat map (⏯ LOG REPLAY) -->
-          <div class="map-lr" id="map-lr" tabindex="-1" style="display:none"></div>
+          <!-- (⏯ a DoA log played back: its drawings are the map's - the controls are in the Bearings window, #lr-strip) -->
           <div class="map-status" id="map-status"></div>
           <div class="map-offline" id="map-offline" style="display:none" title="The map tiles can't be loaded (no internet connection?) - positions are still shown, on a plain grid">No map tiles (offline?) - plain grid</div>
           <div class="map-attr" id="map-attr"></div>
@@ -3678,7 +3698,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
       <button type="button" class="rail-btn" id="map-btn" onclick="mapToggle()" title="The right-hand pane: MUSIC DoA and the street / satellite map (positions the decoders report, e.g. ADS-B aircraft)"><span class="i"><svg class="ic" aria-hidden="true"><use href="#i-map"/></svg></span><span class="v"><span class="coh-only">DoA &amp; </span>Map</span></button>
       <button type="button" class="rail-btn" id="rail-dec" onclick="railPanel('dec')" title="Digital decoders: one tab per decoder, in the panel under the waterfall"><span class="i"><svg class="ic" aria-hidden="true"><use href="#i-decoder"/></svg></span><span class="v">Decoders</span></button>
       <button type="button" class="rail-btn" id="rail-voice" onclick="railPanel('voice')" title="Transcription (Voice to Text): what was said on the VFOs with Transcribe ticked"><span class="i"><svg class="ic" aria-hidden="true"><use href="#i-speech"/></svg></span><span class="v">Transcription</span><span class="n" id="rail-voice-n"></span></button>
-      <button type="button" class="rail-btn coh-only" id="rail-brg" onclick="railPanel('brg')" title="Bearings: each VFO's bearings live and over hours to days (kept on the receiver) - when an intermittent signal was there and from where, in the panel under the waterfall"><span class="i"><svg class="ic" aria-hidden="true"><use href="#i-bhist"/></svg></span><span class="v">Bearings</span></button>
+      <button type="button" class="rail-btn" id="rail-brg" onclick="railPanel('brg')" title="Bearings: each VFO's bearings live and over hours to days (kept on the receiver) - when an intermittent signal was there and from where - and the replay of a DoA log or of a span of the recording, in the panel under the waterfall"><span class="i"><svg class="ic" aria-hidden="true"><use href="#i-bhist"/></svg></span><span class="v">Bearings</span><span class="n lr-n" id="rail-brg-n"></span></button>
     </span>
     <button type="button" class="rail-btn rail-ai" id="rail-ai" onclick="aiDockToggle()" title="AI assistant"><span class="i"><svg class="ic" aria-hidden="true"><use href="#i-bot"/></svg></span><span class="ai-dot" id="ai-strip-dot">&#9679;</span><span class="v">Assistant</span></button>
     <!-- 🚗 Drive mode (🚗 DRIVE MODE): at the rail's foot - a face of the page, not a panel; in the
@@ -4575,7 +4595,14 @@ const lrUi = (() => {
   } catch (e) {}
   return d;
 })();
+// lrOpen: the replay's drawings are on the map (Layers -> Replay; a replay loaded turns them on);
+// its controls are in the Bearings window (#lr-strip) while a replay is loaded, being read or asked for
 let lr = null, lrOpen = false, lrReady = false;
+// the px the panel under the waterfall grew by for the replay's controls (lrPanelFit; the
+// panel's resize keeps the user's own height without it); the Bearings graph's view of a
+// replay ({a1, span}: its timeline's ms, lr.a's units; null = the whole replay) and whether
+// the next replay move should bring the playhead into that view (a seek from elsewhere)
+let infoLrExtra = 0, bhRv = null, bhRvFollow = false, bhRvNoFollow = false;
 // 📶 path loss (see 📶 PATH LOSS): the radio + channel settings of the
 // viewshed's signal mode, the link (a viewshed site's id + the far place;
 // localStorage kraken_pl; rebuilt field by field); the link worker, its job
@@ -15474,6 +15501,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     infoRenderDecoder(true);
     v2tRenderTab(true);
     bhReconcile();
+    if (lrReady) lrRender();   // (a replay's controls: shown with the bearings, the panel's height for them)
   }
 
   function infoPanelClose() {
@@ -15484,6 +15512,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     try { localStorage.setItem('kraken_info_panel', JSON.stringify({open: false, tab: infoTab})); } catch (e) {}
     videoUpdateSub();   // the panel is gone: drop the VIDEO subscription
     bhReconcile();      // ... and the bearing waterfall's (and the pointer's moment)
+    if (lrReady) lrRender();   // (a replay stays loaded: the rail's Bearings shows its mark)
     setTimeout(() => window.dispatchEvent(new Event('resize')), 0);
     railSync();
   }
@@ -15505,6 +15534,14 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     if (v) v.classList.toggle('on', open && infoTab === 'voice');
     if (b) b.classList.toggle('on', open && infoTab === 'brg');
     if (n) n.textContent = (typeof v2tUnseen !== 'undefined' && v2tUnseen && !(open && infoTab === 'voice')) ? String(v2tUnseen) : '';
+    // a replay loaded (or being read) while the window shows something else or is closed: its
+    // mark on Bearings - the controls are one press away (the replay goes on: its drawings on the map)
+    const bn = $id('rail-brg-n');
+    if (bn) {
+      const rp = lrReady && (lr || (lrLoadMsg && lrLoadMsg.busy)) && !(open && infoTab === 'brg');
+      const h = rp ? icon('replay') : '';
+      if (bn.dataset.html !== h) { bn.dataset.html = h; bn.innerHTML = h; }
+    }
   }
 
   function infoOpen(tab) {
@@ -16033,13 +16070,15 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     function move(y) {
       if (!dragging) return;
       const p = panel();
-      const h = Math.max(120, Math.min(window.innerHeight * 0.75, startH + (startY - y)));
+      // (a replay's controls in the Bearings window: the panel is that much taller - infoLrExtra)
+      const h = Math.max(120 + infoLrExtra, Math.min(Math.max(window.innerHeight * 0.75, 120 + infoLrExtra), startH + (startY - y)));
       p.style.height = h + 'px';
     }
     function up() {
       if (!dragging) return;
       dragging = false;
-      try { localStorage.setItem('kraken_info_panel_h', String(Math.round(panel().getBoundingClientRect().height))); } catch (e) {}
+      // (the user's own height: without what the replay's controls added)
+      try { localStorage.setItem('kraken_info_panel_h', String(Math.round(panel().getBoundingClientRect().height - infoLrExtra))); } catch (e) {}
       window.dispatchEvent(new Event('resize'));
     }
     setTimeout(() => {
@@ -17483,8 +17522,12 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     if (!drNew()) return;
     const sp = $id('dr-x-span').value, track = +$id('dr-x-vfo').value, fmt = $id('dr-x-fmt').value === 'csv' ? 'csv' : 'sqlite';
     let t0, t1;
-    if (sp === 'graph') [t0, t1] = bhRange();
-    else { t1 = bhNow(); t0 = t1 - +sp; }
+    if (sp === 'graph') {
+      [t0, t1] = bhRange();
+      // (the graph showing a replay of the recording: the part of it shown, on the recording's clock;
+      // a file's replay is not the recording - the recording's span the graph shows without it)
+      if (bhRpOpen()) { const R = bhRvGet(); t0 = lrTimeOf(Math.max(0, R.a1 - R.span)) / 1000; t1 = lrTimeOf(Math.min(lr.A1, R.a1)) / 1000; }
+    } else { t1 = bhNow(); t0 = t1 - +sp; }
     const el = $id('dr-x-name');
     let name = el.value.trim();
     if (!name) {
@@ -18342,7 +18385,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
            ['rdfLines', 'Lines', 'Bearing lines: from each lobe\'s peak to the edge of the map (one radio / aircraft: also its earlier bearings), and the bearings taken while driving'],
            ['rdfHeat', 'Heat', 'Where the transmitter probably is (one VFO at a time)']],
       tools: [['vs', 'Viewshed', 'Viewshed: the ground in line of sight of an antenna at the station or any place you pick (right-click the map, a marker or a mast), over the terrain, anywhere in the world (terrain loaded online) - or, in its Signal mode, how reliably the signal gets there, also without line of sight (path loss over the terrain, link budget, clutter, fading)'],
-              ['lr', 'Replay', 'Replay a DoA log of a drive on the map: the KrakenSDR Android app\'s (.csv / .sqlite) or a file of this receiver\'s DoA Recording - its track, bearings, lobes and the heat map of where the transmitter is, at any speed, back and forth. Read in this browser - nothing is uploaded (or drop the file on the map). The Bearings panel\'s Replay plays a span straight from the recording'],
+              ['lr', 'Replay', 'The replay on the map: a DoA log of a drive - the KrakenSDR Android app\'s (.csv / .sqlite) or a file of this receiver\'s DoA Recording - or a span of the recording (the Bearings window\'s Replay): its track, bearings, lobes and the heat map of where the transmitter is. On: drawn on the map, and the Bearings window opens with the replay\'s controls and timeline (with nothing loaded: open a log there, or drop it on the map). Off: nothing of it on the map - it stays loaded in the Bearings window'],
               ['rg', 'Range', 'Range from signal strength: where the transmitter of the selected lobe probably is - its measured level against the path loss over the terrain (ITU-R P.1812) and your estimate of its EIRP', 'coh-only']]
     };
     groups = groups || ['base', 'show', 'df', 'tools'];
@@ -20470,7 +20513,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
       if (parts.length) msg = parts.join(' | ') + (ms ? ' | ' + ms : '');
       else if (ms) msg = ms;
       else if (opMode === 'coherent' && rdfVfos().length) msg = '';   // DF on the map: its panel says it all
-      else if (lrOpen) msg = '';   // ⏯ a log replay: its strip says it all
+      else if (lrOpen) msg = '';   // ⏯ a log replay drawn: the Bearings window says it all
       else {
         const plot = decimatorInfo.filter(d => d.digital_mode && d.digital_mode !== 'OFF');
         msg = plot.length ? 'No positions yet' : 'No positions - no decoder is running';
@@ -29125,6 +29168,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
   const LR_MODES = ['GPS', 'compass', 'KrakenSDR', 'manual'];
   let lrWorker = null, lrLoadSeq = 0, lrJobSeq = 0, lrRaf = 0, lrLastDraw = 0, lrInfoAt = 0, lrInfoT = 0, lrScrub = null;
   let lrLoadMsg = null, lrLoadName = '';   // loading / its error; the file being read
+  let lrTlView = null;   // where the Bearings graph's view was drawn on the timeline [x0, x1] (tests)
   // where the log being read comes from: null = a file; {kind: 'hist', vfo, track, mhz, t0, t1, now,
   // rows, keepT, play} = the receiver's DoA recording (the Bearings panel's Replay, BEARING HISTORY)
   let lrLoadSrc = null;
@@ -29146,21 +29190,23 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     return lrWorker;
   }
 
-  // --- the strip: shown / hidden (the Replay button), the log unloaded (✕) ---
-  function lrToggle(on) {
+  // --- the drawings on the map: on / off (Layers -> Replay), the log unloaded (✕) ---
+  // On: the map shows (MUSIC DoA alone: the map's tab) and the Bearings window opens on the
+  // replay's controls (with nothing loaded they offer to open a log) - unless o.noMap / o.noWin.
+  // Off: only the drawings leave the map; a replay stays loaded in the Bearings window (a fetch
+  // goes on), playing on while the window shows it.
+  function lrToggle(on, o) {
     lrOpen = on === undefined ? !lrOpen : !!on;
-    if (!lrOpen) lrPlay(false);
-    if (!lrOpen && bhReady && bhRpFetch) {   // hidden while a Replay is fetched: the fetch stops (the receiver's export with it), nothing loads
-      bhRpCancel();
-      lrLoadSeq++;
-      lrLoadMsg = null;
+    o = o || {};
+    if (lrOpen && !o.noMap) {
+      if (!mapIsOn()) mapToggle(true);
+      else if (mapState.tab === 'doa') rpShow('map');
     }
-    if (lrOpen && !mapIsOn()) mapToggle(true);
-    else if (lrOpen && mapState.tab === 'doa') rpShow('map');
+    if (lrOpen && !o.noWin && !bhShown()) infoPanelOpen('brg');
     lrRender();
     mapUpdateControls();
     mapDraw();
-    bhOnReplay();   // (hidden: a history replay no longer holds the DoA display)
+    bhOnReplay();
   }
   function lrClose() {
     bhRpCancel();   // (a Replay being fetched: stopped)
@@ -29169,6 +29215,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     lr = null;
     lrLoadSeq++;
     lrLoadMsg = null;   // (nor a fetch's or a read's message)
+    bhRv = null;
     lrToggle(false);
     bhOnReplay();
   }
@@ -29177,15 +29224,20 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     lrLoadMsg = {err: msg};
     lrRender();
   }
-  // the strip open with a message while a log is fetched (the history's replay)
+  // the controls with a message while a log is fetched (the history's replay)
   // (a new load: what was being read or fetched before is not loaded any more - its seq)
   function lrBusy(msg) {
     lrPlay(false);
     const seq = ++lrLoadSeq;
-    lrToggle(true);
     lrLoadMsg = {busy: msg};
-    lrRender();
+    lrToggle(true);
     return seq;
+  }
+  // a file that is not read (too big, a -wal alone, a read error): said in the Bearings window
+  function lrOpenFail(msg) {
+    lrLoadMsg = {err: msg};
+    if (!bhShown()) infoPanelOpen('brg');
+    lrRender();
   }
 
   // --- opening a log ---
@@ -29202,22 +29254,23 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     if (!files.length) return;
     const main = files.find(f => !/-wal$/i.test(f.name)) || files[0];
     const wal = files.find(f => f !== main && f.name.toLowerCase() === main.name.toLowerCase() + '-wal');
-    if (main.size > 1024 * 1024 * 1024) { lrToggle(true); lrFail(`${main.name} is ${formatBytes(main.size)} - logs up to 1 GB can be replayed here`); return; }
-    if (/-wal$/i.test(main.name)) { lrToggle(true); lrFail('That is only the -wal part of an SQLite log: open the database file itself (pick both at once)'); return; }
+    if (main.size > 1024 * 1024 * 1024) { lrOpenFail(`${main.name} is ${formatBytes(main.size)} - logs up to 1 GB can be replayed here`); return; }
+    if (/-wal$/i.test(main.name)) { lrOpenFail('That is only the -wal part of an SQLite log: open the database file itself (pick both at once)'); return; }
     try {
       lrLoadBuffer(main.name, await main.arrayBuffer(), wal ? await wal.arrayBuffer() : null);
-    } catch (e) { lrToggle(true); lrFail('Could not read ' + main.name + ': ' + (e.message || e)); }
+    } catch (e) { lrOpenFail('Could not read ' + main.name + ': ' + (e.message || e)); }
   }
+  // Every way of opening a log ends here (Layers -> Replay's Open, the window's Open, a drop on
+  // the map or the window, the DoA Recording box's Replay, the Bearings Replay): the drawings on
+  // the map and the Bearings window open with it. A history replay whose fetch ended after the
+  // map was hidden (src.quiet) or the window was closed (src.quietWin) does not bring them back
+  // (the map shows it when it shows again; the rail's Bearings carries the replay's mark)
   function lrLoadBuffer(name, buf, wal, src) {
     bhRpCancel();   // (another log: a Replay still being fetched is not loaded)
     lrPlay(false);
     lrLoadMsg = {busy: `Reading ${name} (${formatBytes(buf.byteLength + (wal ? wal.byteLength : 0))})…`};
     lr = null;
-    // (a history replay whose fetch ended after the map was hidden - the pane on MUSIC DoA or
-    // closed: loaded without bringing the map back; it shows when the map does)
-    if (src && src.quiet) { lrOpen = true; lrRender(); mapUpdateControls(); }
-    else lrToggle(true);
-    bhOnReplay();
+    lrToggle(true, {noMap: !!(src && src.quiet), noWin: !!(src && src.quietWin)});
     const id = ++lrLoadSeq;
     lrLoadName = name;
     lrLoadSrc = src || null;
@@ -29249,22 +29302,36 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
       x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y);
     }
     L.bb = L.pidx.length ? [x0, y0, x1, y1] : null;
-    // the timeline: segments between long pauses
+    // the timeline: segments between long pauses (a history replay the receiver thinned has its
+    // rows k rows apart: a pause is longer than 2.5 x their median spacing too - at k 87 of 1 s
+    // rows every row had been a segment of its own, the timeline one LR_GAPC per row)
+    L.gap = LR_GAP;
+    if (L.src && L.src.kind === 'hist' && L.src.every > 1 && n > 2) {
+      const d = new Float64Array(n - 1);
+      for (let i = 1; i < n; i++) d[i - 1] = o.t[i] - o.t[i - 1];
+      d.sort();
+      L.gap = Math.max(LR_GAP, 2.5 * d[d.length >> 1]);
+    }
     L.segs = [];
+    L.ax = new Float64Array(n);   // each row's place on the timeline (the Bearings graph's rows)
     for (let i = 0; i < n; i++) {
       const S = L.segs[L.segs.length - 1];
-      if (S && o.t[i] - S.t1 <= LR_GAP) S.t1 = o.t[i];
+      if (S && o.t[i] - S.t1 <= L.gap) S.t1 = o.t[i];
       else L.segs.push({t0: o.t[i], t1: o.t[i], a0: S ? S.a0 + (S.t1 - S.t0) + LR_GAPC : 0});
+      const C = L.segs[L.segs.length - 1];
+      L.ax[i] = C.a0 + o.t[i] - C.t0;
     }
     const S = L.segs[L.segs.length - 1];
     L.A1 = Math.max(1, S.a0 + S.t1 - S.t0);
     lr = L;
     lrLoadMsg = null;
+    if (!keep && !(L.src && Number.isFinite(L.src.keepT))) bhRv = null;   // (a new replay: the graph shows all of it)
     // the signal with the most lobes (then rows)
     let best = 0;
     info.sigs.forEach((s, i) => { if (s.ns > info.sigs[best].ns || (s.ns === info.sigs[best].ns && s.n > info.sigs[best].n)) best = i; });
     const kept = keep ? info.sigs.findIndex(s => s.key === keep.key) : -1;
     lrSetSig(kept >= 0 ? kept : best, true);
+    if (bhReady) bhRpLoaded();
     lrRender();
     if (keep) { lrSeekAxis(keep.f * lr.A1, true); return; }
     // the history's newer rows loaded: the playhead where it was (playing on)
@@ -29290,6 +29357,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     if (!lr) return;
     const o = lr.o;
     lr.sel = Math.max(0, Math.min(lr.sigs.length - 1, i | 0));
+    lr.gx = null;   // (the Bearings graph of this signal: made again - bhRpGx)
     lr.idx = [];
     const pw = [];
     for (let k = 0; k < lr.n; k++) if (o.sig[k] === lr.sel) { lr.idx.push(k); if (Number.isFinite(o.pow[k])) pw.push(o.pow[k]); }
@@ -29403,6 +29471,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     if (!keepView) lrFollow();
     lrRenderDyn();
     mapDraw();
+    bhRvFollow = !bhRvNoFollow;   // (a seek from anywhere but the graph itself: the graph shows the playhead)
     bhOnReplay();   // (the Bearings graph and the DoA display follow a history replay)
   }
   function lrSeekTime(t) { if (lr) lrSeekAxis(lrAxisOf(t)); }
@@ -29429,8 +29498,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
   function lrTick(now) {
     lrRaf = 0;
     if (!lr || !lr.playing) return;
-    // the map hidden: pause (nothing to watch)
-    if (!lrOpen || !document.body.classList.contains('rp-map')) { lrPlay(false); return; }
+    // nothing shows it - neither the map (its drawings on and the map shown; drive mode's map
+    // too) nor the Bearings window (not in drive mode: the page under it is hidden): pause
+    if (!lrSeen()) { lrPlay(false); return; }
     const dt = Math.min(250, now - lr.last);
     lr.last = now;
     lr.a = Math.min(lr.A1, lr.a + dt * lrUi.speed);
@@ -29446,13 +29516,17 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     }
     if (lr.playing) lrRaf = requestAnimationFrame(lrTick);
   }
-  // Follow: the map keeps the vehicle in the middle of its part above the
-  // strip, every frame - it moves with the vehicle (it used to jump once the
-  // vehicle neared an edge, the heat map with it). The map dragged since
-  // (same zoom, another place: lr.followAt = where Follow put it) = Follow
-  // off; a zoom keeps it (the next frame centres again)
+  function lrSeen() {
+    return (lrOpen && document.body.classList.contains('rp-map')) || (!driveOn && bhReady && bhShown());
+  }
+  // Follow: the map keeps the vehicle in its middle, every frame - it moves
+  // with the vehicle (it used to jump once the vehicle neared an edge, the
+  // heat map with it). The map dragged since (same zoom, another place:
+  // lr.followAt = where Follow put it) = Follow off; a zoom keeps it (the
+  // next frame centres again). Not while the drawings are off the map.
+  // (Until 2026-11-24 the middle of the map's part above the replay's strip.)
   function lrFollow() {
-    if (!lr || !lrUi.follow || !mapCv || !mapW) return;
+    if (!lr || !lrOpen || !lrUi.follow || !mapCv || !mapW) return;
     const p = lrPosAt(lr.t);
     if (!p) return;
     const W = mapWorld(), f = lr.followAt;
@@ -29462,25 +29536,21 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
       return;
     }
     mapState.mx = p.nx;
-    mapState.my = p.ny + lrStripH() / 2 / W;
+    mapState.my = p.ny;
     mapAutoFit = false;
     mapClampView();
     lr.followAt = {mx: mapState.mx, my: mapState.my, z: mapState.z};
     mapSaveSoon();
   }
-  function lrStripH() {
-    const el = $id('map-lr');
-    return lrOpen && el && el.offsetHeight ? el.offsetHeight + 20 : 0;
-  }
-  // the whole track in view (above the strip)
+  // the whole track in view
   function lrFit() {
     if (!lr || !lr.bb || !mapW) return;
     lr.followAt = null;
-    const [x0, y0, x1, y1] = lr.bb, sh = lrStripH();
-    const span = Math.max((x1 - x0) / Math.max(1, mapW - 80), (y1 - y0) / Math.max(1, mapH - sh - 90), 1e-9);
+    const [x0, y0, x1, y1] = lr.bb;
+    const span = Math.max((x1 - x0) / Math.max(1, mapW - 80), (y1 - y0) / Math.max(1, mapH - 90), 1e-9);
     mapState.z = Math.max(MAP_MIN_Z, Math.min(17, Math.log2(1 / (span * 256))));
     mapState.mx = (x0 + x1) / 2;
-    mapState.my = (y0 + y1) / 2 + (sh - 20) / 2 / mapWorld();
+    mapState.my = (y0 + y1) / 2;
     mapAutoFit = false;
     mapClampView();
     mapSave();
@@ -29670,6 +29740,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     lr.t = lr.o.t[i];
     lrRenderDyn(true);
     mapDraw();
+    bhRvFollow = true;   // (the Bearings graph shows the playhead)
     bhOnReplay();
   }
 
@@ -29686,23 +29757,30 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
   function lrSigName(s) {
     return (s.freq ? (s.freq / 1e6).toFixed(4) + ' MHz' : 'frequency not logged') + (s.vfo !== null ? ' · D' + s.vfo : '');
   }
+  // The replay's controls, in the Bearings window across it under the history graph (since
+  // 2026-11-24; a strip at the bottom of the map before): shown with the bearings while a replay
+  // is loaded, being read / fetched or failed, or asked for (Layers -> Replay with nothing
+  // loaded: the offer to open a log). The panel grows by their height (lrPanelFit), so the
+  // graph keeps its height
+  function lrStripWanted() { return !!(lr || lrLoadMsg || lrOpen); }
   function lrRender() {
-    const el = $id('map-lr'), pane = $id('map-pane');
+    const el = $id('lr-strip');
     if (!el) return;
-    el.style.display = lrOpen ? '' : 'none';
-    pane.classList.toggle('lr-open', lrOpen);
-    if (!lrOpen) return;
+    const show = lrStripWanted() && bhReady && bhShown();
+    el.style.display = show ? '' : 'none';
+    if (typeof railSync === 'function') railSync();   // (the rail's Bearings: the replay's mark)
+    if (!show) { lrPanelFit(); return; }
     if (!el.dataset.built) {
       el.dataset.built = 1;
       el.innerHTML = `
-        <div class="lr-row">
+        <div class="lr-row lr-r1">
           <span class="lr-t">${icon('replay')}<span>Replay</span></span><span class="lr-nm" id="lr-nm"></span><span class="lr-dim lr-fmt" id="lr-fmt"></span>
-          <select id="lr-sig" onchange="lrSetSig(+this.value)" title="Which signal (frequency / VFO) of the log: its lobes, bearings and heat map. The track is the vehicle's - every signal's rows"></select>
+          <select id="lr-sig" onchange="lrSetSig(+this.value)" title="Which signal (frequency / VFO) of the log: the Bearings graph, its lobes, bearings and heat map. The track is the vehicle's - every signal's rows"></select>
           <span class="lr-sp"></span>
-          <button type="button" class="map-btn" onclick="lrOpenDialog()" title="Open a DoA log: the KrakenSDR Android app's (.csv, or .sqlite / .db - pick its -wal file too if there is one) or a DoA Recording of this receiver. It is read in this browser - nothing is uploaded. Or drop the file on the map">${icon('folder')}</button>
+          <button type="button" class="map-btn" onclick="lrOpenDialog()" title="Open another DoA log: the KrakenSDR Android app's (.csv, or .sqlite / .db - pick its -wal file too if there is one) or a DoA Recording of this receiver. It is read in this browser - nothing is uploaded. Or drop the file on this window or the map">${icon('folder')}</button>
           <button type="button" class="map-btn" id="lr-newer" onclick="bhReplay(true)" title="Load the rows recorded since: the replay goes on to now (the playhead stays)" style="display:none">${icon('refresh')}</button>
-          <button type="button" class="map-btn lr-ld" onclick="lrFit()" title="Show the whole drive">${icon('fit')}</button>
-          <button type="button" class="map-btn" onclick="lrClose()" title="Close the replay">${icon('close')}</button>
+          <button type="button" class="map-btn lr-ld" onclick="lrFitShow()" title="Show the whole drive on the map">${icon('fit')}</button>
+          <button type="button" class="map-btn" id="lr-close" onclick="lrClose()" title="Close the replay: off the map, and the Bearings graph shows the DoA recording again">${icon('close')}<span>Close</span></button>
         </div>
         <div class="lr-msg" id="lr-msg"></div>
         <div class="lr-ld">
@@ -29745,16 +29823,17 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
       tl.addEventListener('pointerup', end);
       tl.addEventListener('pointercancel', end);
       el.addEventListener('keydown', lrKey);
-      if (window.ResizeObserver) new ResizeObserver(() => { lrPaneH(); if (lr) { lr.tlKey = ''; lrTlDraw(); } }).observe(el);
+      if (window.ResizeObserver) new ResizeObserver(() => { lrPanelFit(); if (lr) { lr.tlKey = ''; lrTlDraw(); } }).observe(el);
     }
     el.classList.toggle('loaded', !!lr);
     const msg = $id('lr-msg');
     let mh = '';
     if (lrLoadMsg && lrLoadMsg.busy) mh = `<span class="lr-dim">${escapeHtml(lrLoadMsg.busy)}</span>`;
     else if (lrLoadMsg && lrLoadMsg.err) mh = `<span class="e">${escapeHtml(lrLoadMsg.err)}</span>`;
-    if (!lr) mh += `<div class="lr-help"><button type="button" class="map-btn" onclick="lrOpenDialog()">${icon('folder')}<span>Open a DoA log…</span></button> or drop it on the map` +
-      helpTip('Plays back a <b>DoA log</b> of a drive on the map: the KrakenSDR Android app\'s log (<b>.csv</b>, or <b>.sqlite</b> - with its <b>-wal</b> file if there is one) ' +
-        'or a file of this receiver\'s <b>DoA Recording</b> (its box: <b>Replay</b>); the <b>Bearings</b> panel\'s <b>Replay</b> plays the span its graph shows straight from the recording.<br><br>The track, the bearings, each moment\'s DoA lobe and the heat map of where the transmitter is - ' +
+    if (!lr) mh += `<div class="lr-help"><button type="button" class="map-btn" onclick="lrOpenDialog()">${icon('folder')}<span>Open a DoA log…</span></button> or drop it here or on the map` +
+      helpTip('Plays back a <b>DoA log</b>: the KrakenSDR Android app\'s log of a drive (<b>.csv</b>, or <b>.sqlite</b> - with its <b>-wal</b> file if there is one) ' +
+        'or a file of this receiver\'s <b>DoA Recording</b> (its box: <b>Replay</b>); <b>Replay</b> beside the graph plays the span the graph shows straight from the recording.<br><br>' +
+        'The graph above then shows the log\'s bearings over its time - point at it, click or drag to go there - and the map its track, bearings, each moment\'s DoA lobe and the heat map of where the transmitter is - ' +
         'at any speed, back and forth. It is read here in the browser: nothing is uploaded.', true) + `</div>`;
     // timestamps a spreadsheet rounded: how the times were rebuilt + the drive's length to set
     const R = lr && lr.info.retimed;
@@ -29795,17 +29874,34 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     $id('lr-lines').value = lrUi.lines;
     if (document.activeElement !== $id('lr-range')) $id('lr-range').value = lrUi.range;
     for (const k of ['track', 'lobe', 'heat', 'power', 'follow']) $id('lr-b-' + k).classList.toggle('on', !!lrUi[k]);
-    lrPaneH();
+    lrPanelFit();
     lrRenderDyn(true);
   }
-  // the strip's height -> the map pane (the other panels stand on it)
-  function lrPaneH() {
-    const el = $id('map-lr');
-    if (el && lrOpen) $id('map-pane').style.setProperty('--lr-h', el.offsetHeight + 'px');
+  // The panel under the waterfall grows by the controls' height while they show (and gives it
+  // back when they go), so the history graph keeps the height it had: the user's own panel height
+  // (dragged, remembered) is what is left without them. At most 75 % of the window, as a drag.
+  function lrPanelFit() {
+    const p = $id('info-panel'), el = $id('lr-strip');
+    if (!p || !el) return;
+    const want = el.style.display !== 'none' && p.style.display !== 'none' ? el.offsetHeight + 6 : 0;   // (+ the body's gap)
+    const cur = p.getBoundingClientRect().height, base = (p.style.height ? parseFloat(p.style.height) : cur || 280) - infoLrExtra;
+    const h = Math.max(base, Math.min(base + want, Math.max(window.innerHeight * 0.75, base)));
+    const extra = Math.round(h - base);
+    if (extra === infoLrExtra && (p.style.height || !extra)) return;
+    infoLrExtra = extra;
+    p.style.height = Math.round(h) + 'px';
+    clearTimeout(lrPanelFit.t);
+    lrPanelFit.t = setTimeout(() => window.dispatchEvent(new Event('resize')), 0);
+  }
+  // the fit button: the whole drive on the map (the drawings on and the map shown first)
+  function lrFitShow() {
+    lrToggle(true, {noWin: true});
+    lrFit();
   }
   // the parts that change while playing: time, play button, timeline, the row / heat line
   function lrRenderDyn(force) {
-    if (!lrOpen || !lr || !$id('lr-time')) return;
+    const st = $id('lr-strip');
+    if (!lr || !$id('lr-time') || !st || st.style.display === 'none') return;
     $id('lr-time').textContent = (lr.info.retimed ? '≈ ' : '') + lrFmtT(lr.t);
     $id('lr-pos').textContent = lrFmtDur(lr.a) + ' / ' + lrFmtDur(lr.A1);
     const pb = $id('lr-play');
@@ -29883,7 +29979,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
       // rows: per column the strongest
       const col = new Float32Array(Math.ceil(w) + 1).fill(-1);
       for (const i of lr.idx) {
-        const x = Math.min(col.length - 1, Math.floor(X(lrAxisOf(o.t[i]))));
+        const x = Math.min(col.length - 1, Math.floor(X(lr.ax[i])));
         const v = Number.isFinite(o.pow[i]) ? Math.max(0, Math.min(1, (o.pow[i] - lr.p0) / (lr.p1 - lr.p0))) : 0.5;
         if (v > col[x]) col[x] = v;
       }
@@ -29914,6 +30010,15 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     c.setTransform(1, 0, 0, 1, 0, 0);
     c.drawImage(lr.tlBase, 0, 0);
     c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    // the part the Bearings graph shows, when it is zoomed in: a light band (the two timelines are
+    // one - the graph is this one turned upright, newest at the top, zoomable)
+    const v = bhReady ? bhRvGet() : null;
+    if (v && (v.a1 - v.span > 1 || v.a1 < lr.A1 - 1)) {
+      const xa = Math.max(0, (v.a1 - v.span) / lr.A1 * w), xb = Math.min(w, v.a1 / lr.A1 * w);
+      lrTlView = [xa, xb];
+      c.fillStyle = 'rgba(255,255,255,0.10)'; c.fillRect(xa, 0, Math.max(1, xb - xa), h);
+      c.fillStyle = '#8d98a6'; c.fillRect(xa, h - 2, Math.max(1, xb - xa), 2);
+    } else lrTlView = null;
     const x = Math.round(lr.a / lr.A1 * w) + 0.5;
     c.strokeStyle = '#000'; c.lineWidth = 3;
     c.beginPath(); c.moveTo(x, 0); c.lineTo(x, h); c.stroke();
@@ -29937,9 +30042,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     else return;
     e.preventDefault();
   }
-  // a file dropped on the map
-  function lrDropInit() {
-    const pane = $id('map-pane');
+  // a file dropped on the map or on the Bearings window
+  function lrDropInit(pane) {
+    if (!pane) return;
     const files = e => e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files');
     let depth = 0;
     pane.addEventListener('dragenter', e => { if (!files(e)) return; e.preventDefault(); depth++; pane.classList.add('lr-drop'); });
@@ -29953,7 +30058,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
       lrOpenFiles(e.dataTransfer.files);
     });
   }
-  lrDropInit();
+  lrDropInit($id('map-pane'));
+  lrDropInit($id('info-body-brg'));
   lrReady = true;
 
   // markers' age / staleness changes without new data
@@ -32082,7 +32188,11 @@ function bhHelp() {
     'The magenta line (Peak line): the strongest bearing of each row.<br>' +
     '<b>Point</b> at either plot: that moment\'s lobe in the DoA display and on the map, from where the station was then. ' +
     '<b>Click</b>: keep that moment when the pointer leaves (Esc or Live: live again).<br>' +
-    '<b>Wheel</b>: zoom. <b>Right or middle button drag</b> (two fingers on touch, Shift + wheel): earlier / later.', true);
+    '<b>Wheel</b>: zoom. <b>Right or middle button drag</b> (two fingers on touch, Shift + wheel): earlier / later.<br>' +
+    '<b>A replay</b> (Replay: the span the graph shows, from the recording; Open, or a log dropped here or on the map): the graph shows ' +
+    'the replay\'s bearings instead - its signal, on its own timeline (long pauses shortened, marked with their length) - and is its timeline: ' +
+    'point, click or drag to go there; its controls are under the graph (keys there: Space, arrows, Home / End). Close returns to the recording. ' +
+    'The live plot stays live.', true);
 }
 
 // --- the receiver's status ---------------------------------------------------
@@ -32173,7 +32283,8 @@ function bhRpAttach() { if (lrReady && lr && lr.src && lr.src.kind === 'hist') b
 // the one moment shown: the pointer on a history replay's plot -> the playhead;
 // the pointer's moment; the pinned one; a held replay's playhead; else live
 function bhWantView() {
-  if (bhHover && bhHover.key === 'rp') return bhRpOpen() ? bhRpMoment() : null;
+  // (pointing at a file's replay: the DoA display is not taken - live, or a pin of the live plot)
+  if (bhHover && bhHover.key === 'rp') return bhRpOpen() ? bhRpMoment() : bhPin && bhMomentAlive(bhPin) ? bhPin : null;
   if (bhHover && bhHoverView && bhMomentAlive(bhHoverView)) return bhHoverView;
   if (bhPin && bhMomentAlive(bhPin)) return bhPin;
   if (bhRpHeld()) return bhRpMoment();
@@ -32216,6 +32327,12 @@ function bhSetVfo(v) {
   bhReconcile();
 }
 function bhSetSpan(s) {
+  if (bhRpView()) {   // a replay: the span of its timeline shown, around the playhead (-1: all of it)
+    if (!(s > 0)) { bhRvSet(null); return; }
+    const sp = s * 1000;
+    bhRvSet(lr.a + sp / 2, sp);
+    return;
+  }
   bhUi.span = s;
   bhSave();
   bhQuery(0);
@@ -32229,6 +32346,7 @@ function bhSetEnd(t1) {
   if (was !== bhUi.live) bhRenderSide();
 }
 function bhPan(dir) {
+  if (bhRpView()) { const v = bhRvGet(); bhRvSet(v.a1 + dir * v.span / 2, v.span); return; }
   const [, t1, span] = bhRange();
   bhSetEnd(Math.round(t1 + dir * span / 2));
   bhSave();
@@ -32236,7 +32354,192 @@ function bhPan(dir) {
   bhQuery(0);
   bhDraw();
 }
-function bhGoLive() { bhUi.live = true; bhUi.t1 = 0; bhSave(); bhRenderSide(); bhQuery(0); bhDraw(); }
+// Now (the recording: follow the present); with a replay shown the same button is All (all of the replay)
+function bhGoLive() {
+  if (bhRpView()) { bhRvSet(null); return; }
+  bhUi.live = true; bhUi.t1 = 0; bhSave(); bhRenderSide(); bhQuery(0); bhDraw();
+}
+
+// --- the graph showing a replay (W2 / W3 of the bearings-window job, 2026-11-24) -------------
+// With a replay loaded - a file or a span of the recording - the history graph shows THAT
+// replay's bearings for the replay's signal (lr.sel), in the graph's own look, and is the
+// replay's timeline: pointing, a click and a drag seek it, the playhead is drawn on it, the wheel
+// and the drags zoom and move inside it. Its vertical axis is the replay's own timeline (lr.a:
+// lrAxisOf / lrTimeOf - pauses longer than LR_GAP shortened to LR_GAPC, so a stray row years
+// away is 4 s further down, marked with the pause's length) - the strip's horizontal timeline
+// turned upright, newest at the top, so the two agree by construction. The view (bhRv, globals
+// block: {a1, span} in the timeline's ms; null = all of it) is the replay's own; the recording's
+// view (bhUi) is left as it was and comes back when the replay closes.
+function bhRpView() { return !!(lrReady && lr && lr.idx); }
+function bhRvMin() { return Math.min(Math.max(10000, 4 * ((lr.gx && lr.gx.step) || 1000)), Math.max(1, lr.A1)); }
+// the view, kept inside the replay (a replay shorter than the shortest span: centred in it)
+function bhRvGet() {
+  if (!bhRpView()) return null;
+  const A1 = Math.max(1, lr.A1), lo = Math.min(bhRvMin(), A1);
+  let span = bhRv ? Math.max(lo, Math.min(A1, bhRv.span)) : A1, a1 = bhRv ? bhRv.a1 : A1;
+  a1 = Math.max(span, Math.min(A1, a1));
+  return {a1, span, all: span >= A1 - 0.5};
+}
+// a new view (null: all of it): drawn at once, the timeline's band and the side's span follow
+function bhRvSet(a1, span) {
+  if (!bhRpView()) return;
+  if (a1 === null) bhRv = null;
+  else {
+    bhRv = {a1, span: span || (bhRvGet() || {}).span || lr.A1};
+    const v = bhRvGet();
+    bhRv = {a1: v.a1, span: v.span};
+  }
+  bhRenderSide();
+  bhDrawSoon();
+  if (typeof lrTlDraw === 'function') lrTlDraw();
+}
+// the graph's view in seconds - the recording's (the receiver's clock) or a replay's (its timeline)
+function bhGV() {
+  const v = bhRvGet();
+  if (v) return {rp: true, t0: (v.a1 - v.span) / 1000, t1: v.a1 / 1000, span: v.span / 1000};
+  const [t0, t1, span] = bhRange();
+  return {rp: false, t0, t1, span};
+}
+// the playhead in the view (playing: when it leaves the view, the next stretch - it stays near
+// the bottom; a seek from elsewhere - the strip's timeline, a key, the map's track: centred)
+function bhRvKeep() {
+  const v = bhRvGet();
+  if (!v || v.all) return;
+  const a = lr.a, a0 = v.a1 - v.span;
+  if (a >= a0 && a <= v.a1) return;
+  bhRvSet(lr.playing && a > v.a1 && a - v.a1 < v.span ? a + 0.9 * v.span : a + v.span / 2, v.span);
+}
+// The replay's signal, prepared for the graph once per signal (lr.gx): each row's place on the
+// timeline, its lobe turned to compass bearings by its heading (array angles when most of the
+// signal's rows have no heading - the receiver's histogram decides the same way), its weight =
+// its confidence over its lobe's area (as the receiver's histogram weighs a second); the step =
+// the 90th percentile of the spacing of its rows (pauses left out): a graph row is never shorter,
+// so a row zoomed in holds a replay row and the image has no empty lines between rows.
+function bhRpGx() {
+  if (lr.gx) return lr.gx;
+  const o = lr.o, idx = lr.idx, n = idx.length;
+  let withH = 0, confOk = 0;
+  for (const i of idx) { if (Number.isFinite(o.hdg[i])) withH++; if (o.conf[i] > 0) confOk++; }
+  const north = withH * 2 >= n && withH > 0;
+  const ax = new Float64Array(n), rot = new Int16Array(n), w = new Float32Array(n);
+  const gaps = [];
+  for (let k = 0; k < n; k++) {
+    const i = idx[k];
+    ax[k] = lr.ax[i];
+    if (k && ax[k] - ax[k - 1] > 0 && o.t[i] - o.t[idx[k - 1]] <= lr.gap) gaps.push(ax[k] - ax[k - 1]);
+    // compass bearing B of the array's index j (counter-clockwise from the front): heading - j
+    rot[k] = !north ? 0 : Number.isFinite(o.hdg[i]) ? Math.round(o.hdg[i]) % 360 : -1;
+    let tot = 0;
+    if (o.lob[i] >= 0) { const b = o.lob[i] * 360; for (let j = 0; j < 360; j++) tot += o.lobes[b + j]; }
+    // (no confidence in the log - or none above 0: every row the same)
+    const c = confOk ? (o.conf[i] > 0 ? o.conf[i] : 0) : 1;
+    w[k] = o.lob[i] >= 0 ? (tot > 0 ? c / tot : 0) : c;
+  }
+  gaps.sort((a, b) => a - b);
+  const step = gaps.length ? Math.max(1, gaps[Math.min(gaps.length - 1, Math.floor(gaps.length * 0.9))]) : 1000;
+  // a row without a spectrum (a bearing-only log: 6 / 8 fields) - a narrow lobe at its bearing (sigma 3 deg)
+  const ker = new Float32Array(360);
+  let ks = 0;
+  for (let j = 0; j < 360; j++) { const d = Math.min(j, 360 - j); ker[j] = Math.exp(-d * d / 18); ks += ker[j]; }
+  for (let j = 0; j < 360; j++) ker[j] /= ks;
+  lr.gx = {ax, rot, w, step, north, ker, H: null, key: ''};
+  return lr.gx;
+}
+// The histogram of the replay's rows for the graph's view (t0 / t1: its timeline in s; px:
+// the plot's pixel rows) in the receiver's histogram's form (bhOnBinary: cells log-scaled
+// 0..255, mon / on / snr per row, marg), so bhDrawHist draws either. Rows on multiples of the
+// row length (stable while the view moves); at most one per pixel row and never shorter than
+// the replay's step. mon: any row of the log there (the log ran: else hatched, a pause or
+// nothing logged); on: a row of this signal there.
+function bhRpBins(t0, t1, px, step) {
+  const a0 = t0 * 1000, a1 = t1 * 1000, raw = (a1 - a0) / Math.max(1, px);
+  const bin = step * Math.max(1, Math.ceil(raw / step));
+  const e1 = Math.ceil(a1 / bin) * bin, rows = Math.max(1, Math.ceil((e1 - a0) / bin));
+  return {bin, rows, e0: e1 - rows * bin, e1};
+}
+function bhRpHist(t0, t1, px) {
+  const G = bhRpGx(), q = bhRpBins(t0, t1, px, G.step);
+  const key = [lr.sel, q.e0, q.e1, q.rows].join('|');
+  if (G.H && G.key === key) return G.H;
+  const T0 = performance.now();
+  // (a big replay zoomed out takes tens of ms: while the view moves - a drag, the wheel, playing -
+  // it is made again at most every 4 x that, the one before drawn at its own times meanwhile, as
+  // the recording's graph does with the receiver's answers)
+  if (G.H && G.H.ms > 12 && T0 - G.at < 4 * G.H.ms) {
+    clearTimeout(G.redo);
+    G.redo = setTimeout(bhDrawSoon, 4 * G.H.ms - (T0 - G.at) + 5);
+    return G.H;
+  }
+  const o = lr.o, idx = lr.idx, rows = q.rows, bin = q.bin, cols = 360;
+  const cell = new Float32Array(rows * cols), mon = new Uint8Array(rows), on = new Uint8Array(rows);
+  const rowOf = a => Math.min(rows - 1, Math.max(0, Math.floor((q.e1 - a) / bin)));
+  // every row of the log in the view: the log ran there
+  const AX = lr.ax;
+  let lo = 0, hi = lr.n;
+  while (lo < hi) { const m = (lo + hi) >> 1; if (AX[m] < q.e0) lo = m + 1; else hi = m; }
+  for (let i = lo; i < lr.n && AX[i] <= q.e1; i++) mon[rowOf(AX[i])] = 255;
+  // this signal's rows: their lobes
+  const ax = G.ax;
+  lo = 0; hi = ax.length;
+  while (lo < hi) { const m = (lo + hi) >> 1; if (ax[m] < q.e0) lo = m + 1; else hi = m; }
+  for (let k = lo; k < ax.length && ax[k] <= q.e1; k++) {
+    const r = rowOf(ax[k]), i = idx[k], R = G.rot[k], wk = G.w[k];
+    on[r] = 255;
+    if (R < 0 || !(wk > 0)) continue;   // (no heading in a compass graph; weight 0)
+    const c = r * cols;
+    if (o.lob[i] >= 0) {
+      const b = o.lob[i] * 360, L = o.lobes;
+      // array index j -> compass bearing (R - j) mod 360
+      for (let j = 0; j <= R; j++) cell[c + R - j] += wk * L[b + j];
+      for (let j = R + 1; j < 360; j++) cell[c + R - j + 360] += wk * L[b + j];
+    } else {
+      const B = G.north ? o.brg[i] : (Number.isFinite(o.rel[i]) ? o.rel[i] : NaN);
+      if (!Number.isFinite(B)) continue;
+      const s = Math.round(B) % 360, K = G.ker;
+      for (let j = 0; j < 360; j++) cell[c + (s + j) % 360] += wk * K[j];
+    }
+  }
+  let vmax = 0;
+  const marg = new Float32Array(cols);
+  for (let r = 0; r < rows; r++) for (let j = 0; j < cols; j++) { const v = cell[r * cols + j]; if (v > vmax) vmax = v; marg[j] += v; }
+  const cells = new Uint8Array(rows * cols), lmax = Math.log1p(4 * vmax);
+  if (lmax > 0) for (let x = 0; x < cells.length; x++) cells[x] = Math.round(255 * Math.log1p(4 * cell[x]) / lmax);
+  const H = {vfo: 'rp', rp: true, t0: q.e0 / 1000, t1: q.e1 / 1000, rows, cols, vmax, src_s: 1, north: G.north,
+             cells, mon, on, snr: new Int8Array(rows).fill(-128), marg, ms: 0};
+  bhHistPeaks(H);
+  H.ms = performance.now() - T0;
+  G.H = H; G.key = key; G.at = performance.now();
+  return H;
+}
+// each row's strongest bearing (the peak line): the argmax of its cells, -1 = none
+function bhHistPeaks(H) {
+  H.pk = new Int16Array(H.rows).fill(-1);
+  for (let r = 0; r < H.rows; r++) {
+    if (!H.mon[r] || !H.on[r]) continue;
+    let best = 0;
+    for (let k = 0; k < H.cols; k++) { const c = H.cells[r * H.cols + k]; if (c > best) { best = c; H.pk[r] = k; } }
+  }
+}
+// a replay loaded (lrLoaded): the graph shows it - nothing of the recording's pins or pointer
+// stays (they were moments of a graph no longer shown)
+function bhRpLoaded() {
+  bhPin = null; bhPinKey = null; bhAtPinQ = null;
+  bhHover = null; bhHoverView = null; bhRpAnchor = null;
+  bhApplyView();
+  bhRenderSide();
+  bhDrawSoon();
+}
+// a pause's length for its mark on the graph
+function bhGapTxt(ms) {
+  const s = ms / 1000;
+  return s >= 2 * 365.25 * 86400 ? (s / (365.25 * 86400)).toFixed(1) + ' years' : s >= 2 * 86400 ? (s / 86400).toFixed(s >= 20 * 86400 ? 0 : 1) + ' days' :
+         s >= 3600 ? Math.floor(s / 3600) + ' h ' + String(Math.floor(s / 60) % 60).padStart(2, '0') + ' min' : Math.round(s / 60) + ' min';
+}
+function bhLocT(ms, withS, withDay) {   // a replay's time (its own clock: shown as the strip shows it)
+  const d = new Date(ms), p2 = n => String(n).padStart(2, '0');
+  const hm = p2(d.getHours()) + ':' + p2(d.getMinutes()) + (withS ? ':' + p2(d.getSeconds()) : '');
+  return withDay ? d.toLocaleDateString(undefined, {month: 'short', day: 'numeric'}) + ' ' + hm : hm;
+}
 
 // --- the histogram: asked for the span shown, one row per pixel row at most --
 function bhGeom() {
@@ -32375,20 +32678,44 @@ function bhMomentLine(c, o, xa, xb, x0, mw, y, pinned) {
   if (!pinned && !o.gap && Number.isFinite(o.peak)) { c.beginPath(); c.arc(x0 + o.peak / 360 * mw, y, 4, 0, 2 * Math.PI); c.stroke(); }
   c.restore();
 }
+// The caption says what the graph shows: the recording (live, following the present or not) or
+// a replay - its signal, its span, thinned or not (amber, the replay icon)
+const BH_CAP_TIP = 'Bearing (across) over time (down, newest at the top), weighted by the DoA confidence. Point: that moment; click: keep it; wheel: zoom; right or middle button drag: earlier / later';
+const BH_CAP_TIP_RP = 'The replay\'s bearings (across) over its time (down, newest at the top; long pauses shortened, marked with their length), weighted by each row\'s confidence - made from the replay\'s rows here in the browser. Point, click or drag: the replay goes there; wheel: zoom; right or middle button drag: earlier / later. The replay\'s Close returns to the DoA recording';
+function bhCap(html, rp) {
+  const cap = $id('bh-h-cap');
+  if (!cap) return;
+  if (cap.dataset.html !== html) { cap.dataset.html = html; cap.innerHTML = html; }
+  cap.classList.toggle('rp', !!rp);
+  const t = rp ? BH_CAP_TIP_RP : BH_CAP_TIP;
+  if (tipText(cap) !== t) cap.title = t;
+}
 function bhDrawHist() {
   const g = bhGeom(), c = bhFit(g.cv);
   c.clearRect(0, 0, g.w, g.h);
-  const vfo = bhVfo(), [t0, t1, span] = bhRange(), mh = g.y1 - g.y0, mw = g.x1 - g.x0;
-  const cap = $id('bh-h-cap');
-  if (opMode !== 'coherent' || vfo === null || !bhStatus) {
+  const vfo = bhVfo(), V = bhGV(), t0 = V.t0, t1 = V.t1, span = V.span, mh = g.y1 - g.y0, mw = g.x1 - g.x0, rp = V.rp;
+  if (!rp && (opMode !== 'coherent' || vfo === null || !bhStatus)) {
     c.fillStyle = '#7f8995'; c.font = '12px sans-serif'; c.textAlign = 'center';
-    c.fillText(opMode !== 'coherent' ? 'Bearing history needs the coherent mode' : !bhStatus ? 'No bearing history (older kraken_doa?)' : 'No VFO', g.w / 2, g.h / 2);
-    if (cap) cap.textContent = 'History';
+    c.fillText(opMode !== 'coherent' ? 'Bearing history needs the coherent mode' : !bhStatus ? 'No bearing history (older kraken_doa?)' : 'No VFO', g.w / 2, g.h / 2 - 8);
+    c.fillStyle = '#707883'; c.font = '11px sans-serif';
+    c.fillText('A DoA log can be replayed here: Open, or drop it on this window', g.w / 2, g.h / 2 + 10);
+    bhCap('<span class="t">History</span>');
+    bhRpHead = null;
     return;
   }
-  const H = bhHist && bhHist.vfo === vfo ? bhHist : null;
-  if (cap) cap.textContent = `History · D${vfo} ${H ? (H.north ? '· compass bearings' : '· array angles (no heading)') : ''} · ${bhTime(t0, span < 3600, span >= 86400)} – ${bhUi.live ? 'now' : bhTime(t1, span < 3600, span >= 86400)}` +
-                             (H && H.src_s === 60 ? ' · per minute' : '');
+  let H;
+  if (rp) {
+    H = bhRpHist(t0, t1, Math.max(20, Math.min(1000, Math.round(mh))));
+    const s = lr.sigs[lr.sel], hs = lr.src && lr.src.kind === 'hist' ? lr.src : null;
+    const ev = hs && hs.every > 1 ? ` · every ${hs.every === 2 ? '2nd' : hs.every === 3 ? '3rd' : hs.every + 'th'} row` : '';
+    const a = lrTimeOf(Math.max(0, t0 * 1000)), b = lrTimeOf(Math.min(lr.A1, t1 * 1000));
+    bhCap(icon('replay') + `<span class="t">Replay · ${escapeHtml(lrSigName(s))} · ${H.north ? 'compass bearings' : 'array angles (no heading)'} · ` +
+          `${bhLocT(a, span < 3600, true)} – ${bhLocT(b, span < 3600, new Date(a).toDateString() !== new Date(b).toDateString())}${ev}</span>`, true);
+  } else {
+    H = bhHist && bhHist.vfo === vfo ? bhHist : null;
+    bhCap(`<span class="t">History · D${vfo} ${H ? (H.north ? '· compass bearings' : '· array angles (no heading)') : ''} · ${bhTime(t0, span < 3600, span >= 86400)} – ${bhUi.live ? 'now' : bhTime(t1, span < 3600, span >= 86400)}` +
+          (H && H.src_s === 60 ? ' · per minute' : '') + '</span>');
+  }
   if (H && H.rows > 0) {
     // the matrix: its rows were asked for the span then; placed by their own
     // times (made once per histogram, colour scale and width)
@@ -32438,7 +32765,7 @@ function bhDrawHist() {
     }
   } else {
     c.fillStyle = '#707883'; c.font = '11px sans-serif'; c.textAlign = 'center';
-    c.fillText(H ? 'Nothing recorded in this span' : 'Loading…', g.x0 + mw / 2, g.y0 + mh / 2);
+    c.fillText(H ? (rp ? 'No row of this signal here' : 'Nothing recorded in this span') : 'Loading…', g.x0 + mw / 2, g.y0 + mh / 2);
   }
   bhGridB(c, g.x0, g.x1, g.y0, g.y1);
   c.strokeStyle = '#333b46'; c.strokeRect(g.x0 + 0.5, g.y0 + 0.5, mw, mh);
@@ -32446,6 +32773,13 @@ function bhDrawHist() {
   // time labels
   const tick = bhTicks(span, mh), day = span >= 86400 || tick >= 86400;
   c.fillStyle = '#8d98a6'; c.font = '10px sans-serif'; c.textAlign = 'right'; c.textBaseline = 'middle';
+  if (rp) {
+    bhRpTicks(c, g, t0, t1, span, tick);
+    bhPeakPts = [];
+    if (H && H.rows > 0 && bhUi.peak !== false) bhDrawPeak(c, g, H, t1, span);
+    bhRpDrawHead(c, g, t1, span);
+    return;
+  }
   // ticks on whole local minutes / hours / days: local = the receiver's time - bhClockOff - the
   // zone offset AT THAT INSTANT (a span across a DST change: each tick put back on the local
   // grid, so day ticks stay on midnights - the offset of now put them at 23:00 / 01:00)
@@ -32475,28 +32809,82 @@ function bhDrawHist() {
     const y = g.y0 + (t1 - bhHover.t) / span * mh;
     if (inM(y)) { c.save(); c.globalAlpha = 0.45; c.strokeStyle = BH_MOMENT_COL; c.lineWidth = 1; c.beginPath(); c.moveTo(BH_GUT, y); c.lineTo(g.x1, y); c.stroke(); c.restore(); }
   }
-  if (bhRpMine()) {   // a replay of this frequency: its span (a bracket at the left) and its playhead
-    const o = lr.o, ya = Math.max(g.y0, yOf(o.t[lr.n - 1])), yb = Math.min(g.y1, yOf(o.t[0]));
-    c.save();
-    c.fillStyle = BH_MOMENT_COL;
-    if (yb > ya) { c.globalAlpha = 0.85; c.fillRect(BH_GUT - 4, ya, 2, Math.max(1, yb - ya)); }
-    const y = yOf(lr.t);
-    if (inM(y)) {
-      c.globalAlpha = 1; c.strokeStyle = 'rgba(0,0,0,0.6)'; c.lineWidth = 3;
-      c.beginPath(); c.moveTo(BH_GUT, y); c.lineTo(g.x1, y); c.stroke();
-      c.strokeStyle = BH_MOMENT_COL; c.lineWidth = 1.5; c.stroke();
-      c.beginPath(); c.moveTo(BH_GUT - 7, y - 5); c.lineTo(BH_GUT - 1, y); c.lineTo(BH_GUT - 7, y + 5); c.closePath(); c.fill();
-      if (bhView && bhView.src === 'replay' && !bhView.gap && Number.isFinite(bhView.peak)) {
-        c.beginPath(); c.arc(g.x0 + bhView.peak / 360 * mw, y, 4, 0, 2 * Math.PI); c.stroke();
-      }
-    }
-    c.restore();
-    bhRpHead = inM(y) ? {y, t: lr.t} : null;
-    return;
-  }
   bhRpHead = null;
   if (bhPin && bhPin !== bhView && bhPin.vfo === vfo && inM(yOf(bhPin.t_ms))) bhMomentLine(c, bhPin, BH_GUT, g.x1, g.x0, mw, yOf(bhPin.t_ms), true);
   if (bhView && bhView.vfo === vfo && inM(yOf(bhView.t_ms))) bhMomentLine(c, bhView, BH_GUT, g.x1, g.x0, mw, yOf(bhView.t_ms), false);
+}
+// A replay's time labels: its timeline is made of stretches (segments) joined where a pause was
+// shortened; the labels are the times inside each stretch on the local grid of a tick (the
+// replay's own clock, as the strip's time shows it), and each shortened pause is a dashed line
+// across the plot with its length (and the date after it when that is another day)
+function bhRpTicks(c, g, t0, t1, span, tick) {
+  const mh = g.y1 - g.y0, yA = a => g.y0 + (t1 - a / 1000) / span * mh, A0 = t0 * 1000, A1v = t1 * 1000;
+  const tz = ms => new Date(ms).getTimezoneOffset() * 60000, T = tick * 1000;
+  bhTickPts = [];
+  bhRpGaps = [];
+  let lastY = -100, n = 0;
+  for (let k = 0; k < lr.segs.length && n < 400; k++) {
+    const S = lr.segs[k], a0 = S.a0, a1 = S.a0 + S.t1 - S.t0;
+    if (k > 0) {   // the pause before this stretch
+      const P = lr.segs[k - 1], ap = a0 - LR_GAPC / 2, y = yA(ap);
+      if (y >= g.y0 && y <= g.y1) {
+        const gap = S.t0 - P.t1, other = new Date(P.t1).toDateString() !== new Date(S.t0).toDateString();
+        const txt = '+' + bhGapTxt(gap) + (other ? ' · ' + new Date(S.t0).toLocaleDateString(undefined, {year: 'numeric', month: 'short', day: 'numeric'}) : '');
+        c.save();
+        c.strokeStyle = '#446c99'; c.setLineDash([3, 3]); c.lineWidth = 1;
+        c.beginPath(); c.moveTo(BH_GUT, Math.round(y) + 0.5); c.lineTo(g.x1, Math.round(y) + 0.5); c.stroke();
+        c.setLineDash([]);
+        c.font = '10px sans-serif'; c.textAlign = 'right'; c.textBaseline = 'bottom';
+        const tw = c.measureText(txt).width, ty = y - 12 < g.y0 ? y + 12 : y - 1;   // (above the line; below it at the top)
+        c.fillStyle = 'rgba(11,15,20,0.75)'; c.fillRect(g.x1 - tw - 6, ty - 11, tw + 4, 11);
+        c.fillStyle = '#8fb3dd'; c.fillText(txt, g.x1 - 4, ty);
+        c.restore();
+        bhRpGaps.push({y, gap, txt});
+      }
+    }
+    if (a1 < A0 || a0 > A1v) continue;
+    const ta = S.t0 + Math.max(0, A0 - a0), tb = S.t0 + Math.min(a1, A1v) - a0;
+    for (let t = Math.ceil((ta - tz(ta)) / T) * T + tz(ta); t <= tb && n < 400; t += T, n++) {
+      const tl = Math.round((t - tz(t)) / T) * T + tz(t);   // (back on the local grid across a DST change)
+      const y = yA(a0 + tl - S.t0);
+      if (y < g.y0 + 5 || y > g.y1 - 4 || Math.abs(y - lastY) < 11) continue;
+      lastY = y;
+      const midnight = (((tl - tz(tl)) % 86400000) + 86400000) % 86400000 < 1000;
+      const label = tick >= 86400 || (midnight && tick >= 3600) ? new Date(tl).toLocaleDateString(undefined, {month: 'short', day: 'numeric'}) : bhLocT(tl, tick < 60, false);
+      bhTickPts.push({t: tl, a: a0 + tl - S.t0, midnight, label});
+      c.fillStyle = '#8d98a6'; c.textAlign = 'right'; c.textBaseline = 'middle';
+      c.fillText(label, BH_GUT - 3, y);
+      c.strokeStyle = 'rgba(255,255,255,0.07)'; c.beginPath(); c.moveTo(g.x0, Math.round(y) + 0.5); c.lineTo(g.x1, Math.round(y) + 0.5); c.stroke();
+    }
+  }
+}
+let bhRpGaps = [];   // the pauses marked on the graph last (tests)
+// A replay's span (a bracket at the left of the strip) and its playhead (amber, a marker in the
+// gutter; the ring at the row's bearing when the DoA display shows the replay's row); the pointer's
+// line while the pointer is on the plot
+function bhRpDrawHead(c, g, t1, span) {
+  const mh = g.y1 - g.y0, mw = g.x1 - g.x0, yA = a => g.y0 + (t1 - a / 1000) / span * mh, inM = y => y >= g.y0 && y <= g.y1;
+  c.save();
+  if (bhHover && bhHover.src === 'hist' && bhHover.key === 'rp') {
+    const y = g.y0 + (t1 - bhHover.t) / span * mh;
+    if (inM(y)) { c.globalAlpha = 0.45; c.strokeStyle = BH_MOMENT_COL; c.lineWidth = 1; c.beginPath(); c.moveTo(BH_GUT, y); c.lineTo(g.x1, y); c.stroke(); }
+  }
+  const ya = Math.max(g.y0, yA(lr.A1)), yb = Math.min(g.y1, yA(0));
+  c.fillStyle = BH_MOMENT_COL;
+  if (yb > ya) { c.globalAlpha = 0.85; c.fillRect(BH_GUT - 4, ya, 2, Math.max(1, yb - ya)); }
+  const y = yA(lr.a);
+  if (inM(y)) {
+    c.globalAlpha = 1; c.strokeStyle = 'rgba(0,0,0,0.6)'; c.lineWidth = 3;
+    c.beginPath(); c.moveTo(BH_GUT, y); c.lineTo(g.x1, y); c.stroke();
+    c.strokeStyle = BH_MOMENT_COL; c.lineWidth = 1.5; c.stroke();
+    c.beginPath(); c.moveTo(BH_GUT - 7, y - 5); c.lineTo(BH_GUT - 1, y); c.lineTo(BH_GUT - 7, y + 5); c.closePath(); c.fill();
+    // the row shown: a ring at its bearing (the compass bearing - array angles in a graph without headings)
+    const ri = lrRowAt(lr.t), G = lr.gx;
+    const b = ri < 0 ? NaN : G && !G.north ? lr.o.rel[ri] : lr.o.brg[ri];
+    if (Number.isFinite(b)) { c.beginPath(); c.arc(g.x0 + (((b % 360) + 360) % 360) / 360 * mw, y, 4, 0, 2 * Math.PI); c.stroke(); }
+  }
+  c.restore();
+  bhRpHead = inM(y) ? {y, t: lr.t, a: lr.a} : null;
 }
 let bhTickPts = [];    // the time ticks drawn last (tests)
 let bhRpHead = null;   // where the replay's playhead was drawn on the graph (tests)
@@ -32689,7 +33077,9 @@ function bhDrawWf() {
   bhWfPeak = {pts: [], segs: []};
   if (!n) {
     c.fillStyle = '#707883'; c.font = '11px sans-serif'; c.textAlign = 'center';
-    c.fillText(bhStatus && !bhStatus.on ? 'Recording is off' : 'Waiting for DoA frames…', (x0 + x1) / 2, (y0 + y1) / 2);
+    // (the live parts say why they are empty: the window opens in every mode and against any receiver - a replay plays here)
+    c.fillText(opMode !== 'coherent' ? 'Live bearings need the coherent mode' : !bhStatus ? 'No live bearings (older kraken_doa?)' :
+               bhVfo() === null ? 'No VFO' : bhStatus && !bhStatus.on ? 'Recording is off' : 'Waiting for DoA frames…', (x0 + x1) / 2, (y0 + y1) / 2);
   } else {
     // (only the new frames' rows painted - nothing for a pointer move)
     const W = bhWfImage(rows, Math.max(1, Math.floor(y1 - y0)), (x1 - x0) * (window.devicePixelRatio || 1)), off = W.cv;
@@ -32748,23 +33138,49 @@ function bhRenderSide() {
   }).join('');
   if (vsel.dataset.html !== opts) { vsel.dataset.html = opts; vsel.innerHTML = opts; }
   if (v !== null && vsel.value !== String(v)) vsel.value = String(v);
-  const sp = $id('bh-span');
-  const spans = BH_SPANS.map(([s, n]) => `<option value="${s}">${n}</option>`).join('') +
-                (BH_SPANS.some(([s]) => s === bhUi.span) ? '' : `<option value="${bhUi.span}">${bhSpanName(bhUi.span)}</option>`);
-  if (sp.dataset.html !== spans) { sp.dataset.html = spans; sp.innerHTML = spans; }
-  sp.value = String(bhUi.span);
+  const sp = $id('bh-span'), now = $id('bh-now');
+  const RV = bhRvGet();
+  if (RV) {
+    // a replay shown: the span of its timeline (the shorter spans, All = the whole replay); Now is All
+    const s = Math.round(RV.span / 1000), all = RV.all;
+    const opts2 = BH_SPANS.filter(([x]) => x * 1000 < lr.A1 && x * 1000 >= bhRvMin()).map(([x, nm]) => [x, nm]);
+    if (!all && !opts2.some(([x]) => x === s)) opts2.push([s, bhSpanName(s)]), opts2.sort((a, b) => a[0] - b[0]);
+    const spans = opts2.map(([x, nm]) => `<option value="${x}">${nm}</option>`).join('') + `<option value="-1">All · ${lrFmtDur(lr.A1)}</option>`;
+    if (sp.dataset.html !== spans) { sp.dataset.html = spans; sp.innerHTML = spans; }
+    sp.value = all ? '-1' : String(s);
+    if (now.textContent !== 'All') now.textContent = 'All';
+    now.classList.toggle('on', all);
+    const t = 'All of the replay (its pauses shortened)';
+    if (tipText(now) !== t) now.title = t;
+    const ts = 'How much of the replay\'s timeline the graph shows (the mouse wheel over it zooms, a right or middle button drag moves it)';
+    if (tipText(sp) !== ts) sp.title = ts;
+  } else {
+    const spans = BH_SPANS.map(([s, n]) => `<option value="${s}">${n}</option>`).join('') +
+                  (BH_SPANS.some(([s]) => s === bhUi.span) ? '' : `<option value="${bhUi.span}">${bhSpanName(bhUi.span)}</option>`);
+    if (sp.dataset.html !== spans) { sp.dataset.html = spans; sp.innerHTML = spans; }
+    sp.value = String(bhUi.span);
+    if (now.textContent !== 'Now') now.textContent = 'Now';
+    now.classList.toggle('on', !!bhUi.live);
+    const t = 'Follow the present (the histogram is asked again every 5 s)';
+    if (tipText(now) !== t) now.title = t;
+    const ts = 'Time the histogram shows (the mouse wheel over it zooms, a right or middle button drag moves it)';
+    if (tipText(sp) !== ts) sp.title = ts;
+  }
+  // (the VFO: the live plot's - and the graph's while it shows the recording, not a replay)
+  const vt = RV ? 'Whose live bearings (the live plot). The graph shows the replay - its signal is picked under the graph'
+                : 'Whose bearings: a VFO with DoA (the history of its frequency)';
+  if (tipText(vsel) !== vt) vsel.title = vt;
   $id('bh-norm').value = bhUi.norm;
   $id('bh-peak').checked = bhUi.peak !== false;
-  $id('bh-now').classList.toggle('on', !!bhUi.live);
   // the moment shown (pinned: the pin before its time)
   const vw = $id('bh-view');
   let h = '';
   if (bhView) {
     const o = bhView, pin = o === bhPin, rp = o.src === 'replay';
-    const lead = rp ? `<b title="The replay's playhead: the map's replay and the DoA display show this row (Live or Esc: the DoA display live again - the replay stays on the map; its × in the strip closes it)">${icon('replay')} ${bhTime(o.t_ms / 1000, true, true)}</b>`
+    const lead = rp ? `<b title="The replay's playhead: the replay and the DoA display show this row (Live or Esc: the DoA display live again - the replay stays loaded; its Close under the graph closes it)">${icon('replay')} ${bhTime(o.t_ms / 1000, true, true)}</b>`
                     : `<b${pin ? ' title="Pinned: it stays when the pointer leaves the plots"' : ''}>${pin ? icon('pin') + ' ' : ''}${bhTime(o.t_ms / 1000, true, true)}</b>`;
     h = `<div class="bh-reg">${lead}` +
-        `<button type="button" class="bh-x" onclick="bhCloseMoment()" title="${rp ? 'The live DoA again (Esc) - the replay stays on the map: Play or pointing at the graph shows it here again; its × in the strip closes it' : 'Back to the live DoA (Esc)'}">${icon('close')}<span>Live</span></button></div>` +
+        `<button type="button" class="bh-x" onclick="bhCloseMoment()" title="${rp ? 'The live DoA again (Esc) - the replay stays loaded: Play or pointing at the graph shows it here again; its Close under the graph closes it' : 'Back to the live DoA (Esc)'}">${icon('close')}<span>Live</span></button></div>` +
         (o.gap ? `D${o.vfo} · <span class="w">${rp ? 'No row of the replay here' : 'Nothing recorded'}</span>` :
         `D${o.vfo}${o.mhz ? ' ' + (+o.mhz).toFixed(4) + ' MHz' : ''} · ${!Number.isFinite(o.peak) ? 'no bearing' : o.north ? bhDeg(o.peak) : bhDeg(o.peak) + ' (array)'}` +
         (Number.isFinite(+o.conf) ? ` · conf ${(+o.conf).toFixed(2)}` : '') + (o.snr !== null && o.snr !== undefined ? ` · ${o.snr} dB` : '') +
@@ -32794,17 +33210,22 @@ function bhRenderSide() {
 // cap (an estimate of the span's stored rows, bhRpEstimate) it says so before the
 // press - aria-disabled, the reason in its title (a disabled button shows none)
 const BH_RP_TIP = 'Play the span the graph shows on the map, from the DoA recording (this VFO\'s frequency): the track, bearings, lobes, the heat map. The graph is then the replay\'s timeline';
+// With a replay of the recording shown, Replay fetches the part of it the graph shows (zoomed in:
+// that part's every row - a long span came thinned); with a file shown it is off (aria-disabled,
+// the reason in its title): the file is not the recording
+const BH_RP_TIP_SUB = 'Replay the part of this replay the graph shows, from the DoA recording - all its rows (a long span came thinned: zoom the graph in, then Replay)';
 function bhRpBtn() {
   const rb = $id('bh-replay');
   if (!rb) return;
-  const v = bhVfo(), vs = v !== null ? bhVfoStatus(v) : null;
-  rb.disabled = !bhStatus || bhStatus.interval_ms === undefined || !vs;
-  rb.classList.toggle('on', bhRpMine());
-  const n = rb.disabled ? null : bhRpEstimate();
+  const v = bhVfo(), vs = v !== null ? bhVfoStatus(v) : null, hr = bhRpOpen(), file = bhRpView() && !hr;
+  rb.disabled = !bhStatus || bhStatus.interval_ms === undefined || (!vs && !hr) || (opMode !== 'coherent' && !hr);
+  rb.classList.toggle('on', hr);
+  const n = rb.disabled || file ? null : bhRpEstimate();
   const over = n !== null && n > BH_RP_MAX_READ;
-  rb.setAttribute('aria-disabled', over ? 'true' : 'false');
-  const t = over ? `Too long for a replay: about ${(Math.round(n / 1e5) / 10).toLocaleString()} million rows stored in this span - at most ` +
-                   `${(BH_RP_MAX_READ / 1e6).toLocaleString()} million are read. Zoom the graph in (the mouse wheel) or choose a shorter span` : BH_RP_TIP;
+  rb.setAttribute('aria-disabled', over || file ? 'true' : 'false');
+  const t = file ? 'A DoA log\'s replay is shown - close it (Close, under the graph) to replay the DoA recording' :
+            over ? `Too long for a replay: about ${(Math.round(n / 1e5) / 10).toLocaleString()} million rows stored in this span - at most ` +
+                   `${(BH_RP_MAX_READ / 1e6).toLocaleString()} million are read. Zoom the graph in (the mouse wheel) or choose a shorter span` : hr ? BH_RP_TIP_SUB : BH_RP_TIP;
   if (tipText(rb) !== t) rb.title = t;
 }
 // The rows a Replay of the span shown would make the receiver read (it refuses
@@ -32815,6 +33236,10 @@ function bhRpBtn() {
 // misjudged - the 413 still says so after the press. null: not known yet.
 const BH_RP_MAX_READ = 2000000;   // = STREAM_MAX_READ (bearing_history.hpp)
 function bhRpEstimate() {
+  if (bhRpOpen()) {   // the part of a history replay shown: its rows there x the receiver's thinning
+    const v = bhRvGet(), ax = bhRpGx().ax, bs = a => { let lo = 0, hi = ax.length; while (lo < hi) { const m = (lo + hi) >> 1; if (ax[m] < a) lo = m + 1; else hi = m; } return lo; };
+    return (bs(v.a1 + 0.5) - bs(v.a1 - v.span)) * (lr.src.every || 1);
+  }
   const v = bhVfo(), H = bhHist;
   if (v === null || !H || H.vfo !== v || !H.rows || !bhStatus || !(bhStatus.interval_ms > 0)) return null;
   const bin = (H.t1 - H.t0) / H.rows;
@@ -32853,8 +33278,8 @@ function bhPos(e) {
   const g = bhGeom(), r = g.cv.getBoundingClientRect();
   const x = e.clientX - r.left, y = e.clientY - r.top;
   const zone = y >= g.my0 - 1 ? (x >= g.x0 ? 'marg' : null) : y <= g.y1 ? (x < g.x0 ? 'act' : 'm') : null;
-  const [, t1, span] = bhRange();
-  return {x, y, zone, g, t: t1 - (Math.min(Math.max(y, g.y0), g.y1) - g.y0) / (g.y1 - g.y0) * span,
+  const V = bhGV(), t1 = V.t1, span = V.span;   // (t: a replay's timeline in s while the graph shows one - p.rp)
+  return {x, y, zone, g, rp: V.rp, t: t1 - (Math.min(Math.max(y, g.y0), g.y1) - g.y0) / (g.y1 - g.y0) * span,
           b: Math.min(359.99, Math.max(0, (x - g.x0) / (g.x1 - g.x0) * 360))};
 }
 function bhInside(cv, e) { const r = cv.getBoundingClientRect(); return e.clientX >= r.left && e.clientX < r.right && e.clientY >= r.top && e.clientY < r.bottom; }
@@ -32919,10 +33344,11 @@ function bhOnAt(m) {
   bhAtPump();
 }
 function bhHistScrub(p) {
-  // a replay of this frequency open: the pointer moves its playhead (no question to the receiver)
-  if (p && (p.zone === 'm' || p.zone === 'act') && bhRpMine()) {
+  // the graph shows a replay: the pointer moves its playhead (no question to the receiver)
+  if (p && p.rp) {
+    if (p.zone !== 'm' && p.zone !== 'act' || !bhRpView()) { bhHoverEnd(); return; }
     bhHover = {src: 'hist', vfo: bhVfo(), key: 'rp', t: p.t};
-    bhRpPoint(p.t);
+    bhRpPoint(p.t, true);
     bhApplyView();
     bhDrawSoon();
     return;
@@ -32936,7 +33362,7 @@ function bhHistScrub(p) {
   bhDrawSoon();
 }
 function bhHistPin(p) {
-  if ((p.zone === 'm' || p.zone === 'act') && bhRpPin(p.t)) return;   // (the replay's playhead stays there)
+  if (p.rp) { if (p.zone === 'm' || p.zone === 'act') bhRpPin(p.t, true); return; }   // (the replay's playhead stays there)
   const q = bhAtOf(p);
   if (!q) return;
   const o = bhView && bhView.key === q.key ? bhView : bhAtCache.get(q.key);
@@ -33063,12 +33489,14 @@ function bhExportWhy(status, text) {
 }
 let bhRpAnchor = null;   // the playhead before the pointer took it ({a, playing}); null: the pointer has it not
 let bhRpBusy = false;
-function bhRpOpen() { return !!(lrReady && lr && lrOpen && lr.src && lr.src.kind === 'hist'); }
-function bhRpMine() { return bhRpOpen() && bhTrack !== null && lr.src.track === bhTrack; }
+// a replay of the recording is loaded (its drawings on the map or not: since 2026-11-24 the map's
+// Layers -> Replay only takes the drawings off the map - the replay stays the graph's and holds)
+function bhRpOpen() { return !!(lrReady && lr && lr.idx && lr.src && lr.src.kind === 'hist'); }
 async function bhReplay(refresh) {
-  if (!refresh && $id('bh-replay') && $id('bh-replay').getAttribute('aria-disabled') === 'true') return;   // (over the read cap: its title says why)
+  if (!refresh && $id('bh-replay') && $id('bh-replay').getAttribute('aria-disabled') === 'true') return;   // (over the read cap / a file shown: its title says why)
   let v = bhVfo(), vs = bhVfoStatus(v);
-  if (refresh && bhRpOpen()) { v = lr.src.vfo; vs = {track: lr.src.track, mhz: lr.src.mhz}; }
+  const sub = !refresh && bhRpOpen();   // (the part of a history replay the graph shows: that replay's track)
+  if ((refresh || sub) && bhRpOpen()) { v = lr.src.vfo; vs = {track: lr.src.track, mhz: lr.src.mhz}; }
   if (v === null || !vs || !bhStatus || bhStatus.interval_ms === undefined) {
     uiAlert({title: 'Replay', icon: 'replay', text: !bhStatus || bhStatus.interval_ms === undefined
       ? 'This receiver keeps no DoA rows to replay (an older kraken_doa): record with its DoA Recording box and replay the file.'
@@ -33076,9 +33504,14 @@ async function bhReplay(refresh) {
     return;
   }
   let [t0, t1] = bhRange();
+  if (sub) {   // (the replay's timeline back to the recording's clock: s)
+    const R = bhRvGet();
+    t0 = lrTimeOf(Math.max(0, R.a1 - R.span)) / 1000;
+    t1 = lrTimeOf(Math.min(lr.A1, R.a1)) / 1000;
+  }
   const src = {kind: 'hist', vfo: v, track: vs.track, mhz: +vs.mhz};
   if (refresh && bhRpOpen()) { t0 = lr.src.t0; t1 = bhNow(); src.keepT = lr.t; src.play = lr.playing; }
-  t0 = Math.floor(t0); t1 = Math.ceil(t1);
+  t0 = Math.floor(t0); t1 = Math.max(t0 + 1, Math.ceil(t1));
   src.t0 = t0; src.t1 = t1; src.now = t1 >= bhNow() - 5;
   const name = `History D${v} ${src.mhz.toFixed(4)} MHz`;
   // one fetch at a time: a newer Replay, another log opened, the strip closed
@@ -33110,6 +33543,7 @@ async function bhReplay(refresh) {
     bhPin = null;   // (the playhead is the moment now)
     bhRpHold = true;
     src.quiet = !(mapIsOn() && (opMode !== 'coherent' || mapState.tab !== 'doa'));   // the map hidden meanwhile
+    src.quietWin = !bhShown();   // the Bearings window closed meanwhile (the rail's Bearings gets the replay's mark)
     lrLoadBuffer(name, buf, null, src);
   } catch (e) {
     if (!stale() && !(e && e.name === 'AbortError')) lrFail(`${name}: ${e && e.message ? e.message : e}`);
@@ -33129,32 +33563,41 @@ function bhRpMoment() {
           mhz: lr.src.mhz, snr: null, track: lr.src.track, key: 'rp:' + ri};
 }
 // the replay moved / opened / closed (lrSeekAxis, lrTick, lrSeekRow, lrLoaded, lrSetSig, lrClose)
-let bhRpWasOpen = false;
+let bhRpWasOpen = false, bhRpWasView = false, bhRpWasSel = -1;
 function bhOnReplay() {
   if (!bhReady) return;
-  const open = bhRpOpen();
-  if (!open) bhRpAnchor = null;
-  if (bhHover && bhHover.key === 'rp' && !bhRpMine()) bhHover = null;   // (the replay went: the pointer's moment with it)
+  const open = bhRpOpen(), view = bhRpView();
+  if (!view) bhRpAnchor = null;
+  if (bhHover && bhHover.key === 'rp' && !view) bhHover = null;   // (the replay went: the pointer's moment with it)
+  if (view && (lr.playing || bhRvFollow)) bhRvKeep();   // (the playhead in the graph's view)
+  bhRvFollow = false;
   bhApplyView();
-  if (open !== bhRpWasOpen) { bhRpWasOpen = open; bhRenderSide(); }
+  const sel = view ? lr.sel : -1;
+  if (open !== bhRpWasOpen || view !== bhRpWasView || sel !== bhRpWasSel) {
+    bhRpWasOpen = open; bhRpWasSel = sel;
+    if (view !== bhRpWasView) { bhRpWasView = view; if (!view) bhQuery(0); }   // (closed: the recording's graph asked again)
+    bhRenderSide();
+  }
   bhDrawSoon();
 }
-// the pointer at time t (s) on a plot while a replay of this frequency is open:
-// inside its span the playhead goes there; true = taken
-function bhRpPoint(t) {
-  if (!bhRpMine()) return false;
-  const ms = t * 1000, o = lr.o;
-  if (ms < o.t[0] - 1000 || ms > o.t[lr.n - 1] + 1000) return true;   // outside the replay: the playhead stays
+// the pointer at time t (s) on a plot while the graph shows a replay - t on the replay's
+// timeline (axis: the graph) or the receiver's clock (the live plot, a history replay of its
+// VFO): inside the replay the playhead goes there (playing pauses); true = taken
+function bhRpPoint(t, axis) {
+  if (!bhRpView()) return false;
+  const a = axis ? t * 1000 : lrAxisOf(t * 1000);
+  if (axis ? a < -1000 || a > lr.A1 + 1000 : t * 1000 < lr.o.t[0] - 1000 || t * 1000 > lr.o.t[lr.n - 1] + 1000) return true;   // outside the replay: the playhead stays
   if (!bhRpAnchor) { bhRpAnchor = {a: lr.a, playing: lr.playing}; lrPlay(false); }
-  bhRpHold = true;
-  lrSeekTime(ms);
+  if (bhRpOpen()) bhRpHold = true;
+  bhRvNoFollow = true;   // (the graph moves the playhead: the graph's view stays)
+  try { lrSeekAxis(a); } finally { bhRvNoFollow = false; }
   return true;
 }
 // a click / release there: the playhead stays (playing on if it played)
-function bhRpPin(t) {
-  if (!bhRpMine()) return false;
+function bhRpPin(t, axis) {
+  if (!bhRpView()) return false;
   const anc = bhRpAnchor;
-  bhRpPoint(t);
+  bhRpPoint(t, axis);
   bhRpAnchor = null;
   if (anc && anc.playing) lrPlay(true);
   return true;
@@ -33163,8 +33606,9 @@ function bhRpPin(t) {
 function bhRpLeave() {
   const anc = bhRpAnchor;
   bhRpAnchor = null;
-  if (!anc || !bhRpOpen()) return;
-  lrSeekAxis(anc.a, true, true);
+  if (!anc || !bhRpView()) return;
+  bhRvNoFollow = true;
+  try { lrSeekAxis(anc.a, true, true); } finally { bhRvNoFollow = false; }
   if (anc.playing) lrPlay(true, true);
 }
 function bhUnfreeze(v) {
@@ -33232,14 +33676,19 @@ function bhMapDraw(c) {
 // again), as do two fingers on touch; no context menu, no middle-click
 // autoscroll / paste. The wheel zooms around the pointer (a trackpad's
 // two-finger scroll too, in proportion), Shift + wheel moves in time.
+// (a replay shown: the same on its timeline - bhRv - kept inside the replay)
 function bhGrabStart(y) {
-  const [, t1, span] = bhRange();
-  bhGrab = {y, t1, span};
+  const V = bhGV();
+  bhGrab = {y, t1: V.t1, span: V.span, rp: V.rp};
   bhHoverEnd();
   $id('bh-hist').style.cursor = 'grabbing';
 }
 function bhGrabMove(y) {
   const g = bhGeom(), mh = Math.max(1, g.y1 - g.y0);
+  if (bhGrab.rp) {
+    if (bhRpView()) bhRvSet((bhGrab.t1 + (y - bhGrab.y) / mh * bhGrab.span) * 1000, bhGrab.span * 1000);
+    return;
+  }
   bhSetEnd(bhGrab.t1 + (y - bhGrab.y) / mh * bhGrab.span);
   bhDrawSoon();
   // a fresh histogram at most every 300 ms while dragging (the old one is drawn at its times meanwhile)
@@ -33248,7 +33697,10 @@ function bhGrabMove(y) {
 }
 function bhGrabEnd() {
   if (!bhGrab) return;
+  const rp = bhGrab.rp;
   bhGrab = null;
+  $id('bh-hist').style.cursor = '';
+  if (rp) { bhDrawSoon(); return; }
   if (!bhUi.live) bhUi.t1 = Math.round(bhUi.t1);
   bhSave();
   bhRenderSide();
@@ -33317,8 +33769,18 @@ function bhCancel(e) {
 }
 function bhWheel(e) {
   e.preventDefault();
-  const p = bhPos(e), [, t1, span] = bhRange(), mh = Math.max(1, p.g.y1 - p.g.y0);
+  const p = bhPos(e), V = bhGV(), t1 = V.t1, span = V.span, mh = Math.max(1, p.g.y1 - p.g.y0);
   const unit = e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? mh : 1;
+  if (V.rp) {   // a replay shown: zoom / move inside it (its timeline, ms)
+    if (e.shiftKey) bhRvSet((t1 - (e.deltaY || e.deltaX) * unit / mh * span) * 1000, span * 1000);
+    else {
+      const f = Math.exp(Math.max(-0.7, Math.min(0.7, e.deltaY * unit * Math.log(1.25) / 100)));
+      const ns = Math.max(bhRvMin(), Math.min(lr.A1, span * 1000 * f));
+      const frac = (Math.min(Math.max(p.y, p.g.y0), p.g.y1) - p.g.y0) / mh;
+      bhRvSet(p.t * 1000 + frac * ns, ns);
+    }
+    return;
+  }
   if (e.shiftKey) {
     // in time: as a scroll of the plot (down = earlier; Shift turns a wheel's deltaY into deltaX in some browsers)
     bhSetEnd(t1 - (e.deltaY || e.deltaX) * unit / mh * span);
@@ -33359,7 +33821,7 @@ function bhWfMoment(row) {
 function bhWfScrub(e) {
   const row = bhWfRowAt(e);
   if (!row) { bhHoverEnd(); return null; }
-  if (bhRpMine() && lr.src.vfo === bhLiveSub) {   // (a replay of this VFO's frequency open: its playhead)
+  if (bhRpOpen() && bhTrack !== null && lr.src.track === bhTrack && lr.src.vfo === bhLiveSub) {   // (a replay of this VFO's frequency open: its playhead)
     bhHover = {src: 'wf', vfo: bhLiveSub, key: 'rp', t: row.t / 1000};
     bhRpPoint(row.t / 1000);
     bhApplyView();
