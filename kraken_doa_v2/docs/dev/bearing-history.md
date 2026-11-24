@@ -1697,4 +1697,6 @@ tree (every plugin, heimdall too), every suite rerun:
   the store's contract and the page's `run_all.sh` again, `t_esc` against
   main's page at 70262fe and both compatibility directions with it: as
   above; the history graph's size unchanged (293 x 214 px at 1600 x 1100,
-  3.47 s a pixel row over 600 s).
+  3.47 s a pixel row over 600 s). Then 8f8bbb4 (independent mode's tuner
+  buttons over the panes; page only, no conflict): the contract and
+  `run_all.sh` once more, `t_esc` against its page - as above.
