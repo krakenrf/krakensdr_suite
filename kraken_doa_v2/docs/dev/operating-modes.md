@@ -7,6 +7,13 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
 "above" / "below" meant elsewhere in the old file.
 
 **Operating modes (top-bar Mode selector):**
+- The fourth mode, **sweep** (`OPERATING_MODE:sweep`, mode index 3, 2026-11-20:
+  the chosen tuners step through a range, one wide spectrum + waterfall, no
+  VFO processing), has its own topic: *Sweep mode* (`sweep-mode.md` - the wire
+  contract with heimdall and the page, the engine, the page). What this file
+  says about "outside coherent" (DoA and beamforming parked, the coherent
+  channel saved and restored, `note_server_mode`) holds for it too; heimdall
+  sends its flag 0x2000 together with 0x800, and the client tests 0x2000 first.
 - `OPERATING_MODE:coherent|wideband|independent` (control_handler.cpp,
   persisted after FREQ/GAIN/DECIMATORS; `WIDEBAND_MODE:` is the old form):
   refused except coherent on the downconverter variant; stops the discrete
@@ -193,7 +200,9 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   centred like the VFO cards' `.vfd-sep`; `sendFreqChange` / `sgn`
   still route to TUNER_FREQ / TUNER_GAIN for it), `vfoCenterMhz(dec)` for VFO absolute
   frequencies, per-pane waterfall auto-range (`computeAutoRange`), a View button at the
-  header's right end (per-tuner View settings, below; its click selects the pane too)
+  header's right end (per-tuner View settings, below; its click selects the pane too) and
+  after it the picture button (2026-11-21, *spectrum-views.md* "The live waterfall recolours;
+  a picture of the spectrum and the waterfall": that pane's spectrum + waterfall as one PNG)
 - Zoom (kraken_doa.html "SPECTRUM ZOOM" block): `{level 1..ZOOM_MAX, off}`
   per display - `mainZoom` (coherent / wideband) or each pane's `p.zoom`;
   ZOOM_MAX 32 (16 until 2026-10-22, the user's request; the slider 0-125).
@@ -248,7 +257,8 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
     common values. Test: job scratch `test_view.py` (96 checks, *sidebar.md*)
 - Tuners shown (2026-11-24; the user asked for buttons above the FFT windows to pick which
   receivers are on the screen in independent mode): the spectrum header's `#pane-pick`
-  (`.indep-only`, after the title; hidden with one tuner) - `T0`..`Tn`, lit (`.on`,
+  (`.indep-only`, after the title; hidden with one tuner and outside independent mode - in
+  sweep mode too, whose tuners are `SWEEP_TUNERS`, and there are no panes there) - `T0`..`Tn`, lit (`.on`,
   `aria-pressed`) while that pane is shown: a click shows / hides it, Shift- or Ctrl-click (Cmd
   too) shows it alone - and `All` (disabled while every pane is shown). Script block "PANES
   SHOWN" (`panePickBuild`, `panePickSync`, `panesApplyShown`, `paneShowToggle`, `paneShowAll`).

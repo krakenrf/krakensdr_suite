@@ -941,7 +941,7 @@ struct Worker {
         return it == SH().vfo_track.end() ? 0 : it->second;
     }
 
-    // BRG_HIST_Q: the time x bearing histogram (binary type 10 sub 1)
+    // BRG_HIST_Q: the time x bearing histogram (binary type 12 sub 1)
     std::string histogram(uint32_t req, int vfo, int64_t t0, int64_t t1, int rows) {
         flush();
         const int64_t tr = track_of(vfo);
@@ -1015,7 +1015,7 @@ struct Worker {
             }
         std::string m;
         m.reserve(64 + static_cast<size_t>(rows) * (BINS + 3) + BINS * 4);
-        put<uint32_t>(m, 10);
+        put<uint32_t>(m, BRG_HIST_BIN_TYPE);
         put<uint32_t>(m, 1);
         put<uint32_t>(m, req);
         put<int32_t>(m, vfo);
@@ -2198,10 +2198,10 @@ void frame(const Frame& f) {
     q.hdg = north ? hdg : NAN;
     q.spd = f.spd;
 
-    // the live waterfall's row (binary type 10 sub 2)
+    // the live waterfall's row (binary type 12 sub 2)
     std::string m;
     m.reserve(64 + BINS);
-    put<uint32_t>(m, 10);
+    put<uint32_t>(m, BRG_HIST_BIN_TYPE);
     put<uint32_t>(m, 2);
     put<int32_t>(m, f.vfo);
     {

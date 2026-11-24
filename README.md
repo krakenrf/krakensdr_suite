@@ -277,10 +277,73 @@ The **Mode** selector in the top bar (the ring-of-dots icon) picks how the tuner
 | **Coherent** (default) | One phase-calibrated antenna array | Direction finding, beamforming, the web mapper, DoA logging |
 | **Wideband** | Side by side, one stitched spectrum (about 5 x 1.9 MHz on a KrakenSDR) | A wide view and the discrete scanner. No direction finding |
 | **Independent** | Each its own receiver with its own frequency and gain | One spectrum and waterfall per tuner. No direction finding, no calibration |
+| **Sweep** | The chosen tuners step through a frequency range | One spectrum and waterfall of the whole range, up to 24 - 1765 MHz. Not live: no audio, no decoders, no direction finding |
 
 The mode is remembered across restarts. Switching back to Coherent retunes
 every tuner to the common frequency and recalibrates. The KrakenSDR Wideband
 hardware only has Coherent mode.
+
+**Sweep mode.** The top bar's frequency is replaced by the range, **Start**
+and **Stop**, and a button for each tuner. The tuners that are pressed step
+through the range together, about 1.9 MHz per tuner and step, and the page
+draws one spectrum of the whole range, with a waterfall line for every
+completed sweep. More tuners make the sweep faster: the whole 24 - 1765 MHz
+takes roughly 4 seconds with five tuners and 20 seconds with one, the FM
+broadcast band is swept about ten times a second (measured on a PC and on a
+Raspberry Pi 5, which are equally fast at it; the tuners are retuned one
+after another on Windows, which is slower). Every tuner that takes part
+needs its antenna connected - each covers its own part of the range, and a
+tuner without an antenna shows only noise in its part. The **Sweep** box in the
+sidebar sets the resolution (Auto picks one from the width of the range and
+the dwell, so that every step is still averaged; a finer one can be chosen by
+hand - down to 146 Hz for the whole range, which takes about 50 MB more
+memory and no more time, and 73 or 37 Hz for a narrower range with a longer
+dwell; the list shows which are possible), how long each step is measured
+(Dwell, 5 ms at first: longer is smoother and slower, and lets Auto use a
+finer resolution; at the finest resolutions a step is a single measurement,
+so the trace is noisy until the dwell is raised), and pauses the sweep. The
+mouse wheel zooms in as far as the resolution goes, dragging moves the view,
+and the waterfall keeps the whole range of every sweep, also of those made
+while zoomed in; a change of its colours repaints the lines already there.
+**Display resolution** in the Display box sets how much of each completed
+sweep is sent to this browser. Fit to the plot (the default) sends only as
+many points as the plot is wide. A spacing (for example 37.5 kHz) or Full
+(every point) sends the whole range at that detail: a zoom is then sharp at
+once, down to that spacing, and the waterfall's lines keep their detail when
+they are zoomed into later. The finer, the more network and browser memory it
+costs (Full: about 1.8 MB a second for the whole range at 146 Hz, 0.06 MB a
+second at Auto - the sets travel compressed, without loss, to about 60 % of
+their size; up to 256 MB in the browser). The choice is kept per browser,
+and Slow link switches it off. A change affects only the lines that come
+after it; the lines already on the waterfall keep their detail. In every
+mode, **Data rate** under "Points sent" in the Display box shows how fast
+this browser's connection brings data (KB/s or MB/s, over the last 5 seconds;
+in sweep mode over whole sweeps, since a sweep's data comes in one burst),
+so the cost of a setting can be seen at once. A Linux receiver measures it
+itself; elsewhere the page counts what it receives after decompression and
+shows it as an upper bound ("≤ 291 KB/s": the link carries less, often about
+half).
+The pointer shows the frequency and level under it. Gain is one setting for all
+tuners - or a gain per **region** of the range, set on the line under the
+spectrum: double-click it (on a touch screen: double-tap) to cut the range
+there - both parts keep the gain they had -, drag a border left or right to
+move it (borders sit between the sweep's steps), right-click a border (press
+and hold) to remove it. Click a region (tap) to pick it: the top bar's Gain
+then sets that region only, and the line shows each region's gain. So a
+broadcast band can stay at the maximum while a busy band next to a strong
+transmitter - which at full gain fills with false signals and squashes the
+weaker ones, even when the transmitter is just outside it - is turned down.
+Removing the last border makes the remaining gain the Gain of every step
+again. The Sweep box says what the sweep's gain is ("3 regions, 16.6 - 49.6
+dB"), and the pointer shows the gain of the step under it. A signal keeps its
+height across regions of different gain; a region turned down shows a higher
+noise floor - the sensitivity given up there. The regions are kept by
+frequency when the range changes, and are the same for every browser on the
+receiver. Nothing is demodulated in this mode; the VFOs and their settings are
+kept and come back with the other modes. Going back to Coherent after a sweep
+recalibrates the array's phases, which takes a second or two (about half a
+minute with an older librtlsdr, whose retunes shifted the tuners' samples
+against each other).
 
 **Ordinary RTL-SDR dongles.** Without a KrakenSDR or KerberosSDR, the suite
 also runs on one or more ordinary RTL-SDR dongles (any serial numbers): just
@@ -301,7 +364,11 @@ settings are that tuner's own (kept in the browser); the header's View
 button then sets all tuners at once. The header's **T0**, **T1**, ...
 buttons choose which tuners' panes are shown (Shift-click: only that one;
 **All**: every one), and the shown panes get the room. A hidden tuner keeps
-running, and the browser remembers the choice. Levels
+running, and the browser remembers the choice. A change of the colours or the
+contrast recolours the whole waterfall, the lines already there too. The
+camera button next to View saves a picture (PNG) of the spectrum and the
+waterfall as shown, with a caption line (mode, frequencies, FFT size, gain,
+date and time); in Independent mode each pane has one too. Levels
 are drawn in dB above the receiver's noise floor. The receiver remembers
 that floor, so a signal that fills the whole band (DVB-T, LTE) still shows
 at its real height.
@@ -486,7 +553,8 @@ ADS-B, DAB and more - right above the signal on the spectrum, and lists them
 in the box. Click a label to tune the selected VFO to that signal with the
 right decoder, demod and bandwidth. It looks at half a second of one tuner
 every few seconds, a few percent of one core, and needs the model file
-`kraken_doa_v2/sigclass.model`.
+`kraken_doa_v2/sigclass.model`. It pauses in Sweep mode, where the tuners
+hop too fast to look at one band.
 
 ### Recording and logging
 

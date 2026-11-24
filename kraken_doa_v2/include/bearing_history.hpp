@@ -46,9 +46,9 @@
 // BRG_HIST_EXPORT:<t0>:<t1>:<track|-1>:<csv|sqlite>:<name> (a file in
 // doa_recordings/), BRG_HIST_EXPORT_CANCEL; the LOG_* commands
 // (doa_logger.hpp). Per page (websocket_server.cpp, transport level, the
-// answer goes only to that page): BRG_HIST_Q (a histogram, binary type 10 sub
+// answer goes only to that page): BRG_HIST_Q (a histogram, binary type 12 sub
 // 1), BRG_HIST_AT (the lobe at a time, {"brg_hist_at":..}),
-// BRG_HIST_LIVE:<vfo|-1> (the waterfall's frames, binary type 10 sub 2).
+// BRG_HIST_LIVE:<vfo|-1> (the waterfall's frames, binary type 12 sub 2).
 // Route: GET /bearing_history/export?t0=&t1=&track=&fmt= with the header
 // X-Kraken-Export: 1 (a span's rows as a legacy CSV / SQLite file, for the
 // page's replay).
@@ -66,6 +66,9 @@
 namespace bhist {
 
 constexpr int BINS = 360;                  // stored lobe: 1 deg bins
+// the binary message type of the histogram (sub 1) and the live waterfall (sub 2); 10 and 11 are
+// sweep mode's (main's sweep mode took them first)
+constexpr uint32_t BRG_HIST_BIN_TYPE = 12;
 constexpr double RETUNE_HZ = 10000;        // a VFO moved further: another frequency's history
 constexpr double CLAIM_HZ = 5000;          // a frequency within this of a track continues it
 constexpr size_t LIVE_ROWS = 1200;         // frames kept per VFO for the live waterfall
@@ -136,7 +139,7 @@ bool take_files_changed();
 // the history's thread, the answer to reply() from there. false: malformed
 using Reply = std::function<void(std::string msg, bool binary)>;
 bool query(const std::string& cmd, Reply reply);
-// the live waterfall: the VFO's frames after *seq (binary type 10 sub 2), at
+// the live waterfall: the VFO's frames after *seq (binary type 12 sub 2), at
 // most max (the newest); *seq moves on
 std::vector<std::string> live_rows(int vfo, uint64_t* seq, size_t max);
 

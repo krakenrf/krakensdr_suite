@@ -384,11 +384,13 @@ then:
   below are taken before it).
 - Per page, transport level in websocket_server.cpp like FFT_VIEW and
   main's BIN_DOA_VIEW (read-only bulk data, answered to the asking page
-  only - never broadcast; type 10 is the next free binary type after the
-  bearing spectrum's 9):
-  `BRG_HIST_Q:<req>:<vfo>:<t0>:<t1>:<rows>` -> binary type 10 sub 1,
+  only - never broadcast; type 12, `bhist::BRG_HIST_BIN_TYPE`: it was 10,
+  the next free one after the bearing spectrum's 9, until main's sweep mode
+  took 10 and 11 - moved when main 36d976b was merged, 2026-11-24, before
+  either was released together):
+  `BRG_HIST_Q:<req>:<vfo>:<t0>:<t1>:<rows>` -> binary type 12 sub 1,
   `BRG_HIST_AT:<req>:<vfo>:<t0>:<t1>:<bearing|-1>` -> `{"brg_hist_at":..}`,
-  `BRG_HIST_LIVE:<vfo|-1>` -> binary type 10 sub 2 per frame (first the
+  `BRG_HIST_LIVE:<vfo|-1>` -> binary type 12 sub 2 per frame (first the
   last <= 600 of the ring of 1200). Queries run on the history's thread;
   the answer is deferred onto the loop and sent if the page (a serial per
   socket, `g_bh_pages`) is still there. Layouts: NATIVE_APP_API.md 5.5.

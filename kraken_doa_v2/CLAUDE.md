@@ -50,8 +50,9 @@ make -C plugins PLUGIN=<id>    # one plugin (a plugin that fails to compile only
   `scanner_manager`, `recorder*` / `sigmf` / `playback`, `voice2text`,
   `decoder_log`, `incidents` / `geo_*`, `rdf_engine` / `rdf_mapper`,
   `talker_doa`, `vfo_level`, `array_cal`, `station_info`, `ai_*`,
-  `bearing_history`, `sigclass_service` (Signal ID's runtime; the
-  classifier core is `src/sigclass/` + `include/sigclass/sigclass.hpp`).
+  `bearing_history`, `sweep` (sweep mode's engine), `sigclass_service`
+  (Signal ID's runtime; the classifier core is `src/sigclass/` +
+  `include/sigclass/sigclass.hpp`).
 - `plugins/<id>/` decoders, `plugins/lib/` (libkrakendig), `plugins/sdk/`
   (plugin API `kraken_plugin.hpp` + `plugin_host.cpp`); the plugin guide is
   `plugins/SDK.md`.
@@ -212,12 +213,13 @@ the job's scratch directory (not committed). The established setup:
 | Config constants, MUSIC DoA, UCA element ordering | `configuration.md` |
 | Arbitrary VFO bandwidth, the decimator (plans, block FIRs, shared pass, measurements) | `vfo-bandwidth.md` |
 | Operating modes, VFO cards, VFO tuning step, spectrum zoom, independent panes | `operating-modes.md` |
+| Sweep mode (the fourth operating mode: the tuners step through a range, one wide spectrum + waterfall; the wire contract with heimdall and the page, the engine, FFT message types 10 and 11 - the full-resolution sets, deflated for a page that asks; the gain by region and its lane under the spectrum) | `sweep-mode.md` |
 | The sidebar's boxes (collapse, move, remembered layout); how controls and text are written on the whole page | `sidebar.md` |
 | The colour palette (tokens, the reasoning, rules, data colours that stay) | `theme.md` |
 | The icon set (one monochrome SVG sprite, `icon()`, the names; no emoji) | `icons.md` |
 | KrakenSDR Wideband (downconverter) variant | `wideband-variant.md` |
 | Patch / 3D topology; antenna array calculator | `patch-3d-topology.md`, `array-calculator.md` |
-| Spectrum views (FFT message type 7) | `spectrum-views.md` |
+| Spectrum views (FFT message type 7); the Display box's Data rate (the receiver's byte counters, `NET_STATS:`; the page's own count; over whole sweeps in sweep mode); the live waterfall's recolour (and why Auto doesn't); the picture (PNG) of the spectrum and the waterfall | `spectrum-views.md` |
 | Noise floor (the spectrum's 0 dB) | `noise-floor.md` |
 | Bearing spectrum: the spectrum coloured by the DoA of each point (FFT message type 9, `BIN_DOA:`) | `bearing-spectrum.md` |
 | Signal ID: every signal labelled with its type (the classifier core, training, the runtime service, `SIGCLASS:`, the labels and the box); the Bands bar (worldwide ITU bands over the spectrum, the table and its sources) | `signal-classifier.md` |
