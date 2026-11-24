@@ -989,7 +989,11 @@ old DoA Recording box, or nothing).
   the map search field, a VFO's bandwidth field: this page with nothing of
   Bearings held = main; with a pin and with a held replay the other
   feature's result = main and Bearings unchanged; with nothing else open
-  Esc lets go of the pin / the hold (the replay stays loaded).
+  Esc lets go of the pin / the hold (the replay stays loaded). Since
+  2026-11-24 the replay's controls are in the window: two more situations
+  - a file's replay with its timeline focused (Esc: as main's page with the
+  strip on the map - nothing; with a pin of the live plot: lets it go) and
+  with its speed select focused (the field's Esc: Bearings untouched).
 - Stored view settings (`kraken_bh`, finding 6): each field checked on load
   (vfo an integer 0-63, span 120 s - 400 days, t1 a plausible epoch, norm
   span / row, live / peak booleans), anything else dropped - a damaged span

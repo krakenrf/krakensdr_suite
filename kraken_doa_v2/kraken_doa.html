@@ -575,9 +575,14 @@ body.ai-dk-off .ai-dk-hist,body.ai-dk-off .ai-dk-head .ai-on {display:none !impo
 @media (max-width:768px) {
   .info-body {flex-direction:column}
   .info-dec-facts {width:auto;max-height:35%}
-  .bh-top {flex-direction:column}         /* (bearing history: its column on top, the plots under it) */
-  .bh-side {width:auto;max-height:40%}
-  .bh-pane {min-height:110px}
+  /* (bearing history on a phone: its column on top, the plots under it, a replay's controls under them;
+     the panel as tall as all of that - the page scrolls - so the graph keeps room to scrub: in the
+     panel's 280 px it was 55 px tall, and a replay's controls covered it) */
+  #info-panel.brg {height:auto !important}
+  .bh-top {flex-direction:column;flex:none}
+  .bh-side {width:auto}
+  .bh-pane {flex:none;height:170px}
+  .bh-pane.bh-pane-h {height:300px}
 }
 .slider {flex:1;height:5px;-webkit-appearance:none;background:var(--l1);outline:none;border-radius:2px;max-width:120px}
 .slider::-webkit-slider-thumb {-webkit-appearance:none;width:14px;height:14px;background:var(--ac);cursor:pointer;border-radius:50%}
@@ -15495,6 +15500,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     $id('info-body-dec').style.display = infoTab.startsWith('dig:') ? 'flex' : 'none';
     $id('info-body-voice').style.display = infoTab === 'voice' ? 'flex' : 'none';
     $id('info-body-brg').style.display = infoTab === 'brg' ? 'flex' : 'none';
+    p.classList.toggle('brg', infoTab === 'brg');   // (a phone: the panel as tall as the bearings need)
     try { localStorage.setItem('kraken_info_panel', JSON.stringify({open: true, tab: infoTab})); } catch (e) {}
     if (!was) setTimeout(() => window.dispatchEvent(new Event('resize')), 0);
     infoRenderTabs();
@@ -29888,7 +29894,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
   function lrPanelFit() {
     const p = $id('info-panel'), el = $id('lr-strip');
     if (!p || !el) return;
-    const want = el.style.display !== 'none' && p.style.display !== 'none' ? el.offsetHeight + 6 : 0;   // (+ the body's gap)
+    // (+ the body's gap; a phone: none - the panel is as tall as its content there, the page scrolls)
+    const phone = window.matchMedia && matchMedia('(max-width:768px)').matches;
+    const want = !phone && el.style.display !== 'none' && p.style.display !== 'none' ? el.offsetHeight + 6 : 0;
     const cur = p.getBoundingClientRect().height, base = (p.style.height ? parseFloat(p.style.height) : cur || 280) - infoLrExtra;
     const h = Math.max(base, Math.min(base + want, Math.max(window.innerHeight * 0.75, base)));
     const extra = Math.round(h - base);
@@ -30065,6 +30073,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
   }
   lrDropInit($id('map-pane'));
   lrDropInit($id('info-body-brg'));
+  window.addEventListener('resize', () => lrPanelFit());   // (a phone's width and back: the growth follows)
   lrReady = true;
 
   // markers' age / staleness changes without new data
