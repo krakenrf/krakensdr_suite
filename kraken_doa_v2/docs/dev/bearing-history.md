@@ -2053,6 +2053,18 @@ probes `rv1` - `rv7` rerun here against the fixed page, and a test each):
   when the window opens. 8: Export of "the Bearings graph" with a file
   shown - the page's dialog, nothing sent; with a replay of the recording
   shown - the part the graph shows; the pause marks' colours are tokens.
-- Found on the way: a short log at 50x ends within a sample (the tests'
-  expectation), the per-mode suites' timeouts; the live plot took no focus
-  on a press either (fixed with the graph's).
+- Found on the way: on a phone (the window as tall as its content since
+  797763d) the moment's note appeared under a finger's first touch and the
+  plots under the side column moved 49 px down before the lift - a tap on
+  the live plot pinned nothing (`t_touch` phone); the note keeps its room
+  there now (64 px). The live plot took no focus on a press either (fixed
+  with the graph's). Tests adjusted: a short log at 50x ends within a
+  sample; `t_rpsync` / `t_phone3` read the graph through its axis now.
+- Rerun after the fixes (coherent): `t_trans2` 41 / 41, `t_esc` (nothing,
+  the replay area, its select, a tooltip, a dialog, Layers, drive mode) =
+  main, `t_rpsync`, `t_wfrp`, `t_scrub`, `t_touch` (phone), `t_phone3`,
+  `t_keys`, `t_big` (57,600 rows: whole views 7.7 - 10 ms, zoom / drag frames
+  <= 17 ms, no long task); per mode (coherent / wideband / independent /
+  generic): `t_files` with every way of opening (184 / 172 / 172 / 172
+  checks), `t_scrubmode`, `t_axis`, `t_keys2`, `t_edge`, `t_compact`,
+  `t_layout2` - all pass.

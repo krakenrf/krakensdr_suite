@@ -583,6 +583,10 @@ body.ai-dk-off .ai-dk-hist,body.ai-dk-off .ai-dk-head .ai-on {display:none !impo
   #info-panel.brg {height:auto !important}
   .bh-top {flex-direction:column;flex:none}
   .bh-side {width:auto}
+  /* (the moment's note keeps its room: it appears under a finger's first touch, and the plots under
+     it moved down 49 px between the touch and the lift - a tap's pin missed) */
+  #bh-view, #bh-view:empty {display:block;min-height:64px}
+  #bh-view:empty {visibility:hidden}
   .bh-pane {flex:none;height:170px}
   .bh-pane.bh-pane-h {height:300px}
 }
