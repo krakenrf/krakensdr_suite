@@ -50,7 +50,8 @@ make -C plugins PLUGIN=<id>    # one plugin (a plugin that fails to compile only
   `scanner_manager`, `recorder*` / `sigmf` / `playback`, `voice2text`,
   `decoder_log`, `incidents` / `geo_*`, `rdf_engine` / `rdf_mapper`,
   `talker_doa`, `vfo_level`, `array_cal`, `station_info`, `ai_*`,
-  `bearing_history`.
+  `bearing_history`, `sigclass_service` (Signal ID's runtime; the
+  classifier core is `src/sigclass/` + `include/sigclass/sigclass.hpp`).
 - `plugins/<id>/` decoders, `plugins/lib/` (libkrakendig), `plugins/sdk/`
   (plugin API `kraken_plugin.hpp` + `plugin_host.cpp`); the plugin guide is
   `plugins/SDK.md`.
@@ -60,7 +61,8 @@ make -C plugins PLUGIN=<id>    # one plugin (a plugin that fails to compile only
 - `tools/`: offline benches and validators (`decim_bench.cpp`,
   `digi_test.cpp`, `replay_validate.mjs`, `pathloss_validate.mjs`,
   `range_validate.mjs`, `rdf_sim.cpp`, `fast_log_test.cpp`,
-  `theme_palette.py`: the page's colour palette and its check).
+  `theme_palette.py`: the page's colour palette and its check,
+  `band_table_check.py`: the page's worldwide band table).
 
 ## Threads and the command path
 
@@ -218,6 +220,7 @@ the job's scratch directory (not committed). The established setup:
 | Spectrum views (FFT message type 7) | `spectrum-views.md` |
 | Noise floor (the spectrum's 0 dB) | `noise-floor.md` |
 | Bearing spectrum: the spectrum coloured by the DoA of each point (FFT message type 9, `BIN_DOA:`) | `bearing-spectrum.md` |
+| Signal ID: every signal labelled with its type (the classifier core, training, the runtime service, `SIGCLASS:`, the labels and the box); the Bands bar (worldwide ITU bands over the spectrum, the table and its sources) | `signal-classifier.md` |
 | VFO audio (mixer, latency control) | `vfo-audio.md` |
 | FFT (pffft); liquid-dsp | `fft-pffft.md`, `liquid-dsp.md` |
 | Digital decoders: engine, AFC, protocol receivers, decoder tabs and tables | `digital-decoders.md` |
@@ -245,6 +248,7 @@ the job's scratch directory (not committed). The established setup:
 | Voice to Text | `voice-to-text.md` |
 | AI assistant (MCP server, bridge, lockdown, sandbox, map layers, IQ capture) | `ai-assistant.md` |
 | Web mapper output | `web-mapper.md` |
+| HTTPS certificate of the web UI (a CA per receiver, narrow / wide scope, `scripts/make-cert.sh`, the in-process generator, the page's certificate section) | `https-certificate.md` |
 | Restart / Shut down from the page (power commands, platforms, privileges, safety) | `power.md` |
 | Antenna bias tees from the top bar (ANT_BIAS -> heimdall's set_antenna_bias_tees, refusals, compatibility, why two presses) | `bias-tees.md` |
 | Hot paths, DC correction, FFT dB, AM loops, MUSIC gates, dev tasks, key files, common issues | `reference.md` |

@@ -11,6 +11,7 @@
 #include "signal_processing/beamformer.hpp"
 #include "signal_processing/music_processor.hpp"
 #include "signal_processing/bin_doa.hpp"
+#include "sigclass_service.hpp"
 #include "decimator_manager.hpp"
 #include "scanner_manager.hpp"
 #include "continuous_scanner.hpp"
@@ -39,6 +40,7 @@
 #include "utils/parse_num.hpp"
 #include "power.hpp"
 #include "antenna_bias.hpp"
+#include "cert_status.hpp"
 #include <string>
 #include <utility>
 #include <sstream>
@@ -364,6 +366,7 @@ static bool is_replayed_command(string_view msg) {
         "BEAMFORMING_MODE:", "MANUAL_STEERING:", "STEERING_ANGLE:",
         "MVDR_DIAGONAL_LOADING:",
         "BIN_DOA:",   // 🎨 bearing spectrum
+        "SIGCLASS:",  // Signal ID (the pages draw the {"sigclass"} state)
         "STATION_ID:", "LOCATION_SOURCE:", "STATIC_LOCATION:",
         "LOG_INTERVAL:", "LOG_FORMAT:",
         "WEB_MAPPER:", "WEB_MAPPER_MODE:", "WEB_MAPPER_KEY:",
@@ -596,6 +599,8 @@ vector<string> ControlHandler::get_connect_sync_messages() {
     out.push_back(power::state_message());
     // the antenna bias tees as heimdall reports them (also in every system_status)
     out.push_back(antbias::state_message());
+    // Signal ID: its state and the signals identified so far
+    out.push_back(sigsvc::state_json());
     std::lock_guard<std::mutex> lock(sync_store_mutex);
     for (const auto& [key, cmd] : sync_replay_store) {
         out.push_back(make_sync_cmd_json(cmd));
@@ -2408,25 +2413,48 @@ void ControlHandler::handle_message_impl(string_view message) {
         sfscan::hold(parse_bool(message.substr(12)));
         broadcast(sfscan::status_json());
     }
-    // Wideband board telemetry log (wb_board.cpp): on/off, seconds between
-    // rows, days kept. The values in force ride system_status
-    // (wb_telemetry.logging), so every browser shows them.
+    // Wideband board / host telemetry logs (wb_board.cpp): on/off, seconds
+    // between rows, days plain (Keep), then days gzipped (Then compressed; a
+    // change of either runs the retention pass). The values in force ride
+    // system_status (wb_telemetry.logging, hw.logging), so every browser shows
+    // them; the value as clamped is what is saved and echoed (set_applied)
     else if (message.starts_with("WB_LOG_ENABLE:") || message.starts_with("WB_LOG_PERIOD:") ||
-             message.starts_with("WB_LOG_KEEP:")) {
+             message.starts_with("WB_LOG_KEEP:") || message.starts_with("WB_LOG_ZIP:")) {
         const size_t colon = message.find(':');
         const double v = parse_double(message, colon + 1);
         if (!std::isfinite(v)) throw CommandRejected("a number is required");
-        string applied;
+        const string_view prefix = message.substr(0, colon + 1);
+        double applied;
         if (message.starts_with("WB_LOG_ENABLE:")) {
             wb_board_set_log_enabled(v != 0);
-            applied = string("WB_LOG_ENABLE:") + (v != 0 ? "1" : "0");
+            applied = v != 0 ? 1 : 0;
         } else if (message.starts_with("WB_LOG_PERIOD:")) {
-            applied = "WB_LOG_PERIOD:" + to_string(wb_board_set_log_period(static_cast<int>(std::clamp(v, 1.0, 3600.0))));
+            applied = wb_board_set_log_period(static_cast<int>(std::clamp(v, 1.0, 3600.0)));
+        } else if (message.starts_with("WB_LOG_KEEP:")) {
+            applied = wb_board_set_log_keep_days(static_cast<int>(std::clamp(v, 1.0, 365.0)));
         } else {
-            applied = "WB_LOG_KEEP:" + to_string(wb_board_set_log_keep_days(static_cast<int>(std::clamp(v, 1.0, 365.0))));
+            applied = wb_board_set_log_zip_days(static_cast<int>(std::clamp(v, 0.0, 3650.0)));
         }
-        if (!g_replaying_settings.load()) SettingsStore::record(applied);
-        cout << "Wideband board log: " << applied << endl;
+        set_applied(prefix, applied, 0);
+        cout << "Wideband board / host log: " << *g_applied_cmd << endl;
+    }
+    // WB_LOG_RETENTION:<keep>,<then compressed> - the page's two selects as ONE change (one pass on
+    // the final pair; a page that has it sends both whenever either changes). Saved as the two
+    // settings above (the replay uses those), clamped like them; the clamped pair is echoed.
+    // WB_LOG_KEEP / WB_LOG_ZIP stay for older pages, the replay and scripts
+    else if (message.starts_with("WB_LOG_RETENTION:")) {
+        const string_view v = message.substr(17);
+        const size_t comma = v.find(',');
+        if (comma == string_view::npos) throw CommandRejected("format: WB_LOG_RETENTION:<keep days>,<then compressed days>");
+        const double k = parse_double(v.substr(0, comma), 0), z = parse_double(v, comma + 1);
+        int keep = 0, zip = 0;
+        wb_board_set_log_retention(static_cast<int>(std::clamp(k, 1.0, 365.0)), static_cast<int>(std::clamp(z, 0.0, 3650.0)), &keep, &zip);
+        if (!g_replaying_settings.load() && !sfscan::dispatching()) {
+            SettingsStore::record("WB_LOG_KEEP:" + to_string(keep));
+            SettingsStore::record("WB_LOG_ZIP:" + to_string(zip));
+        }
+        g_applied_cmd = "WB_LOG_RETENTION:" + to_string(keep) + "," + to_string(zip);
+        cout << "Wideband board / host log: " << *g_applied_cmd << endl;
     }
     else if (message.starts_with("SFSCAN_SQUELCH:") || message.starts_with("SFSCAN_DWELL:") ||
              message.starts_with("SFSCAN_HANG:") || message.starts_with("SFSCAN_MAX:") ||
@@ -2480,6 +2508,14 @@ void ControlHandler::handle_message_impl(string_view message) {
         const string_view v = message.substr(8);
         if (v != "0" && v != "1") throw CommandRejected("format: BIN_DOA:0|1");
         bin_doa::set_enabled(v == "1");
+    }
+    else if (message.starts_with("SIGCLASS:")) {
+        // Signal ID on / off (sigclass_service.hpp; persisted, replayed);
+        // its state goes out as {"sigclass":...}. Read-only: nothing reaches
+        // heimdall, so it is allowed during a playback (sandboxed setting)
+        const string_view v = message.substr(9);
+        if (v != "0" && v != "1") throw CommandRejected("format: SIGCLASS:0|1");
+        sigsvc::set_enabled(v == "1");
     }
     else if (message.starts_with("DIGITAL_CLEAR:")) {
         int id = parse_int(message, 14);
@@ -2948,6 +2984,25 @@ string ControlHandler::apply_command(string_view message) {
         // refused during a playback there
         if (antbias::is_command(message))
             return antbias::handle_command(message, from_page && !g_replaying_settings.load());
+        // HTTPS certificate scope (cert_status.cpp, docs/dev/https-certificate.md):
+        // a page's own socket only - the scope decides what the CA can vouch
+        // for on every device that installed it. Not in the settings
+        // (cert_options is its store, read at the next start), refused during
+        // a playback; the applied value is echoed (the pages draw the status)
+        if (message.starts_with("CERT_SCOPE:")) {
+            string applied;
+            const string why = certstatus::set_scope(message.substr(11), from_page && !g_replaying_settings.load(), &applied);
+            if (why.empty()) broadcast(make_sync_cmd_json(applied));
+            return why;
+        }
+        // a new certificate authority at the next start (fine rule 29): the
+        // same rules - every device must then install the new one
+        if (message.starts_with("CERT_NEW_CA:")) {
+            string applied;
+            const string why = certstatus::set_new_ca(message.substr(12), from_page && !g_replaying_settings.load(), &applied);
+            if (why.empty()) broadcast(make_sync_cmd_json(applied));
+            return why;
+        }
         // Debug playback (playback.hpp): its own commands, and what can't run
         // while a test transmission plays (told to every page)
         if (playback::handle_command(message)) return "";
@@ -3034,6 +3089,7 @@ void ControlHandler::apply_persisted_settings() {
     if (commands.empty()) {
         declog::settings_restored();
         bhist::settings_restored();
+        wb_board_settings_restored();
         return;
     }
     cout << "Restoring " << commands.size() << " persisted setting(s)" << endl;
@@ -3046,6 +3102,6 @@ void ControlHandler::apply_persisted_settings() {
     g_replaying_settings.store(false);
     // the decoder log's retention pass waited for the stored Keep / Then compressed days
     declog::settings_restored();
+    wb_board_settings_restored();   // ... and the telemetry logs' (WB_LOG_KEEP / WB_LOG_ZIP)
     bhist::settings_restored();   // the tuning is known: the bearing history may store
-
 }

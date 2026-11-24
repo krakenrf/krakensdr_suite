@@ -179,7 +179,9 @@ the end of `kraken_doa_v2/CLAUDE.md`). Decoders also have
 `kraken_doa_v2/plugins/<id>/README.md`.
 
 - Spectrum: `spectrum-views.md` (`FFT_VIEW:`, message type 7),
-  `noise-floor.md`, `bearing-spectrum.md` (colours by DoA, type 9)
+  `noise-floor.md`, `bearing-spectrum.md` (colours by DoA, type 9),
+  `signal-classifier.md` (Signal ID: every signal labelled with its type;
+  the Bands bar of worldwide bands over the spectrum)
 - VFOs: `vfo-bandwidth.md` (any width 1 kHz - 2.4 MHz, the decimator),
   `vfo-audio.md`, `operating-modes.md` (also VFO cards, the tuning step,
   zoom), `sidebar.md` (the boxes: move, collapse, the remembered layout;
@@ -307,11 +309,12 @@ the end of `kraken_doa_v2/CLAUDE.md`). Decoders also have
   check out or run pull request code.
 
 ### Secrets and git
-- `doa_settings.json`, `api_token` and `server.key` stay untracked. A clean
-  filter (`scripts/git-secrets-clean`) blanks API keys and station
-  coordinates in committed settings JSON, and `.githooks/pre-push` blocks
-  secrets, recognisable map provider API keys added to any file, voice
-  codecs and any `*.exe` / `*.dll`. install.sh registers both per clone.
+- `doa_settings.json`, `api_token`, `server.key` and `krakensdr-ca.key` stay
+  untracked. A clean filter (`scripts/git-secrets-clean`) blanks API keys
+  and station coordinates in committed settings JSON, and
+  `.githooks/pre-push` blocks secrets, recognisable map provider API keys
+  added to any file, voice codecs and any `*.exe` / `*.dll`. install.sh
+  registers both per clone.
 - Voice codecs (ETSI TETRA, AMBE / mbelib, libfdk-aac for DAB+) are never
   committed or packaged (licensing); users install them themselves.
 
