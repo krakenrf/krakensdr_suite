@@ -951,9 +951,25 @@ int64_t File::segments() {
 
 bool File::info(FileInfo* fi) {
     if (!db_) return false;
-    fi->day = meta("day");
-    fi->seq = std::atoll(meta("seq").c_str());
-    fi->store = meta("store");
+    // (every value read, or the whole info fails: a read error - an I/O error, a lock - must not list the file
+    // with seq 0 or no store; such an entry would be cached and its file read as another)
+    {
+        sqlite3_stmt* q = nullptr;
+        int rc = SQLITE_ERROR;
+        std::string seq;
+        fi->day.clear();
+        fi->store.clear();
+        if (sqlite3_prepare_v2(db_, "SELECT key, value FROM meta WHERE key IN ('day', 'seq', 'store')", -1, &q, nullptr) == SQLITE_OK) {
+            while ((rc = sqlite3_step(q)) == SQLITE_ROW) {
+                const std::string k = reinterpret_cast<const char*>(sqlite3_column_text(q, 0));
+                const char* v = reinterpret_cast<const char*>(sqlite3_column_text(q, 1));
+                (k == "day" ? fi->day : k == "seq" ? seq : fi->store) = v ? v : "";
+            }
+        }
+        if (q) sqlite3_finalize(q);
+        if (rc != SQLITE_DONE || seq.empty() || fi->store.empty()) return false;
+        fi->seq = std::atoll(seq.c_str());
+    }
     sqlite3_stmt* st = nullptr;
     bool ok = sqlite3_prepare_v2(db_,
                                  "SELECT MIN(CASE WHEN t0 > 0 THEN t0 END), MAX(t1), SUM(recs), SUM(secs), SUM(mins), SUM(raw), MAX(CASE WHEN leg = 0 THEN k1 ELSE 0 END)"
@@ -975,12 +991,14 @@ bool File::info(FileInfo* fi) {
     const auto trk = tracks();
     if (ok && sqlite3_prepare_v2(db_, "SELECT track, tbl, SUM(n) FROM blocks WHERE tbl IN (1, 2) GROUP BY track, tbl", -1, &st, nullptr) == SQLITE_OK) {
         std::map<int64_t, TrackInfo> m;
-        while (sqlite3_step(st) == SQLITE_ROW) {
+        int rc;
+        while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
             const int64_t id = sqlite3_column_int64(st, 0);
             TrackInfo& t = m[id];
             t.id = id;
             (sqlite3_column_int(st, 1) == T_RECS ? t.recs : t.secs) = sqlite3_column_int64(st, 2);
         }
+        if (rc != SQLITE_DONE) ok = false;
         for (auto& [id, t] : m) {
             auto it = trk.find(id);
             if (it != trk.end()) {
