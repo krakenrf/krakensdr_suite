@@ -318,7 +318,9 @@ of their own, past which their oldest files are deleted.
   - an archive that can't be written for another reason (a read-only
     folder, an I/O error): the rows stay in the store (it goes over its
     limit, bounded by the disk's reserve, which then applies as above), the
-    error is the status' arch err, the next check tries again.
+    error is the status' arch err, the next check tries again. Both at once
+    (a full disk and a folder whose files can't be deleted): the store's
+    oldest unit is deleted - the oldest of what CAN go.
 - **The archive files** (`bearing_archive/<YYYY-MM-DD>.bha` in the working
   directory - Docker: `/data/kraken_doa/bearing_archive/`, gitignored): one
   per UTC day of data. A day that leaves in several units is appended to its
@@ -388,7 +390,11 @@ of their own, past which their oldest files are deleted.
   - P7 archives never reordered: in seq order their chunk ranges grow,
     within a file too;
   - P8 nothing is deleted in the grace (but for a full disk);
-  - P9 a full disk deletes the oldest data first.
+  - P9 a full disk deletes the oldest data first (archives before the
+    store's rows);
+  - and progress per step: a unit that takes no chunk stops the pass with
+    an error (a mutant that took the newest chunk looped 100,000 times
+    without one - caught since).
 - **What reads the archives** (seamlessly: the page needs no special case):
   - the histogram (`BRG_HIST_Q`) - the store's rows and this store's
     archives' of the span, per second or per minute; the trailer's flags say
@@ -908,16 +914,19 @@ frame, i.e. the relative bearing).
   (0, or until when deletions wait: 10 min after the last change of a
   limit - a mistyped number deletes nothing for 10 min; the page can say
   "the new limit deletes at hh:mm"), `err` (the last rotation / archive
-  error, "" = fine; e.g. "archive not written (disk full): 1 day deleted
-  instead"), `last` `{id, cmd, ok, msg}` = the answer to the newest
+  error, "" = fine; e.g. "the disk is full: the oldest recording was
+  deleted, not archived", "cannot write the archive: ..."), `last` `{id, cmd, ok, msg}` = the answer to the newest
   `BRG_ARCH_*` command (refusals come here: the page's own command never
   gets a reply of its own).
 - `hdg`: the headings now `{used, gps, gps_ok, compass, fixed}` - `used`
   "gps" | "compass" | "fixed" | "none", the others degrees or null (`gps_ok`:
-  the GPS course passes the heat map's gate: >= 2 m/s, turning <= 8 deg/s).
+  moving at >= 2 m/s now; the per-second `hdgs.gps_ok` also checks the turn
+  rate, <= 8 deg/s, the heat map's gate).
   For the frame choice: offer a source that exists.
 
-**(e) Commands** (text; refusals in `arch.last`):
+**(e) Commands** (text; a refused `BRG_ARCH_MB` / `BRG_ARCH_DAYS` leaves the
+status' value as it was - the receiver logs the reason; `BRG_ARCH_DELETE` /
+`BRG_ARCH_EXPORT` answer in `arch.last`, refusals too):
 
 | Command | What |
 |---|---|
@@ -984,7 +993,9 @@ deleted).
   known, the other sources are null because they were not recorded). The
   `lobe` and `peak` stay as recorded; the page turns them: relative = as
   recorded - `hdg` (no `hdg`: they are relative already), by source s =
-  relative + `hdgs[s]`.
+  relative + `hdgs[s]` - for the 360-value lobe: relative[r] = recorded[(r +
+  hdg) mod 360], by s[k] = relative[(k - hdgs[s]) mod 360] (linear between
+  bins for a fractional heading: the receiver's own turning).
 - `BRG_HIST_LIVE` frames (sub 2): unchanged up to the lobe (byte 424), then
   `f32 gps` (NaN = none), `f32 compass`, `f32 fixed`, `u32 hflags` (1 GPS
   course present, 2 it passes the gate, 4 compass present, 8 fixed present):
