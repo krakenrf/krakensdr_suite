@@ -760,7 +760,7 @@ bool request_name_ok(const std::string& s) {
 // data from getWriteOffset() on each writable event, per the uWS tryEnd model.
 template<bool SSL>
 void stream_download(uWS::HttpResponse<SSL>* res, const std::string& fullpath,
-                     const std::string& dlname) {
+                     const std::string& dlname, std::shared_ptr<void> keep = nullptr) {
 #ifdef _WIN32
     // Windows: only a regular file - a device name opens the device (a
     // serial GPS on COM3 would be read here, on the uWS loop thread, for
@@ -801,7 +801,7 @@ void stream_download(uWS::HttpResponse<SSL>* res, const std::string& fullpath,
     // Sends data starting at `offset`; returns true when finished/aborted,
     // false when it must wait for the next writable event.
     auto pump = std::make_shared<std::function<bool(uintmax_t)>>();
-    *pump = [res, file, total, buf, aborted](uintmax_t offset) -> bool {
+    *pump = [res, file, total, buf, aborted, keep](uintmax_t offset) -> bool {   // (keep: a download copy's bytes stay held while it is sent)
         if (*aborted) return true;
         file->clear();
         file->seekg(static_cast<std::streamoff>(offset));
@@ -1253,15 +1253,16 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
             res->onAborted([aborted]() { *aborted = true; });
             const bool ok = bhist::arch_snapshot(name, [res, aborted, name](int code, const std::string& p) {
                 auto drop = [](const std::string& f) { std::error_code ec; std::filesystem::remove(f, ec); };
-                if (!loop) { if (code == 200) drop(p); return; }
+                if (!loop) { if (code == 200) { drop(p); bhist::copy_release(p); } return; }
                 loop->defer([res, aborted, name, code, p, drop]() {
-                    if (*aborted) { if (code == 200) drop(p); return; }
+                    if (*aborted) { if (code == 200) { drop(p); bhist::copy_release(p); } return; }
                     if (code != 200) {
-                        res->writeStatus(code == 404 ? "404 Not Found" : code == 507 ? "507 Insufficient Storage" : "500 Internal Server Error")
+                        res->writeStatus(code == 404 ? "404 Not Found" : code == 507 ? "507 Insufficient Storage" : code == 503 ? "503 Service Unavailable" : "500 Internal Server Error")
                             ->writeHeader("Content-Type", "text/plain; charset=utf-8")->end(p);
                         return;
                     }
-                    stream_download(res, p, name);
+                    // (the copy's bytes stay held while it is sent: the lease goes with the stream)
+                    stream_download(res, p, name, bhist::copy_lease(p));
                     drop(p);   // (POSIX: the open file is read to its end; Windows: the next start's sweep)
                 });
             });

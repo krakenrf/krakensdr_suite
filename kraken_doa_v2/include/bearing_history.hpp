@@ -169,6 +169,10 @@ std::vector<std::string> arch_names(const std::string& ref);
 // message); false: not now (not running, too many waiting)
 using SnapDone = std::function<void(int code, const std::string& path_or_msg)>;
 bool arch_snapshot(const std::string& name, SnapDone done);
+// the copy's bytes stay held (capped, counted as free for the disk rule) until the lease is dropped - the
+// route keeps it while it sends the copy; a copy nobody takes: copy_release
+std::shared_ptr<void> copy_lease(const std::string& path);
+void copy_release(const std::string& path);
 // the legacy rows' interval (LOG_INTERVAL:), 1 .. 60000 ms
 void set_interval_ms(int ms);
 int interval_ms();

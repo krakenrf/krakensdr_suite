@@ -118,8 +118,14 @@ struct FileInfo {
     int64_t k1 = 0;             // the newest chunk in it (0: only legacy rows)
     std::vector<TrackInfo> tracks;
     bool ok = true;
-    bool later = false;         // not readable NOW (an I/O error, a lock): its rows may be anyone's - a reader says
-                                // so (not "nothing there"); false with !ok: not a version-1 archive at all
+    // !ok: why in err, and which kind (round 5):
+    bool later = false;         // a passing error (an I/O error, a lock): "could not be read now (...): try again"
+    bool damaged = false;       // it won't be read by trying again - not a database, cut short, malformed, empty,
+                                // another format - or a passing error that lasted DAMAGED_PASSES passes:
+                                // "cannot be read (...): delete or replace it". Never deleted automatically
+    bool known = false;         // it was readable (this run, or before - the store's meta arch_known): store, day,
+                                // seq, t0, t1 are as then (a reader of a span it overlaps says so; one that never
+                                // was readable is needed by no span)
     std::string err;
     int64_t mtime = 0;          // (cache key with bytes and ident)
     int64_t ident = 0;          // (POSIX: the inode and the status change time - a file replaced with the same size and time is read again)
@@ -129,7 +135,27 @@ std::string day_of(int64_t s);
 std::string dir_path();         // DIR under the working directory (created)
 // every *.bha in DIR, read (or from the cache when its size, time and identity are the same:
 // a stat per file, a file opened only when it changed - a rescan is cheap)
-std::vector<FileInfo> list_files();
+std::vector<FileInfo> list_files(bool* complete = nullptr);   // (*complete false: the folder could not be listed to its end -
+                                                             // the files not reached are not "none")
+// a failure's kind: SQLite's extended code, or RC_FORMAT / RC_DECODE (round 5). Damaged for good
+// (not a database, corrupt, no such table - an empty file -, another format, a block that does not
+// decode) or passing (busy, locked, an I/O error, no memory, cannot open now ...)
+constexpr int RC_FORMAT = 0x10000;          // not a version-1 bearing archive (above every SQLite extended code)
+constexpr int RC_DECODE = 0x10001;          // a block that does not decode
+constexpr int DAMAGED_PASSES = 3;           // a passing error that lasts this many rotation passes counts as damage
+bool permanent_rc(int rc);
+// a reader met a file it could not read (rc as above): damage is remembered for the listing until the
+// file changes (its size, time or identity)
+void note_read_failure(const std::string& name, int rc, const std::string& why);
+// a rotation pass starts (the count a passing error is measured in)
+void pass_started();
+// the files' last known state (readable ones: name, seq, store, day, t0, t1), kept in the store's meta
+// across starts: load at the start, the text to keep when it changed (dirty: since the last call)
+void known_load(const std::string& text);
+std::string known_text(bool* dirty);
+void known_mark_dirty();
+// forget the listing's memory (the cache, the damage noted, the known state) - what a new process starts with
+void listing_reset();
 // a name as the page may give it: a file of DIR ("" = not one)
 std::string valid_name(const std::string& name);
 
@@ -146,8 +172,10 @@ public:
     ~File();
     File(const File&) = delete;
     File& operator=(const File&) = delete;
-    // open an existing archive (ro: read only)
-    bool open(const std::string& path, bool ro, std::string* err);
+    // open an existing archive (ro: read only). Opened for writing it is a WRITER of the file until close():
+    // writers and copies of one file exclude each other (round 5) - wait_copies true: a copy running is asked
+    // to stop and waited for (one backup step); false (the rotation's append): busy instead (*err "busy: ...")
+    bool open(const std::string& path, bool ro, std::string* err, bool wait_copies = true);
     // make a new one (written as <path>.tmp, renamed when its schema is there)
     // (extra: more meta - the store's recs_since and rebuild_k, which the exports read)
     bool create(const std::string& path, const std::string& store, int64_t seq, const std::string& day, std::string* err,
@@ -179,17 +207,25 @@ public:
     // remove the segments the store still holds (written, the store's delete not
     // committed: a crash between the two): chunk segments past k_done, legacy
     // steps past leg_step; returns how many were removed (-1: error)
-    int drop_uncommitted(int64_t k_done, int64_t leg_step);
+    int drop_uncommitted(int64_t k_done, int64_t leg_step, const std::string& keep = "");   // keep: segments of k_extra (an SQL condition)
     // drop every block of these tracks (Delete a frequency's history); true: something was removed
     bool drop_tracks(const std::vector<int64_t>& tracks, std::string* err);
     int64_t segments();   // -1: could not be read
+    int last_rc() const { return rc_; }   // the last failure's kind (permanent_rc); 0: none / the row was not there
 
 
 private:
+    int rc_ = 0;
+    std::string wname_;   // registered as this file's writer (released at close)
     sqlite3* db_ = nullptr;
     std::string path_;
     bool in_tx_ = false;
 };
+
+// a consistent copy of an archive into dst (a new file): SQLite's backup, a step at a time, from a
+// read-only connection - after a writer of the file finished its step; a writer that comes meanwhile asks it
+// to stop (false, *cancelled true). The rotation's appends never wait for it
+bool copy_archive(const std::string& path, const std::string& dst, std::string* err, bool* cancelled);
 
 // test hook: called at the named points of a rotation (the randomized test
 // throws from it to simulate a crash there)
