@@ -552,7 +552,16 @@ of their own, past which their oldest files are deleted.
     store and of this store's archives, never later than the clock.
 - **Listing and managing** (protocol 3, "For the page"): `BRG_ARCH_LIST`
   (every file: day, span, rows, seconds, its tracks, bytes, what it took in
-  the store, open, ours, ok), `BRG_ARCH_DELETE:<name>` (on the archive
+  the store, open, ours, ok; round 4: the request RESCANS the folder - a
+  file put there by hand (a backup restored, another receiver's archive),
+  removed, replaced or truncated is listed as it is now, without a restart:
+  a stat per file, a file opened only when its size, time or identity
+  (POSIX inode and status-change time: a copy with the same size and time
+  is read again) changed; on the archive thread - between two units of a
+  rotation too -, the answer sent to every page by the 200 ms timer; every
+  pass also rescans and sends the list when it changed, so the list is the
+  set the retention saw; `ver` moves only when the set changed - measured
+  in `t/t_rescan.sh`, see the test history), `BRG_ARCH_DELETE:<name>` (on the archive
   thread: never while a rotation writes; refused during a playback),
   `GET /bearing_archive/<name>` (a COPY of the file, made on the archive
   thread - every write of an archive runs there, so the copy is never of a
@@ -1074,7 +1083,8 @@ frame, i.e. the relative bearing).
   `bytes` / `files` what the archive folder holds now (every archive file,
   this store's or not), `oldest` / `newest` the first / last second in this
   store's archives (0 = none), `ver` (a number that changes whenever the
-  list changes: ask `BRG_ARCH_LIST` then), `busy` ("" | "rotating" |
+  list changes - round 4: only then, also for a file changed by hand and
+  seen by a pass or a `BRG_ARCH_LIST`: ask `BRG_ARCH_LIST` then), `busy` ("" | "rotating" |
   "deleting"), `pct` (of the running step, 0-100), `grace`
   (0, or until when deletions wait: 10 min after the last change of a
   limit - a mistyped number deletes nothing for 10 min; the page can say
@@ -1107,7 +1117,7 @@ status' value as it was - the receiver logs the reason; `BRG_ARCH_DELETE` /
 |---|---|
 | `BRG_ARCH_MB:<MB>` | Archive size limit, 0 (off) or 20-1000000, default 1000, persisted (replayed after `BRG_HIST_MB`). Lowering it deletes the oldest archives - 10 min after the last limit change (`arch.grace`). |
 | `BRG_ARCH_DAYS:<n>` | Keep the newest n days recorded, 0 (no day limit, default) or 1-36500, persisted; the same grace. |
-| `BRG_ARCH_LIST` | `{"brg_arch":{ver, dir, files:[...]}}` to every page (below). |
+| `BRG_ARCH_LIST` | `{"brg_arch":{ver, dir, files:[...]}}` to every page (below); round 4: the folder rescanned first (files added, removed, replaced by hand listed as they are; the answer within ~200 ms, after the current rotation unit). |
 | `BRG_ARCH_DELETE:<name>` | Delete one archive file (`arch.last`; refused: an unknown name, during a playback, while a rotation writes that file; round 4: "busy: try again" when 32 of the archive thread's jobs wait). |
 | `BRG_ARCH_EXPORT:<name>:<csv\|sqlite>[:<file>]` | Make a legacy file of one archive's rows in `doa_recordings/` (default `<day>.csv` / `.sqlite`, a NEW name) - the same machinery and status as `BRG_HIST_EXPORT` (`brg_hist.export`; then the file is an ordinary recording: Download, Replay, Delete). |
 | `BRG_HIST_DELETE:<vfo\|-1>` | As before, and now also that frequency's (or every) part of this store's archives. |

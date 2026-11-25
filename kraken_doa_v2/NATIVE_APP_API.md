@@ -288,7 +288,7 @@ relative (the array's front) or from north by a named heading.
 |---|---|
 | `BRG_ARCH_MB:<MB>` | Archive size limit, 0 (archives off: the oldest data is deleted, as before) or 20-1000000; default 1000, persisted. A lowered limit deletes 10 min after the last limit change. |
 | `BRG_ARCH_DAYS:<n>` | Keep the archives of the newest n days recorded, 0 (no day limit, default) or 1-36500, persisted. |
-| `BRG_ARCH_LIST` | `{"brg_arch":{ver, dir, files:[{name, day, seq, t0, t1, bytes, rows, secs, raw, tracks:[{track, mhz, tid, rows, secs}], open, ours, ok, err}]}}` to every page. |
+| `BRG_ARCH_LIST` | `{"brg_arch":{ver, dir, files:[{name, day, seq, t0, t1, bytes, rows, secs, raw, tracks:[{track, mhz, tid, rows, secs}], open, ours, ok, err}]}}` to every page; the archive folder is rescanned first (a file restored, removed or replaced by hand is listed as it is now), `ver` changes only when the list does. |
 | `BRG_ARCH_DELETE:<name>` | Delete one archive file. |
 | `BRG_ARCH_EXPORT:<name>:<csv\|sqlite>[:<file>]` | One archive's rows as a legacy file in `doa_recordings/` (progress in `brg_hist.export`). |
 

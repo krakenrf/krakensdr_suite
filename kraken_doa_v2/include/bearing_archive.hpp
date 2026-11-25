@@ -121,12 +121,14 @@ struct FileInfo {
     bool later = false;         // not readable NOW (an I/O error, a lock): its rows may be anyone's - a reader says
                                 // so (not "nothing there"); false with !ok: not a version-1 archive at all
     std::string err;
-    int64_t mtime = 0;          // (cache key with bytes)
+    int64_t mtime = 0;          // (cache key with bytes and ident)
+    int64_t ident = 0;          // (POSIX: the inode and the status change time - a file replaced with the same size and time is read again)
 };
 // the day label of an epoch second (UTC)
 std::string day_of(int64_t s);
 std::string dir_path();         // DIR under the working directory (created)
-// every *.bha in DIR, read (or from the cache when its size and time are the same)
+// every *.bha in DIR, read (or from the cache when its size, time and identity are the same:
+// a stat per file, a file opened only when it changed - a rescan is cheap)
 std::vector<FileInfo> list_files();
 // a name as the page may give it: a file of DIR ("" = not one)
 std::string valid_name(const std::string& name);

@@ -148,6 +148,10 @@ void limit_changed_from_page();
 std::string arch_list_message();
 // the archive list changed since the last call (the pages are sent it again)
 bool take_arch_changed();
+// BRG_ARCH_LIST: the folder rescanned on the archive thread (a stat per file, a file read
+// only when it changed), then every page sent the list (take_arch_changed); false: not
+// running - the caller sends arch_list_message() itself
+bool arch_list_request();
 // BRG_ARCH_DELETE:<name> / BRG_ARCH_EXPORT:<name>:<fmt>[:<file>]: queued; the
 // answer (or refusal) in the status' arch.last
 void arch_command(const std::string& cmd);

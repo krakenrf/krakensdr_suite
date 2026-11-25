@@ -14,6 +14,9 @@
 #include <cstring>
 #include <ctime>
 #include <filesystem>
+#ifndef _WIN32
+#include <sys/stat.h>
+#endif
 #include <mutex>
 
 namespace bhist {
@@ -1110,9 +1113,23 @@ std::vector<FileInfo> list_files() {
         const int64_t bytes = static_cast<int64_t>(it->file_size(fec));
         const auto mt = std::filesystem::last_write_time(it->path(), fec);
         const int64_t mtime = static_cast<int64_t>(mt.time_since_epoch().count());
+        int64_t ident = 0;
+#ifndef _WIN32
+        {
+            struct stat sb;
+            if (::stat(it->path().c_str(), &sb) == 0)
+                ident = static_cast<int64_t>(sb.st_ino) * 1000003 ^ (static_cast<int64_t>(sb.st_ctime) * 1000000000 + static_cast<int64_t>(
+#ifdef __APPLE__
+                                                                         sb.st_ctimespec.tv_nsec
+#else
+                                                                         sb.st_ctim.tv_nsec
+#endif
+                                                                         ));
+        }
+#endif
         const std::string key = it->path().string();
         auto c = cache.find(key);
-        if (c != cache.end() && c->second.bytes == bytes && c->second.mtime == mtime) {
+        if (c != cache.end() && c->second.bytes == bytes && c->second.mtime == mtime && c->second.ident == ident) {
             seen[key] = c->second;
             out.push_back(c->second);
             continue;
@@ -1121,6 +1138,7 @@ std::vector<FileInfo> list_files() {
         fi.name = name;
         fi.bytes = bytes;
         fi.mtime = mtime;
+        fi.ident = ident;
         File f;
         std::string err;
         // (read-only first; a hot journal - a writer crashed - needs a writer to roll it back)

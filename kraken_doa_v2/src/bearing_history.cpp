@@ -597,13 +597,31 @@ using SK = std::pair<int64_t, int64_t>;   // (track, epoch s / minute start s)
 // ---- the archives as the readers see them --------------------------------------
 constexpr uint32_t TRAILER_MAGIC = 0x33544852;   // the protocol-3 trailer of a histogram ("RHT3")
 
-// the archive list into the status (after a rotation, a deletion, at the start)
-void publish_files() {
+// the archive list into the status (after a rotation, a deletion, every pass, at the start,
+// a page's BRG_ARCH_LIST): the folder rescanned - a file put there, removed or replaced
+// by hand is in it as the retention sees it; arch.ver moves only when the set changed
+// (true then)
+bool publish_files() {
     auto f = arch::list_files();
+    auto same = [](const arch::FileInfo& a, const arch::FileInfo& b) {
+        return a.name == b.name && a.seq == b.seq && a.bytes == b.bytes && a.mtime == b.mtime && a.ident == b.ident && a.ok == b.ok && a.err == b.err;
+    };
     std::lock_guard<std::mutex> lk(SH().mu);
+    if (f.size() == SH().files.size() && std::equal(f.begin(), f.end(), SH().files.begin(), same)) return false;
     SH().files = std::move(f);
     SH().arch_ver++;
     mark_changed();
+    return true;
+}
+// a page asked for the list (BRG_ARCH_LIST): rescanned on the archive thread (between
+// a rotation's units too), then every page gets it
+std::atomic<bool> g_list_asked{false};
+std::atomic<bool> g_arch_changed{false};
+void answer_list_asked() {
+    if (g_list_asked.exchange(false)) {
+        publish_files();
+        g_arch_changed = true;
+    }
 }
 // this store's readable archive files NOW (a fresh listing, not the status'
 // copy: a file a rotation made a moment ago - its rows already deleted from the
@@ -2786,8 +2804,6 @@ void run_snaps() {
     }
     for (auto& j : js) j();
 }
-std::atomic<bool> g_arch_changed{false};
-
 void arch_post(std::function<void()> f) {
     {
         std::lock_guard<std::mutex> lk(a_mu);
@@ -2899,6 +2915,7 @@ rot::Result arch_pass(sqlite3* ro, const std::string& dir, bool deletions, const
     p.stop = &g_stop;
     p.between = [] {
         publish_files();   // (the list the pages download from: a file made in this rotation is in it)
+        answer_list_asked();
         run_snaps();
     };
 #ifdef BHIST_TEST
@@ -2933,10 +2950,8 @@ rot::Result arch_pass(sqlite3* ro, const std::string& dir, bool deletions, const
     if (r.archived || r.deleted)
         std::cout << "Bearing history: the store reached its limit - " << r.archived << " part(s) archived, " << r.deleted << " deleted" << std::endl;
     if (r.lost) call([] { if (g_worker) g_worker->set_lost(); });
-    if (r.archived || r.deleted || r.files_deleted) {
-        publish_files();
-        g_arch_changed = true;
-    }
+    // (every pass: the list as the retention saw the folder - a file put there or removed by hand too)
+    if (publish_files() || r.archived || r.deleted || r.files_deleted) g_arch_changed = true;
     update_trimmed(ro);
     {
         std::lock_guard<std::mutex> lk(SH().mu);
@@ -3536,6 +3551,12 @@ double arch_mb() { return g_arch_mb.load(); }
 double max_mb() { return g_mb.load(); }
 int arch_days() { return g_arch_days.load(); }
 bool take_arch_changed() { return g_arch_changed.exchange(false); }
+bool arch_list_request() {
+    if (!g_running.load()) return false;   // (no archive thread: the caller answers from the list there is)
+    g_list_asked = true;
+    arch_post([] { answer_list_asked(); });
+    return true;
+}
 
 std::string arch_path(const std::string& name) {
     const std::string n = arch::valid_name(name);
