@@ -2162,6 +2162,33 @@ The page side of "Protocol 3" above (`bhP3()`: `brg_hist.v >= 3`); against a
      option reads "From north (N E S W)" and its tip says it labels the dial
      from north - "not the compass sensor" (its value `compass` and the
      commands unchanged).
+- **Tests of stage 2** (scratch; the saved run of the final commit): the
+  frame on the recording against the STORE worker's two scenes, through
+  the page (`t_frames3.py`): a fixed station (the array turned to 40 deg,
+  the station's fixed heading 40, A at 60 deg from north): as recorded and
+  by fixed heading - the graph's ridge, the waterfall, a pointed lobe - 60
+  deg, relative 20 deg, GPS course / compass: no row, said; a drive with a
+  compass at the course + 7 deg: the graph by compass 7 deg from by GPS
+  course in 105 of 105 rows, the waterfall's frames 200 of 200, a pointed
+  lobe 46.1 / 53.1 deg; as recorded = by compass; a span recorded before
+  protocol 3 (a converted b31c652 store): as recorded, relative and fixed
+  drawn, GPS / compass "no row here has ...". Rotation with the page open
+  (`t_rot.py`, the slow medium: every fsync 50 ms): the archive limits by
+  typing (5 MB refused with the page's dialog, 2000 MB and 3650 days taken,
+  the grace said), the store's limit typed down to 20 MB - the chip read
+  "archiving 0 % ... 72 %" while it ran, then the archives (2 files, 5 MB);
+  the graph of a span before and after its rows were rotated out: 172
+  rows, cells identical, now "partly from archives"; pointing there: an
+  archived moment; Replay of it: 1,565 rows; a Live selection there:
+  `spans=`, its rows used; File: the two days listed, one opened (76,412
+  rows), a quarter of it (20,196 rows), its .bha fetched whole, a CSV of
+  it made and listed, deleted through the dialog. A day over the cap
+  (`t_s2misc.py`): the dialog and Open thinned. Compatibility
+  (`run_compat3.sh`): this page with a b31c652 receiver and with main
+  b3c405c's - as recorded only, no archives, nothing of protocol 3 sent, a
+  selection and Replay working (b31c652), the legacy logger (main's); the
+  b31c652 page and main's page with the protocol 3 receiver
+  (`t_oldpages3.py`): ALL OK.
 
 ## Storage: what a row costs, what compression gives (the study, 2026-11-25)
 
