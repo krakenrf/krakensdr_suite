@@ -4267,6 +4267,11 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
                 <div class="bh-fh"><span class="sb-sub">On this receiver</span>
                   <button class="btn sm" type="button" title="Refresh the list" onclick="refreshRecordings()"><svg class="ic" aria-hidden="true"><use href="#i-refresh"/></svg></button></div>
                 <div id="rec-list" class="bh-flist"></div>
+                <div class="ctrl-row bh-fbtns">
+                  <button id="rec-replay-btn" class="btn sm" type="button" onclick="replaySelected()" title="Open the selected file here: the graph, the track, bearings, lobes and the heat map of where the transmitter is"><svg class="ic" aria-hidden="true"><use href="#i-replay"/></svg><span>Open</span></button>
+                  <button id="rec-download-btn" class="btn sm" type="button" onclick="downloadSelected()" title="Save the selected file on this computer"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span>Download</span></button>
+                  <button id="rec-delete-btn" class="btn sm danger" type="button" onclick="deleteSelected()" title="Delete the selected file on the receiver"><svg class="ic" aria-hidden="true"><use href="#i-trash"/></svg><span>Delete</span></button>
+                </div>
                 <!-- protocol 3: this receiver's archived recording, a day a file (BRG_ARCH_LIST): Open (all, a VFO,
                      a part of the day), Download (the .bha), a legacy file of it (BRG_ARCH_EXPORT), Delete -->
                 <div id="bh-farch" hidden>
@@ -4280,11 +4285,6 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
                     <button id="bh-a-del" class="btn sm danger" type="button" onclick="bhArchDelete()" title="Delete the selected archived day on the receiver"><svg class="ic" aria-hidden="true"><use href="#i-trash"/></svg><span>Delete</span></button>
                   </div>
                   <div class="dr-note" id="bh-a-x"></div>
-                </div>
-                <div class="ctrl-row bh-fbtns">
-                  <button id="rec-replay-btn" class="btn sm" type="button" onclick="replaySelected()" title="Open the selected file here: the graph, the track, bearings, lobes and the heat map of where the transmitter is"><svg class="ic" aria-hidden="true"><use href="#i-replay"/></svg><span>Open</span></button>
-                  <button id="rec-download-btn" class="btn sm" type="button" onclick="downloadSelected()" title="Save the selected file on this computer"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span>Download</span></button>
-                  <button class="btn sm danger" type="button" onclick="deleteSelected()" title="Delete the selected file on the receiver"><svg class="ic" aria-hidden="true"><use href="#i-trash"/></svg><span>Delete</span></button>
                 </div>
               </div>
               <div class="bh-fcol bh-fpc">
@@ -39843,7 +39843,7 @@ function bhRecLine() {
     if (A && A.err) parts.push('archive error');
     if (A && A.busy) parts.push(`${A.busy === 'rotating' ? 'archiving' : 'deleting'} ${Math.round(+A.pct || 0)} %`);
     parts.push(`${((S.bytes || 0) / 1e6).toFixed(1)}/${S.mb} MB`);
-    if (A && A.mb) parts.push(`archives ${((A.bytes || 0) / 1e6).toFixed(0)}/${A.mb} MB`);
+    if (A && A.mb && A.files > 0) parts.push(`archives ${((A.bytes || 0) / 1e6).toFixed(0)}/${A.mb} MB`);
     parts.push(`every ${+(S.interval_ms / 1000).toFixed(3)} s`);
     if (S.oldest) parts.push('since ' + bhTime((A && A.oldest > 0 ? A.oldest : S.oldest), false, true));
     h = parts.join(' · ');
