@@ -96,7 +96,8 @@ then:
   The bearing sigma as the heat map's: hypot(2, compass 4 | GPS course 1.5
   + 8 / speed | static 1).
 - `bearing_history.sqlite` (cwd, gitignored - `*.sqlite` already was; WAL;
-  `meta` format 2):
+  `meta` format 3 since 2026-11-25 - 2 before; every table's rows carry `k`,
+  the chunk they were written in: "Rotation and archives" below):
   - `secs(t, track, nf, snr, sq, conf, pk, flags, lat, lon, hdg, spd, sig,
     lobe)`, PRIMARY KEY (t, track) WITHOUT ROWID: one row per VFO and
     second WHILE THE VFO IS WATCHED (coherent, DoA on, its MUSIC on, not
@@ -107,12 +108,17 @@ then:
     on (1) / open (2); with frames: conf (u8), pk (centideg), lat / lon
     (1e-7 deg), hdg (centideg), spd (dm/s), sig (decideg) and the lobe =
     the frames' mean lobe, min..max u8, deflated (~20-60 bytes for a clean
-    signal). No row = nobody watched (the page hatches it).
+    signal). No row = nobody watched (the page hatches it). Format 3: + hg,
+    hc, hf (the GPS course, compass, fixed heading of the second's last
+    frame, centideg, NULL = none) and hb (their bits) - "The bearing frames"
+    below.
   - `mins(t, track, nsec, non, nfr, snr, hist)`: per VFO and minute the
     watched / on seconds, frames, max SNR and the confidence-weighted
     bearing histogram of its FRAMES (sum of conf x the frame's lobe
     normalised to 1, i.e. "frames per degree"), u8 = 20 log2(1 + 16 v),
-    deflated. A restart within a minute adds to the stored row.
+    deflated. A restart within a minute adds to the stored row. Format 3:
+    + hraw / hgps / hcmp / hfix (the same histogram relative and from north
+    by each heading source) and ngps / ncmp / nfix.
   - `recs(t, track, vfo, dt, brg, conf, pw, lp, freq, ant, sid, lat, lon,
     hdg, hs, smax, spec)`, PRIMARY KEY (t, track) WITHOUT ROWID: the legacy
     rows, every field of the DOA_value.html / SQLite row as those formats
@@ -140,11 +146,17 @@ then:
     histories (doa-per-talker) can be added with the same key as the heat
     maps' (VFO + talker) - not built. The legacy rows join the track of
     their VFO and frequency like the seconds.
-  - `meta`: format (2), recs_since (the first second with legacy rows: the
+  - `chunks(k, t_lo, t_hi, nsec, bytes, day)` (format 3): one per chunk -
+    its rows' span (s), the distinct seconds written, about its bytes, its
+    UTC day: what the rotation decides by.
+  - `meta`: format (3), recs_since (the first second with legacy rows: the
     file's creation, or when a format-1 file was first opened by this
-    program), trimmed_s (after the size limit deleted: nothing before it is
-    stored), recent (the last 600 seconds written, in recording order:
-    runs "a:b,a:b" - what the size limit never deletes).
+    program), store (its id - its archives name it), k_next, k_done (every
+    chunk up to it has left the store), leg (rows from before format 3 may
+    remain) + leg_step, seq_next (the next archive's seq), lost (something
+    recorded was deleted: trimmed is a claim). From format 2: trimmed_s and
+    recent (the trim rule's; recent becomes the first chunk at the
+    conversion), left as they were.
 - Written by the worker thread in one transaction every 5 s (a second is
   closed 1.5 s after its end; the legacy rows need no closing; the timers
   run on the steady clock - a wall-clock jump stops no flush). Every
@@ -152,9 +164,15 @@ then:
   medium) rolls the transaction back, is the status' `err` ("cannot write
   bearing_history.sqlite: ...", logged once a minute) until the next good
   write, and is the running session's `recording.error`.
-- The size limit (`BRG_HIST_MB`, default 500, 20-100000, persisted) is
-  checked every 60 s against the USED pages ((page_count - freelist_count) x
-  page_size). The rule is `bearing_trim.cpp` (third version, 2026-11-23: the
+- The size limit (`BRG_HIST_MB`, default 500, 20-100000, persisted): since
+  2026-11-25 the oldest data moves into archives when it is reached ("Rotation
+  and archives" below); the trim rule that DELETED it (2026-11-23, its
+  randomized test `t/trim_fuzz.cpp` of the job's scratch) is superseded -
+  kept here as the history of its decisions, which the rotation keeps
+  (recording order, the last 600 s protected, stamps that can't be placed
+  first among the rows of before):
+  The size limit was checked every 60 s against the USED pages ((page_count - freelist_count) x
+  page_size). The rule was `bearing_trim.cpp` (third version, 2026-11-23: the
   first wiped the whole store, the second trusted the newest stored
   timestamp, and one row stamped 10 years ahead made the last 2 h of seconds
   go before days-old minutes and protected itself for good). Timestamps
@@ -207,7 +225,9 @@ then:
 - The wall clock (no RTC on a Pi: it can be behind at boot; NTP / GPS /
   a hand correction move it either way). The store keys everything by it;
   what each use does when it jumps:
-  - The size limit: by recording order (above). After a jump back the
+  - The rotation (since round 3): by recording order - the chunks; no
+    timestamp decides ("Rotation and archives"). Before it, the size limit:
+    by recording order (above). After a jump back the
     data from before it lies in the clock's future and goes first, oldest
     stamp first, the last 600 seconds recorded kept (those since the jump);
     after a jump forward the old data is older than 2 h and goes from its
@@ -244,6 +264,312 @@ then:
 - `BRG_HIST:0`: `frame()` and `music_frame()` return at once and the worker
   only answers queries and exports - the waterfall stops too. Refused while
   a LOG_START session runs (its rows are the store's).
+
+## Rotation and archives (round 3, 2026-11-25)
+
+The user (2026-11-25): "What happens now in live mode if the log file gets
+too large? Does it automatically rotate? We need an easy way to see the
+previously rotated out logs in the interface, in case we want to go back to
+them at a later date". Until then the size limit DELETED the oldest data
+(the trim rule of 2026-11-23, below in "The size limit before round 3").
+Since round 3 it moves it into compressed archives; the archives have limits
+of their own, past which their oldest files are deleted.
+
+- **Recording order: chunks.** The worker writes every row with the CHUNK
+  it is written in (`k`, a number that only grows: a new one every 60 s of
+  writing - the steady clock - and when the rows reach a new UTC day;
+  `chunks(k, t_lo, t_hi, nsec, bytes, day)` keeps each chunk's span, the
+  distinct seconds written, about its bytes, its UTC day). A row written
+  again (the clock went back over its second) gets the new chunk: it is a
+  new recording. No timestamp decides what leaves the store - the order is
+  the order of writing, whatever the clock did. Rows from before format 3
+  have no chunk (k NULL, "legacy") and count as older than every chunk.
+- **Rotation** (`bearing_rotate.cpp`, the archive thread `bhist-arch`,
+  checked every 60 s and at once after a limit change): when the store's
+  used bytes ((page_count - freelist) x page_size) exceed `BRG_HIST_MB`,
+  units leave it, oldest first, until it is under 95 % of the limit (so a
+  rotation moves a sizeable part, about a day of one VFO at the defaults,
+  not a sliver every minute):
+  - a unit = the legacy rows of one UTC day (those stamped later than now +
+    10 min first - they can't be placed in time; then by day), else a run of
+    consecutive chunks of one UTC day - at least one chunk, about what the
+    excess needs, at most 64 MB of the store;
+  - never the newest chunks that hold the last 600 seconds recorded (summed
+    over the chunks, newest first) - the same protection as the trim rule's;
+  - archives on (`BRG_ARCH_MB` > 0): the unit's rows are written into the
+    archive file of its day and that file's transaction is COMMITTED (FULL
+    sync: on the medium) - only then the store deletes them, and moves
+    `k_done` (every chunk up to it has left) or `leg_step` in the same
+    transaction. A crash or power cut between the two leaves the rows in both:
+    at the next start, before anything reads the archives, `recover()`
+    removes from this store's archives every segment the store still holds
+    (chunks past `k_done`, legacy steps past `leg_step`), a file left without
+    segments, and `*.bha.tmp` (a file being made). A crash inside the archive's
+    transaction: SQLite rolls it back (its journal), the store still has the
+    rows. Nothing is in both, nothing in neither;
+  - archives off (`BRG_ARCH_MB:0`): the unit is deleted (the rule before,
+    now in recording order) - not during the grace (below);
+  - the disk: an archive write leaves 100 MB free (`RESERVE`, as an
+    export's); short of it the OLDEST archive files are deleted until there
+    is room (the oldest data first: older than anything in the store), and
+    with none left the unit itself is deleted, not archived; the status' arch
+    err says so. This happens in the grace too: a full disk would otherwise
+    lose the NEWEST rows (the store's writes fail);
+  - an archive that can't be written for another reason (a read-only
+    folder, an I/O error): the rows stay in the store (it goes over its
+    limit, bounded by the disk's reserve, which then applies as above), the
+    error is the status' arch err, the next check tries again.
+- **The archive files** (`bearing_archive/<YYYY-MM-DD>.bha` in the working
+  directory - Docker: `/data/kraken_doa/bearing_archive/`, gitignored): one
+  per UTC day of data. A day that leaves in several units is appended to its
+  file, one SEGMENT per unit, while that file is the newest archive (this
+  store's, of that day, under 256 MB); a new file `<day>_2.bha` only after
+  the clock went back into a day already archived (recording order is kept:
+  a file holds consecutive units), or past 256 MB (every-frame rows of
+  many VFOs). Why the UTC day: the stamps are UTC; a local day is 23 or 25 h
+  twice a year and repeats an hour at the fall-back; receivers in several
+  time zones agree; the page shows the times in local time anyway. Why
+  files per day and not per size: a day is what a user looks for ("last
+  Tuesday's"), the age limit counts days, a day of one VFO at 1 s is a few
+  MB - and a size cap keeps a heavy day's file bounded.
+- **Retention of the archives** (the same pass, after the rotation): the
+  files in recording order (`seq`, given when a file is made: one more
+  than every file there); over `BRG_ARCH_MB` (default 1000 MB, 0 = archives
+  off, 20 - 1,000,000) the oldest files go until the folder is under it;
+  `BRG_ARCH_DAYS` (default 0 = no age limit, 1 - 36500) keeps the files of
+  the newest N DAY LABELS recorded (walked newest first; the first file
+  whose day would be the N+1st and every older one go) - days RECORDED, not
+  calendar days: no clock decides, a receiver off for a month keeps its
+  last N days of data, and a clock that jumps cannot make old data look
+  old. Every file in the folder counts (this store's or not); the victims
+  are always the oldest in seq order.
+- **The deletion grace** (main's decoder-log rule): after a change of
+  `BRG_HIST_MB`, `BRG_ARCH_MB` or `BRG_ARCH_DAYS` from a page or the
+  assistant (not the startup replay), nothing is deleted for 10 minutes
+  after the LAST change (`KRAKEN_LOGRET_GRACE_S` shortens it for tests, the
+  same variable as the logs'): the rotation still archives, the archive
+  limits and the deleting rotation wait (`arch.grace` in the status says
+  until when; `held` in the pass). A mistyped 1 MB deletes nothing before it
+  is corrected. Then a pass runs by itself. Only a full disk deletes
+  earlier (above).
+- **Defaults, why**: `BRG_ARCH_MB` 1000 = twice the store: the disk use by
+  default is at most ~1.5 GB (~5 % of a 32 GB card), measured (below) at
+  ~3-7 MB per VFO and day at 1 s - a few hundred VFO-days; the user asked
+  for rotation instead of deletion, so archives are on. `BRG_ARCH_DAYS` 0:
+  the size bounds the disk; an age limit is for those who must not keep
+  old positions longer than N days.
+- **Properties** (for ANY contents and ANY clock; the randomized test,
+  `t/rot_fuzz.cpp` in the job's scratch, drives `rot::pass` / `recover` on
+  real SQLite stores and archive folders - histories of 50-2000 flushes of
+  1-3 tracks, clocks that jump by hours, days, years and before 1970,
+  stores converted from format 2, random limits, the grace, disk shortage, a
+  read-only archive folder - with a crash injected at a random one of the
+  named points of a rotation (`arch::crash_point`: a block written, the
+  archive's commit before / after, a new file before its rename, the store's
+  delete before / after its commit), then `recover()` as at the next
+  start):
+  - P1 no row is both in the store and in an archive (nor twice in the
+    archives);
+  - P2 no row is in neither unless an allowed deletion removed it, and what
+    was deleted is the oldest in recording order (while archives are on: the
+    rows present are exactly those after some point; with archives turned
+    off the store deletes its oldest while older archives stay - P2b: what
+    left the archives is older than what is in them);
+  - P3 the newest recorded data never leaves the store while older data is
+    in it;
+  - P4 bounded: after a pass that could delete, on a disk with room, the
+    store is under its limit or holds only the protected newest chunks
+    (stated overshoot: the last 600 s recorded - at every frame x 6 VFOs
+    ~48 MB, at 1 s x 12 VFOs ~2 MB - as the trim rule's), and the archives
+    are within their size and day limits;
+  - P5 progress: over the limit with something movable, a pass moves at
+    least one unit (or says why: an error, the grace);
+  - P6 the newest chunks holding the last 600 s recorded never leave;
+  - P7 archives never reordered: in seq order their chunk ranges grow,
+    within a file too;
+  - P8 nothing is deleted in the grace (but for a full disk);
+  - P9 a full disk deletes the oldest data first.
+- **What reads the archives** (seamlessly: the page needs no special case):
+  - the histogram (`BRG_HIST_Q`) - the store's rows and this store's
+    archives' of the span, per second or per minute; the trailer's flags say
+    when rows came from archives (1) or an archive could not be read (2);
+  - the lobe at a time (`BRG_HIST_AT`; `"arch":true`);
+  - exports (files and streams) of a span: the store's rows and the
+    archives' merged in time order (`Merge`: a block is decoded when the
+    merge reaches its first row; at most one block per track open); `&arch=`
+    reads one archive (any store's); `&spans=` keeps the rows of the
+    timeframes;
+  - the archives are opened per question and closed (never held: an
+    archive can be deleted - on Windows not while open).
+  - `trimmed` now means "nothing before this is stored anywhere": once
+    something was deleted (the store with archives off, an archive by its
+    limits or by hand, a full disk; meta `lost`), the oldest second of the
+    store and of this store's archives, never later than the clock.
+- **Listing and managing** (protocol 3, "For the page"): `BRG_ARCH_LIST`
+  (every file: day, span, rows, seconds, its tracks, bytes, what it took in
+  the store, open, ours, ok), `BRG_ARCH_DELETE:<name>` (on the archive
+  thread: never while a rotation writes; refused during a playback),
+  `GET /bearing_archive/<name>` (the file itself, to keep: an SQLite file
+  any tool opens, `tools/bh_archive.py` makes the legacy CSV / SQLite of it
+  without this program), `BRG_ARCH_EXPORT:<name>:<fmt>` (the legacy file
+  made by the receiver, into `doa_recordings/` - then Download / Replay as
+  any recording), `&arch=` (open it as a log in File mode). Delete this
+  frequency's history (`BRG_HIST_DELETE`) now deletes it from this store's
+  archives too (their blocks of that track; a file left empty goes).
+- **Another store's archives**: every archive names its store (meta
+  `store`, a random id made with the store). The Live graph and spans read
+  only this store's archives (a copied-in file or one of a store that was
+  replaced: listed with `ours` false, opened / exported / deleted, never
+  mixed into the graph - its track numbers mean other frequencies). A
+  store made NEW while archives are there (bearing_history.sqlite deleted)
+  continues the newest archive's store: its id, its chunk numbers (k_done =
+  the newest archived chunk, so `recover()` never takes an archived segment
+  for an uncommitted one), its tracks (imported: the same frequency
+  continues its history across the archives).
+- **Migration and downgrade.** A store of format 1 or 2 is converted in
+  place the first time this program opens it: the new columns added
+  (`ALTER TABLE ... ADD COLUMN`, NULL in the old rows - no rewrite of the
+  data), the `chunks` table, meta `format` 3, a store id; its rows stay where
+  they are as legacy rows, except those of its last 600 seconds recorded
+  (the trim rule's `recent`) which become the first chunk (protected as
+  before). Nothing is deleted or rewritten by the upgrade; the first
+  rotation archives the legacy rows day by day. A store of a NEWER format
+  (a later program wrote it) is refused by this one: not opened for
+  writing, nothing deleted, the status says so. An OLDER program (b31c652)
+  opening a format-3 store: its prepared INSERTs name 14 / 7 / 17 columns
+  of tables that now have more - the prepare fails, its open() reports
+  "cannot open bearing_history.sqlite", it records nothing, trims nothing
+  (its trim only runs on an opened store) and exports nothing: safe, no
+  corruption (checked: below). Its own archives are invisible to it.
+
+## Archive format (version 1)
+
+An archive (`bearing_archive/<YYYY-MM-DD>[_<n>].bha`) is an SQLite 3 file
+(rollback journal, `synchronous=FULL`, `auto_vacuum=INCREMENTAL`) - any
+SQLite tool opens it; `tools/bh_archive.py` (Python's standard library only)
+writes its legacy rows as the legacy CSV or SQLite log (`info` / `csv` /
+`sqlite`), so a kept archive is readable without this program.
+
+- `meta(key, value)`: `format` "kraken_doa bearing archive", `version` 1,
+  `about` (a sentence pointing here), `store` (the id of the store that wrote
+  it), `seq` (its place in recording order: one more than every archive
+  there when it was made), `day` (UTC, YYYY-MM-DD), `created` (ISO time).
+- `tracks(id, freq_hz, tid)`, `strs(id, s)`: the store's track ids and
+  station IDs its rows name.
+- `segs(seg, k0, k1, leg, t0, t1, recs, secs, mins, raw, made)`: one per
+  rotation step - the store's chunks k0..k1 (leg 0), or `leg` = the legacy
+  step (rows from before format 3); t0 / t1 its first / last second; rows of
+  each table; `raw` about the bytes they took in the store.
+- `blocks(id, seg, tbl, track, t0, t1, n, codec, data)` + an index on (tbl,
+  track, t0): tbl 1 = per-second rows (`secs`), 2 = legacy DoA rows (`recs`),
+  3 = per-minute rows (`mins`); the rows of ONE track, t ascending (t0 / t1 the
+  first / last row's t: seconds, recs ms), at most 3600 / 4096 / 1440 rows.
+- `data` (codec 1): `u8 tbl, u8 1, varint n, varint length` + the zlib
+  stream (level 6) of the columns, in this order:
+  - an integer column: `u8` 0 (no NULLs) | 1 (a bitmap of the present rows
+    follows, LSB first) | 2 (all NULL); then each present value as a zigzag
+    varint - raw, or the difference from the previous present value (the
+    columns marked "d" below);
+  - a REAL column (bit-exact): a bitmap of the rows whose value differs
+    bitwise from the row before (the first always set), `u8` 4 (every
+    stored value is a float32 exactly) or 8, then the stored values as byte
+    planes (all first bytes, then all second bytes ..., little-endian);
+  - a 360-value matrix: `u8` predictor (0 none, 1 the bin to the left, 2 the
+    same bin of the row before, 3 both: left + (up - up-left)), then n x 360
+    residual bytes (value - prediction, mod 256);
+  - tbl 1: t d, nf, snr, sq, conf, pk d, flags, lat d, lon d, hdg d, spd d,
+    sig, hg d, hc d, hf d, hb (integers; NULL as in the store), then a
+    bitmap of the rows with a lobe and the matrix of their lobes;
+  - tbl 2: t d, vfo d, dt, freq d, ant d, sid d, hs d (integers), brg, conf,
+    pw, lp, lat, lon, hdg, smax (REALs), the matrix of the spectra (the
+    SQLite format's u8 blob);
+  - tbl 3: t d, nsec, non, nfr, snr, ngps, ncmp, nfix (integers), then for
+    hist, hraw, hgps, hcmp, hfix each: a bitmap of the rows that have it and
+    its matrix.
+- Every length and count is checked when read (an archive is a file: a
+  damaged block is refused - its rows are missing from that answer, the
+  histogram's flag 2 says so - never read as other rows). Checked with a
+  randomized round trip (`t/codec_rt.cpp`: blocks of 1-600 rows with noise,
+  jumping lobes, NULLs, NaN / inf / -0.0, int64 extremes, a byte flipped, a
+  block cut short, garbage appended) and on every real store measured (0
+  mismatches).
+- A row depends on the rows before it only inside its block (differences,
+  "up" prediction): a damaged block costs that block (one track, at most an
+  hour of seconds / 4096 rows / a day of minutes), nothing else.
+
+## The bearing frames, receiver side (round 3, 2026-11-25)
+
+The user (2026-11-25): "Can we have an option to switch between the raw
+bearing, and the heading adjusted bearing on the bearing history graph
+(choosing between heading sensor options)?". Until then the store kept ONE
+heading per second (the one the receiver used, `hdg` + the flags) and turned
+the lobes to north by it: a later choice between heading sources was
+impossible.
+
+- **What is kept now** (format 3), per second (`secs`): the lobe as before
+  (as recorded: from north by the heading used, relative without one), the
+  heading used (`hdg`, flags F_NORTH / F_COMPASS / F_STATIC), and what every
+  source said at the second's last frame: `hg` the GPS course, `hc` the
+  compass heading, `hf` the fixed heading (centideg, NULL = that source had
+  nothing), `hb` their bits (1 GPS course present, 2 it passes the heat
+  map's gate - >= 2 m/s, turning <= 8 deg/s -, 4 compass present, 8 fixed
+  present; NULL = a second from before format 3). Per minute (`mins`): the
+  histogram as recorded (`hist`) and the same histogram in the other frames
+  - `hraw` relative (whenever the minute had frames), `hgps` / `hcmp` /
+  `hfix` from north by that source (only when some frame had it; each
+  frame's relative lobe turned by that source's heading of that frame) -
+  with `ngps` / `ncmp` / `nfix` the frames that had it. Cost: the minutes
+  ~0.2 MB per VFO and day more (a second histogram, the others only where
+  a second source exists); the seconds 1-4 bytes.
+- **Where the sources come from**: rdf_mapper's sampler (10 Hz) keeps the
+  station's track (`Fix`): besides the heading `resolve()` gives (the one
+  used: a static location's fixed heading, else gpsd's compass when it
+  sends ATT, else the GPS course), now gpsd's GPS course (`track`, valid
+  while moving) and compass (`ATT heading`) separately, each interpolated to
+  the frame's time like the position. A static location has only its fixed
+  heading (gpsd is not read for it, as before).
+- **Which north**: the GPS course is from TRUE north (gpsd TPV `track`).
+  The compass heading is what gpsd's ATT `heading` reports: a magnetometer
+  gives MAGNETIC north unless the device corrects it itself; nothing in the
+  suite applies a declination (no `declination` / `magvar` anywhere but the
+  ILS plugin's own option for VOR radials) - so north by compass and north
+  by GPS course differ by the local declination (plus the compass' mounting
+  error). The fixed heading is whatever north the user measured it from.
+  The words on the page: "relative bearing" (raw: from the array's front),
+  "bearing from north" by a named heading; never "compass bearing" for a
+  bearing from north.
+- **Where the turning happens**: aggregates in the receiver, single lobes in
+  the page.
+  - The histogram (`BRG_HIST_Q:...:<frame>`): per second the receiver turns
+    each second's lobe (relative = as recorded turned back by `hdg`; by
+    source s = relative turned by s's heading; linear between the 1-degree
+    bins) before it sums; per minute it takes the minute's histogram of that
+    frame. Aggregates can't be turned afterwards (a minute of a turning
+    vehicle mixes headings), hence the receiver; the per-minute histograms
+    per frame keep long spans as fast as before. Cost (x86, measured
+    `t/turn_bench.cpp`): a second's turn 0.95 us (360 interpolations) - the
+    longest per-second histogram (33 h, 120,000 seconds, read from the
+    archives in ~0.25 s) +~0.11 s in another frame; per minute none (another
+    blob); a Pi 4 ~5x.
+  - The lobe at a time (`BRG_HIST_AT`), the live frames: one lobe each, sent
+    as recorded with every heading of its moment (`hdgs`, the frame's
+    trailer); the page turns it (360 values).
+  - A second / minute without the chosen frame's heading contributes
+    nothing in that frame; the trailer's per-row coverage says how much of a
+    row had it, flag 4 that some row lacks it - the page says so instead of
+    guessing.
+- **Old data** (recorded before format 3): relative and as recorded are
+  exact (the lobe turned back by the stored `hdg`: the peak exact to
+  0.01 deg, the shape resampled once more); from north by the source that
+  was USED is the same as as-recorded (exact); by another source: unknown
+  (`hdgs.all` false, coverage 0). Old MINUTES have only the as-recorded
+  histogram: at spans of an hour and more (per-minute rows) only "as
+  recorded" is available for them (coverage 0 in the other frames - zoom
+  in to per-second rows, which are turned).
+- **The legacy rows** (`recs`) keep ONE heading as the capture makes it
+  (`DOA_value.html`'s fields: the GPS one or the compass one, the other 0):
+  the exports stay as the old logger wrote them, to the bit (the reference
+  comparison). The other sources of a row's second are in `secs`.
 
 ## The DoA recording: rows, exports, the legacy session
 
@@ -309,10 +635,12 @@ then:
     there for any site to start).
   - An export never blocks the uWS loop: the command only queues it; the
     route answers from a deferred callback when the file is complete.
-  - A span the size limit deleted: `trimmed` (`meta` trimmed_s) - an export
-    with no rows whose span ends before it says "no longer stored: the size
-    limit deleted the history before <time>" (HTTP 410); a span reaching
-    into it gives the rows still there (`first` = the first row's second).
+  - A span the limits deleted: `trimmed` (since round 3: nothing before it in
+    the store or the archives) - an export with no rows whose span ends
+    before it says "no longer stored: the limits deleted the history before
+    <time>" (HTTP 410); a span reaching into it gives the rows still there
+    (`first` = the first row's second). A span the store rotated out is read
+    from the archives (round 3): no 410 for it.
 - The legacy session (`DoaLogger`, now only the LOG_* commands' state;
   `bhist::session_*`). Every queued legacy row gets a number (`g_rec_seq`,
   given under the queue's lock, so in queue order); a session is the rows
@@ -395,6 +723,12 @@ then:
   the answer is deferred onto the loop and sent if the page (a serial per
   socket, `g_bh_pages`) is still there. Layouts: NATIVE_APP_API.md 5.5.
   Unchanged by the 2026-11-22 rework.
+- Round 3 (protocol 3): `BRG_ARCH_MB:`, `BRG_ARCH_DAYS:` (persisted, in the
+  schema after BRG_HIST_MB:), `BRG_ARCH_LIST`, `BRG_ARCH_DELETE:`,
+  `BRG_ARCH_EXPORT:` (query commands: not echoed, not saved - answered by
+  `{"brg_arch":..}` and the status' `arch.last`), the `<frame>` field of
+  `BRG_HIST_Q` / `BRG_HIST_AT`, the route `GET /bearing_archive/<name>` and
+  the export route's `arch=` / `spans=` - "For the page", Protocol 3.
 - Route: `GET /bearing_history/export?t0=<s>&t1=<s>&track=<id|-1>&fmt=<csv|sqlite>`
   with the header `X-Kraken-Export: 1` (Host / Origin checks, the API token
   as `/recordings/`), answers below.
@@ -570,7 +904,7 @@ frame, i.e. the relative bearing).
   this store's or not), `oldest` / `newest` the first / last second in this
   store's archives (0 = none), `ver` (a number that changes whenever the
   list changes: ask `BRG_ARCH_LIST` then), `busy` ("" | "rotating" |
-  "deleting" | "converting"), `pct` (of the running step, 0-100), `grace`
+  "deleting"), `pct` (of the running step, 0-100), `grace`
   (0, or until when deletions wait: 10 min after the last change of a
   limit - a mistyped number deletes nothing for 10 min; the page can say
   "the new limit deletes at hh:mm"), `err` (the last rotation / archive
@@ -1446,8 +1780,141 @@ you must use spans against it).
   only for an older receiver (`#dr-legacy`, shown when six system_status
   messages came without a new-style `brg_hist`).
 
+## Storage: what a row costs, what compression gives (the study, 2026-11-25)
+
+The user (2026-11-25): "Investigate if it's possible to compress our sqlite
+logs so that we can log for longer without blowing up disk space. What
+happens now in live mode if the log file gets too large? Does it
+automatically rotate?" Measured before anything was built (R7 of round 3).
+
+**What happened at the limit until round 3 (b31c652): it did NOT rotate - it
+deleted.** Every 60 s the store compared its used bytes (pages in use, not
+the file's size) with `BRG_HIST_MB` (default 500 MB). Over it, it deleted,
+until under it: rows stamped more than 10 min in the clock's future first;
+then seconds and legacy rows more than 2 h older than the newest second,
+oldest first, an hour at a time; then minutes older than the oldest second
+left (the long-span graph reached further back than the per-second detail);
+then everything, oldest first. Never the last 600 seconds recorded. SQLite
+reused the freed pages: the file stayed at about the limit. What was
+deleted was gone - no archive, no file. The page showed "Stored X of
+500 MB"; an export of a deleted span answered 410 "no longer stored: the
+size limit deleted the history before <time>" (`trimmed`).
+
+**Data**: stores recorded through the real pipeline by the receiver of
+b31c652 (TEST build, the fake heimdall, every MUSIC frame, 7 min each -
+`t/rec_scenes.sh`, the job's scratch): a clean signal (static, one source),
+MUSIC on noise (no signal: the hardest case), squelch-gated bursts (15 s of
+every 60, the FFT squelch on), a drive (GPS course), a drive with a compass,
+and a REAL off-air recording: heimdall's 8091 packets of a 5-channel
+KrakenSDR capture of the 522 MHz DVB-T multiplex (300 s, the IQ library's
+`dvbt/external__krakensdr_pr_s8_20261030_1230`), replayed into the receiver
+at the real rate - real MUSIC spectra of a real transmitter. Rows at 0.1 s
+and 1 s were taken from the every-frame rows by the store's pacing rule.
+The fake heimdall's scenes were first recorded with its 48 cached noise
+buffers, which repeat exactly every 48 packets - a compressor finds that
+(2.7 bytes a spectrum): it was changed to roll every buffer by a random
+offset per packet (a fresh realisation each time). Real spectra also from
+real logs (two drives of 2021 / 2023: `redoubt16sept.csv`, `280723-gsm.csv`)
+and the user's own store (FM broadcast, 1290 seconds).
+Scripts: `t/measure.py` (the store by part, dbstat + the record format; the
+candidate encodings), `t/arch_bench.cpp` (the archive format, the real code:
+a store rotated out wholesale and read back), `t/measure_codecs.py` (zlib /
+lzma / bzip2), `t/measure_csv.py` (real logs). Outputs `meas/` of the
+job's scratch.
+
+**What a row costs today (the store, b31c652)** - the real DVB-T recording,
+per legacy row (`recs`; dbstat + the record format; the others alike):
+
+| part | bytes | why |
+|---|---|---|
+| the spectrum (`spec`) | 184 (real) / 100 (clean) / 120 (noise) | 360 u8 (the SQLite format's blob), neighbour differences deflated ALONE (one row: no context for deflate) |
+| 8 REALs (brg, conf, pw, lp, lat, lon, hdg, smax) | 64 | SQLite stores every REAL in 8 bytes; four of them are float32 values, lat / lon / hdg repeat at a static station |
+| t, track, vfo, dt, freq, ant, sid, hs | ~11 | varints |
+| the record header | 19 | a byte per column + the blob's length |
+| B-tree cell + pages (WITHOUT ROWID, (t, track) key) | x1.14 | cell pointers, the unused tail of pages filled in key order |
+| **a row in the file** | **~315 (real) / ~220 (clean)** | |
+
+The per-second row (`secs`): the mean lobe 132 B (real; 19 B clean - a
+steady signal; noise-like seconds are kept in 16 levels since round 1: 117 B)
++ 19 B of fields + overhead = 184 B (real), 68 B (clean). The minutes: ~512 B
+a minute (its histogram deflated) = 0.74 MB per VFO and day. The index: none
+besides the keys.
+
+**Per VFO and day** (MB; rows at the interval; the squelch scene has rows
+26 % of the time; "days" = days of one VFO in 500 MB):
+
+| scene | interval | the store today | days / 500 MB | archive (built) | days / 500 MB | ratio |
+|---|---|---|---|---|---|---|
+| real (DVB-T) | 1 s | 41.9 | 12 | 12.7 | 39 | 3.3x |
+| real | 0.1 s | 255 | 2.0 | 75.5 | 6.6 | 3.4x |
+| real | every frame | 1735 | 0.29 | 464 | 1.1 | 3.7x |
+| noise | 1 s | 35.3 | 14 | 12.9 | 39 | 2.7x |
+| noise | every frame | 1388 | 0.36 | 627 | 0.8 | 2.2x |
+| drive + compass | 1 s | 33.6 | 15 | 11.0 | 45 | 3.1x |
+| clean (synthetic, steady) | 1 s | 21.8 | 23 | 3.4 | 147 | 6.4x |
+| squelch bursts | 1 s | 9.9 | 50 | 1.8 | 285 | 5.6x |
+
+(The user's own store: 1290 FM-broadcast seconds: 130 B a second in the
+store, 11 B in the archive.) The default 500 MB store + the default 1000 MB
+archive hold, for one VFO at 1 s: ~12 days in the store + ~78 days archived
+(real), ~23 + ~290 (a clean steady signal).
+
+**The candidates, measured on the same data** (bytes per row; real / noise
+/ clean; `t/measure.py`, `t/measure_codecs.py`, `t/arch_bench.cpp`):
+
+| candidate | spectrum | scalars | what is lost | CPU (x86) |
+|---|---|---|---|---|
+| today: a row alone, neighbour differences deflated | 184 / 120 / 100 | 93 | - | - |
+| **block of a track's rows (<= 4096), columnar, deflate 6 - BUILT** | 78 / 99 / 35 | 14-16 | nothing (every value to the bit, checked: 0 mismatches over 120,000 rows) | write 8-30 us a row, read 0.7-1.8 us |
+| the same, deflate 9 | 75 / 92 / 31 | | | write 16-325 us a row (13x on real spectra for 4-7 %) |
+| temporal prediction (the same bin of the row before: PNG "up", "average", "Paeth"-like) | 96-210 | | | worse than the neighbour bin at every interval: the spectra are smooth in bearing, not steady in time (at 1 s of real data "up" 38 B for the lobes vs 23 "sub") |
+| an adaptive entropy coder (order-1 context on the residuals; an estimate of what an arithmetic coder of our own would reach) | 70 / 103 / 34 | | | 7 % better than deflate on real spectra, worse on the others: deflate's matches across rows win - not worth a codec of our own |
+| bzip2 -9 on the same blocks | 45 / 57 / 9 | | | write 18 us, but READ 9.4 us a row (12x zlib) |
+| xz / lzma -9e | 48 / 63 / 12 | | | write 180-230 us, read 2.6 us |
+| coarser spectrum: 6 / 5 / 4 bits (1 s) | 70 / 56 / 43 (real), 17 / 15 / 7 (clean) | | per bin up to half a step: 0.03 / 0.07 / 0.15 dB (real: a small smax), 0.8 / 1.8 / 3.9 dB (clean); the peak bin unmoved for a clean lobe (median 0.5 deg real; up to 93 deg only where the spectrum is flat and its maximum anywhere) | - |
+| coarser rows for old data: the minutes only | 0.06-0.3 MB per VFO and day (40-100 B a minute) | | every row and every second (no replay, no lobe at a time, no export) | - |
+
+**Decisions.**
+- Built: the archive's block format with zlib at level 6 (rows of a track
+  in blocks, columnar: integers as varint differences, the REALs bit-exact
+  as float32 where every value of the block is one, a value that repeats
+  stored once, byte planes; the 360-value matrices with the predictor that
+  packs a sample best - the neighbour bin almost always). 2.7-6.4x smaller
+  than the store, nothing lost: every legacy export of archived rows is the
+  same file as before the rotation (checked byte for byte).
+- Not built: a second codec. bzip2 would make the archives 1.3-1.7x smaller
+  again and costs: a new library linked everywhere (libbz2: Debian's
+  libbz2-dev at build - its runtime is essential, always installed;
+  Windows: MSYS2's static libbz2.a; macOS: the system's libbz2; the licence
+  - bzip2's BSD-style - into THIRD_PARTY_NOTICES and
+  `scripts/collect-licenses.sh`; Docker's build stage) - and 12x slower
+  reads, which the Live graph pays at every question into an archive (a
+  33 h per-second span on a Pi: ~6 s instead of ~0.5 s). xz is smaller
+  than zlib but slower both ways than bzip2. The block's codec byte
+  (`CODEC` 1) leaves room for one later (an archive of codec 1 stays
+  readable); a "recompress archives older than N days with bzip2" tier is
+  the natural place if more history is wanted.
+- Not built: a tighter row in the live store (float32 REALs as integers,
+  repeats dropped): ~15 % of the store for a format change of every table;
+  the store's job is the recent days, the archives keep the rest.
+- Not built: coarser quantisation (6 bits: 70 B against 75 for the real
+  spectra at 1 s - ~7 % - for a stated 0.03 dB there, 0.8 dB on a clean
+  lobe) - the exports would no longer be the logger's files.
+- Offered for later, not built: the minutes-only tier ("then keep only
+  per-minute summaries for N more days"): ~50-100x smaller than an archive,
+  the graph's long spans keep working, nothing else does.
+- CPU on a Pi 4 (estimate: deflate ~4-6x slower than this x86 per core):
+  archiving a day of one VFO at 1 s (172,800 rows and seconds) ~5 s x86 /
+  ~25 s Pi; at every frame (6.4 M rows) ~3 min x86 / ~15 min Pi - on the
+  archive thread, once a day; reading: 1.5 us a row x86 / ~8 us Pi.
+
+
 ## Cost
 
+- Storage since round 3: the study above ("Storage: what a row costs") - the
+  store at 1 s ~22-42 MB per VFO and day, its archives ~2-13 MB; the
+  numbers below are round 2's, measured on the fake heimdall's repeating
+  buffers (optimistic for the lobes).
 - Storage per VFO and day (measured row sizes, x86 build): the per-second
   history - a clean signal every second ~7.5 MB (lobe ~35 bytes deflated,
   ~135 bytes a row with the key and the minute rows); MUSIC on noise (squelch

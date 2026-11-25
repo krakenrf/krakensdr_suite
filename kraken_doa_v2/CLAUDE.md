@@ -242,7 +242,7 @@ the job's scratch directory (not committed). The established setup:
 | Incident map (pager addresses) | `incident-map.md` |
 | Mobile direction finding; log replay (its engine, formats, drawings on the map; its controls are in the Bearings window) | `mobile-df.md`, `log-replay.md` |
 | Drive mode (the map full-window, one big bearing, big buttons, Day / Night, wake lock) | `drive-mode.md` |
-| Bearing history = the DoA recording (the rail's Bearings, the DoA Recording box): the bearing waterfall, the long-term histogram as the timeline (scrub, the replay's playhead), its store, the DoA rows at the row interval, exports (files, the replay's download), the LOG_* commands; the Bearings window as every replay's home (its controls under the graph, the graph showing and seeking the replay) | `bearing-history.md` |
+| Bearing history = the DoA recording (the rail's Bearings, the DoA Recording box): the bearing waterfall, the long-term histogram as the timeline (scrub, the replay's playhead), its store, the DoA rows at the row interval, exports (files, the replay's download), the LOG_* commands; the rotation into compressed archives (`bearing_archive/`, their limits, the format, `tools/bh_archive.py`) and the bearing frames (relative / from north by each heading source); the Bearings window as every replay's home (its controls under the graph, the graph showing and seeking the replay) | `bearing-history.md` |
 | Range from signal strength (level -> dBm, calibration, the sweep, the posterior); a VFO's level on mouseover | `range.md` |
 | Array calibration from ADS-B (experimental) | `array-calibration.md` |
 | Debug playback | `debug-playback.md` |
