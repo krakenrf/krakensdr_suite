@@ -152,11 +152,17 @@ bool take_arch_changed();
 // only when it changed), then every page sent the list (take_arch_changed); false: not
 // running - the caller sends arch_list_message() itself
 bool arch_list_request();
-// BRG_ARCH_DELETE:<name> / BRG_ARCH_EXPORT:<name>:<fmt>[:<file>]: queued; the
-// answer (or refusal) in the status' arch.last
+// BRG_ARCH_DELETE:<name|day> / BRG_ARCH_EXPORT:<name|day>:<fmt>[:<file>]: queued; the
+// answer (or refusal) in the status' arch.last (a day: "<YYYY-MM-DD>@<store id>"; its
+// delete takes every part or none)
 void arch_command(const std::string& cmd);
 // an archive file's path for the download route ("" = no such archive)
 std::string arch_path(const std::string& name);
+// a day of one store, "<YYYY-MM-DD>@<store id>" (the list's `dayref` / days[].ref): true + its parts
+bool parse_day_ref(const std::string& ref, std::string* day, std::string* store);
+// what an archive reference names in the published list: a file name -> that file; a day
+// reference -> the day's files in recording order (part 1 first); empty: nothing listed
+std::vector<std::string> arch_names(const std::string& ref);
 // GET /bearing_archive/<name>: a consistent copy of the archive into a temporary
 // file (doa_recordings/bhx-arch-*.tmp, the caller removes it), made on the archive
 // thread - never of a file in the middle of a write. done(200, path) or done(code,
@@ -191,7 +197,8 @@ struct Span {
     int64_t track = -1;                    // a track's rows; -1 = every track (every VFO)
     DoaFormat fmt = DoaFormat::CSV;
     int64_t max_rows = 0;                  // a stream (the replay): at most ~this many - one row of each k (0: all)
-    std::string arch;                      // only this archive file's rows ("" = the store and this store's archives)
+    std::string arch;                      // only this archive file's rows, or a day's ("<day>@<store>": every part, rows once in
+                                           // recording order) ("" = the store and this store's archives)
     std::vector<std::pair<int64_t, int64_t>> spans;   // only rows inside these [a, b) ms (empty: all of [t0, t1))
 };
 // parse "<a>-<b>,<a>-<b>" (epoch s, decimals allowed; <= 64) into sp->spans; false + *err

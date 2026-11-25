@@ -9,10 +9,18 @@ tool needs only the Python standard library (sqlite3, zlib).
   bh_archive.py info <file.bha>                     what it holds (days, tracks, rows)
   bh_archive.py csv <file.bha> <out.csv> [track]    the DoA rows as the legacy CSV (DOA_value.html lines)
   bh_archive.py sqlite <file.bha> <out.sqlite> [track]   ... as the legacy SQLite log (entries + meta)
+
+  A day is often several files (a file stops taking rows at 4 % of the archive limit:
+  <day>.bha, <day>_2.bha, ...). Read them together - the rows once, in recording order:
+  bh_archive.py info|csv|sqlite -o <out> [--track N] [--day YYYY-MM-DD] [--of STORE] <file.bha|folder> ...
+                                                    every file given and every *.bha of a folder given;
+                                                    --day: only that day's files, --of: only that store's
+                                                    (the list's "store"); files of two stores are never
+                                                    mixed (it stops and names them: give --of)
   options: --store <bearing_history.sqlite>         leave out the segments that store still holds
                                                     (a rotation that was cut off between the archive's
                                                     write and the store's delete: the receiver removes
-                                                    them at its next start)
+                                                    them at its next start) - in that store's files only
 
 The legacy formats are the KrakenSDR Android app's and the receiver's own DoA
 log files: the page's replay (File mode) opens them. Every field is the
@@ -29,6 +37,7 @@ memory, not the file's rows.
 import heapq
 import itertools
 import operator
+import os
 import sqlite3
 import struct
 import sys
@@ -218,18 +227,94 @@ def csv_line(L):
                L['compass_heading'], L['sensor'], spec))
 
 
+def opt(a, name, has_value=True):
+    """remove --name [value] from a; its value (True for a flag) or None"""
+    if name not in a:
+        return None
+    i = a.index(name)
+    if not has_value:
+        del a[i]
+        return True
+    if i + 1 >= len(a):
+        raise SystemExit('%s needs a value' % name)
+    v = a[i + 1]
+    del a[i:i + 2]
+    return v
+
+
+def open_archive(path):
+    db = sqlite3.connect('file:%s?mode=ro' % path, uri=True)
+    meta = dict(db.execute('SELECT key, value FROM meta'))
+    if meta.get('format') != 'kraken_doa bearing archive' or meta.get('version') != '1':
+        db.close()
+        return None, meta
+    return db, meta
+
+
+def select(inputs, day, store):
+    """the archives given (files, folders' *.bha), of that day / store, in recording order (seq); [(path, db, meta)]"""
+    paths = []
+    for x in inputs:
+        if os.path.isdir(x):
+            paths += sorted(os.path.join(x, f) for f in os.listdir(x) if f.endswith('.bha'))
+        else:
+            paths.append(x)
+    out = []
+    for p in paths:
+        db, meta = open_archive(p)
+        if db is None:
+            raise SystemExit('not a version-1 bearing archive: %s (%r)' % (p, meta.get('format')))
+        if (day and meta.get('day') != day) or (store and meta.get('store') != store):
+            db.close()
+            continue
+        out.append((p, db, meta))
+    stores = sorted({m.get('store', '') for _, _, m in out})
+    if len(stores) > 1:
+        raise SystemExit('files of %d stores (%s): give --of <store> - a day of one store at a time' % (len(stores), ', '.join(stores)))
+    if not out:
+        raise SystemExit('no archive matches')
+    out.sort(key=lambda x: int(x[2].get('seq', 0)))
+    return out
+
+
+def all_rows(files, track, held, held_store):
+    """the rows of several files of one store merged in (t, track) order - each row once (a segment is in one file)"""
+    its = [rows(db, track, held if held is not None and meta.get('store') == held_store else None) for _, db, meta in files]
+    return heapq.merge(*its, key=lambda x: (x['t'], x['track']))
+
+
 def main(a):
-    held = None
+    a = list(a)
+    held, held_store = None, None
     if '--store' in a:
         i = a.index('--store')
         st = sqlite3.connect('file:%s?mode=ro' % a[i + 1], uri=True)
-        m = dict(st.execute("SELECT key, value FROM meta WHERE key IN ('k_done', 'leg_step')"))
+        m = dict(st.execute("SELECT key, value FROM meta WHERE key IN ('k_done', 'leg_step', 'store')"))
         held = (int(m.get('k_done', 0)), int(m.get('leg_step', 0)))
+        held_store = m.get('store')
         st.close()
         a = a[:i] + a[i + 2:]
     if len(a) < 2 or a[0] not in ('info', 'csv', 'sqlite'):
         print(__doc__)
         return 2
+    out_path = opt(a, '-o')
+    if out_path is not None or a[0] == 'info' and (len(a) > 2 or os.path.isdir(a[1]) or '--day' in a or '--of' in a):
+        # several files / a folder / a day
+        tr = opt(a, '--track')
+        track = int(tr) if tr is not None else None
+        day, store = opt(a, '--day'), opt(a, '--of')
+        files = select(a[1:], day, store)
+        if a[0] == 'info':
+            tot = 0
+            for p, db, meta in files:
+                n = db.execute('SELECT COALESCE(SUM(n), 0) FROM blocks WHERE tbl = 2').fetchone()[0]
+                tot += n
+                print('%s: day %s, seq %s, store %s, %d rows' % (os.path.basename(p), meta.get('day'), meta.get('seq'), meta.get('store'), n))
+            print('%d file(s), %d rows' % (len(files), tot))
+            return 0
+        if out_path is None:
+            raise SystemExit('-o <out> needed')
+        return write(a[0], out_path, all_rows(files, track, held, held_store), files[0][2])
     db = sqlite3.connect('file:%s?mode=ro' % a[1], uri=True)
     meta = dict(db.execute('SELECT key, value FROM meta'))
     if meta.get('format') != 'kraken_doa bearing archive' or meta.get('version') != '1':
@@ -243,14 +328,18 @@ def main(a):
         for tid, fr, n in db.execute('SELECT b.track, t.freq_hz, SUM(b.n) FROM blocks b LEFT JOIN tracks t ON t.id = b.track WHERE b.tbl = 2 GROUP BY b.track'):
             print('  track %d: %.4f MHz, %d rows' % (tid, (fr or 0) / 1e6, n))
         return 0
+    return write(a[0], a[2], rows(db, track, held if held is not None and meta.get('store') == held_store else None), meta)
+
+
+def write(kind, path, it, meta):
     n = 0
-    if a[0] == 'csv':
-        with open(a[2], 'w', newline='') as f:
-            for x in rows(db, track, held):
+    if kind == 'csv':
+        with open(path, 'w', newline='') as f:
+            for x in it:
                 f.write(csv_line(legacy(x)))
                 n += 1
     else:
-        out = sqlite3.connect(a[2])
+        out = sqlite3.connect(path)
         out.executescript(
             'CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);'
             'CREATE TABLE IF NOT EXISTS entries(id INTEGER PRIMARY KEY, ts_ms INTEGER NOT NULL, decimator_id INTEGER, bearing_deg REAL,'
@@ -263,7 +352,7 @@ def main(a):
                ' gps_heading, compass_heading, heading_sensor, spectrum, spectrum_len, spec_min_db, spec_max_db)'
                ' VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
         batch = []
-        for x in rows(db, track, held):
+        for x in it:
             L = legacy(x)
             batch.append((L['ts_ms'], L['vfo'], L['bearing'], L['conf'], L['power_db'], L['freq'], L['antenna'], L['station'], L['lat'],
                           L['lon'], L['gps_heading'], L['compass_heading'], L['sensor'], L['spec'], NB, 0.0, L['smax']))
