@@ -85,6 +85,7 @@ int64_t bhist_test_now_ms();
 int64_t bhist_test_steady_ms();
 int64_t now_ms() { return bhist_test_now_ms(); }
 int64_t steady_ms() { return bhist_test_steady_ms(); }
+std::function<void(rot::Params&)> g_test_params;
 #else
 int64_t now_ms() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -2595,7 +2596,7 @@ void update_trimmed(sqlite3* ro) {
 // One pass of the rotation and the archives' retention (bearing_rotate.hpp) as the
 // archive thread runs it: ro = its read-only connection to the store; call runs
 // a function on the worker thread and waits for it (false: the worker stops)
-void arch_pass(sqlite3* ro, const std::string& dir, bool deletions, const std::function<bool(std::function<void()>)>& call) {
+rot::Result arch_pass(sqlite3* ro, const std::string& dir, bool deletions, const std::function<bool(std::function<void()>)>& call) {
     rot::Params p;
     p.live_limit = g_mb.load() * 1e6;
     p.arch_limit = g_arch_mb.load() * 1e6;
@@ -2629,6 +2630,9 @@ void arch_pass(sqlite3* ro, const std::string& dir, bool deletions, const std::f
     };
     p.progress = [](const char* what, double pct) { arch_status(what, pct); };
     p.stop = &g_stop;
+#ifdef BHIST_TEST
+    if (g_test_params) g_test_params(p);   // (the test's disk)
+#endif
     const rot::Result r = rot::pass(ro, dir, p);
     arch_status("", 0);
     if (r.archived || r.deleted)
@@ -2653,6 +2657,7 @@ void arch_pass(sqlite3* ro, const std::string& dir, bool deletions, const std::f
         err_logged = steady_ms();
         std::cerr << "Bearing history: " << r.err << std::endl;
     }
+    return r;
 }
 
 void arch_main() {
