@@ -1749,6 +1749,7 @@ struct Merge {
                 if (adopt && (s.k_done != seen.k_done || s.leg_step != seen.leg_step)) {
                     adopt(seen, s, ct0, ctr0);
                     seen = s;
+                    if (err) return false;   // (an archive could not be read: not "no rows")
                 }
                 if (n == 0) ldone = true;
             }
@@ -2422,11 +2423,16 @@ bool job_step() {
         auto blocks_of = [jj = j](int tbl, int64_t lo, int64_t hi, const Seen& from, const Seen* to, int64_t at, int64_t atr, auto* m) {
             std::vector<typename std::remove_pointer_t<decltype(m)>::B> bs;
             for (size_t i = 0; i < jj->finfo.size(); i++) {
+                // a file that can't be read now, or was deleted meanwhile (another of that name
+                // since): the export fails - its rows are not "none"
                 arch::File af;
-                if (!af.open(arch::dir_path() + "/" + jj->files[i], true, nullptr)) continue;   // (gone meanwhile: the read of its block says so)
-                if (std::atoll(af.meta("seq").c_str()) != jj->fseq[i]) continue;              // (made again under that name: another file)
                 std::vector<arch::File::Block> bl;
-                af.blocks(tbl, jj->sp.track, lo, hi, &bl);
+                if (!af.open(arch::dir_path() + "/" + jj->files[i], true, nullptr) || std::atoll(af.meta("seq").c_str()) != jj->fseq[i] ||
+                    !af.blocks(tbl, jj->sp.track, lo, hi, &bl)) {
+                    m->err = true;
+                    m->errmsg = "the archive " + jj->files[i] + " could not be read (or was deleted meanwhile)";
+                    return;
+                }
                 for (const auto& b : bl) {
                     const bool now = to ? to->ok(jj->finfo[i], b) : from.ok(jj->finfo[i], b);
                     if (!now || (to && from.ok(jj->finfo[i], b))) continue;
@@ -2480,6 +2486,7 @@ bool job_step() {
             return true;
         };
         if (s_hi2 > s_lo) blocks_of(arch::T_SECS, s_lo, s_hi2 - 1, seen, nullptr, INT64_MIN, INT64_MIN, j->ms.get());
+        if (j->ms->err) return done(500, "read error: " + j->ms->errmsg);
         j->mr = std::make_unique<Merge<arch::RecRow>>();
         j->mr->lo = j->sp.t0_ms;
         j->mr->hi = j->sp.t1_ms - 1;
@@ -2492,19 +2499,30 @@ bool job_step() {
         if (store) j->mr->live = [jj = j](int64_t* ct, int64_t* ctr, std::vector<arch::RecRow>* out, Seen* s) { return g_rd.recs_page(jj->sp.track, jj->sp.t1_ms - 1, ct, ctr, out, s); };
         j->mr->decode = [](const Merge<arch::RecRow>::B& b, const std::string& d, std::vector<arch::RecRow>* out) { return arch::decode_recs(d.data(), d.size(), b.track, out); };
         blocks_of(arch::T_RECS, j->sp.t0_ms, j->sp.t1_ms - 1, seen, nullptr, INT64_MIN, INT64_MIN, j->mr.get());
+        if (j->mr->err) return done(500, "read error: " + j->mr->errmsg);
         if (store) {
             // a rotation step during the export: the segments that left the store since the
             // last page - from their archive (a new file of this store joins the list)
             auto refresh = [jj = j](const Seen& s) {
-                for (const auto& f : rot::store_files(s.store))
+                bool unreadable = false;
+                for (const auto& f : rot::store_files(s.store, &unreadable))
                     if (!jj->has_file(f)) jj->add_file(f, s);
+                return !unreadable;
             };
             j->ms->adopt = [jj = j, blocks_of, refresh, s_lo, s_hi2](const Seen& from, const Seen& to, int64_t ct, int64_t ctr) {
-                refresh(to);
+                if (!refresh(to)) {
+                    jj->ms->err = true;
+                    jj->ms->errmsg = "an archive could not be read";
+                    return;
+                }
                 if (s_hi2 > s_lo) blocks_of(arch::T_SECS, s_lo, s_hi2 - 1, from, &to, ct, ctr, jj->ms.get());
             };
             j->mr->adopt = [jj = j, blocks_of, refresh](const Seen& from, const Seen& to, int64_t ct, int64_t ctr) {
-                refresh(to);
+                if (!refresh(to)) {
+                    jj->mr->err = true;
+                    jj->mr->errmsg = "an archive could not be read";
+                    return;
+                }
                 blocks_of(arch::T_RECS, jj->sp.t0_ms, jj->sp.t1_ms - 1, from, &to, ct, ctr, jj->mr.get());
             };
         }
