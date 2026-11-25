@@ -290,8 +290,10 @@ of their own, past which their oldest files are deleted.
   units leave it, oldest first, until it is under 95 % of the limit (so a
   rotation moves a sizeable part, about a day of one VFO at the defaults,
   not a sliver every minute):
-  - a unit = the legacy rows of one UTC day (those stamped later than now +
-    10 min first - they can't be placed in time; then by day), else a run of
+  - a unit = legacy rows of one UTC day, from the oldest on, as far into
+    the day as the excess needs (spans doubling from 10 min) - those
+    stamped later than now + 10 min first (they can't be placed in time),
+    then by day -, else a run of
     consecutive chunks of one UTC day - at least one chunk, about what the
     excess needs, at most 64 MB of the store;
   - never the newest chunks that hold the last 600 seconds recorded (summed

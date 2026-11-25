@@ -15,10 +15,11 @@
 //
 // Rotation, when the store's used bytes exceed its limit, until they are
 // under TARGET x the limit:
-//   - a UNIT leaves the store at a time, oldest first: the legacy rows of one
-//     UTC day (those stamped in the clock's future first - they can't be
-//     placed), then runs of consecutive chunks of one UTC day (at most what
-//     the excess needs, at least one chunk, at most UNIT_MAX bytes);
+//   - a UNIT leaves the store at a time, oldest first: legacy rows of one
+//     UTC day from its oldest on, as far as the excess needs (those stamped
+//     in the clock's future first - they can't be placed), then runs of
+//     consecutive chunks of one UTC day (at most what the excess needs, at
+//     least one chunk, at most UNIT_MAX bytes);
 //   - never the newest chunks that hold the last PROTECT_S seconds recorded;
 //   - a unit is ARCHIVED (written into the archive file of its day, committed
 //     durably, THEN deleted from the store with k_done / leg_step moved in the

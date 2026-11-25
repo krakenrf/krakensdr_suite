@@ -219,20 +219,25 @@ bool next_unit(sqlite3* db, double used, double target, int64_t now_s, Unit* u, 
         if (fmin != LLONG_MAX || pmin != LLONG_MAX) {
             u->legacy = true;
             u->k0 = u->k1 = 0;
-            if (fmin != LLONG_MAX) {
-                u->lo = fut + 1;
-                u->hi = LLONG_MAX / 1000 - 1;
-                u->day = fdiv(fmin, 86400);
-            } else {
-                u->day = fdiv(pmin, 86400);
-                u->lo = u->day * 86400;
-                u->hi = std::min(u->lo + 86399, fut);
-            }
+            // the oldest UTC day of the class (stamps the clock can't place first),
+            // from its first row on - as far into the day as the excess needs
+            // (spans doubling from 10 min), at most UNIT_MAX: a converted store's
+            // day can be far more than one step should move
+            const int64_t first = fmin != LLONG_MAX ? fmin : pmin;
+            u->day = fdiv(first, 86400);
+            const int64_t lo = fmin != LLONG_MAX ? std::max(fut + 1, u->day * 86400) : u->day * 86400;
+            const int64_t day_end = fmin != LLONG_MAX ? u->day * 86400 + 86399 : std::min(u->day * 86400 + 86399, fut);
+            u->lo = lo;
             double est = 0;
-            for (const char* tb : {"secs", "mins", "recs"}) {
-                const bool recs = tb[0] == 'r';
-                est += (recs ? 200.0 : tb[0] == 's' ? 110.0 : 300.0) *
-                       static_cast<double>(scalar(db, std::string("SELECT COUNT(*) FROM ") + tb + " WHERE" + unit_where(*u, recs), 0));
+            for (int64_t span = 600;; span *= 2) {
+                u->hi = std::min(day_end, first + span - 1);
+                est = 0;
+                for (const char* tb : {"secs", "mins", "recs"}) {
+                    const bool recs = tb[0] == 'r';
+                    est += (recs ? 200.0 : tb[0] == 's' ? 110.0 : 300.0) *
+                           static_cast<double>(scalar(db, std::string("SELECT COUNT(*) FROM ") + tb + " WHERE" + unit_where(*u, recs), 0));
+                }
+                if (u->hi >= day_end || est >= std::min(excess, UNIT_MAX)) break;
             }
             u->est = est;
             return true;
