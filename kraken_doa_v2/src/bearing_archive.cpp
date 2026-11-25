@@ -549,7 +549,12 @@ bool File::open(const std::string& path, bool ro, std::string* err) {
         return false;
     }
     sqlite3_busy_timeout(db_, 5000);
-    if (!ro && !exec(db_, "PRAGMA synchronous=FULL;", err)) {
+    // a writer keeps its transaction in memory (cache_spill off): a spill takes the
+    // file's exclusive lock until the commit, and the readers - the graph's
+    // questions, exports - would wait out the whole append instead of its commit.
+    // An append is one rotation step: at most ~UNIT_MAX of the store, a third
+    // of it compressed
+    if (!ro && !exec(db_, "PRAGMA synchronous=FULL; PRAGMA cache_spill=OFF;", err)) {
         close();
         return false;
     }
@@ -941,7 +946,10 @@ std::vector<FileInfo> list_files() {
         fi.mtime = mtime;
         File f;
         std::string err;
-        if (!f.open(it->path().string(), true, &err) || !f.info(&fi)) {
+        // (read-only first; a hot journal - a writer crashed - needs a writer to roll it back)
+        bool opened = f.open(it->path().string(), true, &err);
+        if (!opened) opened = f.open(it->path().string(), false, &err);
+        if (!opened || !f.info(&fi)) {
             fi.ok = false;
             fi.err = err.empty() ? "not readable" : err;
             if (fi.day.empty() && name.size() >= 10) fi.day = name.substr(0, 10);

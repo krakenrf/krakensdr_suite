@@ -480,6 +480,15 @@ int recover(sqlite3* db, const std::string& dir, std::string* err) {
         if (nm.size() > 16 && nm.compare(nm.size() - 16, 16, ".bha.tmp-journal") == 0) tmps.push_back(it->path());
     }
     for (const auto& p : tmps) std::filesystem::remove(p, ec);
+    // every archive opened for writing first: a crash in an archive's
+    // transaction left a hot journal, which only a writer rolls back (until
+    // then a read-only open fails: the file would list as damaged)
+    for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string nm = it->path().filename().string();
+        if (arch::valid_name(nm).empty()) continue;
+        arch::File f;
+        if (f.open(it->path().string(), false, nullptr)) f.segments();   // (a read: the journal is rolled back)
+    }
     for (const auto& fi : arch::list_files()) {
         if (!fi.ok || fi.store != st.store) continue;
         arch::File f;
