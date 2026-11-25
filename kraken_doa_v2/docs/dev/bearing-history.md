@@ -307,8 +307,9 @@ of their own, past which their oldest files are deleted.
     removes from this store's archives every segment the store still holds
     (chunks past `k_done`, legacy steps past `leg_step`), a file left without
     segments, and `*.bha.tmp` (a file being made). A crash inside the archive's
-    transaction: SQLite rolls it back (its journal), the store still has the
-    rows. Nothing is in both, nothing in neither;
+    transaction: SQLite rolls it back (its journal: the start opens every
+    archive for writing first - a read-only open can't roll a hot journal
+    back, the file would list as damaged), the store still has the rows. Nothing is in both, nothing in neither;
   - archives off (`BRG_ARCH_MB:0`): the unit is deleted (the rule before,
     now in recording order) - not during the grace (below);
   - the disk: an archive write leaves 100 MB free (`RESERVE`, as an
@@ -408,7 +409,10 @@ of their own, past which their oldest files are deleted.
     reads one archive (any store's); `&spans=` keeps the rows of the
     timeframes;
   - the archives are opened per question and closed (never held: an
-    archive can be deleted - on Windows not while open).
+    archive can be deleted - on Windows not while open). An append keeps
+    its transaction in memory (`cache_spill` off): a reader waits for its
+    commit only, not for the whole append (measured: questions during an
+    append, at most 0.76 s, none missed a row).
   - `trimmed` now means "nothing before this is stored anywhere": once
     something was deleted (the store with archives off, an archive by its
     limits or by hand, a full disk; meta `lost`), the oldest second of the
@@ -3001,3 +3005,150 @@ outside sweep mode; the reviewer ran both pairs), then the third review
   window closed: still none; the x puts it away; refused while on Decoders:
   red, its text at once when the window opens, then seen. On 92b41f2 the
   first check failed (the text behind the button).
+
+2026-11-25, round 3 (the store: rotation, archives, the bearing frames,
+protocol 3; branch bt3-store; TEST builds `bt3s_srv*`, ports 2978x / 2979x,
+the fake heimdall with fresh noise per packet, a fake gpsd with a compass;
+scripts and outputs in the job's scratch `store3/`):
+
+- The study's stores: six scenes recorded at every frame through the real
+  pipeline (clean, noise, squelch bursts, a drive with a compass, the real
+  DVB-T capture replayed from heimdall's packets) + real logs + the user's
+  store: see "Storage" above. Every store rotated out wholesale by the real
+  code and read back: 0 mismatches over ~140,000 legacy rows and ~2,500
+  seconds (`t/arch_bench.cpp`, every interval); `tools/bh_archive.py`'s
+  legacy SQLite = the store's rows, all fields (30,521 + 30,672 + 7,646 rows
+  identical, `t/t_tool.py`).
+- The block codec (`t/codec_rt.cpp`, 2000 random blocks x 3 tables, 538,736
+  rows each: noise, jumping lobes, NULLs, NaN / inf / -0.0, int64
+  extremes): every row read back equal; damaged blocks (a byte flipped, cut
+  short, garbage appended): 3,999 of 6,000 refused, the rest read with the
+  right rows (garbage after a complete stream; a flip in deflate's padding
+  bits).
+- The rule (`t/rot_fuzz.cpp`, seed 20261125): 3000 histories on 589de4a - 270,310 passes (64,174
+  units archived, 12,477 deleted, 38,282 archive files deleted, 6,595 held
+  by the grace, 142,197 ending with only the protected chunks), 7,245
+  crashes at every named point (a block written 4,644, before / after the
+  archive's commit 512 / 541, a new file before its rename 318, before /
+  after the store's delete 631 / 599; 1,088 segments recovered), 2,974,986
+  checks, 0 failures; the same on b214af4 (the recovery's change): 0 failures. Its mutants, each
+  caught: no recovery (P1, P7), no protection (P3, P4, P6), the
+  newest chunk first (P1, P2b - it looped without progress until a unit that
+  takes no chunk stopped the pass with an error), the retention taking the
+  newest files (P2b, P4), the grace ignored by the rotation (P8) and by the
+  retention (P8), the legacy rows last (P3, P4), an append to the oldest
+  file (P2b, P7), a full disk deleting the store's unit before the old
+  archives (P9 - missed until P9 was checked directly: P2 was off in most
+  histories, which turned archives off now and then), a failed archive
+  write deleting the unit (P2, P8), k_done never moved (P2 "lost in a
+  crash" - missed until losses after a recovery were checked), a unit past
+  its day and the protection (P3, P4, P6) - all 12 caught again on b214af4. The trim rule's own test (`t/trim_fuzz.cpp`) is
+  superseded with the rule; its properties carry over: bounded (P4),
+  progress (P5), the last 600 s kept (P6), oldest first (P2 / P3 - by
+  recording order, so absurd stamps no longer matter at all: the fuzz's
+  clocks jump by years and before 1970), trimmed and the newest span read
+  in full (the receiver tests below).
+- Protocol 3 against the TEST receiver (`t/contract3.py`, `t/run_c3.sh`): a
+  generated 30 h x 2 VFO store of format 2 (89 MB) converted at the start,
+  then rotated to 40 MB (1 archive file of 21.5 - 23.8 MB, 169,642 rows +
+  seconds):
+  every status field, BRG_ARCH_MB / _DAYS with the refusals and the grace,
+  BRG_ARCH_LIST, the histogram trailer in frames 0-2 over the store, a span
+  reaching into the archives and spans wholly archived (per second and per
+  minute; flags 1 / 4 / 5 as they should be), BRG_HIST_AT with arch + hdgs,
+  the live frames of 440 bytes, `GET /bearing_archive/<name>` (the file, 404
+  for an unknown name and for a path outside), `arch=` (84,822 rows thinned
+  by 2), `spans=` (only the rows inside, archived and in the store; a bad
+  one 400), BRG_ARCH_EXPORT (169,642 rows = the list's), BRG_ARCH_DELETE (the
+  list's ver moves, trimmed set): all pass.
+- Seamless (`t/t_seamless.py`): the same questions before and after the
+  rotation - 8 histograms (per second, per minute, frames 0 and 1), 8 lobes
+  at a time, 3 exports (CSV byte for byte, SQLite row for row): identical,
+  but for the lobe at a time over the WHOLE 30 h (a cap of 50,000 seconds
+  looked at met a different 50,000: fixed - the archives first, in time
+  order) - on 589de4a every one of the 19 answers
+  identical.
+- The bearing frames (`t/t_frames.py`): a static station with a fixed
+  heading of 30: hf kept, relative = as recorded - 30 (median over 90 rows
+  exactly 30.0), fixed = as recorded (identical cells), GPS / compass:
+  coverage 0 + flag 4, hdgs and the live frame's fixed heading. A drive
+  with a compass reading the course + 7 deg: both headings kept per second
+  (median difference 7.00 deg, p95 0.01), every minute with hraw / hgps /
+  hcmp, the compass frame identical to as recorded (the compass was used),
+  the GPS-course frame turned by 7.0 deg (median over 90 rows), the fixed
+  frame empty with coverage 0, hdgs and the live frame (gps / compass,
+  hflags 7): all pass.
+- The user's store (a copy, `t/t_mig3.sh`): the old receiver's answers
+  (3 histograms, 3 lobes, a CSV export) = the new receiver's after the
+  conversion; every old row kept (hashes of every old column); the OLD
+  receiver on the converted store: "cannot open" (the trigger), every
+  table unchanged; the new receiver again: fine.
+- The running receiver (`t/t_rot_live.sh`; every fsync 50 ms through the
+  shim): the uWS loop while 89 MB rotate to 40 MB: 1,330 probes, median
+  2.4 ms, 99 % 2.9 ms, max 3.2 ms; while another page asks per-second
+  histograms of 33 h deep in the archives: 157 answers in 254 ms median (305
+  max), the loop at most 3.1 ms; 6 h: 51 ms median. CPU: the threads idle
+  0.017 % (store), 0 (export, archive); during the rotation the archive
+  thread 10-12 % of a core over 70 s (~7-8.4 s for ~49 MB), the store's
+  0.7-0.8 % (its deletes). kill -9 in the middle of a rotation, three
+  times (an archive being made, a segment's transaction open): after the
+  restart every row of the 342,112 archived + ~93,500 in the store is in
+  exactly one of them - 0 in both, 0 missing, 0 twice. On 589de4a the third
+  trial's check could not read the archive: a crash inside an APPEND leaves
+  a hot journal, and a read-only open can't roll it back - the file listed
+  as damaged until a write came (fixed in b214af4: the start opens every
+  archive for writing first, the listing falls back to a writer); b214af4:
+  3 / 3 trials pass. Questions into an archive WHILE a rotation appends to
+  it (b214af4, `t/t_append.sh`, every fsync 50 ms): 1,164 per-second
+  histograms of 6 h, 51 ms median, 761 ms at most (one waited for the
+  commit - the append keeps its transaction in memory, cache_spill off, so
+  readers wait for the commit, not the whole append), none missed a row;
+  the loop at most 3.3 ms.
+- Older pages (`t/run_pages3.sh`): b31c652's page on a store rotated at its
+  start - the live waterfall (678 frames of 440 bytes drawn), pointing /
+  clicking in the graph, 7 days back (the archived day drawn), Earlier,
+  Replay, its DoA Recording box: no exception, no console error; main's
+  b705bd5 page: none.
+- The earlier receiver suites (round 3 of the store's `t_all3.sh`, ported to
+  this scratch: `t_old/t_all_old.sh`, on 3754d16): the reference logger
+  beside the store (every frame, a 1-lap drive): 24,053 rows matched by
+  stamp, 0 missed, the CSV fields as before (field 3's dBFS read at its own
+  moment: 0.2 dB median; lat / lon in 58 rows: the fix moved between the two
+  captures), SQLite 24,055 matched, the page's replay of every source within
+  0.1 m of the reference's estimate; the legacy session sequence (22
+  checks: one fails as in round 3's run - a closed SQLite file shows an
+  empty -wal made by the test's own read-only reader); the noise source (0
+  rows inside), a retune, a debug playback (no row stored during it), the
+  power sequence, a restart (76 rows across, no gap); round 3's contract;
+  8081 (377 fields) and the web mapper; main's page (all pass; "btpage2"
+  failed its Start click - the test drives the Start / Stop box that
+  b31c652's page shows only to a receiver WITHOUT the history: a test of
+  round 2's page, superseded by `t_oldpages3.py` above); the real copy's
+  migration (its rebuilt rows: 0 bearings off by > 1 deg; its histogram
+  check looked for the message type 10 of before b31c652 - "no histogram
+  answer" - the histograms are compared in `t_mig3.sh` instead); the old
+  build's files (downloads identical); the size limit at 1 s x 12 VFOs, 0.1 s
+  x 4, every frame x 6 VFOs and live every frame x 3 VFOs + a session: every
+  check ok (the store rotates into the archive: e.g. 21.5 MB -> 2.0 MB at a
+  20 MB limit - a converted store's whole day moved at once: bounded since
+  589de4a); every frame x 6 VFOs keeps the protected last 600 s, 48.5 MB
+  over a 20 MB limit (the stated overshoot); a 560 MB store with a saved
+  2000 MB limit untouched at three starts; the sessions (every fsync
+  500 ms: the loop at most 6 ms; rotation, a clock jump, LOG_INTERVAL:60,
+  BRG_HIST:0, a store that can't open): all pass; 6 starts: no 100 MHz
+  track; the clock (back 10 min / 3 h / 2 days, forward 2 days, every frame
+  after a jump back, a start 1 day behind): the newest stored 10 min kept,
+  the store under the limit (589de4a, with the converted days' units bounded: 17.6 - 18.9 MB of 20
+  after every jump, the newest stored 10 min kept in all seven cases -
+  startbehind's 7,212 rows too; on 3754d16 the first unit of a converted
+  day took the whole day: 2.0 MB left, everything archived); dropped streams free their places (a
+  small stream in 0.09-0.10 s after 10 dropped, no temp file left, the log
+  throttled); a stalled session file: 8,756 rows dropped and counted, RSS
+  +38 MB at the peak, file + dropped = the store's rows; damaged intervals
+  as before; the pacing against the old logger: 1 s +0.0 %, 0.5 s +0.3 %,
+  0.1 s +1.8 %, 10 s / 60 s +0.0 % (the store's grid, as in round 3).
+  (`t_interval_noh`'s "no heimdall" premise did not hold in the port - the
+  runner's fake heimdall was up -, its values are as before.)
+- Not run: the Windows / macOS / glibc syntax checks (no MinGW / zig here),
+  a Pi (the Pi figures are estimates), `tools/replay_validate.mjs` (node 18
+  needed; the engine is unchanged).
