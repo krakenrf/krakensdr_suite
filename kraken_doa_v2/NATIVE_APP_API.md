@@ -471,7 +471,7 @@ Common header: `type` uint32 = 10, `sub` uint32.
 Sub `1`, a histogram: `req` uint32, `vfo` int32, `track` int64, `t0` f64, `t1`
 f64 (epoch s), `rows` uint32, `cols` uint32 (360), `vmax` f32 (the largest
 cell, confidence-weighted frames), `src_s` uint32 (1 = from the seconds, 60 =
-from the minutes), `north` uint32 (1 = compass bearings), then `rows x cols`
+from the minutes), `north` uint32 (1 = bearings from north), then `rows x cols`
 u8 cells (row 0 = the newest, `255 * ln(1 + 4 v) / ln(1 + 4 vmax)`), `rows` u8
 watched fraction, `rows` u8 fraction with frames (the signal there), `rows`
 int8 SNR dB (-128 none), `cols` f32 the bearings of the whole span (frames).

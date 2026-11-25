@@ -568,7 +568,9 @@ old DoA Recording box, or nothing).
   Before the merge it was a tab (Bearings, with a stopwatch emoji) beside
   the decoders' and the Voice tab, plus a button on the waterfall's control
   bar - main removed both the bar and the shared tab strip.
-- Left column (`.bh-side`): the VFO select; the span (10 min .. 90 days;
+- Left column (`.bh-side`; since round 3 the VFO select and Open are in the
+  top line, the frame and the selection's row added - "The window's two
+  modes" below): the VFO select; the span (10 min .. 90 days;
   the mouse wheel over the histogram zooms around the pointer, a right /
   middle button drag moves it in time), Earlier / Later (`chev-l` /
   `chev-r` icon buttons), Now (follow the present: asked again every 5 s;
@@ -584,7 +586,8 @@ old DoA Recording box, or nothing).
   Delete with the trash icon). Delete asks with the page's dialog
   (`uiConfirm`, "Delete bearing history", danger, the verb Delete) and sends
   `BRG_HIST_DELETE` only if the VFO still watches the track it asked about.
-- Every control has one home (2026-11-22, stage 2): the DoA Recording box
+- Every control has one home (2026-11-22, stage 2; since round 3 the box's
+  part is in the window's top line, its popovers and File's lists): the DoA Recording box
   (below) holds the recording's settings and its files - Record on / off,
   the size limit, the row interval, Export, the list; the panel holds the
   views (VFO, span, scale, peak line), the moment, Replay, Open, a replay's
@@ -927,7 +930,7 @@ old DoA Recording box, or nothing).
     (`lr.sel`), made in the page from the replay's rows (`bhRpGx` once per
     signal, `bhRpHist` per view), in the graph's own form and look (the
     histogram's fields as `bhOnBinary` makes them, drawn by `bhDrawHist`):
-    each row's lobe turned to compass bearings by its heading (array angles
+    each row's lobe turned to bearings from north by its heading (array angles
     when most of the signal's rows have none - "array angles (no heading)"
     in the caption), weighted by its confidence over its lobe's area (as the
     receiver weighs a second; no confidence in the log: equal), summed per
@@ -953,8 +956,8 @@ old DoA Recording box, or nothing).
     4 x its cost, the one before drawn at its own times meanwhile).
     Measured in the test history.
   - The caption says what the graph shows (`bhCap`): "History · D0 ·
-    compass bearings · 12:00 – now" (the recording) or, amber with the
-    replay icon, "Replay · 433.0500 MHz · D0 · compass bearings · 24 Nov
+    bearings from north · 12:00 – now" (the recording) or, amber with the
+    replay icon, "Replay · 433.0500 MHz · D0 · bearings from north · 24 Nov
     17:27:23 – 17:32:03" (its signal, the span shown, "· every 3rd row");
     its title explains either.
   - One clock (the review's finding 5): every time shown for a replay of
@@ -1191,12 +1194,27 @@ old DoA Recording box, or nothing).
   2026-11-24 for the replay in the window - the states: a replay loaded or
   not, a file or a span of the recording, its drawings on the map or not,
   the window open or closed - `t_trans2.py`, 41 checks, all pass; the row
-  names R1 ... are its checks'):
+  names R1 ... are its checks'; redone 2026-11-25 for the two modes - the
+  mode, which mode holds a replay, the lists, the popovers, the selections
+  - `t_trans3.py`, rows M0 ... M16, 20 checks, all pass):
 
   | Transition | After it |
   |---|---|
-  | A file opened - Open, a drop on the window or the map, the box's Replay, the controls' folder, Layers -> Replay then Open (R1f) | The window opens on it (also from closed or from Decoders), its controls under the graph, the graph shows the file (caption "Replay · <signal>"), its drawings on the map; the DoA display not taken; the recording's pin / pointer cleared |
-  | Replay (the window) - a span of the recording (R1h) | As a file, and it holds its VFO's DoA display |
+  | A file opened - Open, a drop on the window or the map, File's list's Open, the controls' folder, Layers -> Replay then Open (R1f, M2, M2b, M8) | The window opens on it in File (also from closed, from Decoders, from Live), its controls under the graph, the graph the whole width shows the file (caption "Replay · <signal>"), its drawings on the map; the DoA display not taken; the recording's pin / pointer cleared |
+  | Replay (the window) - a span of the recording (R1h) | As a file but in Live (the live waterfall beside it), and it holds its VFO's DoA display |
+  | The window opens (M0) | In the mode it was left in (kept over a reload, M10); Live: the recording's graph and the live waterfall, the switch and the chip |
+  | File with nothing loaded (M1) | The lists (this receiver's files, this computer), Open in the top line; no graph, no record switch |
+  | Live with a file loaded (M3, M3b) | The recording's graph and the live waterfall; File's dot; the file stays loaded, plays on while its drawings are on a shown map, else pauses |
+  | File again (M4) | The file's graph and controls at the playhead; the dot gone |
+  | Replay, or a Ctrl + drag on the recording's graph, with a file in File (M5, M14) | One replay at a time: the span of the recording replaces the file; File's dot gone |
+  | File while a replay of the recording is loaded (M6) | The lists; Live's dot |
+  | Close of a replay of the recording (M7) | The recording's graph, live, the live waterfall |
+  | Close of a file (M9) | File's lists, the panel its own height |
+  | The gear / Export (M11) | Their popover, one at a time; Esc closes it first (then the moment), a press outside closes it |
+  | A file's selection, the file closed (M12) | Gone with it (opened again: none) |
+  | Live's selection, its replay closed (M13) | Kept, drawn on the recording's graph; a new timeframe fetches again |
+  | Select pressed (M15) | The add cursor on the graph and the timeline; a drag selects, a tap removes; pressed again: off |
+  | A phone (M16) | The Live top line in two lines |
   | Layers -> Replay off with a replay loaded (R2) | Its drawings leave the map (not drawn, the track not clickable); the replay stays loaded and the graph's, a history replay keeps its hold, playing goes on while the window shows it |
   | Layers -> Replay on (R3, R3b) | Drawn again; the window opens on the replay if it was closed |
   | Layers -> Replay on with nothing loaded (R4) | The window opens, its controls offer "Open a DoA log… or drop it here or on the map"; off again: the offer goes, the panel its own height |
@@ -1225,7 +1243,7 @@ old DoA Recording box, or nothing).
   | The panel closed / opened | Closed: the pointer's moment ends, live frames unsubscribed, the pin and a replay's hold stay (the tag); opened: subscribed again |
   | The map hidden (the pane on MUSIC DoA, or closed) (T7, T7b) | A playing replay plays on while the window shows it (until 2026-11-24 it paused: the strip was on the map), else pauses; its hold stays. During a Replay's fetch: the replay loads without bringing the map back (it shows when the map does) |
   | A file replay opened while a history replay is open (or being fetched) (T10, T17) | The history replay replaced, the fetch aborted and its answer dropped; nothing held |
-  | Replay while a file replay is shown (T11) | Off (`aria-disabled`, its title: close the file first); after Close: the recording's span, held. (Until 2026-11-24: the file replaced, the replay held) |
+  | Replay while a file replay is shown (T11) | Since round 3 the file is in File and Replay is Live's: the file replaced (M5). (2026-11-24 - round 3: off, `aria-disabled`; until 2026-11-24: the file replaced) |
   | A Replay pressed again / another log opened during a fetch | The older fetch aborted (the receiver stops its export), its answer never loads |
   | Drive mode entered / left (T12, R10) | Nothing changes; a replay playing with its drawings on plays on in drive mode (its map draws it); Esc there leaves drive mode as on main (a tooltip or not) and touches nothing of Bearings - back: the window on the replay, playing |
   | A reconnect (also to a restarted receiver, which numbers its frames from 0 and its exports from 1 again) | The live frames start over (a new waterfall image; a frame numbered below the newest also counts as a restart), the subscription renewed, the histogram asked again, a question out on the old socket asked again (a click made while the receiver was away still pins); the answers kept (the store survives a restart; a new track clears them); pins and a loaded replay kept while their VFO is still on their track (checked at the next status); a closed export result is known by its id, name and start, so the restarted receiver's export #1 shows; a Replay fetch cut off ends with its error; a status that does not list the VFO yet (a receiver that just started lists a VFO from its first frames) is not another track: pins, a click's question, the graph and the panel's track stay (bhMomentAlive, bhReconcile) |
@@ -1279,8 +1297,11 @@ old DoA Recording box, or nothing).
   and paints its row): at Chromium's 6x CPU throttling a new frame costs
   1.8 ms (313 px plot) / 3.2 ms (593 px), was 21 / 36 ms; made whole 6 /
   11 ms; byte-identical to the image made whole after 177 / 87 updates.
-- The DoA Recording box (sidebar, `data-sb` "doa-recording" as before; the
-  script's "DoA Recording controls"; 2026-11-22 stage 2) for the always-on
+- The recording's controls (2026-11-22 stage 2 in the sidebar's DoA
+  Recording box; since round 3, 2026-11-25, in the window - the box is
+  gone: the top line's switch and chip, the gear's popover `#bh-recpop`,
+  Export's popover `#bh-xpop`, File mode's lists; below, "The window's two
+  modes"; the elements kept their ids) for the always-on
   recording, from the `brg_hist` status (`drRender`): Record (`BRG_HIST:`)
   with its state (Recording / Off / "Playback: paused" / Error), Since (the
   oldest row; the title says what the size limit deleted), Stored X of the
@@ -1310,6 +1331,216 @@ old DoA Recording box, or nothing).
   Download, Replay, Delete). The Start / Stop logger's controls are kept
   only for an older receiver (`#dr-legacy`, shown when six system_status
   messages came without a new-style `brg_hist`).
+
+### The window's two modes (round 3, 2026-11-25, bt3-page)
+
+The user's wishes 4 and 5 (the recording's controls into the window; two
+flows: live, and a file to analyse), 2 (timeframes that feed the heat map),
+3 (time on the scrub bar) and 1 (the raw or the heading-adjusted bearing,
+and the words). The design: R1 - R5, R8, R9 of the round's brief.
+
+- **Live | File** (`bhMode`, `localStorage` `kraken_bh_mode`; `bhSetMode`,
+  `bhLayout` / `bhLayoutClasses`): a two-button switch in the panel's top
+  line after "Bearings ?". Live is this receiver's recording - the live
+  waterfall, the graph following the present, rewinding, a replay of a
+  span (the Replay button) while recording goes on. File is a log to
+  analyse - with none shown, two lists (`#bh-files`): "On this receiver"
+  (the files in `doa_recordings/`: `#rec-list` with Open / Download /
+  Delete; stage 2 adds the archives) and "On this computer" (Open a DoA
+  log…, or a drop on the window or the map); with one shown, the graph the
+  whole width (the live waterfall has no place there) and the replay's
+  controls under it. One replay at a time, as before: a replay of the
+  recording belongs to Live (`lrModeOf`: `src.kind === 'hist'`), a file to
+  File; the graph shows the mode's replay only (`bhRpView`); the other
+  mode's button shows a dot (`.held`, amber) while it holds one. Every way
+  of opening a log (Open, a drop on the window or the map, the list's
+  Open, Layers -> Replay) lands in File; Replay (and a Live selection,
+  below) in Live. A replay plays on only where it is seen (`lrSeen`: the
+  window on its mode, or its drawings on a shown map).
+- **The top line** (`#bh-head`): Live - the VFO select (`#bh-vfo`, at
+  least 102 px: "D0 433.1000" whole), the record switch with its state
+  word (`#dr-on`, `#dr-state`: Recording / Off / Error / Playback: paused),
+  the chip (`#bh-rec-t`), the gear (`#bh-recbtn`, icon only, tip
+  "Recording settings") and Export (`#bh-xbtn`, its word where the line has
+  room, the export's percentage on it while one runs); File - Open
+  (`#bh-open`). The chip's parts in their order of priority (`bhRecLine`,
+  `bhHeadFit`): stored of the limit ("34.2/500 MB"), rows every N, since
+  - as many as fit whole, again on every change of the line's width (a
+  ResizeObserver); where even the first does not, Export's word goes
+  (`.tight`); the state word never shrinks (`flex: none`); the whole in
+  the chip's tip. Measured (`t_head.py`, one VFO, recording):
+
+  | Window | The state word | The chip | Export |
+  |---|---|---|---|
+  | 1280 x 720 - 1440 x 900 | whole | "34.2/500 MB" | icon only (1440: word) |
+  | 1600 x 1100 | whole | "34.2/500 MB · every 1 s" | word |
+  | 1920 x 1080 | whole | "34.2/500 MB · every 1 s · since 22 Nov 19:10" | word |
+  | phone (390, 360) | its dot (red = recording) | in the switch's tip | icon |
+
+  A phone: two lines at most (71 px, was 118): the name with Live | File
+  (File: Open), then the switch with its dot, the VFO and the icons.
+- **The popovers** (`bhPopToggle('rec' | 'x')`, one at a time, placed under
+  their button, `popDismiss`: Esc closes the popover first, a press
+  outside closes it): Recording - since, stored of the limit (editable,
+  `BRG_HIST_MB:`), rows every (`LOG_INTERVAL:`), a script's session with
+  its Stop, this frequency's history with Delete (`#bh-store`), an older
+  receiver's Start / Stop logger (`#dr-legacy`); Export - span, VFO,
+  format, name, Export / progress / Cancel / the result.
+- **The side column** (`.bh-side`) holds the views (span, Earlier / Later,
+  Now, Scale, Replay in Live, Peak line), then **Bearing** (`#bh-frame`,
+  R3) and the **selection's row** (`#bh-selbtn` Select, the readout
+  `#bh-sel-t`, Clear `#bh-selclr`, R4) - chosen there (the coordinator's
+  refinement 3) because the column has room in both modes, they act on
+  the graph next to it, and the top line has none.
+- **Time on the replay's timeline** (R5, `lrTlTimes`): the timeline is the
+  playback axis (a pause over a minute takes 4 s, a dashed line). Its
+  labels: each stretch's start first (after a shortened pause it is the
+  time the log goes on at - the label says the true time, the dashed line
+  the cut), then the times on a step's local grid inside the stretches
+  where a label has room (its width + 8 px); the step the smallest of 1 s
+  ... 30 days whose ticks stand a label apart; oldest first, the date in
+  place of the time where the day changed since the label before; a
+  label that would run into the next or off the end goes. Full controls:
+  a lane under the rows (the timeline 46 px, was 36); compact: over the
+  thin timeline on a dark box. `t_tltimes.py`: six logs (a short one,
+  bursts, a week, a drive, a month of sessions, a cut pause) at 1920 /
+  1600 / 1366 / 1280 / 390 / 320 px, compact and full: >= 2 labels, none
+  overlapping, inside, each at its time (within a pixel), the date where
+  the day changes - 78 checks, all pass.
+- **Selected timeframes** (R4). On the graph or the timeline: Ctrl + drag
+  (Cmd on a Mac) selects a timeframe, the "add" cursor (`copy`) shows
+  while Ctrl / Cmd is held over them (`bhSelKey`, `bhSelCursor`); several
+  can be selected; a right click (press and release within 3 px) on one
+  removes it - a right drag still pans the graph (the timeline: no pan);
+  Clear removes all. The touch way: **Select** (`bhSelMode`, a toggle):
+  while on, a one-finger drag selects and a tap on a timeframe removes it
+  (a tap elsewhere selects the row there); two fingers still pan. A Ctrl
+  click (no move) selects the row nearest the press. Drawn on both: a
+  light band with its edges (a bar at the plot's left edge on the graph),
+  at least 2 px; the one being dragged dashed. The readout: "All rows",
+  or "2 timeframes · 3 min · 210 rows" (the rows of the signal shown).
+  Where they live (page-only): a file's in `lr.selT` (it goes with the
+  file); Live's in `bhSelLive`, the recording's times - it outlives a
+  replay of it, a refresh, a signal or VFO change, and is drawn on the
+  recording's graph while no replay is loaded.
+  - **The rule** (`lrSelAdd`, `lrSelNorm`, `lrSelHas`, `lrSelPick`; R8),
+    properties for any input: (s1) sorted, t0 <= t1, apart; (s2) adding
+    [a, b] (either order) keeps what was there and adds [a, b] cut to the
+    rows' first and last time - a drag past the ends ends there - and
+    nothing else but (s3) a timeframe with no row in it widened to the row
+    nearest its middle (the earlier on a tie; one entirely beyond the rows
+    selects nothing); (s4) overlapping or touching timeframes become one;
+    (s5) order-free and idempotent; (s6) a row is in when t0 <= t <= t1
+    (rows exactly on an edge are in), none selected = every row; (s7) a
+    pick (a right click, a tap) finds the timeframe drawn there - inside
+    it, else the nearest within 3 px - and only it, under any monotone
+    axis (zoomed, panned, cut); (s8) [first row, last row] holds every
+    row. The rows are the signal shown's (the stored selection is
+    re-widened against another signal's rows when the signal changes,
+    `lrSelEff`); a drawn timeframe made of several stored ones (widened
+    together) is removed as one. `t_selprops.js`: 4,000 generated logs
+    (sessions with pauses up to 3 days, duplicate times, one row, none
+    known) x 1-6 timeframes (exactly on rows, half a ms off, past the ends,
+    zero width, reversed, touching the one before, a row just inside one
+    end and the next just past the other), 0 failures, 17 mutants each
+    caught (touching kept apart, either side; no cut at the ends; outside
+    the log selecting an end row; no widening; widening to the later row on
+    a tie / to the row nearest the start / to the next row always; a
+    reversed drag dropped; merging with one only; not sorted; an edge row
+    out; none = nothing; a pick of the first within tol, without tol, on an
+    increasing axis only). One mutant was found EQUIVALENT and dropped (the
+    first row searched from b: with a row inside, the row before the first
+    one past b is inside and nearer the middle).
+  - **Into the heat map** (`lrHeatStart` sends `sel`, flat [t0, t1, ...];
+    the worker's `lrHeat`): with a selection only its rows feed the engine
+    ("N outside the selection" in the line's tip); with none, everything as
+    before (the same bearings: `t_sel.py`, a drive: 96 bearings before, 96
+    after Clear, the same estimate).
+  - **A fixed station** (`LR_PLACE_M` 30 m, `LR_PLACE_MAX` 600, after
+    c90cac8's `PLACE_M`): with a selection the rows that stand still (a
+    GPS heading under 2 m/s: a fixed station's rows - the receiver writes
+    a station's fixed heading as its GPS heading - or a vehicle stopped)
+    are not dropped as "slower than 7 km/h" but combined per place (30 m
+    squares of a local frame): one record per place, its rows' lobes
+    combined as the gate combines a window's (the normalised geometric
+    mean of the 5 %-floored lobes; at most 600 rows, evenly picked) - one
+    place is one view however many rows or timeframes it has. The record
+    joins the engine at its place's last row; the engine itself
+    (`RdfGate`, `RdfSolver`, `rdfNorthLobe` ... and `src/rdf_engine.cpp`) is
+    unchanged. The line says "combined bearing 99.8° ±6.2° · 210 rows" (±:
+    the circular SD of its rows' own bearings; with several places the
+    one with most rows, all in the tip); the map draws each place's
+    combined bearing from the place (a line, a faint ±SD wedge, its value).
+    Without a selection a fixed station's line adds "- a fixed station:
+    select timeframes for its combined bearing". Measured on fixed2.csv
+    (`gen_fixed.py`: one place, transmitters A at 100° and B at 250°
+    taking turns, each row ±6° of noise): A's stretches 100.0° (105 rows),
+    99.8° (two stretches, 210 rows, still one record), 99.9° (three, 301
+    rows); B's 251.0° (114 rows).
+  - **Live** (`bhSelAddMs`): a selection on the recording's graph with no
+    replay loaded fetches, by itself, a replay of the span the graph
+    shows and every timeframe selected (`bhReplay(false, {t0, t1})`; one
+    request for the span that covers them - the export route of b31c652
+    has no list of spans), and the heat map is made from the selection;
+    recording goes on, and a refresh of the replay (to now) keeps it. A
+    file loaded in File is replaced (one replay at a time) - as Replay did.
+  - Big logs (`t_bigsel.py`): big.csv (57,600 rows): five timeframes added
+    in 22 ms, the heat map 11.6 s (84 s for all rows), `lrSelEff` 0.2 ms,
+    the graph drawn in 0.4 / 0.6 ms (median / p95), the timeline 0.1 ms,
+    playing frames 16.6 / 18.3 ms, no long task, heap 81 MB before and
+    after.
+- **The bearing frame** (R3; `BH_FRAMES`, `bhFrameAvail`, `bhFrameEff`,
+  `bhSetFrame`, `bhUi.frame` kept with the view): the words - a
+  **relative bearing** is what the antennas measured, from the array's
+  front, clockwise; a **bearing from north** is the relative bearing
+  turned by a heading: the **GPS course** (true north), the **compass**
+  sensor (magnetic north, as the device reports it - gpsd's ATT heading is
+  magnetic), the station's **fixed heading** (as it was set); **as
+  recorded** = each row's own heading (the log's heading mode: the one the
+  receiver or the app used then). A replay offers what its signal's rows
+  can give: As recorded, Relative, By GPS course (rows with one), By
+  compass (rows with one), By fixed heading N° (the station is fixed now:
+  `rdfStatus.station.src === 'static'`); rows without the chosen heading
+  are left out and the caption says how many ("· 150 rows without a GPS
+  course left out"). The parser keeps both heading fields of a row (`o.gh`,
+  `o.ch`): the GPS course is the GPS field of a GPS-mode row (or a
+  non-zero one beside a compass heading); the compass heading the compass
+  field of a COMPASS-mode row (or a non-zero one beside a GPS course) - the
+  writers put 0 in the field not in use (doa_logger.cpp), so a 0 there is
+  "none"; KRAKEN / MANUAL rows write their heading into both fields: they
+  have neither (as recorded only). A receiver's fixed
+  station writes its fixed heading as a GPS heading: it shows under "By
+  GPS course" (it cannot be told apart). The recording's own graph and the
+  live waterfall are drawn by the receiver, turned by the heading in
+  force: "As recorded" only (the control off, its tip says why - b31c652
+  stores one heading per row; stage 2's `hdg` fields may change that).
+  The axis: from north N E S W; relative "front right back left" (F R B L
+  below 220 px). The captions: "bearings from north, as recorded",
+  "relative bearings", "bearings from north by the GPS course", "... by
+  the compass (magnetic)", "... by the fixed heading"; the recording's
+  "bearings from north" / "relative bearings (no heading)". The heat map
+  and the map's drawings keep each row's own heading. `t_frames.py`: six
+  logs (both headings, compass only, GPS only, none, bearings only, half
+  and half) - the offered frames and the ridge in each half against the
+  rows (a transmitter at 100° from true north; GPS 30°, compass 50°: by
+  GPS 100°, by compass 120°, relative 70°, ...), 36 checks, all pass.
+  What letting the choice drive the heat map and the map would take: the
+  worker's `lrHeat` turns each row by `o.hdg` (`rdfNorthLobe(lin, 1, hdg,
+  ...)` / `o.brg`) - the frame's heading in its place (`o.gh` / `o.ch` /
+  the fixed one; rows without it skipped as "no heading") is a few lines
+  there and in `lrDraw`'s bearing lines (`o.brg`) and the moment's lobe on
+  the map; relative has no meaning on a map (it would be left out). The
+  heading's sigma (`hs`: GPS 1.5 + 8 / speed, compass 4) would follow the
+  chosen source. The engine is unchanged by it. Not done: the heat map
+  answers "where is the transmitter", and a heading the row did not use
+  was not checked against the vehicle's motion (turning, speed) the way
+  the used one is.
+- **Words** (R3's wording pass): "compass bearing(s)" where it meant
+  "bearing from north" is gone from the page's texts and comments (one
+  comment inside the engine's port, `rdfNorthLobe`, kept as its C++ twin's
+  neighbour code is not touched in stage 1) and from the docs; "array
+  angles" / "(array)" is "relative bearings" / "(relative)". The texts
+  changed are listed in the round's report.
 
 ## Cost
 
@@ -2386,3 +2617,22 @@ outside sweep mode; the reviewer ran both pairs), then the third review
   window closed: still none; the x puts it away; refused while on Decoders:
   red, its text at once when the window opens, then seen. On 92b41f2 the
   first check failed (the text behind the button).
+
+### Round 3, stage 1 (bt3-page, 2026-11-25)
+
+The page-only part of the round (R5, R4, R3, the wording, the top line's
+refinements) against the TEST receiver of b31c652 (the receiver is not
+changed in stage 1) and main b705bd5's receiver. Scratch tests, all in
+the saved run of the final commit: `t_head.py` (the top line at 1280 ...
+1920 and on phones; the table above), `t_tltimes.py` (78 checks),
+`t_selprops.js` (the rule: 4,000 cases, 17 mutants caught, one equivalent
+dropped), `t_sel.py` (real pointers: Ctrl + drag on the graph at the whole
+log, zoomed in and at 4 minutes, and on the timeline; the add cursor; a
+right click against a right drag; Clear; a Ctrl click; a cut pause; past
+the ends; a signal switch; touch with Select; Live with no other press,
+kept over a refresh while recording; the drive and the fixed station's
+numbers above), `t_frames.py` (36 checks), `t_bigsel.py`, `t_trans3.py`
+(the mode rows), `t_s0ctl.py` (every control of the old box in its new
+place), and the earlier suites updated for the layout (`wcommon.py`: Open
+is File's, the window is opened by its function on a phone - the rail is in
+the drawer).

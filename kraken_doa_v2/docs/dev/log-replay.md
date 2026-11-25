@@ -29,6 +29,23 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   window; a log can also be dropped on the window, and the window has its own
   Open. Below, "the strip" means these controls, wherever this file describes
   what they do.
+- Since round 3 (2026-11-25, *bearing-history.md* "The window's two modes"):
+  the window has two modes, **Live** (the receiver's recording; a replay of a
+  span of it) and **File** (a log to analyse: this receiver's files and this
+  computer's, Open, the drop) - every way of opening a log lands in File, a
+  replay plays on only where it is seen (the window on its mode, or its
+  drawings on a shown map). The timeline shows **times** (`lrTlTimes`: each
+  stretch's start, then a step's local grid where a label fits, the date
+  where the day changes; after a shortened pause the time the log goes on at).
+  **Selected timeframes** (Ctrl / Cmd + drag on the graph or the timeline,
+  Select on touch; a right click or a tap removes one; Clear) are the only
+  rows that feed the heat map - `lrHeat` gets `sel` - and, with a selection,
+  the rows that stand still are combined per 30 m place into one record (a
+  fixed station's **combined bearing**, drawn on the map from the place,
+  in the controls' heat line). The graph's **bearing frame** (relative, from
+  north as recorded / by the GPS course / by the compass / by the fixed
+  heading; `o.gh` / `o.ch` per row) does not change the heat map or the map,
+  which keep each row's own heading.
 - The user's request (2026-10-20): load and simulate KrakenSDR DoA log files
   of the Android app (krakensdr_rdf_android - its newer SQLite and its older
   CSV), plot them on the map, scrub the timeline, replay at various speeds.
@@ -94,8 +111,8 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   (format_version 1, app krakensdr_rdf_android | kraken_doa_v2). Conventions:
   epoch ms; the spectrum 360 x 1 deg COUNTER-CLOCKWISE from the array's
   front, dB above its minimum (clamped -100); the bearing CLOCKWISE from the
-  heading (360 - argmax); compass bearing = heading + bearing, i.e. compass
-  B = spectrum index heading - B; the heading = the compass field in
+  heading (360 - argmax); bearing from north = heading + bearing, i.e. the
+  bearing from north B is at spectrum index heading - B; the heading = the compass field in
   COMPASS mode, else the GPS one (KRAKEN / MANUAL write it into both).
   Confidence / power scales differ per server generation (only displayed)
 - A log RE-SAVED BY A SPREADSHEET (the user's OneDrive "KrakenSDR Android
@@ -148,7 +165,7 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
     only pairs `x.db-wal` with `x.db` (a WAL names no database - SQLite
     itself can't tell either)
   - `lrParse`: rows sorted by time (stable); per row the heading by mode,
-    compass bearing (logged bearing, else 360 - the spectrum's argmax),
+    bearing from north (logged bearing, else 360 - the spectrum's argmax),
     speed from the TRACK of every row (+-3 s; sparse distance-gated rows:
     neighbours within 30 s), turn rate from the signal's neighbouring rows
     (<= 3 s), "dup" = the same spectrum as the signal's previous row (the
@@ -176,7 +193,13 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
     known), and SNAPSHOTS of the coarse + fine rasters (12 nats, row 0
     north, `RDF_LUT` colours) every max(1 s, duration / 400) - <= ~400 x 80
     KB; rasters transferred. Progress `pct` + `why` (used / slow / turning /
-    dup / nopos / nohdg / nolobe)
+    dup / nopos / nohdg / nolobe; since round 3 also unsel - outside the
+    selected timeframes - and placed - rows combined per place). With a
+    selection (`sel`, flat [t0, t1, ...]): only its rows; the rows of a GPS
+    heading under 2 m/s (a fixed station, a stop) combined per `LR_PLACE_M`
+    30 m place into one record each (the gate's normalised geometric mean,
+    <= `LR_PLACE_MAX` 600 rows), sent with the snapshots as `places`
+    ({t, t0, lat, lon, brg, sd, rows}) - the engine itself unchanged
 - Page (globals block: `lrUi` - localStorage `kraken_lr` {speed, follow,
   track, lines (s: 0 off, 30, 120, 600, -1 all), lobe, heat, power, range, ctl (the controls: auto / compact; an older full reads as auto)
   km}, rebuilt field by field -, `lr` the log, `lrOpen`, `lrReady`;
@@ -212,7 +235,9 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   = power over the log's 5-95 % range -, white dots = the bearings that went
   into the heat map, dashed = a shortened pause, green bar = the heat job's
   progress, playhead; base layer cached; a light band = the part the
-  Bearings graph shows when it is zoomed in, `lrTlView`), the moment's row + "Heat map: N of
+  Bearings graph shows when it is zoomed in, `lrTlView`; since round 3 the
+  times in a lane under it - over it when compact - and the selected
+  timeframes, `lrTlSel`, blue bands), the moment's row + "Heat map: N of
   M bearings · TX ±r · distance / bearing from the vehicle", offset when
   measured. Kept as it was in the window: the horizontal timeline is the
   overview of the whole replay - power, the bearings that went into the heat
@@ -239,7 +264,7 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   on the track, the layer buttons + kraken_lr, range, a path-loss strip
   standing on it, ⤢, a multi-VFO receiver log (signal list, "no heat map:
   standing still"), a dropped SQLite + -wal pair, a -wal alone, a non-log
-  file, the DoA Recording box's 🗺 Replay, phone width, ✕, reload, damaged
+  file, the DoA Recording box's 🗺 Replay (since round 3: File's list's Open), phone width, ✕, reload, damaged
   localStorage, no page exceptions; t_perf.mjs: a 2 h 2-VFO 149 MB CSV
   (57,600 rows) loads in 3.3 s, heat in ~26 s, a frame <= ~10 ms with all
   lines + power dots, 60 MB JS heap

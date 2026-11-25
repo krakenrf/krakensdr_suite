@@ -60,7 +60,9 @@ A card - at the top of a portrait screen, at the left of a landscape one:
   (0.3 + 0.7 x conf; not known: 0.7). It turns by the shortest way round:
   the angle drawn is continuous (`driveArrow`; 359° -> 1° is +2°), eased by
   a 0.3 s CSS transition.
-- **The digits**: the **compass bearing** ("247°"), and under them the
+- **The digits**: the **bearing from north** ("247°"; its tip since round 3
+  says which north: true by the GPS course, magnetic by a compass - the
+  words of *bearing-history.md* "The bearing frame"), and under them the
   direction in 8 sectors of 45° (`DRIVE_REL`: ahead, ahead right, right,
   behind right, behind, behind left, left, ahead left).
 - **Level**: a bar and its number, `power_dbfs` of the VFO
@@ -230,7 +232,8 @@ replay playing: it plays on in drive mode, Esc leaves only drive mode). Not chan
 does the same with or without drive mode), DoA Recording (always on since
 2026-11-22, *bearing-history.md*: it records the drive whether or not drive
 mode is on; the drive is replayed afterwards in the Bearings window -
-its Replay or an exported file),
+Live's Replay, or an exported file in File mode; since round 3 the
+selected timeframes of a drive feed its heat map),
 the rest of the page's colours. No route recording.
 
 ## Not verified

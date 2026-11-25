@@ -134,7 +134,7 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   old 2 min dropped them at 120 s); `keep_h` 0.025 (90 s) - talkers and
   table rows leave together, none older than 88 s. t_ui_sort.py (replayed
   capture with partial pushes): the list complete between full pushes, one
-  order throughout, by name, compass bearings, heading sorts + reverse +
+  order throughout, by name, bearings from north, heading sorts + reverse +
   localStorage, a row still picks its device
 - Built with `-O3` (every plugin's default since 2026-10-22 - see
   docs/dev/compiler-flags.md; it was ism's own `CXXFLAGS` file): the front end's per-bin loops

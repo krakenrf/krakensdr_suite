@@ -46,7 +46,7 @@ kraken_doa.html "BEARING SPECTRUM":**
   too"; then "Probably best to just ignore the confidence factor, and
   display everything". So: no gating, no fading by confidence, no slider.
   The confidence byte stays on the wire (informational, for native clients)
-- Colour: hue = the point's compass bearing (360 - MUSIC azimuth: N red, E
+- Colour: hue = the point's bearing from north (360 - MUSIC azimuth: N red, E
   yellow-green, S cyan, W violet; `binDoaRgb`). The hue scale is data, not
   theme (*theme.md*: data colours are not part of the palette - a cyclic
   scale depends on its exact steps), so it and the legend ring are the same

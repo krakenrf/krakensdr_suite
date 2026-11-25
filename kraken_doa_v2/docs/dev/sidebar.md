@@ -466,14 +466,14 @@ sends):
 | Transcription: Play failed | alert | Cannot play the audio | the reason (e.g. the audio is gone) | OK | - |
 | Transcription: CSV with none shown | alert | Nothing to export | No transcripts to export (none shown) | OK | - |
 | Transcription: Clear | confirm | Delete transcripts | Delete all N transcripts and their audio on the receiver? The decoder log files keep theirs. | Delete | `VOICE2TEXT_CLEAR` |
-| DoA Recording: Download / Replay / Delete with none selected | 3 x alert | No recording selected | Select a recording first. | OK | - |
-| DoA Recording: Download failed (HTTP, error) | 2 x alert | Download failed | `<name>: HTTP <n>` / the error | OK | - |
-| DoA Recording: Replay failed (HTTP, error) | 2 x alert | Could not load the recording | `<name>: HTTP <n>` / the error | OK | - |
-| DoA Recording: Delete | confirm | Delete recording | `"<name>"? This cannot be undone.` | Delete | `LOG_DELETE:<name>` |
-| DoA Recording: Export with a name that cannot be a file (added 2026-11-22, the always-on recording, *bearing-history.md*) | alert | Not a file name | A file name without : / \ " ' < > backtick & that does not start with a dot. | OK | - |
-| DoA Recording: Export with a name in the list | alert | The name is taken | `<name>` is in the list already: choose another name. | OK | - |
-| Bearings: Replay against a receiver without the recording / a VFO without history (added 2026-11-22) | alert | Replay (replay icon) | This receiver keeps no DoA rows to replay (an older kraken_doa): record with its DoA Recording box and replay the file. / This VFO has no recorded history yet. | OK | - |
-| DoA Recording: Export of "the Bearings graph" while a DoA log file's replay is shown (added 2026-11-24, after the review) | alert | Export (download icon) | The Bearings graph shows a DoA log file, not the recording: choose another span, or close the replay (Close, under the graph) to export the span the graph shows. | OK | - (nothing exported) |
+| Bearings, File mode's list "On this receiver" (the DoA Recording box until round 3, 2026-11-25): Open / Download / Delete with none selected | 3 x alert | No recording selected | Select a recording first. | OK | - |
+| Bearings, File's list: Download failed (HTTP, error) | 2 x alert | Download failed | `<name>: HTTP <n>` / the error | OK | - |
+| Bearings, File's list: Open failed (HTTP, error) | 2 x alert | Could not load the recording | `<name>: HTTP <n>` / the error | OK | - |
+| Bearings, File's list: Delete | confirm | Delete recording | `"<name>"? This cannot be undone.` | Delete | `LOG_DELETE:<name>` |
+| Bearings, Live, Export's popover: a name that cannot be a file (added 2026-11-22, the always-on recording, *bearing-history.md*) | alert | Not a file name | A file name without : / \ " ' < > backtick & that does not start with a dot. | OK | - |
+| Bearings, Export's popover: a name in the list | alert | The name is taken | `<name>` is in the list already: choose another name. | OK | - |
+| Bearings: Replay against a receiver without the recording / a VFO without history (added 2026-11-22) | alert | Replay (replay icon) | This receiver keeps no DoA rows to replay (an older kraken_doa): record with Start / Stop (Recording, at the top of this window) and open the file in File mode. / This VFO has no recorded history yet. | OK | - |
+| Bearings, Export of "the Bearings graph" while a DoA log file's replay is shown (added 2026-11-24, after the review) | alert | Export (download icon) | The Bearings graph shows a DoA log file, not the recording: choose another span, or close the replay (Close, under the graph) to export the span the graph shows. | OK | - (nothing exported). Since round 3 not reached: Export is Live's and Live's graph never shows a file - kept as a guard |
 | Bearings: Replay while a file's replay is shown; a log file not read (too big, a -wal alone, a read error) - added 2026-11-24, the replay in the Bearings window | no dialog | - | Replay is off (`aria-disabled`), its title says why ("A DoA log's replay is shown - close it ..."); a file not read: the reason in red in the replay's controls under the graph (`lrOpenFail`, which opens the window) - as the map's strip said it before | - | - |
 | Map menu: Set station here (GPS / mobile) | confirm | Use a fixed location (harmless) | The station's position comes from the GPS / the mobile app now. Use a fixed location here instead? | Use fixed location | `LOCATION_SOURCE:static`, then `STATIC_LOCATION:...` |
 | DF panel Reset, drive mode's Reset | 2 x confirm | Reset bearings | Forget the bearings collected for `<kind> <radio>` / `D<n>` and its radios / every VFO and radio? | Reset | `RDF_RESET:<vfo>:<tid>` / `:<vfo>` / `:-1` |
@@ -550,7 +550,13 @@ operating mode but sweep mode (`.not-sweep`, since the merge with main of
 2026-11-25: no VFO runs there): one more keyed box. Main's Signal ID box
 (`signal-id`, *signal-classifier.md*, "Page") was added at the same place;
 the merge put Trunk Following first, then Signal ID - with the Sweep box the
-sidebar has 19 keyed boxes. A layout stored before either box loads with
+sidebar has 19 keyed boxes (18 since round 3 of the Bearings window,
+2026-11-25: the **DoA Recording** box moved into the Bearings window - the
+user: "move the record start/stop and other controls into the Bearings
+window instead of the sidebar" - its key `doa-recording` is retired, never
+reuse it; a stored layout with it still loads, `sbBoxOrder` skips it; its
+controls kept their ids in the window's top line, its popovers and File
+mode's lists, *bearing-history.md* "The window's two modes"). A layout stored before either box loads with
 both after Saved Frequencies (`sbBoxOrder`), open. It is `display:none` until the receiver
 answers `GET_TRUNK` with its status, so an older receiver leaves the sidebar
 as it was (a hidden box keeps its place in a stored order, as the Wideband

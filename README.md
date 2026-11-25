@@ -538,7 +538,7 @@ Direction finding needs Coherent mode.
   or the page's address with `#drive` at the end - bookmark it on the
   phone or tablet on the dashboard. The map fills the screen and follows
   the vehicle; one big readout shows the selected VFO's bearing - an arrow
-  from the vehicle's front (up = straight ahead), the compass bearing in
+  from the vehicle's front (up = straight ahead), the bearing from north in
   large digits and a word (ahead left, right, behind ...) - with the signal
   level and the confidence, or why there is no bearing. Big buttons: the
   previous / next VFO, audio on / off, Follow, reset the bearings, zoom,
@@ -558,7 +558,16 @@ Direction finding needs Coherent mode.
   meanwhile). The graph then shows the replay's bearings over its time and is
   its timeline: point at it, click or drag to go there; the replay's
   controls are under the graph, its track, bearings and heat map on the map
-  (the map's **Layers** → **Replay** switches those drawings).
+  (the map's **Layers** → **Replay** switches those drawings). The window
+  has two modes at its top: **Live** (this receiver's recording - its
+  switch, what it holds, its settings under the gear, **Export**) and
+  **File** (a log to analyse: this receiver's files or one from your
+  computer). **Ctrl + drag** (Cmd on a Mac; **Select** on a touch screen)
+  on the graph or the replay's timeline selects timeframes: only they feed
+  the heat map - at a fixed station they give the **combined bearing** of
+  those moments, drawn on the map. The graph can show the **relative
+  bearing** (from the array's front) or the **bearing from north** by the
+  heading recorded, the GPS course, the compass or a fixed heading.
 - **Array calibration from aircraft** (experimental). ADS-B aircraft report
   where they are, so they can calibrate the cable lengths, antenna positions
   and rotation of the array: sidebar → **Experimental**.
@@ -655,7 +664,8 @@ hop too fast to look at one band.
   How often an aircraft's or a ship's position is written is the decoder's
   **Positions every** (in its tab, beside Logging).
 - **DoA Recording**: every VFO's bearings, kept all the time up to a size
-  limit (the Bearings panel's history); any span exported to CSV or SQLite.
+  limit (the Bearings panel's history; its controls at the top of the
+  Bearings window, Live); any span exported to CSV or SQLite.
 - **Voice to Text**: tick **Transcribe** on a VFO and what is said there
   is written down by a speech-to-text model running on the receiver. No
   account, nothing sent anywhere. It works on analog voice and on decoded

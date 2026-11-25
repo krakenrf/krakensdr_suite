@@ -125,7 +125,8 @@ nothing and the menu does not open. Its Layers are `mapLayHtml(['base',
   the exception since 2026-11-24 (*bearing-history.md*, "The replay in the
   window"): its controls are in the Bearings window, so its switch is "the
   replay's drawings on the map" - on: drawn, and the Bearings window opens on
-  the replay's controls (with nothing loaded they offer to open a log); off:
+  the replay's controls (with nothing loaded they offer to open a log; since
+  round 3 the window is then in File mode, its lists); off:
   nothing of it on the map, the replay stays loaded in the window; its title
   says so. Each row's other
   `title` is the text of the button it replaced. A row is a `<label>`: a
@@ -174,6 +175,14 @@ nothing and the menu does not open. Its Layers are `mapLayHtml(['base',
   two; the cross closes the tool in one (`vsToggle` / `rgToggle`), the
   Replay strip already had one (`lrClose`; since 2026-11-24 the replay's
   Close in the Bearings window). The switches follow all three.
+- The replay's drawings (since round 3, 2026-11-25, *bearing-history.md*
+  "The window's two modes"): with selected timeframes the heat map is made
+  from their rows only, and a fixed station's selected rows give one
+  **combined bearing** per 30 m place - drawn from the place as a blue line
+  with a faint ±SD wedge and its value ("99.8° ±6.2° (210 rows)"), in the
+  replay's heat-map layer (`lrDraw`, shown up to the playhead like the
+  rest). The map's drawings keep each row's own heading whatever frame
+  the Bearings graph shows.
 - **Phone**: the button 32 px tall, the popover `min(320px, 100vw - 16px)`
   wide (inside the map pane), rows 42 px, 20 px radios, the switches at
   their touch size.

@@ -34618,7 +34618,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     }
     // a spectrum (linear >= 0; index i = i * res deg, unit circle CCW from the
     // array's front) + heading -> north lobe blurred by sigma (null: unusable).
-    // compass: the spectrum is already in bearings from north (index i = i * res
+    // compass: the spectrum is already in compass bearings (index i = i * res
     // deg clockwise from north) - the heading is not applied
     function rdfNorthLobe(spec, res, hdg, sigma, compass) {
       const n = spec.length;
@@ -35286,8 +35286,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
       // both heading fields of a row (R3, the frame a replay is drawn in): gh the GPS course - the GPS
       // field of a GPS-mode row (a receiver's fixed station writes its fixed heading there: it cannot be
       // told apart), or a non-zero one beside a compass heading; ch the compass heading - the compass
-      // field of a COMPASS-mode row, or a non-zero one in another mode. The writers put 0 in the field
-      // not in use (doa_logger.cpp): a 0 there is "none". KRAKEN / MANUAL rows: no GPS course
+      // field of a COMPASS-mode row, or a non-zero one beside a GPS course. The writers put 0 in the field
+      // not in use (doa_logger.cpp): a 0 there is "none". KRAKEN / MANUAL rows write their heading into
+      // both fields: neither a GPS course nor a compass heading ("as recorded" only)
       const given = (v, inUse) => Number.isFinite(v) && (inUse || v !== 0) ? ((v % 360) + 360) % 360 : NaN;
       let nl = 0;
       for (const r of rows) if (r.spec) nl++;
@@ -35342,7 +35343,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
         o.brg[i] = Number.isFinite(hdg) && Number.isFinite(rel) ? (((hdg + rel) % 360) + 360) % 360 : NaN;
         o.conf[i] = r.conf; o.pow[i] = r.pow; o.mode[i] = r.mode; o.sig[i] = s;
         o.gh[i] = r.mode === 0 || r.mode === 1 ? given(r.gh, r.mode === 0) : NaN;
-        o.ch[i] = given(r.ch, r.mode === 1);
+        o.ch[i] = r.mode === 0 || r.mode === 1 ? given(r.ch, r.mode === 1) : NaN;
       });
       // speed: the track over +-3 s (the vehicle's - every signal's rows);
       // sparse logs (distance-gated rows): the neighbours within 30 s
