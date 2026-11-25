@@ -34,6 +34,7 @@
 #include <ctime>
 #include <deque>
 #include <filesystem>
+#include <fstream>
 #include <future>
 #include <iostream>
 #include <map>
@@ -62,6 +63,7 @@ namespace {
 #endif
 
 const char* const DB_FILE = "bearing_history.sqlite";
+const char* const STORE_ID_FILE = ".store";   // in bearing_archive/: the id of the store that writes there (a new store continues it)
 constexpr int64_t FLUSH_MS = 5000;          // rows are written in one transaction this often
 constexpr int64_t BOUND_MS = 60000;         // the size limit is checked this often
 
@@ -73,6 +75,7 @@ constexpr size_t QUEUE_MAX = 20000;         // frames waiting for the thread
 constexpr size_t RQUEUE_MAX = 20000;        // legacy rows waiting for the thread
 constexpr int64_t SYNC_MS = 30000;          // a session's file is made durable this often (as the logger did)
 BH_TESTABLE int EXPORT_CHUNK = 500;
+BH_TESTABLE int64_t CHUNK_MAX_BYTES = rot::CHUNK_BYTES;   // a chunk ends when it holds about this much (bearing_rotate.hpp)
 constexpr size_t HANDOFF_MAX = 10000;       // rows waiting for a session's file at most (~3 KB each: ~30 MB)           // rows read + written per step of an export
 constexpr double CSV_ROW_BYTES = 2400, SQL_ROW_BYTES = 460;   // an exported row's size (estimates for the free-space check)
 constexpr int64_t FREE_RESERVE = 100LL << 20; // an export leaves this much of the disk free
@@ -200,6 +203,14 @@ std::atomic<bool> g_db_ready{false};
 std::atomic<double> g_arch_mb{ARCH_DEFAULT_MB};
 std::atomic<int> g_arch_days{0};
 std::atomic<int64_t> g_grace_steady{0};     // steady ms: deletions wait until then
+int g_arch_fail_run = 0;                    // (the archive thread) passes in a row whose archive write failed
+bool g_need_recover = false;                // (the archive thread) a copy a failed delete left: recover() before the next pass
+// the limits as a string (meta 'lim_applied': the limits the last pass that could delete applied)
+std::string limits_text() {
+    char b[96];
+    snprintf(b, sizeof b, "%.3f,%.3f,%d", g_mb.load(), g_arch_mb.load(), g_arch_days.load());
+    return b;
+}
 int64_t grace_ms() {
     // the deletion grace after a limit change (as the decoder log's: KRAKEN_LOGRET_GRACE_S shortens it for tests)
     static const int64_t g = [] {
@@ -392,11 +403,21 @@ struct Db {
         bool ok = sqlite3_exec(db, "BEGIN IMMEDIATE", nullptr, nullptr, nullptr) == SQLITE_OK;
         std::string store;
         int64_t k_done = 0, leg_step = 0, seq_next = 1;
+        std::string since_adopt, rebuild_adopt;
         if (fresh) {
-            // archives of a store that is gone (bearing_history.sqlite deleted):
-            // the newest one's lineage continues - its chunk numbers, its tracks
+            // archives of a store that is gone (bearing_history.sqlite deleted): its
+            // lineage continues - its chunk numbers, its tracks. The store recorded in
+            // the folder (.store) when it has files there, else the newest file's
             const auto files = arch::list_files();
-            for (auto it = files.rbegin(); it != files.rend(); ++it)
+            {
+                // (the recorded store is continued even with none of its files left: an
+                // archive of another store copied in is never taken over)
+                std::ifstream in(arch::dir_path() + "/" + STORE_ID_FILE);
+                std::string rec;
+                std::getline(in, rec);
+                if (rec.size() >= 8 && rec.size() <= 64 && rec.find_first_not_of("0123456789abcdefABCDEF") == std::string::npos) store = rec;
+            }
+            for (auto it = files.rbegin(); store.empty() && it != files.rend(); ++it)
                 if (it->ok && !it->store.empty()) { store = it->store; break; }
             for (const auto& f : files) {
                 seq_next = std::max(seq_next, f.seq + 1);
@@ -408,6 +429,10 @@ struct Db {
                 if (sqlite3_prepare_v2(af.db(), "SELECT MAX(leg) FROM segs", -1, &q, nullptr) == SQLITE_OK && sqlite3_step(q) == SQLITE_ROW)
                     leg_step = std::max<int64_t>(leg_step, sqlite3_column_int64(q, 0));
                 if (q) sqlite3_finalize(q);
+                // the old store's rule for rebuilt seconds (an export of its old-format history)
+                const std::string a = af.meta("recs_since"), b = af.meta("rebuild_k");
+                if (!a.empty() && (since_adopt.empty() || std::atoll(a.c_str()) < std::atoll(since_adopt.c_str()))) since_adopt = a;
+                if (!b.empty() && (rebuild_adopt.empty() || std::atoll(b.c_str()) > std::atoll(rebuild_adopt.c_str()))) rebuild_adopt = b;
                 for (const auto& [id, ft] : af.tracks()) {
                     sqlite3_stmt* st = nullptr;
                     if (sqlite3_prepare_v2(db, "INSERT OR IGNORE INTO tracks(id, freq_hz, tid, first_s, last_s) VALUES(?,?,?,?,?)", -1, &st, nullptr) == SQLITE_OK) {
@@ -421,6 +446,10 @@ struct Db {
                     if (st) sqlite3_finalize(st);
                 }
             }
+            // (the old store's chunk numbers its archives still name - and the one its conversion gave the
+            // rows of the old format: rebuild_k - are not used again: a new chunk of that number would be
+            // taken for old rows)
+            if (!rebuild_adopt.empty()) k_done = std::max<int64_t>(k_done, std::atoll(rebuild_adopt.c_str()));
             if (!store.empty())
                 std::cout << "Bearing history: a new " << DB_FILE << " continues the archives of store " << store << " (chunk " << k_done + 1 << " on)" << std::endl;
         }
@@ -431,6 +460,7 @@ struct Db {
             store = b;
         }
         int64_t k_next = k_done + 1;
+        int64_t rebuild_k = 0;
         if (!fresh) {
             // the last 600 seconds recorded (the trim rule's 'recent': runs "a:b,a:b"
             // in recording order; a store without it: the 10 minutes up to its
@@ -478,12 +508,16 @@ struct Db {
                                              std::to_string(hi) + "," + std::to_string(nsec) + "," + std::to_string(rows * 150) + "," +
                                              std::to_string(floor_div(lo, 86400)) + ")").c_str(),
                                         nullptr, nullptr, nullptr) == SQLITE_OK;
+                rebuild_k = k_next;   // (its seconds of the old format are rebuilt by an export, as the legacy ones)
                 k_next++;
             }
             ok = ok && meta_set("leg", "1");   // (rows before chunks: the rotation looks for them until none is left)
             std::cout << "Bearing history: " << DB_FILE << " converted to format 3 (recording order by chunks; the rows before it keep their "
                          "place, older than every chunk)" << std::endl;
         }
+        if (fresh && !rebuild_adopt.empty()) rebuild_k = std::atoll(rebuild_adopt.c_str());
+        if (fresh && !since_adopt.empty()) ok = ok && meta_set("recs_since", since_adopt);
+        ok = ok && meta_set("rebuild_k", std::to_string(rebuild_k));
         ok = ok && meta_set("format", "3") && meta_set("store", store) && meta_set("k_next", std::to_string(k_next)) &&
              meta_set("k_done", std::to_string(k_done)) && meta_set("leg_step", std::to_string(leg_step)) && meta_set("seq_next", std::to_string(seq_next));
         if (ok) ok = sqlite3_exec(db, "COMMIT", nullptr, nullptr, nullptr) == SQLITE_OK;
@@ -563,44 +597,91 @@ using SK = std::pair<int64_t, int64_t>;   // (track, epoch s / minute start s)
 // ---- the archives as the readers see them --------------------------------------
 constexpr uint32_t TRAILER_MAGIC = 0x33544852;   // the protocol-3 trailer of a histogram ("RHT3")
 
-// the archive list into the status (after a rotation, a deletion, at the start)
-void publish_files() {
+// the archive list into the status (after a rotation, a deletion, every pass, at the start,
+// a page's BRG_ARCH_LIST): the folder rescanned - a file put there, removed or replaced
+// by hand is in it as the retention sees it; arch.ver moves only when the set changed
+// (true then)
+bool publish_files() {
     auto f = arch::list_files();
+    auto same = [](const arch::FileInfo& a, const arch::FileInfo& b) {
+        return a.name == b.name && a.seq == b.seq && a.bytes == b.bytes && a.mtime == b.mtime && a.ident == b.ident && a.ok == b.ok && a.err == b.err;
+    };
     std::lock_guard<std::mutex> lk(SH().mu);
+    if (f.size() == SH().files.size() && std::equal(f.begin(), f.end(), SH().files.begin(), same)) return false;
     SH().files = std::move(f);
     SH().arch_ver++;
     mark_changed();
+    return true;
 }
-// this store's readable archive files (a copy)
+// a page asked for the list (BRG_ARCH_LIST): rescanned on the archive thread (between
+// a rotation's units too), then every page gets it
+std::atomic<bool> g_list_asked{false};
+std::atomic<bool> g_arch_changed{false};
+void answer_list_asked() {
+    if (g_list_asked.exchange(false)) {
+        publish_files();
+        g_arch_changed = true;
+    }
+}
+// this store's readable archive files NOW (a fresh listing, not the status'
+// copy: a file a rotation made a moment ago - its rows already deleted from the
+// store - is in it)
 std::vector<arch::FileInfo> our_files() {
-    std::vector<arch::FileInfo> v;
-    std::lock_guard<std::mutex> lk(SH().mu);
-    for (const auto& f : SH().files)
-        if (f.ok && f.store == SH().store) v.push_back(f);
-    return v;
+    std::string st;
+    {
+        std::lock_guard<std::mutex> lk(SH().mu);
+        st = SH().store;
+    }
+    return rot::store_files(st);
+}
+// What a reader takes from the archives: only the segments that have LEFT the
+// store (k_done / leg_step say so - the store's delete moves them in the same
+// transaction). A segment written but not yet deleted from the store (between
+// the archive's commit and the store's delete; a delete that failed; a crash
+// between the two) is a copy of rows the store still holds: not read
+struct Seen {
+    std::string store;
+    int64_t k_done = 0, leg_step = 0;
+    int64_t recs_since = 0, rebuild_k = 0;   // (the exports' rule for rebuilt seconds)
+    bool ok(const arch::FileInfo& f, const arch::File::Block& b) const {
+        if (f.store != store) return true;   // (another store's file - an archive opened as a log)
+        return b.leg > 0 ? b.leg <= leg_step : b.k1 <= k_done;
+    }
+};
+Seen seen_of(sqlite3* db) {
+    Seen s;
+    sqlite3_stmt* st = nullptr;
+    if (db && sqlite3_prepare_v2(db, "SELECT key, value FROM meta WHERE key IN ('store', 'k_done', 'leg_step', 'recs_since', 'rebuild_k')", -1, &st, nullptr) == SQLITE_OK)
+        while (sqlite3_step(st) == SQLITE_ROW) {
+            const std::string k = reinterpret_cast<const char*>(sqlite3_column_text(st, 0));
+            const char* v = reinterpret_cast<const char*>(sqlite3_column_text(st, 1));
+            if (!v) continue;
+            if (k == "store") s.store = v;
+            else if (k == "k_done") s.k_done = std::atoll(v);
+            else if (k == "leg_step") s.leg_step = std::atoll(v);
+            else if (k == "recs_since") s.recs_since = std::atoll(v);
+            else if (k == "rebuild_k") s.rebuild_k = std::atoll(v);
+        }
+    if (st) sqlite3_finalize(st);
+    return s;
 }
 // each row of a table of one track (-1: every track) with t in [lo, hi] (native
 // units: recs ms) from this store's archives, to f (false: stop). A file is
 // opened for the call only (never held: an archive can be deleted - on Windows
 // not while open). false: an archive could not be read (its rows are missing)
 template <typename Row, typename Dec, typename F>
-bool arch_each(int tbl, int64_t track, int64_t lo, int64_t hi, Dec dec, F f, const std::string& only = "") {
+bool arch_each(int tbl, int64_t track, int64_t lo, int64_t hi, Dec dec, F f, const Seen& seen) {
     const int64_t k = tbl == arch::T_RECS ? 1000 : 1;
     bool ok = true;
-    std::vector<arch::FileInfo> files;
-    if (only.empty()) {
-        files = our_files();
-    } else {
-        std::lock_guard<std::mutex> lk(SH().mu);
-        for (const auto& fi : SH().files)
-            if (fi.name == only) files.push_back(fi);
-    }
+    bool unreadable = false;
+    const std::vector<arch::FileInfo> files = rot::store_files(seen.store, &unreadable);
+    if (unreadable || seen.store.empty()) ok = false;   // (the store's state not readable: its archives are not "none")   // (a file not readable now: its rows may be missing - said, not "nothing there")
     const std::string dir = arch::dir_path();
     std::string data;
     std::vector<Row> rows;
     for (const auto& fi : files) {
         // (the minutes' rows start up to 59 s before the file's first second)
-        if (!only.empty() || !(fi.t1 * k + (k - 1) < lo || (fi.t0 - 60) * k > hi)) {
+        if (!(fi.t1 * k + (k - 1) < lo || (fi.t0 - 60) * k > hi)) {
             arch::File af;
             if (!af.open(dir + "/" + fi.name, true, nullptr)) {
                 ok = false;
@@ -609,6 +690,7 @@ bool arch_each(int tbl, int64_t track, int64_t lo, int64_t hi, Dec dec, F f, con
             std::vector<arch::File::Block> bl;
             if (!af.blocks(tbl, track, lo, hi, &bl)) ok = false;
             for (const auto& b : bl) {
+                if (!seen.ok(fi, b)) continue;   // (the store still holds these rows)
                 rows.clear();
                 if (!af.block_data(b.id, &data) || !dec(data.data(), data.size(), b.track, &rows)) {
                     ok = false;
@@ -947,11 +1029,12 @@ struct Worker {
         for (int64_t x : wr) tlo = std::min(tlo, x), thi = std::max(thi, x);
         for (const auto& e : ready_min) tlo = std::min(tlo, e.first.second), thi = std::max(thi, e.first.second);
         const int64_t ts = steady_ms();
-        if (cur_k_ == 0 || ts - k_start_ms_ >= rot::CHUNK_MS || floor_div(thi, 86400) > cur_day_) {
+        if (cur_k_ == 0 || ts - k_start_ms_ >= rot::CHUNK_MS || floor_div(thi, 86400) > cur_day_ || k_bytes_ >= CHUNK_MAX_BYTES) {
             cur_k_ = k_next_++;
             k_start_ms_ = ts;
             cur_day_ = floor_div(thi, 86400);
             k_secs_.clear();
+            k_bytes_ = 0;
         }
         // the distinct seconds the chunk holds (a second's legacy rows and its
         // per-second row often come in two flushes: counted once)
@@ -1150,6 +1233,7 @@ struct Worker {
             sqlite3_finalize(up);
         }
         if (rc_bad == SQLITE_OK) chk(sqlite3_exec(db.db, "COMMIT", nullptr, nullptr, nullptr));
+        if (rc_bad == SQLITE_OK) k_bytes_ += bytes;
         std::string werr;
         if (rc_bad != SQLITE_OK) {
             werr = std::string("cannot write ") + DB_FILE + ": " + sqlite3_errstr(rc_bad);
@@ -1231,6 +1315,7 @@ struct Worker {
 
     int64_t cur_k_ = 0, k_next_ = 1, k_start_ms_ = 0, cur_day_ = INT64_MIN;   // the chunk rows join (flush)
     std::set<int64_t> k_secs_;                                                  // its seconds so far
+    int64_t k_bytes_ = 0;                                                       // its bytes so far (about)
     char sql_[400];
 
     void drop_open() {
@@ -1260,6 +1345,28 @@ struct Worker {
             if (rec < 0) std::cerr << "Bearing history: the archives could not be checked: " << e << std::endl;
             publish_files();
             stats();
+            // limits other than those the last pass that could delete applied (changed
+            // while the receiver was off, or a page changed them and the receiver
+            // restarted within the grace): deletions wait for the grace again
+            if (db.text("SELECT value FROM meta WHERE key='lim_applied'") != limits_text()) limit_changed_from_page();
+            // the store whose archives these are (a new store continues them - migrate3)
+            {
+                const std::string sid = db.text("SELECT value FROM meta WHERE key='store'");
+                const std::string f = arch::dir_path() + "/" + STORE_ID_FILE;
+                std::ifstream in(f);
+                std::string have;
+                std::getline(in, have);
+                in.close();
+                if (have != sid && !sid.empty()) {
+                    std::ofstream o(f + ".tmp", std::ios::trunc);
+                    o << sid << "\n";
+                    o.close();
+                    if (fs_replace(f + ".tmp", f) != 0) {
+                        std::error_code ec;
+                        std::filesystem::remove(f + ".tmp", ec);
+                    }
+                }
+            }
             g_db_ready = true;
         }
         return true;
@@ -1394,7 +1501,7 @@ struct Worker {
                         if (h[k]) c[k] += static_cast<float>((std::exp2(h[k] / HIST_K) - 1) / HIST_S);
                     return true;
                 };
-                if (!each_min(tr, t0 - 59, t1 - 1, take)) hflags |= 2;
+                if (!each_min(tr, t0 - 59, t1 - 1, take, 1u << std::clamp(frame, 0, 4))) hflags |= 2;
                 // is the track's history north-referenced? (a look at its newest seconds)
                 sqlite3_stmt* q = nullptr;
                 if (sqlite3_prepare_v2(db.db, "SELECT flags FROM secs WHERE t>=? AND t<? AND track=? AND nf>0 LIMIT 200", -1, &q,
@@ -1404,6 +1511,14 @@ struct Worker {
                     sqlite3_bind_int64(q, 3, tr);
                     while (sqlite3_step(q) == SQLITE_ROW) (sqlite3_column_int(q, 0) & F_NORTH) ? north++ : arr++;
                     sqlite3_finalize(q);
+                }
+                // none of the span in the store (it is archived): the vote from the archives' seconds
+                if (north + arr == 0) {
+                    int n = 0;
+                    each_sec(tr, t0, t1 - 1, true, [&](const arch::SecRow& x) {
+                        (x.flags != arch::NONE && (x.flags & F_NORTH)) ? north++ : arr++;
+                        return ++n < 200;
+                    });
                 }
             }
         }
@@ -1523,25 +1638,30 @@ struct Worker {
     // every stored second of a track with t in [lo, hi] - the archives' (older)
     // first, then the store's - each to f (false: stop). The histogram's and the
     // lobe's reading. false: an archive could not be read (its rows are missing)
+    // (this thread is the store's only deleter: the state read here holds for the whole reading)
     template <typename F> bool each_sec(int64_t tr, int64_t lo, int64_t hi, bool frames_only, F f) {
         bool stopped = false;
+        const Seen seen = seen_of(db.db);
         const bool ok = arch_each<arch::SecRow>(arch::T_SECS, tr, lo, hi, arch::decode_secs, [&](const arch::SecRow& x) {
             if (frames_only && !x.nf) return true;
             if (f(x)) return true;
             stopped = true;
             return false;
-        });
+        }, seen);
         if (!stopped) live_secs(tr, lo, hi, frames_only, f);
         return ok;
     }
-    template <typename F> bool each_min(int64_t tr, int64_t lo, int64_t hi, F f) {
+    // (frames: the histograms to decode - arch::decode_mins' bits; the others stay empty)
+    template <typename F> bool each_min(int64_t tr, int64_t lo, int64_t hi, F f, unsigned frames = 31) {
         bool stopped = false;
-        const bool ok = arch_each<arch::MinRow>(arch::T_MINS, tr, lo, hi, arch::decode_mins, [&](const arch::MinRow& x) {
+        const Seen seen = seen_of(db.db);
+        auto dec = [frames](const void* d, size_t n, int64_t t, std::vector<arch::MinRow>* out) { return arch::decode_mins(d, n, t, out, frames); };
+        const bool ok = arch_each<arch::MinRow>(arch::T_MINS, tr, lo, hi, dec, [&](const arch::MinRow& x) {
             if (f(x)) return true;
             stopped = true;
             return false;
-        });
-        if (!stopped) live_mins(tr, lo, hi, f);
+        }, seen);
+        if (!stopped) live_mins(tr, lo, hi, f, frames);
         return ok;
     }
     // the store's rows of a track, t in [lo, hi], each to f (false: stop)
@@ -1559,7 +1679,7 @@ struct Worker {
         }
         sqlite3_finalize(st);
     }
-    template <typename F> void live_mins(int64_t tr, int64_t lo, int64_t hi, F f) {
+    template <typename F> void live_mins(int64_t tr, int64_t lo, int64_t hi, F f, unsigned frames = 31) {
         sqlite3_stmt* st = nullptr;
         const std::string sql = std::string("SELECT ") + rot::MINS_COLS + " FROM mins WHERE t>=? AND t<=? AND track=?";
         if (sqlite3_prepare_v2(db.db, sql.c_str(), -1, &st, nullptr) != SQLITE_OK) return;
@@ -1568,7 +1688,7 @@ struct Worker {
         sqlite3_bind_int64(st, 3, tr);
         arch::MinRow x;
         while (sqlite3_step(st) == SQLITE_ROW) {
-            if (!rot::read_min(st, &x)) x.hist.clear();
+            if (!rot::read_min(st, &x, frames)) x.hist.clear();
             if (!f(x)) break;
         }
         sqlite3_finalize(st);
@@ -1589,19 +1709,27 @@ Worker* g_worker = nullptr;   // the worker thread's (jobs run on it)
 // per track is open at a time). Rows outside [lo, hi] and the spans are skipped.
 template <typename Row>
 struct Merge {
-    std::function<int(int64_t*, int64_t*, std::vector<Row>*)> live;   // -1 error, else the rows of the next page (0: done)
-    std::function<bool(const std::string&, const std::string&, int64_t, std::vector<Row>*)> decode;   // (file, data, track)
     struct B {
         int src;                    // index into files
         int64_t id, t0, track;
+        int64_t seg = 0, k1 = 0, leg = 0;
+        int64_t at = INT64_MIN, atr = INT64_MIN;   // only rows after (at, atr): a segment that left the store
+                                                   // during the export - its rows up to there were read from the store
     };
-    std::vector<std::string> files;   // the archive files (names in DIR)
+    // the next page of the store (and its state, read in the same transaction): -1 error, else its rows (0: done)
+    std::function<int(int64_t*, int64_t*, std::vector<Row>*, Seen*)> live;
+    std::function<bool(const B&, const std::string&, std::vector<Row>*)> decode;   // (the block, its data)
+    // segments that left the store since `from` (k_done / leg_step moved): their blocks into pend, rows after (ct, ctr)
+    std::function<void(const Seen& from, const Seen& to, int64_t ct, int64_t ctr)> adopt;
+    const std::vector<std::string>* files = nullptr;   // the archive files (names in DIR)
+    const std::vector<int64_t>* fseq = nullptr;        // ... their seq: a file of that name made again is another file
     std::vector<B> pend;
     size_t ppos = 0;
     std::vector<Row> lbuf;
     size_t lpos = 0;
     bool ldone = false;
     int64_t ct = 0, ctr = 0;
+    Seen seen;                        // the store's state the pend list follows
     struct Run {
         std::vector<Row> rows;
         size_t pos = 0;
@@ -1617,16 +1745,29 @@ struct Merge {
         auto it = std::upper_bound(spans->begin(), spans->end(), std::make_pair(t, INT64_MAX));
         return it != spans->begin() && t < std::prev(it)->second;
     }
+    void add(std::vector<B> bs) {   // more blocks, in t0 order with those not opened yet
+        pend.insert(pend.end(), bs.begin(), bs.end());
+        std::stable_sort(pend.begin() + static_cast<std::ptrdiff_t>(ppos), pend.end(), [](const B& a, const B& b) { return a.t0 < b.t0; });
+    }
     // the next row; false: none left (or an error: err)
     bool next(Row* out) {
         for (;;) {
             if (lpos >= lbuf.size() && !ldone && live) {
                 lbuf.clear();
                 lpos = 0;
-                const int n = live(&ct, &ctr, &lbuf);
+                const int64_t ct0 = ct, ctr0 = ctr;
+                Seen s;
+                const int n = live(&ct, &ctr, &lbuf, &s);
                 if (n < 0) {
                     err = true;
                     return false;
+                }
+                // rows that left the store since the last page: from their archive now (those up
+                // to the last page's end came from the store; every row emitted so far is <= it)
+                if (adopt && (s.k_done != seen.k_done || s.leg_step != seen.leg_step)) {
+                    adopt(seen, s, ct0, ctr0);
+                    seen = s;
+                    if (err) return false;   // (an archive could not be read: not "no rows")
                 }
                 if (n == 0) ldone = true;
             }
@@ -1649,16 +1790,17 @@ struct Merge {
                 Run run;
                 std::string data;
                 arch::File af;
-                if (!af.open(arch::dir_path() + "/" + files[b.src], true, nullptr) || !af.block_data(b.id, &data) ||
-                    !decode(files[b.src], data, b.track, &run.rows)) {
+                const std::string& fn = (*files)[static_cast<size_t>(b.src)];
+                if (!af.open(arch::dir_path() + "/" + fn, true, nullptr) || std::atoll(af.meta("seq").c_str()) != (*fseq)[static_cast<size_t>(b.src)] ||
+                    !af.block_data(b.id, &data) || !decode(b, data, &run.rows)) {
                     err = true;
-                    errmsg = "the archive " + files[b.src] + " could not be read";
+                    errmsg = "the archive " + fn + " could not be read (or was deleted meanwhile)";
                     return false;
                 }
                 std::vector<Row> keep;
                 keep.reserve(run.rows.size());
                 for (auto& r : run.rows)
-                    if (r.t >= lo && r.t <= hi && in_spans(r.t)) {
+                    if (r.t >= lo && r.t <= hi && in_spans(r.t) && (r.t > b.at || (r.t == b.at && r.track > b.atr))) {
                         r.src = b.src;
                         keep.push_back(std::move(r));
                     }
@@ -1695,8 +1837,39 @@ struct Job {
     std::unique_ptr<Merge<arch::SecRow>> ms;   // phase 0's rows (the store's + the archives')
     std::unique_ptr<Merge<arch::RecRow>> mr;   // phase 1's
     std::vector<std::string> files;            // the archive files it reads
+    std::vector<arch::FileInfo> finfo;
     std::vector<std::map<int64_t, std::string>> fstrs;                      // their station IDs
     std::vector<std::map<int64_t, std::pair<int64_t, std::string>>> ftracks;   // their tracks
+    std::vector<int64_t> fsince, frebuild;     // their store's recs_since / rebuild_k (the rule for rebuilt seconds; the store's when they say none)
+    std::vector<int64_t> fseq;                 // their seq (a name can come again for another file)
+    bool has_file(const arch::FileInfo& f) const {
+        for (size_t i = 0; i < files.size(); i++)
+            if (files[i] == f.name && fseq[i] == f.seq) return true;
+        return false;
+    }
+    void add_file(const arch::FileInfo& f, const Seen& s) {
+        files.push_back(f.name);
+        fseq.push_back(f.seq);
+        finfo.push_back(f);
+        arch::File af;
+        std::map<int64_t, std::string> ss;
+        std::map<int64_t, std::pair<int64_t, std::string>> tt;
+        int64_t since = s.recs_since, rb = s.rebuild_k;
+        if (af.open(arch::dir_path() + "/" + f.name, true, nullptr)) {
+            ss = af.strs();
+            tt = af.tracks();
+            const std::string a = af.meta("recs_since"), b = af.meta("rebuild_k");
+            if (!a.empty()) since = std::atoll(a.c_str());
+            if (!b.empty()) rb = std::atoll(b.c_str());
+        }
+        fstrs.push_back(std::move(ss));
+        ftracks.push_back(std::move(tt));
+        fsince.push_back(since);
+        frebuild.push_back(rb);
+    }
+    // a segment whose seconds may be rebuilt (rows from before format 3, or of the
+    // chunk the conversion gave the last 600 s of an older store)
+    bool rebuildable(size_t i, int64_t leg, int64_t k1) const { return leg > 0 || k1 <= frebuild[i]; }
     std::vector<std::pair<int64_t, int64_t>> spans_ms, spans_s;          // the timeframes (spans=), [a, b)
     int64_t rows = 0, total = 0, first_s = 0;
     // A stream thinned to Span::max_rows: one row of each k of a VFO's rows
@@ -1852,7 +2025,15 @@ struct Reader {
         return v;
     }
     // a page of the store's legacy rows after (*ct, *ctr) with t <= hi (ms), in time order
-    int recs_page(int64_t track, int64_t hi, int64_t* ct, int64_t* ctr, std::vector<arch::RecRow>* out) {
+    // (one read transaction: the page and the store's state - which segments have left it - agree)
+    int recs_page(int64_t track, int64_t hi, int64_t* ct, int64_t* ctr, std::vector<arch::RecRow>* out, Seen* s) {
+        if (sqlite3_exec(db, "BEGIN", nullptr, nullptr, nullptr) != SQLITE_OK) return -1;
+        *s = seen_of(db);
+        const int n = recs_page_(track, hi, ct, ctr, out);
+        sqlite3_exec(db, "COMMIT", nullptr, nullptr, nullptr);
+        return s->store.empty() ? -1 : n;
+    }
+    int recs_page_(int64_t track, int64_t hi, int64_t* ct, int64_t* ctr, std::vector<arch::RecRow>* out) {
         sqlite3_stmt* st = nullptr;
         const std::string sql = std::string("SELECT ") + rot::RECS_COLS +
                                 " FROM recs WHERE (t, track) > (?1, ?2) AND t <= ?3 AND (?4 < 0 OR track = ?4) ORDER BY t, track LIMIT ?5";
@@ -1877,13 +2058,23 @@ struct Reader {
     // a format-1 history (before recs_since): a page of seconds with frames
     // (those that have legacy rows - recorded with the clock behind recs_since -
     // left out: not rebuilt as well)
-    int secs_page(int64_t track, int64_t hi_s, int64_t* ct, int64_t* ctr, std::vector<arch::SecRow>* out) {
+    int secs_page(int64_t track, int64_t hi_s, int64_t* ct, int64_t* ctr, std::vector<arch::SecRow>* out, Seen* s) {
+        if (sqlite3_exec(db, "BEGIN", nullptr, nullptr, nullptr) != SQLITE_OK) return -1;
+        *s = seen_of(db);
+        const int n = secs_page_(track, hi_s, ct, ctr, out, s->rebuild_k);
+        sqlite3_exec(db, "COMMIT", nullptr, nullptr, nullptr);
+        return s->store.empty() ? -1 : n;
+    }
+    // (only seconds of rows from before format 3 - or of the chunk the conversion gave the
+    // last 600 s of an older store: rebuild_k - with no DoA row in their second)
+    int secs_page_(int64_t track, int64_t hi_s, int64_t* ct, int64_t* ctr, std::vector<arch::SecRow>* out, int64_t rebuild_k) {
         sqlite3_stmt* st = nullptr;
         const std::string sql = std::string("SELECT ") + rot::SECS_COLS +
-                                " FROM secs WHERE (t, track) > (?1, ?2) AND t <= ?3 AND nf > 0 AND (?4 < 0 OR track = ?4)"
+                                " FROM secs WHERE (t, track) > (?1, ?2) AND t <= ?3 AND nf > 0 AND (?4 < 0 OR track = ?4) AND (k IS NULL OR k <= ?6)"
                                 " AND NOT EXISTS (SELECT 1 FROM recs r WHERE r.t >= secs.t * 1000 AND r.t < secs.t * 1000 + 1000 AND r.track = secs.track)"
                                 " ORDER BY t, track LIMIT ?5";
         if (sqlite3_prepare_v2(db, sql.c_str(), -1, &st, nullptr) != SQLITE_OK) return -1;
+        sqlite3_bind_int64(st, 6, rebuild_k);
         sqlite3_bind_int64(st, 1, *ct);
         sqlite3_bind_int64(st, 2, *ctr);
         sqlite3_bind_int64(st, 3, hi_s);
@@ -2089,33 +2280,30 @@ bool job_step() {
     const int64_t s_hi = std::min(floor_div(j->sp.t1_ms - 500 + 999, 1000), since_s);
     if (!j->started) {
         j->started = true;
-        // where the rows are: the store and this store's archives, or one archive (arch=)
+        const bool store = j->sp.arch.empty();
+        // the store's state as the rows are counted and the blocks listed (each page of the
+        // store reads it again: rows a rotation moves meanwhile come from their archive -
+        // Merge::adopt - and a segment the store still holds is never read twice)
+        Seen seen;
+        if (sqlite3_exec(g_rd.db, "BEGIN", nullptr, nullptr, nullptr) != SQLITE_OK) return done(500, std::string("read error: ") + sqlite3_errmsg(g_rd.db));
+        seen = seen_of(g_rd.db);
+        sqlite3_exec(g_rd.db, "COMMIT", nullptr, nullptr, nullptr);
+        if (seen.store.empty()) return done(500, "read error: the store's state");
+        // where the rows are: the store and this store's archives (a fresh listing), or one archive (arch=)
         std::vector<arch::FileInfo> files;
-        if (j->sp.arch.empty()) {
-            files = our_files();
+        if (store) {
+            bool unreadable = false;
+            files = rot::store_files(seen.store, &unreadable);
+            if (unreadable) return done(500, "read error: an archive could not be read (try again; the archives' list says which)");
         } else {
-            std::lock_guard<std::mutex> lk(SH().mu);
-            for (const auto& f : SH().files)
+            for (auto& f : arch::list_files())
                 if (f.name == j->sp.arch) files.push_back(f);
             if (files.empty() || !files[0].ok) {
                 const bool bad = !files.empty();
-                j->started = true;
                 return done(bad ? 500 : 404, bad ? "the archive " + j->sp.arch + " is not readable" : "no such archive: " + j->sp.arch);
             }
         }
-        const bool store = j->sp.arch.empty();
-        for (const auto& f : files) {
-            j->files.push_back(f.name);
-            arch::File af;
-            std::map<int64_t, std::string> ss;
-            std::map<int64_t, std::pair<int64_t, std::string>> tt;
-            if (af.open(arch::dir_path() + "/" + f.name, true, nullptr)) {
-                ss = af.strs();
-                tt = af.tracks();
-            }
-            j->fstrs.push_back(std::move(ss));
-            j->ftracks.push_back(std::move(tt));
-        }
+        for (const auto& f : files) j->add_file(f, seen);
         // the timeframes (spans=): clipped to [t0, t1), sorted, joined; the seconds'
         // (phase 0: a second's row is at s * 1000 + 500)
         for (auto [a, b] : j->sp.spans) {
@@ -2151,14 +2339,15 @@ bool job_step() {
         };
         int64_t n0 = 0, n = 0;
         bool rerr = false;
+        std::string rwhy;   // (the first: which file, why)
         auto live_count = [&](const char* sql, int64_t lo, int64_t hi, const std::vector<std::pair<int64_t, int64_t>>& sv) {
             if (!store) return int64_t{0};
             int64_t c = 0;
             if (!spans) {
-                c = g_rd.scalar(sql, {lo, hi, j->sp.track});
+                c = g_rd.scalar(sql, {lo, hi, j->sp.track, seen.rebuild_k});
             } else {
                 for (const auto& [a, b] : sv) {
-                    const int64_t v = g_rd.scalar(sql, {std::max(a, lo), std::min(b, hi), j->sp.track});
+                    const int64_t v = g_rd.scalar(sql, {std::max(a, lo), std::min(b, hi), j->sp.track, seen.rebuild_k});
                     if (v < 0) return int64_t{-1};
                     c += v;
                 }
@@ -2171,17 +2360,24 @@ bool job_step() {
                 const int64_t k = tbl == arch::T_RECS ? 1000 : 1;
                 if (store && (files[i].t1 * k + (k - 1) < lo || files[i].t0 * k > hi - 1)) continue;
                 arch::File af;
-                if (!af.open(arch::dir_path() + "/" + files[i].name, true, nullptr)) {
+                std::string oe;
+                if (!af.open(arch::dir_path() + "/" + files[i].name, true, &oe)) {
+                    if (rwhy.empty()) rwhy = files[i].name + ": " + oe;
                     rerr = true;
                     continue;
                 }
                 std::vector<arch::File::Block> bl;
-                if (!af.blocks(tbl, j->sp.track, lo, hi - 1, &bl)) rerr = true;
+                if (!af.blocks(tbl, j->sp.track, lo, hi - 1, &bl)) {
+                    rerr = true;
+                    if (rwhy.empty()) rwhy = files[i].name + ": " + sqlite3_errmsg(af.db());
+                }
                 for (const auto& b : bl) {
+                    if (!seen.ok(files[i], b)) continue;   // (the store still holds them)
                     if (tbl == arch::T_RECS && inside(sv, lo, hi, b.t0, b.t1)) {
                         c += b.n;
                         continue;
                     }
+                    if (tbl == arch::T_SECS && !j->rebuildable(i, b.leg, b.k1)) continue;
                     std::string d;
                     if (!af.block_data(b.id, &d)) { rerr = true; continue; }
                     if (tbl == arch::T_RECS) {
@@ -2191,23 +2387,27 @@ bool job_step() {
                     } else {
                         std::vector<arch::SecRow> v;
                         if (!arch::decode_secs(d.data(), d.size(), b.track, &v)) { rerr = true; continue; }
-                        for (const auto& r : v) c += r.nf > 0 && r.t >= lo && r.t < hi && in_sp(sv, r.t);
+                        for (const auto& r : v) c += r.nf > 0 && r.t >= lo && r.t < hi && r.t < j->fsince[i] && in_sp(sv, r.t);
                     }
                 }
             }
             return c;
         };
-        if (s_hi > s_lo) {
-            const int64_t a = live_count("SELECT COUNT(*) FROM secs WHERE t >= ?1 AND t < ?2 AND nf > 0 AND (?3 < 0 OR track = ?3)"
+        // the seconds of a history from before the DoA rows existed (format 1): rebuilt,
+        // ONLY these - before recs_since, rows from before format 3 (legacy) or of its
+        // first chunk (rebuild_k), with no DoA row in their second
+        const int64_t s_hi2 = std::min(s_hi, seen.recs_since);
+        if (s_hi2 > s_lo) {
+            const int64_t a = live_count("SELECT COUNT(*) FROM secs WHERE t >= ?1 AND t < ?2 AND nf > 0 AND (?3 < 0 OR track = ?3) AND (k IS NULL OR k <= ?4)"
                                          " AND NOT EXISTS (SELECT 1 FROM recs r WHERE r.t >= secs.t * 1000 AND r.t < secs.t * 1000 + 1000 AND r.track = secs.track)",
-                                         s_lo, s_hi, j->spans_s);
+                                         s_lo, s_hi2, j->spans_s);
             if (a < 0) return done(500, std::string("read error: ") + sqlite3_errmsg(g_rd.db));
-            n0 = a + arch_count(arch::T_SECS, s_lo, s_hi, j->spans_s);
+            n0 = a + arch_count(arch::T_SECS, s_lo, s_hi2, j->spans_s);
         }
-        n = live_count("SELECT COUNT(*) FROM recs WHERE t >= ?1 AND t < ?2 AND (?3 < 0 OR track = ?3)", j->sp.t0_ms, j->sp.t1_ms, j->spans_ms);
+        n = live_count("SELECT COUNT(*) FROM recs WHERE t >= ?1 AND t < ?2 AND (?3 < 0 OR track = ?3) AND ?4 = ?4", j->sp.t0_ms, j->sp.t1_ms, j->spans_ms);
         if (n < 0) return done(500, std::string("read error: ") + sqlite3_errmsg(g_rd.db));
         n += arch_count(arch::T_RECS, j->sp.t0_ms, j->sp.t1_ms, j->spans_ms);
-        if (rerr) return done(500, "read error: an archive of the span could not be read");
+        if (rerr) return done(500, "read error: an archive of the span could not be read (" + rwhy + ")");
         n += n0;
         j->total = n;
         if (!n) {
@@ -2241,41 +2441,116 @@ bool job_step() {
         // never written onto (the writer adds to an existing file)
         remove_with_sidecars(j->tmp);
         if (!j->w.open(j->sp.fmt, j->tmp, &err)) return done(500, err);
-        // the merges: phase 0 the old format's seconds (rebuilt), phase 1 the rows
-        auto blocks_of = [&](int tbl, int64_t lo, int64_t hi, auto* m) {
-            for (size_t i = 0; i < files.size(); i++) {
+        // the merges: phase 0 the old format's seconds (rebuilt), phase 1 the rows. The
+        // blocks of the segments that left the store by `seen` (each page of the store
+        // reads the state again: a segment that leaves meanwhile is added - adopt)
+        auto blocks_of = [jj = j](int tbl, int64_t lo, int64_t hi, const Seen& from, const Seen* to, int64_t at, int64_t atr, auto* m) {
+            std::vector<typename std::remove_pointer_t<decltype(m)>::B> bs;
+            for (size_t i = 0; i < jj->finfo.size(); i++) {
+                // a file that can't be read now, or was deleted meanwhile (another of that name
+                // since): the export fails - its rows are not "none"
                 arch::File af;
-                if (!af.open(arch::dir_path() + "/" + files[i].name, true, nullptr)) continue;
                 std::vector<arch::File::Block> bl;
-                af.blocks(tbl, j->sp.track, lo, hi, &bl);
-                for (const auto& b : bl) m->pend.push_back({static_cast<int>(i), b.id, b.t0, b.track});
+                if (!af.open(arch::dir_path() + "/" + jj->files[i], true, nullptr) || std::atoll(af.meta("seq").c_str()) != jj->fseq[i] ||
+                    !af.blocks(tbl, jj->sp.track, lo, hi, &bl)) {
+                    m->err = true;
+                    m->errmsg = "the archive " + jj->files[i] + " could not be read (or was deleted meanwhile)";
+                    return;
+                }
+                for (const auto& b : bl) {
+                    const bool now = to ? to->ok(jj->finfo[i], b) : from.ok(jj->finfo[i], b);
+                    if (!now || (to && from.ok(jj->finfo[i], b))) continue;
+                    typename std::remove_pointer_t<decltype(m)>::B x{static_cast<int>(i), b.id, b.t0, b.track};
+                    x.seg = b.seg;
+                    x.k1 = b.k1;
+                    x.leg = b.leg;
+                    x.at = at;
+                    x.atr = atr;
+                    bs.push_back(x);
+                }
             }
-            std::stable_sort(m->pend.begin(), m->pend.end(), [](const auto& a, const auto& b) { return a.t0 < b.t0; });
-            m->files = j->files;
+            m->add(std::move(bs));
         };
         j->ms = std::make_unique<Merge<arch::SecRow>>();
         j->ms->lo = s_lo;
-        j->ms->hi = s_hi - 1;
+        j->ms->hi = s_hi2 - 1;
         j->ms->spans = spans ? &j->spans_s : nullptr;
         j->ms->ct = s_lo - 1;
         j->ms->ctr = INT64_MAX;
-        if (store) j->ms->live = [jj = j, hi = s_hi - 1](int64_t* ct, int64_t* ctr, std::vector<arch::SecRow>* out) { return g_rd.secs_page(jj->sp.track, hi, ct, ctr, out); };
-        j->ms->decode = [](const std::string&, const std::string& d, int64_t tr, std::vector<arch::SecRow>* out) {
-            if (!arch::decode_secs(d.data(), d.size(), tr, out)) return false;
-            out->erase(std::remove_if(out->begin(), out->end(), [](const arch::SecRow& x) { return x.nf <= 0 || x.lobe.size() != static_cast<size_t>(BINS); }), out->end());
+        j->ms->files = &j->files;
+        j->ms->fseq = &j->fseq;
+        j->ms->seen = seen;
+        if (store) j->ms->live = [jj = j, hi = s_hi2 - 1](int64_t* ct, int64_t* ctr, std::vector<arch::SecRow>* out, Seen* s) { return g_rd.secs_page(jj->sp.track, hi, ct, ctr, out, s); };
+        j->ms->decode = [jj = j](const Merge<arch::SecRow>::B& b, const std::string& d, std::vector<arch::SecRow>* out) {
+            if (!arch::decode_secs(d.data(), d.size(), b.track, out)) return false;
+            const size_t i = static_cast<size_t>(b.src);
+            // only seconds of a format-1 history, none with a DoA row (those are in the same segment: a unit moves a
+            // second's rows of every table together)
+            std::set<int64_t> with_rec;
+            if (jj->rebuildable(i, b.leg, b.k1) && !out->empty()) {
+                arch::File af;
+                if (!af.open(arch::dir_path() + "/" + jj->files[i], true, nullptr)) return false;
+                std::vector<arch::File::Block> rb;
+                if (!af.blocks(arch::T_RECS, b.track, out->front().t * 1000, out->back().t * 1000 + 999, &rb)) return false;
+                std::string rd;
+                std::vector<arch::RecRow> rr;
+                for (const auto& x : rb) {
+                    if (x.seg != b.seg) continue;
+                    rr.clear();
+                    if (!af.block_data(x.id, &rd) || !arch::decode_recs(rd.data(), rd.size(), x.track, &rr)) return false;
+                    for (const auto& r : rr) with_rec.insert(floor_div(r.t, 1000));
+                }
+            }
+            const bool rb = jj->rebuildable(i, b.leg, b.k1);
+            out->erase(std::remove_if(out->begin(), out->end(),
+                                      [&](const arch::SecRow& x) {
+                                          return !rb || x.nf <= 0 || x.lobe.size() != static_cast<size_t>(BINS) || x.t >= jj->fsince[i] || with_rec.count(x.t);
+                                      }),
+                       out->end());
             return true;
         };
-        if (s_hi > s_lo) blocks_of(arch::T_SECS, s_lo, s_hi - 1, j->ms.get());
+        if (s_hi2 > s_lo) blocks_of(arch::T_SECS, s_lo, s_hi2 - 1, seen, nullptr, INT64_MIN, INT64_MIN, j->ms.get());
+        if (j->ms->err) return done(500, "read error: " + j->ms->errmsg);
         j->mr = std::make_unique<Merge<arch::RecRow>>();
         j->mr->lo = j->sp.t0_ms;
         j->mr->hi = j->sp.t1_ms - 1;
         j->mr->spans = spans ? &j->spans_ms : nullptr;
         j->mr->ct = j->sp.t0_ms - 1;
         j->mr->ctr = INT64_MAX;
-        if (store) j->mr->live = [jj = j](int64_t* ct, int64_t* ctr, std::vector<arch::RecRow>* out) { return g_rd.recs_page(jj->sp.track, jj->sp.t1_ms - 1, ct, ctr, out); };
-        j->mr->decode = [](const std::string&, const std::string& d, int64_t tr, std::vector<arch::RecRow>* out) { return arch::decode_recs(d.data(), d.size(), tr, out); };
-        blocks_of(arch::T_RECS, j->sp.t0_ms, j->sp.t1_ms - 1, j->mr.get());
-        j->phase = s_hi > s_lo ? 0 : 1;
+        j->mr->files = &j->files;
+        j->mr->fseq = &j->fseq;
+        j->mr->seen = seen;
+        if (store) j->mr->live = [jj = j](int64_t* ct, int64_t* ctr, std::vector<arch::RecRow>* out, Seen* s) { return g_rd.recs_page(jj->sp.track, jj->sp.t1_ms - 1, ct, ctr, out, s); };
+        j->mr->decode = [](const Merge<arch::RecRow>::B& b, const std::string& d, std::vector<arch::RecRow>* out) { return arch::decode_recs(d.data(), d.size(), b.track, out); };
+        blocks_of(arch::T_RECS, j->sp.t0_ms, j->sp.t1_ms - 1, seen, nullptr, INT64_MIN, INT64_MIN, j->mr.get());
+        if (j->mr->err) return done(500, "read error: " + j->mr->errmsg);
+        if (store) {
+            // a rotation step during the export: the segments that left the store since the
+            // last page - from their archive (a new file of this store joins the list)
+            auto refresh = [jj = j](const Seen& s) {
+                bool unreadable = false;
+                for (const auto& f : rot::store_files(s.store, &unreadable))
+                    if (!jj->has_file(f)) jj->add_file(f, s);
+                return !unreadable;
+            };
+            j->ms->adopt = [jj = j, blocks_of, refresh, s_lo, s_hi2](const Seen& from, const Seen& to, int64_t ct, int64_t ctr) {
+                if (!refresh(to)) {
+                    jj->ms->err = true;
+                    jj->ms->errmsg = "an archive could not be read";
+                    return;
+                }
+                if (s_hi2 > s_lo) blocks_of(arch::T_SECS, s_lo, s_hi2 - 1, from, &to, ct, ctr, jj->ms.get());
+            };
+            j->mr->adopt = [jj = j, blocks_of, refresh](const Seen& from, const Seen& to, int64_t ct, int64_t ctr) {
+                if (!refresh(to)) {
+                    jj->mr->err = true;
+                    jj->mr->errmsg = "an archive could not be read";
+                    return;
+                }
+                blocks_of(arch::T_RECS, jj->sp.t0_ms, jj->sp.t1_ms - 1, from, &to, ct, ctr, jj->mr.get());
+            };
+        }
+        j->phase = s_hi2 > s_lo ? 0 : 1;
         // what the rebuilt old rows name (not stored then): the array and station as now
         j->ant = "UCA";
         for (const auto& d : decimator_manager.getAllDecimators())
@@ -2519,9 +2794,16 @@ std::thread arch_thr;
 std::mutex a_mu;
 std::condition_variable a_cv;
 std::deque<std::function<void()>> a_jobs;
+std::deque<std::function<void()>> a_snaps;   // downloads waiting for their copy (also served between a rotation's units)
 bool a_wake = false;
-std::atomic<bool> g_arch_changed{false};
-
+void run_snaps() {
+    std::deque<std::function<void()>> js;
+    {
+        std::lock_guard<std::mutex> lk(a_mu);
+        js.swap(a_snaps);
+    }
+    for (auto& j : js) j();
+}
 void arch_post(std::function<void()> f) {
     {
         std::lock_guard<std::mutex> lk(a_mu);
@@ -2584,7 +2866,7 @@ void update_trimmed(sqlite3* ro) {
     std::lock_guard<std::mutex> lk(SH().mu);
     if (lost)
         for (const auto& f : SH().files)
-            if (f.ok && f.store == store && f.t0 > 0) o = std::min(o, f.t0);
+            if (f.ok && f.store == store && f.recs + f.secs + f.mins > 0) o = std::min(o, f.t0);
     const int64_t v = lost && o != INT64_MAX ? std::min(o, now_ms() / 1000) : 0;
     const int64_t nv = v > 0 ? v : 0;
     if (nv != SH().trimmed_s) {
@@ -2608,6 +2890,7 @@ rot::Result arch_pass(sqlite3* ro, const std::string& dir, bool deletions, const
         const auto sp = std::filesystem::space(dir, ec);
         return ec ? -1 : static_cast<int64_t>(sp.available);
     };
+    p.fallback = g_arch_fail_run >= rot::ARCH_FAIL_MAX;
     p.drop = [&call](const rot::Unit& u, int64_t seq, std::string* e) {
         // (the result in a shared state: a job still queued when the receiver stops may run after this returned)
         struct R {
@@ -2617,10 +2900,10 @@ rot::Result arch_pass(sqlite3* ro, const std::string& dir, bool deletions, const
         auto r = std::make_shared<R>();
         if (!call([r, u, seq] { r->ok = g_worker && g_worker->drop(u, seq, false, &r->err); })) {
             *e = "the receiver is stopping";
-            return false;
+            return -1;   // (it may still run: the next start's recover() decides by the store's state)
         }
         *e = r->err;
-        return r->ok;
+        return r->ok ? 1 : 0;
     };
     p.remove_file = [dir](const std::string& name) {
         std::error_code ec;
@@ -2630,18 +2913,45 @@ rot::Result arch_pass(sqlite3* ro, const std::string& dir, bool deletions, const
     };
     p.progress = [](const char* what, double pct) { arch_status(what, pct); };
     p.stop = &g_stop;
+    p.between = [] {
+        publish_files();   // (the list the pages download from: a file made in this rotation is in it)
+        answer_list_asked();
+        run_snaps();
+    };
 #ifdef BHIST_TEST
     if (g_test_params) g_test_params(p);   // (the test's disk)
 #endif
-    const rot::Result r = rot::pass(ro, dir, p);
+    // the limits this pass applies (it can delete): a start with others begins with the
+    // grace. (Written first: the store's size the pass sees includes it)
+    if (deletions) {
+        const std::string lim = limits_text();
+        call([lim] {
+            if (!g_worker || !g_worker->db.db) return;
+            if (g_worker->db.text("SELECT value FROM meta WHERE key='lim_applied'") == lim) return;
+            sqlite3_stmt* st = nullptr;
+            if (sqlite3_prepare_v2(g_worker->db.db, "INSERT OR REPLACE INTO meta(key, value) VALUES('lim_applied', ?)", -1, &st, nullptr) == SQLITE_OK) {
+                sqlite3_bind_text(st, 1, lim.c_str(), -1, SQLITE_TRANSIENT);
+                sqlite3_step(st);
+            }
+            if (st) sqlite3_finalize(st);
+        });
+    }
+    // a copy of rows the store still holds (a delete that failed after the archive's
+    // commit, and its removal failed too): removed before anything is archived again
+    if (g_need_recover) {
+        std::string e;
+        if (rot::recover(ro, dir, &e) >= 0) g_need_recover = false;
+    }
+    rot::Result r = g_need_recover ? rot::Result{} : rot::pass(ro, dir, p);
+    if (g_need_recover) r.err = "cannot repair the archives after a failed delete";
+    if (r.needs_recover) g_need_recover = true;
+    g_arch_fail_run = r.arch_failed ? g_arch_fail_run + 1 : (r.archived > 0 ? 0 : g_arch_fail_run);
     arch_status("", 0);
     if (r.archived || r.deleted)
         std::cout << "Bearing history: the store reached its limit - " << r.archived << " part(s) archived, " << r.deleted << " deleted" << std::endl;
     if (r.lost) call([] { if (g_worker) g_worker->set_lost(); });
-    if (r.archived || r.deleted || r.files_deleted) {
-        publish_files();
-        g_arch_changed = true;
-    }
+    // (every pass: the list as the retention saw the folder - a file put there or removed by hand too)
+    if (publish_files() || r.archived || r.deleted || r.files_deleted) g_arch_changed = true;
     update_trimmed(ro);
     {
         std::lock_guard<std::mutex> lk(SH().mu);
@@ -2675,13 +2985,14 @@ void arch_main() {
         bool wake;
         {
             std::unique_lock<std::mutex> lk(a_mu);
-            a_cv.wait_for(lk, std::chrono::milliseconds(1000), [] { return !a_jobs.empty() || a_wake || g_stop.load(); });
+            a_cv.wait_for(lk, std::chrono::milliseconds(1000), [] { return !a_jobs.empty() || !a_snaps.empty() || a_wake || g_stop.load(); });
             js.swap(a_jobs);
             wake = a_wake;
             a_wake = false;
         }
         if (g_stop.load()) break;
         for (auto& j : js) j();
+        run_snaps();
         const int64_t ts = steady_ms();
         // the grace ended: a pass with its deletions
         const int64_t gr = g_grace_steady.load();
@@ -3240,6 +3551,12 @@ double arch_mb() { return g_arch_mb.load(); }
 double max_mb() { return g_mb.load(); }
 int arch_days() { return g_arch_days.load(); }
 bool take_arch_changed() { return g_arch_changed.exchange(false); }
+bool arch_list_request() {
+    if (!g_running.load()) return false;   // (no archive thread: the caller answers from the list there is)
+    g_list_asked = true;
+    arch_post([] { answer_list_asked(); });
+    return true;
+}
 
 std::string arch_path(const std::string& name) {
     const std::string n = arch::valid_name(name);
@@ -3248,6 +3565,41 @@ std::string arch_path(const std::string& name) {
     for (const auto& f : SH().files)
         if (f.name == n) return arch::dir_path() + "/" + n;
     return "";
+}
+
+bool arch_snapshot(const std::string& name, SnapDone done) {
+    // the copy on the archive thread: every write of an archive (an append, a
+    // repair, a frequency's deletion, the limits' deletions) runs there, so the
+    // copy is never of a file in the middle of one - also not of the file being
+    // appended to. Between two units of a rotation too (not after a long one)
+    if (!g_running.load()) return false;
+    const std::string path = arch_path(name);
+    if (path.empty()) {
+        done(404, "no such archive");
+        return true;
+    }
+    static std::atomic<uint64_t> n{0};
+    const std::string tmp = doa_recordings_dir() + "/bhx-arch-" + std::to_string(++n) + ".bha.tmp";   // (a crash leaves it: swept at the next start)
+    {
+        std::lock_guard<std::mutex> lk(a_mu);
+        if (a_snaps.size() >= 8) return false;   // (bounded: busy)
+        a_snaps.push_back([path, tmp, done] {
+            std::error_code ec;
+            const auto sz = std::filesystem::file_size(path, ec);
+            if (ec) return done(404, "no such archive");
+            const auto sp = std::filesystem::space(doa_recordings_dir(), ec);
+            if (!ec && static_cast<double>(sp.available) < static_cast<double>(sz) + static_cast<double>(FREE_RESERVE))
+                return done(507, "not enough free disk space for a copy of the archive");
+            std::filesystem::remove(tmp, ec);
+            if (!std::filesystem::copy_file(path, tmp, std::filesystem::copy_options::overwrite_existing, ec)) {
+                std::filesystem::remove(tmp, ec);
+                return done(500, "cannot copy the archive: " + ec.message());
+            }
+            done(200, tmp);
+        });
+    }
+    a_cv.notify_all();
+    return true;
 }
 
 std::string arch_list_message() {
@@ -3284,6 +3636,10 @@ void arch_command(const std::string& cmd) {
         const std::string name = arch::valid_name(cmd.substr(16));
         if (name.empty()) return set_last("BRG_ARCH_DELETE", false, "not an archive's name");
         if (playback::active()) return set_last("BRG_ARCH_DELETE", false, "not while a playback runs");
+        {
+            std::lock_guard<std::mutex> lk(a_mu);   // (a page can't grow the archive thread's queue without bound)
+            if (a_jobs.size() >= 32) return set_last("BRG_ARCH_DELETE", false, "busy: try again");
+        }
         // on the archive thread: never while a rotation writes (the same thread)
         arch_post([name] {
             const std::string path = arch_path(name);
@@ -3391,10 +3747,9 @@ void delete_history(int vfo) {
             if (af.drop_tracks(trs, &e)) n++;
             const bool empty = af.segments() == 0 || [&] {
                 std::vector<arch::File::Block> bl;
-                af.blocks(arch::T_RECS, -1, INT64_MIN, INT64_MAX, &bl);
-                af.blocks(arch::T_SECS, -1, INT64_MIN, INT64_MAX, &bl);
-                af.blocks(arch::T_MINS, -1, INT64_MIN, INT64_MAX, &bl);
-                return bl.empty();
+                const bool ok = af.blocks(arch::T_RECS, -1, INT64_MIN, INT64_MAX, &bl) && af.blocks(arch::T_SECS, -1, INT64_MIN, INT64_MAX, &bl) &&
+                                af.blocks(arch::T_MINS, -1, INT64_MIN, INT64_MAX, &bl);
+                return ok && bl.empty();   // (a read error is not "empty")
             }();
             af.close();
             std::error_code ec;
@@ -3463,7 +3818,7 @@ std::string status_message() {
         for (const auto& f : S.files) {
             ab += f.bytes;
             if (f.ok && f.store == S.store) {
-                if (f.t0 > 0) ao = ao ? std::min(ao, f.t0) : f.t0;
+                if (f.recs + f.secs + f.mins > 0) ao = ao ? std::min(ao, f.t0) : f.t0;
                 an = std::max(an, f.t1);
             }
         }
@@ -3489,7 +3844,39 @@ std::string status_message() {
     return o.str();
 }
 
-bool query(const std::string& cmd, Reply reply) {
+// the questions of the pages (BRG_HIST_Q / _AT) wait for the worker: one queued per
+// page, kind and VFO - a newer one replaces a queued older one (that one gets no
+// answer), so a page that asks faster than they are answered does not grow the
+// worker's queue (the page's flushes and the rotation's deletes wait behind it)
+std::mutex pq_mu;
+std::map<std::tuple<uint64_t, int, int>, std::function<void()>> pq;
+void post_question(uint64_t page, int kind, int vfo, std::function<void()> f) {
+    if (!page) {
+        post(std::move(f));
+        return;
+    }
+    const auto key = std::make_tuple(page, kind, vfo);
+    bool queued;
+    {
+        std::lock_guard<std::mutex> lk(pq_mu);
+        queued = pq.count(key) > 0;
+        pq[key] = std::move(f);
+    }
+    if (!queued)
+        post([key] {
+            std::function<void()> g;
+            {
+                std::lock_guard<std::mutex> lk(pq_mu);
+                auto it = pq.find(key);
+                if (it == pq.end()) return;
+                g = std::move(it->second);
+                pq.erase(it);
+            }
+            g();
+        });
+}
+
+bool query(const std::string& cmd, Reply reply, uint64_t page) {
     auto fields = [&](size_t from, int n, std::vector<std::string>* f) {
         f->clear();
         size_t p = from;
@@ -3514,7 +3901,7 @@ bool query(const std::string& cmd, Reply reply) {
             const int rows = std::stoi(f[4].substr(0, c));
             const int frame = c == std::string::npos ? 0 : std::stoi(f[4].substr(c + 1));
             if (rows < 1 || rows > 2000 || t1 <= t0 || t0 < 0 || t1 - t0 > 400LL * 86400 || frame < 0 || frame > 4) return false;
-            post([=] { if (g_worker) reply(g_worker->histogram(req, vfo, t0, t1, rows, frame), true); });
+            post_question(page, 0, vfo, [=] { if (g_worker) reply(g_worker->histogram(req, vfo, t0, t1, rows, frame), true); });
             return true;
         }
         if (cmd.rfind("BRG_HIST_AT:", 0) == 0) {
@@ -3527,7 +3914,7 @@ bool query(const std::string& cmd, Reply reply) {
             const double b = std::stod(f[4].substr(0, c));
             const int frame = c == std::string::npos ? 0 : std::stoi(f[4].substr(c + 1));
             if (t1 < t0 || t0 < 0 || t1 - t0 > 40LL * 86400 || !is_finite_value(b) || frame < 0 || frame > 4) return false;
-            post([=] { if (g_worker) reply(g_worker->lobe_at(req, vfo, t0, t1, b < 0 ? -1.0 : wrap360(b), frame), false); });
+            post_question(page, 1, vfo, [=] { if (g_worker) reply(g_worker->lobe_at(req, vfo, t0, t1, b < 0 ? -1.0 : wrap360(b), frame), false); });
             return true;
         }
     } catch (const std::exception&) {

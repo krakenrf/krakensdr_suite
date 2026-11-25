@@ -2513,7 +2513,9 @@ void ControlHandler::handle_message_impl(string_view message) {
         g_applied_cmd = "BRG_ARCH_DAYS:" + std::to_string(d);
     }
     else if (message == "BRG_ARCH_LIST") {
-        broadcast(bhist::arch_list_message());
+        // rescanned (a file restored or removed by hand is listed as it is now), then sent to
+        // every page by the 200 ms timer
+        if (!bhist::arch_list_request()) broadcast(bhist::arch_list_message());
     }
     else if (message.starts_with("BRG_ARCH_DELETE:") || message.starts_with("BRG_ARCH_EXPORT:")) {
         bhist::arch_command(string(message));   // (the answer: the status' arch.last)

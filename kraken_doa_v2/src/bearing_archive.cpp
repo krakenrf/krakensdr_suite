@@ -14,6 +14,9 @@
 #include <cstring>
 #include <ctime>
 #include <filesystem>
+#ifndef _WIN32
+#include <sys/stat.h>
+#endif
 #include <mutex>
 
 namespace bhist {
@@ -234,6 +237,12 @@ void put_matrix(W& w, const std::vector<const uint8_t*>& m) {
     w.u8(best);
     w.raw(res.data(), res.size());
 }
+bool skip_matrix(R& r, size_t n) {
+    const int pred = r.u8();
+    if (!r.ok || pred < 0 || pred > 3 || static_cast<size_t>(r.e - r.p) / NB < n) return false;
+    r.p += n * NB;
+    return true;
+}
 bool get_matrix(R& r, size_t n, std::vector<std::vector<uint8_t>*> out) {
     const int pred = r.u8();
     if (!r.ok || pred < 0 || pred > 3) return false;
@@ -277,7 +286,11 @@ bool unseal(const void* data, size_t len, int tbl, std::string* body, size_t* n)
     R h{static_cast<const uint8_t*>(data), static_cast<const uint8_t*>(data) + len};
     if (h.u8() != tbl || h.u8() != CODEC) return false;
     const uint64_t rows = h.uv(), blen = h.uv();
-    if (!h.ok || rows > 1000000 || blen > (256u << 20) || blen > rows * 2000 + 64) return false;
+    // everything sized from the block is checked before anything is allocated
+    // (a damaged or made-up file): the rows a writer puts into a block at most,
+    // what a row's columns take at most, what deflate can expand to (~1032:1)
+    const uint64_t per_row = tbl == T_MINS ? 2000 : 700;
+    if (!h.ok || rows > static_cast<uint64_t>(BLOCK_ROWS_MAX) || blen > rows * per_row + 64 || blen > static_cast<uint64_t>(h.e - h.p) * 1040 + 64) return false;
     body->assign(blen, '\0');
     uLongf out = static_cast<uLongf>(blen);
     if (uncompress(reinterpret_cast<Bytef*>(body->data()), &out, h.p, static_cast<uLong>(h.e - h.p)) != Z_OK || out != blen) return false;
@@ -329,7 +342,8 @@ std::string encode_secs(const std::vector<SecRow>& rows) {
     return seal(T_SECS, n, w);
 }
 
-bool decode_secs(const void* data, size_t len, int64_t track, std::vector<SecRow>* out) {
+namespace {
+bool decode_secs_(const void* data, size_t len, int64_t track, std::vector<SecRow>* out) {
     std::string body;
     size_t n = 0;
     if (!unseal(data, len, T_SECS, &body, &n)) return false;
@@ -368,6 +382,13 @@ bool decode_secs(const void* data, size_t len, int64_t track, std::vector<SecRow
     }
     return get_matrix(r, m.size(), m) && r.p == r.e;
 }
+}  // namespace
+bool decode_secs(const void* data, size_t len, int64_t track, std::vector<SecRow>* out) {
+    const size_t n0 = out->size();
+    if (decode_secs_(data, len, track, out)) return true;
+    out->resize(n0);   // (no row of a damaged block)
+    return false;
+}
 
 std::string encode_recs(const std::vector<RecRow>& rows) {
     W w;
@@ -390,7 +411,8 @@ std::string encode_recs(const std::vector<RecRow>& rows) {
     return seal(T_RECS, rows.size(), w);
 }
 
-bool decode_recs(const void* data, size_t len, int64_t track, std::vector<RecRow>* out) {
+namespace {
+bool decode_recs_(const void* data, size_t len, int64_t track, std::vector<RecRow>* out) {
     std::string body;
     size_t n = 0;
     if (!unseal(data, len, T_RECS, &body, &n)) return false;
@@ -430,10 +452,24 @@ bool decode_recs(const void* data, size_t len, int64_t track, std::vector<RecRow
     }
     return get_matrix(r, n, m) && r.p == r.e;
 }
+}  // namespace
+bool decode_recs(const void* data, size_t len, int64_t track, std::vector<RecRow>* out) {
+    const size_t n0 = out->size();
+    if (decode_recs_(data, len, track, out)) return true;
+    out->resize(n0);
+    return false;
+}
 
+// codec 2 (the minutes): the columns and the five histograms each deflated on
+// their own - a reader asks for one frame and inflates that one (the full
+// zoom-out reads every minute of a track: ~5x less to inflate). The block: u8
+// table, u8 codec 2, uv rows, uv parts (6), then per part uv raw length, uv
+// deflated length, the deflated bytes; part 0 = the integer columns + the five
+// presence bitmaps, parts 1-5 = the matrices (hist, hraw, hgps, hcmp, hfix)
 std::string encode_mins(const std::vector<MinRow>& rows) {
     W w;
     const size_t n = rows.size();
+    std::vector<W> mats(5);
     put_ints(w, col(rows, [](const MinRow& r) { return r.t; }), true);
     put_ints(w, col(rows, [](const MinRow& r) { return r.nsec; }), false);
     put_ints(w, col(rows, [](const MinRow& r) { return r.non; }), false);
@@ -442,6 +478,7 @@ std::string encode_mins(const std::vector<MinRow>& rows) {
     put_ints(w, col(rows, [](const MinRow& r) { return r.ngps; }), false);
     put_ints(w, col(rows, [](const MinRow& r) { return r.ncmp; }), false);
     put_ints(w, col(rows, [](const MinRow& r) { return r.nfix; }), false);
+    int fi = 0;
     for (std::vector<uint8_t> MinRow::*f : {&MinRow::hist, &MinRow::hraw, &MinRow::hgps, &MinRow::hcmp, &MinRow::hfix}) {
         std::string bits((n + 7) / 8, '\0');
         std::vector<const uint8_t*> m;
@@ -451,12 +488,90 @@ std::string encode_mins(const std::vector<MinRow>& rows) {
                 m.push_back((rows[i].*f).data());
             }
         w.raw(bits.data(), bits.size());
-        put_matrix(w, m);
+        put_matrix(mats[static_cast<size_t>(fi++)], m);
     }
-    return seal(T_MINS, n, w);
+    static const int lvl = [] { const char* e = std::getenv("BH_ZLEVEL"); return e ? std::atoi(e) : ZLEVEL; }();
+    W out;
+    out.u8(T_MINS);
+    out.u8(CODEC_MINS);
+    out.uv(n);
+    out.uv(6);
+    for (const W* p : {&w, &mats[0], &mats[1], &mats[2], &mats[3], &mats[4]}) {
+        uLongf len = compressBound(static_cast<uLong>(p->b.size()));
+        std::string z(len, '\0');
+        if (compress2(reinterpret_cast<Bytef*>(z.data()), &len, reinterpret_cast<const Bytef*>(p->b.data()), static_cast<uLong>(p->b.size()), lvl) != Z_OK) return {};
+        z.resize(len);
+        out.uv(p->b.size());
+        out.uv(z.size());
+        out.raw(z.data(), z.size());
+    }
+    return out.b;
 }
 
-bool decode_mins(const void* data, size_t len, int64_t track, std::vector<MinRow>* out) {
+namespace {
+// a part of a codec-2 block: its sizes checked before anything is allocated
+bool part(R& h, uint64_t max_raw, bool want, std::string* body) {
+    const uint64_t raw = h.uv(), zl = h.uv();
+    if (!h.ok || raw > max_raw || zl > static_cast<uint64_t>(h.e - h.p) || raw > zl * 1040 + 64) return false;
+    if (want) {
+        body->assign(raw, '\0');
+        uLongf o = static_cast<uLongf>(raw);
+        if (uncompress(reinterpret_cast<Bytef*>(body->data()), &o, h.p, static_cast<uLong>(zl)) != Z_OK || o != raw) return false;
+    }
+    h.p += zl;
+    return true;
+}
+bool decode_mins2(const void* data, size_t len, int64_t track, std::vector<MinRow>* out, unsigned frames) {
+    R h{static_cast<const uint8_t*>(data), static_cast<const uint8_t*>(data) + len};
+    if (h.u8() != T_MINS || h.u8() != CODEC_MINS) return false;
+    const uint64_t n = h.uv(), parts = h.uv();
+    if (!h.ok || n > static_cast<uint64_t>(BLOCK_ROWS_MAX) || parts != 6) return false;
+    std::string body;
+    if (!part(h, n * 100 + 5 * ((n + 7) / 8) + 64, true, &body)) return false;
+    R r{reinterpret_cast<const uint8_t*>(body.data()), reinterpret_cast<const uint8_t*>(body.data()) + body.size()};
+    std::vector<int64_t> c[8];
+    for (int i = 0; i < 8; i++)
+        if (!get_ints(r, n, i == 0, &c[i])) return false;
+    const size_t base = out->size();
+    out->resize(base + n);
+    for (size_t i = 0; i < n; i++) {
+        MinRow& x = (*out)[base + i];
+        if (c[0][i] == NONE) return false;
+        x.t = c[0][i];
+        x.track = track;
+        x.nsec = c[1][i] == NONE ? 0 : to_int(c[1][i]);
+        x.non = c[2][i] == NONE ? 0 : to_int(c[2][i]);
+        x.nfr = c[3][i] == NONE ? 0 : to_int(c[3][i]);
+        x.snr = to_int(c[4][i]);
+        x.ngps = to_int(c[5][i]);
+        x.ncmp = to_int(c[6][i]);
+        x.nfix = to_int(c[7][i]);
+        x.arch = true;
+    }
+    std::vector<std::string> bits(5, std::string((n + 7) / 8, '\0'));
+    for (auto& b : bits)
+        if (!r.raw(b.data(), b.size())) return false;
+    if (r.p != r.e) return false;
+    unsigned bit = 1;
+    int fi = 0;
+    for (std::vector<uint8_t> MinRow::*f : {&MinRow::hist, &MinRow::hraw, &MinRow::hgps, &MinRow::hcmp, &MinRow::hfix}) {
+        const std::string& bm = bits[static_cast<size_t>(fi++)];
+        std::vector<std::vector<uint8_t>*> m;
+        for (size_t i = 0; i < n; i++)
+            if ((static_cast<uint8_t>(bm[i / 8]) >> (i % 8)) & 1) m.push_back(&((*out)[base + i].*f));
+        const bool want = (frames & bit) != 0;
+        std::string mb;
+        if (!part(h, m.size() * NB + 1, want, &mb)) return false;
+        if (want) {
+            R rm{reinterpret_cast<const uint8_t*>(mb.data()), reinterpret_cast<const uint8_t*>(mb.data()) + mb.size()};
+            if (!get_matrix(rm, m.size(), m) || rm.p != rm.e) return false;
+        }
+        bit <<= 1;
+    }
+    return h.p == h.e;
+}
+bool decode_mins_(const void* data, size_t len, int64_t track, std::vector<MinRow>* out, unsigned frames) {
+    if (len >= 2 && static_cast<const uint8_t*>(data)[1] == CODEC_MINS) return decode_mins2(data, len, track, out, frames);
     std::string body;
     size_t n = 0;
     if (!unseal(data, len, T_MINS, &body, &n)) return false;
@@ -480,15 +595,25 @@ bool decode_mins(const void* data, size_t len, int64_t track, std::vector<MinRow
         x.nfix = to_int(c[7][i]);
         x.arch = true;
     }
+    unsigned bit = 1;
     for (std::vector<uint8_t> MinRow::*f : {&MinRow::hist, &MinRow::hraw, &MinRow::hgps, &MinRow::hcmp, &MinRow::hfix}) {
         std::string bits((n + 7) / 8, '\0');
         if (!r.raw(bits.data(), bits.size())) return false;
         std::vector<std::vector<uint8_t>*> m;
         for (size_t i = 0; i < n; i++)
             if ((static_cast<uint8_t>(bits[i / 8]) >> (i % 8)) & 1) m.push_back(&((*out)[base + i].*f));
-        if (!get_matrix(r, m.size(), m)) return false;
+        // a frame not asked for: skipped (its 360 bytes a row are not rebuilt)
+        if (!((frames & bit) ? get_matrix(r, m.size(), m) : skip_matrix(r, m.size()))) return false;
+        bit <<= 1;
     }
     return r.p == r.e;
+}
+}  // namespace
+bool decode_mins(const void* data, size_t len, int64_t track, std::vector<MinRow>* out, unsigned frames) {
+    const size_t n0 = out->size();
+    if (decode_mins_(data, len, track, out, frames)) return true;
+    out->resize(n0);
+    return false;
 }
 
 // ============================================================================
@@ -558,20 +683,52 @@ bool File::open(const std::string& path, bool ro, std::string* err) {
         close();
         return false;
     }
-    if (meta("format") != "kraken_doa bearing archive") {
+    // the format and version (a read that fails says so: "cannot read: ..." - not "not a bearing
+    // archive", which would be taken for a file of another kind for good)
+    std::string fmt, ver;
+    {
+        sqlite3_stmt* q = nullptr;
+        int rc = SQLITE_ERROR;
+        if (sqlite3_prepare_v2(db_, "SELECT key, value FROM meta WHERE key IN ('format', 'version')", -1, &q, nullptr) == SQLITE_OK)
+            while ((rc = sqlite3_step(q)) == SQLITE_ROW) {
+                const std::string k = reinterpret_cast<const char*>(sqlite3_column_text(q, 0));
+                const char* v = reinterpret_cast<const char*>(sqlite3_column_text(q, 1));
+                (k == "format" ? fmt : ver) = v ? v : "";
+            }
+        if (rc != SQLITE_DONE) {
+            const int xc = sqlite3_extended_errcode(db_);
+            if (err) *err = std::string("cannot read: ") + sqlite3_errmsg(db_);
+            if (q) sqlite3_finalize(q);
+            close();
+            // a hot journal (a write that failed and could not roll back - an I/O error): a read-only
+            // connection can't roll it back, every reader would fail until a writer came. The rollback
+            // is SQLite's own, under its locks: opened for writing once, it is done, then read-only again
+            if (ro && xc == SQLITE_READONLY_ROLLBACK) {
+                File w;
+                if (w.open(path, false, nullptr)) {
+                    w.close();
+                    return open(path, true, err);
+                }
+            }
+            return false;
+        }
+        if (q) sqlite3_finalize(q);
+    }
+    if (fmt != "kraken_doa bearing archive") {
         if (err) *err = "not a bearing archive";
         close();
         return false;
     }
-    if (std::atoi(meta("version").c_str()) != 1) {
-        if (err) *err = "archive version " + meta("version") + " (this program reads 1)";
+    if (std::atoi(ver.c_str()) != 1) {
+        if (err) *err = "archive version " + ver + " (this program reads 1)";
         close();
         return false;
     }
     return true;
 }
 
-bool File::create(const std::string& path, const std::string& store, int64_t seq, const std::string& day, std::string* err) {
+bool File::create(const std::string& path, const std::string& store, int64_t seq, const std::string& day, std::string* err,
+                  const std::vector<std::pair<std::string, std::string>>& extra) {
     close();
     const std::string tmp = path + ".tmp";
     std::error_code ec;
@@ -610,9 +767,10 @@ bool File::create(const std::string& path, const std::string& store, int64_t seq
     sqlite3_stmt* st = nullptr;
     bool ok = exec(db, schema.c_str(), err);
     if (ok && sqlite3_prepare_v2(db, "INSERT INTO meta VALUES(?, ?)", -1, &st, nullptr) == SQLITE_OK) {
-        const std::pair<const char*, std::string> kv[] = {{"store", store}, {"seq", std::to_string(seq)}, {"day", day}, {"created", tbuf}};
+        std::vector<std::pair<std::string, std::string>> kv = {{"store", store}, {"seq", std::to_string(seq)}, {"day", day}, {"created", tbuf}};
+        kv.insert(kv.end(), extra.begin(), extra.end());
         for (const auto& [k, v] : kv) {
-            sqlite3_bind_text(st, 1, k, -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(st, 1, k.c_str(), -1, SQLITE_TRANSIENT);
             sqlite3_bind_text(st, 2, v.c_str(), -1, SQLITE_TRANSIENT);
             ok = ok && sqlite3_step(st) == SQLITE_DONE;
             sqlite3_reset(st);
@@ -681,7 +839,7 @@ bool File::add_block(int64_t seg, int tbl, int64_t track, int64_t t0, int64_t t1
         sqlite3_bind_int64(st, 4, t0);
         sqlite3_bind_int64(st, 5, t1);
         sqlite3_bind_int64(st, 6, n);
-        sqlite3_bind_int(st, 7, CODEC);
+        sqlite3_bind_int(st, 7, static_cast<uint8_t>(data[1]));   // (the block's own: 1, or 2 for the minutes)
         sqlite3_bind_blob(st, 8, data.data(), static_cast<int>(data.size()), SQLITE_STATIC);
         ok = sqlite3_step(st) == SQLITE_DONE;
     }
@@ -754,8 +912,8 @@ void File::rollback() {
 bool File::blocks(int tbl, int64_t track, int64_t lo, int64_t hi, std::vector<Block>* out) {
     sqlite3_stmt* st = nullptr;
     if (!db_ || sqlite3_prepare_v2(db_,
-                                   "SELECT id, seg, track, t0, t1, n, codec FROM blocks WHERE tbl=?1 AND (?2 < 0 OR track=?2) AND t0 <= ?4 AND t1 >= ?3"
-                                   " ORDER BY t0, track, id",
+                                   "SELECT b.id, b.seg, b.track, b.t0, b.t1, b.n, b.codec, IFNULL(s.k1, 0), IFNULL(s.leg, 0) FROM blocks b LEFT JOIN segs s ON s.seg = b.seg"
+                                   " WHERE b.tbl=?1 AND (?2 < 0 OR b.track=?2) AND b.t0 <= ?4 AND b.t1 >= ?3 ORDER BY b.t0, b.track, b.id",
                                    -1, &st, nullptr) != SQLITE_OK)
         return false;
     sqlite3_bind_int(st, 1, tbl);
@@ -772,6 +930,8 @@ bool File::blocks(int tbl, int64_t track, int64_t lo, int64_t hi, std::vector<Bl
         b.t1 = sqlite3_column_int64(st, 4);
         b.n = sqlite3_column_int64(st, 5);
         b.codec = sqlite3_column_int(st, 6);
+        b.k1 = sqlite3_column_int64(st, 7);
+        b.leg = sqlite3_column_int64(st, 8);
         out->push_back(b);
     }
     sqlite3_finalize(st);
@@ -815,7 +975,7 @@ std::map<int64_t, std::pair<int64_t, std::string>> File::tracks() {
 }
 
 int64_t File::segments() {
-    int64_t v = 0;
+    int64_t v = -1;   // (an error - a busy file, an I/O error - is not "none": a file is never deleted for it)
     sqlite3_stmt* st = nullptr;
     if (db_ && sqlite3_prepare_v2(db_, "SELECT COUNT(*) FROM segs", -1, &st, nullptr) == SQLITE_OK && sqlite3_step(st) == SQLITE_ROW)
         v = sqlite3_column_int64(st, 0);
@@ -825,12 +985,29 @@ int64_t File::segments() {
 
 bool File::info(FileInfo* fi) {
     if (!db_) return false;
-    fi->day = meta("day");
-    fi->seq = std::atoll(meta("seq").c_str());
-    fi->store = meta("store");
+    // (every value read, or the whole info fails: a read error - an I/O error, a lock - must not list the file
+    // with seq 0 or no store; such an entry would be cached and its file read as another)
+    {
+        sqlite3_stmt* q = nullptr;
+        int rc = SQLITE_ERROR;
+        std::string seq;
+        fi->day.clear();
+        fi->store.clear();
+        if (sqlite3_prepare_v2(db_, "SELECT key, value FROM meta WHERE key IN ('day', 'seq', 'store')", -1, &q, nullptr) == SQLITE_OK) {
+            while ((rc = sqlite3_step(q)) == SQLITE_ROW) {
+                const std::string k = reinterpret_cast<const char*>(sqlite3_column_text(q, 0));
+                const char* v = reinterpret_cast<const char*>(sqlite3_column_text(q, 1));
+                (k == "day" ? fi->day : k == "seq" ? seq : fi->store) = v ? v : "";
+            }
+        }
+        if (q) sqlite3_finalize(q);
+        if (rc != SQLITE_DONE || seq.empty() || fi->store.empty()) return false;
+        fi->seq = std::atoll(seq.c_str());
+    }
     sqlite3_stmt* st = nullptr;
     bool ok = sqlite3_prepare_v2(db_,
-                                 "SELECT MIN(CASE WHEN t0 > 0 THEN t0 END), MAX(t1), SUM(recs), SUM(secs), SUM(mins), SUM(raw), MAX(CASE WHEN leg = 0 THEN k1 ELSE 0 END)"
+                                 "SELECT MIN(CASE WHEN recs + secs + mins > 0 THEN t0 END), MAX(CASE WHEN recs + secs + mins > 0 THEN t1 END), SUM(recs), SUM(secs), SUM(mins), SUM(raw),"
+                                 " MAX(CASE WHEN leg = 0 THEN k1 ELSE 0 END)"   // (the span of the segments with rows: times before 1970 are negative)
                                  " FROM segs",
                                  -1, &st, nullptr) == SQLITE_OK &&
               sqlite3_step(st) == SQLITE_ROW;
@@ -849,12 +1026,14 @@ bool File::info(FileInfo* fi) {
     const auto trk = tracks();
     if (ok && sqlite3_prepare_v2(db_, "SELECT track, tbl, SUM(n) FROM blocks WHERE tbl IN (1, 2) GROUP BY track, tbl", -1, &st, nullptr) == SQLITE_OK) {
         std::map<int64_t, TrackInfo> m;
-        while (sqlite3_step(st) == SQLITE_ROW) {
+        int rc;
+        while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
             const int64_t id = sqlite3_column_int64(st, 0);
             TrackInfo& t = m[id];
             t.id = id;
             (sqlite3_column_int(st, 1) == T_RECS ? t.recs : t.secs) = sqlite3_column_int64(st, 2);
         }
+        if (rc != SQLITE_DONE) ok = false;
         for (auto& [id, t] : m) {
             auto it = trk.find(id);
             if (it != trk.end()) {
@@ -871,13 +1050,14 @@ bool File::info(FileInfo* fi) {
 int File::drop_uncommitted(int64_t k_done, int64_t leg_step) {
     if (!db_) return -1;
     sqlite3_stmt* st = nullptr;
-    int64_t n = 0;
+    int64_t n = -1;   // (a count that can't be read is not "none": the caller sees an error)
     if (sqlite3_prepare_v2(db_, "SELECT COUNT(*) FROM segs WHERE (leg = 0 AND k1 > ?1) OR (leg > 0 AND leg > ?2)", -1, &st, nullptr) == SQLITE_OK) {
         sqlite3_bind_int64(st, 1, k_done);
         sqlite3_bind_int64(st, 2, leg_step);
         if (sqlite3_step(st) == SQLITE_ROW) n = sqlite3_column_int64(st, 0);
     }
     if (st) sqlite3_finalize(st);
+    if (n < 0) return -1;
     if (!n) return 0;
     const std::string w = "(leg = 0 AND k1 > " + std::to_string(k_done) + ") OR (leg > 0 AND leg > " + std::to_string(leg_step) + ")";
     std::string err;
@@ -933,9 +1113,23 @@ std::vector<FileInfo> list_files() {
         const int64_t bytes = static_cast<int64_t>(it->file_size(fec));
         const auto mt = std::filesystem::last_write_time(it->path(), fec);
         const int64_t mtime = static_cast<int64_t>(mt.time_since_epoch().count());
+        int64_t ident = 0;
+#ifndef _WIN32
+        {
+            struct stat sb;
+            if (::stat(it->path().c_str(), &sb) == 0)
+                ident = static_cast<int64_t>(sb.st_ino) * 1000003 ^ (static_cast<int64_t>(sb.st_ctime) * 1000000000 + static_cast<int64_t>(
+#ifdef __APPLE__
+                                                                         sb.st_ctimespec.tv_nsec
+#else
+                                                                         sb.st_ctim.tv_nsec
+#endif
+                                                                         ));
+        }
+#endif
         const std::string key = it->path().string();
         auto c = cache.find(key);
-        if (c != cache.end() && c->second.bytes == bytes && c->second.mtime == mtime) {
+        if (c != cache.end() && c->second.bytes == bytes && c->second.mtime == mtime && c->second.ident == ident) {
             seen[key] = c->second;
             out.push_back(c->second);
             continue;
@@ -944,6 +1138,7 @@ std::vector<FileInfo> list_files() {
         fi.name = name;
         fi.bytes = bytes;
         fi.mtime = mtime;
+        fi.ident = ident;
         File f;
         std::string err;
         // (read-only first; a hot journal - a writer crashed - needs a writer to roll it back)
@@ -952,9 +1147,10 @@ std::vector<FileInfo> list_files() {
         if (!opened || !f.info(&fi)) {
             fi.ok = false;
             fi.err = err.empty() ? "not readable" : err;
+            fi.later = fi.err.rfind("not a bearing archive", 0) != 0 && fi.err.rfind("archive version", 0) != 0;
             if (fi.day.empty() && name.size() >= 10) fi.day = name.substr(0, 10);
         }
-        seen[key] = fi;
+        if (fi.ok) seen[key] = fi;   // (a failure is not kept: it may be passing - a read error, a lock - and the file would stay "not readable")
         out.push_back(fi);
     }
     cache.swap(seen);

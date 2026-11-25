@@ -288,7 +288,7 @@ relative (the array's front) or from north by a named heading.
 |---|---|
 | `BRG_ARCH_MB:<MB>` | Archive size limit, 0 (archives off: the oldest data is deleted, as before) or 20-1000000; default 1000, persisted. A lowered limit deletes 10 min after the last limit change. |
 | `BRG_ARCH_DAYS:<n>` | Keep the archives of the newest n days recorded, 0 (no day limit, default) or 1-36500, persisted. |
-| `BRG_ARCH_LIST` | `{"brg_arch":{ver, dir, files:[{name, day, seq, t0, t1, bytes, rows, secs, raw, tracks:[{track, mhz, tid, rows, secs}], open, ours, ok, err}]}}` to every page. |
+| `BRG_ARCH_LIST` | `{"brg_arch":{ver, dir, files:[{name, day, seq, t0, t1, bytes, rows, secs, raw, tracks:[{track, mhz, tid, rows, secs}], open, ours, ok, err}]}}` to every page; the archive folder is rescanned first (a file restored, removed or replaced by hand is listed as it is now), `ver` changes only when the list does. |
 | `BRG_ARCH_DELETE:<name>` | Delete one archive file. |
 | `BRG_ARCH_EXPORT:<name>:<csv\|sqlite>[:<file>]` | One archive's rows as a legacy file in `doa_recordings/` (progress in `brg_hist.export`). |
 
@@ -297,14 +297,20 @@ files, oldest, newest, ver, busy, pct, grace, err, last:{id, cmd, ok, msg}}`
 (`last` carries the answer or refusal of the newest `BRG_ARCH_*` command),
 `brg_hist.hdg` = `{used, gps, gps_ok, compass, fixed}` (the headings now);
 `brg_hist.trimmed` now means nothing before it is stored anywhere (store or
-archives). Routes: `GET /bearing_archive/<name>` (the archive file itself;
+archives); `brg_hist.arch.err` is a text to show as it is (e.g. "the disk is
+nearly full: the oldest recording is deleted, not archived", "cannot write
+the archive (...): the oldest recording is deleted, not archived"). Routes:
+`GET /bearing_archive/<name>` (a consistent copy of the archive file, made
+between two rotation steps; 503 when busy, 507 without room for the copy;
 token as `/recordings/`), and `/bearing_history/export` takes `&arch=<name>`
 (only that archive's rows) and `&spans=<a>-<b>,...` (<= 64 timeframes: only
 the rows inside them). `BRG_HIST_Q` and `BRG_HIST_AT` take an optional last
 field `<frame>`: 0 as recorded (default), 1 relative, 2 GPS course (true
 north), 3 compass (magnetic north, as the device reports it - no declination
 is applied), 4 the static location's fixed heading. The binary answers gain a
-trailer (5.5); `brg_hist_at` gains `arch` and `hdgs`.
+trailer (5.5); `brg_hist_at` gains `arch` and `hdgs`. One `BRG_HIST_Q` and one
+`BRG_HIST_AT` per connection and VFO wait at a time: a newer one replaces one
+still waiting, which gets no answer - send the next when the last is answered.
 
 ### Beamforming
 | Command | Meaning |

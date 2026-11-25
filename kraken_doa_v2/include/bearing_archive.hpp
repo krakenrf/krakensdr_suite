@@ -41,6 +41,7 @@ constexpr const char* EXT = ".bha";
 constexpr int64_t FILE_MAX_BYTES = 256LL << 20;   // a day's file grows to this, then <day>_2.bha
 constexpr int SECS_BLOCK = 3600, RECS_BLOCK = 4096, MINS_BLOCK = 1440;   // rows per block at most
 
+
 // one per-second row (table secs)
 struct SecRow {
     int64_t t = 0, track = 0;
@@ -94,8 +95,11 @@ std::string encode_mins(const std::vector<MinRow>& rows);
 // false: damaged (every length and count is checked - an archive is a file)
 bool decode_secs(const void* data, size_t len, int64_t track, std::vector<SecRow>* out);
 bool decode_recs(const void* data, size_t len, int64_t track, std::vector<RecRow>* out);
-bool decode_mins(const void* data, size_t len, int64_t track, std::vector<MinRow>* out);
+// frames: which histograms to decode (bits: 1 hist, 2 hraw, 4 hgps, 8 hcmp, 16 hfix; the others stay empty)
+bool decode_mins(const void* data, size_t len, int64_t track, std::vector<MinRow>* out, unsigned frames = 31);
+constexpr int BLOCK_ROWS_MAX = 8192;        // a block a reader accepts holds at most this many rows (the writer: 4096)
 constexpr int CODEC = 1;                    // columns v1, deflated (the doc's "Archive format")
+constexpr int CODEC_MINS = 2;               // the minutes: the columns and each frame's histograms deflated on their own
 
 // ---- one archive file ---------------------------------------------------------
 struct TrackInfo {
@@ -114,13 +118,17 @@ struct FileInfo {
     int64_t k1 = 0;             // the newest chunk in it (0: only legacy rows)
     std::vector<TrackInfo> tracks;
     bool ok = true;
+    bool later = false;         // not readable NOW (an I/O error, a lock): its rows may be anyone's - a reader says
+                                // so (not "nothing there"); false with !ok: not a version-1 archive at all
     std::string err;
-    int64_t mtime = 0;          // (cache key with bytes)
+    int64_t mtime = 0;          // (cache key with bytes and ident)
+    int64_t ident = 0;          // (POSIX: the inode and the status change time - a file replaced with the same size and time is read again)
 };
 // the day label of an epoch second (UTC)
 std::string day_of(int64_t s);
 std::string dir_path();         // DIR under the working directory (created)
-// every *.bha in DIR, read (or from the cache when its size and time are the same)
+// every *.bha in DIR, read (or from the cache when its size, time and identity are the same:
+// a stat per file, a file opened only when it changed - a rescan is cheap)
 std::vector<FileInfo> list_files();
 // a name as the page may give it: a file of DIR ("" = not one)
 std::string valid_name(const std::string& name);
@@ -141,7 +149,9 @@ public:
     // open an existing archive (ro: read only)
     bool open(const std::string& path, bool ro, std::string* err);
     // make a new one (written as <path>.tmp, renamed when its schema is there)
-    bool create(const std::string& path, const std::string& store, int64_t seq, const std::string& day, std::string* err);
+    // (extra: more meta - the store's recs_since and rebuild_k, which the exports read)
+    bool create(const std::string& path, const std::string& store, int64_t seq, const std::string& day, std::string* err,
+                const std::vector<std::pair<std::string, std::string>>& extra = {});
     void close();
     sqlite3* db() { return db_; }
     const std::string& path() const { return path_; }
@@ -158,6 +168,7 @@ public:
     struct Block {
         int64_t id = 0, seg = 0, track = 0, t0 = 0, t1 = 0, n = 0;
         int codec = 0;
+        int64_t k1 = 0, leg = 0;   // its segment's newest chunk / legacy step (a reader takes only committed ones)
     };
     bool blocks(int tbl, int64_t track, int64_t lo, int64_t hi, std::vector<Block>* out);
     bool block_data(int64_t id, std::string* data);
@@ -171,7 +182,8 @@ public:
     int drop_uncommitted(int64_t k_done, int64_t leg_step);
     // drop every block of these tracks (Delete a frequency's history); true: something was removed
     bool drop_tracks(const std::vector<int64_t>& tracks, std::string* err);
-    int64_t segments();
+    int64_t segments();   // -1: could not be read
+
 
 private:
     sqlite3* db_ = nullptr;
