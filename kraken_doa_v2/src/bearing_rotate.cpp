@@ -255,8 +255,11 @@ bool next_unit(sqlite3* db, double used, double target, int64_t now_s, double ma
                 est = 0;
                 for (const char* tb : {"secs", "mins", "recs"}) {
                     const bool recs = tb[0] == 'r';
-                    est += (recs ? 200.0 : tb[0] == 's' ? 110.0 : 300.0) *
-                           static_cast<double>(scalar(db, std::string("SELECT COUNT(*) FROM ") + tb + " WHERE" + unit_where(*u, recs), 0, &e));
+                    // (what the rows take: their blobs as stored + a row's columns and keys - the unit's size cap
+                    // holds for noisy lobes too; a count x a typical row's size underestimated them ~3x)
+                    const char* blobs = recs ? "LENGTH(spec)" : tb[0] == 's' ? "IFNULL(LENGTH(lobe), 0)" : "IFNULL(LENGTH(hist), 0) + IFNULL(LENGTH(hraw), 0) + IFNULL(LENGTH(hgps), 0) + IFNULL(LENGTH(hcmp), 0) + IFNULL(LENGTH(hfix), 0)";
+                    est += static_cast<double>(scalar(db, std::string("SELECT IFNULL(SUM(") + blobs + " + " + (recs ? "110" : tb[0] == 's' ? "45" : "40") + "), 0) FROM " + tb + " WHERE" + unit_where(*u, recs), 0, &e));
+
                 }
                 if (e) return fail("the store's legacy rows");
                 if (u->hi >= day_end || est >= std::min(excess, max_bytes)) break;
