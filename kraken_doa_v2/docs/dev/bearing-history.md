@@ -1086,7 +1086,9 @@ frame, i.e. the relative bearing).
   write the archive: <why>" (the rows stay in the store), "cannot write the
   archive (<why>): the oldest recording is deleted, not archived" (writes
   failing for 3 passes or the store 10 % over its limit), "cannot delete
-  from the store: <why>", "cannot read the store: <why>", "an archive could
+  from the store: <why>", "cannot read the store: <why>", "cannot read the
+  store's size: <why>", "cannot read the store's state: <why>" (`<why>` is
+  SQLite's message of the read that failed, e.g. "disk I/O error"), "an archive could
   not be read: the archive limits wait", "cannot repair the archives after
   a failed delete"; a page shows the text as it is), `last` `{id, cmd, ok, msg}` = the answer to the newest
   `BRG_ARCH_*` command (refusals come here: the page's own command never
@@ -1106,7 +1108,7 @@ status' value as it was - the receiver logs the reason; `BRG_ARCH_DELETE` /
 | `BRG_ARCH_MB:<MB>` | Archive size limit, 0 (off) or 20-1000000, default 1000, persisted (replayed after `BRG_HIST_MB`). Lowering it deletes the oldest archives - 10 min after the last limit change (`arch.grace`). |
 | `BRG_ARCH_DAYS:<n>` | Keep the newest n days recorded, 0 (no day limit, default) or 1-36500, persisted; the same grace. |
 | `BRG_ARCH_LIST` | `{"brg_arch":{ver, dir, files:[...]}}` to every page (below). |
-| `BRG_ARCH_DELETE:<name>` | Delete one archive file (`arch.last`; refused: an unknown name, during a playback, while a rotation writes that file). |
+| `BRG_ARCH_DELETE:<name>` | Delete one archive file (`arch.last`; refused: an unknown name, during a playback, while a rotation writes that file; round 4: "busy: try again" when 32 of the archive thread's jobs wait). |
 | `BRG_ARCH_EXPORT:<name>:<csv\|sqlite>[:<file>]` | Make a legacy file of one archive's rows in `doa_recordings/` (default `<day>.csv` / `.sqlite`, a NEW name) - the same machinery and status as `BRG_HIST_EXPORT` (`brg_hist.export`; then the file is an ordinary recording: Download, Replay, Delete). |
 | `BRG_HIST_DELETE:<vfo\|-1>` | As before, and now also that frequency's (or every) part of this store's archives. |
 

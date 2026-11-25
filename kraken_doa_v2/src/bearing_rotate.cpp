@@ -147,15 +147,21 @@ bool read_min(sqlite3_stmt* st, arch::MinRow* r, unsigned frames) {
 
 // ---- small SQL helpers -----------------------------------------------------------
 namespace {
+// the message of the last failed read (sqlite3_errmsg after the statement is finalized says "not an error")
+std::string& last_err() {
+    static thread_local std::string s;
+    return s;
+}
 int64_t scalar(sqlite3* db, const std::string& sql, int64_t none, bool* err = nullptr) {
     int64_t v = none;
     sqlite3_stmt* st = nullptr;
     if (sqlite3_prepare_v2(db, sql.c_str(), -1, &st, nullptr) == SQLITE_OK) {
         const int rc = sqlite3_step(st);
         if (rc == SQLITE_ROW && sqlite3_column_type(st, 0) != SQLITE_NULL) v = sqlite3_column_int64(st, 0);
-        else if (rc != SQLITE_ROW && rc != SQLITE_DONE && err) *err = true;
+        else if (rc != SQLITE_ROW && rc != SQLITE_DONE && err) *err = true, last_err() = sqlite3_errmsg(db);
     } else if (err) {
         *err = true;
+        last_err() = sqlite3_errmsg(db);
     }
     if (st) sqlite3_finalize(st);
     return v;
@@ -163,8 +169,10 @@ int64_t scalar(sqlite3* db, const std::string& sql, int64_t none, bool* err = nu
 std::string text(sqlite3* db, const char* sql) {
     std::string v;
     sqlite3_stmt* st = nullptr;
-    if (sqlite3_prepare_v2(db, sql, -1, &st, nullptr) == SQLITE_OK && sqlite3_step(st) == SQLITE_ROW && sqlite3_column_text(st, 0))
+    int rc = SQLITE_ERROR;
+    if (sqlite3_prepare_v2(db, sql, -1, &st, nullptr) == SQLITE_OK && (rc = sqlite3_step(st)) == SQLITE_ROW && sqlite3_column_text(st, 0))
         v = reinterpret_cast<const char*>(sqlite3_column_text(st, 0));
+    if (rc != SQLITE_ROW && rc != SQLITE_DONE) last_err() = sqlite3_errmsg(db);   // (a failed read: said, not "")
     if (st) sqlite3_finalize(st);
     return v;
 }
@@ -191,6 +199,7 @@ std::string unit_where(const Unit& u, bool recs) {
 }  // namespace
 
 double used_bytes(sqlite3* db) {
+    last_err().clear();
     bool e = false;
     const int64_t pc = scalar(db, "PRAGMA page_count", 0, &e), fl = scalar(db, "PRAGMA freelist_count", 0, &e), ps = scalar(db, "PRAGMA page_size", 0, &e);
     return e ? -1 : static_cast<double>(pc - fl) * static_cast<double>(ps);
@@ -211,13 +220,14 @@ bool read_state(sqlite3* db, State* s) {
 // ============================================================================
 bool next_unit(sqlite3* db, double used, double target, int64_t now_s, double max_bytes, Unit* u, bool* only_protected, std::string* err, double scale) {
     *only_protected = false;
+    last_err().clear();
     if (!(used > target)) return false;
     const double excess = used - target;
     // every read's error counts: a read that failed is not "nothing there" (a
     // chunk taken before the legacy rows, a protected chunk taken - the order breaks)
     bool e = false;
     auto fail = [&](const char* what) {
-        if (err) *err = std::string(what) + ": " + sqlite3_errmsg(db);
+        if (err) *err = std::string(what) + ": " + (last_err().empty() ? std::string(sqlite3_errmsg(db)) : last_err());
         return false;
     };
     const std::string leg = text(db, "SELECT value FROM meta WHERE key='leg'");
@@ -631,15 +641,17 @@ Result pass(sqlite3* db, const std::string& dir, const Params& p) {
     const double file_cap = p.arch_limit > 0 ? UNIT_FRAC * p.arch_limit : static_cast<double>(arch::FILE_MAX_BYTES);
     double leg_scale = 1.0;   // (a legacy unit's estimate x this = what it frees: learned unit by unit)
     State st0;
-    if (!read_state(db, &st0)) r.err = "the store has no id";
-    if (used < 0) r.err = std::string("cannot read the store's size: ") + sqlite3_errmsg(db);
+    last_err().clear();
+    if (!read_state(db, &st0)) r.err = last_err().empty() ? std::string("the store has no id") : "cannot read the store's state: " + last_err();
+    if (used < 0) r.err = std::string("cannot read the store's size: ") + last_err();
     if (r.err.empty() && used > p.live_limit) {
         for (int guard = 0; guard < 100000 && used > target; guard++) {
             arch::crash_point("pass:unit");   // (the test: a step's boundary)
             if (p.between) p.between();
             State st;
+            last_err().clear();
             if (!read_state(db, &st)) {
-                r.err = "the store has no id";
+                r.err = last_err().empty() ? std::string("the store has no id") : "cannot read the store's state: " + last_err();
                 break;
             }
             Unit u;
@@ -746,7 +758,7 @@ Result pass(sqlite3* db, const std::string& dir, const Params& p) {
             const double before_unit = used;
             used = used_bytes(db);
             if (used < 0) {
-                r.err = std::string("cannot read the store's size: ") + sqlite3_errmsg(db);
+                r.err = std::string("cannot read the store's size: ") + last_err();
                 break;
             }
             // what a legacy unit's estimated byte freed in the store's pages: the next one's scale

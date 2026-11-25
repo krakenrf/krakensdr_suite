@@ -1047,13 +1047,14 @@ bool File::info(FileInfo* fi) {
 int File::drop_uncommitted(int64_t k_done, int64_t leg_step) {
     if (!db_) return -1;
     sqlite3_stmt* st = nullptr;
-    int64_t n = 0;
+    int64_t n = -1;   // (a count that can't be read is not "none": the caller sees an error)
     if (sqlite3_prepare_v2(db_, "SELECT COUNT(*) FROM segs WHERE (leg = 0 AND k1 > ?1) OR (leg > 0 AND leg > ?2)", -1, &st, nullptr) == SQLITE_OK) {
         sqlite3_bind_int64(st, 1, k_done);
         sqlite3_bind_int64(st, 2, leg_step);
         if (sqlite3_step(st) == SQLITE_ROW) n = sqlite3_column_int64(st, 0);
     }
     if (st) sqlite3_finalize(st);
+    if (n < 0) return -1;
     if (!n) return 0;
     const std::string w = "(leg = 0 AND k1 > " + std::to_string(k_done) + ") OR (leg > 0 AND leg > " + std::to_string(leg_step) + ")";
     std::string err;
