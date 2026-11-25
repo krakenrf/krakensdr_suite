@@ -2547,25 +2547,27 @@ the "more than one transmitter?" reading of its item 5.
   icons alone (`.tight`). Keys in a list: arrows, Home, End, Enter (open),
   Delete. The "was closed" notice is one line.
 - **Archived days are DAYS** (round 4: a file stops taking appends at 4 % of
-  the archive limit, then `<day>_2.bha` ...): the list's files grouped by
-  their `day` and their store (the list's `store` / `sid` where the receiver
-  gives it, else ours / another store's - never by parsing names), one row
-  per day of a store - the day, its span, rows, frequencies, total size, the
-  number of parts, its state (being added to, another store's, N parts not
-  readable - a part's `err` as the receiver says it); the selected day's
-  parts under it, each with its own Open and Download (.bha stays per file:
-  the button downloads a one-file day or the part selected). Open, CSV and
-  Delete act on the day; until the receiver addresses a day as a whole: a
-  one-file day by `arch=` / `BRG_ARCH_EXPORT` as before; a day of several
-  files of this store through the day's span (the export route without
-  `arch=` reads the store and this store's archives; CSV: `BRG_HIST_EXPORT`
-  of the span); another store's day of several files: one part at a time
-  (said); Delete: every file of the day after one confirmation, 8 at a time
-  (the receiver keeps at most 32 deletions waiting). The over-cap dialog
-  counts the whole day. Refresh (the list's own button, and the tabs') sends
-  `BRG_ARCH_LIST` every time (the receiver rescans its folder: a file copied
-  in by hand is listed); an answer that comes late or unasked is taken (the
-  selection kept while its day is listed).
+  the archive limit, then `<day>_2.bha` ...; bt3-store 4ee5876): the rows are
+  the receiver's `days` ({ref `<day>@<store>`, store, day, ours, open, parts,
+  files, t0, t1, bytes, rows, ...} - its figures as it gives them, never
+  names parsed), a day's parts the files whose `dayref` is its `ref`, in
+  `part` order; a file in no day (one that can't be read: `dayref` "") is a
+  row of its own, so it can be deleted. A row: the day, its span, rows,
+  frequencies (the parts' tracks), total size, the number of parts, its state
+  (being added to, another store's, N parts not readable - a part's `err` as
+  the receiver says it); the selected day's parts under it, each with its own
+  Open and Download (.bha stays per file: the button downloads a one-file day
+  or the part selected). Open, CSV and Delete act on the day through its
+  reference: `&arch=<day>@<store>` (every part together, each row once; the
+  row cap and `max=` over the day - the over-cap dialog counts the whole
+  day), `BRG_ARCH_EXPORT:<day>@<store>:csv:<file>`, `BRG_ARCH_DELETE:<day>@<store>`
+  (all or nothing; a refusal - a part that can't be read, "busy: try again" -
+  is said under the list). A receiver without `days` (fefab54 and before): one
+  row per file, nothing said of parts, the file's name for every action.
+  Refresh (the list's own button, and the tabs') sends `BRG_ARCH_LIST` every
+  time (the receiver rescans its folder: a file copied in by hand is listed);
+  an answer that comes late or unasked is taken (the selection kept while its
+  day is listed).
 - **The receiver's words** (round 4): an `arch.err` is shown as the receiver
   says it (escaped), FIRST - in the chip (`#bh-rec-t`) and as the
   popover's first note; those that mean data is being lost (`bhArchLoss`:

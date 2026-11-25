@@ -21604,10 +21604,13 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
   }
   // --- the archived days (protocol 3) ---
   // The list is of DAYS: since round 4 a day is often several files (a file stops taking appends at 4 % of the
-  // archive limit, then <day>_2.bha ...). The list's files grouped by their `day` and their store (the list's
-  // own fields, never the names: `store` / `sid` where the receiver gives it, else ours / another store's) -
-  // one row per day of a store: its span, rows, frequencies, size, parts, state; its parts under it when it is
-  // selected (each with its own Open and Download). Open, CSV and Delete act on the day.
+  // archive limit, then <day>_2.bha ...). The receiver's list says which (bt3-store 4ee5876): its `days` -
+  // {ref <day>@<store>, store, day, ours, open, parts, files, t0, t1, bytes, rows, ...} - are the rows, the
+  // figures as it gives them; a day's parts are the files whose `dayref` is its ref, in `part` order, under it
+  // when it is selected (each with its own Open and Download). Open, CSV and Delete act on the day through its
+  // reference (arch=<ref>, BRG_ARCH_EXPORT / BRG_ARCH_DELETE:<ref>: every part together, a delete all or
+  // nothing). A file that can't be read is in no day: a row of its own. A receiver without `days` (fefab54 and
+  // before): one row per file, nothing said of parts.
   let bhArch = null, bhArchSel = null, bhArchPart = null;   // the newest BRG_ARCH_LIST answer; the selected day's key; a part of it
   function bhArchOnList(m) {
     // (an answer that comes late or that this page did not ask for - another page's Refresh, a pass that saw a
@@ -21620,27 +21623,23 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     bhArchRender();
   }
   function bhArchDays() {
-    const files = (bhArch && bhArch.files) || [], by = new Map(), out = [];
-    for (const f of files) {
-      const st = f.store !== undefined && f.store !== null ? 's:' + f.store : f.sid !== undefined && f.sid !== null ? 's:' + f.sid : f.ours === false ? 'other' : 'ours';
-      const key = (f.day || f.name) + '|' + st;
-      let d = by.get(key);
-      if (!d) { d = {key, day: f.day || '', store: st, ours: f.ours !== false, parts: []}; by.set(key, d); out.push(d); }
-      d.parts.push(f);
+    const files = (bhArch && bhArch.files) || [], out = [];
+    const trk = P => { const tr = new Map(); for (const f of P) for (const t of f.tracks || []) { const o = tr.get(t.track) || {track: t.track, mhz: t.mhz, rows: 0}; o.rows += t.rows | 0; tr.set(t.track, o); } return [...tr.values()]; };
+    const one = f => ({key: f.name, ref: null, day: f.day || '', ours: f.ours !== false, parts: [f], t0: f.t0 || 0, t1: f.t1 || 0, rows: f.rows | 0,
+                       bytes: f.bytes || 0, open: !!f.open, bad: f.ok === false ? [f] : [], tracks: trk([f])});
+    if (bhArch && Array.isArray(bhArch.days)) {
+      const inDay = new Set();
+      for (const D of bhArch.days) {
+        const P = files.filter(f => f.dayref === D.ref).sort((x, y) => (x.part || 0) - (y.part || 0));
+        for (const f of P) inDay.add(f.name);
+        out.push({key: D.ref, ref: D.ref, day: D.day || '', store: D.store, ours: D.ours !== false, parts: P, nparts: D.parts | 0, t0: D.t0 || 0, t1: D.t1 || 0,
+                  rows: D.rows | 0, bytes: D.bytes || 0, open: !!D.open, bad: P.filter(f => f.ok === false), tracks: trk(P)});
+      }
+      // (a file in no day - one that can't be read: its own row, so it can be deleted)
+      for (const f of files) if (!inDay.has(f.name)) out.push(one(f));
+      return out;
     }
-    for (const d of out) {
-      d.parts.sort((x, y) => (x.seq || 0) - (y.seq || 0) || (x.name < y.name ? -1 : 1));
-      const P = d.parts, tr = new Map();
-      d.t0 = Math.min(...P.map(f => f.t0 > 0 ? f.t0 : Infinity)); if (!Number.isFinite(d.t0)) d.t0 = 0;
-      d.t1 = Math.max(0, ...P.map(f => f.t1 > 0 ? f.t1 : 0));
-      d.rows = P.reduce((x, f) => x + (f.rows | 0), 0);
-      d.bytes = P.reduce((x, f) => x + (f.bytes || 0), 0);
-      d.open = P.some(f => f.open);
-      d.bad = P.filter(f => f.ok === false);
-      for (const f of P) for (const t of f.tracks || []) { const o = tr.get(t.track) || {track: t.track, mhz: t.mhz, rows: 0}; o.rows += t.rows | 0; tr.set(t.track, o); }
-      d.tracks = [...tr.values()];
-    }
-    return out;
+    return files.map(one);
   }
   function bhArchDay() { return bhArchSel ? bhArchDays().find(d => d.key === bhArchSel) || null : null; }
   function bhArchDayName(d) {
@@ -21660,7 +21659,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     const h = !bhArch ? '<div class="bh-fnote" style="padding:8px">Asking the receiver…</div>' : !D.length
       ? `<div class="bh-fnote" style="padding:8px">${A.mb ? 'No archived days yet - the recording moves its oldest data here when it is full' : 'No archived days: archives are off (the gear: Archive limit 0) - when the recording is full its oldest data is deleted'}</div>`
       : D.map(d => {
-          const sel = d.key === bhArchSel, np = d.parts.length;
+          const sel = d.key === bhArchSel, np = d.nparts || d.parts.length;   // (the receiver's count of parts)
           const fr = d.tracks.map(t => (+t.mhz).toFixed(4)).join(', ');
           const state = (d.open ? ' · <span class="w">being added to</span>' : '') + (!d.ours ? ' · another store\'s' : '') +
             (d.bad.length ? ` · <span class="e">${d.bad.length === np ? (np === 1 ? 'not readable' : 'no part readable') : d.bad.length + ' part' + (d.bad.length === 1 ? '' : 's') + ' not readable'}</span>` : '');
@@ -21711,10 +21710,10 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     // page's own archive command (a refusal - "busy: try again" - comes in the status' arch.last)
     const X = bhStatus.export, lc = A.last, mine = !!(lc && bhArchCmd && lc.cmd === bhArchCmd.cmd && lc.id > bhArchCmd.id);
     const xh = (X && X.state === 'running' ? `Making ${escapeHtml(X.name || '')}: ${Math.round(+X.pct || 0)} %` :
-      X && X.state === 'done' && bhArchXName && X.name === bhArchXName ? `${icon('ok')} ${escapeHtml(X.name)} is among the files on this receiver` :
+      X && X.state === 'done' && bhArchXName && X.name === bhArchXName && recFiles.some(f => f.name === X.name) ? `${icon('ok')} ${escapeHtml(X.name)} is among the files on this receiver` :
       X && X.state === 'error' && bhArchXName ? `<span class="e">${escapeHtml(X.err || 'failed')}</span>` : '') +
       (mine && lc.ok === false && lc.msg ? `<div class="e">${icon('warn')} ${escapeHtml((lc.cmd || '').replace(/^BRG_ARCH_/, '').toLowerCase())}: ${escapeHtml(lc.msg)}</div>` : '') +
-      (bhArchDelQ.length ? `<div>Deleting ${bhArchDelQ.length} more file${bhArchDelQ.length === 1 ? '' : 's'}…</div>` : '');
+'';
     const xe = $id('bh-a-x'); if (xe.dataset.html !== xh) { xe.dataset.html = xh; xe.innerHTML = xh; }
   }
   let bhArchXName = '';
@@ -21766,27 +21765,20 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     if (F && typeof ResizeObserver === 'function') new ResizeObserver(() => { const n = F.clientWidth > 0 && F.clientWidth < 520; if (F.classList.contains('bh-fnarrow') !== n) { F.classList.toggle('bh-fnarrow', n); bhFTabSet(); } }).observe(F);
   })();
   function bhArchNone() { uiAlert({title: 'No archived day selected', icon: 'doc', text: 'Select an archived day first.'}); }
-  // Open: the day's rows through the export route, thinned to the replay's cap (max=) as a span of the recording
-  // is; a day over the cap says so and offers its parts (a frequency, a quarter of the day). One file: arch=
-  // (an archive of another store too). A day of several files of this store: the span of the day without arch=
-  // (the route reads the store and this store's archives - every part of the day at once); another store's
-  // several files: one at a time (its parts, under the day) until the receiver addresses a day as a whole.
+  // Open: the day's rows through the export route (arch=<day>@<store>: every part together, each row once; a file
+  // in no day or an older receiver's file: its name), thinned to the replay's cap (max=) as a span of the
+  // recording is; a day over the cap says so and offers its parts (a frequency, a quarter of the day).
   // (pname: one part only, from its own button)
   async function bhArchOpen(pname) {
     const d = bhArchDay();
     if (!d) { bhArchNone(); return; }
     const pf = pname ? d.parts.find(f => f.name === pname) : null;
     if (pname && !pf) return;
-    const P = pf ? [pf] : d.parts, one = P.length === 1 ? P[0] : null;
-    if (!one && !d.ours) {
-      uiAlert({title: 'A day in several files', icon: 'doc', text: [{b: bhArchDayName(d)}, ` of another store is ${P.length} files: open them one at a time - each part has its own Open under the day.`]});
-      return;
-    }
+    const arch = pf ? pf.name : d.ref || d.parts[0].name;
     const pv = pf ? 'all' : $id('bh-a-part').value || 'all';
-    const S0 = Math.min(...P.map(f => f.t0 > 0 ? f.t0 : Infinity)), S1 = Math.max(0, ...P.map(f => f.t1 > 0 ? f.t1 : 0));
-    const trk = new Map(); for (const f of P) for (const t of f.tracks || []) trk.set(t.track, (trk.get(t.track) || 0) + (t.rows | 0));
-    let t0 = one ? 0 : Math.floor(S0), t1 = one ? 4102444800 : Math.ceil(S1) + 1, track = -1, rows = P.reduce((x, f) => x + (f.rows | 0), 0), what = '';
-    if (pv.startsWith('t:')) { track = +pv.slice(2); rows = trk.get(track) || rows; const T = d.tracks.find(t => t.track === track); what = T ? ` ${(+T.mhz).toFixed(4)} MHz` : ''; }
+    const S0 = pf ? pf.t0 : d.t0, S1 = pf ? pf.t1 : d.t1;
+    let t0 = 0, t1 = 4102444800, track = -1, rows = pf ? pf.rows | 0 : d.rows, what = '';
+    if (pv.startsWith('t:')) { track = +pv.slice(2); const T = d.tracks.find(t => t.track === track); rows = T ? T.rows : rows; what = T ? ` ${(+T.mhz).toFixed(4)} MHz` : ''; }
     else if (pv.startsWith('q:')) { const q = +pv.slice(2); t0 = Math.floor(S0 + (S1 - S0) * q / 4); t1 = Math.ceil(S0 + (S1 - S0) * (q + 1) / 4); rows = Math.ceil(rows / 4); what = ` ${bhTime(t0, false, false)}–${bhTime(t1, false, false)}`; }
     const dn = bhArchDayName(d) + (pf && d.parts.length > 1 ? ' (' + pf.name + ')' : '');
     if (rows > BH_RP_MAX_ROWS * 1.1) {
@@ -21801,14 +21793,14 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     bhSetMode('file', true);
     lrToggle(true);
     try {
-      const resp = await fetch(`bearing_history/export?t0=${t0}&t1=${t1}&track=${track}&fmt=sqlite&max=${BH_RP_MAX_ROWS}` + (one ? `&arch=${encodeURIComponent(one.name)}` : ''),
+      const resp = await fetch(`bearing_history/export?t0=${t0}&t1=${t1}&track=${track}&fmt=sqlite&max=${BH_RP_MAX_ROWS}&arch=${encodeURIComponent(arch)}`,
                                {cache: 'no-store', headers: bhExportHeaders()});
       if (seq !== lrLoadSeq) return;
       if (!resp.ok) { lrOpenFail(`${name}: ${bhExportWhy(resp.status, await resp.text().catch(() => ''))}`); return; }
       const every = +resp.headers.get('X-Kraken-Every') || 1, n = +resp.headers.get('X-Kraken-Rows') || 0;
       const buf = await resp.arrayBuffer();
       if (seq !== lrLoadSeq) return;
-      lrLoadBuffer(name, buf, null, {kind: 'arch', name: pf ? 'part:' + pf.name : d.key, day: d.key, files: P.map(f => f.name), part: pv, every, rows: n, t0: S0, t1: S1});
+      lrLoadBuffer(name, buf, null, {kind: 'arch', name: pf ? 'part:' + pf.name : d.key, day: d.key, files: (pf ? [pf] : d.parts).map(f => f.name), part: pv, every, rows: n, t0: S0, t1: S1});
     } catch (e) {
       if (seq === lrLoadSeq) lrOpenFail(`${name}: ${e && e.message ? e.message : e}`);
     }
@@ -21847,24 +21839,18 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
       bhArchRender();
     }
   }
-  // CSV: a legacy file of the day in doa_recordings/ - one file: BRG_ARCH_EXPORT; several files of this store:
-  // the day's span (BRG_HIST_EXPORT reads the store and this store's archives); another store's several: per part
+  // CSV: a legacy file of the day in doa_recordings/ (BRG_ARCH_EXPORT:<day>@<store> - every part together; a file
+  // in no day or an older receiver's: its name)
   function bhArchExport() {
     const d = bhArchDay();
     if (!d) { bhArchNone(); return; }
     const base = d.day || d.parts[0].name.replace(/\.bha$/, '');
-    bhArchXName = base + '.csv';
-    if (recFiles.some(r => r.name === bhArchXName)) bhArchXName = base + '_' + Date.now() % 100000 + '.csv';
-    if (d.parts.length === 1) { bhArchSend('BRG_ARCH_EXPORT', `BRG_ARCH_EXPORT:${d.parts[0].name}:csv:${bhArchXName}`); return; }
-    if (!d.ours) {
-      uiAlert({title: 'A day in several files', icon: 'doc', text: [{b: bhArchDayName(d)}, ` of another store is ${d.parts.length} files: a CSV is made of one at a time - open a part (under the day), then Export it from the replay, or download its .bha.`]});
-      return;
-    }
-    send(`BRG_HIST_EXPORT:${Math.floor(d.t0)}:${Math.ceil(d.t1) + 1}:-1:csv:${bhArchXName}`);
+    bhArchXName = base + (d.ours ? '' : '_' + String(d.store || 'other').slice(0, 8)) + '.csv';
+    if (recFiles.some(r => r.name === bhArchXName)) bhArchXName = bhArchXName.replace(/\.csv$/, '') + '_' + Date.now() % 100000 + '.csv';
+    bhArchSend('BRG_ARCH_EXPORT', `BRG_ARCH_EXPORT:${d.ref || d.parts[0].name}:csv:${bhArchXName}`);
   }
-  // Delete: the day - every file of it (one confirmation); the receiver takes at most 32 deletions waiting, so
-  // they go a few at a time, each when the one before it is gone from the list or refused
-  let bhArchDelQ = [], bhArchDelT = null;
+  // Delete: the day - every file of it, all or nothing on the receiver (BRG_ARCH_DELETE:<day>@<store>; refused,
+  // nothing deleted, while a file named for that day can't be read - the refusal is said under the list)
   function bhArchDelete() {
     const d = bhArchDay();
     if (!d) { bhArchNone(); return; }
@@ -21873,19 +21859,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
                text: ['Delete the archived day ', {b: bhArchDayName(d)}, (np > 1 ? ` - its ${np} files,` : '') + ` ${formatBytes(d.bytes)}, ${d.rows.toLocaleString()} rows${d.ours ? '' : ', another store\'s'} - on the receiver? This cannot be undone.`]}).then(yes => {
       const now = bhArchDay();
       if (!yes || !now || now.key !== d.key) return;
-      bhArchDelQ = now.parts.map(f => f.name);
-      bhArchDelPump();
+      bhArchSend('BRG_ARCH_DELETE', 'BRG_ARCH_DELETE:' + (now.ref || now.parts[0].name));
     });
-  }
-  function bhArchDelPump() {
-    clearTimeout(bhArchDelT);
-    const have = new Set(((bhArch && bhArch.files) || []).map(f => f.name));
-    bhArchDelQ = bhArchDelQ.filter(n => have.has(n));
-    // (up to 8 out at a time: their names sent; the list's next answer shows which went)
-    for (const n of bhArchDelQ.slice(0, 8)) bhArchSend('BRG_ARCH_DELETE', 'BRG_ARCH_DELETE:' + n);
-    bhArchDelQ = bhArchDelQ.slice(8);
-    if (bhArchDelQ.length) bhArchDelT = setTimeout(() => { bhArchAsk(true); setTimeout(bhArchDelPump, 400); }, 900);
-    bhArchRender();
   }
   function deleteSelected() {
     if (!recSelected) { recNoneSelected(); return; }
