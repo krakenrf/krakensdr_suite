@@ -541,6 +541,8 @@ Result pass(sqlite3* db, const std::string& dir, const Params& p) {
             Unit u;
             if (!next_unit(db, used, target, p.now_s, &u, &r.only_protected)) break;
             if (p.progress) p.progress("rotating", u0 > target ? 100.0 * (u0 - used) / (u0 - target) : 0);
+            // progress: a unit that leaves takes its chunks (or a legacy step) with it
+            const int64_t nch0 = scalar(db, "SELECT COUNT(*) FROM chunks", -1);
             std::string e;
             if (p.arch_limit > 0) {
                 // the disk first: an archive write leaves RESERVE free - the oldest
@@ -591,6 +593,15 @@ Result pass(sqlite3* db, const std::string& dir, const Params& p) {
                 }
                 r.deleted++;
                 r.lost = true;
+            }
+            {
+                State st2;
+                read_state(db, &st2);
+                const int64_t nch1 = scalar(db, "SELECT COUNT(*) FROM chunks", -1);
+                if (u.legacy ? st2.leg_step <= st.leg_step : nch1 >= nch0) {
+                    r.err = "the rotation made no progress";
+                    break;
+                }
             }
             used = used_bytes(db);
         }

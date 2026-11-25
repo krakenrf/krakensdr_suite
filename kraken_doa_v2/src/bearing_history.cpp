@@ -933,7 +933,12 @@ struct Worker {
             cur_k_ = k_next_++;
             k_start_ms_ = ts;
             cur_day_ = floor_div(thi, 86400);
+            k_secs_.clear();
         }
+        // the distinct seconds the chunk holds (a second's legacy rows and its
+        // per-second row often come in two flushes: counted once)
+        int64_t nsec_new = 0;
+        for (int64_t x : wr) nsec_new += k_secs_.insert(x).second ? 1 : 0;
         int64_t bytes = 0;   // about what these rows take (the chunk's share of the store - the rotation's estimate)
         chk(sqlite3_exec(db.db, "BEGIN", nullptr, nullptr, nullptr));
         for (const auto& [tr, seq, r] : ready_rec) {
@@ -1107,7 +1112,7 @@ struct Worker {
             sqlite3_bind_int64(st, 1, cur_k_);
             sqlite3_bind_int64(st, 2, tlo);
             sqlite3_bind_int64(st, 3, thi);
-            sqlite3_bind_int64(st, 4, static_cast<int64_t>(wr.size()));
+            sqlite3_bind_int64(st, 4, nsec_new);
             sqlite3_bind_int64(st, 5, bytes);
             sqlite3_bind_int64(st, 6, cur_day_);
             chk(sqlite3_step(st));
@@ -1207,6 +1212,7 @@ struct Worker {
     }
 
     int64_t cur_k_ = 0, k_next_ = 1, k_start_ms_ = 0, cur_day_ = INT64_MIN;   // the chunk rows join (flush)
+    std::set<int64_t> k_secs_;                                                  // its seconds so far
     char sql_[400];
 
     void drop_open() {
