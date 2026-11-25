@@ -293,7 +293,10 @@ of their own, past which their oldest files are deleted.
   rotation moves a sizeable part, about a day of one VFO at the defaults,
   not a sliver every minute):
   - a unit = legacy rows of one UTC day, from the oldest on, as far into
-    the day as the excess needs (spans doubling from 10 min) - those
+    the day as the excess needs (spans doubling from 10 min; the size the
+    rows' stored bytes - round 4: a count x a typical row's size
+    underestimated noisy lobes ~3x, a unit then took far more than it
+    should: a converted 170 MB store rotated to 1 MB at a 40 MB limit) - those
     stamped later than now + 10 min first (they can't be placed in time),
     then by day -, else a run of
     consecutive chunks of one UTC day - at least one chunk, about what the
@@ -490,7 +493,14 @@ of their own, past which their oldest files are deleted.
   status' copy, published after a rotation: a file made a moment ago - its
   rows already deleted from the store - is read), and says so when a file
   of the folder can't be read now (flag 2 / an export's error - not
-  "nothing there"):
+  "nothing there"). The listing (`arch::list_files`, cached by name, size
+  and time) keeps only files it read whole: a file whose values (`seq`,
+  `store`, `day`, its segments) could not be read is listed not-ok and read
+  again at the next listing (round 4: a transient read error was cached
+  for good - the file listed with seq 0, an export then read it as another
+  file and left its rows out). A file's span is that of its segments with
+  rows (times before 1970 are negative: such a file listed t0 = 0 and an
+  export's count skipped it):
   - the histogram (`BRG_HIST_Q`) - the store's rows and this store's
     archives' of the span, per second or per minute; the trailer's flags say
     when rows came from archives (1) or an archive could not be read (2). The
@@ -528,7 +538,9 @@ of their own, past which their oldest files are deleted.
     moves a second's rows of every table together). An archive keeps its
     store's `recs_since` / `rebuild_k` (meta), a new store continuing the
     archives takes them. Before, a new store (recs_since = now) rebuilt every
-    archived second as a made-up "VFO 0" row next to the real one;
+    archived second as a made-up "VFO 0" row next to the real one. An
+    export whose listing of a file or its blocks fails (a read error, a
+    file deleted meanwhile) fails (500) - it does not leave those rows out;
   - the archives are opened per question and closed (never held: an
     archive can be deleted - on Windows not while open). An append keeps
     its transaction in memory (`cache_spill` off): a reader waits for its

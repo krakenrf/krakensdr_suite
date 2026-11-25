@@ -209,7 +209,7 @@ bool read_state(sqlite3* db, State* s) {
 // ============================================================================
 // Which unit leaves next
 // ============================================================================
-bool next_unit(sqlite3* db, double used, double target, int64_t now_s, double max_bytes, Unit* u, bool* only_protected, std::string* err) {
+bool next_unit(sqlite3* db, double used, double target, int64_t now_s, double max_bytes, Unit* u, bool* only_protected, std::string* err, double scale) {
     *only_protected = false;
     if (!(used > target)) return false;
     const double excess = used - target;
@@ -249,20 +249,38 @@ bool next_unit(sqlite3* db, double used, double target, int64_t now_s, double ma
             const int64_t lo = fmin != LLONG_MAX ? std::max(fut + 1, u->day * 86400) : u->day * 86400;
             const int64_t day_end = fmin != LLONG_MAX ? u->day * 86400 + 86399 : std::min(u->day * 86400 + 86399, fut);
             u->lo = lo;
-            double est = 0;
-            for (int64_t span = 600;; span *= 2) {
+            // what the rows of [lo, first + span) take: their blobs as stored + a row's columns
+            // and keys, x scale (what the store's pages free per such byte - learned from the
+            // units before: B-tree pages are not full). A count x a typical row's size
+            // underestimated noisy lobes ~3x
+            auto est_of = [&](int64_t span) {
                 u->hi = std::min(day_end, first + span - 1);
-                est = 0;
+                double est = 0;
                 for (const char* tb : {"secs", "mins", "recs"}) {
                     const bool recs = tb[0] == 'r';
-                    // (what the rows take: their blobs as stored + a row's columns and keys - the unit's size cap
-                    // holds for noisy lobes too; a count x a typical row's size underestimated them ~3x)
                     const char* blobs = recs ? "LENGTH(spec)" : tb[0] == 's' ? "IFNULL(LENGTH(lobe), 0)" : "IFNULL(LENGTH(hist), 0) + IFNULL(LENGTH(hraw), 0) + IFNULL(LENGTH(hgps), 0) + IFNULL(LENGTH(hcmp), 0) + IFNULL(LENGTH(hfix), 0)";
                     est += static_cast<double>(scalar(db, std::string("SELECT IFNULL(SUM(") + blobs + " + " + (recs ? "110" : tb[0] == 's' ? "45" : "40") + "), 0) FROM " + tb + " WHERE" + unit_where(*u, recs), 0, &e));
-
                 }
+                return est * scale;
+            };
+            // the span: doubling from 10 min until it holds what the excess needs (or the day
+            // ends), then halved back towards it (within ~1/16 of the span: a unit takes about
+            // what is needed, not up to twice it)
+            const double need = std::min(excess, max_bytes);
+            int64_t span = 600;
+            double est = est_of(span);
+            while (!e && u->hi < day_end && est < need) est = est_of(span *= 2);
+            if (e) return fail("the store's legacy rows");
+            if (span > 600 && est >= need) {
+                int64_t a = span / 2, b = span;   // est(a) < need <= est(b)
+                for (int i = 0; i < 4 && b - a > 60; i++) {
+                    const int64_t m = (a + b) / 2;
+                    if (est_of(m) >= need) b = m;
+                    else a = m;
+                    if (e) return fail("the store's legacy rows");
+                }
+                est = est_of(b);
                 if (e) return fail("the store's legacy rows");
-                if (u->hi >= day_end || est >= std::min(excess, max_bytes)) break;
             }
             u->est = est;
             return true;
@@ -611,6 +629,7 @@ Result pass(sqlite3* db, const std::string& dir, const Params& p) {
     // retention takes <= ~10 % of what is kept (a unit is one chunk at least)
     const double unit_max = p.arch_limit > 0 ? std::min(UNIT_MAX, UNIT_FRAC * p.arch_limit) : UNIT_MAX;
     const double file_cap = p.arch_limit > 0 ? UNIT_FRAC * p.arch_limit : static_cast<double>(arch::FILE_MAX_BYTES);
+    double leg_scale = 1.0;   // (a legacy unit's estimate x this = what it frees: learned unit by unit)
     State st0;
     if (!read_state(db, &st0)) r.err = "the store has no id";
     if (used < 0) r.err = std::string("cannot read the store's size: ") + sqlite3_errmsg(db);
@@ -625,7 +644,7 @@ Result pass(sqlite3* db, const std::string& dir, const Params& p) {
             }
             Unit u;
             std::string e;
-            if (!next_unit(db, used, target, p.now_s, unit_max, &u, &r.only_protected, &e)) {
+            if (!next_unit(db, used, target, p.now_s, unit_max, &u, &r.only_protected, &e, leg_scale)) {
                 if (!e.empty()) r.err = "cannot read the store: " + e;
                 break;
             }
@@ -724,11 +743,14 @@ Result pass(sqlite3* db, const std::string& dir, const Params& p) {
                     break;
                 }
             }
+            const double before_unit = used;
             used = used_bytes(db);
             if (used < 0) {
                 r.err = std::string("cannot read the store's size: ") + sqlite3_errmsg(db);
                 break;
             }
+            // what a legacy unit's estimated byte freed in the store's pages: the next one's scale
+            if (u.legacy && u.est > 0 && before_unit - used > 0) leg_scale = std::clamp(leg_scale * (before_unit - used) / u.est, 0.25, 8.0);
         }
     }
     // the archives' own limits: this store's readable files, oldest first (the age

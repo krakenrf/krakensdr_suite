@@ -91,7 +91,9 @@ struct Unit {
 };
 // the next unit to leave (at most max_bytes of the store, at least one chunk); false: none (under the
 // target, or only protected data / nothing) - or the store could not be read (*err set)
-bool next_unit(sqlite3* db, double used, double target, int64_t now_s, double max_bytes, Unit* u, bool* only_protected, std::string* err);
+// (scale: what a legacy unit's estimated byte frees in the store - learned by the pass)
+bool next_unit(sqlite3* db, double used, double target, int64_t now_s, double max_bytes, Unit* u, bool* only_protected, std::string* err,
+               double scale = 1.0);
 
 // the store's used bytes ((page_count - freelist_count) x page_size; -1: error)
 double used_bytes(sqlite3* db);

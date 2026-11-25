@@ -3609,6 +3609,10 @@ void arch_command(const std::string& cmd) {
         const std::string name = arch::valid_name(cmd.substr(16));
         if (name.empty()) return set_last("BRG_ARCH_DELETE", false, "not an archive's name");
         if (playback::active()) return set_last("BRG_ARCH_DELETE", false, "not while a playback runs");
+        {
+            std::lock_guard<std::mutex> lk(a_mu);   // (a page can't grow the archive thread's queue without bound)
+            if (a_jobs.size() >= 32) return set_last("BRG_ARCH_DELETE", false, "busy: try again");
+        }
         // on the archive thread: never while a rotation writes (the same thread)
         arch_post([name] {
             const std::string path = arch_path(name);
