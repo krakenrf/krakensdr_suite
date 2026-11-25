@@ -415,6 +415,56 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 /* the window: the plots' row on top, a replay's controls (.lr-strip) across the window under it */
 #info-body-brg {flex-direction:column;gap:6px}
 .bh-top {flex:1;display:flex;gap:8px;min-height:0;min-width:0}
+/* the Bearings window's two modes (bhMode; .bh-file on the window's body): Live - this receiver's
+   recording, the live waterfall beside the graph; File - a DoA log, the graph the whole width (no live
+   waterfall, no Replay of the recording), with no file shown the lists (#bh-files) in place of the plots */
+#info-body-brg.bh-file .bh-pane-w, #info-body-brg.bh-file .bh-live {display:none}
+#info-body-brg.bh-nofile .bh-top {display:none}
+#info-body-brg:not(.bh-nofile) .bh-files {display:none}
+/* the top line, in the panel's header: Live | File (a dot: the other mode holds a replay), then
+   Live's VFO, the recording's switch and state, Recording / Export; File's Open */
+.bh-head {display:inline-flex;align-items:center;gap:6px;min-width:0;flex:1 1 auto;margin-left:6px}
+.bh-head[hidden] {display:none}
+.bh-seg {display:inline-flex;border:1px solid var(--l4);border-radius:5px;overflow:hidden;flex:none}
+.bh-seg button {background:var(--s3);color:var(--t3);border:0;padding:0 10px;height:22px;font-size:12px;cursor:pointer;position:relative}
+.bh-seg button + button {border-left:1px solid var(--l4)}
+.bh-seg button[aria-pressed="true"] {background:var(--ac-d);color:var(--t0);font-weight:600}
+.bh-seg .bh-mk {display:none;position:absolute;top:3px;right:3px;width:5px;height:5px;border-radius:50%;background:var(--warn-t2)}
+.bh-seg button.held .bh-mk {display:block}
+.bh-hl, .bh-hf {display:inline-flex;align-items:center;gap:6px;min-width:0}
+.bh-head.file .bh-hl, .bh-head:not(.file) .bh-hf {display:none}
+.bh-hl select {height:22px;max-width:170px;min-width:70px;background:var(--s1);border:1px solid var(--l2);color:var(--t0);border-radius:5px;font-size:12px;padding:0 4px}
+.bh-rec {display:inline-flex;align-items:center;gap:6px;min-width:0;font-size:11.5px;color:var(--t3);white-space:nowrap;overflow:hidden}
+.bh-rec .dr-state {margin-left:0;color:var(--t1)}
+.bh-rec-t {overflow:hidden;text-overflow:ellipsis;min-width:0}
+.bh-xpct {font-variant-numeric:tabular-nums}
+.bh-head .btn {height:22px;display:inline-flex;align-items:center;gap:4px;padding:0 7px;flex:none;white-space:nowrap}
+#info-panel.brg .info-tab-list {flex:none}
+@media (max-width:768px) {
+  /* a phone: the top line on a line of its own under the window's name */
+  #info-panel.brg .info-tabs {flex-wrap:wrap;row-gap:4px}
+  .bh-head {flex:1 1 100%;order:10;flex-wrap:wrap;margin-left:0;row-gap:4px}
+  .bh-hl, .bh-hf {flex-wrap:wrap;row-gap:4px}
+  .bh-hl select {max-width:140px}
+  .bh-flist {flex:none;max-height:50vh}
+}
+.bh-xpct:empty {display:none}
+.bh-pop {width:280px}
+.bh-pop .ctrl-row {display:flex;align-items:center;gap:6px;margin:5px 0}
+.bh-pop .ctrl-row label {color:var(--t3);min-width:64px}
+.bh-pop .kv {display:flex;justify-content:space-between;gap:8px;margin:5px 0}
+.bh-pop #bh-store {margin-top:6px;border-top:1px solid var(--l1);padding-top:6px}
+/* File mode with no file shown: this receiver's files | this computer */
+.bh-files {flex:1;display:flex;gap:10px;min-height:0;font-size:12px;color:var(--t3)}
+.bh-files[hidden] {display:none}
+.bh-fcol {display:flex;flex-direction:column;gap:6px;min-height:0}
+.bh-frx {flex:1 1 60%;min-width:0}
+.bh-fpc {flex:0 1 240px;align-items:flex-start}
+.bh-fh {display:flex;align-items:center;justify-content:space-between;gap:6px}
+.bh-fh .sb-sub {margin:0}
+.bh-flist {flex:1;min-height:60px;overflow-y:auto;border:1px solid var(--l1);border-radius:4px;background:var(--s3)}
+.bh-fbtns {display:flex;gap:6px}
+.bh-fnote {color:var(--t4)}
 .bh-pane {flex:1 1 0;min-width:120px;display:flex;flex-direction:column;min-height:0}
 .bh-pane-h {flex:1.6 1 0}
 .bh-cap {font-size:11px;color:var(--t3);margin-bottom:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex-shrink:0}
@@ -426,7 +476,8 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .bh-pane canvas {flex:1;min-height:0;width:100%;display:block;background:var(--s0);border:1px solid var(--l1);border-radius:5px;touch-action:none;cursor:crosshair}
 .bh-pane canvas:focus {outline:none}
 .bh-pane canvas:focus-visible {border-color:var(--ac-l)}
-/* DoA Recording box (the bearing history's recording; script "DoA Recording controls"): its state,
+/* the DoA recording's controls (the Bearings window's top line and its Recording / Export popovers since 2026-11-25;
+   until then the sidebar's DoA Recording box; script "DoA Recording controls"): its state,
    notes, the export's progress */
 .dr-sw {display:flex;align-items:center;gap:6px;cursor:pointer}
 .dr-state {margin-left:auto;font-size:11.5px;color:var(--t4);display:inline-flex;align-items:center;gap:5px}
@@ -3284,103 +3335,8 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
       </div>
     </div>
 
-    <!-- DoA Recording (bearing_history.cpp; its formats: doa_logger.cpp): every VFO's DoA rows kept all the
-         time with the bearing history, spans exported to files, the files. Not the 📼 recorder below (IQ / audio).
-         Script: "DoA Recording controls". An older receiver (no brg_hist interval_ms): the Start / Stop logger (#dr-legacy) -->
-    <div class="sb-section coh-only" data-sb="doa-recording">
-      <div class="sb-header" onclick="toggleSection(this)">
-        <h3><span class="sb-title"><svg class="ic" aria-hidden="true"><use href="#i-doc"/></svg><span>DoA Recording</span></span><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Keeps the <b>DoA results</b> of every VFO with DoA - bearing, confidence, the lobe, power, frequency, the station's position and heading - <b>all the time</b>, on <b>this device's disk</b> (<span class="os-lin">the KrakenPi</span><span class="os-win">the receiver's computer</span>), up to the size limit: past it the oldest go. It is the history the <b>Bearings</b> panel shows. For IQ samples or audio use the <b>IQ &amp; Audio Recorder</b>.<br><br><b>Rows every</b>: how often a row is kept per VFO (1 ms - 60 s; shorter than a MUSIC frame = every frame). Space per VFO and day: <b>1 s</b> ~25 MB, <b>0.1 s</b> ~165 MB, <b>every frame</b> (~70 a second) ~1.1 GB - the limit then holds hours, not weeks. The Bearings graph is the same at any interval.<br><br><b>Export</b> writes a span to a file below: <b>SQLite</b> (compact, the Android app's layout) or <b>Legacy CSV</b> (DOA_value.html lines). Files can be downloaded, deleted, or played on this page's map with <b>Replay</b> (track, bearings, heat map) - the Bearings panel's Replay plays its graph's span straight from the recording.</span></span></h3>
-        <span class="sb-toggle"></span>
-      </div>
-      <div class="sb-content">
-        <div id="dr-new" style="display:none">
-          <div class="ctrl-row">
-            <label class="dr-sw" title="Keep the DoA rows of every VFO with DoA (also while no page is open)"><input type="checkbox" class="sw" id="dr-on" onchange="send('BRG_HIST:' + (this.checked ? 1 : 0))"><span>Record</span></label>
-            <span class="dr-state" id="dr-state"></span>
-          </div>
-          <div class="kv"><span>Since</span><span id="dr-since">&mdash;</span></div>
-          <div class="ctrl-row">
-            <label title="Space the recording takes on the receiver, of its size limit">Stored</label>
-            <span id="dr-used" class="dr-used">&mdash;</span><span class="u">of</span>
-            <input type="number" id="dr-mb" min="20" max="100000" step="10" style="width:62px" aria-label="Size limit" title="Size limit (MB, 20 - 100000): past it the oldest rows go" onkeydown="if(event.key==='Enter')this.blur()" onchange="send('BRG_HIST_MB:' + this.value)">
-            <span class="u">MB</span>
-          </div>
-          <div class="ctrl-row">
-            <label title="How often a row is kept per VFO (1 ms - 60 s; shorter than a MUSIC frame: every frame)">Rows every</label>
-            <input type="number" id="dr-int" min="0.001" max="60" step="0.001" style="width:62px" aria-label="Row interval" title="1 ms - 60 s" onkeydown="if(event.key==='Enter')this.blur()" onchange="drSetInterval(this.value)">
-            <span class="u">s</span>
-          </div>
-          <div class="dr-note" id="dr-log"></div>
-          <div class="dr-sub"><span class="sb-sub">Export</span></div>
-          <div class="ctrl-row">
-            <label>Span</label>
-            <select id="dr-x-span" style="flex:1;min-width:0" title="The rows to write: the span the Bearings graph shows, or the last minutes / hour / day">
-              <option value="graph">Bearings graph</option>
-              <option value="600">Last 10 min</option>
-              <option value="3600">Last hour</option>
-              <option value="86400">Last day</option>
-            </select>
-          </div>
-          <div class="ctrl-row">
-            <label>VFO</label>
-            <select id="dr-x-vfo" style="flex:1;min-width:0" title="Every VFO's rows (interleaved in time, as the Start / Stop recording wrote them) or one frequency's"></select>
-          </div>
-          <div class="ctrl-row">
-            <label>Format</label>
-            <select id="dr-x-fmt" style="flex:1" onchange="setLogFormat(this.value)">
-              <option value="sqlite" selected>SQLite</option>
-              <option value="csv">Legacy CSV</option>
-            </select>
-          </div>
-          <div class="ctrl-row">
-            <input type="text" id="dr-x-name" placeholder="(auto-named)" aria-label="File name" title="The file's name in the list below (a new name; empty: from the span's date and time)" style="flex:1;min-width:0" onkeydown="if(event.key==='Enter'){event.preventDefault();drExport()}">
-            <button class="btn sm" type="button" id="dr-x-btn" onclick="drExport()" title="Write the span to a file"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span>Export</span></button>
-          </div>
-          <div class="dr-note" id="dr-x-state"></div>
-        </div>
-        <!-- an older receiver: its Start / Stop logger, as before -->
-        <div id="dr-legacy" style="display:none">
-          <div class="ctrl-row">
-            <label>Format</label>
-            <select id="log-format" onchange="setLogFormat(this.value)" style="flex:1">
-              <option value="sqlite" selected>SQLite Database</option>
-              <option value="csv">Legacy CSV</option>
-            </select>
-          </div>
-          <div class="ctrl-row">
-            <label title="How often a record is written: 1 ms - 60 s">Every</label>
-            <input type="number" id="log-interval" value="1" min="0.001" max="60" step="0.001" title="1 ms - 60 s" onchange="setLogInterval()">
-            <span class="u">s</span>
-          </div>
-          <div class="ctrl-row">
-            <label>File name</label>
-            <input type="text" id="log-path" placeholder="(auto-named)" style="flex:1;min-width:0" onchange="setLogFile()">
-            <button class="btn sm" title="Auto-name from current date &amp; time" onclick="autoNameLog()"><svg class="ic" aria-hidden="true"><use href="#i-clock"/></svg></button>
-          </div>
-          <div class="ctrl-row">
-            <button id="log-toggle-btn" class="btn" style="flex:1" onclick="toggleLogging()">Start Recording</button>
-          </div>
-          <div id="log-status" style="margin-top:4px">
-            <div class="kv"><span>Status</span><span id="log-state">Stopped</span></div>
-            <div class="kv"><span>File</span><span id="log-file">&mdash;</span></div>
-            <div class="kv"><span>Size</span><span id="log-size">&mdash;</span></div>
-            <div class="kv"><span>Entries</span><span id="log-entries">0</span></div>
-          </div>
-        </div>
-        <div style="margin-top:10px;border-top:1px solid var(--l1);padding-top:8px">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px">
-            <span class="sb-sub" style="margin:0">Files</span>
-            <button class="btn sm" title="Refresh list" onclick="refreshRecordings()"><svg class="ic" aria-hidden="true"><use href="#i-refresh"/></svg></button>
-          </div>
-          <div id="rec-list" style="max-height:170px;overflow-y:auto;border:1px solid var(--l1);border-radius:4px;background:var(--s3)"></div>
-          <div class="ctrl-row" style="margin-top:6px;gap:6px">
-            <button id="rec-download-btn" class="btn sm" style="flex:1 1 auto" onclick="downloadSelected()"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span>Download</span></button>
-            <button id="rec-replay-btn" class="btn sm" style="flex:1 1 auto" onclick="replaySelected()" title="Play the selected file back on the map: the track, bearings, lobes and the heat map of where the transmitter is (the map's Replay)"><svg class="ic" aria-hidden="true"><use href="#i-replay"/></svg><span>Replay</span></button>
-            <button class="btn sm danger" style="flex:1 1 auto" onclick="deleteSelected()"><svg class="ic" aria-hidden="true"><use href="#i-trash"/></svg><span>Delete</span></button>
-          </div>
-        </div>
-      </div>
-    </div>
+    <!-- (the DoA Recording box was here until 2026-11-25: its controls are in the Bearings window now -
+         its top line, the Recording and Export popovers, File mode's lists; BEARING HISTORY, bearing-history.md) -->
 
     <!-- 📼 IQ & Audio Recorder (recorder.cpp, recorder_audio.cpp; playback: playback.cpp) - all modes -->
     <div class="sb-section not-sweep" data-sb="recorder" id="iqr-section">
@@ -4104,6 +4060,27 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
           <div class="info-resize" id="info-resize" title="Drag to resize"></div>
           <div class="info-tabs">
             <span id="info-tab-list" class="info-tab-list"></span>
+            <!-- the Bearings window's top line (BEARING HISTORY: bhHead): Live | File, then what the mode
+                 needs most - Live: the VFO, the recording's switch and state, Recording (its settings) and
+                 Export (popovers below); File: Open. Shown while the panel shows the bearings -->
+            <span class="bh-head" id="bh-head" hidden>
+              <span class="bh-seg" role="group" aria-label="What the window shows">
+                <button type="button" id="bh-m-live" onclick="bhSetMode('live')" aria-pressed="true" title="Live: this receiver's DoA recording - the bearings now, and back in time while it records">Live<i class="bh-mk" aria-hidden="true"></i></button>
+                <button type="button" id="bh-m-file" onclick="bhSetMode('file')" aria-pressed="false" title="File: a DoA log to analyse - from this receiver or this computer">File<i class="bh-mk" aria-hidden="true"></i></button>
+              </span>
+              <span class="bh-hl">
+                <select id="bh-vfo" onchange="bhSetVfo(this.value)" aria-label="VFO" title="Whose bearings: a VFO with DoA (the history of its frequency)"></select>
+                <span class="bh-rec" id="bh-rec">
+                  <label class="dr-sw" title="Keep the DoA rows of every VFO with DoA (also while no page is open)"><input type="checkbox" class="sw" id="dr-on" onchange="send('BRG_HIST:' + (this.checked ? 1 : 0))"><span class="dr-state" id="dr-state">Record</span></label>
+                  <span class="bh-rec-t" id="bh-rec-t"></span>
+                </span>
+                <button type="button" class="btn sm" id="bh-recbtn" onclick="bhPopToggle('rec')" aria-haspopup="dialog" aria-expanded="false" aria-controls="bh-recpop" title="The recording: since when, its size limit, how often a row is kept, a script's session; delete a frequency's history"><svg class="ic" aria-hidden="true"><use href="#i-gear"/></svg><span>Recording</span></button>
+                <button type="button" class="btn sm" id="bh-xbtn" onclick="bhPopToggle('x')" aria-haspopup="dialog" aria-expanded="false" aria-controls="bh-xpop" title="Export a span of the recording to a file (File mode lists the files)"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span>Export</span><span class="bh-xpct" id="bh-xpct"></span></button>
+              </span>
+              <span class="bh-hf">
+                <button class="btn sm" type="button" id="bh-open" onclick="lrOpenDialog()" aria-label="Open a DoA log" title="Open a DoA log file from this computer and analyse it here and on the map: the KrakenSDR Android app's (.csv, or .sqlite / .db - pick its -wal file too if there is one) or a file of this receiver's DoA Recording. It is read in this browser - nothing is uploaded. Or drop the file on this window or on the map"><svg class="ic" aria-hidden="true"><use href="#i-folder"/></svg><span>Open</span></button>
+              </span>
+            </span>
             <!-- every installed decoder, filterable (decAllOpen); the tabs are only those in use -->
             <button type="button" class="info-all" id="dec-all-btn" aria-haspopup="dialog" aria-expanded="false" aria-controls="dec-all-pop"
                     title="Every installed decoder: pick one to see its settings and data here" hidden><span id="dec-all-t">All decoders</span><svg class="ic" aria-hidden="true"><use href="#i-chev-d"/></svg></button>
@@ -4114,6 +4091,87 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
             </div>
             <span class="info-sub"></span>
             <button type="button" class="info-close" onclick="infoPanelClose()" title="Close"><svg class="ic" aria-hidden="true"><use href="#i-close"/></svg></button>
+          </div>
+          <!-- the recording's settings (the top line's Recording; bhPopToggle): what the DoA Recording box of
+               the sidebar held - an older receiver (no brg_hist interval_ms): its Start / Stop logger (#dr-legacy) -->
+          <div class="view-pop bh-pop" id="bh-recpop" role="dialog" aria-label="Recording" hidden>
+            <div class="vp-head">Recording <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Keeps the <b>DoA results</b> of every VFO with DoA - bearing, confidence, the lobe, power, frequency, the station's position and heading - <b>all the time</b>, on <b>this device's disk</b> (<span class="os-lin">the KrakenPi</span><span class="os-win">the receiver's computer</span>), up to the size limit: past it the oldest go. It is the history the <b>Bearings</b> window shows in <b>Live</b>. For IQ samples or audio use the <b>IQ &amp; Audio Recorder</b>.<br><br><b>Rows every</b>: how often a row is kept per VFO (1 ms - 60 s; shorter than a MUSIC frame = every frame). Space per VFO and day: <b>1 s</b> ~25 MB, <b>0.1 s</b> ~165 MB, <b>every frame</b> (~70 a second) ~1.1 GB - the limit then holds hours, not weeks. The Bearings graph is the same at any interval.</span></span></div>
+            <div id="dr-new" style="display:none">
+              <div class="kv"><span>Since</span><span id="dr-since">&mdash;</span></div>
+              <div class="ctrl-row">
+                <label title="Space the recording takes on the receiver, of its size limit">Stored</label>
+                <span id="dr-used" class="dr-used">&mdash;</span><span class="u">of</span>
+                <input type="number" id="dr-mb" min="20" max="100000" step="10" style="width:62px" aria-label="Size limit" title="Size limit (MB, 20 - 100000): past it the oldest rows go" onkeydown="if(event.key==='Enter')this.blur()" onchange="send('BRG_HIST_MB:' + this.value)">
+                <span class="u">MB</span>
+              </div>
+              <div class="ctrl-row">
+                <label title="How often a row is kept per VFO (1 ms - 60 s; shorter than a MUSIC frame: every frame)">Rows every</label>
+                <input type="number" id="dr-int" min="0.001" max="60" step="0.001" style="width:62px" aria-label="Row interval" title="1 ms - 60 s" onkeydown="if(event.key==='Enter')this.blur()" onchange="drSetInterval(this.value)">
+                <span class="u">s</span>
+              </div>
+              <!-- (stage 2: the archives' limits beside the size limit - BRG_ARCH_MB / BRG_ARCH_DAYS) -->
+              <div id="dr-arch" hidden></div>
+              <div class="dr-note" id="dr-log"></div>
+              <div class="bh-box" id="bh-store"></div>
+            </div>
+            <!-- an older receiver: its Start / Stop logger, as before -->
+            <div id="dr-legacy" style="display:none">
+              <div class="ctrl-row">
+                <label>Format</label>
+                <select id="log-format" onchange="setLogFormat(this.value)" style="flex:1">
+                  <option value="sqlite" selected>SQLite Database</option>
+                  <option value="csv">Legacy CSV</option>
+                </select>
+              </div>
+              <div class="ctrl-row">
+                <label title="How often a record is written: 1 ms - 60 s">Every</label>
+                <input type="number" id="log-interval" value="1" min="0.001" max="60" step="0.001" title="1 ms - 60 s" onchange="setLogInterval()">
+                <span class="u">s</span>
+              </div>
+              <div class="ctrl-row">
+                <label>File name</label>
+                <input type="text" id="log-path" placeholder="(auto-named)" style="flex:1;min-width:0" onchange="setLogFile()">
+                <button class="btn sm" title="Auto-name from current date &amp; time" onclick="autoNameLog()"><svg class="ic" aria-hidden="true"><use href="#i-clock"/></svg></button>
+              </div>
+              <div class="ctrl-row">
+                <button id="log-toggle-btn" class="btn" style="flex:1" onclick="toggleLogging()">Start Recording</button>
+              </div>
+              <div id="log-status" style="margin-top:4px">
+                <div class="kv"><span>Status</span><span id="log-state">Stopped</span></div>
+                <div class="kv"><span>File</span><span id="log-file">&mdash;</span></div>
+                <div class="kv"><span>Size</span><span id="log-size">&mdash;</span></div>
+                <div class="kv"><span>Entries</span><span id="log-entries">0</span></div>
+              </div>
+            </div>
+          </div>
+          <!-- a span of the recording to a file (the top line's Export) -->
+          <div class="view-pop bh-pop" id="bh-xpop" role="dialog" aria-label="Export" hidden>
+            <div class="vp-head">Export <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip"><b>Export</b> writes a span of the recording to a file on the receiver: <b>SQLite</b> (compact, the Android app's layout) or <b>Legacy CSV</b> (DOA_value.html lines). The files are listed in <b>File</b> mode: download, delete, or open them there.</span></span></div>
+            <div class="ctrl-row">
+              <label>Span</label>
+              <select id="dr-x-span" style="flex:1;min-width:0" title="The rows to write: the span the Bearings graph shows, or the last minutes / hour / day">
+                <option value="graph">Bearings graph</option>
+                <option value="600">Last 10 min</option>
+                <option value="3600">Last hour</option>
+                <option value="86400">Last day</option>
+              </select>
+            </div>
+            <div class="ctrl-row">
+              <label>VFO</label>
+              <select id="dr-x-vfo" style="flex:1;min-width:0" title="Every VFO's rows (interleaved in time, as the Start / Stop recording wrote them) or one frequency's"></select>
+            </div>
+            <div class="ctrl-row">
+              <label>Format</label>
+              <select id="dr-x-fmt" style="flex:1" onchange="setLogFormat(this.value)">
+                <option value="sqlite" selected>SQLite</option>
+                <option value="csv">Legacy CSV</option>
+              </select>
+            </div>
+            <div class="ctrl-row">
+              <input type="text" id="dr-x-name" placeholder="(auto-named)" aria-label="File name" title="The file's name in File mode's list (a new name; empty: from the span's date and time)" style="flex:1;min-width:0" onkeydown="if(event.key==='Enter'){event.preventDefault();drExport()}">
+              <button class="btn sm" type="button" id="dr-x-btn" onclick="drExport()" title="Write the span to a file"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span>Export</span></button>
+            </div>
+            <div class="dr-note" id="dr-x-state"></div>
           </div>
           <div class="info-body" id="info-body-dec" style="flex-direction:column">
             <div id="info-dec-top"></div>
@@ -4160,11 +4218,30 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
           <!-- Bearing history (bearing_history.cpp; script block "BEARING HISTORY"; the rail's
                Bearings): the live bearing waterfall + the long-term bearing histogram -->
           <div class="info-body" id="info-body-brg" style="display:none">
+            <!-- File mode with no file shown (bhLayout): where a log comes from - this receiver's files
+                 (doa_recordings/: exports, Start / Stop sessions; Open / Download / Delete) and this computer
+                 (Open, a drop) -->
+            <div class="bh-files" id="bh-files" hidden>
+              <div class="bh-fcol bh-frx">
+                <div class="bh-fh"><span class="sb-sub">On this receiver</span>
+                  <button class="btn sm" type="button" title="Refresh the list" onclick="refreshRecordings()"><svg class="ic" aria-hidden="true"><use href="#i-refresh"/></svg></button></div>
+                <div id="rec-list" class="bh-flist"></div>
+                <!-- (stage 2: this receiver's archived recordings - BRG_ARCH_LIST - under its files) -->
+                <div id="bh-farch" hidden></div>
+                <div class="ctrl-row bh-fbtns">
+                  <button id="rec-replay-btn" class="btn sm" type="button" onclick="replaySelected()" title="Open the selected file here: the graph, the track, bearings, lobes and the heat map of where the transmitter is"><svg class="ic" aria-hidden="true"><use href="#i-replay"/></svg><span>Open</span></button>
+                  <button id="rec-download-btn" class="btn sm" type="button" onclick="downloadSelected()" title="Save the selected file on this computer"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span>Download</span></button>
+                  <button class="btn sm danger" type="button" onclick="deleteSelected()" title="Delete the selected file on the receiver"><svg class="ic" aria-hidden="true"><use href="#i-trash"/></svg><span>Delete</span></button>
+                </div>
+              </div>
+              <div class="bh-fcol bh-fpc">
+                <div class="bh-fh"><span class="sb-sub">On this computer</span></div>
+                <button class="btn" type="button" onclick="lrOpenDialog()" title="Open a DoA log file from this computer: the KrakenSDR Android app's (.csv, or .sqlite / .db - pick its -wal file too if there is one) or a file of this receiver's DoA Recording. It is read in this browser - nothing is uploaded"><svg class="ic" aria-hidden="true"><use href="#i-folder"/></svg><span>Open a DoA log…</span></button>
+                <div class="bh-fnote">or drop it on this window or on the map</div>
+              </div>
+            </div>
             <div class="bh-top">
             <div class="bh-side">
-              <div class="bh-row">
-                <select id="bh-vfo" onchange="bhSetVfo(this.value)" aria-label="VFO" title="Whose bearings: a VFO with DoA (the history of its frequency)"></select>
-              </div>
               <div class="bh-row">
                 <select id="bh-span" onchange="bhSetSpan(+this.value)" aria-label="Span" title="Time the histogram shows (the mouse wheel over it zooms, a right or middle button drag moves it)"></select>
                 <button class="btn sm" type="button" onclick="bhPan(-1)" aria-label="Earlier" title="Earlier (half the span)"><svg class="ic" aria-hidden="true"><use href="#i-chev-l"/></svg></button>
@@ -4174,17 +4251,15 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
               <div class="bh-row">
                 <label title="Colour scale of the histogram: the whole span (when the signal was there) or each row on its own (the bearing of weak moments too)">Scale <select id="bh-norm" onchange="bhUi.norm = this.value; bhSave(); bhDraw()"><option value="span">Span</option><option value="row">Per row</option></select></label>
               </div>
-              <div class="bh-row">
+              <div class="bh-row bh-live">
                 <button class="btn sm" type="button" id="bh-replay" onclick="bhReplay()" title="Play the span the graph shows on the map, from the DoA recording (this VFO's frequency): the track, bearings, lobes, the heat map. The graph is then the replay's timeline"><svg class="ic" aria-hidden="true"><use href="#i-replay"/></svg><span>Replay</span></button>
-                <button class="btn sm" type="button" id="bh-open" onclick="lrOpenDialog()" aria-label="Open a DoA log" title="Open a DoA log file and replay it here and on the map: the KrakenSDR Android app's (.csv, or .sqlite / .db - pick its -wal file too if there is one) or a file of this receiver's DoA Recording. It is read in this browser - nothing is uploaded. Or drop the file on this window or on the map"><svg class="ic" aria-hidden="true"><use href="#i-folder"/></svg><span>Open</span></button>
               </div>
               <div class="bh-row sws">
                 <label title="A line along the strongest bearing of each row (where the dominant signal was over time; broken where the signal was off or nothing was recorded, and where it jumps to another bearing), and a tick at the strongest bearing of the span in the strip below"><input type="checkbox" class="sw" id="bh-peak" onchange="bhUi.peak = this.checked; bhSave(); bhDraw()"><span>Peak line</span></label>
               </div>
               <div class="bh-box" id="bh-view"></div>
-              <div class="bh-box" id="bh-store"></div>
             </div>
-            <div class="bh-pane">
+            <div class="bh-pane bh-pane-w">
               <div class="bh-cap" id="bh-wf-cap" title="Every MUSIC frame of the VFO, newest at the top. Point at a row: that frame's lobe; click: keep it">Live</div>
               <canvas id="bh-wf" tabindex="-1" aria-label="Live bearing waterfall"></canvas>
             </div>
@@ -5468,6 +5543,11 @@ const lrUi = (() => {
 // lrOpen: the replay's drawings are on the map (Layers -> Replay; a replay loaded turns them on);
 // its controls are in the Bearings window (#lr-strip) while a replay is loaded, being read or asked for
 let lr = null, lrOpen = false, lrReady = false;
+// the Bearings window's mode (BEARING HISTORY: bhSetMode; remembered per browser): 'live' - this
+// receiver's recording, a replay of a span of it; 'file' - a DoA log file. A replay belongs to one of
+// them (lrModeOf): the graph, the controls and the playing follow the mode shown
+let bhMode = (() => { try { return localStorage.getItem('kraken_bh_mode') === 'file' ? 'file' : 'live'; } catch (e) { return 'live'; } })();
+function lrModeOf(L) { return L && L.src && L.src.kind === 'hist' ? 'live' : 'file'; }
 // the px the panel under the waterfall grew by for the replay's controls (lrPanelFit; the
 // panel's resize keeps the user's own height without it); the Bearings graph's view of a
 // replay ({a1, span}: its timeline's ms, lr.a's units; null = the whole replay) and whether
@@ -19368,6 +19448,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
              `<span style="color:${col}">&#9679;</span> ${digEsc(digShort(name))}${vfos}</button>`;
     }).join('');
     if (el.dataset.html !== html) { el.dataset.html = html; el.innerHTML = html; }
+    const bh = $id('bh-head');
+    if (bh && bh.hidden !== !brg) { bh.hidden = !brg; if (brg && typeof bhLayout === 'function') bhLayout(); }
     const all = $id('dec-all-btn');
     if (all) {
       all.hidden = voice || brg;
@@ -21221,6 +21303,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     }
     const statusBox = $id('log-status');
     if (statusBox) statusBox.title = rec.error || '';
+    if (typeof bhRecLine === 'function') bhRecLine();
   }
 
   // --- Saved recordings list (download / delete) ---
@@ -21323,6 +21406,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     if (n) n.style.display = m === 'new' ? '' : 'none';
     if (l) l.style.display = m === 'legacy' ? '' : 'none';
     if (m === 'new') drRender();
+    if (typeof bhRecLine === 'function') bhRecLine();
   }
   function drSetInterval(v) {
     let s = parseFloat(v);
@@ -21398,6 +21482,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     set('dr-x-state', xh);
     const xb = $id('dr-x-btn');
     if (xb) xb.disabled = !!(X && X.state === 'running');
+    if (typeof bhRecLine === 'function') bhRecLine();
   }
   // Export: the span chosen (the Bearings graph's, or the last N s - the receiver's clock) of every
   // VFO or one track, in the format chosen, to a new file (named from the span when left empty)
@@ -35418,6 +35503,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
       if (rpOpen()) { if (!mapIsOn() || mapState.tab === 'doa') rpShow('map'); }
       else if (o.showMap) mapToggle(true);
     }
+    if (lrOpen && !lr && !lrLoadMsg && typeof bhSetMode === 'function') bhSetMode('file', true);
     if (lrOpen && !o.noWin && !bhShown()) infoPanelOpen('brg');
     lrRender();
     mapUpdateControls();
@@ -35438,7 +35524,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
   }
   function lrFail(msg) {
     if (lr && lr.loading) lr = null;
-    lrLoadMsg = {err: msg};
+    lrLoadMsg = {err: msg, mode: (lrLoadMsg && lrLoadMsg.mode) || bhMode};
     lrRender();
   }
   // the controls with a message while a log is fetched (the history's replay)
@@ -35446,13 +35532,15 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
   function lrBusy(msg) {
     lrPlay(false);
     const seq = ++lrLoadSeq;
-    lrLoadMsg = {busy: msg};
+    lrLoadMsg = {busy: msg, mode: 'live'};   // (a span of the recording being fetched: Live's)
+    if (typeof bhSetMode === 'function') bhSetMode('live', true);
     lrToggle(true);
     return seq;
   }
   // a file that is not read (too big, a -wal alone, a read error): said in the Bearings window
   function lrOpenFail(msg) {
-    lrLoadMsg = {err: msg};
+    lrLoadMsg = {err: msg, mode: 'file'};
+    if (typeof bhSetMode === 'function') bhSetMode('file', true);
     if (!bhShown()) infoPanelOpen('brg');
     lrRender();
   }
@@ -35485,8 +35573,11 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
   function lrLoadBuffer(name, buf, wal, src) {
     bhRpCancel();   // (another log: a Replay still being fetched is not loaded)
     lrPlay(false);
-    lrLoadMsg = {busy: `Reading ${name} (${formatBytes(buf.byteLength + (wal ? wal.byteLength : 0))})…`};
+    // (every way of opening a log lands in File mode; a span of the recording - src.kind hist - in Live)
+    const mode = src && src.kind === 'hist' ? 'live' : 'file';
+    lrLoadMsg = {busy: `Reading ${name} (${formatBytes(buf.byteLength + (wal ? wal.byteLength : 0))})…`, mode};
     lr = null;
+    if (typeof bhSetMode === 'function') bhSetMode(mode, true);
     if (src && src.noDraw) {   // (its drawings switched off the map while it was fetched: they stay off)
       lrOpen = false;
       if (!src.quietWin && !bhShown()) infoPanelOpen('brg');
@@ -35889,7 +35980,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     if (lr.playing) lrRaf = requestAnimationFrame(lrTick);
   }
   function lrSeen() {
-    return (lrOpen && document.body.classList.contains('rp-map')) || (!driveOn && bhReady && bhShown());
+    return (lrOpen && document.body.classList.contains('rp-map')) || (!driveOn && bhReady && bhShown() && !!lr && lrModeOf(lr) === bhMode);
   }
   // Follow: the map keeps the vehicle in its middle, every frame - it moves
   // with the vehicle (it used to jump once the vehicle neared an edge, the
@@ -36134,10 +36225,15 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
   // is loaded, being read / fetched or failed, or asked for (Layers -> Replay with nothing
   // loaded: the offer to open a log). The panel grows by their height (lrPanelFit), so the
   // graph keeps its height
-  function lrStripWanted() { return !!(lr || lrLoadMsg || lrOpen); }
+  function lrStripWanted() {
+    if (lr) return lrModeOf(lr) === bhMode;
+    if (lrLoadMsg) return (lrLoadMsg.mode || 'file') === bhMode;
+    return lrOpen && bhMode === 'file';
+  }
   function lrRender() {
     const el = $id('lr-strip');
     if (!el) return;
+    if (typeof bhLayout === 'function') bhLayoutClasses();   // (the window's mode: what it shows - a log loaded, read, closed)
     const show = lrStripWanted() && bhReady && bhShown();
     el.style.display = show ? '' : 'none';
     if (typeof railSync === 'function') railSync();   // (the rail's Bearings: the replay's mark)
@@ -36242,7 +36338,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     }
     else if (!lr) mh = `<div class="lr-help lr-m1"><button type="button" class="map-btn" onclick="lrOpenDialog()">${icon('folder')}<span>Open a DoA log…</span></button><span class="lr-ms">or drop it here or on the map</span>` +
       helpTip('Plays back a <b>DoA log</b>: the KrakenSDR Android app\'s log of a drive (<b>.csv</b>, or <b>.sqlite</b> - with its <b>-wal</b> file if there is one) ' +
-        'or a file of this receiver\'s <b>DoA Recording</b> (its box: <b>Replay</b>); <b>Replay</b> beside the graph plays the span the graph shows straight from the recording.<br><br>' +
+        'or a file of this receiver\'s <b>DoA Recording</b> (File mode lists them: <b>Open</b>); in <b>Live</b>, <b>Replay</b> beside the graph plays the span the graph shows straight from the recording.<br><br>' +
         'The graph above then shows the log\'s bearings over its time - point at it, click or drag to go there - and the map its track, bearings, each moment\'s DoA lobe and the heat map of where the transmitter is - ' +
         'at any speed, back and forth. It is read here in the browser: nothing is uploaded.', true) + `</div>`;
     // timestamps a spreadsheet rounded: how the times were rebuilt + the drive's length to set
@@ -36338,7 +36434,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     const cur = p.getBoundingClientRect().height, base = (p.style.height ? parseFloat(p.style.height) : cur || 280) - infoLrExtra;
     let extra = 0, compact = !!lr && lrCtlSess !== 'full' && lrUi.ctl === 'compact';
     infoLrMinH = 0;
-    if (shown && !phone && bhReady) {
+    // (File mode's lists in place of the plots: no graph to keep - no growth)
+    const lists = !!($id('info-body-brg') && $id('info-body-brg').classList.contains('bh-nofile'));
+    if (shown && !phone && bhReady && !lists) {
       const sc = $id('fp') && $id('fp').parentElement, fp = $id('fp'), sp = $id('fp-split');
       const scH = sc ? sc.clientHeight + infoLrExtra : 0;   // (the card's room with no growth)
       // (what the user sees of the receiver above the window stays: the waterfall shown - coherent /
@@ -39048,6 +39146,106 @@ const bhUi = (() => {
   return d;
 })();
 function bhSave() { try { localStorage.setItem('kraken_bh', JSON.stringify(bhUi)); } catch (e) {} }
+// Live | File (bhMode, globals block): the graph, the controls and the playing follow the mode; a
+// replay of the other mode stays loaded (its button gets a dot) and comes back with its mode. quiet: a
+// load path sets the mode it lands in (no redraw of what is about to change anyway)
+function bhSetMode(m, quiet) {
+  m = m === 'file' ? 'file' : 'live';
+  if (m === bhMode) { if (!quiet) bhLayout(); return; }
+  bhMode = m;
+  try { localStorage.setItem('kraken_bh_mode', m); } catch (e) {}
+  bhPopClose(false);
+  if (lr && lr.playing && !lrSeen()) lrPlay(false);
+  bhLayout();
+  if (bhReady) { bhRv = bhRpView() ? bhRv : bhRv; bhRenderSide(); bhDraw(); }
+  if (typeof lrRender === 'function') lrRender();
+  if (typeof bhOnReplay === 'function' && !quiet) bhOnReplay();
+}
+// what the window shows for the mode: the top line's group, the plots (File: the graph the whole
+// width), File's lists while no file is shown, the dots on Live / File
+function bhLayout() {
+  bhLayoutClasses();
+  if (typeof lrPanelFit === 'function') lrPanelFit();
+}
+function bhLayoutClasses() {
+  const body = $id('info-body-brg'), head = $id('bh-head');
+  if (!body || !head) return;
+  const file = bhMode === 'file', fileLr = !!(lr && lrModeOf(lr) === 'file'), histLr = !!(lr && lrModeOf(lr) === 'live');
+  const reading = !!(lrLoadMsg && lrLoadMsg.busy && (lrLoadMsg.mode || 'file') === 'file');
+  body.classList.toggle('bh-file', file);
+  body.classList.toggle('bh-nofile', file && !fileLr && !reading);
+  $id('bh-files').hidden = !(file && !fileLr && !reading);
+  head.classList.toggle('file', file);
+  const L = $id('bh-m-live'), F = $id('bh-m-file');
+  L.setAttribute('aria-pressed', file ? 'false' : 'true');
+  F.setAttribute('aria-pressed', file ? 'true' : 'false');
+  L.classList.toggle('held', file && histLr);
+  F.classList.toggle('held', !file && fileLr);
+  const tl = file ? 'Live: this receiver\'s DoA recording - the bearings now, and back in time while it records' + (histLr ? ' (a replay of it is loaded there)' : '') :
+                    'Live: this receiver\'s DoA recording - the bearings now, and back in time while it records';
+  const tf = 'File: a DoA log to analyse - from this receiver or this computer' + (!file && fileLr ? ' (' + lr.name + ' is loaded there)' : '');
+  if (tipText(L) !== tl) L.title = tl;
+  if (tipText(F) !== tf) F.title = tf;
+}
+// the recording's line in the top line (Live): its state on the switch, then rows every N · stored of
+// the limit · since (an older receiver: its Start / Stop logger's state) - the whole in its tip
+function bhRecLine() {
+  const t = $id('bh-rec-t'), on = $id('dr-on'), st = $id('dr-state');
+  if (!t) return;
+  let h = '', tip = '';
+  if (drMode === 'new' && bhStatus) {
+    const S = bhStatus;
+    const parts = [`every ${+(S.interval_ms / 1000).toFixed(3)} s`, `${drMb(S.bytes || 0)} of ${S.mb} MB`];
+    if (S.oldest) parts.push('since ' + bhTime(S.oldest, false, true));
+    h = parts.join(' · ');
+    tip = (S.on ? 'Recording' : 'Not recording') + ': a row every ' + (S.interval_ms / 1000) + ' s per VFO; ' + drMb(S.bytes || 0) + ' stored of the ' + S.mb + ' MB limit' +
+          (S.oldest ? '; the first row kept ' + bhTime(S.oldest, false, true) : '') + '. Recording: its settings';
+  } else if (drMode === 'legacy') {
+    if (on) on.closest('label').style.display = 'none';
+    h = recordingRunning ? 'Recording (Start / Stop)' : 'Not recording';
+    tip = 'An older receiver: its Start / Stop recording - Recording';
+  }
+  if (on && drMode === 'new') on.closest('label').style.display = '';
+  if (t.dataset.html !== h) { t.dataset.html = h; t.textContent = h; }
+  const box = $id('bh-rec');
+  if (box && tipText(box) !== tip) box.title = tip;
+  // the export's progress on its button
+  const X = drMode === 'new' && bhStatus && bhStatus.export, xp = $id('bh-xpct');
+  const pct = X && X.state === 'running' ? ' ' + Math.round(+X.pct || 0) + ' %' : '';
+  if (xp && xp.textContent !== pct) xp.textContent = pct;
+}
+// the top line's popovers: Recording (the recording's settings) and Export
+let bhPopOn = '';
+function bhPopToggle(k) {
+  if (bhPopOn === k) { bhPopClose(false); return; }
+  bhPopClose(false);
+  bhPopOn = k;
+  const pop = $id(k === 'rec' ? 'bh-recpop' : 'bh-xpop'), btn = $id(k === 'rec' ? 'bh-recbtn' : 'bh-xbtn');
+  (k === 'rec' ? bhRecDismiss : bhXDismiss).opened();
+  btn.setAttribute('aria-expanded', 'true');
+  if (typeof drRender === 'function') drRender(true);
+  pop.hidden = false;
+  bhPopPlace();
+}
+function bhPopClose(focusBtn) {
+  if (!bhPopOn) return;
+  const k = bhPopOn;
+  bhPopOn = '';
+  const pop = $id(k === 'rec' ? 'bh-recpop' : 'bh-xpop'), btn = $id(k === 'rec' ? 'bh-recbtn' : 'bh-xbtn');
+  if (pop) pop.hidden = true;
+  if (!btn) return;
+  btn.setAttribute('aria-expanded', 'false');
+  if (focusBtn) btn.focus();
+}
+function bhPopPlace() {
+  if (!bhPopOn) return;
+  const pop = $id(bhPopOn === 'rec' ? 'bh-recpop' : 'bh-xpop'), btn = $id(bhPopOn === 'rec' ? 'bh-recbtn' : 'bh-xbtn');
+  const r = btn.getBoundingClientRect();
+  if (!r.width && !r.height) { bhPopClose(false); return; }
+  popPlace(pop, r, {align: 'left', shrink: true});
+}
+const bhRecDismiss = popDismiss({pop: () => $id('bh-recpop'), btn: () => bhPopOn === 'rec' ? $id('bh-recbtn') : null, close: bhPopClose, place: bhPopPlace});
+const bhXDismiss = popDismiss({pop: () => $id('bh-xpop'), btn: () => bhPopOn === 'x' ? $id('bh-xbtn') : null, close: bhPopClose, place: bhPopPlace});
 // dark blue -> cyan -> yellow -> red: the waterfall's and the histogram's colours
 const BH_LUT = (() => {
   const st = [[0, 8, 10, 30], [0.2, 20, 40, 140], [0.45, 0, 170, 210], [0.7, 240, 230, 40], [0.88, 255, 120, 20], [1, 255, 30, 30]];
@@ -39302,7 +39500,7 @@ function bhGoLive() {
 // skips pauses); its band shows the part the graph shows. The view (bhRv, globals block: {a1,
 // span} in the graph axis' ms; null = all of it) is the replay's own; the recording's view
 // (bhUi) is left as it was and comes back when the replay closes.
-function bhRpView() { return !!(lrReady && lr && lr.idx); }
+function bhRpView() { return !!(lrReady && lr && lr.idx && lrModeOf(lr) === bhMode); }
 function bhRvMin() { return Math.min(Math.max(10000, 4 * ((lr.gx && lr.gx.step) || 1000)), Math.max(1, lr.G1)); }
 // the view, kept inside the replay (a replay shorter than the shortest span: all of it)
 function bhRvGet() {
@@ -40283,15 +40481,15 @@ function bhRenderSide() {
   const vs = v !== null ? bhVfoStatus(v) : null;
   h = '';
   if (bhStatus) {
-    // (the recording's settings - on / off, the size limit, the row interval - are in the DoA Recording box)
+    // (the recording's on / off is in the window's top line; the size limit, the row interval in its Recording popover - here too)
     const lines = [];
-    if (!bhStatus.on) lines.push('<span class="w" title="Nothing is kept now: switch Record on in the DoA Recording box">Recording is off</span>');
+    if (!bhStatus.on) lines.push('<span class="w" title="Nothing is kept now: switch it on at the top of this window">Recording is off</span>');
     if (vs) lines.push(`D${v} ${(+vs.mhz).toFixed(4)} MHz since ${bhTime(vs.first, false, true)}`);
     else if (bhStatus.oldest) lines.push(`Recorded since ${bhTime(bhStatus.oldest, false, true)}`);
     if (bhStatus.sandbox) lines.push('<span class="w" title="A debug playback or a recording plays: its bearings are shown live but nothing is stored">Playback: not stored</span>');
     if (bhStatus.err) lines.push(`<span class="w">${digEsc(bhStatus.err)}</span>`);
     h = lines.join('<br>') +
-        (vs ? `<div class="bh-row" style="margin-top:3px"><button class="btn sm danger" type="button" onclick="bhDelete()" title="Delete everything kept for this frequency on the receiver">${icon('trash')}<span>Delete</span></button></div>` : '');
+        (vs ? `<div class="bh-row" style="margin-top:3px"><button class="btn sm danger" type="button" onclick="bhDelete()" title="Delete everything kept for this frequency on the receiver">${icon('trash')}<span>Delete D${v}'s history</span></button></div>` : '');
   }
   const st = $id('bh-store');
   if (st.dataset.html !== h) { st.dataset.html = h; st.innerHTML = h; }
@@ -40602,7 +40800,7 @@ let bhRpAnchor = null;   // the playhead before the pointer took it ({a, playing
 let bhRpBusy = false;
 // a replay of the recording is loaded (its drawings on the map or not: since 2026-11-24 the map's
 // Layers -> Replay only takes the drawings off the map - the replay stays the graph's and holds)
-function bhRpOpen() { return !!(lrReady && lr && lr.idx && lr.src && lr.src.kind === 'hist'); }
+function bhRpOpen() { return !!(lrReady && lr && lr.idx && lr.src && lr.src.kind === 'hist' && bhMode === 'live'); }
 async function bhReplay(refresh) {
   if (!refresh && $id('bh-replay') && $id('bh-replay').getAttribute('aria-disabled') === 'true') return;   // (over the read cap / a file shown: its title says why)
   let v = bhVfo(), vs = bhVfoStatus(v);
@@ -40610,7 +40808,7 @@ async function bhReplay(refresh) {
   if ((refresh || sub) && bhRpOpen()) { v = lr.src.vfo; vs = {track: lr.src.track, mhz: lr.src.mhz}; }
   if (v === null || !vs || !bhStatus || bhStatus.interval_ms === undefined) {
     uiAlert({title: 'Replay', icon: 'replay', text: !bhStatus || bhStatus.interval_ms === undefined
-      ? 'This receiver keeps no DoA rows to replay (an older kraken_doa): record with its DoA Recording box and replay the file.'
+      ? 'This receiver keeps no DoA rows to replay (an older kraken_doa): record with Start / Stop (Recording, at the top of this window) and open the file in File mode.'
       : 'This VFO has no recorded history yet.'});
     return;
   }
