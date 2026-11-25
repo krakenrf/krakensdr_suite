@@ -680,13 +680,44 @@ bool File::open(const std::string& path, bool ro, std::string* err) {
         close();
         return false;
     }
-    if (meta("format") != "kraken_doa bearing archive") {
+    // the format and version (a read that fails says so: "cannot read: ..." - not "not a bearing
+    // archive", which would be taken for a file of another kind for good)
+    std::string fmt, ver;
+    {
+        sqlite3_stmt* q = nullptr;
+        int rc = SQLITE_ERROR;
+        if (sqlite3_prepare_v2(db_, "SELECT key, value FROM meta WHERE key IN ('format', 'version')", -1, &q, nullptr) == SQLITE_OK)
+            while ((rc = sqlite3_step(q)) == SQLITE_ROW) {
+                const std::string k = reinterpret_cast<const char*>(sqlite3_column_text(q, 0));
+                const char* v = reinterpret_cast<const char*>(sqlite3_column_text(q, 1));
+                (k == "format" ? fmt : ver) = v ? v : "";
+            }
+        if (rc != SQLITE_DONE) {
+            const int xc = sqlite3_extended_errcode(db_);
+            if (err) *err = std::string("cannot read: ") + sqlite3_errmsg(db_);
+            if (q) sqlite3_finalize(q);
+            close();
+            // a hot journal (a write that failed and could not roll back - an I/O error): a read-only
+            // connection can't roll it back, every reader would fail until a writer came. The rollback
+            // is SQLite's own, under its locks: opened for writing once, it is done, then read-only again
+            if (ro && xc == SQLITE_READONLY_ROLLBACK) {
+                File w;
+                if (w.open(path, false, nullptr)) {
+                    w.close();
+                    return open(path, true, err);
+                }
+            }
+            return false;
+        }
+        if (q) sqlite3_finalize(q);
+    }
+    if (fmt != "kraken_doa bearing archive") {
         if (err) *err = "not a bearing archive";
         close();
         return false;
     }
-    if (std::atoi(meta("version").c_str()) != 1) {
-        if (err) *err = "archive version " + meta("version") + " (this program reads 1)";
+    if (std::atoi(ver.c_str()) != 1) {
+        if (err) *err = "archive version " + ver + " (this program reads 1)";
         close();
         return false;
     }

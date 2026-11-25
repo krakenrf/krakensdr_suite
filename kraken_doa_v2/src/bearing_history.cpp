@@ -2321,6 +2321,7 @@ bool job_step() {
         };
         int64_t n0 = 0, n = 0;
         bool rerr = false;
+        std::string rwhy;   // (the first: which file, why)
         auto live_count = [&](const char* sql, int64_t lo, int64_t hi, const std::vector<std::pair<int64_t, int64_t>>& sv) {
             if (!store) return int64_t{0};
             int64_t c = 0;
@@ -2341,12 +2342,17 @@ bool job_step() {
                 const int64_t k = tbl == arch::T_RECS ? 1000 : 1;
                 if (store && (files[i].t1 * k + (k - 1) < lo || files[i].t0 * k > hi - 1)) continue;
                 arch::File af;
-                if (!af.open(arch::dir_path() + "/" + files[i].name, true, nullptr)) {
+                std::string oe;
+                if (!af.open(arch::dir_path() + "/" + files[i].name, true, &oe)) {
+                    if (rwhy.empty()) rwhy = files[i].name + ": " + oe;
                     rerr = true;
                     continue;
                 }
                 std::vector<arch::File::Block> bl;
-                if (!af.blocks(tbl, j->sp.track, lo, hi - 1, &bl)) rerr = true;
+                if (!af.blocks(tbl, j->sp.track, lo, hi - 1, &bl)) {
+                    rerr = true;
+                    if (rwhy.empty()) rwhy = files[i].name + ": " + sqlite3_errmsg(af.db());
+                }
                 for (const auto& b : bl) {
                     if (!seen.ok(files[i], b)) continue;   // (the store still holds them)
                     if (tbl == arch::T_RECS && inside(sv, lo, hi, b.t0, b.t1)) {
@@ -2383,7 +2389,7 @@ bool job_step() {
         n = live_count("SELECT COUNT(*) FROM recs WHERE t >= ?1 AND t < ?2 AND (?3 < 0 OR track = ?3) AND ?4 = ?4", j->sp.t0_ms, j->sp.t1_ms, j->spans_ms);
         if (n < 0) return done(500, std::string("read error: ") + sqlite3_errmsg(g_rd.db));
         n += arch_count(arch::T_RECS, j->sp.t0_ms, j->sp.t1_ms, j->spans_ms);
-        if (rerr) return done(500, "read error: an archive of the span could not be read");
+        if (rerr) return done(500, "read error: an archive of the span could not be read (" + rwhy + ")");
         n += n0;
         j->total = n;
         if (!n) {
