@@ -51,6 +51,16 @@ namespace bhist {
 
 namespace {
 
+// The randomized test of the store (the job's t/bh_fuzz.cpp) compiles this
+// file with BHIST_TEST: it drives the clocks and a few sizes, and calls the
+// worker's, the archive thread's and the export's steps itself (one thread,
+// interleaved at the rotation's named points). Nothing changes otherwise.
+#ifdef BHIST_TEST
+#define BH_TESTABLE
+#else
+#define BH_TESTABLE constexpr
+#endif
+
 const char* const DB_FILE = "bearing_history.sqlite";
 constexpr int64_t FLUSH_MS = 5000;          // rows are written in one transaction this often
 constexpr int64_t BOUND_MS = 60000;         // the size limit is checked this often
@@ -62,7 +72,7 @@ constexpr int64_t GONE_MS = 3000;           // a VFO not seen this long lets go 
 constexpr size_t QUEUE_MAX = 20000;         // frames waiting for the thread
 constexpr size_t RQUEUE_MAX = 20000;        // legacy rows waiting for the thread
 constexpr int64_t SYNC_MS = 30000;          // a session's file is made durable this often (as the logger did)
-constexpr int EXPORT_CHUNK = 500;
+BH_TESTABLE int EXPORT_CHUNK = 500;
 constexpr size_t HANDOFF_MAX = 10000;       // rows waiting for a session's file at most (~3 KB each: ~30 MB)           // rows read + written per step of an export
 constexpr double CSV_ROW_BYTES = 2400, SQL_ROW_BYTES = 460;   // an exported row's size (estimates for the free-space check)
 constexpr int64_t FREE_RESERVE = 100LL << 20; // an export leaves this much of the disk free
@@ -70,6 +80,12 @@ constexpr double BASE_SIGMA_DEG = 2.0;      // as rdf_mapper: MUSIC / site sprea
 // hist encoding (mins): u = 20 log2(1 + 16 v), v = confidence-weighted frames in the bin
 constexpr double HIST_K = 20.0, HIST_S = 16.0;
 
+#ifdef BHIST_TEST
+int64_t bhist_test_now_ms();
+int64_t bhist_test_steady_ms();
+int64_t now_ms() { return bhist_test_now_ms(); }
+int64_t steady_ms() { return bhist_test_steady_ms(); }
+#else
 int64_t now_ms() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
                std::chrono::system_clock::now().time_since_epoch()).count();
@@ -79,6 +95,7 @@ int64_t steady_ms() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
                std::chrono::steady_clock::now().time_since_epoch()).count();
 }
+#endif
 
 double wrap360(double a) {
     a = std::fmod(a, 360.0);
@@ -1223,11 +1240,13 @@ struct Worker {
         ready_rec.clear();
     }
 
-    void run() {
+    // the start: the store opened (converted), the archives made to agree with it
+    bool begin() {
         if (!db.open()) {
             std::lock_guard<std::mutex> lk(SH().mu);
             SH().err = db.why.empty() ? std::string("cannot open ") + DB_FILE : db.why;
             mark_changed();
+            return false;
         } else {
             load();
             k_next_ = std::max<int64_t>(1, std::atoll(db.text("SELECT value FROM meta WHERE key='k_next'").c_str()));
@@ -1242,6 +1261,10 @@ struct Worker {
             stats();
             g_db_ready = true;
         }
+        return true;
+    }
+    void run() {
+        begin();
         flushed_ms = bounded_ms = steady_ms();
         while (!g_stop.load()) {
             std::deque<QF> fr;
@@ -1351,8 +1374,7 @@ struct Worker {
                     for (int k = 0; k < BINS; k++) c[k] += static_cast<float>(w * L[k]);
                     return true;
                 };
-                live_secs(tr, t0, t1 - 1, false, take);
-                if (!arch_each<arch::SecRow>(arch::T_SECS, tr, t0, t1 - 1, arch::decode_secs, take)) hflags |= 2;
+                if (!each_sec(tr, t0, t1 - 1, false, take)) hflags |= 2;
             } else {
                 auto take = [&](const arch::MinRow& m) {
                     if (m.arch) hflags |= 1;
@@ -1371,8 +1393,7 @@ struct Worker {
                         if (h[k]) c[k] += static_cast<float>((std::exp2(h[k] / HIST_K) - 1) / HIST_S);
                     return true;
                 };
-                live_mins(tr, t0 - 59, t1 - 1, take);
-                if (!arch_each<arch::MinRow>(arch::T_MINS, tr, t0 - 59, t1 - 1, arch::decode_mins, take)) hflags |= 2;
+                if (!each_min(tr, t0 - 59, t1 - 1, take)) hflags |= 2;
                 // is the track's history north-referenced? (a look at its newest seconds)
                 sqlite3_stmt* q = nullptr;
                 if (sqlite3_prepare_v2(db.db, "SELECT flags FROM secs WHERE t>=? AND t<? AND track=? AND nf>0 LIMIT 200", -1, &q,
@@ -1472,8 +1493,7 @@ struct Worker {
             };
             // in time order as far as it goes: the archives (older) first, then the
             // store - the 50,000 seconds looked at are the oldest of the row, as before
-            arch_each<arch::SecRow>(arch::T_SECS, tr, t0, t1, arch::decode_secs, take);
-            if (seen <= 50000) live_secs(tr, t0, t1, true, take);
+            each_sec(tr, t0, t1, true, take);
             if (bx) {
                 found = true;
                 const arch::SecRow& x = *bx;
@@ -1498,6 +1518,30 @@ struct Worker {
         if (!found) o << ",\"found\":false";
         o << "}}";
         return o.str();
+    }
+    // every stored second of a track with t in [lo, hi] - the archives' (older)
+    // first, then the store's - each to f (false: stop). The histogram's and the
+    // lobe's reading. false: an archive could not be read (its rows are missing)
+    template <typename F> bool each_sec(int64_t tr, int64_t lo, int64_t hi, bool frames_only, F f) {
+        bool stopped = false;
+        const bool ok = arch_each<arch::SecRow>(arch::T_SECS, tr, lo, hi, arch::decode_secs, [&](const arch::SecRow& x) {
+            if (frames_only && !x.nf) return true;
+            if (f(x)) return true;
+            stopped = true;
+            return false;
+        });
+        if (!stopped) live_secs(tr, lo, hi, frames_only, f);
+        return ok;
+    }
+    template <typename F> bool each_min(int64_t tr, int64_t lo, int64_t hi, F f) {
+        bool stopped = false;
+        const bool ok = arch_each<arch::MinRow>(arch::T_MINS, tr, lo, hi, arch::decode_mins, [&](const arch::MinRow& x) {
+            if (f(x)) return true;
+            stopped = true;
+            return false;
+        });
+        if (!stopped) live_mins(tr, lo, hi, f);
+        return ok;
     }
     // the store's rows of a track, t in [lo, hi], each to f (false: stop)
     template <typename F> void live_secs(int64_t tr, int64_t lo, int64_t hi, bool frames_only, F f) {
@@ -2548,6 +2592,69 @@ void update_trimmed(sqlite3* ro) {
     }
 }
 
+// One pass of the rotation and the archives' retention (bearing_rotate.hpp) as the
+// archive thread runs it: ro = its read-only connection to the store; call runs
+// a function on the worker thread and waits for it (false: the worker stops)
+void arch_pass(sqlite3* ro, const std::string& dir, bool deletions, const std::function<bool(std::function<void()>)>& call) {
+    rot::Params p;
+    p.live_limit = g_mb.load() * 1e6;
+    p.arch_limit = g_arch_mb.load() * 1e6;
+    p.arch_days = g_arch_days.load();
+    p.deletions = deletions;
+    p.now_s = now_ms() / 1000;
+    p.free_bytes = [dir]() -> int64_t {
+        std::error_code ec;
+        const auto sp = std::filesystem::space(dir, ec);
+        return ec ? -1 : static_cast<int64_t>(sp.available);
+    };
+    p.drop = [&call](const rot::Unit& u, int64_t seq, std::string* e) {
+        // (the result in a shared state: a job still queued when the receiver stops may run after this returned)
+        struct R {
+            bool ok = false;
+            std::string err;
+        };
+        auto r = std::make_shared<R>();
+        if (!call([r, u, seq] { r->ok = g_worker && g_worker->drop(u, seq, false, &r->err); })) {
+            *e = "the receiver is stopping";
+            return false;
+        }
+        *e = r->err;
+        return r->ok;
+    };
+    p.remove_file = [dir](const std::string& name) {
+        std::error_code ec;
+        const bool ok = std::filesystem::remove(dir + "/" + name, ec);
+        if (ok) std::cout << "Bearing history: archive " << name << " deleted (the archive limits)" << std::endl;
+        return ok;
+    };
+    p.progress = [](const char* what, double pct) { arch_status(what, pct); };
+    p.stop = &g_stop;
+    const rot::Result r = rot::pass(ro, dir, p);
+    arch_status("", 0);
+    if (r.archived || r.deleted)
+        std::cout << "Bearing history: the store reached its limit - " << r.archived << " part(s) archived, " << r.deleted << " deleted" << std::endl;
+    if (r.lost) call([] { if (g_worker) g_worker->set_lost(); });
+    if (r.archived || r.deleted || r.files_deleted) {
+        publish_files();
+        g_arch_changed = true;
+    }
+    update_trimmed(ro);
+    {
+        std::lock_guard<std::mutex> lk(SH().mu);
+        std::string e = r.err;
+        if (e.empty() && r.held) e = "";
+        if (SH().arch_err != e) {
+            SH().arch_err = e;
+            mark_changed();
+        }
+    }
+    static int64_t err_logged = -1000000;
+    if (!r.err.empty() && steady_ms() - err_logged > 60000) {
+        err_logged = steady_ms();
+        std::cerr << "Bearing history: " << r.err << std::endl;
+    }
+}
+
 void arch_main() {
     while (!g_db_ready.load() && !g_stop.load()) std::this_thread::sleep_for(std::chrono::milliseconds(100));
     sqlite3* ro = nullptr;
@@ -2558,7 +2665,6 @@ void arch_main() {
     if (ro) sqlite3_busy_timeout(ro, 5000);
     const std::string dir = arch::dir_path();
     int64_t next_ms = steady_ms() + 2000;   // the first pass soon after the start (the limits are known: main set them)
-    int64_t err_logged = -1000000;
     while (!g_stop.load()) {
         std::deque<std::function<void()>> js;
         bool wake;
@@ -2582,62 +2688,7 @@ void arch_main() {
         if (!ro || !(wake || ts >= next_ms) || !g_mb_known.load()) continue;
         next_ms = ts + BOUND_MS;
         if (playback::active()) continue;   // (its settings are a sandbox: no pass on them)
-        rot::Params p;
-        p.live_limit = g_mb.load() * 1e6;
-        p.arch_limit = g_arch_mb.load() * 1e6;
-        p.arch_days = g_arch_days.load();
-        p.deletions = ts >= g_grace_steady.load();
-        p.now_s = now_ms() / 1000;
-        p.free_bytes = [dir]() -> int64_t {
-            std::error_code ec;
-            const auto sp = std::filesystem::space(dir, ec);
-            return ec ? -1 : static_cast<int64_t>(sp.available);
-        };
-        p.drop = [](const rot::Unit& u, int64_t seq, std::string* e) {
-            // (the result in a shared state: a job still queued when the receiver stops may run after this returned)
-            struct R {
-                bool ok = false;
-                std::string err;
-            };
-            auto r = std::make_shared<R>();
-            if (!on_worker([r, u, seq] { r->ok = g_worker && g_worker->drop(u, seq, false, &r->err); })) {
-                *e = "the receiver is stopping";
-                return false;
-            }
-            *e = r->err;
-            return r->ok;
-        };
-        p.remove_file = [dir](const std::string& name) {
-            std::error_code ec;
-            const bool ok = std::filesystem::remove(dir + "/" + name, ec);
-            if (ok) std::cout << "Bearing history: archive " << name << " deleted (the archive limits)" << std::endl;
-            return ok;
-        };
-        p.progress = [](const char* what, double pct) { arch_status(what, pct); };
-        p.stop = &g_stop;
-        const rot::Result r = rot::pass(ro, dir, p);
-        arch_status("", 0);
-        if (r.archived || r.deleted)
-            std::cout << "Bearing history: the store reached its limit - " << r.archived << " part(s) archived, " << r.deleted << " deleted" << std::endl;
-        if (r.lost) on_worker([] { if (g_worker) g_worker->set_lost(); });
-        if (r.archived || r.deleted || r.files_deleted) {
-            publish_files();
-            g_arch_changed = true;
-        }
-        update_trimmed(ro);
-        {
-            std::lock_guard<std::mutex> lk(SH().mu);
-            std::string e = r.err;
-            if (e.empty() && r.held) e = "";
-            if (SH().arch_err != e) {
-                SH().arch_err = e;
-                mark_changed();
-            }
-        }
-        if (!r.err.empty() && steady_ms() - err_logged > 60000) {
-            err_logged = steady_ms();
-            std::cerr << "Bearing history: " << r.err << std::endl;
-        }
+        arch_pass(ro, dir, ts >= g_grace_steady.load(), on_worker);
     }
     if (ro) sqlite3_close(ro);
 }

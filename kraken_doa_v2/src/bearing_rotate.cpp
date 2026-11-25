@@ -552,6 +552,7 @@ Result pass(sqlite3* db, const std::string& dir, const Params& p) {
                 r.err = "the store has no id";
                 break;
             }
+            arch::crash_point("pass:unit");   // (the test: a step's boundary)
             Unit u;
             if (!next_unit(db, used, target, p.now_s, &u, &r.only_protected)) break;
             if (p.progress) p.progress("rotating", u0 > target ? 100.0 * (u0 - used) / (u0 - target) : 0);
