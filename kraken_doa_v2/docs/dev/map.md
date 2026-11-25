@@ -178,10 +178,11 @@ nothing and the menu does not open. Its Layers are `mapLayHtml(['base',
 - The replay's drawings (since round 3, 2026-11-25, *bearing-history.md*
   "The window's two modes"): with selected timeframes the heat map is made
   from their rows only, and the rows taken standing still give one record
-  per place (the stay-point rule, *bearing-history.md* "FINDINGS5 and the
-  receiver's round 4"): drawn from the place as a fan - the rows' mean lobe,
-  every direction they saw - with a labelled line per direction they point
-  at ("100.2° ±4.0° (300 rows)"; two: "100.2° (50 %)", "129.9° (50 %)") and,
+  per place (the stay-point rule, *bearing-history.md* "FINDINGS6 and the
+  place rule as safety and yield"): drawn from the place as a fan - the rows'
+  mean lobe, every direction they saw - with a labelled line per direction
+  they point at ("100.2° ±4.0° scatter (300 rows)"; two: "100.2° (50 %)",
+  "129.9° (50 %)") and,
   for a spread, no line but its label ("moved 67° → 147° (600 rows)"), in the
   replay's heat-map layer (`lrDraw`, shown up to the playhead like the
   rest). The map's drawings keep each row's own heading whatever frame

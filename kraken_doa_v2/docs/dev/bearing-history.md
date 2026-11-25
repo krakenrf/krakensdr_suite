@@ -2603,6 +2603,128 @@ the "more than one transmitter?" reading of its item 5.
   - shown as recorded", as a `BRG_HIST_AT` moment does (the note is new for
   both: `frameMiss` was set but not shown).
 
+### FINDINGS6 and the place rule as safety and yield (bt3-page, 2026-11-26)
+
+The coordinator's reading of d912143 (the place rule's properties were of the
+wrong kind: split them, then prune) and the reviewer's FINDINGS6. Supersedes
+the place rule of "FINDINGS5 and the receiver's round 4" above (its walk
+windows, turn check, out-and-back cut, `goesOn()` and end trims are gone).
+
+- **The place rule, held to SAFETY then YIELD** (`lrPlaceStays`, between the
+  markers; `t_placeprops3.js` cuts it out). Safety, zero failures on every
+  seed, judged by the generator's TRUE positions and speeds: (S1) every row in
+  a place truly was within R + 10 m (R = 30 m, the engine's place) of the
+  place's stated position; (S2) no row in two places, none in a place and in
+  the gate's input; (S3) a row truly at 2 m/s or more and truly farther than
+  R + 10 m from every place reaches the gate exactly as in the same log
+  without its standing rows (where that log has no place of its own truly
+  within R + 10 m of the row - a U-turn's); (S4) a truly standing row never
+  reaches the gate; (S5) a place's position within 15 m (the GPS's slow
+  wander) + 3.7 x 1.25 sigma / sqrt(rows) of its rows' true middle, jumps
+  present; (S6) the same places and gate inputs wherever on Earth (85 deg,
+  the antimeridian), however turned, in any arrival order; (S7) 57,600 rows
+  at one place and 2 x 20,000 rows 27.5 m apart well under 1 s. Yields with
+  floors: (Y1) a station is one place holding every row - every scene up to
+  sigma 5 m, >= 999 / 1,000 at sigma 10 m; (Y2) a stop of 60 s or more in a
+  drive is a place holding >= 90 % of the rows truly within 15 m of it, in
+  >= 99 % of stops (20 - 60 s stops reported); (Y3) a spot visited twice is
+  one place in >= 99 %; (Y5) a drive's rows at 15 km/h and up, more than 30 s
+  from a stop and not where it turns back, are in no place, >= 99.9 % (where
+  it turns back - truly within R + 10 m of where it was 10 - 60 s before or
+  after - reported apart: S1 allows a place there); (Y4) walks: where their
+  rows go, reported. Then pruned: a step stays only if its mutant breaks a
+  safety property or pushes a yield under its floor at the standard size.
+  The steps (the rule's header says each one's reason):
+  1. time order (ties by position); a local metric frame (longitude
+     unwrapped, metres east by each row's own latitude) turned onto the rows'
+     principal axis;
+  2. two smoothed tracks - running medians per axis over +-30 s (near the
+     first / last rows as many seconds as there are, 10 s and 5 rows at
+     least: a one-sided window moves at half the speed) and over +-10 s; each
+     row's noise (its distance from the 10 s track, a running median); a row
+     MOVES when the rows round it lie away both from where they were 10 s
+     before and where they are 10 s after, by more than 1 m/s x the time plus
+     what the noise allows; a JUMP is a run of fixes of 10 s at most farther
+     than 20 m and 4 x the noise from both tracks, the fixes either side of it
+     together (it stands where the long track is in the tests below);
+  3. stays: anchor runs of the long track within 30 m, 15 s and 3 rows or
+     more, 80 % of whose own fixes lie within R + 10 m of the run's middle
+     and half of whose rows do not move (a logger that writes nothing while
+     the receiver stands - the real drive redoubt16sept - leaves a drive of
+     13 s between two stops alone in the long window: it stood still there,
+     the rows did not; the envelope now has such drives, a third of them);
+  4. places: a stay joins the first place whose FIRST stay lies within 40 m
+     (no chaining); a place's position the median of its standing rows;
+  5. the rows between two stays of a place join it; out from its ends the
+     rows within R + 5 m (a moving row R - 5 m), also past a brief excursion
+     (10 s or 2 rows) when a row beyond it is within;
+  6. the radius, twice: a row out of it leaves the place unless its
+     excursion lies between rows of the place and is brief, or is QUIET -
+     every row within 6 x the place's noise (the median of its rows' noise),
+     or a jump - between rows of the place (a gap in the log) or at the very
+     start / end of the rows;
+  7. the gate: a row in no place whose speed by the 10 s track is 1.5 m/s or
+     more. A selected row in no place that does not move is LEFT OUT - neither
+     a place nor the gate's - and counted ("standing, in no place").
+  Numbers: see the test history (FINDINGS6). The rule's lines: 351 at
+  d912143 (250 of them code; 306 and 215 at 1ee335d), 315 now (217 code):
+  the pruned steps went, the noise, moving, jump and quiet steps came with
+  the safety properties that needed them.
+- **The directions, round 3** (`lrDirections`): a direction scattering over
+  6 deg has its shoulders 2 - 4 x its scatter out (12 - 24 deg cut a
+  transmitter of 10 deg's own flank: it read as a spread) and its bearing
+  the mean of its rows within its reach (the +-12 deg window left it 7 deg
+  off at a scatter of 9); a rest's trend is measured over the rows of its
+  arc (a fixed transmitter's flank in the rest hid a sweep). FINDINGS6 1:
+  the description accounts for every row - the named shares, and a rest
+  over 10 % described ("and 24 % of the rows elsewhere", "the other 27 %
+  moved from 12° to 75°"); "combined bearing" only from 80 % (less two
+  counting standard errors); three and four transmitters each named, the dip
+  tested between NEIGHBOURING directions. FINDINGS6 5: the +- is the rows'
+  scatter (1.4826 x their median distance within +-45 deg or half way to the
+  next direction), said "±6° scatter". Properties h1 - h8 (h7: the
+  description adds up; h8: the stated scatter within a stated tolerance for
+  scatters of 4 - 10 deg) on 5 seeds x 3,000 scenes, every mutant caught on
+  three seeds.
+- **A row without a maximum points nowhere** (FINDINGS6 2): a flat, empty or
+  non-finite spectrum gives no lobe and no bearing (`lrParse`: `nosig`),
+  whatever the log's bearing column says: not fed, not in a place's shares or
+  mean lobe, counted in the heat line ("300 rows without a signal left out")
+  and its tip; the row line says "a flat spectrum: no signal, no bearing";
+  the same everywhere a peak is taken - `bhArgmax` returns -1 on a flat lobe
+  (the live waterfall's peak line breaks there), the history's and the
+  replay's peak lines and the span's strongest-bearing tick skip flat rows,
+  a moment with a flat lobe says "no bearing" (its map line and label too).
+- **More than one transmitter at a place** (FINDINGS6 4): when any place names
+  more than one direction or has a rest, the heat line says "the estimate
+  assumes one transmitter - select the timeframes of one (the graph's ridges
+  show which is which)".
+- **One clock** (FINDINGS6 3): every time in the window is local. An archived
+  day is titled by its local span (`bhArchSpan`: a date at each end when it
+  crosses local midnight); the receiver's UTC day goes in the row's tip ("The
+  archive of 2026-11-24 UTC (its rows in your local time above) ...") and on
+  its second line, marked UTC, and with the parts ("2026-11-24.bha (UTC) ·
+  Tue 24 Nov 13:00 – Wed 25 Nov 01:00"); "Which part" options, the Delete
+  dialog and the opened day's title the same. Tested at UTC+13
+  (Pacific/Auckland, also across its DST change of 5 April), UTC-8
+  (America/Los_Angeles) and UTC (`t_tz.py`, CDP
+  `Emulation.setTimezoneOverride`).
+- **The lists' buttons** (FINDINGS6 6, `sidebar.md` / `icons.md`): Open,
+  .bha, CSV and Delete keep their words while the column has room (the
+  archive column is 326 px at 1366 x 768, 513 px at 1920); under 440 px
+  "Which part" takes its own line above them; under 300 px the icons alone
+  (`.tight2`) - but never on touch (`pointer: coarse`), where no tip shows;
+  every icon-only button has an `aria-label` (Refresh, the parts' Open /
+  Download, which also show "Open" / ".bha").
+- **The side column's Select** (the screenshots): Select and Clear on one
+  line (`white-space: nowrap`), the selection's readout on its own line under
+  them, whole at every width (1600, 1366, 390 px).
+- **The Open tip over the graph** in the screenshots: only the pointer's rest
+  position - a tip shows after the mouse rests on a control (or on keyboard
+  focus, `:focus-visible`), never on a click; the tests opened files by
+  clicking Open and left the synthetic pointer there (`t_tip.py`: no tip at
+  once, the tip after 2 s at rest, gone when the pointer moves off).
+
 ## Storage: what a row costs, what compression gives (the study, 2026-11-25)
 
 The user (2026-11-25): "Investigate if it's possible to compress our sqlite
