@@ -181,7 +181,9 @@ nothing and the menu does not open. Its Layers are `mapLayHtml(['base',
   **combined bearing** per 30 m place - drawn from the place as a blue line
   with a faint ±SD wedge and its value ("99.8° ±6.2° (210 rows)"), in the
   replay's heat-map layer (`lrDraw`, shown up to the playhead like the
-  rest). The map's drawings keep each row's own heading whatever frame
+  rest). Where the place's rows don't agree (circular SD over 20 deg: more
+  than one transmitter?) only their spread is drawn - an amber wedge and "no
+  one bearing: ±94° (300 rows)" - not a line. The map's drawings keep each row's own heading whatever frame
   the Bearings graph shows.
 - **Phone**: the button 32 px tall, the popover `min(320px, 100vw - 16px)`
   wide (inside the map pane), rows 42 px, 20 px radios, the switches at
