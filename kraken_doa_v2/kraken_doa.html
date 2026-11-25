@@ -461,7 +461,7 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
   .bh-flist {flex:none;max-height:50vh}
 }
 .bh-xpct:empty {display:none}
-.bh-pop {width:280px}
+.bh-pop {width:280px;overflow-y:auto}
 .bh-pop .ctrl-row {display:flex;align-items:center;gap:6px;margin:5px 0}
 .bh-pop .ctrl-row label {color:var(--t3);min-width:64px}
 .bh-pop .kv {display:flex;justify-content:space-between;gap:8px;margin:5px 0}
@@ -39913,6 +39913,14 @@ function bhPopPlace() {
   const r = btn.getBoundingClientRect();
   if (!r.width && !r.height) { bhPopClose(false); return; }
   popPlace(pop, r, {align: 'left', shrink: true});
+  // (the window is low on the page: a popover taller than the room under its button opens above it when there
+  // is more room there - it scrolls inside either way)
+  pop.style.maxHeight = '';
+  const h = pop.offsetHeight, below = innerHeight - 8 - (r.bottom + 4), above = r.top - 4 - 8;
+  if (h > below && above > below) {
+    pop.style.top = Math.round(Math.max(8, r.top - 4 - h)) + 'px';
+    pop.style.maxHeight = Math.round(above) + 'px';
+  } else pop.style.maxHeight = Math.round(Math.max(0, below)) + 'px';
 }
 const bhRecDismiss = popDismiss({pop: () => $id('bh-recpop'), btn: () => bhPopOn === 'rec' ? $id('bh-recbtn') : null, close: bhPopClose, place: bhPopPlace});
 const bhXDismiss = popDismiss({pop: () => $id('bh-xpop'), btn: () => bhPopOn === 'x' ? $id('bh-xbtn') : null, close: bhPopClose, place: bhPopPlace});
@@ -41077,7 +41085,11 @@ function bhDrawHist() {
 function bhHistWords(H) {
   const fr = ['rec', 'rel', 'gps', 'cmp', 'fix'][H.frame || 0] || 'rec';
   let w = fr === 'rec' ? (H.north ? 'bearings from north' : 'relative bearings (no heading)') : fr === 'rel' ? 'relative bearings' : 'bearings ' + BH_FRAMES[fr][1];
-  if (H.miss) w += ` · ${H.miss === H.missAll ? '' : 'partly '}${H.miss.toLocaleString()} rows without ${fr === 'gps' ? 'a GPS course' : fr === 'cmp' ? 'a compass heading' : fr === 'fix' ? 'a fixed heading' : 'a heading'}`;
+  const hw = fr === 'gps' ? 'a GPS course' : fr === 'cmp' ? 'a compass heading' : fr === 'fix' ? 'a fixed heading' : 'a heading';
+  let onN = 0;
+  for (let r = 0; r < H.rows; r++) if (H.on[r]) onN++;
+  if (H.miss && H.missAll === onN) w += ` · no row here has ${hw} (none then, or recorded before protocol 3: only the heading in force was kept)`;
+  else if (H.miss) w += ` · ${H.miss === H.missAll ? '' : 'partly '}${H.miss.toLocaleString()} rows without ${hw}`;
   if (H.aflags & 2) w += ' · an archive could not be read: rows missing';
   else if (H.aflags & 1) w += ' · partly from archives';
   return w;

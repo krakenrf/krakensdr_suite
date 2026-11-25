@@ -1942,12 +1942,12 @@ and the words). The design: R1 - R5, R8, R9 of the round's brief.
     ("N outside the selection" in the line's tip); with none, everything as
     before (the same bearings: `t_sel.py`, a drive: 96 bearings before, 96
     after Clear, the same estimate).
-  - **A fixed station** (`LR_PLACE_M` 30 m, `LR_PLACE_MAX` 600, after
-    c90cac8's `PLACE_M`): with a selection the rows that stand still (a
-    GPS heading under 2 m/s: a fixed station's rows - the receiver writes
-    a station's fixed heading as its GPS heading - or a vehicle stopped)
-    are not dropped as "slower than 7 km/h" but combined per place (30 m
-    squares of a local frame): one record per place, its rows' lobes
+  - **A fixed station** (`LR_PLACE_MAX` 600, after c90cac8's `PLACE_M`;
+    since stage 2 the places are the linkage rule of "Stage 2 on the page"
+    below - this paragraph described stage 1's 30 m grid, which the review
+    found split a jittering station): with a selection the rows that stand at
+    one place are not dropped as "slower than 7 km/h" but combined per place:
+    one record per place, its rows' lobes
     combined as the gate combines a window's (the normalised geometric
     mean of the 5 %-floored lobes; at most 600 rows, evenly picked) - one
     place is one view however many rows or timeframes it has. The record
@@ -2027,6 +2027,141 @@ and the words). The design: R1 - R5, R8, R9 of the round's brief.
   neighbour code is not touched in stage 1) and from the docs; "array
   angles" / "(array)" is "relative bearings" / "(relative)". The texts
   changed are listed in the round's report.
+
+### Stage 2 on the page: protocol 3, archives, the review of 6901ca1 (bt3-page, 2026-11-26)
+
+The page side of "Protocol 3" above (`bhP3()`: `brg_hist.v >= 3`); against a
+`b31c652` receiver or main's nothing of it is offered or sent.
+
+- **The frame in Live.** The one control (`#bh-frame`, `bhUi.frame`) now also
+  turns the recording: its graph through the question's frame field
+  (`BRG_HIST_Q:...:<frame>`, `BH_FRAME_CODE`: 0 as recorded, 1 relative, 2 GPS
+  course, 3 compass, 4 fixed; the receiver turns the aggregates), the live
+  waterfall's frames (each frame's lobe as it came - `r.lobe0` - turned by the
+  page from the headings after the lobe, `bhTurnLobe` / `bhLiveTurn`; a frame
+  without the chosen heading: an empty row, counted in the caption) and every
+  moment (`BRG_HIST_AT` asked in the frame, its lobe and peak turned from the
+  second's `hdgs`; `bhTurnPeak`; a second without that heading: shown as
+  recorded with a note, `frameMiss`). The answer's trailer (`RHT3`) is read:
+  the frame as applied, the flags, `arch_t1`, `trimmed`, each row's share with
+  the heading (`cov`): the caption says the rows left out ("· 66 rows without a
+  GPS course"; when no row of the view has it: "no row here has a GPS course
+  (none then, or recorded before protocol 3: only the heading in force was
+  kept)"). "By fixed heading" is the recording's only - the fixed heading the
+  receiver stored with each second; for a log it is not offered (the legacy
+  formats don't carry it; today's setting is never applied to old rows - the
+  review's finding 4). A `b31c652` receiver: "as recorded" only, the control
+  off, its tip says why; no frame field is sent.
+- **The recording's state and limits** (the chip, the gear's popover,
+  `drArchText` / `drArchRender`): the store - stored of its limit, since when
+  -, and the archives - bytes of their limit, the number of files, the oldest
+  day kept; a rotation or a deletion running with its percentage ("archiving
+  42 %" goes into the chip right after the state, before the stored figure);
+  the grace after a limit change ("A limit changed: nothing is deleted before
+  23:44 - then what is over the limits goes"); errors first, with the warning
+  icon - they mean data is being lost (the disk full, archive writes failing);
+  the refusal of the newest `BRG_ARCH_*` command with its name. The archive
+  limits by size (`BRG_ARCH_MB`, 0 or 20 - 1000000; 0 says: "No archives: when
+  the recording is full, its oldest data is deleted") and by days
+  (`BRG_ARCH_DAYS`, 0 or 1 - 36500, the newest days recorded); a value out of
+  range is refused with the page's dialog and the field shows the receiver's
+  value again. The chip's parts: [archive error] [archiving N %] stored/limit,
+  archives n/limit, every N s, since (the oldest second kept anywhere).
+- **Archived days in File** (`#bh-farch`, `BRG_ARCH_LIST` - asked when File's
+  lists show and again whenever `arch.ver` changes, `bhArchAsk`): a day a row
+  (its date, rows, frequencies, size; "being added to" for the open one,
+  "another store's", "not readable: ..." for a damaged one). Open: the day
+  through the export route (`&arch=`, `max=` the replay's cap: thinned like a
+  span of the recording) - a day over the cap asks first ("holds about N rows
+  - at most 120,000 open here, so it opens with every kth row. For all its rows
+  open a part ...") and "Which part" offers the whole day, one frequency or a
+  quarter of its time; the controls say "an archived day of this receiver's
+  recording · N rows (every kth row: a big day - open a part of it ...)". .bha:
+  the archive file itself (its tip: an SQLite file of compressed blocks,
+  `tools/bh_archive.py` turns it into a CSV / SQLite DoA log without this
+  program). CSV: `BRG_ARCH_EXPORT` - a legacy file of the day among this
+  receiver's files (its progress under the list). Delete: the page's dialog;
+  off, with the reason in its tip, while a rotation writes that file.
+- **Rewinding into the archives.** The receiver's history question reads
+  through the archives, so panning and zooming back simply work; on the
+  graph a dashed line marks `arch_t1` ("archived" under it: older rows may come
+  from the archives), the caption says "partly from archives" (flag 1) or "an
+  archive could not be read: rows missing" (flag 2), and an answer that reads
+  archives and is late (> 700 ms) puts "Reading archived days…" over the plot
+  while the page goes on working. Pointing (`"arch": true` moments), Replay
+  and a selection work there as anywhere: a Live selection on a protocol 3
+  receiver fetches the view and its timeframes as `spans=` (one request; the
+  covering span stays for `b31c652`).
+- **One history question in flight** (the review of bt3-store, item 1; `bhQFly`,
+  `bhQWait`, `BH_Q_LOST` 20 s): while a question is out a newer need only marks
+  itself waiting and goes - with the view as it is then - when the answer
+  comes; an unanswered question is given up after 20 s. Measured (`t_qfly.py`,
+  answers held back 8 s, a minute following the present with wheel turns): 5
+  questions sent, never two out at once; answers lost altogether: a question
+  every 20 s (3 in 45 s); answers back: the graph updates again.
+- **A file a Live replay closed** (the coordinator's point 6; `bhFileGone`,
+  `bhGoneRender`): one replay at a time stays, but File's lists then say
+  "<name> was closed: a replay of the recording opened in Live (one replay at a
+  time) - its 2 timeframes are kept for it" with a press to open it again
+  (this receiver's file or archived day: fetched again; a file from this
+  computer: the Open dialog - the browser cannot read it again by itself); its
+  selection comes back with it.
+- **The review of 6901ca1** (FINDINGS4.md; `t_review4.py`, all pass):
+  1. Places: the 30 m grid anchored at the first selected row split a station
+     with 3 m of GPS noise into four places. Now a rule with properties
+     (`lrPlaceGroups`, `lrPlaceLatLon` in the worker): single-linkage groups -
+     two rows linked when at most `LR_PLACE_LINK` 20 m apart; a group is a
+     place when it has at least `LR_PLACE_MIN` 3 rows and none is more than
+     `LR_PLACE_R` 30 m from its centre. (a) rows all within 20 m of one another
+     are one place wherever they are and however turned (no grid, nothing
+     anchored to a row); (b) order-free - so free of how the selection is cut
+     into timeframes; (c) a row in at most one place; (d) two stations whose
+     rows are more than 20 m apart are two places; (e) a drift wider than 30 m
+     around its centre is no place (its driving rows go to the gate, the slow
+     ones are left out), nor is a lone row or pair 20 m from the rest (a GPS
+     outlier); (f) a place's rows go into its record only, never into the gate
+     as well, whatever speed their position noise gives them. The numbers: a
+     stationary receiver's fixes scatter by a few metres (95 % within ~5-10 m:
+     pairs within ~20 m); 30 m is the engine's own place. `t_placeprops.js`:
+     2,000 generated scenes (one station at any place and turn, two stations
+     20-80 m apart, two tight clusters within 20 m, short and long drifts,
+     outliers; shuffled, moved, turned; three lat / lon places incl. the
+     antimeridian and 78 deg N), 0 failures; 8 mutants each caught (the old
+     anchored grid; neighbour cells only one away; no width check; no size
+     check; the cell side 20 m; a leader rule; only the first pair of two
+     cells tried; the centre = the first row). Results: fixed_jit.csv (+-3 m
+     of noise) 1 place, 1 record, 100.2 deg +-4.0, no row to the gate (was 4
+     places and 7 rows to the gate as well); fixed_still.csv 99.9 deg +-4.2;
+     one timeframe or five: the same place and rows.
+  2. A stored selection holding no row of what is shown (another signal; a
+     Live timeframe outside the fetch) used to become "all rows". Now the
+     effective selection is the stored one as it is (the widening of (s3) is
+     the gesture's): no row is used and the window says so ("1 timeframe · 10
+     min · 0 rows · none of this signal" / "none of what was fetched"; the heat
+     line "the selected timeframes hold no rows of this signal"), the
+     timeframes still drawn where their times are in view. (s9) in the rule:
+     `lrSelRowsIn` - none selected: every row; any selected: exactly the rows
+     inside, none when no row is - never every row; a mutant ("a selection
+     with no row in it lets every row through") caught by (s9).
+  3. Every mark in the graph's frame: the playhead's ring and the replay's
+     moment (`bhRpBrgOf`: the frame's heading + the relative bearing) -
+     hdgs.csv by compass 110 deg, by GPS 70, relative 60, as recorded 70, each
+     the row's value in that frame; the recording's moments and the live
+     waterfall's rows are turned at their source (above), the peak lines come
+     from the turned cells / lobes.
+  4. No "by fixed heading" for a log (above).
+  5. Lows: a fetch finishing while the user went to File does not pull the
+     window to Live (Live's dot says it); Ctrl + wheel over the timeline is
+     prevented (no browser zoom); a right press that moved 3 px or more at any
+     point is a drag, wherever it ends; a combined bearing whose rows don't
+     agree (circular SD over `LR_PLACE_SD` 20 deg - a single transmitter's rows
+     gave 4-6 deg in every scene and log here, two transmitters taking turns
+     77-94 deg) reads "the selected rows point in different directions (+-94
+     deg): more than one transmitter?" and the map draws the spread, not a line
+     (fixed_two.csv: +-93.9 deg); the MUSIC DoA display's "Compass (N/E/S/W)"
+     option reads "From north (N E S W)" and its tip says it labels the dial
+     from north - "not the compass sensor" (its value `compass` and the
+     commands unchanged).
 
 ## Storage: what a row costs, what compression gives (the study, 2026-11-25)
 
