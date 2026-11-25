@@ -459,6 +459,11 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
   .bh-hl select {max-width:none;min-width:0;flex:1 1 auto}
   .bh-rec {flex:none;overflow:visible}
   .bh-flist {flex:none;max-height:50vh}
+  .bh-fcols {flex-direction:column}
+  #bh-files.bh-fnarrow .bh-ftabs {display:none}
+  #bh-files.bh-fnarrow.bh-ft-arch .bh-frx, #bh-files.bh-fnarrow.bh-ft-rx .bh-farch:not([hidden]) {display:flex}
+  #bh-files.bh-fnarrow .bh-fh {display:flex}
+  #bh-files .bh-fcol {flex:none}
 }
 .bh-xpct:empty {display:none}
 .bh-pop {width:280px;overflow-y:auto}
@@ -467,17 +472,41 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .bh-pop .kv {display:flex;justify-content:space-between;gap:8px;margin:5px 0}
 .bh-pop #bh-store {margin-top:6px;border-top:1px solid var(--l1);padding-top:6px}
 /* File mode with no file shown: this receiver's files | this computer */
-.bh-files {flex:1;display:flex;gap:10px;min-height:0;font-size:12px;color:var(--t3)}
+.bh-files {flex:1;display:flex;flex-direction:column;gap:6px;min-height:0;font-size:12px;color:var(--t3)}
 .bh-files[hidden] {display:none}
-.bh-fcol {display:flex;flex-direction:column;gap:6px;min-height:0}
-.bh-frx {flex:1 1 60%;min-width:0}
-.bh-fpc {flex:0 1 240px;align-items:flex-start}
-.bh-fh {display:flex;align-items:center;justify-content:space-between;gap:6px}
+.bh-fcols {flex:1;display:flex;gap:10px;min-height:0}
+.bh-fcol {display:flex;flex-direction:column;gap:4px;min-height:0;min-width:0}
+.bh-fcol[hidden] {display:none}
+.bh-farch {flex:1.4 1 0}
+.bh-frx {flex:1 1 0}
+.bh-fbtns {flex-wrap:nowrap;min-width:0;align-items:center}
+.bh-fbtns .btn {display:inline-flex;align-items:center;gap:4px;height:24px;flex:none}
+.bh-fbtns select {flex:1 1 auto;min-width:56px;max-width:170px;height:24px}
+.bh-fcol.tight .bh-fbtns .btn span {display:none}
+.bh-fdrop {flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:right}
+.bh-ftabs {display:none;gap:4px;flex:none}
+.bh-ftabs button {background:none;border:none;border-bottom:2px solid transparent;color:var(--t3);font:inherit;padding:2px 6px;cursor:pointer}
+.bh-ftabs button[aria-selected="true"] {color:var(--t0);border-bottom-color:var(--ac)}
+.bh-files.bh-fnarrow .bh-ftabs {display:flex}
+.bh-files.bh-fnarrow.bh-ft-arch .bh-frx, .bh-files.bh-fnarrow.bh-ft-rx .bh-farch {display:none}
+.bh-files.bh-fnarrow .bh-fh {display:none}
+.bh-ftabs .btn {margin-left:auto;height:22px}
+.bh-fh {display:flex;align-items:center;gap:6px}
+.bh-fh .bh-a-sum + .btn {margin-left:0}
 .bh-fh .sb-sub {margin:0}
-.bh-alist {flex:0 1 auto;max-height:180px}
-.bh-fgone {flex:1 1 100%;display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:6px 8px;border:1px solid var(--warn-t2);border-radius:4px;font-size:12px;color:var(--t1)}
+.bh-alist {flex:1}
+.bh-fgone {flex:none;display:flex;align-items:center;gap:8px;padding:2px 0;border-bottom:1px solid var(--warn-t2);font-size:12px;color:var(--t1);white-space:nowrap}
+.bh-fgone .btn {height:22px;flex:none;display:inline-flex;align-items:center;gap:4px}
+.bh-fgone .bh-x {flex:none}
+.bh-fgone[hidden] {display:none}
+.bh-fgone > span {flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bh-aitem .r {display:flex;gap:8px;align-items:baseline;min-width:0}
+.bh-aitem .r > :first-child {flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bh-aitem .r > .s:last-child {flex:none}
+.bh-aitem:focus-visible {outline:2px solid var(--ac-l);outline-offset:-2px}
+.bh-aitem .w {color:var(--warn-t)}
 .bh-a-sum {font-size:11px;color:var(--t4);margin-left:auto}
-.bh-aitem {padding:5px 8px;cursor:pointer;font-size:12px;border-bottom:1px solid var(--l1);color:var(--t1)}
+.bh-aitem {padding:4px 8px;cursor:pointer;font-size:12px;border-bottom:1px solid var(--l1);color:var(--t1)}
 .bh-aitem.sel {background:var(--ac-d);color:var(--t0)}
 .bh-aitem .s {font-size:10px;color:var(--t4)}
 .bh-aitem.sel .s {color:var(--t2)}
@@ -4261,22 +4290,23 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
             <!-- File mode with no file shown (bhLayout): where a log comes from - this receiver's files
                  (doa_recordings/: exports, Start / Stop sessions; Open / Download / Delete) and this computer
                  (Open, a drop) -->
+            <!-- File mode with no file shown (bhLayout): the lists ARE the window - a line across the top (a file
+                 a Live replay closed, bhGoneRender; this computer: Open, or a drop anywhere on the window or the
+                 map), then this receiver's archived days (protocol 3: the recording's past, the larger list - newest
+                 first) and its files (exports, Start / Stop sessions), side by side, each with its buttons and its
+                 own scroll; narrow: one under the other (.bh-fnarrow) -->
             <div class="bh-files" id="bh-files" hidden>
               <div class="bh-fgone" id="bh-fgone" hidden></div>
-              <div class="bh-fcol bh-frx">
-                <div class="bh-fh"><span class="sb-sub">On this receiver</span>
-                  <button class="btn sm" type="button" title="Refresh the list" onclick="refreshRecordings()"><svg class="ic" aria-hidden="true"><use href="#i-refresh"/></svg></button></div>
-                <div id="rec-list" class="bh-flist"></div>
-                <div class="ctrl-row bh-fbtns">
-                  <button id="rec-replay-btn" class="btn sm" type="button" onclick="replaySelected()" title="Open the selected file here: the graph, the track, bearings, lobes and the heat map of where the transmitter is"><svg class="ic" aria-hidden="true"><use href="#i-replay"/></svg><span>Open</span></button>
-                  <button id="rec-download-btn" class="btn sm" type="button" onclick="downloadSelected()" title="Save the selected file on this computer"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span>Download</span></button>
-                  <button id="rec-delete-btn" class="btn sm danger" type="button" onclick="deleteSelected()" title="Delete the selected file on the receiver"><svg class="ic" aria-hidden="true"><use href="#i-trash"/></svg><span>Delete</span></button>
-                </div>
-                <!-- protocol 3: this receiver's archived recording, a day a file (BRG_ARCH_LIST): Open (all, a VFO,
-                     a part of the day), Download (the .bha), a legacy file of it (BRG_ARCH_EXPORT), Delete -->
-                <div id="bh-farch" hidden>
-                  <div class="bh-fh"><span class="sb-sub" title="What the recording rotated out when it was full: compressed, a day a file (the recording's gear sets their limits)">Archived days</span><span class="bh-a-sum" id="bh-a-sum"></span></div>
-                  <div id="bh-a-list" class="bh-flist bh-alist"></div>
+              <!-- narrow (a desktop window under ~520 px for the lists, not a phone): one list at a time, by tabs -->
+              <div class="bh-ftabs" role="tablist" aria-label="Lists">
+                <button type="button" id="bh-ft-arch" role="tab" aria-selected="true" onclick="bhFTabSet('arch')">Archived days <span class="bh-a-sum" id="bh-ft-an"></span></button>
+                <button type="button" id="bh-ft-rx" role="tab" aria-selected="false" onclick="bhFTabSet('rx')">Files <span class="bh-a-sum" id="bh-ft-rn"></span></button>
+                <button class="btn sm" type="button" title="Refresh the lists" onclick="refreshRecordings(); bhArchAsked = null; bhArchAsk()"><svg class="ic" aria-hidden="true"><use href="#i-refresh"/></svg></button>
+              </div>
+              <div class="bh-fcols">
+                <div class="bh-fcol bh-farch" id="bh-farch" hidden>
+                <div class="bh-fh"><span class="sb-sub" title="What the recording rotated out when it was full: compressed, a day a file (the recording's gear sets their limits)">Archived days</span><span class="bh-a-sum" id="bh-a-sum"></span></div>
+                  <div id="bh-a-list" class="bh-flist bh-alist" role="listbox" aria-label="Archived days" tabindex="0"></div>
                   <div class="ctrl-row bh-fbtns">
                     <select id="bh-a-part" aria-label="Which part" title="Which part of the archived day to open: all of it, one frequency, or a quarter of its time (a big day opens whole only thinned)"></select>
                     <button id="bh-a-open" class="btn sm" type="button" onclick="bhArchOpen()" title="Open the selected archived day here (the part chosen)"><svg class="ic" aria-hidden="true"><use href="#i-replay"/></svg><span>Open</span></button>
@@ -4286,11 +4316,17 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
                   </div>
                   <div class="dr-note" id="bh-a-x"></div>
                 </div>
-              </div>
-              <div class="bh-fcol bh-fpc">
-                <div class="bh-fh"><span class="sb-sub">On this computer</span></div>
-                <button class="btn" type="button" onclick="lrOpenDialog()" title="Open a DoA log file from this computer: the KrakenSDR Android app's (.csv, or .sqlite / .db - pick its -wal file too if there is one) or a file of this receiver's DoA Recording. It is read in this browser - nothing is uploaded"><svg class="ic" aria-hidden="true"><use href="#i-folder"/></svg><span>Open a DoA log…</span></button>
-                <div class="bh-fnote">or drop it on this window or on the map</div>
+                <div class="bh-fcol bh-frx">
+                  <div class="bh-fh"><span class="sb-sub" title="Exports of the recording, Start / Stop sessions, CSV files of archived days (doa_recordings/)">Files on this receiver</span><span class="bh-a-sum" id="bh-r-sum"></span>
+                    <button class="btn sm" type="button" title="Refresh the list" onclick="refreshRecordings()"><svg class="ic" aria-hidden="true"><use href="#i-refresh"/></svg></button></div>
+                  <div id="rec-list" class="bh-flist" role="listbox" aria-label="Files on this receiver" tabindex="0"></div>
+                <div class="ctrl-row bh-fbtns">
+                  <button id="rec-replay-btn" class="btn sm" type="button" onclick="replaySelected()" title="Open the selected file here: the graph, the track, bearings, lobes and the heat map of where the transmitter is"><svg class="ic" aria-hidden="true"><use href="#i-replay"/></svg><span>Open</span></button>
+                  <button id="rec-download-btn" class="btn sm" type="button" onclick="downloadSelected()" title="Save the selected file on this computer"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span>Download</span></button>
+                  <button id="rec-delete-btn" class="btn sm danger" type="button" onclick="deleteSelected()" title="Delete the selected file on the receiver"><svg class="ic" aria-hidden="true"><use href="#i-trash"/></svg><span>Delete</span></button>
+                  <span class="bh-fnote bh-fdrop" title="A DoA log from this computer: Open (at the top of this window), or drop it anywhere on this window or on the map - it is read in this browser, nothing is uploaded">or drop a log from this computer here</span>
+                </div>
+                </div>
               </div>
             </div>
             <div class="bh-top">
@@ -5632,7 +5668,8 @@ function bhGoneRender() {
   const k = G.src && G.src.kind, how = k === 'rx' ? 'Open it again' : k === 'arch' ? 'Open it again' : 'Open…';
   const tip = k === 'rx' || k === 'arch' ? 'Read it from this receiver again' + (G.sel.length ? ' - its selected timeframes with it' : '')
             : 'A file from this computer: choose it again in the Open dialog' + (G.sel.length ? ' - its selected timeframes come back with it' : '');
-  const h = `${icon('warn')}<span><b>${escapeHtml(G.name)}</b> was closed: a replay of the recording opened in Live (one replay at a time)${G.sel.length ? ` - ${G.sel.length === 1 ? 'its timeframe is' : 'its ' + G.sel.length + ' timeframes are'} kept for it` : ''}.</span>` +
+  const txt = `${G.name} was closed: a replay of the recording opened in Live (one replay at a time)${G.sel.length ? ` - ${G.sel.length === 1 ? 'its timeframe is' : 'its ' + G.sel.length + ' timeframes are'} kept for it` : ''}.`;
+  const h = `${icon('warn')}<span title="${escapeHtml(txt)}"><b>${escapeHtml(G.name)}</b> was closed: a replay of the recording opened in Live (one replay at a time)${G.sel.length ? ` - ${G.sel.length === 1 ? 'its timeframe is' : 'its ' + G.sel.length + ' timeframes are'} kept for it` : ''}.</span>` +
             `<button type="button" class="btn sm" onclick="bhGoneOpen()" title="${escapeHtml(tip)}">${icon(k === 'rx' || k === 'arch' ? 'replay' : 'folder')}<span>${how}</span></button>` +
             `<button type="button" class="bh-x" onclick="bhFileGone = null; bhGoneRender()" aria-label="Close" title="Forget it">${icon('close')}</button>`;
   if (el.dataset.html !== h) { el.dataset.html = h; el.innerHTML = h; }
@@ -21443,27 +21480,43 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     if (recSelected && !recFiles.some(f => f.name === recSelected)) recSelected = null;
     const list = $id('rec-list');
     if (!list) return;
+    const sum = $id('bh-r-sum');
+    if (sum) sum.textContent = recFiles.length ? `${recFiles.length} · ${formatBytes(recFiles.reduce((x, f) => x + (f.size || 0), 0))}` : '';
     if (!recFiles.length) {
-      list.innerHTML = '<div style="color:#7f8995;padding:10px;font-size:12px">No recordings yet</div>';
+      list.innerHTML = '<div class="bh-fnote" style="padding:8px">No files yet - Export (Live), a CSV of an archived day or a Start / Stop session puts them here</div>';
       return;
     }
     let html = '';
     recFiles.forEach((f, i) => {
       const sel = (f.name === recSelected);
-      html += '<div onclick="selectRec(' + i + ')" title="' + escapeHtml(f.name) + '" ' +
-              'style="padding:6px 8px;cursor:pointer;font-size:12px;border-bottom:1px solid #333b46;' +
-              (sel ? 'background:#0068bb;color:#fff' : 'color:#dde4ec') + '">' +
-              '<div style="display:flex;justify-content:space-between;gap:8px">' +
-              '<span style="word-break:break-all">' + escapeHtml(f.name) + '</span>' +
-              '<span style="white-space:nowrap;color:' + (sel ? '#dde4ec' : '#9aa6b4') + '">' + formatBytes(f.size) + '</span></div>' +
-              (f.mtime ? '<div style="font-size:10px;color:' + (sel ? '#dde4ec' : '#7f8995') + '">' + escapeHtml(fmtTime(f.mtime)) + '</div>' : '') +
-              '</div>';
+      html += `<div class="bh-aitem${sel ? ' sel' : ''}" role="option" aria-selected="${sel}" tabindex="-1" data-i="${i}" onclick="selectRec(${i})" ondblclick="selectRec(${i}); replaySelected()" title="${escapeHtml(f.name)}">` +
+              `<div class="r"><span>${escapeHtml(f.name)}</span><span class="s">${formatBytes(f.size)}</span></div>` +
+              (f.mtime ? `<div class="s">${escapeHtml(fmtTime(f.mtime))}</div>` : '') + '</div>';
     });
     list.innerHTML = html;
+    const it = list.querySelector('.bh-aitem.sel');
+    if (it && list.contains(document.activeElement)) it.focus({preventScroll: false});
+    if (typeof bhFTabSet === 'function') bhFTabSet(); else if (typeof lrPanelFit === 'function' && bhMode === 'file') lrPanelFit();
   }
   function selectRec(i) {
     recSelected = (recFiles[i] && recFiles[i].name) || null;
     renderRecordings({files: recFiles});
+  }
+  // a list's keys (both of File's lists): up / down / Home / End move the selection (and the focus), Enter
+  // opens, Delete deletes (the page's dialog); the list itself takes the focus by Tab
+  function bhListKeys(e, items, cur, pick, open, del) {
+    const n = items.length;
+    if (!n) return;
+    let k = cur < 0 ? -1 : cur;
+    if (e.key === 'ArrowDown') k = Math.min(n - 1, k + 1);
+    else if (e.key === 'ArrowUp') k = Math.max(0, k - 1);
+    else if (e.key === 'Home') k = 0;
+    else if (e.key === 'End') k = n - 1;
+    else if (e.key === 'Enter' && cur >= 0) { e.preventDefault(); open(); return; }
+    else if (e.key === 'Delete' && cur >= 0) { e.preventDefault(); del(); return; }
+    else return;
+    e.preventDefault();
+    pick(Math.max(0, k));
   }
   function recNoneSelected() { uiAlert({title: 'No recording selected', icon: 'doc', text: 'Select a recording first.'}); }
   async function downloadSelected() {
@@ -21528,17 +21581,25 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     const se = $id('bh-a-sum'); if (se.textContent !== sum) se.textContent = sum;
     const day = f => { const d = new Date((f.day || '') + 'T00:00:00Z'); return isNaN(d) ? f.name : d.toLocaleDateString(undefined, {weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC'}); };
     const h = !bhArch ? '<div class="bh-fnote" style="padding:8px">Asking the receiver…</div>' : !files.length
-      ? `<div class="bh-fnote" style="padding:8px">${A.mb ? 'None yet: the recording archives its oldest data when it is full' : 'Archives are off (the recording\'s gear): its oldest data is deleted when it is full'}</div>`
+      ? `<div class="bh-fnote" style="padding:8px">${A.mb ? 'No archived days yet - the recording moves its oldest data here when it is full' : 'No archived days: archives are off (the gear: Archive limit 0) - when the recording is full its oldest data is deleted'}</div>`
       : files.map(f => {
           const fr = (f.tracks || []).map(t => (+t.mhz).toFixed(4)).join(', ');
           const what = f.ok === false ? `<span class="e">not readable${f.err ? ': ' + escapeHtml(f.err) : ''}</span>`
-            : `${(f.rows | 0).toLocaleString()} rows · ${escapeHtml(fr || '—')} MHz${f.open ? ' · being added to' : ''}${f.ours === false ? ' · another store\'s' : ''}`;
-          return `<div class="bh-aitem${f.name === bhArchSel ? ' sel' : ''}" data-n="${escapeHtml(f.name)}" onclick="bhArchPick(this.dataset.n)" title="${escapeHtml(f.name)}">` +
-                 `<div style="display:flex;justify-content:space-between;gap:8px"><span>${escapeHtml(day(f))}${f.seq && /_\d+\.bha$/.test(f.name) ? ' (' + escapeHtml(f.name) + ')' : ''}</span><span class="s">${formatBytes(f.bytes || 0)}</span></div>` +
-                 `<div class="s">${what}</div></div>`;
+            : `${(f.rows | 0).toLocaleString()} rows · ${escapeHtml(fr || '—')} MHz${f.open ? ' · <span class="w">being added to</span>' : ''}${f.ours === false ? ' · another store\'s' : ''}`;
+          // (each day readable at a glance: the day, its hours, the size; then rows, frequencies, its state)
+          const hrs = f.t0 > 0 && f.t1 > 0 ? ` · ${bhTime(f.t0, false, false)} – ${bhTime(f.t1, false, false)}` : '';
+          return `<div class="bh-aitem${f.name === bhArchSel ? ' sel' : ''}" role="option" aria-selected="${f.name === bhArchSel}" tabindex="-1" data-n="${escapeHtml(f.name)}" onclick="bhArchPick(this.dataset.n)" ondblclick="bhArchPick(this.dataset.n); bhArchOpen()" title="${escapeHtml(f.name)}">` +
+                 `<div class="r"><span><b>${escapeHtml(day(f))}</b>${hrs}${/_\d+\.bha$/.test(f.name) ? ' (' + escapeHtml(f.name) + ')' : ''}</span><span class="s">${formatBytes(f.bytes || 0)}</span></div>` +
+                 `<div class="r"><span class="s">${what}</span></div></div>`;
         }).join('');
     const L = $id('bh-a-list');
-    if (L.dataset.html !== h) { L.dataset.html = h; L.innerHTML = h; }
+    if (L.dataset.html !== h) {
+      const foc = L.contains(document.activeElement);
+      L.dataset.html = h; L.innerHTML = h;
+      const it = L.querySelector('.bh-aitem.sel');
+      if (it && foc) it.focus();
+      bhFTabSet();
+    }
     // the part to open: all, a frequency, a quarter of the day's time
     const f = bhArchFile(), part = $id('bh-a-part');
     const ph = !f ? '<option value="">—</option>' : '<option value="all">All of it</option>' +
@@ -21561,6 +21622,38 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
   }
   let bhArchXName = '';
   function bhArchPick(n) { bhArchSel = n; bhArchRender(); }
+  // narrow: one list at a time (an older receiver: the files only)
+  let bhFTab = 'arch';
+  function bhFTabSet(t) {
+    if (t) bhFTab = t;
+    const F = $id('bh-files');
+    if (!F) return;
+    const tab = bhP3() ? bhFTab : 'rx';
+    F.classList.toggle('bh-ft-arch', tab === 'arch');
+    F.classList.toggle('bh-ft-rx', tab === 'rx');
+    const a = $id('bh-ft-arch'), r = $id('bh-ft-rx');
+    if (a) { a.setAttribute('aria-selected', tab === 'arch'); a.hidden = !bhP3(); }
+    if (r) r.setAttribute('aria-selected', tab === 'rx');
+    const an = $id('bh-ft-an'), rn = $id('bh-ft-rn');
+    if (an) an.textContent = bhArch && bhArch.files ? String(bhArch.files.length) : '';
+    if (rn) rn.textContent = recFiles.length ? String(recFiles.length) : '';
+    if (typeof lrPanelFit === 'function') lrPanelFit();
+  }
+  (() => {
+    const A = $id('bh-a-list'), R = $id('rec-list'), F = $id('bh-files');
+    if (A) A.addEventListener('keydown', e => {
+      const fs = (bhArch && bhArch.files) || [];
+      bhListKeys(e, fs, fs.findIndex(f => f.name === bhArchSel), k => { bhArchSel = fs[k].name; bhArchRender(); const it = A.querySelector('.bh-aitem.sel'); if (it) it.focus(); }, bhArchOpen, bhArchDelete);
+    });
+    if (R) R.addEventListener('keydown', e => {
+      bhListKeys(e, recFiles, recFiles.findIndex(f => f.name === recSelected), k => { selectRec(k); const it = R.querySelector('.bh-aitem.sel'); if (it) it.focus(); }, replaySelected, deleteSelected);
+    });
+    // (narrow - a 1024 px window with the map pane, a phone: the two lists one under the other)
+    // (a column too narrow for its buttons' words: the icons alone, the words in their tips)
+    if (typeof ResizeObserver === 'function') for (const [c, w] of [[$id('bh-farch'), 440], [F && F.querySelector('.bh-frx'), 300]])
+      if (c) new ResizeObserver(() => { const t = c.clientWidth > 0 && c.clientWidth < w; if (c.classList.contains('tight') !== t) c.classList.toggle('tight', t); }).observe(c);
+    if (F && typeof ResizeObserver === 'function') new ResizeObserver(() => { const n = F.clientWidth > 0 && F.clientWidth < 520; if (F.classList.contains('bh-fnarrow') !== n) { F.classList.toggle('bh-fnarrow', n); bhFTabSet(); } }).observe(F);
+  })();
   function bhArchNone() { uiAlert({title: 'No archived day selected', icon: 'doc', text: 'Select an archived day first.'}); }
   // Open: the archive's rows through the export route (arch=), thinned to the replay's cap (max=) as a span of
   // the recording is; a day over the cap says so and offers its parts (a frequency, a quarter of the day)
@@ -21576,7 +21669,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
         text: [{b: f.name + what}, ` holds about ${rows.toLocaleString()} rows - at most ${BH_RP_MAX_ROWS.toLocaleString()} open here, so it opens with every ${Math.ceil(rows / BH_RP_MAX_ROWS)}th row. For all its rows open a part: one frequency or a quarter of the day (Which part), or make a CSV of it.`]});
       if (!ok) return;
     }
-    const name = `${f.name}${what}`;
+    const dl = (() => { const d = new Date((f.day || '') + 'T00:00:00Z'); return isNaN(d) ? f.name : d.toLocaleDateString(undefined, {weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC'}); })();
+    const name = `${dl}${/_\d+\.bha$/.test(f.name) ? ' (' + f.name + ')' : ''} · archived${what}`;
     lrPlay(false);
     const seq = ++lrLoadSeq;
     lrLoadMsg = {busy: `Reading the archived day ${name}…`, mode: 'file'};
@@ -35925,6 +36019,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
   let lrLoadMsg = null, lrLoadName = '';   // loading / its error; the file being read
   let lrTlView = null;   // where the Bearings graph's view was drawn on the timeline [x0, x1] (tests)
   let lrTlSel = [];      // the selected timeframes drawn on the timeline last (tests)
+  let lrFilesNeed = null;   // File's lists: what they need / have / the room above / the growth (tests)
   // where the log being read comes from: null = a file; {kind: 'hist', vfo, track, mhz, t0, t1, now,
   // rows, keepT, play} = the receiver's DoA recording (the Bearings panel's Replay, BEARING HISTORY)
   let lrLoadSrc = null;
@@ -37015,6 +37110,27 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
       }
       extra = Math.round(Math.max(0, extra));
       infoLrMinH = Math.ceil(cur - (plotNow - BH_PLOT_MIN) + (sComp - sNow));   // (the panel at the plot's minimum, compact)
+    }
+    // File mode with no file (the lists are the window): the panel asks for what four rows of each list need,
+    // as far as the room above gives it - the rule a loaded replay follows (W10: nothing covered - the
+    // waterfall gives down to 100 px, the rest of the card nothing); narrow: the lists one under the other
+    if (lists && !phone && bhReady && p.style.display !== 'none') {
+      const F = $id('bh-files'), sc = $id('fp') && $id('fp').parentElement;
+      const scH = sc ? sc.clientHeight + infoLrExtra : 0;
+      const wfEl = [$id('wf-container'), $id('swp-wf-box')].find(e => e && e.offsetParent);
+      const grid = $id('indep-grid'), gridOn = !wfEl && grid && grid.offsetParent;
+      const rest = wfEl ? [...sc.children].filter(e => e !== wfEl && e.offsetParent && getComputedStyle(e).position !== 'absolute').reduce((n, e) => n + e.offsetHeight, 0) : 0;
+      const spare = Math.max(0, wfEl ? scH - rest - 100 : gridOn && typeof panesNeedH === 'function' ? grid.clientHeight + infoLrExtra - panesNeedH() : 0);
+      // (each shown list: four of its rows (or all it has, at least one) against its height now)
+      const lack = L => {
+        if (!L || !L.offsetParent) return -Infinity;
+        const it = L.querySelector('.bh-aitem'), rows = Math.max(1, Math.min(4, L.querySelectorAll('.bh-aitem').length));
+        return rows * (it ? it.offsetHeight : 38) + 2 - L.clientHeight;
+      };
+      const d = Math.max(lack($id('bh-a-list')), lack($id('rec-list')));
+      const want = Number.isFinite(d) ? infoLrExtra + d : 0;
+      extra = Math.round(Math.max(0, Math.min(want, spare)));
+      lrFilesNeed = {lack: Number.isFinite(d) ? Math.round(d) : null, want: Math.round(want), spare: Math.round(spare), extra};
     }
     const mb = $id('lr-more');
     if (mb) {
