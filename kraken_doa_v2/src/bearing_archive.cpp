@@ -257,7 +257,7 @@ bool get_matrix(R& r, size_t n, std::vector<std::vector<uint8_t>*> out) {
 
 // the block: a header (table, version, rows), the columns, deflated (ZLEVEL;
 // BH_ZLEVEL overrides it for the measurements)
-constexpr int ZLEVEL = 9;
+constexpr int ZLEVEL = 6;   // (9: ~7 % smaller, 13x the CPU on real spectra - measured: bearing-history.md, the study)
 std::string seal(int tbl, size_t n, W& body) {
     W h;
     h.u8(tbl);

@@ -314,6 +314,15 @@ struct Db {
             db = nullptr;
             return false;
         }
+        // an OLDER program must not use a format-3 store: its open() sets the
+        // format it knows (INSERT OR IGNORE '2', or UPDATE to '2' from '1') - this
+        // trigger fails that statement, its whole schema step fails and it closes
+        // the file before it reads, writes or trims anything (its status: "cannot
+        // open bearing_history.sqlite"). A later format drops the trigger.
+        exec("CREATE TRIGGER IF NOT EXISTS format3_only_i BEFORE INSERT ON meta WHEN NEW.key = 'format' AND NEW.value <> '3'"
+             " BEGIN SELECT RAISE(ABORT, 'bearing_history.sqlite is of format 3: a newer kraken_doa made it'); END;"
+             "CREATE TRIGGER IF NOT EXISTS format3_only_u BEFORE UPDATE ON meta WHEN NEW.key = 'format' AND NEW.value <> '3'"
+             " BEGIN SELECT RAISE(ABORT, 'bearing_history.sqlite is of format 3: a newer kraken_doa made it'); END;");
         const std::string since = "INSERT OR IGNORE INTO meta(key, value) VALUES('recs_since', '" + std::to_string(now_ms() / 1000) + "')";
         exec(since.c_str());
         sqlite3_prepare_v2(db, "INSERT OR REPLACE INTO secs(t, track, nf, snr, sq, conf, pk, flags, lat, lon, hdg, spd, sig, lobe, k, hg, hc, hf, hb)"
@@ -1455,8 +1464,10 @@ struct Worker {
                 bx = &bxr;
                 return true;
             };
-            live_secs(tr, t0, t1, true, take);
-            if (seen <= 50000) arch_each<arch::SecRow>(arch::T_SECS, tr, t0, t1, arch::decode_secs, take);
+            // in time order as far as it goes: the archives (older) first, then the
+            // store - the 50,000 seconds looked at are the oldest of the row, as before
+            arch_each<arch::SecRow>(arch::T_SECS, tr, t0, t1, arch::decode_secs, take);
+            if (seen <= 50000) live_secs(tr, t0, t1, true, take);
             if (bx) {
                 found = true;
                 const arch::SecRow& x = *bx;
@@ -2577,11 +2588,18 @@ void arch_main() {
             return ec ? -1 : static_cast<int64_t>(sp.available);
         };
         p.drop = [](const rot::Unit& u, int64_t seq, std::string* e) {
-            bool ok = false;
-            std::string err;
-            if (!on_worker([&] { ok = g_worker && g_worker->drop(u, seq, false, &err); })) err = "the receiver is stopping";
-            *e = err;
-            return ok;
+            // (the result in a shared state: a job still queued when the receiver stops may run after this returned)
+            struct R {
+                bool ok = false;
+                std::string err;
+            };
+            auto r = std::make_shared<R>();
+            if (!on_worker([r, u, seq] { r->ok = g_worker && g_worker->drop(u, seq, false, &r->err); })) {
+                *e = "the receiver is stopping";
+                return false;
+            }
+            *e = r->err;
+            return r->ok;
         };
         p.remove_file = [dir](const std::string& name) {
             std::error_code ec;
@@ -3271,8 +3289,9 @@ void delete_history(int vfo) {
     // on the archive thread (never while a rotation reads these rows): the store's
     // part on the worker, then this store's archives
     arch_post([vfo] {
-        std::vector<int64_t> trs;
-        on_worker([vfo, &trs] {
+        auto trsp = std::make_shared<std::vector<int64_t>>();
+        if (!on_worker([vfo, trsp] {
+            std::vector<int64_t>& trs = *trsp;
             Worker* w = g_worker;
             if (!w || !w->db.db || playback::active()) return;
             {
@@ -3298,7 +3317,9 @@ void delete_history(int vfo) {
             }
             w->db.exec("COMMIT");
             w->stats();
-        });
+        }))
+            return;   // (stopping)
+        const std::vector<int64_t> trs = *trsp;
         if (trs.empty()) return;
         int n = 0;
         for (const auto& fi : our_files()) {
