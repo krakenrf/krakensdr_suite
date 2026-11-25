@@ -474,6 +474,13 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .bh-fpc {flex:0 1 240px;align-items:flex-start}
 .bh-fh {display:flex;align-items:center;justify-content:space-between;gap:6px}
 .bh-fh .sb-sub {margin:0}
+.bh-alist {flex:0 1 auto;max-height:180px}
+.bh-fgone {flex:1 1 100%;display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:6px 8px;border:1px solid var(--warn-t2);border-radius:4px;font-size:12px;color:var(--t1)}
+.bh-a-sum {font-size:11px;color:var(--t4);margin-left:auto}
+.bh-aitem {padding:5px 8px;cursor:pointer;font-size:12px;border-bottom:1px solid var(--l1);color:var(--t1)}
+.bh-aitem.sel {background:var(--ac-d);color:var(--t0)}
+.bh-aitem .s {font-size:10px;color:var(--t4)}
+.bh-aitem.sel .s {color:var(--t2)}
 .bh-flist {flex:1;min-height:60px;overflow-y:auto;border:1px solid var(--l1);border-radius:4px;background:var(--s3)}
 .bh-fbtns {display:flex;gap:6px}
 .bh-fnote {color:var(--t4)}
@@ -3485,10 +3492,10 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
         <!-- every mode: the rate this browser's connection receives at (NETWORK RATE, netTick) -->
         <div class="kv" id="net-rate-row" title="How fast this browser's connection to the receiver brings data - spectrum, waterfall, sweep data, audio, decoder output, map points, status - averaged over the last 5 seconds - in sweep mode, with sweeps of 2 seconds or more, over whole sweeps instead: from one completed sweep to another (a sweep's data comes in one burst), up to the last 15 seconds or more (KB/s = 1000 bytes a second). Not in it: the page and its files, map tiles (they come from the tile servers). This browser only - each tab its own"><span>Data rate</span><span id="net-rate">-</span></div>
         <div class="ctrl-row coh-only">
-          <label>DoA angles<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Unit Circle: 0&deg; at the top = the ANT0 direction, increasing counter-clockwise (90&deg; left, 180&deg; bottom, 270&deg; right; array elements run clockwise from ANT0). Compass: 0&deg;=North (top), clockwise, with N/E/S/W markers - point ANT0 north for true bearings.</span></span></label>
+          <label>DoA angles<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Unit Circle: 0&deg; at the top = the ANT0 direction, increasing counter-clockwise (90&deg; left, 180&deg; bottom, 270&deg; right; array elements run clockwise from ANT0). From north: the dial labelled as bearings from north - 0&deg; (N) at the top, clockwise, N / E / S / W marked; the angles are the array's own turned by the station's heading (with no heading the array's front is taken as north). It is a way of labelling the dial, not the compass sensor.</span></span></label>
           <select id="doa-convention" onchange="setDoaConvention(this.value)" style="flex:1">
             <option value="unit">Unit Circle</option>
-            <option value="compass" selected>Compass (N/E/S/W)</option>
+            <option value="compass" selected>From north (N E S W)</option>
           </select>
         </div>
       </div>
@@ -4128,8 +4135,22 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
                 <input type="number" id="dr-int" min="0.001" max="60" step="0.001" style="width:62px" aria-label="Row interval" title="1 ms - 60 s" onkeydown="if(event.key==='Enter')this.blur()" onchange="drSetInterval(this.value)">
                 <span class="u">s</span>
               </div>
-              <!-- (stage 2: the archives' limits beside the size limit - BRG_ARCH_MB / BRG_ARCH_DAYS) -->
-              <div id="dr-arch" hidden></div>
+              <!-- protocol 3: the archives - what they hold, their limits (BRG_ARCH_MB / BRG_ARCH_DAYS), a rotation,
+                   the grace after a limit change, errors (drArchRender) -->
+              <div id="dr-arch" hidden>
+                <div class="kv"><span>Archives</span><span id="dr-a-held">&mdash;</span></div>
+                <div class="ctrl-row">
+                  <label title="The archives' size limit: past it the oldest archived days are deleted. 0 = no archives: when the recording is full its oldest data is deleted, not archived">Archive limit</label>
+                  <input type="number" id="dr-a-mb" min="0" max="1000000" step="10" style="width:70px" aria-label="Archive size limit" title="0 (no archives) or 20 - 1000000 MB" onkeydown="if(event.key==='Enter')this.blur()" onchange="drArchSet('MB', this)">
+                  <span class="u">MB</span>
+                </div>
+                <div class="ctrl-row">
+                  <label title="Keep the archives of the newest N days recorded (counted by the days that have data, newest first - no clock involved); 0 = no day limit">Keep</label>
+                  <input type="number" id="dr-a-days" min="0" max="36500" step="1" style="width:70px" aria-label="Archive days" title="0 (no day limit) or 1 - 36500 days recorded" onkeydown="if(event.key==='Enter')this.blur()" onchange="drArchSet('DAYS', this)">
+                  <span class="u">days</span>
+                </div>
+                <div class="dr-note" id="dr-a-note"></div>
+              </div>
               <div class="dr-note" id="dr-log"></div>
               <div class="bh-box" id="bh-store"></div>
             </div>
@@ -4241,12 +4262,25 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
                  (doa_recordings/: exports, Start / Stop sessions; Open / Download / Delete) and this computer
                  (Open, a drop) -->
             <div class="bh-files" id="bh-files" hidden>
+              <div class="bh-fgone" id="bh-fgone" hidden></div>
               <div class="bh-fcol bh-frx">
                 <div class="bh-fh"><span class="sb-sub">On this receiver</span>
                   <button class="btn sm" type="button" title="Refresh the list" onclick="refreshRecordings()"><svg class="ic" aria-hidden="true"><use href="#i-refresh"/></svg></button></div>
                 <div id="rec-list" class="bh-flist"></div>
-                <!-- (stage 2: this receiver's archived recordings - BRG_ARCH_LIST - under its files) -->
-                <div id="bh-farch" hidden></div>
+                <!-- protocol 3: this receiver's archived recording, a day a file (BRG_ARCH_LIST): Open (all, a VFO,
+                     a part of the day), Download (the .bha), a legacy file of it (BRG_ARCH_EXPORT), Delete -->
+                <div id="bh-farch" hidden>
+                  <div class="bh-fh"><span class="sb-sub" title="What the recording rotated out when it was full: compressed, a day a file (the recording's gear sets their limits)">Archived days</span><span class="bh-a-sum" id="bh-a-sum"></span></div>
+                  <div id="bh-a-list" class="bh-flist bh-alist"></div>
+                  <div class="ctrl-row bh-fbtns">
+                    <select id="bh-a-part" aria-label="Which part" title="Which part of the archived day to open: all of it, one frequency, or a quarter of its time (a big day opens whole only thinned)"></select>
+                    <button id="bh-a-open" class="btn sm" type="button" onclick="bhArchOpen()" title="Open the selected archived day here (the part chosen)"><svg class="ic" aria-hidden="true"><use href="#i-replay"/></svg><span>Open</span></button>
+                    <button id="bh-a-dl" class="btn sm" type="button" onclick="bhArchDownload()" title="Save the archive file (.bha) on this computer: an SQLite file of compressed blocks - tools/bh_archive.py (in kraken_doa_v2) turns it into a CSV / SQLite DoA log without this program. Or make a legacy file of it here (CSV)"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span>.bha</span></button>
+                    <button id="bh-a-csv" class="btn sm" type="button" onclick="bhArchExport()" title="Make a legacy CSV DoA log of the selected archived day on the receiver (it then appears among the files above: Open, Download, Delete)"><svg class="ic" aria-hidden="true"><use href="#i-doc"/></svg><span>CSV</span></button>
+                    <button id="bh-a-del" class="btn sm danger" type="button" onclick="bhArchDelete()" title="Delete the selected archived day on the receiver"><svg class="ic" aria-hidden="true"><use href="#i-trash"/></svg><span>Delete</span></button>
+                  </div>
+                  <div class="dr-note" id="bh-a-x"></div>
+                </div>
                 <div class="ctrl-row bh-fbtns">
                   <button id="rec-replay-btn" class="btn sm" type="button" onclick="replaySelected()" title="Open the selected file here: the graph, the track, bearings, lobes and the heat map of where the transmitter is"><svg class="ic" aria-hidden="true"><use href="#i-replay"/></svg><span>Open</span></button>
                   <button id="rec-download-btn" class="btn sm" type="button" onclick="downloadSelected()" title="Save the selected file on this computer"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span>Download</span></button>
@@ -5584,6 +5618,45 @@ function lrModeOf(L) { return L && L.src && L.src.kind === 'hist' ? 'live' : 'fi
 // timeframe removes it); bhSelDrag: a selection being dragged {src: 'g' | 'tl', id, a, b, moved,
 // tap}; bhSelR: a right press waiting to see if it moves {src, id, x, y}; bhSelKey: Ctrl / Cmd held
 let bhSelLive = [], bhSelMode = false, bhSelDrag = null, bhSelR = null, bhSelKey = false;
+let bhFileGone = null;   // a file a Live replay closed {name, src, sel, at} - File says so and opens it again (bhGoneRender)
+let bhArchAsked = null;   // (File's lists: the archive list asked for this arch.ver - again whenever it changes)
+// File's notice of a file a Live replay closed: which, why, a press to open it again (this receiver's file or
+// archived day: fetched again; a file from this computer: the Open dialog - the browser can't read it again
+// by itself); its selection comes back with it
+function bhGoneRender() {
+  const el = $id('bh-fgone');
+  if (!el) return;
+  const G = bhFileGone, show = !!G && bhMode === 'file' && !$id('bh-files').hidden;
+  el.hidden = !show;
+  if (!show) return;
+  const k = G.src && G.src.kind, how = k === 'rx' ? 'Open it again' : k === 'arch' ? 'Open it again' : 'Open…';
+  const tip = k === 'rx' || k === 'arch' ? 'Read it from this receiver again' + (G.sel.length ? ' - its selected timeframes with it' : '')
+            : 'A file from this computer: choose it again in the Open dialog' + (G.sel.length ? ' - its selected timeframes come back with it' : '');
+  const h = `${icon('warn')}<span><b>${escapeHtml(G.name)}</b> was closed: a replay of the recording opened in Live (one replay at a time)${G.sel.length ? ` - ${G.sel.length === 1 ? 'its timeframe is' : 'its ' + G.sel.length + ' timeframes are'} kept for it` : ''}.</span>` +
+            `<button type="button" class="btn sm" onclick="bhGoneOpen()" title="${escapeHtml(tip)}">${icon(k === 'rx' || k === 'arch' ? 'replay' : 'folder')}<span>${how}</span></button>` +
+            `<button type="button" class="bh-x" onclick="bhFileGone = null; bhGoneRender()" aria-label="Close" title="Forget it">${icon('close')}</button>`;
+  if (el.dataset.html !== h) { el.dataset.html = h; el.innerHTML = h; }
+}
+function bhGoneOpen() {
+  const G = bhFileGone;
+  if (!G) return;
+  const k = G.src && G.src.kind;
+  if (k === 'rx') { recSelected = G.src.name; replaySelected(); }
+  else if (k === 'arch') {
+    bhArchSel = G.src.name;
+    bhArchRender();
+    const p = $id('bh-a-part');
+    if (p && [...p.options].some(o => o.value === G.src.part)) p.value = G.src.part;
+    bhArchOpen();
+  } else lrOpenDialog();
+}
+function bhArchAsk() {
+  if (!bhP3() || !bhStatus.arch) return;
+  const ver = bhStatus.arch.ver;
+  if (bhArchAsked === ver && bhArch) return;
+  bhArchAsked = ver;
+  send('BRG_ARCH_LIST');
+}
 // the px the panel under the waterfall grew by for the replay's controls (lrPanelFit; the
 // panel's resize keeps the user's own height without it); the Bearings graph's view of a
 // replay ({a1, span}: its timeline's ms, lr.a's units; null = the whole replay) and whether
@@ -12768,6 +12841,7 @@ function connect() {
           else if(msg.voice2text) { v2tOnMessage(msg.voice2text); }
           else if(msg.brg_hist) { bhOnStatus(msg.brg_hist); }
           else if(msg.brg_hist_at) { bhOnAt(msg.brg_hist_at); }
+          else if(msg.brg_arch) { bhArchOnList(msg.brg_arch); }
           else if(msg.decimator_added) {
             requestDecimatorInfo(); // Refresh the list
             resetAudioWorklet(); // Reset audio worklet to clear buffers
@@ -21432,12 +21506,125 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
       const resp = await fetch('recordings/' + encodeURIComponent(name),
                                { cache: 'no-store', headers: token ? { 'X-Kraken-Token': token } : {} });
       if (!resp.ok) { uiAlert({title: 'Could not load the recording', kind: 'error', text: [{b: name}, ': HTTP ' + resp.status]}); return; }
-      lrLoadBuffer(name, await resp.arrayBuffer(), null);
+      lrLoadBuffer(name, await resp.arrayBuffer(), null, {kind: 'rx', name});
     } catch (e) {
       uiAlert({title: 'Could not load the recording', kind: 'error', text: [{b: name}, ': ' + (e && e.message ? e.message : e)]});
     } finally {
       if (btn) { btn.disabled = false; btn.innerHTML = label; }
     }
+  }
+  // --- the archived days (protocol 3) ---
+  let bhArch = null, bhArchSel = null;   // the newest BRG_ARCH_LIST answer; the selected file's name
+  function bhArchOnList(m) { bhArch = m; if (bhArchSel && !(m.files || []).some(f => f.name === bhArchSel)) bhArchSel = null; bhArchRender(); }
+  function bhArchFile() { return bhArch && bhArchSel ? (bhArch.files || []).find(f => f.name === bhArchSel) || null : null; }
+  function bhArchRender() {
+    const box = $id('bh-farch');
+    if (!box) return;
+    const on = bhP3();
+    box.hidden = !on;
+    if (!on) return;
+    const files = (bhArch && bhArch.files) || [], A = bhStatus.arch || {};
+    const sum = files.length ? `${files.length} · ${formatBytes(files.reduce((x, f) => x + (f.bytes || 0), 0))}` : '';
+    const se = $id('bh-a-sum'); if (se.textContent !== sum) se.textContent = sum;
+    const day = f => { const d = new Date((f.day || '') + 'T00:00:00Z'); return isNaN(d) ? f.name : d.toLocaleDateString(undefined, {weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC'}); };
+    const h = !bhArch ? '<div class="bh-fnote" style="padding:8px">Asking the receiver…</div>' : !files.length
+      ? `<div class="bh-fnote" style="padding:8px">${A.mb ? 'None yet: the recording archives its oldest data when it is full' : 'Archives are off (the recording\'s gear): its oldest data is deleted when it is full'}</div>`
+      : files.map(f => {
+          const fr = (f.tracks || []).map(t => (+t.mhz).toFixed(4)).join(', ');
+          const what = f.ok === false ? `<span class="e">not readable${f.err ? ': ' + escapeHtml(f.err) : ''}</span>`
+            : `${(f.rows | 0).toLocaleString()} rows · ${escapeHtml(fr || '—')} MHz${f.open ? ' · being added to' : ''}${f.ours === false ? ' · another store\'s' : ''}`;
+          return `<div class="bh-aitem${f.name === bhArchSel ? ' sel' : ''}" data-n="${escapeHtml(f.name)}" onclick="bhArchPick(this.dataset.n)" title="${escapeHtml(f.name)}">` +
+                 `<div style="display:flex;justify-content:space-between;gap:8px"><span>${escapeHtml(day(f))}${f.seq && /_\d+\.bha$/.test(f.name) ? ' (' + escapeHtml(f.name) + ')' : ''}</span><span class="s">${formatBytes(f.bytes || 0)}</span></div>` +
+                 `<div class="s">${what}</div></div>`;
+        }).join('');
+    const L = $id('bh-a-list');
+    if (L.dataset.html !== h) { L.dataset.html = h; L.innerHTML = h; }
+    // the part to open: all, a frequency, a quarter of the day's time
+    const f = bhArchFile(), part = $id('bh-a-part');
+    const ph = !f ? '<option value="">—</option>' : '<option value="all">All of it</option>' +
+      (f.tracks || []).map(t => `<option value="t:${t.track}">${(+t.mhz).toFixed(4)} MHz · ${(t.rows | 0).toLocaleString()} rows</option>`).join('') +
+      [0, 1, 2, 3].map(q => { const a = f.t0 + (f.t1 - f.t0) * q / 4, b = f.t0 + (f.t1 - f.t0) * (q + 1) / 4; return `<option value="q:${q}">${bhTime(a, false, false)} – ${bhTime(b, false, false)}</option>`; }).join('');
+    if (part.dataset.html !== ph) { const was = part.value; part.dataset.html = ph; part.innerHTML = ph; if ([...part.options].some(o => o.value === was)) part.value = was; }
+    const busyW = !!(f && f.open && A.busy === 'rotating');
+    $id('bh-a-open').disabled = !f || f.ok === false;
+    $id('bh-a-dl').disabled = !f;
+    $id('bh-a-csv').disabled = !f || f.ok === false || !!(bhStatus.export && bhStatus.export.state === 'running');
+    const del = $id('bh-a-del');
+    del.disabled = !f || busyW;
+    const dt = busyW ? 'The recording is writing into this archive now (a rotation runs): it can be deleted when that is done' : 'Delete the selected archived day on the receiver';
+    if (tipText(del) !== dt) del.title = dt;
+    // a legacy file being made of an archive: its progress here too (the Export popover is Live's)
+    const X = bhStatus.export, xh = X && X.state === 'running' ? `Making ${escapeHtml(X.name || '')}: ${Math.round(+X.pct || 0)} %` :
+      X && X.state === 'done' && bhArchXName && X.name === bhArchXName ? `${icon('ok')} ${escapeHtml(X.name)} is among the files above` :
+      X && X.state === 'error' && bhArchXName ? `<span class="e">${escapeHtml(X.err || 'failed')}</span>` : '';
+    const xe = $id('bh-a-x'); if (xe.dataset.html !== xh) { xe.dataset.html = xh; xe.innerHTML = xh; }
+  }
+  let bhArchXName = '';
+  function bhArchPick(n) { bhArchSel = n; bhArchRender(); }
+  function bhArchNone() { uiAlert({title: 'No archived day selected', icon: 'doc', text: 'Select an archived day first.'}); }
+  // Open: the archive's rows through the export route (arch=), thinned to the replay's cap (max=) as a span of
+  // the recording is; a day over the cap says so and offers its parts (a frequency, a quarter of the day)
+  async function bhArchOpen() {
+    const f = bhArchFile();
+    if (!f) { bhArchNone(); return; }
+    const pv = $id('bh-a-part').value || 'all';
+    let t0 = 0, t1 = 4102444800, track = -1, rows = f.rows | 0, what = '';
+    if (pv.startsWith('t:')) { track = +pv.slice(2); const T = (f.tracks || []).find(t => t.track === track); rows = T ? T.rows | 0 : rows; what = T ? ` ${(+T.mhz).toFixed(4)} MHz` : ''; }
+    else if (pv.startsWith('q:')) { const q = +pv.slice(2); t0 = Math.floor(f.t0 + (f.t1 - f.t0) * q / 4); t1 = Math.ceil(f.t0 + (f.t1 - f.t0) * (q + 1) / 4); rows = Math.ceil(rows / 4); what = ` ${bhTime(t0, false, false)}–${bhTime(t1, false, false)}`; }
+    if (rows > BH_RP_MAX_ROWS * 1.1) {
+      const ok = await uiConfirm({title: 'A big archived day', icon: 'doc', ok: 'Open thinned',
+        text: [{b: f.name + what}, ` holds about ${rows.toLocaleString()} rows - at most ${BH_RP_MAX_ROWS.toLocaleString()} open here, so it opens with every ${Math.ceil(rows / BH_RP_MAX_ROWS)}th row. For all its rows open a part: one frequency or a quarter of the day (Which part), or make a CSV of it.`]});
+      if (!ok) return;
+    }
+    const name = `${f.name}${what}`;
+    lrPlay(false);
+    const seq = ++lrLoadSeq;
+    lrLoadMsg = {busy: `Reading the archived day ${name}…`, mode: 'file'};
+    bhSetMode('file', true);
+    lrToggle(true);
+    try {
+      const resp = await fetch(`bearing_history/export?t0=${t0}&t1=${t1}&track=${track}&fmt=sqlite&max=${BH_RP_MAX_ROWS}&arch=${encodeURIComponent(f.name)}`,
+                               {cache: 'no-store', headers: bhExportHeaders()});
+      if (seq !== lrLoadSeq) return;
+      if (!resp.ok) { lrOpenFail(`${name}: ${bhExportWhy(resp.status, await resp.text().catch(() => ''))}`); return; }
+      const every = +resp.headers.get('X-Kraken-Every') || 1, n = +resp.headers.get('X-Kraken-Rows') || 0;
+      const buf = await resp.arrayBuffer();
+      if (seq !== lrLoadSeq) return;
+      lrLoadBuffer(name, buf, null, {kind: 'arch', name: f.name, part: pv, every, rows: n, t0: f.t0, t1: f.t1});
+    } catch (e) {
+      if (seq === lrLoadSeq) lrOpenFail(`${name}: ${e && e.message ? e.message : e}`);
+    }
+  }
+  async function bhArchDownload() {
+    const f = bhArchFile();
+    if (!f) { bhArchNone(); return; }
+    try {
+      const token = storedToken();
+      const resp = await fetch('bearing_archive/' + encodeURIComponent(f.name), {cache: 'no-store', headers: token ? {'X-Kraken-Token': token} : {}});
+      if (!resp.ok) { uiAlert({title: 'Download failed', kind: 'error', text: [{b: f.name}, ': HTTP ' + resp.status]}); return; }
+      const url = URL.createObjectURL(await resp.blob()), a = document.createElement('a');
+      a.href = url; a.download = f.name;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 30000);
+    } catch (e) {
+      uiAlert({title: 'Download failed', kind: 'error', text: [{b: f.name}, ': ' + (e && e.message ? e.message : e)]});
+    }
+  }
+  function bhArchExport() {
+    const f = bhArchFile();
+    if (!f) { bhArchNone(); return; }
+    bhArchXName = f.name.replace(/\.bha$/, '') + '.csv';
+    if (recFiles.some(r => r.name === bhArchXName)) bhArchXName = f.name.replace(/\.bha$/, '') + '_' + Date.now() % 100000 + '.csv';
+    send(`BRG_ARCH_EXPORT:${f.name}:csv:${bhArchXName}`);
+  }
+  function bhArchDelete() {
+    const f = bhArchFile();
+    if (!f) { bhArchNone(); return; }
+    uiConfirm({title: 'Delete archived day', icon: 'trash', ok: 'Delete', danger: true,
+               text: ['Delete the archived day ', {b: f.name}, ` (${formatBytes(f.bytes || 0)}, ${(f.rows | 0).toLocaleString()} rows) on the receiver? This cannot be undone.`]}).then(yes => {
+      if (!yes || !bhArchFile() || bhArchFile().name !== f.name) return;
+      send('BRG_ARCH_DELETE:' + f.name);
+    });
   }
   function deleteSelected() {
     if (!recSelected) { recNoneSelected(); return; }
@@ -21536,9 +21723,53 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
       if (X.err && X.state !== 'error') xh += `<span class="e">${escapeHtml(X.err)}</span>`;
     }
     set('dr-x-state', xh);
+    drArchRender(force);
     const xb = $id('dr-x-btn');
     if (xb) xb.disabled = !!(X && X.state === 'running');
     if (typeof bhRecLine === 'function') bhRecLine();
+  }
+  // the archives (protocol 3, brg_hist.arch): held - bytes of the limit, files, the oldest day kept; a rotation
+  // or a deletion running; the grace after a limit change (until when nothing is deleted); the last error;
+  // the answer to the newest BRG_ARCH_ command (refusals come there)
+  function drArchText(A) {
+    const out = {held: '', notes: []};
+    if (!A) return out;
+    const day = t => t > 0 ? new Date((t - bhClockOff) * 1000).toLocaleDateString(undefined, {day: 'numeric', month: 'short', year: 'numeric'}) : '';
+    out.held = !A.mb ? 'off' : `${drMb(A.bytes || 0)} of ${A.mb} MB · ${(A.files | 0)} file${A.files === 1 ? '' : 's'}` + (A.oldest > 0 ? ' · since ' + day(A.oldest) : '');
+    // (errors first: they mean data is being lost - "the disk is full: the oldest recording was deleted, not archived")
+    if (A.err) out.notes.push(['e', A.err]);
+    if (A.last && A.last.ok === false && A.last.msg) out.notes.push(['e', (A.last.cmd ? A.last.cmd.replace(/^BRG_ARCH_/, '').toLowerCase() + ': ' : '') + A.last.msg]);
+    if (A.busy) out.notes.push(['', `${A.busy === 'rotating' ? 'Archiving the oldest data' : 'Deleting old archives'}… ${Math.round(+A.pct || 0)} %`]);
+    if (A.grace > 0 && A.grace > bhNow()) out.notes.push(['w', `A limit changed: nothing is deleted before ${bhTime(A.grace, false, false)} - then what is over the limits goes (the oldest first)`]);
+    if (!A.mb) out.notes.push(['', 'No archives: when the recording is full, its oldest data is deleted.']);
+    return out;
+  }
+  function drArchRender(force) {
+    const box = $id('dr-arch');
+    if (!box) return;
+    const A = bhP3() && bhStatus.arch ? bhStatus.arch : null;
+    box.hidden = !A;
+    if (!A) return;
+    const T = drArchText(A), set = (id, h) => { const e = $id(id); if (e && e.dataset.html !== h) { e.dataset.html = h; e.innerHTML = h; } };
+    set('dr-a-held', escapeHtml(T.held));
+    set('dr-a-note', T.notes.map(([c, t]) => `<div${c ? ` class="${c}"` : ''}>${c === 'e' ? icon('warn') + ' ' : ''}${escapeHtml(t)}</div>`).join(''));
+    for (const [id, v] of [['dr-a-mb', A.mb], ['dr-a-days', A.days]]) {
+      const e = $id(id);
+      if (e && (force || document.activeElement !== e) && +e.value !== +v) e.value = v;
+    }
+    // (a new archive list - ask for it while File mode's list is shown)
+    if (bhMode === 'file' && !$id('bh-files').hidden) bhArchAsk();
+    if (typeof bhArchRender === 'function') bhArchRender();
+  }
+  function drArchSet(kind, el) {
+    const v = Math.round(+el.value);
+    const lo = kind === 'MB' ? 20 : 1, hi = kind === 'MB' ? 1000000 : 36500;
+    if (!Number.isFinite(v) || v < 0 || (v > 0 && v < lo) || v > hi) {
+      uiAlert({title: kind === 'MB' ? 'Archive limit' : 'Archive days', icon: 'doc', text: kind === 'MB' ? '0 (no archives) or 20 - 1000000 MB.' : '0 (no day limit) or 1 - 36500 days.'});
+      drRender(true);
+      return;
+    }
+    send(`BRG_ARCH_${kind}:${v}`);
   }
   // Export: the span chosen (the Bearings graph's, or the last N s - the receiver's clock) of every
   // VFO or one track, in the format chosen, to a new file (named from the span when left empty)
@@ -35430,6 +35661,82 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
       const [nw, se] = g.box();
       return {n: g.n, nw, se, c: g.centre(), half: g.half, rot: g.north(), cell: g.cell, data: g.raster(NATS)};
     }
+    // ---- the place rule (t_placeprops.js cuts it out between this line and its end) ----
+    // Which selected rows stood at one place (the review of 6901ca1, finding 1: a 30 m grid anchored at the first
+    // row split a station with 3 m of GPS noise into four places). Single-linkage groups: two rows are linked
+    // when their positions are at most LR_PLACE_LINK m apart; a group is a PLACE when it has at least
+    // LR_PLACE_MIN rows and none of them is more than LR_PLACE_R m from the group's centre. Properties, for any
+    // rows (a randomized test on these functions checks them, with mutants):
+    //  (a) rows all within LR_PLACE_LINK m of one another (and at least LR_PLACE_MIN of them) are one place -
+    //      wherever they are, however turned (distances only: no grid, nothing anchored to a row);
+    //  (b) the places do not depend on the order of the rows (nor so on how the selection is cut into
+    //      timeframes: the same rows, the same places);
+    //  (c) every row is in at most one place;
+    //  (d) two stations whose rows are more than LR_PLACE_LINK m apart are two places;
+    //  (e) a slow drift across tens of metres (a group wider than LR_PLACE_R m around its centre) is no place:
+    //      its rows are what they are - driving rows go to the gate, slow ones are left out ("slower than 7
+    //      km/h"); a lone row or a pair LR_PLACE_LINK m away from the rest (a GPS outlier) is no place either;
+    //  (f) (lrHeat) a row of a place goes into its record only, never into the gate as well, whatever speed
+    //      its position noise gives it.
+    // The numbers: a stationary GPS receiver's fixes scatter by a few metres (95 % within ~5-10 m, so pairs within
+    // ~20 m); LR_PLACE_LINK 20 m keeps a station's noise together, LR_PLACE_R 30 m is the engine's own place
+    // (the gate's 15-60 m windows) - a drift wider than that is not one view.
+    const LR_PLACE_LINK = 20, LR_PLACE_R = 30, LR_PLACE_MIN = 3, LR_PLACE_SD = 20;
+    // xs, ys: metres in any flat frame -> {label: group id per row (-1: in no place), n: places}
+    function lrPlaceGroups(xs, ys) {
+      const n = xs.length, par = new Int32Array(n);
+      for (let i = 0; i < n; i++) par[i] = i;
+      const find = i => { while (par[i] !== i) { par[i] = par[par[i]]; i = par[i]; } return i; };
+      const join = (a, b) => { a = find(a); b = find(b); if (a !== b) { if (a < b) par[b] = a; else par[a] = b; } };
+      // cells of side LINK / sqrt2: two rows in one cell are linked; links reach at most two cells away
+      const c = LR_PLACE_LINK / Math.SQRT2, cells = new Map(), L2 = LR_PLACE_LINK * LR_PLACE_LINK;
+      for (let i = 0; i < n; i++) {
+        const k = Math.floor(xs[i] / c) + ',' + Math.floor(ys[i] / c);
+        let a = cells.get(k);
+        if (!a) cells.set(k, a = []);
+        else join(a[0], i);
+        a.push(i);
+      }
+      for (const [k, a] of cells) {
+        const [cx, cy] = k.split(',').map(Number);
+        for (let dx = -2; dx <= 2; dx++) for (let dy = -2; dy <= 2; dy++) {
+          if (dx < 0 || (dx === 0 && dy <= 0)) continue;   // (each pair of cells once)
+          const b = cells.get((cx + dx) + ',' + (cy + dy));
+          if (!b || find(a[0]) === find(b[0])) continue;
+          search: for (const i of a) for (const j of b) {
+            const ex = xs[i] - xs[j], ey = ys[i] - ys[j];
+            if (ex * ex + ey * ey <= L2) { join(i, j); break search; }
+          }
+        }
+      }
+      // the groups: big enough, and none of their rows farther than R from their centre
+      const sx = new Map(), label = new Int32Array(n).fill(-1);
+      for (let i = 0; i < n; i++) { const r = find(i); let g = sx.get(r); if (!g) sx.set(r, g = {x: 0, y: 0, n: 0}); g.x += xs[i]; g.y += ys[i]; g.n++; }
+      const bad = new Set();
+      for (let i = 0; i < n; i++) {
+        const g = sx.get(find(i)), ex = xs[i] - g.x / g.n, ey = ys[i] - g.y / g.n;
+        if (g.n < LR_PLACE_MIN || ex * ex + ey * ey > LR_PLACE_R * LR_PLACE_R) bad.add(find(i));
+      }
+      const ids = new Map();
+      for (let i = 0; i < n; i++) {
+        const r = find(i);
+        if (bad.has(r)) continue;
+        if (!ids.has(r)) ids.set(r, ids.size);
+        label[i] = ids.get(r);
+      }
+      return {label, n: ids.size};
+    }
+    // lat / lon -> metres in a local frame around the rows' mean (the rows' set alone decides it)
+    function lrPlaceLatLon(lat, lon) {
+      const n = lat.length;
+      let a = 0, b = 0;
+      for (let i = 0; i < n; i++) { a += lat[i]; b += lon[i]; }
+      a /= Math.max(1, n); b /= Math.max(1, n);
+      const k = 6371008.8 * Math.PI / 180, cs = Math.cos(a * Math.PI / 180), xs = new Float64Array(n), ys = new Float64Array(n);
+      for (let i = 0; i < n; i++) { let d = lon[i] - b; d -= 360 * Math.round(d / 360); xs[i] = d * k * cs; ys[i] = (lat[i] - a) * k; }
+      return lrPlaceGroups(xs, ys);
+    }
+    // ---- (the end of the place rule) ----
     function lrHeat(m) {
       const o = L.o, my = m.job;
       job = my;
@@ -35461,8 +35768,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
         while (lo < hi) { const md = (lo + hi + 1) >> 1; if (sel[2 * md] <= t) lo = md; else hi = md - 1; }
         return t >= sel[2 * lo] && t <= sel[2 * lo + 1];
       };
-      const LR_PLACE_M = 30, LR_PLACE_MAX = 600;
-      const placeOf = new Map(), places = [];   // row -> its place (the place's last row only); [{rows, ...}]
+      const LR_PLACE_MAX = 600;
+      const placeOf = new Map(), places = [], inPlace = new Set();   // row -> its place (the place's last row only); [{rows}]; the rows of places
       const hsOf = (gps, spd) => gps && spd >= 2 ? 1.5 + 8 / Math.max(spd, 2) : 4;
       const lobeOf = (i, hs) => {
         if (o.lob[i] >= 0) {
@@ -35473,17 +35780,21 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
         return rdfBearingLobe(o.brg[i], Math.hypot(5, hs));
       };
       if (sel) {
-        const byKey = new Map();
-        let la0 = NaN, lo0 = NaN;
-        for (const i of idx) {
-          if (!inSel(o.t[i]) || !Number.isFinite(o.lat[i]) || !Number.isFinite(o.hdg[i]) || !Number.isFinite(o.brg[i]) && o.lob[i] < 0 || o.dup[i]) continue;
-          if (!(o.mode[i] === 0 && !(o.spd[i] >= 2)) || o.yaw[i] > 30) continue;
-          if (!Number.isFinite(la0)) { la0 = o.lat[i]; lo0 = o.lon[i]; }
-          const [e, n] = rdfToEnu(la0, lo0, o.lat[i], o.lon[i]), key = Math.floor(e / LR_PLACE_M) + ':' + Math.floor(n / LR_PLACE_M);
-          let P = byKey.get(key);
-          if (!P) { P = {rows: []}; byKey.set(key, P); places.push(P); }
+        // the selected rows that could feed the engine, by where they were: places (lrPlaceGroups) - every row of
+        // a place goes into its one record, whatever speed its position noise gives it (never to the gate too)
+        const cand = [];
+        for (const i of idx)
+          if (inSel(o.t[i]) && Number.isFinite(o.lat[i]) && Number.isFinite(o.hdg[i]) && (Number.isFinite(o.brg[i]) || o.lob[i] >= 0) && !o.dup[i]) cand.push(i);
+        const G = lrPlaceLatLon(cand.map(i => o.lat[i]), cand.map(i => o.lon[i]));
+        const byG = new Map();
+        cand.forEach((i, j) => {
+          const g = G.label[j];
+          if (g < 0) return;
+          let P = byG.get(g);
+          if (!P) { P = {rows: []}; byG.set(g, P); places.push(P); }
           P.rows.push(i);
-        }
+          inPlace.add(i);
+        });
         for (const P of places) placeOf.set(P.rows[P.rows.length - 1], P);
       }
       const placeRec = P => {
@@ -35509,7 +35820,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
         const Rm = Math.min(1, Math.hypot(cs, sn) / pk.length), sd = Math.sqrt(-2 * Math.log(Math.max(1e-9, Rm))) * R2D;
         return {r: {t: o.t[P.rows[0]] + st / used, lat: slat / used, lon: slon / used, conf: sconf / used, frames: used, p: pq},
                 place: {t: o.t[P.rows[P.rows.length - 1]], lat: slat / used, lon: slon / used, brg: Math.round(b * 10) / 10, sd: Math.round(sd * 10) / 10,
-                        rows: P.rows.length, used, t0: o.t[P.rows[0]]}};
+                        rows: P.rows.length, used, t0: o.t[P.rows[0]], spread: sd > LR_PLACE_SD}};
       };
       const snap = tc => {
         const e = solver.est, g = solver.estGrid, off = g ? g.offset(e) : {off: 0, sd: 0};
@@ -35525,7 +35836,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
           if (!Number.isFinite(hdg) || !Number.isFinite(o.brg[i]) && o.lob[i] < 0) { why.nohdg++; continue; }
           if (o.dup[i]) { why.dup++; continue; }
           const gps = mode === 0, spd = o.spd[i];
-          if (gps && !(spd >= 2) && sel && o.yaw[i] <= 30) {   // (a place's row: its record at the place's last row)
+          if (sel && inPlace.has(i)) {   // (a place's row: its record at the place's last row)
             why.placed++;
             const P = placeOf.get(i), x = P ? placeRec(P) : null;
             if (!x) continue;
@@ -35678,6 +35989,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
   // the controls with a message while a log is fetched (the history's replay)
   // (a new load: what was being read or fetched before is not loaded any more - its seq)
   function lrBusy(msg) {
+    // (one replay at a time: a file being analysed in File gives way - File then says which and opens it again)
+    if (lr && lr.o && typeof lrModeOf === 'function' && lrModeOf(lr) === 'file')
+      bhFileGone = {name: lr.name, src: lr.src || null, sel: (lr.selT || []).slice(), at: Date.now()};
     lrPlay(false);
     const seq = ++lrLoadSeq;
     lrLoadMsg = {busy: msg, mode: 'live'};   // (a span of the recording being fetched: Live's)
@@ -35725,7 +36039,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     const mode = src && src.kind === 'hist' ? 'live' : 'file';
     lrLoadMsg = {busy: `Reading ${name} (${formatBytes(buf.byteLength + (wal ? wal.byteLength : 0))})…`, mode};
     lr = null;
-    if (typeof bhSetMode === 'function') bhSetMode(mode, true);
+    // (a span of the recording fetched while the user went to File: it loads in Live without pulling the window
+    // back - Live's dot says it is there; a file is opened by the user's press now: File)
+    if (typeof bhSetMode === 'function' && mode === 'file') bhSetMode(mode, true);
     if (src && src.noDraw) {   // (its drawings switched off the map while it was fetched: they stay off)
       lrOpen = false;
       if (!src.quietWin && !bhShown()) infoPanelOpen('brg');
@@ -35751,6 +36067,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     const o = m.o, n = o.t.length, info = m.info;
     const L = {name: lrLoadName, info, o, n, sigs: info.sigs, t: o.t[0], a: 0, playing: false, heat: null, snapCv: null,
                src: m.retime && lr ? lr.src : lrLoadSrc};
+    // the file a Live fetch closed, opened again: its selection back (bhFileGone)
+    if (bhFileGone && !m.retime && L.name === bhFileGone.name && !(L.src && L.src.kind === 'hist')) { L.selT = bhFileGone.sel; bhFileGone = null; }
     // the vehicle's track: positioned rows in time order, in map coordinates
     L.pidx = [];
     for (let i = 0; i < n; i++) if (Number.isFinite(o.lat[i])) L.pidx.push(i);
@@ -35826,7 +36144,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     // a history replay the receiver thinned (one row of each k): a row is shown until
     // the next kept one - 2.5 x the median spacing, at least LR_HOLD (a file: LR_HOLD)
     lr.hold = LR_HOLD;
-    if (lr.src && lr.src.kind === 'hist' && lr.src.every > 1 && lr.idx.length > 2) {
+    if (lr.src && (lr.src.kind === 'hist' || lr.src.kind === 'arch') && lr.src.every > 1 && lr.idx.length > 2) {
       const gaps = [];
       for (let k = 1; k < lr.idx.length; k++) gaps.push(o.t[lr.idx[k]] - o.t[lr.idx[k - 1]]);
       gaps.sort((a, b) => a - b);
@@ -36283,6 +36601,15 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
         if (q.t > t) continue;
         const [x, y] = mapLatLonToScreen(q.lat, q.lon), px = len / rdfMpp(q.lat), r = q.brg * Math.PI / 180;
         const x2 = x + px * Math.sin(r), y2 = y - px * Math.cos(r);
+        if (q.spread) {   // (the rows don't agree on one bearing: their spread only - no line as if it were one)
+          const sd = Math.min(180, q.sd) * Math.PI / 180;
+          c.globalAlpha = 0.16; c.fillStyle = '#e3a842';
+          c.beginPath(); c.moveTo(x, y); c.arc(x, y, px, r - sd - Math.PI / 2, r + sd - Math.PI / 2); c.closePath(); c.fill();
+          c.globalAlpha = 1;
+          c.beginPath(); c.arc(x, y, 4, 0, 2 * Math.PI); c.fillStyle = '#e3a842'; c.fill();
+          rdfMapLabel(c, `no one bearing: ±${q.sd.toFixed(0)}° (${q.rows} rows)`, x + 8, y - 8);
+          continue;
+        }
         c.strokeStyle = 'rgba(0,0,0,0.6)'; c.lineWidth = 5; c.beginPath(); c.moveTo(x, y); c.lineTo(x2, y2); c.stroke();
         c.strokeStyle = BH_SEL_COL; c.lineWidth = 2.5; c.stroke();
         // the spread: a faint wedge of ± sd
@@ -36463,7 +36790,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
       const tlT = e => { const r = tl.getBoundingClientRect(); return lrTimeOf(Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * lr.A1); };
       tl.addEventListener('pointerdown', e => {
         if (!lr) return;
-        if (e.button === 2) { e.preventDefault(); bhSelR = {src: 'tl', id: e.pointerId, x: e.clientX, y: e.clientY}; return; }
+        if (e.button === 2) { e.preventDefault(); bhSelR = {src: 'tl', id: e.pointerId, x: e.clientX, y: e.clientY}; try { tl.setPointerCapture(e.pointerId); } catch (err) {} return; }
         if (e.button !== 0) return;
         tl.setPointerCapture(e.pointerId);
         if (e.ctrlKey || e.metaKey || bhSelMode) {
@@ -36477,6 +36804,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
       });
       tl.addEventListener('pointermove', e => {
         if (!lr) return;
+        if (bhSelR && bhSelR.src === 'tl' && e.pointerId === bhSelR.id && (Math.abs(e.clientX - bhSelR.x) >= 3 || Math.abs(e.clientY - bhSelR.y) >= 3)) bhSelR.moved = true;
         if (bhSelDrag && bhSelDrag.src === 'tl' && e.pointerId === bhSelDrag.id) {
           bhSelDrag.b = tlT(e);
           if (Math.abs(e.clientX - bhSelDrag.x) >= 3) bhSelDrag.moved = true;
@@ -36498,7 +36826,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
       const end = e => {
         const R = bhSelR;
         bhSelR = null;
-        if (R && R.src === 'tl' && e.type === 'pointerup' && e.pointerId === R.id && Math.abs(e.clientX - R.x) < 3 && Math.abs(e.clientY - R.y) < 3) { tlPick(R.x); return; }
+        if (R && R.src === 'tl' && e.type === 'pointerup' && e.pointerId === R.id && !R.moved && Math.abs(e.clientX - R.x) < 3 && Math.abs(e.clientY - R.y) < 3) { tlPick(R.x); return; }
         if (bhSelDrag && bhSelDrag.src === 'tl' && e.pointerId === bhSelDrag.id) {
           const d = bhSelDrag;
           bhSelDrag = null;
@@ -36515,6 +36843,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
       tl.addEventListener('pointerup', end);
       tl.addEventListener('pointercancel', end);
       tl.addEventListener('contextmenu', e => e.preventDefault());
+      tl.addEventListener('wheel', e => { if (e.ctrlKey || e.metaKey) e.preventDefault(); }, {passive: false});   // (Ctrl is the selection's key here: no browser zoom)
       el.addEventListener('keydown', lrKey);
       el.addEventListener('pointerdown', e => { if (e.pointerType === 'touch') lrTouchDown = true; });
       const up = e => { if (e.pointerType === 'touch' && lrTouchDown) { lrTouchDown = false; } };
@@ -36592,6 +36921,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
       $id('lr-fmt').textContent = H
         ? `from the DoA recording · ${bhTime(H.t0, true, true)} – ${H.now ? 'now (' + bhTime(H.t1, true, !bhSameDay(H.t0, H.t1)) + ')' : bhTime(H.t1, true, !bhSameDay(H.t0, H.t1))} · ${I.rows} rows` +
           (H.every > 1 ? ` (every ${H.every === 2 ? '2nd' : H.every === 3 ? '3rd' : H.every + 'th'} row: a long span)` : '')
+        : lr.src && lr.src.kind === 'arch' ? `an archived day of this receiver's recording · ${I.rows} rows` + (lr.src.every > 1 ? ` (every ${lr.src.every}th row: a big day - open a part of it for all its rows)` : '')
         : `${I.format} · ${I.rows} rows${I.bad ? ` (${I.bad} unreadable)` : ''} · ${d0}${I.walBad ? ' · its -wal file does not fit (not used)' : ''}${I.retimed ? ' · times rebuilt' : ''}${I.sep && I.sep !== ',' ? ` · ${I.sep === ';' ? '";"' : 'tab'}-separated` : ''}`;
       $id('lr-fmt').title = [I.format + (I.walFrames ? ` + ${I.walFrames} pages from its -wal file` : ''), I.walBad ? 'its -wal file was not used: ' + I.walBad : '',
         I.meta && I.meta.created_utc ? 'created ' + I.meta.created_utc : '', I.stations && I.stations.length ? 'station: ' + I.stations.join(', ') : '',
@@ -36778,12 +37108,15 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
       // tip says the rest, h2tip; the third review's 3)
       h2tip.push('The live mobile DF\'s engine on this signal\'s rows: a GPS heading only above 2 m/s and while not turning, the rows combined per 15-60 m driven into one bearing each, the bearings into a likelihood grid ±' + lrUi.range + ' km that moves with the vehicle. The whole log: ' + H.recs + ' bearings from ' + (w.used || 0) + ' rows; rows not used: ' + (skipped.join(', ') || 'none') + '.');
       let hh = `<span>Heat map${H.sel ? ' (selection)' : ''}: ${cnt}</span>`;
+      if (H.sel && H.done && !(w.used || w.placed)) hh += ` · <span class="w">the selected timeframes hold no rows ${lr.src && lr.src.kind === 'hist' ? 'of what was fetched' : 'of this signal'}</span>`;
       if (!H.done) hh += ` <span class="g">· working it out ${H.pct} %</span>`;
       // a selection's places (the rows that stood still, one bearing per place): the combined bearing
       const PL = H.places || [];
       if (PL.length) {
         const P = PL.reduce((a, b) => b.rows > a.rows ? b : a);
-        hh += ` · <b>${PL.length === 1 ? 'combined bearing ' + P.brg.toFixed(1) + '°' : PL.length + ' places, most rows ' + P.brg.toFixed(1) + '°'}</b> <span class="lr-dim">±${P.sd.toFixed(1)}° · ${P.rows.toLocaleString()} rows</span>`;
+        hh += P.spread
+          ? ` · <span class="w">the selected rows point in different directions (±${P.sd.toFixed(0)}°): more than one transmitter?</span> <span class="lr-dim">${P.rows.toLocaleString()} rows${PL.length > 1 ? ' · ' + PL.length + ' places' : ''}</span>`
+          : ` · <b>${PL.length === 1 ? 'combined bearing ' + P.brg.toFixed(1) + '°' : PL.length + ' places, most rows ' + P.brg.toFixed(1) + '°'}</b> <span class="lr-dim">±${P.sd.toFixed(1)}° · ${P.rows.toLocaleString()} rows</span>`;
         h2tip.push('Combined bearing: the selected rows that stood still (a fixed station, a stop), one bearing per place (' + 30 + ' m squares) - its rows\' lobes combined into one, so a place counts once however many rows it has. ' +
                    PL.map(q => `${q.brg.toFixed(1)}° ±${q.sd.toFixed(1)}° from ${q.rows} rows (${lrFmtT(lrClk(q.t0))} – ${lrFmtT(lrClk(q.t))})`).join('; ') + '. ±: the spread of its rows\' own bearings. Drawn on the map from the place.');
       }
@@ -39479,6 +39812,9 @@ function bhLayoutClasses() {
   body.classList.toggle('bh-file', file);
   body.classList.toggle('bh-nofile', file && !fileLr && !reading);
   $id('bh-files').hidden = !(file && !fileLr && !reading);
+  if (file && !fileLr && !reading) bhArchAsk();
+  bhGoneRender();
+  if (typeof bhArchRender === 'function') bhArchRender();
   head.classList.toggle('file', file);
   const L = $id('bh-m-live'), F = $id('bh-m-file');
   L.setAttribute('aria-pressed', file ? 'false' : 'true');
@@ -39502,11 +39838,19 @@ function bhRecLine() {
     const S = bhStatus;
     // (in the order they give way when the line is short - since first, then the interval, then the
     // stored figure; the state's word on the switch never does: bhHeadFit)
-    parts = [`${((S.bytes || 0) / 1e6).toFixed(1)}/${S.mb} MB`, `every ${+(S.interval_ms / 1000).toFixed(3)} s`];
-    if (S.oldest) parts.push('since ' + bhTime(S.oldest, false, true));
+    const A = bhP3() && S.arch ? S.arch : null;
+    parts = [];
+    if (A && A.err) parts.push('archive error');
+    if (A && A.busy) parts.push(`${A.busy === 'rotating' ? 'archiving' : 'deleting'} ${Math.round(+A.pct || 0)} %`);
+    parts.push(`${((S.bytes || 0) / 1e6).toFixed(1)}/${S.mb} MB`);
+    if (A && A.mb) parts.push(`archives ${((A.bytes || 0) / 1e6).toFixed(0)}/${A.mb} MB`);
+    parts.push(`every ${+(S.interval_ms / 1000).toFixed(3)} s`);
+    if (S.oldest) parts.push('since ' + bhTime((A && A.oldest > 0 ? A.oldest : S.oldest), false, true));
     h = parts.join(' · ');
+    const AT = drArchText(A);
     tip = (S.on ? 'Recording' : 'Not recording') + ': a row every ' + (S.interval_ms / 1000) + ' s per VFO; ' + drMb(S.bytes || 0) + ' stored of the ' + S.mb + ' MB limit' +
-          (S.oldest ? '; the first row kept ' + bhTime(S.oldest, false, true) : '') + '. The gear: the recording\'s settings';
+          (S.oldest ? '; the first row kept ' + bhTime(S.oldest, false, true) : '') +
+          (A ? '. Archives: ' + AT.held + (AT.notes.length ? ' - ' + AT.notes.map(n => n[1]).join(' ') : '') : '') + '. The gear: the recording\'s settings';
   } else if (drMode === 'legacy') {
     if (on) on.closest('label').style.display = 'none';
     h = recordingRunning ? 'Recording (Start / Stop)' : 'Not recording';
@@ -39587,6 +39931,7 @@ const BH_LUT = (() => {
   return lut;
 })();
 let bhStatus = null, bhClockOff = 0, bhHist = null, bhReq = 0, bhHistReq = 0, bhAtReq = 0, bhRows = [], bhRowsVfo = null;
+let bhQAt = 0;   // when the newest history question went out (performance.now: the archives' read time)
 let bhLiveSub = null, bhQueryT = null, bhLastQ = 0, bhTrack = null, bhRaf = 0;
 // Scrubbing. bhView (globals block) is the moment shown: the one under the
 // pointer while it is over a plot (bhHover: {src 'hist' | 'wf', key, t}),
@@ -39774,6 +40119,14 @@ function lrSelAdd(S, a, b, T, n) {
   return out;
 }
 function lrSelNorm(S, T, n) { let o = []; for (const x of S) o = lrSelAdd(o, x.t0, x.t1, T, n); return o; }
+//  (s9) what a selection lets through: nothing selected = every row (null); ANY timeframe selected = exactly the
+//       rows inside one - none at all when no row is (never every row: the review of 6901ca1, finding 2)
+function lrSelRowsIn(S, T, n) {
+  if (!S.length) return null;
+  const out = [];
+  for (let k = 0; k < n; k++) if (lrSelHas(S, T[k])) out.push(k);
+  return out;
+}
 function lrSelHas(S, t) {
   let lo = 0, hi = S.length - 1;
   if (hi < 0) return true;
@@ -39802,10 +40155,11 @@ function lrSelRows() {
 // the stored selection of what the window works on, and what feeds the heat map / is drawn (the
 // stored one against the loaded log's rows of the signal shown)
 function lrSelStored() { return lr && lrModeOf(lr) === 'file' ? (lr.selT || []) : bhSelLive; }
+// (the stored timeframes as they are: what the user selected, where it is - the widening of s3 belongs to the
+// gesture that added it; another signal or another fetch may hold no row of it: then no row is used, s9)
 function lrSelEff() {
   if (!lr || !lr.idx) return [];
-  const S = lrSelStored();
-  return S.length ? lrSelNorm(S, lrSelRows(), lr.idx.length) : [];
+  return lrSelStored();
 }
 // what the graph / the timeline draw: the replay's effective selection, or Live's stored one on the
 // recording's graph (no rows yet)
@@ -39827,13 +40181,16 @@ function bhSelPut(S) {
 function bhSelAddMs(a, b) {
   if (lr && lr.idx && (bhRpView() || lrModeOf(lr) === bhMode)) { bhSelPut(lrSelAdd(lrSelStored(), a, b, lrSelRows(), lr.idx.length)); return; }
   if (bhMode !== 'live') return;
+  if (Math.abs(b - a) < 1000) { const m = (a + b) / 2; a = m - 500; b = m + 500; }   // (a press: the second around it - the store's row)
   bhSelLive = lrSelAdd(bhSelLive, a, b, null, 0);
   bhSelRender();
   bhDrawSoon();
   const [t0, t1] = bhRange();
   let x0 = t0, x1 = Math.min(t1, bhNow());
   for (const q of bhSelLive) { x0 = Math.min(x0, q.t0 / 1000); x1 = Math.max(x1, q.t1 / 1000); }
-  bhReplay(false, {t0: x0, t1: x1});
+  // (protocol 3: only the view's rows and the timeframes' - spans=, one request; b31c652: the span covering them)
+  const sp = [[Math.max(t0, x0), Math.min(t1, bhNow())], ...bhSelLive.map(q => [q.t0 / 1000, q.t1 / 1000])];
+  bhReplay(false, {t0: x0, t1: x1, spans: bhP3() && sp.length <= 64 ? sp : null});
 }
 // remove the timeframe(s) behind a drawn one (the drawn one may be several stored ones widened together)
 function bhSelDropBand(band) {
@@ -39863,10 +40220,12 @@ function bhSelRender() {
   } else {
     let ms = 0, rows = 0;
     for (const q of S) ms += q.t1 - q.t0;
-    if (lr && lr.idx) { const T = lrSelRows(); for (const tt of T) if (lrSelHas(S, tt)) rows++; }
     const loaded = !!(lr && lr.idx && (bhRpView() || lrModeOf(lr) === bhMode));
+    if (loaded) { const T = lrSelRows(), R = lrSelRowsIn(S, T, T.length); rows = R ? R.length : 0; }
     h = `${S.length === 1 ? '1 timeframe' : S.length + ' timeframes'} · ${bhDurShort(ms)}` + (loaded ? ` · ${rows.toLocaleString()} rows` : '');
+    if (loaded && !rows) h += ` · <span class="w">${lrModeOf(lr) === 'live' ? 'none of what was fetched' : 'none of this signal'}</span>`;
     tip = `Selected: ${S.length === 1 ? 'one timeframe' : S.length + ' timeframes'}, ${bhDurName(ms)} in all` + (loaded ? `, ${rows.toLocaleString()} rows of the signal shown` : '') +
+          (loaded && !rows ? ` - the selected timeframes hold no rows ${lrModeOf(lr) === 'live' ? 'of what was fetched' : 'of this signal'}: the heat map uses none` : '') +
           ' - only these rows feed the heat map. A right click on one (or, with Select on, a tap) removes it; Clear removes all';
   }
   if (t.dataset.html !== h) { t.dataset.html = h; t.innerHTML = h; }
@@ -40079,7 +40438,13 @@ function bhFixedHdg() {
 // any of its signal's rows has that heading (relative: every row; fixed: the station is fixed now)
 function bhFrameAvail() {
   const out = [['rec', BH_FRAMES.rec[0], -1]];
-  if (!bhRpView()) return out;
+  if (!bhRpView()) {
+    // the recording's graph, the live waterfall, a pointed moment: the receiver turns the graph's
+    // aggregates (BRG_HIST_Q's frame), the page the frames' and moments' lobes from their headings -
+    // protocol 3 only (a b31c652 receiver keeps one heading a second: as recorded)
+    if (bhP3()) out.push(['rel', BH_FRAMES.rel[0], -1], ['gps', BH_FRAMES.gps[0], -1], ['cmp', BH_FRAMES.cmp[0], -1], ['fix', BH_FRAMES.fix[0], -1]);
+    return out;
+  }
   const o = lr.o, n = lr.idx.length;
   out.push(['rel', BH_FRAMES.rel[0], n]);
   if (o.gh && o.ch) {
@@ -40088,14 +40453,70 @@ function bhFrameAvail() {
     if (g) out.push(['gps', BH_FRAMES.gps[0], g]);
     if (c) out.push(['cmp', BH_FRAMES.cmp[0], c]);
   }
-  if (bhFixedHdg() !== null) out.push(['fix', BH_FRAMES.fix[0] + ' ' + Math.round(bhFixedHdg()) + '°', n]);
+  // (no "by fixed heading" for a log: the legacy formats do not carry the station's fixed heading - today's
+  // setting is not applied to old rows; the recording offers it from what the receiver stored each second)
   return out;
 }
 function bhFrameEff() { return bhFrameAvail().some(([k]) => k === bhUi.frame) ? bhUi.frame : 'rec'; }
+// a protocol 3 receiver (archives, frames: bearing-history.md "Protocol 3")
+function bhP3() { return !!(bhStatus && +bhStatus.v >= 3); }
+const BH_FRAME_CODE = {rec: 0, rel: 1, gps: 2, cmp: 3, fix: 4};
+// the frame of the recording's graph, the live waterfall and its moments (Live, protocol 3)
+function bhLiveFrame() { return bhP3() && BH_FRAME_CODE[bhUi.frame] !== undefined ? bhUi.frame : 'rec'; }
+// A lobe of 360 (bin k = degree k in its own frame: from north by hdg when north, else relative) in frame f
+// by the headings H {gps, compass, fixed} (degrees or null): relative[r] = rec[(r + hdg) mod 360], by a source
+// s[k] = relative[(k - h) mod 360], linear between bins for a fractional heading (the receiver's turning).
+// null: the frame's heading is not known for it
+function bhTurnLobe(lobe, north, hdg, f, H) {
+  if (f === 'rec') return {lobe, north, hdg};
+  if (north && !Number.isFinite(hdg)) return null;
+  const turn = (src, d) => {
+    const out = new Uint8Array(360), i0 = Math.floor(d), fr = d - i0;
+    for (let k = 0; k < 360; k++) {
+      const a = src[(((k + i0) % 360) + 360) % 360], b = src[(((k + i0 + 1) % 360) + 360) % 360];
+      out[k] = Math.round(a * (1 - fr) + b * fr);
+    }
+    return out;
+  };
+  const rel = north ? turn(lobe, hdg) : lobe;
+  if (f === 'rel') return {lobe: rel, north: false, hdg: null};
+  const h = H ? (f === 'gps' ? H.gps : f === 'cmp' ? H.compass : H.fixed) : null;
+  if (h === null || h === undefined || !Number.isFinite(+h)) return null;
+  return {lobe: turn(rel, -(+h)), north: true, hdg: +h};
+}
+// a recorded peak bearing in the turned frame T (bhTurnLobe's): relative = recorded - hdg, by a source + its heading
+function bhTurnPeak(peak, north, hdg, T) {
+  if (!Number.isFinite(+peak)) return peak;
+  const rel = north ? +peak - hdg : +peak;
+  return (((T.north ? rel + T.hdg : rel) % 360) + 360) % 360;
+}
+function bhArgmax(lobe) { let m = 0; for (let k = 1; k < lobe.length; k++) if (lobe[k] > lobe[m]) m = k; return m; }
+// a live frame turned to the waterfall's frame (r.lobe0 / r.flags0 / r.hdg0 / r.H as it came; a frame without
+// the chosen heading: an empty row, r.miss)
+function bhLiveTurn(r) {
+  const f = bhLiveFrame(), T = bhTurnLobe(r.lobe0, !!(r.flags0 & 2), r.hdg0, f, r.H);
+  r.miss = !T;
+  r.lobe = T ? T.lobe : new Uint8Array(360);
+  r.flags = T ? ((r.flags0 & ~2) | (T.north ? 2 : 0)) : r.flags0;
+  r.hdg = T ? T.hdg : r.hdg0;
+  r.pk = bhArgmax(r.lobe);
+  r.peak = T && f !== 'rec' ? bhTurnPeak(r.peak0, !!(r.flags0 & 2), r.hdg0, T) : r.peak0;
+  r._m = null;
+}
 function bhSetFrame(f) {
   bhUi.frame = f;
   bhSave();
   if (lr && lr.gx) { clearTimeout(lr.gx.baseT); lr.gx = null; }
+  // the recording's graph asked again in the frame; the live frames and the moments turned again
+  if (bhReady) {
+    for (const r of bhRows) if (r.lobe0) bhLiveTurn(r);
+    bhRows = bhRows.slice();   // (the waterfall's image made whole again)
+    bhAtCache.clear();
+    if (bhPin && bhPin.src !== 'replay') bhPin = null;
+    bhHoverView = null;
+    bhApplyView();
+    if (!bhRpView()) { bhHist = null; bhQuery(0); }
+  }
   bhRenderSide();
   bhDraw();
 }
@@ -40109,15 +40530,15 @@ function bhFrameRender() {
   sel.disabled = av.length < 2;
   const tip = 'The bearing the graph shows: relative - from the array\'s front, as the antennas measured it -, or from north - the relative bearing turned by a heading: ' +
               'as recorded (each row\'s own: the heading the receiver or the app used then), the GPS course (true north), the compass sensor (magnetic north, as the device reports it), the station\'s fixed heading. ' +
-              (av.length < 2 ? (bhRpView() ? 'This log\'s rows carry no other heading.' : 'The recording\'s graph is drawn by the receiver with the heading in force: as recorded only - a Replay of a span offers the others.')
-                             : 'Rows without the chosen heading are left out (the graph\'s title says how many).') +
+              (av.length < 2 ? (bhRpView() ? 'This log\'s rows carry no other heading.' : 'This receiver keeps one heading a second - the one in force (an older kraken_doa, before protocol 3): as recorded only - a Replay of a span offers the others.')
+                             : 'Rows without the chosen heading are left out (the graph\'s title says how many)' + (!bhRpView() ? ' - what was recorded before protocol 3 kept only the heading in force' : '') + '.') +
               ' The heat map and the map keep each row\'s own heading.';
   if (tipText(sel) !== tip) sel.title = tip;
 }
 function bhRpGx() {
   if (lr.gx) return lr.gx;
-  const o = lr.o, idx = lr.idx, n = idx.length, f = bhFrameEff(), fx = bhFixedHdg();
-  const hd = f === 'gps' ? i => o.gh[i] : f === 'cmp' ? i => o.ch[i] : f === 'fix' ? () => fx : f === 'rel' ? () => NaN : i => o.hdg[i];
+  const o = lr.o, idx = lr.idx, n = idx.length, f = bhFrameEff();
+  const hd = f === 'gps' ? i => o.gh[i] : f === 'cmp' ? i => o.ch[i] : f === 'rel' ? () => NaN : i => o.hdg[i];
   let withH = 0, confOk = 0;
   for (const i of idx) { if (Number.isFinite(hd(i))) withH++; if (o.conf[i] > 0) confOk++; }
   // (as recorded: from north when at least half the rows have a heading - else relative, as before)
@@ -40324,21 +40745,37 @@ function bhBins(t0, t1, px) {
   while (rows > 1 && rows * bin > 400 * 86400) rows--;   // (the receiver's limit)
   return {bin, rows, t0: e1 - rows * bin, t1: e1};
 }
+// At most ONE history question in flight (the review of bt3-store: a zoomed-out view reading the archives can
+// take longer than the 5 s of following the present on a Pi - the receiver's queue grew without limit): while
+// one is out a newer need only marks itself waiting (bhQWait) and is asked - with the view as it is then - when
+// the answer comes; a question unanswered for BH_Q_LOST ms is given up (a lost answer does not block the graph)
+const BH_Q_LOST = 20000;
+let bhQFly = null, bhQWait = false, bhQSent = 0;   // {req, at}; a need waiting; questions sent (tests)
 function bhQuery(delay) {
   clearTimeout(bhQueryT);
   bhQueryT = setTimeout(() => {
     if (!bhShown() || opMode !== 'coherent') return;
     const v = bhVfo();
     if (v === null) return;
+    if (bhQFly && performance.now() - bhQFly.at < BH_Q_LOST) { bhQWait = true; return; }
+    bhQWait = false;
     const g = bhGeom(), [t0, t1] = bhRange();
     const q = bhBins(t0, t1, Math.max(20, Math.min(1000, Math.round(g.y1 - g.y0))));
     bhLastQ = Date.now();
-    send(`BRG_HIST_Q:${++bhReq}:${v}:${q.t0}:${q.t1}:${q.rows}`);
+    const fc = BH_FRAME_CODE[bhLiveFrame()];
+    bhQAt = performance.now();
+    bhQFly = {req: bhReq + 1, at: bhQAt};
+    bhQSent++;
+    send(`BRG_HIST_Q:${++bhReq}:${v}:${q.t0}:${q.t1}:${q.rows}` + (fc ? ':' + fc : ''));
   }, delay ?? 120);
 }
 setInterval(() => {   // following the present: a fresh histogram every 5 s
   if (bhReady && bhShown() && bhUi.live && !bhGrab && Date.now() - bhLastQ > 5000) bhQuery(0);
-}, 1000);
+  // (a question given up: the one waiting goes)
+  if (bhQFly && performance.now() - bhQFly.at >= BH_Q_LOST) { bhQFly = null; if (bhQWait) bhQuery(0); }
+  // (an answer reading archives is late: say so - and again when it came)
+  if (bhReady && bhShown() && !bhRpView() && (bhArchWait || (bhReq > bhHistReq && performance.now() - bhQAt > 700))) bhDrawSoon();
+}, 500);
 
 function bhOnBinary(v, buf) {
   if (buf.byteLength < 12) return;
@@ -40346,6 +40783,8 @@ function bhOnBinary(v, buf) {
   if (sub === 1) {
     if (buf.byteLength < 60) return;
     const req = v.getUint32(8, true), vfo = v.getInt32(12, true);
+    // (the question out answered: the one waiting goes now)
+    if (bhQFly && req >= bhQFly.req) { bhQFly = null; if (bhQWait) bhQuery(0); }
     // the newest answer so far (while the span is dragged, the answers to
     // the questions before the last one are shown too, at their own times)
     if (req <= bhHistReq || req > bhReq) return;
@@ -40360,7 +40799,21 @@ function bhOnBinary(v, buf) {
     H.mon = new Uint8Array(buf, o, rows); o += rows;
     H.on = new Uint8Array(buf, o, rows); o += rows;
     H.snr = new Int8Array(buf, o, rows); o += rows;
-    H.marg = new Float32Array(buf.slice(o, o + cols * 4));
+    H.marg = new Float32Array(buf.slice(o, o + cols * 4)); o += cols * 4;
+    // protocol 3's trailer: the frame as applied, flags (1 rows from archives, 2 an archive not readable, 4 rows
+    // without the frame's heading), the newest archived second, trimmed, each row's share with the heading
+    H.frame = 0; H.aflags = 0; H.archT1 = 0; H.trimmed = 0; H.cov = null;
+    if (buf.byteLength >= o + 28 + rows && v.getUint32(o, true) === 0x33544852) {
+      H.frame = v.getUint32(o + 4, true); H.aflags = v.getUint32(o + 8, true);
+      H.archT1 = v.getFloat64(o + 12, true); H.trimmed = v.getFloat64(o + 20, true);
+      H.cov = new Uint8Array(buf.slice(o + 28, o + 28 + rows));
+      if (H.frame === 1) H.north = false;
+      else if (H.frame >= 2) H.north = true;
+    }
+    // rows with frames some of whose seconds lack the frame's heading (left out of the cells)
+    H.miss = 0; H.missAll = 0;
+    if (H.cov && H.frame) for (let r = 0; r < rows; r++) if (H.on[r] && H.cov[r] < 255) { H.miss++; if (!H.cov[r]) H.missAll++; }
+    H.ms = Math.round(performance.now() - bhQAt);
     // each row's strongest bearing (the peak line): the argmax of its cells, -1 = none
     H.pk = new Int16Array(rows).fill(-1);
     for (let r = 0; r < rows; r++) {
@@ -40380,13 +40833,17 @@ function bhOnBinary(v, buf) {
     const r = {seq: v.getUint32(12, true), t: v.getFloat64(16, true), freq: v.getFloat64(24, true), peak: v.getFloat32(32, true),
                conf: v.getFloat32(36, true), hdg: v.getFloat32(40, true), flags: v.getUint32(44, true),
                lat: v.getFloat64(48, true), lon: v.getFloat64(56, true), lobe: new Uint8Array(buf.slice(64, 64 + 360))};
+    // (protocol 3: the headings of the frame after the lobe - GPS course, compass, fixed, flags 1 / 4 / 8 present)
+    r.lobe0 = r.lobe; r.flags0 = r.flags; r.hdg0 = r.hdg; r.peak0 = r.peak; r.H = null;
+    if (buf.byteLength >= 424 + 16) {
+      const hf = v.getUint32(436, true), g = v.getFloat32(424, true), cp = v.getFloat32(428, true), fx = v.getFloat32(432, true);
+      r.H = {gps: hf & 1 && Number.isFinite(g) ? g : null, compass: hf & 4 && Number.isFinite(cp) ? cp : null, fixed: hf & 8 && Number.isFinite(fx) ? fx : null};
+    }
     if (bhRows.length && Math.abs(bhRows[bhRows.length - 1].freq - r.freq) > 10000) bhRows = [];   // retuned
     if (bhRows.length && r.seq < bhRows[bhRows.length - 1].seq) bhRows = [];   // numbered from 0 again: the receiver restarted
     if (bhRows.length && r.seq === bhRows[bhRows.length - 1].seq) return;     // (the same frame twice)
-    // the strongest bearing of the frame (the peak line): the argmax of the lobe drawn
-    let best = -1;
-    r.pk = 0;
-    for (let k = 0; k < 360; k++) if (r.lobe[k] > best) { best = r.lobe[k]; r.pk = k; }
+    // the frame's lobe in the chosen frame; the strongest bearing of the frame (the peak line): its argmax
+    bhLiveTurn(r);
     bhRows.push(r);
     if (bhRows.length > BH_WF_MAX) bhRows.splice(0, bhRows.length - BH_WF_MAX);
     bhWfDirty = true;
@@ -40504,7 +40961,7 @@ function bhDrawHist() {
   let H;
   if (rp) {
     H = bhRpHist(t0, t1, Math.max(20, Math.min(1000, Math.round(mh))));
-    const s = lr.sigs[lr.sel], hs = lr.src && lr.src.kind === 'hist' ? lr.src : null;
+    const s = lr.sigs[lr.sel], hs = lr.src && (lr.src.kind === 'hist' || lr.src.kind === 'arch') ? lr.src : null;
     const ev = hs && hs.every > 1 ? ` · every ${hs.every === 2 ? '2nd' : hs.every === 3 ? '3rd' : hs.every + 'th'} row` : '';
     const a = lrClk(lrTOfG(Math.max(0, t0 * 1000))), b = lrClk(lrTOfG(Math.min(lr.G1, t1 * 1000)));   // (the page's clock)
     const fw = H.frame === 'rel' ? 'relative bearings' : H.north ? 'bearings ' + BH_FRAMES[H.frame || 'rec'][1] : 'relative bearings (no heading)';
@@ -40513,7 +40970,7 @@ function bhDrawHist() {
           `${bhLocT(a, span < 3600, true)} – ${bhLocT(b, span < 3600, new Date(a).toDateString() !== new Date(b).toDateString())}${ev}</span>`, true);
   } else {
     H = bhHist && bhHist.vfo === vfo ? bhHist : null;
-    bhCap(`<span class="t">History · D${vfo} ${H ? (H.north ? '· bearings from north' : '· relative bearings (no heading)') : ''} · ${bhTime(t0, span < 3600, span >= 86400)} – ${bhUi.live ? 'now' : bhTime(t1, span < 3600, span >= 86400)}` +
+    bhCap(`<span class="t">History · D${vfo} ${H ? '· ' + bhHistWords(H) : ''} · ${bhTime(t0, span < 3600, span >= 86400)} – ${bhUi.live ? 'now' : bhTime(t1, span < 3600, span >= 86400)}` +
           (H && H.src_s === 60 ? ' · per minute' : '') + '</span>');
   }
   if (H && H.rows > 0) {
@@ -40605,6 +41062,7 @@ function bhDrawHist() {
   bhPeakPts = [];
   if (H && H.rows > 0 && bhUi.peak !== false) bhDrawPeak(c, g, H, t1, span);
   bhSelDraw(c, g, bhSelYOf(g));
+  bhArchMarks(c, g, t1, span);
   // the pointer (at once, before the receiver's answer), the pinned moment, the moment shown
   const yOf = ms => g.y0 + (t1 - ms / 1000) / span * mh, inM = y => y >= g.y0 && y <= g.y1;
   if (bhHover && bhHover.src === 'hist' && bhHover.vfo === vfo) {
@@ -40615,6 +41073,45 @@ function bhDrawHist() {
   if (bhPin && bhPin !== bhView && bhPin.vfo === vfo && inM(yOf(bhPin.t_ms))) bhMomentLine(c, bhPin, BH_GUT, g.x1, g.x0, mw, yOf(bhPin.t_ms), true);
   if (bhView && bhView.vfo === vfo && inM(yOf(bhView.t_ms))) bhMomentLine(c, bhView, BH_GUT, g.x1, g.x0, mw, yOf(bhView.t_ms), false);
 }
+// the recording graph's words: its frame as the receiver applied it, the rows without its heading, the archives
+function bhHistWords(H) {
+  const fr = ['rec', 'rel', 'gps', 'cmp', 'fix'][H.frame || 0] || 'rec';
+  let w = fr === 'rec' ? (H.north ? 'bearings from north' : 'relative bearings (no heading)') : fr === 'rel' ? 'relative bearings' : 'bearings ' + BH_FRAMES[fr][1];
+  if (H.miss) w += ` · ${H.miss === H.missAll ? '' : 'partly '}${H.miss.toLocaleString()} rows without ${fr === 'gps' ? 'a GPS course' : fr === 'cmp' ? 'a compass heading' : fr === 'fix' ? 'a fixed heading' : 'a heading'}`;
+  if (H.aflags & 2) w += ' · an archive could not be read: rows missing';
+  else if (H.aflags & 1) w += ' · partly from archives';
+  return w;
+}
+// the recording's graph: where its data comes from the archives (protocol 3: the answer's arch_t1 - rows at or
+// before it may be archived): a dashed line at that second with "archived" under it; while an answer that reads
+// archives is late (> 700 ms), "Reading archived days..." over the plot (the page keeps working meanwhile)
+function bhArchMarks(c, g, t1, span) {
+  const H = bhHist, A = bhStatus && bhStatus.arch, mh = g.y1 - g.y0;
+  const at1 = H && H.archT1 > 0 ? H.archT1 : A && A.newest > 0 ? A.newest : 0;
+  bhArchY = null;
+  if (at1 > 0) {
+    const y = g.y0 + (t1 - at1) / span * mh;
+    if (y > g.y0 && y < g.y1) {
+      bhArchY = y;
+      c.save();
+      c.strokeStyle = '#a3cffd'; c.setLineDash([2, 3]); c.lineWidth = 1;
+      c.beginPath(); c.moveTo(g.x0, Math.round(y) + 0.5); c.lineTo(g.x1, Math.round(y) + 0.5); c.stroke();
+      c.setLineDash([]);
+      c.fillStyle = '#a3cffd'; c.font = '9px sans-serif'; c.textAlign = 'right'; c.textBaseline = 'top';
+      c.fillText('archived', g.x1 - 3, Math.round(y) + 2);
+      c.restore();
+    }
+  }
+  bhArchWait = !!(bhQFly && performance.now() - bhQAt > 700 && at1 > 0 && t1 - span <= at1);
+  if (bhArchWait) {
+    c.save();
+    c.fillStyle = 'rgba(11,15,20,0.7)'; c.fillRect(g.x0 + 8, g.y0 + 8, 170, 20);
+    c.fillStyle = '#cbe4ff'; c.font = '11px sans-serif'; c.textAlign = 'left'; c.textBaseline = 'middle';
+    c.fillText('Reading archived days…', g.x0 + 14, g.y0 + 18);
+    c.restore();
+  }
+}
+let bhArchY = null, bhArchWait = false;   // (tests)
 // A replay's time labels and cut gaps on the graph's real-time axis (lr.gstr, lr.gcuts - at most
 // LR_GMAX + the dominance cuts), in the page's clock (lrClk: a replay of the recording corrected for
 // the receiver's clock as the recording's graph is). Labels at least 11 px apart: each recorded
@@ -40738,8 +41235,8 @@ function bhRpDrawHead(c, g, t1, span) {
     c.strokeStyle = BH_MOMENT_COL; c.lineWidth = 1.5; c.stroke();
     c.beginPath(); c.moveTo(BH_GUT - 7, y - 5); c.lineTo(BH_GUT - 1, y); c.lineTo(BH_GUT - 7, y + 5); c.closePath(); c.fill();
     // the row shown: a ring at its bearing (the bearing from north - relative bearings in a graph without headings)
-    const ri = lrRowAt(lr.t), G = lr.gx;
-    const b = ri < 0 ? NaN : G && !G.north ? lr.o.rel[ri] : lr.o.brg[ri];
+    const ri = lrRowAt(lr.t);
+    const b = ri < 0 ? NaN : bhRpBrgOf(ri);
     if (Number.isFinite(b)) { c.beginPath(); c.arc(g.x0 + (((b % 360) + 360) % 360) / 360 * mw, y, 4, 0, 2 * Math.PI); c.stroke(); }
   }
   c.restore();
@@ -40931,7 +41428,10 @@ function bhDrawWf() {
   const cap = $id('bh-wf-cap');
   const rows = bhRows, n = Math.min(rows.length, Math.max(0, Math.floor(y1 - y0)));
   const north = !rows.length || (rows[rows.length - 1].flags & 2);
-  if (cap) cap.textContent = 'Live' + (rows.length ? ` · D${bhLiveSub} ${(rows[rows.length - 1].freq / 1e6).toFixed(4)} MHz` + (north ? '' : ' · relative bearings') : '') +
+  const lf = bhLiveFrame(), nmiss = rows.slice(-Math.max(1, Math.floor(y1 - y0))).filter(r => r.miss).length;
+  if (cap) cap.textContent = 'Live' + (rows.length ? ` · D${bhLiveSub} ${(rows[rows.length - 1].freq / 1e6).toFixed(4)} MHz` +
+                             (lf === 'rel' || !north ? ' · relative bearings' : lf !== 'rec' ? ' · ' + BH_FRAMES[lf][1] : '') +
+                             (nmiss ? ` · ${nmiss} frames without ${lf === 'gps' ? 'a GPS course' : lf === 'cmp' ? 'a compass heading' : 'a fixed heading'}` : '') : '') +
                              (rows.length && (rows[rows.length - 1].flags & 32) ? ' · playback, not stored' : '');
   bhWfPeak = {pts: [], segs: []};
   if (!n) {
@@ -41187,7 +41687,8 @@ function bhAtOf(p) {
   }
   if (a === null) { const half = Math.max(1, bhRange()[2] / 600); a = Math.floor(p.t - half); b = Math.ceil(p.t + half); }
   const brg = p.zone === 'm' ? Math.round(p.b) % 360 : -1;
-  return {vfo: v, track: bhTrack, t0: a, t1: b, b: brg, key: `${v}:${a}:${b}:${brg}`};
+  const fr = bhLiveFrame();
+  return {vfo: v, track: bhTrack, t0: a, t1: b, b: brg, frame: fr, key: `${v}:${a}:${b}:${brg}:${fr}`};
 }
 function bhAtAsk(q) { bhAtWant = q; bhAtPump(); }
 function bhAtPump() {
@@ -41206,7 +41707,8 @@ function bhAtPump() {
   bhAtFly = Object.assign({req: ++bhAtReq, at: now}, q);
   bhAtLast = now;
   bhAtSent++;
-  send(`BRG_HIST_AT:${bhAtFly.req}:${q.vfo}:${q.t0}:${q.t1}:${q.b}`);
+  const fc = BH_FRAME_CODE[q.frame || 'rec'];
+  send(`BRG_HIST_AT:${bhAtFly.req}:${q.vfo}:${q.t0}:${q.t1}:${q.b}` + (fc ? ':' + fc : ''));
 }
 function bhOnAt(m) {
   const q = bhAtFly;
@@ -41218,7 +41720,15 @@ function bhOnAt(m) {
     for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i);
     // times are the receiver's clock (epoch ms; bhClockOff turns the page's into it)
     o = {vfo: m.vfo, t_ms: (m.t + 0.5) * 1000, src: 'hist', lobe: u, peak: m.peak, conf: m.conf, north: m.north,
-         hdg: m.hdg, lat: m.lat, lon: m.lon, mhz: m.mhz, snr: m.snr};
+         hdg: m.hdg, lat: m.lat, lon: m.lon, mhz: m.mhz, snr: m.snr, arch: !!m.arch};
+    // the frame (protocol 3): the lobe and peak come as recorded - turned here by the second's headings
+    const f = q.frame || 'rec';
+    if (f !== 'rec') {
+      const H = m.hdgs || null, T = bhTurnLobe(u, !!m.north, +m.hdg, f, H);
+      if (T) { o.peak = bhTurnPeak(m.peak, !!m.north, +m.hdg, T); o.lobe = T.lobe; o.north = T.north; o.hdg = T.hdg; }
+      else o.frameMiss = f;   // (that second has no such heading: shown as recorded, the note says so)
+      o.frame = f;
+    }
   } else {
     o = {vfo: q.vfo, t_ms: 500 * (q.t0 + q.t1 + 1), src: 'hist', gap: true};
   }
@@ -41412,7 +41922,15 @@ async function bhReplay(refresh, rng) {
   bhRpBusy = true;
   const stale = () => seq !== lrLoadSeq || bhRpFetch !== me;
   try {
-    const resp = await fetch(`bearing_history/export?t0=${t0}&t1=${t1}&track=${vs.track}&fmt=sqlite&max=${BH_RP_MAX_ROWS}`,
+    // (a Live selection on a protocol 3 receiver: only these spans' rows - merged, rounded out to whole seconds)
+    let spq = '';
+    if (rng && rng.spans && rng.spans.length) {
+      const m = rng.spans.map(([a, b]) => [Math.floor(Math.min(a, b)), Math.ceil(Math.max(a, b))]).sort((p, q) => p[0] - q[0]), out = [];
+      for (const x of m) { if (out.length && x[0] <= out[out.length - 1][1]) out[out.length - 1][1] = Math.max(out[out.length - 1][1], x[1]); else out.push(x); }
+      spq = '&spans=' + out.map(([a, b]) => a + '-' + b).join(',');
+      src.spans = out;
+    }
+    const resp = await fetch(`bearing_history/export?t0=${t0}&t1=${t1}&track=${vs.track}&fmt=sqlite&max=${BH_RP_MAX_ROWS}${spq}`,
                              {cache: 'no-store', headers: bhExportHeaders(), signal: me.ctl.signal});
     if (stale()) return;
     if (!resp.ok) {
@@ -41443,12 +41961,23 @@ async function bhReplay(refresh, rng) {
   }
 }
 // the replay's row at its playhead as a moment (array-frame lobe: the log's spectrum)
+// a replay row's bearing in the graph's frame (lr.gx: relative, or the frame's heading + the relative bearing; NaN
+// without that heading) - the ring, the moment (the review of 6901ca1, finding 3)
+function bhRpBrgOf(ri) {
+  const o = lr.o, G = lr.idx && lr.idx.length ? bhRpGx() : null;
+  if (!G) return o.brg[ri];
+  if (!G.north) return o.rel[ri];
+  let lo = 0, hi = lr.idx.length - 1;
+  while (lo < hi) { const m = (lo + hi) >> 1; if (lr.idx[m] < ri) lo = m + 1; else hi = m; }
+  const h = lr.idx[lo] === ri ? G.hv[lo] : NaN;
+  return Number.isFinite(h) && Number.isFinite(o.rel[ri]) ? (((h + o.rel[ri]) % 360) + 360) % 360 : NaN;
+}
 function bhRpMoment() {
   const o = lr.o, ri = lrRowAt(lr.t), v = lr.src.vfo;
   if (ri < 0) return {vfo: v, t_ms: lr.t, src: 'replay', gap: true, track: lr.src.track, key: 'rp:gap:' + Math.round(lr.t / 1000)};
-  const b = o.lob[ri], hd = o.hdg[ri];
+  const b = o.lob[ri], G = lr.idx && lr.idx.length ? bhRpGx() : null, nth = G ? G.north : Number.isFinite(o.hdg[ri]), pk = bhRpBrgOf(ri);
   return {vfo: v, t_ms: o.t[ri], src: 'replay', arr: b >= 0 ? o.lobes.subarray(b * 360, b * 360 + 360) : null,
-          peak: Number.isFinite(o.brg[ri]) ? (o.brg[ri] + 360) % 360 : NaN, conf: o.conf[ri], north: Number.isFinite(hd), hdg: hd,
+          peak: Number.isFinite(pk) ? (pk + 360) % 360 : NaN, conf: o.conf[ri], north: nth, hdg: o.hdg[ri],
           lat: Number.isFinite(o.lat[ri]) ? o.lat[ri] : null, lon: Number.isFinite(o.lon[ri]) ? o.lon[ri] : null,
           mhz: lr.src.mhz, snr: null, track: lr.src.track, key: 'rp:' + ri};
 }
@@ -41651,6 +42180,7 @@ function bhMove(e) {
     bhDrawSoon();
     return;
   }
+  if (bhSelR && bhSelR.src === 'g' && e.pointerId === bhSelR.id && (Math.abs(e.clientX - bhSelR.x) >= 3 || Math.abs(e.clientY - bhSelR.y) >= 3)) bhSelR.moved = true;
   if (e.pointerType === 'mouse' && !e.buttons && (e.ctrlKey || e.metaKey) !== bhSelKey) { bhSelKey = e.ctrlKey || e.metaKey; bhSelCursor(); }
   if (bhGrab) { bhGrabMove(bhGrab.id === undefined ? bhTouchY() : e.clientY); return; }
   if (bhPress ? e.pointerId !== bhPress.id : (e.pointerType === 'touch' || e.buttons)) return;
@@ -41672,7 +42202,7 @@ function bhUp(e) {
     if (bhGrab.id === undefined ? bhTouches.size < 2 : e.pointerId === bhGrab.id) {
       const r = bhSelR;
       bhSelR = null;
-      if (r && r.src === 'g' && e.pointerId === r.id && Math.abs(e.clientX - r.x) < 3 && Math.abs(e.clientY - r.y) < 3) {
+      if (r && r.src === 'g' && e.pointerId === r.id && !r.moved && Math.abs(e.clientX - r.x) < 3 && Math.abs(e.clientY - r.y) < 3) {
         bhGrabEnd();
         bhSelPickG(r.y - cv.getBoundingClientRect().top);
         return;
