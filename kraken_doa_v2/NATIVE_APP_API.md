@@ -275,6 +275,37 @@ Per connection (answered to that connection only, not through the settings sync)
 | `BRG_HIST_AT:<req>:<vfo>:<t0>:<t1>:<bearing\|-1>` | `{"brg_hist_at":{req, vfo, found, t, mhz, nf, conf, peak, north, static, hdg_ok, hdg, lat, lon, snr, lobe}}`: the stored second in `[t0, t1]` whose lobe is strongest at the bearing (-1: the one nearest the middle); `lobe` = base64 of 360 u8 (north frame, 1 deg bins, linear min..max). |
 | `BRG_HIST_LIVE:<vfo\|-1>` | Binary type `12` sub `2`, one per MUSIC frame of that VFO (first the last <= 600 kept), until `-1`. |
 
+**Protocol 3 (`brg_hist.v` = 3, 2026-11-25): archives and the bearing frames.**
+The full contract with examples is `docs/dev/bearing-history.md`, "Protocol 3".
+When the store reaches `BRG_HIST_MB` its oldest data moves into compressed
+archive files (`bearing_archive/<UTC day>.bha`, one per day of data, in
+recording order) instead of being deleted; the archives have their own limits,
+past which the oldest archive files are deleted. Spans, histograms and lobe
+queries read through the archives. Bearings can be asked for in a frame:
+relative (the array's front) or from north by a named heading.
+
+| Command | Meaning |
+|---|---|
+| `BRG_ARCH_MB:<MB>` | Archive size limit, 0 (archives off: the oldest data is deleted, as before) or 20-1000000; default 1000, persisted. A lowered limit deletes 10 min after the last limit change. |
+| `BRG_ARCH_DAYS:<n>` | Keep the archives of the newest n days recorded, 0 (no day limit, default) or 1-36500, persisted. |
+| `BRG_ARCH_LIST` | `{"brg_arch":{ver, dir, files:[{name, day, seq, t0, t1, bytes, rows, secs, raw, tracks:[{track, mhz, tid, rows, secs}], open, ours, ok, err}]}}` to every page. |
+| `BRG_ARCH_DELETE:<name>` | Delete one archive file. |
+| `BRG_ARCH_EXPORT:<name>:<csv\|sqlite>[:<file>]` | One archive's rows as a legacy file in `doa_recordings/` (progress in `brg_hist.export`). |
+
+Status additions: `brg_hist.v` (3), `brg_hist.arch` = `{mb, days, bytes,
+files, oldest, newest, ver, busy, pct, grace, err, last:{id, cmd, ok, msg}}`
+(`last` carries the answer or refusal of the newest `BRG_ARCH_*` command),
+`brg_hist.hdg` = `{used, gps, gps_ok, compass, fixed}` (the headings now);
+`brg_hist.trimmed` now means nothing before it is stored anywhere (store or
+archives). Routes: `GET /bearing_archive/<name>` (the archive file itself;
+token as `/recordings/`), and `/bearing_history/export` takes `&arch=<name>`
+(only that archive's rows) and `&spans=<a>-<b>,...` (<= 64 timeframes: only
+the rows inside them). `BRG_HIST_Q` and `BRG_HIST_AT` take an optional last
+field `<frame>`: 0 as recorded (default), 1 relative, 2 GPS course (true
+north), 3 compass (magnetic north, as the device reports it - no declination
+is applied), 4 the static location's fixed heading. The binary answers gain a
+trailer (5.5); `brg_hist_at` gains `arch` and `hdgs`.
+
 ### Beamforming
 | Command | Meaning |
 |---|---|
@@ -465,8 +496,8 @@ correction for these settings is needed.
 
 ---
 
-### 5.5 Bearing history — type `10` (this connection only, after `BRG_HIST_Q` / `BRG_HIST_LIVE`)
-Common header: `type` uint32 = 10, `sub` uint32.
+### 5.5 Bearing history — type `12` (this connection only, after `BRG_HIST_Q` / `BRG_HIST_LIVE`)
+Common header: `type` uint32 = 12, `sub` uint32.
 
 Sub `1`, a histogram: `req` uint32, `vfo` int32, `track` int64, `t0` f64, `t1`
 f64 (epoch s), `rows` uint32, `cols` uint32 (360), `vmax` f32 (the largest
@@ -475,13 +506,23 @@ from the minutes), `north` uint32 (1 = compass bearings), then `rows x cols`
 u8 cells (row 0 = the newest, `255 * ln(1 + 4 v) / ln(1 + 4 vmax)`), `rows` u8
 watched fraction, `rows` u8 fraction with frames (the signal there), `rows`
 int8 SNR dB (-128 none), `cols` f32 the bearings of the whole span (frames).
+Protocol 3 appends a trailer (a reader that stops after the marginal is
+unaffected): `magic` uint32 0x33544852, `frame` uint32 (as applied: 0 as
+recorded, 1 relative, 2 GPS course, 3 compass, 4 fixed), `flags` uint32 (1
+some rows came from archives, 2 an archive of the span could not be read, 4
+some rows lack the frame's heading), `arch_t1` f64 (the newest archived
+second, 0 none), `trimmed` f64, then `rows` u8 coverage (the share of the
+row's seconds with frames that had the frame's heading, 255 = all).
 
 Sub `2`, a live frame: `vfo` int32, `seq` uint32, `t_ms` f64, `freq_hz` f64,
 `peak` f32 (deg), `conf` f32, `hdg` f32 (NaN = none), `flags` uint32 (1
 position, 2 north-referenced, 4 static location, 8 compass, 16 heading good
 for the heat map, 32 a debug playback's, not stored), `lat` f64, `lon` f64
 (NaN = none), then 360 u8 (the lobe, linear min..max, 1 deg bins clockwise
-from north).
+from north - as recorded: by the heading used, or relative without one).
+Protocol 3 appends `gps` f32, `compass` f32, `fixed` f32 (the headings of the
+frame's moment, NaN = none) and `hflags` uint32 (1 GPS course present, 2 it
+passes the heat map's gate, 4 compass present, 8 fixed heading present).
 
 ## 6. Control/status messages (JSON text, received down)
 

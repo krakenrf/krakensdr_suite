@@ -530,6 +530,141 @@ old DoA Recording box, or nothing).
 - A script that exercises (a)-(c) against a TEST build: the job's scratch
   `store/contract.sh` (2026-11-22).
 
+### Protocol 3 (2026-11-25): archives, rotation, the bearing frames
+
+What a receiver with archives (round 3 of the Bearings window) adds. Detect
+it by `brg_hist.v >= 3`; a receiver at `b31c652` has no `v` (and `interval_ms`
+-> protocol 2: everything above, nothing below). Times are epoch seconds of
+the receiver's clock (`now`), bearings degrees clockwise.
+
+**The words.** A *relative bearing* (frame `raw`) is the bearing from the
+array's front (its reference direction: ANT0 of a UCA, the broadside of a
+ULA), clockwise, as the antennas measured it - 0 front, 90 right, 180 back,
+270 left. A *bearing from north* is the relative bearing + a heading. The
+headings by name: the **GPS course** (gpsd TPV `track`: the direction of
+travel over the ground, from TRUE north - it exists only while moving and
+is reliable only above ~2 m/s), the **compass heading** (gpsd ATT `heading`:
+a magnetometer's reading - MAGNETIC north unless the device itself corrects
+it; nothing in the suite applies a declination: no `declination` / `magvar`
+anywhere but the ILS plugin's own VOR option), the **fixed heading** (the
+Station Information's typed heading of a static location - whatever north
+the user measured it from). *As recorded* = what the receiver used for each
+second (the station's resolve(): a static location -> the fixed heading;
+GPS -> the compass if gpsd has one, else the GPS course; none -> the array
+frame, i.e. the relative bearing).
+
+**(d) Status** `{"brg_hist":{...}}` - every field of protocol 2, plus:
+- `v`: 3.
+- `trimmed`: from now on "nothing before this second is stored ANYWHERE" -
+  neither in the store nor in an archive (0: no claim: nothing was ever
+  deleted). An export / histogram before it finds nothing (410 as before).
+- `oldest`, `bytes`, `mb`, `file`: the store's own, as before (the store
+  holds the newest data; the archives the older).
+- `arch`: `{mb, days, bytes, files, oldest, newest, ver, busy, pct, grace,
+  err, last}` -
+  `mb` the archives' size limit (`BRG_ARCH_MB`; 0 = archives off: the oldest
+  data is deleted when the store is full, as before), `days` the age limit
+  (`BRG_ARCH_DAYS`: keep the archives of the newest N DAYS RECORDED - day
+  files counted newest first by their day, no clock involved; 0 = none),
+  `bytes` / `files` what the archive folder holds now (every archive file,
+  this store's or not), `oldest` / `newest` the first / last second in this
+  store's archives (0 = none), `ver` (a number that changes whenever the
+  list changes: ask `BRG_ARCH_LIST` then), `busy` ("" | "rotating" |
+  "deleting" | "converting"), `pct` (of the running step, 0-100), `grace`
+  (0, or until when deletions wait: 10 min after the last change of a
+  limit - a mistyped number deletes nothing for 10 min; the page can say
+  "the new limit deletes at hh:mm"), `err` (the last rotation / archive
+  error, "" = fine; e.g. "archive not written (disk full): 1 day deleted
+  instead"), `last` `{id, cmd, ok, msg}` = the answer to the newest
+  `BRG_ARCH_*` command (refusals come here: the page's own command never
+  gets a reply of its own).
+- `hdg`: the headings now `{used, gps, gps_ok, compass, fixed}` - `used`
+  "gps" | "compass" | "fixed" | "none", the others degrees or null (`gps_ok`:
+  the GPS course passes the heat map's gate: >= 2 m/s, turning <= 8 deg/s).
+  For the frame choice: offer a source that exists.
+
+**(e) Commands** (text; refusals in `arch.last`):
+
+| Command | What |
+|---|---|
+| `BRG_ARCH_MB:<MB>` | Archive size limit, 0 (off) or 20-1000000, default 1000, persisted (replayed after `BRG_HIST_MB`). Lowering it deletes the oldest archives - 10 min after the last limit change (`arch.grace`). |
+| `BRG_ARCH_DAYS:<n>` | Keep the newest n days recorded, 0 (no day limit, default) or 1-36500, persisted; the same grace. |
+| `BRG_ARCH_LIST` | `{"brg_arch":{ver, dir, files:[...]}}` to every page (below). |
+| `BRG_ARCH_DELETE:<name>` | Delete one archive file (`arch.last`; refused: an unknown name, during a playback, while a rotation writes that file). |
+| `BRG_ARCH_EXPORT:<name>:<csv\|sqlite>[:<file>]` | Make a legacy file of one archive's rows in `doa_recordings/` (default `<day>.csv` / `.sqlite`, a NEW name) - the same machinery and status as `BRG_HIST_EXPORT` (`brg_hist.export`; then the file is an ordinary recording: Download, Replay, Delete). |
+| `BRG_HIST_DELETE:<vfo\|-1>` | As before, and now also that frequency's (or every) part of this store's archives. |
+
+`{"brg_arch":{"ver":7,"dir":"bearing_archive","files":[{"name":"2026-11-24.bha",
+"day":"2026-11-24","seq":3,"t0":1795478400,"t1":1795564799,"bytes":4718592,
+"rows":86391,"secs":86400,"raw":21495808,"tracks":[{"track":2,"mhz":433.05,
+"tid":"","rows":86391,"secs":86400}],"open":false,"ours":true,"ok":true,
+"err":""}]}}` - newest first (`seq` = the order the receiver archived them:
+recording order). `day` = the UTC day of the data (a day's data that took
+several rotation steps is ONE file; a second file of a day - `_2` - only
+after the clock jumped back into a day already archived, or past 256 MB),
+`t0` / `t1` its first / last second (as recorded: after a clock jump they
+can lie outside `day`), `rows` legacy rows, `secs` per-second rows, `raw`
+what it took in the store (compression = raw / bytes), `open` = the newest
+(rotations may still add to it today), `ours` = written by this store (its
+data reaches the Live graph and spans; another store's archive - a copied
+file, a store deleted and made again - is only listed, opened and
+exported), `ok` false + `err` = damaged (not readable: listed so it can be
+deleted).
+
+**(f) Routes**
+- `GET /bearing_archive/<name>`: the archive file itself (an SQLite file of
+  compressed blocks - the format below; `tools/bh_archive.py` turns it into
+  a legacy CSV / SQLite without this program). Host / Origin checks, the
+  token as `/recordings/` (`X-Kraken-Token`); no `X-Kraken-Export` needed
+  (a plain file).
+- `GET /bearing_history/export?...` as before, plus two optional parameters:
+  `&arch=<name>` - only that archive's rows (File mode: open an archive as a
+  log - `t0=0&t1=4102444800&track=-1` takes all of it; `max=` thins as
+  before; an archive of another store too); `&spans=<a>-<b>,<a>-<b>` (<= 64
+  spans, epoch s, decimals allowed) - only the rows inside these timeframes
+  (the selection's rows for the heat map, R4: ONE request for every selected
+  timeframe; `t0` / `t1` still bound it). Without `arch` a span reads the
+  store AND this store's archives (a span the store rotated out is still
+  exported - no 410 until it is past `trimmed`).
+
+**(g) Per page (transport level, as before)**
+- `BRG_HIST_Q:<req>:<vfo>:<t0>:<t1>:<rows>[:<frame>]` - frame 0 as recorded
+  (the default; protocol 2), 1 relative, 2 GPS course, 3 compass, 4 fixed.
+  The answer (binary type 12 sub 1) is unchanged up to the marginal; then a
+  trailer: `u32 0x33544852` ("RHT3"), `u32 frame` (as applied), `u32 flags`
+  (1 = some rows came from archives, 2 = an archive of the span could not
+  be read - those rows are missing, 4 = some rows lack the frame's heading),
+  `f64 arch_t1` (the newest second of this store's archives; 0 none: rows
+  at or before it may be archived), `f64 trimmed`, then `rows` x u8 `cov`
+  (the share of the row's seconds with frames that had the frame's heading,
+  255 = all; rows without frames 0). The cells of a row are in the asked
+  frame: the receiver turns every second (and every minute: the minutes
+  store a histogram per frame) - aggregates can't be turned afterwards. A
+  receiver at `b31c652` ignores the 7th field (its `stoi` stops at the
+  colon) and sends no trailer: then the cells are as recorded.
+- `BRG_HIST_AT:<req>:<vfo>:<t0>:<t1>:<bearing|-1>[:<frame>]` - the bearing in
+  that frame. The answer adds `"arch":true|false` (the second came from an
+  archive) and `"hdgs":{"used":"gps|compass|fixed|none","gps":deg|null,
+  "gps_ok":bool,"compass":deg|null,"fixed":deg|null,"all":bool}` (`all`
+  false: a second recorded before protocol 3 - only the heading used is
+  known, the other sources are null because they were not recorded). The
+  `lobe` and `peak` stay as recorded; the page turns them: relative = as
+  recorded - `hdg` (no `hdg`: they are relative already), by source s =
+  relative + `hdgs[s]`.
+- `BRG_HIST_LIVE` frames (sub 2): unchanged up to the lobe (byte 424), then
+  `f32 gps` (NaN = none), `f32 compass`, `f32 fixed`, `u32 hflags` (1 GPS
+  course present, 2 it passes the gate, 4 compass present, 8 fixed present):
+  the page turns each frame's lobe for the chosen frame.
+
+**(h) Compatibility.** An older page (b31c652) with this receiver: it
+ignores `v`, `arch`, `hdg`, `brg_arch`, the trailers and the new JSON keys;
+its Replay / export spans now also reach archived data; its sidebar shows
+the store as before. This page with a `b31c652` receiver: no `v` - offer no
+frame but "as recorded" (and say why), no archives, send no `BRG_ARCH_*`
+(they would be echoed as unknown commands, harmless), no `arch=` / `spans=`
+(ignored there: the whole span would come - filter the rows in the page if
+you must use spans against it).
+
 ## The page ("Bearings" in the panel under the waterfall, every mode)
 
 - Where it lives (since the merge with main's redesign, 2026-11-22): the
