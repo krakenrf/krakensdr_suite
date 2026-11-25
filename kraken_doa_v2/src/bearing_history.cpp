@@ -597,6 +597,7 @@ using SK = std::pair<int64_t, int64_t>;   // (track, epoch s / minute start s)
 // ---- the archives as the readers see them --------------------------------------
 constexpr uint32_t TRAILER_MAGIC = 0x33544852;   // the protocol-3 trailer of a histogram ("RHT3")
 
+bool day_files_now(const std::string& day, const std::string& store, std::vector<arch::FileInfo>* out, int* code, std::string* err);
 // the archive list into the status (after a rotation, a deletion, every pass, at the start,
 // a page's BRG_ARCH_LIST): the folder rescanned - a file put there, removed or replaced
 // by hand is in it as the retention sees it; arch.ver moves only when the set changed
@@ -2295,6 +2296,11 @@ bool job_step() {
             bool unreadable = false;
             files = rot::store_files(seen.store, &unreadable);
             if (unreadable) return done(500, "read error: an archive could not be read (try again; the archives' list says which)");
+        } else if (std::string dd, ds; parse_day_ref(j->sp.arch, &dd, &ds)) {
+            // a day of one store: every part, read together (rows once, in recording order)
+            int code = 0;
+            std::string e;
+            if (!day_files_now(dd, ds, &files, &code, &e)) return done(code, e);
         } else {
             for (auto& f : arch::list_files())
                 if (f.name == j->sp.arch) files.push_back(f);
@@ -3567,6 +3573,54 @@ std::string arch_path(const std::string& name) {
     return "";
 }
 
+bool parse_day_ref(const std::string& ref, std::string* day, std::string* store) {
+    const size_t at = ref.find('@');
+    if (at == std::string::npos || at == 0 || at + 1 >= ref.size() || ref.size() > 96) return false;
+    const std::string d = ref.substr(0, at), s = ref.substr(at + 1);
+    if (d.size() > 16 || d.find_first_not_of("0123456789-") != std::string::npos) return false;
+    if (s.size() > 64 || s.find_first_not_of("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ") != std::string::npos) return false;
+    if (day) *day = d;
+    if (store) *store = s;
+    return true;
+}
+
+std::vector<std::string> arch_names(const std::string& ref) {
+    std::vector<std::string> out;
+    std::string d, s;
+    if (parse_day_ref(ref, &d, &s)) {
+        std::lock_guard<std::mutex> lk(SH().mu);
+        for (const auto& f : SH().files)   // (in seq order: the parts in recording order)
+            if (f.ok && f.store == s && f.day == d) out.push_back(f.name);
+        return out;
+    }
+    if (!arch_path(ref).empty()) out.push_back(arch::valid_name(ref));
+    return out;
+}
+
+namespace {
+// a day's files NOW (a fresh listing; seq order = the parts' recording order): false with
+// *code 404 (none) or 500 (a file named for that day can't be read - it may be a part:
+// the day is not taken without it) and *err
+bool day_files_now(const std::string& day, const std::string& store, std::vector<arch::FileInfo>* out, int* code, std::string* err) {
+    out->clear();
+    for (auto& f : arch::list_files()) {
+        const bool named = f.name.size() > day.size() && f.name.compare(0, day.size(), day) == 0 && (f.name[day.size()] == '.' || f.name[day.size()] == '_');
+        if (!f.ok && named) {
+            *code = 500;
+            *err = "a part of the day can't be read: " + f.name + " (" + f.err + ")";
+            return false;
+        }
+        if (f.ok && f.store == store && f.day == day) out->push_back(std::move(f));
+    }
+    if (out->empty()) {
+        *code = 404;
+        *err = "no such archive day: " + day + "@" + store;
+        return false;
+    }
+    return true;
+}
+}  // namespace
+
 bool arch_snapshot(const std::string& name, SnapDone done) {
     // the copy on the archive thread: every write of an archive (an append, a
     // repair, a frequency's deletion, the limits' deletions) runs there, so the
@@ -3611,9 +3665,45 @@ std::string arch_list_message() {
     uint64_t newest_ours = 0;
     for (const auto& f : SH().files)
         if (f.ok && f.store == SH().store) newest_ours = std::max<uint64_t>(newest_ours, static_cast<uint64_t>(f.seq));
+    // a day of one store = its files of that day label, in seq order (part 1, 2, ...)
+    struct Day {
+        std::string ref, store, day;
+        std::vector<std::string> names;
+        int64_t t0 = 0, t1 = 0, bytes = 0, rows = 0, secs = 0, raw = 0;
+        bool span = false, open = false;
+    };
+    std::vector<Day> days;
+    std::map<std::string, size_t> day_ix;
+    std::map<std::string, std::pair<int, int>> part_of;   // name -> (part, parts)
+    for (const auto& f : SH().files) {   // (seq order)
+        if (!f.ok || f.store.empty()) continue;
+        const std::string ref = f.day + "@" + f.store;
+        auto it = day_ix.find(ref);
+        if (it == day_ix.end()) {
+            it = day_ix.emplace(ref, days.size()).first;
+            days.push_back(Day{ref, f.store, f.day, {}, 0, 0, 0, 0, 0, 0, false, false});
+        }
+        Day& d = days[it->second];
+        d.names.push_back(f.name);
+        d.bytes += f.bytes;
+        d.rows += f.recs;
+        d.secs += f.secs;
+        d.raw += f.raw;
+        if (f.recs + f.secs + f.mins > 0) {
+            d.t0 = d.span ? std::min(d.t0, f.t0) : f.t0;
+            d.t1 = d.span ? std::max(d.t1, f.t1) : f.t1;
+            d.span = true;
+        }
+        if (f.store == SH().store && static_cast<uint64_t>(f.seq) == newest_ours) d.open = true;
+    }
+    for (const auto& d : days)
+        for (size_t i = 0; i < d.names.size(); i++) part_of[d.names[i]] = {static_cast<int>(i) + 1, static_cast<int>(d.names.size())};
     for (auto it = SH().files.rbegin(); it != SH().files.rend(); ++it) {   // newest first
         const auto& f = *it;
+        const auto po = part_of.find(f.name);
         o << (first ? "" : ",") << "{\"name\":\"" << json_escape(f.name) << "\",\"day\":\"" << json_escape(f.day) << "\",\"seq\":" << f.seq
+          << ",\"store\":\"" << json_escape(f.store) << "\",\"dayref\":\"" << (po != part_of.end() ? json_escape(f.day + "@" + f.store) : std::string())
+          << "\",\"part\":" << (po != part_of.end() ? po->second.first : 0) << ",\"parts\":" << (po != part_of.end() ? po->second.second : 0)
           << ",\"t0\":" << f.t0 << ",\"t1\":" << f.t1 << ",\"bytes\":" << f.bytes << ",\"rows\":" << f.recs << ",\"secs\":" << f.secs
           << ",\"raw\":" << f.raw << ",\"tracks\":[";
         bool tf = true;
@@ -3627,12 +3717,64 @@ std::string arch_list_message() {
           << ",\"ok\":" << (f.ok ? "true" : "false") << ",\"err\":\"" << json_escape(f.err) << "\"}";
         first = false;
     }
+    // the days, newest first (a day's files: part 1 first)
+    o << "],\"days\":[";
+    first = true;
+    for (auto it = days.rbegin(); it != days.rend(); ++it) {
+        const Day& d = *it;
+        o << (first ? "" : ",") << "{\"ref\":\"" << json_escape(d.ref) << "\",\"store\":\"" << json_escape(d.store) << "\",\"day\":\"" << json_escape(d.day)
+          << "\",\"ours\":" << (d.store == SH().store ? "true" : "false") << ",\"open\":" << (d.open ? "true" : "false") << ",\"parts\":" << d.names.size()
+          << ",\"files\":[";
+        for (size_t i = 0; i < d.names.size(); i++) o << (i ? "," : "") << "\"" << json_escape(d.names[i]) << "\"";
+        o << "],\"t0\":" << d.t0 << ",\"t1\":" << d.t1 << ",\"bytes\":" << d.bytes << ",\"rows\":" << d.rows << ",\"secs\":" << d.secs << ",\"raw\":" << d.raw << "}";
+        first = false;
+    }
     o << "]}}";
     return o.str();
 }
 
 void arch_command(const std::string& cmd) {
     if (cmd.rfind("BRG_ARCH_DELETE:", 0) == 0) {
+        std::string dd, ds;
+        if (parse_day_ref(cmd.substr(16), &dd, &ds)) {
+            // a whole day of one store: all its parts or none (refused with the reason)
+            const std::string ref = cmd.substr(16);
+            if (playback::active()) return set_last("BRG_ARCH_DELETE", false, "not while a playback runs");
+            {
+                std::lock_guard<std::mutex> lk(a_mu);
+                if (a_jobs.size() >= 32) return set_last("BRG_ARCH_DELETE", false, "busy: try again");
+            }
+            // on the archive thread: never while a rotation writes one of its parts (the same thread)
+            arch_post([ref, dd, ds] {
+                std::vector<arch::FileInfo> files;
+                int code = 0;
+                std::string e;
+                if (!day_files_now(dd, ds, &files, &code, &e)) return set_last("BRG_ARCH_DELETE", false, e + " (nothing deleted)");
+                std::error_code ec;
+                for (const auto& f : files)
+                    if (!std::filesystem::exists(arch::dir_path() + "/" + f.name, ec))
+                        return set_last("BRG_ARCH_DELETE", false, "no such archive: " + f.name + " (nothing deleted)");
+                size_t n = 0;
+                std::string fail;
+                for (const auto& f : files) {   // (the oldest part first: a failure leaves the newest ones)
+                    if (!std::filesystem::remove(arch::dir_path() + "/" + f.name, ec)) {
+                        fail = "cannot delete " + f.name + ": " + ec.message();
+                        break;
+                    }
+                    n++;
+                }
+                if (n) {
+                    std::cout << "Bearing history: archive day " << ref << " deleted (" << n << " file(s), from a page)" << std::endl;
+                    on_worker([] { if (g_worker) g_worker->set_lost(); });
+                    publish_files();
+                    g_arch_changed = true;
+                    arch_wake();   // (trimmed follows)
+                }
+                if (!fail.empty()) return set_last("BRG_ARCH_DELETE", false, fail + " (" + std::to_string(n) + " of " + std::to_string(files.size()) + " parts deleted)");
+                set_last("BRG_ARCH_DELETE", true, ref + " deleted (" + std::to_string(n) + " part" + (n == 1 ? "" : "s") + ")");
+            });
+            return;
+        }
         const std::string name = arch::valid_name(cmd.substr(16));
         if (name.empty()) return set_last("BRG_ARCH_DELETE", false, "not an archive's name");
         if (playback::active()) return set_last("BRG_ARCH_DELETE", false, "not while a playback runs");
@@ -3659,13 +3801,16 @@ void arch_command(const std::string& cmd) {
         // BRG_ARCH_EXPORT:<name>:<csv|sqlite>[:<file>]
         const std::string a = cmd.substr(16);
         const size_t c1 = a.find(':');
-        const std::string name = arch::valid_name(a.substr(0, c1));
+        std::string dd, ds;
+        const bool day = parse_day_ref(a.substr(0, c1), &dd, &ds);
+        const std::string name = day ? a.substr(0, c1) : arch::valid_name(a.substr(0, c1));
         const size_t c2 = c1 == std::string::npos ? std::string::npos : a.find(':', c1 + 1);
         const std::string fmt = c1 == std::string::npos ? "" : a.substr(c1 + 1, c2 == std::string::npos ? std::string::npos : c2 - c1 - 1);
         std::string file = c2 == std::string::npos ? "" : a.substr(c2 + 1);
-        if (name.empty() || arch_path(name).empty()) return set_last("BRG_ARCH_EXPORT", false, "no such archive");
+        if (name.empty() || arch_names(name).empty()) return set_last("BRG_ARCH_EXPORT", false, day ? "no such archive day" : "no such archive");
         if (fmt != "csv" && fmt != "sqlite") return set_last("BRG_ARCH_EXPORT", false, "format must be csv or sqlite");
-        if (file.empty()) file = name.substr(0, name.size() - std::strlen(arch::EXT)) + (fmt == "csv" ? ".csv" : ".sqlite");
+        if (file.empty())
+            file = (day ? dd + "_" + ds.substr(0, 8) : name.substr(0, name.size() - std::strlen(arch::EXT))) + (fmt == "csv" ? ".csv" : ".sqlite");
         Span sp;
         sp.t0_ms = 0;
         sp.t1_ms = 4102444800000LL;

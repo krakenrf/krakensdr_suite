@@ -288,9 +288,9 @@ relative (the array's front) or from north by a named heading.
 |---|---|
 | `BRG_ARCH_MB:<MB>` | Archive size limit, 0 (archives off: the oldest data is deleted, as before) or 20-1000000; default 1000, persisted. A lowered limit deletes 10 min after the last limit change. |
 | `BRG_ARCH_DAYS:<n>` | Keep the archives of the newest n days recorded, 0 (no day limit, default) or 1-36500, persisted. |
-| `BRG_ARCH_LIST` | `{"brg_arch":{ver, dir, files:[{name, day, seq, t0, t1, bytes, rows, secs, raw, tracks:[{track, mhz, tid, rows, secs}], open, ours, ok, err}]}}` to every page; the archive folder is rescanned first (a file restored, removed or replaced by hand is listed as it is now), `ver` changes only when the list does. |
-| `BRG_ARCH_DELETE:<name>` | Delete one archive file. |
-| `BRG_ARCH_EXPORT:<name>:<csv\|sqlite>[:<file>]` | One archive's rows as a legacy file in `doa_recordings/` (progress in `brg_hist.export`). |
+| `BRG_ARCH_LIST` | `{"brg_arch":{ver, dir, files:[{name, day, seq, t0, t1, bytes, rows, secs, raw, tracks:[{track, mhz, tid, rows, secs}], open, ours, ok, err, store, dayref, part, parts}], days:[{ref, store, day, ours, open, parts, files, t0, t1, bytes, rows, secs, raw}]}}` to every page (a day = one store's files of one day label, often several parts: `dayref` = `<day>@<store>`); the archive folder is rescanned first (a file restored, removed or replaced by hand is listed as it is now), `ver` changes only when the list does. |
+| `BRG_ARCH_DELETE:<name>` | Delete one archive file; `<day>@<store>`: every part of that day, all or nothing (refused with the reason). |
+| `BRG_ARCH_EXPORT:<name>:<csv\|sqlite>[:<file>]` | One archive's rows as a legacy file in `doa_recordings/` (progress in `brg_hist.export`); `<day>@<store>`: a whole day, its parts read together. |
 
 Status additions: `brg_hist.v` (3), `brg_hist.arch` = `{mb, days, bytes,
 files, oldest, newest, ver, busy, pct, grace, err, last:{id, cmd, ok, msg}}`
@@ -303,7 +303,7 @@ the archive (...): the oldest recording is deleted, not archived"). Routes:
 `GET /bearing_archive/<name>` (a consistent copy of the archive file, made
 between two rotation steps; 503 when busy, 507 without room for the copy;
 token as `/recordings/`), and `/bearing_history/export` takes `&arch=<name>`
-(only that archive's rows) and `&spans=<a>-<b>,...` (<= 64 timeframes: only
+(only that archive's rows; `&arch=<day>@<store>`: a whole day of one store, every part, rows once in recording order) and `&spans=<a>-<b>,...` (<= 64 timeframes: only
 the rows inside them). `BRG_HIST_Q` and `BRG_HIST_AT` take an optional last
 field `<frame>`: 0 as recorded (default), 1 relative, 2 GPS course (true
 north), 3 compass (magnetic north, as the device reports it - no declination

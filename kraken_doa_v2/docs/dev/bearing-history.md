@@ -1119,14 +1119,20 @@ status' value as it was - the receiver logs the reason; `BRG_ARCH_DELETE` /
 | `BRG_ARCH_DAYS:<n>` | Keep the newest n days recorded, 0 (no day limit, default) or 1-36500, persisted; the same grace. |
 | `BRG_ARCH_LIST` | `{"brg_arch":{ver, dir, files:[...]}}` to every page (below); round 4: the folder rescanned first (files added, removed, replaced by hand listed as they are; the answer within ~200 ms, after the current rotation unit). |
 | `BRG_ARCH_DELETE:<name>` | Delete one archive file (`arch.last`; refused: an unknown name, during a playback, while a rotation writes that file; round 4: "busy: try again" when 32 of the archive thread's jobs wait). |
+| `BRG_ARCH_DELETE:<day>@<store>` | Round 4: delete a whole DAY of one store - every part (`days[].ref`), all or nothing: refused, nothing deleted, when a file named for that day can't be read ("a part of the day can't be read: <file> (<why>) (nothing deleted)": it may be a part), for an unknown day ("no such archive day: ... (nothing deleted)"), during a playback, "busy: try again"; on the archive thread, so never while a rotation writes one of its parts (it waits for that step). The parts go oldest first; a file the system refuses to remove stops it ("cannot delete <file>: <why> (k of n parts deleted)" - the newest parts stay). Done: "<day>@<store> deleted (n parts)". |
 | `BRG_ARCH_EXPORT:<name>:<csv\|sqlite>[:<file>]` | Make a legacy file of one archive's rows in `doa_recordings/` (default `<day>.csv` / `.sqlite`, a NEW name) - the same machinery and status as `BRG_HIST_EXPORT` (`brg_hist.export`; then the file is an ordinary recording: Download, Replay, Delete). |
+| `BRG_ARCH_EXPORT:<day>@<store>:<csv\|sqlite>[:<file>]` | Round 4: the same for a whole day of one store - every part read together, each row once, in recording order (default name `<day>_<first 8 of the store id>.csv` / `.sqlite`; refused: "no such archive day"). |
 | `BRG_HIST_DELETE:<vfo\|-1>` | As before, and now also that frequency's (or every) part of this store's archives. |
 
 `{"brg_arch":{"ver":7,"dir":"bearing_archive","files":[{"name":"2026-11-24.bha",
 "day":"2026-11-24","seq":3,"t0":1795478400,"t1":1795564799,"bytes":4718592,
 "rows":86391,"secs":86400,"raw":21495808,"tracks":[{"track":2,"mhz":433.05,
 "tid":"","rows":86391,"secs":86400}],"open":false,"ours":true,"ok":true,
-"err":""}]}}` - newest first (`seq` = the order the receiver archived them:
+"err":"","store":"2180dafece6e1e20","dayref":"2026-11-24@2180dafece6e1e20","part":1,
+"parts":1}],"days":[{"ref":"2026-11-24@2180dafece6e1e20","store":"2180dafece6e1e20",
+"day":"2026-11-24","ours":true,"open":false,"parts":1,"files":["2026-11-24.bha"],
+"t0":1795478400,"t1":1795564799,"bytes":4718592,"rows":86391,"secs":86400,
+"raw":21495808}]}}` - newest first (`seq` = the order the receiver archived them:
 recording order). `day` = the UTC day of the data (a day's data that took
 several rotation steps is ONE file while it is under 4 % of the archive
 limit - round 4; then `_2`, `_3` ...; also after the clock jumped back into
@@ -1139,6 +1145,29 @@ data reaches the Live graph and spans; another store's archive - a copied
 file, a store deleted and made again - is only listed, opened and
 exported), `ok` false + `err` = damaged (not readable: listed so it can be
 deleted).
+
+A DAY as a whole (round 4): with the file cap a day is often several files
+(at the default 1000 MB a file stops at 40 MB; 4 VFOs at 1 s are ~50 MB a
+day; at a 20 MB limit a day is dozens of files). A day is the files of ONE
+store with that `day` label - two stores' files of the same day (another
+receiver's archive copied in) are two days, never mixed. Each readable file
+carries `store` (the id of the store that wrote it), `dayref`
+(`<day>@<store>`, the day's reference), `part` (1, 2, ... in recording
+order = `seq` order) and `parts` (how many); a file that can't be read has
+`store` "", `dayref` "", `part` / `parts` 0 (it is in no day). `days`
+(newest first) sums each day: `ref`, `store`, `day`, `ours`, `open` (it
+holds the newest file of this store: rotations may still add a part),
+`parts`, `files` (names, part 1 first), `t0` / `t1` (the span of its parts
+with rows), `bytes`, `rows`, `secs`, `raw` (sums). Every action takes the
+day: `&arch=<day>@<store>` opens it (every part read together: each row
+once, in recording order; the row cap and `max=` thinning apply to the day
+as a whole), `BRG_ARCH_EXPORT:<day>@<store>:<fmt>` makes its legacy file,
+`BRG_ARCH_DELETE:<day>@<store>` deletes it (all or nothing, above); a
+single file's name keeps working everywhere. Download stays per file (a
+consistent copy each). Outside the program a day's parts are read together
+by `tools/bh_archive.py csv|sqlite|info -o <out> --day <day> --of <store>
+<folder or files>` (several files merged in time order; it refuses files of
+two stores without `--of`).
 
 **(f) Routes**
 - `GET /bearing_archive/<name>`: the archive file (an SQLite file of
@@ -1154,7 +1183,10 @@ deleted).
 - `GET /bearing_history/export?...` as before, plus two optional parameters:
   `&arch=<name>` - only that archive's rows (File mode: open an archive as a
   log - `t0=0&t1=4102444800&track=-1` takes all of it; `max=` thins as
-  before; an archive of another store too); `&spans=<a>-<b>,<a>-<b>` (<= 64
+  before; an archive of another store too); round 4: `&arch=<day>@<store>`
+  - a whole day of one store, every part (404 "no such archive day: ...";
+  500 "a part of the day can't be read: <file> (<why>)" when a file named
+  for that day can't be read - the day is not given without it); `&spans=<a>-<b>,<a>-<b>` (<= 64
   spans, epoch s, decimals allowed) - only the rows inside these timeframes
   (the selection's rows for the heat map, R4: ONE request for every selected
   timeframe; `t0` / `t1` still bound it). Without `arch` a span reads the

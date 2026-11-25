@@ -1176,11 +1176,12 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
                 return;
             }
             // &arch=<name>: only that archive file's rows (File mode: an archive opened as a log);
+            // &arch=<YYYY-MM-DD>@<store>: a day of one store, every part (rows once, in recording order);
             // &spans=<a>-<b>,...: only the rows inside these timeframes (a selection's rows, one request)
             const std::string ar(req->getQuery("arch")), sps(req->getQuery("spans"));
             if (!ar.empty()) {
                 sp.arch = url_decode(ar);
-                if (bhist::arch_path(sp.arch).empty()) {
+                if (bhist::arch_names(sp.arch).empty()) {
                     res->writeStatus("404 Not Found")->end("no such archive");
                     return;
                 }
