@@ -5654,7 +5654,10 @@ function lrModeOf(L) { return L && L.src && L.src.kind === 'hist' ? 'live' : 'fi
 // timeframe removes it); bhSelDrag: a selection being dragged {src: 'g' | 'tl', id, a, b, moved,
 // tap}; bhSelR: a right press waiting to see if it moves {src, id, x, y}; bhSelKey: Ctrl / Cmd held
 let bhSelLive = [], bhSelMode = false, bhSelDrag = null, bhSelR = null, bhSelKey = false;
-let bhFileGone = null;   // a file a Live replay closed {name, src, sel, at} - File says so and opens it again (bhGoneRender)
+// a file a Live replay closed {name, src, sel, at, bytes, rows, t0, t1} - File says so and opens it again (bhGoneRender);
+// forgotten when it is stale: the Live replay that closed it is closed, another file is opened in File, the
+// receiver's file or archived day is no longer on the receiver (bhGoneStale)
+let bhFileGone = null;
 let bhArchAsked = null;   // (File's lists: the archive list asked for this arch.ver - again whenever it changes)
 // File's notice of a file a Live replay closed: which, why, a press to open it again (this receiver's file or
 // archived day: fetched again; a file from this computer: the Open dialog - the browser can't read it again
@@ -12792,6 +12795,10 @@ function connect() {
 
     // Populate the saved-recordings list
     setTimeout(() => refreshRecordings(), 700);
+    // the bearing history: a question out on the old socket is never answered - forgotten, and the graph asked
+    // for again on this one (after AUTH, which went first)
+    bhQFly = null;
+    setTimeout(() => { if (bhReady && bhShown()) bhQuery(0); }, 400);
   };
   
   ws.onclose=()=>{
@@ -20722,6 +20729,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
   let drSysN = 0;          // system_status messages seen (the brg_hist status comes soon after connecting)
   let drXHidden = '';      // the export whose result this page closed (drXKey: a restarted receiver numbers its exports from 1 again)
   const drXKey = X => `${X.id}|${X.name}|${X.t0}`;
+  let recFilesKnown = false;   // (the receiver's list has come: an empty one before it is no deletion)
   let recFiles = [];        // [{name,size,mtime}] from LOG_LIST
   let recSelected = null;   // selected filename
 
@@ -21475,8 +21483,25 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
 
   // --- Saved recordings list (download / delete) ---
   function refreshRecordings() { send('LOG_LIST'); }
+  // (File's "was closed" notice, bhFileGone) the same file again? A receiver's file or archived day: by its
+  // name (and the day's part) on the receiver; a file from this computer: by its name AND its size in bytes, its
+  // rows and its first and last time - a file of that name changed since gets no selection that is not its own
+  function bhGoneSame(G, L) {
+    const k = G.src && G.src.kind, q = L.src && L.src.kind;
+    if (k === 'rx' || k === 'arch') return q === k && L.src.name === G.src.name && (k !== 'arch' || L.src.part === G.src.part);
+    return !q && L.name === G.name && L.bytes === G.bytes && L.n === G.rows && L.o.t[0] === G.t0 && L.o.t[L.n - 1] === G.t1;
+  }
+  // the notice gone stale: the receiver's file / archived day it names deleted there
+  function bhGoneStale() {
+    const G = bhFileGone, k = G && G.src && G.src.kind;
+    if (!G) return;
+    if ((k === 'rx' && recFilesKnown && !recFiles.some(f => f.name === G.src.name)) ||
+        (k === 'arch' && bhArch && !(bhArch.files || []).some(f => f.name === G.src.name))) { bhFileGone = null; bhGoneRender(); }
+  }
   function renderRecordings(data) {
     recFiles = (data && data.files) || [];
+    recFilesKnown = true;
+    bhGoneStale();
     if (recSelected && !recFiles.some(f => f.name === recSelected)) recSelected = null;
     const list = $id('rec-list');
     if (!list) return;
@@ -21568,7 +21593,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
   }
   // --- the archived days (protocol 3) ---
   let bhArch = null, bhArchSel = null;   // the newest BRG_ARCH_LIST answer; the selected file's name
-  function bhArchOnList(m) { bhArch = m; if (bhArchSel && !(m.files || []).some(f => f.name === bhArchSel)) bhArchSel = null; bhArchRender(); }
+  function bhArchOnList(m) { bhArch = m; if (bhArchSel && !(m.files || []).some(f => f.name === bhArchSel)) bhArchSel = null; bhGoneStale(); bhArchRender(); }
   function bhArchFile() { return bhArch && bhArchSel ? (bhArch.files || []).find(f => f.name === bhArchSel) || null : null; }
   function bhArchRender() {
     const box = $id('bh-farch');
@@ -29523,6 +29548,16 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     mapDraw();
   }
 
+  // a place's rows in words (lrDirections' description): one direction, several, or a spread - described,
+  // not diagnosed
+  function lrPlaceWords(q, html) {
+    const D = q.desc || {kind: 'none'}, b = x => x.toFixed(1) + '°', pc = x => Math.round(100 * x) + ' %';
+    const em = t => html ? `<b>${t}</b>` : t, dim = t => html ? `<span class="lr-dim">${t}</span>` : t;
+    if (D.kind === 'one') return em('combined bearing ' + b(D.dirs[0].brg)) + ' ' + dim(`±${D.dirs[0].sd.toFixed(1)}° · ${q.rows.toLocaleString()} rows`);
+    if (D.kind === 'several') return em(`${D.dirs.length} directions: ` + D.dirs.map(d => `${b(d.brg)} (${pc(d.share)})`).join(', ')) + ' ' + dim(`${q.rows.toLocaleString()} rows`);
+    if (D.kind === 'spread') return em(D.trend ? `the rows' bearing moved from ${D.trend === 'rising' ? D.from : D.to}° to ${D.trend === 'rising' ? D.to : D.from}°` : `the rows' bearings spread over ${D.from}° – ${D.to}°`) + ' ' + dim(`${q.rows.toLocaleString()} rows`);
+    return dim(`${q.rows} rows, no bearing`);
+  }
   // --- 🎯 the estimated transmitter ---
   // every estimate drawn: the ⏯ replay's at the moment shown (or, before its
   // first, the drive's last), then those of the 📡 DF panel's heat maps
@@ -35755,82 +35790,426 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
       const [nw, se] = g.box();
       return {n: g.n, nw, se, c: g.centre(), half: g.half, rot: g.north(), cell: g.cell, data: g.raster(NATS)};
     }
-    // ---- the place rule (t_placeprops.js cuts it out between this line and its end) ----
-    // Which selected rows stood at one place (the review of 6901ca1, finding 1: a 30 m grid anchored at the first
-    // row split a station with 3 m of GPS noise into four places). Single-linkage groups: two rows are linked
-    // when their positions are at most LR_PLACE_LINK m apart; a group is a PLACE when it has at least
-    // LR_PLACE_MIN rows and none of them is more than LR_PLACE_R m from the group's centre. Properties, for any
-    // rows (a randomized test on these functions checks them, with mutants):
-    //  (a) rows all within LR_PLACE_LINK m of one another (and at least LR_PLACE_MIN of them) are one place -
-    //      wherever they are, however turned (distances only: no grid, nothing anchored to a row);
-    //  (b) the places do not depend on the order of the rows (nor so on how the selection is cut into
-    //      timeframes: the same rows, the same places);
-    //  (c) every row is in at most one place;
-    //  (d) two stations whose rows are more than LR_PLACE_LINK m apart are two places;
-    //  (e) a slow drift across tens of metres (a group wider than LR_PLACE_R m around its centre) is no place:
-    //      its rows are what they are - driving rows go to the gate, slow ones are left out ("slower than 7
-    //      km/h"); a lone row or a pair LR_PLACE_LINK m away from the rest (a GPS outlier) is no place either;
-    //  (f) (lrHeat) a row of a place goes into its record only, never into the gate as well, whatever speed
-    //      its position noise gives it.
-    // The numbers: a stationary GPS receiver's fixes scatter by a few metres (95 % within ~5-10 m, so pairs within
-    // ~20 m); LR_PLACE_LINK 20 m keeps a station's noise together, LR_PLACE_R 30 m is the engine's own place
-    // (the gate's 15-60 m windows) - a drift wider than that is not one view.
-    const LR_PLACE_LINK = 20, LR_PLACE_R = 30, LR_PLACE_MIN = 3, LR_PLACE_SD = 20;
-    // xs, ys: metres in any flat frame -> {label: group id per row (-1: in no place), n: places}
-    function lrPlaceGroups(xs, ys) {
-      const n = xs.length, par = new Int32Array(n);
-      for (let i = 0; i < n; i++) par[i] = i;
-      const find = i => { while (par[i] !== i) { par[i] = par[par[i]]; i = par[i]; } return i; };
-      const join = (a, b) => { a = find(a); b = find(b); if (a !== b) { if (a < b) par[b] = a; else par[a] = b; } };
-      // cells of side LINK / sqrt2: two rows in one cell are linked; links reach at most two cells away
-      const c = LR_PLACE_LINK / Math.SQRT2, cells = new Map(), L2 = LR_PLACE_LINK * LR_PLACE_LINK;
-      for (let i = 0; i < n; i++) {
-        const k = Math.floor(xs[i] / c) + ',' + Math.floor(ys[i] / c);
-        let a = cells.get(k);
-        if (!a) cells.set(k, a = []);
-        else join(a[0], i);
-        a.push(i);
+    // ---- the place rule (t_placeprops2.js cuts it out between this line and its end) ----
+    // Which selected rows were taken STANDING STILL, and where (the second review of stage 2, finding 1: the
+    // geometric rule of 56792ef - single linkage, a group rejected whole when one row lay 30 m from its centre -
+    // lost a station to ordinary GPS noise or one multipath jump, and chained a stop into its drive). A standing
+    // receiver's antenna does not move when its GPS fix does: standing is a fact about the TRACK OVER TIME.
+    // Stay-point detection on a robustly smoothed track (lrPlaceStays), linear in the rows:
+    //  1. time order (ties by position: the arrival order does not matter); a local metric frame around the
+    //     time-first row (longitude unwrapped across +-180);
+    //  2. the track smoothed: a running median per axis over the rows within +-LR_STAY_W (30 s), at least
+    //     LR_STAY_WN (2) rows each side, at most LR_STAY_WMAX (121) - a jump of a few seconds and the noise go;
+    //  3. stays: from an anchor row the run goes on while the smoothed position stays within LR_STAY_D (30 m)
+    //     of the anchor's, cut to its rows within 40 m of its centre up to the first time they leave for longer
+    //     than a jump (the smoothed track lags into the drive before and after a stop, and over a drive out and
+    //     back past it), then to its first part where no half-minute walks (LR_STAY_WALK 0.35 m/s by 6 standard
+    //     errors: a walk into a pause, or out and back within 40 m); a run is a stay when it lasts >= LR_STAY_T (30 s), has
+    //     >= LR_STAY_MIN (3) rows and
+    //     its rows stood still (still(): a least-squares line through their own positions over time travels
+    //     at most LR_STAY_V (0.1 m/s) x the duration + 3 m + 4 standard errors of its slope - a walk at 0.5 m/s
+    //     is no stay, a short station at sigma 10 m is one -; and LR_STAY_NEAR (80 %) of their positions lie
+    //     within 40 m of the run's centre - a U-turn: the median stands still there, the rows do not); a run at
+    //     the start / end of the rows must not go on with the motion of the rows next to it (goesOn(): the
+    //     last half minute of a slow walk); else the anchor moves on one row;
+    //  4. places: stays whose centres (the median of their rows' own positions - a jump does not drag it) are
+    //     within LR_STAY_M (40 m), by single linkage over the stays' centres (cells of 40 m: linear);
+    //  5. the rows between two stays of one place are its own when they last LR_STAY_JUMP (10 s) or less (a
+    //     GPS jump), or when their smoothed track stayed within LR_STAY_FILL (50 m) of its centre without moving
+    //     (a station broken by its wander); the rows before the first stay / after the last (LR_STAY_W or
+    //     2 x LR_STAY_MIN rows of them, no gap over LR_STAY_GAP (5 min)) join it while the rows from there into the stay stood still (still()): at the ends of the rows
+    //     the median window is one-sided and a stay starts a little late;
+    //  6. a place's run of rows with selected rows before or after it gives back its moving end rows - the
+    //     smoothed track goes LR_STAY_VMOVE (0.3 m/s) x LR_STAY_VW (30 s) + 0.6 x the place's scatter or more
+    //     within the next / the last 30 s, or the rows' own positions there did not stand still (still(): a
+    //     U-turn inside the smoothing window): the driving / walking rows around a stop are not the stop's;
+    //     what is left must still be a stay.
+    // The properties (p1) - (p9) the randomized test t_placeprops2.js checks on scenes it DRAWS from an
+    // envelope of real input (bearing-history.md, "The place rule"); the rows of a place all go into its one
+    // record - never into the gate as well; the others are the gate's or left out with their reason.
+    const LR_STAY_W = 30000, LR_STAY_WN = 2, LR_STAY_WMAX = 121, LR_STAY_D = 30, LR_STAY_T = 30000, LR_STAY_MIN = 3, LR_STAY_V = 0.1, LR_STAY_M = 40,
+          LR_STAY_FILL = 50, LR_STAY_VW = 30000, LR_STAY_VMOVE = 0.3, LR_STAY_NEAR = 0.8, LR_STAY_JUMP = 10000, LR_STAY_GAP = 300000, LR_STAY_WALK = 0.35;
+    function lrQuickMedian(a) {   // (a is changed)
+      let lo = 0, hi = a.length - 1;
+      const k = a.length >> 1;
+      while (lo < hi) {
+        const pv = a[(lo + hi) >> 1];
+        let i = lo, j = hi;
+        while (i <= j) { while (a[i] < pv) i++; while (a[j] > pv) j--; if (i <= j) { const x = a[i]; a[i] = a[j]; a[j] = x; i++; j--; } }
+        if (k <= j) hi = j; else if (k >= i) lo = i; else break;
       }
-      for (const [k, a] of cells) {
-        const [cx, cy] = k.split(',').map(Number);
-        for (let dx = -2; dx <= 2; dx++) for (let dy = -2; dy <= 2; dy++) {
-          if (dx < 0 || (dx === 0 && dy <= 0)) continue;   // (each pair of cells once)
-          const b = cells.get((cx + dx) + ',' + (cy + dy));
-          if (!b || find(a[0]) === find(b[0])) continue;
-          search: for (const i of a) for (const j of b) {
-            const ex = xs[i] - xs[j], ey = ys[i] - ys[j];
-            if (ex * ex + ey * ey <= L2) { join(i, j); break search; }
+      return a[k];
+    }
+    function lrPlaceStays(t, lat, lon, spd) {
+      const n = t.length, label = new Int32Array(n).fill(-1);
+      if (!n) return {label, n: 0, centres: []};
+      // 1. time order, a local frame
+      const ord = Array.from({length: n}, (_, i) => i).sort((a, b) => t[a] - t[b] || lat[a] - lat[b] || lon[a] - lon[b]);
+      const la0 = lat[ord[0]], lo0 = lon[ord[0]], k = 6371008.8 * Math.PI / 180, cs = Math.cos(la0 * Math.PI / 180);
+      const x = new Float64Array(n), y = new Float64Array(n), T = new Float64Array(n);
+      for (let q = 0; q < n; q++) {
+        const i = ord[q];
+        let d = lon[i] - lo0; d -= 360 * Math.round(d / 360);
+        x[q] = d * k * cs; y[q] = (lat[i] - la0) * k; T[q] = t[i];
+      }
+      // 2. the smoothed track: a sliding median per axis (the window's ends only move forward: sorted
+      // windows kept by insertion - linear in the rows times the window)
+      const sx = new Float64Array(n), sy = new Float64Array(n), half = LR_STAY_WMAX >> 1;
+      const wx = [], wy = [];
+      const ins = (w, v) => { let lo = 0, hi = w.length; while (lo < hi) { const m = (lo + hi) >> 1; if (w[m] < v) lo = m + 1; else hi = m; } w.splice(lo, 0, v); };
+      const del = (w, v) => { let lo = 0, hi = w.length; while (lo < hi) { const m = (lo + hi) >> 1; if (w[m] < v) lo = m + 1; else hi = m; } w.splice(lo, 1); };
+      let a = 0, b = 0, wl = 0, wh = -1;
+      for (let q = 0; q < n; q++) {
+        while (a < q && T[q] - T[a] > LR_STAY_W) a++;
+        while (b + 1 < n && T[b + 1] - T[q] <= LR_STAY_W) b++;
+        if (b < q) b = q;
+        const lo = Math.max(0, Math.min(a, q - LR_STAY_WN), q - half), hi = Math.min(n - 1, Math.max(b, q + LR_STAY_WN), q + half);
+        while (wh < hi) { wh++; ins(wx, x[wh]); ins(wy, y[wh]); }
+        while (wl < lo) { del(wx, x[wl]); del(wy, y[wl]); wl++; }
+        const m = wx.length;
+        sx[q] = m % 2 ? wx[m >> 1] : (wx[m / 2 - 1] + wx[m / 2]) / 2;
+        sy[q] = m % 2 ? wy[m >> 1] : (wy[m / 2 - 1] + wy[m / 2]) / 2;
+      }
+      const med = (arr, i0, i1) => lrQuickMedian(Array.prototype.slice.call(arr, i0, i1 + 1));
+      // fit(i, j): a least-squares line through the rows' own positions over time (all rows count - a short
+      // station at sigma 10 m with a row every 5 s has few), without the rows more than 3 x the scatter + 10 m
+      // off the smoothed track (a jump; the scatter here a robust SD from the steps between successive rows):
+      // (a given noise - a window's - replaces the rows' own for the cut and the error: a window's few rows, two
+      // of them a jump, misjudge it); its velocity (m/s), and its slope's standard error from the noise around the line (the steps would count
+      // a walk's own steps as noise; with under 2 x LR_STAY_MIN rows the line takes up most of the noise - the
+      // steps' scatter is the floor). The median of a 2-D Gaussian's radius is 1.1774 SD; a step's SD is x sqrt 2.
+      const fit = (i, j, noise) => {
+        const dev = [];
+        for (let g = i; g < j; g++) dev.push(Math.hypot(x[g + 1] - x[g], y[g + 1] - y[g]));
+        const sig = dev.length ? lrQuickMedian(dev) / (1.1774 * Math.SQRT2) : 0, cut2 = (3 * (noise === undefined ? sig : noise) + 10) ** 2;
+        const keep = g => (x[g] - sx[g]) ** 2 + (y[g] - sy[g]) ** 2 <= cut2;
+        let m0 = 0, mt = 0, mx = 0, my = 0;
+        for (let g = i; g <= j; g++) if (keep(g)) { m0++; mt += T[g]; mx += x[g]; my += y[g]; }
+        if (m0 < LR_STAY_MIN) return null;
+        mt /= m0; mx /= m0; my /= m0;
+        let stt = 0, stx = 0, sty = 0;
+        for (let g = i; g <= j; g++) if (keep(g)) { const u = (T[g] - mt) / 1000; stt += u * u; stx += u * (x[g] - mx); sty += u * (y[g] - my); }
+        const vx = stt > 0 ? stx / stt : 0, vy = stt > 0 ? sty / stt : 0, res = [];
+        for (let g = i; g <= j; g++) if (keep(g)) { const u = (T[g] - mt) / 1000; res.push(Math.hypot(x[g] - mx - vx * u, y[g] - my - vy * u)); }
+        const sr0 = lrQuickMedian(res) / 1.1774 * Math.sqrt(m0 / Math.max(1, m0 - 2)), sr = m0 < 2 * LR_STAY_MIN ? Math.max(sr0, sig) : sr0;
+        return {vx, vy, se: (noise === undefined ? sr : noise) / Math.sqrt(Math.max(stt, 1e-9)), sig};
+      };
+      // still(i, j): the rows i .. j stood still - the line travels at most LR_STAY_V x the duration + 3 m and
+      // what the noise allows, 4 standard errors of its slope x the duration (a 2-D Gaussian lies beyond 4 SD 1
+      // time in 3,000); and the rows themselves were there: LR_STAY_NEAR of their positions near the run's
+      // centre (the median of a track that turns back on itself stands still for a while at the turn, the rows
+      // do not)
+      const still = (i, j) => {
+        const dur = (T[j] - T[i]) / 1000, cnt = j - i + 1, F = fit(i, j);
+        if (!F || Math.hypot(F.vx, F.vy) * dur > LR_STAY_V * dur + 3 + 4 * F.se * dur) return false;
+        const cx = med(sx, i, j), cy = med(sy, i, j), R2 = (LR_STAY_D + 10) ** 2;
+        let near = 0;
+        for (let g = i; g <= j; g++) if ((x[g] - cx) ** 2 + (y[g] - cy) ** 2 <= R2) near++;
+        return near >= LR_STAY_NEAR * cnt;
+      };
+      // goesOn(i, j): the run i .. j at the start / the end of the rows goes on with the motion of the rows next
+      // to it (LR_STAY_VW of them, LR_STAY_MIN at least): they moved (their line faster than LR_STAY_V + 3 standard
+      // errors) and the run's line has their velocity within 3 standard errors of the difference - the last half
+      // minute of a slow walk is no stay, a stop at the end of a drive is one
+      const goesOn = (i, j) => {
+        let a0 = -1, a1 = -1;
+        if (j === n - 1 && i > 0) { a1 = i - 1; a0 = a1; while (a0 > 0 && (T[a1] - T[a0 - 1] <= LR_STAY_VW || a1 - a0 + 1 < LR_STAY_MIN)) a0--; }
+        else if (i === 0 && j < n - 1) { a0 = j + 1; a1 = a0; while (a1 < n - 1 && (T[a1 + 1] - T[a0] <= LR_STAY_VW || a1 - a0 + 1 < LR_STAY_MIN)) a1++; }
+        else return false;
+        const A = fit(a0, a1), B = fit(i, j);
+        if (!A || !B || Math.hypot(A.vx, A.vy) <= LR_STAY_V + 3 * A.se) return false;
+        return Math.hypot(A.vx - B.vx, A.vy - B.vy) <= 3 * Math.hypot(A.se, B.se);
+      };
+      // 3. the stays
+      const stays = [], D2 = LR_STAY_D * LR_STAY_D;
+      for (let i = 0; i < n;) {
+        let j = i;
+        while (j + 1 < n && (sx[j + 1] - sx[i]) ** 2 + (sy[j + 1] - sy[i]) ** 2 <= D2) j++;
+        // (the run cut to its rows near its centre: from the first to the last before the rows leave for longer
+        // than a jump (LR_STAY_JUMP) - the smoothed track lags into the drive before and after a stop, and over a
+        // drive out and back past it; a U-turn's rows near its turn last seconds)
+        let i1 = i, j1 = j;
+        if (T[j] - T[i] >= LR_STAY_T && j - i + 1 >= LR_STAY_MIN) {
+          const cx = med(sx, i, j), cy = med(sy, i, j), R2 = (LR_STAY_D + 10) ** 2, near = g => (x[g] - cx) ** 2 + (y[g] - cy) ** 2 <= R2;
+          while (i1 < j1 && !near(i1)) i1++;
+          while (j1 > i1 && !near(j1)) j1--;
+          for (let g = i1, o = -1; g <= j1; g++) {
+            if (!near(g)) { if (o < 0) o = g; continue; }
+            if (o >= 0 && T[g - 1] - T[o] > LR_STAY_JUMP) { j1 = o - 1; break; }
+            o = -1;
+          }
+          // (and to its first part where no half-minute walks: every LR_STAY_VW window, half a window apart, of
+          // LR_STAY_MIN rows or more moving faster than LR_STAY_WALK (0.35 m/s) by 6 standard errors marks its rows
+          // - a walk into a pause, or out and back within 40 m, whose line over the whole run stands still; a
+          // station's wander is slower, and its noise makes 6 SE in 16 h of windows about once in 30,000. The
+          // noise: the steps' scatter over the run - a window's own few rows misjudge it)
+          if (j1 > i1) {
+            const dev = [];
+            for (let g = i1; g < j1; g++) dev.push(Math.hypot(x[g + 1] - x[g], y[g + 1] - y[g]));
+            const nz = lrQuickMedian(dev) / (1.1774 * Math.SQRT2), walk = new Uint8Array(j1 - i1 + 1);
+            const walks = (a, z) => { const W = fit(a, z, nz), sp = W ? Math.hypot(W.vx, W.vy) : 0; return !!W && sp > LR_STAY_WALK && sp > 6 * W.se; };
+            // (a window that walks marks the halves of it that walk, down to LR_STAY_MIN rows - a stop's last
+            // quarter-minute is not lost to the drive that follows it; when neither half walks - a turn inside
+            // it - the whole window)
+            const mark = (a, z) => {
+              let h = a;
+              while (h < z && T[h + 1] - T[a] <= (T[z] - T[a]) / 2) h++;
+              const lw = h - a + 1 >= LR_STAY_MIN && walks(a, h), rw = z - h >= LR_STAY_MIN && walks(h + 1, z);
+              if (lw) mark(a, h);
+              if (rw) mark(h + 1, z);
+              if (!lw && !rw) for (let g = a; g <= z; g++) walk[g - i1] = 1;
+            };
+            // (windows of LR_STAY_VW and of half that: a walk out and back whose legs are shorter than a window -
+            // a window over the turn stands still)
+            for (const W of [LR_STAY_VW, LR_STAY_VW / 2]) for (let a = i1; a <= j1;) {
+              let z = a;
+              while (z + 1 <= j1 && T[z + 1] - T[a] <= W) z++;
+              if (z - a + 1 >= LR_STAY_MIN && T[z] - T[a] >= W / 2 && walks(a, z)) mark(a, z);
+              const a0 = a;
+              while (a <= j1 && T[a] - T[a0] < W / 2) a++;
+            }
+            let p = i1;
+            while (p < j1 && walk[p - i1]) p++;
+            let q = p;
+            while (q + 1 <= j1 && !walk[q + 1 - i1]) q++;
+            i1 = p; j1 = q;
           }
         }
+        if (T[j1] - T[i1] >= LR_STAY_T && j1 - i1 + 1 >= LR_STAY_MIN && still(i1, j1) && !goesOn(i1, j1)) {
+          stays.push({q0: i1, q1: j1, cx: med(x, i1, j1), cy: med(y, i1, j1)});
+          i = j1 + 1;
+        } else i++;
       }
-      // the groups: big enough, and none of their rows farther than R from their centre
-      const sx = new Map(), label = new Int32Array(n).fill(-1);
-      for (let i = 0; i < n; i++) { const r = find(i); let g = sx.get(r); if (!g) sx.set(r, g = {x: 0, y: 0, n: 0}); g.x += xs[i]; g.y += ys[i]; g.n++; }
-      const bad = new Set();
-      for (let i = 0; i < n; i++) {
-        const g = sx.get(find(i)), ex = xs[i] - g.x / g.n, ey = ys[i] - g.y / g.n;
-        if (g.n < LR_PLACE_MIN || ex * ex + ey * ey > LR_PLACE_R * LR_PLACE_R) bad.add(find(i));
-      }
-      const ids = new Map();
-      for (let i = 0; i < n; i++) {
-        const r = find(i);
-        if (bad.has(r)) continue;
+      // 4. the places: stays whose centres are within M, single linkage over a grid of M cells
+      const par = stays.map((_, z) => z), find = z => { while (par[z] !== z) { par[z] = par[par[z]]; z = par[z]; } return z; };
+      const cells = new Map(), M2 = LR_STAY_M * LR_STAY_M;
+      stays.forEach((S, z) => {
+        const cxk = Math.floor(S.cx / LR_STAY_M), cyk = Math.floor(S.cy / LR_STAY_M);
+        for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
+          for (const w of cells.get((cxk + dx) + ',' + (cyk + dy)) || [])
+            if ((stays[w].cx - S.cx) ** 2 + (stays[w].cy - S.cy) ** 2 <= M2) { const r1 = find(w), r2 = find(z); if (r1 !== r2) par[Math.max(r1, r2)] = Math.min(r1, r2); }
+        }
+        const key = cxk + ',' + cyk;
+        if (!cells.has(key)) cells.set(key, []);
+        cells.get(key).push(z);
+      });
+      const pl = new Int32Array(n).fill(-1), ids = new Map();
+      stays.forEach((S, z) => {
+        const r = find(z);
         if (!ids.has(r)) ids.set(r, ids.size);
-        label[i] = ids.get(r);
+        for (let q = S.q0; q <= S.q1; q++) pl[q] = ids.get(r);
+      });
+      // each place's centre and GPS scatter (a robust SD from its rows' distances to the smoothed track, from
+      // their lower quartile - the rows of a run's ends that were moving do not inflate it; a 2-D Gaussian's
+      // radius has its lower quartile at 0.7585 SD)
+      const cen = [], scat = [];
+      for (let q = 0; q < n; q++) if (pl[q] >= 0) {
+        const c = cen[pl[q]] || (cen[pl[q]] = {x: [], y: []});
+        c.x.push(x[q]); c.y.push(y[q]);
+        (scat[pl[q]] || (scat[pl[q]] = [])).push(Math.hypot(x[q] - sx[q], y[q] - sy[q]));
       }
-      return {label, n: ids.size};
-    }
-    // lat / lon -> metres in a local frame around the rows' mean (the rows' set alone decides it)
-    function lrPlaceLatLon(lat, lon) {
-      const n = lat.length;
-      let a = 0, b = 0;
-      for (let i = 0; i < n; i++) { a += lat[i]; b += lon[i]; }
-      a /= Math.max(1, n); b /= Math.max(1, n);
-      const k = 6371008.8 * Math.PI / 180, cs = Math.cos(a * Math.PI / 180), xs = new Float64Array(n), ys = new Float64Array(n);
-      for (let i = 0; i < n; i++) { let d = lon[i] - b; d -= 360 * Math.round(d / 360); xs[i] = d * k * cs; ys[i] = (lat[i] - a) * k; }
-      return lrPlaceGroups(xs, ys);
+      const ctr = cen.map(c => [lrQuickMedian(c.x.slice()), lrQuickMedian(c.y.slice())]);
+      const sig = scat.map(d => { d.sort((p, q) => p - q); return 1.2 * d[Math.floor(d.length / 4)] / 0.7585; });
+      // moving: the smoothed track goes LR_STAY_VMOVE x LR_STAY_VW (9 m) + 0.6 x the place's scatter or more
+      // within the next (dir 1) / the last (dir -1) LR_STAY_VW (30 s) of the rows lo .. hi
+      const moving = (g, dir, lo, hi, p0) => {
+        let h = g;
+        while (h + dir >= lo && h + dir <= hi && Math.abs(T[h + dir] - T[g]) <= LR_STAY_VW) h += dir;
+        return Math.hypot(sx[h] - sx[g], sy[h] - sy[g]) >= LR_STAY_VMOVE * LR_STAY_VW / 1000 + 0.6 * (sig[p0] || 0);
+      };
+      // 5. the rows between two stays of one place (nothing else between): a jump (LR_STAY_JUMP or less), or
+      // its wander (near its centre, not moving either way - a walk between two pauses at one spot is not filled)
+      let last = -1;
+      for (let q = 0; q < n; q++) {
+        if (pl[q] < 0) continue;
+        if (last >= 0 && q - last > 1 && pl[last] === pl[q]) {
+          const [cx, cy] = ctr[pl[q]];
+          let fill = T[q - 1] - T[last + 1] <= LR_STAY_JUMP;
+          if (!fill) {
+            fill = true;
+            for (let g = last + 1; g < q && fill; g++) fill = (sx[g] - cx) ** 2 + (sy[g] - cy) ** 2 <= LR_STAY_FILL * LR_STAY_FILL && !(moving(g, 1, 0, n - 1, pl[q]) && moving(g, -1, 0, n - 1, pl[q]));
+          }
+          if (fill) for (let g = last + 1; g < q; g++) pl[g] = pl[q];
+        }
+        last = q;
+      }
+      // (the rows before the first stay and after the last - at the ends of the rows the median window is
+      // one-sided and a stay starts / ends a little late: those within LR_STAY_W or 2 x LR_STAY_MIN rows of the
+      // first row beyond the stay, with no gap over LR_STAY_GAP (5 min) among them or to the stay - a receiver
+      // logging irregularly, not rows an hour away -: the farthest of them from which the rows into the stay's
+      // first / last LR_STAY_T (2 x LR_STAY_MIN rows at least) stood still, and the rows between)
+      let f0 = 0;
+      while (f0 < n && pl[f0] < 0) f0++;
+      if (f0 > 0 && f0 < n && T[f0] - T[f0 - 1] <= LR_STAY_GAP) {
+        let e = f0;
+        while (e + 1 < n && pl[e + 1] === pl[f0] && (T[e + 1] - T[f0] <= LR_STAY_T || e - f0 < 2 * LR_STAY_MIN)) e++;
+        const h = f0 - 1;
+        let g0 = f0;
+        for (let g = h; g >= 0 && (T[h] - T[g] <= LR_STAY_W || h - g < 2 * LR_STAY_MIN) && (g === h || T[g + 1] - T[g] <= LR_STAY_GAP); g--) if (still(g, e)) g0 = g;
+        for (let g = g0; g < f0; g++) pl[g] = pl[f0];
+      }
+      let f1 = n - 1;
+      while (f1 >= 0 && pl[f1] < 0) f1--;
+      if (f1 >= 0 && f1 < n - 1 && T[f1 + 1] - T[f1] <= LR_STAY_GAP) {
+        let e = f1;
+        while (e - 1 >= 0 && pl[e - 1] === pl[f1] && (T[f1] - T[e - 1] <= LR_STAY_T || f1 - e < 2 * LR_STAY_MIN)) e--;
+        const h = f1 + 1;
+        let g1 = f1;
+        for (let g = h; g < n && (T[g] - T[h] <= LR_STAY_W || g - h < 2 * LR_STAY_MIN) && (g === h || T[g] - T[g - 1] <= LR_STAY_GAP); g++) if (still(e, g)) g1 = g;
+        for (let g = f1 + 1; g <= g1; g++) pl[g] = pl[f1];
+      }
+      // 6. a place's run of rows with selected rows before / after it gives back its moving end rows (moving
+      // within the run - towards the stop or away from it); what is left must still be a stay (long and big
+      // enough - else none of it is the place's)
+      for (let q = 0; q < n;) {
+        if (pl[q] < 0) { q++; continue; }
+        let e = q;
+        while (e + 1 < n && pl[e + 1] === pl[q]) e++;
+        // (moving: the smoothed track moves, or the rows' own positions over the next / the last LR_STAY_VW
+        // (2 x LR_STAY_MIN rows at least) did not stand still - a U-turn within the smoothing window)
+        const away = (g, dir) => {
+          if (moving(g, dir, q, e, pl[q])) return true;
+          let h = g;
+          while (h + dir >= q && h + dir <= e && (Math.abs(T[h + dir] - T[g]) <= LR_STAY_VW || Math.abs(h - g) < 2 * LR_STAY_MIN)) h += dir;
+          return Math.abs(h - g) + 1 >= LR_STAY_MIN && !still(Math.min(g, h), Math.max(g, h));
+        };
+        let s0 = q, s1 = e;
+        if (s0 > 0) while (s0 <= s1 && away(s0, 1)) pl[s0++] = -1;
+        if (s1 < n - 1) while (s1 >= s0 && away(s1, -1)) pl[s1--] = -1;
+        if (s1 >= s0 && (s1 - s0 + 1 < LR_STAY_MIN || T[s1] - T[s0] < LR_STAY_T)) for (let g = s0; g <= s1; g++) pl[g] = -1;
+        q = e + 1;
+      }
+      // the places that kept rows, numbered in time order; their positions: the median of their rows' own
+      // positions (a jump does not drag it)
+      const ren = new Map(), centres = [], pts = [];
+      for (let q = 0; q < n; q++) {
+        if (pl[q] < 0) continue;
+        if (!ren.has(pl[q])) { ren.set(pl[q], ren.size); pts.push({x: [], y: []}); }
+        const id = ren.get(pl[q]);
+        label[ord[q]] = id; pts[id].x.push(x[q]); pts[id].y.push(y[q]);
+      }
+      for (const P of pts) {
+        const mx = lrQuickMedian(P.x), my = lrQuickMedian(P.y);
+        let lo = lo0 + mx / (k * cs); lo -= 360 * Math.round(lo / 360);
+        centres.push([la0 + my / k, lo]);
+      }
+      return {label, n: ren.size, centres};
     }
     // ---- (the end of the place rule) ----
+    // ---- the directions rule (t_dirprops.js cuts it out between this line and its end) ----
+    // What a place's rows show about the direction (the second review of stage 2, finding 3: one bearing +- an SD
+    // said "115 deg" where no row pointed - two transmitters 30 deg apart taking turns). From the rows' own peak
+    // bearings (b, degrees) and times, on the circle of their sorted bearings (only differences count: it turns
+    // with them, and the rows' order does not matter; counts and means over arcs from prefix sums - n log n):
+    //  - candidates, densest first (a triangular kernel over +-LR_DIR_H, 3 deg): a row whose window (+-LR_DIR_W,
+    //    12 deg) holds LR_DIR_SHARE (15 %) of the rows and LR_DIR_N (5) or more; its peak: the circular mean of
+    //    the rows within +-LR_DIR_W / 2, moved there until it stays (the same from any row of it); its bearing:
+    //    from there the same with the rows within +-LR_DIR_W weighted 1 - distance / 12 deg (a smooth kernel rests
+    //    at one point), then one step of the plain mean of the rows within +-12 deg (+- their SD; the kernel's
+    //    point is the peak's mode, noisier than its middle), whose share must still hold;
+    //  - a further direction only LR_DIR_SEP (20 deg: the envelope's 25 less what noise moves a peak) or more
+    //    from every one taken AND with a dip between them: the rows in the middle third of the arc between under
+    //    LR_DIR_VALLEY (0.5) of those within the same width round the smaller, by at least 3 x the square root of
+    //    their sum (a dip counting noise does not make: a sparse spread has bumps, not directions); a candidate
+    //    that fails puts LR_DIR_SEP round it out too;
+    //  - 'one': one direction holding LR_DIR_ONE (50 %) of the rows and falling off on both sides (each
+    //    shoulder, the rows 12 - 24 deg to that side, under LR_DIR_SHOULDER / 2 (0.15) of its rows give or take
+    //    3 x their counting noise: a spread of 50 deg has half its window in a shoulder, one transmitter of SD
+    //    8 deg a fourteenth); 'several': two or more, each falling off so on its outer side (away from the
+    //    nearest other one - a mode inside a spread does not), each with its share; else 'spread': the
+    //    smallest arc holding 90 % of the
+    //    rows, and its trend in time (a circular-linear correlation about the arc's middle over 0.7: "from A
+    //    (first) to B (last)").
+    // Properties (h1) - (h5): t_dirprops.js. A stated bearing always has rows pointing at it.
+    const LR_DIR_W = 12, LR_DIR_H = 3, LR_DIR_SHARE = 0.15, LR_DIR_N = 5, LR_DIR_SEP = 20, LR_DIR_VALLEY = 0.5, LR_DIR_ONE = 0.5, LR_DIR_SHOULDER = 0.3;
+    function lrDirections(b, t) {
+      const n = b.length, w = a => ((a % 360) + 360) % 360, dd = (a, c) => Math.abs(((a - c) % 360 + 540) % 360 - 180);
+      if (!n) return {kind: 'none', n: 0};
+      const s = Float64Array.from(b, w).sort();
+      const at = k => s[((k % n) + n) % n] + 360 * Math.floor(k / n);   // (the sorted circle unrolled)
+      // prefix sums over the circle unrolled four times (0 .. 4n): positions, cos, sin
+      const U = 4 * n, A = new Float64Array(U), P = new Float64Array(U + 1), C = new Float64Array(U + 1), S = new Float64Array(U + 1), VC = new Float64Array(U + 1), VS = new Float64Array(U + 1);
+      for (let k = 0; k < U; k++) {
+        const v = A[k] = at(k), r = v * Math.PI / 180, co = Math.cos(r), si = Math.sin(r);
+        P[k + 1] = P[k] + v; C[k + 1] = C[k] + co; S[k + 1] = S[k] + si; VC[k + 1] = VC[k] + v * co; VS[k + 1] = VS[k] + v * si;
+      }
+      const lb = v => { let lo = 0, hi = U; while (lo < hi) { const m = (lo + hi) >> 1; if (A[m] < v) lo = m + 1; else hi = m; } return lo; };
+      const ub = v => { let lo = 0, hi = U; while (lo < hi) { const m = (lo + hi) >> 1; if (A[m] <= v) lo = m + 1; else hi = m; } return lo; };
+      // the rows within +-r of bearing c (r < 180): an index range [a, z) of the unrolled circle (the second
+      // copy round, so the arc lies inside it whatever c is)
+      const arc = (c, r) => { const v = s[0] + w(c - s[0]) + 360, a = lb(v - r); return [a, Math.min(ub(v + r), a + n)]; };
+      const cnt = (c, r) => { const [a, z] = arc(c, r); return z - a; };
+      // the circular mean of the rows within +-r of c weighted 1 - distance / r (a smooth kernel: its mean-shift
+      // has one resting point on a peak, where a flat window's has a few close together)
+      const tmean = (c, r) => {
+        const v = s[0] + w(c - s[0]) + 360, a = lb(v - r), z = Math.min(ub(v + r), a + n), m = Math.max(a, Math.min(z, ub(v)));
+        const cc = (1 - v / r) * (C[m] - C[a]) + (VC[m] - VC[a]) / r + (1 + v / r) * (C[z] - C[m]) - (VC[z] - VC[m]) / r;
+        const ss = (1 - v / r) * (S[m] - S[a]) + (VS[m] - VS[a]) / r + (1 + v / r) * (S[z] - S[m]) - (VS[z] - VS[m]) / r;
+        return w(Math.atan2(ss, cc) * 180 / Math.PI);
+      };
+      const cmean = (c, r) => { const [a, z] = arc(c, r), cc = C[z] - C[a], ss = S[z] - S[a]; return {m: w(Math.atan2(ss, cc) * 180 / Math.PI), R: Math.hypot(cc, ss) / Math.max(1, z - a), k: z - a}; };
+      // each row's window, and its kernel: (rows within +-H) - (the sum of their distances to it) / H
+      const win = new Int32Array(n), ker = new Float64Array(n);
+      for (let k = 0; k < n; k++) {
+        const m = k + n, v = A[m], a = lb(v - LR_DIR_H), z = ub(v + LR_DIR_H);
+        win[k] = cnt(s[k], LR_DIR_W);
+        ker[k] = (z - a) - (((m - a) * v - (P[m] - P[a])) + ((P[z] - P[m + 1]) - (z - m - 1) * v)) / LR_DIR_H;
+      }
+      // a dip between bearings c1 and c2 (S apart): the rows in the middle third of the arc between them (V)
+      // against those within the same width round each (the smaller)
+      const dip = (c1, c2) => {
+        const Sd = dd(c1, c2), h = Sd / 6, mid = w(c1 + (w(c2 - c1) <= 180 ? 1 : -1) * Sd / 2);
+        const V = cnt(mid, h), Pm = Math.min(cnt(c1, h), cnt(c2, h));
+        return V <= LR_DIR_VALLEY * Pm && Pm - V >= 3 * Math.sqrt(Pm + V);
+      };
+      const cand = [];
+      for (let k = 0; k < n; k++) if (win[k] >= LR_DIR_N && win[k] >= LR_DIR_SHARE * n) cand.push(k);
+      cand.sort((p, q) => ker[q] - ker[p] || win[q] - win[p]);
+      const dirs = [], out = [];
+      for (const k of cand) {
+        if (out.some(c => dd(s[k], c) < LR_DIR_SEP) || dirs.some(D => dd(s[k], D.c) < LR_DIR_SEP)) continue;
+        let c = s[k];
+        for (let it = 0; it < 30; it++) { const c2 = cmean(c, LR_DIR_W / 2).m; if (dd(c2, c) < 0.005) { c = c2; break; } c = c2; }
+        if (dirs.some(D => dd(c, D.c) < LR_DIR_SEP) || !dirs.every(D => dip(c, D.c))) { out.push(s[k]); continue; }
+        // (the bearing: moved on with the whole window, weighted by closeness, until it stays - the half window
+        // finds the peak, the whole one measures it without a noise bump's pull)
+        for (let it = 0; it < 50; it++) { const c2 = tmean(c, LR_DIR_W); if (dd(c2, c) < 0.001) { c = c2; break; } c = c2; }
+        c = cmean(c, LR_DIR_W).m;   // (then one step of the plain mean of the window: the kernel finds the peak's mode, noisier than its middle)
+        const cm = cmean(c, LR_DIR_W);
+        if (cm.k < LR_DIR_N || cm.k < LR_DIR_SHARE * n) { out.push(s[k]); continue; }   // (its share where it settled)
+        dirs.push({c, brg: Math.round(c * 10) / 10, rows: cnt(c, LR_DIR_W), share: cnt(c, LR_DIR_W) / n, sd: Math.round(Math.sqrt(-2 * Math.log(Math.max(1e-9, Math.min(1, cm.R)))) * 1800 / Math.PI) / 10});
+        if (dirs.length >= 6 || out.length >= 18) break;
+      }
+      const pub = D => ({brg: D.brg, rows: D.rows, share: D.share, sd: D.sd});
+      // the rows 12 - 24 deg to one side of a direction (side -1 / +1), and whether they are few enough
+      const shoulder = (D, side) => cnt(w(D.c + side * 1.5 * LR_DIR_W), LR_DIR_W / 2);
+      const falls = (D, k, f) => k <= f * D.rows + 3 * Math.sqrt(f * D.rows);
+      if (dirs.length >= 2) {
+        const kept = dirs.filter(D => {
+          let o = null;
+          for (const E of dirs) if (E !== D && (!o || dd(E.c, D.c) < dd(o.c, D.c))) o = E;
+          const side = w(o.c - D.c) <= 180 ? -1 : 1;
+          return falls(D, shoulder(D, side), LR_DIR_SHOULDER / 2);
+        });
+        if (kept.length >= 2) return {kind: 'several', n, dirs: kept.map(pub)};
+      }
+      if (dirs.length && dirs[0].share >= LR_DIR_ONE && falls(dirs[0], shoulder(dirs[0], -1), LR_DIR_SHOULDER / 2) && falls(dirs[0], shoulder(dirs[0], 1), LR_DIR_SHOULDER / 2))
+        return {kind: 'one', n, dirs: [pub(dirs[0])]};
+      // a spread: the smallest arc holding 90 % of the rows; its trend in time
+      const need = Math.max(1, Math.ceil(0.9 * n));
+      let best = null;
+      for (let i = 0; i < n; i++) { const len = A[i + need - 1] - A[i]; if (!best || len < best.len) best = {len, from: s[i], to: w(A[i + need - 1])}; }
+      let trend = null;
+      if (t && n >= 5) {
+        const mid = best.from + best.len / 2, u = b.map(x => ((x - mid) % 360 + 540) % 360 - 180), tm = t.map(Number), mu = u.reduce((p1, p2) => p1 + p2, 0) / n, mt = tm.reduce((p1, p2) => p1 + p2, 0) / n;
+        let su = 0, st = 0, sut = 0;
+        for (let i = 0; i < n; i++) { su += (u[i] - mu) ** 2; st += (tm[i] - mt) ** 2; sut += (u[i] - mu) * (tm[i] - mt); }
+        const r = su > 0 && st > 0 ? sut / Math.sqrt(su * st) : 0;
+        if (Math.abs(r) >= 0.7) trend = r > 0 ? 'rising' : 'falling';
+      }
+      return {kind: 'spread', n, from: Math.round(best.from), to: Math.round(best.to), trend};
+    }
+    // ---- (the end of the directions rule) ----
     function lrHeat(m) {
       const o = L.o, my = m.job;
       job = my;
@@ -35874,47 +36253,49 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
         return rdfBearingLobe(o.brg[i], Math.hypot(5, hs));
       };
       if (sel) {
-        // the selected rows that could feed the engine, by where they were: places (lrPlaceGroups) - every row of
+        // the selected rows that could feed the engine, by where they stood still: places (lrPlaceStays) - every row of
         // a place goes into its one record, whatever speed its position noise gives it (never to the gate too)
         const cand = [];
         for (const i of idx)
           if (inSel(o.t[i]) && Number.isFinite(o.lat[i]) && Number.isFinite(o.hdg[i]) && (Number.isFinite(o.brg[i]) || o.lob[i] >= 0) && !o.dup[i]) cand.push(i);
-        const G = lrPlaceLatLon(cand.map(i => o.lat[i]), cand.map(i => o.lon[i]));
+        const G = lrPlaceStays(cand.map(i => o.t[i]), cand.map(i => o.lat[i]), cand.map(i => o.lon[i]), cand.map(i => o.spd[i]));
         const byG = new Map();
         cand.forEach((i, j) => {
           const g = G.label[j];
           if (g < 0) return;
           let P = byG.get(g);
-          if (!P) { P = {rows: []}; byG.set(g, P); places.push(P); }
+          if (!P) { P = {rows: [], pos: G.centres[g]}; byG.set(g, P); places.push(P); }
           P.rows.push(i);
           inPlace.add(i);
         });
+        for (const P of places) P.rows.sort((p1, p2) => o.t[p1] - o.t[p2] || p1 - p2);
         for (const P of places) placeOf.set(P.rows[P.rows.length - 1], P);
       }
       const placeRec = P => {
-        const stp = Math.max(1, Math.ceil(P.rows.length / LR_PLACE_MAX)), sum = new Float64Array(RB), pk = [];
-        let slat = 0, slon = 0, sconf = 0, st = 0, used = 0;
+        const stp = Math.max(1, Math.ceil(P.rows.length / LR_PLACE_MAX)), sum = new Float64Array(RB), pk = [], pt = [];
+        let sconf = 0, st = 0, used = 0;
         for (let j = 0; j < P.rows.length; j += stp) {
           const i = P.rows[j], p = lobeOf(i, 4);
           if (!p) continue;
-          for (let q = 0; q < RB; q++) sum[q] += Math.log(0.95 * p[q] + 0.05 / RB);
-          pk.push(rdfLobePeak(p));
-          slat += o.lat[i]; slon += o.lon[i]; sconf += Number.isFinite(o.conf[i]) ? o.conf[i] : 0; st += o.t[i] - o.t[P.rows[0]]; used++;
+          for (let q = 0; q < RB; q++) sum[q] += p[q];
+          pk.push(rdfLobePeak(p)); pt.push(o.t[i]);
+          sconf += Number.isFinite(o.conf[i]) ? o.conf[i] : 0; st += o.t[i] - o.t[P.rows[0]]; used++;
         }
         if (!used) return null;
-        let mx = -Infinity, tot = 0;
-        for (let q = 0; q < RB; q++) if (sum[q] > mx) mx = sum[q];
+        // the rows' mean lobe: every direction they saw, as strong as they saw it (not sharpened to one peak:
+        // what the engine gets agrees with what is said - h6)
         const pq = new Float32Array(RB);
-        for (let q = 0; q < RB; q++) tot += pq[q] = Math.exp((sum[q] - mx) / used);
-        for (let q = 0; q < RB; q++) pq[q] /= tot;
-        // the rows' spread about the combined bearing (circular SD of their own peaks)
-        const b = rdfLobePeak(pq);
-        let cs = 0, sn = 0;
-        for (const x of pk) { cs += Math.cos((x - b) * D2R); sn += Math.sin((x - b) * D2R); }
-        const Rm = Math.min(1, Math.hypot(cs, sn) / pk.length), sd = Math.sqrt(-2 * Math.log(Math.max(1e-9, Rm))) * R2D;
-        return {r: {t: o.t[P.rows[0]] + st / used, lat: slat / used, lon: slon / used, conf: sconf / used, frames: used, p: pq},
-                place: {t: o.t[P.rows[P.rows.length - 1]], lat: slat / used, lon: slon / used, brg: Math.round(b * 10) / 10, sd: Math.round(sd * 10) / 10,
-                        rows: P.rows.length, used, t0: o.t[P.rows[0]], spread: sd > LR_PLACE_SD}};
+        for (let q = 0; q < RB; q++) pq[q] = sum[q] / used;
+        const desc = lrDirections(pk, pt);
+        const [plat, plon] = P.pos;
+        // (the lobe for the map: 360 values 0..255)
+        const fan = new Uint8Array(360);
+        let mx = 0;
+        for (let q = 0; q < RB; q++) mx = Math.max(mx, pq[q]);
+        for (let d = 0; d < 360; d++) fan[d] = mx > 0 ? Math.round(255 * Math.max(pq[(2 * d) % RB], pq[(2 * d + 1) % RB]) / mx) : 0;
+        return {r: {t: o.t[P.rows[0]] + st / used, lat: plat, lon: plon, conf: sconf / used, frames: used, p: pq},
+                place: {t: o.t[P.rows[P.rows.length - 1]], lat: plat, lon: plon, desc, rows: P.rows.length, used, t0: o.t[P.rows[0]], fan: Array.from(fan),
+                        brg: desc.kind === 'one' ? desc.dirs[0].brg : NaN, sd: desc.kind === 'one' ? desc.dirs[0].sd : NaN, spread: desc.kind !== 'one'}};
       };
       const snap = tc => {
         const e = solver.est, g = solver.estGrid, off = g ? g.offset(e) : {off: 0, sd: 0};
@@ -35939,7 +36320,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
             lastTc = o.t[i];
             x.place.recs = recs;
             plc.push(x.place);
-            ests.push(Object.assign({t: lastTc, recs, rlat: x.r.lat, rlon: x.r.lon, rb: x.place.brg, place: true}, lrEstJson(solver.est)));
+            ests.push(Object.assign({t: lastTc, recs, rlat: x.r.lat, rlon: x.r.lon, rb: rdfLobePeak(x.r.p), place: true}, lrEstJson(solver.est)));
             if (lastTc - lastSnap >= snapDt) { snaps.push(snap(lastTc)); lastSnap = lastTc; unsnapped = false; }
             else unsnapped = true;
             continue;
@@ -36016,7 +36397,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
   const LR_MODES = ['GPS', 'compass', 'KrakenSDR', 'manual'];
   let lrWorker = null, lrLoadSeq = 0, lrJobSeq = 0, lrRaf = 0, lrLastDraw = 0, lrInfoAt = 0, lrInfoT = 0, lrScrub = null;
   let lrTouchDown = false;   // (a finger down on the controls: their lines are not replaced - lrRenderDyn)
-  let lrLoadMsg = null, lrLoadName = '';   // loading / its error; the file being read
+  let lrLoadMsg = null, lrLoadName = '', lrLoadBytes = 0;   // loading / its error; the file being read, its bytes
   let lrTlView = null;   // where the Bearings graph's view was drawn on the timeline [x0, x1] (tests)
   let lrTlSel = [];      // the selected timeframes drawn on the timeline last (tests)
   let lrFilesNeed = null;   // File's lists: what they need / have / the room above / the growth (tests)
@@ -36065,6 +36446,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     bhOnReplay();
   }
   function lrClose() {
+    // (File's notice of the file the Live replay closed: stale with it)
+    if (lr && lrModeOf(lr) === 'live' && bhFileGone) { bhFileGone = null; bhGoneRender(); }
     bhRpCancel();   // (a Replay being fetched: stopped)
     lrPlay(false);
     if (lrWorker) lrWorker.postMessage({op: 'cancel'});
@@ -36086,7 +36469,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
   function lrBusy(msg) {
     // (one replay at a time: a file being analysed in File gives way - File then says which and opens it again)
     if (lr && lr.o && typeof lrModeOf === 'function' && lrModeOf(lr) === 'file')
-      bhFileGone = {name: lr.name, src: lr.src || null, sel: (lr.selT || []).slice(), at: Date.now()};
+      bhFileGone = {name: lr.name, src: lr.src || null, sel: (lr.selT || []).slice(), at: Date.now(), bytes: lr.bytes, rows: lr.n, t0: lr.o.t[0], t1: lr.o.t[lr.n - 1]};
     lrPlay(false);
     const seq = ++lrLoadSeq;
     lrLoadMsg = {busy: msg, mode: 'live'};   // (a span of the recording being fetched: Live's)
@@ -36144,6 +36527,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     } else lrToggle(true, {noMap: !!(src && src.quiet), noWin: !!(src && src.quietWin)});
     const id = ++lrLoadSeq;
     lrLoadName = name;
+    lrLoadBytes = buf.byteLength + (wal ? wal.byteLength : 0);
     lrLoadSrc = src || null;
     const tr = [buf];
     if (wal) tr.push(wal);
@@ -36162,8 +36546,10 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     const o = m.o, n = o.t.length, info = m.info;
     const L = {name: lrLoadName, info, o, n, sigs: info.sigs, t: o.t[0], a: 0, playing: false, heat: null, snapCv: null,
                src: m.retime && lr ? lr.src : lrLoadSrc};
-    // the file a Live fetch closed, opened again: its selection back (bhFileGone)
-    if (bhFileGone && !m.retime && L.name === bhFileGone.name && !(L.src && L.src.kind === 'hist')) { L.selT = bhFileGone.sel; bhFileGone = null; }
+    L.bytes = m.retime && lr ? lr.bytes : lrLoadBytes;
+    // the file a Live fetch closed, opened again: its selection back (bhFileGone) - only the same file
+    // (bhGoneSame); another file opened in File: the notice is stale either way
+    if (bhFileGone && !m.retime && !(L.src && L.src.kind === 'hist')) { if (bhGoneSame(bhFileGone, L)) L.selT = bhFileGone.sel; bhFileGone = null; }
     // the vehicle's track: positioned rows in time order, in map coordinates
     L.pidx = [];
     for (let i = 0; i < n; i++) if (Number.isFinite(o.lat[i])) L.pidx.push(i);
@@ -36694,26 +37080,29 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
       c.save();
       for (const q of lr.heat.places) {
         if (q.t > t) continue;
-        const [x, y] = mapLatLonToScreen(q.lat, q.lon), px = len / rdfMpp(q.lat), r = q.brg * Math.PI / 180;
-        const x2 = x + px * Math.sin(r), y2 = y - px * Math.cos(r);
-        if (q.spread) {   // (the rows don't agree on one bearing: their spread only - no line as if it were one)
-          const sd = Math.min(180, q.sd) * Math.PI / 180;
-          c.globalAlpha = 0.16; c.fillStyle = '#e3a842';
-          c.beginPath(); c.moveTo(x, y); c.arc(x, y, px, r - sd - Math.PI / 2, r + sd - Math.PI / 2); c.closePath(); c.fill();
+        const [x, y] = mapLatLonToScreen(q.lat, q.lon), px = len / rdfMpp(q.lat), D = q.desc || {kind: 'none'};
+        // the rows' mean lobe: a fan from the place (every direction the rows saw - no threshold in the picture)
+        if (q.fan && q.fan.length === 360) {
+          c.beginPath();
+          for (let d = 0; d <= 360; d++) {
+            const rr = px * (q.fan[d % 360] / 255), a = d * Math.PI / 180;
+            if (d === 0) c.moveTo(x + rr * Math.sin(a), y - rr * Math.cos(a)); else c.lineTo(x + rr * Math.sin(a), y - rr * Math.cos(a));
+          }
+          c.closePath();
+          c.globalAlpha = 0.22; c.fillStyle = BH_SEL_COL; c.fill();
+          c.globalAlpha = 0.7; c.strokeStyle = BH_SEL_COL; c.lineWidth = 1; c.stroke();
           c.globalAlpha = 1;
-          c.beginPath(); c.arc(x, y, 4, 0, 2 * Math.PI); c.fillStyle = '#e3a842'; c.fill();
-          rdfMapLabel(c, `no one bearing: ±${q.sd.toFixed(0)}° (${q.rows} rows)`, x + 8, y - 8);
-          continue;
         }
-        c.strokeStyle = 'rgba(0,0,0,0.6)'; c.lineWidth = 5; c.beginPath(); c.moveTo(x, y); c.lineTo(x2, y2); c.stroke();
-        c.strokeStyle = BH_SEL_COL; c.lineWidth = 2.5; c.stroke();
-        // the spread: a faint wedge of ± sd
-        const sd = Math.max(0.5, q.sd) * Math.PI / 180;
-        c.globalAlpha = 0.18; c.fillStyle = BH_SEL_COL;
-        c.beginPath(); c.moveTo(x, y); c.lineTo(x + px * Math.sin(r - sd), y - px * Math.cos(r - sd)); c.lineTo(x + px * Math.sin(r + sd), y - px * Math.cos(r + sd)); c.closePath(); c.fill();
-        c.globalAlpha = 1;
+        // a line for each direction the rows point at (one or several), labelled; a spread: none
+        for (const d of D.kind === 'one' || D.kind === 'several' ? D.dirs : []) {
+          const r = d.brg * Math.PI / 180, x2 = x + px * Math.sin(r), y2 = y - px * Math.cos(r);
+          c.strokeStyle = 'rgba(0,0,0,0.6)'; c.lineWidth = 5; c.beginPath(); c.moveTo(x, y); c.lineTo(x2, y2); c.stroke();
+          c.strokeStyle = BH_SEL_COL; c.lineWidth = 2.5; c.stroke();
+          rdfMapLabel(c, D.kind === 'one' ? `${d.brg.toFixed(1)}° ±${d.sd.toFixed(1)}° (${q.rows} rows)` : `${d.brg.toFixed(1)}° (${Math.round(100 * d.share)} %)`,
+                      x + 0.6 * px * Math.sin(r) + 6, y - 0.6 * px * Math.cos(r));
+        }
+        if (D.kind === 'spread') rdfMapLabel(c, D.trend ? `moved ${D.trend === 'rising' ? D.from : D.to}° → ${D.trend === 'rising' ? D.to : D.from}° (${q.rows} rows)` : `spread ${D.from}° – ${D.to}° (${q.rows} rows)`, x + 8, y - 8);
         c.beginPath(); c.arc(x, y, 4, 0, 2 * Math.PI); c.fillStyle = BH_SEL_COL; c.fill();
-        rdfMapLabel(c, `${q.brg.toFixed(1)}° ±${q.sd.toFixed(1)}° (${q.rows} rows)`, x + 0.55 * px * Math.sin(r) + 6, y - 0.55 * px * Math.cos(r));
       }
       c.restore();
     }
@@ -37230,11 +37619,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
       const PL = H.places || [];
       if (PL.length) {
         const P = PL.reduce((a, b) => b.rows > a.rows ? b : a);
-        hh += P.spread
-          ? ` · <span class="w">the selected rows point in different directions (±${P.sd.toFixed(0)}°): more than one transmitter?</span> <span class="lr-dim">${P.rows.toLocaleString()} rows${PL.length > 1 ? ' · ' + PL.length + ' places' : ''}</span>`
-          : ` · <b>${PL.length === 1 ? 'combined bearing ' + P.brg.toFixed(1) + '°' : PL.length + ' places, most rows ' + P.brg.toFixed(1) + '°'}</b> <span class="lr-dim">±${P.sd.toFixed(1)}° · ${P.rows.toLocaleString()} rows</span>`;
-        h2tip.push('Combined bearing: the selected rows that stood still (a fixed station, a stop), one bearing per place (' + 30 + ' m squares) - its rows\' lobes combined into one, so a place counts once however many rows it has. ' +
-                   PL.map(q => `${q.brg.toFixed(1)}° ±${q.sd.toFixed(1)}° from ${q.rows} rows (${lrFmtT(lrClk(q.t0))} – ${lrFmtT(lrClk(q.t))})`).join('; ') + '. ±: the spread of its rows\' own bearings. Drawn on the map from the place.');
+        hh += ' · ' + lrPlaceWords(P, true) + (PL.length > 1 ? ` <span class="lr-dim">· ${PL.length} places</span>` : '');
+        h2tip.push('Where the selected rows stood still (a fixed station, a stop of 30 s or more - the track smoothed over time, so GPS noise and jumps do not move it), each place counts once: its rows\' mean lobe is one record for the heat map. ' +
+                   PL.map(q => `${lrPlaceWords(q, false)} (${q.rows} rows, ${lrFmtT(lrClk(q.t0))} – ${lrFmtT(lrClk(q.t))})`).join('; ') + '. A bearing is named only where the rows point; drawn on the map from the place, with the rows\' mean lobe.');
       }
       if (e) {
         const p = lrPosAt(lr.t), d = p ? mapDistKm(p.lat, p.lon, e.lat, e.lon) * 1000 : NaN;
@@ -40882,6 +41269,8 @@ function bhQuery(delay) {
     const v = bhVfo();
     if (v === null) return;
     if (bhQFly && performance.now() - bhQFly.at < BH_Q_LOST) { bhQWait = true; return; }
+    // (no socket open: nothing would be sent - no question is out; the need waits for the reconnect, which asks)
+    if (!(ws && ws.readyState === 1)) { bhQWait = true; return; }
     bhQWait = false;
     const g = bhGeom(), [t0, t1] = bhRange();
     const q = bhBins(t0, t1, Math.max(20, Math.min(1000, Math.round(g.y1 - g.y0))));
@@ -40905,10 +41294,12 @@ function bhOnBinary(v, buf) {
   if (buf.byteLength < 12) return;
   const sub = v.getUint32(4, true);
   if (sub === 1) {
-    if (buf.byteLength < 60) return;
-    const req = v.getUint32(8, true), vfo = v.getInt32(12, true);
-    // (the question out answered: the one waiting goes now)
+    // (the question out answered - before any check of the answer's size: a short or odd answer still ends the
+    // question, or no other would be asked for BH_Q_LOST; the one waiting goes now)
+    const req = v.getUint32(8, true);
     if (bhQFly && req >= bhQFly.req) { bhQFly = null; if (bhQWait) bhQuery(0); }
+    if (buf.byteLength < 60) return;
+    const vfo = v.getInt32(12, true);
     // the newest answer so far (while the span is dragged, the answers to
     // the questions before the last one are shown too, at their own times)
     if (req <= bhHistReq || req > bhReq) return;
@@ -41680,7 +42071,9 @@ function bhRenderSide() {
         `D${o.vfo}${o.mhz ? ' ' + (+o.mhz).toFixed(4) + ' MHz' : ''} · ${!Number.isFinite(o.peak) ? 'no bearing' : o.north ? bhDeg(o.peak) : bhDeg(o.peak) + ' (relative)'}` +
         (Number.isFinite(+o.conf) ? ` · conf ${(+o.conf).toFixed(2)}` : '') + (o.snr !== null && o.snr !== undefined ? ` · ${o.snr} dB` : '') +
         (rp ? '' : o.lat === null ? '<br><span class="w" title="The station had no position at that moment: the lobe is not drawn on the map">Not on the map: no position</span>'
-          : o.north ? '' : '<br><span class="w" title="The station had no heading at that moment: the lobe is a relative bearing (from the front of the array), not drawn on the map">Not on the map: no heading</span>'));
+          : o.north ? '' : '<br><span class="w" title="The station had no heading at that moment: the lobe is a relative bearing (from the front of the array), not drawn on the map">Not on the map: no heading</span>') +
+        // (the chosen frame's heading missing at that second: shown as recorded - a BRG_HIST_AT moment's and a live row's alike)
+        (o.frameMiss && BH_FRAMES[o.frameMiss] ? `<br><span class="w bh-fmiss" title="That second has no heading for the frame chosen (${escapeHtml(BH_FRAMES[o.frameMiss][1])}): its lobe and bearing are shown as recorded">${escapeHtml(BH_FRAMES[o.frameMiss][0])}: no such heading then - shown as recorded</span>` : ''));
   }
   if (vw.dataset.html !== h) { vw.dataset.html = h; vw.innerHTML = h; }
   // the store
@@ -42401,10 +42794,14 @@ function bhWfRowAt(e) {
 }
 function bhWfMoment(row) {
   if (!row._m) {
-    const north = !!(row.flags & 2), pos = !!(row.flags & 1);
-    row._m = {vfo: bhLiveSub, t_ms: row.t, src: 'live', lobe: row.lobe, peak: row.peak, conf: row.conf, north,
-              hdg: north ? row.hdg : null, lat: pos ? row.lat : null, lon: pos ? row.lon : null, mhz: row.freq / 1e6, snr: null,
+    // (a row without the chosen frame's heading - drawn empty in the waterfall: the moment shows it as
+    // recorded and says so, as a BRG_HIST_AT moment does)
+    const miss = !!row.miss && !!row.lobe0, fl = miss ? row.flags0 : row.flags;
+    const north = !!(fl & 2), pos = !!(fl & 1);
+    row._m = {vfo: bhLiveSub, t_ms: row.t, src: 'live', lobe: miss ? row.lobe0 : row.lobe, peak: miss ? row.peak0 : row.peak, conf: row.conf, north,
+              hdg: north ? (miss ? row.hdg0 : row.hdg) : null, lat: pos ? row.lat : null, lon: pos ? row.lon : null, mhz: row.freq / 1e6, snr: null,
               track: (bhVfoStatus(bhLiveSub) || {}).track, key: 'wf:' + bhLiveSub + ':' + row.seq};
+    if (miss) { row._m.frameMiss = bhLiveFrame(); row._m.frame = row._m.frameMiss; }
   }
   return row._m;
 }
