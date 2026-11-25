@@ -279,7 +279,10 @@ bool next_unit(sqlite3* db, double used, double target, int64_t now_s, double ma
                           sqlite3_column_int64(st, 5), sqlite3_column_double(st, 4)});
     if (st) sqlite3_finalize(st);
     if (rc != SQLITE_DONE) return fail("the store's chunks");   // (a part of the list: the protection would be wrong)
-    if (cs.empty()) return false;
+    if (cs.empty()) {
+        *only_protected = true;   // (nothing movable is left: the store's own pages, the protected rows)
+        return false;
+    }
     size_t p0 = cs.size();   // cs[p0..] are protected
     {
         int64_t s = 0;

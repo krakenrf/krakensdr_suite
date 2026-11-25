@@ -277,7 +277,9 @@ of their own, past which their oldest files are deleted.
 
 - **Recording order: chunks.** The worker writes every row with the CHUNK
   it is written in (`k`, a number that only grows: a new one every 60 s of
-  writing - the steady clock - and when the rows reach a new UTC day;
+  writing - the steady clock -, when the rows reach a new UTC day, and when
+  the chunk holds about 1 MB (`CHUNK_BYTES`, round 4: a unit is at least one
+  chunk, and units are capped by the archive limit - below);
   `chunks(k, t_lo, t_hi, nsec, bytes, day)` keeps each chunk's span, the
   distinct seconds written, about its bytes, its UTC day). A row written
   again (the clock went back over its second) gets the new chunk: it is a
@@ -295,7 +297,9 @@ of their own, past which their oldest files are deleted.
     stamped later than now + 10 min first (they can't be placed in time),
     then by day -, else a run of
     consecutive chunks of one UTC day - at least one chunk, about what the
-    excess needs, at most 64 MB of the store;
+    excess needs, at most 4 % of the archive limit with archives on
+    (`UNIT_FRAC`, round 4: 40 MB at the default 1000 MB, 0.8 MB at 20 MB) and
+    at most 64 MB of the store;
   - never the newest chunks that hold the last 600 seconds recorded (summed
     over the chunks, newest first) - the same protection as the trim rule's;
   - archives on (`BRG_ARCH_MB` > 0): the unit's rows are written into the
@@ -310,28 +314,50 @@ of their own, past which their oldest files are deleted.
     transaction: SQLite rolls it back (its journal: the start opens every
     archive for writing first - a read-only open can't roll a hot journal
     back, the file would list as damaged), the store still has the rows. Nothing is in both, nothing in neither;
+  - the store's delete FAILS after the archive's commit (a full disk, an I/O
+    error - round 4): the segment just written is removed from its file at
+    once (the store's `k_done` / `leg_step` say it did not leave; a file made
+    for it and left empty goes too); if that fails too, `recover()` runs
+    before the next rotation step. A delete whose outcome is not known (the
+    receiver stopping while the archive thread waits for the worker) is left
+    to the next start's `recover()`, which decides by the store's state. A
+    unit is never archived twice;
+  - between the archive's commit and the store's delete the rows ARE in
+    both places - the readers take only the segments that have left the
+    store (below, "What reads the archives"), so nothing is read twice;
   - archives off (`BRG_ARCH_MB:0`): the unit is deleted (the rule before,
     now in recording order) - not during the grace (below);
   - the disk: an archive write leaves 100 MB free (`RESERVE`, as an
-    export's); short of it the OLDEST archive files are deleted until there
-    is room (the oldest data first: older than anything in the store), and
-    with none left the unit itself is deleted, not archived; the status' arch
-    err says so. This happens in the grace too: a full disk would otherwise
-    lose the NEWEST rows (the store's writes fail);
+    export's) plus half the unit. Short of it: when deleting this store's
+    OLDEST archive files can make that room, they go until it is there (the
+    oldest data first: older than anything in the store); when it can't - the
+    disk is full of something else (recordings, another program), or a file
+    of the folder can't be read now (it may be an older one of this store) -
+    NO archive is deleted and the unit itself is deleted, not archived (the
+    store keeps its limit); the status' arch err: "the disk is nearly full:
+    the oldest recording is deleted, not archived". This happens in the grace
+    too: a full disk would otherwise lose the NEWEST rows (the store's writes
+    fail). (Before round 4 every archive went first, also when that could
+    not make the room, and then the unit as well - the reviewer's finding 3);
   - an archive that can't be written for another reason (a read-only
-    folder, an I/O error): the rows stay in the store (it goes over its
-    limit, bounded by the disk's reserve, which then applies as above), the
-    error is the status' arch err, the next check tries again. Both at once
-    (a full disk and a folder whose files can't be deleted): the store's
-    oldest unit is deleted - the oldest of what CAN go.
+    folder, an I/O error, a store page that can't be read): the rows stay in
+    the store and the error is the status' arch err ("cannot write the
+    archive: ..."); the next check tries again. `BRG_HIST_MB` bounds the
+    store always (round 4, finding 5): when the writes have failed in 3
+    passes in a row (`ARCH_FAIL_MAX`; a pass every 60 s) or the store is 10 %
+    over its limit (`OVERSHOOT`), a unit that can't be archived is deleted
+    (also in the grace) - arch err "cannot write the archive (<why>): the
+    oldest recording is deleted, not archived". Each unit tries the archive
+    first: the first write that works ends it (the count starts again).
 - **The archive files** (`bearing_archive/<YYYY-MM-DD>.bha` in the working
   directory - Docker: `/data/kraken_doa/bearing_archive/`, gitignored): one
   per UTC day of data. A day that leaves in several units is appended to its
   file, one SEGMENT per unit, while that file is the newest archive (this
-  store's, of that day, under 256 MB); a new file `<day>_2.bha` only after
-  the clock went back into a day already archived (recording order is kept:
-  a file holds consecutive units), or past 256 MB (every-frame rows of
-  many VFOs). Why the UTC day: the stamps are UTC; a local day is 23 or 25 h
+  store's, of that day, under 4 % of the archive limit - at most 256 MB:
+  round 4, so a file is at most ~8-10 % of the limit and one deletion of the
+  retention never takes more; 40 MB at the default); a new file
+  `<day>_2.bha` after that, or after the clock went back into a day already
+  archived (recording order is kept: a file holds consecutive units). Why the UTC day: the stamps are UTC; a local day is 23 or 25 h
   twice a year and repeats an hour at the fall-back; receivers in several
   time zones agree; the page shows the times in local time anyway. Why
   files per day and not per size: a day is what a user looks for ("last
@@ -346,8 +372,22 @@ of their own, past which their oldest files are deleted.
   whose day would be the N+1st and every older one go) - days RECORDED, not
   calendar days: no clock decides, a receiver off for a month keeps its
   last N days of data, and a clock that jumps cannot make old data look
-  old. Every file in the folder counts (this store's or not); the victims
-  are always the oldest in seq order.
+  old. Only this store's readable files count and are deleted (round 4,
+  finding 10: an archive of another store copied in by hand, or one of a
+  newer archive version, is never deleted by the limits or the disk - it is
+  the user's, listed with `ours` false, deleted by hand); the victims are
+  always the oldest in seq order; none goes while a file of the folder can't
+  be read NOW (an I/O error, a lock - it may be an older one of this store:
+  arch err "an archive could not be read: the archive limits wait"). What
+  survives (round 4, finding 4): a file is at most ~10 % of the limit it was
+  written under (the 4 % cap + one unit's archive: measured 7-9 % at real
+  sizes; at the test's tiny limits a file's fixed ~28 KB of SQLite pages
+  adds to it), so one deletion takes at most that; the file just appended
+  to is never deleted while an older one exists (it has the highest seq); a
+  limit LOWERED below old files' sizes deletes whole files as before. The
+  age limit (`BRG_ARCH_DAYS`) applies with archives off too (round 4,
+  finding 9: archives turned off keep their files, but an age limit set for
+  privacy still deletes the old ones).
 - **The deletion grace** (main's decoder-log rule): after a change of
   `BRG_HIST_MB`, `BRG_ARCH_MB` or `BRG_ARCH_DAYS` from a page or the
   assistant (not the startup replay), nothing is deleted for 10 minutes
@@ -355,15 +395,58 @@ of their own, past which their oldest files are deleted.
   same variable as the logs'): the rotation still archives, the archive
   limits and the deleting rotation wait (`arch.grace` in the status says
   until when; `held` in the pass). A mistyped 1 MB deletes nothing before it
-  is corrected. Then a pass runs by itself. Only a full disk deletes
-  earlier (above).
+  is corrected. Then a pass runs by itself. Only a full disk and failing
+  archive writes delete earlier (above). The grace holds across a restart
+  (round 4, finding 16): the store keeps the limits the last pass that
+  could delete applied (meta `lim_applied`); a start with other limits
+  (changed while the receiver was off, or a page changed them and the
+  receiver restarted within the grace) begins with a full grace.
 - **Defaults, why**: `BRG_ARCH_MB` 1000 = twice the store: the disk use by
   default is at most ~1.5 GB (~5 % of a 32 GB card), measured (below) at
   ~3-7 MB per VFO and day at 1 s - a few hundred VFO-days; the user asked
   for rotation instead of deletion, so archives are on. `BRG_ARCH_DAYS` 0:
   the size bounds the disk; an age limit is for those who must not keep
   old positions longer than N days.
-- **Properties** (for ANY contents and ANY clock; the randomized test,
+- **Properties, round 4** (2026-11-26, after the review of round 3): the
+  randomized test drives the RECEIVER'S OWN code now (`t/fz/bh_fuzz.cpp` in
+  the job's scratch includes `bearing_history.cpp`: the worker's `take` /
+  `flush` - its chunk logic -, `arch_pass` as the archive thread runs it,
+  the drops through the worker, the readers `each_sec` / `each_min` and the
+  export job `job_step`), on one thread interleaved at every named point of
+  a rotation step: the writer flushes, a reader reads, an export steps
+  while a unit is being archived, between the archive's commit and the
+  store's delete, while the delete's transaction is open. Failures are
+  RETURNED errors too (a VFS that makes store / archive writes, reads or
+  syncs fail - SQLITE_FULL, I/O errors) besides crashes; starts from stores
+  of format 1 and 2 (legacy rows, some stamped years in the clock's future
+  or before 1970), clean restarts, a store moved away (a new one continues
+  the archives), starts with archive reads failing, an archive of another
+  store in the folder. The properties added (each with a mutant that the
+  test catches - "Test history"):
+  - R1 the histogram's / lobe's reading sees every stored second exactly
+    once at every point (also between an archive's commit and the store's
+    delete), every minute at least once and no more often than stored, or
+    says that an archive could not be read;
+  - R2 a full export (also with `spans=`) has every row present from its
+    start to its end exactly once - also rows a rotation moved while it
+    ran -, no row twice, none that was never there, and rebuilt rows only
+    for seconds of the old format (below); a failure only with a reason (a
+    failure injected, an archive deleted meanwhile);
+  - P3L legacy rows leave in the pass's order (stamped later than now + 10
+    min first, then by time);
+  - P10 the newest archive is never deleted while an older one stays; P11
+    one deletion takes at most 10 % of the limit (+ a file's fixed pages);
+    P12 the retention deletes no more than it must;
+  - P13 a disk short for others: no archive deleted for it; never archives
+    deleted and the unit deleted too (none archived);
+  - P14 archive writes failing: the store stays within 110 % of its limit
+    after 3 failing passes;
+  - P16 the age limit applies with archives off; P17 the grace holds across
+    a restart; P18 another store's archive is never deleted; P19 a new store
+    continues this store's archives, whatever a foreign file's seq; P20 a
+    start loses nothing (a read error is not "an empty file"); P21 every
+    stored row's chunk is listed (else it could never leave).
+- **Properties, round 3** (for ANY contents and ANY clock; the randomized test,
   `t/rot_fuzz.cpp` in the job's scratch, drives `rot::pass` / `recover` on
   real SQLite stores and archive folders - histories of 50-2000 flushes of
   1-3 tracks, clocks that jump by hours, days, years and before 1970,
@@ -398,16 +481,54 @@ of their own, past which their oldest files are deleted.
   - and progress per step: a unit that takes no chunk stops the pass with
     an error (a mutant that took the newest chunk looped 100,000 times
     without one - caught since).
-- **What reads the archives** (seamlessly: the page needs no special case):
+- **What reads the archives** (seamlessly: the page needs no special case).
+  Every reader takes ONLY the segments that have left the store (round 4:
+  `Seen`, the store's `k_done` / `leg_step` read with its rows - a segment
+  past them is a copy of rows the store still holds: between an archive's
+  commit and the store's delete, after a delete that failed, after a crash
+  between the two), from a FRESH listing of this store's files (not the
+  status' copy, published after a rotation: a file made a moment ago - its
+  rows already deleted from the store - is read), and says so when a file
+  of the folder can't be read now (flag 2 / an export's error - not
+  "nothing there"):
   - the histogram (`BRG_HIST_Q`) - the store's rows and this store's
     archives' of the span, per second or per minute; the trailer's flags say
-    when rows came from archives (1) or an archive could not be read (2);
+    when rows came from archives (1) or an archive could not be read (2). The
+    worker answers it (the store's only deleter: the state it reads holds
+    for the whole answer). Per minute it inflates only the frame asked for
+    (round 4: the minutes' blocks are codec 2 - each frame's histograms
+    deflated apart; the full zoom-out of 400 days of one track's minutes,
+    noise-like histograms: 3.8 s -> 0.95 s on the x86 test machine, ~4-5 s on
+    a Pi 4 estimated from its ~4-5x). A page has at most one question of a
+    kind (`BRG_HIST_Q`, `BRG_HIST_AT`) per VFO queued for the worker: a newer
+    one replaces a queued older one, which gets no answer (a page that asks
+    faster than it is answered no longer grows the worker's queue - its
+    flushes and the rotation's deletes waited behind it). Its "north" vote
+    reads the archives' seconds when the store has none of the span (round
+    4, finding 13: an archived span at a per-minute zoom was labelled as
+    from north);
   - the lobe at a time (`BRG_HIST_AT`; `"arch":true`);
   - exports (files and streams) of a span: the store's rows and the
     archives' merged in time order (`Merge`: a block is decoded when the
     merge reaches its first row; at most one block per track open); `&arch=`
     reads one archive (any store's); `&spans=` keeps the rows of the
-    timeframes;
+    timeframes. Round 4 (finding 7): each page of the store is read in one
+    read transaction with the store's state; when a rotation step moved rows
+    since the last page (`k_done` / `leg_step` moved), the segments that left
+    are added to the merge - their rows after the last page's end (those up
+    to it came from the store) - and a file made meanwhile joins the list (a
+    file is its name AND its seq: a deleted file's name can come again for
+    another). Before, rows still ahead of the store's cursor that moved to an
+    archive mid-export were in neither source. The seconds REBUILT as rows
+    (a history from before the DoA rows existed, format 1) are only those of
+    the old format (finding 1): before `recs_since`, rows from before format
+    3 (legacy; in an archive: its legacy segments) or of the chunk the
+    conversion gave the last 600 s of an older store (`rebuild_k`), with no
+    DoA row in their second (in the archive: of the same segment - a unit
+    moves a second's rows of every table together). An archive keeps its
+    store's `recs_since` / `rebuild_k` (meta), a new store continuing the
+    archives takes them. Before, a new store (recs_since = now) rebuilt every
+    archived second as a made-up "VFO 0" row next to the real one;
   - the archives are opened per question and closed (never held: an
     archive can be deleted - on Windows not while open). An append keeps
     its transaction in memory (`cache_spill` off): a reader waits for its
@@ -421,7 +542,13 @@ of their own, past which their oldest files are deleted.
   (every file: day, span, rows, seconds, its tracks, bytes, what it took in
   the store, open, ours, ok), `BRG_ARCH_DELETE:<name>` (on the archive
   thread: never while a rotation writes; refused during a playback),
-  `GET /bearing_archive/<name>` (the file itself, to keep: an SQLite file
+  `GET /bearing_archive/<name>` (a COPY of the file, made on the archive
+  thread - every write of an archive runs there, so the copy is never of a
+  file in the middle of an append; between two units of a rotation too, so
+  a download waits for one unit, not the whole rotation - measured: 0.13 s,
+  136 copies of the file being appended to during a rotation, every one a
+  consistent archive; then sent and removed; 503 when 8 wait already, 507
+  without room for the copy - round 4, finding 14), the file to keep: an SQLite file
   any tool opens, `tools/bh_archive.py` makes the legacy CSV / SQLite of it
   without this program), `BRG_ARCH_EXPORT:<name>:<fmt>` (the legacy file
   made by the receiver, into `doa_recordings/` - then Download / Replay as
@@ -434,10 +561,15 @@ of their own, past which their oldest files are deleted.
   replaced: listed with `ours` false, opened / exported / deleted, never
   mixed into the graph - its track numbers mean other frequencies). A
   store made NEW while archives are there (bearing_history.sqlite deleted)
-  continues the newest archive's store: its id, its chunk numbers (k_done =
-  the newest archived chunk, so `recover()` never takes an archived segment
-  for an uncommitted one), its tracks (imported: the same frequency
-  continues its history across the archives).
+  continues the store recorded in the folder (`bearing_archive/.store`,
+  written at every start - round 4, finding 10: before, the file with the
+  highest seq won, so a foreign file copied in took over and this store's
+  own archives dropped out of the graph; with no `.store`, the newest file's
+  store): its id, its chunk numbers (k_done = the newest archived chunk and
+  at least its `rebuild_k`, so `recover()` never takes an archived segment
+  for an uncommitted one and no new chunk takes an old number), its tracks
+  (imported: the same frequency continues its history across the archives),
+  its `recs_since` / `rebuild_k`.
 - **Migration and downgrade.** A store of format 1 or 2 is converted in
   place the first time this program opens it: the new columns added
   (`ALTER TABLE ... ADD COLUMN`, NULL in the old rows - no rewrite of the
@@ -465,7 +597,9 @@ writes its legacy rows as the legacy CSV or SQLite log (`info` / `csv` /
 - `meta(key, value)`: `format` "kraken_doa bearing archive", `version` 1,
   `about` (a sentence pointing here), `store` (the id of the store that wrote
   it), `seq` (its place in recording order: one more than every archive
-  there when it was made), `day` (UTC, YYYY-MM-DD), `created` (ISO time).
+  there when it was made), `day` (UTC, YYYY-MM-DD), `created` (ISO time),
+  `recs_since` / `rebuild_k` (round 4: its store's - which seconds an export
+  rebuilds as rows: "What reads the archives").
 - `tracks(id, freq_hz, tid)`, `strs(id, s)`: the store's track ids and
   station IDs its rows name.
 - `segs(seg, k0, k1, leg, t0, t1, recs, secs, mins, raw, made)`: one per
@@ -497,10 +631,23 @@ writes its legacy rows as the legacy CSV or SQLite log (`info` / `csv` /
     SQLite format's u8 blob);
   - tbl 3: t d, nsec, non, nfr, snr, ngps, ncmp, nfix (integers), then for
     hist, hraw, hgps, hcmp, hfix each: a bitmap of the rows that have it and
-    its matrix.
+    its matrix (codec 1 - files of round 3; still read).
+- `data` codec 2 (round 4, the minutes - `blocks.codec` says which): `u8 3,
+  u8 2, varint n, varint 6`, then six parts, each `varint raw length,
+  varint deflated length` + its zlib stream: part 0 = the integer columns
+  above + the five presence bitmaps, parts 1-5 = the matrices of hist,
+  hraw, hgps, hcmp, hfix. A reader inflates part 0 and the frame it asks
+  for (a histogram needs one of five: the full zoom-out ~4x faster).
 - Every length and count is checked when read (an archive is a file: a
   damaged block is refused - its rows are missing from that answer, the
-  histogram's flag 2 says so - never read as other rows). Checked with a
+  histogram's flag 2 says so - never read as other rows; no row of a
+  refused block is kept). Everything sized from a block is checked BEFORE
+  anything is allocated (round 4, finding 12): at most 8192 rows
+  (`BLOCK_ROWS_MAX`; the writer puts 4096 at most), the inflated length at
+  most 700 bytes a row (2000 for the minutes) and at most ~1040 x the
+  deflated length; a made-up 260 KB block that claimed 1e6 rows and 256 MB
+  made the decoder allocate ~0.5 GB before refusing it (peak RSS 509 MB) -
+  now refused at 4 MB; the largest block the checks accept costs ~22 MB. Checked with a
   randomized round trip (`t/codec_rt.cpp`: blocks of 1-600 rows with noise,
   jumping lobes, NULLs, NaN / inf / -0.0, int64 extremes, a byte flipped, a
   block cut short, garbage appended) and on every real store measured (0
@@ -920,8 +1067,16 @@ frame, i.e. the relative bearing).
   (0, or until when deletions wait: 10 min after the last change of a
   limit - a mistyped number deletes nothing for 10 min; the page can say
   "the new limit deletes at hh:mm"), `err` (the last rotation / archive
-  error, "" = fine; e.g. "the disk is full: the oldest recording was
-  deleted, not archived", "cannot write the archive: ..."), `last` `{id, cmd, ok, msg}` = the answer to the newest
+  error, "" = fine; the texts, round 4: "the disk is nearly full: the
+  oldest recording is deleted, not archived" (the disk can't take the
+  archive and deleting this store's archives can't make the room - was "the
+  disk is full: the oldest recording was deleted, not archived"), "cannot
+  write the archive: <why>" (the rows stay in the store), "cannot write the
+  archive (<why>): the oldest recording is deleted, not archived" (writes
+  failing for 3 passes or the store 10 % over its limit), "cannot delete
+  from the store: <why>", "cannot read the store: <why>", "an archive could
+  not be read: the archive limits wait", "cannot repair the archives after
+  a failed delete"; a page shows the text as it is), `last` `{id, cmd, ok, msg}` = the answer to the newest
   `BRG_ARCH_*` command (refusals come here: the page's own command never
   gets a reply of its own).
 - `hdg`: the headings now `{used, gps, gps_ok, compass, fixed}` - `used`
@@ -949,8 +1104,9 @@ status' value as it was - the receiver logs the reason; `BRG_ARCH_DELETE` /
 "tid":"","rows":86391,"secs":86400}],"open":false,"ours":true,"ok":true,
 "err":""}]}}` - newest first (`seq` = the order the receiver archived them:
 recording order). `day` = the UTC day of the data (a day's data that took
-several rotation steps is ONE file; a second file of a day - `_2` - only
-after the clock jumped back into a day already archived, or past 256 MB),
+several rotation steps is ONE file while it is under 4 % of the archive
+limit - round 4; then `_2`, `_3` ...; also after the clock jumped back into
+a day already archived),
 `t0` / `t1` its first / last second (as recorded: after a clock jump they
 can lie outside `day`), `rows` legacy rows, `secs` per-second rows, `raw`
 what it took in the store (compression = raw / bytes), `open` = the newest
@@ -961,11 +1117,16 @@ exported), `ok` false + `err` = damaged (not readable: listed so it can be
 deleted).
 
 **(f) Routes**
-- `GET /bearing_archive/<name>`: the archive file itself (an SQLite file of
+- `GET /bearing_archive/<name>`: the archive file (an SQLite file of
   compressed blocks - the format below; `tools/bh_archive.py` turns it into
   a legacy CSV / SQLite without this program). Host / Origin checks, the
   token as `/recordings/` (`X-Kraken-Token`); no `X-Kraken-Export` needed
-  (a plain file).
+  (a plain file). Round 4: the answer is a consistent COPY made on the
+  archive thread (the receiver's only writer of archives) - also of the
+  newest file while a rotation appends to it; it starts after at most one
+  rotation step (~0.1-1 s; longer for a file of hundreds of MB: the copy's
+  time). New answers: 503 "busy: other archive downloads are being
+  prepared" (8 waiting), 507 (no room for the copy), 404 (deleted meanwhile).
 - `GET /bearing_history/export?...` as before, plus two optional parameters:
   `&arch=<name>` - only that archive's rows (File mode: open an archive as a
   log - `t0=0&t1=4102444800&track=-1` takes all of it; `max=` thins as
@@ -977,12 +1138,20 @@ deleted).
   exported - no 410 until it is past `trimmed`).
 
 **(g) Per page (transport level, as before)**
+- Round 4: ONE question of a kind (`BRG_HIST_Q`, `BRG_HIST_AT`) per page and
+  VFO waits for the receiver at a time: a newer one from the same page for
+  the same VFO REPLACES one still waiting (not yet started), and the
+  replaced one gets NO answer (the one being answered is answered). A page
+  should not send a new question while one is pending (the newest answer
+  carries its `req`); one that does gets the newest answered.
 - `BRG_HIST_Q:<req>:<vfo>:<t0>:<t1>:<rows>[:<frame>]` - frame 0 as recorded
   (the default; protocol 2), 1 relative, 2 GPS course, 3 compass, 4 fixed.
   The answer (binary type 12 sub 1) is unchanged up to the marginal; then a
   trailer: `u32 0x33544852` ("RHT3"), `u32 frame` (as applied), `u32 flags`
   (1 = some rows came from archives, 2 = an archive of the span could not
-  be read - those rows are missing, 4 = some rows lack the frame's heading),
+  be read - those rows are missing; round 4: also when a file of the folder
+  can't be read now, or the store's state can't - 4 = some rows lack the
+  frame's heading),
   `f64 arch_t1` (the newest second of this store's archives; 0 none: rows
   at or before it may be archived), `f64 trimmed`, then `rows` x u8 `cov`
   (the share of the row's seconds with frames that had the frame's heading,

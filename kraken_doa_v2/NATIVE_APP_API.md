@@ -297,14 +297,20 @@ files, oldest, newest, ver, busy, pct, grace, err, last:{id, cmd, ok, msg}}`
 (`last` carries the answer or refusal of the newest `BRG_ARCH_*` command),
 `brg_hist.hdg` = `{used, gps, gps_ok, compass, fixed}` (the headings now);
 `brg_hist.trimmed` now means nothing before it is stored anywhere (store or
-archives). Routes: `GET /bearing_archive/<name>` (the archive file itself;
+archives); `brg_hist.arch.err` is a text to show as it is (e.g. "the disk is
+nearly full: the oldest recording is deleted, not archived", "cannot write
+the archive (...): the oldest recording is deleted, not archived"). Routes:
+`GET /bearing_archive/<name>` (a consistent copy of the archive file, made
+between two rotation steps; 503 when busy, 507 without room for the copy;
 token as `/recordings/`), and `/bearing_history/export` takes `&arch=<name>`
 (only that archive's rows) and `&spans=<a>-<b>,...` (<= 64 timeframes: only
 the rows inside them). `BRG_HIST_Q` and `BRG_HIST_AT` take an optional last
 field `<frame>`: 0 as recorded (default), 1 relative, 2 GPS course (true
 north), 3 compass (magnetic north, as the device reports it - no declination
 is applied), 4 the static location's fixed heading. The binary answers gain a
-trailer (5.5); `brg_hist_at` gains `arch` and `hdgs`.
+trailer (5.5); `brg_hist_at` gains `arch` and `hdgs`. One `BRG_HIST_Q` and one
+`BRG_HIST_AT` per connection and VFO wait at a time: a newer one replaces one
+still waiting, which gets no answer - send the next when the last is answered.
 
 ### Beamforming
 | Command | Meaning |

@@ -2880,18 +2880,9 @@ rot::Result arch_pass(sqlite3* ro, const std::string& dir, bool deletions, const
 #ifdef BHIST_TEST
     if (g_test_params) g_test_params(p);   // (the test's disk)
 #endif
-    // a copy of rows the store still holds (a delete that failed after the archive's
-    // commit, and its removal failed too): removed before anything is archived again
-    if (g_need_recover) {
-        std::string e;
-        if (rot::recover(ro, dir, &e) >= 0) g_need_recover = false;
-    }
-    rot::Result r = g_need_recover ? rot::Result{} : rot::pass(ro, dir, p);
-    if (g_need_recover) r.err = "cannot repair the archives after a failed delete";
-    if (r.needs_recover) g_need_recover = true;
-    g_arch_fail_run = r.arch_failed ? g_arch_fail_run + 1 : (r.archived > 0 ? 0 : g_arch_fail_run);
-    // the limits this pass applied (it could delete): a start with others begins with the grace
-    if (deletions && !g_need_recover) {
+    // the limits this pass applies (it can delete): a start with others begins with the
+    // grace. (Written first: the store's size the pass sees includes it)
+    if (deletions) {
         const std::string lim = limits_text();
         call([lim] {
             if (!g_worker || !g_worker->db.db) return;
@@ -2904,6 +2895,16 @@ rot::Result arch_pass(sqlite3* ro, const std::string& dir, bool deletions, const
             if (st) sqlite3_finalize(st);
         });
     }
+    // a copy of rows the store still holds (a delete that failed after the archive's
+    // commit, and its removal failed too): removed before anything is archived again
+    if (g_need_recover) {
+        std::string e;
+        if (rot::recover(ro, dir, &e) >= 0) g_need_recover = false;
+    }
+    rot::Result r = g_need_recover ? rot::Result{} : rot::pass(ro, dir, p);
+    if (g_need_recover) r.err = "cannot repair the archives after a failed delete";
+    if (r.needs_recover) g_need_recover = true;
+    g_arch_fail_run = r.arch_failed ? g_arch_fail_run + 1 : (r.archived > 0 ? 0 : g_arch_fail_run);
     arch_status("", 0);
     if (r.archived || r.deleted)
         std::cout << "Bearing history: the store reached its limit - " << r.archived << " part(s) archived, " << r.deleted << " deleted" << std::endl;
