@@ -122,6 +122,8 @@ rdf_session.bin.tmp
 bearing_history.sqlite
 bearing_history.sqlite-wal
 bearing_history.sqlite-shm
+# its archives (bearing_archive.cpp: the oldest data, compressed, one file per day)
+bearing_archive/
 # this receiver's own noise floors per tuner and gain (noise_floor.cpp)
 noise_floors.json
 noise_floors.json.tmp

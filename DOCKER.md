@@ -215,7 +215,9 @@ docker-data/kraken_doa/api_token              web UI API token (if used)
 docker-data/kraken_doa/krakensdr-ca.crt       this receiver's certificate authority: install it once per device
 docker-data/kraken_doa/krakensdr-ca.key       ... its key (a secret), server.crt/.key the page's certificate,
                                               cert_options its scope (narrow / wide), *.retired.crt replaced ones
-docker-data/kraken_doa/doa_recordings/        DoA recordings
+docker-data/kraken_doa/doa_recordings/        DoA recordings (files exported from the DoA recording)
+docker-data/kraken_doa/bearing_history.sqlite the DoA recording (bearing history), up to its size limit
+docker-data/kraken_doa/bearing_archive/       ... its older days, compressed (one file per day, up to their limits)
 docker-data/kraken_doa/recordings/            📼 IQ (SigMF) and audio recordings
 docker-data/codecs/                           optional self-built voice codecs (libmbe.so.1,
                                               cdecoder, sdecoder; libfdk-aac.so.2 for DAB+ -

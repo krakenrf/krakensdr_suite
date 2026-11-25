@@ -228,7 +228,8 @@ APP_SRCS = \
 	$(SRCDIR)/rdf_engine.cpp \
 	$(SRCDIR)/rdf_mapper.cpp \
 	$(SRCDIR)/bearing_history.cpp \
-	$(SRCDIR)/bearing_trim.cpp \
+	$(SRCDIR)/bearing_rotate.cpp \
+	$(SRCDIR)/bearing_archive.cpp \
 	$(SRCDIR)/vfo_level.cpp \
 	$(SRCDIR)/talker_doa.cpp \
 	$(SRCDIR)/trunk_follow.cpp \

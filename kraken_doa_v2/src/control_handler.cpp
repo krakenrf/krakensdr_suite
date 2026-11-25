@@ -341,6 +341,8 @@ static bool is_query_command(string_view msg) {
            // BRG_HIST_SEL: (a command of the first bearing-history pages) is ignored
            msg.starts_with("BRG_HIST_SEL:") || msg.starts_with("BRG_HIST_DELETE:") ||
            msg.starts_with("BRG_HIST_EXPORT") ||
+           // the archives' list / deletion / export: {"brg_arch":..} and the status' arch.last
+           msg == "BRG_ARCH_LIST" || msg.starts_with("BRG_ARCH_DELETE:") || msg.starts_with("BRG_ARCH_EXPORT:") ||
            msg.starts_with("SF_") ||           // 📻 saved frequencies + map markers: {"savedfreq":...} broadcasts
            msg.starts_with("SFSCAN_") ||       // 📻 saved-frequency scan: {"sfscan":...} broadcasts (saves its settings itself)
            msg.starts_with("TRUNK_") ||        // trunk following: {"trunk":...} broadcasts (saves its settings itself)
@@ -2490,8 +2492,31 @@ void ControlHandler::handle_message_impl(string_view message) {
     }
     else if (message.starts_with("BRG_HIST_MB:")) {
         const double mb = std::stod(string(message.substr(12)));
+        const double cur = bhist::max_mb();
         if (!bhist::set_max_mb(mb)) throw CommandRejected("size limit must be 20-100000 MB");
+        // a change from a page / the assistant (not the startup replay): what the
+        // new limit deletes (archives off) waits the deletion grace
+        if (!g_replaying_settings.load() && mb != cur) bhist::limit_changed_from_page();
         set_applied("BRG_HIST_MB:", mb, 0);
+    }
+    // the archives (bearing_archive.hpp): their size limit (0 = off), their age
+    // limit in days recorded (0 = none) - both persisted; a lowered limit deletes
+    // 10 min after the last change (the status' arch.grace)
+    else if (message.starts_with("BRG_ARCH_MB:")) {
+        const double mb = std::stod(string(message.substr(12)));
+        if (!bhist::set_arch_mb(mb, !g_replaying_settings.load())) throw CommandRejected("archive limit must be 0 (off) or 20-1000000 MB");
+        set_applied("BRG_ARCH_MB:", mb, 0);
+    }
+    else if (message.starts_with("BRG_ARCH_DAYS:")) {
+        const int d = std::stoi(string(message.substr(14)));
+        if (!bhist::set_arch_days(d, !g_replaying_settings.load())) throw CommandRejected("archive days must be 0 (no limit) or 1-36500");
+        g_applied_cmd = "BRG_ARCH_DAYS:" + std::to_string(d);
+    }
+    else if (message == "BRG_ARCH_LIST") {
+        broadcast(bhist::arch_list_message());
+    }
+    else if (message.starts_with("BRG_ARCH_DELETE:") || message.starts_with("BRG_ARCH_EXPORT:")) {
+        bhist::arch_command(string(message));   // (the answer: the status' arch.last)
     }
     else if (message.starts_with("BRG_HIST_SEL:")) {
         // the first bearing-history pages' regions that fed a VFO's heat map are gone (the history

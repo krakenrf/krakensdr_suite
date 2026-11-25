@@ -1175,6 +1175,20 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
                 res->writeStatus("400 Bad Request")->end(err);
                 return;
             }
+            // &arch=<name>: only that archive file's rows (File mode: an archive opened as a log);
+            // &spans=<a>-<b>,...: only the rows inside these timeframes (a selection's rows, one request)
+            const std::string ar(req->getQuery("arch")), sps(req->getQuery("spans"));
+            if (!ar.empty()) {
+                sp.arch = url_decode(ar);
+                if (bhist::arch_path(sp.arch).empty()) {
+                    res->writeStatus("404 Not Found")->end("no such archive");
+                    return;
+                }
+            }
+            if (!sps.empty() && !bhist::parse_spans(url_decode(sps), &sp, &err)) {
+                res->writeStatus("400 Bad Request")->end(err);
+                return;
+            }
             // &max=<rows>: at most ~that many (the replay's limit) - of each k rows of a VFO's (per track) the one
             // with the highest confidence, in time order; k in X-Kraken-Every. With track=-1 every track is thinned alike
             const std::string mx(req->getQuery("max"));
@@ -1214,6 +1228,25 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
                 });
             }, &err, aborted);
             if (!ok) res->writeStatus("503 Service Unavailable")->end(err);
+        })
+        .get("/bearing_archive/*", [](auto* res, auto* req) {
+            if (!request_allowed(req)) { refuse_request(res, req); return; }
+            // An archive of the DoA recording (bearing_archive/<name>.bha: the store's
+            // oldest data, compressed - bearing_archive.hpp), the file itself.
+            // Token as for /recordings: bearings and the station location
+            if (auth_required() && !token_matches(req->getHeader("x-kraken-token"))) {
+                res->writeStatus("401 Unauthorized")->end("Access token required");
+                return;
+            }
+            std::string url(req->getUrl());
+            const std::string prefix = "/bearing_archive/";
+            const std::string name = url.size() > prefix.size() ? url_decode(url.substr(prefix.size())) : "";
+            const std::string path = request_name_ok(name) ? bhist::arch_path(name) : "";
+            if (path.empty()) {
+                res->writeStatus("404 Not Found")->end("No such archive");
+                return;
+            }
+            stream_download(res, path, name);
         })
         .get("/voice_clip/*", [](auto* res, auto* req) {
             if (!request_allowed(req)) { refuse_request(res, req); return; }
@@ -1694,6 +1727,9 @@ void WebSocketServer::web_server_main() {
                     // a DoA recording's file written / finished (an export, a
                     // session's last rows): every page's recordings list again
                     if (bhist::take_files_changed()) ControlHandler::handle_websocket_message("LOG_LIST");
+                    // the archives' list changed (a rotation, a deletion): every page gets it again
+                    if (bhist::take_arch_changed() && global_ssl_app->numSubscribers(TOPIC_CTL) > 0)
+                        global_ssl_app->publish(TOPIC_CTL, bhist::arch_list_message(), uWS::TEXT, false);
                 }, 200, 200);
 
                 // ✈ Array calibration (packets collected, the latest fit) - every 2 s

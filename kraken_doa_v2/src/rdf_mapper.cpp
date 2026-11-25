@@ -85,6 +85,11 @@ struct Fix {
     int64_t t;          // when it was valid (local clock)
     double lat, lon, hdg, spd;
     bool hvalid, compass, fixed;   // fixed = static location
+    // every heading source then (the bearing history keeps them all: the
+    // bearing frames), whichever one hdg is: the GPS course, the compass
+    bool gps = false, cmp = false;
+    double gps_hdg = 0, cmp_hdg = 0;
+    double gps_yaw = 0;            // (fix_at: the GPS course's turn rate)
 };
 
 // 📏 the received level (the page's range from signal strength, kraken_doa.html
@@ -228,6 +233,10 @@ bool fix_at(const std::deque<Fix>& tr, int64_t t, Fix* out, double* yaw_dps) {
     out->spd = a.spd + f * (b.spd - a.spd);
     out->hdg = wrap360(a.hdg + f * std::remainder(b.hdg - a.hdg, 360.0));
     out->hvalid = a.hvalid && b.hvalid;
+    out->gps = a.gps && b.gps;
+    out->cmp = a.cmp && b.cmp;
+    out->gps_hdg = wrap360(a.gps_hdg + f * std::remainder(b.gps_hdg - a.gps_hdg, 360.0));
+    out->cmp_hdg = wrap360(a.cmp_hdg + f * std::remainder(b.cmp_hdg - a.cmp_hdg, 360.0));
     // turn rate over the second around t
     const Fix* p0 = &tr.front();
     const Fix* p1 = &tr.back();
@@ -236,6 +245,7 @@ bool fix_at(const std::deque<Fix>& tr, int64_t t, Fix* out, double* yaw_dps) {
         if (x.t >= t + 500) { p1 = &x; break; }
     }
     *yaw_dps = p1->t > p0->t ? std::fabs(std::remainder(p1->hdg - p0->hdg, 360.0)) / ((p1->t - p0->t) / 1000.0) : 0;
+    out->gps_yaw = p1->t > p0->t ? std::fabs(std::remainder(p1->gps_hdg - p0->gps_hdg, 360.0)) / ((p1->t - p0->t) / 1000.0) : 0;
     return true;
 }
 
@@ -276,7 +286,7 @@ void sampler() {
     struct TLobe { int64_t t = -1; std::string lobe; double peak = NAN; bool held = false; std::map<int64_t, double> hist; };
     std::map<Key, TLobe> tlobes;
     int64_t last_fix_stamp = -1;
-    double last_lat = 0, last_lon = 0, last_hdg = -1;
+    double last_lat = 0, last_lon = 0, last_hdg = -1, last_gps_h = -1, last_cmp_h = -1;
     while (!g_stop.load()) {
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
         const int64_t t = now_ms();
@@ -285,8 +295,20 @@ void sampler() {
         const bool fixed = sl.source == LocationSource::STATIC;
         const bool has = !(sl.lat == 0.0 && sl.lon == 0.0) && is_finite_value(sl.lat) && is_finite_value(sl.lon);
         if (has) {
+            // every heading source (a GPS with a compass: both, whichever one the station uses)
+            bool gps_v = false, cmp_v = false;
+            double gps_h = 0, cmp_h = 0;
+            if (sl.source == LocationSource::GPS) {
+                const GpsFix gf = gps_client.get();
+                gps_v = gf.track_valid;
+                gps_h = gf.track;
+                cmp_v = gf.has_compass;
+                cmp_h = gf.compass_heading;
+            }
             const bool fresh = fixed || sl.timestamp_ms != last_fix_stamp || sl.lat != last_lat || sl.lon != last_lon ||
-                               sl.heading != last_hdg;
+                               sl.heading != last_hdg || gps_h != last_gps_h || cmp_h != last_cmp_h;
+            last_gps_h = gps_h;
+            last_cmp_h = cmp_h;
             if (fresh) {
                 last_fix_stamp = sl.timestamp_ms;
                 last_lat = sl.lat;
@@ -294,6 +316,10 @@ void sampler() {
                 last_hdg = sl.heading;
                 Fix f{fixed ? t : t - static_cast<int64_t>(FIX_LATENCY_S * 1000), sl.lat, sl.lon, sl.heading, sl.speed,
                       sl.heading_valid, sl.from_compass, fixed};
+                f.gps = gps_v;
+                f.gps_hdg = gps_h;
+                f.cmp = cmp_v;
+                f.cmp_hdg = cmp_h;
                 if (fixed) track.clear();
                 track.push_back(f);
             }
@@ -385,6 +411,14 @@ void sampler() {
                 bf.yaw_dps = byaw;
                 bf.compass = bfix.compass;
                 bf.fixed = bfix.fixed;
+                // every source of that moment (the bearing frames)
+                bf.gps = pos && bfix.gps;
+                bf.gps_hdg = bfix.gps_hdg;
+                bf.gps_ok = bf.gps && bfix.spd >= MIN_SPEED_MPS && bfix.gps_yaw <= YAW_LIMIT_GPS_DPS;
+                bf.cmp = pos && bfix.cmp;
+                bf.cmp_hdg = bfix.cmp_hdg;
+                bf.fix = pos && bfix.fixed && bfix.hvalid;
+                bf.fix_hdg = bfix.hdg;
                 bhist::frame(bf);
             }
             if (!fix_for(stamp, &f, &yaw)) {
