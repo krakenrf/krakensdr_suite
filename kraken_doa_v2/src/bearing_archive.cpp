@@ -972,7 +972,8 @@ bool File::info(FileInfo* fi) {
     }
     sqlite3_stmt* st = nullptr;
     bool ok = sqlite3_prepare_v2(db_,
-                                 "SELECT MIN(CASE WHEN t0 > 0 THEN t0 END), MAX(t1), SUM(recs), SUM(secs), SUM(mins), SUM(raw), MAX(CASE WHEN leg = 0 THEN k1 ELSE 0 END)"
+                                 "SELECT MIN(CASE WHEN recs + secs + mins > 0 THEN t0 END), MAX(CASE WHEN recs + secs + mins > 0 THEN t1 END), SUM(recs), SUM(secs), SUM(mins), SUM(raw),"
+                                 " MAX(CASE WHEN leg = 0 THEN k1 ELSE 0 END)"   // (the span of the segments with rows: times before 1970 are negative)
                                  " FROM segs",
                                  -1, &st, nullptr) == SQLITE_OK &&
               sqlite3_step(st) == SQLITE_ROW;

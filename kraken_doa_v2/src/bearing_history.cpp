@@ -2826,7 +2826,7 @@ void update_trimmed(sqlite3* ro) {
     std::lock_guard<std::mutex> lk(SH().mu);
     if (lost)
         for (const auto& f : SH().files)
-            if (f.ok && f.store == store && f.t0 > 0) o = std::min(o, f.t0);
+            if (f.ok && f.store == store && f.recs + f.secs + f.mins > 0) o = std::min(o, f.t0);
     const int64_t v = lost && o != INT64_MAX ? std::min(o, now_ms() / 1000) : 0;
     const int64_t nv = v > 0 ? v : 0;
     if (nv != SH().trimmed_s) {
@@ -3769,7 +3769,7 @@ std::string status_message() {
         for (const auto& f : S.files) {
             ab += f.bytes;
             if (f.ok && f.store == S.store) {
-                if (f.t0 > 0) ao = ao ? std::min(ao, f.t0) : f.t0;
+                if (f.recs + f.secs + f.mins > 0) ao = ao ? std::min(ao, f.t0) : f.t0;
                 an = std::max(an, f.t1);
             }
         }
