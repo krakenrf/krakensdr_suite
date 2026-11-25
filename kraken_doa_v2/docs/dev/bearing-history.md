@@ -3345,3 +3345,178 @@ scripts and outputs in the job's scratch `store3/`):
 - Not run: the Windows / macOS / glibc syntax checks (no MinGW / zig here),
   a Pi (the Pi figures are estimates), `tools/replay_validate.mjs` (node 18
   needed; the engine is unchanged).
+
+2026-11-26, round 4 - the review of round 3 (b31c652..b8bc842: 16 findings, and
+"the randomized test modelled what it should have driven"); branch bt3-store,
+code 8a9d0eb, then 556c512 (read errors' messages) and f140763 (the archive
+list rescans the folder); scripts and outputs in the job's scratch (`store3/t/fz/`,
+`store3/out/<commit>/`):
+
+- **The test first.** `t/fz/bh_fuzz.cpp` (described in "Properties, round
+  4") drives the receiver's own code - the writer's take / flush / chunks,
+  arch_pass, the drops through the worker, each_sec / each_min, the export
+  job - interleaved at every named point, with returned errors (a VFS that
+  fails store / archive writes, reads, syncs) and crashes, stores of format
+  1 / 2 with rows stamped years ahead or before 1970, restarts, a store moved
+  away, an archive of another store in the folder, starts with failing
+  reads. On the code before the fixes (afff521: round 3 + the seams only)
+  4 seeds x 10 histories found 1,976 failures in 18 properties (sums, `out/afff521/prefix_summary.txt`):
+  R2 made-up rows 663 (finding 1), R2 rows left out 269 (7), R2 rows twice
+  38 and R1 seconds twice 85 / minutes more often 44 (2's "between the
+  commit and the delete"), R1 seconds / minutes missing 263 / 261 (the
+  published list), P1 in both / twice 32 / 21 and P7 21 (2), P5 no progress
+  335 (8), P13 18 + 17 (3), P11 1 and P12 1 (4), P14 3 (5), P16 1 (9), P17
+  10 (16), P18 385 (10), P2 / P2b / P4 / P8 1-7 each - every finding the review confirmed by
+  a run, and more (the readers' list of files published only after a
+  rotation: rows of a file made in it missing; read errors taken for
+  "nothing there" in the unit's choice). On 8a9d0eb: 12 seeds x 10 histories: 5,976 passes (2,816 units
+  archived, 1,047 deleted, 3,013 archive files deleted), 761 crashes at every
+  named point, 200 restarts (52 with the store moved away), 15,556 failures
+  injected in 1,471 passes and 44 starts, 12,809 exports checked (42 M rows),
+  37,864 reader checks, 46 restarts in a grace, 46 stores of format 1 / 2:
+  766,186 checks, 0 failures (`out/8a9d0eb/bh_fuzz_total.txt`); on the
+  final f140763, 12 other seeds x 10 histories: 5,535 passes (2,602 units
+  archived, 869 deleted, 2,658 files deleted), 699 crashes, 181 restarts,
+  10,331 failures injected, 10,877 exports checked (30 M rows), 34,737
+  reader checks: 699,116 checks, 0 failures (`out/f140763/bh_fuzz_total.txt`).
+- What the extended test found beyond the review, each fixed in this round
+  (and each now a property): rows of a file a rotation made missing from
+  the readers (the published list); a failed listing cached for good (a
+  file "not readable" until its size changed - its rows missing, the limits
+  not counting it); a listing that read seq 0 on a read error (cached; the
+  export then took the file for another and left its rows out); exports
+  that ignored a failed block or file listing (rows left out silently); a
+  hot journal after a failed write: every read-only open failed until the
+  next append; legacy units sized by a count x a typical row (a converted
+  170 MB store rotated to 1.1 MB at a 40 MB limit; now 37.3 MB); a file of
+  rows before 1970 listed t0 = 0 (an export's count skipped it); a new
+  store taking the old store's chunk number of its conversion (its own new
+  rows then rebuilt as old-format rows); a rotation's read error said "not
+  an error" (SQLite's message read after the statement was finalized) and a
+  failed state read said "the store has no id"; a repair whose count of
+  uncommitted segments could not be read went on as "none" (556c512).
+- **Mutants** of the fixed code (`t/fz/mutants.py`), each must make the test
+  fail: 22 mutants. Caught by
+  the property they test with the default scenarios (3 histories x up to 3
+  seeds, `out/8a9d0eb/mutants.txt`): the readers without the commit filter
+  (R1 / R2 twice), the readers on the published list (R1 missing), the
+  export without adoption (R2 left out), the export's rebuild of every row
+  (R2 made up), a failed delete keeping the archive's copy (P1), progress
+  counted on every chunk (P5), no fallback (P14), no grace at a start (P17),
+  another store's files taken for ours (P18), a stop removing the copy (P2),
+  a download copied off the archive thread (`bh_unit snapshot`), questions
+  not replaced (`bh_unit queue`). The rare scenarios made frequent
+  (`BHF_RARE=1`: another store's archive in every history, restarts 5x as
+  often, half of them with the store moved away or failing archive reads, a
+  short disk in 40 % of the passes, archives off in 80 % of histories, day-sized
+  clock jumps 7x as often; the fixed code under it: 0 failures in 3 x 8
+  histories, `out/8a9d0eb/rare_baseline.txt`, `out/556c512_rare2_base.txt`):
+  archives deleted for a disk they can't free (P13), the age limit only with
+  archives on (P16), an unreadable file not said (R2 left out), the lineage
+  by seq (P1 twice, P18, R1, R2: caught, not by P19's own check), the
+  listing keeping failures (R2 export failed, P3, P6). The targeted tests
+  (`t/fz/unit_mutants.sh`, `out/8a9d0eb/unit_mutants.txt`): the start's
+  recovery taking a read error for "no segments" (`bh_unit recover`, one
+  archive read failing at each of 61 positions: 3 positions lose a whole
+  file - 19,482 archived rows -> 12,988; the fixed code: 61 of 61 keep
+  every row), the legacy rows' read errors ignored (`bh_unit order`: 5 of 15
+  failure positions archive chunks while legacy rows stay), a read error
+  taken for "empty" in Delete (`bh_unit delete`: 3,220 of 4,830 rows left
+  at skip >= 6), the archives' vote taken out of the north flag
+  (`bh_unit north`: north 1 for relative bearings). Not caught: the store's
+  chunk list's read error ignored (`read_error_is_none`) - an equivalent
+  mutant: a list cut short is still the oldest chunks in order, its last
+  ones are then "protected", so the unit is a prefix of the oldest chunks
+  and the truly protected ones are never in it (the check stays: it makes
+  the error said); and the file cap of 4 % (`no_file_cap`) in the randomized histories
+  (quick and full; their limits change every pass and the files of one day
+  rarely meet a deletion) - so a targeted test was added: `bh_unit filecap`
+  (30,000 s x 3 tracks rotated at a 20 MB archive limit: 54 units into 14
+  files, the largest 1.34 MB, every file <= 10 % + 32 KB; the mutant: whole
+  days in one file, all of them deleted by the limits - 0 files left;
+  `out/f140763/bh_unit_filecap.txt`).
+- **The findings' own tests** (beside bh_fuzz):
+  - 6: `t/fz/zoom_bench.cpp`, 400 days of one track's minutes (noise-like
+    histograms): every frame 4.79 s, the frame asked 1.15 s (x86 test
+    machine under load; ~4-6 s on a Pi 4 estimated); `bh_unit queue`: 200
+    questions of one page while the worker was busy - 2 jobs queued, 1
+    answer, for the newest (mutant: 147 queued, 200 answered);
+  - 11: `bh_unit delete <skip>`: Delete one frequency with the archives'
+    reads failing after 0-60 reads: the other frequency's 4,830 archived
+    rows kept every time (mutant - a read error taken for "empty": 3,220
+    left at skip >= 6);
+  - 12: `t/fz/codec_bomb.cpp`: the reviewer's block (260 KB, "1e6 rows, 256
+    MB"): refused at 4.3 MB peak (round 3's decoder: 509 MB, 1e6 partial
+    rows); the largest blocks the checks accept: 10-22 MB; `codec_rt` 2000
+    random blocks x 3 tables round trip, 0 failures; the reviewer's
+    `rv_codec` (200k mutated blocks, 100k re-sealed hostile bodies) under
+    ASan / UBSan: no error;
+  - 14: `bh_unit snapshot`: 94 copies of the file being appended to during
+    a rotation 200 -> 20 MB, every one a consistent archive (integrity_check,
+    every block's segment there, each segment's rows = its blocks'); waits
+    0.20 s median, 0.23 s max; the rotation 18.9 s with downloads, 19.4 s
+    without (noise; machine loaded) (mutant - the copy made off the archive
+    thread: torn copies, "integrity ''");
+  - 15: a 256.8 MB archive (884,736 rows): `bh_archive.py sqlite` 34 s, 40
+    MB peak, every value read back identical; `csv` 2:20, 35 MB (round 3's
+    tool: ~8 kB of memory per kB of file - ~2 GB for that file).
+- **The archive list followed the folder only at a start** (the page's
+  reviewer, against afff521: a file restored into `bearing_archive/` while
+  the receiver ran was not listed, even after `BRG_ARCH_LIST`; `arch.ver`
+  never moved). `t/t_rescan.sh` on a TEST receiver: another receiver's
+  archive copied in, a file that is not a database, a replacement of
+  another size, a replacement of the same size AND modification time with
+  other content (its day label), a truncated file, files removed by hand,
+  the store's own archive moved away and restored, 200 files at once, and a
+  file added without asking (the next pass must send the list). On 556c512
+  (before): 12 of 14 checks fail (`out/556c512/t_rescan_before.txt`); on
+  f140763: all pass - 200 new files read and listed in 84 ms, asked again
+  ~200 ms (the timer's period; a stat per file), `ver` the same when
+  nothing changed, the list sent unasked 47 s later by the pass. Mutants
+  (`t/rescan_mutants.sh`): the identity not compared (the same-size, same-
+  time replacement listed with its old day), the pass not publishing (the
+  unasked file never sent), the request not rescanning (10 checks fail):
+  each caught.
+- **The receiver** (TEST build of 8a9d0eb; every test again on f140763 -
+  `out/f140763/`: the same results - contract ALL OK, SEAMLESS, FRAMES OK,
+  the migration "same" in every answer, kill -9 x 3: 0 both / 0 twice / 0
+  missing, the older pages 0 errors; its timings ran with the machine at a
+  load of 16-22 on 16 cores (other jobs): the loop at most 10.8-16.9 ms,
+  histograms 33 h deep 558 ms median, the first rotation of the converted
+  170 MB store 14.8 s - the figures below are 8a9d0eb's, on a quieter
+  machine; f140763 changes no code those paths run on the uWS loop): 
+  - protocol 3 (`t/contract3.py` on a converted 170 MB store of format 2,
+    rotated to a 40 MB limit: 11 s, the store 37.3 MB, 3 archive files 95.3
+    MB - round 3's code left 1.1 MB): ALL OK; the same questions before and
+    after the rotation (8 histograms, 8 lobes, 3 exports): identical; the
+    bearing frames (static, compass + GPS course): OK;
+  - the user's store (a copy, 228 kB of format 2): the old and the new
+    receiver answer alike after the conversion; the old one on the
+    converted store: "cannot open", every table unchanged. Its FIRST rotation
+    is far off (the default 500 MB); the first rotation of a converted 170
+    MB store with a 40 MB limit (`t/t_first_rot.sh`): done 10.7 s after the
+    start, the page's socket answering 1.2 s after it; meanwhile the uWS
+    loop at most 3.4 ms and 774 per-second histograms of the span being
+    archived answered in 51 ms median, 254 ms at most, none missing a row;
+  - the running receiver (`t/t_rot_live.sh`, every fsync 50 ms): the
+    threads idle 0.017 % (store), 0 (export, archive); the loop during the
+    rotation at most 3.6 ms (the archive thread 11 % of a core over 70 s);
+    per-second histograms 33 h deep in the archives 406 ms median (458 max),
+    6 h 51 ms (303 max); 6 h questions while a rotation appends: 1,178, 51
+    ms median, 152 ms max, none missing a row, the loop at most 4.9 ms;
+    kill -9 in the middle of a rotation x 3: 0 rows in both, 0 twice, 0
+    missing (363,364 archived + ~72,290 in the store);
+  - older pages: b31c652's (the live waterfall drawn) and main's b705bd5's:
+    no exception, no console error;
+  - the earlier suites (`t_old/t_all_old.sh`: regressions, limits,
+    sessions, starts, clock jumps, intervals, pacing), on 8a9d0eb and on
+    f140763: 69 checks ok, and the three failures round 3 had on 3754d16
+    unchanged - `leg2.sqlite` "no -wal left" (the known artefact: the test's
+    own read-only Python connection makes the empty -wal / -shm) and the old page test's
+    click on a recordings list b31c652's page no longer has (its own
+    selector: "no element #rec-list > div:nth-child(0)").
+- Not run: the Windows / macOS / glibc syntax checks (no MinGW / zig here;
+  the Linux TEST builds (g++) of every commit: no error or warning; the
+  POSIX-only stat of the rescan is under `#ifndef _WIN32` with an
+  `__APPLE__` branch for the nanoseconds - not compiled here), a Pi, the
+  page side.
