@@ -51,6 +51,11 @@ constexpr double TARGET = 0.95;               // a rotation goes down to this sh
 constexpr double UNIT_MAX = 64.0 * (1 << 20); // bytes (of the store) one unit takes at most
 constexpr int64_t RESERVE = 100LL << 20;      // free disk an archive write leaves
 constexpr int64_t CHUNK_MS = 60000;           // a new chunk every this much writing (steady clock)
+constexpr int64_t CHUNK_BYTES = 1 << 20;      // ... or when it holds about this much (a unit is at least one chunk)
+constexpr double UNIT_FRAC = 0.04;            // with archives on a unit takes at most this share of the archive limit
+                                              // (and a file takes appends while under it: a file is <= ~10 % of the limit)
+constexpr double OVERSHOOT = 1.10;            // archive writes failing: over this x the limit the store deletes its oldest
+constexpr int ARCH_FAIL_MAX = 3;              // ... and after this many passes in a row whose archive write failed
 
 // the live store's columns as the readers take them
 extern const char* const SECS_COLS;           // t, track, nf, snr, sq, conf, pk, flags, lat, lon, hdg, spd, sig, lobe, hg, hc, hf, hb
@@ -59,7 +64,7 @@ extern const char* const MINS_COLS;           // t, track, nsec, non, nfr, snr, 
 // one row of a statement that selected *_COLS (the store's encodings decoded)
 bool read_sec(sqlite3_stmt* st, arch::SecRow* r);
 bool read_rec(sqlite3_stmt* st, arch::RecRow* r);
-bool read_min(sqlite3_stmt* st, arch::MinRow* r);
+bool read_min(sqlite3_stmt* st, arch::MinRow* r, unsigned frames = 31);   // (frames: arch::decode_mins' bits)
 
 // the store's blob encodings (bearing_history.cpp writes them)
 std::string deflate_bytes(const uint8_t* d, size_t n, int level = 6);
@@ -73,6 +78,7 @@ struct State {
     int64_t k_done = 0;         // every chunk <= this has left the store
     int64_t leg_step = 0;       // legacy units that left
     int64_t seq_next = 1;       // the next archive file's seq
+    std::string recs_since, rebuild_k;   // (a new archive file keeps them: the exports' rule for rebuilt seconds)
 };
 bool read_state(sqlite3* db, State* s);
 
@@ -83,17 +89,22 @@ struct Unit {
     int64_t day = 0;            // UTC day number (the file's)
     double est = 0;             // bytes of the store it frees, about
 };
-// the next unit to leave; false: none (under the target, or only protected data / nothing)
-bool next_unit(sqlite3* db, double used, double target, int64_t now_s, Unit* u, bool* only_protected);
+// the next unit to leave (at most max_bytes of the store, at least one chunk); false: none (under the
+// target, or only protected data / nothing) - or the store could not be read (*err set)
+bool next_unit(sqlite3* db, double used, double target, int64_t now_s, double max_bytes, Unit* u, bool* only_protected, std::string* err);
 
 // the store's used bytes ((page_count - freelist_count) x page_size; -1: error)
 double used_bytes(sqlite3* db);
 
 // write the unit's rows into the archive of its day in `dir` (appended to the
-// newest file when that is this store's, of that day and not full; else a new
-// file). *name = the file; *seq_used = the seq of a new file (0: appended)
+// newest file when that is this store's, of that day and under file_cap
+// bytes; else a new file). *name = the file; *seq_used = the seq of a new
+// file (0: appended)
 bool archive_unit(sqlite3* db, const std::string& dir, const State& st, const Unit& u, std::string* name, int64_t* seq_used,
-                  std::string* err, const std::atomic<bool>* stop = nullptr);
+                  std::string* err, const std::atomic<bool>* stop = nullptr, double file_cap = static_cast<double>(arch::FILE_MAX_BYTES));
+// this store's readable archive files, seq order (the only ones the limits and the disk delete)
+// (*unreadable: a file could not be read now - it may be this store's: a reader must say its rows may be missing)
+std::vector<arch::FileInfo> store_files(const std::string& store, bool* unreadable = nullptr);
 // delete the unit's rows from the store, its chunks, move k_done / leg_step
 // (and seq_next past seq_used) - one transaction
 bool drop_unit(sqlite3* db, const Unit& u, int64_t seq_used, std::string* err);
@@ -101,6 +112,11 @@ bool drop_unit(sqlite3* db, const Unit& u, int64_t seq_used, std::string* err);
 // archive's commit and the store's): segments it still holds removed, files
 // left without segments and *.tmp removed. Returns segments removed (-1 error)
 int recover(sqlite3* db, const std::string& dir, std::string* err);
+// remove from one archive file the segments the store does not count as left
+// (a store's delete that failed after the archive's commit); the file too
+// when nothing is left in it and it was made for them. false: not done (the
+// caller runs recover() before the next rotation)
+bool unappend(const std::string& dir, const std::string& name, const State& st, bool new_file);
 
 // the archive files to delete for the limits, oldest seq first (bytes 0: no
 // size limit - archives off is the caller's; days 0: no age limit). The
@@ -111,19 +127,25 @@ std::vector<std::string> over_limits(const std::vector<arch::FileInfo>& files, d
 struct Params {
     double live_limit = 0;      // bytes
     double arch_limit = 0;      // bytes; 0 = archives off
-    int arch_days = 0;
+    int arch_days = 0;          // (applies with archives off too: to the files there are)
     bool deletions = true;      // false during the grace after a limit change
+    bool fallback = false;      // archive writes failed in ARCH_FAIL_MAX passes in a row: a unit that can't be archived is deleted
     int64_t now_s = 0;
     std::function<int64_t()> free_bytes;   // the archive folder's free disk (-1 unknown)
-    std::function<bool(const Unit&, int64_t, std::string*)> drop;   // the store's delete (the writer's thread); default drop_unit
+    // the store's delete (the writer's thread; default drop_unit): 1 done, 0 failed (rolled back),
+    // -1 not known (the receiver stops while it waits: the next start's recover() decides)
+    std::function<int(const Unit&, int64_t, std::string*)> drop;
     std::function<bool(const std::string&)> remove_file;            // delete an archive file (close readers first); default unlink
     std::function<void(const char*, double)> progress;              // ("rotating"|"deleting", pct)
     const std::atomic<bool>* stop = nullptr;                         // the receiver stops: an archive write gives up (rolled back)
+    std::function<void()> between;                                   // run between two units (the archive thread's waiting downloads)
 };
 struct Result {
     int archived = 0, deleted = 0, files_deleted = 0;   // units archived / deleted, archive files deleted
     bool only_protected = false, held = false;         // held: over a limit, waiting for the grace
     bool lost = false;          // something was deleted (trimmed moves)
+    bool arch_failed = false;   // an archive write failed (the caller counts the passes in a row)
+    bool needs_recover = false; // a copy the store's failed delete left could not be removed: recover() first
     std::string err;
 };
 Result pass(sqlite3* db, const std::string& dir, const Params& p);

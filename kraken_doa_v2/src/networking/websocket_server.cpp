@@ -223,7 +223,7 @@ void bh_page_command(ClientWS* ws, string_view message) {
             if (it == g_bh_pages.end() || it->second.serial != serial) return;   // gone meanwhile
             ws->send(msg, binary ? uWS::BINARY : uWS::TEXT, binary);
         });
-    });
+    }, serial);
 }
 
 int64_t steady_ms() {
@@ -1246,7 +1246,25 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
                 res->writeStatus("404 Not Found")->end("No such archive");
                 return;
             }
-            stream_download(res, path, name);
+            // a copy made on the archive thread (never of a file in the middle of an
+            // append: the newest file is being written to), sent and removed
+            auto aborted = std::make_shared<std::atomic<bool>>(false);
+            res->onAborted([aborted]() { *aborted = true; });
+            const bool ok = bhist::arch_snapshot(name, [res, aborted, name](int code, const std::string& p) {
+                auto drop = [](const std::string& f) { std::error_code ec; std::filesystem::remove(f, ec); };
+                if (!loop) { if (code == 200) drop(p); return; }
+                loop->defer([res, aborted, name, code, p, drop]() {
+                    if (*aborted) { if (code == 200) drop(p); return; }
+                    if (code != 200) {
+                        res->writeStatus(code == 404 ? "404 Not Found" : code == 507 ? "507 Insufficient Storage" : "500 Internal Server Error")
+                            ->writeHeader("Content-Type", "text/plain; charset=utf-8")->end(p);
+                        return;
+                    }
+                    stream_download(res, p, name);
+                    drop(p);   // (POSIX: the open file is read to its end; Windows: the next start's sweep)
+                });
+            });
+            if (!ok) res->writeStatus("503 Service Unavailable")->end("busy: other archive downloads are being prepared");
         })
         .get("/voice_clip/*", [](auto* res, auto* req) {
             if (!request_allowed(req)) { refuse_request(res, req); return; }

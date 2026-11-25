@@ -9,6 +9,10 @@ tool needs only the Python standard library (sqlite3, zlib).
   bh_archive.py info <file.bha>                     what it holds (days, tracks, rows)
   bh_archive.py csv <file.bha> <out.csv> [track]    the DoA rows as the legacy CSV (DOA_value.html lines)
   bh_archive.py sqlite <file.bha> <out.sqlite> [track]   ... as the legacy SQLite log (entries + meta)
+  options: --store <bearing_history.sqlite>         leave out the segments that store still holds
+                                                    (a rotation that was cut off between the archive's
+                                                    write and the store's delete: the receiver removes
+                                                    them at its next start)
 
 The legacy formats are the KrakenSDR Android app's and the receiver's own DoA
 log files: the page's replay (File mode) opens them. Every field is the
@@ -17,7 +21,14 @@ max) - a value can differ from the receiver's own CSV in the last printed
 digit where the receiver's floating point rounds differently. The per-second
 history and the per-minute histograms (tables 1 and 3) are not written: they
 have no legacy format.
+
+It streams: the blocks are read one at a time and merged in time order (one
+block per track open at most), so a full-size file (256 MB) needs tens of MB of
+memory, not the file's rows.
 """
+import heapq
+import itertools
+import operator
 import sqlite3
 import struct
 import sys
@@ -25,6 +36,8 @@ import zlib
 
 NB = 360
 NONE = -(2 ** 31)
+ROWS_MAX = 8192           # a block holds at most this many rows (the receiver's reader refuses more)
+_AND = (255).__and__
 
 
 class Reader:
@@ -67,6 +80,8 @@ def ints(r, n, delta):
     out = [NONE] * n
     if f == 2:
         return out
+    if f not in (0, 1):
+        raise ValueError('bad column')
     bits = r.raw((n + 7) // 8) if f == 1 else None
     prev = 0
     for i in range(n):
@@ -89,10 +104,10 @@ def dbls(r, n):
         raise ValueError('bad double width')
     m = len(idx)
     pl = r.raw(m * w)
-    vals = []
-    for i in range(m):
-        b = bytes(pl[k * m + i] for k in range(w))
-        vals.append(struct.unpack('<f' if w == 4 else '<d', b)[0])
+    inter = bytearray(m * w)
+    for k in range(w):                      # byte planes -> values (slices: no per-byte Python)
+        inter[k::w] = pl[k * m:(k + 1) * m]
+    vals = struct.unpack('<%d%s' % (m, 'f' if w == 4 else 'd'), bytes(inter))
     out, j, cur = [], 0, None
     for i in range(n):
         if j < m and idx[j] == i:
@@ -103,25 +118,24 @@ def dbls(r, n):
 
 
 def matrix(r, n):
-    """rows x 360 u8: a predictor (0 none, 1 the bin to the left, 2 the row before, 3 both), then the residuals"""
+    """rows x 360 u8: a predictor (0 none, 1 the bin to the left, 2 the row before, 3 both), then the residuals.
+    The predictors undone with running sums (the C-level accumulate / map): sub = a prefix sum, up = + the row
+    before, sub-up = a prefix sum + the row before (the row before's differences telescope)"""
     pred = r.u8()
     if pred > 3:
         raise ValueError('bad predictor')
     rows, up = [], None
     for _ in range(n):
         res = r.raw(NB)
-        a = [0] * NB
-        for k in range(NB):
-            if pred == 1:
-                p = a[k - 1] if k else 0
-            elif pred == 2:
-                p = up[k] if up else 0
-            elif pred == 3:
-                p = (a[k - 1] if k else 0) + ((up[k] - (up[k - 1] if k else 0)) if up else 0)
-            else:
-                p = 0
-            a[k] = (res[k] + p) & 0xFF
-        rows.append(bytes(a))
+        if pred == 0 or (pred == 2 and up is None):
+            a = bytes(res)
+        elif pred == 1 or (pred == 3 and up is None):
+            a = bytes(map(_AND, itertools.accumulate(res)))
+        elif pred == 2:
+            a = bytes(map(_AND, map(operator.add, res, up)))
+        else:
+            a = bytes(map(_AND, map(operator.add, itertools.accumulate(res), up)))
+        rows.append(a)
         up = a
     return rows
 
@@ -131,7 +145,10 @@ def unseal(data, tbl):
     if r.u8() != tbl or r.u8() != 1:
         raise ValueError('not a block of table %d / codec 1' % tbl)
     n, blen = r.uv(), r.uv()
-    body = zlib.decompress(data[r.p:])
+    if n > ROWS_MAX or blen > n * 2000 + 64:   # (checked before anything is inflated)
+        raise ValueError('block sizes out of range')
+    d = zlib.decompressobj()
+    body = d.decompress(data[r.p:], blen + 1)
     if len(body) != blen:
         raise ValueError('block length')
     return Reader(body), n
@@ -146,17 +163,38 @@ def decode_recs(data):
                  lp=lp[i], lat=lat[i], lon=lon[i], hdg=hdg[i], smax=smax[i], spec=spec[i]) for i in range(n)]
 
 
-def rows(db, track=None):
+def rows(db, track=None, held=None):
+    """the DoA rows in (t, track) order, streamed: blocks in order of their first row, merged (heapq); a block is
+    decoded when the merge reaches its first row. held: (k_done, leg_step) - segments past them are left out"""
     strs = dict(db.execute('SELECT id, s FROM strs'))
-    q = 'SELECT track, data FROM blocks WHERE tbl = 2' + (' AND track = %d' % int(track) if track is not None else '')
-    out = []
-    for tr, data in db.execute(q):
-        for x in decode_recs(bytes(data)):
-            x['track'] = tr
-            x['station'] = strs.get(x['sid'], '')
-            out.append(x)
-    out.sort(key=lambda x: (x['t'], x['track']))
-    return out
+    segs = {seg: (k1, leg) for seg, k1, leg in db.execute('SELECT seg, k1, leg FROM segs')}
+    q = 'SELECT id, seg, track, t0 FROM blocks WHERE tbl = 2' + (' AND track = %d' % int(track) if track is not None else '') + ' ORDER BY t0, track, id'
+    blocks = []
+    for bid, seg, tr, t0 in db.execute(q):
+        if held is not None:
+            k1, leg = segs.get(seg, (0, 0))
+            if (leg > 0 and leg > held[1]) or (leg == 0 and k1 > held[0]):
+                continue
+        blocks.append((t0, tr, bid))
+    heap, nb, serial = [], 0, itertools.count()
+
+    def push(it, tr):
+        x = next(it, None)
+        if x is not None:
+            heapq.heappush(heap, (x['t'], tr, next(serial), x, it))
+    while heap or nb < len(blocks):
+        while nb < len(blocks) and (not heap or blocks[nb][0] <= heap[0][0]):
+            t0, tr, bid = blocks[nb]
+            nb += 1
+            data = db.execute('SELECT data FROM blocks WHERE id = ?', (bid,)).fetchone()[0]
+            push(iter(decode_recs(bytes(data))), tr)
+        if not heap:
+            continue
+        _, tr, _, x, it = heapq.heappop(heap)
+        x['track'] = tr
+        x['station'] = strs.get(x['sid'], '')
+        yield x
+        push(it, tr)
 
 
 ANT = {0: 'UCA', 1: 'ULA'}
@@ -173,13 +211,22 @@ def legacy(x):
 
 def csv_line(L):
     b = int(L['bearing'] + 0.5) % 360   # (lround of a non-negative value)
-    spec = ', '.join('%.2f' % (L['smax'] if u == 255 else u / 255.0 * L['smax']) for u in L['spec'])
+    sm = L['smax']
+    spec = ', '.join('%.2f' % (sm if u == 255 else u / 255.0 * sm) for u in L['spec'])
     return ('%d, %d, %.2f, %.1f, %d, %s, 0, %s, %.6f, %.6f, %.1f, %.1f, %s, R, R, R, R, %s \n'
             % (L['ts'], b, L['conf'], L['lp'], L['freq'], L['antenna'], L['station'], L['lat'], L['lon'], L['gps_heading'],
                L['compass_heading'], L['sensor'], spec))
 
 
 def main(a):
+    held = None
+    if '--store' in a:
+        i = a.index('--store')
+        st = sqlite3.connect('file:%s?mode=ro' % a[i + 1], uri=True)
+        m = dict(st.execute("SELECT key, value FROM meta WHERE key IN ('k_done', 'leg_step')"))
+        held = (int(m.get('k_done', 0)), int(m.get('leg_step', 0)))
+        st.close()
+        a = a[:i] + a[i + 2:]
     if len(a) < 2 or a[0] not in ('info', 'csv', 'sqlite'):
         print(__doc__)
         return 2
@@ -196,11 +243,12 @@ def main(a):
         for tid, fr, n in db.execute('SELECT b.track, t.freq_hz, SUM(b.n) FROM blocks b LEFT JOIN tracks t ON t.id = b.track WHERE b.tbl = 2 GROUP BY b.track'):
             print('  track %d: %.4f MHz, %d rows' % (tid, (fr or 0) / 1e6, n))
         return 0
-    rs = [legacy(x) for x in rows(db, track)]
+    n = 0
     if a[0] == 'csv':
         with open(a[2], 'w', newline='') as f:
-            for L in rs:
-                f.write(csv_line(L))
+            for x in rows(db, track, held):
+                f.write(csv_line(legacy(x)))
+                n += 1
     else:
         out = sqlite3.connect(a[2])
         out.executescript(
@@ -211,14 +259,23 @@ def main(a):
             'CREATE INDEX IF NOT EXISTS idx_entries_ts ON entries(ts_ms);')
         for k, v in (('format_version', '1'), ('app', 'kraken_doa_v2'), ('created_utc', meta.get('created', ''))):
             out.execute('INSERT OR IGNORE INTO meta VALUES(?, ?)', (k, v))
-        out.executemany('INSERT INTO entries(ts_ms, decimator_id, bearing_deg, confidence, power_db, freq_hz, antenna, station_id, lat, lon,'
-                        ' gps_heading, compass_heading, heading_sensor, spectrum, spectrum_len, spec_min_db, spec_max_db)'
-                        ' VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-                        [(L['ts_ms'], L['vfo'], L['bearing'], L['conf'], L['power_db'], L['freq'], L['antenna'], L['station'], L['lat'],
-                          L['lon'], L['gps_heading'], L['compass_heading'], L['sensor'], L['spec'], NB, 0.0, L['smax']) for L in rs])
+        ins = ('INSERT INTO entries(ts_ms, decimator_id, bearing_deg, confidence, power_db, freq_hz, antenna, station_id, lat, lon,'
+               ' gps_heading, compass_heading, heading_sensor, spectrum, spectrum_len, spec_min_db, spec_max_db)'
+               ' VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+        batch = []
+        for x in rows(db, track, held):
+            L = legacy(x)
+            batch.append((L['ts_ms'], L['vfo'], L['bearing'], L['conf'], L['power_db'], L['freq'], L['antenna'], L['station'], L['lat'],
+                          L['lon'], L['gps_heading'], L['compass_heading'], L['sensor'], L['spec'], NB, 0.0, L['smax']))
+            if len(batch) >= 5000:
+                out.executemany(ins, batch)
+                n += len(batch)
+                batch = []
+        out.executemany(ins, batch)
+        n += len(batch)
         out.commit()
         out.close()
-    print('%d rows' % len(rs))
+    print('%d rows' % n)
     return 0
 
 

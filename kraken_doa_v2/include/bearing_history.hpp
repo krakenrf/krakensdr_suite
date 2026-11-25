@@ -153,6 +153,12 @@ bool take_arch_changed();
 void arch_command(const std::string& cmd);
 // an archive file's path for the download route ("" = no such archive)
 std::string arch_path(const std::string& name);
+// GET /bearing_archive/<name>: a consistent copy of the archive into a temporary
+// file (doa_recordings/bhx-arch-*.tmp, the caller removes it), made on the archive
+// thread - never of a file in the middle of a write. done(200, path) or done(code,
+// message); false: not now (not running, too many waiting)
+using SnapDone = std::function<void(int code, const std::string& path_or_msg)>;
+bool arch_snapshot(const std::string& name, SnapDone done);
 // the legacy rows' interval (LOG_INTERVAL:), 1 .. 60000 ms
 void set_interval_ms(int ms);
 int interval_ms();
@@ -168,7 +174,9 @@ bool take_files_changed();
 // Per-page queries: parse cmd (BRG_HIST_Q:... / BRG_HIST_AT:...), run it on
 // the history's thread, the answer to reply() from there. false: malformed
 using Reply = std::function<void(std::string msg, bool binary)>;
-bool query(const std::string& cmd, Reply reply);
+// page: the asking page (0: none) - a page has one question of a kind per VFO
+// queued at most: a newer one replaces a queued older one, which gets no answer
+bool query(const std::string& cmd, Reply reply, uint64_t page = 0);
 // the live waterfall: the VFO's frames after *seq (binary type 12 sub 2), at
 // most max (the newest); *seq moves on
 std::vector<std::string> live_rows(int vfo, uint64_t* seq, size_t max);
