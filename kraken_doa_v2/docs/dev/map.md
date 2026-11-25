@@ -177,13 +177,14 @@ nothing and the menu does not open. Its Layers are `mapLayHtml(['base',
   Close in the Bearings window). The switches follow all three.
 - The replay's drawings (since round 3, 2026-11-25, *bearing-history.md*
   "The window's two modes"): with selected timeframes the heat map is made
-  from their rows only, and a fixed station's selected rows give one
-  **combined bearing** per 30 m place - drawn from the place as a blue line
-  with a faint ±SD wedge and its value ("99.8° ±6.2° (210 rows)"), in the
+  from their rows only, and the rows taken standing still give one record
+  per place (the stay-point rule, *bearing-history.md* "FINDINGS5 and the
+  receiver's round 4"): drawn from the place as a fan - the rows' mean lobe,
+  every direction they saw - with a labelled line per direction they point
+  at ("100.2° ±4.0° (300 rows)"; two: "100.2° (50 %)", "129.9° (50 %)") and,
+  for a spread, no line but its label ("moved 67° → 147° (600 rows)"), in the
   replay's heat-map layer (`lrDraw`, shown up to the playhead like the
-  rest). Where the place's rows don't agree (circular SD over 20 deg: more
-  than one transmitter?) only their spread is drawn - an amber wedge and "no
-  one bearing: ±94° (300 rows)" - not a line. The map's drawings keep each row's own heading whatever frame
+  rest). The map's drawings keep each row's own heading whatever frame
   the Bearings graph shows.
 - **Phone**: the button 32 px tall, the popover `min(320px, 100vw - 16px)`
   wide (inside the map pane), rows 42 px, 20 px radios, the switches at

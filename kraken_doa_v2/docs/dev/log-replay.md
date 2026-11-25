@@ -197,12 +197,13 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
     selected timeframes - and placed - rows combined per place). With a
     selection (`sel`, flat [t0, t1, ...]): only its rows (a selection with no
     row of the signal: none - never all); the rows standing at one place
-    (since stage 2 the linkage rule `lrPlaceGroups`: rows linked within 20 m,
-    a place at least 3 rows none farther than 30 m from its centre -
-    *bearing-history.md* "Stage 2 on the page") combined into one record each
-    (the gate's normalised geometric mean, <= `LR_PLACE_MAX` 600 rows), never
-    fed to the gate as well, sent with the snapshots as `places` ({t, t0, lat,
-    lon, brg, sd, rows, spread: sd over 20 deg}) - the engine itself unchanged
+    (since FINDINGS5 the stay-point rule `lrPlaceStays`: standing still is a
+    fact about the track over time - *bearing-history.md* "FINDINGS5 and the
+    receiver's round 4") combined into one record each (the rows' MEAN lobe,
+    <= `LR_PLACE_MAX` 600 rows), never fed to the gate as well, sent with the
+    snapshots as `places` ({t, t0, lat, lon, rows, used, desc: lrDirections'
+    one / several / spread, fan: the mean lobe 0..255 a degree, brg / sd when
+    one}) - the engine itself unchanged
 - Page (globals block: `lrUi` - localStorage `kraken_lr` {speed, follow,
   track, lines (s: 0 off, 30, 120, 600, -1 all), lobe, heat, power, range, ctl (the controls: auto / compact; an older full reads as auto)
   km}, rebuilt field by field -, `lr` the log, `lrOpen`, `lrReady`;

@@ -2260,7 +2260,8 @@ The page side of "Protocol 3" above (`bhP3()`: `brg_hist.v >= 3`); against a
   range is refused with the page's dialog and the field shows the receiver's
   value again. The chip's parts: [archive error] [archiving N %] stored/limit,
   archives n/limit, every N s, since (the oldest second kept anywhere).
-- **Archived days in File** (`#bh-farch`, `BRG_ARCH_LIST` - asked when File's
+- **Archived days in File** (since round 4 a day is several files: listed by
+  DAY - "FINDINGS5 and the receiver's round 4" below; `#bh-farch`, `BRG_ARCH_LIST` - asked when File's
   lists show and again whenever `arch.ver` changes, `bhArchAsk`): a day a row
   (its date, rows, frequencies, size; "being added to" for the open one,
   "another store's", "not readable: ..." for a damaged one). Open: the day
@@ -2300,7 +2301,8 @@ The page side of "Protocol 3" above (`bhP3()`: `brg_hist.v >= 3`); against a
   computer: the Open dialog - the browser cannot read it again by itself); its
   selection comes back with it.
 - **The review of 6901ca1** (FINDINGS4.md; `t_review4.py`, all pass):
-  1. Places: the 30 m grid anchored at the first selected row split a station
+  1. (Superseded by the stay-point rule: "FINDINGS5 and the receiver's round
+     4" below.) Places: the 30 m grid anchored at the first selected row split a station
      with 3 m of GPS noise into four places. Now a rule with properties
      (`lrPlaceGroups`, `lrPlaceLatLon` in the worker): single-linkage groups -
      two rows linked when at most `LR_PLACE_LINK` 20 m apart; a group is a
@@ -2372,7 +2374,9 @@ The page side of "Protocol 3" above (`bhP3()`: `brg_hist.v >= 3`); against a
   "archiving 0 % ... 72 %" while it ran, then the archives (2 files, 5 MB);
   the graph of a span before and after its rows were rotated out: 172
   rows, cells identical, now "partly from archives"; pointing there: an
-  archived moment; Replay of it: 1,565 rows; a Live selection there:
+  archived moment; Replay of it: 249 rows (the saved runs, final_a1e7706 /
+  final_56792ef `t_rot.out`; an earlier report's 1,565 came from a standalone
+  run on an older store); a Live selection there:
   `spans=`, its rows used; File: the two days listed, one opened (76,412
   rows), a quarter of it (20,196 rows), its .bha fetched whole, a CSV of
   it made and listed, deleted through the dialog. A day over the cap
@@ -2382,6 +2386,188 @@ The page side of "Protocol 3" above (`bhP3()`: `brg_hist.v >= 3`); against a
   selection and Replay working (b31c652), the legacy logger (main's); the
   b31c652 page and main's page with the protocol 3 receiver
   (`t_oldpages3.py`): ALL OK.
+
+### FINDINGS5 and the receiver's round 4 on the page (bt3-page, 2026-11-26)
+
+The second review of stage 2 (FINDINGS5.md) and the STORE worker's round-4
+contract (bt3-store fefab54, merged with main e44378e). Supersedes the place
+rule of "The review of 6901ca1" item 1 above (single linkage, 56792ef) and
+the "more than one transmitter?" reading of its item 5.
+
+- **The place rule, restated: stay points on the track over time**
+  (`lrPlaceStays`, between the markers `// ---- the place rule` and
+  `// ---- (the end of the place rule) ----`; `t_placeprops2.js` cuts it
+  out). A standing receiver's antenna does not move when its GPS fix does:
+  standing is a fact about the TRACK OVER TIME, not about how close the fixes
+  lie. Steps, linear in the rows:
+  1. time order (ties by position: the arrival order does not matter); a
+     local metric frame round the time-first row (longitude unwrapped);
+  2. the track smoothed: a running median per axis over +-`LR_STAY_W` 30 s
+     (at least 2 rows a side, at most 121 rows) - a jump of a few seconds and
+     the noise go;
+  3. stays: from an anchor row the run goes on while the smoothed position
+     stays within `LR_STAY_D` 30 m of the anchor's; cut to its rows within
+     40 m of its centre up to the first time they leave for longer than a
+     jump (`LR_STAY_JUMP` 10 s: the smoothed track lags into the drive before
+     and after a stop, and over a drive out and back past it); then to its
+     first part where no half-minute walks (every 30 s and 15 s window, half
+     a window apart, whose line moves faster than `LR_STAY_WALK` 0.35 m/s by
+     6 standard errors marks its walking half; a window that turns - a
+     parabola through its rows bends by 5 SE at more than 0.35 m/s - marks
+     itself; the noise: the run's steps' scatter); a run is a stay when it
+     lasts >= 30 s, has >= 3 rows and its rows stood still (`still()`: a
+     least-squares line through their own positions - jump rows cut - travels
+     at most `LR_STAY_V` 0.1 m/s x the duration + 3 m + 4 SE of its slope x
+     the duration, the noise measured round the line; and 80 % of the rows
+     within 40 m of the run's centre); a run at the start / end of the rows
+     must not go on with the motion of the rows next to it (`goesOn()`: the
+     last half minute of a slow walk);
+  4. places: stays whose centres lie within `LR_STAY_M` 40 m (single linkage
+     over the stays' centres, a grid of 40 m cells: linear);
+  5. the rows between two stays of one place are its own when they last 10 s
+     or less (a jump) or when their smoothed track stayed within 50 m of the
+     centre without moving; the first / last rows of all join the place next
+     to them when they are a jump (10 s or less) or when the rows from there
+     into the stay stood still (within 30 s or 6 rows, no gap over
+     `LR_STAY_GAP` 5 min);
+  6. a place's run of rows with rows before / after it gives back its moving
+     end rows (the smoothed track moves 9 m + 0.6 x the place's scatter in
+     30 s, or the rows' own positions there did not stand still); what is
+     left must still be a stay. A place's position: the median of its rows'
+     own positions.
+  The envelope E it is held to (FINDINGS5 A): standing receivers with noise
+  sigma 0 - 10 m per axis, a slow wander up to 15 m (periods 10 min - 2 h),
+  jumps of 20 - 100 m lasting 1 - 5 s on ~0.4 % of the rows; 30 s - 16 h;
+  rows every 1 s, 5 s, 60 s or irregular (gaps up to 5 min); drives at 15 -
+  120 km/h (noise up to 5 m) with stops of 20 s - 30 min, turns, a return
+  along the road, a loop; walks at 0.5 - 1.5 m/s with a pause, and walks out
+  20 - 150 m from a pause and back to it; two stations 30 m - 3 km apart; a
+  station left and come back to hours later; anywhere (85 deg, the
+  antimeridian), any orientation, any arrival order. Properties: (p1) a
+  standing receiver is one place holding all its rows, jumps too - every
+  scene up to sigma 5 m, >= 999 / 1000 at sigma 10 m; (p2) a stop of a
+  minute or more in a drive is a place (its rows from 20 s after its start
+  to 20 s before its end) and the driving rows more than 30 s from a stop
+  are in no place; (p3) one place one view; two stations 80 m or more apart
+  two places; a station come back to one place; (p4) a walk is no place: its
+  rows more than 30 s from a pause are in no place - except a walk out and
+  back to a pause's spot: its rows within 40 m of the spot may be that place
+  (a receiver carried about within the place's radius), and its turn (its
+  rows within 20 s or 25 m of where it turned) may be a place when the walk
+  is slow for its noise - in about a third of such walks in E (counted and
+  stated apart, not a failure: a walk at 0.9 m/s with 3 m of noise bends
+  through its turn by ~3 standard errors in a half-minute window; 5 are
+  needed for a station's 16 h of windows to stay one place); (p5) every row in at most one place;
+  (p6) a place's position within 5 m + 3.7 x 1.25 sigma / sqrt(rows) of the
+  truth; (p7) the same places whatever the order the rows came in, wherever
+  on Earth and however turned; (p8) 57,600 rows at one place and 2 x 20,000
+  rows 27.5 m apart well under 1 s; (p9) the noise at which (p1) fails 1 %.
+  Numbers: see the test history (round 3, FINDINGS5).
+- **The directions** (`lrDirections`, between `// ---- the directions rule`
+  and its end marker; `t_dirprops.js`): what a place's rows say about the
+  direction, instead of one bearing +- SD (FINDINGS5 B: "115 deg" where no
+  row pointed). On the circle of the rows' sorted peak bearings (only
+  differences count: it turns with them, the rows' order does not matter;
+  arcs counted with prefix sums - 57,600 rows in ~0.1 - 0.3 s): candidates
+  densest first (a triangular kernel over +-3 deg) whose +-12 deg window
+  holds 15 % of the rows and 5 or more; a candidate's peak: the mean of the
+  rows within +-6 deg, moved there until it stays, then the same weighted by
+  closeness over +-12 deg (a smooth kernel rests at one point), then one step
+  of the plain +-12 deg mean - its bearing (+- the SD of those rows), whose
+  share must still hold; a further direction 20 deg or more from every one
+  taken with a DIP between them (the rows in the middle third of the arc
+  between under half of those within the same width round the smaller, by 3
+  x the square root of their sum: a sparse spread has bumps, not
+  directions). 'one': one direction holding 50 % of the rows and falling off
+  on both sides (each shoulder, 12 - 24 deg out, under 15 % of its rows give
+  or take 3 x their counting noise); 'several': two or more, each falling
+  off so on its outer side; else 'spread': the smallest arc holding 90 % of
+  the rows and its trend in time (a circular-linear correlation about the
+  arc's middle over 0.7). Properties against an envelope (one transmitter:
+  scatter 0 - 8 deg, up to 10 % outliers, 30 - 5,000 rows; two: 25 - 180 deg
+  apart, each 20 % and 30 rows or more, scatter up to 6 deg and a sixth of
+  their separation, up to 5 % outliers; a spread: 50 - 200 deg, moving
+  through it or anywhere in it, 100 - 5,000 rows; any orientation, any row
+  order): (h1) every stated bearing has 5 rows and 15 % of the rows within
+  +-12 deg; (h2) one transmitter is 'one' (within 3 SD / sqrt(rows) x 1.5 +
+  1.5 deg), never 'several'; (h3) two are 'several', both named within 4
+  deg; (h4) a spread is 'spread', its from - to holds 90 % and lies within
+  the arc, its trend named right and only where there is one, its words
+  name no transmitter; (h5) turned and shuffled: the same description,
+  turned. Below the envelope the test reports instead of failing (one
+  transmitter of 10 - 30 rows not 'one' ~0.2 %, a spread of 30 - 100 rows
+  not 'spread' ~1.5 %). (h6) the engine gets the place's rows' MEAN lobe
+  (every direction they saw, as strong as they saw it) - what is said agrees
+  with what is used. The page's words (`lrPlaceWords`): "combined bearing
+  100.2° ±4.0° · 300 rows", "2 directions: 100.2° (50 %), 129.9° (50 %)",
+  "the rows' bearing moved from 67° to 147°" / "the rows' bearings spread
+  over A° – B°" - described, not diagnosed. The map (`lrDraw`): the mean
+  lobe as a fan from the place, a labelled line per named direction, the
+  spread's label; a spread gets no line.
+- **File's lists are the window** (FINDINGS5's task 1, 3d15de5): with no
+  file loaded File shows its two lists side by side the full width -
+  Archived days (`#bh-farch`, flex 1.4) and Files on this receiver
+  (`.bh-frx`, flex 1) - each with its own buttons and its own scroll, four
+  rows of each in view at the usual heights (`lrPanelFit` asks for the
+  height the lists lack, by the W10 rule: nothing covered); under 520 px
+  one at a time by tabs (`.bh-ftabs`, the counts on them); on a phone one
+  under the other; a column too narrow for its buttons' words shows the
+  icons alone (`.tight`). Keys in a list: arrows, Home, End, Enter (open),
+  Delete. The "was closed" notice is one line.
+- **Archived days are DAYS** (round 4: a file stops taking appends at 4 % of
+  the archive limit, then `<day>_2.bha` ...): the list's files grouped by
+  their `day` and their store (the list's `store` / `sid` where the receiver
+  gives it, else ours / another store's - never by parsing names), one row
+  per day of a store - the day, its span, rows, frequencies, total size, the
+  number of parts, its state (being added to, another store's, N parts not
+  readable - a part's `err` as the receiver says it); the selected day's
+  parts under it, each with its own Open and Download (.bha stays per file:
+  the button downloads a one-file day or the part selected). Open, CSV and
+  Delete act on the day; until the receiver addresses a day as a whole: a
+  one-file day by `arch=` / `BRG_ARCH_EXPORT` as before; a day of several
+  files of this store through the day's span (the export route without
+  `arch=` reads the store and this store's archives; CSV: `BRG_HIST_EXPORT`
+  of the span); another store's day of several files: one part at a time
+  (said); Delete: every file of the day after one confirmation, 8 at a time
+  (the receiver keeps at most 32 deletions waiting). The over-cap dialog
+  counts the whole day. Refresh (the list's own button, and the tabs') sends
+  `BRG_ARCH_LIST` every time (the receiver rescans its folder: a file copied
+  in by hand is listed); an answer that comes late or unasked is taken (the
+  selection kept while its day is listed).
+- **The receiver's words** (round 4): an `arch.err` is shown as the receiver
+  says it (escaped), FIRST - in the chip (`#bh-rec-t`) and as the
+  popover's first note; those that mean data is being lost (`bhArchLoss`:
+  "... deleted, not archived", "cannot read the store...", "an archive could
+  not be read ...", "cannot repair the archives ...") in the chip's warning
+  style (`.loss`); a refusal of this page's archive command (`arch.last`,
+  e.g. BRG_ARCH_DELETE "busy: try again") under the list; the download's
+  answers in words (`bhArchDlWhy`: 503 "the receiver is preparing other
+  archive downloads - try again in a moment", 507 "no room for the copy a
+  download needs", 404 "not on the receiver any more", 500 the receiver's
+  text); the histogram's flag 2 "some of it could not be read (an archive,
+  or the store's state): its rows are missing"; export 500 texts as they
+  come.
+- **One question of a kind per page and VFO** (round 4: a newer one REPLACES
+  one still waiting, which gets no answer): the page never has two of a kind
+  out - `BRG_HIST_Q` waits for its answer (`bhQFly`), `BRG_HIST_AT` too
+  (`bhAtFly`) - so its own question is replaced only after it gave it up
+  (20 s / 1.5 s), and then the newer one, the one answered, is the one it
+  takes. A frame change, a VFO change or a pan while one is out waits
+  (`bhQWait`) and goes with the answer. `bhQFly` is now also ended by a short
+  or odd answer (before any size check), forgotten on a reconnect (the graph
+  asked again 0.4 s after it, after AUTH), and never set while no socket is
+  open (FINDINGS5 C: the graph fed again 0.4 - 0.5 s after a reconnect, was
+  ~20 s).
+- **File's "was closed" notice** (`bhFileGone`) is forgotten when stale: the
+  Live replay that closed it is closed, another file is opened in File, the
+  receiver's file or archived day is no longer there; its selection is given
+  back only to the SAME file (`bhGoneSame`: a receiver's file or day by its
+  name on the receiver; a file from this computer by its name AND its size in
+  bytes, its rows and its first and last time).
+- **A pointed live row without the chosen frame's heading** shows its lobe
+  and bearing as recorded with the note "By GPS course: no such heading then
+  - shown as recorded", as a `BRG_HIST_AT` moment does (the note is new for
+  both: `frameMiss` was set but not shown).
 
 ## Storage: what a row costs, what compression gives (the study, 2026-11-25)
 
