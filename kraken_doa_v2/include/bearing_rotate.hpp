@@ -1,0 +1,132 @@
+#pragma once
+
+// The bearing history's rotation and the archives' retention (the rule and
+// its properties: docs/dev/bearing-history.md "Rotation"). Functions of the
+// store's database, the archive folder, the limits and the clock only, so the
+// randomized test (the job's t/rot_fuzz.cpp) drives them directly - with a
+// crash injected at every step (arch::crash_point).
+//
+// Recording order, not timestamps (the clock can't be trusted): every row the
+// store writes carries the CHUNK it was written in (k: a number that only
+// grows - a new one every 60 s of writing, and at a new UTC day). A row
+// written again (the clock went back over it) gets the new chunk. Rows from
+// before chunks existed (a store of format 2 or older) have none (k NULL:
+// "legacy") and count as older than every chunk.
+//
+// Rotation, when the store's used bytes exceed its limit, until they are
+// under TARGET x the limit:
+//   - a UNIT leaves the store at a time, oldest first: legacy rows of one
+//     UTC day from its oldest on, as far as the excess needs (those stamped
+//     in the clock's future first - they can't be placed), then runs of
+//     consecutive chunks of one UTC day (at most what the excess needs, at
+//     least one chunk, at most UNIT_MAX bytes);
+//   - never the newest chunks that hold the last PROTECT_S seconds recorded;
+//   - a unit is ARCHIVED (written into the archive file of its day, committed
+//     durably, THEN deleted from the store with k_done / leg_step moved in the
+//     same transaction) - or DELETED when archives are off (allowed only
+//     outside the grace) or the disk can't take it (always);
+//   - a crash between the archive's commit and the store's: recover() at the
+//     next start removes from the archives what the store still holds.
+// Retention of the archive files (oldest seq first), outside the grace: the
+// size limit, then the age limit (the newest N day labels); the disk's
+// reserve before an archive write (always).
+
+#include "bearing_archive.hpp"
+
+#include <atomic>
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <vector>
+
+struct sqlite3;
+struct sqlite3_stmt;
+
+namespace bhist {
+namespace rot {
+
+constexpr int64_t PROTECT_S = 600;            // the newest chunks holding this many seconds recorded never leave
+constexpr int64_t FUTURE_S = 600;             // legacy rows stamped later than now + this: placed first
+constexpr double TARGET = 0.95;               // a rotation goes down to this share of the limit
+constexpr double UNIT_MAX = 64.0 * (1 << 20); // bytes (of the store) one unit takes at most
+constexpr int64_t RESERVE = 100LL << 20;      // free disk an archive write leaves
+constexpr int64_t CHUNK_MS = 60000;           // a new chunk every this much writing (steady clock)
+
+// the live store's columns as the readers take them
+extern const char* const SECS_COLS;           // t, track, nf, snr, sq, conf, pk, flags, lat, lon, hdg, spd, sig, lobe, hg, hc, hf, hb
+extern const char* const RECS_COLS;           // t, track, vfo, dt, brg, conf, pw, lp, freq, ant, sid, lat, lon, hdg, hs, smax, spec
+extern const char* const MINS_COLS;           // t, track, nsec, non, nfr, snr, hist, hraw, hgps, hcmp, hfix, ngps, ncmp, nfix
+// one row of a statement that selected *_COLS (the store's encodings decoded)
+bool read_sec(sqlite3_stmt* st, arch::SecRow* r);
+bool read_rec(sqlite3_stmt* st, arch::RecRow* r);
+bool read_min(sqlite3_stmt* st, arch::MinRow* r);
+
+// the store's blob encodings (bearing_history.cpp writes them)
+std::string deflate_bytes(const uint8_t* d, size_t n, int level = 6);
+bool inflate_bytes(const void* src, int len, uint8_t* dst, size_t n);   // (len == n: stored as it is)
+std::string pack_spec(const uint8_t* u, size_t n);                    // recs.spec: codec byte + neighbour differences deflated
+bool unpack_spec(const void* src, int len, uint8_t* out, size_t n);
+
+// meta of the store (format 3)
+struct State {
+    std::string store;          // its id (archives name it)
+    int64_t k_done = 0;         // every chunk <= this has left the store
+    int64_t leg_step = 0;       // legacy units that left
+    int64_t seq_next = 1;       // the next archive file's seq
+};
+bool read_state(sqlite3* db, State* s);
+
+struct Unit {
+    bool legacy = false;
+    int64_t k0 = 0, k1 = 0;     // chunks (not legacy)
+    int64_t lo = 0, hi = 0;     // the rows' t, s (inclusive): recs t / 1000, mins the minute's start
+    int64_t day = 0;            // UTC day number (the file's)
+    double est = 0;             // bytes of the store it frees, about
+};
+// the next unit to leave; false: none (under the target, or only protected data / nothing)
+bool next_unit(sqlite3* db, double used, double target, int64_t now_s, Unit* u, bool* only_protected);
+
+// the store's used bytes ((page_count - freelist_count) x page_size; -1: error)
+double used_bytes(sqlite3* db);
+
+// write the unit's rows into the archive of its day in `dir` (appended to the
+// newest file when that is this store's, of that day and not full; else a new
+// file). *name = the file; *seq_used = the seq of a new file (0: appended)
+bool archive_unit(sqlite3* db, const std::string& dir, const State& st, const Unit& u, std::string* name, int64_t* seq_used,
+                  std::string* err, const std::atomic<bool>* stop = nullptr);
+// delete the unit's rows from the store, its chunks, move k_done / leg_step
+// (and seq_next past seq_used) - one transaction
+bool drop_unit(sqlite3* db, const Unit& u, int64_t seq_used, std::string* err);
+// make the archives of this store agree with it (after a crash between an
+// archive's commit and the store's): segments it still holds removed, files
+// left without segments and *.tmp removed. Returns segments removed (-1 error)
+int recover(sqlite3* db, const std::string& dir, std::string* err);
+
+// the archive files to delete for the limits, oldest seq first (bytes 0: no
+// size limit - archives off is the caller's; days 0: no age limit). The
+// newest day label counts as day 1.
+std::vector<std::string> over_limits(const std::vector<arch::FileInfo>& files, double bytes, int days);
+
+// One pass, as the store's archive thread runs it (and the test).
+struct Params {
+    double live_limit = 0;      // bytes
+    double arch_limit = 0;      // bytes; 0 = archives off
+    int arch_days = 0;
+    bool deletions = true;      // false during the grace after a limit change
+    int64_t now_s = 0;
+    std::function<int64_t()> free_bytes;   // the archive folder's free disk (-1 unknown)
+    std::function<bool(const Unit&, int64_t, std::string*)> drop;   // the store's delete (the writer's thread); default drop_unit
+    std::function<bool(const std::string&)> remove_file;            // delete an archive file (close readers first); default unlink
+    std::function<void(const char*, double)> progress;              // ("rotating"|"deleting", pct)
+    const std::atomic<bool>* stop = nullptr;                         // the receiver stops: an archive write gives up (rolled back)
+};
+struct Result {
+    int archived = 0, deleted = 0, files_deleted = 0;   // units archived / deleted, archive files deleted
+    bool only_protected = false, held = false;         // held: over a limit, waiting for the grace
+    bool lost = false;          // something was deleted (trimmed moves)
+    std::string err;
+};
+Result pass(sqlite3* db, const std::string& dir, const Params& p);
+
+}  // namespace rot
+}  // namespace bhist

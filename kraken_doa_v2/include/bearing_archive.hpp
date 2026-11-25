@@ -1,0 +1,190 @@
+#pragma once
+
+// The bearing history's archives (docs/dev/bearing-history.md "Archives"):
+// when the store (bearing_history.sqlite) reaches its size limit its oldest
+// data moves, in recording order, into compressed archive files instead of
+// being deleted - bearing_archive/<UTC day>.bha, one per day of data.
+//
+// An archive is an SQLite file (self-describing: any SQLite tool opens it,
+// tools/bh_archive.py turns it into the legacy CSV / SQLite without this
+// program) of compressed BLOCKS: up to a few thousand rows of one table and
+// one track, columnar, deflated (zlib - nothing new linked). Its tables:
+//   meta    format "kraken_doa bearing archive", version 1, store (the id of
+//           the store that wrote it), seq (the order the store archived:
+//           recording order), day
+//   tracks  the frequencies its rows belong to (the store's track ids)
+//   strs    the station IDs its legacy rows name
+//   segs    one per rotation step: the store's chunks k0..k1 it holds (leg >
+//           0: a step of the rows from before chunks existed), its span
+//   blocks  (seg, tbl 1 secs | 2 recs | 3 mins, track, t0, t1 - the first /
+//           last row's t: s, recs ms -, n rows, codec, data)
+// This file: the rows as structs (the store's and an archive's read the same
+// way), the block codec, one archive file (create, append a segment, read
+// blocks, list), the recovery after a crash.
+
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+struct sqlite3;
+
+namespace bhist {
+namespace arch {
+
+constexpr int NB = 360;                     // bins of a lobe / spectrum / histogram
+constexpr int32_t NONE = INT32_MIN;         // a NULL integer column
+constexpr const char* DIR = "bearing_archive";
+constexpr const char* EXT = ".bha";
+constexpr int64_t FILE_MAX_BYTES = 256LL << 20;   // a day's file grows to this, then <day>_2.bha
+constexpr int SECS_BLOCK = 3600, RECS_BLOCK = 4096, MINS_BLOCK = 1440;   // rows per block at most
+
+// one per-second row (table secs)
+struct SecRow {
+    int64_t t = 0, track = 0;
+    int nf = 0;                 // frames (0: watched, the signal off - no lobe, the rest NONE)
+    int snr = NONE, sq = 0;
+    int conf = NONE, pk = NONE, flags = NONE;
+    int64_t lat = NONE, lon = NONE;   // 1e-7 deg
+    int hdg = NONE, spd = NONE, sig = NONE;   // centideg, dm/s, decideg
+    int hg = NONE, hc = NONE, hf = NONE;      // the GPS course / compass / fixed heading (centideg) - format 3
+    int hb = NONE;              // their bits (HB_*) - NONE: recorded before format 3
+    std::vector<uint8_t> lobe;  // 360 (nf > 0), as recorded
+    bool arch = false;          // read from an archive
+    int src = -1;               // (an export's reader: which archive file)
+};
+// HB bits: which headings the second had (the last frame's)
+constexpr int HB_GPS = 1, HB_GPS_OK = 2, HB_CMP = 4, HB_FIX = 8;
+
+// one legacy DoA row (table recs): every field of the DOA_value.html / SQLite row
+struct RecRow {
+    int64_t t = 0, track = 0;   // t: the MUSIC frame's stamp, ms
+    int vfo = 0;
+    int64_t dt = 0;
+    double brg = 0, conf = 0, pw = 0, lp = 0;
+    int64_t freq = 0;
+    int ant = 0;
+    int64_t sid = 0;
+    double lat = 0, lon = 0, hdg = 0;
+    int hs = 0;
+    double smax = 0;
+    std::vector<uint8_t> spec;  // 360: the SQLite format's u8 blob
+    bool arch = false;
+    int src = -1;               // (an export's reader: which archive file)
+};
+
+// one per-minute row (table mins)
+struct MinRow {
+    int64_t t = 0, track = 0;
+    int nsec = 0, non = 0, nfr = 0, snr = NONE;
+    std::vector<uint8_t> hist;               // 360, as recorded (u = 20 log2(1 + 16 v))
+    std::vector<uint8_t> hraw, hgps, hcmp, hfix;   // the same per frame (format 3; empty: none)
+    int ngps = NONE, ncmp = NONE, nfix = NONE;     // frames that had that heading
+    bool arch = false;
+};
+
+enum Tbl : int { T_SECS = 1, T_RECS = 2, T_MINS = 3 };
+
+// ---- the block codec: rows of one table and one track, t ascending ---------
+std::string encode_secs(const std::vector<SecRow>& rows);
+std::string encode_recs(const std::vector<RecRow>& rows);
+std::string encode_mins(const std::vector<MinRow>& rows);
+// false: damaged (every length and count is checked - an archive is a file)
+bool decode_secs(const void* data, size_t len, int64_t track, std::vector<SecRow>* out);
+bool decode_recs(const void* data, size_t len, int64_t track, std::vector<RecRow>* out);
+bool decode_mins(const void* data, size_t len, int64_t track, std::vector<MinRow>* out);
+constexpr int CODEC = 1;                    // columns v1, deflated (the doc's "Archive format")
+
+// ---- one archive file ---------------------------------------------------------
+struct TrackInfo {
+    int64_t id = 0;
+    int64_t freq_hz = 0;
+    std::string tid;
+    int64_t recs = 0, secs = 0;
+};
+struct FileInfo {
+    std::string name;           // in DIR
+    std::string day;            // YYYY-MM-DD (meta day)
+    int64_t seq = 0;
+    std::string store;          // the store that wrote it
+    int64_t t0 = 0, t1 = 0;     // first / last second
+    int64_t bytes = 0, raw = 0, recs = 0, secs = 0, mins = 0;
+    int64_t k1 = 0;             // the newest chunk in it (0: only legacy rows)
+    std::vector<TrackInfo> tracks;
+    bool ok = true;
+    std::string err;
+    int64_t mtime = 0;          // (cache key with bytes)
+};
+// the day label of an epoch second (UTC)
+std::string day_of(int64_t s);
+std::string dir_path();         // DIR under the working directory (created)
+// every *.bha in DIR, read (or from the cache when its size and time are the same)
+std::vector<FileInfo> list_files();
+// a name as the page may give it: a file of DIR ("" = not one)
+std::string valid_name(const std::string& name);
+
+// a segment being written: the rows of one rotation step
+struct Segment {
+    int64_t k0 = 0, k1 = 0, leg = 0;      // chunks k0..k1 of the store, or leg > 0: legacy step leg
+    int64_t t0 = INT64_MAX, t1 = INT64_MIN;
+    int64_t recs = 0, secs = 0, mins = 0, raw = 0;
+};
+
+class File {
+public:
+    File() = default;
+    ~File();
+    File(const File&) = delete;
+    File& operator=(const File&) = delete;
+    // open an existing archive (ro: read only)
+    bool open(const std::string& path, bool ro, std::string* err);
+    // make a new one (written as <path>.tmp, renamed when its schema is there)
+    bool create(const std::string& path, const std::string& store, int64_t seq, const std::string& day, std::string* err);
+    void close();
+    sqlite3* db() { return db_; }
+    const std::string& path() const { return path_; }
+
+    // appending a segment: begin, blocks, tracks / strs it names, commit (durable: FULL sync)
+    bool begin_segment(const Segment& s, int64_t* seg_id, std::string* err);
+    bool add_block(int64_t seg, int tbl, int64_t track, int64_t t0, int64_t t1, int64_t n, const std::string& data, std::string* err);
+    bool add_track(int64_t id, int64_t freq_hz, const std::string& tid, std::string* err);
+    bool add_str(int64_t id, const std::string& s, std::string* err);
+    bool commit_segment(int64_t seg, const Segment& s, std::string* err);
+    void rollback();
+
+    // the blocks of a table (one track, or every track: -1) that may hold rows in [lo, hi] (native units)
+    struct Block {
+        int64_t id = 0, seg = 0, track = 0, t0 = 0, t1 = 0, n = 0;
+        int codec = 0;
+    };
+    bool blocks(int tbl, int64_t track, int64_t lo, int64_t hi, std::vector<Block>* out);
+    bool block_data(int64_t id, std::string* data);
+    std::string meta(const std::string& key);
+    std::map<int64_t, std::string> strs();
+    std::map<int64_t, std::pair<int64_t, std::string>> tracks();   // id -> (freq, tid)
+    bool info(FileInfo* fi);
+    // remove the segments the store still holds (written, the store's delete not
+    // committed: a crash between the two): chunk segments past k_done, legacy
+    // steps past leg_step; returns how many were removed (-1: error)
+    int drop_uncommitted(int64_t k_done, int64_t leg_step);
+    // drop every block of these tracks (Delete a frequency's history); true: something was removed
+    bool drop_tracks(const std::vector<int64_t>& tracks, std::string* err);
+    int64_t segments();
+
+private:
+    sqlite3* db_ = nullptr;
+    std::string path_;
+    bool in_tx_ = false;
+};
+
+// test hook: called at the named points of a rotation (the randomized test
+// throws from it to simulate a crash there)
+extern std::function<void(const char*)> crash_hook;
+inline void crash_point(const char* where) {
+    if (crash_hook) crash_hook(where);
+}
+
+}  // namespace arch
+}  // namespace bhist

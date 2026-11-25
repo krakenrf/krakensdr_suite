@@ -38,8 +38,11 @@
 //         whole signal; a VFO moved by more than RETUNE_HZ continues the track
 //         within CLAIM_HZ of its new frequency, or starts one).
 // Bounded: past the size limit (BRG_HIST_MB, default DEFAULT_MB) the oldest
-// hour of seconds + rows goes (the minutes are kept longer), the database's
-// freed pages are reused - the file stays at about the limit.
+// data, in recording order, moves into compressed archive files (bearing_archive/,
+// bearing_rotate.hpp) - or is deleted when archives are off; the archives have
+// their own limits (BRG_ARCH_MB, BRG_ARCH_DAYS). The database's freed pages are
+// reused - the file stays at about the limit. Queries and exports read through
+// the archives.
 //
 // Commands (control_handler.cpp): BRG_HIST:0|1 (persisted, default on),
 // BRG_HIST_MB:<MB> (persisted), BRG_HIST_DELETE:<vfo|-1>, GET_BRG_HIST,
@@ -105,6 +108,11 @@ struct Frame {
     bool heading = false;                  // heading then known (hdg, compass deg)
     double hdg = 0, spd = 0, yaw_dps = 0;
     bool compass = false, fixed = false;   // heading from a compass / a static location
+    // every heading source of that moment (the bearing frames, protocol 3): the
+    // GPS course (gps_ok: it passes the heat map's gate - moving, not turning),
+    // the compass, a static location's fixed heading
+    bool gps = false, gps_ok = false, cmp = false, fix = false;
+    double gps_hdg = 0, cmp_hdg = 0, fix_hdg = 0;
 };
 
 void start();
@@ -123,6 +131,28 @@ void settings_restored();
 void set_enabled(bool on);
 bool enabled();
 bool set_max_mb(double mb);
+double max_mb();
+// the archives (bearing_archive.hpp, bearing_rotate.hpp): their size limit (0 =
+// off: the oldest is deleted when the store is full) and age limit in days
+// recorded (0 = none). from_page: a page's change (not the startup / replay) -
+// deletions wait DELETE_GRACE after the last one
+constexpr double ARCH_DEFAULT_MB = 1000, ARCH_MIN_MB = 20, ARCH_MAX_MB = 1000000;
+constexpr int ARCH_MAX_DAYS = 36500;
+bool set_arch_mb(double mb, bool from_page);
+bool set_arch_days(int days, bool from_page);
+double arch_mb();
+int arch_days();
+// a size limit changed from a page (BRG_HIST_MB): deletions wait the grace too
+void limit_changed_from_page();
+// {"brg_arch":{ver, dir, files:[...]}} (BRG_ARCH_LIST)
+std::string arch_list_message();
+// the archive list changed since the last call (the pages are sent it again)
+bool take_arch_changed();
+// BRG_ARCH_DELETE:<name> / BRG_ARCH_EXPORT:<name>:<fmt>[:<file>]: queued; the
+// answer (or refusal) in the status' arch.last
+void arch_command(const std::string& cmd);
+// an archive file's path for the download route ("" = no such archive)
+std::string arch_path(const std::string& name);
 // the legacy rows' interval (LOG_INTERVAL:), 1 .. 60000 ms
 void set_interval_ms(int ms);
 int interval_ms();
@@ -149,7 +179,11 @@ struct Span {
     int64_t track = -1;                    // a track's rows; -1 = every track (every VFO)
     DoaFormat fmt = DoaFormat::CSV;
     int64_t max_rows = 0;                  // a stream (the replay): at most ~this many - one row of each k (0: all)
+    std::string arch;                      // only this archive file's rows ("" = the store and this store's archives)
+    std::vector<std::pair<int64_t, int64_t>> spans;   // only rows inside these [a, b) ms (empty: all of [t0, t1))
 };
+// parse "<a>-<b>,<a>-<b>" (epoch s, decimals allowed; <= 64) into sp->spans; false + *err
+bool parse_spans(const std::string& s, Span* sp, std::string* err);
 // parse "<t0>:<t1>:<track|-1>:<csv|sqlite>" (epoch s, decimals allowed); false + *err
 bool parse_span(const std::string& s, Span* out, std::string* err);
 // write it into doa_recordings/<name> (a new file; one export at a time):

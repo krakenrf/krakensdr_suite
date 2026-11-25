@@ -1,0 +1,643 @@
+// The bearing history's rotation and the archives' retention: see
+// bearing_rotate.hpp for the rule.
+#include "bearing_rotate.hpp"
+
+#include <sqlite3.h>
+#include <zlib.h>
+
+#include <algorithm>
+#include <climits>
+#include <cmath>
+#include <cstring>
+#include <filesystem>
+#include <map>
+#include <set>
+
+namespace bhist {
+namespace rot {
+
+const char* const SECS_COLS = "t, track, nf, snr, sq, conf, pk, flags, lat, lon, hdg, spd, sig, lobe, hg, hc, hf, hb";
+const char* const RECS_COLS = "t, track, vfo, dt, brg, conf, pw, lp, freq, ant, sid, lat, lon, hdg, hs, smax, spec";
+const char* const MINS_COLS = "t, track, nsec, non, nfr, snr, hist, hraw, hgps, hcmp, hfix, ngps, ncmp, nfix";
+
+using arch::NB;
+using arch::NONE;
+
+// ---- the store's blob encodings ------------------------------------------------
+std::string deflate_bytes(const uint8_t* d, size_t n, int level) {
+    uLongf len = compressBound(static_cast<uLong>(n));
+    std::string out(len, '\0');
+    if (compress2(reinterpret_cast<Bytef*>(out.data()), &len, d, static_cast<uLong>(n), level) != Z_OK) return {};
+    out.resize(len);
+    return out;
+}
+bool inflate_bytes(const void* src, int len, uint8_t* dst, size_t n) {
+    if (!src || len <= 0) return false;
+    if (static_cast<size_t>(len) == n) {   // stored as it is (deflate didn't make it smaller)
+        std::memcpy(dst, src, n);
+        return true;
+    }
+    uLongf out = static_cast<uLongf>(n);
+    return uncompress(dst, &out, static_cast<const Bytef*>(src), static_cast<uLong>(len)) == Z_OK && out == n;
+}
+std::string pack_spec(const uint8_t* u, size_t n) {
+    std::vector<uint8_t> d(n);
+    for (size_t i = 0; i < n; i++) d[i] = static_cast<uint8_t>(u[i] - (i ? u[i - 1] : 0));
+    std::string z = deflate_bytes(d.data(), d.size());
+    if (!z.empty() && z.size() < n) return std::string(1, '\1') + z;
+    return std::string(1, '\0') + std::string(reinterpret_cast<const char*>(u), n);
+}
+bool unpack_spec(const void* src, int len, uint8_t* out, size_t n) {
+    const uint8_t* b = static_cast<const uint8_t*>(src);
+    if (!b || len < 2) return false;
+    if (b[0] == 0) {
+        if (static_cast<size_t>(len - 1) != n) return false;
+        std::memcpy(out, b + 1, n);
+        return true;
+    }
+    if (b[0] != 1) return false;
+    uLongf o = static_cast<uLongf>(n);
+    if (uncompress(out, &o, b + 1, static_cast<uLong>(len - 1)) != Z_OK || o != n) return false;
+    for (size_t i = 1; i < n; i++) out[i] = static_cast<uint8_t>(out[i] + out[i - 1]);
+    return true;
+}
+
+namespace {
+int ci(sqlite3_stmt* st, int c) { return sqlite3_column_type(st, c) == SQLITE_NULL ? NONE : sqlite3_column_int(st, c); }
+int64_t ci64(sqlite3_stmt* st, int c) { return sqlite3_column_type(st, c) == SQLITE_NULL ? NONE : sqlite3_column_int64(st, c); }
+bool blob360(sqlite3_stmt* st, int c, std::vector<uint8_t>* v) {
+    if (sqlite3_column_type(st, c) == SQLITE_NULL) {
+        v->clear();
+        return true;
+    }
+    v->resize(NB);
+    return inflate_bytes(sqlite3_column_blob(st, c), sqlite3_column_bytes(st, c), v->data(), NB);
+}
+}  // namespace
+
+bool read_sec(sqlite3_stmt* st, arch::SecRow* r) {
+    r->t = sqlite3_column_int64(st, 0);
+    r->track = sqlite3_column_int64(st, 1);
+    r->nf = sqlite3_column_int(st, 2);
+    r->snr = ci(st, 3);
+    r->sq = sqlite3_column_int(st, 4);
+    r->conf = ci(st, 5);
+    r->pk = ci(st, 6);
+    r->flags = ci(st, 7);
+    r->lat = ci64(st, 8);
+    r->lon = ci64(st, 9);
+    r->hdg = ci(st, 10);
+    r->spd = ci(st, 11);
+    r->sig = ci(st, 12);
+    r->hg = ci(st, 14);
+    r->hc = ci(st, 15);
+    r->hf = ci(st, 16);
+    r->hb = ci(st, 17);
+    r->arch = false;
+    if (r->nf <= 0 || sqlite3_column_type(st, 13) == SQLITE_NULL) {
+        r->lobe.clear();
+        return true;
+    }
+    return blob360(st, 13, &r->lobe);
+}
+
+bool read_rec(sqlite3_stmt* st, arch::RecRow* r) {
+    r->t = sqlite3_column_int64(st, 0);
+    r->track = sqlite3_column_int64(st, 1);
+    r->vfo = sqlite3_column_int(st, 2);
+    r->dt = sqlite3_column_int64(st, 3);
+    r->brg = sqlite3_column_double(st, 4);
+    r->conf = sqlite3_column_double(st, 5);
+    r->pw = sqlite3_column_double(st, 6);
+    r->lp = sqlite3_column_double(st, 7);
+    r->freq = sqlite3_column_int64(st, 8);
+    r->ant = sqlite3_column_int(st, 9);
+    r->sid = sqlite3_column_int64(st, 10);
+    r->lat = sqlite3_column_double(st, 11);
+    r->lon = sqlite3_column_double(st, 12);
+    r->hdg = sqlite3_column_double(st, 13);
+    r->hs = sqlite3_column_int(st, 14);
+    r->smax = sqlite3_column_double(st, 15);
+    r->arch = false;
+    r->spec.resize(NB);
+    return unpack_spec(sqlite3_column_blob(st, 16), sqlite3_column_bytes(st, 16), r->spec.data(), NB);
+}
+
+bool read_min(sqlite3_stmt* st, arch::MinRow* r) {
+    r->t = sqlite3_column_int64(st, 0);
+    r->track = sqlite3_column_int64(st, 1);
+    r->nsec = sqlite3_column_int(st, 2);
+    r->non = sqlite3_column_int(st, 3);
+    r->nfr = sqlite3_column_int(st, 4);
+    r->snr = ci(st, 5);
+    r->ngps = ci(st, 11);
+    r->ncmp = ci(st, 12);
+    r->nfix = ci(st, 13);
+    r->arch = false;
+    bool ok = blob360(st, 6, &r->hist);
+    for (int c = 7; c <= 10; c++) {
+        std::vector<uint8_t>& v = c == 7 ? r->hraw : c == 8 ? r->hgps : c == 9 ? r->hcmp : r->hfix;
+        if (!blob360(st, c, &v)) v.clear();   // (an extra frame damaged: that frame only)
+    }
+    return ok;
+}
+
+// ---- small SQL helpers -----------------------------------------------------------
+namespace {
+int64_t scalar(sqlite3* db, const std::string& sql, int64_t none, bool* err = nullptr) {
+    int64_t v = none;
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(db, sql.c_str(), -1, &st, nullptr) == SQLITE_OK) {
+        const int rc = sqlite3_step(st);
+        if (rc == SQLITE_ROW && sqlite3_column_type(st, 0) != SQLITE_NULL) v = sqlite3_column_int64(st, 0);
+        else if (rc != SQLITE_ROW && rc != SQLITE_DONE && err) *err = true;
+    } else if (err) {
+        *err = true;
+    }
+    if (st) sqlite3_finalize(st);
+    return v;
+}
+std::string text(sqlite3* db, const char* sql) {
+    std::string v;
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(db, sql, -1, &st, nullptr) == SQLITE_OK && sqlite3_step(st) == SQLITE_ROW && sqlite3_column_text(st, 0))
+        v = reinterpret_cast<const char*>(sqlite3_column_text(st, 0));
+    if (st) sqlite3_finalize(st);
+    return v;
+}
+bool exec(sqlite3* db, const std::string& sql, std::string* err) {
+    char* e = nullptr;
+    if (sqlite3_exec(db, sql.c_str(), nullptr, nullptr, &e) == SQLITE_OK) return true;
+    if (err) *err = e ? e : sqlite3_errmsg(db);
+    sqlite3_free(e);
+    return false;
+}
+int64_t fdiv(int64_t v, int64_t d) { return v >= 0 ? v / d : -((-v + d - 1) / d); }
+std::string S(int64_t v) { return std::to_string(v); }
+// the rows of a unit in one table: its k and its t range (native units: recs ms)
+std::string unit_where(const Unit& u, bool recs) {
+    const int64_t lo = recs ? (u.lo <= LLONG_MIN / 1000 ? LLONG_MIN : u.lo * 1000) : u.lo;
+    const int64_t hi = recs ? (u.hi >= LLONG_MAX / 1000 ? LLONG_MAX : u.hi * 1000 + 999) : u.hi;
+    return " t >= " + S(lo) + " AND t <= " + S(hi) + (u.legacy ? " AND k IS NULL" : " AND k >= " + S(u.k0) + " AND k <= " + S(u.k1));
+}
+}  // namespace
+
+double used_bytes(sqlite3* db) {
+    bool e = false;
+    const int64_t pc = scalar(db, "PRAGMA page_count", 0, &e), fl = scalar(db, "PRAGMA freelist_count", 0, &e), ps = scalar(db, "PRAGMA page_size", 0, &e);
+    return e ? -1 : static_cast<double>(pc - fl) * static_cast<double>(ps);
+}
+
+bool read_state(sqlite3* db, State* s) {
+    s->store = text(db, "SELECT value FROM meta WHERE key='store'");
+    s->k_done = std::atoll(text(db, "SELECT value FROM meta WHERE key='k_done'").c_str());
+    s->leg_step = std::atoll(text(db, "SELECT value FROM meta WHERE key='leg_step'").c_str());
+    s->seq_next = std::max<int64_t>(1, std::atoll(text(db, "SELECT value FROM meta WHERE key='seq_next'").c_str()));
+    return !s->store.empty();
+}
+
+// ============================================================================
+// Which unit leaves next
+// ============================================================================
+bool next_unit(sqlite3* db, double used, double target, int64_t now_s, Unit* u, bool* only_protected) {
+    *only_protected = false;
+    if (!(used > target)) return false;
+    const double excess = used - target;
+    // 1. legacy rows (k NULL: older than every chunk): those stamped in the
+    //    clock's future first (all of them, one unit), then one UTC day at a time
+    if (text(db, "SELECT value FROM meta WHERE key='leg'") == "1") {
+        const int64_t fut = now_s + FUTURE_S;
+        int64_t fmin = LLONG_MAX, pmin = LLONG_MAX;
+        for (const char* tb : {"secs", "mins", "recs"}) {
+            const bool recs = tb[0] == 'r';
+            const int64_t k = recs ? 1000 : 1;
+            const int64_t f = scalar(db, std::string("SELECT MIN(t) FROM ") + tb + " WHERE k IS NULL AND t > " + S(fut * k + (recs ? 999 : 0)), LLONG_MAX);
+            if (f != LLONG_MAX) fmin = std::min(fmin, fdiv(f, k));
+            const int64_t p = scalar(db, std::string("SELECT MIN(t) FROM ") + tb + " WHERE k IS NULL AND t <= " + S(fut * k + (recs ? 999 : 0)), LLONG_MAX);
+            if (p != LLONG_MAX) pmin = std::min(pmin, fdiv(p, k));
+        }
+        if (fmin != LLONG_MAX || pmin != LLONG_MAX) {
+            u->legacy = true;
+            u->k0 = u->k1 = 0;
+            // the oldest UTC day of the class (stamps the clock can't place first),
+            // from its first row on - as far into the day as the excess needs
+            // (spans doubling from 10 min), at most UNIT_MAX: a converted store's
+            // day can be far more than one step should move
+            const int64_t first = fmin != LLONG_MAX ? fmin : pmin;
+            u->day = fdiv(first, 86400);
+            const int64_t lo = fmin != LLONG_MAX ? std::max(fut + 1, u->day * 86400) : u->day * 86400;
+            const int64_t day_end = fmin != LLONG_MAX ? u->day * 86400 + 86399 : std::min(u->day * 86400 + 86399, fut);
+            u->lo = lo;
+            double est = 0;
+            for (int64_t span = 600;; span *= 2) {
+                u->hi = std::min(day_end, first + span - 1);
+                est = 0;
+                for (const char* tb : {"secs", "mins", "recs"}) {
+                    const bool recs = tb[0] == 'r';
+                    est += (recs ? 200.0 : tb[0] == 's' ? 110.0 : 300.0) *
+                           static_cast<double>(scalar(db, std::string("SELECT COUNT(*) FROM ") + tb + " WHERE" + unit_where(*u, recs), 0));
+                }
+                if (u->hi >= day_end || est >= std::min(excess, UNIT_MAX)) break;
+            }
+            u->est = est;
+            return true;
+        }
+    }
+    // 2. chunks, oldest first, never the newest ones that hold the last PROTECT_S seconds
+    struct C {
+        int64_t k, lo, hi, nsec, day;
+        double bytes;
+    };
+    std::vector<C> cs;
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(db, "SELECT k, t_lo, t_hi, nsec, bytes, day FROM chunks ORDER BY k", -1, &st, nullptr) == SQLITE_OK)
+        while (sqlite3_step(st) == SQLITE_ROW)
+            cs.push_back({sqlite3_column_int64(st, 0), sqlite3_column_int64(st, 1), sqlite3_column_int64(st, 2), sqlite3_column_int64(st, 3),
+                          sqlite3_column_int64(st, 5), sqlite3_column_double(st, 4)});
+    if (st) sqlite3_finalize(st);
+    if (cs.empty()) return false;
+    size_t p0 = cs.size();   // cs[p0..] are protected
+    {
+        int64_t s = 0;
+        while (p0 > 0 && s < PROTECT_S) s += cs[--p0].nsec;
+    }
+    if (p0 == 0) {
+        *only_protected = true;
+        return false;
+    }
+    double tot = 0;
+    for (const C& c : cs) tot += c.bytes;
+    const double f = tot > 0 ? std::clamp(used / tot, 0.5, 4.0) : 1.0;
+    u->legacy = false;
+    u->day = cs[0].day;
+    u->k0 = cs[0].k;
+    u->lo = cs[0].lo;
+    u->hi = cs[0].hi;
+    u->est = cs[0].bytes * f;
+    size_t j = 1;
+    while (j < p0 && cs[j].day == u->day && u->est < excess && u->est < UNIT_MAX) {
+        u->lo = std::min(u->lo, cs[j].lo);
+        u->hi = std::max(u->hi, cs[j].hi);
+        u->est += cs[j].bytes * f;
+        j++;
+    }
+    u->k1 = cs[j - 1].k;
+    return true;
+}
+
+// ============================================================================
+// Archive a unit / drop it from the store
+// ============================================================================
+namespace {
+template <typename Row, typename Enc>
+bool put_block(arch::File& f, int64_t seg, int tbl, std::vector<Row>& rows, Enc enc, std::string* err) {
+    if (rows.empty()) return true;
+    const std::string d = enc(rows);
+    const bool ok = f.add_block(seg, tbl, rows.front().track, rows.front().t, rows.back().t, static_cast<int64_t>(rows.size()), d, err);
+    rows.clear();
+    arch::crash_point("archive:block");
+    return ok;
+}
+}  // namespace
+
+bool archive_unit(sqlite3* db, const std::string& dir, const State& st, const Unit& u, std::string* name, int64_t* seq_used, std::string* err,
+                  const std::atomic<bool>* stop) {
+    *seq_used = 0;
+    const std::string day = arch::day_of(u.day * 86400);
+    // the file: the newest one when it is this store's, of this day and not full
+    std::vector<arch::FileInfo> files = arch::list_files();
+    arch::File f;
+    const arch::FileInfo* nw = files.empty() ? nullptr : &files.back();
+    bool opened = false;
+    if (nw && nw->ok && nw->store == st.store && nw->day == day && nw->bytes < arch::FILE_MAX_BYTES)
+        opened = f.open(dir + "/" + nw->name, false, nullptr);
+    if (opened) {
+        *name = nw->name;
+    } else {
+        int64_t seq = st.seq_next;
+        for (const auto& x : files) seq = std::max(seq, x.seq + 1);
+        std::string nm = day + arch::EXT;
+        std::error_code ec;
+        for (int i = 2; std::filesystem::exists(dir + "/" + nm, ec) && i < 100000; i++) nm = day + "_" + S(i) + arch::EXT;
+        if (!f.create(dir + "/" + nm, st.store, seq, day, err)) return false;
+        *name = nm;
+        *seq_used = seq;
+    }
+    arch::Segment sg;
+    sg.k0 = u.k0;
+    sg.k1 = u.k1;
+    sg.leg = u.legacy ? st.leg_step + 1 : 0;
+    sg.raw = static_cast<int64_t>(u.est);
+    int64_t seg = 0;
+    if (!f.begin_segment(sg, &seg, err)) return false;
+    std::set<int64_t> trs, sids;
+    bool ok = true;
+    auto span = [&](int64_t t_s) {
+        sg.t0 = std::min(sg.t0, t_s);
+        sg.t1 = std::max(sg.t1, t_s);
+    };
+    // each table in key order, 5000 rows a statement (short reads), the rows of
+    // each track into its own block
+    for (int tbl : {arch::T_SECS, arch::T_RECS, arch::T_MINS}) {
+        const bool recs = tbl == arch::T_RECS;
+        const char* name_tb = tbl == arch::T_SECS ? "secs" : recs ? "recs" : "mins";
+        const char* cols = tbl == arch::T_SECS ? SECS_COLS : recs ? RECS_COLS : MINS_COLS;
+        const std::string sql = std::string("SELECT ") + cols + " FROM " + name_tb + " WHERE (t, track) > (?1, ?2) AND" + unit_where(u, recs) +
+                                " ORDER BY t, track LIMIT 5000";
+        std::map<int64_t, std::vector<arch::SecRow>> bs;
+        std::map<int64_t, std::vector<arch::RecRow>> br;
+        std::map<int64_t, std::vector<arch::MinRow>> bm;
+        int64_t ct = LLONG_MIN, ctr = LLONG_MIN;
+        while (ok) {
+            sqlite3_stmt* q = nullptr;
+            if (sqlite3_prepare_v2(db, sql.c_str(), -1, &q, nullptr) != SQLITE_OK) {
+                if (err) *err = sqlite3_errmsg(db);
+                ok = false;
+                break;
+            }
+            sqlite3_bind_int64(q, 1, ct);
+            sqlite3_bind_int64(q, 2, ctr);
+            int got = 0, rc;
+            while (ok && (rc = sqlite3_step(q)) == SQLITE_ROW) {
+                got++;
+                ct = sqlite3_column_int64(q, 0);
+                ctr = sqlite3_column_int64(q, 1);
+                trs.insert(ctr);
+                if (tbl == arch::T_SECS) {
+                    auto& v = bs[ctr];
+                    v.emplace_back();
+                    if (!read_sec(q, &v.back())) v.back().nf = 0, v.back().lobe.clear();   // (a damaged lobe: the second without it)
+                    span(ct);
+                    sg.secs++;
+                    if (v.size() >= static_cast<size_t>(arch::SECS_BLOCK)) ok = put_block(f, seg, tbl, v, arch::encode_secs, err);
+                } else if (recs) {
+                    auto& v = br[ctr];
+                    v.emplace_back();
+                    if (!read_rec(q, &v.back())) {   // (a damaged spectrum: the row can't be exported - left out, as an export would)
+                        v.pop_back();
+                        continue;
+                    }
+                    sids.insert(v.back().sid);
+                    span(fdiv(ct, 1000));
+                    sg.recs++;
+                    if (v.size() >= static_cast<size_t>(arch::RECS_BLOCK)) ok = put_block(f, seg, tbl, v, arch::encode_recs, err);
+                } else {
+                    auto& v = bm[ctr];
+                    v.emplace_back();
+                    if (!read_min(q, &v.back())) v.back().hist.assign(NB, 0);
+                    span(ct);
+                    sg.mins++;
+                    if (v.size() >= static_cast<size_t>(arch::MINS_BLOCK)) ok = put_block(f, seg, tbl, v, arch::encode_mins, err);
+                }
+            }
+            if (ok && rc != SQLITE_DONE) {
+                if (err) *err = std::string("read: ") + sqlite3_errmsg(db);
+                ok = false;
+            }
+            sqlite3_finalize(q);
+            if (!ok || got < 5000) break;
+            if (stop && stop->load()) {
+                if (err) *err = "the receiver is stopping";
+                ok = false;
+            }
+        }
+        for (auto& [k, v] : bs) ok = ok && put_block(f, seg, tbl, v, arch::encode_secs, err);
+        for (auto& [k, v] : br) ok = ok && put_block(f, seg, tbl, v, arch::encode_recs, err);
+        for (auto& [k, v] : bm) ok = ok && put_block(f, seg, tbl, v, arch::encode_mins, err);
+    }
+    // the tracks and station IDs its rows name
+    sqlite3_stmt* q = nullptr;
+    if (ok && sqlite3_prepare_v2(db, "SELECT freq_hz, tid FROM tracks WHERE id=?", -1, &q, nullptr) == SQLITE_OK) {
+        for (int64_t t : trs) {
+            sqlite3_bind_int64(q, 1, t);
+            int64_t fr = 0;
+            std::string tid;
+            if (sqlite3_step(q) == SQLITE_ROW) {
+                fr = sqlite3_column_int64(q, 0);
+                if (sqlite3_column_text(q, 1)) tid = reinterpret_cast<const char*>(sqlite3_column_text(q, 1));
+            }
+            sqlite3_reset(q);
+            ok = ok && f.add_track(t, fr, tid, err);
+        }
+    }
+    if (q) sqlite3_finalize(q);
+    q = nullptr;
+    if (ok && sqlite3_prepare_v2(db, "SELECT s FROM strs WHERE id=?", -1, &q, nullptr) == SQLITE_OK) {
+        for (int64_t s : sids) {
+            sqlite3_bind_int64(q, 1, s);
+            std::string v;
+            if (sqlite3_step(q) == SQLITE_ROW && sqlite3_column_text(q, 0)) v = reinterpret_cast<const char*>(sqlite3_column_text(q, 0));
+            sqlite3_reset(q);
+            ok = ok && f.add_str(s, v, err);
+        }
+    }
+    if (q) sqlite3_finalize(q);
+    if (!ok) {
+        f.rollback();
+        return false;
+    }
+    return f.commit_segment(seg, sg, err);
+}
+
+bool drop_unit(sqlite3* db, const Unit& u, int64_t seq_used, std::string* err) {
+    if (!exec(db, "BEGIN IMMEDIATE", err)) return false;
+    bool ok = exec(db, "DELETE FROM secs WHERE" + unit_where(u, false), err) && exec(db, "DELETE FROM mins WHERE" + unit_where(u, false), err) &&
+              exec(db, "DELETE FROM recs WHERE" + unit_where(u, true), err);
+    if (ok && !u.legacy)
+        ok = exec(db, "DELETE FROM chunks WHERE k >= " + S(u.k0) + " AND k <= " + S(u.k1) + ";"
+                      "INSERT OR REPLACE INTO meta(key, value) VALUES('k_done', CAST(MAX(" + S(u.k1) +
+                      ", IFNULL((SELECT CAST(value AS INTEGER) FROM meta WHERE key='k_done'), 0)) AS TEXT))",
+                  err);
+    if (ok && u.legacy)
+        ok = exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES('leg_step', CAST(IFNULL((SELECT CAST(value AS INTEGER) FROM meta WHERE key='leg_step'), 0) + 1 AS TEXT))", err);
+    if (ok && seq_used > 0)
+        ok = exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES('seq_next', '" + S(seq_used + 1) + "')", err);
+    // no legacy row left: never looked for again (a full scan when none is left)
+    if (ok && u.legacy) {
+        bool none = true;
+        for (const char* tb : {"secs", "mins", "recs"})
+            none = none && scalar(db, std::string("SELECT 1 FROM ") + tb + " WHERE k IS NULL LIMIT 1", 0) == 0;
+        if (none) ok = exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES('leg', '0')", err);
+    }
+    arch::crash_point("drop:commit-before");
+    if (!ok || !exec(db, "COMMIT", err)) {
+        sqlite3_exec(db, "ROLLBACK", nullptr, nullptr, nullptr);
+        return false;
+    }
+    arch::crash_point("drop:commit-after");
+    return true;
+}
+
+int recover(sqlite3* db, const std::string& dir, std::string* err) {
+    State st;
+    if (!read_state(db, &st)) return 0;
+    int n = 0;
+    std::error_code ec;
+    std::vector<std::filesystem::path> tmps;
+    for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string nm = it->path().filename().string();
+        if (nm.size() > 8 && nm.compare(nm.size() - 8, 8, ".bha.tmp") == 0) tmps.push_back(it->path());
+        if (nm.size() > 16 && nm.compare(nm.size() - 16, 16, ".bha.tmp-journal") == 0) tmps.push_back(it->path());
+    }
+    for (const auto& p : tmps) std::filesystem::remove(p, ec);
+    // every archive opened for writing first: a crash in an archive's
+    // transaction left a hot journal, which only a writer rolls back (until
+    // then a read-only open fails: the file would list as damaged)
+    for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string nm = it->path().filename().string();
+        if (arch::valid_name(nm).empty()) continue;
+        arch::File f;
+        if (f.open(it->path().string(), false, nullptr)) f.segments();   // (a read: the journal is rolled back)
+    }
+    for (const auto& fi : arch::list_files()) {
+        if (!fi.ok || fi.store != st.store) continue;
+        arch::File f;
+        if (!f.open(dir + "/" + fi.name, false, err)) continue;
+        const int d = f.drop_uncommitted(st.k_done, st.leg_step);
+        if (d < 0) {
+            if (err) *err = "cannot repair " + fi.name;
+            return -1;
+        }
+        n += d;
+        const bool empty = f.segments() == 0;
+        f.close();
+        if (empty) std::filesystem::remove(dir + "/" + fi.name, ec);
+    }
+    return n;
+}
+
+std::vector<std::string> over_limits(const std::vector<arch::FileInfo>& files, double bytes, int days) {
+    // files in seq order (list_files); the victims are always a prefix of it
+    size_t cut = 0;   // files[0..cut) go
+    if (bytes > 0) {
+        double tot = 0;
+        for (const auto& f : files) tot += static_cast<double>(f.bytes);
+        while (cut < files.size() && tot > bytes) tot -= static_cast<double>(files[cut++].bytes);
+    }
+    if (days > 0) {
+        std::set<std::string> lab;
+        for (size_t i = files.size(); i-- > 0;) {
+            if (!lab.count(files[i].day)) {
+                if (static_cast<int>(lab.size()) >= days) {
+                    cut = std::max(cut, i + 1);
+                    break;
+                }
+                lab.insert(files[i].day);
+            }
+        }
+    }
+    std::vector<std::string> out;
+    for (size_t i = 0; i < cut; i++) out.push_back(files[i].name);
+    return out;
+}
+
+// ============================================================================
+// One pass
+// ============================================================================
+Result pass(sqlite3* db, const std::string& dir, const Params& p) {
+    Result r;
+    auto drop = [&](const Unit& u, int64_t seq, std::string* e) { return p.drop ? p.drop(u, seq, e) : drop_unit(db, u, seq, e); };
+    auto remove = [&](const std::string& name) {
+        if (p.remove_file) return p.remove_file(name);
+        std::error_code ec;
+        return std::filesystem::remove(dir + "/" + name, ec);
+    };
+    double used = used_bytes(db);
+    const double target = TARGET * p.live_limit;
+    const double u0 = used;
+    if (used > p.live_limit) {
+        for (int guard = 0; guard < 100000 && used > target; guard++) {
+            State st;
+            if (!read_state(db, &st)) {
+                r.err = "the store has no id";
+                break;
+            }
+            Unit u;
+            if (!next_unit(db, used, target, p.now_s, &u, &r.only_protected)) break;
+            if (p.progress) p.progress("rotating", u0 > target ? 100.0 * (u0 - used) / (u0 - target) : 0);
+            // progress: a unit that leaves takes its chunks (or a legacy step) with it
+            const int64_t nch0 = scalar(db, "SELECT COUNT(*) FROM chunks", -1);
+            std::string e;
+            if (p.arch_limit > 0) {
+                // the disk first: an archive write leaves RESERVE free - the oldest
+                // archives go to make room (the oldest data first), then, with
+                // none left, the unit itself is deleted (the disk is the limit)
+                const double need = u.est / 2 + static_cast<double>(RESERVE);
+                int64_t fr = p.free_bytes ? p.free_bytes() : -1;
+                if (fr >= 0 && static_cast<double>(fr) < need) {
+                    for (const auto& fi : arch::list_files()) {
+                        if (static_cast<double>(fr) >= need) break;
+                        if (remove(fi.name)) {
+                            r.files_deleted++;
+                            r.lost = true;
+                        }
+                        fr = p.free_bytes();
+                    }
+                }
+                if (fr >= 0 && static_cast<double>(fr) < need) {
+                    if (!drop(u, 0, &e)) {
+                        r.err = "cannot delete from the store: " + e;
+                        break;
+                    }
+                    r.deleted++;
+                    r.lost = true;
+                    r.err = "the disk is full: the oldest recording was deleted, not archived";
+                } else {
+                    std::string name;
+                    int64_t seq = 0;
+                    if (!archive_unit(db, dir, st, u, &name, &seq, &e, p.stop)) {
+                        r.err = "cannot write the archive: " + e;
+                        break;   // the rows stay in the store; the next check tries again
+                    }
+                    if (!drop(u, seq, &e)) {
+                        // archived but not deleted: the next start's recover() removes the copy
+                        r.err = "cannot delete from the store: " + e;
+                        break;
+                    }
+                    r.archived++;
+                }
+            } else {
+                if (!p.deletions) {
+                    r.held = true;
+                    break;
+                }
+                if (!drop(u, 0, &e)) {
+                    r.err = "cannot delete from the store: " + e;
+                    break;
+                }
+                r.deleted++;
+                r.lost = true;
+            }
+            {
+                State st2;
+                read_state(db, &st2);
+                const int64_t nch1 = scalar(db, "SELECT COUNT(*) FROM chunks", -1);
+                if (u.legacy ? st2.leg_step <= st.leg_step : nch1 >= nch0) {
+                    r.err = "the rotation made no progress";
+                    break;
+                }
+            }
+            used = used_bytes(db);
+        }
+    }
+    // the archives' own limits
+    if (p.arch_limit > 0) {
+        const auto victims = over_limits(arch::list_files(), p.arch_limit, p.arch_days);
+        if (!victims.empty()) {
+            if (!p.deletions) {
+                r.held = true;
+            } else {
+                if (p.progress) p.progress("deleting", 0);
+                for (const auto& v : victims)
+                    if (remove(v)) {
+                        r.files_deleted++;
+                        r.lost = true;
+                    }
+            }
+        }
+    }
+    return r;
+}
+
+}  // namespace rot
+}  // namespace bhist
