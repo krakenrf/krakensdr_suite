@@ -36442,21 +36442,21 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
       // (LR_DIR_REST or more - "10 %", the round figure, is said)
       if (restIx.length >= LR_DIR_REST * n - 1e-9) {
         // (its tight clusters said as what they are - "12 % at 200°": rows next to each other on the circle, 6 deg
-        // apart at most, within 30 deg, 3 rows and 3 % of all or more - the reviewer of 4fc1f45: two small
+        // apart at most, within 30 deg, 3 rows and 3 % of all or more, 20 deg or more from a named direction - the reviewer of 4fc1f45: two small
         // transmitters read "spread over 200° - 300°"; what is left of it a spread, a move, or "elsewhere")
         const v = restIx.map(k => s[k]), m = v.length;
         let g0 = 0, gmax = -1;
         for (let i = 0; i < m; i++) { const gap = i + 1 < m ? v[i + 1] - v[i] : v[0] + 360 - v[m - 1]; if (gap > gmax) { gmax = gap; g0 = (i + 1) % m; } }
         const clusters = [], loose = [];
+        const cOf = ix => { let cc = 0, ss = 0; for (const k of ix) { cc += Math.cos(s[k] * Math.PI / 180); ss += Math.sin(s[k] * Math.PI / 180); } return w(Math.atan2(ss, cc) * 180 / Math.PI); };
         for (let c = 0; c < m;) {
           let e = c;
           while (e + 1 < m && w(v[(g0 + e + 1) % m] - v[(g0 + e) % m]) <= 6) e++;
           const ix = []; for (let i = c; i <= e; i++) ix.push(restIx[(g0 + i) % m]);
           const span = w(v[(g0 + e) % m] - v[(g0 + c) % m]);
-          if (ix.length >= 3 && ix.length >= 0.03 * n && span <= 30) {
-            let cc = 0, ss = 0; for (const k of ix) { cc += Math.cos(s[k] * Math.PI / 180); ss += Math.sin(s[k] * Math.PI / 180); }
-            clusters.push({brg: Math.round(w(Math.atan2(ss, cc) * 180 / Math.PI) * 10) / 10, rows: ix.length, share: ix.length / n});
-          } else loose.push(...ix);
+          // (and LR_DIR_SEP or more from every named direction: a direction's own flank past its reach is no cluster)
+          if (ix.length >= 3 && ix.length >= 0.03 * n && span <= 30 && named.every(D => dd(cOf(ix), D.c) >= LR_DIR_SEP)) clusters.push({brg: Math.round(cOf(ix) * 10) / 10, rows: ix.length, share: ix.length / n});
+          else loose.push(...ix);
           c = e + 1;
         }
         loose.sort((p1, p2) => p1 - p2);

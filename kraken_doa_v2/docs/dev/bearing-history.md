@@ -2713,7 +2713,9 @@ windows, turn check, out-and-back cut, `goesOn()` and end trims are gone).
   standard errors made it easiest where the evidence was weakest: 6 rows of
   10 were "combined"); below that "X° (60 %)" with the rest. The rest (10 %
   or more - "10 %" is said) is described as what it is: its tight clusters
-  (rows 6 deg apart at most, within 30 deg, 3 rows and 3 % of all or more)
+  (rows 6 deg apart at most, within 30 deg, 3 rows and 3 % of all or more,
+  20 deg or more from a named direction - a direction's own flank past its
+  reach is no cluster)
   as "12 % at 200°, 12 % at 300°", what is left of it as a spread, a move or
   "elsewhere". Every per cent said is whole by the largest remainder (the
   rule's `pct`): they never add up to more than 100. h7 at small counts (3 -
