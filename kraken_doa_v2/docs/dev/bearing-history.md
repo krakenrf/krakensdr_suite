@@ -3131,6 +3131,23 @@ windows, turn check, out-and-back cut, `goesOn()` and end trims are gone).
   is caught. The fresh seeds 1001 - 1005 x 800 gave the same numbers as
   before, to the row (H1 the same three scenes, the bearing cost 1.0 deg at
   most, Y1 at sigma 10 4,996 / 5,000).
+  The log of two receivers merged in alternating rows (2 km apart, `place9_rv.js`)
+  gives NO place on the final rule (`places 0 {"-1":1200}`): every second's
+  medoid is one of the two, the other's fixes are over 100 m from it, and no
+  run holds a stay; the 2 places of an earlier output were an intermediate
+  version's (every second binned, the R + 5 m row check).
+- **A jump lies near its neighbours in time** (the delivery run's rehearsal,
+  seed 20261126 of `t_placeprops4.js`, a 'two' scene: H1 2,123 m). A far fix
+  at the first row was a "jump" whenever the next row stood still - however
+  long before it: one fix at a station 2.1 km away and 4,000 s before a stop
+  was held in the stop's place. A jump's neighbours must now lie within
+  max(10 s, 3 x the log's median time between rows) of it, on each side it
+  has one (a log of a row a minute keeps its glitches as jumps). Measured on
+  20261126 and 1001 - 1005 x 800: H1 on 20261126 held (worst 81.6 m), the
+  other seeds' harm bounds unchanged (the same three drive scenes), yields
+  identical but Y1 at sigma 10 on 1003 and 1004 (999 -> 998 of 1,000: one
+  station row left out, not misplaced); its mutant is caught by H1 on
+  20261126, not at the standard size (3001 x 300) - kept, a harm bound.
 - **Known limits of the place rule** (measured as above):
   - rows of braking into a stop, of pulling away from it, or of a turn back
     within about 15 s of it can be counted in the stop's place - in simulated
