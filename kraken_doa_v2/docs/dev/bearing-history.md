@@ -2666,7 +2666,16 @@ windows, turn check, out-and-back cut, `goesOn()` and end trims are gone).
   7. the gate: a row in no place whose speed by the 10 s track is 1.5 m/s or
      more. A selected row in no place that does not move is LEFT OUT - neither
      a place nor the gate's - and counted ("standing, in no place").
-  Numbers: see the test history (FINDINGS6). The rule's lines: 351 at
+  Numbers (final_dd50b24): on 5 seeds x 800 drawn scenes the SAFETY
+  properties are NOT yet all held - S1 x23, S3 x21, S4 x8, S5 x14 rows in
+  4,000 scenes (fast U-turns right by a stop taken for a jump or a brief
+  excursion; two stations 41 - 50 m apart merged where the GPS's wander
+  brings them within 40 m; a slow walk's place re-centred on what it kept;
+  the gate's 10 s window seeing a stop); the yields met their floors (Y1 999
+  / 1,000 at sigma 10, Y2 99.7 %, Y3 100 %, Y5 100 %). Mutants at the
+  standard size (one seed, 300 scenes): 18 of 31 caught (the old grid and
+  the old single linkage among them), 13 not - steps each added for one
+  drawn scene's failure, whose case does not recur at that size. The rule's lines: 351 at
   d912143 (250 of them code; 306 and 215 at 1ee335d), 315 now (217 code):
   the pruned steps went, the noise, moving, jump and quiet steps came with
   the safety properties that needed them.
@@ -2711,8 +2720,9 @@ windows, turn check, out-and-back cut, `goesOn()` and end trims are gone).
   `Emulation.setTimezoneOverride`).
 - **The lists' buttons** (FINDINGS6 6, `sidebar.md` / `icons.md`): Open,
   .bha, CSV and Delete keep their words while the column has room (the
-  archive column is 326 px at 1366 x 768, 513 px at 1920); under 440 px
-  "Which part" takes its own line above them; under 300 px the icons alone
+  archive column is 326 px at 1366 x 768, 513 px at 1920 - the row fits in
+  326 px with 4 px gaps and 5 px padding, "Which part" giving up its width
+  first: one line, so four days stay in view); under 300 px the icons alone
   (`.tight2`) - but never on touch (`pointer: coarse`), where no tip shows;
   every icon-only button has an `aria-label` (Refresh, the parts' Open /
   Download, which also show "Open" / ".bha").

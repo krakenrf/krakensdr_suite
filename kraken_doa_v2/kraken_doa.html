@@ -482,10 +482,11 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .bh-fcol[hidden] {display:none}
 .bh-farch {flex:1.4 1 0}
 .bh-frx {flex:1 1 0}
-.bh-fbtns {flex-wrap:wrap;row-gap:4px;min-width:0;align-items:center}
+.bh-fbtns {flex-wrap:nowrap;min-width:0;align-items:center}
 .bh-fbtns .btn {display:inline-flex;align-items:center;gap:4px;height:24px;flex:none}
+.bh-files .ctrl-row.bh-fbtns {gap:4px}
+.bh-files .bh-fbtns .btn.sm {padding:0 5px}
 .bh-fbtns select {flex:1 1 auto;min-width:56px;max-width:170px;height:24px}
-.bh-fcol.tight .bh-fbtns select {flex:1 1 100%;max-width:none}
 .bh-fcol.tight2 .bh-fbtns .btn span {display:none}
 @media (pointer: coarse) { .bh-fcol.tight2 .bh-fbtns .btn span {display:inline} }
 .bh-apart .bh-pbtn {display:inline-flex;align-items:center;gap:3px;width:auto;padding:0 4px;font-size:11px}
@@ -21776,8 +21777,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     });
     // (narrow - a 1024 px window with the map pane, a phone: the two lists one under the other)
     // (a column too narrow for its buttons' words: the icons alone, the words in their tips)
-    // (tight: "Which part" on a line of its own above the buttons; tight2 - under 300 px - the icons alone, their
-    // words in the tips and the accessible names; on touch the words stay, no tip shows there)
+    // (tight2 - a column under 300 px - the icons alone, their words in the tips and the accessible names; on touch
+    // the words stay, no tip shows there; "Which part" gives up its width first, so the buttons stay on one line)
     if (typeof ResizeObserver === 'function') for (const [c, w] of [[$id('bh-farch'), 440], [F && F.querySelector('.bh-frx'), 300]])
       if (c) new ResizeObserver(() => { const t = c.clientWidth > 0 && c.clientWidth < w, t2 = c.clientWidth > 0 && c.clientWidth < 300; if (c.classList.contains('tight') !== t) c.classList.toggle('tight', t); if (c.classList.contains('tight2') !== t2) c.classList.toggle('tight2', t2); }).observe(c);
     if (F && typeof ResizeObserver === 'function') new ResizeObserver(() => { const n = F.clientWidth > 0 && F.clientWidth < 520; if (F.classList.contains('bh-fnarrow') !== n) { F.classList.toggle('bh-fnarrow', n); bhFTabSet(); } }).observe(F);
