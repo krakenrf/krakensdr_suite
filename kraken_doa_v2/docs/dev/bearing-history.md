@@ -4041,10 +4041,95 @@ in the job's scratch (`t/fz5/`, `t/`), outputs per commit (`out/<commit>/`):
   archive held while the recovery runs - the listing knew it: 29;
   b3_unreadable_numbers_forgotten: 27), `rc_return` (the same copy put back
   while the newest archive is held at the START - the receiver's own start
-  and pass: after the pass k_next 29 and the notice; no_recover_on_return /
+  and pass: after the pass k_next 29 and the notice; round 6: held for 4
+  passes first - the recovery waits, then completes without it - , the
+  store under its limit; no_recover_on_return /
   foreign_file_no_recover: 27). `rc_return` failed on ac620b0 - the defect
   above, fixed in 30070e0. All 27 `bh_unit` tests (14 + 13) on 30070e0:
-  ALL OK; under ThreadSanitizer: @@TSAN@@. Then @@FUZZ@@
+  ALL OK; under ThreadSanitizer: 3 reports, all in the test's fault-injection globals. Then 30 min of fresh seeds on 30070e0 (5 at a time): 146
+  histories (8,277 passes, 0.96 M checks, 8.4 M failures injected), no failure.
 - Not run: the Windows / macOS / glibc syntax checks (no MinGW / zig here;
   the code added is standard C++ and SQLite - the POSIX-only stat of the
   listing is under `#ifndef _WIN32` as before), a Pi, the page side.
+
+2026-11-27, round 6 - the third review (FINDINGS3: 2 serious - a rotation cut
+by a crash archived a second time when the cut file could not be read at the
+next start, a loosened limit deleting for 10 min -, 5 lower, and the excuses
+of the randomized test). Code 6d8706f; tests in the job's scratch
+(`t/fz5/bh_directed.inc`, `bh_directed2.inc`, `t/`), outputs per commit:
+- Every finding as a scripted `bh_unit` scenario on the real code, failing on
+  ac620b0 and passing on 6d8706f (`out/ac620b0/directed_r6.txt`,
+  `out/6d8706f/directed.txt`), each with a mutant of the fix caught
+  (`out/6d8706f/mutants_topup_E*.txt`): `rec_lock` (the reviewer's sequence: a
+  cut between the archive's commit and the store's delete, the cut file held
+  at the next start, then readable: ac620b0 7,110 rows twice; 6d8706f nothing
+  archived while held - "the recovery is incomplete ... the rotation waits" -,
+  then every row once; recover_skips_unreadable), `rec_bound` (held 5 passes:
+  the rotation waits 3, works from the 4th, every row once after;
+  wait_unbounded: waits all 5), `rec_damaged` (cut short for 5 passes, then
+  its good copy put back: the unit archived again meanwhile, the overlap
+  settled - every row once; no_archive_dedupe: 7,110 twice), `rec_fail` (the
+  start's recovery fails - the folder can't be listed -, the next unit goes
+  into a new file: every row once; start_ignores_incomplete: 7,110 twice),
+  `gr_on` / `gr_mb` / `gr_amb` / `gr_days` (archives switched on, the store's
+  and the archives' limit raised, the age limit removed - nothing archived,
+  deleted for the old limit: ac620b0 deleted a unit / 6 files / 1 file;
+  grace_old_in_force), `gr_tight` (a tightening still waits - passes on both;
+  grace_new_in_force), `junk_lasting` (the reviewer's chmod 000 copy: after 4
+  passes no reader needs it, the limits don't wait, listed with its text;
+  lasting_unknown_needed), `copies_disk` (the disk short only by a held copy:
+  the copy taken back, archived, nothing deleted; copies_count_free),
+  `copy_stop` (a copy waiting for a lock another program holds: the stop takes
+  0.6 s, the download 503; ac620b0: the stop waited for the lock and the
+  download was a whole file; copy_ignores_stop), `day_inuse` (Delete of a day
+  while a part is copied: refused, nothing deleted; ac620b0 deleted all 9;
+  day_delete_in_use), `newer` (an archive of version 2: "written by a newer
+  version ...: kept, not read"; newer_as_damage).
+- The reviewer's two mutants: `rc_fewer` (a store moved back with fewer rows
+  than the colliding segment - compare_by_count deletes all 3,188 of its rows)
+  and `p22_pass` (the size limit below the newest file's size, without and
+  with a newer file made in the pass - newest_deleted). The excuses:
+  `exp_clean` (an export of the store's last minutes while every archive read
+  fails - it FAILED on ac620b0, reading every archive of the store: fixed, an
+  export reads only the archives its span touches; export_reads_all),
+  `rd_clean` (a reader over a span without a damaged and a held file: ok,
+  complete - on both); the rest in the doc above ("What the randomized test
+  excuses").
+- The 13 directed tests of the step before (nine guards the random runs did
+  not reach, four rare): their mutants again on 6d8706f, every one caught
+  (`out/6d8706f/mutants_topup_F*.txt`). All 45 `bh_unit` tests on 6d8706f: ALL
+  OK; under ThreadSanitizer 4 reports, all in the test's own fault-injection
+  globals (one new: a held file's release, `fz::Off`, in `day_inuse`)
+- The randomized test: G2 rewritten (within a grace, per limit the looser of
+  the applied and the page's limits in force; a change that deletes less
+  applies at once - the test follows the code; new: "the store moved rows the
+  looser limits keep" - nothing leaves a store under them), the grace's
+  mutants in both directions against it: grace_old_in_force_fz (the applied
+  limits in force, no loosening at once) caught in 4 of 18 histories (P4 / P2
+  / P16: the old limit deleting what the new one keeps), grace_new_in_force_fz
+  (the page's limits at once) in 4 of 18 (P2 "lost with archives on", G2) - 28
+  histories each for 99.9 %; the directed tests catch both every time. To
+  reach them, half of the test's page changes are now relative to what is
+  there (a limit raised over the store / the archives or lowered under them,
+  archives on / off, the age limit off / 1 day), and the new check P4c says
+  outside a grace what G2' says within it. The standard-size run on 6d8706f: 3
+  normal seeds x 10 histories, 1 rare x 10, 1 full x 3 - with the test as it
+  was then (G2 rewritten, P4c): 302,129 checks, no failure; with the final
+  test (the relative changes, the fix below): 77,584 + 59,333 + 34,888 +
+  32,155 + 62,393 checks, no failure. One hour of fresh seeds: 196 histories
+  (6 full, 150 quick, 40 rare; 10,455 passes, 1.22 M checks, 5.4 M failures
+  injected, 1,041 crashes, 1,355 restarts, 174 stores moved away), 1 failing -
+  a gap of the test: it kept its record of a damaged file the code had deleted
+  (a page inside: the code could not know) and skipped the new archive that
+  took its name - 65 rows "lost in a crash"; replayed clean with the record
+  dropped when the name's inode changes.
+- The receiver (TEST build of 6d8706f): `t_restore` 3 OK; `t_stress` (12 min,
+  9 kill -9: 0 rows in both, 0 twice, every archive passes `quick_check`) OK;
+  `t_rot_live` (the loop at most 4.7 ms while rotating; 0 in both, 0 missing);
+  `t_days` OK (its sources made again - 14 parts a day, the precondition now
+  10 or more); the contract (`run_c3`) ALL OK, its grace check changed with
+  decision 2 (a raised `BRG_ARCH_MB` applies at once - `arch.grace` 0 -, a
+  lowered one has the grace, back to the applied ends it).
+- Not run: the Windows / macOS / glibc syntax checks (no MinGW / zig here; the
+  code added is standard C++ and SQLite; uWS's `res->close()` as used before
+  in the same file), a Pi, the page side.
