@@ -21695,7 +21695,10 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
             (d.bad.length ? ` · <span class="e">${d.bad.length === np ? (np === 1 ? 'not readable' : 'no part readable') : d.bad.length + ' part' + (d.bad.length === 1 ? '' : 's') + ' not readable'}</span>` : '');
           // (a file that can't be read - round 5's err and damaged: damaged in the warning style with its Delete at
           // hand; passing plainly, "try again")
-          const what = d.bad.length === np && np === 1
+          const newer = d.bad.length > 0 && bhArchNewer(d.bad[0]);
+          const what = d.bad.length === np && np === 1 && newer
+            ? `<span>${escapeHtml(d.bad[0].err || 'written by a newer version of this program: kept, not read')}</span> · kept for the newer version`
+            : d.bad.length === np && np === 1
             ? (d.bad[0].damaged === false ? `<span class="w">${escapeHtml(d.bad[0].err || 'could not be read now')}</span>`
                                          : `<span class="e">${escapeHtml(d.bad[0].err || 'not readable')}</span> <button type="button" class="bh-x bh-pbtn" data-k="${escapeHtml(d.key)}" onclick="event.stopPropagation(); bhArchPick(this.dataset.k); bhArchDelete()" aria-label="Delete the file ${escapeHtml(d.parts[0].name)}" title="Delete this file on the receiver">${icon('trash')}<span>Delete</span></button>`)
               + `${!d.ours ? ' · another store\'s' : ''}`
@@ -21820,6 +21823,14 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     if (pv.startsWith('t:')) { track = +pv.slice(2); const T = d.tracks.find(t => t.track === track); rows = T ? T.rows : rows; what = T ? ` ${(+T.mhz).toFixed(4)} MHz` : ''; }
     else if (pv.startsWith('q:')) { const q = +pv.slice(2); t0 = Math.floor(S0 + (S1 - S0) * q / 4); t1 = Math.ceil(S0 + (S1 - S0) * (q + 1) / 4); rows = Math.ceil(rows / 4); what = ` ${bhSameDay(t0, t1) ? bhTime(t0, false, false) + '–' + bhTime(t1, false, false) : bhArchSpan(t0, t1)}`; }
     const dn = bhArchDayName(d) + (pf && d.parts.length > 1 ? ' (' + pf.name + ')' : '');
+    // (over the receiver's read cap - STREAM_MAX_READ, BH_RP_MAX_READ: it reads every row of the span even to send a
+    // thinned one, at most 2 million: 413 - so such a day or part never opens whole: said before the press, its parts
+    // offered)
+    if (rows > BH_RP_MAX_READ) {
+      uiAlert({title: 'A big archived day', icon: 'doc',
+        text: [{b: dn + what}, ` holds about ${rows.toLocaleString()} rows - more than ${(BH_RP_MAX_READ / 1e6).toLocaleString()} million are not read for one replay, so it can't be opened whole. Open a part of it: one frequency or a quarter of the day (Which part), one of its files, or make a CSV of it.`]});
+      return;
+    }
     if (rows > BH_RP_MAX_ROWS * 1.1) {
       const ok = await uiConfirm({title: 'A big archived day', icon: 'doc', ok: 'Open thinned',
         text: [{b: dn + what}, ` holds about ${rows.toLocaleString()} rows - at most ${BH_RP_MAX_ROWS.toLocaleString()} open here, so it opens with every ${Math.ceil(rows / BH_RP_MAX_ROWS)}th row. For all its rows open a part: one frequency or a quarter of the day (Which part), or make a CSV of it.`]});
@@ -21867,7 +21878,16 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
       const token = storedToken();
       const resp = await fetch('bearing_archive/' + encodeURIComponent(f.name), {cache: 'no-store', headers: token ? {'X-Kraken-Token': token} : {}});
       if (!resp.ok) { uiAlert({title: 'Download failed', kind: 'error', text: [{b: f.name}, ': ' + bhArchDlWhy(resp.status, await resp.text().catch(() => ''))]}); return; }
-      const url = URL.createObjectURL(await resp.blob()), a = document.createElement('a');
+      // (round 6: the receiver may END a download while sending it - its disk became short: the connection closes
+      // before Content-Length; a failed download, never a short file saved as the whole)
+      const want = +(resp.headers.get('Content-Length') || 0);
+      let blob;
+      try { blob = await resp.blob(); } catch (e) { blob = null; }
+      if (!blob || (want > 0 && blob.size !== want)) {
+        uiAlert({title: 'Download failed', kind: 'error', text: [{b: f.name}, `: the receiver ended the download before the end of the file${blob && want ? ` (${formatBytes(blob.size)} of ${formatBytes(want)})` : ''} - nothing was saved; try again`]});
+        return;
+      }
+      const url = URL.createObjectURL(blob), a = document.createElement('a');
       a.href = url; a.download = f.name;
       document.body.appendChild(a); a.click(); a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 30000);
@@ -22014,14 +22034,16 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     // (errors first: they mean data is being lost - "the disk is full: the oldest recording was deleted, not archived")
     if (A.err) out.notes.push([bhArchLoss(A.err) ? 'e' : bhArchErrWait(A.err) ? 'w' : 'e', A.err]);   // (as the receiver says it; first)
     // (the files the receiver can't read: a damaged one in the warning style - delete or replace it -, a passing one plainly)
-    for (const b of bhArchBad()) if (!(A.err && A.err.startsWith(b.text))) out.notes.push([b.damaged ? 'e' : '', b.text]);   // (not twice: the err names the first)
+    for (const b of bhArchBad()) if (!(A.err && A.err.startsWith(b.text))) out.notes.push([b.damaged && !bhArchNewer(b) ? 'e' : '', b.text]);   // (not twice: the err names the first; a newer version's plainly)
     // (an older copy of the recording was found: said once - dismissed here or in the window)
     if (A.notice && A.notice !== bhNoticeSeen) out.notes.push(['n', A.notice]);
     if (A.last && A.last.ok === false && A.last.msg) out.notes.push(['e', (A.last.cmd ? A.last.cmd.replace(/^BRG_ARCH_/, '').toLowerCase() + ': ' : '') + A.last.msg]);
     if (A.busy) out.notes.push(['', `${A.busy === 'rotating' ? 'Archiving the oldest data' : 'Deleting old archives'}… ${Math.round(+A.pct || 0)} %`]);
     // (the grace is 10 minutes of the receiver's RUNNING time, counted across restarts: the receiver gives the time
-    // anew in every status - it moves later while the receiver is off; the limits before stay in force meanwhile)
-    if (A.grace > 0 && A.grace > bhNow()) out.notes.push(['w', `A limit changed: it applies at ${bhTime(A.grace, false, false)} (after about ${Math.max(1, Math.round((A.grace - bhNow()) / 60))} more minute${Math.round((A.grace - bhNow()) / 60) === 1 ? '' : 's'} of the receiver running) - then what is over the limits goes, the oldest first; until then the limits before stay in force`]);
+    // anew in every status - it moves later while the receiver is off. Round 6: only a change that deletes MORE has a
+    // grace - a loosening applies at once (grace 0: nothing said); meanwhile each limit in force is the looser of the
+    // old and the new, so nothing more is deleted than before)
+    if (A.grace > 0 && A.grace > bhNow()) out.notes.push(['w', `A limit was tightened: nothing more is deleted than before until ${bhTime(A.grace, false, false)} (about ${Math.max(1, Math.round((A.grace - bhNow()) / 60))} more minute${Math.max(1, Math.round((A.grace - bhNow()) / 60)) === 1 ? '' : 's'} of the receiver running) - then what is over the new limits goes, the oldest first`]);
     if (!A.mb) out.notes.push(['', 'No archives: when the recording is full, its oldest data is deleted.']);
     return out;
   }
@@ -22038,6 +22060,11 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
   function bhNoticeRender() {
     const el = $id('bh-notice');
     if (!el) return;
+    // (the receiver's notice gone: the next one shows even with the same words - round 6: it can come while it runs)
+    if (bhNoticeSeen && bhP3() && bhStatus && bhStatus.arch && !bhStatus.arch.notice) {
+      bhNoticeSeen = '';
+      try { localStorage.removeItem('kraken_bh_notice'); } catch (e) {}
+    }
     const A = bhP3() && bhStatus && bhStatus.arch, t = A && A.notice && A.notice !== bhNoticeSeen ? A.notice : '';
     el.hidden = !t;
     const h = t ? `<span>${escapeHtml(t)}</span><button type="button" class="bh-x" onclick="bhNoticeOk()" aria-label="Dismiss the notice" title="Seen - do not show it again">${icon('close')}</button>` : '';
@@ -40725,9 +40752,10 @@ function bhRecLine() {
     // never only in the popover)
     if (A && A.err) parts.push(A.err);
     else if (A) {
-      const B = bhArchBad(), nd = B.filter(x => x.damaged).length, np = B.length - nd;
+      const B = bhArchBad(), nn = B.filter(bhArchNewer).length, nd = B.filter(x => x.damaged && !bhArchNewer(x)).length, np = B.length - nd - nn;
       if (nd) parts.push(nd === 1 ? B[0].text : `${nd} archives cannot be read: delete or replace them`);
       else if (np) parts.push(np === 1 ? B[0].text : `${np} archives could not be read now`);
+      else if (nn) parts.push(nn === 1 ? B[0].text : `${nn} archives written by a newer version of this program: kept, not read`);
     }
     if (A && A.busy) parts.push(`${A.busy === 'rotating' ? 'archiving' : 'deleting'} ${Math.round(+A.pct || 0)} %`);
     parts.push(`${((S.bytes || 0) / 1e6).toFixed(1)}/${S.mb} MB`);
@@ -40747,8 +40775,8 @@ function bhRecLine() {
   if (on && drMode === 'new') on.closest('label').style.display = '';
   bhHeadParts = parts.length ? parts : [h];
   const AA = drMode === 'new' && bhStatus && bhP3() && bhStatus.arch ? bhStatus.arch : null, BB = AA && !AA.err ? bhArchBad() : [];
-  const loss = !!(AA && (bhArchLoss(AA.err) || BB.some(x => x.damaged)));
-  const wait = !loss && !!(AA && (bhArchErrWait(AA.err) || BB.length));
+  const loss = !!(AA && (bhArchLoss(AA.err) || BB.some(x => x.damaged && !bhArchNewer(x))));
+  const wait = !loss && !!(AA && (bhArchErrWait(AA.err) || BB.some(x => !bhArchNewer(x))));
   if (t.classList.contains('loss') !== loss) t.classList.toggle('loss', loss);
   if (t.classList.contains('wait') !== wait) t.classList.toggle('wait', wait);
   if (t.dataset.html !== h) { t.dataset.html = h; bhHeadFit(); }
@@ -40776,9 +40804,13 @@ function bhArchErrWait(e) {
   return !!e && !bhArchLoss(e) && /could not be read now|: the archive limits wait$|: the rotation waits$|^cannot list the archive folder now|^cannot delete the archive /.test(e);
 }
 // the files the receiver can't read (round 5 arch.bad: [{name, text, damaged}]): the damaged first
+// (round 6: an archive written by a NEWER version of this program - `newer` true, "... kept, not read" - is listed
+// with damaged true but is no damage: kept for that version, never "delete or replace it"; bhArchNewer tells it)
+function bhArchNewer(x) { return !!x && (x.newer === true || /written by a newer version of this program/.test(x.text || x.err || '')); }
 function bhArchBad() {
   const B = bhStatus && bhStatus.arch && Array.isArray(bhStatus.arch.bad) ? bhStatus.arch.bad.filter(x => x && typeof x.text === 'string') : [];
-  return B.slice().sort((x, y) => (y.damaged ? 1 : 0) - (x.damaged ? 1 : 0));
+  const rank = x => bhArchNewer(x) ? 0 : x.damaged ? 2 : 1;
+  return B.slice().sort((x, y) => rank(y) - rank(x));
 }
 function bhHeadFit() {
   const t = $id('bh-rec-t'), head = $id('bh-head');

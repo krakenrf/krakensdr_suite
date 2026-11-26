@@ -2931,14 +2931,50 @@ the "more than one transmitter?" reading of its item 5.
     are being prepared", "not enough free disk space for a copy of the
     archive"); the page's own words only when the body is empty.
   - **The grace** is 10 minutes of the receiver's RUNNING time: the receiver
-    gives `grace` anew in every status (now + the running time still due),
-    so the page says "it applies at HH:MM (after about N more minutes of the
-    receiver running) - ... until then the limits before stay in force"; the
-    time is redrawn from each status and stays true after a restart (tested:
-    stopped 60 s, the grace moved ~60 s later, the minutes left the same).
+    gives `grace` anew in every status (now + the running time still due);
+    the time is redrawn from each status and stays true after a restart
+    (tested: stopped 60 s, the grace moved ~60 s later, the minutes left the
+    same). Wording since round 6 (below).
   - **VFOs 0..15, 2 kinds x 16 questions**: the page asks only for VFOs the
     receiver lists (`decimatorInfo`, ids 0..15 - `MAX_DECIMATORS` 16) and
     keeps one question of each kind out at a time, so neither limit is met.
+- **Round 6 on the page** (bt3-store 4dc433c):
+  - **The grace only after a tightening**: `arch.grace` is 0 after a change
+    that deletes less (applied at once) - the page says nothing about
+    waiting; with a grace (a tightening, or a mixed change) it says "A limit
+    was tightened: nothing more is deleted than before until HH:MM (about N
+    more minutes of the receiver running) - then what is over the new limits
+    goes, the oldest first" - true because each limit in force meanwhile is
+    the looser of the old and the new. Tested on the receiver: 1000 -> 1500
+    MB no grace and nothing said; 1500 -> 1100 the grace and the text; back
+    to 1500 the grace ended; size up + a day limit set: a grace.
+  - **A newer version's archive** (`newer` true - also `damaged` true -,
+    "<name> written by a newer version of this program (<why>): kept, not
+    read"; `bhArchNewer`): never styled as damage and never "delete or
+    replace" - the popover note plain, the chip plain (a damaged or a passing
+    file leads it if there is one), its row in the list plain with "kept for
+    the newer version" and NO Delete at the row; the list bar's Delete stays,
+    with its ordinary confirmation. Tested with a real file (a `meta`
+    version 2) in the TEST receiver's folder.
+  - **"the recovery is incomplete (...): the rotation waits"**: a waiting
+    text (`bhArchErrWait`: the caution style), nothing lost.
+  - **The notice while running**: a dismissed notice is forgotten when the
+    receiver's `arch.notice` is empty again, so a later one with the same
+    words shows again.
+  - **A download the receiver ends** (disk pressure: the connection closed
+    before Content-Length): `bhArchDownload` reads the body, and a body that
+    breaks off or is shorter than Content-Length is a failed download -
+    "the receiver ended the download before the end of the file (x of y) -
+    nothing was saved; try again" - never saved as the whole file. A day's
+    Delete refused while a part is read ("<file> is being read by an export
+    or a download - try again when it has finished (nothing deleted)")
+    comes as `arch.last`, under the list in the receiver's words.
+  - **A day over the receiver's read cap** (`STREAM_MAX_READ` = 2,000,000
+    rows, `BH_RP_MAX_READ`): its Open says before any fetch that it "can't
+    be opened whole" and offers its parts (a frequency, a quarter, a file,
+    a CSV) - it offered "Open thinned", which the receiver refuses with 413
+    (a day of 30 copied parts, 2.29 million rows); a quarter (573,090
+    rows) opens thinned by the day's reference.
 - **One question of a kind per page and VFO** (round 4: a newer one REPLACES
   one still waiting, which gets no answer): the page never has two of a kind
   out - `BRG_HIST_Q` waits for its answer (`bhQFly`), `BRG_HIST_AT` too
