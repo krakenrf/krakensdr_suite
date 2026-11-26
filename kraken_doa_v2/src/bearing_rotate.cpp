@@ -673,6 +673,7 @@ int recover(sqlite3* db, const std::string& dir, std::string* err, std::string* 
         }
         return true;
     };
+    int older = 0;   // segments holding all of the store's rows of their range and more (an older copy put back)
     // the store's rows of a range (chunk rows, or legacy rows of a span): 0 none, 1 all in the segment, 2 others too
     auto store_vs_seg = [&](const Sg& s, int* verdict) {
         const std::string wk = s.leg > 0 ? " WHERE k IS NULL AND t >= " + S(s.t0) + " AND t <= " + S(s.t1) : " WHERE k >= " + S(s.k0) + " AND k <= " + S(s.k1);
@@ -704,6 +705,9 @@ int recover(sqlite3* db, const std::string& dir, std::string* err, std::string* 
         *verdict = 1;
         for (const auto& x : mine)
             if (!keys.count(x)) *verdict = 2;
+        // (every row of the store in it, and it holds rows the store does not: the store is an OLDER copy - rows
+        // recorded after it were archived with them - not a rotation interrupted between commit and delete)
+        if (*verdict == 1 && keys.size() > mine.size()) older++;
         return true;
     };
     int rolled = 0, counted = 0, renumbered = 0;
@@ -842,7 +846,7 @@ int recover(sqlite3* db, const std::string& dir, std::string* err, std::string* 
                  S(seq_next2) + "'); COMMIT;"))
         return -1;
     // an interrupted rotation leaves one segment the store still held; anything more is an older copy of the store
-    if (notice && (counted > 0 || rolled > 1 || k_next2 > k_next || renumbered > 0))
+    if (notice && (counted > 0 || rolled > 1 || k_next2 > k_next || renumbered > 0 || older > 0))
         *notice = "an older copy of the recording was found: " + std::to_string(rolled) + " archived part(s) it still held were removed from it, " +
                   std::to_string(counted) + " part(s) only the archives hold are kept - no row was lost";
     (void)legmax;

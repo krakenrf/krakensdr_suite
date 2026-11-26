@@ -557,7 +557,11 @@ of their own, past which their oldest files are deleted.
     file of this store now counts for every span. A damaged file put back
     while a fresh store had begun (its legacy steps / chunks unknown to it):
     its rows were never counted as left - readers skipped them for good (R1;
-    the recovery now runs when such a file comes back). Limits now whole bytes
+    the recovery now runs when such a file comes back). An older copy whose
+    rows lay in ONE archived segment together with rows recorded after it:
+    the status said nothing (B4 - one segment the store still held passed
+    for an interrupted rotation); a segment that holds every row of the
+    store's range and more now marks an older copy. Limits now whole bytes
     (0.12288 MB acted as 122,879.99 bytes: a store or folder at exactly its
     limit counted as over, P4).
 - **Properties, round 4** (2026-11-26, after the review of round 3): the
