@@ -41,6 +41,7 @@ every session needs and points here.
 | `plugin-analogtv.md` | Analog TV plugin (PAL / NTSC luma, the video display) |
 | `plugin-beacon406.md` | 406 MHz distress beacons plugin |
 | `plugin-beacon121.md` | 121.5 / 243 MHz swept-tone distress beacons plugin |
+| `plugin-morse.md` | Morse code / ARDF foxes plugin (A1A / A2A / FM MCW, a channel per carrier, the IARU codes and cycles, a talker per fox from its own marks) |
 | `plugin-inmarsat-c.md` | Inmarsat-C (STD-C) TDM / EGC plugin; survey of the other Inmarsat services |
 | `plugin-inmarsat-aero.md` | Inmarsat Classic Aero plugin (P channel at every rate, ACARS / ADS-C, C channel voice, aircraft R / T bursts; All channels in the spectrum - every channel of the tuner's 2.4 MHz at once, the VFO locked on the band) |
 | `plugin-cells.md` | LTE / 5G NR Cell Decoder plugin |

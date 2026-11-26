@@ -93,6 +93,10 @@ plugins/
 │                         (SF7-12, BW 125/250/500, Gray/interleave/Hamming/whitening/CRC), Meshtastic
 │                         (default-key AES-CTR decrypt + protobuf) and LoRaWAN (clear headers); a packet
 │                         talker per node / DevAddr, the relaying node when a mesh frame was repeated
+├── morse/                Morse code / ARDF foxes: every keyed carrier (A1A) or keyed tone (A2A, FM MCW) in a
+│                         32 kHz VFO, a channel per carrier, the speed found from the marks; ARDF codes
+│                         (MOE ... MO5, MO, S) and their cycle; a packet talker per fox / callsign from
+│                         its own marks only (each checked against the code's next element)
 ├── wildlife/             VHF wildlife collars / tags (pulsed CW) at the VFO's OWN rate (sample_rate 0:
 │                         a 2.4 MHz band survey or a narrow VFO): pulse detector + edges / carrier from
 │                         the raw samples, pulse trains (period, modes from the collar's own rate),
@@ -980,7 +984,7 @@ at KNOWN bearings:
 
 Examples: `aprs/tools/aprs_gen.py`, `ais/tools/ais_gen.py`,
 `dstar/tools/dstar_gen.py`, `nxdn/tools/nxdn_gen.py`, `ysf/tools/ysf_gen.py`, `tetra/tools/tetra_gen.py`,
-`mpt1327/tools/mpt1327_gen.py`, `ils/tools/ils_gen.py`,
+`mpt1327/tools/mpt1327_gen.py`, `ils/tools/ils_gen.py`, `morse/tools/morse_gen.py` (ARDF foxes taking turns),
 `pagers/tools/pocsag_gen.py`, `pagers/tools/flex_gen.py`, `v23_telemetry/tools/v23_gen.py`,
 `p25/tools/p25_gen.py`, `p25/tools/p25p2_gen.py` (P25 Phase 2: a site's
 TDMA channel, or one radio's inbound bursts - several radios placed by

@@ -22892,7 +22892,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
                         device: ['name', 1], path: ['info', 1], cell: ['info', 1], station: ['dist', 1], sonde: ['dist', 1],
                         site: ['name', 1], navaid: ['name', 1], radar: ['name', 1], interrogator: ['name', 1],
                         gs: ['name', 1], flarm: ['dist', 1], sar: ['heard', 1], collar: ['name', 1], node: ['dist', 1],
-                        broadcast: ['name', 1], transmitter: ['name', 1], talker: ['heard', 1]};
+                        broadcast: ['name', 1], transmitter: ['name', 1], fox: ['name', 1], talker: ['heard', 1]};
   const RDF_SORT_KEYS = {
     vfo: t => t.vfo,
     name: t => rdfShortName(t).toLowerCase(),
@@ -23207,7 +23207,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
                        radiosonde: 'sonde', tetra: 'site', mpt1327: 'site', ils: 'navaid', radar: 'radar',
                        ssr1030: 'interrogator', uat: 'aircraft', flarm: 'flarm', beacon406: 'sar', beacon121: 'sar', lora: 'node',
                        wildlife: 'collar', rds: 'broadcast', acars: 'aircraft', vdl2: 'aircraft', dab: 'transmitter',
-                       inmarsat_aero: 'aircraft'};   // its R / T bursts: tid = the ICAO address, ADS-C points under the same id
+                       inmarsat_aero: 'aircraft',   // its R / T bursts: tid = the ICAO address, ADS-C points under the same id
+                       morse: 'fox'};   // ARDF foxes (MOE ... MO5, MO, S) and CW beacons by their callsign
   // kinds that report where they are (their decoder's map points, same id):
   // Dist / Δ pos columns, the position check. Some only now and then: LoRa
   // nodes (POSITION packets), DAB transmitters (only an ensemble that sends
@@ -23216,10 +23217,10 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
   // what one of their packets is called
   const RDF_PK_UNIT = {beacon: 'pulse pair', device: 'transmission', site: 'slot', sonde: 'frame', navaid: 'block', radar: 'pulse',
                        interrogator: 'interrogation', gs: 'frame', sar: 'burst', node: 'frame', collar: 'pulse',
-                       broadcast: 'group', transmitter: 'null symbol'};
+                       broadcast: 'group', transmitter: 'null symbol', fox: 'mark'};
   // how a kind is named in "Every ...", counts and the position check
   const RDF_KIND_WORD = {flarm: 'aircraft', gs: 'ground station', sar: 'distress beacon', broadcast: 'broadcast station',
-                         tone: 'analog transmitter', transmitter: 'DAB transmitter'};
+                         tone: 'analog transmitter', transmitter: 'DAB transmitter', fox: 'Morse transmitter'};
   function rdfKind(t) {
     // a plugin's spatial talker: a mobile network cell (cells plugin, by
     // its physical cell ID) or a path of a TV signal (dtv plugin with path
@@ -23265,7 +23266,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
       return icon(/^(MDC|FleetSync) /.test(t.tid) ? 'id' : /^(DTMF|ZVEI|DZVEI|CCIR|EEA|EIA|NATEL|MODAT) /.test(t.tid) ? 'hash' : 'bell', 't');
     const n = {ship: 'ship', aircraft: 'plane', beacon: 'antenna', device: 'pager', path: 'signal', cell: 'phone', station: 'radio',
                sonde: 'balloon', site: 'tower', navaid: 'bearing', radar: 'radar', gs: 'tower', tone: 'bell', sar: 'sos', node: 'signal',
-               collar: 'paw', broadcast: 'mic', transmitter: 'tower'}[k];
+               collar: 'paw', broadcast: 'mic', transmitter: 'tower', fox: 'target'}[k];
     return n ? icon(n, 't') : '';
   }
   function rdfKinds(ts) {   // one word for a list of talkers: the common kind, else 'talker'
@@ -23388,6 +23389,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
                     node: ['Node', 'Name · packet', 'Frames'],
                     broadcast: ['Station (PI)', 'Call sign · PS · MHz', 'Groups'],
                     transmitter: ['TII', 'Ensemble', 'Nulls'],
+                    fox: ['ID', 'Fox · callsign', 'Marks'],
                     talker: ['ID', 'Info', 'Tx']};
       const head = heads[kinds] || heads.talker;
       // position columns while a listed talker has a reported position (its
