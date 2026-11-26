@@ -1253,6 +1253,7 @@ std::vector<arch::FileInfo> store_files(const std::string& store, std::vector<ar
     if (passing) *passing = false;
     bool comp = true;
     auto all = arch::list_files(&comp);
+    const bool norec = !(arch::rec_copy().loaded && arch::rec_copy().store == store);   // (no record of it: as before round 8)
     // (this store's newest file - the only one a rotation appends to - may hold more than its last known span: its
     // rows since are known to none but the file itself)
     int64_t newest = -1;
@@ -1262,7 +1263,7 @@ std::vector<arch::FileInfo> store_files(const std::string& store, std::vector<ar
         // (a file of this store - or one never read here - that can't be read NOW, not damage: the oldest first
         // can't be told this pass; it is damage after DAMAGED_PASSES passes, then the rest go on without it)
         // (round 8: a file the record does not name stops nothing - the limits never take it)
-        if (passing && !f.ok && !f.damaged && (!f.known || (f.store == store && f.recorded))) *passing = true;
+        if (passing && !f.ok && !f.damaged && (!f.known || (f.store == store && (f.recorded || norec)))) *passing = true;
         if (!f.ok && !f.known && !f.damaged) {
             // a file never read here that fails with a PASSING error (busy, an I/O error): it may be one of this
             // store's (its last known state lost with a crash before it was kept) - its span unknown, a reader of
@@ -1279,7 +1280,7 @@ std::vector<arch::FileInfo> store_files(const std::string& store, std::vector<ar
         if (store.empty() || f.store != store) continue;
         if (f.ok) {
             v.push_back(std::move(f));
-        } else if (f.known && f.recorded && missing) {   // (round 8: what an unrecorded one held that matters is the record's)
+        } else if (f.known && (f.recorded || norec) && missing) {   // (round 8: what an unrecorded one held that matters is the record's)
             if (f.seq == newest) {
                 f.t0 = -(int64_t{1} << 40);
                 f.t1 = int64_t{1} << 40;
