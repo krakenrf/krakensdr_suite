@@ -440,6 +440,11 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .bh-head.tight .bh-xl {display:none}
 .bh-rec-t {overflow:hidden;text-overflow:ellipsis;min-width:0}
 .bh-rec-t.loss {color:var(--bad-t);font-weight:600}
+.bh-rec-t.wait {color:var(--warn-t)}
+.bh-notice {display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--t1);background:var(--s2);border:1px solid var(--l2);border-radius:5px;padding:3px 6px;margin:2px 0}
+.bh-notice[hidden] {display:none}
+.bh-notice span {flex:1;min-width:0}
+#dr-a-note .n {display:flex;align-items:center;gap:6px}
 .bh-xpct {font-variant-numeric:tabular-nums}
 .bh-selrow {flex-wrap:nowrap;min-width:0}
 .bh-selrow .btn {flex:none;white-space:nowrap;display:inline-flex;align-items:center;gap:4px}
@@ -4304,6 +4309,8 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
           <!-- Bearing history (bearing_history.cpp; script block "BEARING HISTORY"; the rail's
                Bearings): the live bearing waterfall + the long-term bearing histogram -->
           <div class="info-body" id="info-body-brg" style="display:none">
+            <!-- the receiver's notice (arch.notice, round 5: an older copy of the recording was found ...), once, until dismissed -->
+            <div class="bh-notice" id="bh-notice" role="status" hidden></div>
             <!-- File mode with no file shown (bhLayout): where a log comes from - this receiver's files
                  (doa_recordings/: exports, Start / Stop sessions; Open / Download / Delete) and this computer
                  (Open, a drop) -->
@@ -21636,7 +21643,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
   function bhArchDays() {
     const files = (bhArch && bhArch.files) || [], out = [];
     const trk = P => { const tr = new Map(); for (const f of P) for (const t of f.tracks || []) { const o = tr.get(t.track) || {track: t.track, mhz: t.mhz, rows: 0}; o.rows += t.rows | 0; tr.set(t.track, o); } return [...tr.values()]; };
-    const one = f => ({key: f.name, ref: null, day: f.day || '', ours: f.ours !== false, parts: [f], t0: f.t0 || 0, t1: f.t1 || 0, rows: f.rows | 0,
+    // (a file that can't be read has no store known: ours / not ours is not said of it)
+    const one = f => ({key: f.name, ref: null, day: f.day || '', ours: f.ours !== false || (f.ok === false && !f.store), parts: [f], t0: f.t0 || 0, t1: f.t1 || 0, rows: f.rows | 0,
                        bytes: f.bytes || 0, open: !!f.open, bad: f.ok === false ? [f] : [], tracks: trk([f])});
     if (bhArch && Array.isArray(bhArch.days)) {
       const inDay = new Set();
@@ -21664,7 +21672,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
                              : `${bhLocDate(t0, false)} ${bhTime(t0, false, false)} – ${bhLocDate(t1, false)} ${bhTime(t1, false, false)}`;
   }
   function bhArchUtcDay(d) { return (d.day || (d.parts[0] ? d.parts[0].name.slice(0, 10) : '')) + ' UTC'; }
-  function bhArchDayName(d) { return bhArchSpan(d.t0, d.t1) || bhArchUtcDay(d); }
+  // (a file in no day - junk, a file that can't be read with no day known: its name)
+  function bhArchDayName(d) { return bhArchSpan(d.t0, d.t1) || (!d.day && d.parts.length === 1 ? d.parts[0].name : bhArchUtcDay(d)); }
   function bhArchRefresh() { bhArchAsked = null; bhArchAsk(true); }
   function bhArchRender() {
     const box = $id('bh-farch');
@@ -21680,10 +21689,16 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
       : D.map(d => {
           const sel = d.key === bhArchSel, np = d.nparts || d.parts.length;   // (the receiver's count of parts)
           const fr = d.tracks.map(t => (+t.mhz).toFixed(4)).join(', ');
+          const refusedDay = np > 1 && d.bad.length > 0 && d.bad.length < np;
           const state = (d.open ? ' · <span class="w">being added to</span>' : '') + (!d.ours ? ' · another store\'s' : '') +
+            (refusedDay ? ' · <span class="w">the day can\'t be opened or deleted whole: open its readable parts one by one</span>' : '') +
             (d.bad.length ? ` · <span class="e">${d.bad.length === np ? (np === 1 ? 'not readable' : 'no part readable') : d.bad.length + ' part' + (d.bad.length === 1 ? '' : 's') + ' not readable'}</span>` : '');
+          // (a file that can't be read - round 5's err and damaged: damaged in the warning style with its Delete at
+          // hand; passing plainly, "try again")
           const what = d.bad.length === np && np === 1
-            ? `<span class="e">${escapeHtml(d.bad[0].err || 'not readable')}</span>${!d.ours ? ' · another store\'s' : ''}`
+            ? (d.bad[0].damaged === false ? `<span class="w">${escapeHtml(d.bad[0].err || 'could not be read now')}</span>`
+                                         : `<span class="e">${escapeHtml(d.bad[0].err || 'not readable')}</span> <button type="button" class="bh-x bh-pbtn" data-k="${escapeHtml(d.key)}" onclick="event.stopPropagation(); bhArchPick(this.dataset.k); bhArchDelete()" aria-label="Delete the file ${escapeHtml(d.parts[0].name)}" title="Delete this file on the receiver">${icon('trash')}<span>Delete</span></button>`)
+              + `${!d.ours ? ' · another store\'s' : ''}`
             : `${escapeHtml(bhArchUtcDay(d))} · ${d.rows.toLocaleString()} rows · ${escapeHtml(fr || '—')} MHz${np > 1 ? ` · ${np} parts` : ''}${state}`;
           // (each day readable at a glance: the day, its hours, the size; then rows, frequencies, parts, its state)
           const hrs = '';
@@ -21714,7 +21729,10 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     if (part.dataset.html !== ph) { const was = part.value; part.dataset.html = ph; part.innerHTML = ph; if ([...part.options].some(o => o.value === was)) part.value = was; }
     const one = d && d.parts.length === 1 ? d.parts[0] : null, allBad = !!d && d.bad.length === d.parts.length;
     const busyW = !!(d && d.open && A.busy === 'rotating');
-    $id('bh-a-open').disabled = !d || allBad;
+    // (a day with a part that can't be read: the receiver refuses its Open and Delete - "a part of the day can't be read:
+    // ..."; its readable parts open one by one)
+    const someBad = !!d && d.parts.length > 1 && d.bad.length > 0;
+    $id('bh-a-open').disabled = !d || allBad || (someBad && !(bhArchPart && d.parts.some(f => f.name === bhArchPart && f.ok !== false)));
     const dl = $id('bh-a-dl'), pf = d && bhArchPart && d.parts.find(f => f.name === bhArchPart);
     dl.disabled = !d || (!one && !pf);
     const dlt = !d || one || pf ? 'Save the archive file (.bha) on this computer' + (pf ? ' - the part selected, ' + pf.name : '') + ': an SQLite file of compressed blocks - tools/bh_archive.py (in kraken_doa_v2) turns it into a CSV / SQLite DoA log without this program. Or make a legacy file of it here (CSV)'
@@ -21833,8 +21851,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     return status === 401 ? 'the receiver wants its access token (Settings: API token)' :
            status === 403 ? 'refused by the receiver' + (t ? ' (' + t + ')' : '') :
            status === 404 ? 'it is not on the receiver any more (deleted meanwhile)' :
-           status === 503 ? 'the receiver is preparing other archive downloads - try again in a moment' + (t ? ' (' + t + ')' : '') :
-           status === 507 ? 'the receiver has no room for the copy a download needs' + (t ? ' (' + t + ')' : '') :
+           status === 503 ? (t || 'the receiver is busy with other archive downloads - try again in a moment') :
+           status === 507 ? (t || 'the receiver has no room for the copy a download needs') :
            status === 500 ? (t || 'the receiver could not copy the archive') :
            (t || 'HTTP ' + status);
   }
@@ -21994,12 +22012,36 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     const day = t => t > 0 ? new Date((t - bhClockOff) * 1000).toLocaleDateString(undefined, {day: 'numeric', month: 'short', year: 'numeric'}) : '';
     out.held = !A.mb ? 'off' : `${drMb(A.bytes || 0)} of ${A.mb} MB · ${(A.files | 0)} file${A.files === 1 ? '' : 's'}` + (A.oldest > 0 ? ' · since ' + day(A.oldest) : '');
     // (errors first: they mean data is being lost - "the disk is full: the oldest recording was deleted, not archived")
-    if (A.err) out.notes.push(['e', A.err]);   // (as the receiver says it; first - bhArchLoss: data is being lost)
+    if (A.err) out.notes.push([bhArchLoss(A.err) ? 'e' : bhArchErrWait(A.err) ? 'w' : 'e', A.err]);   // (as the receiver says it; first)
+    // (the files the receiver can't read: a damaged one in the warning style - delete or replace it -, a passing one plainly)
+    for (const b of bhArchBad()) if (!(A.err && A.err.startsWith(b.text))) out.notes.push([b.damaged ? 'e' : '', b.text]);   // (not twice: the err names the first)
+    // (an older copy of the recording was found: said once - dismissed here or in the window)
+    if (A.notice && A.notice !== bhNoticeSeen) out.notes.push(['n', A.notice]);
     if (A.last && A.last.ok === false && A.last.msg) out.notes.push(['e', (A.last.cmd ? A.last.cmd.replace(/^BRG_ARCH_/, '').toLowerCase() + ': ' : '') + A.last.msg]);
     if (A.busy) out.notes.push(['', `${A.busy === 'rotating' ? 'Archiving the oldest data' : 'Deleting old archives'}… ${Math.round(+A.pct || 0)} %`]);
-    if (A.grace > 0 && A.grace > bhNow()) out.notes.push(['w', `A limit changed: nothing is deleted before ${bhTime(A.grace, false, false)} - then what is over the limits goes (the oldest first)`]);
+    // (the grace is 10 minutes of the receiver's RUNNING time, counted across restarts: the receiver gives the time
+    // anew in every status - it moves later while the receiver is off; the limits before stay in force meanwhile)
+    if (A.grace > 0 && A.grace > bhNow()) out.notes.push(['w', `A limit changed: it applies at ${bhTime(A.grace, false, false)} (after about ${Math.max(1, Math.round((A.grace - bhNow()) / 60))} more minute${Math.round((A.grace - bhNow()) / 60) === 1 ? '' : 's'} of the receiver running) - then what is over the limits goes, the oldest first; until then the limits before stay in force`]);
     if (!A.mb) out.notes.push(['', 'No archives: when the recording is full, its oldest data is deleted.']);
     return out;
+  }
+  // the receiver's notice (arch.notice: an older copy of the recording was found ...): once, in the popover and as a
+  // line in the window, until dismissed (remembered by its text in this browser)
+  let bhNoticeSeen = (() => { try { return localStorage.getItem('kraken_bh_notice') || ''; } catch (e) { return ''; } })();
+  function bhNoticeOk() {
+    const A = bhStatus && bhStatus.arch;
+    bhNoticeSeen = (A && A.notice) || '';
+    try { localStorage.setItem('kraken_bh_notice', bhNoticeSeen); } catch (e) {}
+    drArchRender(true);
+    bhNoticeRender();
+  }
+  function bhNoticeRender() {
+    const el = $id('bh-notice');
+    if (!el) return;
+    const A = bhP3() && bhStatus && bhStatus.arch, t = A && A.notice && A.notice !== bhNoticeSeen ? A.notice : '';
+    el.hidden = !t;
+    const h = t ? `<span>${escapeHtml(t)}</span><button type="button" class="bh-x" onclick="bhNoticeOk()" aria-label="Dismiss the notice" title="Seen - do not show it again">${icon('close')}</button>` : '';
+    if (el.dataset.html !== h) { el.dataset.html = h; el.innerHTML = h; }
   }
   function drArchRender(force) {
     const box = $id('dr-arch');
@@ -22009,7 +22051,10 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     if (!A) return;
     const T = drArchText(A), set = (id, h) => { const e = $id(id); if (e && e.dataset.html !== h) { e.dataset.html = h; e.innerHTML = h; } };
     set('dr-a-held', escapeHtml(T.held));
-    set('dr-a-note', T.notes.map(([c, t]) => `<div${c ? ` class="${c}"` : ''}>${c === 'e' ? icon('warn') + ' ' : ''}${escapeHtml(t)}</div>`).join(''));
+    set('dr-a-note', T.notes.map(([c, t]) => c === 'n'
+      ? `<div class="n">${escapeHtml(t)} <button type="button" class="bh-x" onclick="bhNoticeOk()" aria-label="Dismiss" title="Seen - do not show it again">${icon('close')}</button></div>`
+      : `<div${c ? ` class="${c}"` : ''}>${c === 'e' ? icon('warn') + ' ' : ''}${escapeHtml(t)}</div>`).join(''));
+    bhNoticeRender();
     for (const [id, v] of [['dr-a-mb', A.mb], ['dr-a-days', A.days]]) {
       const e = $id(id);
       if (e && (force || document.activeElement !== e) && +e.value !== +v) e.value = v;
@@ -40675,8 +40720,15 @@ function bhRecLine() {
     // stored figure; the state's word on the switch never does: bhHeadFit)
     const A = bhP3() && S.arch ? S.arch : null;
     parts = [];
-    // (an archive error first - the receiver's own words; those that mean data is being lost in the warning style)
+    // (an archive error first - the receiver's own words; those that mean data is being lost in the warning style,
+    // those that wait in the caution style; with no error, files that can't be read as a count - a damaged one is
+    // never only in the popover)
     if (A && A.err) parts.push(A.err);
+    else if (A) {
+      const B = bhArchBad(), nd = B.filter(x => x.damaged).length, np = B.length - nd;
+      if (nd) parts.push(nd === 1 ? B[0].text : `${nd} archives cannot be read: delete or replace them`);
+      else if (np) parts.push(np === 1 ? B[0].text : `${np} archives could not be read now`);
+    }
     if (A && A.busy) parts.push(`${A.busy === 'rotating' ? 'archiving' : 'deleting'} ${Math.round(+A.pct || 0)} %`);
     parts.push(`${((S.bytes || 0) / 1e6).toFixed(1)}/${S.mb} MB`);
     if (A && A.mb && A.files > 0) parts.push(`archives ${((A.bytes || 0) / 1e6).toFixed(0)}/${A.mb} MB`);
@@ -40694,8 +40746,11 @@ function bhRecLine() {
   }
   if (on && drMode === 'new') on.closest('label').style.display = '';
   bhHeadParts = parts.length ? parts : [h];
-  const loss = !!(drMode === 'new' && bhStatus && bhP3() && bhStatus.arch && bhArchLoss(bhStatus.arch.err));
+  const AA = drMode === 'new' && bhStatus && bhP3() && bhStatus.arch ? bhStatus.arch : null, BB = AA && !AA.err ? bhArchBad() : [];
+  const loss = !!(AA && (bhArchLoss(AA.err) || BB.some(x => x.damaged)));
+  const wait = !loss && !!(AA && (bhArchErrWait(AA.err) || BB.length));
   if (t.classList.contains('loss') !== loss) t.classList.toggle('loss', loss);
+  if (t.classList.contains('wait') !== wait) t.classList.toggle('wait', wait);
   if (t.dataset.html !== h) { t.dataset.html = h; bhHeadFit(); }
   const box = $id('bh-rec');
   if (box && tipText(box) !== tip) box.title = tip;
@@ -40709,9 +40764,21 @@ function bhRecLine() {
 // part is shortened - the whole in the chip's tip either way. Again on every change of the line's width
 let bhHeadParts = [];
 // an archive error that means recorded data is being lost (round 4's texts: the oldest recording deleted, not
-// archived; the store or an archive that can't be read; archives that can't be repaired)
+// archived; the store that can't be read; archives that can't be repaired; an older receiver's "an archive could not
+// be read"; round 5: a file that can't be read for good - "<name> cannot be read (<why>): delete or replace it")
 function bhArchLoss(e) {
-  return !!e && /deleted, not archived|^cannot read the store|^an archive could not be read|^cannot repair the archives/.test(e);
+  return !!e && /deleted, not archived|^cannot read the store|^an archive could not be read(?! now)|^cannot repair the archives|cannot be read \(.*\): delete or replace it/.test(e);
+}
+// an archive error that is WAITING - nothing lost yet, something to look at (round 5: "an archive could not be read
+// now: the archive limits wait" / "...: the rotation waits", "cannot delete the archive <name>: the archive limits
+// wait", "cannot list the archive folder now: ...", a file "could not be read now (<why>): try again")
+function bhArchErrWait(e) {
+  return !!e && !bhArchLoss(e) && /could not be read now|: the archive limits wait$|: the rotation waits$|^cannot list the archive folder now|^cannot delete the archive /.test(e);
+}
+// the files the receiver can't read (round 5 arch.bad: [{name, text, damaged}]): the damaged first
+function bhArchBad() {
+  const B = bhStatus && bhStatus.arch && Array.isArray(bhStatus.arch.bad) ? bhStatus.arch.bad.filter(x => x && typeof x.text === 'string') : [];
+  return B.slice().sort((x, y) => (y.damaged ? 1 : 0) - (x.damaged ? 1 : 0));
 }
 function bhHeadFit() {
   const t = $id('bh-rec-t'), head = $id('bh-head');

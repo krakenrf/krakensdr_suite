@@ -2770,12 +2770,60 @@ the "more than one transmitter?" reading of its item 5.
   not be read ...", "cannot repair the archives ...") in the chip's warning
   style (`.loss`); a refusal of this page's archive command (`arch.last`,
   e.g. BRG_ARCH_DELETE "busy: try again") under the list; the download's
-  answers in words (`bhArchDlWhy`: 503 "the receiver is preparing other
-  archive downloads - try again in a moment", 507 "no room for the copy a
-  download needs", 404 "not on the receiver any more", 500 the receiver's
-  text); the histogram's flag 2 "some of it could not be read (an archive,
+  answers in words (`bhArchDlWhy`: 503 / 507 / 500 the receiver's text -
+  round 5 -, the page's own words only for an empty body; 404 "not on the
+  receiver any more"); the histogram's flag 2 "some of it could not be read (an archive,
   or the store's state): its rows are missing"; export 500 texts as they
   come.
+- **Round 5 on the page** (bt3-store 56f3c7e): every text below is the
+  receiver's, shown as it comes (escaped).
+  - **Loss or waiting.** `bhArchLoss` (the warning style: `.loss` on the
+    chip, `e` with the warning icon in the popover) = data is being lost or
+    a file is lost until someone acts: "... deleted, not archived", "cannot
+    read the store...", "cannot repair the archives ...", "<name> cannot be
+    read (<why>): delete or replace it" (+ " (and N more)"), and an older
+    receiver's "an archive could not be read: ..." (without "now": it waited
+    for ever). `bhArchErrWait` (the caution style: `.wait`, `--warn-t`;
+    `w` in the popover, no icon) = nothing lost, the receiver waits and
+    tries again by itself: "an archive could not be read now: the archive
+    limits wait", "an archive could not be read now: the rotation waits",
+    "cannot delete the archive <name>: the archive limits wait", "cannot
+    list the archive folder now: <...>", and a file's "could not be read now
+    (<why>): try again". Any other `arch.err` (e.g. "cannot write the
+    archive: <why>": the rows stay in the store) keeps the plain error style.
+  - **`arch.bad`**: each file in the popover's notes (damaged first: the
+    warning style; passing: plain); with no `arch.err`, the chip carries them
+    too - one damaged file by its text, more as "N archives cannot be read:
+    delete or replace them" in the warning style (a damaged file is never
+    only behind the popover), passing ones in the caution style. A note that
+    the `arch.err` already names is not said twice.
+  - **The list**: a file's `err` at its row - damaged in the warning style
+    with its own Delete button at the row (the file's name in the dialog,
+    `BRG_ARCH_DELETE:<name>`), passing plainly in the caution colour, no
+    button. A file in no day (`dayref` "": junk, a copy) is its own row under
+    the days, named by its file name. A day with a part that can't be read
+    says "the day can't be opened or deleted whole: open its readable parts
+    one by one" at its row; the day's Open is disabled unless a readable part
+    is picked, each readable part keeps its own Open / Download; the
+    receiver's refusal ("a part of the day can't be read: ...") comes as
+    `arch.last` under the list, as before.
+  - **`arch.notice`**: a line at the top of the Bearings window
+    (`#bh-notice`, `role=status`, not an error) and a note in the popover,
+    both with a close button; dismissed, that text is not shown again in this
+    browser (`localStorage` `kraken_bh_notice`; a new notice shows).
+  - **Downloads**: 503 and 507 show the receiver's text as it is ("busy: the
+    archive was being changed - try again", "busy: other archive downloads
+    are being prepared", "not enough free disk space for a copy of the
+    archive"); the page's own words only when the body is empty.
+  - **The grace** is 10 minutes of the receiver's RUNNING time: the receiver
+    gives `grace` anew in every status (now + the running time still due),
+    so the page says "it applies at HH:MM (after about N more minutes of the
+    receiver running) - ... until then the limits before stay in force"; the
+    time is redrawn from each status and stays true after a restart (tested:
+    stopped 60 s, the grace moved ~60 s later, the minutes left the same).
+  - **VFOs 0..15, 2 kinds x 16 questions**: the page asks only for VFOs the
+    receiver lists (`decimatorInfo`, ids 0..15 - `MAX_DECIMATORS` 16) and
+    keeps one question of each kind out at a time, so neither limit is met.
 - **One question of a kind per page and VFO** (round 4: a newer one REPLACES
   one still waiting, which gets no answer): the page never has two of a kind
   out - `BRG_HIST_Q` waits for its answer (`bhQFly`), `BRG_HIST_AT` too
