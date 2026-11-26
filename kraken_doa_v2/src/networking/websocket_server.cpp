@@ -1247,8 +1247,8 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
                 res->writeStatus("404 Not Found")->end("No such archive");
                 return;
             }
-            // a copy made on the archive thread (never of a file in the middle of an
-            // append: the newest file is being written to), sent and removed
+            // a copy made on the copy thread (SQLite's backup: never of a file in the
+            // middle of a write - bhist::arch_snapshot), sent and removed
             auto aborted = std::make_shared<std::atomic<bool>>(false);
             res->onAborted([aborted]() { *aborted = true; });
             const bool ok = bhist::arch_snapshot(name, [res, aborted, name](int code, const std::string& p) {

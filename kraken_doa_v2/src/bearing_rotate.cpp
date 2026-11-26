@@ -362,7 +362,9 @@ bool next_unit(sqlite3* db, double used, double target, int64_t now_s, double ma
     u->hi = cs[0].hi;
     u->est = cs[0].bytes * f;
     size_t j = 1;
-    while (j < p0 && cs[j].day == u->day && u->est < excess && u->est < max_bytes && !(cs[j - 1].k <= rbk && cs[j].k > rbk)) {
+    // (and a unit's chunks are consecutive numbers: a segment k0..k1 holds every chunk of its range - a gap (numbers
+    // only the archives hold, k_extra) ends it; else a store put back again could not tell a copy from other rows)
+    while (j < p0 && cs[j].day == u->day && u->est < excess && u->est < max_bytes && !(cs[j - 1].k <= rbk && cs[j].k > rbk) && cs[j].k == cs[j - 1].k + 1) {
         u->lo = std::min(u->lo, cs[j].lo);
         u->hi = std::max(u->hi, cs[j].hi);
         u->est += cs[j].bytes * f;
@@ -710,6 +712,21 @@ int recover(sqlite3* db, const std::string& dir, std::string* err, std::string* 
         sqlite3_exec(db, "ROLLBACK", nullptr, nullptr, nullptr);
         return false;
     };
+    std::vector<Sg> conflicts;
+    // a chunk segment the store holds every row of (an interrupted rotation, an older copy's chunks archived since):
+    // the store's copies go; one it holds none of: counted as left (k_extra)
+    auto settle = [&](const Sg& s, int verdict) {
+        const std::string w = " WHERE k >= " + S(s.k0) + " AND k <= " + S(s.k1);
+        if (verdict == 1) {
+            if (!exec_or("BEGIN IMMEDIATE; DELETE FROM secs" + w + "; DELETE FROM mins" + w + "; DELETE FROM recs" + w + "; DELETE FROM chunks" + w + "; COMMIT;")) return false;
+            rolled++;
+        } else {
+            counted++;
+        }
+        st.k_extra.push_back({s.k0, s.k1});
+        n++;
+        return true;
+    };
     for (const auto& s : segs) {
         // (each range checked against the store: a copy goes, other rows stay)
         if (s.leg > 0) {
@@ -734,13 +751,21 @@ int recover(sqlite3* db, const std::string& dir, std::string* err, std::string* 
             continue;
         }
         if (st.left(s.k1)) continue;
-        const std::string w = " WHERE k >= " + S(s.k0) + " AND k <= " + S(s.k1);
         int verdict = 0;
         if (!store_vs_seg(s, &verdict)) return -1;
         if (verdict == 2) {
-            // the store's chunks of these numbers hold rows the archive's segment does not: not a copy - chunk numbers
-            // of two stores (one moved away while another archived). The store's chunks from here on move after every
-            // archived one (their order kept); the segment counts as left
+            conflicts.push_back(s);   // (judged when every proven copy is gone - below)
+            continue;
+        }
+        if (!settle(s, verdict)) return -1;
+    }
+    // the segments whose range held other rows of the store too, judged again now that every proven copy is gone:
+    // still other rows - chunk numbers of two stores (one moved away while another archived): the store's chunks from
+    // there on move after every archived one (their order kept), the segment counts as left
+    for (const auto& s : conflicts) {
+        int verdict = 0;
+        if (!store_vs_seg(s, &verdict)) return -1;
+        if (verdict == 2) {
             bool e2 = false;
             const int64_t kmax_store = scalar(db, "SELECT MAX(k) FROM chunks", 0, &e2);
             if (e2) {
@@ -764,17 +789,7 @@ int recover(sqlite3* db, const std::string& dir, std::string* err, std::string* 
             n++;
             continue;
         }
-        const int64_t held = verdict == 1 ? 1 : 0;
-        if (held > 0) {
-            // the store still holds them: an interrupted rotation (or an older copy's chunks archived since) - the
-            // store's copies go
-            if (!exec_or("BEGIN IMMEDIATE; DELETE FROM secs" + w + "; DELETE FROM mins" + w + "; DELETE FROM recs" + w + "; DELETE FROM chunks" + w + "; COMMIT;")) return -1;
-            rolled++;
-        } else {
-            counted++;
-        }
-        st.k_extra.push_back({s.k0, s.k1});
-        n++;
+        if (!settle(s, verdict)) return -1;
     }
     // k_done: every chunk up to it is out of the store; the ranges above it the archives hold, counted as left
     bool e = false;
@@ -821,7 +836,13 @@ std::vector<arch::FileInfo> store_files(const std::string& store, std::vector<ar
     if (missing) missing->clear();
     if (passing) *passing = false;
     bool comp = true;
-    for (auto& f : arch::list_files(&comp)) {
+    auto all = arch::list_files(&comp);
+    // (this store's newest file - the only one a rotation appends to - may hold more than its last known span: its
+    // rows since are known to none but the file itself)
+    int64_t newest = -1;
+    for (const auto& f : all)
+        if ((f.ok || f.known) && f.store == store) newest = std::max(newest, f.seq);
+    for (auto& f : all) {
         // (a file of this store - or one never read here - that can't be read NOW, not damage: the oldest first
         // can't be told this pass; it is damage after DAMAGED_PASSES passes, then the rest go on without it)
         if (passing && !f.ok && !f.damaged && (!f.known || f.store == store)) *passing = true;
@@ -838,8 +859,15 @@ std::vector<arch::FileInfo> store_files(const std::string& store, std::vector<ar
             continue;
         }
         if (store.empty() || f.store != store) continue;
-        if (f.ok) v.push_back(std::move(f));
-        else if (f.known && missing) missing->push_back(std::move(f));
+        if (f.ok) {
+            v.push_back(std::move(f));
+        } else if (f.known && missing) {
+            if (f.seq == newest) {
+                f.t0 = -(int64_t{1} << 40);
+                f.t1 = int64_t{1} << 40;
+            }
+            missing->push_back(std::move(f));
+        }
     }
     if (complete) *complete = comp;
     return v;

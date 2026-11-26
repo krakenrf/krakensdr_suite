@@ -121,7 +121,8 @@ bool archive_unit(sqlite3* db, const std::string& dir, const State& st, const Un
 // this store's readable archive files, seq order (the only ones the limits and the disk delete; a file that
 // can't be read, this store's or not, is never deleted automatically and its bytes don't count against the
 // limits - as another store's files). *missing: this store's files known from before that can't be read now
-// (a reader of a span they overlap says its rows may be missing), and files never read here that fail with a
+// (a reader of a span they overlap says its rows may be missing - the newest of them, the one appended to, every
+// span: its last known span may be short of what it holds), and files never read here that fail with a
 // passing error (every span: they may be this store's) - damage SQLite found in a file never read here (junk)
 // is needed by no span; *complete false: the folder could not be listed to its end (a reader: try again; the
 // retention: not now); *passing: a file of this store (or never read here) can't be read NOW - a passing

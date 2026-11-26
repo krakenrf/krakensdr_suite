@@ -442,7 +442,9 @@ of their own, past which their oldest files are deleted.
     known state (name, seq, store, day, span, newest chunk) is kept in the
     store's meta (`arch_known`) across starts: a file of this store that was
     readable and is not now makes only the readers of spans that overlap its
-    last known span fail or flag (the export: 500 naming it, "try again" for a
+    last known span fail or flag - this store's newest file, the one a
+    rotation appends to, every reader: its rows since it was last read are
+    known to none but itself (the export: 500 naming it, "try again" for a
     passing error, "delete or replace it" for damage); a file never read here
     that SQLite finds damaged - junk, another program's file, an empty file,
     whatever its name - is needed by no span and is no part of any day; one
@@ -532,7 +534,21 @@ of their own, past which their oldest files are deleted.
     value kept with 3 is read as the same limits); a rotation that published
     a changed archive list between its units did not tell the pages (the
     pass's own publish at its end then saw no change - `t/t_rescan.sh`, a
-    file added by hand: no list until a page asked).
+    file added by hand: no list until a page asked). Found by the time-bounded
+    long run on 5af55f4: an older copy put back a SECOND time - after the
+    first, the rotation archived the copy's chunks 623-625 and 634 as ONE
+    segment 623-634 around numbers only the archives held (626-633); the
+    recovery took that range for a collision and renumbered the store's
+    chunks from 623 on, the copies of 626-633 and later with them: 873 rows
+    in the store and an archive, then twice in the archives (P1, B2). A unit
+    is now of consecutive chunk numbers only (a segment holds every chunk of
+    its range), and a collision is judged after every proven copy is gone.
+    This store's newest file failing (a `stat`) while its last known span was
+    from before its rows came (listed between its creation and its first
+    segment's commit): an export skipped it (R2, rows left out) - the newest
+    file of this store now counts for every span. Limits now whole bytes
+    (0.12288 MB acted as 122,879.99 bytes: a store or folder at exactly its
+    limit counted as over, P4).
 - **Properties, round 4** (2026-11-26, after the review of round 3): the
   randomized test drives the RECEIVER'S OWN code now (`t/fz/bh_fuzz.cpp` in
   the job's scratch includes `bearing_history.cpp`: the worker's `take` /

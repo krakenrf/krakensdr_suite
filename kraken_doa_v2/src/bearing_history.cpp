@@ -3190,8 +3190,10 @@ rot::Result arch_pass(sqlite3* ro, const std::string& dir, const std::function<b
         double mb = g_mb.load(), amb = g_arch_mb.load();
         int days = g_arch_days.load();
         if (std::sscanf(in_force.c_str(), "%lf,%lf,%d", &mb, &amb, &days) != 3) mb = g_mb.load(), amb = g_arch_mb.load(), days = g_arch_days.load();
-        p.live_limit = mb * 1e6;
-        p.arch_limit = amb * 1e6;
+        // (whole bytes: 0.12288 MB is 122880 bytes, not 122879.99999 - a store or a folder at exactly the limit is
+        // within it)
+        p.live_limit = static_cast<double>(std::llround(mb * 1e6));
+        p.arch_limit = static_cast<double>(std::llround(amb * 1e6));
         p.arch_days = days;
     }
     p.now_s = now_ms() / 1000;
