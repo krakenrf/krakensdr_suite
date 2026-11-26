@@ -3248,7 +3248,10 @@ rot::Result arch_pass(sqlite3* ro, const std::string& dir, const std::function<b
     // a file of this store readable again (put back, replaced, a passing error over) or copied in, that no pass saw
     // readable before and the rotation did not make (its seq is older than the newest seen): its segments are
     // counted - recover() - before the readers' state says what has left (else a reader would take them for
-    // rows the store still holds and skip them)
+    // rows the store still holds and skip them). And one the store never made (its seq at or past the store's
+    // seq_next - a rotation of this store sets seq_next past every file it makes, the start's recovery past every
+    // file it could read): another copy of the store made it - this one is an older copy put back while that file
+    // could not be read at the start; its chunks count before a new chunk takes one of their numbers
     {
         static std::set<std::string> seen_ok;   // name/seq of this store's files readable at a pass
         static int64_t seen_max = -1;
@@ -3257,6 +3260,10 @@ rot::Result arch_pass(sqlite3* ro, const std::string& dir, const std::function<b
             std::lock_guard<std::mutex> lk(SH().mu);
             store = SH().store;
         }
+        int64_t seq_next = 0;
+        call([&seq_next] {
+            if (g_worker && g_worker->db.db) seq_next = std::atoll(g_worker->db.text("SELECT value FROM meta WHERE key='seq_next'").c_str());
+        });
         std::set<std::string> now_ok;
         int64_t now_max = seen_max;
         bool back = false;
@@ -3266,6 +3273,7 @@ rot::Result arch_pass(sqlite3* ro, const std::string& dir, const std::function<b
             now_ok.insert(key);
             now_max = std::max(now_max, f.seq);
             if (seen_max >= 0 && !seen_ok.count(key) && f.seq <= seen_max) back = true;
+            if (seq_next > 0 && f.seq >= seq_next) back = true;
         }
         if (back) g_need_recover = true;
         seen_ok.swap(now_ok);
@@ -3276,15 +3284,22 @@ rot::Result arch_pass(sqlite3* ro, const std::string& dir, const std::function<b
     if (g_need_recover) {
         std::string e;
         int rec = -1;
-        call([&rec, dir, &e] {
+        std::string notice;
+        call([&rec, dir, &e, &notice] {
             if (!g_worker || !g_worker->db.db) return;
-            rec = rot::recover(g_worker->db.db, dir, &e);
+            rec = rot::recover(g_worker->db.db, dir, &e, &notice);
             if (rec >= 0) {
                 g_worker->k_next_ = std::max<int64_t>(g_worker->k_next_, std::atoll(g_worker->db.text("SELECT value FROM meta WHERE key='k_next'").c_str()));
                 g_worker->cur_k_ = 0;   // (a new chunk at the next write)
             }
         });
         if (rec >= 0) g_need_recover = false;
+        if (!notice.empty()) {
+            std::cout << "Bearing history: " << notice << std::endl;
+            std::lock_guard<std::mutex> lk(SH().mu);
+            SH().arch_notice = notice;
+            mark_changed();
+        }
     }
     rot::Result r = g_need_recover ? rot::Result{} : rot::pass(ro, dir, p);
     if (g_need_recover) r.err = "cannot repair the archives after a failed delete";
