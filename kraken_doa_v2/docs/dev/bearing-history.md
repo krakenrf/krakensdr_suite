@@ -784,7 +784,9 @@ of their own, past which their oldest files are deleted.
     checked (same identity, the segment in it); else the unit stays in the
     store ("the archive <name> was changed while the unit was written: the
     unit stays in the store") - a part replaced or moved over while a unit
-    was written into it loses nothing.
+    was written into it loses nothing (the segment, when the same file is
+    there, is taken out again as after a failed delete; when the file there
+    can't be told, the recovery settles it before the next unit).
   - K2 the recovery reads and rewrites only recorded files (the overlap
     settlement: between recorded segments; a cut rotation's segment it
     settles - the store's copy of its rows deleted, or its range counted as

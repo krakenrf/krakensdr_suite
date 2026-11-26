@@ -583,7 +583,9 @@ bool archive_unit(sqlite3* db, const std::string& dir, const State& st, const Un
         const std::string path = dir + "/" + *name;
         bool same = true;
         const int64_t ino1 = arch::file_ino(path, &same);
+        const bool told = same;   // (its identity could be read)
         same = same && (ino0 == 0 || ino1 == ino0);
+        const bool our_file = told && (ino0 == 0 || ino1 == ino0);
         if (same) {
             arch::File chk;
             same = chk.open(path, true, nullptr) && std::atoll(chk.meta("seq").c_str()) == seq_file && chk.meta("store") == st.store &&
@@ -591,6 +593,11 @@ bool archive_unit(sqlite3* db, const std::string& dir, const State& st, const Un
         }
         if (!same) {
             if (err) *err = "the archive " + *name + " was changed while the unit was written: the unit stays in the store";
+            // (the same file there - the segment could not be told in it: taken out again, as after a failed delete;
+            // another file there: the segment went with the one written - nothing of it here. Not told, or not
+            // taken out: the recovery decides before the next unit)
+            const bool out = our_file && unappend(dir, *name, st, *seq_used > 0);
+            if (rec && !out && (!told || our_file)) rec->rec_seq = -1;
             return false;
         }
         if (rec) {
@@ -1548,6 +1555,13 @@ Result pass(sqlite3* db, const std::string& dir, const Params& p) {
                     Unit ur;
                     if (!archive_unit(db, dir, st, u, &name, &seq, &e, p.stop, file_cap, &ur)) {
                         r.arch_failed = true;
+                        if (ur.rec_seq < 0) {
+                            // (written, and the file at that name not the one written - or not told: the recovery
+                            // settles the segment before anything else is archived or deleted)
+                            r.needs_recover = true;
+                            r.err = "cannot write the archive: " + e;
+                            break;
+                        }
                         // the rows stay in the store - unless the writes have failed for a while,
                         // or the store is OVERSHOOT over its limit: BRG_HIST_MB bounds it always
                         if (p.stop && p.stop->load()) {
