@@ -3747,3 +3747,151 @@ list rescans the folder); scripts and outputs in the job's scratch (`store3/t/fz
   POSIX-only stat of the rescan is under `#ifndef _WIN32` with an
   `__APPLE__` branch for the nanoseconds - not compiled here), a Pi, the
   page side.
+
+2026-11-26, round 5 - the second review of the rotation (FINDINGS2: 3 serious
+defects - an unreadable file stopped the retention for good and made every
+reader fail, an older copy of the store put back lost the rows archived
+since, the grace ran on the wall clock and let the store and the archives
+grow without bound meanwhile -, 4 lower ones and gaps in the test). Code:
+7b93e92 (the decisions), 5af55f4, 55954d2, 8f37687, 98d6a18, dabc019,
+ac620b0 (what the test then found), this commit (the test history). Tests
+in the job's scratch (`t/fz5/`, `t/`), outputs per commit (`out/<commit>/`):
+- The randomized test (`bh_fuzz`, round 4's, extended): readers checked
+  against an independent model of the feed order (epoch, legacy, the pass a
+  row left in) and excused only while a failure that can touch them is
+  armed - a reader that met an injected failure itself (a hot journal's
+  rollback is a write) counts as touched; unreadable files of every kind put
+  in and taken out (empty, text, a copy cut short, a header garbled; this
+  store's files cut short or with a page overwritten, put back later); an
+  earlier store copy put back; the store moved away (a fresh one archives
+  meanwhile) and back; short trips (a restart after every 1-3 passes for a
+  whole history) with page limit changes; limits below the newest file's
+  size; failing chunk-list reads; failures of non-VFS calls (`unlink`,
+  `remove`, `rename`, `statvfs`, `stat`, `lstat`, `readdir`, `fopen`, `open`
+  interposed: the `.store` file, an export's output, a copy) besides the
+  VFS's (writes, reads, syncs, xDelete / xAccess / xTruncate, a lock BUSY).
+  New properties: U1-U4, B1-B4, G1-G2 (the grace counted in RUNNING time,
+  also across restarts), P22, P4b, the age limit's newest N days (P16) and
+  every chunk number naming one set of rows (B3); `HISTFAILS` lists every
+  property failed in each history (the FAIL lines stop at 4 a property).
+  BHF_RARE makes the rare scenarios frequent (clock jumps in 3 % of the
+  seconds instead of 0.4 %, archives off 35 %, short trips 30 %, junk,
+  damage, copies put back, moves and restarts 2-5 x as often, the age limit
+  in 80 % of the passes, the disk short in 30 %, failures in 50 %); what it
+  switches off is what those switch off: a pass with failures armed skips
+  P2 / P4 / U2 / P13 for that pass, a damaged file of this store excuses
+  the readers of its span (while it is damaged, and its put-back rows until
+  the next pass; a row a damaged file still holds is excused from the day
+  rule as from the others; a day's part is of its chunk's day, whatever its
+  rows' stamps), the 10 s around a grace's end the limit checks
+  (either set may be in force), a row whose (t, track) was written again
+  during an export (below). "quick" = 20-80 steps a history instead of
+  40-400 (nothing else differs).
+- Shown failing on 4ee5876 (the final test built against it): one seed of
+  10 rare histories, 33,548 checks, 1,002 failures: U1 (readers not ok /
+  exports failing with junk in the folder: 331 / 266), U3 (unreadable files
+  not named, not listed with what to do: 24 / 24), U4 (exports not naming
+  the damaged file: 261; "try again" missing: 10; damage said to pass: 20),
+  P4 / P16 (archives over their limits while a file could not be read: 30 /
+  26), G1 / G2 (1 / 4), B1 (1: rows lost with a copy put back), B4 (4); a
+  normal seed: the same kinds (stopped after 2 h). The reviewer's rv_junk
+  (empty and text junk) and rv_restore: on 4ee5876 the disk rule deletes
+  12 units unarchived and the restore loses all 1,980 seconds recorded after
+  the backup; on 55954d2 the retention goes on (30 files deleted, the junk
+  kept) and nothing is lost.
+- Mutants (a change of the fixed code a property must catch; the histories
+  it was caught in, all runs summed - `out/ac620b0/mutants_all.txt`; for
+  99.9 %: ln(0.001) / ln(1 - p) histories): in every history k_reuse,
+  u3_not_named, reader_never_ok, u1_junk_counts (6 / 6, rare); b4_no_notice,
+  b2_no_extra 5 / 6; u4_passing_as_damage 3 / 6; u2_unreadable_stops_retention,
+  g1_grace_restarts, listing_incomplete_ignored, leg_seen_off_by_one,
+  g2_page_limits_at_once 2 / 6 (18 histories for 99.9 %); overshoot_off,
+  passing_not_waiting, u3_damaged_deleted 1 / 6 (38); unit_spans_gap
+  1 / 14; age_counts_files 1 / 18; no_recover_on_return 1 / 25;
+  p22_newest_deleted 1 / 30 (204). On the histories that found their
+  defects: unknown_file_not_older, sec_older_by_superset_off (B4) 1 / 2,
+  decode_once_is_damage (U4) 1 / 4. By the unit tests: copy_507_off,
+  copy_cap_off, copy_counts_as_used, q_any_vfo, u4_count_forgotten,
+  remove_failure_skipped (P2b: `rmfail`), sec_truncates (`sec1969`). Not
+  caught in the random histories run (6-35 each): newest_span_known,
+  b1_numbers_trusted, b3_no_k_next, b3_unreadable_numbers_forgotten,
+  unknown_passing_skipped, p4b_read_error_is_none, u4_damage_as_passing,
+  rebuild_chunk_mixed, name_taken_on_error - four of them guard defects the
+  test itself found while it was being written (on a test since changed;
+  replayed today the same seeds take other paths), the others are guards no
+  history of these runs reached.
+- Unit tests with the real threads (`bh_unit`, each its own process): a
+  frequency's delete with the archives' reads failing; 2,545 downloads of
+  the newest file while a rotation of 200 -> 20 MB appends to it - every
+  copy a consistent archive, the rotation 23.5 s against 18.9 s without
+  downloads (a download running all the time; the machine shared), never
+  waiting for a copy (a copy waited 0.23 s at most); a page's questions
+  bounded (one per kind and VFO, VFO numbers 0..15 - 1,000 numbers asked:
+  <= 32 queued); the copies (a held copy is never a reason for the disk
+  rule: a pass with 50 MB held on a disk 48 MB over the reserve archives
+  and deletes nothing; 507 one byte below the room, 200 at it; the cap
+  refuses a copy over 1 GB held, takes one at it; the bytes given back when
+  sent); a passing error lasting 4 passes with a restart after each: damage
+  from the 4th (the count kept in `arch_known`); the archive limit halved
+  with every removal failing (`unlink` / `remove` interposed): nothing
+  deleted, the status names the oldest file - and without the failure 7 of
+  14 files deleted, oldest first (`rmfail`, `rmok`); frames at -1500, -500,
+  1500 ms in the seconds -2, -1, 1 (`sec1969`). Under ThreadSanitizer
+  (clang 14, the three bearing files and the test instrumented, ASLR off):
+  3 reports, all in the test's own fault-injection globals (`fz::plan`,
+  `fz::armed`, `fz::methods`), none in the code.
+- The receiver (TEST build, real threads): `t/t_restore.sh` - an older copy
+  of format 2 put back after its first rotation: the status says once that
+  an older copy was found, 0 rows lost, 0 in both, 0 twice (on 7b93e92:
+  every row archived a second time under a new store id - the defect above);
+  the store moved away and back: 0 lost, 0 twice; `t/t_stress.sh` - 12 min
+  of a 20 MB store and 20 MB of archives rotating all the time, a page
+  asking histograms and the list (~2,150), exports (~700) and downloads
+  (~1,250) in loops, junk put in and taken out, kill -9 every 40-120 s (8-10
+  kills): 0 rows in both, 0 twice, every archive passes `quick_check`, the
+  store under its limit; `t/t_days.sh` (junk named for a day is no part of
+  it, listed in no day with what to do, the status names it, Delete works;
+  a part of the day damaged: the day's open and delete refused naming it);
+  `t/t_rescan.sh` (a file added by hand reaches every page by the next
+  pass); the contract (`run_c3`), the frames, the migration, the first
+  rotation, the rotation under load (`t_rot_live`, `t_append` - now with
+  `KRAKEN_LOGRET_GRACE_S=2`: with the full grace a page's limit applies
+  after 10 min of RUNNING and nothing rotates in the test's minutes, as
+  decided), kill -9 in a rotation x 3 (0 lost, 0 both, 0 twice), the pages
+  (b31c652's, main's: no error); the old suites: 69 ok and the three known
+  failures as on f140763. On ac620b0 again: t_restore, t_days, t_stress,
+  t_rot_live (the loop at most 3.5 ms while rotating).
+- The long run, sized by time (fresh seeds, 5-6 at a time, normal : rare
+  4 : 1, every 10th normal seed full-size): 3 h on 5af55f4 - 473 histories
+  (25,201 passes, 3.06 M checks, 21.9 M failures injected, 2,549 crashes,
+  3,623 restarts, 433 stores moved away, 462 copies put back) - it found the
+  defects fixed in 55954d2 / 8f37687 and 3 gaps of the test; 3 h more on the
+  code that followed: 168 histories on 8f37687 with the test as frozen (4
+  failing - all gaps of the test, replayed clean with it fixed), 104 on
+  8f37687 with the test fixed (3 failing: a damaged file put back after a
+  fresh store began - fixed in 98d6a18 -, two gaps), 371 on 98d6a18 (16
+  full, 275 quick, 80 rare; 20,948 passes, 2.64 M checks, 20.9 M failures
+  injected, 2,323 crashes, 2,801 restarts, 308 stores moved away; 7 failing:
+  the two defects fixed in ac620b0 - the store moved back after a fresh
+  store archived, a block read once wrong -, a row whose key was written
+  again during an export (accepted, above), two gaps of the test, two
+  replayed clean with the test's later fixes); the mutants' runs found one
+  more on 98d6a18 (an older copy in one segment with newer rows: dabc019).
+  Then on ac620b0: 1 h (the time left; 4 at a time beside the mutants): 161
+  histories (6 full, 120 quick, 35 rare; 8,970 passes, 0.99 M checks, 10.4 M failures injected, 860
+  crashes, 1,114 restarts, 136 stores moved away), 2 failing - both gaps of
+  the test, replayed clean with it fixed: the age limit's newest N days
+  counted without a file damaged by a page inside that the code still lists
+  (its day is one of them), a day's part labelled by its chunk's day while a
+  row in it is stamped a day earlier (the clock went back within the chunk).
+  What the size means: for a defect that shows in one history of N, a run
+  of H histories sees it with 1 - (1 - 1/N)^H; 161 histories (the final
+  code alone): N = 30: 1.00, 100: 0.80, 300: 0.42, 1,000: 0.15; 532 (98d6a18 and ac620b0 - the same but for two narrow rules):
+  100: 1.00, 300: 0.83, 1,000: 0.41; 1,277 (all five runs - the code changed
+  between them): 300: 0.99, 1,000: 0.72, 3,000: 0.35
+  - and the mutants above give the scale of N: most defects of this round
+  showed in 1 of 2-30 histories, the rarest (P22's, B4's in one segment, the
+  damaged file put back after a fresh store) in about 1 of 30-400.
+- Not run: the Windows / macOS / glibc syntax checks (no MinGW / zig here;
+  the code added is standard C++ and SQLite - the POSIX-only stat of the
+  listing is under `#ifndef _WIN32` as before), a Pi, the page side.
