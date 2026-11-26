@@ -3245,6 +3245,32 @@ rot::Result arch_pass(sqlite3* ro, const std::string& dir, const std::function<b
         call([] {
             if (g_worker) g_worker->grace_count();
         });
+    // a file of this store readable again (put back, replaced, a passing error over) or copied in, that no pass saw
+    // readable before and the rotation did not make (its seq is older than the newest seen): its segments are
+    // counted - recover() - before the readers' state says what has left (else a reader would take them for
+    // rows the store still holds and skip them)
+    {
+        static std::set<std::string> seen_ok;   // name/seq of this store's files readable at a pass
+        static int64_t seen_max = -1;
+        std::string store;
+        {
+            std::lock_guard<std::mutex> lk(SH().mu);
+            store = SH().store;
+        }
+        std::set<std::string> now_ok;
+        int64_t now_max = seen_max;
+        bool back = false;
+        for (const auto& f : arch::list_files()) {
+            if (!f.ok || f.store != store || store.empty()) continue;
+            const std::string key = f.name + "/" + std::to_string(f.seq);
+            now_ok.insert(key);
+            now_max = std::max(now_max, f.seq);
+            if (seen_max >= 0 && !seen_ok.count(key) && f.seq <= seen_max) back = true;
+        }
+        if (back) g_need_recover = true;
+        seen_ok.swap(now_ok);
+        seen_max = now_max;
+    }
     // a copy of rows the store still holds (a delete that failed after the archive's
     // commit, and its removal failed too): removed before anything is archived again
     if (g_need_recover) {

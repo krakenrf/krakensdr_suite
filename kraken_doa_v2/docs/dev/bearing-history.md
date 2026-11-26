@@ -452,7 +452,12 @@ of their own, past which their oldest files are deleted.
     known state lost with a crash before it was kept): a reader of any span
     says so (try again), a day's open / delete too when the name is of that day.
     A folder that could not be listed to its end is not "no files": a reader
-    says try again, the retention and the disk rule wait.
+    says try again, the retention and the disk rule wait. A file of this
+    store readable again (put back, replaced, a passing error over) or copied
+    in, with a seq older than the newest a pass saw: the next pass runs the
+    recovery first, so its segments count (as below: k_extra / leg_step) -
+    until then, at most one pass (60 s), readers do not see its rows (they
+    would take them for rows the store still holds).
   - **The archives are the authority for what was committed.** At a start (and
     after a failed delete) a segment the store's state does not count as left
     is compared with the store: when the store holds its range and every one
@@ -549,7 +554,10 @@ of their own, past which their oldest files are deleted.
     This store's newest file failing (a `stat`) while its last known span was
     from before its rows came (listed between its creation and its first
     segment's commit): an export skipped it (R2, rows left out) - the newest
-    file of this store now counts for every span. Limits now whole bytes
+    file of this store now counts for every span. A damaged file put back
+    while a fresh store had begun (its legacy steps / chunks unknown to it):
+    its rows were never counted as left - readers skipped them for good (R1;
+    the recovery now runs when such a file comes back). Limits now whole bytes
     (0.12288 MB acted as 122,879.99 bytes: a store or folder at exactly its
     limit counted as over, P4).
 - **Properties, round 4** (2026-11-26, after the review of round 3): the
