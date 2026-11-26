@@ -350,6 +350,11 @@ bool next_unit(sqlite3* db, double used, double target, int64_t now_s, double ma
     double tot = 0;
     for (const C& c : cs) tot += c.bytes;
     const double f = tot > 0 ? std::clamp(used / tot, 0.5, 4.0) : 1.0;
+    // (the chunk an older store's conversion gave its last 600 s - rebuild_k: an export rebuilds its seconds of the
+    // old format - ends a unit: its segment holds no later chunk, or those would count as old-format too / it not)
+    bool e2 = false;
+    const int64_t rbk = scalar(db, "SELECT CAST(value AS INTEGER) FROM meta WHERE key='rebuild_k'", 0, &e2);
+    if (e2) return fail("the store's state");
     u->legacy = false;
     u->day = cs[0].day;
     u->k0 = cs[0].k;
@@ -357,7 +362,7 @@ bool next_unit(sqlite3* db, double used, double target, int64_t now_s, double ma
     u->hi = cs[0].hi;
     u->est = cs[0].bytes * f;
     size_t j = 1;
-    while (j < p0 && cs[j].day == u->day && u->est < excess && u->est < max_bytes) {
+    while (j < p0 && cs[j].day == u->day && u->est < excess && u->est < max_bytes && !(cs[j - 1].k <= rbk && cs[j].k > rbk)) {
         u->lo = std::min(u->lo, cs[j].lo);
         u->hi = std::max(u->hi, cs[j].hi);
         u->est += cs[j].bytes * f;
@@ -747,7 +752,10 @@ int recover(sqlite3* db, const std::string& dir, std::string* err, std::string* 
             const std::string ww = " WHERE k >= " + S(s.k0);
             // (two steps: the new numbers never meet the old ones - every new one is above every old one)
             if (!exec_or("BEGIN IMMEDIATE; UPDATE chunks SET k = k + " + d + ww + "; UPDATE secs SET k = k + " + d + ww + "; UPDATE recs SET k = k + " + d + ww +
-                         "; UPDATE mins SET k = k + " + d + ww + "; INSERT OR REPLACE INTO meta(key, value) VALUES('k_next', CAST(" + S(base) + " + (SELECT IFNULL(MAX(k), 0) FROM chunks) - " +
+                         "; UPDATE mins SET k = k + " + d + ww +
+                         // (the conversion's chunk moves with them: its seconds stay rebuildable)
+                         "; UPDATE meta SET value = CAST(CAST(value AS INTEGER) + " + d + " AS TEXT) WHERE key = 'rebuild_k' AND CAST(value AS INTEGER) >= " + S(s.k0) +
+                         " AND CAST(value AS INTEGER) > 0; INSERT OR REPLACE INTO meta(key, value) VALUES('k_next', CAST(" + S(base) + " + (SELECT IFNULL(MAX(k), 0) FROM chunks) - " +
                          S(base) + " + 1 AS TEXT)); COMMIT;"))
                 return -1;
             renumbered++;
@@ -808,11 +816,27 @@ bool unappend(const std::string& dir, const std::string& name, const State& st, 
     return true;
 }
 
-std::vector<arch::FileInfo> store_files(const std::string& store, std::vector<arch::FileInfo>* missing, bool* complete) {
+std::vector<arch::FileInfo> store_files(const std::string& store, std::vector<arch::FileInfo>* missing, bool* complete, bool* passing) {
     std::vector<arch::FileInfo> v;
     if (missing) missing->clear();
+    if (passing) *passing = false;
     bool comp = true;
     for (auto& f : arch::list_files(&comp)) {
+        // (a file of this store - or one never read here - that can't be read NOW, not damage: the oldest first
+        // can't be told this pass; it is damage after DAMAGED_PASSES passes, then the rest go on without it)
+        if (passing && !f.ok && !f.damaged && (!f.known || f.store == store)) *passing = true;
+        if (!f.ok && !f.known && (!f.damaged || f.lasting)) {
+            // a file never read here that fails with a PASSING error (busy, an I/O error - also one that lasted):
+            // it may be one of this store's (its last known state lost with a crash before it was kept) - its
+            // span unknown, a reader of any span says so; damage SQLite found in it: no part of this store's
+            // recording (junk)
+            if (missing) {
+                f.t0 = -(int64_t{1} << 40);   // (every span: +-35,000 years - the readers multiply by 1000)
+                f.t1 = int64_t{1} << 40;
+                missing->push_back(std::move(f));
+            }
+            continue;
+        }
         if (store.empty() || f.store != store) continue;
         if (f.ok) v.push_back(std::move(f));
         else if (f.known && missing) missing->push_back(std::move(f));
@@ -921,10 +945,10 @@ Result pass(sqlite3* db, const std::string& dir, const Params& p) {
                 if (fr >= 0 && static_cast<double>(fr) < need) {
                     // (this store's readable files, oldest first - a file that can't be read is not one
                     // of them and stops nothing; a folder that could not be listed to its end: not now)
-                    bool complete = true;
-                    const auto ours = store_files(st.store, nullptr, &complete);
-                    if (!complete) {
-                        r.err = "cannot list the archive folder now: the rotation waits";
+                    bool complete = true, passing = false;
+                    const auto ours = store_files(st.store, nullptr, &complete, &passing);
+                    if (!complete || passing) {
+                        r.err = !complete ? "cannot list the archive folder now: the rotation waits" : "an archive could not be read now: the rotation waits";
                         break;
                     }
                     double can = 0;
@@ -932,10 +956,9 @@ Result pass(sqlite3* db, const std::string& dir, const Params& p) {
                     if (static_cast<double>(fr) + can >= need) {
                         for (const auto& fi : ours) {
                             if (static_cast<double>(fr) >= need) break;
-                            if (remove(fi.name)) {
-                                r.files_deleted++;
-                                r.lost = true;
-                            }
+                            if (!remove(fi.name)) break;   // (oldest first: a file that can't be removed stops it)
+                            r.files_deleted++;
+                            r.lost = true;
                             fr = p.free_bytes();
                         }
                     }
@@ -1002,17 +1025,22 @@ Result pass(sqlite3* db, const std::string& dir, const Params& p) {
     if (p.arch_limit > 0 || p.arch_days > 0) {
         // (a file that can't be read is not among them and stops nothing; a folder that could not be
         // listed to its end: the limits wait - the oldest first could not be told)
-        bool complete = true;
-        const auto files = store_files(st0.store, nullptr, &complete);
-        const auto victims = complete ? over_limits(files, p.arch_limit, p.arch_days) : std::vector<std::string>{};
+        bool complete = true, passing = false;
+        const auto files = store_files(st0.store, nullptr, &complete, &passing);
+        const auto victims = complete && !passing ? over_limits(files, p.arch_limit, p.arch_days) : std::vector<std::string>{};
         if (!complete && r.err.empty()) r.err = "cannot list the archive folder now: the archive limits wait";
+        if (complete && passing && r.err.empty()) r.err = "an archive could not be read now: the archive limits wait";
         if (!victims.empty()) {
             if (p.progress) p.progress("deleting", 0);
-            for (const auto& v : victims)
-                if (remove(v)) {
-                    r.files_deleted++;
-                    r.lost = true;
+            for (const auto& v : victims) {
+                // (oldest first: a file the system refuses to remove stops it - no newer one goes before it)
+                if (!remove(v)) {
+                    if (r.err.empty()) r.err = "cannot delete the archive " + v + ": the archive limits wait";
+                    break;
                 }
+                r.files_deleted++;
+                r.lost = true;
+            }
         }
     }
     return r;

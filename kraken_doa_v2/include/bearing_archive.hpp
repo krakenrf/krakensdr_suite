@@ -123,9 +123,11 @@ struct FileInfo {
     bool damaged = false;       // it won't be read by trying again - not a database, cut short, malformed, empty,
                                 // another format - or a passing error that lasted DAMAGED_PASSES passes:
                                 // "cannot be read (...): delete or replace it". Never deleted automatically
+    bool lasting = false;       // damaged by a passing error that lasted (not by what SQLite found in it)
     bool known = false;         // it was readable (this run, or before - the store's meta arch_known): store, day,
-                                // seq, t0, t1 are as then (a reader of a span it overlaps says so; one that never
-                                // was readable is needed by no span)
+                                // seq, t0, t1 are as then (a reader of a span it overlaps says so; one never read
+                                // here: damage SQLite found - junk - is needed by no span; a passing error, also a
+                                // lasting one, may be a file of this store whose state was lost: every span)
     std::string err;
     int64_t mtime = 0;          // (cache key with bytes and ident)
     int64_t ident = 0;          // (POSIX: the inode and the status change time - a file replaced with the same size and time is read again)

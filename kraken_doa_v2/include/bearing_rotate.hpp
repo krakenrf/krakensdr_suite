@@ -121,9 +121,13 @@ bool archive_unit(sqlite3* db, const std::string& dir, const State& st, const Un
 // this store's readable archive files, seq order (the only ones the limits and the disk delete; a file that
 // can't be read, this store's or not, is never deleted automatically and its bytes don't count against the
 // limits - as another store's files). *missing: this store's files known from before that can't be read now
-// (a reader of a span they overlap says its rows may be missing - a file never readable is needed by no span);
-// *complete false: the folder could not be listed to its end (a reader: try again; the retention: not now)
-std::vector<arch::FileInfo> store_files(const std::string& store, std::vector<arch::FileInfo>* missing = nullptr, bool* complete = nullptr);
+// (a reader of a span they overlap says its rows may be missing), and files never read here that fail with a
+// passing error (every span: they may be this store's) - damage SQLite found in a file never read here (junk)
+// is needed by no span; *complete false: the folder could not be listed to its end (a reader: try again; the
+// retention: not now); *passing: a file of this store (or never read here) can't be read NOW - a passing
+// error, not damage: the retention waits that pass (the oldest first can't be told), at most DAMAGED_PASSES
+std::vector<arch::FileInfo> store_files(const std::string& store, std::vector<arch::FileInfo>* missing = nullptr, bool* complete = nullptr,
+                                        bool* passing = nullptr);
 // delete the unit's rows from the store, its chunks, move k_done / leg_step
 // (and seq_next past seq_used) - one transaction
 bool drop_unit(sqlite3* db, const Unit& u, int64_t seq_used, std::string* err);

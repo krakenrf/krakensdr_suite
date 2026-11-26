@@ -233,7 +233,7 @@ bool g_need_recover = false;                // (the archive thread) a copy a fai
 // the limits as a string (meta 'lim_applied': the limits the last pass that could delete applied)
 std::string limits_text() {
     char b[96];
-    snprintf(b, sizeof b, "%.3f,%.3f,%d", g_mb.load(), g_arch_mb.load(), g_arch_days.load());
+    snprintf(b, sizeof b, "%.6f,%.6f,%d", g_mb.load(), g_arch_mb.load(), g_arch_days.load());
     return b;
 }
 int64_t grace_ms() {
@@ -1005,7 +1005,7 @@ struct Worker {
     void take(const QF& f) {
         const int64_t tr = track_for(f.vfo, f.freq);
         if (!tr) return;
-        const int64_t s = f.t_ms / 1000;
+        const int64_t s = floor_div(f.t_ms, 1000);   // (a clock before 1970: the second it is in, not the next one)
         Sec& x = secs[{tr, s}];
         x.vfo = f.vfo;
         x.mon = true;
@@ -1550,7 +1550,16 @@ struct Worker {
             // has not passed for (its running time so far counted on, plus FLUSH_MS the power may have
             // taken), or limits changed while the receiver was off (a new grace)
             {
-                const std::string la = db.text("SELECT value FROM meta WHERE key='lim_applied'"), lp = db.text("SELECT value FROM meta WHERE key='lim_pending'");
+                // (as limits_text writes them now: a value kept with fewer decimals compares equal)
+                auto norm = [](const std::string& t) {
+                    double a = 0, b = 0;
+                    int d = 0;
+                    if (std::sscanf(t.c_str(), "%lf,%lf,%d", &a, &b, &d) != 3) return t;
+                    char o[96];
+                    snprintf(o, sizeof o, "%.6f,%.6f,%d", a, b, d);
+                    return std::string(o);
+                };
+                const std::string la = norm(db.text("SELECT value FROM meta WHERE key='lim_applied'")), lp = norm(db.text("SELECT value FROM meta WHERE key='lim_pending'"));
                 const int64_t run = std::atoll(db.text("SELECT value FROM meta WHERE key='grace_run_ms'").c_str());
                 const std::string now = limits_text();
                 std::lock_guard<std::mutex> lk(g_gr_mu);
@@ -3220,7 +3229,9 @@ rot::Result arch_pass(sqlite3* ro, const std::string& dir, const std::function<b
     p.progress = [](const char* what, double pct) { arch_status(what, pct); };
     p.stop = &g_stop;
     p.between = [] {
-        publish_files();   // (the list the pages download from: a file made in this rotation is in it)
+        // (the list the pages download from: a file made in this rotation is in it - and the pages get it: a
+        // change seen here is not seen again by the pass's own publish at its end)
+        if (publish_files()) g_arch_changed = true;
         answer_list_asked();
         run_snaps();
     };
@@ -3925,7 +3936,8 @@ bool day_files_now(const std::string& day, const std::string& store, std::vector
     for (auto& f : arch::list_files(&complete)) {
         // (a file that can't be read now and was known as a part of this day of this store: the day is not taken
         // without it; one never readable - junk, whatever its name - is no part of any day)
-        if (!f.ok && f.known && f.store == store && f.day == day) {
+        // (a file never read here failing with a passing error, named for this day: it may be a part - try again)
+        if (!f.ok && ((f.known && f.store == store && f.day == day) || (!f.known && (!f.damaged || f.lasting) && f.name.compare(0, day.size(), day) == 0))) {
             *code = 500;
             *err = "a part of the day can't be read: " + bad_text(f);
             return false;

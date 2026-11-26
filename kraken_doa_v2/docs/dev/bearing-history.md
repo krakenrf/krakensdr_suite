@@ -379,9 +379,12 @@ of their own, past which their oldest files are deleted.
   finding 10: an archive of another store copied in by hand, or one of a
   newer archive version, is never deleted by the limits or the disk - it is
   the user's, listed with `ours` false, deleted by hand); the victims are
-  always the oldest in seq order; none goes while a file of the folder can't
-  be read NOW (an I/O error, a lock - it may be an older one of this store:
-  arch err "an archive could not be read: the archive limits wait"). What
+  always the oldest in seq order; none goes while a file of this store (or
+  one never read here) can't be read NOW - a passing error, an I/O error, a
+  lock: it may be an older one - for at most `DAMAGED_PASSES` (3) passes,
+  then it counts as damage and the rest go on (round 5; arch err "an archive
+  could not be read now: the archive limits wait"); a file the system
+  refuses to remove stops them there. What
   survives (round 4, finding 4): a file is at most ~10 % of the limit it was
   written under (the 4 % cap + one unit's archive: measured 7-9 % at real
   sizes; at the test's tiny limits a file's fixed ~28 KB of SQLite pages
@@ -418,20 +421,34 @@ of their own, past which their oldest files are deleted.
     does not decode - a reader that meets one notes it for the listing until
     the file changes) or PASSING (busy, locked, an I/O error, cannot open now);
     a passing error that lasts `DAMAGED_PASSES` (3) rotation passes counts as
-    damage. Such a file is listed (`ok` false, `damaged`, `err` "cannot be read
+    damage - counted across starts (the passes so far and the pass each
+    passing error was first met in are kept in the meta `arch_known`: a car
+    whose trips are shorter than 3 passes still gets there). Every read of a
+    file's contents gives its reason (a corrupt page of its segment table is
+    damage at once, not a passing error). Such a file is listed (`ok` false, `damaged`, `err` "cannot be read
     (<why>): delete or replace it" / "could not be read now (<why>): try
     again"), named in the status from the moment a listing sees it (a rescan -
     the page's `BRG_ARCH_LIST` -, a pass; `arch.bad`, and `arch.err` when no
     pass error is shown), never deleted automatically, Delete works; its bytes
     do not count against the limits (as another store's files). It stops
     nothing: the retention and the disk rule go on among this store's readable
-    files (oldest first among them). The files' last known state (name, seq,
-    store, day, span) is kept in the store's meta (`arch_known`) across starts:
-    a file of this store that was readable and is not now makes only the
-    readers of spans that overlap its last known span fail or flag (the export:
-    500 naming it, "try again" for a passing error, "delete or replace it" for
-    damage); a file never readable - junk, another program's file, an empty
-    file, whatever its name - is needed by no span and is no part of any day.
+    files (oldest first among them) - a DAMAGED one at once; one of this store
+    that can't be read NOW (a passing error) makes them wait that pass ("an
+    archive could not be read now: the archive limits wait" / "... the rotation
+    waits": the oldest first can't be told), at most `DAMAGED_PASSES` passes,
+    then it is damage and the rest go on. A file the system refuses to remove
+    stops the deletions there ("cannot delete the archive <name>: the archive
+    limits wait"): no newer file goes before an older one. The files' last
+    known state (name, seq, store, day, span, newest chunk) is kept in the
+    store's meta (`arch_known`) across starts: a file of this store that was
+    readable and is not now makes only the readers of spans that overlap its
+    last known span fail or flag (the export: 500 naming it, "try again" for a
+    passing error, "delete or replace it" for damage); a file never read here
+    that SQLite finds damaged - junk, another program's file, an empty file,
+    whatever its name - is needed by no span and is no part of any day; one
+    never read here that fails with a PASSING error may be this store's (its
+    known state lost with a crash before it was kept): a reader of any span
+    says so (try again), a day's open / delete too when the name is of that day.
     A folder that could not be listed to its end is not "no files": a reader
     says try again, the retention and the disk rule wait.
   - **The archives are the authority for what was committed.** At a start (and
@@ -499,7 +516,23 @@ of their own, past which their oldest files are deleted.
     directory listing (files silently missing for readers and the retention);
     an older-format copy of the store put back after its conversion took a new
     store id (above: its rows archived twice, the newer rows out of view -
-    found by the receiver-level restore test, `t/t_restore.sh`).
+    found by the receiver-level restore test, `t/t_restore.sh`); the
+    retention went on to NEWER files when the system refused to remove the
+    oldest one (P2b); a file of this store whose known state a crash lost
+    and that failed with a passing error at the next start was taken for junk
+    - its rows silently missing from readers (R1 / R2); the chunk an older
+    store's conversion made of its last 600 s (`rebuild_k`) could be archived
+    in one unit with later chunks - an export then left out its rebuilt
+    seconds (R2; a unit now ends at that chunk, and a renumbering moves
+    `rebuild_k` with it); a frame stamped before 1970 went into the NEXT
+    second (`t_ms / 1000` truncates; R1); a corrupt page of an archive's
+    segment table read as a passing error (no reason was kept); the limits in
+    force went through a text of 3 decimals of MB (`lim_applied`): a limit
+    could act up to 1 KB lower than set (P12; 6 decimals now - a byte -, a
+    value kept with 3 is read as the same limits); a rotation that published
+    a changed archive list between its units did not tell the pages (the
+    pass's own publish at its end then saw no change - `t/t_rescan.sh`, a
+    file added by hand: no list until a page asked).
 - **Properties, round 4** (2026-11-26, after the review of round 3): the
   randomized test drives the RECEIVER'S OWN code now (`t/fz/bh_fuzz.cpp` in
   the job's scratch includes `bearing_history.cpp`: the worker's `take` /
@@ -1192,9 +1225,12 @@ frame, i.e. the relative bearing).
   store's size: <why>", "cannot read the store's state: <why>" (`<why>` is
   SQLite's message of the read that failed, e.g. "disk I/O error"), "cannot
   repair the archives after a failed delete"; round 5: "cannot list the
-  archive folder now: the rotation waits" / "...: the archive limits wait"
-  (was "an archive could not be read: the archive limits wait" - a file that
-  can't be read stops nothing now); when no pass error is shown, a file that
+  archive folder now: the rotation waits" / "...: the archive limits wait",
+  "an archive could not be read now: the rotation waits" / "...: the archive
+  limits wait" (a file of this store failing with a passing error: for at
+  most 3 passes - was "an archive could not be read: the archive limits
+  wait", for ever; damage stops nothing now), "cannot delete the archive
+  <name>: the archive limits wait"; when no pass error is shown, a file that
   can't be read for good: "<name> cannot be read (<why>): delete or replace
   it" (+ " (and N more)"); a page shows the text as it is), `bad` (round 5:
   every file the listing can't read, from the moment a listing sees it - a

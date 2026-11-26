@@ -1145,12 +1145,17 @@ bool File::info(FileInfo* fi) {
         fi->mins = sqlite3_column_int64(st, 4);
         fi->raw = sqlite3_column_int64(st, 5);
         fi->k1 = sqlite3_column_int64(st, 6);
+    } else {
+        rc_ = sqlite3_extended_errcode(db_);   // (why: a missing table is damage, a lock or an I/O error passes)
     }
     if (st) sqlite3_finalize(st);
     st = nullptr;
     fi->tracks.clear();
     const auto trk = tracks();
-    if (ok && sqlite3_prepare_v2(db_, "SELECT track, tbl, SUM(n) FROM blocks WHERE tbl IN (1, 2) GROUP BY track, tbl", -1, &st, nullptr) == SQLITE_OK) {
+    if (ok && sqlite3_prepare_v2(db_, "SELECT track, tbl, SUM(n) FROM blocks WHERE tbl IN (1, 2) GROUP BY track, tbl", -1, &st, nullptr) != SQLITE_OK) {
+        ok = false;
+        rc_ = sqlite3_extended_errcode(db_);
+    } else if (ok) {
         std::map<int64_t, TrackInfo> m;
         int rc;
         while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
@@ -1159,7 +1164,10 @@ bool File::info(FileInfo* fi) {
             t.id = id;
             (sqlite3_column_int(st, 1) == T_RECS ? t.recs : t.secs) = sqlite3_column_int64(st, 2);
         }
-        if (rc != SQLITE_DONE) ok = false;
+        if (rc != SQLITE_DONE) {
+            ok = false;
+            rc_ = sqlite3_extended_errcode(db_);
+        }
         for (auto& [id, t] : m) {
             auto it = trk.find(id);
             if (it != trk.end()) {
@@ -1284,7 +1292,11 @@ void note_read_failure(const std::string& name, int rc, const std::string& why) 
     lf_damaged[n] = d;
     lf_cache.erase(dir_path() + "/" + n);
 }
-void pass_started() { lf_passes++; }
+void pass_started() {
+    lf_passes++;
+    std::lock_guard<std::mutex> lk(lf_mu);
+    if (!lf_fail_since.empty()) lf_known_dirty = true;   // (the count of a passing error goes on across starts)
+}
 void listing_reset() {
     std::lock_guard<std::mutex> lk(lf_mu);
     lf_cache.clear();
@@ -1308,6 +1320,19 @@ void known_load(const std::string& text) {
             if (t == std::string::npos) break;
             q = t + 1;
         }
+        // (the passes counted so far and the pass each passing error was first met in: a passing error that lasts
+        // DAMAGED_PASSES passes is damage also when the receiver runs shorter than that between starts)
+        if (f.size() == 2 && f[0] == "#passes") {
+            const int64_t n = std::atoll(f[1].c_str());
+            int64_t cur = lf_passes.load();
+            while (n > cur && !lf_passes.compare_exchange_weak(cur, n)) {
+            }
+            continue;
+        }
+        if (f.size() == 2 && f[0].size() > 1 && f[0][0] == '!' && !valid_name(f[0].substr(1)).empty()) {
+            lf_fail_since.emplace(f[0].substr(1), std::atoll(f[1].c_str()));
+            continue;
+        }
         if ((f.size() != 6 && f.size() != 7) || valid_name(f[0]).empty()) continue;
         FileInfo fi;
         fi.name = f[0];
@@ -1330,7 +1355,8 @@ std::string known_text(bool* dirty) {
         *dirty = lf_known_dirty;
         lf_known_dirty = false;
     }
-    std::string o;
+    std::string o = "#passes\t" + std::to_string(lf_passes.load()) + "\n";
+    for (const auto& [n, s] : lf_fail_since) o += "!" + n + "\t" + std::to_string(s) + "\n";
     for (const auto& [n, f] : lf_known)
         o += n + "\t" + std::to_string(f.seq) + "\t" + f.store + "\t" + f.day + "\t" + std::to_string(f.t0) + "\t" + std::to_string(f.t1) + "\t" + std::to_string(f.k1) + "\n";
     return o;
@@ -1352,9 +1378,12 @@ std::vector<FileInfo> list_files(bool* complete) {
         fi.err = err.empty() ? "not readable" : err;
         fi.damaged = permanent_rc(rc);
         if (!fi.damaged) {
-            const int64_t since = lf_fail_since.emplace(fi.name, lf_passes.load()).first->second;
+            const auto ins = lf_fail_since.emplace(fi.name, lf_passes.load());
+            if (ins.second) lf_known_dirty = true;
+            const int64_t since = ins.first->second;
             if (lf_passes.load() - since >= DAMAGED_PASSES) {
                 fi.damaged = true;
+                fi.lasting = true;
                 fi.err += " (for " + std::to_string(DAMAGED_PASSES) + " passes)";
             }
         }
@@ -1415,10 +1444,10 @@ std::vector<FileInfo> list_files(bool* complete) {
         if (!opened) opened = f.open(key, false, &err);
         if (!opened || !f.info(&fi)) {
             const int rc = f.last_rc();
-            failed(fi, rc, err.empty() && opened ? "cannot read its contents" : err);
+            failed(fi, rc, err.empty() && opened ? std::string("cannot read its contents: ") + (rc > 0 && rc < RC_FORMAT ? sqlite3_errstr(rc) : "not an archive") : err);
             continue;
         }
-        lf_fail_since.erase(name);
+        if (lf_fail_since.erase(name)) lf_known_dirty = true;
         auto& kn = lf_known[name];
         if (kn.seq != fi.seq || kn.store != fi.store || kn.day != fi.day || kn.t0 != fi.t0 || kn.t1 != fi.t1 || kn.k1 != fi.k1 || kn.name.empty()) {
             kn = fi;
