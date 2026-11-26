@@ -2763,13 +2763,14 @@ windows, turn check, out-and-back cut, `goesOn()` and end trims are gone).
 - **The main direction is never lost** (the review of 08d1917, h10): a
   transmitter with a weaker one 15 - 19 deg away (80 / 20, 70 / 30) read
   "spread over 96° - 116°" - the near one sat in the main one's shoulder.
-  Now the strongest peak holding 60 % of the rows within its reach
-  (`LR_DIR_MAIN`) is named whatever its shoulders say; a tight cluster of the
+  Now the strongest peak holding 60 % of the rows within +-12 deg
+  (`LR_DIR_MAIN`; within its reach, a clump at a spread's edge was named) is
+  named whatever its shoulders say; a tight cluster of the
   rest closer than 20 deg to it is said "nearby" (15 % of the rows or a dip
   between them; else it is the direction's own flank); and a direction's
   scatter SAID is the larger of the robust one and the root mean square of
-  the rows within 20 deg of it, so a neighbour too close to be told apart
-  widens it ("combined bearing 101.2° ±5.8° scatter" for 80 / 20 at 12
+  the rows within 20 deg of it (a neighbour said "nearby" left out of it),
+  so a neighbour too close to be told apart widens it ("combined bearing 101.2° ±5.8° scatter" for 80 / 20 at 12
   deg). Told apart (named, or "nearby"), by separation, 10 draws each: 80 /
   20 - never up to 15 deg, 6 - 7 of 10 at 16 - 18, 9 at 19, all from 20; 70 /
   30 - never up to 13 deg, 1 - 5 of 10 at 14 - 19, 7 - 9 at 20 - 22, all

@@ -36418,10 +36418,12 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
       const said = D => {
         let r = LR_DIR_SEP;
         for (const E of dirs) if (E !== D) r = Math.min(r, dd(E.c, D.c) / 2);
+        for (const c of nearSaid) r = Math.min(r, Math.max(LR_DIR_W, dd(c.brg, D.c) / 2));   // (a neighbour said "nearby" is not its scatter)
         const [a, z] = arc(D.c, r), v0 = s[0] + w(D.c - s[0]) + 360;
         let q2 = 0; for (let k = a; k < z; k++) q2 += (A[k] - v0) ** 2;
         return Math.max(scat(D), z > a ? Math.round(10 * Math.sqrt(q2 / (z - a))) / 10 : 0);
       };
+      let nearSaid = [];
       const pub = D => { const r = reach(D), k = cnt(D.c, r); return {brg: D.brg, rows: k, share: k / n, sd: said(D)}; };
       // the rows 12 - 24 deg to one side of a direction (side -1 / +1) - or, for a direction scattering over 6 deg,
       // 2 - 4 x its scatter (a transmitter of 10 deg holds 19 % of its rows 12 - 24 deg out: its shoulder is
@@ -36445,12 +36447,12 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
       // of 50 deg scatters 18 deg, one transmitter of 10 deg 10)
       named = named.filter(D => scat(D) <= LR_DIR_SCMAX);
       if (named.length === 1 && dirs.length >= 2 && !falls(named[0], shoulder(named[0], -1), LR_DIR_SHOULDER / 2) + !falls(named[0], shoulder(named[0], 1), LR_DIR_SHOULDER / 2)) named = [];
-      // (the main direction is never lost: the strongest peak holding LR_DIR_MAIN, 60 %, of the rows within its reach
+      // (the main direction is never lost: the strongest peak holding LR_DIR_MAIN, 60 %, of the rows within +-12 deg
       // is named whatever its shoulders say - a weaker transmitter 15 - 19 deg away sat in its shoulder and the 80 %
       // one read "spread over 96° - 116°", the review of 08d1917, h10)
       {
         const top = dirs[0];
-        if (top && !named.includes(top) && scat(top) <= LR_DIR_SCMAX && cnt(top.c, reach(top)) >= LR_DIR_MAIN * n) named = [top].concat(named.filter(D => dd(D.c, top.c) >= LR_DIR_SEP));
+        if (top && !named.includes(top) && scat(top) <= LR_DIR_SCMAX && cnt(top.c, LR_DIR_W) >= LR_DIR_MAIN * n) named = [top].concat(named.filter(D => dd(D.c, top.c) >= LR_DIR_SEP));
       }
       // a set of rows (sorted indices of the circle) as a spread: the smallest arc holding 90 % of them, the trend in time
       const spreadOf = ix => {
@@ -36516,6 +36518,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
       }
       // ("combined bearing" from LR_DIR_ONE, 80 %, of the rows plainly - an allowance for few rows made it easiest
       // where the evidence is weakest: 6 rows of 10 were "combined")
+      nearSaid = rest && rest.kind === 'clusters' ? rest.clusters.filter(c => c.near) : [];
       const out1 = named.map(pub), kind = named.length >= 2 ? 'several' : out1[0].share >= LR_DIR_ONE - 1e-9 ? 'one' : 'part';
       // (whole per cents by the largest remainder: what is said never adds up to more than its rows)
       const parts = out1.concat(rest ? (rest.kind === 'clusters' ? rest.clusters.concat(rest.other ? [rest.other] : []) : [rest]) : []);
