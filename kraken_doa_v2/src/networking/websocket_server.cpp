@@ -769,7 +769,8 @@ bool request_name_ok(const std::string& s) {
 // data from getWriteOffset() on each writable event, per the uWS tryEnd model.
 template<bool SSL>
 void stream_download(uWS::HttpResponse<SSL>* res, const std::string& fullpath,
-                     const std::string& dlname, std::shared_ptr<void> keep = nullptr) {
+                     const std::string& dlname, std::shared_ptr<void> keep = nullptr,
+                     std::shared_ptr<std::function<void()>> cancel = nullptr) {
 #ifdef _WIN32
     // Windows: only a regular file - a device name opens the device (a
     // serial GPS on COM3 would be read here, on the uWS loop thread, for
@@ -804,6 +805,15 @@ void stream_download(uWS::HttpResponse<SSL>* res, const std::string& fullpath,
 
     auto aborted = std::make_shared<bool>(false);
     res->onAborted([aborted]() { *aborted = true; });
+    // (the owner may end it - an archive download's copy taken back for the disk: closed before the body's end, the
+    // client sees an error, never a short file taken for whole)
+    if (cancel)
+        *cancel = [res, file, aborted]() {
+            if (*aborted) return;
+            *aborted = true;
+            file->close();
+            res->close();
+        };
 
     auto buf = std::make_shared<std::vector<char>>(256 * 1024);
 
@@ -1270,9 +1280,19 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
                             ->writeHeader("Content-Type", "text/plain; charset=utf-8")->end(p);
                         return;
                     }
-                    // (the copy's bytes stay held while it is sent: the lease goes with the stream)
-                    stream_download(res, p, name, bhist::copy_lease(p));
+                    // (the copy's bytes stay held while it is sent: the lease goes with the stream; the disk rule may end
+                    // it - the connection closed before the body's end, the file closed and removed, the bytes given back)
+                    auto cancel = std::make_shared<std::function<void()>>();
+                    stream_download(res, p, name, bhist::copy_lease(p), cancel);
                     drop(p);   // (POSIX: the open file is read to its end; Windows: the next start's sweep)
+                    bhist::copy_on_cancel(p, [cancel, p, drop]() {
+                        if (!loop) return;
+                        loop->defer([cancel, p, drop]() {
+                            if (*cancel) (*cancel)();
+                            drop(p);
+                            bhist::copy_release(p);
+                        });
+                    });
                 });
             });
             if (!ok) res->writeStatus("503 Service Unavailable")->end("busy: other archive downloads are being prepared");

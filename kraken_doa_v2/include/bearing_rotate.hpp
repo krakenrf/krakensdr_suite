@@ -123,8 +123,8 @@ bool archive_unit(sqlite3* db, const std::string& dir, const State& st, const Un
 // limits - as another store's files). *missing: this store's files known from before that can't be read now
 // (a reader of a span they overlap says its rows may be missing - the newest of them, the one appended to, every
 // span: its last known span may be short of what it holds), and files never read here that fail with a
-// passing error (every span: they may be this store's) - damage SQLite found in a file never read here (junk)
-// is needed by no span; *complete false: the folder could not be listed to its end (a reader: try again; the
+// passing error (every span: they may be this store's) - damage SQLite found in a file never read here (junk),
+// or a passing error of one that lasted DAMAGED_PASSES passes (round 6), is needed by no span; *complete false: the folder could not be listed to its end (a reader: try again; the
 // retention: not now); *passing: a file of this store (or never read here) can't be read NOW - a passing
 // error, not damage: the retention waits that pass (the oldest first can't be told), at most DAMAGED_PASSES
 std::vector<arch::FileInfo> store_files(const std::string& store, std::vector<arch::FileInfo>* missing = nullptr, bool* complete = nullptr,
@@ -137,8 +137,12 @@ bool drop_unit(sqlite3* db, const Unit& u, int64_t seq_used, std::string* err);
 // deleted: a crash between an archive's commit and the store's delete, a delete that failed) or, when the store
 // does not hold its chunks, counted as left (k_extra: an older copy of the store put back, a store moved away
 // and back - rows recorded after the copy exist only there). k_done = the store's oldest chunk - 1, k_next and
-// seq_next after the archives'. *.tmp removed. db: the store, written. Returns the segments rolled forward or
-// counted (-1 error); *notice: what an older copy of the store found ("" an interrupted rotation, or nothing)
+// seq_next after the archives'. *.tmp removed. db: the store, written. Segments of this store whose chunk ranges
+// overlap (a cut rotation's segment in a file that came back after its unit was archived again) keep every row
+// once. Returns the segments rolled forward, counted or repaired (-1 error; -2 INCOMPLETE: a file that may hold a
+// cut rotation's segment - this store's or one never read here - can't be read now, *err names it; nothing
+// settled, k_next / seq_next moved past what the files are known to hold - no pass may archive or delete until
+// a recovery completes); *notice: what an older copy of the store found ("" an interrupted rotation, or nothing)
 int recover(sqlite3* db, const std::string& dir, std::string* err, std::string* notice = nullptr);
 // remove from one archive file the segments the store does not count as left
 // (a store's delete that failed after the archive's commit); the file too
@@ -160,6 +164,7 @@ struct Params {
     bool fallback = false;      // archive writes failed in ARCH_FAIL_MAX passes in a row: a unit that can't be archived is deleted
     int64_t now_s = 0;
     std::function<int64_t()> free_bytes;   // the archive folder's free disk (-1 unknown)
+    std::function<bool()> release_copies;  // the disk short: the downloads' copies are taken back first (true: some were)
     // the store's delete (the writer's thread; default drop_unit): 1 done, 0 failed (rolled back),
     // -1 not known (the receiver stops while it waits: the next start's recover() decides)
     std::function<int(const Unit&, int64_t, std::string*)> drop;

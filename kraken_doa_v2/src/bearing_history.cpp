@@ -229,12 +229,25 @@ int64_t grace_end_s() {
     return now_ms() / 1000 + std::max<int64_t>(0, grace_ms() - g_gr.run_ms) / 1000;
 }
 int g_arch_fail_run = 0;                    // (the archive thread) passes in a row whose archive write failed
-bool g_need_recover = false;                // (the archive thread) a copy a failed delete left: recover() before the next pass
+std::atomic<bool> g_need_recover{false};    // (the archive thread; the start) a copy a failed delete left, or a recovery that could not complete: recover() before the next pass
+std::string g_recover_why;                  // why the last recovery did not complete (under SH().mu)
 // the limits as a string (meta 'lim_applied': the limits the last pass that could delete applied)
 std::string limits_text() {
     char b[96];
     snprintf(b, sizeof b, "%.6f,%.6f,%d", g_mb.load(), g_arch_mb.load(), g_arch_days.load());
     return b;
+}
+// per limit the one that deletes less (the grace holds back only what a stricter limit would delete): the store's and
+// the archives' the larger - archives on over off -, the age limit off or the longer; a text that does not parse: the
+// other one
+std::string looser_text(const std::string& a, const std::string& b) {
+    double ma = 0, aa = 0, mb = 0, ab = 0;
+    int da = 0, db = 0;
+    if (std::sscanf(a.c_str(), "%lf,%lf,%d", &ma, &aa, &da) != 3) return b;
+    if (std::sscanf(b.c_str(), "%lf,%lf,%d", &mb, &ab, &db) != 3) return a;
+    char o[96];
+    snprintf(o, sizeof o, "%.6f,%.6f,%d", std::max(ma, mb), std::max(aa, ab), da == 0 || db == 0 ? 0 : std::max(da, db));
+    return o;
 }
 int64_t grace_ms() {
     // the deletion grace after a limit change (as the decoder log's: KRAKEN_LOGRET_GRACE_S shortens it for tests)
@@ -731,14 +744,17 @@ std::vector<arch::FileInfo> our_files() {
 // a listed file's err: what can't be read and what to do (round 5)
 std::string file_err_text(const arch::FileInfo& f) {
     if (f.ok) return "";
+    if (f.newer) return "written by a newer version of this program (" + f.err + "): kept, not read";
     return f.damaged ? "cannot be read (" + f.err + "): delete or replace it" : "could not be read now (" + f.err + "): try again";
 }
 std::string bad_text(const arch::FileInfo& f) {
+    if (f.newer) return "the archive " + f.name + " was written by a newer version of this program (" + f.err + "): kept, not read";
     return f.damaged ? "the archive " + f.name + " cannot be read (" + f.err + "): delete or replace it"
                      : "the archive " + f.name + " could not be read now (" + f.err + "): try again";
 }
 std::string read_fail(const std::string& name, int rc, const std::string& why) {
     // (damage: what the listing will say from now on; a block that did not decode once: try again)
+    if (rc == arch::RC_NEWER) return "the archive " + name + " was written by a newer version of this program (" + why + "): kept, not read";
     if (arch::note_read_failure(name, rc, why)) return "the archive " + name + " cannot be read (" + why + "): delete or replace it";
     return "the archive " + name + " could not be read now (" + (why.empty() ? std::string("changed or deleted meanwhile") : why) + "): try again";
 }
@@ -1543,7 +1559,14 @@ struct Worker {
             } else if (rec > 0) {
                 std::cout << "Bearing history: an interrupted rotation completed (the store's copy of " << rec << " archived part(s) removed)" << std::endl;
             }
-            if (rec < 0) std::cerr << "Bearing history: the archives could not be checked: " << e << std::endl;
+            if (rec < 0) {
+                // (incomplete - a file that may hold a cut rotation's segment can't be read now - or failed: nothing
+                // is archived or deleted until a pass's recovery completes)
+                std::cerr << "Bearing history: the archives could not be checked: " << e << " - the rotation waits" << std::endl;
+                g_need_recover = true;
+                std::lock_guard<std::mutex> lk(SH().mu);
+                g_recover_why = e.empty() ? std::string("the store could not be read") : e;
+            }
             publish_files();
             stats();
             // the grace: limits other than those in force (lim_applied) - a page's change the grace
@@ -1566,6 +1589,7 @@ struct Worker {
                 g_gr = GraceState{};
                 g_gr.last = steady_ms();
                 g_gr.applied = la.empty() ? now : la;   // (a new store: in force at once)
+                if (looser_text(g_gr.applied, now) == now) g_gr.applied = now;   // (limits that delete less: at once)
                 if (g_gr.applied != now) {
                     g_gr.on = true;
                     g_gr.pending = now;
@@ -2060,6 +2084,16 @@ struct Merge {
     }
 };
 
+// the archive files the running exports read (a day's Delete refuses while one of its parts is among them)
+std::mutex g_exp_use_mu;
+std::map<std::string, int> g_exp_use;
+bool exp_using(const std::string& name) {
+    std::lock_guard<std::mutex> lk(g_exp_use_mu);
+    return g_exp_use.count(name) > 0;
+}
+// an archive file's rows may be in an export's span [t0, t1) ms (its seconds: a DoA row of second s is in
+// [s * 1000, s * 1000 + 999], an old-format second rebuilt at s * 1000 + 500)
+bool export_touches(const arch::FileInfo& f, const Span& sp) { return !(f.t1 * 1000 + 999 < sp.t0_ms || f.t0 * 1000 > sp.t1_ms - 1); }
 struct Job {
     uint64_t id = 0;
     Span sp;
@@ -2082,7 +2116,21 @@ struct Job {
             if (files[i] == f.name && fseq[i] == f.seq) return true;
         return false;
     }
+    Job() = default;
+    Job(const Job&) = delete;
+    Job& operator=(const Job&) = delete;
+    ~Job() {
+        std::lock_guard<std::mutex> lk(g_exp_use_mu);
+        for (const auto& n : files) {
+            auto it = g_exp_use.find(n);
+            if (it != g_exp_use.end() && --it->second <= 0) g_exp_use.erase(it);
+        }
+    }
     void add_file(const arch::FileInfo& f, const Seen& s) {
+        {
+            std::lock_guard<std::mutex> lk(g_exp_use_mu);
+            g_exp_use[f.name]++;
+        }
         files.push_back(f.name);
         fseq.push_back(f.seq);
         finfo.push_back(f);
@@ -2539,6 +2587,12 @@ bool job_step() {
             if (!complete) return done(500, "read error: the archive folder could not be listed now: try again");
             for (const auto& m : miss)
                 if (!(m.t1 * 1000 + 999 < j->sp.t0_ms || m.t0 * 1000 > j->sp.t1_ms - 1)) return done(500, "read error: " + bad_text(m));
+            // (only the files the span touches are read - one outside it that fails now fails nothing; rows that
+            // leave the store meanwhile come with the store's state: the listing then is read again - adopt)
+            std::vector<arch::FileInfo> in;
+            for (auto& f : files)
+                if (export_touches(f, j->sp)) in.push_back(std::move(f));
+            files.swap(in);
         } else if (std::string dd, ds; parse_day_ref(j->sp.arch, &dd, &ds)) {
             // a day of one store: every part, read together (rows once, in recording order)
             int code = 0;
@@ -2797,7 +2851,7 @@ bool job_step() {
                 bool complete = true;
                 std::vector<arch::FileInfo> miss;
                 for (const auto& f : rot::store_files(s.store, &miss, &complete))
-                    if (!jj->has_file(f)) jj->add_file(f, s);
+                    if (!jj->has_file(f) && export_touches(f, jj->sp)) jj->add_file(f, s);
                 if (!complete) *why = "the archive folder could not be listed now: try again";
                 for (const auto& m : miss)
                     if (why->empty() && !(m.t1 * 1000 + 999 < jj->sp.t0_ms || m.t0 * 1000 > jj->sp.t1_ms - 1)) *why = bad_text(m);
@@ -3075,6 +3129,7 @@ std::mutex c_mu;
 std::condition_variable c_cv;
 std::deque<std::function<void()>> c_jobs;
 std::map<std::string, int64_t> c_held;   // copy -> bytes (taken from the start of its copy until it is sent)
+std::map<std::string, std::function<void()>> c_cancel;   // copy being sent -> ends its download (the route's)
 constexpr int64_t COPY_HELD_MAX = 1LL << 30;   // the copies' bytes at one time
 int64_t copies_held() {
     std::lock_guard<std::mutex> lk(c_mu);
@@ -3184,7 +3239,9 @@ rot::Result arch_pass(sqlite3* ro, const std::string& dir, const std::function<b
         }
         if (!g_gr.on && g_gr.applied != now) g_gr.applied = now;
         save = g_gr.dirty = g_gr.dirty || !g_gr.on;
-        in_force = g_gr.on ? g_gr.applied : now;
+        // (within the grace, per limit the looser of the applied and the page's: a change that deletes less acts at
+        // once, a stricter one waits)
+        in_force = g_gr.on ? looser_text(g_gr.applied, now) : now;
     }
     {
         double mb = g_mb.load(), amb = g_arch_mb.load();
@@ -3204,9 +3261,10 @@ rot::Result arch_pass(sqlite3* ro, const std::string& dir, const std::function<b
 #ifdef BHIST_TEST
         if (g_test_avail) avail = g_test_avail();
 #endif
-        // (the downloads' copies are given back when sent: never a reason to delete - their bytes count as free)
-        return ec ? -1 : avail + copies_held();
+        // (the real free space: the copies held are taken back before anything is deleted - release_copies)
+        return ec ? -1 : avail;
     };
+    p.release_copies = [] { return release_copies(); };
     p.fallback = g_arch_fail_run >= rot::ARCH_FAIL_MAX;
     p.drop = [&call](const rot::Unit& u, int64_t seq, std::string* e) {
         // (the result in a shared state: a job still queued when the receiver stops may run after this returned)
@@ -3248,7 +3306,10 @@ rot::Result arch_pass(sqlite3* ro, const std::string& dir, const std::function<b
     // a file of this store readable again (put back, replaced, a passing error over) or copied in, that no pass saw
     // readable before and the rotation did not make (its seq is older than the newest seen): its segments are
     // counted - recover() - before the readers' state says what has left (else a reader would take them for
-    // rows the store still holds and skip them)
+    // rows the store still holds and skip them). And one the store never made (its seq at or past the store's
+    // seq_next - a rotation of this store sets seq_next past every file it makes, the start's recovery past every
+    // file it could read): another copy of the store made it - this one is an older copy put back while that file
+    // could not be read at the start; its chunks count before a new chunk takes one of their numbers
     {
         static std::set<std::string> seen_ok;   // name/seq of this store's files readable at a pass
         static int64_t seen_max = -1;
@@ -3257,6 +3318,10 @@ rot::Result arch_pass(sqlite3* ro, const std::string& dir, const std::function<b
             std::lock_guard<std::mutex> lk(SH().mu);
             store = SH().store;
         }
+        int64_t seq_next = 0;
+        call([&seq_next] {
+            if (g_worker && g_worker->db.db) seq_next = std::atoll(g_worker->db.text("SELECT value FROM meta WHERE key='seq_next'").c_str());
+        });
         std::set<std::string> now_ok;
         int64_t now_max = seen_max;
         bool back = false;
@@ -3266,6 +3331,7 @@ rot::Result arch_pass(sqlite3* ro, const std::string& dir, const std::function<b
             now_ok.insert(key);
             now_max = std::max(now_max, f.seq);
             if (seen_max >= 0 && !seen_ok.count(key) && f.seq <= seen_max) back = true;
+            if (seq_next > 0 && f.seq >= seq_next) back = true;
         }
         if (back) g_need_recover = true;
         seen_ok.swap(now_ok);
@@ -3276,18 +3342,38 @@ rot::Result arch_pass(sqlite3* ro, const std::string& dir, const std::function<b
     if (g_need_recover) {
         std::string e;
         int rec = -1;
-        call([&rec, dir, &e] {
+        std::string notice;
+        call([&rec, dir, &e, &notice] {
             if (!g_worker || !g_worker->db.db) return;
-            rec = rot::recover(g_worker->db.db, dir, &e);
+            rec = rot::recover(g_worker->db.db, dir, &e, &notice);
             if (rec >= 0) {
                 g_worker->k_next_ = std::max<int64_t>(g_worker->k_next_, std::atoll(g_worker->db.text("SELECT value FROM meta WHERE key='k_next'").c_str()));
                 g_worker->cur_k_ = 0;   // (a new chunk at the next write)
             }
         });
-        if (rec >= 0) g_need_recover = false;
+        if (rec >= 0) {
+            g_need_recover = false;
+        } else {
+            {
+                std::lock_guard<std::mutex> lk(SH().mu);
+                g_recover_why = e.empty() ? std::string("the store could not be read") : e;
+            }
+            // (the passing-error count goes on while the rotation waits: a file failing DAMAGED_PASSES passes is
+            // damage, and the recovery completes without it - the wait is bounded)
+            arch::pass_started();
+        }
+        if (!notice.empty()) {
+            std::cout << "Bearing history: " << notice << std::endl;
+            std::lock_guard<std::mutex> lk(SH().mu);
+            SH().arch_notice = notice;
+            mark_changed();
+        }
     }
     rot::Result r = g_need_recover ? rot::Result{} : rot::pass(ro, dir, p);
-    if (g_need_recover) r.err = "cannot repair the archives after a failed delete";
+    if (g_need_recover) {
+        std::lock_guard<std::mutex> lk(SH().mu);
+        r.err = "the recovery is incomplete (" + g_recover_why + "): the rotation waits";
+    }
     if (r.needs_recover) g_need_recover = true;
     g_arch_fail_run = r.arch_failed ? g_arch_fail_run + 1 : (r.archived > 0 ? 0 : g_arch_fail_run);
     arch_status("", 0);
@@ -3394,6 +3480,7 @@ void stop() {
     q_cv.notify_all();
     a_cv.notify_all();
     c_cv.notify_all();
+    arch::copies_cancel();   // (a copy waiting for a lock another program holds: it stops)
     if (copy_thr.joinable()) copy_thr.join();       // (a copy in the middle: finished or cancelled by a writer; its download answered)
     if (arch_thr.joinable()) arch_thr.join();       // (a rotation in the middle: its archive's transaction rolled back - the store keeps the rows)
     if (worker_thr.joinable()) worker_thr.join();   // its last rows written and handed over
@@ -3866,14 +3953,16 @@ bool set_max_mb(double mb) {
     return true;
 }
 void limit_changed_from_page() {
-    // the page's limits apply after 10 min of running since the last change; until then those
-    // applied before stay in force (a change back to them ends the grace)
+    // a stricter limit applies after 10 min of running since the last change; until then, per limit, the looser of
+    // the applied and the page's is in force (a change that deletes less acts at once; back to the applied ends it)
     {
         std::lock_guard<std::mutex> lk(g_gr_mu);
         const std::string now = limits_text();
-        if (now == g_gr.applied) {
+        if (now == g_gr.applied || looser_text(g_gr.applied, now) == now) {
+            // (back to the applied limits, or limits that delete less in every respect: in force at once)
             g_gr.on = false;
             g_gr.pending.clear();
+            g_gr.applied = now;
         } else {
             g_gr.on = true;
             g_gr.pending = now;
@@ -3965,7 +4054,7 @@ bool day_files_now(const std::string& day, const std::string& store, std::vector
         // (a file that can't be read now and was known as a part of this day of this store: the day is not taken
         // without it; one never readable - junk, whatever its name - is no part of any day)
         // (a file never read here failing with a passing error, named for this day: it may be a part - try again)
-        if (!f.ok && ((f.known && f.store == store && f.day == day) || (!f.known && (!f.damaged || f.lasting) && f.name.compare(0, day.size(), day) == 0))) {
+        if (!f.ok && ((f.known && f.store == store && f.day == day) || (!f.known && !f.damaged && f.name.compare(0, day.size(), day) == 0))) {
             *code = 500;
             *err = "a part of the day can't be read: " + bad_text(f);
             return false;
@@ -4043,6 +4132,33 @@ bool arch_snapshot(const std::string& name, SnapDone done) {
 void copy_release(const std::string& path) {
     std::lock_guard<std::mutex> lk(c_mu);
     c_held.erase(path);
+    c_cancel.erase(path);
+}
+void copy_on_cancel(const std::string& path, std::function<void()> fn) {
+    std::lock_guard<std::mutex> lk(c_mu);
+    if (c_held.count(path)) c_cancel[path] = std::move(fn);
+}
+bool release_copies() {
+    // held copies are not free space: under disk pressure they go first - those being made stop (their downloads
+    // answer 503), those being sent end (the connection closed before the body's end: the client sees an error, never a
+    // short file taken for whole); then their bytes are given back (at most 5 s waited)
+    std::vector<std::function<void()>> fns;
+    {
+        std::lock_guard<std::mutex> lk(c_mu);
+        if (c_held.empty()) return false;
+        for (auto& [p, fn] : c_cancel) fns.push_back(fn);
+    }
+    arch::copies_cancel();
+    for (auto& fn : fns) fn();
+    for (int i = 0; i < 100; i++) {
+        {
+            std::lock_guard<std::mutex> lk(c_mu);
+            if (c_held.empty()) break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    std::cout << "Bearing history: the disk is nearly full - the archive downloads being prepared or sent were stopped" << std::endl;
+    return true;
 }
 std::shared_ptr<void> copy_lease(const std::string& path) {
     return std::shared_ptr<void>(nullptr, [path](void*) { copy_release(path); });
@@ -4106,7 +4222,7 @@ std::string arch_list_message() {
         }
         const bool ours = f.ok && f.store == SH().store;
         o << "],\"open\":" << (ours && static_cast<uint64_t>(f.seq) == newest_ours ? "true" : "false") << ",\"ours\":" << (ours ? "true" : "false")
-          << ",\"ok\":" << (f.ok ? "true" : "false") << ",\"err\":\"" << json_escape(file_err_text(f)) << "\",\"damaged\":" << (f.damaged ? "true" : "false") << "}";
+          << ",\"ok\":" << (f.ok ? "true" : "false") << ",\"err\":\"" << json_escape(file_err_text(f)) << "\",\"damaged\":" << (f.damaged ? "true" : "false") << (f.newer ? ",\"newer\":true" : "") << "}";
         first = false;
     }
     // the days, newest first (a day's files: part 1 first)
@@ -4146,6 +4262,11 @@ void arch_command(const std::string& cmd) {
                 for (const auto& f : files)
                     if (!std::filesystem::exists(arch::dir_path() + "/" + f.name, ec))
                         return set_last("BRG_ARCH_DELETE", false, "no such archive: " + f.name + " (nothing deleted)");
+                // (all or nothing where this receiver can know: a part its own export reads or a download copies -
+                // on Windows such a part could not be removed; another program's handle can still stop it there)
+                for (const auto& f : files)
+                    if (exp_using(f.name) || arch::copying(f.name))
+                        return set_last("BRG_ARCH_DELETE", false, f.name + " is being read by an export or a download - try again when it has finished (nothing deleted)");
                 size_t n = 0;
                 std::string fail;
                 for (const auto& f : files) {   // (the oldest part first: a failure leaves the newest ones)
@@ -4367,7 +4488,7 @@ std::string status_message() {
             if (f.ok) continue;
             const std::string t = f.name + " " + file_err_text(f);
             bad_json += std::string(bad_json.empty() ? "" : ",") + "{\"name\":\"" + json_escape(f.name) + "\",\"text\":\"" + json_escape(t) + "\",\"damaged\":" +
-                        (f.damaged ? "true" : "false") + "}";
+                        (f.damaged ? "true" : "false") + (f.newer ? ",\"newer\":true" : "") + "}";
             if (f.damaged && bad_err.empty()) bad_err = t;
             nbad += f.damaged;
         }
