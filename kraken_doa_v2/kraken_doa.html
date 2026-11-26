@@ -487,6 +487,8 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .bh-files .ctrl-row.bh-fbtns {gap:4px}
 .bh-files .bh-fbtns .btn.sm {padding:0 5px}
 .bh-fbtns select {flex:1 1 auto;min-width:56px;max-width:170px;height:24px}
+.bh-fcol.tight .bh-fbtns .btn .ic {display:none}
+.bh-fcol.tight2 .bh-fbtns .btn .ic {display:inline-block}
 .bh-fcol.tight2 .bh-fbtns .btn span {display:none}
 @media (pointer: coarse) { .bh-fcol.tight2 .bh-fbtns .btn span {display:inline} }
 .bh-apart .bh-pbtn {display:inline-flex;align-items:center;gap:3px;width:auto;padding:0 4px;font-size:11px}
@@ -4326,7 +4328,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
                   <div class="ctrl-row bh-fbtns">
                     <select id="bh-a-part" aria-label="Which part" title="Which part of the archived day to open: all of it, one frequency, or a quarter of its time (a big day opens whole only thinned)"></select>
                     <button id="bh-a-open" aria-label="Open the archived day" class="btn sm" type="button" onclick="bhArchOpen()" title="Open the selected archived day here (the part chosen)"><svg class="ic" aria-hidden="true"><use href="#i-replay"/></svg><span>Open</span></button>
-                    <button id="bh-a-dl" aria-label="Download the archive file (.bha)" class="btn sm" type="button" onclick="bhArchDownload()" title="Save the archive file (.bha) on this computer: an SQLite file of compressed blocks - tools/bh_archive.py (in kraken_doa_v2) turns it into a CSV / SQLite DoA log without this program. Or make a legacy file of it here (CSV)"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span>.bha</span></button>
+                    <button id="bh-a-dl" aria-label="Download the archive file (.bha)" class="btn sm" type="button" onclick="bhArchDownload()" title="Save the archive file (.bha) on this computer: an SQLite file of compressed blocks - tools/bh_archive.py (in kraken_doa_v2) turns it into a CSV / SQLite DoA log without this program. Or make a legacy file of it here (CSV)"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span>Download</span></button>
                     <button id="bh-a-csv" aria-label="Make a CSV of the archived day" class="btn sm" type="button" onclick="bhArchExport()" title="Make a legacy CSV DoA log of the selected archived day on the receiver (it then appears among the files above: Open, Download, Delete)"><svg class="ic" aria-hidden="true"><use href="#i-doc"/></svg><span>CSV</span></button>
                     <button id="bh-a-del" aria-label="Delete the archived day" class="btn sm danger" type="button" onclick="bhArchDelete()" title="Delete the selected archived day on the receiver"><svg class="ic" aria-hidden="true"><use href="#i-trash"/></svg><span>Delete</span></button>
                   </div>
@@ -21690,7 +21692,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
             `<div class="bh-apart${f.name === bhArchPart ? ' sel' : ''}" data-n="${escapeHtml(f.name)}" onclick="event.stopPropagation(); bhArchPart = this.dataset.n; bhArchRender()">` +
             `<span>${escapeHtml(f.name)} (UTC)${f.t0 > 0 && f.t1 > 0 ? ' · ' + escapeHtml(bhArchSpan(f.t0, f.t1)) : ''} · ${formatBytes(f.bytes || 0)} · ${f.ok === false ? `<span class="e">${escapeHtml(f.err || 'not readable')}</span>` : (f.rows | 0).toLocaleString() + ' rows'}${f.open ? ' · <span class="w">being added to</span>' : ''}</span>` +
             `<button type="button" class="bh-x bh-pbtn" data-n="${escapeHtml(f.name)}" onclick="event.stopPropagation(); bhArchOpen(this.dataset.n)" aria-label="Open the part ${escapeHtml(f.name)}" title="Open this part only"${f.ok === false ? ' disabled' : ''}>${icon('replay')}<span>Open</span></button>` +
-            `<button type="button" class="bh-x bh-pbtn" data-n="${escapeHtml(f.name)}" onclick="event.stopPropagation(); bhArchDownload(this.dataset.n)" aria-label="Download the part ${escapeHtml(f.name)} (.bha)" title="Save this part (.bha) on this computer">${icon('download')}<span>.bha</span></button></div>`).join('') + '</div>' : '';
+            `<button type="button" class="bh-x bh-pbtn" data-n="${escapeHtml(f.name)}" onclick="event.stopPropagation(); bhArchDownload(this.dataset.n)" aria-label="Download the part ${escapeHtml(f.name)} (.bha)" title="Save this part (.bha) on this computer">${icon('download')}<span>Download</span></button></div>`).join('') + '</div>' : '';
           return `<div class="bh-aitem${sel ? ' sel' : ''}" role="option" aria-selected="${sel}" tabindex="-1" data-k="${escapeHtml(d.key)}" onclick="bhArchPick(this.dataset.k)" ondblclick="bhArchPick(this.dataset.k); bhArchOpen()" title="${escapeHtml('The archive of ' + bhArchUtcDay(d) + ' (its rows in your local time above): ' + d.parts.map(f => f.name).join(', '))}">` +
                  `<div class="r"><span><b>${escapeHtml(bhArchDayName(d))}</b>${hrs}</span><span class="s">${formatBytes(d.bytes)}</span></div>` +
                  `<div class="r"><span class="s">${what}</span></div>${parts}</div>`;
@@ -29687,15 +29689,20 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
   // a place's rows in words (lrDirections' description): one direction, several, or a spread - described,
   // not diagnosed
   function lrPlaceWords(q, html) {
-    const D = q.desc || {kind: 'none'}, b = x => x.toFixed(1) + '°', pc = x => Math.round(100 * x) + ' %';
+    const D = q.desc || {kind: 'none'}, b = x => x.toFixed(1) + '°';
     const em = t => html ? `<b>${t}</b>` : t, dim = t => html ? `<span class="lr-dim">${t}</span>` : t;
     // (the rest - rows of no named direction, over 10 %: what they did; h7, what is said adds up)
-    const R = D.rest, rest = !R ? '' : R.kind === 'moved' ? ` - the other ${pc(R.share)} moved from ${R.trend === 'rising' ? R.from : R.to}° to ${R.trend === 'rising' ? R.to : R.from}°`
-      : R.kind === 'spread' ? ` - the other ${pc(R.share)} spread over ${R.from}° – ${R.to}°` : ` - and ${pc(R.share)} of the rows elsewhere`;
+    // (the rule's whole per cents - by the largest remainder, never over 100 %; an older place without them: rounded)
+    const pq = x => (Number.isFinite(x.pct) ? x.pct : Math.round(100 * x.share)) + ' %';
+    const restOf = (R, the) => R.kind === 'moved' ? ` ${the} ${pq(R)} moved from ${R.trend === 'rising' ? R.from : R.to}° to ${R.trend === 'rising' ? R.to : R.from}°`
+      : R.kind === 'spread' ? ` ${the} ${pq(R)} spread over ${R.from}° – ${R.to}°` : ` and ${pq(R)} of the rows elsewhere`;
+    const R = D.rest, rest = !R ? '' : R.kind === 'clusters'
+      ? ' - and ' + R.clusters.map(c => `${pq(c)} at ${c.brg.toFixed(0)}°`).join(', ') + (R.other ? ',' + restOf(R.other, 'the other') : '')
+      : ' -' + restOf(R, 'the other');
     const rows = `${q.rows.toLocaleString()} rows`;
     if (D.kind === 'one') return em('combined bearing ' + b(D.dirs[0].brg)) + ' ' + dim(`±${D.dirs[0].sd.toFixed(1)}° scatter${rest} · ${rows}`);
-    if (D.kind === 'part') return em(`${b(D.dirs[0].brg)} (${pc(D.dirs[0].share)})${rest}`) + ' ' + dim(rows);
-    if (D.kind === 'several') return em(`${D.dirs.length} directions: ` + D.dirs.map(d => `${b(d.brg)} (${pc(d.share)})`).join(', ') + rest) + ' ' + dim(rows);
+    if (D.kind === 'part') return em(`${b(D.dirs[0].brg)} (${pq(D.dirs[0])})${rest}`) + ' ' + dim(rows);
+    if (D.kind === 'several') return em(`${D.dirs.length} directions: ` + D.dirs.map(d => `${b(d.brg)} (${pq(d)})`).join(', ') + rest) + ' ' + dim(rows);
     if (D.kind === 'spread') return em(D.trend ? `the rows' bearing moved from ${D.trend === 'rising' ? D.from : D.to}° to ${D.trend === 'rising' ? D.to : D.from}°` : `the rows' bearings spread over ${D.from}° – ${D.to}°`) + ' ' + dim(rows);
     return dim(`${q.rows} rows, no bearing`);
   }
@@ -36432,12 +36439,46 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
       for (const D of named) { const [a, z] = arc(D.c, reach(D)); for (let k = a; k < z; k++) cov[k % n] = 1; }
       const restIx = []; for (let k = 0; k < n; k++) if (!cov[k]) restIx.push(k);
       let rest = null;
-      if (restIx.length > LR_DIR_REST * n) {
-        const S = restIx.length >= 5 ? spreadOf(restIx) : null;
-        rest = S && S.len <= 180 ? {share: restIx.length / n, rows: restIx.length, kind: S.trend ? 'moved' : 'spread', from: S.from, to: S.to, trend: S.trend}
-                                 : {share: restIx.length / n, rows: restIx.length, kind: 'elsewhere'};
+      // (LR_DIR_REST or more - "10 %", the round figure, is said)
+      if (restIx.length >= LR_DIR_REST * n - 1e-9) {
+        // (its tight clusters said as what they are - "12 % at 200°": rows next to each other on the circle, 6 deg
+        // apart at most, within 30 deg, 3 rows and 3 % of all or more - the reviewer of 4fc1f45: two small
+        // transmitters read "spread over 200° - 300°"; what is left of it a spread, a move, or "elsewhere")
+        const v = restIx.map(k => s[k]), m = v.length;
+        let g0 = 0, gmax = -1;
+        for (let i = 0; i < m; i++) { const gap = i + 1 < m ? v[i + 1] - v[i] : v[0] + 360 - v[m - 1]; if (gap > gmax) { gmax = gap; g0 = (i + 1) % m; } }
+        const clusters = [], loose = [];
+        for (let c = 0; c < m;) {
+          let e = c;
+          while (e + 1 < m && w(v[(g0 + e + 1) % m] - v[(g0 + e) % m]) <= 6) e++;
+          const ix = []; for (let i = c; i <= e; i++) ix.push(restIx[(g0 + i) % m]);
+          const span = w(v[(g0 + e) % m] - v[(g0 + c) % m]);
+          if (ix.length >= 3 && ix.length >= 0.03 * n && span <= 30) {
+            let cc = 0, ss = 0; for (const k of ix) { cc += Math.cos(s[k] * Math.PI / 180); ss += Math.sin(s[k] * Math.PI / 180); }
+            clusters.push({brg: Math.round(w(Math.atan2(ss, cc) * 180 / Math.PI) * 10) / 10, rows: ix.length, share: ix.length / n});
+          } else loose.push(...ix);
+          c = e + 1;
+        }
+        loose.sort((p1, p2) => p1 - p2);
+        const S = loose.length >= 5 ? spreadOf(loose) : null;
+        const other = !loose.length ? null : S && S.len <= 180 ? {share: loose.length / n, rows: loose.length, kind: S.trend ? 'moved' : 'spread', from: S.from, to: S.to, trend: S.trend}
+                                                              : {share: loose.length / n, rows: loose.length, kind: 'elsewhere'};
+        rest = clusters.length ? {share: restIx.length / n, rows: restIx.length, kind: 'clusters', clusters, other}
+                               : Object.assign(other, {share: restIx.length / n, rows: restIx.length});
       }
-      const out1 = named.map(pub), kind = named.length >= 2 ? 'several' : out1[0].share >= LR_DIR_ONE - 2 * Math.sqrt(LR_DIR_ONE * (1 - LR_DIR_ONE) / n) ? 'one' : 'part';
+      // ("combined bearing" from LR_DIR_ONE, 80 %, of the rows plainly - an allowance for few rows made it easiest
+      // where the evidence is weakest: 6 rows of 10 were "combined")
+      const out1 = named.map(pub), kind = named.length >= 2 ? 'several' : out1[0].share >= LR_DIR_ONE - 1e-9 ? 'one' : 'part';
+      // (whole per cents by the largest remainder: what is said never adds up to more than its rows)
+      const parts = out1.concat(rest ? (rest.kind === 'clusters' ? rest.clusters.concat(rest.other ? [rest.other] : []) : [rest]) : []);
+      {
+        const tot = Math.round(100 * parts.reduce((a2, x) => a2 + x.share, 0)), fl = parts.map(x => Math.floor(100 * x.share + 1e-9));
+        let left = tot - fl.reduce((a2, x) => a2 + x, 0);
+        const ordR = parts.map((x, i) => i).sort((i1, i2) => (100 * parts[i2].share - fl[i2]) - (100 * parts[i1].share - fl[i1]));
+        for (const i of ordR) { if (left <= 0) break; fl[i]++; left--; }
+        parts.forEach((x, i) => { x.pct = fl[i]; });
+        if (rest && rest.kind === 'clusters') rest.pct = rest.clusters.reduce((a2, x) => a2 + x.pct, 0) + (rest.other ? rest.other.pct : 0);
+      }
       return {kind, n, dirs: out1, rest};
     }
     // ---- (the end of the directions rule) ----
@@ -37331,7 +37372,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
           const r = d.brg * Math.PI / 180, x2 = x + px * Math.sin(r), y2 = y - px * Math.cos(r);
           c.strokeStyle = 'rgba(0,0,0,0.6)'; c.lineWidth = 5; c.beginPath(); c.moveTo(x, y); c.lineTo(x2, y2); c.stroke();
           c.strokeStyle = BH_SEL_COL; c.lineWidth = 2.5; c.stroke();
-          rdfMapLabel(c, D.kind === 'one' ? `${d.brg.toFixed(1)}° ±${d.sd.toFixed(1)}° scatter (${q.rows} rows)` : `${d.brg.toFixed(1)}° (${Math.round(100 * d.share)} %)`,
+          rdfMapLabel(c, D.kind === 'one' ? `${d.brg.toFixed(1)}° ±${d.sd.toFixed(1)}° scatter (${q.rows} rows)` : `${d.brg.toFixed(1)}° (${Number.isFinite(d.pct) ? d.pct : Math.round(100 * d.share)} %)`,
                       x + 0.6 * px * Math.sin(r) + 6, y - 0.6 * px * Math.cos(r));
         }
         if (D.kind === 'spread') rdfMapLabel(c, D.trend ? `moved ${D.trend === 'rising' ? D.from : D.to}° → ${D.trend === 'rising' ? D.to : D.from}° (${q.rows} rows)` : `spread ${D.from}° – ${D.to}° (${q.rows} rows)`, x + 8, y - 8);

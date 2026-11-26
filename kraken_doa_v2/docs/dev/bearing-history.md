@@ -2679,6 +2679,47 @@ windows, turn check, out-and-back cut, `goesOn()` and end trims are gone).
   d912143 (250 of them code; 306 and 215 at 1ee335d), 315 now (217 code):
   the pruned steps went, the noise, moving, jump and quiet steps came with
   the safety properties that needed them.
+- **The place rule's last pass (harm bounds; not installed)**: the
+  coordinator set the bounds by what hurts a bearing - H1 every placed row
+  truly within 100 m of its place, H3 a place within 50 m of its rows' true
+  middle (50 m moves a bearing 1.4 deg at 2 km), H2 one place per row and
+  never the gate too, H4 the invariances, H5 the cost - zero failures on
+  fresh seeds; the former tight bounds became yields (99 % of scenes clean).
+  The generator was made physical: a vehicle brakes into a stop and pulls
+  away at 3 m/s2 at most and slows to 15 km/h for a turn back (a path turning
+  by more than 120 deg). Pruned by the mutants not caught: the end windows,
+  the narrowed ends, the stricter radius for moving rows, the place's noise,
+  the position from standing rows, the 10 s track's gate (now the parser's 2
+  m/s); three came back, each with its scene: a jump at most 10 s (a drive out
+  to a turn back and back to a stop, 348 m out), a jump neutral in the radius
+  (the same scene cut into two brief excursions), a jump that comes back (a
+  drive braking into a stop, 247 m out). On 5 fresh seeds x 800 the harm
+  bounds do NOT hold: H1 x3 on one seed (a turn back at 15 km/h 12 s after a
+  stop, held in the stop's place, 109 m out) and, with a jump allowed at the
+  first or last row, two more (a log starting while braking into a stop, a
+  log ending while pulling away: 136 and 137 m); H3 at most 31.5 m. Without
+  jumps at the ends Y1 falls under its floor (97.3 - 99.5 % up to sigma 5);
+  T3 is 97 - 99 % of scenes. The page keeps the rule of dd50b24 until the
+  coordinator decides (scratch: final_place4/).
+- **Known limits of the place rule**: two stations closer than about 50 m
+  become one place (the leader merge is 40 m and a GPS wanders up to 15 m);
+  a GPS noisier than about sigma 15 m breaks a station into several places
+  or leaves rows out (one place in 99 % at sigma 15, 92 % at 20, 39 % at
+  25); slow walks (0.5 - 1.5 m/s) mostly become places - 88 - 98 % of their
+  rows - since a walker's smoothed track hardly moves in 15 s; a drive's turn
+  back right after a stop can be held in the stop's place.
+- **The directions, the review of 4fc1f45**: "combined bearing" when 80 % of
+  the rows with a signal point at it, plainly (the allowance of two counting
+  standard errors made it easiest where the evidence was weakest: 6 rows of
+  10 were "combined"); below that "X° (60 %)" with the rest. The rest (10 %
+  or more - "10 %" is said) is described as what it is: its tight clusters
+  (rows 6 deg apart at most, within 30 deg, 3 rows and 3 % of all or more)
+  as "12 % at 200°, 12 % at 300°", what is left of it as a spread, a move or
+  "elsewhere". Every per cent said is whole by the largest remainder (the
+  rule's `pct`): they never add up to more than 100. h7 at small counts (3 -
+  40 rows), a rest of two tight clusters, a rest of exactly 10 %; mutants:
+  the allowance, no clusters, per cents rounded each on its own, a rest of
+  10 % unsaid.
 - **The directions, round 3** (`lrDirections`): a direction scattering over
   6 deg has its shoulders 2 - 4 x its scatter out (12 - 24 deg cut a
   transmitter of 10 deg's own flank: it read as a spread) and its bearing
@@ -2719,13 +2760,21 @@ windows, turn check, out-and-back cut, `goesOn()` and end trims are gone).
   (America/Los_Angeles) and UTC (`t_tz.py`, CDP
   `Emulation.setTimezoneOverride`).
 - **The lists' buttons** (FINDINGS6 6, `sidebar.md` / `icons.md`): Open,
-  .bha, CSV and Delete keep their words while the column has room (the
-  archive column is 326 px at 1366 x 768, 513 px at 1920 - the row fits in
-  326 px with 4 px gaps and 5 px padding, "Which part" giving up its width
-  first: one line, so four days stay in view); under 300 px the icons alone
-  (`.tight2`) - but never on touch (`pointer: coarse`), where no tip shows;
+  Download, CSV and Delete keep their words while the column has room (the
+  archive column is 326 px at 1366 x 768, 513 px at 1920); a column under
+  440 px (`.tight`) drops their icons and keeps the words - the row fits in
+  326 px on one line with 4 px gaps and 5 px padding, "Which part" giving up
+  its width first, so four days stay in view; under 300 px (`.tight2`) the
+  icons alone - but never on touch (`pointer: coarse`), where no tip shows;
   every icon-only button has an `aria-label` (Refresh, the parts' Open /
-  Download, which also show "Open" / ".bha").
+  Download - which show "Open" / "Download"). The download buttons say
+  "Download" (the format in their tips and names: "Download the archive file
+  (.bha)"). The exception: **Export in the title line** (`#bh-xbtn`) is its
+  icon alone when the title line is tight (`.bh-head.tight`: 1024 / 1280 px
+  with a long recording chip) and on a phone (under 768 px), touch included -
+  the line holds Live / File, the VFO and the recording's chip, which need the
+  room; its name is `aria-label="Export"`, and a tap opens the Export popover,
+  whose heading and button say "Export".
 - **The side column's Select** (the screenshots): Select and Clear on one
   line (`white-space: nowrap`), the selection's readout on its own line under
   them, whole at every width (1600, 1366, 390 px).
