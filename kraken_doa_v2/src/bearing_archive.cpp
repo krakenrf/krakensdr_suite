@@ -17,7 +17,12 @@
 #ifndef _WIN32
 #include <sys/stat.h>
 #endif
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <thread>
 #include <mutex>
+#include <set>
 
 namespace bhist {
 namespace arch {
@@ -644,6 +649,30 @@ std::string valid_name(const std::string& name) {
     return name;
 }
 
+namespace {
+// writers and copies of one file exclude each other (wc_mu): by name
+std::mutex wc_mu;
+std::condition_variable wc_cv;
+std::map<std::string, int> wc_writing, wc_copying;
+std::set<std::string> wc_cancel;
+bool write_begin(const std::string& name, bool wait) {
+    std::unique_lock<std::mutex> lk(wc_mu);
+    if (wc_copying[name] > 0) {
+        if (!wait) return false;
+        wc_cancel.insert(name);   // (a copy stops within one step and is answered "try again")
+        wc_cv.wait(lk, [&] { return wc_copying[name] == 0; });
+        wc_cancel.erase(name);
+    }
+    wc_writing[name]++;
+    return true;
+}
+void write_end(const std::string& name) {
+    std::lock_guard<std::mutex> lk(wc_mu);
+    if (--wc_writing[name] <= 0) wc_writing.erase(name);
+    wc_cv.notify_all();
+}
+}  // namespace
+
 File::~File() { close(); }
 
 void File::close() {
@@ -653,6 +682,67 @@ void File::close() {
     }
     db_ = nullptr;
     in_tx_ = false;
+    if (!wname_.empty()) {
+        write_end(wname_);
+        wname_.clear();
+    }
+}
+
+bool copy_archive(const std::string& path, const std::string& dst, std::string* err, bool* cancelled) {
+    *cancelled = false;
+    const std::string nm = std::filesystem::path(path).filename().string();
+    {
+        std::unique_lock<std::mutex> lk(wc_mu);
+        wc_cv.wait(lk, [&] { return wc_writing.count(nm) == 0; });   // (a writer's step: an append, a repair)
+        wc_copying[nm]++;
+    }
+    auto end = [&] {
+        std::lock_guard<std::mutex> lk(wc_mu);
+        if (--wc_copying[nm] <= 0) wc_copying.erase(nm);
+        wc_cv.notify_all();
+    };
+    sqlite3* src = nullptr;
+    sqlite3* out = nullptr;
+    bool ok = sqlite3_open_v2(path.c_str(), &src, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK &&
+              sqlite3_open_v2(dst.c_str(), &out, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nullptr) == SQLITE_OK;
+    if (ok) {
+        sqlite3_busy_timeout(src, 2000);
+        sqlite3_backup* b = sqlite3_backup_init(out, "main", src, "main");
+        if (!b) {
+            ok = false;
+            if (err) *err = sqlite3_errmsg(out);
+        } else {
+            int rc = SQLITE_OK;
+            while (rc == SQLITE_OK || rc == SQLITE_BUSY || rc == SQLITE_LOCKED) {
+                {
+                    std::lock_guard<std::mutex> lk(wc_mu);
+                    if (wc_cancel.count(nm)) {
+                        *cancelled = true;
+                        break;
+                    }
+                }
+                rc = sqlite3_backup_step(b, 256);   // (1 MB a step: a writer waits at most one)
+                if (rc == SQLITE_BUSY || rc == SQLITE_LOCKED) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            }
+            sqlite3_backup_finish(b);
+            if (*cancelled) ok = false;
+            else if (rc != SQLITE_DONE) {
+                ok = false;
+                if (err) *err = sqlite3_errstr(rc);
+            }
+        }
+    } else if (err) {
+        *err = src ? sqlite3_errmsg(src) : "cannot open";
+    }
+    if (out) sqlite3_close(out);
+    if (src) sqlite3_close(src);
+    end();
+    if (!ok) {
+        std::error_code ec;
+        std::filesystem::remove(dst, ec);
+        std::filesystem::remove(dst + "-journal", ec);
+    }
+    return ok;
 }
 
 namespace {
@@ -665,10 +755,21 @@ bool exec(sqlite3* db, const char* sql, std::string* err) {
 }
 }  // namespace
 
-bool File::open(const std::string& path, bool ro, std::string* err) {
+bool File::open(const std::string& path, bool ro, std::string* err, bool wait_copies) {
     close();
     path_ = path;
+    rc_ = 0;
+    if (!ro) {
+        const std::string nm = std::filesystem::path(path).filename().string();
+        if (!write_begin(nm, wait_copies)) {
+            if (err) *err = "busy: a download is copying it";
+            rc_ = SQLITE_BUSY;
+            return false;
+        }
+        wname_ = nm;
+    }
     if (sqlite3_open_v2(path.c_str(), &db_, ro ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE, nullptr) != SQLITE_OK) {
+        rc_ = db_ ? sqlite3_extended_errcode(db_) : SQLITE_CANTOPEN;
         if (err) *err = db_ ? sqlite3_errmsg(db_) : "cannot open";
         close();
         return false;
@@ -680,6 +781,7 @@ bool File::open(const std::string& path, bool ro, std::string* err) {
     // An append is one rotation step: at most ~UNIT_MAX of the store, a third
     // of it compressed
     if (!ro && !exec(db_, "PRAGMA synchronous=FULL; PRAGMA cache_spill=OFF;", err)) {
+        rc_ = sqlite3_extended_errcode(db_);
         close();
         return false;
     }
@@ -697,6 +799,7 @@ bool File::open(const std::string& path, bool ro, std::string* err) {
             }
         if (rc != SQLITE_DONE) {
             const int xc = sqlite3_extended_errcode(db_);
+            rc_ = xc;
             if (err) *err = std::string("cannot read: ") + sqlite3_errmsg(db_);
             if (q) sqlite3_finalize(q);
             close();
@@ -716,11 +819,13 @@ bool File::open(const std::string& path, bool ro, std::string* err) {
     }
     if (fmt != "kraken_doa bearing archive") {
         if (err) *err = "not a bearing archive";
+        rc_ = RC_FORMAT;
         close();
         return false;
     }
     if (std::atoi(ver.c_str()) != 1) {
         if (err) *err = "archive version " + ver + " (this program reads 1)";
+        rc_ = RC_FORMAT;
         close();
         return false;
     }
@@ -787,6 +892,16 @@ bool File::create(const std::string& path, const std::string& store, int64_t seq
         return false;
     }
     crash_point("create:renamed-before");
+    // (never onto an existing archive: a name the caller took for free may not be - a check that failed)
+    {
+        std::error_code ec2;
+        const bool there = std::filesystem::exists(path, ec2);
+        if (there || ec2) {
+            if (err) *err = there ? "an archive of that name exists" : "cannot check the archive folder: " + ec2.message();
+            std::filesystem::remove(tmp, ec);
+            return false;
+        }
+    }
     if (fs_replace(tmp, path) != 0) {
         if (err) *err = "cannot rename the new archive";
         std::filesystem::remove(tmp, ec);
@@ -914,8 +1029,10 @@ bool File::blocks(int tbl, int64_t track, int64_t lo, int64_t hi, std::vector<Bl
     if (!db_ || sqlite3_prepare_v2(db_,
                                    "SELECT b.id, b.seg, b.track, b.t0, b.t1, b.n, b.codec, IFNULL(s.k1, 0), IFNULL(s.leg, 0) FROM blocks b LEFT JOIN segs s ON s.seg = b.seg"
                                    " WHERE b.tbl=?1 AND (?2 < 0 OR b.track=?2) AND b.t0 <= ?4 AND b.t1 >= ?3 ORDER BY b.t0, b.track, b.id",
-                                   -1, &st, nullptr) != SQLITE_OK)
+                                   -1, &st, nullptr) != SQLITE_OK) {
+        rc_ = db_ ? sqlite3_extended_errcode(db_) : SQLITE_CANTOPEN;
         return false;
+    }
     sqlite3_bind_int(st, 1, tbl);
     sqlite3_bind_int64(st, 2, track);
     sqlite3_bind_int64(st, 3, lo);
@@ -934,20 +1051,27 @@ bool File::blocks(int tbl, int64_t track, int64_t lo, int64_t hi, std::vector<Bl
         b.leg = sqlite3_column_int64(st, 8);
         out->push_back(b);
     }
+    if (rc != SQLITE_DONE) rc_ = sqlite3_extended_errcode(db_);
     sqlite3_finalize(st);
     return rc == SQLITE_DONE;
 }
 
 bool File::block_data(int64_t id, std::string* data) {
     sqlite3_stmt* st = nullptr;
-    if (!db_ || sqlite3_prepare_v2(db_, "SELECT data FROM blocks WHERE id=?", -1, &st, nullptr) != SQLITE_OK) return false;
+    if (!db_ || sqlite3_prepare_v2(db_, "SELECT data FROM blocks WHERE id=?", -1, &st, nullptr) != SQLITE_OK) {
+        rc_ = db_ ? sqlite3_extended_errcode(db_) : SQLITE_CANTOPEN;
+        return false;
+    }
     sqlite3_bind_int64(st, 1, id);
     bool ok = false;
-    if (sqlite3_step(st) == SQLITE_ROW) {
+    const int rc = sqlite3_step(st);
+    if (rc == SQLITE_ROW) {
         const void* p = sqlite3_column_blob(st, 0);
         const int n = sqlite3_column_bytes(st, 0);
         data->assign(static_cast<const char*>(p), p ? static_cast<size_t>(n) : 0);
         ok = true;
+    } else {
+        rc_ = rc == SQLITE_DONE ? 0 : sqlite3_extended_errcode(db_);   // (0: the block is not there - the file changed)
     }
     sqlite3_finalize(st);
     return ok;
@@ -1000,6 +1124,8 @@ bool File::info(FileInfo* fi) {
                 (k == "day" ? fi->day : k == "seq" ? seq : fi->store) = v ? v : "";
             }
         }
+        if (rc != SQLITE_DONE) rc_ = sqlite3_extended_errcode(db_);
+        else if (seq.empty() || fi->store.empty()) rc_ = RC_FORMAT;
         if (q) sqlite3_finalize(q);
         if (rc != SQLITE_DONE || seq.empty() || fi->store.empty()) return false;
         fi->seq = std::atoll(seq.c_str());
@@ -1019,12 +1145,17 @@ bool File::info(FileInfo* fi) {
         fi->mins = sqlite3_column_int64(st, 4);
         fi->raw = sqlite3_column_int64(st, 5);
         fi->k1 = sqlite3_column_int64(st, 6);
+    } else {
+        rc_ = sqlite3_extended_errcode(db_);   // (why: a missing table is damage, a lock or an I/O error passes)
     }
     if (st) sqlite3_finalize(st);
     st = nullptr;
     fi->tracks.clear();
     const auto trk = tracks();
-    if (ok && sqlite3_prepare_v2(db_, "SELECT track, tbl, SUM(n) FROM blocks WHERE tbl IN (1, 2) GROUP BY track, tbl", -1, &st, nullptr) == SQLITE_OK) {
+    if (ok && sqlite3_prepare_v2(db_, "SELECT track, tbl, SUM(n) FROM blocks WHERE tbl IN (1, 2) GROUP BY track, tbl", -1, &st, nullptr) != SQLITE_OK) {
+        ok = false;
+        rc_ = sqlite3_extended_errcode(db_);
+    } else if (ok) {
         std::map<int64_t, TrackInfo> m;
         int rc;
         while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
@@ -1033,7 +1164,10 @@ bool File::info(FileInfo* fi) {
             t.id = id;
             (sqlite3_column_int(st, 1) == T_RECS ? t.recs : t.secs) = sqlite3_column_int64(st, 2);
         }
-        if (rc != SQLITE_DONE) ok = false;
+        if (rc != SQLITE_DONE) {
+            ok = false;
+            rc_ = sqlite3_extended_errcode(db_);
+        }
         for (auto& [id, t] : m) {
             auto it = trk.find(id);
             if (it != trk.end()) {
@@ -1047,19 +1181,18 @@ bool File::info(FileInfo* fi) {
     return ok;
 }
 
-int File::drop_uncommitted(int64_t k_done, int64_t leg_step) {
+int File::drop_uncommitted(int64_t k_done, int64_t leg_step, const std::string& keep) {
     if (!db_) return -1;
+    const std::string w = "(leg = 0 AND k1 > " + std::to_string(k_done) + (keep.empty() ? std::string() : " AND NOT (" + keep + ")") + ") OR (leg > 0 AND leg > " +
+                          std::to_string(leg_step) + ")";
     sqlite3_stmt* st = nullptr;
     int64_t n = -1;   // (a count that can't be read is not "none": the caller sees an error)
-    if (sqlite3_prepare_v2(db_, "SELECT COUNT(*) FROM segs WHERE (leg = 0 AND k1 > ?1) OR (leg > 0 AND leg > ?2)", -1, &st, nullptr) == SQLITE_OK) {
-        sqlite3_bind_int64(st, 1, k_done);
-        sqlite3_bind_int64(st, 2, leg_step);
+    if (sqlite3_prepare_v2(db_, ("SELECT COUNT(*) FROM segs WHERE " + w).c_str(), -1, &st, nullptr) == SQLITE_OK) {
         if (sqlite3_step(st) == SQLITE_ROW) n = sqlite3_column_int64(st, 0);
     }
     if (st) sqlite3_finalize(st);
     if (n < 0) return -1;
     if (!n) return 0;
-    const std::string w = "(leg = 0 AND k1 > " + std::to_string(k_done) + ") OR (leg > 0 AND leg > " + std::to_string(leg_step) + ")";
     std::string err;
     const bool ok = exec(db_, ("BEGIN IMMEDIATE; DELETE FROM blocks WHERE seg IN (SELECT seg FROM segs WHERE " + w + "); DELETE FROM segs WHERE " + w + "; COMMIT;").c_str(), &err);
     if (!ok) {
@@ -1097,63 +1230,264 @@ bool File::drop_tracks(const std::vector<int64_t>& trs, std::string* err) {
 }
 
 // ---- the listing (cached by name, size and time) ------------------------------
-std::vector<FileInfo> list_files() {
-    static std::mutex mu;
-    static std::map<std::string, FileInfo> cache;
-    std::lock_guard<std::mutex> lk(mu);
+namespace {
+// the listing's state (lf_mu): the readable files by path (the cache), by name the files a reader met damage
+// in (until they change), a passing error's first pass, the files' last known state
+std::mutex lf_mu;
+std::map<std::string, FileInfo> lf_cache;
+struct Damage {
+    int64_t bytes = 0, mtime = 0, ident = 0;
+    std::string why;
+};
+std::map<std::string, Damage> lf_damaged;
+std::map<std::string, Damage> lf_suspect;   // name -> a block of it did not decode once (damage when again, unchanged)
+std::map<std::string, int64_t> lf_fail_since;   // name -> the pass a passing error was first met in
+std::map<std::string, FileInfo> lf_known;        // name -> the file when last readable
+bool lf_known_dirty = false;
+std::atomic<int64_t> lf_passes{0};
+bool file_ident(const std::string& path, int64_t* bytes, int64_t* mtime, int64_t* ident) {
+    std::error_code ec;
+    *bytes = static_cast<int64_t>(std::filesystem::file_size(path, ec));
+    if (ec) return false;
+    const auto mt = std::filesystem::last_write_time(path, ec);
+    if (ec) return false;
+    *mtime = static_cast<int64_t>(mt.time_since_epoch().count());
+    *ident = 0;
+#ifndef _WIN32
+    struct stat sb;
+    if (::stat(path.c_str(), &sb) != 0) return false;
+    *ident = static_cast<int64_t>(sb.st_ino) * 1000003 ^ (static_cast<int64_t>(sb.st_ctime) * 1000000000 + static_cast<int64_t>(
+#ifdef __APPLE__
+                                                                                    sb.st_ctimespec.tv_nsec
+#else
+                                                                                    sb.st_ctim.tv_nsec
+#endif
+                                                                                    ));
+#endif
+    return true;
+}
+}  // namespace
+
+bool permanent_rc(int rc) {
+    if (rc >= RC_FORMAT) return true;
+    switch (rc & 0xff) {
+        case SQLITE_NOTADB:
+        case SQLITE_CORRUPT:
+        case SQLITE_ERROR:      // (no such table: an empty file, another program's database)
+        case SQLITE_FORMAT:
+        case SQLITE_EMPTY:
+        case SQLITE_SCHEMA:
+        case SQLITE_MISMATCH:
+            return true;
+        default:
+            return false;
+    }
+}
+bool note_read_failure(const std::string& name, int rc, const std::string& why) {
+    if (!permanent_rc(rc)) return false;
+    const std::string n = std::filesystem::path(name).filename().string();
+    Damage d;
+    if (!file_ident(dir_path() + "/" + n, &d.bytes, &d.mtime, &d.ident)) return false;
+    d.why = why;
+    std::lock_guard<std::mutex> lk(lf_mu);
+    if (rc == RC_DECODE) {
+        // (a block that does not decode is damage when it does not decode TWICE, the file unchanged between: once
+        // may be a read that went wrong - the test met it with a hot-journal check failing - and passes)
+        auto sp = lf_suspect.find(n);
+        if (sp == lf_suspect.end() || sp->second.bytes != d.bytes || sp->second.mtime != d.mtime || sp->second.ident != d.ident) {
+            lf_suspect[n] = d;
+            return false;
+        }
+        lf_suspect.erase(sp);
+    }
+    lf_damaged[n] = d;
+    lf_cache.erase(dir_path() + "/" + n);
+    return true;
+}
+void pass_started() {
+    lf_passes++;
+    std::lock_guard<std::mutex> lk(lf_mu);
+    if (!lf_fail_since.empty()) lf_known_dirty = true;   // (the count of a passing error goes on across starts)
+}
+void listing_reset() {
+    std::lock_guard<std::mutex> lk(lf_mu);
+    lf_cache.clear();
+    lf_damaged.clear();
+    lf_suspect.clear();
+    lf_fail_since.clear();
+    lf_known.clear();
+    lf_known_dirty = false;
+}
+void known_load(const std::string& text) {
+    std::lock_guard<std::mutex> lk(lf_mu);
+    size_t p = 0;
+    while (p < text.size()) {
+        const size_t e = text.find('\n', p);
+        const std::string line = text.substr(p, e == std::string::npos ? std::string::npos : e - p);
+        p = e == std::string::npos ? text.size() : e + 1;
+        std::vector<std::string> f;
+        size_t q = 0;
+        while (true) {
+            const size_t t = line.find('\t', q);
+            f.push_back(line.substr(q, t == std::string::npos ? std::string::npos : t - q));
+            if (t == std::string::npos) break;
+            q = t + 1;
+        }
+        // (the passes counted so far and the pass each passing error was first met in: a passing error that lasts
+        // DAMAGED_PASSES passes is damage also when the receiver runs shorter than that between starts)
+        if (f.size() == 2 && f[0] == "#passes") {
+            const int64_t n = std::atoll(f[1].c_str());
+            int64_t cur = lf_passes.load();
+            while (n > cur && !lf_passes.compare_exchange_weak(cur, n)) {
+            }
+            continue;
+        }
+        if (f.size() == 2 && f[0].size() > 1 && f[0][0] == '!' && !valid_name(f[0].substr(1)).empty()) {
+            lf_fail_since.emplace(f[0].substr(1), std::atoll(f[1].c_str()));
+            continue;
+        }
+        if ((f.size() != 6 && f.size() != 7) || valid_name(f[0]).empty()) continue;
+        FileInfo fi;
+        fi.name = f[0];
+        fi.seq = std::atoll(f[1].c_str());
+        fi.store = f[2];
+        fi.day = f[3];
+        fi.t0 = std::atoll(f[4].c_str());
+        fi.t1 = std::atoll(f[5].c_str());
+        if (f.size() == 7) fi.k1 = std::atoll(f[6].c_str());
+        lf_known.emplace(fi.name, fi);   // (what this run saw already stays)
+    }
+}
+void known_mark_dirty() {
+    std::lock_guard<std::mutex> lk(lf_mu);
+    lf_known_dirty = true;
+}
+std::string known_text(bool* dirty) {
+    std::lock_guard<std::mutex> lk(lf_mu);
+    if (dirty) {
+        *dirty = lf_known_dirty;
+        lf_known_dirty = false;
+    }
+    std::string o = "#passes\t" + std::to_string(lf_passes.load()) + "\n";
+    for (const auto& [n, s] : lf_fail_since) o += "!" + n + "\t" + std::to_string(s) + "\n";
+    for (const auto& [n, f] : lf_known)
+        o += n + "\t" + std::to_string(f.seq) + "\t" + f.store + "\t" + f.day + "\t" + std::to_string(f.t0) + "\t" + std::to_string(f.t1) + "\t" + std::to_string(f.k1) + "\n";
+    return o;
+}
+
+std::vector<FileInfo> list_files(bool* complete) {
+    std::lock_guard<std::mutex> lk(lf_mu);
+    if (complete) *complete = true;
     std::vector<FileInfo> out;
     std::error_code ec;
     const std::string dir = dir_path();
     std::map<std::string, FileInfo> seen;
+    std::set<std::string> names_now;
+    // a file not readable now (fi.ok false): damaged for good, or a passing error - one that lasts
+    // DAMAGED_PASSES passes counts as damage; its last known state kept (a reader of a span it overlaps
+    // says the rows may be missing)
+    auto failed = [&](FileInfo& fi, int rc, const std::string& err) {
+        fi.ok = false;
+        fi.err = err.empty() ? "not readable" : err;
+        fi.damaged = permanent_rc(rc);
+        if (!fi.damaged) {
+            const auto ins = lf_fail_since.emplace(fi.name, lf_passes.load());
+            if (ins.second) lf_known_dirty = true;
+            const int64_t since = ins.first->second;
+            if (lf_passes.load() - since >= DAMAGED_PASSES) {
+                fi.damaged = true;
+                fi.lasting = true;
+                fi.err += " (for " + std::to_string(DAMAGED_PASSES) + " passes)";
+            }
+        }
+        fi.later = !fi.damaged;
+        auto kn = lf_known.find(fi.name);
+        if (kn != lf_known.end()) {
+            fi.known = true;
+            fi.store = kn->second.store;
+            fi.day = kn->second.day;
+            fi.seq = kn->second.seq;
+            fi.t0 = kn->second.t0;
+            fi.t1 = kn->second.t1;
+            fi.k1 = kn->second.k1;
+        }
+        out.push_back(fi);   // (a failure is not cached: it may pass - and a damaged file may be replaced)
+    };
     for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
-        std::error_code fec;
-        if (!it->is_regular_file(fec)) continue;
         const std::string name = it->path().filename().string();
         if (valid_name(name).empty()) continue;
-        const int64_t bytes = static_cast<int64_t>(it->file_size(fec));
-        const auto mt = std::filesystem::last_write_time(it->path(), fec);
-        const int64_t mtime = static_cast<int64_t>(mt.time_since_epoch().count());
-        int64_t ident = 0;
-#ifndef _WIN32
-        {
-            struct stat sb;
-            if (::stat(it->path().c_str(), &sb) == 0)
-                ident = static_cast<int64_t>(sb.st_ino) * 1000003 ^ (static_cast<int64_t>(sb.st_ctime) * 1000000000 + static_cast<int64_t>(
-#ifdef __APPLE__
-                                                                         sb.st_ctimespec.tv_nsec
-#else
-                                                                         sb.st_ctim.tv_nsec
-#endif
-                                                                         ));
+        names_now.insert(name);
+        FileInfo fi;
+        fi.name = name;
+        std::error_code fec;
+        const bool reg = it->is_regular_file(fec);
+        if (fec) {   // (its type can't be read now: a passing error - not "no file")
+            failed(fi, SQLITE_IOERR, "cannot read its type: " + fec.message());
+            continue;
         }
-#endif
+        if (!reg) continue;
+        int64_t bytes = 0, mtime = 0, ident = 0;
         const std::string key = it->path().string();
-        auto c = cache.find(key);
-        if (c != cache.end() && c->second.bytes == bytes && c->second.mtime == mtime && c->second.ident == ident) {
+        if (!file_ident(key, &bytes, &mtime, &ident)) {
+            failed(fi, SQLITE_IOERR, "cannot read its size or time");
+            continue;
+        }
+        auto c = lf_cache.find(key);
+        if (c != lf_cache.end() && c->second.bytes == bytes && c->second.mtime == mtime && c->second.ident == ident) {
             seen[key] = c->second;
             out.push_back(c->second);
             continue;
         }
-        FileInfo fi;
-        fi.name = name;
         fi.bytes = bytes;
         fi.mtime = mtime;
         fi.ident = ident;
+        auto dm = lf_damaged.find(name);
+        if (dm != lf_damaged.end() && (dm->second.bytes != bytes || dm->second.mtime != mtime || dm->second.ident != ident)) {
+            lf_damaged.erase(dm);   // (changed since: read again)
+            dm = lf_damaged.end();
+        }
+        if (dm != lf_damaged.end()) {   // (a reader met damage in it, and it has not changed since)
+            failed(fi, RC_DECODE, dm->second.why);
+            continue;
+        }
         File f;
         std::string err;
         // (read-only first; a hot journal - a writer crashed - needs a writer to roll it back)
-        bool opened = f.open(it->path().string(), true, &err);
-        if (!opened) opened = f.open(it->path().string(), false, &err);
+        bool opened = f.open(key, true, &err);
+        if (!opened) opened = f.open(key, false, &err);
         if (!opened || !f.info(&fi)) {
-            fi.ok = false;
-            fi.err = err.empty() ? "not readable" : err;
-            fi.later = fi.err.rfind("not a bearing archive", 0) != 0 && fi.err.rfind("archive version", 0) != 0;
-            if (fi.day.empty() && name.size() >= 10) fi.day = name.substr(0, 10);
+            const int rc = f.last_rc();
+            failed(fi, rc, err.empty() && opened ? std::string("cannot read its contents: ") + (rc > 0 && rc < RC_FORMAT ? sqlite3_errstr(rc) : "not an archive") : err);
+            continue;
         }
-        if (fi.ok) seen[key] = fi;   // (a failure is not kept: it may be passing - a read error, a lock - and the file would stay "not readable")
+        if (lf_fail_since.erase(name)) lf_known_dirty = true;
+        auto& kn = lf_known[name];
+        if (kn.seq != fi.seq || kn.store != fi.store || kn.day != fi.day || kn.t0 != fi.t0 || kn.t1 != fi.t1 || kn.k1 != fi.k1 || kn.name.empty()) {
+            kn = fi;
+            lf_known_dirty = true;
+        }
+        seen[key] = fi;
         out.push_back(fi);
     }
-    cache.swap(seen);
+    if (ec) {
+        // the folder could not be listed to its end: the files not reached are not "none" - the caller says
+        // so (a reader: try again; the retention: not now). The cache keeps what it had
+        if (complete) *complete = false;
+        for (const auto& [k, v] : seen) lf_cache[k] = v;
+    } else {
+        lf_cache.swap(seen);
+        // files gone from the folder: forgotten
+        for (auto it2 = lf_known.begin(); it2 != lf_known.end();) {
+            if (!names_now.count(it2->first)) {
+                it2 = lf_known.erase(it2);
+                lf_known_dirty = true;
+            } else {
+                ++it2;
+            }
+        }
+        for (auto it2 = lf_fail_since.begin(); it2 != lf_fail_since.end();) it2 = names_now.count(it2->first) ? std::next(it2) : lf_fail_since.erase(it2);
+        for (auto it2 = lf_damaged.begin(); it2 != lf_damaged.end();) it2 = names_now.count(it2->first) ? std::next(it2) : lf_damaged.erase(it2);
+    }
     std::sort(out.begin(), out.end(), [](const FileInfo& a, const FileInfo& b) { return a.seq != b.seq ? a.seq < b.seq : a.name < b.name; });
     return out;
 }

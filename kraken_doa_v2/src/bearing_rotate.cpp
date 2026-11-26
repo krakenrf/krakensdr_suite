@@ -205,8 +205,32 @@ double used_bytes(sqlite3* db) {
     return e ? -1 : static_cast<double>(pc - fl) * static_cast<double>(ps);
 }
 
+std::string State::keep_sql() const {
+    std::string o;
+    for (const auto& [a, b] : k_extra) o += (o.empty() ? "" : " OR ") + std::string("(k1 >= ") + std::to_string(a) + " AND k1 <= " + std::to_string(b) + ")";
+    return o;
+}
+std::vector<std::pair<int64_t, int64_t>> parse_ranges(const std::string& t) {
+    std::vector<std::pair<int64_t, int64_t>> v;
+    size_t p = 0;
+    while (p < t.size()) {
+        const size_t c = t.find(',', p);
+        const std::string one = t.substr(p, c == std::string::npos ? std::string::npos : c - p);
+        long long a = 0, b = 0;
+        if (std::sscanf(one.c_str(), "%lld-%lld", &a, &b) == 2 && b >= a) v.push_back({a, b});
+        if (c == std::string::npos) break;
+        p = c + 1;
+    }
+    return v;
+}
+std::string ranges_text(const std::vector<std::pair<int64_t, int64_t>>& v) {
+    std::string o;
+    for (const auto& [a, b] : v) o += (o.empty() ? "" : ",") + std::to_string(a) + "-" + std::to_string(b);
+    return o;
+}
 bool read_state(sqlite3* db, State* s) {
     s->store = text(db, "SELECT value FROM meta WHERE key='store'");
+    s->k_extra = parse_ranges(text(db, "SELECT value FROM meta WHERE key='k_extra'"));
     s->recs_since = text(db, "SELECT value FROM meta WHERE key='recs_since'");
     s->rebuild_k = text(db, "SELECT value FROM meta WHERE key='rebuild_k'");
     s->k_done = std::atoll(text(db, "SELECT value FROM meta WHERE key='k_done'").c_str());
@@ -326,6 +350,11 @@ bool next_unit(sqlite3* db, double used, double target, int64_t now_s, double ma
     double tot = 0;
     for (const C& c : cs) tot += c.bytes;
     const double f = tot > 0 ? std::clamp(used / tot, 0.5, 4.0) : 1.0;
+    // (the chunk an older store's conversion gave its last 600 s - rebuild_k: an export rebuilds its seconds of the
+    // old format - ends a unit: its segment holds no later chunk, or those would count as old-format too / it not)
+    bool e2 = false;
+    const int64_t rbk = scalar(db, "SELECT CAST(value AS INTEGER) FROM meta WHERE key='rebuild_k'", 0, &e2);
+    if (e2) return fail("the store's state");
     u->legacy = false;
     u->day = cs[0].day;
     u->k0 = cs[0].k;
@@ -333,7 +362,9 @@ bool next_unit(sqlite3* db, double used, double target, int64_t now_s, double ma
     u->hi = cs[0].hi;
     u->est = cs[0].bytes * f;
     size_t j = 1;
-    while (j < p0 && cs[j].day == u->day && u->est < excess && u->est < max_bytes) {
+    // (and a unit's chunks are consecutive numbers: a segment k0..k1 holds every chunk of its range - a gap (numbers
+    // only the archives hold, k_extra) ends it; else a store put back again could not tell a copy from other rows)
+    while (j < p0 && cs[j].day == u->day && u->est < excess && u->est < max_bytes && !(cs[j - 1].k <= rbk && cs[j].k > rbk) && cs[j].k == cs[j - 1].k + 1) {
         u->lo = std::min(u->lo, cs[j].lo);
         u->hi = std::max(u->hi, cs[j].hi);
         u->est += cs[j].bytes * f;
@@ -367,8 +398,9 @@ bool archive_unit(sqlite3* db, const std::string& dir, const State& st, const Un
     arch::File f;
     const arch::FileInfo* nw = files.empty() ? nullptr : &files.back();
     bool opened = false;
+    // (while a download copies that file the unit starts a new part: the rotation never waits for a copy)
     if (nw && nw->ok && nw->store == st.store && nw->day == day && static_cast<double>(nw->bytes) < std::min(file_cap, static_cast<double>(arch::FILE_MAX_BYTES)))
-        opened = f.open(dir + "/" + nw->name, false, nullptr);
+        opened = f.open(dir + "/" + nw->name, false, nullptr, false);
     if (opened) {
         *name = nw->name;
     } else {
@@ -376,7 +408,19 @@ bool archive_unit(sqlite3* db, const std::string& dir, const State& st, const Un
         for (const auto& x : files) seq = std::max(seq, x.seq + 1);
         std::string nm = day + arch::EXT;
         std::error_code ec;
-        for (int i = 2; std::filesystem::exists(dir + "/" + nm, ec) && i < 100000; i++) nm = day + "_" + S(i) + arch::EXT;
+        // (a name is taken only when it is known to be free: a check that fails is not "free" - the new file
+        // would replace an archive)
+        auto taken = [&](const std::string& n) {
+            std::error_code ec2;
+            const bool e = std::filesystem::exists(dir + "/" + n, ec2);
+            return e || static_cast<bool>(ec2);
+        };
+        int i = 2;
+        for (; taken(nm) && i < 100000; i++) nm = day + "_" + S(i) + arch::EXT;
+        if (i >= 100000) {
+            if (err) *err = "cannot find a free archive name";
+            return false;
+        }
         if (!f.create(dir + "/" + nm, st.store, seq, day, err, {{"recs_since", st.recs_since}, {"rebuild_k", st.rebuild_k}})) return false;
         *name = nm;
         *seq_used = seq;
@@ -533,7 +577,8 @@ bool drop_unit(sqlite3* db, const Unit& u, int64_t seq_used, std::string* err) {
     return true;
 }
 
-int recover(sqlite3* db, const std::string& dir, std::string* err) {
+int recover(sqlite3* db, const std::string& dir, std::string* err, std::string* notice) {
+    if (notice) notice->clear();
     State st;
     if (!read_state(db, &st)) return 0;
     int n = 0;
@@ -554,27 +599,276 @@ int recover(sqlite3* db, const std::string& dir, std::string* err) {
         arch::File f;
         if (f.open(it->path().string(), false, nullptr)) f.segments();   // (a read: the journal is rolled back)
     }
-    for (const auto& fi : arch::list_files()) {
-        if (!fi.ok || fi.store != st.store) continue;
+    // every segment of this store's archives: which have not left by the store's state
+    struct Sg {
+        int64_t k0, k1, leg, t0, t1, seg;
+        std::string file;
+    };
+    std::vector<Sg> segs;
+    int64_t kmax = 0, legmax = 0, seqmax = 0;
+    bool complete = true;
+    std::set<std::string> unknown_files;   // files of this store it never made (seq at or past its seq_next)
+    for (const auto& fi : arch::list_files(&complete)) {
+        if (fi.store != st.store) continue;
+        // (a file not readable now still holds its numbers: its last known seq and chunks count)
+        seqmax = std::max(seqmax, fi.seq);
+        kmax = std::max(kmax, fi.k1);
+        if (!fi.ok) continue;
+        if (fi.seq >= st.seq_next) unknown_files.insert(fi.name);
         arch::File f;
-        if (!f.open(dir + "/" + fi.name, false, err)) continue;
-        const int d = f.drop_uncommitted(st.k_done, st.leg_step);
-        if (d < 0) {
-            if (err) *err = "cannot repair " + fi.name;
+        if (!f.open(dir + "/" + fi.name, true, err)) continue;   // (not readable now: none of its segments is touched)
+        sqlite3_stmt* q = nullptr;
+        int rc = SQLITE_ERROR;
+        if (sqlite3_prepare_v2(f.db(), "SELECT k0, k1, leg, t0, t1, seg FROM segs", -1, &q, nullptr) == SQLITE_OK)
+            while ((rc = sqlite3_step(q)) == SQLITE_ROW)
+                segs.push_back({sqlite3_column_int64(q, 0), sqlite3_column_int64(q, 1), sqlite3_column_int64(q, 2), sqlite3_column_int64(q, 3), sqlite3_column_int64(q, 4),
+                                sqlite3_column_int64(q, 5), fi.name});
+        if (q) sqlite3_finalize(q);
+        if (rc != SQLITE_DONE) {
+            if (err) *err = "cannot read the segments of " + fi.name;
             return -1;
         }
-        n += d;
-        const bool empty = f.segments() == 0;   // (-1: not readable now - kept)
-        f.close();
-        if (empty) std::filesystem::remove(dir + "/" + fi.name, ec);
     }
+    if (!complete) {
+        if (err) *err = "cannot list the archive folder";
+        return -1;
+    }
+    for (const auto& s : segs) {
+        if (s.leg == 0) kmax = std::max(kmax, s.k1);
+        else legmax = std::max(legmax, s.leg);
+    }
+    std::sort(segs.begin(), segs.end(), [](const Sg& a, const Sg& b) { return a.leg != b.leg ? a.leg < b.leg : a.k0 < b.k0; });
+    // the rows (table, t, track) of a segment, read from its file - the proof that the store's rows of its range are
+    // copies of them
+    auto seg_keys = [&](const Sg& s, std::set<std::tuple<int, int64_t, int64_t>>* keys) {
+        arch::File f;
+        if (!f.open(dir + "/" + s.file, true, err)) return false;
+        sqlite3_stmt* q = nullptr;
+        bool ok = sqlite3_prepare_v2(f.db(), "SELECT tbl, track, data FROM blocks WHERE seg = ?", -1, &q, nullptr) == SQLITE_OK;
+        int rc = SQLITE_ERROR;
+        if (ok) {
+            sqlite3_bind_int64(q, 1, s.seg);
+            while ((rc = sqlite3_step(q)) == SQLITE_ROW) {
+                const int tbl = sqlite3_column_int(q, 0);
+                const int64_t tr = sqlite3_column_int64(q, 1);
+                const void* d = sqlite3_column_blob(q, 2);
+                const size_t n = static_cast<size_t>(sqlite3_column_bytes(q, 2));
+                if (tbl == arch::T_SECS) {
+                    std::vector<arch::SecRow> v;
+                    if (!arch::decode_secs(d, n, tr, &v)) ok = false;
+                    for (const auto& r : v) keys->insert({1, r.t, tr});
+                } else if (tbl == arch::T_RECS) {
+                    std::vector<arch::RecRow> v;
+                    if (!arch::decode_recs(d, n, tr, &v)) ok = false;
+                    for (const auto& r : v) keys->insert({2, r.t, tr});
+                } else {
+                    std::vector<arch::MinRow> v;
+                    if (!arch::decode_mins(d, n, tr, &v, 0)) ok = false;
+                    for (const auto& r : v) keys->insert({3, r.t, tr});
+                }
+            }
+        }
+        if (q) sqlite3_finalize(q);
+        if (!ok || rc != SQLITE_DONE) {
+            if (err) *err = "cannot read the segments of " + s.file;
+            return false;
+        }
+        return true;
+    };
+    int older = 0;   // segments holding all of the store's rows of their range and more (an older copy put back)
+    // the store's rows of a range (chunk rows, or legacy rows of a span): 0 none, 1 all in the segment, 2 others too
+    auto store_vs_seg = [&](const Sg& s, int* verdict) {
+        const std::string wk = s.leg > 0 ? " WHERE k IS NULL AND t >= " + S(s.t0) + " AND t <= " + S(s.t1) : " WHERE k >= " + S(s.k0) + " AND k <= " + S(s.k1);
+        const std::string wr = s.leg > 0 ? " WHERE k IS NULL AND t >= " + S(s.t0 * 1000) + " AND t <= " + S(s.t1 * 1000 + 999) : wk;
+        std::vector<std::tuple<int, int64_t, int64_t>> mine;
+        for (const auto& [tbl, sql] : std::vector<std::pair<int, std::string>>{{1, "SELECT t, track FROM secs" + wk}, {2, "SELECT t, track FROM recs" + wr}, {3, "SELECT t, track FROM mins" + wk}}) {
+            sqlite3_stmt* q = nullptr;
+            int rc = SQLITE_ERROR;
+            if (sqlite3_prepare_v2(db, sql.c_str(), -1, &q, nullptr) == SQLITE_OK)
+                while ((rc = sqlite3_step(q)) == SQLITE_ROW) mine.push_back({tbl, sqlite3_column_int64(q, 0), sqlite3_column_int64(q, 1)});
+            if (q) sqlite3_finalize(q);
+            if (rc != SQLITE_DONE) {
+                if (err) *err = "cannot read the store's rows";
+                return false;
+            }
+        }
+        bool e = false;
+        const int64_t nch = s.leg > 0 ? 0 : scalar(db, "SELECT COUNT(*) FROM chunks" + wk, 0, &e);
+        if (e) {
+            if (err) *err = "cannot read the store's chunks";
+            return false;
+        }
+        if (mine.empty() && nch == 0) {
+            *verdict = 0;
+            return true;
+        }
+        std::set<std::tuple<int, int64_t, int64_t>> keys;
+        if (!seg_keys(s, &keys)) return false;
+        *verdict = 1;
+        for (const auto& x : mine)
+            if (!keys.count(x)) *verdict = 2;
+        // (every row of the store in it, and it holds rows the store does not: the store is an OLDER copy - rows
+        // recorded after it were archived with them - not a rotation interrupted between commit and delete)
+        if (*verdict == 1 && keys.size() > mine.size()) older++;
+        return true;
+    };
+    // a file this store never made (a rotation interrupted before the store's commit leaves one, every row of which
+    // the store still holds) with a segment the store holds none of: another copy of the store wrote it after this
+    // one - the store is an OLDER copy (its chunk numbers may all have left: the other copy's units then lie below
+    // its k_done)
+    for (const auto& s : segs) {
+        if (!unknown_files.count(s.file)) continue;
+        int verdict = 0;
+        if (!store_vs_seg(s, &verdict)) return -1;
+        if (verdict == 0) older++;
+    }
+    int rolled = 0, counted = 0, renumbered = 0;
+    auto exec_or = [&](const std::string& sql) {
+        if (exec(db, sql, err)) return true;
+        sqlite3_exec(db, "ROLLBACK", nullptr, nullptr, nullptr);
+        return false;
+    };
+    std::vector<Sg> conflicts;
+    // a chunk segment the store holds every row of (an interrupted rotation, an older copy's chunks archived since):
+    // the store's copies go; one it holds none of: counted as left (k_extra)
+    auto settle = [&](const Sg& s, int verdict) {
+        const std::string w = " WHERE k >= " + S(s.k0) + " AND k <= " + S(s.k1);
+        if (verdict == 1) {
+            if (!exec_or("BEGIN IMMEDIATE; DELETE FROM secs" + w + "; DELETE FROM mins" + w + "; DELETE FROM recs" + w + "; DELETE FROM chunks" + w + "; COMMIT;")) return false;
+            rolled++;
+        } else {
+            counted++;
+        }
+        st.k_extra.push_back({s.k0, s.k1});
+        n++;
+        return true;
+    };
+    for (const auto& s : segs) {
+        // (each range checked against the store: a copy goes, other rows stay)
+        if (s.leg > 0) {
+            if (s.leg <= st.leg_step) continue;
+            // legacy rows of its span still in the store, every one of them in the segment: copies - they go (the
+            // archive keeps them); rows that are not in it stay
+            const std::string w = " WHERE k IS NULL AND t >= " + S(s.t0) + " AND t <= " + S(s.t1);
+            int verdict = 0;
+            if (!store_vs_seg(s, &verdict)) return -1;
+            const int64_t held = verdict == 1 ? 1 : 0;
+            if (held > 0) {
+                if (!exec_or("BEGIN IMMEDIATE; DELETE FROM secs" + w + "; DELETE FROM mins" + w + "; DELETE FROM recs WHERE k IS NULL AND t >= " + S(s.t0 * 1000) + " AND t <= " +
+                             S(s.t1 * 1000 + 999) + "; COMMIT;"))
+                    return -1;
+                rolled++;
+            } else {
+                counted++;
+            }
+            if (!exec_or("INSERT OR REPLACE INTO meta(key, value) VALUES('leg_step', '" + S(s.leg) + "')")) return -1;
+            st.leg_step = s.leg;
+            n++;
+            continue;
+        }
+        if (st.left(s.k1)) continue;
+        int verdict = 0;
+        if (!store_vs_seg(s, &verdict)) return -1;
+        if (verdict == 2) {
+            conflicts.push_back(s);   // (judged when every proven copy is gone - below)
+            continue;
+        }
+        if (!settle(s, verdict)) return -1;
+    }
+    // the segments whose range held other rows of the store too, judged again now that every proven copy is gone:
+    // still other rows - chunk numbers of two stores (one moved away while another archived): the store's chunks from
+    // there on move after every archived one (their order kept), the segment counts as left
+    for (const auto& s : conflicts) {
+        int verdict = 0;
+        if (!store_vs_seg(s, &verdict)) return -1;
+        if (verdict == 2) {
+            // chunk by chunk first: a chunk of the range every row of which the segment holds is a copy - it goes (a
+            // segment of an older rotation may span numbers it does not hold: a chunk there is no collision)
+            std::vector<int64_t> ks;
+            {
+                sqlite3_stmt* q = nullptr;
+                int rc = SQLITE_ERROR;
+                const std::string r = " WHERE k >= " + S(s.k0) + " AND k <= " + S(s.k1);
+                if (sqlite3_prepare_v2(db, ("SELECT k FROM chunks" + r + " UNION SELECT k FROM secs" + r + " UNION SELECT k FROM recs" + r + " UNION SELECT k FROM mins" + r).c_str(),
+                                       -1, &q, nullptr) == SQLITE_OK)
+                    while ((rc = sqlite3_step(q)) == SQLITE_ROW) ks.push_back(sqlite3_column_int64(q, 0));
+                if (q) sqlite3_finalize(q);
+                if (rc != SQLITE_DONE) {
+                    if (err) *err = "cannot read the store's chunks";
+                    return -1;
+                }
+            }
+            for (int64_t k : ks) {
+                Sg one = s;
+                one.k0 = one.k1 = k;
+                int v1 = 0;
+                if (!store_vs_seg(one, &v1)) return -1;
+                if (v1 != 1) continue;
+                const std::string w1 = " WHERE k = " + S(k);
+                if (!exec_or("BEGIN IMMEDIATE; DELETE FROM secs" + w1 + "; DELETE FROM mins" + w1 + "; DELETE FROM recs" + w1 + "; DELETE FROM chunks" + w1 + "; COMMIT;")) return -1;
+                rolled++;
+            }
+            if (!store_vs_seg(s, &verdict)) return -1;
+        }
+        if (verdict == 2) {
+            bool e2 = false;
+            const int64_t kmax_store = scalar(db, "SELECT MAX(k) FROM chunks", 0, &e2);
+            if (e2) {
+                if (err) *err = "cannot read the store's chunks";
+                return -1;
+            }
+            const int64_t base = std::max({kmax, kmax_store, static_cast<int64_t>(std::atoll(text(db, "SELECT value FROM meta WHERE key='k_next'").c_str()))}) + 1;
+            const std::string d = S(base - s.k0);
+            const std::string ww = " WHERE k >= " + S(s.k0);
+            // (two steps: the new numbers never meet the old ones - every new one is above every old one)
+            if (!exec_or("BEGIN IMMEDIATE; UPDATE chunks SET k = k + " + d + ww + "; UPDATE secs SET k = k + " + d + ww + "; UPDATE recs SET k = k + " + d + ww +
+                         "; UPDATE mins SET k = k + " + d + ww +
+                         // (the conversion's chunk moves with them: its seconds stay rebuildable)
+                         "; UPDATE meta SET value = CAST(CAST(value AS INTEGER) + " + d + " AS TEXT) WHERE key = 'rebuild_k' AND CAST(value AS INTEGER) >= " + S(s.k0) +
+                         " AND CAST(value AS INTEGER) > 0; INSERT OR REPLACE INTO meta(key, value) VALUES('k_next', CAST(" + S(base) + " + (SELECT IFNULL(MAX(k), 0) FROM chunks) - " +
+                         S(base) + " + 1 AS TEXT)); COMMIT;"))
+                return -1;
+            renumbered++;
+            st.k_extra.push_back({s.k0, s.k1});
+            counted++;
+            n++;
+            continue;
+        }
+        if (!settle(s, verdict)) return -1;
+    }
+    // k_done: every chunk up to it is out of the store; the ranges above it the archives hold, counted as left
+    bool e = false;
+    const int64_t kmin_store = scalar(db, "SELECT MIN(k) FROM (SELECT MIN(k) AS k FROM chunks UNION ALL SELECT MIN(k) FROM secs UNION ALL SELECT MIN(k) FROM recs UNION ALL SELECT MIN(k) FROM mins)", 0, &e);
+    const int64_t k_next = std::max<int64_t>(1, std::atoll(text(db, "SELECT value FROM meta WHERE key='k_next'").c_str()));
+    if (e) {
+        if (err) *err = "cannot read the store's chunks";
+        return -1;
+    }
+    const int64_t k_done = std::max(st.k_done, kmin_store > 0 ? kmin_store - 1 : std::max(kmax, k_next - 1));
+    std::vector<std::pair<int64_t, int64_t>> ex;
+    std::sort(st.k_extra.begin(), st.k_extra.end());
+    for (const auto& [a, b] : st.k_extra) {
+        if (b <= k_done) continue;
+        if (!ex.empty() && a <= ex.back().second + 1) ex.back().second = std::max(ex.back().second, b);
+        else ex.push_back({a, b});
+    }
+    const int64_t k_next2 = std::max(k_next, kmax + 1), seq_next2 = std::max(st.seq_next, seqmax + 1);
+    if (!exec_or("BEGIN IMMEDIATE; INSERT OR REPLACE INTO meta(key, value) VALUES('k_done', '" + S(k_done) + "'); INSERT OR REPLACE INTO meta(key, value) VALUES('k_extra', '" +
+                 ranges_text(ex) + "'); INSERT OR REPLACE INTO meta(key, value) VALUES('k_next', '" + S(k_next2) + "'); INSERT OR REPLACE INTO meta(key, value) VALUES('seq_next', '" +
+                 S(seq_next2) + "'); COMMIT;"))
+        return -1;
+    // an interrupted rotation leaves one segment the store still held; anything more is an older copy of the store
+    if (notice && (counted > 0 || rolled > 1 || k_next2 > k_next || renumbered > 0 || older > 0))
+        *notice = "an older copy of the recording was found: " + std::to_string(rolled) + " archived part(s) it still held were removed from it, " +
+                  std::to_string(counted) + " part(s) only the archives hold are kept - no row was lost";
+    (void)legmax;
     return n;
 }
 
 bool unappend(const std::string& dir, const std::string& name, const State& st, bool new_file) {
     arch::File f;
     if (!f.open(dir + "/" + name, false, nullptr)) return false;
-    if (f.drop_uncommitted(st.k_done, st.leg_step) < 0) return false;
+    if (f.drop_uncommitted(st.k_done, st.leg_step, st.keep_sql()) < 0) return false;
     const bool empty = new_file && f.segments() == 0;
     f.close();
     std::error_code ec;
@@ -582,13 +876,45 @@ bool unappend(const std::string& dir, const std::string& name, const State& st, 
     return true;
 }
 
-std::vector<arch::FileInfo> store_files(const std::string& store, bool* unreadable) {
+std::vector<arch::FileInfo> store_files(const std::string& store, std::vector<arch::FileInfo>* missing, bool* complete, bool* passing) {
     std::vector<arch::FileInfo> v;
-    if (unreadable) *unreadable = false;
-    for (auto& f : arch::list_files()) {
-        if (f.ok && !store.empty() && f.store == store) v.push_back(std::move(f));
-        else if (!f.ok && f.later && unreadable) *unreadable = true;
+    if (missing) missing->clear();
+    if (passing) *passing = false;
+    bool comp = true;
+    auto all = arch::list_files(&comp);
+    // (this store's newest file - the only one a rotation appends to - may hold more than its last known span: its
+    // rows since are known to none but the file itself)
+    int64_t newest = -1;
+    for (const auto& f : all)
+        if ((f.ok || f.known) && f.store == store) newest = std::max(newest, f.seq);
+    for (auto& f : all) {
+        // (a file of this store - or one never read here - that can't be read NOW, not damage: the oldest first
+        // can't be told this pass; it is damage after DAMAGED_PASSES passes, then the rest go on without it)
+        if (passing && !f.ok && !f.damaged && (!f.known || f.store == store)) *passing = true;
+        if (!f.ok && !f.known && (!f.damaged || f.lasting)) {
+            // a file never read here that fails with a PASSING error (busy, an I/O error - also one that lasted):
+            // it may be one of this store's (its last known state lost with a crash before it was kept) - its
+            // span unknown, a reader of any span says so; damage SQLite found in it: no part of this store's
+            // recording (junk)
+            if (missing) {
+                f.t0 = -(int64_t{1} << 40);   // (every span: +-35,000 years - the readers multiply by 1000)
+                f.t1 = int64_t{1} << 40;
+                missing->push_back(std::move(f));
+            }
+            continue;
+        }
+        if (store.empty() || f.store != store) continue;
+        if (f.ok) {
+            v.push_back(std::move(f));
+        } else if (f.known && missing) {
+            if (f.seq == newest) {
+                f.t0 = -(int64_t{1} << 40);
+                f.t1 = int64_t{1} << 40;
+            }
+            missing->push_back(std::move(f));
+        }
     }
+    if (complete) *complete = comp;
     return v;
 }
 
@@ -598,7 +924,9 @@ std::vector<std::string> over_limits(const std::vector<arch::FileInfo>& files, d
     if (bytes > 0) {
         double tot = 0;
         for (const auto& f : files) tot += static_cast<double>(f.bytes);
-        while (cut < files.size() && tot > bytes) tot -= static_cast<double>(files[cut++].bytes);
+        // (never the newest file: it leaves when newer data stands behind it - the size limit alone
+        // never leaves nothing; a limit under the newest file's size keeps that one file)
+        while (cut + 1 < files.size() && tot > bytes) tot -= static_cast<double>(files[cut++].bytes);
     }
     if (days > 0) {
         std::set<std::string> lab;
@@ -622,6 +950,7 @@ std::vector<std::string> over_limits(const std::vector<arch::FileInfo>& files, d
 // ============================================================================
 Result pass(sqlite3* db, const std::string& dir, const Params& p) {
     Result r;
+    arch::pass_started();
     auto drop = [&](const Unit& u, int64_t seq, std::string* e) {
         if (p.drop) return p.drop(u, seq, e);
         return drop_unit(db, u, seq, e) ? 1 : 0;
@@ -687,19 +1016,22 @@ Result pass(sqlite3* db, const std::string& dir, const Params& p) {
                 int64_t fr = p.free_bytes ? p.free_bytes() : -1;
                 bool archive = true;
                 if (fr >= 0 && static_cast<double>(fr) < need) {
-                    // (a file not readable now may be an older one of this store: then none goes -
-                    // the oldest first could not be kept)
-                    bool unreadable = false;
-                    const auto ours = store_files(st.store, &unreadable);
+                    // (this store's readable files, oldest first - a file that can't be read is not one
+                    // of them and stops nothing; a folder that could not be listed to its end: not now)
+                    bool complete = true, passing = false;
+                    const auto ours = store_files(st.store, nullptr, &complete, &passing);
+                    if (!complete || passing) {
+                        r.err = !complete ? "cannot list the archive folder now: the rotation waits" : "an archive could not be read now: the rotation waits";
+                        break;
+                    }
                     double can = 0;
                     for (const auto& fi : ours) can += static_cast<double>(fi.bytes);
-                    if (!unreadable && static_cast<double>(fr) + can >= need) {
+                    if (static_cast<double>(fr) + can >= need) {
                         for (const auto& fi : ours) {
                             if (static_cast<double>(fr) >= need) break;
-                            if (remove(fi.name)) {
-                                r.files_deleted++;
-                                r.lost = true;
-                            }
+                            if (!remove(fi.name)) break;   // (oldest first: a file that can't be removed stops it)
+                            r.files_deleted++;
+                            r.lost = true;
                             fr = p.free_bytes();
                         }
                     }
@@ -739,10 +1071,6 @@ Result pass(sqlite3* db, const std::string& dir, const Params& p) {
                     }
                 }
             } else {
-                if (!p.deletions) {
-                    r.held = true;
-                    break;
-                }
                 if (!delete_unit("")) break;
             }
             {
@@ -768,21 +1096,23 @@ Result pass(sqlite3* db, const std::string& dir, const Params& p) {
     // the archives' own limits: this store's readable files, oldest first (the age
     // limit also with archives off: to the files there are)
     if (p.arch_limit > 0 || p.arch_days > 0) {
-        bool unreadable = false;
-        const auto files = store_files(st0.store, &unreadable);
-        const auto victims = unreadable ? std::vector<std::string>{} : over_limits(files, p.arch_limit, p.arch_days);
-        // (a file not readable now may be an older one of this store: the limits wait - the oldest first)
-        if (unreadable && r.err.empty()) r.err = "an archive could not be read: the archive limits wait";
+        // (a file that can't be read is not among them and stops nothing; a folder that could not be
+        // listed to its end: the limits wait - the oldest first could not be told)
+        bool complete = true, passing = false;
+        const auto files = store_files(st0.store, nullptr, &complete, &passing);
+        const auto victims = complete && !passing ? over_limits(files, p.arch_limit, p.arch_days) : std::vector<std::string>{};
+        if (!complete && r.err.empty()) r.err = "cannot list the archive folder now: the archive limits wait";
+        if (complete && passing && r.err.empty()) r.err = "an archive could not be read now: the archive limits wait";
         if (!victims.empty()) {
-            if (!p.deletions) {
-                r.held = true;
-            } else {
-                if (p.progress) p.progress("deleting", 0);
-                for (const auto& v : victims)
-                    if (remove(v)) {
-                        r.files_deleted++;
-                        r.lost = true;
-                    }
+            if (p.progress) p.progress("deleting", 0);
+            for (const auto& v : victims) {
+                // (oldest first: a file the system refuses to remove stops it - no newer one goes before it)
+                if (!remove(v)) {
+                    if (r.err.empty()) r.err = "cannot delete the archive " + v + ": the archive limits wait";
+                    break;
+                }
+                r.files_deleted++;
+                r.lost = true;
             }
         }
     }

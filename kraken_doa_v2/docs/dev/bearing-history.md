@@ -379,9 +379,12 @@ of their own, past which their oldest files are deleted.
   finding 10: an archive of another store copied in by hand, or one of a
   newer archive version, is never deleted by the limits or the disk - it is
   the user's, listed with `ours` false, deleted by hand); the victims are
-  always the oldest in seq order; none goes while a file of the folder can't
-  be read NOW (an I/O error, a lock - it may be an older one of this store:
-  arch err "an archive could not be read: the archive limits wait"). What
+  always the oldest in seq order; none goes while a file of this store (or
+  one never read here) can't be read NOW - a passing error, an I/O error, a
+  lock: it may be an older one - for at most `DAMAGED_PASSES` (3) passes,
+  then it counts as damage and the rest go on (round 5; arch err "an archive
+  could not be read now: the archive limits wait"); a file the system
+  refuses to remove stops them there. What
   survives (round 4, finding 4): a file is at most ~10 % of the limit it was
   written under (the 4 % cap + one unit's archive: measured 7-9 % at real
   sizes; at the test's tiny limits a file's fixed ~28 KB of SQLite pages
@@ -410,6 +413,175 @@ of their own, past which their oldest files are deleted.
   for rotation instead of deletion, so archives are on. `BRG_ARCH_DAYS` 0:
   the size bounds the disk; an age limit is for those who must not keep
   old positions longer than N days.
+- **Round 5** (2026-11-26, after the second review: unreadable files, an older
+  store put back, the grace, downloads):
+  - **A file that can't be read harms nothing but itself.** The listing
+    classes each failure: DAMAGED for good (SQLite: not a database, corrupt /
+    malformed, no such table - an empty file -, another format; a block that
+    does not decode - a reader that meets one notes it for the listing until
+    the file changes) or PASSING (busy, locked, an I/O error, cannot open now);
+    a passing error that lasts `DAMAGED_PASSES` (3) rotation passes counts as
+    damage - counted across starts (the passes so far and the pass each
+    passing error was first met in are kept in the meta `arch_known`: a car
+    whose trips are shorter than 3 passes still gets there). Every read of a
+    file's contents gives its reason (a corrupt page of its segment table is
+    damage at once, not a passing error). Such a file is listed (`ok` false, `damaged`, `err` "cannot be read
+    (<why>): delete or replace it" / "could not be read now (<why>): try
+    again"), named in the status from the moment a listing sees it (a rescan -
+    the page's `BRG_ARCH_LIST` -, a pass; `arch.bad`, and `arch.err` when no
+    pass error is shown), never deleted automatically, Delete works; its bytes
+    do not count against the limits (as another store's files). It stops
+    nothing: the retention and the disk rule go on among this store's readable
+    files (oldest first among them) - a DAMAGED one at once; one of this store
+    that can't be read NOW (a passing error) makes them wait that pass ("an
+    archive could not be read now: the archive limits wait" / "... the rotation
+    waits": the oldest first can't be told), at most `DAMAGED_PASSES` passes,
+    then it is damage and the rest go on. A file the system refuses to remove
+    stops the deletions there ("cannot delete the archive <name>: the archive
+    limits wait"): no newer file goes before an older one. The files' last
+    known state (name, seq, store, day, span, newest chunk) is kept in the
+    store's meta (`arch_known`) across starts: a file of this store that was
+    readable and is not now makes only the readers of spans that overlap its
+    last known span fail or flag - this store's newest file, the one a
+    rotation appends to, every reader: its rows since it was last read are
+    known to none but itself (the export: 500 naming it, "try again" for a
+    passing error, "delete or replace it" for damage); a file never read here
+    that SQLite finds damaged - junk, another program's file, an empty file,
+    whatever its name - is needed by no span and is no part of any day; one
+    never read here that fails with a PASSING error may be this store's (its
+    known state lost with a crash before it was kept): a reader of any span
+    says so (try again), a day's open / delete too when the name is of that day.
+    A folder that could not be listed to its end is not "no files": a reader
+    says try again, the retention and the disk rule wait. A file of this
+    store readable again (put back, replaced, a passing error over) or copied
+    in, with a seq older than the newest a pass saw: the next pass runs the
+    recovery first, so its segments count (as below: k_extra / leg_step) -
+    until then, at most one pass (60 s), readers do not see its rows (they
+    would take them for rows the store still holds).
+  - **The archives are the authority for what was committed.** At a start (and
+    after a failed delete) a segment the store's state does not count as left
+    is compared with the store: when the store holds its range and every one
+    of those rows is in the segment (an interrupted rotation), the store's
+    copies go; when the store holds none, the segment counts as left (meta
+    `k_extra`: chunk ranges only the archives hold - an older copy of the store
+    put back, a store moved away and back); when the store's chunks of those
+    numbers hold other rows (a store moved away while a new one archived chunks
+    of the same numbers) they move after every archived one (renumbered, their
+    order kept). `k_done` = the store's oldest chunk - 1, `k_next` and
+    `seq_next` after the archives'. Nothing archived is removed; the status
+    says once (`arch.notice`) "an older copy of the recording was found: n
+    archived part(s) it still held were removed from it, m part(s) only the
+    archives hold are kept - no row was lost". A file not readable at that
+    moment keeps its numbers: its last known `seq` and newest chunk (meta
+    `arch_known`, which holds `k1` now) count for `seq_next` / `k_next` - a
+    new chunk never takes a number a damaged file holds (put back later, the
+    two would be one chunk). An older store of FORMAT 1 / 2 put back (a backup
+    from before its conversion) continues the lineage of the archives there
+    too (it took a new store id before: every row of it was archived a second
+    time under another store, and the rows recorded after the backup - only
+    in the first lineage's archives - were out of the readers' view); its rows
+    the archives hold go: the old-format rows by the recovery (`leg_step` 0:
+    each legacy segment against the store's rows of its span), the last 600 s
+    (the chunk its conversion makes) by key against the lineage's chunk
+    segments - a one-off read of those archives at that start.
+  - **The grace is 10 minutes of the receiver RUNNING** since a page's change,
+    counted at every write of the store (FLUSH_MS) and kept in the store's meta
+    (`lim_pending`, `grace_run_ms`) across starts - not the wall clock (a Pi
+    without a clock battery), not one process's steady clock (a car whose trips
+    are shorter than 10 minutes). Until it has passed, the limits applied
+    before (`lim_applied`) stay IN FORCE - the store and the archives are
+    bounded by them, their deletions happen; then the page's apply at the next
+    pass. A change back to the applied limits ends the grace; a change within
+    it starts it again. A start credits FLUSH_MS (the count since the last
+    write may be lost with the power): the page's limits apply after at most
+    10 min of running plus one pass, and not before 10 min minus 5 s per start
+    in between. Limits changed while the receiver was off: a new grace. A new
+    store (none there, or moved away) applies its limits at once.
+  - **The size limit never deletes the newest file** (it leaves when newer
+    data stands behind it): a limit below the newest file's size keeps that one
+    file. The age limit may (its day is older than the newest N).
+  - **Downloads**: copied on their own thread (SQLite's backup, 1 MB a step,
+    from a read-only connection). Writers of a file and copies of it exclude
+    each other - every writer: the rotation's appends, a repair, the hot-journal
+    rollback, the listing's read-write fallback, a frequency's deletion. The
+    rotation never waits for a copy: while one of the newest file runs, the
+    next unit starts a new part; any other writer asks the copy to stop (within
+    one step; its download answers 503 "busy: the archive was being changed -
+    try again"). A copy waits for a writer's step (one unit). The copies' bytes
+    at one time are capped at 1 GB (503 "busy: other archive downloads are being
+    prepared"); 507 when a copy would take the disk under the reserve (100 MB)
+    plus one rotation unit; the disk rule counts the copies' bytes as free (they
+    are given back when sent) - a download never makes it delete.
+  - **Questions** name a VFO 0..15 (a number beyond the receiver's VFOs is
+    refused: no answer); one page holds at most 2 kinds x 16 queued.
+  - **Found by the round-5 test itself**: a failing `stat` while a new
+    archive's name was chosen made an existing archive's name look free - the
+    new file REPLACED it (its rows lost): a name is now taken only when it is
+    known to be free and the rename never replaces a file; the custom failure
+    codes (1000, 1001) were below SQLite's extended codes (an I/O error of an
+    access check, 3338, counted as damage); the listing ignored a failing
+    directory listing (files silently missing for readers and the retention);
+    an older-format copy of the store put back after its conversion took a new
+    store id (above: its rows archived twice, the newer rows out of view -
+    found by the receiver-level restore test, `t/t_restore.sh`); the
+    retention went on to NEWER files when the system refused to remove the
+    oldest one (P2b); a file of this store whose known state a crash lost
+    and that failed with a passing error at the next start was taken for junk
+    - its rows silently missing from readers (R1 / R2); the chunk an older
+    store's conversion made of its last 600 s (`rebuild_k`) could be archived
+    in one unit with later chunks - an export then left out its rebuilt
+    seconds (R2; a unit now ends at that chunk, and a renumbering moves
+    `rebuild_k` with it); a frame stamped before 1970 went into the NEXT
+    second (`t_ms / 1000` truncates; R1); a corrupt page of an archive's
+    segment table read as a passing error (no reason was kept); the limits in
+    force went through a text of 3 decimals of MB (`lim_applied`): a limit
+    could act up to 1 KB lower than set (P12; 6 decimals now - a byte -, a
+    value kept with 3 is read as the same limits); a rotation that published
+    a changed archive list between its units did not tell the pages (the
+    pass's own publish at its end then saw no change - `t/t_rescan.sh`, a
+    file added by hand: no list until a page asked). Found by the time-bounded
+    long run on 5af55f4: an older copy put back a SECOND time - after the
+    first, the rotation archived the copy's chunks 623-625 and 634 as ONE
+    segment 623-634 around numbers only the archives held (626-633); the
+    recovery took that range for a collision and renumbered the store's
+    chunks from 623 on, the copies of 626-633 and later with them: 873 rows
+    in the store and an archive, then twice in the archives (P1, B2). A unit
+    is now of consecutive chunk numbers only (a segment holds every chunk of
+    its range), and a collision is judged after every proven copy is gone -
+    then chunk by chunk (a chunk of the range every row of which the segment
+    holds is a copy and goes; only the rest move: a segment written before
+    this rule may span numbers it does not hold).
+    This store's newest file failing (a `stat`) while its last known span was
+    from before its rows came (listed between its creation and its first
+    segment's commit): an export skipped it (R2, rows left out) - the newest
+    file of this store now counts for every span. A damaged file put back
+    while a fresh store had begun (its legacy steps / chunks unknown to it):
+    its rows were never counted as left - readers skipped them for good (R1;
+    the recovery now runs when such a file comes back). An older copy whose
+    rows lay in ONE archived segment together with rows recorded after it:
+    the status said nothing (B4 - one segment the store still held passed
+    for an interrupted rotation); a segment that holds every row of the
+    store's range and more now marks an older copy. Limits now whole bytes
+    (0.12288 MB acted as 122,879.99 bytes: a store or folder at exactly its
+    limit counted as over, P4). Found by the second 3 h run (on 98d6a18):
+    the store moved away, a fresh store of the lineage archived meanwhile
+    (its chunks took the numbers the disk rule had freed), the store moved
+    back - all of the other copy's units lay below the store's `k_done`, the
+    status said nothing (B4): a file of this store with a `seq` at or past the
+    store's `seq_next` (one it never made - an interrupted rotation leaves one,
+    every row of which the store still holds) with a segment the store holds
+    none of now marks an older copy. A read while the check for an
+    archive's hot journal failed (`xAccess`, after a crash in an append) gave
+    a block that did not decode, and the file was called damaged at once -
+    "delete or replace it" for a passing error (U4; the next writer rolled the
+    journal back and the file read whole): a block that does not decode is
+    damage when it fails twice, the file unchanged between - the first time
+    says "try again".
+    Accepted, not changed: a DoA row whose (t, track) is written again (the
+    clock went back over it) while its unit is between the archive's commit
+    and the store's delete - an export that read the store then has the new
+    row only; the old one lives on in the archive (the writer replaces a key
+    in the store by design: "a row written again is a new recording").
 - **Properties, round 4** (2026-11-26, after the review of round 3): the
   randomized test drives the RECEIVER'S OWN code now (`t/fz/bh_fuzz.cpp` in
   the job's scratch includes `bearing_history.cpp`: the worker's `take` /
@@ -1075,7 +1247,7 @@ frame, i.e. the relative bearing).
 - `oldest`, `bytes`, `mb`, `file`: the store's own, as before (the store
   holds the newest data; the archives the older).
 - `arch`: `{mb, days, bytes, files, oldest, newest, ver, busy, pct, grace,
-  err, last}` -
+  err, bad, notice, last}` -
   `mb` the archives' size limit (`BRG_ARCH_MB`; 0 = archives off: the oldest
   data is deleted when the store is full, as before), `days` the age limit
   (`BRG_ARCH_DAYS`: keep the archives of the newest N DAYS RECORDED - day
@@ -1086,9 +1258,11 @@ frame, i.e. the relative bearing).
   list changes - round 4: only then, also for a file changed by hand and
   seen by a pass or a `BRG_ARCH_LIST`: ask `BRG_ARCH_LIST` then), `busy` ("" | "rotating" |
   "deleting"), `pct` (of the running step, 0-100), `grace`
-  (0, or until when deletions wait: 10 min after the last change of a
-  limit - a mistyped number deletes nothing for 10 min; the page can say
-  "the new limit deletes at hh:mm"), `err` (the last rotation / archive
+  (0, or when a page's new limits apply - round 5: after 10 min of the
+  receiver RUNNING since the last change, counted across restarts; until then
+  the limits applied before stay in force, their deletions happen; the value
+  is now + the running time still due, so it moves while the receiver is off;
+  the page can say "the new limit applies at hh:mm"), `err` (the last rotation / archive
   error, "" = fine; the texts, round 4: "the disk is nearly full: the
   oldest recording is deleted, not archived" (the disk can't take the
   archive and deleting this store's archives can't make the room - was "the
@@ -1098,9 +1272,24 @@ frame, i.e. the relative bearing).
   failing for 3 passes or the store 10 % over its limit), "cannot delete
   from the store: <why>", "cannot read the store: <why>", "cannot read the
   store's size: <why>", "cannot read the store's state: <why>" (`<why>` is
-  SQLite's message of the read that failed, e.g. "disk I/O error"), "an archive could
-  not be read: the archive limits wait", "cannot repair the archives after
-  a failed delete"; a page shows the text as it is), `last` `{id, cmd, ok, msg}` = the answer to the newest
+  SQLite's message of the read that failed, e.g. "disk I/O error"), "cannot
+  repair the archives after a failed delete"; round 5: "cannot list the
+  archive folder now: the rotation waits" / "...: the archive limits wait",
+  "an archive could not be read now: the rotation waits" / "...: the archive
+  limits wait" (a file of this store failing with a passing error: for at
+  most 3 passes - was "an archive could not be read: the archive limits
+  wait", for ever; damage stops nothing now), "cannot delete the archive
+  <name>: the archive limits wait"; when no pass error is shown, a file that
+  can't be read for good: "<name> cannot be read (<why>): delete or replace
+  it" (+ " (and N more)"); a page shows the text as it is), `bad` (round 5:
+  every file the listing can't read, from the moment a listing sees it - a
+  rescan or a pass: `[{name, text, damaged}]`, text "<name> cannot be read
+  (<why>): delete or replace it" (damaged: not a database, cut short,
+  malformed, empty, another format, or a passing error that lasted 3 passes)
+  or "<name> could not be read now (<why>): try again"), `notice` (round 5:
+  "" or, once a run, "an older copy of the recording was found: n archived
+  part(s) it still held were removed from it, m part(s) only the archives
+  hold are kept - no row was lost"), `last` `{id, cmd, ok, msg}` = the answer to the newest
   `BRG_ARCH_*` command (refusals come here: the page's own command never
   gets a reply of its own).
 - `hdg`: the headings now `{used, gps, gps_ok, compass, fixed}` - `used`
@@ -1119,7 +1308,7 @@ status' value as it was - the receiver logs the reason; `BRG_ARCH_DELETE` /
 | `BRG_ARCH_DAYS:<n>` | Keep the newest n days recorded, 0 (no day limit, default) or 1-36500, persisted; the same grace. |
 | `BRG_ARCH_LIST` | `{"brg_arch":{ver, dir, files:[...]}}` to every page (below); round 4: the folder rescanned first (files added, removed, replaced by hand listed as they are; the answer within ~200 ms, after the current rotation unit). |
 | `BRG_ARCH_DELETE:<name>` | Delete one archive file (`arch.last`; refused: an unknown name, during a playback, while a rotation writes that file; round 4: "busy: try again" when 32 of the archive thread's jobs wait). |
-| `BRG_ARCH_DELETE:<day>@<store>` | Round 4: delete a whole DAY of one store - every part (`days[].ref`), all or nothing: refused, nothing deleted, when a file named for that day can't be read ("a part of the day can't be read: <file> (<why>) (nothing deleted)": it may be a part), for an unknown day ("no such archive day: ... (nothing deleted)"), during a playback, "busy: try again"; on the archive thread, so never while a rotation writes one of its parts (it waits for that step). The parts go oldest first; a file the system refuses to remove stops it ("cannot delete <file>: <why> (k of n parts deleted)" - the newest parts stay). Done: "<day>@<store> deleted (n parts)". |
+| `BRG_ARCH_DELETE:<day>@<store>` | Round 4: delete a whole DAY of one store - every part (`days[].ref`), all or nothing: refused, nothing deleted, when a part of that day can't be read - a file of this store that was readable (round 5: a file never readable, junk named for the day, is no part of it) ("a part of the day can't be read: the archive <file> cannot be read (<why>): delete or replace it (nothing deleted)", "... could not be read now (<why>): try again ..."), for an unknown day ("no such archive day: ... (nothing deleted)"), during a playback, "busy: try again"; on the archive thread, so never while a rotation writes one of its parts (it waits for that step). The parts go oldest first; a file the system refuses to remove stops it ("cannot delete <file>: <why> (k of n parts deleted)" - the newest parts stay). Done: "<day>@<store> deleted (n parts)". |
 | `BRG_ARCH_EXPORT:<name>:<csv\|sqlite>[:<file>]` | Make a legacy file of one archive's rows in `doa_recordings/` (default `<day>.csv` / `.sqlite`, a NEW name) - the same machinery and status as `BRG_HIST_EXPORT` (`brg_hist.export`; then the file is an ordinary recording: Download, Replay, Delete). |
 | `BRG_ARCH_EXPORT:<day>@<store>:<csv\|sqlite>[:<file>]` | Round 4: the same for a whole day of one store - every part read together, each row once, in recording order (default name `<day>_<first 8 of the store id>.csv` / `.sqlite`; refused: "no such archive day"). |
 | `BRG_HIST_DELETE:<vfo\|-1>` | As before, and now also that frequency's (or every) part of this store's archives. |
@@ -1144,7 +1333,13 @@ what it took in the store (compression = raw / bytes), `open` = the newest
 data reaches the Live graph and spans; another store's archive - a copied
 file, a store deleted and made again - is only listed, opened and
 exported), `ok` false + `err` = damaged (not readable: listed so it can be
-deleted).
+deleted). Round 5: such a file's `err` is "cannot be read (<why>): delete or
+replace it" or "could not be read now (<why>): try again", `damaged` true /
+false; its `store`, `day`, `seq`, `t0`, `t1` are its last known ones when it
+was readable before (else "", "", 0); `dayref` "", `part` / `parts` 0 - it is
+in no day (`days`); its bytes don't count against the limits (as another
+store's files); it is never deleted automatically; `BRG_ARCH_DELETE:<name>`
+deletes it.
 
 A DAY as a whole (round 4): with the file cap a day is often several files
 (at the default 1000 MB a file stops at 40 MB; 4 VFOs at 1 s are ~50 MB a
@@ -4414,3 +4609,151 @@ list rescans the folder); scripts and outputs in the job's scratch (`store3/t/fz
   POSIX-only stat of the rescan is under `#ifndef _WIN32` with an
   `__APPLE__` branch for the nanoseconds - not compiled here), a Pi, the
   page side.
+
+2026-11-26, round 5 - the second review of the rotation (FINDINGS2: 3 serious
+defects - an unreadable file stopped the retention for good and made every
+reader fail, an older copy of the store put back lost the rows archived
+since, the grace ran on the wall clock and let the store and the archives
+grow without bound meanwhile -, 4 lower ones and gaps in the test). Code:
+7b93e92 (the decisions), 5af55f4, 55954d2, 8f37687, 98d6a18, dabc019,
+ac620b0 (what the test then found), this commit (the test history). Tests
+in the job's scratch (`t/fz5/`, `t/`), outputs per commit (`out/<commit>/`):
+- The randomized test (`bh_fuzz`, round 4's, extended): readers checked
+  against an independent model of the feed order (epoch, legacy, the pass a
+  row left in) and excused only while a failure that can touch them is
+  armed - a reader that met an injected failure itself (a hot journal's
+  rollback is a write) counts as touched; unreadable files of every kind put
+  in and taken out (empty, text, a copy cut short, a header garbled; this
+  store's files cut short or with a page overwritten, put back later); an
+  earlier store copy put back; the store moved away (a fresh one archives
+  meanwhile) and back; short trips (a restart after every 1-3 passes for a
+  whole history) with page limit changes; limits below the newest file's
+  size; failing chunk-list reads; failures of non-VFS calls (`unlink`,
+  `remove`, `rename`, `statvfs`, `stat`, `lstat`, `readdir`, `fopen`, `open`
+  interposed: the `.store` file, an export's output, a copy) besides the
+  VFS's (writes, reads, syncs, xDelete / xAccess / xTruncate, a lock BUSY).
+  New properties: U1-U4, B1-B4, G1-G2 (the grace counted in RUNNING time,
+  also across restarts), P22, P4b, the age limit's newest N days (P16) and
+  every chunk number naming one set of rows (B3); `HISTFAILS` lists every
+  property failed in each history (the FAIL lines stop at 4 a property).
+  BHF_RARE makes the rare scenarios frequent (clock jumps in 3 % of the
+  seconds instead of 0.4 %, archives off 35 %, short trips 30 %, junk,
+  damage, copies put back, moves and restarts 2-5 x as often, the age limit
+  in 80 % of the passes, the disk short in 30 %, failures in 50 %); what it
+  switches off is what those switch off: a pass with failures armed skips
+  P2 / P4 / U2 / P13 for that pass, a damaged file of this store excuses
+  the readers of its span (while it is damaged, and its put-back rows until
+  the next pass; a row a damaged file still holds is excused from the day
+  rule as from the others; a day's part is of its chunk's day, whatever its
+  rows' stamps), the 10 s around a grace's end the limit checks
+  (either set may be in force), a row whose (t, track) was written again
+  during an export (below). "quick" = 20-80 steps a history instead of
+  40-400 (nothing else differs).
+- Shown failing on 4ee5876 (the final test built against it): one seed of
+  10 rare histories, 33,548 checks, 1,002 failures: U1 (readers not ok /
+  exports failing with junk in the folder: 331 / 266), U3 (unreadable files
+  not named, not listed with what to do: 24 / 24), U4 (exports not naming
+  the damaged file: 261; "try again" missing: 10; damage said to pass: 20),
+  P4 / P16 (archives over their limits while a file could not be read: 30 /
+  26), G1 / G2 (1 / 4), B1 (1: rows lost with a copy put back), B4 (4); a
+  normal seed: the same kinds (stopped after 2 h). The reviewer's rv_junk
+  (empty and text junk) and rv_restore: on 4ee5876 the disk rule deletes
+  12 units unarchived and the restore loses all 1,980 seconds recorded after
+  the backup; on 55954d2 the retention goes on (30 files deleted, the junk
+  kept) and nothing is lost.
+- Mutants (a change of the fixed code a property must catch; the histories
+  it was caught in, all runs summed - `out/ac620b0/mutants_all.txt`; for
+  99.9 %: ln(0.001) / ln(1 - p) histories): in every history k_reuse,
+  u3_not_named, reader_never_ok, u1_junk_counts (6 / 6, rare); b4_no_notice,
+  b2_no_extra 5 / 6; u4_passing_as_damage 3 / 6; u2_unreadable_stops_retention,
+  g1_grace_restarts, listing_incomplete_ignored, leg_seen_off_by_one,
+  g2_page_limits_at_once 2 / 6 (18 histories for 99.9 %); overshoot_off,
+  passing_not_waiting, u3_damaged_deleted 1 / 6 (38); unit_spans_gap
+  1 / 14; age_counts_files 1 / 18; no_recover_on_return 1 / 25;
+  p22_newest_deleted 1 / 30 (204). On the histories that found their
+  defects: unknown_file_not_older, sec_older_by_superset_off (B4) 1 / 2,
+  decode_once_is_damage (U4) 1 / 4. By the unit tests: copy_507_off,
+  copy_cap_off, copy_counts_as_used, q_any_vfo, u4_count_forgotten,
+  remove_failure_skipped (P2b: `rmfail`), sec_truncates (`sec1969`). Not
+  caught in the random histories run (6-35 each): newest_span_known,
+  b1_numbers_trusted, b3_no_k_next, b3_unreadable_numbers_forgotten,
+  unknown_passing_skipped, p4b_read_error_is_none, u4_damage_as_passing,
+  rebuild_chunk_mixed, name_taken_on_error - four of them guard defects the
+  test itself found while it was being written (on a test since changed;
+  replayed today the same seeds take other paths), the others are guards no
+  history of these runs reached.
+- Unit tests with the real threads (`bh_unit`, each its own process): a
+  frequency's delete with the archives' reads failing; 2,545 downloads of
+  the newest file while a rotation of 200 -> 20 MB appends to it - every
+  copy a consistent archive, the rotation 23.5 s against 18.9 s without
+  downloads (a download running all the time; the machine shared), never
+  waiting for a copy (a copy waited 0.23 s at most); a page's questions
+  bounded (one per kind and VFO, VFO numbers 0..15 - 1,000 numbers asked:
+  <= 32 queued); the copies (a held copy is never a reason for the disk
+  rule: a pass with 50 MB held on a disk 48 MB over the reserve archives
+  and deletes nothing; 507 one byte below the room, 200 at it; the cap
+  refuses a copy over 1 GB held, takes one at it; the bytes given back when
+  sent); a passing error lasting 4 passes with a restart after each: damage
+  from the 4th (the count kept in `arch_known`); the archive limit halved
+  with every removal failing (`unlink` / `remove` interposed): nothing
+  deleted, the status names the oldest file - and without the failure 7 of
+  14 files deleted, oldest first (`rmfail`, `rmok`); frames at -1500, -500,
+  1500 ms in the seconds -2, -1, 1 (`sec1969`). Under ThreadSanitizer
+  (clang 14, the three bearing files and the test instrumented, ASLR off):
+  3 reports, all in the test's own fault-injection globals (`fz::plan`,
+  `fz::armed`, `fz::methods`), none in the code.
+- The receiver (TEST build, real threads): `t/t_restore.sh` - an older copy
+  of format 2 put back after its first rotation: the status says once that
+  an older copy was found, 0 rows lost, 0 in both, 0 twice (on 7b93e92:
+  every row archived a second time under a new store id - the defect above);
+  the store moved away and back: 0 lost, 0 twice; `t/t_stress.sh` - 12 min
+  of a 20 MB store and 20 MB of archives rotating all the time, a page
+  asking histograms and the list (~2,150), exports (~700) and downloads
+  (~1,250) in loops, junk put in and taken out, kill -9 every 40-120 s (8-10
+  kills): 0 rows in both, 0 twice, every archive passes `quick_check`, the
+  store under its limit; `t/t_days.sh` (junk named for a day is no part of
+  it, listed in no day with what to do, the status names it, Delete works;
+  a part of the day damaged: the day's open and delete refused naming it);
+  `t/t_rescan.sh` (a file added by hand reaches every page by the next
+  pass); the contract (`run_c3`), the frames, the migration, the first
+  rotation, the rotation under load (`t_rot_live`, `t_append` - now with
+  `KRAKEN_LOGRET_GRACE_S=2`: with the full grace a page's limit applies
+  after 10 min of RUNNING and nothing rotates in the test's minutes, as
+  decided), kill -9 in a rotation x 3 (0 lost, 0 both, 0 twice), the pages
+  (b31c652's, main's: no error); the old suites: 69 ok and the three known
+  failures as on f140763. On ac620b0 again: t_restore, t_days, t_stress,
+  t_rot_live (the loop at most 3.5 ms while rotating).
+- The long run, sized by time (fresh seeds, 5-6 at a time, normal : rare
+  4 : 1, every 10th normal seed full-size): 3 h on 5af55f4 - 473 histories
+  (25,201 passes, 3.06 M checks, 21.9 M failures injected, 2,549 crashes,
+  3,623 restarts, 433 stores moved away, 462 copies put back) - it found the
+  defects fixed in 55954d2 / 8f37687 and 3 gaps of the test; 3 h more on the
+  code that followed: 168 histories on 8f37687 with the test as frozen (4
+  failing - all gaps of the test, replayed clean with it fixed), 104 on
+  8f37687 with the test fixed (3 failing: a damaged file put back after a
+  fresh store began - fixed in 98d6a18 -, two gaps), 371 on 98d6a18 (16
+  full, 275 quick, 80 rare; 20,948 passes, 2.64 M checks, 20.9 M failures
+  injected, 2,323 crashes, 2,801 restarts, 308 stores moved away; 7 failing:
+  the two defects fixed in ac620b0 - the store moved back after a fresh
+  store archived, a block read once wrong -, a row whose key was written
+  again during an export (accepted, above), two gaps of the test, two
+  replayed clean with the test's later fixes); the mutants' runs found one
+  more on 98d6a18 (an older copy in one segment with newer rows: dabc019).
+  Then on ac620b0: 1 h (the time left; 4 at a time beside the mutants): 161
+  histories (6 full, 120 quick, 35 rare; 8,970 passes, 0.99 M checks, 10.4 M failures injected, 860
+  crashes, 1,114 restarts, 136 stores moved away), 2 failing - both gaps of
+  the test, replayed clean with it fixed: the age limit's newest N days
+  counted without a file damaged by a page inside that the code still lists
+  (its day is one of them), a day's part labelled by its chunk's day while a
+  row in it is stamped a day earlier (the clock went back within the chunk).
+  What the size means: for a defect that shows in one history of N, a run
+  of H histories sees it with 1 - (1 - 1/N)^H; 161 histories (the final
+  code alone): N = 30: 1.00, 100: 0.80, 300: 0.42, 1,000: 0.15; 532 (98d6a18 and ac620b0 - the same but for two narrow rules):
+  100: 1.00, 300: 0.83, 1,000: 0.41; 1,277 (all five runs - the code changed
+  between them): 300: 0.99, 1,000: 0.72, 3,000: 0.35
+  - and the mutants above give the scale of N: most defects of this round
+  showed in 1 of 2-30 histories, the rarest (P22's, B4's in one segment, the
+  damaged file put back after a fresh store) in about 1 of 30-400.
+- Not run: the Windows / macOS / glibc syntax checks (no MinGW / zig here;
+  the code added is standard C++ and SQLite - the POSIX-only stat of the
+  listing is under `#ifndef _WIN32` as before), a Pi, the page side.
