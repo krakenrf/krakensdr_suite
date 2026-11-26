@@ -1240,6 +1240,7 @@ struct Damage {
     std::string why;
 };
 std::map<std::string, Damage> lf_damaged;
+std::map<std::string, Damage> lf_suspect;   // name -> a block of it did not decode once (damage when again, unchanged)
 std::map<std::string, int64_t> lf_fail_since;   // name -> the pass a passing error was first met in
 std::map<std::string, FileInfo> lf_known;        // name -> the file when last readable
 bool lf_known_dirty = false;
@@ -1282,15 +1283,26 @@ bool permanent_rc(int rc) {
             return false;
     }
 }
-void note_read_failure(const std::string& name, int rc, const std::string& why) {
-    if (!permanent_rc(rc)) return;
+bool note_read_failure(const std::string& name, int rc, const std::string& why) {
+    if (!permanent_rc(rc)) return false;
     const std::string n = std::filesystem::path(name).filename().string();
     Damage d;
-    if (!file_ident(dir_path() + "/" + n, &d.bytes, &d.mtime, &d.ident)) return;
+    if (!file_ident(dir_path() + "/" + n, &d.bytes, &d.mtime, &d.ident)) return false;
     d.why = why;
     std::lock_guard<std::mutex> lk(lf_mu);
+    if (rc == RC_DECODE) {
+        // (a block that does not decode is damage when it does not decode TWICE, the file unchanged between: once
+        // may be a read that went wrong - the test met it with a hot-journal check failing - and passes)
+        auto sp = lf_suspect.find(n);
+        if (sp == lf_suspect.end() || sp->second.bytes != d.bytes || sp->second.mtime != d.mtime || sp->second.ident != d.ident) {
+            lf_suspect[n] = d;
+            return false;
+        }
+        lf_suspect.erase(sp);
+    }
     lf_damaged[n] = d;
     lf_cache.erase(dir_path() + "/" + n);
+    return true;
 }
 void pass_started() {
     lf_passes++;
@@ -1301,6 +1313,7 @@ void listing_reset() {
     std::lock_guard<std::mutex> lk(lf_mu);
     lf_cache.clear();
     lf_damaged.clear();
+    lf_suspect.clear();
     lf_fail_since.clear();
     lf_known.clear();
     lf_known_dirty = false;

@@ -147,8 +147,9 @@ constexpr int RC_DECODE = 0x10001;          // a block that does not decode
 constexpr int DAMAGED_PASSES = 3;           // a passing error that lasts this many rotation passes counts as damage
 bool permanent_rc(int rc);
 // a reader met a file it could not read (rc as above): damage is remembered for the listing until the
-// file changes (its size, time or identity)
-void note_read_failure(const std::string& name, int rc, const std::string& why);
+// file changes (its size, time or identity). true: it is damage now (a block that does not decode is at its
+// second failure, the file unchanged between - the first may be a read that went wrong: it passes)
+bool note_read_failure(const std::string& name, int rc, const std::string& why);
 // a rotation pass starts (the count a passing error is measured in)
 void pass_started();
 // the files' last known state (readable ones: name, seq, store, day, t0, t1), kept in the store's meta

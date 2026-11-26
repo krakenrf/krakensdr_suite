@@ -607,12 +607,14 @@ int recover(sqlite3* db, const std::string& dir, std::string* err, std::string* 
     std::vector<Sg> segs;
     int64_t kmax = 0, legmax = 0, seqmax = 0;
     bool complete = true;
+    std::set<std::string> unknown_files;   // files of this store it never made (seq at or past its seq_next)
     for (const auto& fi : arch::list_files(&complete)) {
         if (fi.store != st.store) continue;
         // (a file not readable now still holds its numbers: its last known seq and chunks count)
         seqmax = std::max(seqmax, fi.seq);
         kmax = std::max(kmax, fi.k1);
         if (!fi.ok) continue;
+        if (fi.seq >= st.seq_next) unknown_files.insert(fi.name);
         arch::File f;
         if (!f.open(dir + "/" + fi.name, true, err)) continue;   // (not readable now: none of its segments is touched)
         sqlite3_stmt* q = nullptr;
@@ -710,6 +712,16 @@ int recover(sqlite3* db, const std::string& dir, std::string* err, std::string* 
         if (*verdict == 1 && keys.size() > mine.size()) older++;
         return true;
     };
+    // a file this store never made (a rotation interrupted before the store's commit leaves one, every row of which
+    // the store still holds) with a segment the store holds none of: another copy of the store wrote it after this
+    // one - the store is an OLDER copy (its chunk numbers may all have left: the other copy's units then lie below
+    // its k_done)
+    for (const auto& s : segs) {
+        if (!unknown_files.count(s.file)) continue;
+        int verdict = 0;
+        if (!store_vs_seg(s, &verdict)) return -1;
+        if (verdict == 0) older++;
+    }
     int rolled = 0, counted = 0, renumbered = 0;
     auto exec_or = [&](const std::string& sql) {
         if (exec(db, sql, err)) return true;

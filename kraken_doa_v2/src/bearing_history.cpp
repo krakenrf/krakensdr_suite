@@ -738,8 +738,8 @@ std::string bad_text(const arch::FileInfo& f) {
                      : "the archive " + f.name + " could not be read now (" + f.err + "): try again";
 }
 std::string read_fail(const std::string& name, int rc, const std::string& why) {
-    arch::note_read_failure(name, rc, why);
-    if (arch::permanent_rc(rc)) return "the archive " + name + " cannot be read (" + why + "): delete or replace it";
+    // (damage: what the listing will say from now on; a block that did not decode once: try again)
+    if (arch::note_read_failure(name, rc, why)) return "the archive " + name + " cannot be read (" + why + "): delete or replace it";
     return "the archive " + name + " could not be read now (" + (why.empty() ? std::string("changed or deleted meanwhile") : why) + "): try again";
 }
 std::string rc_why(arch::File& af, const std::string& open_err) {

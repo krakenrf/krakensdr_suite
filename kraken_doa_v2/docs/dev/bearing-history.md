@@ -563,7 +563,25 @@ of their own, past which their oldest files are deleted.
     for an interrupted rotation); a segment that holds every row of the
     store's range and more now marks an older copy. Limits now whole bytes
     (0.12288 MB acted as 122,879.99 bytes: a store or folder at exactly its
-    limit counted as over, P4).
+    limit counted as over, P4). Found by the second 3 h run (on 98d6a18):
+    the store moved away, a fresh store of the lineage archived meanwhile
+    (its chunks took the numbers the disk rule had freed), the store moved
+    back - all of the other copy's units lay below the store's `k_done`, the
+    status said nothing (B4): a file of this store with a `seq` at or past the
+    store's `seq_next` (one it never made - an interrupted rotation leaves one,
+    every row of which the store still holds) with a segment the store holds
+    none of now marks an older copy. A read while the check for an
+    archive's hot journal failed (`xAccess`, after a crash in an append) gave
+    a block that did not decode, and the file was called damaged at once -
+    "delete or replace it" for a passing error (U4; the next writer rolled the
+    journal back and the file read whole): a block that does not decode is
+    damage when it fails twice, the file unchanged between - the first time
+    says "try again".
+    Accepted, not changed: a DoA row whose (t, track) is written again (the
+    clock went back over it) while its unit is between the archive's commit
+    and the store's delete - an export that read the store then has the new
+    row only; the old one lives on in the archive (the writer replaces a key
+    in the store by design: "a row written again is a new recording").
 - **Properties, round 4** (2026-11-26, after the review of round 3): the
   randomized test drives the RECEIVER'S OWN code now (`t/fz/bh_fuzz.cpp` in
   the job's scratch includes `bearing_history.cpp`: the worker's `take` /
