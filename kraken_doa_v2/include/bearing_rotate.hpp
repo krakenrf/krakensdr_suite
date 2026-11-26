@@ -160,6 +160,7 @@ struct Params {
     bool fallback = false;      // archive writes failed in ARCH_FAIL_MAX passes in a row: a unit that can't be archived is deleted
     int64_t now_s = 0;
     std::function<int64_t()> free_bytes;   // the archive folder's free disk (-1 unknown)
+    std::function<bool()> release_copies;  // the disk short: the downloads' copies are taken back first (true: some were)
     // the store's delete (the writer's thread; default drop_unit): 1 done, 0 failed (rolled back),
     // -1 not known (the receiver stops while it waits: the next start's recover() decides)
     std::function<int(const Unit&, int64_t, std::string*)> drop;

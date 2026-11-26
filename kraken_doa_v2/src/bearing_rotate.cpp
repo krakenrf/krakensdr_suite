@@ -603,12 +603,19 @@ int recover(sqlite3* db, const std::string& dir, std::string* err, std::string* 
     struct Sg {
         int64_t k0, k1, leg, t0, t1, seg;
         std::string file;
+        int64_t fseq = 0;
     };
     std::vector<Sg> segs;
     int64_t kmax = 0, legmax = 0, seqmax = 0;
     bool complete = true;
     std::set<std::string> unknown_files;   // files of this store it never made (seq at or past its seq_next)
+    // (a file that may hold a cut rotation's segment - this store's, or one never read here - that can't be read NOW:
+    // the recovery is incomplete; nothing may be archived or deleted until it is read, or until its error has
+    // lasted DAMAGED_PASSES passes - then it is damage, and the recovery goes on without it)
+    std::string waits;
     for (const auto& fi : arch::list_files(&complete)) {
+        if (!fi.ok && !fi.damaged && (fi.store == st.store || !fi.known) && waits.empty())
+            waits = "the archive " + fi.name + " could not be read now (" + fi.err + ")";
         if (fi.store != st.store) continue;
         // (a file not readable now still holds its numbers: its last known seq and chunks count)
         seqmax = std::max(seqmax, fi.seq);
@@ -622,7 +629,7 @@ int recover(sqlite3* db, const std::string& dir, std::string* err, std::string* 
         if (sqlite3_prepare_v2(f.db(), "SELECT k0, k1, leg, t0, t1, seg FROM segs", -1, &q, nullptr) == SQLITE_OK)
             while ((rc = sqlite3_step(q)) == SQLITE_ROW)
                 segs.push_back({sqlite3_column_int64(q, 0), sqlite3_column_int64(q, 1), sqlite3_column_int64(q, 2), sqlite3_column_int64(q, 3), sqlite3_column_int64(q, 4),
-                                sqlite3_column_int64(q, 5), fi.name});
+                                sqlite3_column_int64(q, 5), fi.name, fi.seq});
         if (q) sqlite3_finalize(q);
         if (rc != SQLITE_DONE) {
             if (err) *err = "cannot read the segments of " + fi.name;
@@ -636,6 +643,174 @@ int recover(sqlite3* db, const std::string& dir, std::string* err, std::string* 
     for (const auto& s : segs) {
         if (s.leg == 0) kmax = std::max(kmax, s.k1);
         else legmax = std::max(legmax, s.leg);
+    }
+    if (!waits.empty()) {
+        // (incomplete: nothing settled; the numbers the files hold - their last known ones too - are kept from new
+        // chunks and new files meanwhile)
+        const int64_t kn = std::max<int64_t>(std::max<int64_t>(1, std::atoll(text(db, "SELECT value FROM meta WHERE key='k_next'").c_str())), kmax + 1);
+        const int64_t sn = std::max(st.seq_next, seqmax + 1);
+        exec(db, "BEGIN IMMEDIATE; INSERT OR REPLACE INTO meta(key, value) VALUES('k_next', '" + S(kn) + "'); INSERT OR REPLACE INTO meta(key, value) VALUES('seq_next', '" + S(sn) +
+                     "'); COMMIT;",
+             nullptr);
+        sqlite3_exec(db, "ROLLBACK", nullptr, nullptr, nullptr);
+        if (err) *err = waits;
+        return -2;
+    }
+    // segments of this store whose chunk ranges overlap: a rotation cut between the archive's commit and the store's
+    // delete left a segment in a file that could not be read at the next start; that file became damage, the unit
+    // was archived again - and the file came back (its good copy put back): every key once. A second or a DoA row
+    // stays in the segment of the oldest file (then the lower segment); a minute where it is the most complete
+    // (its seconds), the first of equals. Overlaps are rare: only their segments are read
+    {
+        std::vector<size_t> ix;
+        for (size_t i = 0; i < segs.size(); i++)
+            if (segs[i].leg == 0) ix.push_back(i);
+        std::sort(ix.begin(), ix.end(), [&](size_t a, size_t b) { return segs[a].k0 != segs[b].k0 ? segs[a].k0 < segs[b].k0 : segs[a].k1 < segs[b].k1; });
+        std::set<size_t> inv;
+        int64_t reach = INT64_MIN;
+        size_t reach_i = 0;
+        for (size_t i : ix) {
+            if (reach != INT64_MIN && segs[i].k0 <= reach) inv.insert(i), inv.insert(reach_i);
+            if (segs[i].k1 > reach || reach == INT64_MIN) reach = segs[i].k1, reach_i = i;
+        }
+        if (!inv.empty()) {
+            std::vector<size_t> order(inv.begin(), inv.end());
+            std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return segs[a].fseq != segs[b].fseq ? segs[a].fseq < segs[b].fseq : segs[a].seg < segs[b].seg; });
+            // pass 1: each key's keeper (the index into order) - minutes: the most seconds
+            std::map<std::tuple<int, int64_t, int64_t>, std::pair<size_t, int>> keeper;   // key -> (order index, nsec)
+            auto read_seg = [&](const Sg& g, auto&& each) {   // each(block id, tbl, track, rows decoded): false = stop
+                arch::File f;
+                if (!f.open(dir + "/" + g.file, true, err)) return false;
+                sqlite3_stmt* q = nullptr;
+                bool ok = sqlite3_prepare_v2(f.db(), "SELECT id, tbl, track, data FROM blocks WHERE seg = ?", -1, &q, nullptr) == SQLITE_OK;
+                int rc = SQLITE_ERROR;
+                if (ok) {
+                    sqlite3_bind_int64(q, 1, g.seg);
+                    while (ok && (rc = sqlite3_step(q)) == SQLITE_ROW)
+                        ok = each(sqlite3_column_int64(q, 0), sqlite3_column_int(q, 1), sqlite3_column_int64(q, 2), sqlite3_column_blob(q, 3),
+                                  static_cast<size_t>(sqlite3_column_bytes(q, 3)));
+                }
+                if (q) sqlite3_finalize(q);
+                if (!ok || rc != SQLITE_DONE) {
+                    if (err && err->empty()) *err = "cannot read the segments of " + g.file;
+                    return false;
+                }
+                return true;
+            };
+            for (size_t oi = 0; oi < order.size(); oi++) {
+                const Sg& g = segs[order[oi]];
+                const bool ok = read_seg(g, [&](int64_t, int tbl, int64_t tr, const void* d, size_t nb) {
+                    if (tbl == arch::T_SECS) {
+                        std::vector<arch::SecRow> v;
+                        if (!arch::decode_secs(d, nb, tr, &v)) return false;
+                        for (const auto& r : v) keeper.emplace(std::make_tuple(tbl, r.t, tr), std::make_pair(oi, 0));
+                    } else if (tbl == arch::T_RECS) {
+                        std::vector<arch::RecRow> v;
+                        if (!arch::decode_recs(d, nb, tr, &v)) return false;
+                        for (const auto& r : v) keeper.emplace(std::make_tuple(tbl, r.t, tr), std::make_pair(oi, 0));
+                    } else if (tbl == arch::T_MINS) {
+                        std::vector<arch::MinRow> v;
+                        if (!arch::decode_mins(d, nb, tr, &v)) return false;
+                        for (const auto& r : v) {
+                            auto [it, fresh] = keeper.emplace(std::make_tuple(tbl, r.t, tr), std::make_pair(oi, r.nsec));
+                            if (!fresh && r.nsec > it->second.second) it->second = {oi, r.nsec};
+                        }
+                    }
+                    return true;
+                });
+                if (!ok) return -1;
+            }
+            // pass 2: each segment without the rows another one keeps (a block rewritten, or deleted when empty; a
+            // segment without blocks deleted) - one transaction a file
+            int changed = 0;
+            for (size_t oi = 0; oi < order.size(); oi++) {
+                const Sg& g = segs[order[oi]];
+                struct Upd {
+                    int64_t id;
+                    std::string data;
+                    int64_t t0, t1, n;
+                };
+                std::vector<Upd> upd;
+                std::vector<int64_t> del;
+                const bool ok = read_seg(g, [&](int64_t id, int tbl, int64_t tr, const void* d, size_t nb) {
+                    auto keep = [&](int64_t t) {
+                        auto it = keeper.find(std::make_tuple(tbl, t, tr));
+                        return it == keeper.end() || it->second.first == oi;
+                    };
+                    if (tbl == arch::T_SECS) {
+                        std::vector<arch::SecRow> v, w;
+                        if (!arch::decode_secs(d, nb, tr, &v)) return false;
+                        for (auto& r : v)
+                            if (keep(r.t)) w.push_back(std::move(r));
+                        if (w.size() == v.size()) return true;
+                        if (w.empty()) del.push_back(id);
+                        else upd.push_back({id, arch::encode_secs(w), w.front().t, w.back().t, static_cast<int64_t>(w.size())});
+                    } else if (tbl == arch::T_RECS) {
+                        std::vector<arch::RecRow> v, w;
+                        if (!arch::decode_recs(d, nb, tr, &v)) return false;
+                        for (auto& r : v)
+                            if (keep(r.t)) w.push_back(std::move(r));
+                        if (w.size() == v.size()) return true;
+                        if (w.empty()) del.push_back(id);
+                        else upd.push_back({id, arch::encode_recs(w), w.front().t, w.back().t, static_cast<int64_t>(w.size())});
+                    } else if (tbl == arch::T_MINS) {
+                        std::vector<arch::MinRow> v, w;
+                        if (!arch::decode_mins(d, nb, tr, &v)) return false;
+                        for (auto& r : v)
+                            if (keep(r.t)) w.push_back(std::move(r));
+                        if (w.size() == v.size()) return true;
+                        if (w.empty()) del.push_back(id);
+                        else upd.push_back({id, arch::encode_mins(w), w.front().t, w.back().t, static_cast<int64_t>(w.size())});
+                    }
+                    return true;
+                });
+                if (!ok) return -1;
+                if (upd.empty() && del.empty()) continue;
+                arch::File f;
+                if (!f.open(dir + "/" + g.file, false, err)) return -1;
+                bool w = exec(f.db(), "BEGIN IMMEDIATE", err);
+                for (const auto& u : upd) {
+                    sqlite3_stmt* q = nullptr;
+                    w = w && sqlite3_prepare_v2(f.db(), "UPDATE blocks SET data=?, n=?, t0=?, t1=?, codec=? WHERE id=?", -1, &q, nullptr) == SQLITE_OK;
+                    if (w) {
+                        sqlite3_bind_blob(q, 1, u.data.data(), static_cast<int>(u.data.size()), SQLITE_STATIC);
+                        sqlite3_bind_int64(q, 2, u.n);
+                        sqlite3_bind_int64(q, 3, u.t0);
+                        sqlite3_bind_int64(q, 4, u.t1);
+                        sqlite3_bind_int(q, 5, u.data.size() > 1 ? static_cast<uint8_t>(u.data[1]) : 1);
+                        sqlite3_bind_int64(q, 6, u.id);
+                        w = sqlite3_step(q) == SQLITE_DONE;
+                    }
+                    if (q) sqlite3_finalize(q);
+                    w = w && !u.data.empty();
+                }
+                for (int64_t id : del) w = w && exec(f.db(), "DELETE FROM blocks WHERE id = " + S(id), err);
+                const std::string sg = S(g.seg);
+                w = w && exec(f.db(), "UPDATE segs SET recs = (SELECT IFNULL(SUM(n), 0) FROM blocks WHERE seg = " + sg + " AND tbl = " + S(arch::T_RECS) +
+                                          "), secs = (SELECT IFNULL(SUM(n), 0) FROM blocks WHERE seg = " + sg + " AND tbl = " + S(arch::T_SECS) +
+                                          "), mins = (SELECT IFNULL(SUM(n), 0) FROM blocks WHERE seg = " + sg + " AND tbl = " + S(arch::T_MINS) + ") WHERE seg = " + sg +
+                                          "; DELETE FROM segs WHERE seg = " + sg + " AND NOT EXISTS (SELECT 1 FROM blocks WHERE seg = " + sg + ")",
+                              err);
+                w = w && exec(f.db(), "COMMIT", err);
+                if (!w) {
+                    sqlite3_exec(f.db(), "ROLLBACK", nullptr, nullptr, nullptr);
+                    if (err && err->empty()) *err = "cannot repair " + g.file;
+                    return -1;
+                }
+                changed++;
+            }
+            if (changed > 0) {
+                n += changed;
+                // (the segments read again: one may be gone)
+                std::vector<Sg> keep_segs;
+                for (const auto& g : segs) {
+                    arch::File f;
+                    if (!f.open(dir + "/" + g.file, true, err)) return -1;
+                    if (scalar(f.db(), "SELECT COUNT(*) FROM segs WHERE seg = " + S(g.seg), -1) > 0) keep_segs.push_back(g);
+                }
+                segs.swap(keep_segs);
+            }
+        }
     }
     std::sort(segs.begin(), segs.end(), [](const Sg& a, const Sg& b) { return a.leg != b.leg ? a.leg < b.leg : a.k0 < b.k0; });
     // the rows (table, t, track) of a segment, read from its file - the proof that the store's rows of its range are
@@ -891,11 +1066,12 @@ std::vector<arch::FileInfo> store_files(const std::string& store, std::vector<ar
         // (a file of this store - or one never read here - that can't be read NOW, not damage: the oldest first
         // can't be told this pass; it is damage after DAMAGED_PASSES passes, then the rest go on without it)
         if (passing && !f.ok && !f.damaged && (!f.known || f.store == store)) *passing = true;
-        if (!f.ok && !f.known && (!f.damaged || f.lasting)) {
-            // a file never read here that fails with a PASSING error (busy, an I/O error - also one that lasted):
-            // it may be one of this store's (its last known state lost with a crash before it was kept) - its
-            // span unknown, a reader of any span says so; damage SQLite found in it: no part of this store's
-            // recording (junk)
+        if (!f.ok && !f.known && !f.damaged) {
+            // a file never read here that fails with a PASSING error (busy, an I/O error): it may be one of this
+            // store's (its last known state lost with a crash before it was kept) - its span unknown, a reader of
+            // any span says so; damage SQLite found in it, or a passing error that lasted DAMAGED_PASSES passes
+            // (a permission, a medium that does not come back): no part of this store's recording any more for
+            // the readers (junk - listed with its text, Delete works)
             if (missing) {
                 f.t0 = -(int64_t{1} << 40);   // (every span: +-35,000 years - the readers multiply by 1000)
                 f.t1 = int64_t{1} << 40;
@@ -1014,6 +1190,8 @@ Result pass(sqlite3* db, const std::string& dir, const Params& p) {
                 // the unit itself is deleted, not archived (the store keeps its limit)
                 const double need = u.est / 2 + static_cast<double>(RESERVE);
                 int64_t fr = p.free_bytes ? p.free_bytes() : -1;
+                // (copies held for downloads are no reason to delete, nor room: they go first)
+                if (fr >= 0 && static_cast<double>(fr) < need && p.release_copies && p.release_copies()) fr = p.free_bytes();
                 bool archive = true;
                 if (fr >= 0 && static_cast<double>(fr) < need) {
                     // (this store's readable files, oldest first - a file that can't be read is not one

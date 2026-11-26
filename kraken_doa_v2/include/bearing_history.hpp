@@ -173,6 +173,10 @@ bool arch_snapshot(const std::string& name, SnapDone done);
 // route keeps it while it sends the copy; a copy nobody takes: copy_release
 std::shared_ptr<void> copy_lease(const std::string& path);
 void copy_release(const std::string& path);
+// the route: how to end a copy's download while it is sent (the disk rule takes the copies' room back first)
+void copy_on_cancel(const std::string& path, std::function<void()> fn);
+// the disk short: every download copy held is stopped and its bytes given back (true: there were some)
+bool release_copies();
 // the legacy rows' interval (LOG_INTERVAL:), 1 .. 60000 ms
 void set_interval_ms(int ms);
 int interval_ms();

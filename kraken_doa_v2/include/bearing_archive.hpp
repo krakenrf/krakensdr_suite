@@ -124,6 +124,7 @@ struct FileInfo {
                                 // another format - or a passing error that lasted DAMAGED_PASSES passes:
                                 // "cannot be read (...): delete or replace it". Never deleted automatically
     bool lasting = false;       // damaged by a passing error that lasted (not by what SQLite found in it)
+    bool newer = false;         // written by a newer version of this program: kept, not read (never "delete or replace it")
     bool known = false;         // it was readable (this run, or before - the store's meta arch_known): store, day,
                                 // seq, t0, t1 are as then (a reader of a span it overlaps says so; one never read
                                 // here: damage SQLite found - junk - is needed by no span; a passing error, also a
@@ -144,6 +145,7 @@ std::vector<FileInfo> list_files(bool* complete = nullptr);   // (*complete fals
 // decode) or passing (busy, locked, an I/O error, no memory, cannot open now ...)
 constexpr int RC_FORMAT = 0x10000;          // not a version-1 bearing archive (above every SQLite extended code)
 constexpr int RC_DECODE = 0x10001;          // a block that does not decode
+constexpr int RC_NEWER = 0x10002;           // an archive of a newer version (written by a newer program: kept, not read)
 constexpr int DAMAGED_PASSES = 3;           // a passing error that lasts this many rotation passes counts as damage
 bool permanent_rc(int rc);
 // a reader met a file it could not read (rc as above): damage is remembered for the listing until the
@@ -229,6 +231,11 @@ private:
 // read-only connection - after a writer of the file finished its step; a writer that comes meanwhile asks it
 // to stop (false, *cancelled true). The rotation's appends never wait for it
 bool copy_archive(const std::string& path, const std::string& dst, std::string* err, bool* cancelled);
+// every copy in progress - or waiting for a writer - stops (false, *cancelled true): the receiver stopping, the
+// disk rule taking the copies' room back
+void copies_cancel();
+// a download's copy of this file (a name in DIR) is being made now
+bool copying(const std::string& name);
 
 // test hook: called at the named points of a rotation (the randomized test
 // throws from it to simulate a crash there)

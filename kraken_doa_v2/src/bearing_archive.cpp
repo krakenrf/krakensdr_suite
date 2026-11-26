@@ -653,6 +653,7 @@ namespace {
 // writers and copies of one file exclude each other (wc_mu): by name
 std::mutex wc_mu;
 std::condition_variable wc_cv;
+std::atomic<uint64_t> wc_gen{0};   // copies_cancel(): every copy begun before stops
 std::map<std::string, int> wc_writing, wc_copying;
 std::set<std::string> wc_cancel;
 bool write_begin(const std::string& name, bool wait) {
@@ -688,12 +689,30 @@ void File::close() {
     }
 }
 
+bool copying(const std::string& name) {
+    std::lock_guard<std::mutex> lk(wc_mu);
+    const auto it = wc_copying.find(name);   // (a writer's check leaves an entry of 0)
+    return it != wc_copying.end() && it->second > 0;
+}
+void copies_cancel() {
+    {
+        std::lock_guard<std::mutex> lk(wc_mu);
+        wc_gen++;
+    }
+    wc_cv.notify_all();
+}
 bool copy_archive(const std::string& path, const std::string& dst, std::string* err, bool* cancelled) {
     *cancelled = false;
     const std::string nm = std::filesystem::path(path).filename().string();
+    const uint64_t gen = wc_gen.load();
     {
         std::unique_lock<std::mutex> lk(wc_mu);
-        wc_cv.wait(lk, [&] { return wc_writing.count(nm) == 0; });   // (a writer's step: an append, a repair)
+        // (a writer's step: an append, a repair - or the receiver stopping, the disk rule taking the copies back)
+        wc_cv.wait(lk, [&] { return wc_writing.count(nm) == 0 || wc_gen.load() != gen; });
+        if (wc_gen.load() != gen) {
+            *cancelled = true;
+            return false;
+        }
         wc_copying[nm]++;
     }
     auto end = [&] {
@@ -716,7 +735,7 @@ bool copy_archive(const std::string& path, const std::string& dst, std::string* 
             while (rc == SQLITE_OK || rc == SQLITE_BUSY || rc == SQLITE_LOCKED) {
                 {
                     std::lock_guard<std::mutex> lk(wc_mu);
-                    if (wc_cancel.count(nm)) {
+                    if (wc_cancel.count(nm) || wc_gen.load() != gen) {   // (a writer; the receiver stopping, the disk rule)
                         *cancelled = true;
                         break;
                     }
@@ -825,7 +844,7 @@ bool File::open(const std::string& path, bool ro, std::string* err, bool wait_co
     }
     if (std::atoi(ver.c_str()) != 1) {
         if (err) *err = "archive version " + ver + " (this program reads 1)";
-        rc_ = RC_FORMAT;
+        rc_ = std::atoi(ver.c_str()) > 1 ? RC_NEWER : RC_FORMAT;
         close();
         return false;
     }
@@ -1401,6 +1420,7 @@ std::vector<FileInfo> list_files(bool* complete) {
             }
         }
         fi.later = !fi.damaged;
+        fi.newer = rc == RC_NEWER;
         auto kn = lf_known.find(fi.name);
         if (kn != lf_known.end()) {
             fi.known = true;
