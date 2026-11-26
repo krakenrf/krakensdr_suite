@@ -125,6 +125,10 @@ struct FileInfo {
                                 // "cannot be read (...): delete or replace it". Never deleted automatically
     bool lasting = false;       // damaged by a passing error that lasted (not by what SQLite found in it)
     bool newer = false;         // written by a newer version of this program: kept, not read (never "delete or replace it")
+    std::string copy_of;        // a COPY of that file (the same store and seq - round 7): listed with store "", like another
+                                // store's file - read by no reader, counted by no limit, never rewritten, never deleted
+                                // automatically; Delete works. The file of a set of copies: the one with a name this
+                                // program gives (<day>.bha, <day>_<n>.bha), then the first name
     bool known = false;         // it was readable (this run, or before - the store's meta arch_known): store, day,
                                 // seq, t0, t1 are as then (a reader of a span it overlaps says so; one never read
                                 // here: damage SQLite found - junk - is needed by no span; a passing error, also a

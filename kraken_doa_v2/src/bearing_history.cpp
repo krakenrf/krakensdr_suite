@@ -89,6 +89,7 @@ int64_t bhist_test_steady_ms();
 int64_t now_ms() { return bhist_test_now_ms(); }
 int64_t steady_ms() { return bhist_test_steady_ms(); }
 std::function<void(rot::Params&)> g_test_params;
+std::function<void()> g_test_after_recover;   // (a test: after a pass's recovery, before the rotation)
 std::function<int64_t()> g_test_avail;   // (the test's disk: the free bytes a copy sees)
 #else
 int64_t now_ms() {
@@ -231,6 +232,7 @@ int64_t grace_end_s() {
 int g_arch_fail_run = 0;                    // (the archive thread) passes in a row whose archive write failed
 std::atomic<bool> g_need_recover{false};    // (the archive thread; the start) a copy a failed delete left, or a recovery that could not complete: recover() before the next pass
 std::string g_recover_why;                  // why the last recovery did not complete (under SH().mu)
+constexpr int RECOVER_WAIT = 3;             // passes a failing recovery holds the rotation back at most (round 7)
 // the limits as a string (meta 'lim_applied': the limits the last pass that could delete applied)
 std::string limits_text() {
     char b[96];
@@ -248,6 +250,16 @@ std::string looser_text(const std::string& a, const std::string& b) {
     char o[96];
     snprintf(o, sizeof o, "%.6f,%.6f,%d", std::max(ma, mb), std::max(aa, ab), da == 0 || db == 0 ? 0 : std::max(da, db));
     return o;
+}
+// a change that deletes less in every respect (applies at once): the store's limit not lower, the age limit off or
+// not shorter, and the archives' limit not lower - archives switched on is NOT that (round 7: with archives off the
+// existing files had no size bound; a size limit is a tightening for them)
+bool deletes_less(const std::string& applied, const std::string& now) {
+    double ma = 0, aa = 0, mn = 0, an = 0;
+    int da = 0, dn = 0;
+    if (std::sscanf(applied.c_str(), "%lf,%lf,%d", &ma, &aa, &da) != 3 || std::sscanf(now.c_str(), "%lf,%lf,%d", &mn, &an, &dn) != 3) return false;
+    const bool arch_ok = aa > 0 ? an >= aa : an == 0;
+    return mn >= ma && arch_ok && (dn == 0 || (da != 0 && dn >= da));
 }
 int64_t grace_ms() {
     // the deletion grace after a limit change (as the decoder log's: KRAKEN_LOGRET_GRACE_S shortens it for tests)
@@ -743,6 +755,7 @@ std::vector<arch::FileInfo> our_files() {
 // good - delete or replace it - or a passing error - try again
 // a listed file's err: what can't be read and what to do (round 5)
 std::string file_err_text(const arch::FileInfo& f) {
+    if (!f.copy_of.empty()) return "a copy of " + f.copy_of + ": not counted";   // (round 7: no reader reads it, no limit counts it)
     if (f.ok) return "";
     if (f.newer) return "written by a newer version of this program (" + f.err + "): kept, not read";
     return f.damaged ? "cannot be read (" + f.err + "): delete or replace it" : "could not be read now (" + f.err + "): try again";
@@ -1589,7 +1602,7 @@ struct Worker {
                 g_gr = GraceState{};
                 g_gr.last = steady_ms();
                 g_gr.applied = la.empty() ? now : la;   // (a new store: in force at once)
-                if (looser_text(g_gr.applied, now) == now) g_gr.applied = now;   // (limits that delete less: at once)
+                if (deletes_less(g_gr.applied, now)) g_gr.applied = now;   // (limits that delete less: at once)
                 if (g_gr.applied != now) {
                     g_gr.on = true;
                     g_gr.pending = now;
@@ -3242,6 +3255,14 @@ rot::Result arch_pass(sqlite3* ro, const std::string& dir, const std::function<b
         // (within the grace, per limit the looser of the applied and the page's: a change that deletes less acts at
         // once, a stricter one waits)
         in_force = g_gr.on ? looser_text(g_gr.applied, now) : now;
+        // (the existing archive files: no size bound within a grace after archives were switched on - the store's
+        // rotation archives at once, the retention waits for the grace: round 7)
+        if (g_gr.on) {
+            double ma = 0, aa = 0, mn = 0, an = 0;
+            int da = 0, dn = 0;
+            if (std::sscanf(g_gr.applied.c_str(), "%lf,%lf,%d", &ma, &aa, &da) == 3 && std::sscanf(now.c_str(), "%lf,%lf,%d", &mn, &an, &dn) == 3)
+                p.retain_limit = aa == 0 ? 0 : static_cast<double>(std::llround(std::max(aa, an) * 1e6));
+        }
     }
     {
         double mb = g_mb.load(), amb = g_arch_mb.load();
@@ -3369,10 +3390,22 @@ rot::Result arch_pass(sqlite3* ro, const std::string& dir, const std::function<b
             mark_changed();
         }
     }
-    rot::Result r = g_need_recover ? rot::Result{} : rot::pass(ro, dir, p);
+    // (round 7: a recovery that keeps failing - a block that does not decode, a write error, a full disk, a store
+    // read error - stops nothing for long: after RECOVER_WAIT passes in a row the rotation, the retention and the disk
+    // rule run again, the recovery tried at every pass before them; a segment it then archives again is settled when
+    // the recovery completes - rows stay in the file of the earlier seq)
+    static int recover_fails = 0;
+    recover_fails = g_need_recover ? recover_fails + 1 : 0;
+    const bool waits = g_need_recover && recover_fails <= RECOVER_WAIT;
+#ifdef BHIST_TEST
+    if (g_test_after_recover) g_test_after_recover();
+#endif
+    rot::Result r = waits ? rot::Result{} : rot::pass(ro, dir, p);
     if (g_need_recover) {
         std::lock_guard<std::mutex> lk(SH().mu);
-        r.err = "the recovery is incomplete (" + g_recover_why + "): the rotation waits";
+        const std::string why = waits ? "the recovery is incomplete (" + g_recover_why + "): the rotation waits"
+                                      : "the recovery is incomplete (" + g_recover_why + "): the rotation goes on without it";
+        if (waits || r.err.empty()) r.err = why;
     }
     if (r.needs_recover) g_need_recover = true;
     g_arch_fail_run = r.arch_failed ? g_arch_fail_run + 1 : (r.archived > 0 ? 0 : g_arch_fail_run);
@@ -3958,7 +3991,7 @@ void limit_changed_from_page() {
     {
         std::lock_guard<std::mutex> lk(g_gr_mu);
         const std::string now = limits_text();
-        if (now == g_gr.applied || looser_text(g_gr.applied, now) == now) {
+        if (now == g_gr.applied || deletes_less(g_gr.applied, now)) {
             // (back to the applied limits, or limits that delete less in every respect: in force at once)
             g_gr.on = false;
             g_gr.pending.clear();
@@ -4222,7 +4255,8 @@ std::string arch_list_message() {
         }
         const bool ours = f.ok && f.store == SH().store;
         o << "],\"open\":" << (ours && static_cast<uint64_t>(f.seq) == newest_ours ? "true" : "false") << ",\"ours\":" << (ours ? "true" : "false")
-          << ",\"ok\":" << (f.ok ? "true" : "false") << ",\"err\":\"" << json_escape(file_err_text(f)) << "\",\"damaged\":" << (f.damaged ? "true" : "false") << (f.newer ? ",\"newer\":true" : "") << "}";
+          << ",\"ok\":" << (f.ok ? "true" : "false") << ",\"err\":\"" << json_escape(file_err_text(f)) << "\",\"damaged\":" << (f.damaged ? "true" : "false") << (f.newer ? ",\"newer\":true" : "")
+          << (f.copy_of.empty() ? std::string() : ",\"copy_of\":\"" + json_escape(f.copy_of) + "\"") << "}";
         first = false;
     }
     // the days, newest first (a day's files: part 1 first)

@@ -1509,6 +1509,39 @@ std::vector<FileInfo> list_files(bool* complete) {
         for (auto it2 = lf_damaged.begin(); it2 != lf_damaged.end();) it2 = names_now.count(it2->first) ? std::next(it2) : lf_damaged.erase(it2);
     }
     std::sort(out.begin(), out.end(), [](const FileInfo& a, const FileInfo& b) { return a.seq != b.seq ? a.seq < b.seq : a.name < b.name; });
+    // copies (round 7): readable files of one store with one seq are copies of one file (a spare copy the user made, a
+    // backup put back beside the file) - one is the file, the others are listed as copies of it and are no part of the
+    // store's recording: no reader reads them, no limit counts them, nothing rewrites or deletes them
+    {
+        auto own_name = [](const FileInfo& f) {   // (a name this program gives: <day>.bha or <day>_<n>.bha)
+            const std::string& n = f.name;
+            const std::string ext = EXT;
+            if (f.day.empty() || n.compare(0, f.day.size(), f.day) != 0) return false;
+            const std::string rest = n.substr(f.day.size());
+            if (rest == ext) return true;
+            if (rest.size() < 2 + ext.size() || rest[0] != '_' || rest.compare(rest.size() - ext.size(), ext.size(), ext) != 0) return false;
+            const std::string num = rest.substr(1, rest.size() - 1 - ext.size());
+            return num.find_first_not_of("0123456789") == std::string::npos;
+        };
+        std::map<std::pair<std::string, int64_t>, std::vector<size_t>> sets;
+        for (size_t i = 0; i < out.size(); i++)
+            if (out[i].ok && !out[i].store.empty()) sets[{out[i].store, out[i].seq}].push_back(i);
+        for (auto& [key, ix] : sets) {
+            if (ix.size() < 2) continue;
+            size_t keep = ix[0];   // (out is in name order within a seq)
+            for (size_t i : ix)
+                if (own_name(out[i])) {
+                    keep = i;
+                    break;
+                }
+            for (size_t i : ix) {
+                if (i == keep) continue;
+                out[i].copy_of = out[keep].name;
+                out[i].store.clear();   // (as another store's file: no reader, no limit, no recovery)
+                if (lf_known.erase(out[i].name)) lf_known_dirty = true;
+            }
+        }
+    }
     return out;
 }
 

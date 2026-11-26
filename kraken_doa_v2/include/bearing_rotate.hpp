@@ -160,6 +160,8 @@ std::vector<std::string> over_limits(const std::vector<arch::FileInfo>& files, d
 struct Params {
     double live_limit = 0;      // bytes
     double arch_limit = 0;      // bytes; 0 = archives off
+    double retain_limit = -1;   // bytes the existing archive files are bounded by (-1: arch_limit; 0: no size bound -
+                                // within a grace after archives were switched on: round 7)
     int arch_days = 0;          // (applies with archives off too: to the files there are)
     bool fallback = false;      // archive writes failed in ARCH_FAIL_MAX passes in a row: a unit that can't be archived is deleted
     int64_t now_s = 0;
