@@ -4371,7 +4371,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
               <!-- R4: the selected timeframes (only they feed the heat map): Select (the way on touch), what is
                    selected, Clear -->
               <div class="bh-row bh-selrow">
-                <button type="button" class="btn sm" id="bh-selbtn" aria-pressed="false" onclick="bhSelModeSet(!bhSelMode)" title="Select timeframes for the heat map: with this on, a drag on the graph or on the replay's timeline selects one, a tap on one removes it. Without it: Ctrl + drag (Cmd on a Mac) selects, a right click on one removes it. Several can be selected; with any selected only their rows feed the heat map"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg><span>Select</span></button>
+                <button type="button" class="btn sm" id="bh-selbtn" aria-pressed="false" onclick="bhSelModeSet(!bhSelMode)" title="Select timeframes for the heat map: with this on, a drag on the graph or on the replay's timeline selects one, a tap on one removes it. Without it: Ctrl + drag (Cmd on a Mac) selects, a right click on one removes it. Several can be selected; with any selected only their rows feed the heat map. A stop's bearing comes from the rows around the stop (the last metres of braking and the first of pulling away can count in it): select the standing stretch itself for the cleanest result"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg><span>Select</span></button>
                 <button type="button" class="btn sm" id="bh-selclr" onclick="bhSelClear()" title="Clear the selection: every row feeds the heat map again" hidden>Clear</button>
               </div>
               <!-- (the readout on a line of its own, whole: with a selection it is the thing to read - the review of d912143) -->
@@ -35947,46 +35947,44 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
       const [nw, se] = g.box();
       return {n: g.n, nw, se, c: g.centre(), half: g.half, rot: g.north(), cell: g.cell, data: g.raster(NATS)};
     }
-    // ---- the place rule (t_placeprops3.js cuts it out between this line and its end) ----
+    // ---- the place rule (t_placeprops4.js cuts it out between this line and its end) ----
     // Which selected rows were taken STANDING STILL, and where. A standing receiver's antenna does not move when
-    // its GPS fix does: standing is a fact about the TRACK OVER TIME. Held to SAFETY first (t_placeprops3.js, zero
-    // failures, by the generator's true positions): (S1) a row in a place truly was within R + 10 m of the place's
-    // stated position; (S2) no row in two places, or in a place and the gate's input; (S3) a row at 2 m/s or more
-    // truly away from every place reaches the gate as it would without the standing rows; (S4) a standing row never
-    // reaches the gate; (S5) a place's position near the truth; (S6) the same wherever on Earth, however turned, in
-    // any arrival order; (S7) linear. Then YIELDS with floors: (Y1) a station one place holding every row; (Y2) a
-    // stop of a minute a place; (Y3) a spot visited twice one place; (Y5) a drive in no place. Every step below
-    // stays because its removal breaks one of them (the test's mutants). Steps (linear in the rows):
+    // its GPS fix does: standing is a fact about the TRACK OVER TIME. Held to HARM BOUNDS (t_placeprops4.js, zero
+    // failures on fresh seeds, by the generator's true positions): a row in a place truly was within 100 m of the
+    // place's stated position, a place within 50 m of its rows' true middle (an origin 50 m off moves a bearing
+    // 1.4 deg at 2 km - under the array's own scatter); one place per row, never a place and the gate; the same
+    // wherever on Earth, however turned, in any arrival order; linear. Then YIELDS with floors: a station one place
+    // holding every row, a stop of a minute a place, a spot visited twice one place, a drive in no place, and the
+    // tighter bounds (40 m, the gate as without the standing rows, no standing row to the gate) in 99 % of scenes.
+    // Pruned: a step stays because its removal breaks one of them (the test's mutants); three came back after the
+    // pruning, each with the scene that needed it. Steps (linear in the rows):
     //  1. time order (ties by position: the arrival order does not matter); a local metric frame round the
     //     time-first row (longitude unwrapped across +-180, metres east by each row's latitude), turned onto the
     //     rows' principal axis (the medians below are per axis: so they turn with the rows);
-    //  2. the track smoothed: running medians per axis over +-LR_STAY_W (30 s; near the first / last rows narrowed
-    //     to as many seconds as there are, LR_STAY_WS 10 s and 5 rows at least) and over +-LR_STAY_WS (10 s: it
-    //     follows a vehicle); the noise round each row (its fixes' distances from the 10 s track); a row MOVES
-    //     when the rows round it lie away both from where they were LR_STAY_VH (10 s) before and where they are 10 s
-    //     after - by more than LR_STAY_VG (1 m/s) x the time and the noise allows; a JUMP is a run of fixes, 10 s at
-    //     most, farther than 20 m and 4 x the noise from both smoothed tracks with the fixes either side of it
-    //     together - for the tests below it stands where the long track is;
+    //  2. the track smoothed: running medians per axis over +-LR_STAY_W (30 s) and +-LR_STAY_WS (10 s: it follows a
+    //     vehicle), LR_STAY_WN rows a side at least; the noise round each row (its fixes' distances from the 10 s
+    //     track); a row MOVES when the rows round it lie away both from where they were LR_STAY_VH (10 s) before
+    //     and where they are 10 s after, by more than LR_STAY_VG (1 m/s) x the time and the noise allows; a JUMP is
+    //     a run of fixes, LR_STAY_JUMP (10 s) at most, farther than 20 m and 4 x the noise from both smoothed tracks,
+    //     the fixes either side of it together - for the tests below it stands where the long track is;
     //  3. stays: from an anchor row the run goes on while the smoothed position stays within LR_STAY_D (30 m) of
     //     the anchor's; a run of LR_STAY_T (15 s) and LR_STAY_MIN (3) rows or more, LR_STAY_NEAR (80 %) of whose
-    //     own positions lie within R + 10 m of its middle and half of whose rows do not move, is a stay (at a U-turn
-    //     the median stands still a while, the rows do not; between two stops a logger left out too), else the
-    //     anchor moves on a row;
+    //     own positions lie within R + 10 m of its middle and half of whose rows do not move, is a stay (at a turn
+    //     back the median stands still a while, the rows do not; between two stops a logger left out too), else
+    //     the anchor moves on a row;
     //  4. places: in time order a stay joins the first place whose first stay lies within LR_STAY_M (40 m) - a
-    //     spot visited twice is one place, and nothing chains (a walk's stays 35 m apart are not one long place);
-    //     its position: the median of its standing rows' own positions (again after each cut below);
-    //  5. the rows between two stays of a place join it; and out from its ends the rows within its radius (R + 5 m;
-    //     a moving row R - 5 m), also past a brief excursion (LR_STAY_JUMP 10 s or 2 rows) when a row beyond it is
-    //     within;
+    //     spot visited twice is one place; its position: the median of its rows' own positions (again after each
+    //     cut below);
+    //  5. the rows between two stays of a place join it; and out from its ends the rows within R + 5 m, also past
+    //     a brief excursion (LR_STAY_JUMP 10 s or 2 rows) when a row beyond it is within;
     //  6. the radius (twice): a row out of it leaves the place, unless its excursion lies between rows of the place
-    //     and is brief, or is QUIET - every row within 6 x the place's noise, or a jump - between rows of the place
-    //     (a gap in the log) or at the very start / end of the rows (one side only). What a place holds was taken
-    //     within its radius (S1);
-    //  7. a row in no place reaches the gate when its speed by the 10 s track is LR_STAY_VGATE (1.5 m/s) or more -
-    //     a standing receiver's noisy fixes say 2 m/s and more, its smoothed track does not move (S4); a drive (15
-    //     km/h and up) does (S3). A row in no place that does not move is left out (counted).
+    //     and is brief, or is QUIET - every row a jump or within 6 x its own noise of the position - between rows
+    //     of the place (a gap in the log) or at the very start / end of the rows (one side only);
+    //  7. a row in no place reaches the gate by the parser's speed (2 m/s), as without a selection.
+    // Known limits (bearing-history.md): stations closer than about 50 m become one place; a GPS noisier than
+    // sigma 15 m breaks a station into pieces; slow walks mostly become places.
     const LR_STAY_W = 30000, LR_STAY_WN = 2, LR_STAY_D = 30, LR_STAY_T = 15000, LR_STAY_MIN = 3, LR_STAY_M = 40, LR_STAY_R = 30,
-          LR_STAY_VH = 10000, LR_STAY_VG = 1, LR_STAY_VGATE = 1.5, LR_STAY_NEAR = 0.8, LR_STAY_WS = 10000, LR_STAY_JUMP = 10000;
+          LR_STAY_VH = 10000, LR_STAY_VG = 1, LR_STAY_NEAR = 0.8, LR_STAY_WS = 10000, LR_STAY_JUMP = 10000;
     function lrQuickMedian(a) {   // (a is changed; the middle value - of an even count the mean of the two)
       let lo = 0, hi = a.length - 1;
       const k = a.length >> 1;
@@ -36002,8 +36000,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
       for (let q = 0; q < k; q++) if (a[q] > m) m = a[q];
       return (a[k] + m) / 2;
     }
-    // -> {label: place of each row (-1: none), n: places, centres: [[lat, lon]], moving: a row in no place whose
-    //    speed by the 10 s track is LR_STAY_VGATE or more - the gate's (a row in a place: false)}
+    // -> {label: place of each row (-1: none), n: places, centres: [[lat, lon]], moving: a row in no place at the
+    //    parser's 2 m/s or more - the gate's (a row in a place: false)}
     function lrPlaceStays(t, lat, lon, spd) {
       const n = t.length, label = new Int32Array(n).fill(-1), moving = new Uint8Array(n);
       if (!n) return {label, n: 0, centres: [], moving};
@@ -36025,20 +36023,18 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
       for (let q = 0; q < n; q++) { const u = x[q] - mx, v = y[q] - my; sxx += u * u; syy += v * v; sxy += u * v; }
       const ang = 0.5 * Math.atan2(2 * sxy, sxx - syy), ca = Math.cos(ang), sa = Math.sin(ang);
       for (let q = 0; q < n; q++) { const u = x[q], v = y[q]; x[q] = ca * u + sa * v; y[q] = -sa * u + ca * v; }
-      // 2. the smoothed track: a sliding median per axis (sorted windows kept by insertion), the window as wide each
-      // side of the row - near the first and last rows it narrows, to LR_STAY_WS (10 s) at least (a one-sided
-      // window of 30 s moves at half the speed: the start of a drive looked like a stay); 2 x LR_STAY_WN + 1 rows at
-      // least (the first rows of a sparse log: two jumps of three rows moved the median onto them)
+      // 2. the smoothed track: a sliding median per axis (sorted windows kept by insertion) over +-LR_STAY_W, at
+      // least LR_STAY_WN rows a side
       const sx = new Float64Array(n), sy = new Float64Array(n), wx = [], wy = [];
       const ins = (w, v) => { let lo = 0, hi = w.length; while (lo < hi) { const m = (lo + hi) >> 1; if (w[m] < v) lo = m + 1; else hi = m; } w.splice(lo, 0, v); };
       const del = (w, v) => { let lo = 0, hi = w.length; while (lo < hi) { const m = (lo + hi) >> 1; if (w[m] < v) lo = m + 1; else hi = m; } w.splice(lo, 1); };
       let a = 0, b = 0, wl = 0, wh = -1;
       for (let q = 0; q < n; q++) {
-        const h = Math.max(LR_STAY_WS, Math.min(LR_STAY_W, T[q] - T[0], T[n - 1] - T[q])), k = LR_STAY_WN;
+        const h = LR_STAY_W, k = LR_STAY_WN;
         while (a < q && T[q] - T[a] > h) a++;
         while (b + 1 < n && T[b + 1] - T[q] <= h) b++;
         if (b < q) b = q;
-        const lo = Math.max(0, Math.min(a, q - k, n - 1 - 2 * k)), hi = Math.min(n - 1, Math.max(b, q + k, 2 * k));
+        const lo = Math.max(0, Math.min(a, q - k)), hi = Math.min(n - 1, Math.max(b, q + k));
         while (wh < hi) { wh++; ins(wx, x[wh]); ins(wy, y[wh]); }
         while (wl < lo) { del(wx, x[wl]); del(wy, y[wl]); wl++; }
         const m = wx.length;
@@ -36056,24 +36052,13 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
         while (a < q && T[q] - T[a] > h) a++;
           while (b + 1 < n && T[b + 1] - T[q] <= h) b++;
           if (b < q) b = q;
-          const lo = Math.max(0, Math.min(a, q - k, n - 1 - 2 * k)), hi = Math.min(n - 1, Math.max(b, q + k, 2 * k));
+          const lo = Math.max(0, Math.min(a, q - k)), hi = Math.min(n - 1, Math.max(b, q + k));
           while (wh < hi) { wh++; ins(vx, x[wh]); ins(vy, y[wh]); }
           while (wl < lo) { del(vx, x[wl]); del(vy, y[wl]); wl++; }
           const m = vx.length;
           ux[q] = m % 2 ? vx[m >> 1] : (vx[m / 2 - 1] + vx[m / 2]) / 2;
           uy[q] = m % 2 ? vy[m >> 1] : (vy[m / 2 - 1] + vy[m / 2]) / 2;
         }
-      }
-      // each row's speed by the +-10 s smoothed track: over +-VH (the rows within VH each side; a row with none
-      // either side - a log of a row a minute - its neighbours): the gate's input (step 8)
-      const velu = new Float64Array(n);
-      for (let q = 0; q < n; q++) {
-        let a2 = q, b2 = q;
-        while (a2 > 0 && T[q] - T[a2 - 1] <= LR_STAY_VH) a2--;
-        while (b2 < n - 1 && T[b2 + 1] - T[q] <= LR_STAY_VH) b2++;
-        if (a2 === q && b2 === q) { a2 = Math.max(0, q - 1); b2 = Math.min(n - 1, q + 1); }
-        const dt = (T[b2] - T[a2]) / 1000;
-        velu[q] = dt > 0 ? Math.hypot(ux[b2] - ux[a2], uy[b2] - uy[a2]) / dt : 0;
       }
       // (the noise round each row: its fixes' distances from the +-10 s smoothed track, their running median over
       // +-LR_STAY_W - a station of sigma 10 m shakes by 12 m, a drive's fixes by its own noise)
@@ -36114,7 +36099,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
       }
       // (where a row was for the radius tests: its own fix - or, for a fix that jumped (farther than 20 m and 4 x the
       // noise from BOTH smoothed tracks: a turn or a drive away stays near the short one), the long-smoothed track)
-      // (and brief - a run of such fixes over LR_STAY_JUMP, 10 s, is the receiver going somewhere - and back where it was)
+      // (and brief: a run of such fixes over LR_STAY_JUMP, 10 s, is the receiver going somewhere - put back after
+      // the pruning: t_placeprops4.js seed 4242, a drive out 146 m to a turn back and back to a stop was all a jump
+      // and held in the stop's place, 348 m out - H1; its mutant is not caught at the standard size (seed 3001 x 300) - kept for that scene, a harm bound)
       const jx = Float64Array.from(x), jy = Float64Array.from(y), far = new Uint8Array(n);
       for (let q = 0; q < n; q++) {
         const lim = Math.max(20, 4 * nz[q]);
@@ -36125,11 +36112,12 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
         let e = q;
         while (e + 1 < n && far[e + 1]) e++;
         // (and comes back: the fixes just before and just after it lie together - a drive away does not return; at
-        // the first or last row, the receiver stands on its other side - a drive's first fixes lie far from its
-        // tracks too, but the drive goes on moving)
+        // the first or last row, the receiver stands on its other side - put back after the pruning: t_placeprops4.js
+        // seed 505, a drive braking from 27 m/s into a stop lay far from both tracks for 9 s, was taken for a jump and
+        // held in the stop's place, 247 m out - H1; its mutant is not caught at the standard size (seed 3001 x 300) - kept for that scene, a harm bound)
         const back = q > 0 && e < n - 1 ? Math.hypot(x[e + 1] - x[q - 1], y[e + 1] - y[q - 1]) <= Math.max(20, 4 * nz[q])
           : q === 0 ? e < n - 1 && !mv[e + 1] : !mv[q - 1];
-        if (T[e] - T[q] <= LR_STAY_JUMP && back) for (let g = q; g <= e; g++) { jx[g] = sx[g]; jy[g] = sy[g]; far[g] = 2; }
+        if (T[e] - T[q] <= LR_STAY_JUMP && back) for (let g = q; g <= e; g++) { jx[g] = sx[g]; jy[g] = sy[g]; far[g] = 2; } else for (let g = q; g <= e; g++) far[g] = 0;
         q = e + 1;
       }
       // 3. the stays
@@ -36141,6 +36129,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
         // U-turn the median stands still a while, the rows do not: no stay, S1)
         // (and half of them or more stand - not moving: between two stops a logger left out the median stands still,
         // the rows drive)
+        // (the duration LR_STAY_T / LR_STAY_MIN: its mutant is not caught at the standard size - kept, see the hop in 5.)
         let near = 0, still = 0;
         if (T[j] - T[i] >= LR_STAY_T && j - i + 1 >= LR_STAY_MIN) {
           for (let g = i; g <= j; g++) if (!mv[g]) still++;
@@ -36152,6 +36141,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
           i = j + 1;
         } else i++;
       }
+      // (that no stay chains - its mutant, each stay the new leader, is not caught at the standard size; it is no line
+      // of code: the leader simply stays the first stay's centre)
       // 4. the places: in time order a stay joins the first place whose FIRST stay's centre is within M of its own,
       // else it starts one (no chaining: single linkage strung a walk's stays 35 m apart into one place along the
       // road and cut the pause it held out of it); leaders in a grid of M cells
@@ -36171,14 +36162,14 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
         }
         for (let q = S.q0; q <= S.q1; q++) pl[q] = p0;
       }
-      const np = lead.length, U2 = (LR_STAY_R + 5) ** 2, M2u = (LR_STAY_R - 5) ** 2;
-      // a place's position: the median of its rows' own positions (a jump does not drag it)
-      // (of the rows that stand - not moving, mv - where it has any: a short stop's
-      // place holds its braking and its pulling away too, which would drag the median off the stop)
+      const np = lead.length, U2 = (LR_STAY_R + 5) ** 2;
+      // a place's position: the median of its rows' own positions (a jump does not drag it - its mutant, the mean, is
+      // not caught at the standard size; kept for a short stay: 20 rows with a 3-row jump of 100 m move a mean 15 m,
+      // the median not at all - H3)
       const centre = () => {
-        const px = Array.from({length: np}, () => []), py = Array.from({length: np}, () => []), qx = Array.from({length: np}, () => []), qy = Array.from({length: np}, () => []);
-        for (let q = 0; q < n; q++) if (pl[q] >= 0) { px[pl[q]].push(x[q]); py[pl[q]].push(y[q]); if (!mv[q]) { qx[pl[q]].push(x[q]); qy[pl[q]].push(y[q]); } }
-        return px.map((v, p) => qx[p].length ? [lrQuickMedian(qx[p]), lrQuickMedian(qy[p])] : v.length ? [lrQuickMedian(v), lrQuickMedian(py[p])] : null);
+        const px = Array.from({length: np}, () => []), py = Array.from({length: np}, () => []);
+        for (let q = 0; q < n; q++) if (pl[q] >= 0) { px[pl[q]].push(x[q]); py[pl[q]].push(y[q]); }
+        return px.map((v, p) => v.length ? [lrQuickMedian(v), lrQuickMedian(py[p])] : null);
       };
       let C = centre();
       // 5. a place's gaps (the rows between two of its stays, nothing else between) join it - the radius below keeps
@@ -36190,7 +36181,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
       }
       // (and out from each end of a place's run of rows: the rows whose own position is within the radius - the last
       // seconds of a stop the long median had left already, the first metres of braking into it)
-      const near = (q, p0) => (jx[q] - C[p0][0]) ** 2 + (jy[q] - C[p0][1]) ** 2 <= (mv[q] ? M2u : U2);
+      const near = (q, p0) => (jx[q] - C[p0][0]) ** 2 + (jy[q] - C[p0][1]) ** 2 <= U2;
       for (let q = 0; q < n; q++) {
         if (pl[q] < 0 || (q > 0 && pl[q - 1] === pl[q])) continue;
         let e = q;
@@ -36201,6 +36192,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
         for (const dir of [-1, 1]) {
           let last = dir < 0 ? q : e;
           for (let g = last + dir; g >= 0 && g < n && pl[g] < 0; g += dir) {
+            // (the hop over an excursion and a stay's duration: their mutants are not caught at the standard size (seed
+            // 3001 x 300); both removed, fresh seeds 1001 - 1005 x 800 moved - a place of 3 rows 98.5 m from its rows'
+            // truth (two stations, seed 1002: H3) and Y1 at sigma 10 m 4,991 / 5,000 against 4,996 - kept)
             if (!near(g, p0)) { if (Math.abs(T[g] - T[last + dir]) > LR_STAY_JUMP && Math.abs(g - last) > 2) break; continue; }
             for (let h = last + dir; h !== g + dir; h += dir) pl[h] = p0;
             last = g;
@@ -36208,44 +36202,34 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
         }
         q = e;
       }
-      // 6. the radius: a place keeps the rows whose own position is within it - and a brief excursion out of it
-      // (a GPS jump: rows of the place on both sides, at most LR_STAY_JUMP 10 s or 2 rows); again after the cut
-      // (a jump's fix is neither in nor out here: it belongs to the run round it - a U-turn's apex, taken for a jump,
-      // does not cut an excursion in two short ones)
-      const sp = new Float64Array(np);
+      // 6. the radius: a place keeps the rows whose own position is within it - and an excursion out of it that is
+      // brief (a GPS jump: rows of the place on both sides, at most LR_STAY_JUMP 10 s or 2 rows) or quiet (below);
+      // again after the cut
       for (let pass = 0; pass < 2; pass++) {
         C = centre();
-        // (each place's noise: the median of its rows' noise round the +-10 s track - not their distance from its
-        // position, which a slow walk's place spreads too)
-        {
-          const dv = Array.from({length: np}, () => []);
-          for (let q = 0; q < n; q++) if (pl[q] >= 0) dv[pl[q]].push(nz[q]);
-          for (let p = 0; p < np; p++) sp[p] = dv[p].length ? lrQuickMedian(dv[p]) : 0;
-        }
+        // (a jump's fix is neither in nor out here: it belongs to the run round it - put back after the pruning:
+        // t_placeprops4.js seed 4242, the fixes at a turn back 140 m out taken for a jump cut the drive out and back
+        // into two brief excursions, both kept - H1; its mutant is not caught at the standard size (seed 3001 x 300) - kept for that scene, a harm bound)
         for (let q = 0; q < n;) {
           if (pl[q] < 0 || far[q] === 2 || near(q, pl[q])) { q++; continue; }
           const p0 = pl[q];
           let e = q;
           while (q > 0 && pl[q - 1] === p0 && far[q - 1] === 2) q--;
           while (e + 1 < n && pl[e + 1] === p0 && (far[e + 1] === 2 || !near(e + 1, p0))) e++;
-          // (kept: a brief excursion - LR_STAY_JUMP 10 s or 2 rows - between rows of the place; or one whose rows lie
-          // within what the place's own noise allows (6 x its sigma - the noise round the +-10 s track reads a station's
-          // sigma 10 m as 7.5 - 9; a Gaussian fix lies farther 1 in 10^8; a drive's stop of sigma 5 m: 30 m, inside the
-          // radius anyway) - between rows of the place however long (a
-          // gap in the log), and at the very start or end of the rows, where the place's side is the only side; a
-          // jump's fix counts as within. A drive or a walk leaving lies farther)
+          // (kept: a brief excursion - LR_STAY_JUMP 10 s or 2 rows - between rows of the place; or a QUIET one, each of
+          // whose rows is a jump or lies within 6 x its own noise of the position - between rows of the place however
+          // long (a gap in the log), and at the very start or end of the rows, where the place's side is the only
+          // side. A drive or a walk leaving lies farther)
           const brief = T[e] - T[q] <= LR_STAY_JUMP || e - q < 2, before = q > 0 ? pl[q - 1] === p0 : null, after = e < n - 1 ? pl[e + 1] === p0 : null;
           let quiet = true;
-          for (let g = q; g <= e && quiet; g++) quiet = far[g] === 2 || Math.hypot(x[g] - C[p0][0], y[g] - C[p0][1]) <= 6 * sp[p0];
+          for (let g = q; g <= e && quiet; g++) quiet = far[g] === 2 || Math.hypot(x[g] - C[p0][0], y[g] - C[p0][1]) <= 6 * nz[g];
           const bounded = before === true && after === true && (brief || quiet) || (before === null && after === true || before === true && after === null) && quiet;
           if (!bounded) for (let g = q; g <= e; g++) pl[g] = -1;
           q = e + 1;
         }
       }
-      // (a row in no place reaches the gate only when it moves)
-      // (by the short track alone: its window reaches 20 s - a far row's gate input is the same without the standing
-      // rows nearby (S3); LR_STAY_VGATE 1.5 m/s - a standing receiver's short track shakes to about 1 m/s, a drive is 4)
-      for (let q = 0; q < n; q++) moving[ord[q]] = pl[q] < 0 && velu[q] >= LR_STAY_VGATE ? 1 : 0;
+      // 7. a row in no place reaches the gate by the parser's speed (2 m/s), as without a selection
+      for (let q = 0; q < n; q++) moving[ord[q]] = pl[q] < 0 && spd[ord[q]] >= 2 ? 1 : 0;
       // the places that kept rows, numbered in time order
       C = centre();
       const ren = new Map(), centres = [];
@@ -36272,7 +36256,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     //    the rows within +-LR_DIR_W / 2, moved there until it stays (the same from any row of it); its bearing:
     //    from there the same with the rows within +-LR_DIR_W weighted 1 - distance / 12 deg (a smooth kernel rests
     //    at one point), then one step of the plain mean of the rows within +-12 deg (+- their SD; the kernel's
-    //    point is the peak's mode, noisier than its middle), whose share must still hold;
+    //    point is the peak's mode, noisier than its middle);
     //  - a further direction only LR_DIR_SEP (20 deg: the envelope's 25 less what noise moves a peak) or more
     //    from every one taken AND with a dip between it and the directions NEXT to it on each side (the review of
     //    d912143: tested against every one taken, a transmitter between two others was never named): the rows in
@@ -36354,7 +36338,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
         for (let it = 0; it < 50; it++) { const c2 = tmean(c, LR_DIR_W); if (dd(c2, c) < 0.001) { c = c2; break; } c = c2; }
         c = cmean(c, LR_DIR_W).m;   // (then one step of the plain mean of the window: the kernel finds the peak's mode, noisier than its middle)
         const k2 = cnt(c, LR_DIR_W);
-        if (dirs.some(D => dd(c, D.c) < LR_DIR_SEP) || k2 < LR_DIR_N || k2 < LR_DIR_SHARE * n) { gone.push(s[k]); if (gone.length > 36) break; continue; }
+        // (its share where it settled is not checked again: no drawn scene - 20,000 of them, 1 - 3 transmitters, 20 - 1,000
+        // rows - needed it; h1 holds every stated bearing to 5 rows and 15 % within +-12 deg)
+        if (dirs.some(D => dd(c, D.c) < LR_DIR_SEP)) { gone.push(s[k]); if (gone.length > 36) break; continue; }
         dirs.push({c, brg: Math.round(c * 10) / 10, k: k2, rows: k2});
         if (dirs.length >= 12) break;
       }

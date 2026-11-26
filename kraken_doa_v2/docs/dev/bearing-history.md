@@ -2679,35 +2679,67 @@ windows, turn check, out-and-back cut, `goesOn()` and end trims are gone).
   d912143 (250 of them code; 306 and 215 at 1ee335d), 315 now (217 code):
   the pruned steps went, the noise, moving, jump and quiet steps came with
   the safety properties that needed them.
-- **The place rule's last pass (harm bounds; not installed)**: the
-  coordinator set the bounds by what hurts a bearing - H1 every placed row
-  truly within 100 m of its place, H3 a place within 50 m of its rows' true
-  middle (50 m moves a bearing 1.4 deg at 2 km), H2 one place per row and
-  never the gate too, H4 the invariances, H5 the cost - zero failures on
-  fresh seeds; the former tight bounds became yields (99 % of scenes clean).
-  The generator was made physical: a vehicle brakes into a stop and pulls
-  away at 3 m/s2 at most and slows to 15 km/h for a turn back (a path turning
-  by more than 120 deg). Pruned by the mutants not caught: the end windows,
-  the narrowed ends, the stricter radius for moving rows, the place's noise,
-  the position from standing rows, the 10 s track's gate (now the parser's 2
-  m/s); three came back, each with its scene: a jump at most 10 s (a drive out
-  to a turn back and back to a stop, 348 m out), a jump neutral in the radius
-  (the same scene cut into two brief excursions), a jump that comes back (a
-  drive braking into a stop, 247 m out). On 5 fresh seeds x 800 the harm
-  bounds do NOT hold: H1 x3 on one seed (a turn back at 15 km/h 12 s after a
-  stop, held in the stop's place, 109 m out) and, with a jump allowed at the
-  first or last row, two more (a log starting while braking into a stop, a
-  log ending while pulling away: 136 and 137 m); H3 at most 31.5 m. Without
-  jumps at the ends Y1 falls under its floor (97.3 - 99.5 % up to sigma 5);
-  T3 is 97 - 99 % of scenes. The page keeps the rule of dd50b24 until the
-  coordinator decides (scratch: final_place4/).
-- **Known limits of the place rule**: two stations closer than about 50 m
-  become one place (the leader merge is 40 m and a GPS wanders up to 15 m);
-  a GPS noisier than about sigma 15 m breaks a station into several places
-  or leaves rows out (one place in 99 % at sigma 15, 92 % at 20, 39 % at
-  25); slow walks (0.5 - 1.5 m/s) mostly become places - 88 - 98 % of their
-  rows - since a walker's smoothed track hardly moves in 15 s; a drive's turn
-  back right after a stop can be held in the stop's place.
+- **The place rule, finished (the coordinator's decision after three
+  rounds): measured, chosen, its limits written down.** The bounds are set
+  by what hurts a bearing - H1 every placed row truly within 100 m of its
+  place, H3 a place within 50 m of its rows' true middle (50 m moves a
+  bearing 1.4 deg at 2 km), H2 one place per row and never the gate too, H4
+  the invariances, H5 the cost; the former tight bounds became yields (99 %
+  of scenes clean: T1 40 m, T3 the gate as without the standing rows, T4 no
+  standing row to the gate, T5 the place's position). The generator is
+  physical: a vehicle brakes into a stop and pulls away at 3 m/s2 at most,
+  and slows to 15 km/h for a turn back. Two rules existed - the one of
+  dd50b24 and a pruned one (11 steps whose mutants were not caught removed;
+  three put back, each with its scene: a jump at most 10 s, a jump neutral
+  in the radius, a jump that comes back). Both were measured on fresh seeds
+  1001 - 1005 x 800 (`t_placeprops4.js`, BCOST=1), and for every place
+  holding rows truly over 40 m from it the place's bearing (`lrDirections`
+  over its rows, a transmitter 2 km away, 4 deg of scatter) with and without
+  those rows:
+  | | dd50b24 | pruned (installed) |
+  |---|---|---|
+  | H1 scenes over 100 m | 2 (110, 137 m) | 3 seeds, 6 rows (109, 136, 137 m) |
+  | H4 | 1 (a walk at 84.6 deg, 1 label) | 0 |
+  | H2, H5; H3 worst | held; 33.3 m | held; 31.5 m |
+  | places with rows over 40 m | 14 | 28 |
+  | the bearing they move: largest | 0.9 deg | 1.0 deg |
+  | their share of their place | at most 9.9 % | at most 21.2 % |
+  | Y1 up to sigma 5 / at sigma 10 | 942 / 943; 4,991 / 5,000 | 942 / 943; 4,996 / 5,000 |
+  | Y2, Y3, Y5 | 99.0 %, 100 %, 100 % | 99.3 %, 100 %, 100 % |
+  | T1, T3, T4, T5 (scenes) | 99.6, 98.6, 99.9, 99.7 % | 99.2, 98.1, 99.5, 99.7 % |
+  A tie on the bearing cost (0.9 against 1.0 deg - under the array's own
+  scatter); at a tie the smaller rule: the pruned one (299 lines, 202 code;
+  dd50b24's 315 / 217) is installed. Its mutants once, at the standard size
+  (fresh seed 3001 x 300; a mutant caught when it breaks a bound or floor the
+  rule keeps, or one the rule misses, worse): 18 of 26 caught, the old grid
+  and the old single linkage among them. Not caught, each with a comment in
+  the rule: the three put back (a jump at most 10 s, neutral in the radius,
+  coming back: kept for their scenes, harm bounds); the hop over an
+  excursion and a stay's duration (both removed, the fresh seeds moved: a
+  place 98.5 m from its truth - H3 - and Y1 at sigma 10 4,991 against 4,996:
+  kept); the median position (kept: a short stay's jump drags a mean);
+  that no stay chains (no line of code). T3 is under its 99 % floor in both
+  (the gate window seeing a stop next to a fast row), Y1 at sigma 5 one
+  scene short in both.
+- **Known limits of the place rule** (measured as above):
+  - rows of braking into a stop, of pulling away from it, or of a turn back
+    within about 15 s of it can be counted in the stop's place - in simulated
+    drives up to 137 m from it; they moved a place's bearing by at most 1.0
+    deg (a transmitter 2 km away), being at most a fifth of its rows;
+  - two stations closer than about 50 m become one place (the merge is 40 m
+    and a GPS wanders up to 15 m);
+  - a GPS noisier than about sigma 15 m breaks a station into places or
+    leaves rows out (one place in 99 % of stations at sigma 15, 92 % at 20,
+    39 % at 25);
+  - slow walks (0.5 - 1.5 m/s) mostly become places: 88 - 98 % of their
+    rows;
+  - yields: a station is one place in 942 of 943 drawn scenes up to sigma 5
+    m and 4,996 of 5,000 at sigma 10; a stop of a minute in 99.3 %; a spot
+    visited twice 100 %; a drive's rows away from stops in no place 100 %.
+  The Select button's help says it: "A stop's bearing comes from the rows
+  around the stop (the last metres of braking and the first of pulling away
+  can count in it): select the standing stretch itself for the cleanest
+  result."
 - **The directions, the review of 4fc1f45**: "combined bearing" when 80 % of
   the rows with a signal point at it, plainly (the allowance of two counting
   standard errors made it easiest where the evidence was weakest: 6 rows of
@@ -2721,7 +2753,16 @@ windows, turn check, out-and-back cut, `goesOn()` and end trims are gone).
   rule's `pct`): they never add up to more than 100. h7 at small counts (3 -
   40 rows), a rest of two tight clusters, a rest of exactly 10 %; mutants:
   the allowance, no clusters, per cents rounded each on its own, a rest of
-  10 % unsaid.
+  10 % unsaid. The three mutants that had been caught only through the
+  allowance: "a wide direction's bearing from the +-12 deg window" is caught
+  by h9 (one transmitter of 8 - 10 deg scatter, 100 - 1,000 rows: its
+  bearing within 2.5 x scatter / sqrt(rows) + 1 deg; 181 of 2,000 draws
+  broke it with the mutant, none with the rule); "the bearing moved on with
+  a flat window" by a drawn scene kept in the test (three transmitters at
+  160, 300 and 354 deg in 36 rows: all three named - the flat window reads a
+  spread); "the share where the candidate was" - its step (the share checked
+  again where a candidate settled) is deleted: 20,000 drawn scenes found no
+  case that needed it.
 - **The directions, round 3** (`lrDirections`): a direction scattering over
   6 deg has its shoulders 2 - 4 x its scatter out (12 - 24 deg cut a
   transmitter of 10 deg's own flank: it read as a spread) and its bearing
