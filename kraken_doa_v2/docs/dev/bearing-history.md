@@ -2721,6 +2721,22 @@ windows, turn check, out-and-back cut, `goesOn()` and end trims are gone).
   that no stay chains (no line of code). T3 is under its 99 % floor in both
   (the gate window seeing a stop next to a fast row), Y1 at sigma 5 one
   scene short in both.
+- **The place rule's cost bounded by the duration** (the review of
+  08d1917: 57,600 rows took 3.2 s at 70 Hz, 120,000 rows 6.6 s - the sliding
+  medians' windows grow with the rate): a second holding more than 3 fixes
+  is decided on as one position - its MEDOID (the fix nearest the others,
+  the earlier at a tie; 50 fixes at most, evenly picked: never a point
+  between fixes, as a per-axis median of two receivers' alternating rows
+  was, 1 km from both); a second of 1 - 3 fixes keeps them as they are, so a
+  log of a row a second or slower is decided on exactly as before. A row of
+  a binned second takes its place unless its own fix lies over 100 m (the
+  harm bound) from the medoid - another receiver's fix; noise and jumps stay
+  with their second. 120,000 rows at 70 Hz: 0.16 - 0.28 s. Property H7
+  (`t_placeprops4.js`): the same track at 10 and at 70 rows a second gives
+  every row its 1 Hz place; its mutant (the decision on the rows themselves)
+  is caught. The fresh seeds 1001 - 1005 x 800 gave the same numbers as
+  before, to the row (H1 the same three scenes, the bearing cost 1.0 deg at
+  most, Y1 at sigma 10 4,996 / 5,000).
 - **Known limits of the place rule** (measured as above):
   - rows of braking into a stop, of pulling away from it, or of a turn back
     within about 15 s of it can be counted in the stop's place - in simulated
@@ -2733,6 +2749,10 @@ windows, turn check, out-and-back cut, `goesOn()` and end trims are gone).
     39 % at 25);
   - slow walks (0.5 - 1.5 m/s) mostly become places: 88 - 98 % of their
     rows;
+  - two transmitters closer than about 20 deg (80 / 20) to 23 deg (70 / 30)
+    are not always told apart, and under about 15 deg never: they read as
+    one bearing with a wider stated scatter, or the weaker one's rows are
+    said as a spread next to it;
   - yields: a station is one place in 942 of 943 drawn scenes up to sigma 5
     m and 4,996 of 5,000 at sigma 10; a stop of a minute in 99.3 %; a spot
     visited twice 100 %; a drive's rows away from stops in no place 100 %.
@@ -2740,6 +2760,23 @@ windows, turn check, out-and-back cut, `goesOn()` and end trims are gone).
   around the stop (the last metres of braking and the first of pulling away
   can count in it): select the standing stretch itself for the cleanest
   result."
+- **The main direction is never lost** (the review of 08d1917, h10): a
+  transmitter with a weaker one 15 - 19 deg away (80 / 20, 70 / 30) read
+  "spread over 96° - 116°" - the near one sat in the main one's shoulder.
+  Now the strongest peak holding 60 % of the rows within its reach
+  (`LR_DIR_MAIN`) is named whatever its shoulders say; a tight cluster of the
+  rest closer than 20 deg to it is said "nearby" (15 % of the rows or a dip
+  between them; else it is the direction's own flank); and a direction's
+  scatter SAID is the larger of the robust one and the root mean square of
+  the rows within 20 deg of it, so a neighbour too close to be told apart
+  widens it ("combined bearing 101.2° ±5.8° scatter" for 80 / 20 at 12
+  deg). Told apart (named, or "nearby"), by separation, 10 draws each: 80 /
+  20 - never up to 15 deg, 6 - 7 of 10 at 16 - 18, 9 at 19, all from 20; 70 /
+  30 - never up to 13 deg, 1 - 5 of 10 at 14 - 19, 7 - 9 at 20 - 22, all
+  from 23. h10 checks the main one is stated within its tolerance (or one
+  stated bearing's scatter covers both - 3 x it, 12 deg at least) and the
+  weaker one is stated, so covered, or inside the rest's arc; mutants: the shoulder rule, the
+  scatter said robust only, a cluster on a direction's flank.
 - **The directions, the review of 4fc1f45**: "combined bearing" when 80 % of
   the rows with a signal point at it, plainly (the allowance of two counting
   standard errors made it easiest where the evidence was weakest: 6 rows of

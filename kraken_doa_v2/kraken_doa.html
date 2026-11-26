@@ -29697,7 +29697,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     const restOf = (R, the) => R.kind === 'moved' ? ` ${the} ${pq(R)} moved from ${R.trend === 'rising' ? R.from : R.to}° to ${R.trend === 'rising' ? R.to : R.from}°`
       : R.kind === 'spread' ? ` ${the} ${pq(R)} spread over ${R.from}° – ${R.to}°` : ` and ${pq(R)} of the rows elsewhere`;
     const R = D.rest, rest = !R ? '' : R.kind === 'clusters'
-      ? ' - and ' + R.clusters.map(c => `${pq(c)} at ${c.brg.toFixed(0)}°`).join(', ') + (R.other ? ',' + restOf(R.other, 'the other') : '')
+      ? ' - and ' + R.clusters.map(c => `${pq(c)} ${c.near ? 'nearby ' : ''}at ${c.brg.toFixed(0)}°`).join(', ') + (R.other ? ',' + restOf(R.other, 'the other') : '')
       : ' -' + restOf(R, 'the other');
     const rows = `${q.rows.toLocaleString()} rows`;
     if (D.kind === 'one') return em('combined bearing ' + b(D.dirs[0].brg)) + ' ' + dim(`±${D.dirs[0].sd.toFixed(1)}° scatter${rest} · ${rows}`);
@@ -36002,7 +36002,49 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     }
     // -> {label: place of each row (-1: none), n: places, centres: [[lat, lon]], moving: a row in no place at the
     //    parser's 2 m/s or more - the gate's (a row in a place: false)}
+    // The decision is made on a track of at most one position a second where a second holds more than 3 fixes - the
+    // MEDOID of that second's fixes (the fix nearest the others; never a point between fixes no row was at, as a per-
+    // axis median of two receivers' alternating rows would be); a second of 1 - 3 fixes keeps them as they are. The
+    // cost is bounded by the duration, not the row rate (the review of 08d1917: 120,000 rows at 70 Hz took 6.6 s), and
+    // a log's places do not depend on its rate (t_placeprops4.js, H7). A row of a binned second takes its place unless
+    // its own fix lies over 100 m - the harm bound - from the medoid (another receiver's fix in the same second; noise
+    // and jumps stay with their second). The gate stays per row, by its own speed.
     function lrPlaceStays(t, lat, lon, spd) {
+      const n = t.length, label = new Int32Array(n).fill(-1), moving = new Uint8Array(n);
+      if (!n) return {label, n: 0, centres: [], moving};
+      const sec = new Map();
+      for (let i = 0; i < n; i++) {
+        const key = Math.floor(t[i] / 1000);
+        let g = sec.get(key);
+        if (g === undefined) { g = []; sec.set(key, g); }
+        g.push(i);
+      }
+      const tt = [], la = [], lo = [], sp = [], pt = new Int32Array(n), med = new Int32Array(n), km = 6371008.8 * Math.PI / 180;
+      for (const [key, all] of sec) {
+        if (all.length <= 3) { for (const i of all) { pt[i] = tt.length; med[i] = i; tt.push(t[i]); la.push(lat[i]); lo.push(lon[i]); sp.push(spd[i]); } continue; }
+        all.sort((i, j) => t[i] - t[j] || lat[i] - lat[j] || lon[i] - lon[j]);
+        const stp = Math.max(1, Math.ceil(all.length / 50)), ix = [];
+        for (let j = 0; j < all.length; j += stp) ix.push(all[j]);
+        const cl = Math.cos(lat[ix[0]] * Math.PI / 180), dxy = (i, j) => { let v = lon[i] - lon[j]; v -= 360 * Math.round(v / 360); return Math.hypot(v * cl, lat[i] - lat[j]); };
+        let best = ix[0], bs = Infinity;
+        for (const i of ix) {
+          let sum = 0; for (const j of ix) sum += dxy(i, j);
+          if (sum < bs - 1e-9 * (1 + bs)) { bs = sum; best = i; }   // (a tie: the earlier fix - the rows are in time order)
+        }
+        for (const i of all) { pt[i] = tt.length; med[i] = best; }
+        tt.push(key * 1000 + 500); la.push(lat[best]); lo.push(lon[best]); sp.push(lrQuickMedian(all.map(i => spd[i])));
+      }
+      const G = lrPlaceStaysTrack(tt, la, lo, sp);
+      for (let i = 0; i < n; i++) {
+        const j = med[i];
+        let v = lon[i] - lon[j]; v -= 360 * Math.round(v / 360);
+        const d = Math.hypot(v * km * Math.cos(lat[j] * Math.PI / 180), (lat[i] - lat[j]) * km);
+        label[i] = d <= 100 ? G.label[pt[i]] : -1;
+        moving[i] = label[i] < 0 && spd[i] >= 2 ? 1 : 0;
+      }
+      return {label, n: G.n, centres: G.centres, moving};
+    }
+    function lrPlaceStaysTrack(t, lat, lon, spd) {
       const n = t.length, label = new Int32Array(n).fill(-1), moving = new Uint8Array(n);
       if (!n) return {label, n: 0, centres: [], moving};
       // 1. time order, a local frame
@@ -36049,7 +36091,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
         let a = 0, b = 0, wl = 0, wh = -1;
         for (let q = 0; q < n; q++) {
           const h = LR_STAY_WS, k = LR_STAY_WN;
-        while (a < q && T[q] - T[a] > h) a++;
+          while (a < q && T[q] - T[a] > h) a++;
           while (b + 1 < n && T[b + 1] - T[q] <= h) b++;
           if (b < q) b = q;
           const lo = Math.max(0, Math.min(a, q - k)), hi = Math.min(n - 1, Math.max(b, q + k));
@@ -36277,7 +36319,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     //    or half the way to the next direction (not cut by the +-12 deg window).
     // Rows without a maximum (a flat, empty or non-finite spectrum) never come here: the log's reader takes no
     // bearing from them (lrParse: nosig). Properties (h1) - (h8): t_dirprops.js.
-    const LR_DIR_W = 12, LR_DIR_H = 3, LR_DIR_SHARE = 0.15, LR_DIR_N = 5, LR_DIR_SEP = 20, LR_DIR_VALLEY = 0.5, LR_DIR_ONE = 0.8, LR_DIR_SHOULDER = 0.3, LR_DIR_REST = 0.1, LR_DIR_SCAT = 45, LR_DIR_SCMAX = 14;
+    const LR_DIR_W = 12, LR_DIR_H = 3, LR_DIR_SHARE = 0.15, LR_DIR_N = 5, LR_DIR_SEP = 20, LR_DIR_VALLEY = 0.5, LR_DIR_ONE = 0.8, LR_DIR_SHOULDER = 0.3, LR_DIR_REST = 0.1, LR_DIR_SCAT = 45, LR_DIR_SCMAX = 14, LR_DIR_MAIN = 0.6;
     function lrDirections(b, t) {
       const n = b.length, w = a => ((a % 360) + 360) % 360, dd = (a, c) => Math.abs(((a - c) % 360 + 540) % 360 - 180);
       if (!n) return {kind: 'none', n: 0};
@@ -36370,7 +36412,17 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
       // (a direction's rows: within +-max(12 deg, 2.5 x its scatter) - a transmitter of 10 deg scatter holds
       // 98 % there, 77 % within +-12 - at most half the way to the next direction)
       const reach = D => { let r = Math.max(LR_DIR_W, 2.5 * scat(D)); for (const E of dirs) if (E !== D) r = Math.min(r, Math.max(LR_DIR_W, dd(E.c, D.c) / 2)); return r; };
-      const pub = D => { const r = reach(D), k = cnt(D.c, r); return {brg: D.brg, rows: k, share: k / n, sd: scat(D)}; };
+      // (the scatter SAID: the root mean square of the rows within LR_DIR_SEP, 20 deg - or half way to the next
+      // direction - of it, the larger of it and the robust one: a weaker transmitter too close to be told apart
+      // widens it, so the bearing's stated scatter covers both - the review of 08d1917, h10)
+      const said = D => {
+        let r = LR_DIR_SEP;
+        for (const E of dirs) if (E !== D) r = Math.min(r, dd(E.c, D.c) / 2);
+        const [a, z] = arc(D.c, r), v0 = s[0] + w(D.c - s[0]) + 360;
+        let q2 = 0; for (let k = a; k < z; k++) q2 += (A[k] - v0) ** 2;
+        return Math.max(scat(D), z > a ? Math.round(10 * Math.sqrt(q2 / (z - a))) / 10 : 0);
+      };
+      const pub = D => { const r = reach(D), k = cnt(D.c, r); return {brg: D.brg, rows: k, share: k / n, sd: said(D)}; };
       // the rows 12 - 24 deg to one side of a direction (side -1 / +1) - or, for a direction scattering over 6 deg,
       // 2 - 4 x its scatter (a transmitter of 10 deg holds 19 % of its rows 12 - 24 deg out: its shoulder is
       // farther) - and whether they are few enough
@@ -36393,6 +36445,13 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
       // of 50 deg scatters 18 deg, one transmitter of 10 deg 10)
       named = named.filter(D => scat(D) <= LR_DIR_SCMAX);
       if (named.length === 1 && dirs.length >= 2 && !falls(named[0], shoulder(named[0], -1), LR_DIR_SHOULDER / 2) + !falls(named[0], shoulder(named[0], 1), LR_DIR_SHOULDER / 2)) named = [];
+      // (the main direction is never lost: the strongest peak holding LR_DIR_MAIN, 60 %, of the rows within its reach
+      // is named whatever its shoulders say - a weaker transmitter 15 - 19 deg away sat in its shoulder and the 80 %
+      // one read "spread over 96° - 116°", the review of 08d1917, h10)
+      {
+        const top = dirs[0];
+        if (top && !named.includes(top) && scat(top) <= LR_DIR_SCMAX && cnt(top.c, reach(top)) >= LR_DIR_MAIN * n) named = [top].concat(named.filter(D => dd(D.c, top.c) >= LR_DIR_SEP));
+      }
       // a set of rows (sorted indices of the circle) as a spread: the smallest arc holding 90 % of them, the trend in time
       const spreadOf = ix => {
         const m = ix.length, need = Math.max(1, Math.ceil(0.9 * m)), v = ix.map(k => s[k]);
@@ -36441,7 +36500,10 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
           const ix = []; for (let i = c; i <= e; i++) ix.push(restIx[(g0 + i) % m]);
           const span = w(v[(g0 + e) % m] - v[(g0 + c) % m]);
           // (and LR_DIR_SEP or more from every named direction: a direction's own flank past its reach is no cluster)
-          if (ix.length >= 3 && ix.length >= 0.03 * n && span <= 30 && named.every(D => dd(cOf(ix), D.c) >= LR_DIR_SEP)) clusters.push({brg: Math.round(cOf(ix) * 10) / 10, rows: ix.length, share: ix.length / n});
+          // (one closer than LR_DIR_SEP to a named direction - LR_DIR_SHARE of the rows, or a dip between them: a weaker
+          // transmitter next to it - said "nearby"; else the direction's own flank, no cluster)
+          const cc0 = cOf(ix), nd = named.filter(D => dd(cc0, D.c) < LR_DIR_SEP), near = nd.length > 0;
+          if (ix.length >= 3 && ix.length >= 0.03 * n && span <= 30 && (ix.length >= LR_DIR_SHARE * n || nd.every(D => dip(D.c, cc0, 0)))) clusters.push({brg: Math.round(cc0 * 10) / 10, rows: ix.length, share: ix.length / n, near});
           else loose.push(...ix);
           c = e + 1;
         }
