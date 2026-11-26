@@ -542,7 +542,10 @@ of their own, past which their oldest files are deleted.
     chunks from 623 on, the copies of 626-633 and later with them: 873 rows
     in the store and an archive, then twice in the archives (P1, B2). A unit
     is now of consecutive chunk numbers only (a segment holds every chunk of
-    its range), and a collision is judged after every proven copy is gone.
+    its range), and a collision is judged after every proven copy is gone -
+    then chunk by chunk (a chunk of the range every row of which the segment
+    holds is a copy and goes; only the rest move: a segment written before
+    this rule may span numbers it does not hold).
     This store's newest file failing (a `stat`) while its last known span was
     from before its rows came (listed between its creation and its first
     segment's commit): an export skipped it (R2, rows left out) - the newest

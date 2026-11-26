@@ -766,6 +766,35 @@ int recover(sqlite3* db, const std::string& dir, std::string* err, std::string* 
         int verdict = 0;
         if (!store_vs_seg(s, &verdict)) return -1;
         if (verdict == 2) {
+            // chunk by chunk first: a chunk of the range every row of which the segment holds is a copy - it goes (a
+            // segment of an older rotation may span numbers it does not hold: a chunk there is no collision)
+            std::vector<int64_t> ks;
+            {
+                sqlite3_stmt* q = nullptr;
+                int rc = SQLITE_ERROR;
+                const std::string r = " WHERE k >= " + S(s.k0) + " AND k <= " + S(s.k1);
+                if (sqlite3_prepare_v2(db, ("SELECT k FROM chunks" + r + " UNION SELECT k FROM secs" + r + " UNION SELECT k FROM recs" + r + " UNION SELECT k FROM mins" + r).c_str(),
+                                       -1, &q, nullptr) == SQLITE_OK)
+                    while ((rc = sqlite3_step(q)) == SQLITE_ROW) ks.push_back(sqlite3_column_int64(q, 0));
+                if (q) sqlite3_finalize(q);
+                if (rc != SQLITE_DONE) {
+                    if (err) *err = "cannot read the store's chunks";
+                    return -1;
+                }
+            }
+            for (int64_t k : ks) {
+                Sg one = s;
+                one.k0 = one.k1 = k;
+                int v1 = 0;
+                if (!store_vs_seg(one, &v1)) return -1;
+                if (v1 != 1) continue;
+                const std::string w1 = " WHERE k = " + S(k);
+                if (!exec_or("BEGIN IMMEDIATE; DELETE FROM secs" + w1 + "; DELETE FROM mins" + w1 + "; DELETE FROM recs" + w1 + "; DELETE FROM chunks" + w1 + "; COMMIT;")) return -1;
+                rolled++;
+            }
+            if (!store_vs_seg(s, &verdict)) return -1;
+        }
+        if (verdict == 2) {
             bool e2 = false;
             const int64_t kmax_store = scalar(db, "SELECT MAX(k) FROM chunks", 0, &e2);
             if (e2) {
