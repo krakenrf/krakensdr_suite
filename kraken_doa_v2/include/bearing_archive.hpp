@@ -26,6 +26,8 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <set>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -108,6 +110,10 @@ struct TrackInfo {
     std::string tid;
     int64_t recs = 0, secs = 0;
 };
+// a segment of a file as it is in the file (round 8: the readers' plan, the record's check)
+struct SegInfo {
+    int64_t seg = 0, k0 = 0, k1 = 0, leg = 0, t0 = 0, t1 = 0, recs = 0, secs = 0, mins = 0;
+};
 struct FileInfo {
     std::string name;           // in DIR
     std::string day;            // YYYY-MM-DD (meta day)
@@ -125,11 +131,23 @@ struct FileInfo {
                                 // "cannot be read (...): delete or replace it". Never deleted automatically
     bool lasting = false;       // damaged by a passing error that lasted (not by what SQLite found in it)
     bool newer = false;         // written by a newer version of this program: kept, not read (never "delete or replace it")
-    std::string copy_of;        // a COPY of that file (the same store and seq - round 7): listed with store "", like another
-                                // store's file - read by no reader, counted by no limit, never rewritten, never deleted
-                                // automatically while the file it copies is there (when that goes, a copy is the file);
-                                // Delete works. The file of a set of copies: the one with a name this program gives
-                                // (<day>.bha, <day>_<n>.bha), then the first name
+    // round 8 (ID): the program's record of its files (arch::Record) decides what a file is - never its name's form,
+    // name order or what happens to be readable now
+    bool recorded = false;      // the file the record names for its seq (the same name and identity): the recording's own
+                                // - the only kind the program appends to, rewrites (as W1 says) and deletes by the limits
+    bool replaced = false;      // recorded, but it lacks segments the record names (an older copy put back under its name)
+    std::vector<SegInfo> lost;  // those segments (the record's: k and t ranges)
+    bool hand = false;          // not recorded, of this store, with segments the recorded files lack: kept, read - outside
+                                // the limits (never written, rewritten or deleted automatically; Delete works)
+    std::string copy_of;        // not recorded, every segment of it in that recorded (readable) file: a COPY - listed with
+                                // store "", like another store's file: read by no reader, counted by no limit, never
+                                // written, rewritten or deleted automatically; Delete works
+    bool copy_diff = false;     // ... every segment's chunks in a recorded file, some with other contents: a copy from
+                                // before that file changed (a track deleted since, rows settled) - not read either
+    int bad_blocks = 0;         // readable, but that many blocks did not decode: partly damaged - the rest is read (D1)
+    int64_t ino = 0;            // (POSIX: the inode - the record's identity of a file; 0 where there is none)
+    std::vector<SegInfo> segs;  // its segments
+    std::set<int64_t> skip;     // (rot::store_files: segments a reader does not read - another file's are read, or none)
     bool known = false;         // it was readable (this run, or before - the store's meta arch_known): store, day,
                                 // seq, t0, t1 are as then (a reader of a span it overlaps says so; one never read
                                 // here: damage SQLite found - junk - is needed by no span; a passing error, also a
@@ -138,6 +156,44 @@ struct FileInfo {
     int64_t mtime = 0;          // (cache key with bytes and ident)
     int64_t ident = 0;          // (POSIX: the inode and the status change time - a file replaced with the same size and time is read again)
 };
+// a name this program gives a file of that day: <day>.bha or <day>_<n>.bha (only the migration of a store without a
+// record uses it - round 8)
+bool program_name(const std::string& name, const std::string& day);
+
+// ---- the record (round 8, ID): the program's own account of its files, kept in the store's meta (arch_files) ----
+// For every part it made: the name it gave, the file's identity (POSIX inode) and the segments it committed there (the
+// store's delete and the record's change in one transaction). Which file is the recording's, where the next unit is
+// appended (K1), what recovery may rewrite (K2), what the limits may delete (K3), what readers read (K4) and what a file
+// replaced under its name lost (K5) follow from it.
+struct RecSeg {
+    int64_t seg = 0, k0 = 0, k1 = 0, leg = 0, t0 = 0, t1 = 0;
+};
+struct RecFile {
+    std::string name;
+    int64_t ino = 0;
+    std::vector<RecSeg> segs;
+};
+struct Record {
+    std::string store;          // the store it belongs to ("" with loaded false: none yet)
+    bool loaded = false;
+    int64_t newest = 0;         // the seq of the part the next unit may be appended to (0: a new part)
+    int rfails = 0;             // (round 8, finding 2: the recovery's failures in a row, kept across starts)
+    std::map<int64_t, RecFile> files;   // seq -> the part
+};
+// load from the store's meta (text ""; the store's id): loaded false when there is none (a store from before - the
+// migration makes one at the first recovery / pass)
+void rec_load(const std::string& store, const std::string& text);
+Record rec_copy();
+// a file's identity (POSIX: the inode; 0 where there is none - Windows); *ok false: it could not be read (no file)
+int64_t file_ino(const std::string& path, bool* ok = nullptr);
+std::string rec_to_text(const Record& r);
+// replace it (the recovery, the migration) - dirty: written with the next arch_known write
+void rec_put(const Record& r, bool dirty = true);
+// the text to keep when it changed since the last call (dirty)
+std::string rec_text(bool* dirty);
+// the record with one segment added to part seq (made when new) - the drop's transaction writes it, then rec_add
+Record rec_with(const Record& base, int64_t seq, const std::string& name, int64_t ino, const RecSeg& s, bool newest);
+void rec_add(int64_t seq, const std::string& name, int64_t ino, const RecSeg& s, bool newest);
 // the day label of an epoch second (UTC)
 std::string day_of(int64_t s);
 std::string dir_path();         // DIR under the working directory (created)
@@ -157,6 +213,9 @@ bool permanent_rc(int rc);
 // file changes (its size, time or identity). true: it is damage now (a block that does not decode is at its
 // second failure, the file unchanged between - the first may be a read that went wrong: it passes)
 bool note_read_failure(const std::string& name, int rc, const std::string& why);
+// a block of a readable file did not decode (D1, round 8): it is skipped and counted - the file is listed partly
+// damaged (the count kept until the file changes), the rest of it is read. Never damage of the whole file
+void note_bad_block(const std::string& name, int64_t block_id);
 // a rotation pass starts (the count a passing error is measured in)
 void pass_started();
 // the files' last known state (readable ones: name, seq, store, day, t0, t1), kept in the store's meta
@@ -218,6 +277,8 @@ public:
     // committed: a crash between the two): chunk segments past k_done, legacy
     // steps past leg_step; returns how many were removed (-1: error)
     int drop_uncommitted(int64_t k_done, int64_t leg_step, const std::string& keep = "");   // keep: segments of k_extra (an SQL condition)
+    // (round 8, K4: the segments blocks() leaves out - another file's are read, or none: FileInfo::skip)
+    void set_skip(const std::set<int64_t>& s) { skip_ = s; }
     // drop every block of these tracks (Delete a frequency's history); true: something was removed
     bool drop_tracks(const std::vector<int64_t>& tracks, std::string* err);
     int64_t segments();   // -1: could not be read
@@ -225,6 +286,7 @@ public:
 
 
 private:
+    std::set<int64_t> skip_;
     int rc_ = 0;
     std::string wname_;   // registered as this file's writer (released at close)
     sqlite3* db_ = nullptr;

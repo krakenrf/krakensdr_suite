@@ -695,11 +695,10 @@ of their own, past which their oldest files are deleted.
       `<day>_<n>.bha` -, then the first name), the others are listed "a copy
       of <file>: not counted" (`copy_of`, store ""): no reader reads them, no
       limit counts them, the recovery never rewrites them, nothing deletes
-      them automatically; Delete works. A copy is a copy only while the file
-      it copies is there: when that file goes (Delete, or the limits), a
-      copy is the file at the next listing - read, counted, and the limits
-      apply to it as to any file (the limits that deleted the file then
-      delete it too). Nothing was ever taken from either;
+      them automatically; Delete works. (SUPERSEDED by round 8: which file is
+      the recording's is no longer inferred from names, name order or what is
+      readable - the record decides; a copy is a file every segment of which
+      a recorded file holds);
     - an overlap is settled only between files of DIFFERENT `seq` of this
       store, and a row leaves the LATER file only when a file of an earlier
       `seq` holds the same row - its key AND its contents (a minute that is
@@ -755,6 +754,113 @@ of their own, past which their oldest files are deleted.
     the readers - its rows are left out of exports and readers without a
     word there; the status names it (`arch.bad`) for as long as it is in the
     folder.
+
+- **Round 8** (2026-11-27, after the fifth review, FINDINGS5) - **the design
+  rule (ID): the program's own record of its files is the authority.** Five
+  rounds in a row a file a user copied, renamed, restored, or another program
+  touched in the folder broke something, each time through a rule that
+  inferred a file's role from its name, its name order or its readability
+  (FINDINGS5 finding 1: `cp 2025-11-24_3.bha 2025-11-24_10.bha` made the
+  spare "the" file, the next unit was appended to it and deleting "the
+  spare" lost 420 s; a spare `x.bha` of the newest part took the unit while
+  the original was locked by another program, then was "a copy: not counted"
+  - 600 s invisible, one Delete from gone). The inference is gone. **Start
+  here when changing this code.**
+  - THE RECORD (`arch::Record`, the store's meta `arch_files`): for every part
+    the program made, the name it gave, the file's identity (POSIX inode; none
+    on Windows - the segments alone) and the segments it committed there
+    (`seg`, chunks `k0..k1` or legacy step, `t0..t1`); the part the next unit
+    may be appended to (`newest`); the recovery's failures in a row
+    (`rfails`). A unit's segment is recorded in the SAME transaction as the
+    store's delete of its rows (`drop_unit`): the record names exactly the
+    segments that left the store into that file. The recovery's adoptions are
+    in the transactions of the store changes they go with; what the listing
+    changes (a file gone, a new identity) is kept with `arch_known`.
+  - K1 **the program appends only to the part the record names as the newest
+    - the same name, the same identity, holding exactly the segments recorded
+    there.** Missing, unreadable now, another file in its place, a segment
+    more (a cut rotation's) or fewer: the unit goes into a NEW part. It never
+    writes into any other file. After the commit the file at that name is
+    checked (same identity, the segment in it); else the unit stays in the
+    store ("the archive <name> was changed while the unit was written: the
+    unit stays in the store") - a part replaced or moved over while a unit
+    was written into it loses nothing.
+  - K2 the recovery reads and rewrites only recorded files (the overlap
+    settlement: between recorded segments; a cut rotation's segment it
+    settles - the store's copy of its rows deleted, or its range counted as
+    left - is recorded in its part). A segment of a recorded file the record
+    does not name whose chunks have left the store (a cut segment whose unit
+    was archived again elsewhere while the file was unreadable) is a
+    leftover: not adopted, not read while a read segment holds its chunks.
+    Parts the store never committed (seq at or past its `seq_next`: a crash
+    after a new part's first commit, a store older than its archives put
+    back) are adopted - of each such seq the file with the most segments.
+  - K3 **the limits and the disk rule delete only recorded files** - the
+    form of the name plays no part: a file the program did not record,
+    whatever its name (a program-style one included), is never written,
+    rewritten or deleted automatically; only a Delete command removes it (a
+    frequency's Delete also deletes that frequency's rows from the files the
+    readers read - the user asked for that). The one exception: a part the
+    program created in the same step and whose unit could not be committed
+    (empty again: removed - as before).
+  - K4 **no reader hides recorded data and none counts it twice**
+    (`rot::store_files` - the readers' plan - gives each file a `skip` set,
+    `File::set_skip`): a segment is read once - the record's segments from
+    their recorded file (one of each chunk range); one no recorded file
+    provides now (not readable, replaced) from any file of this store holding
+    that chunk range; then segments the record does not name - in unrecorded
+    files, a recorded file's leftovers - that have left the store, the widest
+    first, never one whose chunks a chosen segment holds. A file is "a copy
+    of <file>: not counted" only when every one of its segments is in a
+    readable recorded file (the same chunks; other contents: "a copy of <file>
+    from before it changed: not counted"); a file of this store holding
+    segments the recorded files lack is listed "holds recordings the
+    recording's own files lack: kept, read - outside the limits" and never
+    offered as safely deletable. (A segment of an unrecorded file that only
+    partly overlaps a read one is not read: its other chunks are hidden - it
+    needs a cut rotation, the file unreadable, the unit archived again AND
+    that file renamed or copied by hand.)
+  - K5 a recorded file replaced under its name (identity changed, or
+    segments the record names missing: an older backup put back) is not
+    appended to (K1), is read as what it now is (its segments the record
+    names), its new identity recorded; the segments it lacks stay in the
+    record - read from another file that holds them, else "not readable" for
+    the readers of their span (`missing`) and listed: "replaced: N recorded
+    part(s) of it are not in this file - not readable: put the right file
+    back if you have it".
+  - Migration (a store from before, no `arch_files`): the record is made at
+    the first recovery / pass from the files there - of each seq the single
+    readable file; of several, the one with the name the program gives (the
+    one place a name's form is used), else the one with the most segments -
+    with every segment that has left the store.
+  - D1 (finding 3) **one bad block costs one block**: a block that does not
+    decode is skipped and counted (`note_bad_block`), every other row of the
+    file is still read; the answer is flagged ("some of the archive <name>
+    could not be read (a block that does not decode)"); the file is listed
+    "partly damaged: N block(s) cannot be read - keep it; replace it from a
+    backup if you have one" (`bad_blocks`: blocks that failed twice, the file
+    unchanged - once may be a read that went wrong; the recovery reads such a
+    block a second time at once; counted until the file changes). An export
+    skips such a block and ends `done` with `err` "some of the archive <name>
+    could not be read (a block that does not decode)" (the file is complete
+    but for that block's rows).
+    "cannot be read (...): delete or replace it" only for a file nothing can
+    be read from. The recovery never takes a segment with such a block for a
+    copy of the store's rows (it can't tell which rows it holds): the store
+    keeps them, the unit is archived again into a new part; the settlement
+    leaves such a block as it is.
+  - Finding 2: the recovery's failures in a row are kept in the record
+    (`rfails`, written at once) - a receiver started again before 4 passes
+    counts on.
+  - Finding 4 (a unit archived twice into the same file) cannot occur after
+    K1: a file holding a cut rotation's segment holds a segment more than the
+    record names - the unit archived again goes into a new part; the readers'
+    plan reads one segment of each chunk range anyway.
+  - The status's totals: `arch.limited` (the recorded files - what the limits
+    count), `arch.hand` (this store's files the program did not record:
+    outside the limits), `arch.copies`, `arch.other` (other stores'),
+    `arch.unreadable`, each `{bytes, files}`; their bytes add up to
+    `arch.bytes` (the folder).
 
 - **Properties, round 4** (2026-11-26, after the review of round 3): the
   randomized test drives the RECEIVER'S OWN code now (`t/fz/bh_fuzz.cpp` in
@@ -1457,6 +1563,13 @@ frame, i.e. the relative bearing).
   (the archive <name> could not be read now (<why>)): the rotation waits"
   (nothing archived or deleted until it completes - at most 3 passes) and
   "the disk is nearly full" cases now take download copies back first;
+  round 8: `limited`, `hand`, `copies`, `other`, `unreadable` - each `{bytes,
+  files}`: the files the record names (what the limits count), this store's
+  files the program did not record (outside the limits), copies, other
+  stores' files, files that can't be read; their bytes add up to `bytes`
+  (e.g. "archives 812 MB of 1000 MB - 2 files kept by hand, 95 MB"); new
+  `err` texts: "cannot write the archive: the archive <name> was changed while
+  the unit was written: the unit stays in the store";
   round 7: "the recovery is incomplete (<why>): the rotation goes on without
   it" (it failed for 3 passes in a row; tried again every pass), <why> can be
   "cannot read the segments of <file> (a block that does not decode)", "cannot
@@ -1541,7 +1654,28 @@ file's name>", `err` "a copy of <name>: not counted" - in no day, counted by
 no limit, read by no reader (an export of it by `arch=<name>` still reads
 it), never deleted automatically while the file it copies is there (when
 that file goes, the copy is the file at the next listing: an ordinary
-entry); Delete works. `days`
+entry); Delete works. Round 8 (the record decides - no name's form, name
+order or readability): `recorded` true on a file the record names (the
+recording's own: the limits count and delete only these); a COPY is a file
+every segment of which a readable recorded file holds - `copy_of` the
+recorded file's name, `err` "a copy of <name>: not counted" or, with other
+contents (a track deleted since, rows settled), `copy_diff` true and "a copy
+of <name> from before it changed: not counted" - whatever its name, also
+`<day>_10.bha`; a file of this store with segments the recorded files lack
+(a renamed part, a spare whose file has gone or is replaced, unreadable)
+is in its day, read, `hand` true, `err` "holds recordings the recording's
+own files lack: kept, read - outside the limits" - never deleted
+automatically, not counted against `BRG_ARCH_MB`, not offered as safe to
+delete; one with no segments: "holds no recordings: not counted"; a
+recorded file replaced under its name: `replaced` (the number of recorded
+segments it lacks), `err` "replaced: N recorded part(s) of it are not in this
+file - not readable: put the right file back if you have it"; a readable
+file with blocks that do not decode: `bad_blocks` N, `err` "partly damaged: N
+block(s) cannot be read - keep it; replace it from a backup if you have one"
+(the rest of it is read; an export that met one ends `done` with that text in
+`err`). A file of this store the record does not name that can't be read
+stops nothing (no "the rotation waits", no reader flagged - what matters of
+it, a recorded segment only it held, is flagged as the record's). `days`
 (newest first) sums each day: `ref`, `store`, `day`, `ours`, `open` (it
 holds the newest file of this store: rotations may still add a part),
 `parts`, `files` (names, part 1 first), `t0` / `t1` (the span of its parts

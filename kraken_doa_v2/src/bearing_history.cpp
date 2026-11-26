@@ -755,7 +755,15 @@ std::vector<arch::FileInfo> our_files() {
 // good - delete or replace it - or a passing error - try again
 // a listed file's err: what can't be read and what to do (round 5)
 std::string file_err_text(const arch::FileInfo& f) {
-    if (!f.copy_of.empty()) return "a copy of " + f.copy_of + ": not counted";   // (round 7: no reader reads it, no limit counts it)
+    // (round 8: what the record says the file is)
+    if (!f.copy_of.empty())
+        return f.copy_diff ? "a copy of " + f.copy_of + " from before it changed: not counted" : "a copy of " + f.copy_of + ": not counted";
+    if (f.hand) return "holds recordings the recording's own files lack: kept, read - outside the limits";
+    if (f.ok && f.replaced)
+        return "replaced: " + std::to_string(f.lost.size()) + " recorded part(s) of it are not in this file - not readable: put the right file back if you have it";
+    if (f.ok && f.bad_blocks > 0)
+        return "partly damaged: " + std::to_string(f.bad_blocks) + " block(s) cannot be read - keep it; replace it from a backup if you have one";
+    if (f.ok && !f.recorded && !f.store.empty() && f.segs.empty()) return "holds no recordings: not counted";
     if (f.ok) return "";
     if (f.newer) return "written by a newer version of this program (" + f.err + "): kept, not read";
     return f.damaged ? "cannot be read (" + f.err + "): delete or replace it" : "could not be read now (" + f.err + "): try again";
@@ -764,6 +772,11 @@ std::string bad_text(const arch::FileInfo& f) {
     if (f.newer) return "the archive " + f.name + " was written by a newer version of this program (" + f.err + "): kept, not read";
     return f.damaged ? "the archive " + f.name + " cannot be read (" + f.err + "): delete or replace it"
                      : "the archive " + f.name + " could not be read now (" + f.err + "): try again";
+}
+// (round 8, D1: a block that does not decode is skipped and counted - the rest of the file is read)
+std::string read_fail_block(const std::string& name, int64_t block_id) {
+    arch::note_bad_block(name, block_id);
+    return "some of the archive " + name + " could not be read (a block that does not decode)";
 }
 std::string read_fail(const std::string& name, int rc, const std::string& why) {
     // (damage: what the listing will say from now on; a block that did not decode once: try again)
@@ -786,6 +799,7 @@ struct Seen {
     int64_t recs_since = 0, rebuild_k = 0;   // (the exports' rule for rebuilt seconds)
     std::vector<std::pair<int64_t, int64_t>> k_extra;   // (chunk ranges only the archives hold: counted as left - rot::State)
     std::string extra_text;
+    int64_t seq_next = 1;   // (round 8: the readers' plan - a part being made)
     bool ok(const arch::FileInfo& f, const arch::File::Block& b) const {
         if (f.store != store) return true;   // (another store's file - an archive opened as a log)
         if (b.leg > 0) return b.leg <= leg_step;
@@ -795,10 +809,19 @@ struct Seen {
         return false;
     }
 };
+rot::State state_of(const Seen& s) {   // (round 8: the store's state as the readers' plan wants it)
+    rot::State st;
+    st.store = s.store;
+    st.k_done = s.k_done;
+    st.leg_step = s.leg_step;
+    st.k_extra = s.k_extra;
+    st.seq_next = s.seq_next;
+    return st;
+}
 Seen seen_of(sqlite3* db) {
     Seen s;
     sqlite3_stmt* st = nullptr;
-    if (db && sqlite3_prepare_v2(db, "SELECT key, value FROM meta WHERE key IN ('store', 'k_done', 'leg_step', 'recs_since', 'rebuild_k', 'k_extra')", -1, &st, nullptr) == SQLITE_OK)
+    if (db && sqlite3_prepare_v2(db, "SELECT key, value FROM meta WHERE key IN ('store', 'k_done', 'leg_step', 'recs_since', 'rebuild_k', 'k_extra', 'seq_next')", -1, &st, nullptr) == SQLITE_OK)
         while (sqlite3_step(st) == SQLITE_ROW) {
             const std::string k = reinterpret_cast<const char*>(sqlite3_column_text(st, 0));
             const char* v = reinterpret_cast<const char*>(sqlite3_column_text(st, 1));
@@ -808,6 +831,7 @@ Seen seen_of(sqlite3* db) {
             else if (k == "leg_step") s.leg_step = std::atoll(v);
             else if (k == "recs_since") s.recs_since = std::atoll(v);
             else if (k == "rebuild_k") s.rebuild_k = std::atoll(v);
+            else if (k == "seq_next") s.seq_next = std::max<int64_t>(1, std::atoll(v));
             else if (k == "k_extra") {
                 s.extra_text = v;
                 s.k_extra = rot::parse_ranges(v);
@@ -826,7 +850,8 @@ bool arch_each(int tbl, int64_t track, int64_t lo, int64_t hi, Dec dec, F f, con
     bool ok = true;
     bool complete = true;
     std::vector<arch::FileInfo> miss;
-    const std::vector<arch::FileInfo> files = rot::store_files(seen.store, &miss, &complete);
+    const rot::State pst = state_of(seen);
+    const std::vector<arch::FileInfo> files = rot::store_files(seen.store, &miss, &complete, nullptr, &pst);
     // (the store's state not readable, or the folder not listed to its end: its archives are not "none")
     if (!complete || seen.store.empty()) ok = false;
     // a file of this store that was readable and is not now, in the span: its rows may be missing - said, not
@@ -846,6 +871,7 @@ bool arch_each(int tbl, int64_t track, int64_t lo, int64_t hi, Dec dec, F f, con
                 ok = false;
                 continue;
             }
+            af.set_skip(fi.skip);   // (round 8, K4: a segment is read once)
             std::vector<arch::File::Block> bl;
             if (!af.blocks(tbl, track, lo, hi, &bl)) {
                 read_fail(fi.name, af.last_rc(), rc_why(af, ""));
@@ -860,7 +886,7 @@ bool arch_each(int tbl, int64_t track, int64_t lo, int64_t hi, Dec dec, F f, con
                     continue;
                 }
                 if (!dec(data.data(), data.size(), b.track, &rows)) {
-                    read_fail(fi.name, arch::RC_DECODE, "a block that does not decode");
+                    read_fail_block(fi.name, b.id);   // (D1: this block - the rest is read)
                     ok = false;
                     continue;
                 }
@@ -1190,6 +1216,21 @@ struct Worker {
                         sqlite3_finalize(st);
                         st = nullptr;
                         arch::known_mark_dirty();   // (not written: again at the next write)
+                    }
+                }
+                if (st) sqlite3_finalize(st);
+            }
+            // (round 8: the record's changes the listing and the recovery made - the drop's own are in its transaction)
+            bool rd = false;
+            const std::string rt = arch::rec_text(&rd);
+            if (rd && db.db) {
+                sqlite3_stmt* st = nullptr;
+                if (sqlite3_prepare_v2(db.db, "INSERT OR REPLACE INTO meta(key, value) VALUES('arch_files', ?)", -1, &st, nullptr) == SQLITE_OK) {
+                    sqlite3_bind_text(st, 1, rt.c_str(), -1, SQLITE_TRANSIENT);
+                    if (sqlite3_step(st) != SQLITE_DONE) {
+                        sqlite3_finalize(st);
+                        st = nullptr;
+                        arch::rec_put(arch::rec_copy());   // (not written: again at the next write)
                     }
                 }
                 if (st) sqlite3_finalize(st);
@@ -1560,6 +1601,7 @@ struct Worker {
             std::string e;
             arch::listing_reset();   // (a start: the listing's memory is this store's meta, as in a new process)
             arch::known_load(db.text("SELECT value FROM meta WHERE key='arch_known'"));
+            arch::rec_load(db.text("SELECT value FROM meta WHERE key='store'"), db.text("SELECT value FROM meta WHERE key='arch_files'"));   // (round 8: the record)
             std::string notice;
             const int rec = rot::recover(db.db, arch::dir_path(), &e, &notice);
             // (k_next: the store continues after the archives' chunks - recover() may have moved it)
@@ -2001,6 +2043,7 @@ struct Merge {
     const std::vector<std::pair<int64_t, int64_t>>* spans = nullptr;   // [a, b) native
     bool err = false;
     std::string errmsg;
+    std::string partial;   // (round 8, D1: a block that did not decode - skipped, the export goes on; said at its end)
 
     bool in_spans(int64_t t) const {
         if (!spans || spans->empty()) return true;
@@ -2065,9 +2108,9 @@ struct Merge {
                     return false;
                 }
                 if (!decode(b, data, &run.rows)) {
-                    err = true;
-                    errmsg = read_fail(fn, arch::RC_DECODE, "a block that does not decode");
-                    return false;
+                    if (partial.empty()) partial = read_fail_block(fn, b.id);
+                    else read_fail_block(fn, b.id);
+                    continue;   // (D1: one bad block costs one block)
                 }
                 std::vector<Row> keep;
                 keep.reserve(run.rows.size());
@@ -2521,7 +2564,7 @@ void finish_job(Job& j, int code0, const std::string& msg0) {
         }
         std::cout << "Bearing history: exported " << j.rows << " rows to " << j.path << std::endl;
         g_files_changed = true;
-        set_exp(j, "done", "");
+        set_exp(j, "done", msg);   // (round 8: "" - or what could not be read, D1)
     } else {
         std::cerr << "Bearing history: export " << (j.name.empty() ? "(stream)" : j.name) << ": " << msg << std::endl;
         set_exp(j, code == 499 ? "cancelled" : "error", msg);
@@ -2596,7 +2639,8 @@ bool job_step() {
             // junk in the folder - never readable - touches no span)
             bool complete = true;
             std::vector<arch::FileInfo> miss;
-            files = rot::store_files(seen.store, &miss, &complete);
+            const rot::State pst = state_of(seen);
+            files = rot::store_files(seen.store, &miss, &complete, nullptr, &pst);
             if (!complete) return done(500, "read error: the archive folder could not be listed now: try again");
             for (const auto& m : miss)
                 if (!(m.t1 * 1000 + 999 < j->sp.t0_ms || m.t0 * 1000 > j->sp.t1_ms - 1)) return done(500, "read error: " + bad_text(m));
@@ -2682,6 +2726,7 @@ bool job_step() {
                     rerr = true;
                     continue;
                 }
+                af.set_skip(files[i].skip);
                 std::vector<arch::File::Block> bl;
                 if (!af.blocks(tbl, j->sp.track, lo, hi - 1, &bl)) {
                     if (rwhy.empty()) rwhy = read_fail(files[i].name, af.last_rc(), rc_why(af, ""));
@@ -2703,16 +2748,14 @@ bool job_step() {
                     if (tbl == arch::T_RECS) {
                         std::vector<arch::RecRow> v;
                         if (!arch::decode_recs(d.data(), d.size(), b.track, &v)) {
-                            if (rwhy.empty()) rwhy = read_fail(files[i].name, arch::RC_DECODE, "a block that does not decode");
-                            rerr = true;
+                            read_fail_block(files[i].name, b.id);   // (D1: counted - the count leaves it out, as the export will)
                             continue;
                         }
                         for (const auto& r : v) c += r.t >= lo && r.t < hi && in_sp(sv, r.t);
                     } else {
                         std::vector<arch::SecRow> v;
                         if (!arch::decode_secs(d.data(), d.size(), b.track, &v)) {
-                            if (rwhy.empty()) rwhy = read_fail(files[i].name, arch::RC_DECODE, "a block that does not decode");
-                            rerr = true;
+                            read_fail_block(files[i].name, b.id);   // (D1: counted - the count leaves it out, as the export will)
                             continue;
                         }
                         for (const auto& r : v) c += r.nf > 0 && r.t >= lo && r.t < hi && r.t < j->fsince[i] && in_sp(sv, r.t);
@@ -2785,6 +2828,7 @@ bool job_step() {
                     m->errmsg = read_fail(jj->files[i], af.last_rc(), oe);
                     return;
                 }
+                af.set_skip(jj->finfo[i].skip);   // (round 8, K4)
                 if (std::atoll(af.meta("seq").c_str()) != jj->fseq[i] || !af.blocks(tbl, jj->sp.track, lo, hi, &bl)) {
                     m->err = true;
                     m->errmsg = read_fail(jj->files[i], af.last_rc(), af.last_rc() ? rc_why(af, "") : "");
@@ -2863,7 +2907,8 @@ bool job_step() {
             auto refresh = [jj = j](const Seen& s, std::string* why) {
                 bool complete = true;
                 std::vector<arch::FileInfo> miss;
-                for (const auto& f : rot::store_files(s.store, &miss, &complete))
+                const rot::State pst = state_of(s);
+                for (const auto& f : rot::store_files(s.store, &miss, &complete, nullptr, &pst))
                     if (!jj->has_file(f) && export_touches(f, jj->sp)) jj->add_file(f, s);
                 if (!complete) *why = "the archive folder could not be listed now: try again";
                 for (const auto& m : miss)
@@ -2946,7 +2991,11 @@ bool job_step() {
         if (!j->w.write(rows, &err)) return done(500, err.empty() ? "write error" : err);
         j->rows += static_cast<int64_t>(rows.size());
     }
-    if (end) return done(200, "");
+    if (end) {
+        // (D1: blocks that did not decode were skipped - the file is done, the note says what is missing)
+        const std::string part = j->ms && !j->ms->partial.empty() ? j->ms->partial : j->mr && !j->mr->partial.empty() ? j->mr->partial : std::string();
+        return done(200, part);
+    }
     set_exp(*j, "running", "");
     return true;
 }
@@ -3394,12 +3443,27 @@ rot::Result arch_pass(sqlite3* ro, const std::string& dir, const std::function<b
     // read error - stops nothing for long: after RECOVER_WAIT passes in a row the rotation, the retention and the disk
     // rule run again, the recovery tried at every pass before them; a segment it then archives again is settled when
     // the recovery completes - rows stay in the file of the earlier seq)
-    static int recover_fails = 0;
-    recover_fails = g_need_recover ? recover_fails + 1 : 0;
+    // (round 8, finding 2: counted in the record - kept across starts, as a passing error's first pass is)
+    static int mem_fails = 0;   // (a store without a record yet - its state could not be read: this run's count)
+    int recover_fails = 0;
+    {
+        arch::Record rc = arch::rec_copy();
+        mem_fails = g_need_recover ? mem_fails + 1 : 0;
+        const int nf = g_need_recover ? std::max(rc.rfails + 1, mem_fails) : 0;
+        if (rc.loaded && nf != rc.rfails) {
+            rc.rfails = nf;
+            arch::rec_put(rc);
+        }
+        recover_fails = nf;
+    }
     const bool waits = g_need_recover && recover_fails <= RECOVER_WAIT;
 #ifdef BHIST_TEST
     if (g_test_after_recover) g_test_after_recover();
 #endif
+    if (g_need_recover || recover_fails == 0)
+        call([] {
+            if (g_worker) g_worker->grace_count();   // (the count kept now: a start before the next write would lose it)
+        });
     rot::Result r = waits ? rot::Result{} : rot::pass(ro, dir, p);
     if (g_need_recover) {
         std::lock_guard<std::mutex> lk(SH().mu);
@@ -4083,11 +4147,12 @@ namespace {
 bool day_files_now(const std::string& day, const std::string& store, std::vector<arch::FileInfo>* out, int* code, std::string* err) {
     out->clear();
     bool complete = true;
+    const std::string rec_store = arch::rec_copy().store;   // (round 8: of this store only the recorded parts count)
     for (auto& f : arch::list_files(&complete)) {
         // (a file that can't be read now and was known as a part of this day of this store: the day is not taken
         // without it; one never readable - junk, whatever its name - is no part of any day)
         // (a file never read here failing with a passing error, named for this day: it may be a part - try again)
-        if (!f.ok && ((f.known && f.store == store && f.day == day) || (!f.known && !f.damaged && f.name.compare(0, day.size(), day) == 0))) {
+        if (!f.ok && ((f.known && f.store == store && f.day == day && (f.recorded || rec_store != store)) || (!f.known && !f.damaged && f.name.compare(0, day.size(), day) == 0))) {
             *code = 500;
             *err = "a part of the day can't be read: " + bad_text(f);
             return false;
@@ -4103,6 +4168,13 @@ bool day_files_now(const std::string& day, const std::string& store, std::vector
         *code = 404;
         *err = "no such archive day: " + day + "@" + store;
         return false;
+    }
+    // (round 8, K4: the readers' plan - a segment of the day read once)
+    std::map<std::string, std::set<int64_t>> skip;
+    for (const auto& f : rot::store_files(store)) skip[f.name] = f.skip;
+    for (auto& f : *out) {
+        const auto it = skip.find(f.name);
+        if (it != skip.end()) f.skip = it->second;
     }
     return true;
 }
@@ -4256,7 +4328,10 @@ std::string arch_list_message() {
         const bool ours = f.ok && f.store == SH().store;
         o << "],\"open\":" << (ours && static_cast<uint64_t>(f.seq) == newest_ours ? "true" : "false") << ",\"ours\":" << (ours ? "true" : "false")
           << ",\"ok\":" << (f.ok ? "true" : "false") << ",\"err\":\"" << json_escape(file_err_text(f)) << "\",\"damaged\":" << (f.damaged ? "true" : "false") << (f.newer ? ",\"newer\":true" : "")
-          << (f.copy_of.empty() ? std::string() : ",\"copy_of\":\"" + json_escape(f.copy_of) + "\"") << "}";
+          << (f.copy_of.empty() ? std::string() : ",\"copy_of\":\"" + json_escape(f.copy_of) + "\"") << (f.copy_diff ? ",\"copy_diff\":true" : "")
+          << (f.hand ? ",\"hand\":true" : "") << (f.recorded ? ",\"recorded\":true" : "")
+          << (f.replaced ? ",\"replaced\":" + std::to_string(f.lost.size()) : std::string()) << (f.bad_blocks ? ",\"bad_blocks\":" + std::to_string(f.bad_blocks) : std::string())
+          << "}";
         first = false;
     }
     // the days, newest first (a day's files: part 1 first)
@@ -4507,8 +4582,16 @@ std::string status_message() {
     // protocol 3
     {
         int64_t ab = 0, ao = 0, an = 0;
+        // (round 8: the folder's bytes by kind - limited + by hand + copies + other stores' + unreadable = the folder)
+        int64_t lim_b = 0, hand_b = 0, copy_b = 0, other_b = 0, bad_b = 0;
+        int lim_n = 0, hand_n = 0, copy_n = 0, other_n = 0, bad_n = 0;
         for (const auto& f : S.files) {
             ab += f.bytes;
+            if (!f.ok) bad_b += f.bytes, bad_n++;
+            else if (!f.copy_of.empty()) copy_b += f.bytes, copy_n++;
+            else if (f.store != S.store) other_b += f.bytes, other_n++;
+            else if (!f.recorded) hand_b += f.bytes, hand_n++;   // (round 8: this store's, not recorded - outside the limits)
+            else lim_b += f.bytes, lim_n++;
             if (f.ok && f.store == S.store) {
                 if (f.recs + f.secs + f.mins > 0) ao = ao ? std::min(ao, f.t0) : f.t0;
                 an = std::max(an, f.t1);
@@ -4529,7 +4612,10 @@ std::string status_message() {
         if (nbad > 1) bad_err += " (and " + std::to_string(nbad - 1) + " more)";
         const std::string arch_err = S.arch_err.empty() ? bad_err : S.arch_err;
         o << ",\"v\":3,\"arch\":{\"mb\":" << num(g_arch_mb.load(), 0) << ",\"days\":" << g_arch_days.load() << ",\"bytes\":" << ab
-          << ",\"files\":" << S.files.size() << ",\"oldest\":" << ao << ",\"newest\":" << an << ",\"ver\":" << S.arch_ver << ",\"busy\":\""
+          << ",\"files\":" << S.files.size() << ",\"limited\":{\"bytes\":" << lim_b << ",\"files\":" << lim_n << "},\"hand\":{\"bytes\":" << hand_b
+          << ",\"files\":" << hand_n << "},\"copies\":{\"bytes\":" << copy_b << ",\"files\":" << copy_n << "},\"other\":{\"bytes\":" << other_b
+          << ",\"files\":" << other_n << "},\"unreadable\":{\"bytes\":" << bad_b << ",\"files\":" << bad_n << "}"
+          << ",\"oldest\":" << ao << ",\"newest\":" << an << ",\"ver\":" << S.arch_ver << ",\"busy\":\""
           << S.arch_busy << "\",\"pct\":" << num(S.arch_pct, 0) << ",\"grace\":" << gr << ",\"err\":\"" << json_escape(arch_err) << "\",\"bad\":[" << bad_json << "]"
           << ",\"notice\":\"" << json_escape(S.arch_notice)
           << "\",\"last\":{\"id\":" << S.last.id << ",\"cmd\":\"" << json_escape(S.last.cmd) << "\",\"ok\":" << (S.last.ok ? "true" : "false")

@@ -1061,6 +1061,7 @@ bool File::blocks(int tbl, int64_t track, int64_t lo, int64_t hi, std::vector<Bl
         Block b;
         b.id = sqlite3_column_int64(st, 0);
         b.seg = sqlite3_column_int64(st, 1);
+        if (skip_.count(b.seg)) continue;   // (round 8, K4: another file's copy of the segment is read, or none)
         b.track = sqlite3_column_int64(st, 2);
         b.t0 = sqlite3_column_int64(st, 3);
         b.t1 = sqlite3_column_int64(st, 4);
@@ -1169,6 +1170,31 @@ bool File::info(FileInfo* fi) {
     }
     if (st) sqlite3_finalize(st);
     st = nullptr;
+    // (round 8: its segments - the record's check, the readers' plan)
+    fi->segs.clear();
+    if (ok) {
+        int rc = SQLITE_ERROR;
+        if (sqlite3_prepare_v2(db_, "SELECT seg, k0, k1, leg, t0, t1, recs, secs, mins FROM segs ORDER BY seg", -1, &st, nullptr) == SQLITE_OK)
+            while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
+                SegInfo g;
+                g.seg = sqlite3_column_int64(st, 0);
+                g.k0 = sqlite3_column_int64(st, 1);
+                g.k1 = sqlite3_column_int64(st, 2);
+                g.leg = sqlite3_column_int64(st, 3);
+                g.t0 = sqlite3_column_int64(st, 4);
+                g.t1 = sqlite3_column_int64(st, 5);
+                g.recs = sqlite3_column_int64(st, 6);
+                g.secs = sqlite3_column_int64(st, 7);
+                g.mins = sqlite3_column_int64(st, 8);
+                fi->segs.push_back(g);
+            }
+        if (rc != SQLITE_DONE) {
+            ok = false;
+            rc_ = sqlite3_extended_errcode(db_);
+        }
+        if (st) sqlite3_finalize(st);
+        st = nullptr;
+    }
     fi->tracks.clear();
     const auto trk = tracks();
     if (ok && sqlite3_prepare_v2(db_, "SELECT track, tbl, SUM(n) FROM blocks WHERE tbl IN (1, 2) GROUP BY track, tbl", -1, &st, nullptr) != SQLITE_OK) {
@@ -1263,8 +1289,16 @@ std::map<std::string, Damage> lf_suspect;   // name -> a block of it did not dec
 std::map<std::string, int64_t> lf_fail_since;   // name -> the pass a passing error was first met in
 std::map<std::string, FileInfo> lf_known;        // name -> the file when last readable
 bool lf_known_dirty = false;
+Record lf_rec;                                    // (round 8: the record - ID)
+bool lf_rec_dirty = false;
+struct Bad {
+    int64_t bytes = 0, mtime = 0, ident = 0;
+    std::map<int64_t, int> ids;   // block -> how often it did not decode (listed from the second time: once may be a read
+                                  // that went wrong - as round 5's two strikes)
+};
+std::map<std::string, Bad> lf_bad;                // name -> blocks that did not decode (D1: partly damaged)
 std::atomic<int64_t> lf_passes{0};
-bool file_ident(const std::string& path, int64_t* bytes, int64_t* mtime, int64_t* ident) {
+bool file_ident(const std::string& path, int64_t* bytes, int64_t* mtime, int64_t* ident, int64_t* ino = nullptr) {
     std::error_code ec;
     *bytes = static_cast<int64_t>(std::filesystem::file_size(path, ec));
     if (ec) return false;
@@ -1272,9 +1306,11 @@ bool file_ident(const std::string& path, int64_t* bytes, int64_t* mtime, int64_t
     if (ec) return false;
     *mtime = static_cast<int64_t>(mt.time_since_epoch().count());
     *ident = 0;
+    if (ino) *ino = 0;
 #ifndef _WIN32
     struct stat sb;
     if (::stat(path.c_str(), &sb) != 0) return false;
+    if (ino) *ino = static_cast<int64_t>(sb.st_ino);
     *ident = static_cast<int64_t>(sb.st_ino) * 1000003 ^ (static_cast<int64_t>(sb.st_ctime) * 1000000000 + static_cast<int64_t>(
 #ifdef __APPLE__
                                                                                     sb.st_ctimespec.tv_nsec
@@ -1304,6 +1340,7 @@ bool permanent_rc(int rc) {
 }
 bool note_read_failure(const std::string& name, int rc, const std::string& why) {
     if (!permanent_rc(rc)) return false;
+    if (rc == RC_DECODE) return false;   // (round 8, D1: one bad block costs one block - note_bad_block)
     const std::string n = std::filesystem::path(name).filename().string();
     Damage d;
     if (!file_ident(dir_path() + "/" + n, &d.bytes, &d.mtime, &d.ident)) return false;
@@ -1323,6 +1360,17 @@ bool note_read_failure(const std::string& name, int rc, const std::string& why) 
     lf_cache.erase(dir_path() + "/" + n);
     return true;
 }
+void note_bad_block(const std::string& name, int64_t block_id) {
+    const std::string n = std::filesystem::path(name).filename().string();
+    Bad d;
+    if (!file_ident(dir_path() + "/" + n, &d.bytes, &d.mtime, &d.ident)) return;
+    std::lock_guard<std::mutex> lk(lf_mu);
+    auto& b = lf_bad[n];
+    if (b.bytes != d.bytes || b.mtime != d.mtime || b.ident != d.ident) {
+        b = d;   // (the file changed since: counted again)
+    }
+    b.ids[block_id]++;
+}
 void pass_started() {
     lf_passes++;
     std::lock_guard<std::mutex> lk(lf_mu);
@@ -1336,6 +1384,111 @@ void listing_reset() {
     lf_fail_since.clear();
     lf_known.clear();
     lf_known_dirty = false;
+    lf_rec = Record();
+    lf_rec_dirty = false;
+    lf_bad.clear();
+}
+
+// ---- the record (round 8, ID) ----
+std::string rec_to_text(const Record& r) {
+    std::string o = "store\t" + r.store + "\nnewest\t" + std::to_string(r.newest) + "\nrfails\t" + std::to_string(r.rfails) + "\n";
+    for (const auto& [seq, f] : r.files) {
+        o += "f\t" + std::to_string(seq) + "\t" + f.name + "\t" + std::to_string(f.ino) + "\t";
+        bool first = true;
+        for (const auto& g : f.segs) {
+            o += (first ? "" : ",") + std::to_string(g.seg) + ":" + std::to_string(g.k0) + ":" + std::to_string(g.k1) + ":" + std::to_string(g.leg) + ":" +
+                 std::to_string(g.t0) + ":" + std::to_string(g.t1);
+            first = false;
+        }
+        o += "\n";
+    }
+    return o;
+}
+void rec_load(const std::string& store, const std::string& text) {
+    Record r;
+    size_t p = 0;
+    while (p < text.size()) {
+        const size_t e = text.find('\n', p);
+        const std::string line = text.substr(p, e == std::string::npos ? std::string::npos : e - p);
+        p = e == std::string::npos ? text.size() : e + 1;
+        std::vector<std::string> f;
+        size_t q = 0;
+        while (true) {
+            const size_t t = line.find('\t', q);
+            f.push_back(line.substr(q, t == std::string::npos ? std::string::npos : t - q));
+            if (t == std::string::npos) break;
+            q = t + 1;
+        }
+        if (f.size() == 2 && f[0] == "store") r.store = f[1];
+        else if (f.size() == 2 && f[0] == "newest") r.newest = std::atoll(f[1].c_str());
+        else if (f.size() == 2 && f[0] == "rfails") r.rfails = std::atoi(f[1].c_str());
+        else if (f.size() == 5 && f[0] == "f" && !valid_name(f[2]).empty()) {
+            RecFile rf;
+            rf.name = f[2];
+            rf.ino = std::atoll(f[3].c_str());
+            size_t a = 0;
+            while (a < f[4].size()) {
+                const size_t c = f[4].find(',', a);
+                const std::string one = f[4].substr(a, c == std::string::npos ? std::string::npos : c - a);
+                a = c == std::string::npos ? f[4].size() : c + 1;
+                RecSeg g;
+                long long v[6] = {0, 0, 0, 0, 0, 0};
+                if (std::sscanf(one.c_str(), "%lld:%lld:%lld:%lld:%lld:%lld", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]) == 6) {
+                    g.seg = v[0], g.k0 = v[1], g.k1 = v[2], g.leg = v[3], g.t0 = v[4], g.t1 = v[5];
+                    rf.segs.push_back(g);
+                }
+            }
+            r.files[std::atoll(f[1].c_str())] = std::move(rf);
+        }
+    }
+    std::lock_guard<std::mutex> lk(lf_mu);
+    lf_rec = Record();
+    lf_rec_dirty = false;
+    if (!store.empty() && r.store == store) {
+        lf_rec = std::move(r);
+        lf_rec.loaded = true;
+    }
+}
+int64_t file_ino(const std::string& path, bool* ok) {
+    int64_t b = 0, m = 0, i = 0, ino = 0;
+    const bool r = file_ident(path, &b, &m, &i, &ino);
+    if (ok) *ok = r;
+    return r ? ino : 0;
+}
+Record rec_copy() {
+    std::lock_guard<std::mutex> lk(lf_mu);
+    return lf_rec;
+}
+void rec_put(const Record& r, bool dirty) {
+    std::lock_guard<std::mutex> lk(lf_mu);
+    lf_rec = r;
+    lf_rec.loaded = true;
+    if (dirty) lf_rec_dirty = true;
+}
+std::string rec_text(bool* dirty) {
+    std::lock_guard<std::mutex> lk(lf_mu);
+    if (dirty) {
+        *dirty = lf_rec_dirty && lf_rec.loaded;
+        lf_rec_dirty = false;
+    }
+    return rec_to_text(lf_rec);
+}
+Record rec_with(const Record& base, int64_t seq, const std::string& name, int64_t ino, const RecSeg& sg, bool newest) {
+    Record r = base;
+    auto& f = r.files[seq];
+    if (f.name != name) f = RecFile();
+    f.name = name;
+    f.ino = ino;
+    bool has = false;
+    for (const auto& g : f.segs) has |= g.seg == sg.seg;
+    if (!has) f.segs.push_back(sg);
+    if (newest) r.newest = seq;
+    return r;
+}
+void rec_add(int64_t seq, const std::string& name, int64_t ino, const RecSeg& sg, bool newest) {
+    std::lock_guard<std::mutex> lk(lf_mu);
+    lf_rec = rec_with(lf_rec, seq, name, ino, sg, newest);
+    lf_rec.loaded = true;
 }
 void known_load(const std::string& text) {
     std::lock_guard<std::mutex> lk(lf_mu);
@@ -1446,9 +1599,9 @@ std::vector<FileInfo> list_files(bool* complete) {
             continue;
         }
         if (!reg) continue;
-        int64_t bytes = 0, mtime = 0, ident = 0;
+        int64_t bytes = 0, mtime = 0, ident = 0, ino = 0;
         const std::string key = it->path().string();
-        if (!file_ident(key, &bytes, &mtime, &ident)) {
+        if (!file_ident(key, &bytes, &mtime, &ident, &ino)) {
             failed(fi, SQLITE_IOERR, "cannot read its size or time");
             continue;
         }
@@ -1461,6 +1614,7 @@ std::vector<FileInfo> list_files(bool* complete) {
         fi.bytes = bytes;
         fi.mtime = mtime;
         fi.ident = ident;
+        fi.ino = ino;
         auto dm = lf_damaged.find(name);
         if (dm != lf_damaged.end() && (dm->second.bytes != bytes || dm->second.mtime != mtime || dm->second.ident != ident)) {
             lf_damaged.erase(dm);   // (changed since: read again)
@@ -1507,42 +1661,128 @@ std::vector<FileInfo> list_files(bool* complete) {
         }
         for (auto it2 = lf_fail_since.begin(); it2 != lf_fail_since.end();) it2 = names_now.count(it2->first) ? std::next(it2) : lf_fail_since.erase(it2);
         for (auto it2 = lf_damaged.begin(); it2 != lf_damaged.end();) it2 = names_now.count(it2->first) ? std::next(it2) : lf_damaged.erase(it2);
+        for (auto it2 = lf_bad.begin(); it2 != lf_bad.end();) it2 = names_now.count(it2->first) ? std::next(it2) : lf_bad.erase(it2);
+    }
+    // (D1: the blocks of a readable file that did not decode, while the file is unchanged)
+    for (auto& f : out) {
+        if (!f.ok) continue;
+        const auto b = lf_bad.find(f.name);
+        if (b == lf_bad.end()) continue;
+        if (b->second.bytes == f.bytes && b->second.mtime == f.mtime && b->second.ident == f.ident) {
+            for (const auto& [id, n] : b->second.ids) f.bad_blocks += n >= 2;
+        }
+        else lf_bad.erase(b);
     }
     std::sort(out.begin(), out.end(), [](const FileInfo& a, const FileInfo& b) { return a.seq != b.seq ? a.seq < b.seq : a.name < b.name; });
-    // copies (round 7): readable files of one store with one seq are copies of one file (a spare copy the user made, a
-    // backup put back beside the file) - one is the file, the others are listed as copies of it and are no part of the
-    // store's recording: no reader reads them, no limit counts them, nothing rewrites or deletes them
-    {
-        auto own_name = [](const FileInfo& f) {   // (a name this program gives: <day>.bha or <day>_<n>.bha)
-            const std::string& n = f.name;
-            const std::string ext = EXT;
-            if (f.day.empty() || n.compare(0, f.day.size(), f.day) != 0) return false;
-            const std::string rest = n.substr(f.day.size());
-            if (rest == ext) return true;
-            if (rest.size() < 2 + ext.size() || rest[0] != '_' || rest.compare(rest.size() - ext.size(), ext.size(), ext) != 0) return false;
-            const std::string num = rest.substr(1, rest.size() - 1 - ext.size());
-            return num.find_first_not_of("0123456789") == std::string::npos;
-        };
-        std::map<std::pair<std::string, int64_t>, std::vector<size_t>> sets;
-        for (size_t i = 0; i < out.size(); i++)
-            if (out[i].ok && !out[i].store.empty()) sets[{out[i].store, out[i].seq}].push_back(i);
-        for (auto& [key, ix] : sets) {
-            if (ix.size() < 2) continue;
-            size_t keep = ix[0];   // (out is in name order within a seq)
-            for (size_t i : ix)
-                if (own_name(out[i])) {
-                    keep = i;
+    // round 8 (ID): the record decides - which file is the recording's (the name it gave and the file's identity), what a
+    // recorded file lost (K5), what another file of this store is: a copy (every segment in a readable recorded file) or
+    // kept by hand (segments the recorded files lack: read, outside the limits). Never the form of a name, name order or
+    // what happens to be readable now
+    if (lf_rec.loaded && !lf_rec.store.empty()) {
+        const std::string sid = lf_rec.store;
+        auto same = [](const RecSeg& r, const SegInfo& g) { return r.seg == g.seg && r.k0 == g.k0 && r.k1 == g.k1 && r.leg == g.leg; };
+        auto key = [](int64_t leg, int64_t k0, int64_t k1) { return std::make_tuple(leg, leg > 0 ? int64_t{0} : k0, leg > 0 ? int64_t{0} : k1); };
+        std::map<std::string, size_t> by_name;
+        for (size_t i = 0; i < out.size(); i++) by_name[out[i].name] = i;
+        for (auto it = lf_rec.files.begin(); it != lf_rec.files.end();) {
+            const int64_t seq = it->first;
+            RecFile& rf = it->second;
+            const auto bn = by_name.find(rf.name);
+            if (bn == by_name.end()) {
+                // (gone from the folder - deleted by the limits, Delete, by hand, or renamed: forgotten - a complete listing)
+                if (!ec) {
+                    if (lf_rec.newest == seq) lf_rec.newest = 0;
+                    it = lf_rec.files.erase(it);
+                    lf_rec_dirty = true;
+                    continue;
+                }
+                ++it;
+                continue;
+            }
+            FileInfo& f = out[bn->second];
+            if (!f.ok) {
+                if (f.known && f.store == sid && f.seq == seq) f.recorded = true;   // (not readable now: still the recorded file)
+                ++it;
+                continue;
+            }
+            if (f.store != sid || f.seq != seq) {
+                // (another file under its name - the name used again after the part was deleted, a file put there: the
+                // recorded part is not in the folder - forgotten)
+                if (lf_rec.newest == seq) lf_rec.newest = 0;
+                it = lf_rec.files.erase(it);
+                lf_rec_dirty = true;
+                continue;
+            }
+            f.recorded = true;
+            if (rf.ino != f.ino) {
+                // (another file in its place - copied over, put back: from now on this identity; a new part next - K5)
+                if (lf_rec.newest == seq) lf_rec.newest = 0;
+                rf.ino = f.ino;
+                lf_rec_dirty = true;
+            }
+            for (const auto& r : rf.segs) {
+                bool has = false;
+                for (const auto& g : f.segs) has = has || same(r, g);
+                if (!has) {
+                    SegInfo l;
+                    l.seg = r.seg, l.k0 = r.k0, l.k1 = r.k1, l.leg = r.leg, l.t0 = r.t0, l.t1 = r.t1;
+                    f.lost.push_back(l);
+                }
+            }
+            if (!f.lost.empty()) {
+                f.replaced = true;
+                if (lf_rec.newest == seq) {
+                    lf_rec.newest = 0;
+                    lf_rec_dirty = true;
+                }
+            }
+            ++it;
+        }
+        // the segments the readable recorded files hold as the record names them: chunks -> (file, its counts)
+        std::map<std::tuple<int64_t, int64_t, int64_t>, std::pair<std::string, SegInfo>> rk;
+        for (const auto& f : out) {
+            if (!f.ok || !f.recorded) continue;
+            const auto rf = lf_rec.files.find(f.seq);
+            if (rf == lf_rec.files.end()) continue;
+            for (const auto& g : f.segs)
+                for (const auto& r : rf->second.segs)
+                    if (same(r, g)) rk.emplace(key(g.leg, g.k0, g.k1), std::make_pair(f.name, g));
+        }
+        for (auto& f : out) {
+            if (!f.ok || f.recorded || f.store != sid || f.segs.empty()) continue;
+            bool all = true, diff = false;
+            std::string of;
+            for (const auto& g : f.segs) {
+                const auto r = rk.find(key(g.leg, g.k0, g.k1));
+                if (r == rk.end()) {
+                    all = false;
                     break;
                 }
-            for (size_t i : ix) {
-                if (i == keep) continue;
-                out[i].copy_of = out[keep].name;
-                out[i].store.clear();   // (as another store's file: no reader, no limit, no recovery)
-                if (lf_known.erase(out[i].name)) lf_known_dirty = true;
+                if (of.empty()) of = r->second.first;
+                const SegInfo& q = r->second.second;
+                if (q.recs != g.recs || q.secs != g.secs || q.mins != g.mins || q.t0 != g.t0 || q.t1 != g.t1) diff = true;
+            }
+            if (all) {
+                f.copy_of = of;
+                f.copy_diff = diff;
+                f.store.clear();   // (as another store's file: no reader, no limit, no recovery)
+                if (lf_known.erase(f.name)) lf_known_dirty = true;
+            } else {
+                f.hand = true;
             }
         }
     }
     return out;
+}
+
+bool program_name(const std::string& n, const std::string& day) {
+    const std::string ext = EXT;
+    if (day.empty() || n.compare(0, day.size(), day) != 0) return false;
+    const std::string rest = n.substr(day.size());
+    if (rest == ext) return true;
+    if (rest.size() < 2 + ext.size() || rest[0] != '_' || rest.compare(rest.size() - ext.size(), ext.size(), ext) != 0) return false;
+    const std::string num = rest.substr(1, rest.size() - 1 - ext.size());
+    return !num.empty() && num.find_first_not_of("0123456789") == std::string::npos;
 }
 
 }  // namespace arch
