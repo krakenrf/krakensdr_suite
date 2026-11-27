@@ -142,7 +142,7 @@ std::vector<arch::FileInfo> store_files(const std::string& store, std::vector<ar
                                         bool* passing = nullptr, const State* st = nullptr);
 // (round 8: the record made for a store without one - the migration - from its files: every committed segment of the
 // file of each seq; called by recover() and pass())
-void rec_ensure(const State& st);
+void rec_ensure(const State& st, std::string* notice = nullptr);
 // delete the unit's rows from the store, its chunks, move k_done / leg_step
 // (and seq_next past seq_used) - one transaction
 bool drop_unit(sqlite3* db, const Unit& u, int64_t seq_used, std::string* err);
@@ -191,6 +191,7 @@ struct Params {
 };
 struct Result {
     int archived = 0, deleted = 0, files_deleted = 0;   // units archived / deleted, archive files deleted
+    int parts_forgotten = 0;    // (round 9) parts missing from the folder the limits reached: forgotten (nothing freed)
     bool only_protected = false, held = false;         // (held: unused since round 5 - within the grace the limits applied before are in force)
     bool lost = false;          // something was deleted (trimmed moves)
     bool arch_failed = false;   // an archive write failed (the caller counts the passes in a row)

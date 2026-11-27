@@ -148,6 +148,8 @@ struct FileInfo {
     int64_t ino = 0;            // (POSIX: the inode - the record's identity of a file; 0 where there is none)
     std::vector<SegInfo> segs;  // its segments
     std::set<int64_t> skip;     // (rot::store_files: segments a reader does not read - another file's are read, or none)
+    bool missing = false;       // (round 9) a part the record names that is not in the folder: listed, in its day, 0 bytes,
+                                // ok false - still part of the recording (the limits forget it when they reach it)
     bool known = false;         // it was readable (this run, or before - the store's meta arch_known): store, day,
                                 // seq, t0, t1 are as then (a reader of a span it overlaps says so; one never read
                                 // here: damage SQLite found - junk - is needed by no span; a passing error, also a
@@ -172,6 +174,7 @@ struct RecFile {
     std::string name;
     int64_t ino = 0;
     std::vector<RecSeg> segs;
+    std::string day;   // (round 9: its day label - a part missing from the folder is listed in its day)
 };
 struct Record {
     std::string store;          // the store it belongs to ("" with loaded false: none yet)
@@ -192,8 +195,11 @@ void rec_put(const Record& r, bool dirty = true);
 // the text to keep when it changed since the last call (dirty)
 std::string rec_text(bool* dirty);
 // the record with one segment added to part seq (made when new) - the drop's transaction writes it, then rec_add
-Record rec_with(const Record& base, int64_t seq, const std::string& name, int64_t ino, const RecSeg& s, bool newest);
-void rec_add(int64_t seq, const std::string& name, int64_t ino, const RecSeg& s, bool newest);
+Record rec_with(const Record& base, int64_t seq, const std::string& name, int64_t ino, const RecSeg& s, bool newest, const std::string& day = "");
+void rec_add(int64_t seq, const std::string& name, int64_t ino, const RecSeg& s, bool newest, const std::string& day = "");
+// (round 9) the part of that name forgotten - only when the program removed it (the limits, the disk rule, Delete, a
+// part it made empty) or the limits reached it while it was missing; true: there was one
+bool rec_forget(const std::string& name);
 // the day label of an epoch second (UTC)
 std::string day_of(int64_t s);
 std::string dir_path();         // DIR under the working directory (created)

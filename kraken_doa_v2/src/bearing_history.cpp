@@ -713,7 +713,8 @@ using SK = std::pair<int64_t, int64_t>;   // (track, epoch s / minute start s)
 // ---- the archives as the readers see them --------------------------------------
 constexpr uint32_t TRAILER_MAGIC = 0x33544852;   // the protocol-3 trailer of a histogram ("RHT3")
 
-bool day_files_now(const std::string& day, const std::string& store, std::vector<arch::FileInfo>* out, int* code, std::string* err);
+bool day_files_now(const std::string& day, const std::string& store, std::vector<arch::FileInfo>* out, int* code, std::string* err,
+                   std::vector<std::string>* missing = nullptr);
 // the archive list into the status (after a rotation, a deletion, every pass, at the start,
 // a page's BRG_ARCH_LIST): the folder rescanned - a file put there, removed or replaced
 // by hand is in it as the retention sees it; arch.ver moves only when the set changed
@@ -756,6 +757,7 @@ std::vector<arch::FileInfo> our_files() {
 // a listed file's err: what can't be read and what to do (round 5)
 std::string file_err_text(const arch::FileInfo& f) {
     // (round 8: what the record says the file is)
+    if (f.missing) return "missing from the folder: put it back - it is still part of the recording";   // (round 9)
     if (!f.copy_of.empty())
         return f.copy_diff ? "a copy of " + f.copy_of + " from before it changed: not counted" : "a copy of " + f.copy_of + ": not counted";
     if (f.hand) return "holds recordings the recording's own files lack: kept, read - outside the limits";
@@ -769,6 +771,7 @@ std::string file_err_text(const arch::FileInfo& f) {
     return f.damaged ? "cannot be read (" + f.err + "): delete or replace it" : "could not be read now (" + f.err + "): try again";
 }
 std::string bad_text(const arch::FileInfo& f) {
+    if (f.missing) return "the archive " + f.name + " is missing from the folder: put it back - it is still part of the recording";   // (round 9)
     if (f.newer) return "the archive " + f.name + " was written by a newer version of this program (" + f.err + "): kept, not read";
     return f.damaged ? "the archive " + f.name + " cannot be read (" + f.err + "): delete or replace it"
                      : "the archive " + f.name + " could not be read now (" + f.err + "): try again";
@@ -4144,11 +4147,26 @@ namespace {
 // a day's files NOW (a fresh listing; seq order = the parts' recording order): false with
 // *code 404 (none) or 500 (a file named for that day can't be read - it may be a part:
 // the day is not taken without it) and *err
-bool day_files_now(const std::string& day, const std::string& store, std::vector<arch::FileInfo>* out, int* code, std::string* err) {
+bool day_files_now(const std::string& day, const std::string& store, std::vector<arch::FileInfo>* out, int* code, std::string* err,
+                   std::vector<std::string>* missing) {
     out->clear();
     bool complete = true;
     const std::string rec_store = arch::rec_copy().store;   // (round 8: of this store only the recorded parts count)
+    // (round 9: a part of the day missing from the folder whose segments another file holds - a renamed part, a copy -
+    // is no reason to refuse the day: they are read from there; one whose segments no file holds is)
+    std::set<std::string> unprovided;
+    {
+        std::vector<arch::FileInfo> miss;
+        rot::store_files(store, &miss);
+        for (const auto& m : miss)
+            if (m.missing) unprovided.insert(m.name);
+    }
     for (auto& f : arch::list_files(&complete)) {
+        if (f.missing && missing && f.store == store && f.day == day) {   // (round 9: a Delete of the day forgets it)
+            missing->push_back(f.name);
+            continue;
+        }
+        if (f.missing && !unprovided.count(f.name)) continue;
         // (a file that can't be read now and was known as a part of this day of this store: the day is not taken
         // without it; one never readable - junk, whatever its name - is no part of any day)
         // (a file never read here failing with a passing error, named for this day: it may be a part - try again)
@@ -4164,7 +4182,7 @@ bool day_files_now(const std::string& day, const std::string& store, std::vector
         *err = "the archive folder could not be listed now: try again";
         return false;
     }
-    if (out->empty()) {
+    if (out->empty() && !(missing && !missing->empty())) {
         *code = 404;
         *err = "no such archive day: " + day + "@" + store;
         return false;
@@ -4289,7 +4307,7 @@ std::string arch_list_message() {
     std::map<std::string, size_t> day_ix;
     std::map<std::string, std::pair<int, int>> part_of;   // name -> (part, parts)
     for (const auto& f : SH().files) {   // (seq order)
-        if (!f.ok || f.store.empty()) continue;
+        if ((!f.ok && !f.missing) || f.store.empty()) continue;   // (round 9: a missing part is in its day, 0 bytes)
         const std::string ref = f.day + "@" + f.store;
         auto it = day_ix.find(ref);
         if (it == day_ix.end()) {
@@ -4329,7 +4347,7 @@ std::string arch_list_message() {
         o << "],\"open\":" << (ours && static_cast<uint64_t>(f.seq) == newest_ours ? "true" : "false") << ",\"ours\":" << (ours ? "true" : "false")
           << ",\"ok\":" << (f.ok ? "true" : "false") << ",\"err\":\"" << json_escape(file_err_text(f)) << "\",\"damaged\":" << (f.damaged ? "true" : "false") << (f.newer ? ",\"newer\":true" : "")
           << (f.copy_of.empty() ? std::string() : ",\"copy_of\":\"" + json_escape(f.copy_of) + "\"") << (f.copy_diff ? ",\"copy_diff\":true" : "")
-          << (f.hand ? ",\"hand\":true" : "") << (f.recorded ? ",\"recorded\":true" : "")
+          << (f.hand ? ",\"hand\":true" : "") << (f.recorded ? ",\"recorded\":true" : "") << (f.missing ? ",\"missing\":true" : "")
           << (f.replaced ? ",\"replaced\":" + std::to_string(f.lost.size()) : std::string()) << (f.bad_blocks ? ",\"bad_blocks\":" + std::to_string(f.bad_blocks) : std::string())
           << "}";
         first = false;
@@ -4366,7 +4384,8 @@ void arch_command(const std::string& cmd) {
                 std::vector<arch::FileInfo> files;
                 int code = 0;
                 std::string e;
-                if (!day_files_now(dd, ds, &files, &code, &e)) return set_last("BRG_ARCH_DELETE", false, e + " (nothing deleted)");
+                std::vector<std::string> gone;   // (round 9: its parts missing from the folder - forgotten with the rest)
+                if (!day_files_now(dd, ds, &files, &code, &e, &gone)) return set_last("BRG_ARCH_DELETE", false, e + " (nothing deleted)");
                 std::error_code ec;
                 for (const auto& f : files)
                     if (!std::filesystem::exists(arch::dir_path() + "/" + f.name, ec))
@@ -4383,8 +4402,12 @@ void arch_command(const std::string& cmd) {
                         fail = "cannot delete " + f.name + ": " + ec.message();
                         break;
                     }
+                    arch::rec_forget(f.name);
                     n++;
                 }
+                if (fail.empty())
+                    for (const auto& g : gone)
+                        if (arch::rec_forget(g)) n++;
                 if (n) {
                     std::cout << "Bearing history: archive day " << ref << " deleted (" << n << " file(s), from a page)" << std::endl;
                     on_worker([] { if (g_worker) g_worker->set_lost(); });
@@ -4408,8 +4431,22 @@ void arch_command(const std::string& cmd) {
         arch_post([name] {
             const std::string path = arch_path(name);
             std::error_code ec;
-            if (path.empty() || !std::filesystem::exists(path, ec)) return set_last("BRG_ARCH_DELETE", false, "no such archive: " + name);
+            if (path.empty() || !std::filesystem::exists(path, ec)) {
+                // (round 9: a recorded part missing from the folder - Delete forgets it)
+                bool missing = false;
+                for (const auto& f : arch::list_files())
+                    if (f.name == name && f.missing) missing = true;
+                if (missing && arch::rec_forget(name)) {
+                    std::cout << "Bearing history: archive " << name << " (missing from the folder) forgotten (from a page)" << std::endl;
+                    on_worker([] { if (g_worker) g_worker->set_lost(); });
+                    publish_files();
+                    g_arch_changed = true;
+                    return set_last("BRG_ARCH_DELETE", true, name + " (missing from the folder) forgotten");
+                }
+                return set_last("BRG_ARCH_DELETE", false, "no such archive: " + name);
+            }
             if (!std::filesystem::remove(path, ec)) return set_last("BRG_ARCH_DELETE", false, "cannot delete " + name + ": " + ec.message());
+            arch::rec_forget(name);
             std::cout << "Bearing history: archive " << name << " deleted (from a page)" << std::endl;
             on_worker([] { if (g_worker) g_worker->set_lost(); });
             publish_files();
@@ -4520,7 +4557,7 @@ void delete_history(int vfo) {
             }();
             af.close();
             std::error_code ec;
-            if (empty) std::filesystem::remove(arch::dir_path() + "/" + fi.name, ec);
+            if (empty && std::filesystem::remove(arch::dir_path() + "/" + fi.name, ec)) arch::rec_forget(fi.name);
         }
         publish_files();
         g_arch_changed = true;
@@ -4584,8 +4621,13 @@ std::string status_message() {
         int64_t ab = 0, ao = 0, an = 0;
         // (round 8: the folder's bytes by kind - limited + by hand + copies + other stores' + unreadable = the folder)
         int64_t lim_b = 0, hand_b = 0, copy_b = 0, other_b = 0, bad_b = 0;
-        int lim_n = 0, hand_n = 0, copy_n = 0, other_n = 0, bad_n = 0;
+        int lim_n = 0, hand_n = 0, copy_n = 0, other_n = 0, bad_n = 0, miss_n = 0, folder_n = 0;
         for (const auto& f : S.files) {
+            if (f.missing) {   // (round 9: recorded, not in the folder - no bytes, no file of the folder)
+                miss_n++;
+                continue;
+            }
+            folder_n++;
             ab += f.bytes;
             if (!f.ok) bad_b += f.bytes, bad_n++;
             else if (!f.copy_of.empty()) copy_b += f.bytes, copy_n++;
@@ -4605,14 +4647,14 @@ std::string status_message() {
             if (f.ok) continue;
             const std::string t = f.name + " " + file_err_text(f);
             bad_json += std::string(bad_json.empty() ? "" : ",") + "{\"name\":\"" + json_escape(f.name) + "\",\"text\":\"" + json_escape(t) + "\",\"damaged\":" +
-                        (f.damaged ? "true" : "false") + (f.newer ? ",\"newer\":true" : "") + "}";
+                        (f.damaged ? "true" : "false") + (f.newer ? ",\"newer\":true" : "") + (f.missing ? ",\"missing\":true" : "") + "}";
             if (f.damaged && bad_err.empty()) bad_err = t;
             nbad += f.damaged;
         }
         if (nbad > 1) bad_err += " (and " + std::to_string(nbad - 1) + " more)";
         const std::string arch_err = S.arch_err.empty() ? bad_err : S.arch_err;
         o << ",\"v\":3,\"arch\":{\"mb\":" << num(g_arch_mb.load(), 0) << ",\"days\":" << g_arch_days.load() << ",\"bytes\":" << ab
-          << ",\"files\":" << S.files.size() << ",\"limited\":{\"bytes\":" << lim_b << ",\"files\":" << lim_n << "},\"hand\":{\"bytes\":" << hand_b
+          << ",\"files\":" << folder_n << ",\"missing\":{\"files\":" << miss_n << "},\"limited\":{\"bytes\":" << lim_b << ",\"files\":" << lim_n << "},\"hand\":{\"bytes\":" << hand_b
           << ",\"files\":" << hand_n << "},\"copies\":{\"bytes\":" << copy_b << ",\"files\":" << copy_n << "},\"other\":{\"bytes\":" << other_b
           << ",\"files\":" << other_n << "},\"unreadable\":{\"bytes\":" << bad_b << ",\"files\":" << bad_n << "}"
           << ",\"oldest\":" << ao << ",\"newest\":" << an << ",\"ver\":" << S.arch_ver << ",\"busy\":\""

@@ -1400,7 +1400,7 @@ std::string rec_to_text(const Record& r) {
                  std::to_string(g.t0) + ":" + std::to_string(g.t1);
             first = false;
         }
-        o += "\n";
+        o += "\t" + f.day + "\n";
     }
     return o;
 }
@@ -1422,10 +1422,11 @@ void rec_load(const std::string& store, const std::string& text) {
         if (f.size() == 2 && f[0] == "store") r.store = f[1];
         else if (f.size() == 2 && f[0] == "newest") r.newest = std::atoll(f[1].c_str());
         else if (f.size() == 2 && f[0] == "rfails") r.rfails = std::atoi(f[1].c_str());
-        else if (f.size() == 5 && f[0] == "f" && !valid_name(f[2]).empty()) {
+        else if ((f.size() == 5 || f.size() == 6) && f[0] == "f" && !valid_name(f[2]).empty()) {
             RecFile rf;
             rf.name = f[2];
             rf.ino = std::atoll(f[3].c_str());
+            if (f.size() == 6) rf.day = f[5];
             size_t a = 0;
             while (a < f[4].size()) {
                 const size_t c = f[4].find(',', a);
@@ -1473,22 +1474,73 @@ std::string rec_text(bool* dirty) {
     }
     return rec_to_text(lf_rec);
 }
-Record rec_with(const Record& base, int64_t seq, const std::string& name, int64_t ino, const RecSeg& sg, bool newest) {
+Record rec_with(const Record& base, int64_t seq, const std::string& name, int64_t ino, const RecSeg& sg, bool newest, const std::string& day) {
     Record r = base;
     auto& f = r.files[seq];
     if (f.name != name) f = RecFile();
     f.name = name;
     f.ino = ino;
+    if (!day.empty()) f.day = day;
     bool has = false;
     for (const auto& g : f.segs) has |= g.seg == sg.seg;
     if (!has) f.segs.push_back(sg);
     if (newest) r.newest = seq;
     return r;
 }
-void rec_add(int64_t seq, const std::string& name, int64_t ino, const RecSeg& sg, bool newest) {
+void rec_add(int64_t seq, const std::string& name, int64_t ino, const RecSeg& sg, bool newest, const std::string& day) {
     std::lock_guard<std::mutex> lk(lf_mu);
-    lf_rec = rec_with(lf_rec, seq, name, ino, sg, newest);
+    lf_rec = rec_with(lf_rec, seq, name, ino, sg, newest, day);
     lf_rec.loaded = true;
+}
+// (round 9) the journal of what the program forgot - "<store>\t<seq>\t<name>" a line; past 1 MB the file moves to
+// .record_forgotten.old (both read)
+namespace {
+std::string journal_path(const std::string& dir) { return dir + "/.record_forgotten"; }
+void journal_add(const std::vector<std::tuple<std::string, int64_t, std::string>>& v) {
+    if (v.empty()) return;
+    const std::string p = journal_path(dir_path());
+    std::error_code ec;
+    if (std::filesystem::exists(p, ec) && std::filesystem::file_size(p, ec) > (1u << 20)) fs_replace(p, p + ".old");
+    if (FILE* f = std::fopen(p.c_str(), "ab")) {
+        for (const auto& [st, sq, n] : v) std::fprintf(f, "%s\t%lld\t%s\n", st.c_str(), static_cast<long long>(sq), n.c_str());
+        std::fclose(f);
+    }
+}
+std::set<std::tuple<std::string, int64_t, std::string>> journal_read(const std::string& dir) {
+    std::set<std::tuple<std::string, int64_t, std::string>> out;
+    for (const std::string& p : {journal_path(dir) + ".old", journal_path(dir)}) {
+        FILE* f = std::fopen(p.c_str(), "rb");
+        if (!f) continue;
+        char line[512];
+        while (std::fgets(line, sizeof line, f)) {
+            std::string l(line);
+            while (!l.empty() && (l.back() == '\n' || l.back() == '\r')) l.pop_back();
+            const size_t a = l.find('\t'), b = a == std::string::npos ? a : l.find('\t', a + 1);
+            if (b == std::string::npos) continue;
+            out.insert({l.substr(0, a), std::atoll(l.substr(a + 1, b - a - 1).c_str()), l.substr(b + 1)});
+        }
+        std::fclose(f);
+    }
+    return out;
+}
+}  // namespace
+bool rec_forget(const std::string& name) {
+    std::vector<std::tuple<std::string, int64_t, std::string>> gone;
+    {
+        std::lock_guard<std::mutex> lk(lf_mu);
+        for (auto it = lf_rec.files.begin(); it != lf_rec.files.end();) {
+            if (it->second.name == name) {
+                if (lf_rec.newest == it->first) lf_rec.newest = 0;
+                gone.push_back({lf_rec.store, it->first, it->second.name});
+                it = lf_rec.files.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        if (!gone.empty()) lf_rec_dirty = true;
+    }
+    journal_add(gone);
+    return !gone.empty();
 }
 void known_load(const std::string& text) {
     std::lock_guard<std::mutex> lk(lf_mu);
@@ -1635,6 +1687,7 @@ std::vector<FileInfo> list_files(bool* complete) {
             continue;
         }
         if (lf_fail_since.erase(name)) lf_known_dirty = true;
+        fi.known = lf_known.count(name) > 0;   // (round 9: known from before - arch_known's names, for the migration)
         auto& kn = lf_known[name];
         if (kn.seq != fi.seq || kn.store != fi.store || kn.day != fi.day || kn.t0 != fi.t0 || kn.t1 != fi.t1 || kn.k1 != fi.k1 || kn.name.empty()) {
             kn = fi;
@@ -1684,17 +1737,52 @@ std::vector<FileInfo> list_files(bool* complete) {
         auto key = [](int64_t leg, int64_t k0, int64_t k1) { return std::make_tuple(leg, leg > 0 ? int64_t{0} : k0, leg > 0 ? int64_t{0} : k1); };
         std::map<std::string, size_t> by_name;
         for (size_t i = 0; i < out.size(); i++) by_name[out[i].name] = i;
+        std::vector<FileInfo> missing_parts;
+        std::set<std::tuple<std::string, int64_t, std::string>> journal;
+        bool journal_read_ = false;
         for (auto it = lf_rec.files.begin(); it != lf_rec.files.end();) {
             const int64_t seq = it->first;
             RecFile& rf = it->second;
             const auto bn = by_name.find(rf.name);
             if (bn == by_name.end()) {
-                // (gone from the folder - deleted by the limits, Delete, by hand, or renamed: forgotten - a complete listing)
-                if (!ec) {
+                // (round 9: not in the folder - moved away, a drive not mounted yet, a backup tool re-creating files: a
+                // listing proves nothing about the recording. Still recorded: MISSING - listed in its day, 0 bytes; it
+                // is the recorded part again when it comes back; the limits forget it when they reach it)
+                if (!ec && !journal_read_) {
+                    journal = journal_read(dir);
+                    journal_read_ = true;
+                }
+                if (!ec && journal.count({sid, seq, rf.name})) {
+                    // (the program removed it - a store put back from before that knew it: forgotten again)
                     if (lf_rec.newest == seq) lf_rec.newest = 0;
                     it = lf_rec.files.erase(it);
                     lf_rec_dirty = true;
                     continue;
+                }
+                if (!ec) {
+                    FileInfo m;
+                    m.name = rf.name;
+                    m.seq = seq;
+                    m.store = sid;
+                    m.day = rf.day;
+                    m.ok = false;
+                    m.missing = true;
+                    m.recorded = true;
+                    m.known = true;
+                    m.err = "missing from the folder";
+                    bool any = false;
+                    for (const auto& g : rf.segs) {
+                        if (g.leg == 0) m.k1 = std::max(m.k1, g.k1);
+                        m.t0 = any ? std::min(m.t0, g.t0) : g.t0;
+                        m.t1 = any ? std::max(m.t1, g.t1) : g.t1;
+                        any = true;
+                    }
+                    if (m.day.empty() && any) m.day = day_of(m.t0);
+                    missing_parts.push_back(m);
+                    if (lf_rec.newest == seq) {
+                        lf_rec.newest = 0;
+                        lf_rec_dirty = true;
+                    }
                 }
                 ++it;
                 continue;
@@ -1770,6 +1858,10 @@ std::vector<FileInfo> list_files(bool* complete) {
             } else {
                 f.hand = true;
             }
+        }
+        if (!missing_parts.empty()) {
+            out.insert(out.end(), missing_parts.begin(), missing_parts.end());
+            std::stable_sort(out.begin(), out.end(), [](const FileInfo& a, const FileInfo& b) { return a.seq != b.seq ? a.seq < b.seq : a.name < b.name; });
         }
     }
     return out;

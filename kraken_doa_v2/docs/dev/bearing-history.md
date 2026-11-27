@@ -836,11 +836,17 @@ of their own, past which their oldest files are deleted.
     the readers of their span (`missing`) and listed: "replaced: N recorded
     part(s) of it are not in this file - not readable: put the right file
     back if you have it".
-  - Migration (a store from before, no `arch_files`): the record is made at
-    the first recovery / pass from the files there - of each seq the single
-    readable file; of several, the one with the name the program gives (the
-    one place a name's form is used), else the one with the most segments -
-    with every segment that has left the store.
+  - Migration (a store from before, no `arch_files`) - round 9: conservative,
+    never clever. The record is made at the first recovery / pass: of each seq
+    a single readable file is recorded; of several, the one `arch_known` names
+    (the file it was before), if just one - else none; a file of the folder
+    unreadable at that moment: its seq (when known) is recorded for none, and
+    when its seq is not known only files `arch_known` names are recorded. No
+    name's form is used. What is left out is unrecorded - read, never written
+    or deleted automatically: the safe side -, and the status says so once
+    ("the archives' record was made: N part(s) recorded, M file(s) left out
+    (<why>) - they are read, never written or deleted automatically"). No part
+    the migration records is appended to (a new part next).
   - D1 (finding 3) **one bad block costs one block**: a block that does not
     decode is skipped and counted (`note_bad_block`), every other row of the
     file is still read; the answer is flagged ("some of the archive <name>
@@ -869,6 +875,39 @@ of their own, past which their oldest files are deleted.
     outside the limits), `arch.copies`, `arch.other` (other stores'),
     `arch.unreadable`, each `{bytes, files}`; their bytes add up to
     `arch.bytes` (the folder).
+
+- **Round 9** (2026-11-27, after the sixth review): **the record forgets a
+  part only when the program removed it or the user said so** - a listing
+  that does not show a file proves nothing about the recording. Round 8
+  erased a recorded part from the record at the first complete listing
+  without it: the folder moved away to be copied and put back, a start with
+  the folder on a drive not mounted yet (an empty folder made and listed), a
+  backup tool deleting and re-creating files - and every part came back
+  unrecorded, "kept by hand": the limits and the disk rule covered nothing
+  archived before, and on a short disk the NEWEST recording was deleted
+  unarchived instead of the oldest file (the reviewer's `rv_forget`: 15
+  recorded, the folder away for one listing, 0 recorded after). Now:
+  - a recorded part not in the folder stays in the record, MISSING: listed in
+    its day (`missing` true, 0 bytes, "missing from the folder: put it back -
+    it is still part of the recording"); when a file of its name comes back
+    with its store and seq it is the recorded part again (a new inode taken,
+    fewer segments: K5, replaced); a file of another store or seq under its
+    name - one the user put there: the part is forgotten, the file judged on
+    its own. New parts never take a recorded part's name;
+  - the limits and the disk rule take a missing part in its oldest-first
+    place: reached, it is forgotten (nothing to unlink, no bytes freed) and
+    the rule goes on - the record stays bounded, oldest first holds; a part
+    forgotten that way and put back later is a file a person put there (kept
+    by hand) - the limit had let it go;
+  - Delete of a missing part (or of its day) forgets it; whatever the program
+    removes - the limits, the disk rule, Delete, a part a frequency's Delete
+    or a failed step left empty - is forgotten with it;
+  - readers: a missing part's segments are read from another file that holds
+    them (K4), else the readers of their span are told (a recorded part not in
+    the folder); a day with a missing part can't be exported (the error names
+    it); K1 with the newest part missing: a new part;
+  - the recovery never waits for a missing part; its numbers still count.
+  The migration made conservative (above).
 
 - **Properties, round 4** (2026-11-26, after the review of round 3): the
   randomized test drives the RECEIVER'S OWN code now (`t/fz/bh_fuzz.cpp` in
@@ -1571,6 +1610,8 @@ frame, i.e. the relative bearing).
   (the archive <name> could not be read now (<why>)): the rotation waits"
   (nothing archived or deleted until it completes - at most 3 passes) and
   "the disk is nearly full" cases now take download copies back first;
+  round 9: `missing` `{files}` - recorded parts not in the folder (no bytes;
+  not in `files`, which counts the folder's files);
   round 8: `limited`, `hand`, `copies`, `other`, `unreadable` - each `{bytes,
   files}`: the files the record names (what the limits count), this store's
   files the program did not record (outside the limits), copies, other
@@ -1681,7 +1722,12 @@ file - not readable: put the right file back if you have it"; a readable
 file with blocks that do not decode: `bad_blocks` N, `err` "partly damaged: N
 block(s) cannot be read - keep it; replace it from a backup if you have one"
 (the rest of it is read; an export that met one ends `done` with that text in
-`err`). A file of this store the record does not name that can't be read
+`err`). Round 9: a recorded part missing from the folder is listed - `ok`
+false, `missing` true, `recorded` true, `bytes` 0, in its day (`dayref`,
+`part` / `parts` count it), `err` "missing from the folder: put it back - it
+is still part of the recording"; Delete of it (or of its day) forgets it
+("<name> (missing from the folder) forgotten"); it is also in `arch.bad`
+with `missing` true. A file of this store the record does not name that can't be read
 stops nothing (no "the rotation waits", no reader flagged - what matters of
 it, a recorded segment only it held, is flagged as the record's). `days`
 (newest first) sums each day: `ref`, `store`, `day`, `ours`, `open` (it
