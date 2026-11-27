@@ -4434,3 +4434,81 @@ scratch (`t/fz5/bh_directed3.inc`), outputs per commit:
   at most 6.9 ms while rotating; 0 in both, 0 missing); the contract
   (`run_c3`) ALL OK (65).
 - Not run: the Windows / macOS / glibc syntax checks, a Pi, the page side.
+
+2026-11-27, round 8 - the fifth review (FINDINGS5) and the design rule (ID):
+every piece of evidence from a CLEAN export of f4d20dc (`git archive`, built in
+scratch; the harness sources saved next to the outputs, `out/f4d20dc/harness`).
+- Directed tests, each failing on 25a25b9's clean export and passing on
+  f4d20dc's: the reviewer's A (`cp <day>_3.bha <day>_10.bha`: the original stays
+  the file, the unit is appended there, the spare is a copy - never written;
+  deleting it loses nothing: 4200 of 4200 recorded seconds read once, before
+  and after) and B (a spare `x.bha` of the newest part, the original locked
+  by another program while a rotation runs: the unit goes into a new part, the
+  spare is never written; with the lock gone and the spare deleted 3000 of
+  3000 once); a spare with more segments than the recorded part (an older
+  copy of the part put back under its name: the part listed "replaced", the
+  segment it lacks read from the spare - "holds recordings the recording's
+  own files lack" -, the spare never deleted by a tiny limit); the newest part
+  moved over by an older copy of itself while a unit is written into it (the
+  check after the commit: "the unit stays in the store", none of the store's
+  1860 seconds lost, what the older copy lacks flagged); a spare of the newest
+  part named as the next day's first part (`<day+1>.bha`: never written or
+  deleted; the limits delete its file - its rows read from it); the
+  reviewer's `rv_damagedcut` (one block of a cut segment garbled: the recovery
+  completes at once, the rotation runs, the file is "partly damaged", 600 of
+  600 seconds of its other unit read, every recorded second once); finding 4
+  (the cut unit archived again with no recovery: a new part, no file with two
+  segments of the same chunks); finding 2 (`rec_restart`: the store's reads
+  failing in every recovery, a new PROCESS after every pass: the rotation runs
+  from pass 4 - on 25a25b9 never); `hand_kept` (a renamed part and a spare
+  whose file went: never deleted by the size, age or disk rule; the totals
+  add up), `hand_overlap` (a later part renamed by hand, overlapping the cut
+  file put back: it keeps every row, no row read twice). The earlier directed
+  tests pass on both.
+- All unit tests on f4d20dc: 61 tests, 81 checks, all ok. `all_keys` counts what readers read
+  now (the plan's segments that left the store): a cut segment's leftover
+  and a file the user keeps may hold rows twice on disk - no reader reads
+  them twice.
+- The fifth review's `rec_sread` on a clean 55975f0: passes 3 of 3 with the
+  saved harness built as the round-7 runs were (`-DHAS_R7`); the reviewer's
+  build left out `-DHAS_R7` (its `mk_mut.py`: `-DHAS_CHUNK_CAP -DHAS_RUN_GRACE
+  -DHAS_R6`), so `g_test_after_recover` - the hook that disarms the store-read
+  faults after the recovery - was not compiled in, the faults stayed armed
+  through the pass and the store's size read failed from pass 4: the test's
+  build, not the code.
+- The randomized test: the model's archive rows are the rows the readers'
+  plan reads (a row it hides or reads twice shows as lost / twice); V1 (a row
+  a readable file of this store holds in a segment that left the store is
+  read, or the user removed it); N1 (no file the record does not name is
+  written or removed by a pass - its contents hashed around every pass); N2
+  (the status' totals add up); P7 over the recording's own segments; user
+  actions at any step: spare copies under names sorting before and after,
+  program-style names of the day (`<day>_<10+n>.bha`, `_<1000+n>`) and of the
+  next day, renamed, cut short, deleted (the rows only they held: the user's
+  doing), a part renamed by hand, an older version of a part put back under
+  its name (copied over: the same inode; moved over: another), damaged files
+  put back, stores moved away and back. Found and fixed on the way: exports
+  skipped a part being made (a reader's plan skipped segments not yet left -
+  never for a recorded part or one being made now); a name used again after
+  its part was deleted kept the record's entry (flagged every span); a part
+  adopted after a crash newer than the record's newest - the next unit went
+  into the older part (P7: no file older than the newest of the store is
+  appended to); an unrecorded damaged copy failed exports and readers (it
+  stops nothing now); without a record (not loaded yet) an unreadable file of
+  the store now counts as before (`sf_newest` on 37e7070); the check after the
+  commit failing on a stat error left the unit's segment in a new part with
+  the store holding its rows (seed 302 rare, on 95650b9); the recovery left a
+  renamed part's chunk numbers out of the store's numbering - with an older
+  store put back its new chunks could take them (and the kept file's rows be
+  hidden once those were archived) - fixed in f4d20dc (902cf5a's hour, seed
+  12042). Gaps of the test fixed on the way: B3 judged by the rows readers
+  read, not by what a file holds; P13's bytes without a file damaged with a
+  page inside that the code still reads; P1 strict while the recovery is due;
+  an export across a user's rename or move counts as a file gone. The standard-size
+  run on f4d20dc: 3 normal seeds x 10 histories, 1 rare x 10, 1 full x 3 - 55,061 + 106,846 + 73,482 + 50,509 + 74,341 checks, 1 failure, a gap of the test (an export across the user's rename of a part: a name holding another file now - "try again" is right; the harness counts a user's move during an export as a file gone now); the seed replayed with that: 0 failures. One hour of fresh seeds: 246 histories (13,268 passes in the finished seeds, 1.81 M checks; 304 spare copies made, 46 renamed, 49 cut short, 48 deleted, 87 kept after their file went, 134 parts renamed by hand, 10 older versions put back under their names), 2 failing - the same gap of the test as the standard run's; both seeds replayed with it fixed: 0 failures.
+- Mutants on f4d20dc's clean tree: the directed tests' - 8 of 8 caught (K1 segments ignored, K1 no check after the commit, K3 limits on unrecorded files x2, K4 the plan ignored, the newest by the listing, D1 bad block as damage, D1 verdict guessed); bh_unit's -
+  3 of 3 (K3 limits on unrecorded: hand_kept; the failure count in memory: rec_restart; D1: rec_badblock), and K2 (the settlement on unrecorded segments): hand_overlap; the randomized test's (seeds 301, 302, 10 histories each, the
+  rare scenarios frequent) - K3 limits on unrecorded files caught in 11 of 20 histories (N1), the readers' plan ignored in 1 of 20 (R1 twice - every time by the directed test more), a reused name's record entry kept in 1 of 20 (R1 / R2); K2 (the settlement on unrecorded segments) in 0 of 20 - it needs a true overlap, caught every time by hand_overlap.
+- The receiver (TEST build of f4d20dc's clean export): t_restore 3 OK; t_stress OK (12 min, 10 kills: 0 rows in both, 0 twice, every archive readable, the store under its limit); the contract (run_c3) ALL OK (63).
+- Not run: the Windows / macOS / glibc syntax checks (no MinGW / zig here), a
+  Pi, the page side.
