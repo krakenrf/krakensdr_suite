@@ -2924,8 +2924,25 @@ bool job_step() {
                 bool complete = true;
                 std::vector<arch::FileInfo> miss;
                 const rot::State pst = state_of(s);
-                for (const auto& f : rot::store_files(s.store, &miss, &complete, nullptr, &pst))
-                    if (!jj->has_file(f) && export_touches(f, jj->sp)) jj->add_file(f, s);
+                // (round 9: the files it has take the new plan too - a segment skipped at the start, the store holding its
+                // rows then, is read from the file the plan picks now that the rows left; a file no longer in the plan
+                // gives nothing more. Before, only new files were added: rows that left the store into a segment the
+                // job's files held were read from none of them - an export of 200 without them)
+                std::vector<bool> planned(jj->files.size(), false);
+                for (const auto& f : rot::store_files(s.store, &miss, &complete, nullptr, &pst)) {
+                    bool had = false;
+                    for (size_t i = 0; i < jj->files.size(); i++)
+                        if (jj->files[i] == f.name && jj->fseq[i] == f.seq) {
+                            jj->finfo[i].skip = f.skip;
+                            planned[i] = true;
+                            had = true;
+                        }
+                    if (!had && export_touches(f, jj->sp)) jj->add_file(f, s);
+                }
+                if (complete)
+                    for (size_t i = 0; i < planned.size(); i++)
+                        if (!planned[i])
+                            for (const auto& g : jj->finfo[i].segs) jj->finfo[i].skip.insert(g.seg);
                 if (!complete) *why = "the archive folder could not be listed now: try again";
                 for (const auto& m : miss)
                     if (why->empty() && !(m.t1 * 1000 + 999 < jj->sp.t0_ms || m.t0 * 1000 > jj->sp.t1_ms - 1)) *why = bad_text(m);
@@ -4419,6 +4436,10 @@ void arch_command(const std::string& cmd) {
                 size_t n = 0;
                 std::string fail;
                 for (const auto& f : files) {   // (the oldest part first: a failure leaves the newest ones)
+                    if (!arch::rec_journal(f.name)) {
+                        fail = "cannot delete " + f.name + ": the archive folder's journal (.record_forgotten) cannot be written";
+                        break;
+                    }
                     if (!std::filesystem::remove(arch::dir_path() + "/" + f.name, ec)) {
                         fail = "cannot delete " + f.name + ": " + ec.message();
                         break;
@@ -4428,7 +4449,7 @@ void arch_command(const std::string& cmd) {
                 }
                 if (fail.empty())
                     for (const auto& g : gone)
-                        if (arch::rec_forget(g)) n++;
+                        if (arch::rec_journal(g) && arch::rec_forget(g)) n++;
                 if (n) {
                     std::cout << "Bearing history: archive day " << ref << " deleted (" << n << " file(s), from a page)" << std::endl;
                     on_worker([] { if (g_worker) g_worker->set_lost(); });
@@ -4457,6 +4478,8 @@ void arch_command(const std::string& cmd) {
                 bool missing = false;
                 for (const auto& f : arch::list_files())
                     if (f.name == name && f.missing) missing = true;
+                if (missing && !arch::rec_journal(name))
+                    return set_last("BRG_ARCH_DELETE", false, "cannot forget " + name + ": the archive folder's journal (.record_forgotten) cannot be written");
                 if (missing && arch::rec_forget(name)) {
                     std::cout << "Bearing history: archive " << name << " (missing from the folder) forgotten (from a page)" << std::endl;
                     on_worker([] { if (g_worker) g_worker->set_lost(); });
@@ -4466,6 +4489,8 @@ void arch_command(const std::string& cmd) {
                 }
                 return set_last("BRG_ARCH_DELETE", false, "no such archive: " + name);
             }
+            if (!arch::rec_journal(name))   // (round 9: before the removal)
+                return set_last("BRG_ARCH_DELETE", false, "cannot delete " + name + ": the archive folder's journal (.record_forgotten) cannot be written");
             if (!std::filesystem::remove(path, ec)) return set_last("BRG_ARCH_DELETE", false, "cannot delete " + name + ": " + ec.message());
             arch::rec_forget(name);
             std::cout << "Bearing history: archive " << name << " deleted (from a page)" << std::endl;
@@ -4578,7 +4603,7 @@ void delete_history(int vfo) {
             }();
             af.close();
             std::error_code ec;
-            if (empty && std::filesystem::remove(arch::dir_path() + "/" + fi.name, ec)) arch::rec_forget(fi.name);
+            if (empty && arch::rec_journal(fi.name) && std::filesystem::remove(arch::dir_path() + "/" + fi.name, ec)) arch::rec_forget(fi.name);
         }
         publish_files();
         g_arch_changed = true;

@@ -842,7 +842,12 @@ of their own, past which their oldest files are deleted.
     (the file it was before), if just one - else none; a file of the folder
     unreadable at that moment: its seq (when known) is recorded for none, and
     when its seq is not known only files `arch_known` names are recorded. No
-    name's form is used. What is left out is unrecorded - read, never written
+    name's form is used. "`arch_known` names" means the store's `arch_known`
+    as it was at the start - not a file this run listed - and while the store
+    has no record its `arch_known` keeps only the names it held (a run that
+    stops before the record is made can't make a spare "known" for the next;
+    the 30-minute run, seed 13008 on `0ad8d5b`: a spare recorded, then cut
+    short by the user, the readers told). What is left out is unrecorded - read, never written
     or deleted automatically: the safe side -, and the status says so once
     ("the archives' record was made: N part(s) recorded, M file(s) left out
     (<why>) - they are read, never written or deleted automatically"). No part
@@ -913,7 +918,14 @@ of their own, past which their oldest files are deleted.
     past 1 MB it moves to `.record_forgotten.old`, both read): a store put
     back from a backup, whose record still names parts the program removed
     since, forgets them again at its first listing instead of listing them
-    missing for good. A folder moved away takes its journal with it;
+    missing for good. A folder moved away takes its journal with it. The
+    journal is written BEFORE the program removes or forgets a part, and
+    nothing is removed or forgotten when it can't be written (a removal
+    then fails as any other - the limits wait; Delete says "the archive
+    folder's journal (.record_forgotten) cannot be written"): a crash after
+    the removal, or a journal that could not be opened, would leave a store
+    copy put back listing the part missing for good (the 30-minute run,
+    seed 13019 on `0ad8d5b`);
   - a reader never takes a segment of chunks the store never made (all at or
     past its `k_next`) for the store's rows: the store lost while the whole
     folder was away, a fresh one began the lineage again at chunk 1, the
@@ -922,7 +934,35 @@ of their own, past which their oldest files are deleted.
     they read them (the store holds no row of such a chunk). The pass's "a
     file back" check keeps what the last complete listing saw while its own
     is cut short (found by the randomized test with the away action, seed
-    9524 history 7, on `b583bb1`).
+    9524 history 7, on `b583bb1`);
+  - A1 (an older copy of the store put back adopts the parts another copy
+    made since - seq at or past its `seq_next`) adopts a part only when it
+    is the one readable file of its seq and no file of that seq known to the
+    store can't be read now: of several (a spare of a part), none - never by
+    the name's order as before (the 30-minute run, seed 13008 on `0ad8d5b`:
+    the spare `2026-11-24_12.bha` adopted for `_4`, then cut short by the
+    user - the recording's readers told); the recovery's "an older copy of
+    the recording was found" now also counts the archived chunk ranges the
+    store holds in files the record does not name (one range: an interrupted
+    rotation; two: an older copy - a spare of a part is the same range);
+  - the recovery's chunk-by-chunk copy check (round 8) takes a store minute
+    row for a copy when any segment of this store's archives holds that
+    minute: a minute's row moves to the chunk of its newest second, so an
+    older copy of the store holds an older version of a minute in a chunk
+    whose archived segment lacks it (the newer version went with a later
+    chunk) - the chunk was taken for "other rows" and renumbered, its seconds
+    and DoA rows then in the store and an archive, read twice (seed 13009 on
+    `0ad8d5b`). A minute no archive holds still keeps the chunk (kept,
+    renumbered, as before);
+  - an export running while rows leave the store takes the readers' new plan
+    for the files it already has (before: only files new to it were added,
+    with their plan; a segment skipped at its start - the store holding the
+    rows then - stayed skipped in every file of it, so rows that left the
+    store into a segment those files held were read from none: an export of
+    200 without them. Found after the A1 change above, seed 9531 history 6:
+    three unrecorded files of one part, the store's copy of its chunk
+    archived during the export). A file no longer in the plan gives nothing
+    more.
   The migration made conservative (above).
 - **D2** (round 9, found by the PAGE worker on `f4d20dc`): **a reader that
   skips a block is never silent.** The bug: the archive thread republished

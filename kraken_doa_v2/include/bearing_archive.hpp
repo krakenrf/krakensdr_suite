@@ -200,6 +200,11 @@ void rec_add(int64_t seq, const std::string& name, int64_t ino, const RecSeg& s,
 // (round 9) the part of that name forgotten - only when the program removed it (the limits, the disk rule, Delete, a
 // part it made empty) or the limits reached it while it was missing; true: there was one
 bool rec_forget(const std::string& name);
+// (round 9) before the program removes a file: the record's parts of that name go into the folder's journal
+// (.record_forgotten) - a crash between the removal and the record's change still forgets them at the next listing.
+// false: the journal could not be written - the caller removes or forgets nothing (a part of the record removed
+// without it would be listed missing for good by a store copy put back)
+bool rec_journal(const std::string& name);
 // the day label of an epoch second (UTC)
 std::string day_of(int64_t s);
 std::string dir_path();         // DIR under the working directory (created)

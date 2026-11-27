@@ -692,12 +692,19 @@ int recover(sqlite3* db, const std::string& dir, std::string* err, std::string* 
     {
         arch::Record rc = arch::rec_copy();
         std::map<int64_t, const arch::FileInfo*> a1;
+        std::set<int64_t> several;   // (round 9: of several files of one seq none is adopted - never the name's order)
         const auto& all = listed;
         for (const auto& fi : all) {
-            if (!fi.ok || fi.recorded || fi.store != st.store || fi.seq < st.seq_next || rc.files.count(fi.seq)) continue;
+            if (fi.recorded || fi.store != st.store || fi.seq < st.seq_next || rc.files.count(fi.seq)) continue;
+            if (!fi.ok) {
+                if (fi.known) several.insert(fi.seq);   // (another file of that seq, not readable now: can't tell)
+                continue;
+            }
             auto& c = a1[fi.seq];
-            if (!c || fi.segs.size() > c->segs.size() || (fi.segs.size() == c->segs.size() && fi.name < c->name)) c = &fi;
+            if (c) several.insert(fi.seq);
+            c = &fi;
         }
+        for (int64_t sq : several) a1.erase(sq);
         if (!a1.empty()) {
             for (const auto& [sq, fi] : a1) {
                 arch::RecFile rf;
@@ -1035,7 +1042,10 @@ int recover(sqlite3* db, const std::string& dir, std::string* err, std::string* 
     };
     int older = 0;   // segments holding all of the store's rows of their range and more (an older copy put back)
     // the store's rows of a range (chunk rows, or legacy rows of a span): 0 none, 1 all in the segment, 2 others too
-    auto store_vs_seg = [&](const Sg& s, int* verdict) {
+    // (round 9) the minutes any segment of this store's archives holds (read once, on the first chunk-by-chunk check)
+    std::set<std::pair<int64_t, int64_t>> arch_mins;
+    bool arch_mins_read = false;
+    auto store_vs_seg = [&](const Sg& s, int* verdict, bool mins_anywhere = false) {
         const std::string wk = s.leg > 0 ? " WHERE k IS NULL AND t >= " + S(s.t0) + " AND t <= " + S(s.t1) : " WHERE k >= " + S(s.k0) + " AND k <= " + S(s.k1);
         const std::string wr = s.leg > 0 ? " WHERE k IS NULL AND t >= " + S(s.t0 * 1000) + " AND t <= " + S(s.t1 * 1000 + 999) : wk;
         std::vector<std::tuple<int, int64_t, int64_t>> mine;
@@ -1071,7 +1081,7 @@ int recover(sqlite3* db, const std::string& dir, std::string* err, std::string* 
         }
         *verdict = 1;
         for (const auto& x : mine)
-            if (!keys.count(x)) *verdict = 2;
+            if (!keys.count(x) && !(mins_anywhere && std::get<0>(x) == 3 && arch_mins.count({std::get<1>(x), std::get<2>(x)}))) *verdict = 2;
         // (every row of the store in it, and it holds rows the store does not: the store is an OLDER copy - rows
         // recorded after it were archived with them - not a rotation interrupted between commit and delete)
         if (*verdict == 1 && keys.size() > mine.size()) older++;
@@ -1088,6 +1098,9 @@ int recover(sqlite3* db, const std::string& dir, std::string* err, std::string* 
         if (verdict == 0) older++;
     }
     int rolled = 0, counted = 0, renumbered = 0;
+    // (round 9: the archived chunk ranges the store held - in recorded files or not; one is what an interrupted rotation
+    // leaves, more is an older copy of the store - a spare of a part is the same range)
+    std::set<std::pair<int64_t, int64_t>> held_ranges;
     auto exec_or = [&](const std::string& sql) {
         if (exec(db, sql, err)) return true;
         sqlite3_exec(db, "ROLLBACK", nullptr, nullptr, nullptr);
@@ -1163,9 +1176,12 @@ int recover(sqlite3* db, const std::string& dir, std::string* err, std::string* 
                 st.k_extra.push_back({s.k0, s.k1});
                 counted++;
                 n++;
+            } else if (verdict == 1) {
+                held_ranges.insert({s.k0, s.k1});   // (round 9: the store holds an archived range - counted for the notice)
             }
             continue;
         }
+        if (verdict == 1) held_ranges.insert({s.k0, s.k1});
         if (!settle(s, verdict)) return -1;
     }
     // the segments whose range held other rows of the store too, judged again now that every proven copy is gone:
@@ -1192,12 +1208,25 @@ int recover(sqlite3* db, const std::string& dir, std::string* err, std::string* 
                     return -1;
                 }
             }
+            if (!s.unrec && !ks.empty() && !arch_mins_read) {
+                // (a minute's row moves with its newest second: the store's older version of a minute an archived later
+                // chunk holds is a copy too)
+                arch_mins_read = true;
+                for (const auto& g : segs) {
+                    if (g.leg > 0) continue;
+                    std::set<std::tuple<int, int64_t, int64_t>> kk;
+                    bool bad2 = false;
+                    if (!seg_keys(g, &kk, &bad2)) return -1;
+                    for (const auto& [tb, t, tr] : kk)
+                        if (tb == 3) arch_mins.insert({t, tr});
+                }
+            }
             for (int64_t k : ks) {
                 if (s.unrec) break;   // (no row of the store deleted for a file the record does not name)
                 Sg one = s;
                 one.k0 = one.k1 = k;
                 int v1 = 0;
-                if (!store_vs_seg(one, &v1)) return -1;
+                if (!store_vs_seg(one, &v1, true)) return -1;
                 if (v1 != 1) continue;   // (3: cannot tell - kept)
                 const std::string w1 = " WHERE k = " + S(k);
                 if (!exec_or("BEGIN IMMEDIATE; DELETE FROM secs" + w1 + "; DELETE FROM mins" + w1 + "; DELETE FROM recs" + w1 + "; DELETE FROM chunks" + w1 + "; COMMIT;")) return -1;
@@ -1265,7 +1294,7 @@ int recover(sqlite3* db, const std::string& dir, std::string* err, std::string* 
         return -1;
     arch::rec_put(rec, false);
     // an interrupted rotation leaves one segment the store still held; anything more is an older copy of the store
-    if (notice && (counted > 0 || rolled > 1 || k_next2 > k_next || renumbered > 0 || older > 0))
+    if (notice && (counted > 0 || rolled > 1 || held_ranges.size() > 1 || k_next2 > k_next || renumbered > 0 || older > 0))
         *notice = "an older copy of the recording was found: " + std::to_string(rolled) + " archived part(s) it still held were removed from it, " +
                   std::to_string(counted) + " part(s) only the archives hold are kept - no row was lost" + (mig_notice.empty() ? std::string() : "; " + mig_notice);
     (void)legmax;
@@ -1279,7 +1308,7 @@ bool unappend(const std::string& dir, const std::string& name, const State& st, 
     const bool empty = new_file && f.segments() == 0;
     f.close();
     std::error_code ec;
-    if (empty && std::filesystem::remove(dir + "/" + name, ec)) arch::rec_forget(name);
+    if (empty && arch::rec_journal(name) && std::filesystem::remove(dir + "/" + name, ec)) arch::rec_forget(name);
     return true;
 }
 
@@ -1536,6 +1565,8 @@ Result pass(sqlite3* db, const std::string& dir, const Params& p) {
     };
     auto remove = [&](const std::string& name) {
         bool ok;
+        // (round 9: the journal first - a crash after the removal still forgets the part; not written: not removed)
+        if (!arch::rec_journal(name)) return false;
         if (p.remove_file) {
             ok = p.remove_file(name);
         } else {
@@ -1621,7 +1652,7 @@ Result pass(sqlite3* db, const std::string& dir, const Params& p) {
                         for (const auto& fi : ours) {
                             if (static_cast<double>(fr) >= need) break;
                             if (fi.missing) {   // (round 9: reached while missing - forgotten; the rule goes on)
-                                if (arch::rec_forget(fi.name)) r.parts_forgotten++;
+                                if (arch::rec_journal(fi.name) && arch::rec_forget(fi.name)) r.parts_forgotten++;
                                 continue;
                             }
                             if (!remove(fi.name)) break;   // (oldest first: a file that can't be removed stops it)
@@ -1717,7 +1748,7 @@ Result pass(sqlite3* db, const std::string& dir, const Params& p) {
             if (p.progress) p.progress("deleting", 0);
             for (const auto& v : victims) {
                 if (gone.count(v)) {   // (round 9: reached while missing from the folder - forgotten, nothing to unlink)
-                    if (arch::rec_forget(v)) r.parts_forgotten++;
+                    if (arch::rec_journal(v) && arch::rec_forget(v)) r.parts_forgotten++;
                     continue;
                 }
                 // (oldest first: a file the system refuses to remove stops it - no newer one goes before it)

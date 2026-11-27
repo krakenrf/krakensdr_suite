@@ -1288,6 +1288,7 @@ std::map<std::string, Damage> lf_damaged;
 std::map<std::string, Damage> lf_suspect;   // name -> a block of it did not decode once (damage when again, unchanged)
 std::map<std::string, int64_t> lf_fail_since;   // name -> the pass a passing error was first met in
 std::map<std::string, FileInfo> lf_known;        // name -> the file when last readable
+std::set<std::string> lf_known0;                  // (round 9) the names the store's arch_known held at the start
 bool lf_known_dirty = false;
 Record lf_rec;                                    // (round 8: the record - ID)
 bool lf_rec_dirty = false;
@@ -1385,6 +1386,7 @@ void listing_reset() {
     lf_suspect.clear();
     lf_fail_since.clear();
     lf_known.clear();
+    lf_known0.clear();
     lf_known_dirty = false;
     lf_rec = Record();
     lf_rec_dirty = false;
@@ -1498,15 +1500,17 @@ void rec_add(int64_t seq, const std::string& name, int64_t ino, const RecSeg& sg
 // .record_forgotten.old (both read)
 namespace {
 std::string journal_path(const std::string& dir) { return dir + "/.record_forgotten"; }
-void journal_add(const std::vector<std::tuple<std::string, int64_t, std::string>>& v) {
-    if (v.empty()) return;
+bool journal_add(const std::vector<std::tuple<std::string, int64_t, std::string>>& v) {
+    if (v.empty()) return true;
     const std::string p = journal_path(dir_path());
     std::error_code ec;
     if (std::filesystem::exists(p, ec) && std::filesystem::file_size(p, ec) > (1u << 20)) fs_replace(p, p + ".old");
-    if (FILE* f = std::fopen(p.c_str(), "ab")) {
-        for (const auto& [st, sq, n] : v) std::fprintf(f, "%s\t%lld\t%s\n", st.c_str(), static_cast<long long>(sq), n.c_str());
-        std::fclose(f);
-    }
+    FILE* f = std::fopen(p.c_str(), "ab");
+    if (!f) return false;
+    bool ok = true;
+    for (const auto& [st, sq, n] : v) ok = ok && std::fprintf(f, "%s\t%lld\t%s\n", st.c_str(), static_cast<long long>(sq), n.c_str()) > 0;
+    ok = std::fflush(f) == 0 && ok;
+    return std::fclose(f) == 0 && ok;
 }
 std::set<std::tuple<std::string, int64_t, std::string>> journal_read(const std::string& dir) {
     std::set<std::tuple<std::string, int64_t, std::string>> out;
@@ -1526,6 +1530,15 @@ std::set<std::tuple<std::string, int64_t, std::string>> journal_read(const std::
     return out;
 }
 }  // namespace
+bool rec_journal(const std::string& name) {
+    std::vector<std::tuple<std::string, int64_t, std::string>> v;
+    {
+        std::lock_guard<std::mutex> lk(lf_mu);
+        for (const auto& [seq, f] : lf_rec.files)
+            if (f.name == name) v.push_back({lf_rec.store, seq, f.name});
+    }
+    return journal_add(v);
+}
 bool rec_forget(const std::string& name) {
     std::vector<std::tuple<std::string, int64_t, std::string>> gone;
     {
@@ -1600,6 +1613,7 @@ void known_load(const std::string& text) {
         fi.t0 = std::atoll(f[4].c_str());
         fi.t1 = std::atoll(f[5].c_str());
         if (f.size() == 7) fi.k1 = std::atoll(f[6].c_str());
+        lf_known0.insert(fi.name);
         lf_known.emplace(fi.name, fi);   // (what this run saw already stays)
     }
 }
@@ -1620,8 +1634,11 @@ std::string known_text(bool* dirty) {
         for (const auto& [id, k] : b.ids) ids += (ids.empty() ? "" : ",") + std::to_string(id) + ":" + std::to_string(k);
         if (!ids.empty()) o += "?" + n + "\t" + std::to_string(b.bytes) + "\t" + std::to_string(b.mtime) + "\t" + std::to_string(b.ident) + "\t" + ids + "\n";
     }
-    for (const auto& [n, f] : lf_known)
+    for (const auto& [n, f] : lf_known) {
+        // (round 9: while the store has no record, only the names it knew - the migration's "known" - are kept)
+        if (!lf_rec.loaded && !lf_known0.count(n)) continue;
         o += n + "\t" + std::to_string(f.seq) + "\t" + f.store + "\t" + f.day + "\t" + std::to_string(f.t0) + "\t" + std::to_string(f.t1) + "\t" + std::to_string(f.k1) + "\n";
+    }
     return o;
 }
 
@@ -1713,7 +1730,7 @@ std::vector<FileInfo> list_files(bool* complete) {
             continue;
         }
         if (lf_fail_since.erase(name)) lf_known_dirty = true;
-        fi.known = lf_known.count(name) > 0;   // (round 9: known from before - arch_known's names, for the migration)
+        fi.known = lf_known0.count(name) > 0;   // (round 9: known before this run - arch_known's names, for the migration)
         auto& kn = lf_known[name];
         if (kn.seq != fi.seq || kn.store != fi.store || kn.day != fi.day || kn.t0 != fi.t0 || kn.t1 != fi.t1 || kn.k1 != fi.k1 || kn.name.empty()) {
             kn = fi;
