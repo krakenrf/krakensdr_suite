@@ -684,6 +684,192 @@ of their own, past which their oldest files are deleted.
     this store the store never made (`seq` at or past its `seq_next`)
     readable at a pass now runs the recovery, and the notice of a recovery
     run by a pass reaches the status too.
+- **Round 7** (2026-11-27, after the fourth review, FINDINGS4):
+  - **No archive file loses a row to another file that is not provably the
+    older original of the same recording (W1)** - finding 1: a spare copy of
+    an archive in the folder (`cp 2025-11-24.bha 2025-11-24-bak.bha`) was
+    taken for an overlap and the ORIGINAL emptied when the copy's name sorted
+    first; deleting the copy lost the day. Now:
+    - readable files of one store with one `seq` are COPIES of one file: one
+      is the file (the one with a name this program gives - `<day>.bha`,
+      `<day>_<n>.bha` -, then the first name), the others are listed "a copy
+      of <file>: not counted" (`copy_of`, store ""): no reader reads them, no
+      limit counts them, the recovery never rewrites them, nothing deletes
+      them automatically; Delete works. (SUPERSEDED by round 8: which file is
+      the recording's is no longer inferred from names, name order or what is
+      readable - the record decides; a copy is a file every segment of which
+      a recorded file holds);
+    - an overlap is settled only between files of DIFFERENT `seq` of this
+      store, and a row leaves the LATER file only when a file of an earlier
+      `seq` holds the same row - its key AND its contents (a minute that is
+      more complete in the later file stays there: "minutes kept where most
+      complete" is gone) -, every block of the earlier one read and decoded
+      first (one that does not decode: nothing moves, the file counts toward
+      damage);
+    - the sentence the tests check (in the randomized test as W1, in directed
+      tests with copies sorting before and after, three copies, a copy of a
+      file with a true overlap, a copy taken while a rotation appends, a copy
+      cut short): after any sequence of copying, renaming, moving away and
+      back, putting back from a backup - archive files and the store -
+      followed by any number of recoveries, every file that existed before
+      still holds every row it held, or a file of an EARLIER `seq` of the same
+      store holds that row (or the store does: a unit's segment removed when
+      its store delete failed).
+    Why the guarded rewrite and not readers that skip rows already seen from
+    an earlier segment (the design the coordinator preferred): every reader
+    would have to skip them - the exports' merge, the seconds' and minutes'
+    readers, the days' sums, the limits' bytes, `tools/bh_archive.py` and any
+    program a user opens a file with -, each a new place to count a row twice
+    or skip one; duplicates arise only from one case (a cut rotation's file
+    unreadable at the next start, damage after 3 passes, the unit archived
+    again, the file back later), and the rewrite settles it in one place, one
+    transaction a file, from the later file only, for rows an earlier file
+    provably holds.
+  - **A recovery that cannot complete stops nothing for long** - finding 2:
+    one block of the cut segment that does not decode made every recovery
+    fail, the store grew without bound. A failing recovery (any reason: a
+    file that can't be read now, a block that does not decode - counted
+    toward that file's damage, twice and the file is damage, then the
+    recovery completes without it -, a write error or a full disk during its
+    own work, a store read error - a failed read of the store's state is now
+    an error, not "nothing to recover") holds the rotation, the retention and
+    the disk rule back for at most `RECOVER_WAIT` (3) passes in a row; then
+    they run again ("the recovery is incomplete (<why>): the rotation goes on
+    without it"), the recovery tried first at every pass until it completes -
+    a unit archived again meanwhile is settled then (rows stay in the earlier
+    file). The store's limit holds throughout. The damage is named per FILE
+    (the listing has no finer unit): its other rows are out of reach until
+    it is replaced or deleted.
+  - **Archives switched on is a change with a grace for the files there** -
+    finding 3: with archives off the existing files had no size bound, a
+    size limit is a tightening for them. Within the grace the store's
+    rotation archives at once (archive instead of delete: the looser rule),
+    the retention gives the existing files no size bound; after it, the
+    limit applies. Archives switched on with a limit larger than what is
+    there: a grace that deletes nothing (`arch.grace` shows it).
+  - A download being sent is never closed by the disk rule after its body
+    completed (finding 4: the flag is set when the body ends).
+  - The limits and a file of this store whose known state was lost (finding
+    5): one that has failed with a passing error for 3 passes is junk for
+    the readers - its rows are left out of exports and readers without a
+    word there; the status names it (`arch.bad`) for as long as it is in the
+    folder.
+
+- **Round 8** (2026-11-27, after the fifth review, FINDINGS5) - **the design
+  rule (ID): the program's own record of its files is the authority.** Five
+  rounds in a row a file a user copied, renamed, restored, or another program
+  touched in the folder broke something, each time through a rule that
+  inferred a file's role from its name, its name order or its readability
+  (FINDINGS5 finding 1: `cp 2025-11-24_3.bha 2025-11-24_10.bha` made the
+  spare "the" file, the next unit was appended to it and deleting "the
+  spare" lost 420 s; a spare `x.bha` of the newest part took the unit while
+  the original was locked by another program, then was "a copy: not counted"
+  - 600 s invisible, one Delete from gone). The inference is gone. **Start
+  here when changing this code.**
+  - THE RECORD (`arch::Record`, the store's meta `arch_files`): for every part
+    the program made, the name it gave, the file's identity (POSIX inode; none
+    on Windows - the segments alone) and the segments it committed there
+    (`seg`, chunks `k0..k1` or legacy step, `t0..t1`); the part the next unit
+    may be appended to (`newest`); the recovery's failures in a row
+    (`rfails`). A unit's segment is recorded in the SAME transaction as the
+    store's delete of its rows (`drop_unit`): the record names exactly the
+    segments that left the store into that file. The recovery's adoptions are
+    in the transactions of the store changes they go with; what the listing
+    changes (a file gone, a new identity) is kept with `arch_known`.
+  - K1 **the program appends only to the part the record names as the newest
+    - the same name, the same identity, holding exactly the segments recorded
+    there.** Missing, unreadable now, another file in its place, a segment
+    more (a cut rotation's) or fewer: the unit goes into a NEW part. It never
+    writes into any other file. After the commit the file at that name is
+    checked (same identity, the segment in it); else the unit stays in the
+    store ("the archive <name> was changed while the unit was written: the
+    unit stays in the store") - a part replaced or moved over while a unit
+    was written into it loses nothing (the segment, when the same file is
+    there, is taken out again as after a failed delete; when the file there
+    can't be told, the recovery settles it before the next unit).
+  - K2 the recovery reads and rewrites only recorded files (the overlap
+    settlement: between recorded segments; a cut rotation's segment it
+    settles - the store's copy of its rows deleted, or its range counted as
+    left - is recorded in its part). A segment of a recorded file the record
+    does not name whose chunks have left the store (a cut segment whose unit
+    was archived again elsewhere while the file was unreadable) is a
+    leftover: not adopted, not read while a read segment holds its chunks.
+    Parts the store never committed (seq at or past its `seq_next`: a crash
+    after a new part's first commit, a store older than its archives put
+    back) are adopted - of each such seq the file with the most segments.
+    A file of this store the record does not name counts for the store's
+    chunk numbers only: its chunk range holding other rows than the store's
+    renumbers the store's chunks (as for a recorded file), a range only it
+    holds counts as left (its rows are read from it); rows the store holds
+    too stay in the store - they go into a part of the program's, never does
+    the store come to rely on a file the user keeps.
+  - K3 **the limits and the disk rule delete only recorded files** - the
+    form of the name plays no part: a file the program did not record,
+    whatever its name (a program-style one included), is never written,
+    rewritten or deleted automatically; only a Delete command removes it (a
+    frequency's Delete also deletes that frequency's rows from the files the
+    readers read - the user asked for that). The one exception: a part the
+    program created in the same step and whose unit could not be committed
+    (empty again: removed - as before).
+  - K4 **no reader hides recorded data and none counts it twice**
+    (`rot::store_files` - the readers' plan - gives each file a `skip` set,
+    `File::set_skip`): a segment is read once - the record's segments from
+    their recorded file (one of each chunk range); one no recorded file
+    provides now (not readable, replaced) from any file of this store holding
+    that chunk range; then segments the record does not name - in unrecorded
+    files, a recorded file's leftovers - that have left the store, the widest
+    first, never one whose chunks a chosen segment holds. A file is "a copy
+    of <file>: not counted" only when every one of its segments is in a
+    readable recorded file (the same chunks; other contents: "a copy of <file>
+    from before it changed: not counted"); a file of this store holding
+    segments the recorded files lack is listed "holds recordings the
+    recording's own files lack: kept, read - outside the limits" and never
+    offered as safely deletable. (A segment of an unrecorded file that only
+    partly overlaps a read one is not read: its other chunks are hidden - it
+    needs a cut rotation, the file unreadable, the unit archived again AND
+    that file renamed or copied by hand.)
+  - K5 a recorded file replaced under its name (identity changed, or
+    segments the record names missing: an older backup put back) is not
+    appended to (K1), is read as what it now is (its segments the record
+    names), its new identity recorded; the segments it lacks stay in the
+    record - read from another file that holds them, else "not readable" for
+    the readers of their span (`missing`) and listed: "replaced: N recorded
+    part(s) of it are not in this file - not readable: put the right file
+    back if you have it".
+  - Migration (a store from before, no `arch_files`): the record is made at
+    the first recovery / pass from the files there - of each seq the single
+    readable file; of several, the one with the name the program gives (the
+    one place a name's form is used), else the one with the most segments -
+    with every segment that has left the store.
+  - D1 (finding 3) **one bad block costs one block**: a block that does not
+    decode is skipped and counted (`note_bad_block`), every other row of the
+    file is still read; the answer is flagged ("some of the archive <name>
+    could not be read (a block that does not decode)"); the file is listed
+    "partly damaged: N block(s) cannot be read - keep it; replace it from a
+    backup if you have one" (`bad_blocks`: blocks that failed twice, the file
+    unchanged - once may be a read that went wrong; the recovery reads such a
+    block a second time at once; counted until the file changes). An export
+    skips such a block and ends `done` with `err` "some of the archive <name>
+    could not be read (a block that does not decode)" (the file is complete
+    but for that block's rows).
+    "cannot be read (...): delete or replace it" only for a file nothing can
+    be read from. The recovery never takes a segment with such a block for a
+    copy of the store's rows (it can't tell which rows it holds): the store
+    keeps them, the unit is archived again into a new part; the settlement
+    leaves such a block as it is.
+  - Finding 2: the recovery's failures in a row are kept in the record
+    (`rfails`, written at once) - a receiver started again before 4 passes
+    counts on.
+  - Finding 4 (a unit archived twice into the same file) cannot occur after
+    K1: a file holding a cut rotation's segment holds a segment more than the
+    record names - the unit archived again goes into a new part; the readers'
+    plan reads one segment of each chunk range anyway.
+  - The status's totals: `arch.limited` (the recorded files - what the limits
+    count), `arch.hand` (this store's files the program did not record:
+    outside the limits), `arch.copies`, `arch.other` (other stores'),
+    `arch.unreadable`, each `{bytes, files}`; their bytes add up to
+    `arch.bytes` (the folder).
+
 - **Properties, round 4** (2026-11-26, after the review of round 3): the
   randomized test drives the RECEIVER'S OWN code now (`t/fz/bh_fuzz.cpp` in
   the job's scratch includes `bearing_history.cpp`: the worker's `take` /
@@ -1384,7 +1570,18 @@ frame, i.e. the relative bearing).
   <name>: the archive limits wait"; round 6: "the recovery is incomplete
   (the archive <name> could not be read now (<why>)): the rotation waits"
   (nothing archived or deleted until it completes - at most 3 passes) and
-  "the disk is nearly full" cases now take download copies back first; when no pass error is shown, a file that
+  "the disk is nearly full" cases now take download copies back first;
+  round 8: `limited`, `hand`, `copies`, `other`, `unreadable` - each `{bytes,
+  files}`: the files the record names (what the limits count), this store's
+  files the program did not record (outside the limits), copies, other
+  stores' files, files that can't be read; their bytes add up to `bytes`
+  (e.g. "archives 812 MB of 1000 MB - 2 files kept by hand, 95 MB"); new
+  `err` texts: "cannot write the archive: the archive <name> was changed while
+  the unit was written: the unit stays in the store";
+  round 7: "the recovery is incomplete (<why>): the rotation goes on without
+  it" (it failed for 3 passes in a row; tried again every pass), <why> can be
+  "cannot read the segments of <file> (a block that does not decode)", "cannot
+  read the store's state: <error>", a write error, a full disk; when no pass error is shown, a file that
   can't be read for good: "<name> cannot be read (<why>): delete or replace
   it" (+ " (and N more)"); a page shows the text as it is), `bad` (round 5:
   every file the listing can't read, from the moment a listing sees it - a
@@ -1458,7 +1655,35 @@ receiver's archive copied in) are two days, never mixed. Each readable file
 carries `store` (the id of the store that wrote it), `dayref`
 (`<day>@<store>`, the day's reference), `part` (1, 2, ... in recording
 order = `seq` order) and `parts` (how many); a file that can't be read has
-`store` "", `dayref` "", `part` / `parts` 0 (it is in no day). `days`
+`store` "", `dayref` "", `part` / `parts` 0 (it is in no day). Round 7: a
+COPY of a file (the same store and seq: a spare copy, a backup put back
+beside it) is listed `ok` true, `store` "", `dayref` "", `copy_of` "<the
+file's name>", `err` "a copy of <name>: not counted" - in no day, counted by
+no limit, read by no reader (an export of it by `arch=<name>` still reads
+it), never deleted automatically while the file it copies is there (when
+that file goes, the copy is the file at the next listing: an ordinary
+entry); Delete works. Round 8 (the record decides - no name's form, name
+order or readability): `recorded` true on a file the record names (the
+recording's own: the limits count and delete only these); a COPY is a file
+every segment of which a readable recorded file holds - `copy_of` the
+recorded file's name, `err` "a copy of <name>: not counted" or, with other
+contents (a track deleted since, rows settled), `copy_diff` true and "a copy
+of <name> from before it changed: not counted" - whatever its name, also
+`<day>_10.bha`; a file of this store with segments the recorded files lack
+(a renamed part, a spare whose file has gone or is replaced, unreadable)
+is in its day, read, `hand` true, `err` "holds recordings the recording's
+own files lack: kept, read - outside the limits" - never deleted
+automatically, not counted against `BRG_ARCH_MB`, not offered as safe to
+delete; one with no segments: "holds no recordings: not counted"; a
+recorded file replaced under its name: `replaced` (the number of recorded
+segments it lacks), `err` "replaced: N recorded part(s) of it are not in this
+file - not readable: put the right file back if you have it"; a readable
+file with blocks that do not decode: `bad_blocks` N, `err` "partly damaged: N
+block(s) cannot be read - keep it; replace it from a backup if you have one"
+(the rest of it is read; an export that met one ends `done` with that text in
+`err`). A file of this store the record does not name that can't be read
+stops nothing (no "the rotation waits", no reader flagged - what matters of
+it, a recorded segment only it held, is flagged as the record's). `days`
 (newest first) sums each day: `ref`, `store`, `day`, `ours`, `open` (it
 holds the newest file of this store: rotations may still add a part),
 `parts`, `files` (names, part 1 first), `t0` / `t1` (the span of its parts
@@ -5096,3 +5321,157 @@ of the randomized test). Code 6d8706f; tests in the job's scratch
 - Not run: the Windows / macOS / glibc syntax checks (no MinGW / zig here; the
   code added is standard C++ and SQLite; uWS's `res->close()` as used before
   in the same file), a Pi, the page side.
+
+2026-11-27, round 7 - the fourth review (FINDINGS4: a spare copy of an archive
+took the original's rows; a recovery that could not complete stopped the
+rotation for good; archives switched on deleted the files there at once; a
+finished download could be closed; two lows). Code 25a25b9; tests in the job's
+scratch (`t/fz5/bh_directed3.inc`), outputs per commit:
+- Every finding as a scripted `bh_unit` scenario, failing on 6d8706f and
+  passing on 25a25b9 (`out/6d8706f/directed_r7.txt`,
+  `out/25a25b9/directed.txt`), each with its mutant caught
+  (`out/25a25b9/mutants_topup_K*.txt`): `dup_before` (the reviewer's
+  rv_dupcopy: spare copies named `<day>-bak.bha`, `0copy.bha`; 6d8706f emptied
+  the original - deleting the copies left 0 of its rows; now the copies are
+  listed "a copy of <file>: not counted", no reader reads them, the original
+  keeps every row; same_seq_rewritten, copy_read), `dup_after` (names sorting
+  after: 6d8706f kept the original but read the copies too), `dup_three`,
+  `dup_overlap` (a copy of the cut file that also has a true overlap with the
+  file the unit was archived into again: the cut file and its copy keep every
+  row, the later file's duplicates of it go; keep_later), `dup_during` (a copy
+  taken while a rotation appends to the file - mid-transaction), `dup_trunc`
+  (a copy cut short: listed as damaged, the original intact), `mins_later`
+  (the later file's minute rows of the overlap made more complete: they stay -
+  a row leaves only when an earlier file holds the same row; key_only),
+  `rec_badblock` (the reviewer's rv_damagedcut: one block of the cut segment
+  does not decode - 6d8706f waited for ever; now the file is damage after its
+  second failed read, the recovery completes without it, the rotation runs
+  from the 2nd pass; decode_never_noted - one of the two notes alone is
+  covered by the other, decode_not_noted is not caught), `rec_wfail` /
+  `rec_full` (an overlap to settle, every archive write failing / the disk
+  full - from the start on: the rotation runs from the 4th pass, the store
+  bounded; when the faults are over the recovery completes, every row once;
+  recover_waits_forever), `rec_sread` (the store's reads failing in every
+  recovery: the same; recover_waits_forever_sread - state_read_is_none, a
+  failed read of the store's state taken for "nothing to recover", is not
+  caught: the next pass's recovery runs anyway), `gr_on_small` (archives
+  switched on with a limit half of what is there: within the grace nothing
+  deleted, the store archives at once - 6d8706f deleted files; on_is_looser,
+  retain_new), `gr_on_big` (a limit larger than what is there: a grace that
+  deletes nothing - passes on both).
+- The download's flag (finding 4): no test on the HTTP side - `bh_unit` has no
+  uWS loop; the receiver's `t_stress` (~1,250 downloads, the disk never short)
+  does not reach the race.
+- All 58 `bh_unit` tests on 25a25b9: ALL OK; under ThreadSanitizer 5 reports,
+  all in the test's own fault-injection globals.
+- The randomized test: W1 checked around every pass (and the start a crash in
+  it brings) - every file by name, copies too: a row it held and holds no more
+  must be in a file of an earlier seq of its store or in the store, or
+  replaced by the user's doing; spare copies made (names sorting before and
+  after the file's), renamed, cut short, deleted at random steps (a copy of a
+  file the limits deleted is deleted with it: the test's model of rows does
+  not follow a resurrected file); G3 in the grace check (within a grace after
+  archives were switched on no file deleted by the limits, no size bound
+  checked on them). Mutants: same_seq_rewritten_fz (copies taken for files of
+  the store, the same-seq overlap allowed) caught in 5 of 6 rare histories -
+  by the readers (R1 seconds twice, R2 rows twice: the copies read), not by
+  W1: a row still leaves only for an EARLIER seq; keep_later_fz,
+  on_is_looser_fz, retain_new_fz not caught in 6-12 histories each (an overlap
+  needs a cut rotation, a damaged file and its return; archives switched on
+  needs a history with archives off and files there) - each is caught every
+  time by its directed test. The standard-size run: 3 normal seeds x 10
+  histories, 1 rare x 10, 1 full x 3 on 25a25b9: 36,258 + 96,761 + 79,342 +
+  37,128 + 50,321 checks, 1 failure - a gap of the test (P11 judged a damaged
+  file the test put back by the limit in force, not the one it grew under: its
+  record of that limit went with the damage; kept now). One hour of fresh
+  seeds: 220 histories (10 full, 160 quick, 50 rare; 12,623 passes, 1.56 M
+  checks, 8.4 M failures injected, 1,237 crashes, 1,780 restarts, 200 stores
+  moved away, 255 spare copies made, 32 renamed, 46 cut short, 31 deleted; 450
+  page limit changes, 214 relative to what is there), 1 failing - a gap of the
+  test: the status named a file that was readable again in the last pass's
+  error ("the recovery is incomplete (the archive <name> ...)" stays until the
+  next pass tries again - one pass stale at most); replayed clean with that
+  excused.
+- The receiver (TEST build of 25a25b9): `t_restore` 3 OK; `t_stress` OK (12
+  min, kill -9: 0 rows in both, 0 twice); `t_days` OK; `t_rot_live` (the loop
+  at most 6.9 ms while rotating; 0 in both, 0 missing); the contract
+  (`run_c3`) ALL OK (65).
+- Not run: the Windows / macOS / glibc syntax checks, a Pi, the page side.
+
+2026-11-27, round 8 - the fifth review (FINDINGS5) and the design rule (ID):
+every piece of evidence from a CLEAN export of f4d20dc (`git archive`, built in
+scratch; the harness sources saved next to the outputs, `out/f4d20dc/harness`).
+- Directed tests, each failing on 25a25b9's clean export and passing on
+  f4d20dc's: the reviewer's A (`cp <day>_3.bha <day>_10.bha`: the original stays
+  the file, the unit is appended there, the spare is a copy - never written;
+  deleting it loses nothing: 4200 of 4200 recorded seconds read once, before
+  and after) and B (a spare `x.bha` of the newest part, the original locked
+  by another program while a rotation runs: the unit goes into a new part, the
+  spare is never written; with the lock gone and the spare deleted 3000 of
+  3000 once); a spare with more segments than the recorded part (an older
+  copy of the part put back under its name: the part listed "replaced", the
+  segment it lacks read from the spare - "holds recordings the recording's
+  own files lack" -, the spare never deleted by a tiny limit); the newest part
+  moved over by an older copy of itself while a unit is written into it (the
+  check after the commit: "the unit stays in the store", none of the store's
+  1860 seconds lost, what the older copy lacks flagged); a spare of the newest
+  part named as the next day's first part (`<day+1>.bha`: never written or
+  deleted; the limits delete its file - its rows read from it); the
+  reviewer's `rv_damagedcut` (one block of a cut segment garbled: the recovery
+  completes at once, the rotation runs, the file is "partly damaged", 600 of
+  600 seconds of its other unit read, every recorded second once); finding 4
+  (the cut unit archived again with no recovery: a new part, no file with two
+  segments of the same chunks); finding 2 (`rec_restart`: the store's reads
+  failing in every recovery, a new PROCESS after every pass: the rotation runs
+  from pass 4 - on 25a25b9 never); `hand_kept` (a renamed part and a spare
+  whose file went: never deleted by the size, age or disk rule; the totals
+  add up), `hand_overlap` (a later part renamed by hand, overlapping the cut
+  file put back: it keeps every row, no row read twice). The earlier directed
+  tests pass on both.
+- All unit tests on f4d20dc: 61 tests, 81 checks, all ok. `all_keys` counts what readers read
+  now (the plan's segments that left the store): a cut segment's leftover
+  and a file the user keeps may hold rows twice on disk - no reader reads
+  them twice.
+- The fifth review's `rec_sread` on a clean 55975f0: passes 3 of 3 with the
+  saved harness built as the round-7 runs were (`-DHAS_R7`); the reviewer's
+  build left out `-DHAS_R7` (its `mk_mut.py`: `-DHAS_CHUNK_CAP -DHAS_RUN_GRACE
+  -DHAS_R6`), so `g_test_after_recover` - the hook that disarms the store-read
+  faults after the recovery - was not compiled in, the faults stayed armed
+  through the pass and the store's size read failed from pass 4: the test's
+  build, not the code.
+- The randomized test: the model's archive rows are the rows the readers'
+  plan reads (a row it hides or reads twice shows as lost / twice); V1 (a row
+  a readable file of this store holds in a segment that left the store is
+  read, or the user removed it); N1 (no file the record does not name is
+  written or removed by a pass - its contents hashed around every pass); N2
+  (the status' totals add up); P7 over the recording's own segments; user
+  actions at any step: spare copies under names sorting before and after,
+  program-style names of the day (`<day>_<10+n>.bha`, `_<1000+n>`) and of the
+  next day, renamed, cut short, deleted (the rows only they held: the user's
+  doing), a part renamed by hand, an older version of a part put back under
+  its name (copied over: the same inode; moved over: another), damaged files
+  put back, stores moved away and back. Found and fixed on the way: exports
+  skipped a part being made (a reader's plan skipped segments not yet left -
+  never for a recorded part or one being made now); a name used again after
+  its part was deleted kept the record's entry (flagged every span); a part
+  adopted after a crash newer than the record's newest - the next unit went
+  into the older part (P7: no file older than the newest of the store is
+  appended to); an unrecorded damaged copy failed exports and readers (it
+  stops nothing now); without a record (not loaded yet) an unreadable file of
+  the store now counts as before (`sf_newest` on 37e7070); the check after the
+  commit failing on a stat error left the unit's segment in a new part with
+  the store holding its rows (seed 302 rare, on 95650b9); the recovery left a
+  renamed part's chunk numbers out of the store's numbering - with an older
+  store put back its new chunks could take them (and the kept file's rows be
+  hidden once those were archived) - fixed in f4d20dc (902cf5a's hour, seed
+  12042). Gaps of the test fixed on the way: B3 judged by the rows readers
+  read, not by what a file holds; P13's bytes without a file damaged with a
+  page inside that the code still reads; P1 strict while the recovery is due;
+  an export across a user's rename or move counts as a file gone. The standard-size
+  run on f4d20dc: 3 normal seeds x 10 histories, 1 rare x 10, 1 full x 3 - 55,061 + 106,846 + 73,482 + 50,509 + 74,341 checks, 1 failure, a gap of the test (an export across the user's rename of a part: a name holding another file now - "try again" is right; the harness counts a user's move during an export as a file gone now); the seed replayed with that: 0 failures. One hour of fresh seeds: 246 histories (13,268 passes in the finished seeds, 1.81 M checks; 304 spare copies made, 46 renamed, 49 cut short, 48 deleted, 87 kept after their file went, 134 parts renamed by hand, 10 older versions put back under their names), 2 failing - the same gap of the test as the standard run's; both seeds replayed with it fixed: 0 failures.
+- Mutants on f4d20dc's clean tree: the directed tests' - 8 of 8 caught (K1 segments ignored, K1 no check after the commit, K3 limits on unrecorded files x2, K4 the plan ignored, the newest by the listing, D1 bad block as damage, D1 verdict guessed); bh_unit's -
+  3 of 3 (K3 limits on unrecorded: hand_kept; the failure count in memory: rec_restart; D1: rec_badblock), and K2 (the settlement on unrecorded segments): hand_overlap; the randomized test's (seeds 301, 302, 10 histories each, the
+  rare scenarios frequent) - K3 limits on unrecorded files caught in 11 of 20 histories (N1), the readers' plan ignored in 1 of 20 (R1 twice - every time by the directed test more), a reused name's record entry kept in 1 of 20 (R1 / R2); K2 (the settlement on unrecorded segments) in 0 of 20 - it needs a true overlap, caught every time by hand_overlap.
+- The receiver (TEST build of f4d20dc's clean export): t_restore 3 OK; t_stress OK (12 min, 10 kills: 0 rows in both, 0 twice, every archive readable, the store under its limit); the contract (run_c3) ALL OK (63).
+- Not run: the Windows / macOS / glibc syntax checks (no MinGW / zig here), a
+  Pi, the page side.

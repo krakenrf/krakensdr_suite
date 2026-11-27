@@ -102,6 +102,11 @@ struct Unit {
     int64_t lo = 0, hi = 0;     // the rows' t, s (inclusive): recs t / 1000, mins the minute's start
     int64_t day = 0;            // UTC day number (the file's)
     double est = 0;             // bytes of the store it frees, about
+    // (round 8: the part the unit was archived into - the drop's transaction records the segment there: rec_seq 0 none)
+    int64_t rec_seq = 0;
+    std::string rec_name;
+    int64_t rec_ino = 0;
+    arch::RecSeg rec_seg;
 };
 // the next unit to leave (at most max_bytes of the store, at least one chunk); false: none (under the
 // target, or only protected data / nothing) - or the store could not be read (*err set)
@@ -116,8 +121,11 @@ double used_bytes(sqlite3* db);
 // newest file when that is this store's, of that day and under file_cap
 // bytes; else a new file). *name = the file; *seq_used = the seq of a new
 // file (0: appended)
+// round 8 (K1): appended ONLY to the part the record names as the newest - the same name and identity, holding exactly
+// the segments recorded there; else a new part. The file is checked after the commit (the same identity, the segment
+// in it): else false - the unit stays in the store. *rec: the part and segment for the drop's transaction
 bool archive_unit(sqlite3* db, const std::string& dir, const State& st, const Unit& u, std::string* name, int64_t* seq_used,
-                  std::string* err, const std::atomic<bool>* stop = nullptr, double file_cap = static_cast<double>(arch::FILE_MAX_BYTES));
+                  std::string* err, const std::atomic<bool>* stop = nullptr, double file_cap = static_cast<double>(arch::FILE_MAX_BYTES), Unit* rec = nullptr);
 // this store's readable archive files, seq order (the only ones the limits and the disk delete; a file that
 // can't be read, this store's or not, is never deleted automatically and its bytes don't count against the
 // limits - as another store's files). *missing: this store's files known from before that can't be read now
@@ -127,8 +135,14 @@ bool archive_unit(sqlite3* db, const std::string& dir, const State& st, const Un
 // or a passing error of one that lasted DAMAGED_PASSES passes (round 6), is needed by no span; *complete false: the folder could not be listed to its end (a reader: try again; the
 // retention: not now); *passing: a file of this store (or never read here) can't be read NOW - a passing
 // error, not damage: the retention waits that pass (the oldest first can't be told), at most DAMAGED_PASSES
+// (round 8, K4: each file's skip - the readers' plan: a segment is read once - from the recorded file when it is
+// readable, otherwise from a file of this store that holds it; a segment only an unrecorded file holds is read too.
+// st: the store's state (which segments have left it); none: every segment counts as left)
 std::vector<arch::FileInfo> store_files(const std::string& store, std::vector<arch::FileInfo>* missing = nullptr, bool* complete = nullptr,
-                                        bool* passing = nullptr);
+                                        bool* passing = nullptr, const State* st = nullptr);
+// (round 8: the record made for a store without one - the migration - from its files: every committed segment of the
+// file of each seq; called by recover() and pass())
+void rec_ensure(const State& st);
 // delete the unit's rows from the store, its chunks, move k_done / leg_step
 // (and seq_next past seq_used) - one transaction
 bool drop_unit(sqlite3* db, const Unit& u, int64_t seq_used, std::string* err);
@@ -160,6 +174,8 @@ std::vector<std::string> over_limits(const std::vector<arch::FileInfo>& files, d
 struct Params {
     double live_limit = 0;      // bytes
     double arch_limit = 0;      // bytes; 0 = archives off
+    double retain_limit = -1;   // bytes the existing archive files are bounded by (-1: arch_limit; 0: no size bound -
+                                // within a grace after archives were switched on: round 7)
     int arch_days = 0;          // (applies with archives off too: to the files there are)
     bool fallback = false;      // archive writes failed in ARCH_FAIL_MAX passes in a row: a unit that can't be archived is deleted
     int64_t now_s = 0;

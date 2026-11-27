@@ -831,7 +831,10 @@ void stream_download(uWS::HttpResponse<SSL>* res, const std::string& fullpath,
             std::streamsize n = file->gcount();
             if (n <= 0) return true;  // read error: stop
             auto [ok, done] = res->tryEnd(std::string_view(buf->data(), static_cast<size_t>(n)), total);
-            if (done) return true;
+            if (done) {
+                *aborted = true;   // (finished: a cancel later never touches the response - round 7)
+                return true;
+            }
             if (!ok) return false;    // backpressure: resume on onWritable
             offset += static_cast<uintmax_t>(n);
         }
