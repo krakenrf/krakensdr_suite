@@ -226,6 +226,11 @@ void export_cancel();
 // path = the message), the rows, the first stored second of the span
 // (every: 1 = every row of the span, k = one row of each k - Span::max_rows)
 using StreamDone = std::function<void(int status, const std::string& path, int64_t rows, int64_t first_s, int64_t every)>;
+// (round 9, D2) the same with the answer's note: "" or, at 200, what the file lacks - blocks of an archive that did not
+// decode were skipped ("some of the archive <name> could not be read (a block that does not decode)"); the route sends
+// it as the header X-Kraken-Partial
+using StreamDoneNote = std::function<void(int status, const std::string& path, int64_t rows, int64_t first_s, int64_t every, const std::string& note)>;
+bool export_stream(const Span& sp, StreamDoneNote done, std::string* err, std::shared_ptr<std::atomic<bool>> gone = nullptr);
 // gone: set when the client goes away - the export then ends at its next step
 // (waiting or halfway) with 499 and its place in the queue is free
 bool export_stream(const Span& sp, StreamDone done, std::string* err, std::shared_ptr<std::atomic<bool>> gone = nullptr);

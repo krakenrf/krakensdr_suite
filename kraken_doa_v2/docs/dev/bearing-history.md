@@ -836,11 +836,22 @@ of their own, past which their oldest files are deleted.
     the readers of their span (`missing`) and listed: "replaced: N recorded
     part(s) of it are not in this file - not readable: put the right file
     back if you have it".
-  - Migration (a store from before, no `arch_files`): the record is made at
-    the first recovery / pass from the files there - of each seq the single
-    readable file; of several, the one with the name the program gives (the
-    one place a name's form is used), else the one with the most segments -
-    with every segment that has left the store.
+  - Migration (a store from before, no `arch_files`) - round 9: conservative,
+    never clever. The record is made at the first recovery / pass: of each seq
+    a single readable file is recorded; of several, the one `arch_known` names
+    (the file it was before), if just one - else none; a file of the folder
+    unreadable at that moment: its seq (when known) is recorded for none, and
+    when its seq is not known only files `arch_known` names are recorded. No
+    name's form is used. "`arch_known` names" means the store's `arch_known`
+    as it was at the start - not a file this run listed - and while the store
+    has no record its `arch_known` keeps only the names it held (a run that
+    stops before the record is made can't make a spare "known" for the next;
+    the 30-minute run, seed 13008 on `0ad8d5b`: a spare recorded, then cut
+    short by the user, the readers told). What is left out is unrecorded - read, never written
+    or deleted automatically: the safe side -, and the status says so once
+    ("the archives' record was made: N part(s) recorded, M file(s) left out
+    (<why>) - they are read, never written or deleted automatically"). No part
+    the migration records is appended to (a new part next).
   - D1 (finding 3) **one bad block costs one block**: a block that does not
     decode is skipped and counted (`note_bad_block`), every other row of the
     file is still read; the answer is flagged ("some of the archive <name>
@@ -869,6 +880,120 @@ of their own, past which their oldest files are deleted.
     outside the limits), `arch.copies`, `arch.other` (other stores'),
     `arch.unreadable`, each `{bytes, files}`; their bytes add up to
     `arch.bytes` (the folder).
+
+- **Round 9** (2026-11-27, after the sixth review): **the record forgets a
+  part only when the program removed it or the user said so** - a listing
+  that does not show a file proves nothing about the recording. Round 8
+  erased a recorded part from the record at the first complete listing
+  without it: the folder moved away to be copied and put back, a start with
+  the folder on a drive not mounted yet (an empty folder made and listed), a
+  backup tool deleting and re-creating files - and every part came back
+  unrecorded, "kept by hand": the limits and the disk rule covered nothing
+  archived before, and on a short disk the NEWEST recording was deleted
+  unarchived instead of the oldest file (the reviewer's `rv_forget`: 15
+  recorded, the folder away for one listing, 0 recorded after). Now:
+  - a recorded part not in the folder stays in the record, MISSING: listed in
+    its day (`missing` true, 0 bytes, "missing from the folder: put it back -
+    it is still part of the recording"); when a file of its name comes back
+    with its store and seq it is the recorded part again (a new inode taken,
+    fewer segments: K5, replaced); a file of another store or seq under its
+    name - one the user put there: the part is forgotten, the file judged on
+    its own. New parts never take a recorded part's name;
+  - the limits and the disk rule take a missing part in its oldest-first
+    place: reached, it is forgotten (nothing to unlink, no bytes freed) and
+    the rule goes on - the record stays bounded, oldest first holds; a part
+    forgotten that way and put back later is a file a person put there (kept
+    by hand) - the limit had let it go;
+  - Delete of a missing part (or of its day) forgets it; whatever the program
+    removes - the limits, the disk rule, Delete, a part a frequency's Delete
+    or a failed step left empty - is forgotten with it;
+  - readers: a missing part's segments are read from another file that holds
+    them (K4), else the readers of their span are told (a recorded part not in
+    the folder); a day with a missing part can't be exported (the error names
+    it) unless another file holds every segment of it (a part renamed by hand:
+    its rows are read from there); K1 with the newest part missing: a new part;
+  - the recovery never waits for a missing part; its numbers still count;
+  - what the program forgets is also written to the folder's journal
+    (`bearing_archive/.record_forgotten`, "<store>\t<seq>\t<name>" a line;
+    past 1 MB it moves to `.record_forgotten.old`, both read): a store put
+    back from a backup, whose record still names parts the program removed
+    since, forgets them again at its first listing instead of listing them
+    missing for good. A folder moved away takes its journal with it. The
+    journal is written BEFORE the program removes or forgets a part, and
+    nothing is removed or forgotten when it can't be written (a removal
+    then fails as any other - the limits wait; Delete says "the archive
+    folder's journal (.record_forgotten) cannot be written"): a crash after
+    the removal, or a journal that could not be opened, would leave a store
+    copy put back listing the part missing for good (the 30-minute run,
+    seed 13019 on `0ad8d5b`). A recorded part missing from the folder is
+    forgotten when the journal names its store and seq under ANY name (the
+    user renamed the part, another copy of the store recorded and removed it
+    under that name: seed 14009 on `0558959`);
+  - a file of this store the record does not name that can't be read NOW
+    (a passing error, not damage) tells the readers of its span to try again
+    - it may hold the only copy of rows (kept by hand); before, an export
+    started during such an error ended 200 without them (seed 14020 on
+    `0558959`). Damaged for good, such a file still stops nothing;
+  - a reader never takes a segment of chunks the store never made (all at or
+    past its `k_next`) for the store's rows: the store lost while the whole
+    folder was away, a fresh one began the lineage again at chunk 1, the
+    files came back while that pass's listing failed - before, readers
+    skipped the files' rows silently until the next pass counted them; now
+    they read them (the store holds no row of such a chunk). The pass's "a
+    file back" check keeps what the last complete listing saw while its own
+    is cut short (found by the randomized test with the away action, seed
+    9524 history 7, on `b583bb1`);
+  - A1 (an older copy of the store put back adopts the parts another copy
+    made since - seq at or past its `seq_next`) adopts a part only when it
+    is the one readable file of its seq and no file of that seq known to the
+    store can't be read now: of several (a spare of a part), none - never by
+    the name's order as before (the 30-minute run, seed 13008 on `0ad8d5b`:
+    the spare `2026-11-24_12.bha` adopted for `_4`, then cut short by the
+    user - the recording's readers told); the recovery's "an older copy of
+    the recording was found" now also counts the archived chunk ranges the
+    store holds in files the record does not name (one range: an interrupted
+    rotation; two: an older copy - a spare of a part is the same range);
+  - the recovery's chunk-by-chunk copy check (round 8) takes a store minute
+    row for a copy when any segment of this store's archives holds that
+    minute: a minute's row moves to the chunk of its newest second, so an
+    older copy of the store holds an older version of a minute in a chunk
+    whose archived segment lacks it (the newer version went with a later
+    chunk) - the chunk was taken for "other rows" and renumbered, its seconds
+    and DoA rows then in the store and an archive, read twice (seed 13009 on
+    `0ad8d5b`). A minute no archive holds still keeps the chunk (kept,
+    renumbered, as before);
+  - an export running while rows leave the store takes the readers' new plan
+    for the files it already has (before: only files new to it were added,
+    with their plan; a segment skipped at its start - the store holding the
+    rows then - stayed skipped in every file of it, so rows that left the
+    store into a segment those files held were read from none: an export of
+    200 without them. Found after the A1 change above, seed 9531 history 6:
+    three unrecorded files of one part, the store's copy of its chunk
+    archived during the export). A file no longer in the plan gives nothing
+    more.
+  The migration made conservative (above).
+- **D2** (round 9, found by the PAGE worker on `f4d20dc`): **a reader that
+  skips a block is never silent.** The bug: the archive thread republished
+  the list only when a file's name, seq, size, time, identity, `ok` or `err`
+  changed - not `bad_blocks` (nor the record's kinds). A rescan right after a
+  block was damaged (the file's new identity taken, no bad block known yet)
+  made every later listing "the same": the file was never listed partly
+  damaged, however often readers skipped the block. Now:
+  - the list is republished when any field it shows changes (`bad_blocks`,
+    `recorded`, `replaced`, `hand`, `copy_of`, `missing`, the day, ...);
+  - a block's second failure with the file unchanged (the count that lists
+    it) republishes the list at once and pushes it to every page - after at
+    most 2 reads that met the block, whatever the order of listings and reads;
+  - the counts are kept in `arch_known` (a line "?<name>\t<bytes>\t<mtime>\t
+    <ident>\t<block>:<times>,...") - a file stays listed across starts while
+    it is unchanged; changed, it is counted again;
+  - every answer that skipped a block says so to its consumer: the
+    histogram's flag, an export job's `err`, and the stream
+    (`GET bearing_history/export`, File mode's Open) the response header
+    `X-Kraken-Partial: some of the archive <name> could not be read (a block
+    that does not decode)` (absent when nothing was skipped; the file is
+    complete but for that block's rows - the answer starts when the file is,
+    so the header is known before the body).
 
 - **Properties, round 4** (2026-11-26, after the review of round 3): the
   randomized test drives the RECEIVER'S OWN code now (`t/fz/bh_fuzz.cpp` in
@@ -1436,6 +1561,9 @@ old DoA Recording box, or nothing).
   read / write error), 503 (busy / stopping), 507 (disk) with the reason as
   text. Recording goes on meanwhile; "the last few minutes"
   = t1 = `now` (rows come ~5 s behind the air: the worker writes every 5 s).
+  A block of an archive that did not decode is skipped (its rows are not in
+  the file): the answer then carries `X-Kraken-Partial: some of the archive
+  <name> could not be read (a block that does not decode)` (round 9, D2).
   The answer starts when the file is complete: 0.02 s for 125 rows, 0.15 s
   for 5,000 (SQLite, x86), 1.9 s for a day of 3 VFOs at 1 s (259,200 rows,
   123 MB; see Cost).
@@ -1571,6 +1699,8 @@ frame, i.e. the relative bearing).
   (the archive <name> could not be read now (<why>)): the rotation waits"
   (nothing archived or deleted until it completes - at most 3 passes) and
   "the disk is nearly full" cases now take download copies back first;
+  round 9: `missing` `{files}` - recorded parts not in the folder (no bytes;
+  not in `files`, which counts the folder's files);
   round 8: `limited`, `hand`, `copies`, `other`, `unreadable` - each `{bytes,
   files}`: the files the record names (what the limits count), this store's
   files the program did not record (outside the limits), copies, other
@@ -1681,7 +1811,14 @@ file - not readable: put the right file back if you have it"; a readable
 file with blocks that do not decode: `bad_blocks` N, `err` "partly damaged: N
 block(s) cannot be read - keep it; replace it from a backup if you have one"
 (the rest of it is read; an export that met one ends `done` with that text in
-`err`). A file of this store the record does not name that can't be read
+`err`; a stream answer carries it in `X-Kraken-Partial`; listed after at most
+2 reads that met the block - the list is then pushed to every page unasked -
+and kept across starts while the file is unchanged: D2). Round 9: a recorded part missing from the folder is listed - `ok`
+false, `missing` true, `recorded` true, `bytes` 0, in its day (`dayref`,
+`part` / `parts` count it), `err` "missing from the folder: put it back - it
+is still part of the recording"; Delete of it (or of its day) forgets it
+("<name> (missing from the folder) forgotten"); it is also in `arch.bad`
+with `missing` true. A file of this store the record does not name that can't be read
 stops nothing (no "the rotation waits", no reader flagged - what matters of
 it, a recorded segment only it held, is flagged as the record's). `days`
 (newest first) sums each day: `ref`, `store`, `day`, `ours`, `open` (it
@@ -5528,3 +5665,50 @@ scratch; the harness sources saved next to the outputs, `out/f4d20dc/harness`).
 - The receiver (TEST build of f4d20dc's clean export): t_restore 3 OK; t_stress OK (12 min, 10 kills: 0 rows in both, 0 twice, every archive readable, the store under its limit); the contract (run_c3) ALL OK (63).
 - Not run: the Windows / macOS / glibc syntax checks (no MinGW / zig here), a
   Pi, the page side.
+
+2026-11-28, round 9 - the sixth review (a recorded file missing from one listing was forgotten for good), D2 (a
+skipped block was never listed when the folder was rescanned first - the PAGE worker), the conservative migration:
+every piece of evidence from a CLEAN export of cfc4df8 (`git archive`, built in scratch; the harness sources saved
+next to the outputs, `out/cfc4df8/harness`, `harness_long2`).
+- Directed tests (`t/id/id_tests.cpp`), each failing on f4d20dc's clean export and passing on cfc4df8's (36 checks, 0
+  FAIL; on f4d20dc 20 FAIL in exactly these): `forget` - the reviewer's sequence: 15 recorded parts, the folder away
+  for one complete listing and back: 15 recorded again (0 on f4d20dc), the 2 MB limit deletes the OLDEST, a disk short
+  by 3 MB deletes files, not units; `unmounted` - a start with the folder empty (a drive not mounted yet): the parts
+  listed missing meanwhile, recorded again when it is back, the limit takes the old parts first; `away_long` - one part
+  away for many passes while the limits run past it: forgotten in its place, back it is kept by hand, never deleted;
+  `fewer` - a part back with fewer segments: the recorded part, replaced (K5), the next unit a new part, what it lacks
+  said; `migrate` - a spare of a part and the part unreadable at that moment: neither recorded, the status says so
+  once; `migrate2` - two readable files of one part: the one the store knew recorded, the spare not, also when a run
+  that stopped before the record was made listed the spare; `a1spare` - an older store copy put back, a part made since
+  with a spare sorting before it: neither adopted (f4d20dc adopted the spare); `badkept` - a bad block listed from its
+  second failure, still after a start, not after the file changed. The older directed tests (a, b, more, replaced_mid,
+  otherday, damagedcut, twice) pass too.
+- D2 on the TEST receiver (`t/t_d2.sh`): a rows block of an archived day damaged; (A) BRG_ARCH_LIST before any read,
+  then the day streamed 3 times; (B) the reads first. On cfc4df8 22 ok, 0 FAIL: every stream 200 with 430 of 860
+  lines and `X-Kraken-Partial: some of the archive 2026-11-25.bha could not be read (a block that does not decode)`,
+  the list pushed unasked with `bad_blocks` 1 after read 2, and 5 further listings keep it, in both orders. On
+  b583bb1: 13 FAIL - no header, and in order A no listing ever shows the block (the PAGE worker's finding).
+- All unit tests (61 tests, 81 checks, 0 FAIL); contract 3 (65 ok); t_restore 3 OK; t_stress OK (12 min).
+- The randomized test with the user action "a file / the whole folder away for some passes and back" (F1: a recorded
+  part back after a listing that lacked it is recorded again - unless the limits reached it, a crash or another store
+  generation came meanwhile; "a listing that lacks a file never changes what the limits may delete once it is back"):
+  the standard size (3 normal seeds x 10 histories, 1 rare x 10, 1 full x 3: 44,915 + 103,801 + 69,061 + 41,179 +
+  72,292 checks) 0 failures; the seeds that failed on the way, replayed: 9524, 9525, 9531, 13008, 13009, 13019, 14009,
+  14020 - 0 failures. Mutants: the directed tests' 13 of 13 caught (the round-9 ones: absent forgets - forget,
+  unmounted; missing not in the limits - away_long; the migration takes any - migrate2; an unsure seq ignored -
+  migrate), the randomized test's "a listing forgets" mutant caught in 4 of 20 histories (F1).
+- 30 minutes of fresh seeds, twice: seeds 15001+ (111 histories, 802,861 checks): 1 failing history, a gap of the
+  test (a part the user replaced by an older version - the readers are told what it lacks, K5 - not excused; fixed in
+  the harness, the seed then 0 failures); seeds 16001+ with the harness fixed (119 histories, 828,865 checks): 1
+  failing history, OPEN - P5 "the rotation made no progress" in the first pass of a format-1/2 store (seed 16025 rare,
+  history 5): one legacy step left (leg_step 0 -> 1), the next legacy unit made no progress; the pass says so, nothing
+  is lost (no P2), the next pass goes on. It fails the same on b583bb1 and 0ad8d5b - older than this round's later
+  fixes; not diagnosed further.
+- Found and fixed on the way (each with its seed above): a reader skipped the rows of a file of the store's lineage
+  back in the folder while that pass's listing failed (k_next rule, 9524); A1 adopted a spare by the name's order
+  (13008); the journal unwritten when its open failed (13019); a minute row moved to a later chunk made an older store
+  copy's chunk "other rows" (13009); an export kept its start plan for the files it had (9531); a part renamed by the
+  user and removed under that name by another store copy (14009); an unrecorded file with a passing error left an
+  export 200 without its rows (14020). Gaps of the test fixed: F1 across another store generation, R2 for rows put
+  back (back_wseq), P22 with a newer recorded part missing, B4 counting one segment of two files twice, K5's readers.
+- Not run: the Windows / macOS / glibc syntax checks (no MinGW / zig here), a Pi, the page side.

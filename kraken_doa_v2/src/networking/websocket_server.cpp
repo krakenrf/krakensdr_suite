@@ -1229,10 +1229,10 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
             // (atomic: the export thread reads it to stop an export nobody waits for)
             auto aborted = std::make_shared<std::atomic<bool>>(false);
             res->onAborted([aborted]() { *aborted = true; });
-            const bool ok = bhist::export_stream(sp, [res, aborted, dl](int code, const std::string& path, int64_t rows, int64_t first, int64_t every) {
+            const bool ok = bhist::export_stream(sp, bhist::StreamDoneNote([res, aborted, dl](int code, const std::string& path, int64_t rows, int64_t first, int64_t every, const std::string& note) {
                 auto drop = [](const std::string& f) { std::error_code ec; std::filesystem::remove(f, ec); };
                 if (!loop) { if (code == 200) drop(path); return; }
-                loop->defer([res, aborted, dl, code, path, rows, first, every, drop]() {
+                loop->defer([res, aborted, dl, code, path, rows, first, every, drop, note]() {
                     if (*aborted) { if (code == 200) drop(path); return; }
                     if (code != 200) {
                         const char* st = code == 404 ? "404 Not Found" : code == 410 ? "410 Gone" : code == 413 ? "413 Payload Too Large"
@@ -1244,12 +1244,14 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
                     res->writeHeader("X-Kraken-Rows", std::to_string(rows));
                     res->writeHeader("X-Kraken-First", std::to_string(first));
                     res->writeHeader("X-Kraken-Every", std::to_string(every));
+                    // (round 9, D2: blocks of an archive that did not decode were skipped - the rows are not all there)
+                    if (!note.empty()) res->writeHeader("X-Kraken-Partial", note);
                     stream_download(res, path, dl);
                     // POSIX: the open file is read to its end; Windows can't
                     // remove an open file - the export thread sweeps it later
                     drop(path);
                 });
-            }, &err, aborted);
+            }), &err, aborted);
             if (!ok) res->writeStatus("503 Service Unavailable")->end(err);
         })
         .get("/bearing_archive/*", [](auto* res, auto* req) {
