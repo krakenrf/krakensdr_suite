@@ -905,9 +905,47 @@ of their own, past which their oldest files are deleted.
   - readers: a missing part's segments are read from another file that holds
     them (K4), else the readers of their span are told (a recorded part not in
     the folder); a day with a missing part can't be exported (the error names
-    it); K1 with the newest part missing: a new part;
-  - the recovery never waits for a missing part; its numbers still count.
+    it) unless another file holds every segment of it (a part renamed by hand:
+    its rows are read from there); K1 with the newest part missing: a new part;
+  - the recovery never waits for a missing part; its numbers still count;
+  - what the program forgets is also written to the folder's journal
+    (`bearing_archive/.record_forgotten`, "<store>\t<seq>\t<name>" a line;
+    past 1 MB it moves to `.record_forgotten.old`, both read): a store put
+    back from a backup, whose record still names parts the program removed
+    since, forgets them again at its first listing instead of listing them
+    missing for good. A folder moved away takes its journal with it;
+  - a reader never takes a segment of chunks the store never made (all at or
+    past its `k_next`) for the store's rows: the store lost while the whole
+    folder was away, a fresh one began the lineage again at chunk 1, the
+    files came back while that pass's listing failed - before, readers
+    skipped the files' rows silently until the next pass counted them; now
+    they read them (the store holds no row of such a chunk). The pass's "a
+    file back" check keeps what the last complete listing saw while its own
+    is cut short (found by the randomized test with the away action, seed
+    9524 history 7, on `b583bb1`).
   The migration made conservative (above).
+- **D2** (round 9, found by the PAGE worker on `f4d20dc`): **a reader that
+  skips a block is never silent.** The bug: the archive thread republished
+  the list only when a file's name, seq, size, time, identity, `ok` or `err`
+  changed - not `bad_blocks` (nor the record's kinds). A rescan right after a
+  block was damaged (the file's new identity taken, no bad block known yet)
+  made every later listing "the same": the file was never listed partly
+  damaged, however often readers skipped the block. Now:
+  - the list is republished when any field it shows changes (`bad_blocks`,
+    `recorded`, `replaced`, `hand`, `copy_of`, `missing`, the day, ...);
+  - a block's second failure with the file unchanged (the count that lists
+    it) republishes the list at once and pushes it to every page - after at
+    most 2 reads that met the block, whatever the order of listings and reads;
+  - the counts are kept in `arch_known` (a line "?<name>\t<bytes>\t<mtime>\t
+    <ident>\t<block>:<times>,...") - a file stays listed across starts while
+    it is unchanged; changed, it is counted again;
+  - every answer that skipped a block says so to its consumer: the
+    histogram's flag, an export job's `err`, and the stream
+    (`GET bearing_history/export`, File mode's Open) the response header
+    `X-Kraken-Partial: some of the archive <name> could not be read (a block
+    that does not decode)` (absent when nothing was skipped; the file is
+    complete but for that block's rows - the answer starts when the file is,
+    so the header is known before the body).
 
 - **Properties, round 4** (2026-11-26, after the review of round 3): the
   randomized test drives the RECEIVER'S OWN code now (`t/fz/bh_fuzz.cpp` in
@@ -1475,6 +1513,9 @@ old DoA Recording box, or nothing).
   read / write error), 503 (busy / stopping), 507 (disk) with the reason as
   text. Recording goes on meanwhile; "the last few minutes"
   = t1 = `now` (rows come ~5 s behind the air: the worker writes every 5 s).
+  A block of an archive that did not decode is skipped (its rows are not in
+  the file): the answer then carries `X-Kraken-Partial: some of the archive
+  <name> could not be read (a block that does not decode)` (round 9, D2).
   The answer starts when the file is complete: 0.02 s for 125 rows, 0.15 s
   for 5,000 (SQLite, x86), 1.9 s for a day of 3 VFOs at 1 s (259,200 rows,
   123 MB; see Cost).
@@ -1722,7 +1763,9 @@ file - not readable: put the right file back if you have it"; a readable
 file with blocks that do not decode: `bad_blocks` N, `err` "partly damaged: N
 block(s) cannot be read - keep it; replace it from a backup if you have one"
 (the rest of it is read; an export that met one ends `done` with that text in
-`err`). Round 9: a recorded part missing from the folder is listed - `ok`
+`err`; a stream answer carries it in `X-Kraken-Partial`; listed after at most
+2 reads that met the block - the list is then pushed to every page unasked -
+and kept across starts while the file is unchanged: D2). Round 9: a recorded part missing from the folder is listed - `ok`
 false, `missing` true, `recorded` true, `bytes` 0, in its day (`dayref`,
 `part` / `parts` count it), `err` "missing from the folder: put it back - it
 is still part of the recording"; Delete of it (or of its day) forgets it

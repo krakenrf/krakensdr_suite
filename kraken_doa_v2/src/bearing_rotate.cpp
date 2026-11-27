@@ -1333,7 +1333,9 @@ std::vector<arch::FileInfo> store_files(const std::string& store, std::vector<ar
     const bool have = rec.loaded && rec.store == store;
     using Key = std::tuple<int64_t, int64_t, int64_t>;
     auto key = [](int64_t leg, int64_t k0, int64_t k1) { return Key{leg, leg > 0 ? 0 : k0, leg > 0 ? 0 : k1}; };
-    auto left = [&](const arch::SegInfo& g) { return !st || (g.leg > 0 ? g.leg <= st->leg_step : st->left(g.k1)); };
+    auto left = [&](const arch::SegInfo& g) {
+        return !st || (g.leg > 0 ? g.leg <= st->leg_step : st->left(g.k1) || (st->k_never > 0 && g.k0 >= st->k_never));
+    };
     std::set<Key> chosen;
     std::vector<std::pair<int64_t, int64_t>> ranges;
     std::set<int64_t> legs;

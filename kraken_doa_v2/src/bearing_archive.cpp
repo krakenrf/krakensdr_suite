@@ -1360,16 +1360,18 @@ bool note_read_failure(const std::string& name, int rc, const std::string& why) 
     lf_cache.erase(dir_path() + "/" + n);
     return true;
 }
-void note_bad_block(const std::string& name, int64_t block_id) {
+bool note_bad_block(const std::string& name, int64_t block_id) {
     const std::string n = std::filesystem::path(name).filename().string();
     Bad d;
-    if (!file_ident(dir_path() + "/" + n, &d.bytes, &d.mtime, &d.ident)) return;
+    if (!file_ident(dir_path() + "/" + n, &d.bytes, &d.mtime, &d.ident)) return false;
     std::lock_guard<std::mutex> lk(lf_mu);
     auto& b = lf_bad[n];
     if (b.bytes != d.bytes || b.mtime != d.mtime || b.ident != d.ident) {
         b = d;   // (the file changed since: counted again)
     }
-    b.ids[block_id]++;
+    if (++b.ids[block_id] != 2) return false;
+    lf_known_dirty = true;   // (round 9, D2: kept across starts - arch_known)
+    return true;
 }
 void pass_started() {
     lf_passes++;
@@ -1566,6 +1568,25 @@ void known_load(const std::string& text) {
             }
             continue;
         }
+        // (round 9, D2: a file's blocks that did not decode, with the file's identity then - "?<name>", bytes, mtime,
+        // ident, "<block>:<times>,...")
+        if (f.size() == 5 && f[0].size() > 1 && f[0][0] == '?' && !valid_name(f[0].substr(1)).empty()) {
+            Bad b;
+            b.bytes = std::atoll(f[1].c_str());
+            b.mtime = std::atoll(f[2].c_str());
+            b.ident = std::atoll(f[3].c_str());
+            size_t q2 = 0;
+            while (q2 < f[4].size()) {
+                const size_t c = f[4].find(',', q2);
+                const std::string it = f[4].substr(q2, c == std::string::npos ? std::string::npos : c - q2);
+                q2 = c == std::string::npos ? f[4].size() : c + 1;
+                const size_t col = it.find(':');
+                if (col == std::string::npos) continue;
+                b.ids[std::atoll(it.substr(0, col).c_str())] = std::atoi(it.substr(col + 1).c_str());
+            }
+            if (!b.ids.empty()) lf_bad.emplace(f[0].substr(1), b);   // (what this run met already stays)
+            continue;
+        }
         if (f.size() == 2 && f[0].size() > 1 && f[0][0] == '!' && !valid_name(f[0].substr(1)).empty()) {
             lf_fail_since.emplace(f[0].substr(1), std::atoll(f[1].c_str()));
             continue;
@@ -1594,6 +1615,11 @@ std::string known_text(bool* dirty) {
     }
     std::string o = "#passes\t" + std::to_string(lf_passes.load()) + "\n";
     for (const auto& [n, s] : lf_fail_since) o += "!" + n + "\t" + std::to_string(s) + "\n";
+    for (const auto& [n, b] : lf_bad) {
+        std::string ids;
+        for (const auto& [id, k] : b.ids) ids += (ids.empty() ? "" : ",") + std::to_string(id) + ":" + std::to_string(k);
+        if (!ids.empty()) o += "?" + n + "\t" + std::to_string(b.bytes) + "\t" + std::to_string(b.mtime) + "\t" + std::to_string(b.ident) + "\t" + ids + "\n";
+    }
     for (const auto& [n, f] : lf_known)
         o += n + "\t" + std::to_string(f.seq) + "\t" + f.store + "\t" + f.day + "\t" + std::to_string(f.t0) + "\t" + std::to_string(f.t1) + "\t" + std::to_string(f.k1) + "\n";
     return o;

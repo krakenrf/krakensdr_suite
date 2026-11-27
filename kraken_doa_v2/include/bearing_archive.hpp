@@ -220,8 +220,10 @@ bool permanent_rc(int rc);
 // second failure, the file unchanged between - the first may be a read that went wrong: it passes)
 bool note_read_failure(const std::string& name, int rc, const std::string& why);
 // a block of a readable file did not decode (D1, round 8): it is skipped and counted - the file is listed partly
-// damaged (the count kept until the file changes), the rest of it is read. Never damage of the whole file
-void note_bad_block(const std::string& name, int64_t block_id);
+// damaged (the count kept until the file changes, across starts: arch_known), the rest of it is read. Never damage of
+// the whole file. true: the block is listed from now on (its second failure, the file unchanged - round 9, D2: the
+// caller republishes the list)
+bool note_bad_block(const std::string& name, int64_t block_id);
 // a rotation pass starts (the count a passing error is measured in)
 void pass_started();
 // the files' last known state (readable ones: name, seq, store, day, t0, t1), kept in the store's meta

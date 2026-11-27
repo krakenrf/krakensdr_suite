@@ -721,8 +721,13 @@ bool day_files_now(const std::string& day, const std::string& store, std::vector
 // (true then)
 bool publish_files() {
     auto f = arch::list_files();
+    // (round 9, D2: every field the list shows - a file's blocks found bad, or what the record makes of it, change
+    // with the file's identity unchanged)
     auto same = [](const arch::FileInfo& a, const arch::FileInfo& b) {
-        return a.name == b.name && a.seq == b.seq && a.bytes == b.bytes && a.mtime == b.mtime && a.ident == b.ident && a.ok == b.ok && a.err == b.err;
+        return a.name == b.name && a.seq == b.seq && a.bytes == b.bytes && a.mtime == b.mtime && a.ident == b.ident && a.ok == b.ok && a.err == b.err &&
+               a.store == b.store && a.day == b.day && a.t0 == b.t0 && a.t1 == b.t1 && a.damaged == b.damaged && a.later == b.later && a.newer == b.newer &&
+               a.recorded == b.recorded && a.replaced == b.replaced && a.lost.size() == b.lost.size() && a.hand == b.hand && a.copy_of == b.copy_of &&
+               a.copy_diff == b.copy_diff && a.bad_blocks == b.bad_blocks && a.missing == b.missing;
     };
     std::lock_guard<std::mutex> lk(SH().mu);
     if (f.size() == SH().files.size() && std::equal(f.begin(), f.end(), SH().files.begin(), same)) return false;
@@ -778,7 +783,7 @@ std::string bad_text(const arch::FileInfo& f) {
 }
 // (round 8, D1: a block that does not decode is skipped and counted - the rest of the file is read)
 std::string read_fail_block(const std::string& name, int64_t block_id) {
-    arch::note_bad_block(name, block_id);
+    if (arch::note_bad_block(name, block_id)) arch_list_request();   // (round 9, D2: listed now - every page told)
     return "some of the archive " + name + " could not be read (a block that does not decode)";
 }
 std::string read_fail(const std::string& name, int rc, const std::string& why) {
@@ -803,12 +808,18 @@ struct Seen {
     std::vector<std::pair<int64_t, int64_t>> k_extra;   // (chunk ranges only the archives hold: counted as left - rot::State)
     std::string extra_text;
     int64_t seq_next = 1;   // (round 8: the readers' plan - a part being made)
+    int64_t k_next = 0;     // (round 9: chunks at or past it the store never made)
     bool ok(const arch::FileInfo& f, const arch::File::Block& b) const {
         if (f.store != store) return true;   // (another store's file - an archive opened as a log)
         if (b.leg > 0) return b.leg <= leg_step;
         if (b.k1 <= k_done) return true;
         for (const auto& [a, z] : k_extra)
             if (b.k1 >= a && b.k1 <= z) return true;
+        // (round 9: a segment of chunks the store never made is not its rows - a file of its lineage back in the
+        // folder before a pass counted it, a fresh store having begun meanwhile: read, never skipped silently)
+        if (k_next > 0 && b.k1 >= k_next)
+            for (const auto& g : f.segs)
+                if (g.seg == b.seg) return g.leg == 0 && g.k0 >= k_next;
         return false;
     }
 };
@@ -819,12 +830,13 @@ rot::State state_of(const Seen& s) {   // (round 8: the store's state as the rea
     st.leg_step = s.leg_step;
     st.k_extra = s.k_extra;
     st.seq_next = s.seq_next;
+    st.k_never = s.k_next;
     return st;
 }
 Seen seen_of(sqlite3* db) {
     Seen s;
     sqlite3_stmt* st = nullptr;
-    if (db && sqlite3_prepare_v2(db, "SELECT key, value FROM meta WHERE key IN ('store', 'k_done', 'leg_step', 'recs_since', 'rebuild_k', 'k_extra', 'seq_next')", -1, &st, nullptr) == SQLITE_OK)
+    if (db && sqlite3_prepare_v2(db, "SELECT key, value FROM meta WHERE key IN ('store', 'k_done', 'leg_step', 'recs_since', 'rebuild_k', 'k_extra', 'seq_next', 'k_next')", -1, &st, nullptr) == SQLITE_OK)
         while (sqlite3_step(st) == SQLITE_ROW) {
             const std::string k = reinterpret_cast<const char*>(sqlite3_column_text(st, 0));
             const char* v = reinterpret_cast<const char*>(sqlite3_column_text(st, 1));
@@ -835,6 +847,7 @@ Seen seen_of(sqlite3* db) {
             else if (k == "recs_since") s.recs_since = std::atoll(v);
             else if (k == "rebuild_k") s.rebuild_k = std::atoll(v);
             else if (k == "seq_next") s.seq_next = std::max<int64_t>(1, std::atoll(v));
+            else if (k == "k_next") s.k_next = std::max<int64_t>(0, std::atoll(v));
             else if (k == "k_extra") {
                 s.extra_text = v;
                 s.k_extra = rot::parse_ranges(v);
@@ -2158,7 +2171,7 @@ struct Job {
     Span sp;
     bool stream = false;
     std::string name, path, tmp;    // file: doa_recordings/<name>, written as <name>.tmp and renamed at the end
-    StreamDone done;
+    StreamDoneNote done;
     std::shared_ptr<std::atomic<bool>> gone;   // a stream's client went away (the route's onAborted)
     bool started = false;
     int phase = 0;                  // 0: seconds before recs_since (rebuilt from secs), 1: recs
@@ -2552,7 +2565,7 @@ void finish_job(Job& j, int code0, const std::string& msg0) {
                 quiet++;
             }
         }
-        if (j.done) j.done(code, ok ? j.tmp : msg, j.rows, j.first_s, j.every);
+        if (j.done) j.done(code, ok ? j.tmp : msg, j.rows, j.first_s, j.every, ok ? msg : std::string());   // (D2: at 200 msg is the note)
         return;
     }
     if (ok) {
@@ -3398,7 +3411,8 @@ rot::Result arch_pass(sqlite3* ro, const std::string& dir, const std::function<b
         std::set<std::string> now_ok;
         int64_t now_max = seen_max;
         bool back = false;
-        for (const auto& f : arch::list_files()) {
+        bool listed = true;   // (round 9: a listing cut short keeps what the last complete one saw)
+        for (const auto& f : arch::list_files(&listed)) {
             if (!f.ok || f.store != store || store.empty()) continue;
             const std::string key = f.name + "/" + std::to_string(f.seq);
             now_ok.insert(key);
@@ -3407,8 +3421,10 @@ rot::Result arch_pass(sqlite3* ro, const std::string& dir, const std::function<b
             if (seq_next > 0 && f.seq >= seq_next) back = true;
         }
         if (back) g_need_recover = true;
-        seen_ok.swap(now_ok);
-        seen_max = now_max;
+        if (listed) {
+            seen_ok.swap(now_ok);
+            seen_max = now_max;
+        }
     }
     // a copy of rows the store still holds (a delete that failed after the archive's
     // commit, and its removal failed too): removed before anything is archived again
@@ -3767,6 +3783,11 @@ void export_cancel() {
 }
 
 bool export_stream(const Span& sp, StreamDone done, std::string* err, std::shared_ptr<std::atomic<bool>> gone) {
+    return export_stream(
+        sp, StreamDoneNote([d = std::move(done)](int code, const std::string& path, int64_t rows, int64_t first, int64_t every, const std::string&) { if (d) d(code, path, rows, first, every); }),
+        err, std::move(gone));
+}
+bool export_stream(const Span& sp, StreamDoneNote done, std::string* err, std::shared_ptr<std::atomic<bool>> gone) {
     if (!g_running.load()) {
         if (err) *err = "the bearing history is not running";
         return false;

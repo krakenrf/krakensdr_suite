@@ -88,6 +88,9 @@ struct State {
             if (k1 >= a && k1 <= b) return true;
         return false;
     }
+    // (readers only - round 9: the store's k_next; a segment of chunks at or past it the store never made - not its
+    // rows, whatever the recovery has counted yet. 0: unknown)
+    int64_t k_never = 0;
     std::string keep_sql() const;   // (an SQL condition on segs: the k_extra ranges)
     std::string recs_since, rebuild_k;   // (a new archive file keeps them: the exports' rule for rebuilt seconds)
 };
