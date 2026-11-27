@@ -3389,7 +3389,45 @@ the "more than one transmitter?" reading of its item 5.
     when the folder is rescanned (`BRG_ARCH_LIST`) between a file's change
     and the reads, the damaged block is skipped by every read (72,316 of
     76,412 rows) and never listed (`bad_blocks` stays 0, no `err`) - the
-    page has nothing to show.
+    page has nothing to show. (Fixed in round 9: the list is pushed with
+    `bad_blocks` after at most 2 reads, in either order - tested.)
+- **Round 9 on the page** (bt3-store 3e91c0a):
+  - **A recorded part missing from the folder** (`missing` true, `ok`
+    false, `recorded`, bytes 0, in its day; also in `arch.bad`): never
+    "not readable" or damage - the caution style. Its day says "1 part
+    missing from the folder: put it back - still part of the recording"
+    (a day with every part missing: only that text - no rows or
+    frequencies to say), its part line the receiver's text with Open /
+    Download off, no Delete at the row; the day's Open stays on (the
+    receiver refuses it only when no other file holds the part: its text
+    is shown, "the archive X is missing from the folder: put it back - it
+    is still part of the recording"). The chip: "N parts missing from the
+    folder: put them back ..." (caution) when no other file problem leads,
+    and in the totals "+ N parts missing from the folder" (`arch.missing`;
+    `arch.files` counts the folder's files only); the popover a caution
+    note per part. The Delete dialog: "The part is missing from the folder:
+    Delete only removes it from the recording's list - no file is deleted"
+    (or "N of its parts are missing ... only removed from the recording's
+    list"). Tested: the archive folder moved away (every part missing, the
+    chip's figure) and back (recorded again); one part moved away and its
+    day deleted from the page - the receiver answers "<day> deleted (1
+    part)" (by the file's name it says "<name> (missing from the folder)
+    forgotten"), the row goes; the file put back afterwards is a file kept
+    by hand.
+  - **The record's notice** ("the archives' record was made: ...") is shown
+    as `arch.notice` (once, dismissible); a Delete refused because the
+    journal (`.record_forgotten`) cannot be written comes under the list in
+    the receiver's words.
+  - **D2: a skipped block is never silent.** `X-Kraken-Partial` on a stream
+    answer (an archived day or part opened, a span replayed) is kept with
+    the loaded replay (`src.partial`): its source line says "N rows read -
+    some of the archive X could not be read (a block that does not
+    decode)", the graph's replay caption shows it in the caution style. It
+    names the first damaged file only - the note does not claim to be the
+    whole list. The list's "partly damaged" comes pushed (no Refresh).
+    Tested on the TEST receiver with and without a rescan between the damage
+    and the reads: both opened days carry the note, the list says
+    "partly damaged: 1 block(s)" without a Refresh.
 - **One question of a kind per page and VFO** (round 4: a newer one REPLACES
   one still waiting, which gets no answer): the page never has two of a kind
   out - `BRG_HIST_Q` waits for its answer (`bhQFly`), `BRG_HIST_AT` too

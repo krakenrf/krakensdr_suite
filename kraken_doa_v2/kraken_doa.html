@@ -21645,14 +21645,14 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     const trk = P => { const tr = new Map(); for (const f of P) for (const t of f.tracks || []) { const o = tr.get(t.track) || {track: t.track, mhz: t.mhz, rows: 0}; o.rows += t.rows | 0; tr.set(t.track, o); } return [...tr.values()]; };
     // (a file that can't be read has no store known: ours / not ours is not said of it)
     const one = f => ({key: f.name, ref: null, day: f.day || '', ours: f.ours !== false || !f.store, parts: [f], t0: f.t0 || 0, t1: f.t1 || 0, rows: f.rows | 0,
-                       bytes: f.bytes || 0, open: !!f.open, bad: f.ok === false ? [f] : [], tracks: trk([f])});
+                       bytes: f.bytes || 0, open: !!f.open, bad: f.ok === false && !f.missing ? [f] : [], miss: f.missing ? [f] : [], tracks: trk([f])});
     if (bhArch && Array.isArray(bhArch.days)) {
       const inDay = new Set();
       for (const D of bhArch.days) {
         const P = files.filter(f => f.dayref === D.ref).sort((x, y) => (x.part || 0) - (y.part || 0));
         for (const f of P) inDay.add(f.name);
         out.push({key: D.ref, ref: D.ref, day: D.day || '', store: D.store, ours: D.ours !== false, parts: P, nparts: D.parts | 0, t0: D.t0 || 0, t1: D.t1 || 0,
-                  rows: D.rows | 0, bytes: D.bytes || 0, open: !!D.open, bad: P.filter(f => f.ok === false), tracks: trk(P)});
+                  rows: D.rows | 0, bytes: D.bytes || 0, open: !!D.open, bad: P.filter(f => f.ok === false && !f.missing), miss: P.filter(f => f.missing), tracks: trk(P)});
       }
       // (a file in no day - one that can't be read: its own row, so it can be deleted)
       for (const f of files) if (!inDay.has(f.name)) out.push(one(f));
@@ -21693,6 +21693,11 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
           // (round 8: readable parts with a note - kept by hand, replaced, partly damaged, a copy, empty - one part: its
           // text; several: counted by kind, each part's text with the parts)
           const notes = d.parts.map(bhArchNote).filter(Boolean);
+          // (round 9: recorded parts missing from the folder - the caution style, put them back; no Delete at the row)
+          const mi = d.miss || [];
+          const missH = !mi.length ? '' : mi.length === np
+            ? ` · <span class="w">${escapeHtml(mi.length === 1 ? (mi[0].err || 'missing from the folder: put it back - it is still part of the recording') : 'every part missing from the folder: put them back - they are still part of the recording')}</span>`
+            : ` · <span class="w">${mi.length} part${mi.length === 1 ? '' : 's'} missing from the folder: put ${mi.length === 1 ? 'it' : 'them'} back - still part of the recording</span>`;
           const noteH = !notes.length ? '' : d.parts.length === 1
             ? ` · <span${notes[0][0] ? ` class="${notes[0][0]}"` : ''}>${escapeHtml(notes[0][2])}</span>`
             : [...new Set(notes.map(n => n[1]))].map(k => { const m = notes.filter(n => n[1] === k); return ` · <span${m[0][0] ? ` class="${m[0][0]}"` : ''}>${m.length} part${m.length === 1 ? '' : 's'} ${k === 'a note' ? 'with a note' : k}</span>`; }).join('');
@@ -21708,15 +21713,17 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
             ? (d.bad[0].damaged === false ? `<span class="w">${escapeHtml(d.bad[0].err || 'could not be read now')}</span>`
                                          : `<span class="e">${escapeHtml(d.bad[0].err || 'not readable')}</span> <button type="button" class="bh-x bh-pbtn" data-k="${escapeHtml(d.key)}" onclick="event.stopPropagation(); bhArchPick(this.dataset.k); bhArchDelete()" aria-label="Delete the file ${escapeHtml(d.parts[0].name)}" title="Delete this file on the receiver">${icon('trash')}<span>Delete</span></button>`)
               + `${!d.ours ? ' · another store\'s' : ''}`
+            : mi.length && mi.length === np
+            ? missH.slice(3)   // (every part missing: what to do - no rows, no frequencies to say)
             : d.parts.length === 1 && !d.day && notes.length
             ? `${d.rows ? d.rows.toLocaleString() + ' rows' + noteH : noteH.slice(3)}`
-            : `${escapeHtml(bhArchUtcDay(d))} · ${d.rows.toLocaleString()} rows · ${escapeHtml(fr || '—')} MHz${np > 1 ? ` · ${np} parts` : ''}${state}${noteH}`;
+            : `${escapeHtml(bhArchUtcDay(d))} · ${d.rows.toLocaleString()} rows · ${escapeHtml(fr || '—')} MHz${np > 1 ? ` · ${np} parts` : ''}${state}${missH}${noteH}`;
           // (each day readable at a glance: the day, its hours, the size; then rows, frequencies, parts, its state)
           const hrs = '';
           // (the selected day's parts under it: each its own Open and Download; a part's own state)
           const parts = sel && np > 1 ? '<div class="bh-aparts">' + d.parts.map(f =>
             `<div class="bh-apart${f.name === bhArchPart ? ' sel' : ''}" data-n="${escapeHtml(f.name)}" onclick="event.stopPropagation(); bhArchPart = this.dataset.n; bhArchRender()">` +
-            `<span>${escapeHtml(f.name)} (UTC)${f.t0 > 0 && f.t1 > 0 ? ' · ' + escapeHtml(bhArchSpan(f.t0, f.t1)) : ''} · ${formatBytes(f.bytes || 0)} · ${f.ok === false ? `<span class="e">${escapeHtml(f.err || 'not readable')}</span>` : (f.rows | 0).toLocaleString() + ' rows' + (bhArchNote(f) ? ` · <span${bhArchNote(f)[0] ? ` class="${bhArchNote(f)[0]}"` : ''}>${escapeHtml(f.err)}</span>` : '')}${f.open ? ' · <span class="w">being added to</span>' : ''}</span>` +
+            `<span>${escapeHtml(f.name)} (UTC)${f.t0 > 0 && f.t1 > 0 ? ' · ' + escapeHtml(bhArchSpan(f.t0, f.t1)) : ''} · ${formatBytes(f.bytes || 0)} · ${f.missing ? `<span class="w">${escapeHtml(f.err || 'missing from the folder: put it back')}</span>` : f.ok === false ? `<span class="e">${escapeHtml(f.err || 'not readable')}</span>` : (f.rows | 0).toLocaleString() + ' rows' + (bhArchNote(f) ? ` · <span${bhArchNote(f)[0] ? ` class="${bhArchNote(f)[0]}"` : ''}>${escapeHtml(f.err)}</span>` : '')}${f.open ? ' · <span class="w">being added to</span>' : ''}</span>` +
             `<button type="button" class="bh-x bh-pbtn" data-n="${escapeHtml(f.name)}" onclick="event.stopPropagation(); bhArchOpen(this.dataset.n)" aria-label="Open the part ${escapeHtml(f.name)}" title="Open this part only"${f.ok === false ? ' disabled' : ''}>${icon('replay')}<span>Open</span></button>` +
             `<button type="button" class="bh-x bh-pbtn" data-n="${escapeHtml(f.name)}" onclick="event.stopPropagation(); bhArchDownload(this.dataset.n)" aria-label="Download the part ${escapeHtml(f.name)} (.bha)" title="Save this part (.bha) on this computer">${icon('download')}<span>Download</span></button></div>`).join('') + '</div>' : '';
           return `<div class="bh-aitem${sel ? ' sel' : ''}" role="option" aria-selected="${sel}" tabindex="-1" data-k="${escapeHtml(d.key)}" onclick="bhArchPick(this.dataset.k)" ondblclick="bhArchPick(this.dataset.k); bhArchOpen()" title="${escapeHtml('The archive of ' + bhArchUtcDay(d) + ' (its rows in your local time above): ' + d.parts.map(f => f.name).join(', '))}">` +
@@ -21856,9 +21863,11 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
       if (seq !== lrLoadSeq) return;
       if (!resp.ok) { lrOpenFail(`${name}: ${bhExportWhy(resp.status, await resp.text().catch(() => ''))}`); return; }
       const every = +resp.headers.get('X-Kraken-Every') || 1, n = +resp.headers.get('X-Kraken-Rows') || 0;
+      // (round 9, D2: a block of an archive that did not decode was skipped - said with the loaded replay, never silent)
+      const partial = resp.headers.get('X-Kraken-Partial') || '';
       const buf = await resp.arrayBuffer();
       if (seq !== lrLoadSeq) return;
-      lrLoadBuffer(name, buf, null, {kind: 'arch', name: pf ? 'part:' + pf.name : d.key, day: d.key, files: (pf ? [pf] : d.parts).map(f => f.name), part: pv, every, rows: n, t0: S0, t1: S1});
+      lrLoadBuffer(name, buf, null, {kind: 'arch', name: pf ? 'part:' + pf.name : d.key, day: d.key, files: (pf ? [pf] : d.parts).map(f => f.name), part: pv, every, rows: n, t0: S0, t1: S1, partial});
     } catch (e) {
       if (seq === lrLoadSeq) lrOpenFail(`${name}: ${e && e.message ? e.message : e}`);
     }
@@ -21926,8 +21935,12 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     const hand = d.parts.filter(f => f.ok !== false && f.hand).length, cp = d.parts.length === 1 && d.parts[0].copy_of;
     const also = hand ? ` ${hand === np ? (np === 1 ? 'This file is' : 'These files are') : hand + ' of its files ' + (hand === 1 ? 'is' : 'are')} kept by hand: ${hand === 1 ? 'it holds' : 'they hold'} recordings the recording's own files lack - they are lost with ${hand === 1 ? 'it' : 'them'}.`
       : cp ? ` It is a copy of ${d.parts[0].copy_of}: the recording keeps its own file.` : '';
+    // (round 9: a recorded part missing from the folder is only taken off the recording's list - there is no file)
+    const nmiss = d.parts.filter(f => f.missing).length;
+    const missT = !nmiss ? '' : nmiss === np ? (np === 1 ? ' The part is missing from the folder: Delete only removes it from the recording\'s list - no file is deleted.' : ' Its parts are missing from the folder: Delete only removes them from the recording\'s list - no file is deleted.')
+      : ` ${nmiss} of its parts ${nmiss === 1 ? 'is' : 'are'} missing from the folder: ${nmiss === 1 ? 'it is' : 'they are'} only removed from the recording's list.`;
     uiConfirm({title: 'Delete archived day', icon: 'trash', ok: 'Delete', danger: true,
-               text: ['Delete the archived day ', {b: bhArchDayName(d)}, (np > 1 ? ` - its ${np} files,` : '') + ` ${formatBytes(d.bytes)}, ${d.rows.toLocaleString()} rows${d.ours ? '' : ', another store\'s'} - on the receiver? This cannot be undone.` + also]}).then(yes => {
+               text: ['Delete the archived day ', {b: bhArchDayName(d)}, (np > 1 ? ` - its ${np} files,` : '') + ` ${formatBytes(d.bytes)}, ${d.rows.toLocaleString()} rows${d.ours ? '' : ', another store\'s'} - on the receiver? This cannot be undone.` + also + missT]}).then(yes => {
       const now = bhArchDay();
       if (!yes || !now || now.key !== d.key) return;
       bhArchSend('BRG_ARCH_DELETE', 'BRG_ARCH_DELETE:' + (now.ref || now.parts[0].name));
@@ -22051,7 +22064,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     // (errors first: they mean data is being lost - "the disk is full: the oldest recording was deleted, not archived")
     if (A.err) out.notes.push([bhArchLoss(A.err) ? 'e' : bhArchErrWait(A.err) ? 'w' : 'e', A.err]);   // (as the receiver says it; first)
     // (the files the receiver can't read: a damaged one in the warning style - delete or replace it -, a passing one plainly)
-    for (const b of bhArchBad()) if (!(A.err && A.err.startsWith(b.text))) out.notes.push([b.damaged && !bhArchNewer(b) ? 'e' : '', b.text]);   // (not twice: the err names the first; a newer version's plainly)
+    for (const b of bhArchBad()) if (!(A.err && A.err.startsWith(b.text))) out.notes.push([b.missing ? 'w' : b.damaged && !bhArchNewer(b) ? 'e' : '', b.text]);   // (not twice: the err names the first; a newer version's plainly)
     // (an older copy of the recording was found: said once - dismissed here or in the window)
     if (A.notice && A.notice !== bhNoticeSeen) out.notes.push(['n', A.notice]);
     if (A.last && A.last.ok === false && A.last.msg) out.notes.push(['e', (A.last.cmd ? A.last.cmd.replace(/^BRG_ARCH_/, '').toLowerCase() + ': ' : '') + A.last.msg]);
@@ -37848,8 +37861,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
       const H = lr.src && lr.src.kind === 'hist' ? lr.src : null;
       $id('lr-fmt').textContent = H
         ? `from the DoA recording · ${bhTime(H.t0, true, true)} – ${H.now ? 'now (' + bhTime(H.t1, true, !bhSameDay(H.t0, H.t1)) + ')' : bhTime(H.t1, true, !bhSameDay(H.t0, H.t1))} · ${I.rows} rows` +
-          (H.every > 1 ? ` (every ${H.every === 2 ? '2nd' : H.every === 3 ? '3rd' : H.every + 'th'} row: a long span)` : '')
-        : lr.src && lr.src.kind === 'arch' ? `an archived day of this receiver's recording · ${I.rows} rows` + (lr.src.every > 1 ? ` (every ${lr.src.every}th row: a big day - open a part of it for all its rows)` : '')
+          (H.every > 1 ? ` (every ${H.every === 2 ? '2nd' : H.every === 3 ? '3rd' : H.every + 'th'} row: a long span)` : '') + (H.partial ? ` · ${I.rows} rows read - ${H.partial}` : '')
+        : lr.src && lr.src.kind === 'arch' ? `an archived day of this receiver's recording · ${I.rows} rows` + (lr.src.every > 1 ? ` (every ${lr.src.every}th row: a big day - open a part of it for all its rows)` : '') + (lr.src.partial ? ` · ${I.rows} rows read - ${lr.src.partial}` : '')
         : `${I.format} · ${I.rows} rows${I.bad ? ` (${I.bad} unreadable)` : ''} · ${d0}${I.walBad ? ' · its -wal file does not fit (not used)' : ''}${I.retimed ? ' · times rebuilt' : ''}${I.sep && I.sep !== ',' ? ` · ${I.sep === ';' ? '";"' : 'tab'}-separated` : ''}`;
       $id('lr-fmt').title = [I.format + (I.walFrames ? ` + ${I.walFrames} pages from its -wal file` : ''), I.walBad ? 'its -wal file was not used: ' + I.walBad : '',
         I.meta && I.meta.created_utc ? 'created ' + I.meta.created_utc : '', I.stations && I.stations.length ? 'station: ' + I.stations.join(', ') : '',
@@ -40798,14 +40811,16 @@ function bhRecLine() {
     // never only in the popover)
     if (A && A.err) parts.push(A.err);
     else if (A) {
-      const B = bhArchBad(), nn = B.filter(bhArchNewer).length, nd = B.filter(x => x.damaged && !bhArchNewer(x)).length, np = B.length - nd - nn;
+      // (round 9: a recorded part missing from the folder - put it back; after the damaged and the passing ones)
+      const B = bhArchBad(), nn = B.filter(bhArchNewer).length, nm = B.filter(x => x.missing).length, nd = B.filter(x => x.damaged && !bhArchNewer(x) && !x.missing).length, np = B.length - nd - nn - nm;
       if (nd) parts.push(nd === 1 ? B[0].text : `${nd} archives cannot be read: delete or replace them`);
       else if (np) parts.push(np === 1 ? B[0].text : `${np} archives could not be read now`);
+      else if (nm) parts.push(nm === 1 ? B[0].text : `${nm} parts missing from the folder: put them back - they are still part of the recording`);
       else if (nn) parts.push(nn === 1 ? B[0].text : `${nn} archives written by a newer version of this program: kept, not read`);
     }
     if (A && A.busy) parts.push(`${A.busy === 'rotating' ? 'archiving' : 'deleting'} ${Math.round(+A.pct || 0)} %`);
     parts.push(`${((S.bytes || 0) / 1e6).toFixed(1)}/${S.mb} MB`);
-    if (A && A.mb && A.files > 0) {
+    if (A && A.mb && (A.files > 0 || (A.missing && +A.missing.files > 0))) {
       // (round 8: what the limit counts against it; files kept by hand, copies, other stores', unreadable ones after it)
       const [lb, rest] = bhArchTotals(A);
       parts.push(`archives ${(lb / 1e6).toFixed(0)}/${A.mb} MB` + (rest.length ? ' + ' + rest.map(w => w.replace(/, [^,]*$/, '')).join(', ') : ''));
@@ -40825,7 +40840,7 @@ function bhRecLine() {
   if (on && drMode === 'new') on.closest('label').style.display = '';
   bhHeadParts = parts.length ? parts : [h];
   const AA = drMode === 'new' && bhStatus && bhP3() && bhStatus.arch ? bhStatus.arch : null, BB = AA && !AA.err ? bhArchBad() : [];
-  const loss = !!(AA && (bhArchLoss(AA.err) || BB.some(x => x.damaged && !bhArchNewer(x))));
+  const loss = !!(AA && (bhArchLoss(AA.err) || BB.some(x => x.damaged && !bhArchNewer(x) && !x.missing)));
   const wait = !loss && !!(AA && (bhArchErrWait(AA.err) || BB.some(x => !bhArchNewer(x))));
   if (t.classList.contains('loss') !== loss) t.classList.toggle('loss', loss);
   if (t.classList.contains('wait') !== wait) t.classList.toggle('wait', wait);
@@ -40879,11 +40894,14 @@ function bhArchTotals(A) {
   add(A.copies, 'copy', 'copies');
   add(A.other, 'file of another store', 'files of other stores');
   add(A.unreadable, 'file that cannot be read', 'files that cannot be read');
+  // (round 9: recorded parts missing from the folder - no bytes)
+  const nm = A.missing && typeof A.missing === 'object' ? +A.missing.files || 0 : 0;
+  if (nm) words.push(`${nm} part${nm === 1 ? '' : 's'} missing from the folder`);
   return [k(A.limited).b, words];
 }
 function bhArchBad() {
   const B = bhStatus && bhStatus.arch && Array.isArray(bhStatus.arch.bad) ? bhStatus.arch.bad.filter(x => x && typeof x.text === 'string') : [];
-  const rank = x => bhArchNewer(x) ? 0 : x.damaged ? 2 : 1;
+  const rank = x => bhArchNewer(x) ? 0 : x.missing ? 1 : x.damaged ? 3 : 2;
   return B.slice().sort((x, y) => rank(y) - rank(x));
 }
 function bhHeadFit() {
@@ -41997,7 +42015,8 @@ function bhDrawHist() {
     const fw = H.frame === 'rel' ? 'relative bearings' : H.north ? 'bearings ' + BH_FRAMES[H.frame || 'rec'][1] : 'relative bearings (no heading)';
     const miss = H.north && H.miss ? ` · ${H.miss.toLocaleString()} rows without ${H.frame === 'gps' ? 'a GPS course' : H.frame === 'cmp' ? 'a compass heading' : 'a heading'} left out` : '';
     bhCap(icon('replay') + `<span class="t">Replay · ${escapeHtml(lrSigName(s))} · ${fw}${miss} · ` +
-          `${bhLocT(a, span < 3600, true)} – ${bhLocT(b, span < 3600, new Date(a).toDateString() !== new Date(b).toDateString())}${ev}</span>`, true);
+          `${bhLocT(a, span < 3600, true)} – ${bhLocT(b, span < 3600, new Date(a).toDateString() !== new Date(b).toDateString())}${ev}</span>` +
+          (hs && hs.partial ? ` <span class="w">${escapeHtml(hs.partial)}</span>` : ''), true);
   } else {
     H = bhHist && bhHist.vfo === vfo ? bhHist : null;
     bhCap(`<span class="t">History · D${vfo} ${H ? '· ' + bhHistWords(H) : ''} · ${bhTime(t0, span < 3600, span >= 86400)} – ${bhUi.live ? 'now' : bhTime(t1, span < 3600, span >= 86400)}` +
@@ -42978,6 +42997,7 @@ async function bhReplay(refresh, rng) {
     }
     src.rows = +resp.headers.get('X-Kraken-Rows') || 0;
     src.every = +resp.headers.get('X-Kraken-Every') || 1;
+    src.partial = resp.headers.get('X-Kraken-Partial') || '';   // (round 9, D2: a skipped block, said with the replay)
     // (a receiver that does not thin - before &max= - sent all of them; thinned per track a
     // few more than max can come: one partial group per track, and up to max / 10 groups
     // closed early at a quiet stretch - bearing_history.cpp thin_rows)
