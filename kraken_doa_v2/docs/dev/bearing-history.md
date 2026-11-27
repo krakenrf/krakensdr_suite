@@ -4649,3 +4649,50 @@ scratch; the harness sources saved next to the outputs, `out/f4d20dc/harness`).
 - The receiver (TEST build of f4d20dc's clean export): t_restore 3 OK; t_stress OK (12 min, 10 kills: 0 rows in both, 0 twice, every archive readable, the store under its limit); the contract (run_c3) ALL OK (63).
 - Not run: the Windows / macOS / glibc syntax checks (no MinGW / zig here), a
   Pi, the page side.
+
+2026-11-28, round 9 - the sixth review (a recorded file missing from one listing was forgotten for good), D2 (a
+skipped block was never listed when the folder was rescanned first - the PAGE worker), the conservative migration:
+every piece of evidence from a CLEAN export of cfc4df8 (`git archive`, built in scratch; the harness sources saved
+next to the outputs, `out/cfc4df8/harness`, `harness_long2`).
+- Directed tests (`t/id/id_tests.cpp`), each failing on f4d20dc's clean export and passing on cfc4df8's (36 checks, 0
+  FAIL; on f4d20dc 20 FAIL in exactly these): `forget` - the reviewer's sequence: 15 recorded parts, the folder away
+  for one complete listing and back: 15 recorded again (0 on f4d20dc), the 2 MB limit deletes the OLDEST, a disk short
+  by 3 MB deletes files, not units; `unmounted` - a start with the folder empty (a drive not mounted yet): the parts
+  listed missing meanwhile, recorded again when it is back, the limit takes the old parts first; `away_long` - one part
+  away for many passes while the limits run past it: forgotten in its place, back it is kept by hand, never deleted;
+  `fewer` - a part back with fewer segments: the recorded part, replaced (K5), the next unit a new part, what it lacks
+  said; `migrate` - a spare of a part and the part unreadable at that moment: neither recorded, the status says so
+  once; `migrate2` - two readable files of one part: the one the store knew recorded, the spare not, also when a run
+  that stopped before the record was made listed the spare; `a1spare` - an older store copy put back, a part made since
+  with a spare sorting before it: neither adopted (f4d20dc adopted the spare); `badkept` - a bad block listed from its
+  second failure, still after a start, not after the file changed. The older directed tests (a, b, more, replaced_mid,
+  otherday, damagedcut, twice) pass too.
+- D2 on the TEST receiver (`t/t_d2.sh`): a rows block of an archived day damaged; (A) BRG_ARCH_LIST before any read,
+  then the day streamed 3 times; (B) the reads first. On cfc4df8 22 ok, 0 FAIL: every stream 200 with 430 of 860
+  lines and `X-Kraken-Partial: some of the archive 2026-11-25.bha could not be read (a block that does not decode)`,
+  the list pushed unasked with `bad_blocks` 1 after read 2, and 5 further listings keep it, in both orders. On
+  b583bb1: 13 FAIL - no header, and in order A no listing ever shows the block (the PAGE worker's finding).
+- All unit tests (61 tests, 81 checks, 0 FAIL); contract 3 (65 ok); t_restore 3 OK; t_stress OK (12 min).
+- The randomized test with the user action "a file / the whole folder away for some passes and back" (F1: a recorded
+  part back after a listing that lacked it is recorded again - unless the limits reached it, a crash or another store
+  generation came meanwhile; "a listing that lacks a file never changes what the limits may delete once it is back"):
+  the standard size (3 normal seeds x 10 histories, 1 rare x 10, 1 full x 3: 44,915 + 103,801 + 69,061 + 41,179 +
+  72,292 checks) 0 failures; the seeds that failed on the way, replayed: 9524, 9525, 9531, 13008, 13009, 13019, 14009,
+  14020 - 0 failures. Mutants: the directed tests' 13 of 13 caught (the round-9 ones: absent forgets - forget,
+  unmounted; missing not in the limits - away_long; the migration takes any - migrate2; an unsure seq ignored -
+  migrate), the randomized test's "a listing forgets" mutant caught in 4 of 20 histories (F1).
+- 30 minutes of fresh seeds, twice: seeds 15001+ (111 histories, 802,861 checks): 1 failing history, a gap of the
+  test (a part the user replaced by an older version - the readers are told what it lacks, K5 - not excused; fixed in
+  the harness, the seed then 0 failures); seeds 16001+ with the harness fixed (119 histories, 828,865 checks): 1
+  failing history, OPEN - P5 "the rotation made no progress" in the first pass of a format-1/2 store (seed 16025 rare,
+  history 5): one legacy step left (leg_step 0 -> 1), the next legacy unit made no progress; the pass says so, nothing
+  is lost (no P2), the next pass goes on. It fails the same on b583bb1 and 0ad8d5b - older than this round's later
+  fixes; not diagnosed further.
+- Found and fixed on the way (each with its seed above): a reader skipped the rows of a file of the store's lineage
+  back in the folder while that pass's listing failed (k_next rule, 9524); A1 adopted a spare by the name's order
+  (13008); the journal unwritten when its open failed (13019); a minute row moved to a later chunk made an older store
+  copy's chunk "other rows" (13009); an export kept its start plan for the files it had (9531); a part renamed by the
+  user and removed under that name by another store copy (14009); an unrecorded file with a passing error left an
+  export 200 without its rows (14020). Gaps of the test fixed: F1 across another store generation, R2 for rows put
+  back (back_wseq), P22 with a newer recorded part missing, B4 counting one segment of two files twice, K5's readers.
+- Not run: the Windows / macOS / glibc syntax checks (no MinGW / zig here), a Pi, the page side.
