@@ -972,6 +972,46 @@ of their own, past which their oldest files are deleted.
     archived during the export). A file no longer in the plan gives nothing
     more.
   The migration made conservative (above).
+- **Known limits** (after round 9; the independent review found the store fit
+  to run on a user's recordings - these are left as they are, written down
+  for the user and the next developer):
+  1. **A seq used again after an older copy of the store is put back.**
+     `recover()` sets `seq_next` past the seqs of the files in the folder but
+     not past the seqs the journal (`.record_forgotten`) names as removed. So
+     after an older store copy is put back and a day is then deleted, new
+     parts can take seqs the journal names. If such a part is later moved out
+     of the folder and back while the journal is there, it comes back "kept by
+     hand": read, nothing lost, but outside the limits for good (the user can
+     Delete it when it is no longer wanted). The fix when someone wants it:
+     make `seq_next` exceed every seq the journal names for this store.
+  2. **A journal that cannot be written** (a read-only archive folder):
+     nothing is removed or forgotten, so the archives grow until the disk
+     rule acts; the disk rule cannot delete either, and deletes the store's
+     unit unarchived instead (the store stays bounded). The status then reads
+     "cannot delete the archive X: the archive limits wait", which does not
+     name the journal as the cause. What to do: make `bearing_archive/`
+     writable again (and `.record_forgotten` in it); the limits catch up at
+     the next pass.
+  3. **`X-Kraken-Partial` names only the first damaged file** of a read over
+     several parts (a day of several parts, a span). The archive list names
+     every partly damaged file (`bad_blocks`) - look there for the others.
+  4. **P5 "the rotation made no progress"** in the first pass of a converted
+     (format 1 / 2) store: seen once in 119 rare-mode histories (seed 16025,
+     history 5), not reproduced by the reviewer (legacy rows only, the clock
+     3 days and 1 year behind: every pass archived, 18,000 of 18,000 seconds,
+     none twice). By reading, a legacy unit always moves `leg_step`, so the
+     check can only fail on a stale read. The message shows for one pass,
+     nothing is lost, the next pass goes on. Not diagnosed.
+  5. **The migration of a store with archives from before round 8** decides
+     conservatively and may leave files unrecorded. What the user sees: once,
+     the status notice "the archives' record was made: N part(s) recorded, M
+     file(s) left out (<why>) - they are read, never written or deleted
+     automatically"; the files left out are listed "kept by hand" (or as
+     copies) and read as before. Nothing to do; they count against no limit -
+     Delete them by hand when they are no longer wanted.
+  - **Not verified**: a Raspberry Pi, real hardware (a KrakenSDR feeding the
+    receiver), the MinGW / zig (glibc) / macOS syntax checks, ThreadSanitizer
+    on the whole receiver.
 - **D2** (round 9, found by the PAGE worker on `f4d20dc`): **a reader that
   skips a block is never silent.** The bug: the archive thread republished
   the list only when a file's name, seq, size, time, identity, `ok` or `err`
