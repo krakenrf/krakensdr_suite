@@ -745,6 +745,7 @@ int recover(sqlite3* db, const std::string& dir, std::string* err, std::string* 
         std::string file;
         int64_t fseq = 0;
         bool inrec = false;   // (round 8: recorded there)
+        bool unrec = false;   // (round 8: a file the record does not name - its numbers count, it is never written)
     };
     std::vector<Sg> segs;
     int64_t kmax = 0, legmax = 0, seqmax = 0;
@@ -764,9 +765,10 @@ int recover(sqlite3* db, const std::string& dir, std::string* err, std::string* 
         kmax = std::max(kmax, fi.k1);
         if (!fi.ok) continue;
         if (fi.seq >= st.seq_next) unknown_files.insert(fi.name);
-        // (round 8, K2: only the recorded files - another file of this store is never written; its numbers count)
-        if (!fi.recorded) continue;
-        const auto rfi = rec.files.find(fi.seq);
+        // (round 8, K2: only the recorded files are written; another file of this store counts for the store's chunk
+        // numbers - unrec)
+        const bool unrec = !fi.recorded;
+        const auto rfi = unrec ? rec.files.end() : rec.files.find(fi.seq);
         arch::File f;
         if (!f.open(dir + "/" + fi.name, true, err)) continue;   // (not readable now: none of its segments is touched)
         sqlite3_stmt* q = nullptr;
@@ -776,6 +778,7 @@ int recover(sqlite3* db, const std::string& dir, std::string* err, std::string* 
             {
                 Sg g{sqlite3_column_int64(q, 0), sqlite3_column_int64(q, 1), sqlite3_column_int64(q, 2), sqlite3_column_int64(q, 3), sqlite3_column_int64(q, 4),
                      sqlite3_column_int64(q, 5), fi.name, fi.seq};
+                g.unrec = unrec;
                 if (rfi != rec.files.end())
                     for (const auto& r : rfi->second.segs) g.inrec = g.inrec || (r.seg == g.seg && r.k0 == g.k0 && r.k1 == g.k1 && r.leg == g.leg);
                 segs.push_back(g);
@@ -1091,6 +1094,7 @@ int recover(sqlite3* db, const std::string& dir, std::string* err, std::string* 
     // (round 8: a segment the recovery settles - its rows out of the store, or counted as left - is the recording's:
     // recorded in its part with the store's change)
     auto adopt = [&](const Sg& s) {
+        if (s.unrec) return;
         auto it = rec.files.find(s.fseq);
         if (it == rec.files.end() || it->second.name != s.file || s.inrec) return;
         it->second.segs.push_back({s.seg, s.k0, s.k1, s.leg, s.t0, s.t1});
@@ -1111,6 +1115,7 @@ int recover(sqlite3* db, const std::string& dir, std::string* err, std::string* 
     };
     for (const auto& s : segs) {
         // (each range checked against the store: a copy goes, other rows stay)
+        if (s.leg > 0 && s.unrec) continue;   // (a legacy step: only the recorded files say it)
         if (s.leg > 0) {
             if (s.leg <= st.leg_step) continue;
             // legacy rows of its span still in the store, every one of them in the segment: copies - they go (the
@@ -1146,6 +1151,16 @@ int recover(sqlite3* db, const std::string& dir, std::string* err, std::string* 
             conflicts.push_back(s);   // (judged when every proven copy is gone - below)
             continue;
         }
+        if (s.unrec) {
+            // (a file the record does not name: the store keeps rows it holds too - they are archived into a part of
+            // the program's; a range only it holds counts as left, its rows are read from it)
+            if (verdict == 0) {
+                st.k_extra.push_back({s.k0, s.k1});
+                counted++;
+                n++;
+            }
+            continue;
+        }
         if (!settle(s, verdict)) return -1;
     }
     // the segments whose range held other rows of the store too, judged again now that every proven copy is gone:
@@ -1173,6 +1188,7 @@ int recover(sqlite3* db, const std::string& dir, std::string* err, std::string* 
                 }
             }
             for (int64_t k : ks) {
+                if (s.unrec) break;   // (no row of the store deleted for a file the record does not name)
                 Sg one = s;
                 one.k0 = one.k1 = k;
                 int v1 = 0;
@@ -1209,6 +1225,14 @@ int recover(sqlite3* db, const std::string& dir, std::string* err, std::string* 
             st.k_extra.push_back({s.k0, s.k1});
             counted++;
             n++;
+            continue;
+        }
+        if (s.unrec) {
+            if (verdict == 0) {
+                st.k_extra.push_back({s.k0, s.k1});
+                counted++;
+                n++;
+            }
             continue;
         }
         if (!settle(s, verdict)) return -1;

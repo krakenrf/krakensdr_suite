@@ -797,6 +797,12 @@ of their own, past which their oldest files are deleted.
     Parts the store never committed (seq at or past its `seq_next`: a crash
     after a new part's first commit, a store older than its archives put
     back) are adopted - of each such seq the file with the most segments.
+    A file of this store the record does not name counts for the store's
+    chunk numbers only: its chunk range holding other rows than the store's
+    renumbers the store's chunks (as for a recorded file), a range only it
+    holds counts as left (its rows are read from it); rows the store holds
+    too stay in the store - they go into a part of the program's, never does
+    the store come to rely on a file the user keeps.
   - K3 **the limits and the disk rule delete only recorded files** - the
     form of the name plays no part: a file the program did not record,
     whatever its name (a program-style one included), is never written,
