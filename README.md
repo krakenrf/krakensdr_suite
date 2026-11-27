@@ -382,8 +382,11 @@ at its real height.
 ### VFOs and audio
 
 A VFO is one receiver inside the band, from 1 kHz to 2.4 MHz wide. Add as
-many as you need: each one demodulates NBFM, AM or WBFM for listening in the
-browser, has its own squelch, and can run a digital decoder. In Independent
+many as you need: each one demodulates NBFM, AM, WBFM, USB, LSB or CW for
+listening in the browser, has its own squelch, and can run a digital decoder.
+For USB / LSB put the VFO on the suppressed carrier (the dial frequency); for
+CW put it on the signal - it is heard at the CW pitch (700 Hz by default)
+through the CW filter (500 Hz), both set on the card of a CW VFO. In Independent
 mode a VFO can sit on any tuner's pane.
 
 Point at a VFO's bar to see its signal level in dBFS, its signal-to-noise

@@ -369,6 +369,7 @@ static bool is_replayed_command(string_view msg) {
         "BEAMFORMING_MODE:", "MANUAL_STEERING:", "STEERING_ANGLE:",
         "MVDR_DIAGONAL_LOADING:",
         "BIN_DOA:",   // 🎨 bearing spectrum
+        "CW_PITCH:", "CW_WIDTH:",   // the CW demod's BFO pitch and filter
         "SIGCLASS:",  // Signal ID (the pages draw the {"sigclass"} state)
         "STATION_ID:", "LOCATION_SOURCE:", "STATIC_LOCATION:",
         "LOG_INTERVAL:", "LOG_FORMAT:",
@@ -1437,6 +1438,12 @@ void ControlHandler::handle_message_impl(string_view message) {
         } else if (mode_str == "AM" || mode_str == "am") {
             new_mode = DemodulatorMode::AM;
             suggested_bandwidth_index = find_bandwidth_index(40);   // 60 kHz
+        } else if (mode_str == "USB" || mode_str == "usb" || mode_str == "LSB" || mode_str == "lsb") {
+            new_mode = DecimatorManager::stringToDemodMode(mode_str);
+            suggested_bandwidth_index = find_bandwidth_index(400);  // 6 kHz
+        } else if (mode_str == "CW" || mode_str == "cw") {
+            new_mode = DemodulatorMode::CW;
+            suggested_bandwidth_index = find_bandwidth_index(1200); // 2 kHz (none in the legacy list: kept)
         } else {
             new_mode = DemodulatorMode::WBFM;  // Default to WBFM
             suggested_bandwidth_index = find_bandwidth_index(10);   // 240 kHz
@@ -1477,6 +1484,9 @@ void ControlHandler::handle_message_impl(string_view message) {
             case DemodulatorMode::WBFM: mode_name = "WBFM"; break;
             case DemodulatorMode::NBFM: mode_name = "NBFM"; break;
             case DemodulatorMode::AM:   mode_name = "AM"; break;
+            case DemodulatorMode::USB:  mode_name = "USB"; break;
+            case DemodulatorMode::LSB:  mode_name = "LSB"; break;
+            case DemodulatorMode::CW:   mode_name = "CW"; break;
             default: mode_name = "WBFM"; break;
         }
 
@@ -2648,6 +2658,22 @@ void ControlHandler::handle_message_impl(string_view message) {
     }
     else if (message == "GET_ARRAY_CAL") {
         broadcast(array_cal::status_message());   // a page connecting
+    }
+    else if (message.starts_with("CW_PITCH:") || message.starts_with("CW_WIDTH:")) {
+        // CW demod: the BFO pitch (the carrier heard as this tone) and the
+        // audio filter's width, Hz - for every CW VFO (persisted, replayed);
+        // a CW demodulator rebuilds with its next block
+        const bool pitch = message.starts_with("CW_PITCH:");
+        const string v = string(message.substr(9));
+        char* end = nullptr;
+        const double hz = std::strtod(v.c_str(), &end);
+        if (v.empty() || end == v.c_str() || *end || !std::isfinite(hz))
+            throw CommandRejected(pitch ? "format: CW_PITCH:<Hz 300-1500>" : "format: CW_WIDTH:<Hz 100-2000>");
+        const double c = pitch ? std::clamp(hz, 300.0, 1500.0) : std::clamp(hz, 100.0, 2000.0);
+        const long r = std::lround(c);
+        if (pitch) FMDemodulatorRobust::set_cw(static_cast<float>(r), FMDemodulatorRobust::cw_width());
+        else FMDemodulatorRobust::set_cw(FMDemodulatorRobust::cw_pitch(), static_cast<float>(r));
+        set_applied(pitch ? "CW_PITCH:" : "CW_WIDTH:", static_cast<double>(r), 0);
     }
     else if (message.starts_with("BIN_DOA:")) {
         // 🎨 Bearing spectrum on / off (bin_doa.hpp; persisted, replayed);

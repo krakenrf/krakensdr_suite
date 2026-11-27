@@ -4471,6 +4471,9 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
           <option value="WBFM">WBFM</option>
           <option value="NBFM">NBFM</option>
           <option value="AM">AM</option>
+          <option value="USB">USB</option>
+          <option value="LSB">LSB</option>
+          <option value="CW">CW</option>
           <option value="DIGITAL">Digital</option>
         </select>
       </div>
@@ -5147,7 +5150,11 @@ let decAllOn = false, decAllAct = '', decAllPtr = '', decAllDismiss = null;
 // heard (🔊): VFO id -> {demod, audio}. setDecimatorDemodMode keeps it, the
 // decoder tab's "🔊 Listening" and the card's Demod list go back to it. Per
 // browser (localStorage kraken_dig_demod_before)
-const DEMOD_ANALOG = ['WBFM', 'NBFM', 'AM'];
+const DEMOD_ANALOG = ['WBFM', 'NBFM', 'AM', 'USB', 'LSB', 'CW'];
+// The CW demod's BFO pitch and filter width (Hz) - one setting for every CW
+// VFO (CW_PITCH / CW_WIDTH, persisted and replayed by the receiver); the VFO
+// card of a CW VFO shows them
+let cwPitch = 700, cwWidth = 500;
 const digDemodBefore = (() => {
   const d = {};
   try {
@@ -7937,6 +7944,15 @@ function applySyncCmdInner(cmd) {
   }
   else if ((v = arg('BIN_DOA:')) !== null) {
     binDoaApply(v === '1');   // bearing spectrum
+  }
+  else if ((v = arg('CW_PITCH:')) !== null || (v = arg('CW_WIDTH:')) !== null) {
+    // the CW demod's pitch / filter (the receiver's applied value)
+    const pitch = cmd.startsWith('CW_PITCH:');
+    const hz = Math.round(+v);
+    if (Number.isFinite(hz)) {
+      if (pitch) cwPitch = hz; else cwWidth = hz;
+      document.querySelectorAll(pitch ? '.dec-cwp' : '.dec-cww').forEach(el => { if (idle(el)) el.value = hz; });
+    }
   }
   else if ((v = arg('CUSTOM_POSITIONS:')) !== null) {
     // Saved/remote custom element positions "x,y,z;x,y,z;..." (mm). Skipped
@@ -11505,7 +11521,12 @@ function setDecimatorDemodMode(id, mode, keepBw) {
       delete digDemodBefore[id];
       digDemodBeforeSave();
     }
-    dec.demod_mode = mode;
+    // into or out of CW the card's rows change (Pitch / Filter): rebuild it -
+    // set in place, neither the receiver's echo nor its next decimator_info
+    // would see a change, and the rows stayed
+    if ((dec.demod_mode === 'CW') !== (mode === 'CW'))
+      updateDecimatorList(decimatorInfo.map(d => d.id === id ? {...d, demod_mode: mode} : d));
+    else dec.demod_mode = mode;
   }
   updatePlotTitle();
 
@@ -11530,8 +11551,8 @@ function setDecimatorDemodMode(id, mode, keepBw) {
   }
   if (keepBw) return;
   // Automatically set appropriate bandwidth for the mode
-  // WBFM: 240 kHz, NBFM/AM: 16 kHz
-  setDecimatorBandwidthHzFromUI(id, mode === 'WBFM' ? 240000 : 16000);
+  // WBFM: 240 kHz, NBFM/AM: 16 kHz, USB/LSB: 6 kHz (+-3: the voice band on its side), CW: 2 kHz
+  setDecimatorBandwidthHzFromUI(id, mode === 'WBFM' ? 240000 : mode === 'CW' ? 2000 : mode === 'USB' || mode === 'LSB' ? 6000 : 16000);
 }
 
 // The card's Demod list: back to the demod the VFO had before Digital keeps
@@ -11881,9 +11902,26 @@ function updateDecimatorList(info) {
           <option value="WBFM" ${dec.demod_mode === 'WBFM' ? 'selected' : ''}>WBFM</option>
           <option value="NBFM" ${dec.demod_mode === 'NBFM' ? 'selected' : ''}>NBFM</option>
           <option value="AM" ${dec.demod_mode === 'AM' ? 'selected' : ''}>AM</option>
+          <option value="USB" ${dec.demod_mode === 'USB' ? 'selected' : ''} title="Upper sideband: the VFO on the suppressed carrier, the voice 0.2 - 2.8 kHz above it">USB</option>
+          <option value="LSB" ${dec.demod_mode === 'LSB' ? 'selected' : ''} title="Lower sideband: the VFO on the suppressed carrier, the voice 0.2 - 2.8 kHz below it">LSB</option>
+          <option value="CW" ${dec.demod_mode === 'CW' ? 'selected' : ''} title="Morse (a keyed carrier): the VFO on the carrier, heard as a tone at the CW pitch through the CW filter">CW</option>
           <option value="DIGITAL" ${dec.demod_mode === 'DIGITAL' ? 'selected' : ''} title="Decoded digital voice (P25 / DMR / D-STAR / TETRA / NXDN / YSF) from this VFO's digital decoder">Digital</option>
         </select>
       </div>
+      ${dec.demod_mode === 'CW' ? `<div class="dec-row">
+        <label>Pitch</label>
+        <input type="number" class="dec-bw-in dec-cwp" min="300" max="1500" step="10" value="${cwPitch}"
+               title="CW pitch: the carrier is heard as this tone (Hz). For every CW VFO"
+               onkeydown="if(event.key==='Enter'){event.target.blur()}" onchange="send('CW_PITCH:' + this.value)">
+        <span class="dec-bw-unit">Hz</span>
+      </div>
+      <div class="dec-row">
+        <label>Filter</label>
+        <input type="number" class="dec-bw-in dec-cww" min="100" max="2000" step="50" value="${cwWidth}"
+               title="CW filter width (Hz) around the carrier: narrow keeps neighbours out, wide finds a signal a little off the VFO. For every CW VFO"
+               onkeydown="if(event.key==='Enter'){event.target.blur()}" onchange="send('CW_WIDTH:' + this.value)">
+        <span class="dec-bw-unit">Hz</span>
+      </div>` : ''}
       <div class="dec-row dec-sep">
         <label class="dec-chk" title="Decode the digital signal in this VFO (P25, DMR, TETRA, D-STAR, NXDN, MPT1327, POCSAG / FLEX pagers, APRS, ... - any decoder plugin). Several VFOs can decode at once; each gets a tab in the panel under the waterfall.">
           <input type="checkbox" id="dec-dig-en-${dec.id}" onchange="digToggle(${dec.id}, this.checked)">
@@ -16650,7 +16688,7 @@ function sigEntry(t) {
   const bw = +t.vbw > 0 ? +t.vbw : +t.bw > 0 ? Math.min(2400000, Math.max(1000, Math.round(+t.bw * 1.25))) : 0;
   const d = decimatorInfo.find(z => z.id === activeDecimatorId);
   const dec = pl && pl.built ? 'PLUGIN:' + t.plugin : d && vfoLocked(d) ? 'OFF' : '';
-  return {id: '', name: t.name || 'Signal', hz: Math.round(t.hz), dec, mode: ['NBFM', 'WBFM', 'AM', 'DIGITAL'].includes(t.demod) ? t.demod : '', bw};
+  return {id: '', name: t.name || 'Signal', hz: Math.round(t.hz), dec, mode: ['NBFM', 'WBFM', 'AM', 'USB', 'LSB', 'CW', 'DIGITAL'].includes(t.demod) ? t.demod : '', bw};
 }
 function sigTune(t, opts) { if (t) sfTune(sigEntry(t), opts || {}); }
 function sigTuneId(id) { const t = sigSt && sigSt.tracks.find(k => k.id === id); if (t) sigTune(t); }
@@ -20219,7 +20257,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
 
   function v2tSetHtml(el, html) { if (el && el.dataset.html !== html) { el.dataset.html = html; el.innerHTML = html; } }
   function v2tSrcName(src) {
-    if (!src || ['NBFM', 'AM', 'WBFM'].includes(src)) return src || '';
+    if (!src || ['NBFM', 'AM', 'WBFM', 'USB', 'LSB', 'CW'].includes(src)) return src || '';
     return digName(src);   // a decoder plugin's voice
   }
 
@@ -24338,7 +24376,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
   //    drawBox) and the independent-mode panes (sfPaneTags); a click tunes
   const SF_PALETTE = ['#4fc3f7', '#ffb74d', '#81c784', '#ba68c8', '#4db6ac', '#e57373', '#f06292', '#fff176',
                       '#a1887f', '#90caf9', '#aed581', '#ff8a65', '#ce93d8', '#80cbc4'];
-  const SF_MODES = {WBFM: 'WBFM', NBFM: 'NBFM', AM: 'AM', DIGITAL: 'Digital'};
+  const SF_MODES = {WBFM: 'WBFM', NBFM: 'NBFM', AM: 'AM', USB: 'USB', LSB: 'LSB', CW: 'CW', DIGITAL: 'Digital'};
   const SF_SNAP_M = 15;
   let sfDlg = null;            // the editor: {id, isNew, pending (id sent, awaiting the list), orig, snapped}
   let sfPicking = false;       // the editor waits for a click on the map

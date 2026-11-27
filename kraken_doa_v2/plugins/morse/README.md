@@ -18,6 +18,10 @@ to the fox frequency; every carrier within +-12 kHz of the VFO centre (or the
 | 6 - 12 kHz | FM MCW (its sidebands reach +-2 - 4 kHz); several foxes a few hundred Hz apart |
 | 25 - 32 kHz | every fox of a set even when their crystals are a few kHz apart |
 
+To listen, set the VFO's Demod to **CW** (A1A: the carrier heard as a tone
+at the CW pitch through the CW filter, both on the VFO's card), **AM** (A2A)
+or **NBFM** (FM MCW).
+
 The bearing per transmitter doesn't depend on it: its DoA packets are filtered
 to 200 Hz around its own carrier in any VFO. A narrow VFO matters for what the
 VFO itself does - its audio, its squelch, its own DoA plot. The plugin

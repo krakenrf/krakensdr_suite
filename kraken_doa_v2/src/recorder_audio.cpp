@@ -72,6 +72,9 @@ std::string demod_name(DemodulatorMode m) {
         case DemodulatorMode::WBFM: return "WBFM";
         case DemodulatorMode::NBFM: return "NBFM";
         case DemodulatorMode::AM: return "AM";
+        case DemodulatorMode::USB: return "USB";
+        case DemodulatorMode::LSB: return "LSB";
+        case DemodulatorMode::CW: return "CW";
         default: return "Digital";
     }
 }

@@ -395,6 +395,7 @@ struct Tap {
     float rate = 0;
     std::complex<float> prev{0.0f, 0.0f};
     msresamp_rrrf rs = nullptr;
+    SsbDemod ssb;                    // USB / LSB / CW: its own working rate, then rs
     iirfilt_rrrf hp = nullptr, lp = nullptr;
     float de_a = 0, de_y = 0;      // WBFM de-emphasis (75 us, as the live audio)
     float am_dc = 0, am_dc_a = 0, am_pow = 1e-4f, am_pow_a = 0;
@@ -479,7 +480,13 @@ struct Tap {
         rate = r;
         mode = m;
         prev = {0.0f, 0.0f};
-        rs = msresamp_rrrf_create(static_cast<float>(RATE) / r, 60.0f);
+        if (is_ssb_mode(m)) {
+            ssb.setup(r, m == DemodulatorMode::USB ? SsbDemod::USB : m == DemodulatorMode::LSB ? SsbDemod::LSB : SsbDemod::CW,
+                      FMDemodulatorRobust::cw_pitch(), FMDemodulatorRobust::cw_width());
+            rs = msresamp_rrrf_create(static_cast<float>(RATE) / ssb.out_rate(), 60.0f);
+        } else {
+            rs = msresamp_rrrf_create(static_cast<float>(RATE) / r, 60.0f);
+        }
         const bool wb = m == DemodulatorMode::WBFM;
         // voice band: CTCSS tones (67-254 Hz) and the FM noise above the voice out
         hp = iirfilt_rrrf_create_prototype(LIQUID_IIRDES_BUTTER, LIQUID_IIRDES_HIGHPASS, LIQUID_IIRDES_SOS, 4,
@@ -496,7 +503,11 @@ struct Tap {
     // the VFO's samples -> 16 kHz audio (appended to out)
     void demod(const std::vector<std::complex<float>>& x, std::vector<float>& out) {
         work.resize(x.size());
-        if (mode == DemodulatorMode::AM) {
+        if (is_ssb_mode(mode)) {
+            // the SSB voice band at the demodulator's rate, AGC'd
+            work.clear();
+            ssb.process(x.data(), x.size(), work);
+        } else if (mode == DemodulatorMode::AM) {
             for (size_t i = 0; i < x.size(); i++) {
                 const float e = std::abs(x[i]);
                 am_dc += am_dc_a * (e - am_dc);

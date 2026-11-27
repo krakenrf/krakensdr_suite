@@ -222,7 +222,7 @@ the job's scratch directory (not committed). The established setup:
 | Noise floor (the spectrum's 0 dB) | `noise-floor.md` |
 | Bearing spectrum: the spectrum coloured by the DoA of each point (FFT message type 9, `BIN_DOA:`) | `bearing-spectrum.md` |
 | Signal ID: every signal labelled with its type (the classifier core, training, the runtime service, `SIGCLASS:`, the labels and the box); the Bands bar (worldwide ITU bands over the spectrum, the table and its sources) | `signal-classifier.md` |
-| VFO audio (mixer, latency control) | `vfo-audio.md` |
+| VFO audio (mixer, latency control; the USB / LSB / CW demodulators, CW pitch / filter) | `vfo-audio.md` |
 | FFT (pffft); liquid-dsp | `fft-pffft.md`, `liquid-dsp.md` |
 | Digital decoders: engine, AFC, protocol receivers, decoder tabs and tables | `digital-decoders.md` |
 | Decoder plugins (process model, registry); digital voice (codecs, incl. DAB+'s AAC library) | `decoder-plugins.md`, `digital-voice.md` |

@@ -1052,6 +1052,8 @@ void apply_entry(int vfo, int ch, bool indep, int64_t centre, const savedfreq::S
             cmds.push_back("SET_DECIMATOR_DEMOD:" + sid + ":" + e.mode);
             if (e.mode == "WBFM") want_bw = 240000;                        // (the page's demod buttons)
             else if (e.mode == "NBFM" || e.mode == "AM") want_bw = 16000;
+            else if (e.mode == "USB" || e.mode == "LSB") want_bw = 6000;
+            else if (e.mode == "CW") want_bw = 2000;
             demod = e.mode;
         }
         if (e.bw > 0) want_bw = clamp_bandwidth_hz(static_cast<double>(e.bw));   // the entry's own, exactly

@@ -72,6 +72,44 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   clicks, the rds playback on a test build: 35 checks). The spectrum title lists the VFOs heard ("D0
   NBFM, D2 AM"). The recorder's band VFO default reads "The VFO you listen
   to (the first 🔊)"
+- USB / LSB / CW (2026-11-27, asked with the morse plugin: a keyed carrier
+  - A1A, ARDF on 80 m, CW beacons - is inaudible in AM / FM): new
+  `DemodulatorMode` values after DIGITAL (the older ones keep their numbers;
+  the VFO snapshot stores names, an older receiver reads them as WBFM).
+  `SsbDemod` (`signal_processing/ssb_demod.*`, used by `FMDemodulatorRobust`
+  and Voice to Text's tap): the VFO's samples to SSB_RATE 12 kHz (msresamp,
+  UP as well - a 2 kHz CW VFO worked at 2 kHz first and a 1.2 kHz pitch
+  aliased), a complex band-pass (Kaiser low-pass shifted to the band's
+  centre, -6 dB at the edges: USB 200 .. 2800 Hz above the VFO frequency,
+  LSB below, CW +-width / 2; tap i takes x[t - (n-1-i)], so its phase runs
+  with m - i - the first version had USB and LSB swapped), the real part
+  (CW: times the BFO at the pitch first); a hang AGC (2 ms attack, 0.25 s
+  hang, 0.5 s release) whose gain stops at NOISE_REF 12 x the noise floor's
+  rms (a 20 ms power minimum-follower rising ~2 dB/s) - an empty channel
+  plays ~12 dB under a signal. Then the usual resampler to 48 kHz (from 12
+  kHz), gain 1.5 like AM. The VFO's frequency is the carrier's: the page's
+  widths on picking USB / LSB 6 kHz (+-3: the voice on its side), CW 2 kHz.
+  `CW_PITCH:` (300 - 1500 Hz, 700) / `CW_WIDTH:` (100 - 2000 Hz, 500):
+  receiver-wide (every CW VFO), clamped (`set_applied`), persisted
+  (cw_pitch / cw_width), replayed; `FMDemodulatorRobust::set_cw` bumps a
+  generation, each CW demodulator rebuilds with its next block. The card
+  of a CW VFO has Pitch / Filter rows (`.dec-cwp` / `.dec-cww`, the globals
+  `cwPitch` / `cwWidth` from the sync commands); `setDecimatorDemodMode`
+  rebuilds the card when CW comes or goes (set in place, neither the echo
+  nor decimator_info showed a change and the rows stayed). Also: the legacy
+  DEMOD_MODE, saved frequencies (USB / LSB / CW, scan widths 6 / 2 kHz), the
+  AI assistant's demod argument and its default widths, Voice to Text,
+  the recorder's names. Tests (job scratch 018198a8 tmp/ssbt, tmp/e2e):
+  tones at 2 / 6 / 12.5 / 48 / 240 kHz VFOs land at the right audio
+  frequency; responses -6 dB at the edges, CW 500 Hz -63 dB 400 Hz off,
+  200 Hz -64 dB 200 Hz off, the other sideband 67 - 103 dB down; a keyed
+  carrier through CW: marks over gaps = the S/N in the filter (19.5 / 10.2 /
+  3.5 dB at 50 / 40 / 30 dBHz - no pumping); end to end on a TEST build with
+  the fake heimdall, the Opus stream decoded: 20 / 20 (USB / LSB / CW tones,
+  wrong side silent, pitch / width echoed, clamped, refused, replayed, a
+  1400 Hz pitch in a 1 kHz VFO), restart keeps the VFO's CW and the
+  settings; the page in headless Chromium 10 / 10 (the list, 2 / 6 kHz,
+  the rows, a pitch typed on one page shown on another, no errors)
 - LATENCY CONTROL (2026-10-23, the user's report: "when CPU usage is high
   the audio starts to lag ... and never recovers" - heard late against the
   spectrum for good). Three buffers only ever grew: (1) each channel's

@@ -10,15 +10,27 @@
 #include <opus/opus.h>
 #include "config.hpp"
 #include "utils/ring_buffer.hpp"
+#include "signal_processing/ssb_demod.hpp"
 
 // Demodulator mode enum
 enum class DemodulatorMode {
     WBFM,   // Wideband FM (broadcast FM, 75kHz deviation)
     NBFM,   // Narrowband FM (voice comms, ~5kHz deviation)
     AM,     // Amplitude Modulation (envelope detection)
-    DIGITAL // Decoded digital voice from the VFO's digital decoder (the FM
+    DIGITAL,// Decoded digital voice from the VFO's digital decoder (the FM
             // path runs as NBFM only to clock the audio; its output is replaced)
+    // single sideband: the VFO on the suppressed carrier, the voice above
+    // (USB) / below (LSB) it; CW: the VFO on the carrier, heard at the BFO
+    // pitch through a narrow filter (ssb_demod.hpp). After DIGITAL: the
+    // older values keep their numbers
+    USB,
+    LSB,
+    CW
 };
+
+inline bool is_ssb_mode(DemodulatorMode m) {
+    return m == DemodulatorMode::USB || m == DemodulatorMode::LSB || m == DemodulatorMode::CW;
+}
 
 class FMDemodulatorRobust {
 private:
@@ -89,6 +101,13 @@ private:
     // reset, so the first output is 0 (atan2(0, 0)).
     std::complex<float> prev_sample{0.0f, 0.0f};
 
+    // USB / LSB / CW (built by recreateFilters): its own working rate, which
+    // the audio resampler then takes to 48 kHz
+    SsbDemod ssb_;
+    int cw_gen_seen_ = -1;
+    static std::atomic<float> s_cw_pitch_, s_cw_width_;
+    static std::atomic<int> s_cw_gen_;
+
     // Pre-allocated work buffers (avoid heap alloc per call in process_decimated_samples)
     std::vector<float> work_demod_audio_;
     std::vector<float> work_processed_audio_;
@@ -104,6 +123,11 @@ public:
 
     // Demodulator mode control
     void setDemodulatorMode(DemodulatorMode mode);
+    // CW's BFO pitch and filter width for every CW demodulator (Hz; the
+    // CW_PITCH / CW_WIDTH settings): each rebuilds with its next block
+    static void set_cw(float pitch_hz, float width_hz);
+    static float cw_pitch() { return s_cw_pitch_.load(); }
+    static float cw_width() { return s_cw_width_.load(); }
     DemodulatorMode getDemodulatorMode() const;
     float getCurrentDeviation() const;
     

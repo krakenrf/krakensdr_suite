@@ -116,6 +116,9 @@ bool write_file_atomic(const char* path, const std::string& data) {
         {"fft_size",                 "FFT_SIZE:",                 VType::NUMBER, "16384"},
         // 🎨 Bearing spectrum: the spectrum coloured by direction (bin_doa.hpp)
         {"bin_doa",                  "BIN_DOA:",                  VType::BOOL,   "0"},
+        // CW demod: the BFO pitch and the audio filter's width (Hz, every CW VFO)
+        {"cw_pitch",                 "CW_PITCH:",                 VType::NUMBER, "700"},
+        {"cw_width",                 "CW_WIDTH:",                 VType::NUMBER, "500"},
         // Signal ID: every signal labelled with its type (sigclass_service.hpp)
         {"sigclass",                 "SIGCLASS:",                 VType::BOOL,   "0"},
         // Decimator (VFO) setup - one composite value because the set is

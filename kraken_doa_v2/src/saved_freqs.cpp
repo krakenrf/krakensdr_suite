@@ -173,7 +173,8 @@ bool freq_from_json(const geo::Json& j, Freq* f, std::string* err) {
         return false;
     }
     f->mode = j.str("mode");
-    if (!f->mode.empty() && f->mode != "WBFM" && f->mode != "NBFM" && f->mode != "AM" && f->mode != "DIGITAL") {
+    if (!f->mode.empty() && f->mode != "WBFM" && f->mode != "NBFM" && f->mode != "AM" && f->mode != "DIGITAL" &&
+        f->mode != "USB" && f->mode != "LSB" && f->mode != "CW") {
         *err = "bad demod mode";
         return false;
     }
