@@ -217,7 +217,9 @@ docker-data/kraken_doa/krakensdr-ca.key       ... its key (a secret), server.crt
                                               cert_options its scope (narrow / wide), *.retired.crt replaced ones
 docker-data/kraken_doa/doa_recordings/        DoA recordings (files exported from the DoA recording)
 docker-data/kraken_doa/bearing_history.sqlite the DoA recording (bearing history), up to its size limit
-docker-data/kraken_doa/bearing_archive/       ... its older days, compressed (one file per day, up to their limits)
+docker-data/kraken_doa/bearing_archive/       ... its older days, compressed (one file per day, up to their limits);
+                                              keep it writable (a read-only folder: nothing is deleted from it) -
+                                              known limits in kraken_doa_v2/docs/dev/bearing-history.md
 docker-data/kraken_doa/recordings/            📼 IQ (SigMF) and audio recordings
 docker-data/codecs/                           optional self-built voice codecs (libmbe.so.1,
                                               cdecoder, sdecoder; libfdk-aac.so.2 for DAB+ -
