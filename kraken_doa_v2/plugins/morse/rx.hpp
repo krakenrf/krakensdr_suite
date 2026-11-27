@@ -53,6 +53,7 @@
 #include "kraken_plugin.hpp"
 #include "kraken_fft.hpp"
 
+#include <algorithm>
 #include <complex>
 #include <cstdint>
 #include <deque>
@@ -126,6 +127,11 @@ struct Word {
     int unknown = 0;                 // letters that are no Morse character
     double unit_ticks = 0, bias_ticks = 0;
     double dprime = 0;               // the clarity of the key's levels (filled by the Receiver)
+    double contrast = 0;             // ... its two levels apart, dB (filled by the Receiver)
+    // the sender's timing as measured, in dots (running means over the
+    // transmission, the detector's lengthening taken off): dash, the gaps in a
+    // letter, between letters, between words (0 = none seen yet)
+    double dash_u = 0, intra_u = 0, char_u = 0, word_u = 0;
 };
 
 struct MorseEvents {
@@ -160,6 +166,10 @@ private:
     size_t next_ = 0;                // first run not decoded yet (until the unit is known)
     double unit_ = 0, bias_ = 0, prior_ = 0;
     double wcut_ = 5;                // letter / word gap cut, units
+    double prior_wcut_ = 0;          // ... of the last transmission
+    double char_ticks_ = 0, prior_char_ = 0;   // the letter gap (ticks) now / of the last transmission
+    double t_dash_ = 0, t_intra_ = 0, t_char_ = 0, t_word_ = 0;   // timing means, units
+    static void mean_in(double& m, double v) { m = m > 0 ? 0.8 * m + 0.2 * v : v; }
     int gap_next_ = GAP_START;
     bool flushed_char_ = false, flushed_word_ = false;
     std::string char_, word_, word_code_;
@@ -206,6 +216,12 @@ public:
     ~Receiver();
     void reset();
     void set_pick(int p) { pick_ = p; }
+    // the user's settings: carriers within +-hz of the centre (the passband);
+    // the AF tone (0 = found by itself); the S/N a key needs (0 = automatic)
+    void set_search_hz(double hz) { search_hz_ = std::clamp(hz, 50.0, SEARCH_HZ); }
+    void set_tone(double hz) { tone_hz_ = hz >= TONE_LO_HZ && hz <= TONE_HI_HZ ? hz : 0; }
+    void set_gate_db(double db) { gate_db_ = std::clamp(db, 0.0, 60.0); }
+    double search_hz() const { return search_hz_; }
     void process(const kp::cf* x, size_t n, std::vector<ChanReport>* out);
     int64_t samples() const { return n_in_; }
     std::vector<ChanInfo> channels() const;
@@ -214,6 +230,7 @@ public:
 private:
     struct Cand { double f; double p; int seen; int miss; };
     int pick_ = PICK_AUTO;
+    double search_hz_ = SEARCH_HZ, tone_hz_ = 0, gate_db_ = 0;
     int64_t n_in_ = 0;
     int next_serial_ = 1;
     std::vector<std::unique_ptr<Channel>> chans_;

@@ -24,7 +24,12 @@ Speed 4 - 50 WPM, found by itself from the marks (dot = u + b, dash = 3u +
 b, the gap in a letter u - b: the detector's lengthening b cancels out), also
 for codes of one mark kind (MO is all dashes, MO5 has five dots). Letter and
 word gaps follow the sender, including Farnsworth timing (letters fast,
-gaps stretched). Hand keying with +-12 % timing jitter reads cleanly.
+gaps stretched - tested from 18/8 to 20/5 WPM: the gaps are learned from the
+first word or two, and a word gap of several seconds doesn't end the
+transmission). Hand keying with +-12 % timing jitter reads cleanly. Repeater
+IDs (FM, once per ID, 10 - 20 WPM) and PicCon-style fox / beacon
+controllers (FM MCW, 5 - 20 WPM, with or without Farnsworth) are covered -
+results below.
 
 ## ARDF
 
@@ -65,7 +70,10 @@ What the decoder does with them:
 ## ID separation
 
 Every transmitter is a talker: an ARDF code, else a callsign it sends (twice
-in a transmission, or again within 30 minutes). Its DoA comes from exactly
+in a transmission, again within 30 minutes, or once when perfect and keyed
+clearly - a repeater IDs once). The marks of the word that names a
+transmitter count too, as far as the receiver still has their samples (the
+last 1.2 s): a repeater's single ID gets its bearing from its last letters. Its DoA comes from exactly
 its own key-down samples: each mark becomes `kp::Talker` packets (<= 0.24
 s each, the mark less half the detector's lengthening and a margin at both
 ends) on its carrier's channel - `freq_hz` = the carrier, `bw_hz` 200 Hz for
@@ -86,6 +94,9 @@ Talkers are listed in the 🗺 Map's 📡 DF panel as *Morse transmitters*
 | Option | Values |
 |---|---|
 | Keying | Auto (per carrier: carrier or tone, whichever keys clearer) / Keyed carrier (A1A) / Keyed tone (A2A / MCW) |
+| Tone (Hz) | empty = found by itself; or the AF tone, 250 - 2700 Hz (a voice or a second tone confusing the search) |
+| Passband | +-12 kHz (default) / 5 / 2 / 1 kHz / 500 / 200 / 100 Hz around the VFO centre: only carriers in it are decoded - narrow it to one transmitter |
+| Signal gate | Auto / 8 / 12 / 16 / 20 / 30 dB: the S/N (the key's on and off levels apart) a signal needs to be decoded at all. 12 dB already keeps voice and fading noise from making text; weak foxes need Auto |
 | DoA per transmitter | 3 / 10 / 30 / 60 s |
 | Keep transmitters | 1 / 6 / 24 h |
 
@@ -93,11 +104,18 @@ Talkers are listed in the 🗺 Map's 📡 DF panel as *Morse transmitters*
 
 - Table: ID, kind (Fox 1 ... / Finish beacon / Spectator / Callsign), MHz,
   emission (`A1A`, `A2A 1000 Hz`, `A2A keyed carrier 1020 Hz`, `FM 800 Hz`),
-  WPM, S/N (the key's two levels apart), on the air, repeats every, next.
+  WPM, S/N (the key's two levels apart), Fit % (the median timing fit of
+  its last 20 words - a confidence), on the air, repeats every, next.
   Details: callsign, frequency, transmissions, DoA packets, first heard.
 - Facts: `Carriers`, a `Carrier N` line per carrier (frequency, emission,
   speed, S/N, keying / pause / idle, its transmitter), `Text N` (the last
-  160 characters decoded on it, `|` between transmissions), `ARDF`.
+  160 characters decoded on it, `|` between transmissions, the word in
+  progress at the end; a word whose timing fits badly - < 75 % of its marks
+  and gaps within the tolerances - or with a letter that is no Morse
+  character in **lowercase**: Morse has no case, so lowercase = uncertain),
+  `Timing N` (the raw timing as measured: dot length and speed, dash and
+  the three gaps in dots - 3, 1 / 3 / 7 by the book -, the last word's fit,
+  S/N and d': a false decode shows up there first), `ARDF`.
 - Events: a transmitter on / off the air; the text of other transmissions
   (a line per 64 characters or per transmission - only when it is Morse
   text throughout: its marks and gaps fit, several letters, and at least 30
@@ -172,6 +190,21 @@ every time:
 | A1A 27 dBHz | 2/5 | ID confirmed, some letters wrong |
 | A2A 33 dBHz / 30 dBHz | 2/4 / none | |
 | narrow FM 33 dBHz | 4/6 | |
+
+Repeater IDs and PicCon-style controllers (FM MCW at 42 - 45 dBHz):
+
+| Signal | Result |
+|---|---|
+| repeater ID once, carrier up around it: W1XYZ/R 20 WPM, DE K2ABC/R 15 WPM, VE3RPT 10 WPM | each decoded at 100 % fit, a talker with a bearing from its last letters |
+| "DE K1ABC FOX" FM, 1 kHz-class tone: 5 / 13 / 20 WPM | read right, K1ABC a talker |
+| the same, 800 Hz tone at 3 kHz deviation (its first sidebands nearly vanish), 8 WPM | the speed right, 2 letters wrong in 40 s (fit 95 %) |
+| Farnsworth 18/8, 15/10 | right from the second letter |
+| Farnsworth 13/5, 20/5, MOE 15/5 (A2A) | the first word or two in single letters, then right |
+
+Options: Passband +-1 kHz keeps one of two transmitters 2.4 kHz apart; Signal
+gate 12 dB removes all text from AM voice and still decodes a 30 dBHz fox (20
+dB gates it off); Tone 1500 on a 1500 Hz A2A fox gives 3 dB more S/N than
+Auto, a wrong tone decodes nothing.
 
 False alarms, 120 s each: noise, AM voice, a bare carrier, a steady AM tone,
 a swept-tone ELT, a keyed swept-tone beacon (periodic pulses) - 0 events, 0

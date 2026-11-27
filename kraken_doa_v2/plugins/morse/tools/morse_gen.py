@@ -20,7 +20,8 @@ element's length * (1 + N(0, jitter))). --rise shapes the key edges (raised
 cosine, ms).
 
 The text is sent repeatedly, words --word-gap units apart, throughout each
-on-air period. On-air periods: --at / --dur (one), or a cycle --slot S
+on-air period - or --once, after --lead s of bare carrier (a repeater's ID at
+the end of an over: the carrier stays up around it). On-air periods: --at / --dur (one), or a cycle --slot S
 --period P --phase F (on from F to F + S in every P s, the IARU ARDF cycles).
 --ardf classic|sprint --fox N fills in the IARU code and cycle:
   classic: MOE MOI MOS MOH MO5 (fox 1 - 5) one minute each of a 5-minute
@@ -33,7 +34,7 @@ on-air period. On-air periods: --at / --dur (one), or a cycle --slot S
   morse_gen.py OUT.cf32 [--rate 32000] [--seconds S] [--offset HZ] [--rf HZ]
        [--text "MOE"] [--wpm 10] [--farnsworth WPM] [--word-gap 7]
        [--mode cw|am|am-keyed|fm|fm-keyed] [--tone 1000] [--depth 0.75]
-       [--dev 3000] [--rise 5] [--jitter 0] [--drift HZ_PER_MIN]
+       [--dev 3000] [--rise 5] [--jitter 0] [--drift HZ_PER_MIN] [--once] [--lead S]
        [--at S] [--dur S] [--slot S --period P --phase F]
        [--ardf classic|sprint --fox N] [--level DB] [--cn0 DBHZ] [--seed N]
 
@@ -97,6 +98,8 @@ def main():
     p.add_argument('--dev', type=float, default=3000)
     p.add_argument('--rise', type=float, default=5, help='key edge, ms (raised cosine)')
     p.add_argument('--jitter', type=float, default=0)
+    p.add_argument('--once', action='store_true', help='the text once per on-air period (a repeater ID)')
+    p.add_argument('--lead', type=float, default=0, help='s of carrier before the text in each on-air period')
     p.add_argument('--drift', type=float, default=0, help='carrier drift, Hz per minute')
     p.add_argument('--at', type=float, default=0)
     p.add_argument('--dur', type=float, default=0)
@@ -145,8 +148,10 @@ def main():
         cunit = ta / 19
     key = np.zeros(n)
     for (s, e) in periods:
-        pos = s
-        while pos < e:
+        pos = s + a.lead
+        sent = False
+        while pos < e and not (a.once and sent):
+            sent = True
             for on, ln in key_runs(text, unit, cunit, a.word_gap, rng, a.jitter):
                 i0, i1 = int(round(pos * rate)), int(round(min(pos + ln, e) * rate))
                 if on and i1 > i0:

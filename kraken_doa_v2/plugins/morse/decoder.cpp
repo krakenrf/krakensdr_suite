@@ -32,6 +32,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cctype>
 #include <cstring>
 #include <deque>
 #include <map>
@@ -49,6 +50,8 @@ constexpr double LEVEL_JUMP_DB = 8;        // a mark this far from the transmitt
 constexpr int LINE_CHARS = 64;
 constexpr double STRONG_DPRIME = 8;        // levels this clear: one perfect word names a fox
 constexpr double HANDOVER_DB = 6;          // a transmitter moves to a channel this much clearer
+constexpr double CALL_DPRIME = 6;          // levels this clear: one perfect sighting names a callsign
+constexpr double PENDING_S = 1.2;          // marks this recent still reach the DoA (the host keeps 1.5 s)
 
 struct ArdfCode {
     const char* code;
@@ -135,6 +138,7 @@ struct Transmitter {
     double on_start = 0;
     std::deque<double> starts, durs;
     int packets = 0, transmissions = 0;
+    std::deque<double> fits;       // its last words' timing fit (0..1)
     double table_t = -1e9;
 };
 
@@ -160,6 +164,12 @@ struct ChanState {
     int mixed_tx = 0, nletters_tx = 0;
     std::string letters_tx;
     double wpm = 0, bias_s = 0;    // the last word's speed and mark lengthening
+    std::string partial;           // the letters of the word in progress
+    struct Pending { double ta, te; int src; };
+    std::deque<Pending> pending;   // marks not attributed yet (the last 3 s)
+    Word last;                     // the last word (its timing)
+    double fit_line = 0;
+    int n_line = 0;
     int src = -1;
 };
 
@@ -183,6 +193,14 @@ public:
     void option(const std::string& key, const std::string& value) override {
         if (key == "mod") {
             rx_.set_pick(value == "carrier" ? PICK_CARRIER : value == "tone" ? PICK_TONE : PICK_AUTO);
+        } else if (key == "tone") {
+            const double v = std::atof(value.c_str());
+            rx_.set_tone(v);
+        } else if (key == "passband") {
+            const double v = std::atof(value.c_str());
+            rx_.set_search_hz(v > 0 ? v : SEARCH_HZ);
+        } else if (key == "gate") {
+            rx_.set_gate_db(std::atof(value.c_str()));
         } else if (key == "doa_avg") {
             const double v = std::atof(value.c_str());
             avg_s_ = v > 0 ? std::clamp(v, 1.0, 600.0) : 10.0;
@@ -206,7 +224,7 @@ public:
     }
 
 private:
-    const std::vector<std::string> COLS = {"ID", "Kind", "MHz", "Mode", "WPM", "S/N dB", "On air", "Every", "Next"};
+    const std::vector<std::string> COLS = {"ID", "Kind", "MHz", "Mode", "WPM", "S/N dB", "Fit %", "On air", "Every", "Next"};
     Receiver rx_;
     std::vector<ChanReport> reports_;
     std::map<int, ChanState> chans_;
@@ -266,6 +284,7 @@ private:
             c.tx_t0 = t_tick(r, ev.tx_start_at);
             c.ids_tx = 0;
             c.ardf = false;
+            c.pending.clear();
             c.words_tx.clear();
             c.line.clear();
             c.good_words_tx = c.clean_words_tx = c.words_n_tx = 0;
@@ -284,9 +303,10 @@ private:
         }
         for (; mi < ev.marks.size(); mi++) on_mark(r, c, ev.marks[mi]);
         if (!ev.chars.empty()) {
-            c.text += ev.chars;
-            if (c.text.size() > 160) c.text.erase(0, c.text.size() - 160);
+            const size_t sp = ev.chars.rfind(' ');
+            c.partial = sp == std::string::npos ? c.partial + ev.chars : ev.chars.substr(sp + 1);
         }
+        if (c.text.size() > 160) c.text.erase(0, c.text.size() - 160);
         if (ev.tx_end) {
             if (!c.id.empty()) id_off(c, c.id_last_e);
             flush_line(c);
@@ -322,6 +342,21 @@ private:
         // the Digital squelch / "Receiving": a well-formed word of a keyed signal
         if (w.unknown == 0 && w.quality >= 0.85 && w.text.size() >= 3 && morse_like(c, w))
             host.valid(std::max(ta, te - 2.9), te);
+        // the live text: a word whose timing fits badly (or with a letter that
+        // is no Morse character) in lowercase - Morse itself has no case
+        std::string shown = w.text;
+        if (w.unknown || w.quality < 0.75)
+            for (char& ch : shown) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        c.text += shown + " ";
+        c.partial.clear();
+        c.last = w;
+        if (!c.id.empty()) {
+            auto& f = txs_[c.id].fits;
+            f.push_back(w.quality);
+            while (f.size() > 20) f.pop_front();
+        }
+        c.fit_line += w.quality * w.elements;
+        c.n_line += w.elements;
         c.line += w.text + " ";
         if (c.line.size() >= LINE_CHARS) flush_line(c);
         if (!clean) return;
@@ -347,6 +382,7 @@ private:
                 c.suspended = false;
             }
             if (c.id != w.text) return;  // another channel has it
+            flush_pending(c, ta);
             c.pos = 0;                   // the next mark starts the code again
             txs_[c.id].wpm = wpm;
             return;
@@ -357,7 +393,9 @@ private:
         auto it = c.calls.find(w.text);
         const bool before = it != c.calls.end() && ta - it->second <= CALL_MEMORY_S;
         c.calls[w.text] = te;
-        if (n < 2 && !before) return;
+        // a repeater / beacon IDs once: one perfect, clearly keyed sighting in Morse-like text will do
+        const bool clear = w.quality >= 0.95 && w.dprime >= CALL_DPRIME && morse_like(c, w);
+        if (n < 2 && !before && !clear) return;
         if (c.ardf && !c.id.empty()) {
             // an ARDF fox's legal ID: noted, the fox keeps its code
             Transmitter& x = txs_[c.id];
@@ -369,12 +407,30 @@ private:
         }
         if (c.id != w.text) set_id(c, w.text, false, c.ids_tx == 0 ? c.tx_t0 : ta);
         if (c.id != w.text) return;
+        flush_pending(c, ta);
         txs_[c.id].wpm = wpm;
         c.suspended = false;
     }
 
+    // a mark's samples, less half the detector's lengthening at each end and a margin
+    void mark_span(const ChanReport& r, const ChanState& c, const Mark& m, double* ta, double* te) const {
+        const double unit_s = std::max(0.02, c.wpm > 0 ? 1.2 / c.wpm : 0.1);
+        const double margin = 0.004 + std::max(0.1 * unit_s, 0.5 * c.bias_s);
+        *ta = t_tick(r, m.a) + margin;
+        *te = t_tick(r, m.e) - margin;
+    }
+
     void on_mark(const ChanReport& r, ChanState& c, const Mark& m) {
-        if (c.id.empty() || c.suspended) return;
+        if (c.id.empty() || c.suspended) {
+            // not anyone's yet: kept, the word it belongs to may name its transmitter
+            if (m.fit) {
+                double ta, te;
+                mark_span(r, c, m, &ta, &te);
+                if (te - ta >= 0.015) c.pending.push_back({ta, te, m.src});
+                while (!c.pending.empty() && c.pending.front().te < te - 3) c.pending.pop_front();
+            }
+            return;
+        }
         // the same transmitter's level
         if (c.lvl_init && std::fabs(m.level_db - c.lvl) > LEVEL_JUMP_DB) {
             if (c.ardf) {
@@ -398,22 +454,22 @@ private:
         if (!use) return;
         c.lvl = c.lvl_init ? 0.85f * c.lvl + 0.15f * m.level_db : m.level_db;
         c.lvl_init = true;
-        // the mark's samples, less half the detector's lengthening at each
-        // end and a margin
-        const double unit_s = std::max(0.02, c.wpm > 0 ? 1.2 / c.wpm : 0.1);
-        double ta = t_tick(r, m.a), te = t_tick(r, m.e);
-        const double margin = 0.004 + std::max(0.1 * unit_s, 0.5 * c.bias_s);
-        ta += margin;
-        te -= margin;
+        double ta, te;
+        mark_span(r, c, m, &ta, &te);
         if (te - ta < 0.015) return;
-        c.id_last_e = te;
+        emit(c, ta, te, m.src);
+    }
+
+    // a mark of c's transmitter: valid frame + DoA packets on its carrier
+    void emit(ChanState& c, double ta, double te, int src) {
+        c.id_last_e = std::max(c.id_last_e, te);
         Transmitter& x = txs_[c.id];
-        x.last_t = te;
+        x.last_t = std::max(x.last_t, te);
         host.valid(ta, te);
         double bw = 200;
-        if (m.src == SRC_FM) {
+        if (src == SRC_FM) {
             bw = 12000;                  // the FM signal's whole channel
-        } else if (m.src == SRC_SB) {
+        } else if (src == SRC_SB) {
             for (const auto& ci : rx_.channels())
                 if (ci.chan == c.chan && ci.tone_hz > 0) bw = 2 * ci.tone_hz + 400;
         }
@@ -438,6 +494,16 @@ private:
         for (const auto& ci : rx_.channels())
             if (ci.chan == chan && ci.src >= 0) return ci.lv[ci.src].contrast;
         return 0;
+    }
+
+    // the marks of the word that just named c's transmitter (from its start)
+    // that are recent enough for the host's DoA (a repeater IDs once: these
+    // are all the marks it gets)
+    void flush_pending(ChanState& c, double word_start) {
+        const double now = host.time();
+        for (const auto& p : c.pending)
+            if (p.ta >= word_start - 0.05 && p.te >= now - PENDING_S) emit(c, std::max(p.ta, now - PENDING_S), p.te, p.src);
+        c.pending.clear();
     }
 
     void set_id(ChanState& c, const std::string& id, bool ardf, double t_start) {
@@ -508,13 +574,16 @@ private:
         // text of transmissions that aren't an ARDF code repeated
         std::string l = c.line;
         c.line.clear();
+        const double fit = c.n_line > 0 ? c.fit_line / c.n_line : 0;
+        c.fit_line = 0;
+        c.n_line = 0;
         while (!l.empty() && l.back() == ' ') l.pop_back();
         // only a transmission that is Morse throughout (voice, pulse trains and
         // noise make short "words" of E, T, I ... with no rhythm)
         if (l.empty() || c.good_words_tx == 0 || c.ardf || !morse_like(c, Word()) ||
             10 * c.clean_words_tx < 6 * c.words_n_tx)
             return;
-        host.event("CW " + mhz(c.freq) + ": " + kp::printable(l), 600);
+        host.event("CW " + mhz(c.freq) + ": " + kp::printable(l) + fmt(" (fit %.0f %%)", 100 * fit), 600);
     }
 
     // a transmission that is Morse text throughout, with this word: its marks
@@ -672,9 +741,25 @@ private:
             fact(kf, v);
             keep.push_back(kf);
             const std::string kt = "Text " + std::to_string(ci.chan);
-            if (!c.text.empty()) {
-                fact(kt, kp::printable(c.text));
+            if (!c.text.empty() || !c.partial.empty()) {
+                fact(kt, kp::printable(c.text + c.partial));
                 keep.push_back(kt);
+            }
+            // the timing as measured - what a false decode gives away first
+            const std::string km = "Timing " + std::to_string(ci.chan);
+            if (c.last.unit_ticks > 0) {
+                const Word& w = c.last;
+                std::string t = fmt("dot %.0f ms", w.unit_ticks * TICK_S * 1000) +
+                                fmt(" (%.1f WPM)", 1.2 / (w.unit_ticks * TICK_S));
+                if (w.dash_u > 0) t += fmt(", dash %.1f", w.dash_u);
+                t += ", gaps";
+                t += w.intra_u > 0 ? fmt(" %.1f", w.intra_u) : std::string(" -");
+                t += w.char_u > 0 ? fmt(" / %.1f", w.char_u) : std::string(" / -");
+                t += w.word_u > 0 ? fmt(" / %.1f", w.word_u) : std::string(" / -");
+                t += " dots (1 / 3 / 7 by the book)";
+                t += fmt(", fit %.0f %%", 100 * w.quality) + fmt(", S/N %.0f dB", w.contrast) + fmt(", d' %.1f", w.dprime);
+                fact(km, t);
+                keep.push_back(km);
             }
             for (auto& [id, x] : txs_)
                 if (id == c.id) {
@@ -685,7 +770,7 @@ private:
                 }
         }
         for (auto it = facts_.begin(); it != facts_.end();) {
-            const bool chanfact = it->rfind("Carrier ", 0) == 0 || it->rfind("Text ", 0) == 0;
+            const bool chanfact = it->rfind("Carrier ", 0) == 0 || it->rfind("Text ", 0) == 0 || it->rfind("Timing ", 0) == 0;
             if (chanfact && std::find(keep.begin(), keep.end(), *it) == keep.end()) {
                 host.fact(*it, "");
                 it = facts_.erase(it);
@@ -753,7 +838,9 @@ private:
             std::string kind = x.fox >= 0 ? x.label : "Callsign";
             const double pp = std::isfinite(p) ? p : (x.fox >= 1 && x.fox <= 5 && cy.ok ? cy.period : NAN);
             host.table_row(id, {id, kind, mhz(x.freq), x.mode, x.wpm > 0 ? fmt("%.0f", x.wpm) : "",
-                                std::isfinite(x.snr) ? fmt("%.0f", x.snr) : "", onair,
+                                std::isfinite(x.snr) ? fmt("%.0f", x.snr) : "",
+                                x.fits.empty() ? "" : fmt("%.0f", 100 * median(std::vector<double>(x.fits.begin(), x.fits.end()))),
+                                onair,
                                 std::isfinite(pp) ? mmss(pp) : "",
                                 x.on_air ? "now" : (std::isfinite(nd) ? due_text(nd, now) : "")});
             std::vector<std::pair<std::string, std::string>> det;
@@ -791,6 +878,17 @@ KRAKEN_PLUGIN(MorseDecoder, {.id = "morse",
                                           "What carries the Morse: Auto picks per carrier - the carrier switched on "
                                           "and off (A1A, also A2A with the carrier keyed), or an AF tone keyed on a "
                                           "carrier that stays on (A2A, FM MCW)"},
+                                         {"tone", "Tone (Hz)", "",  "",
+                                          "The AF tone of an MCW signal (A2A / FM), 250 - 2700 Hz - empty: found by "
+                                          "itself. Set it when a voice or a second tone confuses the search"},
+                                         {"passband", "Passband", "12000",
+                                          "12000=+-12 kHz|5000=+-5 kHz|2000=+-2 kHz|1000=+-1 kHz|500=+-500 Hz|200=+-200 Hz|100=+-100 Hz",
+                                          "Only carriers this close to the VFO centre are decoded: narrow it to one "
+                                          "transmitter and its neighbours are ignored"},
+                                         {"gate", "Signal gate", "0", "0=Auto|8=8 dB|12=12 dB|16=16 dB|20=20 dB|30=30 dB",
+                                          "The S/N (the key's on and off levels apart) a signal needs before it is "
+                                          "decoded at all. Auto takes any clearly keyed signal; raise it when noise or "
+                                          "fading makes text"},
                                          {"doa_avg", "DoA per transmitter", "10", "3=3 seconds|10=10 seconds|30=30 seconds|60=1 minute",
                                           "How long each transmitter's marks are averaged for its bearing"},
                                          {"keep_h", "Keep transmitters", "6", "1=1 hour|6=6 hours|24=24 hours",

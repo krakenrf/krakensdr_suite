@@ -123,6 +123,7 @@ void MorseStream::push(bool key, int64_t t, MorseEvents& ev) {
         runs_.clear();
         next_ = 0;
         unit_ = bias_ = 0;
+        wcut_ = prior_wcut_ > 5 ? prior_wcut_ : 5;
         gap_next_ = GAP_START;
         char_.clear();
         word_.clear();
@@ -161,12 +162,19 @@ bool MorseStream::estimate() {
     for (size_t i = from; i < runs_.size(); i++) {
         if (runs_[i].on) {
             if (runs_[i].len * TICK_S <= MAX_MARK_S) m.push_back(runs_[i].len);
-        } else if (runs_[i].len < 3.0 / TICK_S) {
+        } else {
             g.push_back(runs_[i].len);
         }
     }
     if (m.empty()) return false;
     std::sort(m.begin(), m.end());
+    {
+        // blips (noise through the debounce) are no dots: a dot is >= a third of a dash -
+        // one 30 ms blip became the "dot" cluster and the real dots and dashes one kind
+        const double floor_len = 0.25 * m[m.size() / 2];
+        m.erase(std::remove_if(m.begin(), m.end(), [&](double x) { return x < floor_len; }), m.end());
+        if (m.empty()) return false;
+    }
     std::sort(g.begin(), g.end());
     double u = 0, b = 0;
     bool two = false;
@@ -241,9 +249,18 @@ bool MorseStream::estimate() {
                 at = i;
             }
         if (best >= 1.6 && lg[at + 1] >= 4.5) cut = std::sqrt(lg[at] * lg[at + 1]);
+        else if (lg.front() >= 9) cut = 1.8 * median_of(lg);   // all one kind, far over a word gap's 7:
+                                                                     // Farnsworth letter gaps (words have several letters)
         else if (lg.front() >= 5.5) cut = wcut_ > 5 ? wcut_ : 5;   // all one kind, longer than standard
     }
-    wcut_ = std::clamp(cut, 4.0, 25.0);
+    wcut_ = std::clamp(cut, 4.0, 60.0);
+    // the letter gap in ticks (the end of a transmission waits for 3.5 of them)
+    {
+        std::vector<double> cg;
+        for (double x : lg)
+            if (x < wcut_) cg.push_back(x * u - b);
+        if (!cg.empty()) char_ticks_ = median_of(cg);
+    }
     return true;
 }
 
@@ -252,6 +269,7 @@ void MorseStream::decode_run(const Run& r, MorseEvents& ev) {
     if (r.on) {
         const double m = r.len - bias_;
         const char el = m < 2 * u ? '.' : '-';
+        if (el == '-') mean_in(t_dash_, m / u);
         const bool fit = el == '.' ? std::fabs(m / u - 1) <= 0.5 : std::fabs(m / u - 3) <= 1.2;
         if (word_.empty() && char_.empty()) word_a_ = r.a;
         char_ += el;
@@ -272,6 +290,9 @@ void MorseStream::decode_run(const Run& r, MorseEvents& ev) {
     }
     const double g = (r.len + bias_) / u;
     const int cls = g < 2 ? GAP_INTRA : g < wcut_ ? GAP_CHAR : GAP_WORD;
+    if (cls == GAP_INTRA) mean_in(t_intra_, g);
+    else if (cls == GAP_CHAR) mean_in(t_char_, g);
+    else if (r.len * TICK_S < 3.0) mean_in(t_word_, g);
     if (cls == GAP_INTRA) {
         word_n_++;
         word_fit_ += std::fabs(g - 1) <= 0.6;
@@ -285,10 +306,13 @@ void MorseStream::decode_run(const Run& r, MorseEvents& ev) {
 }
 
 void MorseStream::ongoing_gap(MorseEvents& ev) {
-    const double end_ticks = std::max({2.0 / TICK_S, 12 * (unit_ > 0 ? unit_ : prior_), 1.6 * wcut_ * unit_});
+    // over: no mark for 2 s, 12 dots, 1.6 word cuts or 3.5 letter gaps (a
+    // Farnsworth sender's 3.7 s word gap at 20/5 WPM is not the end)
+    const double end_ticks = std::max({2.0 / TICK_S, 12 * (unit_ > 0 ? unit_ : prior_), 1.6 * wcut_ * unit_,
+                                       3.5 * (char_ticks_ > 0 ? char_ticks_ : prior_char_)});
     if (unit_ <= 0) {
         // a short transmission: decode what there is once it is over
-        if (curlen_ >= std::max(2.0 / TICK_S, 12 * prior_)) {
+        if (curlen_ >= std::max({2.0 / TICK_S, 12 * prior_, 3.5 * prior_char_})) {
             int marks = 0;
             for (const auto& x : runs_) marks += x.on;
             if (marks >= 2 && estimate())
@@ -329,6 +353,10 @@ void MorseStream::flush_word(MorseEvents& ev) {
     w.unknown = word_unknown_;
     w.unit_ticks = unit_;
     w.bias_ticks = bias_;
+    w.dash_u = t_dash_;
+    w.intra_u = t_intra_;
+    w.char_u = t_char_;
+    w.word_u = t_word_;
     ev.words.push_back(w);
     ev.chars += ' ';
     word_.clear();
@@ -343,7 +371,11 @@ void MorseStream::end_tx(MorseEvents& ev) {
     ev.tx_e = last_mark_e_;
     in_tx_ = false;
     if (unit_ > 0) prior_ = unit_;
+    if (char_ticks_ > 0) prior_char_ = char_ticks_;
+    if (wcut_ > 5) prior_wcut_ = wcut_;
+    char_ticks_ = 0;
     unit_ = bias_ = 0;
+    t_dash_ = t_intra_ = t_char_ = t_word_ = 0;
     runs_.clear();
     next_ = 0;
     char_.clear();
@@ -388,6 +420,15 @@ public:
     double tone() const { return src_ == SRC_FM ? fm_tone_hz_ : tone_hz_; }
     double tone_any() const { return tone_hz_ > 0 ? tone_hz_ : fm_tone_hz_; }
     double am_tone() const { return tone_hz_; }
+    // the user's AF tone (0 = search) and S/N gate (dB, 0 = automatic)
+    void set_user(double tone, double gate) {
+        gate_db_ = gate;
+        if (tone > 0 && (std::fabs(tone - tone_hz_) > 0.5 || std::fabs(tone - fm_tone_hz_) > 0.5)) {
+            set_tone(tone);
+            set_fm_tone(tone);
+        }
+        fixed_tone_ = tone;
+    }
     void seed_tones(double am, double fm) {
         if (am > 0) set_tone(am);
         if (fm > 0) set_fm_tone(fm);
@@ -512,6 +553,7 @@ private:
     double tone_hz_ = 0, tone_cand_ = 0;
     int tone_cand_n_ = 0;
     double fm_tone_hz_ = 0, fm_cand_ = 0;
+    double fixed_tone_ = 0, gate_db_ = 0;
     int fm_cand_n_ = 0;
 
     void set_tone(double f) {
@@ -741,7 +783,7 @@ private:
         }
         longest = std::max(longest, run);
         L.marks = marks;
-        L.ok = L.contrast >= MIN_CONTRAST_DB && L.dprime >= min_dprime && L.p_on >= 0.03 && L.p_on <= 0.97 &&
+        L.ok = L.contrast >= std::max(MIN_CONTRAST_DB, gate_db_) && L.dprime >= min_dprime && L.p_on >= 0.03 && L.p_on <= 0.97 &&
                marks >= MIN_MARKS && longest * TICK_S <= MAX_MARK_S;
         return L;
     }
@@ -942,6 +984,15 @@ private:
 
     // a tone's frequency, followed slowly; a different one only when it stays
     void track(double& cur, double& cand, int& n, double f, bool fm) {
+        if (fixed_tone_ > 0) return;   // the user's tone
+        if (!fm && fm_tone_hz_ > 0) {
+            // FM: its sideband pairs at k x the tone; the odd ones are opposite
+            // in sign (J_-k = -J_k) and cancel in the coherent AM detector - a
+            // switch to one (2400 Hz of an 800 Hz tone) dropped the key in dashes
+            const double k = f / fm_tone_hz_;
+            const long kr = std::lround(k);
+            if (kr >= 1 && std::fabs(k - kr) < 0.04 && kr % 2 == 1 && cur > 0) return;
+        }
         if (cur <= 0) {
             fm ? set_fm_tone(f) : set_tone(f);
         } else if (std::fabs(f - cur) < 30) {
@@ -1018,6 +1069,7 @@ void Receiver::process(const kp::cf* x, size_t n, std::vector<ChanReport>* out) 
         const size_t take = std::min(n - i, static_cast<size_t>(HOPF - since_hop_));
         for (auto& c : chans_) {
             c->pick = pick_;
+            c->set_user(tone_hz_, gate_db_);
             c->process(x + i, take);
         }
         for (size_t k = 0; k < take; k++) {
@@ -1046,7 +1098,10 @@ void Receiver::process(const kp::cf* x, size_t n, std::vector<ChanReport>* out) 
             m.level_db = c->mark_level(m.a, m.e);
             m.src = c->src();
         }
-        for (auto& w : e.words) w.dprime = c->src() >= 0 ? c->levels(c->src()).dprime : 0;
+        for (auto& w : e.words) {
+            w.dprime = c->src() >= 0 ? c->levels(c->src()).dprime : 0;
+            w.contrast = c->src() >= 0 ? c->levels(c->src()).contrast : 0;
+        }
         r.ev = std::move(e);
         e = MorseEvents();
         out->push_back(std::move(r));
@@ -1184,6 +1239,7 @@ void Receiver::finder() {
     std::sort(cand_lines.begin(), cand_lines.end(), [](const Line& x, const Line& y) { return x.p > y.p; });
     std::vector<Line> carriers;
     for (const Line& l : cand_lines) {
+        if (std::fabs(l.f) > search_hz_) continue;   // outside the user's passband
         size_t li = lines.size();
         for (size_t i = 0; i < lines.size(); i++)
             if (lines[i].f == l.f) li = i;
@@ -1247,10 +1303,11 @@ void Receiver::finder() {
             c->away = 0;
         }
     }
-    // a channel not heard for a long time goes
+    // a channel not heard for a long time goes, and one outside the passband
     chans_.erase(std::remove_if(chans_.begin(), chans_.end(),
                                 [&](const std::unique_ptr<Channel>& c) {
                                     const double act = std::max({c->last_seen_abs, c->last_key_abs, c->created_abs});
+                                    if (std::fabs(c->freq()) > search_hz_ + 100) return true;
                                     return !c->in_tx() && now - act > CHAN_IDLE_S * FS;
                                 }),
                  chans_.end());
@@ -1324,6 +1381,7 @@ std::unique_ptr<Channel> Receiver::make_channel(double f, double am_tone, double
     c->last_seen_abs = now;
     c->pick = pick_;
     c->seed_tones(am_tone, fm_tone);
+    c->set_user(tone_hz_, gate_db_);
     const size_t L = backlog_.size();
     std::vector<kp::cf> tmp(nb);
     for (size_t k = 0; k < nb; k++) tmp[k] = backlog_[(backlog_pos_ + L - nb + k) % L];

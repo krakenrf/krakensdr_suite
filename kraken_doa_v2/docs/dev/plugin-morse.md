@@ -115,6 +115,28 @@ follows, every test number and the sources: `plugins/morse/README.md`.
   timing; dots and dashes appear, but never inside one letter), >= 60 %
   clean words; ARDF transmissions none (their on / off events say it).
   Word valid() under the same test
+- Review round (2026-11-27, a reviewer's comment: repeater IDs and
+  PicCon-style beacons at 5 - 20 WPM with Farnsworth, a user tone /
+  passband, a no-signal gate, a confidence indicator / raw timing): options
+  `tone` (fixes the AM and FM tone, no search), `passband` (finder and
+  channels within +-hz), `gate` (minimum contrast for ok levels); facts
+  `Timing N` (MorseStream keeps running means of dash / intra / letter /
+  word gap in dots), table column Fit % (median word quality), uncertain
+  words lowercase in `Text N`, the word in progress shown, text events end
+  "(fit N %)". Found and fixed in the tests: a single callsign ID never
+  confirmed (needed twice) -> once with q >= 0.95, d' >= 6, Morse-like; its
+  marks were all past the host's ring by then -> unattributed marks are kept
+  per transmission and the confirming word's last 1.2 s become packets
+  (`flush_pending`); Farnsworth 20/5: letter gaps of 27 dots were cut as word
+  gaps and the 3.7 s word gaps ended the transmission -> one cluster of gaps
+  >= 9 dots = letter gaps (cut at 1.8 x their median), every gap of the
+  transmission in the estimate (the 3 s cap went), end >= 3.5 letter gaps,
+  the cut and letter gap carried to the next transmission; FM 800 Hz at 3 kHz
+  deviation (J1 ~ 0): the AM tone flipped between the 2nd and 3rd sideband
+  pairs - odd pairs cancel in the coherent AM detector for FM (J_-k = -J_k)
+  -> never tracked when an FM tone is known; a noise blip as the "dot"
+  cluster gave 5.4 WPM for 8 -> marks under 0.25 x the median left out of
+  the speed estimate
 - Page: `RDF_PK_KIND` morse -> `fox` (icon target, sort by name, unit mark,
   "Morse transmitter", heads ID / Fox · callsign / Marks)
 - Tests (scratch, job 018198a8 `tmp/`: matrix.py, noise.py, scene/ and
