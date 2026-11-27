@@ -1471,6 +1471,7 @@ void rec_ensure(const State& st, std::string* notice) {
             left_out += static_cast<int>(fs.size());
             continue;
         }
+        if (fs.size() > 1) why = "several files of one part";   // (the one the store knew recorded, the others left out)
         left_out += static_cast<int>(fs.size()) - 1;
         arch::RecFile rf;
         rf.name = c->name;
