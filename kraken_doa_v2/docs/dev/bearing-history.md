@@ -925,7 +925,15 @@ of their own, past which their oldest files are deleted.
     folder's journal (.record_forgotten) cannot be written"): a crash after
     the removal, or a journal that could not be opened, would leave a store
     copy put back listing the part missing for good (the 30-minute run,
-    seed 13019 on `0ad8d5b`);
+    seed 13019 on `0ad8d5b`). A recorded part missing from the folder is
+    forgotten when the journal names its store and seq under ANY name (the
+    user renamed the part, another copy of the store recorded and removed it
+    under that name: seed 14009 on `0558959`);
+  - a file of this store the record does not name that can't be read NOW
+    (a passing error, not damage) tells the readers of its span to try again
+    - it may hold the only copy of rows (kept by hand); before, an export
+    started during such an error ended 200 without them (seed 14020 on
+    `0558959`). Damaged for good, such a file still stops nothing;
   - a reader never takes a segment of chunks the store never made (all at or
     past its `k_next`) for the store's rows: the store lost while the whole
     folder was away, a fresh one began the lineage again at chunk 1, the

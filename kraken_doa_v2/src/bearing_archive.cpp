@@ -1795,7 +1795,11 @@ std::vector<FileInfo> list_files(bool* complete) {
                     journal = journal_read(dir);
                     journal_read_ = true;
                 }
-                if (!ec && journal.count({sid, seq, rf.name})) {
+                bool removed = false;   // (round 9: the program removed the file of this part - under any name: a part
+                                        // renamed by the user and then recorded and removed by another copy of the store)
+                for (auto j = journal.lower_bound({sid, seq, std::string()}); !ec && j != journal.end() && std::get<0>(*j) == sid && std::get<1>(*j) == seq; ++j)
+                    removed = true;
+                if (removed) {
                     // (the program removed it - a store put back from before that knew it: forgotten again)
                     if (lf_rec.newest == seq) lf_rec.newest = 0;
                     it = lf_rec.files.erase(it);

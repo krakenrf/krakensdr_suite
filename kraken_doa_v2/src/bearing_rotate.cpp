@@ -1346,7 +1346,10 @@ std::vector<arch::FileInfo> store_files(const std::string& store, std::vector<ar
         if (store.empty() || f.store != store) continue;
         if (f.ok) {
             v.push_back(std::move(f));
-        } else if (f.known && (f.recorded || norec) && missing) {   // (round 8: what an unrecorded one held that matters is the record's)
+        } else if (f.known && (f.recorded || norec || !f.damaged) && missing) {
+            // (round 8: what an unrecorded one held that matters is the record's - when it is damaged; round 9: one not
+            // readable NOW - a passing error - may hold the only copy of rows (kept by hand): the readers are told to try
+            // again, never left without them silently)
             if (f.seq == newest) {
                 f.t0 = -(int64_t{1} << 40);
                 f.t1 = int64_t{1} << 40;
