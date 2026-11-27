@@ -21644,7 +21644,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     const files = (bhArch && bhArch.files) || [], out = [];
     const trk = P => { const tr = new Map(); for (const f of P) for (const t of f.tracks || []) { const o = tr.get(t.track) || {track: t.track, mhz: t.mhz, rows: 0}; o.rows += t.rows | 0; tr.set(t.track, o); } return [...tr.values()]; };
     // (a file that can't be read has no store known: ours / not ours is not said of it)
-    const one = f => ({key: f.name, ref: null, day: f.day || '', ours: f.ours !== false || (f.ok === false && !f.store), parts: [f], t0: f.t0 || 0, t1: f.t1 || 0, rows: f.rows | 0,
+    const one = f => ({key: f.name, ref: null, day: f.day || '', ours: f.ours !== false || !f.store, parts: [f], t0: f.t0 || 0, t1: f.t1 || 0, rows: f.rows | 0,
                        bytes: f.bytes || 0, open: !!f.open, bad: f.ok === false ? [f] : [], tracks: trk([f])});
     if (bhArch && Array.isArray(bhArch.days)) {
       const inDay = new Set();
@@ -21690,6 +21690,12 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
           const sel = d.key === bhArchSel, np = d.nparts || d.parts.length;   // (the receiver's count of parts)
           const fr = d.tracks.map(t => (+t.mhz).toFixed(4)).join(', ');
           const refusedDay = np > 1 && d.bad.length > 0 && d.bad.length < np;
+          // (round 8: readable parts with a note - kept by hand, replaced, partly damaged, a copy, empty - one part: its
+          // text; several: counted by kind, each part's text with the parts)
+          const notes = d.parts.map(bhArchNote).filter(Boolean);
+          const noteH = !notes.length ? '' : d.parts.length === 1
+            ? ` · <span${notes[0][0] ? ` class="${notes[0][0]}"` : ''}>${escapeHtml(notes[0][2])}</span>`
+            : [...new Set(notes.map(n => n[1]))].map(k => { const m = notes.filter(n => n[1] === k); return ` · <span${m[0][0] ? ` class="${m[0][0]}"` : ''}>${m.length} part${m.length === 1 ? '' : 's'} ${k === 'a note' ? 'with a note' : k}</span>`; }).join('');
           const state = (d.open ? ' · <span class="w">being added to</span>' : '') + (!d.ours ? ' · another store\'s' : '') +
             (refusedDay ? ' · <span class="w">the day can\'t be opened or deleted whole: open its readable parts one by one</span>' : '') +
             (d.bad.length ? ` · <span class="e">${d.bad.length === np ? (np === 1 ? 'not readable' : 'no part readable') : d.bad.length + ' part' + (d.bad.length === 1 ? '' : 's') + ' not readable'}</span>` : '');
@@ -21702,13 +21708,15 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
             ? (d.bad[0].damaged === false ? `<span class="w">${escapeHtml(d.bad[0].err || 'could not be read now')}</span>`
                                          : `<span class="e">${escapeHtml(d.bad[0].err || 'not readable')}</span> <button type="button" class="bh-x bh-pbtn" data-k="${escapeHtml(d.key)}" onclick="event.stopPropagation(); bhArchPick(this.dataset.k); bhArchDelete()" aria-label="Delete the file ${escapeHtml(d.parts[0].name)}" title="Delete this file on the receiver">${icon('trash')}<span>Delete</span></button>`)
               + `${!d.ours ? ' · another store\'s' : ''}`
-            : `${escapeHtml(bhArchUtcDay(d))} · ${d.rows.toLocaleString()} rows · ${escapeHtml(fr || '—')} MHz${np > 1 ? ` · ${np} parts` : ''}${state}`;
+            : d.parts.length === 1 && !d.day && notes.length
+            ? `${d.rows ? d.rows.toLocaleString() + ' rows' + noteH : noteH.slice(3)}`
+            : `${escapeHtml(bhArchUtcDay(d))} · ${d.rows.toLocaleString()} rows · ${escapeHtml(fr || '—')} MHz${np > 1 ? ` · ${np} parts` : ''}${state}${noteH}`;
           // (each day readable at a glance: the day, its hours, the size; then rows, frequencies, parts, its state)
           const hrs = '';
           // (the selected day's parts under it: each its own Open and Download; a part's own state)
           const parts = sel && np > 1 ? '<div class="bh-aparts">' + d.parts.map(f =>
             `<div class="bh-apart${f.name === bhArchPart ? ' sel' : ''}" data-n="${escapeHtml(f.name)}" onclick="event.stopPropagation(); bhArchPart = this.dataset.n; bhArchRender()">` +
-            `<span>${escapeHtml(f.name)} (UTC)${f.t0 > 0 && f.t1 > 0 ? ' · ' + escapeHtml(bhArchSpan(f.t0, f.t1)) : ''} · ${formatBytes(f.bytes || 0)} · ${f.ok === false ? `<span class="e">${escapeHtml(f.err || 'not readable')}</span>` : (f.rows | 0).toLocaleString() + ' rows'}${f.open ? ' · <span class="w">being added to</span>' : ''}</span>` +
+            `<span>${escapeHtml(f.name)} (UTC)${f.t0 > 0 && f.t1 > 0 ? ' · ' + escapeHtml(bhArchSpan(f.t0, f.t1)) : ''} · ${formatBytes(f.bytes || 0)} · ${f.ok === false ? `<span class="e">${escapeHtml(f.err || 'not readable')}</span>` : (f.rows | 0).toLocaleString() + ' rows' + (bhArchNote(f) ? ` · <span${bhArchNote(f)[0] ? ` class="${bhArchNote(f)[0]}"` : ''}>${escapeHtml(f.err)}</span>` : '')}${f.open ? ' · <span class="w">being added to</span>' : ''}</span>` +
             `<button type="button" class="bh-x bh-pbtn" data-n="${escapeHtml(f.name)}" onclick="event.stopPropagation(); bhArchOpen(this.dataset.n)" aria-label="Open the part ${escapeHtml(f.name)}" title="Open this part only"${f.ok === false ? ' disabled' : ''}>${icon('replay')}<span>Open</span></button>` +
             `<button type="button" class="bh-x bh-pbtn" data-n="${escapeHtml(f.name)}" onclick="event.stopPropagation(); bhArchDownload(this.dataset.n)" aria-label="Download the part ${escapeHtml(f.name)} (.bha)" title="Save this part (.bha) on this computer">${icon('download')}<span>Download</span></button></div>`).join('') + '</div>' : '';
           return `<div class="bh-aitem${sel ? ' sel' : ''}" role="option" aria-selected="${sel}" tabindex="-1" data-k="${escapeHtml(d.key)}" onclick="bhArchPick(this.dataset.k)" ondblclick="bhArchPick(this.dataset.k); bhArchOpen()" title="${escapeHtml('The archive of ' + bhArchUtcDay(d) + ' (its rows in your local time above): ' + d.parts.map(f => f.name).join(', '))}">` +
@@ -21750,7 +21758,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     // page's own archive command (a refusal - "busy: try again" - comes in the status' arch.last)
     const X = bhStatus.export, lc = A.last, mine = !!(lc && bhArchCmd && lc.cmd === bhArchCmd.cmd && lc.id > bhArchCmd.id);
     const xh = (X && X.state === 'running' ? `Making ${escapeHtml(X.name || '')}: ${Math.round(+X.pct || 0)} %` :
-      X && X.state === 'done' && bhArchXName && X.name === bhArchXName && recFiles.some(f => f.name === X.name) ? `${icon('ok')} ${escapeHtml(X.name)} is among the files on this receiver` :
+      X && X.state === 'done' && bhArchXName && X.name === bhArchXName && recFiles.some(f => f.name === X.name) ? `${icon('ok')} ${escapeHtml(X.name)} is among the files on this receiver` + (X.err ? ` - done, but <span class="w">${escapeHtml(X.err)}</span>` : '') :
       X && X.state === 'error' && bhArchXName ? `<span class="e">${escapeHtml(X.err || 'failed')}</span>` : '') +
       (mine && lc.ok === false && lc.msg ? `<div class="e">${icon('warn')} ${escapeHtml((lc.cmd || '').replace(/^BRG_ARCH_/, '').toLowerCase())}: ${escapeHtml(lc.msg)}</div>` : '') +
 '';
@@ -21914,8 +21922,12 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     const d = bhArchDay();
     if (!d) { bhArchNone(); return; }
     const np = d.parts.length;
+    // (round 8: what would be lost, said - a file kept by hand holds recordings no other file has; a copy's are kept)
+    const hand = d.parts.filter(f => f.ok !== false && f.hand).length, cp = d.parts.length === 1 && d.parts[0].copy_of;
+    const also = hand ? ` ${hand === np ? (np === 1 ? 'This file is' : 'These files are') : hand + ' of its files ' + (hand === 1 ? 'is' : 'are')} kept by hand: ${hand === 1 ? 'it holds' : 'they hold'} recordings the recording's own files lack - they are lost with ${hand === 1 ? 'it' : 'them'}.`
+      : cp ? ` It is a copy of ${d.parts[0].copy_of}: the recording keeps its own file.` : '';
     uiConfirm({title: 'Delete archived day', icon: 'trash', ok: 'Delete', danger: true,
-               text: ['Delete the archived day ', {b: bhArchDayName(d)}, (np > 1 ? ` - its ${np} files,` : '') + ` ${formatBytes(d.bytes)}, ${d.rows.toLocaleString()} rows${d.ours ? '' : ', another store\'s'} - on the receiver? This cannot be undone.`]}).then(yes => {
+               text: ['Delete the archived day ', {b: bhArchDayName(d)}, (np > 1 ? ` - its ${np} files,` : '') + ` ${formatBytes(d.bytes)}, ${d.rows.toLocaleString()} rows${d.ours ? '' : ', another store\'s'} - on the receiver? This cannot be undone.` + also]}).then(yes => {
       const now = bhArchDay();
       if (!yes || !now || now.key !== d.key) return;
       bhArchSend('BRG_ARCH_DELETE', 'BRG_ARCH_DELETE:' + (now.ref || now.parts[0].name));
@@ -22009,13 +22021,14 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
              `<button type="button" class="btn sm" onclick="send('BRG_HIST_EXPORT_CANCEL')">Cancel</button></div>` +
              `<div class="dr-row"><span class="dr-bar"><i style="width:${Math.max(0, Math.min(100, +X.pct || 0)).toFixed(1)}%"></i></span><span>${Math.round(+X.pct || 0)} %</span></div>`;
       else if (X.state === 'done')
-        xh = `<div class="dr-row"><span>${icon('ok')} <b>${escapeHtml(X.name)}</b> · ${(X.rows | 0).toLocaleString()} rows · ${formatBytes(X.bytes)}</span>${x}</div>`;
+        xh = `<div class="dr-row"><span>${icon('ok')} <b>${escapeHtml(X.name)}</b> · ${(X.rows | 0).toLocaleString()} rows · ${formatBytes(X.bytes)}${X.err ? ` - done, but <span class="w">${escapeHtml(X.err)}</span>` : ''}</span>${x}</div>`;
       else if (X.state === 'error')
         xh = `<div class="dr-row"><span class="e">Export failed: ${escapeHtml(X.err || 'error')}</span>${x}</div>`;
       else if (X.state === 'cancelled')
         xh = `<div class="dr-row"><span>Export cancelled</span>${x}</div>`;
       // (only "done" says done; any error the status carries is shown)
-      if (X.err && X.state !== 'error') xh += `<span class="e">${escapeHtml(X.err)}</span>`;
+      // (round 8: a done export may carry an err - "some of the archive ... could not be read": said on its line above)
+      if (X.err && X.state !== 'error' && X.state !== 'done') xh += `<span class="e">${escapeHtml(X.err)}</span>`;
     }
     set('dr-x-state', xh);
     drArchRender(force);
@@ -22028,9 +22041,13 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
   // the answer to the newest BRG_ARCH_ command (refusals come there)
   function drArchText(A) {
     const out = {held: '', notes: []};
+    bhArchOnWatch(A);
     if (!A) return out;
     const day = t => t > 0 ? new Date((t - bhClockOff) * 1000).toLocaleDateString(undefined, {day: 'numeric', month: 'short', year: 'numeric'}) : '';
-    out.held = !A.mb ? 'off' : `${drMb(A.bytes || 0)} of ${A.mb} MB · ${(A.files | 0)} file${A.files === 1 ? '' : 's'}` + (A.oldest > 0 ? ' · since ' + day(A.oldest) : '');
+    // (round 8: the limited bytes - the recording's own files - against the limit; the rest of the folder in words)
+    const [lb, rest] = bhArchTotals(A), nl = A.limited ? +A.limited.files || 0 : (A.files | 0);
+    out.held = (!A.mb ? 'off' : `${drMb(lb)} of ${A.mb} MB · ${nl} file${nl === 1 ? '' : 's'}` + (A.oldest > 0 ? ' · since ' + day(A.oldest) : '')) +
+      (rest.length ? ' · ' + rest.join(' · ') : '');
     // (errors first: they mean data is being lost - "the disk is full: the oldest recording was deleted, not archived")
     if (A.err) out.notes.push([bhArchLoss(A.err) ? 'e' : bhArchErrWait(A.err) ? 'w' : 'e', A.err]);   // (as the receiver says it; first)
     // (the files the receiver can't read: a damaged one in the warning style - delete or replace it -, a passing one plainly)
@@ -22043,7 +22060,12 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     // anew in every status - it moves later while the receiver is off. Round 6: only a change that deletes MORE has a
     // grace - a loosening applies at once (grace 0: nothing said); meanwhile each limit in force is the looser of the
     // old and the new, so nothing more is deleted than before)
-    if (A.grace > 0 && A.grace > bhNow()) out.notes.push(['w', `A limit was tightened: nothing more is deleted than before until ${bhTime(A.grace, false, false)} (about ${Math.max(1, Math.round((A.grace - bhNow()) / 60))} more minute${Math.max(1, Math.round((A.grace - bhNow()) / 60)) === 1 ? '' : 's'} of the receiver running) - then what is over the new limits goes, the oldest first`]);
+    if (A.grace > 0 && A.grace > bhNow()) {
+      const mins = Math.max(1, Math.round((A.grace - bhNow()) / 60)), left = `about ${mins} more minute${mins === 1 ? '' : 's'} of the receiver running`;
+      out.notes.push(['w', (bhArchOnGrace && bhArchOnGrace === A.grace) || (bhArchOnAt && !bhArchOnGrace && bhArchOnAt <= A.grace && A.grace - bhArchOnAt <= 700)
+        ? `Archives switched on: the recording archives at once; the archived days already there are kept until ${bhTime(A.grace, false, false)} (${left}) - then the limit applies to them, the oldest first`
+        : `A new limit applies at ${bhTime(A.grace, false, false)} (${left}): until then nothing more is deleted than before - then what is over it goes, the oldest first`]);
+    }
     if (!A.mb) out.notes.push(['', 'No archives: when the recording is full, its oldest data is deleted.']);
     return out;
   }
@@ -22090,6 +22112,18 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     if (bhMode === 'file' && !$id('bh-files').hidden) bhArchAsk();
     if (typeof bhArchRender === 'function') bhArchRender();
   }
+  // (archives switched on - the archive limit from 0 to a value, by this page or seen in the status: its grace is
+  // worded for it - the files already there kept until it ends)
+  let bhArchOnAt = 0, bhArchOnGrace = 0, bhArchMbSeen = null;
+  function bhArchOnWatch(A) {
+    if (!A) return;
+    if (bhArchMbSeen === 0 && A.mb > 0) bhArchOnAt = bhNow();
+    if (bhArchOnAt && A.grace > 0 && !bhArchOnGrace && A.grace >= bhArchOnAt) bhArchOnGrace = A.grace;
+    // (the receiver gives the grace anew in every status - now + the running time due: it drifts by a second or so;
+    // another change starts a new one, minutes later)
+    if (bhArchOnGrace && A.grace > 0) { if (Math.abs(A.grace - bhArchOnGrace) > 8) { bhArchOnAt = 0; bhArchOnGrace = 0; } else bhArchOnGrace = A.grace; }
+    bhArchMbSeen = +A.mb || 0;
+  }
   function drArchSet(kind, el) {
     const v = Math.round(+el.value);
     const lo = kind === 'MB' ? 20 : 1, hi = kind === 'MB' ? 1000000 : 36500;
@@ -22098,6 +22132,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
       drRender(true);
       return;
     }
+    // (archives switched on from here: its grace worded for it - bhArchOnWatch)
+    if (kind === 'MB' && v > 0 && bhStatus && bhStatus.arch && !(+bhStatus.arch.mb)) { bhArchOnAt = bhNow(); bhArchOnGrace = 0; }
     send(`BRG_ARCH_${kind}:${v}`);
   }
   // Export: the span chosen (the Bearings graph's, or the last N s - the receiver's clock) of every
@@ -40769,7 +40805,11 @@ function bhRecLine() {
     }
     if (A && A.busy) parts.push(`${A.busy === 'rotating' ? 'archiving' : 'deleting'} ${Math.round(+A.pct || 0)} %`);
     parts.push(`${((S.bytes || 0) / 1e6).toFixed(1)}/${S.mb} MB`);
-    if (A && A.mb && A.files > 0) parts.push(`archives ${((A.bytes || 0) / 1e6).toFixed(0)}/${A.mb} MB`);
+    if (A && A.mb && A.files > 0) {
+      // (round 8: what the limit counts against it; files kept by hand, copies, other stores', unreadable ones after it)
+      const [lb, rest] = bhArchTotals(A);
+      parts.push(`archives ${(lb / 1e6).toFixed(0)}/${A.mb} MB` + (rest.length ? ' + ' + rest.map(w => w.replace(/, [^,]*$/, '')).join(', ') : ''));
+    }
     parts.push(`every ${+(S.interval_ms / 1000).toFixed(3)} s`);
     if (S.oldest) parts.push('since ' + bhTime((A && A.oldest > 0 ? A.oldest : S.oldest), false, true));
     h = parts.join(' · ');
@@ -40805,18 +40845,42 @@ let bhHeadParts = [];
 // archived; the store that can't be read; archives that can't be repaired; an older receiver's "an archive could not
 // be read"; round 5: a file that can't be read for good - "<name> cannot be read (<why>): delete or replace it")
 function bhArchLoss(e) {
-  return !!e && /deleted, not archived|^cannot read the store|^an archive could not be read(?! now)|^cannot repair the archives|cannot be read \(.*\): delete or replace it/.test(e);
+  return !!e && /deleted, not archived|^cannot read the store|^an archive could not be read(?! now)|^cannot repair the archives|cannot be read \(.*\): delete or replace it|: the rotation goes on without it$/.test(e);
 }
 // an archive error that is WAITING - nothing lost yet, something to look at (round 5: "an archive could not be read
 // now: the archive limits wait" / "...: the rotation waits", "cannot delete the archive <name>: the archive limits
 // wait", "cannot list the archive folder now: ...", a file "could not be read now (<why>): try again")
 function bhArchErrWait(e) {
-  return !!e && !bhArchLoss(e) && /could not be read now|: the archive limits wait$|: the rotation waits$|^cannot list the archive folder now|^cannot delete the archive /.test(e);
+  return !!e && !bhArchLoss(e) && /could not be read now|: the archive limits wait$|: the rotation waits$|^cannot list the archive folder now|^cannot delete the archive |: the unit stays in the store$/.test(e);
 }
 // the files the receiver can't read (round 5 arch.bad: [{name, text, damaged}]): the damaged first
 // (round 6: an archive written by a NEWER version of this program - `newer` true, "... kept, not read" - is listed
 // with damaged true but is no damage: kept for that version, never "delete or replace it"; bhArchNewer tells it)
 function bhArchNewer(x) { return !!x && (x.newer === true || /written by a newer version of this program/.test(x.text || x.err || '')); }
+// a READABLE listed file's note (round 8, the program's record of its files): [class, short, text] or null - a copy
+// (plain: never read, never counted - the recording keeps its own file), kept by hand (caution: it holds recordings the
+// recording's own files lack - read, outside the limits; never offered as safe to delete), replaced / partly damaged
+// (caution: keep it - never "delete"), an empty unrecorded file (plain)
+function bhArchNote(f) {
+  if (!f || f.ok === false || !f.err) return null;
+  if (f.copy_of) return ['', 'a copy', f.err];
+  if (f.hand) return ['w', 'kept by hand', f.err];
+  if (f.replaced) return ['w', 'replaced', f.err];
+  if (f.bad_blocks) return ['w', 'partly damaged', f.err];
+  return ['', 'a note', f.err];
+}
+// the archive folder by kind (round 8 status: limited = the recording's own files, what the limit counts; files kept by
+// hand, copies, other stores', unreadable ones - outside it): [limited bytes, the rest in words]
+function bhArchTotals(A) {
+  const k = (o) => o && typeof o === 'object' ? {b: +o.bytes || 0, n: +o.files || 0} : {b: 0, n: 0};
+  if (!A || !A.limited) return [A ? A.bytes || 0 : 0, []];
+  const words = [], add = (o, one, many) => { const v = k(o); if (v.n) words.push(`${v.n} ${v.n === 1 ? one : many}, ${drMb(v.b)}`); };
+  add(A.hand, 'file kept by hand', 'files kept by hand');
+  add(A.copies, 'copy', 'copies');
+  add(A.other, 'file of another store', 'files of other stores');
+  add(A.unreadable, 'file that cannot be read', 'files that cannot be read');
+  return [k(A.limited).b, words];
+}
 function bhArchBad() {
   const B = bhStatus && bhStatus.arch && Array.isArray(bhStatus.arch.bad) ? bhStatus.arch.bad.filter(x => x && typeof x.text === 'string') : [];
   const rank = x => bhArchNewer(x) ? 0 : x.damaged ? 2 : 1;

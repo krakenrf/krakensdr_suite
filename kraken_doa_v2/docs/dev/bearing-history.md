@@ -3200,6 +3200,59 @@ the "more than one transmitter?" reading of its item 5.
     a CSV) - it offered "Open thinned", which the receiver refuses with 413
     (a day of 30 copied parts, 2.29 million rows); a quarter (573,090
     rows) opens thinned by the day's reference.
+- **Rounds 7 and 8 on the page** (bt3-store 3953359: the program's own
+  record of its files):
+  - **A readable file with a note** (`ok` true, `err` set - `bhArchNote`),
+    at its row (one part) or counted at its day ("1 part kept by hand",
+    "2 parts partly damaged"), each part's text with the parts:
+    - a copy (`copy_of`, `copy_diff`; store "", in no day): plain, "a copy
+      of <name>: not counted" - not "another store's", no Delete at the row;
+    - kept by hand (`hand`: in its day, read, outside the limits): the
+      caution style, its text, NO Delete at the row and no "spare" wording;
+    - replaced (`replaced` N) and partly damaged (`bad_blocks` N): the
+      caution style, their texts ("keep it ..."), never "delete";
+    - "holds no recordings: not counted": plain.
+    Only a file nothing can be read from keeps "delete or replace it" in the
+    warning style with its Delete at the row.
+  - **The Delete dialog says what is lost**: a day with files kept by hand
+    "N of its files are kept by hand: they hold recordings the recording's
+    own files lack - they are lost with them"; a copy "It is a copy of
+    <name>: the recording keeps its own file".
+  - **The totals by kind** (`limited`, `hand`, `copies`, `other`,
+    `unreadable`; `bhArchTotals`): the chip "archives 812/1000 MB + 2 files
+    kept by hand, 1 copy" (the limited bytes against the limit), the
+    popover "812.0 MB of 1000 MB · 5 files · since ... · 2 files kept by
+    hand, 95.0 MB · 1 copy, 12.0 MB". A receiver without them: the folder's
+    bytes as before.
+  - **Error texts**: "cannot write the archive: the archive <name> was
+    changed while the unit was written: the unit stays in the store" a
+    waiting text; "the recovery is incomplete (<why>): the rotation goes on
+    without it" a LOSS text (the damaged file's other rows are out of reach
+    until it is replaced or deleted); "...: the rotation waits" stays waiting.
+  - **An export done with an err** ("some of the archive <name> could not be
+    read (a block that does not decode)"): "<name> · rows · size - done, but
+    <err>" in the caution style - not a failure; the same for a day's CSV
+    under the list.
+  - **The grace's wording**: archives switched on (the limit from 0 to a
+    value - by this page's control, or seen in the status; the receiver
+    gives the grace anew each status, drifting by a second: matched within
+    8 s) - "Archives switched on: the recording archives at once; the
+    archived days already there are kept until HH:MM (about N more minutes
+    of the receiver running) - then the limit applies to them, the oldest
+    first" (a change within it starts the grace again, still from archives
+    off: the wording stays true); any other grace - "A new limit applies at
+    HH:MM (...): until then nothing more is deleted than before - then what
+    is over it goes, the oldest first".
+  - Tested on the TEST receiver: a spare copy (listed as a copy, not counted,
+    "+ 1 copy" in the chip); one block of rows damaged (`blocks.data`
+    overwritten) and read: "partly damaged: 1 block(s)", the day's CSV done
+    with the note; the part renamed by hand (kept by hand, in its day, the
+    Delete dialog); archives switched on from 0 (a receiver started with
+    archives off): the grace and its wording. Found there, for the receiver:
+    when the folder is rescanned (`BRG_ARCH_LIST`) between a file's change
+    and the reads, the damaged block is skipped by every read (72,316 of
+    76,412 rows) and never listed (`bad_blocks` stays 0, no `err`) - the
+    page has nothing to show.
 - **One question of a kind per page and VFO** (round 4: a newer one REPLACES
   one still waiting, which gets no answer): the page never has two of a kind
   out - `BRG_HIST_Q` waits for its answer (`bhQFly`), `BRG_HIST_AT` too
