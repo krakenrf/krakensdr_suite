@@ -421,8 +421,10 @@ public:
     double tone_any() const { return tone_hz_ > 0 ? tone_hz_ : fm_tone_hz_; }
     double am_tone() const { return tone_hz_; }
     // the user's AF tone (0 = search) and S/N gate (dB, 0 = automatic)
-    void set_user(double tone, double gate) {
+    void set_user(double tone, double gate, double passband) {
         gate_db_ = gate;
+        // the highest tone whose sidebands are inside the input's passband
+        tone_max_ = passband > 0 ? std::clamp(passband - std::fabs(fc_) - 30, 0.0, TONE_HI_HZ) : TONE_HI_HZ;
         if (tone > 0 && (std::fabs(tone - tone_hz_) > 0.5 || std::fabs(tone - fm_tone_hz_) > 0.5)) {
             set_tone(tone);
             set_fm_tone(tone);
@@ -553,7 +555,7 @@ private:
     double tone_hz_ = 0, tone_cand_ = 0;
     int tone_cand_n_ = 0;
     double fm_tone_hz_ = 0, fm_cand_ = 0;
-    double fixed_tone_ = 0, gate_db_ = 0;
+    double fixed_tone_ = 0, gate_db_ = 0, tone_max_ = TONE_HI_HZ;
     int fm_cand_n_ = 0;
 
     void set_tone(double f) {
@@ -928,7 +930,7 @@ private:
             if (std::fabs(df) > 2) set_freq(fc_ + 0.25 * df);
         }
         const int k0 = static_cast<int>(std::ceil(TONE_LO_HZ / SBIN_HZ));
-        const int k1 = static_cast<int>(TONE_HI_HZ / SBIN_HZ);
+        const int k1 = static_cast<int>(tone_max_ / SBIN_HZ);
         // the AM tone
         {
             auto side = [&](int k) { return std::max({P(k - 1), P(k), P(k + 1)}); };
@@ -1034,6 +1036,7 @@ void Receiver::reset() {
     cands_.clear();
     quiet_.clear();
     n_in_ = 0;
+    passband_hz_ = 0;
     pavg_.assign(NF, 0.0f);
     ring_.assign(NF, kp::cf(0, 0));
     ring_pos_ = 0;
@@ -1069,7 +1072,7 @@ void Receiver::process(const kp::cf* x, size_t n, std::vector<ChanReport>* out) 
         const size_t take = std::min(n - i, static_cast<size_t>(HOPF - since_hop_));
         for (auto& c : chans_) {
             c->pick = pick_;
-            c->set_user(tone_hz_, gate_db_);
+            c->set_user(tone_hz_, gate_db_, passband_hz_);
             c->process(x + i, take);
         }
         for (size_t k = 0; k < take; k++) {
@@ -1135,6 +1138,23 @@ void Receiver::finder() {
         std::vector<float> t2 = bmed;
         noise_db_ = db(median_f(t2));
     }
+    // the passband this input really has (the VFO may be narrower than the
+    // plugin's 32 kHz: its edges are filtered, beyond them only the
+    // resampler's images of a strong carrier): out from the centre while a
+    // block's noise is within 10 dB of the centre's (a VFO is >= 1 kHz wide)
+    {
+        const int c0 = nb / 2 - 1, c1 = nb / 2;
+        const float ref = std::min(bmed[c0], bmed[c1]) * 0.1f;
+        int lo = c0, hi = c1;
+        while (lo > 0 && bmed[lo - 1] >= ref) lo--;
+        while (hi < nb - 1 && bmed[hi + 1] >= ref) hi++;
+        double pb = std::min((c0 - lo + 1), (hi - c1 + 1)) * BLK * BIN_HZ;
+        // no noise to measure (a noise-free test file): the whole input
+        float top_b = 0;
+        for (int k = -KS; k <= KS; k++) top_b = std::max(top_b, P(k));
+        if (std::min(bmed[c0], bmed[c1]) < top_b * 1e-6f) pb = SEARCH_HZ;
+        passband_hz_ = passband_hz_ > 0 ? 0.8 * passband_hz_ + 0.2 * pb : pb;
+    }
     struct Line { double f; float p; };
     std::vector<Line> lines;
     // a receiver's own dynamic range: nothing 80 dB under the strongest bin
@@ -1171,7 +1191,7 @@ void Receiver::finder() {
     // foxes cross-fading in the average pair up at random distances), is a
     // CENTRE; a line that is one of a pair around a centre at least as voted
     // as itself is a sideband
-    struct Centre { double f; float p; int votes; bool line; std::vector<double> d; };
+    struct Centre { double f; float p; int votes; bool line; std::vector<double> d; float lp = 0; };
     std::vector<Centre> cen;
     auto matched = [](float a, float b) { return a >= 0.5f * b && a <= 2 * b; };
     for (size_t i = 0; i < lines.size(); i++)
@@ -1196,6 +1216,7 @@ void Receiver::finder() {
             if (std::fabs(l.f - c.f) <= 2.5 * BIN_HZ) {
                 c.line = true;
                 c.f = l.f;
+                c.lp = l.p;
             }
     auto comb = [](const Centre& c) {
         const double d0 = *std::min_element(c.d.begin(), c.d.end());
@@ -1205,7 +1226,13 @@ void Receiver::finder() {
         }
         return true;
     };
-    auto is_centre = [&](const Centre& c) { return c.line ? c.votes >= 1 : c.votes >= 3 && comb(c); };
+    // one pair around a line: that line must be at least about as strong as
+    // the pair (an AM carrier is; two foxes' carriers 2 kHz apart made a "pair"
+    // around the first one's lower sideband, which then muted both)
+    auto is_centre = [&](const Centre& c) {
+        if (c.line) return c.votes >= 2 || (c.votes == 1 && c.lp >= 0.7f * c.p);
+        return c.votes >= 3 && comb(c);
+    };
     auto votes_at = [&](double f) {
         int v = 0;
         for (const auto& c : cen)
@@ -1240,6 +1267,7 @@ void Receiver::finder() {
     std::vector<Line> carriers;
     for (const Line& l : cand_lines) {
         if (std::fabs(l.f) > search_hz_) continue;   // outside the user's passband
+        if (std::fabs(l.f) > passband_hz_ + 100) continue;   // outside the VFO: an image
         size_t li = lines.size();
         for (size_t i = 0; i < lines.size(); i++)
             if (lines[i].f == l.f) li = i;
@@ -1381,7 +1409,7 @@ std::unique_ptr<Channel> Receiver::make_channel(double f, double am_tone, double
     c->last_seen_abs = now;
     c->pick = pick_;
     c->seed_tones(am_tone, fm_tone);
-    c->set_user(tone_hz_, gate_db_);
+    c->set_user(tone_hz_, gate_db_, passband_hz_);
     const size_t L = backlog_.size();
     std::vector<kp::cf> tmp(nb);
     for (size_t k = 0; k < nb; k++) tmp[k] = backlog_[(backlog_pos_ + L - nb + k) % L];

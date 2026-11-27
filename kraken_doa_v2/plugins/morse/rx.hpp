@@ -226,11 +226,12 @@ public:
     int64_t samples() const { return n_in_; }
     std::vector<ChanInfo> channels() const;
     double noise_db() const { return noise_db_; }
+    double passband_hz() const { return passband_hz_; }   // the input's measured half-width (0 = not yet)
 
 private:
     struct Cand { double f; double p; int seen; int miss; };
     int pick_ = PICK_AUTO;
-    double search_hz_ = SEARCH_HZ, tone_hz_ = 0, gate_db_ = 0;
+    double search_hz_ = SEARCH_HZ, tone_hz_ = 0, gate_db_ = 0, passband_hz_ = 0;
     int64_t n_in_ = 0;
     int next_serial_ = 1;
     std::vector<std::unique_ptr<Channel>> chans_;

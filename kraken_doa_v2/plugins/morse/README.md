@@ -8,9 +8,21 @@ matters. Also reads CW beacons and ordinary hand-sent CW.
 
 Pick **Morse code / ARDF foxes (CW, MCW)** as a VFO's decoder (category
 *Amateur radio*; manual only - it doesn't run in Auto detect). Tune the VFO
-to the fox frequency with any width from 6 kHz up; 25 - 32 kHz lets it see
-every fox even when their crystals are a few kHz apart. Every carrier within
-+-12 kHz of the VFO centre is followed on its own.
+to the fox frequency; every carrier within +-12 kHz of the VFO centre (or the
+**Passband** option's width) is followed on its own. How wide:
+
+| VFO | What it gets |
+|---|---|
+| 1 - 2 kHz | one keyed carrier (A1A) on its own - neighbours 1 kHz away stay out of the VFO's audio, squelch and DoA plot. An MCW tone's sidebands (A2A, FM) are outside it: nothing decodes (the `VFO` fact says so) |
+| 2.5 - 3 kHz | also A2A with a 1 kHz tone (2 x the tone + 0.5 kHz) |
+| 6 - 12 kHz | FM MCW (its sidebands reach +-2 - 4 kHz); several foxes a few hundred Hz apart |
+| 25 - 32 kHz | every fox of a set even when their crystals are a few kHz apart |
+
+The bearing per transmitter doesn't depend on it: its DoA packets are filtered
+to 200 Hz around its own carrier in any VFO. A narrow VFO matters for what the
+VFO itself does - its audio, its squelch, its own DoA plot. The plugin
+measures the passband it really gets (where its input's noise ends) and
+ignores anything beyond it (the resampler's images of a strong carrier).
 
 ## What it decodes
 
@@ -107,7 +119,8 @@ Talkers are listed in the 🗺 Map's 📡 DF panel as *Morse transmitters*
   WPM, S/N (the key's two levels apart), Fit % (the median timing fit of
   its last 20 words - a confidence), on the air, repeats every, next.
   Details: callsign, frequency, transmissions, DoA packets, first heard.
-- Facts: `Carriers`, a `Carrier N` line per carrier (frequency, emission,
+- Facts: `VFO` (the measured passband, with a hint when it is too narrow
+  for an MCW tone), `Carriers`, a `Carrier N` line per carrier (frequency, emission,
   speed, S/N, keying / pause / idle, its transmitter), `Text N` (the last
   160 characters decoded on it, `|` between transmissions, the word in
   progress at the end; a word whose timing fits badly - < 75 % of its marks
@@ -200,6 +213,14 @@ Repeater IDs and PicCon-style controllers (FM MCW at 42 - 45 dBHz):
 | the same, 800 Hz tone at 3 kHz deviation (its first sidebands nearly vanish), 8 WPM | the speed right, 2 letters wrong in 40 s (fit 95 %) |
 | Farnsworth 18/8, 15/10 | right from the second letter |
 | Farnsworth 13/5, 20/5, MOE 15/5 (A2A) | the first word or two in single letters, then right |
+
+Narrow VFOs through the real decoder engine (`digi_test --vfo-rate`), a fox
+on the VFO centre with CW beacons 1.2 and 2 kHz away: A1A named at 1, 2, 3, 6
+and 12 kHz (the neighbours from the width that holds them); A2A with a 1 kHz
+tone from 3 kHz, nothing at 1 - 2 kHz (with the `VFO` hint). The same test
+found two foxes muting each other: a carrier exactly two tones below an A2A
+fox and that fox's carrier made an equal-power "pair" around its lower
+sideband - fixed (a centre with one pair must be about as strong as the pair).
 
 Options: Passband +-1 kHz keeps one of two transmitters 2.4 kHz apart; Signal
 gate 12 dB removes all text from AM voice and still decodes a 30 dBHz fox (20

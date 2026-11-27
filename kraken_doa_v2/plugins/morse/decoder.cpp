@@ -779,6 +779,15 @@ private:
             }
         }
         fact("Carriers", std::to_string(chans.size()));
+        // the VFO as the plugin sees it; a narrow one cuts an MCW tone's sidebands
+        const double pb = rx_.passband_hz();
+        if (pb > 0) {
+            std::string v = pb >= SEARCH_HZ - 1 ? std::string("+-12 kHz or wider") : fmt("+-%.1f kHz", pb / 1000);
+            if (pb < 1300)
+                v += " - narrow: keyed carriers (A1A) decode; an MCW tone (A2A, FM) needs 2 x the tone + 0.5 kHz "
+                     "(a 1 kHz tone: 2.5 kHz)";
+            fact("VFO", v);
+        }
         // the state of channels the receiver dropped, transmitters not heard for the keep time
         for (auto it = chans_.begin(); it != chans_.end();) {
             bool live = false;
@@ -871,7 +880,7 @@ KRAKEN_PLUGIN(MorseDecoder, {.id = "morse",
                                             "they send. A DoA per transmitter from its own marks only",
                              .version = "1.0",
                              .sample_rate = FS,
-                             .min_vfo_rate = 6000,
+                             .min_vfo_rate = 1000,
                              .author = "KrakenSDR",
                              .options = {{"mod", "Keying", "auto",
                                           "auto=Auto|carrier=Keyed carrier (A1A)|tone=Keyed tone (A2A / MCW)",

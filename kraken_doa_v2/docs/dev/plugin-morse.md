@@ -137,6 +137,16 @@ follows, every test number and the sources: `plugins/morse/README.md`.
   -> never tracked when an FM tone is known; a noise blip as the "dot"
   cluster gave 5.4 WPM for 8 -> marks under 0.25 x the median left out of
   the speed estimate
+- Narrow VFOs (asked: "why can't we use a smaller VFO bandwidth?"): the 6
+  kHz was only `min_vfo_rate` (the panel's warning; VFOs go down to 1 kHz) -
+  now 1 kHz. The input's passband is measured (out from the centre while a
+  500 Hz block's median is within 10 dB of the centre's; none measurable ->
+  the whole input), lines beyond it are images of the upsampling to 32 kHz
+  (they made a "tone" equal to the VFO width), a channel's tone search stops
+  where its sidebands would leave it, the `VFO` fact gives it with a hint
+  under +-1.3 kHz. Found on the way: a single-pair centre now needs its line
+  >= 0.7 x the pair's power (two foxes' carriers 2 kHz apart muted each
+  other through the first one's lower sideband)
 - Page: `RDF_PK_KIND` morse -> `fox` (icon target, sort by name, unit mark,
   "Morse transmitter", heads ID / Fox · callsign / Marks)
 - Tests (scratch, job 018198a8 `tmp/`: matrix.py, noise.py, scene/ and
