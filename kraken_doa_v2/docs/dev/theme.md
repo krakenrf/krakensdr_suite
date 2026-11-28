@@ -97,7 +97,14 @@ White on the fills: `--ac` 4.8, `--ok-m` 5.6, `--bad-m` 7.0, `--spec-m` 6.9.
   coverage and range scales (`PL_STOPS`, a ColorBrewer scale, and
   `RG_STOPS`), the masts' categories (`MAST_CATS`), the waterfall colour
   maps (numeric) and what plugins send. Scales and categorical sets depend
-  on their exact steps - never "harmonise" them.
+  on their exact steps - never "harmonise" them. The same holds for the
+  station identity's 16 swatches (2026-11-28, `STN_SWATCHES` in the shared
+  block `scripts/station-identity.js`, embedded byte for byte -
+  `docs/dev/station-identity.md` at the repo root): they mark which receiver
+  a tab is, not a state, and never re-tint the interface. `theme_palette.py
+  --check` leaves the whole shared block out of its count; the page's own
+  rules for the badge, band and picker use tokens (the images are the
+  block's PNG tiles).
 - The top bar's calibration colour is a 13 % wash of the state colour from
   the top plus a 2 px line of it (`.top-bar.cal-*`); the calibration chip's
   colours are tokens (waiting grey, measuring / cooldown amber, applying

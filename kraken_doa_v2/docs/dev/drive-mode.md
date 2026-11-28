@@ -35,7 +35,11 @@ nothing small, nothing that needs typing.
   offline notice stay (both moved into the part of the map the HUD leaves
   free, `driveLayout`). Panels that open themselves while driving (the
   decoders' panel on a new decoder, the assistant) open behind it and are
-  there after Exit.
+  there after Exit. The station's band (2026-11-28, *sidebar.md* "Station
+  badge, band and colour") stays: 4 px of the station's swatch along the
+  top edge, over the map and the HUD (z-index 1490 > 950), no pointer
+  events - the HUD is laid out the same with and without it; the badge
+  goes with the top bar.
 - **Nothing stored is overwritten**: the map shows because `rpOpen()` and
   `rpApply()` read `driveOn` - `mapState.on / pane / tab` (the right-hand
   pane's state, *map.md*) are not touched. The map's view (zoom, centre)
