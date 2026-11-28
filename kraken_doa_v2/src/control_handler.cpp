@@ -370,7 +370,7 @@ static bool is_replayed_command(string_view msg) {
         "MVDR_DIAGONAL_LOADING:",
         "BIN_DOA:",   // 🎨 bearing spectrum
         "SIGCLASS:",  // Signal ID (the pages draw the {"sigclass"} state)
-        "STATION_ID:", "LOCATION_SOURCE:", "STATIC_LOCATION:",
+        "STATION_ID:", "STATION_COLOR:", "LOCATION_SOURCE:", "STATIC_LOCATION:",
         "LOG_INTERVAL:", "LOG_FORMAT:",
         "WEB_MAPPER:", "WEB_MAPPER_MODE:", "WEB_MAPPER_KEY:",
         "WEB_MAPPER_URL:", "WEB_MAPPER_WS_PORT:",
@@ -1921,6 +1921,24 @@ void ControlHandler::handle_message_impl(string_view message) {
         string id = string(message.substr(11));
         station_info.setId(id);
         cout << "Station ID set to '" << id << "'" << endl;
+        stnident::push();   // heimdall's copy (nothing before the startup replay is done)
+    }
+    // The station's colour (docs/dev/station-identity.md at the repo root): an
+    // id of the one list (station_color_valid). A saved value not in it (a
+    // hand-edited file, a newer receiver's id) loads as none; from anywhere
+    // else it is refused
+    else if (message.starts_with("STATION_COLOR:")) {
+        const string id = string(message.substr(14));
+        if (!station_color_valid(id)) {
+            if (!g_replaying_settings.load()) throw CommandRejected("unknown station colour");
+            cout << "Station colour: saved value '" << id.substr(0, 40) << "' unknown - none" << endl;
+            station_info.setColor("none");
+            g_applied_cmd = string("STATION_COLOR:none");
+        } else {
+            station_info.setColor(id);
+            cout << "Station colour set to '" << id << "'" << endl;
+        }
+        stnident::push();
     }
     else if (message.starts_with("LOCATION_SOURCE:")) {
         string src = string(message.substr(16));
@@ -3349,6 +3367,7 @@ void ControlHandler::apply_persisted_settings() {
     auto commands = SettingsStore::apply_commands();
     if (commands.empty()) {
         g_settings_replayed = true;
+        stnident::settings_ready();
         declog::settings_restored();
         wb_board_settings_restored();
         return;
@@ -3363,6 +3382,8 @@ void ControlHandler::apply_persisted_settings() {
     g_replaying_settings.store(false);
     g_settings_replayed = true;
     sweep_plan_after_replay();
+    // the station identity to heimdall: from now on (and on every reconnect)
+    stnident::settings_ready();
     // the decoder log's retention pass waited for the stored Keep / Then compressed days
     declog::settings_restored();
     wb_board_settings_restored();   // ... and the telemetry logs' (WB_LOG_KEEP / WB_LOG_ZIP)

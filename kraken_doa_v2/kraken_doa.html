@@ -3,6 +3,171 @@
 <head>
 <title>KrakenSDR DoA - Heimdall Multi-Channel Spectrum</title>
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<!-- The tab's icon: set by stnApplyHead (the station's swatch with a "K"). A link from the start, so the
+     browser never asks the receiver for /favicon.ico (it answers unknown paths with this page) -->
+<link rel="icon" id="stn-favicon" type="image/png" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=">
+<script>
+/* === STATION IDENTITY (shared) BEGIN ===
+ * Station identity: which receiver this browser tab belongs to - the tab title,
+ * the favicon (the station's swatch with a "K"), and the swatch drawn on the
+ * page's badge and band. The canonical copy is scripts/station-identity.js;
+ * kraken_doa_v2/kraken_doa.html and heimdall_v2/index.html embed it byte for
+ * byte between the BEGIN / END lines (scripts/check-station-identity.js
+ * checks). Edit the canonical copy, then paste it into both pages.
+ * docs/dev/station-identity.md has the design and the wire contract.
+ *
+ * SPDX-License-Identifier: MIT - Copyright (c) 2026 KrakenRF Inc.
+ * (MIT so that both the Source Available page and the GPL page can carry it.)
+ *
+ * Swatch ids are the wire values (STATION_COLOR:<id>, heimdall's
+ * set_station_identity "color"); "none" = no colour (the page as it was).
+ * Never rename or reuse an id: it is saved on receivers. New ones go at the end.
+ * c: the colours, c[0] the base; p: the pattern; ink / halo: the K's colours.
+ */
+var STN_NONE = 'none';
+var STN_DEFAULT_CALLSIGN = 'KrakenSDR';
+var STN_SWATCHES = [
+  {id: 'red',     name: 'Red',     p: 'solid',   c: ['#d6453d'],            ink: '#ffffff', halo: '#4a0f0b'},
+  {id: 'orange',  name: 'Orange',  p: 'solid',   c: ['#e67a22'],            ink: '#1a1206', halo: '#ffd9b0'},
+  {id: 'yellow',  name: 'Yellow',  p: 'solid',   c: ['#f0c419'],            ink: '#1a1606', halo: '#fff3c0'},
+  {id: 'lime',    name: 'Lime',    p: 'solid',   c: ['#9bcf3a'],            ink: '#121a06', halo: '#e4f6c2'},
+  {id: 'green',   name: 'Green',   p: 'solid',   c: ['#2e9b4f'],            ink: '#ffffff', halo: '#0b3318'},
+  {id: 'teal',    name: 'Teal',    p: 'solid',   c: ['#129c94'],            ink: '#ffffff', halo: '#053532'},
+  {id: 'sky',     name: 'Sky',     p: 'solid',   c: ['#3db7ea'],            ink: '#06141a', halo: '#c8ecfb'},
+  {id: 'blue',    name: 'Blue',    p: 'solid',   c: ['#2f62d8'],            ink: '#ffffff', halo: '#0c1d4a'},
+  {id: 'purple',  name: 'Purple',  p: 'solid',   c: ['#7b4fd0'],            ink: '#ffffff', halo: '#24124a'},
+  {id: 'magenta', name: 'Magenta', p: 'solid',   c: ['#c63fa9'],            ink: '#ffffff', halo: '#45103a'},
+  {id: 'hazard',  name: 'Hazard stripes', p: 'diag',    c: ['#f0c419', '#1a1a1a'], ink: '#ffffff', halo: '#000000'},
+  {id: 'candy',   name: 'Candy stripes',  p: 'diag',    c: ['#d6453d', '#f4f4f4'], ink: '#ffffff', halo: '#4a0f0b'},
+  {id: 'checker', name: 'Blue checker',   p: 'checker', c: ['#2f62d8', '#f4f4f4'], ink: '#ffffff', halo: '#0c1d4a'},
+  {id: 'dots',    name: 'Green dots',     p: 'dots',    c: ['#2e9b4f', '#f4f4f4'], ink: '#ffffff', halo: '#0b3318'},
+  {id: 'bars',    name: 'Orange bars',    p: 'vbars',   c: ['#e67a22', '#1a1a1a'], ink: '#ffffff', halo: '#000000'},
+  {id: 'grid',    name: 'Sky grid',       p: 'grid',    c: ['#3db7ea', '#10233d'], ink: '#ffffff', halo: '#10233d'}
+];
+// The favicon with no colour: the palette's header surface and accent (--s4, --ac)
+var STN_NONE_FAV = {id: STN_NONE, name: 'None', p: 'solid', c: ['#1f252d'], ink: '#48a0f4', halo: '#0b0f14'};
+
+function stnSwatch(id) {
+  for (var i = 0; i < STN_SWATCHES.length; i++) if (STN_SWATCHES[i].id === id) return STN_SWATCHES[i];
+  return null;   // "none" or unknown: no colour
+}
+function stnValidId(id) { return id === STN_NONE || stnSwatch(id) !== null; }
+
+// Which colour (index into sw.c) covers point (x, y) of a pattern with period u
+// pixels. Every pattern repeats every u pixels in x and y, so a u x u tile
+// repeats seamlessly (stnTileURL).
+function stnPatternAt(p, x, y, u) {
+  var m = function (a) { a = a % u; return a < 0 ? a + u : a; };
+  if (p === 'diag') return m(x + y) < u / 2 ? 0 : 1;
+  if (p === 'vbars') return m(x) < u / 2 ? 0 : 1;
+  if (p === 'checker') return ((m(x) < u / 2) !== (m(y) < u / 2)) ? 1 : 0;
+  if (p === 'dots') { var dx = m(x) - u / 2, dy = m(y) - u / 2; return dx * dx + dy * dy < (0.27 * u) * (0.27 * u) ? 1 : 0; }
+  if (p === 'grid') return (m(x) < 0.2 * u || m(y) < 0.2 * u) ? 1 : 0;
+  return 0;
+}
+function stnHexRgb(h) { return [parseInt(h.substr(1, 2), 16), parseInt(h.substr(3, 2), 16), parseInt(h.substr(5, 2), 16)]; }
+
+// Paints the swatch over w x h pixels of ctx at (0, 0), period u px, 4 x 4
+// supersampled (soft edges at any size).
+function stnPaint(ctx, sw, w, h, u) {
+  var img = ctx.createImageData(w, h), d = img.data, cols = sw.c.map(stnHexRgb), S = 4;
+  for (var y = 0; y < h; y++) for (var x = 0; x < w; x++) {
+    var r = 0, g = 0, b = 0;
+    for (var sy = 0; sy < S; sy++) for (var sx = 0; sx < S; sx++) {
+      var c = cols[stnPatternAt(sw.p, x + (sx + 0.5) / S, y + (sy + 0.5) / S, u)] || cols[0];
+      r += c[0]; g += c[1]; b += c[2];
+    }
+    var o = (y * w + x) * 4;
+    d[o] = r / (S * S); d[o + 1] = g / (S * S); d[o + 2] = b / (S * S); d[o + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+}
+function stnCanvas(w, h) { var c = document.createElement('canvas'); c.width = w; c.height = h; return c; }
+
+// A u x u tile of the swatch as a data URL, for a CSS background that repeats
+// (the badge's chip, the band). '' for "none".
+var stnTileCache = {};
+function stnTileURL(id, u) {
+  var sw = stnSwatch(id); if (!sw) return '';
+  var k = id + '/' + u; if (stnTileCache[k]) return stnTileCache[k];
+  var cv = stnCanvas(u, u); stnPaint(cv.getContext('2d'), sw, u, u, u);
+  return (stnTileCache[k] = cv.toDataURL('image/png'));
+}
+
+// The favicon: a rounded square of the swatch (four pattern periods across)
+// with a "K" drawn as strokes (no font: the same on every system), the ink
+// over an even halo so it reads on both colours of a pattern. 64 x 64 PNG.
+// The K is a mask: three strokes clipped to the letter's height (flat ends),
+// the arm and leg running into the stem; the halo is that mask stamped in a
+// 3 px ring around itself.
+function stnKMask(N) {
+  var m = stnCanvas(N, N), c = m.getContext('2d');
+  c.beginPath(); c.rect(0, 10, N, 44); c.clip();
+  c.lineCap = 'butt'; c.lineWidth = 9; c.strokeStyle = '#000';
+  c.beginPath();
+  c.moveTo(21, 10); c.lineTo(21, 54);                  // the stem
+  c.moveTo(51.5, 4.4); c.lineTo(21, 33);               // the arm, into the stem
+  c.moveTo(29.4, 25.5); c.lineTo(50.4, 59.6);          // the leg, from the arm
+  c.stroke();
+  return m;
+}
+function stnTint(mask, col) {
+  var t = stnCanvas(mask.width, mask.height), c = t.getContext('2d');
+  c.drawImage(mask, 0, 0); c.globalCompositeOperation = 'source-in'; c.fillStyle = col; c.fillRect(0, 0, t.width, t.height);
+  return t;
+}
+function stnFaviconURL(id) {
+  var sw = stnSwatch(id) || STN_NONE_FAV, N = 64, R = 13;
+  var cv = stnCanvas(N, N), ctx = cv.getContext('2d');
+  var fill = stnCanvas(N, N); stnPaint(fill.getContext('2d'), sw, N, N, N / 4);
+  ctx.beginPath();
+  ctx.moveTo(R, 0); ctx.arcTo(N, 0, N, N, R); ctx.arcTo(N, N, 0, N, R); ctx.arcTo(0, N, 0, 0, R); ctx.arcTo(0, 0, N, 0, R);
+  ctx.closePath(); ctx.save(); ctx.clip(); ctx.drawImage(fill, 0, 0); ctx.restore();
+  var mask = stnKMask(N), halo = stnTint(mask, sw.halo);
+  for (var a = 0; a < 24; a++) ctx.drawImage(halo, 3 * Math.cos(a * Math.PI / 12), 3 * Math.sin(a * Math.PI / 12));
+  ctx.drawImage(stnTint(mask, sw.ink), 0, 0);
+  return cv.toDataURL('image/png');
+}
+
+// The name a tab shows: the callsign, or - while it is empty or still the
+// default - the host name, so tabs of two unconfigured stations still differ.
+function stnDisplayName(callsign, host) {
+  var s = String(callsign == null ? '' : callsign).replace(/[\u0000-\u001f\u007f]/g, '').trim();
+  if (s === '' || s === STN_DEFAULT_CALLSIGN) s = String(host || '').trim() || STN_DEFAULT_CALLSIGN;
+  return s;
+}
+
+// Sets the tab title ("<name> · <app>") and the favicon. Only touches the
+// <link rel="icon" id="stn-favicon"> when the swatch changed (a favicon
+// write can flicker the tab).
+var stnHeadLast = {title: null, fav: null};
+function stnApplyHead(callsign, id, app) {
+  var t = stnDisplayName(callsign, location.hostname) + ' · ' + app;
+  if (t !== stnHeadLast.title) { document.title = t; stnHeadLast.title = t; }
+  var fid = stnValidId(id) ? id : STN_NONE;
+  if (fid !== stnHeadLast.fav) {
+    var l = document.getElementById('stn-favicon');
+    if (!l) { l = document.createElement('link'); l.id = 'stn-favicon'; l.rel = 'icon'; document.head.appendChild(l); }
+    l.type = 'image/png'; l.href = stnFaviconURL(fid); stnHeadLast.fav = fid;
+  }
+}
+
+// The last identity this page saw, kept per page origin, so a reload has the
+// right title and icon before the receiver answers. A cache only: the
+// receiver's setting always wins when it arrives.
+function stnCacheLoad(key) {
+  try { var o = JSON.parse(localStorage.getItem(key) || 'null'); if (o && typeof o === 'object') return o; } catch (e) {}
+  return null;
+}
+function stnCacheSave(key, callsign, id) {
+  try { localStorage.setItem(key, JSON.stringify({callsign: String(callsign || ''), color: stnValidId(id) ? id : STN_NONE})); } catch (e) {}
+}
+/* === STATION IDENTITY (shared) END === */
+// Station identity (docs/dev/station-identity.md at the repo root; STATION IDENTITY in the script):
+// the tab's title and icon at once from the last identity this browser saw here - the receiver's
+// (STATION_ID: / STATION_COLOR: on the WebSocket) replaces it when it arrives
+(function () { var c = stnCacheLoad('kdoa.station') || {}; stnApplyHead(c.callsign, c.color, 'KrakenSDR'); })();
+</script>
 <script>/* uPlot v1.6.30 inlined - the UI must work with no internet (Pi hotspot use) */
 /*! https://github.com/leeoniya/uPlot (v1.6.30)
  * The MIT License (MIT) - Copyright (c) 2022 Leon Sorokin
@@ -2154,6 +2319,37 @@ body.drive.drive-day .ui-dlg .btn.danger {background:var(--bad);border-color:var
 .top-bar .tb-group > .tb-label, .top-bar .swp-end > .tb-label {display:none}   /* the phone drawer's row label (a drawer row keeps its text) */
 .tb-ic {display:flex;flex:none;color:var(--t3)}
 .tb-ic .ic {font-size:16px}
+/* Station identity (STATION IDENTITY in the script; docs/dev/station-identity.md at the repo root).
+   The badge, the first thing after ☰: the station's swatch as a 12 px chip (an empty square without
+   a colour, so the badge is as wide either way and nothing in the bar moves) and its name - the
+   callsign, or the host name while that is the default -, cut after ~16 characters (the whole name
+   in the title); a click opens Station Information. 28 px on the bar's centre line, like the
+   selects. It never costs the bar a row: stnFit steps it down - .s1 the name to 8 characters, .s2
+   the swatch alone, .s3 (no colour) the name's first 3 characters alone - while the bar would
+   otherwise wrap once more than without it. The band: a 4 px strip of the swatch along the window's top edge
+   while a colour is set - fixed, no layout room, no pointer events; over the page, drive mode and
+   the phone's drawer, under the popovers, tooltips and dialogs (z-index 1500 and up). The swatch
+   images are the shared block's (stnTileURL): an identity palette like the data colours, not
+   tokens (theme.md) */
+.stn-badge {display:inline-flex;align-items:center;gap:7px;flex:0 1 auto;min-width:0;height:28px;box-sizing:border-box;padding:0 9px;
+  background:var(--l2);color:var(--t0);border:1px solid var(--l4);border-radius:5px;font-family:inherit;font-size:13px;line-height:1;cursor:pointer}
+.stn-badge:hover {background:var(--l4);border-color:var(--l5)}
+.stn-badge:focus-visible {outline:2px solid var(--ac-l);outline-offset:1px}
+.stn-chip {flex:none;width:12px;height:12px;border-radius:3px;background-repeat:repeat;box-shadow:inset 0 0 0 1px rgba(0,0,0,.3)}
+.stn-chip.none {box-shadow:inset 0 0 0 1px var(--l5)}   /* no colour: an empty square (the badge keeps its width - the bar does not move) */
+.stn-name {min-width:0;max-width:16ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.stn-badge.s1 .stn-name {max-width:8ch}
+.stn-badge.s2 .stn-name, .stn-badge.s3 .stn-chip {display:none}
+.stn-badge.s3 .stn-name {max-width:none;text-overflow:clip}
+#stn-band {display:none;position:fixed;left:0;top:0;width:100%;height:4px;z-index:1490;pointer-events:none;background-repeat:repeat;background-position:0 50%}
+#stn-band.on {display:block}
+/* the colour picker (Station Information): None + the 16 swatches, a radio group (arrow keys move) */
+.stn-pick {display:flex;flex-wrap:wrap;gap:5px;flex:1;min-width:0}
+.stn-sw {flex:none;width:20px;height:20px;padding:0;border:1px solid var(--l4);border-radius:4px;background-color:var(--s1);background-repeat:repeat;cursor:pointer}
+.stn-sw.none {background-image:linear-gradient(135deg,transparent calc(50% - 1px),var(--t5) calc(50% - 1px) calc(50% + 1px),transparent calc(50% + 1px))}
+.stn-sw:hover {border-color:var(--l5)}
+.stn-sw[aria-checked="true"] {border-color:var(--ac-l);box-shadow:0 0 0 2px var(--ac-l)}
+.stn-sw:focus-visible {outline:2px solid var(--t0);outline-offset:3px}
 /* Value bars (2026-11-18; the user chose them over the readings above two different sliders):
    Gain and Volume here, in the phone drawer's rows and a tuner pane's header. A box like the
    dropdowns (height, border, radius, background, text) with its value written inside and a fill
@@ -2324,6 +2520,10 @@ body.sb-hidden .sidebar,body.sb-hidden .sidebar-resizer {display:none}
   body.sidebar-open .sidebar-backdrop {opacity:1;pointer-events:auto}
   .menu-btn {display:flex;width:42px;height:42px;font-size:20px}
   .menu-btn .ic {font-size:22px}
+  /* the station's badge: on the Mode row after the Bias tee button (stnBadgePlace), as tall as it - the swatch and at most ~8 characters */
+  .stn-badge {height:34px;padding:0 9px;border-radius:5px}
+  .stn-name {max-width:8ch}
+  .stn-sw {width:28px;height:28px}
   .top-bar .tb-right {margin-left:0;width:100%;min-width:0;grid-template-areas:"chips help cog" "tele tele tele";justify-items:start}
   .top-bar .tb-cog {align-self:center;width:42px;height:42px;min-height:0;font-size:24px;justify-self:end}
   .top-bar .tb-cog .ic {font-size:22px}
@@ -2607,6 +2807,8 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
 </style>
 </head>
 <body class="ai-dk-off">
+<!-- The station's band: its swatch along the window's top edge while a colour is set (STATION IDENTITY) -->
+<div id="stn-band" aria-hidden="true"></div>
 <!-- The icon set (see Icons in the CSS; docs/dev/icons.md): drawn for this page, monochrome,
      one symbol per concept. Markup uses <svg class="ic" aria-hidden="true"><use href="#i-NAME"/></svg>,
      the script icon('NAME'). New UI uses these, never an emoji. -->
@@ -3055,6 +3257,12 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
         <div class="ctrl-row">
           <label>Callsign</label>
           <input type="text" id="station-id" value="KrakenSDR" maxlength="64" style="flex:1" onchange="setStationId()">
+        </div>
+        <!-- the station's colour (STATION_COLOR:, STATION IDENTITY in the script): None + the 16 swatches, built by stnPickBuild -->
+        <div class="ctrl-row">
+          <label id="stn-color-lbl">Colour</label>
+          <div class="stn-pick" id="stn-pick" role="radiogroup" aria-labelledby="stn-color-lbl"
+               title="The station's colour: the tab's icon, the badge in the top bar and a band along the window's top edge - to tell this receiver's tabs from another's. Its heimdall page shows it too."></div>
         </div>
         <div class="ctrl-row">
           <label>Location</label>
@@ -3700,6 +3908,8 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
     <div class="top-bar">
       <!-- ☰: hides / shows the sidebar (the phone layout: its drawer) -->
       <button type="button" class="menu-btn" id="menu-btn" onclick="toggleSidebar()" title="Hide the sidebar" aria-label="Sidebar" aria-controls="sidebar" aria-expanded="true"><svg class="ic" aria-hidden="true"><use href="#i-menu"/></svg></button>
+      <!-- The station (STATION IDENTITY in the script): its swatch and name; opens Station Information -->
+      <button type="button" class="stn-badge" id="stn-badge" onclick="stnBadgeClick()" aria-label="Station"><span class="stn-chip" id="stn-chip" aria-hidden="true"></span><span class="stn-name" id="stn-name"></span></button>
       <!-- 🧪 Debug playback: shown while a test transmission plays instead of heimdall's data -->
       <div id="pb-banner" title="A synthetic test transmission is playing through the receiver instead of the antennas. Nothing is sent to heimdall, settings are not saved and are put back when it stops."><span id="pb-banner-k"><svg class="ic" aria-hidden="true"><use href="#i-bug"/></svg><span>DEBUG PLAYBACK - not live</span></span><span class="pb-bt" id="pb-banner-t"></span><button onclick="pbStop()"><svg class="ic" aria-hidden="true"><use href="#i-stop"/></svg><span>Stop</span></button></div>
       <!-- 📡 Trunk following: the receiver is away for a call outside the span (an excursion): the centre
@@ -4543,6 +4753,12 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
 function icon(name, cls) {
   return '<svg class="ic' + (cls ? ' ' + cls : '') + '" aria-hidden="true"><use href="#i-' + name + '"/></svg>';
 }
+// The station identity shown (STATION IDENTITY): the receiver's callsign and colour, until they
+// arrive the last ones this browser saw here (the cache the <head> script set the tab from)
+const stnNow = (function () {
+  const c = stnCacheLoad('kdoa.station') || {};
+  return {callsign: typeof c.callsign === 'string' ? c.callsign : '', color: stnValidId(c.color) ? c.color : STN_NONE};
+})();
 // ============================================================================
 // DIALOGS: the page's own confirm / alert / prompt - never the browser's (docs/dev/sidebar.md,
 // "Dialogs: confirm, alert, prompt"). Each returns a promise; requests wait in a queue and are
@@ -8026,6 +8242,10 @@ function applySyncCmdInner(cmd) {
   else if ((v = arg('STATION_ID:')) !== null) {
     const el = $id('station-id');
     if (idle(el) && el.value !== v) { el.value = v; if (typeof mapDraw === 'function') mapDraw(); }   // (the callsign by the station on the map)
+    stnSet(v, undefined);   // the tab's title, the badge (STATION IDENTITY)
+  }
+  else if ((v = arg('STATION_COLOR:')) !== null) {
+    stnSet(undefined, v);   // the tab's icon, the badge's swatch, the band, the picker
   }
   else if ((v = arg('LOCATION_SOURCE:')) !== null) {
     const el = $id('location-source');
@@ -16380,6 +16600,199 @@ applyMobileRelocation();
 document.querySelectorAll('#tb-gain .vbar, #tb-audio .vbar').forEach(b => b.addEventListener('wheel', vbarWheel, {passive: false}));
 
 // ============================================================================
+// STATION IDENTITY (docs/dev/station-identity.md at the repo root)
+// ----------------------------------------------------------------------------
+// Which receiver this tab is: the callsign (Station Information's Callsign,
+// STATION_ID:) and the station's colour (STATION_COLOR:<id>, a swatch of the
+// shared block in <head> or "none"), both the receiver's settings - replayed on
+// connect, echoed to every page. Shown as the tab's title "<name> · KrakenSDR"
+// and icon (stnApplyHead), the badge after ☰ and the band along the window's
+// top edge. <name>: the callsign, or the host name while it is empty / the
+// default. The last identity seen is cached per origin ('kdoa.station'): the
+// <head> script sets the tab from it before anything else, this section the
+// badge and band; the receiver's values replace it when they arrive. The
+// callsign is user text: textContent / title / document.title only.
+// ============================================================================
+// (stnNow, the identity shown, is in the globals block)
+// A value from the receiver (or the Callsign field): undefined = unchanged
+function stnSet(callsign, color) {
+  if (callsign !== undefined) stnNow.callsign = String(callsign);
+  if (color !== undefined) stnNow.color = stnValidId(color) ? color : STN_NONE;
+  stnCacheSave('kdoa.station', stnNow.callsign, stnNow.color);
+  stnRender();
+}
+function stnRender() {
+  const id = stnNow.color, sw = stnSwatch(id);
+  const name = stnDisplayName(stnNow.callsign, location.hostname);
+  stnApplyHead(stnNow.callsign, id, 'KrakenSDR');
+  const chip = $id('stn-chip'), badge = $id('stn-badge');
+  stnFitName = name;
+  stnFit(true);   // the name, at the step the bar has room for
+  if (chip) {
+    chip.classList.toggle('none', !sw);   // (an empty square: the badge as wide with and without a colour)
+    chip.style.backgroundImage = sw ? 'url("' + stnTileURL(id, 6) + '")' : '';
+  }
+  if (badge) {
+    const t = 'Station: ' + name + (sw ? ' (' + sw.name + ')' : '') + ' - Station Information (callsign, colour)';
+    if (tipText(badge) !== t) { badge.removeAttribute('data-tip'); badge.title = t; }
+    badge.setAttribute('aria-label', 'Station ' + name);
+  }
+  const band = $id('stn-band');
+  if (band) {
+    band.classList.toggle('on', !!sw);
+    band.style.backgroundImage = sw ? 'url("' + stnTileURL(id, 8) + '")' : '';
+  }
+  document.querySelectorAll('#stn-pick .stn-sw').forEach(b => {
+    const on = b.dataset.id === id;
+    b.setAttribute('aria-checked', on ? 'true' : 'false');
+    b.tabIndex = on ? 0 : -1;
+  });
+}
+// The picker: None, then the swatches in the shared block's order
+function stnPickBuild() {
+  const box = $id('stn-pick');
+  if (!box || box.childElementCount) return;
+  [{id: STN_NONE, name: 'None'}].concat(STN_SWATCHES).forEach(s => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'stn-sw' + (s.id === STN_NONE ? ' none' : '');
+    b.dataset.id = s.id;
+    b.setAttribute('role', 'radio');
+    b.setAttribute('aria-label', s.name);
+    b.title = s.name;
+    if (s.id !== STN_NONE) b.style.backgroundImage = 'url("' + stnTileURL(s.id, 8) + '")';
+    b.addEventListener('click', () => stnPick(s.id));
+    box.appendChild(b);
+  });
+  // a radio group: the arrows move (and choose), Home / End the ends
+  box.addEventListener('keydown', e => {
+    const all = Array.from(box.querySelectorAll('.stn-sw'));
+    const i = all.indexOf(document.activeElement);
+    if (i < 0) return;
+    let j = -1;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') j = (i + 1) % all.length;
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') j = (i - 1 + all.length) % all.length;
+    else if (e.key === 'Home') j = 0;
+    else if (e.key === 'End') j = all.length - 1;
+    if (j < 0) return;
+    e.preventDefault();
+    all.forEach((b, k) => { b.tabIndex = k === j ? 0 : -1; });
+    all[j].focus();
+    stnPick(all[j].dataset.id);
+  });
+}
+// A choice goes to the receiver; the page follows its echo (like every setting)
+function stnPick(id) {
+  if (stnValidId(id) && id !== stnNow.color) send('STATION_COLOR:' + id);
+}
+// The badge: Station Information, open, in view, the Callsign field focused
+function stnBadgeClick() {
+  const sec = document.querySelector('.sb-section[data-sb="station"]');
+  if (!sec) return;
+  toggleSidebar(true);   // the phone's drawer / a hidden sidebar
+  if (sec.classList.contains('collapsed')) toggleSection(sec.querySelector('.sb-header'), false);
+  sec.scrollIntoView({block: 'nearest'});
+  const f = $id('station-id');
+  if (f) f.focus({preventScroll: true});
+}
+// The badge never costs the desktop bar a row. Its steps: 0 the name to ~16 characters, 1 to 8,
+// 2 the swatch alone (3 with no colour: the name's first 3 characters alone, no empty square);
+// the whole name is always in its title. stnFit picks the widest step with which the bar's flex
+// rows (gap 12 px, wrapping) come out no more than without the badge - computed from the widths
+// of the bar's other items and the badge's parts (the name measured on a canvas in the badge's
+// font), never by trying a step and measuring the bar again. A wider step than the current one
+// must fit with 8 px to spare (STN_FIT_HYST), so a width at a boundary doesn't flip it. When even
+// the last step adds a row, the row is spent anyway: the full name (step 0). The phone layout has
+// its own place for the badge (stnBadgePlace) and keeps the CSS's 8 characters (no steps).
+let stnFitName = '', stnFitStep = 0, stnFitRaf = 0, stnFitFallback = false;
+const STN_FIT_HYST = 8;
+const stnFitCv = document.createElement('canvas').getContext('2d');
+function stnFitRows(widths, avail, gap) {
+  let rows = 0, line = 0;
+  widths.forEach(w => {
+    if (rows && line + gap + w <= avail + 0.5) line += gap + w;
+    else { rows++; line = w; }
+  });
+  return rows;
+}
+function stnFit(now) {
+  if (!now) {   // (from the observers: once per frame)
+    if (!stnFitRaf) stnFitRaf = requestAnimationFrame(() => { stnFitRaf = 0; stnFit(true); });
+    return;
+  }
+  const badge = $id('stn-badge'), nm = $id('stn-name'), bar = badge && badge.parentNode;
+  if (!badge || !nm || !bar) return;
+  const name = stnFitName, colour = !!stnSwatch(stnNow.color);
+  let step = 0;
+  if (!mobileLayoutMQ.matches && bar.classList.contains('top-bar') && bar.clientWidth > 0) {
+    const cs = getComputedStyle(bar), bcs = getComputedStyle(badge);
+    const avail = bar.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+    const gap = parseFloat(cs.columnGap) || 0;
+    // the bar's other items, in order (the badge's place: null); out of the flow: left out
+    const items = [];
+    for (const el of bar.children) {
+      if (el === badge) { items.push(null); continue; }
+      if (!el.getClientRects().length) continue;
+      const p = getComputedStyle(el).position;
+      if (p === 'absolute' || p === 'fixed') continue;
+      items.push(el.getBoundingClientRect().width);
+    }
+    stnFitCv.font = getComputedStyle(nm).font;
+    const ch = stnFitCv.measureText('0').width, full = stnFitCv.measureText(name).width;
+    const chrome = parseFloat(bcs.paddingLeft) + parseFloat(bcs.paddingRight) + parseFloat(bcs.borderLeftWidth) + parseFloat(bcs.borderRightWidth);
+    const chip = 12, igap = parseFloat(bcs.columnGap) || 0;
+    const three = stnFitCv.measureText(Array.from(name).slice(0, 3).join('')).width;
+    const widths = [chrome + chip + igap + Math.min(full, 16 * ch), chrome + chip + igap + Math.min(full, 8 * ch),
+                    chrome + (colour ? chip : three)].map(w => Math.ceil(w) + 1);
+    const rowsWith = (w, a) => stnFitRows(items.map(x => x === null ? w : x).filter(x => x !== undefined), a, gap);
+    const target = stnFitRows(items.filter(x => x !== null), avail, gap);
+    // (after a fallback every step counts as wider: leaving it needs the spare room too)
+    const cur = stnFitFallback ? 3 : Math.min(stnFitStep, 2);
+    step = -1;
+    for (let s = 0; s < 3 && step < 0; s++)
+      if (rowsWith(widths[s], s < cur ? avail - STN_FIT_HYST : avail) <= target) step = s;
+    stnFitFallback = step < 0;
+    if (step < 0) {   // a row is added anyway: the widest step that adds no more than the narrowest
+      const least = rowsWith(widths[2], avail);
+      step = [0, 1, 2].find(s => rowsWith(widths[s], avail) <= least);
+    }
+  } else stnFitFallback = false;
+  if (step === 2 && !colour) step = 3;
+  stnFitStep = step;
+  ['s1', 's2', 's3'].forEach((c, i) => badge.classList.toggle(c, step === i + 1));
+  const text = step === 3 ? Array.from(name).slice(0, 3).join('') : name;
+  if (nm.textContent !== text) nm.textContent = text;
+}
+// re-fit whenever the bar's width or anything in it changes size (a window resize, the sidebar
+// shown / hidden, a mode's or the Wideband variant's fields appearing, the chips' texts)
+if (window.ResizeObserver) {
+  const ro = new ResizeObserver(() => stnFit());
+  const watch = () => {
+    ro.disconnect();
+    const bar = document.querySelector('.top-bar');
+    if (!bar) return;
+    ro.observe(bar);
+    for (const el of bar.children) if (el.id !== 'stn-badge') ro.observe(el);
+  };
+  watch();
+  // (fields come and go: the phone relocations move groups out of the bar and back)
+  if (mobileLayoutMQ.addEventListener) mobileLayoutMQ.addEventListener('change', () => { watch(); stnFit(); });
+  if (window.MutationObserver) new MutationObserver(() => { watch(); stnFit(); }).observe(document.querySelector('.top-bar'), {childList: true});
+}
+window.addEventListener('resize', () => stnFit());
+// Where the badge sits: after ☰ - except in the phone layout, where ☰ and the frequency fill the
+// first row (390 px: 21 px left), so there it follows the Bias tee button on the Mode row, which
+// has the room (the bar would have grown by a row, 50 px of the spectrum's height)
+function stnBadgePlace() {
+  const b = $id('stn-badge'), after = $id(mobileLayoutMQ.matches ? 'tb-bias' : 'menu-btn');
+  if (b && after && after.parentNode && after.nextElementSibling !== b) after.parentNode.insertBefore(b, after.nextSibling);
+}
+if (mobileLayoutMQ.addEventListener) mobileLayoutMQ.addEventListener('change', stnBadgePlace);
+stnBadgePlace();
+stnPickBuild();
+stnRender();
+
+// ============================================================================
 // SIGNAL ID ({"sigclass"}, SIGCLASS:) - docs/dev/signal-classifier.md
 // ----------------------------------------------------------------------------
 // With Signal ID on (the receiver's setting, SIGCLASS:0|1, the box "Signal
@@ -17198,6 +17611,7 @@ function addTouchHandlers(el, down, move, up) {
   function setStationId() {
     const el = $id('station-id');
     if (el) send('STATION_ID:' + el.value);
+    if (el) stnSet(el.value, undefined);   // the tab and the badge now (the echo confirms it)
     if (typeof mapDraw === 'function') mapDraw();
   }
   function setLocationSource(v) {

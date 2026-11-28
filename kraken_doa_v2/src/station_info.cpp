@@ -1,8 +1,14 @@
 #include "station_info.hpp"
 
+#include <atomic>
 #include <chrono>
+#include <cstdio>
+#include <iostream>
 #include "globals.hpp"
+#include "playback.hpp"
+#include "networking/data_receiver.hpp"
 #include "networking/gpsd_client.hpp"
+#include "utils/json_escape.hpp"
 
 void StationInfo::setId(const std::string& id) {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -13,6 +19,117 @@ std::string StationInfo::getId() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return id_;
 }
+
+void StationInfo::setColor(const std::string& id) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    color_ = station_color_valid(id) ? id : std::string("none");
+}
+
+std::string StationInfo::getColor() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return color_;
+}
+
+// The ids STATION_COLOR: takes - the page's STN_SWATCHES (scripts/station-identity.js)
+// in its order, no colour first. The one list in kraken_doa: node
+// scripts/check-station-identity.js compares it with the page's. Never rename
+// or reuse an id (it is saved); a new one goes at the end, in both places.
+// STATION_SWATCH_IDS BEGIN
+static const char* const STATION_SWATCH_IDS[] = {
+    "none",
+    "red", "orange", "yellow", "lime", "green", "teal", "sky", "blue", "purple", "magenta",
+    "hazard", "candy", "checker", "dots", "bars", "grid",
+};
+// STATION_SWATCH_IDS END
+
+bool station_color_valid(std::string_view id) {
+    for (const char* s : STATION_SWATCH_IDS)
+        if (id == s) return true;
+    return false;
+}
+
+namespace stnident {
+namespace {
+std::mutex mu;
+bool ready = false;              // the startup replay is done (settings_ready)
+std::string last_sent;           // the command last sent ...
+uint64_t last_conn = 0;          // ... on this control connection (0 = not sent)
+// an older heimdall's "Unknown command": noted once per connection
+std::atomic<uint64_t> asked_conn{0};    // a push went out on this connection
+std::atomic<uint64_t> noted_conn{0};    // the line was written for this one
+std::string pending;                    // ingest: the line being received
+}  // namespace
+
+std::string command_json(std::string_view callsign, std::string_view color) {
+    std::string cs;
+    const unsigned char c0 = callsign.empty() ? 0 : static_cast<unsigned char>(callsign[0]);
+    if (c0 >= 0x20 && c0 < 0x7f) {
+        // (a quote or a backslash too: " / \ are the same string)
+        char buf[8];
+        std::snprintf(buf, sizeof(buf), "\\u%04x", c0);
+        cs = buf + json_escape(callsign.substr(1));
+    } else {
+        cs = json_escape(callsign);
+    }
+    std::string col = station_color_valid(color) ? std::string(color) : std::string("none");
+    return "{\"command\":\"set_station_identity\",\"callsign\":\"" + cs + "\",\"color\":\"" + col + "\"}";
+}
+
+void settings_ready() {
+    {
+        std::lock_guard<std::mutex> lk(mu);
+        ready = true;
+    }
+    push();
+}
+
+void push() {
+    if (playback::active()) return;   // nothing may reach heimdall (the settings are a sandbox meanwhile)
+    std::string cmd;
+    uint64_t conn = 0;
+    {
+        std::lock_guard<std::mutex> lk(mu);
+        if (!ready) return;
+        cmd = command_json(station_info.getId(), station_info.getColor());
+        conn = DataReceiver::control_connection();
+        // Already tried on this connection: sent, or it failed and the link has
+        // not come back since (the drain reconnects every 5 s; the new
+        // connection's number brings it then) - nothing to do
+        if (cmd == last_sent && last_conn == conn) return;
+    }
+    // (not under mu: the send drains the socket, which calls ingest)
+    if (conn) asked_conn.store(conn);   // (before: another thread may read the answer first)
+    const uint64_t on = DataReceiver::send_control_command_on(cmd);
+    {
+        std::lock_guard<std::mutex> lk(mu);
+        last_sent = cmd;
+        last_conn = on ? on : conn;
+    }
+    if (on) asked_conn.store(on);
+}
+
+void ingest(const char* data, size_t n) {
+    // Lines; only while a push is unanswered on this connection
+    static std::mutex imu;
+    std::lock_guard<std::mutex> lk(imu);
+    const uint64_t conn = DataReceiver::control_connection();
+    for (size_t i = 0; i < n; i++) {
+        if (data[i] != '\n') {
+            if (pending.size() < 512) pending.push_back(data[i]);   // a reply line; a longer one is a status
+            continue;
+        }
+        const bool unknown = pending.find("\"status\":\"error\"") != std::string::npos &&
+                             pending.find("\"message\":\"Unknown command\"") != std::string::npos;
+        pending.clear();
+        if (!unknown || asked_conn.load() != conn || noted_conn.load() == conn) continue;
+        noted_conn.store(conn);
+        // not a fault: an older heimdall without the station identity
+        std::cout << "Station identity: heimdall answered \"Unknown command\" (an older heimdall without "
+                     "set_station_identity?) - its page won't show the station; not repeated on this connection"
+                  << std::endl;
+    }
+}
+}  // namespace stnident
 
 void StationInfo::setSource(LocationSource s) {
     std::lock_guard<std::mutex> lock(mutex_);

@@ -5,6 +5,7 @@
 #include "wb_board.hpp"
 #include "app_version.hpp"
 #include "antenna_bias.hpp"
+#include "station_info.hpp"
 #include "networking/data_receiver.hpp"
 #include "playback.hpp"
 #include "recorder.hpp"
@@ -1794,6 +1795,19 @@ void DataReceiver::fm_processor_thread() {
 // two JSON commands could interleave byte-wise on the socket and
 // connect/disconnect could race.
 static mutex control_socket_mutex;
+// The control link's connections so far (control_connection()): the station
+// identity goes again on a new one (station_info.hpp, stnident::push)
+static std::atomic<uint64_t> control_connects{0};
+
+// Opens the control link (caller holds control_socket_mutex)
+static bool control_connect_locked() {
+    if (!control_client.connect_to_port(TCP_CONTROL_PORT)) return false;
+    control_client.set_nonblocking(true);
+    control_connects.fetch_add(1);
+    return true;
+}
+
+uint64_t DataReceiver::control_connection() { return control_connects.load(); }
 
 // Read whatever heimdall has pushed at us. It answers every command and
 // broadcasts a status JSON at 2 Hz to every control client. Channel metadata
@@ -1816,6 +1830,7 @@ static void drain_control_socket_locked() {
             wb_board_ingest(scratch, static_cast<size_t>(n));
             heimdall_version_ingest(scratch, static_cast<size_t>(n));
             antbias::ingest(scratch, static_cast<size_t>(n));
+            stnident::ingest(scratch, static_cast<size_t>(n));                    // an older heimdall's "Unknown command"
             ControlHandler::ingest_sweep_reply(scratch, static_cast<size_t>(n));   // an older heimdall's refusal
             sweep::ingest_control_reply(scratch, static_cast<size_t>(n));          // the gain curve in its status
             if (static_cast<size_t>(n) < sizeof(scratch)) break;  // drained
@@ -1830,8 +1845,8 @@ static void drain_control_socket_locked() {
     }
 }
 
-void DataReceiver::drain_control_socket() {
-    lock_guard<mutex> lock(control_socket_mutex);
+// Caller holds control_socket_mutex
+static void drain_control_socket_open_locked() {
     // heimdall's status (its antenna bias tees for the pages, its version) comes
     // over this connection, which commands open lazily: open it here too - every
     // 5 s at most while it is down - so the pages see that state before anything
@@ -1841,18 +1856,30 @@ void DataReceiver::drain_control_socket() {
         const auto now = steady_clock::now();
         if (now - last_try >= seconds(5)) {
             last_try = now;
-            if (control_client.connect_to_port(TCP_CONTROL_PORT)) control_client.set_nonblocking(true);
+            control_connect_locked();
         }
     }
     drain_control_socket_locked();
 }
 
-void DataReceiver::send_control_command(const string& cmd) {
+void DataReceiver::drain_control_socket() {
+    {
+        lock_guard<mutex> lock(control_socket_mutex);
+        drain_control_socket_open_locked();
+    }
+    // the station identity again on a new connection (heimdall restarted), or
+    // one that didn't get through (station_info.hpp). Outside the lock: it sends
+    stnident::push();
+}
+
+void DataReceiver::send_control_command(const string& cmd) { send_control_command_on(cmd); }
+
+uint64_t DataReceiver::send_control_command_on(const string& cmd) {
     // Debug playback: heimdall keeps the user's tuning - the session's
     // commands only change this client (a stop replays the saved settings)
     if (playback::active()) {
         cout << "[playback] not sent to heimdall: " << cmd.substr(0, 120) << endl;
-        return;
+        return 0;
     }
     lock_guard<mutex> lock(control_socket_mutex);
 
@@ -1872,14 +1899,12 @@ void DataReceiver::send_control_command(const string& cmd) {
     // settings replay's MIXER_SIDE landing while heimdall holds another
     // side).
     for (int attempt = 0; attempt < 2; attempt++) {
-        if (!control_client.is_connected()) {
-            if (!control_client.connect_to_port(TCP_CONTROL_PORT)) continue;
-            control_client.set_nonblocking(true);
-        }
-        if (control_client.send_data(framed.c_str(), framed.length())) return;
+        if (!control_client.is_connected() && !control_connect_locked()) continue;
+        if (control_client.send_data(framed.c_str(), framed.length())) return control_connects.load();
         control_client.disconnect();
     }
     cerr << "Control command dropped (server unreachable): " << cmd << endl;
+    return 0;
 }
 
 RawDataBuffer::Stats DataReceiver::get_raw_buffer_stats() {
