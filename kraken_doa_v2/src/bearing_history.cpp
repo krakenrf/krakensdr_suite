@@ -1386,11 +1386,10 @@ struct Worker {
                 else sqlite3_bind_null(st, 11);
                 sqlite3_bind_int(st, 12, static_cast<int>(std::lround(std::clamp(x.spd, 0.0, 6000.0) * 10)));
                 sqlite3_bind_int(st, 13, static_cast<int>(std::lround(std::clamp<double>(x.sig, 0, 90) * 10)));
-                // a noise-like second (MUSIC with nothing to point at: conf < 0.5)
-                // in 16 levels - its lobe hardly compresses (~365 bytes, 120 so);
+                // every second's lobe at the full 8 bits, whatever its confidence (until
+                // 2026-11-28 a noise-like second - conf < 0.5 - was cut to 16 levels to save
+                // space; the history graph showed the steps; rows written then stay so);
                 // a lobe deflate doesn't shrink is stored as it is (inflate_bytes)
-                if (x.csum / x.nf < 0.5)
-                    for (auto& b : u) b = static_cast<uint8_t>(b & 0xF0);
                 std::string z = deflate_bytes(u.data(), BINS);
                 if (z.empty() || z.size() >= static_cast<size_t>(BINS)) z.assign(reinterpret_cast<const char*>(u.data()), BINS);
                 sqlite3_bind_blob(st, 14, z.data(), static_cast<int>(z.size()), SQLITE_TRANSIENT);
