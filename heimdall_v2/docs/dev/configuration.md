@@ -52,3 +52,26 @@ All runtime configuration is in `config.h` at the project root:
 
 **Memory locking (optional, Linux only):** at startup, before the dongles open, `lock_process_memory()` (`core/utils`) calls `mlockall(MCL_CURRENT | MCL_FUTURE | MCL_ONFAULT)`, so the pages the process has touched stay in RAM and a realtime thread can't stall on one being swapped out or reclaimed. `MCL_ONFAULT` locks pages only as they are touched: each thread's 8 MB stack is not faulted in and pinned whole. `VmLck` in `/proc/<pid>/status` counts every locked mapping's full size, so it is far larger than `VmRSS`. The cost: glibc returns freed memory of a thread's malloc arena, and a finished thread's cached stack, with `madvise(MADV_DONTNEED)`, which fails on a locked mapping - so that memory stays resident and resident memory follows its high-water mark. Measured on x86_64 with a 5-channel KrakenSDR (2026-11-12, start through calibration to CONVERGED, 65 s): VmRSS 98.6 MB with and without the lock, VmLck 1.9 GB with it; a long run with recoveries and element-count changes was not measured. The benefit itself is expected, not measured: no page-fault-caused packet drop has been recorded. There is no fallback to plain `MCL_FUTURE` on a kernel without `MCL_ONFAULT` (before 4.4). It runs only with an unlimited `RLIMIT_MEMLOCK` - the soft limit is raised to unlimited if the hard limit is unlimited or the process has `CAP_SYS_RESOURCE` - because the kernel counts each locked mapping's full size against a finite limit and later allocations and thread creation fail once it is reached. Otherwise it logs one line to stderr and heimdall runs as before. To enable: `<user> - memlock unlimited` in `/etc/security/limits.conf`; the boot service sets `LimitMEMLOCK=infinity`, docker-compose `ulimits: memlock: -1`. install.sh and `install-pi-service.sh` grant it next to rtprio. The terminal dashboard's SYSTEM line shows the result (`memlock on` / `off`; `n/a` off Linux). Windows and macOS: not implemented (a no-op).
 
+## The runtime settings file (`heimdall_settings.conf`)
+
+`src/core/settings.cpp` keeps what is changed at runtime in
+`heimdall_settings.conf` in the working directory (`key=value` lines,
+written atomically on change, read once at startup; the full key list is
+the comment at the top of `src/core/settings.hpp`). An unknown key is
+ignored, a missing one keeps the default, so an older file loads as it is.
+
+**Station identity** (added 2026-11-28; `../../../docs/dev/station-identity.md`,
+`src/core/station_identity.*`): kraken_doa's Station Information, as the
+last `set_station_identity` on 8092 sent it.
+
+| Key | Value | Default |
+|---|---|---|
+| `station_callsign` | the callsign as a JSON string literal (`"..."`, escaped like JSON), so leading / trailing spaces, `#` and `=` survive the line format; an unquoted value (a hand edit) is taken as it is, up to a ` #` comment | `""` (never set: the page shows the host name) |
+| `station_color` | a swatch id (`station::SWATCH_IDS`); any other value loads as `none` with one stderr line | `none` |
+
+Both values pass the same sanitizer as the command on load (control
+characters removed, at most 64 bytes of UTF-8); a quoted callsign with a
+malformed escape is ignored (stderr line, `""`). Both keys are written on
+every save. The identity has its own mutex (`station::get` / `set`);
+`settings::save()` reads it under `g_settings_mutex` (that order only).
+

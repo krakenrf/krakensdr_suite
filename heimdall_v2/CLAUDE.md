@@ -171,8 +171,12 @@ Hardware and replies
   value (`SdrUpdateResult`); the bool `update_sdr_settings()` returns means
   "hardware written, recalibrate".
 - 8092: `TCP_NODELAY` on every platform, no auth but it hangs up on HTTP
-  requests, and only `get_status` is answered during an element-count
-  change. 8091 / 1234 stream bulk data and keep Nagle.
+  requests, and only `get_status` and `set_station_identity` are answered
+  during an element-count change. 8091 / 1234 stream bulk data and keep
+  Nagle. Commands are matched by substring, except `set_station_identity`:
+  parsed as JSON and checked first, because its callsign is free text that
+  may be a command word ("restart"). A new command carrying free text must
+  be dispatched the same way.
 - Downconverter HID reports are exactly 17 bytes with a leading 0
   report-id; a malformed frame wedges the moRFeus until a power cycle.
   High-side injection is undone by negating Q in the conversion loop.
@@ -209,6 +213,9 @@ Persistence (`heimdall_settings.conf`)
   mode's plan (`settings::note_sweep`; not its run / pause) are saved.
   An element count is saved only when chosen at runtime
   (`persisted_num_elements`), never from `-n` or `--kerberos`.
+  The station identity kraken_doa sends (`station_callsign` /
+  `station_color`) is saved when it changes (`core/station_identity.*`;
+  `../docs/dev/station-identity.md`).
 
 Performance
 - Flags `-O3 -fno-math-errno -fcx-fortran-rules`, no fast-math (on macOS
