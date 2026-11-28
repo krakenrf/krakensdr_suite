@@ -1004,7 +1004,9 @@ of their own, past which their oldest files are deleted.
      3 days and 1 year behind: every pass archived, 18,000 of 18,000 seconds,
      none twice). By reading, a legacy unit always moves `leg_step`, so the
      check can only fail on a stale read. The message shows for one pass,
-     nothing is lost, the next pass goes on. Not diagnosed.
+     nothing is lost, the next pass goes on. Not diagnosed. It reproduces
+     every time in the job's randomized test (2026-11-29, on 6cd21b0):
+     `BHF_RARE=1 bh5 16025 5 quick` - history 5, its first pass.
   5. **The migration of a store with archives from before round 8** decides
      conservatively and may leave files unrecorded. What the user sees: once,
      the status notice "the archives' record was made: N part(s) recorded, M
@@ -1012,6 +1014,15 @@ of their own, past which their oldest files are deleted.
      automatically"; the files left out are listed "kept by hand" (or as
      copies) and read as before. Nothing to do; they count against no limit -
      Delete them by hand when they are no longer wanted.
+  6. **A legacy step held only by unrecorded files** (2026-11-29, the
+     reviewer's note on the fix in 6cd21b0): a legacy step below a recorded
+     one is settled from the files that hold it, recorded or not. When a part
+     and its spare are both unrecorded (an older copy of the store put back,
+     and a spare made of a part archived after it), the store's copies of
+     that step go and the rows live in those files; neither is labelled a
+     copy - both are listed as kept by hand ("holds recordings the
+     recording's own files lack") and are read; deleting both loses that
+     step. Rare; the listing's text is the protection.
   - **Not verified**: a Raspberry Pi, real hardware (a KrakenSDR feeding the
     receiver), the MinGW / zig (glibc) / macOS syntax checks, ThreadSanitizer
     on the whole receiver.
