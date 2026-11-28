@@ -1621,6 +1621,8 @@ struct Worker {
             const int rec = rot::recover(db.db, arch::dir_path(), &e, &notice);
             // (k_next: the store continues after the archives' chunks - recover() may have moved it)
             k_next_ = std::max<int64_t>(k_next_, std::atoll(db.text("SELECT value FROM meta WHERE key='k_next'").c_str()));
+            // (2026-11-28: never a number the store's own chunks hold - a k_next read that failed is no 1)
+            k_next_ = std::max<int64_t>(k_next_, std::atoll(db.text("SELECT IFNULL(MAX(k), 0) + 1 FROM chunks").c_str()));
             if (!notice.empty()) {
                 std::cout << "Bearing history: " << notice << std::endl;
                 std::lock_guard<std::mutex> lk(SH().mu);
