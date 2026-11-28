@@ -108,7 +108,10 @@ then:
     on (1) / open (2); with frames: conf (u8), pk (centideg), lat / lon
     (1e-7 deg), hdg (centideg), spd (dm/s), sig (decideg) and the lobe =
     the frames' mean lobe, min..max u8, deflated (~20-60 bytes for a clean
-    signal). No row = nobody watched (the page hatches it). Format 3: + hg,
+    signal; a noise-like lobe does not shrink - stored as it is, 360 bytes),
+    every second at the full 8 bits (until 2026-11-28 a second whose mean
+    confidence was under 0.5 was cut to its top 4 bits, 16 levels - rows
+    written then stay so; "The 8-bit lobes" below). No row = nobody watched (the page hatches it). Format 3: + hg,
     hc, hf (the GPS course, compass, fixed heading of the second's last
     frame, centideg, NULL = none) and hb (their bits) - "The bearing frames"
     below.
@@ -3824,7 +3827,8 @@ per legacy row (`recs`; dbstat + the record format; the others alike):
 | **a row in the file** | **~315 (real) / ~220 (clean)** | |
 
 The per-second row (`secs`): the mean lobe 132 B (real; 19 B clean - a
-steady signal; noise-like seconds are kept in 16 levels since round 1: 117 B)
+steady signal; noise-like seconds were kept in 16 levels from round 1 to
+2026-11-28: 117 B - at 8 bits since, ~358 B: "The 8-bit lobes" below)
 + 19 B of fields + overhead = 184 B (real), 68 B (clean). The minutes: ~512 B
 a minute (its histogram deflated) = 0.74 MB per VFO and day. The index: none
 besides the keys.
@@ -3846,7 +3850,66 @@ besides the keys.
 (The user's own store: 1290 FM-broadcast seconds: 130 B a second in the
 store, 11 B in the archive.) The default 500 MB store + the default 1000 MB
 archive hold, for one VFO at 1 s: ~12 days in the store + ~78 days archived
-(real), ~23 + ~290 (a clean steady signal).
+(real), ~23 + ~290 (a clean steady signal). (These are the 2026-11-25
+figures, with the weak seconds' lobes in 16 levels; at 8 bits: "The 8-bit
+lobes" below.)
+
+**The 8-bit lobes (2026-11-28).** The user, after trying the build (the
+history graph looked quantized): "Store the weak seconds at 8-bits". Every
+second's lobe is now stored at the full 8 bits; before, a second whose mean
+confidence was under 0.5 had its lobe cut to the top 4 bits (`b & 0xF0`, 16
+levels) before the deflate. The same blob (a lobe deflate does not shrink
+is stored as it is), so older builds read the new rows and the rows written
+before stay cut. Nothing else leaned on the cut: the unit sizing reads the
+rows' stored bytes (`SUM(length(lobe))`), the chunks' bytes are what was
+written, the archive's block codec picks its predictor per block. Measured
+again (2026-11-28, the study's scenes recorded through the real pipeline by
+the TEST build of f0164cc, 420 s each, every frame - 1 s derived by the
+store's pacing; the "before" is 2575dc1's write path applied to the same
+frames - Python's zlib gives the receiver's bytes for every lobe; checked
+against the noise scene recorded by 2575dc1 itself: 43.5 MB / 13.15 MB per
+VFO and day against 43.6 / 13.1 emulated), per VFO and day at 1 s:
+
+| scene (seconds under 0.5) | the store before -> after | archive before -> after | a weak second's lobe (store) | 500 MB store + 1000 MB archive hold |
+|---|---|---|---|---|
+| real DVB-T (all) | 51.0 -> 71.1 MB (+39 %) | 13.0 -> 16.2 MB (+24 %) | 133 -> 360 B | 9.8 + 77 -> 7.0 + 62 days |
+| noise (all) | 43.6 -> 65.4 MB (+50 %) | 13.1 -> 19.9 MB (+51 %) | 118 -> 358 B | 11.5 + 76 -> 7.6 + 50 days |
+| drive + compass (none) | 43.0 -> 43.0 MB | 11.6 -> 11.6 MB | - | 11.6 + 86 days, unchanged |
+| clean (none) | 29.4 -> 29.4 MB | 3.55 -> 3.55 MB | - | 17.0 + 282 days, unchanged |
+| squelch bursts (4 of 112 with frames) | 17.6 -> 17.6 MB | 1.86 -> 1.95 MB | 119 -> 336 B | 28.5 + 538 -> 28.5 + 513 days |
+
+The archive's seconds per row: noise 46 -> 124 B, real 46 -> 83 B; archiving a
+day of the noise scene (one VFO at 1 s: 86,400 DoA rows and seconds) takes
+~5.5 s of CPU on this x86 instead of ~4.6 s (31.7 against 26.6 us a row; a
+Pi 4 ~4-6x). A cheap lossless step was not built: neighbour-bin differences
+before the store's deflate (the legacy rows' `pack_spec`) take a full-depth
+noise lobe from 358 to ~169 B (real 360 -> 181) - it would win back ~70 %
+of the noise scene's growth in the store (65.4 -> ~49 MB a day) but changes
+the lobe blob's format (a flag byte: older builds could not read the new
+rows); the archive's codec already predicts from the neighbour bin.
+
+The standard-size randomized run on f0164cc (the larger rows make other
+chunks and units, so other paths) found an older defect: the start's
+recovery read the store's `k_next` with no error check - a failed read was
+taken for 1 - and wrote `max(k_next, the archives' newest chunk + 1)` back,
+below the store's own chunks (seed 9522: the store held chunks 88..109,
+`k_next` became 88); the next chunks took numbers the store held, and rows
+left out of order, were read twice, archived twice (P1, P2, P3, P7, R1).
+Now the recovery, its "incomplete" path and the worker's start never set
+`k_next` below the store's newest chunk + 1, and a failed read is a failed
+recovery (nothing written). The same run found two more, both in the
+recovery: (1) chunk numbers of two stores colliding (files of the lineage
+back while a fresh store had begun at chunk 1) renumbered the store's chunks
+from the colliding segment's first chunk on - a store chunk below it stayed
+where it was and was archived later into a newer part than the collided
+range (the archives out of order, P7; seed 9524 rare): the store's chunks are
+now renumbered from its lowest chunk that has not left; (2) a legacy step
+held only by unrecorded files (a part and its spare, neither adopted - A1
+of round 9) was skipped while a recorded later step moved `leg_step` past
+it - the store kept that step's rows and the readers read them twice
+(seed 9525 full, after an older store copy was put back): a legacy step
+below a recorded one is settled from the files that hold it, recorded or
+not (the program archived it; nothing is adopted).
 
 **The candidates, measured on the same data** (bytes per row; real / noise
 / clean; `t/measure.py`, `t/measure_codecs.py`, `t/arch_bench.cpp`):
@@ -3908,7 +3971,8 @@ archive hold, for one VFO at 1 s: ~12 days in the store + ~78 days archived
   history - a clean signal every second ~7.5 MB (lobe ~35 bytes deflated,
   ~135 bytes a row with the key and the minute rows); MUSIC on noise (squelch
   off, nothing there) ~150 bytes a row, ~13 MB (such seconds - conf < 0.5 -
-  are kept in 16 levels: 121 instead of 365 bytes a lobe); squelch closed
+  were kept in 16 levels until 2026-11-28: 121 instead of 365 bytes a lobe;
+  at 8 bits since - "The 8-bit lobes"); squelch closed
   (rows without a lobe) ~2 MB; the minutes ~0.2 MB. The legacy rows
   (2026-11-22): ~192 bytes a row in the table (the spectrum 104 bytes:
   delta + deflate; 161 with a plain deflate) = ~16.6 MB a day at the
