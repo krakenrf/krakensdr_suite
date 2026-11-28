@@ -1135,9 +1135,15 @@ int recover(sqlite3* db, const std::string& dir, std::string* err, std::string* 
         n++;
         return true;
     };
+    // (2026-11-29: a legacy step BELOW a recorded one was archived by the program - the files holding it are its archive,
+    // recorded or not (a part and its spare: neither adopted). Settled from them too - else the recorded later step moved
+    // leg_step past it while the store still held its rows: read twice; found by the randomized run, seed 9525)
+    int64_t rec_leg_max = 0;
+    for (const auto& s : segs)
+        if (s.leg > 0 && !s.unrec) rec_leg_max = std::max(rec_leg_max, s.leg);
     for (const auto& s : segs) {
         // (each range checked against the store: a copy goes, other rows stay)
-        if (s.leg > 0 && s.unrec) continue;   // (a legacy step: only the recorded files say it)
+        if (s.leg > 0 && s.unrec && s.leg >= rec_leg_max) continue;   // (a legacy step: only the recorded files say it)
         if (s.leg > 0) {
             if (s.leg <= st.leg_step) continue;
             // legacy rows of its span still in the store, every one of them in the segment: copies - they go (the
@@ -1247,14 +1253,26 @@ int recover(sqlite3* db, const std::string& dir, std::string* err, std::string* 
                 return -1;
             }
             const int64_t base = std::max({kmax, kmax_store, static_cast<int64_t>(std::atoll(text(db, "SELECT value FROM meta WHERE key='k_next'").c_str()))}) + 1;
-            const std::string d = S(base - s.k0);
-            const std::string ww = " WHERE k >= " + S(s.k0);
+            // (2026-11-29: from the store's lowest chunk that has not left, not from the segment's first: a store chunk
+            // below the range, left where it was, was archived later into a newer part than the range's - the archives
+            // out of their order, P7; found by the randomized run after the 8-bit lobes, seed 9524 rare)
+            const int64_t kmin_unleft = scalar(db, "SELECT MIN(k) FROM (SELECT MIN(k) AS k FROM chunks WHERE k > " + S(st.k_done) + " UNION ALL SELECT MIN(k) FROM secs WHERE k > " +
+                                                       S(st.k_done) + " UNION ALL SELECT MIN(k) FROM recs WHERE k > " + S(st.k_done) + " UNION ALL SELECT MIN(k) FROM mins WHERE k > " +
+                                                       S(st.k_done) + ")",
+                                               s.k0, &e2);
+            if (e2) {
+                if (err) *err = "cannot read the store's chunks";
+                return -1;
+            }
+            const int64_t from = std::min(s.k0, kmin_unleft);
+            const std::string d = S(base - from);
+            const std::string ww = " WHERE k >= " + S(from);
             adopt(s);
             // (two steps: the new numbers never meet the old ones - every new one is above every old one)
             if (!exec_or("BEGIN IMMEDIATE; UPDATE chunks SET k = k + " + d + ww + "; UPDATE secs SET k = k + " + d + ww + "; UPDATE recs SET k = k + " + d + ww +
                          "; UPDATE mins SET k = k + " + d + ww +
                          // (the conversion's chunk moves with them: its seconds stay rebuildable)
-                         "; UPDATE meta SET value = CAST(CAST(value AS INTEGER) + " + d + " AS TEXT) WHERE key = 'rebuild_k' AND CAST(value AS INTEGER) >= " + S(s.k0) +
+                         "; UPDATE meta SET value = CAST(CAST(value AS INTEGER) + " + d + " AS TEXT) WHERE key = 'rebuild_k' AND CAST(value AS INTEGER) >= " + S(from) +
                          " AND CAST(value AS INTEGER) > 0; INSERT OR REPLACE INTO meta(key, value) VALUES('k_next', CAST(" + S(base) + " + (SELECT IFNULL(MAX(k), 0) FROM chunks) - " +
                          S(base) + " + 1 AS TEXT)); " + rec_sql() + " COMMIT;"))
                 return -1;

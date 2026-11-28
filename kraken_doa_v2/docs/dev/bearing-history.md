@@ -2862,7 +2862,19 @@ below the store's own chunks (seed 9522: the store held chunks 88..109,
 left out of order, were read twice, archived twice (P1, P2, P3, P7, R1).
 Now the recovery, its "incomplete" path and the worker's start never set
 `k_next` below the store's newest chunk + 1, and a failed read is a failed
-recovery (nothing written).
+recovery (nothing written). The same run found two more, both in the
+recovery: (1) chunk numbers of two stores colliding (files of the lineage
+back while a fresh store had begun at chunk 1) renumbered the store's chunks
+from the colliding segment's first chunk on - a store chunk below it stayed
+where it was and was archived later into a newer part than the collided
+range (the archives out of order, P7; seed 9524 rare): the store's chunks are
+now renumbered from its lowest chunk that has not left; (2) a legacy step
+held only by unrecorded files (a part and its spare, neither adopted - A1
+of round 9) was skipped while a recorded later step moved `leg_step` past
+it - the store kept that step's rows and the readers read them twice
+(seed 9525 full, after an older store copy was put back): a legacy step
+below a recorded one is settled from the files that hold it, recorded or
+not (the program archived it; nothing is adopted).
 
 **The candidates, measured on the same data** (bytes per row; real / noise
 / clean; `t/measure.py`, `t/measure_codecs.py`, `t/arch_bench.cpp`):
