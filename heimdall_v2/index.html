@@ -4,6 +4,169 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Heimdall</title>
+    <!-- Station identity (../docs/dev/station-identity.md): a static icon so the browser never
+         asks for /favicon.ico (the server answers every path with this page); the tab title
+         and the icon are set at once from the last identity this page saw, then from STATE.station -->
+    <link rel="icon" id="stn-favicon" type="image/png" href="data:image/png;base64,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">
+    <script>
+/* === STATION IDENTITY (shared) BEGIN ===
+ * Station identity: which receiver this browser tab belongs to - the tab title,
+ * the favicon (the station's swatch with a "K"), and the swatch drawn on the
+ * page's badge and band. The canonical copy is scripts/station-identity.js;
+ * kraken_doa_v2/kraken_doa.html and heimdall_v2/index.html embed it byte for
+ * byte between the BEGIN / END lines (scripts/check-station-identity.js
+ * checks). Edit the canonical copy, then paste it into both pages.
+ * docs/dev/station-identity.md has the design and the wire contract.
+ *
+ * SPDX-License-Identifier: MIT - Copyright (c) 2026 KrakenRF Inc.
+ * (MIT so that both the Source Available page and the GPL page can carry it.)
+ *
+ * Swatch ids are the wire values (STATION_COLOR:<id>, heimdall's
+ * set_station_identity "color"); "none" = no colour (the page as it was).
+ * Never rename or reuse an id: it is saved on receivers. New ones go at the end.
+ * c: the colours, c[0] the base; p: the pattern; ink / halo: the K's colours.
+ */
+var STN_NONE = 'none';
+var STN_DEFAULT_CALLSIGN = 'KrakenSDR';
+var STN_SWATCHES = [
+  {id: 'red',     name: 'Red',     p: 'solid',   c: ['#d6453d'],            ink: '#ffffff', halo: '#4a0f0b'},
+  {id: 'orange',  name: 'Orange',  p: 'solid',   c: ['#e67a22'],            ink: '#1a1206', halo: '#ffd9b0'},
+  {id: 'yellow',  name: 'Yellow',  p: 'solid',   c: ['#f0c419'],            ink: '#1a1606', halo: '#fff3c0'},
+  {id: 'lime',    name: 'Lime',    p: 'solid',   c: ['#9bcf3a'],            ink: '#121a06', halo: '#e4f6c2'},
+  {id: 'green',   name: 'Green',   p: 'solid',   c: ['#2e9b4f'],            ink: '#ffffff', halo: '#0b3318'},
+  {id: 'teal',    name: 'Teal',    p: 'solid',   c: ['#129c94'],            ink: '#ffffff', halo: '#053532'},
+  {id: 'sky',     name: 'Sky',     p: 'solid',   c: ['#3db7ea'],            ink: '#06141a', halo: '#c8ecfb'},
+  {id: 'blue',    name: 'Blue',    p: 'solid',   c: ['#2f62d8'],            ink: '#ffffff', halo: '#0c1d4a'},
+  {id: 'purple',  name: 'Purple',  p: 'solid',   c: ['#7b4fd0'],            ink: '#ffffff', halo: '#24124a'},
+  {id: 'magenta', name: 'Magenta', p: 'solid',   c: ['#c63fa9'],            ink: '#ffffff', halo: '#45103a'},
+  {id: 'hazard',  name: 'Hazard stripes', p: 'diag',    c: ['#f0c419', '#1a1a1a'], ink: '#ffffff', halo: '#000000'},
+  {id: 'candy',   name: 'Candy stripes',  p: 'diag',    c: ['#d6453d', '#f4f4f4'], ink: '#ffffff', halo: '#4a0f0b'},
+  {id: 'checker', name: 'Blue checker',   p: 'checker', c: ['#2f62d8', '#f4f4f4'], ink: '#ffffff', halo: '#0c1d4a'},
+  {id: 'dots',    name: 'Green dots',     p: 'dots',    c: ['#2e9b4f', '#f4f4f4'], ink: '#ffffff', halo: '#0b3318'},
+  {id: 'bars',    name: 'Orange bars',    p: 'vbars',   c: ['#e67a22', '#1a1a1a'], ink: '#ffffff', halo: '#000000'},
+  {id: 'grid',    name: 'Sky grid',       p: 'grid',    c: ['#3db7ea', '#10233d'], ink: '#ffffff', halo: '#10233d'}
+];
+// The favicon with no colour: the palette's header surface and accent (--s4, --ac)
+var STN_NONE_FAV = {id: STN_NONE, name: 'None', p: 'solid', c: ['#1f252d'], ink: '#48a0f4', halo: '#0b0f14'};
+
+function stnSwatch(id) {
+  for (var i = 0; i < STN_SWATCHES.length; i++) if (STN_SWATCHES[i].id === id) return STN_SWATCHES[i];
+  return null;   // "none" or unknown: no colour
+}
+function stnValidId(id) { return id === STN_NONE || stnSwatch(id) !== null; }
+
+// Which colour (index into sw.c) covers point (x, y) of a pattern with period u
+// pixels. Every pattern repeats every u pixels in x and y, so a u x u tile
+// repeats seamlessly (stnTileURL).
+function stnPatternAt(p, x, y, u) {
+  var m = function (a) { a = a % u; return a < 0 ? a + u : a; };
+  if (p === 'diag') return m(x + y) < u / 2 ? 0 : 1;
+  if (p === 'vbars') return m(x) < u / 2 ? 0 : 1;
+  if (p === 'checker') return ((m(x) < u / 2) !== (m(y) < u / 2)) ? 1 : 0;
+  if (p === 'dots') { var dx = m(x) - u / 2, dy = m(y) - u / 2; return dx * dx + dy * dy < (0.27 * u) * (0.27 * u) ? 1 : 0; }
+  if (p === 'grid') return (m(x) < 0.2 * u || m(y) < 0.2 * u) ? 1 : 0;
+  return 0;
+}
+function stnHexRgb(h) { return [parseInt(h.substr(1, 2), 16), parseInt(h.substr(3, 2), 16), parseInt(h.substr(5, 2), 16)]; }
+
+// Paints the swatch over w x h pixels of ctx at (0, 0), period u px, 4 x 4
+// supersampled (soft edges at any size).
+function stnPaint(ctx, sw, w, h, u) {
+  var img = ctx.createImageData(w, h), d = img.data, cols = sw.c.map(stnHexRgb), S = 4;
+  for (var y = 0; y < h; y++) for (var x = 0; x < w; x++) {
+    var r = 0, g = 0, b = 0;
+    for (var sy = 0; sy < S; sy++) for (var sx = 0; sx < S; sx++) {
+      var c = cols[stnPatternAt(sw.p, x + (sx + 0.5) / S, y + (sy + 0.5) / S, u)] || cols[0];
+      r += c[0]; g += c[1]; b += c[2];
+    }
+    var o = (y * w + x) * 4;
+    d[o] = r / (S * S); d[o + 1] = g / (S * S); d[o + 2] = b / (S * S); d[o + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+}
+function stnCanvas(w, h) { var c = document.createElement('canvas'); c.width = w; c.height = h; return c; }
+
+// A u x u tile of the swatch as a data URL, for a CSS background that repeats
+// (the badge's chip, the band). '' for "none".
+var stnTileCache = {};
+function stnTileURL(id, u) {
+  var sw = stnSwatch(id); if (!sw) return '';
+  var k = id + '/' + u; if (stnTileCache[k]) return stnTileCache[k];
+  var cv = stnCanvas(u, u); stnPaint(cv.getContext('2d'), sw, u, u, u);
+  return (stnTileCache[k] = cv.toDataURL('image/png'));
+}
+
+// The favicon: a rounded square of the swatch (four pattern periods across)
+// with a "K" drawn as strokes (no font: the same on every system), the ink
+// over an even halo so it reads on both colours of a pattern. 64 x 64 PNG.
+// The K is a mask: three strokes clipped to the letter's height (flat ends),
+// the arm and leg running into the stem; the halo is that mask stamped in a
+// 3 px ring around itself.
+function stnKMask(N) {
+  var m = stnCanvas(N, N), c = m.getContext('2d');
+  c.beginPath(); c.rect(0, 10, N, 44); c.clip();
+  c.lineCap = 'butt'; c.lineWidth = 9; c.strokeStyle = '#000';
+  c.beginPath();
+  c.moveTo(21, 10); c.lineTo(21, 54);                  // the stem
+  c.moveTo(51.5, 4.4); c.lineTo(21, 33);               // the arm, into the stem
+  c.moveTo(29.4, 25.5); c.lineTo(50.4, 59.6);          // the leg, from the arm
+  c.stroke();
+  return m;
+}
+function stnTint(mask, col) {
+  var t = stnCanvas(mask.width, mask.height), c = t.getContext('2d');
+  c.drawImage(mask, 0, 0); c.globalCompositeOperation = 'source-in'; c.fillStyle = col; c.fillRect(0, 0, t.width, t.height);
+  return t;
+}
+function stnFaviconURL(id) {
+  var sw = stnSwatch(id) || STN_NONE_FAV, N = 64, R = 13;
+  var cv = stnCanvas(N, N), ctx = cv.getContext('2d');
+  var fill = stnCanvas(N, N); stnPaint(fill.getContext('2d'), sw, N, N, N / 4);
+  ctx.beginPath();
+  ctx.moveTo(R, 0); ctx.arcTo(N, 0, N, N, R); ctx.arcTo(N, N, 0, N, R); ctx.arcTo(0, N, 0, 0, R); ctx.arcTo(0, 0, N, 0, R);
+  ctx.closePath(); ctx.save(); ctx.clip(); ctx.drawImage(fill, 0, 0); ctx.restore();
+  var mask = stnKMask(N), halo = stnTint(mask, sw.halo);
+  for (var a = 0; a < 24; a++) ctx.drawImage(halo, 3 * Math.cos(a * Math.PI / 12), 3 * Math.sin(a * Math.PI / 12));
+  ctx.drawImage(stnTint(mask, sw.ink), 0, 0);
+  return cv.toDataURL('image/png');
+}
+
+// The name a tab shows: the callsign, or - while it is empty or still the
+// default - the host name, so tabs of two unconfigured stations still differ.
+function stnDisplayName(callsign, host) {
+  var s = String(callsign == null ? '' : callsign).replace(/[\u0000-\u001f\u007f]/g, '').trim();
+  if (s === '' || s === STN_DEFAULT_CALLSIGN) s = String(host || '').trim() || STN_DEFAULT_CALLSIGN;
+  return s;
+}
+
+// Sets the tab title ("<name> · <app>") and the favicon. Only touches the
+// <link rel="icon" id="stn-favicon"> when the swatch changed (a favicon
+// write can flicker the tab).
+var stnHeadLast = {title: null, fav: null};
+function stnApplyHead(callsign, id, app) {
+  var t = stnDisplayName(callsign, location.hostname) + ' · ' + app;
+  if (t !== stnHeadLast.title) { document.title = t; stnHeadLast.title = t; }
+  var fid = stnValidId(id) ? id : STN_NONE;
+  if (fid !== stnHeadLast.fav) {
+    var l = document.getElementById('stn-favicon');
+    if (!l) { l = document.createElement('link'); l.id = 'stn-favicon'; l.rel = 'icon'; document.head.appendChild(l); }
+    l.type = 'image/png'; l.href = stnFaviconURL(fid); stnHeadLast.fav = fid;
+  }
+}
+
+// The last identity this page saw, kept per page origin, so a reload has the
+// right title and icon before the receiver answers. A cache only: the
+// receiver's setting always wins when it arrives.
+function stnCacheLoad(key) {
+  try { var o = JSON.parse(localStorage.getItem(key) || 'null'); if (o && typeof o === 'object') return o; } catch (e) {}
+  return null;
+}
+function stnCacheSave(key, callsign, id) {
+  try { localStorage.setItem(key, JSON.stringify({callsign: String(callsign || ''), color: stnValidId(id) ? id : STN_NONE})); } catch (e) {}
+}
+/* === STATION IDENTITY (shared) END === */
+(function () { var c = stnCacheLoad('heimdall.station'); stnApplyHead(c ? c.callsign : '', c ? c.color : STN_NONE, 'Heimdall'); })();
+    </script>
     <script>/* uPlot v1.6.30 inlined - the UI must work with no internet (Pi hotspot use) */
 /*! https://github.com/leeoniya/uPlot (v1.6.30)
  * The MIT License (MIT) - Copyright (c) 2022 Leon Sorokin
@@ -59,6 +222,19 @@ code {font-family:ui-monospace,Menlo,Consolas,monospace;font-size:11.5px;color:v
 .top h1 {margin:0;display:flex;align-items:center;gap:8px;font-size:17px;font-weight:700;letter-spacing:.3px;color:var(--t0);white-space:nowrap}
 .top h1 .ic {color:var(--ac-t);width:18px;height:18px}
 .top h1 .ic svg {width:18px;height:18px}
+/* the station (docs/dev/station-identity.md; set in the DoA client's Station Information):
+   a chip with the swatch and the name after the title, and a 4 px band of the swatch
+   along the window's top edge - above the page, below the tips and dialogs, no layout
+   space. The swatch is an image (stnTileURL), not a colour of this palette. */
+.stn-badge {display:inline-flex;align-items:center;gap:7px;height:26px;padding:0 11px 0 9px;border-radius:999px;min-width:0;
+  background:var(--s1);border:1px solid color-mix(in srgb,var(--t0) 16%,transparent);color:var(--t0);
+  font-size:12px;font-weight:600;letter-spacing:.2px;white-space:nowrap;cursor:default}
+.stn-sw {flex:none;width:12px;height:12px;border-radius:3px;background-repeat:repeat;
+  box-shadow:0 0 0 1px color-mix(in srgb,var(--t0) 22%,transparent)}
+.stn-sw[hidden] {display:none}
+.stn-name {max-width:16ch;overflow:hidden;text-overflow:ellipsis}
+.stn-band {position:fixed;top:0;left:0;right:0;height:4px;z-index:50;pointer-events:none;background-repeat:repeat;background-position:0 50%}
+.stn-band[hidden] {display:none}
 .chips {display:flex;flex-wrap:wrap;align-items:center;gap:6px}
 .top-right {margin-left:auto;display:flex;align-items:center;gap:12px}
 .ver {font-size:11px;color:var(--t6);font-variant-numeric:tabular-nums;white-space:nowrap;cursor:default}
@@ -244,6 +420,7 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
 @media (max-width:860px), (pointer:coarse) {
   .top {position:static;padding:8px 12px}
   #cal-chip,#txt {min-width:0}
+  .stn-name {max-width:8ch}
   .top-right {margin-left:0;width:100%;justify-content:space-between}
   .banners {padding:0 12px}
   .page {padding:10px 12px 20px}
@@ -264,10 +441,14 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
     </style>
 </head>
 <body>
+    <!-- the station's colour along the window's top edge (only with a colour; .stn-band) -->
+    <div class="stn-band" id="stn-band" hidden></div>
     <!-- Top bar: the calibration chip names the state of the array and tints the
          bar (updateCalChip); the connection chip is #txt -->
     <header class="top" id="top">
         <h1><span class="ic" data-ico="logo"></span>Heimdall</h1>
+        <!-- the station (STATE.station, applyStationState): read-only here - kraken_doa owns it -->
+        <span class="stn-badge" id="stn-badge" title="Set in the KrakenSDR DoA page: Station Information"><span class="stn-sw" id="stn-sw" hidden></span><span class="stn-name" id="stn-name"></span></span>
         <div class="chips" id="status">
             <span class="chip ac" id="wb-badge" style="display:none" title="KrakenSDR Wideband downconverter (--wideband)">Wideband</span>
             <span class="chip off" id="cal-chip" title="Phase calibration of the array - the bar's colour follows it">Waiting</span>
@@ -1649,6 +1830,41 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
             el.hidden = false;
         };
 
+        // --- The station (STATE.station = {callsign, color}; ../docs/dev/station-identity.md):
+        // the tab title and favicon (stnApplyHead, the shared block in <head>), the badge
+        // after the title and the band. kraken_doa sets it (set_station_identity on 8092);
+        // this page only shows it. The callsign is user text: textContent / title only.
+        let stationLast = null;
+        const STN_BADGE_TIP = 'Set in the KrakenSDR DoA page: Station Information';
+        const showStation = (callsign, color) => {
+            const id = stnValidId(color) ? color : STN_NONE;
+            stnApplyHead(callsign, id, 'Heimdall');
+            const name = stnDisplayName(callsign, location.hostname);
+            $('stn-name').textContent = name;
+            $('stn-badge').title = name + '\n' + STN_BADGE_TIP;
+            const tile = stnTileURL(id, 6), band = stnTileURL(id, 8);
+            $('stn-sw').hidden = !tile;
+            $('stn-sw').style.backgroundImage = tile ? 'url("' + tile + '")' : '';
+            $('stn-band').hidden = !band;
+            $('stn-band').style.backgroundImage = band ? 'url("' + band + '")' : '';
+        };
+        const applyStationState = st => {
+            const s = st.station;
+            if (!s || typeof s !== 'object') return;
+            const callsign = typeof s.callsign === 'string' ? s.callsign : '';
+            const color = stnValidId(s.color) ? s.color : STN_NONE;
+            const key = JSON.stringify([callsign, color]);
+            if (key === stationLast) return;
+            stationLast = key;
+            stnCacheSave('heimdall.station', callsign, color);
+            showStation(callsign, color);
+        };
+        {
+            // until heimdall answers: the last identity this page saw (the head did the same)
+            const c = stnCacheLoad('heimdall.station');
+            showStation(c && typeof c.callsign === 'string' ? c.callsign : '', c ? c.color : STN_NONE);
+        }
+
         // --- Generic RTL-SDRs (STATE.generic_rtlsdr): hide what needs a KrakenSDR
         // (element count, calibration, noise source, bias tees). Fixed for
         // the server's lifetime; nothing changes on a KrakenSDR.
@@ -1671,6 +1887,7 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
                     applyModeState(st);
                     applyWidebandState(st);
                     applyVersionState(st);
+                    applyStationState(st);
                     applyGenericState(st);
                     if (Number.isFinite(st.rf_min_hz) && Number.isFinite(st.rf_max_hz)) {
                         $('freq-input').min = st.rf_min_hz / 1e6;

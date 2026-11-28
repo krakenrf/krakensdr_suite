@@ -288,6 +288,7 @@ echo '{"command":"set_frequency","frequency":433000000}' | nc localhost 8092
 | `configure_scanner` | `frequency_groups[]`, `dwell_time_ms` | Set up discrete scanner |
 | `start_scanner` / `stop_scanner` | — | Run/stop frequency hopping |
 | `get_scanner_status` | — | Query scanner state |
+| `set_station_identity` | `callsign` (JSON string, ≤ 64 bytes UTF-8), `color` (swatch id, unknown = `none`) | The station's identity from kraken_doa's Station Information, shown in this page's tab title, favicon, badge and band; saved (`station_callsign` / `station_color`), reported as `station` in the status. Checked before every other command and parsed as real JSON (its callsign may be a command word) |
 
 ### TCP data (port 8091, binary)
 
