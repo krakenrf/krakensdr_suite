@@ -95,6 +95,17 @@ a new setting next to it:
    truncates at a UTF-8 character boundary, never inside one). An unknown
    color id is treated as `none` (not an error - a newer kraken_doa may know
    more ids). Reply as heimdall's other commands: `{"status":"success",...}`.
+3a. **No command word may appear in the message.** heimdall's 8092 dispatcher
+   picks the command by substring (`json_str.find("\"restart\"")`,
+   `"\"get_status\""`, ...), so a callsign that IS a command word ("restart")
+   would, framed by the JSON quotes, run that command - on every heimdall
+   released so far, on every push. kraken_doa therefore always writes the
+   callsign's first character, when it is ASCII, as a `\u00XX` escape
+   (`"restart"` -> `"restart"`): valid JSON that decodes to the same
+   text, and no `"<word>"` can form. heimdall's parser decodes `\uXXXX`
+   (surrogate pairs too), and its dispatcher tests `set_station_identity`
+   before every other command (also before `get_status` and `restart`).
+   The color ids are not command words (keep it so when adding swatches).
 4. kraken_doa sends it (a) once the control link to heimdall is up after
    kraken_doa starts, (b) every time it reconnects to heimdall (heimdall
    restarted), (c) whenever the callsign or the colour changes. It sends only
