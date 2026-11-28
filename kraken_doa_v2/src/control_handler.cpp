@@ -40,6 +40,7 @@
 #include "digital/dig_plugin.hpp"
 #include "utils/parse_num.hpp"
 #include "power.hpp"
+#include "updater.hpp"
 #include "antenna_bias.hpp"
 #include "cert_status.hpp"
 #include <string>
@@ -615,6 +616,8 @@ vector<string> ControlHandler::get_connect_sync_messages() {
     out.push_back(sweep::state_json());
     // ⏻ / ↻ the power actions this installation offers (and one in progress)
     out.push_back(power::state_message());
+    // ⬇ the checkout, its upstream and the last check for updates
+    out.push_back(updater::state_message());
     // the antenna bias tees as heimdall reports them (also in every system_status)
     out.push_back(antbias::state_message());
     // Signal ID: its state and the signals identified so far
@@ -3248,6 +3251,10 @@ string ControlHandler::apply_command(string_view message) {
         // the settings schema), not echoed, never replayed
         if (power::is_command(message))
             return power::handle_command(message, from_page && !g_replaying_settings.load());
+        // ⬇ Update (updater.cpp): the same - a page's own socket only, not
+        // persisted, not echoed (every page draws the update state)
+        if (updater::is_command(message))
+            return updater::handle_command(message, from_page && !g_replaying_settings.load());
         // Antenna bias tees (antenna_bias.cpp): the same - a page's own socket
         // only, not persisted, not echoed (the pages draw heimdall's status);
         // refused during a playback there

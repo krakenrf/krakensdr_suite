@@ -34,6 +34,7 @@
 #include "continuous_scanner.hpp"
 #include "control_handler.hpp"
 #include "power.hpp"
+#include "updater.hpp"
 #include "decimator_manager.hpp"
 #include "decoder_log.hpp"
 #include "decoder_log_names.hpp"
@@ -1186,6 +1187,10 @@ std::string cmd(const std::string& c) {
     if (power::is_command(c))
         return "Refused: restarting, rebooting or shutting down is only for the user (the page's Restart / Shut down "
                "buttons) - the assistant may not do it";
+    // ⬇ updating the software: the same (updater.cpp refuses it too)
+    if (updater::is_command(c))
+        return "Refused: checking for and installing software updates is only for the user (Setup Settings -> Update) "
+               "- the assistant may not do it";
     return ControlHandler::apply_command(c);
 }
 

@@ -223,6 +223,8 @@ the end of `kraken_doa_v2/CLAUDE.md`). Decoders also have
 - Other: `ai-assistant.md`, `web-mapper.md`, `array-calibration.md`
   (experimental), `array-calculator.md`, `wideband-variant.md`,
   `fft-pffft.md`, `liquid-dsp.md`, `power.md` (the page's Restart / Shut down),
+  `update.md` (Setup Settings → Update: git fetch + fast-forward; a Restart
+  from the page builds a changed tree first),
   `bias-tees.md` (the antenna bias tees from the top bar; heimdall's
   `set_antenna_bias_tees`)
 

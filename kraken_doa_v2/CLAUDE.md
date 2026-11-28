@@ -50,7 +50,8 @@ make -C plugins PLUGIN=<id>    # one plugin (a plugin that fails to compile only
   `scanner_manager`, `recorder*` / `sigmf` / `playback`, `voice2text`,
   `decoder_log`, `incidents` / `geo_*`, `rdf_engine` / `rdf_mapper`,
   `talker_doa`, `vfo_level`, `array_cal`, `station_info`, `ai_*`,
-  `sweep` (sweep mode's engine), `sigclass_service` (Signal ID's runtime; the classifier core is
+  `sweep` (sweep mode's engine), `updater` (Setup Settings → Update: git fetch / fast-forward),
+  `sigclass_service` (Signal ID's runtime; the classifier core is
   `src/sigclass/` + `include/sigclass/sigclass.hpp`).
 - `plugins/<id>/` decoders, `plugins/lib/` (libkrakendig), `plugins/sdk/`
   (plugin API `kraken_plugin.hpp` + `plugin_host.cpp`); the plugin guide is
@@ -179,7 +180,10 @@ Sandboxes and secrets
   the replay, the assistant, a test transmission's commands or the
   scanners, and is never persisted (`docs/dev/power.md`). `ANT_BIAS:` (the
   antenna bias tees, DC on the antenna ports) is kept the same way, and is
-  refused during a playback (`docs/dev/bias-tees.md`).
+  refused during a playback (`docs/dev/bias-tees.md`). So is `UPDATE:`
+  (Setup Settings → Update, `updater.cpp`: git fetch and a fast-forward of
+  the receiver's checkout, never anything that loses local work;
+  `docs/dev/update.md`).
 
 ## Testing a change
 
@@ -251,5 +255,6 @@ the job's scratch directory (not committed). The established setup:
 | Web mapper output | `web-mapper.md` |
 | HTTPS certificate of the web UI (a CA per receiver, narrow / wide scope, `scripts/make-cert.sh`, the in-process generator, the page's certificate section) | `https-certificate.md` |
 | Restart / Shut down from the page (power commands, platforms, privileges, safety) | `power.md` |
+| Update from the page (Setup Settings → Update: check GitHub, fast-forward to the commit shown, local changes kept; the build at the next start - run.sh's Restart software builds a changed tree, `rebuild_restart`; the page following the build page) | `update.md` |
 | Antenna bias tees from the top bar (ANT_BIAS -> heimdall's set_antenna_bias_tees, refusals, compatibility, why two presses) | `bias-tees.md` |
 | Hot paths, DC correction, FFT dB, AM loops, MUSIC gates (the noise-source hold; the Debug switch, `DOA_DEBUG:`), dev tasks, key files, common issues | `reference.md` |

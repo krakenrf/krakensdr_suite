@@ -39,7 +39,9 @@
 #                               # built for another CPU / before a pull) is
 #                               # otherwise built first (scripts/autobuild.sh,
 #                               # progress page on :8070 / :8080; JOBS=N sets
-#                               # its parallel jobs, default by RAM, 1-3)
+#                               # its parallel jobs, default by RAM, 1-3) -
+#                               # also on the web page's Restart software
+#                               # after an update (Setup Settings -> Update)
 #   NO_TMUX=1 ./run.sh          # headless: no dashboards, log to files instead
 #
 # Test knobs: BUILD_PAGE_HTTP_PORT / BUILD_PAGE_HTTPS_PORT move the build
@@ -74,6 +76,17 @@ BUILD_PAGE_PID="$LOG_DIR/build_page.pid"
 BUILD_PAGE_LOG="$LOG_DIR/build_page.log"
 BUILD_PAGE_HTTP_PORT="${BUILD_PAGE_HTTP_PORT:-8070}"     # heimdall's web UI port
 BUILD_PAGE_HTTPS_PORT="${BUILD_PAGE_HTTPS_PORT:-8080}"   # kraken_doa's
+# The web page's Restart software builds a changed tree first, as a start
+# does (an update from Setup Settings -> Update, a pull, an edit): the
+# supervisors and the headless loop run `autobuild.sh check` when an app exits
+# with RESTART_EXIT (rebuild_restart). The apps get KRAKEN_RESTART_BUILDS=1,
+# so the page can say so. Off with NO_AUTOBUILD=1; passed to the tmux panes
+# (their environment is the tmux server's, not this shell's)
+if [[ "${NO_AUTOBUILD:-0}" == "1" || ! -x "$AUTOBUILD" ]]; then
+    REBUILD_ON_RESTART=0
+else
+    REBUILD_ON_RESTART="${REBUILD_ON_RESTART:-1}"
+fi
 
 # Hardware-variant flags (combinable, order-independent):
 #   --wideband / -w  KrakenSDR Wideband variant (passed to BOTH apps)
@@ -279,17 +292,25 @@ cert_check() {
 # dashboard behave as before; `<&0` keeps stdin, which a background job would
 # otherwise get as /dev/null.)
 # --before <function>: run before EVERY start (kraken_doa: cert_check).
+# --rebuild heimdall|client: a restart from the web page builds a changed
+# tree first (rebuild_restart; tmux mode, REBUILD_ON_RESTART).
 # ===========================================================================
-supervise() {  # supervise [--before <function>] <name> <command...>
-    local before=""
-    if [[ "${1:-}" == "--before" ]]; then before="$2"; shift 2; fi
+supervise() {  # supervise [--before <function>] [--rebuild heimdall|client] <name> <command...>
+    local before="" rebuild="" builds=0
+    while :; do
+        case "${1:-}" in
+            --before)  before="$2"; shift 2 ;;
+            --rebuild) rebuild="$2"; builds=1; shift 2 ;;
+            *) break ;;
+        esac
+    done
     local name="$1"; shift
     local stopping=0 rc child=
     trap 'stopping=1; [[ -n "$child" ]] && kill -TERM "$child" 2>/dev/null' TERM INT HUP
     while :; do
         [[ -n "$before" ]] && "$before" restart
         [[ "$stopping" == "1" ]] && return 0
-        KRAKEN_RESTART_EXIT="$RESTART_EXIT" "$@" <&0 &
+        KRAKEN_RESTART_EXIT="$RESTART_EXIT" KRAKEN_RESTART_BUILDS="$builds" "$@" <&0 &
         child=$!
         # wait returns early (status > 128) when a trap fires; keep waiting
         # until the app itself has exited
@@ -300,6 +321,13 @@ supervise() {  # supervise [--before <function>] <name> <command...>
         child=
         [[ "$stopping" == "1" || "$rc" == "0" ]] && return "$rc"
         if [[ "$rc" == "$RESTART_EXIT" ]]; then
+            # the tree changed since the build (an update from the page): build
+            # it first. The client pane hands over to the build window and this
+            # pane closes; if that doesn't happen, the app starts as before
+            if [[ -n "$rebuild" ]] && ! "$AUTOBUILD" check >/dev/null 2>&1; then
+                rebuild_restart "$rebuild" "$name"
+                [[ "$stopping" == "1" ]] && return "$rc"
+            fi
             ok "$name: restart requested from the web page - starting it again"
             sleep 1
         else
@@ -308,6 +336,68 @@ supervise() {  # supervise [--before <function>] <name> <command...>
         fi
         [[ "$stopping" == "1" ]] && return "$rc"
     done
+}
+
+# ===========================================================================
+# The settings a pane run.sh opens needs, as ` env` arguments: a pane gets the
+# tmux server's environment, not this shell's. Set ones as here; the
+# certificate's names are removed when not set here (cert_check and
+# kraken_doa must see what this run.sh saw); the session's name always (a
+# pane that opens windows - the build pane, the client pane's
+# rebuild_restart - must find its own session, also with TMUX_SESSION set).
+# ===========================================================================
+pane_env() {
+    local v out=" TMUX_SESSION=$(printf '%q' "$SESSION")"
+    for v in WAIT_TIMEOUT WIDEBAND KERBEROS KERBEROS_SW EXT_NOISE JOBS RESTART_DELAY REBUILD_ON_RESTART \
+             BUILD_PAGE_HTTP_PORT BUILD_PAGE_HTTPS_PORT HEIMDALL_VERBOSE_LOG KRAKEN_DOA_VERBOSE_LOG \
+             KRAKEN_CERT_HOST KRAKEN_CERT_NAMES; do
+        if [[ -n "${!v+x}" ]]; then out="$out $v=$(printf '%q' "${!v}")"; fi
+    done
+    for v in KRAKEN_CERT_HOST KRAKEN_CERT_NAMES; do
+        if [[ -z "${!v+x}" ]]; then out=" -u $v$out"; fi
+    done
+    printf '%s' "$out"
+}
+
+# ===========================================================================
+# Restart software from the web page after the tree changed (Setup Settings
+# -> Update, a pull, an edit): build first, as a start would, then start the
+# stack (tmux mode; headless mode builds in its loop). Called by supervise()
+# with its trap set - a SIGHUP (the window closing) ends the waits through
+# $child.
+#   heimdall: kraken_doa exits right after heimdall (power.cpp), and the
+#     client pane takes over; this pane waits to be closed. If nothing
+#     happens within 60 s (kraken_doa didn't exit), it starts heimdall again.
+#   client: waits until heimdall has finished its shutdown (dongles released,
+#     8070 free for the progress page), then opens the build window - the
+#     __build_pane of a start -, which closes this window (both panes, their
+#     supervisors) and opens the stack's window when the build is done.
+# ===========================================================================
+rebuild_restart() {   # rebuild_restart heimdall|client <name>
+    local role="$1" name="$2" win hp="${HEIMDALL_PID:-0}"
+    if [[ "$role" == "heimdall" ]]; then
+        ok "$name: the code changed - it is built once the client has stopped"
+        sleep 60 & child=$!
+        wait "$child"; child=
+        [[ "$stopping" == "1" ]] || warn "$name: no build started within 60 s - starting it again without one"
+        return 0
+    fi
+    say "$name: the code changed - building it first (window 'build'), then starting the stack"
+    for _ in $(seq 1 100); do            # heimdall's shutdown: up to 20 s
+        { [[ "$hp" != "0" ]] && pgrep -P "$hp" -x heimdall >/dev/null 2>&1; } || break
+        sleep 0.2
+    done
+    win=$(tmux display-message -p -t "${TMUX_PANE:-}" '#{window_id}' 2>/dev/null)
+    if [[ -z "$win" ]] || ! tmux new-window -n build -c "$SCRIPT_DIR" \
+            "exec env$(pane_env) REPLACE_WINDOW=$(printf '%q' "$win") '$SELF' __build_pane"; then
+        warn "$name: could not open the build window - starting it again without a build"
+        return 0
+    fi
+    # the build window closes this one
+    sleep 30 & child=$!
+    wait "$child"; child=
+    [[ "$stopping" == "1" ]] || warn "$name: the build window didn't take over - starting it again without a build"
+    return 0
 }
 
 if [[ "${1:-}" == "__supervise" ]]; then
@@ -352,7 +442,11 @@ if [[ "${1:-}" == "__client_pane" ]]; then
         esac
     fi
     cd "$KRAKEN_DIR" || die "cannot cd to $KRAKEN_DIR"
-    supervise --before cert_check "KrakenSDR DoA client" ./kraken_doa $WB_FLAG
+    if [[ "$REBUILD_ON_RESTART" == "1" ]]; then
+        supervise --before cert_check --rebuild client "KrakenSDR DoA client" ./kraken_doa $WB_FLAG
+    else
+        supervise --before cert_check "KrakenSDR DoA client" ./kraken_doa $WB_FLAG
+    fi
     exit $?
 fi
 
@@ -610,7 +704,9 @@ build_and_report() {
 # window in the existing session instead of a new session.
 # ===========================================================================
 launch_tmux_stack() {
-    local cmd="exec '$SELF' __supervise Heimdall ./heimdall $WB_FLAG $KB_FLAG $EN_FLAG"
+    local rebuild=""
+    [[ "$REBUILD_ON_RESTART" == "1" ]] && rebuild="--rebuild heimdall "
+    local cmd="exec '$SELF' __supervise ${rebuild}Heimdall ./heimdall $WB_FLAG $KB_FLAG $EN_FLAG"
     # Top pane: Heimdall with its live dashboard (real pty -> TUI renders).
     # Supervised: restarted if it crashes (see supervise).
     if [[ "${1:-}" == "window" ]]; then
@@ -625,17 +721,12 @@ launch_tmux_stack() {
     tmux set-option -t "$SESSION" mouse on
 
     # Bottom pane: wait-for-convergence, then the client. Re-invokes this script's
-    # internal entrypoint; WAIT_TIMEOUT, the variant flags and the heimdall pane's
-    # supervisor pid (its exit ends the wait) are passed through as env vars.
-    # So are the certificate's names (the pane's cert_check and kraken_doa
-    # must see what this run.sh saw - the pane gets the tmux server's
-    # environment, not this shell's): set as here, or removed
-    local cert_unset="" cert_set="" v
-    for v in KRAKEN_CERT_HOST KRAKEN_CERT_NAMES; do
-        if [[ -n "${!v+x}" ]]; then cert_set="$cert_set $v=$(printf '%q' "${!v}")"; else cert_unset="$cert_unset -u $v"; fi
-    done
+    # internal entrypoint; WAIT_TIMEOUT, the variant flags, the certificate's
+    # names, ... (pane_env: the pane gets the tmux server's environment, not
+    # this shell's) and the heimdall pane's supervisor pid (its exit ends the
+    # wait) are passed through as env vars
     tmux split-window -v -t "$SESSION:krakensdr" -c "$KRAKEN_DIR" \
-        "exec env$cert_unset$cert_set WAIT_TIMEOUT='$WAIT_TIMEOUT' HEIMDALL_PID='$HEIMDALL_PID' WIDEBAND='$WIDEBAND' KERBEROS='$KERBEROS' KERBEROS_SW='$KERBEROS_SW' '$SELF' __client_pane"
+        "exec env$(pane_env) HEIMDALL_PID='$HEIMDALL_PID' '$SELF' __client_pane"
 
     tmux select-pane -t "$SESSION:krakensdr.0"
     [[ "${1:-}" == "window" ]] && tmux select-window -t "$SESSION:krakensdr"
@@ -648,7 +739,14 @@ launch_tmux_stack() {
 # stays (remain-on-exit) with the error on screen and the session alive.
 # ===========================================================================
 if [[ "${1:-}" == "__build_pane" ]]; then
-    if build_and_report; then
+    # a restart that builds (rebuild_restart): the stack's old window goes
+    # first (its panes wait for this); this window closes when it is done
+    if [[ -n "${REPLACE_WINDOW:-}" ]]; then
+        tmux set-option -w -t "${TMUX_PANE:-$SESSION:build}" remain-on-exit off 2>/dev/null
+        tmux kill-window -t "$REPLACE_WINDOW" 2>/dev/null
+    fi
+    # (up to date after all - a start already checked: nothing to build)
+    if "$AUTOBUILD" check >/dev/null 2>&1 || build_and_report; then
         say "Starting the stack (window 'krakensdr')..."
         launch_tmux_stack window
         exit 0
@@ -748,7 +846,7 @@ run_headless() {
     # a restart from the web page (see the loop below) keeps the logs
     [[ "${HEADLESS_RESTARTED:-0}" == "1" ]] || : >"$hlog"
     [[ "${HEADLESS_RESTARTED:-0}" == "1" ]] || : >"$klog"
-    ( cd "$HEIMDALL_DIR" && HEIMDALL_NO_TUI=1 KRAKEN_RESTART_EXIT="$RESTART_EXIT" exec ./heimdall $WB_FLAG $KB_FLAG $EN_FLAG ) >>"$hlog" 2>&1 &
+    ( cd "$HEIMDALL_DIR" && HEIMDALL_NO_TUI=1 KRAKEN_RESTART_EXIT="$RESTART_EXIT" KRAKEN_RESTART_BUILDS="$REBUILD_ON_RESTART" exec ./heimdall $WB_FLAG $KB_FLAG $EN_FLAG ) >>"$hlog" 2>&1 &
     hpid=$!
     echo "     Web UI: http://localhost:8070"
 
@@ -788,7 +886,7 @@ run_headless() {
     cert_check restart
     [[ "$stopping" == "1" ]] && return 0
     say "Starting KrakenSDR DoA client (headless; log: ${klog#$SCRIPT_DIR/})"
-    ( cd "$KRAKEN_DIR" && KRAKEN_DOA_NO_TUI=1 KRAKEN_RESTART_EXIT="$RESTART_EXIT" exec ./kraken_doa $WB_FLAG ) >>"$klog" 2>&1 &
+    ( cd "$KRAKEN_DIR" && KRAKEN_DOA_NO_TUI=1 KRAKEN_RESTART_EXIT="$RESTART_EXIT" KRAKEN_RESTART_BUILDS="$REBUILD_ON_RESTART" exec ./kraken_doa $WB_FLAG ) >>"$klog" 2>&1 &
     kpid=$!
     echo "     Web UI: https://localhost:8080   (DoA page: http://localhost:8081)"
     echo
@@ -844,6 +942,12 @@ if [[ "$HEADLESS" == "1" ]]; then
         rc=$?
         [[ "$rc" == "$RESTART_EXIT" ]] || exit "$rc"
         HEADLESS_RESTARTED=1
+        # Restart software after the tree changed (an update from the page):
+        # build first, as a start does (both apps are stopped now)
+        if [[ "$REBUILD_ON_RESTART" == "1" ]] && ! "$AUTOBUILD" check >/dev/null 2>&1; then
+            say "The code changed - building it before the restart"
+            build_and_report || exit 1
+        fi
         sleep 1
     done
 fi
@@ -856,18 +960,8 @@ if [[ "$NEED_BUILD" == "1" ]]; then
     # window when done (__build_pane). The settings it needs go along: the
     # pane's environment is the tmux server's, not this shell's
     say "Building in tmux session '$SESSION' (window 'build'); the stack starts when it is done"
-    pane_env=""
-    for v in WAIT_TIMEOUT WIDEBAND KERBEROS KERBEROS_SW EXT_NOISE JOBS RESTART_DELAY \
-             BUILD_PAGE_HTTP_PORT BUILD_PAGE_HTTPS_PORT HEIMDALL_VERBOSE_LOG KRAKEN_DOA_VERBOSE_LOG \
-             KRAKEN_CERT_HOST KRAKEN_CERT_NAMES; do
-        if [[ -n "${!v+x}" ]]; then pane_env="$pane_env $v=$(printf '%q' "${!v}")"; fi
-    done
-    # the certificate's names: removed when not set here (launch_tmux_stack)
-    for v in KRAKEN_CERT_HOST KRAKEN_CERT_NAMES; do
-        if [[ -z "${!v+x}" ]]; then pane_env=" -u $v$pane_env"; fi
-    done
     tmux new-session -d -s "$SESSION" -n build -c "$SCRIPT_DIR" \
-        "exec env$pane_env TMUX_SESSION=$(printf '%q' "$SESSION") '$SELF' __build_pane"
+        "exec env$(pane_env) '$SELF' __build_pane"
     # it closes when the stack's window is open (a failed build keeps it, see __build_pane)
     tmux set-option -w -t "$SESSION:build" remain-on-exit off 2>/dev/null
     tmux set-option -t "$SESSION" mouse on

@@ -1706,6 +1706,26 @@ body.mode-independent #band-strip-main {display:none}
 .set-dlg .pw-sys .kv > span:last-child {display:inline-flex;align-items:center;justify-content:flex-end}
 .set-dlg .pw-sys ~ .how pre {white-space:pre-wrap;overflow-wrap:anywhere}
 #set-sys .dig-codec .u {white-space:nowrap}
+/* Update: software updates from the page (updRender) - the versions, the buttons, what holds
+   an update back, the new commits (hash, date, subject; the list scrolls) */
+.set-dlg .upd-kv {margin:4px 0 0 18px}
+.set-dlg .upd-kv .kv > span:last-child {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.set-dlg .upd-b {display:flex;flex-wrap:wrap;gap:6px;margin:8px 0 2px 18px}
+.set-dlg .upd-b .btn {display:inline-flex;align-items:center;gap:5px}
+.set-dlg .upd-b .ic.spin {animation:aispin 1s linear infinite}
+.set-dlg .upd-card .wn {display:flex;align-items:flex-start;gap:4px;overflow-wrap:anywhere}
+.set-dlg .upd-card .wn > .ic {flex:none;margin-top:1px}
+.set-dlg .upd-card .wn.bad {color:var(--bad-t)}
+.set-dlg .upd-pend {display:flex;align-items:center;gap:4px;margin:8px 0 0 18px;color:var(--ok-t);font-size:12px}
+.set-dlg .upd-card .sec {margin-top:10px}
+.set-dlg .upd-log {max-height:220px;overflow-y:auto;margin:0 0 2px;border:1px solid var(--l1);border-radius:4px;background:var(--s2)}
+.set-dlg .upd-c {display:grid;grid-template-columns:auto auto minmax(0,1fr);gap:8px;align-items:baseline;padding:3px 7px;font-size:11.5px;border-top:1px solid var(--l1)}
+.set-dlg .upd-c:first-child {border-top:0}
+.set-dlg .upd-c code {color:var(--ac-t)}
+.set-dlg .upd-c .d {color:var(--t5);white-space:nowrap}
+.set-dlg .upd-c .t {color:var(--t1);overflow-wrap:anywhere}
+.set-dlg .upd-c.more {display:block;color:var(--t5)}
+@media (pointer:coarse) { .set-dlg .upd-b .btn {min-height:40px} }
 .sf-toast.show {opacity:1}
 .sf-toast.err {border-color:var(--bad-t)}
 
@@ -3847,7 +3867,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
       <!-- ? help mode (helpModeToggle): the next tap / click on a control shows its tooltip instead of working it -->
       <button type="button" class="tb-help hm-btn" id="help-btn" onclick="helpModeToggle()" aria-pressed="false" aria-label="Help mode" title="Help mode: then tap or click a control to see what it does (Esc leaves it). On a touch screen, pressing and holding a button shows its help too."><svg class="ic" aria-hidden="true"><use href="#i-help"/></svg></button>
       <!-- ⚙ Setup Settings (#set-dlg): as tall as the chips' and the telemetry's lines together; the phone layout puts it on the chips' line -->
-      <button type="button" class="tb-cog" id="settings-btn" onclick="setDlgOpen()" title="Setup Settings: the map provider and its key, the decoders, Decoder Logging, Voice to Text, the AI assistant, restart and shut down" aria-label="Setup Settings"><svg class="ic" aria-hidden="true"><use href="#i-gear"/></svg></button>
+      <button type="button" class="tb-cog" id="settings-btn" onclick="setDlgOpen()" title="Setup Settings: the map provider and its key, the decoders, Decoder Logging, Voice to Text, the AI assistant, restart and shut down, software updates" aria-label="Setup Settings"><svg class="ic" aria-hidden="true"><use href="#i-gear"/></svg></button>
       </div>
     </div>
 
@@ -4198,7 +4218,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
 <!-- ⚙ Setup Settings (see ⚙ SETUP SETTINGS): everything about setting the
      software up, one section each, listed down the left - the map provider, the
      digital decoders (voice codecs, plugins), Decoder Logging, Voice to Text, the
-     AI assistant and System -->
+     AI assistant, System and Update -->
 <div class="sf-dlg-bg" id="set-dlg-bg" style="display:none" onpointerdown="if(event.target===this)setDlgClose()">
   <div class="sf-dlg set-dlg" id="set-dlg" role="dialog" aria-modal="true" aria-labelledby="set-dlg-title">
     <div class="sf-dlg-h"><span id="set-dlg-title"><svg class="ic" aria-hidden="true"><use href="#i-gear"/></svg><span>Setup Settings</span></span><button type="button" class="hm-btn" onclick="helpModeToggle()" aria-pressed="false" aria-label="Help mode" title="Help mode: then tap or click a control to see what it does"><svg class="ic" aria-hidden="true"><use href="#i-help"/></svg></button><span class="x" onclick="setDlgClose()" title="Close (Esc)"><svg class="ic" aria-hidden="true"><use href="#i-close"/></svg></span></div>
@@ -4209,6 +4229,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
       <button type="button" role="tab" data-t="v2t" onclick="setDlgTab('v2t')"><svg class="ic" aria-hidden="true"><use href="#i-speech"/></svg><span>Voice to Text</span><span class="n" id="set-tab-v2t-n"></span></button>
       <button type="button" role="tab" data-t="ai" onclick="setDlgTab('ai')"><svg class="ic" aria-hidden="true"><use href="#i-bot"/></svg><span>Assistant</span></button>
       <button type="button" role="tab" data-t="sys" onclick="setDlgTab('sys')"><svg class="ic" aria-hidden="true"><use href="#i-power"/></svg><span>System</span></button>
+      <button type="button" role="tab" data-t="upd" onclick="setDlgTab('upd')"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span>Update</span><span class="n" id="set-tab-upd-n"></span></button>
     </div>
     <div class="set-pane" data-t="map" role="tabpanel">
     <div class="lbl">Map provider<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Kept in this browser only: each browser (and device) has its own provider and key. The browser fetches the tiles itself, with the key in their URLs - it never goes to the receiver.</span></span></div>
@@ -4380,6 +4401,11 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
          for what it doesn't, why and the command (setDlgSys, the ⏻ POWER section) -->
     <div class="set-pane" data-t="sys" role="tabpanel">
       <div id="set-sys"></div>
+    </div>
+    <!-- Update: the version running, Check for updates, the new commits, Update (download)
+         and the restart that builds it (updRender, the ⬇ UPDATE section) -->
+    <div class="set-pane" data-t="upd" role="tabpanel">
+      <div id="set-upd"></div>
     </div>
   </div>
 </div>
@@ -12479,6 +12505,7 @@ function connect() {
           else if(msg.operating_mode) { opOnMessage(msg.operating_mode); }
           else if(msg.sweep && typeof msg.sweep === 'object') { swpOnState(msg.sweep); }   // sweep mode (SWEEP MODE)
           else if(msg.power) { pwOnState(msg.power); }
+          else if(msg.update && typeof msg.update === 'object') { updOnState(msg.update); }   // ⬇ UPDATE
           else if(msg.antenna_bias) { biasOnState(msg.antenna_bias); }
           else if(msg.decimator_freq_offset) {
             // Continuous scanner (or server) moved a tuning bar
@@ -22172,8 +22199,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
   // and its API key (below), the decoders' voice codecs and plugins
   // (digOnCodecs, aiRenderPlugins), Decoder Logging (dlOnStatus), Voice to
   // Text (v2tRenderBox, in the "🗣 VOICE TO TEXT" section), the assistant's
-  // setup state (setDlgAi) and
-  // System: restart / shut down from the page (setDlgSys, ⏻ POWER) --
+  // setup state (setDlgAi),
+  // System: restart / shut down from the page (setDlgSys, ⏻ POWER) and
+  // Update: software updates from the page (updRender, ⬇ UPDATE) --
   // The dialog edits a copy of mapProvCfg - with the key of every provider,
   // so going through the list loses none - and Save stores it in
   // localStorage kraken_map_prov: per browser, like the map's view
@@ -22189,6 +22217,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     }
     if (t === 'ai') setDlgAi();
     if (t === 'sys') setDlgSys();
+    if (t === 'upd') updRender();
   }
   // the sections' keys: a list down the left (Up / Down) on the desktop, the strip across
   // the top (Left / Right) on a phone - both pairs work in both; Home / End. The section
@@ -22291,7 +22320,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     }
     if (el.dataset.html !== h) { el.dataset.html = h; el.innerHTML = h; }
   }
-  // tab: 'map' | 'dec' | 'declog' | 'v2t' | 'ai' | 'sys'; none = the section shown last
+  // tab: 'map' | 'dec' | 'declog' | 'v2t' | 'ai' | 'sys' | 'upd'; none = the section shown last
   function setDlgOpen(tab) {
     setDlgCfg = JSON.parse(JSON.stringify(mapProvCfg));
     if (!mapHas(MAP_PROVIDERS, setDlgCfg.p)) setDlgCfg.p = 'osm';
@@ -37119,6 +37148,7 @@ function pwOnState(p) {
   const te = $id('pw-row-tip');
   if (te && te.dataset.html !== th) { te.dataset.html = th; te.innerHTML = th; }   // constants only
   if (typeof setDlgSys === 'function') setDlgSys();
+  updRender();   // (Update: what builds a downloaded update depends on Restart software)
   // an open dialog follows (a state that changed under it)
   if ($id('pw-dlg-bg').style.display !== 'none' && pwDlgWhich && !p.busy) pwOpen(pwDlgWhich, true);
   if (!rs && !sd) pwDlgClose();
@@ -37143,7 +37173,10 @@ function pwNotice(a, phase, text) {
   ic.innerHTML = icon(fail ? 'warn' : t.ic);   // constants only
   ic.classList.toggle('spin', !done && a !== 'shutdown');
   $id('pw-n-t').textContent = fail ? t.no : done ? 'Dry run' : t.t;
-  $id('pw-n-s').textContent = done ? text : phase === 'preparing' ? 'Finishing recordings, saving' : t.s;
+  // a downloaded update (⬇ UPDATE) is built first: run.sh's progress page takes over (pwBuildWatch)
+  const builds = a !== 'shutdown' && updPending() && (a === 'reboot' || updBuildsOnRestart());
+  $id('pw-n-s').textContent = done ? text : phase === 'preparing' ? 'Finishing recordings, saving'
+    : builds ? 'The update is built first - this page shows its progress' : t.s;
   $id('pw-n-s').title = !done && a === 'shutdown' ? 'Raspberry Pi: the green ACT LED. Another computer: once it is off' : '';
   $id('pw-n-dry').style.display = pwState.dry_run && !done ? '' : 'none';
   $id('pw-n-ok').style.display = done ? '' : 'none';
@@ -37153,6 +37186,7 @@ function pwNotice(a, phase, text) {
 function pwNoticeHide() {
   pwShown = '';
   pwLost = false;
+  pwBuildWatch(false);
   $id('pw-notice').style.display = 'none';
 }
 let pwDlgWhich = '';   // the dialog shown: 'restart' | 'shutdown'
@@ -37235,11 +37269,184 @@ function pwSend(action) {
   send('POWER:' + action);
 }
 // the socket: closing while the notice is up is expected; coming back ends it
-function pwOnClose() { if (pwShown) pwLost = true; }
+function pwOnClose() {
+  if (!pwShown) return;
+  pwLost = true;
+  if (pwShown !== 'shutdown') pwBuildWatch(true);
+}
+// While a restart's / reboot's notice is up and the receiver is away, run.sh
+// may serve its build progress page on this port (an update being built, or a
+// build at the start after a reboot; scripts/build_page.py: every answer
+// carries X-KrakenSDR-Build). Then this page goes there - it comes back here
+// by itself when the build is done and the receiver answers again.
+let pwBuildPoll = 0;
+function pwBuildWatch(on) {
+  if (!on) { if (pwBuildPoll) clearInterval(pwBuildPoll); pwBuildPoll = 0; return; }
+  if (pwBuildPoll) return;
+  pwBuildPoll = setInterval(() => {
+    if (!pwShown || (ws && ws.readyState === 1)) return;
+    fetch(location.pathname, {method: 'HEAD', cache: 'no-store'})
+      .then(r => { if (pwShown && r.headers.get('X-KrakenSDR-Build')) location.reload(); })
+      .catch(() => {});
+  }, 3000);
+}
 function pwOnOpen() { if (pwLost) pwNoticeHide(); }
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && $id('pw-dlg-bg').style.display !== 'none') { e.preventDefault(); pwDlgClose(); }
 });
+
+// ============================================================================
+// ⬇ UPDATE: software updates from the page (updater.cpp, docs/dev/update.md)
+// ----------------------------------------------------------------------------
+// The receiver says which commit it runs, its branch and what that follows,
+// and - after Check for updates (UPDATE:check: a git fetch, nothing else
+// changes) - the new commits: {"update":{available, why, why_detail, busy,
+// restart_builds, branch, upstream, url, shallow, local, running, pending,
+// checked[, checked_ago_ms, remote, ahead, behind, commits, more], modified,
+// modified_total, blocked[, error, for][, note]}} in the hello and on every
+// change; an older receiver sends none. Update (UPDATE:apply:<hash>)
+// fast-forwards the checkout to exactly the commit listed - never a merge,
+// never a local change lost. The new code is built when the software starts
+// again: at once with Restart software where run.sh builds on a restart
+// (restart_builds), else at the next start of run.sh (the boot service: every
+// boot). Setup Settings → Update (updRender); the tab's count = new commits.
+// ============================================================================
+// why updates are not available (updater.cpp): s = the short line, tip = the ? tip
+const UPD_WHY = {
+  off: {s: 'Turned off on the receiver', tip: 'Switched off by <code>KRAKEN_NO_UPDATE=1</code> in the receiver\'s environment.'},
+  container: {s: 'In a Docker container', tip: 'The container runs an image built from the sources. To update it: on the host, in the krakensdr_suite folder, <code>git pull</code>, then <code>docker compose build</code> and <code>docker compose up -d</code>.'},
+  no_git: {s: 'git is not installed', tip: 'The receiver updates itself with git. Install it on the receiver (<code>sudo apt install git</code>), then restart the software.'},
+  not_checkout: {s: 'Not a git checkout', tip: 'The receiver doesn\'t run from a <code>git clone</code> of the suite (a copied folder or a package), so there is nothing to update it from. Install it with <code>git clone</code> to update from the page.'},
+  no_branch: {s: 'On no branch', tip: 'A single commit is checked out (a detached HEAD). In a terminal on the receiver, in the krakensdr_suite folder: <code>git switch main</code>.'},
+  no_upstream: {s: 'The branch follows no remote branch', tip: 'In a terminal on the receiver, in the krakensdr_suite folder: <code>git branch -u origin/main</code> (or the remote branch to follow).'},
+  pending: {s: 'Checking…', tip: 'The receiver is looking at its checkout.'},
+};
+let updState = null;                 // the last {"update":...}; null = none yet (an older receiver sends none)
+let updCheckedAt = 0;                // when the last check was, on this browser's clock
+let updAsked = 0, updAskedOp = '';   // this page's request (a refusal is shown on this page only)
+let updErr = null;                   // {op, text}: the last failure, until the next request
+function updVer(c) { return c && c.hash ? (c.count >= 0 ? 'r' + c.count + ' · ' : '') + c.hash : ''; }
+// a commit date (ISO 8601 from git) or a time of this browser: today = the time, else the date
+function updWhen(t, time) {
+  const d = t instanceof Date ? t : new Date(t);
+  if (isNaN(d)) return '';
+  const today = new Date().toDateString() === d.toDateString();
+  return today && time ? d.toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'})
+                       : d.toLocaleDateString([], {day: 'numeric', month: 'short', year: 'numeric'});
+}
+// Restart software builds the downloaded update first (run.sh says so through the receiver)
+function updBuildsOnRestart() { return !!(updState && updState.restart_builds && pwHas('restart')); }
+// a downloaded update waits for the build (the notice of a restart says so)
+function updPending() { return !!(updState && updState.available && updState.pending); }
+function updOnState(u) {
+  const wasBusy = updState && updState.busy;
+  updState = u;
+  if (u.checked && typeof u.checked_ago_ms === 'number') updCheckedAt = Date.now() - u.checked_ago_ms;
+  const mine = updAskedOp && Date.now() - updAsked < 15000;
+  if (u.busy) { updErr = null; updAsked = 0; }
+  else if (u.error && (mine || !String(u.error).startsWith('Refused:'))) { updErr = {op: u.for || updAskedOp, text: String(u.error)}; updAsked = 0; }
+  else if (wasBusy) updErr = null;   // a request ended well
+  updRender();
+}
+function updSend(cmd) {
+  if (!ws || ws.readyState !== 1) { updErr = {op: '', text: 'Not connected to the receiver'}; updRender(); return; }
+  updAsked = Date.now();
+  updAskedOp = cmd.split(':')[0];
+  send('UPDATE:' + cmd);
+}
+function updCheck() { updSend('check'); }
+function updApply() {
+  const u = updState;
+  if (!u || !u.remote) return;
+  const full = u.remote.full, n = u.behind;
+  uiThen(uiConfirm({title: 'Update', icon: 'download', ok: 'Update',
+    text: ['Download ', {b: updVer(u.remote)}, ' (' + n + ' new commit' + (n === 1 ? '' : 's') + ')? It is built and started at the next restart.']}),
+    () => updSend('apply:' + full));
+}
+// the downloaded update now: Restart software (run.sh builds it first) or a reboot
+function updRestart(action) {
+  uiThen(uiConfirm({title: action === 'reboot' ? 'Reboot' : 'Restart and build', icon: 'refresh', ok: action === 'reboot' ? 'Reboot' : 'Restart',
+    text: action === 'reboot' ? 'The computer restarts; run.sh builds the update when it starts the receiver, with its progress on this page.'
+                              : 'heimdall and this program stop, the update is built (its progress on this page), then they start again and the array recalibrates.'}),
+    () => pwSend(action));
+}
+function updRender() {
+  const n = $id('set-tab-upd-n'), el = $id('set-upd');
+  const u = updState;
+  const cnt = u && u.available && u.checked && !u.pending && u.behind > 0 ? String(u.behind) : '';
+  if (n && n.textContent !== cnt) { n.textContent = cnt; n.title = cnt ? cnt + ' new commit' + (cnt === '1' ? '' : 's') : ''; }
+  if (!el) return;
+  const card = (cls, state, lines) => '<div class="dig-codec upd-card ' + cls + '"><div class="h"><span class="i">' +
+    (cls === 'ok' ? icon('ok') : cls === 'warn' ? icon('warn') : cls === 'missing' ? icon('no') : icon('download')) +
+    '</span><b>Software update</b><span class="u">' + state + '</span></div>' + lines.join('') + '</div>';
+  const kv = (k, v, title) => '<div class="kv"' + (title ? ' title="' + escapeHtml(title) + '"' : '') + '><span>' + k + '</span><span>' + v + '</span></div>';
+  const wn = (text, tip, bad) => '<div class="wn' + (bad ? ' bad' : '') + '">' + icon(bad ? 'no' : 'warn', 't') + '<span>' + text + '</span>' + (tip ? helpTip(tip, true) : '') + '</div>';
+  const files = (list, total) => '<code>' + list.map(escapeHtml).join('</code><br><code>') + '</code>' +
+    (total > list.length ? '<br>… and ' + (total - list.length) + ' more' : '');
+  let h;
+  if (!u) {
+    h = !pwGot ? card('', 'Checking…', [])
+      : card('missing', 'Not on this receiver', ['<div class="how">This receiver\'s software is older than this page: it can\'t update from the page yet. ' +
+          'Once, in a terminal on the receiver, in the krakensdr_suite folder:<pre>git pull\n./run.sh</pre></div>']);
+  } else if (!u.available) {
+    const w = UPD_WHY[u.why] || {s: 'Not available', tip: escapeHtml(u.why_detail || u.why || '')};
+    h = card(u.why === 'pending' ? '' : 'missing', u.why === 'pending' ? 'Checking…' : 'Not available',
+             [u.why === 'pending' ? '' : '<div class="s">' + w.s + helpTip(w.tip, true) + '</div>']);
+  } else {
+    const L = u.local || {}, R = u.remote || null, busy = u.busy || '';
+    const behind = u.checked ? (u.behind || 0) : 0, ahead = u.checked ? (u.ahead || 0) : 0;
+    const blocked = Array.isArray(u.blocked) ? u.blocked : [], mod = Array.isArray(u.modified) ? u.modified : [];
+    const state = busy === 'check' ? 'Checking…' : busy === 'apply' ? 'Updating…' : u.pending ? 'Downloaded' :
+                  !u.checked ? 'Not checked' : behind ? behind + ' new' : 'Up to date';
+    const cls = u.pending || behind ? 'warn' : u.checked && !busy ? 'ok' : '';
+    const lines = ['<div class="upd-kv">'];
+    if (u.pending && u.running) lines.push(kv('Running', escapeHtml(u.running)), kv('Downloaded', escapeHtml(updVer(L)) + ' · ' + updWhen(L.date), L.subject));
+    else lines.push(kv('Installed', escapeHtml(updVer(L)) + (L.date ? ' · ' + updWhen(L.date) : ''), L.subject));
+    if (behind && R) lines.push(kv('Available', escapeHtml(updVer(R)) + ' · ' + updWhen(R.date), R.subject));
+    lines.push(kv('From', escapeHtml(u.upstream || ''), u.url ? u.url + ' (branch ' + (u.branch || '') + ')' : ''));
+    lines.push(kv('Checked', u.checked ? updWhen(new Date(updCheckedAt), true) : 'Not yet'));
+    lines.push('</div>');
+    // the buttons
+    const canApply = behind > 0 && !ahead && !blocked.length && !busy && !!R;
+    lines.push('<div class="row upd-b">' +
+      '<button type="button" class="btn sm' + (canApply || u.pending ? '' : ' primary') + '" onclick="updCheck()"' + (busy ? ' disabled' : '') +
+        ' title="Ask ' + escapeHtml(u.url || u.upstream || 'the repository') + ' what is new - nothing is downloaded into the software yet">' +
+        icon(busy === 'check' ? 'spin' : 'refresh', busy === 'check' ? 'spin' : '') + '<span>Check for updates</span></button>' +
+      (canApply || busy === 'apply' ? '<button type="button" class="btn sm primary" onclick="updApply()"' + (busy ? ' disabled' : '') +
+        ' title="Download ' + escapeHtml(updVer(R)) + ' into the receiver\'s software folder (a fast-forward: local changes are kept). It is built at the next restart">' +
+        icon(busy === 'apply' ? 'spin' : 'download', busy === 'apply' ? 'spin' : '') + '<span>Update</span></button>' : '') + '</div>');
+    // what holds an update back, what is kept
+    if (ahead) lines.push(wn(ahead + ' commit' + (ahead === 1 ? '' : 's') + ' of its own here: update in a terminal',
+      'This checkout has commits that are not on <code>' + escapeHtml(u.upstream || '') + '</code>, so it can\'t simply move forward to the new version. ' +
+      'In a terminal on the receiver, in the krakensdr_suite folder: <code>git pull</code> (it merges them), then restart the software.'));
+    if (blocked.length) lines.push(wn('Local changes would be overwritten: update in a terminal',
+      'The update changes files that were changed on the receiver, or adds files where untracked ones are:<br>' + files(blocked, blocked.length) +
+      '<br>Keep them with <code>git stash</code> or a commit, or undo them (<code>git status</code> shows them), in the krakensdr_suite folder - then check again.'));
+    else if (u.modified_total > 0) lines.push('<div class="s">Local changes to ' + u.modified_total + ' file' + (u.modified_total === 1 ? '' : 's') + ' are kept' +
+      helpTip('Files changed on the receiver (not committed). An update leaves them as they are:<br>' + files(mod, u.modified_total), true) + '</div>');
+    if (updErr) lines.push(wn(escapeHtml((updErr.op === 'apply' ? 'Not updated: ' : updErr.op === 'check' ? 'Not checked: ' : '') + updErr.text.replace(/^Refused: /, '')), '', true));
+    // downloaded: what builds it
+    if (u.pending && !busy) {
+      const builds = updBuildsOnRestart(), reboot = !builds && !serverWin && pwHas('reboot');
+      const how = builds ? 'Restart software builds it first: heimdall and this program stop, the new code is compiled (a few minutes, 10-30 on a Raspberry Pi 4) with its progress on this page, then the stack starts again and the array recalibrates. Not now: it is built at the next start anyway.'
+        : serverWin ? 'Build it with <code>build_windows.bat</code> in the krakensdr_suite folder, then start the receiver again.'
+        : 'run.sh builds it when it starts the receiver: at every boot with the boot service (<code>install-pi-service.sh</code>), or run <code>./run.sh</code> in the krakensdr_suite folder.';
+      lines.push('<div class="upd-pend">' + icon('ok', 't') + '<span>Built and started at the next ' + (builds ? 'restart' : serverWin ? 'build' : 'start') + '</span>' + helpTip(how, true) + '</div>');
+      if (builds || reboot) lines.push('<div class="row upd-b"><button type="button" class="btn sm primary" onclick="updRestart(\'' + (builds ? 'restart' : 'reboot') + '\')">' +
+        icon('refresh') + '<span>' + (builds ? 'Restart and build' : 'Reboot') + '</span></button></div>');
+    }
+    // the new commits
+    const cs = Array.isArray(u.commits) ? u.commits : [];
+    if (behind && cs.length) {
+      lines.push('<div class="sec">New</div><div class="upd-log">' + cs.map(c =>
+        '<div class="upd-c" title="' + escapeHtml(c.full || '') + '"><code>' + escapeHtml(c.hash || '') + '</code><span class="d">' + updWhen(c.date) +
+        '</span><span class="t">' + escapeHtml(c.subject || '') + '</span></div>').join('') +
+        (u.more > 0 ? '<div class="upd-c more">… and ' + u.more + ' more</div>' : '') + '</div>');
+    }
+    h = card(cls, state, lines);
+  }
+  if (el.dataset.html !== h) { el.dataset.html = h; el.innerHTML = h; }
+}
 
 // ============================================================================
 // HELP TOOLTIPS
