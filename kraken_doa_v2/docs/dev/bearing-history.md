@@ -2008,8 +2008,9 @@ you must use spans against it).
 - Left column (`.bh-side`; since round 3 the VFO select and Open are in the
   top line, the frame and the selection's row added - "The window's two
   modes" below): the VFO select; the span (10 min .. 90 days;
-  the mouse wheel over the histogram zooms around the pointer, a right /
-  middle button drag moves it in time), Earlier / Later (`chev-l` /
+  the mouse wheel over the histogram zooms around the pointer, a drag - the
+  left button with Select off and no Ctrl, the right, the middle - moves it
+  in time), Earlier / Later (`chev-l` /
   `chev-r` icon buttons), Now (follow the present: asked again every 5 s;
   lit while following); Scale (Span / Per row); **Replay** (below) and
   **Open** (`#bh-open`, the folder icon: a DoA log file, `lrOpenDialog`); the
@@ -2129,9 +2130,13 @@ you must use spans against it).
   DoA tag, the note's Live button: nothing pinned, live; leaving a plot: the
   pinned moment again, or live. With a
   moment pinned the pointer still shows the moment under it (the pinned one
-  is drawn dotted meanwhile). A left drag scrubs and its release pins (as
-  letting go of a playhead); on touch a finger drags and lifting it pins, a
-  tap pins.
+  is drawn dotted meanwhile). A left click pins (a tap on touch). (Until
+  2026-11-29 a left drag scrubbed and its release pinned, and a finger on
+  touch the same; now a left drag - one finger - moves the graph in time,
+  below: scrubbing by a drag is the replay's timeline bar's. Moving the
+  mouse through the graph still points at each moment - the earlier
+  decision, "running the mouse through the history graph scrubs the
+  timeline", was about moving, and stays.)
   - The live waterfall's frames are in the page: the frame under the
     pointer is shown in the same event (`bhWfScrub`).
   - The history asks the receiver (`BRG_HIST_AT`) for the row under the
@@ -2164,7 +2169,34 @@ you must use spans against it).
     `bhWfScrub`, `bhRpPin` from `bhHistPin` / the waterfall's release,
     `bhRpLeave` from `bhHoverEnd`): no `BRG_HIST_AT` then.
 - Dragging in time (the user: "let me scroll the history window up and down
-  using the right or middle mouse button"): a right or middle button drag on
+  using the right or middle mouse button"; 2026-11-29: "when select is not
+  used, make it so that the left mouse still moves the bearing history up
+  and down"): the gestures on the graph -
+
+  | Gesture on the graph | Select off, no Ctrl / Cmd | Select on, or Ctrl / Cmd held |
+  |---|---|---|
+  | move without a button | points at the moment | as off |
+  | left click (no movement beyond 3 px) | pins (a replay: the playhead goes there) | selects the row there (Select on: a tap on a timeframe removes it) |
+  | left drag | moves the graph in time (new; until 2026-11-29 it scrubbed) | makes a timeframe |
+  | right / middle drag | moves in time | moves in time |
+  | right click (no movement) | removes the timeframe under it (if there is one) | as off |
+  | wheel | zooms (Shift: in time) | as off |
+  | one finger (touch) | a drag moves in time, a tap pins | a drag selects, a tap removes / selects |
+  | two fingers | move in time | move in time |
+
+  A left press is a click until it moves 3 px at any point (the right
+  button's rule, `bhPress` -> `bhGrabStart`); the gesture stays what it
+  became (Ctrl pressed or let go in the middle changes nothing; a drag that
+  ends outside the graph ends there - the pointer is captured; a lost
+  capture / pointercancel ends it). While it moves nothing is pointed at
+  (`bhGrabStart` ends the pointing, as the right drag). The cursor: a grab
+  hand over the graph (`bhSelCursor`), grabbing while dragging, "copy" with
+  Select on or Ctrl held. Only time moves (the bearing axis is fixed). The
+  canvas is `touch-action:none`: a finger on it never scrolled the page, so
+  one finger moving the graph takes nothing from scrolling. What a user
+  loses: a left (or one-finger) drag no longer scrubs the moment along the
+  graph - pointing by moving the mouse, a click / tap, and the replay's
+  timeline bar (a drag there scrubs, unchanged) remain. A right or middle button drag on
   the history moves the span as if the plot were grabbed (up = earlier,
   down = later, by the distance dragged: 200 px of a 313 px plot of 10 min
   = 383 s); the histogram already in the page is drawn at its own times
@@ -2664,6 +2696,8 @@ you must use spans against it).
   | Leaving coherent mode with a replay (R14) | The replay stays the graph's, the live plot unsubscribed and says why, no hold shown; back: held again |
   | Close (R16) | The replay gone (its fetch aborted), off the map, the graph back on the recording at the recording's view of before (`bhUi` untouched by the replay's view), live |
   | Pointing at a replay's graph, in any mode, while statuses and VFO lists arrive; then leaving, or Esc (`t_scrubmode`, after the review) | The playhead held at the pointed place (playing paused) all the while; leaving or Esc: back where it was, playing on - a file or a span of the recording, coherent / wideband / independent / generic |
+  | To the end - the transport's >| (after next) or the End key (`t_toend`, 2026-11-29) | The playhead on the replay's last row (the timeline's end: a thinned replay's last kept row, after the pauses' shortening) by the seek the timeline's drag uses (`lrToEnd` -> `lrSeekAxis(lr.A1)`): the graph's playhead, the timeline's handle, the moment's text and the map at once; the heat map, the track, the power dots, the bearing lines of all of it (with a selection: every selected row). Playing: it stops there as at its own end (the play button says play). At the end already: nothing (no redraw). Live: the end of the span fetched, not now - the graph's Now (its own button in the side column) goes to the present. A replay loading: the transport belongs to the one shown; a new one comes with its own |
+  | A left drag on the graph, Select off and no Ctrl (`t_ldrag`, 2026-11-29) | The graph moves in time as with the right button (Live: following the present stops, Now brings it back; a replay: inside its span, the playhead stays); a left click still pins; Select on or Ctrl: a timeframe, no move |
   | A press on the graph (or the live plot), then a key (`t_keys2`) | The graph takes the focus: Space / k / arrows / Home / End are the replay's, never a button focused before |
   | A Replay refused while the window is closed or on Decoders (`t_fail`) | The rail's mark in the problem colours; the reason in the controls when the window opens |
   | A Replay refused with the window open, then Decoders (`t_f47`) | No red mark: the error was seen (also after a red mark once the window showed it) |
@@ -3482,6 +3516,24 @@ the "more than one transmitter?" reading of its item 5.
     Tested on the TEST receiver with and without a rescan between the damage
     and the reads: both opened days carry the note, the list says
     "partly damaged: 1 block(s)" without a Refresh.
+- **The replay's Power dots follow the selection** (the user, 2026-11-29: "If
+  we've selected only part of the bearing history / timeline, don't show those
+  unselected GPS power points on the map"): with timeframes selected - a
+  file's in File, the recording's in Live - the map's Power dots are drawn for
+  the rows inside them only, by the heat map's rule (`lrSelRowsIn` via
+  `lrPowSelK`, cached per selection and signal: nothing selected = every row;
+  something selected = exactly the rows inside, possibly none). The colour
+  scale stays the log's (the 5 - 95 % range of the signal's power, as the
+  Power tip says - "over this log's range"; the tip adds "with timeframes
+  selected, only the rows inside them"), so a dot keeps its colour when the
+  selection changes. Unchanged: the track (the route, whole - where the
+  selection lies on it stays readable), the bearing lines and the lobe (they
+  follow the playhead), the playhead's marker, Follow's framing. Nothing else
+  reads the dots (no hover or click on a dot; no count or min-max text of
+  them). The thinning (at most ~4,000 dots) counts the selected rows. Live with
+  a selection fetched as `spans=` (the view and the timeframes): dots only in
+  the timeframes, not in the rest of the view. Tested by counting the dots
+  `lrDraw` makes against the rows that should have one (`t_power.py`).
 - **One question of a kind per page and VFO** (round 4: a newer one REPLACES
   one still waiting, which gets no answer): the page never has two of a kind
   out - `BRG_HIST_Q` waits for its answer (`bhQFly`), `BRG_HIST_AT` too

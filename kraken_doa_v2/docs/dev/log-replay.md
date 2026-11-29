@@ -37,9 +37,19 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   drawings on a shown map). The timeline shows **times** (`lrTlTimes`: each
   stretch's start, then a step's local grid where a label fits, the date
   where the day changes; after a shortened pause the time the log goes on at).
+  **To the end** (the transport's >| after "next", the End key; 2026-11-29,
+  `lrToEnd`): the playhead on the last row, playing stopped there - the
+  heat map, the track and the dots of the whole replay (or of the whole
+  selection); pressed at the end it does nothing. In Live the end of the
+  span fetched; the graph's Now goes to the present.
   **Selected timeframes** (Ctrl / Cmd + drag on the graph or the timeline,
   Select on touch; a right click or a tap removes one; Clear) are the only
-  rows that feed the heat map - `lrHeat` gets `sel` - and, with a selection,
+  rows that feed the heat map - `lrHeat` gets `sel` - and the only rows with a
+  **Power** dot on the map (`lrPowSelK`, the same rule `lrSelRowsIn`: nothing
+  selected = every row; something selected = exactly the rows inside, none
+  when no row is; the dots keep the log's colour range, so a dot keeps its
+  colour when the selection changes; the track, the bearing lines, the lobe
+  and the playhead's marker stay as they are - the route stays whole) - and, with a selection,
   the rows that stand still are combined per 30 m place into one record (a
   fixed station's **combined bearing**, drawn on the map from the place,
   in the controls' heat line). The graph's **bearing frame** (relative, from
@@ -211,7 +221,8 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   km}, rebuilt field by field -, `lr` the log, `lrOpen`, `lrReady`;
   mapDrawNow -> `lrDraw` (after v2tLobeDraw: heat snapshot <= t, track -
   driven solid amber, to come dashed on a dark underlay, broken at pauses -,
-  power dots, bearing lines of the window, the estimate's 95 % ellipse +
+  power dots - the rows up to the playhead, with a selection only those
+  inside it -, bearing lines of the window, the estimate's 95 % ellipse +
   "Replay TX ±r95", the moment's lobe around the vehicle + its bearing to
   the map's edge) and `lrDrawTop` (the vehicle arrow, over the markers)).
   Timeline: pauses > `LR_GAP` 60 s take `LR_GAPC` 4 s (`lrAxisOf` /

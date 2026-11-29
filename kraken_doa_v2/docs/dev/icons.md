@@ -79,7 +79,7 @@ the pane tab and the "Pick on map" button is the same symbol).
 | `crosshair` | centre the map on something, a typed coordinate; drive mode's Follow |
 | `fit` | show everything (fit the map) |
 | `enter` | run the search |
-| `play` `pause` `stop` `next` `first` | start / play, pause / hold (also a trunk talkgroup hold), stop (also stop following a trunk call), skip / next, to the start |
+| `play` `pause` `stop` `next` `first` `last` | start / play, pause / hold (also a trunk talkgroup hold), stop (also stop following a trunk call), skip / next, to the start, to the end (the replay's transport, 2026-11-29: `first` mirrored) |
 | `star` | saved frequencies, save a frequency |
 | `tag` | Signal ID (a label tag: signals labelled with their type; 2026-11-20, *signal-classifier.md*) |
 | `eye` | viewshed / line of sight, show or hide (marks, a key) |

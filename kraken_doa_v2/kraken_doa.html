@@ -2885,6 +2885,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
 <symbol id="i-stop" viewBox="0 0 16 16"><rect x="3.4" y="3.4" width="9.2" height="9.2" rx="1.2" fill="currentColor"/></symbol>
 <symbol id="i-next" viewBox="0 0 16 16"><path d="M2.9 3l7.2 5-7.2 5z" fill="currentColor"/><path d="M12.6 3v10"/></symbol>
 <symbol id="i-first" viewBox="0 0 16 16"><path d="M13.1 3L5.9 8l7.2 5z" fill="currentColor"/><path d="M3.4 3v10"/></symbol>
+<symbol id="i-last" viewBox="0 0 16 16"><path d="M2.9 3l7.2 5-7.2 5z" fill="currentColor"/><path d="M12.6 3v10"/></symbol>
 <symbol id="i-tag" viewBox="0 0 16 16"><path d="M1.8 2.4a.6.6 0 0 1 .6-.6h4.9l6.9 6.9-5.5 5.5-6.9-6.9z"/><circle cx="5.1" cy="5.1" r="1.2"/></symbol>
 <symbol id="i-star" viewBox="0 0 16 16"><path d="M8 2L9.59 6.22L14.09 6.42L10.57 9.23L11.76 13.58L8 11.1L4.24 13.58L5.43 9.23L1.91 6.42L6.41 6.22z"/></symbol>
 <symbol id="i-eye" viewBox="0 0 16 16"><path d="M1.4 8S3.9 3.4 8 3.4 14.6 8 14.6 8 12.1 12.6 8 12.6 1.4 8 1.4 8z"/><circle cx="8" cy="8" r="2.1"/></symbol>
@@ -4357,7 +4358,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
             <div class="bh-top">
             <div class="bh-side">
               <div class="bh-row">
-                <select id="bh-span" onchange="bhSetSpan(+this.value)" aria-label="Span" title="Time the histogram shows (the mouse wheel over it zooms, a right or middle button drag moves it)"></select>
+                <select id="bh-span" onchange="bhSetSpan(+this.value)" aria-label="Span" title="Time the histogram shows (the mouse wheel over it zooms, a drag moves it)"></select>
                 <button class="btn sm" type="button" onclick="bhPan(-1)" aria-label="Earlier" title="Earlier (half the span)"><svg class="ic" aria-hidden="true"><use href="#i-chev-l"/></svg></button>
                 <button class="btn sm" type="button" onclick="bhPan(1)" aria-label="Later" title="Later (half the span)"><svg class="ic" aria-hidden="true"><use href="#i-chev-r"/></svg></button>
                 <button class="btn sm" type="button" id="bh-now" onclick="bhGoLive()" title="Follow the present (the histogram is asked again every 5 s)">Now</button>
@@ -4378,7 +4379,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
               <!-- R4: the selected timeframes (only they feed the heat map): Select (the way on touch), what is
                    selected, Clear -->
               <div class="bh-row bh-selrow">
-                <button type="button" class="btn sm" id="bh-selbtn" aria-pressed="false" onclick="bhSelModeSet(!bhSelMode)" title="Select timeframes for the heat map: with this on, a drag on the graph or on the replay's timeline selects one, a tap on one removes it. Without it: Ctrl + drag (Cmd on a Mac) selects, a right click on one removes it. Several can be selected; with any selected only their rows feed the heat map. A stop's bearing comes from the rows around the stop (the last metres of braking and the first of pulling away can count in it): select the standing stretch itself for the cleanest result"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg><span>Select</span></button>
+                <button type="button" class="btn sm" id="bh-selbtn" aria-pressed="false" onclick="bhSelModeSet(!bhSelMode)" title="Select timeframes for the heat map: with this on, a drag on the graph or on the replay's timeline selects one, a tap on one removes it. Without it a drag moves the graph in time, Ctrl + drag (Cmd on a Mac) selects, a right click on one removes it. Several can be selected; with any selected only their rows feed the heat map. A stop's bearing comes from the rows around the stop (the last metres of braking and the first of pulling away can count in it): select the standing stretch itself for the cleanest result"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg><span>Select</span></button>
                 <button type="button" class="btn sm" id="bh-selclr" onclick="bhSelClear()" title="Clear the selection: every row feeds the heat map again" hidden>Clear</button>
               </div>
               <!-- (the readout on a line of its own, whole: with a selection it is the thing to read - the review of d912143) -->
@@ -4390,7 +4391,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
               <canvas id="bh-wf" tabindex="-1" aria-label="Live bearing waterfall"></canvas>
             </div>
             <div class="bh-pane bh-pane-h">
-              <div class="bh-cap fx" id="bh-h-cap" title="Bearing (across) over time (down, newest at the top), weighted by the DoA confidence. Point: that moment; click: keep it; wheel: zoom; right or middle button drag: earlier / later"><span class="t">History</span></div>
+              <div class="bh-cap fx" id="bh-h-cap" title="Bearing (across) over time (down, newest at the top), weighted by the DoA confidence. Point: that moment; click: keep it; drag (any button): earlier / later; wheel: zoom. Select on, or Ctrl + drag: select timeframes"><span class="t">History</span></div>
               <canvas id="bh-hist" tabindex="-1" aria-label="Bearing history graph"></canvas>
             </div>
             </div>
@@ -37344,6 +37345,17 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     bhOnReplay();   // (the Bearings graph and the DoA display follow a history replay)
   }
   function lrSeekTime(t) { if (lr) lrSeekAxis(lrAxisOf(t)); }
+  // to the end (>|, the End key): the playhead on the replay's last row (the timeline's end: a thinned replay's last
+  // kept row, after the pauses' shortening), by the seek the timeline's drag uses - what builds up to the playhead
+  // (the heat map, the track, the power dots, the bearing lines) shows all of it; playing stops there as at its own
+  // end; at the end already, not playing: nothing (no redraw)
+  function lrToEnd() {
+    if (!lr || !lr.idx || !lr.idx.length) return;
+    if (lr.a >= lr.A1 && !lr.playing) return;
+    if (lr.playing) { lr.playing = false; cancelAnimationFrame(lrRaf); lrRaf = 0; }
+    lrSeekAxis(lr.A1);
+    lrRenderDyn(true);
+  }
   // step to the selected signal's previous / next row
   function lrStep(dir) {
     if (!lr || !lr.idx.length) return;
@@ -37429,6 +37441,18 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
 
   // --- on the map ---
   // power -> colour (blue, cyan, green, yellow, red: the heat map's ramp)
+  // the shown signal's rows (positions in lr.idx) inside the selection in force, or null when nothing is selected;
+  // made again only when the selection or the signal changes (a selection is a new array each change: bhSelPut)
+  function lrPowSelK() {
+    const S = lrSelEff();
+    if (!S.length) return null;
+    if (lr.powSelS !== S || lr.powSelIdx !== lr.idx) {
+      const T = lrSelRows();
+      lr.powSelK = lrSelRowsIn(S, T, T.length) || [];
+      lr.powSelS = S; lr.powSelIdx = lr.idx;
+    }
+    return lr.powSelK;
+  }
   function lrPowCol(v) {
     const i = Math.max(0, Math.min(255, Math.round(255 * (0.15 + 0.85 * v)))) * 4;
     return `rgb(${RDF_LUT[i]},${RDF_LUT[i + 1]},${RDF_LUT[i + 2]})`;
@@ -37497,12 +37521,17 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
       c.restore();
     }
     const kSig = lrBs(idx, t);
-    // signal power along the way (the rows so far)
+    // signal power along the way (the rows so far) - with timeframes selected, the rows inside them only (the heat
+    // map's rule: lrSelRowsIn - nothing selected = every row; something selected = exactly the rows inside, possibly
+    // none); the colours keep the log's range, so a dot keeps its colour when the selection changes
     if (lrUi.power && kSig >= 0) {
       c.save();
-      const step = Math.max(1, Math.floor((kSig + 1) / 4000));
-      for (let k = 0; k <= kSig; k += step) {
-        const i = idx[k];
+      const K = lrPowSelK();
+      let n = kSig + 1;
+      if (K) { let lo = 0, hi = K.length; while (lo < hi) { const m = (lo + hi) >> 1; if (K[m] <= kSig) lo = m + 1; else hi = m; } n = lo; }
+      const step = Math.max(1, Math.floor(n / 4000));
+      for (let j = 0; j < n; j += step) {
+        const k = K ? K[j] : j, i = idx[k];
         if (!Number.isFinite(o.lat[i]) || !Number.isFinite(o.pow[i])) continue;
         const [x, y] = lrScr(i);
         if (x < -5 || y < -5 || x > mapW + 5 || y > mapH + 5) continue;
@@ -37705,6 +37734,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
             <button type="button" class="map-btn" onclick="lrStep(-1)" title="The previous row of this signal (←)">${icon('chev-l')}</button>
             <button type="button" class="map-btn lr-play" id="lr-play" onclick="lrPlay()" title="Play / pause (Space)">${icon('play')}</button>
             <button type="button" class="map-btn" onclick="lrStep(1)" title="The next row of this signal (→)">${icon('chev-r')}</button>
+            <button type="button" class="map-btn lr-end" id="lr-end" onclick="lrToEnd()" aria-label="To the end" title="To the end (End): the replay's last row - the heat map, the track and the power dots of all of it (with timeframes selected: all of those). In Live: the end of what was fetched, not now - the graph's Now goes to the present">${icon('last')}</button>
             <select id="lr-speed" onchange="lrSet('speed', +this.value)" title="Playback speed (log time per second)">${LR_SPEEDS.map(s => `<option value="${s}">${s}×</option>`).join('')}</select>
             <span class="lr-time" id="lr-time"></span><span class="lr-dim lr-pos" id="lr-pos"></span>
             </span>
@@ -37715,7 +37745,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
             <button type="button" class="map-btn" id="lr-b-lobe" onclick="lrSet('lobe', !lrUi.lobe)" title="The DoA lobe of the row shown, around the vehicle (the logged spectrum, turned by the heading - linear, like the MUSIC DoA plot)">Lobe</button>
             <button type="button" class="map-btn" id="lr-b-heat" onclick="lrSet('heat', !lrUi.heat)" title="Where the transmitter probably is, as known at that moment: the live mobile DF's heat map and estimate (95 % ellipse), worked out from the log in this browser">Heat</button>
             <label class="lr-dim" title="Half-width of the heat map's grid - the grid moves with the vehicle (and keeps a confident estimate inside), as the DF panel's Range">±<input type="number" id="lr-range" min="1" max="50" step="1" style="width:40px" onkeydown="if(event.key==='Enter'){event.target.blur()}" onchange="lrSetRange(this.value)"> km</label>
-            <button type="button" class="map-btn" id="lr-b-power" onclick="lrSet('power', !lrUi.power)" title="The signal's power along the way: a dot per row, blue (weak) to red (strong) over this log's range">Power</button>
+            <button type="button" class="map-btn" id="lr-b-power" onclick="lrSet('power', !lrUi.power)" title="The signal's power along the way: a dot per row, blue (weak) to red (strong) over this log's range - with timeframes selected, only the rows inside them">Power</button>
             <button type="button" class="map-btn" id="lr-b-follow" onclick="lrSet('follow', !lrUi.follow)" title="Keep the vehicle in the middle of the map - the map moves with it (dragging the map turns this off)">Follow</button>
             </span>
          </div>
@@ -38309,7 +38339,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     else if (e.key === 'ArrowLeft') lrStep(-1);
     else if (e.key === 'ArrowRight') lrStep(1);
     else if (e.key === 'Home') lrSeekAxis(0);
-    else if (e.key === 'End') lrSeekAxis(lr.A1);
+    else if (e.key === 'End') lrToEnd();
     else return;
     e.preventDefault();
   }
@@ -40713,8 +40743,8 @@ function pbTick() { if (pbState && pbState.active) pbRender(); }
 // the pointer over them scrubs - the moment under it shows its lobe in the
 // VFO's DoA display and on the map (bhView, from where the station was then);
 // a click pins it; Esc, the tag or leaving the plot with nothing pinned: live
-// again. The right or middle button (two fingers on touch, Shift + wheel)
-// drags the history in time; the wheel zooms.
+// again. A drag (any button - the left with Select off and no Ctrl / Cmd -; one or
+// two fingers on touch; Shift + wheel) moves the history in time; the wheel zooms.
 // Receiver -> page:
 //  {"brg_hist":{on, mb, bytes, file, oldest, sandbox, err, now, vfos:[{vfo,
 //   track, mhz, first, last, live}]}} (when it changed / 5 s; the keys of the
@@ -41023,10 +41053,11 @@ function bhHelp() {
     'The magenta line (Peak line): the strongest bearing of each row.<br>' +
     '<b>Point</b> at either plot: that moment\'s lobe in the DoA display and on the map, from where the station was then. ' +
     '<b>Click</b>: keep that moment when the pointer leaves (Esc or Live: live again).<br>' +
-    '<b>Wheel</b>: zoom. <b>Right or middle button drag</b> (two fingers on touch, Shift + wheel): earlier / later.<br>' +
+    '<b>Drag</b> (any button; one or two fingers on touch; Shift + wheel): earlier / later. <b>Wheel</b>: zoom. ' +
+    '<b>Select</b> on, or <b>Ctrl + drag</b> (Cmd on a Mac): select timeframes for the heat map.<br>' +
     '<b>A replay</b> (Replay: the span the graph shows, from the recording; Open, or a log dropped here or on the map): the graph shows ' +
     'the replay\'s bearings instead - its signal, on its own timeline (long pauses shortened, marked with their length) - and is its timeline: ' +
-    'point, click or drag to go there; its controls are under the graph (keys there: Space, arrows, Home / End). Close returns to the recording. ' +
+    'point or click to go there (or drag along its timeline under the graph); its controls are under the graph (keys there: Space, arrows, Home / End). Close returns to the recording. ' +
     'The live plot stays live.', true);
 }
 
@@ -41247,7 +41278,7 @@ function bhSelModeSet(on) {
 function bhSelCursor() {
   const on = bhSelKey || bhSelMode;
   const h = $id('bh-hist'), t = $id('lr-tl');
-  if (h && !bhGrab) { const c = on && bhSelCan() ? 'copy' : ''; if (h.style.cursor !== c) h.style.cursor = c; }
+  if (h && !bhGrab) { const c = on && bhSelCan() ? 'copy' : 'grab'; if (h.style.cursor !== c) h.style.cursor = c; }
   if (t) { const c = on && lr ? 'copy' : ''; if (t.style.cursor !== c) t.style.cursor = c; }
 }
 // the side column's readout: how many timeframes, how long, how many of the signal's rows
@@ -41981,8 +42012,8 @@ function bhMomentLine(c, o, xa, xb, x0, mw, y, pinned) {
 }
 // The caption says what the graph shows: the recording (live, following the present or not) or
 // a replay - its signal, its span, thinned or not (amber, the replay icon)
-const BH_CAP_TIP = 'Bearing (across) over time (down, newest at the top), weighted by the DoA confidence. Point: that moment; click: keep it; wheel: zoom; right or middle button drag: earlier / later';
-const BH_CAP_TIP_RP = 'The replay\'s bearings (across) over its time (down, newest at the top; long pauses shortened, marked with their length), weighted by each row\'s confidence - made from the replay\'s rows here in the browser. Point, click or drag: the replay goes there; wheel: zoom; right or middle button drag: earlier / later. The replay\'s Close returns to the DoA recording';
+const BH_CAP_TIP = 'Bearing (across) over time (down, newest at the top), weighted by the DoA confidence. Point: that moment; click: keep it; drag (any button): earlier / later; wheel: zoom. Select on, or Ctrl + drag: select timeframes';
+const BH_CAP_TIP_RP = 'The replay\'s bearings (across) over its time (down, newest at the top; long pauses shortened, marked with their length), weighted by each row\'s confidence - made from the replay\'s rows here in the browser. Point or click: the replay goes there (a drag along the timeline under it too); drag on the graph (any button): earlier / later; wheel: zoom. The replay\'s Close returns to the DoA recording';
 function bhCap(html, rp) {
   const cap = $id('bh-h-cap');
   if (!cap) return;
@@ -42572,7 +42603,7 @@ function bhRenderSide() {
     now.classList.toggle('on', all);
     const t = (lr.gspan > 0 ? `All of the replay: ${real} of real time, first row to last` : 'All of the replay: its rows are all of one moment') + (nc ? ` (${nc === 1 ? 'one long pause' : nc + ' long pauses'} cut short, marked on the graph)` : '');
     if (tipText(now) !== t) now.title = t;
-    const ts = 'How much real time the graph shows (the mouse wheel over it zooms, a right or middle button drag moves it)' +
+    const ts = 'How much real time the graph shows (the mouse wheel over it zooms, a drag moves it)' +
                (nc ? `. All = ${real}: the replay's first row to its last, ${nc === 1 ? 'one long pause' : nc + ' long pauses'} cut short (marked)` : '');
     if (tipText(sp) !== ts) sp.title = ts;
   } else {
@@ -42584,7 +42615,7 @@ function bhRenderSide() {
     now.classList.toggle('on', !!bhUi.live);
     const t = 'Follow the present (the histogram is asked again every 5 s)';
     if (tipText(now) !== t) now.title = t;
-    const ts = 'Time the histogram shows (the mouse wheel over it zooms, a right or middle button drag moves it)';
+    const ts = 'Time the histogram shows (the mouse wheel over it zooms, a drag moves it)';
     if (tipText(sp) !== ts) sp.title = ts;
   }
   // (the VFO: the live plot's - and the graph's while it shows the recording, not a replay)
@@ -43147,11 +43178,13 @@ function bhMapDraw(c) {
 }
 
 // --- pointer events --------------------------------------------------------------
-// History: the pointer scrubs (a mouse by hovering; touch / pen / a held
-// left button by dragging); a left click or the end of a left drag pins the
-// moment there. The right or the middle button drags the span in time (as
-// grabbing the plot: up = earlier, down = later; at the present it follows it
-// again), as do two fingers on touch; no context menu, no middle-click
+// History: the pointer scrubs (a mouse by hovering); a left click (a tap) pins the
+// moment there. A drag - the left button (2026-11-29, the user: with Select off
+// and no Ctrl / Cmd; it was a scrub), the right or the middle button, one or two
+// fingers on touch - moves the span in time (as grabbing the plot: the row under
+// the pointer stays under it; at the present it follows it again; a press is a
+// click until it moves 3 px); with Select on or Ctrl / Cmd a left drag selects
+// (R4); scrubbing by a drag is the replay's timeline bar's. No context menu, no middle-click
 // autoscroll / paste. The wheel zooms around the pointer (a trackpad's
 // two-finger scroll too, in proportion), Shift + wheel moves in time.
 // (a replay shown: the same on its timeline - bhRv - kept inside the replay)
@@ -43177,13 +43210,12 @@ function bhGrabEnd() {
   if (!bhGrab) return;
   const rp = bhGrab.rp;
   bhGrab = null;
-  $id('bh-hist').style.cursor = '';
+  bhSelCursor();
   if (rp) { bhDrawSoon(); return; }
   if (!bhUi.live) bhUi.t1 = Math.round(bhUi.t1);
   bhSave();
   bhRenderSide();
   bhQuery(0);
-  $id('bh-hist').style.cursor = '';
 }
 function bhTouchY() { let s = 0; for (const y of bhTouches.values()) s += y; return s / Math.max(1, bhTouches.size); }
 function bhDown(e) {
@@ -43225,10 +43257,13 @@ function bhDown(e) {
   if (e.button !== 0 || bhGrab) return;
   const p = bhPos(e);
   if (!p.zone || p.zone === 'marg') return;
-  bhPress = {p, id: e.pointerId};
+  // (a left press - Select off, no Ctrl / Cmd - is a click until it moves 3 px: then a drag in time - bhMove)
+  bhPress = {p, id: e.pointerId, x: e.clientX, y: e.clientY};
   try { cv.setPointerCapture(e.pointerId); } catch (err) {}
   e.preventDefault();
-  bhHistScrub(p);
+  // (a mouse or pen: the moment there at once, as its hover; a finger: nothing at the touch-down - a tap pins at the
+  // lift, a drag moves the graph - a replay's playhead does not jump to where the finger landed)
+  if (e.pointerType !== 'touch') bhHistScrub(p);
 }
 function bhMove(e) {
   if (e.pointerType === 'touch' && bhTouches.has(e.pointerId)) bhTouches.set(e.pointerId, e.clientY);
@@ -43241,7 +43276,17 @@ function bhMove(e) {
   }
   if (bhSelR && bhSelR.src === 'g' && e.pointerId === bhSelR.id && (Math.abs(e.clientX - bhSelR.x) >= 3 || Math.abs(e.clientY - bhSelR.y) >= 3)) bhSelR.moved = true;
   if (e.pointerType === 'mouse' && !e.buttons && (e.ctrlKey || e.metaKey) !== bhSelKey) { bhSelKey = e.ctrlKey || e.metaKey; bhSelCursor(); }
-  if (bhGrab) { bhGrabMove(bhGrab.id === undefined ? bhTouchY() : e.clientY); return; }
+  // a left press (one finger) that moves 3 px is a drag: the graph in time, as the right button's (the gesture stays
+  // what it became - Ctrl pressed meanwhile changes nothing); one that does not stays a click (bhUp pins)
+  if (bhPress && e.pointerId === bhPress.id && !bhGrab && (Math.abs(e.clientX - bhPress.x) >= 3 || Math.abs(e.clientY - bhPress.y) >= 3)) {
+    const y0 = bhPress.y;
+    bhPress = null;
+    bhGrabStart(y0);
+    bhGrab.id = e.pointerId;
+    bhGrabMove(e.clientY);
+    return;
+  }
+  if (bhGrab) { if (bhGrab.id === undefined || e.pointerId === bhGrab.id) bhGrabMove(bhGrab.id === undefined ? bhTouchY() : e.clientY); return; }
   if (bhPress ? e.pointerId !== bhPress.id : (e.pointerType === 'touch' || e.buttons)) return;
   bhHistScrub(bhPos(e));
 }
@@ -43391,6 +43436,7 @@ function bhWfUp(e) {
   h.addEventListener('pointercancel', bhCancel);
   h.addEventListener('pointerleave', () => { if (!bhPress && !bhGrab) bhHoverEnd(); });
   h.addEventListener('wheel', bhWheel, {passive: false});
+  bhSelCursor();   // (the graph's cursor: a grab hand - a drag moves it in time)
   h.addEventListener('pointermove', bhRpCutTip);
   h.addEventListener('pointerdown', bhRpCutTip);   // (a finger: press and hold shows it)
   // the replay's keys on the graph (the review's finding 3: a press on the graph took no focus -
