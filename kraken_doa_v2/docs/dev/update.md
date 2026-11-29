@@ -62,8 +62,10 @@ Files: `src/updater.cpp`, `include/updater.hpp`, the dispatcher hook in
   untracked files at paths it adds). The page then has no Update button and
   says how to resolve it in a terminal. Other local changes are listed as
   kept, and are (tested).
-- Commits of its own (`ahead` > 0): no Update button, "update in a terminal
-  (git pull)" - a merge needs a human.
+- Commits of its own (`ahead` > 0) with something new upstream: no Update
+  button, "update in a terminal (git pull)" - a merge needs a human. With
+  nothing new there is nothing they hold back: "Up to date", no warning
+  (fixed 2026-11-29 - it warned whenever `ahead` > 0).
 - Local changes are found with `git --no-optional-locks diff --name-only -z
   HEAD` as the version indicator does (`docs/dev/version.md`: the clean
   filter, no index writes).

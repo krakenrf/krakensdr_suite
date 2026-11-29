@@ -37830,7 +37830,7 @@ function updRender() {
         ' title="Download ' + escapeHtml(updVer(R)) + ' into the receiver\'s software folder (a fast-forward: local changes are kept). It is built at the next restart">' +
         icon(busy === 'apply' ? 'spin' : 'download', busy === 'apply' ? 'spin' : '') + '<span>Update</span></button>' : '') + '</div>');
     // what holds an update back, what is kept
-    if (ahead) lines.push(wn(ahead + ' commit' + (ahead === 1 ? '' : 's') + ' of its own here: update in a terminal',
+    if (ahead && behind) lines.push(wn(ahead + ' commit' + (ahead === 1 ? '' : 's') + ' of its own here: update in a terminal',
       'This checkout has commits that are not on <code>' + escapeHtml(u.upstream || '') + '</code>, so it can\'t simply move forward to the new version. ' +
       'In a terminal on the receiver, in the krakensdr_suite folder: <code>git pull</code> (it merges them), then restart the software.'));
     if (blocked.length) lines.push(wn('Local changes would be overwritten: update in a terminal',
