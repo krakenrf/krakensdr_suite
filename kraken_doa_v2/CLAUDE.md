@@ -49,7 +49,7 @@ make -C plugins PLUGIN=<id>    # one plugin (a plugin that fails to compile only
   `saved_freqs`, `sf_scanner` / `sf_scan_plan`, `continuous_scanner`,
   `scanner_manager`, `recorder*` / `sigmf` / `playback`, `voice2text`,
   `decoder_log`, `incidents` / `geo_*`, `rdf_engine` / `rdf_mapper`,
-  `talker_doa`, `vfo_level`, `array_cal`, `station_info`, `ai_*`,
+  `talker_doa`, `vfo_level`, `array_cal`, `station_info` (also the station identity: the colour, the push to heimdall), `ai_*`,
   `sweep` (sweep mode's engine), `updater` (Setup Settings → Update: git fetch / fast-forward),
   `sigclass_service` (Signal ID's runtime; the classifier core is
   `src/sigclass/` + `include/sigclass/sigclass.hpp`).
@@ -213,7 +213,8 @@ the job's scratch directory (not committed). The established setup:
 | Topic | File |
 |---|---|
 | Build, data flow, threads, components | `overview.md` |
-| Config constants, MUSIC DoA, UCA element ordering | `configuration.md` |
+| Config constants, MUSIC DoA, UCA element ordering; the station identity's settings (`station_id`, `station_color`) and their push to heimdall | `configuration.md` |
+| Station identity: which receiver a tab is (tab title + favicon, the top bar's badge, the colour band, `STATION_COLOR:`, `set_station_identity` to heimdall) - the contract shared with heimdall's page | `../docs/dev/station-identity.md` (repo root); the page's side in `sidebar.md` |
 | Arbitrary VFO bandwidth, the decimator (plans, block FIRs, shared pass, measurements) | `vfo-bandwidth.md` |
 | Operating modes, VFO cards, VFO tuning step, spectrum zoom, independent panes | `operating-modes.md` |
 | Sweep mode (the fourth operating mode: the tuners step through a range, one wide spectrum + waterfall; the wire contract with heimdall and the page, the engine, FFT message types 10 and 11 - the full-resolution sets, deflated for a page that asks; the gain by region and its lane under the spectrum; its levels over the noise or on one scale, `SWEEP_LEVELS`) | `sweep-mode.md` |

@@ -14,6 +14,7 @@
 #include "../core/settings.hpp"
 #include "../core/forward_comp.hpp"
 #include "../core/version_info.hpp"
+#include "../core/station_identity.hpp"
 #include "App.h"  // uWebSockets main header
 #ifdef _WIN32
 #include "../net/tcp_common.hpp"  // listen_error_detail
@@ -151,7 +152,10 @@ static std::string build_state_message() {
         // channels whose lag calibration finds no correlation peak (8092 status: same field)
         + ",\"lag_no_peak\":" + lag_no_peak_json()
         // the suite's version (core/version_info.hpp): the page's footer line
-        + ",\"version\":" + appver::json();
+        + ",\"version\":" + appver::json()
+        // the station's identity (8092 status: same object): the tab title,
+        // favicon, badge and band (docs/dev/station-identity.md)
+        + ",\"station\":" + station::json();
     {
         // Last calibration check (periodic or Check Calibration)
         static const char* const results[] = {"none", "ok", "drifted", "no_verdict"};
@@ -663,9 +667,14 @@ void web_server_main(CorrelationResult& correlation_result, FFTProcessingControl
                         static_cast<uWS::App*>(global_app)->publish("broadcast", message, uWS::BINARY, false);
                         // Re-broadcast the periodic-recal state (settings + drift-fail
                         // counters) about once a second so the UI counters update live.
+                        // ...and at once when the station identity changed
+                        // (set_station_identity), so the tab follows within 50 ms
                         static int state_tick = 0;
-                        if (++state_tick >= 20) {
+                        static uint32_t station_gen = station::generation();
+                        const uint32_t gen = station::generation();
+                        if (++state_tick >= 20 || gen != station_gen) {
                             state_tick = 0;
+                            station_gen = gen;
                             static_cast<uWS::App*>(global_app)->publish("broadcast", build_state_message(), uWS::TEXT, false);
                         }
                     } catch (const std::exception& e) {

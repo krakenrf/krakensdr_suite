@@ -226,7 +226,9 @@ the end of `kraken_doa_v2/CLAUDE.md`). Decoders also have
   `update.md` (Setup Settings → Update: git fetch + fast-forward; a Restart
   from the page builds a changed tree first),
   `bias-tees.md` (the antenna bias tees from the top bar; heimdall's
-  `set_antenna_bias_tees`)
+  `set_antenna_bias_tees`), `docs/dev/station-identity.md` (both apps: tab
+  title, favicon, top-bar badge and a colour per station - `STATION_COLOR:`,
+  heimdall's `set_station_identity`)
 
 ## Rules
 
@@ -254,7 +256,9 @@ the end of `kraken_doa_v2/CLAUDE.md`). Decoders also have
   `external/pffft/`. Also keep equal: `UWS_COMMIT` in both Makefiles and the
   Dockerfile; the `WB_*` constants in both config files;
   `src/rdf_engine.cpp` and its JavaScript port in kraken_doa.html (check with
-  `kraken_doa_v2/tools/replay_validate.mjs --cpp`).
+  `kraken_doa_v2/tools/replay_validate.mjs --cpp`); the station identity
+  block (`scripts/station-identity.js`) in both pages and the swatch ids in
+  both apps' C++ (`node scripts/check-station-identity.js`).
 
 ### Numerics
 - Never build with `-Ofast` or `-ffinite-math-only`: they turn

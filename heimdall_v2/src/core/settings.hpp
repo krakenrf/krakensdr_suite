@@ -25,6 +25,10 @@
 //                              dwell and settle only when not the default,
 //                              so a new default applies; run is not saved -
 //                              entering the mode runs)
+//   - station_callsign / station_color : the station identity kraken_doa
+//                              sends (set_station_identity; the callsign as a
+//                              JSON string literal, "" / none = never set;
+//                              core/station_identity.hpp)
 //
 // load() is called once at startup (before calibration begins) and applies the
 // saved values to the global state; save() is called whenever a persisted

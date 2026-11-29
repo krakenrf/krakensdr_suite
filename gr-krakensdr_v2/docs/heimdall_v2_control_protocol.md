@@ -13,14 +13,14 @@ Source of truth: `/home/krakenrf/krakensdr_v2/heimdall_v2/src/net/tcp_control_se
 - Multiple commands coalesced into one TCP segment are each processed.
 - A command split across `recv()` calls is reassembled.
 - Garbage before a `{` is dropped up to the next `\n`. An unterminated object > 65536 bytes clears the buffer.
-- **Command matching is substring-based** (`json_str.find("\"set_frequency\"")` etc.) — the server never parses a `"command"` key properly. Convention: `{"command":"set_frequency","frequency":100000000}`. Any JSON containing the quoted command name works; **only the first matching command name in the object is handled** (matching order = code order below).
+- **Command matching is substring-based** (`json_str.find("\"set_frequency\"")` etc.) — the server never parses a `"command"` key properly. Convention: `{"command":"set_frequency","frequency":100000000}`. Any JSON containing the quoted command name works; **only the first matching command name in the object is handled** (matching order = code order below). The one exception is `set_station_identity` (§2.19): checked before everything else and parsed as a real JSON object, because its callsign is free text that may be a command word.
 
 **Server → client**: two interleaved kinds of messages on the same socket, each a single-line JSON object terminated by `"\n"`:
 1. **Command responses** — sent immediately after each processed command, `response + "\n"`. Always contain `"status":"success"` or `"status":"error"` (+ `"message"` on error). Parse exception → `{"status":"error","message":"<what>"}\n`.
 2. **Unsolicited status broadcasts** — from the `tcp_status_broadcaster` thread (`src/main.cpp:74–84`): `broadcast_status()` every **500 ms (2 Hz)**, terminated `"}\n"`. Skipped entirely while no clients are connected. A client must therefore read line-by-line and distinguish: broadcasts have a top-level `"settings"` key and no `"status"` key; responses have `"status"`.
 
 Unknown command → `{"status":"error","message":"Unknown command"}`.
-`{"command":"get_status"}` returns the broadcast's object (section 3) with `"status":"success"` added (`build_status_json(true)`; answered also during an element-count reconfiguration, which refuses every other command). The 2 Hz broadcast is the main status mechanism.
+`{"command":"get_status"}` returns the broadcast's object (section 3) with `"status":"success"` added (`build_status_json(true)`; answered also during an element-count reconfiguration, which refuses every other command except `set_station_identity`). The 2 Hz broadcast is the main status mechanism.
 
 ---
 
@@ -321,6 +321,50 @@ contract"); heimdall's design: `heimdall_v2/docs/dev/operating-modes.md`,
   `first_valid_ms`, `dwell_ms`, `round_ms`, `valid_per_hop`, ...).
   `operating_mode` is `"sweep"` and `tuner_frequencies` lists every tuner.
 
+### 2.19 `set_station_identity` (added 2026-11-28, checked FIRST - before `get_status` and `restart`)
+```json
+{"command":"set_station_identity","callsign":"VK2ABC","color":"red"}
+```
+The station's identity, owned by kraken_doa (Station Information: the
+callsign `STATION_ID:` and the colour `STATION_COLOR:`) and sent here so
+heimdall's page shows the same tab title, favicon, badge and band
+(`docs/dev/station-identity.md` at the repository root - the contract).
+kraken_doa sends it once its control link is up, on every reconnect and on
+every change; heimdall keeps it in memory and in `heimdall_settings.conf`
+(`station_callsign`, `station_color`), so its page shows it while kraken_doa
+is not running.
+- **Dispatch**: this one command is parsed as a real JSON object and
+  checked before every other command, because the others are matched by
+  substring and a callsign that is a command word (`"restart"`,
+  `"get_status"`, `"set_frequency"`) would otherwise run that command. Only
+  an object whose top-level `"command"` is `set_station_identity` (written
+  without escapes - the check starts from the plain text) is this command;
+  one that names it but is not well-formed JSON is answered
+  `{"status":"error","message":"set_station_identity: malformed JSON"}` and
+  never reaches the other matchers. Senders should still escape the
+  callsign's first character when it is ASCII (`"restart"`; kraken_doa
+  does), so an older heimdall without this command can't mistake it either.
+  Answered during an element-count reconfiguration too (it touches no
+  device).
+- `callsign`: a JSON string - every escape of the JSON grammar (`\" \\ \/
+  \b \f \n \r \t \uXXXX`, a surrogate pair = one character; a lone
+  surrogate becomes U+FFFD), raw UTF-8 (an invalid byte becomes U+FFFD).
+  Control characters (C0, DEL, C1 U+0080-U+009F) are removed, then the text
+  is cut to 64 bytes of UTF-8 at a character boundary (never inside one). No
+  trimming. Missing or `null` = `""` (the page then shows the host name);
+  any other non-string, or an unknown escape (`\x`, a bad `\u`), is refused
+  with an error and nothing changes.
+- `color`: one of `none red orange yellow lime green teal sky blue purple
+  magenta hazard candy checker dots bars grid` (exact, lower case). Missing,
+  unknown or not a string = `none` - not an error (a newer kraken_doa may know
+  more ids).
+- Reply: `{"status":"success","station":{"callsign":"...","color":"..."}}` -
+  what was stored. Saved to the settings file only when it changed.
+- Status: always `"station":{"callsign":"...","color":"..."}` (the callsign
+  JSON-escaped: `"`, `\`, control characters, U+2028 / U+2029); the web
+  STATE message carries the same object, and is re-sent at once when it
+  changes. Never set = `{"callsign":"","color":"none"}`.
+
 ## 3. The 2 Hz status broadcast (exact schema, `broadcast_status()` lines 53–147)
 
 One line per broadcast, terminated `"}\n"`:
@@ -376,6 +420,10 @@ One line per broadcast, terminated `"}\n"`:
     "text": "r294 · 63a4917",
     "count": 294, "hash": "63a4917", "date": "2026-11-16T00:23:16+13:00",
     "branch": "main", "modified": false, "source": "git"
+  },
+  "station": {                       // the station identity (§2.19, added 2026-11-28)
+    "callsign": "VK2ABC",            //   "" = never set
+    "color": "red"                   //   a swatch id or "none"
   }
 }
 ```
