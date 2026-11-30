@@ -5467,6 +5467,38 @@ function decBwMhz(d) { return decBwHz(d) / 1e6; }
 function vfoSide(d) { return d && d.demod_mode === 'USB' ? 1 : d && d.demod_mode === 'LSB' ? -1 : 0; }
 // [lo, hi]: MHz from the VFO's frequency that its bar covers
 function vfoSpanMhz(d) { const hb = decBwMhz(d) / 2, sd = vfoSide(d); return [sd > 0 ? 0 : -hb, sd < 0 ? 0 : hb]; }
+// The sideband at a glance: on a USB / LSB bar's dial edge a line with
+// backstops at its top and bottom pointing into the pass band - "[" amber
+// for USB, "]" violet for LSB (--warn-t / --spec-t; a dark outline keeps it
+// apart from the bar's own colour) - and "USB" / "LSB" just outside the bar
+// beside the line (left of it for USB, right for LSB: clear of the bar's own
+// label, also on a bar narrower than the text)
+const SB_COLOR = {1: '#f4c170', '-1': '#c7aff5'};
+function sbName(side) { return side > 0 ? 'USB' : side < 0 ? 'LSB' : ''; }
+function drawSidebandMark(ctx, x, y0, y1, side) {
+  if (!side) return;
+  const t = 7 * side, a = y0 + 1.5, b = y1 - 1.5;
+  const path = () => { ctx.beginPath(); ctx.moveTo(x + t, a); ctx.lineTo(x, a); ctx.lineTo(x, b); ctx.lineTo(x + t, b); };
+  ctx.save();
+  ctx.setLineDash([]);
+  ctx.lineJoin = 'miter';
+  ctx.strokeStyle = '#05080c';   // --s0
+  ctx.lineWidth = 5;
+  path(); ctx.stroke();
+  ctx.strokeStyle = SB_COLOR[side];
+  ctx.lineWidth = 3;
+  path(); ctx.stroke();
+  ctx.restore();
+}
+// "USB" / "LSB" in its colour outside the bar beside the dial line at x (the current font)
+function drawSidebandLabel(ctx, x, y, side) {
+  if (!side) return;
+  ctx.save();
+  ctx.fillStyle = SB_COLOR[side];
+  ctx.textAlign = side > 0 ? 'right' : 'left';
+  ctx.fillText(sbName(side), x - 5 * side, y);
+  ctx.restore();
+}
 // the BW index nearest a width (older receivers, SET_DECIMATOR_BW)
 function bwIndexNearest(hz) {
   let bi = 0;
@@ -6186,8 +6218,9 @@ class WaterfallDisplay {
         }
 
         ctx.fillStyle = color + 'aa';
-        ctx.fillRect((box.xl ?? box.x) - 2, h/2 - 12, 4, 24);
-        ctx.fillRect((box.xr ?? box.x + box.w) - 2, h/2 - 12, 4, 24);
+        if (!(box.side > 0)) ctx.fillRect((box.xl ?? box.x) - 2, h/2 - 12, 4, 24);
+        if (!(box.side < 0)) ctx.fillRect((box.xr ?? box.x + box.w) - 2, h/2 - 12, 4, 24);
+        if (box.side && box.dialX >= 0 && box.dialX <= w) drawSidebandMark(ctx, box.dialX, 0, h, box.side);
       });
       this.drawLockedLines(decimatorInfo, centerFreq);
       return;
@@ -6262,7 +6295,8 @@ class WaterfallDisplay {
         handleColor: handleColor,
         color: color,
         offset_hz: dec.freq_offset_hz,
-        bandwidth_hz: decBwHz(dec)
+        bandwidth_hz: decBwHz(dec),
+        side, dialX: pxCenter
       });
 
       // Draw translucent box
@@ -6299,6 +6333,10 @@ class WaterfallDisplay {
       ctx.fillStyle = color;
       ctx.font = '11px monospace';
       ctx.fillText(`D${dec.id}`, bx + 3, 12);
+      if (side && pxCenter >= pl && pxCenter <= pr) {
+        drawSidebandMark(ctx, pxCenter, 0, h, side);
+        drawSidebandLabel(ctx, pxCenter, 12, side);
+      }
     });
 
     // Hover effects
@@ -8699,15 +8737,19 @@ function drawBox() {
         ctx.strokeRect(box.handleMiddle.x, box.handleMiddle.y, box.handleMiddle.w, box.handleMiddle.h);
       }
 
-      // Draw edge handles
+      // Draw edge handles (USB / LSB: the outer one)
       ctx.fillStyle = color;
-      ctx.fillRect((box.xl ?? box.x)-2, h/2-15, 4, 30);
-      ctx.fillRect((box.xr ?? box.x+box.w)-2, h/2-15, 4, 30);
+      if (!(box.side > 0)) ctx.fillRect((box.xl ?? box.x)-2, h/2-15, 4, 30);
+      if (!(box.side < 0)) ctx.fillRect((box.xr ?? box.x+box.w)-2, h/2-15, 4, 30);
 
       // Draw label
       ctx.fillStyle = color;
       ctx.font = '12px monospace';
       ctx.fillText(`D${box.id}`, box.x + 5, 14);
+      if (box.side && box.dialX >= 0 && box.dialX <= w) {
+        drawSidebandMark(ctx, box.dialX, 0, h, box.side);
+        drawSidebandLabel(ctx, box.dialX, 14, box.side);
+      }
     });
     decimatorInfo.forEach(dec => {
       if (vfoLocked(dec)) drawLockedVfoLine(ctx, u.valToPos(center + dec.freq_offset_hz / 1e6, 'x'), h, dec);
@@ -8781,7 +8823,8 @@ function drawBox() {
       handleColor: handleColor,
       color: color,
       offset_hz: dec.freq_offset_hz,
-      bandwidth_hz: decBwHz(dec)
+      bandwidth_hz: decBwHz(dec),
+      side, dialX: u.valToPos(selCenter, 'x')
     });
 
     // Draw box
@@ -8808,6 +8851,12 @@ function drawBox() {
     ctx.fillStyle = color;
     ctx.font = '12px monospace';
     ctx.fillText(`D${dec.id}`, bx + 5, 14);
+    // USB / LSB: the line with its backstops on the dial edge, the name beside it
+    const dialX = u.valToPos(selCenter, 'x');
+    if (side && dialX >= 0 && dialX <= w) {
+      drawSidebandMark(ctx, dialX, 0, h, side);
+      drawSidebandLabel(ctx, dialX, 14, side);
+    }
   });
 
   // Hover effects
@@ -13696,6 +13745,7 @@ function paneDrawOverlay(p) {
     ctx.font = '12px monospace';
     ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
     ctx.fillText('D' + d.id, x0 + 5 + (clipL ? PANE_CLIP_EDGE_PX : 0), 14);
+    { const xd = paneX(p, cm); if (side && xd >= L && xd <= R) { drawSidebandMark(ctx, xd, 0, H, side); drawSidebandLabel(ctx, xd, 14, side); } }
     p.bars.push({id: d.id, x0, x1, xl, xr, handles, offset_hz: d.freq_offset_hz || 0, bw, clipL, clipR,
                  noL: side > 0, noR: side < 0});   // USB / LSB: no width handle on the dial side
     // FFT squelch: dashed yellow line at the level inside the bar, on the

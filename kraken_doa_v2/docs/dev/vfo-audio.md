@@ -123,6 +123,19 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   waterfall's box, an outer-edge drag of 20 px moving the edge 20 px, a
   dial-side press tuning - 7 / 7; the panes not run (no independent mode
   in the fake heimdall used)
+- Sideband marks (2026-11-30, the user's request "a line with a different
+  colored backstop ... so we can instantly tell if its LSB or USB"): on the
+  dial edge of a USB / LSB bar a 3 px line with 7 px backstops at its top
+  and bottom pointing into the pass band - "[" in --warn-t #f4c170 for USB,
+  "]" in --spec-t #c7aff5 for LSB, over a 5 px --s0 outline (the VFO colours
+  include orange, gold and purple) - and the name in that colour just
+  OUTSIDE the bar beside the line (after "D0" it ran across an LSB bar's own
+  line on a narrow bar). `drawSidebandMark` / `drawSidebandLabel` /
+  `SB_COLOR` in the globals block; the spectrum's and the waterfall's boxes
+  carry `side` / `dialX`, so their pan redraws (saved boxes) mark them too
+  and leave out the dial-side edge handle. Test (scratch e2e/t_mark.py): the
+  pixel on the dial edge is the sideband's colour (USB / LSB), not on NBFM,
+  no page errors - 4 / 4, screenshots checked
 - LATENCY CONTROL (2026-10-23, the user's report: "when CPU usage is high
   the audio starts to lag ... and never recovers" - heard late against the
   spectrum for good). Three buffers only ever grew: (1) each channel's
