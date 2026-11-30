@@ -92,6 +92,20 @@ network access checks, git secret guards.
   anything runs (it used to be ignored). The page shows the command when the
   receiver reports `not_permitted`.
 
+- Restart software from the page builds a changed tree first (2026-11-28,
+  `kraken_doa_v2/docs/dev/update.md`, for Setup Settings → Update): with
+  autobuild on (`REBUILD_ON_RESTART`, off with `NO_AUTOBUILD=1`) both apps
+  get `KRAKEN_RESTART_BUILDS=1`, and on exit 75 the supervisors run
+  `autobuild.sh check`. Up to date: the 1 s restart as before. Not:
+  `rebuild_restart` - heimdall's pane waits (<= 60 s, then restarts
+  without a build); the client pane waits for heimdall's shutdown, then
+  opens a `build` window (`__build_pane` with `REPLACE_WINDOW`), which
+  closes the old stack window, builds with the progress page and opens a
+  new stack window - the session keeps a window throughout, so the boot
+  service stays up. Headless: the restart loop builds first. `pane_env`
+  passes the settings (and always `TMUX_SESSION`) to every pane run.sh
+  opens.
+
 ## Automatic build (run.sh + scripts/autobuild.sh)
 
 `./run.sh` builds heimdall and / or kraken_doa itself when they are not

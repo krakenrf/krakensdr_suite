@@ -8,6 +8,8 @@
 #include "../dsp/compensation.hpp"
 #include "../core/config.hpp"
 #include "../core/version_info.hpp"
+#include "../core/station_identity.hpp"
+#include "../core/settings.hpp"
 #include <iostream>
 #include <sstream>
 #include <algorithm>
@@ -138,7 +140,10 @@ std::string superseding_key(const std::string& cmd) {
     };
     // dB -> tenths as set_gain / set_independent_tuner convert it; -1 = auto
     auto gain_ok = [](double db) { return db < 0 || (db <= 1000.0 && std::lround(db * 10.0) <= 500); };
-    static const char* const order[] = {"get_status", "set_operating_mode", "set_independent_tuner",
+    // set_station_identity first: process_command dispatches it before
+    // everything else (its callsign may be a command word), and it is never
+    // skipped (rare and cheap)
+    static const char* const order[] = {"set_station_identity", "get_status", "set_operating_mode", "set_independent_tuner",
         "set_num_elements", "set_frequency", "set_mixer_side", "set_array", "set_if_vga",
         "set_lo_current", "set_stability_delay", "set_gain"};
     for (const char* k : order) {
@@ -371,6 +376,13 @@ std::string TcpControlServer::build_status_json(bool as_reply) {
                 << ",\"antenna_bias_tee_reserved\":" << antenna_bias_tee_reserved_mask();
     // a client's scan holds the calibration (hold_calibration)
     status_json << ",\"calibration_hold\":" << (calibration_held() ? "true" : "false");
+    // the per-bin EQ (on by default): switched on, and its taps applied to the
+    // stream now (false while it is measured, outside coherent mode, and when
+    // a calibration was refused it)
+    status_json << ",\"per_bin_eq\":" << (per_bin_cal.enabled.load(std::memory_order_relaxed) ? "true" : "false")
+                << ",\"per_bin_eq_applied\":"
+                << (per_bin_cal.enabled.load(std::memory_order_relaxed) &&
+                    per_bin_cal.ready.load(std::memory_order_acquire) ? "true" : "false");
     if (kerberos_mode.load()) {
         status_json << ",\"kerberos_mode\":true"
                     << ",\"kerberos_sw\":" << (kerberos_sw_mode.load() ? "true" : "false")
@@ -456,6 +468,9 @@ std::string TcpControlServer::build_status_json(bool as_reply) {
     // the suite's version (core/version_info.hpp; kraken_doa shows it in its
     // sidebar's tooltip)
     status_json << ",\"version\":" << appver::json();
+
+    // the station's identity (set_station_identity; core/station_identity.hpp)
+    status_json << ",\"station\":" << station::json();
 
     status_json << "}";
     return status_json.str();
@@ -670,6 +685,32 @@ void TcpControlServer::handle_client_data(TcpClient* client) {
 }
 
 std::string TcpControlServer::process_command(const std::string& json_str) {
+    // Station identity (docs/dev/station-identity.md): {"command":
+    // "set_station_identity","callsign":"<text>","color":"<id>"} from
+    // kraken_doa's Station Information. FIRST, before every other command -
+    // get_status, restart and the element-count refusal too: the matchers
+    // below look for their command word anywhere in the text, so a callsign
+    // that is one ("restart", "get_status", "set_frequency") would run it.
+    // Parsed as a real JSON object: only a top-level "command" of
+    // set_station_identity is this command, and one that names it but is
+    // malformed gets an error - it never reaches the substring matchers.
+    // Touches no device, so it is answered during a reconfiguration too.
+    if (json_str.find("set_station_identity") != std::string::npos) {
+        std::string callsign, color, error;
+        switch (station::parse_command(json_str, callsign, color, error)) {
+            case station::CommandParse::OK:
+                if (station::set(callsign, color)) {
+                    settings::save();
+                    std::cout << "Station identity: callsign \"" << callsign << "\", colour " << color << std::endl;
+                }
+                return "{\"status\":\"success\",\"station\":" + station::json() + "}";
+            case station::CommandParse::BAD:
+                return "{\"status\":\"error\",\"message\":\"" + station::json_escape(error) + "\"}";
+            case station::CommandParse::NOT_THIS:
+                break;   // the word is in some other command's value
+        }
+    }
+
     // While an element-count reconfiguration owns the devices, refuse every
     // command except get_status: most handlers touch device handles that are
     // being closed/reopened on another thread.

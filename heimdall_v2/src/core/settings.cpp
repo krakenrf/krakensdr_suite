@@ -2,6 +2,7 @@
 #include "types.hpp"
 #include "forward_comp.hpp"
 #include "fs_compat.hpp"
+#include "station_identity.hpp"
 
 #include <algorithm>
 #include <fstream>
@@ -159,6 +160,8 @@ void load() {
     uint64_t sweep_first = 0, sweep_step = 0, sweep_steps = 0;
     bool sweep_plan_bad = false;
     int sweep_plan_keys = 0;
+    // the station identity, set once the whole file is read (never set: "" / none)
+    std::string station_callsign_load, station_color_load = "none";
     while (std::getline(f, line)) {
         // A UTF-8 byte-order mark (Windows editors - Notepad - save one) would
         // otherwise be part of the first key, which was then silently ignored
@@ -178,7 +181,8 @@ void load() {
         if (key.empty()) continue;
         // A hand-written trailing comment (whitespace + '#') is still dropped,
         // except on the filename keys, where '#' can be part of the value
-        if (key.rfind("forward_comp_ch", 0) != 0) {
+        // and on a quoted callsign (station_callsign="...", any text)
+        if (key.rfind("forward_comp_ch", 0) != 0 && !(key == "station_callsign" && !val.empty() && val[0] == '"')) {
             for (size_t i = 1; i < val.size(); i++) {
                 if (val[i] == '#' && (val[i - 1] == ' ' || val[i - 1] == '\t')) {
                     val = trim(val.substr(0, i));
@@ -187,10 +191,14 @@ void load() {
             }
         }
 
-        if (key == "per_bin_eq") {
+        if (key == "per_bin_eq_ls12") {
             const bool on = parse_bool(val);
             per_bin_cal.enabled.store(on, std::memory_order_release);
-            std::cout << "Settings: per_bin_eq = " << (on ? "ON" : "OFF") << std::endl;
+            std::cout << "Settings: per_bin_eq_ls12 = " << (on ? "ON" : "OFF") << std::endl;
+        } else if (key == "per_bin_eq") {
+            // the 32-tap per-bin EQ of before 2026-11-27 (off by default, so saved
+            // 0 almost everywhere): superseded by per_bin_eq_ls12, ON by default
+            std::cout << "Settings: per_bin_eq (the old 32-tap EQ) ignored - per_bin_eq_ls12 replaces it" << std::endl;
         } else if (key == "periodic_recal_enabled") {
             const bool on = parse_bool(val);
             periodic_recal_enabled.store(on, std::memory_order_release);
@@ -313,9 +321,30 @@ void load() {
             } catch (...) {
                 std::cerr << "Settings: bad forward comp key '" << key << "'" << std::endl;
             }
+        } else if (key == "station_callsign") {
+            // The station identity (set_station_identity), saved as a JSON
+            // string literal so any text survives the line format (leading /
+            // trailing spaces, '#', '='); a hand-written unquoted value is
+            // taken as it is. Both go through the same sanitizer as the command.
+            std::string cs = val;
+            if (!val.empty() && val[0] == '"') {
+                size_t p = 0;
+                if (!station::json_string_decode(val, p, cs)) {
+                    std::cerr << "Settings: invalid station_callsign - ignored" << std::endl;
+                    continue;
+                }
+            }
+            station_callsign_load = station::sanitize_callsign(cs);
+        } else if (key == "station_color") {
+            // an id this heimdall doesn't know (a hand edit, a newer
+            // receiver's id) loads as none
+            station_color_load = station::valid_color(val);
+            if (station_color_load != val)
+                std::cerr << "Settings: unknown station_color '" << val << "' - using none" << std::endl;
         }
         // Future persisted keys go here.
     }
+    station::set(station_callsign_load, station_color_load);
 
     // Sweep mode's plan: the three plan keys only together and valid (the
     // hop centres in the tuner range), else the default plan
@@ -350,7 +379,7 @@ void save() {
 
     std::ostringstream f;
     f << "# Heimdall runtime settings (auto-generated; edit values, keep keys)\n";
-    f << "per_bin_eq=" << (per_bin_cal.enabled.load(std::memory_order_acquire) ? 1 : 0) << "\n";
+    f << "per_bin_eq_ls12=" << (per_bin_cal.enabled.load(std::memory_order_acquire) ? 1 : 0) << "\n";
     f << "periodic_recal_enabled=" << (periodic_recal_enabled.load(std::memory_order_acquire) ? 1 : 0) << "\n";
     f << "periodic_recal_minutes=" << periodic_recal_minutes.load(std::memory_order_acquire) << "\n";
     f << "antenna_bias_tee_mask=" << antenna_bias_tee_mask.load(std::memory_order_acquire) << "\n";
@@ -411,6 +440,14 @@ void save() {
         std::lock_guard<std::mutex> lk2(forward_comp.mutex);
         for (int i = 0; i < ForwardCompensation::N; ++i)
             f << "forward_comp_ch" << i << "=" << forward_comp.files[i] << "\n";
+    }
+    {
+        // The station identity (set_station_identity): the callsign as a JSON
+        // string literal (load() decodes it). g_settings_mutex -> the
+        // identity's own mutex, never the other way round.
+        const station::Identity id = station::get();
+        f << "station_callsign=\"" << station::json_escape(id.callsign) << "\"\n";
+        f << "station_color=" << id.color << "\n";
     }
     // Written atomically: truncating the live file in place meant a power cut
     // mid-save silently reset the element count, bias tees and forward comp.

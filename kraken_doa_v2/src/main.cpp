@@ -39,6 +39,7 @@
 #include "recorder.hpp"
 #include "sweep.hpp"
 #include "power.hpp"
+#include "updater.hpp"
 #include "sigclass_service.hpp"
 #include "digital/dig_plugin.hpp"
 #include <iostream>
@@ -325,6 +326,8 @@ int main(int argc, char* argv[]) {
     // ⏻ / ↻ the page's Shut down / Restart: which this installation offers
     // (the reboot / shutdown check runs on a worker thread)
     power::init();
+    // ⬇ Setup Settings → Update: the checkout and its upstream (a worker thread)
+    updater::init();
 
     // Decoder plugins (plugins/<id>/build/decoder) - before the settings
     // replay, which may select one on a VFO - and the AI assistant

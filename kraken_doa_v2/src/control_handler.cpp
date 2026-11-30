@@ -41,6 +41,7 @@
 #include "digital/dig_plugin.hpp"
 #include "utils/parse_num.hpp"
 #include "power.hpp"
+#include "updater.hpp"
 #include "antenna_bias.hpp"
 #include "cert_status.hpp"
 #include <string>
@@ -377,7 +378,7 @@ static bool is_replayed_command(string_view msg) {
         "MVDR_DIAGONAL_LOADING:",
         "BIN_DOA:",   // 🎨 bearing spectrum
         "SIGCLASS:",  // Signal ID (the pages draw the {"sigclass"} state)
-        "STATION_ID:", "LOCATION_SOURCE:", "STATIC_LOCATION:",
+        "STATION_ID:", "STATION_COLOR:", "LOCATION_SOURCE:", "STATIC_LOCATION:",
         "LOG_INTERVAL:", "LOG_FORMAT:",
         "WEB_MAPPER:", "WEB_MAPPER_MODE:", "WEB_MAPPER_KEY:",
         "WEB_MAPPER_URL:", "WEB_MAPPER_WS_PORT:",
@@ -612,6 +613,7 @@ vector<string> ControlHandler::get_connect_sync_messages() {
     // Live toggle state first, then stored settings
     out.push_back(make_sync_cmd_json(fm_enabled.load() ? "FM:1" : "FM:0"));
     out.push_back(make_sync_cmd_json(doa_enabled.load() ? "DOA:1" : "DOA:0"));
+    out.push_back(make_sync_cmd_json(doa_debug_enabled() ? "DOA_DEBUG:1" : "DOA_DEBUG:0"));   // (never saved)
     // Wideband (downconverter) variant state - tells the browser whether to
     // show the mixing-side controls and which RF range to allow
     out.push_back(build_wb_variant_json());
@@ -621,6 +623,8 @@ vector<string> ControlHandler::get_connect_sync_messages() {
     out.push_back(sweep::state_json());
     // ⏻ / ↻ the power actions this installation offers (and one in progress)
     out.push_back(power::state_message());
+    // ⬇ the checkout, its upstream and the last check for updates
+    out.push_back(updater::state_message());
     // the antenna bias tees as heimdall reports them (also in every system_status)
     out.push_back(antbias::state_message());
     // Signal ID: its state and the signals identified so far
@@ -1538,6 +1542,19 @@ void ControlHandler::handle_message_impl(string_view message) {
             cout << (enable ? "Enabling" : "Disabling") << " MUSIC DoA processors for all decimators" << endl;
         }
     }
+    else if (message.starts_with("DOA_DEBUG:")) {
+        // Debug (doa_logger.hpp doa_display_held): DoA through the noise
+        // source, for the pages and DOA_value.html. Not in the settings
+        // schema (off at every start), echoed to every page; a page
+        // connecting gets it with the live toggles (get_connect_sync_messages)
+        const string_view v = message.substr(10);
+        if (v != "0" && v != "1") throw CommandRejected("format: DOA_DEBUG:0|1");
+        if ((v == "1") != doa_debug_enabled()) {
+            set_doa_debug_enabled(v == "1");
+            cout << "DoA debug " << (v == "1" ? "on: DoA runs while the noise source is on (pages and DOA_value.html only)"
+                                              : "off") << endl;
+        }
+    }
     else if (message.starts_with("BEAMFORMING:")) {
         bool enable = parse_bool(message.substr(12));
 
@@ -1928,6 +1945,24 @@ void ControlHandler::handle_message_impl(string_view message) {
         string id = string(message.substr(11));
         station_info.setId(id);
         cout << "Station ID set to '" << id << "'" << endl;
+        stnident::push();   // heimdall's copy (nothing before the startup replay is done)
+    }
+    // The station's colour (docs/dev/station-identity.md at the repo root): an
+    // id of the one list (station_color_valid). A saved value not in it (a
+    // hand-edited file, a newer receiver's id) loads as none; from anywhere
+    // else it is refused
+    else if (message.starts_with("STATION_COLOR:")) {
+        const string id = string(message.substr(14));
+        if (!station_color_valid(id)) {
+            if (!g_replaying_settings.load()) throw CommandRejected("unknown station colour");
+            cout << "Station colour: saved value '" << id.substr(0, 40) << "' unknown - none" << endl;
+            station_info.setColor("none");
+            g_applied_cmd = string("STATION_COLOR:none");
+        } else {
+            station_info.setColor(id);
+            cout << "Station colour set to '" << id << "'" << endl;
+        }
+        stnident::push();
     }
     else if (message.starts_with("LOCATION_SOURCE:")) {
         string src = string(message.substr(16));
@@ -3319,6 +3354,10 @@ string ControlHandler::apply_command(string_view message) {
         // the settings schema), not echoed, never replayed
         if (power::is_command(message))
             return power::handle_command(message, from_page && !g_replaying_settings.load());
+        // ⬇ Update (updater.cpp): the same - a page's own socket only, not
+        // persisted, not echoed (every page draws the update state)
+        if (updater::is_command(message))
+            return updater::handle_command(message, from_page && !g_replaying_settings.load());
         // Antenna bias tees (antenna_bias.cpp): the same - a page's own socket
         // only, not persisted, not echoed (the pages draw heimdall's status);
         // refused during a playback there
@@ -3434,6 +3473,7 @@ void ControlHandler::apply_persisted_settings() {
     auto commands = SettingsStore::apply_commands();
     if (commands.empty()) {
         g_settings_replayed = true;
+        stnident::settings_ready();
         declog::settings_restored();
         bhist::settings_restored();
         wb_board_settings_restored();
@@ -3449,6 +3489,8 @@ void ControlHandler::apply_persisted_settings() {
     g_replaying_settings.store(false);
     g_settings_replayed = true;
     sweep_plan_after_replay();
+    // the station identity to heimdall: from now on (and on every reconnect)
+    stnident::settings_ready();
     // the decoder log's retention pass waited for the stored Keep / Then compressed days
     declog::settings_restored();
     wb_board_settings_restored();   // ... and the telemetry logs' (WB_LOG_KEEP / WB_LOG_ZIP)

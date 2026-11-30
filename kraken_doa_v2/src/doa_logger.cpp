@@ -47,6 +47,14 @@ bool doa_is_calibrating() {
     return scanner_manager.isNoiseRecentlyActive();
 }
 
+static std::atomic<bool> g_doa_debug{false};
+bool doa_debug_enabled() { return g_doa_debug.load(std::memory_order_relaxed); }
+void set_doa_debug_enabled(bool on) { g_doa_debug.store(on, std::memory_order_relaxed); }
+
+bool doa_display_held(bool calibrating) {
+    return calibrating && !doa_debug_enabled();
+}
+
 float vfo_power_dbfs(int tuner_channel, float offset_hz, int bandwidth_hz) {
     const int ch = multi_tuner_mode() ? tuner_channel : active_channel.load(std::memory_order_relaxed);
     return std::clamp(FFTProcessor::get_peak_magnitude_in_range(ch, offset_hz,
@@ -55,11 +63,13 @@ float vfo_power_dbfs(int tuner_channel, float offset_hz, int bandwidth_hz) {
 }
 
 bool capture_doa_record(const DecimatorManager::DecimatorInstance& dec_ref, int64_t timestamp,
-                        const StationLocation& sl, DoaRecord* out) {
+                        const StationLocation& sl, DoaRecord* out, bool noise_frames) {
     const auto* dec = &dec_ref;
     if (!dec->music_processor || dec->being_deleted.load()) return false;
     if (!dec->music_processor->isEnabled()) return false;
     if (dec->music_processor->isResultStale()) return false;  // bearing from before a retune / VFO move
+    const bool noise = dec->music_processor->isResultNoise();
+    if (noise && !noise_frames) return false;                 // a noise-source bearing (Debug)
 
     auto [bearing, confidence] = dec->music_processor->getPeakAngleWithConfidence();
     if (bearing < 0) return false;
@@ -144,10 +154,11 @@ bool capture_doa_record(const DecimatorManager::DecimatorInstance& dec_ref, int6
     rec.heading_sensor = doa_heading_sensor;
     rec.spectrum.resize(LEGACY_ANGLES);
     for (int i = 0; i < LEGACY_ANGLES; i++) rec.spectrum[i] = doa_log[i] + shift;
+    rec.noise = noise;
     return true;
 }
 
-std::vector<DoaRecord> capture_doa_records() {
+std::vector<DoaRecord> capture_doa_records(bool noise_frames) {
     std::vector<DoaRecord> out;
 
     int64_t timestamp = chrono::duration_cast<chrono::milliseconds>(
@@ -159,7 +170,7 @@ std::vector<DoaRecord> capture_doa_records() {
     for (const auto& dec : decimator_manager.getAllDecimators()) {
         if (!dec) continue;
         DoaRecord rec;
-        if (capture_doa_record(*dec, timestamp, sl, &rec)) out.push_back(std::move(rec));
+        if (capture_doa_record(*dec, timestamp, sl, &rec, noise_frames)) out.push_back(std::move(rec));
     }
 
     return out;

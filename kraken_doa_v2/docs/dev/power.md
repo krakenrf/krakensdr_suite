@@ -175,6 +175,12 @@ do. Now (the ⏻ POWER section, `pwOnState`):
   the logs are appended instead of truncated.
 - The boot service needs nothing extra: the apps run in its tmux session, the
   tmux server (the unit's main process) stays.
+- Since 2026-11-28 a restart builds a changed tree first (an update from
+  Setup Settings → Update, a pull, an edit): the supervisors / the headless
+  loop run `autobuild.sh check` on 75 and build with the progress page
+  before starting the apps again (`update.md`, *run.sh*). The apps get
+  `KRAKEN_RESTART_BUILDS=1` from run.sh; the page's restart notice then says
+  the update is built first and follows the progress page.
 - Docker: tini (`init: true`) passes the status on; the restart policy
   restarts the container, kraken_doa's entrypoint waits for convergence
   again.

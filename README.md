@@ -153,6 +153,21 @@ permission, without the boot service (e.g. a desktop PC started with
 password once; `--power-only --uninstall` takes it away again), then
 restart the software. `KRAKEN_NO_POWER=1 ./run.sh` hides the buttons.
 
+**Update from the web page.** Setup Settings (the ⚙ at the top right of
+the DOA page) → **Update** shows the version running. **Check for
+updates** asks GitHub (the branch your clone follows, normally
+`origin/main`) what is new and lists the new commits; **Update** downloads
+them into the receiver's folder - the same as a `git pull` in a terminal,
+but only ever a fast-forward: files you changed on the receiver are kept,
+and if the update would overwrite one, or your clone has commits of its
+own, the page says so and changes nothing (update in a terminal then). The
+new version is built (the automatic build above, with its progress page)
+the next time the software starts: right away with **Restart and build**,
+or at the next boot with the boot service. Not in Docker (on the host: `git
+pull`, `docker compose build`, `docker compose up -d`); on Windows, build
+with `build_windows.bat` after updating. `KRAKEN_NO_UPDATE=1 ./run.sh`
+hides it.
+
 **Antenna bias tees from the web page.** The **Bias tee** button in the DOA
 page's top bar, right of Mode, opens a switch per antenna (and All): DC on
 that antenna port for an active antenna or an LNA - only for antennas that

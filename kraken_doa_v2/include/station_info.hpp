@@ -1,8 +1,10 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <mutex>
 #include <string>
+#include <string_view>
 
 // StationInfo
 // -----------
@@ -58,6 +60,11 @@ public:
     void setId(const std::string& id);
     std::string getId() const;
 
+    // The station's colour: a swatch id (station_color_valid) or "none" (no
+    // colour) - docs/dev/station-identity.md at the repo root
+    void setColor(const std::string& id);
+    std::string getColor() const;
+
     void setSource(LocationSource s);
     LocationSource getSource() const;
 
@@ -80,6 +87,7 @@ public:
 private:
     mutable std::mutex mutex_;
     std::string    id_ = "KrakenSDR";
+    std::string    color_ = "none";
     LocationSource source_ = LocationSource::GPS;
     double         static_lat_ = 0.0;
     double         static_lon_ = 0.0;
@@ -88,3 +96,30 @@ private:
     double         ov_lat_ = 0.0, ov_lon_ = 0.0, ov_heading_ = -1.0, ov_speed_ = 0.0;
     bool           ov_moving_ = false;
 };
+
+// Station identity (docs/dev/station-identity.md at the repo root): the
+// callsign and the colour say which receiver a browser tab belongs to. Both
+// pages show them; heimdall keeps a copy, which kraken_doa pushes to it.
+
+// A swatch id the page offers (STN_SWATCHES in scripts/station-identity.js),
+// or "none"
+bool station_color_valid(std::string_view id);
+
+namespace stnident {
+// {"command":"set_station_identity","callsign":"...","color":"..."}. The
+// callsign is JSON-escaped and its first character, when ASCII, written as a
+// \u00XX escape: heimdall's dispatcher matches commands as substrings, so a
+// callsign "restart" between the JSON quotes would restart it (an older
+// heimdall too); escaped, no "<word>" substring can form
+std::string command_json(std::string_view callsign, std::string_view color);
+// The startup settings replay is done: the identity is the user's from now
+// on (nothing is sent before - never a default). Sends it. uWS loop.
+void settings_ready();
+// Sends the identity to heimdall when it changed since the last send, or the
+// control link reconnected since (heimdall restarted). Any thread; nothing
+// before settings_ready() or during a debug playback.
+void push();
+// heimdall's control-port bytes (the data receiver's drain): an older
+// heimdall's "Unknown command" after a push - noted once per connection.
+void ingest(const char* data, size_t n);
+}  // namespace stnident

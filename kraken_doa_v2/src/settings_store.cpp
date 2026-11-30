@@ -215,6 +215,8 @@ bool write_file_atomic(const char* path, const std::string& data) {
         {"trunk_tuners",             "TRUNK_TUNERS:",             VType::STRING, ""},
         // Station
         {"station_id",               "STATION_ID:",               VType::STRING, "KrakenSDR"},
+        // the station's colour: a swatch id or "none" (docs/dev/station-identity.md at the repo root)
+        {"station_color",            "STATION_COLOR:",            VType::STRING, "none"},
         {"location_source",          "LOCATION_SOURCE:",          VType::STRING, "gps"},
         {"static_location",          "STATIC_LOCATION:",          VType::STRING, "0,0,0"},
         // Web mapper output (built-in replacement for web_mapper_middleware).

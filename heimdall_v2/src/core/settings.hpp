@@ -4,7 +4,7 @@
 //
 // Stores a small key=value text file (heimdall_settings.conf) in the working
 // directory so user choices survive restarts. Currently persists:
-//   - per_bin_eq             : optional per-bin phase calibration toggle (default OFF)
+//   - per_bin_eq_ls12        : the per-bin phase EQ toggle (default ON; the old per_bin_eq key is ignored)
 //   - periodic_recal_enabled : periodic calibration check on/off (default ON)
 //   - periodic_recal_minutes : periodic calibration check period in minutes (default 5)
 //   - antenna_bias_tee_mask  : per-port antenna bias tee bitmask, bit N = channel N
@@ -25,6 +25,10 @@
 //                              dwell and settle only when not the default,
 //                              so a new default applies; run is not saved -
 //                              entering the mode runs)
+//   - station_callsign / station_color : the station identity kraken_doa
+//                              sends (set_station_identity; the callsign as a
+//                              JSON string literal, "" / none = never set;
+//                              core/station_identity.hpp)
 //
 // load() is called once at startup (before calibration begins) and applies the
 // saved values to the global state; save() is called whenever a persisted

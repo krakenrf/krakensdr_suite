@@ -12,9 +12,10 @@ the dialogs. Each feature's own controls are in that feature's topic file.
   (`<h3><span class="sb-title">…</span>` + optional `?` help, optional badge,
   `<span class="sb-toggle">`) and a `.sb-content`. `data-sb` is the box's
   stable key in the stored layout: never rename one, and give a new box a new
-  key. The footer box (Open Heimdall / Reset / the layout buttons, then the
-  version line - `../../../docs/dev/version.md`) has no `data-sb`: it has no
-  header and stays last.
+  key. The footer box (Open Heimdall / Reset / the layout buttons, the Debug
+  switch - DoA through the noise source, *reference.md* -, then the version
+  line - `../../../docs/dev/version.md`) has no `data-sb`: it has no header
+  and stays last.
 - `sbBoxInit()` (comment title "SIDEBAR BOXES", runs once at script load)
   draws the chevron of every keyed header, then applies the stored layout
   and sets up the drag (`sbBoxDragInit`). A click on the header collapses /
@@ -796,7 +797,10 @@ Assistant button. What it is now (CSS block "Top bar and right-hand rail"):
   **Gain, Audio, Step, Mode** -, the Bias tee button (`#tb-bias`: icon only,
   *bias-tees.md*) and at the right `.tb-right`: the status chips above the
   telemetry chips. The user asked for Step "just to the left of the mode"; it
-  was first (Step, Gain, Audio, Mode). The separators are gone.
+  was first (Step, Gain, Audio, Mode). The separators are gone. Since
+  2026-11-28 the **station badge** (`#stn-badge`) stands between the menu
+  button and the frequency - on the phone at the end of the Mode row -
+  ("Station badge, band and colour" below).
 - **Icons, not captions** (2026-11-18): the user asked to "remove all text
   like 'step', 'gain', 'audio', 'mode' on the top control bar, and do
   everything with icons instead" - the controls' own values stay text (the
@@ -922,6 +926,21 @@ Assistant button. What it is now (CSS block "Top bar and right-hand rail"):
   either (it needs ~250 px more, the WB board telemetry chip more still):
   the controls keep the first row and the right block wraps under them as
   a whole. Styled from a forced display only, no downconverter was at hand.
+  **The station badge** (2026-11-28) is not in this budget: it fits itself
+  into what is left (`stnFit`, "Station badge, band and colour" below), so
+  the bar has the rows it would have without it wherever even its narrowest
+  step fits. Measured (headless Chromium, the fake receiver, the bar's
+  12 px gap; a 16-character name with a colour, a resize sweep in 10 px
+  steps): with the sidebar the full name from 1860 px (1840 going down),
+  8 characters from 1820 (1800), the swatch alone from 1740 (1730); below
+  that not even the swatch (32 + 12 px) fits - at 1700 px the bar had
+  4.6 px to spare - so from 1700 to 1730 px the badge does cost a second
+  row (accepted: nothing narrower is left), and shows the whole name on
+  it; below 1700 the bar has two rows without the badge too; with the
+  sidebar hidden the same steps at 1570 / 1550, 1520 / 1500, 1450 /
+  1440 px. A short name ("W1AW") keeps the full step at 1800 px with the
+  sidebar. 1366, 1920 and 2560 px: the bar's height with the badge equals
+  its height without (121.3 / 63 / 63 px), sidebar shown or hidden.
 - **Tests** (2026-11-18): `test_bar.py` in the job's scratch directory (164
   checks since the value bars, real mouse / key / wheel / touch events): no
   caption text in the bar; the order by x, Step one gap left of Mode; every
@@ -1036,6 +1055,101 @@ Assistant button. What it is now (CSS block "Top bar and right-hand rail"):
   heimdall's own page (`heimdall_v2/index.html`) was a light page of its
   own until 2026-11-18; it now follows these rules and the palette -
   `heimdall_v2/docs/dev/web-ui.md`.
+
+### Station badge, band and colour (2026-11-28)
+
+A user with several stations open in one browser asked to tell the tabs
+apart and to keep the station's name in view. The design and the wire
+contract (shared with heimdall's page) are in
+`docs/dev/station-identity.md` at the repo root; here is how the page
+does it (STATION IDENTITY in the script, the CSS block after `.tb-ic`).
+
+- **Tab title and icon**: `<name> · KrakenSDR` and the station's swatch
+  with a "K" (`stnApplyHead` of the shared block, embedded byte for byte
+  in a `<script>` in `<head>`). `<name>` is the callsign, or
+  `location.hostname` while it is empty or "KrakenSDR". A static
+  `<link rel="icon" id="stn-favicon">` (a 1 x 1 PNG data URL) stands in
+  `<head>` before it, so the browser never asks for `/favicon.ico` (the
+  receiver answers unknown paths with the page). The same `<head>` script
+  sets title and icon from `localStorage` `kdoa.station` (the last
+  identity this browser saw here) before anything else loads; the
+  receiver's `STATION_ID:` / `STATION_COLOR:` replace it (`stnSet`).
+- **Badge** (`#stn-badge`): a button in the bar's style (`--l2` box,
+  `--l4` border, 28 px, 13 px `--t0` text): a 12 px chip of the swatch
+  (`stnTileURL(id, 6)`; with no colour an empty square, so the badge is as
+  wide with and without a colour - with the chip simply left out the
+  frequency moved 19 px when a colour was set) and the name, cut with an
+  ellipsis after 16 characters. Its title "Station: <name> (<swatch>) -
+  Station Information (callsign, colour)" carries the whole name,
+  `aria-label` "Station <name>". A click: the sidebar shown
+  (`toggleSidebar(true)`, the phone's drawer too), Station Information
+  expanded, scrolled into view, the Callsign field focused.
+- **The badge fits itself** (`stnFit`; the user: "don't spend a top-bar
+  row on the badge"): steps full name (<= 16 characters) -> 8 characters
+  (`.s1`) -> the swatch alone (`.s2`; with no colour `.s3`: the name's
+  first 3 characters alone, no empty square). The widest step with which
+  the bar's flex rows come out no more than without the badge wins. It is
+  decided from widths, not by trying: the bar's other items' widths, its
+  gap and inner width, the badge's padding / border / chip / gap, the name
+  measured on a canvas in the badge's font - the rows counted the way a
+  wrapping flex line fills (items in order, a new row when the next one
+  would pass the width). A wider step than the current one must fit with
+  8 px to spare (`STN_FIT_HYST`), leaving the fallback likewise: no
+  flipping at a boundary. When even the narrowest step adds a row, the row
+  is spent anyway and the widest step that adds no more shows (the whole
+  name). Run once per frame from a `ResizeObserver` on the bar and each of
+  its items (a window resize, the sidebar shown / hidden, a mode's or the
+  Wideband variant's fields appearing, the chips' texts), a
+  `MutationObserver` on the bar's children (the phone relocations move
+  groups out and back), the layout media query and every name change.
+  Measured boundaries: *Width budget* above.
+- **Phone layout**: right after ☰ the badge pushed the frequency to a
+  second row (☰ 42 + frequency 299 px leave 21 px at 390 px: the bar grew
+  157 -> 207 px). So there it follows the Bias tee button at the end of
+  the Mode row (`stnBadgePlace`, on the layout media query; back after ☰
+  on a desktop width), 34 px high like that button, the swatch and at most
+  8 characters (`.stn-name {max-width:8ch}`, no steps): the bar is as tall
+  as without it (157 px at 390, 207 at 360). The contract's rule 10 names
+  this exception.
+- **Band** (`#stn-band`, the first element of `<body>`, outside
+  `.app-container`): 4 px, `position:fixed` at the top, full width,
+  `pointer-events:none`, z-index 1490 - over the page, drive mode's map
+  and HUD (900 / 950), the phone's drawer (1000) and the assistant's dock
+  (1002), under the popovers (1500), dialogs (2050+) and tooltips. The
+  swatch's 8 px tile repeats at `background-position: 0 50%`. Shown only
+  while a colour is set; it takes no layout room (the main layout's rects
+  are identical with and without it).
+- **Colour picker**: Station Information, under the Callsign: "Colour", a
+  radio group (`#stn-pick`, `role=radiogroup`, labelled by the label) of 17
+  buttons (`role=radio`, `aria-checked`, the swatch's name in `title` and
+  `aria-label`): None (an `--s1` square with a `--t5` diagonal) and the
+  16 swatches as 8 px tiles, 20 px (28 px on a touch layout), 5 px apart,
+  wrapping. The pressed one has an `--ac-l` ring and is the group's only
+  tab stop; the arrows move and choose (wrapping), Home / End the ends;
+  keyboard focus gets a `--t0` outline 3 px out. A choice sends
+  `STATION_COLOR:<id>`; the page shows it only from the receiver's echo
+  (no optimistic update), like every setting.
+- **User text**: the callsign reaches the DOM through `textContent`,
+  `title`, `aria-label` and `document.title` only (the page's tooltip
+  writes `textContent` too).
+- **Tests** (2026-11-28, headless Chromium, real mouse / keys / touch, the
+  TEST receiver and a fake heimdall; job scratch `t_page.py` 78 checks,
+  `t_fit.py` 66, `t_push.py` 39 - the receiver side): the title (default
+  -> host name, a callsign, empty), the icon (a PNG data URL, 17 distinct,
+  unchanged by a callsign change), the cache before the WebSocket (the
+  socket held back: title, icon, badge, band and picker from the cache;
+  then the receiver wins), the badge (text, title, ellipsis, click), the
+  picker (click, a second page follows, a new page from the replay,
+  arrows / Home / End / wrap, focus ring, a refused raw value changes
+  nothing), `<img src=x onerror=...>"'&` as callsign literal everywhere
+  and nothing run, the band (4 px, fixed, full width, no pointer events),
+  the layout's rects identical with and without a colour at 1366 / 1920 /
+  2560 px with the sidebar shown and hidden, the phone (390 px: nothing
+  overflows, the bar's height unchanged, the tap opens the drawer), drive
+  mode (the band over the HUD, the HUD unchanged), no JS errors. No
+  request for `/favicon.ico` was seen - but this Chromium build did not
+  ask for one on a page without an icon link either, so that part rests on
+  the static link (code reading).
 
 ### View button and popover (2026-11-17)
 

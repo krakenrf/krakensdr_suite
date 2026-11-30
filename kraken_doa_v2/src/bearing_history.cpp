@@ -3639,8 +3639,12 @@ void music_frame(const DecimatorManager::DecimatorInstance& dec) {
     if (!dec.music_processor) return;
     const int64_t stamp = dec.music_processor->getResultStampMs();
     if (stamp <= 0) return;
-    // what the store never keeps: another mode, DoA off, a playback, the noise source
-    if (multi_tuner_mode() || !doa_enabled.load(std::memory_order_relaxed) || playback::active() || doa_is_calibrating()) return;
+    // what the store never keeps: another mode, DoA off, a playback, the noise source - while heimdall
+    // calibrates, and a frame computed from noise-source blocks (the Debug switch lets MUSIC run through the noise
+    // source for the page: isResultNoise marks those frames, also one published after the flag dropped)
+    if (multi_tuner_mode() || !doa_enabled.load(std::memory_order_relaxed) || playback::active() || doa_is_calibrating() ||
+        dec.music_processor->isResultNoise())
+        return;
     {
         // the row interval: one row per interval, as the logger wrote them - it
         // woke at every interval and took the newest frame. A grid of due
