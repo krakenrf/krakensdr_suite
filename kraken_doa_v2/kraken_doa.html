@@ -5459,6 +5459,14 @@ function decBwHz(d) {
   return Math.round((o ? o.bandwidth : (d.bandwidth_mhz || 0.24)) * 1e6);
 }
 function decBwMhz(d) { return decBwHz(d) / 1e6; }
+// USB / LSB: the VFO's frequency is the suppressed carrier and the signal is
+// on one side of it - its tuning bar shows that half only (USB the upper,
+// LSB the lower). The bar's edge on the VFO frequency is the dial itself: no
+// width handle there; the outer edge drags the width as before (the centre
+// held, the width twice the movement: the edge follows the pointer)
+function vfoSide(d) { return d && d.demod_mode === 'USB' ? 1 : d && d.demod_mode === 'LSB' ? -1 : 0; }
+// [lo, hi]: MHz from the VFO's frequency that its bar covers
+function vfoSpanMhz(d) { const hb = decBwMhz(d) / 2, sd = vfoSide(d); return [sd > 0 ? 0 : -hb, sd < 0 ? 0 : hb]; }
 // the BW index nearest a width (older receivers, SET_DECIMATOR_BW)
 function bwIndexNearest(hz) {
   let bi = 0;
@@ -6213,10 +6221,10 @@ class WaterfallDisplay {
         return;
       }
       const color = typeof getDecimatorColor === 'function' ? getDecimatorColor(dec.id) : '#4169e1';
-      const bwMhz = decBwMhz(dec);
       const selCenter = centerFreq + (dec.freq_offset_hz / 1000000);
-      const freqMin = selCenter - bwMhz / 2;
-      const freqMax = selCenter + bwMhz / 2;
+      const [spanLo, spanHi] = vfoSpanMhz(dec), side = vfoSide(dec);   // USB / LSB: one half
+      const freqMin = selCenter + spanLo;
+      const freqMax = selCenter + spanHi;
 
       // Convert frequencies to pixel positions and clamp to canvas bounds
       let pxMin = this.plotLeft + ((freqMin - minFreq) / freqRange) * this.plotWidth;
@@ -6247,8 +6255,8 @@ class WaterfallDisplay {
         y: 0,
         w: bw,
         h: h,
-        left_edge: {x: xl-5, y: 0, w: 10, h: h},
-        right_edge: {x: xr-5, y: 0, w: 10, h: h},
+        left_edge: side > 0 ? {x: -1e9, y: 0, w: 0, h: 0} : {x: xl-5, y: 0, w: 10, h: h},   // (USB: the dial - no handle)
+        right_edge: side < 0 ? {x: -1e9, y: 0, w: 0, h: 0} : {x: xr-5, y: 0, w: 10, h: h},
         xl, xr, clipL, clipR,
         handleMiddle: {x: bx, y: handleY, w: bw, h: handleHeight},
         handleColor: handleColor,
@@ -6272,10 +6280,10 @@ class WaterfallDisplay {
       ctx.lineWidth = 1;
       ctx.strokeRect(bx, handleY, bw, handleHeight);
 
-      // Draw edge handles
+      // Draw edge handles (USB / LSB: the outer one only)
       ctx.fillStyle = color + 'aa';
-      ctx.fillRect(xl - 2, h/2 - 12, 4, 24);
-      ctx.fillRect(xr - 2, h/2 - 12, 4, 24);
+      if (side <= 0) ctx.fillRect(xl - 2, h/2 - 12, 4, 24);
+      if (side >= 0) ctx.fillRect(xr - 2, h/2 - 12, 4, 24);
 
       // Draw center line (dashed)
       ctx.strokeStyle = color + '88';
@@ -8725,10 +8733,10 @@ function drawBox() {
       return;
     }
     const color = getDecimatorColor(dec.id);
-    const bw = decBwMhz(dec);
     const selCenter = center + (dec.freq_offset_hz / 1000000); // Convert Hz to MHz
-    const minF = selCenter - bw/2;
-    const maxF = selCenter + bw/2;
+    const [spanLo, spanHi] = vfoSpanMhz(dec), side = vfoSide(dec);   // USB / LSB: one half
+    const minF = selCenter + spanLo;
+    const maxF = selCenter + spanHi;
 
     let pxMin = u.valToPos(minF, 'x');
     let pxMax = u.valToPos(maxF, 'x');
@@ -8766,8 +8774,8 @@ function drawBox() {
       y: 0,
       w: bw2,
       h: h,
-      left_edge: {x: xl-5, y: 0, w: 10, h: h},
-      right_edge: {x: xr-5, y: 0, w: 10, h: h},
+      left_edge: side > 0 ? {x: -1e9, y: 0, w: 0, h: 0} : {x: xl-5, y: 0, w: 10, h: h},   // (USB: the dial - no handle)
+      right_edge: side < 0 ? {x: -1e9, y: 0, w: 0, h: 0} : {x: xr-5, y: 0, w: 10, h: h},
       xl, xr, clipL, clipR,
       handleMiddle: {x: bx, y: handleY, w: bw2, h: handleHeight},
       handleColor: handleColor,
@@ -8791,10 +8799,10 @@ function drawBox() {
     ctx.lineWidth = 1;
     ctx.strokeRect(bx, handleY, bw2, handleHeight);
 
-    // Draw edge handles (for resizing) - positioned at middle
+    // Draw edge handles (for resizing) - positioned at middle (USB / LSB: the outer one)
     ctx.fillStyle = color;
-    ctx.fillRect(xl-2, h/2-15, 4, 30);
-    ctx.fillRect(xr-2, h/2-15, 4, 30);
+    if (side <= 0) ctx.fillRect(xl-2, h/2-15, 4, 30);
+    if (side >= 0) ctx.fillRect(xr-2, h/2-15, 4, 30);
 
     // Draw label (at top)
     ctx.fillStyle = color;
@@ -13647,7 +13655,8 @@ function paneDrawOverlay(p) {
       continue;
     }
     const bw = decBwMhz(d);
-    let x0 = paneX(p, cm - bw / 2), x1 = paneX(p, cm + bw / 2);
+    const [spanLo, spanHi] = vfoSpanMhz(d), side = vfoSide(d);   // USB / LSB: one half
+    let x0 = paneX(p, cm + spanLo), x1 = paneX(p, cm + spanHi);
     // clipped to the plot area (zoomed in, or a VFO wider than the band the
     // pane shows - 2.4 MHz with the edge clip -, a VFO can be partly or wholly
     // outside it). A clipped side keeps its edge just inside the plot border
@@ -13679,15 +13688,16 @@ function paneDrawOverlay(p) {
       ctx.strokeRect(x0, hy, w, HANDLE_H);
       ctx.fillStyle = col;
       const big = active && hv === 'edge';
-      ctx.fillRect(xl - (big ? 3 : 2), y0 + sh / 2 - (big ? 20 : 15), big ? 6 : 4, big ? 40 : 30);
-      ctx.fillRect(xr - (big ? 3 : 2), y0 + sh / 2 - (big ? 20 : 15), big ? 6 : 4, big ? 40 : 30);
+      if (side <= 0) ctx.fillRect(xl - (big ? 3 : 2), y0 + sh / 2 - (big ? 20 : 15), big ? 6 : 4, big ? 40 : 30);
+      if (side >= 0) ctx.fillRect(xr - (big ? 3 : 2), y0 + sh / 2 - (big ? 20 : 15), big ? 6 : 4, big ? 40 : 30);
       handles.push({y0: hy, y1: hy + HANDLE_H});
     }
     ctx.fillStyle = col;
     ctx.font = '12px monospace';
     ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
     ctx.fillText('D' + d.id, x0 + 5 + (clipL ? PANE_CLIP_EDGE_PX : 0), 14);
-    p.bars.push({id: d.id, x0, x1, xl, xr, handles, offset_hz: d.freq_offset_hz || 0, bw, clipL, clipR});
+    p.bars.push({id: d.id, x0, x1, xl, xr, handles, offset_hz: d.freq_offset_hz || 0, bw, clipL, clipR,
+                 noL: side > 0, noR: side < 0});   // USB / LSB: no width handle on the dial side
     // FFT squelch: dashed yellow line at the level inside the bar, on the
     // spectrum (as drawBox does; the Digital squelch has no level)
     if (squelchIsFft(d)) {
@@ -13742,8 +13752,8 @@ function paneHit(p, x, y) {
   if (h) return {bar: h, kind: 'handle'};
   const a = p.bars.find(b => b.id === activeDecimatorId);
   if (a) {   // (a clipped side's edge sits just inside the plot border: xl / xr)
-    if (Math.abs(x - a.xl) <= 5) return {bar: a, kind: 'edge', edge: 'left'};
-    if (Math.abs(x - a.xr) <= 5) return {bar: a, kind: 'edge', edge: 'right'};
+    if (!a.noL && Math.abs(x - a.xl) <= 5) return {bar: a, kind: 'edge', edge: 'left'};
+    if (!a.noR && Math.abs(x - a.xr) <= 5) return {bar: a, kind: 'edge', edge: 'right'};
   }
   const b = p.bars.find(b => x >= b.x0 && x <= b.x1);
   return b ? {bar: b, kind: 'body'} : null;

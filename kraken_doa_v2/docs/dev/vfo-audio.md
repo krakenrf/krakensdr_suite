@@ -110,6 +110,19 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   1400 Hz pitch in a 1 kHz VFO), restart keeps the VFO's CW and the
   settings; the page in headless Chromium 10 / 10 (the list, 2 / 6 kHz,
   the rows, a pitch typed on one page shown on another, no errors)
+- USB / LSB tuning bars (2026-11-30, the user's request): a USB / LSB VFO's
+  bar shows only its sideband's half - USB the VFO frequency .. + bw / 2,
+  LSB - bw / 2 .. the VFO frequency (`vfoSide` / `vfoSpanMhz` in the
+  globals block), on the spectrum (drawBox), the waterfall's overlay and
+  the independent-mode panes. The edge on the VFO frequency is the dial:
+  no width handle there (its hit rect off the canvas; panes `noL` / `noR`
+  in paneHit) - a press there tunes the bar; the outer edge's drag is the
+  usual one (centre held, width + 2 x the movement = the edge follows the
+  pointer). Test (scratch e2e/t_side.py, headless Chromium on the TEST
+  build): NBFM / USB / LSB box against the VFO frequency's pixel, the
+  waterfall's box, an outer-edge drag of 20 px moving the edge 20 px, a
+  dial-side press tuning - 7 / 7; the panes not run (no independent mode
+  in the fake heimdall used)
 - LATENCY CONTROL (2026-10-23, the user's report: "when CPU usage is high
   the audio starts to lag ... and never recovers" - heard late against the
   spectrum for good). Three buffers only ever grew: (1) each channel's
