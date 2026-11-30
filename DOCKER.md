@@ -124,6 +124,12 @@ docker compose down           # stop and remove the containers
    Independent mode (the DoA page's Mode selector) no calibration runs, so it
    starts straight away.
 
+The DOA page's **↻ Restart → Restart software** works here too: both apps
+exit with status 75 (`KRAKEN_RESTART_EXIT` in `docker-compose.yml`) and the
+`restart: unless-stopped` policy starts them again. A container can't reboot
+or power off the host, so those buttons are not offered; `KRAKEN_NO_POWER=1`
+in `.env` hides the restart button as well.
+
 The logs show errors only, as in `run.sh`'s headless mode. The apps' live
 terminal dashboards aren't available in Docker. For full log output, put
 `HEIMDALL_VERBOSE_LOG=1` / `KRAKEN_DOA_VERBOSE_LOG=1` in `.env` and run
@@ -162,6 +168,7 @@ that changed.
 #   --kerberos_sw KerberosSDR with CKOVAL antenna switches (see below)
 VARIANT_FLAGS=
 
+# (ordinary RTL-SDRs without KrakenSDR serials: heimdall starts after 10 s)
 KRAKEN_TUNERS=5        # dongles to wait for at startup (4 for a KerberosSDR, 0 = don't wait)
 WAIT_TIMEOUT=300       # seconds kraken_doa waits for convergence (0 = forever)
 KRAKEN_DATA_DIR=./docker-data   # where settings and recordings are kept
@@ -171,6 +178,28 @@ KRAKEN_ALLOWED_HOSTS=  # extra host names for the web UIs (reverse proxy, custom
 KRAKEN_API_TOKEN=      # client web UI API token (instead of the api_token file)
 KRAKEN_GPSD_HOST=      # gpsd somewhere other than localhost:2947
 KRAKEN_GPSD_PORT=
+KRAKEN_CERT_HOST=      # the host name the HTTPS certificate names (see below)
+KRAKEN_CERT_NAMES=     # more names for it, separated by commas or spaces
+```
+
+**HTTPS certificate.** As natively (README, "HTTPS certificate"): the
+receiver makes its own certificate authority,
+`docker-data/kraken_doa/krakensdr-ca.crt`, which you install once on each
+device, and renews the page's certificate with it at every start that needs
+it (`docker compose logs kraken_doa` says so). The log also prints the
+authority's SHA-256 fingerprint at every start: compare it with what a
+device shows before trusting the certificate. The container sees the host's
+host name but can't ask the host's mDNS service (avahi) for the name it
+announces: if two receivers on the network are both called `krakensdr`,
+rename one of them (or put `KRAKEN_CERT_HOST=krakensdr-2` in `.env`). A
+changed name makes a new certificate authority, which every device must
+install again (the log warns). A new certificate authority on purpose: the
+page's Telemetry sheet → HTTPS certificate → **New certificate authority**,
+or
+
+```bash
+docker compose exec kraken_doa /opt/krakensdr/scripts/make-cert.sh /data/kraken_doa --new-ca
+docker compose restart kraken_doa
 ```
 
 ## 6. Your data
@@ -183,21 +212,27 @@ docker-data/heimdall/heimdall_settings.conf   last frequency/gain, element count
 docker-data/heimdall/s2p_calibration/         forward-compensation files
 docker-data/kraken_doa/doa_settings.json      client settings, incl. KrakenPro API key + station location
 docker-data/kraken_doa/api_token              web UI API token (if used)
-docker-data/kraken_doa/server.crt/.key        TLS certificate (self-signed, made on first start)
+docker-data/kraken_doa/krakensdr-ca.crt       this receiver's certificate authority: install it once per device
+docker-data/kraken_doa/krakensdr-ca.key       ... its key (a secret), server.crt/.key the page's certificate,
+                                              cert_options its scope (narrow / wide), *.retired.crt replaced ones
 docker-data/kraken_doa/doa_recordings/        DoA recordings
 docker-data/kraken_doa/recordings/            📼 IQ (SigMF) and audio recordings
 docker-data/codecs/                           optional self-built voice codecs (libmbe.so.1,
-                                              cdecoder, sdecoder - README "Digital voice codecs")
-docker-data/whisper_models/                   Voice to Text speech models (the sidebar's "⬇ Get")
-docker-data/kraken_doa/transcripts.jsonl      Voice to Text history (the 🗣 Voice tab)
-docker-data/kraken_doa/decoder_logs/          Decoder Logging files, and in voice_clips/ the
-                                              transcripts' audio (Opus, kept as many days as the logs)
+                                              cdecoder, sdecoder; libfdk-aac.so.2 for DAB+ -
+                                              README "Digital voice codecs"; for Inmarsat Aero
+                                              voice the libmbe.so.1 is libaeroambe's build, which
+                                              serves the other decoders too)
+docker-data/whisper_models/                   Voice to Text speech models ("⬇ Get" in ⚙ Setup Settings → 🗣 Voice to Text)
+docker-data/kraken_doa/transcripts.jsonl      Voice to Text history (🗣 Transcription)
+docker-data/kraken_doa/decoder_logs/          Decoder Logging files (a folder per decoder, transcripts/),
+                                              and in voice_clips/ the transcripts' audio (Opus, kept
+                                              for the logs' Keep days)
 ```
 
-**Voice to Text** (sidebar "🗣 Voice to Text"): the image includes the
+**Voice to Text** (⚙ Setup Settings → 🗣 Voice to Text): the image includes the
 speech-to-text helper (whisper.cpp; `--build-arg WHISPER=0` leaves it out and
 saves ~10 minutes of build). The speech models are not in the image: pick one
-in the sidebar box and press "⬇ Get" - it is downloaded once into
+on that tab and press "⬇ Get" - it is downloaded once into
 `docker-data/whisper_models/` and kept across rebuilds.
 
 **📼 Recordings on a USB drive**: the container only sees `/data` and what
@@ -217,7 +252,9 @@ you want to keep:
 mkdir -p docker-data/heimdall docker-data/kraken_doa
 cp heimdall_v2/heimdall_settings.conf docker-data/heimdall/
 cp kraken_doa_v2/doa_settings.json kraken_doa_v2/server.crt kraken_doa_v2/server.key docker-data/kraken_doa/
-# plus kraken_doa_v2/api_token if you have one
+# the HTTPS certificate authority your devices already trust (if there is one)
+cp kraken_doa_v2/krakensdr-ca.crt kraken_doa_v2/krakensdr-ca.key docker-data/kraken_doa/
+# plus kraken_doa_v2/api_token and kraken_doa_v2/cert_options if you have them
 ```
 
 Copy `doa_settings.json` even if nothing else: the client sends its saved
@@ -234,6 +271,10 @@ a commit or an image.
 git pull
 docker compose up -d --build
 ```
+
+The web pages show the version the image was built from (bottom of the
+sidebar, e.g. `r294 · 63a4917`). The build reads it from the clone's `.git`;
+an image built from a source archive without it shows "Version unknown".
 
 ## 8. Hardware variants
 
@@ -258,9 +299,10 @@ services:
 
 - **`Dockerfile`** has two stages:
   - The build stage (Debian trixie) clones the librtlsdr fork and uWebSockets
-    at the commits the native build uses (`LIBRTLSDR_COMMIT` = krakenrf/librtlsdr
-    578b43d, the oldest heimdall's Makefile accepts; `UWS_COMMIT`), then runs
-    both apps' Makefiles.
+    at pinned commits (`LIBRTLSDR_COMMIT` = krakenrf/librtlsdr ff2bb7b, the
+    fork commit with every feature heimdall uses - the IF centre 1.815 MHz; `UWS_COMMIT`, the one the
+    Makefiles pin), then runs both apps' Makefiles. To build with a newer
+    fork, pass `--build-arg LIBRTLSDR_COMMIT=<commit>`.
   - The runtime stage installs only the Debian packages that own the
     libraries the binaries load, which `ldd` finds at build time, plus
     `openssl` and `usbutils`.
@@ -274,14 +316,16 @@ services:
   `/data`, with the web files linked in. The apps save their state in their
   working directory, so it ends up in `docker-data/`.
   - For heimdall it waits for the dongles first.
-  - For kraken_doa it creates the TLS certificate if needed, then waits for
+  - For kraken_doa it runs `scripts/make-cert.sh` (the HTTPS certificate,
+    `KRAKEN_CERT_HOST` / `KRAKEN_CERT_NAMES`; never fatal), then waits for
     convergence by reading the phase state from the 8091 packet header, like
     `run.sh`. It doesn't wait in KerberosSDR manual mode, or in Wideband /
     Independent mode, which it detects from the header flags.
   - Empty variables from compose are removed, because the apps treat an
     empty variable as set.
   - The decoder plugins in `kraken_doa_v2/plugins/` (all the decoders: P25,
-    DMR, TETRA, D-STAR, NXDN, MPT1327, POCSAG / FLEX, APRS) are built
+    DMR, TETRA, D-STAR, NXDN, Yaesu System Fusion, MPT1327, POCSAG / FLEX,
+    APRS) are built
     into the image, and kraken_doa finds them through `KRAKEN_PLUGIN_DIR`.
     The AI assistant is not available in Docker (its panel stays hidden):
     the image has no LLM CLI and no compiler. Create plugins on a native

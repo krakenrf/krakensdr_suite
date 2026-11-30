@@ -1,5 +1,8 @@
 #include "compensation.hpp"
 #include "fft_plan.hpp"
+#include "per_bin_wls.hpp"
+#include <iomanip>
+#include <sstream>
 #include "../sdr/sdr_device.hpp"
 #include "../sdr/sdr_pipeline.hpp"
 #include "../sdr/sdr_init.hpp"
@@ -13,6 +16,7 @@
 #include <vector>
 #include <array>
 #include <complex>
+#include <cstdio>
 
 // Forward declarations for functions defined elsewhere
 extern void clear_l2_buffer();
@@ -44,6 +48,7 @@ static void complete_phase_calibration_locked() {
 
 #if ENABLE_BIAS_TEE
     const bool standard_internal =
+        !generic_rtlsdr() &&
         operating_mode.load(std::memory_order_acquire) == OperatingMode::COHERENT &&
         !kerberos_mode.load(std::memory_order_acquire) &&
         !downconverter.enabled.load(std::memory_order_acquire) &&
@@ -54,6 +59,9 @@ static void complete_phase_calibration_locked() {
             [&]() { return set_standard_internal_noise_off_checked(devices); },
             [&]() { publish_converged(); },
             [&](const NoiseOffReceipt&) {
+                // The LS12 FIR was provisionally active for phase folding/verification.
+                // Reset withdraws its readiness and clears the fold state before
+                // refusing terminal convergence.
                 reset_phase_state_locked(PhaseCompensatorState::WAITING_FOR_LAG_COMPLETION);
                 for (const auto& device : devices)
                     if (device) device->compensation.initial_calibration_complete.store(
@@ -110,95 +118,58 @@ static void proceed_after_scalar_convergence_locked() {
     }
 }
 
-// Build a complex equalizing FIR per channel from the accumulated per-bin
-// cross-spectra. Phase-only correction W_i(f) = exp(-j*arg(H_i(f))) where
-// H_i(f) = <X_i*conj(X_ref)> / <|X_ref|^2>; a centering linear-phase ramp puts
-// the impulse response at group delay FIR_LEN/2 (applied to every channel,
-// reference = pure delta, so relative timing is preserved). Bins below the SNR
-// gate get no correction. Runs once, on the lag-compensation thread, after the
-// measurement window completes (single reader; writer has stopped).
-// Returns true if equalizers were built for all active channels. Writes only
-// eq_coeff/eq_tail; the single per_bin_cal.ready publish flag is set by the
-// caller (under state_mutex, after verifying no recalibration intervened).
+// Build the equalizing FIRs from the accumulated per-bin cross-spectra: the
+// least-squares design (per_bin_wls.cpp), FIR_LEN taps per channel fitted over
+// |f| <= FIT_BAND, CH0 a delta at DELAY (the conversion runs it as a plain
+// delay). Runs once, on a lag-compensation thread, after the measurement window
+// completes (single reader; the correlation thread has stopped writing). Writes
+// eq_coeff only - the caller publishes it (generation, then the single `ready`
+// flag, under state_mutex after verifying no recalibration intervened) and
+// re-measures the band-average phase on the equalized stream (fold_after_eq).
+// The logged band-average phase per channel is the fit's own (pairwise)
+// prediction of how far the EQ moves it; the eigenvector reading moved by
+// more (the clipped noise source), hence the fold. Returns false when the
+// design refuses (logged with the reason; e.g. too few frequency groups above
+// the gate): the calibration then finishes without the EQ.
 static bool design_per_bin_equalizers() {
-    const int nch  = per_bin_cal.num_channels;
-    const int bins = per_bin_cal.num_bins;
     constexpr int L = PerBinCalibration::FIR_LEN;
-    constexpr int D = L / 2;  // group delay (taps)
-    if (nch <= 0 || bins != CORRELATION_SIZE) return false;
-
-    double peak = 0.0;
-    for (int k = 0; k < bins; k++) peak = std::max(peak, per_bin_cal.ref_power[k]);
-    const double gate = static_cast<double>(PerBinCalibration::SNR_GATE) * peak;
-    if (peak <= 0.0) return false;  // no reference power -> nothing to design
-
-    FftPlan* plan = fft_pool.acquire();
-    std::vector<std::complex<float>> W(bins);
-
-    for (int ch = 0; ch < nch && ch < static_cast<int>(devices.size()); ch++) {
-        auto& dev = devices[ch];
-        if (!dev) continue;
-
-        if (ch == REF_CHANNEL) {
-            // Reference: pure delta at the common group-delay tap.
-            dev->eq_coeff.fill(Complex(0.0f, 0.0f));
-            dev->eq_coeff[D] = Complex(1.0f, 0.0f);
-            dev->eq_tail.fill(Complex(0.0f, 0.0f));
-            std::cout << "Per-bin EQ ch" << ch << ": reference (delta)" << std::endl;
-            continue;
-        }
-
-        const auto& acc = per_bin_cal.cross_acc[ch];
-        for (int k = 0; k < bins; k++) {
-            std::complex<float> w;
-            if (per_bin_cal.ref_power[k] > gate && std::abs(acc[k]) > 0.0f) {
-                // ref_power is real-positive, so arg(H) == arg(cross-spectrum)
-                w = std::polar(1.0f, -std::arg(acc[k]));     // exp(-j*arg H)
-            } else {
-                w = std::complex<float>(1.0f, 0.0f);          // low SNR -> identity
+    const int nch = std::min(per_bin_cal.num_channels, static_cast<int>(devices.size()));
+    if (nch <= 0 || per_bin_cal.num_bins != CORRELATION_SIZE) return false;
+    const auto t0 = std::chrono::steady_clock::now();
+    std::vector<std::vector<std::complex<double>>> taps;
+    PerBinWlsInfo info;
+    const bool ok = design_per_bin_wls(per_bin_cal.cross_acc, per_bin_cal.ref_power, nch, L,
+                                       PerBinCalibration::FIT_BAND, taps, &info);
+    const long long us = std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now() - t0).count();
+    if (ok) {
+        for (int ch = 0; ch < nch && ch < NUM_DEVICES; ch++) {
+            auto& dev = devices[ch];
+            if (!dev) continue;
+            std::complex<double> dc(0.0, 0.0);
+            for (int n = 0; n < L; n++) {
+                dev->eq_coeff[n] = Complex(static_cast<float>(taps[ch][n].real()), static_cast<float>(taps[ch][n].imag()));
+                dc += taps[ch][n];
             }
-            const float ramp = -2.0f * static_cast<float>(M_PI) * static_cast<float>(k) * D / bins;
-            W[k] = w * std::polar(1.0f, ramp);                // center impulse at tap D
+            const double off = ch < static_cast<int>(info.band_phase_deg.size()) ? info.band_phase_deg[ch] : 0.0;
+            // own format: std::cout keeps the startup banner's fixed + setprecision(1)
+            std::ostringstream line;
+            line << std::setprecision(4);
+            if (ch == REF_CHANNEL)
+                line << "Per-bin EQ ch" << ch << ": reference (delay " << PerBinCalibration::DELAY << ")";
+            else
+                line << "Per-bin EQ ch" << ch << ": designed (" << L << " taps, DC mag " << std::abs(dc)
+                     << ", band-average phase " << off << " deg)";
+            std::cout << line.str() << std::endl;
         }
-
-        // Inverse transform -> impulse response (FFTW backward is unnormalized,
-        // scaled by `bins`). Window L taps and normalize DC to unit magnitude.
-        std::complex<float>* h = plan->inverse_transform(W.data());
-
-        // Sanity check (once): confirm the impulse peak landed near tap D, i.e.
-        // the half-buffer offset was correctly cancelled. If it is far from D,
-        // the windowed taps would be noise.
-        {
-            int peak_n = 0; float peak_mag = 0.0f;
-            for (int n = 0; n < bins; n++) {
-                const float m = std::abs(h[n]);
-                if (m > peak_mag) { peak_mag = m; peak_n = n; }
-            }
-            std::cout << "Per-bin EQ ch" << ch << ": impulse peak at tap " << peak_n
-                      << " (expected ~" << D << ")" << std::endl;
-        }
-
-        std::array<Complex, L> taps{};
-        std::complex<double> dc(0.0, 0.0);
-        for (int n = 0; n < L; n++) {
-            const float win = 0.54f - 0.46f * std::cos(2.0f * static_cast<float>(M_PI) * n / (L - 1));
-            const Complex t = (h[n] / static_cast<float>(bins)) * win;
-            taps[n] = t;
-            dc += std::complex<double>(t);
-        }
-        const double dcmag = std::abs(dc);
-        if (dcmag > 1e-9) {
-            const float inv = static_cast<float>(1.0 / dcmag);
-            for (auto& t : taps) t *= inv;
-        }
-
-        dev->eq_coeff = taps;
-        dev->eq_tail.fill(Complex(0.0f, 0.0f));
-        std::cout << "Per-bin EQ ch" << ch << ": designed (" << L << " taps, DC mag " << dcmag << ")" << std::endl;
     }
-
-    fft_pool.release(plan);
-    return true;
+    std::ostringstream line;
+    line << std::setprecision(4) << "Per-bin EQ design: " << L << " taps to " << PerBinCalibration::FIT_BAND
+         << " fs, groups usable " << info.usable << "/128, in-band " << info.inband_usable << "/" << info.inband
+         << ", " << per_bin_cal.snapshots.load(std::memory_order_acquire) << " snapshots, " << us << " us"
+         << (ok ? "" : std::string(" - REFUSED: ") + info.why);
+    std::cout << line.str() << std::endl;
+    return ok;
 }
 
 void apply_phase_compensation_once(const std::map<int, float>& measured_phases) {
@@ -308,6 +279,37 @@ bool check_phase_convergence(const std::map<int, float>& current_phases) {
     std::lock_guard<std::mutex> lock(phase_compensation->state_mutex);
     phase_compensation->checks_since_compensation++;
 
+    // After the per-bin EQ was published: fold the band-average phase of the
+    // equalized stream into the compensation vector first (fold_after_eq)
+    if (phase_compensation->fold_after_eq) {
+        if (phase_compensation->fold_readings++ < 0) return false;   // may predate the EQ
+        for (const auto& [channel, phase] : current_phases) {
+            if (channel == REF_CHANNEL || channel < 0 || channel >= NUM_DEVICES) continue;
+            const float r = phase * static_cast<float>(M_PI) / 180.0f;
+            phase_compensation->fold_accum[channel] += Complex(std::cos(-r), std::sin(-r));
+        }
+        if (phase_compensation->fold_readings < PhaseCompensationData::FOLD_READINGS) return false;
+        std::ostringstream line;   // own format: std::cout keeps the banner's setprecision(1)
+        line << std::setprecision(3) << "Phase: band-average phase of the equalized stream folded in (avg of "
+             << PhaseCompensationData::FOLD_READINGS << ") [";
+        bool first = true;
+        for (const auto& [channel, phase] : current_phases) {
+            if (channel == REF_CHANNEL || channel < 0 || channel >= NUM_DEVICES) continue;
+            Complex dir = phase_compensation->fold_accum[channel];
+            const float mag = std::abs(dir);
+            dir = (mag > 1e-6f) ? dir / mag : Complex(1.0f, 0.0f);
+            phase_compensation->compensation_vector.store(channel, phase_compensation->compensation_vector.load(channel) * dir);
+            line << (first ? "" : ", ") << "Ch" << channel << ":" << -std::arg(dir) * 180.0f / static_cast<float>(M_PI) << " deg";
+            first = false;
+        }
+        std::cout << line.str() << "]" << std::endl;
+        phase_compensation->fold_after_eq = false;
+        phase_compensation->checks_since_compensation = 0;
+        phase_compensation->convergence_count = 0;
+        clear_l2_buffer();
+        return false;
+    }
+
     float max_phase_error = 0.0f;
     bool all_converged = std::all_of(current_phases.begin(), current_phases.end(),
         [&max_phase_error](const auto& pair) {
@@ -391,6 +393,7 @@ void reset_phase_state_locked(PhaseCompensatorState state) {
     // immediately. Clearing ready under state_mutex (the same lock the design
     // uses to publish) makes the recal-vs-design race safe.
     phase_compensation->per_bin_measured = false;
+    phase_compensation->fold_after_eq = false;
     per_bin_cal.ready.store(false, std::memory_order_release);
     // Identity for every channel. The reference entry is never written (apply
     // and verify skip REF_CHANNEL), so this is equivalent to resetting only the
@@ -541,6 +544,8 @@ void reset_lag_compensation_all_channels() {
             device->compensation.zero_lag_count = 0;
             device->compensation.lag_compensation_locked = false;
             device->compensation.frac_delay = 0.0f;
+            device->compensation.lag_no_peak.store(false, std::memory_order_release);
+            device->compensation.reacquire_from_recal = false;
 
             std::cout << "Channel " << device->index << " lag compensation unlocked and reset" << std::endl;
         }
@@ -635,9 +640,11 @@ void recover_coherence(bool manual) {
     // stable frequency could never converge and would leave the noise source
     // stuck on across the scan. In both, flushing restarts positional alignment,
     // which is all that is meaningful.
+    // (generic RTL-SDR mode never leaves independent / wideband scan; checked
+    // too so nothing there can ever reach the noise-source recalibration)
     auto needs_flush_only = []() {
         return operating_mode.load() != OperatingMode::COHERENT ||
-               discrete_scanner.enabled.load();
+               discrete_scanner.enabled.load() || generic_rtlsdr();
     };
     if (needs_flush_only()) {
         // No calibration will run: the noise source must not stay on through
@@ -975,6 +982,12 @@ void periodic_calibration_monitor(CorrelationResult& correlation_result) {
         // periodic check disabled, under the same conditions
         const bool manual = calibration_check_requested.exchange(false, std::memory_order_acq_rel);
 
+        // Generic RTL-SDR mode: nothing to check (the commands refuse it)
+        if (generic_rtlsdr()) {
+            if (manual) last_cal_check_result = 3;
+            last_check = steady_clock::now();
+            continue;
+        }
         // --kerberos: the check would energize the noise source with antennas
         // connected - never run it, regardless of the enable setting.
         if (kerberos_manual_cal_only()) {
@@ -1027,7 +1040,84 @@ void periodic_calibration_monitor(CorrelationResult& correlation_result) {
     std::cout << "Periodic calibration monitor exiting" << std::endl;
 }
 
-bool process_channel_lag_compensation(int channel, float lag) {
+// No-peak detector (config.h LAG_NO_PEAK_*), one call per fresh reading of a
+// SERVOING channel - so only in coherent mode with the noise source on (the
+// caller returns before that otherwise). The correlator sees lags within
+// +-NUM_SAMPLES; streams that started further apart leave no correlation peak
+// (peak / mean ~4-5, readings jumping by thousands of samples) and the servo
+// chases noise without ever locking. Warns once per calibration attempt (the
+// servo engage resets it); lag_no_peak stays set until the channel locks or a
+// new attempt starts. Caller holds compensation_mutex.
+static void check_lag_no_peak(int channel, ChannelCompensation& comp, float lag, float peak_ratio,
+                              std::chrono::steady_clock::time_point now) {
+    const int slot = comp.peak_ring_count % LAG_NO_PEAK_READINGS;
+    comp.peak_ratio_ring[slot] = peak_ratio;
+    comp.lag_ring[slot] = lag;
+    comp.peak_ring_count++;
+
+    // Active acquisition time: gaps (FFT off, noise off, another mode) are
+    // capped, so only time spent servoing on fresh readings counts
+    const float dt = std::chrono::duration<float>(now - comp.acq_last_reading).count();
+    comp.acq_last_reading = now;
+    // Never while a calibration is held / deferred for the scanner, an
+    // element-count change reconfigures, or with plain --kerberos (no
+    // automatic calibration there)
+    if (calibration_held() || discrete_scanner.enabled.load() ||
+        reconfig_in_progress.load(std::memory_order_acquire) || kerberos_manual_cal_only()) return;
+    comp.acq_active_s += std::clamp(dt, 0.0f, 0.5f);
+
+    if (comp.no_peak_warned || comp.acq_active_s < static_cast<float>(LAG_NO_PEAK_WARN_S) ||
+        comp.peak_ring_count < LAG_NO_PEAK_READINGS) return;
+
+    float r[LAG_NO_PEAK_READINGS];
+    std::copy(comp.peak_ratio_ring, comp.peak_ratio_ring + LAG_NO_PEAK_READINGS, r);
+    std::nth_element(r, r + LAG_NO_PEAK_READINGS / 2, r + LAG_NO_PEAK_READINGS);
+    const float med_ratio = r[LAG_NO_PEAK_READINGS / 2];
+    if (!(med_ratio < LAG_NO_PEAK_RATIO)) return;
+
+    const auto [lo, hi] = std::minmax_element(comp.lag_ring, comp.lag_ring + LAG_NO_PEAK_READINGS);
+    comp.no_peak_warned = true;
+    comp.lag_no_peak.store(true, std::memory_order_release);
+    char msg[640];
+    std::snprintf(msg, sizeof(msg),
+        "Channel %d: lag calibration WARNING - no lock after %d s and no correlation peak against "
+        "channel %d (peak/mean %.1f, a lock needs > %.0f; last %d lag readings between %ld and %ld). "
+        "Likely the dongles' sample streams started more than +-%d samples apart, so there is no peak "
+        "to lock to. Run Full Recalibration (its buffer flush re-pairs the streams); if this warning "
+        "comes back, restart heimdall.",
+        channel, static_cast<int>(comp.acq_active_s), REF_CHANNEL, med_ratio,
+        static_cast<double>(LAG_NO_PEAK_RATIO), LAG_NO_PEAK_READINGS, std::lround(*lo), std::lround(*hi),
+        NUM_SAMPLES);
+    std::cerr << msg << std::endl;
+    // A channel the phase recalibration handed back to its servo (a slip on
+    // the way back from sweep / independent mode) that finds no peak: its
+    // stream is a packet or more off - the servo can't pull that in, the
+    // recovery's flush re-pairs the streams (check_lag_during_phase_recal
+    // catches the usual case at once; this is the net behind it)
+    if (comp.reacquire_from_recal) {
+        comp.reacquire_from_recal = false;
+        signal_coherence_lost("a channel without a correlation peak after the phase recalibration's lag check");
+    }
+}
+
+std::string lag_no_peak_json() {
+    std::string s = "[";
+    if (operating_mode.load() == OperatingMode::COHERENT) {
+        const int n = std::min(active_num_elements.load(), static_cast<int>(devices.size()));
+        for (int i = 0; i < n; i++) {
+            const auto& d = devices[i];
+            // (not d->dev: a reconfiguration rewrites it; channels past the
+            // active count are skipped, and a new calibration clears the flag)
+            if (!d || i == REF_CHANNEL) continue;
+            if (!d->compensation.lag_no_peak.load(std::memory_order_acquire)) continue;
+            if (s.size() > 1) s += ",";
+            s += std::to_string(i);
+        }
+    }
+    return s + "]";
+}
+
+bool process_channel_lag_compensation(int channel, float lag, float peak_ratio) {
     // Skip lag compensation outside coherent mode (wideband scan / independent)
     if (operating_mode.load() != OperatingMode::COHERENT) return false;
 
@@ -1079,6 +1169,8 @@ bool process_channel_lag_compensation(int channel, float lag) {
             constexpr float count_rate = kRegStep * SAMPLE_RATE;  // samples/s per count
 
             if (!device->dev) break;
+
+            check_lag_no_peak(channel, comp, lag, peak_ratio, now);
 
             comp.servo_readings[comp.servo_reading_count % 5] = lag;
             comp.servo_reading_count++;
@@ -1211,7 +1303,8 @@ bool process_channel_lag_compensation(int channel, float lag) {
             if ((comp.servo_update_count % 4) == 0) {
                 std::cout << "Channel " << channel << " servo: med lag=" << med
                           << ", counts=" << comp.servo_counts
-                          << ", kick_est=" << comp.kick_estimate << std::endl;
+                          << ", kick_est=" << comp.kick_estimate
+                          << ", peak/mean=" << peak_ratio << std::endl;
             }
 
             // Lock after 8 consecutive quiet control updates (~2s) with the
@@ -1220,8 +1313,10 @@ bool process_channel_lag_compensation(int channel, float lag) {
                 if (++comp.zero_lag_count >= 8) {
                     comp.state = LagCompensatorState::CONVERGED;
                     comp.lag_compensation_locked = true;
+                    comp.lag_no_peak.store(false, std::memory_order_release);
+                    comp.reacquire_from_recal = false;
                     std::cout << "Channel " << channel << " LAG CONVERGED via servo! (med lag="
-                              << med << ") [LOCKED]" << std::endl;
+                              << med << ", after " << comp.acq_active_s << " s) [LOCKED]" << std::endl;
                     return true;
                 }
             } else if (comp.servo_counts == 0 && median_settled) {
@@ -1255,7 +1350,14 @@ bool process_channel_lag_compensation(int channel, float lag) {
             comp.kick_pending = false;
             comp.med_at_freeze = 0.0f;
             comp.updates_since_write = 0;
-            std::cout << "Channel " << channel << " servo engaged (lag=" << lag << ")" << std::endl;
+            // A new calibration attempt for the no-peak detector
+            comp.acq_active_s = 0.0f;
+            comp.acq_last_reading = now;
+            comp.peak_ring_count = 0;
+            comp.no_peak_warned = false;
+            comp.lag_no_peak.store(false, std::memory_order_release);
+            std::cout << "Channel " << channel << " servo engaged (lag=" << lag
+                      << ", peak/mean=" << peak_ratio << ")" << std::endl;
             break;
             
         case LagCompensatorState::CONVERGED:
@@ -1320,10 +1422,20 @@ static void park_stale_servo(int channel) {
 // settled readings goes back to the servo, and the phase stage waits for it
 // (WAITING_FOR_LAG_COMPLETION -> MEASURING_INITIAL_PHASE). A channel within
 // tolerance is left alone. Returns the updated consecutive-bad count.
+//
+// Readings without a correlation peak (peak / mean below LAG_NO_PEAK_RATIO:
+// ~4-6 against ~150-190 for a real lag on the noise source) mean the stream
+// is further off than the correlator sees - a whole packet or more (the
+// re-pairing flush on the way back from sweep mode left one dongle a packet
+// ahead, or a USB transfer was lost). The servo can't pull that in: it chased
+// noise for 60 s until lag_no_peak, and the array stayed uncalibrated until
+// the next mode change. Such a channel goes to the coherence recovery instead
+// (flush - which re-pairs the streams - and the full lag + phase
+// recalibration; uncalibrated with --kerberos).
 static constexpr int RECAL_LAG_BAD_READINGS = 2;
 
-static int check_lag_during_phase_recal(int channel, float lag, int bad_count,
-                                        CorrelationResult& correlation_result) {
+static int check_lag_during_phase_recal(int channel, float lag, float peak_ratio, int bad_count,
+                                        int& no_peak_count, CorrelationResult& correlation_result) {
     if (!phase_compensation || operating_mode.load() != OperatingMode::COHERENT ||
         !bias_tee_enabled.load(std::memory_order_acquire)) return 0;
 
@@ -1346,8 +1458,11 @@ static int check_lag_during_phase_recal(int channel, float lag, int bad_count,
     if (since_noise_on_ns < static_cast<long long>(PhaseCompensationData::NOISE_SETTLE_MS) * 1000000LL)
         return 0;
 
+    // (the caller zeroes no_peak_count whenever this returns 0)
     if (!(std::abs(lag) > PERIODIC_RECAL_LAG_THRESHOLD)) return 0;
+    if (!(peak_ratio >= LAG_NO_PEAK_RATIO)) no_peak_count++;
     if (++bad_count < RECAL_LAG_BAD_READINGS) return bad_count;
+    const bool no_peak = no_peak_count >= RECAL_LAG_BAD_READINGS;
 
     auto device_it = std::find_if(devices.begin(), devices.end(),
         [channel](const auto& dev) { return dev && dev->index == channel; });
@@ -1357,6 +1472,7 @@ static int check_lag_during_phase_recal(int channel, float lag, int bad_count,
         std::lock_guard<std::mutex> lock(device->compensation_mutex);
         auto& comp = device->compensation;
         if (comp.state != LagCompensatorState::CONVERGED) return 0;  // already acquiring
+        comp.reacquire_from_recal = !no_peak;
         // MEASURING re-engages the servo (zeroes the register, which a
         // CONVERGED channel holds at 0 anyway) on the next fresh reading
         comp.state = LagCompensatorState::MEASURING;
@@ -1382,6 +1498,36 @@ static int check_lag_during_phase_recal(int channel, float lag, int bad_count,
             reset_phase_state_locked(PhaseCompensatorState::WAITING_FOR_LAG_COMPLETION);
         }
     }
+    if (no_peak) {
+        // (the phase stage waits above, so no calibration latches before the
+        // watchdog's next tick runs the recovery)
+        // What kind of offset (diagnostics for the log): packets each dongle
+        // delivered against channel 0 since the streams started (a dongle a
+        // packet short for good lost a USB transfer; all equal: the pairing
+        // was cut wrong) and the deepest L1 over 8 ms (a pairing offset is a
+        // depth imbalance that persists: one side always a packet deeper)
+        std::string put, depth;
+        {
+            const int n = std::min<int>(active_num_elements.load(), static_cast<int>(devices.size()));
+            std::vector<size_t> deepest(static_cast<size_t>(std::max(n, 0)), 0);
+            for (int k = 0; k < 8; k++) {
+                for (int i = 0; i < n; i++)
+                    if (devices[i]) deepest[i] = std::max(deepest[i], devices[i]->l1_buffer_size.load());
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            const uint64_t p0 = n > 0 && devices[0] ? devices[0]->l1_put.load() : 0;
+            for (int i = 0; i < n; i++) {
+                const long long d = devices[i] ? static_cast<long long>(devices[i]->l1_put.load() - p0) : 0;
+                put += (i ? " " : "") + std::to_string(d);
+                depth += (i ? " " : "") + std::to_string(deepest[i]);
+            }
+        }
+        std::cerr << "Channel " << channel << ": no correlation peak during the phase recalibration (peak/mean "
+                  << peak_ratio << ") - its stream is a packet or more off: re-pairing the streams (packets "
+                  << "delivered vs channel 0: " << put << "; deepest L1 over 8 ms: " << depth << ")" << std::endl;
+        signal_coherence_lost("a channel without a correlation peak during the phase recalibration");
+        return 0;
+    }
     std::cerr << "Channel " << channel << ": lag " << lag
               << " samples during the phase recalibration (sample slip) - re-acquiring its lag"
               << std::endl;
@@ -1391,12 +1537,14 @@ static int check_lag_during_phase_recal(int channel, float lag, int bad_count,
 void channel_lag_compensation_processor(int channel, CorrelationResult& correlation_result) {
     std::cout << "Starting lag compensation for channel " << channel << std::endl;
     int recal_lag_bad = 0;  // consecutive out-of-tolerance readings (check_lag_during_phase_recal)
+    int recal_no_peak = 0;  // ... of them without a correlation peak
 
     uint64_t last_processed_sequence = 0;
     auto last_fresh = std::chrono::steady_clock::now();
 
     while (global_running && pipeline_running.load(std::memory_order_acquire)) {
         std::optional<float> current_lag;
+        float current_peak_ratio = 0.0f;
         std::map<int, float> current_phases;
         uint64_t current_sequence = 0;
         // With FFT off the correlation thread still advances data_sequence
@@ -1424,6 +1572,9 @@ void channel_lag_compensation_processor(int channel, CorrelationResult& correlat
             if (current_sequence > last_processed_sequence) {
                 fresh = correlation_result.data_ready;
                 current_lag = correlation_result.lags[channel];
+                if (auto it = correlation_result.peak_ratios.find(channel);
+                    it != correlation_result.peak_ratios.end())
+                    current_peak_ratio = it->second;
                 current_phases = correlation_result.phases;
                 phases_measured = correlation_result.phases_measured;
                 for (const auto& [ch, st] : correlation_result.channel_states) {
@@ -1487,9 +1638,10 @@ void channel_lag_compensation_processor(int channel, CorrelationResult& correlat
             }
             
             if (fresh) {
-                recal_lag_bad = check_lag_during_phase_recal(channel, *current_lag, recal_lag_bad,
-                                                             correlation_result);
-                process_channel_lag_compensation(channel, *current_lag);
+                recal_lag_bad = check_lag_during_phase_recal(channel, *current_lag, current_peak_ratio,
+                                                             recal_lag_bad, recal_no_peak, correlation_result);
+                if (recal_lag_bad == 0) recal_no_peak = 0;
+                process_channel_lag_compensation(channel, *current_lag, current_peak_ratio);
             }
 
             if (channel == (REF_CHANNEL == 0 ? 1 : 0)) {
@@ -1594,16 +1746,30 @@ void channel_lag_compensation_processor(int channel, CorrelationResult& correlat
                                 std::chrono::steady_clock::now() - phase_compensation->per_bin_start).count();
                             const bool timed_out = elapsed > 15;
 
+                            // a refused design is final: the same snapshots would be refused again
+                            const bool refused = can_design && !design_ok;
                             if (design_ok) {
-                                complete_phase_calibration_locked();
-                                // A GPIO0 OFF failure refuses convergence. Do not
-                                // expose the newly designed FIR until the noise
-                                // shutdown and terminal state both succeeded.
-                                if (phase_compensation->state == PhaseCompensatorState::CONVERGED)
-                                    per_bin_cal.ready.store(true, std::memory_order_release);
-                            } else if (!enabled || !fft_on || timed_out) {
+                                // the taps are written; a new generation makes every conversion
+                                // thread restart its EQ history, then publish
+                                per_bin_cal.generation.fetch_add(1, std::memory_order_release);
+                                per_bin_cal.ready.store(true, std::memory_order_release);
+                                // the band-average phase again, on the equalized stream: fold the
+                                // next readings in, then verify as after the scalar calibration
+                                // (converged -> complete_phase_calibration_locked: per_bin_measured)
+                                phase_compensation->per_bin_measured = true;
+                                phase_compensation->fold_after_eq = true;
+                                phase_compensation->fold_readings = -1;   // skip the first: it may predate the EQ
+                                phase_compensation->fold_accum.fill(Complex(0.0f, 0.0f));
+                                phase_compensation->state = PhaseCompensatorState::VERIFYING_CONVERGENCE;
+                                phase_compensation->checks_since_compensation = 0;
+                                phase_compensation->convergence_count = 0;
+                                clear_l2_buffer();
+                                std::cout << "Phase: per-bin EQ applied - measuring the band-average phase of the "
+                                             "equalized stream" << std::endl;
+                            } else if (!enabled || !fft_on || timed_out || refused) {
                                 std::cout << "Per-bin: finishing without equalizer (enabled=" << enabled
-                                          << ", fft_on=" << fft_on << ", timed_out=" << timed_out << ")" << std::endl;
+                                          << ", fft_on=" << fft_on << ", timed_out=" << timed_out
+                                          << (refused ? ", design refused" : "") << ")" << std::endl;
                                 complete_phase_calibration_locked();
                             }
                             // else: keep waiting for more snapshots

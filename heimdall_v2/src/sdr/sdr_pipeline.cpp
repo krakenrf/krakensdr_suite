@@ -1,6 +1,7 @@
 #include "sdr_pipeline.hpp"
 #include "pipeline_control.hpp"
 #include "downconverter.hpp"
+#include "sweep.hpp"
 #include "../core/utils.hpp"
 #include "../core/config.hpp"
 #include "../core/buffer_pool.hpp"
@@ -8,7 +9,14 @@
 #include "../net/rtl_tcp_server.hpp"   // Need full definition to call methods
 #include <iostream>
 #include <algorithm>
+#include <atomic>
+#include <climits>
+#include <condition_variable>
+#include <cstdlib>
+#include <functional>
 #include <mutex>
+#include <string>
+#include <thread>
 
 // Global L2 buffer
 moodycamel::BlockingConcurrentQueue<std::vector<ComplexBuffer>> l2_buffer;
@@ -68,7 +76,27 @@ static void recycle_raw_set(std::vector<SampleBuffer>& set) {
 static std::atomic<uint32_t> flush_requests{0};    // bumped by clear_l1_buffer()
 static std::atomic<uint32_t> flush_completed{0};   // last request the drain served
 static std::atomic<bool> drain_active{false};
+// whether the flush the drain served last found its quiet point (stored
+// before flush_completed, read after it)
+static std::atomic<bool> last_served_quiet{true};
 static std::atomic<std::thread::id> drain_thread_id{};
+
+// The sweep's per-hop gate (sweep_gate_l1, sweep mode only), served by the
+// drain like a flush: every dongle drops its packets that can hold a sample
+// from before gate_from_ns, each on its own - no cross-device quiet point:
+// in sweep mode no channel's packet has to pair with another's, and with
+// spread buffer timing that point never comes (serve_gate_now;
+// docs/dev/operating-modes.md, "Hop timing").
+static std::atomic<uint32_t> gate_requests{0};
+static std::atomic<uint32_t> gate_completed{0};
+static std::atomic<int64_t> gate_from_ns{0};     // stored before gate_requests is bumped
+static std::atomic<int> gate_last_outcome{0};    // GateOutcome, stored before gate_completed
+
+// a flush or a gate waits for the drain
+static bool l1_request_pending() {
+    return flush_requests.load(std::memory_order_acquire) != flush_completed.load(std::memory_order_relaxed) ||
+           gate_requests.load(std::memory_order_acquire) != gate_completed.load(std::memory_order_relaxed);
+}
 
 // Downstream flush epoch. Every flush (clear_l1_buffer / clear_l2_buffer)
 // bumps it under l2_flush_mutex while emptying L2-raw and L2. The conversion
@@ -97,7 +125,14 @@ static int64_t steady_now_ns() {
 //    flushed then, it keeps one packet fewer (a one-packet slip)
 // If there is no such point (arrival skew above half a period, a reader stuck
 // in catch-up) flush anyway after the timeout, as before, with a warning.
-static void flush_l1_now(int num_elements, bool wait_quiet) {
+// L1 flushes that found no quiet point (a channel may have slipped by a packet)
+static std::atomic<uint32_t> l1_unquiet_flush_count{0};
+uint32_t l1_unquiet_flushes() { return l1_unquiet_flush_count.load(std::memory_order_relaxed); }
+
+// Returns whether the flush found its quiet point (true without wait_quiet
+// or with no device: nothing to pair)
+static bool flush_l1_now(int num_elements, bool wait_quiet, bool warn = true) {
+    bool found_quiet = true;
     if (wait_quiet && num_elements > 0) {
         const int64_t period = static_cast<int64_t>(1e9 * NUM_SAMPLES / SAMPLE_RATE);
         const int64_t deadline = steady_now_ns() + 4 * period;
@@ -126,7 +161,9 @@ static void flush_l1_now(int num_elements, bool wait_quiet) {
                     (steady && hi - lo < period / 2 && steady_now_ns() - hi < period / 2);
             if (!quiet) std::this_thread::sleep_for(std::chrono::microseconds(100));
         }
-        if (!quiet) {
+        found_quiet = quiet;
+        if (!quiet && warn) l1_unquiet_flush_count.fetch_add(1, std::memory_order_relaxed);
+        if (!quiet && warn) {
             static int64_t last_warn_ns = 0;  // flush callers are serialized by the drain
             const int64_t now = steady_now_ns();
             if (now - last_warn_ns > 10'000'000'000LL) {
@@ -145,6 +182,195 @@ static void flush_l1_now(int num_elements, bool wait_quiet) {
         }
         // No store(0) - see clear_l2_raw_buffer(); a phantom here is fatal
         // (callback would see l1 size == SIZE_MAX and drop every packet).
+    }
+    return found_quiet;
+}
+
+// The sweep's gate, on the drain (the only L1 consumer): for each active
+// dongle, drop every packet that can hold a sample taken before `from_ns`
+// (T: the hop's retune end + settle), and nothing it does not have to.
+//
+// What a packet holds is decided from when its samples were TAKEN, not from
+// when it happened to arrive. Packet n of a stream ends at E_n (its last
+// sample) and arrives at A_n = E_n + L_n, with a latency L_n >= 0 (never
+// negative; large for a packet a held-up reader delivers late or in a
+// burst). In the dongle's own time its full packets end one period P apart:
+// E_s - E_n >= (s - n) P (1 - eps) for s > n - samples the RTL2832 loses
+// (a FIFO overflow) and a packet the callback drops only make the
+// difference larger (a SHORT packet would make it smaller: the line starts
+// again after one, sdr_device.cpp); eps is the sample clock's error against
+// the host clock (crystal, <= 100 ppm). So for every packet n <= s:
+//     E_s >= A_n + (s - n) P - L_n - d,   d <= LINE_PACKETS P eps (33 us).
+// The earliest-arrival line through the stamps (the callback numbers and
+// stamps every packet, sdr_device.hpp)
+//     f(s) = min over the LINE_PACKETS packets n = s - W + 1 .. s of (A_n + (s - n) P)
+// is at most every one of those terms, hence
+//     E_s >= f(s) - L* - d,   L* = min over the same packets of L_n:
+// the fastest delivery among them. Which is small by construction: a
+// stalled reader delivers at most RTL_USB_BUF_COUNT packets late (the
+// transfers that completed while it stood; later samples are lost in the
+// FIFO), and the window is longer (W = RTL_USB_BUF_COUNT + 16) and complete
+// - all W packets readable and none before a stream (re)start or a short
+// transfer, else f(s) counts as "before T" -, so it always holds packets a
+// running reader delivered: L* is the USB transfer's floor (~1 ms on a PC).
+// Not bounded by anything here: a reader that runs steadily behind (every
+// packet of the window late) - then L* is that lateness, and the settle has
+// to cover it. The gate drops every packet up to and including the first s
+// with f(s) >= T, per dongle, and keeps s + 1 on; the first sample of
+// packet s + 1 is the one after E_s, so
+//     every sample of a kept packet was taken at or after T - L* - d.
+// f is non-decreasing (stamps are in order), so "the first s" is found by
+// a scan; all packets with f < T are dropped as they arrive. Indices: the
+// head of L1 is l1_put - l1_buffer_size, read in that order (the callback
+// counts the size first): never later than the true head, so a race drops
+// one packet more, never one too few. Allocation-free; the callback only
+// stamps.
+// Outcome: GATE_DONE; GATE_STALLED - a dongle delivered nothing for
+// GATE_STALL_NS (gate_stalled_mask says which; after
+// STUCK_DEVICE_MAX_TIMEOUTS x 100 ms of silence it is reported as the
+// drain's stuck device, as outside the gate); GATE_SLOW - packets arrive but
+// the line hasn't passed T within GATE_MAX_NS (gate_slow_mask: lost
+// packets, a stream restart's gap - the line catches up after W packets);
+// GATE_LEFT - the mode was left. After a failed gate the drain keeps every
+// L1 empty until the next gate or the mode is left (gate_hold).
+enum GateOutcome { GATE_DONE, GATE_STALLED, GATE_SLOW, GATE_LEFT };
+static constexpr int GATE_LINE_PACKETS = SDRDevice::LINE_PACKETS;
+static_assert(GATE_LINE_PACKETS > RTL_USB_BUF_COUNT, "the gate's window must outlast a stalled reader's backlog");
+static_assert(SDRDevice::ARRIVAL_RING >= 2 * GATE_LINE_PACKETS, "the stamp ring must hold two windows");
+static constexpr int64_t GATE_STALL_NS = 100'000'000;
+static constexpr int64_t GATE_MAX_NS = 400'000'000;
+// a dongle past its straddler keeps at most this many packets while the gate
+// waits for another (no L1 can approach its overflow during a gate)
+static constexpr size_t GATE_KEEP_PACKETS = 16;
+static std::atomic<uint32_t> gate_stalled_mask{0};
+static std::atomic<uint32_t> gate_slow_mask{0};
+// after a failed gate (sweep mode): the drain drops every packet of every
+// dongle until the next gate is served or the mode is left
+static std::atomic<bool> gate_hold{false};
+static std::atomic<uint32_t> gate_late_count{0};
+static std::atomic<uint32_t> gate_failed_count{0};
+uint32_t sweep_gate_stalled() { return gate_stalled_mask.load(std::memory_order_relaxed); }
+uint32_t sweep_gate_slow() { return gate_slow_mask.load(std::memory_order_relaxed); }
+void sweep_gate_reset_diagnostics() {
+    gate_stalled_mask.store(0, std::memory_order_relaxed);
+    gate_slow_mask.store(0, std::memory_order_relaxed);
+}
+uint32_t sweep_gates_late() { return gate_late_count.load(std::memory_order_relaxed); }
+uint32_t sweep_gates_failed() { return gate_failed_count.load(std::memory_order_relaxed); }
+
+// Arrival stamp of packet n of `d` (0: not in the ring any more / being written)
+static int64_t arrival_of(const SDRDevice& d, uint64_t n) {
+    const size_t slot = static_cast<size_t>(n % SDRDevice::ARRIVAL_RING);
+    const uint64_t q1 = d.ring_n[slot].load(std::memory_order_acquire);
+    const int64_t t = d.ring_t[slot].load(std::memory_order_relaxed);
+    std::atomic_thread_fence(std::memory_order_acquire);
+    const uint64_t q2 = d.ring_n[slot].load(std::memory_order_relaxed);
+    return (q1 == n && q2 == n) ? t : 0;
+}
+
+// f(s): the earliest-arrival line at packet s over its whole window;
+// INT64_MIN ("before T") if the window is not complete: fewer than W packets
+// since the stream's first / a short one, or a stamp not readable (the ring
+// overwrote it - the packet is that old)
+static int64_t line_at(const SDRDevice& d, uint64_t s, double period_ns) {
+    const uint64_t first = d.stream_first.load(std::memory_order_relaxed);
+    if (s + 1 < first + GATE_LINE_PACKETS) return INT64_MIN;
+    int64_t f = INT64_MAX;
+    for (uint64_t n = s + 1 - GATE_LINE_PACKETS; n <= s; n++) {
+        const int64_t a = arrival_of(d, n);
+        if (a == 0) return INT64_MIN;
+        f = std::min(f, a + static_cast<int64_t>(static_cast<double>(s - n) * period_ns));
+    }
+    return f;
+}
+
+static GateOutcome serve_gate_now(int num_elements, int64_t from_ns) {
+    const double period_ns = 1e9 * NUM_SAMPLES / SAMPLE_RATE;
+    const int64_t start = steady_now_ns();
+    const int n = std::min({num_elements, static_cast<int>(devices.size()), NUM_DEVICES});
+    bool done[NUM_DEVICES] = {};
+    uint64_t head[NUM_DEVICES] = {};   // number of the packet at the head of L1
+    for (int i = 0; i < n; i++) {
+        if (!devices[i] || !devices[i]->dev) { done[i] = true; continue; }
+        const uint64_t put = devices[i]->l1_put.load(std::memory_order_acquire);
+        const size_t size = devices[i]->l1_buffer_size.load(std::memory_order_relaxed);
+        head[i] = put >= size ? put - size : 0;
+    }
+    auto drop = [](SDRDevice& d, uint64_t count) {
+        SampleBuffer discard;
+        for (uint64_t k = 0; k < count && d.l1_buffer.try_dequeue(discard); k++) {
+            d.l1_buffer_size.fetch_sub(1, std::memory_order_relaxed);
+            d.sample_pool.release(std::move(discard));
+        }
+    };
+    for (;;) {
+        if (operating_mode.load() != OperatingMode::SWEEP || !global_running.load()) return GATE_LEFT;
+        bool all = true;
+        uint32_t silent = 0;
+        const int64_t now = steady_now_ns();
+        for (int i = 0; i < n; i++) {
+            if (done[i]) {
+                // past its straddler: what it delivers now is valid, but
+                // while another dongle holds the gate up it piles up -
+                // keep the newest GATE_KEEP_PACKETS (later packets are as
+                // valid as earlier ones; sweep mode pairs nothing)
+                const size_t depth = devices[i]->l1_buffer_size.load(std::memory_order_relaxed);
+                if (depth > GATE_KEEP_PACKETS) drop(*devices[i], depth - GATE_KEEP_PACKETS);
+                continue;
+            }
+            SDRDevice& d = *devices[i];
+            const uint64_t put = d.l1_put.load(std::memory_order_acquire);
+            // the first packet s >= head - 1 with f(s) >= T among those
+            // arrived: packets before the head are gone already (the
+            // partial set the drain held when it served the gate - the one
+            // that woke it -, sets before it are flushed downstream), so if
+            // the last of them ends past T nothing more goes
+            uint64_t s = head[i] > 0 ? head[i] - 1 : 0;
+            int64_t f = INT64_MIN;
+            for (; s < put; s++) {
+                f = line_at(d, s, period_ns);
+                if (f >= from_ns) break;
+            }
+            if (s < put) {
+                if (s >= head[i]) drop(d, s + 1 - head[i]);
+                head[i] = s + 1;
+                done[i] = true;
+                // a straddler delivered more than half a period after the line
+                if (const int64_t a = arrival_of(d, s); a && a - f > static_cast<int64_t>(period_ns / 2))
+                    gate_late_count.fetch_add(1, std::memory_order_relaxed);
+                continue;
+            }
+            drop(d, put - head[i]);   // all of them before T's packet: they go in any case
+            head[i] = put;
+            all = false;
+            const int64_t last = d.last_arrival_ns.load(std::memory_order_acquire);
+            if (now - std::max(last, start) > GATE_STALL_NS) silent |= 1u << i;
+            // the drain's stuck-device alarm (its wait loop is not reached
+            // while a gate is pending)
+            static int64_t last_stuck_ns = 0;   // (the drain thread only)
+            if (last && now - last > STUCK_DEVICE_MAX_TIMEOUTS * 100'000'000LL &&
+                now - last_stuck_ns > STUCK_DEVICE_MAX_TIMEOUTS * 100'000'000LL) {
+                last_stuck_ns = now;   // re-alerted as often as the drain's own alarm
+                signal_coherence_lost("sample drain: a device stalled (no data)");
+            }
+        }
+        if (all) {
+            gate_stalled_mask.store(0, std::memory_order_relaxed);
+            gate_slow_mask.store(0, std::memory_order_relaxed);
+            return GATE_DONE;
+        }
+        uint32_t pending = 0;
+        for (int i = 0; i < n; i++) if (!done[i]) pending |= 1u << i;
+        if (silent || now - start > GATE_MAX_NS) {
+            // failed: the hop thread tries again; until then nothing of
+            // this hop can be kept - every L1 stays empty (gate_hold)
+            gate_stalled_mask.store(silent, std::memory_order_relaxed);
+            gate_slow_mask.store(pending & ~silent, std::memory_order_relaxed);
+            gate_failed_count.fetch_add(1, std::memory_order_relaxed);
+            gate_hold.store(true, std::memory_order_relaxed);
+            return silent ? GATE_STALLED : GATE_SLOW;
+        }
+        std::this_thread::sleep_for(std::chrono::microseconds(100));
     }
 }
 
@@ -165,8 +391,10 @@ static void snapshot_conversion_state(SetConversionState& st, int num_elements) 
     const bool fwd = forward_comp.enabled.load(std::memory_order_relaxed) &&
                      forward_comp.ready.load(std::memory_order_acquire) &&
                      !bias_tee_enabled.load(std::memory_order_relaxed);
-    // Independent mode: every tuner is its own receiver - no array correction
-    const bool independent = operating_mode.load(std::memory_order_relaxed) == OperatingMode::INDEPENDENT;
+    // Independent / sweep mode: every tuner is its own receiver - no array
+    // correction
+    const OperatingMode mode = operating_mode.load(std::memory_order_relaxed);
+    const bool independent = mode == OperatingMode::INDEPENDENT || mode == OperatingMode::SWEEP;
     for (int ch = 0; ch < num_elements && ch < NUM_DEVICES; ch++) {
         if (independent) { st.comp[ch] = Complex(1.0f, 0.0f); continue; }
         // Lock-free atomic load - no mutex
@@ -181,7 +409,217 @@ static void snapshot_conversion_state(SetConversionState& st, int num_elements) 
     st.spectral_inversion = downconverter.spectral_inversion_active();
     st.eq_active = per_bin_cal.enabled.load(std::memory_order_relaxed) &&
                    per_bin_cal.ready.load(std::memory_order_acquire);
+    // written before `ready` (release): seen with it
+    st.eq_generation = per_bin_cal.generation.load(std::memory_order_acquire);
 }
+
+// ---- One channel's set, in blocks -------------------------------------------
+// convblk uses no heimdall globals: tools/convert_blocks/convert_blocks_test.cpp
+// includes the text between the CONVBLK markers and checks it (every block size
+// gives the same output, carried across sets; the filters against a
+// double-precision reference).
+// CONVBLK-BEGIN
+namespace convblk {
+
+constexpr int TRIM_TAPS = 16;              // SDRDevice::FRAC_TAPS
+constexpr int TRIM_HIST = TRIM_TAPS - 1;   // input samples the trim carries
+constexpr int EQ_TAPS = 12;                // PerBinCalibration::FIR_LEN
+constexpr int EQ_HIST = EQ_TAPS - 1;       // input samples the EQ carries
+constexpr int EQ_DELAY = EQ_TAPS / 2;      // PerBinCalibration::DELAY: CH0's delay
+// Where a block starts in its scratch buffer: the history sits right in front
+// of it, and the block starts a multiple of 16 samples (128 bytes) in, so it
+// is as aligned as the buffer. Started TRIM_HIST in (8 bytes off 16) the
+// IQ-to-complex stores straddled cache lines: 20 % slower on a Pi 4 and a Pi 5.
+constexpr int TRIM_PAD = (TRIM_HIST + 15) / 16 * 16;
+constexpr int EQ_PAD = (EQ_HIST + 15) / 16 * 16;   // floats in front of the planar block
+
+// uint8 IQ -> complex, times the set's phase vector (cr + j ci); qs = -1
+// negates Q (high-side spectral inversion), one multiply folded into the
+// auto-vectorized loop
+inline void iq_block(const uint8_t* __restrict p, int n, const float* __restrict lut,
+                     float cr, float ci, float qs, Complex* __restrict dst) {
+    for (int i = 0; i < n; ++i) {
+        const float I = lut[p[2 * i]];
+        const float Q = qs * lut[p[2 * i + 1]];
+        // Complex multiply: (I + jQ) * (cr + jci)
+        const float re = std::fmaf(I, cr, -Q * ci);  // I*cr - Q*ci
+        const float im = std::fmaf(I, ci,  Q * cr);  // I*ci + Q*cr
+        dst[i] = Complex{re, im};
+    }
+}
+
+// The fractional-delay trim (see samples_to_complex_with_compensation): 16 real
+// taps on complex samples. x points at sample 0 of the block with TRIM_HIST
+// samples of history in front of it, so every output is computed by this one
+// loop. Pure convolution over the interleaved floats (real taps, so I and Q
+// filter alike: float k's tap n is float k - 2n). Written on floats because
+// clang doesn't vectorize the std::complex form (6x slower on macOS); one
+// statement per multiply and per add, written out tap by tap so the compiler
+// vectorizes over k with every tap in a register. GCC fuses each multiply-add
+// into an FMA all the same (its C++ default is -ffp-contract=fast; only C's
+// ISO modes turn that off - seen in the x86 build), clang doesn't
+// (-ffp-contract=on stops at a statement).
+// No predictive commoning on 64-bit ARM: with it (-O3) GCC keeps 14 of the 16
+// shifted inputs in registers and rotates them with 13 register moves an
+// iteration, which compete with the 16 FMAs for the vector pipes of a
+// Cortex-A72 / A76 - the conversion ran 20 % slower on a Pi 4 and a Pi 5
+// (13.4 -> 16.1 / 4.8 -> 5.8 ns a sample); on x86 the same transformation is a
+// gain (2.0 -> 1.2 ns). Clang does not do it.
+#if defined(__aarch64__) && defined(__GNUC__) && !defined(__clang__)
+#define CONVBLK_TRIM_ATTR __attribute__((optimize("no-predictive-commoning")))
+#else
+#define CONVBLK_TRIM_ATTR
+#endif
+CONVBLK_TRIM_ATTR inline void trim_fir(const float* __restrict h, const Complex* __restrict x, Complex* __restrict y,
+                                       int n) {
+    static_assert(TRIM_TAPS == 16, "the body below is written out for 16 taps");
+    const float* __restrict xf = reinterpret_cast<const float*>(x);
+    float* __restrict yf = reinterpret_cast<float*>(y);
+    const float h0 = h[0], h1 = h[1], h2 = h[2], h3 = h[3];
+    const float h4 = h[4], h5 = h[5], h6 = h[6], h7 = h[7];
+    const float h8 = h[8], h9 = h[9], h10 = h[10], h11 = h[11];
+    const float h12 = h[12], h13 = h[13], h14 = h[14], h15 = h[15];
+    for (int k = 0; k < 2 * n; k++) {
+        float a = 0.0f, m;
+        m = h0  * xf[k];      a += m;
+        m = h1  * xf[k - 2];  a += m;
+        m = h2  * xf[k - 4];  a += m;
+        m = h3  * xf[k - 6];  a += m;
+        m = h4  * xf[k - 8];  a += m;
+        m = h5  * xf[k - 10]; a += m;
+        m = h6  * xf[k - 12]; a += m;
+        m = h7  * xf[k - 14]; a += m;
+        m = h8  * xf[k - 16]; a += m;
+        m = h9  * xf[k - 18]; a += m;
+        m = h10 * xf[k - 20]; a += m;
+        m = h11 * xf[k - 22]; a += m;
+        m = h12 * xf[k - 24]; a += m;
+        m = h13 * xf[k - 26]; a += m;
+        m = h14 * xf[k - 28]; a += m;
+        m = h15 * xf[k - 30]; a += m;
+        yf[k] = a;
+    }
+}
+
+#if defined(__GNUC__) || defined(__clang__)
+#define CONVBLK_ALWAYS_INLINE __attribute__((always_inline)) inline
+#else
+#define CONVBLK_ALWAYS_INLINE inline
+#endif
+
+// The per-bin EQ kernel: EQ_TAPS complex taps on planar data (re / im in
+// separate arrays, so the compilers vectorize over the samples), the output
+// stored interleaved. xr / xi point at sample 0 with EQ_HIST samples of history
+// in front. tools/eq_bench row "K1c planar": on a Pi 4 1.8x faster at 12 taps
+// than the chunked kernel of the eq-fast prototype (11.9 vs 21.9 ns a
+// sample), on x86 within 10 % of it.
+template <int L, int t = 0>
+CONVBLK_ALWAYS_INLINE void eq_taps(float& ar, float& ai, const float* __restrict xr, const float* __restrict xi,
+                                   const float* r, const float* q, int i) {
+    if constexpr (t < L) {
+        ar += r[t] * xr[i - t];
+        ar -= q[t] * xi[i - t];
+        ai += r[t] * xi[i - t];
+        ai += q[t] * xr[i - t];
+        eq_taps<L, t + 1>(ar, ai, xr, xi, r, q, i);
+    }
+}
+inline void eq_planar(const float* r, const float* q, const float* __restrict xr, const float* __restrict xi,
+                      float* __restrict yf, int n) {
+    for (int i = 0; i < n; i++) {
+        float ar = 0.0f, ai = 0.0f;
+        eq_taps<EQ_TAPS>(ar, ai, xr, xi, r, q, i);
+        yf[2 * i] = ar;
+        yf[2 * i + 1] = ai;
+    }
+}
+
+// The EQ stage of the block loop: gives the trim the buffer to write a block
+// into, then filters that block into y, carrying its last EQ_HIST input
+// samples in `tail`. The reference channel (CH0, whose design is a delta at
+// EQ_DELAY) runs as a plain delay of EQ_DELAY samples, so every channel shares
+// the same group delay. `fill`: the first block after a flush or a new design
+// - the history becomes the block's first sample (as the trim's after a flush).
+struct PlanarEq {
+    const Complex* h;            // EQ_TAPS taps (not read by the delay)
+    Complex* tail;               // EQ_HIST samples carried between blocks and sets
+    bool delay_only;             // CH0
+    bool fill;
+    std::vector<Complex>* in;    // thread_local scratch: the trim's output block
+    std::vector<float>* xr;      // thread_local scratch: the planar input
+    std::vector<float>* xi;
+    Complex* input(int n) {
+        if (in->size() < static_cast<size_t>(n)) in->resize(static_cast<size_t>(n));
+        return in->data();
+    }
+    void run(Complex* y, int n) {
+        const Complex* const x = in->data();
+        if (fill) {
+            std::fill(tail, tail + EQ_HIST, x[0]);
+            fill = false;
+        }
+        if (delay_only) {
+            for (int i = 0; i < n; i++) y[i] = (i < EQ_DELAY) ? tail[EQ_HIST - EQ_DELAY + i] : x[i - EQ_DELAY];
+        } else {
+            if (xr->size() < static_cast<size_t>(EQ_PAD + n)) {
+                xr->resize(static_cast<size_t>(EQ_PAD + n));
+                xi->resize(static_cast<size_t>(EQ_PAD + n));
+            }
+            float* const pr = xr->data() + EQ_PAD;
+            float* const pi = xi->data() + EQ_PAD;
+            for (int t = 0; t < EQ_HIST; t++) {
+                pr[t - EQ_HIST] = tail[t].real();
+                pi[t - EQ_HIST] = tail[t].imag();
+            }
+            const float* const xf = reinterpret_cast<const float*>(x);
+            for (int i = 0; i < n; i++) {
+                pr[i] = xf[2 * i];
+                pi[i] = xf[2 * i + 1];
+            }
+            float r[EQ_TAPS], q[EQ_TAPS];
+            for (int t = 0; t < EQ_TAPS; t++) {
+                r[t] = h[t].real();
+                q[t] = h[t].imag();
+            }
+            eq_planar(r, q, pr, pi, reinterpret_cast<float*>(y), n);
+        }
+        // the carry: the last EQ_HIST samples of [history | block]
+        if (n >= EQ_HIST) {
+            std::copy(x + n - EQ_HIST, x + n, tail);
+        } else {
+            std::copy(tail + n, tail + EQ_HIST, tail);
+            std::copy(x, x + n, tail + EQ_HIST - n);
+        }
+    }
+};
+
+// One channel's set: `count` samples (interleaved uint8 at p) into y, in blocks
+// of `block` samples (<= 0: one block), each through every stage before the
+// next. trim_tail carries the trim's last TRIM_HIST input samples between
+// blocks and sets; fill_tail (the first set after a flush) replaces it with
+// the set's first sample. eq == nullptr: no EQ stage.
+template <class Eq>
+void convert(const uint8_t* p, int count, int block, const float* lut, Complex comp, float qs,
+             const float* trim_h, Complex* trim_tail, bool fill_tail, Eq* eq,
+             std::vector<Complex>& xbuf, Complex* y) {
+    if (count <= 0) return;
+    const int B = (block <= 0 || block > count) ? count : block;
+    if (xbuf.size() < static_cast<size_t>(TRIM_PAD + B)) xbuf.resize(static_cast<size_t>(TRIM_PAD + B));
+    Complex* const x = xbuf.data() + TRIM_PAD;
+    for (int b = 0; b < count; b += B) {
+        const int n = std::min(B, count - b);
+        iq_block(p + 2 * static_cast<size_t>(b), n, lut, comp.real(), comp.imag(), qs, x);
+        if (fill_tail && b == 0) std::fill(trim_tail, trim_tail + TRIM_HIST, x[0]);
+        std::copy(trim_tail, trim_tail + TRIM_HIST, x - TRIM_HIST);
+        Complex* const t = eq ? eq->input(n) : y + b;
+        trim_fir(trim_h, x, t, n);
+        std::copy(x + n - TRIM_HIST, x + n, trim_tail);   // the last TRIM_HIST of [history | block]
+        if (eq) eq->run(y + b, n);
+    }
+}
+
+}  // namespace convblk
+// CONVBLK-END
 
 void samples_to_complex_with_compensation(const uint8_t* samples, int count, int channel,
                                           const SetConversionState& st, ComplexBuffer& out) {
@@ -192,58 +630,35 @@ void samples_to_complex_with_compensation(const uint8_t* samples, int count, int
         out.assign(count, Complex(0.0f, 0.0f));
         return;
     }
-
-    const Complex comp = st.comp[channel];  // phase vector x forward comp (per set)
-
-    static thread_local ComplexBuffer tmp;
-    tmp.resize(count);
-
-    const uint8_t* __restrict p   = samples;
-    Complex*      __restrict dst  = tmp.data();
-    const float*  __restrict lut  = iq_lut();
-
-    const float cr = comp.real();
-    const float ci = comp.imag();
-
-    // High-side spectral inversion: negate Q. One multiply per sample, folded
-    // into the auto-vectorized loop.
-    const float qs = st.spectral_inversion ? -1.0f : 1.0f;
-
-    for (int i = 0; i < count; ++i) {
-        const float I = lut[p[0]];
-        const float Q = qs * lut[p[1]];
-
-        // Complex multiply: (I + jQ) * (cr + jci)
-        const float re = std::fmaf(I, cr, -Q * ci); // I*cr - Q*ci
-        const float im = std::fmaf(I, ci,  Q * cr); // I*ci + Q*cr
-
-        dst[i] = Complex{re, im};
-        p += 2;
-    }
-
-    // Software fractional-delay FIR (8-tap windowed sinc, group delay 3+d).
-    // Runs on EVERY channel so they all share the same base group delay; the
-    // kernel is a pure delta until a correction is commanded. This gives
-    // deterministic sub-sample alignment - hardware register writes kick the
-    // lag by a random +/-0.2-0.3 samples, so the final trim must be digital.
-    //
     // `out` is the caller's (pooled) buffer, written in place so a recycled
-    // buffer's capacity is reused. When the per-bin EQ stage follows, the lag
-    // FIR writes to a thread-local intermediate and the EQ writes into `out`.
+    // buffer's capacity is reused
+    out.resize(count);
     auto& dev = devices[channel];
-    const bool eq_active = st.eq_active;
-    static thread_local ComplexBuffer fir_tmp;
-    ComplexBuffer& fir_out = eq_active ? fir_tmp : out;
-    fir_out.resize(count);
+
+    // Software fractional-delay FIR (SDRDevice::FRAC_TAPS = 16 taps, Hann-
+    // windowed sinc, group delay FRAC_CENTRE (7) + d). Runs on EVERY channel so
+    // they all share the same base group delay; the kernel is a pure delta
+    // until a correction is commanded. This gives deterministic sub-sample
+    // alignment - hardware register writes kick the lag by a random +/-0.2-0.3
+    // samples, so the final trim must be digital. 16 taps, not 8: after the
+    // lag lock the 8-tap kernel's phase was off by up to 5.0 deg at 0.3 fs and
+    // 11.8 deg at 0.4 fs (trim -0.45; up to 3.1 dB droop) - bearing error for
+    // a VFO away from the centre; 16 taps: <= 0.15 / 0.20 deg, <= 0.07 dB over
+    // the whole trim range (docs/dev/calibration.md *Fractional-delay trim
+    // filter*). The filter itself: convblk::trim_fir.
+    static_assert(SDRDevice::FRAC_TAPS == convblk::TRIM_TAPS, "convblk's trim length");
+    static_assert(PerBinCalibration::FIR_LEN == convblk::EQ_TAPS, "convblk's EQ length");
     {
+        constexpr int TAPS = SDRDevice::FRAC_TAPS;
         const float d = dev->compensation.frac_delay.load(std::memory_order_relaxed);
         if (d != dev->frac_coeff_for) {
             float g = 0.0f;
-            for (int n = 0; n < 8; n++) {
-                const float x = static_cast<float>(n) - 3.0f - d;
+            for (int n = 0; n < TAPS; n++) {
+                const float x = static_cast<float>(n - SDRDevice::FRAC_CENTRE) - d;
                 const float s = (std::abs(x) < 1e-6f) ? 1.0f
                     : std::sin(static_cast<float>(M_PI) * x) / (static_cast<float>(M_PI) * x);
-                const float w = 0.5f - 0.5f * std::cos(2.0f * static_cast<float>(M_PI) * (n + 0.5f) / 8.0f);
+                const float w = 0.5f - 0.5f * std::cos(2.0f * static_cast<float>(M_PI) * (n + 0.5f) /
+                                                       static_cast<float>(TAPS));
                 dev->frac_coeff[n] = s * w;
                 g += dev->frac_coeff[n];
             }
@@ -252,87 +667,84 @@ void samples_to_complex_with_compensation(const uint8_t* samples, int count, int
             }
             dev->frac_coeff_for = d;
         }
-
-        const auto& h = dev->frac_coeff;
-        auto& tail = dev->frac_tail;
-        const Complex* __restrict x = tmp.data();
-        Complex* __restrict y = fir_out.data();
-
-        // Head: taps reach into the previous chunk's tail
-        const int head = std::min(7, count);
-        for (int i = 0; i < head; i++) {
-            Complex acc(0.0f, 0.0f);
-            for (int n = 0; n < 8; n++) {
-                const int j = i - n;
-                acc += h[n] * ((j >= 0) ? x[j] : tail[7 + j]);
-            }
-            y[i] = acc;
-        }
-        // Body: pure convolution over the interleaved floats (real taps, so I
-        // and Q filter alike: float k's tap n is float k - 2n). Written on
-        // floats because clang doesn't vectorize the std::complex form (6x
-        // slower on macOS); one statement per multiply and per add, in the
-        // std::complex loop's order, so no FMA is contracted and the output
-        // stays bit-identical to it.
-        {
-            const float* __restrict xf = reinterpret_cast<const float*>(x);
-            float* __restrict yf = reinterpret_cast<float*>(y);
-            const float h0 = h[0], h1 = h[1], h2 = h[2], h3 = h[3];
-            const float h4 = h[4], h5 = h[5], h6 = h[6], h7 = h[7];
-            for (int k = 2 * head; k < 2 * count; k++) {
-                float a = 0.0f, m;
-                m = h0 * xf[k];      a += m;
-                m = h1 * xf[k - 2];  a += m;
-                m = h2 * xf[k - 4];  a += m;
-                m = h3 * xf[k - 6];  a += m;
-                m = h4 * xf[k - 8];  a += m;
-                m = h5 * xf[k - 10]; a += m;
-                m = h6 * xf[k - 12]; a += m;
-                m = h7 * xf[k - 14]; a += m;
-                yf[k] = a;
-            }
-        }
-        // Save the last 7 input samples for the next chunk
-        if (count >= 7) {
-            for (int t = 0; t < 7; t++) tail[t] = x[count - 7 + t];
-        }
     }
+    // the first set after a flush (see frac_tail_epoch): the trim's history
+    // becomes this set's first sample
+    const bool fill_tail = dev->frac_tail_epoch != st.epoch;
+    dev->frac_tail_epoch = st.epoch;
 
-    // ---- Optional per-bin phase-equalizer FIR (final stage) ----
-    // Only runs when the user enabled per-bin mode AND this channel's equalizer
-    // has been designed. Off by default => this whole block is skipped and the
-    // hot path is just the scalar multiply + lag FIR above. The equalizer is a
-    // complex FIR_LEN-tap filter that flattens the residual frequency-dependent
-    // phase across the band; reference channel's filter is a pure delta, so all
-    // channels share the same FIR_LEN/2 group delay and stay aligned.
-    if (eq_active) {
-        constexpr int L = PerBinCalibration::FIR_LEN;
-        out.resize(count);
-        const Complex* __restrict h    = dev->eq_coeff.data();      // L taps
-        Complex*       __restrict etail = dev->eq_tail.data();      // L-1 carry-over
-        const Complex* __restrict x    = fir_out.data();
-        Complex*       __restrict y    = out.data();
-
-        const int head = std::min(L - 1, count);
-        for (int i = 0; i < head; i++) {
-            Complex acc(0.0f, 0.0f);
-            for (int n = 0; n < L; n++) {
-                const int j = i - n;
-                acc += h[n] * ((j >= 0) ? x[j] : etail[(L - 1) + j]);
-            }
-            y[i] = acc;
-        }
-        for (int i = head; i < count; i++) {
-            Complex acc(0.0f, 0.0f);
-            for (int n = 0; n < L; n++) {
-                acc += h[n] * x[i - n];
-            }
-            y[i] = acc;
-        }
-        if (count >= L - 1) {
-            for (int t = 0; t < L - 1; t++) etail[t] = x[count - (L - 1) + t];
-        }
+    // ---- Per-bin phase equalizer (final stage) ----
+    // Runs while per-bin mode is on (the default) AND the equalizers of the
+    // current calibration are published (`ready`). A complex FIR_LEN-tap filter
+    // per channel that flattens the residual frequency-dependent phase over
+    // |f| <= FIT_BAND (PerBinCalibration); the reference channel is a plain
+    // delay of DELAY samples, so all channels share the same group delay.
+    static thread_local std::vector<Complex> xbuf, ebuf;   // per conversion thread
+    static thread_local std::vector<float> exr, exi;
+    convblk::PlanarEq eq{dev->eq_coeff.data(), dev->eq_tail.data(), channel == REF_CHANNEL, false, &ebuf, &exr, &exi};
+    if (st.eq_active) {
+        // a flush or a new design: the EQ's history is not this stream's past
+        eq.fill = dev->eq_tail_epoch != st.epoch || dev->eq_generation_seen != st.eq_generation;
+        dev->eq_tail_epoch = st.epoch;
+        dev->eq_generation_seen = st.eq_generation;
     }
+    const float qs = st.spectral_inversion ? -1.0f : 1.0f;
+    convblk::convert(samples, count, st.block, iq_lut(), st.comp[channel], qs,
+                     dev->frac_coeff.data(), dev->frac_tail.data(), fill_tail,
+                     st.eq_active ? &eq : nullptr, xbuf, out.data());
+}
+
+static void flush_downstream();
+
+// Startup flush, once per pipeline start, before the drain's first set: as
+// soon as every active stream has delivered two packets, flush at a quiet
+// point (flush_l1_now). Without it the drain paired each stream's buffers by
+// count from that stream's own first packet, so a stream whose first transfer
+// went out late started that many samples behind - beyond the correlator's
+// +-NUM_SAMPLES when a reader was held up (one CPU core, a slow buffer
+// mapping): no lag peak at all. Flushed at a quiet point, the buffers pair by
+// arrival time, which keeps the startup lag within a packet (about half a
+// packet when the streams' packet times lie within half a period); smaller
+// lags are left as they are (docs/dev/calibration.md, *Stream start*). Two packets, so the quiet point's inter-arrival check has a
+// gap to look at. A stream silent for STARTUP_FLUSH_WAIT_MS: no flush - the
+// stuck-device check handles it.
+static void startup_flush(int num_elements) {
+    const int64_t start = steady_now_ns();
+    num_elements = std::min(num_elements, std::min(static_cast<int>(devices.size()), NUM_DEVICES));
+    // Each stream's first packet: last_arrival_ns holds it until the second
+    // arrives a packet period later. The spread is the startup lag (first lag
+    // ~= -2.4 x difference in us), logged for checking a machine's start.
+    int64_t first[NUM_DEVICES] = {};
+    for (;;) {
+        if (!global_running || !pipeline_running.load(std::memory_order_acquire)) return;
+        bool all = true;
+        for (int i = 0; i < num_elements; i++) {
+            if (!devices[i] || !devices[i]->dev) continue;
+            if (!first[i] && devices[i]->prev_arrival_ns.load(std::memory_order_acquire) == 0)
+                first[i] = devices[i]->last_arrival_ns.load(std::memory_order_acquire);
+            if (devices[i]->prev_arrival_ns.load(std::memory_order_acquire) == 0) all = false;
+        }
+        if (all) break;
+        if (steady_now_ns() - start > STARTUP_FLUSH_WAIT_MS * 1'000'000LL) {
+            std::cerr << "Sample drain: a USB stream delivered nothing within " << STARTUP_FLUSH_WAIT_MS
+                      << " ms of the start - no startup flush" << std::endl;
+            return;
+        }
+        std::this_thread::sleep_for(std::chrono::microseconds(200));
+    }
+    // A slip at a non-quiet point is harmless here - nothing is calibrated yet
+    flush_l1_now(num_elements, true, false);
+    flush_downstream();
+
+    int64_t lo = INT64_MAX;
+    for (int i = 0; i < num_elements; i++)
+        if (first[i]) lo = std::min(lo, first[i]);
+    std::string per;
+    for (int i = 0; i < num_elements; i++) {
+        if (!devices[i] || !devices[i]->dev) continue;
+        per += (per.empty() ? "" : " ") + (first[i] ? std::to_string((first[i] - lo) / 1000) : std::string("?"));
+    }
+    std::cout << "Sample drain: first packets at " << per << " us (channel order), startup flush done" << std::endl;
 }
 
 // Minimal, time-critical L1 -> L2-raw drain (#4). Does ONLY the cheap aligned
@@ -358,13 +770,32 @@ void sample_processor(const std::vector<std::unique_ptr<SDRDevice>>& devices) {
     };
     // A pending clear_l1_buffer() request: drop the partial set (its buffers
     // are pre-flush) and flush every queue at a quiet point.
+    // A pending sweep gate first, then a flush: a flush filed meanwhile (the
+    // re-pairing one on the way out of sweep mode) is served after the gate,
+    // so it is the last word. A gate still pending once the mode was left
+    // (its requester gave up) drops nothing from L1 - but when it is served
+    // mid-collection, the partial set (devices 0 .. i) is still dropped: a
+    // one-packet slip of those channels, which the paired flush on every
+    // way back to coherent repairs.
     auto serve_flush = [](int n) {
+        bool served = false;
+        if (const uint32_t g = gate_requests.load(std::memory_order_acquire);
+            g != gate_completed.load(std::memory_order_relaxed)) {
+            gate_hold.store(false, std::memory_order_relaxed);   // the gate itself drains (or sets it again)
+            const GateOutcome o = operating_mode.load() != OperatingMode::SWEEP
+                                      ? GATE_LEFT : serve_gate_now(n, gate_from_ns.load(std::memory_order_relaxed));
+            gate_last_outcome.store(o, std::memory_order_relaxed);
+            gate_completed.store(g, std::memory_order_release);
+            served = true;
+        }
         const uint32_t req = flush_requests.load(std::memory_order_acquire);
-        if (req == flush_completed.load(std::memory_order_relaxed)) return false;
-        flush_l1_now(n, true);
+        if (req == flush_completed.load(std::memory_order_relaxed)) return served;
+        last_served_quiet.store(flush_l1_now(n, true), std::memory_order_relaxed);
         flush_completed.store(req, std::memory_order_release);
         return true;
     };
+
+    startup_flush(std::min(active_num_elements.load(), static_cast<int>(devices.size())));
 
     while (global_running && pipeline_running.load(std::memory_order_acquire)) {
         // Re-read per pass: the thread is restarted by a reconfiguration, but a
@@ -375,6 +806,27 @@ void sample_processor(const std::vector<std::unique_ptr<SDRDevice>>& devices) {
         // Outer vector recycled from the pool; inner buffers are filled by the
         // L1 dequeues below (each owned by its device's sample_pool).
         serve_flush(num_elements);
+
+        // Sweep mode after a failed gate (a dongle silent or its line short
+        // of T): nothing can be kept until the next gate, so every L1 is
+        // emptied as packets come - none can overflow while the gate is
+        // retried, however long that takes (serve_gate_now)
+        if (gate_hold.load(std::memory_order_relaxed)) {
+            if (operating_mode.load() != OperatingMode::SWEEP) {
+                gate_hold.store(false, std::memory_order_relaxed);
+            } else {
+                for (int i = 0; i < num_elements; i++) {
+                    if (!devices[i]) continue;
+                    SampleBuffer discard;
+                    while (devices[i]->l1_buffer.try_dequeue(discard)) {
+                        devices[i]->l1_buffer_size.fetch_sub(1, std::memory_order_relaxed);
+                        devices[i]->sample_pool.release(std::move(discard));
+                    }
+                }
+                std::this_thread::sleep_for(std::chrono::microseconds(500));
+                continue;
+            }
+        }
 
         auto raw_set = l2_raw_buffer_pool.acquire();
         raw_set.resize(num_elements);
@@ -389,23 +841,27 @@ void sample_processor(const std::vector<std::unique_ptr<SDRDevice>>& devices) {
             // overflowing their L1): bound the wait, then declare coherence lost
             // so the watchdog flushes+recalibrates instead of spinning forever on
             // a stuck dongle.
-            int timeouts = 0;
-            while (!device->l1_buffer.wait_dequeue_timed(raw_set[i], std::chrono::milliseconds(100))) {
+            // Sweep mode waits in 5 ms slices: a hop's gate is filed while the
+            // drain may be waiting here for a silent dongle, and every other
+            // dongle's L1 fills until it notices (100 ms slices elsewhere;
+            // the stuck-device alarm counts the time waited either way)
+            const int slice_ms = operating_mode.load(std::memory_order_relaxed) == OperatingMode::SWEEP ? 5 : 100;
+            int waited_ms = 0;
+            while (!device->l1_buffer.wait_dequeue_timed(raw_set[i], std::chrono::milliseconds(slice_ms))) {
                 if (!global_running || !pipeline_running.load(std::memory_order_acquire)) {
                     recycle_partial(raw_set, i);
                     return;
                 }
-                if (flush_requests.load(std::memory_order_acquire) !=
-                    flush_completed.load(std::memory_order_relaxed)) {
+                if (l1_request_pending()) {
                     break;  // served below, with the partial set dropped
                 }
-                if (++timeouts >= STUCK_DEVICE_MAX_TIMEOUTS) {
+                waited_ms += slice_ms;
+                if (waited_ms >= STUCK_DEVICE_MAX_TIMEOUTS * 100) {
                     signal_coherence_lost("sample drain: a device stalled (no data)");
-                    timeouts = 0;  // re-alert periodically if it stays stuck
+                    waited_ms = 0;  // re-alert periodically if it stays stuck
                 }
             }
-            if (flush_requests.load(std::memory_order_acquire) !=
-                flush_completed.load(std::memory_order_relaxed)) {
+            if (l1_request_pending()) {
                 // slot i holds a dequeued buffer unless the wait above broke out
                 // empty-handed; either way everything collected is pre-flush
                 const bool got = !raw_set[i].empty();
@@ -462,13 +918,147 @@ void sample_processor(const std::vector<std::unique_ptr<SDRDevice>>& devices) {
     }
 }
 
+// ---- Parallel conversion: a set's channels on a small fork-join pool ----
+// The conversion worker plus (threads - 1) helpers. run() hands out the
+// channels of ONE set through an atomic counter (each channel to exactly one
+// thread) and returns when all are converted, before the next set is dequeued:
+// sets stay in order, and every channel's state (the trim's and the EQ's
+// tails and coefficients) is touched by one thread per set. Whichever thread
+// converts a channel next, it sees that state as the last set left it: a
+// helper's writes are released by its mutex-protected `pending_` decrement and
+// acquired by the worker's wait, and the next set's start is released by the
+// worker and acquired by every helper's wait. Scratch buffers in the
+// conversion are thread_local, so each helper has its own. Helpers run at
+// normal priority like the worker (see conversion_worker on why not RT).
+namespace {
+
+class ConvertPool {
+public:
+    explicit ConvertPool(int helpers) {
+        threads_.reserve(static_cast<size_t>(helpers));
+        for (int t = 0; t < helpers; ++t) threads_.emplace_back([this, t] { helper_loop(t + 1); });
+    }
+    ~ConvertPool() {
+        {
+            std::lock_guard<std::mutex> lk(m_);
+            quit_ = true;
+        }
+        go_.notify_all();
+        for (auto& th : threads_) th.join();
+    }
+    ConvertPool(const ConvertPool&) = delete;
+    ConvertPool& operator=(const ConvertPool&) = delete;
+
+    // fn(i) for every i in [0, n), on the calling thread and the helpers;
+    // returns when every call has returned
+    void run(int n, const std::function<void(int)>& fn) {
+        if (threads_.empty() || n <= 1) {
+            for (int i = 0; i < n; ++i) fn(i);
+            return;
+        }
+        {
+            std::lock_guard<std::mutex> lk(m_);
+            job_ = &fn;
+            n_ = n;
+            next_.store(0, std::memory_order_relaxed);
+            pending_ = static_cast<int>(threads_.size());
+            ++gen_;
+        }
+        go_.notify_all();
+        work();  // the worker takes its share
+        std::unique_lock<std::mutex> lk(m_);
+        done_.wait(lk, [this] { return pending_ == 0; });
+        job_ = nullptr;
+    }
+
+private:
+    void work() {
+        for (int i = next_.fetch_add(1, std::memory_order_relaxed); i < n_;
+             i = next_.fetch_add(1, std::memory_order_relaxed)) {
+            (*job_)(i);
+        }
+    }
+    void helper_loop(int index) {
+        const std::string name = "convert" + std::to_string(index);  // <= NUM_DEVICES: fits the 15-char limit
+        set_thread_realtime(name.c_str(), 0);
+        uint64_t seen = 0;
+        std::unique_lock<std::mutex> lk(m_);
+        for (;;) {
+            go_.wait(lk, [&] { return quit_ || gen_ != seen; });
+            if (quit_) return;
+            seen = gen_;
+            lk.unlock();
+            work();
+            lk.lock();
+            if (--pending_ == 0) done_.notify_one();
+        }
+    }
+
+    std::mutex m_;
+    std::condition_variable go_, done_;
+    std::vector<std::thread> threads_;
+    const std::function<void(int)>* job_ = nullptr;  // written under m_ before gen_ moves
+    int n_ = 0;                                       // likewise
+    std::atomic<int> next_{0};
+    int pending_ = 0;                                 // helpers still working on this set
+    uint64_t gen_ = 0;                                // one per set handed out
+    bool quit_ = false;
+};
+
+// Conversion threads, worker included: HEIMDALL_CONVERT_THREADS, else
+// CONVERT_THREADS, else (0) automatic: CPUs - 1, at most 3. Measured on a
+// Pi 4 / Pi 5 (docs/dev/architecture.md *Parallel conversion*): with the
+// conversion in blocks (CONVERT_BLOCK) the threads cost at most ~1-2 points
+// of a core in all and take 10-60 % off the busiest one; with the per-bin EQ
+// they are what keeps a Pi 4 up with a client.
+struct ConvertThreads {
+    int n;           // threads, the worker included
+    bool automatic;  // chosen from the CPU count
+};
+ConvertThreads convert_thread_config() {
+    int n = CONVERT_THREADS;
+    if (const char* e = std::getenv("HEIMDALL_CONVERT_THREADS")) {
+        char* end = nullptr;
+        const long v = std::strtol(e, &end, 10);
+        if (end != e && *end == '\0' && v >= 0 && v <= NUM_DEVICES) {
+            n = static_cast<int>(v);
+        } else {
+            std::cerr << "HEIMDALL_CONVERT_THREADS=" << e << " ignored (0 - " << NUM_DEVICES << ")" << std::endl;
+        }
+    }
+    if (n <= 0) {
+        const int cpus = static_cast<int>(std::thread::hardware_concurrency());
+        return {std::clamp(cpus - 1, 1, 3), true};
+    }
+    return {std::clamp(n, 1, NUM_DEVICES), false};
+}
+
+// Conversion block (samples): HEIMDALL_CONVERT_BLOCK, else CONVERT_BLOCK;
+// 0 = the whole set
+int convert_block_config() {
+    int b = CONVERT_BLOCK;
+    if (const char* e = std::getenv("HEIMDALL_CONVERT_BLOCK")) {
+        char* end = nullptr;
+        const long v = std::strtol(e, &end, 10);
+        if (end != e && *end == '\0' && v >= 0 && v <= 1 << 20) {
+            b = static_cast<int>(v);
+        } else {
+            std::cerr << "HEIMDALL_CONVERT_BLOCK=" << e << " ignored (0 - " << (1 << 20) << ")" << std::endl;
+        }
+    }
+    return std::max(b, 0);
+}
+
+}  // namespace
+
 // Heavy DSP stage (#4): consume aligned raw sets, convert uint8 IQ -> complex
-// with phase/lag/EQ compensation (parallel across channels), broadcast every set
-// to the TCP/RTL-TCP streamers in order, and push the converted set to L2 for
-// the correlation processor. Decoupled from the drain so it can fall behind
-// (dropping whole sets upstream at L2-raw) without ever stalling USB reads. The
-// per-channel FIR state stays correct: sets are processed in order on this one
-// thread, and the parallel loop touches each channel's state from exactly one task.
+// with phase/lag/EQ compensation (parallel across channels on ConvertPool),
+// broadcast every set to the TCP/RTL-TCP streamers in order, and push the
+// converted set to L2 for the correlation processor. Decoupled from the drain
+// so it can fall behind (dropping whole sets upstream at L2-raw) without ever
+// stalling USB reads. The per-channel FIR state stays correct: sets are
+// processed in order (each set's channels are joined before the next set),
+// and the parallel loop touches each channel's state from exactly one task.
 void conversion_worker(const std::vector<std::unique_ptr<SDRDevice>>& devices,
                        TcpDataServer* tcp_data_server,
                        RtlTcpServer* rtl_tcp_server) {
@@ -480,13 +1070,28 @@ void conversion_worker(const std::vector<std::unique_ptr<SDRDevice>>& devices,
     // converted-output rate dips - USB keep-up is unaffected (that is the drain).
     set_thread_realtime("convert", 0);
 
+    const ConvertThreads ct = convert_thread_config();
+    ConvertPool pool(ct.n - 1);
     SetConversionState conv_state;
+    conv_state.block = convert_block_config();
+    std::cout << "Conversion: " << ct.n << " thread(s)"
+              << (ct.automatic ? " (automatic)" : "")
+              << ", blocks of " << (conv_state.block > 0 ? std::to_string(conv_state.block) : std::string("a whole set"))
+              << std::endl;
     while (global_running && pipeline_running.load(std::memory_order_acquire)) {
         // Read BEFORE the dequeue: a set dequeued before a flush must carry
         // the pre-flush epoch (see l2_flush_epoch)
         const uint32_t epoch = l2_flush_epoch.load(std::memory_order_acquire);
         std::vector<SampleBuffer> raw_set;
-        if (!l2_raw_buffer.wait_dequeue_timed(raw_set, std::chrono::milliseconds(100))) {
+        // Sweep mode waits in short slices: a wait that spans a flush keeps
+        // the epoch read before it, so the first set after every hop's flush
+        // (the first valid one, a packet period later) was dropped as
+        // "converted across a flush" - a whole packet of every hop.
+        // Re-reading the epoch every 2 ms drops nothing that wasn't dequeued
+        // after the flush (every dequeue still follows its own epoch read).
+        const auto wait = operating_mode.load(std::memory_order_relaxed) == OperatingMode::SWEEP
+                              ? std::chrono::milliseconds(SWEEP_CONVERT_WAIT_MS) : std::chrono::milliseconds(100);
+        if (!l2_raw_buffer.wait_dequeue_timed(raw_set, wait)) {
             if (!global_running || !pipeline_running.load(std::memory_order_acquire)) return;
             continue;  // timeout: nothing to convert yet
         }
@@ -507,13 +1112,16 @@ void conversion_worker(const std::vector<std::unique_ptr<SDRDevice>>& devices,
         auto complex_samples = l2_buffer_pool.acquire();
         complex_samples.resize(num_elements);
         snapshot_conversion_state(conv_state, num_elements);
-        for (int i = 0; i < num_elements; ++i) {
+        conv_state.epoch = epoch;
+        // conv_state is only read by the tasks; each writes its own complex_samples[i]
+        const auto convert_one = [&](int i) {
             auto& sb = raw_set[i];
             // sb.size() is bytes of interleaved IQ; divide by 2 for complex count
             samples_to_complex_with_compensation(
                 sb.data(), static_cast<int>(sb.size()) / 2, devices[i]->index,
                 conv_state, complex_samples[i]);
-        }
+        };
+        pool.run(num_elements, convert_one);
 
         // -------- Broadcast + push to L2, unless flushed meanwhile --------
         // Under the flush mutex with the epoch re-checked, so a flush can't
@@ -527,8 +1135,14 @@ void conversion_worker(const std::vector<std::unique_ptr<SDRDevice>>& devices,
             if (l2_flush_epoch.load(std::memory_order_relaxed) != epoch) {
                 l2_buffer_pool.release(std::move(complex_samples));
             } else {
+                // Sweep mode: count the sets sent as valid (retuning flag 0
+                // before and after the header was built, so the header said
+                // 0 too) - a hop's dwell lasts until one has gone out
+                const bool sweep = operating_mode.load(std::memory_order_relaxed) == OperatingMode::SWEEP;
+                const bool valid_before = sweep && !sweep_state.retuning_in_progress.load();
                 if (tcp_data_server) tcp_data_server->broadcast_data(complex_samples);
                 if (rtl_tcp_server)  rtl_tcp_server->broadcast_data(complex_samples);
+                if (valid_before && !sweep_state.retuning_in_progress.load()) sweep_note_valid_set();
 
                 // Drop oldest if full - coherence-safe
                 if (l2_buffer_size.load(std::memory_order_relaxed) >= BUFFER_SIZE) {
@@ -596,31 +1210,113 @@ static void flush_downstream() {
     l2_flush_epoch.fetch_add(1, std::memory_order_acq_rel);
 }
 
-void clear_l1_buffer() {
-    std::cout << "Clearing L1 buffers for all devices..." << std::endl;
+// quiet: nothing on stdout, and the "did not respond" fault throttled (the
+// re-pairing flush on leaving sweep mode)
+static bool clear_l1_buffer_impl(bool quiet) {
+    if (!quiet) std::cout << "Clearing L1 buffers for all devices..." << std::endl;
     // The drain performs the flush (see flush_l1_now); wait for it. Flush
     // directly when there is no drain (pipeline stopped) or it doesn't answer.
-    bool served = false;
+    bool served = false, found_quiet = true;
     if (drain_active.load(std::memory_order_acquire) &&
         drain_thread_id.load() != std::this_thread::get_id()) {
         const uint32_t req = flush_requests.fetch_add(1, std::memory_order_acq_rel) + 1;
         for (int waited_ms = 0; waited_ms < 500 && !served; waited_ms++) {
             if (static_cast<int32_t>(flush_completed.load(std::memory_order_acquire) - req) >= 0) {
                 served = true;
+                found_quiet = last_served_quiet.load(std::memory_order_relaxed);
                 break;
             }
             if (!drain_active.load(std::memory_order_acquire)) break;
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
-        if (!served) std::cerr << "L1 flush: sample drain did not respond - flushing directly" << std::endl;
+        if (!served) {
+            // throttled against the last LOG line (an exchange on every
+            // occurrence kept a fault recurring faster than 10 s silent)
+            static std::atomic<int64_t> last_warn_ns{-20'000'000'000LL};
+            const int64_t now = steady_now_ns();
+            const bool log = !quiet || now - last_warn_ns.load() > 10'000'000'000LL;
+            if (log) last_warn_ns.store(now);
+            if (log) std::cerr << "L1 flush: sample drain did not respond - flushing directly" << std::endl;
+        }
     }
-    if (!served) flush_l1_now(active_num_elements.load(), true);
+    if (!served) found_quiet = flush_l1_now(active_num_elements.load(), true);
     // AFTER the L1 flush: a set the drain completed before serving it went
     // into L2-raw, and anything already downstream is older still
     flush_downstream();
+    return found_quiet;
+}
+
+void clear_l1_buffer() { clear_l1_buffer_impl(false); }
+bool clear_l1_buffer_paired() { return clear_l1_buffer_impl(true); }
+
+void sweep_gates_quiesce() {
+    // (the mode has left SWEEP and no gate can be filed any more: the
+    // caller holds sweep.cpp's flush_mutex) Every gate filed is served by
+    // the drain before this returns - a stale one (its requester gave up
+    // when the mode was left) is completed without touching L1 but still
+    // drops the partial set it interrupted - so the re-pairing flush that
+    // follows is the last thing to touch the pairing. No drain: nothing to
+    // serve them, nothing streams.
+    gate_hold.store(false, std::memory_order_relaxed);
+    const int64_t give_up = steady_now_ns() + 1'000'000'000LL;
+    while (gate_completed.load(std::memory_order_acquire) != gate_requests.load(std::memory_order_acquire)) {
+        if (!drain_active.load(std::memory_order_acquire) || steady_now_ns() > give_up) {
+            if (drain_active.load(std::memory_order_acquire))
+                std::cerr << "Sweep: the sample drain did not serve a pending gate within 1 s of leaving sweep mode"
+                          << std::endl;
+            gate_completed.store(gate_requests.load(std::memory_order_acquire), std::memory_order_release);
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::microseconds(200));
+    }
+}
+
+int sweep_gate_l1(int64_t from_ns) {
+    int result = -2;   // 1 done, 0 not (a dongle stalled, too slow, no answer), -1 mode left, -2 no drain
+    if (drain_active.load(std::memory_order_acquire) && drain_thread_id.load() != std::this_thread::get_id()) {
+        gate_from_ns.store(from_ns, std::memory_order_relaxed);
+        const uint32_t req = gate_requests.fetch_add(1, std::memory_order_acq_rel) + 1;
+        // the drain starts it at its next packet (or its 100 ms wait's end);
+        // the gate itself ends within GATE_MAX_NS
+        const int64_t give_up = std::max(steady_now_ns(), from_ns) + 600'000'000LL;
+        for (;;) {
+            if (static_cast<int32_t>(gate_completed.load(std::memory_order_acquire) - req) >= 0) {
+                const int o = gate_last_outcome.load(std::memory_order_relaxed);
+                result = o == GATE_DONE ? 1 : o == GATE_LEFT ? -1 : 0;
+                break;
+            }
+            if (!drain_active.load(std::memory_order_acquire)) { result = -2; break; }
+            // leaving the mode: don't wait (the drain completes it without effect)
+            if (operating_mode.load() != OperatingMode::SWEEP) { result = -1; break; }
+            if (steady_now_ns() > give_up) {
+                result = 0;
+                gate_failed_count.fetch_add(1, std::memory_order_relaxed);
+                static std::atomic<int64_t> last_warn_ns{-20'000'000'000LL};
+                const int64_t now = steady_now_ns();
+                if (now - last_warn_ns.load() > 10'000'000'000LL) {
+                    last_warn_ns.store(now);
+                    std::cerr << "Sweep: the sample drain did not serve a hop's gate in 600 ms" << std::endl;
+                }
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::microseconds(100));
+        }
+    }
+    if (result == -2) {
+        // no drain (the pipeline stopped or not started): nothing streams,
+        // so nothing can straddle - empty L1 directly
+        flush_l1_now(active_num_elements.load(), true, false);
+        result = 1;
+    }
+    // AFTER L1, as every flush: what the drain completed before the gate is
+    // in L2-raw or in the conversion worker's hands
+    flush_downstream();
+    return result;
 }
 
 void clear_l2_buffer() {
     std::cout << "Clearing entire L2 buffer..." << std::endl;
     flush_downstream();  // L2-raw too, so it can't refill L2
 }
+
+void clear_l2_buffer_quiet() { flush_downstream(); }

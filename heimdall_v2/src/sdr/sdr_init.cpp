@@ -2,6 +2,9 @@
 #include "downconverter.hpp"
 #include "kerberos_gpio.hpp"
 #include "sdr_pipeline.hpp"   // signal_coherence_lost
+#include "for_each_tuner.hpp"
+#include "sweep.hpp"
+#include "pipeline_control.hpp"   // reconfig_in_progress
 #include "../core/config.hpp"
 #include "../dsp/compensation.hpp"
 #include "../core/settings.hpp"
@@ -37,34 +40,8 @@ static bool set_external_noise_power(bool on, const std::vector<std::unique_ptr<
 extern void clear_l2_buffer();
 extern std::atomic<size_t> l2_raw_cap;  // C5: runtime L2-raw depth cap (defined in sdr_pipeline.cpp)
 
-// Runs fn(0) .. fn(n - 1), one call per tuner: in parallel threads on
-// Linux - each RTL-SDR has its own PLL settling time, so it costs
-// max(latency) rather than n x latency - and one after the other on
-// Windows, where concurrent control transfers to the KrakenSDR's dongles
-// time out on WinUSB (-7): opened together, 4 of 5 dongles' first register
-// write timed out and librtlsdr reset them mid-init; a parallel retune left
-// one tuner on the old frequency and forced a coherence recovery.
-template <class F>
-static void for_each_tuner(size_t n, F&& fn) {
-#ifdef _WIN32
-    for (size_t i = 0; i < n; i++) fn(i);
-#else
-    std::vector<std::thread> threads;
-    threads.reserve(n);
-    for (size_t i = 0; i < n; i++) {
-        // No thread to be had (EAGAIN: thread / memory limits): that tuner
-        // on this thread instead. The exception escaping would destroy the
-        // joinable threads above - std::terminate, e.g. in the shutdown's
-        // noise-source switch-off before the handles are closed.
-        try {
-            threads.emplace_back([&fn, i]() { fn(i); });
-        } catch (const std::system_error&) {
-            fn(i);
-        }
-    }
-    for (auto& t : threads) t.join();
-#endif
-}
+// for_each_tuner (one by one on Windows, parallel threads elsewhere):
+// for_each_tuner.hpp - shared with the sweep (sweep.cpp)
 
 // Drag retunes (the fork's rtlsdr_set_center_freq_fast): a coherent or
 // wideband scan retune while a drag is open - within FAST_TUNE_SETTLE_MS of
@@ -241,6 +218,94 @@ int count_expected_devices_present() {
     return leading;
 }
 
+RtlUsbInventory survey_rtlsdr_usb() {
+    RtlUsbInventory inv;
+    inv.total = static_cast<int>(rtlsdr_get_device_count());
+    for (int i = 0; i < inv.total; i++) {
+        int rc = 0;
+        const std::string serial = get_device_serial(i, &rc);
+        if (rc != 0) inv.unreadable++;
+        else if (std::find(expected_serials.begin(), expected_serials.end(), serial) != expected_serials.end())
+            inv.expected++;
+    }
+    return inv;
+}
+
+// Generic RTL-SDR mode: a USB serial as shown in the web page / logs - any
+// bytes from the dongle's EEPROM, and html_loader puts it into a JS string
+// unescaped. Empty (unreadable or blank) shows as "-".
+static std::string display_serial(const std::string& s) {
+    std::string out;
+    for (const char c : s) {
+        const bool ok = (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                        c == '-' || c == '_' || c == '.' || c == ':' || c == ' ';
+        out += ok ? c : '?';
+    }
+    return out.empty() ? "-" : out.substr(0, 32);
+}
+
+static const char* tuner_name(rtlsdr_tuner t) {
+    switch (t) {
+        case RTLSDR_TUNER_E4000: return "E4000";
+        case RTLSDR_TUNER_FC0012: return "FC0012";
+        case RTLSDR_TUNER_FC0013: return "FC0013";
+        case RTLSDR_TUNER_FC2580: return "FC2580";
+        case RTLSDR_TUNER_R820T: return "R820T";
+        case RTLSDR_TUNER_R828D: return "R828D";
+        default: return "unknown";
+    }
+}
+
+// Generic RTL-SDR mode's open (see init_all_rtlsdr_devices): by USB index,
+// one after another, so a dongle that fails is simply skipped and the
+// channels stay contiguous. devices is empty on entry.
+static bool init_generic_rtlsdr_devices(std::vector<std::unique_ptr<SDRDevice>>& devices) {
+    const int max_open = std::clamp(active_num_elements.load(), 1, NUM_DEVICES);
+    const int count = static_cast<int>(rtlsdr_get_device_count());
+    std::cout << "Generic RTL-SDR mode: " << count << " RTL-SDR(s) on USB, opening up to " << max_open
+              << " by USB index" << std::endl;
+    devices.reserve(static_cast<size_t>(max_open));
+    std::vector<std::string> shown;
+    for (int idx = 0; idx < count && static_cast<int>(devices.size()) < max_open; idx++) {
+        int serial_rc = 0;
+        const std::string serial = get_device_serial(idx, &serial_rc);
+        const char* name = rtlsdr_get_device_name(idx);
+        auto sdr = std::make_unique<SDRDevice>(idx, static_cast<int>(devices.size()), serial);
+        if (!init_rtlsdr_device(sdr.get())) {
+            if (sdr->dev) {
+                rtlsdr_close(sdr->dev);
+                sdr->dev = nullptr;
+            }
+            const std::string hint = usb_open_hint(serial_rc);
+            std::cerr << "Generic RTL-SDR: USB device " << idx << " (" << (name ? name : "?") << ", serial "
+                      << display_serial(serial) << ") could not be opened - skipped"
+                      << (hint.empty() ? "" : " (" + hint + ")") << std::endl;
+            continue;
+        }
+        std::cout << "Channel " << devices.size() << " -> USB device " << idx << " (" << (name ? name : "?")
+                  << ", serial " << display_serial(serial) << ", tuner "
+                  << tuner_name(rtlsdr_get_tuner_type(sdr->dev)) << ")" << std::endl;
+        shown.push_back(display_serial(serial));
+        devices.push_back(std::move(sdr));
+    }
+    if (devices.empty()) {
+        std::cerr << "ERROR: generic RTL-SDR mode - none of the " << count
+                  << " RTL-SDR(s) on USB could be opened. Cannot proceed." << std::endl;
+#ifdef _WIN32
+        std::cerr << "On Windows every dongle needs the WinUSB driver (Zadig, https://zadig.akeo.ie - "
+                     "'Bulk-In, Interface (Interface 0)' of each RTL2832U, USB ID 0BDA 2838; a KrakenSDR's "
+                     "dongles too) and must not be open in another program." << std::endl;
+#endif
+        return false;
+    }
+    // The channel list from now on: one entry per OPENED dongle (the vector
+    // never changes shape after this; max element count == N here)
+    expected_serials = shown;
+    active_num_elements.store(static_cast<int>(devices.size()));
+    std::cout << "Generic RTL-SDR mode: " << devices.size() << " independent receiver(s) open" << std::endl;
+    return true;
+}
+
 std::vector<DeviceMapping> enumerate_devices_by_serial() {
     std::cout << "Enumerating RTL-SDR devices by serial number..." << std::endl;
     
@@ -320,6 +385,13 @@ std::vector<DeviceMapping> enumerate_devices_by_serial() {
 // gain-mode / gain change - an auto-gain switch would otherwise keep the manual
 // index. Non-R820T tuners return -1 (no IF VGA to fix).
 static int set_fixed_if_vga(rtlsdr_dev_t* dev, bool auto_gain) {
+    // Generic RTL-SDR mode: a tuner without that VGA (E4000, FC001x, FC2580)
+    // has nothing to fix - not a failed gain change. (A KrakenSDR's tuners are
+    // all R820T: unchanged.)
+    if (generic_rtlsdr()) {
+        const rtlsdr_tuner t = rtlsdr_get_tuner_type(dev);
+        if (t != RTLSDR_TUNER_R820T && t != RTLSDR_TUNER_R828D) return 0;
+    }
     return rtlsdr_set_tuner_if_mode(dev, 10000 + (auto_gain ? R820T_IF_VGA_AUTO_IDX
                                                             : R820T_IF_VGA_MANUAL_IDX));
 }
@@ -360,7 +432,8 @@ bool init_rtlsdr_device(SDRDevice* sdr) {
 #else
     std::string actual_serial = get_device_serial(sdr->device_id);
 #endif
-    if (actual_serial != sdr->serial_number) {
+    // (generic RTL-SDR mode opens by USB index: no serial to verify)
+    if (!generic_rtlsdr() && actual_serial != sdr->serial_number) {
         std::cerr << "WARNING: Serial mismatch for device " << sdr->device_id 
              << " - expected " << sdr->serial_number << ", got " << actual_serial << std::endl;
     }
@@ -406,13 +479,41 @@ bool init_rtlsdr_device(SDRDevice* sdr) {
     // --ext_noise: the internal noise source stays off (forced: the fork keeps
     // the GPIO state across close/open); the add-on array's source is powered
     // from the CH0 bias tee once channel 0 is open (open_active_devices).
-    if (external_noise_mode.load(std::memory_order_relaxed))
+    // Generic RTL-SDR mode: no GPIO is ever written - GPIO0 is the ANTENNA
+    // bias tee on an RTL-SDR Blog dongle (4.5 V on the antenna port).
+    if (generic_rtlsdr()) {
+        // nothing
+    } else if (external_noise_mode.load(std::memory_order_relaxed))
         check(rtlsdr_set_bias_tee(sdr->dev, 0), "disabling the internal noise source", false);
     else if (!kerberos_manual_cal_only())
         check(rtlsdr_set_bias_tee(sdr->dev, 1), "enabling the noise source", false);
 #endif
 
-#if USB_RESET_ON_INIT
+#ifdef RTLSDR_HAS_PREALLOC_ASYNC
+    // Ask the fork for usbfs zero-copy transfer buffers (Linux; its default
+    // since 3ad1746, only for a handle that makes this call) and map them
+    // now. Mapped in rtlsdr_read_async instead, it delays each reader's first
+    // transfer and the channels start skewed by thousands of samples, against
+    // a lag range of +-NUM_SAMPLES. Returns 1 without zero-copy: the buffers
+    // then stay per stream, as before. The RTL callback must keep copying
+    // each buffer out in one go: on a Pi the mapped memory is slow to read
+    // byte by byte (docs/dev/librtlsdr-fork.md, *Zero-copy USB buffers*).
+    // (0 = zero-copy buffers mapped and kept, 1 = none: user-space buffers)
+    const int prealloc_rc = rtlsdr_prealloc_async(sdr->dev, RTL_USB_BUF_COUNT, NUM_SAMPLES * 2);
+    sdr->zero_copy.store(prealloc_rc == 0, std::memory_order_relaxed);
+    if (prealloc_rc < 0)
+        std::cerr << "Channel " << sdr->index << ": could not map the USB transfer buffers ahead of the stream"
+                  << std::endl;
+#else
+    sdr->zero_copy.store(false, std::memory_order_relaxed);
+#endif
+
+#if HELD_STREAM_START
+    // Empty the FIFO and keep it so until start_pipeline_threads() releases
+    // every dongle's at once (see sdr_init.hpp). Not rtlsdr_reset_buffer():
+    // its reset value STALLs transfers queued meanwhile.
+    check(rtlsdr_set_fifo_hold(sdr->dev, 1), "holding the USB buffer", true);
+#elif USB_RESET_ON_INIT
     check(rtlsdr_reset_buffer(sdr->dev), "resetting the USB buffer", true);
 #endif
 
@@ -434,6 +535,7 @@ bool init_all_rtlsdr_devices(std::vector<std::unique_ptr<SDRDevice>>& devices) {
     // never resized after this. Channels beyond the active element count keep
     // dev == nullptr; the runtime reconfiguration only closes/reopens handles
     // inside these objects.
+    if (generic_rtlsdr()) return devices.empty() && init_generic_rtlsdr_devices(devices);
     if (devices.empty()) {
         devices.reserve(expected_serials.size());
         for (size_t i = 0; i < expected_serials.size(); i++) {
@@ -445,6 +547,13 @@ bool init_all_rtlsdr_devices(std::vector<std::unique_ptr<SDRDevice>>& devices) {
 }
 
 bool open_active_devices(std::vector<std::unique_ptr<SDRDevice>>& devices) {
+    // Generic RTL-SDR mode opens once, by USB index (init_generic_rtlsdr_devices);
+    // a reopen by serial would mix up dongles with the same serial. Its only
+    // other caller, the element-count change, is refused there.
+    if (generic_rtlsdr()) {
+        std::cerr << "Device reopen is not available in generic RTL-SDR mode" << std::endl;
+        return false;
+    }
     // Defensive clamp: callers validate against the serial list, but an OOB
     // read of expected_serials here would be memory corruption, not an error.
     const int num_to_open = std::min({active_num_elements.load(),
@@ -645,7 +754,8 @@ NoiseOffReceipt set_standard_internal_noise_off_checked(
     unsupported.outcome = NoiseOffOutcome::UNSUPPORTED_PATH;
     unsupported.active_count = count;
 #if ENABLE_BIAS_TEE
-    if (operating_mode.load(std::memory_order_acquire) != OperatingMode::COHERENT ||
+    if (generic_rtlsdr() ||
+        operating_mode.load(std::memory_order_acquire) != OperatingMode::COHERENT ||
         kerberos_mode.load(std::memory_order_acquire) ||
         downconverter.enabled.load(std::memory_order_acquire) ||
         external_noise_mode.load(std::memory_order_acquire))
@@ -706,6 +816,13 @@ NoiseOffReceipt set_standard_internal_noise_off_checked(
 }
 
 void set_bias_tee_all_devices(bool enable, const std::vector<std::unique_ptr<SDRDevice>>& devices) {
+    // Generic RTL-SDR mode: there is no noise source, and GPIO0 is the antenna
+    // bias tee on an RTL-SDR Blog dongle - never written, either way. The flag
+    // stays off, so no calibration stage can ever advance.
+    if (generic_rtlsdr()) {
+        bias_tee_enabled = false;
+        return;
+    }
     std::lock_guard<std::recursive_mutex> dev_lock(device_io_mutex);
     // Every calibration switches the noise source on through here (cooldown
     // expiry, recovery, periodic check, scanner resume, BIAS_TEE_ENABLE):
@@ -770,7 +887,19 @@ void set_bias_tee_all_devices(bool enable, const std::vector<std::unique_ptr<SDR
 #endif
 }
 
-void apply_antenna_bias_tees(uint32_t mask, const std::vector<std::unique_ptr<SDRDevice>>& devices) {
+// The channels' bits of a mask (bit N = channel N, NUM_DEVICES of them)
+static constexpr uint32_t ALL_CHANNEL_BITS = NUM_DEVICES >= 32 ? ~0u : ((1u << (NUM_DEVICES % 32)) - 1);
+// GPIO1-7 of the channel-0 chip: an 8th channel has no bias tee GPIO
+static constexpr uint32_t BIAS_TEE_GPIO_BITS = 0x7Fu;
+
+std::string apply_antenna_bias_tees(uint32_t mask, const std::vector<std::unique_ptr<SDRDevice>>& devices) {
+    // Generic RTL-SDR mode: GPIO1-7 of a generic dongle drive nothing known
+    // (the per-port bias tees are KrakenSDR hardware) - never written. The
+    // saved mask is the KrakenSDR's and stays as it is.
+    if (generic_rtlsdr()) {
+        if (mask) std::cerr << "Bias tees: not available with generic RTL-SDRs (KrakenSDR hardware)" << std::endl;
+        return std::string("Antenna bias tees ") + GENERIC_NO_GPIO_REASON;
+    }
     std::lock_guard<std::recursive_mutex> dev_lock(device_io_mutex);
     // One GPIO per OPEN channel (GPIO ch+1 on the channel-0 chip) - the RTL2832
     // only has GPIO0-7, so never sweep the compile-time ceiling here.
@@ -783,6 +912,9 @@ void apply_antenna_bias_tees(uint32_t mask, const std::vector<std::unique_ptr<SD
     // fewer channels were open - the UI only shows the open ones).
     const uint32_t open_bits = (nch >= 32) ? ~0u : ((1u << nch) - 1);
     mask = (mask & open_bits) | (antenna_bias_tee_mask.load(std::memory_order_acquire) & ~open_bits);
+    // An 8th channel has no GPIO (there is no GPIO8): its bit used to be
+    // stored, and reported as on, while nothing was switched
+    mask &= BIAS_TEE_GPIO_BITS;
 
     // --ext_noise: the CH0 bias tee powers the add-on array's noise source and
     // is switched by calibration only - not a per-port antenna bias tee
@@ -799,7 +931,7 @@ void apply_antenna_bias_tees(uint32_t mask, const std::vector<std::unique_ptr<SD
         if (mask) std::cerr << "Bias tees: not available on the Wideband variant "
                                "(GPIO1-6 drive the RF path switches)" << std::endl;
         antenna_bias_tee_mask.store(0, std::memory_order_release);
-        return;
+        return "Antenna bias tees not available on the Wideband variant (GPIO1-6 drive the RF path switches)";
     }
 
     rtlsdr_dev_t* ctrl = nullptr;
@@ -811,7 +943,7 @@ void apply_antenna_bias_tees(uint32_t mask, const std::vector<std::unique_ptr<SD
     }
     if (!ctrl) {
         std::cerr << "Bias tees: channel 0 device unavailable - cannot drive GPIOs" << std::endl;
-        return;
+        return "Antenna bias tees: channel 0 device unavailable - cannot drive the GPIOs";
     }
 
     bool ok = true;
@@ -826,18 +958,43 @@ void apply_antenna_bias_tees(uint32_t mask, const std::vector<std::unique_ptr<SD
         std::cout << " Ch" << ch << "=" << (((mask >> ch) & 1) ? "ON" : "off");
     }
     std::cout << std::endl;
-    if (!ok) std::cerr << "Bias tees: some GPIO writes FAILED" << std::endl;
+    if (!ok) {
+        std::cerr << "Bias tees: some GPIO writes FAILED" << std::endl;
+        return "Antenna bias tees: some GPIO writes failed";
+    }
+    return "";
+}
+
+std::string request_antenna_bias_tees(uint32_t mask, const std::vector<std::unique_ptr<SDRDevice>>& devices) {
+    // Generic RTL-SDRs: nothing written, nothing saved (the saved mask is the KrakenSDR's)
+    if (generic_rtlsdr()) return std::string("Antenna bias tees ") + GENERIC_NO_GPIO_REASON;
+    std::string err = apply_antenna_bias_tees(mask & ALL_CHANNEL_BITS, devices);
+    settings::save();  // remember across restarts (the Wideband variant's cleared mask too, as before)
+    return err;
+}
+
+bool antenna_bias_tees_available() {
+    return !generic_rtlsdr() && !downconverter.enabled.load();
+}
+
+uint32_t antenna_bias_tee_reserved_mask() {
+    return ((external_noise_mode.load(std::memory_order_relaxed) ? 1u : 0u) | ~BIAS_TEE_GPIO_BITS) & ALL_CHANNEL_BITS;
+}
+
+uint32_t antenna_bias_tees_in_effect() {
+    return antenna_bias_tees_available() ? antenna_bias_tee_mask.load(std::memory_order_acquire) : 0u;
 }
 
 bool wideband_retune_rf(uint64_t rf_hz, const std::vector<std::unique_ptr<SDRDevice>>& devices) {
     std::lock_guard<std::recursive_mutex> dev_lock(device_io_mutex);
     // Mixer side follows the frequency: keep the current side (it may be a
     // user preference, e.g. low for image dodging) as long as it can reach
-    // the RF, otherwise auto-select.
+    // the RF and the retune stays on one side of WB_SIDE_CROSSOVER_HZ,
+    // otherwise auto-select (current_frequency is still the RF being left).
     // The side is committed only once the LO write succeeds, so a failed
     // retune leaves side, LO and spectral-inversion correction consistent.
-    if (!downconverter_rf_valid(rf_hz, downconverter.side.load())) {
-        const MixerSide side = downconverter_auto_side(rf_hz);
+    const MixerSide side = downconverter_side_for_retune(downconverter.side.load(), current_frequency.load(), rf_hz);
+    if (side != downconverter.side.load()) {
         if (!downconverter_set_side(side, rf_hz)) return false;
         std::cout << "Wideband: mixer side auto-selected " << mixer_side_name(side)
                   << " for RF " << rf_hz / 1e6 << " MHz" << std::endl;
@@ -915,7 +1072,25 @@ bool update_sdr_settings(uint64_t frequency, int gain, const std::vector<std::un
         if (frequency == prev_frequency) frequency = 0;
         if (gain == prev_gain) gain = -999;
     }
+    // Sweep mode: the plan sets the tuners' frequencies (set_sweep); a gain
+    // change sets every tuner (the common gain). Checked under
+    // settings_mutex, which every mode change holds. The refusal is logged at
+    // most every 10 s (a page may keep sending its frequency).
+    const bool sweep = operating_mode.load() == OperatingMode::SWEEP;
+    if (sweep && frequency > 0) {
+        static int64_t last_log_ms = -100000;
+        const int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+        if (now_ms - last_log_ms >= 10000) {
+            last_log_ms = now_ms;
+            std::cerr << "SDR: retune to " << frequency / 1e6 << " MHz refused in sweep mode (set_sweep sets the "
+                         "frequencies)" << std::endl;
+        }
+        frequency = 0;
+        res.sweep_refused = true;
+    }
     if (frequency == 0 && gain == -999) return done(false);
+    if (sweep) sweep_note_tuner_change();  // the stream is invalid until the next settle + flush
 
     std::cout << "SDR: Updating settings - ";
     if (frequency > 0) std::cout << "Freq: " << frequency/1e6 << " MHz ";
@@ -975,6 +1150,13 @@ bool update_sdr_settings(uint64_t frequency, int gain, const std::vector<std::un
 
     std::vector<char> f_ok, g_ok;
     apply_all(tune_tuners ? frequency : 0, gain, fast, f_ok, g_ok);
+    if (sweep) sweep_note_tuner_change_done();   // the settle runs from the end of the writes
+    if (operating_mode.load() != OperatingMode::COHERENT) {
+        note_tuners_changed_outside_coherent();
+        // (a frequency here sets every tuner: equal counts)
+        if (tune_tuners)
+            for (const auto& d : devices) if (d && d->dev) note_tuner_retuned(d->index);
+    }
 
     // A partial failure used to be silent: the other tuners sat at the new
     // settings while the state (and the 8091 packets) reported the old ones,
@@ -1003,11 +1185,16 @@ bool update_sdr_settings(uint64_t frequency, int gain, const std::vector<std::un
         std::vector<char> rf_ok, rg_ok;
         // (the full path: it also ends this step's drag state)
         apply_all(tune_tuners ? prev_frequency : 0, gain != -999 ? prev_gain : -999, false, rf_ok, rg_ok);
+        if (sweep) sweep_note_tuner_change_done();
         const std::string still = failed_channels(rf_ok, rg_ok);
         res.rolled_back = still.empty();
         res.restore_failed = !still.empty();
         res.restore_failed_channels = still;
-        if (!still.empty()) {
+        if (!still.empty() && sweep) {
+            // no coherence to recover in sweep mode (the tuners hop apart);
+            // returning to coherent re-tunes and recalibrates every tuner
+            std::cerr << "SDR: restoring the previous gain also failed on channel(s) " << still << std::endl;
+        } else if (!still.empty()) {
             std::cerr << "SDR: restoring the previous settings also failed on channel(s) " << still
                       << " - tuners inconsistent, forcing a coherence recovery" << std::endl;
             signal_coherence_lost("retune rollback failed");
@@ -1017,6 +1204,12 @@ bool update_sdr_settings(uint64_t frequency, int gain, const std::vector<std::un
     } else {
         if (frequency > 0) current_frequency = frequency;
         if (gain != -999) current_gain = gain;
+        // sweep mode: the 8091 header carries each tuner's gain (the sweep
+        // sets it per hop) - every tuner took the common gain now (still
+        // under the flag: _change_done above only restarted the settle)
+        if (sweep && gain != -999)
+            for (const auto& d : devices)
+                if (d && d->dev) wideband_config.tuner_gains[d->index] = gain;
         settings::note_tuning(frequency > 0 ? current_frequency.load() : 0, gain);  // saved once stable
     }
 
@@ -1118,6 +1311,45 @@ void handle_settings_change() {
 static bool wb_entry_converged = false;
 static bool wb_entry_per_bin = false;
 static uint64_t wb_entry_freq = 0;
+// A tuner was retuned or its gain changed since coherent mode was left: a
+// PLL / gain rewrite can move a tuner's phase, so --kerberos must not put the
+// manual calibration back as valid (it is restored STALE). Every
+// non-coherent mode sets it: the wideband scan's spread, an independent
+// tuner, a sweep hop, a gain change (note_tuners_changed_outside_coherent).
+static std::atomic<bool> tuners_changed_outside_coherent{false};
+// Sweep mode was used since coherent mode was left: its ~20 L1 flushes a
+// second may have slipped a channel by a packet - the way back to coherent
+// re-pairs the streams first (set_operating_mode)
+static bool repair_after_sweep = false;
+// The mode being left, for the log lines of the way back to coherent
+static const char* leaving_mode_name = "wideband scan";
+
+void note_tuners_changed_outside_coherent() {
+    tuners_changed_outside_coherent.store(true, std::memory_order_release);
+}
+
+// PLL writes per tuner since coherent mode was left. Measured 2026-11-20
+// (docs/dev/operating-modes.md, *Sweep mode*, finding 8): a full-path retune
+// shifts that tuner's sample stream against the others' (~2 samples a
+// retune), so after unequal counts the lags are unknown - the way back to
+// coherent then re-acquires every channel's lag (the full recalibration)
+// instead of the phase-only one. Not with a library that defines
+// RTLSDR_NO_STREAM_SLIP (no retune drops a sample; the cause was the lock
+// check's 3-register read, 2026-11-21): the counts are then only logged.
+static std::atomic<uint32_t> retunes_outside_coherent[NUM_DEVICES];
+
+void note_tuner_retuned(int tuner) {
+    if (tuner >= 0 && tuner < NUM_DEVICES) retunes_outside_coherent[tuner].fetch_add(1, std::memory_order_relaxed);
+    note_tuners_changed_outside_coherent();
+}
+
+// whether the open tuners were retuned unequally often since coherent mode was left
+static bool retunes_unequal() {
+    const int n = std::min(active_num_elements.load(), NUM_DEVICES);
+    for (int i = 1; i < n; i++)
+        if (retunes_outside_coherent[i].load() != retunes_outside_coherent[0].load()) return true;
+    return false;
+}
 
 // Leaving coherent mode: park the calibration (settings_mutex held). Shared
 // by the wideband scan and independent mode - no calibration runs in either.
@@ -1136,6 +1368,8 @@ static void park_calibration_locked(const std::vector<std::unique_ptr<SDRDevice>
         wb_entry_converged = (old_state == PhaseCompensatorState::CONVERGED);
         wb_entry_per_bin = per_bin_cal.ready.load(std::memory_order_acquire);
         wb_entry_freq = current_frequency.load();
+        tuners_changed_outside_coherent.store(false, std::memory_order_release);
+        for (auto& c : retunes_outside_coherent) c.store(0, std::memory_order_relaxed);
         phase_compensation->state = PhaseCompensatorState::WAITING_FOR_LAG_COMPLETION;
         phase_compensation->compensation_applied = false;
         phase_compensation->convergence_count = 0;
@@ -1144,6 +1378,7 @@ static void park_calibration_locked(const std::vector<std::unique_ptr<SDRDevice>
         // coherent tuning, and during the scan every tuner sits at a
         // different frequency. (It stayed applied to the scan data.)
         phase_compensation->per_bin_measured = false;
+        phase_compensation->fold_after_eq = false;
         per_bin_cal.ready.store(false, std::memory_order_release);
 
         // If we interrupted active calibration, turn off bias tee
@@ -1155,7 +1390,7 @@ static void park_calibration_locked(const std::vector<std::unique_ptr<SDRDevice>
         // mid periodic-check, which used to leave it injected for the whole
         // scan.
         if (bias_tee_enabled.load()) {
-            std::cout << "Wideband: noise source on at scan entry (phase state "
+            std::cout << "Mode: noise source on when leaving coherent mode (phase state "
                       << static_cast<int>(old_state) << ") - switching it off" << std::endl;
             set_bias_tee_all_devices(false, devices);
         }
@@ -1168,12 +1403,12 @@ static void park_calibration_locked(const std::vector<std::unique_ptr<SDRDevice>
         fft_control.auto_disabled = true;
     }
 
-    std::cout << "Wideband: Phase calibration reset to idle state" << std::endl;
-    std::cout << "Wideband: FFT processing disabled" << std::endl;
+    std::cout << "Mode: Phase calibration reset to idle state" << std::endl;
+    std::cout << "Mode: FFT processing disabled" << std::endl;
 }
 
 // One tuner's gain (tenths of dB, -1 = AGC), as update_sdr_settings applies it
-static bool apply_tuner_gain(rtlsdr_dev_t* dev, int g) {
+bool apply_tuner_gain(rtlsdr_dev_t* dev, int g) {
     bool ok = (g == -1) ? rtlsdr_set_tuner_gain_mode(dev, 0) >= 0
                         : rtlsdr_set_tuner_gain_mode(dev, 1) >= 0 && rtlsdr_set_tuner_gain(dev, g) >= 0;
     if (set_fixed_if_vga(dev, g == -1) < 0) ok = false;
@@ -1205,7 +1440,7 @@ static bool return_to_coherent_locked(const std::vector<std::unique_ptr<SDRDevic
             if (device && device->dev) {
                 if (rtlsdr_set_center_freq(device->dev, coherent_freq) < 0 &&
                     rtlsdr_set_center_freq(device->dev, coherent_freq) < 0) {
-                    std::cerr << "Wideband: channel " << device->index << " failed to return to "
+                    std::cerr << "Mode: channel " << device->index << " failed to return to "
                               << coherent_freq / 1e6 << " MHz" << std::endl;
                     tuners_ok = false;
                 }
@@ -1223,7 +1458,7 @@ static bool return_to_coherent_locked(const std::vector<std::unique_ptr<SDRDevic
     // the phase recal below could never converge. Hand it to the coherence
     // watchdog (flush + full recal, or uncalibrated idle with --kerberos),
     // which re-tunes nothing but at least won't latch a calibration.
-    if (!tuners_ok) signal_coherence_lost("wideband scan exit: a tuner failed to return");
+    if (!tuners_ok) signal_coherence_lost("non-coherent mode exit: a tuner failed to return");
 
     // --kerberos (manual calibration only): never switch the noise source on
     // here - the antennas are connected. Put back the calibration from
@@ -1232,23 +1467,45 @@ static bool return_to_coherent_locked(const std::vector<std::unique_ptr<SDRDevic
     // This used to fall through to the automatic recal below.
     if (kerberos_manual_cal_only()) {
         if (wb_entry_converged && phase_compensation) {
+            // (the tuners were retuned / their gain changed while away: the
+            // sweep's hops, the scan's spread, an independent tuner - a PLL
+            // rewrite moves a tuner's phase, as a coherent retune does)
+            const bool moved = current_frequency.load() != wb_entry_freq ||
+                               tuners_changed_outside_coherent.load(std::memory_order_acquire);
+            // The per-bin equalizer was dropped on the way out; with the tuners
+            // back where it was measured, it goes back with the calibration (its
+            // taps are still in eq_coeff - no design runs outside coherent; a new
+            // generation restarts the FIR history). Turned off meanwhile, or the
+            // element count changed: the phasor holds the equalized stream's
+            // band-average phase (fold_after_eq), so the calibration is STALE.
+            bool eq_lost = false;
             {
                 std::lock_guard<std::mutex> ph_lock(phase_compensation->state_mutex);
                 phase_compensation->state = PhaseCompensatorState::CONVERGED;
                 phase_compensation->compensation_applied = true;
+                if (wb_entry_per_bin) {
+                    eq_lost = !per_bin_cal.enabled.load(std::memory_order_acquire) ||
+                              per_bin_cal.num_channels != active_num_elements.load();
+                    if (!moved && !eq_lost) {
+                        phase_compensation->per_bin_measured = true;
+                        per_bin_cal.generation.fetch_add(1, std::memory_order_release);
+                        per_bin_cal.ready.store(true, std::memory_order_release);
+                    }
+                }
             }
-            if (current_frequency.load() != wb_entry_freq || wb_entry_per_bin) {
+            if (moved || eq_lost) {
                 kerberos_cal_stale.store(true, std::memory_order_release);
-                std::cerr << "KerberosSDR: wideband scan ended - calibration restored but STALE "
-                             "(frequency or per-bin EQ changed). Disconnect antennas and press "
+                std::cerr << "KerberosSDR: " << leaving_mode_name << " mode ended - calibration restored but STALE "
+                             "(tuners retuned, frequency or per-bin EQ changed). Disconnect antennas and press "
                              "Recalibrate." << std::endl;
             } else {
-                std::cout << "KerberosSDR: wideband scan ended - manual calibration restored" << std::endl;
+                std::cout << "KerberosSDR: " << leaving_mode_name << " mode ended - manual calibration restored"
+                          << std::endl;
             }
         } else {
-            kerberos_enter_uncalibrated("wideband scan ended");
+            kerberos_enter_uncalibrated("non-coherent mode ended");
         }
-        std::cout << "Wideband: Returned to coherent mode (no automatic calibration: --kerberos)" << std::endl;
+        std::cout << "Mode: Returned to coherent mode (no automatic calibration: --kerberos)" << std::endl;
         return true;
     }
 
@@ -1265,7 +1522,7 @@ static bool return_to_coherent_locked(const std::vector<std::unique_ptr<SDRDevic
     // This prevents the system from trying to recalibrate lag when the noise source
     // may not have fully activated yet. We only want to do phase compensation.
     // Keep devices in CONVERGED state with lag_compensation_locked = true
-    std::cout << "Wideband: Keeping lag compensation in locked/converged state" << std::endl;
+    std::cout << "Mode: Keeping lag compensation in locked/converged state" << std::endl;
     for (const auto& device : devices) {
         if (device) {
             std::lock_guard<std::mutex> comp_lock(device->compensation_mutex);
@@ -1291,23 +1548,32 @@ static bool return_to_coherent_locked(const std::vector<std::unique_ptr<SDRDevic
     }
 
     // Enable bias tee for phase calibration
-    std::cout << "Wideband: Enabling bias tee for phase calibration" << std::endl;
+    std::cout << "Mode: Enabling bias tee for phase calibration" << std::endl;
     set_bias_tee_all_devices(true, devices);
 
     // Add delay to allow noise source to fully activate and stabilize
     // This prevents processing stale IQ data that doesn't see the noise source
-    std::cout << "Wideband: Waiting 500ms for noise source stabilization..." << std::endl;
+    std::cout << "Mode: Waiting 500ms for noise source stabilization..." << std::endl;
     std::this_thread::sleep_for(std::chrono::milliseconds(500));
 
     // Clear buffers AFTER delay to ensure we get fresh IQ data with noise source active
     clear_l2_buffer();
-    std::cout << "Wideband: Buffers cleared, ready for phase calibration with fresh data" << std::endl;
+    std::cout << "Mode: Buffers cleared, ready for phase calibration with fresh data" << std::endl;
 
-    std::cout << "Wideband: Returned to coherent mode" << std::endl;
-    std::cout << "Wideband: Phase calibration re-enabled (lag compensation locked)" << std::endl;
-    std::cout << "Wideband: All tuners set to " << coherent_freq/1e6 << " MHz" << std::endl;
+    std::cout << "Mode: Returned to coherent mode" << std::endl;
+    std::cout << "Mode: Phase calibration re-enabled (lag compensation locked)" << std::endl;
+    std::cout << "Mode: All tuners set to " << coherent_freq/1e6 << " MHz" << std::endl;
 
     return true;
+}
+
+const char* generic_mode_refusal(OperatingMode target) {
+    if (!generic_rtlsdr()) return nullptr;
+    if (target == OperatingMode::COHERENT)
+        return "coherent mode needs a KrakenSDR / KerberosSDR - generic RTL-SDRs run as independent receivers";
+    if (target == OperatingMode::WIDEBAND_SCAN && active_num_elements.load() < 2)
+        return "wideband scan mode needs at least 2 tuners - only 1 generic RTL-SDR is open";
+    return nullptr;
 }
 
 bool set_operating_mode(OperatingMode target, const std::vector<std::unique_ptr<SDRDevice>>& devices) {
@@ -1319,16 +1585,44 @@ bool set_operating_mode(OperatingMode target, const std::vector<std::unique_ptr<
                   << " mode is unavailable in KrakenSDR Wideband (downconverter) mode" << std::endl;
         return false;
     }
+    // Generic RTL-SDR mode: no array to calibrate (every entry point -
+    // control port, the settings replay, wideband off - ends here). A client
+    // may ask on every reconnect: logged at most every 10 s per mode.
+    if (const char* why = generic_mode_refusal(target)) {
+        static std::atomic<int64_t> last_log_ms[4] = {-100000, -100000, -100000, -100000};
+        const int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+        auto& last = last_log_ms[std::clamp(static_cast<int>(target), 0, 3)];
+        if (now_ms - last.exchange(now_ms) >= 10000) std::cerr << "System: " << why << std::endl;
+        return false;
+    }
     std::lock_guard<std::mutex> lock(settings_mutex);
 
     const OperatingMode cur = operating_mode.load();
     if (target == cur) return false;   // already in the requested mode
+    // An element-count change between its 8092 precheck and its own
+    // re-check under settings_mutex (the detached worker sets the flag a
+    // moment after the reply): the devices are being closed / reopened
+    if (reconfig_in_progress.load(std::memory_order_acquire)) {
+        std::cerr << "System: " << operating_mode_name(target)
+                  << " mode refused - an element-count reconfiguration is in progress" << std::endl;
+        return false;
+    }
 
     std::cout << "System: operating mode " << operating_mode_name(cur) << " -> "
               << operating_mode_name(target) << std::endl;
 
+    // Sweep mode: the 8091 retuning flag goes on BEFORE the mode is stored
+    // (a header that sees SWEEP then sees the flag; sweep.cpp)
+    if (target == OperatingMode::SWEEP) {
+        sweep_prepare_entry();
+        repair_after_sweep = true;
+    }
+    leaving_mode_name = cur == OperatingMode::SWEEP ? "sweep" : cur == OperatingMode::INDEPENDENT ? "independent"
+                                                                                                : "wideband scan";
+
     if (cur == OperatingMode::COHERENT) {
-        // No calibration in either target mode. The tuners all sit at
+        // No calibration in any target mode. The tuners all sit at
         // current_frequency until told otherwise.
         for (int i = 0; i < NUM_DEVICES; i++) {
             wideband_config.set_tuner_frequency(i, static_cast<uint32_t>(current_frequency.load()));
@@ -1339,16 +1633,75 @@ bool set_operating_mode(OperatingMode target, const std::vector<std::unique_ptr<
         park_calibration_locked(devices);
     } else if (cur == OperatingMode::INDEPENDENT) {
         restore_common_gain_locked(devices);
+    } else if (cur == OperatingMode::SWEEP) {
+        // every tuner back at the common gain before anything else (the
+        // return to coherent's flush and calibration follow)
+        sweep_restore_common_gain();
     }
+    // (leaving SWEEP: the sweep thread re-checks the mode under
+    // settings_mutex, held here, before every retune - it can't retune over
+    // the new mode's tuning; sweep_notify() below ends its waits)
 
     if (target == OperatingMode::COHERENT) {
         operating_mode = OperatingMode::COHERENT;
         wideband_config.enabled = false;
+        // After a sweep: its gates drop each stream's packets on their own
+        // (no quiet point), so the streams may be a whole packet apart -
+        // beyond what the phase-only recalibration below (lag kept
+        // CONVERGED) can repair. No sweep gate or flush runs after the
+        // quiesce, which also ends the sweep's fast tunes
+        // (rtlsdr_finish_tune); then flush once more and require the quiet
+        // point (3 tries), else the coherence recovery (flush + full lag +
+        // phase recalibration; --kerberos: uncalibrated).
+        bool repaired = true;
+        const bool after_sweep = repair_after_sweep;
+        if (repair_after_sweep) {
+            sweep_quiesce_flushes();
+            repaired = false;
+            for (int i = 0; i < 3 && !repaired; i++) repaired = clear_l1_buffer_paired();
+            repair_after_sweep = false;
+        }
+        // The lags: after a sweep, or tuners retuned unequally often (an
+        // independent tuner), they are unknown with a librtlsdr whose retunes
+        // drop samples (2 per tune: every PLL lock check read 3 tuner
+        // registers) - re-acquire every channel's lag together (the
+        // coherence watchdog's full recalibration, as at startup: the servos
+        // run in parallel) instead of keeping them CONVERGED and finding the
+        // shifted channels one by one inside the phase recalibration (~25 s
+        // each). Not counted as a coherence event. A library with
+        // RTLSDR_NO_STREAM_SLIP drops none, so the lags are as they were
+        // and the phase-only return does (seconds); its lag check
+        // (check_lag_during_phase_recal: > 1 sample -> that channel's servo)
+        // stays the net. --kerberos: no automatic calibration (its restore
+        // is marked STALE below).
+        const bool unequal = after_sweep || retunes_unequal();
+#ifdef RTLSDR_NO_STREAM_SLIP
+        const bool lags_unknown = false;
+#else
+        const bool lags_unknown = unequal;
+#endif
         return_to_coherent_locked(devices);
+        if (!repaired) {
+            signal_coherence_lost("sweep mode exit: no quiet point to re-pair the streams");
+        } else if (lags_unknown && !kerberos_manual_cal_only()) {
+            std::cout << "Mode: tuners retuned " << (after_sweep ? "by the sweep" : "unequally often")
+                      << " - full recalibration (every channel's lag, then the phase)" << std::endl;
+            force_recalibration.store(true, std::memory_order_release);
+        } else if (unequal && !kerberos_manual_cal_only()) {
+            std::cout << "Mode: tuners retuned " << (after_sweep ? "by the sweep" : "unequally often")
+                      << " - the library keeps the streams in step: phase recalibration" << std::endl;
+        }
     } else if (target == OperatingMode::WIDEBAND_SCAN) {
         // The caller spreads the tuners (setup_wideband_frequencies)
         wideband_config.enabled = true;
         operating_mode = OperatingMode::WIDEBAND_SCAN;
+    } else if (target == OperatingMode::SWEEP) {
+        // The selected tuners hop (sweep_thread); the others stay where they
+        // are. Every tuner on the common gain (restored above when leaving
+        // independent mode).
+        wideband_config.enabled = false;
+        for (int i = 0; i < NUM_DEVICES; i++) wideband_config.tuner_gains[i] = current_gain.load();
+        operating_mode = OperatingMode::SWEEP;
     } else {
         // Independent: every tuner stays where it is (all at the coherent
         // frequency, or the scan's spread) until set_independent_tuner
@@ -1356,6 +1709,7 @@ bool set_operating_mode(OperatingMode target, const std::vector<std::unique_ptr<
         for (int i = 0; i < NUM_DEVICES; i++) wideband_config.tuner_gains[i] = current_gain.load();
         operating_mode = OperatingMode::INDEPENDENT;
     }
+    if (target == OperatingMode::SWEEP || cur == OperatingMode::SWEEP) sweep_notify();
     settings::note_mode();
     return true;
 }
@@ -1364,6 +1718,16 @@ bool set_wideband_mode(bool enable, const std::vector<std::unique_ptr<SDRDevice>
     if (enable) return set_operating_mode(OperatingMode::WIDEBAND_SCAN, devices);
     // "wideband off" only leaves the scan - it doesn't end independent mode
     if (operating_mode.load() != OperatingMode::WIDEBAND_SCAN) return false;
+    if (generic_rtlsdr()) {
+        // No coherent mode to return to: the scan ends in independent mode,
+        // where the discrete scanner isn't available - stop it first
+        if (discrete_scanner.enabled.load()) {
+            discrete_scanner.enabled = false;
+            discrete_scanner.run_generation.fetch_add(1);  // wake the scan thread out of its dwell
+            std::cout << "Scanner stopped (wideband scan ended in generic RTL-SDR mode)" << std::endl;
+        }
+        return set_operating_mode(OperatingMode::INDEPENDENT, devices);
+    }
     return set_operating_mode(OperatingMode::COHERENT, devices);
 }
 
@@ -1395,11 +1759,13 @@ bool set_independent_tuner(int tuner_index, uint64_t frequency, int gain,
             return fail("tuner " + std::to_string(tuner_index) + " failed to tune to " +
                         std::to_string(frequency) + " Hz");
         wideband_config.set_tuner_frequency(tuner_index, static_cast<uint32_t>(frequency));
+        note_tuner_retuned(tuner_index);
     }
     if (gain != -999 && gain != wideband_config.get_tuner_gain(tuner_index)) {
         if (!apply_tuner_gain(dev, gain)) return fail("tuner " + std::to_string(tuner_index) + " gain change failed");
         wideband_config.tuner_gains[tuner_index] = gain;
     }
+    note_tuners_changed_outside_coherent();
     std::cout << "Independent: tuner " << tuner_index << " at "
               << wideband_config.get_tuner_frequency(tuner_index) / 1e6 << " MHz, gain "
               << wideband_config.get_tuner_gain(tuner_index) / 10.0 << " dB" << std::endl;
@@ -1408,18 +1774,49 @@ bool set_independent_tuner(int tuner_index, uint64_t frequency, int gain,
 }
 
 void restore_operating_mode(const std::vector<std::unique_ptr<SDRDevice>>& devices) {
+    if (generic_rtlsdr()) return;  // the saved mode is the KrakenSDR's (enter_generic_independent_mode)
     const int m = settings::persisted_mode.load();
     if (m == static_cast<int>(OperatingMode::WIDEBAND_SCAN)) {
         if (set_operating_mode(OperatingMode::WIDEBAND_SCAN, devices))
             setup_wideband_frequencies(current_frequency.load(), devices);
+    } else if (m == static_cast<int>(OperatingMode::SWEEP)) {
+        // the saved plan was loaded with the settings; the sweep thread
+        // starts hopping once the pipeline runs
+        set_operating_mode(OperatingMode::SWEEP, devices);
     } else if (m == static_cast<int>(OperatingMode::INDEPENDENT)) {
+        // The saved per-tuner tuning first: set_operating_mode and every
+        // set_independent_tuner refresh it from the live state (note_mode)
+        uint32_t freq[NUM_DEVICES];
+        int gain[NUM_DEVICES];
+        for (int i = 0; i < NUM_DEVICES; i++) {
+            freq[i] = settings::persisted_tuner_freq[i].load();
+            gain[i] = settings::persisted_tuner_gain[i].load();
+        }
         if (!set_operating_mode(OperatingMode::INDEPENDENT, devices)) return;
         for (int i = 0; i < std::min(active_num_elements.load(), NUM_DEVICES); i++) {
-            const uint32_t f = settings::persisted_tuner_freq[i].load();
-            const int g = settings::persisted_tuner_gain[i].load();
-            if (f > 0 || g != -999) set_independent_tuner(i, f, g, devices, nullptr);
+            if (freq[i] > 0 || gain[i] != -999) set_independent_tuner(i, freq[i], gain[i], devices, nullptr);
         }
     }
+}
+
+void enter_generic_independent_mode(const std::vector<std::unique_ptr<SDRDevice>>& devices) {
+    // The saved generic tuning first: set_operating_mode and every
+    // set_independent_tuner refresh it from the live state (note_mode)
+    uint32_t freq[NUM_DEVICES];
+    int gain[NUM_DEVICES];
+    for (int i = 0; i < NUM_DEVICES; i++) {
+        freq[i] = settings::persisted_generic_tuner_freq[i].load();
+        gain[i] = settings::persisted_generic_tuner_gain[i].load();
+    }
+    // From COHERENT: parks the (never started) calibration - phase machine
+    // idle, FFT off; the noise source is off already. note_mode() leaves the
+    // saved operating mode alone in generic mode.
+    set_operating_mode(OperatingMode::INDEPENDENT, devices);
+    for (int i = 0; i < std::min(active_num_elements.load(), NUM_DEVICES); i++) {
+        if (freq[i] > 0 || gain[i] != -999) set_independent_tuner(i, freq[i], gain[i], devices, nullptr);
+    }
+    std::cout << "Generic RTL-SDR mode: " << active_num_elements.load()
+              << " receiver(s) in independent mode (coherent mode and calibration unavailable)" << std::endl;
 }
 
 void setup_wideband_frequencies(uint64_t base_frequency, const std::vector<std::unique_ptr<SDRDevice>>& devices) {
@@ -1490,6 +1887,7 @@ void setup_wideband_frequencies(uint64_t base_frequency, const std::vector<std::
                     wideband_config.set_tuner_frequency(i, target_freqs[i]);
                     results[i] = true;
                 }
+                note_tuner_retuned(i);
                 break;
             }
         }
@@ -1523,8 +1921,21 @@ bool reopen_device_after_stream_loss(SDRDevice* sdr) {
         sdr->dev = nullptr;
         sdr->init_success = false;
     }
-    // By serial: USB indices shift when a dongle re-enumerates (a replug)
-    const int idx = rtlsdr_get_index_by_serial(sdr->serial_number.c_str());
+    // By serial: USB indices shift when a dongle re-enumerates (a replug).
+    // Generic RTL-SDR mode: serials repeat ("00000001") or are blank - by
+    // serial only if this one is unique among the dongles opened, else at the
+    // USB index it was opened at (a dongle another program holds there
+    // can't be opened: WinUSB is exclusive).
+    int idx = -1;
+    if (generic_rtlsdr()) {
+        const auto same = std::count_if(devices.begin(), devices.end(), [sdr](const auto& d) {
+            return d && d->serial_number == sdr->serial_number;
+        });
+        idx = (!sdr->serial_number.empty() && same == 1) ? rtlsdr_get_index_by_serial(sdr->serial_number.c_str())
+                                                         : sdr->device_id;
+    } else {
+        idx = rtlsdr_get_index_by_serial(sdr->serial_number.c_str());
+    }
     if (idx < 0) return false;
     sdr->device_id = idx;
     if (!init_rtlsdr_device(sdr)) {
@@ -1550,6 +1961,7 @@ bool reopen_device_after_stream_loss(SDRDevice* sdr) {
         if (!ok) std::cerr << "Channel " << sdr->index << ": reopened, but restoring its own tuning failed" << std::endl;
     }
 #if ENABLE_BIAS_TEE
+    if (generic_rtlsdr()) return true;  // no GPIO is ever written there
     const bool ext = external_noise_mode.load(std::memory_order_relaxed);
     const bool noise = bias_tee_enabled.load();
     rtlsdr_set_bias_tee(sdr->dev, noise && !ext ? 1 : 0);

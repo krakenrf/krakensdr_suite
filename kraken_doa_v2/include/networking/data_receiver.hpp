@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include "utils/raw_data_buffer.hpp"
 
@@ -10,6 +11,12 @@ public:
     static void fft_processor_thread();
     static void fm_processor_thread();
     static void send_control_command(const std::string& cmd);
+    // The same; returns the control connection it went out on
+    // (control_connection(), 0 = not sent: heimdall unreachable, a playback)
+    static uint64_t send_control_command_on(const std::string& cmd);
+    // Counts the control link's connections to heimdall (1 = the first; a
+    // reconnect - heimdall restarted - is the next number). Any thread.
+    static uint64_t control_connection();
 
     // Discard heimdall's control-port responses/status broadcasts. Must be
     // called periodically: an unread control socket back-pressures heimdall's

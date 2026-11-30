@@ -19,10 +19,43 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   talker_end (DoA per radio, see *DoA per talker*) / station / tune
   (retune request, `Info::tunes` plugins only - see *LTE / 5G NR Cell
   Decoder*) / table_detail (a table row's label / value lines) / rf_hz +
-  rf_inverted (the RF at the input's 0 Hz: wire RF 7 "rf_hz,inv" = the
-  engine's `rf_hz_` + `afc_hz_` (mirrored with invert), sent by
+  rf_inverted (the RF at the input's 0 Hz: wire RF 7 "rf_hz" = the
+  engine's `rf_hz_` + `afc_hz_`; rf_inverted is always false since the
+  Invert option went, 2026-11-19 - an older host sent "rf_hz,inv"), sent by
   `send_settings` when it moves > 10 Hz and after a (re)start; offline
-  `--rf HZ` or the sidecar's `rf_hz`); `kp::Option` key/label/default/choices "v=Label|..."/help),
+  `--rf HZ` or the sidecar's `rf_hz`) / option_choices (an option's list
+  known only at run time - dab's programmes - as value / label pairs, wire
+  OPTION_CHOICES 42; *Digital decoders* has the host side; the offline test
+  prints the final lists) / trunked systems, for trunk following
+  (2026-11-20; `Info::trunking`, `--info` "trunking", `list_json`
+  "trunking"): trunk_system (`kp::TrunkSystem` key / name / site / control,
+  wire TRUNK_SYSTEM 43), trunk_channel / control_channel / grant_end
+  (`kp::TrunkChannel` name / number / freq_hz = downlink / slot /
+  uplink_hz, wire 44 / 45 / 47: name, number, freq_hz, slot, uplink_hz),
+  grant (`kp::Grant`, wire GRANT 46: E fixed fields - 12: name .. bw_hz,
+  uplink_hz - then option pairs, the PLOT_EX pattern), call (`kp::Call`
+  ACTIVE / ENDED / RELEASED on a traffic channel, wire CALL 48); limits
+  `kp::wire::TRUNK_*`, enforced by the SDK and again by `Engine::on_trunk`
+  (digital_decoder.cpp), which hands them, the lead plugin's only, as
+  `trunk::PluginEvent` (`include/digital/trunk_event.hpp`) to
+  `DigitalDecoder::set_trunk_handler` -> `trunk::on_plugin_event`
+  (`trunk_follow.cpp`, wired in `DecimatorManager::ensureDigital`), plus a
+  RESET of its own after a VFO's reports went stale (`reset_all`,
+  `stop_all`, a plugin restarted / rebuilt / crashed, Auto detect's lead
+  changed; only after at least one report). `reset_all` sends each plugin a
+  SYNC after its RESET and drops its trunk reports until the SYNC_DONE
+  (`Runner::trunk_fence`): without it, grants still in the pipe from before
+  the retune arrived after the RESET (seen in the offline test: ~1.5 s of
+  them). The offline test prints
+  `(system)` / `(channel)` / `(control)` / `(grant)` / `(grant end)` /
+  `(call)` lines (a line equal to the last one printed for the same
+  system / channel / grant / call - an unchanged state - is quiet; every
+  change prints, a change back too) and `trunk ...` summary lines;
+  `tools/digi_test.cpp` prints what the engine delivers (`[trunk] ...`,
+  `--retune S:HZ`, `--stop S`); `sdk/tools/wide_scene.py` places
+  narrowband files anywhere in the 2.4 MHz for wide playback entries
+  (`plugins/SDK.md` *Trunked systems*); `kp::Option` key/label/default/choices "v=Label|..."/help/hidden
+  - hidden: no control in the panel, set by a table row click; dab's Programme),
   helpers `plugins/sdk/kraken_dsp.hpp`, the shared library `plugins/lib/`,
   guide `plugins/SDK.md` (written for LLMs too)
 - `plugins/Makefile` builds `lib/build/libkrakendig.a`, then links each
@@ -38,7 +71,9 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   built from its files + the MIT SDK + pffft only, no `lib/` (see
   docs/dev/licensing.md; ism, flarm)
 - `decoder --info` (JSON incl. `options` and `options_tsv` - the
-  tab-separated copy kraken_doa's flat JSON reader parses; read by
+  tab-separated copy kraken_doa's flat JSON reader parses: key, label,
+  default, choices, help, and a sixth field "1" only for a hidden option,
+  which a reader from before drops; read by
   `PluginRegistry::scan()` at startup, on `PLUGINS_RESCAN` (worker thread,
   `scan_async`) and after builds; `generation()` bumps when the list
   changes), `--serve` (live), `--file REC [--offset HZ] [--opt k=v]
@@ -51,6 +86,24 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   `freq_hz` / `bw_hz` channel or the plugin's band; > 0.25 s packets and
   same-channel overlaps dropped like TalkerDoa; the resampler's delay
   taken off) -> MUSIC, one source, kraken_doa's UCA (needs --rf)
+- Offline memory (2026-11-20): `--file` reads the recording as a stream
+  (`IqFile` / `McReader`: a 10 ms block read, converted, mixed, resampled
+  with the NCO / msresamp state carried on, handed on, dropped - liquid's
+  msresamp runs sample by sample, so the blocks give the samples of one
+  whole-buffer pass); `--audio` is written as it comes. Peak RSS 6.9 MB for
+  a 300 s one-antenna 2.4 MHz cu8 (was 1.4 GB per 60 s: the file + 8 bytes
+  per complex sample; the OOM killer fired when several ran on 5-20 GB
+  captures). `talker_bearings` already re-read its spans from the file
+  (fseeko, 64 k-sample chunks); array plugins read blocks (a WAV too now).
+  Still in memory: a pipe as `--file` (its raw bytes; one antenna of a
+  multichannel pipe as complex float - the length is printed before the
+  first block) and the result lists (spans, packets, events' dedup keys).
+  Byte-identical to the whole-file host on 86 old / new runs (every format,
+  `--offset`, `--uca`, `--audio`, `--plots`, `--verbose`, `--start` /
+  `--seconds`, pipes, the error paths, the trunk scenes, 60 s of a real
+  capture; only lora's / cells' own CPU-time figures differ, as between two
+  runs of one binary). `tools/digi_test` streams u8 / wav / cf32 the same
+  way (its `dis` input is still loaded whole; see its header)
 - Every antenna for `kp::Info::multichannel` plugins: `DigitalDecoder::push(..,
   mc, mc_m)` (the pipeline packs the block's channels as int16 x MC_SCALE
   only while `wants_multichannel()` and the block holds the coherent array:

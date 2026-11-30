@@ -129,7 +129,9 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   (the entry's, exactly - any width since the arbitrary VFO bandwidth, merged
   2026-10-22: the scanner used to snap it to the nearest of the 30 old sizes;
   Digital: widened to the narrowest efficient size holding the decoder's
-  `min_vfo_rate`, `efficient_bandwidth_at_least` - 24 kHz for Auto; `Cfg::bw`
+  `min_vfo_rate`, `efficient_bandwidth_at_least` - nothing for Auto since
+  2026-11, it works at any width, *digital-decoders.md* "Internal streams";
+  24 kHz before; `Cfg::bw`
   is Hz), SET_DECIMATOR_FREQ (offset from the slot's centre; independent
   `:tuner`), the VFO heard (pre-placing: muted). LISTEN: the entry measured
   on its slot; over squelch - 3 dB keeps it, not ready (calibration) counts
@@ -188,6 +190,13 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   removed through the manager with a `decimator_info` broadcast, NOT
   ADD_ / REMOVE_DECIMATOR: their decimator_added / _removed messages make
   every page reset its audio player (a gap in what the other VFOs play).
+  The trunk manager's voice tuners (`TRUNK_TUNERS`, trunk-following.md)
+  are given back to their own frequencies before `SFSCAN_START` runs and
+  the manager pauses while the scan runs: the scan and the manager never
+  hold a tuner at once. The trunk manager's control-channel search
+  (`TRUNK_SEARCH`) is a fourth scanner: it refuses to start while any of
+  the three runs, and `SFSCAN_START` / `SCANNER_START` /
+  `CONTINUOUS_SCANNER_START` are refused while it runs.
   A made VFO the user removes (`extra_vfo` -2) = that frequency done this
   pass (else it got a new VFO at once); one that couldn't be made (-3) =
   not done. Switching multi off while listening ends the made VFOs' locks.
@@ -235,7 +244,7 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   preventDefault'ed (no optimistic update - the list's broadcast redraws).
   `#sfs` panel above the categories: ▶ Scan (`sfsStart`, the selected VFO) /
   ■ Stop / ⏸ Hold / ⏭ Skip, "N ticked", ⚙ settings (squelch, delay, dwell,
-  longest stay, "VFOs: one per active frequency" - `#sfs-multi`, its row
+  longest stay, "VFO per signal" - `#sfs-multi`, its row
   hidden for a receiver without `multi` -, tick all / none), the status
   (`sfsRender`: a line per frequency listened to, 🔊 name · MHz · dB · time
   → its VFO ("a new VFO…" while being made) - `sfsLocks(st)` = `locks`, or

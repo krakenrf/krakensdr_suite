@@ -12,6 +12,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "config.hpp"
 #include "digital/dig_report.hpp"
 #include "utils/fs_compat.hpp"
 #include "utils/json_escape.hpp"
@@ -156,9 +157,12 @@ void PluginRegistry::scan() {
                     // "whole_band": the same lock, as cells / dtv builds from before the merge call it
                     if (json_find(js, "whole_band", v) && v == "true") pi.lock_vfo = true;
                     if (json_find(js, "multichannel", v)) pi.multichannel = v == "true";
+                    if (json_find(js, "video", v)) pi.video = v == "true";
                     if (json_find(js, "tunes", v)) pi.tunes = v == "true";
+                    if (json_find(js, "trunking", v)) pi.trunking = v == "true";
                     if (json_find(js, "squelch_hold_s", v)) pi.squelch_hold_s = std::clamp(atof(v.c_str()), 0.0, 10.0);
                     // options: one per line, tab-separated key/label/default/choices/help
+                    // [/hidden "1" - kp::Option::hidden; plugins from before have five]
                     if (json_find(js, "options_tsv", v)) {
                         std::stringstream ls(v);
                         std::string line;
@@ -167,11 +171,22 @@ void PluginRegistry::scan() {
                             std::stringstream fs(line);
                             std::string x;
                             while (std::getline(fs, x, '\t')) f.push_back(x);
+                            const bool hidden = f.size() > 5 && f[5] == "1";
                             f.resize(5);
                             bool ok = !f[0].empty() && f[0].size() <= 32;
                             for (char c : f[0])
                                 ok &= (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
-                            if (ok) pi.options.push_back({f[0], f[1], f[2], f[3], f[4]});
+                            if (ok) pi.options.push_back({f[0], f[1], f[2], f[3], f[4], hidden});
+                        }
+                    }
+                    // kp::Info::lock_vfo_opt "key=value": taken only for one of its own
+                    // options (else ignored - the VFO is never locked by it)
+                    if (json_find(js, "lock_vfo_opt", v)) {
+                        const size_t eq = v.find('=');
+                        const std::string k = eq == std::string::npos ? "" : v.substr(0, eq);
+                        if (std::any_of(pi.options.begin(), pi.options.end(), [&](const PluginOption& o) { return o.key == k; })) {
+                            pi.lock_opt_key = k;
+                            pi.lock_opt_val = v.substr(eq + 1);
                         }
                     }
                     // 0 = the VFO's own rate (kp::Info::sample_rate)
@@ -196,6 +211,33 @@ void PluginRegistry::scan() {
     if (key(found) != key(plugins_)) generation_++;
     plugins_ = std::move(found);
     scanned_ = true;
+}
+
+bool holds_vfo(const PluginInfo& pi, const std::map<std::string, std::string>* opts) {
+    if (pi.fixed_freq_hz > 0 || pi.lock_vfo) return true;
+    if (pi.lock_opt_key.empty()) return false;
+    std::string v;
+    for (const auto& o : pi.options)
+        if (o.key == pi.lock_opt_key) v = o.def;
+    if (opts) {
+        // (DIGITAL_OPT with "" erases the key: the default again)
+        const auto it = opts->find(pi.id + "." + pi.lock_opt_key);
+        if (it != opts->end()) v = it->second;
+    }
+    return v == pi.lock_opt_val;
+}
+
+bool decoder_holds_vfo(const std::string& mode, const std::map<std::string, std::string>* opts, PluginInfo* out) {
+    if (mode.rfind("PLUGIN:", 0) != 0) return false;
+    PluginInfo pi;
+    if (!PluginRegistry::instance().get(mode.substr(7), &pi) || !holds_vfo(pi, opts)) return false;
+    if (out) *out = std::move(pi);
+    return true;
+}
+
+double lock_bandwidth_hz(const PluginInfo& pi) {
+    if (pi.fixed_freq_hz > 0 || pi.lock_vfo) return pi.min_vfo_rate;
+    return VFO_BW_MAX_HZ;   // the tuner's whole band
 }
 
 bool PluginRegistry::get(const std::string& id, PluginInfo* out) const {
@@ -255,15 +297,20 @@ std::string PluginRegistry::list_json() const {
           << "\",\"author\":\"" << json_escape(p.author) << "\",\"sample_rate\":" << p.sample_rate
           << ",\"min_vfo_rate\":" << p.min_vfo_rate << ",\"auto\":" << (p.auto_detect ? "true" : "false")
           << ",\"map\":" << (p.map ? "true" : "false") << ",\"manual_only\":" << (p.manual_only ? "true" : "false")
-          << ",\"fixed_freq_hz\":" << static_cast<long long>(p.fixed_freq_hz) << ",\"lock_vfo\":" << (p.lock_vfo ? "true" : "false")
-          << ",\"voice\":" << (p.voice ? "true" : "false")
+          << ",\"fixed_freq_hz\":" << static_cast<long long>(p.fixed_freq_hz) << ",\"lock_vfo\":" << (p.lock_vfo ? "true" : "false");
+        // (only when set: the other plugins' entries as before; an older page ignores it)
+        if (!p.lock_opt_key.empty()) o << ",\"lock_vfo_opt\":\"" << json_escape(p.lock_opt_key + "=" + p.lock_opt_val) << "\"";
+        o << ",\"voice\":" << (p.voice ? "true" : "false")
           << ",\"messages\":" << (p.messages ? "true" : "false") << ",\"talkers\":" << (p.talkers ? "true" : "false")
-          << ",\"array\":" << (p.array ? "true" : "false") << ",\"tunes\":" << (p.tunes ? "true" : "false") << ",\"options\":[";
+          << ",\"array\":" << (p.array ? "true" : "false") << ",\"video\":" << (p.video ? "true" : "false")
+          << ",\"tunes\":" << (p.tunes ? "true" : "false") << ",\"trunking\":" << (p.trunking ? "true" : "false")
+          << ",\"options\":[";
         for (size_t k = 0; k < p.options.size(); k++) {
             const auto& op = p.options[k];
             o << (k ? "," : "") << "{\"key\":\"" << json_escape(op.key) << "\",\"label\":\"" << json_escape(op.label)
-              << "\",\"default\":\"" << json_escape(op.def) << "\",\"help\":\"" << json_escape(op.help)
-              << "\",\"choices\":[";
+              << "\",\"default\":\"" << json_escape(op.def) << "\",\"help\":\"" << json_escape(op.help) << "\""
+              << (op.hidden ? ",\"hidden\":true" : "")   // (only then: the others' JSON as before)
+              << ",\"choices\":[";
             // "v=Label|v=Label" -> [["v","Label"],...]
             std::stringstream cs(op.choices);
             std::string c;
@@ -287,13 +334,28 @@ std::string PluginRegistry::list_json() const {
 std::string codec_status_message() {
     const std::string tool = kproc::exe_path(PluginRegistry::dir() + "/lib/build/codecs");
     std::string out;
-    if (!is_exe(tool) || !run_and_capture({tool}, 5000, &out))
+    if (!is_exe(tool))
+        return std::string("{\"codecs\":{\"checked\":false,\"error\":\"codec check not built (") + BUILD_HINT + ")\"}}";
+    // the tool has the dab plugin's AAC loader compiled in (plugins/Makefile):
+    // when the AI assistant changed that folder it runs only sandboxed, like
+    // the plugin (ai_sandbox.hpp; a changed plugins/lib marks every plugin)
+    std::vector<std::string> argv{tool};
+    if (aisandbox::must_sandbox_dir(PluginRegistry::dir() + "/dab")) {
+        argv = aisandbox::wrap(argv);
+        if (argv.empty())
+            return std::string("{\"codecs\":{\"checked\":false,\"error\":\"") +
+                   json_escape(std::string("the codec check contains plugins/dab, which the AI assistant changed: it runs "
+                                           "only in a sandbox - ") + aisandbox::NO_SANDBOX_FIX) + "\"}}";
+    }
+    if (!run_and_capture(argv, 5000, &out))
         return std::string("{\"codecs\":{\"checked\":false,\"error\":\"codec check not built (") + BUILD_HINT + ")\"}}";
     std::ostringstream o;
     o << "{\"codecs\":{\"checked\":true";
-    for (const char* k : {"imbe", "ambe", "acelp"}) {
+    // aac (DAB+, the dab plugin's AAC library loader): only when the tool
+    // reports it - it is built in only with the plugin folder there
+    for (const char* k : {"imbe", "ambe", "acelp", "aac"}) {
         std::string ok, st;
-        json_find(out, std::string(k) + "_ok", ok);
+        if (!json_find(out, std::string(k) + "_ok", ok) && std::string(k) == "aac") continue;
         json_find(out, k, st);
         o << ",\"" << k << "_ok\":" << (ok == "true" ? "true" : "false") << ",\"" << k << "\":\"" << json_escape(st) << "\"";
     }

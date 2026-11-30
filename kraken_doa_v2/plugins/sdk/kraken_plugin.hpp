@@ -39,6 +39,12 @@
 // receiver's array settings and shows it as a talker of its own on the 🗺
 // Map's 📡 DF panel. Host::plot() shows a line plot (e.g. the impulse
 // response) in the decoder's tab.
+//
+// TRUNKED systems (Info::trunking): a plugin that reads a control channel
+// reports the system, its channels and every grant it hears (Host::
+// trunk_system, trunk_channel, control_channel, grant, grant_end), and on a
+// traffic channel the call it carries (Host::call); kraken_doa then follows
+// the calls with voice VFOs of their own (see TrunkChannel below).
 // See plugins/SDK.md for the full guide and kraken_dsp.hpp for DSP helpers.
 
 #include <cmath>
@@ -47,6 +53,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace kp {
@@ -55,13 +62,19 @@ using cf = std::complex<float>;
 
 // A setting the panel shows for this decoder (sent with Decoder::option()).
 // choices "" = free text, else "value=Label|value=Label|..." (a list).
-// The value "" means "default" (the user cleared it).
+// The value "" means "default" (the user cleared it). A list only known at
+// run time (the services of a DAB ensemble) comes from
+// Host::option_choices instead. hidden: the panel draws no control for it -
+// it is set by clicking a table row whose key is one of its run-time choices
+// (dab: a programme's row), a saved setting or DIGITAL_OPT; kraken_doa from
+// before it shows the control as usual.
 struct Option {
     const char* key = "";           // [a-z0-9_], <= 32 chars
     const char* label = "";
     const char* def = "";           // default value
     const char* choices = "";
     const char* help = "";
+    bool hidden = false;            // (last: existing {key, label, def, choices, help} still compile)
 };
 
 // A position for the web UI's map (Host::map_point). Sending the same id again
@@ -170,10 +183,23 @@ struct Spatial {
 // array plugins): x0 + i dx against y[i]. Markers can name a talker / spatial
 // id: clicking one shows that talker alone on the map. The latest plot
 // replaces the previous one; send at most a few per second.
+//
+// Several plots, beside the video, a click that sets an option: give the plot
+// an id (each id is its own plot; the latest with that id replaces it), place
+// it beside the video display (Info::video plugins) and name the option a
+// click sets - the page then shows the value under the pointer and a click
+// sends it through the decoder-option path (saved per VFO, every browser
+// sees it), as if typed into the option's field. Such a plot goes on the wire
+// as PLOT_EX; a kraken_doa older than these fields ignores it (it shows
+// nothing), while a plot without them is sent as before (PLOT).
 struct PlotMarker {
     double x = 0;
     std::string label;              // short, e.g. "#2"
     std::string talker;             // a Talker / Spatial id ("" = none)
+};
+enum PlotPlace : int {
+    PLOT_TAB = 0,                   // the decoder tab's row of plots (the default)
+    PLOT_BESIDE_VIDEO = 1,          // right of the video display, one column per VFO
 };
 struct Plot {
     std::string title;              // "Channel impulse response"
@@ -183,6 +209,43 @@ struct Plot {
     double y_min = NAN, y_max = NAN;   // NAN = from the data
     double threshold = NAN;         // a dashed horizontal line (NAN = none)
     std::vector<PlotMarker> markers;
+    // --- PLOT_EX (any of these set; older hosts ignore such a plot) ---
+    std::string id;                 // [A-Za-z0-9_.-], <= 32 chars; "" = the plugin's one plot. Shown in id order
+    int place = PLOT_TAB;           // PlotPlace
+    std::string click_option;       // a click sets this option (an Info::options key) to the x clicked
+    std::string click_also;         // "key=value": a click also sets this option, when it isn't so already
+                                    // (e.g. "mode=manual", so the clicked value takes effect)
+    double click_snap = 0;          // > 0: the value snaps to the curve's highest point within +- this many
+                                    // x units of the pointer (the page widens it to a few screen pixels)
+    double click_step = 0;          // > 0: the value is rounded to a multiple of this (1 = whole numbers)
+};
+
+// A reconstructed picture for the decoder's tab (Host::video_frame): a
+// width x height raster of pixels, drawn on a <canvas> in the panel and
+// replaced by the next one. For decoders that rebuild an image from the
+// signal - analog TV (PAL/NTSC luma) and screen-leakage reconstruction
+// (TEMPEST). Send a few per second at most. The pixel buffer is row-major,
+// top-left first; format picks the bytes per pixel. Keep width*height*bpp
+// under kp::wire::MAX_PAYLOAD (1 MB) - downscale a bigger raster first (a
+// GRAY8 frame may be up to ~1000x1000, an RGB24 one ~590x590); a frame over
+// the limit is dropped, not truncated. Set Info::video so the panel shows
+// the display.
+struct VideoFrame {
+    int width = 0;
+    int height = 0;
+    // 0 = GRAY8 (1 byte/pixel, 0 black .. 255 white),
+    // 1 = RGB24 (3 bytes/pixel: R, G, B)
+    int format = 0;
+    const uint8_t* pixels = nullptr;   // width*height*bpp bytes, row-major
+    std::string label;                 // caption overlaid on the frame, e.g. "1024x768 @ 60 Hz" ("" = none)
+    // Encoding hints (the host compresses to JPEG before the wire; see the
+    // VIDEO wire note). quality: JPEG quality 1..100 for a lossy encode, -1 =
+    // host default (~60). lossless: encode this frame at max quality (JPEG has
+    // no true lossless mode) - for a frozen / heavily averaged still. Both are
+    // ignored when the host can't compress (it then sends raw pixels). You
+    // always pass raw pixels here regardless.
+    int quality = -1;
+    bool lossless = false;
 };
 
 // Array plugins: one block of every antenna's samples (process_array)
@@ -208,9 +271,16 @@ struct Info {
     // complex input rate process() gets (Hz). 0 = the VFO's own rate, whatever
     // the user set (no resampling - a decoder of carriers / pulses anywhere in
     // a narrow or a 2.4 MHz VFO: wildlife): Host::sample_rate() says which; a
-    // change of the VFO's bandwidth restarts the plugin at the new rate
+    // change of the VFO's bandwidth restarts the plugin at the new rate (in
+    // Auto detect on a narrower VFO: the rate of the stream it runs on, below)
     double sample_rate = 48000;
-    double min_vfo_rate = 12500;    // VFO bandwidth the signal needs (Hz) - the UI warns below it
+    // VFO bandwidth the signal needs (Hz). A plugin set on a VFO by hand: the
+    // panel warns below it and offers to widen the VFO. In Auto detect on a
+    // narrower VFO the host decodes the VFO's centre at the narrowest
+    // efficient width >= this for the plugin (an internal stream - what it
+    // would get from a VFO that wide); an older host left it out of Auto
+    // detect below half of it
+    double min_vfo_rate = 12500;
     const char* author = "";
     // Deprecated and ignored: which decoders run in the Digital Decoder's
     // "Auto detect" is the user's choice (the Auto detect ticks in the
@@ -233,6 +303,13 @@ struct Info {
     // can't be dragged or resized; you move it by tuning the receiver (a
     // decoder of the whole band: ism, cells, dtv)
     bool lock_vfo = false;
+    // "key=value" of one of your own options (e.g. "mode=all"): the same lock
+    // as lock_vfo, but only while that option has that value on the VFO -
+    // the tuner's whole 2.4 MHz on its centre (whatever min_vfo_rate says),
+    // drawn as a line, the tuner left alone; with any other value the VFO is
+    // an ordinary one (inmarsat_aero: "All channels in the spectrum"). "" =
+    // none. A host from before it ignores it (the VFO is never locked)
+    const char* lock_vfo_opt = "";
     // true: takes every antenna of a coherent array (Decoder::process_multi)
     // when kraken_doa has them - coherent mode with DoA on; otherwise (an
     // independent / wideband tuner, DoA off, an offline test of one channel)
@@ -246,6 +323,9 @@ struct Info {
     bool array = false;
     double array_burst_s = 0.25;
     double array_period_s = 1.0;
+    // true: rebuilds a picture and sends it with Host::video_frame - the panel
+    // shows a video display canvas (analog TV, screen-leakage reconstruction)
+    bool video = false;
     // May ask the host to retune (Host::tune) - e.g. to search for a carrier
     // the VFO doesn't see yet. kraken_doa honours tune() only from plugins
     // that declare it
@@ -257,6 +337,117 @@ struct Info {
     // shorter, so the squelch closes soon after the signal ends instead of
     // passing 1.5 s of noise after every transmission
     double squelch_hold_s = 0;
+    // Reports a TRUNKED system (Host::trunk_system / grant / call, below):
+    // kraken_doa can follow its calls - a temporary voice VFO with the right
+    // decoder on each granted channel for the length of the call. Shown in
+    // the plugin list; set it when the plugin sends grants or calls
+    bool trunking = false;
+};
+
+// --- Trunked systems ------------------------------------------------------
+// A trunked radio system hands out traffic channels call by call on a
+// control channel. A plugin that reads one reports what it hears there in a
+// structured form (Host::trunk_system, trunk_channel, control_channel,
+// grant, grant_end) and, running on a traffic channel, what that channel
+// carries (Host::call); kraken_doa's trunk following then puts a voice VFO
+// on each granted channel inside the receiver's 2.4 MHz for the length of
+// the call. Every text below is cut to its limit (bytes, at a character
+// boundary) and loses its control characters, on both ends of the pipe.
+
+// A channel of a trunked system, as its signalling names it
+struct TrunkChannel {
+    // The channel as the system numbers it ("1-0412", "LCN 5", "412") - the
+    // SAME text every time for the same physical channel: kraken_doa keys
+    // the channel on it (and looks its frequency up in the user's channel
+    // table by it). Always fill it; <= 32 bytes. A message whose channel has
+    // no name is dropped
+    std::string name;
+    // The channel number alone when the system has one (for a "base + n x
+    // step" plan the user enters), -1 = none
+    long long number = -1;
+    // The DOWNLINK frequency (Hz): what a receiver near the site hears - the
+    // repeater's / base station's output. Give it whenever the signalling or
+    // a standard band plan determines it (P25 identifier updates, TETRA
+    // carrier numbers, DMR absolute parameters); NAN = the signalling doesn't
+    // say and the plugin has no plan for it (the user's channel table then
+    // decides). Never a guess. Resolution 1 Hz; <= 0 or > 6 GHz = NAN
+    double freq_hz = NAN;
+    // The channel's UPLINK frequency (Hz): what the radios transmit on - the
+    // repeater's input. A DF receiver gets the site's bearing on the
+    // downlink and the radio's own bearing here. Give it only when the
+    // signalling or a standard plan gives it (P25 IDEN tx offset, TETRA
+    // duplex spacing, DMR absolute parameters); NAN = not known, or the same
+    // frequency (simplex, direct mode). freq_hz stays the downlink
+    double uplink_hz = NAN;
+    // TDMA timeslot on that frequency, 0-based (DMR timeslot 1 = 0, TETRA
+    // timeslot 1 = 0, P25 Phase 2 slot 0 / 1), -1 = the whole channel (FDMA).
+    // Outside -1..15 = -1
+    int slot = -1;
+};
+
+// The system the plugin hears (Host::trunk_system). Send it when it becomes
+// known or changes, and again now and then (every few seconds is fine - the
+// host keeps the latest)
+struct TrunkSystem {
+    // The NETWORK's identity (not the site's), stable over restarts and the
+    // same on every site of the network: [A-Za-z0-9._-], <= 48 bytes (other
+    // characters become '_'), e.g. "BEE00.14C" (P25 WACN.system), "228-8889"
+    // (TETRA MCC-MNC). "" = not known yet. kraken_doa prefixes your plugin id
+    // and keeps under it what the user knows about the system (channel
+    // frequencies, talkgroup names), so never put anything in it that
+    // changes from site to site or from day to day
+    std::string key;
+    std::string name;        // how to show it ("P25 BEE00.14C"), <= 64 bytes
+    std::string site;        // this site within it ("RFSS 5 site 9"), <= 64 bytes, "" = none
+    bool control = false;    // this VFO is on a CONTROL channel (grants come from here)
+};
+
+// A channel assignment (Host::grant), as heard on the control channel - or
+// on a traffic channel that carries them (late-entry / grant-update
+// messages on a TDMA traffic channel)
+struct Grant {
+    TrunkChannel channel;    // where the call goes (name always; freq_hz when known)
+    // Who is called: the talkgroup, or the called unit, as the system
+    // writes it (decimal, or "32-1201"); <= 32 bytes
+    std::string target;
+    bool group = true;       // target is a talkgroup (false: one unit - a private call)
+    std::string source;      // the calling unit, <= 32 bytes, "" = not in the message
+    bool encrypted = false;  // the grant says the call is encrypted
+    bool emergency = false;
+    bool data = false;       // a data channel grant (the host does not follow these)
+    // the repeat of a call in progress (grant update, late entry) rather
+    // than its start - repeats are expected, see Host::grant
+    bool update = false;
+    // The plugin that decodes the traffic channel ("" = this one); a plugin
+    // id ([a-z0-9_-], <= 32 bytes)
+    std::string decoder;
+    // How the traffic channel is heard: "" = the decoder's own voice (Demod
+    // Digital); "nfm" = analogue FM speech (MPT1327). [a-z0-9_], <= 16 bytes
+    std::string demod;
+    // The traffic channel's width (Hz), 0 = the decoder's min_vfo_rate
+    double bw_hz = 0;
+    // Options for the traffic channel's decoder, by ITS Info::options keys:
+    // the timeslot, the colour code / NAC / scrambling identity it needs
+    // before it has heard them itself. Keys [a-z0-9_]{1,32} (not the host's
+    // own wire::HOST_OPTIONS), values <= 100 bytes of wire::clean_text (valid
+    // UTF-8 without control characters), at most 16 (others are dropped)
+    std::vector<std::pair<std::string, std::string>> options;
+};
+
+// What a TRAFFIC channel carries right now, from its own signalling
+// (Host::call) - the plugin running on a channel kraken_doa put there
+struct Call {
+    enum State : int { ENDED = 0, ACTIVE = 1, RELEASED = 2 };
+    // ACTIVE: a transmission is on; ENDED: this transmission is over (the
+    // terminator, or frames stopped), the channel may stay assigned (hang
+    // time); RELEASED: the system cleared the channel (clear-down, call
+    // termination / release)
+    int state = ACTIVE;
+    std::string target;      // as Grant::target; "" = not known (yet)
+    bool group = true;       // as Grant::group
+    std::string source;      // the transmitting unit, "" = not known (yet)
+    int slot = -1;           // the TDMA slot of this call (TrunkChannel::slot), -1 = the whole channel
+    bool encrypted = false, emergency = false;
 };
 
 class Host {
@@ -292,7 +483,9 @@ public:
     // Measured carrier offset (Hz, + = signal above the VFO centre). The host
     // slowly steers its frequency correction from it. Optional.
     virtual void freq_error(float hz) = 0;
-    virtual bool verbose() const = 0;        // sidebar "verbose" option
+    // also report the messages a control channel repeats constantly: the
+    // decoder tab's "Show all messages", or its Logging at "Log All"
+    virtual bool verbose() const = 0;
     virtual bool voice_wanted() const = 0;   // someone is listening
     // Seconds of input processed so far (sample clock - deterministic in
     // offline tests, unlike the wall clock)
@@ -311,8 +504,8 @@ public:
     // station) and puts the incident on the 🗺 Map. from = who sent / was
     // paged ("RIC 1234567"). Set Info::messages.
     virtual void message(const std::string& from, const std::string& text) { (void)from; (void)text; }
-    // A raw frame for the decoder data log (sidebar → Decoder Logging, "Raw
-    // frames"): one line of text - e.g. a Mode S message in hex, an APRS
+    // A raw frame for the decoder data log (the VFO's Logging set to "Log
+    // All", logging to disk allowed): one line of text - e.g. a Mode S message in hex, an APRS
     // packet in TNC2 format. Only while raw_wanted() (it costs CPU / disk).
     virtual bool raw_wanted() const { return false; }
     virtual void raw(const std::string& data) { (void)data; }
@@ -355,8 +548,9 @@ public:
     // decoder name the channel it receives (a DME channel from its reply
     // frequency) or find the channels inside a wide VFO.
     virtual double rf_hz() const { return NAN; }
-    // true: the input is mirrored (the decoder's "invert" option) - a signal
-    // at +f Hz in process()'s input is on rf_hz() - f
+    // Always false: the input is never mirrored (a signal at +f Hz in
+    // process()'s input is on rf_hz() + f). It was the decoders' "invert"
+    // option, removed 2026-11-19; kept so plugin sources that call it build
     virtual bool rf_inverted() const { return false; }
     // Array plugins: a transmitter's spatial covariance (see Spatial)
     virtual void spatial(const Spatial& s) { (void)s; }
@@ -365,8 +559,38 @@ public:
     // 📡 DF panel's entry - instead of 2 minutes after its last report.
     // id "" = every spatial talker of this plugin
     virtual void spatial_remove(const std::string& id) { (void)id; }
-    // A line plot for the decoder's tab (see Plot)
+    // A line plot for the decoder's tab, or beside the video display (see Plot)
     virtual void plot(const Plot& p) { (void)p; }
+    // A reconstructed picture for the decoder's tab (see VideoFrame): the
+    // latest frame is drawn on a canvas and replaces the previous one. Set
+    // Info::video. The default (an older host) drops it.
+    virtual void video_frame(const VideoFrame& f) { (void)f; }
+    // Someone is watching the picture (a browser shows the video display):
+    // while false, video_frame() drops frames at once, so a decoder can skip
+    // the render / scaling that only feeds it (keep reconstructing, so the
+    // picture is ready when a viewer opens the panel). true on a host that
+    // doesn't say (older hosts, offline tests).
+    virtual bool video_wanted() const { return true; }
+    // The choices of one of Info::options, known only at run time (the
+    // services a DAB ensemble carries): the panel shows the option as a list
+    // of these (value, label) pairs instead of its declared choices / text
+    // field; a pick arrives through Decoder::option() as usual. Replaces the
+    // previous list; {} = none (back to the declaration). Pairs, not the
+    // "value=Label|..." text: a label from the air can't add entries. At
+    // most 100 choices, value <= 100 bytes without control characters
+    // (others are dropped), label <= 80 bytes (longer is cut; "" = the
+    // value), 32 KB for all of a decoder's lists. The setting stays free
+    // text: one that is none of the values gets an entry of its own in the
+    // panel - better, list it yourself saying what it selects. Values should
+    // stay valid (an ID, not a position). Send it when the list changes, not
+    // on every update. The host
+    // forgets it when the plugin restarts and on reset() (a retune) - send
+    // it again then. An older host ignores it (the text field / declared
+    // list stays).
+    virtual void option_choices(const std::string& key, const std::vector<std::pair<std::string, std::string>>& choices) {
+        (void)key;
+        (void)choices;
+    }
     // Ask the host to retune so that rf_hz is at 0 Hz of the input (Info::tunes
     // plugins only): in coherent mode the receiver retunes - every VFO on it
     // moves along -, in independent mode the VFO's own tuner. Fire and
@@ -376,6 +600,37 @@ public:
     // Each retune makes heimdall recalibrate for a few seconds - search a
     // band step by step, not continuously.
     virtual bool tune(double rf_hz) { (void)rf_hz; return false; }
+    // --- Trunked systems (see TrunkChannel ...; set Info::trunking) ---
+    // An older host ignores all six (the defaults do nothing): keep the
+    // events / facts you show anyway - these are for the host's trunk
+    // following, not a replacement of the panel's text.
+    // The system this VFO hears: its network identity, the site, whether
+    // this is a control channel
+    virtual void trunk_system(const TrunkSystem& s) { (void)s; }
+    // The system announced where a channel is (a band-plan entry, a channel
+    // list): the host keeps it in the system's channel table
+    virtual void trunk_channel(const TrunkChannel& c) { (void)c; }
+    // The system's control channel is (now) HERE - a rest channel that
+    // moved, an announced control channel change: the host moves this VFO
+    // there when it can (inside the receiver's 2.4 MHz)
+    virtual void control_channel(const TrunkChannel& c) { (void)c; }
+    // A channel grant: once per grant message HEARD - repeats (grant
+    // updates, a grant sent twice) are fine and expected: the host
+    // de-duplicates them and takes them as the call's keep-alive. Fill
+    // channel.name always, channel.freq_hz whenever the signalling or a
+    // standard plan determines it (else NAN - the user's channel table
+    // decides), the traffic decoder's options it needs to start
+    virtual void grant(const Grant& g) { (void)g; }
+    // The system took the channel back, as heard on the control channel (a
+    // channel release / deassignment); same name as in the grant
+    virtual void grant_end(const TrunkChannel& c) { (void)c; }
+    // On a TRAFFIC channel: what it carries - when a call starts, when its
+    // target / source / encryption become known or change, and when it ends
+    // (Call::ENDED: the transmission is over; Call::RELEASED: the system
+    // cleared the channel). Repeats are fine (once per superframe is plenty).
+    // talker() / valid() stay as they are (the DoA per radio, the Digital
+    // squelch): call() doesn't replace them
+    virtual void call(const Call& c) { (void)c; }
     // Debug output (stderr; shown in the plugin's log tail). Do NOT print to
     // stdout: in live mode it carries the binary protocol (the host redirects
     // printf/std::cout to stderr anyway).
@@ -433,7 +688,7 @@ constexpr uint32_t RESET = 3;          // empty
 constexpr uint32_t VOICE_WANTED = 4;   // 1 byte, 0/1
 constexpr uint32_t SYNC = 5;           // uint32 id: answered with SYNC_DONE once everything before it is processed
 constexpr uint32_t STATION = 6;        // "lat,lon" (degrees) of the receiver, "" = unknown
-constexpr uint32_t RF = 7;             // "rf_hz[,1]": RF at the input's 0 Hz (",1" = mirrored), "" = unknown
+constexpr uint32_t RF = 7;             // "rf_hz": RF at the input's 0 Hz, "" = unknown (an older host may add ",0" / ",1")
 // uint32 m (2..8 antennas), then n x m complex int16 (I, Q) - sample by
 // sample, antenna 0 first; value = int16 / MC_SCALE (Info::multichannel)
 constexpr uint32_t SAMPLES_MC = 8;
@@ -483,5 +738,112 @@ constexpr uint32_t PLOT = 36;
 constexpr uint32_t TUNE = 37;          // rf_hz (decimal text): Host::tune
 constexpr uint32_t TABLE_DETAIL = 38;  // key '\0' label '\0' value '\0' label '\0' value ...
 constexpr uint32_t SPATIAL_REMOVE = 39;  // id ("" = all of this plugin's): Host::spatial_remove
-// (raw_wanted() is the OPTION "log_raw=0|1" kraken_doa sends)
+// A reconstructed picture (Host::video_frame). Payload, little-endian:
+// uint16 width, uint16 height, uint8 format (0 GRAY8, 1 RGB24), uint8 encoding
+// (0 = raw pixels, 2 = JPEG bitstream), uint16 label_len, label_len bytes
+// (UTF-8, no NUL), then the image data: for encoding 0, width*height*bpp raw
+// pixel bytes row-major (bpp = 1 GRAY8 / 3 RGB24); for encoding 2, a JPEG
+// bitstream of the width x height frame (the browser decodes it natively;
+// GRAY8 is a native grayscale JPEG, format still says whether the source was
+// gray or colour). The host encodes to JPEG when it was built with
+// libjpeg-turbo (and the result is smaller), otherwise it sends raw; either
+// way the payload stays under MAX_PAYLOAD and a frame that still would not fit
+// is dropped, never truncated. width/height are the frame's own size (not
+// downscaled for the wire once compressed).
+constexpr uint32_t VIDEO = 40;
+// A plot with any of Plot's PLOT_EX fields (id, place, click_*): E (the count
+// of extension fields that follow, decimal text) '\0' id '\0' place '\0'
+// click_option '\0' click_also '\0' click_snap '\0' click_step, then '\0' and
+// the PLOT payload as above. A reader takes the extension fields it knows
+// and skips the rest of the E (later SDKs may add some); older kraken_doa
+// builds ignore the message.
+constexpr uint32_t PLOT_EX = 41;
+// key '\0' value '\0' label '\0' value '\0' label ... (only the key = no
+// choices): Host::option_choices. Hosts before it ignore the type (as every
+// unknown type)
+constexpr uint32_t OPTION_CHOICES = 42;
+// Host::option_choices limits (both ends enforce them)
+constexpr size_t CHOICES_MAX = 100, CHOICE_VALUE_MAX = 100, CHOICE_LABEL_MAX = 80;
+// Trunked systems (Host::trunk_system ... call). Text fields '\0'-separated,
+// numbers as decimal text ("" = unknown: NAN, -1), frequencies to 1 Hz
+// ("%.1f"). A channel (CH below) is: name '\0' number '\0' freq_hz '\0' slot
+// '\0' uplink_hz (a reader given four fields takes uplink_hz NAN). Every
+// reader ignores extra trailing fields. Older hosts ignore the types
+// key '\0' name '\0' site '\0' control (0/1)
+constexpr uint32_t TRUNK_SYSTEM = 43;
+constexpr uint32_t TRUNK_CHANNEL = 44;     // CH: Host::trunk_channel
+constexpr uint32_t CONTROL_CHANNEL = 45;   // CH: Host::control_channel
+// E (the count of fixed fields that follow, decimal text, < 100: a host
+// rejects a GRANT whose E has more than two digits) '\0' name '\0'
+// number '\0' freq_hz '\0' slot '\0' target '\0' group (0/1) '\0' source
+// '\0' flags (letters: e encrypted, m emergency, d data, u update) '\0'
+// decoder '\0' demod '\0' bw_hz '\0' uplink_hz, then option key '\0' value
+// '\0' key '\0' value ... A reader takes the fixed fields it knows (a
+// missing one = its default) and skips the rest of the E, so later SDKs
+// can add fixed fields (as PLOT_EX)
+constexpr uint32_t GRANT = 46;
+constexpr uint32_t GRANT_FIXED = 12;       // the fixed fields this SDK writes
+constexpr uint32_t GRANT_END = 47;         // CH: Host::grant_end
+// state (0 ENDED, 1 ACTIVE, 2 RELEASED) '\0' target '\0' group (0/1) '\0'
+// source '\0' slot '\0' flags (e encrypted, m emergency)
+constexpr uint32_t CALL = 48;
+// limits (both ends enforce them: the plugin side cuts / drops, kraken_doa
+// checks everything again): bytes, cut at a character boundary
+constexpr size_t TRUNK_KEY_MAX = 48;       // TrunkSystem::key ([A-Za-z0-9._-], others -> '_')
+constexpr size_t TRUNK_TEXT_MAX = 64;      // TrunkSystem::name / site
+constexpr size_t TRUNK_NAME_MAX = 32;      // TrunkChannel::name
+constexpr size_t TRUNK_ID_MAX = 32;        // Grant / Call target, source; Grant::decoder
+constexpr size_t TRUNK_DEMOD_MAX = 16;     // Grant::demod ([a-z0-9_])
+constexpr size_t TRUNK_OPTIONS_MAX = 16;   // Grant::options (key [a-z0-9_]{1,32})
+constexpr size_t TRUNK_OPTION_VALUE_MAX = 100;   // no control characters
+constexpr int TRUNK_SLOT_MAX = 15;         // slot -1..15
+constexpr double TRUNK_FREQ_MAX_HZ = 6e9;  // freq_hz / uplink_hz in (0, 6 GHz] as sent ("%.1f"), else NAN
+// (raw_wanted() is the OPTION "log_raw=0|1" kraken_doa sends; video_wanted()
+// the OPTION "video_wanted=0|1" it sends to Info::video plugins - 1 until then)
+
+// The OPTION keys the host sends itself (Host::verbose, raw_wanted,
+// video_wanted): never a plugin's own option - a Grant's options drop them
+// (both ends)
+inline constexpr const char* HOST_OPTIONS[] = {"verbose", "log_raw", "video_wanted"};
+inline bool host_option(const std::string& key) {
+    for (const char* k : HOST_OPTIONS)
+        if (key == k) return true;
+    return false;
+}
+
+// The text of the trunk messages as both ends keep it (the plugin side
+// before sending, kraken_doa again on receipt), so a name is the same bytes
+// everywhere: valid UTF-8 (malformed sequences, overlong forms, surrogates
+// and code points past U+10FFFF dropped), without C0 controls, DEL and C1
+// controls (U+0080..U+009F), cut to at most max bytes at a character boundary
+inline std::string clean_text(const std::string& in, size_t max) {
+    std::string s;
+    s.reserve(in.size() < max ? in.size() : max);
+    const auto* p = reinterpret_cast<const unsigned char*>(in.data());
+    const size_t n = in.size();
+    for (size_t i = 0; i < n;) {
+        const unsigned char c = p[i];
+        size_t len = 0;   // the sequence's length, 0 = drop this byte
+        if (c < 0x80) {
+            len = c >= 0x20 && c != 0x7F ? 1 : 0;
+        } else if (c >= 0xC2 && c <= 0xF4) {
+            len = c < 0xE0 ? 2 : c < 0xF0 ? 3 : 4;
+            // the second byte's range excludes overlongs, surrogates and > U+10FFFF
+            const unsigned char lo = c == 0xE0 ? 0xA0 : c == 0xF0 ? 0x90 : 0x80;
+            const unsigned char hi = c == 0xED ? 0x9F : c == 0xF4 ? 0x8F : 0xBF;
+            if (i + len > n || p[i + 1] < lo || p[i + 1] > hi) len = 0;
+            for (size_t k = 2; len && k < len; k++)
+                if ((p[i + k] & 0xC0) != 0x80) len = 0;
+            if (len == 2 && c == 0xC2 && p[i + 1] < 0xA0) len = 0;   // U+0080..U+009F (C1)
+        }
+        if (!len) {
+            i++;
+            continue;
+        }
+        if (s.size() + len > max) break;   // cut at this character's start
+        s.append(in, i, len);
+        i += len;
+    }
+    return s;
+}
 }  // namespace kp::wire

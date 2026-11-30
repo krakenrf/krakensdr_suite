@@ -43,6 +43,11 @@ extern std::atomic<int> active_num_elements;  // Synced from server (set via -n 
 // masked phase state.
 extern std::atomic<bool> server_kerberos_mode;
 extern std::atomic<bool> server_cal_stale;
+// heimdall found no KrakenSDR and runs whatever plain RTL-SDR dongles are
+// attached (one or more): phase-state flag bit 12 (0x1000), set on every
+// packet then. No coherent array - only independent mode (and wideband scan
+// with >= 2 tuners); OPERATING_MODE:coherent is refused while it is set
+extern std::atomic<bool> server_generic_rtlsdr;
 extern std::atomic<int> active_channel;
 
 // Per-channel frequency/gain state lives in ChannelManager (channel_manager.hpp)
@@ -64,16 +69,23 @@ extern std::atomic<int> ws_client_count;
 // (every tuner its own receiver, one spectrum per tuner). Outside coherent
 // DoA / beamforming are parked and each VFO decimates its own tuner
 // (DecimatorInstance::tuner_channel).
+// Sweep mode (sweep.hpp): the tuners hop through a range and only the sweep
+// engine consumes the samples - no VFO, audio, decoder, DoA or regular
+// spectrum; it counts as a multi-tuner mode, so everything coherent-only
+// stands down as in the other two.
 extern std::atomic<bool> wideband_mode_enabled;
 extern std::atomic<bool> independent_mode_enabled;
+extern std::atomic<bool> sweep_mode_enabled;
 inline bool multi_tuner_mode() {
     return wideband_mode_enabled.load(std::memory_order_relaxed) ||
-           independent_mode_enabled.load(std::memory_order_relaxed);
+           independent_mode_enabled.load(std::memory_order_relaxed) ||
+           sweep_mode_enabled.load(std::memory_order_relaxed);
 }
-// 0 coherent, 1 wideband, 2 independent
+// 0 coherent, 1 wideband, 2 independent, 3 sweep
 inline int operating_mode_index() {
     return wideband_mode_enabled.load(std::memory_order_relaxed) ? 1
-         : independent_mode_enabled.load(std::memory_order_relaxed) ? 2 : 0;
+         : independent_mode_enabled.load(std::memory_order_relaxed) ? 2
+         : sweep_mode_enabled.load(std::memory_order_relaxed) ? 3 : 0;
 }
 extern std::atomic<bool> doa_enabled_before_wideband;  // DoA state before leaving coherent mode
 // Independent mode: each tuner's requested frequency (Hz, 0 = none) and gain
@@ -84,6 +96,11 @@ extern std::atomic<float> indep_tuner_gain_db[8];
 extern std::atomic<bool> fm_enabled_before_scanner;     // Store FM state before discrete scanner
 extern std::atomic<uint32_t> fft_reset_generation;      // Generation counter for FFT reset (scanner retune)
 extern std::atomic<bool> fft_data_valid;                // False after reset until first valid FFT frame
+// per channel: the RF (Hz) of the latest frame averaged into fft_averaged,
+// and how many frames in a row were taken there (the trunk manager's search
+// waits in frames, not wall time - a loaded receiver averages late)
+extern std::array<std::atomic<uint64_t>, MAX_CHANNELS> fft_frame_hz;
+extern std::array<std::atomic<uint64_t>, MAX_CHANNELS> fft_frames_here;
 // heimdall is retuning (the latest packet header's retuning flag): its packets
 // are skipped, so the spectrum still shows the old frequency meanwhile
 extern std::atomic<bool> server_retuning;

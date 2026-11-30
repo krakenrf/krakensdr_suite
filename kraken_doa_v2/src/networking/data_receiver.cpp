@@ -3,10 +3,14 @@
 // ============================================
 
 #include "wb_board.hpp"
+#include "app_version.hpp"
+#include "antenna_bias.hpp"
+#include "station_info.hpp"
 #include "networking/data_receiver.hpp"
 #include "playback.hpp"
 #include "recorder.hpp"
 #include "ai_capture.hpp"
+#include "sweep.hpp"
 #include "utils/thread_pool.hpp"
 #include "utils/parse_num.hpp"
 #include "globals.hpp"
@@ -17,6 +21,8 @@
 #include "signal_processing/shared_decimator.hpp"
 #include "signal_processing/beamformer.hpp"
 #include "signal_processing/noise_floor.hpp"
+#include "signal_processing/bin_doa.hpp"
+#include "sigclass_service.hpp"
 #include "decimator_manager.hpp"
 #include "doa_logger.hpp"
 #include "voice2text.hpp"
@@ -27,6 +33,7 @@
 #include "utils/iq_converter.hpp"
 #include "channel_manager.hpp"
 #include "scanner_manager.hpp"
+#include "trunk_follow.hpp"
 #include "control_handler.hpp"
 #include "networking/websocket_server.hpp"
 #include "utils/endian_utils.hpp"
@@ -98,6 +105,83 @@ static inline bool doa_retune_hold_active() {
     return t != 0 && (steady_now_ms() - t) < RETUNE_DOA_MIN_HOLD_MS;
 }
 
+// Auto detect's internal streams (dig::StreamWant; docs/dev/digital-decoders.md
+// "Internal streams"): a VFO whose decoder in Auto detect runs plugins that
+// need more bandwidth than the VFO has gets, per width its decoder wants, a
+// SharedDecimator of that width at the VFO's offset - decimated in the VFO's
+// pass, handed to the decoder with the VFO's block. Not VFOs: no
+// DecimatorInstance, no MUSIC / squelch / list / settings. Owned by the
+// decimation thread alone (created, reconfigured, freed there); a set goes
+// as soon as its VFO no longer wants one (decoder off / fixed / VFO wide
+// enough / deleted)
+namespace {
+struct AutoStream {
+    int width = 0;
+    bool mc = false;                                  // every antenna (a multichannel plugin on it)
+    std::unique_ptr<SharedDecimator> dec;
+    double delay_s = 0;                               // its cascade's delay (groupDelaySeconds)
+    SharedDecimator::MultiChannelDecimated out;       // this block
+    size_t src = 0;                                   // the listened-to channel's index in out
+    vector<complex<int16_t>> mcbuf;                   // every antenna packed for the decoder
+};
+struct AutoStreamSet {
+    weak_ptr<DecimatorManager::DecimatorInstance> vfo;
+    const DecimatorManager::DecimatorInstance* key = nullptr;
+    uint32_t gen = 0;
+    bool have_gen = false;
+    vector<AutoStream> streams;
+    int vfo_bw = 0;
+    double vfo_delay_s = 0;                           // the VFO's own cascade's delay
+    bool seen = false;                                // in this block's pass
+};
+
+// The set's decimators follow the decoder's wanted widths (a width kept keeps
+// its filter state; only a change allocates)
+void sync_auto_streams(AutoStreamSet& set, const dig::DigitalDecoder& dd, int vfo_id) {
+    const uint32_t gen = dd.streams_gen();
+    if (set.have_gen && gen == set.gen) return;
+    set.gen = gen;
+    set.have_gen = true;
+    dig::StreamWant w[dig::DigitalDecoder::MAX_STREAMS];
+    const int n = dd.wanted_streams(w);
+    vector<AutoStream> next;
+    next.reserve(static_cast<size_t>(n));
+    std::string list;
+    for (int i = 0; i < n; i++) list += (i ? ", " : "") + std::to_string(w[i].width_hz) + (w[i].mc ? " Hz (every antenna)" : " Hz");
+    cout << "Auto detect: VFO " << vfo_id << " internal streams: " << (n ? list : "none") << endl;
+    for (int i = 0; i < n; i++) {
+        AutoStream s;
+        for (auto& o : set.streams)
+            if (o.dec && o.width == w[i].width_hz) s = std::move(o);
+        if (!s.dec) {
+            s.width = w[i].width_hz;
+            s.dec = make_unique<SharedDecimator>();
+            s.dec->initialize(MAX_CHANNELS);
+            s.dec->setBandwidthHz(s.width);
+            s.delay_s = SharedDecimator::groupDelaySeconds(s.width);
+        }
+        s.mc = w[i].mc;
+        next.push_back(std::move(s));
+    }
+    set.streams = std::move(next);   // the ones not wanted any more go here
+}
+}  // namespace
+
+
+// heimdall's calibration state for the pages: the scanner manager's phase
+// state / noise flag (system_status, the assistant) and {"cal_live":...} at
+// once on a change. The decimation thread calls it per packet; in sweep mode
+// (no packet reaches it) the data receiver does - the chip showed the last
+// state from before the sweep for the whole session
+static void note_calibration_state(uint32_t phase_state, uint32_t noise_source) {
+    scanner_manager.updatePhaseCalibrationStatus(phase_state, noise_source);
+    static std::atomic<uint32_t> last_cal{0xFFFFFFFFu};
+    const uint32_t cal = (phase_state << 1) | (noise_source ? 1u : 0u);
+    if (last_cal.exchange(cal) != cal)
+        WebSocketServer::broadcast_json_message(
+            "{\"cal_live\":{\"phase_state\":" + to_string(phase_state) +
+            ",\"noise_source\":" + (noise_source ? "true" : "false") + "}}");
+}
 
 void DataReceiver::data_receiver_thread() {
     // OPTIMIZATION: Register thread and get index for lock-free stats access
@@ -108,6 +192,9 @@ void DataReceiver::data_receiver_thread() {
 
     vector<uint8_t> buffer(4 * 1024 * 1024);
     size_t bytes_in_buffer = 0;
+    // bytes were lost before the next packet (a resync, a reconnect, a
+    // source switch): the Signal ID tap restarts its snapshot (sigclass_service.hpp)
+    bool stream_gap = true;
 
     // Upper bound for the per-channel sample count in a packet header
     constexpr size_t MAX_SAMPLES_PER_CHANNEL = 65536;
@@ -120,6 +207,18 @@ void DataReceiver::data_receiver_thread() {
     // decimators now exist and the server is reachable for tuner commands).
     // Not repeated on reconnect, so a transient drop won't stomp live state.
     bool settings_restored = false;
+    // The replay waits for the first packet header (at most REPLAY_WAIT_MS
+    // after the connect): the saved settings must meet heimdall's channel
+    // count and generic-RTL-SDR flag, not the pre-connect defaults - a
+    // KrakenSDR session's coherent mode / 5 tuners against one plain dongle
+    // sent commands heimdall could only refuse
+    bool replay_pending = false;
+    int64_t replay_deadline_ms = 0;
+    constexpr int64_t REPLAY_WAIT_MS = 3000;
+    auto start_replay = [&]() {
+        replay_pending = false;
+        if (loop) loop->defer([] { ControlHandler::apply_persisted_settings(); });
+    };
 
     cout << "Data receiver thread started with optimized scalar IQ conversion" << endl;
     cout << "Using compiler auto-vectorized simple scalar loop (8.5% faster than NEON)" << endl;
@@ -140,6 +239,9 @@ void DataReceiver::data_receiver_thread() {
         } else {
             raw_data_buffer.clear();
             cout << "Connected to Heimdall data port" << endl;
+            // sweep mode: the plan again (a restarted heimdall may hold another)
+            if (settings_restored && sweep_mode_enabled.load() && loop)
+                loop->defer([] { ControlHandler::send_sweep_plan(); });
         }
 
         if (!pb && !settings_restored) {
@@ -155,7 +257,8 @@ void DataReceiver::data_receiver_thread() {
             // left heimdall's discrete scan hopping: only this client drives
             // it, and its scanner starts stopped - make heimdall agree
             ControlHandler::send_control_command("{\"stop_scanner\":true}");
-            if (loop) loop->defer([] { ControlHandler::apply_persisted_settings(); });
+            replay_pending = true;   // on the first packet (start_replay)
+            replay_deadline_ms = steady_now_ms() + REPLAY_WAIT_MS;
             settings_restored = true;
         }
 
@@ -163,9 +266,15 @@ void DataReceiver::data_receiver_thread() {
         // over from the previous connection so old and new bytes never splice
         // into one structurally-valid-but-garbage packet.
         bytes_in_buffer = 0;
+        stream_gap = true;
 
         while (running) {
             if (playback::active() != pb) break;   // source switched
+            if (replay_pending && !pb && steady_now_ms() >= replay_deadline_ms) {
+                cerr << "No packet from heimdall " << REPLAY_WAIT_MS / 1000
+                     << " s after connecting - restoring the saved settings anyway" << endl;
+                start_replay();
+            }
             // a playback is a file, not a receiver: it never outruns the
             // pipeline. A machine too busy for 2.4 MHz x 5 antennas in real
             // time plays it slower instead - the full raw buffer dropped
@@ -205,6 +314,7 @@ void DataReceiver::data_receiver_thread() {
 
                 if (magic != TCP_MAGIC) {
                     offset++;
+                    stream_gap = true;
                     continue;
                 }
 
@@ -219,15 +329,16 @@ void DataReceiver::data_receiver_thread() {
                 // every downstream phase-state comparison keeps working.
                 server_kerberos_mode.store((phase_comp_state & 0x100u) != 0, std::memory_order_relaxed);
                 server_cal_stale.store((phase_comp_state & 0x200u) != 0, std::memory_order_relaxed);
-                // Bits 10 / 11: heimdall's operating mode (wideband scan /
-                // independent). Only acted on once this heimdall has shown it
-                // sends them (an older one never sets either bit)
-                {
-                    static bool mode_bits_seen = false;
-                    const int hmode = (phase_comp_state & 0x800u) ? 2 : (phase_comp_state & 0x400u) ? 1 : 0;
-                    if (hmode) mode_bits_seen = true;
-                    if (mode_bits_seen) ControlHandler::note_server_mode(hmode);
-                }
+                // Bits 10 / 11 / 13: heimdall's operating mode (wideband scan /
+                // independent / sweep - sweep comes with 0x800, so a client
+                // that doesn't know it sees independent tuners), acted on after
+                // the sanity gate below
+                const int hmode = (phase_comp_state & 0x2000u) ? 3 : (phase_comp_state & 0x800u) ? 2
+                                : (phase_comp_state & 0x400u) ? 1 : 0;
+                // Bit 12: generic RTL-SDRs, no KrakenSDR (no coherent mode).
+                // Stored after the sanity gate below (a false magic match
+                // must not flip it); bits above it are ignored
+                const bool generic_bit = (phase_comp_state & 0x1000u) != 0;
                 phase_comp_state &= 0xFFu;
                 uint32_t frequency_change_counter = EndianUtils::read_be32(buffer.data(), offset + 20);
                 uint32_t current_group_index = EndianUtils::read_be32(buffer.data(), offset + 24);
@@ -242,8 +353,36 @@ void DataReceiver::data_receiver_thread() {
                 if (channels == 0 || channels > MAX_CHANNELS ||
                     samples == 0 || samples > MAX_SAMPLES_PER_CHANNEL) {
                     offset++;
+                    stream_gap = true;
                     continue;
                 }
+
+                // Generic RTL-SDR mode changed (first packet of a generic
+                // heimdall, or a KrakenSDR heimdall after it; a debug playback
+                // is a coherent array - its packets never set the bit): the
+                // pages get the operating_mode message with the new value
+                if (server_generic_rtlsdr.exchange(generic_bit, std::memory_order_relaxed) != generic_bit) {
+                    if (generic_bit)
+                        cout << "heimdall runs generic RTL-SDRs (no KrakenSDR): coherent mode unavailable" << endl;
+                    else if (!pb)
+                        cout << "heimdall runs a KrakenSDR array: coherent mode available" << endl;
+                    if (loop) loop->defer([] { ControlHandler::on_generic_rtlsdr_changed(); });
+                }
+                // heimdall's mode: only acted on once this heimdall has shown
+                // it sends the bits (an older one never sets either). After
+                // the generic flag: in generic mode a client in coherent mode
+                // follows at once (note_server_mode)
+                {
+                    static bool mode_bits_seen = false;
+                    if (hmode) mode_bits_seen = true;
+                    // sweep mode asked for: heimdall's header shows it soon, or
+                    // heimdall doesn't know it (an older one: fall back)
+                    if (!pb) ControlHandler::note_sweep_header(hmode);
+                    if (mode_bits_seen) ControlHandler::note_server_mode(hmode);
+                }
+                // Sweep mode: the tuners hop ~20 times a second - none of the
+                // per-retune lines below
+                const bool sweeping = sweep_mode_enabled.load(std::memory_order_relaxed);
 
                 // Track phase calibration state changes for logging
                 static uint32_t last_phase_state = 0;
@@ -265,7 +404,7 @@ void DataReceiver::data_receiver_thread() {
 
                 if (was_retuning && !is_retuning) {
                     // Retuning just completed
-                    cout << "[RETUNING] *** RETUNING COMPLETE *** Data flow should resume now!" << endl;
+                    if (!sweeping) cout << "[RETUNING] *** RETUNING COMPLETE *** Data flow should resume now!" << endl;
 
                     // Hold DoA for the settling window that follows (see
                     // g_last_retune_complete_ms)
@@ -303,10 +442,11 @@ void DataReceiver::data_receiver_thread() {
                 // counter bump is always visible (the post-retune cooldown
                 // after it is held on heimdall's phase state).
                 if (!first_packet && frequency_change_counter != last_frequency_change_counter) {
-                    cout << "Server frequency change detected! Counter: " << last_frequency_change_counter
-                         << " → " << frequency_change_counter
-                         << ", Group: " << current_group_index
-                         << ", Retuning: " << (is_retuning ? "YES" : "NO") << endl;
+                    if (!sweeping)
+                        cout << "Server frequency change detected! Counter: " << last_frequency_change_counter
+                             << " → " << frequency_change_counter
+                             << ", Group: " << current_group_index
+                             << ", Retuning: " << (is_retuning ? "YES" : "NO") << endl;
                     g_last_retune_complete_ms.store(steady_now_ms(), std::memory_order_relaxed);
                     last_frequency_change_counter = frequency_change_counter;
                 } else if (first_packet) {
@@ -364,9 +504,10 @@ void DataReceiver::data_receiver_thread() {
                     if (last_ref_freq_hz != 0.0f && ref_freq_hz != 0.0f &&
                         std::abs(ref_freq_hz - last_ref_freq_hz) > 1.0f) {
                         g_last_retune_complete_ms.store(steady_now_ms(), std::memory_order_relaxed);
-                        cout << "[DoA] Reference frequency changed ("
-                             << last_ref_freq_hz / 1e6f << " -> " << ref_freq_hz / 1e6f
-                             << " MHz) - holding DoA until heimdall recalibrates" << endl;
+                        if (!sweeping)
+                            cout << "[DoA] Reference frequency changed ("
+                                 << last_ref_freq_hz / 1e6f << " -> " << ref_freq_hz / 1e6f
+                                 << " MHz) - holding DoA until heimdall recalibrates" << endl;
                     }
                     if (ref_freq_hz != 0.0f) last_ref_freq_hz = ref_freq_hz;
                 }
@@ -400,6 +541,62 @@ void DataReceiver::data_receiver_thread() {
                                      noise_source != 0, is_retuning, rf, rg);
                 }
 
+                // Signal ID (sigclass_service.hpp): one channel's bytes into
+                // the classifier's snapshot while a capture is armed (one
+                // atomic load per packet otherwise). Here every packet passes,
+                // heimdall's and a playback's, retuning and noise ones included (in
+                // sweep mode the worker is parked: never armed - sigclass_service.cpp)
+                if (sigsvc::armed())
+                    sigsvc::on_packet(buffer.data() + offset + header_size, channels, samples, ch_freq_hz.data(),
+                                      noise_source != 0, is_retuning, stream_gap);
+                stream_gap = false;
+
+                // Sync active_num_elements from the wire header BEFORE the
+                // gates below, so a runtime element-count change on the server
+                // applies from this very packet (MUSIC, beamformer and the UI
+                // all follow this atomic).
+                // One channel is a single generic RTL-SDR dongle (independent
+                // mode): the tuner count everything outside coherent follows
+                // (panes, TUNER_FREQ, the saved-frequency scan). MUSIC and the
+                // beamformer need >= 2 and stay off (packet_elements >= 2).
+                // Called after the retuning skip below, as before; in sweep
+                // mode for every packet (the sweep's plan follows the count)
+                auto sync_elements = [&]() {
+                    int elems = active_num_elements.load(std::memory_order_relaxed);
+                    if (static_cast<int>(channels) != elems && channels >= 1 && channels <= MAX_CHANNELS) {
+                        cout << "Active elements synced from server: " << elems << " → " << channels << endl;
+                        active_num_elements.store(channels, std::memory_order_release);
+                        elems = static_cast<int>(channels);
+                        // VFOs on a tuner that is gone move to tuner 0 (and the sweep's plan follows)
+                        if (loop) loop->defer([] { ControlHandler::clamp_vfo_tuners(); });
+                    }
+                    if (replay_pending && !pb) start_replay();   // the count + flags are heimdall's now
+                    return elems;
+                };
+
+                // Sweep mode: the sweep engine is the only consumer (sweep.hpp) -
+                // nothing is converted, decimated, FFT'd or demodulated here
+                if (sweeping && !pb) {
+                    for (uint32_t ch = 0; ch < channels && ch < MAX_CHANNELS; ch++)
+                        tuner_frequencies[ch].store(static_cast<uint64_t>(ch_freq_hz[ch]), std::memory_order_relaxed);
+                    sync_elements();
+                    note_calibration_state(phase_comp_state, noise_source);
+                    // the common gain as heimdall runs it: the pages learn a change
+                    // (another page's, the assistant's) from the sweep message
+                    // (with a gain table a header's gain is that hop's region's, not the common one)
+                    if (!sweep::regions_active() && sweep::note_gain(EndianUtils::read_le_float(buffer.data(), offset + 32 + 4), true) && loop)
+                        loop->defer([] { WebSocketServer::broadcast_json_message(sweep::state_json()); });
+                    std::array<float, MAX_CHANNELS> ch_gain{};
+                    for (uint32_t ch = 0; ch < channels && ch < MAX_CHANNELS; ch++)
+                        ch_gain[ch] = EndianUtils::read_le_float(buffer.data(), offset + 32 + ch * 8 + 4);
+                    sweep::on_packet(buffer.data() + offset + header_size, channels, samples, ch_freq_hz.data(), ch_gain.data(),
+                                     frequency_change_counter, current_group_index, is_retuning);
+                    num_channels = channels;
+                    data_ready = true;
+                    offset += packet_size;
+                    continue;
+                }
+
                 // SKIP PROCESSING if server is currently retuning (data contains noise)
                 // Only advance past the packet without processing it
                 if (is_retuning) {
@@ -412,23 +609,16 @@ void DataReceiver::data_receiver_thread() {
                     continue;  // Skip to next packet - don't process noisy settling data
                 }
 
-                // Sync active_num_elements from the wire header BEFORE the
-                // gates below, so a runtime element-count change on the server
-                // applies from this very packet (MUSIC, beamformer and the UI
-                // all follow this atomic).
-                int current_elements = active_num_elements.load(std::memory_order_relaxed);
-                if (static_cast<int>(channels) != current_elements && channels >= 2 && channels <= MAX_CHANNELS) {
-                    cout << "Active elements synced from server: " << current_elements << " → " << channels << endl;
-                    active_num_elements.store(channels, std::memory_order_release);
-                    current_elements = static_cast<int>(channels);
-                }
+                const int current_elements = sync_elements();
 
                 // OPTIMIZATION: Determine which channels to convert upfront
                 // Use relaxed memory ordering for 5-10% faster atomic loads (flags don't need strict ordering)
                 int current_active = active_channel.load(std::memory_order_relaxed);
                 // a 📼 VFO-band IQ recording needs every antenna too
+                // (and 🎨 the bearing spectrum: bin_doa.hpp)
                 bool need_doa = (static_cast<int>(channels) >= current_elements &&
-                                 (doa_enabled.load(std::memory_order_relaxed) || rec::band_vfo() >= 0));
+                                 (doa_enabled.load(std::memory_order_relaxed) || rec::band_vfo() >= 0 ||
+                                  bin_doa::wanted()));
                 bool need_fm = (fm_enabled.load(std::memory_order_relaxed) && current_active < static_cast<int>(channels));
                 // Wideband / independent: every tuner is converted (one FFT each)
                 bool is_wideband = multi_tuner_mode();
@@ -552,7 +742,12 @@ void DataReceiver::decimation_processor_thread() {
     
     cout << "Decimation processor thread started" << endl;
     cout << "Working with pre-converted float IQ data for efficiency" << endl;
-    
+
+    // Auto detect's internal streams, per VFO that wants them (this thread
+    // only); vfo_auto = each VFO's set in the block being processed
+    vector<AutoStreamSet> auto_sets;
+    vector<AutoStreamSet*> vfo_auto;
+
     while (running) {
         RawDataPacket raw_packet;
 
@@ -569,23 +764,12 @@ void DataReceiver::decimation_processor_thread() {
         }
 
         // Update scanner with phase calibration status from server
-        // This allows scanner to avoid checking for signal loss during calibration
-        scanner_manager.updatePhaseCalibrationStatus(raw_packet.phase_compensation_state,
-                                                    raw_packet.noise_source_active);
-
-        // Push calibration-state / noise-flag changes to the browsers at once
+        // This allows scanner to avoid checking for signal loss during calibration.
+        // Calibration-state / noise-flag changes go to the browsers at once
+        trunk::note_packet();
         // (the system_status broadcast is every 500 ms - the "(Noise On)"
         // badge lagged a ~0.4 s retune calibration by up to half a second).
-        {
-            static uint32_t last_cal = 0xFFFFFFFFu;
-            const uint32_t cal = (raw_packet.phase_compensation_state << 1) | (raw_packet.noise_source_active ? 1u : 0u);
-            if (cal != last_cal) {
-                last_cal = cal;
-                WebSocketServer::broadcast_json_message(
-                    "{\"cal_live\":{\"phase_state\":" + to_string(raw_packet.phase_compensation_state) +
-                    ",\"noise_source\":" + (raw_packet.noise_source_active ? "true" : "false") + "}}");
-            }
-        }
+        note_calibration_state(raw_packet.phase_compensation_state, raw_packet.noise_source_active);
 
         // Noise source switched on/off: restart the spectrum averaging so the
         // display jumps to the new state. The EMA works in dB, so a strong
@@ -724,6 +908,76 @@ void DataReceiver::decimation_processor_thread() {
                 }
             }
 
+            // Auto detect's internal streams (AutoStreamSet above): extra
+            // blocks in the same pass, at the VFO's offset (read once, with
+            // its block), on the VFO's channel choice - the listened-to
+            // channel (wideband / independent: the VFO's tuner); every
+            // antenna only for a stream with a multichannel plugin, when the
+            // VFO's own stream would get them (coherent, not FM only). Nothing
+            // at all for a VFO that wants none
+            for (auto& s : auto_sets) s.seen = false;
+            vfo_auto.assign(num_vfos, nullptr);
+            for (size_t v = 0; v < num_vfos; v++) {
+                const auto& inst = active_decimators[v];
+                if (inst->digital_mode.load(std::memory_order_relaxed) != static_cast<int>(dig::Mode::AUTO)) continue;
+                const auto dd = inst->getDigital();
+                if (!dd || !dd->internal_streams() || !dd->wants_streams()) continue;
+                AutoStreamSet* set = nullptr;
+                for (auto& s : auto_sets)
+                    if (s.key == inst.get() && s.vfo.lock() == inst) set = &s;
+                if (!set) {
+                    auto_sets.emplace_back();
+                    set = &auto_sets.back();
+                    set->vfo = inst;
+                    set->key = inst.get();
+                }
+                set->seen = true;
+                sync_auto_streams(*set, *dd, inst->id);
+                if (set->vfo_bw != vfo_blocks[v].bandwidth_hz) {
+                    set->vfo_bw = vfo_blocks[v].bandwidth_hz;
+                    set->vfo_delay_s = SharedDecimator::groupDelaySeconds(set->vfo_bw);
+                }
+            }
+            // a set no VFO wants any more goes (its decimators with it)
+            auto_sets.erase(std::remove_if(auto_sets.begin(), auto_sets.end(),
+                                           [](const AutoStreamSet& s) {
+                                               if (!s.seen) cout << "Auto detect: internal streams freed" << endl;
+                                               return !s.seen;
+                                           }),
+                            auto_sets.end());
+            for (auto& s : auto_sets)
+                for (size_t v = 0; v < num_vfos; v++)
+                    if (active_decimators[v].get() == s.key) vfo_auto[v] = &s;
+            for (size_t v = 0; v < num_vfos; v++) {
+                if (!vfo_auto[v]) continue;
+                const auto& inst = active_decimators[v];
+                for (auto& st : vfo_auto[v]->streams) {
+                    SharedDecimator::VfoBlock b;
+                    b.decimator = st.dec.get();
+                    b.bandwidth_hz = st.width;
+                    b.freq_offset_hz = vfo_blocks[v].freq_offset_hz;
+                    b.out = &st.out;
+                    auto take = [&raw_packet, &b](int ch) {
+                        if (b.num_channels >= static_cast<size_t>(MAX_CHANNELS)) return;
+                        if (ch >= 0 && ch < static_cast<int>(raw_packet.channel_iq_data.size())) {
+                            b.ptrs[b.num_channels] = raw_packet.channel_iq_data[ch].data();
+                            b.lens[b.num_channels] = raw_packet.channel_iq_data[ch].size();
+                        }
+                        b.num_channels++;
+                    };
+                    st.src = 0;
+                    if (wideband_enabled) {
+                        take(inst->tuner_channel.load(std::memory_order_relaxed));
+                    } else if (fm_only || !st.mc) {
+                        take(current_active);
+                    } else {
+                        for (int ch = 0; ch < packet_elements; ch++) take(ch);
+                        st.src = static_cast<size_t>(std::max(0, current_active));
+                    }
+                    vfo_blocks.push_back(b);
+                }
+            }
+
             // Timed for the dashboard's "decimate" figure: the whole pass up
             // to the barrier (the decimation + every VFO's MUSIC task).
             const auto pass_start = steady_clock::now();
@@ -734,10 +988,12 @@ void DataReceiver::decimation_processor_thread() {
             // VFO's own decimateMultiChannel read every antenna's block
             // again). One VFO: exactly its decimateMultiChannel
             try {
-                SharedDecimator::decimateVfos(vfo_blocks.data(), num_vfos);
+                SharedDecimator::decimateVfos(vfo_blocks.data(), vfo_blocks.size());   // the VFOs + internal streams
             } catch (const std::exception& e) {
                 cerr << "Decimation error: " << e.what() << endl;
                 for (auto& r : results) r.decimated_data = SharedDecimator::MultiChannelDecimated();
+                for (auto& s : auto_sets)
+                    for (auto& st : s.streams) st.out = SharedDecimator::MultiChannelDecimated();
             }
 
             // Per VFO after the decimation: its stream position, squelch,
@@ -809,11 +1065,16 @@ void DataReceiver::decimation_processor_thread() {
                         // the DoA. Skip MUSIC entirely - published DoA freezes,
                         // and the accumulator/covariance/auto-squelch never see
                         // calibration data. Applies to every method, squelch on
-                        // or off.
-                        const bool doa_held = doa_is_calibrating() || doa_retune_hold_active();
+                        // or off. Debug (doa_display_held) lets MUSIC run through
+                        // the noise source - for the page only: its frames are
+                        // marked (setNoiseInput), talker DoA below keeps the gate.
+                        const bool noise_held = doa_is_calibrating();
+                        const bool retune_held = doa_retune_hold_active();
+                        const bool doa_held = noise_held || retune_held;
+                        const bool music_held = retune_held || doa_display_held(noise_held);
                         if (!wideband_enabled &&
                             squelch_allows_music &&
-                            !doa_held &&
+                            !music_held &&
                             !result.decimated_data.channels.empty() &&
                             result.decimated_data.min_samples > 0 &&
                             inst->music_processor &&
@@ -842,6 +1103,7 @@ void DataReceiver::decimation_processor_thread() {
                                 inst->music_processor->setPublishHold(fft_bf_hold || dig_doa);
                             }
 
+                            inst->music_processor->setNoiseInput(noise_held);
                             inst->music_processor->processDecimatedIQ(result.decimated_data);
                         }
                         // per-packet DoA (ADS-B, AIS, DME, ISM devices) / the Digital
@@ -954,19 +1216,22 @@ void DataReceiver::decimation_processor_thread() {
 
             // Digital decoders: fed the same stream as the FM audio would be -
             // the beamformer output when beamforming ran for this VFO (empty
-            // while FD-DAS fills: skip, never mix in raw blocks), else the
-            // listened-to channel. Before the FM queueing, which moves the
-            // beamformed samples out.
+            // while FD-DAS fills, and on about one block in three after: its
+            // 256-point frames are longer than a narrow VFO's ~85 samples a
+            // block - no VFO samples then, never mixed-in raw blocks), else
+            // the listened-to channel. Before the FM queueing, which moves
+            // the beamformed samples out. Auto detect's internal streams go
+            // with every block they were decimated in, VFO samples or not
             if (digital_needs_processing) {
                 for (auto& result : results) {
                     const auto& inst = result.instance;
                     if (!inst || inst->digital_mode.load(std::memory_order_relaxed) == 0) continue;
-                    if (result.decimated_data.channels.empty() || result.decimated_data.min_samples == 0) continue;
+                    const bool vfo_ok = !result.decimated_data.channels.empty() && result.decimated_data.min_samples > 0;
                     auto dd = inst->getDigital();
                     if (!dd) continue;
                     // array plugins (kp::Info::array): every antenna's block, not
                     // during a noise-source calibration / retune hold (like MUSIC)
-                    if (dd->wants_array() && !doa_is_calibrating() && !doa_retune_hold_active()) {
+                    if (vfo_ok && dd->wants_array() && !doa_is_calibrating() && !doa_retune_hold_active()) {
                         const auto& chs = result.decimated_data.channels;
                         const size_t ns = result.decimated_data.min_samples;
                         const complex<float>* ptr[8];
@@ -983,14 +1248,16 @@ void DataReceiver::decimation_processor_thread() {
                                            result.decimated_data.stream_pos);
                     }
                     const vector<complex<float>>* src = nullptr;
-                    if (result.beamformer_ran) {
+                    if (!vfo_ok) {
+                        // (no VFO samples this block)
+                    } else if (result.beamformer_ran) {
                         if (result.have_beamformed) src = &result.beamformed_samples;
                     } else {
                         int idx = (wideband_enabled || fm_only) ? 0 : current_active;
                         if (idx < static_cast<int>(result.decimated_data.channels.size()))
                             src = &result.decimated_data.channels[idx].samples;
                     }
-                    if (!src || src->empty()) continue;
+                    if (src && src->empty()) src = nullptr;
                     int tuner = wideband_enabled ? inst->tuner_channel.load(std::memory_order_relaxed) : 0;
                     if (tuner < 0 || tuner >= MAX_CHANNELS) tuner = 0;
                     double rf = static_cast<double>(exact_tuner_hz(tuner)) + result.decimated_data.freq_offset_hz;
@@ -1003,8 +1270,8 @@ void DataReceiver::decimation_processor_thread() {
                     const std::complex<int16_t>* mc = nullptr;
                     int mc_m = 0;
                     const auto& chs = result.decimated_data.channels;
-                    const size_t n = src->size();
-                    if (dd->wants_multichannel() && !wideband_enabled && !fm_only && chs.size() >= 2 &&
+                    const size_t n = src ? src->size() : 0;
+                    if (n && dd->wants_multichannel() && !wideband_enabled && !fm_only && chs.size() >= 2 &&
                         n == result.decimated_data.min_samples) {
                         const int m = static_cast<int>(std::min<size_t>(chs.size(), 8));
                         bool ok = true;
@@ -1023,8 +1290,57 @@ void DataReceiver::decimation_processor_thread() {
                             mc_m = m;
                         }
                     }
-                    dd->push(src->data(), n, result.decimated_data.output_rate_hz, rf,
-                             result.decimated_data.stream_pos, mc, mc_m);
+                    // Auto detect's internal streams of this block, in the
+                    // VFO's stream positions: the VFO's block starts at
+                    // stream_pos, and a wider stream's cascade is shorter - what
+                    // it shows reaches the VFO's stream (vfo_delay - its
+                    // delay) later. Pushed with the VFO's block - and without
+                    // one when the VFO has none this time (the beamformer held
+                    // its samples back: they come later, in a bigger block;
+                    // an internal block not pushed now would be lost). Its
+                    // positions come from the decimated block's stream_pos,
+                    // never from the beamformer's output. Every antenna as the
+                    // VFO's own stream would get them
+                    dig::AuxStream aux[dig::DigitalDecoder::MAX_STREAMS];
+                    size_t naux = 0;
+                    const size_t vi = static_cast<size_t>(&result - results.data());
+                    if (AutoStreamSet* set = vi < vfo_auto.size() ? vfo_auto[vi] : nullptr) {
+                        const double vrate = result.decimated_data.output_rate_hz;
+                        for (auto& st : set->streams) {
+                            if (naux >= static_cast<size_t>(dig::DigitalDecoder::MAX_STREAMS)) break;
+                            const auto& o = st.out;
+                            if (o.min_samples == 0 || st.src >= o.channels.size()) continue;
+                            const auto& ss = o.channels[st.src].samples;
+                            if (ss.empty()) continue;
+                            dig::AuxStream& a = aux[naux++];
+                            a.width_hz = st.width;
+                            a.rate_hz = o.output_rate_hz;
+                            a.x = ss.data();
+                            a.n = ss.size();
+                            a.pos = static_cast<double>(result.decimated_data.stream_pos) +
+                                    (set->vfo_delay_s - st.delay_s) * vrate;
+                            if (st.mc && !wideband_enabled && !fm_only && o.channels.size() >= 2 && a.n == o.min_samples) {
+                                const int m = static_cast<int>(std::min<size_t>(o.channels.size(), 8));
+                                bool ok = true;
+                                for (int k = 0; k < m; k++) ok = ok && o.channels[static_cast<size_t>(k)].samples.size() >= a.n;
+                                if (ok) {
+                                    st.mcbuf.resize(a.n * static_cast<size_t>(m));
+                                    const float sc = dig::DigitalDecoder::MC_SCALE;
+                                    auto s16 = [](float v) { return static_cast<int16_t>(std::clamp(v, -32767.0f, 32767.0f)); };
+                                    for (int k = 0; k < m; k++) {
+                                        const complex<float>* q = o.channels[static_cast<size_t>(k)].samples.data();
+                                        for (size_t i = 0; i < a.n; i++)
+                                            st.mcbuf[i * static_cast<size_t>(m) + static_cast<size_t>(k)] = {s16(q[i].real() * sc), s16(q[i].imag() * sc)};
+                                    }
+                                    a.mc = st.mcbuf.data();
+                                    a.mc_m = m;
+                                }
+                            }
+                        }
+                    }
+                    if (n == 0 && naux == 0) continue;
+                    dd->push(src ? src->data() : nullptr, n, result.decimated_data.output_rate_hz, rf,
+                             result.decimated_data.stream_pos, mc, mc_m, result.decimated_data.bandwidth_hz, aux, naux);
                 }
             }
 
@@ -1263,6 +1579,8 @@ void DataReceiver::decimation_processor_thread() {
 
                         FFTWorkItem work_item(current_active, dest, num_samples,
                                               persistent_buffer_generation.load(std::memory_order_relaxed));
+                        work_item.freq_hz = raw_packet.freq_hz[current_active];   // (where its spectrum is: the search counts frames by it)
+                        work_item.seq = raw_packet.seq;
 
                         // OPTIMIZATION: ConcurrentQueue is already lock-free, no mutex needed
                         // Removing mutex reduces contention and improves performance by 10-20%
@@ -1275,6 +1593,25 @@ void DataReceiver::decimation_processor_thread() {
                     }
                 }
             }
+        }
+
+        // 🎨 Bearing spectrum (bin_doa.hpp): the packet's antennas, which
+        // nothing here reads any more, moved to its worker - with the reason
+        // when this packet must not be used (parked like the DoA)
+        if (bin_doa::enabled()) {
+            const char* park = nullptr;
+            const int ne = packet_elements;
+            if (wideband_enabled) park = "only in coherent mode";
+            else if (server_generic_rtlsdr.load(std::memory_order_relaxed)) park = "generic RTL-SDRs: no coherent array";
+            else if (ne < 2 || static_cast<int>(raw_packet.channel_iq_data.size()) < ne ||
+                     raw_packet.channel_iq_data[ne - 1].empty()) park = "waiting for every antenna";
+            else if (doa_display_held(raw_packet.noise_source_active != 0 || doa_is_calibrating()))
+                park = "calibrating (noise source on)";   // (not with Debug on)
+            else if (doa_retune_hold_active()) park = "settling after a retune";
+            else if (server_cal_stale.load(std::memory_order_relaxed)) park = "calibration stale";
+            const uint64_t chz = coherent_tuner_hz();
+            bin_doa::on_packet(std::move(raw_packet.channel_iq_data), ne, raw_packet.seq,
+                               chz ? static_cast<double>(chz) : static_cast<double>(raw_packet.freq_hz[0]), park);
         }
 
         global_stats.increment_operations(thread_idx);
@@ -1344,9 +1681,10 @@ void DataReceiver::fm_processor_thread() {
             })) {
                 consecutive_timeouts++;
                 // Log if FM data stops flowing
-                if (consecutive_timeouts == 20) {  // 2 seconds of no data
+                // (sweep mode: nothing is demodulated - no data is right)
+                if (consecutive_timeouts == 20 && !sweep_mode_enabled.load(std::memory_order_relaxed)) {  // 2 s of no data
                     cout << "FM processor: No data for 2s - check decimation pipeline" << endl;
-                } else if (consecutive_timeouts % 100 == 0) {  // Every 10 seconds
+                } else if (consecutive_timeouts % 100 == 0 && !sweep_mode_enabled.load(std::memory_order_relaxed)) {  // Every 10 seconds
                     cout << "FM processor: No data for " << (consecutive_timeouts / 10) << "s" << endl;
                 }
                 continue;
@@ -1464,12 +1802,27 @@ void DataReceiver::fm_processor_thread() {
 // two JSON commands could interleave byte-wise on the socket and
 // connect/disconnect could race.
 static mutex control_socket_mutex;
+// The control link's connections so far (control_connection()): the station
+// identity goes again on a new one (station_info.hpp, stnident::push)
+static std::atomic<uint64_t> control_connects{0};
+
+// Opens the control link (caller holds control_socket_mutex)
+static bool control_connect_locked() {
+    if (!control_client.connect_to_port(TCP_CONTROL_PORT)) return false;
+    control_client.set_nonblocking(true);
+    control_connects.fetch_add(1);
+    return true;
+}
+
+uint64_t DataReceiver::control_connection() { return control_connects.load(); }
 
 // Read whatever heimdall has pushed at us. It answers every command and
 // broadcasts a status JSON at 2 Hz to every control client. Channel metadata
-// arrives on the 8091 data stream instead; the only thing taken from here is
+// arrives on the 8091 data stream instead; the only things taken from here are
 // the Wideband board's "downconverter" object (wb_board.cpp: board telemetry
-// for the UI and its log) - everything else is discarded.
+// for the UI and its log), heimdall's "version" (app_version.cpp) and its
+// antenna bias tees (antenna_bias.cpp: the status fields and the replies to
+// set_antenna_bias_tees) - everything else is discarded.
 // Left unread it fills our 128 KB receive buffer in about two minutes, the
 // window closes, and heimdall's control server eventually wedges on a blocking
 // send() - taking its accept loop and command handling down with it.
@@ -1482,6 +1835,11 @@ static void drain_control_socket_locked() {
         ssize_t n = control_client.receive_data(scratch, sizeof(scratch));
         if (n > 0) {
             wb_board_ingest(scratch, static_cast<size_t>(n));
+            heimdall_version_ingest(scratch, static_cast<size_t>(n));
+            antbias::ingest(scratch, static_cast<size_t>(n));
+            stnident::ingest(scratch, static_cast<size_t>(n));                    // an older heimdall's "Unknown command"
+            ControlHandler::ingest_sweep_reply(scratch, static_cast<size_t>(n));   // an older heimdall's refusal
+            sweep::ingest_control_reply(scratch, static_cast<size_t>(n));          // the gain curve in its status
             if (static_cast<size_t>(n) < sizeof(scratch)) break;  // drained
             continue;                                             // more waiting
         }
@@ -1494,17 +1852,41 @@ static void drain_control_socket_locked() {
     }
 }
 
-void DataReceiver::drain_control_socket() {
-    lock_guard<mutex> lock(control_socket_mutex);
+// Caller holds control_socket_mutex
+static void drain_control_socket_open_locked() {
+    // heimdall's status (its antenna bias tees for the pages, its version) comes
+    // over this connection, which commands open lazily: open it here too - every
+    // 5 s at most while it is down - so the pages see that state before anything
+    // was sent. Not during a playback (nothing may reach heimdall).
+    if (!control_client.is_connected() && !playback::active()) {
+        static steady_clock::time_point last_try{};
+        const auto now = steady_clock::now();
+        if (now - last_try >= seconds(5)) {
+            last_try = now;
+            control_connect_locked();
+        }
+    }
     drain_control_socket_locked();
 }
 
-void DataReceiver::send_control_command(const string& cmd) {
+void DataReceiver::drain_control_socket() {
+    {
+        lock_guard<mutex> lock(control_socket_mutex);
+        drain_control_socket_open_locked();
+    }
+    // the station identity again on a new connection (heimdall restarted), or
+    // one that didn't get through (station_info.hpp). Outside the lock: it sends
+    stnident::push();
+}
+
+void DataReceiver::send_control_command(const string& cmd) { send_control_command_on(cmd); }
+
+uint64_t DataReceiver::send_control_command_on(const string& cmd) {
     // Debug playback: heimdall keeps the user's tuning - the session's
     // commands only change this client (a stop replays the saved settings)
     if (playback::active()) {
         cout << "[playback] not sent to heimdall: " << cmd.substr(0, 120) << endl;
-        return;
+        return 0;
     }
     lock_guard<mutex> lock(control_socket_mutex);
 
@@ -1524,14 +1906,12 @@ void DataReceiver::send_control_command(const string& cmd) {
     // settings replay's MIXER_SIDE landing while heimdall holds another
     // side).
     for (int attempt = 0; attempt < 2; attempt++) {
-        if (!control_client.is_connected()) {
-            if (!control_client.connect_to_port(TCP_CONTROL_PORT)) continue;
-            control_client.set_nonblocking(true);
-        }
-        if (control_client.send_data(framed.c_str(), framed.length())) return;
+        if (!control_client.is_connected() && !control_connect_locked()) continue;
+        if (control_client.send_data(framed.c_str(), framed.length())) return control_connects.load();
         control_client.disconnect();
     }
     cerr << "Control command dropped (server unreachable): " << cmd << endl;
+    return 0;
 }
 
 RawDataBuffer::Stats DataReceiver::get_raw_buffer_stats() {

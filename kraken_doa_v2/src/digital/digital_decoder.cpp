@@ -2,6 +2,9 @@
 #include "digital/dig_plugin.hpp"
 
 #include <algorithm>
+#include <cctype>
+#include <cerrno>
+#include <limits>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -15,6 +18,10 @@
 
 #include <liquid/liquid.h>
 
+// the wire's shared rules (kp::wire::clean_text, host_option): by path, so
+// every build line of this file (tools/digi_test's too) finds it
+#include "../../plugins/sdk/kraken_plugin.hpp"
+#include "config.hpp"   // efficient_bandwidth_at_least
 #include "utils/fs_compat.hpp"
 #include "utils/json_escape.hpp"
 #include "utils/parse_num.hpp"
@@ -43,7 +50,19 @@ constexpr uint32_t W_SAMPLES = 1, W_OPTION = 2, W_RESET = 3, W_VOICE_WANTED = 4,
                    W_TABLE_REMOVE = 27, W_MESSAGE = 28, W_RAW = 29, W_TALKER = 30, W_TALKER_END = 31,
                    W_TABLE_KEEP = 32, W_TALKER_FORGET = 33, W_AUDIO_CHANNEL = 34, W_SAMPLES_MC = 8,
                    W_SAMPLES_ARRAY = 9, W_SPATIAL = 35, W_PLOT = 36, W_TUNE = 37, W_TABLE_DETAIL = 38,
-                   W_SPATIAL_REMOVE = 39;
+                   W_SPATIAL_REMOVE = 39, W_VIDEO = 40, W_PLOT_EX = 41, W_OPTION_CHOICES = 42, W_TRUNK_SYSTEM = 43,
+                   W_TRUNK_CHANNEL = 44, W_CONTROL_CHANNEL = 45, W_GRANT = 46, W_GRANT_END = 47, W_CALL = 48;
+// kp::wire::TRUNK_* limits (trunked systems; a plugin is untrusted input:
+// everything is checked again here)
+constexpr size_t TRUNK_KEY_MAX = 48, TRUNK_TEXT_MAX = 64, TRUNK_NAME_MAX = 32, TRUNK_ID_MAX = 32, TRUNK_DEMOD_MAX = 16,
+                 TRUNK_OPTIONS_MAX = 16, TRUNK_OPTION_VALUE_MAX = 100;
+constexpr int TRUNK_SLOT_MAX = 15;
+constexpr double TRUNK_FREQ_MAX_HZ = 6e9, TRUNK_BW_MAX_HZ = 2.4e6;
+constexpr size_t GRANT_FIXED_KNOWN = 12;   // kp::wire::GRANT's fixed fields this host reads
+// kp::Host::option_choices limits (kp::wire::CHOICES_MAX ...)
+constexpr size_t CHOICES_MAX = 100, CHOICE_VALUE_MAX = 100, CHOICE_LABEL_MAX = 80;
+// named plots (kp::Plot::id) one plugin may keep
+constexpr size_t MAX_PLOTS_PER_PLUGIN = 8;
 // a plugin's retune requests (kp::Host::tune): at most one per this
 constexpr int64_t TUNE_MIN_GAP_MS = 2000;
 constexpr size_t MAX_PAYLOAD = 1u << 20;   // kp::wire::MAX_PAYLOAD
@@ -55,7 +74,9 @@ constexpr double MAX_SIGNAL_SPAN_S = 3.0;   // a valid frame's samples (Host::va
 
 std::mutex record_mu;
 RecordHandler record_handler;
-std::atomic<bool> raw_wanted{false};
+// "Allow logging to disk" (set_log_allowed): Log All's raw frames and verbose
+std::atomic<bool> log_allowed_{false};
+std::atomic<bool> video_wanted{false};   // a browser is subscribed to decoder video
 void deliver_record(DigitalDecoder* d, const LogRecord& r) {
     RecordHandler h;
     {
@@ -112,10 +133,24 @@ std::vector<std::string> split0(const char* p, size_t len, size_t max_fields) {
     return f;
 }
 
-// Auto detect leaves out the plugins that need a VFO more than this many
-// times wider than the one it runs on (ADS-B wants the whole 2.4 MHz: run on
-// a 12.5 kHz VFO it would only burn CPU on upsampled samples)
+// Without internal streams (an offline caller - DigitalDecoder's
+// internal_streams false) Auto detect leaves out the plugins that need a VFO
+// more than this many times wider than the one it runs on (ADS-B wants the
+// whole 2.4 MHz: run on a 12.5 kHz VFO it would only burn CPU on upsampled
+// samples). The live pipeline makes internal streams instead (below)
 constexpr double AUTO_MAX_RATE_SHORTFALL = 2.0;
+
+// Auto detect's internal streams: a plugin whose min_vfo_rate is more than
+// the VFO's bandwidth gets the VFO's centre at efficient_bandwidth_at_least
+// (min_vfo_rate) - what the page's "Set X kHz" would set. Needs close to each
+// other share one stream: sorted, a need joins the current group while its
+// width is at most AUTO_STREAM_MERGE_RATIO x the group's narrowest, and the
+// group's stream is its widest (the others are resampled down from it, as
+// on a VFO that wide). More groups than DigitalDecoder::MAX_STREAMS: the two
+// neighbours closest in width merge until they fit. Today's plugins on a
+// 12.5 kHz VFO: 25 kHz (aprs, v23, radiosonde, tetra, vdl2), 48 kHz (ils),
+// 150 kHz (rds), 2.4 MHz (analogtv)
+constexpr double AUTO_STREAM_MERGE_RATIO = 2.0;
 
 // Station location for the plugins (set_station_location); gen bumps on a change
 std::mutex station_mu;
@@ -133,7 +168,9 @@ void set_record_handler(RecordHandler h) {
     record_handler = std::move(h);
 }
 
-void set_raw_wanted(bool on) { raw_wanted = on; }
+void set_log_allowed(bool on) { log_allowed_ = on; }
+bool log_allowed() { return log_allowed_.load(); }
+void set_video_wanted(bool on) { video_wanted = on; }
 
 void set_voice_tap_handler(VoiceTapHandler h) {
     std::lock_guard<std::mutex> lk(voice_tap_mu);
@@ -176,12 +213,14 @@ struct Runner {
     int64_t retry_ms = 0, started_ms = 0;
     int crashes = 0;
     std::string note;                  // last problem logged (no repeats)
-    int verbose_sent = -1, voice_sent = -1, raw_sent = -1;
+    int verbose_sent = -1, voice_sent = -1, raw_sent = -1, video_sent = -1;
     uint64_t station_sent = 0;         // station_gen sent
     double rf_sent = -1;               // kp::Host::rf_hz sent (0 = unknown, -1 = nothing yet)
-    int rf_inv_sent = -1;
     std::map<std::string, std::string> opts_sent;   // key (without the id prefix) -> value
     uint32_t sync_sent = 0, sync_done = 0;
+    // trunked-system reports are dropped until sync_done reaches this (the
+    // SYNC sent after a RESET: reports still in the pipe from before it)
+    uint32_t trunk_fence = 0;
     std::string state = "starting", error;
     std::vector<std::string> tail;
     uint64_t dropped = 0;
@@ -198,8 +237,11 @@ struct Runner {
     int audio_channel = -1;
     // array plugins: Host::time() = VFO stream position / its rate
     double array_rate = 0;
-    // a plugin at the VFO's own rate (kp::Info::sample_rate 0): the rate it
-    // was started at (--serve --rate); a new VFO rate restarts it
+    // the stream it runs on: 0 = the VFO's own, else Auto detect's internal
+    // stream of this width (Engine::assign_streams)
+    int stream_w = 0;
+    // a plugin at its stream's own rate (kp::Info::sample_rate 0): the rate
+    // it was started at (--serve --rate); a new rate restarts it
     double vfo_rate = 0;
     // the rate this process gets its samples at
     double prate() const { return info.sample_rate > 0 ? info.sample_rate : vfo_rate; }
@@ -230,7 +272,8 @@ struct Runner {
 // ---------------------------------------------------------------------------
 class Engine {
 public:
-    Engine(Report& r, DigitalDecoder* owner, bool sync_io) : report_(r), owner_(owner), sync_io_(sync_io) {}
+    Engine(Report& r, DigitalDecoder* owner, bool sync_io, bool streams)
+        : report_(r), owner_(owner), sync_io_(sync_io), streams_on_(streams) {}
     ~Engine() {
         stop_all();
         destroy_resamplers();
@@ -313,68 +356,94 @@ public:
     }
 
     void process(const std::complex<float>* x, size_t n, float rate, double rf, uint64_t pos,
-                 const std::complex<int16_t>* mc = nullptr, int mc_m = 0) {
-        if (rate <= 0 || n == 0) return;
+                 const std::complex<int16_t>* mc = nullptr, int mc_m = 0, int bw_hz = 0,
+                 const AuxStream* aux = nullptr, size_t naux = 0) {
+        // n = 0 with internal streams: the VFO's samples were held back this
+        // block (the beamformer) - only the internal streams' plugins get
+        // samples; the VFO stream's state (AFC phase, resamplers, positions)
+        // is left as it is, its plugins are only kept up to date
+        if (rate <= 0 || (n == 0 && naux == 0)) return;
         if (pos == DigitalDecoder::NO_POS) pos = next_pos_;
         next_pos_ = pos + n;
         check_rf(rf);
+        bool reassign = false;
         if (rate != in_rate_) {
             in_rate_ = rate;
             // plugins at the VFO's own rate start over at the new one
             for (auto& r : runners_)
-                if (r->proc && r->known && r->info.sample_rate <= 0 && !r->info.array && r->vfo_rate != in_rate_) {
+                if (r->proc && r->known && r->info.sample_rate <= 0 && !r->info.array && r->stream_w == 0 &&
+                    r->vfo_rate != in_rate_) {
                     r->proc->stop();
                     r->proc.reset();
                     close_talker(*r);
+                    trunk_reset_if(*r);
                     r->retry_ms = 0;
                     r->note = "new VFO rate";
                 }
-            // Auto detect: the plugin set depends on the VFO's rate
+            // Auto detect without internal streams: the plugin set depends on the VFO's rate
             if (mode_ == Mode::AUTO && auto_ids() != runner_ids()) rebuild_runners();
-            else rebuild_resamplers();
+            else reassign = true;
         }
+        // the VFO's bandwidth (not its rate) decides which plugins need a
+        // wider stream - the page's "too narrow" test
+        const int bw = bw_hz > 0 ? bw_hz : static_cast<int>(std::lround(rate));
+        if (bw != vfo_bw_) {
+            vfo_bw_ = bw;
+            reassign = true;
+        }
+        if (reassign) assign_streams();
         const int64_t t = now_ms();
         if (t - check_ms_ > CHECK_MS) {
             check_ms_ = t;
             periodic(t);
         }
-        // AFC mixer at the input rate
-        mixed_.resize(n);
-        const float w = -2.0f * static_cast<float>(M_PI) * afc_hz_ / in_rate_;
-        if (w == 0.0f) {
-            // no correction (yet, or the plugins report no offset - e.g. ADS-B
-            // at 2.4 MHz): a plain copy instead of a sin/cos per sample, and
-            // nothing to keep continuous - the mixer's phase goes back to 0.
-            // It used to keep the last correction's phase for good, so once
-            // any decoder on this VFO had reported a frequency error (D-STAR,
-            // P25, ...) every later multichannel plugin (lora, ism) got one
-            // antenna only (mc_ok below) until kraken_doa restarted
-            nco_phase_ = 0.0;
-            if (opts_.invert) for (size_t i = 0; i < n; i++) mixed_[i] = std::conj(x[i]);
-            else std::copy(x, x + n, mixed_.begin());
-        } else {
-            for (size_t i = 0; i < n; i++) {
-                std::complex<float> v = opts_.invert ? std::conj(x[i]) : x[i];
-                mixed_[i] = v * std::polar(1.0f, static_cast<float>(nco_phase_));
-                nco_phase_ += w;
+        // AFC mixer at each stream's rate: the VFO's own, then the internal
+        // ones this block brought (a wanted one it lacks - the pipeline makes
+        // it from the next block - gives its plugins nothing this time)
+        const bool afc_off = afc_hz_ == 0.0f;
+        if (n > 0) mix(x, n, in_rate_, nco_phase_, mixed_);
+        for (auto& s : sbuf_) {
+            s.x = nullptr;
+            s.n = 0;
+            for (size_t k = 0; k < naux; k++) {
+                const AuxStream& a = aux[k];
+                if (a.width_hz != s.w || !a.x || a.n == 0) continue;
+                mix(a.x, a.n, static_cast<float>(s.w), s.nco, s.mixed);
+                s.x = a.x;
+                s.n = a.n;
+                s.pos = a.pos;
+                s.mc = afc_off && a.mc && a.mc_m >= 2 ? a.mc : nullptr;
+                s.mc_m = s.mc ? a.mc_m : 0;
+                break;
             }
-            nco_phase_ = std::remainder(nco_phase_, 2.0 * M_PI);
         }
         resample(n);
-        // every antenna (multichannel plugins at the VFO's rate, no AFC
-        // correction to apply: what they get is the VFO's samples as they are)
-        const bool mc_ok = mc && mc_m >= 2 && w == 0.0f;
+        // every antenna (multichannel plugins at their stream's rate, no AFC
+        // correction to apply: what they get is the stream's samples as they are)
+        const bool mc_ok = mc && mc_m >= 2 && afc_off;
         for (size_t i = 0; i < runners_.size(); i++) {
+            Runner& rn = *runners_[i];
             // array plugins get their samples in process_array(); here they
             // are only started / kept up to date (settings, replies)
-            if (runners_[i]->known && runners_[i]->info.array) {
-                run(i, nullptr, 0, pos, 1.0);
+            if (rn.known && rn.info.array) {
+                run(i, nullptr, 0, static_cast<double>(pos), 1.0);
                 continue;
             }
-            const Resampled* r = rate_buf(*runners_[i]);
-            const bool multi = mc_ok && runners_[i]->info.multichannel && rate_of(*runners_[i]) == in_rate_;
-            run(i, r ? r->out.data() : nullptr, r ? r->ny : 0, pos, r ? in_rate_ / r->rate : 1.0,
-                multi ? mc : nullptr, multi ? mc_m : 0, n);
+            const Resampled* r = rate_buf(rn);
+            if (rn.stream_w == 0) {
+                const bool multi = mc_ok && rn.info.multichannel && rate_of(rn) == in_rate_;
+                run(i, r ? r->out.data() : nullptr, r ? r->ny : 0, static_cast<double>(pos), r ? in_rate_ / r->rate : 1.0,
+                    multi ? mc : nullptr, multi ? mc_m : 0, n);
+                continue;
+            }
+            // an internal stream: its samples' positions in the VFO's stream
+            // (the pipeline took the two cascades' delays off), one VFO sample
+            // every in_rate_ / plugin rate of its samples
+            const StreamBuf* s = stream_buf(rn.stream_w);
+            const bool have = s && s->x && r && r->ny;
+            const bool multi = have && s->mc && rn.info.multichannel && rate_of(rn) == static_cast<float>(s->w);
+            run(i, have ? r->out.data() : nullptr, have ? r->ny : 0, have ? s->pos : 0.0, r ? in_rate_ / r->rate : 1.0,
+                multi ? s->mc : nullptr, multi ? s->mc_m : 0, have ? s->n : 0);
         }
         housekeeping();
     }
@@ -393,10 +462,11 @@ public:
         }
         return more;
     }
-    // a running decoder plugin takes every antenna (kp::Info::multichannel)
+    // a running decoder plugin on the VFO's own stream takes every antenna
+    // (kp::Info::multichannel; one on an internal stream asks with StreamWant::mc)
     bool multichannel() const {
         for (const auto& r : runners_)
-            if (r->info.multichannel) return true;
+            if (r->info.multichannel && r->stream_w == 0) return true;
         return false;
     }
 
@@ -404,9 +474,16 @@ public:
     // on): the plugins get a RESET, detection starts over
     void reset_all() {
         for (auto& r : runners_) {
-            if (r->proc && r->proc->running()) r->proc->send(W_RESET, nullptr, 0, 0);
+            if (r->proc && r->proc->running()) {
+                r->proc->send(W_RESET, nullptr, 0, 0);
+                // what it reports about a trunked system before it has seen
+                // the RESET is stale: dropped until it answers this SYNC
+                r->trunk_fence = ++r->sync_sent;
+                r->proc->send(W_SYNC, &r->trunk_fence, 4, 0);
+            }
             close_talker(*r);   // the plugin forgets its call with the RESET
         }
+        trunk_reset();   // ... and its trunked system
         std::lock_guard<std::mutex> lk(st_mu_);
         detected_.clear();
         valid_.clear();
@@ -452,6 +529,7 @@ public:
         std::vector<std::string> tail;
         uint64_t dropped = 0;
         double rate = 0, min_vfo_rate = 0;
+        int stream_hz = 0;   // the internal stream it runs on (0 = the VFO's own)
         bool map = false;
     };
     struct Status {
@@ -478,7 +556,8 @@ public:
             if (t - v.first < DETECT_WINDOW_MS) s.frames[v.second].first++;
         for (const auto& p : status_plugins_) {
             s.plugins.push_back(p);
-            s.min_rate = std::max<float>(s.min_rate, static_cast<float>(p.min_vfo_rate));
+            // (a plugin on an internal stream has its bandwidth: rate_ok = the VFO's own stream's plugins get theirs)
+            if (p.stream_hz == 0) s.min_rate = std::max<float>(s.min_rate, static_cast<float>(p.min_vfo_rate));
             if (p.id == detected_) s.detected_name = p.name;
         }
         return s;
@@ -488,6 +567,7 @@ private:
     Report& report_;
     DigitalDecoder* owner_;
     const bool sync_io_;
+    const bool streams_on_;            // the caller makes internal streams (DigitalDecoder::internal_streams)
     Mode mode_ = Mode::OFF;
     std::string plugin_;
     Options opts_;
@@ -501,7 +581,23 @@ private:
     double nco_phase_ = 0;
     std::vector<std::complex<float>> mixed_;
     std::vector<char> mc_buf_;   // a SAMPLES_MC message
+    // the internal streams in use (Auto detect; StreamWant): this block's
+    // samples (x null = none came), mixed by the AFC like the VFO's own
+    int vfo_bw_ = 0;                   // the VFO's bandwidth (Hz) of the last block
+    struct StreamBuf {
+        int w = 0;                     // width = rate
+        double nco = 0;
+        std::vector<std::complex<float>> mixed;
+        const std::complex<float>* x = nullptr;
+        size_t n = 0;
+        double pos = 0;
+        const std::complex<int16_t>* mc = nullptr;
+        int mc_m = 0;
+    };
+    std::vector<StreamBuf> sbuf_;
+    std::vector<StreamWant> wants_sent_;
     struct Resampled {
+        int w = 0;                     // its stream (0 = the VFO's own)
         float rate = 0;
         msresamp_crcf q = nullptr;     // nullptr = same rate as the input
         std::vector<std::complex<float>> out;
@@ -524,6 +620,9 @@ private:
     std::map<std::string, int64_t> last_valid_by_;   // plugin -> its last valid frame (the Digital squelch)
     std::map<std::string, int64_t> hold_ms_by_;      // plugin -> its squelch hold (kp::Info::squelch_hold_s)
     std::string lead_tid_sent_, lead_tlabel_sent_;   // what set_lead_talker last got (worker thread)
+    // the plugin whose trunked-system reports went out since the last trunk
+    // RESET ("" = none: nothing to reset)
+    std::string trunk_from_;
     std::vector<PluginStatus> status_plugins_;
 
     // --- runner set ---------------------------------------------------------
@@ -534,12 +633,14 @@ private:
             if (r->proc) r->proc->request_stop();
             close_talker(*r);
         }
+        trunk_reset();
         for (auto& r : runners_)
             if (r->proc) r->proc->stop();
         runners_.clear();
     }
 
     void rebuild_runners() {
+        for (const auto& r : runners_) report_.choices_clear(r->id);   // their processes stop
         stop_all();
         {
             std::lock_guard<std::mutex> lk(st_mu_);
@@ -573,9 +674,8 @@ private:
             report_.set_label(id, r->known ? r->info.name : id);
             runners_.push_back(std::move(r));
         }
-        rebuild_resamplers();
+        assign_streams();   // + the resamplers, the status
         update_array_wanted();
-        publish_status();
     }
 
     // the pipeline offers every antenna while an array plugin runs here (and
@@ -596,15 +696,129 @@ private:
     }
 
     // The plugins Auto detect runs on this VFO: the ticked ones, without the
-    // manual-only ones and those that need a much wider VFO (none until the
-    // VFO's rate is known)
+    // manual-only ones. With internal streams every one of them, whatever the
+    // VFO's width (assign_streams gives each the stream it needs); without
+    // (offline callers) not those that need a much wider VFO either - none
+    // until the VFO's rate is known
     std::vector<std::string> auto_ids() const {
         std::vector<std::string> ids;
-        if (in_rate_ <= 0) return ids;
+        if (!streams_on_ && in_rate_ <= 0) return ids;
         for (const auto& p : PluginRegistry::instance().list())
-            if (p.built && p.auto_detect && !p.manual_only && p.min_vfo_rate <= in_rate_ * AUTO_MAX_RATE_SHORTFALL)
+            if (p.built && p.auto_detect && !p.manual_only &&
+                (streams_on_ || p.min_vfo_rate <= in_rate_ * AUTO_MAX_RATE_SHORTFALL))
                 ids.push_back(p.id);
         return ids;
+    }
+
+    // Each runner's stream (Runner::stream_w; AUTO_STREAM_MERGE_RATIO above):
+    // the VFO's own when its bandwidth holds the plugin's min_vfo_rate - and
+    // always outside Auto detect, without internal streams, before the
+    // bandwidth is known, for array plugins - else an internal stream. A
+    // plugin at its stream's rate (sample_rate 0) that changes stream starts
+    // over at the new rate ("new VFO rate" as on the VFO's own); the others
+    // just get their samples from the new one. Then the resamplers, the
+    // widths wanted from the pipeline and the status follow
+    void assign_streams() {
+        std::vector<int> need(runners_.size(), 0);   // efficient width needed, 0 = the VFO's own stream
+        if (mode_ == Mode::AUTO && streams_on_ && vfo_bw_ > 0) {
+            for (size_t i = 0; i < runners_.size(); i++) {
+                const Runner& r = *runners_[i];
+                if (!r.known || r.info.array || !(r.info.min_vfo_rate > vfo_bw_)) continue;
+                need[i] = efficient_bandwidth_at_least(static_cast<int>(std::ceil(r.info.min_vfo_rate)));
+            }
+        }
+        // the groups: [narrowest, widest] of the needs, ascending
+        std::vector<int> u;
+        for (int w : need)
+            if (w > 0) u.push_back(w);
+        std::sort(u.begin(), u.end());
+        u.erase(std::unique(u.begin(), u.end()), u.end());
+        std::vector<std::pair<int, int>> g;
+        for (int w : u) {
+            if (g.empty() || w > AUTO_STREAM_MERGE_RATIO * g.back().first) g.push_back({w, w});
+            else g.back().second = w;
+        }
+        while (g.size() > static_cast<size_t>(DigitalDecoder::MAX_STREAMS)) {
+            size_t best = 0;
+            double bq = 1e300;
+            for (size_t k = 0; k + 1 < g.size(); k++) {
+                const double q = static_cast<double>(g[k + 1].second) / g[k].first;
+                if (q < bq) bq = q, best = k;
+            }
+            g[best].second = g[best + 1].second;
+            g.erase(g.begin() + static_cast<std::ptrdiff_t>(best) + 1);
+        }
+        for (size_t i = 0; i < runners_.size(); i++) {
+            Runner& r = *runners_[i];
+            int w = 0;
+            if (need[i] > 0)
+                for (const auto& p : g)
+                    if (need[i] >= p.first && need[i] <= p.second) w = p.second;
+            if (w == r.stream_w) continue;
+            r.stream_w = w;
+            if (r.proc && r.known && r.info.sample_rate <= 0 && r.vfo_rate != stream_rate(w)) {
+                r.proc->stop();
+                r.proc.reset();
+                close_talker(r);
+                r.retry_ms = 0;
+                r.note = "new VFO rate";
+            }
+        }
+        // the stream buffers (an existing one keeps its AFC phase)
+        std::vector<StreamBuf> sb;
+        std::vector<StreamWant> wants;
+        for (const auto& p : g) {
+            StreamWant sw;
+            sw.width_hz = p.second;
+            for (const auto& r : runners_)
+                if (r->stream_w == p.second && r->known && r->info.multichannel && rate_of(*r) == static_cast<float>(p.second))
+                    sw.mc = true;
+            wants.push_back(sw);
+            StreamBuf b;
+            b.w = p.second;
+            for (auto& o : sbuf_)
+                if (o.w == b.w) b = std::move(o);
+            sb.push_back(std::move(b));
+        }
+        sbuf_ = std::move(sb);
+        bool same = wants.size() == wants_sent_.size();
+        for (size_t k = 0; same && k < wants.size(); k++)
+            same = wants[k].width_hz == wants_sent_[k].width_hz && wants[k].mc == wants_sent_[k].mc;
+        if (!same) {
+            wants_sent_ = wants;
+            owner_->set_wanted_streams(wants);
+        }
+        rebuild_resamplers();
+        publish_status();
+    }
+    float stream_rate(int w) const { return w > 0 ? static_cast<float>(w) : in_rate_; }
+    const StreamBuf* stream_buf(int w) const {
+        for (const auto& s : sbuf_)
+            if (s.w == w) return &s;
+        return nullptr;
+    }
+
+    // the AFC mixer: x down by afc_hz_ at `rate` into out. No correction
+    // (yet, or the plugins report no offset - e.g. ADS-B at 2.4 MHz): a plain
+    // copy instead of a sin/cos per sample, and nothing to keep continuous -
+    // the mixer's phase goes back to 0. It used to keep the last correction's
+    // phase for good, so once any decoder on this VFO had reported a
+    // frequency error (D-STAR, P25, ...) every later multichannel plugin
+    // (lora, ism) got one antenna only (mc_ok in process) until kraken_doa
+    // restarted
+    void mix(const std::complex<float>* x, size_t n, float rate, double& phase, std::vector<std::complex<float>>& out) {
+        out.resize(n);
+        const float w = -2.0f * static_cast<float>(M_PI) * afc_hz_ / rate;
+        if (w == 0.0f) {
+            phase = 0.0;
+            std::copy(x, x + n, out.begin());
+            return;
+        }
+        for (size_t i = 0; i < n; i++) {
+            out[i] = x[i] * std::polar(1.0f, static_cast<float>(phase));
+            phase += w;
+        }
+        phase = std::remainder(phase, 2.0 * M_PI);
     }
     std::vector<std::string> runner_ids() const {
         std::vector<std::string> ids;
@@ -618,46 +832,61 @@ private:
         rs_.clear();
     }
 
-    // a plugin's input rate (kp::Info::sample_rate 0: the VFO's own)
+    // a plugin's input rate (kp::Info::sample_rate 0: its stream's own)
     float rate_of(const Runner& rn) const {
         if (!rn.known) return 48000.0f;
-        return rn.info.sample_rate > 0 ? static_cast<float>(rn.info.sample_rate) : in_rate_;
+        return rn.info.sample_rate > 0 ? static_cast<float>(rn.info.sample_rate) : stream_rate(rn.stream_w);
     }
 
+    // one resampler per (stream, plugin rate) in use
     void rebuild_resamplers() {
         destroy_resamplers();
         if (in_rate_ <= 0) return;
         for (auto& rn : runners_) {
             if (rn->known && rn->info.array) continue;   // their samples aren't resampled
-            float rate = rate_of(*rn);
+            const float rate = rate_of(*rn);
             bool have = false;
-            for (auto& r : rs_) have |= r.rate == rate;
+            for (auto& r : rs_) have |= r.w == rn->stream_w && r.rate == rate;
             if (have) continue;
             Resampled r;
+            r.w = rn->stream_w;
             r.rate = rate;
-            if (std::fabs(rate - in_rate_) > 0.5f) r.q = msresamp_crcf_create(rate / in_rate_, 60.0f);
+            const float in = stream_rate(r.w);
+            if (std::fabs(rate - in) > 0.5f) r.q = msresamp_crcf_create(rate / in, 60.0f);
             rs_.push_back(std::move(r));
         }
     }
 
+    // this block of every stream to the rates its plugins take (a stream
+    // this block didn't bring: nothing)
     void resample(size_t n) {
         for (auto& r : rs_) {
+            const std::complex<float>* in = mixed_.data();
+            size_t k = n;
+            if (r.w > 0) {
+                const StreamBuf* s = stream_buf(r.w);
+                in = s && s->x ? s->mixed.data() : nullptr;
+                k = in ? s->n : 0;
+            }
             unsigned int ny = 0;
-            r.out.resize(static_cast<size_t>(std::ceil(n * r.rate / in_rate_)) + 64);
-            if (r.q) {
-                msresamp_crcf_execute(r.q, mixed_.data(), static_cast<unsigned int>(n), r.out.data(), &ny);
-            } else {
-                std::copy(mixed_.begin(), mixed_.end(), r.out.begin());
-                ny = static_cast<unsigned int>(n);
+            if (k > 0) {
+                r.out.resize(static_cast<size_t>(std::ceil(k * r.rate / stream_rate(r.w))) + 64);
+                if (r.q) {
+                    msresamp_crcf_execute(r.q, const_cast<std::complex<float>*>(in), static_cast<unsigned int>(k),
+                                          r.out.data(), &ny);
+                } else {
+                    std::copy(in, in + k, r.out.begin());
+                    ny = static_cast<unsigned int>(k);
+                }
             }
             r.ny = ny;
         }
     }
 
     const Resampled* rate_buf(const Runner& rn) const {
-        float rate = rate_of(rn);
+        const float rate = rate_of(rn);
         for (const auto& r : rs_)
-            if (r.rate == rate) return &r;
+            if (r.w == rn.stream_w && r.rate == rate) return &r;
         return nullptr;
     }
 
@@ -676,6 +905,7 @@ private:
                 r->proc->stop();
                 r->proc.reset();
                 close_talker(*r);
+                trunk_reset_if(*r);
                 r->retry_ms = 0;
                 r->note = "rebuilt";
                 continue;
@@ -699,6 +929,7 @@ private:
             p.dropped = r->dropped;
             p.rate = r->known ? rate_of(*r) : 0;
             p.min_vfo_rate = r->known ? r->info.min_vfo_rate : 12500;
+            p.stream_hz = r->stream_w;
             p.map = r->known && r->info.map;
             v.push_back(std::move(p));
         }
@@ -735,6 +966,9 @@ private:
         if (native && !(in_rate_ > 0)) return;
         const bool rebuilt = r.note == "rebuilt";
         const bool rate_changed = !r.known || pi.sample_rate != r.info.sample_rate;
+        // a rebuilt plugin may need another bandwidth: its stream follows
+        const bool need_changed = !r.known || pi.min_vfo_rate != r.info.min_vfo_rate ||
+                                  pi.multichannel != r.info.multichannel || pi.array != r.info.array;
         r.info = pi;
         r.known = true;
         report_.set_label(r.id, pi.name);
@@ -743,16 +977,18 @@ private:
             if (pi.squelch_hold_s > 0) hold_ms_by_[r.id] = static_cast<int64_t>(pi.squelch_hold_s * 1000);
             else hold_ms_by_.erase(r.id);
         }
-        if (rate_changed) rebuild_resamplers();
+        if (need_changed) assign_streams();   // (+ the resamplers)
+        else if (rate_changed) rebuild_resamplers();
         update_array_wanted();
         r.array_next = ~0ull;
-        r.vfo_rate = native ? in_rate_ : 0;
+        const double srate = stream_rate(r.stream_w);
+        r.vfo_rate = native ? srate : 0;
         r.proc = std::make_unique<PluginProcess>();
         std::string err;
         std::vector<std::string> args{pi.exe, "--serve"};
         if (native) {
             char b[32];
-            snprintf(b, sizeof b, "%.3f", static_cast<double>(in_rate_));
+            snprintf(b, sizeof b, "%.3f", srate);
             args.push_back("--rate");
             args.push_back(b);
         }
@@ -762,16 +998,16 @@ private:
         }
         r.started_ms = t;
         close_talker(r);
+        report_.choices_clear(r.id);   // a new process: what the old one listed is gone
         r.audio_channel = -1;
         r.written = 0;
         r.pos_map.clear();
         if (pi.messages) deliver_message(owner_, r.id, "", "", 0);   // get the street data ready
-        r.verbose_sent = r.voice_sent = r.raw_sent = -1;
+        r.verbose_sent = r.voice_sent = r.raw_sent = r.video_sent = -1;
         r.station_sent = 0;
         r.rf_sent = -1;
-        r.rf_inv_sent = -1;
         r.opts_sent.clear();
-        r.sync_sent = r.sync_done = 0;
+        r.sync_sent = r.sync_done = r.trunk_fence = 0;
         r.state = "running";
         r.error.clear();
         // a fixed decoder says it started; in Auto detect only restarts are news
@@ -782,8 +1018,13 @@ private:
         publish_status();
     }
 
+    // the VFO is set to Log All and logging to disk is allowed: raw frames
+    // and the repeated messages are wanted
+    bool log_all() const { return opts_.log == LOG_ALL && log_allowed_.load(); }
+
     void send_settings(Runner& r) {
-        const int verbose = opts_.verbose ? 1 : 0;
+        // kp::Host::verbose: "Show all messages", or Log All in effect
+        const int verbose = opts_.verbose || log_all() ? 1 : 0;
         if (verbose != r.verbose_sent) {
             std::string kv = std::string("verbose=") + (verbose ? "1" : "0");
             r.proc->send(W_OPTION, kv.data(), kv.size(), 0);
@@ -801,23 +1042,31 @@ private:
             r.station_sent = sg;
         }
         // the RF of the plugin's 0 Hz (kp::Host::rf_hz): the VFO's frequency
-        // plus the AFC correction (the mixer moves afc_hz_ to 0 Hz; with
-        // invert the band is mirrored first). Resent when it moves > 10 Hz
-        const double rf0 = rf_hz_ > 0 ? (opts_.invert ? rf_hz_ - afc_hz_ : rf_hz_ + afc_hz_) : 0.0;
-        const int inv = opts_.invert ? 1 : 0;
-        if (std::fabs(rf0 - r.rf_sent) > 10.0 || inv != r.rf_inv_sent) {
+        // plus the AFC correction (the mixer moves afc_hz_ to 0 Hz). Resent when
+        // it moves > 10 Hz, and after a (re)start. Never ",1" (mirrored) since
+        // the Invert option went
+        if (const double rf0 = rf_hz_ > 0 ? rf_hz_ + afc_hz_ : 0.0; r.rf_sent < 0 || std::fabs(rf0 - r.rf_sent) > 10.0) {
             char b[64] = "";
-            if (rf0 > 0) snprintf(b, sizeof b, "%.1f,%d", rf0, inv);
+            if (rf0 > 0) snprintf(b, sizeof b, "%.1f", rf0);
             r.proc->send(W_RF, b, strlen(b), 0);
             r.rf_sent = rf0;
-            r.rf_inv_sent = inv;
         }
-        // raw frames for the decoder data log
-        const int raw = raw_wanted.load() ? 1 : 0;
+        // raw frames for the decoder data log (Log All)
+        const int raw = log_all() ? 1 : 0;
         if (raw != r.raw_sent) {
             std::string kv = std::string("log_raw=") + (raw ? "1" : "0");
             r.proc->send(W_OPTION, kv.data(), kv.size(), 0);
             r.raw_sent = raw;
+        }
+        // video plugins: is anyone watching? (kp::Host::video_wanted - they
+        // skip the render / encode while not)
+        if (r.info.video) {
+            const int vid = video_wanted.load() ? 1 : 0;
+            if (vid != r.video_sent) {
+                std::string kv = std::string("video_wanted=") + (vid ? "1" : "0");
+                r.proc->send(W_OPTION, kv.data(), kv.size(), 0);
+                r.video_sent = vid;
+            }
         }
         // only the decoder whose voice is played (transcribed, recorded) runs its vocoder
         const int voice = (is_lead(r) && (owner_->voice_wanted() || owner_->voice_tap() || owner_->record_tap())) ? 1 : 0;
@@ -848,8 +1097,9 @@ private:
     }
 
     // y = this block resampled to the plugin's rate; its sample j is VFO
-    // stream position pos + j * step
-    void run(size_t idx, const std::complex<float>* y, unsigned int ny, uint64_t pos, double step,
+    // stream position pos + j * step (an internal stream's: a fractional pos,
+    // step = the VFO's rate / the plugin's)
+    void run(size_t idx, const std::complex<float>* y, unsigned int ny, double pos, double step,
              const std::complex<int16_t>* mc = nullptr, int mc_m = 0, size_t mc_n = 0) {
         Runner& r = *runners_[idx];
         const int64_t t = now_ms();
@@ -865,7 +1115,7 @@ private:
         send_settings(r);
         if (mc && ny) {
             // every antenna: SAMPLES_MC = uint32 m + n x m complex int16 (the
-            // VFO's rate - step 1; the invert option mirrors every antenna)
+            // stream's rate: step 1 on the VFO's own)
             const size_t backlog = sync_io_ ? SIZE_MAX : static_cast<size_t>(r.prate()) * 4 * static_cast<size_t>(mc_m);
             const size_t n = std::min<size_t>(mc_n, ny);
             for (size_t p = 0; p < n; p += PLUGIN_CHUNK) {
@@ -876,15 +1126,12 @@ private:
                 std::complex<int16_t>* d = reinterpret_cast<std::complex<int16_t>*>(mc_buf_.data() + 4);
                 const std::complex<int16_t>* q = mc + p * static_cast<size_t>(mc_m);
                 const size_t cnt = k * static_cast<size_t>(mc_m);
-                if (opts_.invert)
-                    for (size_t i = 0; i < cnt; i++) d[i] = {q[i].real(), static_cast<int16_t>(-q[i].imag())};
-                else
-                    std::copy(q, q + cnt, d);
+                std::copy(q, q + cnt, d);
                 if (!r.proc->send(W_SAMPLES_MC, mc_buf_.data(), mc_buf_.size(), backlog)) {
                     r.dropped += k;
                     continue;
                 }
-                r.pos_map.push_back({r.written, k, static_cast<double>(pos) + static_cast<double>(p), 1.0});
+                r.pos_map.push_back({r.written, k, pos + static_cast<double>(p) * step, step});
                 r.written += k;
             }
             ny = 0;   // (sent)
@@ -896,7 +1143,7 @@ private:
                 r.dropped += k;   // never reaches the plugin: its clock doesn't advance
                 continue;
             }
-            r.pos_map.push_back({r.written, k, static_cast<double>(pos) + static_cast<double>(p) * step, step});
+            r.pos_map.push_back({r.written, k, pos + static_cast<double>(p) * step, step});
             r.written += k;
         }
         const uint64_t keep = static_cast<uint64_t>(r.prate() * POS_MAP_SECONDS);
@@ -917,6 +1164,8 @@ private:
             r.proc->stop();
             r.proc.reset();
             close_talker(r);
+            trunk_reset_if(r);
+            report_.choices_clear(r.id);   // (the restarted process sends its own)
             r.crashes++;
             int64_t delay = std::min<int64_t>(30000, 1000LL << std::min(r.crashes, 5));
             r.note.clear();
@@ -1024,7 +1273,7 @@ private:
                 break;
             }
             case W_RAW: {
-                if (!raw_wanted.load() || len == 0) break;
+                if (!log_all() || len == 0) break;
                 LogRecord lr;
                 lr.type = "raw";
                 lr.plugin = r.id;
@@ -1092,6 +1341,23 @@ private:
             case W_PLOT:
                 on_plot(r, p, len);
                 break;
+            case W_PLOT_EX:
+                on_plot_ex(r, p, len);
+                break;
+            case W_VIDEO:
+                on_video(r, p, len);
+                break;
+            case W_OPTION_CHOICES:
+                on_option_choices(r, p, len);
+                break;
+            case W_TRUNK_SYSTEM:
+            case W_TRUNK_CHANNEL:
+            case W_CONTROL_CHANNEL:
+            case W_GRANT:
+            case W_GRANT_END:
+            case W_CALL:
+                on_trunk(r, type, p, len);
+                break;
             case W_TUNE: {
                 // kp::Host::tune - only plugins that declare kp::Info::tunes
                 const double hz = num_or_nan(std::string(p, std::min<size_t>(len, 32)));
@@ -1124,6 +1390,185 @@ private:
             default:
                 break;
         }
+    }
+
+    // --- trunked systems (kp::wire::TRUNK_SYSTEM .. CALL) -----------------
+    // the lead plugin's reports, checked again (cut to the limits, control
+    // characters removed, frequencies outside (0, 6 GHz] NAN, slots outside
+    // -1..15 -1, options checked), to the owner's TrunkHandler. A channel
+    // without a name, a CALL with an unknown state or a GRANT whose E fields
+    // aren't there are dropped
+    double stream_time() const { return in_rate_ > 0 ? static_cast<double>(next_pos_) / in_rate_ : static_cast<double>(NAN); }
+    void trunk_send(const std::string& plugin, trunk::PluginEvent&& ev) {
+        ev.t_s = stream_time();
+        owner_->deliver_trunk(plugin, std::move(ev));
+    }
+    // the reports so far are stale: one RESET (only if there were any)
+    void trunk_reset() {
+        if (trunk_from_.empty()) return;
+        std::string id;
+        id.swap(trunk_from_);
+        owner_->set_trunk_reported(false);
+        trunk::PluginEvent ev;
+        ev.kind = trunk::PluginEvent::RESET;
+        trunk_send(id, std::move(ev));
+    }
+    void trunk_reset_if(const Runner& r) {
+        if (trunk_from_ == r.id) trunk_reset();
+    }
+    // text: valid UTF-8 without C0 / DEL / C1 controls, cut to max bytes at
+    // a character boundary - the SDK's own rule (kp::wire::clean_text, the
+    // plugin side applied it already), so a name is the same bytes everywhere
+    static std::string tk_text(const std::string& in, size_t max) { return kp::wire::clean_text(in, max); }
+    // a lowercase token ([a-z0-9_], with '-' if dash) of <= max bytes, else ""
+    static std::string tk_token(const std::string& in, size_t max, bool dash) {
+        if (in.size() > max) return "";
+        for (char c : in)
+            if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || (dash && c == '-'))) return "";
+        return in;
+    }
+    static double tk_freq(const std::string& t) {
+        const double v = num_or_nan(t);
+        return is_finite_value(v) && v > 0 && v <= TRUNK_FREQ_MAX_HZ ? v : static_cast<double>(NAN);
+    }
+    // a whole decimal integer in lo..hi, else def ("" = def)
+    static long long tk_int(const std::string& t, long long lo, long long hi, long long def) {
+        if (t.empty() || t.size() > 20) return def;
+        char* e = nullptr;
+        errno = 0;
+        const long long v = strtoll(t.c_str(), &e, 10);
+        return (e && *e == '\0' && errno == 0 && v >= lo && v <= hi) ? v : def;
+    }
+    // a channel from f[at] ..: name, number, freq_hz, slot - and uplink_hz in f[up] (NAN when not there)
+    static bool tk_channel(const std::vector<std::string>& f, size_t at, size_t up, trunk::Channel* c) {
+        auto fld = [&](size_t i) { return i < f.size() ? f[i] : std::string(); };
+        c->name = tk_text(fld(at), TRUNK_NAME_MAX);
+        if (c->name.empty()) return false;
+        c->number = tk_int(fld(at + 1), 0, std::numeric_limits<long long>::max(), -1);
+        c->freq_hz = tk_freq(fld(at + 2));
+        c->slot = static_cast<int>(tk_int(fld(at + 3), -1, TRUNK_SLOT_MAX, -1));
+        c->uplink_hz = tk_freq(fld(up));
+        return true;
+    }
+    void on_trunk(Runner& r, uint32_t type, const char* p, size_t len) {
+        if (!is_lead(r)) return;   // Auto detect: only the plugin it locked onto
+        if (r.sync_done < r.trunk_fence) return;   // from before the last RESET
+        trunk::PluginEvent ev;
+        auto fl = [](const std::string& flags, char c) { return flags.find(c) != std::string::npos; };
+        switch (type) {
+            case W_TRUNK_SYSTEM: {
+                auto f = split0(p, len, 4);
+                f.resize(4);
+                ev.kind = trunk::PluginEvent::SYSTEM;
+                ev.sys_key = f[0].substr(0, TRUNK_KEY_MAX);
+                for (char& c : ev.sys_key)
+                    if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '_' || c == '-')) c = '_';
+                ev.sys_name = tk_text(f[1], TRUNK_TEXT_MAX);
+                ev.sys_site = tk_text(f[2], TRUNK_TEXT_MAX);
+                ev.control = f[3] == "1";
+                break;
+            }
+            case W_TRUNK_CHANNEL:
+            case W_CONTROL_CHANNEL:
+            case W_GRANT_END: {
+                const auto f = split0(p, len, 5);
+                if (!tk_channel(f, 0, 4, &ev.ch)) return;
+                ev.kind = type == W_TRUNK_CHANNEL     ? trunk::PluginEvent::CHANNEL
+                          : type == W_CONTROL_CHANNEL ? trunk::PluginEvent::CONTROL
+                                                      : trunk::PluginEvent::GRANT_END;
+                break;
+            }
+            case W_GRANT: {
+                // E, E fixed fields (the ones this host knows taken, the rest
+                // skipped), then option key / value pairs
+                const size_t nl = static_cast<size_t>(std::find(p, p + std::min<size_t>(len, 4), '\0') - p);
+                const std::string es(p, nl);
+                if (es.empty() || es.size() > 2 || es.find_first_not_of("0123456789") != std::string::npos) return;
+                const size_t ne = static_cast<size_t>(std::stoi(es));
+                const auto f = split0(p, len, 1 + ne + 2 * 64);
+                if (f.size() < 1 + ne) return;
+                std::vector<std::string> x(GRANT_FIXED_KNOWN);
+                for (size_t i = 0; i < GRANT_FIXED_KNOWN && i < ne; i++) x[i] = f[1 + i];
+                // name, number, freq_hz, slot, target, group, source, flags, decoder, demod, bw_hz, uplink_hz
+                if (!tk_channel(x, 0, 11, &ev.ch)) return;
+                ev.kind = trunk::PluginEvent::GRANT;
+                ev.target = tk_text(x[4], TRUNK_ID_MAX);
+                ev.group = x[5] != "0";
+                ev.source = tk_text(x[6], TRUNK_ID_MAX);
+                ev.encrypted = fl(x[7], 'e');
+                ev.emergency = fl(x[7], 'm');
+                ev.data = fl(x[7], 'd');
+                ev.update = fl(x[7], 'u');
+                ev.decoder = tk_token(x[8], TRUNK_ID_MAX, true);
+                ev.demod = tk_token(x[9], TRUNK_DEMOD_MAX, false);
+                const double bw = num_or_nan(x[10]);
+                ev.bw_hz = is_finite_value(bw) && bw > 0 && bw <= TRUNK_BW_MAX_HZ ? bw : 0.0;
+                for (size_t i = 1 + ne; i + 1 < f.size() && ev.options.size() < TRUNK_OPTIONS_MAX; i += 2) {
+                    const std::string& k = f[i];
+                    const std::string& v = f[i + 1];
+                    // not one of the host's own OPTION keys (verbose, log_raw,
+                    // video_wanted: kp::wire::host_option), the value clean text
+                    bool ok = !tk_token(k, 32, false).empty() && !kp::wire::host_option(k) &&
+                              v.size() <= TRUNK_OPTION_VALUE_MAX && kp::wire::clean_text(v, v.size()) == v;
+                    for (const auto& o : ev.options) ok = ok && o.first != k;
+                    if (ok) ev.options.emplace_back(k, v);
+                }
+                break;
+            }
+            case W_CALL: {
+                auto f = split0(p, len, 6);
+                f.resize(6);
+                const long long st = f[0].empty() ? 1 : tk_int(f[0], 0, 2, -1);
+                if (st < 0) return;
+                ev.kind = trunk::PluginEvent::CALL;
+                ev.call_state = static_cast<int>(st);
+                ev.target = tk_text(f[1], TRUNK_ID_MAX);
+                ev.group = f[2] != "0";
+                ev.source = tk_text(f[3], TRUNK_ID_MAX);
+                ev.call_slot = static_cast<int>(tk_int(f[4], -1, TRUNK_SLOT_MAX, -1));
+                ev.encrypted = fl(f[5], 'e');
+                ev.emergency = fl(f[5], 'm');
+                break;
+            }
+            default:
+                return;
+        }
+        if (!trunk_from_.empty() && trunk_from_ != r.id) trunk_reset();   // (another plugin's state)
+        trunk_from_ = r.id;
+        owner_->set_trunk_reported(true);   // (before the report goes: a reader that sees false has none in the pipe)
+        trunk_send(r.id, std::move(ev));
+    }
+
+    // kp::wire::OPTION_CHOICES: key, then value / label pairs (kp::Host::option_choices).
+    // Only for an option the plugin declares; the text comes from a child process (and
+    // a DAB label from the air), so it is bounded and checked here again: a value the
+    // page couldn't set (DIGITAL_OPT: <= 100 bytes, no control characters) or that
+    // repeats is dropped, a label cut at a character boundary
+    void on_option_choices(Runner& r, const char* p, size_t len) {
+        auto f = split0(p, len, 1 + 2 * CHOICES_MAX);
+        if (f.empty() || !r.known) return;
+        bool declared = false;
+        for (const auto& o : r.info.options) declared = declared || o.key == f[0];
+        if (!declared) return;
+        std::vector<std::pair<std::string, std::string>> list;
+        for (size_t i = 1; i + 1 < f.size(); i += 2) {
+            std::string& v = f[i];
+            std::string& l = f[i + 1];
+            bool ok = v.size() <= CHOICE_VALUE_MAX;
+            for (unsigned char c : v) ok = ok && c >= 0x20 && c != 0x7F;
+            for (const auto& x : list) ok = ok && x.first != v;
+            if (!ok) continue;
+            for (char& c : l)
+                if (static_cast<unsigned char>(c) < 0x20 || c == 0x7F) c = ' ';
+            if (l.size() > CHOICE_LABEL_MAX) {
+                size_t e = CHOICE_LABEL_MAX;
+                while (e > 0 && (static_cast<unsigned char>(l[e]) & 0xC0) == 0x80) e--;
+                l.resize(e);
+            }
+            if (l.empty()) l = v;
+            list.emplace_back(std::move(v), std::move(l));
+        }
+        report_.choices_set(r.id, f[0], std::move(list));
     }
 
     // kp::wire::SPATIAL: id, label, start_s, end_s, delay_us, power_db, snr_db,
@@ -1176,7 +1621,56 @@ private:
     // kp::wire::PLOT -> the decoder's latest plot (JSON for the page)
     void on_plot(Runner& r, const char* p, size_t len) {
         auto f = split0(p, len, 8 + 3 * 64 + 1);
-        if (f.size() < 9) return;
+        std::string o = plot_json(f);
+        if (!o.empty()) report_.plot_set(r.id, r.id, std::move(o));
+    }
+
+    // kp::wire::PLOT_EX: E, E extension fields (id, place, click_option,
+    // click_also, click_snap, click_step - later ones skipped), then a PLOT
+    // payload. Stored as "<plugin>/<id>" (or "<plugin>" with no id, as PLOT),
+    // the extension as more JSON keys: id, pos ("video" = beside the video
+    // display), opt / also (a click sets them; only valid option keys and
+    // printable values pass), snap, step. A page that doesn't know them
+    // shows a "<plugin>" plot as before and never looks at the others.
+    void on_plot_ex(Runner& r, const char* p, size_t len) {
+        const size_t nl = static_cast<size_t>(std::find(p, p + std::min<size_t>(len, 4), '\0') - p);
+        const std::string es(p, nl);
+        if (es.empty() || es.size() > 2 || es.find_first_not_of("0123456789") != std::string::npos) return;
+        const size_t ne = static_cast<size_t>(std::stoi(es));
+        auto f = split0(p, len, 1 + ne + 8 + 3 * 64 + 1);
+        if (f.size() < 1 + ne) return;
+        auto ext = [&](size_t i) { return i < ne ? f[1 + i] : std::string(); };
+        const std::string id = ext(0);
+        if (id.size() > 32) return;
+        for (unsigned char c : id)
+            if (!(std::isalnum(c) || c == '_' || c == '.' || c == '-')) return;
+        std::string opt = ext(2), also = ext(3);
+        if (!opt.empty() && !valid_option_key(r.id + "." + opt)) opt.clear();
+        if (!also.empty()) {
+            const size_t eq = also.find('=');
+            bool ok = eq != std::string::npos && valid_option_key(r.id + "." + also.substr(0, eq)) && also.size() - eq - 1 <= 100;
+            for (unsigned char c : also)
+                if (c < 0x20 || c == 0x7F) ok = false;
+            if (!ok) also.clear();
+        }
+        auto jn = [](const std::string& t) {
+            const double v = num_or_nan(t);
+            if (!is_finite_value(v) || v <= 0) return std::string("null");
+            char b[48];
+            snprintf(b, sizeof b, "%.9g", v);
+            return std::string(b);
+        };
+        std::string o = plot_json(std::vector<std::string>(f.begin() + static_cast<std::ptrdiff_t>(1 + ne), f.end()));
+        if (o.empty()) return;
+        o.pop_back();   // the closing brace
+        o += ",\"id\":\"" + json_escape(id) + "\",\"pos\":\"" + std::string(ext(1) == "1" ? "video" : "") + "\",\"opt\":\"" +
+             json_escape(opt) + "\",\"also\":\"" + json_escape(also) + "\",\"snap\":" + jn(ext(4)) + ",\"step\":" + jn(ext(5)) + "}";
+        report_.plot_set(r.id, id.empty() ? r.id : r.id + "/" + id, std::move(o), MAX_PLOTS_PER_PLUGIN);
+    }
+
+    // a PLOT payload's fields as the page's JSON; "" = malformed
+    static std::string plot_json(const std::vector<std::string>& f) {
+        if (f.size() < 9) return "";
         auto jn = [](const std::string& t, int prec) {
             const double v = num_or_nan(t);
             if (!is_finite_value(v)) return std::string("null");
@@ -1204,7 +1698,42 @@ private:
             o += std::string(k ? "," : "") + "[" + jn(f[i], 9) + ",\"" + json_escape(f[i + 1].substr(0, 16)) + "\",\"" +
                  json_escape(f[i + 2].substr(0, 32)) + "\"]";
         o += "]}";
-        report_.plot_set(r.id, std::move(o));
+        return o;
+    }
+
+    // kp::wire::VIDEO: uint16 width, height; uint8 format, flags; uint16
+    // label_len; label; then width*height*bpp pixel bytes (bpp = 1 GRAY8 /
+    // 3 RGB24), all little-endian. Forwarded as a binary frame to the panel's
+    // canvas; a frame whose length doesn't match its header is dropped.
+    void on_video(Runner& r, const char* p, size_t len) {
+        constexpr size_t HDR = 8;   // width, height, format, encoding, label_len
+        if (len < HDR || !video_wanted.load(std::memory_order_relaxed)) return;   // no viewer: no copies
+        const auto* u = reinterpret_cast<const uint8_t*>(p);
+        const uint32_t w = static_cast<uint32_t>(u[0]) | (static_cast<uint32_t>(u[1]) << 8);
+        const uint32_t h = static_cast<uint32_t>(u[2]) | (static_cast<uint32_t>(u[3]) << 8);
+        const uint8_t format = u[4];
+        const uint8_t encoding = u[5];   // 0 = raw pixels, 2 = JPEG bitstream
+        const uint32_t label_len = static_cast<uint32_t>(u[6]) | (static_cast<uint32_t>(u[7]) << 8);
+        if (format > 1 || encoding > 2 || w == 0 || h == 0) return;
+        if (len < HDR + label_len) return;   // the label must fit
+        size_t data_len;
+        if (encoding == 0) {   // raw: the pixel count must match the geometry exactly
+            const size_t bpp = format == 1 ? 3 : 1;
+            data_len = static_cast<size_t>(w) * static_cast<size_t>(h) * bpp;
+            if (HDR + label_len + data_len != len) return;
+        } else {   // JPEG: a variable-length blob - the host forwards it opaquely
+            data_len = len - HDR - label_len;
+            if (data_len == 0) return;
+        }
+        VideoFrameReport vf;
+        vf.width = static_cast<int>(w);
+        vf.height = static_cast<int>(h);
+        vf.format = format;
+        vf.encoding = encoding;
+        vf.label.assign(p + HDR, label_len);
+        vf.pixels.assign(u + HDR + label_len, u + HDR + label_len + data_len);
+        owner_->deliver_video(vf);
+        (void)r;
     }
 
     // kp::wire::MAP_POINT: id, lat, lon, label, kind, heading, altitude_m,
@@ -1273,10 +1802,10 @@ private:
             s.packet = true;
             if (f.size() > 8) {
                 // the plugin's frequency -> the VFO's: the AFC mixer moved the band
-                // down by afc_hz_, the invert option mirrored it first
+                // down by afc_hz_
                 if (!f[6].empty()) {
                     const double pf = strtod(f[6].c_str(), nullptr);
-                    if (is_finite_value(pf)) s.freq_hz = opts_.invert ? -(pf + afc_hz_) : pf + afc_hz_;
+                    if (is_finite_value(pf)) s.freq_hz = pf + afc_hz_;
                 }
                 s.bw_hz = std::clamp(strtod(f[7].c_str(), nullptr), 0.0, static_cast<double>(in_rate_));
                 s.avg_s = std::clamp(strtod(f[8].c_str(), nullptr), 0.0, 3600.0);
@@ -1314,8 +1843,7 @@ private:
                         const double im = strtod(q, &e);
                         if (e == q) break;
                         if (!is_finite_value(re) || !is_finite_value(im)) break;
-                        // the invert option negated every antenna's Q: R conjugated
-                        c.emplace_back(re, opts_.invert ? -im : im);
+                        c.emplace_back(re, im);
                         q = *e == ',' ? e + 1 : e;
                     }
                     if (c.size() == static_cast<size_t>(m * m)) {
@@ -1443,19 +1971,32 @@ private:
             for (const auto& v : valid_) cnt[v.second]++;
             afc_update(t);
             old = detected_;
+            // A plugin whose valid frames come further apart than the window
+            // (its squelch hold says so: inmarsat_c, 8.64 s frames) stays
+            // detected for that hold - else the status would say "Signal
+            // lost" / "Receiving" once per frame
+            auto held = [&](const std::string& id) {
+                const auto h = hold_ms_by_.find(id);
+                const auto lv = last_valid_by_.find(id);
+                return h != hold_ms_by_.end() && h->second > DETECT_WINDOW_MS &&
+                       lv != last_valid_by_.end() && t - lv->second < h->second;
+            };
             if (mode_ == Mode::PLUGIN) {
-                detected_ = cnt[plugin_] > 0 ? plugin_ : "";
+                detected_ = cnt[plugin_] > 0 || held(plugin_) ? plugin_ : "";
             } else {
                 std::string best;
                 int bc = 0;
                 for (const auto& kv : cnt)
                     if (kv.second > bc) { bc = kv.second; best = kv.first; }
                 // switch only on a clear majority (2+ frames), keep the
-                // current one while it is still receiving
+                // current one while it is still receiving - or held (above)
+                // with no other plugin taking over
                 if (!detected_.empty() && cnt[detected_] > 0 && cnt[detected_] * 2 >= bc) {
                     // keep
-                } else {
-                    detected_ = bc >= 2 ? best : "";
+                } else if (bc >= 2) {
+                    detected_ = best;
+                } else if (detected_.empty() || !held(detected_)) {
+                    detected_ = "";
                 }
             }
             now = detected_;
@@ -1468,6 +2009,9 @@ private:
                 residual_hz_ = 0;
             }
         }
+        // Auto detect locked onto another plugin: what the previous lead
+        // said about a trunked system is stale (it going quiet is not)
+        if (now != old && !now.empty() && !trunk_from_.empty() && now != trunk_from_) trunk_reset();
         if (now != old) {
             if (!now.empty())
                 report_.event(now, std::string(mode_ == Mode::AUTO ? "Detected " : "Receiving ") + name_of(now), 0.0);
@@ -1503,7 +2047,8 @@ private:
 // ---------------------------------------------------------------------------
 // DigitalDecoder
 // ---------------------------------------------------------------------------
-DigitalDecoder::DigitalDecoder(bool threaded) : engine_(std::make_unique<Engine>(report_, this, !threaded)) {
+DigitalDecoder::DigitalDecoder(bool threaded, bool internal_streams)
+    : engine_(std::make_unique<Engine>(report_, this, !threaded, internal_streams)), internal_streams_(internal_streams) {
     interp_ = firinterp_rrrf_create_kaiser(6, 8, 60.0f);
     if (threaded) worker_ = std::thread([this] {
         pthread_setname_np(pthread_self(), "digital-dec");
@@ -1619,6 +2164,8 @@ std::string DigitalDecoder::plugin_id() const {
 void DigitalDecoder::set_options(const Options& o) {
     std::lock_guard<std::mutex> lk(opt_mu_);
     opts_ = o;
+    log_mode_.store(o.log, std::memory_order_relaxed);
+    pos_s_.store(o.pos_s, std::memory_order_relaxed);
 }
 
 Options DigitalDecoder::options() const {
@@ -1641,32 +2188,92 @@ void DigitalDecoder::deliver_talker(const TalkerSpan& s) {
 }
 
 void DigitalDecoder::push(const std::complex<float>* x, size_t n, float rate_hz, double rf_hz, uint64_t pos,
-                          const std::complex<int16_t>* mc, int mc_m) {
-    if (mode() == Mode::OFF || n == 0) return;
+                          const std::complex<int16_t>* mc, int mc_m, int bw_hz, const AuxStream* aux, size_t naux) {
+    // n = 0 with internal streams: the VFO has no samples this block (the
+    // beamformer held them back) - its internal streams still go, so they
+    // stay continuous
+    if (!internal_streams_ || !aux) naux = 0;
+    if (n > 0 && !x) n = 0;
+    if (mode() == Mode::OFF || (n == 0 && naux == 0) || !(rate_hz > 0)) return;
     // only an array plugin runs: it never sees this stream - a one-sample
     // tick every 100 ms keeps the engine going (starts the plugin, reads its
     // replies, follows the RF) without copying 2.4 MHz of samples
-    if (array_only_.load(std::memory_order_relaxed) && rate_hz > 0) {
+    if (array_only_.load(std::memory_order_relaxed)) {
+        if (n == 0) return;
         if (pos != NO_POS && tick_pos_ != NO_POS && pos >= tick_pos_ && static_cast<double>(pos - tick_pos_) < 0.1 * rate_hz) return;
         tick_pos_ = pos;
         n = 1;
+        naux = 0;
     }
+    // the copies are made outside the queue's lock (the worker takes it per block)
+    Block b;
+    b.x.assign(x, x + n);
+    b.rate = rate_hz;
+    b.rf = rf_hz;
+    b.pos = pos;
+    b.ns = n;
+    b.bw = bw_hz;
+    b.dur = static_cast<double>(n) / rate_hz;
+    if (mc && mc_m >= 2) {
+        b.mc.assign(mc, mc + n * static_cast<size_t>(mc_m));
+        b.m = mc_m;
+    }
+    if (aux && naux && internal_streams_) {
+        b.aux.resize(naux);
+        for (size_t k = 0; k < naux; k++) {
+            AuxBlock& a = b.aux[k];
+            a.w = aux[k].width_hz;
+            a.rate = aux[k].rate_hz;
+            a.pos = aux[k].pos;
+            if (aux[k].x) a.x.assign(aux[k].x, aux[k].x + aux[k].n);
+            if (aux[k].mc && aux[k].mc_m >= 2) {
+                a.mc.assign(aux[k].mc, aux[k].mc + aux[k].n * static_cast<size_t>(aux[k].mc_m));
+                a.m = aux[k].mc_m;
+            }
+        }
+        // the block's signal by its internal streams: they come every block,
+        // while the beamformer's output for the VFO is withheld some blocks
+        // and longer in the next one (no double count either way)
+        double d = 0;
+        for (const auto& a : b.aux)
+            if (a.rate > 0) d = std::max(d, static_cast<double>(a.x.size()) / a.rate);
+        if (d > 0) b.dur = d;
+    }
+    enqueue(std::move(b));
+}
+
+// The queue holds at most QUEUE_MAX_SECONDS of signal - the VFO's block and
+// its internal streams go and stay together, so the cap bounds both (a 2.4
+// MHz internal stream is 19 MB a second). A decoder that fell behind (CPU
+// starved) loses the oldest blocks
+void DigitalDecoder::enqueue(Block&& b) {
     {
         std::lock_guard<std::mutex> lk(q_mu_);
-        queue_.push_back({std::vector<std::complex<float>>(x, x + n), rate_hz, rf_hz, pos, {}, 0, 0, n});
-        if (mc && mc_m >= 2) {
-            queue_.back().mc.assign(mc, mc + n * static_cast<size_t>(mc_m));
-            queue_.back().m = mc_m;
-        }
-        queued_samples_ += n;
-        // decoder fell behind (CPU starved): drop the oldest data
-        while (queued_samples_ > static_cast<size_t>(rate_hz) * QUEUE_MAX_SECONDS && queue_.size() > 1) {
-            queued_samples_ -= queue_.front().ns;
+        queued_s_ += b.dur;
+        queue_.push_back(std::move(b));
+        while (queued_s_ > static_cast<double>(QUEUE_MAX_SECONDS) && queue_.size() > 1) {
+            queued_s_ -= queue_.front().dur;
             queue_.pop_front();
             dropped_++;
         }
+        if (queue_.size() == 1) queued_s_ = queue_.front().dur;   // (no drift)
     }
     q_cv_.notify_one();
+}
+
+int DigitalDecoder::wanted_streams(StreamWant* out) const {
+    std::lock_guard<std::mutex> lk(streams_mu_);
+    const int n = streams_n_.load(std::memory_order_relaxed);
+    for (int i = 0; i < n; i++) out[i] = streams_[i];
+    return n;
+}
+
+void DigitalDecoder::set_wanted_streams(const std::vector<StreamWant>& w) {
+    std::lock_guard<std::mutex> lk(streams_mu_);
+    const int n = std::min<int>(static_cast<int>(w.size()), MAX_STREAMS);
+    for (int i = 0; i < n; i++) streams_[i] = w[static_cast<size_t>(i)];
+    streams_n_.store(n, std::memory_order_relaxed);
+    streams_gen_.fetch_add(1, std::memory_order_release);
 }
 
 void DigitalDecoder::set_array_wanted(bool on, double burst_s, double period_s, bool only) {
@@ -1690,17 +2297,8 @@ void DigitalDecoder::push_array(const std::complex<float>* const* ch, int m, siz
     b.pos = pos;
     b.x.resize(static_cast<size_t>(m) * n);
     for (int k = 0; k < m; k++) std::copy_n(ch[k], n, b.x.data() + static_cast<size_t>(k) * n);
-    {
-        std::lock_guard<std::mutex> lk(q_mu_);
-        queue_.push_back(std::move(b));
-        queued_samples_ += n;
-        while (queued_samples_ > static_cast<size_t>(rate_hz) * QUEUE_MAX_SECONDS && queue_.size() > 1) {
-            queued_samples_ -= queue_.front().ns;
-            queue_.pop_front();
-            dropped_++;
-        }
-    }
-    q_cv_.notify_one();
+    b.dur = static_cast<double>(n) / rate_hz;
+    enqueue(std::move(b));
 }
 
 void DigitalDecoder::set_tune_handler(TuneHandler h) {
@@ -1717,6 +2315,20 @@ std::string DigitalDecoder::deliver_tune(double rf_hz) {
     return h ? h(rf_hz) : std::string("this receiver can't retune for plugins");
 }
 
+void DigitalDecoder::set_trunk_handler(TrunkHandler h) {
+    std::lock_guard<std::mutex> lk(talker_mu_);
+    trunk_handler_ = std::move(h);
+}
+
+void DigitalDecoder::deliver_trunk(const std::string& plugin, trunk::PluginEvent&& ev) {
+    TrunkHandler h;
+    {
+        std::lock_guard<std::mutex> lk(talker_mu_);
+        h = trunk_handler_;
+    }
+    if (h) h(plugin, std::move(ev));
+}
+
 void DigitalDecoder::set_spatial_handler(SpatialHandler h) {
     std::lock_guard<std::mutex> lk(talker_mu_);
     spatial_handler_ = std::move(h);
@@ -1731,12 +2343,27 @@ void DigitalDecoder::deliver_spatial(const SpatialReport& s) {
     if (h) h(s);
 }
 
+void DigitalDecoder::set_video_handler(VideoHandler h) {
+    std::lock_guard<std::mutex> lk(talker_mu_);
+    video_handler_ = std::move(h);
+}
+
+void DigitalDecoder::deliver_video(const VideoFrameReport& f) {
+    VideoHandler h;
+    {
+        std::lock_guard<std::mutex> lk(talker_mu_);
+        h = video_handler_;
+    }
+    if (h) h(f);
+}
+
 void DigitalDecoder::process(const std::complex<float>* x, size_t n, float rate_hz, double rf_hz, uint64_t pos,
-                             const std::complex<int16_t>* mc, int mc_m) {
+                             const std::complex<int16_t>* mc, int mc_m, int bw_hz, const AuxStream* aux, size_t naux) {
     if (reset_pending_.exchange(false)) engine_->reset_all();
     engine_->configure(mode(), options(), plugin_id());
     want_mc_.store(engine_->multichannel(), std::memory_order_relaxed);
-    engine_->process(x, n, rate_hz, rf_hz, pos, mc, mc_m);
+    engine_->process(x, n, rate_hz, rf_hz, pos, mc, mc_m, bw_hz, internal_streams_ ? aux : nullptr,
+                     internal_streams_ ? naux : 0);
 }
 
 void DigitalDecoder::drain(int timeout_ms) { engine_->drain(timeout_ms); }
@@ -1761,7 +2388,7 @@ void DigitalDecoder::run() {
             if (!queue_.empty()) {
                 b = std::move(queue_.front());
                 queue_.pop_front();
-                queued_samples_ -= b.ns;
+                queued_s_ = queue_.empty() ? 0.0 : queued_s_ - b.dur;
                 have = true;
             }
         }
@@ -1769,8 +2396,25 @@ void DigitalDecoder::run() {
         engine_->configure(mode(), options(), plugin_id());
         want_mc_.store(mode() != Mode::OFF && engine_->multichannel(), std::memory_order_relaxed);
         if (have && mode() != Mode::OFF) {
-            if (b.am > 0) engine_->process_array(b.x.data(), b.am, b.ns, b.rate, b.rf, b.pos);
-            else engine_->process(b.x.data(), b.x.size(), b.rate, b.rf, b.pos, b.m ? b.mc.data() : nullptr, b.m);
+            if (b.am > 0) {
+                engine_->process_array(b.x.data(), b.am, b.ns, b.rate, b.rf, b.pos);
+            } else {
+                AuxStream aux[MAX_STREAMS];
+                size_t naux = 0;
+                for (const auto& a : b.aux) {
+                    if (naux >= static_cast<size_t>(MAX_STREAMS)) break;
+                    AuxStream& s = aux[naux++];
+                    s.width_hz = a.w;
+                    s.rate_hz = a.rate;
+                    s.x = a.x.data();
+                    s.n = a.x.size();
+                    s.pos = a.pos;
+                    s.mc = a.m ? a.mc.data() : nullptr;
+                    s.mc_m = a.m;
+                }
+                engine_->process(b.x.data(), b.x.size(), b.rate, b.rf, b.pos, b.m ? b.mc.data() : nullptr, b.m, b.bw,
+                                 aux, naux);
+            }
         }
         pending = engine_->flush_pending();
     }
@@ -1838,8 +2482,10 @@ std::string DigitalDecoder::status_json(uint64_t events_after, size_t max_events
         const auto& p = s.plugins[i];
         o << (i ? "," : "") << "{\"id\":\"" << json_escape(p.id) << "\",\"name\":\"" << json_escape(p.name)
           << "\",\"version\":\"" << json_escape(p.version) << "\",\"state\":\"" << json_escape(p.state)
-          << "\",\"error\":\"" << json_escape(p.error) << "\",\"rate\":" << p.rate << ",\"dropped\":" << p.dropped
-          << ",\"log\":[";
+          << "\",\"error\":\"" << json_escape(p.error) << "\",\"rate\":" << p.rate << ",\"dropped\":" << p.dropped;
+        // Auto detect's internal stream it runs on (Hz; absent = the VFO's own)
+        if (p.stream_hz > 0) o << ",\"stream_hz\":" << p.stream_hz;
+        o << ",\"log\":[";
         for (size_t k = 0; k < p.tail.size(); k++) o << (k ? "," : "") << "\"" << json_escape(p.tail[k]) << "\"";
         o << "]}";
     }
@@ -1850,7 +2496,7 @@ std::string DigitalDecoder::status_json(uint64_t events_after, size_t max_events
           << ",\"state\":\"" << json_escape(voice_state_) << "\"}";
     }
     Options op = options();
-    o << ",\"opts\":{\"verbose\":" << (op.verbose ? "true" : "false") << ",\"invert\":" << (op.invert ? "true" : "false")
+    o << ",\"opts\":{\"verbose\":" << (op.verbose ? "true" : "false") << ",\"log\":" << op.log << ",\"pos_s\":" << op.pos_s
       << ",\"map\":" << (op.map ? "true" : "false")
       << ",\"plugin\":{";
     first = true;
@@ -1859,6 +2505,9 @@ std::string DigitalDecoder::status_json(uint64_t events_after, size_t max_events
         first = false;
     }
     o << "}}";
+    // the options' run-time choices (kp::Host::option_choices), keyed as opts.plugin;
+    // {} = none: the page draws the declared list / text field
+    o << ",\"choices\":" << report_.choices_json();
     // always when asked ({} = none): pages keep the last tables between pushes without them
     if (tables) {
         o << ",\"tables\":" << report_.tables_json() << ",\"plots\":" << report_.plots_json();

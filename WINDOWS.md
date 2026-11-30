@@ -15,7 +15,8 @@ apps the way `run.sh` does on Linux.
    *Replace Driver* (or *Install Driver*). Repeat for each of the five entries
    (the list shows one per tuner). Do NOT replace the driver of interface 1, and
    on the KrakenSDR Wideband variant leave the moRFeus LO (`10C4 EAC9`) on
-   Windows' own HID driver.
+   Windows' own HID driver. Ordinary RTL-SDR dongles (no KrakenSDR, see
+   *Ordinary RTL-SDR dongles* in README.md) need the same driver, once each.
 2. **Build.** Double-click `build_windows.bat` (or run it in a terminal). The
    first run installs [MSYS2](https://www.msys2.org) into `C:\msys64` if it is
    not there (no administrator rights needed; ~1 GB with the compilers), then
@@ -33,8 +34,16 @@ apps the way `run.sh` does on Linux.
    windows. The client starts once Heimdall's phase calibration has converged,
    and the browser opens the client UI.
    - Heimdall: <http://localhost:8070>
-   - DoA client: <https://localhost:8080> (self-signed certificate: accept the
-     browser warning once), DoA value page for the Android app <http://localhost:8081>
+   - DoA client: <https://localhost:8080>, DoA value page for the Android app <http://localhost:8081>.
+     The browser warns about the page until the device trusts this
+     receiver's own certificate authority: install it once per device, as
+     the README's [HTTPS certificate](README.md#https-certificate) section
+     shows (on this PC: open `kraken_doa_v2\krakensdr-ca.crt` → Install
+     Certificate → Current User → **Trusted Root Certification
+     Authorities**; other PCs and phones download it from the page's
+     Telemetry sheet → HTTPS certificate). kraken_doa makes and renews it
+     itself; a new computer name makes a new one, which every device then
+     installs again.
 4. **Windows Firewall** asks once per program whether `heimdall.exe` and
    `kraken_doa.exe` may accept connections - allow them on private networks
    to reach the web UIs from other PCs / phones (localhost always works).
@@ -99,7 +108,7 @@ source checkout (`build_windows.bat`), then packaged again with
 `kraken_doa_v2\transcribe\build\kraken_whisper.exe` /
 `kraken_doa_v2\plugins\<id>\build\decoder.exe` into the same folder of the
 package; ↻ in the plugin list picks up a new plugin). The package carries no
-speech models: the Voice to Text box downloads them. The build steps the web
+speech models: ⚙ Setup Settings → 🗣 Voice to Text downloads them (⬇ Get). The build steps the web
 UI shows on a Windows receiver are meant for that source checkout.
 
 The package's `LICENSE.txt` says which licence covers which program;
@@ -115,7 +124,10 @@ librtlsdr fork and its tools, libusb). Pass the folder on with the package
   fixes in the librtlsdr fork ([krakenrf/librtlsdr](https://github.com/krakenrf/librtlsdr)
   since commit 00606c0; heimdall needs 578b43d or later on every platform -
   its faster retunes and the retry of a stalled USB control write - and its
-  `make` updates an older `librtlsdr` clone, or stops if it can't). The important one: the sample stream runs
+  `make` (`build_windows.bat`) updates an older `librtlsdr` clone, or stops
+  if it can't; a clone that only lacks the fork's newest features is
+  updated too, and when that can't be done the build goes on with one line
+  saying so - `run.bat` itself never builds). The important one: the sample stream runs
   with WinUSB's RAW_IO policy - without it the dongles dropped short bursts of
   samples a few times a minute and the array lost its sample alignment. It
   needs libusb 1.0.30 or newer (MSYS2's current one; an older libusb gives a
@@ -169,11 +181,11 @@ librtlsdr fork and its tools, libusb). Pass the folder on with the package
   `build_windows.bat` (or `make -C kraken_doa_v2 whisper` in an MSYS2 UCRT64
   shell) builds whisper.cpp and fetches the base.en model.
 - **Digital voice codecs** (not shipped - licensing, see the README's
-  "Digital voice codecs"; the web UI's "🔐 Digital Decoders" box shows the
+  "Digital voice codecs"; the web UI's ⚙ Setup Settings → 🔐 Decoders shows the
   steps below for a missing one). Build them in the MSYS2 UCRT64 shell
   (`C:\msys64\ucrt64.exe`) and put the results in the `kraken_doa_v2` folder,
   next to `kraken_doa.exe`:
-  - DMR / D-STAR / NXDN (AMBE, mbelib): `libmbe.dll` (or
+  - P25 Phase 2 / DMR / D-STAR / NXDN / Yaesu Fusion DN (AMBE, mbelib): `libmbe.dll` (or
     `KRAKEN_MBELIB=<path>`), as the `.so` on Linux:
 
     ```
@@ -210,6 +222,13 @@ librtlsdr fork and its tools, libusb). Pass the folder on with the package
     a patch file as text unless told `--binary`, and the codec's sources
     have DOS (CRLF) line ends - without it every hunk fails with
     "different line endings".
+  - DAB+ (HE-AAC v2, Fraunhofer FDK AAC): MSYS2's package, then copy
+    `C:\msys64\ucrt64\bin\libfdk-aac-2.dll` into the `kraken_doa_v2` folder
+    (or set `KRAKEN_AAC_LIB=<path>`; or have it on the PATH):
+
+    ```
+    pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac
+    ```
 
   Then switch the decoders off and on (or restart the stack); the box shows
   the codec as installed.

@@ -141,7 +141,7 @@ resampler-offset registers, no tuner-PLL retune. Resolution ≈ one register cou
 |-------|--------|--------|
 | `BURSTING` | \|lag\| ≥ 6 | Coarse open-loop PPM bursts bring lag into the fine regime (the peak smears at high PPM). |
 | `SERVOING` | \|lag\| < 6 | Continuous proportional servo on the **median of 10 readings** (~4 Hz). Rate tiers: 16 counts > 2 samples, 4 counts > 1, then **1 count** (hardware minimum) < 1 sample. The servo also *learns* the random ±0.2–0.3-sample kick each register write produces. |
-| Digital trim | \|residual\| < 0.75 | Final sub-sample residual folds into a per-channel **8-tap windowed-sinc fractional-delay FIR** in software — because every hardware write kicks the lag, the finest alignment must never touch hardware. |
+| Digital trim | \|residual\| < 0.75 | Final sub-sample residual folds into a per-channel **16-tap windowed-sinc fractional-delay FIR** in software — because every hardware write kicks the lag, the finest alignment must never touch hardware. |
 | `CONVERGED` | \|lag\| < 0.02 | Locked after two quiet windows. |
 
 All channels run the fractional-delay FIR at all times (a unit delta when idle) so
@@ -161,26 +161,33 @@ State machine: `WAITING_FOR_LAG_COMPLETION` → `MEASURING_INITIAL_PHASE` (avera
 source off, FFT auto-disabled. A frequency change restarts this after a short
 stability cooldown.
 
-### 4. Optional: per-bin (frequency-dependent) EQ
+### 4. Per-bin (frequency-dependent) EQ - on by default
 
-Scalar phase compensation aligns each channel at the band *center* only; residual
-IF-filter group-delay differences and sub-sample lag leave a few degrees of error at
-the band edges. The optional **Per-Bin Phase Calibration** mode (web UI checkbox,
-**OFF by default**) fixes this band-wide: after scalar convergence it accumulates the
-per-bin cross-spectrum `⟨Xᵢ(f)·conj(X_ref(f))⟩` over an extra window (noise still on),
-designs a short complex **phase-only equalizing FIR** per channel
-(`FIR_LEN = 32` taps, SNR-gated, reference = pure delta so all keep a common group
-delay), and applies it as the final pipeline stage. Off by default because it adds a
-per-channel complex FIR to the hot path — enable only on faster hardware (e.g. Pi 5).
+Scalar phase compensation aligns each channel at the band *center* only; the
+tuners' IF filters differ a little, which leaves 4-9° of phase error between
+channels near the band edges. The **Per-Bin Phase Calibration** (web UI switch
+"Per-bin EQ", **ON by default** on every system) fixes this band-wide: after scalar
+convergence it accumulates the per-bin cross-spectrum `⟨Xᵢ(f)·conj(X_ref(f))⟩` over
+8 snapshots (noise still on) and fits a **12-tap complex FIR** per channel by least
+squares (`src/dsp/per_bin_wls.cpp`: 128 groups of 256 bins, a median gate against
+weak groups, fitted to ±0.42 fs, regularised; the reference channel is a pure 6-sample
+delay so every channel keeps the same group delay). It runs as the last stage of the
+conversion (planar, vectorized; `convblk::PlanarEq` in `src/sdr/sdr_pipeline.cpp`).
+Once the taps are applied, the band-average phase of the equalized stream is
+measured again (3 readings) and folded into the compensation vector, so the
+eigenvector calibration and Check Calibration read the same stream with and without
+the EQ. Worst inter-channel phase within ±0.4 fs on the dev KrakenSDR: 0.5-1.6° with
+it, 4-9° without. Cost: ~0.5 s more per recalibration, ~5 % of one core on a Pi 5
+(`docs/dev/calibration.md` *The per-bin EQ*).
 
-The toggle is **persisted** in `heimdall_settings.conf` (a `key=value` file in the
-working dir, read at startup by `core/settings.cpp`); a saved "on" rebuilds the
-equalizer automatically during the first calibration.
+The toggle is **persisted** in `heimdall_settings.conf` (`per_bin_eq_ls12=0|1`, a
+`key=value` file in the working dir, read at startup by `core/settings.cpp`); the old
+32-tap EQ's `per_bin_eq` key is ignored, so a receiver that had it off gets the new
+one on. Turning it on or off recalibrates (phase only).
 
 > **Half-buffer offset:** the correlation FFT transforms the reference at a CS/2
 > offset, multiplying its spectrum by `(-1)ᵏ`. The per-bin accumulation cancels this
-> so the designed impulse lands at the intended group-delay tap (logged as
-> "impulse peak at tap N").
+> so the design sees the true cross-spectrum.
 
 ### 5. Coherence-loss detection & recovery
 
@@ -208,7 +215,7 @@ surfaced in the control-port status; a recovery that never converges is aborted 
 | `slide_convergence_threshold` | 0.02 | Lag lock target (samples) |
 | `convergence_threshold_degrees` | 1.0 | Phase lock target |
 | `NOISE_SETTLE_MS` | 150 | Discard window after noise-source on |
-| `PerBin FIR_LEN / REQUIRED_SNAPSHOTS / SNR_GATE` | 32 / 32 / 0.05 | Per-bin equalizer length, averaging, low-SNR gate |
+| `PerBin FIR_LEN / REQUIRED_SNAPSHOTS / FIT_BAND` | 12 / 8 / 0.42 | Per-bin equalizer length, averaging, fitted band (fs) |
 
 ---
 
@@ -223,14 +230,17 @@ surfaced in the control-port status; a recovery that never converges is aborted 
 
 ### Web interface (port 8070)
 
-uWebSockets serves `index.html` (loaded at runtime — edit and refresh, no rebuild)
-on `GET /`, and a WebSocket that **broadcasts a binary correlation/state frame every
+uWebSockets serves `index.html` (read once at startup — edit and restart heimdall,
+no rebuild) on `GET /`, and a WebSocket that **broadcasts a binary correlation/state frame every
 50 ms (20 Hz)**: a header (num elements, correlation size, ref channel, compensation
 active, bias-tee state, per-bin enabled), current frequency/gain/RTL-TCP channel,
 then per-channel scale factors, lags, phases, compensation state, and decimated
-correlation traces. The UI gives frequency/gain control, bias-tee toggle, per-bin
-calibration toggle, RTL-TCP channel selection, and live correlation/compensation
-plots.
+correlation traces. The page (the same dark look as the DoA client's) shows the
+calibration state in its top bar and has cards for the channel table with Check
+Calibration / Full Recalibration, tuning, the noise source and periodic check,
+the element count and antenna bias tees, RTL-TCP, the Wideband board, forward
+compensation, and the live phase and correlation graphs
+(`docs/dev/web-ui.md`).
 
 **Incoming WebSocket commands (text):**
 
@@ -238,16 +248,22 @@ plots.
 |---------|--------|
 | `FFT_ENABLE` / `FFT_DISABLE` | Enable/disable FFT processing (clears the post-cal auto-disable) |
 | `BIAS_TEE_ENABLE` / `BIAS_TEE_DISABLE` | Switch the noise source on/off (all devices) |
-| `PER_BIN_ENABLE` / `PER_BIN_DISABLE` | Toggle per-bin phase calibration (persisted) |
+| `PER_BIN_ENABLE` / `PER_BIN_DISABLE` | Per-bin phase calibration on (default) / off; persisted, recalibrates |
 | `SDR_SETTINGS:{"frequency":F,"gain":G}` | Set center frequency / gain with cooldown handling |
 | `RTL_TCP_CHANNEL:<n>` | Select which channel the RTL-TCP server streams |
+| `ANT_BIAS_MASK:<mask>` | Antenna bias tees, bit N = channel N (saved; the control port's `set_antenna_bias_tees` does the same) |
 
 ### TCP control (port 8092, JSON)
 
 Newline-delimited JSON commands; the server also **broadcasts a status JSON at 2 Hz**
 with `settings` (center_freq, gain, sample_rate, rtl_tcp_channel), `num_channels`,
 `operating_mode` (`coherent`/`wideband`), `wideband_enabled`, `cooldown_active` /
-`cooldown_remaining_ms`, and the coherence fields `coherence_events` + `recovering`.
+`cooldown_remaining_ms`, the coherence fields `coherence_events` + `recovering`, and
+`lag_no_peak`: the channels whose lag calibration has found no correlation peak for
+60 s (normally `[]`; the dongles' streams most likely started more than +-16384
+samples apart - run a Full Recalibration / `reset_lag_compensation`, and restart
+heimdall if the channel shows up again; heimdall also logs one warning line per
+channel to stderr).
 
 ```bash
 echo '{"command":"set_frequency","frequency":433000000}' | nc localhost 8092
@@ -260,8 +276,10 @@ echo '{"command":"set_frequency","frequency":433000000}' | nc localhost 8092
 | `set_rtl_tcp_channel` | `channel` | Choose RTL-TCP source channel |
 | `set_stability_delay` | `delay_ms` | Override retune cooldown |
 | `hold_calibration` | `hold_ms` (0–30000) | Hold the calibration: retunes / gain changes enter the cooldown but don't recalibrate for `hold_ms` from now (a lease to renew); `0` releases and starts a pending calibration at once. Used by the DoA client's saved-frequency scan while it searches |
-| `set_operating_mode` | `mode` (`coherent`/`wideband`/`independent`) | Switch the operating mode (wideband spreads the tuners around the current frequency; coherent retunes all and recalibrates) |
+| `set_operating_mode` | `mode` (`coherent`/`wideband`/`independent`/`sweep`) | Switch the operating mode (wideband spreads the tuners around the current frequency; sweep hops the plan's tuners; coherent retunes all and recalibrates) |
+| `set_sweep` | `first_center_hz`, `step_hz`, `steps` (together), `tuners?` (list), `dwell_ms?` (5-5000), `settle_ms?` (0-1000), `run?` | Sweep mode's plan: hop h's tuner centre is `first_center_hz + h * step_hz`; the tuners take contiguous blocks of hops. Accepted in every mode, used in sweep mode, saved (not `run`); a bad field changes nothing. Reply and status: `sweep` object. In sweep mode `set_frequency`, `set_independent_tuner`, `start_scanner` and `set_num_elements` are refused; `set_gain` sets every tuner |
 | `set_independent_tuner` | `channel`, `frequency?` (Hz), `gain?` (dB, `-1`=auto) | Independent mode: tune one tuner / set its gain |
+| `set_antenna_bias_tees` | `mask` (0–255, bit N = channel N) | Switch the antenna ports' bias tees (DC for active antennas / LNAs; the same as the web page's `ANT_BIAS_MASK`, saved); the reply and the status carry `antenna_bias_tee_mask`, the status also `antenna_bias_tees_available` and `antenna_bias_tee_reserved`. Refused with generic RTL-SDRs and on the Wideband variant |
 | `set_wideband_mode` | `enable`, `base_frequency?` | Enter/leave wideband scan mode (older form of `set_operating_mode`) |
 | `set_wideband_frequencies` | `base_frequency` | Per-tuner spacing in wideband |
 | `set_wideband_edge_clip` | `edge_clip` (0.1–1.0) | Usable bandwidth fraction/tuner |
@@ -270,6 +288,7 @@ echo '{"command":"set_frequency","frequency":433000000}' | nc localhost 8092
 | `configure_scanner` | `frequency_groups[]`, `dwell_time_ms` | Set up discrete scanner |
 | `start_scanner` / `stop_scanner` | — | Run/stop frequency hopping |
 | `get_scanner_status` | — | Query scanner state |
+| `set_station_identity` | `callsign` (JSON string, ≤ 64 bytes UTF-8), `color` (swatch id, unknown = `none`) | The station's identity from kraken_doa's Station Information, shown in this page's tab title, favicon, badge and band; saved (`station_callsign` / `station_color`), reported as `station` in the status. Checked before every other command and parsed as real JSON (its callsign may be a command word) |
 
 ### TCP data (port 8091, binary)
 
@@ -287,8 +306,13 @@ Total = `32 + num_channels·8 + num_channels·num_samples·2` bytes. `phase_stat
 mirrors the phase compensator enum so clients know when the stream is fully
 calibrated; its high bits are flags (consumers mask the low byte): 0x100
 KerberosSDR manual calibration, 0x200 calibration stale, 0x400 wideband scan
-mode, 0x800 independent mode. In wideband / independent mode each channel
-carries its own frequency, in independent mode also its own gain.
+mode, 0x800 independent mode, 0x1000 generic RTL-SDRs, 0x2000 sweep mode
+(always with 0x800). In wideband / independent / sweep mode each channel
+carries its own frequency, in independent mode also its own gain. In sweep
+mode the three scanner fields are the sweep's: `freq_change_counter` + 1 per
+round, `current_group_index` the round, and a packet with
+`retuning_in_progress` = 0 holds only samples taken at its per-channel
+frequencies after the settle (`docs/dev/operating-modes.md`, *Sweep mode*).
 
 ### RTL-TCP (port 1234)
 

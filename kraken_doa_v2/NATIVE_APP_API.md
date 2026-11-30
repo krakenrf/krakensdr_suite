@@ -16,20 +16,49 @@ do by speaking this protocol.
 
 ---
 
-## 1. TLS / certificate (TOFU)
+## 1. TLS / certificate (pin the key or the receiver's CA)
 
-Port 8080 uses a **self-signed** certificate (`server.crt`, `CN=krakensdr`).
+Port 8080's certificate is signed by the receiver's own small certificate
+authority (`docs/dev/https-certificate.md`): `krakensdr-ca.crt` (CN
+`KrakenSDR <host> CA <date>`, `O=KrakenSDR receiver`, name-constrained to
+the receiver's names) signs `server.crt` (`CN=<host>`, `O=KrakenSDR
+receiver`; the file holds the server certificate followed by the CA).
 
-- The certificate is generated per install (`server.key` is not shipped), so
-  its fingerprint **differs between devices** — you cannot ship a fixed
-  certificate pin in the app.
-- Use **trust-on-first-use (TOFU)**: accept the certificate on first connect,
-  remember its fingerprint, and pin it thereafter (the SSH model).
+- Both are made per receiver (no key is shipped), so there is no fixed pin
+  to put in the app: use **trust-on-first-use (TOFU)** - accept on the first
+  connect, remember, compare from then on (the SSH model).
+- **Remember the server key or the CA, never the server certificate.** The
+  server certificate is re-issued whenever the receiver's names / addresses
+  change or it gets old (825 days, renewed 60 days before), always for the
+  SAME key (`server.key` is kept). Its fingerprint therefore changes; these
+  don't:
+  - the **SPKI pin**: SHA-256 of the server certificate's
+    SubjectPublicKeyInfo - the same across every re-issue:
+    `openssl x509 -in server.crt -noout -pubkey | openssl pkey -pubin -outform DER | openssl dgst -sha256 -binary | base64`
+    (the HPKP / OkHttp `CertificatePinner` "sha256/..." form);
+  - or the **CA certificate**: `GET https://<host>:8080/krakensdr-ca.crt`
+    (no token, `application/x-x509-ca-cert`), trusted as the only anchor
+    for this receiver. It changes only when the receiver makes a new CA (a
+    new host name, the narrow / wide scope switched, about every nine
+    years, or by hand) - the user then installs the new one on every device
+    as well, so treat a new CA like a first connect (ask the user).
+  A changed SPKI with the same CA means the receiver's key was replaced
+  (rare: deleted by hand); a changed SPKI and CA = treat as a different
+  receiver.
   - **iOS:** add an ATS exception for the host and implement
-    `URLSessionDelegate urlSession(_:didReceive:completionHandler:)` to evaluate
-    the server trust yourself (store/compare the leaf cert on first use).
-  - **Android:** supply a `network-security-config` / custom `X509TrustManager`
-    that trusts the remembered certificate.
+    `URLSessionDelegate urlSession(_:didReceive:completionHandler:)`: compare
+    the SPKI hash of the leaf (`SecTrustCopyCertificateChain`,
+    `SecCertificateCopyKey`, `SecKeyCopyExternalRepresentation` + the SPKI
+    header for the key type), or set the stored CA as the only anchor
+    (`SecTrustSetAnchorCertificates` + `SecTrustSetAnchorCertificatesOnly`)
+    and evaluate.
+  - **Android:** OkHttp `CertificatePinner` with the `sha256/` SPKI pin, or a
+    `network-security-config` / custom `X509TrustManager` whose trust anchor
+    is the stored CA.
+- Host name checks: the certificate names `<host>`, `<host>.local`,
+  `<host>.<search domain>`, `localhost` and, in the receiver's wide scope
+  only, its private LAN addresses; connecting by IP in narrow scope fails a
+  normal host name check (with a pin, skip the host name check, not the pin).
 
 ---
 
@@ -150,6 +179,7 @@ are decimal; booleans are `1`/`0` unless noted.
 | Command | Meaning |
 |---|---|
 | `DOA:<0\|1>` | Enable/disable MUSIC DoA. |
+| `DOA_DEBUG:<0\|1>` | Debug: DoA (type 3, the bearing spectrum, DOA_value.html) keeps running while heimdall's noise source is on - for testing. One flag for every client, echoed as a `sync_cmd` (also on connect); never saved, off at every start. The DoA log, web mapper and the other bearing stores keep their hold. |
 | `TOPOLOGY:<UCA\|ULA\|CUSTOM>` | Array topology. |
 | `RADIUS:<mm>` | UCA radius. |
 | `SPACING:<mm>` | ULA element spacing. |
@@ -175,7 +205,7 @@ are decimal; booleans are `1`/`0` unless noted.
 | Command | Meaning |
 |---|---|
 | `DEC_SQUELCH_ENABLE:<id>:<0\|1>` / `DEC_SQUELCH_LEVEL:<id>:<v>` | Per-decimator squelch enable / FFT-peak threshold (dB). |
-| `DEC_SQUELCH_METHOD:<id>:<FFT\|EIGEN\|EIGEN_AUTO>` | Per-decimator squelch method: FFT peak, eigenvalue ratio with manual threshold, or auto eigenvalue (self-learned threshold = idle-λ floor × 2.5, min 1.3; floor learning is FFT-gated — frozen while an in-band FFT peak ≥ 7 dB above the normalized noise floor is visible (DC bins excluded, and only when valid FFT data exists) — so landing on a continuous transmission keeps the threshold unlearned (0 = open) until the first quiet moment, while elevated coherent noise floors with no FFT peak are learned and squelched; relearns whenever the VFO frequency moves). The λ ratio comes from that decimator's MUSIC covariance. While the squelch is CLOSED the published DoA output freezes at the last open frame for every method, including with beamforming active (FFT skips MUSIC; the eigen modes keep computing the ratio but suppress the pseudospectrum/peak/stamp update, with ~1 dB hysteresis so a ratio hovering at the threshold can't flutter the display; under beamforming MUSIC keeps computing and steering holds the last open bearing). The DoA output is also hard-frozen — all methods, squelch on or off — while heimdall is calibrating (noise source active + settle hold). |
+| `DEC_SQUELCH_METHOD:<id>:<FFT\|EIGEN\|EIGEN_AUTO>` | Per-decimator squelch method: FFT peak, eigenvalue ratio with manual threshold, or auto eigenvalue (self-learned threshold = idle-λ floor × 2.5, min 1.3; floor learning is FFT-gated — frozen while an in-band FFT peak ≥ 7 dB above the normalized noise floor is visible (DC bins excluded, and only when valid FFT data exists) — so landing on a continuous transmission keeps the threshold unlearned (0 = open) until the first quiet moment, while elevated coherent noise floors with no FFT peak are learned and squelched; relearns whenever the VFO frequency moves). The λ ratio comes from that decimator's MUSIC covariance. While the squelch is CLOSED the published DoA output freezes at the last open frame for every method, including with beamforming active (FFT skips MUSIC; the eigen modes keep computing the ratio but suppress the pseudospectrum/peak/stamp update, with ~1 dB hysteresis so a ratio hovering at the threshold can't flutter the display; under beamforming MUSIC keeps computing and steering holds the last open bearing). The DoA output is also hard-frozen — all methods, squelch on or off — while heimdall is calibrating (noise source active + settle hold), unless `DOA_DEBUG:1`. |
 | `DEC_SQUELCH_EIGEN:<id>:<v>` | Per-decimator eigenvalue-ratio threshold (linear, clamped `1..1e6` — strong signals reach ratios of 1e4–1e5). |
 
 ### FFT display
@@ -184,6 +214,8 @@ are decimal; booleans are `1`/`0` unless noted.
 | `FFT_SIZE:<n>` | FFT size (power of 2, 1024–65536): the finest spacing a zoomed view can reach is 2.4 MHz / n. |
 | `FFT_VIEW:<display>:<seq>:<lo Hz>:<hi Hz>:<points>` | Ask for your own spectrum frames (type 7, §5.2) instead of type 0 / 6: `display` 0 = the main spectrum, 1 + ch = tuner ch in independent mode; `lo` / `hi` = the window in Hz from that display's centre (`lo >= hi` = the whole band); `points` = how many you want (your plot's width in pixels; 0 = 2048; at most 4096 are sent). `seq` is echoed in the frames. Per connection, not echoed or saved; the first one switches the connection to type 7. **The bandwidth lever:** fewer points = fewer bytes. |
 | `FFT_DECIMATION:<n>` | Removed (was the "Downsampling" setting). Accepted and ignored - use `FFT_VIEW`'s points. |
+| `BIN_DOA:<0\|1>` | Bearing spectrum ("Bearing colours"): the receiver estimates a bearing for every point of the main spectrum view (type 9, §5.2b). Saved, echoed and replayed like other settings; off by default. Costs receiver CPU while on and a connection takes it. |
+| `BIN_DOA_VIEW:<0\|1>` | This connection takes type 9 frames (sent just before each main type 7 frame while `BIN_DOA` is on). Per connection, not echoed or saved; answered with `{"bin_doa":{...}}` (§6). An older receiver doesn't answer (it echoes it as a `sync_cmd`). |
 | `GET_FFT_SETTINGS` | Query → replies `{"fft_settings":{"fft_size":n}}`. |
 
 ### Wideband / scanner
@@ -277,6 +309,30 @@ connection's main type 7 frame (zoomed in = finer), else that of type 0.
 | snr_boost | float32 | dB |
 | levels | uint8 × n | as type 7 |
 
+### 5.2b Bearing spectrum — type `9` (with the main type 7 frame, after `BIN_DOA_VIEW:1`)
+Coherent mode only, while `BIN_DOA:1` and not paused (calibration, retune,
+stale calibration - the `bin_doa` state says why). Sent just before the main
+display's type 7 frame and covering the same points (same `seq`, `start`,
+`step`, `n`): point j's bearing, from the summed cross-spectral covariances
+of the FFT bins behind it. 32-byte header:
+
+| Field | Type | Notes |
+|---|---|---|
+| type | uint32 | `9` |
+| display | uint8 | `0` (the main spectrum) |
+| flags | uint8 | bit 0 = a ULA without a half-plane setting: the front half assumed; bit 1 = a 3D custom array: bearings at the horizon; bit 2 = every point's azimuth is its bearing (confidence 0 too; always set by this receiver) |
+| elements | uint8 | antennas |
+| topology | uint8 | 0 UCA (also the Wideband topology), 1 ULA, 2 custom |
+| seq | uint32 | the `FFT_VIEW` it answers (as the type 7 frame) |
+| n | uint32 | points |
+| start | float64 | frequency of point 0, Hz |
+| step | float64 | point spacing, Hz |
+| confidence | uint8 × n | 0..255 = 0..1, informational: how far the point's coherent part stands above noise. The page does NOT use it - it colours every point at full strength (the user's choice); a client may use it to dim noise |
+| azimuth | uint16 × n | × 360 / 65536 degrees: MUSIC's azimuth (counter-clockwise from ANT0, the array offset added - type 3's convention; compass = 360 − azimuth); every point has one (flag bit 2) |
+
+Match points by frequency (`start + j × step`), not by index, if you redraw
+a frame for another zoom.
+
 ### 5.3 Audio — type `1` (topic `audio`, ~25/s)
 | Field | Type | Notes |
 |---|---|---|
@@ -345,6 +401,12 @@ Delivered on the always-on control channel:
   2026-10-10 with the eigenvalue squelch methods), `beamforming_status`, phase
   state, etc.
 - `{"decimator_info":[...]}` — reply to `GET_DECIMATOR_INFO`.
+- `{"bin_doa":{"on":bool,"state":"off|idle|running|parked","reason":"..","fft":n,"elements":m,"coverage":pct}}`
+  — the bearing spectrum (`BIN_DOA`): `parked` = paused (reason: not coherent
+  mode, calibrating, settling after a retune, calibration stale, array not set
+  up), `idle` = nothing to do (no connection takes type 9, no data), `fft` =
+  its FFT size, `coverage` = % of the samples used (below 100 when its CPU
+  limit is reached). Sent on every change and in answer to `BIN_DOA_VIEW`.
 
 ---
 
@@ -359,4 +421,23 @@ printf 'AUTH:%s\nSUBSCRIBE:FFT,DOA\nDOA:1\n' "$TOKEN" \
   | websocat --insecure wss://<host>:8080/ws
 ```
 
-(`--insecure` accepts the self-signed cert for testing — a real app uses TOFU.)
+(`--insecure` skips the certificate check for testing — a real app pins the
+server key or the receiver's CA, section 1.)
+
+---
+
+## 8. Trunk following
+
+Commands `TRUNK_FOLLOW:0|1`, `TRUNK_MAX_VFOS:n`, `TRUNK_ENCRYPTED:0|1`,
+`TRUNK_UNIT:0|1`, `TRUNK_AUDIO:0|1`, `TRUNK_HANG:s`, `TRUNK_ALL_SITES:0|1`,
+`TRUNK_RETUNE:0|1`, `TRUNK_RETUNE_CAL:0|1`, `TRUNK_RETUNE_MAX:s`, `TRUNK_RETURN`,
+`TRUNK_TUNERS:<list>`, `TRUNK_SEARCH:{..}`, `TRUNK_SEARCH_STOP`, `GET_TRUNK_CC`
+(-> `{"trunk_cc":{...}}`), `TRUNK_CC_NAME:` / `_DEL:` / `_SET:` / `_FOLLOW:{..}`,
+`TRUNK_CC_CLEAR`,
+`TRUNK_END:id`, `TRUNK_HOLD:{..}`, the system edits `TRUNK_SYS_SET:` /
+`TRUNK_TG_SET:` / `TRUNK_CH_SET:` / `TRUNK_RULE_SET:` (+ `_DEL`), `GET_TRUNK`,
+`GET_TRUNK_SYS:<id>`; replies `{"trunk":{...}}` (status), `{"trunk_sys":{...}}`
+(a system's lists), `{"trunk_error":{"cmd","error"}}`. A voice VFO carries
+`"trunk":{"role":"voice",..}` in `decimator_info` (a control VFO
+`"role":"control"`); its live state is in the status' `vfos`. Exact syntax
+and every field: `docs/dev/trunk-following.md`.

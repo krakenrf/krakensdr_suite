@@ -8,6 +8,11 @@
 class ControlHandler {
 public:
     static void handle_websocket_message(std::string_view message);
+    // A command that came in on a page's own WebSocket (websocket_server.cpp
+    // only): the same dispatch, and the power commands (power.hpp) are taken
+    // only from here - never from the settings replay, the AI assistant, the
+    // web mapper or the scanners, which use the two calls around it
+    static void handle_page_message(std::string_view message);
     // The same, for callers that need to know whether it was taken (the AI
     // assistant's control tools, ai_mcp.cpp): "" = applied, else why it was
     // refused (CommandRejected, a debug playback's refusal, malformed). Same
@@ -37,13 +42,38 @@ public:
     // Thread-safe; returns whether the mode changed. ("wideband off" via
     // apply_wideband_mode_state(false) only leaves the wideband scan.)
     static bool apply_operating_mode_state(int mode);
-    static std::string build_operating_mode_json();
+    // {"operating_mode":{mode, tuners, generic_rtlsdr[, error]}}: error = why
+    // a mode change was refused (the pages show it)
+    static std::string build_operating_mode_json(const std::string& error = {});
 
     // Data receiver: heimdall's mode from the packet header (bits 10/11 of
     // the phase-state field). A mismatch that outlasts a client-initiated
     // change is adopted (heimdall restored its saved mode after a restart,
     // or another control client switched it). Thread-safe.
     static void note_server_mode(int mode);
+
+    // Sweep mode (sweep.hpp). Data receiver, every packet: heimdall's mode
+    // from the header (3 = sweep, flag 0x2000) - after OPERATING_MODE:sweep a
+    // heimdall that never shows the flag (an older one: it answered an error)
+    // gets the client back to its mode with the reason. Thread-safe.
+    static void note_sweep_header(int hmode);
+    // heimdall's control-port replies (data receiver, drain): an error just
+    // after the client asked for sweep mode is its reason. Thread-safe.
+    static void ingest_sweep_reply(const char* data, size_t n);
+    // The sweep's plan to heimdall (set_sweep) - on a reconnect. uWS loop only.
+    static void send_sweep_plan();
+    static void send_sweep_plan_now();   // the plan + the gain table
+    static void send_sweep_gains_now();  // set_sweep_gains (its answer: sweep::ingest_control_reply)
+
+    // Generic RTL-SDR mode (server_generic_rtlsdr, header bit 12) switched
+    // on / off: tells the pages (operating_mode carries generic_rtlsdr).
+    // uWS loop only (the data receiver defers it).
+    static void on_generic_rtlsdr_changed();
+
+    // The tuner count (active_num_elements) shrank: VFOs on a tuner that is
+    // gone move to tuner 0, the pages are told. Not saved - the snapshot
+    // keeps the user's tuners for the array they came from. uWS loop only.
+    static void clamp_vfo_tuners();
 
     // Wideband variant: the antenna ring follows the RF (heimdall throws the
     // switches on every retune, from any source). Updates the ring state and,

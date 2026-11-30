@@ -20,12 +20,40 @@ std::vector<DeviceMapping> enumerate_devices_by_serial();
 // Counts the expected serials attached consecutively from the first (the ones
 // an N-element open needs), so a gap ends the count.
 int count_expected_devices_present();
+// Every RTL-SDR on USB, for the generic RTL-SDR mode decision (main): how
+// many are attached, how many carry one of the expected serials (anywhere in
+// the list), and how many serials couldn't be read (no access, no driver,
+// held by another program).
+struct RtlUsbInventory {
+    int total = 0;
+    int expected = 0;
+    int unreadable = 0;
+};
+RtlUsbInventory survey_rtlsdr_usb();
+
+// Held stream start (docs/dev/calibration.md, *Stream start*): with a fork
+// that has rtlsdr_set_fifo_hold / rtlsdr_release_fifos, init_rtlsdr_device()
+// leaves each dongle's USB FIFO held empty, and start_pipeline_threads()
+// releases all of them together once every USB reader has queued its
+// transfers - the streams then start within ~0.1 ms of each other instead of
+// whenever each reader's first transfer happened to go out. Linux only: on
+// Windows control transfers take 3-4 ms each and run one at a time, so the
+// releases themselves would start the streams that far apart.
+#if defined(RTLSDR_HAS_FIFO_HOLD) && defined(__linux__)
+#define HELD_STREAM_START 1
+#else
+#define HELD_STREAM_START 0
+#endif
 
 // Device initialization functions
 bool init_rtlsdr_device(SDRDevice* sdr);
 // Startup entry point: creates one SDRDevice object per expected serial (the
 // vector is never resized afterwards - see pipeline_control.hpp) and opens
-// the first active_num_elements of them.
+// the first active_num_elements of them. Generic RTL-SDR mode: opens up to
+// active_num_elements attached dongles by USB index instead (one that fails
+// to open is skipped), creates one SDRDevice per dongle OPENED (channels
+// 0..N-1 in USB order), and sets active_num_elements and expected_serials to
+// match; false only if none opened.
 bool init_all_rtlsdr_devices(std::vector<std::unique_ptr<SDRDevice>>& devices);
 // (Re)open librtlsdr handles for the first active_num_elements devices; the
 // objects must already exist. Re-enumerates USB (indices shift between opens),
@@ -59,7 +87,28 @@ NoiseOffReceipt set_standard_internal_noise_off_checked(
 // noise source; cf. rtl_biast -g). Updates antenna_bias_tee_mask, which is
 // persisted by the caller via settings::save() and restored at device init.
 // Refused on the Wideband variant, where GPIO1-6 drive the RF path switches.
-void apply_antenna_bias_tees(uint32_t mask, const std::vector<std::unique_ptr<SDRDevice>>& devices);
+// Returns "" when the open channels' GPIOs were written, else why not (also
+// logged to stderr); the mask in effect is antenna_bias_tee_mask afterwards.
+std::string apply_antenna_bias_tees(uint32_t mask, const std::vector<std::unique_ptr<SDRDevice>>& devices);
+// A client's request for the antenna bias tees - the web page's
+// ANT_BIAS_MASK and the control port's set_antenna_bias_tees both go
+// through here: refused with generic RTL-SDRs (no GPIO is ever written
+// there), else apply_antenna_bias_tees() and settings::save(). Returns ""
+// when applied, else why not ("Antenna bias tees ..."). Takes
+// device_io_mutex; not from a realtime thread.
+std::string request_antenna_bias_tees(uint32_t mask, const std::vector<std::unique_ptr<SDRDevice>>& devices);
+// For the status reports (8092 status, the web STATE): whether this hardware
+// has switchable antenna bias tees at all (not with generic RTL-SDRs, not on
+// the Wideband variant), the channels that can't be switched (CH0 under
+// --ext_noise - it powers the external noise source -, CH7: the channel-0
+// chip has GPIO0-7 only), and the mask in effect (0 when not available).
+bool antenna_bias_tees_available();
+uint32_t antenna_bias_tee_reserved_mask();
+uint32_t antenna_bias_tees_in_effect();
+// The generic RTL-SDR refusal's reason, shared by the web page's and the
+// control port's replies
+inline constexpr const char* GENERIC_NO_GPIO_REASON =
+    "not available with generic RTL-SDRs (independent receivers, no calibration, no GPIOs)";
 // Wideband (downconverter) variant only: throw the on-board RF switches
 // (GPIO1-6 on the channel-0 chip) so the tuners see either the calibration
 // noise source or the currently selected antenna ring. Called automatically
@@ -81,6 +130,10 @@ bool rf_frequency_valid(uint64_t rf_hz);
 // on every open tuner, RTL2832 AGC loop off. Diagnostic/tuning aid (control
 // port set_if_vga); the next gain change re-applies the configured step.
 bool set_if_vga_all(int index, const std::vector<std::unique_ptr<SDRDevice>>& devices);
+// One tuner's gain as update_sdr_settings writes it (tenths of a dB, -1 = the
+// tuner's AGC): the gain mode, the fixed IF VGA step that goes with it
+// (R820T_IF_VGA_*), the gain. Caller holds device_io_mutex. True = all written.
+bool apply_tuner_gain(rtlsdr_dev_t* dev, int g);
 // What update_sdr_settings did with a request, for a caller that answers
 // someone (the control port): its return value only says whether the hardware
 // was written. Filled on every return; frequency / gain are the settings in
@@ -88,6 +141,7 @@ bool set_if_vga_all(int index, const std::vector<std::unique_ptr<SDRDevice>>& de
 struct SdrUpdateResult {
     bool frequency_out_of_range = false;  // outside rf_frequency_range(): frequency unchanged
     bool lo_retune_failed = false;        // Wideband variant: the LO retune failed, frequency unchanged
+    bool sweep_refused = false;           // sweep mode: the plan sets the frequencies, frequency unchanged
     // Coherent / wideband scan: the change failed on failed_channels and every
     // tuner was put back on the previous settings (rolled_back) - or that
     // failed too on restore_failed_channels (restore_failed: tuners
@@ -100,7 +154,9 @@ struct SdrUpdateResult {
     std::string restore_failed_channels;
     uint64_t frequency = 0;               // Hz
     int gain = -999;                      // tenths of dB, -1 = AGC
-    bool ok() const { return !frequency_out_of_range && !lo_retune_failed && failed_channels.empty(); }
+    bool ok() const {
+        return !frequency_out_of_range && !lo_retune_failed && !sweep_refused && failed_channels.empty();
+    }
 };
 // Rejects (logs, ignores) a frequency outside rf_frequency_range(); the gain
 // part of the request still applies. Values equal to the current ones are
@@ -124,11 +180,12 @@ bool update_sdr_settings(uint64_t frequency = 0, int gain = -999, const std::vec
 void finish_fast_retunes(const std::vector<std::unique_ptr<SDRDevice>>& devices, const char* why, bool only_if_quiet);
 void handle_settings_change();
 
-// Operating mode (COHERENT / WIDEBAND_SCAN / INDEPENDENT, see types.hpp).
-// Leaving COHERENT parks the calibration (noise off, FFT off); returning to it
-// retunes every tuner to current_frequency on the common gain and runs the
-// phase recalibration. WIDEBAND_SCAN: the caller then spreads the tuners
-// (setup_wideband_frequencies). Non-coherent modes are unavailable in the
+// Operating mode (COHERENT / WIDEBAND_SCAN / INDEPENDENT / SWEEP, see
+// types.hpp). Leaving COHERENT parks the calibration (noise off, FFT off);
+// returning to it retunes every tuner to current_frequency on the common gain
+// and runs the phase recalibration. WIDEBAND_SCAN: the caller then spreads
+// the tuners (setup_wideband_frequencies). SWEEP: the sweep thread hops the
+// plan's tuners (sweep.hpp). Non-coherent modes are unavailable in the
 // downconverter variant, which needs every tuner parked at the IF. Returns
 // false if nothing changed / refused.
 bool set_operating_mode(OperatingMode target, const std::vector<std::unique_ptr<SDRDevice>>& devices);
@@ -141,7 +198,23 @@ bool set_independent_tuner(int tuner_index, uint64_t frequency, int gain,
 // Startup: re-enter the saved operating mode (settings::persisted_mode) and
 // independent mode's per-tuner tuning, once the devices are open
 void restore_operating_mode(const std::vector<std::unique_ptr<SDRDevice>>& devices);
+// Generic RTL-SDR mode: why `target` is refused (nullptr = allowed; always
+// nullptr outside generic mode). Coherent mode is never available there, the
+// wideband scan only with 2+ tuners.
+const char* generic_mode_refusal(OperatingMode target);
+// Generic RTL-SDR mode, startup (devices open, no thread running yet): enter
+// INDEPENDENT and restore the per-tuner tuning saved in generic mode
+// (settings::persisted_generic_tuner_*). Not saved as the user's mode.
+void enter_generic_independent_mode(const std::vector<std::unique_ptr<SDRDevice>>& devices);
 void setup_wideband_frequencies(uint64_t base_frequency, const std::vector<std::unique_ptr<SDRDevice>>& devices);
+
+// A tuner was retuned / its gain changed outside coherent mode (sweep hop,
+// wideband spread, independent tuner, gain): --kerberos restores its manual
+// calibration STALE on the way back (sdr_init.cpp)
+void note_tuners_changed_outside_coherent();
+// ... and a PLL write on that tuner (counted per tuner: unequal counts mean
+// unknown lags on the way back to coherent - a full recalibration)
+void note_tuner_retuned(int tuner);
 
 // Serializes librtlsdr handle operations (see sdr_init.cpp). Innermost lock.
 extern std::recursive_mutex device_io_mutex;

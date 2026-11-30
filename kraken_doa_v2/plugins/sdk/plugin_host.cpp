@@ -11,6 +11,8 @@
 //                                  (binary protocol, kraken_plugin.hpp)
 //   decoder --file REC [options]   offline test on a recording - prints the
 //                                  events, a frame count and the final facts
+//                                  (the recording is read as a stream: memory
+//                                  does not grow with its length)
 //
 // Offline options:
 //   --rate HZ        sample rate of the file (default: REC.json "rate" from
@@ -18,7 +20,7 @@
 //   --format F       cf32 | cu8 | cs16 | wav (default: from the extension)
 //   --offset HZ      the signal sits HZ away from the file's centre
 //   --start S        skip S seconds;  --seconds S  decode only S seconds
-//   --verbose        verbose option on;  --invert  conjugate (swap I/Q)
+//   --verbose        verbose option on
 //   --opt key=value  pass an option to the decoder (repeatable)
 //   --audio OUT.wav  write the decoded 8 kHz audio
 //   --channels M     a recording of every antenna of an array, sample by
@@ -27,8 +29,11 @@
 //                    antenna K, as a single-channel decoder gets it
 //   --station LAT,LON  the receiver's location (Host::station)
 //   --rf HZ          RF of the file's centre (Host::rf_hz; default: the
-//                    REC.json "rf_hz" of ai/sigtool.py captures)
+//                    REC.json "tuner_hz" of a wide (cu8) make_testsignal.py
+//                    scene, else its "rf_hz" - ai/sigtool.py captures,
+//                    wide_scene.py, narrow playback scenes)
 //   --raw            raw frames on (Host::raw_wanted) and printed
+//   --plots OUT      write the last plot of each id (Host::plot) as JSON lines
 //   --quiet          only the summary
 //   --uca R          with --channels M: the antennas form kraken_doa's UCA of
 //                    radius R metres (clockwise, ANT0 on +x); antenna 0 is
@@ -49,10 +54,12 @@
 #include "kraken_dsp.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <iomanip>
@@ -62,7 +69,21 @@
 #include <vector>
 
 #include <liquid/liquid.h>
+#include <sys/stat.h>
 #include <unistd.h>
+// libjpeg-turbo is a PLUGIN-ONLY, permissive (IJG / BSD-3-Clause / zlib)
+// dependency: the plugin host compresses video frames to JPEG when built with
+// it (plugins/Makefile adds -DHAVE_JPEG and the link when pkg-config finds
+// libjpeg). The main kraken_doa app does NOT link or include it - it forwards
+// the opaque blob. Without it the host sends raw pixels (encoding 0), so the
+// feature builds and runs either way. <cstdio> must precede <jpeglib.h>
+// (jpeglib.h uses FILE but does not include <stdio.h> itself).
+#ifdef HAVE_JPEG
+#include <csetjmp>
+#include <cstdio>
+#include <jpeglib.h>
+#include <jerror.h>   // ERREXIT / JERR_OUT_OF_MEMORY (the destination manager's failed grow)
+#endif
 #ifdef _WIN32
 #include <fcntl.h>
 #include <io.h>
@@ -94,6 +115,40 @@ std::string jesc(const std::string& s) {
     return o;
 }
 
+// Host::option_choices as kraken_doa keeps them (it checks again): each
+// field up to a NUL (the wire's separator), a value that is too long, has
+// a control character or repeats an earlier one dropped, a label's control
+// characters made spaces and cut to CHOICE_LABEL_MAX at a character
+// boundary ("" = the value), at most CHOICES_MAX
+using Choices = std::vector<std::pair<std::string, std::string>>;
+bool option_key_ok(const std::string& k) {   // kp::Option::key: [a-z0-9_], 1..32
+    if (k.empty() || k.size() > 32) return false;
+    for (char c : k)
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) return false;
+    return true;
+}
+Choices clean_choices(const Choices& in) {
+    Choices out;
+    for (const auto& [v0, l0] : in) {
+        if (out.size() >= kp::wire::CHOICES_MAX) break;
+        const std::string v = v0.substr(0, v0.find('\0'));
+        std::string l = l0.substr(0, l0.find('\0'));
+        bool ok = v.size() <= kp::wire::CHOICE_VALUE_MAX;
+        for (unsigned char c : v) ok = ok && c >= 0x20 && c != 0x7F;
+        for (const auto& o : out) ok = ok && o.first != v;
+        if (!ok) continue;
+        for (char& c : l)
+            if (static_cast<unsigned char>(c) < 0x20 || c == 0x7F) c = ' ';
+        if (l.size() > kp::wire::CHOICE_LABEL_MAX) {
+            size_t e = kp::wire::CHOICE_LABEL_MAX;
+            while (e > 0 && (static_cast<unsigned char>(l[e]) & 0xC0) == 0x80) e--;
+            l.resize(e);
+        }
+        out.emplace_back(v, l.empty() ? v : l);
+    }
+    return out;
+}
+
 int print_info() {
     kp::Info i = kp_plugin_info();
     std::cout << "{\"api\":1,\"id\":\"" << jesc(i.id) << "\",\"name\":\"" << jesc(i.name)
@@ -106,25 +161,139 @@ int print_info() {
               << ",\"voice\":" << (i.voice ? "true" : "false") << ",\"messages\":" << (i.messages ? "true" : "false")
               << ",\"talkers\":" << (i.talkers ? "true" : "false") << ",\"lock_vfo\":" << (i.lock_vfo ? "true" : "false")
               << ",\"multichannel\":" << (i.multichannel ? "true" : "false") << ",\"array\":" << (i.array ? "true" : "false")
+              << ",\"video\":" << (i.video ? "true" : "false")
               << ",\"array_burst_s\":" << i.array_burst_s << ",\"array_period_s\":" << i.array_period_s
-              << ",\"tunes\":" << (i.tunes ? "true" : "false") << ",\"squelch_hold_s\":" << i.squelch_hold_s;
+              << ",\"tunes\":" << (i.tunes ? "true" : "false") << ",\"squelch_hold_s\":" << i.squelch_hold_s
+              << ",\"trunking\":" << (i.trunking ? "true" : "false");
+    // (only when set: every other plugin's --info as it was)
+    if (i.lock_vfo_opt && *i.lock_vfo_opt) std::cout << ",\"lock_vfo_opt\":\"" << jesc(i.lock_vfo_opt) << "\"";
     // options twice: as JSON for people, and tab-separated for kraken_doa's
-    // flat reader (key, label, default, choices, help per line)
+    // flat reader (key, label, default, choices, help per line; a hidden option
+    // adds a sixth field "1" - a kraken_doa from before reads five and ignores
+    // it; other options' lines and JSON are as they always were)
     std::string tsv;
     std::cout << ",\"options\":[";
     for (size_t k = 0; k < i.options.size(); k++) {
         const kp::Option& o = i.options[k];
         std::cout << (k ? "," : "") << "{\"key\":\"" << jesc(o.key) << "\",\"label\":\"" << jesc(o.label)
                   << "\",\"default\":\"" << jesc(o.def) << "\",\"choices\":\"" << jesc(o.choices)
-                  << "\",\"help\":\"" << jesc(o.help) << "\"}";
-        for (const char* f : {o.key, o.label, o.def, o.choices, o.help}) {
-            for (const char* c = f; *c; c++) tsv += (*c == '\t' || *c == '\n') ? ' ' : *c;
-            tsv += f == o.help ? '\n' : '\t';
+                  << "\",\"help\":\"" << jesc(o.help) << "\"" << (o.hidden ? ",\"hidden\":true" : "") << "}";
+        // (by position: two fields may be the same "" literal)
+        const char* fields[5] = {o.key, o.label, o.def, o.choices, o.help};
+        for (int f = 0; f < 5; f++) {
+            for (const char* c = fields[f]; *c; c++) tsv += (*c == '\t' || *c == '\n') ? ' ' : *c;
+            tsv += f < 4 ? '\t' : o.hidden ? '\t' : '\n';
         }
+        if (o.hidden) tsv += "1\n";
     }
     std::cout << "],\"options_tsv\":\"" << jesc(tsv) << "\"}" << std::endl;
     return 0;
 }
+
+// 64-bit FNV-1a: cheap content hash for video_frame change detection (an
+// unchanged screen is not resent). Seed carries the geometry so a same-size
+// buffer of different pixels, or the same pixels at a different size, differ.
+uint64_t fnv1a(const uint8_t* p, size_t n, uint64_t h = 1469598103934665603ull) {
+    for (size_t i = 0; i < n; i++) h = (h ^ p[i]) * 1099511628211ull;
+    return h;
+}
+
+#ifdef HAVE_JPEG
+// libjpeg-turbo error manager that longjmps instead of calling exit(): the
+// default error_exit aborts the whole process, so a single bad frame could
+// kill the plugin. With this, an encode failure just returns 0 and the host
+// falls back to raw pixels / drops the frame.
+struct jpeg_err_jmp {
+    struct jpeg_error_mgr pub;
+    jmp_buf jb;
+};
+void jpeg_error_longjmp(j_common_ptr cinfo) {
+    std::longjmp(reinterpret_cast<jpeg_err_jmp*>(cinfo->err)->jb, 1);
+}
+
+// A libjpeg destination manager writing into a std::vector the CALLER owns
+// (instead of jpeg_mem_dest, whose malloc'd buffer only reaches the caller at
+// termination - after it has grown, an error path holds a stale pointer). The
+// vector grows by doubling; on any error it is simply left for the caller to
+// reuse or drop, so nothing leaks and nothing is freed twice. A failed grow
+// raises a libjpeg error (longjmp to the encoder's handler) - outside the
+// catch block, so no C++ exception state is skipped.
+struct jpeg_vec_dest {
+    struct jpeg_destination_mgr pub;
+    std::vector<uint8_t>* buf;
+};
+void jpeg_vec_init(j_compress_ptr cinfo) {
+    jpeg_vec_dest* d = reinterpret_cast<jpeg_vec_dest*>(cinfo->dest);
+    bool ok = true;
+    try {
+        if (d->buf->size() < 65536) d->buf->resize(65536);
+    } catch (...) { ok = false; }
+    if (!ok) ERREXIT(cinfo, JERR_OUT_OF_MEMORY);
+    d->pub.next_output_byte = d->buf->data();
+    d->pub.free_in_buffer = d->buf->size();
+}
+boolean jpeg_vec_grow(j_compress_ptr cinfo) {
+    // libjpeg calls this with the WHOLE buffer full (next_output_byte and
+    // free_in_buffer are not meaningful here)
+    jpeg_vec_dest* d = reinterpret_cast<jpeg_vec_dest*>(cinfo->dest);
+    const size_t used = d->buf->size();
+    bool ok = true;
+    try {
+        d->buf->resize(used * 2);
+    } catch (...) { ok = false; }
+    if (!ok) ERREXIT(cinfo, JERR_OUT_OF_MEMORY);
+    d->pub.next_output_byte = d->buf->data() + used;
+    d->pub.free_in_buffer = d->buf->size() - used;
+    return TRUE;
+}
+void jpeg_vec_term(j_compress_ptr cinfo) {
+    jpeg_vec_dest* d = reinterpret_cast<jpeg_vec_dest*>(cinfo->dest);
+    d->buf->resize(d->buf->size() - d->pub.free_in_buffer);   // shrinking never throws
+}
+
+// Encode an interleaved 8-bit buffer to a baseline JPEG in memory. comp = 1
+// encodes GRAY8 natively (one plane, JCS_GRAYSCALE - the whole speed/size win,
+// no expand to RGB); comp = 3 encodes RGB24 (JCS_RGB). Writes the JPEG into out
+// (resized to it; the caller owns it and may reuse it frame to frame) and
+// returns its byte count; 0 on failure (out's contents are then meaningless).
+// quality is 1..100. Between setjmp and a longjmp only plain C structs live in
+// this frame (no C++ object with a destructor), and nothing modified after
+// setjmp is read after the jump.
+size_t jpeg_encode_mem(const uint8_t* pixels, int w, int h, int comp, int quality, std::vector<uint8_t>& out) {
+    struct jpeg_compress_struct cinfo;
+    struct jpeg_err_jmp jerr;
+    struct jpeg_vec_dest dest;
+    std::memset(&cinfo, 0, sizeof cinfo);   // jpeg_destroy_compress is safe even if create never ran
+    std::memset(&dest, 0, sizeof dest);
+    dest.buf = &out;
+    dest.pub.init_destination = jpeg_vec_init;
+    dest.pub.empty_output_buffer = jpeg_vec_grow;
+    dest.pub.term_destination = jpeg_vec_term;
+    cinfo.err = jpeg_std_error(&jerr.pub);
+    jerr.pub.error_exit = jpeg_error_longjmp;
+    if (setjmp(jerr.jb)) {   // a libjpeg error lands here
+        jpeg_destroy_compress(&cinfo);
+        return 0;
+    }
+    jpeg_create_compress(&cinfo);
+    cinfo.dest = &dest.pub;   // ours, not from libjpeg's pool: destroy leaves it alone
+    cinfo.image_width = static_cast<JDIMENSION>(w);
+    cinfo.image_height = static_cast<JDIMENSION>(h);
+    cinfo.input_components = comp;
+    cinfo.in_color_space = comp == 1 ? JCS_GRAYSCALE : JCS_RGB;
+    jpeg_set_defaults(&cinfo);
+    jpeg_set_quality(&cinfo, std::clamp(quality, 1, 100), TRUE);
+    jpeg_start_compress(&cinfo, TRUE);
+    const size_t stride = static_cast<size_t>(w) * comp;
+    while (cinfo.next_scanline < cinfo.image_height) {
+        JSAMPROW row = const_cast<JSAMPROW>(pixels + static_cast<size_t>(cinfo.next_scanline) * stride);
+        jpeg_write_scanlines(&cinfo, &row, 1);
+    }
+    jpeg_finish_compress(&cinfo);   // calls jpeg_vec_term: out is now exactly the JPEG
+    jpeg_destroy_compress(&cinfo);
+    return out.size();
+}
+#endif
 
 // decimal text for the wire, "" = NAN
 std::string wnum(double v, int prec = 6) {
@@ -168,6 +337,191 @@ std::string plot_payload(const kp::Plot& pl) {
             p += f;
         }
     }
+    return p;
+}
+// a plot that uses any PLOT_EX field (kp::Plot::id ...) goes as PLOT_EX
+bool plot_is_ex(const kp::Plot& pl) {
+    return !pl.id.empty() || pl.place != kp::PLOT_TAB || !pl.click_option.empty() || !pl.click_also.empty() ||
+           pl.click_snap > 0 || pl.click_step > 0;
+}
+std::string plot_ex_payload(const kp::Plot& pl) {
+    std::string p = "6";
+    for (const std::string& f : {pl.id.substr(0, 32), std::to_string(pl.place), pl.click_option.substr(0, 32),
+                                 pl.click_also.substr(0, 140), wnum(pl.click_snap > 0 ? pl.click_snap : NAN, 9),
+                                 wnum(pl.click_step > 0 ? pl.click_step : NAN, 9)}) {
+        p.push_back('\0');
+        p += f;
+    }
+    p.push_back('\0');
+    return p + plot_payload(pl);
+}
+
+// --------------------------------------------------------------------------
+// Trunked systems (kp::Host::trunk_system ... call): the wire limits, as
+// kraken_doa enforces them again (kp::wire::TRUNK_*). Every helper counts
+// what it had to cut or drop in *n (the offline summary reports it).
+// --------------------------------------------------------------------------
+// text: valid UTF-8 without C0 / DEL / C1 controls (and NULs, the wire's
+// separator), cut at a character boundary - kp::wire::clean_text, which
+// kraken_doa applies again
+std::string tr_text(const std::string& in, size_t max, uint64_t* n) {
+    std::string s = kp::wire::clean_text(in, max);
+    if (s != in) (*n)++;
+    return s;
+}
+// TrunkSystem::key: [A-Za-z0-9._-], others '_', <= 48
+std::string tr_key(const std::string& in, uint64_t* n) {
+    std::string s = in.substr(0, kp::wire::TRUNK_KEY_MAX);
+    for (char& c : s)
+        if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '_' || c == '-')) c = '_';
+    if (s != in) (*n)++;
+    return s;
+}
+// a plugin id / demod name: lowercase token or "" (dropped)
+std::string tr_token(const std::string& in, size_t max, bool dash, uint64_t* n) {
+    bool ok = in.size() <= max;
+    for (char c : in) ok = ok && ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || (dash && c == '-'));
+    if (ok) return in;
+    (*n)++;
+    return "";
+}
+// valid as it goes on the wire ("%.1f": kraken_doa takes (0, 6 GHz] of that
+// text, so 0.04 Hz - "0.0" - is NAN there and here)
+double tr_freq(double f, uint64_t* n) {
+    if (std::isnan(f)) return NAN;
+    if (std::isfinite(f) && f > 0 && f <= 2 * kp::wire::TRUNK_FREQ_MAX_HZ) {
+        char b[48];
+        snprintf(b, sizeof b, "%.1f", f);
+        const double w = strtod(b, nullptr);
+        if (w > 0 && w <= kp::wire::TRUNK_FREQ_MAX_HZ) return f;
+    }
+    (*n)++;
+    return NAN;
+}
+int tr_slot(int s, uint64_t* n) {
+    if (s >= -1 && s <= kp::wire::TRUNK_SLOT_MAX) return s;
+    (*n)++;
+    return -1;
+}
+kp::TrunkChannel tr_channel(const kp::TrunkChannel& c, uint64_t* n) {
+    kp::TrunkChannel o;
+    o.name = tr_text(c.name, kp::wire::TRUNK_NAME_MAX, n);
+    o.number = c.number >= 0 ? c.number : -1;
+    if (c.number < -1) (*n)++;
+    o.freq_hz = tr_freq(c.freq_hz, n);
+    o.uplink_hz = tr_freq(c.uplink_hz, n);
+    o.slot = tr_slot(c.slot, n);
+    return o;
+}
+kp::TrunkSystem tr_system(const kp::TrunkSystem& s, uint64_t* n) {
+    kp::TrunkSystem o;
+    o.key = tr_key(s.key, n);
+    o.name = tr_text(s.name, kp::wire::TRUNK_TEXT_MAX, n);
+    o.site = tr_text(s.site, kp::wire::TRUNK_TEXT_MAX, n);
+    o.control = s.control;
+    return o;
+}
+kp::Grant tr_grant(const kp::Grant& g, uint64_t* n) {
+    kp::Grant o = g;
+    o.channel = tr_channel(g.channel, n);
+    o.target = tr_text(g.target, kp::wire::TRUNK_ID_MAX, n);
+    o.source = tr_text(g.source, kp::wire::TRUNK_ID_MAX, n);
+    o.decoder = tr_token(g.decoder, kp::wire::TRUNK_ID_MAX, true, n);
+    o.demod = tr_token(g.demod, kp::wire::TRUNK_DEMOD_MAX, false, n);
+    if (!(std::isfinite(g.bw_hz) && g.bw_hz >= 0 && g.bw_hz <= 2.4e6)) {
+        o.bw_hz = 0;
+        if (!(g.bw_hz == 0)) (*n)++;
+    }
+    // options: a valid key that is not one of the host's own OPTIONs
+    // (kp::wire::host_option), a value <= 100 bytes that is clean text
+    // (kp::wire::clean_text leaves it as it is), the first of a repeated
+    // key, at most 16
+    o.options.clear();
+    for (const auto& [k, v] : g.options) {
+        bool ok = option_key_ok(k) && !kp::wire::host_option(k) && v.size() <= kp::wire::TRUNK_OPTION_VALUE_MAX &&
+                  o.options.size() < kp::wire::TRUNK_OPTIONS_MAX && kp::wire::clean_text(v, v.size()) == v;
+        for (const auto& x : o.options) ok = ok && x.first != k;
+        if (ok) o.options.emplace_back(k, v);
+        else (*n)++;
+    }
+    return o;
+}
+kp::Call tr_call(const kp::Call& c, uint64_t* n) {
+    kp::Call o = c;
+    if (c.state < kp::Call::ENDED || c.state > kp::Call::RELEASED) {
+        o.state = kp::Call::ACTIVE;
+        (*n)++;
+    }
+    o.target = tr_text(c.target, kp::wire::TRUNK_ID_MAX, n);
+    o.source = tr_text(c.source, kp::wire::TRUNK_ID_MAX, n);
+    o.slot = tr_slot(c.slot, n);
+    return o;
+}
+// the wire's text for them ("" = NAN / none)
+std::string tr_hz(double f) {
+    if (!std::isfinite(f)) return "";
+    char b[40];
+    snprintf(b, sizeof b, "%.1f", f);
+    return b;
+}
+void put0(std::string& p, const std::string& f) {
+    p.push_back('\0');
+    p += f;
+}
+// a CH: name, number, freq_hz, slot, uplink_hz (cleaned)
+std::string tr_channel_payload(const kp::TrunkChannel& c) {
+    std::string p = c.name;
+    put0(p, c.number >= 0 ? std::to_string(c.number) : std::string());
+    put0(p, tr_hz(c.freq_hz));
+    put0(p, std::to_string(c.slot));
+    put0(p, tr_hz(c.uplink_hz));
+    return p;
+}
+std::string tr_grant_payload(const kp::Grant& g) {
+    // E, then name, number, freq_hz, slot, target, group, source, flags,
+    // decoder, demod, bw_hz, uplink_hz (added last: the channel is written
+    // field by field, not as a CH), then the options
+    std::string p = std::to_string(kp::wire::GRANT_FIXED);
+    put0(p, g.channel.name);
+    put0(p, g.channel.number >= 0 ? std::to_string(g.channel.number) : std::string());
+    put0(p, tr_hz(g.channel.freq_hz));
+    put0(p, std::to_string(g.channel.slot));
+    put0(p, g.target);
+    put0(p, g.group ? "1" : "0");
+    put0(p, g.source);
+    std::string fl;
+    if (g.encrypted) fl += 'e';
+    if (g.emergency) fl += 'm';
+    if (g.data) fl += 'd';
+    if (g.update) fl += 'u';
+    put0(p, fl);
+    put0(p, g.decoder);
+    put0(p, g.demod);
+    put0(p, g.bw_hz > 0 ? tr_hz(g.bw_hz) : std::string());
+    put0(p, tr_hz(g.channel.uplink_hz));
+    for (const auto& [k, v] : g.options) {
+        put0(p, k);
+        put0(p, v);
+    }
+    return p;
+}
+std::string tr_call_payload(const kp::Call& c) {
+    std::string p = std::to_string(c.state);
+    put0(p, c.target);
+    put0(p, c.group ? "1" : "0");
+    put0(p, c.source);
+    put0(p, std::to_string(c.slot));
+    std::string fl;
+    if (c.encrypted) fl += 'e';
+    if (c.emergency) fl += 'm';
+    put0(p, fl);
+    return p;
+}
+std::string tr_system_payload(const kp::TrunkSystem& s) {
+    std::string p = s.key;
+    put0(p, s.name);
+    put0(p, s.site);
+    put0(p, s.control ? "1" : "0");
     return p;
 }
 
@@ -230,8 +584,114 @@ public:
     }
     void spatial_remove(const std::string& id) override { send(kp::wire::SPATIAL_REMOVE, id.data(), std::min<size_t>(id.size(), 32)); }
     void plot(const kp::Plot& pl) override {
-        const std::string p = plot_payload(pl);
-        send(kp::wire::PLOT, p.data(), p.size());
+        // a plot without the PLOT_EX fields exactly as before (older kraken_doa builds show it)
+        const bool ex = plot_is_ex(pl);
+        const std::string p = ex ? plot_ex_payload(pl) : plot_payload(pl);
+        send(ex ? kp::wire::PLOT_EX : kp::wire::PLOT, p.data(), p.size());
+    }
+    // kp::wire::VIDEO: uint16 width, height; uint8 format, encoding; uint16
+    // label_len; label; then the image data (encoding 0 = width*height*bpp raw
+    // pixel bytes, encoding 2 = a JPEG bitstream), all little-endian. The host
+    // compresses to JPEG when built with libjpeg-turbo (-DHAVE_JPEG) and the
+    // result is smaller / needed; otherwise it sends raw pixels (encoding 0),
+    // exactly as before. GRAY8 frames are encoded as native grayscale (one
+    // plane). An unchanged frame (same geometry + pixels as the last one sent)
+    // is skipped, so a static screen costs ~no bandwidth. The whole payload
+    // must stay under MAX_PAYLOAD - drop the label to make it fit, else drop
+    // the frame (log once); never truncate a sent frame. width/height are
+    // always the frame's own size (the compressed blob is small, so large
+    // frames - up to 4K - now fit where the raw raster would not).
+    bool video_wanted() const override { return video_wanted_; }
+    // kraken_doa's OPTION video_wanted=0|1: is any browser showing the video?
+    // Turning it on forgets the last frame's hash, so the next frame - even an
+    // unchanged still - goes out at once and a new viewer gets a picture now.
+    void set_video_wanted(bool on) {
+        if (on && !video_wanted_) video_have_hash_ = false;
+        video_wanted_ = on;
+    }
+    void video_frame(const kp::VideoFrame& f) override {
+        if (!video_wanted_) return;   // nobody watching: no hash, no encode, no pipe traffic
+        const int w = f.width, h = f.height;
+        if (w < 1 || h < 1 || w > 65535 || h > 65535 || !f.pixels) return;
+        const uint8_t format = f.format == 1 ? 1 : 0;
+        const int bpp = format == 1 ? 3 : 1;
+        const size_t npix = static_cast<size_t>(w) * static_cast<size_t>(h) * static_cast<size_t>(bpp);
+
+        // change detection: skip a frame identical to the last one SENT, but
+        // only WITHIN the keyframe interval - past it, an unchanged frame is
+        // re-sent anyway (see VIDEO_KEYFRAME_S) so a dropped frame self-heals
+        // and a freshly-opened panel fills in.
+        const uint64_t hv = fnv1a(f.pixels, npix,
+                                  fnv1a(reinterpret_cast<const uint8_t*>(&format), 1,
+                                        (static_cast<uint64_t>(w) << 32) ^ static_cast<uint64_t>(h)));
+        const auto now = std::chrono::steady_clock::now();
+        if (video_have_hash_ && hv == video_hash_ &&
+            std::chrono::duration<double>(now - video_last_send_).count() < VIDEO_KEYFRAME_S)
+            return;
+
+        // pick the payload: a JPEG blob when it was built in and helps, else raw
+        const uint8_t* img = f.pixels;
+        size_t img_len = npix;
+        uint8_t encoding = 0;
+#ifdef HAVE_JPEG
+        {
+            // GRAY8 (format 0) encodes as native grayscale (1 component - no
+            // expand to RGB); RGB24 (format 1) as 3 components. lossless frames
+            // (a frozen / heavily averaged still) use max quality, since JPEG
+            // has no true lossless mode.
+            const int comp = format == 1 ? 3 : 1;
+            const int q = f.lossless ? 100 : (f.quality < 0 ? 60 : std::clamp(f.quality, 1, 100));
+            const size_t sz = jpeg_encode_mem(f.pixels, w, h, comp, q, jpeg_buf_);
+            // use JPEG if it fits and it is smaller than raw OR raw wouldn't fit
+            if (sz > 0 && 8 + sz <= kp::wire::MAX_PAYLOAD && (sz < npix || 8 + npix > kp::wire::MAX_PAYLOAD)) {
+                encoding = 2;
+                img = jpeg_buf_.data();
+                img_len = sz;
+            }
+        }
+#endif
+        const size_t fixed = 8;   // width, height, format, encoding, label_len
+        size_t label_len = std::min<size_t>(f.label.size(), 65535);
+        if (fixed + label_len + img_len > kp::wire::MAX_PAYLOAD) {
+            label_len = 0;   // first drop the caption to make room
+            if (fixed + img_len > kp::wire::MAX_PAYLOAD) {
+                static bool warned = false;
+                if (!warned) {
+                    warned = true;
+                    std::cerr << "video_frame: " << (fixed + img_len) << " bytes exceeds the " << kp::wire::MAX_PAYLOAD
+                              << " byte limit - dropping (downscale the raster, or build with libjpeg)" << std::endl;
+                }
+                return;
+            }
+        }
+        std::string p;
+        p.reserve(fixed + label_len + img_len);
+        auto put16 = [&](unsigned v) {
+            p.push_back(static_cast<char>(v & 0xff));
+            p.push_back(static_cast<char>((v >> 8) & 0xff));
+        };
+        put16(static_cast<unsigned>(w));
+        put16(static_cast<unsigned>(h));
+        p.push_back(static_cast<char>(format));
+        p.push_back(static_cast<char>(encoding));
+        put16(static_cast<unsigned>(label_len));
+        p.append(f.label.data(), label_len);
+        p.append(reinterpret_cast<const char*>(img), img_len);
+        send(kp::wire::VIDEO, p.data(), p.size());
+        video_hash_ = hv;   // only a frame actually sent updates the change-detection state
+        video_have_hash_ = true;
+        video_last_send_ = now;   // reset the keyframe timer on every real send
+    }
+    void option_choices(const std::string& key, const Choices& choices) override {
+        if (!option_key_ok(key)) return;
+        std::string p = key;
+        for (const auto& [v, l] : clean_choices(choices)) {
+            p.push_back('\0');
+            p += v;
+            p.push_back('\0');
+            p += l;
+        }
+        send(kp::wire::OPTION_CHOICES, p.data(), p.size());
     }
     bool tune(double rf_hz) override {
         if (!std::isfinite(rf_hz) || rf_hz <= 0) return false;
@@ -239,6 +699,35 @@ public:
         snprintf(b, sizeof b, "%.0f", rf_hz);
         send(kp::wire::TUNE, b, strlen(b));
         return true;
+    }
+    // trunked systems: cleaned to the wire limits (kraken_doa checks again);
+    // a channel without a name is not sent
+    void trunk_system(const kp::TrunkSystem& s) override {
+        uint64_t n = 0;
+        const std::string p = tr_system_payload(tr_system(s, &n));
+        send(kp::wire::TRUNK_SYSTEM, p.data(), p.size());
+    }
+    void trunk_channel(const kp::TrunkChannel& c) override { send_channel(kp::wire::TRUNK_CHANNEL, c); }
+    void control_channel(const kp::TrunkChannel& c) override { send_channel(kp::wire::CONTROL_CHANNEL, c); }
+    void grant_end(const kp::TrunkChannel& c) override { send_channel(kp::wire::GRANT_END, c); }
+    void grant(const kp::Grant& g) override {
+        uint64_t n = 0;
+        const kp::Grant o = tr_grant(g, &n);
+        if (o.channel.name.empty()) return;
+        const std::string p = tr_grant_payload(o);
+        send(kp::wire::GRANT, p.data(), p.size());
+    }
+    void call(const kp::Call& c) override {
+        uint64_t n = 0;
+        const std::string p = tr_call_payload(tr_call(c, &n));
+        send(kp::wire::CALL, p.data(), p.size());
+    }
+    void send_channel(uint32_t type, const kp::TrunkChannel& c) {
+        uint64_t n = 0;
+        const kp::TrunkChannel o = tr_channel(c, &n);
+        if (o.name.empty()) return;
+        const std::string p = tr_channel_payload(o);
+        send(type, p.data(), p.size());
     }
     double array_t_ = -1;   // array plugins: Host::time() = the block being processed
     void map_point(const kp::MapPoint& m) override {
@@ -377,20 +866,34 @@ public:
         return true;
     }
     double rf_hz() const override { return rf_hz_; }
-    bool rf_inverted() const override { return rf_inv_; }
 
     bool verbose_ = false, voice_wanted_ = false, raw_wanted_ = false;
     int audio_channel_ = -1;   // last AUDIO_CHANNEL sent
     bool have_station_ = false;
     double st_lat_ = 0, st_lon_ = 0;
     double rf_hz_ = NAN;
-    bool rf_inv_ = false;
     double samples_ = 0;
     void sync_done(const void* id, size_t len) { send(kp::wire::SYNC_DONE, id, len); }
 
 private:
     int fd_;
     double rate_;
+    // video_frame change detection (the JPEG encoder feeds the GRAY8 / RGB24
+    // buffer directly - no scratch buffer needed)
+    uint64_t video_hash_ = 0;
+    bool video_have_hash_ = false;
+    // a viewer is watching (OPTION video_wanted); true until kraken_doa says,
+    // so an older kraken_doa that never sends it still gets every frame
+    bool video_wanted_ = true;
+#ifdef HAVE_JPEG
+    std::vector<uint8_t> jpeg_buf_;   // the encoded frame (reused frame to frame)
+#endif
+    // Periodic keyframe: an unchanged frame is still re-sent once this long has
+    // passed since the last ACTUAL send, so a frame lost to back-pressure heals
+    // and a newly-subscribed browser gets the current picture. A static screen
+    // then costs only ~1 JPEG keyframe / 1.5 s (a few KB/s), not every frame.
+    static constexpr double VIDEO_KEYFRAME_S = 1.5;
+    std::chrono::steady_clock::time_point video_last_send_{};
     static std::string fmt_hz(double v) {
         char b[40];
         snprintf(b, sizeof b, "%.3f", v);
@@ -543,6 +1046,7 @@ int serve(int argc, char** argv) {
                     std::string k = s.substr(0, eq), v = eq == std::string::npos ? "" : s.substr(eq + 1);
                     if (k == "verbose") host.verbose_ = v == "1";
                     if (k == "log_raw") { host.raw_wanted_ = v == "1"; break; }   // host-side only
+                    if (k == "video_wanted") { host.set_video_wanted(v == "1"); break; }   // host-side only
                     // "" = back to the declared default
                     if (v.empty())
                         for (const auto& o : info.options)
@@ -570,11 +1074,8 @@ int serve(int argc, char** argv) {
                 }
                 case kp::wire::RF: {
                     std::string s(buf.begin(), buf.end());
-                    double f = NAN;
-                    int inv = 0;
-                    const int got = sscanf(s.c_str(), "%lf,%d", &f, &inv);
-                    host.rf_hz_ = got >= 1 && std::isfinite(f) && f > 0 ? f : NAN;
-                    host.rf_inv_ = got == 2 && inv != 0;
+                    double f = NAN;   // an older host may add ",0" / ",1" (mirrored, no more)
+                    host.rf_hz_ = sscanf(s.c_str(), "%lf", &f) == 1 && std::isfinite(f) && f > 0 ? f : NAN;
                     break;
                 }
                 default:
@@ -626,7 +1127,17 @@ public:
         valid_span_last_ = std::max(valid_span_last_, end_s);
         if (verbose_ && !quiet_) printf("[%9.3f s] (valid) %.4f .. %.4f s\n", time(), start_s, end_s);
     }
-    void audio(const float* pcm, size_t n) override { audio_.insert(audio_.end(), pcm, pcm + n); }
+    // counted; with --audio written to its WAV at once (wav8k_header)
+    void audio(const float* pcm, size_t n) override {
+        audio_n_ += n;
+        if (!audio_f_) return;
+        audio_buf_.resize(n);
+        for (size_t i = 0; i < n; i++) audio_buf_[i] = static_cast<int16_t>(std::clamp(pcm[i], -1.0f, 1.0f) * 32767);
+        fwrite(audio_buf_.data(), 2, n, audio_f_);
+    }
+    FILE* audio_f_ = nullptr;
+    uint64_t audio_n_ = 0;
+    std::vector<int16_t> audio_buf_;
     void voice_state(const std::string& s) override {
         if (s != vstate_ && !quiet_ && !s.empty()) printf("[%9.3f s] (voice) %s\n", time(), s.c_str());
         vstate_ = s;
@@ -686,16 +1197,333 @@ public:
         spatial_removed_ += n;
         if (n && !quiet_) printf("[%9.3f s] (spatial removed) %s\n", time(), id.empty() ? "all" : id.c_str());
     }
-    kp::Plot plot_;
-    uint64_t plots_ = 0;
+    // the latest plot per id (kp::Plot::id; "" = the plugin's one plot) and how many came
+    std::map<std::string, std::pair<kp::Plot, uint64_t>> plots_;
+    std::string plots_path_;   // --plots FILE: the last plot of each id as JSON lines
     void plot(const kp::Plot& p) override {
-        plot_ = p;
-        plots_++;
+        auto& e = plots_[p.id];
+        e.first = p;
+        e.second++;
+    }
+    void print_plots() const {
+        for (const auto& kv : plots_) {
+            const kp::Plot& pl = kv.second.first;
+            printf("plot%s%s: %llu sent; last \"%s\" %zu points %s .. %s %s, %zu markers:", kv.first.empty() ? "" : " ",
+                   kv.first.c_str(), static_cast<unsigned long long>(kv.second.second), pl.title.c_str(), pl.y.size(),
+                   wnum(pl.x0).c_str(), wnum(pl.x0 + pl.dx * std::max<double>(0, pl.y.size() - 1.0)).c_str(),
+                   pl.x_unit.c_str(), pl.markers.size());
+            for (const auto& mk : pl.markers) printf(" %s@%.6g", mk.label.c_str(), mk.x);
+            // the highest point, and what a click would set (PLOT_EX)
+            size_t pk = 0;
+            for (size_t i = 1; i < pl.y.size(); i++)
+                if (pl.y[i] > pl.y[pk]) pk = i;
+            if (!pl.y.empty()) printf("; peak %.4g at %.9g", pl.y[pk], pl.x0 + pl.dx * static_cast<double>(pk));
+            if (pl.place == kp::PLOT_BESIDE_VIDEO) printf("; beside the video");
+            if (!pl.click_option.empty())
+                printf("; click sets %s%s%s (snap %g, step %g)", pl.click_option.c_str(), pl.click_also.empty() ? "" : " + ",
+                       pl.click_also.c_str(), pl.click_snap, pl.click_step);
+            printf("\n");
+        }
+        if (plots_path_.empty() || plots_.empty()) return;
+        FILE* f = fopen(plots_path_.c_str(), "w");
+        if (!f) {
+            fprintf(stderr, "--plots: can't write %s\n", plots_path_.c_str());
+            return;
+        }
+        auto num = [](double v) { return std::isfinite(v) ? wnum(v, 9) : std::string("null"); };
+        auto str = [](const std::string& s) {
+            std::string o = "\"";
+            for (unsigned char c : s) {
+                if (c == '"' || c == '\\') { o += '\\'; o += static_cast<char>(c); }
+                else if (c < 0x20) { char b[8]; snprintf(b, sizeof b, "\\u%04x", c); o += b; }
+                else o += static_cast<char>(c);
+            }
+            return o + "\"";
+        };
+        for (const auto& kv : plots_) {
+            const kp::Plot& pl = kv.second.first;
+            std::string o = "{\"id\":" + str(pl.id) + ",\"title\":" + str(pl.title) + ",\"x_unit\":" + str(pl.x_unit) +
+                            ",\"y_unit\":" + str(pl.y_unit) + ",\"x0\":" + num(pl.x0) + ",\"dx\":" + num(pl.dx) +
+                            ",\"place\":" + std::to_string(pl.place) + ",\"click_option\":" + str(pl.click_option) +
+                            ",\"click_also\":" + str(pl.click_also) + ",\"click_snap\":" + num(pl.click_snap) +
+                            ",\"click_step\":" + num(pl.click_step) + ",\"y\":[";
+            for (size_t i = 0; i < pl.y.size(); i++) o += (i ? "," : "") + num(pl.y[i]);
+            o += "],\"markers\":[";
+            for (size_t i = 0; i < pl.markers.size(); i++)
+                o += std::string(i ? "," : "") + "{\"x\":" + num(pl.markers[i].x) + ",\"label\":" + str(pl.markers[i].label) + "}";
+            fprintf(f, "%s]}\n", o.c_str());
+        }
+        fclose(f);
+    }
+    // Host::option_choices: the latest list per option (as kraken_doa keeps
+    // it), how often it was sent and how often it changed
+    struct Ch { Choices list; uint64_t sent = 0, changed = 0; bool declared = false; };
+    std::map<std::string, Ch> choices_;
+    void option_choices(const std::string& key, const Choices& choices) override {
+        if (!option_key_ok(key)) return;
+        Ch& c = choices_[key];
+        const kp::Info info = kp_plugin_info();
+        c.declared = false;
+        for (const auto& o : info.options) c.declared = c.declared || key == o.key;
+        Choices l = clean_choices(choices);
+        c.sent++;
+        if (l == c.list && c.sent > 1) return;
+        c.changed++;
+        c.list = std::move(l);
+        if (!quiet_) printf("[%9.3f s] (choices) %s: %zu\n", time(), key.c_str(), c.list.size());
+    }
+    void print_choices() const {
+        for (const auto& [k, c] : choices_) {
+            printf("option choices \"%s\": %zu (sent %llu times, %llu changes)%s\n", k.c_str(), c.list.size(),
+                   static_cast<unsigned long long>(c.sent), static_cast<unsigned long long>(c.changed),
+                   c.declared ? "" : " - not one of the plugin's options: kraken_doa ignores it");
+            for (const auto& [v, l] : c.list) printf("  %-10s %s\n", v.empty() ? "\"\"" : v.c_str(), l.c_str());
+        }
     }
     // a recording can't be retuned: shown, refused
     bool tune(double rf_hz) override {
         if (!quiet_) printf("[%9.3f s] (tune) %.6f MHz asked - a recording can't be retuned\n", time(), rf_hz / 1e6);
         return false;
+    }
+
+    // --- trunked systems: each call as one line, cleaned as the live host
+    // sends it. A line identical to the LAST one printed for the same thing
+    // (the system; a channel: name + slot; the control channel: its name; a
+    // grant: channel name + slot + target; a grant end: name + slot; a call: its
+    // slot) repeats an unchanged state and is not printed again, except with
+    // --verbose - every change prints, a change back too (a grant update
+    // every second prints once; ACTIVE, ENDED, ACTIVE, ENDED all four). A
+    // printed grant end forgets its channel's grants, a printed grant its
+    // channel's grant end. The summary counts all
+    std::map<std::string, std::string> trunk_last_;   // tag '\0' key -> the last line printed
+    uint64_t trunk_msgs_ = 0, trunk_quiet_ = 0, trunk_cut_ = 0, trunk_dropped_ = 0;
+    // true = printed (not a repeat)
+    bool trunk_line(const std::string& tag, const std::string& key, const std::string& body) {
+        trunk_msgs_++;
+        const std::string line = "(" + tag + ") " + body;
+        std::string& last = trunk_last_[tag + '\0' + key];
+        if (last == line && !verbose_) {
+            trunk_quiet_++;
+            return false;
+        }
+        last = line;
+        if (!quiet_) printf("[%9.3f s] %s\n", time(), line.c_str());
+        return true;
+    }
+    // forget the lines of tag for channel name (slot -1: every slot)
+    void trunk_forget(const std::string& tag, const std::string& name, int slot) {
+        const std::string pre = tag + '\0' + name + '\0';
+        for (auto it = trunk_last_.lower_bound(pre); it != trunk_last_.end() && it->first.compare(0, pre.size(), pre) == 0;) {
+            const int s = atoi(it->first.c_str() + pre.size());
+            if (slot < 0 || s < 0 || s == slot) it = trunk_last_.erase(it);
+            else ++it;
+        }
+    }
+    static std::string tkey(const kp::TrunkChannel& c) { return c.name + '\0' + std::to_string(c.slot); }
+    static std::string tq(const std::string& s) {   // "text", \" and \\ escaped
+        std::string o = "\"";
+        for (char c : s) {
+            if (c == '"' || c == '\\') o += '\\';
+            o += c;
+        }
+        return o + "\"";
+    }
+    static std::string tmhz(double f) {
+        if (!std::isfinite(f)) return "?";
+        char b[40];
+        snprintf(b, sizeof b, "%.6f", f / 1e6);
+        return b;
+    }
+    // ch="1-0412" num=412 mhz=851.012500 slot=-1 [up=806.012500]
+    static std::string tch(const kp::TrunkChannel& c) {
+        std::string s = "ch=" + tq(c.name) + " num=" + std::to_string(c.number) + " mhz=" + tmhz(c.freq_hz) +
+                        " slot=" + std::to_string(c.slot);
+        if (std::isfinite(c.uplink_hz)) s += " up=" + tmhz(c.uplink_hz);
+        return s;
+    }
+    static std::string tflags(bool e, bool m, bool d, bool u) {
+        std::string f;
+        if (e) f += 'e';
+        if (m) f += 'm';
+        if (d) f += 'd';
+        if (u) f += 'u';
+        return f.empty() ? "-" : f;
+    }
+    void trunk_drop(const char* what) {
+        trunk_dropped_++;
+        trunk_line("trunk dropped", what, std::string(what) + ": channel without a name (kraken_doa drops it)");
+    }
+    kp::TrunkSystem sys_;
+    uint64_t sys_n_ = 0;
+    void trunk_system(const kp::TrunkSystem& s0) override {
+        const kp::TrunkSystem s = tr_system(s0, &trunk_cut_);
+        sys_ = s;
+        sys_n_++;
+        trunk_line("system", "", "key=" + tq(s.key) + " name=" + tq(s.name) + " site=" + tq(s.site) +
+                                 " control=" + (s.control ? "1" : "0"));
+    }
+    std::map<std::string, kp::TrunkChannel> tchannels_;   // name/slot -> the latest
+    void trunk_channel(const kp::TrunkChannel& c0) override {
+        const kp::TrunkChannel c = tr_channel(c0, &trunk_cut_);
+        if (c.name.empty()) return trunk_drop("channel");
+        tchannels_[c.name + "/" + std::to_string(c.slot)] = c;
+        trunk_line("channel", tkey(c), tch(c));
+    }
+    kp::TrunkChannel control_;
+    uint64_t control_n_ = 0;
+    void control_channel(const kp::TrunkChannel& c0) override {
+        const kp::TrunkChannel c = tr_channel(c0, &trunk_cut_);
+        if (c.name.empty()) return trunk_drop("control");
+        control_ = c;
+        control_n_++;
+        trunk_line("control", c.name, tch(c));
+    }
+    struct TGrant {
+        kp::Grant g;
+        double first = 0, last = 0;
+        uint64_t n = 0, updates = 0;
+    };
+    std::vector<TGrant> tgrants_;   // per channel name + slot + target, in order of first
+    uint64_t grants_ = 0, grant_updates_ = 0, grant_data_ = 0, grant_enc_ = 0, grant_emerg_ = 0;
+    void grant(const kp::Grant& g0) override {
+        const kp::Grant g = tr_grant(g0, &trunk_cut_);
+        if (g.channel.name.empty()) return trunk_drop("grant");
+        grants_++;
+        grant_updates_ += g.update;
+        grant_data_ += g.data;
+        grant_enc_ += g.encrypted;
+        grant_emerg_ += g.emergency;
+        TGrant* k = nullptr;
+        for (auto& x : tgrants_)
+            if (x.g.channel.name == g.channel.name && x.g.channel.slot == g.channel.slot && x.g.target == g.target) k = &x;
+        if (!k) {
+            tgrants_.push_back({g, time(), time(), 0, 0});
+            k = &tgrants_.back();
+        }
+        k->g = g;
+        k->last = time();
+        k->n++;
+        k->updates += g.update;
+        if (trunk_line("grant", tkey(g.channel) + '\0' + g.target, grant_text(g)))
+            trunk_forget("grant end", g.channel.name, g.channel.slot);
+    }
+    static std::string grant_text(const kp::Grant& g) {
+        std::string s = tch(g.channel) + " target=" + tq(g.target) + (g.group ? " group" : " unit") + " source=" +
+                        tq(g.source) + " flags=" + tflags(g.encrypted, g.emergency, g.data, g.update) +
+                        " decoder=" + tq(g.decoder) + " demod=" + tq(g.demod) + " bw=" +
+                        std::to_string(static_cast<long long>(std::llround(g.bw_hz)));
+        for (const auto& [k, v] : g.options) s += " opt." + k + "=" + tq(v);
+        return s;
+    }
+    std::map<std::string, std::pair<kp::TrunkChannel, uint64_t>> grant_ends_;
+    uint64_t grant_end_n_ = 0;
+    void grant_end(const kp::TrunkChannel& c0) override {
+        const kp::TrunkChannel c = tr_channel(c0, &trunk_cut_);
+        if (c.name.empty()) return trunk_drop("grant end");
+        grant_end_n_++;
+        auto& e = grant_ends_[c.name + "/" + std::to_string(c.slot)];
+        e.first = c;
+        e.second++;
+        if (trunk_line("grant end", tkey(c), tch(c))) trunk_forget("grant", c.name, c.slot);
+    }
+    // calls as the host would see them: per slot an open call; ACTIVE with
+    // another known target (or source) starts a new one, ENDED / RELEASED
+    // closes it (a RELEASED after an ENDED releases that call)
+    struct TCall {
+        kp::Call c;
+        double first = 0, last = 0;
+        int end = -1;   // -1 open, else Call::ENDED / RELEASED
+    };
+    std::vector<TCall> tcalls_;
+    uint64_t call_msgs_ = 0;
+    static const char* call_state(int s) {
+        return s == kp::Call::ENDED ? "ENDED" : s == kp::Call::RELEASED ? "RELEASED" : "ACTIVE";
+    }
+    void call(const kp::Call& c0) override {
+        const kp::Call c = tr_call(c0, &trunk_cut_);
+        call_msgs_++;
+        TCall* open = nullptr;
+        for (auto& x : tcalls_)
+            if (x.end < 0 && x.c.slot == c.slot) open = &x;
+        auto differs = [](const std::string& a, const std::string& b) { return !a.empty() && !b.empty() && a != b; };
+        if (c.state == kp::Call::ACTIVE) {
+            if (open && (differs(open->c.target, c.target) || differs(open->c.source, c.source))) {
+                open->end = kp::Call::ENDED;
+                open = nullptr;
+            }
+            if (!open) {
+                tcalls_.push_back({c, time(), time(), -1});
+                open = &tcalls_.back();
+            }
+            if (!c.target.empty()) open->c.target = c.target, open->c.group = c.group;
+            if (!c.source.empty()) open->c.source = c.source;
+            open->c.encrypted = open->c.encrypted || c.encrypted;
+            open->c.emergency = open->c.emergency || c.emergency;
+            open->last = time();
+        } else if (open) {
+            open->end = c.state;
+            open->last = time();
+        } else if (c.state == kp::Call::RELEASED) {
+            // the clear-down after the hang time: the slot's last call, ended, is released now
+            for (auto it = tcalls_.rbegin(); it != tcalls_.rend(); ++it)
+                if (it->c.slot == c.slot) {
+                    if (it->end == kp::Call::ENDED && !differs(it->c.target, c.target)) {
+                        it->end = kp::Call::RELEASED;
+                        it->last = time();
+                    }
+                    break;
+                }
+        }
+        trunk_line("call", std::to_string(c.slot), std::string("state=") + call_state(c.state) + " target=" + tq(c.target) +
+                               (c.group ? " group" : " unit") + " source=" + tq(c.source) + " slot=" +
+                               std::to_string(c.slot) + " flags=" + tflags(c.encrypted, c.emergency, false, false));
+    }
+    void print_trunk() const {
+        if (!trunk_msgs_) return;
+        if (sys_n_)
+            printf("trunk system: key=%s name=%s site=%s control=%d (%llu reports)\n", tq(sys_.key).c_str(),
+                   tq(sys_.name).c_str(), tq(sys_.site).c_str(), sys_.control ? 1 : 0, static_cast<unsigned long long>(sys_n_));
+        else
+            printf("trunk system: none\n");
+        if (control_n_)
+            printf("trunk control channel: %s (%llu reports)\n", tch(control_).c_str(), static_cast<unsigned long long>(control_n_));
+        if (!tchannels_.empty()) {
+            printf("trunk channels: %zu\n", tchannels_.size());
+            size_t i = 0;
+            for (const auto& kv : tchannels_)
+                if (i++ < 100) printf("  %s\n", tch(kv.second).c_str());
+        }
+        printf("trunk grants: %llu messages (%llu updates, %llu data, %llu encrypted, %llu emergency), %zu distinct channel+target\n",
+               static_cast<unsigned long long>(grants_), static_cast<unsigned long long>(grant_updates_),
+               static_cast<unsigned long long>(grant_data_), static_cast<unsigned long long>(grant_enc_),
+               static_cast<unsigned long long>(grant_emerg_), tgrants_.size());
+        for (size_t i = 0; i < tgrants_.size() && i < 200; i++) {
+            const TGrant& k = tgrants_[i];
+            printf("  %s  %.3f .. %.3f s  %llu messages\n", grant_text(k.g).c_str(), k.first, k.last,
+                   static_cast<unsigned long long>(k.n));
+        }
+        if (grant_end_n_) {
+            printf("trunk grant ends: %llu messages, %zu channels\n", static_cast<unsigned long long>(grant_end_n_), grant_ends_.size());
+            for (const auto& kv : grant_ends_)
+                printf("  %s  %llu messages\n", tch(kv.second.first).c_str(), static_cast<unsigned long long>(kv.second.second));
+        }
+        size_t active = 0, ended = 0, released = 0;
+        for (const auto& x : tcalls_) (x.end < 0 ? active : x.end == kp::Call::RELEASED ? released : ended)++;
+        printf("trunk calls: %llu messages, %zu calls (%zu still active, %zu ended, %zu released)\n",
+               static_cast<unsigned long long>(call_msgs_), tcalls_.size(), active, ended, released);
+        for (size_t i = 0; i < tcalls_.size() && i < 200; i++) {
+            const TCall& x = tcalls_[i];
+            printf("  slot=%d target=%s %s source=%s flags=%s  %.3f .. %.3f s  %s\n", x.c.slot, tq(x.c.target).c_str(),
+                   x.c.group ? "group" : "unit", tq(x.c.source).c_str(),
+                   tflags(x.c.encrypted, x.c.emergency, false, false).c_str(), x.first, x.last,
+                   x.end < 0 ? "open" : call_state(x.end));
+        }
+        if (trunk_quiet_)
+            printf("trunk lines not printed (an unchanged state repeated; --verbose prints them): %llu\n",
+                   static_cast<unsigned long long>(trunk_quiet_));
+        if (trunk_cut_ || trunk_dropped_)
+            printf("trunk fields cut / dropped by the wire limits: %llu, messages dropped: %llu (kraken_doa does the same)\n",
+                   static_cast<unsigned long long>(trunk_cut_), static_cast<unsigned long long>(trunk_dropped_));
     }
     void map_point(const kp::MapPoint& m) override {
         if (!std::isfinite(m.lat) || !std::isfinite(m.lon) || m.id.empty()) return;
@@ -836,9 +1664,7 @@ public:
     bool have_station_ = false;
     double st_lat_ = 0, st_lon_ = 0;
     double rf_hz() const override { return rf_hz_; }
-    bool rf_inverted() const override { return rf_inv_; }
     double rf_hz_ = NAN;
-    bool rf_inv_ = false;
     uint64_t map_updates_ = 0;
     std::map<std::string, kp::MapPoint> map_;
 
@@ -851,115 +1677,202 @@ public:
     std::string vstate_;
     std::vector<std::pair<std::string, std::string>> facts_;
     std::map<std::string, double> last_;
-    std::vector<float> audio_;
 };
 
-// a number from the recording's JSON sidecar (ai/sigtool.py captures:
-// "rate", "rf_hz")
-bool read_sidecar(const std::string& path, const char* key, double* out) {
+// the recording's JSON sidecar as text, "" = none: REC.json, else
+// capture.json next to capture.cf32
+std::string sidecar_text(const std::string& path) {
     std::ifstream f(path + ".json");
     if (!f) {
-        // also accept capture.json next to capture.cf32
         size_t dot = path.rfind('.');
-        if (dot == std::string::npos) return false;
+        if (dot == std::string::npos) return "";
         f.open(path.substr(0, dot) + ".json");
-        if (!f) return false;
+        if (!f) return "";
     }
     std::stringstream ss;
     ss << f.rdbuf();
-    std::string s = ss.str();
+    return ss.str();
+}
+// where the value of "key" starts in the sidecar s (npos = no such key)
+size_t sidecar_at(const std::string& s, const char* key) {
     size_t p = s.find("\"" + std::string(key) + "\"");
-    if (p == std::string::npos) return false;
-    p = s.find(':', p);
+    if (p == std::string::npos) return p;
+    return s.find(':', p);
+}
+// a number from the recording's JSON sidecar (ai/sigtool.py captures:
+// "rate", "rf_hz")
+bool read_sidecar(const std::string& path, const char* key, double* out) {
+    const std::string s = sidecar_text(path);
+    const size_t p = sidecar_at(s, key);
     if (p == std::string::npos) return false;
     *out = atof(s.c_str() + p + 1);
     return *out > 0;
 }
 bool read_sidecar_rate(const std::string& path, double* rate) { return read_sidecar(path, "rate", rate); }
+// the RF of the recording's centre from its sidecar. A make_testsignal.py
+// playback sidecar has "tuner_hz": a WIDE scene ("format": "cu8", 2.4 MHz)
+// is the tuner's band, centred there; its "rf_hz" is the band's centre where
+// the entry's VFO goes, "band_offset_hz" away. A NARROW one ("cf32", at the
+// scene's own rate) is centred on that "rf_hz". Every other sidecar (sigtool
+// captures, wide_scene.py) has the file's centre in "rf_hz". false = none
+bool read_sidecar_centre(const std::string& path, double* rf) {
+    const std::string s = sidecar_text(path);
+    const size_t p = sidecar_at(s, "format");
+    const bool wide = p != std::string::npos && s.find("\"cu8\"", p) == s.find_first_not_of(" \t\r\n", p + 1);
+    return (wide && read_sidecar(path, "tuner_hz", rf)) || read_sidecar(path, "rf_hz", rf);
+}
 
-// Loads the whole recording as complex float
-bool load_file(const std::string& path, std::string fmt, double* rate, double start, double seconds,
-               std::vector<kp::cf>& out, std::string& err) {
-    if (fmt.empty()) {
-        std::string ext = path.substr(path.rfind('.') == std::string::npos ? path.size() : path.rfind('.') + 1);
-        if (ext == "cu8" || ext == "u8") fmt = "cu8";
-        else if (ext == "cs16" || ext == "s16") fmt = "cs16";
-        else if (ext == "wav") fmt = "wav";
-        else fmt = "cf32";
+// The recording's bytes, read where they are asked for: a regular file
+// through fseeko / fread, so memory does not grow with its size. Anything
+// else (a pipe: --file /dev/stdin) can't seek - its bytes are read whole
+// once (as raw bytes: a cu8 pipe takes 2 bytes per sample, not 8)
+struct ByteSource {
+    FILE* f = nullptr;
+    std::vector<char> mem;
+    bool in_mem = false;
+    uint64_t size = 0, pos = 0;
+    bool open(const std::string& path) {
+        f = fopen(path.c_str(), "rb");
+        if (!f) return false;
+        struct stat st;
+        if (fstat(fileno(f), &st) == 0 && S_ISREG(st.st_mode)) {
+            size = static_cast<uint64_t>(st.st_size);
+            return true;
+        }
+        in_mem = true;
+        std::vector<char> b(1 << 16);
+        for (size_t got; (got = fread(b.data(), 1, b.size(), f)) > 0;) mem.insert(mem.end(), b.begin(), b.begin() + got);
+        size = mem.size();
+        fclose(f);
+        f = nullptr;
+        return true;
     }
-    std::ifstream f(path, std::ios::binary);
-    if (!f) { err = "cannot open " + path; return false; }
-    std::vector<char> raw((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-    size_t off = 0;
-    int bits = 0;
-    bool wav_float = false;
-    if (fmt == "wav") {
-        // minimal RIFF parser: 2 channels (I, Q), int16 or float32
-        if (raw.size() < 44 || memcmp(raw.data(), "RIFF", 4) || memcmp(raw.data() + 8, "WAVE", 4)) {
-            err = "not a WAV file";
+    // bytes [off, off + n) -> dst; returns how many there are (fewer at the end)
+    size_t read_at(uint64_t off, void* dst, size_t n) {
+        if (off >= size) return 0;
+        n = static_cast<size_t>(std::min<uint64_t>(n, size - off));
+        if (in_mem) {
+            memcpy(dst, mem.data() + off, n);
+            return n;
+        }
+        if (off != pos && fseeko(f, static_cast<off_t>(off), SEEK_SET) != 0) {
+            pos = UINT64_MAX;
+            return 0;
+        }
+        const size_t got = fread(dst, 1, n, f);
+        pos = off + got;
+        return got;
+    }
+    ~ByteSource() {
+        if (f) fclose(f);
+    }
+};
+
+// A one-antenna recording (cf32, cu8, cs16, 16 / 24-bit or float IQ WAV) as
+// complex float, read block by block where asked (the selected range
+// [s0, s1) of --start / --seconds). The checks and messages are the ones the
+// whole-file loader had; the values are bit for bit the same.
+struct IqFile {
+    ByteSource src;
+    int kind = 0;        // 0 cf32, 1 cs16, 2 cs24, 3 cu8
+    uint64_t off = 0;    // first sample byte (after a WAV header)
+    size_t bps = 8, s0 = 0, s1 = 0;
+    std::vector<char> raw;
+    size_t count() const { return s1 - s0; }
+    bool open(const std::string& path, std::string fmt, double* rate, double start, double seconds, std::string& err) {
+        if (fmt.empty()) {
+            std::string ext = path.substr(path.rfind('.') == std::string::npos ? path.size() : path.rfind('.') + 1);
+            if (ext == "cu8" || ext == "u8") fmt = "cu8";
+            else if (ext == "cs16" || ext == "s16") fmt = "cs16";
+            else if (ext == "wav") fmt = "wav";
+            else fmt = "cf32";
+        }
+        if (!src.open(path)) { err = "cannot open " + path; return false; }
+        if (fmt == "wav") {
+            // minimal RIFF parser: 2 channels (I, Q), int16 or float32; the
+            // data runs from its chunk to the end of the file
+            char h[24];
+            auto at = [&](uint64_t p, size_t n) {   // n header bytes at p, zeros past the end
+                memset(h, 0, sizeof h);
+                src.read_at(p, h, n);
+                return h;
+            };
+            if (src.size < 44 || memcmp(at(0, 12), "RIFF", 4) || memcmp(h + 8, "WAVE", 4)) {
+                err = "not a WAV file";
+                return false;
+            }
+            uint64_t p = 12;
+            int ch = 0, bits = 0;
+            bool wav_float = false;
+            while (p + 8 <= src.size) {
+                uint32_t len;
+                at(p, 24);
+                memcpy(&len, h + 4, 4);
+                if (!memcmp(h, "fmt ", 4)) {
+                    uint16_t afmt, nch, bp;
+                    uint32_t sr;
+                    memcpy(&afmt, h + 8, 2);
+                    memcpy(&nch, h + 10, 2);
+                    memcpy(&sr, h + 12, 4);
+                    memcpy(&bp, h + 22, 2);
+                    ch = nch;
+                    bits = bp;
+                    wav_float = afmt == 3;
+                    if (*rate <= 0) *rate = sr;
+                } else if (!memcmp(h, "data", 4)) {
+                    off = p + 8;
+                    break;
+                }
+                p += 8 + len + (len & 1);   // (32-bit sum, as it always was)
+            }
+            if (ch != 2 || off == 0) { err = "WAV must be 2-channel (I/Q)"; return false; }
+            fmt = wav_float ? "cf32" : (bits == 16 ? "cs16" : (bits == 24 ? "cs24" : ""));
+            if (fmt.empty()) { err = "unsupported WAV sample format"; return false; }
+        }
+        if (*rate <= 0 && !read_sidecar_rate(path, rate)) {
+            err = "sample rate unknown: pass --rate";
             return false;
         }
-        size_t p = 12;
-        int ch = 0;
-        while (p + 8 <= raw.size()) {
-            uint32_t len;
-            memcpy(&len, raw.data() + p + 4, 4);
-            if (!memcmp(raw.data() + p, "fmt ", 4)) {
-                uint16_t afmt, nch, bps;
-                uint32_t sr;
-                memcpy(&afmt, raw.data() + p + 8, 2);
-                memcpy(&nch, raw.data() + p + 10, 2);
-                memcpy(&sr, raw.data() + p + 12, 4);
-                memcpy(&bps, raw.data() + p + 22, 2);
-                ch = nch;
-                bits = bps;
-                wav_float = afmt == 3;
-                if (*rate <= 0) *rate = sr;
-            } else if (!memcmp(raw.data() + p, "data", 4)) {
-                off = p + 8;
-                break;
+        kind = fmt == "cf32" ? 0 : fmt == "cs16" ? 1 : fmt == "cs24" ? 2 : 3;
+        bps = kind == 0 ? 8 : kind == 1 ? 4 : kind == 2 ? 6 : 2;
+        const size_t total = static_cast<size_t>((src.size - off) / bps);
+        s0 = std::min(total, static_cast<size_t>(std::max(0.0, start) * *rate));
+        s1 = seconds > 0 ? std::min(total, s0 + static_cast<size_t>(seconds * *rate)) : total;
+        return true;
+    }
+    // samples [i, i + n) of the selected range -> out; returns how many
+    size_t read(size_t i, size_t n, kp::cf* out) {
+        if (i >= count()) return 0;
+        n = std::min(n, count() - i);
+        raw.resize(n * bps);
+        n = src.read_at(off + static_cast<uint64_t>(s0 + i) * bps, raw.data(), n * bps) / bps;
+        const char* d = raw.data();
+        for (size_t k = 0; k < n; k++) {
+            kp::cf v;
+            if (kind == 0) {
+                float iq[2];
+                memcpy(iq, d + k * 8, 8);
+                v = {iq[0], iq[1]};
+            } else if (kind == 1) {
+                int16_t iq[2];
+                memcpy(iq, d + k * 4, 4);
+                v = {iq[0] / 32768.0f, iq[1] / 32768.0f};
+            } else if (kind == 2) {
+                auto q = reinterpret_cast<const uint8_t*>(d + k * 6);
+                int32_t a = static_cast<int32_t>(static_cast<uint32_t>(q[0]) << 8 | static_cast<uint32_t>(q[1]) << 16 |
+                                                 static_cast<uint32_t>(q[2]) << 24) >> 8;
+                int32_t b = static_cast<int32_t>(static_cast<uint32_t>(q[3]) << 8 | static_cast<uint32_t>(q[4]) << 16 |
+                                                 static_cast<uint32_t>(q[5]) << 24) >> 8;
+                v = {a / 8388608.0f, b / 8388608.0f};
+            } else {
+                auto u = reinterpret_cast<const uint8_t*>(d + k * 2);
+                v = {(u[0] - 127.5f) / 127.5f, (u[1] - 127.5f) / 127.5f};
             }
-            p += 8 + len + (len & 1);
+            out[k] = v;
         }
-        if (ch != 2 || off == 0) { err = "WAV must be 2-channel (I/Q)"; return false; }
-        fmt = wav_float ? "cf32" : (bits == 16 ? "cs16" : (bits == 24 ? "cs24" : ""));
-        if (fmt.empty()) { err = "unsupported WAV sample format"; return false; }
+        return n;
     }
-    if (*rate <= 0 && !read_sidecar_rate(path, rate)) {
-        err = "sample rate unknown: pass --rate";
-        return false;
-    }
-    size_t bps = fmt == "cf32" ? 8 : (fmt == "cs16" ? 4 : (fmt == "cs24" ? 6 : 2));
-    size_t total = (raw.size() - off) / bps;
-    size_t s0 = std::min(total, static_cast<size_t>(std::max(0.0, start) * *rate));
-    size_t s1 = seconds > 0 ? std::min(total, s0 + static_cast<size_t>(seconds * *rate)) : total;
-    out.resize(s1 - s0);
-    const char* d = raw.data() + off;
-    for (size_t i = s0; i < s1; i++) {
-        kp::cf v;
-        if (fmt == "cf32") {
-            float iq[2];
-            memcpy(iq, d + i * 8, 8);
-            v = {iq[0], iq[1]};
-        } else if (fmt == "cs16") {
-            int16_t iq[2];
-            memcpy(iq, d + i * 4, 4);
-            v = {iq[0] / 32768.0f, iq[1] / 32768.0f};
-        } else if (fmt == "cs24") {
-            auto q = reinterpret_cast<const uint8_t*>(d + i * 6);
-            int32_t a = static_cast<int32_t>(static_cast<uint32_t>(q[0]) << 8 | static_cast<uint32_t>(q[1]) << 16 |
-                                             static_cast<uint32_t>(q[2]) << 24) >> 8;
-            int32_t b = static_cast<int32_t>(static_cast<uint32_t>(q[3]) << 8 | static_cast<uint32_t>(q[4]) << 16 |
-                                             static_cast<uint32_t>(q[5]) << 24) >> 8;
-            v = {a / 8388608.0f, b / 8388608.0f};
-        } else {
-            auto u = reinterpret_cast<const uint8_t*>(d + i * 2);
-            v = {(u[0] - 127.5f) / 127.5f, (u[1] - 127.5f) / 127.5f};
-        }
-        out[i - s0] = v;
-    }
-    return true;
-}
+};
 
 // A recording of every antenna (--channels M / the sidecar's "channels"):
 // sample by sample, antenna 0 first, cf32 / cs16 / cu8. Read a block at a
@@ -970,6 +1883,8 @@ struct McReader {
     int m = 1;
     size_t bps = 8;
     std::vector<char> raw;
+    bool regular = false;   // a regular file: samples() is known up front (not a pipe)
+    uint64_t size = 0, skip = 0;
     bool open(const std::string& path, std::string fm, int channels, double rate, double start, std::string& err) {
         if (fm.empty()) {
             std::string ext = path.substr(path.rfind('.') == std::string::npos ? path.size() : path.rfind('.') + 1);
@@ -981,18 +1896,26 @@ struct McReader {
         bps = fmt == "cf32" ? 8 : fmt == "cs16" ? 4 : 2;
         f = fopen(path.c_str(), "rb");
         if (!f) { err = "cannot open " + path; return false; }
-        const long long skip = static_cast<long long>(std::max(0.0, start) * rate) * m * static_cast<long long>(bps);
-        if (skip && fseeko(f, skip, SEEK_SET) != 0) { err = "cannot seek"; return false; }
+        struct stat st;
+        if (fstat(fileno(f), &st) == 0 && S_ISREG(st.st_mode)) {
+            regular = true;
+            size = static_cast<uint64_t>(st.st_size);
+        }
+        skip = static_cast<uint64_t>(static_cast<long long>(std::max(0.0, start) * rate) * m * static_cast<long long>(bps));
+        if (skip && fseeko(f, static_cast<off_t>(skip), SEEK_SET) != 0) { err = "cannot seek"; return false; }
         return true;
     }
-    // up to n samples of every antenna -> out[k]; returns the samples read
-    size_t read(size_t n, std::vector<std::vector<kp::cf>>& out) {
+    // the samples (of every antenna) from the start position to the end; regular files only
+    size_t samples() const { return size > skip ? static_cast<size_t>((size - skip) / (static_cast<uint64_t>(m) * bps)) : 0; }
+    // up to n samples of every antenna -> out[k] (only >= 0: only that
+    // antenna is converted, out[only]); returns the samples read
+    size_t read(size_t n, std::vector<std::vector<kp::cf>>& out, int only = -1) {
         raw.resize(n * m * bps);
         const size_t got = fread(raw.data(), m * bps, n, f);
         out.resize(static_cast<size_t>(m));
         for (int k = 0; k < m; k++) out[static_cast<size_t>(k)].resize(got);
         const int kind = fmt == "cf32" ? 0 : fmt == "cs16" ? 1 : 2;
-        for (int k = 0; k < m; k++) {
+        for (int k = only >= 0 ? only : 0; k < (only >= 0 ? only + 1 : m); k++) {
             kp::cf* o = out[static_cast<size_t>(k)].data();
             for (size_t i = 0; i < got; i++) {
                 const char* d = raw.data() + (i * m + static_cast<size_t>(k)) * bps;
@@ -1015,14 +1938,16 @@ struct McReader {
     ~McReader() { if (f) fclose(f); }
 };
 
-void write_wav8k(const std::string& path, const std::vector<float>& a) {
-    std::ofstream f(path, std::ios::binary);
-    auto u32 = [&](uint32_t v) { f.write(reinterpret_cast<char*>(&v), 4); };
-    auto u16 = [&](uint16_t v) { f.write(reinterpret_cast<char*>(&v), 2); };
-    f.write("RIFF", 4); u32(36 + a.size() * 2); f.write("WAVEfmt ", 8);
+// --audio: the 8 kHz 16-bit mono WAV is written as the audio comes (its
+// header, with the sizes, once more at the end)
+void wav8k_header(FILE* f, uint64_t n) {
+    std::string h;
+    auto u32 = [&](uint32_t v) { h.append(reinterpret_cast<char*>(&v), 4); };
+    auto u16 = [&](uint16_t v) { h.append(reinterpret_cast<char*>(&v), 2); };
+    h += "RIFF"; u32(static_cast<uint32_t>(36 + n * 2)); h += "WAVEfmt ";
     u32(16); u16(1); u16(1); u32(8000); u32(16000); u16(2); u16(16);
-    f.write("data", 4); u32(a.size() * 2);
-    for (float v : a) u16(static_cast<uint16_t>(static_cast<int16_t>(std::clamp(v, -1.0f, 1.0f) * 32767)));
+    h += "data"; u32(static_cast<uint32_t>(n * 2));
+    fwrite(h.data(), 1, h.size(), f);
 }
 
 // MUSIC with one source on a covariance, kraken_doa's UCA (clockwise, ANT0
@@ -1120,7 +2045,10 @@ void talker_bearings(const BearingIn& in, const TestHost& host) {
     // samples [i0, i0 + n) of every antenna (zeros outside the file)
     std::vector<char> raw;
     auto read = [&](int64_t i0, size_t n, std::vector<std::vector<std::complex<double>>>& out) {
-        out.assign(static_cast<size_t>(m), std::vector<std::complex<double>>(n));
+        // (the buffers reused: a fresh 1 MB per antenna and chunk is an mmap,
+        // page faults and zeroing each time - 15 % of a 15 s scene's run)
+        out.resize(static_cast<size_t>(m));
+        for (auto& o : out) o.assign(n, std::complex<double>(0));
         const int64_t s0 = std::max<int64_t>(0, i0);
         if (static_cast<int64_t>(n) + i0 <= s0) return;
         const size_t skip = static_cast<size_t>(s0 - i0), want = n - skip;
@@ -1247,28 +2175,34 @@ int test_array(const std::string& path, std::string fmt, double rate, int channe
         const std::string ext = path.substr(path.rfind('.') == std::string::npos ? path.size() : path.rfind('.') + 1);
         fmt = ext == "cu8" || ext == "u8" ? "cu8" : ext == "cs16" || ext == "s16" ? "cs16" : ext == "wav" ? "wav" : "cf32";
     }
-    // cf32 / cs16 / cu8 are read block by block (a multichannel recording can
-    // be larger than the RAM: 20 s of 5 antennas at 2.4 MHz is 1.9 GB); a WAV whole
+    // read block by block (a multichannel recording can be larger than the
+    // RAM: 20 s of 5 antennas at 2.4 MHz is 1.9 GB): cf32 / cs16 / cu8 here, a
+    // WAV through IqFile (its complex values are the antennas one after the other)
     const bool stream = fmt != "wav";
     const size_t bps = fmt == "cf32" ? 8 : fmt == "cs16" ? 4 : 2;
     std::ifstream sf;
+    IqFile wav;
     size_t total = 0;
     if (stream) {
         sf.open(path, std::ios::binary | std::ios::ate);
         if (!sf) { fprintf(stderr, "error: cannot open %s\n", path.c_str()); return 1; }
         total = static_cast<size_t>(sf.tellg()) / bps / static_cast<size_t>(m);
     } else {
-        if (!load_file(path, fmt, &frate, 0, 0, x, err)) {
+        if (!wav.open(path, fmt, &frate, 0, 0, err)) {
             fprintf(stderr, "error: %s\n", err.c_str());
             return 1;
         }
-        total = x.size() / static_cast<size_t>(m);
+        total = wav.count() / static_cast<size_t>(m);
     }
     std::vector<char> raw;
     // samples p .. p + n of every antenna (sample-major, antenna-minor) -> x[0 ..]
     auto fetch = [&](size_t p, size_t n) -> const kp::cf* {
-        if (!stream) return x.data() + p * static_cast<size_t>(m);
         const size_t cnt = n * static_cast<size_t>(m);
+        if (!stream) {
+            x.resize(cnt);
+            wav.read(p * static_cast<size_t>(m), cnt, x.data());
+            return x.data();
+        }
         raw.resize(cnt * bps);
         sf.seekg(static_cast<std::streamoff>(p * static_cast<size_t>(m) * bps));
         sf.read(raw.data(), static_cast<std::streamsize>(raw.size()));
@@ -1352,15 +2286,10 @@ int test_array(const std::string& path, std::string fmt, double rate, int channe
                    static_cast<unsigned long long>(k.n), k.delay, k.power, k.snr, k.ref ? " ref" : "    ", brg);
         }
     }
-    if (host.plots_) {
-        const kp::Plot& pl = host.plot_;
-        printf("plot: %llu sent; last \"%s\" %zu points %s .. %s %s, %zu markers:", static_cast<unsigned long long>(host.plots_),
-               pl.title.c_str(), pl.y.size(), wnum(pl.x0).c_str(), wnum(pl.x0 + pl.dx * std::max<double>(0, pl.y.size() - 1.0)).c_str(),
-               pl.x_unit.c_str(), pl.markers.size());
-        for (const auto& mk : pl.markers) printf(" %s@%.2f", mk.label.c_str(), mk.x);
-        printf("\n");
-    }
+    host.print_plots();
+    host.print_choices();
     host.print_table(1000);
+    host.print_trunk();
     return 0;
 }
 
@@ -1382,11 +2311,11 @@ int test_file(int argc, char** argv) {
 #ifdef _WIN32
     console_utf8();
 #endif
-    std::string path, fmt, audio_path;
+    std::string path, fmt, audio_path, plots_path;
     double rate = 0, offset = 0, start = 0, seconds = 0, rf = NAN, uca_r = 0;
     int channels = 0, pick = -1;   // a recording of every antenna: how many / decode only this one
     bool all = false;              // array plugins: every sample, not bursts
-    bool quiet = false, verbose = false, invert = false, have_station = false, raw = false;
+    bool quiet = false, verbose = false, have_station = false, raw = false;
     double st_lat = 0, st_lon = 0;
     std::vector<std::pair<std::string, std::string>> opts;
     for (int i = 1; i < argc; i++) {
@@ -1403,9 +2332,9 @@ int test_file(int argc, char** argv) {
         else if (a == "--start") start = atof(next().c_str());
         else if (a == "--seconds") seconds = atof(next().c_str());
         else if (a == "--audio") audio_path = next();
+        else if (a == "--plots") plots_path = next();
         else if (a == "--quiet") quiet = true;
         else if (a == "--verbose") verbose = true;
-        else if (a == "--invert") invert = true;
         else if (a == "--raw") raw = true;
         else if (a == "--channels") channels = atoi(next().c_str());
         else if (a == "--channel") pick = atoi(next().c_str());
@@ -1434,7 +2363,8 @@ int test_file(int argc, char** argv) {
         host.have_station_ = have_station;
         host.st_lat_ = st_lat;
         host.st_lon_ = st_lon;
-        if (!std::isfinite(rf) && !read_sidecar(path, "rf_hz", &rf)) rf = NAN;
+        host.plots_path_ = plots_path;
+        if (!std::isfinite(rf) && !read_sidecar_centre(path, &rf)) rf = NAN;
         if (std::isfinite(rf) && rf > 0) host.rf_hz_ = rf + offset;
         auto dec = kp_plugin_create(host);
         for (const auto& o : info.options) dec->option(o.key, o.def);
@@ -1442,7 +2372,14 @@ int test_file(int argc, char** argv) {
         for (auto& o : opts) dec->option(o.first, o.second);
         return test_array(path, fmt, rate, static_cast<int>(ch), offset, start, seconds, all, uca_r, host, *dec, info, quiet);
     }
+    // The recording is read as a stream, block by block (memory independent
+    // of its length): one antenna through IqFile, one antenna of a
+    // multichannel recording or all of them through McReader. Only a
+    // multichannel recording from a pipe, decoded one antenna, is gathered
+    // in x first (its length must be known before the first block).
     std::vector<kp::cf> x;
+    IqFile iq;
+    size_t nin = 0;   // samples to decode (one antenna)
     std::string err;
     if (channels <= 0) {
         double c = 0;
@@ -1471,15 +2408,39 @@ int test_file(int argc, char** argv) {
             return 1;
         }
         if (!mc_all) {   // one antenna, as a single-channel decoder gets it
-            std::vector<std::vector<kp::cf>> b;
             const size_t want = seconds > 0 ? static_cast<size_t>(seconds * rate) : SIZE_MAX;
-            for (size_t got; x.size() < want && (got = mcr.read(std::min<size_t>(1 << 16, want - x.size()), b)) > 0;)
-                x.insert(x.end(), b[static_cast<size_t>(pick)].begin(), b[static_cast<size_t>(pick)].end());
+            if (mcr.regular) {
+                nin = std::min(want, mcr.samples());
+            } else {   // a pipe: its length only shows at its end
+                std::vector<std::vector<kp::cf>> b;
+                for (size_t got; x.size() < want && (got = mcr.read(std::min<size_t>(1 << 16, want - x.size()), b, pick)) > 0;)
+                    x.insert(x.end(), b[static_cast<size_t>(pick)].begin(), b[static_cast<size_t>(pick)].end());
+                nin = x.size();
+            }
         }
-    } else if (!load_file(path, fmt, &rate, start, seconds, x, err)) {
+    } else if (!iq.open(path, fmt, &rate, start, seconds, err)) {
         fprintf(stderr, "error: %s\n", err.c_str());
         return 1;
+    } else {
+        nin = iq.count();
     }
+    // the next n (<= one block) samples of the antenna decoded -> dst; returns how many came
+    size_t nread = 0;
+    std::vector<std::vector<kp::cf>> mb;
+    auto pull = [&](kp::cf* dst, size_t n) -> size_t {
+        size_t got = 0;
+        if (channels <= 1) {
+            got = iq.read(nread, n, dst);
+        } else if (!mcr.regular) {
+            got = std::min(n, x.size() - nread);
+            std::copy(x.begin() + static_cast<std::ptrdiff_t>(nread), x.begin() + static_cast<std::ptrdiff_t>(nread + got), dst);
+        } else {
+            got = mcr.read(n, mb, pick);
+            std::copy(mb[static_cast<size_t>(pick)].begin(), mb[static_cast<size_t>(pick)].end(), dst);
+        }
+        nread += got;
+        return got;
+    };
     // the plugin's input rate: its own, or the file's (Info::sample_rate 0 =
     // the VFO's rate: no resampling)
     const double prate = info.sample_rate > 0 ? info.sample_rate : rate;
@@ -1494,13 +2455,11 @@ int test_file(int argc, char** argv) {
     host.raw_ = raw;
     host.st_lat_ = st_lat;
     host.st_lon_ = st_lon;
-    // RF of the file's centre (--rf, else the sidecar's "rf_hz"): the
-    // decoder's 0 Hz is --offset away from it (mirrored with --invert)
-    if (!std::isfinite(rf) && !read_sidecar(path, "rf_hz", &rf)) rf = NAN;
-    if (std::isfinite(rf) && rf > 0) {
-        host.rf_hz_ = invert ? rf - offset : rf + offset;
-        host.rf_inv_ = invert;
-    }
+    host.plots_path_ = plots_path;
+    // RF of the file's centre (--rf, else the sidecar: read_sidecar_centre): the
+    // decoder's 0 Hz is --offset away from it
+    if (!std::isfinite(rf) && !read_sidecar_centre(path, &rf)) rf = NAN;
+    if (std::isfinite(rf) && rf > 0) host.rf_hz_ = rf + offset;
     host.keep_pk_ = uca_r > 0 && channels > 1;
     auto dec = kp_plugin_create(host);
     for (const auto& o : info.options) dec->option(o.key, o.def);
@@ -1511,7 +2470,7 @@ int test_file(int argc, char** argv) {
         printf("%s %s: %d antennas of %s at %.0f Hz (process_multi)\n", info.name, info.version, channels, path.c_str(), rate);
     else if (!quiet)
         printf("%s %s: %.2f s of %s at %.0f Hz -> %.0f Hz%s%s\n", info.name, info.version,
-               x.size() / rate, path.c_str(), rate, prate,
+               nin / rate, path.c_str(), rate, prate,
                offset != 0 ? (" (offset " + std::to_string(static_cast<long long>(offset)) + " Hz)").c_str() : "",
                std::isfinite(host.rf_hz_) ? (", RF " + std::to_string(host.rf_hz_ / 1e6).substr(0, 11) + " MHz").c_str() : "");
     // mix + resample to the plugin's rate, in 10 ms blocks like live
@@ -1521,6 +2480,10 @@ int test_file(int argc, char** argv) {
     const double rs_delay_s = prate == rate && offset == 0 ? 0.0 : msresamp_crcf_get_delay(rs) / prate;
     const size_t blk = std::max<size_t>(1, static_cast<size_t>(rate / 100));
     std::vector<kp::cf> in(blk), outb(static_cast<size_t>(blk * prate / rate) + 64);
+    if (!audio_path.empty()) {   // written as it comes; the header again at the end
+        host.audio_f_ = fopen(audio_path.c_str(), "wb");
+        if (host.audio_f_) wav8k_header(host.audio_f_, 0);
+    }
     auto t0 = std::chrono::steady_clock::now();
     if (mc_all) {   // every antenna, 10 ms blocks like live
         std::vector<std::vector<kp::cf>> b;
@@ -1528,18 +2491,17 @@ int test_file(int argc, char** argv) {
         const size_t want = seconds > 0 ? static_cast<size_t>(seconds * rate) : SIZE_MAX;
         size_t done = 0;
         for (size_t got; done < want && (got = mcr.read(std::min(blk, want - done), b)) > 0; done += got) {
-            for (int k = 0; k < channels; k++) {
-                if (invert)
-                    for (auto& v : b[static_cast<size_t>(k)]) v = std::conj(v);
-                ptrs[static_cast<size_t>(k)] = b[static_cast<size_t>(k)].data();
-            }
+            for (int k = 0; k < channels; k++) ptrs[static_cast<size_t>(k)] = b[static_cast<size_t>(k)].data();
             dec->process_multi(ptrs.data(), channels, got);
             host.samples_ += got;
         }
     }
-    for (size_t p = 0; p < x.size(); p += blk) {
-        size_t n = std::min(blk, x.size() - p);
-        for (size_t i = 0; i < n; i++) in[i] = nco.mix(invert ? std::conj(x[p + i]) : x[p + i]);
+    // the one antenna, read block by block: the NCO and the resampler keep
+    // their state from block to block, so this is the whole recording in one pass
+    for (size_t p = 0; p < nin; p += blk) {
+        const size_t want = std::min(blk, nin - p), n = pull(in.data(), want);
+        if (!n) break;   // (the file got shorter)
+        for (size_t i = 0; i < n; i++) in[i] = nco.mix(in[i]);
         unsigned int ny = 0;
         if (prate == rate && offset == 0) {
             std::copy(in.begin(), in.begin() + n, outb.begin());
@@ -1551,6 +2513,7 @@ int test_file(int argc, char** argv) {
             dec->process(outb.data(), ny);
             host.samples_ += ny;
         }
+        if (n < want) break;
     }
     msresamp_crcf_destroy(rs);
     double cpu = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
@@ -1592,7 +2555,10 @@ int test_file(int argc, char** argv) {
                    k.len_us / static_cast<double>(k.n), pos);
         }
     }
+    host.print_trunk();
+    host.print_choices();
     host.print_table(30);
+    host.print_plots();
     if (host.map_updates_ || !host.map_.empty()) {
         printf("map: %llu updates, %zu points\n", static_cast<unsigned long long>(host.map_updates_), host.map_.size());
         for (const auto& kv : host.map_) {
@@ -1605,14 +2571,17 @@ int test_file(int argc, char** argv) {
         }
     }
     if (!audio_path.empty()) {
-        write_wav8k(audio_path, host.audio_);
-        printf("audio: %.2f s -> %s\n", host.audio_.size() / 8000.0, audio_path.c_str());
+        if (host.audio_f_) {
+            fseeko(host.audio_f_, 0, SEEK_SET);
+            wav8k_header(host.audio_f_, host.audio_n_);
+            fclose(host.audio_f_);
+            host.audio_f_ = nullptr;
+        }
+        printf("audio: %.2f s -> %s\n", host.audio_n_ / 8000.0, audio_path.c_str());
     }
     if (uca_r > 0 && channels > 1) {
         if (!std::isfinite(host.rf_hz_) || !(host.rf_hz_ > 0)) {
             printf("talker bearings: need the RF (--rf or the sidecar's rf_hz)\n");
-        } else if (invert) {
-            printf("talker bearings: not with --invert\n");
         } else {
             BearingIn b;
             b.path = path;
@@ -1651,8 +2620,8 @@ int main(int argc, char** argv) {
     fprintf(stderr,
             "%s (%s) - KrakenSDR decoder plugin\n"
             "usage: %s --info | --serve | --file REC [--rate HZ] [--format cf32|cu8|cs16|wav]\n"
-            "          [--offset HZ] [--start S] [--seconds S] [--verbose] [--invert]\n"
-            "          [--opt key=value] [--audio out.wav] [--station LAT,LON] [--rf HZ] [--raw] [--quiet]\n"
+            "          [--offset HZ] [--start S] [--seconds S] [--verbose]\n"
+            "          [--opt key=value] [--audio out.wav] [--plots out.jsonl] [--station LAT,LON] [--rf HZ] [--raw] [--quiet]\n"
             "          [--channels M (every antenna, interleaved) [--channel K (only that one)] [--uca RADIUS_M]]\n"
             "          array plugins: [--channels M] [--all] [--uca RADIUS_M]\n",
             info.name, info.description, argv[0]);

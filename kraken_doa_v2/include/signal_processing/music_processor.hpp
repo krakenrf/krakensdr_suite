@@ -102,6 +102,19 @@ public:
     // frequency for the ~4 s retune hold.
     bool isResultStale() const { return result_stale_.load(std::memory_order_relaxed); }
 
+    // Debug (DOA_DEBUG, doa_logger.hpp doa_display_held): the blocks given to
+    // processDecimatedIQ from now on were taken while heimdall's noise source
+    // was on (doa_is_calibrating). Set per block; only ever true with Debug
+    // on - MUSIC is skipped then otherwise. Their frames are published (the
+    // page's displays, the 8081 page) but marked (isResultNoise) and never go
+    // to the frame tap (talker DoA). Each switch drops the accumulator and the
+    // covariance average, so no frame mixes noise-source and antenna samples.
+    void setNoiseInput(bool noise) { noise_input_req_.store(noise, std::memory_order_relaxed); }
+    // True while the published frame came from noise-source blocks (only
+    // possible with Debug on): what stores or sends bearings skips it, as it
+    // skips a stale one.
+    bool isResultNoise() const { return result_noise_.load(std::memory_order_relaxed); }
+
     // Talker DoA (talker_doa.hpp): called for every computed frame - published
     // or not - with that frame's OWN trace-normalised covariance (before the
     // temporal averaging, which would mix in earlier frames = other radios),
@@ -123,6 +136,26 @@ public:
     // transmitter's own covariance from a plugin, kp::Spatial, holds one)
     bool spectrumFromCovariance(const Eigen::MatrixXcd& R, Eigen::VectorXd* spec, float* peak_deg, float* conf,
                                 int sources = 0) const;
+
+    // 🎨 Bearing spectrum (bin_doa.hpp): the azimuth steering vectors this
+    // processor's MUSIC uses - topology, radius / spacing / custom positions,
+    // chirality (uca_angle_sign), the ✈ array calibration - built for freq_hz
+    // (not the VFO's frequency), and what MUSIC does to its bearings after
+    // the search: the half-plane mask and the array offset. A of M x
+    // num_angles, unit-norm columns, column i = array-frame azimuth i x
+    // resolution_deg; keep[i] = 0 where the half-plane setting cuts it. 3D
+    // custom arrays: the horizon (XY) steering. Re-syncs the element count.
+    // false: no valid steering (custom positions not set, a UCA under 3)
+    struct AzimuthSteering {
+        int M = 0, num_angles = 0;
+        float resolution_deg = 1.0f, offset_deg = 0.0f;
+        ArrayTopology topology = ArrayTopology::UCA;
+        ULAOutputMode half = ULAOutputMode::BOTH;
+        bool is3d = false, calibrated = false;
+        Eigen::MatrixXcd A;
+        std::vector<uint8_t> keep;
+    };
+    bool azimuthSteering(double freq_hz, AzimuthSteering* out);
 
     void setArrayTopology(ArrayTopology topology);
     ArrayTopology getArrayTopology() const;
@@ -309,6 +342,9 @@ private:
     // See getResultStampMs().
     std::atomic<int64_t> result_stamp_ms_{0};
     std::atomic<bool> result_stale_{false};   // see isResultStale()
+    std::atomic<bool> result_noise_{false};   // see isResultNoise()
+    std::atomic<bool> noise_input_req_{false};  // see setNoiseInput
+    bool noise_input_ = false;                // ... as the processing pass applied it (under config_mutex_)
 
     // Serializes the processing path against config setters (which resize
     // steering_vectors/pseudospectrum) and against result getters reading
@@ -532,6 +568,7 @@ private:
     static float peakConfidenceOf(const Eigen::VectorXd& spec, double max_val);
 
     void updateSteeringVectors();
+    bool buildAzimuthSteeringLocked(double freq_hz, Eigen::MatrixXcd& sv, bool* cal_applied, const char** err) const;
 
     // Apply ULA forward/backward truncation and array-offset rotation to the
     // final azimuth `pseudospectrum`. Caller must hold config_mutex_.
