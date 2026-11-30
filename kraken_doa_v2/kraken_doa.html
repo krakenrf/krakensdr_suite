@@ -5539,6 +5539,20 @@ function vfoBandMhz() {
 function maxOffsetHz(bwMhz) {
   return Math.max(0, (vfoBandMhz() - bwMhz) * 500000);
 }
+// The offsets (Hz, [lo, hi]) VFO d may take so that its BAR stays inside a
+// band of bandMhz around the centre - the span it is drawn with
+// (vfoSpanMhz): both sides of the VFO frequency for most demods, one for USB
+// / LSB, whose dial may then go right to the band's edge on the dial side
+// (a symmetric +-(band - bw) / 2 stopped a USB bar half its width short of
+// the lower edge). A bar wider than the band: the middle of the two limits
+// (0 for a two-sided one, as maxOffsetHz). bwMhz: a width about to be set
+function vfoOffsetRange(d, bandMhz = vfoBandMhz(), bwMhz = decBwMhz(d)) {
+  const hb = bwMhz / 2, sd = vfoSide(d);
+  let lo = (-bandMhz / 2 - (sd > 0 ? 0 : -hb)) * 1e6, hi = (bandMhz / 2 - (sd < 0 ? 0 : hb)) * 1e6;
+  if (lo > hi) lo = hi = (lo + hi) / 2;
+  return [lo, hi];
+}
+function clampOffset(offHz, r) { return Math.max(r[0], Math.min(r[1], offHz)); }
 
 // ---- Bar-edge drags (main display + waterfall: pointerDown / pointerMove;
 // independent panes: paneDown / paneMove) ----
@@ -5609,8 +5623,7 @@ function scheduleScrollSync() {
 function resyncOffsetsFromSavedBoxes() {
   if (!scrollDragSavedBoxes) return false;
   decimatorInfo.forEach(dec => {
-    const maxOffset = maxOffsetHz(decBwMhz(dec));
-    const clampedOffset = Math.max(-maxOffset, Math.min(maxOffset, dec.freq_offset_hz));
+    const clampedOffset = clampOffset(dec.freq_offset_hz, vfoOffsetRange(dec));
     if (clampedOffset !== dec.freq_offset_hz) {
       dec.freq_offset_hz = clampedOffset;
       setDecimatorFreq(dec.id, clampedOffset / 1000);
@@ -8891,6 +8904,7 @@ function drawBox() {
   // Draw center lines for decimators
   decimatorInfo.forEach((dec) => {
     if (vfoLocked(dec) || tkHideBar(dec)) return;   // already a solid line; a parked trunk voice VFO
+    if (vfoSide(dec)) return;   // USB / LSB: the sideband mark is the line on the VFO frequency
     const color = getDecimatorColor(dec.id);
     const selCenter = center + (dec.freq_offset_hz / 1000000);
     const pxCenter = fftPlot.valToPos(selCenter, 'x');
@@ -9094,14 +9108,16 @@ vfoStepInit();
 // a VFO on the step's grid nearest offHz, within +-maxOff: the grid point
 // inside it when the nearest lies outside, the clamped offset (to the Hz)
 // when no grid point is inside at all
-function vfoSnapOffset(centreMhz, offHz, maxOff, stepHz = vfoStepHz) {
+function vfoSnapOffset(centreMhz, offHz, range, stepHz = vfoStepHz) {
+  // range: [lo, hi] Hz (vfoOffsetRange - USB / LSB are one-sided), or a number = +-it
+  const [lo, hi] = Array.isArray(range) ? range : [-range, range];
   const c = Math.round(centreMhz * 1e6);
   const at = k => Math.round(k * stepHz) - c;
   let n = Math.round((c + offHz) / stepHz);
-  if (at(n) > maxOff) n = Math.floor((c + maxOff) / stepHz);
-  if (at(n) < -maxOff) n = Math.ceil((c - maxOff) / stepHz);
+  if (at(n) > hi) n = Math.floor((c + hi) / stepHz);
+  if (at(n) < lo) n = Math.ceil((c + lo) / stepHz);
   const o = at(n);
-  return Math.abs(o) <= maxOff ? o : Math.max(-maxOff, Math.min(maxOff, Math.round(offHz)));
+  return o >= lo && o <= hi ? o : Math.max(lo, Math.min(hi, Math.round(offHz)));
 }
 
 // Center the active tuning bar on freqMhz (clamped to the visible span, on
@@ -9110,9 +9126,7 @@ function centerActiveBarAt(freqMhz) {
   const activeDec = decimatorInfo.find(d => d.id === activeDecimatorId);
   if (!activeDec || vfoNoTune(activeDec)) return false;   // fixed-frequency decoder (ADS-B), a trunk voice VFO
   const newOffsetHz = (freqMhz - barCenterFreq()) * 1000000;  // freqMhz is on the displayed axis
-  const bw = decBwMhz(activeDec);
-  const maxOffset = maxOffsetHz(bw);
-  const clampedOffset = vfoSnapOffset(vfoCenterMhz(activeDec), newOffsetHz, maxOffset);
+  const clampedOffset = vfoSnapOffset(vfoCenterMhz(activeDec), newOffsetHz, vfoOffsetRange(activeDec));
   setDecimatorFreq(activeDecimatorId, clampedOffset / 1000); // Send in kHz
   activeDec.freq_offset_hz = clampedOffset;
   return true;
@@ -9288,9 +9302,9 @@ function pointerMove(s, e) {
       // Update local info
       decSetLocalBw(activeDec, newHz);
       // a wider bar must still fit the band: keep its offset inside
-      const maxOffset = maxOffsetHz(newHz / 1e6);
-      if (Math.abs(activeDec.freq_offset_hz) > maxOffset) {
-        activeDec.freq_offset_hz = Math.sign(activeDec.freq_offset_hz) * maxOffset;
+      const fit = clampOffset(activeDec.freq_offset_hz, vfoOffsetRange(activeDec, vfoBandMhz(), newHz / 1e6));
+      if (fit !== activeDec.freq_offset_hz) {
+        activeDec.freq_offset_hz = fit;
         setDecimatorFreq(activeDecimatorId, activeDec.freq_offset_hz / 1000);
       }
       drawBox();
@@ -9310,11 +9324,10 @@ function pointerMove(s, e) {
       }
       // the offset under the pointer since the drag (or the Shift change) began
       const newOffset = dragStartOffset + s.dxToMhz(x - dragStartX) * 1e6 * (dragFine ? VFO_FINE : 1);
-      const bw = decBwMhz(activeDec);
-      const maxOffset = maxOffsetHz(bw);
+      const range = vfoOffsetRange(activeDec);
       // on the step's grid (Shift: to the Hz)
-      const clampedOffset = dragFine ? Math.max(-maxOffset, Math.min(maxOffset, Math.round(newOffset)))
-                                     : vfoSnapOffset(vfoCenterMhz(activeDec), newOffset, maxOffset);
+      const clampedOffset = dragFine ? clampOffset(Math.round(newOffset), range)
+                                     : vfoSnapOffset(vfoCenterMhz(activeDec), newOffset, range);
 
       if(clampedOffset !== activeDec.freq_offset_hz) {
         setDecimatorFreq(activeDecimatorId, clampedOffset / 1000); // Send in kHz
@@ -11659,11 +11672,8 @@ function handleActualFreqInput(decimatorId, inputValue, focusValue) {
 
   // Get bandwidth for this decimator to calculate max offset
   // Account for edge clipping - visible bandwidth is reduced by currentEdgeClip
-  const bw = decBwMhz(dec);
-  const maxOffset = maxOffsetHz(bw);
-
-  // Clamp to valid range
-  const clampedOffsetHz = Math.max(-maxOffset, Math.min(maxOffset, desiredOffsetHz));
+  // Clamp to valid range (the bar's own span: USB / LSB one-sided)
+  const clampedOffsetHz = clampOffset(desiredOffsetHz, vfoOffsetRange(dec));
 
   // Update the decimator frequency via the server
   setDecimatorFreq(decimatorId, clampedOffsetHz / 1000); // Send in kHz
@@ -11725,12 +11735,9 @@ function vfdStep(id, pos, up) {
   if (opMode === 'independent') {
     const p = panes[d.tuner || 0];
     if (!p || !(p.freqMhz > 0)) return;
-    const bw = decBwMhz(d);
-    const half = Math.max(0, (p.sr / 1e6) * currentEdgeClip / 2 - bw / 2) * 1e6;
-    off = Math.max(-half, Math.min(half, hz - p.freqMhz * 1e6));
+    off = clampOffset(hz - p.freqMhz * 1e6, vfoOffsetRange(d, (p.sr / 1e6) * currentEdgeClip));
   } else {
-    const max = maxOffsetHz(decBwMhz(d));
-    off = Math.max(-max, Math.min(max, hz - currentCenterFreq * 1e6));
+    off = clampOffset(hz - currentCenterFreq * 1e6, vfoOffsetRange(d));
   }
   const s = vfdTx[id] || (vfdTx[id] = {last: 0, timer: null, hold: 0});
   s.hold = Date.now() + 1500;
@@ -13899,9 +13906,9 @@ function paneMove(p, e) {
       setDecimatorBandwidthHz(d.id, hz);
       decSetLocalBw(d, hz);
       // a wider bar must still fit the pane's band: keep its offset inside
-      const half = Math.max(0, (p.sr / 1e6) * currentEdgeClip / 2 - hz / 2e6) * 1e6;
-      if (Math.abs(d.freq_offset_hz || 0) > half) {
-        d.freq_offset_hz = Math.sign(d.freq_offset_hz) * half;
+      const fit = clampOffset(d.freq_offset_hz || 0, vfoOffsetRange(d, (p.sr / 1e6) * currentEdgeClip, hz / 1e6));
+      if (fit !== (d.freq_offset_hz || 0)) {
+        d.freq_offset_hz = fit;
         setDecimatorFreq(d.id, d.freq_offset_hz / 1000);
       }
       paneDrawAllOverlays();
@@ -13971,12 +13978,10 @@ function paneUp(p, e) {
 // on the VFO step's grid (a drag / click on the pane), 'fine' = to the Hz
 // (Shift-drag), none = exactly mhz (typed / saved frequencies, tuner moves)
 function paneMoveVfo(p, d, mhz, snap) {
-  const bw = decBwMhz(d);
-  const half = Math.max(0, (p.sr / 1e6) * currentEdgeClip / 2 - bw / 2);
-  const off = Math.max(-half, Math.min(half, mhz - p.freqMhz));
-  let offHz = off * 1e6;
-  if (snap === 'step') offHz = vfoSnapOffset(p.freqMhz, (mhz - p.freqMhz) * 1e6, half * 1e6);
-  else if (snap === 'fine') offHz = Math.max(-half * 1e6, Math.min(half * 1e6, Math.round(offHz)));
+  const range = vfoOffsetRange(d, (p.sr / 1e6) * currentEdgeClip);   // the bar's span (USB / LSB one-sided)
+  let offHz = clampOffset((mhz - p.freqMhz) * 1e6, range);
+  if (snap === 'step') offHz = vfoSnapOffset(p.freqMhz, (mhz - p.freqMhz) * 1e6, range);
+  else if (snap === 'fine') offHz = clampOffset(Math.round(offHz), range);
   const moved = (d.tuner || 0) !== p.ch;
   d.freq_offset_hz = offHz;
   d.tuner = p.ch;
@@ -13997,12 +14002,11 @@ function paneMoveVfo(p, d, mhz, snap) {
 // (the VFO's own first), else clamped into its own
 function paneTuneVfoTo(d, mhz) {
   const order = [d.tuner || 0, ...panes.map(p => p.ch).filter(c => c !== (d.tuner || 0))];
-  const bw = decBwMhz(d);
   for (const ch of order) {
     const p = panes[ch];
     if (!p || !(p.freqMhz > 0)) continue;
-    const half = (p.sr / 1e6) * currentEdgeClip / 2 - bw / 2;
-    if (Math.abs(mhz - p.freqMhz) <= half) { paneMoveVfo(p, d, mhz); return; }
+    const r = vfoOffsetRange(d, (p.sr / 1e6) * currentEdgeClip), off = (mhz - p.freqMhz) * 1e6;
+    if (off >= r[0] && off <= r[1]) { paneMoveVfo(p, d, mhz); return; }
   }
   const p = panes[d.tuner || 0];
   if (p) paneMoveVfo(p, d, mhz);
@@ -25295,7 +25299,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
       const first = opts.tuner ?? own;
       const order = [first, own, ...panes.map(p => p.ch)].filter((ch, i, a) => a.indexOf(ch) === i);
       const p = centreOnly ? null : order.map(ch => panes[ch]).find(p => p && p.freqMhz > 0 &&
-        Math.abs(mhz - p.freqMhz) <= (p.sr / 1e6) * currentEdgeClip / 2 - bw / 2);
+        (r => (mhz - p.freqMhz) * 1e6 >= r[0] && (mhz - p.freqMhz) * 1e6 <= r[1])(vfoOffsetRange(d, (p.sr / 1e6) * currentEdgeClip)));
       if (p) paneMoveVfo(p, d, mhz);
       else {
         pendingFreqUpdates.delete(d.id);   // a queued move must not land after this
@@ -25305,7 +25309,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
       }
     } else {
       let off = (mhz - currentCenterFreq) * 1e6;
-      if (centreOnly || Math.abs(off) > maxOffsetHz(bw)) {
+      const fr = vfoOffsetRange(d);
+      if (centreOnly || off < fr[0] || off > fr[1]) {
         // FREQ: is in whole kHz - the VFO takes the rest (not a locked one)
         const c = sfRetuneCentre(mhz);
         off = centreOnly ? 0 : (mhz - c) * 1e6;

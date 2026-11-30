@@ -136,6 +136,25 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   and leave out the dial-side edge handle. Test (scratch e2e/t_mark.py): the
   pixel on the dial edge is the sideband's colour (USB / LSB), not on NBFM,
   no page errors - 4 / 4, screenshots checked
+- The band-edge stop (2026-12-01, the user's report: "we stop short of the
+  edge on the backstop side"): every clamp of a VFO's offset assumed the
+  bar covers +-bw / 2 (`maxOffsetHz`), so a USB bar stopped half its width
+  short of the band's lower edge, an LSB bar of the upper. Now
+  `vfoOffsetRange(d, band, bw)` gives [lo, hi] from the bar's drawn span
+  (`vfoSpanMhz`; USB: lo = -band / 2, hi = band / 2 - bw / 2) and
+  `clampOffset` / `vfoSnapOffset` (takes [lo, hi] or the old +-number) use
+  it at every site: the bar drag, click to centre, the typed frequency, the
+  frequency display's digits, an edge drag's re-fit, the pan resync, the
+  independent panes (paneMoveVfo, a pane edge drag, a typed frequency's
+  pane, a saved frequency's pane) and a saved frequency's "fits without a
+  retune". `maxOffsetHz` is left for nothing but its own comment's sake.
+  Test (scratch e2e/t_clamp.py, headless Chromium on the TEST build, band
+  1.92 MHz, VFO 200 kHz): click far out / typed frequency stop at -860 /
+  +860 kHz (NBFM), -960 / +860 (USB), -860 / +960 (LSB); a real drag of a USB
+  bar puts its dial on the band's left edge and stops its outer edge at the
+  right one - 9 / 9; the panes not run. Found with it: the spectrum's dashed
+  VFO-frequency line (drawn after the bars) ran 1 px through the middle of a
+  sideband mark - left out for USB / LSB, whose mark is that line
 - LATENCY CONTROL (2026-10-23, the user's report: "when CPU usage is high
   the audio starts to lag ... and never recovers" - heard late against the
   spectrum for good). Three buffers only ever grew: (1) each channel's
