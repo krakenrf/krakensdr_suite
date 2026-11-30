@@ -179,6 +179,7 @@ are decimal; booleans are `1`/`0` unless noted.
 | Command | Meaning |
 |---|---|
 | `DOA:<0\|1>` | Enable/disable MUSIC DoA. |
+| `DOA_DEBUG:<0\|1>` | Debug: DoA (type 3, the bearing spectrum, DOA_value.html) keeps running while heimdall's noise source is on - for testing. One flag for every client, echoed as a `sync_cmd` (also on connect); never saved, off at every start. The DoA log, web mapper and the other bearing stores keep their hold. |
 | `TOPOLOGY:<UCA\|ULA\|CUSTOM>` | Array topology. |
 | `RADIUS:<mm>` | UCA radius. |
 | `SPACING:<mm>` | ULA element spacing. |
@@ -192,6 +193,126 @@ are decimal; booleans are `1`/`0` unless noted.
 | `MUSIC_COVARIANCE_ALPHA:<a>` | Temporal covariance smoothing across updates: `R_avg = (1-a)*R_avg + a*R_frame`. `a` is the newest-frame weight, clamped to `0.05..1.0`; `1.0` = off (default). The average resets on retune/topology/config changes. |
 | `EDGE_CLIP:<pct>` | Wideband stitch edge clip. |
 
+### Bearing history = the DoA recording (`docs/dev/bearing-history.md`)
+Every VFO's bearings kept on the receiver (`bearing_history.sqlite`) for hours
+to days, always (no start / stop): the per-second history the Bearings panel
+draws, and the DoA rows of the legacy recording formats (the `DOA_value.html`
+row) at the row interval, exportable for any span. Times are the receiver's
+epoch seconds, bearings compass degrees (clockwise from north; the array frame
+in compass sense when the station has no heading). A receiver without the
+bearing history sends no `brg_hist` status and answers none of these: treat its
+absence as "not available".
+
+| Command | Meaning |
+|---|---|
+| `BRG_HIST:<0\|1>` | Record (default 1, persisted). `0` is refused while a `LOG_START` session runs. |
+| `BRG_HIST_MB:<MB>` | Size limit of the store, 20-100000 (default 500, persisted): past it the oldest data, in recording order (not by timestamp), moves into the archives (protocol 3, below; with archives off it is deleted); never the last 600 seconds recorded (the store can exceed the limit by what those add), whatever the wall clock does. A lowered limit that deletes (archives off) does so 10 min after the last change. |
+| `LOG_INTERVAL:<s>` | The row interval of the stored DoA rows, 0.001-60 s (default 1, persisted; 0 or less or below 0.001 = 0.001, the fastest - saved as 0.001; only a damaged or non-positive value in the settings file means 1 s): one row per VFO and interval (the first MUSIC frame at or after each interval's due time, as the old logger wrote them) - shorter than the frame time = every frame. (The per-second history is not affected.) |
+| `BRG_HIST_EXPORT:<t0>:<t1>:<track\|-1>:<csv\|sqlite>:<name>` | Write the stored rows of `[t0, t1)` (epoch s, decimals allowed) of one track (`vfos[].track` of the status) or of every VFO (`-1`) into `doa_recordings/<name>` in a legacy format (below). A new file only (an existing name is refused), one export at a time; progress and the result in the status' `export`, the recordings list (`log_list`) is sent again when it is there. |
+| `BRG_HIST_EXPORT_CANCEL` | Stop the running file export (its partial file is removed; `export.state` = `cancelled`). |
+| `BRG_HIST_DELETE:<vfo\|-1>` | Delete the history of the VFO's frequency (-1: everything), its rows too. Refused during a playback. |
+| `GET_BRG_HIST` | The `brg_hist` status now. |
+| `BRG_HIST_SEL:...` | Ignored (a command of the first bearing-history pages, before 2026-11-22; such a page still sends it). |
+
+`GET /bearing_history/export?t0=<s>&t1=<s>&track=<id|-1>&fmt=<csv|sqlite>` with
+the request header **`X-Kraken-Export: 1`** (behind the same Host / Origin
+checks as every route; with a token configured it also needs `X-Kraken-Token`,
+as `/recordings/`): the same rows as a download - what the page's map replay
+loads. The custom header keeps other sites from starting exports (they cannot
+send it without a CORS preflight, which this server never grants). `200` + the file (`Content-Disposition:
+attachment; filename="bearings_<t0>-<t1>[_track<id>].<csv|sqlite>"`, headers
+`X-Kraken-Rows` = rows, `X-Kraken-First` = the first row's epoch s); `400` a bad
+parameter; `401` no / a wrong token; `403` no `X-Kraken-Export: 1`; `404` no
+rows in the span; `500` a read / write error; `410` the span
+lies wholly before what the size limit deleted (`trimmed` in the status); `413`
+more than 400,000 rows (pick a shorter span or one track); `503` busy (one
+prepared at a time, 4 waiting; a request whose client went away ends at once and frees its place) / stopping; `507` not enough disk for the temporary
+file. The body of an error is its reason as text. It is written to a temporary
+file first: the answer starts when the file is complete (~0.1 s per 1000
+rows on x86).
+
+Optional `&max=<rows>` (1000 - 400,000; else `400`): when the span holds more
+rows than that, k = ceil(rows / max) and of each k consecutive rows of one VFO
+and frequency the one with the highest confidence is sent (each track thinned
+alike, also with `track=-1`; time order kept; about `max` rows, at most one
+more per track), and the answer carries `X-Kraken-Every: k` (1 = every row;
+also sent without `max`). With `max` the span may hold at most 2,000,000 rows
+(they are all read; else `413`). The page's replay asks for at most 120,000.
+Closing the request stops the export.
+
+The legacy formats (the KrakenSDR Android app's; `docs/dev/log-replay.md`):
+CSV = one `DOA_value.html` line per row, SQLite = `entries` + `meta`
+(`format_version` 1, `app` kraken_doa_v2). Rows in time order, every VFO's
+interleaved (SQLite `decimator_id` = the VFO). Spans from before 2026-11-22's
+store format (the bearing history before it kept the DoA rows: the status'
+`since`) are rebuilt from the per-second history: one row per second with
+frames, the spectrum from the second's mean lobe (its dynamic range ~27 dB),
+power `-100` / `power_db` 0, VFO 0, the antenna type and station ID of the
+export's time. On Windows the CSV's lines end in CR LF (the file is written in
+text mode, as the old logger's was); elsewhere they are `DOA_value.html`'s
+bytes.
+
+The legacy DoA Recording commands (an older page's DoA Recording box, or
+automation) still work on top of it: `LOG_FORMAT:<csv|sqlite>` (persisted),
+`LOG_FILE:<name>` (a name in `doa_recordings/`), `LOG_START` (makes sure
+`BRG_HIST` is on; from then on every stored row also goes into the file - an
+existing file is added to, CSV is never written into an SQLite file; refused
+when the store cannot record or a file export writes that name; it never waits:
+`LOG_STOP` / `LOG_FILE:` / `LOG_START` in a row rotate files back to back),
+`LOG_STOP` (the rows up to now are written, the file closed - within a second),
+`LOG_LIST` (`{"log_list":{dir, files:[{name, size, mtime}]}}`),
+`LOG_DELETE:<name>` (not a file a session or a file export writes).
+`system_status.recording` = `{running, format, file, bytes, entries,
+interval_ms, error}` as before (`bytes` / `entries` of the session's file;
+`running` stays true until the file is complete after `LOG_STOP`; `error` = a
+write / sync / close error of the file or the store's write error, or "N rows
+dropped: the file can't keep up (its medium is too slow)").
+
+Per connection (answered to that connection only, not through the settings sync):
+
+| Command | Answer |
+|---|---|
+| `BRG_HIST_Q:<req>:<vfo>:<t0>:<t1>:<rows>` | Binary type `12` sub `1` (10 and 11 are sweep mode's): the time x bearing histogram of `[t0, t1)`, `rows` (1-2000) time bins x 360 bearing bins. |
+| `BRG_HIST_AT:<req>:<vfo>:<t0>:<t1>:<bearing\|-1>` | `{"brg_hist_at":{req, vfo, found, t, mhz, nf, conf, peak, north, static, hdg_ok, hdg, lat, lon, snr, lobe}}`: the stored second in `[t0, t1]` whose lobe is strongest at the bearing (-1: the one nearest the middle); `lobe` = base64 of 360 u8 (north frame, 1 deg bins, linear min..max). |
+| `BRG_HIST_LIVE:<vfo\|-1>` | Binary type `12` sub `2`, one per MUSIC frame of that VFO (first the last <= 600 kept), until `-1`. |
+
+**Protocol 3 (`brg_hist.v` = 3, 2026-11-25): archives and the bearing frames.**
+The full contract with examples is `docs/dev/bearing-history.md`, "Protocol 3".
+When the store reaches `BRG_HIST_MB` its oldest data moves into compressed
+archive files (`bearing_archive/<UTC day>.bha`, one per day of data, in
+recording order) instead of being deleted; the archives have their own limits,
+past which the oldest archive files are deleted. Spans, histograms and lobe
+queries read through the archives. Bearings can be asked for in a frame:
+relative (the array's front) or from north by a named heading.
+
+| Command | Meaning |
+|---|---|
+| `BRG_ARCH_MB:<MB>` | Archive size limit, 0 (archives off: the oldest data is deleted, as before) or 20-1000000; default 1000, persisted. A lowered limit deletes 10 min after the last limit change. |
+| `BRG_ARCH_DAYS:<n>` | Keep the archives of the newest n days recorded, 0 (no day limit, default) or 1-36500, persisted. |
+| `BRG_ARCH_LIST` | `{"brg_arch":{ver, dir, files:[{name, day, seq, t0, t1, bytes, rows, secs, raw, tracks:[{track, mhz, tid, rows, secs}], open, ours, ok, err, damaged, store, dayref, part, parts}], days:[{ref, store, day, ours, open, parts, files, t0, t1, bytes, rows, secs, raw}]}}` to every page (a day = one store's files of one day label, often several parts: `dayref` = `<day>@<store>`); the archive folder is rescanned first (a file restored, removed or replaced by hand is listed as it is now), `ver` changes only when the list does. |
+| `BRG_ARCH_DELETE:<name>` | Delete one archive file; `<day>@<store>`: every part of that day, all or nothing (refused with the reason). |
+| `BRG_ARCH_EXPORT:<name>:<csv\|sqlite>[:<file>]` | One archive's rows as a legacy file in `doa_recordings/` (progress in `brg_hist.export`); `<day>@<store>`: a whole day, its parts read together. |
+
+Status additions: `brg_hist.v` (3), `brg_hist.arch` = `{mb, days, bytes,
+files, oldest, newest, ver, busy, pct, grace, err, last:{id, cmd, ok, msg}}`
+(`last` carries the answer or refusal of the newest `BRG_ARCH_*` command),
+`brg_hist.hdg` = `{used, gps, gps_ok, compass, fixed}` (the headings now);
+`brg_hist.trimmed` now means nothing before it is stored anywhere (store or
+archives); `brg_hist.arch.err` is a text to show as it is (e.g. "the disk is
+nearly full: the oldest recording is deleted, not archived", "cannot write
+the archive (...): the oldest recording is deleted, not archived"). Routes:
+`GET /bearing_archive/<name>` (a consistent copy of the archive file, made
+between two rotation steps; 503 when busy, 507 without room for the copy;
+token as `/recordings/`), and `/bearing_history/export` takes `&arch=<name>`
+(only that archive's rows; `&arch=<day>@<store>`: a whole day of one store, every part, rows once in recording order) and `&spans=<a>-<b>,...` (<= 64 timeframes: only
+the rows inside them). `BRG_HIST_Q` and `BRG_HIST_AT` take an optional last
+field `<frame>`: 0 as recorded (default), 1 relative, 2 GPS course (true
+north), 3 compass (magnetic north, as the device reports it - no declination
+is applied), 4 the static location's fixed heading. The binary answers gain a
+trailer (5.5); `brg_hist_at` gains `arch` and `hdgs`. One `BRG_HIST_Q` and one
+`BRG_HIST_AT` per connection and VFO wait at a time: a newer one replaces one
+still waiting, which gets no answer - send the next when the last is answered.
+
 ### Beamforming
 | Command | Meaning |
 |---|---|
@@ -204,7 +325,7 @@ are decimal; booleans are `1`/`0` unless noted.
 | Command | Meaning |
 |---|---|
 | `DEC_SQUELCH_ENABLE:<id>:<0\|1>` / `DEC_SQUELCH_LEVEL:<id>:<v>` | Per-decimator squelch enable / FFT-peak threshold (dB). |
-| `DEC_SQUELCH_METHOD:<id>:<FFT\|EIGEN\|EIGEN_AUTO>` | Per-decimator squelch method: FFT peak, eigenvalue ratio with manual threshold, or auto eigenvalue (self-learned threshold = idle-λ floor × 2.5, min 1.3; floor learning is FFT-gated — frozen while an in-band FFT peak ≥ 7 dB above the normalized noise floor is visible (DC bins excluded, and only when valid FFT data exists) — so landing on a continuous transmission keeps the threshold unlearned (0 = open) until the first quiet moment, while elevated coherent noise floors with no FFT peak are learned and squelched; relearns whenever the VFO frequency moves). The λ ratio comes from that decimator's MUSIC covariance. While the squelch is CLOSED the published DoA output freezes at the last open frame for every method, including with beamforming active (FFT skips MUSIC; the eigen modes keep computing the ratio but suppress the pseudospectrum/peak/stamp update, with ~1 dB hysteresis so a ratio hovering at the threshold can't flutter the display; under beamforming MUSIC keeps computing and steering holds the last open bearing). The DoA output is also hard-frozen — all methods, squelch on or off — while heimdall is calibrating (noise source active + settle hold). |
+| `DEC_SQUELCH_METHOD:<id>:<FFT\|EIGEN\|EIGEN_AUTO>` | Per-decimator squelch method: FFT peak, eigenvalue ratio with manual threshold, or auto eigenvalue (self-learned threshold = idle-λ floor × 2.5, min 1.3; floor learning is FFT-gated — frozen while an in-band FFT peak ≥ 7 dB above the normalized noise floor is visible (DC bins excluded, and only when valid FFT data exists) — so landing on a continuous transmission keeps the threshold unlearned (0 = open) until the first quiet moment, while elevated coherent noise floors with no FFT peak are learned and squelched; relearns whenever the VFO frequency moves). The λ ratio comes from that decimator's MUSIC covariance. While the squelch is CLOSED the published DoA output freezes at the last open frame for every method, including with beamforming active (FFT skips MUSIC; the eigen modes keep computing the ratio but suppress the pseudospectrum/peak/stamp update, with ~1 dB hysteresis so a ratio hovering at the threshold can't flutter the display; under beamforming MUSIC keeps computing and steering holds the last open bearing). The DoA output is also hard-frozen — all methods, squelch on or off — while heimdall is calibrating (noise source active + settle hold), unless `DOA_DEBUG:1`. |
 | `DEC_SQUELCH_EIGEN:<id>:<v>` | Per-decimator eigenvalue-ratio threshold (linear, clamped `1..1e6` — strong signals reach ratios of 1e4–1e5). |
 
 ### FFT display
@@ -382,6 +503,34 @@ correction for these settings is needed.
 
 ---
 
+### 5.5 Bearing history — type `12` (this connection only, after `BRG_HIST_Q` / `BRG_HIST_LIVE`)
+Common header: `type` uint32 = 12, `sub` uint32.
+
+Sub `1`, a histogram: `req` uint32, `vfo` int32, `track` int64, `t0` f64, `t1`
+f64 (epoch s), `rows` uint32, `cols` uint32 (360), `vmax` f32 (the largest
+cell, confidence-weighted frames), `src_s` uint32 (1 = from the seconds, 60 =
+from the minutes), `north` uint32 (1 = bearings from north), then `rows x cols`
+u8 cells (row 0 = the newest, `255 * ln(1 + 4 v) / ln(1 + 4 vmax)`), `rows` u8
+watched fraction, `rows` u8 fraction with frames (the signal there), `rows`
+int8 SNR dB (-128 none), `cols` f32 the bearings of the whole span (frames).
+Protocol 3 appends a trailer (a reader that stops after the marginal is
+unaffected): `magic` uint32 0x33544852, `frame` uint32 (as applied: 0 as
+recorded, 1 relative, 2 GPS course, 3 compass, 4 fixed), `flags` uint32 (1
+some rows came from archives, 2 an archive of the span could not be read, 4
+some rows lack the frame's heading), `arch_t1` f64 (the newest archived
+second, 0 none), `trimmed` f64, then `rows` u8 coverage (the share of the
+row's seconds with frames that had the frame's heading, 255 = all).
+
+Sub `2`, a live frame: `vfo` int32, `seq` uint32, `t_ms` f64, `freq_hz` f64,
+`peak` f32 (deg), `conf` f32, `hdg` f32 (NaN = none), `flags` uint32 (1
+position, 2 north-referenced, 4 static location, 8 compass, 16 heading good
+for the heat map, 32 a debug playback's, not stored), `lat` f64, `lon` f64
+(NaN = none), then 360 u8 (the lobe, linear min..max, 1 deg bins clockwise
+from north - as recorded: by the heading used, or relative without one).
+Protocol 3 appends `gps` f32, `compass` f32, `fixed` f32 (the headings of the
+frame's moment, NaN = none) and `hflags` uint32 (1 GPS course present, 2 it
+passes the heat map's gate, 4 compass present, 8 fixed heading present).
+
 ## 6. Control/status messages (JSON text, received down)
 
 Delivered on the always-on control channel:
@@ -406,6 +555,18 @@ Delivered on the always-on control channel:
   up), `idle` = nothing to do (no connection takes type 9, no data), `fft` =
   its FFT size, `coverage` = % of the samples used (below 100 when its CPU
   limit is reached). Sent on every change and in answer to `BIN_DOA_VIEW`.
+- `{"brg_hist":{on, mb, bytes, file, oldest, sandbox, err, now, interval_ms,
+  since, trimmed, export, log, vfos:[{vfo, track, mhz, first, last, live}]}}` —
+  the bearing history (when it changed, at least every 5 s; `now` = the
+  receiver's clock): `mb` the limit, `bytes` used, `file` the file's size,
+  `oldest` its first second, `interval_ms` the row interval, `since` the first
+  second with stored DoA rows (before: rebuilt), `err` (the store can't open
+  its file, or its last write failed), `trimmed` (0, or after the
+  size limit deleted: the epoch s before which nothing is stored - never later
+  than `now`), `export` (null or the last
+  file export: `{id, state: running|done|error|cancelled, name, fmt, t0, t1,
+  track, rows, total, pct, bytes, first, err}`), `log` (the LOG_START
+  session: `{running, finishing, file, fmt, t0, t1, entries, bytes, err}`).
 
 ---
 

@@ -10,7 +10,7 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
 - Live lobes: the sampler thread (rdf_mapper, 10 Hz) takes every NEW MUSIC
   frame of every VFO with DoA (`getResultStampMs` changes; not
   `isResultStale`), turns it to the north frame with the station heading
-  (compass bearing tau of array angle b: tau = heading - b; b unit circle
+  (bearing from north tau of array angle b: tau = heading - b; b unit circle
   CCW from ANT0 = vehicle front) and publishes it as 720 x 0.5 deg u8 - the
   pseudospectrum LINEAR, min..max, the MUSIC DoA plot's (PolarPlot) scale; a
   dB scale drew a far fatter lobe than the plot - + the sub-bin peak in `{"rdf":{on, range_km, state, station

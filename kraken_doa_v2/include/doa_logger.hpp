@@ -1,26 +1,36 @@
 #pragma once
 
-// Local DoA recording.
+// DoA rows in the legacy formats, and the DoA Recording's legacy commands.
 //
-// Periodically captures the current direction-of-arrival "lobe" data (the same
-// payload served by /DOA_value.html) and appends it to a file on the device:
-//   - Legacy CSV: byte-identical to DOA_value.html, one capture per line.
-//   - SQLite:     a single indexed .sqlite file (peak fields + quantized
-//                 pseudospectrum blob) that a downstream map app can open.
+// The row: the same payload /DOA_value.html serves (the KrakenSDR Android
+// app's format), one per VFO and MUSIC frame. Two file formats:
+//   - Legacy CSV: byte-identical to DOA_value.html, one row per line.
+//   - SQLite:     `entries` (peak fields + the spectrum as a u8 blob) + `meta`,
+//                 the layout the Android app opens.
 //
-// The capture/format helpers below are the single source of truth shared with
-// the DOA_value.html HTTP handler so the logged CSV can never drift from it.
+// The capture / format helpers below are the single source of truth shared
+// with the DOA_value.html handler, the web mapper and the bearing history's
+// exports (bearing_history.cpp), so no file can drift from the live page.
+//
+// The recording itself is the bearing history's store (bearing_history.hpp,
+// docs/dev/bearing-history.md): it keeps every VFO's rows at the row interval
+// (LOG_INTERVAL:) all the time. DoaLogger is what is left of the old
+// recording thread - the LOG_* commands' state: LOG_START marks a session,
+// whose rows the store writes into the named file (in LOG_FORMAT:) as they
+// are stored, up to LOG_STOP (bhist::session_*).
+
+#include "decimator_manager.hpp"
 
 #include <atomic>
 #include <cstdint>
+#include <cstdio>
 #include <mutex>
 #include <string>
-#include <thread>
-#include <unordered_map>
 #include <vector>
 
 struct sqlite3;
 struct sqlite3_stmt;
+struct StationLocation;
 
 // One bearing line for one decimator at one instant. Mirrors a DOA_value.html row.
 struct DoaRecord {
@@ -40,11 +50,29 @@ struct DoaRecord {
     double   gps_heading = 0.0, compass_heading = 0.0;
     std::string heading_sensor;    // "GPS" / "Compass"
     std::vector<double> spectrum;  // doa_log[i] + shift (>= 0), one value per angle
+    bool     noise = false;        // a noise-source frame (MUSICProcessor::isResultNoise; Debug only)
 };
 
 // True while the server is pulsing the noise source for a retune calibration;
 // bearings computed then are garbage and must not be logged/served.
+// The noise gate of everything that stores or sends bearings (logger, web
+// mapper, mobile DF, Signal ID, the VFO level, the assistant, ...) - Debug
+// doesn't change it.
 bool doa_is_calibrating();
+
+// Debug (DOA_DEBUG:0|1, the page's sidebar): DoA keeps running while the
+// noise source is on, to see the bearing it gives. One flag for every page,
+// never saved: off at every start.
+bool doa_debug_enabled();
+void set_doa_debug_enabled(bool on);
+
+// The DoA display gate: the noise source holds the bearing computation and
+// its live outputs (MUSIC, so the page's DoA plots and the beamformer's
+// steering; the bearing spectrum; DOA_value.html) = doa_is_calibrating()
+// (or the caller's reading of it) unless Debug is on. The retune hold is
+// separate (data_receiver.cpp).
+bool doa_display_held(bool calibrating);
+inline bool doa_display_held() { return doa_display_held(doa_is_calibrating()); }
 
 // A VFO's received power as V1 and the Android app report it ("power"): the
 // peak of the averaged FFT across the VFO passband in dBFS, clamped to
@@ -55,12 +83,27 @@ bool doa_is_calibrating();
 // (the app's V2 connection), so both connection methods report one scale.
 float vfo_power_dbfs(int tuner_channel, float offset_hz, int bandwidth_hz);
 
+// One decimator's row now (timestamp = the capture time, sl = the station as
+// resolved now). false: nothing to record (MUSIC off, a stale result from
+// before a retune, no bearing, no spectrum, a noise-source frame - the Debug
+// switch's - unless noise_frames). Caller checks doa_is_calibrating(). The
+// bearing history's rows (bearing_history.cpp music_frame) never ask for
+// noise frames: what stores bearings keeps main's noise gate.
+bool capture_doa_record(const DecimatorManager::DecimatorInstance& dec, int64_t timestamp_ms,
+                        const StationLocation& sl, DoaRecord* out, bool noise_frames = false);
+
 // Snapshot the current bearing rows for all enabled decimators. Caller must
 // have already checked doa_is_calibrating() (returns rows regardless).
-std::vector<DoaRecord> capture_doa_records();
+// A decimator whose latest frame came from the noise source (Debug on) is
+// left out unless noise_frames (DOA_value.html with Debug on).
+std::vector<DoaRecord> capture_doa_records(bool noise_frames = false);
 
 // Exact DOA_value.html line for one record (", " separators, trailing " \n").
 std::string format_doa_csv_line(const DoaRecord& rec);
+
+// The SQLite format's spectrum: rec.spectrum quantised to u8 over [0, max]
+// (*maxv = max; all 0 when max ~ 0). The bearing history stores exactly this.
+void doa_spectrum_u8(const std::vector<double>& spectrum, std::vector<uint8_t>* out, double* maxv);
 
 // All recordings live in a single fixed folder ("doa_recordings/" under the
 // app's working directory) so the browser can list/download/delete them without
@@ -75,77 +118,81 @@ std::string doa_sanitize_filename(const std::string& name); // basename only; ""
 std::vector<RecFile> doa_list_recordings();                 // sorted, sidecar files hidden
 bool doa_delete_recording(const std::string& name);         // deletes file (+ -wal/-shm)
 
+enum class DoaFormat { CSV, SQLITE };
+const char* doa_format_name(DoaFormat fmt);   // "csv" / "sqlite"
+
+// A recording file in one of the legacy formats: the writer the old logger
+// used, now fed by the bearing history's exports. An existing file is added
+// to (CSV lines appended, SQLite rows inserted) as the logger did; CSV text
+// is never appended to an SQLite file.
+class DoaFileWriter {
+public:
+    DoaFileWriter() = default;
+    ~DoaFileWriter();
+    DoaFileWriter(const DoaFileWriter&) = delete;
+    DoaFileWriter& operator=(const DoaFileWriter&) = delete;
+
+    bool open(DoaFormat fmt, const std::string& path, std::string* err);
+    bool is_open() const { return csv_ || db_; }
+    // CSV lines (flushed) / one SQLite transaction
+    bool write(const std::vector<DoaRecord>& recs, std::string* err);
+    bool sync(std::string* err);    // durable on the medium: fsync / WAL checkpoint
+    bool close(std::string* err);   // the final checkpoint: a self-contained file
+    // (false + *err: the data may not be on the medium - a full disk)
+    // the size of the file as downloaded (SQLite: page_count x page_size)
+    uint64_t bytes();
+
+private:
+    bool sqlite_row(const DoaRecord& rec, std::string* err);
+    DoaFormat fmt_ = DoaFormat::SQLITE;
+    std::string path_;
+    FILE* csv_ = nullptr;
+    sqlite3* db_ = nullptr;
+    sqlite3_stmt* ins_ = nullptr;
+};
+
+// The LOG_* commands' state. A session (LOG_START .. LOG_STOP) is written by
+// the bearing history (bhist::session_*); this keeps what the old logger kept:
+// the configured format and file name, and the "recording" status object.
 class DoaLogger {
 public:
-    enum class Format { CSV, SQLITE };
+    using Format = DoaFormat;
 
-    DoaLogger() = default;
-    ~DoaLogger();
-
-    // Config (thread-safe). Interval applies live; format/path take effect on
-    // the next start().
+    // Config (thread-safe). The interval is the store's row interval and
+    // applies live; format / file name take effect on the next start().
     void setIntervalSeconds(double seconds);   // clamped to [0.001, 60]
     void setFormat(Format fmt);
     void setFormatString(const std::string& s); // "csv" | "sqlite"
     void setFilename(const std::string& name);  // bare name; saved under doa_recordings/
 
-    int  intervalMs() const { return interval_ms_.load(std::memory_order_relaxed); }
-    bool isRunning() const  { return running_.load(std::memory_order_relaxed); }
+    int  intervalMs() const;
+    bool isRunning() const;              // a session runs (not once LOG_STOP was sent)
+    bool isBusy() const;                 // running, or its file still being finished
     std::string filename() const;        // configured target filename
-    std::string activeFilename() const;  // file currently being written ("" if stopped)
-    uint64_t    fileBytes() const { return file_bytes_.load(std::memory_order_relaxed); }  // live size of active file
-    uint64_t    entries() const { return entry_count_.load(std::memory_order_relaxed); }   // entries written this session
+    std::string activeFilename() const;  // the session's file ("" if none runs / is finished)
+    uint64_t    fileBytes() const;       // its size
+    uint64_t    entries() const;         // rows written into it this session
 
-    // Open the sink and begin recording. Returns false (and sets last_error_)
-    // without starting if the path is empty or the file can't be opened.
+    // Begin a session: the store's rows from now on go into the file (and
+    // recording is made sure to be on - the caller's job, control_handler).
+    // false (+ the error in the status) without starting: no / a bad name,
+    // CSV onto an SQLite file, the file can't be opened.
     bool start();
+    // End it: the rows up to now are written, the file closed (asynchronous,
+    // ~5 s of rows; stopAndWait for the process' shutdown)
     void stop();
+    void stopAndWait(int timeout_ms);
 
     // Append the "recording":{...} object (no leading comma) to a JSON stream,
     // for inclusion in the periodic system_status broadcast.
     void appendStatusJson(std::string& out) const;
 
 private:
-    void loggerThread();
-    bool openSink(Format fmt, const std::string& path);
-    void closeSink();
-    bool writeRecords(const std::vector<DoaRecord>& recs);  // CSV append or SQLite tx
-    bool sqliteWriteRecord(const DoaRecord& rec);
-    void syncSink();          // force durable to disk (fsync / WAL checkpoint)
-    void refreshFileBytes();
     void setError(const std::string& msg);
-    static const char* formatToString(Format fmt);
-
-    std::atomic<bool> running_{false};
-    std::atomic<int>  interval_ms_{1000};          // 1 ms .. 60 s
-    std::atomic<uint64_t> entry_count_{0};         // entries written this session
-    std::atomic<uint64_t> file_bytes_{0};
-
-    mutable std::mutex state_mtx_;                  // guards the strings below
-    Format       format_ = Format::SQLITE;          // configured
-    std::string  filename_;                         // configured (bare name)
-    Format       active_format_ = Format::SQLITE;    // currently open
-    std::string  active_filename_;                   // currently open (bare name)
-    std::string  last_error_;
-
-    std::thread logger_thread_;
-
-    // Per-decimator dedup/throttle state (logger thread only).
-    std::unordered_map<int, int64_t> last_stamp_;     // last frame stamp written
-    std::unordered_map<int, int64_t> last_write_ms_;  // last write wall-clock
-
-    // Durability: fsync / WAL-checkpoint at most this often so a power cut loses
-    // only a bounded tail (an app crash never loses flushed data). Logger-thread only.
-    static constexpr int64_t SYNC_INTERVAL_MS = 30000;
-    int64_t last_sync_ms_ = 0;
-    bool    dirty_since_sync_ = false;
-
-    // CSV sink
-    FILE* csv_file_ = nullptr;
-
-    // SQLite sink
-    sqlite3*      db_ = nullptr;
-    sqlite3_stmt* insert_stmt_ = nullptr;
+    mutable std::mutex mtx_;
+    Format      format_ = Format::SQLITE;   // configured
+    std::string filename_;                  // configured (bare name)
+    std::string last_error_;                // a start's refusal
 };
 
 extern DoaLogger doa_logger;

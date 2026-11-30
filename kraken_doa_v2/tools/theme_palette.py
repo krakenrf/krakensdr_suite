@@ -8,7 +8,8 @@
   tools/theme_palette.py --check [kraken_doa.html]
         the page's :root block and drive mode's Day block equal this palette,
         every var(--name) it uses is defined, and how many colour literals in
-        its CSS are not tokens
+        its CSS are not tokens (the station identity's shared block - its
+        swatches, an identity palette - is left out)
 
 Drive mode (docs/dev/drive-mode.md) has a light, high-contrast Day look for
 its HUD only: the same token names with light values (DAY), set on
@@ -214,8 +215,21 @@ def show_contrast():
     print('  white on --ac %.1f' % contrast('#ffffff', DAYTOK['ac']))
 
 
+SHARED_BEGIN = '/* === STATION IDENTITY (shared) BEGIN ==='
+SHARED_END = '/* === STATION IDENTITY (shared) END === */'
+
+
+def without_shared(text):
+    """The page without the station identity block (scripts/station-identity.js, embedded byte for
+    byte): its swatch colours are an identity palette, like the data colours - not tokens, not
+    counted (docs/dev/station-identity.md at the repo root)."""
+    a = text.find(SHARED_BEGIN)
+    b = text.find(SHARED_END, a + 1) if a >= 0 else -1
+    return text if a < 0 or b < 0 else text[:a] + text[b + len(SHARED_END):]
+
+
 def check(path):
-    text = open(path, encoding='utf-8').read()
+    text = without_shared(open(path, encoding='utf-8').read())
     ok = True
     if css_block() not in text:
         print('FAIL: the :root block of %s differs from this palette (--css prints it)' % path)

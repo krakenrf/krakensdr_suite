@@ -153,6 +153,21 @@ permission, without the boot service (e.g. a desktop PC started with
 password once; `--power-only --uninstall` takes it away again), then
 restart the software. `KRAKEN_NO_POWER=1 ./run.sh` hides the buttons.
 
+**Update from the web page.** Setup Settings (the ⚙ at the top right of
+the DOA page) → **Update** shows the version running. **Check for
+updates** asks GitHub (the branch your clone follows, normally
+`origin/main`) what is new and lists the new commits; **Update** downloads
+them into the receiver's folder - the same as a `git pull` in a terminal,
+but only ever a fast-forward: files you changed on the receiver are kept,
+and if the update would overwrite one, or your clone has commits of its
+own, the page says so and changes nothing (update in a terminal then). The
+new version is built (the automatic build above, with its progress page)
+the next time the software starts: right away with **Restart and build**,
+or at the next boot with the boot service. Not in Docker (on the host: `git
+pull`, `docker compose build`, `docker compose up -d`); on Windows, build
+with `build_windows.bat` after updating. `KRAKEN_NO_UPDATE=1 ./run.sh`
+hides it.
+
 **Antenna bias tees from the web page.** The **Bias tee** button in the DOA
 page's top bar, right of Mode, opens a switch per antenna (and All): DC on
 that antenna port for an active antenna or an LNA - only for antennas that
@@ -547,7 +562,7 @@ Direction finding needs Coherent mode.
   or the page's address with `#drive` at the end - bookmark it on the
   phone or tablet on the dashboard. The map fills the screen and follows
   the vehicle; one big readout shows the selected VFO's bearing - an arrow
-  from the vehicle's front (up = straight ahead), the compass bearing in
+  from the vehicle's front (up = straight ahead), the bearing from north in
   large digits and a word (ahead left, right, behind ...) - with the signal
   level and the confidence, or why there is no bearing. Big buttons: the
   previous / next VFO, audio on / off, Follow, reset the bearings, zoom,
@@ -559,9 +574,24 @@ Direction finding needs Coherent mode.
   your estimate of the transmitter's power, the map shows how far away the
   transmitter probably is, using the terrain. It is only as good as the
   power estimate and the receiver's level calibration.
-- **Replay.** The map's **Layers** → **Replay** plays back a drive logged by the
-  KrakenSDR Android app (CSV or SQLite) or by this receiver's **DoA
-  Recording**. The file is read in your browser and not uploaded.
+- **Replay.** The **Bearings** window plays back a drive logged by the
+  KrakenSDR Android app (CSV or SQLite) or a file of this receiver's **DoA
+  Recording** (**Open**, or drop the file on the window or the map; the file
+  is read in your browser and not uploaded), or - its **Replay** - the span
+  its graph shows straight from the receiver's recording (which goes on
+  meanwhile). The graph then shows the replay's bearings over its time and is
+  its timeline: point at it, click or drag to go there; the replay's
+  controls are under the graph, its track, bearings and heat map on the map
+  (the map's **Layers** → **Replay** switches those drawings). The window
+  has two modes at its top: **Live** (this receiver's recording - its
+  switch, what it holds, its settings under the gear, **Export**) and
+  **File** (a log to analyse: this receiver's files or one from your
+  computer). **Ctrl + drag** (Cmd on a Mac; **Select** on a touch screen)
+  on the graph or the replay's timeline selects timeframes: only they feed
+  the heat map - at a fixed station they give the **combined bearing** of
+  those moments, drawn on the map. The graph can show the **relative
+  bearing** (from the array's front) or the **bearing from north** by the
+  heading recorded, the GPS course, the compass or a fixed heading.
 - **Array calibration from aircraft** (experimental). ADS-B aircraft report
   where they are, so they can calibrate the cable lengths, antenna positions
   and rotation of the array: sidebar → **Experimental**.
@@ -573,7 +603,8 @@ or hides the right-hand pane; its **Map** tab is a street or satellite map
 (outside coherent mode the pane is only the map, and the button says "Map").
 The map's **Layers** button (top left) picks the base map and turns on or off
 what is drawn on it - tracks, masts, the DoA lobes, bearing lines and heat
-map - and the tools with a panel of their own: Viewshed, Replay and Range.
+map - and the tools: Viewshed and Range (a panel of their own) and Replay
+(its drawings; its controls are in the Bearings window).
 
 - **Decoded positions**: aircraft, ships, APRS stations, radios sending
   GPS, sondes and more, with their tracks. Click a marker for its details.
@@ -656,7 +687,9 @@ hop too fast to look at one band.
   compressed day with `zcat adsb/adsb-2026-11-01.jsonl.gz` (or `zgrep`).
   How often an aircraft's or a ship's position is written is the decoder's
   **Positions every** (in its tab, beside Logging).
-- **DoA Recording**: the bearings to CSV or SQLite.
+- **DoA Recording**: every VFO's bearings, kept all the time up to a size
+  limit (the Bearings panel's history; its controls at the top of the
+  Bearings window, Live); any span exported to CSV or SQLite.
 - **Voice to Text**: tick **Transcribe** on a VFO and what is said there
   is written down by a speech-to-text model running on the receiver. No
   account, nothing sent anywhere. It works on analog voice and on decoded

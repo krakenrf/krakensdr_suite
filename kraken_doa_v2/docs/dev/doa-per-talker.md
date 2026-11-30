@@ -345,7 +345,7 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   "Position check"; beacons and devices have no reported position: no Dist
   / Δ pos columns, no Plot-on-map hint; beacons counted in pulse pairs,
   devices in transmissions; both listed by name. A bearing whose lobe has
-  gone - 60 s after the last packet - is the compass bearing from the
+  gone - 60 s after the last packet - is its bearing from north by the
   station heading when the station is static (`rdfStaticCompass`), else
   the DoA plot's angle "arr")
 - Packets with their OWN covariance (`kp::Talker::cov` + `m`, wire TALKER

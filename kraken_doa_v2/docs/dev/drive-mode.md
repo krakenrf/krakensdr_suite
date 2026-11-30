@@ -35,7 +35,11 @@ nothing small, nothing that needs typing.
   offline notice stay (both moved into the part of the map the HUD leaves
   free, `driveLayout`). Panels that open themselves while driving (the
   decoders' panel on a new decoder, the assistant) open behind it and are
-  there after Exit.
+  there after Exit. The station's band (2026-11-28, *sidebar.md* "Station
+  badge, band and colour") stays: 4 px of the station's swatch along the
+  top edge, over the map and the HUD (z-index 1490 > 950), no pointer
+  events - the HUD is laid out the same with and without it; the badge
+  goes with the top bar.
 - **Nothing stored is overwritten**: the map shows because `rpOpen()` and
   `rpApply()` read `driveOn` - `mapState.on / pane / tab` (the right-hand
   pane's state, *map.md*) are not touched. The map's view (zoom, centre)
@@ -60,7 +64,9 @@ A card - at the top of a portrait screen, at the left of a landscape one:
   (0.3 + 0.7 x conf; not known: 0.7). It turns by the shortest way round:
   the angle drawn is continuous (`driveArrow`; 359° -> 1° is +2°), eased by
   a 0.3 s CSS transition.
-- **The digits**: the **compass bearing** ("247°"), and under them the
+- **The digits**: the **bearing from north** ("247°"; its tip since round 3
+  says which north: true by the GPS course, magnetic by a compass - the
+  words of *bearing-history.md* "The bearing frame"), and under them the
   direction in 8 sectors of 45° (`DRIVE_REL`: ahead, ahead right, right,
   behind right, behind, behind left, left, ahead left).
 - **Level**: a bar and its number, `power_dbfs` of the VFO
@@ -221,8 +227,17 @@ timeout applies. No fallback tricks (no hidden looping video).
 No sliders, no text boxes, no dialogs of its own (Reset's question is the
 DF panel's), no warnings as paragraphs, no spectrum, no DF talker list, no
 tools (viewshed, range, replay - their drawings stay on the map if they
-were on). Not changed: how bearings are computed or collected (the receiver
-does the same with or without drive mode), DoA Recording (keeps running),
+were on). A replay playing when drive mode is entered plays on with its
+drawings on the drive map; its controls are not shown in drive mode (they
+are in the Bearings window since 2026-11-24, under the drive map - before,
+on the map, they were hidden there) - leaving drive mode, the window is as
+it was (*bearing-history.md*, "The replay in the window"; tested with a
+replay playing: it plays on in drive mode, Esc leaves only drive mode). Not changed: how bearings are computed or collected (the receiver
+does the same with or without drive mode), DoA Recording (always on since
+2026-11-22, *bearing-history.md*: it records the drive whether or not drive
+mode is on; the drive is replayed afterwards in the Bearings window -
+Live's Replay, or an exported file in File mode; since round 3 the
+selected timeframes of a drive feed its heat map),
 the rest of the page's colours. No route recording.
 
 ## Not verified
