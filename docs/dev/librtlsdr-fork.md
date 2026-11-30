@@ -10,18 +10,18 @@ on every platform.
 
 ## Keeping the clone current (2026-11-25)
 
-The fork's `master` - krakenrf/librtlsdr **9644d07** since 2026-11-25 - plus
-**ff2bb7b** (2026-11-28: the R820T's IF centre 1.815 MHz at 2.4 MS/s,
-`RTLSDR_R82XX_IF_1815`; a local commit on the fork clone's branch
-`if-center-1815` and a patch in `docs/dev/librtlsdr-patches/` until it is
-pushed - *The R820T IF filter*, *Adopted*) has everything heimdall uses: 578b43d (the fast retunes, the stall retry), 701a832
+The fork's `master` - krakenrf/librtlsdr **ff2bb7b** since 2026-11-28 - has
+everything heimdall uses: 578b43d (the fast retunes, the stall retry), 701a832
 + 3ad1746 (zero-copy buffers, the FIFO hold), 6da393d + 88993d3 (no retune
 drops a sample - `RTLSDR_NO_STREAM_SLIP` -, `RTLSDR_TUNE_NO_DUMMY_READ`, the
-register repair after an early lock read) and 9644d07 (the fast tuner gain
-write, `RTLSDR_HAS_GAIN_FAST`). The newer five were local commits (the last
-three on a branch `lock-read-no-slip`, as patches in `docs/dev/librtlsdr-patches/`
-and `heimdall_v2/tools/`) until they were pushed on 2026-11-25; the sections
-below keep the names they had while they were written.
+register repair after an early lock read), 9644d07 (the fast tuner gain
+write, `RTLSDR_HAS_GAIN_FAST`) and ff2bb7b (the R820T's IF centre 1.815 MHz
+at 2.4 MS/s, `RTLSDR_R82XX_IF_1815` - *The R820T IF filter*, *Adopted*). The
+newer six were local commits (the last ones on branches - `lock-read-no-slip`,
+`if-center-1815` - and as patches in `docs/dev/librtlsdr-patches/` and
+`heimdall_v2/tools/`) until they were pushed, the first five on 2026-11-25,
+ff2bb7b on 2026-11-28; the sections below keep the names they had while
+they were written.
 
 heimdall builds and runs with any fork from 578b43d on; without the newer
 commits it falls back (`#ifdef`): sweep / independent mode back to coherent
