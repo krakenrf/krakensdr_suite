@@ -92,6 +92,20 @@ network access checks, git secret guards.
   anything runs (it used to be ignored). The page shows the command when the
   receiver reports `not_permitted`.
 
+- Restart software from the page builds a changed tree first (2026-11-28,
+  `kraken_doa_v2/docs/dev/update.md`, for Setup Settings → Update): with
+  autobuild on (`REBUILD_ON_RESTART`, off with `NO_AUTOBUILD=1`) both apps
+  get `KRAKEN_RESTART_BUILDS=1`, and on exit 75 the supervisors run
+  `autobuild.sh check`. Up to date: the 1 s restart as before. Not:
+  `rebuild_restart` - heimdall's pane waits (<= 60 s, then restarts
+  without a build); the client pane waits for heimdall's shutdown, then
+  opens a `build` window (`__build_pane` with `REPLACE_WINDOW`), which
+  closes the old stack window, builds with the progress page and opens a
+  new stack window - the session keeps a window throughout, so the boot
+  service stays up. Headless: the restart loop builds first. `pane_env`
+  passes the settings (and always `TMUX_SESSION`) to every pane run.sh
+  opens.
+
 ## Automatic build (run.sh + scripts/autobuild.sh)
 
 `./run.sh` builds heimdall and / or kraken_doa itself when they are not
@@ -205,7 +219,19 @@ make, no network, nothing written). An app needs a build when:
 - uWebSockets missing, `uWebSockets/.git/HEAD` not the pinned `UWS_COMMIT`,
   or no `uSockets/*.o`;
 - heimdall: `librtlsdr/build/src/librtlsdr.a` missing, a fork source newer
-  than it, or `librtlsdr.c` without `rtlsdr_finish_tune` (RTLSDR_FIX_MARK).
+  than it, or `librtlsdr.c` without `rtlsdr_finish_tune` (RTLSDR_FIX_MARK);
+  or the clone lacks the newest fork feature heimdall uses
+  (RTLSDR_FEATURE_MARK, both marks read from heimdall_v2/Makefile) and
+  `scripts/librtlsdr-update.sh due` says an update attempt is due (no
+  failed attempt for this HEAD + branch in the last 7 days: the stamp
+  `librtlsdr/build/.fork_feature_tried`; `git rev-parse` / `symbolic-ref`
+  only, no network). make then runs the same script's `update` while it
+  reads its rules - fetch (30 s at most) + `merge --ff-only`, or one line
+  and the build goes on - so after one attempt check and make agree there
+  is nothing to do (`docs/dev/librtlsdr-fork.md`, *Keeping the clone
+  current*). The build's progress plan then has an "Updating the librtlsdr
+  fork" step (and the library + link, dropped when the update didn't go
+  through).
 Not covered (make doesn't rebuild for them either): compiler / system
 library upgrades, whisper (optional, kraken_doa's make updates it). Also
 not covered: a single plugin's missing `build/decoder` (e.g. a build

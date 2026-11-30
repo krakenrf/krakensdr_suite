@@ -229,6 +229,7 @@ APP_SRCS = \
 	$(SRCDIR)/rdf_mapper.cpp \
 	$(SRCDIR)/vfo_level.cpp \
 	$(SRCDIR)/talker_doa.cpp \
+	$(SRCDIR)/trunk_follow.cpp \
 	$(SRCDIR)/array_cal.cpp \
 	$(SRCDIR)/voice2text.cpp \
 	$(SRCDIR)/playback.cpp \
@@ -236,6 +237,7 @@ APP_SRCS = \
 	$(SRCDIR)/recorder.cpp \
 	$(SRCDIR)/recorder_audio.cpp \
 	$(SRCDIR)/power.cpp \
+	$(SRCDIR)/updater.cpp \
 	$(SRCDIR)/antenna_bias.cpp \
 	$(SRCDIR)/sweep.cpp \
 	$(SRCDIR)/cert_status.cpp \

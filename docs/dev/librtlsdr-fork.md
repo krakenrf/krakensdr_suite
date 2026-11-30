@@ -6,7 +6,102 @@ this area. Where this and the component `CLAUDE.md` files disagree, the code and
 the component files win.
 
 heimdall links krakenrf/librtlsdr statically and requires 578b43d or later
-on every platform. The two notes below were bullets of the Windows section.
+on every platform.
+
+## Keeping the clone current (2026-11-25)
+
+The fork's `master` - krakenrf/librtlsdr **9644d07** since 2026-11-25 - plus
+**ff2bb7b** (2026-11-28: the R820T's IF centre 1.815 MHz at 2.4 MS/s,
+`RTLSDR_R82XX_IF_1815`; a local commit on the fork clone's branch
+`if-center-1815` and a patch in `docs/dev/librtlsdr-patches/` until it is
+pushed - *The R820T IF filter*, *Adopted*) has everything heimdall uses: 578b43d (the fast retunes, the stall retry), 701a832
++ 3ad1746 (zero-copy buffers, the FIFO hold), 6da393d + 88993d3 (no retune
+drops a sample - `RTLSDR_NO_STREAM_SLIP` -, `RTLSDR_TUNE_NO_DUMMY_READ`, the
+register repair after an early lock read) and 9644d07 (the fast tuner gain
+write, `RTLSDR_HAS_GAIN_FAST`). The newer five were local commits (the last
+three on a branch `lock-read-no-slip`, as patches in `docs/dev/librtlsdr-patches/`
+and `heimdall_v2/tools/`) until they were pushed on 2026-11-25; the sections
+below keep the names they had while they were written.
+
+heimdall builds and runs with any fork from 578b43d on; without the newer
+commits it falls back (`#ifdef`): sweep / independent mode back to coherent
+in 25-30 s instead of ~2 s (every lag re-acquired), the slower tune call per
+sweep hop, ~9 ms per region gain write, no zero-copy / held stream start.
+
+What brings the `librtlsdr/` clone up to the fork's latest:
+- `./install.sh`: `git pull --ff-only` on an existing clone (it warns and
+  builds the checkout as it is when that fails), a fresh clone of `master`
+  otherwise.
+- `make -C heimdall_v2` - and so `./run.sh` (`scripts/autobuild.sh`) and
+  `build_windows.bat` (`windows/build.sh`; `krakensdr.exe` / `run.bat` never
+  build) - by two marks in `heimdall_v2/Makefile`:
+  - `RTLSDR_FIX_MARK` (`rtlsdr_finish_tune` in `src/librtlsdr.c`, 578b43d):
+    the oldest fork heimdall builds with. A clone without it is fetched and
+    fast-forwarded to its upstream, else the build stops with instructions
+    (the hard path: *WinUSB fixes and fast retunes*, below).
+  - `RTLSDR_FEATURE_MARK` (`RTLSDR_R82XX_IF_1815` in `include/rtl-sdr.h`,
+    ff2bb7b; before it `rtlsdr_set_center_freq_gain_fast`, 9644d07): the
+    newest fork feature heimdall uses -
+    move it when heimdall starts using a newer one (and the Dockerfile's
+    pin with it). A clone that has the first mark but not this one is
+    updated SOFTLY by `scripts/librtlsdr-update.sh`, which make runs while
+    it reads its rules (`$(shell)`, only for the goals `all` / `run` /
+    `rebuild` / `heimdall`), so the same make sees the new sources: the
+    library is rebuilt (`RTLSDR_SRCS`) and the objects that include
+    `rtl-sdr.h` recompiled (their `.d` files), then heimdall relinked. The
+    update is `git fetch` + `git merge --ff-only @{u}` and nothing else:
+    nothing local is discarded, stashed or reset - git refuses a merge
+    that would overwrite a local change. When it can't be done (git
+    missing, not a git clone, a detached HEAD, no upstream, the fetch
+    failed or took too long, local commits, local changes in the way, the
+    upstream lacks the mark too) ONE line says why, what heimdall goes
+    without and how to get it (`git -C librtlsdr pull --ff-only`, or
+    `./install.sh`), and the build goes on with the clone as it is.
+  - The fetch is bounded: no credential or host-key prompt
+    (`GIT_TERMINAL_PROMPT=0`, stdin `/dev/null`, ssh `BatchMode` +
+    `ConnectTimeout=10` unless `GIT_SSH_COMMAND` is set), an HTTP transfer
+    under 1 KB/s for 10 s is dropped (`http.lowSpeedLimit` / `lowSpeedTime`),
+    and a watchdog kills git and its remote helper after 30 s
+    (`RTLSDR_FETCH_SECS`) - git has no connect timeout, and a black-holed
+    address otherwise waits out the kernel's SYN retries (~2 min on Linux).
+    Plain sh with `sleep` / `kill` (and `pgrep` when there is one): no
+    `timeout` binary, which macOS lacks. The hard path's fetch goes through
+    the same bound (`RTLSDR_FETCH`); its git output lands in
+    `librtlsdr/build/.fork_fetch.log`.
+  - When: a clone with the mark is never contacted. A failed attempt writes
+    `librtlsdr/build/.fork_feature_tried` (HEAD commit + branch) and is not
+    repeated before the HEAD or branch changes or the stamp is 7 days old -
+    a Pi that first starts offline gets the update a week later at the
+    latest (or at once with `git pull` / `./install.sh`); a successful one
+    removes the stamp. `scripts/autobuild.sh check` asks the same script
+    (`due`: greps, `git rev-parse`, the stamp - read-only, no network), so
+    run.sh builds exactly when make would try, and after one attempt, done
+    or failed, both agree that nothing is to do: no rebuild loop. The
+    stamp lives in `librtlsdr/build/`, which install.sh deletes - its own
+    pull comes first.
+- Docker: the Dockerfile pins `LIBRTLSDR_COMMIT` = 9644d07 (a checkout of a
+  commit; the image build copies `heimdall_v2/` but not `scripts/`, so it
+  never fetches).
+
+Tested 2026-11-25 on x86_64 Ubuntu with scratch upstreams made from the
+fork's objects (no network): clones at 3ad1746 and 578b43d went to 9644d07
+in one make (fetch + merge, cmake once, 12 heimdall objects, one link; the
+binary then has `rtlsdr_set_center_freq_gain_fast` / `_tuner_gain_fast` and
+`"gain_fast":true`, the old one `false`), the next check and make did
+nothing and made no git network call; a clone at 00606c0 by the hard path
+to the tip; one at 9644d07 with an upstream that would fail - no fetch. An
+upstream that is gone or refuses: the line after 0.1 s; one that accepts
+and never answers: 10.3 s (low-speed limit); one whose connect hangs (a
+full accept queue - SYNs dropped): 30.0 s (watchdog), no git process left
+behind. A local change, a local commit, a detached HEAD, no upstream, a
+tree without `.git`: nothing in the clone changed, the line, the build went
+on (the local change rebuilt the library, being a newer source). Retry: a
+stamp 8 days old - one more attempt, 5 days old - none. The script under
+dash and `bash --posix`; not run on macOS or MSYS2 (no Mac / MinGW here).
+
+## WinUSB fixes and fast retunes
+
+The two notes below were bullets of the Windows section.
 
 - librtlsdr fork on WinUSB: fixes in the fork itself since
   krakenrf/librtlsdr 00606c0 (bd357dd + its follow-up, all under `_WIN32`;
@@ -50,9 +145,11 @@ on every platform. The two notes below were bullets of the Windows section.
   older than the fork's sources. heimdall's code itself still compiles
   against an older fork (`#ifdef RTLSDR_TUNE_KEEP_AUTOTUNE`: full path
   only), but neither build accepts one any more. The Dockerfile pins
-  `LIBRTLSDR_COMMIT` = 578b43d; install.sh clones master (a fresh install)
-  or `git pull --ff-only`s an existing clone (if that fails it warns and
-  builds the old checkout - heimdall's make then updates or stops). Linux:
+  `LIBRTLSDR_COMMIT` (578b43d then, 9644d07 since 2026-11-25); install.sh
+  clones master (a fresh install) or `git pull --ff-only`s an existing
+  clone (if that fails it warns and builds the old checkout - heimdall's
+  make then updates or stops; a clone from 578b43d on that lacks the newest
+  features is updated softly, *Keeping the clone current* above). Linux:
   the Makefile's update rebuilds only the static library heimdall links -
   the `rtl_*` tools in /usr/local stay until install.sh runs again. The
   library is rebuilt / checked against the fork's sources on every platform
@@ -189,8 +286,8 @@ on every platform. The two notes below were bullets of the Windows section.
   previous build's on the Pi and on Windows (where the compiled library
   is the same code: identical disassembly).
   Pushed as 578b43d (2026-10-20): heimdall's Makefile and CMakeLists.txt
-  require it (`RTLSDR_FIX_MARK` = `rtlsdr_finish_tune`, see above), the
-  Dockerfile pins it.
+  require it (`RTLSDR_FIX_MARK` = `rtlsdr_finish_tune`, see above); the
+  Dockerfile pinned it until 2026-11-25 (9644d07 since).
   A drag sends ~20 FREQ/s and kraken_doa forwards each at once,
   so heimdall used to run every one in order: a 2 s drag ended 15.5 s late.
   Now (all `#ifdef _WIN32`): the 8092 server reads everything waiting and
@@ -279,8 +376,9 @@ What follows:
   (`uint8_t data[3]`), once per drag; a 3-register read as control -400.00.
   So the three reads of exactly 3 registers are the whole effect:
   `r82xx_set_pll`'s lock check, `r82xx_set_pll_yc`'s, `r82xx_finish_tune`'s.
-  (Since FIXED on the branch `lock-read-no-slip`: *The rule, and the fix*,
-  below - the rest of this bullet is what was known before.)
+  (Since FIXED in the fork - 6da393d, on its `master` since 2026-11-25: *The
+  rule, and the fix*, below - the rest of this bullet is what was known
+  before.)
   NOT changed in the fork: the lock read was cut to registers 0..2 because
   reading 3 / 4 while the PLL settled was followed by the 0x0b / 0x0c
   corruption (`R82XX_PLL_SETTLE_US`; that wait is in place now, which may
@@ -293,8 +391,9 @@ What follows:
 
 ## The rule, and the fix: no control IN of 3 mod 4 bytes (2026-11-21)
 
-FIXED on the fork branch `lock-read-no-slip` (local, not pushed; patches in
-job scratch 52196024 `fork/patches/`). Measured on the KrakenSDR attached to
+FIXED in the fork: krakenrf/librtlsdr 6da393d + 88993d3 (written as the
+local branch `lock-read-no-slip`; on the fork's `master` since 2026-11-25,
+with 9644d07 on top). Measured on the KrakenSDR attached to
 the dev PC (x86_64 Ubuntu, kernel 6.8, the KrakenSDR's hub on the PC's xHCI),
 every number from job scratch 52196024 `fork/` (`README.txt` there lists the
 scripts and outputs).
@@ -565,7 +664,7 @@ below" level except where its blocks start (a wrap from a higher block).
 Cause unknown (the VCO at the top of its range: LO 1.6-1.77 GHz = VCO
 3.2-3.54 GHz, vco_max 3.54 GHz).
 
-**Review round (second commit on `lock-read-no-slip`, 2026-11-21).** An
+**Review round (the second commit, 88993d3, 2026-11-21).** An
 independent review found no hard defect; three risks and three nits were
 closed:
 1. *A lock retry left corrupted registers unrepaired* (the cache keeps the
@@ -725,7 +824,7 @@ both, 60k + 11k tunes on the Pi); the I2C clock change under load. No MinGW / zi
 glibc syntax checks of the suite rule were not run (the changes are plain C99
 / C++ without new platform calls).
 
-## A fast tuner gain write (2026-11-23, third commit on `lock-read-no-slip`)
+## A fast tuner gain write (2026-11-23, the third commit: 9644d07)
 
 Sweep mode's automatic gain writes a tuner's gain with its retune whenever
 the next hop wants another (30-44 writes in a 4 s sweep of 911 hops). The
@@ -734,7 +833,7 @@ dummy demod read, `r82xx_set_gain`'s read of tuner registers 0..3 (its
 result is not used), the LNA write (0x05), the mixer write (0x07) - and
 heimdall's gain change (gain mode + gain + IF mode) 10.
 
-The patch (`docs/dev/librtlsdr-patches/0003-*`, on 88993d3; macro
+The commit (krakenrf/librtlsdr 9644d07, on 88993d3; macro
 `RTLSDR_HAS_GAIN_FAST`):
 - `r82xx_set_gain_fast()`: the manual gain the ordinary call sets - the same
   table and rounding (`r82xx_get_rf_gain_index`), the same cache and
@@ -798,8 +897,9 @@ other tuners (they take the ordinary call), heimdall's use of it (worker S).
 
 ## Zero-copy USB buffers (investigated 2026-11-12/14)
 
-**State since 2026-11-14** (librtlsdr 701a832 + 3ad1746, on the local
-`master`; the rest of this section is the history that led there, written
+**State since 2026-11-14** (krakenrf/librtlsdr 701a832 + 3ad1746 - local
+commits until they were pushed on 2026-11-25; the rest of this section is
+the history that led there, written
 while zero-copy was still off): zero-copy is compiled in on Linux by default
 (`ENABLE_ZEROCOPY 1`; `-DENABLE_ZEROCOPY=0` leaves it out), and a handle
 uses it only if its application called `rtlsdr_prealloc_async()` - heimdall
@@ -861,9 +961,9 @@ Measured on x86_64 Ubuntu (kernel 6.8) with a 5-channel KrakenSDR:
   37.7 s -> 33.0 s CPU per 600 s, about 1.3 % of one core for the whole
   process.
 
-The patch (`heimdall_v2/tools/librtlsdr-zerocopy-map-once.patch` = the
-local librtlsdr `master`'s two commits against 578b43d; not pushed to the
-krakenrf fork as of 2026-11-14): as first written zero-copy stayed OFF by
+The change (krakenrf/librtlsdr 701a832 + 3ad1746 on 578b43d; until they were
+pushed, 2026-11-25, a patch in `heimdall_v2/tools/` stood in for them): as
+first written zero-copy stayed OFF by
 default (see the state paragraph above for today's default); in a zero-copy
 build the buffers are
 mapped once per handle and kept until `rtlsdr_close()` (or a read with
@@ -875,8 +975,8 @@ and the stop path waits (<= 5 s) for every cancelled transfer before the
 buffers are reused, leaking them rather than freeing a transfer libusb still
 owns. heimdall calls `rtlsdr_prealloc_async()` in `init_rtlsdr_device()`
 just before `rtlsdr_reset_buffer()`, under `#ifdef RTLSDR_HAS_PREALLOC_ASYNC`
-- the Dockerfile's pinned `LIBRTLSDR_COMMIT` (578b43d) and any unpatched
-clone lack it, and heimdall builds against them unchanged.
+- a fork older than 701a832 (578b43d) lacks it, and heimdall builds against
+it unchanged.
 
 The patch set with zero-copy OFF (the default), hardware check 2026-11-13
 (heimdall with the patched library and its `rtlsdr_prealloc_async()` call,
@@ -904,9 +1004,8 @@ and `lag_no_peak`, and the reader threads' CPU.
 
 ## FIFO hold: starting several streams together (2026-11-13)
 
-Part of the same two commits on the local librtlsdr `master` (and of
-`heimdall_v2/tools/librtlsdr-zerocopy-map-once.patch`); not pushed to the
-krakenrf fork as of 2026-11-14. Pi 4 (2026-11-14, 8 starts each): cold-start
+Part of the same two commits (krakenrf/librtlsdr 701a832 + 3ad1746, on the
+fork's `master`). Pi 4 (2026-11-14, 8 starts each): cold-start
 max |first lag| 2416 / 3695 / 8089 before, 332 / 611 / 1382 with the held
 start (zero-copy on: 472 / 760 / 1655); release completion spread 270 / 498
 / 577 us; against the unpatched fork (gate + flush) 2062 / 2346 / 3228. Two calls (macro `RTLSDR_HAS_FIFO_HOLD`):
@@ -1005,3 +1104,300 @@ are all under `ZEROCOPY_BUILD`. A slower stop measured with an OFF build of
 the patched library (Raspberry Pi 5: 1.4-1.5 s against 0.4-0.5 s) therefore
 does not come from code the patch compiles into the library's stop path
 (compared on x86_64; the guards are not architecture-specific).
+
+## The R820T IF filter: what 359a94d changed, and the band-edge phase (measured 2026-11-26)
+
+Fork commit 359a94d (2022-03-18) is titled "disable filters on reg 0A and 0B
+as they cause noticable phase distortion, especially at rolloff". Checked on
+the x86 dev machine's KrakenSDR (serials 1000-1004), 100 MHz unless stated,
+with a test build of the fork that takes the tuner's filter registers from
+environment variables (`heimdall_v2/tools/rtl_filter_phase/`). Summary:
+
+- The commit does not switch a filter off. On heimdall's path it changes one
+  field, the channel filter's fine bandwidth code (R10 bits 3:0, FILT_CODE)
+  from 1111 (narrowest) to 0000 (widest). The filter stays powered; powering
+  it down (R10 bit 7 = 0, or the IF filter by R9 bit 7 = 1) leaves no usable
+  signal (no calibration at all).
+- The distortion is real and it is that filter: with the old value the
+  phase between channels reaches 13-26° at -0.4 fs (16-31° measured without
+  the noise source's clipping), with the fork's value 1.6-2.2° there. It is
+  the low-pass corner, which sits inside the streamed band with code 1111
+  and differs from chip to chip by 0.22 MHz (8 %).
+- What the fork's setting leaves, 3.4-7.5° at +0.4 fs, is the same filter's
+  high-pass corner at the other band edge (-3 dB at IF 0.47-0.51 MHz, which
+  is +0.45 to +0.47 fs), which the commit did not touch.
+- Stock osmocom rtl-sdr's values for 2.4 MS/s (each chip's own calibration
+  code, IF centre 1.815 MHz) leave 0.5-1.5° on this unit, and moving only
+  the IF centre to 1.815 MHz 1.1-2.2° - both less than the fork's, from 70
+  to 1575 MHz. The IF centre 1.815 MHz was adopted on 2026-11-28 (ff2bb7b),
+  after the measurements with the per-bin EQ in *Adopted* below.
+- Why the calibration does not remove any of this, and what the per-bin EQ
+  does with it: `heimdall_v2/docs/dev/calibration.md`, *Band-edge phase*.
+
+### What the code writes
+
+heimdall never calls `rtlsdr_set_tuner_bandwidth`, so `rtlsdr_set_sample_rate`
+passes the sample rate (2.4 MHz) to `r82xx_set_bandwidth()` (`tuner_r82xx.c`),
+which picks the `IFi[]` row `{3, 2200+0, 1600, 0, 0x0F, 0x8F, 0x00}`: IF centre
+1.6 MHz. The tuner's LO is above the signal, so the IF spectrum is inverted:
+baseband +f sits at IF = 1.6 MHz - f (confirmed: a fit over six IF centres
+holds to 0.03-0.08 dB this way and 0.4-2.2 dB the other way). heimdall
+streams IF 0.4-2.8 MHz; +0.4 fs is IF 0.64 MHz, -0.4 fs is IF 2.56 MHz.
+
+| at 2.4 MS/s | R10 [3:0] FILT_CODE | R10 [4] FILT_Q | R11 | IF centre |
+|---|---|---|---|---|
+| stock osmocom rtl-sdr (in the fork's history: d892279) | the chip's own calibration result | 0 | 0x8F | 1.815 MHz |
+| the fork's base (hayguen's librtlsdr table, ec5ebcc / 22a920d), before 359a94d | 1111 | 1 | 0x8F | 1.6 MHz |
+| the fork since 359a94d | 0000 | 1 | 0x8F | 1.6 MHz |
+| old-dab/rtlsdr master (read 2026-11-26; not measured) | 9 + (calibration result - 8), row 2410 kHz | as its init leaves it | 0x8E | 1.825 MHz |
+
+- R10 is written with mask 0x0F, so bits 7:4 stay as `r82xx_set_tv_standard`
+  left them: 0xD (bit 7 PWD_FILT = 1, channel filter on; PW_FILT 10; FILT_Q
+  1). R11 = 0x8F (bits 7:5 FILT_BW = 100, bits 3:0 HP_COR = 1111, the lowest
+  high-pass corner) is what the table row holds anyway; R30 bit 6 (filter
+  extension) is written 0 by the fork and its base (stock osmocom does not
+  write it); R9 is not written. Both drivers that tune the filter per chip
+  (stock osmocom, old-dab) also put the IF centre near 1.82 MHz.
+- Read back on the hardware (`RTL_R820_PRINT_I2C=1`, all five dongles): R9
+  0x40, R10 0xD0, R11 0x8F, R30 0x0E.
+- `r82xx_set_tv_standard` runs the chip's filter calibration at every open
+  and stores the result (`fil_cal_code`); stock osmocom writes it to
+  FILT_CODE, the fork's base and the fork overwrite it. This unit's chips:
+  5, 3, 6, 7, 7 (serials 1000-1004; 1000 read 4 in 2 of 47 starts).
+- For the other bandwidths (not heimdall's path: a program that asks for a
+  narrower tuner bandwidth) 359a94d also replaces every row's R11 by 0x8F
+  and keeps the row's IF centre, so the request no longer narrows the filter.
+
+### Method
+
+heimdall (the test build, registers from the environment, otherwise today's
+code with the 16-tap trim filter) calibrates as usual; in CONVERGED the
+noise source is switched on and 1024-point cross-spectra of every channel
+against CH0 are averaged over ~2.5 s of the 8091 stream; then a full
+recalibration (`reset_lag_compensation`) and the next round (5 rounds for
+the main settings, 3 for sweeps). Reported: the phase of each channel
+against CH0 after removing the constant and the slope (a fit weighted by
+the cross-spectrum over |f| <= 0.42 fs - what one phasor and one delay per
+channel can remove), "detrended" below. The phase as heimdall left it
+("raw", referred to the band centre) is 0-3° larger: worst over |f| <= 0.4
+fs 3.5-8.6° with the fork's value, 15-29° with the old one, 1.9-2.4° with
+stock osmocom's. The trim filter's own response is divided out.
+Round-to-round sd <= 0.2°, between heimdall starts 0.2-0.5° at -0.4 fs and
+0.9-1.5° at +0.4 fs (7 starts over 13 hours). Only |f| <= 0.4 fs is used:
+beyond 0.42 fs the stream holds a term that follows each channel's trim
+(-6° per sample of trim at +0.42 fs, -47° at +0.45 fs, <= 1.1° at 0.40 fs;
+taken to be aliasing through the RTL2832U's decimation filter - not proven).
+Zero coherence events in every run.
+
+### The old value against the fork's (A/B)
+
+Detrended phase against CH0, CH1 / CH2 / CH3 / CH4, two heimdall starts each:
+
+| FILT_CODE | -0.4 fs | +0.4 fs | worst over \|f\| <= 0.4 fs | level difference between channels at -0.4 fs |
+|---|---|---|---|---|
+| 0000 (fork) | 1.8 / -1.7 / -1.7 / -2.0° | 3.4 / -5.3 / -5.0 / -7.0° | 7.0° (CH4, +0.40 fs) | <= 0.09 dB |
+| 0000, second start | 1.9 / -1.6 / -1.7 / -2.0° | 3.6 / -5.2 / -6.4 / -6.6° | 6.5° | |
+| 1111 (before 359a94d) | 26.0 / -13.4 / -14.5 / -17.3° | 8.6 / -7.7 / -8.2 / -10.1° | 26.0° (CH1, -0.40 fs) | 3.1 dB |
+| 1111, second start | 25.2 / -12.6 / -15.1 / -16.8° | 8.4 / -7.5 / -8.8 / -10.2° | 25.1° | 3.0 dB |
+
+At +-0.2 / 0.3 fs: fork <= 1.6°, old value up to 4.4° (the delay fit tilts
+the whole band when one edge bends). The same at RF gain 28.0 and 20.7 and
+at IF VGA steps 6 and 4 (the noise source clips 8-26 % of CH0's samples at
+every one of them - 14 % with the fork's value, 26 % with the old one).
+Without clipping (RF gain 0, 0 % at the rails) the fork's curve is the same
+(+0.4 fs: 4.0 / -5.8 / -6.4 / -7.4°), the old value's is larger: 31.0 /
+-15.5 / -16.9 / -19.2° at -0.4 fs. The clipped noise source shows a steep
+corner about 20 % too small; the same 30-32° appear at 1296 and 1575 MHz,
+where the noise source is weaker and clips 0.3-0.6 %.
+
+Over RF (70, 162, 433, 868, 1296, 1575 MHz, 3 rounds each): each setting's
+curve differs from its 100 MHz curve by <= 0.9° (fork), <= 0.6° (stock
+osmocom's values), <= 0.4° (IF centre moved only) - no more than two
+100 MHz measurements of one run differ (0.6°). Over time after ONE
+calibration (heimdall started after the tuners had been closed for 10 min,
+a capture every 30 s for 20 min, nothing recalibrated): the phase at +-0.3
+/ 0.4 fs moved <= 0.44° (fork), <= 0.38° (stock values), <= 0.55° (old
+value, 12 min), the band centre <= 0.21°, the lag <= 0.001 sample - about
+the noise of one capture (0.06-0.15°); no warm-up to see.
+
+### The cause: the corners of the tuner's IF band-pass
+
+Moving the IF centre (`RTL_R820_IF_CENTER`, 1.0-2.8 MHz in 0.3 MHz steps; the
+tuned frequency stays, FM stations keep their place within 2.4 kHz) lays
+each channel's response out against absolute IF frequency:
+
+| -3 dB corner (MHz) | CH0 (cal 5) | CH1 (cal 3) | CH2 (cal 6) | CH3 (cal 7) | CH4 (cal 7) |
+|---|---|---|---|---|---|
+| high-pass (HP_COR 1111), FILT_CODE 0000 | 0.484 | 0.470 | 0.505 | 0.505 | 0.509 |
+| low-pass, FILT_CODE 1111 | 2.649 | 2.541 | 2.731 | 2.743 | 2.759 |
+| low-pass, FILT_CODE 0000 | > 3.76 | 3.73 | > 3.76 | > 3.76 | > 3.76 |
+
+- The phase between channels is a function of the IF frequency (it follows
+  the IF centre to 0.1-0.2°; a curve fixed in baseband misses by 1.2-9.4°):
+  with FILT_CODE 0000, 7-11° at IF 0.6 MHz, <= 2.4° at 0.8 MHz, <= 0.5°
+  from 1.0 to 2.2 MHz, 1-2° at 2.6 MHz, 3-6° at 3.0 MHz. It is analog, in
+  the tuner's IF.
+- The level also has a part fixed in baseband and equal in all five chips
+  (-0.3 dB at 0.3 fs, -2.1 dB at +-0.4 fs): the RTL2832U's decimation filter.
+  It adds no phase between channels.
+- Both corners are ordered by the chip's calibration code (lowest code =
+  lowest corner): one RC spread per chip, of which the calibration code
+  describes the low-pass.
+- The high-pass peaks by +1.0-1.6 dB at IF 0.6-0.7 MHz before it falls,
+  which hides the decimation filter's roll-off at the + edge (the level at
+  +0.4 fs is -0.4 dB against -1.7 dB at -0.4 fs).
+
+One register field at a time (CH1 and CH4 against CH0, detrended):
+
+| changed | - edge (-0.4 fs, IF 2.56 MHz) | + edge (+0.4 fs, IF 0.64 MHz) |
+|---|---|---|
+| FILT_CODE 2 / 4 / 6 / 8 / 10 / 12 / 14 (0 = fork, 15 = old) | CH1 2.4 / 2.8 / 3.7 / 5.0 / 8.2 / 13.8 / 21.8°, CH4 -2.4 ... -13.0° | unchanged (CH4 -6.4 ... -9.3°) |
+| FILT_BW (R11 bits 7:5) 0 / 3 / 5 / 6 / 7 (4 = fork) | CH1 0.5 / 0.5 / 5.1 / 4.8 / 21.2° | unchanged |
+| HP_COR 14 / 13 / 12 / 11 (15 = fork) | unchanged (2.1-3.4°) | corner 0.60 / 0.71 / 0.80 / 1.02 MHz (CH0); CH0's level at +0.4 fs -3.4 / -7.4 / -9.0 / -10.5 dB; the worst point moves in to +0.36 / 0.33 / 0.27 / 0.17 fs |
+| IF centre 1.9 MHz | 1.0-2.0° | 1.2-1.8° |
+| FILT_Q 0; R9 bits 7:6 = 0 / 1; R30 bit 6 = 1 | unchanged | unchanged |
+| R10 bit 7 = 0 (filter off); R9 bit 7 = 1 | no calibration: correlation peak / mean 2.0-2.7 against 130-200 | |
+
+So the - edge follows the low-pass setting and nothing else, the + edge
+follows the high-pass corner and the IF centre and nothing else.
+
+### Alternatives measured (2026-11-26; the IF centre adopted since - *Adopted* below)
+
+Worst detrended phase over |f| <= 0.4 fs, CH1 / CH2 / CH3 / CH4, 100 MHz:
+
+| setting | worst | note |
+|---|---|---|
+| fork: code 0000, FILT_Q 1, IF 1.6 MHz | 3.4 / 5.3 / 5.0 / 7.0° | + edge; 6.4-7.4° (worst channel) from 70 to 1575 MHz |
+| chip's calibration code, IF 1.6 MHz | 2.1 / 4.2 / 5.2 / 6.0° | - edge <= 1.1°, + edge as the fork |
+| code 0000, IF 1.815 MHz | 1.9 / 1.1 / 1.4 / 1.6° | only the IF centre moved; 1.9-2.2° from 70 to 1575 MHz |
+| code 0000, FILT_Q 0, IF 1.815 MHz | 1.8 / 1.5 / 1.9 / 2.0° | |
+| calibration code, FILT_Q 1, IF 1.815 MHz | 1.2 / 1.4 / 3.5 / 2.7° | - edge worse |
+| calibration code, FILT_Q 0, IF 1.815 MHz (stock osmocom) | 0.8 / 0.7 / 1.3 / 0.8° | second start 0.6 / 0.6 / 1.5 / 0.5°; 1.0-1.5° from 70 to 1575 MHz |
+
+With the stock values the noise-off spectrum showed no new features (same
+floor, -69 to -70.5 dBFS per bin), the noise source clips 17.8 % of CH0's
+samples against 13.8 %, and the level at +0.4 fs is -1.6 dB against -0.4 dB
+(the high-pass peak no longer lifts it).
+
+Why moving the IF centre helps: at 1.6 MHz the streamed band (IF 0.4-2.8
+MHz) reaches below the high-pass corner (0.47-0.51 MHz); at 1.815 MHz it is
+IF 0.615-3.015 MHz, clear of the high-pass by 0.1 MHz, and with code 0000
+the low-pass is still 0.7 MHz above it. An IF centre of 1.9 MHz measured
+the same (1.5-1.9°); at 2.2 MHz the - edge starts to bend on the chip with
+the lowest corner (3.9°), at 2.5 MHz 9°.
+
+Open before anything is changed in the fork:
+- One KrakenSDR, one machine, room temperature, 20 minutes. Corners that
+  spread 8 % between five chips will spread differently on another unit;
+  the calibration codes and the two starts in 47 where one chip's code
+  changed (5 -> 4) say the low-pass moves in steps of the code.
+- With the IF centre at 1.815 MHz the band's - edge loses the protection the
+  high-pass stopband gives against aliasing (the term that follows the trim
+  was +17° per sample of trim at -0.45 fs with the stock values against
+  +6.5° with the fork's, +114° against +22° at -0.48 fs); inside +-0.4 fs
+  nothing was seen. Not tested
+  with a strong signal just outside the band.
+- Not tested: image rejection (a broadband source cannot show it), the
+  wideband variant (tuners at 1268 MHz), a Pi, other sample rates, strong
+  off-air signals, temperature.
+- A side observation: in one of five runs at 1575 MHz CH1 lost its stream
+  pairing on the retune (no correlation peak, peak / mean ~5, one coherence
+  event, no lock within 90 s); the fork's own filter setting, not repeated
+  in four later runs.
+
+Data: job scratch 14951841 `rtlfilt/w_hw1/` (register A/B, sweeps, IF map;
+`analysis/SUMMARY_ALL.txt`, `REGISTERS.txt`, `stitch_fc0.txt`) and
+`rtlfilt/w_hw2/` (per-bin EQ, frequency, time; `analysis/D*_COMPACT.txt`).
+
+### Adopted: IF centre 1.815 MHz (ff2bb7b, measured 2026-11-28)
+
+The question (the user, 2026-11-28): the live spectrum showed a distorted top
+edge - with the per-bin EQ on by default, is the IF centre still worth moving,
+can the low-pass go back to narrow, is there a width in between. Measured
+with heimdall's product code (12-tap EQ on by default) built against a copy
+of the fork with the register knobs (`r82xx-env-test.patch`, plus an EQ
+fit-band knob in that scratch build only), 100 MHz and gain 49.6 unless
+stated; then the fork commit itself on both Pis against the fork as it was,
+same heimdall source. Phase: worst channel against CH0, mean of two
+calibrations per EQ state, "raw" = referred to the band centre as the
+stream leaves heimdall, "detrended" = each curve's constant and slope
+removed (the slope is the lag servo's residual, up to +-3° at 0.4 fs and
+different at every calibration, so raw comparisons between single runs
+carry it); 31-bin median against FM stations leaking past the noise source.
+Strips: 0.40-0.45 fs on each side.
+
+The change (`src/tuner_r82xx.c`, the 2.2 MHz `IFi[]` row, chosen for
+bandwidth requests of ~2.08-2.6 MHz): IF centre 1600 -> 1815 kHz. The
+stream then covers IF 0.615-3.015 MHz, clear of the high-pass corner
+(0.47-0.51 MHz), the low-pass (FILT_CODE 0, > 3.7 MHz) still above it.
+
+| unit, frequency | detrended in band, EQ off: IF 1.6 -> 1.815 | EQ on | lower strip, EQ on | upper strip, EQ on |
+|---|---|---|---|---|
+| x86 dev machine, 100 MHz | 7.4 -> 2.3° | 0.6 -> 0.5° | 6.8 -> 4.0° | 4.1 -> 4.8° |
+| x86 dev machine, 868 MHz | 7.3 -> 1.8° | 0.7 -> 0.5° | 7.5 -> 3.7° | 5.0 -> 4.7° |
+| Pi 4, 100 MHz | 2.2 -> 0.8° | 0.6 -> 0.4° | 5.2 -> 5.0° | 4.5 -> 4.0° |
+| Pi 4, 868 MHz | 2.1 -> 0.8° | 0.5 -> 0.4° | 5.6 -> 4.8° | 2.6 -> 4.1° |
+| Pi 5, 100 MHz | 1.7 -> 0.9° | 0.5 -> 0.4° | 6.5 -> 5.5° | 4.5 -> 3.0° |
+| Pi 5, 868 MHz | 1.9 -> 0.9° | 0.4 -> 0.5° | 6.6 -> 4.8° | 3.1 -> 3.4° |
+
+- The level, what the spectrum shows (CH0 against the band centre, EQ off,
+  noise source): at +0.45 / +0.47 fs -5.0 / -7.4 dB -> -3.4 / -4.0 dB
+  (x86), -5.9 / -8.1 -> -3.3 / -4.0 (Pi 5), -6.0 / -8.0 -> -3.2 / -3.9
+  (Pi 4); the high-pass's +1-1.6 dB peak before it is gone. The top edge
+  now rolls off like the bottom one (-4.0 to -4.3 dB at -0.45 fs, the
+  RTL2832U's decimation filter). The level spread between the dongles at
+  +0.45 fs: 2.5 -> 0.3 dB (x86, 100 MHz), 2.1 -> 1.0 dB (868 MHz); the
+  Pis' units matched better already: 0.2-1.2 dB before, 0.3-0.7 dB after.
+- Raw, single runs: the x86 unit 7.5 -> 4.3° (100 MHz) and 9.4 -> 3.6°
+  (868 MHz) with the EQ off, 1.0 -> 0.8° and 1.2 -> 0.75° with it; on the
+  Pi 5 at 868 MHz one run read worse (EQ off 2.3 -> 3.8°, on 0.6 -> 1.3°,
+  Check Calibration 0.4-0.5°): a slope of 4° at 0.4 fs in that run's
+  calibrations, the same curve without it (table).
+- Check Calibration 0.1-0.4° in every run (0.4-0.5° in that one), 0
+  coherence events, recalibration times unchanged (full 3.15 s, the EQ on
+  / off 0.76-1.28 s on x86).
+- In band the IF centre is better or equal on all three units at both
+  frequencies, the lower strip better by 0.2-3.8°, the upper strip mixed
+  (-1.5 to +1.5°). The strips stay at 3-6° with any setting: past 0.42 fs the noise
+  source's own noise folded in by the RTL2832U's decimation sits in the
+  measurement (*Method* above), so these numbers say little about a real
+  signal there.
+
+Measured on the way (x86 unit, 100 MHz, gain 49.6):
+
+- Stock osmocom's values (each chip's calibration code, FILT_Q 0, IF 1.815
+  MHz): raw in band 2.8° EQ off, 1.0° on - no better than the IF centre
+  alone once the EQ is on.
+- The old narrow low-pass (FILT_CODE 15) with the EQ on: 3.9° in band at
+  IF 1.6 (5.0° at 1.815), the channels' levels 4.0 / 5.6 dB apart at -0.40
+  / -0.45 fs (the EQ is phase-only), CH0 -8 dB at -0.45 fs. At RF gain 0
+  (noise source unclipped) the EQ takes it to 0.5° in band: the clipped
+  noise source is what limits it at a working gain. Not usable.
+- In-between low-pass codes, IF 1.6, raw in band EQ off / on, lower strip
+  EQ on: code 0 7.5 / 1.0°, 7.6°; 4: 9.4 / 1.5°, 6.7°; 6: 7.6 / 1.1°,
+  4.7°; 8: 9.0 / 1.6°, 5.6°; 10: 10.6 / 1.8°, 9.0°. What they filter
+  beyond the band's lower edge (IF centre moved to 2.6 MHz so the stream
+  shows IF 1.4-3.8 MHz; against code 0, mean of the dongles), at 0 / 0.2 /
+  0.4 / 0.6 / 0.8 MHz past the edge: code 4 0.0 / -0.1 / -0.5 / -2.2 /
+  -5.2 dB; 6: -0.1 / -0.4 / -2.2 / -5.9 / -7.9; 8: -0.4 / -1.6 / -5.3 /
+  -8.9 / -7.7; 10: -1.0 / -4.4 / -8.7 / -9.7 / -9.0 - the corners' spread
+  between dongles 5-8 dB near each corner. Lower side only (the upper side
+  is the high-pass). Code 6 costs ~0.1° in band with the EQ at IF 1.6; at
+  IF 1.815 the band's lower edge sits 0.2 MHz closer to the corner (not
+  measured). Not adopted: at most 8-10 dB, one side.
+- The EQ fitted to +-0.45 fs instead of +-0.42 (scratch knob): strips 3.1 /
+  3.4° (both IF centres) for +0.3° in band - measured on the noise source,
+  whose strips carry the folded noise; not adopted without a real signal.
+- Not measured: image rejection, and the calibration as a real signal sees
+  it across the band - the bench's FM stations were too weak and not
+  coherent enough between antennas (per-bin coherence 0.15-0.55, phases
+  moving 3-14° between tunings where the noise source showed < 1°); that
+  needs a CW generator through a splitter. Also not tested: the Wideband
+  variant (tuners at 1268 MHz), other KrakenSDR units than these three,
+  KerberosSDR, other sample rates in the row's range (2.08-2.6 MS/s),
+  Windows and macOS (the same table).
+
+Data: job scratch 14951841 `rtlfilt2/` (`ifm.py`, `campaign*.sh`,
+`analyze2.py`, `detrend_cmp.py`, `oob.py` / `oob_analyze.py`,
+`stationtest.py`, `out/`), `pi/res_if_pi4/`, `pi/res_if_pi5/`
+(`ifm_pi.py`, `run_if.sh`).

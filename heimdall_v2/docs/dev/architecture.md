@@ -169,7 +169,7 @@ loss under high CPU load.
    - **Stream start**: on Linux (fork with `RTLSDR_HAS_FIFO_HOLD`) every dongle's USB FIFO is held empty from `init_rtlsdr_device()` until `start_pipeline_threads()` releases all of them together (`rtlsdr_release_fifos`, once every reader has queued its transfers; elsewhere the reader threads wait at a gate and call `rtlsdr_read_async` together); and every pipeline start, before its first set, the drain waits for each stream's first two packets and flushes once at a quiet point (`startup_flush`), so the streams' buffers pair by arrival time instead of by count. Why and the measurements: calibration.md, *Stream start*.
 
 3. **Conversion Worker** (`conversion_worker` in sdr_pipeline.cpp):
-   - Consumes `l2_raw_buffer` **in order**; converts uint8 IQ → complex with phase/lag/EQ compensation (`samples_to_complex_with_compensation`, per channel, written in place into a recycled `l2_buffer_pool` set). Everything applied set-wide (phase vector × forward comp, noise-source state, per-bin EQ, spectral inversion) is read ONCE per set (`SetConversionState`), so a set straddling a change is converted the same way on every channel.
+   - Consumes `l2_raw_buffer` **in order**; converts uint8 IQ → complex with phase/lag/EQ compensation (`samples_to_complex_with_compensation`, per channel, written in place into a recycled `l2_buffer_pool` set). A set's channels run in parallel on `ConvertPool` (the worker plus helper threads `convert1`..; `CONVERT_THREADS` / `HEIMDALL_CONVERT_THREADS`, *Parallel conversion* below) and are joined before the next set. Everything applied set-wide (phase vector × forward comp, noise-source state, per-bin EQ, spectral inversion) is read ONCE per set (`SetConversionState`), so a set straddling a change is converted the same way on every channel.
    - Broadcasts **every** set to the TCP servers (tcp_data_server, rtl_tcp_server), then pushes the converted set to the L2 global queue (`l2_buffer`).
    - **Flush epoch**: every flush (`clear_l1_buffer` / `clear_l2_buffer` → `flush_downstream()`) empties L2-raw and L2 and THEN bumps `l2_flush_epoch`, under `l2_flush_mutex`. The worker reads the epoch BEFORE dequeuing a set; the TCP broadcast and the L2 push happen under the mutex after re-checking it, so no pre-flush set reaches L2 (calibration) or the 8091/1234 taps after a recovery/retune flush. Broadcasting under it is safe because the data server reads the phase state with a try_lock (`get_phase_compensation_state_nonblocking`) - `check_phase_convergence` flushes while holding `state_mutex`. `clear_l1_buffer()` empties the downstream queues AFTER the drain has served the L1 flush (a set completed just before it went into L2-raw).
    - Runs at **normal** priority on purpose: it may fall behind safely (whole sets drop upstream at L2-raw) and at realtime priority its malloc/mutex use would priority-invert against the web/correlation threads.
@@ -190,7 +190,7 @@ loss under high CPU load.
 - **Main Thread**: Runs uWebSockets event loop, handles WebSocket connections
 - **Per-Device RTL-SDR Threads**: One per device, receives samples from hardware (realtime/SCHED_RR, best-effort)
 - **Sample Drain Thread**: Cheap aligned L1→L2-raw collection (realtime/SCHED_RR, best-effort)
-- **Conversion Worker Thread**: IQ conversion/compensation + TCP broadcast, L2-raw→L2 (normal priority)
+- **Conversion Worker Thread**: IQ conversion/compensation + TCP broadcast, L2-raw→L2 (normal priority); with helper threads `convert1`.. (`ConvertPool`, *Parallel conversion* below) that convert a set's channels with it
 - **Correlation Processor Thread**: DSP processing and peak detection
 - **Per-Channel Compensation Threads**: One per non-reference channel, runs state machines
 - **Coherence Watchdog Thread**: Runs `recover_coherence()` (full recalibration) after a detected desync
@@ -209,7 +209,108 @@ loss under high CPU load.
 
 ### Pipeline Decoupling (L1 → L2-raw → L2)
 
-The time-critical L1 drain (`sample_processor`) is separated from the heavy IQ conversion / compensation / TCP serialization (`conversion_worker`) by the `l2_raw_buffer` staging queue, so USB keep-up is independent of DSP load. Overflow drops whole aligned sets at L2-raw (coherence-safe), latency-bounded by `L2_RAW_MAX`. Per-device `sample_pool` is sized `MAX_BUFFER_SIZE + L2_RAW_MAX + 4` to cover both in-flight stages. The per-channel FIR state (`frac_tail`/`eq_tail`) stays correct because the worker processes sets in order on one thread.
+The time-critical L1 drain (`sample_processor`) is separated from the heavy IQ conversion / compensation / TCP serialization (`conversion_worker`) by the `l2_raw_buffer` staging queue, so USB keep-up is independent of DSP load. Overflow drops whole aligned sets at L2-raw (coherence-safe), latency-bounded by `L2_RAW_MAX`. Per-device `sample_pool` is sized `MAX_BUFFER_SIZE + L2_RAW_MAX + 4` to cover both in-flight stages. The per-channel FIR state (`frac_tail`/`eq_tail`) stays correct because the worker processes sets in order: a set's channels are handed to the pool's threads one channel each and joined (mutex + condition variable, which also orders one set's state writes before the next set's reads on any thread) before the next set is dequeued.
+
+### Parallel conversion (2026-11-27)
+
+`conversion_worker` converts a set's channels on `ConvertPool`: the worker
+plus `CONVERT_THREADS - 1` helpers (`convert1`..), channels handed out by an
+atomic counter, the set joined before the next is dequeued. The worker then
+builds and sends the 8091 / RTL-TCP packets alone, as before. Each channel
+is converted in blocks of `CONVERT_BLOCK` (2048) samples, every block through
+every stage (IQ -> complex, the trim, the per-bin EQ) before the next
+(`convblk::convert`); each stage reads its history from in front of the block
+in a thread_local buffer, so the output is the same for every block size -
+bit for bit (`tools/convert_blocks/convert_blocks_test.cpp`: block sizes 1 -
+16384 over three carried sets, EQ on / off, Q negated; against a
+double-precision reference within 3.5e-7 of full scale; passes on x86, a Pi
+4 and a Pi 5). Default (automatic): CPUs - 1 threads, at most 3 - on a Pi, 3.
+`HEIMDALL_CONVERT_THREADS` / `HEIMDALL_CONVERT_BLOCK` override at startup
+(`configuration.md`).
+
+**Measured** on a Pi 4 (Cortex-A72, 1.8 GHz, 1 GB) and a Pi 5 (Cortex-A76,
+2.4 GHz), each with a KrakenSDR, 100 MHz, gain 49.6, cpufreq governor at
+`performance` (every clock sample at the top clock), 2 x 20-25 s windows per
+mode, CPU from schedstat, built from the eq-fast prototype with this change
+applied (its `PER_BIN_TEST_*` modes: "today's" = main's per-bin EQ, "fast 32"
+= the vectorized kernel with today's design, "LS 12" = the 12-tap
+least-squares design). "Busiest" = the busiest convert thread (the critical
+path, must stay below 100 %), "sum" = all convert threads (the cost); % of
+one core. Final code (blocks of 2048):
+
+| | EQ | 1 thread | 3 threads: busiest / sum | 1 client: 1 thread (sets/s) | 1 client: 3 threads busiest / sum (sets/s) |
+|---|---|---|---|---|---|
+| Pi 4 | off | 17.5 | 7.7 / 18.4 | 53.4 | 43.9 / 55.0 |
+| | today's | 97.3 (saturated) | 49.0 / 122.9 | 96.6 (**89.6**) | 85.7 / 160.0 (146.5) |
+| | fast 32 | 63.1 | 28.6 / 65.6 | 95.9 (**142.0**) | 57.7 / 103.2 (146.5) |
+| | LS 12 | 39.4 | 17.2 / 43.0 | 75.2 | 51.7 / 80.1 |
+| Pi 5 | off | 6.5 | 2.9 / 6.7 | 24.6 | 21.1 / 24.9 |
+| | today's | 70.0 | 27.0 / 70.1 | 88.4 | 45.4 / 88.4 |
+| | fast 32 | 21.6 | 7.4 / 21.9 | 39.9 | 25.5 / 40.2 |
+| | LS 12 | 12.6 | 4.8 / 13.0 | 30.8 | 23.0 / 31.2 |
+
+0 coherence events, CONVERGED in 20-23 s; every cell not marked delivered
+146.5 sets/s.
+
+- **Blocks are what make the threads cheap.** Converted a whole set at a
+  time (~550 KB of buffers a channel with the EQ), three threads slowed each
+  other down on a Pi 4 (shared 1 MB L2 / memory): sums at 3 threads, whole
+  set -> blocks of 2048 (same build): fast 32 92.4 -> 68.2, LS 12 74.5 ->
+  46.3, today's 129.8 -> 125.6, EQ off 22.2 -> 20.9 (with a client: fast 32
+  125.7 -> 105.7, LS 12 105.8 -> 83.2); Pi 5: fast 32 24.8 -> 22.6, LS 12
+  16.2 -> 13.7. On one thread blocks change nothing (within 2 %). A
+  standalone test of the EQ stage (`mt_test.cpp`) shows the same: per thread
+  on a Pi 4 33 ns a sample alone, 47 on 2 threads and 52-68 on 3 with whole
+  sets, 41 / 48-50 in blocks of 2048 (Pi 5: 7.1 / 7.2 / 11.1, blocks 7.6).
+- **Threads with the faster EQs** (question of 2026-11-27): on a Pi 4 with
+  a client the vectorized 32-tap EQ only keeps up on 3 threads (1 thread:
+  142 of 146.5 sets/s), at +7 points in all; the 12-tap design keeps up on
+  one thread (75 %) and 3 threads take its busiest thread to 52 % for +5
+  points. On a Pi 5 every EQ keeps up on one thread; 3 threads cut the
+  busiest by 25-65 % at an unchanged sum.
+- **With one client the worker stays busy** sending: the 8091 packet and
+  send add ~36 points of a Pi 4 core and ~18 of a Pi 5 core to it (one
+  client minus none, EQ off, 1 thread) and do not split by channel.
+- Why automatic = always 3 threads on a Pi: with blocks, the threads cost
+  0.9-1.6 points with the EQ off and 2.5-7.3 with the faster EQs, and take
+  14-66 % off the busiest thread; with today's EQ they are what keeps a Pi 4
+  up with a client (89.6 -> 146.5 sets/s). (Before blocks, the first version
+  ran parallel only while the EQ was on: whole sets cost a Pi 4 +10 points
+  with the EQ off.)
+- **GCC on ARM - predictive commoning.** Run through the block loop the trim
+  first ran 20 % slower on a Pi 4 and a Pi 5 (13.4 -> 16.1 / 4.8 -> 5.8 ns a
+  sample) though it was faster on x86 (2.0 -> 1.2): with its loop starting at
+  0, GCC (-O3) kept 14 of the 16 shifted inputs in registers and rotated
+  them with 13 register moves an iteration, which compete with the 16 FMAs
+  on the A72 / A76 vector pipes. `trim_fir` is built without predictive
+  commoning on 64-bit ARM (GCC only): 13.6 / 5.1 ns, i.e. +1 % / +6 % (+0.2 /
+  +0.4 points of a core) against the old code. Measured with `conv_ab.cpp`
+  and `stage_ab.cpp` (old code verbatim against `convblk`, pinned).
+- Not done: moving the 8091 send to its own thread (now the biggest serial
+  part with a client).
+
+Checked on x86 with ThreadSanitizer (3 threads, whole sets; calibration, a
+draining 8091 client, per-bin EQ on, two retunes, Check Calibration,
+SIGTERM): no report in the conversion code; three in other places - two
+inside libusb (uninstrumented, transfer alloc / free) and one pre-existing
+shutdown race, **not changed here**: `release_hardware()` (`main.cpp`)
+closes the tuners and nulls `device->dev` while the web thread can still
+build a STATE message, whose `real_gain_json()` (`sweep.cpp`) reads
+`devices[i]->dev` and calls `rtlsdr_get_tuner_type()` on it. The block code
+adds no shared state (thread_local scratch, per-device tails). End to end on
+x86 with the final build: CONVERGED, a client at the full rate, per-bin EQ on,
+retunes, 0 coherence events. Accuracy with blocks + 3 threads (x86, the
+noise-source A/B of `calibration.md` *A faster per-bin EQ*): EQ off 5.8-6.2
+deg, today's 0.74-0.88, fast 32 0.73-0.96, LS 12 0.66-1.19 - as before.
+Later the same day the "LS 12" design became the product's per-bin EQ,
+on by default, with the `K1c planar` kernel instead of the prototype's
+(`convblk::PlanarEq`): its CPU with these threads and blocks on both Pis,
+and its accuracy, in `calibration.md` *The per-bin EQ in the product*
+(Pi 4 with a client: sum 69.8 %, busiest 48.7 %; Pi 5 29.4 / 22.2 %).
+Data: job scratch 14951841 `pi/` (`*_PAR.txt`, `*_AUTO.txt`, `*_BLK.txt`,
+`*_FIX.txt`, `run_*.sh`, `ab_cpu_t.py`, `par_report.py`, `mt_test.cpp`,
+`conv_ab*.out`), `blk/` (`conv_ab.cpp`, `stage_ab.cpp`, `eq_ab.cpp`,
+`mk_mtree.py`, `acc/`) and `tsan/`.
 
 ## Common Development Tasks
 
@@ -272,7 +373,10 @@ load the stock library; linked in, it can't (`ldd heimdall` shows no
 librtlsdr). `make` clones/builds the static library if it's missing, and
 fast-forwards a clone older than krakenrf/librtlsdr 578b43d (or stops with
 instructions; `RTLSDR_FIX_MARK` = `rtlsdr_finish_tune`, every platform -
-CMakeLists.txt checks the same); do NOT install `librtlsdr-dev` (distro
+CMakeLists.txt checks the same), and brings one that lacks the newest fork
+feature heimdall uses (`RTLSDR_FEATURE_MARK`) up to the fork's latest,
+softly (`../scripts/librtlsdr-update.sh`; docs/dev/librtlsdr-fork.md,
+*Keeping the clone current*); do NOT install `librtlsdr-dev` (distro
 rtl-sdr packages may stay installed).
 The fork's retune changes in 578b43d, on top of 00606c0 (skip-unchanged
 register writes, one N / SDM write, the I2C repeater left on,

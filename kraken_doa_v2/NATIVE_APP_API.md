@@ -179,6 +179,7 @@ are decimal; booleans are `1`/`0` unless noted.
 | Command | Meaning |
 |---|---|
 | `DOA:<0\|1>` | Enable/disable MUSIC DoA. |
+| `DOA_DEBUG:<0\|1>` | Debug: DoA (type 3, the bearing spectrum, DOA_value.html) keeps running while heimdall's noise source is on - for testing. One flag for every client, echoed as a `sync_cmd` (also on connect); never saved, off at every start. The DoA log, web mapper and the other bearing stores keep their hold. |
 | `TOPOLOGY:<UCA\|ULA\|CUSTOM>` | Array topology. |
 | `RADIUS:<mm>` | UCA radius. |
 | `SPACING:<mm>` | ULA element spacing. |
@@ -204,7 +205,7 @@ are decimal; booleans are `1`/`0` unless noted.
 | Command | Meaning |
 |---|---|
 | `DEC_SQUELCH_ENABLE:<id>:<0\|1>` / `DEC_SQUELCH_LEVEL:<id>:<v>` | Per-decimator squelch enable / FFT-peak threshold (dB). |
-| `DEC_SQUELCH_METHOD:<id>:<FFT\|EIGEN\|EIGEN_AUTO>` | Per-decimator squelch method: FFT peak, eigenvalue ratio with manual threshold, or auto eigenvalue (self-learned threshold = idle-λ floor × 2.5, min 1.3; floor learning is FFT-gated — frozen while an in-band FFT peak ≥ 7 dB above the normalized noise floor is visible (DC bins excluded, and only when valid FFT data exists) — so landing on a continuous transmission keeps the threshold unlearned (0 = open) until the first quiet moment, while elevated coherent noise floors with no FFT peak are learned and squelched; relearns whenever the VFO frequency moves). The λ ratio comes from that decimator's MUSIC covariance. While the squelch is CLOSED the published DoA output freezes at the last open frame for every method, including with beamforming active (FFT skips MUSIC; the eigen modes keep computing the ratio but suppress the pseudospectrum/peak/stamp update, with ~1 dB hysteresis so a ratio hovering at the threshold can't flutter the display; under beamforming MUSIC keeps computing and steering holds the last open bearing). The DoA output is also hard-frozen — all methods, squelch on or off — while heimdall is calibrating (noise source active + settle hold). |
+| `DEC_SQUELCH_METHOD:<id>:<FFT\|EIGEN\|EIGEN_AUTO>` | Per-decimator squelch method: FFT peak, eigenvalue ratio with manual threshold, or auto eigenvalue (self-learned threshold = idle-λ floor × 2.5, min 1.3; floor learning is FFT-gated — frozen while an in-band FFT peak ≥ 7 dB above the normalized noise floor is visible (DC bins excluded, and only when valid FFT data exists) — so landing on a continuous transmission keeps the threshold unlearned (0 = open) until the first quiet moment, while elevated coherent noise floors with no FFT peak are learned and squelched; relearns whenever the VFO frequency moves). The λ ratio comes from that decimator's MUSIC covariance. While the squelch is CLOSED the published DoA output freezes at the last open frame for every method, including with beamforming active (FFT skips MUSIC; the eigen modes keep computing the ratio but suppress the pseudospectrum/peak/stamp update, with ~1 dB hysteresis so a ratio hovering at the threshold can't flutter the display; under beamforming MUSIC keeps computing and steering holds the last open bearing). The DoA output is also hard-frozen — all methods, squelch on or off — while heimdall is calibrating (noise source active + settle hold), unless `DOA_DEBUG:1`. |
 | `DEC_SQUELCH_EIGEN:<id>:<v>` | Per-decimator eigenvalue-ratio threshold (linear, clamped `1..1e6` — strong signals reach ratios of 1e4–1e5). |
 
 ### FFT display
@@ -422,3 +423,21 @@ printf 'AUTH:%s\nSUBSCRIBE:FFT,DOA\nDOA:1\n' "$TOKEN" \
 
 (`--insecure` skips the certificate check for testing — a real app pins the
 server key or the receiver's CA, section 1.)
+
+---
+
+## 8. Trunk following
+
+Commands `TRUNK_FOLLOW:0|1`, `TRUNK_MAX_VFOS:n`, `TRUNK_ENCRYPTED:0|1`,
+`TRUNK_UNIT:0|1`, `TRUNK_AUDIO:0|1`, `TRUNK_HANG:s`, `TRUNK_ALL_SITES:0|1`,
+`TRUNK_RETUNE:0|1`, `TRUNK_RETUNE_CAL:0|1`, `TRUNK_RETUNE_MAX:s`, `TRUNK_RETURN`,
+`TRUNK_TUNERS:<list>`, `TRUNK_SEARCH:{..}`, `TRUNK_SEARCH_STOP`, `GET_TRUNK_CC`
+(-> `{"trunk_cc":{...}}`), `TRUNK_CC_NAME:` / `_DEL:` / `_SET:` / `_FOLLOW:{..}`,
+`TRUNK_CC_CLEAR`,
+`TRUNK_END:id`, `TRUNK_HOLD:{..}`, the system edits `TRUNK_SYS_SET:` /
+`TRUNK_TG_SET:` / `TRUNK_CH_SET:` / `TRUNK_RULE_SET:` (+ `_DEL`), `GET_TRUNK`,
+`GET_TRUNK_SYS:<id>`; replies `{"trunk":{...}}` (status), `{"trunk_sys":{...}}`
+(a system's lists), `{"trunk_error":{"cmd","error"}}`. A voice VFO carries
+`"trunk":{"role":"voice",..}` in `decimator_info` (a control VFO
+`"role":"control"`); its live state is in the status' `vfos`. Exact syntax
+and every field: `docs/dev/trunk-following.md`.

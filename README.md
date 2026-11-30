@@ -153,6 +153,21 @@ permission, without the boot service (e.g. a desktop PC started with
 password once; `--power-only --uninstall` takes it away again), then
 restart the software. `KRAKEN_NO_POWER=1 ./run.sh` hides the buttons.
 
+**Update from the web page.** Setup Settings (the ⚙ at the top right of
+the DOA page) → **Update** shows the version running. **Check for
+updates** asks GitHub (the branch your clone follows, normally
+`origin/main`) what is new and lists the new commits; **Update** downloads
+them into the receiver's folder - the same as a `git pull` in a terminal,
+but only ever a fast-forward: files you changed on the receiver are kept,
+and if the update would overwrite one, or your clone has commits of its
+own, the page says so and changes nothing (update in a terminal then). The
+new version is built (the automatic build above, with its progress page)
+the next time the software starts: right away with **Restart and build**,
+or at the next boot with the boot service. Not in Docker (on the host: `git
+pull`, `docker compose build`, `docker compose up -d`); on Windows, build
+with `build_windows.bat` after updating. `KRAKEN_NO_UPDATE=1 ./run.sh`
+hides it.
+
 **Antenna bias tees from the web page.** The **Bias tee** button in the DOA
 page's top bar, right of Mode, opens a switch per antenna (and All): DC on
 that antenna port for an active antenna or an LNA - only for antennas that
@@ -335,15 +350,21 @@ transmitter - which at full gain fills with false signals and squashes the
 weaker ones, even when the transmitter is just outside it - is turned down.
 Removing the last border makes the remaining gain the Gain of every step
 again. The Sweep box says what the sweep's gain is ("3 regions, 16.6 - 49.6
-dB"), and the pointer shows the gain of the step under it. A signal keeps its
-height across regions of different gain; a region turned down shows a higher
-noise floor - the sensitivity given up there. The regions are kept by
+dB"), and the pointer shows the gain of the step under it. The Sweep box's
+**Levels** chooses how regions of different gain are drawn: *Over noise* (the
+default) puts every region's noise at 0 dB, as the live spectrum does, so a
+signal's height is how far it stands over the noise of its own region; *One
+scale* draws every region on the scale of the highest gain, so a signal keeps
+its height across regions and a region turned down shows a higher noise floor -
+the sensitivity given up there. The regions are kept by
 frequency when the range changes, and are the same for every browser on the
 receiver. Nothing is demodulated in this mode; the VFOs and their settings are
 kept and come back with the other modes. Going back to Coherent after a sweep
 recalibrates the array's phases, which takes a second or two (about half a
 minute with an older librtlsdr, whose retunes shifted the tuners' samples
-against each other).
+against each other; `./run.sh` brings an older `librtlsdr` clone up to the
+fork's latest when it can, and says so when it can't - offline, say -, as
+does `./install.sh`).
 
 **Ordinary RTL-SDR dongles.** Without a KrakenSDR or KerberosSDR, the suite
 also runs on one or more ordinary RTL-SDR dongles (any serial numbers): just
@@ -442,6 +463,79 @@ Things to know:
   computed from those frames alone.
 - **On the map.** Tick **Plot on map** in a decoder's tab to show the
   positions it decodes.
+
+### Trunk following
+
+A trunked radio system hands out a traffic channel for each call on its
+control channel. Put a VFO on the control channel with its decoder, and the
+sidebar's **Trunk Following** box shows the system; switch **Follow calls**
+on and the receiver puts a voice VFO with the right decoder on each granted
+channel for as long as the call lasts - heard, decoded, logged and with a
+bearing like any other VFO. The box lists the calls in progress and the
+recent ones (who talks to whom, the channel, how each ended or why it was
+not followed); a call's menu stops following it, holds on its talkgroup,
+names the talkgroup or makes it Priority / Skip. **Edit** on a system holds
+its name, the talkgroup list and the channel table. Voice VFOs are marked
+as the receiver's on their cards and on the spectrum and are never saved.
+Optionally the receiver also follows calls outside its 2.4 MHz: in coherent
+mode it retunes there for the call, calibrates and comes back afterwards
+(your other VFOs move with it meanwhile); in independent mode it retunes the
+tuners you give it as voice tuners.
+
+Don't know the control channel? **Search bands…** under *Control channels*
+in the box sweeps the bands you tick (or ranges you type) and tries every
+trunking decoder on each steady carrier; the receiver is away from your
+frequency while it runs and comes back at the end (or on **Stop**). What it
+finds - and every control channel you tune yourself - lands in a list kept
+on the receiver (`trunk_control_channels.json`, saved by itself; Export /
+Import in its **…** menu), and **one click on an entry follows it**: D0
+becomes the control VFO with the right decoder on it (whatever D0 did is
+replaced; it is set to the Digital demod, so you hear decoded voice only, not
+the control channel's data; the receiver retunes when it is outside the
+band) and following switches on. **Follow it too** adds a further control
+VFO for a second channel in the band.
+
+What each protocol needs:
+
+| Protocol | Tune a VFO to | Channel frequencies |
+|---|---|---|
+| P25 Phase 1 / 2 | a control channel | announced by the system: nothing to enter |
+| TETRA | the site's main carrier | announced by the system: nothing to enter |
+| DMR Tier III | a control channel (TSCC) | usually sent as numbers only: enter them (one rule like "base + (n - 1) x 12.5 kHz" often covers all). Two networks that send the same network code look like one system: set the DMR decoder's **Network tag** option on one network's control VFOs to keep them apart |
+| NXDN (Type-C) | a control channel | always numbers only: enter them |
+| MPT1327 | a control channel | numbers only (Band III with the decoder's `plan=mpt1343` option): enter them; the calls are analogue FM |
+
+- **Missing frequencies.** When grants name channels the receiver has no
+  frequency for, the box says which ones; **Enter** opens the channel table
+  with those channels on top and a rule form that shows what each would get.
+  Channels the system announces, and ones the receiver sees a call on twice,
+  fill in by themselves. A system's table can also be entered before it is
+  heard: the box's ⚙ → **System ahead**, with the system's key as its
+  decoder reports it.
+- **Calls outside the band.** By default calls are followed inside the
+  band the receiver takes in now. Calls outside it are counted, and
+  **Centre** retunes to the frequency that holds the control channels and
+  most of the system's channels (it asks first). Two options follow them
+  anyway, in the box's settings (⚙):
+  - **Outside the span** (Coherent mode): the receiver goes to the call's
+    channel, calibrates there, follows the call and comes back, calibrating
+    again. While it is away the box and the top bar say so (which call,
+    since when, when it comes back; **Return now**), all your VFOs move with
+    it, and the control channel is not heard unless it fits the new band -
+    grants made meanwhile are missed. Each calibration blanks reception for
+    about half a second; with **Calibrate there** off the call is heard whole but
+    has no bearing. **Longest away** stops an excursion that runs too long.
+  - **Voice tuners** (Independent mode): tick the tuners trunk following may
+    retune for calls outside every tuner's band; the tuner with the control
+    channel stays on it. Up to four calls at once on five tuners; with two
+    generic RTL-SDRs, one control tuner and one voice tuner. A voice tuner is
+    trunk following's while it uses it: your VFOs on it move with it, and it
+    goes back to its own frequency and gain when following stops. With a
+    single tuner there is no way to follow calls outside its band.
+- **Encrypted calls** are followed and shown (who, where, the bearing) but
+  stay muted; nothing is ever decrypted.
+- Following pauses while a scanner runs. DMR Capacity Plus and Connect Plus
+  calls are not followed.
 
 ### Direction finding
 

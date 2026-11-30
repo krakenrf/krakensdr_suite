@@ -203,6 +203,16 @@ the hops into the sweep spectrum, the page shows it.
   is kept, saved and broadcast. Kept by frequency whatever the range,
   tuners, dwell or resolution do; one table per receiver. Not refused
   outside sweep mode: it takes effect on entry.
+- `SWEEP_LEVELS:noise|signal` (2026-11-25, round 13) - how a gain table's
+  regions are drawn: `noise` (the default) every gain's noise at the 0 dB
+  line, `signal` every step on the highest gain's scale (the messages'
+  *Levels* below). Case is ignored; anything else is refused
+  (CommandRejected: not saved, nothing sent). Saved (`sweep_levels`,
+  replayed after `SWEEP_GAINS`; a settings file without the key: `noise`),
+  answered by the `sweep` message to every page; nothing goes to heimdall.
+  A change redraws the stored sweep at once (also paused; nothing is
+  measured again). Not refused outside sweep mode or during a playback
+  (sandboxed there like the other sweep settings).
 - `SWEEP_AUTO_GAIN:` (rounds 9 - 10, removed 2026-11-24): accepted and
   ignored for an older page (no reply, not saved, nothing to heimdall); an
   old saved `sweep_auto_gain` is dropped from `doa_settings.json` at the
@@ -252,6 +262,10 @@ the hops into the sweep spectrum, the page shows it.
   `auto_gain*` fields and their `{"sweep_gain":{..}}` map message are gone
   (an older page ignores their absence: its Auto gain switch stays
   disabled); the table serves the page's readout of a step's gain.
+- Added 2026-11-25 (round 13), always sent: `"levels":"noise"|"signal"`
+  (`SWEEP_LEVELS`). Its presence tells a page the receiver has the setting
+  (an older receiver: no field - the page offers no control); an older page
+  ignores it.
 - `{"operating_mode":{"mode":"sweep",...}}` as for the other modes.
 - Binary type 10, the sweep spectrum for one page's view (little-endian,
   64-byte header), sent to every socket that sent a `SWEEP_VIEW`, at most
@@ -390,6 +404,15 @@ the hops into the sweep spectrum, the page shows it.
   the curve's dependence on frequency (2 - 3 dB, the FM band's top end
   more), the spread between units (not measured); the header and the table
   stay the list's values (the gain set).
+  That is how a gain table's regions are drawn with `SWEEP_LEVELS:signal`
+  (rounds 11 - 12). With `SWEEP_LEVELS:noise` (round 13, the default) every
+  gain's noise stands at the 0 dB line instead, as the live modes draw it:
+  a hop's reference is the noise of ITS gain (its gain group's own quiet
+  twentieth, *Levels over the noise* under the receiver), so a signal's
+  height is its distance over the noise of the gain its step was taken with
+  - lower than with `signal` in a region turned down from a clean band (by
+  the region's floor rise there), and a step at a border. With one gain
+  everywhere the two are the same picture.
 
 ## heimdall
 
@@ -409,7 +432,11 @@ every packet to `sweep::on_packet` and `continue`s before the uint8 -> complex
 conversion: nothing reaches `raw_data_buffer`, so no VFO decimation, audio,
 decoder input, squelch or regular FFT runs; the 50 ms tick sends type 10
 frames only (no type 0 / 6 / 7 / 4 / 9) and the audio timer sends nothing. The
-VFOs and their settings stay as they are, idle. Leaving the mode bumps
+VFOs and their settings stay as they are, idle. Trunk following stands down
+as for a scanner (*trunk-following*, "Sweep mode"; 2026-11-25): paused
+"sweep mode", its calls freed and voice VFOs removed, an excursion / a
+control-channel search / voice tuners home first, its search and click to
+follow refused; it resumes on leaving. Leaving the mode bumps
 `fft_reset_generation` (the averaged spectra held the bands from before).
 Also silent in sweep mode: the per-retune lines (`[RETUNING]`, "Server
 frequency change detected", "[DoA] Reference frequency changed"), the FM
@@ -423,7 +450,12 @@ back to coherent).
   and at most once a second between) write one line to stderr: `seamdbg
   <epoch ms> done <sweeps>`, then per seam `| a|b <src> <step> (now <raw>)`
   with the hops taken on each side (`a ...` / `b ...`, each `h:floor@gain`,
-  `*` = at the reference gain), and `|| base <dB> off <per rank>`. `<src>`:
+  `*` = at the reference gain), and `|| base <dB> now <dB> all <dB> all20
+  <dB> kept <n> ref <dB> grp <gain>=<dB>/<hops> ... off <per rank>` (since
+  round 12: now's base, the 5th percentile over every hop - the rule
+  without groups -, the 20th percentile over every hop - rounds 3 - 11's
+  base -, the base history's kept sweeps, the reference gain and each gain
+  group's 5th percentile and size; AGC `-1`, unknown `nan`). `<src>`:
   C = the median of the kept reference steps with now's, M = the kept ones
   alone (now's past the 6 dB cap, or a side without a hop at the
   reference), S = the hops at a gain both sides have (a seam not yet seen
@@ -523,8 +555,11 @@ refused; out-of-range numbers are clamped:
 - `SWEEP_DWELL:` - 5 .. 1000 ms. `SWEEP_RUN:` - 1 / 0 / true / false, else
   refused (junk paused the sweep: review finding 6); not saved; `set_sweep
   {"run":..}` alone.
+- `SWEEP_LEVELS:` - `noise` / `signal` (any case), else refused; saved;
+  `sweep::set_levels` (*Levels over the noise* below).
 - Settings schema (replay order): `SWEEP_RANGE` `SWEEP_TUNERS` `SWEEP_RES`
-  `SWEEP_DWELL` (and since round 11 `SWEEP_GAINS`, default `|`) right
+  `SWEEP_DWELL` (and since round 11 `SWEEP_GAINS`, default `|`, since
+  round 13 `SWEEP_LEVELS`, default `noise`) right
   before `OPERATING_MODE:` (defaults 87.5-108 MHz, all, auto, 20 ms). During the replay the setters send nothing; the replayed
   `OPERATING_MODE:sweep` sends the plan. `set_sweep` goes to heimdall only
   when what it holds changed (`take_plan_changed`: centres, tuners, dwell -
@@ -563,9 +598,125 @@ refused; out-of-range numbers are clamped:
   the gain both sides have most (`S`), else 0 - no longer all of its hops
   (that folded a lower region's lost sensitivity into the next block, and
   its signals' heights with it). The histories (`Store::gain_changed`)
-  restart when `g_ref` changes, not when a region below it does. The data
+  restart when `g_ref` changes (compared at 0.1 dB since round 12), not
+  when a region below it does; the base's own history also restarts at
+  any change of the table (*The base by gain group*, next). The data
   receiver no longer takes the header's channel 0 gain for the common gain
   while a table is in force (`regions_active`).
+- **The base by gain group** (round 12, 2026-11-25; `evaluate`): the hops
+  are grouped by the gain their stored floor was measured at
+  (`S.hop_gain`, 0.1 dB - the seams' `gkey`; an unknown gain and the
+  tuner's AGC are groups of their own); each group's 5th percentile
+  (`REF_QUANTILE`) of its floors (less the tuners' offsets) is taken, and
+  now's base is the LOWEST of them (then the median with the last 4
+  completed sweeps', as before). A turned-down hop's floor is raised by its
+  level shift (real(`g_ref`) - real(its gain): its signals keep their
+  height, the sensitivity given up shows as a higher floor), so one
+  quantile over every hop stood inside the highest-gain hops' own spread,
+  or on a raised floor, once most of the range was turned down (round 12
+  below). The 5th percentile, not the 20th: the anchor has to find the
+  plateau - the receiver's own noise at that gain, the lowest floors the
+  group has, with band noise 10 - 20 dB over it - and on the KrakenSDR the
+  user's 49.6 dB group (87.5 - 412.6 MHz) has only ~12 % of its hops there
+  (the FM band, the airband): its 20th percentile stood on the hump, 10.3
+  dB over the no-table base, its 5th 1.1 dB under it. What holds: one gain
+  everywhere (no table, or a table of equal gains) is one group - the 5th
+  percentile over every hop, which puts the whole picture higher than
+  rounds 3 - 11's 20th by (p20 - p05) of the hop floors (1.4 - 1.9 dB on
+  the KrakenSDR at 87.5 - 1008 MHz, less where the plateau is wide): the
+  plateau's noise stands at ~+2 dB (`NOISE_SHOWN_DB`) instead of ~0.5 dB
+  with half of it under the line, and the same estimator with and without
+  a table keeps the picture still when a table is set; with a table no
+  group's 5th-percentile floor is under the base - the lowest group's
+  quiet twentieth at +2 dB, as a sweep of its hops alone would put it, the
+  others above by what they are higher; a point added with the same gain
+  on both sides leaves the base's number as it was (grouping is by gain,
+  not by region; its history restarts, as at any table edit); a
+  group of fewer than 20 hops is its lowest hop (a narrow region at the
+  highest gain in a quiet band isn't drawn under the line either). The seams' steps, the tuners'
+  offsets, the per-hop `delta`, the rewrite of stored hops and the
+  dead-dongle rule are untouched. A hop's stored floor keeps the gain it
+  was measured at until its next visit, so during the sweep a table change
+  falls in it counts in its old gain's group - its floor and its key
+  match. Restarts: the base's history (`base_hist`) restarts at any
+  change of the table in force - set, cleared, a gain, a point added,
+  moved or removed (`g_table_sig`, a hash of its points and gains made by
+  `update_ref`; 0 = no table). Without that the median held the old base
+  for two more sweeps and then jumped: after a table set or cleared (the
+  regions that had been turned down under the line for those sweeps), and,
+  with the 5th percentile, after a border moved onto the plateau (a
+  top-gain region on the 150 - 412 MHz hump widened onto the FM band and
+  the airband moves the base ~10 dB: 13 - 15 % of its hops under the line
+  for two sweeps). With it the base follows now's value
+  through the sweep the change falls in (the groups' members move hop by
+  hop, so it moves gradually) and the median is back after two completed
+  sweeps; the cost is that an odd visit is not filtered in those two
+  sweeps. The seams' histories still restart only on a new `g_ref`.
+  The cost of a small group: one odd visit of its hop (a short visit, a
+  clipped hop whose floor reads far low) is now's base for that
+  evaluation; the median takes it out unless it repeats in most of the
+  last 5 values, and an odd floor that stays moves the whole picture by
+  its error after 2 - 3 sweeps. The debug log (`KRAKEN_SWEEP_SEAM_DEBUG`)
+  shows each group. This is how `SWEEP_LEVELS:signal` draws; the default is
+  the next rule.
+- **Levels over the noise** (round 13, 2026-11-25; `SWEEP_LEVELS`,
+  `sweep::set_levels`, `evaluate`, `levels_bound`, `store`): `noise` (the
+  default) draws every gain's noise at the 0 dB line, `signal` is *The base
+  by gain group* above.
+  - The rule: a hop is stored against ITS gain group's reference - the
+    group's `REF_QUANTILE` of its RAW floors (the stored floor less the
+    hop's level shift and its tuner's offset), the median of now's with that
+    group's last `SEAM_HIST` completed sweeps' (`ghist`) - plus the hop's
+    level shift, its tuner's offset and its `delta`. The level shift
+    cancels: a hop's stored floor and its bins both carry it (`S.corr`:
+    real(`g_ref`) - real(its gain), as the hop code took it when the hop was
+    stored), so a bin reads raw - raw reference - offset - delta; the
+    group's quiet twentieth stands at `NOISE_SHOWN_DB`. Taken over the raw
+    floors, a group whose hops were stored under two different `g_ref` (a
+    table edit that moved the highest gain, in the sweep it falls in) does
+    not mix the two. One gain everywhere: one group, no shift - the same
+    references as `signal`.
+  - The bound (`levels_bound`; `LEVELS_BOUND`, a constant a test build
+    turns off): two upper bounds on a gain's raw noise from the other
+    groups' references - (a) lowering the gain never raises the raw noise
+    (every noise source in the chain is amplified by at most the gain): a
+    group's reference is at most every higher-gain group's; (b) raising it
+    raises the raw noise by at most the gain step (k G N_in + N_conv <= k (G
+    N_in + N_conv) for k >= 1): at most a lower-gain group's + real(g) -
+    real(that gain) (heimdall's curve as the hop code takes it, else the
+    list's values; a step where the curve does not rise counts 0). Both only
+    lower a reference, so a group's noise can stand over the line, never
+    under it. Why (a): a region made for one wide signal (an LTE / DVB-T /
+    DAB block over every step of it, no quiet step) has that signal as its
+    quantile and would be drawn on the line; with (a) it stands at least as
+    high over the line as its raw level stands over the higher gain's raw
+    floor - a signal whose raw level at the lower gain is under that floor
+    still goes to the line (round 13's numbers). The highest gain has only
+    (b), which is `signal`'s rule (the lowest group's reference less the
+    level shift) compared in raw dB: its region is drawn as with `signal`,
+    also when IT has no quiet step - its own wide signal on the line then,
+    in both settings, as with no table. The tuner's AGC and an unknown gain
+    take no part.
+  - Histories: per gain group, restarted with the base's (any table edit, a
+    new reference gain, a new grid or tuners) and kept in both settings:
+    both settings' references are made at every evaluation.
+  - A change of the setting: `set_levels` (under `g_mu`) runs `evaluate`
+    with `flipped`: every stored hop moves by the difference of the two
+    settings' references and keeps its rounding (|applied - reference| <=
+    `REWRITE_DB`, as it was), so two changes give back the picture they
+    began with, bin for bin, and with one gain nothing moves. Nothing is
+    measured again; a paused sweep is redrawn too: every page with a view
+    gets a type 10 frame on the next tick (`data_version`), a page with Full
+    resolution a snapshot set (`levels_gen` -> `full_snapshot`).
+  - A new hop (`store`): its group's reference from the last evaluation; a
+    group seen for the first time (a grid's first hop, a new gain after a
+    table edit) takes the hop's own raw floor, bounded by the groups there
+    are - as `evaluate` takes a group of one hop - until the next
+    evaluation (`EVAL_MS`).
+  - The debug log adds `lv noise|signal nref <gain>=<now>/<median>/<bounded>,...`
+    (raw dB less the offsets) before `grp`.
+  - Untouched: the seams' steps, the tuners' offsets, the per-hop `delta`,
+    the dead-dongle rule, `signal`'s base, the frames' scale.
 - Round 10 (2026-11-24; history - Auto gain was removed in round 11): heimdall's Auto gain seeks each hop's highest
   gain at which the chain is still linear (the first design - the lowest
   floor referred to the input - was dropped after the first hardware scan:
@@ -681,7 +832,7 @@ refused; out-of-range numbers are clamped:
   is the median of the ceiling steps of the last 4 completed sweeps and of
   the evaluation's own (`SEAM_HIST`); a step past the 6 dB cap is no
   evidence (the median of the kept ones is used), no longer 0. The base
-  (the reference's 20th percentile) likewise: the median of the last 4
+  (the reference's low quantile) likewise: the median of the last 4
   completed sweeps' and now's (a round whose visits all came out short
   moved it for an evaluation). A change of the common gain (the Gain
   slider; with Auto heimdall's ceiling) or Auto switched on or off moves
@@ -1026,8 +1177,9 @@ refused; out-of-range numbers are clamped:
   A cap at the 10th percentile was tried and dropped (it put hops of m = 1
   and 2 ~3 dB apart). One packet (16384 samples = the largest N) always makes
   at least one frame.
-- Levels: ONE reference for the sweep - `base` = the 20th percentile of the
-  hops' floors - plus each tuner's gain step: where tuner k's block meets
+- Levels: ONE reference for the sweep - `base` = the 5th percentile of the
+  hops' floors (with a gain table: the lowest of the gain groups' 5th
+  percentiles, *The base by gain group* below; the 20th until round 12) - plus each tuner's gain step: where tuner k's block meets
   tuner k+1's, the lowest floor of the 6 hops on each side (neighbours in
   frequency, so they differ by the two dongles' gains only; a signal only
   raises a floor, so the lowest is noise as long as one hop of the six is;
@@ -1769,6 +1921,24 @@ used"):
     regions (`swpRegGainAt`: the hop's centre's region). The picture (PNG)
     has the lane between the spectrum and the waterfall; its caption's gain
     is the Gain line's.
+  - Levels (round 13, 2026-11-25; `swpLevelsRender`, `swpSetLevels`): a
+    row of the Sweep box right under the Gain line, label `Levels`, a
+    select of two choices - `Over noise` (`noise`) and `One scale`
+    (`signal`) -, the two ways explained in its title (what the user sees:
+    every region's noise at 0 dB and a signal's height over its own
+    region's noise, or every region on the highest gain's scale with a
+    turned-down region's floor higher; it matters only where regions have
+    different gains). Shown (body class `swp-levels`, with `swp-regions`)
+    whenever the receiver's `sweep` message carries `levels` and the lane
+    is offered - also with no table: the setting is saved and applies the
+    moment a border is added, so it can be chosen first, and the box does
+    not grow under the pointer when the first border goes in or shrink when
+    the last goes. An older receiver (no `levels`): no row, no error. A
+    pick sends `SWEEP_LEVELS:<v>`; the select keeps the pick until the
+    receiver's state says it or `SWP_HOLD_MS` is over (then the receiver's
+    value shows), the picture follows the receiver's frames - no optimistic
+    redraw. The Gain line's title no longer says how regions are drawn; it
+    points at Levels.
 - **Auto gain** (history: round 9, 2026-11-23 - removed in round 11, 2026-11-24; the user: "Could we auto adjust the
   gain based on the current swath, and still have the sweep update fast,
   and have the sweep stitch together well?"). heimdall learns a gain per
@@ -2165,7 +2335,10 @@ Sweeps. Box by box in sweep mode:
   Mapper, DoA Recording, Continuous Scanner, Experimental (`.coh-only`, as in
   the other non-coherent modes), Scanner (wideband scan only), IQ & Audio
   Recorder (IQ is coherent-only, audio needs VFOs), Saved Frequencies (a
-  click tunes a VFO; its scan needs one), Debug Playback (a coherent array's
+  click tunes a VFO; its scan needs one), Trunk Following (since the merge
+  with trunk following, 2026-11-25: its voice and control VFOs can't run -
+  the receiver pauses it, "sweep mode", and its top-bar banner is hidden
+  too; *trunk-following.md*, "Page"), Debug Playback (a coherent array's
   test transmissions through the VFOs and decoders). The rail's Decoders and
   Transcription buttons and the panel under the waterfall go too (nothing is
   decoded); the panel comes back as it was.
@@ -2320,7 +2493,8 @@ worker's test are in `docs/dev/librtlsdr-fork.md`, *The rule, and the fix*
 and *Review round*, and `heimdall_v2/docs/dev/operating-modes.md`, *Hop
 timing* and its review rounds):
 - librtlsdr (two commits on the fork, not upstream yet; the patches are in
-  `docs/dev/librtlsdr-patches/`): any USB control IN of 3, 7, 11 ... bytes
+  `docs/dev/librtlsdr-patches/` [since 2026-11-25 on the fork's master,
+  6da393d + 88993d3, and that folder is gone]): any USB control IN of 3, 7, 11 ... bytes
   made the RTL2832U drop 4 bytes of its stream - every retune's lock check
   read 3 tuner registers. Such reads are padded and the lock check reads 4;
   a PLL settle after big VCO jumps; registers repaired after a lock retry;
@@ -3065,7 +3239,9 @@ through a 2 MB/s proxy by the page worker, not over a real one; a 1 GB Pi 4
 at the finest grids - and holds the store's lock 8.5 ms a set on the Pi 5,
 unmeasured there). And as before: the fork's commits are local (the Dockerfile's pin and
 heimdall's minimum stay 578b43d; an older fork gives the round-1
-behaviour). The cause of the one failed return. A Raspberry Pi 4 (another
+behaviour) [pushed 2026-11-25: the fork's master is 9644d07, the
+Dockerfile pins it, and make brings an older clone up to it -
+`docs/dev/librtlsdr-fork.md`, *Keeping the clone current*]. The cause of the one failed return. A Raspberry Pi 4 (another
 USB controller and a third of the CPU: the 9 % a core that sweeping takes
 on the Pi 5 leaves room, but it is not measured - nor is the 48 - 64 MB of
 the finest grids on its 1 GB; the receiver worker's proposal, not built: a
@@ -3321,3 +3497,493 @@ empty).
   syntax checks: not on this machine), Windows / macOS, Firefox / Safari, a
   real phone; main's own job-scratch suites (`ui_bands.py`, `ui_sig.py`,
   the strict playback) - not this job's, not rerun.
+
+**Round 12 (2026-11-25): the 0 dB reference with most of the range turned
+down.** The user, on the merged main (36d976b): "With the new multigain
+controls, some parts of the spectrum can end up below the 0 dB hard noise
+floor on the FFT graph. Strangely it seems to be parts of the spectrum that
+use HIGHER gain that sit much lower on the spectrum, compared to those
+running with lower gain."
+- The live instance (the orchestrator, read only): 87.5 - 1008 MHz, 482
+  steps, 5 tuners, Resolution Auto (FFT 1024), dwell 5; one point at
+  412.625 MHz, gains 49.6 | 16.6 (170 steps at 49.6, the 312 above - 65 % -
+  at 16.6). The page's frame: the 16.6 dB region flat at p20 10.8 / median
+  11.3 dB; the 49.6 dB region p20 3.3 / median 8.5 dB with 11 % of its points
+  at 0 - under the axis.
+- The cause: ONE base, the 20th percentile of every hop's floor. A
+  turned-down hop's floor is raised by its level shift (by design: its
+  signals keep their height, the lost sensitivity shows as a higher floor),
+  so with a large share turned down the 20th percentile of all floors stood
+  inside the highest-gain hops' own spread (the live case: their 57th
+  percentile), past 80 % on a raised floor, and every highest-gain hop more
+  than 2 dB under it was drawn under the line. Round 11's tests only ever
+  turned a small share down. Not the bug: a lower-gain region showing a
+  higher floor - that is the contract.
+- The rule, first pass (091335b; *The base by gain group* above has the
+  rule as it stands): the hops grouped by the gain their stored floor was
+  measured at, each group's 20th percentile, the lowest of them; the base's history restarts when the table's set of gains
+  changes. Found on the way: the reference gain was compared bit for bit,
+  and the common gain (note_gain's `/ 10.0f`, which -ffast-math makes a
+  `x 0.1f`: 49.6 = `0x1.8ccccep+5`) and the same gain from a table
+  (`0x1.8cccccp+5`) differ in the last bit - every table set or cleared at
+  the common gain restarted the seams' histories too. Now compared at 0.1 dB.
+- Tests of the first pass (fakes only; job scratch 52196024 `floor/`: a TEST receiver on
+  2878x / 2879x, exe `kdfl12`, the unchanged build `kdfl12_base`; the python
+  fake with a band per hop for an uneven floor - the noise pool no longer
+  rebuilt on a scene change -, 5 dongles 0 / 1.5 / -1 / 2 / -0.5 dB apart,
+  tuner noise 6 counts, the converter's flat 1.5, heimdall's curve
+  published; every bin through `SWEEP_FULL`; `rx/t_bug.py`,
+  `rx/t_cases.py`):
+  - The user's settings (482 hops, a sweep 2.0 s on the fake), each hop's
+    floor 0 - 6 dB over the tuner noise at random. Unchanged build: the base
+    +2.01 dB from no table, the 55th percentile of the 49.6 dB region's own
+    floors; 23.3 % of that region's hop noise medians drawn at 0 (a sweep's
+    share, mean of 5 sweeps), its p20 0.00, median 1.69 dB; the 16.6 region
+    p20 12.71. Fixed: the base +0.03 dB, the 21st percentile; 0.1 % at 0 (no
+    table: 3 - 4 of 482 hops - noise), p20 1.88 (a level step is 0.47),
+    median 3.62; the 16.6 region p20 14.59; the carriers in both regions
+    +0.04 / -0.02 dB in the receiver's units, the offsets within 0.15 dB.
+  - I1 (400 - 700 MHz, 157 hops; quiet hops 0 - 78 at 0 - 2 dB, noisy 79 -
+    156 at 4 - 10 dB): in every evaluation (31) now's base equals the old
+    rule's value (the debug log's `now` / `all`, max difference 0.000 dB),
+    one group; against the unchanged build on the same fake and seed, no
+    table and a table of three equal gains: the hop levels' mean difference
+    -0.02 / +0.02 dB, largest 0.29 / 0.35 (the A/A noise of a 4-sweep mean
+    0.59), the base 48.30 / 48.29 and 48.27 / 48.25 dB.
+  - Shares turned down to 16.6 (the same scene; the base against no table):
+    from the top (the noisy part first) 10 / 50 / 65 / 90 / 99 % (the last:
+    one hop left at 49.6) and from the bottom (the quiet part first); three
+    gains both ways; four gains 49.6 / 38.6 / 25.4 / 12.5; 49.6 in the noisy
+    half and 43.4 in the quiet half (anchoring on the hops at the reference
+    would put the quiet half under the line); cleared. Fixed: 20 / 20 cases
+    with the lowest group's quiet fifth at 1.88 - 2.12 dB and no group's
+    under it, the carriers within 0.29 dB of no table, the offsets within
+    0.25 dB except the three gains 49.6 | 29.7 | 16.6 at 0.31 (the
+    unchanged build: 0.31 in the same case - the seams, untouched).
+    Unchanged build: 8 cases with the highest-gain region under the line -
+    90 / 99 % from the top: all 16 / the 1 hop at 0 (base +12.6 / +13.3 dB);
+    from the bottom 50 / 65 / 90 / 99 %: p20 1.29 / 0.47 / 0 / 0; three
+    gains 16.6 | 29.7 | 49.6: 0.94; four gains: 0.94.
+  - I3: points added inside both regions of [49.6 | 16.6] with the same
+    gains: now's base 47.93 +- 0.02 -> 47.94 +- 0.03 dB, the same groups (79
+    / 78 hops), no restart. I4: the 16.6 region to 25.4, then 8.7: now's
+    base 47.84 - 47.99 for 47.93 before, the 49.6 region's picture -0.003 /
+    -0.011 dB; the reference stays 49.6, the base's history restarts (a new
+    set of gains), the seams' doesn't; the top gain 49.6 -> 43.4: both
+    restart, as before. I5: one hop at 49.6 (the quietest), the rest at
+    16.6: its median 2.00 dB; two hops: 1.88 / 2.82. One odd visit (that
+    hop's floor 6 dB lower for about a sweep): now's base 5.8 dB down for
+    one evaluation, the base 53.38 - 53.46 (unmoved); lower for good: the
+    base follows after two evaluations (two completed sweeps).
+  - Settling (a noisy 35 % at 49.6, the rest turned down - the base moves
+    ~3.8 dB): set, the region's gain changed, cleared, set again, the border
+    moved 10 hops; the sweeps after the change through which the
+    highest-gain region's p20 is off its final by more than 0.5 dB: 1 / 0 /
+    0 / 1 / 2 (the border: a 0.7 dB move, the median). Without the restart
+    on a new set (measured: a variant of this build): 3 / 0 / 2 / 3, and
+    after the clear the regions that had been turned down stood at p20 0.00
+    for 2 sweeps. The unchanged build settled on the wrong picture (18 of 53
+    hops under the line).
+  - A second page gets the same full set of the same sweep, byte for byte.
+  - Rounds 3 - 11's suites on this build: `t_rx` 32 / 32, `t_sweep` 206 /
+    207 (the DC-hole check at 16384, the median of 33 one-frame bins near
+    the hop centres -1.88 dB for a 1.5 limit; its section rerun twice 122 /
+    122, and 122 / 122 on the unchanged build), `t_full` 30 / 31 (a set of
+    the grid before arrived in the 16384 window - 1 part; the section rerun
+    twice 7 / 7), `t_overview` 23 / 23, `t_res` 174 / 181 (the same 7 as
+    before). The build: the same 3 `-Wsign-compare` warnings as before;
+    `sweep.cpp` also through clang++ `-fsyntax-only` without a new warning.
+- Not tested: the KrakenSDR (the orchestrator's), a Pi, MinGW and zig (not
+  on this machine), Windows / macOS; a real band's floor over hundreds of
+  hops (the fake's is a random 0 - 6 dB per hop, flat inside a hop); a
+  clipped hop's far-low floor in a small lowest group (inferred from the
+  median: an odd visit is filtered, an odd floor that stays moves the
+  picture).
+- Second pass: the 5th percentile. The first pass on the KrakenSDR (the
+  orchestrator; the user's sweep, 482 hops; the share of the 49.6 dB
+  region's frame points at 0):
+
+  | case (points; gains) | main | 20 % per group (091335b) |
+  |---|---|---|
+  | no table | 0 | 0 (frame p05 / p20 / median 3.3 / 8.5 / 18.8 dB: I1 held) |
+  | user: 412.625 MHz; 49.6, 16.6 | 11.7 % | 7.1 % |
+  | 180 MHz; 49.6, 16.6 (90 % down) | 64.7 % | 0 |
+  | 300, 600 MHz; 49.6, 29.7, 16.6 | 15.1 % | 0 |
+  | 412.625 MHz; 16.6, 49.6 | 0.1 % | 0 |
+
+  The user's own case only improved: zoomed in (2.3 kHz a point) the FM
+  band and the airband still wholly under the axis (97 - 100 % of the
+  points at 0), 294.6 MHz at 2.4 dB for 12.2 with no table. Why (every
+  hop's floor less its tuner's offset, dumped at a completed sweep): with
+  no table the floors' low end is a plateau - the receiver's own noise at
+  49.6 dB, 88 - 130 and 800 - 1008 MHz within ~1.5 dB (min 26.48, p05
+  27.63, p20 29.42 = the base, p50 39.88); everything else rides 10 - 20 dB
+  over it on band noise. The plateau held ~18 % of the hops, so the 20th
+  percentile sat on its upper edge. With the user's table the 170 hops left
+  at 49.6 (87.5 - 412.6 MHz) have only ~12 % on it (the FM band, the
+  airband): p05 28.38, p20 39.72 - the group's 20th percentile on the hump,
+  10.3 dB over the no-table base (the same hops' floors moved by a median
+  +0.09 dB: nothing else changed). With 90 % turned down (48 hops, 87.5 -
+  180 MHz) the plateau is 20 % of the group, which is why that case came
+  out right. A hop's floor two sweeps apart: median 0.19 dB, p90 0.6 dB;
+  keyed signals move a few by 10 - 19 dB, upward only. The anchor has to
+  find the plateau, so `REF_QUANTILE` became 0.05 (the orchestrator's
+  decision), per group, the lowest group's wins. The price: with one gain
+  everywhere the base is the 5th percentile over every hop, so the no-table
+  picture stands higher than rounds 3 - 11's by (p20 - p05) of its hop
+  floors; the plateau's noise is then at ~+2 dB instead of ~0.5 dB with
+  half of it under the axis. A group of fewer than 20 hops anchors on its
+  lowest hop.
+- The orchestrator's hardware run of exactly this (091335b with 0.05;
+  `pi/floor_pi_c1.out`): the user's case 0 % of the 49.6 dB region's frame
+  points at 0; zoomed, 89.0 / 125.9 / 294.6 MHz read a median of 2.8 / 2.4
+  / 13.6 dB against 2.4 / 2.4 / 14.1 dB with no table (5 % of the points at
+  0 in both) - the region is drawn as without the table; the 16.6 dB
+  region flat at 27.3 - 28.7 dB. The 90 %, three-gain, reversed and
+  "highest gain in the noisiest band" cases: no point at 0 in any region,
+  the zoomed places within 0.4 dB of no table. No table against main: the
+  frame's p05 / p20 / median 3.3 / 8.5 / 19.3 -> 4.7 / 10.4 / 20.7 dB (+1.4
+  .. +1.9 dB, the designed move), the plateau's zoomed median 0 - 0.5 ->
+  2.4 dB, its points at 0 44 - 52 % -> 5 %.
+- Tests of the second pass (fakes only, job scratch `floor/`; the builds:
+  main's, 091335b's and this one, on the same fake):
+  - The fake in the hardware's shape (`rx/t_real.py`): each hop's floor
+    from the orchestrator's no-table dump, floor - 27.4 dB as its rise over
+    the plateau (0 - 24 dB; tuner noise 2 counts, the converter's 0.5 - the
+    rise needs headroom under the uint8 clip), the user's range and grid
+    hop for hop, no dongle offsets (the dump has the tuners' offsets taken
+    off). Phases in a row: none, user, cleared, 90 % (hops 0 - 47 at 49.6),
+    three gains (300 / 600 MHz), reversed, 99 % (hop 0 alone at 49.6),
+    cleared. The 49.6 dB hops with their noise median at 0 (every bin,
+    `SWEEP_FULL`, mean over 5 sweeps) / the FM and airband hops' median /
+    294.6 MHz / the base against no table:
+
+    | case | main | 091335b | 0.05 |
+    |---|---|---|---|
+    | none | 2.9 % / 1.04, 2.31 / 11.29 | 3.7 % / 1.04, 2.07 / 11.39 | 0 / 2.82, 3.76 / 13.08 |
+    | user | 43.4 % / 0, 0 / 0 / +15.23 | 18.2 % / 0, 0 / 1.51 / +9.79 | 0.2 % / 2.35, 3.29 / 12.71 / +0.40 |
+    | 90 % | 100 % / 0, 0 / - / +17.61 | 0 / 1.88, 3.29 / - / -1.01 | 0 / 2.82, 3.48 / - / +0.00 |
+    | three | 30.1 % / 0, 0 / 0 / +11.39 | 18.9 % / 0, 0 / 8.28 / +3.10 | 0 / 2.64, 3.76 / 12.80 / +0.09 |
+    | reversed | 23.8 % / - / - / +1.62 | 0 / - / - / -0.83 | 0 / - / - / -0.07 |
+    | 99 % | 100 % (1 hop) / +17.65 | 0 / -1.51 | 0 / +0.17 |
+
+    The hops left at 49.6 against the same hops with no table (median, p05
+    .. p95): 0.05 - user -0.42 (-0.56 .. -0.19), 90 % +0.00, three -0.09,
+    reversed +0.09, 99 % -0.28, cleared +0.09 / +0.00; 091335b - user -9.84,
+    three -3.01, 90 % / reversed +0.94; main - user -15.25, three -11.34.
+    No group of the 0.05 build has points at 0 beyond 0.2 % in any case.
+    The base after the user's table, per completed sweep: 35.76, 36.07,
+    35.99, 36.03, 35.99 (the change's own sweep, then steady).
+  - No table, A/B against main on that fake: every hop up by +1.61 dB (sd
+    0.17, p05 .. p95 +1.41 .. +1.88), cleared +1.79 / +1.66; the log's 20th
+    - 5th percentile over every hop 1.66 dB - the same move everywhere,
+    nothing else changed (091335b against main: -0.06 / +0.03 / -0.01, sd
+    0.10 - 0.14). On the first pass's random-floor fake (each hop 0 - 6 dB
+    at random, 400 - 700 MHz): +0.47 dB (sd 0.09) with no table, +0.50 with
+    a table of equal gains, for a 20th - 5th of 0.45 dB; the log's `now`
+    equals `all` (the 5th percentile over every hop) in all 31 evaluations.
+  - With the dongles 0 / 1.5 / -1 / 2 / -0.5 dB apart on top of the dump
+    (a first run), the 0.05 build's user case drew the 49.6 hops 2.9 dB
+    lower than with no table: the seam at 454 MHz, where the dump's band
+    hump ends, differs by 12.6 dB at the reference - past the 6 dB cap, so
+    with no table it took 0 and blocks 2 - 4 stood ~3.9 dB off, while with
+    the table both sides are at 16.6 and the step came from there (-4.0).
+    A seam effect (untouched), present in all three builds; on the hardware
+    the dump already holds that receiver's seams.
+  - The first pass's cases on this build (`rx/t_cases.py`, checks on the
+    groups' 5th percentile): 39 / 40 - shares 10 - 99 % from either end,
+    three and four gains, the top gain in the noisy part: every group's 5th
+    percentile at or over 1.88 dB, the lowest's at 1.88 - 2.12, the base
+    within 0.5 dB of no table where the lowest group keeps the quiet hops
+    (+3.1 .. +6.4 dB where only noisy hops stay at the top gain, as
+    designed), the carriers within 0.38 dB of no table; the one failure the
+    same as before and on main (the three-gain case's offsets 0.31 dB for
+    0.3: the seams). I3 47.67 +- 0.04 -> 47.65 +- 0.04 dB, no restart; I4
+    47.54 .. 47.75 for 47.67; I5 one hop 1.88 dB, two 1.88 / 2.82; one odd
+    sweep of a one-hop group: now's base 5.9 dB down for one evaluation,
+    the base 53.38 .. 53.51 (unmoved), lower for good: followed after two
+    evaluations - the plain quantile kept (a group under 20 hops is its
+    lowest hop; the median does the filtering). Settling: the base right in
+    the first completed sweep after a table set, changed, cleared, set
+    again (the check's counts of 7 for "changed" / "cleared" are the
+    region's 5th percentile flipping one level step in one sweep, the base
+    still); a border moved 10 hops onto quiet hops moved the base 3.5 dB
+    (the lowest group gained quiet hops) and took 2 sweeps (the median; no
+    restart for a border).
+  - Rounds 3 - 11's suites on this build: `t_rx` 32 / 32, `t_sweep` 207 /
+    207, `t_full` 30 / 31 (the same set of the grid before as in the first
+    pass; `big` rerun twice 7 / 7), `t_overview` 23 / 23, `t_res` 175 / 181
+    (6 of the known 7; the scalloping height passed this time). No
+    expectation moved: their absolute check (`t_sweep`'s "noise median at
+    +2 dB", 1.0 - 3.0) runs on flat floors, where the 20th and the 5th
+    percentile differ by a level step at most (1.88 - 2.35 dB on both
+    builds); the others are relative (heights over the noise, steps,
+    frames, counts).
+- Not tested in the second pass: the KrakenSDR with this commit itself
+  (the orchestrator ran a scratch build of 091335b with 0.05 - the same
+  code but for comments and the debug line's `all20`), a Pi, MinGW / zig,
+  Windows / macOS; the dump's floor inside a hop (the fake's is flat); a
+  border moved onto quiet hops on hardware (the 3.5 dB move over 2 sweeps
+  above - whether its new hops show under the axis meanwhile was not
+  measured).
+- Third pass: the base's history restarts at ANY change of the table in
+  force (`g_table_sig`, a hash of its points and gains; it was its set of
+  gains). With the 5th percentile a border moved onto quiet hops moves the
+  base by several dB, and the median over the kept sweeps held the old
+  base for two more sweeps - the new hops under the line - and then
+  jumped; dragging points on the lane is the user's main action there.
+  Tests (fakes; `rx/t_move.py` on the hardware-shaped fake, no dongle
+  offsets; per completed sweep from the one before the edit: the base /
+  the 49.6 dB hops with their noise median at 0 / their 5th percentile):
+  - (a) points 150.6 / 412.625 MHz, 16.6 | 49.6 | 16.6 (137 hops at
+    49.6, the hump), then the first point to 100.9 MHz (163 hops, the
+    airband and part of the FM band added). 22ccf55: 47.93 / 0 / 2.35 (the
+    sweep before), 47.91 / 12.9 % / 0 (the edit's sweep), 47.90 / 15.3 % /
+    0, 37.42 / 2.5 % / 0.94, 36.67 / 0 / 1.88, then 36.55. This build: 47.82 / 0 / 2.35, 37.47 / 2.5 % /
+    1.88 (the edit's own sweep), 36.49 / 0 / 1.88, then 36.52.
+  - (b) back to 150.6 MHz: 22ccf55 36.61 / 0 / 13.18 in the edit's sweep
+    and the next (the region 11 dB too high), 47.66, then 47.91. This
+    build: 36.56 / 0 / 13.65 (the sweep before), 47.88 / 0 / 1.88 in the
+    edit's sweep, then 47.81.
+  - (c) the 10-hop border move of the earlier settling test (onto quiet
+    hops, the base 3.3 dB lower): 22ccf55 51.69 in the edit's sweep and
+    the next, then 48.77, 48.45, 48.43; this build 48.80 in the first
+    completed sweep, then 48.44 .. 48.37.
+  - I3 (a point added inside the 49.6 dB region, the same gain on both
+    sides): the base's number stays (47.89 .. 47.95 before, 47.92 ..
+    48.01 after); its history restarts (kept 0 -> 4 over 4 sweeps). The
+    jitter without the median: the base's steps between evaluations at
+    most 0.08 dB (0.06 before), none over the 0.25 dB rewrite threshold
+    (no hop rewritten); the 49.6 dB hops' medians sweep to sweep mean 0.11
+    / p95 0.47 dB against 0.09 / 0.47 before - within one level step.
+    `t_cases` I3: now's base 47.67 +- 0.02 -> 47.67 +- 0.06 dB.
+  - `t_cases` on this build: 39 / 40 - the one failure is I3's "no
+    restart" check, which this pass changes on purpose; the three-gain
+    offsets at 0.11 dB this time. Rounds 3 - 11's suites: `t_rx` 32 / 32,
+    `t_sweep` 207 / 207, `t_full` 31 / 31, `t_overview` 23 / 23, `t_res`
+    175 / 181 (6 of the known 7). Not tested in this pass: the KrakenSDR,
+    a Pi, MinGW / zig, Windows / macOS; a drag on the page itself (the
+    edits came as `SWEEP_GAINS:` commands; the lane sends the table once,
+    on release, so a drag is one edit).
+- On the KrakenSDR (the orchestrator; the dev machine's unit, the user's
+  sweep: 87.5 - 1008 MHz, Resolution Auto, dwell 5, 5 tuners, 482 hops;
+  job scratch `pi/floor_pi.py`; "at 0" = the share of a region's points
+  of the page's frame - 1523 points, each the largest of ~258 bins - that
+  are at 0; "zoomed" = a 3.6 MHz window, 2.3 kHz a point, on the quietest
+  places of the 49.6 dB part):
+  - The cases, the highest-gain region's share at 0 on main's build
+    (36d976b) -> 091335b (20 % per group) -> this build (961d415): the
+    user's (412.625 MHz; 49.6 | 16.6) 11.7 % -> 7.1 % -> 0; 90 % turned
+    down (180 MHz; 49.6 | 16.6) 64.7 % -> 0 -> 0; three gains (300, 600
+    MHz; 49.6 | 29.7 | 16.6) 15.1 % -> 0 -> 0; reversed (16.6 | 49.6)
+    0.1 % -> 0 -> 0; the highest gain only in the noisiest band (120 MHz;
+    49.6 | 43.9) 0 -> 0 -> 0. No region has a point at 0 on this build.
+  - The user's case zoomed, the median (the share at 0): main's build 0
+    dB (99 - 100 %) at 102.3, 124.7 and 295.8 MHz; 091335b 0 dB (97 -
+    100 %) in the FM band and the airband, 2.4 dB at 294.6 MHz - the
+    region ~10 dB lower than with no table; this build 1.9 / 2.4 / 14.6
+    dB (10 / 5 / 0 %) at 102.9 / 126.5 / 295.8 MHz against 2.4 / 2.8 /
+    14.6 dB (7 / 2 / 0 %) with no table: the 49.6 dB region is drawn as
+    without the table. The 16.6 dB region: flat, 27.3 (5th percentile) to
+    28.7 dB (median) - the sensitivity given up there.
+  - Every hop's floor as the receiver has it (a scratch build's dump at a
+    completed sweep): the distribution quoted in the second pass above;
+    with the user's table the group rule's base stood at 39.72 dB with 20
+    %, against 29.46 dB with no table.
+  - No table against main's build: the frame's 5th / 20th percentile /
+    median 3.3 / 8.5 / 19.3 -> 4.7 / 9.9 / 20.7 dB, the zoomed median at
+    295.8 MHz 12.7 -> 14.6 dB: +1.4 .. +1.9 dB, the designed move (the
+    plateau's noise at ~+2.4 dB with 2 - 7 % of its points at 0, where it
+    stood at 0 - 0.5 dB with 38 - 52 %).
+  - A border moved onto quiet steps (points 150 and 412.625 MHz, 16.6 |
+    49.6 | 16.6; then the first point to 100 MHz), the 49.6 dB region per
+    completed sweep after the move: 22ccf55 8.5 % and 8.7 % at 0 (its 5th
+    percentile 0 dB) for two sweeps, then 0 % and 9.9 dB; this build 0 %
+    and 9.9 / 9.9 / 9.4 dB from the first completed sweep on.
+  - Round 11's gain-by-region run again (`pi/regions_pi.py`, 24 - 1765
+    MHz, 911 hops) on this build: 32 / 32 - every hop's gain as the table
+    says, a sweep 3.939 s without and 3.941 s with the table, the regions
+    left at 49.6 dB as before a table was set (1400 MHz 8.0 -> 8.5, the FM
+    band 19.3 -> 19.3, 650 MHz 18.8 -> 19.3 dB; with no table round 11 had
+    8.0 / 17.4 / 17.9 dB there: 0 .. +1.9 dB, this range's move), the
+    416.59 MHz carrier 60.2 - 62.1 dB over its floor in its 25.4 dB region,
+    the lane's gestures (each an edit that restarts the base's history),
+    sweep -> coherent CONVERGED in 4.6 s.
+  - Not tested: a Pi, Windows / macOS, MinGW and zig, Firefox / Safari.
+
+**Round 13 (2026-11-25): levels over the noise.** The user, after round
+12's fix: "ok but why is it when I INCREASE the gain, that the noise floor
+drops? And when I decrease the gain, the noise floor rises?" - the levels
+were drawn referred to the table's highest gain (a signal keeps its height,
+a turned-down region shows the sensitivity it gave up as a higher floor).
+Offered the alternative - every region's noise at the line like the live
+modes, a signal's height its distance over the noise -, the user: "Try the
+alternative".
+- Built (the receiver's *Levels over the noise*, the page's Levels, the
+  contract's `SWEEP_LEVELS` / `"levels"`): `SWEEP_LEVELS:noise|signal`,
+  `noise` the default; `signal` is rounds 11 - 12's picture, unchanged. In
+  `noise` each gain group's raw quiet twentieth is its reference, bounded
+  by the other groups' (a lower gain never raises the raw noise; a higher
+  one raises it by at most the gain step); a change redraws the stored
+  sweep at once. The page: Levels, `Over noise` / `One scale`, under the
+  Gain line in the Sweep box.
+- Branch merged with main first (b705bd5, trunk following: no conflict;
+  main's 11 lines of this file merged automatically; the Trunk Following
+  box stays hidden in sweep mode - tested below).
+- Tests (fakes only; job scratch 52196024 `levels/`: a TEST receiver on
+  2880x / 2881x, exe `kdlv13`; `kdlv13sig` = the same with `signal` as the
+  default, for the earlier rounds' suites; `kdlv13nb` = the bound turned
+  off; the python fake heimdall; every bin through `SWEEP_FULL`):
+  - The real-shaped fake (`rx/t_lv1.py`: the KrakenSDR's per-hop floors of
+    round 12's dump, 87.5 - 1008 MHz, 482 hops, 5 tuners, heimdall's curve
+    published), with and without the dongles' offsets (0 / 1.5 / -1 / 2 /
+    -0.5 dB): no table, the user's table (412.625 MHz; 49.6 | 16.6), 90 %
+    turned down (179.3 MHz), three gains (300 / 600 MHz; 49.6 | 29.7 |
+    16.6), reversed, equal gains, no table again - 63 / 63 checks in each
+    run. In `noise` every group's quiet twentieth (the 5th percentile of
+    its steps' noise medians, a 4-sweep mean) at 1.88 - 2.12 dB (a level
+    step is 0.47), at most 0.8 % of a group's steps at 0 (the 29.7 dB
+    group; every other 0 - 0.6 %). On the SAME stored sweep (paused,
+    snapshots both ways, bin by bin): the top-gain region identical in the
+    two settings (largest difference 0.00 dB in every case), with one gain
+    (no table, equal gains) every bin identical; a carrier in a 16.6 dB
+    region lower in `noise` by exactly its step's shift (15.53 / 16.00 /
+    11.76 / 19.29 dB with offsets, 18.82 / 18.35 / 16.00 / 16.47 without -
+    the region's floor rise there, within one level step). The bound never
+    bit in these cases (each group's median reference = its bounded one in
+    the log). "The 49.6 dB region as with no table": in `noise` the same as
+    in `signal`, which is round 12's rule - without the dongles' offsets
+    within 0.03 - 0.33 dB (mean over its steps), with them 2.5 - 2.8 dB
+    lower than with no table when that region is 87.5 - 412 MHz (round
+    12's `t_real` had the same: base 33.11 with no table, 36.07 with the
+    table - the whole range's quiet twentieth lies in another tuner's
+    block there).
+  - The setting flipped (`rx/t_lv2.py`, the user's table): paused - the
+    sweep message 1 ms after the command, a type 10 frame 32 - 35 ms
+    after, the five snapshots of one sweep (the same `sweeps`), nothing
+    sent to heimdall; the 16.6 dB region's quiet twentieth 1.88 -> 20.71 dB,
+    the 49.6 dB region's 1.88 -> 1.88; noise -> signal -> noise and again:
+    0 of 392 747 bins differ. Running: the first frame 9 - 11 ms after the
+    command, the first completed sweep after it already at its final
+    picture (0 sweeps to settle), both ways. Table edits in `noise`, the
+    sweeps through which a group's quiet twentieth is off its final by >
+    0.5 dB: set (150 / 412.625 MHz, 16.6 | 49.6 | 16.6) 1, a border moved
+    onto quiet steps (150 -> 100 MHz) 0, a gain changed (16.6 -> 29.7) 0, a
+    point added (600 MHz, 29.7 | 38.6) 1, cleared 0; every group at 1.88 -
+    2.12 dB at the end. (The first version rewrote every hop to the new
+    setting's exact reference: two flips then changed 10 - 16 % of the
+    bins by one level step - the rewrite threshold's residue -, and with
+    one gain 39 350 bins. Now a flip moves each hop by the two settings'
+    difference and keeps its residue.)
+  - A region filled by one flat wide signal over every step (`rx/t_lv3.py`:
+    661 - 741 MHz, 41 steps, X dB over the tuner's noise at 49.6 dB; that
+    region at 16.6, the rest at 49.6), the block's median level on the same
+    stored sweep: X = 20 dB (21.2 dB with no table) - `signal` 23.1,
+    `noise` 2.35 with the bound, 1.88 without; X = 28 - 29.7 / 1.88 / 2.35;
+    X = 35 - 36.2 / 8.47 / 2.35. The bound bites only when the block's raw
+    level at the lower gain stands over the higher gain's raw floor (X =
+    35: raw 42.0 against 35.75, the reference capped at 35.75 - the block
+    6.3 dB + 2 over the line); X = 20 and 28 stand under it (raw 28.5 /
+    35.2), and such a block is drawn on the line in `noise` with or without
+    the bound - a limit of drawing over the noise when the region has no
+    quiet step: `signal` shows it.
+  - The command path (`rx/t_lv4.py`, 18 / 18): `foo`, empty, `noise `
+    (a space), `1`, `signal:x` refused (no message, logged, not saved);
+    `SIGNAL` taken; a second browser follows, a new one gets it on
+    connect; saved; replayed after a restart in sweep mode and in coherent
+    mode (then drawn by it on entering the mode); a settings file without
+    the key: `noise`, the key written back; a debug playback: taken in the
+    sandbox, the file unchanged, the user's value back when it stops.
+  - The page (`p/t_lvpage.py`, headless Chromium, real mouse / key / touch
+    events; 32 / 32 + 6 / 6): the row under the Gain line with no table
+    and with one, its tip on hover (417 characters, both ways), a pick by
+    click + arrow + Enter sends one `SWEEP_LEVELS`, both browsers follow
+    the receiver, the 16.6 dB region's trace 4.71 -> 37.65 dB and back
+    (the python fake publishes no curve: the list's difference), the 49.6
+    dB region unmoved, an unanswered pick held and then the receiver's
+    value again, the readout with the step's gain, no row outside sweep
+    mode, the Trunk Following box hidden in sweep mode, the phone width
+    (412 px: the row in the drawer's Sweep box, no horizontal scroll, a
+    tap + keys pick), no page error; round 12's receiver (no `levels`)
+    serving this page: no row, the lane there, no error. Round 11's lane
+    suite (`t_lane`, the python fake): 49 / 49. Noted: the waterfall's
+    rows drawn before a change keep the levels they were drawn with (rows
+    keep what they showed).
+  - Rounds 3 - 12's receiver suites on this build with `signal` as the
+    default (`kdlv13sig`): `t_rx` 32 / 32, `t_sweep` 207 / 207, `t_full`
+    31 / 31, `t_overview` 23 / 23, `t_res` 174 / 181 (round 12's 6 - the
+    grid count and the size cap at 8192 - 65536 on 24 - 1765 MHz - and
+    the one-frame-a-hop carrier at 16384, 46.6 for 49.5 dB, which round
+    12 also had on some runs: 174 - 175), `t_cases` 39 / 40 (I3's restart
+    check, as round 12), `t_move` 2 / 2 with the border move right in the
+    edit's sweep (the 49.6 dB steps' 5th percentile 1.88 dB, none at 0).
+    In `noise` (the shipped default): `t_sweep` 207 / 207 (one gain),
+    `t_move` 2 / 2, `t_rx` 26 / 32 and `t_cases` 27 / 40 - every failure
+    a check that a carrier in a turned-down region keeps its height
+    (-3.8 .. -17.0 dB there in `noise`: the region's floor rise; the
+    carriers at the top gain within 0.3 dB of no table) plus I3's restart
+    check - the `signal` contract those checks were written for.
+    `t_full`, `t_overview`, `t_res` have no table (one gain: the two
+    settings the same picture, bin for bin above) - run in `signal` only.
+  - The build: the merged tree's full `make` (kraken_doa, liquid-dsp, every
+    plugin) from clean without an error; the same 2 `-Wsign-compare`
+    warnings (3 places) as main's and the branch's own full builds (each
+    built from a `git archive`), none new. `sweep.cpp`,
+    `control_handler.cpp`, `websocket_server.cpp`, `settings_store.cpp`
+    through clang++ `-fsyntax-only -Wall -Wextra`: nothing new (the
+    config.hpp float warning and control_handler's geo::Json static_assert
+    under clang are main's too).
+  - Not tested: the KrakenSDR and a Pi (the orchestrator's), MinGW and zig
+    (not on this machine), Windows / macOS, Firefox / Safari; a real wide
+    signal filling a region (the fake's flat band only); the bound's (b)
+    side biting (no case made it bite).
+- On the KrakenSDR (the orchestrator; the dev machine's unit, 2026-11-25
+  19:00 - 20:15, the merged tree - main's trunk following with rounds 12
+  and 13; job scratch `pi/levels_pi.py`; the user's sweep 87.5 - 1008 MHz,
+  Resolution Auto, dwell 5, and table: one point at 412.625 MHz, 49.6 |
+  16.6 dB):
+  - The two settings on ONE paused sweep: the 49.6 dB region the same
+    picture (the frame's percentiles and two zoomed places: 0.0 dB apart);
+    everything in the 16.6 dB region 27.3 dB lower in `noise` - the
+    frame's 20th percentile, median, 90th percentile and maximum, the
+    775 MHz block and 606 MHz zoomed, all eight by that one amount -, its
+    floor (the frame's 5th percentile) from 31 - 32 dB to 4.2 - 4.7 dB;
+    the change of the setting on the page 0.1 s after the command;
+    changed back: the first picture, 0.00 dB apart. No point at 0 in
+    either setting. No table (a running sweep): the two within 1.0 - 1.4
+    dB (the signals' own movement). Running in `noise`: both regions'
+    5th percentile at 4.7 - 5.2 dB.
+  - A region laid over one wideband signal (762 - 786 MHz at 16.6 dB, the
+    rest 49.6): the block's median 60.7 - 61.6 dB in `signal`, 29.6 -
+    32.5 dB in `noise` (zoomed 56.5 dB against 22.6 - 29.2), beside it the
+    49.6 dB floor at 8.9 - 9.9 dB - the bound's (a) side keeps the block
+    in the picture; its height there is a lower figure, not its distance
+    over a noise nobody could measure.
+  - The setting and the table after a reload, and after sweep -> coherent
+    (CONVERGED 0.6 s) -> sweep. No page error.
+  - Three runs: 15 / 17 (two checks compared a running sweep at two
+    times - the 775 MHz block's own level moved ~7 dB between them), 18 /
+    19 on the paused sweep (a "quiet" window at 606 MHz that carries
+    signals: its median 5.2 dB, its 20th percentile 1.9 dB), 19 / 19.
+  - The merged tree's regressions: Signal ID beside sweep mode
+    (`pi/sig_pi.py`) 20 / 20; round 12's tables (`pi/floor_pi.py`) in
+    `signal` and in `noise`: no point at 0 in any region of any table, a
+    border moved onto quiet steps right from the first completed sweep (21
+    / 22 each; the one is the comparison with round 12's 01:00 record of
+    main's build, void at another hour); round 11's run
+    (`pi/regions_pi.py`, `signal`) 31 / 32.
+  - That one, and the evening's floors: the 413.3 - 414.1 MHz step's
+    floor went 22.6 - 23.5 -> 28.2 - 28.7 dB when its region went from
+    49.6 to 25.4 dB (the check allows 3 dB; the nights before 36 - 38 ->
+    35 - 37 dB). Round 12's build, run the same hour: 23.5 -> 28.2 - 29.2
+    dB, 31 / 32 too. That evening the step was not saturated at 49.6 dB
+    (with no table the FM band's floor read 8.0 dB against 17 - 19 dB on
+    the nights before, 650 MHz 14.6 against 18 - 19 dB), so in `signal`
+    its floor rises with the sensitivity given up; on the nights before
+    its floor was the overload's and did not move. Same hour, same
+    hardware, round 12's build against this one in `signal`: no table 6.6
+    / 9.4 / 15.5 against 6.1 / 9.4 / 15.5 dB (5th / 20th percentile /
+    median), the user's 49.6 dB region 5.2 / 13.6 / 18.4 against 5.6 /
+    13.6 / 18.4 dB - one picture.
+  - Not tested: a Pi with this build, Windows / macOS, MinGW and zig,
+    Firefox / Safari.

@@ -75,7 +75,8 @@ client page was redesigned. It now follows the client's palette and rules:
 
 ## Layout
 
-- **Top bar**: "Heimdall", then the chips - `Wideband` (only with
+- **Top bar**: "Heimdall", the station badge (*Station identity* below),
+  then the chips - `Wideband` (only with
   `--wideband`), the calibration, the connection (`#txt`: Connecting… /
   Connected / Disconnected / No data) - and at the right **Open DoA Client**
   (`https://<host>:8080/`, the counterpart of the client's "Open Heimdall
@@ -186,6 +187,75 @@ showed "1/1/70" times) and counts updates now; "No data" (was "Waiting for C
 program...") came up whenever the per-second frame counter had just
 restarted, so it uses a total now; the lag table's states read Measuring /
 Servo / Converged instead of upper case.
+
+## Station identity (2026-11-28)
+
+A user with several stations in one browser asked to tell the tabs apart;
+the contract for both pages is `../../../docs/dev/station-identity.md`.
+kraken_doa owns the identity (Station Information: callsign and colour) and
+sends it to heimdall (8092 `set_station_identity`); heimdall saves it
+(`station_callsign` / `station_color`, `configuration.md`) and its page only
+shows it.
+
+- **Server**: `src/core/station_identity.*` - the one C++ list of swatch ids
+  (`STATION_SWATCH_IDS`), the identity under its own mutex, the callsign's
+  JSON-string decoder and sanitizer, `station::json()`. The 8092 status and
+  STATE carry `"station":{"callsign","color"}`; the uWS timer re-sends STATE
+  at once when `station::generation()` moves (else every second as before).
+- **Head**: right after `<title>`, a static `<link rel="icon"
+  id="stn-favicon">` (the "none" icon as a PNG data URL, so the browser never
+  asks for `/favicon.ico` - this server answers every path with the page)
+  and a `<script>` with the shared block (`scripts/station-identity.js`,
+  byte for byte; `node scripts/check-station-identity.js`) plus one line
+  that applies the cached identity (`stnCacheLoad('heimdall.station')`) -
+  so a reload has its title and icon before the WebSocket answers.
+- **Badge** `#stn-badge` right after the `<h1>`: a dark pill like the chips
+  (`--s1`, the chips' border, `--t0` text, 26 px), the swatch as a 12 x 12
+  rounded square (`stnTileURL(id, 6)`, hidden with no colour) and the name
+  (`stnDisplayName`: the callsign, or the host name while it is empty or
+  "KrakenSDR") cut with an ellipsis at 16 characters (8 on the phone
+  layout). Read-only: its title is the full name and "Set in the KrakenSDR
+  DoA page: Station Information".
+- **Band** `#stn-band`, the first element of `<body>`: fixed, top 0, full
+  width, 4 px, `z-index` 50 (over the sticky bar's 20, under the tips' 100
+  and the dialogs' 300), `pointer-events:none`, `stnTileURL(id, 8)` repeated
+  at `0 50%`; hidden with no colour. It takes no layout space.
+- **Script**: `applyStationState` (from `handleTextMessage`) takes
+  `STATE.station`, saves it to the cache and calls `showStation` (head,
+  badge, band) when it changed. The callsign reaches the DOM only through
+  `textContent`, `title` and `document.title`. The swatch images are an
+  identity palette, not theme colours (the shared block draws them).
+
+Tests: heimdall can't run without opening dongles (no dry-run path), and
+the bench's KrakenSDR belonged to a live stack, so these ran on a test-only
+harness built outside the repository: every heimdall object file of a
+scratch build on test ports, `main()` renamed away, a harness `main` that
+starts only the settings, the 8092 server, the status broadcaster and the
+web server, and every librtlsdr / libusb symbol replaced by a stub (no USB
+library linked). The control server, settings and web server are the real
+code. A C++ table of the parser (58 checks: every escape, surrogate pairs
+and lone surrogates, invalid escapes and raw UTF-8, the 64-byte cap at 2-,
+3- and 4-byte characters, control characters, missing / `null` /
+non-string fields, unknown colours, nested and repeated keys, command words
+as callsigns, deep nesting) under ASan / UBSan; over 8092 (53 checks):
+command words as callsigns - escaped and raw - only set the identity (the
+harness had `KRAKEN_RESTART_EXIT` set, so a misdispatched `restart` would
+have exited), a malformed command naming it is refused, 400 random UTF-8
+strings round-trip JSON -> command -> get_status -> JSON against an
+independent sanitizer, hostile callsigns keep the status valid JSON, STATE
+carries the object and follows a change within 50 ms, persistence across
+restarts (spaces, `#`, `=`, quotes), an unknown saved colour -> none, an
+old file without the keys -> "" / none, other commands still answered; the
+page in headless Chromium (32 checks): `<host> · Heimdall` with no
+identity, `<callsign> · Heimdall` after a set, a different favicon for
+each of the 16 swatches and none, `<img src=x onerror=alert(1)>"'&` as
+literal text (no element), the band 4 px / fixed / no pointer events and
+only with a colour, the header and page layout identical with and without
+the band, the top bar 52 px at 1366 / 1920 / 2560 px with and without the
+badge, 8 characters on a 400 px phone, the cached title / icon / badge at
+DOMContentLoaded and the receiver's value winning after it, no
+`/favicon.ico` request, no page errors. Not run: a real heimdall on
+hardware, a real kraken_doa sending the command, Firefox / Safari.
 
 ## Tests (2026-11-18)
 

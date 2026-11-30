@@ -10,6 +10,7 @@
 #include "scanner_manager.hpp"
 #include "continuous_scanner.hpp"
 #include "sf_scanner.hpp"
+#include "trunk_follow.hpp"
 #include "networking/websocket_server.hpp"
 #include "networking/data_receiver.hpp"
 #include "networking/tcp_client.hpp"
@@ -36,6 +37,7 @@
 #include "recorder.hpp"
 #include "sweep.hpp"
 #include "power.hpp"
+#include "updater.hpp"
 #include "sigclass_service.hpp"
 #include "digital/dig_plugin.hpp"
 #include <iostream>
@@ -89,6 +91,8 @@ static_assert(MAX_CHANNELS <= 8, "indep_tuner_* hold 8 tuners");
 atomic<bool> fm_enabled_before_scanner{false};     // Store FM state before discrete scanner
 atomic<uint32_t> fft_reset_generation{0};          // Generation counter for FFT reset (scanner retune)
 atomic<bool> fft_data_valid{true};                 // False after reset until first valid FFT frame
+std::array<std::atomic<uint64_t>, MAX_CHANNELS> fft_frame_hz{};
+std::array<std::atomic<uint64_t>, MAX_CHANNELS> fft_frames_here{};
 atomic<bool> server_retuning{false};               // heimdall's header: retuning (packets skipped)
 array<atomic<uint64_t>, MAX_CHANNELS> tuner_frequencies;
 
@@ -320,6 +324,8 @@ int main(int argc, char* argv[]) {
     // ⏻ / ↻ the page's Shut down / Restart: which this installation offers
     // (the reboot / shutdown check runs on a worker thread)
     power::init();
+    // ⬇ Setup Settings → Update: the checkout and its upstream (a worker thread)
+    updater::init();
 
     // Decoder plugins (plugins/<id>/build/decoder) - before the settings
     // replay, which may select one on a VFO - and the AI assistant
@@ -344,6 +350,7 @@ int main(int argc, char* argv[]) {
 
     // 📻 Saved frequencies + the map markers (saved_frequencies.json)
     savedfreq::load();
+    trunk::load();   // trunk_systems.json (trunk following)
 
     // The receivers' own noise floors (noise_floors.json) - the spectrum's 0 dB
     // while a signal fills the band
@@ -490,6 +497,7 @@ int main(int argc, char* argv[]) {
     // (The saved-frequency scan the same - its thread only: the tuning it
     // left isn't saved, the settings file keeps the user's)
     sfscan::shutdown();
+    trunk::save_now();   // the systems file's last unsaved change (trunk following)
     continuous_scanner.stop();
 
     // Stop the gpsd client thread (its socket read has a 2s timeout so the

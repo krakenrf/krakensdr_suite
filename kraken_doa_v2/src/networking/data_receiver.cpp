@@ -5,6 +5,7 @@
 #include "wb_board.hpp"
 #include "app_version.hpp"
 #include "antenna_bias.hpp"
+#include "station_info.hpp"
 #include "networking/data_receiver.hpp"
 #include "playback.hpp"
 #include "recorder.hpp"
@@ -32,6 +33,7 @@
 #include "utils/iq_converter.hpp"
 #include "channel_manager.hpp"
 #include "scanner_manager.hpp"
+#include "trunk_follow.hpp"
 #include "control_handler.hpp"
 #include "networking/websocket_server.hpp"
 #include "utils/endian_utils.hpp"
@@ -764,6 +766,7 @@ void DataReceiver::decimation_processor_thread() {
         // Update scanner with phase calibration status from server
         // This allows scanner to avoid checking for signal loss during calibration.
         // Calibration-state / noise-flag changes go to the browsers at once
+        trunk::note_packet();
         // (the system_status broadcast is every 500 ms - the "(Noise On)"
         // badge lagged a ~0.4 s retune calibration by up to half a second).
         note_calibration_state(raw_packet.phase_compensation_state, raw_packet.noise_source_active);
@@ -1062,11 +1065,16 @@ void DataReceiver::decimation_processor_thread() {
                         // the DoA. Skip MUSIC entirely - published DoA freezes,
                         // and the accumulator/covariance/auto-squelch never see
                         // calibration data. Applies to every method, squelch on
-                        // or off.
-                        const bool doa_held = doa_is_calibrating() || doa_retune_hold_active();
+                        // or off. Debug (doa_display_held) lets MUSIC run through
+                        // the noise source - for the page only: its frames are
+                        // marked (setNoiseInput), talker DoA below keeps the gate.
+                        const bool noise_held = doa_is_calibrating();
+                        const bool retune_held = doa_retune_hold_active();
+                        const bool doa_held = noise_held || retune_held;
+                        const bool music_held = retune_held || doa_display_held(noise_held);
                         if (!wideband_enabled &&
                             squelch_allows_music &&
-                            !doa_held &&
+                            !music_held &&
                             !result.decimated_data.channels.empty() &&
                             result.decimated_data.min_samples > 0 &&
                             inst->music_processor &&
@@ -1095,6 +1103,7 @@ void DataReceiver::decimation_processor_thread() {
                                 inst->music_processor->setPublishHold(fft_bf_hold || dig_doa);
                             }
 
+                            inst->music_processor->setNoiseInput(noise_held);
                             inst->music_processor->processDecimatedIQ(result.decimated_data);
                         }
                         // per-packet DoA (ADS-B, AIS, DME, ISM devices) / the Digital
@@ -1570,6 +1579,8 @@ void DataReceiver::decimation_processor_thread() {
 
                         FFTWorkItem work_item(current_active, dest, num_samples,
                                               persistent_buffer_generation.load(std::memory_order_relaxed));
+                        work_item.freq_hz = raw_packet.freq_hz[current_active];   // (where its spectrum is: the search counts frames by it)
+                        work_item.seq = raw_packet.seq;
 
                         // OPTIMIZATION: ConcurrentQueue is already lock-free, no mutex needed
                         // Removing mutex reduces contention and improves performance by 10-20%
@@ -1594,7 +1605,8 @@ void DataReceiver::decimation_processor_thread() {
             else if (server_generic_rtlsdr.load(std::memory_order_relaxed)) park = "generic RTL-SDRs: no coherent array";
             else if (ne < 2 || static_cast<int>(raw_packet.channel_iq_data.size()) < ne ||
                      raw_packet.channel_iq_data[ne - 1].empty()) park = "waiting for every antenna";
-            else if (raw_packet.noise_source_active != 0 || doa_is_calibrating()) park = "calibrating (noise source on)";
+            else if (doa_display_held(raw_packet.noise_source_active != 0 || doa_is_calibrating()))
+                park = "calibrating (noise source on)";   // (not with Debug on)
             else if (doa_retune_hold_active()) park = "settling after a retune";
             else if (server_cal_stale.load(std::memory_order_relaxed)) park = "calibration stale";
             const uint64_t chz = coherent_tuner_hz();
@@ -1790,6 +1802,19 @@ void DataReceiver::fm_processor_thread() {
 // two JSON commands could interleave byte-wise on the socket and
 // connect/disconnect could race.
 static mutex control_socket_mutex;
+// The control link's connections so far (control_connection()): the station
+// identity goes again on a new one (station_info.hpp, stnident::push)
+static std::atomic<uint64_t> control_connects{0};
+
+// Opens the control link (caller holds control_socket_mutex)
+static bool control_connect_locked() {
+    if (!control_client.connect_to_port(TCP_CONTROL_PORT)) return false;
+    control_client.set_nonblocking(true);
+    control_connects.fetch_add(1);
+    return true;
+}
+
+uint64_t DataReceiver::control_connection() { return control_connects.load(); }
 
 // Read whatever heimdall has pushed at us. It answers every command and
 // broadcasts a status JSON at 2 Hz to every control client. Channel metadata
@@ -1812,6 +1837,7 @@ static void drain_control_socket_locked() {
             wb_board_ingest(scratch, static_cast<size_t>(n));
             heimdall_version_ingest(scratch, static_cast<size_t>(n));
             antbias::ingest(scratch, static_cast<size_t>(n));
+            stnident::ingest(scratch, static_cast<size_t>(n));                    // an older heimdall's "Unknown command"
             ControlHandler::ingest_sweep_reply(scratch, static_cast<size_t>(n));   // an older heimdall's refusal
             sweep::ingest_control_reply(scratch, static_cast<size_t>(n));          // the gain curve in its status
             if (static_cast<size_t>(n) < sizeof(scratch)) break;  // drained
@@ -1826,8 +1852,8 @@ static void drain_control_socket_locked() {
     }
 }
 
-void DataReceiver::drain_control_socket() {
-    lock_guard<mutex> lock(control_socket_mutex);
+// Caller holds control_socket_mutex
+static void drain_control_socket_open_locked() {
     // heimdall's status (its antenna bias tees for the pages, its version) comes
     // over this connection, which commands open lazily: open it here too - every
     // 5 s at most while it is down - so the pages see that state before anything
@@ -1837,18 +1863,30 @@ void DataReceiver::drain_control_socket() {
         const auto now = steady_clock::now();
         if (now - last_try >= seconds(5)) {
             last_try = now;
-            if (control_client.connect_to_port(TCP_CONTROL_PORT)) control_client.set_nonblocking(true);
+            control_connect_locked();
         }
     }
     drain_control_socket_locked();
 }
 
-void DataReceiver::send_control_command(const string& cmd) {
+void DataReceiver::drain_control_socket() {
+    {
+        lock_guard<mutex> lock(control_socket_mutex);
+        drain_control_socket_open_locked();
+    }
+    // the station identity again on a new connection (heimdall restarted), or
+    // one that didn't get through (station_info.hpp). Outside the lock: it sends
+    stnident::push();
+}
+
+void DataReceiver::send_control_command(const string& cmd) { send_control_command_on(cmd); }
+
+uint64_t DataReceiver::send_control_command_on(const string& cmd) {
     // Debug playback: heimdall keeps the user's tuning - the session's
     // commands only change this client (a stop replays the saved settings)
     if (playback::active()) {
         cout << "[playback] not sent to heimdall: " << cmd.substr(0, 120) << endl;
-        return;
+        return 0;
     }
     lock_guard<mutex> lock(control_socket_mutex);
 
@@ -1868,14 +1906,12 @@ void DataReceiver::send_control_command(const string& cmd) {
     // settings replay's MIXER_SIDE landing while heimdall holds another
     // side).
     for (int attempt = 0; attempt < 2; attempt++) {
-        if (!control_client.is_connected()) {
-            if (!control_client.connect_to_port(TCP_CONTROL_PORT)) continue;
-            control_client.set_nonblocking(true);
-        }
-        if (control_client.send_data(framed.c_str(), framed.length())) return;
+        if (!control_client.is_connected() && !control_connect_locked()) continue;
+        if (control_client.send_data(framed.c_str(), framed.length())) return control_connects.load();
         control_client.disconnect();
     }
     cerr << "Control command dropped (server unreachable): " << cmd << endl;
+    return 0;
 }
 
 RawDataBuffer::Stats DataReceiver::get_raw_buffer_stats() {

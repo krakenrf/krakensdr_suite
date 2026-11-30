@@ -23,6 +23,7 @@
 #include "incidents.hpp"
 #include "saved_freqs.hpp"
 #include "sf_scanner.hpp"
+#include "trunk_follow.hpp"
 #include "decoder_log.hpp"
 #include "rdf_mapper.hpp"
 #include "array_cal.hpp"
@@ -39,6 +40,7 @@
 #include "digital/dig_plugin.hpp"
 #include "utils/parse_num.hpp"
 #include "power.hpp"
+#include "updater.hpp"
 #include "antenna_bias.hpp"
 #include "cert_status.hpp"
 #include <string>
@@ -337,6 +339,7 @@ static bool is_query_command(string_view msg) {
            msg.starts_with("PLUGIN") ||        // plugins: own broadcasts
            msg.starts_with("SF_") ||           // 📻 saved frequencies + map markers: {"savedfreq":...} broadcasts
            msg.starts_with("SFSCAN_") ||       // 📻 saved-frequency scan: {"sfscan":...} broadcasts (saves its settings itself)
+           msg.starts_with("TRUNK_") ||        // trunk following: {"trunk":...} broadcasts (saves its settings itself)
            msg.starts_with("ARRAY_CAL") ||     // ✈ array calibration: {"array_cal":...} broadcasts
            msg.starts_with("RECORDER_") ||     // 📼 recorder: {"recorder":...} / {"recordings":...} broadcasts
            msg.starts_with("AUDIO_VFO:") ||    // 🔊 VFOs heard: decimator_info broadcasts
@@ -368,7 +371,7 @@ static bool is_replayed_command(string_view msg) {
         "MVDR_DIAGONAL_LOADING:",
         "BIN_DOA:",   // 🎨 bearing spectrum
         "SIGCLASS:",  // Signal ID (the pages draw the {"sigclass"} state)
-        "STATION_ID:", "LOCATION_SOURCE:", "STATIC_LOCATION:",
+        "STATION_ID:", "STATION_COLOR:", "LOCATION_SOURCE:", "STATIC_LOCATION:",
         "LOG_INTERVAL:", "LOG_FORMAT:",
         "WEB_MAPPER:", "WEB_MAPPER_MODE:", "WEB_MAPPER_KEY:",
         "WEB_MAPPER_URL:", "WEB_MAPPER_WS_PORT:",
@@ -438,6 +441,11 @@ static void store_for_replay(string_view msg, size_t key_len) {
 // (12) the bandwidth in Hz (arbitrary bandwidths; a file without it: the index).
 static string build_decimator_snapshot() {
     auto info = decimator_manager.getDecimatorInfoList();
+    // the trunk manager's voice VFOs are never part of the user's setup: left
+    // out, the positions of the VFOs heard counted without them
+    info.erase(std::remove_if(info.begin(), info.end(),
+                              [](const DecimatorManager::DecimatorInfo& d) { return trunk::is_trunk_vfo(d.id); }),
+               info.end());
     string heard;
     for (size_t i = 0; i < info.size(); i++)
         if (info[i].audio_out) heard += (heard.empty() ? "" : ",") + to_string(i);
@@ -447,7 +455,9 @@ static string build_decimator_snapshot() {
     for (size_t i = 0; i < info.size(); i++) {
         const auto& d = info[i];
         if (i) ss << ";";
-        ss << d.frequency_offset_hz << "," << d.bandwidth_index << ","
+        float off = d.frequency_offset_hz;
+        trunk::home_offset(d.id, &off);   // (a control VFO an excursion moved: where it is at home)
+        ss << off << "," << d.bandwidth_index << ","
            << DecimatorManager::demodModeToString(d.demod_mode) << ","
            << (d.squelch_enabled ? 1 : 0) << "," << d.squelch_level << ","
            << d.squelch_method << ",0,"   // (was the eigenvalue threshold: the column stays for older files)
@@ -465,6 +475,8 @@ static string build_decimator_snapshot() {
 // would capture their transient state.
 static void record_decimator_snapshot() {
     if (g_replaying_settings.load()) return;
+    // the trunk manager setting up its voice VFOs: the snapshot leaves them out anyway
+    if (trunk::dispatching()) return;
     // While a scanner runs, the live VFO set is the scan's (offsets, VFOs heard,
     // bandwidths it moved) - saving it made the scan state the user's setup
     // after a restart. Edits made during a scan are therefore not persisted.
@@ -543,6 +555,9 @@ static bool apply_decimator_snapshot(const string& snap) {
     }
     if (vfos.empty()) return false;
 
+    // the snapshot works by list position: the trunk manager's voice VFOs go
+    // first (a replay after a playback, RESET_SETTINGS)
+    trunk::release_all_vfos("settings");
     auto info = decimator_manager.getDecimatorInfoList();
     while (info.size() < vfos.size()) {
         if (decimator_manager.addDecimator() < 0) break;
@@ -591,6 +606,7 @@ vector<string> ControlHandler::get_connect_sync_messages() {
     // Live toggle state first, then stored settings
     out.push_back(make_sync_cmd_json(fm_enabled.load() ? "FM:1" : "FM:0"));
     out.push_back(make_sync_cmd_json(doa_enabled.load() ? "DOA:1" : "DOA:0"));
+    out.push_back(make_sync_cmd_json(doa_debug_enabled() ? "DOA_DEBUG:1" : "DOA_DEBUG:0"));   // (never saved)
     // Wideband (downconverter) variant state - tells the browser whether to
     // show the mixing-side controls and which RF range to allow
     out.push_back(build_wb_variant_json());
@@ -600,6 +616,8 @@ vector<string> ControlHandler::get_connect_sync_messages() {
     out.push_back(sweep::state_json());
     // ⏻ / ↻ the power actions this installation offers (and one in progress)
     out.push_back(power::state_message());
+    // ⬇ the checkout, its upstream and the last check for updates
+    out.push_back(updater::state_message());
     // the antenna bias tees as heimdall reports them (also in every system_status)
     out.push_back(antbias::state_message());
     // Signal ID: its state and the signals identified so far
@@ -850,7 +868,10 @@ static string tuners_string() {
     ostringstream o;
     for (int i = 0; i < MAX_CHANNELS; i++) {
         if (i) o << ",";
-        o << static_cast<long long>(llround(indep_tuner_freq_hz[i].load())) << "/" << indep_tuner_gain_db[i].load();
+        double f = indep_tuner_freq_hz[i].load();
+        float g = indep_tuner_gain_db[i].load();
+        trunk::tuner_home(i, &f, &g);   // (a voice tuner of the trunk manager: where the user had it)
+        o << static_cast<long long>(llround(f)) << "/" << g;
     }
     return o.str();
 }
@@ -1144,11 +1165,11 @@ void ControlHandler::handle_message_impl(string_view message) {
         // If wideband mode is active, disable it first to turn off bias-tee/noise source
         // A manual retune ends a discrete scan: heimdall would keep hopping
         // over it (and the client scanner is only fed in wideband mode)
-        if (scanner_manager.isRunning() && !g_replaying_settings.load()) {
+        if (scanner_manager.isRunning() && !g_replaying_settings.load() && !trunk::dispatching()) {
             cout << "Manual retune: stopping the discrete scanner" << endl;
             scanner_manager.stop();
         }
-        if (sfscan::running() && !sfscan::dispatching() && !g_replaying_settings.load())
+        if (sfscan::running() && !sfscan::dispatching() && !trunk::dispatching() && !g_replaying_settings.load())
             sfscan::stop("the receiver was retuned by hand");
         if (wideband_mode_enabled.load(std::memory_order_relaxed)) {
             cout << "Disabling wideband mode before manual frequency retune (prevents bias-tee staying active)" << endl;
@@ -1188,7 +1209,7 @@ void ControlHandler::handle_message_impl(string_view message) {
                 side = want;
                 wb_variant_mixer_side = side;
                 string side_cmd = string("MIXER_SIDE:") + wb_mixer_side_name(side);
-                SettingsStore::record(side_cmd);
+                if (!trunk::dispatching()) SettingsStore::record(side_cmd);   // (an excursion's: not the user's)
                 broadcast(make_sync_cmd_json(side_cmd));
                 cout << "Mixer side auto-selected: " << wb_mixer_side_name(side)
                      << " for " << freq_hz / 1e6 << " MHz" << endl;
@@ -1512,6 +1533,19 @@ void ControlHandler::handle_message_impl(string_view message) {
             doa_enabled = enable;
             setAllDoaEnabled(enable);
             cout << (enable ? "Enabling" : "Disabling") << " MUSIC DoA processors for all decimators" << endl;
+        }
+    }
+    else if (message.starts_with("DOA_DEBUG:")) {
+        // Debug (doa_logger.hpp doa_display_held): DoA through the noise
+        // source, for the pages and DOA_value.html. Not in the settings
+        // schema (off at every start), echoed to every page; a page
+        // connecting gets it with the live toggles (get_connect_sync_messages)
+        const string_view v = message.substr(10);
+        if (v != "0" && v != "1") throw CommandRejected("format: DOA_DEBUG:0|1");
+        if ((v == "1") != doa_debug_enabled()) {
+            set_doa_debug_enabled(v == "1");
+            cout << "DoA debug " << (v == "1" ? "on: DoA runs while the noise source is on (pages and DOA_value.html only)"
+                                              : "off") << endl;
         }
     }
     else if (message.starts_with("BEAMFORMING:")) {
@@ -1904,6 +1938,24 @@ void ControlHandler::handle_message_impl(string_view message) {
         string id = string(message.substr(11));
         station_info.setId(id);
         cout << "Station ID set to '" << id << "'" << endl;
+        stnident::push();   // heimdall's copy (nothing before the startup replay is done)
+    }
+    // The station's colour (docs/dev/station-identity.md at the repo root): an
+    // id of the one list (station_color_valid). A saved value not in it (a
+    // hand-edited file, a newer receiver's id) loads as none; from anywhere
+    // else it is refused
+    else if (message.starts_with("STATION_COLOR:")) {
+        const string id = string(message.substr(14));
+        if (!station_color_valid(id)) {
+            if (!g_replaying_settings.load()) throw CommandRejected("unknown station colour");
+            cout << "Station colour: saved value '" << id.substr(0, 40) << "' unknown - none" << endl;
+            station_info.setColor("none");
+            g_applied_cmd = string("STATION_COLOR:none");
+        } else {
+            station_info.setColor(id);
+            cout << "Station colour set to '" << id << "'" << endl;
+        }
+        stnident::push();
     }
     else if (message.starts_with("LOCATION_SOURCE:")) {
         string src = string(message.substr(16));
@@ -2268,7 +2320,8 @@ void ControlHandler::handle_message_impl(string_view message) {
     else if (message.starts_with("DIGITAL_HISTORY:")) {
         // A page opening the decoder panel asks for the whole event log
         int id = parse_int(message, 16);
-        broadcast(MessageBuilders::build_digital_message(id, true));
+        const string m = MessageBuilders::build_digital_message(id, true);
+        if (!m.empty()) broadcast(m);   // (no such VFO / no decoder - a probe gone already: nothing)
     }
     else if (message.starts_with("GEO_RADIUS_KM:")) {
         // Incident map: addresses are looked up within this radius of the
@@ -2591,6 +2644,15 @@ void ControlHandler::handle_message_impl(string_view message) {
     else if (message == "GET_SFSCAN") {
         broadcast(sfscan::status_json());   // a page connecting
     }
+    // Trunk following (trunk_follow.hpp, docs/dev/trunk-following.md): every
+    // command answered with {"trunk":...} to every page, a refusal also with
+    // {"trunk_error":...}; its settings saved here (TRUNK_ is a query command)
+    else if (message.starts_with("TRUNK_") || message == "GET_TRUNK" || message == "GET_TRUNK_CC" || message.starts_with("GET_TRUNK_SYS:")) {
+        string err, persist;
+        if (!trunk::handle_command(string(message), &err, &persist)) throw CommandRejected("unknown trunk command");
+        if (!err.empty()) throw CommandRejected(err);
+        if (!persist.empty() && !g_replaying_settings.load()) SettingsStore::record(persist);
+    }
     // ✈ Array calibration from ADS-B aircraft (array_cal.hpp; array_cal.json, not
     // the settings file). Collecting is not remembered across restarts (the
     // packets aren't either)
@@ -2786,10 +2848,12 @@ void ControlHandler::handle_message_impl(string_view message) {
         // Entering independent from coherent: tuners without a saved tuning
         // start where the array was (so the saved set is complete)
         if (mode == 2 && (was_coherent || was_sweep)) {
-            // (from sweep mode: where the array was before it - the sweep's
-            // hops aren't anyone's tuning)
+            // (the centre asked for: from coherent the stream's header may
+            // still be a control-channel search step / an excursion's centre;
+            // from sweep mode it is where the array was before it - the
+            // sweep's hops aren't anyone's tuning)
             const uint64_t req = requested_freq_hz.load();
-            const double f0 = was_sweep && req ? static_cast<double>(req) : static_cast<double>(tuner_frequencies[0].load());
+            const double f0 = req ? static_cast<double>(req) : static_cast<double>(tuner_frequencies[0].load());
             for (int ch = 0; ch < MAX_CHANNELS; ch++)
                 if (indep_tuner_freq_hz[ch].load() <= 0 && f0 > 0) indep_tuner_freq_hz[ch] = f0;
             if (!g_replaying_settings.load()) SettingsStore::record("TUNERS:" + tuners_string());
@@ -2814,7 +2878,7 @@ void ControlHandler::handle_message_impl(string_view message) {
         if (is_freq) {
             if (!(v * 1e6 >= RTL_TUNER_MIN_HZ && v * 1e6 <= RTL_TUNER_MAX_HZ))
                 throw CommandRejected("outside the tuner range (24-1766 MHz)");
-            if (sfscan::uses_tuner(ch) && !sfscan::dispatching())
+            if (sfscan::uses_tuner(ch) && !sfscan::dispatching() && !trunk::dispatching())
                 sfscan::stop("tuner " + to_string(ch) + " was retuned by hand");
             const double hz = static_cast<double>(llround(v * 1e6));
             indep_tuner_freq_hz[ch] = hz;
@@ -2829,7 +2893,8 @@ void ControlHandler::handle_message_impl(string_view message) {
             o << "{\"set_independent_tuner\":{\"channel\":" << ch << ",\"gain\":" << g << "}}";
             send_control_command(o.str());
         }
-        if (!sfscan::dispatching()) SettingsStore::record("TUNERS:" + tuners_string());
+        // (the trunk manager's voice tuners: not the user's tuning - not saved)
+        if (!sfscan::dispatching() && !trunk::dispatching()) SettingsStore::record("TUNERS:" + tuners_string());
         broadcast(build_operating_mode_json());
     }
     else if (message.starts_with("TUNERS:")) {
@@ -3046,6 +3111,20 @@ void ControlHandler::handle_message_impl(string_view message) {
         if (sweep_mode_enabled.load() && !g_replaying_settings.load()) send_sweep_gains_now();
         broadcast(sweep::state_json());
     }
+    else if (message.starts_with("SWEEP_LEVELS:")) {
+        // Sweep mode's levels with a gain table (sweep.hpp, docs/dev/sweep-mode.md):
+        // noise | signal, else refused; saved; every page gets the sweep message (no
+        // echo); nothing goes to heimdall - the stored sweep is redrawn at once
+        string applied;
+        try {
+            applied = sweep::set_levels(string(message.substr(13)));
+        } catch (const std::invalid_argument& e) {
+            throw CommandRejected(e.what());
+        }
+        g_applied_cmd = applied;
+        if (!g_replaying_settings.load() && !sfscan::dispatching()) SettingsStore::record(applied);
+        broadcast(sweep::state_json());
+    }
     else if (message.starts_with("SWEEP_AUTO_GAIN:")) {
         // Sweep mode's Auto gain was removed (2026-11-24; docs/dev/sweep-mode.md):
         // accepted and ignored for an older page in an open tab (SWEEP_ is in
@@ -3190,6 +3269,10 @@ string ControlHandler::apply_command(string_view message) {
         // the settings schema), not echoed, never replayed
         if (power::is_command(message))
             return power::handle_command(message, from_page && !g_replaying_settings.load());
+        // ⬇ Update (updater.cpp): the same - a page's own socket only, not
+        // persisted, not echoed (every page draws the update state)
+        if (updater::is_command(message))
+            return updater::handle_command(message, from_page && !g_replaying_settings.load());
         // Antenna bias tees (antenna_bias.cpp): the same - a page's own socket
         // only, not persisted, not echoed (the pages draw heimdall's status);
         // refused during a playback there
@@ -3216,6 +3299,11 @@ string ControlHandler::apply_command(string_view message) {
         }
         // Debug playback (playback.hpp): its own commands, and what can't run
         // while a test transmission plays (told to every page)
+        // (an excursion outside the span ends first; a control-channel search refuses the other scanners / a playback)
+        if (const char* why = trunk::before_command(message)) {
+            cout << "Rejected control message: '" << string(message.substr(0, 100)) << "' (" << why << ")" << endl;
+            return why;
+        }
         if (playback::handle_command(message)) return "";
         if (playback::active() && !playback::internal() && !g_replaying_settings.load()) {
             uint64_t f = 0;
@@ -3275,7 +3363,7 @@ string ControlHandler::apply_command(string_view message) {
             }
             // Persist remembered settings to disk (the schema decides which;
             // skipped while we are replaying the saved file ourselves).
-            if (!g_replaying_settings.load() && !sfscan::dispatching()) {
+            if (!g_replaying_settings.load() && !sfscan::dispatching() && !trunk::dispatching()) {
                 SettingsStore::record(applied);
             }
             broadcast(make_sync_cmd_json(sync_msg));
@@ -3300,6 +3388,7 @@ void ControlHandler::apply_persisted_settings() {
     auto commands = SettingsStore::apply_commands();
     if (commands.empty()) {
         g_settings_replayed = true;
+        stnident::settings_ready();
         declog::settings_restored();
         wb_board_settings_restored();
         return;
@@ -3314,6 +3403,8 @@ void ControlHandler::apply_persisted_settings() {
     g_replaying_settings.store(false);
     g_settings_replayed = true;
     sweep_plan_after_replay();
+    // the station identity to heimdall: from now on (and on every reconnect)
+    stnident::settings_ready();
     // the decoder log's retention pass waited for the stored Keep / Then compressed days
     declog::settings_restored();
     wb_board_settings_restored();   // ... and the telemetry logs' (WB_LOG_KEEP / WB_LOG_ZIP)

@@ -30,6 +30,12 @@ make            # also clones the pinned uWebSockets and builds ../librtlsdr's s
 make run | status | debug | clean | rebuild | distclean | deps | deps-fedora | deps-arch
 ```
 
+`make` also brings a `../librtlsdr` clone that lacks the newest fork feature
+heimdall uses (`RTLSDR_FEATURE_MARK`) up to the fork's latest - softly, once
+per HEAD or week (`../scripts/librtlsdr-update.sh`); move the mark (and the
+Dockerfile's `LIBRTLSDR_COMMIT`) when heimdall starts using a newer fork
+feature (`../docs/dev/librtlsdr-fork.md`, *Keeping the clone current*).
+
 CMake works too (`mkdir build && cd build && cmake .. && make -j3`) once
 `make check-uws` has fetched uWebSockets and `../librtlsdr/build/src/librtlsdr.a`
 exists. `index.html` sits in `heimdall_v2/` (not `src/web/`) and is read at
@@ -66,7 +72,8 @@ startup by `html_loader.cpp`.
 Threads: one USB reader per dongle and the sample drain (SCHED_RR when the
 process may; macOS has a single priority scale, so `set_thread_realtime`
 maps `RT_PRIO_*` above normal threads there - below them the RTL2832 drops
-packets), the conversion worker (normal priority), the correlation
+packets), the conversion worker and its helpers `convert1`.. (normal
+priority), the correlation
 processor, one compensation thread per non-reference channel, the coherence
 watchdog, the status broadcaster, the TCP servers, and the uWS loop on the
 main thread.
@@ -92,10 +99,16 @@ Coherence
   (`clear_l1_buffer()`, `flush_l1_now()` at a quiet point), and
   `flush_downstream()` bumps `l2_flush_epoch` under `l2_flush_mutex`, which
   the conversion worker re-checks before it broadcasts or pushes a set.
-- The conversion worker handles sets in order on one thread (its FIR tails
-  depend on it), at normal priority on purpose (realtime would
-  priority-invert its malloc / mutex use). Set-wide state is read once per
-  set (`SetConversionState`). Compensation vector elements are
+- The conversion worker handles sets in order (its FIR tails depend on
+  it): a set's channels run on a small fork-join pool (`ConvertPool`, the
+  worker plus helpers `convert1`.. - `CONVERT_THREADS` /
+  `HEIMDALL_CONVERT_THREADS`), each channel on one thread, joined before the
+  next set is dequeued; per-channel scratch is `thread_local`. A channel is
+  converted in blocks (`CONVERT_BLOCK`, `convblk::convert`), every stage
+  reading its history from in front of the block - the output must not
+  depend on the block size (`tools/convert_blocks/convert_blocks_test.cpp`). All at normal
+  priority on purpose (realtime would priority-invert its malloc / mutex
+  use). Set-wide state is read once per set (`SetConversionState`). Compensation vector elements are
   `AtomicComplex` (one 64-bit atomic), so the hot loop never reads a torn
   value.
 - The `devices` vector never changes shape after startup (one `SDRDevice`
@@ -135,6 +148,14 @@ Calibration
   (`rtlsdr_set_sample_freq_correction_f`). The old PLL "bursts"
   (`rtlsdr_set_freq_correction`) were removed for measured reasons
   (`docs/dev/calibration.md`); don't bring them back.
+- The per-bin EQ (on by default, `per_bin_cal`) is re-measured by every
+  phase calibration (MEASURING_PER_BIN), and after it the phasor is
+  re-measured on the equalized stream (`fold_after_eq`). So the
+  compensation vector belongs to the EQ it was measured with: turning the
+  EQ off recalibrates, and a path that drops the EQ (`ready` false) must
+  recalibrate or mark `--kerberos` STALE - except putting the same taps back
+  at the same tuning (`docs/dev/calibration.md` *The per-bin EQ in the
+  product*).
 
 Hardware and replies
 - `init_rtlsdr_device()` fails a channel whose sample rate, centre frequency
@@ -150,8 +171,12 @@ Hardware and replies
   value (`SdrUpdateResult`); the bool `update_sdr_settings()` returns means
   "hardware written, recalibrate".
 - 8092: `TCP_NODELAY` on every platform, no auth but it hangs up on HTTP
-  requests, and only `get_status` is answered during an element-count
-  change. 8091 / 1234 stream bulk data and keep Nagle.
+  requests, and only `get_status` and `set_station_identity` are answered
+  during an element-count change. 8091 / 1234 stream bulk data and keep
+  Nagle. Commands are matched by substring, except `set_station_identity`:
+  parsed as JSON and checked first, because its callsign is free text that
+  may be a command word ("restart"). A new command carrying free text must
+  be dispatched the same way.
 - Downconverter HID reports are exactly 17 bytes with a leading 0
   report-id; a malformed frame wedges the moRFeus until a power cycle.
   High-side injection is undone by negating Q in the conversion loop.
@@ -173,7 +198,8 @@ Hardware and replies
   `docs/dev/operating-modes.md`) a hop's gain is written with its retune,
   stored only once the tuner took it, and every tuner is back at the
   common gain before the mode is left; the lag FIR's tail is reset at a
-  flush (it carried 3 samples of the hop before into the next packet).
+  flush (it carried the hop before's last samples into the next packet's
+  first ones - 3 with the 8-tap filter of the time, 7 with today's 16).
 - The fork's retunes no longer shift a stream (`RTLSDR_NO_STREAM_SLIP`: a
   USB control IN of 3, 7, 11 ... bytes made the RTL2832U drop 2 samples -
   `../docs/dev/librtlsdr-fork.md`). With an older library heimdall still
@@ -187,6 +213,9 @@ Persistence (`heimdall_settings.conf`)
   mode's plan (`settings::note_sweep`; not its run / pause) are saved.
   An element count is saved only when chosen at runtime
   (`persisted_num_elements`), never from `-n` or `--kerberos`.
+  The station identity kraken_doa sends (`station_callsign` /
+  `station_color`) is saved when it changes (`core/station_identity.*`;
+  `../docs/dev/station-identity.md`).
 
 Performance
 - Flags `-O3 -fno-math-errno -fcx-fortran-rules`, no fast-math (on macOS

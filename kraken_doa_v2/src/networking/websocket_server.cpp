@@ -29,6 +29,7 @@
 #include "utils/platform.hpp"
 #include "utils/fs_compat.hpp"
 #include "utils/tls_compat.hpp"
+#include "trunk_follow.hpp"
 #include "cert_status.hpp"
 #include "settings_store.hpp"
 #include <sys/stat.h>
@@ -93,6 +94,7 @@ struct PerSocketData {
     int64_t net_ms = 0;           // when they last went
     uint32_t sweep_full = 0;      // SWEEP_FULL:<n>: 0 off, 1 every bin, else at most n values (sweep::full_pool)
     bool full_snapshot = false;   // the store as it is, once (on SWEEP_FULL:1)
+    uint32_t levels_gen = 0;      // sweep::levels_gen() this socket's set was made at (SWEEP_LEVELS: a snapshot)
     bool full_due = false;        // its flag-2 frame went this tick: a completed sweep's set
     std::shared_ptr<const sweep::FullSet> full;   // the set being sent
     bool full_z = false;          // SWEEP_FULL_Z:1 - this page inflates deflated parts (type 11 flag 8)
@@ -364,6 +366,7 @@ void handle_sweep_view(WS* ws, string_view args) {
     if (!ud->sweep_view) {
         ud->sweep_view = true;
         ud->sweep_completions = sweep::completions();   // its first frame is no waterfall line
+        ud->levels_gen = sweep::levels_gen();
         g_sweep_sockets.insert(ws);
     }
 }
@@ -521,8 +524,15 @@ void pump_full(WS* ws, FullCache* lazy, uint32_t grid) {
 void send_sweep_views() {
     const uint64_t ver = sweep::data_version();
     const uint32_t done = sweep::completions();
+    const uint32_t lgen = sweep::levels_gen();
     for (ClientWS* ws : g_sweep_sockets) {
         PerSocketData* ud = ws->getUserData();
+        // SWEEP_LEVELS changed: the stored sweep was redrawn - a full-resolution page gets it as a
+        // snapshot (its last set showed the other levels; paused, no completed sweep brings one)
+        if (ud->levels_gen != lgen) {
+            ud->levels_gen = lgen;
+            if (ud->sweep_full) ud->full_snapshot = true;
+        }
         if (!(ud->sub_mask & SUB_FFT) || ws->getBufferedAmount() > SPEC_MAX_BUFFERED) continue;
         const bool completes = ud->sweep_completions != done;
         if (!ud->sweep_dirty && !completes && ud->sweep_version == ver) continue;
@@ -1614,6 +1624,11 @@ void WebSocketServer::web_server_main() {
                     for (const auto& m : rec::tick_messages()) global_ssl_app->publish(TOPIC_CTL, m, uWS::TEXT, false);
                 }, 1000, 1000);
 
+                // Trunk following: the state machine (grants -> voice VFOs), its
+                // status on change / every second while active - trunk_follow.hpp
+                struct us_timer_t* trunk_timer = us_create_timer(native_loop, 0, 0);
+                us_timer_set(trunk_timer, [](struct us_timer_t* /*timer*/) { trunk::tick(); }, trunk::TICK_MS, trunk::TICK_MS);
+
                 // 🗂 Decoder Logging status (disk space, sizes) - every 2 s
                 struct us_timer_t* declog_timer = us_create_timer(native_loop, 0, 0);
                 us_timer_set(declog_timer, [](struct us_timer_t* /*timer*/) {
@@ -1668,7 +1683,7 @@ void WebSocketServer::web_server_main() {
 bool WebSocketServer::auth_enabled() { return auth_required(); }
 
 void WebSocketServer::broadcast_json_message(const string& json) {
-    if (!global_ssl_app || !loop) return;
+    if (!global_ssl_app || !loop || json.empty()) return;   // (never an empty frame: a builder with nothing to say returns "")
 
     // CRITICAL: uWebSockets publish() is NOT thread-safe.
     // The scanner thread (and potentially others) call this from outside the
@@ -1723,6 +1738,9 @@ void WebSocketServer::doa_http_server_thread() {
                 // This handler owns its cache on the same event-loop thread.
                 static std::string last_good_message;
                 static std::string last_source_key;
+                // Debug: the bearings go on through the noise source; a hold
+                // then serves the last message without a noise-source frame
+                static std::string last_clean_message;
 
                 // "Retune calibration in progress": while the server retunes it
                 // pulses the noise source, and bearings computed on that injected
@@ -1731,24 +1749,27 @@ void WebSocketServer::doa_http_server_thread() {
                 // source (+ a short hold for bursts), NOT phase_state — in steady
                 // fixed-frequency DoA the server reports phase_state 4 (CONVERGED),
                 // so a phase_state test would freeze ALL output. (Shared with the
-                // DoA logger, see doa_logger.cpp.)
-                if (doa_is_calibrating()) {
+                // DoA logger, see doa_logger.cpp.) Not with Debug on
+                // (doa_display_held): then the noise-source frames are served.
+                if (doa_display_held()) {
                     // Freeze: serve the last good bearings unchanged.
                     res->writeHeader("Content-Type", "text/html; charset=utf-8")
                        ->writeHeader("Cache-Control", "no-cache, no-store, must-revalidate")
-                           ->end(last_good_message);
+                           ->end(last_clean_message);
                     return;
                 }
 
                 // Rebuild the whole legacy CSV only if a MUSIC source frame
                 // changes; different HTTP polls must not invent measurements.
-                auto records = capture_doa_records();
+                auto records = capture_doa_records(doa_debug_enabled());
                 std::string source_key;
+                bool noise = false;
                 for (const DoaRecord& rec : records) {
                     const int64_t stamp = rec.source_stamp_ms > 0
                         ? rec.source_stamp_ms : rec.timestamp_ms;
                     source_key += std::to_string(rec.decimator_id) + ":" +
                                   std::to_string(stamp) + ";";
+                    noise |= rec.noise;
                 }
                 if (last_good_message.empty() || source_key != last_source_key) {
                     std::string message;
@@ -1757,6 +1778,7 @@ void WebSocketServer::doa_http_server_thread() {
                     }
                     last_good_message = std::move(message);
                     last_source_key = std::move(source_key);
+                    if (!noise) last_clean_message = last_good_message;
                 }
 
                 res->writeHeader("Content-Type", "text/html; charset=utf-8")

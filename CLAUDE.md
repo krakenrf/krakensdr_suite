@@ -108,6 +108,9 @@ measurements; reasons in `heimdall_v2/docs/dev/calibration.md`):
   MEASURING -> SERVOING -> CONVERGED (within +-0.02 samples).
 - Phase: phase-only, from the dominant eigenvector of the noise-source
   covariance; one unit phasor per channel, applied in the conversion loop.
+- Band edges: a 12-tap per-bin EQ per channel, on by default, fitted by
+  least squares to the noise source after the phasor; the phasor is then
+  re-measured on the equalized stream.
 - Gain is measured but not corrected: the noise source compresses the front
   end, so its gain estimates are off by up to ~2.4 dB.
 - The R820T IF VGA is fixed (`rtlsdr_set_tuner_if_mode(10000 + step)`,
@@ -150,8 +153,9 @@ independent tuners). Every consumer masks the low byte.
   heimdall hops (`set_sweep`), the client stitches; the gain can be set by
   region (`set_sweep_gains`: points cut the range into regions, each with
   its own gain; the page's lane under the spectrum) - heimdall writes each
-  hop's gain with its retune, and the client shifts each hop's levels by
-  heimdall's measured gain curve (Auto gain was removed 2026-11-24);
+  hop's gain with its retune; the client draws each region's noise at 0 dB
+  (`SWEEP_LEVELS:noise`, the default) or every hop on the highest gain's
+  scale by heimdall's measured gain curve (`signal`); Auto gain was removed;
   `kraken_doa_v2/docs/dev/sweep-mode.md` holds the wire contract). The
   client follows heimdall's mode from the header flags and parks DoA /
   beamforming outside coherent mode.
@@ -190,7 +194,7 @@ the end of `kraken_doa_v2/CLAUDE.md`). Decoders also have
 - Spectrum: `spectrum-views.md` (`FFT_VIEW:`, message type 7; the Data
   rate readout, `NET_STATS:`),
   `noise-floor.md`, `bearing-spectrum.md` (colours by DoA, type 9),
-  `sweep-mode.md` (sweep mode: `SWEEP_*`, `SWEEP_VIEW:`, type 10; `SWEEP_GAINS:`, the gain by region lane),
+  `sweep-mode.md` (sweep mode: `SWEEP_*`, `SWEEP_VIEW:`, type 10; `SWEEP_GAINS:`, the gain by region lane; `SWEEP_LEVELS:`),
   `signal-classifier.md` (Signal ID: every signal labelled with its type;
   the Bands bar of worldwide bands over the spectrum)
 - VFOs: `vfo-bandwidth.md` (any width 1 kHz - 2.4 MHz, the decimator),
@@ -204,6 +208,11 @@ the end of `kraken_doa_v2/CLAUDE.md`). Decoders also have
   `plugin-<id>.md` per plugin
 - Scanning: `saved-frequency-scan.md` (the discrete, continuous and
   saved-frequency scanners are mutually exclusive), `saved-frequencies.md`
+- Trunked systems: `trunk-following.md` (a voice VFO per granted call,
+  never saved; paused while a scanner runs; optional retunes: an excursion
+  outside the span in coherent mode, voice tuners in independent mode; a
+  control-channel search - a fourth scanner -, its memory
+  trunk_control_channels.json, click to follow)
 - Map: `map.md`, `map-search.md`, `station-on-map.md`, `osm-masts.md`,
   `viewshed.md`, `path-loss.md`, `range.md` (range from signal strength,
   a VFO's level on mouseover), `incident-map.md`, `mobile-df.md`,
@@ -214,8 +223,12 @@ the end of `kraken_doa_v2/CLAUDE.md`). Decoders also have
 - Other: `ai-assistant.md`, `web-mapper.md`, `array-calibration.md`
   (experimental), `array-calculator.md`, `wideband-variant.md`,
   `fft-pffft.md`, `liquid-dsp.md`, `power.md` (the page's Restart / Shut down),
+  `update.md` (Setup Settings → Update: git fetch + fast-forward; a Restart
+  from the page builds a changed tree first),
   `bias-tees.md` (the antenna bias tees from the top bar; heimdall's
-  `set_antenna_bias_tees`)
+  `set_antenna_bias_tees`), `docs/dev/station-identity.md` (both apps: tab
+  title, favicon, top-bar badge and a colour per station - `STATION_COLOR:`,
+  heimdall's `set_station_identity`)
 
 ## Rules
 
@@ -243,7 +256,9 @@ the end of `kraken_doa_v2/CLAUDE.md`). Decoders also have
   `external/pffft/`. Also keep equal: `UWS_COMMIT` in both Makefiles and the
   Dockerfile; the `WB_*` constants in both config files;
   `src/rdf_engine.cpp` and its JavaScript port in kraken_doa.html (check with
-  `kraken_doa_v2/tools/replay_validate.mjs --cpp`).
+  `kraken_doa_v2/tools/replay_validate.mjs --cpp`); the station identity
+  block (`scripts/station-identity.js`) in both pages and the swatch ids in
+  both apps' C++ (`node scripts/check-station-identity.js`).
 
 ### Numerics
 - Never build with `-Ofast` or `-ffinite-math-only`: they turn
@@ -339,15 +354,20 @@ the end of `kraken_doa_v2/CLAUDE.md`). Decoders also have
   shared build and lose the sample-clock servo and GPIO control). heimdall
   requires 578b43d or later on every platform (`RTLSDR_FIX_MARK` =
   `rtlsdr_finish_tune`); its Makefile fast-forwards an older clone or stops
-  with instructions, and the Dockerfile pins `LIBRTLSDR_COMMIT`. Don't
-  install `librtlsdr-dev`; distro rtl-sdr packages may stay installed. A
-  fork that defines `RTLSDR_NO_STREAM_SLIP` (2026-11-21; a USB control read
-  of 3, 7, 11 ... bytes made the RTL2832U drop 2 samples, so every retune
-  shifted that dongle's stream) lets heimdall return to coherent phase-only
-  and sweep with the faster tune call; one that defines
-  `RTLSDR_HAS_GAIN_FAST` (patch 0003 in `docs/dev/librtlsdr-patches/`)
-  writes the sweep's per-hop gain inside the tune (else each write costs
-  ~9 ms: +6 % a sweep). Older forks still work
+  with instructions. The fork's ff2bb7b has everything heimdall uses
+  (until it is pushed: `docs/dev/librtlsdr-patches/`): the R820T's IF centre
+  at 2.4 MS/s 1.815 MHz (`RTLSDR_R82XX_IF_1815`; was 1.6, which put the
+  band's top edge on the tuner's IF high-pass), `RTLSDR_NO_STREAM_SLIP` (a USB control read of 3, 7, 11 ... bytes
+  made the RTL2832U drop 2 samples, so every retune shifted that dongle's
+  stream - with it heimdall returns to coherent phase-only and sweeps with
+  the faster tune call) and `RTLSDR_HAS_GAIN_FAST` (the sweep's per-hop
+  gain inside the tune; else ~9 ms a write, +6 % a sweep). Older forks
+  still work. A clone without the newest feature
+  (`RTLSDR_FEATURE_MARK`) is fetched and fast-forwarded softly by make
+  (`scripts/librtlsdr-update.sh`: 30 s at most, nothing discarded, once per
+  HEAD or week; on failure one line and the build goes on); the Dockerfile
+  pins `LIBRTLSDR_COMMIT` (move both together). Don't install
+  `librtlsdr-dev`; distro rtl-sdr packages may stay installed
   (`docs/dev/librtlsdr-fork.md`).
 - **uWebSockets** is pinned (`UWS_COMMIT` fe7da4cb): newer master defines
   `uWS::time_ms()` without `inline` in `HttpCache.h`, and the link fails. The

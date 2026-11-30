@@ -49,8 +49,9 @@ make -C plugins PLUGIN=<id>    # one plugin (a plugin that fails to compile only
   `saved_freqs`, `sf_scanner` / `sf_scan_plan`, `continuous_scanner`,
   `scanner_manager`, `recorder*` / `sigmf` / `playback`, `voice2text`,
   `decoder_log`, `incidents` / `geo_*`, `rdf_engine` / `rdf_mapper`,
-  `talker_doa`, `vfo_level`, `array_cal`, `station_info`, `ai_*`,
-  `sweep` (sweep mode's engine), `sigclass_service` (Signal ID's runtime; the classifier core is
+  `talker_doa`, `vfo_level`, `array_cal`, `station_info` (also the station identity: the colour, the push to heimdall), `ai_*`,
+  `sweep` (sweep mode's engine), `updater` (Setup Settings → Update: git fetch / fast-forward),
+  `sigclass_service` (Signal ID's runtime; the classifier core is
   `src/sigclass/` + `include/sigclass/sigclass.hpp`).
 - `plugins/<id>/` decoders, `plugins/lib/` (libkrakendig), `plugins/sdk/`
   (plugin API `kraken_plugin.hpp` + `plugin_host.cpp`); the plugin guide is
@@ -179,7 +180,10 @@ Sandboxes and secrets
   the replay, the assistant, a test transmission's commands or the
   scanners, and is never persisted (`docs/dev/power.md`). `ANT_BIAS:` (the
   antenna bias tees, DC on the antenna ports) is kept the same way, and is
-  refused during a playback (`docs/dev/bias-tees.md`).
+  refused during a playback (`docs/dev/bias-tees.md`). So is `UPDATE:`
+  (Setup Settings → Update, `updater.cpp`: git fetch and a fast-forward of
+  the receiver's checkout, never anything that loses local work;
+  `docs/dev/update.md`).
 
 ## Testing a change
 
@@ -209,10 +213,11 @@ the job's scratch directory (not committed). The established setup:
 | Topic | File |
 |---|---|
 | Build, data flow, threads, components | `overview.md` |
-| Config constants, MUSIC DoA, UCA element ordering | `configuration.md` |
+| Config constants, MUSIC DoA, UCA element ordering; the station identity's settings (`station_id`, `station_color`) and their push to heimdall | `configuration.md` |
+| Station identity: which receiver a tab is (tab title + favicon, the top bar's badge, the colour band, `STATION_COLOR:`, `set_station_identity` to heimdall) - the contract shared with heimdall's page | `../docs/dev/station-identity.md` (repo root); the page's side in `sidebar.md` |
 | Arbitrary VFO bandwidth, the decimator (plans, block FIRs, shared pass, measurements) | `vfo-bandwidth.md` |
 | Operating modes, VFO cards, VFO tuning step, spectrum zoom, independent panes | `operating-modes.md` |
-| Sweep mode (the fourth operating mode: the tuners step through a range, one wide spectrum + waterfall; the wire contract with heimdall and the page, the engine, FFT message types 10 and 11 - the full-resolution sets, deflated for a page that asks; the gain by region and its lane under the spectrum) | `sweep-mode.md` |
+| Sweep mode (the fourth operating mode: the tuners step through a range, one wide spectrum + waterfall; the wire contract with heimdall and the page, the engine, FFT message types 10 and 11 - the full-resolution sets, deflated for a page that asks; the gain by region and its lane under the spectrum; its levels over the noise or on one scale, `SWEEP_LEVELS`) | `sweep-mode.md` |
 | The sidebar's boxes (collapse, move, remembered layout); how controls and text are written on the whole page | `sidebar.md` |
 | The colour palette (tokens, the reasoning, rules, data colours that stay) | `theme.md` |
 | The icon set (one monochrome SVG sprite, `icon()`, the names; no emoji) | `icons.md` |
@@ -235,6 +240,7 @@ the job's scratch directory (not committed). The established setup:
 | Station on the map; map search | `station-on-map.md`, `map-search.md` |
 | Saved frequencies and map markers | `saved-frequencies.md` |
 | Saved-frequency scan (plan, wideband mode, calibration hold, one VFO per frequency) | `saved-frequency-scan.md` |
+| Trunk following (control VFOs, grants -> voice VFOs, sites, the channel table, excursions outside the span, voice tuners, the control-channel search and memory, click to follow, TRUNK_ commands, the trunk status, trunk_systems.json) | `trunk-following.md` |
 | OpenStreetMap masts layer | `osm-masts.md` |
 | Viewshed; path loss (P.1812, ITM, P.2108, coverage) | `viewshed.md`, `path-loss.md` |
 | Incident map (pager addresses) | `incident-map.md` |
@@ -250,5 +256,6 @@ the job's scratch directory (not committed). The established setup:
 | Web mapper output | `web-mapper.md` |
 | HTTPS certificate of the web UI (a CA per receiver, narrow / wide scope, `scripts/make-cert.sh`, the in-process generator, the page's certificate section) | `https-certificate.md` |
 | Restart / Shut down from the page (power commands, platforms, privileges, safety) | `power.md` |
+| Update from the page (Setup Settings → Update: check GitHub, fast-forward to the commit shown, local changes kept; the build at the next start - run.sh's Restart software builds a changed tree, `rebuild_restart`; the page following the build page) | `update.md` |
 | Antenna bias tees from the top bar (ANT_BIAS -> heimdall's set_antenna_bias_tees, refusals, compatibility, why two presses) | `bias-tees.md` |
-| Hot paths, DC correction, FFT dB, AM loops, MUSIC gates, dev tasks, key files, common issues | `reference.md` |
+| Hot paths, DC correction, FFT dB, AM loops, MUSIC gates (the noise-source hold; the Debug switch, `DOA_DEBUG:`), dev tasks, key files, common issues | `reference.md` |
