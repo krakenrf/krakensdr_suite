@@ -43,6 +43,7 @@
 #include "power.hpp"
 #include "updater.hpp"
 #include "antenna_bias.hpp"
+#include "submit.hpp"
 #include "cert_status.hpp"
 #include <string>
 #include <utility>
@@ -628,6 +629,8 @@ vector<string> ControlHandler::get_connect_sync_messages() {
     out.push_back(updater::state_message());
     // the antenna bias tees as heimdall reports them (also in every system_status)
     out.push_back(antbias::state_message());
+    // Send IQ to KrakenRF: a recording / upload in progress, or the last result
+    out.push_back(submit::state_message());
     // Signal ID: its state and the signals identified so far
     out.push_back(sigsvc::state_json());
     std::lock_guard<std::mutex> lock(sync_store_mutex);
@@ -3389,6 +3392,12 @@ string ControlHandler::apply_command(string_view message) {
         // refused during a playback there
         if (antbias::is_command(message))
             return antbias::handle_command(message, from_page && !g_replaying_settings.load());
+        // Send IQ to KrakenRF (submit.cpp, docs/dev/send-iq.md): it sends a
+        // recording out of the receiver - a page's own socket only, never the
+        // replay, the AI assistant or a scanner; not persisted, not echoed (the
+        // pages draw {"submit":...}); refused during a playback there
+        if (submit::is_command(message))
+            return submit::handle_command(message, from_page && !g_replaying_settings.load());
         // HTTPS certificate scope (cert_status.cpp, docs/dev/https-certificate.md):
         // a page's own socket only - the scope decides what the CA can vouch
         // for on every device that installed it. Not in the settings

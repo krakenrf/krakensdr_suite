@@ -223,7 +223,8 @@ the end of `kraken_doa_v2/CLAUDE.md`). Decoders also have
   window is also every replay's home - its controls, the replay's bearings
   in the graph as its timeline; Live / File modes, selected timeframes
   for the heat map, the bearing frame)
-- Recording and playback: `recorder.md` (`SIGMF.md`), `debug-playback.md`,
+- Recording and playback: `recorder.md` (`SIGMF.md`), `send-iq.md` (Send IQ
+  to KrakenRF: one antenna's IQ to the submission service), `debug-playback.md`,
   `decoder-log.md`, `voice-to-text.md`
 - Other: `ai-assistant.md`, `web-mapper.md`, `array-calibration.md`
   (experimental), `array-calculator.md`, `wideband-variant.md`,

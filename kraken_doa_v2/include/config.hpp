@@ -13,6 +13,17 @@ constexpr int DOA_HTTP_PORT = 8081;     // Plain HTTP for DOA_value.html (Androi
 constexpr int AI_MCP_PORT = 8079;
 constexpr int TCP_DATA_PORT = 8091;
 constexpr int TCP_CONTROL_PORT = 8092;
+
+// Send IQ to KrakenRF (docs/dev/send-iq.md): the submission service (a
+// write-only Cloudflare Worker; KRAKEN_SUBMIT_URL overrides it for tests), this
+// release's submit key (public by design: it only lets a client submit) and
+// the version of the terms the page shows (the Worker's TERMS_VERSIONS must
+// list it)
+constexpr const char* SUBMIT_URL = "https://submit.krakenrf.com";
+constexpr const char* SUBMIT_KEY = "ks-2026-12";
+constexpr const char* SUBMIT_TERMS_VERSION = "2026-12-01";
+constexpr int SUBMIT_MIN_S = 30;
+constexpr int SUBMIT_MAX_S = 60;
 constexpr uint32_t TCP_MAGIC = 0x4D434851; // 'MCHQ'
 
 // GPS / gpsd Configuration

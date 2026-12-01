@@ -52,6 +52,21 @@ std::string list_message();
 
 // true while an IQ recording runs (playback refuses to start then)
 bool iq_recording();
+
+// Send IQ to KrakenRF (submit.cpp): a full-band IQ recording of antenna `ant`
+// alone for `seconds`, without the station's position; the user's recorder
+// settings are not touched. "" = started (*name = its name), else the reason.
+std::string start_single_iq(int ant, int seconds, const std::string& notes, std::string* name);
+// stops the IQ recording `name` if it is the one running (true)
+bool stop_iq(const std::string& name);
+// the last recording that ended (IQ or audio)
+struct LastInfo {
+    std::string kind, name, reason, error;
+    uint64_t bytes = 0;
+    double seconds = 0;
+    int64_t t_ms = 0;
+};
+LastInfo last_info();
 // a recording in the folder by its listed name (folder / .sigmf archive) -> its path, "" = none
 std::string item_path(const std::string& name);
 std::string recording_name();   // the one being written ("" = none)

@@ -40,6 +40,7 @@
 #include "sweep.hpp"
 #include "power.hpp"
 #include "updater.hpp"
+#include "submit.hpp"
 #include "sigclass_service.hpp"
 #include "digital/dig_plugin.hpp"
 #include <iostream>
@@ -541,6 +542,8 @@ int main(int argc, char* argv[]) {
 
     // 📼 an IQ / audio recording is finished (its metadata written)
     rec::stop();
+    // Send IQ to KrakenRF: an upload is cancelled (its thread joined)
+    submit::shutdown();
 
     // Stop the web mapper worker (reads the same decimator/station state).
     web_mapper.stop();

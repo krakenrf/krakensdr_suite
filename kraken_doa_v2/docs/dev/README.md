@@ -64,6 +64,7 @@ every session needs and points here.
 | `plugin-wildlife.md` | Wildlife collars plugin |
 | `range.md` | Range from signal strength, a VFO's level on mouseover |
 | `recorder.md` | IQ & audio recorder and playback of recordings |
+| `send-iq.md` | Send IQ to KrakenRF: one antenna's IQ (recorded 30-60 s, or a saved recording) to KrakenRF's write-only submission service |
 | `reference.md` | Hot paths, development tasks, key files, common issues, testing, dependencies |
 | `saved-frequencies.md` | Saved frequencies and map markers |
 | `saved-frequency-scan.md` | Saved-frequency scan |

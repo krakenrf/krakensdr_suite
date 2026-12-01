@@ -221,6 +221,8 @@ APP_SRCS = \
 	$(SRCDIR)/ai_sandbox.cpp \
 	$(SRCDIR)/geo_address.cpp \
 	$(SRCDIR)/geo_http.cpp \
+	$(SRCDIR)/https_client.cpp \
+	$(SRCDIR)/submit.cpp \
 	$(SRCDIR)/incidents.cpp \
 	$(SRCDIR)/saved_freqs.cpp \
 	$(SRCDIR)/sf_scan_plan.cpp \

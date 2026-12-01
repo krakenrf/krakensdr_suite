@@ -308,6 +308,27 @@ body.pb-on #pb-overlay {display:flex}
 .rec-it .rec-h {display:flex;justify-content:space-between;gap:6px;align-items:baseline}
 .rec-it .rec-h b {font-weight:normal;word-break:break-all;color:var(--t0)}
 .rec-it .rec-acts {display:flex;gap:4px;flex-wrap:wrap;margin-top:3px}
+/* Send IQ to KrakenRF (docs/dev/send-iq.md): the Recorder's button + state, and its dialog */
+.sub-row {display:flex;gap:6px;align-items:center;margin-top:8px}
+.sub-cur {border:1px solid var(--ac-l);border-radius:4px;background:var(--s4);padding:5px 7px;margin-top:6px;font-size:12px;color:var(--t0);line-height:1.5}
+.sub-cur:empty {display:none}
+.sub-cur.ok {border-color:var(--ok)}
+.sub-cur.warn {border-color:var(--warn)}
+.sub-cur.bad {border-color:var(--bad)}
+.sub-cur .sub-h {display:flex;align-items:center;gap:6px}
+.sub-cur .sub-h > span:first-child {flex:1;min-width:0}
+.sub-cur .sub-h .ic {flex:none}
+.sub-cur .sub-meta {color:var(--t3);font-size:11px}
+.sub-cur .sub-ref {color:var(--t3);font-size:11px;word-break:break-all;user-select:all}
+.sub-cur button {font-size:11px;padding:1px 7px;background:var(--l1);color:var(--t0);border:1px solid var(--l4);border-radius:3px;cursor:pointer;flex:none}
+.sub-cur .rec-dot {color:var(--bad);animation:recblink 1s steps(2) infinite}
+.sf-dlg.sub-dlg {width:440px}
+.sub-dlg .rec-seg {margin-bottom:0}
+.sub-dlg textarea {min-height:76px}
+.sub-dlg .grid2 input {width:100%}
+.sub-dlg .sub-what {color:var(--t2);font-size:12px;margin:2px 0 4px}
+.sub-dlg .sub-terms {display:flex;gap:7px;align-items:flex-start;margin-top:10px;color:var(--t2);font-size:11px;line-height:1.45;cursor:pointer}
+.sub-dlg .sub-terms input {margin-top:2px;flex:none}
 .rec-it button {font-size:11px;padding:1px 7px;background:var(--l1);color:var(--t0);border:1px solid var(--l4);border-radius:3px;cursor:pointer}
 .rec-it button:disabled {opacity:.4;cursor:default}
 .rec-it button.go {background:#4a3a75;border-color:#7d5db4}
@@ -3700,6 +3721,11 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
         </div>
         <div id="iqr-cur"></div>
         <div id="iqr-last" class="rec-note"></div>
+        <div class="sub-row">
+          <button id="sub-go" class="btn" style="flex:1" onclick="subOpen()"><svg class="ic" aria-hidden="true"><use href="#i-upload"/></svg><span>Send IQ to KrakenRF</span></button>
+          <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Sends KrakenRF a short IQ recording of a signal: one you would like a <b>decoder</b> for, or one that helps train <b>Signal ID</b>.<br><b>Send IQ to KrakenRF</b> records 30 to 60 s of the antenna shown on the spectrum (the antenna selector at the top; 2.4 MB/s) and sends it as soon as it is complete. The recording also stays in the list below. A saved IQ recording goes with its <b>Send</b> button - again only the antenna shown on the spectrum.<br>Only that one antenna is sent, without the station's position, heading or name, to KrakenRF's own storage, where nobody else can read it.</span></span>
+        </div>
+        <div id="sub-cur" class="sub-cur"></div>
         <div style="margin-top:8px;border-top:1px solid #333b46;padding-top:6px">
           <div class="rec-sub" onclick="recToggleSub('drive')"><span id="iqr-drive-tog"><svg class="ic" aria-hidden="true"><use href="#i-chev-r"/></svg></span> Drive <span class="rec-meta" id="iqr-drive-sum"></span></div>
           <div id="iqr-drive" style="display:none">
@@ -5166,6 +5192,38 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
     <div class="pw-q" id="pw-dlg-q"></div>
     <div class="b" id="pw-dlg-b"></div>
     <div class="pw-why" id="pw-dlg-why"></div>
+  </div>
+</div>
+<!-- Send IQ to KrakenRF (see SEND IQ TO KRAKENRF in the script; docs/dev/send-iq.md) -->
+<div class="sf-dlg-bg" id="sub-dlg-bg" style="display:none" onpointerdown="if(event.target===this)subClose()">
+  <div class="sf-dlg sub-dlg" id="sub-dlg" role="dialog" aria-modal="true" aria-labelledby="sub-dlg-title">
+    <div class="sf-dlg-h"><span id="sub-dlg-title">Send IQ to KrakenRF</span><span class="x" onclick="subClose()" title="Cancel (Esc)"><svg class="ic" aria-hidden="true"><use href="#i-close"/></svg></span></div>
+    <div class="sub-what" id="sub-what"></div>
+    <div id="sub-len-box">
+      <div class="lbl">Length</div>
+      <div class="rec-seg" id="sub-len">
+        <button type="button" data-v="30" onclick="subPick('len', 30)">30 s</button>
+        <button type="button" data-v="45" onclick="subPick('len', 45)">45 s</button>
+        <button type="button" data-v="60" onclick="subPick('len', 60)">60 s</button>
+      </div>
+    </div>
+    <div class="lbl">For</div>
+    <div class="rec-seg" id="sub-purpose">
+      <button type="button" data-v="decoder" onclick="subPick('purpose', 'decoder')" title="A signal you would like KrakenRF to write a decoder for">Decoder request</button>
+      <button type="button" data-v="sigid" onclick="subPick('purpose', 'sigid')" title="A signal that helps teach Signal ID to recognise its type">Signal ID training</button>
+    </div>
+    <div class="lbl">About the signal</div>
+    <textarea id="sub-desc" rows="4" maxlength="4000" placeholder="What it is, where it is used, how often it transmits"></textarea>
+    <div class="grid2">
+      <div><div class="lbl">Tags</div><input type="text" id="sub-tags" maxlength="400" placeholder="433 MHz, FSK" title="Optional, comma-separated"></div>
+      <div><div class="lbl">Email</div><input type="email" id="sub-contact" maxlength="254" placeholder="Optional" autocomplete="email" title="Optional: only used to ask about this recording or to say when a decoder is ready"></div>
+    </div>
+    <label class="sub-terms"><input type="checkbox" id="sub-consent"><span id="sub-terms-t"></span></label>
+    <div class="err" id="sub-err"></div>
+    <div class="b">
+      <button type="button" class="btn primary" id="sub-ok" onclick="subSend()"></button>
+      <button type="button" class="btn" onclick="subClose()">Cancel</button>
+    </div>
   </div>
 </div>
 <div class="pw-notice" id="pw-notice" style="display:none" role="alertdialog" aria-modal="true" aria-labelledby="pw-n-t">
@@ -13332,6 +13390,7 @@ function connect() {
           else if(msg.power) { pwOnState(msg.power); }
           else if(msg.update && typeof msg.update === 'object') { updOnState(msg.update); }   // ⬇ UPDATE
           else if(msg.antenna_bias) { biasOnState(msg.antenna_bias); }
+          else if(msg.submit) { subOnState(msg.submit); }
           else if(msg.decimator_freq_offset) {
             // Continuous scanner (or server) moved a tuning bar
             const dec = decimatorInfo.find(d => d.id === msg.decimator_freq_offset.id);
@@ -41350,6 +41409,7 @@ function pbEsc(t) {
 function pbOnMessage(m) {
   if (m.notice !== undefined) { lastSentFreqMhz = null; pbNotice(m.notice); return; }
   pbState = m;
+  subRender();   // Send IQ to KrakenRF: not during a playback
   const cat = [];
   for (const c of (m.catalog || [])) {
     try {
@@ -44444,7 +44504,7 @@ function recRender() {
       (lim ? ' / ' + recFmtS(lim) : '') + '</span></div>';
     if (lim) c += '<div class="rec-bar red"><i style="width:' + Math.min(100, cur.elapsed_s / lim * 100).toFixed(1) + '%"></i></div>';
     if (cur.kind === 'iq') {
-      c += '<span class="rec-meta">' + cur.channels + ' antennas · ' + (cur.iq === 'band' ? 'VFO D' + cur.vfo + ' band ' + (cur.rate / 1e3).toFixed(1) + ' kHz' : 'full band') +
+      c += '<span class="rec-meta">' + (cur.antenna !== undefined ? 'Antenna ' + cur.antenna + ' of ' + cur.antennas : cur.channels + ' antennas') + ' · ' + (cur.iq === 'band' ? 'VFO D' + cur.vfo + ' band ' + (cur.rate / 1e3).toFixed(1) + ' kHz' : 'full band') +
         ' · ' + recFmtB(cur.bytes) + ' on the drive · ' + recFmtRate(cur.bps) + '</span>';
       const q = cur.queued || 0, pct = cur.budget ? q / cur.budget * 100 : 0;
       if (q > 4e6 || fin) {
@@ -44536,6 +44596,8 @@ function recRenderList() {
     const dlName = it.kind === 'iq' ? (it.form === 'archive' ? it.name : it.name + '.sigmf') : it.name + '.tar';
     h += '<button onclick="recDownload(' + q + ',' + "'" + recEsc(dlName).replace(/'/g, '') + "'" + ',' + (it.bytes || 0) + ')" title="' +
       (it.kind === 'iq' ? 'Download as one SigMF archive (.sigmf = an uncompressed tar of the folder)' : 'Download all files as one .tar') + '">' + icon('download') + '<span>' + recEsc(dlName.split('.').pop()) + '</span></button>';
+    if (it.kind === 'iq' && !it.error)
+      h += '<button onclick="subOpen(' + q + ')" title="Send one antenna of it to KrakenRF (the antenna shown on the spectrum)">' + icon('upload') + '<span>Send</span></button>';
     h += '<button class="del" ' + (on ? 'disabled ' : '') + 'onclick="recDelete(' + q + ')" title="Delete it from the receiver">' + icon('trash') + '</button></div></div>';
   }
   if (list.dataset.html !== h) { list.dataset.html = h; list.innerHTML = h; }
@@ -44551,6 +44613,129 @@ function recDelete(name) {
   });
 }
 function recNote(html) { const el = $id('iqr-up'); if (el) el.innerHTML = html; }
+
+// ============================================================================
+// SEND IQ TO KRAKENRF (docs/dev/send-iq.md, src/submit.cpp): one antenna's IQ - the antenna shown
+// on the spectrum (activeChannel) - goes to KrakenRF's write-only submission service. "Send IQ to
+// KrakenRF" records SUBMIT_MIN_S..MAX_S seconds of it and the receiver sends the recording when it
+// is complete; a saved IQ recording's Send sends that antenna of it. The receiver does the work
+// and tells every page {"submit":{phase, step, ...}}; a refusal comes back as its notice (shown
+// by the page that asked). The commands are taken from a page's own socket only.
+// ============================================================================
+// The terms the receiver's SUBMIT_TERMS_VERSION stands for (the same words as the web page's)
+const SUB_TERMS = {version: '2026-12-01',
+  text: 'I made this recording or have the right to share it, and sharing it is legal where I am. KrakenRF may store, ' +
+        'analyse and use it - for example to develop decoders and to train and improve its software - and may share it ' +
+        'with people working on that. It contains nothing I am not allowed to pass on.'};
+let subState = null, subFile = '', subLen = 30, subPurpose = '', subAskedMs = 0, subNoticeSeq = null;
+function subStore(k, v) { try { if (v === undefined) return localStorage.getItem('kdoa.submit.' + k) || ''; localStorage.setItem('kdoa.submit.' + k, v); } catch (e) {} return ''; }
+function subAnt() { return Math.max(0, Math.min(activeChannel | 0, Math.max(1, activeNumElements | 0) - 1)); }
+function subBusy() { return !!subState && (subState.phase === 'recording' || subState.phase === 'uploading'); }
+function subPick(which, v) {
+  if (which === 'len') subLen = v; else subPurpose = v;
+  for (const b of $id(which === 'len' ? 'sub-len' : 'sub-purpose').children) b.classList.toggle('on', b.dataset.v == v);
+  $id('sub-err').textContent = '';
+}
+function subOpen(name) {
+  if (subBusy()) {
+    uiAlert({title: 'Send IQ to KrakenRF', icon: 'upload', kind: 'warn', text: 'A recording is being sent - wait for it, or cancel it'});
+    return;
+  }
+  subFile = name || '';
+  const ant = subAnt(), n = Math.max(1, activeNumElements | 0);
+  let what = '';
+  if (subFile) {
+    const it = recItems.find(x => x.name === subFile);
+    const ch = it ? (it.channels | 0) : 0;
+    what = subFile + ' · ' + (ch === 1 ? 'its antenna' : 'antenna ' + ant + (ch ? ' of ' + ch : ''));
+  } else {
+    what = 'Antenna ' + ant + ' of ' + n + ' · ' + Number(currentCenterFreq).toFixed(4) + ' MHz · 2.4 MHz';
+  }
+  $id('sub-what').textContent = what;
+  $id('sub-len-box').style.display = subFile ? 'none' : '';
+  $id('sub-ok').innerHTML = icon('upload') + '<span>' + (subFile ? 'Send' : 'Record and send') + '</span>';
+  $id('sub-terms-t').textContent = SUB_TERMS.text;
+  $id('sub-consent').checked = false;
+  $id('sub-contact').value = subStore('contact');
+  subPick('len', subLen);
+  subPick('purpose', subStore('purpose'));
+  $id('sub-err').textContent = '';
+  $id('sub-dlg-bg').style.display = 'flex';
+  setTimeout(() => $id('sub-desc').focus(), 0);
+}
+function subClose() { $id('sub-dlg-bg').style.display = 'none'; }
+function subSend() {
+  const err = t => { $id('sub-err').textContent = t; };
+  const description = $id('sub-desc').value.trim(), contact = $id('sub-contact').value.trim();
+  if (subPurpose !== 'decoder' && subPurpose !== 'sigid') return err('Choose what it is for');
+  if (description.length < 3) return err('Describe the signal');
+  if (contact && !/^[^\s@<>",]+@[^\s@<>",]+\.[^\s@<>",]{2,}$/.test(contact)) return err('Check the email address');
+  if (!$id('sub-consent').checked) return err('Accept the terms to send');
+  const o = {purpose: subPurpose, description, contact, consent: true, terms: SUB_TERMS.version, ant: subAnt(),
+             tags: $id('sub-tags').value.split(',').map(t => t.trim()).filter(Boolean).slice(0, 10)};
+  subStore('contact', contact);
+  subStore('purpose', subPurpose);
+  subAskedMs = Date.now();
+  if (subFile) send('SUBMIT_FILE:' + JSON.stringify(Object.assign(o, {name: subFile})));
+  else send('SUBMIT_RECORD:' + JSON.stringify(Object.assign(o, {seconds: subLen})));
+  $id('sub-desc').value = '';
+  $id('sub-tags').value = '';
+  subClose();
+}
+function subOnState(m) {
+  subState = m;
+  // a refusal: told to the page that asked (every page gets the state)
+  if (subNoticeSeq !== null && m.notice_seq !== subNoticeSeq && m.notice && Date.now() - subAskedMs < 15000)
+    uiAlert({title: 'Send IQ to KrakenRF', icon: 'upload', kind: 'warn', text: m.notice.charAt(0).toUpperCase() + m.notice.slice(1)});
+  subNoticeSeq = m.notice_seq;
+  subRender();
+}
+function subRender() {
+  const el = $id('sub-cur'), go = $id('sub-go');
+  if (!el || !go) return;
+  const m = subState || {phase: 'idle'};
+  const pb = typeof pbState !== 'undefined' && pbState && pbState.active;
+  go.disabled = subBusy() || pb;
+  go.title = pb ? 'Not during a playback' : 'Record the antenna shown on the spectrum and send it to KrakenRF';
+  const mb = b => (b / 1e6).toFixed(b < 1e7 ? 2 : 1) + ' MB';
+  const dur = s => s < 60 ? Math.round(s) + ' s' : Math.floor(s / 60) + ' min ' + Math.round(s % 60) + ' s';
+  const bar = f => '<div class="rec-bar"><i style="width:' + Math.max(0, Math.min(100, f * 100)).toFixed(1) + '%"></i></div>';
+  const x = '<button onclick="send(\'SUBMIT_CLEAR\')" title="Dismiss">' + icon('close') + '</button>';
+  const cancel = '<button onclick="send(\'SUBMIT_CANCEL\')" title="Stop it - nothing more is sent">' + icon('stop') + '<span>Cancel</span></button>';
+  const who = recEsc(m.name || '') + (m.ant !== undefined ? ' · antenna ' + m.ant : '');
+  let h = '', cls = 'sub-cur';
+  if (m.phase === 'recording') {
+    const e = Math.min(m.elapsed_s || 0, m.seconds || 0);
+    h = '<div class="sub-h"><span><span class="rec-dot">●</span> Recording ' + e.toFixed(0) + ' / ' + (m.seconds || 0) + ' s</span>' + cancel + '</div>' +
+        bar(m.seconds ? e / m.seconds : 0) + '<div class="sub-meta">Antenna ' + m.ant + ' · then sent to KrakenRF</div>';
+  } else if (m.phase === 'uploading') {
+    const steps = {preparing: 'Preparing', requesting: 'Connecting', uploading: 'Sending', retrying: 'Connection lost - retrying', checking: 'Checking'};
+    let line = steps[m.step] || 'Sending';
+    if (m.step === 'uploading' && m.total)
+      line += ' ' + Math.floor(100 * m.sent / m.total) + ' %';
+    let meta = who;
+    if (m.total) meta += ' · ' + mb(m.sent || 0) + ' of ' + mb(m.total);
+    if (m.step === 'uploading' && m.bps > 0) meta += ' · ' + ((m.bps * 8) / 1e6).toFixed(1) + ' Mbit/s · ' + dur(Math.max(0, m.total - m.sent) / m.bps) + ' left';
+    h = '<div class="sub-h"><span' + (m.step === 'retrying' && m.error ? ' title="' + recEsc(m.error) + '"' : '') + '>' + icon('upload', 't') + ' ' + line + '</span>' + cancel + '</div>' +
+        bar(m.total ? (m.sent || 0) / m.total : 0) + '<div class="sub-meta">' + meta + '</div>';
+  } else if (m.phase === 'done') {
+    const sus = m.status === 'suspect';
+    cls += sus ? ' warn' : ' ok';
+    h = '<div class="sub-h"><span' + (sus && m.reason ? ' title="' + recEsc(m.reason) + '"' : '') + '>' + icon(sus ? 'warn' : 'ok', 't') + ' ' +
+        (sus ? 'Sent - not a complete SigMF recording' : 'Sent to KrakenRF') + '</span>' + x + '</div>' +
+        '<div class="sub-meta">' + who + (m.total ? ' · ' + mb(m.total) : '') + '</div><div class="sub-ref" title="Quote it when you write to KrakenRF about this recording">' + recEsc(m.id || '') + '</div>';
+  } else if (m.phase === 'failed') {
+    cls += ' bad';
+    h = '<div class="sub-h"><span>' + icon('no', 't') + ' Not sent</span>' + x + '</div><div class="sub-meta">' + recEsc(m.error || '') + '</div>';
+  } else if (m.phase === 'cancelled') {
+    h = '<div class="sub-h"><span>' + icon('stop', 't') + ' Cancelled</span>' + x + '</div>' + (m.name ? '<div class="sub-meta">' + who + '</div>' : '');
+  }
+  if (el.dataset.html !== h) { el.dataset.html = h; el.innerHTML = h; }
+  if (el.className !== cls) el.className = cls;
+}
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && $id('sub-dlg-bg') && $id('sub-dlg-bg').style.display !== 'none') { e.preventDefault(); subClose(); }
+});
 // a download streamed to a file where the browser can (File System Access:
 // Chrome / Edge), else through memory (a blob) - a multi-GB recording asks first
 async function recDownload(rel, filename, bytes) {

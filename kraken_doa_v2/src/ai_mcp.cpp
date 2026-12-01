@@ -35,6 +35,7 @@
 #include "control_handler.hpp"
 #include "power.hpp"
 #include "updater.hpp"
+#include "submit.hpp"
 #include "decimator_manager.hpp"
 #include "decoder_log.hpp"
 #include "decoder_log_names.hpp"
@@ -1191,6 +1192,11 @@ std::string cmd(const std::string& c) {
     if (updater::is_command(c))
         return "Refused: checking for and installing software updates is only for the user (Setup Settings -> Update) "
                "- the assistant may not do it";
+    // Send IQ to KrakenRF: recordings leave the receiver only on the user's own
+    // button (submit.cpp refuses every other caller too)
+    if (submit::is_command(c))
+        return "Refused: sending IQ recordings to KrakenRF is only for the user (the Recorder's Send IQ button) - the "
+               "assistant may not do it";
     return ControlHandler::apply_command(c);
 }
 

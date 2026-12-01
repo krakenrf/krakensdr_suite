@@ -50,7 +50,7 @@ make -C plugins PLUGIN=<id>    # one plugin (a plugin that fails to compile only
   `scanner_manager`, `recorder*` / `sigmf` / `playback`, `voice2text`,
   `decoder_log`, `incidents` / `geo_*`, `rdf_engine` / `rdf_mapper`,
   `talker_doa`, `vfo_level`, `array_cal`, `station_info` (also the station identity: the colour, the push to heimdall), `ai_*`,
-  `bearing_history`, `sweep` (sweep mode's engine), `updater` (Setup Settings → Update: git fetch / fast-forward),
+  `bearing_history`, `submit` + `https_client` (Send IQ to KrakenRF), `sweep` (sweep mode's engine), `updater` (Setup Settings → Update: git fetch / fast-forward),
   `sigclass_service` (Signal ID's runtime; the classifier core is
   `src/sigclass/` + `include/sigclass/sigclass.hpp`).
 - `plugins/<id>/` decoders, `plugins/lib/` (libkrakendig), `plugins/sdk/`
@@ -183,7 +183,9 @@ Sandboxes and secrets
   refused during a playback (`docs/dev/bias-tees.md`). So is `UPDATE:`
   (Setup Settings → Update, `updater.cpp`: git fetch and a fast-forward of
   the receiver's checkout, never anything that loses local work;
-  `docs/dev/update.md`).
+  `docs/dev/update.md`). And `SUBMIT_*` (Send IQ to KrakenRF, `submit.cpp`:
+  a recording leaves the receiver; refused during a playback, never from
+  the assistant; `docs/dev/send-iq.md`).
 
 ## Testing a change
 
@@ -251,6 +253,7 @@ the job's scratch directory (not committed). The established setup:
 | Array calibration from ADS-B (experimental) | `array-calibration.md` |
 | Debug playback | `debug-playback.md` |
 | IQ & audio recorder, SigMF, playback of recordings | `recorder.md` |
+| Send IQ to KrakenRF (one antenna's IQ - a new 30-60 s recording or a saved one - to KrakenRF's write-only submission service submit.krakenrf.com; the page-only `SUBMIT_*` commands, `{"submit":...}`, the location-free metadata, the recorder's one-antenna mode, the HTTPS client) | `send-iq.md` |
 | Decoder data log | `decoder-log.md` |
 | Voice to Text | `voice-to-text.md` |
 | AI assistant (MCP server, bridge, lockdown, sandbox, map layers, IQ capture) | `ai-assistant.md` |

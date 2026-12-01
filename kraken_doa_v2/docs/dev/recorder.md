@@ -186,6 +186,14 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   transport (position slider, pause, loop, recorded-at time, stop) at the
   top of the box; body class `pb-rec`: the banner / overlay "📼 PLAYBACK - not
   live" in purple with the name + position
+- One antenna (2026-12-02, for *send-iq.md*): `rec::start_single_iq` records
+  a full-band IQ recording of antenna `ant0` alone (`IqSession::M` = files =
+  1, `M_array` = the array, file k = antenna `ant0 + k` everywhere: names,
+  `spatial:channel_index`, the collection's streams and geometry, the
+  descriptions "antenna 3 of 5"; the status's `cur.antenna` / `antennas`),
+  with the location off and the user's settings untouched; every other
+  recording has `ant0` 0, `M_array` = `M`. `rec::stop_iq(name)`,
+  `rec::last_info()` for the submission's state machine
 - Shared: `include/utils/disk_util.hpp` (mkdirs, absolute, disk_space,
   fs_type, mounts_json - moved out of decoder_log.cpp, which uses it now)
 - Tests (job scratch 46eef211, not in the repo; a TEST build on 5708x +

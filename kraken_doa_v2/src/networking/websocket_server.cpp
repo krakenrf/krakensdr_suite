@@ -4,6 +4,7 @@
 #include "ai_mcp.hpp"
 #include "playback.hpp"
 #include "recorder.hpp"
+#include "submit.hpp"
 #include "utils/json_escape.hpp"
 #include "utils/host_check.hpp"
 #include "utils/parse_num.hpp"
@@ -1831,6 +1832,8 @@ void WebSocketServer::web_server_main() {
                 us_timer_set(rec_timer, [](struct us_timer_t* /*timer*/) {
                     if (!global_ssl_app) return;
                     for (const auto& m : rec::tick_messages()) global_ssl_app->publish(TOPIC_CTL, m, uWS::TEXT, false);
+                    // Send IQ to KrakenRF: a finished recording on to its upload, the progress
+                    for (const auto& m : submit::tick_messages()) global_ssl_app->publish(TOPIC_CTL, m, uWS::TEXT, false);
                 }, 1000, 1000);
 
                 // Trunk following: the state machine (grants -> voice VFOs), its
