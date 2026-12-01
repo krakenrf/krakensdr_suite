@@ -25,7 +25,8 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   rds (2026-10-22), dab (2026-11-16: two WIDE entries, `dab-sfn-three` /
   `dab-single-offset` - the generator writes the 5-antenna cu8 itself;
   talkers + `{"event"}` rows - *DAB / DAB+*), ysf (2026-11-16), analogtv,
-  tempest (four), beacon121 (two, 2026-11-21)
+  tempest (four), beacon121 (two, 2026-11-21), morse (two, 2026-11-27:
+  `morse-ardf-sprint`, `morse-mixed-emissions`)
 - The entry's commands (its `vfo.opts` as `DIGITAL_OPT:0:<decoder>.<key>:<value>`,
   then `commands`) are taken from the CATALOGUE as it is when the playback
   starts (`catalogue_commands` in playback.cpp), the cache sidecar's copy

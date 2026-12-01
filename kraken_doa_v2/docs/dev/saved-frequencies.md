@@ -9,7 +9,7 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
 **📻 Saved frequencies + 📍 map markers (one feature; `src/saved_freqs.cpp`, UI "📍 MAP MARKERS" + "📻 SAVED FREQUENCIES" in kraken_doa.html):**
 - Model: CATEGORIES {id, name, col #rrggbb}, LOCATIONS {id, name, lat, lon,
   notes, t} = the map markers, FREQUENCIES {id, name, hz, cat, loc, mode
-  ""|WBFM|NBFM|AM|DIGITAL, bw Hz (0 = the VFO's), gain null (keep the
+  ""|WBFM|NBFM|AM|USB|LSB|CW|DIGITAL, bw Hz (0 = the VFO's), gain null (keep the
   receiver's) | -1 (Auto / AGC) | dB 0..60 (0.1 steps), dec
   ""|OFF|AUTO|PLUGIN:<id>, tone, notes, t}; only name + hz are required,
   cat / loc are ids or "". A

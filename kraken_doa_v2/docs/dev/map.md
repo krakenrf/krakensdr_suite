@@ -121,7 +121,14 @@ nothing and the menu does not open. Its Layers are `mapLayHtml(['base',
   **Show** - Trails, Masts; **Direction finding** (`.coh-only`) - Lobe,
   Lines, Heat (`mapState.rdfLobe / rdfLines / rdfHeat`); **Tools** (a panel
   of their own) - Viewshed, Replay, Range (Range `.coh-only`), a switch each,
-  on while its panel is open (`vsToggle`, `lrToggle`, `rgToggle`). Each row's
+  on while its panel is open (`vsToggle`, `lrToggle`, `rgToggle`). Replay is
+  the exception since 2026-11-24 (*bearing-history.md*, "The replay in the
+  window"): its controls are in the Bearings window, so its switch is "the
+  replay's drawings on the map" - on: drawn, and the Bearings window opens on
+  the replay's controls (with nothing loaded they offer to open a log; since
+  round 3 the window is then in File mode, its lists); off:
+  nothing of it on the map, the replay stays loaded in the window; its title
+  says so. Each row's other
   `title` is the text of the button it replaced. A row is a `<label>`: a
   press on the name works the control.
 - **What stayed on the map**: the navigation column at the top right
@@ -166,7 +173,20 @@ nothing and the menu does not open. Its Layers are `mapLayHtml(['base',
 - **Viewshed and Range got a close cross** (`.map-vs-h .x.cl`, right of
   their fold): their buttons were one press away on the map, the switch is
   two; the cross closes the tool in one (`vsToggle` / `rgToggle`), the
-  Replay strip already had one (`lrClose`). The switches follow all three.
+  Replay strip already had one (`lrClose`; since 2026-11-24 the replay's
+  Close in the Bearings window). The switches follow all three.
+- The replay's drawings (since round 3, 2026-11-25, *bearing-history.md*
+  "The window's two modes"): with selected timeframes the heat map is made
+  from their rows only, and the rows taken standing still give one record
+  per place (the stay-point rule, *bearing-history.md* "FINDINGS6 and the
+  place rule as safety and yield"): drawn from the place as a fan - the rows'
+  mean lobe, every direction they saw - with a labelled line per direction
+  they point at ("100.2° ±4.0° scatter (300 rows)"; two: "100.2° (50 %)",
+  "129.9° (50 %)") and,
+  for a spread, no line but its label ("moved 67° → 147° (600 rows)"), in the
+  replay's heat-map layer (`lrDraw`, shown up to the playhead like the
+  rest). The map's drawings keep each row's own heading whatever frame
+  the Bearings graph shows.
 - **Phone**: the button 32 px tall, the popover `min(320px, 100vw - 16px)`
   wide (inside the map pane), rows 42 px, 20 px radios, the switches at
   their touch size.

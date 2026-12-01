@@ -7,6 +7,16 @@
 #include <chrono>
 #include <atomic>
 
+std::atomic<float> FMDemodulatorRobust::s_cw_pitch_{700.0f};
+std::atomic<float> FMDemodulatorRobust::s_cw_width_{500.0f};
+std::atomic<int> FMDemodulatorRobust::s_cw_gen_{0};
+
+void FMDemodulatorRobust::set_cw(float pitch_hz, float width_hz) {
+    s_cw_pitch_ = pitch_hz;
+    s_cw_width_ = width_hz;
+    s_cw_gen_++;
+}
+
 FMDemodulatorRobust::FMDemodulatorRobust() : audio_ring_buffer(AUDIO_RING_BUFFER_SIZE) {
     // Initialize with default values
     input_sample_rate = 240000.0f;
@@ -46,10 +56,13 @@ void FMDemodulatorRobust::setDemodulatorMode(DemodulatorMode mode) {
             case DemodulatorMode::WBFM: mode_name = "WBFM"; break;
             case DemodulatorMode::NBFM: mode_name = "NBFM"; break;
             case DemodulatorMode::AM:   mode_name = "AM"; break;
+            case DemodulatorMode::USB:  mode_name = "USB"; break;
+            case DemodulatorMode::LSB:  mode_name = "LSB"; break;
+            case DemodulatorMode::CW:   mode_name = "CW"; break;
             default: mode_name = "Unknown"; break;
         }
 
-        if (mode == DemodulatorMode::AM) {
+        if (mode == DemodulatorMode::AM || is_ssb_mode(mode)) {
             std::cout << "Demodulator mode changed to " << mode_name
                       << " (envelope detection)" << std::endl;
         } else {
@@ -121,6 +134,8 @@ void FMDemodulatorRobust::setupAudioProcessing(float input_rate) {
 }
 
 void FMDemodulatorRobust::updateFiltersIfNeeded() {
+    // CW's pitch / width changed (a setting for every CW VFO)
+    if (current_mode.load() == DemodulatorMode::CW && cw_gen_seen_ != s_cw_gen_.load()) need_filter_recreation = true;
     if (need_filter_recreation.exchange(false)) {
         std::lock_guard<std::mutex> lock(process_mutex);
         recreateFilters();
@@ -177,7 +192,22 @@ void FMDemodulatorRobust::recreateFilters() {
         case DemodulatorMode::WBFM: mode_name = "WBFM"; break;
         case DemodulatorMode::NBFM: mode_name = "NBFM"; break;
         case DemodulatorMode::AM:   mode_name = "AM"; break;
+        case DemodulatorMode::USB:  mode_name = "USB"; break;
+        case DemodulatorMode::LSB:  mode_name = "LSB"; break;
+        case DemodulatorMode::CW:   mode_name = "CW"; break;
         default: mode_name = "Unknown"; break;
+    }
+
+    // SSB / CW: the demodulator works at its own rate (<= 12 kHz)
+    if (is_ssb_mode(mode)) {
+        const SsbDemod::Kind k = mode == DemodulatorMode::USB ? SsbDemod::USB
+                               : mode == DemodulatorMode::LSB ? SsbDemod::LSB : SsbDemod::CW;
+        cw_gen_seen_ = s_cw_gen_.load();
+        ssb_.setup(current_input_rate, k, s_cw_pitch_.load(), s_cw_width_.load());
+        std::cout << "Created " << mode_name << " demodulator: input_rate=" << (current_input_rate / 1000.0f)
+                  << "kHz, working at " << (ssb_.out_rate() / 1000.0f) << "kHz";
+        if (mode == DemodulatorMode::CW) std::cout << ", pitch " << s_cw_pitch_.load() << " Hz, filter " << s_cw_width_.load() << " Hz";
+        std::cout << std::endl;
     }
 
     // Demodulation itself is done inline in process_decimated_samples
@@ -193,8 +223,9 @@ void FMDemodulatorRobust::recreateFilters() {
                   << "kHz, input_rate=" << (current_input_rate/1000.0f) << "kHz" << std::endl;
     }
     
-    // ALWAYS use audio resampler to guarantee exactly 48kHz output
-    float ratio = resampling_ratio.load();
+    // ALWAYS use audio resampler to guarantee exactly 48kHz output (SSB / CW:
+    // from the demodulator's own working rate)
+    float ratio = is_ssb_mode(mode) && ssb_.out_rate() > 0 ? AUDIO_SAMPLE_RATE / ssb_.out_rate() : resampling_ratio.load();
     built_ratio_ = ratio;
     
     // Design resampler parameters
@@ -332,7 +363,10 @@ void FMDemodulatorRobust::process_decimated_samples(
     float current_rate = input_sample_rate.load();
     DemodulatorMode mode = current_mode.load();
 
-    if (mode == DemodulatorMode::AM) {
+    if (is_ssb_mode(mode)) {
+        // USB / LSB / CW: band-pass + real part + AGC (ssb_demod.cpp)
+        ssb_.process(decimated_samples.data(), decimated_samples.size(), work_demod_audio_);
+    } else if (mode == DemodulatorMode::AM) {
         // AM demodulation: envelope detection
         // Simply take the magnitude of the complex signal
         for (const auto& sample : decimated_samples) {
@@ -484,6 +518,12 @@ void FMDemodulatorRobust::process_decimated_samples(
                 break;
             case DemodulatorMode::AM:
                 // AM: Moderate gain - AGC already applied in demodulation
+                gain_compensation = 1.5f;
+                break;
+            case DemodulatorMode::USB:
+            case DemodulatorMode::LSB:
+            case DemodulatorMode::CW:
+                // their AGC sets the level (peaks ~0.3, like AM after its gain)
                 gain_compensation = 1.5f;
                 break;
             case DemodulatorMode::WBFM:

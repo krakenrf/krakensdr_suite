@@ -52,7 +52,8 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   helper process; inputs are copied into a queue (q_mu; <= 3 s per VFO
   waiting, else dropped), status / history are read under st_mu. Per tap:
   analog demod at the VFO rate -> msresamp to 16 kHz -> Butterworth HP (260
-  Hz NBFM / AM - CTCSS out -, 100 Hz WBFM) + LP (3.8 / 7 kHz). FM = atan2
+  Hz NBFM / AM - CTCSS out -, 100 Hz WBFM) + LP (3.8 / 7 kHz); USB / LSB /
+  CW through `SsbDemod` (vfo-audio.md) at 12 kHz, then the same. FM = atan2
   discriminator / deviation (5 kHz NBFM, 75 kHz WBFM, 75 us de-emphasis for
   WBFM only - as the live audio); AM = envelope - 30 Hz DC, power AGC 0.5 s.
   Digital = 8 kHz x2 (firinterp)

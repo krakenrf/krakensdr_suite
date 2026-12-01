@@ -108,6 +108,9 @@ measurements; reasons in `heimdall_v2/docs/dev/calibration.md`):
   MEASURING -> SERVOING -> CONVERGED (within +-0.02 samples).
 - Phase: phase-only, from the dominant eigenvector of the noise-source
   covariance; one unit phasor per channel, applied in the conversion loop.
+- Band edges: a 12-tap per-bin EQ per channel, on by default, fitted by
+  least squares to the noise source after the phasor; the phasor is then
+  re-measured on the equalized stream.
 - Gain is measured but not corrected: the noise source compresses the front
   end, so its gain estimates are off by up to ~2.4 dB.
 - The R820T IF VGA is fixed (`rtlsdr_set_tuner_if_mode(10000 + step)`,
@@ -214,14 +217,23 @@ the end of `kraken_doa_v2/CLAUDE.md`). Decoders also have
   `viewshed.md`, `path-loss.md`, `range.md` (range from signal strength,
   a VFO's level on mouseover), `incident-map.md`, `mobile-df.md`,
   `log-replay.md`, `drive-mode.md` (DF from a vehicle: the map
-  full-window, one big bearing, big buttons, a Day look)
+  full-window, one big bearing, big buttons, a Day look),
+  `bearing-history.md` (= the DoA recording, always on: bearing
+  waterfall, long-term histogram as the timeline, exports; the Bearings
+  window is also every replay's home - its controls, the replay's bearings
+  in the graph as its timeline; Live / File modes, selected timeframes
+  for the heat map, the bearing frame)
 - Recording and playback: `recorder.md` (`SIGMF.md`), `debug-playback.md`,
   `decoder-log.md`, `voice-to-text.md`
 - Other: `ai-assistant.md`, `web-mapper.md`, `array-calibration.md`
   (experimental), `array-calculator.md`, `wideband-variant.md`,
   `fft-pffft.md`, `liquid-dsp.md`, `power.md` (the page's Restart / Shut down),
+  `update.md` (Setup Settings → Update: git fetch + fast-forward; a Restart
+  from the page builds a changed tree first),
   `bias-tees.md` (the antenna bias tees from the top bar; heimdall's
-  `set_antenna_bias_tees`)
+  `set_antenna_bias_tees`), `docs/dev/station-identity.md` (both apps: tab
+  title, favicon, top-bar badge and a colour per station - `STATION_COLOR:`,
+  heimdall's `set_station_identity`)
 
 ## Rules
 
@@ -249,7 +261,9 @@ the end of `kraken_doa_v2/CLAUDE.md`). Decoders also have
   `external/pffft/`. Also keep equal: `UWS_COMMIT` in both Makefiles and the
   Dockerfile; the `WB_*` constants in both config files;
   `src/rdf_engine.cpp` and its JavaScript port in kraken_doa.html (check with
-  `kraken_doa_v2/tools/replay_validate.mjs --cpp`).
+  `kraken_doa_v2/tools/replay_validate.mjs --cpp`); the station identity
+  block (`scripts/station-identity.js`) in both pages and the swatch ids in
+  both apps' C++ (`node scripts/check-station-identity.js`).
 
 ### Numerics
 - Never build with `-Ofast` or `-ffinite-math-only`: they turn
@@ -345,8 +359,9 @@ the end of `kraken_doa_v2/CLAUDE.md`). Decoders also have
   shared build and lose the sample-clock servo and GPIO control). heimdall
   requires 578b43d or later on every platform (`RTLSDR_FIX_MARK` =
   `rtlsdr_finish_tune`); its Makefile fast-forwards an older clone or stops
-  with instructions. The fork's master (9644d07) has everything heimdall
-  uses: `RTLSDR_NO_STREAM_SLIP` (a USB control read of 3, 7, 11 ... bytes
+  with instructions. The fork's master (ff2bb7b) has everything heimdall
+  uses: the R820T's IF centre at 2.4 MS/s 1.815 MHz (`RTLSDR_R82XX_IF_1815`; was 1.6, which put the
+  band's top edge on the tuner's IF high-pass), `RTLSDR_NO_STREAM_SLIP` (a USB control read of 3, 7, 11 ... bytes
   made the RTL2832U drop 2 samples, so every retune shifted that dongle's
   stream - with it heimdall returns to coherent phase-only and sweeps with
   the faster tune call) and `RTLSDR_HAS_GAIN_FAST` (the sweep's per-hop

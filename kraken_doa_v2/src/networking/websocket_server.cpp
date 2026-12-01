@@ -14,6 +14,7 @@
 #include "decoder_log.hpp"
 #include "wb_board.hpp"
 #include "rdf_mapper.hpp"
+#include "bearing_history.hpp"
 #include "array_cal.hpp"
 #include "voice2text.hpp"
 #include "scanner_manager.hpp"
@@ -43,6 +44,7 @@
 #include <array>
 #include <cctype>
 #include <charconv>
+#include <filesystem>
 #include <type_traits>
 #include <iomanip>
 #include <cstdlib>
@@ -57,6 +59,7 @@
 #include <unistd.h>
 #endif
 #include <functional>
+#include <atomic>
 #include <memory>
 #include <vector>
 
@@ -194,6 +197,35 @@ std::unordered_set<ClientWS*> g_video_sockets;  // sockets subscribed to decoder
 std::unordered_set<ClientWS*> g_bin_doa_sockets;  // 🎨 sockets taking type 9 (uWS loop only)
 std::unordered_set<ClientWS*> g_sweep_sockets;    // sockets with a sweep view, type 10 (uWS loop only)
 std::unordered_map<std::string, std::pair<int, int64_t>> g_auth_failures;  // ip -> (count, window start)
+
+// Bearing history's pages (bearing_history.hpp; uWS loop only): those that
+// asked for a histogram / a lobe (the answer comes later from the history's
+// thread - a serial, as a closed socket's address can come back for the next
+// one) or watch a VFO's live waterfall (its frames after seq)
+struct BhPage { uint64_t serial = 0; int live_vfo = -1; uint64_t seq = 0; };
+std::unordered_map<ClientWS*, BhPage> g_bh_pages;
+uint64_t g_bh_serial = 0;
+void bh_page_command(ClientWS* ws, string_view message) {
+    BhPage& p = g_bh_pages.try_emplace(ws).first->second;
+    if (!p.serial) p.serial = ++g_bh_serial;
+    if (message.starts_with("BRG_HIST_LIVE:")) {
+        int v = -1;
+        const string_view a = message.substr(14);
+        if (std::from_chars(a.data(), a.data() + a.size(), v).ec != std::errc()) v = -1;
+        p.live_vfo = v;
+        p.seq = 0;   // the ring's last frames first
+        return;
+    }
+    const uint64_t serial = p.serial;
+    bhist::query(string(message), [ws, serial](string msg, bool binary) {
+        if (!loop) return;
+        loop->defer([ws, serial, msg = std::move(msg), binary]() {
+            auto it = g_bh_pages.find(ws);
+            if (it == g_bh_pages.end() || it->second.serial != serial) return;   // gone meanwhile
+            ws->send(msg, binary ? uWS::BINARY : uWS::TEXT, binary);
+        });
+    }, serial);
+}
 
 int64_t steady_ms() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -737,7 +769,8 @@ bool request_name_ok(const std::string& s) {
 // data from getWriteOffset() on each writable event, per the uWS tryEnd model.
 template<bool SSL>
 void stream_download(uWS::HttpResponse<SSL>* res, const std::string& fullpath,
-                     const std::string& dlname) {
+                     const std::string& dlname, std::shared_ptr<void> keep = nullptr,
+                     std::shared_ptr<std::function<void()>> cancel = nullptr) {
 #ifdef _WIN32
     // Windows: only a regular file - a device name opens the device (a
     // serial GPS on COM3 would be read here, on the uWS loop thread, for
@@ -772,13 +805,22 @@ void stream_download(uWS::HttpResponse<SSL>* res, const std::string& fullpath,
 
     auto aborted = std::make_shared<bool>(false);
     res->onAborted([aborted]() { *aborted = true; });
+    // (the owner may end it - an archive download's copy taken back for the disk: closed before the body's end, the
+    // client sees an error, never a short file taken for whole)
+    if (cancel)
+        *cancel = [res, file, aborted]() {
+            if (*aborted) return;
+            *aborted = true;
+            file->close();
+            res->close();
+        };
 
     auto buf = std::make_shared<std::vector<char>>(256 * 1024);
 
     // Sends data starting at `offset`; returns true when finished/aborted,
     // false when it must wait for the next writable event.
     auto pump = std::make_shared<std::function<bool(uintmax_t)>>();
-    *pump = [res, file, total, buf, aborted](uintmax_t offset) -> bool {
+    *pump = [res, file, total, buf, aborted, keep](uintmax_t offset) -> bool {   // (keep: a download copy's bytes stay held while it is sent)
         if (*aborted) return true;
         file->clear();
         file->seekg(static_cast<std::streamoff>(offset));
@@ -789,7 +831,10 @@ void stream_download(uWS::HttpResponse<SSL>* res, const std::string& fullpath,
             std::streamsize n = file->gcount();
             if (n <= 0) return true;  // read error: stop
             auto [ok, done] = res->tryEnd(std::string_view(buf->data(), static_cast<size_t>(n)), total);
-            if (done) return true;
+            if (done) {
+                *aborted = true;   // (finished: a cancel later never touches the response - round 7)
+                return true;
+            }
             if (!ok) return false;    // backpressure: resume on onWritable
             offset += static_cast<uintmax_t>(n);
         }
@@ -1122,6 +1167,141 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
                 });
             }).detach();
         })
+        .get("/bearing_history/export", [](auto* res, auto* req) {
+            if (!request_allowed(req)) { refuse_request(res, req); return; }
+            // A span of the DoA recording (the bearing history's legacy rows) as
+            // a legacy CSV / SQLite file - what a page's map replay loads
+            // (bearing_history.hpp). ?t0=<epoch s>&t1=<epoch s>&track=<id|-1>&fmt=csv|sqlite.
+            // Token as for /recordings: bearings and the station location.
+            // Written to a temporary file on the history's export thread, then
+            // streamed from it like a recording.
+            if (auth_required() && !token_matches(req->getHeader("x-kraken-token"))) {
+                res->writeStatus("401 Unauthorized")->end("Access token required");
+                return;
+            }
+            // A custom header: a request from another site (an <img>, a form, a
+            // fetch without it) has none, and a cross-site fetch with it needs a
+            // CORS preflight this server never grants - so only a page of this
+            // receiver can start the (heavy) export. The Origin check above lets
+            // a request without Origin through, and there is no token by default.
+            if (req->getHeader("x-kraken-export") != "1") {
+                res->writeStatus("403 Forbidden")->end("X-Kraken-Export: 1 required");
+                return;
+            }
+            const std::string t0(req->getQuery("t0")), t1(req->getQuery("t1")), fmt(req->getQuery("fmt"));
+            std::string track(req->getQuery("track"));
+            if (track.empty()) track = "-1";
+            bhist::Span sp;
+            std::string err;
+            if (!bhist::parse_span(t0 + ":" + t1 + ":" + track + ":" + (fmt.empty() ? "csv" : fmt), &sp, &err)) {
+                res->writeStatus("400 Bad Request")->end(err);
+                return;
+            }
+            // &arch=<name>: only that archive file's rows (File mode: an archive opened as a log);
+            // &arch=<YYYY-MM-DD>@<store>: a day of one store, every part (rows once, in recording order);
+            // &spans=<a>-<b>,...: only the rows inside these timeframes (a selection's rows, one request)
+            const std::string ar(req->getQuery("arch")), sps(req->getQuery("spans"));
+            if (!ar.empty()) {
+                sp.arch = url_decode(ar);
+                if (bhist::arch_names(sp.arch).empty()) {
+                    res->writeStatus("404 Not Found")->end("no such archive");
+                    return;
+                }
+            }
+            if (!sps.empty() && !bhist::parse_spans(url_decode(sps), &sp, &err)) {
+                res->writeStatus("400 Bad Request")->end(err);
+                return;
+            }
+            // &max=<rows>: at most ~that many (the replay's limit) - of each k rows of a VFO's (per track) the one
+            // with the highest confidence, in time order; k in X-Kraken-Every. With track=-1 every track is thinned alike
+            const std::string mx(req->getQuery("max"));
+            if (!mx.empty()) {
+                const long long m = strtoll(mx.c_str(), nullptr, 10);
+                if (m < 1000 || m > bhist::STREAM_MAX_ROWS) {
+                    res->writeStatus("400 Bad Request")->end("max must be 1000 - " + std::to_string(bhist::STREAM_MAX_ROWS));
+                    return;
+                }
+                sp.max_rows = m;
+            }
+            const std::string dl = "bearings_" + std::to_string(sp.t0_ms / 1000) + "-" + std::to_string(sp.t1_ms / 1000) +
+                                   (sp.track >= 0 ? "_track" + std::to_string(sp.track) : std::string()) +
+                                   (sp.fmt == DoaFormat::CSV ? ".csv" : ".sqlite");
+            // (atomic: the export thread reads it to stop an export nobody waits for)
+            auto aborted = std::make_shared<std::atomic<bool>>(false);
+            res->onAborted([aborted]() { *aborted = true; });
+            const bool ok = bhist::export_stream(sp, bhist::StreamDoneNote([res, aborted, dl](int code, const std::string& path, int64_t rows, int64_t first, int64_t every, const std::string& note) {
+                auto drop = [](const std::string& f) { std::error_code ec; std::filesystem::remove(f, ec); };
+                if (!loop) { if (code == 200) drop(path); return; }
+                loop->defer([res, aborted, dl, code, path, rows, first, every, drop, note]() {
+                    if (*aborted) { if (code == 200) drop(path); return; }
+                    if (code != 200) {
+                        const char* st = code == 404 ? "404 Not Found" : code == 410 ? "410 Gone" : code == 413 ? "413 Payload Too Large"
+                                       : code == 503 ? "503 Service Unavailable" : code == 507 ? "507 Insufficient Storage"
+                                                     : "500 Internal Server Error";
+                        res->writeStatus(st)->writeHeader("Content-Type", "text/plain; charset=utf-8")->end(path);
+                        return;
+                    }
+                    res->writeHeader("X-Kraken-Rows", std::to_string(rows));
+                    res->writeHeader("X-Kraken-First", std::to_string(first));
+                    res->writeHeader("X-Kraken-Every", std::to_string(every));
+                    // (round 9, D2: blocks of an archive that did not decode were skipped - the rows are not all there)
+                    if (!note.empty()) res->writeHeader("X-Kraken-Partial", note);
+                    stream_download(res, path, dl);
+                    // POSIX: the open file is read to its end; Windows can't
+                    // remove an open file - the export thread sweeps it later
+                    drop(path);
+                });
+            }), &err, aborted);
+            if (!ok) res->writeStatus("503 Service Unavailable")->end(err);
+        })
+        .get("/bearing_archive/*", [](auto* res, auto* req) {
+            if (!request_allowed(req)) { refuse_request(res, req); return; }
+            // An archive of the DoA recording (bearing_archive/<name>.bha: the store's
+            // oldest data, compressed - bearing_archive.hpp), the file itself.
+            // Token as for /recordings: bearings and the station location
+            if (auth_required() && !token_matches(req->getHeader("x-kraken-token"))) {
+                res->writeStatus("401 Unauthorized")->end("Access token required");
+                return;
+            }
+            std::string url(req->getUrl());
+            const std::string prefix = "/bearing_archive/";
+            const std::string name = url.size() > prefix.size() ? url_decode(url.substr(prefix.size())) : "";
+            const std::string path = request_name_ok(name) ? bhist::arch_path(name) : "";
+            if (path.empty()) {
+                res->writeStatus("404 Not Found")->end("No such archive");
+                return;
+            }
+            // a copy made on the copy thread (SQLite's backup: never of a file in the
+            // middle of a write - bhist::arch_snapshot), sent and removed
+            auto aborted = std::make_shared<std::atomic<bool>>(false);
+            res->onAborted([aborted]() { *aborted = true; });
+            const bool ok = bhist::arch_snapshot(name, [res, aborted, name](int code, const std::string& p) {
+                auto drop = [](const std::string& f) { std::error_code ec; std::filesystem::remove(f, ec); };
+                if (!loop) { if (code == 200) { drop(p); bhist::copy_release(p); } return; }
+                loop->defer([res, aborted, name, code, p, drop]() {
+                    if (*aborted) { if (code == 200) { drop(p); bhist::copy_release(p); } return; }
+                    if (code != 200) {
+                        res->writeStatus(code == 404 ? "404 Not Found" : code == 507 ? "507 Insufficient Storage" : code == 503 ? "503 Service Unavailable" : "500 Internal Server Error")
+                            ->writeHeader("Content-Type", "text/plain; charset=utf-8")->end(p);
+                        return;
+                    }
+                    // (the copy's bytes stay held while it is sent: the lease goes with the stream; the disk rule may end
+                    // it - the connection closed before the body's end, the file closed and removed, the bytes given back)
+                    auto cancel = std::make_shared<std::function<void()>>();
+                    stream_download(res, p, name, bhist::copy_lease(p), cancel);
+                    drop(p);   // (POSIX: the open file is read to its end; Windows: the next start's sweep)
+                    bhist::copy_on_cancel(p, [cancel, p, drop]() {
+                        if (!loop) return;
+                        loop->defer([cancel, p, drop]() {
+                            if (*cancel) (*cancel)();
+                            drop(p);
+                            bhist::copy_release(p);
+                        });
+                    });
+                });
+            });
+            if (!ok) res->writeStatus("503 Service Unavailable")->end("busy: other archive downloads are being prepared");
+        })
         .get("/voice_clip/*", [](auto* res, auto* req) {
             if (!request_allowed(req)) { refuse_request(res, req); return; }
             // 🗣 Voice to Text: the audio clip of a transcript (<id>.opus in the
@@ -1302,6 +1482,14 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
                 return;
             }
 
+            // --- Bearing history (transport-level, this connection only):
+            // a histogram, the lobe at a time, a VFO's live waterfall
+            if (message.starts_with("BRG_HIST_Q:") || message.starts_with("BRG_HIST_AT:") ||
+                message.starts_with("BRG_HIST_LIVE:")) {
+                bh_page_command(ws, message);
+                return;
+            }
+
             // a page's own command (power commands are taken only from here)
             const auto result = ControlHandler::handle_page_message(message);
             // Acknowledgement belongs only to the browser that made the edit.
@@ -1329,6 +1517,7 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
             g_sweep_sockets.erase(ws);
             g_net_sockets.erase(ws);
             g_video_sockets.erase(ws);
+            g_bh_pages.erase(ws);
             dig::set_video_wanted(!g_video_sockets.empty());
             if (g_bin_doa_sockets.erase(ws)) bin_doa::set_viewers(static_cast<int>(g_bin_doa_sockets.size()));
             int remaining = --ws_client_count;  // keep the live dashboard count in sync
@@ -1588,6 +1777,26 @@ void WebSocketServer::web_server_main() {
                     for (const auto& m : rdfmap::grid_messages()) global_ssl_app->publish(TOPIC_CTL, m, uWS::TEXT, false);
                 }, 500, 500);
 
+                // Bearing history: the live waterfall's frames to the pages
+                // watching a VFO (5 Hz) + the status when it changed (1 Hz)
+                struct us_timer_t* bh_timer = us_create_timer(native_loop, 0, 0);
+                us_timer_set(bh_timer, [](struct us_timer_t* /*timer*/) {
+                    static unsigned tick = 0;
+                    if (!global_ssl_app) return;
+                    for (auto& [ws, p] : g_bh_pages) {
+                        if (p.live_vfo < 0 || ws->getBufferedAmount() > 256 * 1024) continue;
+                        for (const auto& m : bhist::live_rows(p.live_vfo, &p.seq, p.seq ? 200 : 600)) ws->send(m, uWS::BINARY, false);
+                    }
+                    if (++tick % 5 == 0 && global_ssl_app->numSubscribers(TOPIC_CTL) > 0 && bhist::status_changed())
+                        global_ssl_app->publish(TOPIC_CTL, bhist::status_message(), uWS::TEXT, false);
+                    // a DoA recording's file written / finished (an export, a
+                    // session's last rows): every page's recordings list again
+                    if (bhist::take_files_changed()) ControlHandler::handle_websocket_message("LOG_LIST");
+                    // the archives' list changed (a rotation, a deletion): every page gets it again
+                    if (bhist::take_arch_changed() && global_ssl_app->numSubscribers(TOPIC_CTL) > 0)
+                        global_ssl_app->publish(TOPIC_CTL, bhist::arch_list_message(), uWS::TEXT, false);
+                }, 200, 200);
+
                 // ✈ Array calibration (packets collected, the latest fit) - every 2 s
                 struct us_timer_t* arraycal_timer = us_create_timer(native_loop, 0, 0);
                 us_timer_set(arraycal_timer, [](struct us_timer_t* /*timer*/) {
@@ -1749,6 +1958,9 @@ void WebSocketServer::doa_http_server_thread() {
                 // This handler owns its cache on the same event-loop thread.
                 static std::string last_good_message;
                 static std::string last_source_key;
+                // Debug: the bearings go on through the noise source; a hold
+                // then serves the last message without a noise-source frame
+                static std::string last_clean_message;
 
                 // "Retune calibration in progress": while the server retunes it
                 // pulses the noise source, and bearings computed on that injected
@@ -1757,24 +1969,27 @@ void WebSocketServer::doa_http_server_thread() {
                 // source (+ a short hold for bursts), NOT phase_state — in steady
                 // fixed-frequency DoA the server reports phase_state 4 (CONVERGED),
                 // so a phase_state test would freeze ALL output. (Shared with the
-                // DoA logger, see doa_logger.cpp.)
-                if (doa_is_calibrating()) {
+                // DoA logger, see doa_logger.cpp.) Not with Debug on
+                // (doa_display_held): then the noise-source frames are served.
+                if (doa_display_held()) {
                     // Freeze: serve the last good bearings unchanged.
                     res->writeHeader("Content-Type", "text/html; charset=utf-8")
                        ->writeHeader("Cache-Control", "no-cache, no-store, must-revalidate")
-                           ->end(last_good_message);
+                           ->end(last_clean_message);
                     return;
                 }
 
                 // Rebuild the whole legacy CSV only if a MUSIC source frame
                 // changes; different HTTP polls must not invent measurements.
-                auto records = capture_doa_records();
+                auto records = capture_doa_records(doa_debug_enabled());
                 std::string source_key;
+                bool noise = false;
                 for (const DoaRecord& rec : records) {
                     const int64_t stamp = rec.source_stamp_ms > 0
                         ? rec.source_stamp_ms : rec.timestamp_ms;
                     source_key += std::to_string(rec.decimator_id) + ":" +
                                   std::to_string(stamp) + ";";
+                    noise |= rec.noise;
                 }
                 if (last_good_message.empty() || source_key != last_source_key) {
                     std::string message;
@@ -1783,6 +1998,7 @@ void WebSocketServer::doa_http_server_thread() {
                     }
                     last_good_message = std::move(message);
                     last_source_key = std::move(source_key);
+                    if (!noise) last_clean_message = last_good_message;
                 }
 
                 res->writeHeader("Content-Type", "text/html; charset=utf-8")

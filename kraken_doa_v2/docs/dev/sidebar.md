@@ -12,9 +12,10 @@ the dialogs. Each feature's own controls are in that feature's topic file.
   (`<h3><span class="sb-title">…</span>` + optional `?` help, optional badge,
   `<span class="sb-toggle">`) and a `.sb-content`. `data-sb` is the box's
   stable key in the stored layout: never rename one, and give a new box a new
-  key. The footer box (Open Heimdall / Reset / the layout buttons, then the
-  version line - `../../../docs/dev/version.md`) has no `data-sb`: it has no
-  header and stays last.
+  key. The footer box (Open Heimdall / Reset / the layout buttons, the Debug
+  switch - DoA through the noise source, *reference.md* -, then the version
+  line - `../../../docs/dev/version.md`) has no `data-sb`: it has no header
+  and stays last.
 - `sbBoxInit()` (comment title "SIDEBAR BOXES", runs once at script load)
   draws the chevron of every keyed header, then applies the stored layout
   and sets up the drag (`sbBoxDragInit`). A click on the header collapses /
@@ -286,7 +287,10 @@ whole page (`#page-tip`, the `?` tips' look), reached three ways:
 Which help: the closest ancestor-or-self with a `title` / `data-tip`, as
 the browser's own tooltip picks it - a `<label title>` wrapping a control
 counts for the control; an empty one, or one that only repeats the
-element's visible text, means none. The `?` tips are left to their own code.
+element's visible text, means none - unless that text is cut off by the
+width (`scrollWidth > clientWidth`: an ellipsis), then the tip is its
+whole (the replay controls' lines, a long file name; 2026-11-25). The `?`
+tips are left to their own code.
 
 How it works (the "HELP TOOLTIPS" section, `pageTipInit()`): one set of
 listeners on `window` / `document`, nothing per element and no
@@ -463,10 +467,19 @@ sends):
 | Transcription: Play failed | alert | Cannot play the audio | the reason (e.g. the audio is gone) | OK | - |
 | Transcription: CSV with none shown | alert | Nothing to export | No transcripts to export (none shown) | OK | - |
 | Transcription: Clear | confirm | Delete transcripts | Delete all N transcripts and their audio on the receiver? The decoder log files keep theirs. | Delete | `VOICE2TEXT_CLEAR` |
-| DoA Recording: Download / Replay / Delete with none selected | 3 x alert | No recording selected | Select a recording first. | OK | - |
-| DoA Recording: Download failed (HTTP, error) | 2 x alert | Download failed | `<name>: HTTP <n>` / the error | OK | - |
-| DoA Recording: Replay failed (HTTP, error) | 2 x alert | Could not load the recording | `<name>: HTTP <n>` / the error | OK | - |
-| DoA Recording: Delete | confirm | Delete recording | `"<name>"? This cannot be undone.` | Delete | `LOG_DELETE:<name>` |
+| Bearings, File mode's list "On this receiver" (the DoA Recording box until round 3, 2026-11-25): Open / Download / Delete with none selected | 3 x alert | No recording selected | Select a recording first. | OK | - |
+| Bearings, File's list: Download failed (HTTP, error) | 2 x alert | Download failed | `<name>: HTTP <n>` / the error | OK | - |
+| Bearings, File's list: Open failed (HTTP, error) | 2 x alert | Could not load the recording | `<name>: HTTP <n>` / the error | OK | - |
+| Bearings, File's list: Delete | confirm | Delete recording | `"<name>"? This cannot be undone.` | Delete | `LOG_DELETE:<name>` |
+| Bearings, Live, Export's popover: a name that cannot be a file (added 2026-11-22, the always-on recording, *bearing-history.md*) | alert | Not a file name | A file name without : / \ " ' < > backtick & that does not start with a dot. | OK | - |
+| Bearings, Export's popover: a name in the list | alert | The name is taken | `<name>` is in the list already: choose another name. | OK | - |
+| Bearings: Replay against a receiver without the recording / a VFO without history (added 2026-11-22) | alert | Replay (replay icon) | This receiver keeps no DoA rows to replay (an older kraken_doa): record with Start / Stop (Recording, at the top of this window) and open the file in File mode. / This VFO has no recorded history yet. | OK | - |
+| Bearings, Export of "the Bearings graph" while a DoA log file's replay is shown (added 2026-11-24, after the review) | alert | Export (download icon) | The Bearings graph shows a DoA log file, not the recording: choose another span, or close the replay (Close, under the graph) to export the span the graph shows. | OK | - (nothing exported). Since round 3 not reached: Export is Live's and Live's graph never shows a file - kept as a guard |
+| Bearings, File's "Archived days" (protocol 3, 2026-11-26): Open / .bha / CSV / Delete with none selected | alert | No archived day selected | Select an archived day first. | OK | - |
+| Bearings, File's "Archived days": Open of a day over the replay's cap | confirm | A big archived day | `<name>` holds about N rows - at most 120,000 open here, so it opens with every kth row. For all its rows open a part: one frequency or a quarter of the day (Which part), or make a CSV of it. | Open thinned | the export route with `arch=` |
+| Bearings, File's "Archived days": Delete | confirm (danger) | Delete archived day (trash) | Delete the archived day `<name>` (size, rows) on the receiver? This cannot be undone. | Delete | `BRG_ARCH_DELETE:<name>` |
+| Bearings, the gear's popover: an archive limit out of range | alert | Archive limit / Archive days | 0 (no archives) or 20 - 1000000 MB. / 0 (no day limit) or 1 - 36500 days. | OK | - (the field shows the receiver's value again) |
+| Bearings: Replay while a file's replay is shown; a log file not read (too big, a -wal alone, a read error) - added 2026-11-24, the replay in the Bearings window | no dialog | - | Replay is off (`aria-disabled`), its title says why ("A DoA log's replay is shown - close it ..."); a file not read: the reason in red in the replay's controls under the graph (`lrOpenFail`, which opens the window) - as the map's strip said it before | - | - |
 | Map menu: Set station here (GPS / mobile) | confirm | Use a fixed location (harmless) | The station's position comes from the GPS / the mobile app now. Use a fixed location here instead? | Use fixed location | `LOCATION_SOURCE:static`, then `STATIC_LOCATION:...` |
 | DF panel Reset, drive mode's Reset | 2 x confirm | Reset bearings | Forget the bearings collected for `<kind> <radio>` / `D<n>` and its radios / every VFO and radio? | Reset | `RDF_RESET:<vfo>:<tid>` / `:<vfo>` / `:-1` |
 | Map marker: Delete | confirm | Delete marker | `"<name>"?` Its N saved frequencies stay in the list, without a location. | Delete | `SF_LOC_DEL:<id>` |
@@ -478,6 +491,7 @@ sends):
 | Continuous scanner: Start in Wideband | alert | Coherent mode needed (warn) | leave Wideband mode first | OK | - |
 | Settings: Reset Settings to Default | confirm | Reset settings | Reset all settings to their defaults? The page will reload. | Reset | `RESET_SETTINGS`, reload |
 | IQ & Audio Recorder: a recording's trash | confirm | Delete recording | `"<name>"` from the receiver? This cannot be undone. | Delete | `RECORDER_DELETE:<name>` |
+| Bearings: Delete (a frequency's history; added 2026-11-22 with the bearing history, *bearing-history.md*) | confirm | Delete bearing history (trash) | Everything kept for `<MHz>` MHz (D`<n>`) on the receiver? This cannot be undone. | Delete | `BRG_HIST_DELETE:<vfo>`, only if the VFO still watches that frequency's track |
 | IQ & Audio Recorder: > 1.5 GB without streaming | confirm | Download into memory (harmless) | the size held in memory; where to copy it from (a selectable line) | Download | the download, as before |
 | Array calculator: copy refused | prompt | Copy the CSV / positions | the text, selected | Copy / Close | the older copy command |
 
@@ -541,7 +555,13 @@ operating mode but sweep mode (`.not-sweep`, since the merge with main of
 2026-11-25: no VFO runs there): one more keyed box. Main's Signal ID box
 (`signal-id`, *signal-classifier.md*, "Page") was added at the same place;
 the merge put Trunk Following first, then Signal ID - with the Sweep box the
-sidebar has 19 keyed boxes. A layout stored before either box loads with
+sidebar has 19 keyed boxes (18 since round 3 of the Bearings window,
+2026-11-25: the **DoA Recording** box moved into the Bearings window - the
+user: "move the record start/stop and other controls into the Bearings
+window instead of the sidebar" - its key `doa-recording` is retired, never
+reuse it; a stored layout with it still loads, `sbBoxOrder` skips it; its
+controls kept their ids in the window's top line, its popovers and File
+mode's lists, *bearing-history.md* "The window's two modes"). A layout stored before either box loads with
 both after Saved Frequencies (`sbBoxOrder`), open. It is `display:none` until the receiver
 answers `GET_TRUNK` with its status, so an older receiver leaves the sidebar
 as it was (a hidden box keeps its place in a stored order, as the Wideband
@@ -777,7 +797,10 @@ Assistant button. What it is now (CSS block "Top bar and right-hand rail"):
   **Gain, Audio, Step, Mode** -, the Bias tee button (`#tb-bias`: icon only,
   *bias-tees.md*) and at the right `.tb-right`: the status chips above the
   telemetry chips. The user asked for Step "just to the left of the mode"; it
-  was first (Step, Gain, Audio, Mode). The separators are gone.
+  was first (Step, Gain, Audio, Mode). The separators are gone. Since
+  2026-11-28 the **station badge** (`#stn-badge`) stands between the menu
+  button and the frequency - on the phone at the end of the Mode row -
+  ("Station badge, band and colour" below).
 - **Icons, not captions** (2026-11-18): the user asked to "remove all text
   like 'step', 'gain', 'audio', 'mode' on the top control bar, and do
   everything with icons instead" - the controls' own values stay text (the
@@ -903,6 +926,21 @@ Assistant button. What it is now (CSS block "Top bar and right-hand rail"):
   either (it needs ~250 px more, the WB board telemetry chip more still):
   the controls keep the first row and the right block wraps under them as
   a whole. Styled from a forced display only, no downconverter was at hand.
+  **The station badge** (2026-11-28) is not in this budget: it fits itself
+  into what is left (`stnFit`, "Station badge, band and colour" below), so
+  the bar has the rows it would have without it wherever even its narrowest
+  step fits. Measured (headless Chromium, the fake receiver, the bar's
+  12 px gap; a 16-character name with a colour, a resize sweep in 10 px
+  steps): with the sidebar the full name from 1860 px (1840 going down),
+  8 characters from 1820 (1800), the swatch alone from 1740 (1730); below
+  that not even the swatch (32 + 12 px) fits - at 1700 px the bar had
+  4.6 px to spare - so from 1700 to 1730 px the badge does cost a second
+  row (accepted: nothing narrower is left), and shows the whole name on
+  it; below 1700 the bar has two rows without the badge too; with the
+  sidebar hidden the same steps at 1570 / 1550, 1520 / 1500, 1450 /
+  1440 px. A short name ("W1AW") keeps the full step at 1800 px with the
+  sidebar. 1366, 1920 and 2560 px: the bar's height with the badge equals
+  its height without (121.3 / 63 / 63 px), sidebar shown or hidden.
 - **Tests** (2026-11-18): `test_bar.py` in the job's scratch directory (164
   checks since the value bars, real mouse / key / wheel / touch events): no
   caption text in the bar; the order by x, Step one gap left of Mode; every
@@ -1017,6 +1055,101 @@ Assistant button. What it is now (CSS block "Top bar and right-hand rail"):
   heimdall's own page (`heimdall_v2/index.html`) was a light page of its
   own until 2026-11-18; it now follows these rules and the palette -
   `heimdall_v2/docs/dev/web-ui.md`.
+
+### Station badge, band and colour (2026-11-28)
+
+A user with several stations open in one browser asked to tell the tabs
+apart and to keep the station's name in view. The design and the wire
+contract (shared with heimdall's page) are in
+`docs/dev/station-identity.md` at the repo root; here is how the page
+does it (STATION IDENTITY in the script, the CSS block after `.tb-ic`).
+
+- **Tab title and icon**: `<name> · KrakenSDR` and the station's swatch
+  with a "K" (`stnApplyHead` of the shared block, embedded byte for byte
+  in a `<script>` in `<head>`). `<name>` is the callsign, or
+  `location.hostname` while it is empty or "KrakenSDR". A static
+  `<link rel="icon" id="stn-favicon">` (a 1 x 1 PNG data URL) stands in
+  `<head>` before it, so the browser never asks for `/favicon.ico` (the
+  receiver answers unknown paths with the page). The same `<head>` script
+  sets title and icon from `localStorage` `kdoa.station` (the last
+  identity this browser saw here) before anything else loads; the
+  receiver's `STATION_ID:` / `STATION_COLOR:` replace it (`stnSet`).
+- **Badge** (`#stn-badge`): a button in the bar's style (`--l2` box,
+  `--l4` border, 28 px, 13 px `--t0` text): a 12 px chip of the swatch
+  (`stnTileURL(id, 6)`; with no colour an empty square, so the badge is as
+  wide with and without a colour - with the chip simply left out the
+  frequency moved 19 px when a colour was set) and the name, cut with an
+  ellipsis after 16 characters. Its title "Station: <name> (<swatch>) -
+  Station Information (callsign, colour)" carries the whole name,
+  `aria-label` "Station <name>". A click: the sidebar shown
+  (`toggleSidebar(true)`, the phone's drawer too), Station Information
+  expanded, scrolled into view, the Callsign field focused.
+- **The badge fits itself** (`stnFit`; the user: "don't spend a top-bar
+  row on the badge"): steps full name (<= 16 characters) -> 8 characters
+  (`.s1`) -> the swatch alone (`.s2`; with no colour `.s3`: the name's
+  first 3 characters alone, no empty square). The widest step with which
+  the bar's flex rows come out no more than without the badge wins. It is
+  decided from widths, not by trying: the bar's other items' widths, its
+  gap and inner width, the badge's padding / border / chip / gap, the name
+  measured on a canvas in the badge's font - the rows counted the way a
+  wrapping flex line fills (items in order, a new row when the next one
+  would pass the width). A wider step than the current one must fit with
+  8 px to spare (`STN_FIT_HYST`), leaving the fallback likewise: no
+  flipping at a boundary. When even the narrowest step adds a row, the row
+  is spent anyway and the widest step that adds no more shows (the whole
+  name). Run once per frame from a `ResizeObserver` on the bar and each of
+  its items (a window resize, the sidebar shown / hidden, a mode's or the
+  Wideband variant's fields appearing, the chips' texts), a
+  `MutationObserver` on the bar's children (the phone relocations move
+  groups out and back), the layout media query and every name change.
+  Measured boundaries: *Width budget* above.
+- **Phone layout**: right after ☰ the badge pushed the frequency to a
+  second row (☰ 42 + frequency 299 px leave 21 px at 390 px: the bar grew
+  157 -> 207 px). So there it follows the Bias tee button at the end of
+  the Mode row (`stnBadgePlace`, on the layout media query; back after ☰
+  on a desktop width), 34 px high like that button, the swatch and at most
+  8 characters (`.stn-name {max-width:8ch}`, no steps): the bar is as tall
+  as without it (157 px at 390, 207 at 360). The contract's rule 10 names
+  this exception.
+- **Band** (`#stn-band`, the first element of `<body>`, outside
+  `.app-container`): 4 px, `position:fixed` at the top, full width,
+  `pointer-events:none`, z-index 1490 - over the page, drive mode's map
+  and HUD (900 / 950), the phone's drawer (1000) and the assistant's dock
+  (1002), under the popovers (1500), dialogs (2050+) and tooltips. The
+  swatch's 8 px tile repeats at `background-position: 0 50%`. Shown only
+  while a colour is set; it takes no layout room (the main layout's rects
+  are identical with and without it).
+- **Colour picker**: Station Information, under the Callsign: "Colour", a
+  radio group (`#stn-pick`, `role=radiogroup`, labelled by the label) of 17
+  buttons (`role=radio`, `aria-checked`, the swatch's name in `title` and
+  `aria-label`): None (an `--s1` square with a `--t5` diagonal) and the
+  16 swatches as 8 px tiles, 20 px (28 px on a touch layout), 5 px apart,
+  wrapping. The pressed one has an `--ac-l` ring and is the group's only
+  tab stop; the arrows move and choose (wrapping), Home / End the ends;
+  keyboard focus gets a `--t0` outline 3 px out. A choice sends
+  `STATION_COLOR:<id>`; the page shows it only from the receiver's echo
+  (no optimistic update), like every setting.
+- **User text**: the callsign reaches the DOM through `textContent`,
+  `title`, `aria-label` and `document.title` only (the page's tooltip
+  writes `textContent` too).
+- **Tests** (2026-11-28, headless Chromium, real mouse / keys / touch, the
+  TEST receiver and a fake heimdall; job scratch `t_page.py` 78 checks,
+  `t_fit.py` 66, `t_push.py` 39 - the receiver side): the title (default
+  -> host name, a callsign, empty), the icon (a PNG data URL, 17 distinct,
+  unchanged by a callsign change), the cache before the WebSocket (the
+  socket held back: title, icon, badge, band and picker from the cache;
+  then the receiver wins), the badge (text, title, ellipsis, click), the
+  picker (click, a second page follows, a new page from the replay,
+  arrows / Home / End / wrap, focus ring, a refused raw value changes
+  nothing), `<img src=x onerror=...>"'&` as callsign literal everywhere
+  and nothing run, the band (4 px, fixed, full width, no pointer events),
+  the layout's rects identical with and without a colour at 1366 / 1920 /
+  2560 px with the sidebar shown and hidden, the phone (390 px: nothing
+  overflows, the bar's height unchanged, the tap opens the drawer), drive
+  mode (the band over the HUD, the HUD unchanged), no JS errors. No
+  request for `/favicon.ico` was seen - but this Chromium build did not
+  ask for one on a page without an icon link either, so that part rests on
+  the static link (code reading).
 
 ### View button and popover (2026-11-17)
 

@@ -159,6 +159,7 @@ SIGNAL_PROCESSING_SRCS = \
 	$(SRCDIR)/signal_processing/fft_processor.cpp \
 	$(SRCDIR)/signal_processing/noise_floor.cpp \
 	$(SRCDIR)/signal_processing/fm_demodulator.cpp \
+	$(SRCDIR)/signal_processing/ssb_demod.cpp \
 	$(SRCDIR)/signal_processing/audio_mixer.cpp \
 	$(SRCDIR)/signal_processing/music_processor.cpp \
 	$(SRCDIR)/signal_processing/shared_decimator.cpp \
@@ -227,6 +228,9 @@ APP_SRCS = \
 	$(SRCDIR)/decoder_log.cpp \
 	$(SRCDIR)/rdf_engine.cpp \
 	$(SRCDIR)/rdf_mapper.cpp \
+	$(SRCDIR)/bearing_history.cpp \
+	$(SRCDIR)/bearing_rotate.cpp \
+	$(SRCDIR)/bearing_archive.cpp \
 	$(SRCDIR)/vfo_level.cpp \
 	$(SRCDIR)/talker_doa.cpp \
 	$(SRCDIR)/trunk_follow.cpp \
@@ -237,6 +241,7 @@ APP_SRCS = \
 	$(SRCDIR)/recorder.cpp \
 	$(SRCDIR)/recorder_audio.cpp \
 	$(SRCDIR)/power.cpp \
+	$(SRCDIR)/updater.cpp \
 	$(SRCDIR)/antenna_bias.cpp \
 	$(SRCDIR)/sweep.cpp \
 	$(SRCDIR)/cert_status.cpp \

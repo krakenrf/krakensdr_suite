@@ -695,7 +695,7 @@ stalls), crossfaded; details `kraken_doa_v2/CLAUDE.md` *VFO audio*
   crash is reported and restarted with a back-off; a
   rebuild (atomic rename) restarts running decoders. Shipped: p25, dmr,
   tetra, dstar, nxdn, ysf, mpt1327, pagers (POCSAG + FLEX), aprs (written by the AI
-  Signal Lab, the assistant's predecessor), adsb, ais, radiosonde, dme, ils, ism, radar, ssr1030, uat, flarm, analog_id, beacon406, beacon121 (121.5 / 243 MHz swept-tone beacons), inmarsat_c (Inmarsat-C TDM / EGC), inmarsat_aero (Inmarsat Classic Aero), lora, wildlife, rds, acars, vdl2, dab, dtv and cells (ARRAY
+  Signal Lab, the assistant's predecessor), adsb, ais, radiosonde, dme, ils, ism, radar, ssr1030, uat, flarm, analog_id, beacon406, beacon121 (121.5 / 243 MHz swept-tone beacons), morse (Morse code / ARDF foxes), inmarsat_c (Inmarsat-C TDM / EGC), inmarsat_aero (Inmarsat Classic Aero), lora, wildlife, rds, acars, vdl2, dab, dtv and cells (ARRAY
   plugins: every antenna's samples, see *Digital TV* / *LTE / 5G NR Cell
   Decoder* below; both read the signals' own broadcast information). A
   plugin folder may also hold `CXXFLAGS` (extra compiler flags - only
@@ -1779,7 +1779,7 @@ tree at the repo root):
   and fast-forwards a clone older than 578b43d (the fast drag calls + the
   stalled control OUT retry; else it stops - `librtlsdr-fork.md`); a clone
   from 578b43d on that lacks the newest fork feature heimdall uses
-  (`RTLSDR_FEATURE_MARK`, today 9644d07's fast gain write) is fetched and
+  (`RTLSDR_FEATURE_MARK`, today ff2bb7b's IF centre 1.815 MHz) is fetched and
   fast-forwarded softly (`scripts/librtlsdr-update.sh`: bounded, nothing
   discarded, at most once per HEAD or week; when it can't, one line and the
   build goes on - `librtlsdr-fork.md`, *Keeping the clone current*);

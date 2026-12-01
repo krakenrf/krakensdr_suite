@@ -46,7 +46,7 @@ kraken_doa.html "BEARING SPECTRUM":**
   too"; then "Probably best to just ignore the confidence factor, and
   display everything". So: no gating, no fading by confidence, no slider.
   The confidence byte stays on the wire (informational, for native clients)
-- Colour: hue = the point's compass bearing (360 - MUSIC azimuth: N red, E
+- Colour: hue = the point's bearing from north (360 - MUSIC azimuth: N red, E
   yellow-green, S cyan, W violet; `binDoaRgb`). The hue scale is data, not
   theme (*theme.md*: data colours are not part of the palette - a cyclic
   scale depends on its exact steps), so it and the legend ring are the same
@@ -64,10 +64,11 @@ kraken_doa.html "BEARING SPECTRUM":**
 - Parked - no valid bearing exists (no frames, the reason in `{"bin_doa"}`,
   shown under the tick and on the plot): outside coherent mode (wideband
   scan, independent, generic RTL-SDRs), while the noise source is on or just
-  was (`doa_is_calibrating`), after a retune (`doa_retune_hold_active`, the
-  DoA's hold), while heimdall reports the calibration stale (0x200; the
-  KerberosSDR after a retune), when the array model gives no steering
-  (custom positions not set, a UCA of < 3 elements). Every park drops the
+  was (`doa_is_calibrating`; not with the Debug switch on, *reference.md*),
+  after a retune (`doa_retune_hold_active`, the DoA's hold), while heimdall
+  reports the calibration stale (0x200; the KerberosSDR after a retune),
+  when the array model gives no steering (custom positions not set, a UCA
+  of < 3 elements). Every park drops the
   averages. heimdall's noise flag trails the samples by up to 2 packets: a
   packet is only used once `HOLD_PACKETS` (3) more have come unparked, so
   the noise source's first samples (the same on every antenna = a false

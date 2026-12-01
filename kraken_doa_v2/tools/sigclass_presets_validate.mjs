@@ -90,6 +90,18 @@ cx.sigPresetOverrides.set('ssb',{demod:'FACTORY',hz:2700});
 const ssb=entry({...track,cls:'ssb',plugin:null,demod:null,vbw:3000});
 assert.equal(ssb.mode,''); assert.equal(ssb.bw,2700);
 assert.equal(entry({...track,unknown:true}).bw,24000);
+// Preserve upstream's newer USB/LSB/CW factory demodulation on tune.
+for (const mode of ['USB','LSB','CW']) {
+  const t={...track,cls:'ssb',plugin:null,demod:mode,vbw:3000};
+  assert.equal(entry(t).mode,mode);
+  assert.equal(entry(t).bw,2700);
+  cx.sigPresetReady=false;
+  assert.equal(entry(t).mode,mode);
+  assert.equal(entry(t).bw,3000);
+  cx.sigPresetReady=true;
+}
+console.log('PASS upstream USB/LSB/CW factory and bandwidth-only presets');
+
 cx.sigPresetReady=false;
 assert.equal(entry(track).bw,24000);
 cx.sigPresetReady=true;cx.sigPresetOverrides.clear();

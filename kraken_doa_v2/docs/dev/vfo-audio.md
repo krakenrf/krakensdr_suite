@@ -72,6 +72,89 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   clicks, the rds playback on a test build: 35 checks). The spectrum title lists the VFOs heard ("D0
   NBFM, D2 AM"). The recorder's band VFO default reads "The VFO you listen
   to (the first 🔊)"
+- USB / LSB / CW (2026-11-27, asked with the morse plugin: a keyed carrier
+  - A1A, ARDF on 80 m, CW beacons - is inaudible in AM / FM): new
+  `DemodulatorMode` values after DIGITAL (the older ones keep their numbers;
+  the VFO snapshot stores names, an older receiver reads them as WBFM).
+  `SsbDemod` (`signal_processing/ssb_demod.*`, used by `FMDemodulatorRobust`
+  and Voice to Text's tap): the VFO's samples to SSB_RATE 12 kHz (msresamp,
+  UP as well - a 2 kHz CW VFO worked at 2 kHz first and a 1.2 kHz pitch
+  aliased), a complex band-pass (Kaiser low-pass shifted to the band's
+  centre, -6 dB at the edges: USB 200 .. 2800 Hz above the VFO frequency,
+  LSB below, CW +-width / 2; tap i takes x[t - (n-1-i)], so its phase runs
+  with m - i - the first version had USB and LSB swapped), the real part
+  (CW: times the BFO at the pitch first); a hang AGC (2 ms attack, 0.25 s
+  hang, 0.5 s release) whose gain stops at NOISE_REF 12 x the noise floor's
+  rms (a 20 ms power minimum-follower rising ~2 dB/s) - an empty channel
+  plays ~12 dB under a signal. Then the usual resampler to 48 kHz (from 12
+  kHz), gain 1.5 like AM. The VFO's frequency is the carrier's: the page's
+  widths on picking USB / LSB 6 kHz (+-3: the voice on its side), CW 2 kHz.
+  `CW_PITCH:` (300 - 1500 Hz, 700) / `CW_WIDTH:` (100 - 2000 Hz, 500):
+  receiver-wide (every CW VFO), clamped (`set_applied`), persisted
+  (cw_pitch / cw_width), replayed; `FMDemodulatorRobust::set_cw` bumps a
+  generation, each CW demodulator rebuilds with its next block. The card
+  of a CW VFO has Pitch / Filter rows (`.dec-cwp` / `.dec-cww`, the globals
+  `cwPitch` / `cwWidth` from the sync commands); `setDecimatorDemodMode`
+  rebuilds the card when CW comes or goes (set in place, neither the echo
+  nor decimator_info showed a change and the rows stayed). Also: the legacy
+  DEMOD_MODE, saved frequencies (USB / LSB / CW, scan widths 6 / 2 kHz), the
+  AI assistant's demod argument and its default widths, Voice to Text,
+  the recorder's names. Tests (job scratch 018198a8 tmp/ssbt, tmp/e2e):
+  tones at 2 / 6 / 12.5 / 48 / 240 kHz VFOs land at the right audio
+  frequency; responses -6 dB at the edges, CW 500 Hz -63 dB 400 Hz off,
+  200 Hz -64 dB 200 Hz off, the other sideband 67 - 103 dB down; a keyed
+  carrier through CW: marks over gaps = the S/N in the filter (19.5 / 10.2 /
+  3.5 dB at 50 / 40 / 30 dBHz - no pumping); end to end on a TEST build with
+  the fake heimdall, the Opus stream decoded: 20 / 20 (USB / LSB / CW tones,
+  wrong side silent, pitch / width echoed, clamped, refused, replayed, a
+  1400 Hz pitch in a 1 kHz VFO), restart keeps the VFO's CW and the
+  settings; the page in headless Chromium 10 / 10 (the list, 2 / 6 kHz,
+  the rows, a pitch typed on one page shown on another, no errors)
+- USB / LSB tuning bars (2026-11-30, the user's request): a USB / LSB VFO's
+  bar shows only its sideband's half - USB the VFO frequency .. + bw / 2,
+  LSB - bw / 2 .. the VFO frequency (`vfoSide` / `vfoSpanMhz` in the
+  globals block), on the spectrum (drawBox), the waterfall's overlay and
+  the independent-mode panes. The edge on the VFO frequency is the dial:
+  no width handle there (its hit rect off the canvas; panes `noL` / `noR`
+  in paneHit) - a press there tunes the bar; the outer edge's drag is the
+  usual one (centre held, width + 2 x the movement = the edge follows the
+  pointer). Test (scratch e2e/t_side.py, headless Chromium on the TEST
+  build): NBFM / USB / LSB box against the VFO frequency's pixel, the
+  waterfall's box, an outer-edge drag of 20 px moving the edge 20 px, a
+  dial-side press tuning - 7 / 7; the panes not run (no independent mode
+  in the fake heimdall used)
+- Sideband marks (2026-11-30, the user's request "a line with a different
+  colored backstop ... so we can instantly tell if its LSB or USB"): on the
+  dial edge of a USB / LSB bar a 3 px line with 7 px backstops at its top
+  and bottom pointing into the pass band - "[" in --warn-t #f4c170 for USB,
+  "]" in --spec-t #c7aff5 for LSB, over a 5 px --s0 outline (the VFO colours
+  include orange, gold and purple) - and the name in that colour just
+  OUTSIDE the bar beside the line (after "D0" it ran across an LSB bar's own
+  line on a narrow bar). `drawSidebandMark` / `drawSidebandLabel` /
+  `SB_COLOR` in the globals block; the spectrum's and the waterfall's boxes
+  carry `side` / `dialX`, so their pan redraws (saved boxes) mark them too
+  and leave out the dial-side edge handle. Test (scratch e2e/t_mark.py): the
+  pixel on the dial edge is the sideband's colour (USB / LSB), not on NBFM,
+  no page errors - 4 / 4, screenshots checked
+- The band-edge stop (2026-12-01, the user's report: "we stop short of the
+  edge on the backstop side"): every clamp of a VFO's offset assumed the
+  bar covers +-bw / 2 (`maxOffsetHz`), so a USB bar stopped half its width
+  short of the band's lower edge, an LSB bar of the upper. Now
+  `vfoOffsetRange(d, band, bw)` gives [lo, hi] from the bar's drawn span
+  (`vfoSpanMhz`; USB: lo = -band / 2, hi = band / 2 - bw / 2) and
+  `clampOffset` / `vfoSnapOffset` (takes [lo, hi] or the old +-number) use
+  it at every site: the bar drag, click to centre, the typed frequency, the
+  frequency display's digits, an edge drag's re-fit, the pan resync, the
+  independent panes (paneMoveVfo, a pane edge drag, a typed frequency's
+  pane, a saved frequency's pane) and a saved frequency's "fits without a
+  retune". `maxOffsetHz` is left for nothing but its own comment's sake.
+  Test (scratch e2e/t_clamp.py, headless Chromium on the TEST build, band
+  1.92 MHz, VFO 200 kHz): click far out / typed frequency stop at -860 /
+  +860 kHz (NBFM), -960 / +860 (USB), -860 / +960 (LSB); a real drag of a USB
+  bar puts its dial on the band's left edge and stops its outer edge at the
+  right one - 9 / 9; the panes not run. Found with it: the spectrum's dashed
+  VFO-frequency line (drawn after the bars) ran 1 px through the middle of a
+  sideband mark - left out for USB / LSB, whose mark is that line
 - LATENCY CONTROL (2026-10-23, the user's report: "when CPU usage is high
   the audio starts to lag ... and never recovers" - heard late against the
   spectrum for good). Three buffers only ever grew: (1) each channel's

@@ -34,6 +34,7 @@
 #include "continuous_scanner.hpp"
 #include "control_handler.hpp"
 #include "power.hpp"
+#include "updater.hpp"
 #include "decimator_manager.hpp"
 #include "decoder_log.hpp"
 #include "decoder_log_names.hpp"
@@ -360,7 +361,7 @@ VfoDoa vfo_doa(int id) {
     auto inst = decimator_manager.getDecimator(id);
     if (!inst || !inst->music_processor) return r;
     const auto& mp = *inst->music_processor;
-    if (mp.getResultStampMs() == 0 || mp.isResultStale()) return r;
+    if (mp.getResultStampMs() == 0 || mp.isResultStale() || mp.isResultNoise()) return r;   // (noise: Debug's)
     auto [ang, conf] = mp.getPeakAngleWithConfidence();
     if (!is_finite_value(ang)) return r;
     r.ok = true;
@@ -1186,6 +1187,10 @@ std::string cmd(const std::string& c) {
     if (power::is_command(c))
         return "Refused: restarting, rebooting or shutting down is only for the user (the page's Restart / Shut down "
                "buttons) - the assistant may not do it";
+    // ⬇ updating the software: the same (updater.cpp refuses it too)
+    if (updater::is_command(c))
+        return "Refused: checking for and installing software updates is only for the user (Setup Settings -> Update) "
+               "- the assistant may not do it";
     return ControlHandler::apply_command(c);
 }
 
@@ -1312,7 +1317,8 @@ std::string apply_vfo_args(int id, const Json& a, bool skip_freq, std::vector<st
     if (has(a, "demod")) {
         std::string d = str_arg(a, "demod");
         for (auto& c : d) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
-        if (d != "NBFM" && d != "WBFM" && d != "AM" && d != "DIGITAL") return "demod must be NBFM, WBFM, AM or DIGITAL";
+        if (d != "NBFM" && d != "WBFM" && d != "AM" && d != "DIGITAL" && d != "USB" && d != "LSB" && d != "CW")
+            return "demod must be NBFM, WBFM, AM, USB, LSB, CW or DIGITAL";
         if (!(e = cmd("SET_DECIMATOR_DEMOD:" + std::to_string(id) + ":" + d)).empty()) return e;
     }
     if (has(a, "squelch_method")) {
@@ -1418,7 +1424,7 @@ void t_add_vfo(const Json& a, Reply r) {
         const std::string d = lower(str_arg(a, "demod", "NBFM"));
         Json bw;
         bw.type = Json::NUM;
-        bw.n = d == "wbfm" ? 200000 : d == "am" ? 10000 : 12500;
+        bw.n = d == "wbfm" ? 200000 : d == "am" ? 10000 : d == "usb" || d == "lsb" ? 6000 : d == "cw" ? 2000 : 12500;
         args.o.push_back({"bandwidth_hz", bw});
     }
     std::string e = move_vfo(id, hz);
@@ -1734,14 +1740,14 @@ std::vector<Tool>& tools() {
         {"add_vfo", "Add a VFO",
          "Adds a VFO at freq_hz (inside the band shown) with an optional bandwidth, demod (NBFM | WBFM | AM | DIGITAL) "
          "and decoder (a plugin id from list_decoders, 'auto' or 'off'); listen = play its audio. Returns its number.",
-         OBJ(NUMP("freq_hz", "Hz") "," NUMP("bandwidth_hz", "Hz, any whole Hz 1000 - 2400000") "," STRP("demod", "NBFM | WBFM | AM | DIGITAL")
+         OBJ(NUMP("freq_hz", "Hz") "," NUMP("bandwidth_hz", "Hz, any whole Hz 1000 - 2400000") "," STRP("demod", "NBFM | WBFM | AM | USB | LSB | CW | DIGITAL")
                  "," STRP("decoder", "plugin id | auto | off") "," BOOLP("listen", "hear it") "," BOOLP("transcribe", "Voice to Text"),
              REQ("\"freq_hz\"")),
          true, false, t_add_vfo},
         {"set_vfo", "Change a VFO",
          "Changes a VFO: frequency, bandwidth, demod, decoder (plugin id | auto | off), squelch (on/off, squelch_db "
          "above the floor, squelch_method FFT | DIGITAL - Digital opens on decoded frames), listen, transcribe.",
-         OBJ(INTP("vfo", "VFO number") "," NUMP("freq_hz", "Hz") "," NUMP("bandwidth_hz", "Hz, any whole Hz 1000 - 2400000") "," STRP("demod", "NBFM | WBFM | AM | DIGITAL")
+         OBJ(INTP("vfo", "VFO number") "," NUMP("freq_hz", "Hz") "," NUMP("bandwidth_hz", "Hz, any whole Hz 1000 - 2400000") "," STRP("demod", "NBFM | WBFM | AM | USB | LSB | CW | DIGITAL")
                  "," STRP("decoder", "plugin id | auto | off") "," BOOLP("squelch", "on / off") "," NUMP("squelch_db", "dB 0-80")
                  "," STRP("squelch_method", "FFT | DIGITAL") "," BOOLP("listen", "hear it") "," BOOLP("transcribe", "Voice to Text"),
              REQ("\"vfo\"")),
@@ -1764,7 +1770,7 @@ std::vector<Tool>& tools() {
         {"save_frequency", "Save a frequency",
          "Adds an entry to the user's Saved Frequencies (sidebar): name, frequency, optional demod, bandwidth, decoder, "
          "tone, notes, category (an existing category's name).",
-         OBJ(STRP("name", "name") "," NUMP("freq_hz", "Hz") "," STRP("demod", "NBFM | WBFM | AM | DIGITAL") "," NUMP("bandwidth_hz", "Hz")
+         OBJ(STRP("name", "name") "," NUMP("freq_hz", "Hz") "," STRP("demod", "NBFM | WBFM | AM | USB | LSB | CW | DIGITAL") "," NUMP("bandwidth_hz", "Hz")
                  "," STRP("decoder", "plugin id | auto") "," STRP("tone", "CTCSS / DCS / NAC") "," STRP("notes", "notes")
                  "," STRP("category", "category name"),
              REQ("\"name\",\"freq_hz\"")),

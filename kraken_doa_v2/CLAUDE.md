@@ -49,8 +49,9 @@ make -C plugins PLUGIN=<id>    # one plugin (a plugin that fails to compile only
   `saved_freqs`, `sf_scanner` / `sf_scan_plan`, `continuous_scanner`,
   `scanner_manager`, `recorder*` / `sigmf` / `playback`, `voice2text`,
   `decoder_log`, `incidents` / `geo_*`, `rdf_engine` / `rdf_mapper`,
-  `talker_doa`, `vfo_level`, `array_cal`, `station_info`, `ai_*`,
-  `sweep` (sweep mode's engine), `sigclass_service` (Signal ID's runtime; the classifier core is
+  `talker_doa`, `vfo_level`, `array_cal`, `station_info` (also the station identity: the colour, the push to heimdall), `ai_*`,
+  `bearing_history`, `sweep` (sweep mode's engine), `updater` (Setup Settings → Update: git fetch / fast-forward),
+  `sigclass_service` (Signal ID's runtime; the classifier core is
   `src/sigclass/` + `include/sigclass/sigclass.hpp`).
 - `plugins/<id>/` decoders, `plugins/lib/` (libkrakendig), `plugins/sdk/`
   (plugin API `kraken_plugin.hpp` + `plugin_host.cpp`); the plugin guide is
@@ -179,7 +180,10 @@ Sandboxes and secrets
   the replay, the assistant, a test transmission's commands or the
   scanners, and is never persisted (`docs/dev/power.md`). `ANT_BIAS:` (the
   antenna bias tees, DC on the antenna ports) is kept the same way, and is
-  refused during a playback (`docs/dev/bias-tees.md`).
+  refused during a playback (`docs/dev/bias-tees.md`). So is `UPDATE:`
+  (Setup Settings → Update, `updater.cpp`: git fetch and a fast-forward of
+  the receiver's checkout, never anything that loses local work;
+  `docs/dev/update.md`).
 
 ## Testing a change
 
@@ -209,7 +213,8 @@ the job's scratch directory (not committed). The established setup:
 | Topic | File |
 |---|---|
 | Build, data flow, threads, components | `overview.md` |
-| Config constants, MUSIC DoA, UCA element ordering | `configuration.md` |
+| Config constants, MUSIC DoA, UCA element ordering; the station identity's settings (`station_id`, `station_color`) and their push to heimdall | `configuration.md` |
+| Station identity: which receiver a tab is (tab title + favicon, the top bar's badge, the colour band, `STATION_COLOR:`, `set_station_identity` to heimdall) - the contract shared with heimdall's page | `../docs/dev/station-identity.md` (repo root); the page's side in `sidebar.md` |
 | Arbitrary VFO bandwidth, the decimator (plans, block FIRs, shared pass, measurements) | `vfo-bandwidth.md` |
 | Operating modes, VFO cards, VFO tuning step, spectrum zoom, independent panes | `operating-modes.md` |
 | Sweep mode (the fourth operating mode: the tuners step through a range, one wide spectrum + waterfall; the wire contract with heimdall and the page, the engine, FFT message types 10 and 11 - the full-resolution sets, deflated for a page that asks; the gain by region and its lane under the spectrum; its levels over the noise or on one scale, `SWEEP_LEVELS`) | `sweep-mode.md` |
@@ -222,13 +227,13 @@ the job's scratch directory (not committed). The established setup:
 | Noise floor (the spectrum's 0 dB) | `noise-floor.md` |
 | Bearing spectrum: the spectrum coloured by the DoA of each point (FFT message type 9, `BIN_DOA:`) | `bearing-spectrum.md` |
 | Signal ID: every signal labelled with its type (the classifier core, training, the runtime service, `SIGCLASS:`, the labels and the box); the Bands bar (worldwide ITU bands over the spectrum, the table and its sources) | `signal-classifier.md` |
-| VFO audio (mixer, latency control) | `vfo-audio.md` |
+| VFO audio (mixer, latency control; the USB / LSB / CW demodulators, CW pitch / filter) | `vfo-audio.md` |
 | FFT (pffft); liquid-dsp | `fft-pffft.md`, `liquid-dsp.md` |
 | Digital decoders: engine, AFC, protocol receivers, decoder tabs and tables | `digital-decoders.md` |
 | Decoder plugins (process model, registry); digital voice (codecs, incl. DAB+'s AAC library) | `decoder-plugins.md`, `digital-voice.md` |
 | Digital squelch; fixed-frequency decoders | `digital-squelch.md`, `fixed-frequency-decoders.md` |
 | DoA per talker (ID separation, packets, covariances) | `doa-per-talker.md` |
-| Plugins: ACARS, VDL Mode 2, ADS-B, AIS, ISM, LoRa, Pagers, RDS, DAB / DAB+, Radiosonde, FLARM / OGN, Digital TV, LTE / 5G NR, Pulse radar, 1030 MHz, UAT, DME, ILS / VOR, Analog FM IDs, 406 MHz, 121.5 MHz beacons, Wildlife, Inmarsat-C, Inmarsat Classic Aero | `plugin-acars.md`, `plugin-vdl2.md`, `plugin-adsb.md`, `plugin-ais.md`, `plugin-ism.md`, `plugin-lora.md`, `plugin-pagers.md`, `plugin-rds.md`, `plugin-dab.md`, `plugin-radiosonde.md`, `plugin-flarm.md`, `plugin-dtv.md`, `plugin-cells.md`, `plugin-radar.md`, `plugin-ssr1030.md`, `plugin-uat.md`, `plugin-dme.md`, `plugin-ils.md`, `plugin-analog-id.md`, `plugin-beacon406.md`, `plugin-beacon121.md`, `plugin-wildlife.md`, `plugin-inmarsat-c.md`, `plugin-inmarsat-aero.md` |
+| Plugins: ACARS, VDL Mode 2, ADS-B, AIS, ISM, LoRa, Pagers, RDS, DAB / DAB+, Radiosonde, FLARM / OGN, Digital TV, LTE / 5G NR, Pulse radar, 1030 MHz, UAT, DME, ILS / VOR, Analog FM IDs, 406 MHz, 121.5 MHz beacons, Wildlife, Inmarsat-C, Inmarsat Classic Aero, Morse / ARDF foxes | `plugin-acars.md`, `plugin-vdl2.md`, `plugin-adsb.md`, `plugin-ais.md`, `plugin-ism.md`, `plugin-lora.md`, `plugin-pagers.md`, `plugin-rds.md`, `plugin-dab.md`, `plugin-radiosonde.md`, `plugin-flarm.md`, `plugin-dtv.md`, `plugin-cells.md`, `plugin-radar.md`, `plugin-ssr1030.md`, `plugin-uat.md`, `plugin-dme.md`, `plugin-ils.md`, `plugin-analog-id.md`, `plugin-beacon406.md`, `plugin-beacon121.md`, `plugin-wildlife.md`, `plugin-inmarsat-c.md`, `plugin-inmarsat-aero.md`, `plugin-morse.md` |
 | Analog TV (PAL/NTSC luma + display); TEMPEST screen reconstruction (auto/manual video-mode detection, display, source DoA); deep-reconstruction plan | `plugin-analogtv.md`, `plugin-tempest.md`, `tempest-deep-plan.md` |
 | Plugin video display channel (`host.video_frame`, the per-VFO canvas) | `plugins/SDK.md` *Video frames* |
 | Map pane and decoder map points | `map.md` |
@@ -239,8 +244,9 @@ the job's scratch directory (not committed). The established setup:
 | OpenStreetMap masts layer | `osm-masts.md` |
 | Viewshed; path loss (P.1812, ITM, P.2108, coverage) | `viewshed.md`, `path-loss.md` |
 | Incident map (pager addresses) | `incident-map.md` |
-| Mobile direction finding; log replay | `mobile-df.md`, `log-replay.md` |
+| Mobile direction finding; log replay (its engine, formats, drawings on the map; its controls are in the Bearings window) | `mobile-df.md`, `log-replay.md` |
 | Drive mode (the map full-window, one big bearing, big buttons, Day / Night, wake lock) | `drive-mode.md` |
+| Bearing history = the DoA recording (the rail's Bearings; its controls in the window since round 3 - Live / File, selections, the bearing frame): the bearing waterfall, the long-term histogram as the timeline (scrub, the replay's playhead), its store, the DoA rows at the row interval, exports (files, the replay's download), the LOG_* commands; the rotation into compressed archives (`bearing_archive/`, their limits, the format, `tools/bh_archive.py`) and the bearing frames (relative / from north by each heading source); the Bearings window as every replay's home (its controls under the graph, the graph showing and seeking the replay) | `bearing-history.md` |
 | Range from signal strength (level -> dBm, calibration, the sweep, the posterior); a VFO's level on mouseover | `range.md` |
 | Array calibration from ADS-B (experimental) | `array-calibration.md` |
 | Debug playback | `debug-playback.md` |
@@ -251,5 +257,6 @@ the job's scratch directory (not committed). The established setup:
 | Web mapper output | `web-mapper.md` |
 | HTTPS certificate of the web UI (a CA per receiver, narrow / wide scope, `scripts/make-cert.sh`, the in-process generator, the page's certificate section) | `https-certificate.md` |
 | Restart / Shut down from the page (power commands, platforms, privileges, safety) | `power.md` |
+| Update from the page (Setup Settings → Update: check GitHub, fast-forward to the commit shown, local changes kept; the build at the next start - run.sh's Restart software builds a changed tree, `rebuild_restart`; the page following the build page) | `update.md` |
 | Antenna bias tees from the top bar (ANT_BIAS -> heimdall's set_antenna_bias_tees, refusals, compatibility, why two presses) | `bias-tees.md` |
-| Hot paths, DC correction, FFT dB, AM loops, MUSIC gates, dev tasks, key files, common issues | `reference.md` |
+| Hot paths, DC correction, FFT dB, AM loops, MUSIC gates (the noise-source hold; the Debug switch, `DOA_DEBUG:`), dev tasks, key files, common issues | `reference.md` |

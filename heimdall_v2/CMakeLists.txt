@@ -136,6 +136,7 @@ set(CORE_SOURCES
     src/core/fs_compat.cpp
     src/core/version_info.cpp    # no compiled-in version here (the Makefile's build_version.h); git / ./VERSION at run time
     src/core/run_capture.cpp
+    src/core/station_identity.cpp
 )
 
 set(SDR_SOURCES
@@ -152,6 +153,7 @@ set(DSP_SOURCES
     src/dsp/fft_plan.cpp
     src/dsp/correlation.cpp
     src/dsp/compensation.cpp
+    src/dsp/per_bin_wls.cpp
 )
 
 set(NET_SOURCES

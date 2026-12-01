@@ -512,6 +512,9 @@ std::string DecimatorManager::demodModeToString(DemodulatorMode mode) {
         case DemodulatorMode::NBFM: return "NBFM";
         case DemodulatorMode::AM:   return "AM";
         case DemodulatorMode::DIGITAL: return "DIGITAL";
+        case DemodulatorMode::USB:  return "USB";
+        case DemodulatorMode::LSB:  return "LSB";
+        case DemodulatorMode::CW:   return "CW";
         default: return "WBFM";
     }
 }
@@ -520,6 +523,9 @@ DemodulatorMode DecimatorManager::stringToDemodMode(const std::string& str) {
     if (str == "NBFM" || str == "nbfm") return DemodulatorMode::NBFM;
     if (str == "AM" || str == "am") return DemodulatorMode::AM;
     if (str == "DIGITAL" || str == "digital") return DemodulatorMode::DIGITAL;
+    if (str == "USB" || str == "usb") return DemodulatorMode::USB;
+    if (str == "LSB" || str == "lsb") return DemodulatorMode::LSB;
+    if (str == "CW" || str == "cw") return DemodulatorMode::CW;
     return DemodulatorMode::WBFM;  // Default
 }
 

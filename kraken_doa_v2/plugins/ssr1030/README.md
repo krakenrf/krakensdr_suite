@@ -222,7 +222,7 @@ a scratch kraken_doa, 3 min, and 12 / 30 / 120 s recordings):
   checked UF11; with the correction against the known address 155 instead
   of 115 checked in 120 s.
 
-The compass bearings follow from the station heading (the radar plugin's
+The bearings from north follow from the station heading (the radar plugin's
 README: its 1355 MHz radar at 117° array frame ≈ 255° compass).
 
 CPU (Pi 5): the plugin **3.9 % of a core** live (~85 Mode S / s decoded),

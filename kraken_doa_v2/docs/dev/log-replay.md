@@ -6,18 +6,101 @@ loaded automatically. *Italic* topic names refer to the other files in this
 folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
 "above" / "below" meant elsewhere in the old file.
 
-**⏯ Log replay (🗺 Map, UI only, every mode; kraken_doa.html "⏯ LOG REPLAY"):**
+**⏯ Log replay (its controls in the Bearings window, its drawings on the 🗺 Map; UI only, every mode; kraken_doa.html "⏯ LOG REPLAY"):**
+- Since 2026-11-24 (the bearings-window job; *bearing-history.md*, "The replay
+  in the window"): the replay's controls - what was the strip at the bottom of
+  the map, `#map-lr` - are `#lr-strip` in the Bearings window, across it under
+  the history graph, and the graph shows the replay's bearings (every replay:
+  a file or a span of the recording) in real time - pauses are cut only where
+  the recorded time would otherwise be under a third of the axis, the longest
+  first, equal ones alike, at most 24 (`lrGraphAxis`, *bearing-history.md*,
+  with its case table) - and is its timeline (pointing, a click, a drag seek; the wheel and drags
+  zoom and move inside it). The playback axis below (pauses over 60 s
+  shortened) stays the strip's timeline's; the two meet through the time
+  (`lrTOfG` -> `lrAxisOf`); the controls' position is that playing time and
+  says so ("play time"), the graph's span select is real time. The controls
+  have a fixed height per form, full or compact (Less / More; automatic in a
+  short window, where More still shows everything; `lrUi.ctl` in
+  `kraken_lr` remembers only a Less where the full ones fit). Loading a replay
+  never opens a closed right-hand pane (it would narrow the receiver's display
+  above the window); an open one switches to the map. The map keeps only the replay's drawings; **Layers -> Replay** is
+  "its drawings on the map" (on: drawn, and the window opens on the controls;
+  off: off the map, still loaded). Every way of opening a log opens the
+  window; a log can also be dropped on the window, and the window has its own
+  Open. Below, "the strip" means these controls, wherever this file describes
+  what they do.
+- Since round 3 (2026-11-25, *bearing-history.md* "The window's two modes"):
+  the window has two modes, **Live** (the receiver's recording; a replay of a
+  span of it) and **File** (a log to analyse: this receiver's files and this
+  computer's, Open, the drop) - every way of opening a log lands in File, a
+  replay plays on only where it is seen (the window on its mode, or its
+  drawings on a shown map). The timeline shows **times** (`lrTlTimes`: each
+  stretch's start, then a step's local grid where a label fits, the date
+  where the day changes; after a shortened pause the time the log goes on at).
+  **To the end** (the transport's >| after "next", the End key; 2026-11-29,
+  `lrToEnd`): the playhead on the last row, playing stopped there - the
+  heat map, the track and the dots of the whole replay (or of the whole
+  selection); pressed at the end it does nothing. In Live the end of the
+  span fetched; the graph's Now goes to the present.
+  **Selected timeframes** (Ctrl / Cmd + drag on the graph or the timeline,
+  Select on touch; a right click or a tap removes one; Clear) are the only
+  rows that feed the heat map - `lrHeat` gets `sel` - and the only rows with a
+  **Power** dot on the map (`lrPowSelK`, the same rule `lrSelRowsIn`: nothing
+  selected = every row; something selected = exactly the rows inside, none
+  when no row is; the dots keep the log's colour range, so a dot keeps its
+  colour when the selection changes; the track, the bearing lines, the lobe
+  and the playhead's marker stay as they are - the route stays whole) - and, with a selection,
+  the rows that stand still are combined per 30 m place into one record (a
+  fixed station's **combined bearing**, drawn on the map from the place,
+  in the controls' heat line). The graph's **bearing frame** (relative, from
+  north as recorded / by the GPS course / by the compass / by the fixed
+  heading; `o.gh` / `o.ch` per row) does not change the heat map or the map,
+  which keep each row's own heading.
 - The user's request (2026-10-20): load and simulate KrakenSDR DoA log files
   of the Android app (krakensdr_rdf_android - its newer SQLite and its older
   CSV), plot them on the map, scrub the timeline, replay at various speeds.
   The receiver's own 📝 DoA Recording (doa_logger.cpp) writes the SAME
   formats, so it replays too (its box: 🗺 Replay = `replaySelected()`,
-  fetched from `recordings/<name>` like the download). Opened IN THE
-  BROWSER (the map's Layers -> Replay - a map button until 2026-11-18,
-  *map.md* - -> the strip's 📂, a file / file pair dropped
-  on `#map-pane` - `lrDropInit` -, or that button): nothing goes to the
+  fetched from `recordings/<name>` like the download). Since 2026-11-22 the
+  receiver's DoA rows are the bearing history's (*bearing-history.md*: kept
+  all the time at the row interval); its files - a LOG_START..LOG_STOP
+  session, a `BRG_HIST_EXPORT` - and `GET /bearing_history/export` (a span of
+  the history: the replay's second source) are written by the old logger's
+  code (`format_doa_csv_line`, `DoaFileWriter`), so the formats below are
+  unchanged: rows of every VFO interleaved in time order, SQLite
+  `decimator_id` = the VFO, `meta` format_version 1 / app kraken_doa_v2, the
+  WAL folded in once the file is complete (a running session's SQLite file
+  is in WAL mode as before). Rows from before that store format (a migrated
+  history) are rebuilt from its seconds: one a second, power -100,
+  power_db 0, the spectrum's floor at ~27 dB. Opened IN THE
+  BROWSER (the Bearings window's Open; the map's Layers -> Replay - a map button until 2026-11-18,
+  *map.md* - -> the controls' 📂; a file / file pair dropped
+  on `#map-pane` or on the Bearings window `#info-body-brg` - `lrDropInit` -; or the box's button): nothing goes to the
   receiver, no command, no route, no library (sql.js etc. would need a CDN
   or a vendored file + route: the page parses everything itself)
+- The second source (2026-11-22, the bearing-timeline job; D5 / D6 in
+  *bearing-history.md*): the Bearings panel's **Replay** (`bhReplay`) fetches
+  the span its history graph shows, of the panel's VFO's frequency (its
+  track), from `GET bearing_history/export?...&fmt=sqlite&max=120000` (the
+  request header `X-Kraken-Export: 1` - `bhExportHeaders()`, the one place -
+  and the token) and hands the body to `lrLoadBuffer(name, buf, null, src)`:
+  the same worker, parser, engine and strip as a file. `lr.src` = {kind
+  'hist', vfo, track, mhz, t0, t1, now, rows, every}; the strip names it
+  ("History D0 433.0500 MHz", "from the DoA recording · <span> · N rows"),
+  and a span that reached the present gets a refresh button (`#lr-newer`:
+  [t0, now] again, the playhead kept, playing on). Above 120,000 rows the
+  receiver sends one row of each k, the strongest (`X-Kraken-Every`;
+  *bearing-history.md*); such a replay shows a row until the next kept one
+  (`lr.hold`, 2.5 x the median spacing, at least `LR_HOLD`; a file keeps
+  `LR_HOLD`). The fetch is tied to the load sequence and aborted when the
+  strip closes or another log opens: a stale answer never loads. Only the panel's VFO (one track): every
+  VFO's rows are an Export + the box's Replay. While it is open the
+  replay's playhead is the moment of its VFO: the DoA display shows its row
+  (`bhOnReplay`, called from `lrSeekAxis` / `lrTick` / `lrSeekRow` /
+  `lrSetSig` / `lrClose` / `lrLoadBuffer` / `lrToggle` / `lrPlay`); Esc lets go of the
+  DoA display (the replay stays; Play, a seek or the graph take it again),
+  Close closes it. The graph shows and seeks every replay (since
+  2026-11-24); a file's replay never takes a DoA display (`lr.src` null).
 - Formats (the Android code: `data/log/FastLogParser.kt`, `LogEntry.kt`,
   `data/log/SqliteLogFormat.kt`, `HeatMap.kt`): CSV without a header, ", "
   separated (the app's reserved fields "R,R,R,R" without spaces; the
@@ -38,8 +121,8 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   (format_version 1, app krakensdr_rdf_android | kraken_doa_v2). Conventions:
   epoch ms; the spectrum 360 x 1 deg COUNTER-CLOCKWISE from the array's
   front, dB above its minimum (clamped -100); the bearing CLOCKWISE from the
-  heading (360 - argmax); compass bearing = heading + bearing, i.e. compass
-  B = spectrum index heading - B; the heading = the compass field in
+  heading (360 - argmax); bearing from north = heading + bearing, i.e. the
+  bearing from north B is at spectrum index heading - B; the heading = the compass field in
   COMPASS mode, else the GPS one (KRAKEN / MANUAL write it into both).
   Confidence / power scales differ per server generation (only displayed)
 - A log RE-SAVED BY A SPREADSHEET (the user's OneDrive "KrakenSDR Android
@@ -92,7 +175,7 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
     only pairs `x.db-wal` with `x.db` (a WAL names no database - SQLite
     itself can't tell either)
   - `lrParse`: rows sorted by time (stable); per row the heading by mode,
-    compass bearing (logged bearing, else 360 - the spectrum's argmax),
+    bearing from north (logged bearing, else 360 - the spectrum's argmax),
     speed from the TRACK of every row (+-3 s; sparse distance-gated rows:
     neighbours within 30 s), turn rate from the signal's neighbouring rows
     (<= 3 s), "dup" = the same spectrum as the signal's previous row (the
@@ -120,40 +203,66 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
     known), and SNAPSHOTS of the coarse + fine rasters (12 nats, row 0
     north, `RDF_LUT` colours) every max(1 s, duration / 400) - <= ~400 x 80
     KB; rasters transferred. Progress `pct` + `why` (used / slow / turning /
-    dup / nopos / nohdg / nolobe)
+    dup / nopos / nohdg / nolobe; since round 3 also unsel - outside the
+    selected timeframes - and placed - rows combined per place). With a
+    selection (`sel`, flat [t0, t1, ...]): only its rows (a selection with no
+    row of the signal: none - never all); the rows standing at one place
+    (the stay-point rule `lrPlaceStays`: standing still is a fact about the
+    track over time - *bearing-history.md* "FINDINGS6 and the place rule as
+    safety and yield") combined into one record each (the rows' MEAN lobe,
+    <= `LR_PLACE_MAX` 600 rows), never fed to the gate as well, sent with the
+    snapshots as `places` ({t, t0, lat, lon, rows, used, desc: lrDirections'
+    one / several / spread, fan: the mean lobe 0..255 a degree, brg / sd when
+    one}) - the engine itself unchanged; a selected row in no place that does
+    not move is left out (`why.still`, "standing, in no place"), a row without
+    a signal (a flat spectrum, `why.nosig`) too
 - Page (globals block: `lrUi` - localStorage `kraken_lr` {speed, follow,
-  track, lines (s: 0 off, 30, 120, 600, -1 all), lobe, heat, power, range
+  track, lines (s: 0 off, 30, 120, 600, -1 all), lobe, heat, power, range, ctl (the controls: auto / compact; an older full reads as auto)
   km}, rebuilt field by field -, `lr` the log, `lrOpen`, `lrReady`;
   mapDrawNow -> `lrDraw` (after v2tLobeDraw: heat snapshot <= t, track -
   driven solid amber, to come dashed on a dark underlay, broken at pauses -,
-  power dots, bearing lines of the window, the estimate's 95 % ellipse +
+  power dots - the rows up to the playhead, with a selection only those
+  inside it -, bearing lines of the window, the estimate's 95 % ellipse +
   "Replay TX ±r95", the moment's lobe around the vehicle + its bearing to
   the map's edge) and `lrDrawTop` (the vehicle arrow, over the markers)).
   Timeline: pauses > `LR_GAP` 60 s take `LR_GAPC` 4 s (`lrAxisOf` /
   `lrTimeOf`; the Android sample redoubt16sept.csv has a stray 2026 row
-  after a 2022 drive - 3.9 years -> 12 min); playback advances the axis by
-  real time x speed (0.5-500x), redraws <= ~30 fps, pauses when the map is
-  hidden; Follow keeps the vehicle in the middle of the map above the strip
-  every frame (`lrFollow`; it used to re-centre in one jump when the vehicle
+  after a 2022 drive - 3.9 years -> 12 min; a history replay the receiver
+  thinned: pauses longer than 2.5 x its median row spacing, `lr.gap`; each
+  row's place `lr.ax`); the Bearings graph has its own real-time axis
+  (`lr.gax`); playback advances the axis by
+  real time x speed (0.5-500x), redraws <= ~30 fps (a pause redraws the map
+  and the graph at the exact place), pauses when nothing shows it - neither
+  the map with its drawings on nor the Bearings window (`lrSeen`; until
+  2026-11-24: when the map was hidden); Follow keeps the vehicle in the middle of the map
+  every frame while the drawings are on (`lrFollow`; it used to re-centre in one jump when the vehicle
   neared an edge - the user's 2026-10-21 request); a drag of the map (the
   view moved > 3 px from where Follow put it at the same zoom,
   `lr.followAt`) turns Follow off, a wheel zoom keeps it. The heat
   snapshots carry their window (c / half / rot) and are drawn by
   `rdfGridDraw` like the live map's. A row is shown up to `LR_HOLD` 30 s; the vehicle is
-  interpolated between rows <= 10 s apart. Strip `#map-lr` (bottom, like
-  the path-loss strip; `.map-pane.lr-open` + `--lr-h` = its height lift the
-  DF / marker panels, the status line, the path-loss strip and cap the
-  top-left stack): name / format / signal list, transport (⏮ ⏴ ▶ ⏵, speed,
-  date-time, position / length), layer buttons, ±range, the timeline
+  interpolated between rows <= 10 s apart. The controls `#lr-strip` (in the
+  Bearings window under the graph since 2026-11-24; until then `#map-lr` at the
+  bottom of the map, like the path-loss strip, `.map-pane.lr-open` + `--lr-h`
+  lifting the map's panels - gone): name / format / signal list, open /
+  refresh / fit / Close, transport (⏮ ⏴ ▶ ⏵, speed,
+  date-time, position / length in playing time - "play time" when pauses
+  are shortened), layer buttons, ±range, the timeline
   canvas (`lrTlDraw`: per pixel column the strongest row - height + colour
   = power over the log's 5-95 % range -, white dots = the bearings that went
   into the heat map, dashed = a shortened pause, green bar = the heat job's
-  progress, playhead; base layer cached), the moment's row + "Heat map: N of
+  progress, playhead; base layer cached; a light band = the part the
+  Bearings graph shows when it is zoomed in, `lrTlView`; since round 3 the
+  times in a lane under it - over it when compact - and the selected
+  timeframes, `lrTlSel`, blue bands), the moment's row + "Heat map: N of
   M bearings · TX ±r · distance / bearing from the vehicle", offset when
-  measured. Keys on the strip: Space / k, ← →, Home / End. A click on the
+  measured. Kept as it was in the window: the horizontal timeline is the
+  overview of the whole replay - power, the bearings that went into the heat
+  map, the heat job's progress -, the graph above it the zoomable bearing
+  view; both draw one clock. Keys on the strip: Space / k, ← →, Home / End. A click on the
   track (`lrHit`, 8 px; after markers / decoder points / masts / AI layers)
-  jumps there; ⤢ (fit all) includes the drive; the status line's "No
-  positions yet" hint is left out while the strip is open
+  jumps there (the graph brings the playhead into view); ⤢ (fit all) includes the drive; the status line's "No
+  positions yet" hint is left out while the drawings are on
 - Tests (job scratch ae566749 lr/; node = Pinokio's v24, MSYS2 g++ for the
   C++): the SQLite reader vs Python's sqlite3 on 512 B / 4 / 64 KB pages,
   overflow BLOBs, WITHOUT ROWID, ALTER TABLE, UTF-16, an uncheckpointed WAL
@@ -172,7 +281,7 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   on the track, the layer buttons + kraken_lr, range, a path-loss strip
   standing on it, ⤢, a multi-VFO receiver log (signal list, "no heat map:
   standing still"), a dropped SQLite + -wal pair, a -wal alone, a non-log
-  file, the DoA Recording box's 🗺 Replay, phone width, ✕, reload, damaged
+  file, the DoA Recording box's 🗺 Replay (since round 3: File's list's Open), phone width, ✕, reload, damaged
   localStorage, no page exceptions; t_perf.mjs: a 2 h 2-VFO 149 MB CSV
   (57,600 rows) loads in 3.3 s, heat in ~26 s, a frame <= ~10 ms with all
   lines + power dots, 60 MB JS heap

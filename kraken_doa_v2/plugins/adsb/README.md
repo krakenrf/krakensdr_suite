@@ -209,7 +209,7 @@ with ~70 ns edges and integrated to 2.4 MHz, random sub-sample timing and
 carrier phase, a carrier offset per aircraft (-110..+160 kHz), 17-25 dB.
 `tools/scene_six.json`: six aircraft (ANZ123 C81A2B 40°, QFA44 7C4A51 95°,
 UAL917 A0B1C2 150°, BAW12 406B90 215°, ZKTCA C82F11 270°, DLH410 3C4AD7
-330°) 25-120 km from the station at their compass bearings (the station's
+330°) 25-120 km from the station at their bearings from north (the station's
 position at generation time; fixed positions - the playback loops), three
 pairs of messages forced to overlap. The generator's identification of
 KLM1023 is the Riddle's frame byte for byte. Offline (`--channels 5 --uca

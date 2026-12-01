@@ -25,6 +25,7 @@
 #include "app_version.hpp"
 #include "channel_manager.hpp"
 #include "settings_store.hpp"
+#include "utils/parse_num.hpp"
 #include "doa_logger.hpp"
 #include "ai_manager.hpp"
 #include "incidents.hpp"
@@ -32,11 +33,13 @@
 #include "voice2text.hpp"
 #include "decoder_log.hpp"
 #include "rdf_mapper.hpp"
+#include "bearing_history.hpp"
 #include "vfo_level.hpp"
 #include "array_cal.hpp"
 #include "recorder.hpp"
 #include "sweep.hpp"
 #include "power.hpp"
+#include "updater.hpp"
 #include "sigclass_service.hpp"
 #include "digital/dig_plugin.hpp"
 #include <iostream>
@@ -323,6 +326,8 @@ int main(int argc, char* argv[]) {
     // ⏻ / ↻ the page's Shut down / Restart: which this installation offers
     // (the reboot / shutdown check runs on a worker thread)
     power::init();
+    // ⬇ Setup Settings → Update: the checkout and its upstream (a worker thread)
+    updater::init();
 
     // Decoder plugins (plugins/<id>/build/decoder) - before the settings
     // replay, which may select one on a VFO - and the AI assistant
@@ -366,6 +371,35 @@ int main(int argc, char* argv[]) {
 
     // Mobile DF on the map: DoA lobes + the transmitter heat map (coherent mode)
     rdfmap::start();
+
+    // Bearing history: every VFO's bearings over hours to days (bearing_history.sqlite).
+    // Its persisted size limit, on / off and row interval first: the settings
+    // replay runs only once heimdall answers, and the size check must never
+    // trim with the default limit what a larger saved one keeps
+    for (const auto& c : SettingsStore::apply_commands()) {
+        if (c.rfind("BRG_HIST_MB:", 0) == 0) {
+            char* end = nullptr;
+            const double v = std::strtod(c.c_str() + 12, &end);
+            if (end == c.c_str() + 12 || *end != 0 || !bhist::set_max_mb(v)) bhist::set_max_mb(bhist::DEFAULT_MB);
+        } else if (c.rfind("BRG_ARCH_MB:", 0) == 0) {
+            char* end = nullptr;
+            const double v = std::strtod(c.c_str() + 12, &end);
+            if (end == c.c_str() + 12 || *end != 0 || !bhist::set_arch_mb(v, false)) bhist::set_arch_mb(bhist::ARCH_DEFAULT_MB, false);
+        } else if (c.rfind("BRG_ARCH_DAYS:", 0) == 0) {
+            char* end = nullptr;
+            const long v = std::strtol(c.c_str() + 14, &end, 10);
+            if (end == c.c_str() + 14 || *end != 0 || !bhist::set_arch_days(static_cast<int>(v), false)) bhist::set_arch_days(0, false);
+        } else if (c.rfind("BRG_HIST:", 0) == 0) {
+            bhist::set_enabled(std::atoi(c.c_str() + 9) != 0);
+        } else if (c.rfind("LOG_INTERVAL:", 0) == 0) {
+            // missing, damaged (the settings file writes a non-number as 0) or
+            // non-positive: the 1 s default, not every frame
+            char* end = nullptr;
+            const double v = std::strtod(c.c_str() + 13, &end);
+            doa_logger.setIntervalSeconds(end != c.c_str() + 13 && *end == 0 && is_finite_value(v) && v > 0 ? v : 1.0);
+        }
+    }
+    bhist::start();
 
     // ✈ Array calibration from ADS-B aircraft (array_cal.json + the fit worker)
     array_cal::start();
@@ -484,7 +518,7 @@ int main(int argc, char* argv[]) {
         incidents::save_now();
         nfloor::save_now();
         declog::stop();
-        doa_logger.stop();
+        doa_logger.stopAndWait(2000);   // the DoA Recording's last rows (bearing_history.hpp)
         rec::stop();              // the writer drops its backlog at once, then the final metadata
     }
 
@@ -501,9 +535,9 @@ int main(int argc, char* argv[]) {
     // join completes promptly).
     gps_client.stop();
 
-    // Stop the DoA logger: flush + close the open file before the decimators
-    // and station/scanner state it reads are torn down.
-    doa_logger.stop();
+    // A DoA Recording session: its last rows into its file, the file closed
+    // (the bearing history writes it; bhist::stop() below would finish it too)
+    doa_logger.stopAndWait(10000);
 
     // 📼 an IQ / audio recording is finished (its metadata written)
     rec::stop();
@@ -514,6 +548,7 @@ int main(int argc, char* argv[]) {
     nfloor::save_now();
     v2t::stop();       // before the decoder log's last write
     declog::stop();
+    bhist::stop();     // its last rows written (frame() ignores what rdfmap still sends)
     rdfmap::stop();
     vlvl::stop();
     array_cal::stop();

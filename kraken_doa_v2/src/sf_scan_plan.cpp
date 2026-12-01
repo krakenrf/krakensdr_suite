@@ -229,6 +229,8 @@ int64_t vfo_width_hz(const savedfreq::ScanEntry& e, int64_t vfo_hz) {
     if (e.bw > 0) return clamp_bandwidth_hz(static_cast<double>(e.bw));   // any width, as the VFO takes it
     if (e.mode == "WBFM") return 240000;
     if (e.mode == "NBFM" || e.mode == "AM") return 16000;
+    if (e.mode == "USB" || e.mode == "LSB") return 6000;
+    if (e.mode == "CW") return 2000;
     return vfo_hz;   // DIGITAL keeps the VFO's (widened for its decoder when it locks)
 }
 

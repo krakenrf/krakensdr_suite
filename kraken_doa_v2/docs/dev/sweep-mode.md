@@ -2341,7 +2341,11 @@ Sweeps. Box by box in sweep mode:
   too; *trunk-following.md*, "Page"), Debug Playback (a coherent array's
   test transmissions through the VFOs and decoders). The rail's Decoders and
   Transcription buttons and the panel under the waterfall go too (nothing is
-  decoded); the panel comes back as it was.
+  decoded); the panel comes back as it was. The panel on the rail's
+  Bearings stays (`#info-panel.brg`; since the bearings-window merge,
+  2026-11-24): it is a DoA log replay's home in every mode - the live plot
+  and the recording's graph say they need the coherent mode, a replay
+  plays and is controlled there (*bearing-history.md*).
 
 **Tests** (2026-11-20, headless Chromium, real mouse / wheel / key / touch
 events, scratch `52196024/tmp/page/`). The receiver's engine did not exist
