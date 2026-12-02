@@ -1,13 +1,16 @@
 # Send IQ to KrakenRF
 
-Users send KrakenRF a short IQ recording of **one antenna**: a signal they
-want a decoder for, or one that helps train Signal ID (*signal-classifier.md*).
-Asked for on 2026-12-02. The user's requirements:
+Users send KrakenRF a short IQ recording: a signal they want a decoder for,
+or one that helps train Signal ID (*signal-classifier.md*). Asked for on
+2026-12-02. The user's requirements:
 - a "Send IQ to KrakenRF" button that records 30 s to 1 min and uploads it
   at once;
 - uploading saved IQ recordings too;
-- only one channel is sent: the one the user views on the spectrum, chosen
-  with the antenna selector at the top of the page.
+- at first only one channel, the one the user views on the spectrum (the
+  antenna selector at the top of the page). The same day, the user widened
+  it: the antennas are chosen, one, some (e.g. 0 and 4) or all, for Send IQ
+  as for the Recorder (*recorder.md*, "Antennas"). The antenna on the
+  spectrum stays the dialog's default.
 
 Code: `src/submit.cpp`, `include/submit.hpp`, `src/https_client.cpp`,
 `include/https_client.hpp`; the recorder's one-antenna mode
@@ -44,12 +47,26 @@ CA roots from `tls_compat`):
 
 ## What is sent
 
-One antenna as a SigMF archive, built on the fly with no copy on the disk
-(`prepare()`):
+The antennas chosen, as a SigMF archive built on the fly with no copy on
+the disk (`prepare()`).
+
+One antenna:
 
 ```
 <base>/   <base>/<base>.sigmf-meta   <base>/<base>.sigmf-data
 ```
+
+Several antennas:
+
+```
+<rec>/   <rec>/<rec>.sigmf-collection   <rec>/<rec>_chK.sigmf-meta + .sigmf-data per antenna
+```
+
+The collection is written fresh, never copied from the original, so the
+original's station, track, array commands and VFOs stay behind. It holds:
+- `core:streams` with each sent meta's SHA-512;
+- the antennas' `spatial:element_geometry` points;
+- `krakensdr:antennas`, `krakensdr:format` and `krakensdr:channels`.
 
 - `<base>` is the stream's name, e.g. `iq_…_433_920MHz_ch3`.
 - The data part is the stream's samples alone: a file range of the folder's
@@ -63,37 +80,32 @@ One antenna as a SigMF archive, built on the fly with no copy on the disk
     only the samples are sent. If any of these was there, `core:sha512` goes
     too, since it no longer matches.
   - Integers are written exactly, so sample counts survive.
-- Which stream:
-  - a one-antenna recording: its own stream, whatever the spectrum shows;
-  - otherwise the stream whose `spatial:channel_index` is the antenna shown;
-  - else the stream at that position;
-  - else it fails with "the recording has antennas 0-N".
+- Which streams:
+  - a one-antenna recording: its own, whatever was asked;
+  - otherwise each antenna asked for: the stream whose
+    `spatial:channel_index` it is, else the stream at that position;
+  - an antenna the recording lacks fails with "the recording holds antennas
+    0, 4 - antenna 2 is not in it".
 - An interleaved multi-channel file (`core:num_channels > 1`) is refused.
-- The form also carries a `recording` summary: datatype, rate, `channels:1`,
-  `antenna`, `array_elements` (the meta's `spatial:num_elements`), seconds,
-  `freq_hz`, `format`, and `source:"kraken_doa"`.
+- The form also carries a `recording` summary: datatype, rate, `channels`,
+  `antennas` (and `antenna`, the first), `array_elements` (the meta's
+  `spatial:num_elements`), seconds, `freq_hz`, `format`, and
+  `source:"kraken_doa"`.
 
-## Recording one antenna
+## Recording the antennas chosen
 
-`rec::start_single_iq(ant, seconds, notes, &name)` starts a **full-band**
-recording of that antenna for 30-60 s (`SUBMIT_MIN_S` / `SUBMIT_MAX_S`).
+`rec::start_iq_antennas(ants, seconds, notes, &name)` starts a **full-band**
+recording of those antennas for 30-60 s (`SUBMIT_MIN_S` / `SUBMIT_MAX_S`).
 - **The user's settings stay untouched:** it works on a copy with mode,
   length and name set. Location is **off**, so no station, heading or track
   is recorded at all.
-- **The disk check** sees one file at 2.4 MB/s, which an SD card keeps up
-  with.
-- **The session** keeps `M` = files (1), `ant0` = the antenna and
-  `M_array` = the array's antennas (the packets carry them all):
-  - `on_packet` / `on_band_block` compare the channel count with `M_array`
-    and take antenna `ant0 + k`;
-  - the file names, `spatial:channel_index`, the collection's stream names
-    and geometry use `ant0 + k`;
-  - the descriptions say "antenna 3 of 5".
-- **Every other recording** has `ant0` 0 and `M_array` = `M`: unchanged.
-  Checked: a full-band and a VFO-band 5-antenna recording, each file its
-  own antenna by noise level.
-- **The recording stays in the list** as a normal one-antenna recording. It
-  plays back (`channels: 1`) and can be sent again.
+- **The disk check** sees one file per antenna at 4.8 MB/s each (2.4 MS/s
+  cu8). One antenna is easy for an SD card; all five (24 MB/s) go through
+  the recorder's memory buffer like any full-band recording.
+- **The session** is the Recorder's own antenna list (*recorder.md*,
+  "Antennas"). The recording stays in the list as a normal recording of
+  those antennas: it plays back (one antenna: `channels: 1`; several: their
+  positions as a custom array) and can be sent again.
 
 **The submission's state machine** (`submit::tick_messages`, on the 1 Hz
 recorder timer):
@@ -106,8 +118,11 @@ recorder timer):
 
 ## Commands and state
 
-- **Commands:** `SUBMIT_RECORD:{seconds, ant, form}`,
-  `SUBMIT_FILE:{name, ant, form}`, `SUBMIT_CANCEL`, `SUBMIT_CLEAR`.
+- **Commands:** `SUBMIT_RECORD:{seconds, ants, form}`,
+  `SUBMIT_FILE:{name, ants, form}`, `SUBMIT_CANCEL`, `SUBMIT_CLEAR`.
+  - `ants` = antenna numbers `[0, 4]`, sorted, duplicates dropped, each below
+    MAX_CHANNELS. The older `"ant": 2` is still taken, and the page sends both
+    so an older receiver keeps working.
   - `form` = `purpose` (`decoder` | `sigid`), `description` (3-4000 chars),
     `contact` (optional email), `tags` (≤ 10), `consent: true`, `terms`.
 - **Taken from a page's own socket only:** `apply_command`'s `from_page`, as
@@ -126,7 +141,7 @@ recorder timer):
   something runs, and in the connect sync:
   - `phase`: idle | recording | uploading | done | failed | cancelled;
   - `step`: recording | preparing | requesting | uploading | retrying | checking;
-  - `kind`, `name`, `ant`, `seconds`, `elapsed_s`, `sent`, `total`, `bps`
+  - `kind`, `name`, `ants` (and `ant`, the first), `seconds`, `elapsed_s`, `sent`, `total`, `bps`
     (smoothed), `id`, `status`, `reason`, `error`, `terms`, `min_s`, `max_s`.
 - **Upload robustness:**
   - the PUT is tried 3 times on a broken connection (after 5 and 10 s, on the
@@ -150,8 +165,11 @@ recorder timer):
   - not sent: the error; dismissed with ×.
 - **In the recordings list:** every IQ recording gets a **Send** button.
 - **The dialog** `#sub-dlg`:
-  - what is sent ("Antenna 2 of 5 · 433.9200 MHz · 2.4 MHz", or the
-    recording and its antenna);
+  - what is sent (the frequency and the array, or the recording's name);
+  - **Antennas**: All, then the array's antennas (a new recording) or the
+    recording's (`antennas` of its list item). The default is the antenna
+    shown on the spectrum, else the recording's first. Below it, "2 antennas ·
+    288 MB": `n × 4.8 MB/s × length`, or a share of the recording's size;
   - the length (30 / 45 / 60 s; for a new recording only);
   - For (Decoder request / Signal ID training);
   - About the signal; Tags; Email;
@@ -163,6 +181,28 @@ recorder timer):
 - **Disabled** during a playback and while a submission runs.
 
 ## Tests (2026-12-02, job scratch, not in the repo)
+
+**Antenna choice (35 checks):**
+- The Recorder with antennas 0 and 4:
+  - only `_ch0` / `_ch4` are written, each holding its own antenna by noise
+    level;
+  - the collection has 2 streams, the whole array's points 0 and 4, no array
+    commands, and the station kept (location on);
+  - playback uses a custom array of the two.
+- Refusals: antenna 5 of 5, a bad value. The setting is persisted.
+- Send IQ: record antennas 0 + 4; send antennas 1 + 3 of a 5-antenna
+  recording; send antenna 4 of the 0 + 4 recording.
+  - Checked: the collection's hashes, the samples per antenna, no station.
+- The older `"ant"` still works; a missing antenna fails with the antennas
+  the recording holds.
+
+**The page (28 checks):** the Antennas row, including quick taps; the dialog's
+antennas and sizes; record and send of antennas 2 + 4.
+
+The single-antenna checks below were run again: 51 / 51, and the
+regression 5 / 5.
+
+**First round (one antenna):**
 
 **The TEST build**
 - Ports 2808x / 2829x, run as `kraken_doa_test`.

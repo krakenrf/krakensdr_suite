@@ -244,6 +244,7 @@ bool write_file_atomic(const char* path, const std::string& data) {
         {"recorder_audio_skip",      "RECORDER_AUDIO_SKIP:",      VType::BOOL,   "0"},
         {"recorder_audio_vfos",      "RECORDER_AUDIO_VFOS:",      VType::STRING, "all"},
         {"recorder_location",        "RECORDER_LOCATION:",        VType::BOOL,   "1"},
+        {"recorder_antennas",        "RECORDER_ANTENNAS:",        VType::STRING, "all"},
         // DoA recording (config only — recording is never auto-started;
         // the target filename is transient and not persisted)
         {"log_interval_sec",         "LOG_INTERVAL:",             VType::NUMBER, "1"},

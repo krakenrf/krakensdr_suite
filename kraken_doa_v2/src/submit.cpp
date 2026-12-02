@@ -45,7 +45,8 @@ struct State {
     std::string step;             // recording | preparing | requesting | uploading | retrying | checking
     std::string kind;             // record | file
     std::string name;             // the recording
-    int ant = 0, seconds = 0;
+    std::vector<int> ants;        // the antennas recorded / sent
+    int seconds = 0;
     int64_t start_ms = 0, total = 0;
     std::string id, status, reason, error, notice;
     uint64_t notice_seq = 0;
@@ -207,12 +208,15 @@ void strip_metadata(Json* meta) {
     if (data_changed) erase_key(g, "core:sha512");
 }
 
-// --- what is sent: <base>/, <base>/<base>.sigmf-meta, <base>/<base>.sigmf-data ---
+// --- what is sent ---
+// one antenna:  <base>/, <base>/<base>.sigmf-meta, <base>/<base>.sigmf-data
+// several:      <rec>/, <rec>/<rec>.sigmf-collection (written here: the
+//               antennas sent, no station), then each antenna's meta + data
 struct Prepared {
     std::vector<rec::Part> parts;
     int64_t total = 0;
     std::string base, recording_json;
-    int ant = 0;
+    std::vector<int> ants;   // the antennas sent, in stream order
 };
 
 std::string clean_base(const std::string& in) {
@@ -230,35 +234,62 @@ std::string fmt(double v, int prec) {
     return b;
 }
 
-bool prepare(const std::string& name, int ant, Prepared* p, std::string* err) {
+std::string int_list(const std::vector<int>& a, const char* sep) {
+    std::string o;
+    for (size_t i = 0; i < a.size(); i++) o += (i ? sep : "") + std::to_string(a[i]);
+    return o;
+}
+
+bool prepare(const std::string& name, const std::vector<int>& want, Prepared* p, std::string* err) {
     const std::string path = rec::item_path(name);
     if (path.empty()) return *err = "no recording named " + name, false;
     if (rec::recording_name() == name) return *err = "it is still being recorded", false;
     sigmf::Recording r;
     if (!sigmf::open_recording(path, &r, err)) return false;
     if (r.streams.empty()) return *err = "the recording holds no samples", false;
-    const sigmf::Stream* s = nullptr;
+    // the streams to send: a one-antenna recording its own; else the antennas asked for
+    std::vector<int> have;
+    for (size_t i = 0; i < r.streams.size(); i++) have.push_back(r.streams[i].index >= 0 ? r.streams[i].index : static_cast<int>(i));
+    std::vector<size_t> pick;
     if (r.streams.size() == 1) {
-        s = &r.streams[0];
+        pick.push_back(0);
     } else {
-        for (const auto& x : r.streams)
-            if (x.index == ant) s = &x;
-        if (!s && ant >= 0 && ant < static_cast<int>(r.streams.size())) s = &r.streams[static_cast<size_t>(ant)];
-        if (!s)
-            return *err = "the recording has antennas 0-" + std::to_string(r.streams.size() - 1) + " - show one of them on the spectrum",
-                   false;
+        for (int a : want) {
+            const auto it = std::find(have.begin(), have.end(), a);
+            if (it == have.end())
+                return *err = "the recording holds antennas " + int_list(have, ", ") + " - antenna " + std::to_string(a) + " is not in it",
+                       false;
+            pick.push_back(static_cast<size_t>(it - have.begin()));
+        }
+        std::sort(pick.begin(), pick.end());
+        pick.erase(std::unique(pick.begin(), pick.end()), pick.end());
+        if (pick.empty()) return *err = "no antenna chosen", false;
     }
-    if (s->nch != 1) return *err = "this recording holds several channels in one file - it can't be split", false;
-    std::string text;
-    if (!sigmf::read_stream_meta(r, *s, &text, err)) return false;
-    Json meta;
-    if (!geo::json_parse(text, &meta) || meta.type != Json::OBJ) return *err = "its metadata is not valid JSON", false;
-    strip_metadata(&meta);
-    std::string mt;
-    dump(meta, mt);
+    struct Item {
+        const sigmf::Stream* s;
+        std::string base, meta;
+    };
+    std::vector<Item> items;
+    Json first_meta;
+    for (size_t i : pick) {
+        const sigmf::Stream& st = r.streams[i];
+        if (st.nch != 1) return *err = "this recording holds several channels in one file - it can't be split", false;
+        std::string text;
+        if (!sigmf::read_stream_meta(r, st, &text, err)) return false;
+        Json meta;
+        if (!geo::json_parse(text, &meta) || meta.type != Json::OBJ) return *err = "its metadata is not valid JSON", false;
+        strip_metadata(&meta);
+        std::string mt;
+        dump(meta, mt);
+        if (items.empty()) first_meta = meta;
+        items.push_back({&st, clean_base(st.name), mt});
+        p->ants.push_back(have[i]);
+    }
+    for (size_t i = 0; i < items.size(); i++)
+        for (size_t j = 0; j < i; j++)
+            if (items[i].base == items[j].base) return *err = "two antennas of the recording have the same file name", false;
 
-    p->ant = s->index >= 0 ? s->index : ant;
-    p->base = clean_base(s->name);
+    const bool multi = items.size() > 1;
     const int64_t mtime = now_ms() / 1000;
     auto mem = [&](std::string m) {
         rec::Part x;
@@ -266,31 +297,69 @@ bool prepare(const std::string& name, int ant, Prepared* p, std::string* err) {
         x.mem = std::move(m);
         p->parts.push_back(std::move(x));
     };
-    mem(sigmf::tar_dir_header(p->base + "/", mtime));
-    mem(sigmf::tar_file_header(p->base + "/" + p->base + ".sigmf-meta", mt.size(), mtime));
-    const uint64_t mpad = sigmf::tar_pad(mt.size());
-    mem(mt);
-    if (mpad) mem(std::string(static_cast<size_t>(mpad), '\0'));
-    mem(sigmf::tar_file_header(p->base + "/" + p->base + ".sigmf-data", s->data_bytes, mtime));
-    rec::Part d;
-    d.path = s->data_path;
-    d.off = s->data_offset;
-    d.len = s->data_bytes;
-    p->parts.push_back(d);
-    if (const uint64_t dpad = sigmf::tar_pad(s->data_bytes)) mem(std::string(static_cast<size_t>(dpad), '\0'));
+    auto pad = [&](uint64_t n) {
+        if (const uint64_t k = sigmf::tar_pad(n)) mem(std::string(static_cast<size_t>(k), '\0'));
+    };
+    p->base = multi ? clean_base(r.name) : items[0].base;
+    const std::string dir = p->base + "/";
+    mem(sigmf::tar_dir_header(dir, mtime));
+    if (multi) {
+        // a collection of the antennas sent: written here, so nothing of the
+        // original's station, track, array settings or VFOs goes along
+        std::ostringstream c;
+        c << "{\"collection\":{\"core:version\":\"" << sigmf::CORE_VERSION << "\",\"core:description\":\""
+          << json_escape(r.description) << "\",\"core:extensions\":[{\"name\":\"spatial\",\"version\":\"" << sigmf::SPATIAL_VERSION
+          << "\",\"optional\":true},{\"name\":\"krakensdr\",\"version\":\"" << sigmf::KRAKEN_VERSION
+          << "\",\"optional\":true}],\"core:streams\":[";
+        for (size_t i = 0; i < items.size(); i++)
+            c << (i ? "," : "") << "{\"name\":\"" << json_escape(items[i].base) << "\",\"hash\":\"" << sigmf::sha512_hex(items[i].meta)
+              << "\"}";
+        c << "],\"spatial:element_geometry\":[";
+        const bool geo_ok = r.geometry.size() == r.streams.size();
+        for (size_t i = 0; i < pick.size(); i++) {
+            c << (i ? "," : "");
+            if (geo_ok) {
+                const auto& g = r.geometry[pick[i]];
+                c << "{\"point\":[" << fmt(g[0], 5) << "," << fmt(g[1], 5) << "," << fmt(g[2], 5) << "]}";
+            } else {
+                c << "{\"unknown\":true}";
+            }
+        }
+        c << "],\"krakensdr:antennas\":[" << int_list(p->ants, ",") << "]";
+        if (!r.format.empty()) c << ",\"krakensdr:format\":\"" << json_escape(r.format) << "\"";
+        c << ",\"krakensdr:channels\":" << items.size() << "}}";
+        const std::string coll = c.str();
+        mem(sigmf::tar_file_header(dir + p->base + ".sigmf-collection", coll.size(), mtime));
+        mem(coll);
+        pad(coll.size());
+    }
+    for (const Item& it : items) {
+        mem(sigmf::tar_file_header(dir + it.base + ".sigmf-meta", it.meta.size(), mtime));
+        mem(it.meta);
+        pad(it.meta.size());
+        mem(sigmf::tar_file_header(dir + it.base + ".sigmf-data", it.s->data_bytes, mtime));
+        rec::Part d;
+        d.path = it.s->data_path;
+        d.off = it.s->data_offset;
+        d.len = it.s->data_bytes;
+        p->parts.push_back(d);
+        pad(it.s->data_bytes);
+    }
     mem(std::string(sigmf::TAR_END_BYTES, '\0'));
     p->total = 0;
     for (const auto& x : p->parts) p->total += static_cast<int64_t>(x.len);
 
-    const Json* g = meta.get("global");
+    const sigmf::Stream* s = items[0].s;
+    const Json* g = first_meta.get("global");
     const std::string dt = g ? g->str("core:datatype") : "";
-    // the array's antennas (a Send IQ recording holds one of them)
+    // the array's antennas (a recording may hold some of them)
     const Json* ne = g ? g->get("spatial:num_elements") : nullptr;
     const int elements = ne && ne->type == Json::NUM && ne->n >= 1 && ne->n <= 64 ? static_cast<int>(ne->n) : r.channels;
     const double secs = s->rate > 0 ? static_cast<double>(s->data_bytes) / std::max(1, s->dt.bytes()) / s->rate : 0;
     std::ostringstream o;
-    o << "{\"datatype\":\"" << json_escape(dt) << "\",\"rate\":" << fmt(s->rate, 3) << ",\"channels\":1,\"antenna\":" << p->ant
-      << ",\"array_elements\":" << elements << ",\"seconds\":" << fmt(secs, 3) << ",\"source\":\"kraken_doa\"";
+    o << "{\"datatype\":\"" << json_escape(dt) << "\",\"rate\":" << fmt(s->rate, 3) << ",\"channels\":" << items.size()
+      << ",\"antenna\":" << p->ants[0] << ",\"antennas\":[" << int_list(p->ants, ",") << "],\"array_elements\":" << elements
+      << ",\"seconds\":" << fmt(secs, 3) << ",\"source\":\"kraken_doa\"";
     if (!s->captures.empty() && s->captures[0].freq_hz > 0) o << ",\"freq_hz\":" << fmt(s->captures[0].freq_hz, 0);
     if (!r.format.empty()) o << ",\"format\":\"" << json_escape(r.format) << "\"";
     o << "}";
@@ -353,7 +422,7 @@ void set_locked(const std::string& phase, const std::string& step) {
     bump();
 }
 
-void upload_main(std::string name, int ant, Form form) {
+void upload_main(std::string name, std::vector<int> ants, Form form) {
     std::string err;
     auto fail = [&](const std::string& e) {
         std::lock_guard<std::mutex> lk(g_mu);
@@ -367,11 +436,11 @@ void upload_main(std::string name, int ant, Form form) {
         }
     };
     Prepared p;
-    if (!prepare(name, ant, &p, &err)) return fail(err);
+    if (!prepare(name, ants, &p, &err)) return fail(err);
     {
         std::lock_guard<std::mutex> lk(g_mu);
         g_st.total = p.total;
-        g_st.ant = p.ant;
+        g_st.ants = p.ants;
         set_locked("uploading", "requesting");
     }
     const std::string base_url = submit_url();
@@ -408,7 +477,7 @@ void upload_main(std::string name, int ant, Form form) {
         g_st.id = id;
         set_locked("uploading", "uploading");
     }
-    std::cout << "Send IQ: " << name << " antenna " << p.ant << " -> " << id << " (" << p.total / 1000000.0 << " MB)" << std::endl;
+    std::cout << "Send IQ: " << name << " antennas " << int_list(p.ants, ",") << " -> " << id << " (" << p.total / 1000000.0 << " MB)" << std::endl;
 
     // 2. the archive, straight to the storage (a broken connection: twice more
     //    on the same URL while it is valid - an hour)
@@ -468,12 +537,12 @@ void upload_main(std::string name, int ant, Form form) {
               << std::endl;
 }
 
-void launch(std::string name, int ant, Form form) {
+void launch(std::string name, std::vector<int> ants, Form form) {
     std::lock_guard<std::mutex> lk(g_thread_mu);
     if (g_thread.joinable()) g_thread.join();   // the previous one has ended (its phase is no longer active)
     g_cancel.store(false);
     g_sent.store(0);
-    g_thread = std::thread(upload_main, std::move(name), ant, std::move(form));
+    g_thread = std::thread(upload_main, std::move(name), std::move(ants), std::move(form));
 }
 
 std::string cancel() {
@@ -532,14 +601,26 @@ std::string handle_command(std::string_view m, bool from_page) {
     if (!geo::json_parse(std::string(m.substr(record ? 14 : 12)), &j) || j.type != Json::OBJ) return refuse("bad request");
     Form f;
     if (std::string e = parse_form(j, &f); !e.empty()) return refuse(e);
-    int ant = -1;
-    if (!json_int(j, "ant", &ant) || ant < 0 || ant >= MAX_CHANNELS) return refuse("no antenna chosen");
+    // the antennas: "ants":[0,4] (a page before multi-antenna sends "ant":2)
+    std::vector<int> ants;
+    if (const Json* a = j.get("ants"); a && a->type == Json::ARR) {
+        for (const auto& x : a->a) {
+            if (x.type != Json::NUM || x.n != std::floor(x.n) || x.n < 0 || x.n >= MAX_CHANNELS) return refuse("bad antenna number");
+            ants.push_back(static_cast<int>(x.n));
+        }
+    } else if (int ant = -1; json_int(j, "ant", &ant)) {
+        if (ant < 0 || ant >= MAX_CHANNELS) return refuse("bad antenna number");
+        ants.push_back(ant);
+    }
+    std::sort(ants.begin(), ants.end());
+    ants.erase(std::unique(ants.begin(), ants.end()), ants.end());
+    if (ants.empty()) return refuse("no antenna chosen");
     if (record) {
         int seconds = 0;
         if (!json_int(j, "seconds", &seconds) || seconds < SUBMIT_MIN_S || seconds > SUBMIT_MAX_S)
             return refuse("the length must be " + std::to_string(SUBMIT_MIN_S) + " to " + std::to_string(SUBMIT_MAX_S) + " s");
         std::string name;
-        const std::string e = rec::start_single_iq(ant, seconds, "Sent to KrakenRF: " + clean_text(f.description, 300, false), &name);
+        const std::string e = rec::start_iq_antennas(ants, seconds, "Sent to KrakenRF: " + clean_text(f.description, 300, false), &name);
         if (!e.empty()) return refuse("can't record: " + e);
         {
             std::lock_guard<std::mutex> lk(g_mu);
@@ -548,7 +629,7 @@ std::string handle_command(std::string_view m, bool from_page) {
             st.step = "recording";
             st.kind = "record";
             st.name = name;
-            st.ant = ant;
+            st.ants = ants;
             st.seconds = seconds;
             st.start_ms = now_ms();
             st.form = f;
@@ -557,7 +638,7 @@ std::string handle_command(std::string_view m, bool from_page) {
             g_cancel.store(false);
             bump();
         }
-        std::cout << "Send IQ: recording " << seconds << " s of antenna " << ant << " (" << name << ")" << std::endl;
+        std::cout << "Send IQ: recording " << seconds << " s of antennas " << int_list(ants, ",") << " (" << name << ")" << std::endl;
         return "";
     }
     const std::string name = j.str("name");
@@ -570,14 +651,14 @@ std::string handle_command(std::string_view m, bool from_page) {
         st.step = "preparing";
         st.kind = "file";
         st.name = name;
-        st.ant = ant;
+        st.ants = ants;
         st.start_ms = now_ms();
         st.form = f;
         st.notice_seq = g_st.notice_seq;
         g_st = st;
         bump();
     }
-    launch(name, ant, f);
+    launch(name, ants, f);
     return "";
 }
 
@@ -586,7 +667,8 @@ std::string state_message() {
     const State& s = g_st;
     std::ostringstream o;
     o << "{\"submit\":{\"phase\":\"" << s.phase << "\",\"step\":\"" << s.step << "\",\"kind\":\"" << s.kind << "\",\"name\":\""
-      << json_escape(s.name) << "\",\"ant\":" << s.ant << ",\"seconds\":" << s.seconds;
+      << json_escape(s.name) << "\",\"ant\":" << (s.ants.empty() ? 0 : s.ants[0]) << ",\"ants\":[" << int_list(s.ants, ",")
+      << "],\"seconds\":" << s.seconds;
     if (s.phase == "recording") o << ",\"elapsed_s\":" << fmt(static_cast<double>(now_ms() - s.start_ms) / 1000.0, 1);
     o << ",\"sent\":" << (s.phase == "uploading" || s.phase == "done" ? g_sent.load() : 0) << ",\"total\":" << s.total
       << ",\"bps\":" << fmt(g_bps.load(), 0) << ",\"purpose\":\"" << s.form.purpose << "\",\"id\":\"" << json_escape(s.id)
@@ -600,7 +682,7 @@ std::vector<std::string> tick_messages() {
     std::vector<std::string> out;
     bool start = false, running = false;
     std::string name;
-    int ant = 0;
+    std::vector<int> ants;
     Form form;
     const int64_t now = now_ms();
     {
@@ -614,7 +696,7 @@ std::vector<std::string> tick_messages() {
                 g_st.phase = "uploading";
                 start = true;
                 name = g_st.name;
-                ant = g_st.ant;
+                ants = g_st.ants;
                 form = g_st.form;
             } else {
                 g_st.error = "the recording stopped early (" + (ours ? (li.error.empty() ? li.reason : li.error) : "it ended") +
@@ -627,7 +709,7 @@ std::vector<std::string> tick_messages() {
         }
         running = active_locked();
     }
-    if (start) launch(name, ant, form);
+    if (start) launch(name, ants, form);
     // upload speed, smoothed over a few seconds
     const int64_t sent = g_sent.load();
     if (running && g_bps_t && now > g_bps_t && sent >= g_bps_sent) {

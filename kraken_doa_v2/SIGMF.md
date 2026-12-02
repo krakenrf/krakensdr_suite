@@ -129,7 +129,17 @@ ANT0 (the array's front), y to the left, z up, metres - the frame the
 receiver's MUSIC uses (a UCA wired clockwise: ANT1 at -72°; a ULA along x
 from ANT0). `krakensdr:array_commands` are the receiver's own array settings
 at the start, exactly as its settings store keeps them - the playback puts
-them back. `krakensdr:station` / `krakensdr:track` (and `core:geolocation`)
+them back.
+
+**Some of the antennas** (the Recorder's Antennas: e.g. 0 and 4): one
+recording per antenna chosen, each named `<name>_ch<k>` by its antenna
+number, with `spatial:channel_index` = that number and `spatial:num_elements`
+= the whole array. The collection lists only those streams, their
+`spatial:element_geometry` points (the whole array's points of those
+antennas), `"krakensdr:antennas": [0, 4]` and
+`"krakensdr:array_elements": 5`; its `krakensdr:array_commands` is empty
+(they describe the whole array), so the playback sets the recorded antennas'
+positions up as a custom array. `krakensdr:station` / `krakensdr:track` (and `core:geolocation`)
 are only written with "Include the station position" ticked
 (default on): leave it off before sharing a recording if the position is
 private.

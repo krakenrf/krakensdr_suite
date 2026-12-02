@@ -186,14 +186,35 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   transport (position slider, pause, loop, recorded-at time, stop) at the
   top of the box; body class `pb-rec`: the banner / overlay "📼 PLAYBACK - not
   live" in purple with the name + position
-- One antenna (2026-12-02, for *send-iq.md*): `rec::start_single_iq` records
-  a full-band IQ recording of antenna `ant0` alone (`IqSession::M` = files =
-  1, `M_array` = the array, file k = antenna `ant0 + k` everywhere: names,
-  `spatial:channel_index`, the collection's streams and geometry, the
-  descriptions "antenna 3 of 5"; the status's `cur.antenna` / `antennas`),
-  with the location off and the user's settings untouched; every other
-  recording has `ant0` 0, `M_array` = `M`. `rec::stop_iq(name)`,
-  `rec::last_info()` for the submission's state machine
+- Antennas (2026-12-02, the user's request: "record the coherent IQ of all
+  5 antennas, 2-4 of them, or just one - and choose which, e.g. antenna 0 and
+  antenna 4", for the Recorder and Send IQ alike):
+  - **The setting** `RECORDER_ANTENNAS:all|0,4` (persisted
+    `recorder_antennas`, default `all`; `parse_ants`: numbers below
+    MAX_CHANNELS, sorted, duplicates dropped; refused while recording).
+  - **The session:** `IqSession::ants` (file k = antenna `ants[k]`, `M` =
+    files) and `M_array` (the packets carry every antenna: `on_packet` /
+    `on_band_block` compare the channel count with it and copy antenna
+    `ants[k]`).
+  - **Names and metadata:** `_ch<antenna>`; `spatial:channel_index` = the
+    antenna, `spatial:num_elements` = `M_array`. The collection gets the
+    antennas' streams and geometry points, `krakensdr:antennas`,
+    `krakensdr:array_elements`, and NO `krakensdr:array_commands` when not all
+    are recorded: playback then uses the points as a custom array
+    (*SIGMF.md*).
+  - **Refusals:** an antenna the array doesn't have (fewer antennas since)
+    makes `need.why` "antenna 5 is not in use (5 antennas: 0-4)", and Start
+    is refused with it.
+  - **Status:** `need` and `cur` carry `ants` and `array` (the page:
+    "Antennas 0, 4 of 5"). The list's items carry `antennas` (their
+    streams' channel indexes; the page: "ant 0, 4").
+  - **Page:** the IQ options' **Antennas** row: All, then one button per
+    antenna of the array, toggled. Taps build on the last choice sent until
+    the broadcast shows it (`recAntsSent`; quick taps lost changes before).
+    The last antenna can't be untapped.
+  - **For *send-iq.md*:** `rec::start_iq_antennas(ants, seconds, notes,
+    &name)` (a full-band recording of those antennas, location off, the
+    user's settings untouched), `rec::stop_iq(name)`, `rec::last_info()`.
 - Shared: `include/utils/disk_util.hpp` (mkdirs, absolute, disk_space,
   fs_type, mounts_json - moved out of decoder_log.cpp, which uses it now)
 - Tests (job scratch 46eef211, not in the repo; a TEST build on 5708x +

@@ -322,6 +322,9 @@ body.pb-on #pb-overlay {display:flex}
 .sub-cur .sub-ref {color:var(--t3);font-size:11px;word-break:break-all;user-select:all}
 .sub-cur button {font-size:11px;padding:1px 7px;background:var(--l1);color:var(--t0);border:1px solid var(--l4);border-radius:3px;cursor:pointer;flex:none}
 .sub-cur .rec-dot {color:var(--bad);animation:recblink 1s steps(2) infinite}
+.rec-ants {flex:1;margin-bottom:0}
+.rec-ants button {padding:3px 0;font-size:12px}
+.rec-ants button.all {flex:1.6}
 .sf-dlg.sub-dlg {width:440px}
 .sub-dlg .rec-seg {margin-bottom:0}
 .sub-dlg textarea {min-height:76px}
@@ -3668,19 +3671,23 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
     <!-- 📼 IQ & Audio Recorder (recorder.cpp, recorder_audio.cpp; playback: playback.cpp) - all modes -->
     <div class="sb-section not-sweep" data-sb="recorder" id="iqr-section">
       <div class="sb-header" onclick="toggleSection(this)">
-        <h3><span class="sb-title"><svg class="ic" aria-hidden="true"><use href="#i-tape"/></svg><span>IQ &amp; Audio Recorder</span></span><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Records to <b>this device's disk</b> (<span class="os-lin">the KrakenPi</span><span class="os-win">the receiver's computer</span>):<br><b>IQ</b> (coherent mode): the raw samples of <b>every antenna</b>, phase-calibrated - the whole 2.4 MHz (as heimdall sends it, 2 bytes per sample per antenna: 24 MB/s with 5 antennas) or just one VFO's band (much smaller). Saved in the open <b>SigMF</b> format: one recording per antenna + a collection file tying them together, in one folder; downloaded as one <code>.sigmf</code> archive. <b>Open</b> plays a recording back through the receiver - spectrum, VFOs, decoders, DoA, the map - as if the antennas picked it up again.<br><b>Audio</b>: what one or more VFOs demodulate (their demod - NBFM / AM / WBFM - or with demod <i>Digital</i> their decoder's voice), a WAV or Opus file per VFO.<br><br>A recording stops at its time limit, when you press Stop, or before the drive is full (a reserve is kept free). It doesn't start when it can't fit. An SD card writes ~8-20 MB/s: a full-band recording of 5 antennas is then held in memory and written after it ends - only short ones fit; use the VFO band or a USB SSD for long ones.</span></span></h3>
+        <h3><span class="sb-title"><svg class="ic" aria-hidden="true"><use href="#i-tape"/></svg><span>IQ &amp; Audio Recorder</span></span><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Records to <b>this device's disk</b> (<span class="os-lin">the KrakenPi</span><span class="os-win">the receiver's computer</span>):<br><b>IQ</b> (coherent mode): the raw samples of the <b>antennas chosen</b> - every one (<b>All</b>) or some, e.g. 0 and 4 - phase-calibrated: the whole 2.4 MHz (as heimdall sends it, 2 bytes per sample per antenna: 4.8 MB/s each, 24 MB/s with 5) or just one VFO's band (much smaller). A recording of some antennas plays back with their positions as a custom array. Saved in the open <b>SigMF</b> format: one recording per antenna + a collection file tying them together, in one folder; downloaded as one <code>.sigmf</code> archive. <b>Open</b> plays a recording back through the receiver - spectrum, VFOs, decoders, DoA, the map - as if the antennas picked it up again.<br><b>Audio</b>: what one or more VFOs demodulate (their demod - NBFM / AM / WBFM - or with demod <i>Digital</i> their decoder's voice), a WAV or Opus file per VFO.<br><br>A recording stops at its time limit, when you press Stop, or before the drive is full (a reserve is kept free). It doesn't start when it can't fit. An SD card writes ~8-20 MB/s: a full-band recording of 5 antennas is then held in memory and written after it ends - only short ones fit; use the VFO band or a USB SSD for long ones.</span></span></h3>
         <span class="acal-badge" id="iqr-badge"></span>
         <span class="sb-toggle"></span>
       </div>
       <div class="sb-content">
         <div id="iqr-pbbox"></div>
         <div class="rec-seg" id="iqr-mode">
-          <button data-v="iq" onclick="recSet('RECORDER_MODE:iq')" title="The raw IQ samples of every antenna (coherent mode)"><svg class="ic" aria-hidden="true"><use href="#i-antenna"/></svg><span>IQ</span></button>
+          <button data-v="iq" onclick="recSet('RECORDER_MODE:iq')" title="The raw IQ samples of the antennas chosen (coherent mode)"><svg class="ic" aria-hidden="true"><use href="#i-antenna"/></svg><span>IQ</span></button>
           <button data-v="audio" onclick="recSet('RECORDER_MODE:audio')" title="The demodulated audio of one or more VFOs"><svg class="ic" aria-hidden="true"><use href="#i-speaker"/></svg><span>Audio</span></button>
         </div>
         <div id="iqr-iq-opts">
-          <label class="rec-opt"><input type="radio" name="rec-iq" value="full" onchange="recSet('RECORDER_IQ:full')"> <span title="The whole 2.4 MHz of every antenna"><b>Full band</b> <span class="rec-meta" id="iqr-iq-full-rate"></span></span></label>
-          <label class="rec-opt"><input type="radio" name="rec-iq" value="band" onchange="recSet('RECORDER_IQ:band')"> <span title="Only one VFO's bandwidth, of every antenna: much smaller"><b>One VFO's band</b> <span class="rec-meta" id="iqr-iq-band-rate"></span></span></label>
+          <div class="ctrl-row" id="iqr-ants-row">
+            <label>Antennas</label>
+            <div class="rec-seg rec-ants" id="iqr-ants" role="group" aria-label="Antennas recorded"></div>
+          </div>
+          <label class="rec-opt"><input type="radio" name="rec-iq" value="full" onchange="recSet('RECORDER_IQ:full')"> <span title="The whole 2.4 MHz of each antenna chosen"><b>Full band</b> <span class="rec-meta" id="iqr-iq-full-rate"></span></span></label>
+          <label class="rec-opt"><input type="radio" name="rec-iq" value="band" onchange="recSet('RECORDER_IQ:band')"> <span title="Only one VFO's bandwidth, of each antenna chosen: much smaller"><b>One VFO's band</b> <span class="rec-meta" id="iqr-iq-band-rate"></span></span></label>
           <div class="ctrl-row" id="iqr-band-row" style="margin-left:22px">
             <label>VFO</label>
             <select id="iqr-band-vfo" style="flex:1;min-width:0" onchange="recSet('RECORDER_BAND_VFO:' + this.value)"></select>
@@ -3723,7 +3730,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
         <div id="iqr-last" class="rec-note"></div>
         <div class="sub-row">
           <button id="sub-go" class="btn" style="flex:1" onclick="subOpen()"><svg class="ic" aria-hidden="true"><use href="#i-upload"/></svg><span>Send IQ to KrakenRF</span></button>
-          <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Sends KrakenRF a short IQ recording of a signal: one you would like a <b>decoder</b> for, or one that helps train <b>Signal ID</b>.<br><b>Send IQ to KrakenRF</b> records 30 to 60 s of the antenna shown on the spectrum (the antenna selector at the top; 2.4 MB/s) and sends it as soon as it is complete. The recording also stays in the list below. A saved IQ recording goes with its <b>Send</b> button - again only the antenna shown on the spectrum.<br>Only that one antenna is sent, without the station's position, heading or name, to KrakenRF's own storage, where nobody else can read it.</span></span>
+          <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Sends KrakenRF a short IQ recording of a signal: one you would like a <b>decoder</b> for, or one that helps train <b>Signal ID</b>.<br><b>Send IQ to KrakenRF</b> records 30 to 60 s of the antennas you choose - the one shown on the spectrum unless you tick others, or all of them (4.8 MB/s each) - and sends it as soon as it is complete. The recording also stays in the list below. A saved IQ recording goes with its <b>Send</b> button: all its antennas or some.<br>The recording goes without the station's position, heading or name, to KrakenRF's own storage, where nobody else can read it.</span></span>
         </div>
         <div id="sub-cur" class="sub-cur"></div>
         <div style="margin-top:8px;border-top:1px solid #333b46;padding-top:6px">
@@ -5199,6 +5206,9 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
   <div class="sf-dlg sub-dlg" id="sub-dlg" role="dialog" aria-modal="true" aria-labelledby="sub-dlg-title">
     <div class="sf-dlg-h"><span id="sub-dlg-title">Send IQ to KrakenRF</span><span class="x" onclick="subClose()" title="Cancel (Esc)"><svg class="ic" aria-hidden="true"><use href="#i-close"/></svg></span></div>
     <div class="sub-what" id="sub-what"></div>
+    <div class="lbl">Antennas</div>
+    <div class="rec-seg rec-ants" id="sub-ants" role="group" aria-label="Antennas sent"></div>
+    <div class="info" id="sub-size"></div>
     <div id="sub-len-box">
       <div class="lbl">Length</div>
       <div class="rec-seg" id="sub-len">
@@ -44438,6 +44448,7 @@ function recRender() {
   $id('iqr-audio-opts').style.display = iq ? 'none' : '';
   document.querySelectorAll('input[name=rec-iq]').forEach(r => { r.checked = r.value === S.iq; r.disabled = busy; });
   $id('iqr-band-row').style.display = S.iq === 'band' ? '' : 'none';
+  recRenderAnts(S, need, busy);
   const M = need.channels || 5;
   set('iqr-iq-full-rate', '(' + recFmtRate(M * 2 * 2.4e6) + ')');
   set('iqr-iq-band-rate', S.iq === 'band' && need.rate ? '(' + recFmtRate(M * 4 * need.rate) + ' at ' + (need.rate / 1e3).toFixed(1) + ' kHz)' : '');
@@ -44504,7 +44515,7 @@ function recRender() {
       (lim ? ' / ' + recFmtS(lim) : '') + '</span></div>';
     if (lim) c += '<div class="rec-bar red"><i style="width:' + Math.min(100, cur.elapsed_s / lim * 100).toFixed(1) + '%"></i></div>';
     if (cur.kind === 'iq') {
-      c += '<span class="rec-meta">' + (cur.antenna !== undefined ? 'Antenna ' + cur.antenna + ' of ' + cur.antennas : cur.channels + ' antennas') + ' · ' + (cur.iq === 'band' ? 'VFO D' + cur.vfo + ' band ' + (cur.rate / 1e3).toFixed(1) + ' kHz' : 'full band') +
+      c += '<span class="rec-meta">' + recAntsText(cur.ants, cur.array, cur.channels) + ' · ' + (cur.iq === 'band' ? 'VFO D' + cur.vfo + ' band ' + (cur.rate / 1e3).toFixed(1) + ' kHz' : 'full band') +
         ' · ' + recFmtB(cur.bytes) + ' on the drive · ' + recFmtRate(cur.bps) + '</span>';
       const q = cur.queued || 0, pct = cur.budget ? q / cur.budget * 100 : 0;
       if (q > 4e6 || fin) {
@@ -44575,7 +44586,9 @@ function recRenderList() {
     if (it.writing) { h += '<div class="rec-meta"><span class="rec-dot" style="color:#d8625c">●</span> being recorded…</div></div>'; continue; }
     if (it.error) h += '<div class="rec-bad" style="font-size:11px">' + recEsc(it.error) + '</div>';
     if (it.kind === 'iq' && !it.error) {
-      h += '<div class="rec-meta">' + fmtTime(it.start || it.mtime) + ' · ' + recFmtS(it.seconds) + ' · ' + it.channels + ' ch · ' +
+      const some = Array.isArray(it.antennas) && it.antennas.some((a, i) => a !== i);
+      h += '<div class="rec-meta">' + fmtTime(it.start || it.mtime) + ' · ' + recFmtS(it.seconds) + ' · ' +
+        (some ? 'ant ' + it.antennas.join(', ') : it.channels + ' ch') + ' · ' +
         (it.rate >= 1e6 ? (it.rate / 1e6) + ' MHz' : (it.rate / 1e3) + ' kHz') + ' ' + recEsc(it.datatype) + ' · ' + (it.freq_hz / 1e6).toFixed(4) + ' MHz</div>';
       if (it.description) h += '<div class="rec-meta" style="color:#9aa6b4">' + recEsc(it.description) + '</div>';
     }
@@ -44597,7 +44610,7 @@ function recRenderList() {
     h += '<button onclick="recDownload(' + q + ',' + "'" + recEsc(dlName).replace(/'/g, '') + "'" + ',' + (it.bytes || 0) + ')" title="' +
       (it.kind === 'iq' ? 'Download as one SigMF archive (.sigmf = an uncompressed tar of the folder)' : 'Download all files as one .tar') + '">' + icon('download') + '<span>' + recEsc(dlName.split('.').pop()) + '</span></button>';
     if (it.kind === 'iq' && !it.error)
-      h += '<button onclick="subOpen(' + q + ')" title="Send one antenna of it to KrakenRF (the antenna shown on the spectrum)">' + icon('upload') + '<span>Send</span></button>';
+      h += '<button onclick="subOpen(' + q + ')" title="Send it, or some of its antennas, to KrakenRF">' + icon('upload') + '<span>Send</span></button>';
     h += '<button class="del" ' + (on ? 'disabled ' : '') + 'onclick="recDelete(' + q + ')" title="Delete it from the receiver">' + icon('trash') + '</button></div></div>';
   }
   if (list.dataset.html !== h) { list.dataset.html = h; list.innerHTML = h; }
@@ -44613,6 +44626,49 @@ function recDelete(name) {
   });
 }
 function recNote(html) { const el = $id('iqr-up'); if (el) el.innerHTML = html; }
+// The Recorder's antennas (RECORDER_ANTENNAS: "all" or "0,4"): All + one button per antenna of the array
+function recAntsSet(S, n) {
+  if (!S || S.ants === 'all' || !S.ants) return null;
+  return String(S.ants).split(',').map(Number).filter(a => a >= 0);
+}
+function recRenderAnts(S, need, busy) {
+  const box = $id('iqr-ants');
+  if (!box) return;
+  const n = Math.max(1, need.array || activeNumElements || 5), chosen = recAntsSet(S, n);
+  let h = '<button type="button" class="all' + (chosen ? '' : ' on') + '"' + (busy ? ' disabled' : '') + ' onclick="recAntsPick(-1)" title="Every antenna of the array">All</button>';
+  for (let a = 0; a < n; a++)
+    h += '<button type="button"' + (chosen && chosen.includes(a) ? ' class="on"' : '') + (busy ? ' disabled' : '') + ' onclick="recAntsPick(' + a + ')" title="Antenna ' + a + ' in the recording or not">' + a + '</button>';
+  // an antenna the array no longer has (fewer antennas since it was chosen)
+  for (const a of (chosen || []).filter(a => a >= n))
+    h += '<button type="button" class="on" ' + (busy ? 'disabled ' : '') + 'onclick="recAntsPick(' + a + ')" title="Antenna ' + a + ' is not in use - tap to drop it">' + a + '</button>';
+  if (box.dataset.html !== h) { box.dataset.html = h; box.innerHTML = h; }
+}
+// taps build on the last choice sent until the receiver's state shows it (quick taps would
+// otherwise each start from the same old state); the buttons show the receiver's state only
+let recAntsSent = null;   // {v: 'all' | '0,4', t: ms}
+function recAntsPick(a) {
+  const st = recState;
+  if (!st) return;
+  const n = Math.max(1, (st.need && st.need.array) || activeNumElements || 5);
+  const base = recAntsSent && Date.now() - recAntsSent.t < 3000 && recAntsSent.v !== st.settings.ants ? {ants: recAntsSent.v} : st.settings;
+  let set = recAntsSet(base, n);
+  let v;
+  if (a < 0) v = 'all';
+  else {
+    if (!set) set = Array.from({length: n}, (_, i) => i);
+    set = set.includes(a) ? set.filter(x => x !== a) : set.concat(a);
+    if (!set.length) return;                         // one at least
+    set.sort((x, y) => x - y);
+    v = set.length === n && set.every((x, i) => x === i) ? 'all' : set.join(',');
+  }
+  recAntsSent = {v, t: Date.now()};
+  recSet('RECORDER_ANTENNAS:' + v);
+}
+// "5 antennas", "Antenna 2 of 5", "Antennas 0, 4 of 5"
+function recAntsText(ants, array, channels) {
+  if (!Array.isArray(ants) || !ants.length || !array || ants.length >= array) return (channels || (ants || []).length) + ' antennas';
+  return (ants.length === 1 ? 'Antenna ' : 'Antennas ') + ants.join(', ') + ' of ' + array;
+}
 
 // ============================================================================
 // SEND IQ TO KRAKENRF (docs/dev/send-iq.md, src/submit.cpp): one antenna's IQ - the antenna shown
@@ -44628,6 +44684,7 @@ const SUB_TERMS = {version: '2026-12-01',
         'analyse and use it - for example to develop decoders and to train and improve its software - and may share it ' +
         'with people working on that. It contains nothing I am not allowed to pass on.'};
 let subState = null, subFile = '', subLen = 30, subPurpose = '', subAskedMs = 0, subNoticeSeq = null;
+let subAntsAvail = [], subAntsSel = [], subFileBytes = 0, subFileCh = 0;
 function subStore(k, v) { try { if (v === undefined) return localStorage.getItem('kdoa.submit.' + k) || ''; localStorage.setItem('kdoa.submit.' + k, v); } catch (e) {} return ''; }
 function subAnt() { return Math.max(0, Math.min(activeChannel | 0, Math.max(1, activeNumElements | 0) - 1)); }
 function subBusy() { return !!subState && (subState.phase === 'recording' || subState.phase === 'uploading'); }
@@ -44635,6 +44692,28 @@ function subPick(which, v) {
   if (which === 'len') subLen = v; else subPurpose = v;
   for (const b of $id(which === 'len' ? 'sub-len' : 'sub-purpose').children) b.classList.toggle('on', b.dataset.v == v);
   $id('sub-err').textContent = '';
+  if (which === 'len') subRenderAnts();
+}
+// the dialog's antennas: All + each antenna available (the array's, or the recording's)
+function subRenderAnts() {
+  const box = $id('sub-ants');
+  if (!box) return;
+  const one = subAntsAvail.length === 1, all = subAntsSel.length === subAntsAvail.length;
+  let h = one ? '' : '<button type="button" class="all' + (all ? ' on' : '') + '" onclick="subAntPick(-1)" title="Every antenna">All</button>';
+  for (const a of subAntsAvail)
+    h += '<button type="button"' + (subAntsSel.includes(a) ? ' class="on"' : '') + (one ? ' disabled' : '') + ' onclick="subAntPick(' + a + ')" title="Antenna ' + a + '">' + a + '</button>';
+  box.innerHTML = h;
+  const n = subAntsSel.length;
+  const bytes = subFile ? (subFileCh ? subFileBytes * n / subFileCh : 0) : n * 2 * 2.4e6 * subLen;
+  $id('sub-size').textContent = (n === 1 ? '1 antenna' : n + ' antennas') + (bytes ? ' · ' + recFmtB(bytes) : '');
+}
+function subAntPick(a) {
+  if (a < 0) subAntsSel = subAntsSel.length === subAntsAvail.length ? [subAnt()].filter(x => subAntsAvail.includes(x)) : subAntsAvail.slice();
+  else if (subAntsSel.includes(a)) { if (subAntsSel.length > 1) subAntsSel = subAntsSel.filter(x => x !== a); }
+  else subAntsSel = subAntsSel.concat(a).sort((x, y) => x - y);
+  if (!subAntsSel.length) subAntsSel = subAntsAvail.slice(0, 1);
+  $id('sub-err').textContent = '';
+  subRenderAnts();
 }
 function subOpen(name) {
   if (subBusy()) {
@@ -44645,20 +44724,25 @@ function subOpen(name) {
   const ant = subAnt(), n = Math.max(1, activeNumElements | 0);
   let what = '';
   if (subFile) {
-    const it = recItems.find(x => x.name === subFile);
-    const ch = it ? (it.channels | 0) : 0;
-    what = subFile + ' · ' + (ch === 1 ? 'its antenna' : 'antenna ' + ant + (ch ? ' of ' + ch : ''));
+    const it = recItems.find(x => x.name === subFile) || {};
+    subFileCh = it.channels | 0;
+    subFileBytes = it.bytes || 0;
+    subAntsAvail = Array.isArray(it.antennas) && it.antennas.length ? it.antennas.slice() : Array.from({length: Math.max(1, subFileCh)}, (_, i) => i);
+    what = subFile;
   } else {
-    what = 'Antenna ' + ant + ' of ' + n + ' · ' + Number(currentCenterFreq).toFixed(4) + ' MHz · 2.4 MHz';
+    subAntsAvail = Array.from({length: n}, (_, i) => i);
+    what = Number(currentCenterFreq).toFixed(4) + ' MHz · 2.4 MHz · ' + n + ' antennas';
   }
+  // the antenna shown on the spectrum, else the recording's first
+  subAntsSel = subAntsAvail.includes(ant) ? [ant] : subAntsAvail.slice(0, 1);
   $id('sub-what').textContent = what;
   $id('sub-len-box').style.display = subFile ? 'none' : '';
   $id('sub-ok').innerHTML = icon('upload') + '<span>' + (subFile ? 'Send' : 'Record and send') + '</span>';
   $id('sub-terms-t').textContent = SUB_TERMS.text;
   $id('sub-consent').checked = false;
   $id('sub-contact').value = subStore('contact');
-  subPick('len', subLen);
   subPick('purpose', subStore('purpose'));
+  subPick('len', subLen);
   $id('sub-err').textContent = '';
   $id('sub-dlg-bg').style.display = 'flex';
   setTimeout(() => $id('sub-desc').focus(), 0);
@@ -44671,7 +44755,9 @@ function subSend() {
   if (description.length < 3) return err('Describe the signal');
   if (contact && !/^[^\s@<>",]+@[^\s@<>",]+\.[^\s@<>",]{2,}$/.test(contact)) return err('Check the email address');
   if (!$id('sub-consent').checked) return err('Accept the terms to send');
-  const o = {purpose: subPurpose, description, contact, consent: true, terms: SUB_TERMS.version, ant: subAnt(),
+  if (!subAntsSel.length) return err('Choose the antennas');
+  // ants: the antennas; ant: the first, for a receiver from before several antennas
+  const o = {purpose: subPurpose, description, contact, consent: true, terms: SUB_TERMS.version, ants: subAntsSel.slice(), ant: subAntsSel[0],
              tags: $id('sub-tags').value.split(',').map(t => t.trim()).filter(Boolean).slice(0, 10)};
   subStore('contact', contact);
   subStore('purpose', subPurpose);
@@ -44696,18 +44782,20 @@ function subRender() {
   const m = subState || {phase: 'idle'};
   const pb = typeof pbState !== 'undefined' && pbState && pbState.active;
   go.disabled = subBusy() || pb;
-  go.title = pb ? 'Not during a playback' : 'Record the antenna shown on the spectrum and send it to KrakenRF';
+  go.title = pb ? 'Not during a playback' : 'Record 30-60 s of the antennas you choose and send it to KrakenRF';
   const mb = b => (b / 1e6).toFixed(b < 1e7 ? 2 : 1) + ' MB';
   const dur = s => s < 60 ? Math.round(s) + ' s' : Math.floor(s / 60) + ' min ' + Math.round(s % 60) + ' s';
   const bar = f => '<div class="rec-bar"><i style="width:' + Math.max(0, Math.min(100, f * 100)).toFixed(1) + '%"></i></div>';
   const x = '<button onclick="send(\'SUBMIT_CLEAR\')" title="Dismiss">' + icon('close') + '</button>';
   const cancel = '<button onclick="send(\'SUBMIT_CANCEL\')" title="Stop it - nothing more is sent">' + icon('stop') + '<span>Cancel</span></button>';
-  const who = recEsc(m.name || '') + (m.ant !== undefined ? ' · antenna ' + m.ant : '');
+  const ants = Array.isArray(m.ants) && m.ants.length ? m.ants : (m.ant !== undefined ? [m.ant] : []);
+  const antTxt = ants.length ? (ants.length === 1 ? 'antenna ' : 'antennas ') + ants.join(', ') : '';
+  const who = recEsc(m.name || '') + (antTxt ? ' · ' + antTxt : '');
   let h = '', cls = 'sub-cur';
   if (m.phase === 'recording') {
     const e = Math.min(m.elapsed_s || 0, m.seconds || 0);
     h = '<div class="sub-h"><span><span class="rec-dot">●</span> Recording ' + e.toFixed(0) + ' / ' + (m.seconds || 0) + ' s</span>' + cancel + '</div>' +
-        bar(m.seconds ? e / m.seconds : 0) + '<div class="sub-meta">Antenna ' + m.ant + ' · then sent to KrakenRF</div>';
+        bar(m.seconds ? e / m.seconds : 0) + '<div class="sub-meta">' + antTxt.charAt(0).toUpperCase() + antTxt.slice(1) + ' · then sent to KrakenRF</div>';
   } else if (m.phase === 'uploading') {
     const steps = {preparing: 'Preparing', requesting: 'Connecting', uploading: 'Sending', retrying: 'Connection lost - retrying', checking: 'Checking'};
     let line = steps[m.step] || 'Sending';
