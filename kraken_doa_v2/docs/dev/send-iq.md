@@ -168,7 +168,8 @@ recorder timer):
   - what is sent (the frequency and the array, or the recording's name);
   - **Antennas**: All, then the array's antennas (a new recording) or the
     recording's (`antennas` of its list item). The default is the antenna
-    shown on the spectrum, else the recording's first. Below it, "2 antennas ·
+    shown on the spectrum, else the recording's first. As in the Recorder,
+    a number tapped while All is on picks just that antenna. Below it, "2 antennas ·
     288 MB": `n × 4.8 MB/s × length`, or a share of the recording's size;
   - the length (30 / 45 / 60 s; for a new recording only);
   - For (Decoder request / Signal ID training);

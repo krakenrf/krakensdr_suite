@@ -44655,8 +44655,8 @@ function recAntsPick(a) {
   let v;
   if (a < 0) v = 'all';
   else {
-    if (!set) set = Array.from({length: n}, (_, i) => i);
-    set = set.includes(a) ? set.filter(x => x !== a) : set.concat(a);
+    // from All, a number picks just that antenna; after that, taps add and remove
+    set = !set ? [a] : set.includes(a) ? set.filter(x => x !== a) : set.concat(a);
     if (!set.length) return;                         // one at least
     set.sort((x, y) => x - y);
     v = set.length === n && set.every((x, i) => x === i) ? 'all' : set.join(',');
@@ -44709,6 +44709,7 @@ function subRenderAnts() {
 }
 function subAntPick(a) {
   if (a < 0) subAntsSel = subAntsSel.length === subAntsAvail.length ? [subAnt()].filter(x => subAntsAvail.includes(x)) : subAntsAvail.slice();
+  else if (subAntsSel.length === subAntsAvail.length && subAntsAvail.length > 1) subAntsSel = [a];   // from All: just that one
   else if (subAntsSel.includes(a)) { if (subAntsSel.length > 1) subAntsSel = subAntsSel.filter(x => x !== a); }
   else subAntsSel = subAntsSel.concat(a).sort((x, y) => x - y);
   if (!subAntsSel.length) subAntsSel = subAntsAvail.slice(0, 1);

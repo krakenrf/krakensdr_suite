@@ -209,7 +209,9 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
     "Antennas 0, 4 of 5"). The list's items carry `antennas` (their
     streams' channel indexes; the page: "ant 0, 4").
   - **Page:** the IQ options' **Antennas** row: All, then one button per
-    antenna of the array, toggled. Taps build on the last choice sent until
+    antenna of the array. From All, a number picks just that antenna (the
+    user's correction, 2026-12-02: it used to pick all but that one); after
+    that, taps add and remove antennas. Taps build on the last choice sent until
     the broadcast shows it (`recAntsSent`; quick taps lost changes before).
     The last antenna can't be untapped.
   - **For *send-iq.md*:** `rec::start_iq_antennas(ants, seconds, notes,
