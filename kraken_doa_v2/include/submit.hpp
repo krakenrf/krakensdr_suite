@@ -13,14 +13,15 @@
 //
 // Commands (from a page's own socket only - never the settings replay, the
 // AI assistant, a scanner - never persisted, refused during a playback):
-//   SUBMIT_RECORD:{"seconds":30,"ants":[0,4],<form>}   ("ant":2 still taken)
+//   SUBMIT_RECORD:{"seconds":30,"ants":[0,4],"band":"full"|"vfo","vfo":-1|id,<form>}
+//     ("ant":2 still taken; no "band" = the full band; vfo -1 = the VFO listened to)
 //   SUBMIT_FILE:{"name":"<recording>","ants":[2],<form>}
 //     <form> = "purpose":"decoder"|"sigid","description":"...","contact":"",
 //              "tags":[...],"consent":true,"terms":SUBMIT_TERMS_VERSION
 //   SUBMIT_CANCEL     stop the recording / the upload
 //   SUBMIT_CLEAR      forget a finished one (the page's x)
 // State to every page: {"submit":{phase idle|recording|uploading|done|
-//   failed|cancelled, step, kind record|file, name, ants, ant, seconds, elapsed_s,
+//   failed|cancelled, step, kind record|file, name, ants, ant, band, vfo, seconds, elapsed_s,
 //   sent, total, bps, id, status received|suspect|rejected, reason, error,
 //   notice, notice_seq, terms, min_s, max_s}}
 

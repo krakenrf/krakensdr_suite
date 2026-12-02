@@ -53,11 +53,14 @@ std::string list_message();
 // true while an IQ recording runs (playback refuses to start then)
 bool iq_recording();
 
-// Send IQ to KrakenRF (submit.cpp): a full-band IQ recording of antennas
-// `ants` (one or more) for `seconds`, without the station's position; the
-// user's recorder settings are not touched. "" = started (*name = its name),
-// else the reason.
-std::string start_iq_antennas(const std::vector<int>& ants, int seconds, const std::string& notes, std::string* name);
+// Send IQ to KrakenRF (submit.cpp): an IQ recording of antennas `ants` (one
+// or more) for `seconds` - the full band (vfo = SINGLE_FULL_BAND) or one VFO's
+// band (vfo = its id, -1 = the VFO listened to, as RECORDER_BAND_VFO:-1) -
+// without the station's position; the user's recorder settings are not
+// touched. "" = started (*name = its name), else the reason (the recorder's:
+// a VFO as wide as the full band, not in coherent mode, ...).
+constexpr int SINGLE_FULL_BAND = -2;
+std::string start_iq_antennas(const std::vector<int>& ants, int seconds, int vfo, const std::string& notes, std::string* name);
 // stops the IQ recording `name` if it is the one running (true)
 bool stop_iq(const std::string& name);
 // the last recording that ended (IQ or audio)

@@ -46,6 +46,7 @@ struct State {
     std::string kind;             // record | file
     std::string name;             // the recording
     std::vector<int> ants;        // the antennas recorded / sent
+    int vfo = rec::SINGLE_FULL_BAND;   // record: the full band, or this VFO's band (-1 = the one listened to)
     int seconds = 0;
     int64_t start_ms = 0, total = 0;
     std::string id, status, reason, error, notice;
@@ -327,6 +328,8 @@ bool prepare(const std::string& name, const std::vector<int>& want, Prepared* p,
         }
         c << "],\"krakensdr:antennas\":[" << int_list(p->ants, ",") << "]";
         if (!r.format.empty()) c << ",\"krakensdr:format\":\"" << json_escape(r.format) << "\"";
+        if (r.format == "band" && r.tuner_hz > 0)
+            c << ",\"krakensdr:band\":{\"offset_hz\":" << fmt(r.band_offset_hz, 1) << ",\"tuner_hz\":" << fmt(r.tuner_hz, 0) << "}";
         c << ",\"krakensdr:channels\":" << items.size() << "}}";
         const std::string coll = c.str();
         mem(sigmf::tar_file_header(dir + p->base + ".sigmf-collection", coll.size(), mtime));
@@ -619,8 +622,16 @@ std::string handle_command(std::string_view m, bool from_page) {
         int seconds = 0;
         if (!json_int(j, "seconds", &seconds) || seconds < SUBMIT_MIN_S || seconds > SUBMIT_MAX_S)
             return refuse("the length must be " + std::to_string(SUBMIT_MIN_S) + " to " + std::to_string(SUBMIT_MAX_S) + " s");
+        // the full band (as before: "band" absent), or one VFO's band ("band":"vfo","vfo":id | -1)
+        int vfo = rec::SINGLE_FULL_BAND;
+        if (const std::string band = j.str("band"); band == "vfo") {
+            vfo = -1;
+            if (j.get("vfo") && (!json_int(j, "vfo", &vfo) || vfo < -1 || vfo > 999)) return refuse("bad VFO");
+        } else if (!band.empty() && band != "full") {
+            return refuse("band: full or vfo");
+        }
         std::string name;
-        const std::string e = rec::start_iq_antennas(ants, seconds, "Sent to KrakenRF: " + clean_text(f.description, 300, false), &name);
+        const std::string e = rec::start_iq_antennas(ants, seconds, vfo, "Sent to KrakenRF: " + clean_text(f.description, 300, false), &name);
         if (!e.empty()) return refuse("can't record: " + e);
         {
             std::lock_guard<std::mutex> lk(g_mu);
@@ -630,6 +641,7 @@ std::string handle_command(std::string_view m, bool from_page) {
             st.kind = "record";
             st.name = name;
             st.ants = ants;
+            st.vfo = vfo;
             st.seconds = seconds;
             st.start_ms = now_ms();
             st.form = f;
@@ -638,7 +650,9 @@ std::string handle_command(std::string_view m, bool from_page) {
             g_cancel.store(false);
             bump();
         }
-        std::cout << "Send IQ: recording " << seconds << " s of antennas " << int_list(ants, ",") << " (" << name << ")" << std::endl;
+        std::cout << "Send IQ: recording " << seconds << " s of antennas " << int_list(ants, ",")
+                  << (vfo == rec::SINGLE_FULL_BAND ? ", full band" : ", VFO band" + (vfo >= 0 ? " D" + std::to_string(vfo) : std::string())) << " ("
+                  << name << ")" << std::endl;
         return "";
     }
     const std::string name = j.str("name");
@@ -668,7 +682,8 @@ std::string state_message() {
     std::ostringstream o;
     o << "{\"submit\":{\"phase\":\"" << s.phase << "\",\"step\":\"" << s.step << "\",\"kind\":\"" << s.kind << "\",\"name\":\""
       << json_escape(s.name) << "\",\"ant\":" << (s.ants.empty() ? 0 : s.ants[0]) << ",\"ants\":[" << int_list(s.ants, ",")
-      << "],\"seconds\":" << s.seconds;
+      << "],\"band\":\"" << (s.vfo == rec::SINGLE_FULL_BAND ? "full" : "vfo") << "\",\"vfo\":"
+      << (s.vfo == rec::SINGLE_FULL_BAND ? -1 : s.vfo) << ",\"seconds\":" << s.seconds;
     if (s.phase == "recording") o << ",\"elapsed_s\":" << fmt(static_cast<double>(now_ms() - s.start_ms) / 1000.0, 1);
     o << ",\"sent\":" << (s.phase == "uploading" || s.phase == "done" ? g_sent.load() : 0) << ",\"total\":" << s.total
       << ",\"bps\":" << fmt(g_bps.load(), 0) << ",\"purpose\":\"" << s.form.purpose << "\",\"id\":\"" << json_escape(s.id)

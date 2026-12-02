@@ -331,6 +331,7 @@ body.pb-on #pb-overlay {display:flex}
 .rec-ants button.all {flex:1.6}
 .sf-dlg.sub-dlg {width:440px}
 .sub-dlg .rec-seg {margin-bottom:0}
+.sub-dlg #sub-vfo {margin-top:4px}
 .sub-dlg textarea {min-height:76px}
 .sub-dlg .grid2 input {width:100%}
 .sub-dlg .sub-what {color:var(--t2);font-size:12px;margin:2px 0 4px}
@@ -3734,7 +3735,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
         <div id="iqr-last" class="rec-note"></div>
         <div class="sub-row">
           <button id="sub-go" class="btn" style="flex:1" onclick="subOpen()"><svg class="ic" aria-hidden="true"><use href="#i-upload"/></svg><span>Send IQ to KrakenRF</span></button>
-          <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Sends KrakenRF a short IQ recording of a signal: one you would like a <b>decoder</b> for, or one that helps train <b>Signal ID</b>.<br><b>Send IQ to KrakenRF</b> records 30 to 60 s of the antennas you choose - the one shown on the spectrum unless you tick others, or all of them (4.8 MB/s each) - and sends it as soon as it is complete. The recording also stays in the list below. A saved IQ recording goes with its <b>Send</b> button: all its antennas or some.<br>The recording goes without the station's position, heading or name, to KrakenRF's own storage, where nobody else can read it.</span></span>
+          <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Sends KrakenRF a short IQ recording of a signal: one you would like a <b>decoder</b> for, or one that helps train <b>Signal ID</b>.<br><b>Send IQ to KrakenRF</b> records 30 to 60 s of the antennas you choose - the one shown on the spectrum unless you tick others, or all of them - and sends it as soon as it is complete: the <b>full band</b> (2.4 MHz, 4.8 MB/s per antenna) or just <b>one VFO's band</b> (much smaller; the VFO must be narrower than 2.4 MHz). The recording also stays in the list below. A saved IQ recording goes with its <b>Send</b> button: all its antennas or some.<br>The recording goes without the station's position, heading or name, to KrakenRF's own storage, where nobody else can read it.</span></span>
         </div>
         <div id="sub-cur" class="sub-cur"></div>
         <div style="margin-top:8px;border-top:1px solid #333b46;padding-top:6px">
@@ -5213,6 +5214,14 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
     <div class="lbl">Antennas</div>
     <div class="rec-seg rec-ants" id="sub-ants" role="group" aria-label="Antennas sent"></div>
     <div class="info" id="sub-size"></div>
+    <div id="sub-band-box">
+      <div class="lbl">Band</div>
+      <div class="rec-seg" id="sub-band">
+        <button type="button" data-v="full" onclick="subPick('band', 'full')" title="The whole 2.4 MHz the tuners receive">Full band</button>
+        <button type="button" data-v="vfo" onclick="subPick('band', 'vfo')" title="Only one VFO's bandwidth: much smaller">VFO band</button>
+      </div>
+      <select id="sub-vfo" onchange="subStore('vfo', this.value); subRenderAnts()" aria-label="VFO"></select>
+    </div>
     <div id="sub-len-box">
       <div class="lbl">Length</div>
       <div class="rec-seg" id="sub-len">
@@ -44688,15 +44697,22 @@ const SUB_TERMS = {version: '2026-12-01',
         'analyse and use it - for example to develop decoders and to train and improve its software - and may share it ' +
         'with people working on that. It contains nothing I am not allowed to pass on.'};
 let subState = null, subFile = '', subLen = 30, subPurpose = '', subAskedMs = 0, subNoticeSeq = null;
-let subAntsAvail = [], subAntsSel = [], subFileBytes = 0, subFileCh = 0;
+let subAntsAvail = [], subAntsSel = [], subFileBytes = 0, subFileCh = 0, subBand = 'full';
 function subStore(k, v) { try { if (v === undefined) return localStorage.getItem('kdoa.submit.' + k) || ''; localStorage.setItem('kdoa.submit.' + k, v); } catch (e) {} return ''; }
 function subAnt() { return Math.max(0, Math.min(activeChannel | 0, Math.max(1, activeNumElements | 0) - 1)); }
 function subBusy() { return !!subState && (subState.phase === 'recording' || subState.phase === 'uploading'); }
 function subPick(which, v) {
-  if (which === 'len') subLen = v; else subPurpose = v;
-  for (const b of $id(which === 'len' ? 'sub-len' : 'sub-purpose').children) b.classList.toggle('on', b.dataset.v == v);
+  if (which === 'len') subLen = v;
+  else if (which === 'band') { subBand = v; subStore('band', v); $id('sub-vfo').style.display = v === 'vfo' ? '' : 'none'; }
+  else subPurpose = v;
+  for (const b of $id({len: 'sub-len', band: 'sub-band', purpose: 'sub-purpose'}[which]).children) b.classList.toggle('on', b.dataset.v == v);
   $id('sub-err').textContent = '';
-  if (which === 'len') subRenderAnts();
+  if (which !== 'purpose') subRenderAnts();
+}
+// the VFO chosen for "VFO band" (decimatorInfo), and its sample rate
+function subVfo() {
+  const sel = $id('sub-vfo'), list = (typeof decimatorInfo !== 'undefined' && decimatorInfo) || [];
+  return list.find(d => String(d.id) === (sel && sel.value)) || null;
 }
 // the dialog's antennas: All + each antenna available (the array's, or the recording's)
 function subRenderAnts() {
@@ -44708,8 +44724,11 @@ function subRenderAnts() {
     h += '<button type="button"' + (subAntsSel.includes(a) ? ' class="on"' : '') + (one ? ' disabled' : '') + ' onclick="subAntPick(' + a + ')" title="Antenna ' + a + '">' + a + '</button>';
   box.innerHTML = h;
   const n = subAntsSel.length;
-  const bytes = subFile ? (subFileCh ? subFileBytes * n / subFileCh : 0) : n * 2 * 2.4e6 * subLen;
-  $id('sub-size').textContent = (n === 1 ? '1 antenna' : n + ' antennas') + (bytes ? ' · ' + recFmtB(bytes) : '');
+  // full band: cu8 at 2.4 MS/s; a VFO's band: ci16 at its rate
+  const d = !subFile && subBand === 'vfo' ? subVfo() : null, rate = d ? bwRateHz(decBwHz(d)) : 0;
+  const bytes = subFile ? (subFileCh ? subFileBytes * n / subFileCh : 0) : d ? n * 4 * rate * subLen : subBand === 'vfo' ? 0 : n * 2 * 2.4e6 * subLen;
+  $id('sub-size').textContent = (n === 1 ? '1 antenna' : n + ' antennas') + (d ? ' · ' + bwLabel(rate) : !subFile && subBand === 'full' ? ' · 2.4 MHz' : '') +
+    (bytes ? ' · ' + recFmtB(bytes) : '');
 }
 function subAntPick(a) {
   if (a < 0) subAntsSel = subAntsSel.length === subAntsAvail.length ? [subAnt()].filter(x => subAntsAvail.includes(x)) : subAntsAvail.slice();
@@ -44736,12 +44755,21 @@ function subOpen(name) {
     what = subFile;
   } else {
     subAntsAvail = Array.from({length: n}, (_, i) => i);
-    what = Number(currentCenterFreq).toFixed(4) + ' MHz · 2.4 MHz · ' + n + ' antennas';
+    what = Number(currentCenterFreq).toFixed(4) + ' MHz · ' + n + ' antennas';
   }
   // the antenna shown on the spectrum, else the recording's first
   subAntsSel = subAntsAvail.includes(ant) ? [ant] : subAntsAvail.slice(0, 1);
   $id('sub-what').textContent = what;
   $id('sub-len-box').style.display = subFile ? 'none' : '';
+  // the band (a new recording only): the VFOs as the Recorder lists them
+  $id('sub-band-box').style.display = subFile ? 'none' : '';
+  const vfos = (typeof decimatorInfo !== 'undefined' && decimatorInfo) || [];
+  const vsel = $id('sub-vfo');
+  vsel.innerHTML = vfos.map(d => '<option value="' + d.id + '">D' + d.id + ' ' + ((vfoCenterMhz(d) * 1e6 + (d.freq_offset_hz || 0)) / 1e6).toFixed(4) +
+    ' MHz · ' + bwLabel(decBwHz(d)) + '</option>').join('');
+  if (vfos.some(d => String(d.id) === subStore('vfo'))) vsel.value = subStore('vfo');
+  subPick('band', vfos.length && subStore('band') === 'vfo' ? 'vfo' : 'full');
+  $id('sub-band').querySelector('[data-v=vfo]').disabled = !vfos.length;
   $id('sub-ok').innerHTML = icon('upload') + '<span>' + (subFile ? 'Send' : 'Record and send') + '</span>';
   $id('sub-terms-t').textContent = SUB_TERMS.text;
   $id('sub-consent').checked = false;
@@ -44761,6 +44789,9 @@ function subSend() {
   if (contact && !/^[^\s@<>",]+@[^\s@<>",]+\.[^\s@<>",]{2,}$/.test(contact)) return err('Check the email address');
   if (!$id('sub-consent').checked) return err('Accept the terms to send');
   if (!subAntsSel.length) return err('Choose the antennas');
+  const vfo = !subFile && subBand === 'vfo' ? subVfo() : null;
+  if (!subFile && subBand === 'vfo' && !vfo) return err('Choose the VFO');
+  if (vfo && bwRateHz(decBwHz(vfo)) >= 2.4e6) return err('That VFO is as wide as the full band - choose Full band');
   // ants: the antennas; ant: the first, for a receiver from before several antennas
   const o = {purpose: subPurpose, description, contact, consent: true, terms: SUB_TERMS.version, ants: subAntsSel.slice(), ant: subAntsSel[0],
              tags: $id('sub-tags').value.split(',').map(t => t.trim()).filter(Boolean).slice(0, 10)};
@@ -44768,7 +44799,7 @@ function subSend() {
   subStore('purpose', subPurpose);
   subAskedMs = Date.now();
   if (subFile) send('SUBMIT_FILE:' + JSON.stringify(Object.assign(o, {name: subFile})));
-  else send('SUBMIT_RECORD:' + JSON.stringify(Object.assign(o, {seconds: subLen})));
+  else send('SUBMIT_RECORD:' + JSON.stringify(Object.assign(o, {seconds: subLen}, vfo ? {band: 'vfo', vfo: vfo.id} : {band: 'full'})));
   $id('sub-desc').value = '';
   $id('sub-tags').value = '';
   subClose();
@@ -44800,7 +44831,8 @@ function subRender() {
   if (m.phase === 'recording') {
     const e = Math.min(m.elapsed_s || 0, m.seconds || 0);
     h = '<div class="sub-h"><span><span class="rec-dot">●</span> Recording ' + e.toFixed(0) + ' / ' + (m.seconds || 0) + ' s</span>' + cancel + '</div>' +
-        bar(m.seconds ? e / m.seconds : 0) + '<div class="sub-meta">' + antTxt.charAt(0).toUpperCase() + antTxt.slice(1) + ' · then sent to KrakenRF</div>';
+        bar(m.seconds ? e / m.seconds : 0) + '<div class="sub-meta">' + antTxt.charAt(0).toUpperCase() + antTxt.slice(1) +
+        (m.band === 'vfo' ? ' · VFO ' + (m.vfo >= 0 ? 'D' + m.vfo + ' ' : '') + 'band' : '') + ' · then sent to KrakenRF</div>';
   } else if (m.phase === 'uploading') {
     const steps = {preparing: 'Preparing', requesting: 'Connecting', uploading: 'Sending', retrying: 'Connection lost - retrying', checking: 'Checking'};
     let line = steps[m.step] || 'Sending';

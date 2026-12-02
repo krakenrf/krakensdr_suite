@@ -94,8 +94,19 @@ original's station, track, array commands and VFOs stay behind. It holds:
 
 ## Recording the antennas chosen
 
-`rec::start_iq_antennas(ants, seconds, notes, &name)` starts a **full-band**
-recording of those antennas for 30-60 s (`SUBMIT_MIN_S` / `SUBMIT_MAX_S`).
+`rec::start_iq_antennas(ants, seconds, vfo, notes, &name)` starts a recording
+of those antennas for 30-60 s (`SUBMIT_MIN_S` / `SUBMIT_MAX_S`):
+- **the full band** (`vfo` = `rec::SINGLE_FULL_BAND`): cu8 at 2.4 MS/s;
+- or **one VFO's band** (the user's request, 2026-12-02: "Send IQ to
+  KrakenRF should also allow the option to send one VFO's band"): `vfo` = the
+  VFO's id (-1 = the one listened to, as `RECORDER_BAND_VFO:-1`). This is the
+  Recorder's band mode: ci16_le at 2.4 MHz / D, `krakensdr:format` band.
+  The recorder refuses a VFO as wide as the full band, or a missing VFO
+  ("no VFO D99"). A bandwidth change during the recording stops it, and
+  then nothing is sent ("stopped early (the VFO's bandwidth changed)").
+  - A band recording of several antennas: the collection written for the
+    archive keeps `krakensdr:band` (`offset_hz`, `tuner_hz`), the band's
+    place in the spectrum.
 - **The user's settings stay untouched:** it works on a copy with mode,
   length and name set. Location is **off**, so no station, heading or track
   is recorded at all.
@@ -118,11 +129,13 @@ recorder timer):
 
 ## Commands and state
 
-- **Commands:** `SUBMIT_RECORD:{seconds, ants, form}`,
+- **Commands:** `SUBMIT_RECORD:{seconds, ants, band, vfo, form}`,
   `SUBMIT_FILE:{name, ants, form}`, `SUBMIT_CANCEL`, `SUBMIT_CLEAR`.
   - `ants` = antenna numbers `[0, 4]`, sorted, duplicates dropped, each below
     MAX_CHANNELS. The older `"ant": 2` is still taken, and the page sends both
     so an older receiver keeps working.
+  - `band` = `"full"` (also when it is absent: an older page) or `"vfo"` with
+    `vfo` = the id. An older receiver ignores both and records the full band.
   - `form` = `purpose` (`decoder` | `sigid`), `description` (3-4000 chars),
     `contact` (optional email), `tags` (≤ 10), `consent: true`, `terms`.
 - **Taken from a page's own socket only:** `apply_command`'s `from_page`, as
@@ -141,7 +154,7 @@ recorder timer):
   something runs, and in the connect sync:
   - `phase`: idle | recording | uploading | done | failed | cancelled;
   - `step`: recording | preparing | requesting | uploading | retrying | checking;
-  - `kind`, `name`, `ants` (and `ant`, the first), `seconds`, `elapsed_s`, `sent`, `total`, `bps`
+  - `kind`, `name`, `ants` (and `ant`, the first), `band` + `vfo`, `seconds`, `elapsed_s`, `sent`, `total`, `bps`
     (smoothed), `id`, `status`, `reason`, `error`, `terms`, `min_s`, `max_s`.
 - **Upload robustness:**
   - the PUT is tried 3 times on a broken connection (after 5 and 10 s, on the
@@ -169,7 +182,14 @@ recorder timer):
   - **Antennas**: All, then the array's antennas (a new recording) or the
     recording's (`antennas` of its list item). The default is the antenna
     shown on the spectrum, else the recording's first. As in the Recorder,
-    a number tapped while All is on picks just that antenna. Below it, "2 antennas ·
+    a number tapped while All is on picks just that antenna.
+  - **Band** (a new recording only): Full band / VFO band. The latter shows
+    a menu of the VFOs (`decimatorInfo`, as the Recorder lists them). The size
+    line follows: "1 antenna · 240 kHz · 29 MB" (`n × 4 × bwRateHz(decBwHz(d))
+    × length`), "1 antenna · 2.4 MHz · 144 MB". A VFO as wide as the full band
+    is refused in the dialog. The band and the VFO are remembered per
+    browser (`kdoa.submit.band` / `.vfo`). The status block says "VFO D0
+    band". Below it, "2 antennas ·
     288 MB": `n × 4.8 MB/s × length`, or a share of the recording's size;
   - the length (30 / 45 / 60 s; for a new recording only);
   - For (Decoder request / Signal ID training);
@@ -182,6 +202,17 @@ recorder timer):
 - **Disabled** during a playback and while a submission runs.
 
 ## Tests (2026-12-02, job scratch, not in the repo)
+
+**One VFO's band (18 checks):**
+- VFO D0's band of antennas 1 + 3, recorded and sent: ci16_le at 2.4 MHz /
+  integer, 30 s each, `krakensdr:band` in the collection, no station.
+  - The two antennas' power ratio matches antenna 3 / antenna 1 (1.117: the
+    CW plus a tenth of each antenna's noise).
+- Refusals: VFO D99, a bad band. No `band` = the full band.
+- The dialog: the Band row, the VFO menu, the sizes, record and send, and
+  the choice remembered.
+
+The antenna (35) and page (29) suites were run again.
 
 **Antenna choice (35 checks):**
 - The Recorder with antennas 0 and 4:

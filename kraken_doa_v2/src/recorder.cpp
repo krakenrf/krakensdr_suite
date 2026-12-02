@@ -1314,12 +1314,13 @@ bool iq_recording() {
     return g_iq != nullptr;
 }
 
-std::string start_iq_antennas(const std::vector<int>& ants, int seconds, const std::string& notes, std::string* name) {
+std::string start_iq_antennas(const std::vector<int>& ants, int seconds, int vfo, const std::string& notes, std::string* name) {
     std::lock_guard<std::mutex> lk(g_mu);
     if (busy_locked()) return "a recording is running - stop it first";
     Settings set = g_set;          // the user's recorder settings stay as they are
     set.mode = "iq";
-    set.iq = "full";
+    set.iq = vfo == SINGLE_FULL_BAND ? "full" : "band";
+    if (vfo != SINGLE_FULL_BAND) set.band_vfo = vfo;   // -1: the VFO listened to
     set.duration_s = seconds;
     set.location = false;          // no station position, heading or track in what is sent
     set.name.clear();
