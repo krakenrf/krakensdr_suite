@@ -218,6 +218,7 @@ struct Prepared {
     int64_t total = 0;
     std::string base, recording_json;
     std::vector<int> ants;   // the antennas sent, in stream order
+    std::string format;      // the recording's: "full" | "band" | "" (not a KrakenSDR recording)
 };
 
 std::string clean_base(const std::string& in) {
@@ -367,6 +368,7 @@ bool prepare(const std::string& name, const std::vector<int>& want, Prepared* p,
     if (!r.format.empty()) o << ",\"format\":\"" << json_escape(r.format) << "\"";
     o << "}";
     p->recording_json = o.str();
+    p->format = r.format;
     return true;
 }
 
@@ -530,6 +532,9 @@ void upload_main(std::string name, std::vector<int> ants, Form form) {
     if (ds.status != 200) return fail(answer_error(ds));
     Json da;
     geo::json_parse(ds.body, &da);
+    // the recordings list says it was uploaded (not when it arrived incomplete)
+    if (const std::string stt = da.str("status"); stt == "received" || stt == "suspect")
+        rec::note_upload(name, now_ms(), id, stt, p.ants, p.format);
     std::lock_guard<std::mutex> lk(g_mu);
     g_st.status = da.str("status");
     g_st.reason = da.str("reason");
@@ -579,7 +584,7 @@ std::string handle_command(std::string_view m, bool from_page) {
         std::cout << "Send IQ: refused - " << why << std::endl;
         return why;
     };
-    if (!from_page) return refuse("only the page's own Send IQ button can send IQ to KrakenRF");
+    if (!from_page) return refuse("only the page's own Upload IQ button can upload IQ to KrakenRF");
     if (m == "SUBMIT_CANCEL") return cancel();
     if (m == "SUBMIT_CLEAR") {
         std::lock_guard<std::mutex> lk(g_mu);
@@ -631,7 +636,7 @@ std::string handle_command(std::string_view m, bool from_page) {
             return refuse("band: full or vfo");
         }
         std::string name;
-        const std::string e = rec::start_iq_antennas(ants, seconds, vfo, "Sent to KrakenRF: " + clean_text(f.description, 300, false), &name);
+        const std::string e = rec::start_iq_antennas(ants, seconds, vfo, "For KrakenRF: " + clean_text(f.description, 300, false), &name);
         if (!e.empty()) return refuse("can't record: " + e);
         {
             std::lock_guard<std::mutex> lk(g_mu);

@@ -167,6 +167,36 @@ recorder timer):
   itself: calling it inside a `g_mu` scope deadlocked the uWS loop once
   (found in testing).
 
+## The upload log (2026-12-02)
+
+The user's request: an uploaded recording says "Uploaded to KrakenRF on DATE
+TIME" in the list, and the dialog warns before a recording is uploaded again.
+The button was renamed then to **Upload IQ to KrakenRF**, and the texts with
+it: "Record and upload" / "Upload", "Uploading n %", "Uploaded to KrakenRF",
+"Not uploaded". The list's per-recording button stays **Send**, because the
+header's **Upload** already means "upload a .sigmf from this computer".
+
+- **The file** is `<recordings folder>/.krakenrf_uploads.json`, hidden: the
+  list, the downloads and the archives skip dot files. It holds
+  `{"<recording>":[{"t", "id", "status", "ants", "format"}, ...]}`, oldest
+  first, at most 20 per recording.
+  - It travels with the folder (a USB drive keeps its notes).
+  - The recorder owns it: `rec::note_upload` is called by the upload thread
+    after a `received` or `suspect` answer, never after a failed or
+    `rejected` one. `RECORDER_DELETE` drops the recording's entries.
+- **Reading it** (`uploads_load_locked`): each entry is rebuilt from its
+  parsed fields, so a hand-edited file can't put arbitrary text into the
+  list. Bad entries, names that aren't recording names, and antennas out of
+  range are dropped.
+- **The list's items** carry `uploads`.
+  - The page shows "Uploaded to KrakenRF on <date time>" (and "(n times)"),
+    with each upload's time, antennas and reference id in the tooltip.
+  - The dialog for that recording shows "Already uploaded to KrakenRF on
+    <date time> (antennas …) … Upload it again only if something is
+    different." It is a warning only; the upload is still allowed.
+- **Notes:** a new recording made here is noted "For KrakenRF: <the
+  description>" (it said "Sent to KrakenRF" before anything was sent).
+
 ## The page
 
 - **In the Recorder box**, under Start Recording: "Send IQ to KrakenRF" with
@@ -202,6 +232,17 @@ recorder timer):
 - **Disabled** during a playback and while a submission runs.
 
 ## Tests (2026-12-02, job scratch, not in the repo)
+
+**Upload log (13 checks):**
+- After an upload, the list item's `uploads` holds the id, status, antennas
+  and format; the file is hidden and keyed by the recording.
+- A second upload gives two entries; a refused upload adds none.
+- A hand-edited log is rebuilt safely.
+- The page shows the note and its tooltip, and the dialog's warning (none
+  for a recording never uploaded, none for a new recording).
+- Deleting the recording drops its entries.
+
+Page (29), band (18) and record (15) were run again with the new wording.
 
 **One VFO's band (18 checks):**
 - VFO D0's band of antennas 1 + 3, recorded and sent: ci16_le at 2.4 MHz /

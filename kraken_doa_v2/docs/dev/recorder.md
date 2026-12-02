@@ -205,6 +205,9 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   - **Refusals:** an antenna the array doesn't have (fewer antennas since)
     makes `need.why` "antenna 5 is not in use (5 antennas: 0-4)", and Start
     is refused with it.
+  - **The upload log** (*send-iq.md*): the list's IQ items carry `uploads`
+    from `.krakenrf_uploads.json` in the folder (`rec::note_upload`; a
+    delete drops the entries).
   - **Status:** `need` and `cur` carry `ants` and `array` (the page:
     "Antennas 0, 4 of 5"). The list's items carry `antennas` (their
     streams' channel indexes; the page: "ant 0, 4").

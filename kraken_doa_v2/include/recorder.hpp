@@ -61,6 +61,11 @@ bool iq_recording();
 // a VFO as wide as the full band, not in coherent mode, ...).
 constexpr int SINGLE_FULL_BAND = -2;
 std::string start_iq_antennas(const std::vector<int>& ants, int seconds, int vfo, const std::string& notes, std::string* name);
+// Send IQ: recording `name` was uploaded to KrakenRF (its antennas, "full" |
+// "band") - into the recordings folder's upload log; the list's items carry
+// their uploads (the page: "Uploaded to KrakenRF on ...")
+void note_upload(const std::string& name, int64_t t_ms, const std::string& id, const std::string& status,
+                 const std::vector<int>& ants, const std::string& format);
 // stops the IQ recording `name` if it is the one running (true)
 bool stop_iq(const std::string& name);
 // the last recording that ended (IQ or audio)

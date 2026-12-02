@@ -25,6 +25,7 @@
 #include "channel_manager.hpp"
 #include "config.hpp"
 #include "decimator_manager.hpp"
+#include "geo_address.hpp"   // geo::Json (the upload log)
 #include "globals.hpp"
 #include "playback.hpp"
 #include "settings_store.hpp"
@@ -360,6 +361,59 @@ void bump_list() {
 }
 
 std::string dir_abs_locked() { return diskutil::absolute(g_set.dir); }
+
+// --- the KrakenRF upload log (Send IQ, docs/dev/send-iq.md) --------------------------
+// <recordings folder>/.krakenrf_uploads.json (hidden: never listed, served or
+// packed): {"<recording>":[{"t":ms,"id":"...","status":"received",
+// "ants":[0,4],"format":"full"}, ...]}. It travels with the folder; deleting a
+// recording drops its entries. Entries are rebuilt from their parsed fields on
+// every load, so the file's text never reaches a page as it is.
+std::string uploads_path_locked() { return dir_abs_locked() + "/.krakenrf_uploads.json"; }
+
+std::string upload_entry_json(int64_t t, const std::string& id, const std::string& status, const std::vector<int>& ants,
+                              const std::string& format) {
+    return "{\"t\":" + std::to_string(t) + ",\"id\":\"" + json_escape(id) + "\",\"status\":\"" + json_escape(status) +
+           "\",\"ants\":[" + ants_list(ants, ",") + "],\"format\":\"" + json_escape(format) + "\"}";
+}
+
+std::map<std::string, std::vector<std::string>> uploads_load_locked() {
+    std::map<std::string, std::vector<std::string>> m;
+    std::ifstream f(uploads_path_locked());
+    if (!f) return m;
+    std::stringstream ss;
+    ss << f.rdbuf();
+    geo::Json j;
+    if (!geo::json_parse(ss.str(), &j) || j.type != geo::Json::OBJ) return m;
+    for (const auto& [name, arr] : j.o) {
+        if (arr.type != geo::Json::ARR || !valid_name(name)) continue;
+        for (const auto& e : arr.a) {
+            if (e.type != geo::Json::OBJ) continue;
+            const geo::Json* t = e.get("t");
+            if (!t || t->type != geo::Json::NUM || !(t->n > 0)) continue;
+            std::vector<int> ants;
+            if (const geo::Json* a = e.get("ants"); a && a->type == geo::Json::ARR)
+                for (const auto& x : a->a)
+                    if (x.type == geo::Json::NUM && x.n >= 0 && x.n < MAX_CHANNELS) ants.push_back(static_cast<int>(x.n));
+            m[name].push_back(upload_entry_json(static_cast<int64_t>(t->n), e.str("id").substr(0, 80), e.str("status").substr(0, 20), ants,
+                                                e.str("format").substr(0, 10)));
+        }
+    }
+    return m;
+}
+
+bool uploads_save_locked(const std::map<std::string, std::vector<std::string>>& m) {
+    std::string o = "{";
+    bool first = true;
+    for (const auto& [name, entries] : m) {
+        if (entries.empty()) continue;
+        o += (first ? "\n\"" : ",\n\"") + json_escape(name) + "\":[";
+        for (size_t i = 0; i < entries.size(); i++) o += (i ? "," : "") + entries[i];
+        o += "]";
+        first = false;
+    }
+    o += "\n}\n";
+    return write_file(uploads_path_locked(), o);
+}
 
 uint64_t reserve_for(uint64_t total) {
     // keep max(512 MiB, 2 %) free, at most 4 GiB
@@ -1032,6 +1086,7 @@ double audio_file_seconds(const std::string& path, uint64_t size) {
 }
 
 std::string list_json_locked() {
+    const auto uploads = uploads_load_locked();
     const std::string dir = dir_abs_locked();
     const std::string cur_iq = g_iq ? g_iq->name : "";
     const std::string aj = detail::audio_status_json();
@@ -1110,7 +1165,15 @@ std::string list_json_locked() {
             } else {
                 continue;
             }
-            items.push_back({mtime, o.str()});
+            std::string item = o.str();
+            // its KrakenRF uploads (Send IQ), oldest first
+            if (auto u = uploads.find(n); u != uploads.end() && !item.empty() && item.back() == '}') {
+                item.pop_back();
+                item += ",\"uploads\":[";
+                for (size_t i = 0; i < u->second.size(); i++) item += (i ? "," : "") + u->second[i];
+                item += "]}";
+            }
+            items.push_back({mtime, item});
         }
         closedir(d);
     }
@@ -1348,6 +1411,18 @@ bool stop_iq(const std::string& name) {
     return true;
 }
 
+void note_upload(const std::string& name, int64_t t_ms, const std::string& id, const std::string& status,
+                 const std::vector<int>& ants, const std::string& format) {
+    std::lock_guard<std::mutex> lk(g_mu);
+    if (item_path_locked(name).empty()) return;   // deleted meanwhile
+    auto m = uploads_load_locked();
+    auto& v = m[name];
+    v.push_back(upload_entry_json(t_ms, id, status, ants, format));
+    if (v.size() > 20) v.erase(v.begin(), v.end() - 20);
+    if (!uploads_save_locked(m)) std::cerr << "Recorder: can't write " << uploads_path_locked() << std::endl;
+    bump_list();
+}
+
 LastInfo last_info() {
     std::lock_guard<std::mutex> lk(g_mu);
     return LastInfo{g_last.kind, g_last.name, g_last.reason, g_last.error, g_last.bytes, g_last.seconds, g_last.t_ms};
@@ -1414,6 +1489,7 @@ bool handle_command(std::string_view m, std::string* err, std::string* applied) 
         if (!err->empty() && err->rfind("deleted", 0) != 0) return false;
         std::cout << "Recorder: deleted " << val(16) << std::endl;
         err->clear();
+        if (auto up = uploads_load_locked(); up.erase(val(16))) uploads_save_locked(up);
         bump_list();
         return true;
     }
