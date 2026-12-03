@@ -178,6 +178,7 @@ constexpr double UNSURE_MS = 100;         // a placed loss this large: the packe
 constexpr int UNSURE_PK = 3;              // ... (this many each side) are not stored
 constexpr int MIN_RUN_PK = 10;            // a run shorter than this (200 ms) is not stored: only stream faults make one
 constexpr double FINAL_MARGIN_MS = 50;    // `final` is this much before the earliest audio still to come (jitter)
+constexpr int64_t STRADDLE_MS = FRAME_MS; // ... and a chunk waiting for its commit this much (the packet its insert may cut)
 constexpr double EARLY_MS = 500;          // ... and a position not final yet this much before its anchor now (a backlog that drains)
 constexpr double EARLY_START_MS = 2500;   // ... this much while an epoch starts (its first 6 s and the catch-up they run into)
 constexpr double VOICE_BACK_MS = 2000;    // a decoder's voice block is never placed earlier than this before it came
@@ -1078,6 +1079,7 @@ constexpr int64_t DSP_WAKE_MS = 20;   // the dsp thread takes its input in batch
 // it). Handed to the writer with the chunks released before it (st_mu): every
 // chunk released after it starts at or after it
 double g_dsp_floor = -1e300;          // st_mu
+std::atomic<int64_t> g_final{0};        // `final`: the store is complete up to this wall ms (0: nothing yet)
 void publish_floor() {
     struct P {
         uint64_t e;
@@ -1384,6 +1386,9 @@ struct Store {
             sqlite3_reset(seg_prev);
         }
         if (total >= MIN_RUN_PK) return true;
+        // (a head that reaches below the published `final` stays, short as it is: audio below
+        // `final` never changes - only the user's deletions and the limit take it)
+        if (t < g_final.load()) return true;
         for (const int64_t x : ids) {
             sqlite3_reset(del_id);
             sqlite3_bind_int64(del_id, 1, x);
@@ -1473,9 +1478,11 @@ struct Store {
             have_pred = true;
             p_end = sqlite3_column_int64(pred, 0);
             p_run = static_cast<uint64_t>(sqlite3_column_int64(pred, 1));
-        } else if (rc != SQLITE_DONE) {
-            return false;
         }
+        // (reset at once: a statement left on its row keeps a read transaction open past the
+        // COMMIT - the WAL could then never start again from its beginning and grew without bound)
+        sqlite3_reset(pred);
+        if (rc != SQLITE_ROW && rc != SQLITE_DONE) return false;
         if (have_pred && p_end == a && p_run == c.run) {
             c.flags &= static_cast<uint16_t>(~FLAG_RUN_START);
         } else {
@@ -1523,16 +1530,13 @@ struct Store {
                 sqlite3_bind_int64(upd, 5, id);
                 if (sqlite3_step(upd) != SQLITE_DONE) return false;
             }
-        } else if (rc != SQLITE_DONE) {
-            return false;
         }
         sqlite3_reset(succ);
-        return true;
+        return rc == SQLITE_ROW || rc == SQLITE_DONE;
     }
 };
 
 std::atomic<uint64_t> g_store_gen{0};   // the file the reader may open (0: none yet)
-std::atomic<int64_t> g_final{0};        // `final`: the store is complete up to this wall ms (0: nothing yet)
 std::atomic<uint64_t> g_forced_done{0};  // writer passes forced by settings_replay_begins() (a test hook)
 
 struct Writer {
@@ -1884,11 +1888,18 @@ struct Writer {
     // `final` (section 7): the dsp thread's floor when the queue was taken, and
     // what waits here (for its track, for the commit) - every chunk below it is
     // committed, so a reader that loads it before it reads sees all of them
+    // A chunk's insert cuts the older audio it overlaps (the newer wins) by whole packets: the
+    // packet that straddles its start goes, and the row it was in is written again without it -
+    // so `final` stays a packet (STRADDLE_MS) before every chunk still to be committed (rx4: a
+    // run's tail and the next run's pre-roll on the same VFO overlap by the encoder's lookahead
+    // and the zero padding; with `final` at the new chunk's start, the old tail's row came back
+    // with a new id and an end below that final). The dsp thread's floor keeps FINAL_MARGIN_MS
     void publish_final(double wm) {
+        static_assert(FINAL_MARGIN_MS >= STRADDLE_MS, "the floor's margin covers the straddling packet");
         double f = wm;
         for (const auto& [v, p] : pending)
-            for (const auto& x : p) f = std::min(f, static_cast<double>(x.c.t));
-        for (const auto& [tr, c] : batch) f = std::min(f, static_cast<double>(c.t));
+            for (const auto& x : p) f = std::min(f, static_cast<double>(x.c.t - STRADDLE_MS));
+        for (const auto& [tr, c] : batch) f = std::min(f, static_cast<double>(c.t - STRADDLE_MS));
         int64_t v = f < 1 ? 0 : static_cast<int64_t>(std::floor(f));
         // (the floor falls when a correction moves the anchors not final yet back - T3b, at most
         // EARLY_MS, which the floor kept in hand: nothing lands below the `final` already given.

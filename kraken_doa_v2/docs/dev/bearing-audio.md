@@ -561,6 +561,50 @@ before F appears either); F does not go back unless the wall clock does.
   2 s hold, then the next commit - every 1 s, `COMMIT_MS`, so `final`
   follows closely) plus the bearing store's pairing wait in the receiver;
   longer while a late stretch is judged.
+- Rows below `final` do not change either: no row ending at or before a
+  published F is committed after it, and the audio stamped before F stays
+  as it was (only the user's deletions and the limit take it). The insert
+  is where that could break: the newer audio wins where it overlaps older
+  audio of the track, by whole packets, so the older packet that straddles
+  the new chunk's start goes and its row is written again (a new id) without
+  it. A run's tail and the next run's pre-roll on the same VFO overlap like
+  that whenever the squelch reopens within the 300 ms pre-roll after the
+  hang (the tail carries the encoder's lookahead and the zero padding of its
+  last frame; the new run starts the lookahead before its first input) - so
+  the writer counts a waiting chunk one packet early (`STRADDLE_MS`, 20 ms;
+  the dsp floor's 50 ms margin covers what is not released yet), and the
+  older run's head is not dropped as a short run (`drop_short_head`) where it
+  reaches below the published `final` (a stored run of 160 - 200 ms can stay
+  then). Found by the acceptance worker on 713b9eea: `final` at the new run's
+  start, the old tail's row back 0.5 s later with a new id (once in 600 s).
+- Every path a chunk takes to the store, and where it is counted while it
+  waits:
+  - *Release at 50 packets*: the full chunk goes into the hold (counted by
+    its start and its end) until its last input position is final, then to
+    the writer's queue (taken with the floor under one lock), then waits for
+    its track (`pending`) and the next commit (`batch`) - both counted by
+    their start less 20 ms - and is committed.
+  - *A run's end* (the hang over after the squelch closed, a lost packet, a
+    new epoch, a mode or rate change, Digital): the last, partial chunk with
+    the padding goes into the hold, the run's other held chunks get its end
+    as their cap; then as above.
+  - *The short-run rule*: released packets of a run with 10 or fewer wait in
+    the run map (counted by their start) until the 11th packet (then to the
+    writer) or the run's end (dropped, counted in `dropped`).
+  - *A cut head* (packets near a large loss left out, or a piece change: the
+    rest is a new run at release): the new run as the short-run rule.
+  - *A VFO removed, its gates closed, `BRG_AUD:0`, DoA off*: no more blocks;
+    the run (its chunk being filled is counted) ends once the stream has
+    gone 400 ms past its hang, or after 3 s without any packet; then as a
+    run's end.
+  - *Digital voice*: held voice blocks are counted 2 s before they came,
+    then as a run.
+  - *Shutdown*: the dsp thread releases everything, then marks itself done;
+    the writer's last pass takes the queue and the floor together and
+    publishes its last `final` with what waits for a track counted; the
+    chunks committed after it (the 3 s wait for the last bearing rows) were
+    counted in it.
+  - *The insert*: the straddling packet, above.
 
 ### T4 in a stall
 
