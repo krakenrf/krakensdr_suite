@@ -50,6 +50,11 @@ constexpr int LP_TAPS = 63;
 constexpr float FRONT_HZ = 5500.0f;        // the channel filter's -6 dB point
 constexpr int64_t DELAY = RRC_SPAN * SPS + (LP_TAPS - 1) / 2;
 constexpr size_t MAX_JOBS = 64;
+// what a frame read at sync end p touches: its 8 sync symbols (the fit, the
+// EoT match from the first one) back to p - READ_BACK, its 184 payload
+// symbols (the decode, the level refit) up to p + READ_AHEAD
+constexpr int64_t READ_BACK = static_cast<int64_t>(SYNC_SYMS - 1) * SPS;
+constexpr int64_t READ_AHEAD = static_cast<int64_t>(PAYLOAD_SYMS) * SPS;
 // a sync that may start a transmission (Receiver::run_jobs)
 constexpr float ACQ_SCALE_MIN = 400.0f, ACQ_SCALE_MAX = 1300.0f;   // Hz a level step (nominal 800)
 constexpr float ACQ_CENTER_MAX = 3000.0f;                           // Hz
@@ -231,9 +236,18 @@ void Receiver::tracked_job() {
 }
 
 // least squares fit of the sync symbols: y = scale * pol * s + center
+// THE one test of whether a frame at sync end p can be read: every sample
+// fit(), check_eot(), try_frame() and its level refit read lies in
+// [p - READ_BACK, p + READ_AHEAD], and all of it must be in the buffer.
+// run_jobs() waits until this holds for every position a job may read
+// (its own and, near the grid, expect_ +- 2); the readers check it again.
+bool Receiver::readable(int64_t p) const {
+    return p - READ_BACK >= buf_.begin() && p + READ_AHEAD < buf_.end();
+}
+
 bool Receiver::fit(int64_t sync_end, int kind, float pol, float* scale, float* center, float* resid) const {
-    const int64_t f0 = sync_end - static_cast<int64_t>(SYNC_SYMS - 1) * SPS;
-    if (f0 < buf_.begin() || sync_end >= buf_.end()) return false;
+    const int64_t f0 = sync_end - READ_BACK;
+    if (!readable(sync_end)) return false;
     float s[SYNC_SYMS];
     word_symbols(SYNC_WORD[kind], s);
     float sx = 0, sy = 0, sxx = 0, sxy = 0;
@@ -264,9 +278,8 @@ bool Receiver::fit(int64_t sync_end, int kind, float pol, float* scale, float* c
 // symbols (from the frame's first) sliced to the 4 levels, at least 22 equal
 // to 0x555D repeated (a carrier sitting at +3 matches only 21 of them)
 bool Receiver::check_eot(int64_t sync_end) {
-    if (trk_scale_ == 0) return false;
-    const int64_t f0 = sync_end - static_cast<int64_t>(SYNC_SYMS - 1) * SPS;
-    if (f0 < buf_.begin() || f0 + 23 * SPS >= buf_.end()) return false;
+    if (trk_scale_ == 0 || !readable(sync_end)) return false;
+    const int64_t f0 = sync_end - READ_BACK;
     float p[8];
     word_symbols(EOT_WORD, p);
     int match = 0;
@@ -280,8 +293,19 @@ bool Receiver::check_eot(int64_t sync_end) {
 
 void Receiver::run_jobs() {
     for (auto it = jobs_.begin(); it != jobs_.end();) {
-        if (it->sync_end + static_cast<int64_t>(PAYLOAD_SYMS) * SPS >= buf_.end()) {
+        // a job near the grid may also read the grid's own timing (expect_,
+        // expect_ +- 2 for the EoT): it waits until all of them are readable
+        int64_t lo = it->sync_end, hi = it->sync_end;
+        if (expect_ >= 0 && std::llabs(it->sync_end - expect_) <= WIN + 2) {
+            lo = std::min(lo, expect_ - 2);
+            hi = std::max(hi, expect_ + 2);
+        }
+        if (!readable(hi)) {
             ++it;
+            continue;
+        }
+        if (!readable(lo)) {   // gone (only before the first samples): nothing to read, ever
+            it = jobs_.erase(it);
             continue;
         }
         const Job j = *it;
@@ -353,6 +377,7 @@ void Receiver::run_jobs() {
 }
 
 bool Receiver::try_frame(int64_t sync_end, int kind, float pol, float scale, float center, bool grid) {
+    if (!readable(sync_end)) return false;   // run_jobs() waits for this: never taken
     const int max_err = grid ? MAX_ERR_GRID[kind] : MAX_ERR[kind];
     float soft[PAYLOAD_BITS], t3[PAYLOAD_BITS];
     const float inv = 1.0f / scale;
@@ -505,6 +530,7 @@ void Receiver::process(const kp::cf* x, size_t n) {
     tick(buf_.end() - DELAY);
     int64_t keep = buf_.end() - 2 * FRAME;
     for (const auto& j : jobs_) keep = std::min(keep, j.sync_end - 25 * SPS);
+    if (expect_ >= 0) keep = std::min(keep, expect_ - 25 * SPS);
     if (keep > buf_.begin() + 8192) buf_.trim_before(keep);
 }
 

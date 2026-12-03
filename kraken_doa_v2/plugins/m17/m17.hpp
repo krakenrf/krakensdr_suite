@@ -76,6 +76,7 @@ private:
     void add_job(int64_t idx, int tpl, float sign);
     void tracked_job();
     void run_jobs();
+    bool readable(int64_t sync_end) const;
     bool fit(int64_t sync_end, int kind, float pol, float* scale, float* center, float* resid = nullptr) const;
     bool try_frame(int64_t sync_end, int kind, float pol, float scale, float center, bool grid);
     bool check_eot(int64_t sync_end);
