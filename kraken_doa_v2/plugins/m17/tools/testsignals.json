@@ -62,14 +62,14 @@
 {
  "id": "m17-takeover",
  "title": "M17: an encrypted station takes over without a link setup frame",
- "description": "M17 on 438.8 MHz: ZL7AAA (100 deg) talks in the clear with META text 'taken over' and stops without end-of-stream bit or End of Transmission; 60 ms later ZL7ENC (250 deg) transmits AES-128 encrypted, its preamble, link setup frame and first 2 stream frames lost (as in a fade or a collision). Its frame numbers, LICH counter and timing don't continue ZL7AAA's, so the decoder ends ZL7AAA's call at its last frame and treats ZL7ENC as a new transmission joined late: nothing of it is played or credited to ZL7AAA, and once its LICH gives its link setup it is shown as encrypted. Expect talkers ZL7AAA and ZL7ENC at those bearings, the text, and silence over ZL7ENC.",
+ "description": "M17 on 438.8 MHz: ZL7AAA (100 deg) talks in the clear with META text 'Grüße 73 € - taken over' (UTF-8) and stops without end-of-stream bit or End of Transmission; 60 ms later ZL7ENC (250 deg) transmits AES-128 encrypted, its preamble, link setup frame and first 2 stream frames lost (as in a fade or a collision). Its frame numbers, LICH counter and timing don't continue ZL7AAA's, so the decoder ends ZL7AAA's call at its last frame and treats ZL7ENC as a new transmission joined late: nothing of it is played or credited to ZL7AAA, and once its LICH gives its link setup it is shown as encrypted. Expect talkers ZL7AAA and ZL7ENC at those bearings, the text with its umlauts and euro sign intact, and silence over ZL7ENC.",
  "rf_hz": 438800000.0,
  "tuner_offset_hz": 300000,
  "seconds": 8,
  "vfo": {"bw_khz": 12.5},
  "steps": [
   ["{tools}/m17_gen.py", "zl7aaa.cf32", "--seed", "27",
-   "--at", "0.4", "--dur", "2.4", "--src", "ZL7AAA", "--dst", "M17-M17", "--text", "taken over", "--eot", "0", "--eos", "0"],
+   "--at", "0.4", "--dur", "2.4", "--src", "ZL7AAA", "--dst", "M17-M17", "--text", "Grüße 73 € - taken over", "--eot", "0", "--eos", "0"],
   ["{tools}/m17_gen.py", "zl7enc.cf32", "--seed", "28",
    "--at", "2.95", "--dur", "3.0", "--src", "ZL7ENC", "--dst", "M17-M17", "--late", "2", "--enc", "aes128"]
  ],
@@ -80,7 +80,7 @@
  "expect": [
   {"tid": "ZL7AAA", "bearing": 100},
   {"tid": "ZL7ENC", "bearing": 250},
-  {"event": "Text from ZL7AAA: taken over"},
+  {"event": "Text from ZL7AAA: Grüße 73 € - taken over"},
   {"event": "Call: ZL7ENC → M17-M17, voice (Codec 2 3200), encrypted (AES-128)"}
  ]
 }
