@@ -1292,11 +1292,13 @@ struct Store {
             return false;
         }
         sqlite3_busy_timeout(db, 2000);
-        // synchronous FULL: every commit (COMMIT_MS) is on the medium - a power cut loses the last seconds only
+        // WAL + synchronous NORMAL, as the bearing store: no fsync per commit (SD cards), only at the
+        // WAL's checkpoints. A crash of the process loses nothing committed; a power cut can lose the
+        // last commits (the WAL not yet synced), never the file's consistency (section 7)
         const char* schema =
             "PRAGMA auto_vacuum=INCREMENTAL;"
             "PRAGMA journal_mode=WAL;"
-            "PRAGMA synchronous=FULL;"
+            "PRAGMA synchronous=NORMAL;"
             "PRAGMA journal_size_limit=4194304;"
             "CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);"
             "CREATE TABLE IF NOT EXISTS chunks(id INTEGER PRIMARY KEY, track INTEGER NOT NULL, t INTEGER NOT NULL, t_end INTEGER NOT NULL,"

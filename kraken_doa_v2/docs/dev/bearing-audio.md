@@ -789,8 +789,20 @@ commits; past `BRG_AUD_MB` it deletes whole chunks in `t_ms` order, any
 track, 400 per transaction and at most 25 transactions per pass (the writer
 goes on between passes), until 95 % of the limit, never a chunk ending within
 60 s of the newest audio. Freed pages go back to the file system by
-incremental vacuum. The store is WAL with `synchronous=FULL` and commits
-every 1 s or 200 chunks: a power cut loses at most that.
+incremental vacuum.
+
+The store is WAL with `synchronous=NORMAL` (the bearing store's settings) and
+commits every 1 s or 200 chunks (`COMMIT_MS` stays 1 s: `final` waits for
+the next commit). NORMAL means no fsync per commit, only when the WAL is
+checkpointed into the file: a crash of the process (kill -9) loses nothing
+committed, only what was still held back (`final`'s lag, ~3 s, plus the
+hang); a power cut can also lose the last commits not yet synced - at worst
+those since the last checkpoint (every 1000 pages, ~4 MB of WAL: about 4 min
+of one VFO's writes), in practice the last ~30 s (the OS writes dirty pages
+back within that) - but the file stays consistent and opens again (SQLite's
+WAL guarantee: a commit is lost whole or kept whole). Measured on the harness
+(`wal_cmp1.txt`, 3 VFOs, 300 s): FULL wrote 65 MB/h per VFO, NORMAL 61 MB/h,
+the WAL at most 4.2 MB, `final`'s lag the same (2.76 / 2.74 s median).
 
 ### CPU
 
