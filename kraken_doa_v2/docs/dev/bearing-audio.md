@@ -832,7 +832,78 @@ While a VFO's squelch is closed the decimation thread copies its IQ block
 the last 300 ms in a ring - no demodulation, no encoding. While it is open,
 the dsp thread runs a second instance of the live demodulator, resamples to
 48 kHz and encodes Opus (VOIP, 16 kbit/s, complexity 3); the writer does one
-SQLite transaction every 2 s.
+SQLite transaction every 1 s.
+
+Measured (`rx/test_cpu2.py`, x86 i7-11800H, the machine's load 31 - 43 from
+other jobs, 3 VFOs of a kind, 60 s, per-thread user + system time; perf is
+not allowed on this machine), per VFO, % of one core:
+
+| VFO | baud-dsp | baud-store |
+|---|---|---|
+| NBFM 12 kHz, squelch open (off) | 1.66 | 0.02 |
+| AM 10 kHz, open | 1.67 | 0.02 |
+| WBFM 200 kHz, open | 4.94 | 0.02 |
+| NBFM 12 kHz, closed (pre-roll only) | 0.05 | 0.01 |
+| WBFM 200 kHz, closed | 0.04 | 0.01 |
+
+With the feature off the dsp thread costs 0.1 % (its 20 ms wake). The
+receiver's own total moved by about the same as baud-dsp (noisy at that
+load). The real KrakenSDR run (x86) measured baud-dsp at 3.9 - 4.8 % for
+one 200 kHz WBFM VFO: the same. Estimate, not measured: a Pi 4 core is
+~4 - 6x slower than this one for this float DSP (as estimated for deflate
+in *bearing-history*), a Pi 5 core ~2 - 3x - so per open VFO ~7 - 10 %
+(Pi 4) / 3.5 - 5 % (Pi 5) of a core for NBFM / AM and ~20 - 30 % / 10 -
+15 % for WBFM; the dsp thread is one thread, so one Pi 4 core holds about
+4 open WBFM VFOs or 10 - 14 narrow ones before it overloads (below). A Pi
+run should check: baud-dsp's share per VFO kind (`top -H`), `dropped`
+staying put and `err` empty with the VFOs a user really records, and how
+many open WBFM VFOs it takes to reach the overload.
+
+WBFM: the live demodulator's resampler passes the 19 kHz stereo pilot to
+48 kHz (-46 dBFS, 24 dB under the audio, on a synthetic multiplex; nothing
+else above 15.5 kHz over -74 dB), and Opus at 16 kbit/s codes fullband. A
+WBFM run's encoder is capped at superwideband (`OPUS_SET_MAX_BANDWIDTH`,
+12 kHz): at this rate Opus keeps nothing above ~12 kHz anyway (tones at
+12.5 / 14.5 kHz decoded 31 dB down uncapped), the decoded pilot goes from
+-80 to -142 dB, below 12 kHz nothing changes, 3 % fewer bytes
+(`rx/item4c_wbfm.txt`). Other modes are not capped: their packets are
+byte-identical with and without this (harness, 30001 NBFM packets). Opus
+codes them fullband too, spending bits above 8 kHz on a voice channel's
+noise - left as it is (the contract's voice settings).
+
+### Overload
+
+When the dsp thread cannot keep up, its input queue (3 s per VFO, 16 MB in
+all - about 1.25 s of eight 200 kHz VFOs) fills and the decimation thread's
+newest blocks are dropped whole: the run ends at the jump, a new one starts
+with the next block taken (stamped by its position, as after any gap).
+Measured (`rx/test_over.py`, 8 WBFM VFOs open on noise, the dsp thread
+pinned to one CPU beside 3 CPU hogs for 90 s - it got 7 - 10 % of a core
+against the ~40 % it needs; machine load 35 - 40):
+- memory stays bounded: the queue by its 16 MB (and the batch being
+  worked); the receiver's RSS 102 - 228 MB through it, the same range as
+  without the hogs;
+- the lag stays bounded: the input at most the queue; `final` up to 37 s
+  behind (the pairing's wait for the bearing store is the larger part: up
+  to 60 s by `PEND_MAX_MS`);
+- what is lost is counted in `dropped` (the queue's drops in ms, counted as
+  chunks of 1 s; 840 in the 90 s);
+- `err` says so: "the audio thread cannot keep up: audio is dropped (D<n>
+  and others)" from the first drop until 10 s after the last, and one log
+  line per such episode (before this the status showed nothing);
+- the decimation thread does not wait for the dsp thread's work, only for
+  its locks: over ~200 000 blocks the wait for `in_mu` was at most 0.7 ms,
+  for the stream clock's `ck_mu` (held by the dsp thread while it releases
+  chunks and computes `final`) at most 2 ms, a handful above 0.1 ms; the
+  stamp and the push together at most 4.5 ms per block including the
+  machine's own preemption at that load.
+- Even unpinned, at that machine load, eight open WBFM VFOs overflowed the
+  16 MB now and then (a few hundred chunks in 25 s, with the dsp thread at
+  ~40 % of a core): its passes are not evenly spread. Not tuned: the queue
+  is a memory bound; overload is reported, not prevented. Narrow VFOs
+  beside wide ones are not served first (no priorities): every VFO's blocks
+  go through the one queue in order (a narrow VFO's small blocks fit a
+  little more often when it is full).
 
 ### Digital voice
 
@@ -844,10 +915,19 @@ voice between), so a block that came late behind its successors takes their
 time. A gap between blocks is silence only when over 40 ms and confirmed by
 the blocks after it; a gap longer than the hang, or voice ahead of the
 count by more than 250 ms, starts a new run. No per-plugin correction is
-applied: the stamps are late by the plugin's own delay. One case the
-arrivals cannot settle: blocks a decoder stall held back, right before a
-real gap, fit before the gap or after it; they are placed after it (late by
-up to the gap) and the silence before them.
+applied (contract section 2: none is known well enough to subtract), so
+the stamps are late by the plugin's own delay - decoding, the vocoder's
+frames, the pipe. Measured for P25 (the plugin on the test receiver, 30
+synthetic calls): the voice's onset 110 ms after the call's RF start
+(median; p95 154 ms, 96 - 180 ms), its end 5 ms before the RF end
+(median); the other voice plugins are not measured. One case the arrivals cannot
+settle: blocks a decoder stall held back, right before a real gap, fit
+before the gap or after it; they are placed after it (late by up to the
+gap) and the silence before them. On the harness (`voice` mode, 6 x 300 s,
+decoder delays 62 - 111 ms with jitter and stalls) 1 real gap of 266 came
+back 67 ms late (limit 40 ms) without the test classing it as that case;
+not investigated further - most likely the same limit with the stall's
+blocks outside the test's 300 ms window, unproven.
 
 ## 8. The page
 
