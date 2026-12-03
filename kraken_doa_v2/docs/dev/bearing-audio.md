@@ -224,20 +224,35 @@ browser dialogs, shared state only from the receiver's broadcasts).
   has `audio`. While it is on:
   - the replay runs at 1x (the speed control shows 1x and is disabled; the
     chosen speed returns when the toggle goes off);
-  - the audio of the replay's track is heard in step with the playhead;
+  - the audio of the replay's track is heard in step with the playhead -
+    only where the replay has rows: in a pause the replay's timeline
+    shortens (a pause over 60 s takes 4 s; the stretches between selected
+    timeframes) nothing sounds and the replay's own clock runs, so what was
+    left out of a replay is never heard in it;
   - **Skip silence** (a second toggle, on by default): when the playhead
     has no audio for the next 2 s it jumps to 0.5 s before the next audio in
     the replay (no jump when there is none);
   - the page's live audio is silent in this browser (nothing is sent to the
     receiver) and returns when the replay pauses, ends, closes or the toggle
-    goes off;
-  - the page's volume control applies.
-- **Select by ear**: a Select button (and a key) next to the Audio toggle
-  adds the run of audio under the playhead (the stretch between two pauses,
-  as `BRG_AUD_Q` reports it at `res` 1000) to the selected timeframes,
-  through the existing selection functions - so everything a selection
-  already drives follows. Pressed on an already selected run it removes that
-  selection. Without audio under the playhead it does nothing.
+    goes off - and whenever no control of the replay is on screen (drive
+    mode, the window closed): then the listening ends too;
+  - the page's volume control and its audio switch apply;
+  - moving the pointer over the graph does not scrub while the audio is
+    heard (a click or a drag still seeks).
+- **Select by ear**: a Mark button (and a key) next to the Audio toggle -
+  not a second "Select": the window's Select is the drag mode - adds the
+  transmission heard to the selected timeframes, through the existing
+  selection functions, so everything a selection already drives follows.
+  - The transmission is a run of audio as `BRG_AUD_Q` reports it at `res`
+    1000 (the stretch between two pauses).
+  - Which one: a listener knows who spoke only once they have spoken. The
+    run under the playhead - but in a pause, and during the first 1.5 s of
+    the next run, still the run heard last (also after Skip silence has
+    jumped). The control shows which run a press would take.
+  - Pressed on a run it marked before, it removes that mark. A run inside a
+    larger timeframe made by hand is already selected: the press changes
+    nothing (it never removes or cuts a hand-made timeframe).
+  - It works whenever the replay's runs are known (Audio on or off).
 - **Download** (the Export popover): the audio of the graph's span as a file
   (`fmt=ogg`).
 
@@ -251,12 +266,25 @@ Sync invariants (the page's part of "the audio lines up"):
   never resumes from a stale position.
 - P3: nothing is heard for a time with no stored audio, and nothing while
   the replay is paused.
-- P4: a hidden tab, a suspended AudioContext, a failed or slow fetch, a
+- P4: a hidden tab, a suspended AudioContext, a speaker clock that stands
+  still (a stalled output device), a failed or slow fetch, a lost answer, a
   receiver without the feature or an older receiver never stall the replay's
   clock for more than the fetch timeout and never throw; the replay goes on
-  silently and the toggle shows the fault.
+  silently and the toggle shows the fault. In a fault state a press on the
+  toggle tries again; it does not switch Audio off.
 - P5: memory stays bounded (decoded audio kept for at most 10 minutes of
   replay; fetches at most 60 s each, a few seconds ahead of the playhead).
+- P6: everything the page keeps from the receiver (runs, "no audio here",
+  fetched chunks) is used only up to the `final` it came with and asked
+  again beyond it; it is asked again when the status shows that audio went
+  away (`oldest` moved, `bytes` fell). The decoder is reset where the STORE
+  is not contiguous (`prev.t_ms + duration != t_ms`, or a flag), not where
+  an answer happens to begin. A `next_ms` that does not advance is a fault
+  with back-off, never a loop.
+- P7: the replay's controls keep the fit rules of *bearing-history* (the
+  compact form is one line with nothing cut off or spilling at 1366 x 768
+  and 1280 x 720; each form has its fixed height): the audio controls have
+  their place in the order in which controls give way.
 
 ## 6. Compatibility
 
