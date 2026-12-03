@@ -1,7 +1,11 @@
-// Minimal AES-128 in CTR mode, written from the FIPS-197 specification.
-// Used ONLY to decrypt Meshtastic packets on the published default channel
-// key (the public "AQ==" / 0x01 PSK, documented by the Meshtastic project) -
-// never to attack a private key. Clean-room, no third-party code.
+// Minimal AES-128 / AES-256 in CTR mode, written from the FIPS-197
+// specification (key expansion 5.2, cipher 5.1) and SP 800-38A (CTR 6.5).
+// Used ONLY to decrypt Meshtastic packets with the published default channel
+// key (the public "AQ==" / 0x01 PSK, documented by the Meshtastic project)
+// or with a channel key the user entered for a channel they are authorized
+// on - never to guess, derive or attack a key. Clean-room, no third-party
+// code. Tested against the FIPS-197 appendix C and SP 800-38A F.5.1 / F.5.5
+// vectors.
 #pragma once
 #include <cstdint>
 #include <cstring>
@@ -28,36 +32,46 @@ inline const uint8_t SBOX[256] = {
 
 inline uint8_t xtime(uint8_t x) { return static_cast<uint8_t>((x << 1) ^ ((x >> 7) * 0x1b)); }
 
-struct Aes128 {
-    uint8_t rk[176];   // 11 round keys
+// AES-128 / AES-256 (FIPS-197): Nk = 4 / 8 key words, Nr = 10 / 14 rounds
+struct Aes {
+    uint8_t rk[240];   // (Nr + 1) round keys
+    int nr = 10;
 
-    void set_key(const uint8_t key[16]) {
-        std::memcpy(rk, key, 16);
+    // key_len 16 (AES-128) or 32 (AES-256); anything else: false, no key set
+    bool set_key(const uint8_t* key, size_t key_len) {
+        if (key_len != 16 && key_len != 32) return false;
+        const int nk = static_cast<int>(key_len / 4);
+        nr = nk + 6;
+        const int words = 4 * (nr + 1);
+        std::memcpy(rk, key, key_len);
         static const uint8_t rcon[10] = {0x01,0x02,0x04,0x08,0x10,0x20,0x40,0x80,0x1b,0x36};
-        for (int i = 16, r = 0; i < 176; i += 4) {
+        for (int w = nk; w < words; w++) {
             uint8_t t[4];
-            std::memcpy(t, rk + i - 4, 4);
-            if (i % 16 == 0) {
+            std::memcpy(t, rk + 4 * (w - 1), 4);
+            if (w % nk == 0) {   // RotWord, SubWord, Rcon
                 const uint8_t tmp = t[0];
-                t[0] = static_cast<uint8_t>(SBOX[t[1]] ^ rcon[r++]);
+                t[0] = static_cast<uint8_t>(SBOX[t[1]] ^ rcon[w / nk - 1]);
                 t[1] = SBOX[t[2]];
                 t[2] = SBOX[t[3]];
                 t[3] = SBOX[tmp];
+            } else if (nk > 6 && w % nk == 4) {   // AES-256: SubWord only
+                for (int j = 0; j < 4; j++) t[j] = SBOX[t[j]];
             }
-            for (int j = 0; j < 4; j++) rk[i + j] = static_cast<uint8_t>(rk[i - 16 + j] ^ t[j]);
+            for (int j = 0; j < 4; j++) rk[4 * w + j] = static_cast<uint8_t>(rk[4 * (w - nk) + j] ^ t[j]);
         }
+        return true;
     }
 
     void encrypt_block(uint8_t s[16]) const {
         for (int i = 0; i < 16; i++) s[i] ^= rk[i];
-        for (int round = 1; round <= 10; round++) {
+        for (int round = 1; round <= nr; round++) {
             for (int i = 0; i < 16; i++) s[i] = SBOX[s[i]];
             // ShiftRows
             uint8_t t;
             t = s[1]; s[1] = s[5]; s[5] = s[9]; s[9] = s[13]; s[13] = t;
             t = s[2]; s[2] = s[10]; s[10] = t; t = s[6]; s[6] = s[14]; s[14] = t;
             t = s[15]; s[15] = s[11]; s[11] = s[7]; s[7] = s[3]; s[3] = t;
-            if (round < 10) {   // MixColumns
+            if (round < nr) {   // MixColumns
                 for (int c = 0; c < 16; c += 4) {
                     const uint8_t a0 = s[c], a1 = s[c + 1], a2 = s[c + 2], a3 = s[c + 3];
                     const uint8_t x = a0 ^ a1 ^ a2 ^ a3;
@@ -70,14 +84,21 @@ struct Aes128 {
             for (int i = 0; i < 16; i++) s[i] ^= rk[round * 16 + i];
         }
     }
+
+    // the round keys are key material: cleared when done
+    ~Aes() {
+        volatile uint8_t* p = rk;
+        for (size_t i = 0; i < sizeof rk; i++) p[i] = 0;
+    }
 };
 
-// AES-128-CTR: XOR data with the keystream of successive counter blocks.
-// nonce is the initial 16-byte counter (big-endian-incremented last 4 bytes
-// per Meshtastic: bytes 12..15 are the block counter).
-inline void ctr_xor(const uint8_t key[16], uint8_t nonce[16], uint8_t* data, size_t n) {
-    Aes128 a;
-    a.set_key(key);
+// AES-CTR (128 or 256 by key_len): XOR data with the keystream of successive
+// counter blocks. nonce is the initial 16-byte counter (big-endian-incremented last 4 bytes
+// per Meshtastic: bytes 12..15 are the block counter). false (data
+// untouched) for a key that is not 16 / 32 bytes.
+inline bool ctr_xor(const uint8_t* key, size_t key_len, const uint8_t nonce[16], uint8_t* data, size_t n) {
+    Aes a;
+    if (!a.set_key(key, key_len)) return false;
     uint8_t ctr[16], ks[16];
     std::memcpy(ctr, nonce, 16);
     for (size_t off = 0; off < n; off += 16) {
@@ -92,6 +113,10 @@ inline void ctr_xor(const uint8_t key[16], uint8_t nonce[16], uint8_t* data, siz
         // on real packets from Meshtastic's public MQTT (2026-10-16)
         for (int i = 15; i >= 12; i--) { if (++ctr[i]) break; }
     }
+    volatile uint8_t* p = ks;
+    for (int i = 0; i < 16; i++) p[i] = 0;
+    return true;
 }
+inline void ctr_xor(const uint8_t key[16], uint8_t nonce[16], uint8_t* data, size_t n) { ctr_xor(key, 16, nonce, data, n); }
 
 }  // namespace lora_aes
