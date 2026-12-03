@@ -221,9 +221,12 @@ counters out of turn are not credited on the grid (each is held as a
 candidate and dropped when the next frame continues the stream: no break,
 one talker); J on the grid, frames with 28 coded bit errors (the grid's
 grade) are taken when they continue the stream and never when their
-counter is out of turn. 20 mutants (each threshold too loose and too
-tight, the LSF CRC and the grid grade's continuity check removed) each
-fail at least one of A-J.
+counter is out of turn; K on the grid, frames that continue the stream
+(number and counter right) but carry 40 coded bit errors in the payload
+are not taken (the continuity check alone would let them through: the
+grid's MAX_ERR_GRID loosened to 60 survived A-J and is caught only by K).
+20 mutants (each threshold too loose and too tight, the LSF CRC and the
+grid grade's continuity check removed) each fail at least one of A-K.
 
 ## Where the spec leaves a choice
 
@@ -358,6 +361,21 @@ AFC timing is not the live one). Talker spans and `valid()` are reported
 as each frame is decoded (the frame's end + 1.5 ms of filter delay in
 stream time); a late join's talker starts at its first frame and is named
 ~0.25-0.5 s later, within the host's 6 s frame wait.
+
+Again after the review (174b8ca1, a fresh TEST build, all three entries):
+every Check passes (the seven talkers at their bearings to 0.1 deg, the
+text, position, SMS and the encrypted call); silence over ZL5EEE, the SMS
+and ZL7ENC; the takeover's "Grüße 73 € - taken over" arrives intact at the
+page. `m17-takeover` against the decoder before the review, in turn in the
+same receiver (3 rounds each): the old one sends 0.08-0.24 s of ZL7ENC's
+encrypted frames to the page as audio (peak 0.42-0.64, the window starting
+at 3.4 s of the loop where ZL7AAA's audio has ended) and shows the text as
+`Gr\xC3\xBC...`; the new one 0.00 s, the text intact. With the VFO 1.5 kHz
+off, a call whose first stream frame falls on the host AFC's step after the
+link setup frame loses that frame (both versions: 75 of 76); the new code
+counts it as lost ("1 lost": its slots are counted from the LSF), the old
+one didn't - the playback driver's string comparison reports that as a
+difference.
 
 ## `decoder --file`
 
