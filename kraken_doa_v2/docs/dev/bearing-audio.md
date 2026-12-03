@@ -351,9 +351,60 @@ reader thread answers `BRG_AUD_Q` and the route.
   (`ANCHOR_TOL_MS`) from its piece's - a late start that was final before
   its catch-up, a standing backlog that drained, the sample clock's drift -
   a new piece starts: one restart, costing at most the correction in audio.
-  Limit: audio made final between a wrong judgement and its disproof (a
-  standing backlog taken for a loss, stamped late by it until it drains)
-  stays off by that lateness - at most the buffers' span.
+- **The limits of T3a / T3b (contract section 2), measured on the net rig**
+  (`rx/t3b_an_*.txt`; the sender's packets late by a schedule, a real
+  socket and proxy, 50 - 90 ms of socket buffer). (1) A connection whose
+  first burst already overflowed the sender's buffer: the packets before
+  that loss arrived as late as the sender's backlog was when the epoch
+  began, and after the loss nothing earlier arrives to prove the anchor
+  late, so they keep the loss's anchor. The error is that starting backlog
+  less about 100 ms (the part caught up before the overflow): 1209 ms for a
+  start 1309 ms late caught up at 2.6x, 826 ms for 924 ms at 48x, 519 ms
+  for 620 ms; never more than what was buffered when the epoch's first
+  burst began, since no packet can arrive later than the sender held it.
+  Everything after the loss is right (the T3a bounds). (2) A backlog that
+  stands still at the nominal rate is a loss by every test the receiver
+  can make until it drains: the audio stored meanwhile is late by the
+  backlog itself - up to 342 ms on the rig for backlogs of 50 - 400 ms
+  lasting 2 - 30 s - and the drain starts one new run (2 run starts in
+  all). On the rig the backlog sits before the socket (the sender's own
+  schedule), so the socket's span does not bound it; with heimdall it is
+  bounded by heimdall's queue for the client plus the socket buffers.
+- **Measured (net rig, `rx/test_net.py` + `t3b_an.py` / `long_an.py` /
+  `final_an.py`; x86, machine load 20 - 40).** No faults, 3 VFOs, squelch
+  off, 30 min: one run per VFO for the whole 1800 s and the stamps 0.3 ms
+  off throughout (min = max: the anchor did not move), both at the
+  machine's load and with the receiver on 2 cores beside a CPU hog (there
+  the hogged sender itself dropped 3 packets at 675 s: one restart, at that
+  loss). `final` there: about 3.1 s behind now (median; p95 3.7 s). T3b
+  envelope (late starts 0 - 2 s caught up at 1.02 - 50x, stalls with slow
+  recoveries, standing backlogs, with the squelch off and keyed; 22 lanes):
+  no sample more than 30 ms off once the stream was on time for 5 s; every
+  catch-up without loss inside the envelope one run except a late start
+  whose catch-up ran into a sender stall (2 runs: the first 8.9 s stamped
+  123 ms late, then one restart). Catch-ups slower than 1.004x (under
+  `CATCH_MS` a window) look like a standing backlog: a restart per 20 ms of
+  correction (6 for a 143 ms stall caught up at 1.0038x). T3a's faults
+  only (stops, throttles; 4 x 300 s): HARM 0 (no stamp > 100 ms off, none
+  > 500 ms after a loss, gaps within 50 ms of the loss). Keyed bursts of
+  0.3 s and longer with no loss or backlog near them: stored whole (26 of
+  26, 6 of them under 1 s). No stored run under 200 ms on any lane. `final`
+  (polled at 4 Hz, route and `BRG_AUD_Q`, 10 lanes): no audio ever added
+  below it, never back. Open: in a stall that lost 2.4 s around an island
+  of 5 packets, the model put the large loss before the island, which then
+  got the anchor after it; the island is not stored except its last packet
+  (7 ms of audio, at the edge of the unsure range), stored 2.37 s late at
+  the start of the next run (1 packet in 160 000). Mutants killed: no correction of a
+  running run (anchor tolerance 250 ms: 8699 packets > 30 ms off after slow
+  catch-ups), an early arrival ignored after the first 10 s (a catch-up
+  with > 3 run starts), the flat test without its slope allowance (only by
+  catch-ups at 1.004 - 1.015x, below the contract's 1.02x: 9 of 25 one run
+  against 23 of 25), short runs stored (64 runs under 200 ms), `final`
+  taking a held chunk by its start only (8 polls with audio added below
+  it), and no
+  sender model (the loss placed where the flat lateness began: 501 packets
+  > 100 ms off, up to 4.4 s; 28545 > 500 ms after a loss - the model
+  stays).
 - **Loss at the sender (T3a).** heimdall drops whole packets for a client
   that is behind (`tcp_data_server.cpp`: a pending tail is finished first,
   every new packet meanwhile is dropped; the header has no counter). Such a
@@ -377,7 +428,8 @@ reader thread answers `BRG_AUD_Q` and the route.
   arrives in the tail of the backlog's burst); a packet on the wrong side
   would be off by the whole loss, so around a placed loss of 100 ms or
   more the 3 packets on each side are not stored (about 41 ms of audio; a
-  new run after).
+  new run after) - and an island between two such losses not at all
+  (Short runs, below).
 - **Pieces.** The final anchors are cut into pieces: a new piece where the
   anchor jumps by more than 5 ms (a placed loss), where it is 20 ms from
   the piece's start (`ANCHOR_TOL_MS`: a correction, the sample clock against
@@ -399,6 +451,23 @@ reader thread answers `BRG_AUD_Q` and the route.
   or leaves Digital. A retune does NOT end it: the pairing follows the
   bearing rows per moment. Nothing of an open squelch is dropped at a
   restart: the next run starts with the next block.
+- **Short runs.** A run as stored shorter than 200 ms (`MIN_RUN_PK`, 10
+  packets) is not stored, and what is left out is counted in `dropped`. At
+  release (after the piece splits and the packets left out near a loss) an
+  out-run's chunks wait in its map entry until it has 11 packets (one more:
+  the writer may leave a run start's first packet out) and go if it ends
+  first (`drop_short`; `final` stays before the waiting chunks). In the
+  store, where newer audio cuts an older run (T2), the older run's part
+  before the cut is complete; shorter than 10 packets in all, it goes too
+  (`drop_short_head`). This is the one rule for short runs - zero-length
+  ones included. Only stream faults make them (islands of a few packets
+  between losses, piece changes close together): the shortest transmission
+  is 300 ms + the 300 ms pre-roll + the 500 ms hang. An island between two
+  large losses (each 100 ms or more, less than 200 ms apart) has a further
+  trap: the model can give it the anchor after the second loss, and then it
+  is contiguous with the run after it and would be stored as that run's
+  start, off by the loss (2.4 s on the rig). Its side cannot be told, so
+  the two losses' unsure ranges are joined and none of it is stored.
 - **A fast sample clock.** When the sample clock runs fast against the wall
   clock the stream holds more audio than its wall time; at each 20 ms drift
   piece the older audio overlapping the newer piece is dropped (T2, newer
@@ -431,15 +500,22 @@ the pipeline (a watermark). Invariant: after an answer with `final` = F, no
 packet stamped before F is added to the store (so no chunk ending at or
 before F appears either); F does not go back unless the wall clock does.
 - The dsp thread, after each pass (20 ms), takes the earliest wall time
-  that anything it has not released can still get: its held chunks, each
+  that anything it has not released can still get: its held chunks - by
+  their start, and by their end less their length, for a correction inside
+  one gives the packets after it the newer, earlier anchor - (and a
+  short run's released chunks waiting for its 10th packet), each
   run's chunk being filled, the pre-roll rings, held voice blocks, what
   waits in its input queue, and what is still to come (the clock's newest
   position less one packet and the largest decimator delay seen). A position
   that is not final yet is taken at the anchor it would get now (the newest
   piece's, with the newest wall offset where that is lower) less what a
   catch-up can still take back (T3b: 500 ms, `EARLY_MS` - a standing backlog
-  is at most the buffers' span -, 2.5 s while an epoch starts or the stream
-  catches up); a loss only moves it later. Less 50 ms (`FINAL_MARGIN_MS`: a packet arriving earlier
+  is at most the buffers' span -, 2.5 s while an epoch starts: its first 6 s
+  and the catch-up they run into, `EARLY_START_MS`; a catch-up after a stall
+  runs above the reference the on-time packets set and moves no projection
+  back); a loss only moves it later. Before the first packet: the wall clock
+  less 100 ms, the largest decimator delay and 2.5 s (a late first burst is
+  stamped back to its true time). Less 50 ms (`FINAL_MARGIN_MS`: a packet arriving earlier
   than every one before it moves the anchor back by its jitter).
 - Voice: a decoder's block is never placed more than 2 s
   (`VOICE_BACK_MS`) before it came (a decoder that stalled longer puts its
@@ -450,7 +526,10 @@ before F appears either); F does not go back unless the wall clock does.
   The writer's `final` is the least of that floor and the chunks waiting for
   their track or the next commit; it is published after the commit, and the
   reader loads it BEFORE it reads, so every chunk below it is in what the
-  reader sees.
+  reader sees. A correction (T3b) moves the projections of what is not
+  final back by up to the margin the floor kept in hand, so the floor itself
+  can fall then: `final` keeps its last value instead (nothing lands below
+  it) and goes back only when the wall clock steps back by more than 50 ms.
 - While no packet arrives (a stalled link, heimdall gone) `final` stops:
   the stalled stretch's backlog can still come and is stamped at its true
   time. Otherwise it is about 3 s behind (a chunk fills 1 s, then the
