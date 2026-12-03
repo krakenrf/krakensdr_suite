@@ -225,9 +225,10 @@ page got the same treatment on 2026-11-16.
 ### Outside the sidebar
 
 - **In JS-built text** use `helpTip(html, wide)` for the `?` (a global
-  function; `wide` for long texts - `initHelpTips` places the popup, also
-  from inside the map's panels and the tabs under the waterfall), or a
-  `title` for a minor point.
+  function; `wide` for long texts - `initHelpTips` shows the popup in the
+  tooltips' layer and `tipPos` places it, also from inside the map's panels,
+  the tabs under the waterfall and the dialogs), or a `title` for a minor
+  point.
 - **Panels with a long "how it works" note** (Viewshed's two modes, Range,
   Replay, a decoder's description, Transcription) carry it in a `?` next to
   the panel's title or first row - never as a paragraph in the panel.
@@ -252,8 +253,9 @@ equivalent. Now the page shows every `title` itself, in one tooltip for the
 whole page (`#page-tip`, the `?` tips' look), reached three ways:
 
 - **Mouse and keyboard**: on hover after 400 ms (`TIP_HOVER_MS`) and at
-  once on keyboard focus (`:focus-visible`), under the element (over it
-  when there is no room below), inside the window. It goes when the pointer
+  once on keyboard focus (`:focus-visible`), above the element, clear of
+  the pointer, inside the window (*On top, clear of the pointer*, below).
+  It goes when the pointer
   leaves, on Esc, on a press (and stays away until the pointer moves to
   something else), on a scroll of what holds the element, on a resize.
 - **Help mode** (touch, discoverable): the `?` button at the end of the top
@@ -305,12 +307,106 @@ A title that code sets later still works - present, it wins over `data-tip`,
 and it is moved again while the pointer rests there (a canvas naming what
 is under the pointer) - but **code that reads help text uses
 `tipText(el)`**, not `el.title` (which is empty after the move). The bubble
-(`.page-tip`, z-index 10100) is on top of everything, dialogs (2050) and the
-View popover (1500) included: it only ever shows for the element under the
-pointer or the finger. Plain text (`textContent`, line breaks kept), at most
-320 px wide. Both kinds of tip are placed by `tipPlace()` (inside the zoomed
-sidebar a fixed `?` tip divides by the zoom; the page bubble lives in
-`<body>`).
+(`.page-tip`, in `<body>`) is plain text (`textContent`, line breaks kept),
+at most 320 px wide. Both kinds of tip are on top of everything and placed
+by `tipPos()` - next section.
+
+#### On top, clear of the pointer (2026-12-03)
+
+The user's report: "Currently the tool tips show UNDER the mouse and other
+elements and they can get hidden and hard to read. They should be on top."
+A check in headless Chromium (every help owner visible in the states of the
+page - sidebar, top bar, spectrum header and View popover, VFO cards, an
+open drop-down list, the map and its menu, the Bearings window, Setup
+Settings, Save frequency, a confirm dialog, the assistant, Drive mode, a
+toast, help mode, the phone's drawer, press and hold, a tiny window, the
+sidebar zoomed to 1.4 and 0.8, the VFO level and bandwidth readouts; at
+1600 x 900, 1280 x 720 and 390 x 844 with touch; about 2,200 tooltips
+opened with real mouse / touch events) found:
+
+- **Under the mouse** (1,717 of 2,227 tooltips met the cursor's
+  image where the window had room to avoid it): `tipPlace` put every
+  bubble 6 px BELOW its control, where the arrow cursor's image hangs (it
+  extends ~16 x 24 px right and down from the pointer). A bubble for a big
+  control (a canvas naming what is under the pointer, a tall rail button)
+  went below or above the whole control, and with no room either side it
+  was clamped to the window's edge - onto the pointer. The VFO level readout
+  sat right / below the pointer and was pushed back onto it at the window's
+  right / bottom edge; the bandwidth readout was not kept in the window.
+- **Hidden / off the window** (24 of the 122 in the phone's drawer): a `?` tip was
+  a child of its icon (`position:fixed`), and the drawer has `transform:
+  translateX`, so `fixed` meant fixed to the drawer: a tip in the scrolled
+  drawer was drawn above the window's top - a tap showed nothing. The same
+  ancestry put a `?` tip (z-index 2000) inside its ancestors' stacking
+  contexts, below anything the page stacks higher there (toasts 2100 -
+  9999, an open drop-down list 10050, the help mode banner 10090); the
+  readouts were at 10000. In the states checked no such overlap happened
+  to fall on a tip - it is a property of the stacking, fixed by the layer
+  below, not a measured failure.
+
+Now:
+
+- **One layer for every tooltip-like bubble** - the `?` tips, `#page-tip`,
+  the VFO level readout and the bandwidth readout while a bar's edge is
+  dragged: the browser's top layer (`tipLayer`: `popover="manual"` +
+  `showPopover()`), above every stacking context, overflow and transform of
+  the page, dialogs, menus, lists, toasts, the banner, the drawer, the
+  assistant and Drive mode's HUD included (the page has nothing else in the
+  top layer: no modal `<dialog>`, no fullscreen). A `?` tip stays where it
+  is in the DOM - inside its icon - so its id, code that updates it through
+  its `.help` or by id while it is open, its CSS, its size in the zoomed
+  sidebar (it keeps the sidebar's zoom, as before) and the accessibility
+  tree are unchanged. A browser without popovers (Chrome < 114, Firefox <
+  125, Safari < 17 - `TIP_TOP` false): `#page-tip` and the readouts are
+  children of `<body>` with z-index 2147483647, above everything the page
+  has; a `?` tip shows as a live copy there (`.tip-fb`, `tipFbShow`: a
+  MutationObserver follows the original, which stays in place, transparent,
+  for screen readers).
+- **The place, one pure function** (`tipPos`): ABOVE what it explains,
+  centred on it (left-aligned with it when the bubble is the narrower),
+  inside the window; below only when there is no room above, then right,
+  then left; the 6 px gap shrinks to what the window leaves. It keeps clear
+  of the **cursor box** (`tipCursorBox`, from the cursors the page uses,
+  a few px to spare): arrow / hand / help - the hotspot at the top left, the
+  image to x + 20, y + 28; crosshair / I-beam / resize / move / grab -
+  centred, +-14 px; `auto` - both; a finger (touch, pen: help mode, press and
+  hold, a tapped `?`) - +-24 px and 64 px below the touch point (the finger
+  hides what is below it). The kind comes from the CSS cursor of the element
+  under the pointer. A **big control** - taller than 48 px (a canvas, a panel,
+  the rail's buttons), or wider than 160 px and the bubble (a long row) - is
+  explained by the pointer: the bubble goes right above the pointer (with
+  the gap), not to the control's far edge, and follows the pointer while it
+  moves over the control. With no room round the control and the cursor
+  together it keeps clear of the cursor box alone; with no room even for
+  that (a window smaller than the bubble), the window's edge away from the
+  pointer - never clamped onto the pointer while another place has room.
+  Keyboard focus has no pointer: above the control.
+- The pointer is the last pointer event (`tipPtr`, a capture listener ahead
+  of help mode's, which eats the press); a bubble whose size changes while it
+  is up (code updating the text) is placed again (ResizeObserver).
+
+Tests (job 2214d069, scratch): `tipcheck.py` + `check.js` (the check above:
+for each bubble shown, the points of it something else paints over -
+`elementFromPoint` on a grid while it takes pointer events -, whether it
+leaves the window, meets the cursor box, covers its control). Before:
+1,717 under the cursor, 24 off the window (1 of them also painted over),
+64 over their control - each where the window had room. After: none of
+them, with popovers and without (`showPopover` deleted); left, where the
+window has no room: a `?` tip ~620 px tall in the phone's 844 px window,
+tapped in the middle - room neither above nor below the finger nor beside
+it - goes to the window's edge away from the finger and meets it.
+`tippos_test.js` (node, `tipPos` taken from the page by text):
+20,000 random cases - control rects (icons, rows, canvases, as big as the
+window, partly outside it), pointers on them of every kind, bubble sizes,
+windows 240 x 160 - 1940 x 1100, sidebar zoom 0.8 - 1.6 - hold four
+invariants: inside the window whenever it fits; never meets the cursor box
+when any place avoids it; never covers its control when there is room;
+above whenever above fits; plus "by the pointer" for big controls; and
+each of 15 mutants (one rule broken) fails them. `regress.py`: hover delay,
+leave, Esc, a press, scroll, resize, Tab / focus, a `?` hovered / clicked to
+pin / focused / updated while open, help mode eating the press, press and
+hold, a quick tap, the phone's drawer - with popovers and without
+(`showPopover` deleted).
 
 **So a control needs only a `title` (or `data-tip`)** - no setup, no
 per-element script - and its help works with a mouse, a keyboard and on
