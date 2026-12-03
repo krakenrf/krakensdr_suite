@@ -44419,10 +44419,11 @@ const BA_MARGIN = 0.025;     // s: a source is never started closer to the conte
 const BA_SCHED = 1.5, BA_SCHED_HID = 5;   // s of sound scheduled ahead (a hidden tab: its timers may run once a second)
 const BA_DEC = 4000, BA_DEC_HID = 8000;   // ms of audio decoded ahead of the playhead
 const BA_FETCH_TO = 6000;    // ms: a fetch's timeout (P4: the playhead never waits longer than BA_HOLD anyway)
+const BA_EDGE = 6000;        // ms: the receiver stores a run's newest seconds a little later (bearing-audio.md T3: ~3 s held back, written in batches) - known only up to now less this
 const BA_AHEAD = 12000, BA_REFILL = 7000;   // ms of playback the fetches reach ahead; asked again below this
 const BA_BEHIND = 20000, BA_KEEP = 600000;  // raw audio kept from this far behind the playhead; at most this much in all (P5)
 const BA_Q_GAP = 250, BA_Q_LOST = 4000;    // BRG_AUD_Q: at most one every BA_Q_GAP ms, one out at a time; no answer in BA_Q_LOST: lost
-const BA_LANE_LIVE = 5000;                  // the lane following the present: asked again every 5 s
+const BA_LANE_LIVE = 2000;                  // the lane following the present: asked again every 2 s
 const BA_SKIP_LOOK = 2000, BA_SKIP_PRE = 500;   // Skip silence: when the next 2 s are silent, to 0.5 s before the next audio
 let baTimer = 0, baCol = null;
 
@@ -44486,7 +44487,13 @@ function baStart() {
   out.connect(audioEngine.rp);
   baS = {gen: ++baGen, lr, segs: lr.segs, track: +lr.src.track, a0: lr.a, t0: lr.t, lastA: lr.a, E0: null,
          hold: performance.now() + BA_HOLD, out, src: [], ts: [], schedT: lr.t, lastE: undefined, at: performance.now()};
-  baStore();
+  // (a play or a seek is the user asking for the audio now: a fetch that failed before is tried again at once,
+  // not after its back-off - a failure again backs off from where it was)
+  // A fetch still out for another stretch is dropped (not counted as a failure): it would hold this one up
+  const St = baStore();
+  if (!St) return;
+  if (St.fly && !(St.fly.t0 <= lr.t + 300 && lr.t < St.fly.t1)) { St.fly.dropped = true; try { St.fly.ctl.abort(); } catch (e) {} }
+  if (St.fails) St.retryAt = 0;
 }
 function baStop() {
   const S = baS;
@@ -44557,7 +44564,7 @@ function baStore() {
   const tr = +lr.src.track;
   if (baSt && baSt.lr === lr && baSt.track === tr) return baSt;
   if (baSt && baSt.fly) { try { baSt.fly.ctl.abort(); } catch (e) {} }
-  baSt = {lr, track: tr, ch: [], cov: [], fly: null, contNext: null, fails: 0, retryAt: 0, err: '', decAt: null};
+  baSt = {lr, track: tr, ch: [], cov: [], fly: null, contNext: null, fails: 0, retryAt: 0, edgeAt: 0, err: '', decAt: null};
   return baSt;
 }
 // the first time at or after t that is not known (the coverage)
@@ -44608,6 +44615,7 @@ function baFetchPump() {
   const ahead = d => Math.max(t + d, lrTimeOf(Math.min(lr.A1, lr.a + d)));
   const u = baKnownTo(St, Math.max(s0, t - 300));
   if (u >= Math.min(ahead(BA_REFILL), s1)) return;
+  if (St.edgeAt && performance.now() < St.edgeAt && u >= bhNow() * 1000 - BA_EDGE - 1000) return;   // (the newest seconds: once a second)
   const end = Math.min(Math.max(ahead(BA_AHEAD), u + 1000), s1);
   if (end <= u) return;
   baFetch(St, u, end, St.contNext !== null && Math.abs(u - St.contNext) < 1);
@@ -44629,7 +44637,7 @@ async function baFetch(St, t0, t1, cont) {
     baAdd(St, A, cont, Math.floor(t0));
     St.fails = 0; St.err = '';
   } catch (e) {
-    if (mine()) {
+    if (mine() && !me.dropped) {
       St.fails++;
       St.err = me.timedOut ? 'the receiver did not send the audio in time' : (e && e.message) || String(e);
       St.retryAt = performance.now() + Math.min(8000, 500 * Math.pow(2, St.fails));
@@ -44677,8 +44685,16 @@ function baAdd(St, A, cont, asked) {
     if (lo < C.length && C[lo].t === c.t) continue;   // (had it: a chunk across the range's edge comes again)
     C.splice(lo, 0, c);
   }
-  const end = A.next > 0 ? A.next : A.t1;
-  baCovAdd(St, Math.min(asked, A.t0), end);
+  let end = A.next > 0 ? A.next : A.t1;
+  // (the receiver stores a run's newest seconds a little later - BA_EDGE: an answer is not the last word on
+  // them; they are asked again, once a second at most, when the playhead comes near)
+  const edge = bhNow() * 1000 - BA_EDGE;
+  if (!(A.next > 0) && end > edge) {
+    const last = C.length ? C[C.length - 1] : null;
+    end = Math.max(Math.min(asked, A.t0), edge, last && last.t < end ? last.t + last.dur : -Infinity);
+    St.edgeAt = performance.now() + 1000;
+  }
+  if (end > Math.min(asked, A.t0)) baCovAdd(St, Math.min(asked, A.t0), end);
   St.contNext = A.next > 0 ? A.next : null;
 }
 // keep it bounded (P5): raw audio from BA_BEHIND behind the playhead, BA_KEEP in all (the farthest from the
@@ -44857,7 +44873,7 @@ function baRpAsk() {
 // --- the audio lane (bhDrawHist) -----------------------------------------------
 // left of the plot, right of the activity strip: where the VFO shown has audio (--spec), on the graph's
 // axis (a replay's: its cut gaps too); asked for the view and a quarter more on each side, again when
-// the view leaves that, when it is much narrower than what was asked, and every 5 s at the present
+// the view leaves that, when it is much narrower than what was asked, and every 2 s at the present (BA_LANE_LIVE)
 function baLaneDraw(c, g, rp, t0, t1, span) {
   if (!baHas()) return;
   let track = null;
@@ -44874,7 +44890,7 @@ function baLaneDraw(c, g, rp, t0, t1, span) {
   // the view on the recording's clock (ms)
   const ta = rp ? lrTOfG(Math.max(0, t0 * 1000)) : t0 * 1000, tb = rp ? lrTOfG(Math.min(lr.G1, t1 * 1000)) : t1 * 1000;
   const L = baLane && baLane.track === track ? baLane : null, w = tb - ta, live = !rp && bhUi.live;
-  // (following the present the view's top is always newer than the answer: asked again every 5 s, not at every
+  // (following the present the view's top is always newer than the answer: asked again every 2 s, not at every
   // frame - BA_LANE_LIVE)
   const want = !L || ta < L.t0 || tb > L.t1 + (live ? BA_LANE_LIVE : 0) || (L.t1 - L.t0 > 4 * 1.5 * w && L.res > 1000) || (live && performance.now() - L.at > BA_LANE_LIVE);
   if (want && w > 0) {
