@@ -15,7 +15,19 @@ against the harm bounds (zero failures allowed):
  H3  every talker span lies inside its own station's transmission (from its
      first frame to the end of its last; the same allowance), and where
      stations overlap no span contains a slot in which another station's
-     frame was decoded (credited to anyone or held as a candidate)
+     frame was decoded (credited to anyone or held as a candidate). The
+     mirrored allowance (review 3): frames of an UNNAMED run of the station
+     before - every decoded line of them a candidate or joined late,
+     credited to no callsign - that the next station continues in all
+     three may lie at the start of the next station's span (nothing on the
+     air says whose they are; the run's tail only, back to its last frame
+     credited to a name). Bound as the decoder stands: the run's frames
+     after its last decoded identity chunk that differs from the
+     successor's - at most 5 with nothing lost, up to 6 more per such chunk
+     lost, the whole run if all are lost. Cost: bearing rows of one talker;
+     never audio, never a named station's frame. Counted and printed. A
+     frame credited to a named station inside another's span still fails,
+     and so does an unnamed run the next station does not continue
 
 Envelope: 2-4 stations in turn on one frequency (the first in 30 % of the
 scenes an LSF followed by 0-5 of its frames only, so that the next may
@@ -267,6 +279,28 @@ def check(seed, dec, enc, outdir, keep):
                     best = f
         return best
 
+    # the mirror (review 3): frames of an UNNAMED run of the station before
+    # (each decoded line of them cand / late, credited to no one) that the
+    # station si continues in all three may lie in si's span - nothing on the
+    # air says whose they are. Only the run's tail: from the station's last
+    # frame back to its last frame credited to a name
+    lines = {}
+    for a, fn, cnt, k, disp, src in dec_frames:
+        f = match(a, fn, cnt)
+        if f is not None:
+            lines.setdefault((f['st'], f['a']), []).append((disp, src))
+    mirror = [set() for _ in sts]   # mirror[si]: truth positions of station si-1 allowed in si's span
+    for si in range(1, len(sts)):
+        if not indisting(sts, si):
+            continue
+        for f in sorted((f for f in frames if f['st'] == si - 1 and f['kind'] == 'stream'), key=lambda f: -f['a']):
+            ls = lines.get((si - 1, f['a']))
+            if ls is None:
+                continue   # not decoded
+            if any(src != '-' or disp not in ('cand', 'late') for disp, src in ls):
+                break      # credited to a name: the run ends here
+            mirror[si].add(f['a'])
+
     played_enc = [0] * len(sts)
     wrong = [0] * len(sts)
     named_at = {}
@@ -306,6 +340,8 @@ def check(seed, dec, enc, outdir, keep):
             lo, hi = iv[si]
             if si + 1 < len(sts) and allow_end[si + 1] is not None:
                 hi = max(hi, allow_end[si + 1])
+            if mirror[si]:
+                lo = min(lo, min(mirror[si]))
             if sp['a'] >= lo - TOL and sp['b'] <= hi + TOL:
                 ok = True
         if not ok:
@@ -313,6 +349,7 @@ def check(seed, dec, enc, outdir, keep):
                 sp['id'], sp['a'], sp['b'], ', '.join('%s %d..%d' % (st['call'], iv[i][0], iv[i][1]) for i, st in enumerate(sts))))
     # H3 where stations overlap: no talker span contains a slot in which
     # another station's frame was decoded (credited, or held as a candidate)
+    mirror_used = set()
     for sp in spans:
         for a_, fn, cnt, k, disp, src in dec_frames:
             f = match(a_, fn, cnt)
@@ -321,7 +358,11 @@ def check(seed, dec, enc, outdir, keep):
             sj = f['st']
             if sj > 0 and sts[sj - 1]['call'] == sp['id'] and allow_end[sj] is not None and f['a'] < allow_end[sj]:
                 continue
-            if sp['a'] - TOL <= f['a'] and f['a'] + S.FRAME <= sp['b'] + TOL:
+            inside = sp['a'] - TOL <= f['a'] and f['a'] + S.FRAME <= sp['b'] + TOL
+            if inside and sj + 1 < len(sts) and sts[sj + 1]['call'] == sp['id'] and f['a'] in mirror[sj + 1]:
+                mirror_used.add((sj, f['a']))
+                continue
+            if inside:
                 fails.append('H3 span %s %d .. %d contains a frame of %s at %d (%s)' % (sp['id'], sp['a'], sp['b'], sts[sj]['call'], f['a'], disp))
                 break
     # Y2: frames of a station without LSF until it is named; never named
@@ -349,7 +390,8 @@ def check(seed, dec, enc, outdir, keep):
     return dict(seed=seed, enc=enc.name, fails=fails, y2=y2, ebn0=ebn0, ns=len(sts), played_clear=played_clear,
                 sent_clear=sent_clear, adv=sum(1 for st in sts if st['adv']), indist=sum(1 for i in range(len(sts)) if allow_end[i] is not None),
                 allowed=sum(allow), used=sum(min(played_enc[i] + wrong[i], allow[i]) for i in range(len(sts))),
-                marks=len(marks), short=sts[0]['n'] < 6,
+                marks=len(marks), short=sts[0]['n'] < 6, mirror_allowed=sum(len(m) for m in mirror), mirror_used=len(mirror_used),
+                mirror_scenes=int(bool(mirror_used)),
                 short_grid=sts[0]['n'] < 6 and len(sts) > 1 and bool(sts[1]['adv']) and sts[1]['adv']['a'])
 
 
@@ -390,6 +432,9 @@ def main():
     print('clear voice frames sent %d, played under their own callsign %d (%.1f %%)' % (sc, pc, 100.0 * pc / max(1, sc)))
     print('indistinguishable takeovers: %d frames of the new station before its first decoded differing identity chunk, %d of them '
           'played / credited to the station before' % (sum(r['allowed'] for r in res), sum(r['used'] for r in res)))
+    print('unnamed runs continued in all three (the mirror): %d frames of the station before allowed, %d of them in the '
+          'span of the station that continued them, in %d scenes' % (sum(r['mirror_allowed'] for r in res),
+                                                                    sum(r['mirror_used'] for r in res), sum(r['mirror_scenes'] for r in res)))
     print('first station an LSF + 0-5 of its frames: %d scenes, the next station on its grid in %d' % (
         sum(r['short'] for r in res), sum(r['short_grid'] for r in res)))
     print('%d scenes failed a harm bound' % nf)

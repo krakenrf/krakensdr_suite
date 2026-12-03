@@ -174,7 +174,47 @@ Bounds (zero failures over the envelope, `tests/continuity.py`):
   was not received in its own continuous stream (the same allowance for a
   takeover that continues all of (a), (b), (c)).
 - H3: no talker span contains another station's slot or extends past its
-  stream's last good frame (spans end at the last frame credited).
+  stream's last good frame (spans end at the last frame credited) - with
+  the mirror of the allowance above: frames of an UNNAMED run of the
+  station before (each decoded as a candidate or joined late, credited to
+  no callsign) that the next station continues in all of (a), (b), (c) can
+  lie at the start of the next station's span. Nothing on the air says
+  whose they are: the run and its successor are one continuous stream, and
+  when the successor's LICH names it (`trust_lich()`), its span begins
+  after the last identity chunk of the stream that disagrees with the link
+  setup found - so it takes the run's frames after the run's last decoded
+  identity chunk that differs. Bound: two stations differ in SRC (chunk 1
+  or 2) or, with the same callsigns, in TYPE (chunk 2), and both chunks
+  come every 6 frames: at most 5 of the run's frames with nothing lost, up
+  to 6 more for each of those chunks lost in a row. It is not otherwise
+  bounded: a run whose differing chunks are all lost goes in whole, as far
+  back as the run's own first frame (the run lasts while its frames keep
+  continuing it, each within 25 slots; the identity history keeps the last
+  64 identity frames, about 128 frames). The cost: rows of one talker's
+  bearings - the other station's bearing for those frames. Never audio
+  (frames of an unnamed run are not played, and naming plays nothing
+  afterwards) and never a named station's frames (a span never starts
+  before its own transmission's first frame, `tx_.start`, and a frame
+  credited to a callsign belongs to an earlier transmission). The path
+  needs both (i) a run that is unnamed when decoded - a transmitter that
+  does not start at frame 0, counter 0 after its LSF (against the spec), a
+  station joined late and not named yet (its first 6-19 frames, Y2), or a
+  run after a confirmed SUSPECT - and (ii) a successor whose LSF was lost
+  and that continues the run in all three: the residual below, ~2e-5 a
+  takeover at a random moment of a 10 s call, ~3e-8 with unrelated
+  numbering - times the chance of (i) at that moment. `continuity.py`
+  allows exactly this case (frames of the run's tail, every decoded line
+  of them unnamed, the successor continuing all three) and counts them;
+  a frame credited to a named station inside another's span, or an
+  unnamed run the successor does not continue, still fails. Considered and
+  not done: starting a named late join's span at the first frame of the
+  six chunks that passed the CRC would cut the bound to the chunks equal
+  in both stations (chunk 0 with the same destination, META chunks when
+  both are zero: at most 3 frames), but every late join named after more
+  than one superframe would lose its own early frames from its bearings:
+  with Y2 at median 6, 90 % 9, max 19 frames, at least 0 / 3 / 13 of its
+  own frames - a sure cost on every slow late join against a bound on a
+  path of ~2e-5.
 
 The residual - the one path that is open: a frame of another station B that
 continues L's timing, number and counter. Transmitters number from 0 one
@@ -470,11 +510,19 @@ and what became of each stream frame and transmission (the tests in
 
 Run from that folder with `/usr/bin/python3` (numpy); each exits 1 on a
 failure; `--dec` takes another decoder build, `--out` the work folder.
+Run each at its defaults; continuity.py also at `--seed 1001`, `2001` and
+`3001`, each with and without `--enc2` (300 scenes a run). The defaults
+cover: continuity.py 300 scenes from seed 1; clear_calls.py 6, 7, 8, 10,
+15 dB (60 calls at 8 dB, 10 at the others); text_rule.py 60 streams;
+round_robin.py 40 streams; blocks.py 38 files (12 continuity scenes, 9
+generator modes, 7 stream gaps, 6 gaps before a packet / BERT, 4 calls with
+frames lost; `--n 25` makes it 51); utf8_text.py and sources.py their fixed
+cases.
 
 | test | what |
 |---|---|
 | `run_unit.sh` | `unit.cpp`: CRC / Golay / convolutional / address vectors, the TYPE table over all 65536 values, `chunk_identity_equal`. The TYPE validity counts reuse the decoder's own formula: a regression test, not an independent check of the specification (that was the reviewer's 60 boundary TYPE values) |
-| `continuity.py` | H1-H3 over a random envelope of scenes (stations taking over with and without LSF, the first station in 30 % an LSF + 0-5 of its frames only, frames lost, Eb/N0 8-20 dB, offsets, TYPE changes, adversarial takeovers that continue the timing / number / counter); H3 also: where stations overlap, no span contains a slot in which another station's frame was decoded; Y2 (frames until a late join is named; a station of which a whole superframe was decoded must be named) |
+| `continuity.py` | H1-H3 over a random envelope of scenes (stations taking over with and without LSF, the first station in 30 % an LSF + 0-5 of its frames only, frames lost, Eb/N0 8-20 dB, offsets, TYPE changes, adversarial takeovers that continue the timing / number / counter); the mirrored allowance of an unnamed run continued in all three, counted; H3 also: where stations overlap, no span contains a slot in which another station's frame was decoded; Y2 (frames until a late join is named; a station of which a whole superframe was decoded must be named) |
 | `clear_calls.py` | Y1: clear calls with nothing changing, by Eb/N0: what is lost and why, SUSPECT frames and episodes, calls split, false end-of-stream bits; 8 dB over 60 calls (12000 frames) to measure the SUSPECT rate |
 | `text_rule.py` | the text rule: the decoder against its model; fails on any text shown that was never sent |
 | `round_robin.py` | Y3: META round robin (text / GNSS / extended callsign) is one call. Its model mirrors the decoder's CRC window: a regression test, not an independent check of the specification (that was the reviewer's encoder, `cmp_encoders.py`) |
