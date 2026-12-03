@@ -8,9 +8,10 @@
 //
 // Feeds (never blocking: bounded queues, what does not fit is dropped and
 // counted):
-// - data_receiver's decimation thread hands each recorded VFO's block (the
-//   stream its live audio / the Recorder get) to feed_iq(), with the arrival
-//   time of its IQ packet; the "dsp" thread keeps a 300 ms IQ ring while the
+// - data_receiver's decimation thread stamps every IQ packet on the stream
+//   clock (stream_stamp: the sample count anchored to the wall clock by the
+//   EARLIEST arrivals) and hands each recorded VFO's block (the stream its live
+//   audio / the Recorder get) to feed_iq(); the "dsp" thread keeps a 300 ms IQ ring while the
 //   squelch is closed, demodulates (its own FMDemodulatorRobust, the live
 //   audio's) while it is open + 500 ms, and encodes Opus in 20 ms packets.
 // - a digital decoder's decoded voice (8 kHz, dig::set_brg_voice_handler) for
@@ -26,6 +27,7 @@
 
 #include "signal_processing/fm_demodulator.hpp"
 
+#include <chrono>
 #include <complex>
 #include <cstdint>
 #include <functional>
@@ -43,7 +45,7 @@ constexpr int64_t PROTECT_MS = 60000;      // the newest audio the size limit ne
 constexpr int64_t RESPONSE_MS = 60000;     // audio in one /bearing_audio answer at most
 constexpr int64_t OGG_MAX_MS = 6LL * 3600 * 1000;   // a fmt=ogg file at most (413 beyond)
 constexpr int MAX_RUNS = 2000;             // BRG_AUD_Q entries at most
-constexpr int64_t DRIFT_MS = 250;          // a run whose sample count left the wall clock this far ends
+constexpr int64_t DRIFT_MS = 250;          // a run whose stamps left the stream clock's anchor this far ends
 constexpr uint16_t FLAG_RUN_START = 1;
 
 // startup (main.cpp): the persisted settings first (set_enabled, set_max_mb),
@@ -69,12 +71,23 @@ bool status_changed();
 // the decimation thread, per VFO and block: does this VFO's audio go into the
 // recording now? (cheap: atomics) - the same gates as the bearing history's
 bool wants(int vfo, bool music_on);
+// The stream clock (section 7): every IQ packet the decimation thread takes,
+// in order (seq: the packet's number - a jump = lost samples; samples per
+// channel; when it arrived). -> the wall ms of its first sample on the stream's
+// sample count, and the count's discontinuity number (it changes where samples
+// were lost, the wall clock stepped or the anchor moved for good). reanchor:
+// heimdall calibrates (it may flush samples) - the count starts again
+struct Stamp {
+    uint64_t disc = 0;
+    int64_t t_ms = 0;
+};
+Stamp stream_stamp(uint64_t seq, uint32_t samples, std::chrono::steady_clock::time_point arrival, bool reanchor);
 // its block: the samples its live audio gets (n may be 0: a beamformer's empty
-// block keeps the sequence), at rate_hz, on rf_hz; seq = the IQ packet's number
-// (a jump = lost samples), arrival_ms = the wall clock when the packet arrived
-// minus the decimator's delay (the time of the block's first sample)
+// block keeps the sequence), at rate_hz, on rf_hz; seq = the IQ packet's
+// number, disc / t_ms = its Stamp, t_ms less the decimator's delay (the time of
+// the block's first sample)
 void feed_iq(int vfo, const std::complex<float>* x, size_t n, float rate_hz, double rf_hz, DemodulatorMode mode,
-             bool squelch_on, bool squelch_open, bool digital_voice, uint64_t seq, int64_t arrival_ms);
+             bool squelch_on, bool squelch_open, bool digital_voice, uint64_t seq, uint64_t disc, int64_t t_ms);
 // a digital decoder's voice (8 kHz), on the decoder's thread
 void feed_voice(int vfo, const float* x8k, size_t n);
 

@@ -469,8 +469,10 @@ void DataReceiver::data_receiver_thread() {
                     break;
                 }
                 
-                // every whole packet is numbered (a jump after the decimation = lost packets)
+                // every whole packet is numbered (a jump after the decimation = lost packets;
+                // bytes lost before it - a resync, a reconnect - leave a number out too)
                 static uint64_t packet_seq = 0;
+                if (stream_gap) packet_seq++;
                 packet_seq++;
                 RawDataPacket raw_packet;
                 raw_packet.seq = packet_seq;
@@ -1445,10 +1447,11 @@ void DataReceiver::decimation_processor_thread() {
             }
 
             // Bearing audio (bearing_audio.hpp): each VFO the bearing history
-            // records, the same stream as the Recorder's, stamped with the
-            // wall clock of its IQ packet's arrival less the decimator's delay
+            // records, the same stream as the Recorder's, stamped on the stream
+            // clock (every packet teaches it) less the decimator's delay
             {
-                int64_t pkt_wall_ms = INT64_MIN;
+                const baud::Stamp pkt = baud::stream_stamp(raw_packet.seq, raw_packet.samples_per_channel, raw_packet.timestamp,
+                                                         doa_is_calibrating());
                 for (auto& result : results) {
                     const auto& inst = result.instance;
                     if (!inst || inst->being_deleted.load(std::memory_order_relaxed)) continue;
@@ -1461,10 +1464,6 @@ void DataReceiver::decimation_processor_thread() {
                         int idx = (wideband_enabled || fm_only) ? 0 : current_active;
                         if (idx < static_cast<int>(result.decimated_data.channels.size()))
                             src = &result.decimated_data.channels[idx].samples;
-                    }
-                    if (pkt_wall_ms == INT64_MIN) {
-                        const auto age = steady_clock::now() - raw_packet.timestamp;
-                        pkt_wall_ms = duration_cast<milliseconds>(system_clock::now().time_since_epoch() - age).count();
                     }
                     // (the decimator's group delay per bandwidth: planStages is not free - this thread's cache)
                     static std::map<int, int64_t> delay_ms;
@@ -1480,7 +1479,7 @@ void DataReceiver::decimation_processor_thread() {
                     baud::feed_iq(inst->id, src ? src->data() : nullptr, src ? src->size() : 0, result.decimated_data.output_rate_hz, rf,
                                   dm, inst->squelch_enabled.load(std::memory_order_relaxed),
                                   inst->squelch_open.load(std::memory_order_relaxed),
-                                  dm == DemodulatorMode::DIGITAL && dd && dd->takes_voice(), raw_packet.seq, pkt_wall_ms - d->second);
+                                  dm == DemodulatorMode::DIGITAL && dd && dd->takes_voice(), raw_packet.seq, pkt.disc, pkt.t_ms - d->second);
                 }
             }
 
