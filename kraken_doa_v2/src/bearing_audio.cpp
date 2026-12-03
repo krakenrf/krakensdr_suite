@@ -174,9 +174,10 @@ constexpr double MARK_SPAN_MS = 1000;     // drops placed within this much strea
 constexpr double MARK_MAX_MS = 300;       // ... up to this much loss in all: one restart
 constexpr double UNSURE_MS = 100;         // a placed loss this large: the packets around it ...
 constexpr int UNSURE_PK = 3;              // ... (this many each side) are not stored
+constexpr int MIN_RUN_PK = 10;            // a run shorter than this (200 ms) is not stored: only stream faults make one
 constexpr double FINAL_MARGIN_MS = 50;    // `final` is this much before the earliest audio still to come (jitter)
 constexpr double EARLY_MS = 500;          // ... and a position not final yet this much before its anchor now (a backlog that drains)
-constexpr double EARLY_START_MS = 2500;   // ... this much while an epoch starts or the stream catches up
+constexpr double EARLY_START_MS = 2500;   // ... this much while an epoch starts (its first 6 s and the catch-up they run into)
 constexpr double VOICE_BACK_MS = 2000;    // a decoder's voice block is never placed earlier than this before it came
 
 struct PktRec {
@@ -206,6 +207,7 @@ struct Clock {
     double ep_pos = 0, ep_a0 = 0;
     std::deque<std::pair<double, double>> marks;   // losses placed: (pos, ms), not final yet
     bool cu = false;           // catching up (catchup_step): nothing is final
+    bool starting = false;     // the epoch's start: its first 6 s and the catch-up they run into (`final`'s margin)
     // finalisation
     bool fin_init = false;
     double a_fin = 0, fin_last_a = 0, wall_prev = 0;
@@ -411,7 +413,13 @@ void finalize(Clock& c, bool all) {
                 // off by the whole loss, so near a large one nothing is stored.
                 if (c.marks.front().second >= UNSURE_MS) {
                     const double m = c.marks.front().first;
-                    c.unsure.emplace_back(c.epoch, m - UNSURE_PK * j.dur, m + UNSURE_PK * j.dur);
+                    // (an island - less than a short run between two such losses - fits either
+                    // side of both: none of it is stored)
+                    auto& u = c.unsure;
+                    if (!u.empty() && std::get<0>(u.back()) == c.epoch && m - UNSURE_PK * j.dur - std::get<2>(u.back()) < MIN_RUN_PK * FRAME_MS)
+                        std::get<2>(u.back()) = m + UNSURE_PK * j.dur;
+                    else
+                        c.unsure.emplace_back(c.epoch, m - UNSURE_PK * j.dur, m + UNSURE_PK * j.dur);
                     while (c.unsure.size() > 4096) c.unsure.pop_front();
                 }
                 jump += c.marks.front().second;
@@ -478,8 +486,9 @@ double earliest_wall(uint64_t e, double pos) {   // ck_mu held
     uint64_t pid = 0;
     if (is_final(e, pos)) return wall_of(e, pos, &pid);
     // (T3b: an anchor not final yet can still fall - by a standing backlog that drains, at most the
-    // buffers' span; while an epoch starts or the stream catches up, by its whole lateness)
-    const double early = c.cu || c.newest < EPOCH_HOLD_MS ? EARLY_START_MS : EARLY_MS;
+    // buffers' span; while an epoch starts, by its whole lateness. Later catch-ups - after a stall -
+    // run above the reference the on-time packets set: they move no projection back)
+    const double early = c.starting ? EARLY_START_MS : EARLY_MS;
     if (c.have_piece && c.cur.epoch == e) return c.cur.wall0 - c.cur.off + std::min(c.cur.off, c.newest_off) + pos - early;
     if (e == c.epoch && c.init) return c.a_ref + c.newest_off + pos - early;
     return wall_of(e, pos, &pid);
@@ -599,10 +608,18 @@ std::deque<Chunk> g_hold;   // the dsp thread's, in the order made
 struct RunMap {
     uint64_t piece = 0, out = 0;
     int64_t t0 = 0, pk0 = 0;   // the out-run's first packet: wall ms, packet index in the run
+    int64_t n = 0;             // the out-run's packets so far
+    std::vector<Chunk> wait;   // its chunks while it is shorter than MIN_RUN_PK
 };
 std::map<uint64_t, RunMap> g_runmap;
 std::atomic<uint64_t> g_run_seq{0};
 uint64_t g_run_base = 0;
+
+// an out-run that ended shorter than MIN_RUN_PK: not stored, counted as dropped
+void drop_short(RunMap& m) {
+    if (!m.wait.empty()) g_dropped_chunks.fetch_add(m.wait.size(), std::memory_order_relaxed);
+    m.wait.clear();
+}
 
 void release(bool all) {
     std::vector<Chunk> out;
@@ -640,6 +657,7 @@ void release(bool all) {
                 auto it = g_runmap.find(c.run);
                 const bool start = it == g_runmap.end() || it->second.piece != pid;
                 if (start) {
+                    if (it != g_runmap.end()) drop_short(it->second);
                     RunMap m;
                     m.piece = pid;
                     m.out = it == g_runmap.end() ? c.run : g_run_base + g_run_seq.fetch_add(1);
@@ -656,10 +674,22 @@ void release(bool all) {
                 o.t = it->second.t0 + (c.pk + from - it->second.pk0) * FRAME_MS;
                 o.n = to - from;
                 o.data = c.data.substr(at[static_cast<size_t>(from)], at[static_cast<size_t>(to)] - at[static_cast<size_t>(from)]);
-                out.push_back(std::move(o));
+                RunMap& rm = it->second;
+                rm.n += o.n;
+                rm.wait.push_back(std::move(o));
+                if (rm.n > MIN_RUN_PK) {   // (one more: the writer may leave a run start's first packet out)
+                    for (auto& x : rm.wait) out.push_back(std::move(x));
+                    rm.wait.clear();
+                }
                 from = to;
             }
-            if (c.last) g_runmap.erase(c.run);
+            if (c.last) {
+                auto it = g_runmap.find(c.run);
+                if (it != g_runmap.end()) {
+                    drop_short(it->second);
+                    g_runmap.erase(it);
+                }
+            }
             g_hold.pop_front();
         }
     }
@@ -789,7 +819,13 @@ void run_end(Run& r) {
     } else {
         auto it = std::find_if(g_hold.rbegin(), g_hold.rend(), [&](const Chunk& c) { return c.run == r.id; });
         if (it != g_hold.rend()) it->last = true;
-        else g_runmap.erase(r.id);   // (its last chunk already released: no more of it)
+        else {   // (its last chunk already released: no more of it)
+            auto m = g_runmap.find(r.id);
+            if (m != g_runmap.end()) {
+                drop_short(m->second);
+                g_runmap.erase(m);
+            }
+        }
     }
     r.cur = Chunk();
     opus_encoder_destroy(r.enc);
@@ -1032,14 +1068,22 @@ void publish_floor() {
         double pos, sub;
     };
     std::vector<P> ps;
-    for (const auto& c : g_hold) ps.push_back({c.epoch, c.pos + c.lk, c.lk});
+    for (const auto& c : g_hold) {
+        ps.push_back({c.epoch, c.pos + c.lk, c.lk});
+        // (and its end: where a correction moved the anchor back inside it, the packets after it
+        // are stamped by the newer, earlier anchor - their least stamp is the chunk's start on it)
+        const double pe = std::min(c.pos + static_cast<double>(c.n) * FRAME_MS + c.lk, c.cap - 1.0);
+        ps.push_back({c.epoch, pe, pe - c.pos});
+    }
+    double f = 1e300;
+    for (const auto& [id, m] : g_runmap)   // (a short run's chunks: released, waiting for the run to reach MIN_RUN_PK)
+        if (!m.wait.empty()) f = std::min(f, static_cast<double>(m.wait.front().t));
     for (const auto& [id, v] : g_vfos) {
         if (v.run.active()) ps.push_back({v.run.epoch, v.run.cur.pos + v.run.cur.lk, v.run.cur.lk});
         if (!v.ring.empty()) ps.push_back({v.last_epoch, v.ring.front().pos, 0});
         for (const auto& b : v.vq) ps.push_back({b.epoch, b.end - VOICE_BACK_MS, 0});
     }
     const bool voice = steady_ms() < g_voice_until;
-    double f = 1e300;
     {
         std::lock_guard<std::mutex> lk(in_mu);
         for (const auto& in : in_q) {
@@ -1054,7 +1098,7 @@ void publish_floor() {
             const double back = std::max(c.last_dur + g_delay_max.load(), voice ? VOICE_BACK_MS : 0.0);
             f = std::min(f, earliest_wall(c.epoch, c.next - back));
         } else {
-            f = std::min(f, static_cast<double>(wall_ms()) - 100 - g_delay_max.load());   // (no packet yet: the first one's)
+            f = std::min(f, static_cast<double>(wall_ms()) - 100 - g_delay_max.load() - EARLY_START_MS);   // (no packet yet: the first one's, if it started late)
         }
     }
     std::lock_guard<std::mutex> lk(st_mu);
@@ -1151,7 +1195,7 @@ struct Stmt {
 
 struct Store {
     sqlite3* db = nullptr;
-    sqlite3_stmt *ins = nullptr, *overlap = nullptr, *del_id = nullptr, *pred = nullptr, *succ = nullptr, *upd = nullptr;
+    sqlite3_stmt *ins = nullptr, *overlap = nullptr, *del_id = nullptr, *pred = nullptr, *succ = nullptr, *upd = nullptr, *seg_prev = nullptr;
     std::string why;
 
     static int64_t scalar(sqlite3* d, const char* sql) {
@@ -1265,7 +1309,8 @@ struct Store {
                        sqlite3_prepare_v2(db, "DELETE FROM chunks WHERE id=?", -1, &del_id, nullptr) == SQLITE_OK &&
                        sqlite3_prepare_v2(db, "SELECT t_end, run FROM chunks WHERE track=? AND t<? ORDER BY t DESC LIMIT 1", -1, &pred, nullptr) == SQLITE_OK &&
                        sqlite3_prepare_v2(db, "SELECT id, t, run, flags, n, data FROM chunks WHERE track=? AND t>=? ORDER BY t LIMIT 1", -1, &succ, nullptr) == SQLITE_OK &&
-                       sqlite3_prepare_v2(db, "UPDATE chunks SET t=?, flags=?, n=?, data=? WHERE id=?", -1, &upd, nullptr) == SQLITE_OK;
+                       sqlite3_prepare_v2(db, "UPDATE chunks SET t=?, flags=?, n=?, data=? WHERE id=?", -1, &upd, nullptr) == SQLITE_OK &&
+                       sqlite3_prepare_v2(db, "SELECT id, t, flags, n FROM chunks WHERE track=? AND t_end=? AND run=? LIMIT 1", -1, &seg_prev, nullptr) == SQLITE_OK;
         if (!p) {
             why = std::string("cannot prepare ") + DB_FILE + ": " + sqlite3_errmsg(db);
             close();
@@ -1274,7 +1319,7 @@ struct Store {
         return true;
     }
     void close() {
-        for (auto** s : {&ins, &overlap, &del_id, &pred, &succ, &upd})
+        for (auto** s : {&ins, &overlap, &del_id, &pred, &succ, &upd, &seg_prev})
             if (*s) {
                 sqlite3_finalize(*s);
                 *s = nullptr;
@@ -1297,6 +1342,38 @@ struct Store {
         data->erase(0, 2 + len);
         *t += FRAME_MS;
         (*n)--;
+        return true;
+    }
+
+    // the older run's part before newer audio cut it (its head: complete - nothing of
+    // that run can follow it now): shorter than MIN_RUN_PK in all, it goes (counted)
+    bool drop_short_head(int64_t track, int64_t id, int64_t t, int n, int64_t run, int flags) {
+        std::vector<int64_t> ids{id};
+        int64_t total = n;
+        while (!(flags & FLAG_RUN_START) && total < MIN_RUN_PK) {
+            sqlite3_reset(seg_prev);
+            sqlite3_bind_int64(seg_prev, 1, track);
+            sqlite3_bind_int64(seg_prev, 2, t);
+            sqlite3_bind_int64(seg_prev, 3, run);
+            const int rc = sqlite3_step(seg_prev);
+            if (rc != SQLITE_ROW) {
+                sqlite3_reset(seg_prev);
+                if (rc != SQLITE_DONE) return false;
+                break;
+            }
+            ids.push_back(sqlite3_column_int64(seg_prev, 0));
+            t = sqlite3_column_int64(seg_prev, 1);
+            flags = sqlite3_column_int(seg_prev, 2);
+            total += sqlite3_column_int(seg_prev, 3);
+            sqlite3_reset(seg_prev);
+        }
+        if (total >= MIN_RUN_PK) return true;
+        for (const int64_t x : ids) {
+            sqlite3_reset(del_id);
+            sqlite3_bind_int64(del_id, 1, x);
+            if (sqlite3_step(del_id) != SQLITE_DONE) return false;
+        }
+        g_dropped_chunks.fetch_add(ids.size(), std::memory_order_relaxed);
         return true;
     }
 
@@ -1365,6 +1442,7 @@ struct Store {
                 return sqlite3_step(ins) == SQLITE_DONE;
             };
             if (!put(0, keep_head, o.flags)) return false;
+            if (keep_head > 0 && !drop_short_head(track, sqlite3_last_insert_rowid(db), o.t, keep_head, o.run, o.flags)) return false;
             if (!put(tail_from, n, FLAG_RUN_START)) return false;
         }
         // the chunk before it
@@ -1528,6 +1606,7 @@ struct Writer {
     };
     std::map<int, std::deque<Pend>> pending;   // per VFO, waiting for the bearing store to have watched its moment
     std::vector<std::pair<int64_t, Chunk>> batch;
+    int64_t fin_off = 0;         // the wall - steady offset at the last `final` (a step back lets it go back)
     int64_t sandbox_since = 0;   // wall ms a playback began (0: none)
     // the deletions' cuts (section 7): BRG_AUD_DELETE - nothing before cut_all;
     // BRG_HIST_DELETE - nothing of a deleted track before the deletion ran (job:
@@ -1786,8 +1865,13 @@ struct Writer {
             for (const auto& x : p) f = std::min(f, static_cast<double>(x.c.t));
         for (const auto& [tr, c] : batch) f = std::min(f, static_cast<double>(c.t));
         int64_t v = f < 1 ? 0 : static_cast<int64_t>(std::floor(f));
+        // (the floor falls when a correction moves the anchors not final yet back - T3b, at most
+        // EARLY_MS, which the floor kept in hand: nothing lands below the `final` already given.
+        // It goes back only with the wall clock)
+        const int64_t off = wall_ms() - steady_ms();
         const int64_t prev = g_final.load();
-        if (v < prev && v > prev - 5) v = prev;   // (rounding: FINAL_MARGIN_MS covers a few ms)
+        if (v < prev && off >= fin_off - static_cast<int64_t>(WALL_STEP_MS)) v = prev;
+        fin_off = off;
         g_final.store(v);
     }
 
@@ -2184,6 +2268,7 @@ Stamp stream_stamp(uint64_t seq, uint32_t samples, std::chrono::steady_clock::ti
             pos = 0;
             c.a_ref = a - dur;
             c.init = true;
+            c.starting = true;
         } else {
             // the reference: the earliest arrivals, later ones by the creep at most (losses come by the episodes)
             c.a_ref = std::min(c.a_ref + std::max(0.0, a - c.last_a) * CREEP_PPM * 1e-6, a - (pos + dur));
@@ -2202,6 +2287,7 @@ Stamp stream_stamp(uint64_t seq, uint32_t samples, std::chrono::steady_clock::ti
         c.newest = pos + dur;
         c.newest_off = off;
         catchup_step(c);
+        if (c.newest >= EPOCH_HOLD_MS && !c.cu) c.starting = false;   // (never again this epoch: `final` does not go back)
         episode_step(c);
         finalize(c, false);
         c.seq = seq;
