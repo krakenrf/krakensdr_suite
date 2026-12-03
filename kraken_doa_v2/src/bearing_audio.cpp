@@ -113,6 +113,7 @@ std::atomic<bool> g_on{false};
 std::atomic<double> g_mb{DEFAULT_MB};
 std::atomic<bool> g_running{false};
 std::atomic<bool> g_stop{false};
+std::atomic<bool> g_dsp_done{false};   // stop(): the dsp thread has released its last chunks (the writer may end)
 std::atomic<uint64_t> g_dropped_ms{0};       // audio dropped at the input queue (ms; the status counts it in chunks)
 std::atomic<uint64_t> g_dropped_chunks{0};   // chunks dropped after encoding (writer queue, failed writes, the reserve)
 
@@ -1685,10 +1686,11 @@ struct Writer {
             bool stop;
             {
                 std::unique_lock<std::mutex> lk(st_mu);
-                st_cv.wait_for(lk, std::chrono::milliseconds(200), [] { return !st_jobs.empty() || g_stop.load(); });
+                st_cv.wait_for(lk, std::chrono::milliseconds(200), [] { return !st_jobs.empty() || g_dsp_done.load(); });
                 q.swap(st_q);
                 jobs.swap(st_jobs);
-                stop = g_stop.load() && !g_running.load();
+                // (only once the dsp thread is done: its last release comes after g_stop)
+                stop = g_dsp_done.load();
             }
             {
                 bool have = !q.empty() || !batch.empty();
@@ -2105,6 +2107,7 @@ Stamp stream_stamp(uint64_t seq, uint32_t samples, std::chrono::steady_clock::ti
 void start() {
     if (g_running.load()) return;
     g_stop = false;
+    g_dsp_done = false;
     {
         std::random_device rd;
         g_run_base = (static_cast<uint64_t>(rd()) << 32) & 0x7FFFFFFF00000000ull;
@@ -2125,6 +2128,10 @@ void stop() {
     g_stop = true;
     in_cv.notify_all();
     if (dsp_thr.joinable()) dsp_thr.join();
+    {
+        std::lock_guard<std::mutex> lk(st_mu);
+        g_dsp_done = true;
+    }
     st_cv.notify_all();
     if (store_thr.joinable()) store_thr.join();
     rd_cv.notify_all();
