@@ -10,7 +10,14 @@
 #include <mutex>
 #include <sstream>
 
+#include <cerrno>
+#include <cstring>
+#include <ctime>
+#include <fcntl.h>
 #include <sys/stat.h>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 #include "../plugins/sdk/kraken_plugin.hpp"   // kp::wire::secret_label_ok / secret_value_ok, SECRETS_MAX
 #include "digital/dig_plugin.hpp"
@@ -38,6 +45,10 @@ constexpr const char* PREFIX = "DIGITAL_SECRET:";
 std::mutex g_mu;                   // the user's store while a playback has the test keys
 bool g_test = false;               // a debug playback's test keys are in use
 Store g_saved;                     // the user's store meanwhile
+// a store that exists but can't be used (unreadable, not a regular file of
+// this user, a symlink, the folder not ours): every write is blocked and the
+// pages are told - never silently replaced. Set at load()
+std::string g_unusable;
 
 std::string pct_decode(std::string_view s, bool* ok) {
     std::string o;
@@ -78,8 +89,11 @@ std::string file_json(const Store& s) {
     return o + "}}\n";
 }
 
-// written owner-only, atomically (a temp file, then fs_replace); false = not saved
+// written owner-only, atomically (a temp file in the same folder, then
+// fs_replace, then the folder's entry made durable - on the uWS loop thread:
+// a rare user action, a few ms); false = not saved
 bool save(const Store& s) {
+    if (!g_unusable.empty()) return false;
     const std::string tmp = std::string(FILE_NAME) + ".tmp";
     std::string data = file_json(s), err;
     const bool ok = tlscert::write_private_file(tmp, data, &err) && fs_replace(tmp, FILE_NAME) == 0;
@@ -87,8 +101,99 @@ bool save(const Store& s) {
     if (!ok) {
         std::cerr << "Decoder secrets: cannot save " << FILE_NAME << (err.empty() ? "" : " (" + err + ")") << std::endl;
         std::remove(tmp.c_str());
+    } else {
+        fs_fsync_dir(DIR_NAME);
     }
     return ok;
+}
+
+// the store folder: created owner-only before any plugin can start (the AI
+// sandbox masks the folder, so it must exist); "" = usable, else why not
+std::string prepare_dir() {
+    struct stat st {};
+    if (lstat(DIR_NAME, &st) != 0) {
+        if (errno != ENOENT) return std::string("the folder ") + DIR_NAME + " can't be checked";
+        if (mkdir(DIR_NAME, 0700) != 0 || lstat(DIR_NAME, &st) != 0)
+            return std::string("the folder ") + DIR_NAME + " can't be created";
+    }
+#ifndef _WIN32
+    if (S_ISLNK(st.st_mode) || !S_ISDIR(st.st_mode) || st.st_uid != geteuid())
+        return std::string(DIR_NAME) + " is not a folder of this user";
+    if ((st.st_mode & 077) != 0 && chmod(DIR_NAME, 0700) != 0)
+        return std::string("the folder ") + DIR_NAME + " can't be made owner-only";
+#else
+    if (!(st.st_mode & S_IFDIR)) return std::string(DIR_NAME) + " is not a folder";
+#endif
+    return "";
+}
+
+// the store file's bytes: 1 = read, 0 = there is none, -1 = it exists but
+// can't be used (*why). Never follows a symlink; made owner-only BEFORE it
+// is read (a copy someone made readable is fixed)
+int read_store(std::string* text, std::string* why) {
+#ifndef _WIN32
+    const int fd = ::open(FILE_NAME, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+    if (fd < 0) {
+        if (errno == ENOENT) return 0;
+        *why = errno == ELOOP ? "it is a symbolic link" : errno == EACCES ? "it is not readable" : "it can't be opened";
+        return -1;
+    }
+    struct stat st {};
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != geteuid()) {
+        ::close(fd);
+        *why = "it is not a regular file of this user";
+        return -1;
+    }
+    if ((st.st_mode & 0777) != 0600 && fchmod(fd, 0600) != 0) {
+        ::close(fd);
+        *why = "it can't be made owner-only";
+        return -1;
+    }
+    char buf[4096];
+    bool bad = false;
+    for (;;) {
+        const ssize_t n = ::read(fd, buf, sizeof buf);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) bad = true;
+        if (n <= 0) break;
+        text->append(buf, static_cast<size_t>(n));
+        if (text->size() > (1u << 20)) break;   // (far beyond 16 x 1 KB per option: the parse refuses it)
+    }
+    std::fill(buf, buf + sizeof buf, '\0');
+    ::close(fd);
+    if (bad) {
+        *why = "it can't be read";
+        return -1;
+    }
+    return 1;
+#else
+    struct stat st {};
+    if (stat(FILE_NAME, &st) != 0) {
+        if (errno == ENOENT) return 0;
+        *why = "it can't be checked";
+        return -1;
+    }
+    if (!(st.st_mode & S_IFREG)) {
+        *why = "it is not a regular file";
+        return -1;
+    }
+    std::FILE* f = std::fopen(FILE_NAME, "rb");
+    if (!f) {
+        *why = "it is not readable";
+        return -1;
+    }
+    char buf[4096];
+    size_t n;
+    while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) text->append(buf, n);
+    const bool bad = std::ferror(f) != 0;
+    std::fclose(f);
+    std::fill(buf, buf + sizeof buf, '\0');
+    if (bad) {
+        *why = "it can't be read";
+        return -1;
+    }
+    return 1;
+#endif
 }
 
 void tell_pages() { WebSocketServer::broadcast_json_message(state_message()); }
@@ -102,16 +207,39 @@ std::string refuse(std::string_view m, const std::string& why) {
 }  // namespace
 
 void load() {
-    std::ifstream f(FILE_NAME, std::ios::binary);
-    if (!f) return;
-    std::stringstream ss;
-    ss << f.rdbuf();
-    std::string text = ss.str();
+    g_unusable.clear();
+    if (std::string why = prepare_dir(); !why.empty()) {
+        g_unusable = why;
+        std::cerr << "Decoder secrets: " << why << " - no private-channel key loaded, none can be changed" << std::endl;
+        return;
+    }
+    std::string text, why;
+    const int got = read_store(&text, &why);
+    if (got == 0) return;
+    if (got < 0) {
+        g_unusable = std::string(FILE_NAME) + ": " + why;
+        std::cerr << "Decoder secrets: " << FILE_NAME << " can't be used (" << why
+                  << ") - not loaded and left as it is; no key can be changed until it is fixed" << std::endl;
+        return;
+    }
     geo::Json j;
     const bool parsed = geo::json_parse(text, &j);
     std::fill(text.begin(), text.end(), '\0');
     if (!parsed || j.type != geo::Json::OBJ) {
-        std::cerr << "Decoder secrets: " << FILE_NAME << " is not readable JSON - ignored (left as it is)" << std::endl;
+        // moved aside (owner-only already: read_store), then a fresh store
+        char stamp[32];
+        const std::time_t now = std::time(nullptr);
+        std::tm tmv{};
+        gmtime_r(&now, &tmv);
+        std::strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", &tmv);
+        const std::string aside = std::string(FILE_NAME) + ".corrupt-" + stamp;
+        if (std::rename(FILE_NAME, aside.c_str()) != 0) {
+            g_unusable = std::string(FILE_NAME) + " is not readable JSON and can't be moved aside";
+            std::cerr << "Decoder secrets: " << g_unusable << " - no key can be changed until it is fixed" << std::endl;
+            return;
+        }
+        std::cerr << "Decoder secrets: " << FILE_NAME << " was not readable JSON - moved aside to " << aside
+                  << " (owner-only); starting with no entries" << std::endl;
         return;
     }
     Store s;
@@ -136,18 +264,15 @@ void load() {
                     list.push_back(std::move(x));
                     n++;
                 } else {
+                    std::fill(x.value.begin(), x.value.end(), '\0');
                     bad++;
                 }
             }
             if (list.empty()) s.erase(k);
         }
-    // (the file stays owner-only: a copy someone made readable is fixed)
-#ifndef _WIN32
-    if (chmod(FILE_NAME, 0600) != 0) std::cerr << "Decoder secrets: cannot make " << FILE_NAME << " owner-only" << std::endl;
-#endif
     dig::secrets::replace(std::move(s));
-    std::cout << "Decoder secrets: " << n << " entr" << (n == 1 ? "y" : "ies") << " loaded" << (bad ? " (" + std::to_string(bad) + " unusable, ignored)" : "")
-              << std::endl;
+    std::cout << "Decoder secrets: " << n << " entr" << (n == 1 ? "y" : "ies") << " loaded"
+              << (bad ? " (" + std::to_string(bad) + " unusable, ignored)" : "") << std::endl;
 }
 
 bool is_command(std::string_view m) { return m.starts_with(PREFIX); }
@@ -164,29 +289,76 @@ bool touches_secret(std::string_view m) {
     return dot != std::string::npos && dig::is_secret_option(k.substr(0, dot), k.substr(dot + 1));
 }
 
+namespace {
+// "<plugin>.<key>" as validated: the charset of an option key AND an
+// installed plugin's secret option or a stored one; else "<malformed>"
+std::string shown_option(std::string_view opt) {
+    const std::string o(opt);
+    if (!dig::valid_option_key(o)) return "<malformed>";
+    const size_t dot = o.find('.');
+    if (dig::is_secret_option(o.substr(0, dot), o.substr(dot + 1)) || dig::secrets::has(o)) return o;
+    return "<malformed>";
+}
+bool vfo_digits(std::string_view v) {
+    return !v.empty() && v.size() <= 3 && std::all_of(v.begin(), v.end(), [](char c) { return c >= '0' && c <= '9'; });
+}
+}  // namespace
+
 std::string log_form(std::string_view m) {
     if (is_command(m)) {
-        // DIGITAL_SECRET:<plugin>.<key>:<op> - never the label or the value
-        const std::string_view rest = m.substr(std::string_view(PREFIX).size());
+        // DIGITAL_SECRET:<plugin>.<key>:<op> - only what was validated, never
+        // a raw piece of the command (a value can sit in any position)
+        const std::string rest(m.substr(std::string_view(PREFIX).size()));
         const size_t c1 = rest.find(':');
-        const size_t c2 = c1 == std::string_view::npos ? c1 : rest.find(':', c1 + 1);
-        std::string o = std::string(PREFIX) + std::string(rest.substr(0, std::min<size_t>(c2, 64)));
-        for (char& c : o)
-            if (static_cast<unsigned char>(c) < 0x20 || static_cast<unsigned char>(c) > 0x7E) c = '?';
+        std::string o = std::string(PREFIX) + shown_option(rest.substr(0, c1));
+        if (c1 != std::string::npos) {
+            const size_t c2 = rest.find(':', c1 + 1);
+            const std::string op = rest.substr(c1 + 1, c2 == std::string::npos ? std::string::npos : c2 - c1 - 1);
+            o += ":" + (op == "set" || op == "del" || op == "keep" ? op : std::string("<malformed>"));
+        }
         return o;
     }
     if (m.starts_with("DIGITAL_OPT:") && touches_secret(m)) {
+        // DIGITAL_OPT:<vfo>:<plugin>.<key>:<value> (touches_secret validated the key)
         const size_t c1 = m.find(':', 12);
-        const size_t c2 = c1 == std::string_view::npos ? c1 : m.find(':', c1 + 1);
-        return std::string(m.substr(0, std::min<size_t>(c2, 80))) + ":<withheld>";
+        if (c1 == std::string_view::npos) return "DIGITAL_OPT:<malformed>";
+        const size_t c2 = m.find(':', c1 + 1);
+        const std::string_view vfo = m.substr(12, c1 - 12);
+        return "DIGITAL_OPT:" + std::string(vfo_digits(vfo) ? vfo : std::string_view("<malformed>")) + ":" +
+               std::string(m.substr(c1 + 1, c2 == std::string_view::npos ? std::string_view::npos : c2 - c1 - 1)) +
+               ":<withheld>";
     }
     return std::string(m.substr(0, 100));
 }
 
-std::string log_form_args(const std::string& key) { return "{\"key\":\"" + json_escape(key.substr(0, 64)) + "\",\"value\":<withheld>}"; }
+std::string ai_log_form(std::string_view m) {
+    if (is_command(m) || touches_secret(m)) return log_form(m);
+    if (!m.starts_with("DIGITAL_OPT:")) return std::string(m.substr(0, 200));
+    // DIGITAL_OPT:<vfo>:<key>:<value>: the value only for a declared, non-secret
+    // option of an installed plugin (a near miss of a secret one - "KEYS",
+    // "x.Keys" - may hold what the user gave the assistant as a key)
+    const size_t c1 = m.find(':', 12);
+    if (c1 == std::string_view::npos) return "DIGITAL_OPT:<malformed>";
+    const size_t c2 = m.find(':', c1 + 1);
+    const std::string_view vfo = m.substr(12, c1 - 12);
+    const std::string key(m.substr(c1 + 1, c2 == std::string_view::npos ? std::string_view::npos : c2 - c1 - 1));
+    const size_t dot = key.find('.');
+    const bool declared = dig::valid_option_key(key) && dig::is_plain_option(key.substr(0, dot), key.substr(dot + 1));
+    const std::string head = "DIGITAL_OPT:" + std::string(vfo_digits(vfo) ? vfo : std::string_view("<malformed>")) + ":" +
+                             (dig::valid_option_key(key) ? key : std::string("<malformed>"));
+    if (!declared) return head + ":<withheld>";
+    return std::string(m.substr(0, 200));
+}
+
+std::string log_form_args(const std::string& key) {
+    const bool ok = dig::valid_option_key(key) || (key.size() <= 32 && std::all_of(key.begin(), key.end(), [](char c) {
+                        return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
+                    }));
+    return "{\"key\":\"" + (ok ? key : std::string("<malformed>")) + "\",\"value\":<withheld>}";
+}
 
 std::string state_message() {
-    const Store s = dig::secrets::copy();
+    const auto s = dig::secrets::labels();   // (no value copied)
     std::string o = "{\"decoder_secrets\":{";
     bool fo = true;
     for (const auto& [k, list] : s) {
@@ -194,8 +366,8 @@ std::string state_message() {
         o += std::string(fo ? "" : ",") + "\"" + json_escape(k) + "\":[";
         fo = false;
         for (size_t i = 0; i < list.size(); i++)
-            o += std::string(i ? "," : "") + "{\"label\":\"" + json_escape(list[i].label) + "\",\"keep\":" +
-                 (list[i].keep ? "true" : "false") + "}";
+            o += std::string(i ? "," : "") + "{\"label\":\"" + json_escape(list[i].first) + "\",\"keep\":" +
+                 (list[i].second ? "true" : "false") + "}";
         o += "]";
     }
     o += "}";
@@ -203,6 +375,7 @@ std::string state_message() {
         std::lock_guard<std::mutex> lk(g_mu);
         if (g_test) o += ",\"decoder_secrets_test\":true";
     }
+    if (!g_unusable.empty()) o += ",\"decoder_secrets_unusable\":\"" + json_escape(g_unusable) + "\"";
     return o + "}";
 }
 
@@ -210,11 +383,15 @@ std::string handle_command(std::string_view m, bool from_page) {
     try {
         if (!from_page) return refuse(m, "private-channel keys are entered on the page only");
         if (playback::active()) return refuse(m, "not while a playback runs");
+        if (!g_unusable.empty()) return refuse(m, "the key store can't be used (" + g_unusable + ") - nothing changed");
         const std::string_view rest = m.substr(std::string_view(PREFIX).size());
         const std::string opt = option_of(rest);
         const size_t dot = opt.find('.');
-        if (!dig::valid_option_key(opt) || !dig::is_secret_option(opt.substr(0, dot), opt.substr(dot + 1)))
-            return refuse(m, "not a secret option of an installed decoder");
+        // set / keep:1 only for an installed plugin's secret option; del / keep:0
+        // for anything stored (a plugin removed, an option renamed)
+        const bool installed = dig::valid_option_key(opt) && dig::is_secret_option(opt.substr(0, dot), opt.substr(dot + 1));
+        const bool stored = dig::valid_option_key(opt) && dig::secrets::has(opt);
+        if (!installed && !stored) return refuse(m, "not a secret option of an installed decoder");
         std::string_view args = rest.substr(std::min(rest.size(), opt.size() + 1));
         const size_t c1 = args.find(':');
         const std::string op(args.substr(0, c1));
@@ -224,11 +401,15 @@ std::string handle_command(std::string_view m, bool from_page) {
         const std::string label = pct_decode(args.substr(0, c2), &ok1);
         std::string arg2 = c2 == std::string_view::npos ? std::string() : pct_decode(args.substr(c2 + 1), &ok2);
         if (!ok1 || !ok2) return refuse(m, "malformed");
-        if (!kp::wire::secret_label_ok(label)) return refuse(m, "the name must be 1-64 characters of text");
+        if (!kp::wire::secret_label_ok(label)) return refuse(m, "the name must be 1-64 bytes of text");
         Store s = dig::secrets::copy();
         auto& list = s[opt];
         auto it = std::find_if(list.begin(), list.end(), [&](const Entry& e) { return e.label == label; });
         std::string what;
+        if (!installed && (op == "set" || (op == "keep" && arg2 == "1"))) {
+            std::fill(arg2.begin(), arg2.end(), '\0');
+            return refuse(m, "its decoder is not installed: the entry can only be removed");
+        }
         if (op == "set") {
             const bool good = kp::wire::secret_value_ok(arg2);
             if (!good) {
@@ -265,7 +446,7 @@ std::string handle_command(std::string_view m, bool from_page) {
         tell_pages();
         if (!saved) {
             WebSocketServer::broadcast_json_message(
-                "{\"decoder_secrets_notice\":\"in use, but not saved: decoder_secrets.json can't be written\"}");
+                "{\"decoder_secrets_notice\":\"in use, but not saved: the key store can't be written\"}");
         }
         return "";
     } catch (const std::exception&) {

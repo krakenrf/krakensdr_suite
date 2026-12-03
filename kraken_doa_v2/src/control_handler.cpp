@@ -3438,7 +3438,7 @@ string ControlHandler::apply_command(string_view message) {
         // while a test transmission plays (told to every page)
         // (an excursion outside the span ends first; a control-channel search refuses the other scanners / a playback)
         if (const char* why = trunk::before_command(message)) {
-            cout << "Rejected control message: '" << string(message.substr(0, 100)) << "' (" << why << ")" << endl;
+            cout << "Rejected control message: '" << decsecret::log_form(message) << "' (" << why << ")" << endl;
             return why;
         }
         if (playback::handle_command(message)) return "";
@@ -3449,7 +3449,7 @@ string ControlHandler::apply_command(string_view message) {
                 if (mhz > 0 && mhz < 100000) f = static_cast<uint64_t>(llround(mhz * 1e6));
             }
             if (const char* why = playback::refuse(message, f)) {
-                cout << "Rejected control message: '" << string(message.substr(0, 100)) << "' (" << why << ")" << endl;
+                cout << "Rejected control message: '" << decsecret::log_form(message) << "' (" << why << ")" << endl;
                 broadcast("{\"playback\":{\"notice\":\"" + json_escape(why) + "\"}}");
                 return why;
             }

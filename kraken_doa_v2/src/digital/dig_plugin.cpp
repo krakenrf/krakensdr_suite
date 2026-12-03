@@ -224,6 +224,14 @@ bool is_secret_option(const std::string& plugin, const std::string& key) {
     return false;
 }
 
+bool is_plain_option(const std::string& plugin, const std::string& key) {
+    PluginInfo pi;
+    if (!PluginRegistry::instance().get(plugin, &pi)) return false;
+    for (const auto& o : pi.options)
+        if (!o.secret && o.key == key) return true;
+    return false;
+}
+
 bool holds_vfo(const PluginInfo& pi, const std::map<std::string, std::string>* opts) {
     if (pi.fixed_freq_hz > 0 || pi.lock_vfo) return true;
     if (pi.lock_opt_key.empty()) return false;

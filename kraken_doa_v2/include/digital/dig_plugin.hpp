@@ -34,6 +34,8 @@ struct PluginOption {
 // The plugin's option key is a secret option (the registry's word; false for
 // an unknown plugin or key)
 bool is_secret_option(const std::string& plugin, const std::string& key);
+// ... a declared option that is not secret
+bool is_plain_option(const std::string& plugin, const std::string& key);
 
 struct PluginInfo {
     std::string id, name, description, version, author;

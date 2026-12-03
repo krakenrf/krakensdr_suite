@@ -1191,7 +1191,7 @@ std::string cmd(const std::string& c) {
         std::cout << "AI assistant: " << decsecret::log_form(c) << " (refused: a secret option)" << std::endl;
         return decsecret::AI_REFUSAL;
     }
-    std::cout << "AI assistant: " << c.substr(0, 200) << std::endl;
+    std::cout << "AI assistant: " << decsecret::ai_log_form(c) << std::endl;
     // ⏻ / ↻ restart, reboot, shut down: the user's buttons only (power.cpp
     // refuses every caller but a page's socket too - this says it to the model)
     if (power::is_command(c))
