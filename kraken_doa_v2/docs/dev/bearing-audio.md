@@ -581,6 +581,15 @@ before F appears either); F does not go back unless the wall clock does.
   2 s hold, then the next commit - every 1 s, `COMMIT_MS`, so `final`
   follows closely) plus the bearing store's pairing wait in the receiver;
   longer while a late stretch is judged.
+  On the real KrakenSDR (hw, x86, 713b9eea, 25 min): median 3.7 s behind;
+  heimdall's calibration check every 5 min closes the "not calibrating"
+  gate - the always-open VFO's run ends there (gaps of 1.26 - 1.32 s, the
+  only restarts) and `final` climbs to 8.7 s behind for ~4 s after each.
+  The tap's squelch is `squelch_open` (as the Recorder's): at a marginal
+  level it opens for a tick that neither `decimator_squelch.open` nor a
+  bearing row of an open squelch reports: hw counted runs of ~0.8 s with no such row (56 of 224
+  runs at 1 dB over adjacent-channel leakage) - accepted: the recording
+  holds what a listener heard (section 1).
 - Rows below `final` do not change either: no row ending at or before a
   published F is committed after it, and the audio stamped before F stays
   as it was (only the user's deletions and the limit take it). The insert
