@@ -355,6 +355,38 @@ reader thread answers `BRG_AUD_Q` and the route.
   stalled link therefore ends nothing; only no packet at all for 3 s
   (`STALL_IDLE_MS`: heimdall gone, recording off) ends every run.
 
+### `final`
+
+The status' `audio.final` and `BRG_AUD_Q`'s `final` is a floor passed down
+the pipeline (a watermark). Invariant: after an answer with `final` = F, no
+packet stamped before F is added to the store (so no chunk ending at or
+before F appears either); F does not go back unless the wall clock does.
+- The dsp thread, after each pass (20 ms), takes the earliest wall time
+  that anything it has not released can still get: its held chunks, each
+  run's chunk being filled, the pre-roll rings, held voice blocks, what
+  waits in its input queue, and what is still to come (the clock's newest
+  position less one packet and the largest decimator delay seen). A position
+  that is not final yet is taken at the anchor it would get now (the newest
+  piece's, with the newest wall offset where that is lower); a loss only
+  moves that later. Less 50 ms (`FINAL_MARGIN_MS`: a packet arriving earlier
+  than every one before it moves the anchor back by its jitter).
+- Voice: a decoder's block is never placed more than 2 s
+  (`VOICE_BACK_MS`) before it came (a decoder that stalled longer puts its
+  backlog later than it was), so while a voice tap is on (and 10 s after)
+  the floor is 2 s before the stream's newest position.
+- The floor goes to the writer under the queue's lock with the chunks
+  released before it: every chunk released later starts at or after it.
+  The writer's `final` is the least of that floor and the chunks waiting for
+  their track or the next commit; it is published after the commit, and the
+  reader loads it BEFORE it reads, so every chunk below it is in what the
+  reader sees.
+- While no packet arrives (a stalled link, heimdall gone) `final` stops:
+  the stalled stretch's backlog can still come and is stamped at its true
+  time. Otherwise it is about 3 s behind (a chunk fills 1 s, then the
+  2 s hold, then the next commit - every 1 s, `COMMIT_MS`, so `final`
+  follows closely) plus the bearing store's pairing wait in the receiver;
+  longer while a late stretch is judged.
+
 ### T4 in a stall
 
 The bearing rows are stamped when MUSIC publishes them (the `secs` rows at
@@ -401,7 +433,7 @@ track, 400 per transaction and at most 25 transactions per pass (the writer
 goes on between passes), until 95 % of the limit, never a chunk ending within
 60 s of the newest audio. Freed pages go back to the file system by
 incremental vacuum. The store is WAL with `synchronous=FULL` and commits
-every 2 s or 200 chunks: a power cut loses at most that.
+every 1 s or 200 chunks: a power cut loses at most that.
 
 ### CPU
 

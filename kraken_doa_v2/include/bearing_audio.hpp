@@ -90,10 +90,13 @@ struct Stamp {
 Stamp stream_stamp(uint64_t seq, uint32_t samples, std::chrono::steady_clock::time_point arrival, bool reanchor);
 // its block: the samples its live audio gets (n may be 0: a beamformer's empty
 // block keeps the sequence), at rate_hz, on rf_hz; seq = the IQ packet's
-// number, epoch / pos = its Stamp, pos less the decimator's delay (the
-// position of the signal in the block's first sample)
+// number, epoch / pos = its Stamp; delay_ms = the decimator's delay (pos less
+// it is the position of the signal in the block's first sample)
 void feed_iq(int vfo, const std::complex<float>* x, size_t n, float rate_hz, double rf_hz, DemodulatorMode mode,
-             bool squelch_on, bool squelch_open, bool digital_voice, uint64_t seq, uint64_t epoch, double pos);
+             bool squelch_on, bool squelch_open, bool digital_voice, uint64_t seq, uint64_t epoch, double pos,
+             double delay_ms = 0);
+// the store is complete up to this wall ms (the status' and BRG_AUD_Q's `final`)
+int64_t final_ms();
 // a digital decoder's voice (8 kHz), on the decoder's thread
 void feed_voice(int vfo, const float* x8k, size_t n);
 
