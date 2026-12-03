@@ -252,7 +252,7 @@ your group's): option **Private channels** (`keys`, a secret option - SDK.md
   a region code the plugin doesn't know) - never reinterpreted.
 
 The receiver keeps the entries in its key store (kraken_doa: the page's
-control, `decoder_secrets.json`, receiver-wide, owner-only; a stored key is
+control, `secrets/decoder_secrets.json`, receiver-wide, owner-only; a stored key is
 never shown again, saved with a VFO, put into a recording or given to the AI
 assistant). The plugin never prints a key: a bad entry is named by its label
 in the fact "Private channels" ("Ops: NOT USED - the key is 3 bytes ...").
