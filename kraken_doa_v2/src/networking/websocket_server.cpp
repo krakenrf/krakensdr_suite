@@ -16,6 +16,7 @@
 #include "wb_board.hpp"
 #include "rdf_mapper.hpp"
 #include "bearing_history.hpp"
+#include "bearing_audio.hpp"
 #include "array_cal.hpp"
 #include "voice2text.hpp"
 #include "scanner_manager.hpp"
@@ -224,6 +225,22 @@ void bh_page_command(ClientWS* ws, string_view message) {
             auto it = g_bh_pages.find(ws);
             if (it == g_bh_pages.end() || it->second.serial != serial) return;   // gone meanwhile
             ws->send(msg, binary ? uWS::BINARY : uWS::TEXT, binary);
+        });
+    }, serial);
+}
+
+// Bearing audio (bearing_audio.hpp): BRG_AUD_Q, answered to the asking page
+// only (one question per page queued - a newer one replaces a waiting one)
+void bh_audio_question(ClientWS* ws, string_view message) {
+    BhPage& p = g_bh_pages.try_emplace(ws).first->second;
+    if (!p.serial) p.serial = ++g_bh_serial;
+    const uint64_t serial = p.serial;
+    baud::query(string(message), [ws, serial](string msg) {
+        if (!loop) return;
+        loop->defer([ws, serial, msg = std::move(msg)]() {
+            auto it = g_bh_pages.find(ws);
+            if (it == g_bh_pages.end() || it->second.serial != serial) return;   // gone meanwhile
+            ws->send(msg, uWS::TEXT);
         });
     }, serial);
 }
@@ -1255,6 +1272,57 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
             }), &err, aborted);
             if (!ok) res->writeStatus("503 Service Unavailable")->end(err);
         })
+        .get("/bearing_audio", [](auto* res, auto* req) {
+            if (!request_allowed(req)) { refuse_request(res, req); return; }
+            // The audio recorded with the bearing history (bearing_audio.hpp):
+            // ?track=<id>&t0=<epoch ms>&t1=<epoch ms> -> the KBA1 chunks (at most
+            // 60 s; X: next_ms), &fmt=ogg -> one Ogg Opus file (<= 6 h). The
+            // export route's protections: the token, the X-Kraken-Export header
+            if (auth_required() && !token_matches(req->getHeader("x-kraken-token"))) {
+                res->writeStatus("401 Unauthorized")->end("Access token required");
+                return;
+            }
+            if (req->getHeader("x-kraken-export") != "1") {
+                res->writeStatus("403 Forbidden")->end("X-Kraken-Export: 1 required");
+                return;
+            }
+            baud::Fetch f;
+            std::string err;
+            if (!baud::parse_fetch(std::string(req->getQuery("track")), std::string(req->getQuery("t0")), std::string(req->getQuery("t1")),
+                                   std::string(req->getQuery("fmt")), &f, &err)) {
+                res->writeStatus("400 Bad Request")->end(err);
+                return;
+            }
+            auto aborted = std::make_shared<bool>(false);
+            res->onAborted([aborted]() { *aborted = true; });
+            const bool ok = baud::fetch(f, [res, aborted](int code, std::string body, std::string filename) {
+                if (!loop) return;
+                loop->defer([res, aborted, code, body = std::move(body), filename = std::move(filename)]() mutable {
+                    if (*aborted) return;
+                    if (code != 200) {
+                        const char* st = code == 413 ? "413 Payload Too Large" : code == 503 ? "503 Service Unavailable" : "500 Internal Server Error";
+                        res->writeStatus(st)->writeHeader("Content-Type", "text/plain; charset=utf-8")->end(body);
+                        return;
+                    }
+                    if (filename.empty()) {
+                        res->writeHeader("Content-Type", "application/octet-stream");
+                        res->writeHeader("Cache-Control", "no-store");
+                        res->end(body);
+                        return;
+                    }
+                    auto d = std::make_shared<rec::Download>();
+                    d->filename = filename;
+                    d->content_type = "audio/ogg";
+                    d->total = body.size();
+                    rec::Part p;
+                    p.len = body.size();
+                    p.mem = std::move(body);
+                    d->parts.push_back(std::move(p));
+                    stream_parts(res, d);
+                });
+            });
+            if (!ok) res->writeStatus("503 Service Unavailable")->end("busy: too many audio requests waiting");
+        })
         .get("/bearing_archive/*", [](auto* res, auto* req) {
             if (!request_allowed(req)) { refuse_request(res, req); return; }
             // An archive of the DoA recording (bearing_archive/<name>.bha: the store's
@@ -1488,6 +1556,11 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
             if (message.starts_with("BRG_HIST_Q:") || message.starts_with("BRG_HIST_AT:") ||
                 message.starts_with("BRG_HIST_LIVE:")) {
                 bh_page_command(ws, message);
+                return;
+            }
+            // ... and where its audio is (BRG_AUD_Q:<req>:<track>:<t0 ms>:<t1 ms>)
+            if (message.starts_with("BRG_AUD_Q:")) {
+                bh_audio_question(ws, message);
                 return;
             }
 

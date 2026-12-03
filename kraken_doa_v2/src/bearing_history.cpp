@@ -4,6 +4,7 @@
 // docs/dev/bearing-history.md).
 #include "bearing_history.hpp"
 #include "bearing_archive.hpp"
+#include "bearing_audio.hpp"
 #include "bearing_rotate.hpp"
 
 #include "channel_manager.hpp"
@@ -180,6 +181,14 @@ struct Shared {
     int64_t grace_until_ms = 0;            // (unused since round 5)
     std::string arch_notice;               // said once a run: an older copy of the recording was found (new 2)
     bool lost = false;                     // something recorded was ever deleted (trimmed is a claim then)
+    // the bearing audio's pairing (audio_track): per VFO the stretches of wall time
+    // watch() watched it, with the track and the frequency then (newest last)
+    struct Watched {
+        int64_t track = 0;
+        double freq = 0;
+        int64_t from = 0, to = 0;          // wall ms of the first / last watch of the stretch
+    };
+    std::map<int, std::deque<Watched>> watched;
     struct Last {
         uint64_t id = 0;
         std::string cmd, msg;
@@ -317,6 +326,27 @@ void post(std::function<void()> j) {
 }
 
 void mark_changed() { SH().ver++; }   // caller holds SH().mu
+
+// --- the bearing audio's pairing (audio_track; bearing_audio.hpp) ---------------
+// watch() runs every ~200 ms: watches closer than AUD_JOIN_MS on the same track
+// are one stretch. A chunk of audio (<= 1 s) belongs to a stretch when it starts
+// from AUD_BEFORE_MS before its first watch (the pre-roll, a chunk that began
+// just before) to AUD_AFTER_MS after its last one (the watch cadence)
+constexpr int64_t AUD_JOIN_MS = 1500, AUD_BEFORE_MS = 1000, AUD_AFTER_MS = 300;
+constexpr int64_t AUD_WAIT_MS = 5000;      // a moment the worker has not watched yet: "not known" this long
+constexpr size_t AUD_KEEP = 64;            // stretches kept per VFO (and none older than AUD_KEEP_MS)
+constexpr int64_t AUD_KEEP_MS = 600000;
+void note_watched(int vfo, int64_t track, double freq, int64_t t) {   // caller holds SH().mu
+    auto& d = SH().watched[vfo];
+    if (!d.empty() && d.back().track == track && std::fabs(d.back().freq - freq) <= RETUNE_HZ && t >= d.back().to &&
+        t - d.back().to <= AUD_JOIN_MS) {
+        d.back().to = t;
+        d.back().freq = freq;
+    } else {
+        d.push_back({track, freq, t, t});
+    }
+    while (d.size() > AUD_KEEP || (d.size() > 1 && d.front().to < t - AUD_KEEP_MS)) d.pop_front();
+}
 
 // ============================================================================
 // The database (the worker thread only)
@@ -1167,6 +1197,7 @@ struct Worker {
             {
                 std::lock_guard<std::mutex> lk(SH().mu);
                 SH().vfo_seen_ms[id] = ts;
+                if (tr) note_watched(id, tr, freq, t);   // (the bearing audio's pairing: audio_track)
             }
             if (!tr) continue;
             Sec& x = secs[{tr, s}];
@@ -3934,6 +3965,27 @@ std::string store_error() {
     return !SH().err.empty() ? SH().err : SH().write_err;
 }
 
+std::string store_id() {
+    if (!g_db_ready.load()) return "";
+    std::lock_guard<std::mutex> lk(SH().mu);
+    return SH().store;
+}
+
+int64_t audio_track(int vfo, double freq_hz, int64_t t_ms, int64_t now) {
+    std::lock_guard<std::mutex> lk(SH().mu);
+    auto it = SH().watched.find(vfo);
+    int64_t last_to = INT64_MIN;
+    if (it != SH().watched.end()) {
+        // the newest stretch first (a clock stepped back: the newer one wins)
+        for (auto w = it->second.rbegin(); w != it->second.rend(); ++w) {
+            last_to = std::max(last_to, w->to);
+            if (std::fabs(w->freq - freq_hz) <= RETUNE_HZ && t_ms >= w->from - AUD_BEFORE_MS && t_ms <= w->to + AUD_AFTER_MS) return w->track;
+        }
+    }
+    // after the last watch of the VFO, and recent: the worker may still watch it
+    return t_ms > last_to + AUD_AFTER_MS && now - t_ms < AUD_WAIT_MS ? -1 : 0;
+}
+
 SessionInfo session_info() {
     std::lock_guard<std::mutex> lk(e_mu);
     SessionInfo i;
@@ -4590,6 +4642,7 @@ void delete_history(int vfo) {
             }
             w->db.exec("COMMIT");
             w->stats();
+            baud::delete_tracks(trs);   // their audio too (bearing_audio.hpp; queued to its writer)
         }))
             return;   // (stopping)
         const std::vector<int64_t> trs = *trsp;
@@ -4618,6 +4671,7 @@ void delete_history(int vfo) {
 }
 
 bool status_changed() {
+    if (baud::status_changed()) return true;   // (the audio member: on / off, a deletion)
     std::lock_guard<std::mutex> lk(SH().mu);
     return SH().ver != SH().sent_ver || now_ms() - SH().sent_ms > 5000;
 }
@@ -4725,7 +4779,8 @@ std::string status_message() {
           << "}";
         first = false;
     }
-    o << "]}}";
+    // the bearing audio (bearing_audio.hpp): its presence tells a page the receiver has it
+    o << "],\"audio\":" << baud::status_json() << "}}";
     return o.str();
 }
 

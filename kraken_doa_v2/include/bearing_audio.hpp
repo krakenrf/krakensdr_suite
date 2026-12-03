@@ -1,0 +1,100 @@
+#pragma once
+
+// Bearing audio: the received audio recorded with the bearing history
+// (bearing_history.hpp), per VFO, stamped with the receiver's wall clock, so a
+// replay in the Bearings window plays the voice that belongs to the bearings
+// shown (docs/dev/bearing-audio.md - sections 1 - 6 are the contract with the
+// page, section 7 this receiver's design).
+//
+// Feeds (never blocking: bounded queues, what does not fit is dropped and
+// counted):
+// - data_receiver's decimation thread hands each recorded VFO's block (the
+//   stream its live audio / the Recorder get) to feed_iq(), with the arrival
+//   time of its IQ packet; the "dsp" thread keeps a 300 ms IQ ring while the
+//   squelch is closed, demodulates (its own FMDemodulatorRobust, the live
+//   audio's) while it is open + 500 ms, and encodes Opus in 20 ms packets.
+// - a digital decoder's decoded voice (8 kHz, dig::set_brg_voice_handler) for
+//   a VFO on demod "Digital".
+// Store (bearing_audio.sqlite in the working directory, gitignored): chunks
+// of <= 50 packets keyed by the bearing store's track id (bhist::audio_track:
+// the track the bearing rows of that VFO and moment were stored under) and
+// t_ms. Size limit BRG_AUD_MB; the newest 60 s are never trimmed.
+//
+// Commands (control_handler.cpp): BRG_AUD:0|1, BRG_AUD_MB:<MB> (both
+// persisted), BRG_AUD_DELETE. Per page (websocket_server.cpp): BRG_AUD_Q.
+// Route: GET /bearing_audio?track=&t0=&t1=[&fmt=ogg] (websocket_server.cpp).
+
+#include "signal_processing/fm_demodulator.hpp"
+
+#include <complex>
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <vector>
+
+namespace baud {
+
+constexpr double DEFAULT_MB = 500, MIN_MB = 20, MAX_MB = 100000;
+constexpr int64_t PREROLL_MS = 300;        // audio kept from before the squelch opened
+constexpr int64_t HANG_MS = 500;           // ... and after it closed
+constexpr int FRAME_MS = 20;               // one Opus packet
+constexpr int CHUNK_PACKETS = 50;          // a stored chunk holds at most this many (1 s)
+constexpr int64_t PROTECT_MS = 60000;      // the newest audio the size limit never deletes
+constexpr int64_t RESPONSE_MS = 60000;     // audio in one /bearing_audio answer at most
+constexpr int64_t OGG_MAX_MS = 6LL * 3600 * 1000;   // a fmt=ogg file at most (413 beyond)
+constexpr int MAX_RUNS = 2000;             // BRG_AUD_Q entries at most
+constexpr int64_t DRIFT_MS = 250;          // a run whose sample count left the wall clock this far ends
+constexpr uint16_t FLAG_RUN_START = 1;
+
+// startup (main.cpp): the persisted settings first (set_enabled, set_max_mb),
+// then start(); stop() at shutdown writes what is queued and closes the store
+void start();
+void stop();
+void set_enabled(bool on);
+bool enabled();
+bool set_max_mb(double mb);                // false: outside MIN_MB .. MAX_MB (nothing changed)
+double max_mb();
+// BRG_AUD_DELETE: every chunk (false: not now - a playback runs)
+bool delete_all();
+// BRG_HIST_DELETE: the audio of these bearing tracks (queued to the writer)
+void delete_tracks(const std::vector<int64_t>& tracks);
+
+// the brg_hist status' "audio" member ({"on":..,"mb":..,...}); status_changed:
+// something a page should see at once (on / off, the limit, a deletion, the
+// VFOs being recorded) since the last status_json()
+std::string status_json();
+bool status_changed();
+
+// --- the taps -----------------------------------------------------------------
+// the decimation thread, per VFO and block: does this VFO's audio go into the
+// recording now? (cheap: atomics) - the same gates as the bearing history's
+bool wants(int vfo, bool music_on);
+// its block: the samples its live audio gets (n may be 0: a beamformer's empty
+// block keeps the sequence), at rate_hz, on rf_hz; seq = the IQ packet's number
+// (a jump = lost samples), arrival_ms = the wall clock when the packet arrived
+// minus the decimator's delay (the time of the block's first sample)
+void feed_iq(int vfo, const std::complex<float>* x, size_t n, float rate_hz, double rf_hz, DemodulatorMode mode,
+             bool squelch_on, bool squelch_open, bool digital_voice, uint64_t seq, int64_t arrival_ms);
+// a digital decoder's voice (8 kHz), on the decoder's thread
+void feed_voice(int vfo, const float* x8k, size_t n);
+
+// --- the questions --------------------------------------------------------------
+// BRG_AUD_Q:<req>:<track>:<t0_ms>:<t1_ms> -> reply({"brg_aud":{...}}) later, on
+// the reader thread; false = malformed (no answer). One question per page is
+// queued: a newer one replaces a waiting older one (that one gets no answer)
+bool query(const std::string& cmd, std::function<void(std::string)> reply, uint64_t page);
+
+// GET /bearing_audio: parse the query parameters (false: 400 + *err)
+struct Fetch {
+    int64_t track = 0, t0 = 0, t1 = 0;
+    bool ogg = false;
+};
+bool parse_fetch(const std::string& track, const std::string& t0, const std::string& t1, const std::string& fmt, Fetch* f,
+                 std::string* err);
+// the answer, built on the reader thread: done(code, body, filename) - 200 + the
+// KBA1 blob (filename "") or the Ogg Opus file (its attachment name), else the
+// code and a message. false: not now (too many waiting - 503)
+using FetchDone = std::function<void(int code, std::string body, std::string filename)>;
+bool fetch(const Fetch& f, FetchDone done);
+
+}  // namespace baud

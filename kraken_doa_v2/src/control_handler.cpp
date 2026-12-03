@@ -29,6 +29,7 @@
 #include "array_cal.hpp"
 #include "voice2text.hpp"
 #include "bearing_history.hpp"
+#include "bearing_audio.hpp"
 #include "networking/data_receiver.hpp"
 #include "networking/web_mapper.hpp"
 #include "networking/websocket_server.hpp"
@@ -343,6 +344,8 @@ static bool is_query_command(string_view msg) {
            // BRG_HIST_SEL: (a command of the first bearing-history pages) is ignored
            msg.starts_with("BRG_HIST_SEL:") || msg.starts_with("BRG_HIST_DELETE:") ||
            msg.starts_with("BRG_HIST_EXPORT") ||
+           // bearing audio: the deletion answers with the status (not persisted, not echoed)
+           msg == "BRG_AUD_DELETE" || msg.starts_with("BRG_AUD_Q:") ||
            // the archives' list / deletion / export: {"brg_arch":..} and the status' arch.last
            msg == "BRG_ARCH_LIST" || msg.starts_with("BRG_ARCH_DELETE:") || msg.starts_with("BRG_ARCH_EXPORT:") ||
            msg.starts_with("SF_") ||           // 📻 saved frequencies + map markers: {"savedfreq":...} broadcasts
@@ -2588,6 +2591,27 @@ void ControlHandler::handle_message_impl(string_view message) {
     }
     else if (message == "GET_BRG_HIST") {
         broadcast(bhist::status_message());
+    }
+    // Bearing audio (bearing_audio.hpp): recording the VFOs' audio with the
+    // bearing history (persisted, off by default), its size limit (persisted),
+    // deleting it all (answered by the {"brg_hist":..} status' audio member)
+    else if (message.starts_with("BRG_AUD:")) {
+        const bool on = parse_int(message, 8) != 0;
+        baud::set_enabled(on);
+        g_applied_cmd = string("BRG_AUD:") + (on ? "1" : "0");
+    }
+    else if (message.starts_with("BRG_AUD_MB:")) {
+        const double mb = std::stod(string(message.substr(11)));
+        if (!is_finite_value(mb)) throw CommandRejected("size limit must be a number of MB");
+        const double v = std::round(std::clamp(mb, baud::MIN_MB, baud::MAX_MB));
+        baud::set_max_mb(v);
+        set_applied("BRG_AUD_MB:", v, 0);
+    }
+    else if (message == "BRG_AUD_DELETE") {
+        if (!baud::delete_all()) throw CommandRejected("not while a playback runs");
+    }
+    else if (message.starts_with("BRG_AUD_Q:")) {
+        // (a page's own question, answered on its socket - websocket_server.cpp; from elsewhere: nothing)
     }
     else if (message == "GET_DECODER_LOG") {
         broadcast(declog::status_message());   // a page opening (Setup Settings → Decoder Logging)

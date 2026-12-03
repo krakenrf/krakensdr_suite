@@ -34,6 +34,7 @@
 #include "decoder_log.hpp"
 #include "rdf_mapper.hpp"
 #include "bearing_history.hpp"
+#include "bearing_audio.hpp"
 #include "vfo_level.hpp"
 #include "array_cal.hpp"
 #include "recorder.hpp"
@@ -392,6 +393,15 @@ int main(int argc, char* argv[]) {
             if (end == c.c_str() + 14 || *end != 0 || !bhist::set_arch_days(static_cast<int>(v), false)) bhist::set_arch_days(0, false);
         } else if (c.rfind("BRG_HIST:", 0) == 0) {
             bhist::set_enabled(std::atoi(c.c_str() + 9) != 0);
+        } else if (c.rfind("BRG_AUD_MB:", 0) == 0) {
+            // (the bearing audio's on / off and limit: known before its first chunk and its first trim;
+            // a value outside the range clamped as the command would)
+            char* end = nullptr;
+            const double v = std::strtod(c.c_str() + 11, &end);
+            if (end == c.c_str() + 11 || *end != 0 || !is_finite_value(v)) baud::set_max_mb(baud::DEFAULT_MB);
+            else baud::set_max_mb(std::clamp(v, baud::MIN_MB, baud::MAX_MB));
+        } else if (c.rfind("BRG_AUD:", 0) == 0) {
+            baud::set_enabled(std::atoi(c.c_str() + 8) != 0);
         } else if (c.rfind("LOG_INTERVAL:", 0) == 0) {
             // missing, damaged (the settings file writes a non-number as 0) or
             // non-positive: the 1 s default, not every frame
@@ -401,6 +411,8 @@ int main(int argc, char* argv[]) {
         }
     }
     bhist::start();
+    // its audio (bearing_audio.hpp): the store opens once the bearing store's id is known
+    baud::start();
 
     // ✈ Array calibration from ADS-B aircraft (array_cal.json + the fit worker)
     array_cal::start();
@@ -551,6 +563,7 @@ int main(int argc, char* argv[]) {
     nfloor::save_now();
     v2t::stop();       // before the decoder log's last write
     declog::stop();
+    baud::stop();      // its last chunks written (before the bearing history: its tracks pair them)
     bhist::stop();     // its last rows written (frame() ignores what rdfmap still sends)
     rdfmap::stop();
     vlvl::stop();
