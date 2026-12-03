@@ -90,7 +90,9 @@ orchestrating session). The implementers add their own sections after it
   audio that arrived before that loss - at most the buffered span - can be
   stamped late by the loss; (2) a backlog that stands still at the nominal
   rate is taken for a loss until it drains, and the audio stored meanwhile
-  is late by that backlog.
+  is late by that backlog (never early); a backlog that builds up over
+  seconds looks like a throttled sender's drops, so its start can make
+  several run starts (4 - 6 a stretch were measured, against T3b's 3).
 - A run shorter than 200 ms is not stored (only stream faults make such
   islands - the shortest transmission is longer with its pre-roll and hang)
   and is counted in `dropped`.
