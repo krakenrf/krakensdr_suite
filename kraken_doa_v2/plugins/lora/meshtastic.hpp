@@ -26,6 +26,7 @@
 #include <cstdint>
 #include <cstring>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace mesh {
@@ -145,24 +146,34 @@ struct PbReader {
         wire = static_cast<int>(t & 7);
         return true;
     }
+    // every length is checked as len > n - i (i <= n always) BEFORE a pointer
+    // is formed: i + len wrapped for a len near 2^64 (a pointer overflow, then
+    // vector::assign threw - from the air, through the default key)
     bool bytes(std::vector<uint8_t>& out) {
         uint64_t len;
-        if (!varint(len) || i + len > n) return false;
+        if (!varint(len) || len > n - i) return false;
         out.assign(p + i, p + i + len);
-        i += len;
+        i += static_cast<size_t>(len);
+        return true;
+    }
+    bool skip_bytes() {
+        uint64_t len;
+        if (!varint(len) || len > n - i) return false;
+        i += static_cast<size_t>(len);
         return true;
     }
     bool fixed32(uint32_t& v) {
-        if (i + 4 > n) return false;
+        v = 0;
+        if (n - i < 4) return false;
         v = static_cast<uint32_t>(p[i] | (p[i + 1] << 8) | (p[i + 2] << 16) | (uint32_t(p[i + 3]) << 24));
         i += 4;
         return true;
     }
     bool skip(int wire) {
         if (wire == 0) { uint64_t v; return varint(v); }
-        if (wire == 2) { std::vector<uint8_t> b; return bytes(b); }
-        if (wire == 5) { if (i + 4 > n) return false; i += 4; return true; }
-        if (wire == 1) { if (i + 8 > n) return false; i += 8; return true; }
+        if (wire == 2) return skip_bytes();
+        if (wire == 5) { if (n - i < 4) return false; i += 4; return true; }
+        if (wire == 1) { if (n - i < 8) return false; i += 8; return true; }
         return false;
     }
 };
@@ -200,9 +211,11 @@ inline void parse_position(const uint8_t* d, size_t n, Decoded& out) {
     PbReader r(d, n);
     int f, w;
     while (!r.eof() && r.field(f, w)) {
-        if (f == 1 && w == 5) { uint32_t v = 0; r.fixed32(v); out.lat = static_cast<int32_t>(v) / 1e7; out.has_pos = true; }
-        else if (f == 2 && w == 5) { uint32_t v = 0; r.fixed32(v); out.lon = static_cast<int32_t>(v) / 1e7; out.has_pos = true; }
-        else if (f == 3 && w == 0) { uint64_t v; r.varint(v); out.alt_m = static_cast<int32_t>(v); }
+        uint32_t u = 0;
+        uint64_t v = 0;
+        if (f == 1 && w == 5) { if (!r.fixed32(u)) break; out.lat = static_cast<int32_t>(u) / 1e7; out.has_pos = true; }
+        else if (f == 2 && w == 5) { if (!r.fixed32(u)) break; out.lon = static_cast<int32_t>(u) / 1e7; out.has_pos = true; }
+        else if (f == 3 && w == 0) { if (!r.varint(v)) break; out.alt_m = static_cast<int32_t>(static_cast<uint32_t>(v)); }
         else if (!r.skip(w)) break;
     }
 }
@@ -211,9 +224,11 @@ inline void parse_nodeinfo(const uint8_t* d, size_t n, Decoded& out) {
     PbReader r(d, n);
     int f, w;
     while (!r.eof() && r.field(f, w)) {
-        if (f == 2 && w == 2) { std::vector<uint8_t> b; r.bytes(b); out.longname.assign(b.begin(), b.end()); }
-        else if (f == 3 && w == 2) { std::vector<uint8_t> b; r.bytes(b); out.shortname.assign(b.begin(), b.end()); }
-        else if (f == 6 && w == 0) { uint64_t v; r.varint(v); out.hwmodel = static_cast<int>(v); }
+        std::vector<uint8_t> b;
+        uint64_t v = 0;
+        if (f == 2 && w == 2) { if (!r.bytes(b)) break; out.longname.assign(b.begin(), b.end()); }
+        else if (f == 3 && w == 2) { if (!r.bytes(b)) break; out.shortname.assign(b.begin(), b.end()); }
+        else if (f == 6 && w == 0) { if (!r.varint(v)) break; out.hwmodel = static_cast<int>(static_cast<uint32_t>(v)); }
         else if (!r.skip(w)) break;
     }
 }
@@ -365,14 +380,29 @@ inline const char* cipher_name(const std::vector<uint8_t>& psk, const std::vecto
     return key.size() == 32 ? "AES-256" : "AES-128";
 }
 
+// Key bytes are wiped wherever a copy of them is a line of code away: the
+// buffers below are reserved at their final size first, so that push_back
+// never reallocates (a reallocation would free a copy unwiped).
+inline void wipe(std::vector<uint8_t>& v) {
+    volatile uint8_t* p = v.data();
+    for (size_t i = 0; i < v.size(); i++) p[i] = 0;
+    v.clear();
+}
+inline void wipe(std::string& s) {
+    volatile char* p = s.data();
+    for (size_t i = 0; i < s.size(); i++) p[i] = 0;
+    s.clear();
+}
+
 // base64, standard or URL alphabet, '=' padding optional (then to a multiple
 // of 4); canonical only (the unused low bits zero); whitespace refused
-inline bool b64_decode(const std::string& s, std::vector<uint8_t>& out) {
-    out.clear();
+inline bool b64_decode(std::string_view s, std::vector<uint8_t>& out) {
+    wipe(out);
     size_t n = s.size();
     while (n > 0 && s[n - 1] == '=') n--;
     const size_t pad = s.size() - n;
     if (pad > 2 || n % 4 == 1 || (pad && s.size() % 4)) return false;
+    out.reserve(n * 6 / 8);
     uint32_t acc = 0;
     int bits = 0;
     for (size_t i = 0; i < n; i++) {
@@ -383,7 +413,7 @@ inline bool b64_decode(const std::string& s, std::vector<uint8_t>& out) {
         else if (c >= '0' && c <= '9') v = c - '0' + 52;
         else if (c == '+' || c == '-') v = 62;
         else if (c == '/' || c == '_') v = 63;
-        else { out.clear(); return false; }
+        else { wipe(out); return false; }
         acc = (acc << 6) | static_cast<uint32_t>(v);
         bits += 6;
         if (bits >= 8) {
@@ -392,28 +422,23 @@ inline bool b64_decode(const std::string& s, std::vector<uint8_t>& out) {
         }
         acc &= (1u << bits) - 1;
     }
-    if (acc != 0) { out.clear(); return false; }
+    if (acc != 0) { wipe(out); return false; }
     return true;
 }
 
-inline bool hex_decode(const std::string& s, std::vector<uint8_t>& out) {
-    out.clear();
+inline bool hex_decode(std::string_view s, std::vector<uint8_t>& out) {
+    wipe(out);
     if (s.empty() || s.size() % 2) return false;
+    out.reserve(s.size() / 2);
     auto hv = [](char c) {
         return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
     };
     for (size_t i = 0; i < s.size(); i += 2) {
         const int a = hv(s[i]), b = hv(s[i + 1]);
-        if (a < 0 || b < 0) { out.clear(); return false; }
+        if (a < 0 || b < 0) { wipe(out); return false; }
         out.push_back(static_cast<uint8_t>(a * 16 + b));
     }
     return true;
-}
-
-inline void wipe(std::vector<uint8_t>& v) {
-    volatile uint8_t* p = v.data();
-    for (size_t i = 0; i < v.size(); i++) p[i] = 0;
-    v.clear();
 }
 
 // One channel a user entry yields
@@ -426,6 +451,8 @@ struct UserChannel {
     int preset = -1;             // a URL's LoRa config: ModemPreset (-1 = the plugin's preset option, -2 = custom modem)
     int region = 0;              // a URL's LoRa config: RegionCode (0 = unset)
     int slot = 0;                // a URL's LoRa config: channel_num (1-based; 0 = from the name's hash)
+    bool pub = false;            // a URL channel with the PUBLIC default key: not tried as yours, never private
+    uint64_t failed = 0;         // packets of its hash that no key decoded: its key failed the content check
     void clear_keys() { wipe(psk); wipe(key); }
 };
 
@@ -439,10 +466,11 @@ inline bool parse_psk_value(const std::string& v, std::vector<uint8_t>& psk, std
         return !s.empty();
     };
     bool ok;
-    if (v.size() > 2 && v[0] == '0' && (v[1] == 'x' || v[1] == 'X')) ok = hex_decode(v.substr(2), psk);
-    else if (v.rfind("base64:", 0) == 0) ok = b64_decode(v.substr(7), psk);
-    else if ((v.size() == 32 || v.size() == 64) && is_hex(v)) ok = hex_decode(v, psk);
-    else ok = b64_decode(v, psk);
+    const std::string_view sv(v);   // views, not substr copies of the key
+    if (v.size() > 2 && v[0] == '0' && (v[1] == 'x' || v[1] == 'X')) ok = hex_decode(sv.substr(2), psk);
+    else if (v.rfind("base64:", 0) == 0) ok = b64_decode(sv.substr(7), psk);
+    else if ((v.size() == 32 || v.size() == 64) && is_hex(v)) ok = hex_decode(sv, psk);
+    else ok = b64_decode(sv, psk);
     if (!ok) {
         err = "not a key in base64 or hex (0x...), nor a Meshtastic channel URL";
         wipe(psk);
@@ -500,13 +528,27 @@ inline std::string lower(std::string s) {
 }
 inline bool is_channel_url(const std::string& v) { return lower(v).find("meshtastic.org/e/") != std::string::npos; }
 
+// The published default key itself (PSK 0x01; any name): its traffic is
+// public and decoded by the default path already - never a private channel
+inline bool is_default_key(const std::vector<uint8_t>& key) {
+    return key.size() == 16 && std::memcmp(key.data(), DEFAULT_KEY, 16) == 0;
+}
+
+inline const char* preset_key_of(int modem_preset);
+inline const char* region_key_of(int code);
+
 // A Meshtastic channel URL: https://meshtastic.org/e/#<base64url ChannelSet>
-// (also /e/?add=true#..., http, www., no scheme). ChannelSet (apponly.proto):
-// 1 = repeated ChannelSettings (2 = psk, 3 = name), 2 = LoRaConfig
-// (config.proto: 1 use_preset, 2 modem_preset, 7 region, 11 channel_num). The
-// first channel is the PRIMARY (its name picks the frequency slot); a
-// secondary without a key uses the primary's (as the firmware). Every channel
-// must be usable or the whole entry is refused (err) - never half-used.
+// (also /e/?add=true#..., #...?add=true, http, www., no scheme). ChannelSet
+// (apponly.proto): 1 = repeated ChannelSettings (2 = psk, 3 = name, 8 =
+// use_aead), 2 = LoRaConfig (config.proto: 1 use_preset, 2 modem_preset,
+// 7 region, 11 channel_num). The first channel is the PRIMARY (its name picks
+// the frequency slot); a secondary without a key uses the primary's (as the
+// firmware). Every channel must be usable or the whole entry is refused (err)
+// - never half-used, never a value reinterpreted: a number out of its range,
+// an AES-CCM channel (use_aead: not supported), a default-named channel on a
+// modem preset without a name here are reasons. A channel with the PUBLIC
+// default key is kept (pub: its slot carries the secondaries) but never used
+// as a key; a URL of public channels only is refused.
 inline bool parse_channel_url(const std::string& url, std::vector<UserChannel>& out, std::string& err) {
     out.clear();
     const size_t at = url.find('#');
@@ -519,42 +561,51 @@ inline bool parse_channel_url(const std::string& url, std::vector<UserChannel>& 
         err = "not a meshtastic.org/e/ channel URL";
         return false;
     }
+    // the fragment as a view (no copy of the key); "?add=true" after it is not part of it
+    std::string_view frag = std::string_view(url).substr(at + 1);
+    const size_t q = frag.find('?');
+    if (q != std::string_view::npos) frag = frag.substr(0, q);
     std::vector<uint8_t> set;
     std::vector<PbField> top;
-    if (!b64_decode(url.substr(at + 1), set) || set.empty() || !pb_walk(set.data(), set.size(), top)) {
+    if (!b64_decode(frag, set) || set.empty() || !pb_walk(set.data(), set.size(), top)) {
         err = "the channel URL's data is not a channel set";
         wipe(set);
         return false;
     }
-    int preset = -1, region = 0, slot = 0;
+    uint64_t preset = 0, region = 0, slot = 0;
     bool use_preset = false, have_lora = false, bad = false;
-    std::vector<std::pair<std::string, std::vector<uint8_t>>> chans;
+    struct Ch {
+        std::string name;
+        std::vector<uint8_t> psk;
+        bool aead = false;
+    };
+    std::vector<Ch> chans;
     for (const PbField& t : top) {
         std::vector<PbField> sub;
         if ((t.f == 1 || t.f == 2) && (t.w != 2 || !pb_walk(t.b, t.n, sub))) { bad = true; break; }
         if (t.f == 1) {
-            std::string name;
-            std::vector<uint8_t> psk;
+            Ch ch;
             for (const PbField& c : sub) {
-                if (c.f == 2 && c.w == 2) psk.assign(c.b, c.b + c.n);
-                else if (c.f == 3 && c.w == 2) name.assign(reinterpret_cast<const char*>(c.b), c.n);
+                if (c.f == 2 && c.w == 2) { wipe(ch.psk); ch.psk.reserve(c.n); ch.psk.assign(c.b, c.b + c.n); }
+                else if (c.f == 3 && c.w == 2) ch.name.assign(reinterpret_cast<const char*>(c.b), c.n);
+                else if (c.f == 8 && c.w == 0) ch.aead = c.v != 0;
             }
-            chans.push_back({name, psk});
+            chans.push_back(std::move(ch));
         } else if (t.f == 2) {
             have_lora = true;
             for (const PbField& c : sub) {
                 if (c.w != 0) continue;
                 if (c.f == 1) use_preset = c.v != 0;
-                else if (c.f == 2) preset = static_cast<int>(c.v);
-                else if (c.f == 7) region = static_cast<int>(c.v);
-                else if (c.f == 11) slot = static_cast<int>(c.v);
+                else if (c.f == 2) preset = c.v;
+                else if (c.f == 7) region = c.v;
+                else if (c.f == 11) slot = c.v;
             }
         }
     }
     wipe(set);
     auto fail = [&](const std::string& e) {
         err = e;
-        for (auto& c : chans) wipe(c.second);
+        for (auto& c : chans) wipe(c.psk);
         for (auto& c : out) c.clear_keys();
         out.clear();
         return false;
@@ -562,24 +613,38 @@ inline bool parse_channel_url(const std::string& url, std::vector<UserChannel>& 
     if (bad) return fail("the channel URL's data is not a channel set");
     if (chans.empty()) return fail("the channel URL holds no channel");
     if (chans.size() > 8) return fail("the channel URL holds more than 8 channels");
-    if (have_lora) preset = !use_preset ? -2 : preset < 0 ? 0 : preset;   // LONG_FAST = 0 is omitted on the wire
+    // the LoRa config's enum / uint32 values: out of range = refused, never cut to an int
+    if (preset > 0x7FFFFFFFull) return fail("the channel URL's modem preset is out of range");
+    if (region > 0x7FFFFFFFull) return fail("the channel URL's region is out of range");
+    if (slot > 0x7FFFFFFFull) return fail("the channel URL's frequency slot is out of range");
+    if (region != 0 && !*region_key_of(static_cast<int>(region)))
+        return fail("the channel URL's region (code " + std::to_string(region) +
+                    ") is not one this plugin knows: enter the channel by name and key");
+    const int pr = !have_lora ? -1 : !use_preset ? -2 : static_cast<int>(preset);   // LONG_FAST = 0 is omitted on the wire
+    bool any_private = false;
     for (size_t k = 0; k < chans.size(); k++) {
+        const std::string ck = chans.size() > 1 ? "channel " + std::to_string(k + 1) + " of the URL: " : std::string();
+        if (chans[k].aead) return fail(ck + "authenticated encryption (AES-CCM) is not supported yet");
+        if (chans[k].name.empty() && pr >= 0 && !*preset_key_of(pr))
+            return fail(ck + "unknown modem preset " + std::to_string(pr) + ": enter the channel by name");
         UserChannel u;
-        u.name = chans[k].first;
-        u.psk = chans[k].second.empty() && k > 0 ? chans[0].second : chans[k].second;
+        u.name = chans[k].name;
+        u.psk = chans[k].psk.empty() && k > 0 ? chans[0].psk : chans[k].psk;
         if (u.psk.empty()) u.psk = {0};   // an empty PSK on the primary: no encryption
         if (!expand_psk(u.psk, u.key)) {
             u.clear_keys();
-            return fail("channel " + std::to_string(k + 1) + " of the URL has a key of " +
-                        std::to_string(chans[k].second.size()) + " bytes (1, 16 or 32)");
+            return fail(ck + "a key of " + std::to_string(chans[k].psk.size()) + " bytes (a channel key is 1, 16 or 32)");
         }
+        u.pub = is_default_key(u.key);
+        any_private = any_private || !u.pub;
         u.primary = k == 0;
-        u.preset = preset;
-        u.region = region;
-        u.slot = k == 0 ? slot : 0;
+        u.preset = pr;
+        u.region = static_cast<int>(region);
+        u.slot = k == 0 ? static_cast<int>(slot) : 0;
         out.push_back(std::move(u));
     }
-    for (auto& c : chans) wipe(c.second);
+    if (!any_private) return fail("this is the public default key: that traffic is decoded already");
+    for (auto& c : chans) wipe(c.psk);
     return true;
 }
 

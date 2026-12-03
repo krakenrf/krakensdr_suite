@@ -510,7 +510,10 @@ decoders `kraken_doa_v2/plugins/`
   with the keys of private channels the user entered (secret option `keys`:
   name + base64 / hex key of 1 / 16 / 32 bytes - AES-128 / AES-256 - or a
   channel URL; tried only on packets whose channel hash is that channel's,
-  accepted only on a strict Data parse, its output private to the entry -
+  accepted only on a strict Data parse - the one rule for every key, the
+  default key's too (a failed check is counted, shown as header only) - the
+  public default key and AES-CCM channels refused as entries, its output
+  private to the entry -
   live only unless the user turns Keep on; the channel's slot watched) - any
   other channel shows its header only, direct messages (public-key) are
   shown as such, keys are never guessed - into the Data protobuf (text,

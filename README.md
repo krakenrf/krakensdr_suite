@@ -454,16 +454,21 @@ Things to know:
   band (DAB: to the block, e.g. 12C = 227.360 MHz). Auto detect leaves out ADS-B and any decoder that needs a wider VFO
   than the one it runs on.
 - **Only what is sent in the clear is decoded.** Encrypted calls are shown
-  and muted. No keys are guessed or broken: Meshtastic private channels,
-  LoRaWAN payloads and FLARM packets stay unread, and of LTE / NR only the
+  and muted. No keys are guessed or broken: Meshtastic private channels
+  (unless you enter the key, below), LoRaWAN payloads and FLARM packets stay
+  unread, and of LTE / NR only the
   broadcast system information is read, never anything addressed to a phone.
 - **Your own Meshtastic private channels.** For a private channel you are
   authorized to use, the LoRa decoder's **Private channels** setting takes
-  the channel's name and its key as the Meshtastic app shows it (base64), or
-  the channel's URL. The key is kept on the receiver only, hidden, and never
-  shown again; it is tried only on that channel's packets. What it decodes
-  is shown live; turn **Keep** on for that channel to also write it to the
-  decoder log (off by default). Direct messages stay unread.
+  the channel's name (a channel without one: its preset's, e.g. LongFast)
+  and its key as the Meshtastic app shows it (base64), or the channel's URL.
+  The key is kept on the receiver only, hidden, and never shown again; it is
+  tried only on that channel's packets. What it decodes is shown live; turn
+  **Keep** on for that entry to also write it to the decoder log (off by
+  default; a URL's channels share one). The public default key is not taken
+  as a private one (its traffic is decoded anyway), and channels with
+  authenticated encryption (AES-CCM) are not supported yet. Direct messages
+  stay unread.
 - **Distress beacons.** If you hear a real 406 MHz beacon, report it to
   your rescue coordination centre with its ID, time, frequency and bearing
   (a 121.5 MHz beacon: its time, frequency and bearing - it sends no ID).
