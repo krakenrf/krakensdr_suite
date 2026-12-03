@@ -544,6 +544,15 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .info-dec-settings select,.info-dec-settings input[type="text"] {background:var(--s3);border:1px solid var(--l1);color:var(--t0);padding:2px 4px;border-radius:3px;font-size:12px}
 .info-dec-settings .v {color:var(--t3);font-size:11px}
 .dig-vfo-row {padding:3px 0;border-bottom:1px solid var(--s4)}
+/* a decoder's secret option (digSecretsRender): the entries, then the add row */
+#info-dec-secrets {flex-shrink:0}
+.dig-secret-t,.dig-secret-e,.dig-secret-add,.dig-secret-list {display:flex;align-items:center;gap:4px;white-space:nowrap}
+.dig-secret-list {flex-wrap:wrap;gap:4px 10px}
+.dig-secret-e .v0 {color:var(--t1)}
+.info-dec-settings .dig-secret-add input {background:var(--s3);border:1px solid var(--l1);color:var(--t0);padding:2px 4px;border-radius:3px;font-size:12px}
+.dig-secret-add .dig-secret-name {width:90px}
+.dig-secret-add .dig-secret-val {width:150px}
+.dig-secret-add input[aria-invalid="true"] {border-color:var(--warn-m)}
 /* the decoders' / transcripts' Logging select (digLogCtlHtml, v2tRenderLogSel): greyed while
    logging to disk is not allowed, the button to the setting right after it */
 .dig-log-l.na,.dig-log-l.na select,.v2t-log-l.na select {color:var(--t5)}
@@ -4544,6 +4553,8 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
           </div>
           <div class="info-body" id="info-body-dec" style="flex-direction:column">
             <div id="info-dec-top"></div>
+            <!-- the decoder's secret options (private-channel keys): digSecretsRender -->
+            <div id="info-dec-secrets" style="display:none"></div>
             <!-- a plugin's live table (kp::Host::table_*, e.g. ADS-B aircraft) -->
             <div class="dig-table-wrap" id="info-dec-table" style="display:none"></div>
             <!-- plugins' plots (kp::Host::plot, e.g. the SFN delay profile), one per VFO -->
@@ -13418,6 +13429,7 @@ function connect() {
           else if(msg.power) { pwOnState(msg.power); }
           else if(msg.update && typeof msg.update === 'object') { updOnState(msg.update); }   // ⬇ UPDATE
           else if(msg.antenna_bias) { biasOnState(msg.antenna_bias); }
+          else if(msg.decoder_secrets || msg.decoder_secrets_notice) { digSecretsOnState(msg); }   // decoder-secrets.md
           else if(msg.submit) { subOnState(msg.submit); }
           else if(msg.decimator_freq_offset) {
             // Continuous scanner (or server) moved a tuning bar
@@ -20601,7 +20613,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
       // an option without a control of its own (kp::Option::hidden - dab's Programme: a click
       // on a programme's row in the table sets it, digRowChoice); a receiver from before the
       // flag sends none, and the control shows as it used to
-      if (op.hidden) continue;
+      // (a secret option - private-channel keys - has a block of its own: digSecretsRender)
+      if (op.hidden || op.secret) continue;
       const key = p.id + '.' + op.key;
       const v = vals[key] !== undefined ? vals[key] : op.default;
       const tip = op.help ? ` title="${digEsc(op.help)}"` : '';
@@ -20692,6 +20705,114 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
             (o.map === true && !mapIsOn() ? `<button class="btn sm" type="button" onclick="mapToggle(true)" title="Open the map in the right-hand pane">Show map</button>` : '')
           : '') +
       `</div>` + warn;
+  }
+
+  // --- Secret options (kp::Option::secret - the lora plugin's private-channel keys;
+  // docs/dev/decoder-secrets.md). The receiver keeps the entries (decoder_secrets.json) and
+  // tells the pages their names and Keep only ({"decoder_secrets":{...}}): no stored key ever
+  // reaches a page. One block per decoder tab (the store is the receiver's, not a VFO's):
+  // the entries (name, Keep, remove) and an add row (name, a masked key, Add). The add row is
+  // built once per tab and option, so typing survives the 4 Hz redraws; only the list is
+  // redrawn. Commands go on this page's own socket (DIGITAL_SECRET:, page only).
+  let digSecrets = {};            // "<plugin>.<key>" -> [{label, keep}]
+  let digSecretsTest = false;     // a debug playback's test keys are in use
+  let digSecretsNote = '', digSecretsNoteT = 0;
+  function digSecretsOnState(msg) {
+    if (msg.decoder_secrets && typeof msg.decoder_secrets === 'object') {
+      digSecrets = msg.decoder_secrets;
+      digSecretsTest = !!msg.decoder_secrets_test;
+    }
+    if (typeof msg.decoder_secrets_notice === 'string') {
+      digSecretsNote = msg.decoder_secrets_notice;
+      clearTimeout(digSecretsNoteT);
+      digSecretsNoteT = setTimeout(() => { digSecretsNote = ''; if (infoOpen('dec')) infoRenderDecoder(); }, 8000);
+    }
+    if (infoOpen('dec')) infoRenderDecoder();
+  }
+  // percent-encoded (any byte as %XX): ':' never splits a name or a key
+  function digSecretPct(s) {
+    return Array.from(new TextEncoder().encode(String(s)), b => '%' + b.toString(16).padStart(2, '0')).join('');
+  }
+  function digSecretSend(key, op, label, arg) {
+    send('DIGITAL_SECRET:' + key + ':' + op + ':' + digSecretPct(label) + (arg === undefined ? '' : ':' + (op === 'set' ? digSecretPct(arg) : arg)));
+  }
+  function digSecretAdd(btn) {
+    const row = btn.closest('.dig-secret'), key = row.dataset.key;
+    const nm = row.querySelector('.dig-secret-name'), val = row.querySelector('.dig-secret-val');
+    const label = nm.value.trim(), v = val.value.trim();
+    nm.setAttribute('aria-invalid', label ? 'false' : 'true');
+    val.setAttribute('aria-invalid', v ? 'false' : 'true');
+    if (!label) { nm.focus(); return; }
+    if (!v) { val.focus(); return; }
+    digSecretSend(key, 'set', label, v);
+    // the key leaves the page: the field is emptied at once (the name too - the list shows it)
+    val.value = '';
+    nm.value = '';
+    btn.focus({preventScroll: true});
+  }
+  function digSecretKeep(btn) {
+    const row = btn.closest('.dig-secret');
+    digSecretSend(row.dataset.key, 'keep', btn.dataset.label, btn.getAttribute('aria-pressed') === 'true' ? '0' : '1');
+  }
+  function digSecretDel(btn) {
+    const key = btn.closest('.dig-secret').dataset.key, label = btn.dataset.label;
+    uiConfirm({title: 'Remove key', icon: 'lock', ok: 'Remove', danger: true,
+               text: ['Remove ', {b: label}, ' from this receiver?']}).then(yes => { if (yes) digSecretSend(key, 'del', label); });
+  }
+  // the block of the tab's decoder ('' = none: it has no secret option, or an older receiver)
+  function digSecretsRender(tab) {
+    const el = $id('info-dec-secrets');
+    if (!el) return;
+    const p = tab ? digPlugin(tab) : null;
+    const ops = p && p.options ? p.options.filter(o => o.secret) : [];
+    const sig = ops.length ? tab + '|' + ops.map(o => o.key).join(',') : '';
+    if (el.dataset.sig !== sig) {
+      el.dataset.sig = sig;
+      el.innerHTML = ops.map(op => {
+        const key = p.id + '.' + op.key;
+        return `<div class="info-dec-settings dig-vfo-row dig-secret" data-key="${digEsc(key)}">` +
+          `<span class="dig-secret-t">${icon('lock', 't')}<span>${digEsc(op.label || op.key)}</span>${op.help ? helpTip(digEsc(op.help), true) : ''}</span>` +
+          `<span class="dig-secret-list"></span>` +
+          `<span class="dig-secret-add">` +
+          `<input type="text" class="dig-secret-name" maxlength="64" placeholder="Name" aria-label="Name" autocomplete="off" spellcheck="false"` +
+          ` onkeydown="if(event.key==='Enter'){event.preventDefault();this.parentNode.querySelector('.dig-secret-val').focus()}">` +
+          `<input type="password" class="dig-secret-val" maxlength="1024" placeholder="Key" aria-label="Key" autocomplete="new-password" spellcheck="false"` +
+          ` autocapitalize="off" autocorrect="off" data-lpignore="true"` +
+          ` onkeydown="if(event.key==='Enter'){event.preventDefault();digSecretAdd(this.parentNode.querySelector('button'))}">` +
+          `<button type="button" class="btn sm" onclick="digSecretAdd(this)">${icon('plus')}<span>Add</span></button>` +
+          `</span><span class="dig-secret-state"></span></div>`;
+      }).join('');
+    }
+    el.style.display = ops.length ? '' : 'none';
+    if (!ops.length) return;
+    // a VFO runs this decoder untrusted (changed by the AI assistant): its keys are withheld
+    const withheld = digTabVfos(tab).some(id => ((digStatus[id] || {}).plugins || []).some(x => x.id === tab && x.secrets_withheld));
+    for (const row of el.querySelectorAll('.dig-secret')) {
+      const list = digSecrets[row.dataset.key] || [];
+      const html = list.map(e =>
+        `<span class="dig-secret-e"><span class="v0">${digEsc(e.label)}</span>` +
+        `<button type="button" class="btn sm dig-opt-tog${e.keep ? ' primary' : ''}" data-label="${digEsc(e.label)}" aria-pressed="${!!e.keep}"` +
+        ` title="${digEsc(e.keep ? 'Kept: its decoded traffic goes into the decoder log and to the assistant - click to show it live only'
+                                 : 'Live only: its decoded traffic is shown, never logged or given to the assistant - click to keep it')}"` +
+        ` onclick="digSecretKeep(this)">${e.keep ? '●' : '○'} Keep</button>` +
+        `<button type="button" class="btn sm" data-label="${digEsc(e.label)}" title="Remove" aria-label="Remove ${digEsc(e.label)}" onclick="digSecretDel(this)">${icon('trash')}</button></span>`).join('') +
+        (list.length ? '' : '<span class="v">None</span>');
+      const ls = row.querySelector('.dig-secret-list');
+      if (ls.dataset.html !== html) {
+        // (a focused button gets the focus back, the same one by position)
+        const btns = [...ls.querySelectorAll('button')], bi = btns.indexOf(document.activeElement);
+        ls.dataset.html = html;
+        ls.innerHTML = html;
+        if (bi >= 0) { const nb = ls.querySelectorAll('button')[Math.min(bi, ls.querySelectorAll('button').length - 1)]; if (nb) nb.focus({preventScroll: true}); }
+      }
+      const add = row.querySelector('.dig-secret-add');
+      add.querySelectorAll('input,button').forEach(x => { x.disabled = digSecretsTest; });
+      const state = withheld ? `<span class="v dig-bad" title="This decoder was changed by the AI assistant and is not trusted yet: it is given none of these keys">Withheld</span>`
+        : digSecretsTest ? `<span class="v" title="A test transmission plays with its own invented keys; yours are back when it ends">Test keys</span>`
+        : digSecretsNote ? `<span class="v dig-bad">${digEsc(digSecretsNote)}</span>` : '';
+      const st = row.querySelector('.dig-secret-state');
+      if (st.dataset.html !== state) { st.dataset.html = state; st.innerHTML = state; }
+    }
   }
 
   // --- Held lists. The tab's tables and event log are rebuilt as data comes (the Seen ages
@@ -20788,6 +20909,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
       if ($id('info-dec-top').innerHTML !== t) $id('info-dec-top').innerHTML = t;
       $id('info-dec-cols').style.display = 'none';
       $id('info-dec-table').style.display = 'none';
+      digSecretsRender('');
       videoUpdateSub();
       return;
     }
@@ -20827,6 +20949,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
         if (nb) nb.focus({preventScroll: true});
       }
     }
+    digSecretsRender(tab);
     $id('info-dec-status').innerHTML = '';
     // tables (plugin tables of every VFO + incidents)
     const tw = $id('info-dec-table');
