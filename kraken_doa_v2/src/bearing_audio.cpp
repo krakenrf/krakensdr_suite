@@ -73,7 +73,7 @@ namespace {
 using cf = std::complex<float>;
 const char* const DB_FILE = "bearing_audio.sqlite";
 constexpr int FORMAT = 1;
-constexpr int64_t COMMIT_MS = 2000;          // the chunks are written in one transaction this often
+constexpr int64_t COMMIT_MS = 1000;          // the chunks are written in one transaction this often (`final` waits for it)
 constexpr size_t COMMIT_CHUNKS = 200;        // ... or when this many wait
 constexpr size_t STORE_Q_MAX = 1500;         // chunks waiting for the writer (~25 min of one VFO) - then dropped
 constexpr size_t PENDING_MAX = 64;           // chunks per VFO waiting for their track ...
@@ -159,10 +159,13 @@ void st_changed() {   // s_mu held
 // the wall clock steps.
 constexpr double CREEP_PPM = 200;
 constexpr double HOLD_MS = 2000;          // a position is final this much stream later ...
-constexpr double HOLD_MAX_MS = 40000;     // ... or later while a late episode is open, at most this
+constexpr double HOLD_MAX_MS = 120000;    // ... or later while a late episode / a catch-up is open, at most this
+constexpr double EPOCH_HOLD_MS = 6000;    // nothing of an epoch is final before its stream has run this long (T3b)
+constexpr double ANCHOR_TOL_MS = 20;      // a piece's anchor this far from the final anchor: a new piece (T3b: no offset lasts)
+constexpr double CATCH_MS = 4;            // the least lateness of a 1 s window this much under the one before: catching up
 constexpr double LOSS_MIN_MS = 10;        // lateness that opens an episode; the smallest loss taken
 constexpr double FLAT_W_MS = 1000;        // an episode resolves after two such windows ...
-constexpr double FLAT_TOL_MS = 10;        // ... whose least lateness differs by no more than this
+constexpr double FLAT_TOL_MS = 10;        // ... whose least lateness grew no more than this (and fell no more than CATCH_MS)
 constexpr double FLAT_RATE = 0.9;         // ... each with packets at >= this share of the nominal rate
 constexpr double JUMP_MS = 5;             // the final anchor moving more between packets: a new piece
 constexpr double WALL_STEP_MS = 50;       // the wall - steady offset stepping more: a new piece
@@ -171,6 +174,10 @@ constexpr double MARK_SPAN_MS = 1000;     // drops placed within this much strea
 constexpr double MARK_MAX_MS = 300;       // ... up to this much loss in all: one restart
 constexpr double UNSURE_MS = 100;         // a placed loss this large: the packets around it ...
 constexpr int UNSURE_PK = 3;              // ... (this many each side) are not stored
+constexpr double FINAL_MARGIN_MS = 50;    // `final` is this much before the earliest audio still to come (jitter)
+constexpr double EARLY_MS = 500;          // ... and a position not final yet this much before its anchor now (a backlog that drains)
+constexpr double EARLY_START_MS = 2500;   // ... this much while an epoch starts or the stream catches up
+constexpr double VOICE_BACK_MS = 2000;    // a decoder's voice block is never placed earlier than this before it came
 
 struct PktRec {
     uint64_t seq = 0;
@@ -181,6 +188,7 @@ struct Piece {
     double from = 0;     // epoch ms it starts at
     uint64_t id = 0;
     double wall0 = 0;    // wall ms of the epoch's position 0 on it
+    double off = 0;      // the wall - steady offset it was made with
 };
 std::mutex ck_mu;
 struct Clock {
@@ -197,6 +205,7 @@ struct Clock {
     bool ep = false;
     double ep_pos = 0, ep_a0 = 0;
     std::deque<std::pair<double, double>> marks;   // losses placed: (pos, ms), not final yet
+    bool cu = false;           // catching up (catchup_step): nothing is final
     // finalisation
     bool fin_init = false;
     double a_fin = 0, fin_last_a = 0, wall_prev = 0;
@@ -209,6 +218,7 @@ struct Clock {
     uint64_t fr_epoch = 0;
     double fr_pos = -1e300;    // positions of fr_epoch before this are final (every older epoch's are)
     double newest = 0;         // the newest packet's end
+    double newest_off = 0;     // the newest packet's wall - steady offset
     uint64_t losses = 0;       // (counts, for the tests and the log)
     double lost_ms = 0;
 } g_ck;
@@ -300,6 +310,21 @@ void place_losses(Clock& c, int64_t n_lost) {
     c.lost_ms += static_cast<double>(prev) * dur;
 }
 
+// T3b: the stream catching up - the earliest arrivals of the last 1 s earlier
+// (by CATCH_MS) than those of the 1 s before - proves the anchor so far late:
+// nothing is final meanwhile, so the whole catch-up takes the anchor it ends on
+void catchup_step(Clock& c) {
+    const PktRec& n = c.win.back();
+    double m1 = 1e300, m0 = 1e300;
+    for (auto it = c.win.rbegin(); it != c.win.rend(); ++it) {
+        const double age = n.a - it->a;
+        if (age >= 2 * FLAT_W_MS) break;
+        if (age < FLAT_W_MS) m1 = std::min(m1, it->obs);
+        else m0 = std::min(m0, it->obs);
+    }
+    c.cu = m0 < 1e299 && m1 < m0 - CATCH_MS;
+}
+
 // the newest packet (c.win.back()): open / resolve the late episode
 void episode_step(Clock& c) {
     const PktRec& n = c.win.back();
@@ -332,7 +357,8 @@ void episode_step(Clock& c) {
         return;
     }
     const double need = FLAT_RATE * FLAT_W_MS / std::max(0.1, n.dur);
-    if (static_cast<double>(n1) >= need && static_cast<double>(n0) >= need && std::fabs(m1 - m0) <= FLAT_TOL_MS) {
+    // (flat: a lateness that still falls - a slow catch-up, 1.02x is 20 ms a window - is not a loss)
+    if (static_cast<double>(n1) >= need && static_cast<double>(n0) >= need && m1 - m0 <= FLAT_TOL_MS && m0 - m1 <= CATCH_MS) {
         const int64_t nl = std::llround(m1 / n.dur);
         if (nl >= 1) place_losses(c, nl);
         c.ep = false;
@@ -340,7 +366,7 @@ void episode_step(Clock& c) {
 }
 
 void publish_piece(Clock& c, const PktRec& j, double wall0) {
-    if (c.have_piece && std::fabs(wall0 - c.wall_prev) <= JUMP_MS && std::fabs(wall0 - c.cur.wall0) <= DRIFT_MS) {
+    if (c.have_piece && std::fabs(wall0 - c.wall_prev) <= JUMP_MS && std::fabs(wall0 - c.cur.wall0) <= ANCHOR_TOL_MS) {
         c.wall_prev = wall0;
         return;
     }
@@ -348,6 +374,7 @@ void publish_piece(Clock& c, const PktRec& j, double wall0) {
     c.cur.from = j.pos;
     c.cur.id = ++c.piece_ids;
     c.cur.wall0 = wall0;
+    c.cur.off = j.off;
     c.have_piece = true;
     c.wall_prev = wall0;
     c.pieces.push_back(c.cur);
@@ -360,7 +387,7 @@ void finalize(Clock& c, bool all) {
         const PktRec& j = c.win.front();
         const double age = c.newest - (j.pos + j.dur);
         const bool in_ep = c.ep && j.pos >= c.ep_pos;
-        bool ripe = all || (age >= HOLD_MS && !in_ep);
+        bool ripe = all || (age >= HOLD_MS && !in_ep && !c.cu && c.newest >= EPOCH_HOLD_MS);
         if (!ripe && age >= HOLD_MAX_MS) {
             // (an episode not resolved in time: the oldest goes on the anchor it has - no loss assumed)
             ripe = true;
@@ -404,6 +431,7 @@ void finalize(Clock& c, bool all) {
     }
     if (all) {
         c.ep = false;
+        c.cu = false;
         c.marks.clear();
     }
 }
@@ -439,6 +467,23 @@ bool is_unsure(uint64_t e, double pos) {   // ck_mu held
 bool is_final(uint64_t e, double pos) {   // ck_mu held
     return e < g_ck.epoch || (e == g_ck.fr_epoch && pos <= g_ck.fr_pos);
 }
+// The earliest wall ms position pos of epoch e can get (the store's `final`):
+// final - its wall time; not final yet - the anchor it would get now (the
+// newest piece's, or the epoch's reference before its first piece) with the
+// newest packet's wall offset where that is lower (a wall clock stepped back).
+// The anchor only moves later from there (a loss), except where a packet comes
+// earlier than every one before it (jitter: FINAL_MARGIN_MS covers that)
+double earliest_wall(uint64_t e, double pos) {   // ck_mu held
+    const Clock& c = g_ck;
+    uint64_t pid = 0;
+    if (is_final(e, pos)) return wall_of(e, pos, &pid);
+    // (T3b: an anchor not final yet can still fall - by a standing backlog that drains, at most the
+    // buffers' span; while an epoch starts or the stream catches up, by its whole lateness)
+    const double early = c.cu || c.newest < EPOCH_HOLD_MS ? EARLY_START_MS : EARLY_MS;
+    if (c.have_piece && c.cur.epoch == e) return c.cur.wall0 - c.cur.off + std::min(c.cur.off, c.newest_off) + pos - early;
+    if (e == c.epoch && c.init) return c.a_ref + c.newest_off + pos - early;
+    return wall_of(e, pos, &pid);
+}
 
 // ============================================================================
 // the taps -> the dsp thread
@@ -462,6 +507,7 @@ std::deque<In> in_q;
 std::map<int, size_t> in_bytes;   // per VFO, waiting
 size_t in_total = 0;
 std::atomic<bool> g_restored{false};   // the settings replay is done (main.cpp)
+std::atomic<double> g_delay_max{0};    // the largest decimator delay a block came with (ms)
 
 bool gates_global() {
     return g_running.load(std::memory_order_relaxed) && g_on.load(std::memory_order_relaxed) && g_restored.load(std::memory_order_relaxed) &&
@@ -784,6 +830,7 @@ struct Vfo {
     double v_count = 0;          // voice fed to the run (ms, silence included)
 };
 constexpr double VOICE_HOLD_MS = 1000;
+int64_t g_voice_until = 0;   // (the dsp thread's) steady ms until which voice may come: a tap on, a block seen + 10 s
 
 void clear_ring(Vfo& v) {
     if (v.ring.empty()) return;
@@ -886,6 +933,9 @@ void voice_release(Vfo& v, bool all) {
             s = std::min(s, b.end - d - between);
             between += d;
         }
+        // (a decoder that stalled longer than VOICE_BACK_MS: its backlog is placed
+        // later than it was - `final` can rely on no voice going further back)
+        s = std::max(s, f.end - VOICE_BACK_MS);
         if (v.run.active() && (!v.run_voice || v.run.epoch != f.epoch)) end_run(v);
         if (v.run.active()) {
             const double e = v.run.p0 + static_cast<double>(v.run.la_ms) + v.v_count;   // where the next sample is on the run's count
@@ -918,6 +968,7 @@ void on_voice(Vfo& v, In& in) {
         end_run(v);
         clear_ring(v);
     }
+    g_voice_until = steady_ms() + 10000;   // (`final`: more of it may come)
     VBlk b;
     b.v = std::move(in.v);
     b.epoch = in.epoch;
@@ -957,11 +1008,58 @@ void sync_voice_taps() {
         if (!dd) continue;
         const bool want = g && !dec->being_deleted.load() && dec->music_processor && dec->music_processor->isEnabled() &&
                           dec->demod_mode.load() == DemodulatorMode::DIGITAL && dec->digital_mode.load() != 0;
+        if (want) g_voice_until = steady_ms() + 10000;   // (before the tap: `final` allows for its voice)
         if (dd->brg_tap() != want) dd->set_brg_tap(want);
     }
+#ifdef BAUD_TEST
+    if (test::voice_rf > 0) g_voice_until = steady_ms() + 10000;
+#endif
 }
 
 constexpr int64_t DSP_WAKE_MS = 20;   // the dsp thread takes its input in batches this often (one packet of audio)
+
+// `final` (section 7): the earliest wall ms that audio the dsp thread has not
+// released yet can be stamped with - what it holds (held chunks, the runs'
+// chunks being filled, the pre-roll rings, held voice), what waits in in_q, and
+// what is still to come (the next packet's blocks: the clock's newest position
+// less a packet and the largest decimator delay; voice VOICE_BACK_MS before
+// it). Handed to the writer with the chunks released before it (st_mu): every
+// chunk released after it starts at or after it
+double g_dsp_floor = -1e300;          // st_mu
+void publish_floor() {
+    struct P {
+        uint64_t e;
+        double pos, sub;
+    };
+    std::vector<P> ps;
+    for (const auto& c : g_hold) ps.push_back({c.epoch, c.pos + c.lk, c.lk});
+    for (const auto& [id, v] : g_vfos) {
+        if (v.run.active()) ps.push_back({v.run.epoch, v.run.cur.pos + v.run.cur.lk, v.run.cur.lk});
+        if (!v.ring.empty()) ps.push_back({v.last_epoch, v.ring.front().pos, 0});
+        for (const auto& b : v.vq) ps.push_back({b.epoch, b.end - VOICE_BACK_MS, 0});
+    }
+    const bool voice = steady_ms() < g_voice_until;
+    double f = 1e300;
+    {
+        std::lock_guard<std::mutex> lk(in_mu);
+        for (const auto& in : in_q) {
+            if (in.vfo < 0) continue;   // (a tick: what is to come covers it)
+            ps.push_back({in.epoch, in.voice ? in.pos - VOICE_BACK_MS : in.pos, 0});
+        }
+        // (in_mu -> ck_mu: nothing takes in_mu while holding ck_mu)
+        std::lock_guard<std::mutex> lk2(ck_mu);
+        const Clock& c = g_ck;
+        for (const auto& p : ps) f = std::min(f, earliest_wall(p.e, p.pos) - p.sub);
+        if (c.init) {
+            const double back = std::max(c.last_dur + g_delay_max.load(), voice ? VOICE_BACK_MS : 0.0);
+            f = std::min(f, earliest_wall(c.epoch, c.next - back));
+        } else {
+            f = std::min(f, static_cast<double>(wall_ms()) - 100 - g_delay_max.load());   // (no packet yet: the first one's)
+        }
+    }
+    std::lock_guard<std::mutex> lk(st_mu);
+    g_dsp_floor = f - FINAL_MARGIN_MS;
+}
 
 void dsp_main() {
     name_thread("baud-dsp");
@@ -1027,6 +1125,7 @@ void dsp_main() {
             if (!stop) sync_voice_taps();
         }
         publish_rec();
+        publish_floor();
         if (stop) break;
     }
     g_vfos.clear();
@@ -1339,6 +1438,7 @@ struct Store {
 };
 
 std::atomic<uint64_t> g_store_gen{0};   // the file the reader may open (0: none yet)
+std::atomic<int64_t> g_final{0};        // `final`: the store is complete up to this wall ms (0: nothing yet)
 
 struct Writer {
     Store st;
@@ -1677,9 +1777,24 @@ struct Writer {
         st_changed();
     }
 
+    // `final` (section 7): the dsp thread's floor when the queue was taken, and
+    // what waits here (for its track, for the commit) - every chunk below it is
+    // committed, so a reader that loads it before it reads sees all of them
+    void publish_final(double wm) {
+        double f = wm;
+        for (const auto& [v, p] : pending)
+            for (const auto& x : p) f = std::min(f, static_cast<double>(x.c.t));
+        for (const auto& [tr, c] : batch) f = std::min(f, static_cast<double>(c.t));
+        int64_t v = f < 1 ? 0 : static_cast<int64_t>(std::floor(f));
+        const int64_t prev = g_final.load();
+        if (v < prev && v > prev - 5) v = prev;   // (rounding: FINAL_MARGIN_MS covers a few ms)
+        g_final.store(v);
+    }
+
     void run() {
         name_thread("baud-store");
         last_commit = steady_ms();
+        double wm = -1e300;
         for (;;) {
             std::deque<Chunk> q;
             std::deque<std::function<void(Store&)>> jobs;
@@ -1689,6 +1804,7 @@ struct Writer {
                 st_cv.wait_for(lk, std::chrono::milliseconds(200), [] { return !st_jobs.empty() || g_dsp_done.load(); });
                 q.swap(st_q);
                 jobs.swap(st_jobs);
+                wm = g_dsp_floor;   // (every chunk released after it starts at or after it)
                 // (only once the dsp thread is done: its last release comes after g_stop)
                 stop = g_dsp_done.load();
             }
@@ -1712,6 +1828,7 @@ struct Writer {
             for (auto& j : jobs) j(st);
             bound();
             stats(false);
+            publish_final(wm);
             if (stop) break;
         }
         // shutdown: what still waits for its track gets a last chance (the bearing
@@ -1800,7 +1917,7 @@ void read_main() {
 }
 
 // the runs of a track in [t0, t1): (contiguous stretches merged across gaps < res)
-std::string runs_answer(sqlite3* db, uint32_t req, int64_t track, int64_t t0, int64_t t1) {
+std::string runs_answer(sqlite3* db, uint32_t req, int64_t track, int64_t t0, int64_t t1, int64_t fin) {
     std::vector<std::pair<int64_t, int64_t>> e;   // merged at res
     int64_t res = 1000;
     if (db) {
@@ -1830,7 +1947,7 @@ std::string runs_answer(sqlite3* db, uint32_t req, int64_t track, int64_t t0, in
         if (q) sqlite3_finalize(q);
     }
     std::ostringstream o;
-    o << "{\"brg_aud\":{\"req\":" << req << ",\"track\":" << track << ",\"t0\":" << t0 << ",\"t1\":" << t1 << ",\"res\":" << res << ",\"runs\":[";
+    o << "{\"brg_aud\":{\"req\":" << req << ",\"track\":" << track << ",\"t0\":" << t0 << ",\"t1\":" << t1 << ",\"res\":" << res << ",\"final\":" << fin << ",\"runs\":[";
     for (size_t i = 0; i < e.size(); i++) o << (i ? "," : "") << "[" << e[i].first << "," << e[i].second << "]";
     o << "]}}";
     return o.str();
@@ -2083,6 +2200,8 @@ Stamp stream_stamp(uint64_t seq, uint32_t samples, std::chrono::steady_clock::ti
         while (!c.minq.empty() && win_at(c, c.minq.back()).obs >= p.obs) c.minq.pop_back();
         c.minq.push_back(idx);
         c.newest = pos + dur;
+        c.newest_off = off;
+        catchup_step(c);
         episode_step(c);
         finalize(c, false);
         c.seq = seq;
@@ -2220,7 +2339,7 @@ std::string status_json() {
         o << (first ? "" : ",") << v;
         first = false;
     }
-    o << "],\"dropped\":" << dropped << ",\"err\":\"" << json_escape(g_st.err) << "\"}";
+    o << "],\"dropped\":" << dropped << ",\"err\":\"" << json_escape(g_st.err) << "\",\"final\":" << g_final.load() << "}";
     return o.str();
 }
 
@@ -2229,14 +2348,20 @@ bool status_changed() {
     return g_st.ver != g_st.sent;
 }
 
+int64_t final_ms() { return g_final.load(); }
+
 bool wants(int vfo, bool music_on) {
     (void)vfo;
     return music_on && gates_global();
 }
 
 void feed_iq(int vfo, const std::complex<float>* x, size_t n, float rate_hz, double rf_hz, DemodulatorMode mode, bool squelch_on,
-             bool squelch_open, bool digital_voice, uint64_t seq, uint64_t epoch, double pos) {
+             bool squelch_open, bool digital_voice, uint64_t seq, uint64_t epoch, double pos, double delay_ms) {
     if (!g_running.load(std::memory_order_relaxed) || !(rate_hz > 0)) return;
+    // (`final`: a block is this far before its packet - the largest seen)
+    for (double d = g_delay_max.load(); is_finite_value(delay_ms) && delay_ms > d && !g_delay_max.compare_exchange_weak(d, delay_ms);) {
+    }
+    pos -= delay_ms;
     In in;
     in.vfo = vfo;
     // (a VFO on demod Digital records its decoder's voice: its IQ is not needed, its sequence is)
@@ -2319,7 +2444,10 @@ bool query(const std::string& cmd, std::function<void(std::string)> reply, uint6
     {
         std::lock_guard<std::mutex> lk(rd_mu);
         const bool queued = rd_questions.count(page) > 0;
-        rd_questions[page] = [reply, req, track, t0, t1](sqlite3* db) { reply(runs_answer(db, req, track, t0, t1)); };
+        rd_questions[page] = [reply, req, track, t0, t1](sqlite3* db) {
+            const int64_t fin = g_final.load();   // (before the read: every chunk below it is committed)
+            reply(runs_answer(db, req, track, t0, t1, fin));
+        };
         if (!queued) rd_order.push_back(page);
     }
     rd_cv.notify_one();

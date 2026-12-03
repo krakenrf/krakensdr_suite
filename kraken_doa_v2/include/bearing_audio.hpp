@@ -45,7 +45,7 @@ constexpr int64_t PROTECT_MS = 60000;      // the newest audio the size limit ne
 constexpr int64_t RESPONSE_MS = 60000;     // audio in one /bearing_audio answer at most
 constexpr int64_t OGG_MAX_MS = 6LL * 3600 * 1000;   // a fmt=ogg file at most (413 beyond)
 constexpr int MAX_RUNS = 2000;             // BRG_AUD_Q entries at most
-constexpr int64_t DRIFT_MS = 250;          // a run whose anchor drifted this far from the stream clock's restarts (T3)
+constexpr int64_t DRIFT_MS = 250;          // a decoder's voice this far ahead of its run's count starts a new run
 constexpr uint16_t FLAG_RUN_START = 1;
 
 // startup (main.cpp): the persisted settings first (set_enabled, set_max_mb),
@@ -90,10 +90,13 @@ struct Stamp {
 Stamp stream_stamp(uint64_t seq, uint32_t samples, std::chrono::steady_clock::time_point arrival, bool reanchor);
 // its block: the samples its live audio gets (n may be 0: a beamformer's empty
 // block keeps the sequence), at rate_hz, on rf_hz; seq = the IQ packet's
-// number, epoch / pos = its Stamp, pos less the decimator's delay (the
-// position of the signal in the block's first sample)
+// number, epoch / pos = its Stamp; delay_ms = the decimator's delay (pos less
+// it is the position of the signal in the block's first sample)
 void feed_iq(int vfo, const std::complex<float>* x, size_t n, float rate_hz, double rf_hz, DemodulatorMode mode,
-             bool squelch_on, bool squelch_open, bool digital_voice, uint64_t seq, uint64_t epoch, double pos);
+             bool squelch_on, bool squelch_open, bool digital_voice, uint64_t seq, uint64_t epoch, double pos,
+             double delay_ms = 0);
+// the store is complete up to this wall ms (the status' and BRG_AUD_Q's `final`)
+int64_t final_ms();
 // a digital decoder's voice (8 kHz), on the decoder's thread
 void feed_voice(int vfo, const float* x8k, size_t n);
 

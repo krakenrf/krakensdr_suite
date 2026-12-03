@@ -314,7 +314,8 @@ reader thread answers `BRG_AUD_Q` and the route.
   stream before it (the sample count / 2.4 MHz). Everything up to the
   chunks works on positions; a position gets its wall time only when it is
   FINAL, 2 s of stream after it arrived (`HOLD_MS`), longer while a late
-  stretch is still being judged (below, at most 40 s).
+  stretch is still being judged or the stream catches up (below, at most
+  120 s), and nothing of an epoch before its stream has run 6 s.
 - **The anchor.** Each packet's lateness is `arrival - position - its
   length` against the earliest such value so far (the lower envelope; a
   later packet moves it forward by 200 ppm of the elapsed time at most, the
@@ -322,6 +323,22 @@ reader thread answers `BRG_AUD_Q` and the route.
   hold window after it, so a stretch that arrives late and is caught up
   takes the anchor of the on-time packets around it: no stamp moves, no run
   ends, nothing is lost.
+- **No offset lasts (T3b).** An arrival earlier than the anchor predicts
+  proves the anchor late. The stream is CATCHING UP while the least
+  lateness of the last 1 s is more than 4 ms (`CATCH_MS`) under that of the
+  1 s before; meanwhile nothing is final, so the whole catch-up - at any
+  rate, 1.02x is 20 ms a window - takes the anchor it ends on, in one piece.
+  An epoch's first 6 s (`EPOCH_HOLD_MS`) are never final either: a stream
+  that starts late for up to 5 s and then catches up is stamped as if it
+  had been on time, one run. The hold is capped at 120 s (`HOLD_MAX_MS`: a
+  2 s lateness caught up at 1.02x takes 100 s). A running run cannot be
+  re-stamped (T1), so where the final anchor moves more than 20 ms
+  (`ANCHOR_TOL_MS`) from its piece's - a late start that was final before
+  its catch-up, a standing backlog that drained, the sample clock's drift -
+  a new piece starts: one restart, costing at most the correction in audio.
+  Limit: audio made final between a wrong judgement and its disproof (a
+  standing backlog taken for a loss, stamped late by it until it drains)
+  stays off by that lateness - at most the buffers' span.
 - **Loss at the sender (T3a).** heimdall drops whole packets for a client
   that is behind (`tcp_data_server.cpp`: a pending tail is finished first,
   every new packet meanwhile is dropped; the header has no counter). Such a
@@ -329,9 +346,10 @@ reader thread answers `BRG_AUD_Q` and the route.
   episode; it closes as "no loss" once the least lateness over the last 1 s
   is back within 10 ms, or as "loss" once two consecutive 1 s windows, each
   with packets at 90 % of the nominal rate at least, have least lateness
-  within 10 ms of each other: the loss is that lateness, rounded to whole
+  within 10 ms of each other - and not falling by more than 4 ms: a slow
+  catch-up is not flat -: the loss is that lateness, rounded to whole
   packets. While an episode is open nothing after its start is final (the
-  hold grows, up to 40 s). The packets lost are then placed where the
+  hold grows, up to 120 s). The packets lost are then placed where the
   sender dropped them, by a model of the sender: a FIFO of Q packets that
   drops whole packets when full, fed at the nominal rate and drained at the
   observed arrivals; Q is chosen (binary search) so that the model drops
@@ -346,9 +364,9 @@ reader thread answers `BRG_AUD_Q` and the route.
   more the 3 packets on each side are not stored (about 41 ms of audio; a
   new run after).
 - **Pieces.** The final anchors are cut into pieces: a new piece where the
-  anchor jumps by more than 5 ms (a placed loss), where it has drifted
-  250 ms from the piece's start (`DRIFT_MS`, the sample clock against the
-  wall clock), and where the wall clock steps by more than 50 ms. Inside a
+  anchor jumps by more than 5 ms (a placed loss), where it is 20 ms from
+  the piece's start (`ANCHOR_TOL_MS`: a correction, the sample clock against
+  the wall clock), and where the wall clock steps by more than 50 ms. Inside a
   piece the wall time is the piece's start plus the position's distance.
 - **Epochs.** A new epoch (positions restart, the anchor is taken afresh)
   when heimdall calibrates (it flushes its buffers), on a reconnect, and on
@@ -367,10 +385,10 @@ reader thread answers `BRG_AUD_Q` and the route.
   bearing rows per moment. Nothing of an open squelch is dropped at a
   restart: the next run starts with the next block.
 - **A fast sample clock.** When the sample clock runs fast against the wall
-  clock the stream holds more audio than its wall time; at each 250 ms drift
+  clock the stream holds more audio than its wall time; at each 20 ms drift
   piece the older audio overlapping the newer piece is dropped (T2, newer
-  wins): about 250 ms of audio per restart at a 600 ppm clock - every
-  7 minutes. A slow clock leaves a gap of the same size. With exact stamps
+  wins): about 20 ms of audio per restart - every 33 s at 600 ppm, every
+  half hour at 10 ppm. A slow clock leaves a gap of the same size. With exact stamps
   and contiguous runs (T1) the excess cannot be stored any other way.
 - **Held chunks** are written when the run ends however it ends (shutdown,
   `BRG_AUD:0`, the VFO removed - the writer opens the store for them even
@@ -390,6 +408,40 @@ reader thread answers `BRG_AUD_Q` and the route.
   the dsp thread, and a run ends once the stream is 400 ms past its hang. A
   stalled link therefore ends nothing; only no packet at all for 3 s
   (`STALL_IDLE_MS`: heimdall gone, recording off) ends every run.
+
+### `final`
+
+The status' `audio.final` and `BRG_AUD_Q`'s `final` is a floor passed down
+the pipeline (a watermark). Invariant: after an answer with `final` = F, no
+packet stamped before F is added to the store (so no chunk ending at or
+before F appears either); F does not go back unless the wall clock does.
+- The dsp thread, after each pass (20 ms), takes the earliest wall time
+  that anything it has not released can still get: its held chunks, each
+  run's chunk being filled, the pre-roll rings, held voice blocks, what
+  waits in its input queue, and what is still to come (the clock's newest
+  position less one packet and the largest decimator delay seen). A position
+  that is not final yet is taken at the anchor it would get now (the newest
+  piece's, with the newest wall offset where that is lower) less what a
+  catch-up can still take back (T3b: 500 ms, `EARLY_MS` - a standing backlog
+  is at most the buffers' span -, 2.5 s while an epoch starts or the stream
+  catches up); a loss only moves it later. Less 50 ms (`FINAL_MARGIN_MS`: a packet arriving earlier
+  than every one before it moves the anchor back by its jitter).
+- Voice: a decoder's block is never placed more than 2 s
+  (`VOICE_BACK_MS`) before it came (a decoder that stalled longer puts its
+  backlog later than it was), so while a voice tap is on (and 10 s after)
+  the floor is 2 s before the stream's newest position.
+- The floor goes to the writer under the queue's lock with the chunks
+  released before it: every chunk released later starts at or after it.
+  The writer's `final` is the least of that floor and the chunks waiting for
+  their track or the next commit; it is published after the commit, and the
+  reader loads it BEFORE it reads, so every chunk below it is in what the
+  reader sees.
+- While no packet arrives (a stalled link, heimdall gone) `final` stops:
+  the stalled stretch's backlog can still come and is stamped at its true
+  time. Otherwise it is about 3 s behind (a chunk fills 1 s, then the
+  2 s hold, then the next commit - every 1 s, `COMMIT_MS`, so `final`
+  follows closely) plus the bearing store's pairing wait in the receiver;
+  longer while a late stretch is judged.
 
 ### T4 in a stall
 
@@ -437,7 +489,7 @@ track, 400 per transaction and at most 25 transactions per pass (the writer
 goes on between passes), until 95 % of the limit, never a chunk ending within
 60 s of the newest audio. Freed pages go back to the file system by
 incremental vacuum. The store is WAL with `synchronous=FULL` and commits
-every 2 s or 200 chunks: a power cut loses at most that.
+every 1 s or 200 chunks: a power cut loses at most that.
 
 ### CPU
 

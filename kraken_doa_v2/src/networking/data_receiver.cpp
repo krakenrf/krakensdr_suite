@@ -1480,7 +1480,7 @@ void DataReceiver::decimation_processor_thread() {
                                   dm, inst->squelch_enabled.load(std::memory_order_relaxed),
                                   inst->squelch_open.load(std::memory_order_relaxed),
                                   dm == DemodulatorMode::DIGITAL && dd && dd->takes_voice(), raw_packet.seq, pkt.epoch,
-                                  pkt.pos - static_cast<double>(d->second));
+                                  pkt.pos, static_cast<double>(d->second));
                 }
             }
 
