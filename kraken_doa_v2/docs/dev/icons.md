@@ -80,6 +80,8 @@ the pane tab and the "Pick on map" button is the same symbol).
 | `fit` | show everything (fit the map) |
 | `enter` | run the search |
 | `play` `pause` `stop` `next` `first` `last` | start / play, pause / hold (also a trunk talkgroup hold), stop (also stop following a trunk call), skip / next, to the start, to the end (the replay's transport, 2026-11-29: `first` mirrored) |
+| `skipsil` | skip silence (sound, a jump over the pause, sound: a replay's Skip silence, *bearing-audio.md*; not `next` / `last`, which move the playhead by rows) |
+| `mark` | mark what was heard (a flag: a replay's Mark - the transmission heard into the selected timeframes, *bearing-audio.md*; not `plus`, which is Select's) |
 | `star` | saved frequencies, save a frequency |
 | `tag` | Signal ID (a label tag: signals labelled with their type; 2026-11-20, *signal-classifier.md*) |
 | `eye` | viewshed / line of sight, show or hide (marks, a key) |
