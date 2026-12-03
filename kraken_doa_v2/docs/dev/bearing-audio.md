@@ -59,6 +59,18 @@ orchestrating session). The implementers add their own sections after it
   itself has moved more than 250 ms for good (the sample clock's drift) -
   and then a new run starts with the next sample: nothing of an open squelch
   is dropped at a restart.
+- T3a (samples lost at the sender): heimdall drops whole packets for a
+  client that is behind and its header has no counter, so such a loss
+  arrives as lateness that is NOT caught up (a stall's backlog comes faster
+  than real time; after a loss the stream goes on at its rate, late for
+  good - buffers between sender and receiver cannot hold a lasting lateness).
+  It is recognised before the audio of that moment is stored (inside the
+  hold-back), not after a minute: the run ends where the loss was, the next
+  one is stamped by the new anchor. Bounds: after any stall, loss or mix of
+  both, every stored sample is stamped within 100 ms of the time it was
+  sent, except samples within 1 s after a loss, which are within 500 ms; the
+  gap in the store is as long as the loss within 50 ms; losses do not add
+  up (ten losses of 30 ms leave the stamps as right as none).
 - T4 (bearings): the audio of a transmission and its bearing rows describe
   the same moments within 0.5 s (the `secs` rows are keyed at the MUSIC
   stamp minus 300 ms, the replay's rows at about the publish time; both are
@@ -86,7 +98,15 @@ orchestrating session). The implementers add their own sections after it
 - Disk reserve 100 MiB free: below it nothing is written and the status'
   `audio.err` says so; recording resumes by itself.
 - `BRG_HIST_DELETE:<vfo|-1>` also deletes the audio of the tracks it deletes.
-- A crash or power cut loses at most the last ~5 s; the file opens again.
+- A crash or power cut loses at most the last ~10 s; the file opens again.
+  Writes are batched like the bearing store's (no fsync every few seconds:
+  the usual drive is an SD card).
+- Audio is dropped only for a moment the bearing store has no row for. A
+  chunk is paired by its VFO and its moment alone; whatever is dropped for
+  any other reason (a queue full, an overloaded audio thread, a moment the
+  pairing could not resolve) is counted in the status' `dropped`.
+- A deletion (`BRG_AUD_DELETE`, `BRG_HIST_DELETE`) removes everything
+  recorded before the command, also what was still on its way to the store.
 - The writer never blocks the decimation thread or the uWS loop (a bounded
   queue; what does not fit is dropped and counted in the status).
 
