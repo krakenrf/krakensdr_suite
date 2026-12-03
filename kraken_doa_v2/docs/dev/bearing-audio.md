@@ -1393,3 +1393,73 @@ healed through the status too). Not tested: a real phone (the 390 / 360
 sizes are Chromium's mobile emulation), Safari / Firefox, a real
 output-device stall (the frozen clock is a patched `currentTime`), the
 resize listener of the top line's switch apart from the sizes above.
+
+### Round 3 (2026-12-04): rules 11 - 13, the leftovers, acceptance again
+
+The same rig: a test receiver from the integration branch (2d8c56da for
+the rules, bc251130 for the end-to-end run), the fake heimdall, this page.
+The machine was shared and overloaded (load 30 - 60 on 16 cores); the
+fake heimdall ran up to 33 s behind its own clock for half an hour
+(its log of late packets), so no timing result below is judged without
+the load beside it, and live-edge timings in that window are not judged.
+
+- **Rule 11 (an earlier row)**: every drawing of "the row now" logged as
+  drawn (the graph's ring, the replay's line, the DoA display's moment),
+  with the speaker time; the truth is the test's own - the tap's sound and
+  the store's runs read from the route (run starts by flag). *Sounding*:
+  loud in every tap window over the last 60 ms and the playhead inside a
+  stored run; *quiet*: no sound within 60 ms either side; the 60 ms around
+  a sound's start or end (the tap's 40 ms window and a frame) are not
+  judged. D2 (short calls, Skip silence on, 300 s of random seeks and
+  play): 16 556 drawings while a run sounded, 2 431 of them an earlier row
+  (63 runs, 10 of them runs without a row of their own); none current
+  with a row from before the run (RULE 0) and none dimmed while quiet or
+  with the run's own row (OVER 0). D0 (long, Skip silence off): RULE 0 /
+  OVER 0, 412 earlier in 15 runs. With the map pane open: 0 / 0 (830
+  earlier). Mutants caught: the rule off (RULE 879), the run's start taken
+  from the chunk sounding without the walk back (OVER 531: the run's own
+  rows dimmed), "sounding" taken as the run scheduled last (OVER 1 404 with
+  Skip silence off; with it on the silence after a run is skipped, so that
+  run caught nothing - the reason for the second run).
+- **Rule 12 (no row, no Mark)**: the fake's transmissions all have rows,
+  so 78 row-less runs (the time-coded tone, 1.1 - 1.9 s, at least 2.5 s
+  from any row) were written into the test store with the receiver
+  stopped. Class 4 with them (D2, Skip on and off, 40 presses each): 5 and
+  8 presses took a row-less run, each did nothing with Mark disabled and
+  its reason in the tip; HARM 0 (no press selected a row outside the run
+  it took). Mutant (today's widening to the nearest row): HARM 6. Class 1
+  (timeframes around row-less runs): one inside a stretch's heard reach,
+  heard whole like any audio; the others lie farther than the reach from
+  any row and are not heard (principle 5). Rule 11 dimmed the row shown
+  all through the row-less runs heard (10 in the D2 run above). The two
+  YIELD misses of those runs were the test's: a press on a row-less run
+  inside a pause over a minute, which the replay shortens and never plays.
+- **Rule 13 (a 503)**: 4 - 6 rounds of the busy and the shutting-down
+  answers: re-asked every 1003 - 1051 ms, the fault shown, the sound back
+  after; mutant (the usual back-off): gaps of 2 s caught.
+- **The receiver's `err`** (the overload text "the audio thread cannot
+  keep up: audio is dropped (D2 and others)" and a 300-character one with
+  unbroken words, through the real status path): shown in the Recording
+  popover's note as sent, inside the popover and the window, no sideways
+  scroll, at 1600, 1366, 1024 and 390 px; gone when the status has none.
+- **Round 1's leftovers** (60 - 110 ms of sound after "reopen" and a
+  click): the page's own stop moments logged (`baStop`, on the render
+  clock the tap uses). Re-run focused on reopen / clicks / play-pause with
+  Chromium on one core at load 33 - 50: sound went on 101 - 661 ms after
+  the test sent an action at 7 actions, and stopped each time within one
+  render quantum of the page's stop, which came in the same frame that
+  first showed the action handled (the frames ran at 8 fps then). That is
+  the main thread handling the input late, not a late stop: the P2 check
+  now measures from the page's handling (a sound after the first frame
+  showing the action handled is still a violation). Round 1's mutants
+  again: no stop on pause, no decoder reset, a chunk off by one caught;
+  no stop on a seek is not reachable by B's actions any more (a press on
+  the timeline or the graph pauses first, so the session ends through
+  `baWant`) - the Skip check catches it (2 637 skips, the playhead back
+  15 times); a stale store is not reachable either (closing the replay
+  drops the store, and B reopens through Close).
+  At load 10, 300 actions (43 reopens): nothing. The silences after a
+  click / play (110 / 70 ms past the 0.3 s allowance) did not occur in 600
+  focused actions. Round 1's harness edge in Select (a press 6 ms before
+  a run's end) belonged to the old rule; Mark's suite reads the run each
+  press took from the press itself, so it cannot occur there.
