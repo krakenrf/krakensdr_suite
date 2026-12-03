@@ -1300,7 +1300,7 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
                 loop->defer([res, aborted, code, body = std::move(body), filename = std::move(filename)]() mutable {
                     if (*aborted) return;
                     if (code != 200) {
-                        const char* st = code == 413 ? "413 Payload Too Large" : code == 503 ? "503 Service Unavailable" : "500 Internal Server Error";
+                        const char* st = code == 404 ? "404 Not Found" : code == 413 ? "413 Payload Too Large" : code == 503 ? "503 Service Unavailable" : "500 Internal Server Error";
                         res->writeStatus(st)->writeHeader("Content-Type", "text/plain; charset=utf-8")->end(body);
                         return;
                     }
