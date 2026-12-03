@@ -6044,10 +6044,17 @@ next to the outputs, `out/cfc4df8/harness`, `harness_long2`).
   rotation into archives with varying limits (archives on and off), scans with writes and deletes made during them
   (1-150 s), failed scans, restarts; checked after every step: the list = the model's, by (frequency, id),
   `ready`, not ready -> empty, the version moves exactly when the list does, the answer's format, the status'
-  `tracks_ver`. Seeds 1-12 x 300 steps: 0 failing. 18 mutants (archives ignored, store ignored, sorted by id, the
+  `tracks_ver`. Seeds 1-12 x 300 steps: 0 failing. 19 mutants (archives ignored, store ignored, sorted by id, the
   tie order, the version's three rules, the scan's three replays, flush not noting, delete keeping the set, ready
   early, talkers listed, archive minutes not counted, the claim tie, a list while not ready, a failed scan as
-  ready): 18 caught - "tracks written during a scan" only once the mid-scan writes spanned a minute.
+  ready, the set forgotten before the delete's own flush): 19 caught (seeds 1-8 x 200 steps). "Tracks written
+  during a scan" was caught only once the mid-scan writes spanned a minute; "archive minutes not counted" needs a
+  file holding only a track's minutes (seed 5); "readiness not compared" by a directed first scan of an empty
+  store (the list empty before and after).
+- Found by the page test, then by the harness once half its deletes came with closed rows not yet written: a
+  delete flushes those rows first, and that flush noted their tracks as holding data again after the delete had
+  forgotten them - a frequency deleted within a minute of its VFO leaving stayed listed, empty, until the next
+  scan. Fixed (the tracks forgotten after the flush and the rows' deletion).
 - Wire (a TEST receiver + fake heimdall): the T forms answered with vfo -1 and the track; `T0` / `T-3` / `T 2` /
   `T5x` / `t5` / `16` / `-1` dropped (`T 2` was read as track 2 until stoll's leading space and sign were
   refused); bursts of 60 / 40 questions by track answered 1-4 times with the newest among them; unknown /
