@@ -943,6 +943,7 @@ body.ai-dk-off .ai-dk-hist,body.ai-dk-off .ai-dk-head .ai-on {display:none !impo
 .help .tip,.tip-fb{display:none;position:fixed;left:0;top:0;z-index:2147483647;width:max-content;max-width:min(240px,calc(100vw - 16px));background:var(--l2);border:1px solid #0068bb;color:var(--t0);padding:8px 10px;border-radius:5px;font-size:12px;font-weight:normal;line-height:1.5;text-align:left;box-shadow:0 6px 20px rgba(0,0,0,0.55);white-space:normal;pointer-events:none}
 .help.tip-open .tip,.tip-fb.on{display:block}
 .help.wide .tip,.tip-fb.wide{max-width:min(400px,calc(100vw - 16px))}
+.help.tip-open .tip[popover]:not(:popover-open){display:none}   /* (a copy of an open "?" - its parent's innerHTML rebuilt - stays shut) */
 .help .tip.tip-src{opacity:0}   /* (no popovers: the copy shows, the original stays for screen readers) */
 /* (the popover's own UA box: no inset / margin / scroll of its own) */
 .help .tip[popover],.page-tip[popover],.vfo-lvl-tip[popover],.bw-tip[popover]{right:auto;bottom:auto;margin:0;overflow:visible}
@@ -40786,12 +40787,15 @@ function tipCursorKind(c) {
 // focus); w, h: the bubble's size; vw, vh: the window - all in window px; z: the zoom the bubble's
 // left / top are in (inside the zoomed sidebar)} -> {left, top: the bubble's CSS left / top (/ z);
 // x, y: its top left in window px; side: 'above' | 'below' | 'right' | 'left' | 'over'}.
-// - What it explains: the control; a big one (taller than 40 px - a canvas, a panel -, or wider
-//   than 160 px and the bubble - a long row) by the pointer instead: the bubble goes by the
-//   pointer, not to the far edge of the control.
+// - What it explains: the control; a big one (taller than 48 px - a canvas, a panel, a rail
+//   button -, or wider than 160 px and the bubble - a long row) by the pointer instead: the bubble
+//   goes by the pointer, not to the far edge of the control.
 // - It keeps clear of that and of the cursor box: ABOVE (centred on it, or on its left edge when the
 //   bubble is the narrower; inside the window), else below, else right, else left - the first with
 //   room; the 6 px gap shrinks to what the window leaves.
+// - An ordinary (not big) control: clear of the cursor box SWEPT over the whole control (wherever
+//   the pointer goes on it), so the place does not depend on where the pointer is and the bubble
+//   never has to move while it is read (tipMustMove). No room for that: by the pointer, as below.
 // - No room round both: clear of the cursor box alone (then it covers part of the control); no
 //   room even for that: the window's edge away from the pointer. Never clamped onto the pointer
 //   when somewhere else has room.
@@ -40802,6 +40806,8 @@ function tipPos(o) {
   const tall = !!p && a[3] - a[1] > BIG_H, wide = !!p && a[2] - a[0] > Math.max(WIDE, w);
   const ref = [wide ? p.x : a[0], tall ? p.y : a[1], wide ? p.x : a[2], tall ? p.y : a[3]];
   const U = cb ? [Math.min(ref[0], cb[0]), Math.min(ref[1], cb[1]), Math.max(ref[2], cb[2]), Math.max(ref[3], cb[3])] : ref;
+  const d = p && !tall && !wide ? tipCursorBox(0, 0, p.k) : null;
+  const S = d ? [a[0] + d[0], a[1] + d[1], a[2] + d[2], a[3] + d[3]] : null;   // (the swept box holds the control)
   const inX = x => Math.max(M, Math.min(vw - M - w, x)), inY = y => Math.max(M, Math.min(vh - M - h, y));
   const x0 = inX(w < ref[2] - ref[0] ? ref[0] : (ref[0] + ref[2]) / 2 - w / 2);
   // (a side of R partly out of the window: the bubble stays in it - inX / inY - and still clear of R)
@@ -40813,9 +40819,20 @@ function tipPos(o) {
     if (R[0] - M >= w) return {x: inX(R[0] - Math.min(G, R[0] - M - w) - w), y, side: 'left'};
     return null;
   };
-  const q = around(U) || (cb && around(cb)) ||
+  const qs = S && around(S);
+  const q = qs || around(U) || (cb && around(cb)) ||
             {x: x0, y: p ? (p.y > vh / 2 ? M : inY(vh - M - h)) : inY(U[1] - G - h), side: 'over'};
-  return {left: q.x / z, top: q.y / z, x: q.x, y: q.y, side: q.side};
+  return {left: q.x / z, top: q.y / z, x: q.x, y: q.y, side: q.side, swept: !!qs};
+}
+// Must an open bubble move? (pure, like tipPos) - while its text, its size, its control's place
+// and the window are unchanged it stays where it is, wherever the pointer goes, unless the cursor
+// box at the pointer would touch it. o: {b: the bubble [l, t, r, b]; p: the pointer on its control
+// {x, y, k} or null; text, size, ctl, win: changed since it was placed (ctl: the control moved)}
+function tipMustMove(o) {
+  if (o.text || o.size || o.ctl || o.win) return true;
+  if (!o.p) return false;
+  const c = tipCursorBox(o.p.x, o.p.y, o.p.k), b = o.b;
+  return c[0] < b[2] && c[2] > b[0] && c[1] < b[3] && c[3] > b[1];
 }
 // the last pointer (mouse, finger, pen) on the page: {x, y, touch}
 let tipPtr = null;
@@ -40845,31 +40862,89 @@ function tipAtPointer(el, x, y, k) {
   const q = tipPos({a: [x, y, x, y], p: {x, y, k}, w: r.width, h: r.height, vw: window.innerWidth, vh: window.innerHeight});
   el.style.left = q.left + 'px'; el.style.top = q.top + 'px';
 }
-// What is up, to place again when the pointer moves (a hover tip follows it: on a big control it
-// goes by the pointer) or the bubble's size changes (code updates the text): help: the "?" icon's,
-// page: #page-tip's - {bub, own, ptr, follow}
+// What is up: help: the "?" icon's tip, page: #page-tip - {bub, own: its control, ptr: the pointer
+// it was placed by, close: how it goes, adopt: how it passes to a successor, and what it was placed
+// with: text, w, h, ar (the control's rect), vw, vh}.
+// It stays put while it is read (tipMustMove): checked when the pointer moves, its size changes
+// (ResizeObserver: code updates the text) or the window does. A bubble exists only while its
+// control is rendered (connected, with a box): an IntersectionObserver on the control - only
+// while a bubble is up - closes it within a frame when the control goes (display:none on it or
+// an ancestor, removed, its parent rebuilt without it). A control that code rebuilds in place
+// (a list re-rendered every second: the map popup, the decoder's facts, the trunk rows) is the same
+// control again: the bubble passes to the new element (tipSuccessor) and does not blink.
 const tipLive = {help: null, page: null};
-let tipRaf = 0, tipRO = null;
+let tipRaf = 0, tipRO = null, tipIO = null, tipPoll = 0;
+function tipRendered(el) { return !!el && el.isConnected && el.getClientRects().length > 0; }
+function tipPlaceLive(t, p) {
+  t.ptr = p;
+  const a = t.own.getBoundingClientRect();
+  tipPlace(t.bub, a, p);
+  const r = t.bub.getBoundingClientRect();
+  t.text = t.bub.textContent; t.w = r.width; t.h = r.height; t.vw = window.innerWidth; t.vh = window.innerHeight;
+  t.ar = [a.left, a.top, a.right, a.bottom];
+}
+// the same control rebuilt where it was: the element now at the middle of its last place, of the
+// same tag, id and classes, with help of its own, at the same place (+-2 px)
+function tipSuccessor(t) {
+  const r = t.ar;
+  if (!r) return null;
+  const x = (r[0] + r[2]) / 2, y = (r[1] + r[3]) / 2;
+  if (!(x >= 0 && y >= 0 && x < window.innerWidth && y < window.innerHeight)) return null;
+  let e = document.elementFromPoint(x, y);
+  if (!e) return null;
+  if (t.bub.id === 'page-tip') { tipAdoptUp(e); e = tipOwner(e); } else e = e.closest('.help');
+  const cls = el => String(el.className).replace(/\btip-open\b/g, '').trim();
+  if (!e || e === t.own || e.tagName !== t.own.tagName || e.id !== t.own.id || cls(e) !== cls(t.own) || !tipRendered(e)) return null;
+  const n = e.getBoundingClientRect();
+  return Math.abs(n.left - r[0]) < 2 && Math.abs(n.top - r[1]) < 2 && Math.abs(n.right - r[2]) < 2 && Math.abs(n.bottom - r[3]) < 2 ? e : null;
+}
+function tipGoneCheck() {
+  for (const k in tipLive) {
+    const t = tipLive[k];
+    if (!t || tipRendered(t.own)) continue;
+    const n = tipSuccessor(t);
+    if (n) t.adopt(n); else t.close();
+  }
+}
 function tipReplace() {
   tipRaf = 0;
+  tipGoneCheck();
   for (const k in tipLive) {
     const t = tipLive[k];
     if (!t) continue;
-    if (!t.own.isConnected) { tipLive[k] = null; continue; }
-    if (t.follow && tipPtr && !tipPtr.touch) t.ptr = tipPtrFor(t.own) || t.ptr;
-    tipPlace(t.bub, t.own.getBoundingClientRect(), t.ptr);
+    const p = tipPtrFor(t.own), b = t.bub.getBoundingClientRect(), a = t.own.getBoundingClientRect();
+    if (tipMustMove({b: [b.left, b.top, b.right, b.bottom], p, text: t.bub.textContent !== t.text,
+                     size: Math.abs(b.width - t.w) > 0.5 || Math.abs(b.height - t.h) > 0.5,
+                     ctl: Math.abs(a.left - t.ar[0]) > 0.5 || Math.abs(a.top - t.ar[1]) > 0.5 || Math.abs(a.right - t.ar[2]) > 0.5 || Math.abs(a.bottom - t.ar[3]) > 0.5,
+                     win: window.innerWidth !== t.vw || window.innerHeight !== t.vh}))
+      tipPlaceLive(t, p || t.ptr);
   }
 }
 function tipReplaceSoon() { if (!tipRaf) tipRaf = requestAnimationFrame(tipReplace); }
-function tipLiveSet(k, bub, own, follow) {
+// the controls of the open bubbles watched (nothing watched with no bubble up)
+function tipWatch() {
+  const own = [];
+  for (const k in tipLive) if (tipLive[k]) own.push(tipLive[k].own);
+  if (tipIO) { tipIO.disconnect(); tipIO = null; }
+  if (tipPoll) { cancelAnimationFrame(tipPoll); tipPoll = 0; }
+  if (!own.length) { if (tipRaf) { cancelAnimationFrame(tipRaf); tipRaf = 0; } return; }
+  if (typeof IntersectionObserver === 'function') {
+    tipIO = new IntersectionObserver(tipGoneCheck);
+    own.forEach(e => tipIO.observe(e));
+  } else {
+    const poll = () => { tipPoll = 0; tipGoneCheck(); if (tipLive.help || tipLive.page) tipPoll = requestAnimationFrame(poll); };
+    tipPoll = requestAnimationFrame(poll);
+  }
+}
+function tipLiveSet(k, bub, own, close, adopt) {
   const old = tipLive[k];
   if (tipRO && old && old.bub !== bub) tipRO.unobserve(old.bub);
-  if (!bub) { tipLive[k] = null; return; }
-  const ptr = tipPtrFor(own);
-  tipLive[k] = {bub, own, ptr, follow};
-  tipPlace(bub, own.getBoundingClientRect(), ptr);
+  if (!bub) { tipLive[k] = null; tipWatch(); return; }
+  const t = tipLive[k] = {bub, own, close, adopt};
+  tipPlaceLive(t, tipPtrFor(own));
   if (!tipRO && typeof ResizeObserver === 'function') tipRO = new ResizeObserver(tipReplaceSoon);
   if (tipRO && (!old || old.bub !== bub)) tipRO.observe(bub);
+  if (!old || old.own !== own) tipWatch();
 }
 
 function initHelpTips(){
@@ -40879,14 +40954,26 @@ function initHelpTips(){
   const ptrAt = e => { tipPtr = {x: e.clientX, y: e.clientY, touch: e.pointerType === 'touch' || e.pointerType === 'pen'}; };
   for (const t of ['pointerdown', 'pointerover']) window.addEventListener(t, ptrAt, {capture: true, passive: true});
   window.addEventListener('pointermove', e => { ptrAt(e); if (e.pointerType === 'mouse' && (tipLive.help || tipLive.page)) tipReplaceSoon(); }, {capture: true, passive: true});
+  window.addEventListener('resize', () => { if (tipLive.help || tipLive.page) tipReplaceSoon(); });
   function place(h){
     const tip=tipOf(h);
     if(!tip) return;
     const bub = TIP_TOP ? tip : tipFbShow(tip, h);
     tipLayer(bub, true);
-    tipLiveSet('help', bub, h, pinned !== h);
+    tipLiveSet('help', bub, h, () => { if (pinned === h) pinned = null; hide(h); },
+               n => {   // (rebuilt in place: its copy, the bubble where it was - placed by the same pointer)
+                 const pin = pinned === h, ptr = tipLive.help && tipLive.help.ptr;
+                 hide(h); if (pin) pinned = n; show(n);
+                 const t = tipLive.help;
+                 if (t && t.own === n && ptr && !tipPtrFor(n)) tipPlaceLive(t, ptr);
+               });
   }
-  function show(h){ if(shown&&shown!==h) hide(shown); h.classList.add('tip-open'); place(h); shown=h; }
+  function show(h){
+    if(shown===h && h.classList.contains('tip-open')) return;   // (up already: it stays where it is)
+    if(shown&&shown!==h) hide(shown);
+    if(!tipRendered(h)) return;
+    h.classList.add('tip-open'); shown=h; place(h);
+  }
   function hide(h){
     if(!h) return;
     h.classList.remove('tip-open');
@@ -40988,14 +41075,24 @@ function tipBubble() {
 function tipShow(owner, how) {
   clearTimeout(tipTimer); tipTimer = 0; tipPend = null;
   const text = tipText(owner).trim();
-  if (!text || !owner.isConnected) return false;
+  if (!text || !tipRendered(owner)) return false;
   const tip = tipBubble();
+  const up = tipFor === owner && tipLive.page && tipLive.page.own === owner;
   if (tip.textContent !== text) tip.textContent = text;
   tip.classList.add('on');
   tipLayer(tip, true);
   tipFor = owner; tipHow = how;
-  tipLiveSet('page', tip, owner, how === 'hover');   // (placed; a hover tip follows the pointer)
+  // up already: it stays where it is (a new text: placed again, by the pointer - tipReplace)
+  if (up) tipReplaceSoon(); else tipLiveSet('page', tip, owner, tipHide, tipAdoptBy);
   return true;
+}
+// the control rebuilt in place (tipSuccessor): the bubble passes to it, where it is
+function tipAdoptBy(n) {
+  const t = tipLive.page;
+  if (!t) return;
+  t.own = n; tipFor = n;
+  tipWatch();
+  if (!tipShow(n, tipHow)) tipHide();
 }
 function tipHide() {
   clearTimeout(tipTimer); tipTimer = 0; tipPend = null;
@@ -41051,6 +41148,7 @@ function pageTipInit() {
 
   // --- mouse: hover (after a pause), the title moved out of the browser's way at once ---
   const hoverAt = t => {
+    if (tipFor && !tipRendered(tipFor)) tipGoneCheck();   // (its control rebuilt under the pointer: the bubble passes to it first)
     if (tipHow === 'pin') return;
     const own = tipOwner(t);
     if (own && own === tipFor) { if (tipHow === 'hover') tipShow(own, 'hover'); return; }   // (its text may have changed)

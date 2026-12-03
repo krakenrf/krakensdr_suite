@@ -372,18 +372,47 @@ Now:
   centred, +-14 px; `auto` - both; a finger (touch, pen: help mode, press and
   hold, a tapped `?`) - +-24 px and 64 px below the touch point (the finger
   hides what is below it). The kind comes from the CSS cursor of the element
-  under the pointer. A **big control** - taller than 48 px (a canvas, a panel,
-  the rail's buttons), or wider than 160 px and the bubble (a long row) - is
-  explained by the pointer: the bubble goes right above the pointer (with
-  the gap), not to the control's far edge, and follows the pointer while it
-  moves over the control. With no room round the control and the cursor
-  together it keeps clear of the cursor box alone; with no room even for
-  that (a window smaller than the bubble), the window's edge away from the
-  pointer - never clamped onto the pointer while another place has room.
-  Keyboard focus has no pointer: above the control.
+  under the pointer. An **ordinary control** keeps clear of the cursor box
+  SWEPT over the whole control - every place the pointer can take on it,
+  for the cursor there - so its place does not depend on where the pointer
+  is (below a top-bar button that is ~34 px under the button: the price of
+  never under the arrow and never moving). A **big control** - taller than
+  48 px (a canvas, a panel, the rail's buttons), or wider than 160 px and
+  the bubble (a long row) - is explained by the pointer: the bubble goes
+  right above the pointer (with the gap), not to the control's far edge.
+  With no room for the swept box, or round a big control and the cursor
+  together, it keeps clear of the cursor box at the pointer alone; with no
+  room even for that (a window smaller than the bubble), the window's edge
+  away from the pointer - never clamped onto the pointer while another place
+  has room. Keyboard focus has no pointer: above the control.
+- **It does not move while it is read** (review 2026-12-04: a tooltip that
+  slid with the mouse - 46 of 64 probed, by up to 25 px - is hard to read).
+  While its text is unchanged and the pointer stays on its control, a bubble
+  stays where it was put; it is placed again only when (a) its text changes
+  (a canvas naming something else under the pointer: by the pointer again),
+  (b) the cursor box at the pointer would touch it, (c) its size, its
+  control's place or the window changes. The decision is a pure function
+  too (`tipMustMove`), asked on each pointer move while a bubble is up, on
+  a size change (ResizeObserver) and on a resize. An ordinary control's
+  swept place never meets (b); a big control's bubble no longer follows the
+  pointer. The VFO level and bandwidth readouts are live readouts of the
+  pointer and keep following it.
+- **A bubble exists only while its control is rendered** (connected, with a
+  box). While a bubble is up - and only then - an IntersectionObserver
+  watches its control; within a frame of the control going (display:none on
+  it or an ancestor, removed, its parent rebuilt without it) the bubble
+  closes the way it would anyway (`tipHide()`; a `?` tip unpinned). Before,
+  such a bubble stayed, and the next mouse move put it at the window's top
+  left corner (a gone control's rect is 0 x 0 at 0, 0). A control that code
+  rebuilds in place - the page re-renders many lists every 0.25 - 2 s: the
+  map popup, the map's DF talker table, the decoder's facts table and tab
+  buttons, the trunk rows, the excursion block, Send IQ's progress - comes
+  back as a new element of the same tag, id and classes at the same place:
+  the bubble passes to it (`tipSuccessor`) and neither blinks nor moves.
+  The copy of an open `?` that an `innerHTML` rebuild makes stays shut
+  (the popover state is not copied).
 - The pointer is the last pointer event (`tipPtr`, a capture listener ahead
-  of help mode's, which eats the press); a bubble whose size changes while it
-  is up (code updating the text) is placed again (ResizeObserver).
+  of help mode's, which eats the press).
 
 Tests (job 2214d069, scratch): `tipcheck.py` + `check.js` (the check above:
 for each bubble shown, the points of it something else paints over -
@@ -398,15 +427,26 @@ it - goes to the window's edge away from the finger and meets it.
 `tippos_test.js` (node, `tipPos` taken from the page by text):
 20,000 random cases - control rects (icons, rows, canvases, as big as the
 window, partly outside it), pointers on them of every kind, bubble sizes,
-windows 240 x 160 - 1940 x 1100, sidebar zoom 0.8 - 1.6 - hold four
+windows 240 x 160 - 1940 x 1100, sidebar zoom 0.8 - 1.6 - hold the
 invariants: inside the window whenever it fits; never meets the cursor box
 when any place avoids it; never covers its control when there is room;
-above whenever above fits; plus "by the pointer" for big controls; and
-each of 15 mutants (one rule broken) fails them. `regress.py`: hover delay,
-leave, Esc, a press, scroll, resize, Tab / focus, a `?` hovered / clicked to
-pin / focused / updated while open, help mode eating the press, press and
-hold, a quick tap, the phone's drawer - with popovers and without
-(`showPopover` deleted).
+above whenever above fits; "by the pointer" for big controls; for an
+ordinary control with room for the swept box, the same place for every
+pointer position on it, clear of the cursor box at each; `tipMustMove` true
+only for (a) - (c); and each of 21 mutants (one rule broken) fails them.
+`move_test.py`: real mouse moves over the top bar's and the sidebar's
+controls never move their bubble; on a wide sidebar row and a big area it
+stays for moves clear of it, moves when the cursor box reaches it, and is
+placed again by the pointer for a new text. `gone_test.py`: hover, focus,
+help-mode pin, press and hold, a `?` hovered or pinned x display:none on an
+ancestor, removed, the parent rebuilt without it -> no bubble, nothing in
+the top layer, no observer or frame callback left; rebuilt in place -> the
+bubble on the new element, where it was; with popovers and without; the
+rule removed, every pinned case fails. `regress.py`: hover delay, leave,
+Esc, a press, scroll, resize, Tab / focus, a `?` hovered / clicked to pin /
+focused / updated while open, help mode eating the press, press and hold, a
+quick tap, the phone's drawer - with popovers and without (`showPopover`
+deleted).
 
 **So a control needs only a `title` (or `data-tip`)** - no setup, no
 per-element script - and its help works with a mouse, a keyboard and on
