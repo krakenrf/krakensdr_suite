@@ -1553,6 +1553,8 @@ body.rp-both .rp-vsplit:hover, body.rp-both .rp-vsplit.dragging {background:var(
 .lr-aud .map-btn[aria-disabled="true"] {opacity:.55}
 .lr-strip.compact .lr-aud .map-btn > span {display:none}
 #lr-speed:disabled {opacity:.6}
+/* (the audio's space, limit and Delete wrap as one: never the unit alone on a line) */
+.dr-aud-lim {display:inline-flex;align-items:center;gap:8px;white-space:nowrap}
 .dr-aud .ic {color:var(--t4)}
 .dr-aud.on .ic {color:var(--t1)}
 /* (a phone's top line has no room for it: the audio's switch is in the Recording popover there - it is in both) */
@@ -4483,10 +4485,10 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
                 <div class="ctrl-row">
                   <label title="Space the recorded audio takes on the receiver, of its own size limit">Audio</label>
                   <input type="checkbox" class="sw" id="dr-aud2" aria-label="Record the audio too" onchange="baSetRec(this)">
-                  <span id="dr-aud-used" class="dr-used">&mdash;</span><span class="u">of</span>
+                  <span class="dr-aud-lim"><span id="dr-aud-used" class="dr-used">&mdash;</span><span class="u">of</span>
                   <input type="number" id="dr-aud-mb" min="20" max="100000" step="10" style="width:62px" aria-label="Audio size limit" title="The audio's size limit (MB, 20 - 100000): past it the oldest audio goes" onkeydown="if(event.key==='Enter')this.blur()" onchange="baSetMb(this)">
                   <span class="u">MB</span>
-                  <button type="button" class="btn sm" id="dr-aud-del" onclick="baDelete()" aria-label="Delete audio" title="Delete all recorded audio (the bearings stay)"><svg class="ic" aria-hidden="true"><use href="#i-trash"/></svg></button>
+                  <button type="button" class="btn sm" id="dr-aud-del" onclick="baDelete()" aria-label="Delete audio" title="Delete all recorded audio (the bearings stay)"><svg class="ic" aria-hidden="true"><use href="#i-trash"/></svg></button></span>
                 </div>
                 <div class="dr-note" id="dr-aud-note"></div>
               </div>
