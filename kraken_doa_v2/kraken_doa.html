@@ -44422,6 +44422,7 @@ const BA_FETCH_TO = 6000;    // ms: a fetch's timeout (P4: the playhead never wa
 const BA_AHEAD = 12000, BA_REFILL = 7000;   // ms of playback the fetches reach ahead; asked again below this
 const BA_BEHIND = 20000, BA_KEEP = 600000;  // raw audio kept from this far behind the playhead; at most this much in all (P5)
 const BA_Q_GAP = 250, BA_Q_LOST = 4000;    // BRG_AUD_Q: at most one every BA_Q_GAP ms, one out at a time; no answer in BA_Q_LOST: lost
+const BA_LANE_LIVE = 5000;                  // the lane following the present: asked again every 5 s
 const BA_SKIP_LOOK = 2000, BA_SKIP_PRE = 500;   // Skip silence: when the next 2 s are silent, to 0.5 s before the next audio
 let baTimer = 0, baCol = null;
 
@@ -44873,7 +44874,9 @@ function baLaneDraw(c, g, rp, t0, t1, span) {
   // the view on the recording's clock (ms)
   const ta = rp ? lrTOfG(Math.max(0, t0 * 1000)) : t0 * 1000, tb = rp ? lrTOfG(Math.min(lr.G1, t1 * 1000)) : t1 * 1000;
   const L = baLane && baLane.track === track ? baLane : null, w = tb - ta, live = !rp && bhUi.live;
-  const want = !L || ta < L.t0 || tb > L.t1 || (L.t1 - L.t0 > 4 * 1.5 * w && L.res > 1000) || (live && performance.now() - L.at > 5000);
+  // (following the present the view's top is always newer than the answer: asked again every 5 s, not at every
+  // frame - BA_LANE_LIVE)
+  const want = !L || ta < L.t0 || tb > L.t1 + (live ? BA_LANE_LIVE : 0) || (L.t1 - L.t0 > 4 * 1.5 * w && L.res > 1000) || (live && performance.now() - L.at > BA_LANE_LIVE);
   if (want && w > 0) {
     const key = track + ':' + Math.round(ta / 1000) + ':' + Math.round(tb / 1000);
     const W = baQWant.lane;
