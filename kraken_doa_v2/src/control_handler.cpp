@@ -2584,7 +2584,18 @@ void ControlHandler::handle_message_impl(string_view message) {
     }
     else if (message.starts_with("BRG_HIST_DELETE:")) {
         if (playback::active()) throw CommandRejected("not while a playback runs");
-        bhist::delete_history(std::stoi(string(message.substr(16))));
+        const string a(message.substr(16));
+        if (a.starts_with("T")) {
+            // T<track>: one frequency's history by its track (an earlier frequency no VFO is on); the T makes an
+            // older receiver's stoi fail - it refuses the command rather than delete a VFO's history
+            size_t n = 0;
+            const int64_t tr = std::stoll(a.substr(1), &n);
+            if (n + 1 != a.size()) throw CommandRejected("BRG_HIST_DELETE:T<track>");
+            string err;
+            if (!bhist::delete_track(tr, &err)) throw CommandRejected(err);
+        } else {
+            bhist::delete_history(std::stoi(a));
+        }
     }
     else if (message == "GET_BRG_HIST") {
         broadcast(bhist::status_message());

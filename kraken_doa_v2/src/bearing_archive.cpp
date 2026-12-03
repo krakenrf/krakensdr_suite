@@ -1197,7 +1197,7 @@ bool File::info(FileInfo* fi) {
     }
     fi->tracks.clear();
     const auto trk = tracks();
-    if (ok && sqlite3_prepare_v2(db_, "SELECT track, tbl, SUM(n) FROM blocks WHERE tbl IN (1, 2) GROUP BY track, tbl", -1, &st, nullptr) != SQLITE_OK) {
+    if (ok && sqlite3_prepare_v2(db_, "SELECT track, tbl, SUM(n) FROM blocks WHERE tbl IN (1, 2, 3) GROUP BY track, tbl", -1, &st, nullptr) != SQLITE_OK) {
         ok = false;
         rc_ = sqlite3_extended_errcode(db_);
     } else if (ok) {
@@ -1207,7 +1207,8 @@ bool File::info(FileInfo* fi) {
             const int64_t id = sqlite3_column_int64(st, 0);
             TrackInfo& t = m[id];
             t.id = id;
-            (sqlite3_column_int(st, 1) == T_RECS ? t.recs : t.secs) = sqlite3_column_int64(st, 2);
+            const int tb = sqlite3_column_int(st, 1);
+            (tb == T_RECS ? t.recs : tb == T_MINS ? t.mins : t.secs) = sqlite3_column_int64(st, 2);
         }
         if (rc != SQLITE_DONE) {
             ok = false;

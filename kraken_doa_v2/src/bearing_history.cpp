@@ -91,6 +91,8 @@ int64_t steady_ms() { return bhist_test_steady_ms(); }
 std::function<void(rot::Params&)> g_test_params;
 std::function<void()> g_test_after_recover;   // (a test: after a pass's recovery, before the rotation)
 std::function<int64_t()> g_test_avail;   // (the test's disk: the free bytes a copy sees)
+std::function<std::vector<std::pair<int, double>>()> g_test_vfos;   // (the test's VFOs for watch(): id, frequency)
+std::function<void()> g_test_mid_scan;   // (the test: between the store scan's read and its merge)
 #else
 int64_t now_ms() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -158,6 +160,13 @@ struct Track {
     int64_t first_s = 0, last_s = 0;
     int vfo = -1;             // the VFO feeding it now (-1: none)
 };
+// an entry of the earlier frequencies' list (BRG_HIST_TRACKS - the doc's "Earlier frequencies")
+struct TkEntry {
+    int64_t id = 0;
+    double freq = 0;
+    int64_t first_s = 0, last_s = 0;
+    int vfo = -1;
+};
 struct Shared {
     std::mutex mu;
     std::map<int64_t, Track> tracks;
@@ -180,6 +189,15 @@ struct Shared {
     int64_t grace_until_ms = 0;            // (unused since round 5)
     std::string arch_notice;               // said once a run: an older copy of the recording was found (new 2)
     bool lost = false;                     // something recorded was ever deleted (trimmed is a claim then)
+    // the earlier frequencies (the doc's "Earlier frequencies"): the tracks with rows in the store - the
+    // archive thread's scan of the minutes' keys (st_scan) + the tracks the worker wrote since (st_add) - those
+    // deleted meanwhile (st_del); ready after the first scan. The list as last given out and its version
+    // (tk_ver: changes whenever the list does - the status' tracks_ver)
+    std::set<int64_t> st_has, st_add, st_del;
+    bool st_scanning = false, st_ready = false;
+    std::vector<TkEntry> tk_list;
+    bool tk_ready = false;
+    uint32_t tk_ver = 0;
     struct Last {
         uint64_t id = 0;
         std::string cmd, msg;
@@ -187,7 +205,13 @@ struct Shared {
     } last;
 };
 Shared& SH() {
-    static Shared* s = new Shared;   // never destroyed: threads may run while the process exits
+    // never destroyed: threads may run while the process exits. The list's version starts anywhere: a page that
+    // kept a list of the run before is not told "the same" by a number that only happens to match
+    static Shared* s = [] {
+        auto* p = new Shared;
+        p->tk_ver = static_cast<uint32_t>(std::random_device{}());
+        return p;
+    }();
     return *s;
 }
 
@@ -317,6 +341,56 @@ void post(std::function<void()> j) {
 }
 
 void mark_changed() { SH().ver++; }   // caller holds SH().mu
+
+// ---- the earlier frequencies (BRG_HIST_TRACKS; the doc's "Earlier frequencies") ------
+// (SH().mu held) the list now: every track of the store in use with tid "" that has rows the graph can show -
+// per-second or per-minute rows in the store (st_has) or in one of this store's readable archive files (as the
+// readers take them: rot::store_files) -, ordered by frequency, then by id
+std::vector<TkEntry> tk_build_locked() {
+    Shared& S = SH();
+    std::set<int64_t> in_arch;
+    if (!S.store.empty())
+        for (const auto& f : S.files)
+            if (f.ok && !f.missing && f.store == S.store)
+                for (const auto& t : f.tracks)
+                    if (t.secs > 0 || t.mins > 0) in_arch.insert(t.id);
+    std::vector<TkEntry> out;
+    for (const auto& [id, t] : S.tracks)
+        if (t.tid.empty() && (S.st_has.count(id) || in_arch.count(id))) out.push_back(TkEntry{id, t.freq, t.first_s, t.last_s, t.vfo});
+    std::sort(out.begin(), out.end(), [](const TkEntry& a, const TkEntry& b) { return a.freq != b.freq ? a.freq < b.freq : a.id < b.id; });
+    return out;
+}
+// (SH().mu held) the list as given out (the status' tracks_ver, BRG_HIST_TRACKS) made again; its version moves when
+// it changed: an entry added or gone, its frequency or VFO, the first / last second of one no VFO is on (a watched
+// one's last moves at every write - not a change: the status' vfos[] carry it), or the list became ready (until
+// then it is empty)
+void tk_refresh_locked() {
+    Shared& S = SH();
+    // (before the first scan of the store the list is not known: none, ready false)
+    std::vector<TkEntry> now = S.st_ready ? tk_build_locked() : std::vector<TkEntry>{};
+    auto same = [](const TkEntry& a, const TkEntry& b) {
+        return a.id == b.id && a.freq == b.freq && a.vfo == b.vfo && (a.vfo >= 0 || (a.first_s == b.first_s && a.last_s == b.last_s));
+    };
+    if (S.st_ready != S.tk_ready || now.size() != S.tk_list.size() || !std::equal(now.begin(), now.end(), S.tk_list.begin(), same)) S.tk_ver++;
+    S.tk_list = std::move(now);
+    S.tk_ready = S.st_ready;
+}
+// {"brg_hist_tracks":{req, ver, ready, tracks:[{track, mhz, first, last, vfo}]}} - to the page that asked
+std::string tracks_message(uint32_t req) {
+    std::ostringstream o;
+    std::lock_guard<std::mutex> lk(SH().mu);
+    tk_refresh_locked();
+    const Shared& S = SH();
+    o << "{\"brg_hist_tracks\":{\"req\":" << req << ",\"ver\":" << S.tk_ver << ",\"ready\":" << (S.tk_ready ? "true" : "false") << ",\"tracks\":[";
+    bool first = true;
+    for (const auto& e : S.tk_list) {
+        o << (first ? "" : ",") << "{\"track\":" << e.id << ",\"mhz\":" << num(e.freq / 1e6, 6) << ",\"first\":" << e.first_s << ",\"last\":" << e.last_s
+          << ",\"vfo\":" << e.vfo << "}";
+        first = false;
+    }
+    o << "]}}";
+    return o.str();
+}
 
 // ============================================================================
 // The database (the worker thread only)
@@ -1148,10 +1222,27 @@ struct Worker {
 
     // ---- who is watched now: a row per VFO and second, frames or not
     void watch(int64_t t) {
-        if (multi_tuner_mode() || !doa_enabled.load() || doa_is_calibrating()) return;
-        const double centre = ChannelManager::get_frequency(active_channel.load());
         const int64_t s = t / 1000;
         const int64_t ts = steady_ms();   // (the retune grace and "gone": not the wall clock, which can jump)
+#ifdef BHIST_TEST
+        // (the test's VFOs: id -> frequency, watched as a VFO whose DoA is current)
+        if (g_test_vfos) {
+            for (const auto& [id, freq] : g_test_vfos()) {
+                const int64_t tr = track_for(id, freq);
+                {
+                    std::lock_guard<std::mutex> lk(SH().mu);
+                    SH().vfo_seen_ms[id] = ts;
+                }
+                if (!tr) continue;
+                Sec& x = secs[{tr, s}];
+                x.vfo = id;
+                x.mon = true;
+            }
+        } else
+#endif
+        {
+        if (multi_tuner_mode() || !doa_enabled.load() || doa_is_calibrating()) return;
+        const double centre = ChannelManager::get_frequency(active_channel.load());
         for (const auto& dec : decimator_manager.getAllDecimators()) {
             if (!dec || !dec->music_processor || dec->being_deleted.load()) continue;
             auto& mp = *dec->music_processor;
@@ -1175,6 +1266,7 @@ struct Worker {
             float snr;
             if (vlvl::snr_db(id, &snr) && is_finite_value(snr)) x.snr = std::max(x.snr, static_cast<int>(std::clamp(std::lround(snr), -127L, 127L)));
             x.sq = (dec->squelch_enabled.load() ? 1 : 0) | (dec->squelch_open.load() ? 2 : 0);
+        }
         }
         // VFOs gone (removed, DoA off for them): their tracks are free again
         std::lock_guard<std::mutex> lk(SH().mu);
@@ -1526,6 +1618,16 @@ struct Worker {
                     if (it != SH().tracks.end()) it->second.last_s = std::max(it->second.last_s, s);
                 }
             if (werr.empty()) SH().rows_s += static_cast<int64_t>(ready.size());
+            // (the earlier frequencies: these tracks have rows in the store now - kept aside too while a scan runs)
+            if (werr.empty()) {
+                Shared& S = SH();
+                auto has = [&S](int64_t tr) {
+                    S.st_has.insert(tr);
+                    if (S.st_scanning) S.st_add.insert(tr);
+                };
+                for (const auto& [tr, s] : last) has(tr);
+                for (const auto& e : ready_min) has(e.first.first);
+            }
             if (SH().write_err != werr) {
                 SH().write_err = werr;
             }
@@ -1768,9 +1870,10 @@ struct Worker {
     // BRG_HIST_Q: the time x bearing histogram (binary type 12 sub 1) in a bearing
     // frame (0 as recorded, 1 relative, 2 GPS course, 3 compass, 4 fixed), from
     // the store and this store's archives (protocol 3 trailer: docs)
-    std::string histogram(uint32_t req, int vfo, int64_t t0, int64_t t1, int rows, int frame) {
+    // (track_q > 0: a question by track - an earlier frequency; vfo -1 in the answer)
+    std::string histogram(uint32_t req, int vfo, int64_t t0, int64_t t1, int rows, int frame, int64_t track_q = 0) {
         flush();
-        const int64_t tr = track_of(vfo);
+        const int64_t tr = track_q > 0 ? track_q : track_of(vfo);
         const double bin = static_cast<double>(t1 - t0) / rows;
         std::vector<float> cell(static_cast<size_t>(rows) * BINS, 0.f), marg(BINS, 0.f);
         std::vector<double> mon(rows, 0), onn(rows, 0), covn(rows, 0), covd(rows, 0);
@@ -1897,11 +2000,12 @@ struct Worker {
     // BRG_HIST_AT: the stored second in [t0, t1] whose lobe - in the frame - is
     // strongest at the bearing b (b < 0: the one nearest the middle); the lobe
     // sent as recorded + every heading of that second (the page turns it)
-    std::string lobe_at(uint32_t req, int vfo, int64_t t0, int64_t t1, double b, int frame) {
+    std::string lobe_at(uint32_t req, int vfo, int64_t t0, int64_t t1, double b, int frame, int64_t track_q = 0) {
         flush();
-        const int64_t tr = track_of(vfo);
+        const int64_t tr = track_q > 0 ? track_q : track_of(vfo);
         std::ostringstream o;
-        o << "{\"brg_hist_at\":{\"req\":" << req << ",\"vfo\":" << vfo;
+        // (track: the history asked about - the VFO's track then, or the one named)
+        o << "{\"brg_hist_at\":{\"req\":" << req << ",\"vfo\":" << vfo << ",\"track\":" << tr;
         bool found = false;
         if (tr && db.db) {
             const double mid = 0.5 * (t0 + t1);
@@ -3534,6 +3638,59 @@ rot::Result arch_pass(sqlite3* ro, const std::string& dir, const std::function<b
     return r;
 }
 
+// The earlier frequencies: which tracks have rows in the store (SH().st_has) - the keys of the minutes' table:
+// every watched second makes its minute, written with or after it (the same flush or a later one, so its chunk is
+// not older), and the rotation takes the oldest chunks first - a track with seconds in the store has its minute
+// there, or still waiting in the worker (open, or closed and not written yet: asked of the worker after the read).
+// Read on this thread's own connection (ro): the worker and the uWS loop never wait for it (measured: the doc's
+// "Earlier frequencies"). What the worker writes or deletes meanwhile (st_add / st_del) is applied after: the
+// read's snapshot starts after they were cleared. At the start and after a rotation pass that moved rows out
+// (call: runs a function on the worker - on_worker). false: the read failed (the set stays as it was)
+bool store_scan(sqlite3* ro, const std::function<bool(std::function<void()>)>& call) {
+    {
+        std::lock_guard<std::mutex> lk(SH().mu);
+        SH().st_scanning = true;
+        SH().st_add.clear();
+        SH().st_del.clear();
+    }
+    std::set<int64_t> got;
+    int rc = SQLITE_ERROR;
+    sqlite3_stmt* st = nullptr;
+    if (ro && sqlite3_prepare_v2(ro, "SELECT DISTINCT track FROM mins", -1, &st, nullptr) == SQLITE_OK)
+        while ((rc = sqlite3_step(st)) == SQLITE_ROW) got.insert(sqlite3_column_int64(st, 0));
+    if (st) sqlite3_finalize(st);
+#ifdef BHIST_TEST
+    if (g_test_mid_scan) g_test_mid_scan();   // (the test: the worker writes / deletes while the scan runs)
+#endif
+    std::set<int64_t> open;
+    const bool asked = call([&open] {
+        if (!g_worker) return;
+        for (const auto& e : g_worker->mins) open.insert(e.first.first);
+        for (const auto& e : g_worker->ready_min) open.insert(e.first.first);
+    });
+    std::lock_guard<std::mutex> lk(SH().mu);
+    Shared& S = SH();
+    S.st_scanning = false;
+    if (rc != SQLITE_DONE || !asked) {
+        // (the next one tries again; the tracks written meanwhile are in st_has already)
+        static int64_t logged = -1000000;
+        if (steady_ms() - logged > 600000) {
+            logged = steady_ms();
+            std::cerr << "Bearing history: cannot list the store's frequencies: " << (ro ? sqlite3_errstr(rc) : "no connection") << std::endl;
+        }
+        return false;
+    }
+    for (int64_t d : S.st_del) got.erase(d);
+    got.insert(S.st_add.begin(), S.st_add.end());
+    got.insert(open.begin(), open.end());
+    S.st_has.swap(got);
+    S.st_add.clear();
+    S.st_del.clear();
+    S.st_ready = true;
+    mark_changed();
+    return true;
+}
+
 void arch_main() {
     while (!g_db_ready.load() && !g_stop.load()) std::this_thread::sleep_for(std::chrono::milliseconds(100));
     sqlite3* ro = nullptr;
@@ -3544,6 +3701,10 @@ void arch_main() {
     if (ro) sqlite3_busy_timeout(ro, 5000);
     const std::string dir = arch::dir_path();
     int64_t next_ms = steady_ms() + 2000;   // the first pass soon after the start (the limits are known: main set them)
+    // the earlier frequencies: the store's tracks read at the start, again after a pass moved rows out (a failed
+    // read: tried again a pass later)
+    bool scan_due = true;
+    int64_t scan_ms = 0;
     while (!g_stop.load()) {
         std::deque<std::function<void()>> js;
         bool wake;
@@ -3558,6 +3719,10 @@ void arch_main() {
         for (auto& j : js) j();
         run_snaps();
         const int64_t ts = steady_ms();
+        if (ro && scan_due && ts >= scan_ms) {
+            scan_due = !store_scan(ro, on_worker);
+            scan_ms = ts + BOUND_MS;
+        }
         // the grace has passed: a pass with the page's limits
         {
             std::lock_guard<std::mutex> lk(g_gr_mu);
@@ -3566,7 +3731,11 @@ void arch_main() {
         if (!ro || !(wake || ts >= next_ms) || !g_mb_known.load()) continue;
         next_ms = ts + BOUND_MS;
         if (playback::active()) continue;   // (its settings are a sandbox: no pass on them)
-        arch_pass(ro, dir, on_worker);
+        const rot::Result r = arch_pass(ro, dir, on_worker);
+        if (r.archived || r.deleted) {
+            scan_due = !store_scan(ro, on_worker);
+            scan_ms = steady_ms() + BOUND_MS;
+        }
     }
     if (ro) sqlite3_close(ro);
 }
@@ -4382,6 +4551,7 @@ std::string arch_list_message() {
           << ",\"raw\":" << f.raw << ",\"tracks\":[";
         bool tf = true;
         for (const auto& t : f.tracks) {
+            if (t.recs + t.secs == 0) continue;   // (a track with only minutes there: not listed, as before they were counted)
             o << (tf ? "" : ",") << "{\"track\":" << t.id << ",\"mhz\":" << num(t.freq_hz / 1e6, 4) << ",\"tid\":\"" << json_escape(t.tid)
               << "\",\"rows\":" << t.recs << ",\"secs\":" << t.secs << "}";
             tf = false;
@@ -4558,63 +4728,98 @@ bool parse_spans(const std::string& str, Span* sp, std::string* err) {
     return true;
 }
 
-void delete_history(int vfo) {
+namespace {
+// the store's part of a delete (on the worker): vfo >= 0 that VFO's track, track > 0 that track, else every track;
+// the tracks deleted into *trs
+void delete_store_part(int vfo, int64_t track, std::vector<int64_t>* trsp) {
+    std::vector<int64_t>& trs = *trsp;
+    Worker* w = g_worker;
+    if (!w || !w->db.db || playback::active()) return;
+    {
+        std::lock_guard<std::mutex> lk(SH().mu);
+        Shared& S = SH();
+        if (track > 0) {
+            if (!S.tracks.count(track)) return;
+            trs.push_back(track);
+        } else if (vfo < 0) {
+            for (const auto& [id, t] : S.tracks) trs.push_back(id);
+        } else {
+            auto it = S.vfo_track.find(vfo);
+            if (it == S.vfo_track.end()) return;
+            trs.push_back(it->second);
+        }
+        // (the earlier frequencies: none of their rows in the store any more - a scan running keeps them out)
+        for (int64_t tr : trs) {
+            S.st_has.erase(tr);
+            S.st_add.erase(tr);
+            if (S.st_scanning) S.st_del.insert(tr);
+        }
+        mark_changed();
+    }
+    for (auto it = w->secs.begin(); it != w->secs.end();)
+        it = std::find(trs.begin(), trs.end(), it->first.first) != trs.end() ? w->secs.erase(it) : std::next(it);
+    for (auto it = w->mins.begin(); it != w->mins.end();)
+        it = std::find(trs.begin(), trs.end(), it->first.first) != trs.end() ? w->mins.erase(it) : std::next(it);
+    w->flush();
+    w->db.exec("BEGIN");
+    for (int64_t tr : trs) {
+        const std::string id = std::to_string(tr);
+        w->db.exec(("DELETE FROM secs WHERE track=" + id + "; DELETE FROM mins WHERE track=" + id + "; DELETE FROM recs WHERE track=" + id).c_str());
+    }
+    w->db.exec("COMMIT");
+    w->stats();
+}
+// the archives' part (on the archive thread): those tracks' rows out of this store's archive files; a file left
+// empty removed. The number of files changed
+int delete_arch_part(const std::vector<int64_t>& trs) {
+    int n = 0;
+    for (const auto& fi : our_files()) {
+        arch::File af;
+        std::string e;
+        if (!af.open(arch::dir_path() + "/" + fi.name, false, &e)) continue;
+        if (af.drop_tracks(trs, &e)) n++;
+        const bool empty = af.segments() == 0 || [&] {
+            std::vector<arch::File::Block> bl;
+            const bool ok = af.blocks(arch::T_RECS, -1, INT64_MIN, INT64_MAX, &bl) && af.blocks(arch::T_SECS, -1, INT64_MIN, INT64_MAX, &bl) &&
+                            af.blocks(arch::T_MINS, -1, INT64_MIN, INT64_MAX, &bl);
+            return ok && bl.empty();   // (a read error is not "empty")
+        }();
+        af.close();
+        std::error_code ec;
+        if (empty && arch::rec_journal(fi.name) && std::filesystem::remove(arch::dir_path() + "/" + fi.name, ec)) arch::rec_forget(fi.name);
+    }
+    publish_files();
+    g_arch_changed = true;
+    return n;
+}
+void delete_job(int vfo, int64_t track) {
     // on the archive thread (never while a rotation reads these rows): the store's
     // part on the worker, then this store's archives
-    arch_post([vfo] {
+    arch_post([vfo, track] {
         auto trsp = std::make_shared<std::vector<int64_t>>();
-        if (!on_worker([vfo, trsp] {
-            std::vector<int64_t>& trs = *trsp;
-            Worker* w = g_worker;
-            if (!w || !w->db.db || playback::active()) return;
-            {
-                std::lock_guard<std::mutex> lk(SH().mu);
-                if (vfo < 0) {
-                    for (const auto& [id, t] : SH().tracks) trs.push_back(id);
-                } else {
-                    auto it = SH().vfo_track.find(vfo);
-                    if (it == SH().vfo_track.end()) return;
-                    trs.push_back(it->second);
-                }
-                mark_changed();
-            }
-            for (auto it = w->secs.begin(); it != w->secs.end();)
-                it = std::find(trs.begin(), trs.end(), it->first.first) != trs.end() ? w->secs.erase(it) : std::next(it);
-            for (auto it = w->mins.begin(); it != w->mins.end();)
-                it = std::find(trs.begin(), trs.end(), it->first.first) != trs.end() ? w->mins.erase(it) : std::next(it);
-            w->flush();
-            w->db.exec("BEGIN");
-            for (int64_t tr : trs) {
-                const std::string id = std::to_string(tr);
-                w->db.exec(("DELETE FROM secs WHERE track=" + id + "; DELETE FROM mins WHERE track=" + id + "; DELETE FROM recs WHERE track=" + id).c_str());
-            }
-            w->db.exec("COMMIT");
-            w->stats();
-        }))
-            return;   // (stopping)
+        if (!on_worker([vfo, track, trsp] { delete_store_part(vfo, track, trsp.get()); })) return;   // (stopping)
         const std::vector<int64_t> trs = *trsp;
         if (trs.empty()) return;
-        int n = 0;
-        for (const auto& fi : our_files()) {
-            arch::File af;
-            std::string e;
-            if (!af.open(arch::dir_path() + "/" + fi.name, false, &e)) continue;
-            if (af.drop_tracks(trs, &e)) n++;
-            const bool empty = af.segments() == 0 || [&] {
-                std::vector<arch::File::Block> bl;
-                const bool ok = af.blocks(arch::T_RECS, -1, INT64_MIN, INT64_MAX, &bl) && af.blocks(arch::T_SECS, -1, INT64_MIN, INT64_MAX, &bl) &&
-                                af.blocks(arch::T_MINS, -1, INT64_MIN, INT64_MAX, &bl);
-                return ok && bl.empty();   // (a read error is not "empty")
-            }();
-            af.close();
-            std::error_code ec;
-            if (empty && arch::rec_journal(fi.name) && std::filesystem::remove(arch::dir_path() + "/" + fi.name, ec)) arch::rec_forget(fi.name);
-        }
-        publish_files();
-        g_arch_changed = true;
-        std::cout << "Bearing history: deleted " << (vfo < 0 ? std::string("everything") : "D" + std::to_string(vfo) + "'s frequency")
+        const int n = delete_arch_part(trs);
+        std::cout << "Bearing history: deleted "
+                  << (track > 0 ? "the history of track " + std::to_string(track) : vfo < 0 ? std::string("everything") : "D" + std::to_string(vfo) + "'s frequency")
                   << (n ? " (and from " + std::to_string(n) + " archive file(s))" : std::string()) << std::endl;
     });
+}
+}  // namespace
+
+void delete_history(int vfo) { delete_job(vfo, 0); }
+
+bool delete_track(int64_t track, std::string* err) {
+    {
+        std::lock_guard<std::mutex> lk(SH().mu);
+        if (track <= 0 || !SH().tracks.count(track)) {
+            *err = "no such frequency's history (track " + std::to_string(track) + ")";
+            return false;
+        }
+    }
+    delete_job(-1, track);
+    return true;
 }
 
 bool status_changed() {
@@ -4715,6 +4920,9 @@ std::string status_message() {
           << ",\"msg\":\"" << json_escape(S.last.msg) << "\"}}";
         o << ",\"hdg\":" << hdg_now_json();
     }
+    // the earlier frequencies' list: its version (BRG_HIST_TRACKS answers the list; a page asks again when this moves)
+    tk_refresh_locked();
+    o << ",\"tracks_ver\":" << S.tk_ver;
     o << ",\"vfos\":[";
     bool first = true;
     for (const auto& [vfo, tr] : S.vfo_track) {
@@ -4735,14 +4943,15 @@ std::string status_message() {
 // worker's queue (the page's flushes and the rotation's deletes wait behind it)
 std::mutex pq_mu;
 std::map<std::tuple<uint64_t, int, int>, std::function<void()>> pq;
-constexpr int Q_VFOS = 16;   // VFO numbers a question may name: 0 .. 15 (the receiver's VFOs); per page <= 2 x 16 queued
-bool post_question(uint64_t page, int kind, int vfo, std::function<void()> f) {
-    if (vfo < 0 || vfo >= Q_VFOS) return false;   // (no such VFO: refused - the bound per page holds whatever the numbers)
+constexpr int Q_VFOS = 16;   // VFO numbers a question may name: 0 .. 15 (the receiver's VFOs); per page <= 2 x 17 queued
+// slot: the VFO, or Q_VFOS for a question by track (an earlier frequency: one queued per page and kind, whatever track)
+bool post_question(uint64_t page, int kind, int slot, std::function<void()> f) {
+    if (slot < 0 || slot > Q_VFOS) return false;   // (no such VFO: refused - the bound per page holds whatever the numbers)
     if (!page) {
         post(std::move(f));
         return true;
     }
-    const auto key = std::make_tuple(page, kind, vfo);
+    const auto key = std::make_tuple(page, kind, slot);
     bool queued;
     {
         std::lock_guard<std::mutex> lk(pq_mu);
@@ -4777,31 +4986,60 @@ bool query(const std::string& cmd, Reply reply, uint64_t page) {
         return true;
     };
     std::vector<std::string> f;
+    // the <vfo> field: a VFO (0..15), or T<track> - a question about a track (an earlier frequency: answered with vfo
+    // -1). The T makes an older receiver's stoi fail - it drops the question instead of answering it about a VFO.
+    // false: neither
+    auto who = [](const std::string& s, int* vfo, int64_t* track) {
+        if (!s.empty() && s[0] == 'T') {
+            size_t n = 0;
+            *track = std::stoll(s.substr(1), &n);
+            *vfo = -1;
+            return n + 1 == s.size() && *track > 0;
+        }
+        size_t n = 0;
+        *vfo = std::stoi(s, &n);
+        *track = 0;
+        return n == s.size();
+    };
     try {
         if (cmd.rfind("BRG_HIST_Q:", 0) == 0) {
-            // BRG_HIST_Q:<req>:<vfo>:<t0 s>:<t1 s>:<rows>
+            // BRG_HIST_Q:<req>:<vfo | T<track>>:<t0 s>:<t1 s>:<rows>
             if (!fields(11, 5, &f)) return false;
             const uint32_t req = static_cast<uint32_t>(std::stoul(f[0]));
-            const int vfo = std::stoi(f[1]);
+            int vfo;
+            int64_t track;
+            if (!who(f[1], &vfo, &track) || (!track && (vfo < 0 || vfo >= Q_VFOS))) return false;
             const int64_t t0 = std::stoll(f[2]), t1 = std::stoll(f[3]);
             // <rows>[:<frame>] (protocol 3: the bearing frame, 0 as recorded)
             const size_t c = f[4].find(':');
             const int rows = std::stoi(f[4].substr(0, c));
             const int frame = c == std::string::npos ? 0 : std::stoi(f[4].substr(c + 1));
             if (rows < 1 || rows > 2000 || t1 <= t0 || t0 < 0 || t1 - t0 > 400LL * 86400 || frame < 0 || frame > 4) return false;
-            return post_question(page, 0, vfo, [=] { if (g_worker) reply(g_worker->histogram(req, vfo, t0, t1, rows, frame), true); });
+            return post_question(page, 0, track ? Q_VFOS : vfo, [=] { if (g_worker) reply(g_worker->histogram(req, vfo, t0, t1, rows, frame, track), true); });
         }
         if (cmd.rfind("BRG_HIST_AT:", 0) == 0) {
-            // BRG_HIST_AT:<req>:<vfo>:<t0 s>:<t1 s>:<bearing deg | -1>
+            // BRG_HIST_AT:<req>:<vfo | T<track>>:<t0 s>:<t1 s>:<bearing deg | -1>
             if (!fields(12, 5, &f)) return false;
             const uint32_t req = static_cast<uint32_t>(std::stoul(f[0]));
-            const int vfo = std::stoi(f[1]);
+            int vfo;
+            int64_t track;
+            if (!who(f[1], &vfo, &track) || (!track && (vfo < 0 || vfo >= Q_VFOS))) return false;
             const int64_t t0 = std::stoll(f[2]), t1 = std::stoll(f[3]);
             const size_t c = f[4].find(':');
             const double b = std::stod(f[4].substr(0, c));
             const int frame = c == std::string::npos ? 0 : std::stoi(f[4].substr(c + 1));
             if (t1 < t0 || t0 < 0 || t1 - t0 > 40LL * 86400 || !is_finite_value(b) || frame < 0 || frame > 4) return false;
-            return post_question(page, 1, vfo, [=] { if (g_worker) reply(g_worker->lobe_at(req, vfo, t0, t1, b < 0 ? -1.0 : wrap360(b), frame), false); });
+            return post_question(page, 1, track ? Q_VFOS : vfo,
+                                 [=] { if (g_worker) reply(g_worker->lobe_at(req, vfo, t0, t1, b < 0 ? -1.0 : wrap360(b), frame, track), false); });
+        }
+        if (cmd.rfind("BRG_HIST_TRACKS:", 0) == 0) {
+            // BRG_HIST_TRACKS:<req> - the earlier frequencies' list, answered at once (built from the shared state)
+            const std::string r = cmd.substr(16);
+            size_t n = 0;
+            const uint32_t req = static_cast<uint32_t>(std::stoul(r, &n));
+            if (n != r.size()) return false;
+            reply(tracks_message(req), false);
+            return true;
         }
     } catch (const std::exception&) {
         return false;

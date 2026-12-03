@@ -45,13 +45,14 @@
 // the archives.
 //
 // Commands (control_handler.cpp): BRG_HIST:0|1 (persisted, default on),
-// BRG_HIST_MB:<MB> (persisted), BRG_HIST_DELETE:<vfo|-1>, GET_BRG_HIST,
+// BRG_HIST_MB:<MB> (persisted), BRG_HIST_DELETE:<vfo|-1|T<track>>, GET_BRG_HIST,
 // BRG_HIST_EXPORT:<t0>:<t1>:<track|-1>:<csv|sqlite>:<name> (a file in
 // doa_recordings/), BRG_HIST_EXPORT_CANCEL; the LOG_* commands
 // (doa_logger.hpp). Per page (websocket_server.cpp, transport level, the
 // answer goes only to that page): BRG_HIST_Q (a histogram, binary type 12 sub
 // 1), BRG_HIST_AT (the lobe at a time, {"brg_hist_at":..}),
-// BRG_HIST_LIVE:<vfo|-1> (the waterfall's frames, binary type 12 sub 2).
+// BRG_HIST_LIVE:<vfo|-1> (the waterfall's frames, binary type 12 sub 2),
+// BRG_HIST_TRACKS:<req> (the earlier frequencies, {"brg_hist_tracks":..}).
 // Route: GET /bearing_history/export?t0=&t1=&track=&fmt= with the header
 // X-Kraken-Export: 1 (a span's rows as a legacy CSV / SQLite file, for the
 // page's replay).
@@ -182,6 +183,8 @@ void set_interval_ms(int ms);
 int interval_ms();
 // forget the history of the VFO's current frequency (-1: everything)
 void delete_history(int vfo);
+// forget one track's history (BRG_HIST_DELETE:T<track> - an earlier frequency's, or any); false + *err: no such track
+bool delete_track(int64_t track, std::string* err);
 // {"brg_hist":{on, mb, bytes, ..., vfos:[...], export:{...}}} - see the doc
 std::string status_message();
 bool status_changed();   // since the last status_message() (+ every 5 s)
@@ -190,10 +193,14 @@ bool status_changed();   // since the last status_message() (+ every 5 s)
 bool take_files_changed();
 
 // Per-page queries: parse cmd (BRG_HIST_Q:... / BRG_HIST_AT:...), run it on
-// the history's thread, the answer to reply() from there. false: malformed
+// the history's thread, the answer to reply() from there. false: malformed.
+// The <vfo> field may be T<track>: a question about that track (an earlier
+// frequency no VFO is on; the answer's vfo -1). BRG_HIST_TRACKS:<req> - the
+// earlier frequencies' list ({"brg_hist_tracks":..}) - is answered at once
 using Reply = std::function<void(std::string msg, bool binary)>;
 // page: the asking page (0: none) - a page has one question of a kind per VFO
-// queued at most: a newer one replaces a queued older one, which gets no answer
+// (and one by track, whatever the track) queued at most: a newer one replaces
+// a queued older one, which gets no answer
 bool query(const std::string& cmd, Reply reply, uint64_t page = 0);
 // the live waterfall: the VFO's frames after *seq (binary type 12 sub 2), at
 // most max (the newest); *seq moves on

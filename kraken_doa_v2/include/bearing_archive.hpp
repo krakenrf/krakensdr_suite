@@ -109,6 +109,7 @@ struct TrackInfo {
     int64_t freq_hz = 0;
     std::string tid;
     int64_t recs = 0, secs = 0;
+    int64_t mins = 0;           // (the minutes' rows: a track the graph can show - the earlier frequencies' list)
 };
 // a segment of a file as it is in the file (round 8: the readers' plan, the record's check)
 struct SegInfo {
