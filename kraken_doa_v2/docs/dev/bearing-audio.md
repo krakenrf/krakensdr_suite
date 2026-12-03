@@ -246,3 +246,164 @@ Sync invariants (the page's part of "the audio lines up"):
 - This page with an older receiver: no `audio` in the status - no audio
   control, no `BRG_AUD_Q`, no fetch.
 - No binary WebSocket message type is added.
+
+## 7. The receiver
+
+Code: `src/bearing_audio.cpp` / `include/bearing_audio.hpp` (the clock, the
+runs, the store, the reader), the tap in `src/networking/data_receiver.cpp`
+(after the Recorder's), the decoded-voice tap in `src/digital/`, the pairing
+in `src/bearing_history.cpp` (`note_row`, `audio_track`), the route in
+`src/networking/websocket_server.cpp`. Threads: the decimation thread only
+copies each recorded VFO's IQ block into a bounded queue (3 s per VFO, 16 MB
+in all) and tags it with its stream position; a dsp thread (woken every
+20 ms, not per packet) demodulates, encodes and holds chunks until their time
+is final; a writer thread pairs them with tracks and owns the SQLite file; a
+reader thread answers `BRG_AUD_Q` and the route.
+
+### Time: positions first, wall time when final
+
+- **Positions.** `stream_stamp()` gives every IQ packet (`raw_packet.seq`,
+  the receiver's own parse counter) a position: an epoch and the ms of
+  stream before it (the sample count / 2.4 MHz). Everything up to the
+  chunks works on positions; a position gets its wall time only when it is
+  FINAL, 2 s of stream after it arrived (`HOLD_MS`), longer while a late
+  stretch is still being judged (below, at most 40 s).
+- **The anchor.** Each packet's lateness is `arrival - position - its
+  length` against the earliest such value so far (the lower envelope; a
+  later packet moves it forward by 200 ppm of the elapsed time at most, the
+  crystal's drift). A packet's FINAL anchor is the least lateness over the
+  hold window after it, so a stretch that arrives late and is caught up
+  takes the anchor of the on-time packets around it: no stamp moves, no run
+  ends, nothing is lost.
+- **Loss at the sender (T3a).** heimdall drops whole packets for a client
+  that is behind (`tcp_data_server.cpp`: a pending tail is finished first,
+  every new packet meanwhile is dropped; the header has no counter). Such a
+  loss arrives as lateness that stays. Lateness over 10 ms opens an
+  episode; it closes as "no loss" once the least lateness over the last 1 s
+  is back within 10 ms, or as "loss" once two consecutive 1 s windows, each
+  with packets at 90 % of the nominal rate at least, have least lateness
+  within 10 ms of each other: the loss is that lateness, rounded to whole
+  packets. While an episode is open nothing after its start is final (the
+  hold grows, up to 40 s). The packets lost are then placed where the
+  sender dropped them, by a model of the sender: a FIFO of Q packets that
+  drops whole packets when full, fed at the nominal rate and drained at the
+  observed arrivals; Q is chosen (binary search) so that the model drops
+  exactly the packets lost, and each received packet gets the drops the
+  model put before it. A throttled link drops a packet every few; the drops
+  are grouped (1 s of stream and 300 ms of loss at most per group, placed
+  at the group's middle) so the audio restarts once per group, not every
+  few packets.
+- **Pieces.** The final anchors are cut into pieces: a new piece where the
+  anchor jumps by more than 5 ms (a placed loss), where it has drifted
+  250 ms from the piece's start (`DRIFT_MS`, the sample clock against the
+  wall clock), and where the wall clock steps by more than 50 ms. Inside a
+  piece the wall time is the piece's start plus the position's distance.
+- **Epochs.** A new epoch (positions restart, the anchor is taken afresh)
+  when heimdall calibrates (it flushes its buffers), on a reconnect, and on
+  a jump of the parse counter whose arrival is more than 1 s off its count.
+  Packets lost after the parse (a full queue, a stale packet dropped by the
+  decimation thread) keep the epoch: the count goes on by them.
+- **Runs (T1).** A run's samples are counted from its first position; its
+  chunks are held until their last input position is final and then mapped
+  to wall time. Where a chunk's packets fall in two pieces it is split at
+  the piece change: the part after it starts a new run (flag bit 0), so the
+  store holds `next.t_ms == t_ms + 20 * n_packets` exactly inside each run.
+  A run itself ends when its VFO's packets jump (lost, or the VFO was not
+  recorded meanwhile), on a new epoch, a change of demodulation mode or
+  rate, the hang (500 ms after the squelch closed) and when its VFO enters
+  or leaves Digital. A retune does NOT end it: the pairing follows the
+  bearing rows per moment. Nothing of an open squelch is dropped at a
+  restart: the next run starts with the next block.
+- **A fast sample clock.** When the sample clock runs fast against the wall
+  clock the stream holds more audio than its wall time; at each 250 ms drift
+  piece the older audio overlapping the newer piece is dropped (T2, newer
+  wins): about 250 ms of audio per restart at a 600 ppm clock - every
+  7 minutes. A slow clock leaves a gap of the same size. With exact stamps
+  and contiguous runs (T1) the excess cannot be stored any other way.
+- **Held chunks** are written when the run ends however it ends (shutdown,
+  `BRG_AUD:0`, the VFO removed - the writer opens the store for them even
+  with recording off); at a shutdown or when heimdall goes away the clock
+  finalizes what it has (an open episode is closed as it stands).
+- **T2.** A wall-clock step starts a new piece, so no run spans it. The
+  writer inserts newer over older at packet granularity: the overlapped
+  packets of the older chunks are removed (their prefix kept, their suffix
+  kept as its own chunk flagged as a run start) and a chunk contiguous with
+  a neighbour of another run drops its first packet, so `t_ms` order and
+  contiguity are all the reader needs for the flags.
+- **T3.** `t_ms` is the wall time of the run's first sample minus the
+  demodulator's group delay (per bandwidth) and minus the Opus encoder's
+  lookahead (6.5 ms).
+- **Runs of VFOs that get no blocks** (their gates closed, removed, the
+  voice stopped) end by the STREAM's position: every packet sends a tick to
+  the dsp thread, and a run ends once the stream is 400 ms past its hang. A
+  stalled link therefore ends nothing; only no packet at all for 3 s
+  (`STALL_IDLE_MS`: heimdall gone, recording off) ends every run.
+
+### T4 in a stall
+
+The bearing rows are stamped when MUSIC publishes them (the `secs` rows at
+the MUSIC stamp minus 300 ms), the audio by the stream clock. On time both
+describe the same moment. During a stall of s seconds MUSIC computes the
+backlog when it arrives, so the rows of those seconds are LATE by up to s
+(and a backlog's rows crowd into fewer wall seconds) while the audio is
+stamped right: a transmission's audio then starts up to s before its first
+row, and audio of seconds with no row of its VFO is not stored. A replay
+shows the voice at the true time and the bearings up to the stall's length
+after it.
+
+### Track pairing
+
+Audio pairs with a track by VFO and moment only. The bearing history's
+worker notes, for every row it writes, which track that VFO's row went to
+and when (`note_row`: per VFO per second, the track and its first and last
+row ms; kept 10 minutes). The writer asks `bhist::audio_track(vfo, t)` for
+each packet of a chunk (a chunk whose packets go to different tracks is
+split there): a row of the same second wins (the nearest), else a row of a
+neighbouring second within 500 ms. A moment the worker has not passed yet
+(its progress below the end of that second plus a margin) waits; chunks
+wait at most 60 s and 64 per VFO, then are decided as they stand. A moment
+with no row of that VFO is not stored - section 1's "a second with no
+bearing row has none". The frequency is not compared: a VFO dragged along a
+transmission stays one track, as its rows do.
+
+### Deletions
+
+Cuts are by wall time and run in the writer, so held, pending and queued
+chunks are cut the same as stored ones. `BRG_AUD_DELETE` cuts every chunk
+before the command's time (the store keeps the packets at or after it: a
+chunk across the cut is trimmed and flagged as a run start). A
+`BRG_HIST_DELETE` forgets the deleted tracks' row notes first, then cuts
+that VFO's audio paired with the deleted tracks up to the command's time;
+since track ids can be reused after a delete, a chunk paired after the
+deletion ran is kept unless its track is still among the deleted.
+
+### The limit
+
+The writer measures the used bytes (pages minus the free list) after its
+commits; past `BRG_AUD_MB` it deletes whole chunks in `t_ms` order, any
+track, 400 per transaction and at most 25 transactions per pass (the writer
+goes on between passes), until 95 % of the limit, never a chunk ending within
+60 s of the newest audio. Freed pages go back to the file system by
+incremental vacuum. The store is WAL with `synchronous=FULL` and commits
+every 2 s or 200 chunks: a power cut loses at most that.
+
+### CPU
+
+While a VFO's squelch is closed the decimation thread copies its IQ block
+(about 2 kB per packet at a 25 kHz VFO) into a queue and the dsp thread keeps
+the last 300 ms in a ring - no demodulation, no encoding. While it is open,
+the dsp thread runs a second instance of the live demodulator, resamples to
+48 kHz and encodes Opus (VOIP, 16 kbit/s, complexity 3); the writer does one
+SQLite transaction every 2 s.
+
+### Digital voice
+
+The decoded voice (8 kHz, the same tap as the Recorder and Voice to Text)
+comes in blocks whose arrival is late by the plugin's decoding and vocoder
+delay and its pipe. Its blocks are held 1 s: each block's start is the
+least, over it and the blocks after it, of (arrival end - its length - the
+voice between), so a block that came late behind its successors takes their
+time. A gap between blocks is silence only when over 40 ms and confirmed by
+the blocks after it; a gap longer than the hang, or voice ahead of the
+count by more than 250 ms, starts a new run. No per-plugin correction is
+applied: the stamps are late by the plugin's own delay.
