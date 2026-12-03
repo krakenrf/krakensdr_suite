@@ -73,7 +73,10 @@ orchestrating session). The implementers add their own sections after it
   the noise source replaces the antennas for about a second, the "not
   calibrating" gate of section 1 closes and about 1.3 s are not recorded -
   measured on a KrakenSDR: a restart at every check and nowhere else; with
-  the checks off, one run for at least ten minutes).
+  the checks off, one run for at least ten minutes). On a machine loaded
+  beyond its cores a run can still be cut for one packet (measured: 2 cuts
+  of 18 and 19 ms in 600 s at a load of 15 - 42 on 16 cores, the sender on
+  time; none on the KrakenSDR at a load of 13).
 - T3b (no offset lasts): an arrival EARLIER than the anchor predicts is
   proof that the anchor was late, whatever was judged before (a start-up
   that was caught up slowly, a lateness taken for a loss that then drained
@@ -103,7 +106,7 @@ orchestrating session). The implementers add their own sections after it
   is late by that backlog (never early); a backlog that builds up over
   seconds looks like a throttled sender's drops, so its start can make
   several run starts (4 - 6 a stretch were measured, against T3b's 3).
-- A run shorter than 200 ms is not stored (only stream faults make such
+- A run of 200 ms or less (10 packets) is not stored (only stream faults make such
   islands - the shortest transmission is longer with its pre-roll and hang)
   and is counted in `dropped`.
 - T4 (bearings): the audio of a transmission and its bearing rows describe
