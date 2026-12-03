@@ -10,7 +10,7 @@ shown to the AI assistant (`get_decoder` / `decimator_info`). They have a
 path of their own.
 
 The rule (`kraken_doa_v2/CLAUDE.md` *Decoders*): decrypt only with published
-default keys or keys the user entered himself through this store; never
+default keys or keys the user entered themselves through this store; never
 guess, derive, recover or brute-force a key.
 
 ## Requirements (2026-12-04, Carl)
@@ -93,7 +93,10 @@ entry, the whole list of one option; sent by the engine's `send_settings`
 after a (re)start and whenever the generation moved, the buffer zeroed
 after. A plugin running sandboxed because the assistant changed it and the
 user hasn't trusted it (`aisandbox::must_sandbox_exe`) gets empty lists;
-its status says `secrets_withheld` and the page shows "Withheld". A plugin
+its status says `secrets_withheld` and the page shows "Withheld"; it gets
+its entries once it is trusted through the normal path (`kraken_ai.py
+trust <id>`, which rewrites `ai/state/sandboxed_plugins.json`) and its
+decoder restarts. A plugin
 drops an `OPTION` for a secret key (SDK). Keys travel only in the pipe:
 never in the plugin's argv or environment.
 
@@ -148,9 +151,11 @@ test keys:
 "vfo": {"secrets": {"keys": {"Test A": "<invented key>"}}}
 ```
 
-Test keys are invented and committed with the catalogue, so they are no
-secret: the Debug Playback box's `{"playback":...}` carries the catalogue
-entry, test keys included. Never put a real key there.
+No value reaches a page here either: the catalogue the Debug Playback box
+gets (`{"playback":...}`, `catalogue_for_page`) has each entry's
+`vfo.secrets` as its labels only (`{"keys": ["Test A"]}`) and no
+`DIGITAL_SECRET` command - a user's own catalogue entry could hold a real
+key.
 `apply_session` puts them in place of the user's store in memory for that
 playback (`decsecret::playback_begin`; Keep off); the file is untouched and
 the user's entries come back at stop (`playback_end`), or when an entry

@@ -155,7 +155,7 @@ Decoders
 - Region-neutral by default: a decoder must work anywhere; region or vendor
   profiles may only add (LoRa plans, wildlife profiles).
 - Decrypt only with published default keys (Meshtastic's default channel)
-  or keys the user entered himself through the secret store (secret
+  or keys the user entered themselves through the secret store (secret
   options, `docs/dev/decoder-secrets.md`); never guess, derive, recover or
   brute-force a key. Real people's messages (pager pages and the like)
   never go into the repo.

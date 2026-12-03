@@ -715,7 +715,85 @@ std::string notice_json(const std::string& text) {
     return "{\"playback\":{\"notice\":\"" + json_escape(text) + "\"}}";
 }
 
-// the catalogues as text (the page parses them) + the cache's state
+// a catalogue as JSON text again (for catalogue_for_page): numbers exactly
+void cat_dump(const geo::Json& j, std::string& o) {
+    switch (j.type) {
+        case geo::Json::NUL: o += "null"; break;
+        case geo::Json::BOOL: o += j.b ? "true" : "false"; break;
+        case geo::Json::NUM: {
+            char b[40];
+            snprintf(b, sizeof b, "%.17g", j.n);
+            o += is_finite_value(j.n) ? b : "null";
+            break;
+        }
+        case geo::Json::STR: o += "\"" + json_escape(j.s) + "\""; break;
+        case geo::Json::ARR:
+            o += '[';
+            for (size_t i = 0; i < j.a.size(); i++) {
+                if (i) o += ',';
+                cat_dump(j.a[i], o);
+            }
+            o += ']';
+            break;
+        case geo::Json::OBJ:
+            o += '{';
+            for (size_t i = 0; i < j.o.size(); i++) {
+                if (i) o += ',';
+                o += "\"" + json_escape(j.o[i].first) + "\":";
+                cat_dump(j.o[i].second, o);
+            }
+            o += '}';
+            break;
+    }
+}
+
+// A catalogue as the pages get it: no secret value, ever - an entry's test keys
+// (vfo.secrets {"<key>": {"<label>": "<value>"}}) become their labels only
+// ({"<key>": ["<label>", ...]}), and a DIGITAL_SECRET among its commands (refused
+// anyway) is left out. A catalogue without either goes as it is (its text); one
+// that doesn't parse goes as "" (the page says it doesn't parse).
+std::string catalogue_for_page(const std::string& text) {
+    if (text.find("\"secrets\"") == std::string::npos && text.find("DIGITAL_SECRET") == std::string::npos) return text;
+    geo::Json j;
+    if (!geo::json_parse(text, &j) || j.type != geo::Json::ARR) return "";
+    for (auto& e : j.a) {
+        if (e.type != geo::Json::OBJ) continue;
+        for (auto& [k, v] : e.o) {
+            if (k == "vfo" && v.type == geo::Json::OBJ) {
+                for (auto& [vk, vv] : v.o) {
+                    if (vk != "secrets") continue;
+                    geo::Json labels;
+                    labels.type = geo::Json::OBJ;
+                    if (vv.type == geo::Json::OBJ)
+                        for (const auto& [opt, entries] : vv.o) {
+                            geo::Json l;
+                            l.type = geo::Json::ARR;
+                            if (entries.type == geo::Json::OBJ)
+                                for (const auto& kv : entries.o) {
+                                    geo::Json s;
+                                    s.type = geo::Json::STR;
+                                    s.s = kv.first;
+                                    l.a.push_back(std::move(s));
+                                }
+                            labels.o.push_back({opt, std::move(l)});
+                        }
+                    vv = std::move(labels);
+                }
+            } else if (k == "commands" && v.type == geo::Json::ARR) {
+                std::vector<geo::Json> keep;
+                for (auto& c : v.a)
+                    if (!(c.type == geo::Json::STR && c.s.find("DIGITAL_SECRET") != std::string::npos)) keep.push_back(std::move(c));
+                v.a = std::move(keep);
+            }
+        }
+    }
+    std::string o;
+    cat_dump(j, o);
+    return o;
+}
+
+// the catalogues as text (the page parses them; secret values stripped -
+// catalogue_for_page) + the cache's state
 std::string status_json() {
     std::ostringstream o;
     o << "{\"playback\":{\"active\":" << (g_active.load() ? "true" : "false");
@@ -762,7 +840,7 @@ std::string status_json() {
         for (const auto& n : ids) {
             const std::string text = read_file(pdir + "/" + n + "/tools/testsignals.json", 256 << 10);
             if (text.empty()) continue;
-            o << (first ? "" : ",") << "{\"plugin\":\"" << json_escape(n) << "\",\"text\":\"" << json_escape(text) << "\"}";
+            o << (first ? "" : ",") << "{\"plugin\":\"" << json_escape(n) << "\",\"text\":\"" << json_escape(catalogue_for_page(text)) << "\"}";
             first = false;
         }
     }
