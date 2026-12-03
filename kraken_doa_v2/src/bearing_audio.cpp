@@ -413,13 +413,7 @@ void finalize(Clock& c, bool all) {
                 // off by the whole loss, so near a large one nothing is stored.
                 if (c.marks.front().second >= UNSURE_MS) {
                     const double m = c.marks.front().first;
-                    // (an island - less than a short run between two such losses - fits either
-                    // side of both: none of it is stored)
-                    auto& u = c.unsure;
-                    if (!u.empty() && std::get<0>(u.back()) == c.epoch && m - UNSURE_PK * j.dur - std::get<2>(u.back()) < MIN_RUN_PK * FRAME_MS)
-                        std::get<2>(u.back()) = m + UNSURE_PK * j.dur;
-                    else
-                        c.unsure.emplace_back(c.epoch, m - UNSURE_PK * j.dur, m + UNSURE_PK * j.dur);
+                    c.unsure.emplace_back(c.epoch, m - UNSURE_PK * j.dur, m + UNSURE_PK * j.dur);
                     while (c.unsure.size() > 4096) c.unsure.pop_front();
                 }
                 jump += c.marks.front().second;

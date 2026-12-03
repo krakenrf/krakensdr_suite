@@ -370,6 +370,28 @@ reader thread answers `BRG_AUD_Q` and the route.
   all). On the rig the backlog sits before the socket (the sender's own
   schedule), so the socket's span does not bound it; with heimdall it is
   bounded by heimdall's queue for the client plus the socket buffers.
+  The dsp harness's `slow` scene (seed 7: four stretches of 7.5 - 31.8 s,
+  0.3 - 0.9 s late, eased in and out over 2 s, nothing lost) makes 4 - 6
+  run starts per stretch, not 3. The per-packet stamps (`recv.tsv`) show
+  why: (a) the 2 s ease-in raises the lateness by about 350 ms a second -
+  exactly what a throttled sender dropping packets looks like - so the
+  sender model spreads the "loss" over the ramp and the marks group it into
+  pieces of at most 300 ms (`MARK_MAX_MS`): 3 restarts at the step in
+  (220 + 294 + 89 ms in the 16.6 s stretch, 228 / 290 / 200 ms in the
+  first), each a placed loss of 100 ms or more with its unsure packets (82
+  ms of audio each); (b) a few seconds later the flat lateness settles
+  10 - 15 ms above the whole packets judged (the first judgement came while
+  the window minimum still crept within `FLAT_TOL_MS`) and that is judged
+  once more as a loss of 2 packets (+7 / +14 / +15 ms: one restart); (c)
+  the disproof is one restart, the overlap it deletes is the backlog (729,
+  623, 429 ms). No packet is stamped early (none by more than 3 ms in the
+  whole run); the early tone edges a decoder reports there (-235 ms at
+  195 s, -115 ms at 30 s) are its +-250 ms search window meeting stamps
+  that are +431 / +716 ms LATE (the limit). Meeting 3 starts would need the
+  ease-in told from a throttle - which T3a's 100 ms bound for throttles
+  rules out with the mark groups as they are - or a lower bound on a second
+  loss after the first, which a real second drop of 2 packets would break;
+  neither is done (a rule for this scene only).
 - **Measured (net rig, `rx/test_net.py` + `t3b_an.py` / `long_an.py` /
   `final_an.py`; x86, machine load 20 - 40).** No faults, 3 VFOs, squelch
   off, 30 min: one run per VFO for the whole 1800 s and the stamps 0.3 ms
@@ -392,9 +414,9 @@ reader thread answers `BRG_AUD_Q` and the route.
   (polled at 4 Hz, route and `BRG_AUD_Q`, 10 lanes): no audio ever added
   below it, never back. Open: in a stall that lost 2.4 s around an island
   of 5 packets, the model put the large loss before the island, which then
-  got the anchor after it; the island is not stored except its last packet
-  (7 ms of audio, at the edge of the unsure range), stored 2.37 s late at
-  the start of the next run (1 packet in 160 000). Mutants killed: no correction of a
+  got the anchor after it; its packets outside the unsure ranges (1 packet,
+  7 ms of audio) are stored 2.37 s late at the start of the next run (1
+  packet in 160 000) - accepted. Mutants killed: no correction of a
   running run (anchor tolerance 250 ms: 8699 packets > 30 ms off after slow
   catch-ups), an early arrival ignored after the first 10 s (a catch-up
   with > 3 run starts), the flat test without its slope allowance (only by
@@ -428,8 +450,7 @@ reader thread answers `BRG_AUD_Q` and the route.
   arrives in the tail of the backlog's burst); a packet on the wrong side
   would be off by the whole loss, so around a placed loss of 100 ms or
   more the 3 packets on each side are not stored (about 41 ms of audio; a
-  new run after) - and an island between two such losses not at all
-  (Short runs, below).
+  new run after).
 - **Pieces.** The final anchors are cut into pieces: a new piece where the
   anchor jumps by more than 5 ms (a placed loss), where it is 20 ms from
   the piece's start (`ANCHOR_TOL_MS`: a correction, the sample clock against
@@ -462,12 +483,14 @@ reader thread answers `BRG_AUD_Q` and the route.
   (`drop_short_head`). This is the one rule for short runs - zero-length
   ones included. Only stream faults make them (islands of a few packets
   between losses, piece changes close together): the shortest transmission
-  is 300 ms + the 300 ms pre-roll + the 500 ms hang. An island between two
-  large losses (each 100 ms or more, less than 200 ms apart) has a further
-  trap: the model can give it the anchor after the second loss, and then it
-  is contiguous with the run after it and would be stored as that run's
-  start, off by the loss (2.4 s on the rig). Its side cannot be told, so
-  the two losses' unsure ranges are joined and none of it is stored.
+  is 300 ms + the 300 ms pre-roll + the 500 ms hang. Each place is held by
+  a test (net rig, 4 squelch-off + 2 keyed lanes, each place removed
+  alone): without the wait at release 5 + 2 stored runs are under 200 ms;
+  without the cut-head rule 1 is. A third place (an island between two
+  large losses joining their unsure ranges) was removed: no test noticed
+  its absence. Such an island can get the anchor after the second loss and
+  then be stored as the start of the run after it, off by that loss - the
+  accepted 1 packet in 160 000 above.
 - **A fast sample clock.** When the sample clock runs fast against the wall
   clock the stream holds more audio than its wall time; at each 20 ms drift
   piece the older audio overlapping the newer piece is dropped (T2, newer
