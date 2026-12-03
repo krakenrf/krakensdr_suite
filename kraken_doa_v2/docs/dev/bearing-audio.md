@@ -292,7 +292,12 @@ reader thread answers `BRG_AUD_Q` and the route.
   model put before it. A throttled link drops a packet every few; the drops
   are grouped (1 s of stream and 300 ms of loss at most per group, placed
   at the group's middle) so the audio restarts once per group, not every
-  few packets.
+  few packets. Where two drop places are close the model can be a packet
+  or two off, and the arrivals cannot settle it (the first fresh packet
+  arrives in the tail of the backlog's burst); a packet on the wrong side
+  would be off by the whole loss, so around a placed loss of 100 ms or
+  more the 3 packets on each side are not stored (about 41 ms of audio; a
+  new run after).
 - **Pieces.** The final anchors are cut into pieces: a new piece where the
   anchor jumps by more than 5 ms (a placed loss), where it has drifted
   250 ms from the piece's start (`DRIFT_MS`, the sample clock against the
@@ -406,4 +411,7 @@ voice between), so a block that came late behind its successors takes their
 time. A gap between blocks is silence only when over 40 ms and confirmed by
 the blocks after it; a gap longer than the hang, or voice ahead of the
 count by more than 250 ms, starts a new run. No per-plugin correction is
-applied: the stamps are late by the plugin's own delay.
+applied: the stamps are late by the plugin's own delay. One case the
+arrivals cannot settle: blocks a decoder stall held back, right before a
+real gap, fit before the gap or after it; they are placed after it (late by
+up to the gap) and the silence before them.
