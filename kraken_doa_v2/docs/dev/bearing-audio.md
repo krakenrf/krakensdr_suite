@@ -702,29 +702,138 @@ the bearing history; its state `baUi` / `baLane` in the globals block).
    aborted when the replay or track changes (an answer for another store is
    dropped). A `next_ms` is asked again from there as a continuation. The
    raw chunks are kept from 20 s behind the playhead (at most 10 minutes of
-   audio in all); they are decoded (the page's own Opus decoder instance,
-   reset at every flagged chunk, at the first chunk of an answer that was
-   not a continuation and wherever decoding jumps) at most 4 s ahead (8 s
-   in a hidden tab) and the decoded samples are dropped 3 s behind. After a
-   start or a seek while playing the playhead waits for the audio under it
-   to be known, at most 1.5 s; a late fetch is silence while the playhead
-   goes on, and the sound joins at the right offset when it comes. Skip
-   silence reads the fetched chunks where they are known and otherwise the
-   `BRG_AUD_Q` runs of the replay (asked once per replay for its whole
-   span).
-   An answer near the present is known only up to now less 6 s
-   (`BA_EDGE`): the receiver stores a run's newest seconds later (T3), so
-   that stretch is asked again, once a second at most, as the playhead
-   comes near. A play or a seek retries a failed fetch at once (not after
-   its back-off) and drops a fetch still out for another stretch.
+   audio in all); they are decoded (the page's own Opus decoder instance)
+   at most 4 s ahead (8 s in a hidden tab) and the decoded samples are
+   dropped 3 s behind. After a start or a seek while playing the playhead
+   waits for the audio under it to be known, at most 1.5 s; a late fetch is
+   silence while the playhead goes on, and the sound joins at the right
+   offset when it comes. Skip silence reads the fetched chunks where they
+   are known and otherwise the `BRG_AUD_Q` runs of the replay. The fetch
+   starts 1.3 s behind the playhead (the pre-roll's reach, principle 5).
+   A play or a seek retries a failed fetch at once (not after its back-off)
+   and drops a fetch still out for another stretch.
 4. **The lane** (`baLaneDraw`) asks `BRG_AUD_Q` for the view and a quarter
    more on each side; again when the view leaves that, when the view is
-   much narrower than what was asked, and every 2 s while following the
-   present (`BA_LANE_LIVE`; at every frame it would sit at the rate limit).
+   much narrower than what was asked, and past its final (principle 6).
    All questions go through one queue (`baQPump`): one out at a time, one
-   every 250 ms at most, kinds by priority (Select > the replay's runs >
-   the lane), a newer question of a kind replaces an unsent one, an answer
-   to a question given up on (4 s) is dropped.
+   every 250 ms at most, kinds by priority (Mark's own > the replay's runs
+   > the lane), a newer question of a kind replaces an unsent one.
+5. **Audio only where the replay has rows** (round 2, the review's class
+   1). A *stretch* of a replay is a run of its rows no farther apart than
+   its pause threshold (`lr.gap`: 60 s, or 2.5 x the median spacing of a
+   thinned replay - so a thinned replay's holds lie inside a stretch: "has
+   rows" there means "inside the stretch its kept rows span") and, in a
+   replay of selected timeframes (`src.spans`), inside one timeframe
+   (`baZones`, cached per replay). Between stretches nothing sounds: the
+   timeline is shortened there (a pause over the threshold takes 4 s) or
+   the rows were left out (the stretches between selected timeframes, in
+   real time when under 60 s). The rule is applied where sound is made, to
+   every decoded chunk (`baAudOf` -> `baSched` schedules only its heard
+   parts); the playhead then runs on its own clock through the rest
+   (principle 1's silence mode). The edges: a run that STARTS within 1 s
+   before a stretch's first row (`BA_PAD0`: the 300 ms pre-roll plus T4's
+   0.5 s) is heard from its start, one that ENDS within 1.5 s after the last
+   row (`BA_PAD1`: the 500 ms hang plus T4 and a row's spacing) to its end;
+   a run that goes on past either reach (a squelch left open) is cut at the
+   row - so always-on audio crosses a shortened pause in exactly `LR_GAPC`,
+   silent. Where the store around an edge is not fetched yet the decision
+   waits (nothing is scheduled past it). Skip silence looks for the next
+   HEARD audio (the chunks through `baAudOf`, the runs through `baRunAud`,
+   cut the same way), so it never lands in a left-out stretch.
+6. **Everything kept from the receiver has a horizon: `final`** (P6, the
+   review's class 2). `baFin` is the newest `final` seen (status, every
+   `BRG_AUD_Q` answer; it goes back only by more than a minute - the
+   receiver's clock stepped); a receiver without it: now less 6 s
+   (`BA_EDGE`). A fetch carries the final known BEFORE it was sent (the
+   route has no final of its own; final never goes back, so that one is a
+   floor at the moment of reading): its answer is known only up to it,
+   chunks starting at or after it are not kept, chunks it overlaps are
+   replaced and chunks it no longer holds are dropped (deleted meanwhile).
+   No fetch starts at or past final: while final stands still nothing is
+   fetched, and the replay's runs are asked again (`baRpAsk`) after 1 s,
+   doubling to 8 s while their final does not move (`baReGap`) - only
+   while the replay's span reaches past their final; the lane the same with
+   2 s as its shortest gap; Mark's own window the same. The decoder is reset
+   at a run start's flag and wherever decoding does not continue the chunk
+   it decoded last (a seek, another store) - never where an answer happens
+   to begin (`baResets` logs each for the tests). A `next_ms` that does not
+   move past the asked start is a fetch fault (back-off 1 - 8 s, shown on
+   the toggle), thrown before anything is stored. A status whose `oldest`
+   moved or whose `bytes` fell (a deletion, the limit) drops everything kept
+   (`baGone`): the runs, the lane, the fetched audio; a session sounding
+   stops and starts again from the audio as it is now.
+7. **Faults never stall and never mislead** (P4, class 3). One watchdog on
+   the speaker clock (`baCkCheck`, every tick and every 100 ms): a session
+   whose context time has not moved for 1.5 s of performance time
+   (`BA_CK_STALL`; a context that says 'running' with a stalled device)
+   ends with a fault on the toggle, and the replay's own clock takes over
+   at 1x; the fault ends by itself when the context time moves again, or a
+   press on the toggle tries again. The question queue owns its give-up
+   timer (4 s after a question: the queue pumps, the lost question is put
+   back unless a newer one of its kind waits - `baQLost`) and pumps again
+   on a socket opened again (`baReconnect`, from `bhReconnect`). In a fault
+   state (`baFaultText`: the page's audio not started, held by the browser,
+   the output stalled, a fetch fault, a decoder fault) the toggle's press
+   tries again (resume the context, retry the fetch at once, a new
+   session) and does not switch Audio off. A decoder fault ends with the
+   next chunk decoded. The race the review suspected in `baPump` (the
+   store changed during `await baDec.reset()`, then `continue`) is
+   harmless: `decAt` is cleared before the await, so the next chunk resets
+   again - at worst one reset too many, never a chunk decoded on a stale
+   state.
+8. **Mark** (the contract's Select by ear, class 4). `baMkTrack` (from
+   `baSync`: every tick, seek and status) follows the playhead through the
+   runs at res 1000 (the replay's, or Mark's own window of +-10 min around
+   the playhead when the replay's are coarser - `baMkAsk`): the run it is
+   in (`in`: where it came in, the furthest point heard) and the run heard
+   last (`last`: left after it had sounded 1.5 s, or wholly from its
+   start), and the listening time (`play`: performance time while playing)
+   at which that one ended. The target (`baMkTarget`): the run under the
+   playhead once it has sounded 1.5 s AND the one before ended over 3 s of
+   listening ago; until then, and in a pause, the run heard last
+   (`BA_MK_HEARD`, `BA_MK_AFTER`, the contract's text). So a transmission
+   that starts within 3 s of listening after the previous one ended is
+   taken by a press only from 3 s after that end - a press before then
+   takes the previous one (the lane shows it); a transmission shorter than
+   that window and followed by a pause is taken in the pause after it (it
+   is then the run heard last). The target is drawn in the audio lane
+   (amber, `--warn-t`, a pixel wider on each side) at every frame, from the same
+   function a press uses, so what is shown is what a press takes.
+   A press (`baMark`, the button or M): the run as `lrSelAdd` would add it
+   (cut to the rows, widened to the nearest row when it holds none); a
+   stored timeframe that holds it - one Mark made: out again; one made by
+   hand: nothing. Otherwise added through `lrSelAdd` / `bhSelPut`; the new
+   timeframe is remembered as Mark's (`baMk.marks`, per track) only when
+   everything it swallowed was Mark's - so a mark merged with a hand-made
+   timeframe counts as hand-made, and a press never removes or cuts a
+   hand-made timeframe. The reviewer's suspicion (a mark widened into its
+   neighbour turns the neighbour's press into a removal) cannot happen: a
+   press removes only when a mark HOLDS the run, else it adds (and the
+   merged mark then holds both). The button is enabled exactly when
+   `baMkAction` says a press would change something.
+9. **The fit** (P7, class 5). The audio controls give way first, before
+   anything the strip had: `baFit` (run by `lrPanelFit` before it measures
+   the forms, and when the controls appear) picks for each form the most of
+   them that leaves the form exactly as without them - its height, the
+   name's width, nothing spilling past the strip: full form 3 (Audio, Skip,
+   Mark with labels) / 2 (icons) / 1 (the Audio toggle alone) / 0; compact
+   2 / 1 / 0 (`data-audf`, `data-audc`, CSS); a phone (under 480 px, where
+   the lines wrap by design) icons. More always opens the full form, which
+   holds the rest where it fits. The top line's audio switch (`#dr-aud-l`)
+   is shown only where it fits whole in `.bh-rec` (measured at each status
+   and resize); the Recording popover always has it.
+10. **Listening and the rest of the window** (class 6). The listening needs
+    the replay's controls on screen (`baCtlShown`: the Bearings window shows
+    the replay, not drive mode); the replay may go on playing on the map
+    alone, silent, with the live audio back. No hover scrub while the sound
+    is heard (`baHeard`): `bhHistScrub` / `bhWfScrub` ignore a pointer that
+    is not pressed and forget the hover's anchor (leaving does not seek
+    back); a press (a click) and a drag of the timeline still seek. With
+    Audio off, or paused, the hover rule is untouched. The top bar's audio
+    switch (`fmEnabled`) mutes the replay's path too (`baRpMute`, its own
+    gain node); the volume is the engine's one gain, after both paths. A
+    hidden tab's ticks (the 250 ms timer) move the clock and draw nothing
+    until the replay stops.
 
 ### The controls
 
@@ -734,30 +843,29 @@ the bearing history; its state `baUi` / `baLane` in the globals block).
   clamped value once its status echoes it) and Delete (`BRG_AUD_DELETE`,
   after a `uiConfirm`); the oldest / newest kept, chunks dropped and a
   fault (`err`, escaped) as notes. The switch is also in the popover's
-  top line, beside the recording's own (not on a narrow screen, where the
-  Audio row holds it).
+  top line, beside the recording's own, where it fits whole (principle 9;
+  never on a narrow screen, where the Audio row holds it).
 - **The replay's strip** (`baStripHtml`, beside the replay's speed): Audio
   (speaker / mute; the `warn` icon and a tip saying why while it cannot
-  sound - the page's audio not started or held by the browser, a fetch
-  that failed), Skip silence and Select. With Audio on the speed is 1x and
-  its control disabled. Audio and Skip are remembered per browser
-  (localStorage `kraken_ba`). The live audio is silent while a session
-  sounds.
+  sound, and that a press tries again - principle 7), Skip silence (its own
+  pictogram `skipsil`) and Mark (`mark`, a flag; principle 8). With Audio on
+  the speed is 1x and its control disabled, its tip saying why. Audio and
+  Skip are remembered per browser (localStorage `kraken_ba`). The live
+  audio is silent while a session sounds. How many of the three each form
+  shows: principle 9.
 - **Skip silence** (`baSkip`): when nothing is sounding and the next 2 s of
-  the playhead hold no audio (the fetched chunks where they are known,
-  else the replay's runs), jump to 0.5 s before the next audio - a seek,
-  so a new session.
-- **Select by ear** (S, `baSelect`): the run under the playhead (1 s
-  resolution, from the replay's runs, else a `BRG_AUD_Q` around it -
-  narrower while the answer is coarser, wider while the run is cut at the
-  window's edge) into the selected timeframes; pressed on a selected one,
-  out again. No audio under the playhead: nothing.
+  the playhead hold no heard audio (principle 5), jump to 0.5 s before the
+  next - a seek, so a new session.
+- **Mark** (M, `baMark`; principle 8). Its tip says what a press would do
+  (mark, take out, nothing: inside a hand-made timeframe).
 - **Download** (the Export popover, `baDownload`): the graph's span (a
   replay: the part the graph shows) of the chosen VFO as one Ogg Opus file
   (`fmt=ogg`); 404 says no audio, 413 more than 6 hours (zoom in).
-- **The lane**: a thin band under the bearing strip in the Bearings graph,
-  the runs in the palette's `--spec` on a `--s0` well; a run cut by a gap of the
-  graph is drawn on both sides of the cut.
+- **The lane**: a 4 px band left of the plot, right of the activity strip
+  (the plot starts 5 px further right), the runs in the palette's `--spec`
+  on a `--s0` well; a run cut by a gap of the graph is drawn on both sides
+  of the cut; in a replay the run Mark would take lit in amber (`--warn-t`). The
+  Bearings window's help explains it (a canvas has no tip of its own).
 - A receiver without `audio` in its status: none of it - no control, no
   `BRG_AUD_Q`, no fetch; the replay is as before.
 
@@ -802,4 +910,110 @@ scripts are not in the repository.
   33 chunks and 1.5 MB of decoded audio.
 - The lane: pixel for pixel against `BRG_AUD_Q` across a cut gap; 4
   questions in a 5 s drag; following the present, one question every 2 s
-  and its newest audio at most ~7 s old.
+  and its newest audio at most ~7 s old (round 1; since round 2 it asks
+  past its final instead, principle 6).
+
+### Round 2 (2026-12-04): the review's classes, as properties
+
+The same rig (the test receiver at 2c37a3ea and this page), the machine
+shared with other jobs (load 10 - 20). Each class: an invariant (the
+principle above), a randomized run over real input (the stored tones,
+real clicks and pointer moves), and planted faults (mutants) the run must
+catch. The scripts are not in the repository.
+
+- **Class 1, rows** (principle 5): random replays of 1 - 8 selected
+  timeframes (D1 always on, D2 short calls; seeds 2 - 12, pauses of
+  8 - 358 s, real time and shortened). Every piece of sound scheduled lies
+  inside a stretch's heard reach, computed by the test from the store's
+  runs (193 / 201 / 117 pieces, none outside); every loud 40 ms window of
+  the tap has `lr.t` inside one (+-60 ms; 18 475 windows in one run, none
+  outside); a shortened pause is crossed in 3.96 - 4.08 s of playback, a
+  real-time one in its length -0.07 s, silent. Mutant (each chunk heard
+  whole): caught (3 - 187 pieces outside). The first test version flagged
+  sound past the rows that the rule allows (a run ending within 1.5 s) and
+  windows straddling a pause (20 ms of playback are seconds there); both
+  were the test's.
+- **Class 2, final** (principle 6): the mock holds the receiver's final
+  back to 3 s behind - 15 s ahead of the playhead (random), freezes it for
+  40 s, releases it; D1 and D2. Nothing stored is missing from the runs
+  and the lane up to their final (Q1 / Q2 0); no window silent where audio
+  is stored once final had passed it 2 s before with the playhead moving;
+  no fetch starting at or past a frozen final; 12 - 15 questions in the
+  40 s stand-still (the re-ask gaps 1, 2, 4, 8 s); a `next_ms` that does
+  not move: one fetch in 3 s and the fault shown, one press recovers; a
+  deletion (`oldest` moved): runs, lane and audio asked again. Every
+  answer cut after 2 - 4 chunks (the receiver's size cap: answers begin at
+  chunk boundaries inside runs): 32 split answers, no reset where decoding
+  went on. Mutants caught: final ignored (7 fetches past the frozen final,
+  13 silent windows), a reset at every answer's first chunk (21 resets
+  where decoding went on), `next_ms` unchecked (670 - 790 fetches in 3 s).
+- **Class 3, faults** (principle 7): 34 faults at random moments of
+  playing sessions (the speaker clock frozen with the context 'running',
+  the context suspended, `BRG_AUD_Q` answers lost, the socket closed, a
+  fetch hanging / 500 / 401). The playhead never stood still over 1.5 s;
+  each fault the toggle can know was shown (a hanging fetch at its 6 s
+  timeout), the others healed by themselves; after the cause, at most one
+  press and the sound was back; no sound while paused or without stored
+  audio. A lost answer while paused with no status coming: answered again
+  after 4.0 s (the queue's timer). Mutants caught: no clock watchdog (the
+  playhead stood 8 - 11 s), the press switching Audio off in a fault, the
+  queue without its own timer (never asked again). The real case from the
+  hardware run (a context 'running' whose time never moves from the
+  start, Audio on, play): the fault on the toggle after 1.6 s, the
+  playhead at 1.02x from then on; without the watchdog (mutant) exactly
+  that run's symptom - the playhead still, no fault.
+- **Class 5, fit** (principle 9): 1600x1000, 1366x768, 1280x720,
+  1024x768, 900x700, 768x900, 390x844, 360x740, both forms, Audio on and
+  off: each form's height and the name's width as without the audio
+  controls, nothing spilling that did not before (at 1024x768 Close and
+  More spill from the compact form with or without them - not this
+  feature's), the top line's switch whole or not shown. Levels seen: full
+  3 at 1600 and 768, 2 at 1366 - 1024 and on phones; compact 2 at 1600 /
+  900 / 768, 1 on phones, 0 at 1366 - 1024 (More opens the full form).
+  Mutant (no `baFit`): caught (heights +16 / +25 px, the name 61 / 30 px
+  instead of 130 / 103). The reviewer's "not clickable: #bh-replay" at
+  900x700 was the test's: under 1000 px the rail is not on screen (the
+  page opens the window from the menu).
+- **Class 6** (principle 10): six rounds per seed, each at a random place
+  of a D1 replay heard: drive mode ended the session at once with the live
+  audio back, and it was heard again on leaving; eight pointer moves over
+  the graph kept the session and moved the playhead 1:1 (630 - 660 ms in
+  700 - 730 ms), leaving kept it too; a click still seeked; the top bar's
+  switch off: the replay's path silent (peak 0.0000), on: 0.17; 2.5 s
+  hidden: no draw, the playhead on. Paused (Audio on) and Audio off while
+  playing, a hover moved the playhead 5 of 5 times. Mutants caught: drive
+  mode not ending it, the hover scrub while heard, the switch not muting,
+  drawing while hidden.
+- **Class 4, Mark** (principle 8): D2 (short calls) and D0 (long) replays
+  at 1x, Skip silence on and off, a fifth of the runs with a hand-made
+  timeframe around, over half or beside them; real clicks on Mark at
+  moments drawn from the envelope: 0.2 - 3 s of listening after a
+  transmission ends ("after"), or from 0.5 s after it starts to its end
+  ("during"); each run pressed once. Final runs (seeds 8 - 10, 40 presses
+  each): HARM 0 (no run marked before it had sounded 1.5 s or wholly, no
+  hand-made timeframe removed or cut); SHOWN 0 (the run the lane drew at
+  the last frame before a press is the one the press took, and the lane
+  always drew the target function's value); YIELD after 20 / 20, 23 / 23
+  and 23 / 23, during 5 / 5, 12 / 12 and 6 / 6. Counted apart, as the contract asks:
+  "after" presses where a later run had been heard since (it is then the
+  run heard last: the rule takes it) - 0 - 1; "during" presses on a
+  transmission that started within 3 s of listening after the previous one
+  ended - 9 and 5 with Skip silence on, 0 with it off (Skip lands 0.5 s before
+  the next audio) - each took the previous one, as defined; presses under
+  1.5 s heard - the rest; presses on a run whose rows a hand-made
+  timeframe holds (nothing, by design) - 2 - 5. Mutants caught: a run
+  qualifying at once (HARM 4), the 3 s after the previous one ignored
+  (with Skip on: 2 YIELD misses, 3 rule breaks), a press removing a
+  hand-made timeframe (HARM 28), the lane drawing the run under the
+  playhead instead of the target (SHOWN 22 of 25). The first test version
+  read the press's record 150 ms late (a live object) and counted the
+  rule's own cases as misses; both were the test's.
+
+By code only (read, not run): the race in `baPump` (principle 7); a
+receiver without `final` (the page takes now less 6 s - its round 1 tests
+ran so); the clock's step back of more than a minute (`baFinSeen`); the
+socket opened again pumping the queue (`baReconnect`; the socket test
+healed through the status too). Not tested: a real phone (the 390 / 360
+sizes are Chromium's mobile emulation), Safari / Firefox, a real
+output-device stall (the frozen clock is a patched `currentTime`), the
+resize listener of the top line's switch apart from the sizes above.
