@@ -64,7 +64,12 @@ callsigns and TYPE hold only within one continuous stream: a frame whose
 timing, frame number or LICH counter doesn't continue the stream starts a
 new transmission (it is joined late again), and a LICH chunk that
 contradicts the link setup stops the voice until the next superframe
-settles it ("a LICH chunk contradicts the link setup - not played"). An encrypted stream's voice state says "encrypted
+settles it ("a LICH chunk contradicts the link setup - not played").
+So voice pauses for about 0.2 s (5 frames) wherever a stream skips - two
+bad frames in a row, a transmitter restarting or jumping its frame number,
+a timing jump, a duplicated frame - and on weak signals more often (near
+6 dB Eb/N0 about one voice frame in six is not played, at 8 dB under 1 %).
+An encrypted stream's voice state says "encrypted
 (AES-256) - not played"; without the library it says "Codec 2 voice codec
 not installed (libcodec2)" (in red on the page, as the Voice codec fact
 "Codec 2: not installed (libcodec2)").
@@ -113,7 +118,8 @@ Tests (`tests/`, run from there with python3 + numpy; each exits 1 on a
 failure): `sh run_unit.sh` (coding vectors, the TYPE table), `continuity.py`
 (who is talking and whether it is clear, over random scenes of stations
 taking over), `clear_calls.py`, `text_rule.py`, `round_robin.py`,
-`utf8_text.py`, `sources.py` - what each proves: docs/dev/plugin-m17.md,
+`utf8_text.py`, `sources.py`, `blocks.py` (the same output whatever the
+host's block size) - what each proves: docs/dev/plugin-m17.md,
 *Tests*.
 
 Multi-antenna scenes for the per-talker DoA: `plugins/sdk/tools/uca_scene.py`

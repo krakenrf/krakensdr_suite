@@ -184,6 +184,13 @@ void Receiver::fact(const std::string& k, const std::string& v) {
     host_.fact(k, v);
 }
 
+// every event, with the dump also before the host's dedup (which runs on
+// the host's clock: block-granular offline, wall time live)
+void Receiver::event(const std::string& text, double dedup_s) {
+    if (dump_) fprintf(stderr, "M17-EVENT dedup=%g %s\n", dedup_s, text.c_str());
+    host_.event(text, dedup_s);
+}
+
 // --- sync search ----------------------------------------------------------------
 void Receiver::correlate() {
     const int64_t last = buf_.end() - 1;
@@ -556,8 +563,17 @@ void Receiver::process(const kp::cf* x, size_t n) {
         correlate();
         if (expect_ >= 0 && buf_.end() - 1 == expect_ + WIN + SPS + 1) tracked_job();
         if (!jobs_.empty()) run_jobs();
+        // the 1 s rule when nothing comes, at every sample: judged at a
+        // horizon no frame still to be decoded can start before (a frame's
+        // own start decides it otherwise, gap_end()) - so neither the result
+        // nor its order depends on where the host's blocks end
+        if (tx_.active || cand_.active) {
+            int64_t horizon = buf_.end() - DELAY - READ_AHEAD - READ_BACK - 2 * FRAME;
+            for (const auto& j : jobs_) horizon = std::min(horizon, j.sync_end - READ_BACK - FRAME - DELAY);
+            if (expect_ >= 0) horizon = std::min(horizon, expect_ - READ_BACK - FRAME - DELAY);
+            tick(horizon);
+        }
     }
-    tick(buf_.end() - DELAY);
     int64_t keep = buf_.end() - 2 * FRAME;
     for (const auto& j : jobs_) keep = std::min(keep, j.sync_end - 25 * SPS);
     if (expect_ >= 0) keep = std::min(keep, expect_ - 25 * SPS);
@@ -597,7 +613,7 @@ void Receiver::end_tx(const char* why) {
                 std::string(why && *why ? ", " + std::string(why) : "") + ")";
         }
         if (tx_.data_bytes > 0)
-            host_.event("Stream data from " + who() + ": " + std::to_string(tx_.data_bytes) + " bytes", 1.0);
+            event("Stream data from " + who() + ": " + std::to_string(tx_.data_bytes) + " bytes", 1.0);
     } else if (tx_.kind == PACKET) {
         if (!tx_.pkt.empty()) e = "Packet from " + who() + " incomplete (" + std::to_string(tx_.pkt.size()) + " bytes)";
     } else if (tx_.kind == BERT && tx_.bert_bits > 0) {
@@ -606,7 +622,7 @@ void Receiver::end_tx(const char* why) {
                  static_cast<long long>(tx_.bert_errs), static_cast<double>(tx_.bert_errs) / static_cast<double>(tx_.bert_bits));
         e = b;
     }
-    if (!e.empty()) host_.event(e, 1.0);
+    if (!e.empty()) event(e, 1.0);
     if (!talker_id_.empty()) {
         // the span ends with the last frame credited to it (before a
         // suspect frame: SUSPECT freezes it)
@@ -620,8 +636,15 @@ void Receiver::end_tx(const char* why) {
 }
 
 void Receiver::tick(int64_t now) {
-    if (tx_.active && now - tx_.last_b > GAP) end_tx("signal lost");
-    if (cand_.active && now - cand_.f.b > GAP) cand_.active = false;
+    gap_end(now);
+}
+
+// More than GAP (1 s) after the last frame: the transmission is over and a
+// held candidate forgotten - judged in stream time at the frame being
+// handled (or at tick()'s horizon), before anything else is done with it
+void Receiver::gap_end(int64_t a) {
+    if (tx_.active && a - tx_.last_b > GAP) end_tx("signal lost");
+    if (cand_.active && a - cand_.f.b > GAP) cand_.active = false;
 }
 
 // a frame credited to the transmission's source: the talker's span grows
@@ -670,7 +693,7 @@ void Receiver::announce() {
     if (tx_.type.is_signed) e += ", signed";
     e += ", CAN " + std::to_string(tx_.type.can);
     if (!tx_.from_lsf) e += " (joined late)";
-    if (tx_.kind == STREAM) host_.event("Call: " + e, 1.0);
+    if (tx_.kind == STREAM) event("Call: " + e, 1.0);
     fact("Current call", e);
     if (tx_.src_call)
         host_.table_row(tx_.src, {tx_.src, tx_.dst, type_name(tx_.type) + (tx_.type.enc != Enc::NONE ? " (encrypted)" : ""), ""});
@@ -711,11 +734,19 @@ void Receiver::on_lsf(const uint8_t* bits) {
     dig::pack_bits(bits, LSF_BITS, b);
     const TypeInfo ty = parse_type(static_cast<uint16_t>((b[12] << 8) | b[13]));
     // an LSF (CRC) always starts a transmission
+    gap_end(frame_a_);
+    if (dump_) fprintf(stderr, "M17-FRAME kind=LSF a=%lld b=%lld\n", static_cast<long long>(frame_a_), static_cast<long long>(frame_b_));
     cand_.active = false;
     begin_tx(ty.stream() ? STREAM : PACKET, true, frame_a_, frame_b_);
     expect_kind_ = ty.stream() ? STREAM : PACKET;
-    // its first stream frame follows one slot later; number and counter free
+    // its first stream frame follows one slot later with frame number 0 and
+    // LICH counter 0 (the spec): slot k after the LSF expects number k - 1
+    // and counter (k - 1) mod 6 - as if the LSF were frame 7FFF, counter 5.
+    // A transmitter that starts elsewhere goes the candidate way (a new
+    // transmission named from its LICH)
     tx_.ref_sync = last_sync_;
+    tx_.ref_fn = 0x7FFF;
+    tx_.ref_cnt = 5;
     tx_.frames++;
     apply_lsd(b, true);
     talker_frame(frame_b_);
@@ -729,11 +760,13 @@ int Receiver::slots(int64_t ref_sync, int ref_fn, int ref_cnt, bool signed_ok, c
     const int64_t k = (d + FRAME / 2) / FRAME;
     // (a) on the grid: +-5 samples of sync timing, +k/4 for +-100 ppm of clock
     if (k > MAX_SLOTS || std::llabs(d - k * FRAME) > 5 + k / 4) return 0;
-    // (c) the LICH counter
-    if (ref_cnt >= 0 && f.cnt != static_cast<int>((ref_cnt + k) % 6)) return 0;
+    // (c) the LICH counter. Every reference sets all three together (an
+    // LSF's too: as frame 7FFF, counter 5), so none is ever skipped; an unset
+    // reference (ref_sync -1) matches nothing, above
+    if (f.cnt != static_cast<int>((ref_cnt + k) % 6)) return 0;
     // (b) the frame number (15 bits; a trusted signed stream jumps to its Authentication Frame)
     const int fn15 = f.fn & 0x7FFF;
-    if (ref_fn >= 0 && fn15 != static_cast<int>((ref_fn + k) & 0x7FFF) && !(signed_ok && fn15 == 0x7FFB)) return 0;
+    if (fn15 != static_cast<int>((ref_fn + k) & 0x7FFF) && !(signed_ok && fn15 == 0x7FFB)) return 0;
     return static_cast<int>(k);
 }
 
@@ -751,7 +784,7 @@ void Receiver::on_stream(const uint8_t* lich, const uint8_t* bits) {
     f.fn = static_cast<int>(dig::bits_to_u32(bits, 16));
     dig::pack_bits(lich, 40, f.chunk);
     dig::pack_bits(bits + 16, 128, f.pay);
-    if (cand_.active && f.a - cand_.f.b > GAP) cand_.active = false;
+    gap_end(f.a);
     const bool live = tx_.active && tx_.kind == STREAM;
     const int kl = live ? slots(tx_.ref_sync, tx_.ref_fn, tx_.ref_cnt, tx_.have_lsd && tx_.type.is_signed, f) : 0;
     if (kl) {
@@ -1076,7 +1109,7 @@ void Receiver::meta_text(const uint8_t* m, bool v3) {
     if (shown.empty() || shown == tx_.text_done) return;
     tx_.text_done = shown;
     fact("Text", shown);
-    host_.event("Text from " + (tx_.src.empty() ? std::string("?") : tx_.src) + ": " + shown, 30.0);
+    event("Text from " + (tx_.src.empty() ? std::string("?") : tx_.src) + ": " + shown, 30.0);
     if (tx_.src_call)
         host_.table_row(tx_.src, {tx_.src, tx_.dst, content_name(tx_.type.content), shown});
 }
@@ -1125,7 +1158,7 @@ void Receiver::gnss(const uint8_t* m) {
             p.info = info;
             p.ttl_s = 1800;
             host_.map_point(p);
-            host_.event("Position from " + id + ": " + pos, 30.0);
+            event("Position from " + id + ": " + pos, 30.0);
         }
     }
     if (g.alt_ok) {
@@ -1146,7 +1179,9 @@ void Receiver::on_packet(const uint8_t* bits) {
     dig::pack_bits(bits, 200, d);
     const bool eof = bits[200];
     const int cnt = static_cast<int>(dig::bits_to_u32(bits + 201, 5));
-    if (!tx_.active || tx_.kind != PACKET || frame_a_ - tx_.last_end > GAP) {
+    gap_end(frame_a_);
+    if (dump_) fprintf(stderr, "M17-FRAME kind=PACKET a=%lld b=%lld\n", static_cast<long long>(frame_a_), static_cast<long long>(frame_b_));
+    if (!tx_.active || tx_.kind != PACKET) {
         cand_.active = false;
         begin_tx(PACKET, false, frame_a_, frame_b_);
     }
@@ -1173,7 +1208,7 @@ void Receiver::packet_done() {
     const int n = static_cast<int>(p.size());
     const std::string from = tx_.have_lsd ? tx_.desc.empty() ? tx_.src + " → " + tx_.dst : tx_.desc : std::string("? (no link setup)");
     if (n < 3 || tx_.pkt_gap || crc16(p.data(), static_cast<size_t>(n)) != 0) {
-        host_.event("Packet from " + from + ": " + (tx_.pkt_gap ? "frames missing" : "CRC error") + " (" + std::to_string(n) + " bytes)", 5.0);
+        event("Packet from " + from + ": " + (tx_.pkt_gap ? "frames missing" : "CRC error") + " (" + std::to_string(n) + " bytes)", 5.0);
         return;
     }
     const int len = n - 2;   // without the CRC
@@ -1197,7 +1232,7 @@ void Receiver::packet_done() {
     } else {
         shown = hex(body, std::min(bl, 64)) + (bl > 64 ? "…" : "") + " (" + std::to_string(bl) + " bytes)";
     }
-    host_.event("Packet " + from + ": " + tn + " " + shown, 1.0);
+    event("Packet " + from + ": " + tn + " " + shown, 1.0);
     fact("Last packet", from + ": " + tn + " " + shown);
     if (tx_.src_call) host_.table_row(tx_.src, {tx_.src, tx_.dst, "packet (" + tn + ")", shown});
     if (host_.raw_wanted()) host_.raw("PACKET " + std::string(tx_.have_lsd ? hex(tx_.lsd, 30) : "-") + " " + hex(p.data(), n));
@@ -1208,10 +1243,12 @@ void Receiver::packet_done() {
 // counts errors against the free-running generator; more than 18 errors in
 // 128 bits start the synchronization again
 void Receiver::on_bert(const uint8_t* bits) {
-    if (!tx_.active || tx_.kind != BERT || frame_a_ - tx_.last_end > GAP) {
+    gap_end(frame_a_);
+    if (dump_) fprintf(stderr, "M17-FRAME kind=BERT a=%lld b=%lld\n", static_cast<long long>(frame_a_), static_cast<long long>(frame_b_));
+    if (!tx_.active || tx_.kind != BERT) {
         cand_.active = false;
         begin_tx(BERT, false, frame_a_, frame_b_);
-        host_.event("BERT transmission", 10.0);
+        event("BERT transmission", 10.0);
         fact("Mode", "BERT");
     }
     tx_.frames++;

@@ -1307,8 +1307,13 @@ spans from the file again, and `--audio` is written as it comes. Only a pipe (`-
 /dev/stdin`) is held in memory, because it can't be read twice: its raw
 bytes (one antenna of a multichannel pipe: that antenna as complex float).
 Large captures need no cutting: decode several channels of one
-capture side by side with `--offset`. It prints the events with their time
-in the recording, then a summary:
+capture side by side with `--offset`. `KRAKEN_FILE_BLOCK=N` (one antenna)
+feeds blocks of N input samples instead of 10 ms, `KRAKEN_FILE_BLOCK=random`
+or `random:SEED` blocks of 1 .. 65536 at random: the live host's blocks
+vary, so a decoder whose output changes with the block size makes its
+decisions by where a block happens to end rather than by stream time
+(`plugins/m17/tests/blocks.py` compares the output over six block sizes).
+It prints the events with their time in the recording, then a summary:
 
 ```
 === Pagers (POCSAG + FLEX) summary ===

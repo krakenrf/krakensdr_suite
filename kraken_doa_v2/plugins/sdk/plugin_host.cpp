@@ -2478,8 +2478,28 @@ int test_file(int argc, char** argv) {
     msresamp_crcf rs = msresamp_crcf_create(static_cast<float>(prate / rate), 60.0f);
     // the plugin's samples lag the file by the resampler's delay (per-talker bearings)
     const double rs_delay_s = prate == rate && offset == 0 ? 0.0 : msresamp_crcf_get_delay(rs) / prate;
-    const size_t blk = std::max<size_t>(1, static_cast<size_t>(rate / 100));
-    std::vector<kp::cf> in(blk), outb(static_cast<size_t>(blk * prate / rate) + 64);
+    // KRAKEN_FILE_BLOCK (offline tests only): hand the input over in blocks of
+    // N samples, or "random" / "random:SEED" (1 .. 65536 at random) instead of
+    // 10 ms - a plugin's output must not depend on where the blocks end (the
+    // live host's vary)
+    size_t blk = std::max<size_t>(1, static_cast<size_t>(rate / 100)), blk_max = blk;
+    bool blk_rnd = false;
+    uint64_t blk_s = 1;
+    if (const char* e = getenv("KRAKEN_FILE_BLOCK"); e && *e) {
+        if (std::strncmp(e, "random", 6) == 0) {
+            blk_rnd = true;
+            blk_max = 65536;
+            if (e[6] == ':') blk_s = std::strtoull(e + 7, nullptr, 10) + 1;
+        } else if (std::atol(e) > 0) {
+            blk = blk_max = static_cast<size_t>(std::atol(e));
+        }
+    }
+    auto next_blk = [&]() -> size_t {
+        if (!blk_rnd) return blk;
+        blk_s = blk_s * 6364136223846793005ULL + 1442695040888963407ULL;
+        return 1 + static_cast<size_t>((blk_s >> 33) % 65536);
+    };
+    std::vector<kp::cf> in(blk_max), outb(static_cast<size_t>(static_cast<double>(blk_max) * prate / rate) + 64);
     if (!audio_path.empty()) {   // written as it comes; the header again at the end
         host.audio_f_ = fopen(audio_path.c_str(), "wb");
         if (host.audio_f_) wav8k_header(host.audio_f_, 0);
@@ -2498,8 +2518,8 @@ int test_file(int argc, char** argv) {
     }
     // the one antenna, read block by block: the NCO and the resampler keep
     // their state from block to block, so this is the whole recording in one pass
-    for (size_t p = 0; p < nin; p += blk) {
-        const size_t want = std::min(blk, nin - p), n = pull(in.data(), want);
+    for (size_t p = 0, bl = next_blk(); p < nin; p += bl, bl = next_blk()) {
+        const size_t want = std::min(bl, nin - p), n = pull(in.data(), want);
         if (!n) break;   // (the file got shorter)
         for (size_t i = 0; i < n; i++) in[i] = nco.mix(in[i]);
         unsigned int ny = 0;

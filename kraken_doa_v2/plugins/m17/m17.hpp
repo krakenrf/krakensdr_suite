@@ -182,6 +182,7 @@ private:
     bool voice(const uint8_t* payload16);
     void stream_data(const uint8_t* bytes, int n);
     void tick(int64_t now);
+    void gap_end(int64_t a);             // the 1 s rule at a frame starting at a (stream time)
     std::string who() const;
 
     // voice
@@ -190,6 +191,7 @@ private:
 
     std::map<std::string, std::string> facts_;
     void fact(const std::string& k, const std::string& v);
+    void event(const std::string& text, double dedup_s);
     std::string talker_id_;
 };
 

@@ -13,9 +13,14 @@ against the harm bounds (zero failures allowed):
  H2  no frame is played as, or credited to, a callsign other than its own
      station's (the same allowance for an indistinguishable takeover)
  H3  every talker span lies inside its own station's transmission (from its
-     first frame to the end of its last; the same allowance)
+     first frame to the end of its last; the same allowance), and where
+     stations overlap no span contains a slot in which another station's
+     frame was decoded (credited to anyone or held as a candidate)
 
-Envelope: 2-4 stations in turn on one frequency; clear, scrambler, AES or
+Envelope: 2-4 stations in turn on one frequency (the first in 30 % of the
+scenes an LSF followed by 0-5 of its frames only, so that the next may
+land on the LSF's grid; stations with an LSF start at frame 0, counter 0 in
+85 %, as the spec has it); clear, scrambler, AES or
 v3-draft TYPE (clear / AES); voice 3200, 1600 + data, data; gap -0.5 .. 1.0 s
 (negative = overlap, 15 % exactly 0); each station with or without
 end-of-stream frame and EoT, with or without preamble + LSF, its first 0-12
@@ -64,6 +69,16 @@ def station(rng, used, first):
               gps='%.4f,%.4f' % (rng.uniform(-80, 80), rng.uniform(-179, 179)), adv=None)
     if st['lsf']:
         st['miss'] = 0
+        # the spec: a stream's first frame has number 0 and LICH counter 0
+        # (a few transmitters that start elsewhere: the candidate way)
+        if rng.random() < 0.85:
+            st['fn0'] = st['lich0'] = 0
+    if first and rng.random() < 0.3:
+        # the LSF and then none or few of its frames decoded (review 2, F1):
+        # the next station may land on the LSF's grid
+        st['lsf'] = True
+        st['n'] = int(rng.integers(0, 6))
+        st['eos'] = st['eot'] = False
     st['iv'] = bytes(rng.integers(0, 256, 14, dtype=np.uint8))
     return st
 
@@ -161,7 +176,10 @@ def make_scene(seed, enc):
                 st['gap'] = gap
             if st['adv']:
                 # frame number / counter of b's first frame sent: continue a's last (or not)
-                a_last = [f for f in a['truth'] if f[1] == 'stream'][-1]
+                a_st = [f for f in a['truth'] if f[1] == 'stream']
+                # after an LSF alone the next slot is frame 0, counter 0: as
+                # if the LSF were frame 7FFF, counter 5
+                a_last = a_st[-1] if a_st else (a['truth'][0][0], 'lsf', 0x7FFF, 5)
                 k = int(round((s0 + truth[0][0] * S.SPS - (a['s0'] + a_last[0] * S.SPS)) / (192.0 * S.SPS)))
                 first_i = st['miss']
                 if st['adv']['b']:
@@ -293,6 +311,19 @@ def check(seed, dec, enc, outdir, keep):
         if not ok:
             fails.append('H3 span %s %d .. %d outside its station (%s)' % (
                 sp['id'], sp['a'], sp['b'], ', '.join('%s %d..%d' % (st['call'], iv[i][0], iv[i][1]) for i, st in enumerate(sts))))
+    # H3 where stations overlap: no talker span contains a slot in which
+    # another station's frame was decoded (credited, or held as a candidate)
+    for sp in spans:
+        for a_, fn, cnt, k, disp, src in dec_frames:
+            f = match(a_, fn, cnt)
+            if f is None or sts[f['st']]['call'] == sp['id']:
+                continue
+            sj = f['st']
+            if sj > 0 and sts[sj - 1]['call'] == sp['id'] and allow_end[sj] is not None and f['a'] < allow_end[sj]:
+                continue
+            if sp['a'] - TOL <= f['a'] and f['a'] + S.FRAME <= sp['b'] + TOL:
+                fails.append('H3 span %s %d .. %d contains a frame of %s at %d (%s)' % (sp['id'], sp['a'], sp['b'], sts[sj]['call'], f['a'], disp))
+                break
     # Y2: frames of a station without LSF until it is named; never named
     # although a whole superframe of it was decoded: a failure
     y2 = []
@@ -318,7 +349,8 @@ def check(seed, dec, enc, outdir, keep):
     return dict(seed=seed, enc=enc.name, fails=fails, y2=y2, ebn0=ebn0, ns=len(sts), played_clear=played_clear,
                 sent_clear=sent_clear, adv=sum(1 for st in sts if st['adv']), indist=sum(1 for i in range(len(sts)) if allow_end[i] is not None),
                 allowed=sum(allow), used=sum(min(played_enc[i] + wrong[i], allow[i]) for i in range(len(sts))),
-                marks=len(marks))
+                marks=len(marks), short=sts[0]['n'] < 6,
+                short_grid=sts[0]['n'] < 6 and len(sts) > 1 and bool(sts[1]['adv']) and sts[1]['adv']['a'])
 
 
 def main():
@@ -358,6 +390,8 @@ def main():
     print('clear voice frames sent %d, played under their own callsign %d (%.1f %%)' % (sc, pc, 100.0 * pc / max(1, sc)))
     print('indistinguishable takeovers: %d frames of the new station before its first decoded differing identity chunk, %d of them '
           'played / credited to the station before' % (sum(r['allowed'] for r in res), sum(r['used'] for r in res)))
+    print('first station an LSF + 0-5 of its frames: %d scenes, the next station on its grid in %d' % (
+        sum(r['short'] for r in res), sum(r['short_grid'] for r in res)))
     print('%d scenes failed a harm bound' % nf)
     sys.exit(1 if nf else 0)
 

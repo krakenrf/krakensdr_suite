@@ -18,7 +18,9 @@ received since its own change, with the same block count) and each block
 of the mixture is then received twice.
 
   text_rule.py [--dec DECODER] [--n 60] [--seed 1] [--out DIR]
-Exit 1 when the decoder and the model differ."""
+Exit 1 when the decoder and the model differ, or when the decoder shows a
+text that was never sent (on these settings the rule shows none: the
+residual is measured at harsher ones, docs/dev/plugin-m17.md "META text")."""
 import argparse
 import concurrent.futures as cf
 import os
@@ -175,7 +177,10 @@ def main():
             'v3 draft (1-15 blocks)' if v else 'v2 (1-4 blocks)', len(rs), sum(r['changes'] for r in rs), sum(r['shown'] for r in rs),
             sum(r['not_sent'] for r in rs)))
     print('%d of %d streams: the decoder differs from the rule' % (len(bad), len(res)))
-    sys.exit(1 if bad else 0)
+    ns = sum(r['not_sent'] for r in res)
+    if ns:
+        print('FAIL %d texts shown that were never sent' % ns)
+    sys.exit(1 if bad or ns else 0)
 
 
 if __name__ == '__main__':

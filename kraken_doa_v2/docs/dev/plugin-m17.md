@@ -65,8 +65,16 @@ counter c). A stream frame F continues L after k slots iff
   (its Authentication Frame);
 - (c) c_F = c_L + k (mod 6).
 
-After an LSF only (a) applies (the first stream frame's number and counter
-are free). A frame taken only at the grid's grade (27-30 re-encode errors)
+An LSF is a reference too: the spec has a stream's first frame carry
+frame number 0 and LICH counter 0, one slot after the LSF, so the LSF
+counts as frame 7FFF, counter 5 - slot k after it expects number k - 1 and
+counter (k - 1) mod 6 (the end-of-stream bit masked; a signed stream's 7FFB
+as everywhere). A transmitter that starts elsewhere goes the candidate way
+below: a new transmission, named from its own LICH. (Until the second
+review the number and counter were free after an LSF: another station's
+frames landing on the LSF's grid continued it - 1-4 encrypted frames
+played under the LSF's callsign in 18 of 24 of the reviewer's scenes.)
+A frame taken only at the grid's grade (27-30 re-encode errors)
 must continue the stream or the candidate, else it is refused. A frame at
 the search grade (<= 26) that continues neither is not played and not
 credited to L: it is held as the CANDIDATE first frame of a new
@@ -84,6 +92,41 @@ transmission, and the next stream frame G decides:
 So a break costs the old stream nothing after L and the new one nothing (it
 starts at F); a single bad frame costs that frame only. An LSF always
 starts a transmission; EoT and the end-of-stream bit end one.
+
+Every state a stream frame can meet, and what is checked there - no state
+judges continuity with a condition switched off (`slots()` has no skip:
+every reference sets timing, number and counter together, an unset one
+matches nothing):
+
+| state when the frame comes | what is checked |
+|---|---|
+| a stream (from its LSF, a frame taken, a late join, a confirmed break) | (a), (b), (c) against the last frame taken, or the LSF as frame 7FFF / counter 5 |
+| a candidate held (with or without a stream) | (a), (b), (c) against the stream, else against the candidate (no signed exception for a candidate) |
+| a SUSPECT stream | the same (a), (b), (c); the frame is not played and not credited |
+| after a confirmed SUSPECT | a new transmission, link setup unknown, its reference the last frame taken (all three); named only from its own CRC-passing superframe |
+| nothing live: the first frame of a file, after EoT, after the end-of-stream bit, after the 1 s end, after a packet LSF or packet, after BERT | nothing to continue: the frame starts a transmission joined late - not played, credited to no one until its own LICH names it (a packet or BERT transmission is never continued by a stream frame) |
+
+Packet frames and BERT frames carry no identity: a packet's content is
+shown under its LSF's station only as a whole that passes the packet CRC
+(a frame counter out of order: "frames missing"), and its talker span runs
+from the LSF over the packet frames that follow within 1 s - a residual
+the packet layer leaves no way to check. BERT frames name no one.
+
+Time. Every time decision is made in stream time (sample positions), never
+by where the host's input blocks end. The 1 s rule (GAP) is applied at each
+frame handled, before anything else: a stream frame, LSF, packet or BERT
+frame starting more than 1 s after the live transmission's last frame ends
+it first (`gap_end()`); a candidate more than 1 s old is dropped the same
+way. With nothing coming, the same rule is applied at a horizon that no
+frame still to be decoded can start before (the decode window, the queued
+decodes and the expected next frame accounted), so a transmission ends at
+the same point in the event order whatever the block size. Event
+timestamps, and the host's dropping of a repeated event within its
+dedup time, still follow the host's clock (block-granular offline: the
+plugin can't change them); everything else - the events the plugin
+raises, facts, talker spans, the table, map points, dump lines and audio -
+is identical for blocks of 1 to 65536 samples
+(`tests/blocks.py`).
 
 The link setup (from the LSF, or from the stream's own LICH) is trusted
 only within that continuous stream. Every LICH chunk accepted is compared
@@ -133,13 +176,20 @@ Bounds (zero failures over the envelope, `tests/continuity.py`):
 - H3: no talker span contains another station's slot or extends past its
   stream's last good frame (spans end at the last frame credited).
 
-The residual: a frame of another station that continues L's timing,
-number and counter. Its timing falls in the window with p ~ 11 / 1920 = 0.6
-% (k = 1, random relative timing), its counter with 1/6, its frame number
-with 1/32768 for independent starting numbers (transmitters number from 0,
-so a match needs the new station's first received frame to carry exactly
-the number L's successor would): ~2e-8 a takeover, and even then the chunk
-comparison mutes it within the bound of H1.
+The residual - the one path that is open: a frame of another station B that
+continues L's timing, number and counter. Transmitters number from 0 one
+slot after their LSF, so for B's frame to carry the number and counter L's
+successor would, B's numbering must run in step with L's stream: B keyed up
+at the same frame boundary as L's own transmission, within the timing
+window of +-(5 + k/4) samples (~0.1 ms). That is the only case: the LSF
+reference above closes the one where no stream frame of L was decoded,
+which until the second review needed timing alone (p ~ 11 / 1920 = 0.6 %).
+For a B keying up at a random moment of a 10 s call of L, the chance is ~11
+samples in 480000, ~2e-5 a takeover; for a B whose numbers are unrelated to
+L's (a relayed stream), timing 0.6 % x counter 1/6 x number 1/32768, ~3e-8.
+Even then the chunk comparison mutes it within the bound of H1. The
+envelope's adversarial takeovers build exactly this path on purpose (Y2
+below).
 
 ### META text
 
@@ -406,7 +456,13 @@ and what became of each stream frame and transmission (the tests in
   chunk that contradicts the link setup, and how the next CRC-passing
   superframe settled it;
 - `M17-BREAK a=`: a break confirmed by the next frame (a new transmission
-  from its candidate first frame).
+  from its candidate first frame);
+- `M17-FRAME kind=LSF|PACKET|BERT a= b=`: a frame other than a stream
+  frame, taken;
+- `M17-EVENT dedup= text`: every event the plugin raises, before the
+  host drops repeats (the host does that by its own clock - block-granular
+  offline, wall time live - so the printed events can differ with the
+  block size where these lines do not).
 
 `KRAKEN_CODEC2_LIB=none` runs without voice.
 
@@ -417,11 +473,12 @@ failure; `--dec` takes another decoder build, `--out` the work folder.
 
 | test | what |
 |---|---|
-| `run_unit.sh` | `unit.cpp`: CRC / Golay / convolutional / address vectors, the TYPE table over all 65536 values, `chunk_identity_equal` |
-| `continuity.py` | H1-H3 over a random envelope of scenes (stations taking over with and without LSF, frames lost, Eb/N0 8-20 dB, offsets, TYPE changes, adversarial takeovers that continue the timing / number / counter), Y2 (frames until a late join is named; a station of which a whole superframe was decoded must be named) |
-| `clear_calls.py` | Y1: clear calls with nothing changing, by Eb/N0: what is lost and why, SUSPECT frames, calls split |
-| `text_rule.py` | the text rule: the decoder against its model, texts that were never sent |
-| `round_robin.py` | Y3: META round robin (text / GNSS / extended callsign) is one call |
+| `run_unit.sh` | `unit.cpp`: CRC / Golay / convolutional / address vectors, the TYPE table over all 65536 values, `chunk_identity_equal`. The TYPE validity counts reuse the decoder's own formula: a regression test, not an independent check of the specification (that was the reviewer's 60 boundary TYPE values) |
+| `continuity.py` | H1-H3 over a random envelope of scenes (stations taking over with and without LSF, the first station in 30 % an LSF + 0-5 of its frames only, frames lost, Eb/N0 8-20 dB, offsets, TYPE changes, adversarial takeovers that continue the timing / number / counter); H3 also: where stations overlap, no span contains a slot in which another station's frame was decoded; Y2 (frames until a late join is named; a station of which a whole superframe was decoded must be named) |
+| `clear_calls.py` | Y1: clear calls with nothing changing, by Eb/N0: what is lost and why, SUSPECT frames and episodes, calls split, false end-of-stream bits; 8 dB over 60 calls (12000 frames) to measure the SUSPECT rate |
+| `text_rule.py` | the text rule: the decoder against its model; fails on any text shown that was never sent |
+| `round_robin.py` | Y3: META round robin (text / GNSS / extended callsign) is one call. Its model mirrors the decoder's CRC window: a regression test, not an independent check of the specification (that was the reviewer's encoder, `cmp_encoders.py`) |
+| `blocks.py` | the time rule: the plugin's events (before the host's dedup), facts, talkers, table, map, dump lines and audio identical for input blocks of 480 (the reference), 1, 7, 4800, 65536 and random 1..65536 samples (`KRAKEN_FILE_BLOCK`, `plugins/SDK.md`), on continuity scenes, every generator mode, transmissions 0.9-1.6 s apart without an end, and calls with 5-24 frames lost; also that a frame more than 1 s after everything before it is never held as a candidate and that up to 24 frames lost keep one call |
 | `utf8_text.py` | what is shown for each kind of UTF-8 / control input, SMS |
 | `sources.py` | who a talker, map point and table row are filed under (non-callsign sources, originators, leading spaces) |
 
@@ -495,7 +552,7 @@ survived was deleted.
 
 | finding | rule now | proof |
 |---|---|---|
-| A1 frames decoded at the grid's timing read up to 5 samples past the data (ASan aborts on 43 of 50 fuzz files, on plain calls at 6-8 dB) | one readability test, `Receiver::readable(p)`: every sample a frame decode, level refit, EoT check or fit reads lies in the data; a frame that can't be read yet waits | a sanitizer build (ASan + UBSan + `_GLIBCXX_ASSERTIONS`) clean on the reviewer's 100 fuzz files, every mode and catalogue signal, 20 calls at 5-10 dB (the old sources abort on the 11 below 7.9 dB), a call cut at each of 1921 offsets, blocks of 1 / 7 / 480 / 4800 / 65536 samples (same frames and events at each); FER unchanged |
+| A1 frames decoded at the grid's timing read up to 5 samples past the data (ASan aborts on 43 of 50 fuzz files, on plain calls at 6-8 dB) | one readability test, `Receiver::readable(p)`: every sample a frame decode, level refit, EoT check or fit reads lies in the data; a frame that can't be read yet waits | a sanitizer build (ASan + UBSan + `_GLIBCXX_ASSERTIONS`) clean on the reviewer's 100 fuzz files, every mode and catalogue signal, 20 calls at 5-10 dB (the old sources abort on the 11 below 7.9 dB), a call cut at each of 1921 offsets, blocks of 1 / 7 / 480 / 4800 / 65536 samples (the same frames at each; the events and their order were not compared then - the second review found them to differ, F2 below); FER unchanged |
 | A2 / B1 t1: a clear station's tail and an AES station's LSF lost - 5 encrypted frames played as Codec 2 under the clear station's callsign | "One continuous stream": (a) timing, (b) frame number, (c) counter; a break is a new transmission joined late, decided by the next frame | `continuity.py` H1 (0 failures, 300 scenes); the reviewer's t1 at gaps 0 / 0.2 / 0.6 s: nothing of ZL8ENC played, its call "encrypted (AES-128) (joined late)" |
 | s05d: TYPE turns AES at a superframe, 0.20 s played | each identity chunk compared with the link setup (identity mask above); a difference mutes at once (SUSPECT) | H1's TYPE-change cases; s05d: frames 18-19 played, muted from frame 20 (the chunk with TYPE), a new talker from there |
 | B2 s08b / t1 / t2 / t5: spans over the other station's frames; error-free frames of B refused on the grid; after an incomplete late join B's talker started at A's first frame | spans end at the last frame credited; a frame out of turn is held as a candidate, not refused; a new transmission's span starts at its own first frame (or the first agreeing chunk) | H2, H3 (0 failures); thresholds I and J; s08b / t2 / t5: each span from its own station's first frame to its last |
@@ -509,22 +566,57 @@ survived was deleted.
 | C5 the "spec leaves a choice" list | items 5, 9, 10-12 corrected (above); 07 TLE dropped from the packet types; the signer warning added (13) | - |
 | C6 tests only in job scratch | `tests/` (table above) | - |
 
-Y1, clear calls with nothing changing (`clear_calls.py`, 2000 frames per
-point, 10 calls, offsets within +-1.5 kHz; per point: frames decoded,
-played, and where the rest went - not decoded, bad frame dropped as a
-candidate, held in SUSPECT, call not yet named):
+Y1, clear calls with nothing changing (`clear_calls.py`; 10 calls of 200
+frames per point, 60 calls at 8 dB; offsets within +-1.5 kHz; per point:
+frames decoded, played, and where the rest went - not decoded, bad frame
+dropped as a candidate, held in SUSPECT, call not yet named):
 
-| Eb/N0 | decoded | played | not decoded | bad frame | SUSPECT | unnamed | SUSPECT / 1000 | calls split |
-|---|---|---|---|---|---|---|---|---|
-| 6 dB | 1908 | 1758 | 92 | 47 | 68 | 35 | 5.2 | 0 |
-| 7 dB | 1976 | 1926 | 24 | 14 | 25 | 11 | 2.0 | 0 |
-| 8 dB | 1997 | 1996 | 3 | 1 | 0 | 0 | 0 | 0 |
-| 10 / 15 dB | 2000 | 2000 | 0 | 0 | 0 | 0 | 0 | 0 |
+| Eb/N0 | sent | decoded | played | not decoded | bad frame | SUSPECT | unnamed | SUSPECT episodes / 1000 | calls split |
+|---|---|---|---|---|---|---|---|---|---|
+| 6 dB | 2000 | 1908 | 1758 | 92 | 47 | 68 | 35 | 5.2 | 0 |
+| 7 dB | 2000 | 1976 | 1926 | 24 | 14 | 25 | 11 | 2.0 | 0 |
+| 8 dB | 12000 | 11986 | 11905 | 14 | 14 | 42 | 25 | 0.42 | 1 (a false end-of-stream bit) |
+| 10 / 15 dB | 2000 | 2000 | 2000 | 0 | 0 | 0 | 0 | 0 | 0 |
 
-A miscorrected identity chunk (Golay decodes 4+ errors to a wrong word) is
-the SUSPECT loss: 1.3 % of the frames decoded at 7 dB, below the 3 % at
-which the rule would clear it sooner; the test fails above 3 % at 7 dB and
-5 % at 6 dB. The floor: nothing lost and no split at 8 dB and above.
+SUSPECT is a rate, not a floor: a miscorrected identity chunk (Golay
+decodes 4+ errors to a wrong word) holds the voice until the next
+CRC-passing superframe clears it. At 8 dB: 5 episodes holding 42 of 11986
+frames decoded (3.5 in 1000), all cleared, no span split by one; the
+second review measured 5 episodes holding 33 of 13483 (2.4 in 1000) over
+60 s calls, likewise all cleared. 2000 frames (the first version of this
+test) can't show a rate of that size - it showed 0. The test fails above
+1 % of the decoded frames in SUSPECT at 8 dB, 3 % at 7 dB, 5 % at 6 dB,
+and on any SUSPECT or split at 15 dB.
+
+A frame whose end-of-stream bit is decoded wrong (a stream frame has no
+CRC; the convolutional code is its only protection) ends the call there:
+its next frames are a late join, named after 6 - a second span. One in the
+12000 frames at 8 dB; counted ("false EOS") and not held against the split
+limit, since the decoder can't tell it from a real end.
+
+What the continuity rule costs (measured by the second review, `sens.txt`:
+the same files through the decoder before the rule (b4c64a1d) and with it
+(c9951f33), 6030 voice frames per point; valid frames unchanged):
+
+| Eb/N0 | voice frames played before | with the rule |
+|---|---|---|
+| 5 dB | 62.6 % | 45.7 % |
+| 6 dB | 89.6 % | 84.3 % |
+| 7 dB | 98.65 % | 98.20 % |
+| 8 dB | 99.80 % | 99.23 % |
+
+and per event inside one call (`a1_yield.txt`, `a1_collfade.txt`):
+
+| event | cost |
+|---|---|
+| a transmitter restarting or skipping its frame number; a timing jump of 6 samples or more; a duplicated frame; two or three bad frames in a row | ~5 muted frames (the late join until named) and a second talker span |
+| one bad frame (wrong number or counter) | that frame only |
+| a 40 ms simulcast echo at -3 dB | 34 of 60 frames played (43 before the rule); at -6 / -10 dB all 60 |
+| two stations alternating within fades of 1-4 frames | followed by neither (nothing played or credited) |
+| an end-of-stream bit decoded wrong | the rest of the call joined late: 5-6 frames muted, a second span |
+
+These are the accepted price of H1-H3 (an encrypted or other station's
+frame is never played or credited because the stream broke), not tuned.
 
 Y2, frames until a station joined without its LSF is named: median 6, 90 %
 9, max 19 (474 stations; 6 = one superframe, the least). Indistinguishable
@@ -534,7 +626,10 @@ first differing identity chunk, 23 were played or credited to the station
 before - the residual above.
 
 Mutants (each must fail its test; `mutants_p2.py` in the job scratch):
-each of (a), (b), (c) removed, the chunk comparison removed, the identity
+each of (a), (b), (c) removed, the number and counter free again after an
+LSF (continuity.py), the 1 s rule judged at the block's end instead of the
+horizon, and not at a stream frame, an LSF, a packet frame or a BERT frame
+(blocks.py), the chunk comparison removed, the identity
 mask widened over the encryption bits, the talker start taken from the old
 stream (continuity.py); the grid grade without the continuity check (the
 threshold tests' I and J, with the 20 threshold mutants); "the next frame decides" removed and G counted without F's
@@ -548,3 +643,15 @@ the same counter's chunk next agrees.
 
 Proven by code reading only: the table rows of C2 (`sources.py` checks
 talkers and map points), the signer warning, the TLE removal.
+
+## Second review 2026-12-04
+
+The second pass confirmed every finding above fixed and found four more.
+
+| finding | rule now | proof |
+|---|---|---|
+| F1 after an LSF the frame number and counter were free: B's frames on the LSF's grid continued it - 1-4 encrypted frames played under A's callsign in 18 of 24 scenes, B's clear frames credited to A | the LSF is frame 7FFF, counter 5 ("One continuous stream"); the list of states and what each checks; `slots()` has no skip left; the residual figure is the open path's | the reviewer's 32 lsfgrid scenes (`attacks1.py` `lsf_then_enc_on_grid` 24, `_clear_b` 8): 0 encrypted frames played, 0 frames credited to the LSF's station; continuity.py's envelope with an LSF + 0-5 frames as the first station; the free-number mutant killed |
+| F2 the 1 s gap was judged once per input block: events depended on the block size | every time decision in stream time: `gap_end()` at each frame, `tick()` at a horizon no frame can start before ("Time") | `blocks.py` (6 block sizes, 1 s gaps before streams, packets and BERT); the reviewer's takeover fuzz kind (25 files of 60 s), the catalogue (each station's file and each entry's sum) and the reviewer's 37 scene files: identical; mutants killed: the block-end tick, no `gap_end()` at a stream frame, an LSF, a BERT frame. The one in the packet path is there by code reading: packet frames are decoded only on the grid after their own LSF (the packet sync word is BERT's inverted), so it meets no other transmission and its mutant can't be told apart |
+| F3 the doc's Y1 floor at 8 dB was a sample of 0, the continuity rule's price unstated | Y1 as a rate over 12000 frames; the price tables (Y1) as accepted trade-offs; the README says when voice pauses | clear_calls.py; its longer 8 dB run found one more kind of split - an end-of-stream bit decoded wrong (1 in 12000 frames) - now counted and listed with the price |
+| F4 tests that could not fail | H3 checks the slots of overlapping stations; text_rule.py fails on a never-sent text; round_robin.py and unit.cpp's TYPE counts are marked as regression tests | the tests table |
+
