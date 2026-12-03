@@ -183,6 +183,27 @@ CPU (x86-64, one core, `decoder --file`, best of 3): m17 1.0 % on noise
 or random 4FSK, 1.15 % on a voice stream with Codec 2; ysf 0.78 / 0.72 /
 2.03 %.
 
+Debug playback (2026-12-04, a scratch TEST build of kraken_doa on its own
+ports, no heimdall, the page in headless Chromium; VFO 0 switched to Demod
+Digital, so the voice FIFO is pulled and the plugin gets VOICE_WANTED):
+both entries pass the page's Check (all six talkers at 40.0 / 160.0 /
+280.0 and 60.0 / 200.0 / 320.0 deg, the text, position and SMS events).
+Audio the page received (Opus, rms per packet placed in the loop): 70-90 %
+of each clear call non-silent - the late join included - and exactly
+silent over the AES-256 call and the SMS packet. The page's audio peaks at
+1.04-1.09 after the host's FIFO (tanh limiter, x6 interpolation) and Opus;
+ysf on the same path peaks at 1.44, so that is the host's, not the
+plugin's (the plugin's own output is within +-1, `speech.py`). With the
+VFO moved +1.5 and -1.5 kHz off the signals (the host's AFC then steps the
+plugin's input during the calls), every call ends with all its frames, as
+at 0 Hz, and the bearings stay exact. In the offline engine harness
+(`tools/digi_test.cpp`, `--offset`) +-1.5 kHz loses nothing, +-2.5 kHz one
+frame of a 39-frame call (that harness runs faster than real time, so its
+AFC timing is not the live one). Talker spans and `valid()` are reported
+as each frame is decoded (the frame's end + 1.5 ms of filter delay in
+stream time); a late join's talker starts at its first frame and is named
+~0.25-0.5 s later, within the host's 6 s frame wait.
+
 ## `decoder --file`
 
 ```
