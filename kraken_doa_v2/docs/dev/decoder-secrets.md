@@ -72,9 +72,10 @@ whatever the real folder holds, created or renamed later).
   refused; `options_from_string` - `DECIMATORS:` - and trunk systems'
   options drop secret keys), `dig::Options` (so `decimator_info`,
   `status_json`, recordings' metadata and Send IQ never see them), git
-  (`.gitignore` - `secrets/` and `*decoder_secrets*.json*` in both -, and
-  `.githooks/pre-push` blocks the same plus anything under
-  `kraken_doa_v2/secrets/`), the assistant's shell and untrusted plugins
+  (`.gitignore` - `secrets/` and a copy named `*decoder_secrets*.json*` in
+  any letter case, in both -, and `.githooks/pre-push` blocks the same plus
+  anything under `kraken_doa_v2/secrets/`; the sources `decoder_secrets.cpp`
+  / `.hpp` pass), the assistant's shell and untrusted plugins
   (`SECRETS` in `src/ai_sandbox.cpp` and `ai/kraken_ai.py`: the folder).
 - Memory: the copies that held a value are zeroed after use where it is one
   line (the file buffer, the `SECRETS` payload on both ends, a dropped
@@ -118,9 +119,11 @@ command (a value can sit in any position). The same for a refused,
 malformed or caught command (`apply_command`'s handlers, the trunk and
 playback refusals) and a `DIGITAL_OPT` on a secret key
 (`DIGITAL_OPT:<vfo>:<key>:<withheld>`). The assistant's commands are
-printed through `decsecret::ai_log_form`: a `DIGITAL_OPT`'s value only for a
-declared, non-secret option of an installed plugin (a near miss such as
-`KEYS` or `x.Keys` may hold what the user gave the assistant as a key).
+printed through `decsecret::ai_log_form`. Every `DIGITAL_OPT` - the page's,
+the assistant's, a refused one - is printed with its value only for a
+declared, non-secret option of an installed plugin, else `:<withheld>` (a
+near miss such as `KEYS`, `keys` or `x.Keys` may hold what the user typed
+or gave the assistant as a key).
 
 To the pages, on every change and to a connecting page
 (`get_connect_sync_messages`): labels and Keep only -
@@ -318,6 +321,40 @@ TEST receiver with the fake heimdall replaying the scene's cu8:
   and the plugin's own scene / catalogue.
 - main's page against this receiver: no key control, the plugin's other
   options drawn, no console error.
+
+### Review fixes (2026-12-04, round 3)
+
+An independent review found an untrusted plugin reading the store, raw
+key text in log lines, fail-open scopes and more. Each fix has a test on
+the TEST receiver (the reviewer's proving sequence adapted, plus new
+ones); the "before" results are the reviewer's on the same code:
+
+- Untrusted plugin (the reviewer's "steal" plugin, the real bwrap path):
+  started before the first key existed, then 4 rewrites of the store while
+  it ran (2 keys added, a Keep toggle, a third key), and restarted with the
+  store there - it never read a value (the folder it sees is empty: a tmpfs);
+  before: it read every key after the first save.
+- Malformed `DIGITAL_SECRET`s with a marker key in every position (no
+  colon, as the op, as the option, after keep, in a `DIGITAL_OPT`'s VFO
+  field) and the assistant's near-miss `DIGITAL_OPT`s: no 16-character piece
+  of the marker in any log line; before: the whole key.
+- Scopes: a randomized generator (300 000 label lists, 0-1000 labels,
+  repeats, unknown and unclean labels at random positions, payloads around
+  4096 bytes): no list kept that holds a non-Keep label or was cut (a model
+  of the old code kept 94 925 of them); live, the reviewer's fuzz plugin's
+  11 cases: only the exact Keep scope reached the log and the assistant.
+- The store: corrupt (moved aside 0600, a fresh store), a symlink, mode
+  000, the folder a symlink - each blocked, left as it was, the page told.
+- Audio in a scope, the recorder's voice track: Keep off silence, Keep on
+  the tone. Voice to Text's label: by code only (no whisper model here).
+- An entry of a plugin not installed: listed in the decoder tab, removed
+  with its trash button; `set` / `keep:1` on it refused.
+- The page: the key field a text field with the disc mask in headless
+  Chromium, no password field; a 30-character / 90-byte name refused.
+- A plugin throwing on every block for 12 s: one line, with the message
+  type, nothing of the exception's text.
+- The hook and `.gitignore` in a scratch repository: 11 names of the store
+  and its copies blocked and ignored, the sources not.
 
 Not run here: the MinGW / zig syntax checks (not installed), a real
 KrakenSDR, Windows' DACL path of `write_private_file`, macOS.
