@@ -61,6 +61,14 @@ orchestrating session). The implementers add their own sections after it
   is dropped at a restart - except what a FAST sample clock has put ahead of
   the wall clock by then (the overlap, at most 250 ms a restart: time cannot
   hold more audio than it has; at a crystal's few ppm that is hours apart).
+- T3b (no offset lasts): an arrival EARLIER than the anchor predicts is
+  proof that the anchor was late, whatever was judged before (a start-up
+  that was caught up slowly, a lateness taken for a loss that then drained
+  after all). Once the stream has arrived on time for 5 s, audio stored from
+  then on is stamped within 30 ms of on-time - also in a run that began
+  late, which is corrected by a restart (costing at most the correction in
+  audio, once). A catch-up, however slow, is not a series of small losses:
+  it makes at most 3 run starts, and one in the usual case.
 - T3a (samples lost at the sender): heimdall drops whole packets for a
   client that is behind and its header has no counter, so such a loss
   arrives as lateness that is NOT caught up (a stall's backlog comes faster
