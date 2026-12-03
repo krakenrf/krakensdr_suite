@@ -751,7 +751,7 @@ void secrets(const std::string& key, const std::vector<kp::Secret>& entries) ove
 
 - **The store**: the user enters entries (a name + the secret) in the panel's
   secret control; kraken_doa keeps them receiver-wide (not per VFO) in
-  `decoder_secrets.json` (owner-only), never in the VFO settings. The page
+  `secrets/decoder_secrets.json` (owner-only), never in the VFO settings. The page
   only ever sees the labels; a stored value is never shown again. Every
   running instance of the plugin gets the list (wire `SECRETS` 10). A plugin
   the AI assistant changed and the user has not trusted gets an empty list.
@@ -777,10 +777,16 @@ void secrets(const std::string& key, const std::vector<kp::Secret>& entries) ove
   ```
 
   A row or talker that mixes sources is sent with every label that
-  contributed. Don't nest scopes (the inner one's end ends it). Facts,
-  `valid()`, audio, `Host::log`, plots, video, option choices and the trunk
-  reports are not scoped: put nothing decoded with a secret into them. Header-only output (an ID from the clear header, a
-  frequency) needs no scope.
+  contributed. Don't nest scopes (the inner one's end ends it). Audio sent
+  while a scope is open is scoped too: played live, but not given to Voice
+  to Text or the recorder unless kept; trunk reports sent in a scope that is
+  not kept are not followed. Facts, `valid()`, `Host::log`, plots, video and
+  option choices are not scoped: put nothing decoded with a secret into
+  them. Header-only output (an ID from the clear header, a frequency) needs
+  no scope. A label must be one the user entered as it is: one that
+  `clean_text` would change (control characters, invalid UTF-8) is sent as
+  `?`, and the receiver takes a scope it can't read whole (over 32 labels or
+  4096 bytes, an empty or unclean label) as private and never kept.
 - **What the receiver does with it**: scoped output is shown live on the page
   like any other, and kept - the decoder log, the AI assistant's tools,
   array calibration, the web mapper / incidents - only when the user turned
@@ -794,6 +800,8 @@ void secrets(const std::string& key, const std::vector<kp::Secret>& entries) ove
   kraken_doa: no secret options, nothing changes.
 - **Offline**: `decoder --file x.cf32 --secret keys:Ops=<value>` (repeatable;
   the label is everything up to the first `=`; `--opt` refuses a secret key).
+  The value is on the command line - in `/proc/<pid>/cmdline`, `ps` and the
+  shell's history: `--secret` is for TEST keys only, never a real one.
   Every line printed for output sent inside a scope - and the summary's
   rows, map points, talkers, packets, spatial transmitters and talker
   bearings whose label (or last update) was sent in one - starts with

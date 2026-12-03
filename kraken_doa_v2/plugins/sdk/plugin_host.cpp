@@ -236,8 +236,9 @@ bool parse_secrets(const kp::Info& info, const std::string& p, std::string* key,
 std::vector<std::string> scope_labels(const std::vector<std::string>& in) {
     std::vector<std::string> out;
     for (const auto& l : in) {
+        // a label clean_text changes is "?" too: "Ops\x01" must not become a Keep entry's "Ops"
         std::string c = kp::wire::clean_text(l, kp::wire::SECRET_LABEL_MAX);
-        out.push_back(c.empty() ? "?" : c);
+        out.push_back(c.empty() || c != l ? "?" : c);
     }
     return out;
 }
@@ -1122,11 +1123,14 @@ int serve(int argc, char** argv) {
                     break;
                 }
                 case kp::wire::SECRETS: {
-                    std::string k;
+                    std::string k, payload(buf.begin(), buf.end());
                     std::vector<kp::Secret> entries;
-                    if (parse_secrets(info, std::string(buf.begin(), buf.end()), &k, &entries)) dec->secrets(k, entries);
-                    // (the buffer held the values: wiped, not just reused)
+                    if (parse_secrets(info, payload, &k, &entries)) dec->secrets(k, entries);
+                    // (every copy that held the values wiped, not just freed or reused:
+                    // the wire buffer, the payload, the parsed entries - the plugin keeps its own)
                     std::fill(buf.begin(), buf.end(), '\0');
+                    std::fill(payload.begin(), payload.end(), '\0');
+                    for (auto& e : entries) std::fill(e.value.begin(), e.value.end(), '\0');
                     break;
                 }
                 case kp::wire::RESET:
@@ -1156,8 +1160,23 @@ int serve(int argc, char** argv) {
                 default:
                     break;
             }
-        } catch (const std::exception& e) {
-            std::cerr << "decoder exception: " << e.what() << std::endl;
+        } catch (const std::exception&) {
+            // anyone on the air can trigger it (a packet a parser throws on): rate
+            // limited - the first, then a count per minute - and nothing of the
+            // message or the exception's text (it may quote the packet)
+            static int64_t window_ms = -1;
+            static uint64_t held = 0;
+            const int64_t now = static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                                         std::chrono::steady_clock::now().time_since_epoch())
+                                                         .count());
+            if (window_ms < 0 || now - window_ms >= 60000) {
+                if (held) std::cerr << "decoder exception: " << held << " more in the last minute" << std::endl;
+                std::cerr << "decoder exception while handling a message of type " << hdr[0] << " (skipped)" << std::endl;
+                window_ms = now;
+                held = 0;
+            } else {
+                held++;
+            }
         }
     }
 }
