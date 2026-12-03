@@ -18,9 +18,15 @@ orchestrating session). The implementers add their own sections after it
   history is recording at that moment (same gates: `BRG_HIST` on, coherent
   mode, DoA on, the VFO's MUSIC on, not calibrating, the settings replay
   done, no `playback::active()`), while the VFO's squelch is open - with the
-  squelch switched off that is all the time. A second with a bearing row
-  whose squelch is open has audio; a second with no bearing row has none
-  (pre-roll and hang below excepted).
+  squelch switched off that is all the time. The squelch is the one that
+  gates the live audio and the Recorder (`squelch_open`): the recording
+  holds what a listener heard. A second with a bearing row has audio. Audio
+  without a bearing row exists in the pre-roll and hang below, before a
+  transmission's first row (about half a second, seconds on a weak signal)
+  and where a level right at the threshold opened the squelch for a moment
+  without a bearing (runs of under a second plus pre-roll and hang;
+  measured on real signals: 56 of 224 runs with the threshold 1 dB over a
+  neighbour channel's leakage) - the page shows no bearing as theirs.
 - The same demodulators as the live audio (FM / AM / USB / LSB / CW ... and
   the decoded voice of a digital-voice plugin on a DIGITAL VFO). A VFO whose
   mode produces no audio records none.
@@ -62,8 +68,12 @@ orchestrating session). The implementers add their own sections after it
   sample clock has put ahead of the wall clock by then (the overlap, at most
   the correction: time cannot hold more audio than it has; at a crystal's
   few ppm that is hours apart). A stream without faults does not restart
-  runs: on a loaded machine an always-open squelch is one run for at least
-  ten minutes.
+  runs: on a loaded machine an always-open squelch is one run from one of
+  heimdall's calibration checks to the next (by default every 5 minutes:
+  the noise source replaces the antennas for about a second, the "not
+  calibrating" gate of section 1 closes and about 1.3 s are not recorded -
+  measured on a KrakenSDR: a restart at every check and nowhere else; with
+  the checks off, one run for at least ten minutes).
 - T3b (no offset lasts): an arrival EARLIER than the anchor predicts is
   proof that the anchor was late, whatever was judged before (a start-up
   that was caught up slowly, a lateness taken for a loss that then drained
@@ -245,6 +255,13 @@ browser dialogs, shared state only from the receiver's broadcasts).
     shortens (a pause over 60 s takes 4 s; the stretches between selected
     timeframes) nothing sounds and the replay's own clock runs, so what was
     left out of a replay is never heard in it;
+  - a voice is never shown with another transmission's bearing: while a run
+    sounds, a bearing row from before that run's start (the replay holds
+    the last row for up to 30 s) is shown as an earlier one - dimmed, with
+    its age - in the replay's readout and at the playhead's bearing mark,
+    until the run's own first row (measured on real calls: the first row
+    comes half a second after the audio starts, median; the previous
+    call's row would otherwise stand as this voice's bearing);
   - **Skip silence** (a second toggle, on by default): when the playhead
     has no audio for the next 2 s it jumps to 0.5 s before the next audio in
     the replay (no jump when there is none);
@@ -267,6 +284,8 @@ browser dialogs, shared state only from the receiver's broadcasts).
     (playback time while playing; Skip silence shortens a pause to half a
     second), still the run heard last. The control shows which run a press
     would take.
+  - A run without a bearing row of its own cannot be marked (a timeframe
+    with nothing in it); the control shows that.
   - Pressed on a run it marked before, it removes that mark. A run inside a
     larger timeframe made by hand is already selected: the press changes
     nothing (it never removes or cuts a hand-made timeframe).
