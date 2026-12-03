@@ -25,9 +25,27 @@ using Store = std::map<std::string, std::vector<Entry>>;
 void replace(Store s);   // generation() moves on
 Store copy();
 std::vector<Entry> list(const std::string& plugin, const std::string& key);
-// output in a scope of these labels may be kept: every label is an entry of
-// one of the plugin's secret options with Keep on (an unknown label: no)
-bool kept(const std::string& plugin, const std::vector<std::string>& labels);
+// the labels and Keep of every entry - no value (what the pages are told)
+std::map<std::string, std::vector<std::pair<std::string, bool>>> labels();
+bool has(const std::string& option);   // "<plugin>.<key>" has entries
+
+// A plugin's private scope (wire PRIVATE: labels joined by '\n', "" = none).
+// whole = the payload was taken in full: at most SCOPE_MAX_BYTES, at most
+// SCOPE_MAX_LABELS labels, each a label secret_label_ok accepts. Anything
+// else - cut, too many, empty, control characters, invalid UTF-8 - is an open
+// scope that is never kept (fails closed)
+constexpr size_t SCOPE_MAX_BYTES = 4096;
+constexpr size_t SCOPE_MAX_LABELS = 32;
+struct Scope {
+    std::vector<std::string> labels;
+    bool whole = true;
+    bool open() const { return !labels.empty() || !whole; }
+};
+Scope parse_scope(const char* p, size_t len);
+// INVARIANT: true only for a closed scope, or a whole one (the full,
+// untruncated label list parsed) whose every label is an entry of one of the
+// plugin's secret options with Keep on (an unknown label: no)
+bool kept(const std::string& plugin, const Scope& scope);
 // moves on with every change (starts at 1)
 uint64_t generation();
 
