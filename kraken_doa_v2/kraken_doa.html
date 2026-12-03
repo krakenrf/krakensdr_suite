@@ -13393,6 +13393,7 @@ function connect() {
           else if(msg.voice2text) { v2tOnMessage(msg.voice2text); }
           else if(msg.brg_hist) { bhOnStatus(msg.brg_hist); }
           else if(msg.brg_hist_at) { bhOnAt(msg.brg_hist_at); }
+          else if(msg.brg_hist_tracks) { bhOnTracks(msg.brg_hist_tracks); }
           else if(msg.brg_arch) { bhArchOnList(msg.brg_arch); }
           else if(msg.decimator_added) {
             requestDecimatorInfo(); // Refresh the list
@@ -22696,7 +22697,10 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     const xv = $id('dr-x-vfo');
     if (xv) {
       const was = xv.value;
-      const h = '<option value="-1">All VFOs</option>' + (S.vfos || []).map(v => `<option value="${v.track}">D${v.vfo} ${(+v.mhz).toFixed(4)} MHz</option>`).join('');
+      // (and the earlier frequency picked in Bearings: its track - BRG_HIST_EXPORT takes any track)
+      const tk = typeof bhExportTk === 'function' ? bhExportTk() : null;
+      const h = '<option value="-1">All VFOs</option>' + (S.vfos || []).map(v => `<option value="${v.track}">D${v.vfo} ${(+v.mhz).toFixed(4)} MHz</option>`).join('') +
+                (tk ? `<option value="${tk.track}">${(+tk.mhz).toFixed(4)} MHz (earlier)</option>` : '');
       if (xv.dataset.html !== h) { xv.dataset.html = h; xv.innerHTML = h; xv.value = [...xv.options].some(o => o.value === was) ? was : '-1'; }
     }
     // the export: progress + Cancel, then its result (until closed here)
@@ -22846,7 +22850,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     if (!name) {
       const d = s => { const x = new Date((s - bhClockOff) * 1000), p = n => String(n).padStart(2, '0');
                        return [x.getFullYear() + p(x.getMonth() + 1) + p(x.getDate()), p(x.getHours()) + p(x.getMinutes()) + p(x.getSeconds())]; };
-      const a = d(t0), b = d(t1), v = (bhStatus.vfos || []).find(x => x.track === track);
+      const a = d(t0), b = d(t1), v = (bhStatus.vfos || []).find(x => x.track === track) || (typeof bhTkEntry === 'function' ? bhTkEntry(track) : null);
       name = `bearings_${a[0]}_${a[1]}-${b[0] === a[0] ? '' : b[0] + '_'}${b[1]}${v ? '_' + (+v.mhz).toFixed(3) + 'MHz' : ''}`;
     }
     if (!/\.(csv|sqlite|sqlite3|db)$/i.test(name)) name += '.' + fmt;
@@ -41611,10 +41615,14 @@ function pbTick() { if (pbState && pbState.active) pbRender(); }
 //   first round's selection - sel, sel_* - are not read)
 //  binary type 12 sub 1: a histogram (the answer to BRG_HIST_Q, this page only)
 //  binary type 12 sub 2: a live frame (BRG_HIST_LIVE:<vfo>, this page only)
-//  {"brg_hist_at":{req, vfo, found, t, mhz, nf, conf, peak, north, static,
+//  {"brg_hist_at":{req, vfo, track, found, t, mhz, nf, conf, peak, north, static,
 //   hdg_ok, hdg, lat, lon, snr, lobe (b64 360 x 1 deg, north frame)}}
-// Page -> receiver: BRG_HIST:0|1, BRG_HIST_MB:<MB>, BRG_HIST_DELETE:<vfo>,
-// GET_BRG_HIST; per page BRG_HIST_Q, BRG_HIST_AT, BRG_HIST_LIVE
+//  {"brg_hist_tracks":{req, ver, ready, tracks:[{track, mhz, first, last, vfo}]}}
+//   (the earlier frequencies: the answer to BRG_HIST_TRACKS, this page only;
+//   the status' tracks_ver moves when the list does - and says the receiver has it)
+// Page -> receiver: BRG_HIST:0|1, BRG_HIST_MB:<MB>, BRG_HIST_DELETE:<vfo|T<track>>,
+// GET_BRG_HIST; per page BRG_HIST_Q, BRG_HIST_AT (<vfo> or T<track>: an earlier
+// frequency), BRG_HIST_LIVE, BRG_HIST_TRACKS (bearing-history.md, "Earlier frequencies")
 const BH_SPANS = [[600, '10 min'], [3600, '1 h'], [6 * 3600, '6 h'], [86400, '24 h'], [3 * 86400, '3 days'],
                   [7 * 86400, '7 days'], [30 * 86400, '30 days'], [90 * 86400, '90 days']];
 const BH_MIN_SPAN = 120, BH_MAX_SPAN = 400 * 86400;
@@ -41624,10 +41632,11 @@ const BH_ACT = 12, BH_MARG = 22, BH_AX = 13;
 // per browser (localStorage kraken_bh), each field checked on load: a damaged or
 // hand-edited value is dropped, never used (it went into the span select's HTML)
 const bhUi = (() => {
-  const d = {vfo: null, span: 3600, live: true, t1: 0, norm: 'span', peak: true, frame: 'rec'};
+  const d = {vfo: null, trk: null, span: 3600, live: true, t1: 0, norm: 'span', peak: true, frame: 'rec'};
   try {
     const s = JSON.parse(localStorage.getItem('kraken_bh') || '{}') || {};
     if (Number.isInteger(s.vfo) && s.vfo >= 0 && s.vfo < 64) d.vfo = s.vfo;
+    if (Number.isSafeInteger(s.trk) && s.trk > 0) d.trk = s.trk;   // (an earlier frequency picked: its track)
     if (Number.isFinite(s.span)) d.span = Math.round(Math.max(120, Math.min(400 * 86400, s.span)));
     if (typeof s.live === 'boolean') d.live = s.live;
     if (Number.isFinite(s.t1) && s.t1 > 1e9 && s.t1 < 1e10) d.t1 = s.t1;
@@ -41884,13 +41893,82 @@ const bhAtCache = new Map();
 function bhNow() { return Date.now() / 1000 + bhClockOff; }
 function bhShown() { return infoOpen('brg'); }
 function bhVfoIds() { return (decimatorInfo || []).map(d => d.id).sort((a, b) => a - b); }
+// What the window works on: a VFO (its number), or an earlier frequency - 'T<track>' (bhUi.trk: picked in
+// the VFO list's Earlier frequencies, on a receiver with the list - bhTkCap; held while the list is not
+// known yet: bhTkPending)
 function bhVfo() {
+  if (bhUi.trk !== null && !(bhStatus && !bhTkCap())) return 'T' + bhUi.trk;
   const ids = bhVfoIds();
   if (bhUi.vfo !== null && ids.includes(+bhUi.vfo)) return +bhUi.vfo;
   if (ids.includes(activeDecimatorId)) return activeDecimatorId;
   return ids.length ? ids[0] : null;
 }
 function bhVfoStatus(v) { return bhStatus && (bhStatus.vfos || []).find(x => x.vfo === v) || null; }
+// --- the earlier frequencies (bearing-history.md, "Earlier frequencies") ---------
+// The receiver's list of the frequencies it holds a history of (BRG_HIST_TRACKS: every one with
+// rows the graph can show, ordered by frequency; asked again whenever the status' tracks_ver - also
+// the capability - moves). An earlier frequency is one no VFO is on now: the VFO list's group.
+let bhTk = {ver: null, ready: false, list: [], req: 0, asked: null, at: 0, got: 0};
+function bhTkCap() { return !!bhStatus && bhStatus.tracks_ver !== undefined; }
+function bhIsTk(v) { return typeof v === 'string'; }
+function bhTkId(v) { return +String(v).slice(1); }
+function bhTkEntry(id) { return bhTk.list.find(e => e.track === id) || null; }
+// the picked track waits for the list (no question asked, nothing shown for it - not the VFO's either)
+function bhTkPending() { return bhUi.trk !== null && (!bhStatus || (bhTkCap() && (bhTk.ver === null || !bhTk.ready))); }
+// the subject's history: a VFO's from the status, an earlier frequency's from the list ({track, mhz, first, last})
+function bhSubjStatus(v) {
+  if (!bhIsTk(v)) return v === null ? null : bhVfoStatus(v);
+  const e = bhTkEntry(bhTkId(v));
+  return e ? {track: e.track, mhz: e.mhz, first: e.first, last: e.last} : null;
+}
+// the subject's name: D3, or the earlier frequency's 433.0500 MHz
+function bhSubjName(v, mhz) {
+  if (!bhIsTk(v)) return 'D' + v;
+  const e = bhTkEntry(bhTkId(v)), m = e ? e.mhz : mhz;
+  return Number.isFinite(+m) && m !== null ? (+m).toFixed(4) + ' MHz' : 'an earlier frequency';
+}
+function bhTkAsk() {
+  if (!bhTkCap() || bhStatus.tracks_ver === bhTk.ver) return;
+  // (one question per version; again after 5 s without an answer)
+  if (bhTk.asked === bhStatus.tracks_ver && performance.now() - bhTk.at < 5000) return;
+  if (!(ws && ws.readyState === 1)) return;
+  bhTk.asked = bhStatus.tracks_ver;
+  bhTk.at = performance.now();
+  send('BRG_HIST_TRACKS:' + (++bhTk.req));
+}
+function bhOnTracks(m) {
+  if (!m || !Array.isArray(m.tracks) || !(m.req >= bhTk.got)) return;   // (an older question's answer after a newer one's)
+  bhTk.got = m.req;
+  bhTk.ver = m.ver;
+  bhTk.ready = !!m.ready;
+  bhTk.list = m.tracks.filter(e => e && Number.isSafeInteger(e.track) && e.track > 0 && Number.isFinite(+e.mhz))
+                      .map(e => ({track: e.track, mhz: +e.mhz, first: +e.first || 0, last: +e.last || 0, vfo: Number.isInteger(e.vfo) ? e.vfo : -1}));
+  bhReconcile();
+  if (typeof drRender === 'function') drRender();   // (the Export popover lists the picked one)
+  bhTkAsk();   // (the version moved on meanwhile)
+}
+// The picked earlier frequency against the list and the status (bhReconcile): gone from a known list
+// (deleted, its rows rotated out) - the VFO choice again, no error; a VFO on it now - that VFO, its
+// history the same (the same track) from then on. true: the selection changed
+// the Export popover's earlier frequency: the one picked in Bearings while it is one (not a VFO's)
+function bhExportTk() {
+  if (!bhTkCap() || opMode !== 'coherent') return null;
+  const v = bhVfo();
+  return bhIsTk(v) && !bhTkPending() ? bhTkEntry(bhTkId(v)) : null;
+}
+function bhTkResolve() {
+  if (bhUi.trk === null || !bhStatus) return false;
+  // (a receiver without the list - before the earlier frequencies: it has no such history to show - as gone)
+  if (!bhTkCap()) { bhUi.trk = null; bhUi.live = true; bhUi.t1 = 0; bhSave(); return true; }
+  const id = bhUi.trk, ids = bhVfoIds();
+  const on = (bhStatus.vfos || []).find(x => x.track === id && ids.includes(x.vfo));
+  if (on) { bhUi.trk = null; bhUi.vfo = on.vfo; bhSave(); return true; }
+  if (bhTk.ver === null || !bhTk.ready) return false;
+  const e = bhTkEntry(id);
+  if (e && e.vfo >= 0 && ids.includes(e.vfo)) { bhUi.trk = null; bhUi.vfo = e.vfo; bhSave(); return true; }
+  if (!e) { bhUi.trk = null; bhUi.live = true; bhUi.t1 = 0; bhSave(); return true; }
+  return false;
+}
 function bhRange() {
   const span = Math.max(BH_MIN_SPAN, Math.min(BH_MAX_SPAN, bhUi.span || 3600));
   const t1 = bhUi.live || !bhUi.t1 ? bhNow() : bhUi.t1;
@@ -41926,6 +42004,7 @@ function bhOnStatus(m) {
   bhStatus = m;
   if (Number.isFinite(m.now)) bhClockOff = m.now - Date.now() / 1000;
   drRender();   // (the DoA Recording box)
+  bhTkAsk();
   bhReconcile();
 }
 // A reconnect - perhaps to a receiver that restarted (its frames numbered from 0
@@ -41937,6 +42016,7 @@ function bhOnStatus(m) {
 // status: alive while their VFO is still on their track).
 function bhReconnect() {
   bhLiveSub = null;
+  bhTk.ver = null; bhTk.asked = null; bhTk.got = 0;   // (perhaps another run: its list asked again - the picked one waits for it)
   bhRows = []; bhRowsVfo = null;
   const q = bhAtFly;
   bhAtFly = null;
@@ -41965,10 +42045,11 @@ let bhRpHold = false;      // a history replay holds its VFO's DoA display (Esc 
 let bhRpFetch = null;      // the Replay's fetch in progress {ctl, seq}
 function bhReconcile() {
   if (!bhReady) return;
+  bhTkResolve();
   const v = opMode === 'coherent' ? bhVfo() : null;
   // (a VFO the status does not list yet - a receiver that just started lists a VFO
-  // from its first frames on - keeps its track: not known is not another one)
-  const s = v === null ? null : bhVfoStatus(v), tr = s ? s.track : v !== null && v === bhCurVfo ? bhTrack : null;
+  // from its first frames on - keeps its track: not known is not another one; an earlier frequency: its track)
+  const s = v === null || bhIsTk(v) ? null : bhVfoStatus(v), tr = bhIsTk(v) ? bhTkId(v) : s ? s.track : v !== null && v === bhCurVfo ? bhTrack : null;
   // (the pointer on a replay's graph belongs to the replay, not to a VFO or a mode: it and the
   // playhead it moved stay - the review's finding 2: outside coherent mode every status reset
   // them and leaving the graph left the replay paused where the pointer had been)
@@ -42001,6 +42082,8 @@ function bhReconcile() {
 // is not known yet (a receiver lists a VFO from its first frames after it starts;
 // DoA switched off leaves it listed): alive
 function bhMomentAlive(o) {
+  // (an earlier frequency's moment: while the window works on that frequency)
+  if (o && bhIsTk(o.vfo)) return opMode === 'coherent' && bhVfo() === o.vfo;
   if (!o || opMode !== 'coherent' || !(decimatorInfo || []).some(d => d.id === o.vfo)) return false;
   if (o.track === undefined || o.track === null || !bhStatus) return true;
   const s = bhVfoStatus(o.vfo);
@@ -42243,7 +42326,7 @@ function bhRpCancel() {
 function bhSync() {
   if (!bhReady) return;
   const want = bhShown() && opMode === 'coherent' ? bhVfo() : null;
-  const key = want === null ? -1 : want;
+  const key = want === null || bhIsTk(want) ? -1 : want;   // (an earlier frequency: nothing live - no VFO on it)
   if (bhLiveSub !== key) {
     bhLiveSub = key;
     send('BRG_HIST_LIVE:' + key);
@@ -42256,7 +42339,19 @@ function bhSync() {
   }
 }
 function bhSetVfo(v) {
-  bhUi.vfo = v === '' ? null : +v;
+  if (/^T\d+$/.test(v)) {
+    // an earlier frequency: its history at once, to its last recorded second (the span kept); not live
+    const e = bhTkEntry(bhTkId(v));
+    if (!e) { bhRenderSide(); return; }
+    bhUi.trk = e.track;
+    bhUi.live = false;
+    bhUi.t1 = e.last + 1;
+  } else {
+    const was = bhUi.trk !== null;
+    bhUi.trk = null;
+    bhUi.vfo = v === '' ? null : +v;
+    if (was) { bhUi.live = true; bhUi.t1 = 0; }   // (from an earlier frequency to a VFO: following the present)
+  }
   bhSave();
   bhReconcile();
 }
@@ -42275,7 +42370,8 @@ function bhSetSpan(s) {
 // the end of the span shown: at the present = following it (Now lit)
 function bhSetEnd(t1) {
   const was = bhUi.live;
-  if (t1 >= bhNow() - 0.5) { bhUi.live = true; bhUi.t1 = 0; }
+  if (bhIsTk(bhVfo())) { bhUi.live = false; bhUi.t1 = Math.min(t1, bhNow()); }   // (an earlier frequency: never live)
+  else if (t1 >= bhNow() - 0.5) { bhUi.live = true; bhUi.t1 = 0; }
   else { bhUi.live = false; bhUi.t1 = t1; }
   if (was !== bhUi.live) bhRenderSide();
 }
@@ -42291,6 +42387,9 @@ function bhPan(dir) {
 // Now (the recording: follow the present); with a replay shown the same button is All (all of the replay)
 function bhGoLive() {
   if (bhRpView()) { bhRvSet(null); return; }
+  // (an earlier frequency: End - its last recorded second)
+  const v = bhVfo();
+  if (bhIsTk(v)) { const e = bhTkEntry(bhTkId(v)); if (e) { bhUi.live = false; bhUi.t1 = e.last + 1; bhSave(); bhRenderSide(); bhQuery(0); bhDraw(); } return; }
   bhUi.live = true; bhUi.t1 = 0; bhSave(); bhRenderSide(); bhQuery(0); bhDraw();
 }
 
@@ -42690,7 +42789,7 @@ function bhQuery(delay) {
   bhQueryT = setTimeout(() => {
     if (!bhShown() || opMode !== 'coherent') return;
     const v = bhVfo();
-    if (v === null) return;
+    if (v === null || bhTkPending()) return;
     if (bhQFly && performance.now() - bhQFly.at < BH_Q_LOST) { bhQWait = true; return; }
     // (no socket open: nothing would be sent - no question is out; the need waits for the reconnect, which asks)
     if (!(ws && ws.readyState === 1)) { bhQWait = true; return; }
@@ -42729,7 +42828,8 @@ function bhOnBinary(v, buf) {
     const rows = v.getUint32(40, true), cols = v.getUint32(44, true);
     let o = 60;
     if (buf.byteLength < o + rows * cols + 3 * rows + cols * 4) return;
-    const H = {vfo, track: Number(v.getBigInt64(16, true)), t0: v.getFloat64(24, true), t1: v.getFloat64(32, true), rows, cols,
+    const track = Number(v.getBigInt64(16, true));
+    const H = {vfo: vfo < 0 ? 'T' + track : vfo, track, t0: v.getFloat64(24, true), t1: v.getFloat64(32, true), rows, cols,
                vmax: v.getFloat32(48, true), src_s: v.getUint32(52, true), north: v.getUint32(56, true) === 1};
     if (bhTrack !== null && H.track !== bhTrack) return;   // asked before a retune
     bhHistReq = req;
@@ -42910,8 +43010,9 @@ function bhDrawHist() {
           (hs && hs.partial ? ` <span class="w">${escapeHtml(hs.partial)}</span>` : ''), true);
   } else {
     H = bhHist && bhHist.vfo === vfo ? bhHist : null;
-    bhCap(`<span class="t">History · D${vfo} ${H ? '· ' + bhHistWords(H) : ''} · ${bhTime(t0, span < 3600, span >= 86400)} – ${bhUi.live ? 'now' : bhTime(t1, span < 3600, span >= 86400)}` +
-          (H && H.src_s === 60 ? ' · per minute' : '') + '</span>');
+    bhCap(`<span class="t">History · ${escapeHtml(bhSubjName(vfo))} ${H ? '· ' + bhHistWords(H) : ''} · ${bhTime(t0, span < 3600, span >= 86400)} – ${bhUi.live ? 'now' : bhTime(t1, span < 3600, span >= 86400)}` +
+          (H && H.src_s === 60 ? ' · per minute' : '') + '</span>' +
+          (bhIsTk(vfo) ? ' <span class="w" title="No VFO is on this frequency: nothing is recorded for it now. Tune a VFO to it to record it again (its history continues)">not recorded now</span>' : ''));
   }
   if (H && H.rows > 0) {
     // the matrix: its rows were asked for the span then; placed by their own
@@ -43382,8 +43483,10 @@ function bhDrawWf() {
   if (!n) {
     // (the live parts say why they are empty: the window opens in every mode and against any receiver - a
     // replay plays here; wrapped to the plot's width - a narrow pane cut the text off on both sides)
+    const sv = bhVfo();
+    if (opMode === 'coherent' && bhIsTk(sv)) { bhTkLive(c, wg, sv); return; }
     const why = opMode !== 'coherent' ? (genericRtl ? 'No live bearings: generic RTL-SDRs have no coherent mode' : 'Live bearings need the coherent mode')
-              : !bhStatus ? 'No live bearings (older kraken_doa?)' : bhVfo() === null ? 'No VFO'
+              : !bhStatus ? 'No live bearings (older kraken_doa?)' : sv === null ? 'No VFO'
               : typeof doaEnabled !== 'undefined' && doaEnabled === false ? 'DoA is off (MUSIC DoA box)'
               : noiseLive ? 'Calibrating: no DoA frames meanwhile'
               : bhStatus && !bhStatus.on ? 'Recording is off' : 'Waiting for DoA frames…';
@@ -43434,16 +43537,75 @@ function bhDrawWf() {
   bhAxisB(c, x0, x1, h - BH_AX + 1, north);
 }
 
+// An earlier frequency in the live plot's place: why nothing is live, and the moment shown (pointed at,
+// pinned, a replay's playhead) - its lobe as a small polar plot: no VFO's DoA display is its (they show
+// their own frequencies)
+function bhTkLive(c, wg, v) {
+  const {w, h, x0, x1, y0, y1} = wg, cap = $id('bh-wf-cap');
+  if (cap) cap.textContent = 'Live · ' + bhSubjName(v) + ' · not recorded now';
+  const o = bhView && bhView.vfo === v ? bhView : null;
+  const msg = [[`${bhSubjName(v)} is not recorded now: no VFO is on it, so it has no live bearings`, '#707883', 11],
+               [o ? '' : 'Point at the graph: that moment\'s lobe is drawn here', '#5d6672', 10]].filter(m => m[0]);
+  c.strokeStyle = '#333b46'; c.strokeRect(x0 + 0.5, y0 + 0.5, x1 - x0, y1 - y0);
+  if (!o || o.gap) {
+    bhCanvasMsg(c, o && o.gap ? [...msg, ['Nothing recorded at that moment', '#8d98a6', 11]] : msg, x0 + 3, x1 - 3, (y0 + y1) / 2);
+    bhTkPolarAt = null;
+    return;
+  }
+  bhCanvasMsg(c, [['Not recorded now: no VFO on it', '#707883', 11]], x0 + 3, x1 - 3, y0 + 14);
+  // the polar: north up (a lobe with its heading), else the array's front up (relative)
+  const lobe = o.arr || o.lobe;
+  const cx = (x0 + x1) / 2, cy = (y0 + 30 + y1 - 16) / 2, R = Math.max(10, Math.min((x1 - x0) / 2 - 14, (y1 - y0 - 46) / 2 - 12));
+  bhTkPolarAt = {cx, cy, R, vfo: v, t_ms: o.t_ms};
+  c.save();
+  c.strokeStyle = 'rgba(255,255,255,0.12)'; c.lineWidth = 1;
+  for (const f of [0.5, 1]) { c.beginPath(); c.arc(cx, cy, R * f, 0, 2 * Math.PI); c.stroke(); }
+  c.fillStyle = '#8d98a6'; c.font = '10px sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle';
+  const lab = o.north ? ['N', 'E', 'S', 'W'] : ['F', 'R', 'B', 'L'];
+  for (let i = 0; i < 4; i++) { const a = i * Math.PI / 2; c.fillText(lab[i], cx + (R + 8) * Math.sin(a), cy - (R + 8) * Math.cos(a)); }
+  if (lobe) {
+    // (a stored moment's o.lobe: bin k = bearing k in its frame - from north with a heading, else relative; a
+    // replay row's o.arr: the array frame, turned by its heading when it has one)
+    const turn = o.arr && o.north && Number.isFinite(o.hdg) ? o.hdg : 0;
+    c.beginPath();
+    for (let az = 0; az <= 360; az++) {
+      const k = az % 360, r = R * Math.max(0.02, lobe[k] / 255), a = (k + turn) * Math.PI / 180;
+      if (!az) c.moveTo(cx + r * Math.sin(a), cy - r * Math.cos(a)); else c.lineTo(cx + r * Math.sin(a), cy - r * Math.cos(a));
+    }
+    c.closePath();
+    c.globalAlpha = 0.2; c.fillStyle = BH_MOMENT_COL; c.fill();
+    c.globalAlpha = 1; c.strokeStyle = BH_MOMENT_COL; c.lineWidth = 1.5; c.stroke();
+  }
+  if (Number.isFinite(o.peak)) {
+    const a = o.peak * Math.PI / 180;
+    c.setLineDash([3, 3]); c.strokeStyle = BH_MOMENT_COL; c.lineWidth = 1;
+    c.beginPath(); c.moveTo(cx, cy); c.lineTo(cx + R * Math.sin(a), cy - R * Math.cos(a)); c.stroke(); c.setLineDash([]);
+  }
+  c.fillStyle = '#c9d1d9'; c.font = '11px sans-serif'; c.textAlign = 'center'; c.textBaseline = 'bottom';
+  c.fillText(`${bhTime(o.t_ms / 1000, true)} · ${Number.isFinite(o.peak) ? bhDeg(o.peak) + (o.north ? '' : ' (relative)') : 'no bearing'}`, cx, y1 - 3);
+  c.restore();
+}
+let bhTkPolarAt = null;   // (tests: where the earlier frequency's moment was drawn)
 // --- the side panel: the moment shown, the store -------------------------------
 function bhRenderSide() {
   const vsel = $id('bh-vfo');
   if (!vsel) return;
   const ids = bhVfoIds(), v = bhVfo();
-  const opts = ids.map(id => {
+  let opts = ids.map(id => {
     const s = bhVfoStatus(id), d = decimatorInfo.find(x => x.id === id);
     const mhz = s ? s.mhz : d ? (vfoCenterMhz(d) + (d.freq_offset_hz || 0) / 1e6) : null;
     return `<option value="${id}">D${id}${mhz ? ' ' + (+mhz).toFixed(4) + ' MHz' : ''}</option>`;
   }).join('');
+  // (the earlier frequencies - a history, no VFO on them now -, by frequency, with when each was last recorded; only
+  // in coherent mode, from a receiver that has the list; the picked one while its list is not known yet as itself)
+  if (opMode === 'coherent' && bhTkCap()) {
+    const onV = new Set((bhStatus.vfos || []).map(x => x.track));
+    const E = bhTk.ready ? bhTk.list.filter(e => e.vfo < 0 && !onV.has(e.track)) : [];
+    const pend = bhIsTk(v) && !E.some(e => 'T' + e.track === v);
+    if (E.length || pend)
+      opts += '<optgroup label="Earlier frequencies">' + (pend ? `<option value="${v}">${escapeHtml(bhSubjName(v))}</option>` : '') +
+              E.map(e => `<option value="T${e.track}">${(+e.mhz).toFixed(4)} MHz · ${bhTime(e.last, false, !bhSameDay(e.last, bhNow()))}</option>`).join('') + '</optgroup>';
+  }
   if (vsel.dataset.html !== opts) { vsel.dataset.html = opts; vsel.innerHTML = opts; }
   if (v !== null && vsel.value !== String(v)) vsel.value = String(v);
   const sp = $id('bh-span'), now = $id('bh-now');
@@ -43471,16 +43633,18 @@ function bhRenderSide() {
                   (BH_SPANS.some(([s]) => s === bhUi.span) ? '' : `<option value="${bhUi.span}">${bhSpanName(bhUi.span)}</option>`);
     if (sp.dataset.html !== spans) { sp.dataset.html = spans; sp.innerHTML = spans; }
     sp.value = String(bhUi.span);
-    if (now.textContent !== 'Now') now.textContent = 'Now';
-    now.classList.toggle('on', !!bhUi.live);
-    const t = 'Follow the present (the histogram is asked again every 5 s)';
+    const tk = bhIsTk(v) ? bhTkEntry(bhTkId(v)) : null;
+    if (now.textContent !== (tk ? 'End' : 'Now')) now.textContent = tk ? 'End' : 'Now';
+    now.classList.toggle('on', tk ? bhUi.t1 >= tk.last + 0.5 : !!bhUi.live);
+    const t = tk ? 'To the end of this frequency\'s history: its last recorded second (no VFO is on it - nothing newer is recorded)'
+                 : 'Follow the present (the histogram is asked again every 5 s)';
     if (tipText(now) !== t) now.title = t;
     const ts = 'Time the histogram shows (the mouse wheel over it zooms, a drag moves it)';
     if (tipText(sp) !== ts) sp.title = ts;
   }
   // (the VFO: the live plot's - and the graph's while it shows the recording, not a replay)
   const vt = RV ? 'Whose live bearings (the live plot). The graph shows the replay - its signal is picked under the graph'
-                : 'Whose bearings: a VFO with DoA (the history of its frequency)';
+                : 'Whose bearings: a VFO with DoA (the history of its frequency)' + (bhTkCap() ? ', or an earlier frequency - one no VFO is on now (its history only)' : '');
   if (tipText(vsel) !== vt) vsel.title = vt;
   $id('bh-norm').value = bhUi.norm;
   $id('bh-peak').checked = bhUi.peak !== false;
@@ -43493,8 +43657,8 @@ function bhRenderSide() {
                     : `<b${pin ? ' title="Pinned: it stays when the pointer leaves the plots"' : ''}>${pin ? icon('pin') + ' ' : ''}${bhTime(o.t_ms / 1000, true, true)}</b>`;
     h = `<div class="bh-reg">${lead}` +
         `<button type="button" class="bh-x" onclick="bhCloseMoment()" title="${rp ? 'The live DoA again (Esc) - the replay stays loaded: Play or pointing at the graph shows it here again; its Close under the graph closes it' : 'Back to the live DoA (Esc)'}">${icon('close')}<span>Live</span></button></div>` +
-        (o.gap ? `D${o.vfo} · <span class="w">${rp ? 'No row of the replay here' : 'Nothing recorded'}</span>` :
-        `D${o.vfo}${o.mhz ? ' ' + (+o.mhz).toFixed(4) + ' MHz' : ''} · ${!Number.isFinite(o.peak) ? 'no bearing' : o.north ? bhDeg(o.peak) : bhDeg(o.peak) + ' (relative)'}` +
+        (o.gap ? `${escapeHtml(bhSubjName(o.vfo, o.mhz))} · <span class="w">${rp ? 'No row of the replay here' : 'Nothing recorded'}</span>` :
+        `${bhIsTk(o.vfo) ? escapeHtml(bhSubjName(o.vfo, o.mhz)) : 'D' + o.vfo + (o.mhz ? ' ' + (+o.mhz).toFixed(4) + ' MHz' : '')} · ${!Number.isFinite(o.peak) ? 'no bearing' : o.north ? bhDeg(o.peak) : bhDeg(o.peak) + ' (relative)'}` +
         (Number.isFinite(+o.conf) ? ` · conf ${(+o.conf).toFixed(2)}` : '') + (o.snr !== null && o.snr !== undefined ? ` · ${o.snr} dB` : '') +
         (rp ? '' : o.lat === null ? '<br><span class="w" title="The station had no position at that moment: the lobe is not drawn on the map">Not on the map: no position</span>'
           : o.north ? '' : '<br><span class="w" title="The station had no heading at that moment: the lobe is a relative bearing (from the front of the array), not drawn on the map">Not on the map: no heading</span>') +
@@ -43503,18 +43667,19 @@ function bhRenderSide() {
   }
   if (vw.dataset.html !== h) { vw.dataset.html = h; vw.innerHTML = h; }
   // the store
-  const vs = v !== null ? bhVfoStatus(v) : null;
+  const vs = bhSubjStatus(v);
   h = '';
   if (bhStatus) {
     // (the recording's on / off is in the window's top line; the size limit, the row interval in its Recording popover - here too)
     const lines = [];
     if (!bhStatus.on) lines.push('<span class="w" title="Nothing is kept now: switch it on at the top of this window">Recording is off</span>');
-    if (vs) lines.push(`D${v} ${(+vs.mhz).toFixed(4)} MHz since ${bhTime(vs.first, false, true)}`);
+    if (vs && bhIsTk(v)) lines.push(`${(+vs.mhz).toFixed(4)} MHz: ${bhTime(vs.first, false, true)} – ${bhTime(vs.last, false, !bhSameDay(vs.first, vs.last))} · <span class="w" title="No VFO is on it: nothing is recorded for it now">not recorded now</span>`);
+    else if (vs) lines.push(`D${v} ${(+vs.mhz).toFixed(4)} MHz since ${bhTime(vs.first, false, true)}`);
     else if (bhStatus.oldest) lines.push(`Recorded since ${bhTime(bhStatus.oldest, false, true)}`);
     if (bhStatus.sandbox) lines.push('<span class="w" title="A debug playback or a recording plays: its bearings are shown live but nothing is stored">Playback: not stored</span>');
     if (bhStatus.err) lines.push(`<span class="w">${digEsc(bhStatus.err)}</span>`);
     h = lines.join('<br>') +
-        (vs ? `<div class="bh-row" style="margin-top:3px"><button class="btn sm danger" type="button" onclick="bhDelete()" title="Delete everything kept for this frequency on the receiver">${icon('trash')}<span>Delete D${v}'s history</span></button></div>` : '');
+        (vs ? `<div class="bh-row" style="margin-top:3px"><button class="btn sm danger" type="button" onclick="bhDelete()" title="Delete everything kept for this frequency on the receiver">${icon('trash')}<span>Delete ${bhIsTk(v) ? (+vs.mhz).toFixed(4) + ' MHz' : 'D' + v}'s history</span></button></div>` : '');
   }
   const st = $id('bh-store');
   if (st.dataset.html !== h) { st.dataset.html = h; st.innerHTML = h; }
@@ -43525,7 +43690,7 @@ function bhRenderSide() {
 // Replay's button: off without a recording of this VFO; over the receiver's read
 // cap (an estimate of the span's stored rows, bhRpEstimate) it says so before the
 // press - aria-disabled, the reason in its title (a disabled button shows none)
-const BH_RP_TIP = 'Play the span the graph shows on the map, from the DoA recording (this VFO\'s frequency): the track, bearings, lobes, the heat map. The graph is then the replay\'s timeline';
+const BH_RP_TIP = 'Play the span the graph shows on the map, from the DoA recording (this VFO\'s frequency, or the earlier frequency picked): the track, bearings, lobes, the heat map. The graph is then the replay\'s timeline';
 // With a replay of the recording shown, Replay fetches the part of it the graph shows (zoomed in:
 // that part's every row - a long span came thinned); with a file shown it is off (aria-disabled,
 // the reason in its title): the file is not the recording
@@ -43533,7 +43698,7 @@ const BH_RP_TIP_SUB = 'Replay the part of this replay the graph shows, from the 
 function bhRpBtn() {
   const rb = $id('bh-replay');
   if (!rb) return;
-  const v = bhVfo(), vs = v !== null ? bhVfoStatus(v) : null, hr = bhRpOpen(), file = bhRpView() && !hr;
+  const v = bhVfo(), vs = bhSubjStatus(v), hr = bhRpOpen(), file = bhRpView() && !hr;
   rb.disabled = !bhStatus || bhStatus.interval_ms === undefined || (!vs && !hr) || (opMode !== 'coherent' && !hr);
   rb.classList.toggle('on', hr);
   const n = rb.disabled || file ? null : bhRpEstimate();
@@ -43592,15 +43757,20 @@ function bhSpanName(s) { return s >= 86400 ? (s / 86400).toFixed(s % 86400 ? 1 :
 // (the page's own dialog: asked about this VFO's track, sent only if the VFO
 // still watches that track when the answer comes)
 function bhDelete() {
-  const v = bhVfo(), vs = bhVfoStatus(v);
+  const v = bhVfo(), vs = bhSubjStatus(v);
   if (v === null || !vs) return;
-  const track = vs.track, mhz = (+vs.mhz).toFixed(4);
+  const track = vs.track, mhz = (+vs.mhz).toFixed(4), tk = bhIsTk(v);
   uiConfirm({title: 'Delete bearing history', icon: 'trash', ok: 'Delete', danger: true,
-             text: [`Everything kept for ${mhz} MHz (D${v}) on the receiver? This cannot be undone.`]}).then(yes => {
+             text: [`Everything kept for ${mhz} MHz${tk ? '' : ' (D' + v + ')'} on the receiver? This cannot be undone.`]}).then(yes => {
     if (!yes) return;
-    const now = bhVfoStatus(v);
-    if (!now || now.track !== track) return;   // retuned / gone meanwhile: not what was asked about
-    send('BRG_HIST_DELETE:' + v);
+    // (an earlier frequency: by its track - an older receiver refuses the form; a VFO: only while it still
+    // watches the track asked about - retuned / gone meanwhile is not what was asked about)
+    if (tk) { if (!bhTkCap()) return; send('BRG_HIST_DELETE:T' + track); }
+    else {
+      const now = bhVfoStatus(v);
+      if (!now || now.track !== track) return;
+      send('BRG_HIST_DELETE:' + v);
+    }
     bhHist = null;
     bhAtCache.clear();
     setTimeout(() => bhQuery(0), 800);
@@ -43625,7 +43795,7 @@ function bhInside(cv, e) { const r = cv.getBoundingClientRect(); return e.client
 // left strip -1: the second nearest the middle)
 function bhAtOf(p) {
   const v = bhVfo();
-  if (v === null || !bhStatus || (p.zone !== 'm' && p.zone !== 'act')) return null;   // (no status: a receiver without the history)
+  if (v === null || !bhStatus || bhTkPending() || (p.zone !== 'm' && p.zone !== 'act')) return null;   // (no status: a receiver without the history)
   const H = bhHist && bhHist.vfo === v && bhHist.rows ? bhHist : null;
   let a = null, b = null;
   if (H) {
@@ -43661,12 +43831,15 @@ function bhOnAt(m) {
   const q = bhAtFly;
   if (!q || m.req !== q.req) return;   // not the question out (a lost one's)
   bhAtFly = null;
+  // (the answer names the track it is about - a receiver before the earlier frequencies does not: about another
+  // track than the one asked about - the VFO retuned before it was answered -, not this moment)
+  if (m.track !== undefined && q.track !== null && q.track !== undefined && m.track !== q.track) { bhAtPump(); return; }
   let o;
   if (m.found) {
     const b = atob(m.lobe), u = new Uint8Array(b.length);
     for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i);
     // times are the receiver's clock (epoch ms; bhClockOff turns the page's into it)
-    o = {vfo: m.vfo, t_ms: (m.t + 0.5) * 1000, src: 'hist', lobe: u, peak: m.peak, conf: m.conf, north: m.north,
+    o = {vfo: q.vfo, t_ms: (m.t + 0.5) * 1000, src: 'hist', lobe: u, peak: m.peak, conf: m.conf, north: m.north,
          hdg: m.hdg, lat: m.lat, lon: m.lon, mhz: m.mhz, snr: m.snr, arch: !!m.arch};
     // the frame (protocol 3): the lobe and peak come as recorded - turned here by the second's headings
     const f = q.frame || 'rec';
@@ -43841,13 +44014,13 @@ let bhRpBusy = false;
 function bhRpOpen() { return !!(lrReady && lr && lr.idx && lr.src && lr.src.kind === 'hist' && bhMode === 'live'); }
 async function bhReplay(refresh, rng) {
   if (!refresh && !rng && $id('bh-replay') && $id('bh-replay').getAttribute('aria-disabled') === 'true') return;   // (over the read cap / a file shown: its title says why)
-  let v = bhVfo(), vs = bhVfoStatus(v);
+  let v = bhVfo(), vs = bhSubjStatus(v);
   const sub = !refresh && !rng && bhRpOpen();   // (the part of a history replay the graph shows: that replay's track)
   if ((refresh || sub) && bhRpOpen()) { v = lr.src.vfo; vs = {track: lr.src.track, mhz: lr.src.mhz}; }
   if (v === null || !vs || !bhStatus || bhStatus.interval_ms === undefined) {
     uiAlert({title: 'Replay', icon: 'replay', text: !bhStatus || bhStatus.interval_ms === undefined
       ? 'This receiver keeps no DoA rows to replay (an older kraken_doa): record with Start / Stop (Recording, at the top of this window) and open the file in File mode.'
-      : 'This VFO has no recorded history yet.'});
+      : bhIsTk(v) ? 'This frequency\'s history is not known (yet): pick it again.' : 'This VFO has no recorded history yet.'});
     return;
   }
   let [t0, t1] = rng ? [rng.t0, rng.t1] : bhRange();
@@ -43860,7 +44033,7 @@ async function bhReplay(refresh, rng) {
   if (refresh && bhRpOpen()) { t0 = lr.src.t0; t1 = bhNow(); src.keepT = lr.t; src.play = lr.playing; }
   t0 = Math.floor(t0); t1 = Math.max(t0 + 1, Math.ceil(t1));
   src.t0 = t0; src.t1 = t1; src.now = t1 >= bhNow() - 5;
-  const name = `History D${v} ${src.mhz.toFixed(4)} MHz`;
+  const name = bhIsTk(v) ? `History ${src.mhz.toFixed(4)} MHz` : `History D${v} ${src.mhz.toFixed(4)} MHz`;
   // one fetch at a time: a newer Replay, another log opened, the strip closed
   // (lrLoadSeq moves on, bhRpCancel aborts it - and the receiver's export with it)
   bhRpCancel();
@@ -44032,7 +44205,7 @@ function bhMapDraw(c) {
   if (Number.isFinite(a)) { c.beginPath(); c.moveTo(sx, sy); c.lineTo(sx + L * Math.sin(a), sy - L * Math.cos(a)); c.stroke(); }
   c.setLineDash([]); c.globalAlpha = 1;
   c.beginPath(); c.arc(sx, sy, 5, 0, 2 * Math.PI); c.fillStyle = BH_MOMENT_COL; c.fill();
-  rdfMapLabel(c, `D${o.vfo} ${bhTime(o.t_ms / 1000, true)} ${Number.isFinite(o.peak) ? o.peak.toFixed(1) + "°" : "no bearing"}`,
+  rdfMapLabel(c, `${bhSubjName(o.vfo, o.mhz)} ${bhTime(o.t_ms / 1000, true)} ${Number.isFinite(o.peak) ? o.peak.toFixed(1) + "°" : "no bearing"}`,
               sx + 1.08 * R * Math.sin(a) + 4, sy - 1.08 * R * Math.cos(a));
   c.restore();
 }
