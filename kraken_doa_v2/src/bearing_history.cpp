@@ -4642,6 +4642,15 @@ void delete_history(int vfo) {
             }
             w->db.exec("COMMIT");
             w->stats();
+            {
+                // (audio still on its way - held, queued - finds no stretch of a deleted track:
+                // audio_track never pairs it with one again)
+                std::lock_guard<std::mutex> lk(SH().mu);
+                for (auto& [v, dq] : SH().watched)
+                    dq.erase(std::remove_if(dq.begin(), dq.end(),
+                                            [&](const Shared::Watched& s) { return std::find(trs.begin(), trs.end(), s.track) != trs.end(); }),
+                             dq.end());
+            }
             baud::delete_tracks(trs);   // their audio too (bearing_audio.hpp; queued to its writer)
         }))
             return;   // (stopping)

@@ -955,6 +955,7 @@ struct Writer {
     std::map<int, std::deque<Chunk>> pending;   // per VFO, waiting for its track
     std::vector<std::pair<int64_t, Chunk>> batch;
     int64_t sandbox_since = 0;   // wall ms a playback began (0: none)
+    int64_t cut_ms = INT64_MIN;  // BRG_AUD_DELETE: audio from before this stamp is not written any more
     bool limit_dirty = true;
 
     void set_err() {
@@ -988,14 +989,15 @@ struct Writer {
     }
 
     // the store opens once the bearing store's id is known - and only when
-    // audio is on, or a file of it is there already (nothing is created for a
+    // audio is on, there is audio to write (recorded before a BRG_AUD:0: a run's
+    // held chunks), or a file of it is there already (nothing is created for a
     // receiver that never records audio)
-    void ensure_open() {
+    void ensure_open(bool have) {
         if (st.db) return;
         const int64_t ts = steady_ms();
         if (tried && ts - last_open_try < 10000) return;
         std::error_code ec;
-        if (!g_on.load() && !std::filesystem::exists(DB_FILE, ec)) return;
+        if (!g_on.load() && !have && !std::filesystem::exists(DB_FILE, ec)) return;
         const std::string id = bearing_store();
         if (id.empty()) return;
         last_open_try = ts;
@@ -1034,7 +1036,8 @@ struct Writer {
         while (!p.empty()) {
             const int64_t tr = resolve(p.front(), now);
             if (tr < 0) break;   // not watched yet: later
-            if (tr > 0 && !(sandbox_since && p.front().t >= sandbox_since)) batch.emplace_back(tr, std::move(p.front()));
+            // (not: recorded during a playback; recorded before a BRG_AUD_DELETE - a run's held chunks)
+            if (tr > 0 && !(sandbox_since && p.front().t >= sandbox_since) && p.front().t >= cut_ms) batch.emplace_back(tr, std::move(p.front()));
             p.pop_front();
         }
     }
@@ -1178,7 +1181,11 @@ struct Writer {
                 jobs.swap(st_jobs);
                 stop = g_stop.load() && !g_running.load();
             }
-            ensure_open();
+            {
+                bool have = !q.empty() || !batch.empty();
+                for (auto& [v, p] : pending) have = have || !p.empty();
+                ensure_open(have);
+            }
             const int64_t now = wall_ms();
             if (playback::active()) {
                 if (!sandbox_since) sandbox_since = now;
@@ -1211,6 +1218,7 @@ struct Writer {
             if (!waiting || steady_ms() > until) break;
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
         }
+        ensure_open(!batch.empty());
         commit();
         st.close();
     }
@@ -1662,10 +1670,13 @@ double max_mb() { return g_mb.load(); }
 
 bool delete_all() {
     if (playback::active()) return false;
+    // (what the dsp thread still holds or has queued is from before it: cut by its stamp)
+    const int64_t cut = std::max<int64_t>(g_stream_ms.load(), wall_ms());
     {
         std::lock_guard<std::mutex> lk(st_mu);
-        st_jobs.push_back([](Store&) {
+        st_jobs.push_back([cut](Store&) {
             if (!g_writer || playback::active()) return;
+            g_writer->cut_ms = cut;
             g_writer->pending.clear();
             g_writer->batch.clear();
             g_writer->delete_where("");
