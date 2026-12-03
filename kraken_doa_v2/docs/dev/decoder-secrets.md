@@ -250,7 +250,7 @@ position, messages and raw frames inside a `PrivateScope` per entry.
 
 - Leak hunt with a random marker as the key, entered through the page:
   the marker was in no frame the second page received (text or binary),
-  in no file of the run folder but `decoder_secrets.json` (mode 0600), not
+  in no file of the run folder but `secrets/decoder_secrets.json` (mode 0600), not
   in the verbose stdout / stderr - also after rejected and malformed
   `DIGITAL_SECRET`s, a `DIGITAL_OPT` on the secret key and two refused
   `set_decoder_option` calls -, not in the IQ recording's `.sigmf-meta`,
@@ -317,7 +317,7 @@ TEST receiver with the fake heimdall replaying the scene's cu8:
   raw bytes; the wrong key; the channel URL and its body): in no frame of
   the second page (catalogue included), no log, no MCP output, not in the
   plugin's facts or stderr tail, the recording's `.sigmf-meta`, the
-  plugin's cmdline / environ; in files only in `decoder_secrets.json` (0600)
+  plugin's cmdline / environ; in files only in `secrets/decoder_secrets.json` (0600)
   and the plugin's own scene / catalogue.
 - main's page against this receiver: no key control, the plugin's other
   options drawn, no console error.

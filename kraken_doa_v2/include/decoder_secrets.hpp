@@ -41,7 +41,7 @@ namespace decsecret {
 constexpr const char* DIR_NAME = "secrets";
 constexpr const char* FILE_NAME = "secrets/decoder_secrets.json";
 
-// startup (before the decoders run): the store from decoder_secrets.json
+// startup (before the decoders run): the store from secrets/decoder_secrets.json
 void load();
 
 bool is_command(std::string_view m);   // "DIGITAL_SECRET:..."
