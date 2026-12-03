@@ -108,7 +108,10 @@ orchestrating session). The implementers add their own sections after it
   several run starts (4 - 6 a stretch were measured, against T3b's 3).
 - A run of 200 ms or less (10 packets) is not stored (only stream faults make such
   islands - the shortest transmission is longer with its pre-roll and hang)
-  and is counted in `dropped`.
+  and is counted in `dropped`. One exception, because what is below `final`
+  never changes (section 4) and that rule wins: when a restart cuts an
+  older run whose start was already final, the short head stays (seen once:
+  140 ms, in three 600 s sessions with sender stalls).
 - T4 (bearings): the audio of a transmission and its bearing rows describe
   the same moments within 0.5 s (the `secs` rows are keyed at the MUSIC
   stamp minus 300 ms, the replay's rows at about the publish time; both are
