@@ -181,8 +181,10 @@ librtlsdr fork and its tools, libusb). Pass the folder on with the package
   `build_windows.bat` (or `make -C kraken_doa_v2 whisper` in an MSYS2 UCRT64
   shell) builds whisper.cpp and fetches the base.en model.
 - **Digital voice codecs** (not shipped - licensing, see the README's
-  "Digital voice codecs"; the web UI's ⚙ Setup Settings → 🔐 Decoders shows the
-  steps below for a missing one). Build them in the MSYS2 UCRT64 shell
+  "Digital voice codecs"; Codec 2 is free software but not bundled either -
+  on Linux it comes from the system's packages; the web UI's ⚙ Setup
+  Settings → 🔐 Decoders shows the steps below for a missing one). Build or
+  install them in the MSYS2 UCRT64 shell
   (`C:\msys64\ucrt64.exe`) and put the results in the `kraken_doa_v2` folder,
   next to `kraken_doa.exe`:
   - P25 Phase 2 / DMR / D-STAR / NXDN / Yaesu Fusion DN (AMBE, mbelib): `libmbe.dll` (or
@@ -228,6 +230,19 @@ librtlsdr fork and its tools, libusb). Pass the folder on with the package
 
     ```
     pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac
+    ```
+  - M17 (Codec 2, LGPL): MSYS2's package, then copy THREE files from
+    `C:\msys64\ucrt64\bin` into the `kraken_doa_v2` folder:
+    `libcodec2.dll`, `libgcc_s_seh-1.dll` and `libwinpthread-1.dll` -
+    MSYS2's `libcodec2.dll` needs the GCC runtime DLL, which needs the
+    threads DLL; neither is on the PATH, and a PC with only the portable
+    package has none of them (the codec list then says "libcodec2.dll found
+    but not loadable"). Or set
+    `KRAKEN_CODEC2_LIB=C:\msys64\ucrt64\bin\libcodec2.dll`: the other two
+    are then found beside it. `libfdk-aac-2.dll` needs no such companions.
+
+    ```
+    pacman -S --needed mingw-w64-ucrt-x86_64-codec2
     ```
 
   Then switch the decoders off and on (or restart the stack); the box shows

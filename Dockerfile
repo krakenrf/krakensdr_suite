@@ -128,8 +128,19 @@ COPY --from=build /src/runtime-packages /tmp/runtime-packages
 # every start); iproute2: its `ip`, for the LAN addresses in wide scope
 # usbutils: lsusb for checking the passthrough
 # curl: Voice to Text's model downloads (the sidebar's "⬇ Get")
-RUN apt-get update && apt-get install -y --no-install-recommends \
-        $(cat /tmp/runtime-packages) openssl iproute2 usbutils ca-certificates curl \
+# libcodec2-*: Codec 2 (LGPL-2.1), M17's voice codec - the m17 plugin loads it
+# at run time (dlopen), so the ldd list above can't see it. Its name carries
+# the library version (trixie libcodec2-1.2, bookworm -1.0, bullseye -0.9):
+# the first this release has, same list as install.sh's CODEC2_PACKAGES; with
+# none the image still builds (M17 without voice). Its licence stays in
+# /usr/share/doc/libcodec2-*/copyright, like every Debian package's here
+RUN apt-get update \
+    && codec2=$(for p in libcodec2-1.2 libcodec2-1.1 libcodec2-1.0 libcodec2-0.9; do \
+           LC_ALL=C apt-cache policy "$p" | grep -q '^ *Candidate: [^( ]' && { echo "$p"; break; }; \
+       done; true) \
+    && echo "Codec 2: ${codec2:-none in this release - M17 decodes without voice}" \
+    && apt-get install -y --no-install-recommends \
+        $(cat /tmp/runtime-packages) $codec2 openssl iproute2 usbutils ca-certificates curl \
     && rm -rf /var/lib/apt/lists/* /tmp/runtime-packages
 
 WORKDIR /opt/krakensdr

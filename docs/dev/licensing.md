@@ -205,6 +205,27 @@ Set up 2026-10-21 (the user's request): the root `LICENSE` maps the parts.
   InmarScope README + TESTING.md; at most 80 matching lines were shown, none
   of their source). NO similarity audit against the GPL decoders' own code
   (SatDump, Scytale-C, DecAero ...) was run
+- M17 / CODEC 2 (decided 2026-12-04 by Carl; `plugins/m17`): Codec 2 is
+  LGPL-2.1, so it is never vendored, statically linked, compiled against or
+  copied into the repo (not even its header: `Codec2Lib` in
+  `plugins/lib/dig_vocoder.cpp` declares the few functions itself and finds
+  them with dlsym) - the "LGPL only as a dynamic system library" case of the
+  RULE above. `install.sh` installs the distro's runtime package
+  (`libcodec2-<version>`, the first of 1.2 / 1.1 / 1.0 / 0.9 apt has;
+  Homebrew `codec2`), never `-dev`; none = M17 without voice, one line, no
+  abort. The Docker image installs Debian's unmodified package the same way
+  (its copyright file stays in `/usr/share/doc/libcodec2-*/`, the Debian
+  slim image keeps `/usr/share/doc/*/copyright`; its source is Debian's - no
+  collect-licenses.sh entry, like the image's other Debian runtime
+  libraries). Windows: user-installed from MSYS2
+  (`mingw-w64-ucrt-x86_64-codec2`: `libcodec2.dll` + the `libgcc_s_seh-1.dll`
+  and `libwinpthread-1.dll` it imports), never built, fetched or bundled by
+  `windows/build.sh` / `package.sh`. M17 itself is written from the M17
+  specification (GPL-2.0 text: its FACTS - constants, polynomials, bit
+  layouts - not its prose or code listings); the GPL implementations
+  (libm17, M17_Implementations, m17-cxx-demod, OpenRTX, SDR++, dsd-fme) are
+  black-box test references only, their sources not opened. THIRD_PARTY_NOTICES
+  section 3; plugins/m17/README.md says what was run
 
 ## Contributions (CONTRIBUTING.md, .github/)
 

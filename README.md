@@ -418,6 +418,7 @@ to filter) and shows the one you pick. Any number of VFOs can decode at once.
 | Decoder | What you get |
 |---|---|
 | [P25 Phase 1 and Phase 2](kraken_doa_v2/plugins/p25/README.md), [DMR](kraken_doa_v2/plugins/dmr/README.md), [D-STAR](kraken_doa_v2/plugins/dstar/README.md), [NXDN](kraken_doa_v2/plugins/nxdn/README.md), [Yaesu System Fusion](kraken_doa_v2/plugins/ysf/README.md), [TETRA](kraken_doa_v2/plugins/tetra/README.md) | Networks, talkgroups, radio IDs, callsigns, call activity, GPS positions (DMR, D-STAR), and the voice (see [Digital voice codecs](#digital-voice-codecs)) |
+| [M17](kraken_doa_v2/plugins/m17/README.md) (amateur radio digital voice) | Callsigns of each transmission and the voice (Codec 2: see [Digital voice codecs](#digital-voice-codecs)) |
 | [MPT1327](kraken_doa_v2/plugins/mpt1327/README.md) | Analogue trunking control channels |
 | [Analog FM IDs](kraken_doa_v2/plugins/analog_id/README.md) | CTCSS / DCS tones, MDC1200, FleetSync, 5-tone selcall, DTMF, 1750 Hz tone bursts |
 | [Pagers](kraken_doa_v2/plugins/pagers/README.md) | POCSAG and FLEX at every speed. Street addresses in the pages become incidents on the map |
@@ -731,6 +732,7 @@ set the VFO's demod to **Digital**. Encrypted calls can't be decoded.
 | Yaesu System Fusion (C4FM) | DN and V/D mode 1: AMBE+2; VW: IMBE | DN / V/D mode 1: mbelib, installed by you; VW: nothing - built in |
 | TETRA | ACELP | the ETSI reference codec, built by you |
 | Inmarsat Classic Aero (C channel) | AMBE 4.8 kbit/s | libaeroambe's mbelib, built by you |
+| M17 | Codec 2 3200 / 1600 | libcodec2, installed by install.sh and in the Docker image; on Windows by you |
 | MPT1327 | analogue FM | nothing - listen to the traffic channel with NBFM |
 | DAB | MPEG Layer II | nothing - built in |
 | DAB+ | HE-AAC v2 | libfdk-aac, installed by you |
@@ -739,7 +741,10 @@ The AMBE and TETRA codecs are not shipped with this software: AMBE+2 is
 commercially licensed (DVSI), and the ETSI codec may not be redistributed.
 You can build them yourself for personal use; whether that is allowed where
 you live is your responsibility. Nor is the AAC decoder for DAB+ (Fraunhofer
-FDK AAC, libfdk-aac): install it from your system's packages. **Setup
+FDK AAC, libfdk-aac): install it from your system's packages. Codec 2 for
+M17 is free software (LGPL) and comes from your system's packages too, but
+install.sh installs it for you and the Docker image has Debian's; on
+Windows you add its DLL yourself. **Setup
 Settings → Decoders** (the cog at the right of the top bar) shows which
 codecs are installed.
 
@@ -839,12 +844,31 @@ which works too. macOS: `brew install fdk-aac`. Set
 turns it off). Without it the DAB decoder still shows everything of a DAB+
 service except its audio.
 
+**M17: Codec 2 (libcodec2)**
+
+install.sh installs it. By hand:
+
+```
+apt-cache search --names-only '^libcodec2-[0-9.]+$'   # the name your system has
+sudo apt-get install -y libcodec2-1.2
+```
+
+The package name carries the library's version: `libcodec2-1.2` on Debian 13
+(trixie) and Ubuntu 24.04 or later, `libcodec2-1.0` on Debian 12 (bookworm,
+also Raspberry Pi OS) and Ubuntu 22.04, `libcodec2-0.9` on Debian 11
+(Ubuntu has them in `universe`). Only the runtime library is needed, not `libcodec2-dev`. macOS:
+`brew install codec2`. Set `KRAKEN_CODEC2_LIB=/path/to/libcodec2.so.1.2` to
+use one elsewhere (`none` turns it off; a path that doesn't load falls back
+to the system's). Without it the M17 decoder still shows everything of a
+transmission except its voice.
+
 After installing a codec, restart the KrakenSDR software (`./run.sh`, or
 reboot when it runs as a service).
 
-**Docker.** Build the codecs on the host as above (the `sudo make install` /
-`install` steps can be skipped), copy the ones you built into the
-container's data folder and restart the client:
+**Docker.** The image already contains Codec 2 (M17). Build the other
+codecs on the host as above (the `sudo make install` / `install` steps can
+be skipped), copy the ones you built into the container's data folder and
+restart the client:
 
 ```
 sudo mkdir -p docker-data/codecs
@@ -854,7 +878,8 @@ sudo cp -L /usr/lib/$(uname -m)-linux-gnu/libfdk-aac.so.2 docker-data/codecs/   
 docker compose restart kraken_doa
 ```
 
-**Windows.** The same codecs, built in MSYS2: see [WINDOWS.md](WINDOWS.md).
+**Windows.** The same codecs, built or installed in MSYS2 (Codec 2: its DLL
+and the two it needs): see [WINDOWS.md](WINDOWS.md).
 
 ### Voice to Text
 

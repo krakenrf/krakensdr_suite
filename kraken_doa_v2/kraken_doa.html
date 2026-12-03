@@ -4925,7 +4925,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
     </div>
     <!-- Decoders: the voice codecs (digOnCodecs) and the decoder plugins (aiRenderPlugins) -->
     <div class="set-pane" data-t="dec" role="tabpanel">
-      <div class="sec"><span>Voice codecs<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">The voice codecs the digital decoders can use. The AMBE and TETRA codecs are not shipped (licensing): you build them yourself, for personal use - whether that is allowed where you live is your responsibility.</span></span></span>
+      <div class="sec"><span>Voice codecs<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">The voice codecs the digital decoders can use. The AMBE and TETRA codecs are not shipped (licensing): you build them yourself, for personal use - whether that is allowed where you live is your responsibility. Codec 2 (M17) is free software that install.sh installs with the system's packages; on Windows you add its DLL yourself.</span></span></span>
         <button class="btn sm" type="button" onclick="send('PLUGIN_CODECS')" title="Look for the voice codecs again after installing one - then switch the decoder off and on"><svg class="ic" aria-hidden="true"><use href="#i-refresh"/></svg><span>Check</span></button></div>
       <div id="dig-codecs-box"><div class="dig-help">Checking the voice codecs…</div></div>
       <div class="sec"><span>Decoder plugins <span id="dig-plug-count"></span><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip"><b>Auto detect</b> on a plugin = it runs when a VFO's decoder is on Auto detect (untick the ones you never need: each costs CPU). Plugins are plain source folders (plugins/&lt;id&gt;/): to add one, <span class="os-win os-win-pkg">build it in the KrakenSDR source folder (build_windows.bat - this package has no sources or compiler), copy its kraken_doa_v2\plugins\&lt;id&gt;\build\decoder.exe into the same place in this folder</span><span class="os-win-src">copy its folder into kraken_doa_v2/plugins/, run </span><span class="os-lin">make in kraken_doa_v2</span><span class="os-win os-win-src">build_windows.bat (or make in kraken_doa_v2 in the MSYS2 UCRT64 shell)</span> and press <b>Rescan</b>. To decode a VFO, tick <b>Digital decoder</b> on it in the Decimators box and pick <b>Auto detect</b> or a decoder; any number of VFOs can decode at once, each with its own tab in the panel under the waterfall. Voice plays with Demod "Digital" (or Listen in the VFO's tab).</span></span></span>
@@ -19454,6 +19454,23 @@ explorer .                      # the folder with cdecoder.exe and sdecoder.exe`
 pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
      win_note: 'Then copy <code>C:\\msys64\\ucrt64\\bin\\libfdk-aac-2.dll</code> into the kraken_doa_v2 folder, next to kraken_doa.exe (or set ' +
        'KRAKEN_AAC_LIB to its full path and restart the software), and '},
+    // M17 voice: Codec 2 (LGPL-2.1), the system's library loaded by the
+    // plugins at run time (lib/dig_vocoder.cpp Codec2Lib, KRAKEN_CODEC2_LIB).
+    // Linux / macOS: install.sh installs the distro package (its name carries
+    // the version). Windows: user-installed from MSYS2 - MSYS2's libcodec2.dll
+    // imports libgcc_s_seh-1.dll, which imports libwinpthread-1.dll: all three
+    // go next to kraken_doa.exe (a full path in KRAKEN_CODEC2_LIB finds the two
+    // beside it: dlfcn-win32 loads with LOAD_WITH_ALTERED_SEARCH_PATH)
+    {key: 'codec2', name: 'Codec 2 (libcodec2)', used: 'M17',
+     install: `# install.sh normally does this. The name has the version:
+apt-cache search --names-only '^libcodec2-[0-9.]+$'
+sudo apt-get install -y libcodec2-1.2   # or the name shown above
+# macOS: brew install codec2`,
+     install_win: `# in the MSYS2 UCRT64 shell (C:\\msys64\\ucrt64.exe)
+pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
+     win_note: 'Then copy <code>libcodec2.dll</code>, <code>libgcc_s_seh-1.dll</code> and <code>libwinpthread-1.dll</code> from ' +
+       '<code>C:\\msys64\\ucrt64\\bin</code> into the kraken_doa_v2 folder, next to kraken_doa.exe - all three: the first needs the other two ' +
+       '(or set KRAKEN_CODEC2_LIB to <code>C:\\msys64\\ucrt64\\bin\\libcodec2.dll</code> and restart the software), and '},
   ];
   let digCodecsLast = null;   // the last {"codecs"}: drawn again when the receiver's OS becomes known
   function digOnCodecs(c) {
@@ -19470,13 +19487,17 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
         const ok = !!c[k.key + '_ok'];
         // "not installed (libfdk-aac2)": the hint stays, "not installed" once
         const st = String(c[k.key] || '').replace(/\s*\(see README[^)]*\)/, '').replace(/^not installed(?= \()/, '');
+        // a library that is there but can't be used ("<file> lacks the ... functions",
+        // "libcodec2.dll found but not loadable (needs ...)", an AAC decoder "not used")
+        // reads "Not usable", not "Not installed"
+        const lead = !ok && /\blacks\b|\bnot loadable\b|\bnot used\)/.test(st) ? 'Not usable' : 'Not installed';
         // a package (windows/package.sh) has no MSYS2: build it on any PC that has
         let inst = serverWin ? k.install_win : k.install;
         if (serverPkg && inst)
           inst = '# needs MSYS2 (https://www.msys2.org - not part of this package; any PC with it will do)\n' + inst;
         return `<div class="dig-codec ${ok ? 'ok' : 'missing'}">` +
           `<div class="h"><span class="i">${icon(ok ? 'ok' : 'no')}</span><b>${digEsc(k.name)}</b><span class="u">${digEsc(k.used)}</span></div>` +
-          `<div class="s">${ok ? digEsc(st) : 'Not installed' + (st && st !== 'not installed' ? (st.startsWith(' (') ? '' : ' — ') + digEsc(st) : '')}</div>` +
+          `<div class="s">${ok ? digEsc(st) : lead + (st && st !== 'not installed' ? (st.startsWith(' (') ? '' : ' — ') + digEsc(st) : '')}</div>` +
           (!ok && inst ? `<details><summary>How to install</summary><pre>${digEsc(inst)}</pre>` +
             (serverWin ? '<div class="dig-help">' + (k.win_note || 'Then ') + 'switch the decoders off and on, or restart the KrakenSDR software.</div></details>'
               : '<div class="dig-help">Then switch the decoders off and on, or restart the KrakenSDR software. Docker: README, "Digital voice codecs".</div></details>') : '') +
