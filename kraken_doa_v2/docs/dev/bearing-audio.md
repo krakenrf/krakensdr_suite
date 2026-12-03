@@ -804,6 +804,27 @@ WAL guarantee: a commit is lost whole or kept whole). Measured on the harness
 (`wal_cmp1.txt`, 3 VFOs, 300 s): FULL wrote 65 MB/h per VFO, NORMAL 61 MB/h,
 the WAL at most 4.2 MB, `final`'s lag the same (2.76 / 2.74 s median).
 
+### When the store cannot be used
+
+The status' `err` names the cause while it lasts: the file cannot be opened
+or created (a read-only directory, a file that is not a database, one of a
+newer format, one of another bearing store that cannot be set aside), a
+write failed (SQLite's message), or the disk is below its reserve. The log
+gets one line per cause (stderr) when it begins and one line (stdout) when
+the store is usable again - not one per retry: the open is retried every
+10 s, a write at every commit, the reserve looked at every 5 s while the
+store is open (every 1 s while below it, and at once when a write fails, so
+a full disk is one cause, not a failed write and then the reserve). What is
+recorded meanwhile is dropped and counted in `dropped`. Recording resumes
+by itself when the cause goes: within 10 s for an open, at the next look
+for the reserve, at the next commit for a write. Tested on the test
+receiver (`rx/test_err.py`, one always-open VFO, 45 s of each fault): a
+file that is not a database, a read-only directory (audio switched on
+after it was made read-only), a full disk (the cwd a 130 MiB tmpfs of its
+own, filled): one log line each, `err` naming it at every poll, the audio
+in the meantime counted in `dropped`, `err` empty again 1 - 16 s after the
+cause went and chunks stored again.
+
 ### CPU
 
 While a VFO's squelch is closed the decimation thread copies its IQ block

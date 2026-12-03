@@ -1275,18 +1275,15 @@ struct Store {
             if (d) sqlite3_close(d);
             if (fmt > FORMAT) {
                 why = std::string(DB_FILE) + " is of a newer format (a newer kraken_doa made it): not used - move it away to record audio";
-                std::cerr << "Bearing audio: " << why << std::endl;
                 return false;
             }
             if (!theirs.empty() && theirs != store && !set_aside(theirs)) {
                 why = std::string(DB_FILE) + " belongs to another bearing store and cannot be set aside";
-                std::cerr << "Bearing audio: " << why << std::endl;
                 return false;
             }
         }
         if (sqlite3_open(DB_FILE, &db) != SQLITE_OK) {
             why = std::string("cannot open ") + DB_FILE + ": " + (db ? sqlite3_errmsg(db) : "?");
-            std::cerr << "Bearing audio: " << why << std::endl;
             if (db) sqlite3_close(db);
             db = nullptr;
             return false;
@@ -1308,7 +1305,6 @@ struct Store {
         char* e = nullptr;
         if (sqlite3_exec(db, schema, nullptr, nullptr, &e) != SQLITE_OK) {
             why = std::string("cannot open ") + DB_FILE + ": " + (e ? e : sqlite3_errmsg(db));
-            std::cerr << "Bearing audio: " << why << std::endl;
             sqlite3_free(e);
             close();
             return false;
@@ -1552,8 +1548,18 @@ struct Writer {
     int64_t last_commit = 0, last_free_check = 0, last_stats = 0, last_open_try = 0;
     bool disk_low = false;
     std::string werr;            // the last write failed
+    std::string logged;          // the cause last written to the log
+    // the status' `err` names the store's fault while it lasts; the log gets it once per cause
+    // (the open is retried every 10 s, a write every commit) and one line when it went
     void set_err() {
         std::string e = !st.why.empty() && !st.db ? st.why : disk_low ? std::string("the disk is full: audio is not recorded (100 MiB are kept free)") : werr;
+        if (e != logged) {
+            if (!e.empty())
+                std::cerr << "Bearing audio: " << e << std::endl;
+            else
+                std::cout << "Bearing audio: " << DB_FILE << " is usable again - recording audio" << std::endl;
+            logged = e;
+        }
         std::lock_guard<std::mutex> lk(s_mu);
         if (e != g_st.err) {
             g_st.err = e;
@@ -1791,23 +1797,28 @@ struct Writer {
         while (cuts.size() > 1 && steady_ms() - cuts.front().made > 600000) cuts.pop_front();
     }
 
+    // the disk's reserve: looked at every 5 s while the store is open, every 1 s while below it
+    // (recording resumes by itself), and at once when a write failed - a full disk is then one
+    // cause, not a failed write and then the reserve
+    void check_reserve(bool now) {
+        if (!st.db) return;
+        const int64_t ts = steady_ms();
+        if (!now && ts - last_free_check < (disk_low ? 1000 : 5000)) return;
+        last_free_check = ts;
+        const bool low = free_bytes() < RESERVE_BYTES;
+        if (low != disk_low) {
+            disk_low = low;
+            werr.clear();   // (a write that failed before is the same cause; the next commit tells)
+            set_err();
+        }
+    }
+
     bool commit() {
         if (batch.empty() || sb) return true;   // (the sandbox: what came before it waits for its end)
         if (!st.db) {
             g_dropped_chunks.fetch_add(batch.size(), std::memory_order_relaxed);
             batch.clear();
             return false;
-        }
-        const int64_t ts = steady_ms();
-        if (ts - last_free_check >= 5000 || disk_low) {
-            last_free_check = ts;
-            const bool low = free_bytes() < RESERVE_BYTES;
-            if (low != disk_low) {
-                disk_low = low;
-                std::cerr << "Bearing audio: " << (low ? "the disk is below its reserve (100 MiB free) - audio is not recorded" : "the disk has room again - recording audio")
-                          << std::endl;
-                set_err();
-            }
         }
         if (disk_low) {
             g_dropped_chunks.fetch_add(batch.size(), std::memory_order_relaxed);
@@ -1824,8 +1835,8 @@ struct Writer {
             const std::string e = st.db ? sqlite3_errmsg(st.db) : "?";
             st.exec("ROLLBACK");
             g_dropped_chunks.fetch_add(batch.size(), std::memory_order_relaxed);
-            if (werr.empty()) std::cerr << "Bearing audio: writing " << DB_FILE << " failed: " << e << std::endl;
             werr = "writing " + std::string(DB_FILE) + " failed: " + e;
+            check_reserve(true);
         } else {
             werr.clear();
         }
@@ -2017,6 +2028,7 @@ struct Writer {
                 ensure_open(have);
             }
             take(q, now, false);
+            check_reserve(false);
             const int64_t ts = steady_ms();
             if (ts - last_commit >= COMMIT_MS || batch.size() >= COMMIT_CHUNKS || stop) {
                 commit();
