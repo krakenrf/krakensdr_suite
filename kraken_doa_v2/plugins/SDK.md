@@ -206,7 +206,8 @@ that order); pick one of them where it fits - case doesn't matter - or a
 name of your own (listed after those, by name). Without one the plugin is
 listed under `Other`, last.
 
-**Options** (`kp::Option`: key, label, default, choices, help, hidden) are the
+**Options** (`kp::Option`: key, label, default, choices, help, hidden,
+secret - a key the user enters: *Secret options and private output* below) are the
 decoder's own settings. The panel shows them while the plugin is selected (in
 Auto detect: once it has locked onto this plugin) - `choices` = `"value=Label|..."`
 makes a list, `""` a text field; exactly two choices with the values `0`
@@ -727,6 +728,83 @@ single frequency networks in that format, `plugins/cells/tools/cell_gen.cpp`
 LTE / NR cells, `plugins/dab/tools/dab_gen.cpp` DAB networks (each
 transmitter with its own TII code - packet talkers with their own
 covariances, `t.cov`).
+
+## Secret options and private output
+
+Some signals can be decoded only with a key the user holds - a private
+channel's key they are AUTHORIZED to use (a Meshtastic private channel: the
+`lora` plugin's `keys`). Such a key is a secret: it must never be logged,
+shown again, saved with the VFO, put into a recording or sent to a browser or
+the AI assistant. A plain option can't be that (its value is echoed to every
+page, saved per VFO, copied into recordings' metadata), so the SDK has a
+separate path:
+
+```cpp
+// the 7th field: {key, label, def, choices, help, hidden, secret}
+{"keys", "Private channels", "", "", "<help: what to enter, for AUTHORIZED channels only>", false, true}
+
+void secrets(const std::string& key, const std::vector<kp::Secret>& entries) override {
+    // the option's WHOLE list (label = the user's name for it, value = the secret),
+    // once at start (possibly empty) and again each time it changes
+}
+```
+
+- **The store**: the user enters entries (a name + the secret) in the panel's
+  secret control; kraken_doa keeps them receiver-wide (not per VFO) in
+  `decoder_secrets.json` (owner-only), never in the VFO settings. The page
+  only ever sees the labels; a stored value is never shown again. Every
+  running instance of the plugin gets the list (wire `SECRETS` 10). A plugin
+  the AI assistant changed and the user has not trusted gets an empty list.
+- **Never** print, log, show or send a value: not in a fact, an event, a
+  table, `Host::log`, an exception's text or an error message - name a bad
+  entry by its label ("Ops: not a valid key"). Keep values in memory only.
+  A secret option's value never arrives through `option()`, and `DIGITAL_OPT`
+  for it is dropped by both ends.
+- **Use**: only on what the entry is for (Meshtastic: packets whose channel
+  hash matches that channel) - never "try every key on every packet", never
+  derive, guess, recover or brute-force a key.
+- **Private output**: everything you derive from a secret's use (events,
+  table rows and details, map points, talker labels and positions, messages,
+  raw frames) goes inside a `kp::PrivateScope` naming the entries' labels:
+
+  ```cpp
+  {
+      kp::PrivateScope ps(host, {entry.label});
+      host.event("Ops: text from !a1b2c3d4: ...");
+      host.table_row(node, cells);
+      host.map_point(pt);
+  }   // the scope ends here
+  ```
+
+  A row or talker that mixes sources is sent with every label that
+  contributed. Don't nest scopes (the inner one's end ends it). Facts,
+  `valid()`, audio and `Host::log` are not scoped: put nothing decoded with
+  a secret into them. Header-only output (an ID from the clear header, a
+  frequency) needs no scope.
+- **What the receiver does with it**: scoped output is shown live on the page
+  like any other, and kept - the decoder log, the AI assistant's tools,
+  array calibration, the web mapper / incidents - only when the user turned
+  **Keep** on for every label's entry (off by default; an unknown label counts
+  as off). The talker's ID and bearing stay either way.
+- **Older hosts**: `decoder --info` writes a secret option as hidden too
+  (`options_tsv` sixth field `1`, seventh `1`; JSON `"hidden":true,
+  "secret":true`), so a kraken_doa from before draws no control for it (nobody
+  types a key into a field that would be saved and echoed); it never sends
+  `SECRETS`, so the plugin decodes as without keys. An older plugin with a new
+  kraken_doa: no secret options, nothing changes.
+- **Offline**: `decoder --file x.cf32 --secret keys:Ops=<value>` (repeatable;
+  the label is everything up to the first `=`; `--opt` refuses a secret key).
+  Every line printed for output sent inside a scope - and the summary's
+  rows, map points, talkers and packets last sent in one - starts with
+  `[private <labels joined by ,>] `, so a test can check the scoping;
+  `private scopes opened: N` in the summary. Use invented TEST keys only,
+  never a real one.
+- **Limits** (both ends): label 1-64 bytes of UTF-8 without control
+  characters (`kp::wire::secret_label_ok`), value 1-1024 bytes of printable
+  ASCII (`secret_value_ok`), 16 entries per option.
+- **Wire**: `SECRETS` = key `\0` then label `\0` value `\0` per entry (the
+  whole list); `PRIVATE` (49, plugin -> kraken_doa) = the labels joined by
+  `\n`, `""` = the scope ends; sent only when the scope changes.
 
 ## Trunked systems (grants, calls: trunk following)
 

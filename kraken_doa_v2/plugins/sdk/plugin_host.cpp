@@ -22,6 +22,11 @@
 //   --start S        skip S seconds;  --seconds S  decode only S seconds
 //   --verbose        verbose option on
 //   --opt key=value  pass an option to the decoder (repeatable)
+//   --secret key:label=value  an entry of a secret option (Option::secret;
+//                    repeatable; the label is everything up to the first
+//                    '='): Decoder::secrets() gets each option's list once.
+//                    Lines printed for output sent inside a PrivateScope
+//                    start with "[private <labels joined by ,>] "
 //   --audio OUT.wav  write the decoded 8 kHz audio
 //   --channels M     a recording of every antenna of an array, sample by
 //                    sample (default: REC.json "channels"): decoded with
@@ -170,24 +175,71 @@ int print_info() {
     // options twice: as JSON for people, and tab-separated for kraken_doa's
     // flat reader (key, label, default, choices, help per line; a hidden option
     // adds a sixth field "1" - a kraken_doa from before reads five and ignores
-    // it; other options' lines and JSON are as they always were)
+    // it; other options' lines and JSON are as they always were). A SECRET
+    // option is written hidden too (sixth field "1": a kraken_doa from before
+    // draws no control for it, so nobody types a key into a field that would
+    // be echoed and saved) plus a seventh field "1"; a kraken_doa that knows
+    // it draws the secret control instead
     std::string tsv;
     std::cout << ",\"options\":[";
     for (size_t k = 0; k < i.options.size(); k++) {
         const kp::Option& o = i.options[k];
+        const bool hidden = o.hidden || o.secret;
         std::cout << (k ? "," : "") << "{\"key\":\"" << jesc(o.key) << "\",\"label\":\"" << jesc(o.label)
-                  << "\",\"default\":\"" << jesc(o.def) << "\",\"choices\":\"" << jesc(o.choices)
-                  << "\",\"help\":\"" << jesc(o.help) << "\"" << (o.hidden ? ",\"hidden\":true" : "") << "}";
+                  << "\",\"default\":\"" << jesc(o.secret ? "" : o.def) << "\",\"choices\":\"" << jesc(o.secret ? "" : o.choices)
+                  << "\",\"help\":\"" << jesc(o.help) << "\"" << (hidden ? ",\"hidden\":true" : "")
+                  << (o.secret ? ",\"secret\":true" : "") << "}";
         // (by position: two fields may be the same "" literal)
-        const char* fields[5] = {o.key, o.label, o.def, o.choices, o.help};
+        const char* fields[5] = {o.key, o.label, o.secret ? "" : o.def, o.secret ? "" : o.choices, o.help};
         for (int f = 0; f < 5; f++) {
             for (const char* c = fields[f]; *c; c++) tsv += (*c == '\t' || *c == '\n') ? ' ' : *c;
-            tsv += f < 4 ? '\t' : o.hidden ? '\t' : '\n';
+            tsv += f < 4 ? '\t' : hidden ? '\t' : '\n';
         }
-        if (o.hidden) tsv += "1\n";
+        if (o.secret) tsv += "1\t1\n";
+        else if (hidden) tsv += "1\n";
     }
     std::cout << "],\"options_tsv\":\"" << jesc(tsv) << "\"}" << std::endl;
     return 0;
+}
+
+bool is_secret_option(const kp::Info& info, const std::string& key) {
+    for (const auto& o : info.options)
+        if (o.secret && key == o.key) return true;
+    return false;
+}
+
+// A SECRETS payload (key '\0' label '\0' value '\0' ...) -> the key and its
+// entries within the limits (others dropped, at most SECRETS_MAX, a label
+// once); false = not one of the plugin's secret options
+bool parse_secrets(const kp::Info& info, const std::string& p, std::string* key, std::vector<kp::Secret>* out) {
+    out->clear();
+    size_t pos = p.find('\0');
+    *key = p.substr(0, pos);
+    if (!is_secret_option(info, *key)) return false;
+    while (pos != std::string::npos && pos + 1 < p.size()) {
+        const size_t a = pos + 1, b = p.find('\0', a);
+        if (b == std::string::npos) break;
+        const size_t c = p.find('\0', b + 1);
+        kp::Secret s{p.substr(a, b - a), p.substr(b + 1, (c == std::string::npos ? p.size() : c) - b - 1)};
+        pos = c;
+        bool ok = kp::wire::secret_label_ok(s.label) && kp::wire::secret_value_ok(s.value) &&
+                  out->size() < kp::wire::SECRETS_MAX;
+        for (const auto& e : *out) ok = ok && e.label != s.label;
+        if (ok) out->push_back(std::move(s));
+    }
+    return true;
+}
+
+// The labels of a private_scope() as both hosts take them: each cleaned
+// (no '\n' - the wire's separator), an empty one "?" (never a Keep entry: the
+// output stays private rather than becoming public)
+std::vector<std::string> scope_labels(const std::vector<std::string>& in) {
+    std::vector<std::string> out;
+    for (const auto& l : in) {
+        std::string c = kp::wire::clean_text(l, kp::wire::SECRET_LABEL_MAX);
+        out.push_back(c.empty() ? "?" : c);
+    }
+    return out;
 }
 
 // 64-bit FNV-1a: cheap content hash for video_frame change detection (an
@@ -583,6 +635,15 @@ public:
         send(kp::wire::SPATIAL, p.data(), p.size());
     }
     void spatial_remove(const std::string& id) override { send(kp::wire::SPATIAL_REMOVE, id.data(), std::min<size_t>(id.size(), 32)); }
+    // PRIVATE: sent when the scope changes (a PrivateScope per packet costs
+    // nothing while the scope stays the same)
+    void private_scope(const std::vector<std::string>& labels) override {
+        std::string p;
+        for (const auto& l : scope_labels(labels)) p += (p.empty() ? "" : "\n") + l;
+        if (p == scope_) return;
+        scope_ = p;
+        send(kp::wire::PRIVATE, p.data(), p.size());
+    }
     void plot(const kp::Plot& pl) override {
         // a plot without the PLOT_EX fields exactly as before (older kraken_doa builds show it)
         const bool ex = plot_is_ex(pl);
@@ -878,6 +939,7 @@ public:
 private:
     int fd_;
     double rate_;
+    std::string scope_;   // the last PRIVATE sent ("" = none)
     // video_frame change detection (the JPEG encoder feeds the GRAY8 / RGB24
     // buffer directly - no scratch buffer needed)
     uint64_t video_hash_ = 0;
@@ -971,7 +1033,11 @@ int serve(int argc, char** argv) {
 #endif
     WireHost host(out_fd, rate);
     auto dec = kp_plugin_create(host);
-    for (const auto& o : info.options) dec->option(o.key, o.def);
+    // a secret option gets its (empty) list, never option()
+    for (const auto& o : info.options) {
+        if (o.secret) dec->secrets(o.key, {});
+        else dec->option(o.key, o.def);
+    }
     std::vector<char> buf;
     std::vector<std::vector<kp::cf>> mc;   // SAMPLES_MC, per antenna
     std::vector<kp::cf> arr;   // array plugins: the block, antenna-major
@@ -1047,11 +1113,20 @@ int serve(int argc, char** argv) {
                     if (k == "verbose") host.verbose_ = v == "1";
                     if (k == "log_raw") { host.raw_wanted_ = v == "1"; break; }   // host-side only
                     if (k == "video_wanted") { host.set_video_wanted(v == "1"); break; }   // host-side only
+                    if (is_secret_option(info, k)) break;   // a secret comes only through SECRETS
                     // "" = back to the declared default
                     if (v.empty())
                         for (const auto& o : info.options)
                             if (k == o.key) v = o.def;
                     dec->option(k, v);
+                    break;
+                }
+                case kp::wire::SECRETS: {
+                    std::string k;
+                    std::vector<kp::Secret> entries;
+                    if (parse_secrets(info, std::string(buf.begin(), buf.end()), &k, &entries)) dec->secrets(k, entries);
+                    // (the buffer held the values: wiped, not just reused)
+                    std::fill(buf.begin(), buf.end(), '\0');
                     break;
                 }
                 case kp::wire::RESET:
@@ -1093,6 +1168,20 @@ int serve(int argc, char** argv) {
 class TestHost : public kp::Host {
 public:
     TestHost(double rate, bool quiet) : rate_(rate), quiet_(quiet) {}
+    // Host::private_scope: every line printed for output sent inside a scope
+    // (and the summary's map points, table rows, talkers and packets last sent
+    // inside one) starts with "[private <labels joined by ,>] "
+    std::string scope_;   // the labels joined by ',' ("" = none)
+    uint64_t private_sent_ = 0;   // PrivateScope openings
+    void private_scope(const std::vector<std::string>& labels) override {
+        std::string s;
+        for (const auto& l : scope_labels(labels)) s += (s.empty() ? "" : ",") + l;
+        if (!s.empty() && s != scope_) private_sent_++;
+        scope_ = s;
+    }
+    std::string pfx() const { return scope_.empty() ? std::string() : "[private " + scope_ + "] "; }
+    static std::string pfx_of(const std::string& scope) { return scope.empty() ? std::string() : "[private " + scope + "] "; }
+    std::map<std::string, std::string> map_scope_, row_scope_;   // id / key -> the scope it was last sent in
     void fact(const std::string& k, const std::string& v) override {
         for (auto& f : facts_)
             if (f.first == k) {
@@ -1108,7 +1197,7 @@ public:
         if (it != last_.end() && t - it->second < dedup_s) return;
         last_[text] = t;
         events_++;
-        if (!quiet_) printf("[%9.3f s] %s\n", t, text.c_str());
+        if (!quiet_) printf("%s[%9.3f s] %s\n", pfx().c_str(), t, text.c_str());
     }
     void valid() override {
         valid_++;
@@ -1125,7 +1214,7 @@ public:
         // covered time without counting overlaps twice
         valid_span_s_ += end_s - std::max(start_s, std::min(end_s, valid_span_last_));
         valid_span_last_ = std::max(valid_span_last_, end_s);
-        if (verbose_ && !quiet_) printf("[%9.3f s] (valid) %.4f .. %.4f s\n", time(), start_s, end_s);
+        if (verbose_ && !quiet_) printf("%s[%9.3f s] (valid) %.4f .. %.4f s\n", pfx().c_str(), time(), start_s, end_s);
     }
     // counted; with --audio written to its WAV at once (wav8k_header)
     void audio(const float* pcm, size_t n) override {
@@ -1139,7 +1228,7 @@ public:
     uint64_t audio_n_ = 0;
     std::vector<int16_t> audio_buf_;
     void voice_state(const std::string& s) override {
-        if (s != vstate_ && !quiet_ && !s.empty()) printf("[%9.3f s] (voice) %s\n", time(), s.c_str());
+        if (s != vstate_ && !quiet_ && !s.empty()) printf("%s[%9.3f s] (voice) %s\n", pfx().c_str(), time(), s.c_str());
         vstate_ = s;
     }
     void freq_error(float hz) override { ferr_ = hz; nferr_++; }
@@ -1181,7 +1270,7 @@ public:
         k.snr = s.snr_db;
         k.ref = s.ref;
         if (verbose_ && !quiet_)
-            printf("[%9.3f s] (spatial) %s %s delay %.2f us %.1f dB snr %.1f dB%s\n", time(), s.id.c_str(), s.label.c_str(),
+            printf("%s[%9.3f s] (spatial) %s %s delay %.2f us %.1f dB snr %.1f dB%s\n", pfx().c_str(), time(), s.id.c_str(), s.label.c_str(),
                    s.delay_us, s.power_db, s.snr_db, s.ref ? " ref" : "");
     }
     // a removed one leaves the summary (as kraken_doa forgets it)
@@ -1195,7 +1284,7 @@ public:
             n = spatial_.erase(id);
         }
         spatial_removed_ += n;
-        if (n && !quiet_) printf("[%9.3f s] (spatial removed) %s\n", time(), id.empty() ? "all" : id.c_str());
+        if (n && !quiet_) printf("%s[%9.3f s] (spatial removed) %s\n", pfx().c_str(), time(), id.empty() ? "all" : id.c_str());
     }
     // the latest plot per id (kp::Plot::id; "" = the plugin's one plot) and how many came
     std::map<std::string, std::pair<kp::Plot, uint64_t>> plots_;
@@ -1270,7 +1359,7 @@ public:
         if (l == c.list && c.sent > 1) return;
         c.changed++;
         c.list = std::move(l);
-        if (!quiet_) printf("[%9.3f s] (choices) %s: %zu\n", time(), key.c_str(), c.list.size());
+        if (!quiet_) printf("%s[%9.3f s] (choices) %s: %zu\n", pfx().c_str(), time(), key.c_str(), c.list.size());
     }
     void print_choices() const {
         for (const auto& [k, c] : choices_) {
@@ -1282,7 +1371,7 @@ public:
     }
     // a recording can't be retuned: shown, refused
     bool tune(double rf_hz) override {
-        if (!quiet_) printf("[%9.3f s] (tune) %.6f MHz asked - a recording can't be retuned\n", time(), rf_hz / 1e6);
+        if (!quiet_) printf("%s[%9.3f s] (tune) %.6f MHz asked - a recording can't be retuned\n", pfx().c_str(), time(), rf_hz / 1e6);
         return false;
     }
 
@@ -1307,7 +1396,7 @@ public:
             return false;
         }
         last = line;
-        if (!quiet_) printf("[%9.3f s] %s\n", time(), line.c_str());
+        if (!quiet_) printf("%s[%9.3f s] %s\n", pfx().c_str(), time(), line.c_str());
         return true;
     }
     // forget the lines of tag for channel name (slot -1: every slot)
@@ -1529,15 +1618,26 @@ public:
         if (!std::isfinite(m.lat) || !std::isfinite(m.lon) || m.id.empty()) return;
         map_updates_++;
         map_[m.id] = m;
+        map_scope_[m.id] = scope_;
     }
-    void map_remove(const std::string& id) override { map_.erase(id); }
+    void map_remove(const std::string& id) override {
+        map_.erase(id);
+        map_scope_.erase(id);
+    }
     void table_columns(const std::vector<std::string>& cols) override { cols_ = cols; }
-    void table_row(const std::string& key, const std::vector<std::string>& cells) override { rows_[key] = cells; }
+    void table_row(const std::string& key, const std::vector<std::string>& cells) override {
+        rows_[key] = cells;
+        row_scope_[key] = scope_;
+    }
     void table_remove(const std::string& key) override {
         rows_.erase(key);
         details_.erase(key);
+        row_scope_.erase(key);
     }
-    void table_detail(const std::string& key, const std::vector<std::pair<std::string, std::string>>& lines) override { details_[key] = lines; }
+    void table_detail(const std::string& key, const std::vector<std::pair<std::string, std::string>>& lines) override {
+        details_[key] = lines;
+        if (!scope_.empty()) row_scope_[key] = scope_;   // private details make the row private
+    }
     std::map<std::string, std::vector<std::pair<std::string, std::string>>> details_;
     // the rows + their details
     void print_table(size_t max_rows) const {
@@ -1552,28 +1652,30 @@ public:
                 printf("  ...\n");
                 break;
             }
+            const auto sc = row_scope_.find(kv.first);
+            const std::string px = sc == row_scope_.end() ? std::string() : pfx_of(sc->second);
             std::string r = "  ";
             for (const auto& c : kv.second) r += c + " | ";
-            printf("%s\n", r.c_str());
+            printf("%s%s\n", px.c_str(), r.c_str());
             const auto it = details_.find(kv.first);
             if (it == details_.end()) continue;
-            for (const auto& [k, v] : it->second) printf("      %-34s %s\n", (k + ":").c_str(), v.c_str());
+            for (const auto& [k, v] : it->second) printf("%s      %-34s %s\n", px.c_str(), (k + ":").c_str(), v.c_str());
         }
     }
     bool raw_wanted() const override { return raw_; }
     void raw(const std::string& data) override {
         raws_++;
-        if (raw_ && !quiet_) printf("[%9.3f s] (raw) %s\n", time(), data.c_str());
+        if (raw_ && !quiet_) printf("%s[%9.3f s] (raw) %s\n", pfx().c_str(), time(), data.c_str());
     }
     bool raw_ = false;
     uint64_t raws_ = 0;
     void message(const std::string& from, const std::string& text) override {
         messages_++;
-        if (!quiet_) printf("[%9.3f s] (message) %s: %s\n", time(), from.c_str(), text.c_str());
+        if (!quiet_) printf("%s[%9.3f s] (message) %s: %s\n", pfx().c_str(), time(), from.c_str(), text.c_str());
     }
     uint64_t messages_ = 0;
     // talker spans as the live host cuts them: a new id ends the channel's previous one
-    struct Span { std::string id, label; double start, end; bool open; int channel; };
+    struct Span { std::string id, label; double start, end; bool open; int channel; std::string scope; };
     std::vector<Span> spans_;
     Span* open_span(int ch) {
         for (auto it = spans_.rbegin(); it != spans_.rend(); ++it)
@@ -1586,6 +1688,7 @@ public:
         uint64_t n = 0, npos = 0;   // packets, those with a position (Talker::lat / lon / alt_m)
         double first = 0, last = 0, len_us = 0;
         double lat = NAN, lon = NAN, alt = NAN;   // the latest position
+        std::string scope;                         // the scope of the last packet
     };
     std::map<std::string, Pk> packets_;
     uint64_t packets_total_ = 0;
@@ -1616,6 +1719,7 @@ public:
             k.n++;
             k.last = st;
             k.len_us += (en - st) * 1e6;
+            k.scope = scope_;
             if (!t.label.empty()) k.label = t.label;
             const bool pos = std::isfinite(t.lat) && std::isfinite(t.lon) && std::isfinite(t.alt_m);
             if (pos) {
@@ -1628,7 +1732,7 @@ public:
             if (verbose_ && !quiet_) {
                 char where[96] = "";
                 if (pos) snprintf(where, sizeof where, " at %.5f, %.5f, %.0f m", t.lat, t.lon, t.alt_m);
-                printf("[%9.3f s] (packet) %s %.7f .. %.7f s%s%s\n", time(), t.id.c_str(), st, en,
+                printf("%s[%9.3f s] (packet) %s %.7f .. %.7f s%s%s\n", pfx().c_str(), time(), t.id.c_str(), st, en,
                        std::isfinite(t.freq_hz) ? (" at " + std::to_string(static_cast<long long>(std::llround(t.freq_hz))) + " Hz").c_str() : "",
                        where);
             }
@@ -1637,21 +1741,22 @@ public:
         Span* s = open_span(t.channel);
         if (!s || s->id != t.id) {
             if (s) talker_end(st, t.channel);
-            spans_.push_back({t.id, t.label, st, en, true, t.channel});
+            spans_.push_back({t.id, t.label, st, en, true, t.channel, scope_});
             s = &spans_.back();
             if (!quiet_)
-                printf("[%9.3f s] (talker) %s %s: from %.3f s%s\n", time(), t.id.c_str(), t.label.c_str(), st,
+                printf("%s[%9.3f s] (talker) %s %s: from %.3f s%s\n", pfx().c_str(), time(), t.id.c_str(), t.label.c_str(), st,
                        t.channel ? (" (channel " + std::to_string(t.channel) + ")").c_str() : "");
         }
         s->end = std::max(s->end, en);
         if (!t.label.empty()) s->label = t.label;
+        if (!scope_.empty()) s->scope = scope_;
     }
     void talker_end(double at_s, int channel) override {
         Span* s = open_span(channel);
         if (!s) return;
         s->open = false;
         if (std::isfinite(at_s)) s->end = std::max(s->start, at_s);
-        if (!quiet_) printf("[%9.3f s] (talker) %s ended: %.3f .. %.3f s\n", time(), s->id.c_str(), s->start, s->end);
+        if (!quiet_) printf("%s[%9.3f s] (talker) %s ended: %.3f .. %.3f s\n", pfx().c_str(), time(), s->id.c_str(), s->start, s->end);
     }
     std::vector<std::string> cols_;
     std::map<std::string, std::vector<std::string>> rows_;
@@ -2318,6 +2423,7 @@ int test_file(int argc, char** argv) {
     bool quiet = false, verbose = false, have_station = false, raw = false;
     double st_lat = 0, st_lon = 0;
     std::vector<std::pair<std::string, std::string>> opts;
+    std::vector<std::pair<std::string, kp::Secret>> secrets;   // --secret, per option key
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         auto next = [&]() -> std::string {
@@ -2349,12 +2455,63 @@ int test_file(int argc, char** argv) {
             std::string kv = next();
             size_t eq = kv.find('=');
             opts.emplace_back(kv.substr(0, eq), eq == std::string::npos ? "" : kv.substr(eq + 1));
+        } else if (a == "--secret") {
+            // KEY:LABEL=VALUE (the label is everything up to the first '='); the
+            // value is never printed - an error names the label only
+            const std::string kv = next();
+            const size_t colon = kv.find(':'), eq = kv.find('=', colon == std::string::npos ? 0 : colon);
+            if (colon == std::string::npos || eq == std::string::npos) {
+                fprintf(stderr, "--secret needs KEY:LABEL=VALUE\n");
+                return 2;
+            }
+            secrets.push_back({kv.substr(0, colon), {kv.substr(colon + 1, eq - colon - 1), kv.substr(eq + 1)}});
         } else {
             fprintf(stderr, "unknown option %s\n", a.c_str());
             return 2;
         }
     }
     kp::Info info = kp_plugin_info();
+    // --opt never sets a secret option; --secret only a secret option, each
+    // entry within the limits, a label once
+    for (const auto& o : opts)
+        if (is_secret_option(info, o.first)) {
+            fprintf(stderr, "error: %s is a secret option: pass it with --secret %s:LABEL=VALUE\n", o.first.c_str(), o.first.c_str());
+            return 2;
+        }
+    std::map<std::string, std::vector<kp::Secret>> secret_lists;
+    for (const auto& [k, e] : secrets) {
+        if (!is_secret_option(info, k)) {
+            fprintf(stderr, "error: --secret: %s is not a secret option of this plugin\n", k.c_str());
+            return 2;
+        }
+        auto& l = secret_lists[k];
+        bool dup = false;
+        for (const auto& x : l) dup = dup || x.label == e.label;
+        if (!kp::wire::secret_label_ok(e.label) || dup) {
+            fprintf(stderr, "error: --secret %s: the label must be 1-%zu bytes of text without control characters, each once\n",
+                    k.c_str(), kp::wire::SECRET_LABEL_MAX);
+            return 2;
+        }
+        if (!kp::wire::secret_value_ok(e.value)) {
+            fprintf(stderr, "error: --secret %s:%s: the value must be 1-%zu printable ASCII characters\n", k.c_str(),
+                    e.label.c_str(), kp::wire::SECRET_VALUE_MAX);
+            return 2;
+        }
+        if (l.size() >= kp::wire::SECRETS_MAX) {
+            fprintf(stderr, "error: --secret %s: at most %zu entries\n", k.c_str(), kp::wire::SECRETS_MAX);
+            return 2;
+        }
+        l.push_back(e);
+    }
+    // the options' defaults, every secret option's list (as live: once, possibly empty), --verbose, --opt
+    auto init_decoder = [&](kp::Decoder& dec) {
+        for (const auto& o : info.options) {
+            if (o.secret) dec.secrets(o.key, secret_lists[o.key]);
+            else dec.option(o.key, o.def);
+        }
+        if (verbose) dec.option("verbose", "1");
+        for (auto& o : opts) dec.option(o.first, o.second);
+    };
     if (info.array) {   // a multichannel recording through process_array()
         double ch = channels;
         if (ch <= 0 && !read_sidecar(path, "channels", &ch)) ch = 1;
@@ -2367,9 +2524,7 @@ int test_file(int argc, char** argv) {
         if (!std::isfinite(rf) && !read_sidecar_centre(path, &rf)) rf = NAN;
         if (std::isfinite(rf) && rf > 0) host.rf_hz_ = rf + offset;
         auto dec = kp_plugin_create(host);
-        for (const auto& o : info.options) dec->option(o.key, o.def);
-        if (verbose) dec->option("verbose", "1");
-        for (auto& o : opts) dec->option(o.first, o.second);
+        init_decoder(*dec);
         return test_array(path, fmt, rate, static_cast<int>(ch), offset, start, seconds, all, uca_r, host, *dec, info, quiet);
     }
     // The recording is read as a stream, block by block (memory independent
@@ -2462,9 +2617,7 @@ int test_file(int argc, char** argv) {
     if (std::isfinite(rf) && rf > 0) host.rf_hz_ = rf + offset;
     host.keep_pk_ = uca_r > 0 && channels > 1;
     auto dec = kp_plugin_create(host);
-    for (const auto& o : info.options) dec->option(o.key, o.def);
-    if (verbose) dec->option("verbose", "1");
-    for (auto& o : opts) dec->option(o.first, o.second);
+    init_decoder(*dec);
 
     if (!quiet && mc_all)
         printf("%s %s: %d antennas of %s at %.0f Hz (process_multi)\n", info.name, info.version, channels, path.c_str(), rate);
@@ -2527,6 +2680,7 @@ int test_file(int argc, char** argv) {
         printf("\nvalid frames with their samples: %llu, covering %.2f s", static_cast<unsigned long long>(host.valid_spans_),
                host.valid_span_s_);
     printf("\nevents: %llu\n", static_cast<unsigned long long>(host.events_));
+    if (host.private_sent_) printf("private scopes opened: %llu\n", static_cast<unsigned long long>(host.private_sent_));
     if (host.nferr_) printf("last frequency error: %.0f Hz\n", host.ferr_);
     if (!host.facts_.empty()) {
         printf("facts:\n");
@@ -2536,7 +2690,7 @@ int test_file(int argc, char** argv) {
     if (!host.spans_.empty()) {
         printf("talkers: %zu transmissions\n", host.spans_.size());
         for (const auto& s : host.spans_)
-            printf("  %-10s %-32s %8.3f .. %8.3f s%s%s\n", s.id.c_str(), s.label.c_str(), s.start, s.end,
+            printf("%s  %-10s %-32s %8.3f .. %8.3f s%s%s\n", TestHost::pfx_of(s.scope).c_str(), s.id.c_str(), s.label.c_str(), s.start, s.end,
                    s.channel ? (" ch " + std::to_string(s.channel)).c_str() : "", s.open ? " (open)" : "");
     }
     if (!host.packets_.empty()) {
@@ -2550,7 +2704,7 @@ int test_file(int argc, char** argv) {
             if (k.npos)
                 snprintf(pos, sizeof pos, "  %llu with position, last %.5f, %.5f, %.0f m",
                          static_cast<unsigned long long>(k.npos), k.lat, k.lon, k.alt);
-            printf("  %-10s %-24s %6llu packets  %8.3f .. %8.3f s  mean %.0f us%s\n", v[i].first.c_str(),
+            printf("%s  %-10s %-24s %6llu packets  %8.3f .. %8.3f s  mean %.0f us%s\n", TestHost::pfx_of(k.scope).c_str(), v[i].first.c_str(),
                    k.label.c_str(), static_cast<unsigned long long>(k.n), k.first, k.last,
                    k.len_us / static_cast<double>(k.n), pos);
         }
@@ -2563,7 +2717,7 @@ int test_file(int argc, char** argv) {
         printf("map: %llu updates, %zu points\n", static_cast<unsigned long long>(host.map_updates_), host.map_.size());
         for (const auto& kv : host.map_) {
             const kp::MapPoint& m = kv.second;
-            printf("  %-10s %-10s %10.5f %11.5f", m.id.c_str(), m.label.c_str(), m.lat, m.lon);
+            printf("%s  %-10s %-10s %10.5f %11.5f", TestHost::pfx_of(host.map_scope_[kv.first]).c_str(), m.id.c_str(), m.label.c_str(), m.lat, m.lon);
             if (std::isfinite(m.altitude_m)) printf("  %6.0f m", m.altitude_m);
             if (std::isfinite(m.speed_kmh)) printf("  %5.0f km/h", m.speed_kmh);
             if (std::isfinite(m.heading)) printf("  %5.1f deg", m.heading);
@@ -2621,7 +2775,8 @@ int main(int argc, char** argv) {
             "%s (%s) - KrakenSDR decoder plugin\n"
             "usage: %s --info | --serve | --file REC [--rate HZ] [--format cf32|cu8|cs16|wav]\n"
             "          [--offset HZ] [--start S] [--seconds S] [--verbose]\n"
-            "          [--opt key=value] [--audio out.wav] [--plots out.jsonl] [--station LAT,LON] [--rf HZ] [--raw] [--quiet]\n"
+            "          [--opt key=value] [--secret key:label=value] [--audio out.wav] [--plots out.jsonl] [--station LAT,LON]\n"
+            "          [--rf HZ] [--raw] [--quiet]\n"
             "          [--channels M (every antenna, interleaved) [--channel K (only that one)] [--uca RADIUS_M]]\n"
             "          array plugins: [--channels M] [--all] [--uca RADIUS_M]\n",
             info.name, info.description, argv[0]);
