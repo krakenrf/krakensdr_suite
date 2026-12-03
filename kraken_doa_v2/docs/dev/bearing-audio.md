@@ -47,10 +47,18 @@ orchestrating session). The implementers add their own sections after it
 - T2 (order): the chunks of one track never overlap in time and are returned
   in increasing `t_ms`. A wall clock that steps (NTP, the user) starts a new
   run; where old and new audio would overlap, the newer recording wins.
-- T3 (accuracy): at a run's start `t_ms` is within 100 ms of the arrival of
-  that sample's IQ packet on an unloaded machine; inside a run the stamp
-  follows the sample count (no jitter), and a run whose sample clock has
-  drifted more than 250 ms from the wall clock ends and a new one starts.
+- T3 (accuracy): the stamps follow the IQ stream's sample count, anchored
+  to the wall clock by the packets' arrival times. A packet can arrive late
+  (a stalled link, a loaded machine) but never early, so the anchor is taken
+  from the EARLIEST arrivals: a stretch that arrives late and is caught up
+  again neither shifts the stamps nor ends a run nor loses audio, and a run
+  that starts during such a stretch is stamped as if the stream were on
+  time. On an unloaded machine `t_ms` is within 100 ms of the arrival of
+  that sample's IQ packet. A run ends early only when samples are lost (the
+  packet sequence jumps, a reconnect), the wall clock steps, or the anchor
+  itself has moved more than 250 ms for good (the sample clock's drift) -
+  and then a new run starts with the next sample: nothing of an open squelch
+  is dropped at a restart.
 - T4 (bearings): the audio of a transmission and its bearing rows describe
   the same moments within 0.5 s (the `secs` rows are keyed at the MUSIC
   stamp minus 300 ms, the replay's rows at about the publish time; both are
@@ -154,7 +162,8 @@ chunk  : i64 t_ms   u16 flags (bit 0: first chunk of a run)   u16 n_packets
 - `&fmt=ogg`: the same audio as one Ogg Opus file (`audio/ogg`, attachment
   `bearing_audio_<MHz>_<UTC start>.opus`), pauses dropped, at most 6 h of
   audio (413 beyond); tags give the frequency and the UTC time of the first
-  sample. For keeping a stretch as a file.
+  sample. For keeping a stretch as a file. No audio in the range (an unknown
+  track too): 404, never a file with headers only.
 
 ## 5. The page
 
