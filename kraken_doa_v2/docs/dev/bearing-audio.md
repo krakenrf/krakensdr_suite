@@ -56,11 +56,14 @@ orchestrating session). The implementers add their own sections after it
   time. On an unloaded machine `t_ms` is within 100 ms of the arrival of
   that sample's IQ packet. A run ends early only when samples are lost (the
   packet sequence jumps, a reconnect), the wall clock steps, or the anchor
-  itself has moved more than 250 ms for good (the sample clock's drift) -
-  and then a new run starts with the next sample: nothing of an open squelch
-  is dropped at a restart - except what a FAST sample clock has put ahead of
-  the wall clock by then (the overlap, at most 250 ms a restart: time cannot
-  hold more audio than it has; at a crystal's few ppm that is hours apart).
+  itself has moved more than 20 ms for good (the sample clock's drift, a
+  correction by T3b) - and then a new run starts with the next sample:
+  nothing of an open squelch is dropped at a restart - except what a FAST
+  sample clock has put ahead of the wall clock by then (the overlap, at most
+  the correction: time cannot hold more audio than it has; at a crystal's
+  few ppm that is hours apart). A stream without faults does not restart
+  runs: on a loaded machine an always-open squelch is one run for at least
+  ten minutes.
 - T3b (no offset lasts): an arrival EARLIER than the anchor predicts is
   proof that the anchor was late, whatever was judged before (a start-up
   that was caught up slowly, a lateness taken for a loss that then drained
@@ -81,6 +84,16 @@ orchestrating session). The implementers add their own sections after it
   sent, except samples within 1 s after a loss, which are within 500 ms; the
   gap in the store is as long as the loss within 50 ms; losses do not add
   up (ten losses of 30 ms leave the stamps as right as none).
+- Limits of T3a / T3b, accepted (rare, bounded, measured in section 7; the
+  root cure is a sample counter in heimdall's header): (1) when a
+  connection's very first burst already overflowed the sender's buffer, the
+  audio that arrived before that loss - at most the buffered span - can be
+  stamped late by the loss; (2) a backlog that stands still at the nominal
+  rate is taken for a loss until it drains, and the audio stored meanwhile
+  is late by that backlog.
+- A run shorter than 200 ms is not stored (only stream faults make such
+  islands - the shortest transmission is longer with its pre-roll and hang)
+  and is counted in `dropped`.
 - T4 (bearings): the audio of a transmission and its bearing rows describe
   the same moments within 0.5 s (the `secs` rows are keyed at the MUSIC
   stamp minus 300 ms, the replay's rows at about the publish time; both are
