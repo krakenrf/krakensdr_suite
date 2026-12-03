@@ -4748,13 +4748,6 @@ void delete_store_part(int vfo, int64_t track, std::vector<int64_t>* trsp) {
             if (it == S.vfo_track.end()) return;
             trs.push_back(it->second);
         }
-        // (the earlier frequencies: none of their rows in the store any more - a scan running keeps them out)
-        for (int64_t tr : trs) {
-            S.st_has.erase(tr);
-            S.st_add.erase(tr);
-            if (S.st_scanning) S.st_del.insert(tr);
-        }
-        mark_changed();
     }
     for (auto it = w->secs.begin(); it != w->secs.end();)
         it = std::find(trs.begin(), trs.end(), it->first.first) != trs.end() ? w->secs.erase(it) : std::next(it);
@@ -4767,6 +4760,18 @@ void delete_store_part(int vfo, int64_t track, std::vector<int64_t>* trsp) {
         w->db.exec(("DELETE FROM secs WHERE track=" + id + "; DELETE FROM mins WHERE track=" + id + "; DELETE FROM recs WHERE track=" + id).c_str());
     }
     w->db.exec("COMMIT");
+    {
+        // (the earlier frequencies: none of their rows in the store any more - a scan running keeps them out. After
+        // the flush above, which notes the tracks of the rows it writes - closed rows of these tracks among them)
+        std::lock_guard<std::mutex> lk(SH().mu);
+        Shared& S = SH();
+        for (int64_t tr : trs) {
+            S.st_has.erase(tr);
+            S.st_add.erase(tr);
+            if (S.st_scanning) S.st_del.insert(tr);
+        }
+        mark_changed();
+    }
     w->stats();
 }
 // the archives' part (on the archive thread): those tracks' rows out of this store's archive files; a file left
