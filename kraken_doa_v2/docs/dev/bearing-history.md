@@ -1992,9 +1992,11 @@ lists it, `<MHz> MHz (earlier)`) and Delete (the Recording popover: "Delete
 the pick's frequency with its unit (at most 170 px; the phone layout keeps
 one line).
 
-The pick is `bhUi.tk = {id, mhz, t1}` (remembered with the window's other
-choices): the track, its frequency and the end of its view - its own; the
-VFO choice's view (`bhUi.live` / `t1`) is kept for when that comes back.
+The pick is `bhUi.tk = {id, mhz, t1, last}` (remembered with the window's
+other choices): the track, its frequency, the end of its view - its own -
+and its last recorded second while no VFO was on it (its End); the VFO
+choice's view (`bhUi.live` / `t1`) is kept for when that comes back and is
+read only through `bhLive()` / `bhRange()` (the caption's "– now" too).
 `bhVfo()` then returns the string `'T<track>'`, which the wire forms take as
 they are. A record from before the frequency was kept (`trk` alone) is
 dropped: the VFO choice, live.
@@ -2055,8 +2057,9 @@ last_s` (as recorded; a rotation does not move them). Until the first scan
 after a start has finished, `ready` is false and the list empty; a failed
 scan keeps the previous set (one stderr line, at most every 10 min) and is
 retried. Without the archive thread's read connection (it failed to open)
-the scan still runs and fails at once - said once ("no read connection to
-the store"), the list stays not ready and pages show the VFO choice (below).
+the scan still runs and fails at once - said at most once every 10 min
+("no read connection to the store"), the list stays not ready and pages show
+the VFO choice (below).
 A stop while a scan waits for the worker is not a fault: nothing is said.
 
 **Invariants** (tested, below):
@@ -2074,19 +2077,29 @@ A stop while a scan waits for the worker is not a fault: nothing is said.
   past now, never live; a pick that is gone from a READY list (deleted,
   rotated out) or a receiver without `tracks_ver` falls back to the VFO
   choice (`bhUi.tk` null, no error);
-- which VFO is on a track (one function, `bhTkOwner`, for the group and the
-  takeover): a VFO the page has (`bhVfoIds()`) whose status entry holds the
-  track at the track's frequency (within 50 Hz), else the list's `vfo` if
-  the page has it. A listed track is in the group iff no such VFO is on it:
-  a removed VFO stays in the status' `vfos[]` with its last track, and that
-  frequency is an earlier one (it was hidden before 2026-12-04's fix round);
+- a VFO of this page is on a track only on evidence of NOW (one function,
+  `bhTkOwner`, for the group and the takeover): the receiver names it for
+  the track (its status entry, at the track's frequency within 50 Hz, or
+  the list entry's `vfo`) AND the page's own VFO of that number is tuned
+  (`decimatorInfo`: the centre + its offset - the true RF the receiver's
+  `watch()` takes, also with the Wideband variant) within RETUNE_HZ (10 kHz)
+  of the track's frequency; a VFO whose frequency the page does not know
+  owns nothing. The status' `vfos[]` is a VFO number's current OR LAST
+  track - the receiver keeps a removed VFO's entry for ever and a new VFO
+  gets the smallest free number - so a number alone is no evidence: a
+  removed VFO's frequency is an earlier one; a VFO added with its number
+  elsewhere takes nothing; a VFO with DoA off on its frequency still owns
+  its track; calibration or a mode change (every `live` false, the list's
+  owners -1 a while) moves nothing. A listed track is in the group iff no
+  VFO of this page is on it;
 - the takeover: when a VFO gets onto the picked track (it claimed it: tuned
-  within 5 kHz) it becomes the selection and the same history continues; if
-  the pick's view was at its End (`t1 >= last + 0.5`, `last` the pick's last
-  second before the VFO came) the view follows the present (live, Now lit);
-  if the user had moved back in time, the view stays where it was (Now
-  unlit; Now / End then goes live). A VFO retuned away from its track
-  behaves as before (its new track);
+  within 5 kHz) it becomes the selection at once and the same history
+  continues; if the pick's view was at its End (`tk.t1 >= tk.last + 0.5`;
+  `tk.last` is remembered with the pick, so this holds after a reload too -
+  the status may name the owner before any list) the view follows the
+  present (live, Now lit); if the user had moved back in time, the view
+  stays where it was (Now unlit; Now / End then goes live). A VFO retuned
+  away from its track behaves as before (its new track);
 - the pick's identity is its track AND its frequency: a listed track with
   that id more than 1 Hz off (another store's track) falls back exactly as a
   missing one;
@@ -2104,12 +2117,19 @@ A stop while a scan waits for the worker is not a fault: nothing is said.
   known it is asked (`bhTkKick`) - also after a reconnect, where the
   question out on the old socket is forgotten. A pick pending more than
   15 s (`BH_TK_WAIT`) after a status with the capability is shown as the
-  VFO choice (still remembered); a ready list resolves it then;
+  VFO choice (still remembered); a ready list resolves it then. A receiver
+  whose list never gets ready (no read connection) therefore shows the
+  VFO choice 15 s after every reconnect or page load. `bhTkKick` acts only
+  when a question waited: a page that never picked does per status what it
+  did before the feature (2 side-panel renders, 2 draws with the window
+  open, as main's);
 - the side panel's cost per status, moment or wheel step does not depend on
   the list's length: the group's HTML is built only when its inputs change
   (the list's version and readiness, the page's VFOs and which tracks they
-  hold, the calendar day, the clock offset, the pick) and the select is
-  rewritten only when that build or the VFO entries change;
+  hold, the calendar day, the clock offset, the pick) and the select's DOM
+  is touched only when what it shows changed (the same list answered again:
+  the same option nodes - an open list stays open). Titles set by the
+  feature are compared with `tipText()` (the page's tooltip adopts them);
 - the moment's lobe drawn in the live plot's place, its peak line and the
   graph's bin of the same row are at the same bearing in every frame, with
   and without a heading: a stored moment's lobe is already turned to the
@@ -6140,5 +6160,23 @@ next to the outputs, `out/cfc4df8/harness`, `harness_long2`).
     store line with Delete, Now, the captions, the moment box and the live plot's texts equal main's page,
     element by element (24 of 24); the 53c2406c page differed in 9;
   - the receiver (the harness): a stop while a scan waits says nothing, no read connection is said once and not
-    again; a mutant saying the stop as a fault is caught. The wire: `BRG_HIST_DELETE:T` + 20 digits refused as
+    again within 10 min; a mutant saying the stop as a fault is caught. The wire: `BRG_HIST_DELETE:T` + 20 digits refused as
     the form (before: "Ignoring malformed", stoll's out-of-range).
+- Fix round 2 (the second review, same day):
+  - the caption of a picked frequency ended "– now" (it read the VFO view's `bhUi.live`): fixed, checked on the page
+    test and in t_fix1; no reader of `bhUi.live` / `t1` is left outside the VFO view's setters and `bhLive()` /
+    `bhRange()`;
+  - a VFO added with a removed VFO's number took the pick away (the receiver's stale status entry): ownership now
+    needs the page's own VFO within 10 kHz. The reviewer's sequence, a genuine takeover at 2 kHz, a VFO with DoA
+    off, a remove + add of the same number at another frequency within one status, calibration (every `live`
+    false): all as the invariant says; randomized, 40 runs x 30 steps of add / remove / retune / status / list
+    against a plain receiver model, 2,459 checks (431 exact group comparisons) - 0 wrong; 916f1d01's
+    `bhTkOwner` put back fails it;
+  - the takeover after a reload: the pick's End remembered with it (`tk.last`); at End -> live, moved back ->
+    stays, both after a reload (916f1d01 stayed 86,699 s back);
+  - per status with the window open and no pick: 2 renders + 2 draws, as main's (916f1d01: 3 + 3); the same list
+    answered again leaves the select's option nodes alone; the live plot caption's help is not written back over
+    the page's tooltip;
+  - the page tests' fake socket could be replaced by the page's own reconnect (a timer of the first, failed
+    `file://` socket, `setTimeout(connect, 2000)`, holds the real `connect`): 9 of 37 under load. The tests now
+    replace `WebSocket` before the page's scripts run, so every socket the page makes is the test's.
