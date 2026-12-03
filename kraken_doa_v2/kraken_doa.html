@@ -44474,6 +44474,7 @@ const BA_MARGIN = 0.025;     // s: a source is never started closer to the conte
 const BA_SCHED = 1.5, BA_SCHED_HID = 5;   // s of sound scheduled ahead (a hidden tab: its timers may run once a second)
 const BA_DEC = 4000, BA_DEC_HID = 8000;   // ms of audio decoded ahead of the playhead
 const BA_FETCH_TO = 6000;    // ms: a fetch's timeout (P4: the playhead never waits longer than BA_HOLD anyway)
+const BA_BUSY = 1000;        // ms: a fetch the receiver answered 503 (busy, shutting down) is asked again after this
 const BA_EDGE = 6000;        // ms: a receiver without `final` (P6): its store is taken as complete up to now less this
 const BA_PAD0 = 1000, BA_PAD1 = 1500;   // ms: a run that starts this far before a stretch's first row / ends this far after its last is heard whole (pre-roll, hang, T4)
 const BA_CK_STALL = 1500;    // ms of performance time: a speaker clock that has not moved this long ends the session (P4)
@@ -44764,7 +44765,13 @@ async function baFetch(St, t0, t1, cont) {
     const r = await fetch(`bearing_audio?track=${St.track}&t0=${Math.floor(t0)}&t1=${Math.ceil(t1)}`,
                           {cache: 'no-store', headers: bhExportHeaders(), signal: ctl.signal});
     if (!mine()) return;
-    if (!r.ok) throw new Error(bhExportWhy(r.status, await r.text().catch(() => '')));
+    if (!r.ok) {
+      const tx = await r.text().catch(() => '');
+      // (503: the receiver's audio reader is busy - too many requests waiting - or it is shutting down: asked
+      // again after BA_BUSY, not backed off further; a shut-down receiver comes back with the socket)
+      if (r.status === 503) me.busy = true;
+      throw new Error(r.status === 503 ? (/shutting/i.test(tx) ? 'the receiver is shutting down' : 'the receiver is busy') : bhExportWhy(r.status, tx));
+    }
     const buf = await r.arrayBuffer();
     if (!mine()) return;
     const A = baParse(buf);
@@ -44775,7 +44782,7 @@ async function baFetch(St, t0, t1, cont) {
     if (mine() && !me.dropped) {
       St.fails++;
       St.err = me.timedOut ? 'the receiver did not send the audio in time' : (e && e.message) || String(e);
-      St.retryAt = performance.now() + Math.min(8000, 500 * Math.pow(2, St.fails));
+      St.retryAt = performance.now() + (me.busy ? BA_BUSY : Math.min(8000, 500 * Math.pow(2, St.fails)));
     }
   } finally {
     clearTimeout(to);
