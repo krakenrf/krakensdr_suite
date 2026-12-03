@@ -38,6 +38,7 @@
 #include <cmath>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <filesystem>
@@ -65,6 +66,7 @@ std::function<std::string()> store;
 std::function<int64_t(int, int64_t, int64_t, bool)> resolve;   // (vfo, t, now, wait)
 std::function<double()> wall_off;   // the wall clock - the steady clock (ms)
 double voice_rf = 0;                // > 0: feed_voice takes any VFO as a Digital one on this rf
+bool window = false;                // settings_replay_begins() forces a writer pass (KRAKEN_BAUD_TEST_WINDOW)
 }  // namespace test
 #endif
 
@@ -87,6 +89,7 @@ constexpr double TRIM_TO = 0.95;             // the limit trims down to this sha
 constexpr int64_t STALL_MS = 400;            // a VFO without blocks: its run ends when the stream is this far past its hang
 constexpr int64_t STALL_IDLE_MS = 3000;      // no packet this long (steady): every run ends
 constexpr int64_t SHUTDOWN_WAIT_MS = 3000;   // the last chunks wait for the bearing store's last rows this long at most
+constexpr int64_t SEG_IDLE_MS = 150000;      // a run's stretch waiting for its 11th packet with nothing new this long: ended (a backstop: > HOLD_MAX_MS)
 constexpr int64_t READ_Q_MAX = 8;            // route requests waiting for the reader
 constexpr int OPUS_COMPLEXITY = 3;           // (section 7: CPU) voice at 16 kbit/s
 
@@ -176,6 +179,7 @@ constexpr double UNSURE_MS = 100;         // a placed loss this large: the packe
 constexpr int UNSURE_PK = 3;              // ... (this many each side) are not stored
 constexpr int MIN_RUN_PK = 10;            // a run shorter than this (200 ms) is not stored: only stream faults make one
 constexpr double FINAL_MARGIN_MS = 50;    // `final` is this much before the earliest audio still to come (jitter)
+constexpr int64_t STRADDLE_MS = FRAME_MS; // ... and a chunk waiting for its commit this much (the packet its insert may cut)
 constexpr double EARLY_MS = 500;          // ... and a position not final yet this much before its anchor now (a backlog that drains)
 constexpr double EARLY_START_MS = 2500;   // ... this much while an epoch starts (its first 6 s and the catch-up they run into)
 constexpr double VOICE_BACK_MS = 2000;    // a decoder's voice block is never placed earlier than this before it came
@@ -512,9 +516,29 @@ size_t in_total = 0;
 std::atomic<bool> g_restored{false};   // the settings replay is done (main.cpp)
 std::atomic<double> g_delay_max{0};    // the largest decimator delay a block came with (ms)
 
+// The playback sandbox (section 7): from the moment a debug playback is seen
+// until the user's settings are restored after it, nothing is recorded and the
+// store is not created, set aside, written, trimmed or deleted.
+// playback::stop() clears the active flag BEFORE the settings replay, so the
+// sandbox's BRG_AUD / BRG_AUD_MB are still in force in between: a playback seen
+// at restore generation g holds the sandbox until a settings replay outside a
+// playback has counted past g (whoever looks first - the tap, the writer, a
+// command - raises the mark; a look that races the replay can only see it late)
+std::atomic<uint64_t> g_restore_gen{0};      // settings replays done outside a playback
+std::atomic<uint64_t> g_sandbox_until{0};    // sandboxed while g_restore_gen is below this
+bool sandboxed() {
+    const uint64_t g = g_restore_gen.load();
+    if (playback::active()) {
+        for (uint64_t u = g_sandbox_until.load(); u < g + 1 && !g_sandbox_until.compare_exchange_weak(u, g + 1);) {
+        }
+        return true;
+    }
+    return g < g_sandbox_until.load();
+}
+
 bool gates_global() {
     return g_running.load(std::memory_order_relaxed) && g_on.load(std::memory_order_relaxed) && g_restored.load(std::memory_order_relaxed) &&
-           bhist::enabled() && !multi_tuner_mode() && doa_enabled.load(std::memory_order_relaxed) && !playback::active() &&
+           bhist::enabled() && !multi_tuner_mode() && doa_enabled.load(std::memory_order_relaxed) && !sandboxed() &&
            !doa_is_calibrating();
 }
 
@@ -629,6 +653,7 @@ void release(bool all) {
             const std::vector<size_t> at = packet_offsets(c.data, c.n);
             const int n = static_cast<int>(at.size()) - 1;
             int from = 0;
+            const size_t out0 = out.size();
             while (from < n) {
                 // (a packet whose samples are near a large loss: left out - what follows is a new run)
                 const double pin = c.pos + from * FRAME_MS + c.lk;
@@ -677,6 +702,8 @@ void release(bool all) {
                 }
                 from = to;
             }
+            // (the run's last stored packets: the writer's stretch of it ends there)
+            if (c.last && out.size() > out0) out.back().last = true;
             if (c.last) {
                 auto it = g_runmap.find(c.run);
                 if (it != g_runmap.end()) {
@@ -1056,6 +1083,7 @@ constexpr int64_t DSP_WAKE_MS = 20;   // the dsp thread takes its input in batch
 // it). Handed to the writer with the chunks released before it (st_mu): every
 // chunk released after it starts at or after it
 double g_dsp_floor = -1e300;          // st_mu
+std::atomic<int64_t> g_final{0};        // `final`: the store is complete up to this wall ms (0: nothing yet)
 void publish_floor() {
     struct P {
         uint64_t e;
@@ -1362,6 +1390,9 @@ struct Store {
             sqlite3_reset(seg_prev);
         }
         if (total >= MIN_RUN_PK) return true;
+        // (a head that reaches below the published `final` stays, short as it is: audio below
+        // `final` never changes - only the user's deletions and the limit take it)
+        if (t < g_final.load()) return true;
         for (const int64_t x : ids) {
             sqlite3_reset(del_id);
             sqlite3_bind_int64(del_id, 1, x);
@@ -1451,9 +1482,11 @@ struct Store {
             have_pred = true;
             p_end = sqlite3_column_int64(pred, 0);
             p_run = static_cast<uint64_t>(sqlite3_column_int64(pred, 1));
-        } else if (rc != SQLITE_DONE) {
-            return false;
         }
+        // (reset at once: a statement left on its row keeps a read transaction open past the
+        // COMMIT - the WAL could then never start again from its beginning and grew without bound)
+        sqlite3_reset(pred);
+        if (rc != SQLITE_ROW && rc != SQLITE_DONE) return false;
         if (have_pred && p_end == a && p_run == c.run) {
             c.flags &= static_cast<uint16_t>(~FLAG_RUN_START);
         } else {
@@ -1501,16 +1534,14 @@ struct Store {
                 sqlite3_bind_int64(upd, 5, id);
                 if (sqlite3_step(upd) != SQLITE_DONE) return false;
             }
-        } else if (rc != SQLITE_DONE) {
-            return false;
         }
         sqlite3_reset(succ);
-        return true;
+        return rc == SQLITE_ROW || rc == SQLITE_DONE;
     }
 };
 
 std::atomic<uint64_t> g_store_gen{0};   // the file the reader may open (0: none yet)
-std::atomic<int64_t> g_final{0};        // `final`: the store is complete up to this wall ms (0: nothing yet)
+std::atomic<uint64_t> g_forced_done{0};  // writer passes forced by settings_replay_begins() (a test hook)
 
 struct Writer {
     Store st;
@@ -1556,7 +1587,7 @@ struct Writer {
     // held chunks), or a file of it is there already (nothing is created for a
     // receiver that never records audio)
     void ensure_open(bool have) {
-        if (st.db) return;
+        if (st.db || sb) return;   // (the sandbox: nothing created or set aside)
         const int64_t ts = steady_ms();
         if (tried && ts - last_open_try < 10000) return;
         std::error_code ec;
@@ -1600,8 +1631,72 @@ struct Writer {
     };
     std::map<int, std::deque<Pend>> pending;   // per VFO, waiting for the bearing store to have watched its moment
     std::vector<std::pair<int64_t, Chunk>> batch;
+    // The short-run rule at the writer (rx4): what is stored of a run is cut again here - by the
+    // track (a packet goes under the track of its moment, a moment without a row is not kept) and by
+    // the deletions' cuts - so a stretch of a run under one track can be shorter than the run. Per
+    // VFO the stretch being made waits here until it has more than MIN_RUN_PK packets (then it and
+    // the rest of it go to the batch); one that ends shorter (its run ended, another run or track
+    // follows, a packet of it is not kept, nothing came for SEG_IDLE_MS) is not stored (counted)
+    struct Seg {
+        uint64_t run = 0;
+        int64_t track = 0, end = 0, n = 0, since = 0;
+        bool passed = false;
+        std::vector<std::pair<int64_t, Chunk>> wait;
+    };
+    std::map<int, Seg> segs;
+    void seg_close(int vfo) {
+        auto it = segs.find(vfo);
+        if (it == segs.end()) return;
+        if (!it->second.passed && !it->second.wait.empty()) g_dropped_chunks.fetch_add(it->second.wait.size(), std::memory_order_relaxed);
+        segs.erase(it);
+    }
+    void seg_put(int vfo, int64_t k, Chunk&& p) {
+        auto it = segs.find(vfo);
+        if (it != segs.end() && !(it->second.run == p.run && it->second.track == k && it->second.end == p.t)) {
+            seg_close(vfo);
+            it = segs.end();
+        }
+        if (it == segs.end()) {
+            it = segs.emplace(vfo, Seg{}).first;
+            it->second.run = p.run;
+            it->second.track = k;
+        }
+        Seg& sg = it->second;
+        sg.end = p.end();
+        sg.n += p.n;
+        sg.since = steady_ms();
+        const bool last = p.last;
+        if (sg.passed) {
+            batch.emplace_back(k, std::move(p));
+        } else {
+            sg.wait.emplace_back(k, std::move(p));
+            if (sg.n > MIN_RUN_PK) {   // (one more: the insert may leave a run start's first packet out)
+                for (auto& w : sg.wait) batch.push_back(std::move(w));
+                sg.wait.clear();
+                sg.passed = true;
+            }
+        }
+        if (last) seg_close(vfo);
+    }
+    void segs_idle(bool all) {
+        const int64_t ts = steady_ms();
+        for (auto it = segs.begin(); it != segs.end();) {
+            const int v = it->first;
+            ++it;
+            const Seg& sg = segs[v];
+            if (all || ts - sg.since > (sg.passed ? 2 * SEG_IDLE_MS : SEG_IDLE_MS)) seg_close(v);
+        }
+    }
     int64_t fin_off = 0;         // the wall - steady offset at the last `final` (a step back lets it go back)
-    int64_t sandbox_since = 0;   // wall ms a playback began (0: none)
+    bool sb = false;             // sandboxed() at this pass: the file is not touched
+    bool forced = false;         // this pass was asked for by settings_replay_begins() (a test hook)
+    int64_t sandbox_since = 0;   // wall ms the sandbox began (0: none)
+    std::deque<std::function<void()>> deferred;   // deletions' file parts made in the sandbox (run when it ends)
+    // a deletion's file part: now, or when the sandbox ends (its cut is in force at once)
+    void file_job(std::function<void()> f) {
+        if (sb) deferred.push_back(std::move(f));
+        else f();
+    }
     // the deletions' cuts (section 7): BRG_AUD_DELETE - nothing before cut_all;
     // BRG_HIST_DELETE - nothing of a deleted track before the deletion ran (job:
     // its id may be used again after it), nothing of that VFO (-1: any) before
@@ -1648,6 +1743,7 @@ struct Writer {
             if (k > 0 && !sandboxed) {
                 const bool cut_i = is_cut(c.vfo, k, ti);
                 while (j < n && tr[static_cast<size_t>(j)] == k && is_cut(c.vfo, k, c.t + static_cast<int64_t>(j) * FRAME_MS) == cut_i) j++;
+                if (cut_i) seg_close(c.vfo);
                 if (!cut_i) {
                     Chunk p;
                     p.vfo = c.vfo;
@@ -1657,10 +1753,12 @@ struct Writer {
                     p.t = ti;
                     p.n = j - i;
                     p.data = c.data.substr(at[static_cast<size_t>(i)], at[static_cast<size_t>(j)] - at[static_cast<size_t>(i)]);
-                    batch.emplace_back(k, std::move(p));
+                    p.last = c.last && j == n;
+                    seg_put(c.vfo, k, std::move(p));
                 }
             } else {
                 while (j < n && tr[static_cast<size_t>(j)] == k) j++;
+                seg_close(c.vfo);
                 if (k < 0 && !sandboxed) g_dropped_chunks.fetch_add(1, std::memory_order_relaxed);   // (could not be paired in time)
             }
             i = j;
@@ -1692,7 +1790,7 @@ struct Writer {
     }
 
     bool commit() {
-        if (batch.empty()) return true;
+        if (batch.empty() || sb) return true;   // (the sandbox: what came before it waits for its end)
         if (!st.db) {
             g_dropped_chunks.fetch_add(batch.size(), std::memory_order_relaxed);
             batch.clear();
@@ -1739,7 +1837,7 @@ struct Writer {
     // under TRIM_TO of it; never the newest PROTECT_MS; at most TRIM_BATCHES
     // transactions a pass (the next pass goes on)
     void bound() {
-        if (!st.db || !limit_dirty || playback::active()) return;
+        if (!st.db || !limit_dirty || sb) return;   // (the sandbox's limit never acts on the store)
         limit_dirty = false;
         const int64_t limit = static_cast<int64_t>(g_mb.load() * 1e6);
         int64_t used = st.used_bytes();
@@ -1853,11 +1951,20 @@ struct Writer {
     // `final` (section 7): the dsp thread's floor when the queue was taken, and
     // what waits here (for its track, for the commit) - every chunk below it is
     // committed, so a reader that loads it before it reads sees all of them
+    // A chunk's insert cuts the older audio it overlaps (the newer wins) by whole packets: the
+    // packet that straddles its start goes, and the row it was in is written again without it -
+    // so `final` stays a packet (STRADDLE_MS) before every chunk still to be committed (rx4: a
+    // run's tail and the next run's pre-roll on the same VFO overlap by the encoder's lookahead
+    // and the zero padding; with `final` at the new chunk's start, the old tail's row came back
+    // with a new id and an end below that final). The dsp thread's floor keeps FINAL_MARGIN_MS
     void publish_final(double wm) {
+        static_assert(FINAL_MARGIN_MS >= STRADDLE_MS, "the floor's margin covers the straddling packet");
         double f = wm;
         for (const auto& [v, p] : pending)
-            for (const auto& x : p) f = std::min(f, static_cast<double>(x.c.t));
-        for (const auto& [tr, c] : batch) f = std::min(f, static_cast<double>(c.t));
+            for (const auto& x : p) f = std::min(f, static_cast<double>(x.c.t - STRADDLE_MS));
+        for (const auto& [tr, c] : batch) f = std::min(f, static_cast<double>(c.t - STRADDLE_MS));
+        for (const auto& [v, sg] : segs)
+            for (const auto& [tr, c] : sg.wait) f = std::min(f, static_cast<double>(c.t - STRADDLE_MS));
         int64_t v = f < 1 ? 0 : static_cast<int64_t>(std::floor(f));
         // (the floor falls when a correction moves the anchors not final yet back - T3b, at most
         // EARLY_MS, which the floor kept in hand: nothing lands below the `final` already given.
@@ -1886,16 +1993,26 @@ struct Writer {
                 // (only once the dsp thread is done: its last release comes after g_stop)
                 stop = g_dsp_done.load();
             }
+            const int64_t now = wall_ms();
+            {
+                // (the sandbox ends at the settings replay after the playback - or at shutdown: what was
+                // recorded and deleted before it is the user's)
+                const bool was = sb;
+                sb = sandboxed() && !stop;
+                if (sb) {
+                    if (!sandbox_since) sandbox_since = now;
+                } else {
+                    sandbox_since = 0;
+                }
+                if (was && !sb) {
+                    for (auto& f : deferred) f();
+                    deferred.clear();
+                }
+            }
             {
                 bool have = !q.empty() || !batch.empty();
                 for (auto& [v, p] : pending) have = have || !p.empty();
                 ensure_open(have);
-            }
-            const int64_t now = wall_ms();
-            if (playback::active()) {
-                if (!sandbox_since) sandbox_since = now;
-            } else {
-                sandbox_since = 0;
             }
             take(q, now, false);
             const int64_t ts = steady_ms();
@@ -1906,7 +2023,12 @@ struct Writer {
             for (auto& j : jobs) j(st);
             bound();
             stats(false);
+            segs_idle(false);
             publish_final(wm);
+            if (forced) {   // (the test hook's pass is done)
+                forced = false;
+                g_forced_done.fetch_add(1);
+            }
             if (stop) break;
         }
         // shutdown: what still waits for its track gets a last chance (the bearing
@@ -1925,6 +2047,7 @@ struct Writer {
             if (!waiting || last) break;
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
         }
+        segs_idle(true);   // (what still waits ends here: short, it is not stored)
         ensure_open(!batch.empty());
         commit();
         st.close();
@@ -1941,6 +2064,9 @@ std::condition_variable rd_cv;
 std::map<uint64_t, std::function<void(sqlite3*)>> rd_questions;   // page -> its newest question
 std::deque<uint64_t> rd_order;                                     // pages with a question, in order
 std::deque<std::function<void(sqlite3*)>> rd_fetches;
+// a download's steps (fmt=ogg: planned and built in pieces, section 7) - taken only
+// when no question and no fetch waits, so a download never holds them up
+std::deque<std::function<void(sqlite3*)>> rd_bulk;
 
 struct Reader {
     sqlite3* db = nullptr;
@@ -1969,11 +2095,14 @@ void read_main() {
         std::function<void(sqlite3*)> f;
         {
             std::unique_lock<std::mutex> lk(rd_mu);
-            rd_cv.wait(lk, [] { return !rd_order.empty() || !rd_fetches.empty() || g_stop.load(); });
+            rd_cv.wait(lk, [] { return !rd_order.empty() || !rd_fetches.empty() || !rd_bulk.empty() || g_stop.load(); });
             if (g_stop.load() && !g_running.load()) break;
             if (!rd_fetches.empty()) {
                 f = std::move(rd_fetches.front());
                 rd_fetches.pop_front();
+            } else if (rd_order.empty()) {
+                f = std::move(rd_bulk.front());
+                rd_bulk.pop_front();
             } else {
                 const uint64_t page = rd_order.front();
                 rd_order.pop_front();
@@ -1990,6 +2119,8 @@ void read_main() {
     std::lock_guard<std::mutex> lk(rd_mu);
     for (auto& f : rd_fetches) f(nullptr);
     rd_fetches.clear();
+    for (auto& f : rd_bulk) f(nullptr);
+    rd_bulk.clear();
     rd_questions.clear();
     rd_order.clear();
 }
@@ -2337,9 +2468,41 @@ void stop() {
     if (read_thr.joinable()) read_thr.join();
 }
 
-void settings_restored() { g_restored = true; }
+void settings_restored() {
+    // (a replay outside a playback ends the sandbox: the user's settings are in force again)
+    if (!playback::active()) g_restore_gen.fetch_add(1);
+    g_restored = true;
+}
+
+void settings_replay_begins() {
+    // the test hook (KRAKEN_BAUD_TEST_WINDOW=1): one whole writer pass - with a
+    // trim pass asked for - runs now, before the replay; after a playback that is
+    // inside the window where the sandbox's settings are still in force
+    static const bool on = [] {
+        const char* e = std::getenv("KRAKEN_BAUD_TEST_WINDOW");
+        return e && *e == '1';
+    }();
+#ifdef BAUD_TEST
+    if (!on && !test::window) return;
+#else
+    if (!on) return;
+#endif
+    if (!g_running.load()) return;
+    const uint64_t before = g_forced_done.load();
+    {
+        std::lock_guard<std::mutex> lk(st_mu);
+        st_jobs.push_back([](Store&) {
+            if (!g_writer) return;
+            g_writer->limit_dirty = true;
+            g_writer->forced = true;
+        });
+    }
+    st_cv.notify_one();
+    for (int i = 0; i < 5000 && g_forced_done.load() == before && g_running.load(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+}
 
 void set_enabled(bool on) {
+    (void)sandboxed();   // (a command in a playback marks the sandbox even if nothing else looked yet)
     if (g_on.exchange(on) != on) {
         std::lock_guard<std::mutex> lk(s_mu);
         st_changed();
@@ -2349,6 +2512,7 @@ bool enabled() { return g_on.load(); }
 
 bool set_max_mb(double mb) {
     if (!is_finite_value(mb) || mb < MIN_MB || mb > MAX_MB) return false;
+    (void)sandboxed();
     if (g_mb.exchange(mb) != mb) {
         {
             std::lock_guard<std::mutex> lk(s_mu);
@@ -2367,16 +2531,20 @@ double max_mb() { return g_mb.load(); }
 // Deletions carry a cut through every stage (section 7): the command's wall
 // time; what is recorded before it is not written however late it reaches the
 // writer, and the file's audio before it goes
+// (a deletion made before a playback whose job the writer takes inside the
+// sandbox: its cut acts at once, its file part waits for the sandbox's end)
 bool delete_all() {
-    if (playback::active()) return false;
+    if (sandboxed()) return false;
     const int64_t cut = wall_ms();
     {
         std::lock_guard<std::mutex> lk(st_mu);
         st_jobs.push_back([cut](Store&) {
-            if (!g_writer || playback::active()) return;
+            if (!g_writer) return;
             g_writer->cut_all = std::max(g_writer->cut_all, cut);
-            g_writer->delete_before("", cut);
-            std::cout << "Bearing audio: every recording deleted" << std::endl;
+            g_writer->file_job([cut] {
+                g_writer->delete_before("", cut);
+                std::cout << "Bearing audio: every recording deleted" << std::endl;
+            });
         });
     }
     st_cv.notify_one();
@@ -2391,7 +2559,7 @@ void delete_tracks(int vfo, const std::vector<int64_t>& tracks, const std::vecto
     {
         std::lock_guard<std::mutex> lk(st_mu);
         st_jobs.push_back([vfo, tracks, keep, in, cut_ms, job_ms](Store&) {
-            if (!g_writer || playback::active()) return;
+            if (!g_writer) return;
             Writer::Cut c;
             c.vfo = vfo;
             c.t = cut_ms;
@@ -2401,7 +2569,7 @@ void delete_tracks(int vfo, const std::vector<int64_t>& tracks, const std::vecto
             c.kept = keep;
             c.made = steady_ms();
             g_writer->cuts.push_back(std::move(c));
-            if (!in.empty()) g_writer->delete_before(" AND track IN (" + in + ")", job_ms);
+            if (!in.empty()) g_writer->file_job([in, job_ms] { g_writer->delete_before(" AND track IN (" + in + ")", job_ms); });
         });
     }
     st_cv.notify_one();

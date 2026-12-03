@@ -581,6 +581,88 @@ before F appears either); F does not go back unless the wall clock does.
   2 s hold, then the next commit - every 1 s, `COMMIT_MS`, so `final`
   follows closely) plus the bearing store's pairing wait in the receiver;
   longer while a late stretch is judged.
+- Rows below `final` do not change either: no row ending at or before a
+  published F is committed after it, and the audio stamped before F stays
+  as it was (only the user's deletions and the limit take it). The insert
+  is where that could break: the newer audio wins where it overlaps older
+  audio of the track, by whole packets, so the older packet that straddles
+  the new chunk's start goes and its row is written again (a new id) without
+  it. A run's tail and the next run's pre-roll on the same VFO overlap like
+  that whenever the squelch reopens within the 300 ms pre-roll after the
+  hang (the tail carries the encoder's lookahead and the zero padding of its
+  last frame; the new run starts the lookahead before its first input) - so
+  the writer counts a waiting chunk one packet early (`STRADDLE_MS`, 20 ms;
+  the dsp floor's 50 ms margin covers what is not released yet), and the
+  older run's head is not dropped as a short run (`drop_short_head`) where it
+  reaches below the published `final` (a stored run of 160 - 200 ms can stay
+  then). Found by the acceptance worker on 713b9eea: `final` at the new run's
+  start, the old tail's row back 0.5 s later with a new id (once in 600 s).
+- Every path a chunk takes to the store, and where it is counted while it
+  waits:
+  - *Release at 50 packets*: the full chunk goes into the hold (counted by
+    its start and its end) until its last input position is final, then to
+    the writer's queue (taken with the floor under one lock), then waits for
+    its track (`pending`), its stretch's 11th packet (`segs`, below) and the next commit (`batch`) - all counted by
+    their start less 20 ms - and is committed.
+  - *A run's end* (the hang over after the squelch closed, a lost packet, a
+    new epoch, a mode or rate change, Digital): the last, partial chunk with
+    the padding goes into the hold, the run's other held chunks get its end
+    as their cap; then as above.
+  - *The short-run rule*: released packets of a run with 10 or fewer wait in
+    the run map (counted by their start) until the 11th packet (then to the
+    writer) or the run's end (dropped, counted in `dropped`).
+  - *A cut head* (packets near a large loss left out, or a piece change: the
+    rest is a new run at release): the new run as the short-run rule.
+  - *A VFO removed, its gates closed, `BRG_AUD:0`, DoA off*: no more blocks;
+    the run (its chunk being filled is counted) ends once the stream has
+    gone 400 ms past its hang, or after 3 s without any packet; then as a
+    run's end.
+  - *Digital voice*: held voice blocks are counted 2 s before they came,
+    then as a run.
+  - *Shutdown*: the dsp thread releases everything, then marks itself done;
+    the writer's last pass takes the queue and the floor together and
+    publishes its last `final` with what waits for a track counted; the
+    chunks committed after it (the 3 s wait for the last bearing rows) were
+    counted in it.
+  - *The insert*: the straddling packet, above.
+- No stored run under 200 ms: a stretch of one run stored under one track,
+  contiguous, has more than 10 packets (`MIN_RUN_PK`; the insert may still
+  leave a run start's first packet out: 200 ms at least). Every way a
+  stored stretch can END, and where the decision is taken:
+  - *The run ends in the dsp thread* (hang over, a lost packet, a new
+    epoch, a mode or rate change, Digital, the VFO's blocks stop - removed,
+    gates closed, `BRG_AUD:0`, DoA off, a calibration check -, no packet
+    for 3 s, shutdown): at release, a run's packets wait in the run map
+    until its 11th; ending with fewer, they are dropped (`drop_short`,
+    counted in `dropped`).
+  - *A piece change or packets near a large loss* (release): the rest is a
+    new run, under the same rule; the part before it is complete and was
+    either released (11 or more) or dropped.
+  - *The track* (the writer): each packet goes under the track of its
+    moment's bearing row; a track change inside a run, or moments without a
+    row (a VFO whose rows begin or end inside the run - the first seconds
+    after a start or `add_vfo`, DoA switched, a squelch level that opens
+    for a tick with no row), cut a run into stretches. Per VFO the stretch
+    being made waits in the writer (`segs`, counted in `final`) until it has
+    more than 10 packets; one that ends with fewer - its run ended (the
+    release marks the run's last stored packets), another run or track
+    follows, a packet of it is not kept, or nothing came for 150 s (a
+    backstop: longer than the longest hold) - is dropped (counted). This
+    was the hole: one stretch of 120 ms stored on the real KrakenSDR (hw,
+    713b9eea, 8 s after start while VFOs and squelch levels were set);
+    reproduced on the rig with bearing rows that have gaps and change
+    tracks (`rowgaps`).
+  - *The deletions' cuts* (the writer, `is_cut`): a cut packet ends the
+    stretch as a packet without a row does.
+  - *The insert* (newer audio cutting an older run): the older run's head
+    before it is complete; under 10 packets it goes (`drop_short_head`,
+    counted) - unless it reaches below the published `final`, which never
+    changes: then it stays (a stretch of 160 - 200 ms can remain; only after
+    a back-to-back overlap cut 1 - 2 packets of a run of 10 - 11). The part
+    of the older run after the newer chunk (stored as a run start) is not
+    checked: a VFO's chunks never start before its previous chunk's end by
+    more than the straddle (< one chunk), so it arises only where two VFOs'
+    audio goes under one track - verified by code only.
 
 ### T4 in a stall
 
@@ -619,6 +701,51 @@ chunk across the cut is trimmed and flagged as a run start). A
 that VFO's audio paired with the deleted tracks up to the command's time;
 since track ids can be reused after a delete, a chunk paired after the
 deletion ran is kept unless its track is still among the deleted.
+
+### The playback sandbox
+
+Principle: the sandbox is a stretch of time, not a flag. It begins when a
+debug playback is first seen and ends only when the user's settings are back
+- `playback::stop()` clears the playback flag BEFORE its settings replay,
+so in between the sandbox's `BRG_AUD` / `BRG_AUD_MB` are still in force
+(the window). `sandboxed()`: a playback seen at restore generation g holds
+the sandbox until a settings replay outside a playback
+(`settings_restored()`) has counted past g. Whoever looks first raises the
+mark - the tap's gate (`gates_global`, every block), the writer (every
+pass), `BRG_AUD` / `BRG_AUD_MB` / `BRG_AUD_DELETE` - and a look that races
+the replay can only see the sandbox one call late, never end it early.
+Invariants, while sandboxed:
+- nothing is recorded (the gate), and a chunk stamped after the writer saw
+  the sandbox is never kept;
+- the store is not created and not set aside (`ensure_open`), not written
+  (`commit`: the chunks recorded before the playback wait in the batch and
+  are written when it ends), not trimmed (`bound`: a limit set in the
+  sandbox is never applied - after the replay the limit is the user's
+  again) and not deleted from: `BRG_AUD_DELETE` is refused (also in the
+  window); a deletion that reaches the writer inside the sandbox (sent, or
+  run by the bearing store, just before the playback) has its cut in force
+  at once - nothing it covers is placed - and its file part waits for the
+  sandbox's end (`file_job`; a deletion is never lost);
+- at shutdown inside a sandbox the user's pending audio and deletions are
+  written (they are the user's, not the playback's).
+Test hook: `KRAKEN_BAUD_TEST_WINDOW=1` - `settings_replay_begins()`, at the
+start of every settings replay, forces one whole writer pass with a trim
+pass and waits for it: after a playback that pass falls inside the window.
+Tested (2026-12-04): the harness (`sandbox` mode) - 200 cycles with no file
+and the user's audio off (the sandbox switches it on: never created), 1000
+playback ends against a 60 MB store with sandbox limits of 20 - 59 MB and
+the writer's pass forced into every window (main + wal bytes the same
+before, in the window, after), every 10th cycle with chunks recorded before
+the playback still on their way and a track deletion queued (the file the
+same inside the sandbox; afterwards the chunks all there, the deleted
+track's audio gone); the last cycle a `BRG_AUD_DELETE` queued (all gone
+afterwards). Mutants killed: the writer looking at the playback flag only,
+the trim in the sandbox, a commit in the sandbox, the store opened in it, a
+deletion acting on the file in it, a deletion dropped in it (the code
+before), the replay not ending it. End to end on the test receiver: real
+debug playbacks (a Recorder IQ recording) sending `BRG_AUD_MB:20-59`,
+`BRG_AUD:0|1`, `BRG_AUD_DELETE`, `BRG_HIST_DELETE:-1` at random against a
+60 MB store, the window pass forced: the file's bytes unchanged.
 
 ### The limit
 

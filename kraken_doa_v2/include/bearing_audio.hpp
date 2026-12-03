@@ -64,8 +64,14 @@ bool delete_all();
 // track in `kept` (the tracks that existed then and stay); job_ms: when the
 // deletion ran (a deleted track's id may be used again after it)
 void delete_tracks(int vfo, const std::vector<int64_t>& tracks, const std::vector<int64_t>& kept, int64_t cut_ms, int64_t job_ms);
-// the settings replay is done (the contract's gate; before it nothing is recorded)
+// the settings replay is done (the contract's gate; before it nothing is recorded).
+// After a debug playback it also ends the sandbox (section 7: from the playback's
+// start until this call the store is not touched)
 void settings_restored();
+// a settings replay starts (ControlHandler::apply_persisted_settings) - a test
+// hook only: with KRAKEN_BAUD_TEST_WINDOW=1 one whole writer pass with a trim
+// pass runs now (after a playback: in the window before the user's settings are back)
+void settings_replay_begins();
 
 // the brg_hist status' "audio" member ({"on":..,"mb":..,...}); status_changed:
 // something a page should see at once (on / off, the limit, a deletion, the
