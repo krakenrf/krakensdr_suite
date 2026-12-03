@@ -600,6 +600,51 @@ that VFO's audio paired with the deleted tracks up to the command's time;
 since track ids can be reused after a delete, a chunk paired after the
 deletion ran is kept unless its track is still among the deleted.
 
+### The playback sandbox
+
+Principle: the sandbox is a stretch of time, not a flag. It begins when a
+debug playback is first seen and ends only when the user's settings are back
+- `playback::stop()` clears the playback flag BEFORE its settings replay,
+so in between the sandbox's `BRG_AUD` / `BRG_AUD_MB` are still in force
+(the window). `sandboxed()`: a playback seen at restore generation g holds
+the sandbox until a settings replay outside a playback
+(`settings_restored()`) has counted past g. Whoever looks first raises the
+mark - the tap's gate (`gates_global`, every block), the writer (every
+pass), `BRG_AUD` / `BRG_AUD_MB` / `BRG_AUD_DELETE` - and a look that races
+the replay can only see the sandbox one call late, never end it early.
+Invariants, while sandboxed:
+- nothing is recorded (the gate), and a chunk stamped after the writer saw
+  the sandbox is never kept;
+- the store is not created and not set aside (`ensure_open`), not written
+  (`commit`: the chunks recorded before the playback wait in the batch and
+  are written when it ends), not trimmed (`bound`: a limit set in the
+  sandbox is never applied - after the replay the limit is the user's
+  again) and not deleted from: `BRG_AUD_DELETE` is refused (also in the
+  window); a deletion that reaches the writer inside the sandbox (sent, or
+  run by the bearing store, just before the playback) has its cut in force
+  at once - nothing it covers is placed - and its file part waits for the
+  sandbox's end (`file_job`; a deletion is never lost);
+- at shutdown inside a sandbox the user's pending audio and deletions are
+  written (they are the user's, not the playback's).
+Test hook: `KRAKEN_BAUD_TEST_WINDOW=1` - `settings_replay_begins()`, at the
+start of every settings replay, forces one whole writer pass with a trim
+pass and waits for it: after a playback that pass falls inside the window.
+Tested (2026-12-04): the harness (`sandbox` mode) - 200 cycles with no file
+and the user's audio off (the sandbox switches it on: never created), 1000
+playback ends against a 60 MB store with sandbox limits of 20 - 59 MB and
+the writer's pass forced into every window (main + wal bytes the same
+before, in the window, after), every 10th cycle with chunks recorded before
+the playback still on their way and a track deletion queued (the file the
+same inside the sandbox; afterwards the chunks all there, the deleted
+track's audio gone); the last cycle a `BRG_AUD_DELETE` queued (all gone
+afterwards). Mutants killed: the writer looking at the playback flag only,
+the trim in the sandbox, a commit in the sandbox, the store opened in it, a
+deletion acting on the file in it, a deletion dropped in it (the code
+before), the replay not ending it. End to end on the test receiver: real
+debug playbacks (a Recorder IQ recording) sending `BRG_AUD_MB:20-59`,
+`BRG_AUD:0|1`, `BRG_AUD_DELETE`, `BRG_HIST_DELETE:-1` at random against a
+60 MB store, the window pass forced: the file's bytes unchanged.
+
 ### The limit
 
 The writer measures the used bytes (pages minus the free list) after its

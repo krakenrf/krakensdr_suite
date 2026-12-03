@@ -3529,6 +3529,7 @@ void ControlHandler::send_control_command(const string& cmd) {
 }
 
 void ControlHandler::apply_persisted_settings() {
+    baud::settings_replay_begins();   // (a test hook of the bearing audio's sandbox: nothing without its variable)
     auto commands = SettingsStore::apply_commands();
     if (commands.empty()) {
         g_settings_replayed = true;

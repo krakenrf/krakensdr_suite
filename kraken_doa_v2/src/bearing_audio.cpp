@@ -38,6 +38,7 @@
 #include <cmath>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <filesystem>
@@ -65,6 +66,7 @@ std::function<std::string()> store;
 std::function<int64_t(int, int64_t, int64_t, bool)> resolve;   // (vfo, t, now, wait)
 std::function<double()> wall_off;   // the wall clock - the steady clock (ms)
 double voice_rf = 0;                // > 0: feed_voice takes any VFO as a Digital one on this rf
+bool window = false;                // settings_replay_begins() forces a writer pass (KRAKEN_BAUD_TEST_WINDOW)
 }  // namespace test
 #endif
 
@@ -512,9 +514,29 @@ size_t in_total = 0;
 std::atomic<bool> g_restored{false};   // the settings replay is done (main.cpp)
 std::atomic<double> g_delay_max{0};    // the largest decimator delay a block came with (ms)
 
+// The playback sandbox (section 7): from the moment a debug playback is seen
+// until the user's settings are restored after it, nothing is recorded and the
+// store is not created, set aside, written, trimmed or deleted.
+// playback::stop() clears the active flag BEFORE the settings replay, so the
+// sandbox's BRG_AUD / BRG_AUD_MB are still in force in between: a playback seen
+// at restore generation g holds the sandbox until a settings replay outside a
+// playback has counted past g (whoever looks first - the tap, the writer, a
+// command - raises the mark; a look that races the replay can only see it late)
+std::atomic<uint64_t> g_restore_gen{0};      // settings replays done outside a playback
+std::atomic<uint64_t> g_sandbox_until{0};    // sandboxed while g_restore_gen is below this
+bool sandboxed() {
+    const uint64_t g = g_restore_gen.load();
+    if (playback::active()) {
+        for (uint64_t u = g_sandbox_until.load(); u < g + 1 && !g_sandbox_until.compare_exchange_weak(u, g + 1);) {
+        }
+        return true;
+    }
+    return g < g_sandbox_until.load();
+}
+
 bool gates_global() {
     return g_running.load(std::memory_order_relaxed) && g_on.load(std::memory_order_relaxed) && g_restored.load(std::memory_order_relaxed) &&
-           bhist::enabled() && !multi_tuner_mode() && doa_enabled.load(std::memory_order_relaxed) && !playback::active() &&
+           bhist::enabled() && !multi_tuner_mode() && doa_enabled.load(std::memory_order_relaxed) && !sandboxed() &&
            !doa_is_calibrating();
 }
 
@@ -1511,6 +1533,7 @@ struct Store {
 
 std::atomic<uint64_t> g_store_gen{0};   // the file the reader may open (0: none yet)
 std::atomic<int64_t> g_final{0};        // `final`: the store is complete up to this wall ms (0: nothing yet)
+std::atomic<uint64_t> g_forced_done{0};  // writer passes forced by settings_replay_begins() (a test hook)
 
 struct Writer {
     Store st;
@@ -1556,7 +1579,7 @@ struct Writer {
     // held chunks), or a file of it is there already (nothing is created for a
     // receiver that never records audio)
     void ensure_open(bool have) {
-        if (st.db) return;
+        if (st.db || sb) return;   // (the sandbox: nothing created or set aside)
         const int64_t ts = steady_ms();
         if (tried && ts - last_open_try < 10000) return;
         std::error_code ec;
@@ -1601,7 +1624,15 @@ struct Writer {
     std::map<int, std::deque<Pend>> pending;   // per VFO, waiting for the bearing store to have watched its moment
     std::vector<std::pair<int64_t, Chunk>> batch;
     int64_t fin_off = 0;         // the wall - steady offset at the last `final` (a step back lets it go back)
-    int64_t sandbox_since = 0;   // wall ms a playback began (0: none)
+    bool sb = false;             // sandboxed() at this pass: the file is not touched
+    bool forced = false;         // this pass was asked for by settings_replay_begins() (a test hook)
+    int64_t sandbox_since = 0;   // wall ms the sandbox began (0: none)
+    std::deque<std::function<void()>> deferred;   // deletions' file parts made in the sandbox (run when it ends)
+    // a deletion's file part: now, or when the sandbox ends (its cut is in force at once)
+    void file_job(std::function<void()> f) {
+        if (sb) deferred.push_back(std::move(f));
+        else f();
+    }
     // the deletions' cuts (section 7): BRG_AUD_DELETE - nothing before cut_all;
     // BRG_HIST_DELETE - nothing of a deleted track before the deletion ran (job:
     // its id may be used again after it), nothing of that VFO (-1: any) before
@@ -1692,7 +1723,7 @@ struct Writer {
     }
 
     bool commit() {
-        if (batch.empty()) return true;
+        if (batch.empty() || sb) return true;   // (the sandbox: what came before it waits for its end)
         if (!st.db) {
             g_dropped_chunks.fetch_add(batch.size(), std::memory_order_relaxed);
             batch.clear();
@@ -1739,7 +1770,7 @@ struct Writer {
     // under TRIM_TO of it; never the newest PROTECT_MS; at most TRIM_BATCHES
     // transactions a pass (the next pass goes on)
     void bound() {
-        if (!st.db || !limit_dirty || playback::active()) return;
+        if (!st.db || !limit_dirty || sb) return;   // (the sandbox's limit never acts on the store)
         limit_dirty = false;
         const int64_t limit = static_cast<int64_t>(g_mb.load() * 1e6);
         int64_t used = st.used_bytes();
@@ -1886,16 +1917,26 @@ struct Writer {
                 // (only once the dsp thread is done: its last release comes after g_stop)
                 stop = g_dsp_done.load();
             }
+            const int64_t now = wall_ms();
+            {
+                // (the sandbox ends at the settings replay after the playback - or at shutdown: what was
+                // recorded and deleted before it is the user's)
+                const bool was = sb;
+                sb = sandboxed() && !stop;
+                if (sb) {
+                    if (!sandbox_since) sandbox_since = now;
+                } else {
+                    sandbox_since = 0;
+                }
+                if (was && !sb) {
+                    for (auto& f : deferred) f();
+                    deferred.clear();
+                }
+            }
             {
                 bool have = !q.empty() || !batch.empty();
                 for (auto& [v, p] : pending) have = have || !p.empty();
                 ensure_open(have);
-            }
-            const int64_t now = wall_ms();
-            if (playback::active()) {
-                if (!sandbox_since) sandbox_since = now;
-            } else {
-                sandbox_since = 0;
             }
             take(q, now, false);
             const int64_t ts = steady_ms();
@@ -1907,6 +1948,10 @@ struct Writer {
             bound();
             stats(false);
             publish_final(wm);
+            if (forced) {   // (the test hook's pass is done)
+                forced = false;
+                g_forced_done.fetch_add(1);
+            }
             if (stop) break;
         }
         // shutdown: what still waits for its track gets a last chance (the bearing
@@ -1941,6 +1986,9 @@ std::condition_variable rd_cv;
 std::map<uint64_t, std::function<void(sqlite3*)>> rd_questions;   // page -> its newest question
 std::deque<uint64_t> rd_order;                                     // pages with a question, in order
 std::deque<std::function<void(sqlite3*)>> rd_fetches;
+// a download's steps (fmt=ogg: planned and built in pieces, section 7) - taken only
+// when no question and no fetch waits, so a download never holds them up
+std::deque<std::function<void(sqlite3*)>> rd_bulk;
 
 struct Reader {
     sqlite3* db = nullptr;
@@ -1969,11 +2017,14 @@ void read_main() {
         std::function<void(sqlite3*)> f;
         {
             std::unique_lock<std::mutex> lk(rd_mu);
-            rd_cv.wait(lk, [] { return !rd_order.empty() || !rd_fetches.empty() || g_stop.load(); });
+            rd_cv.wait(lk, [] { return !rd_order.empty() || !rd_fetches.empty() || !rd_bulk.empty() || g_stop.load(); });
             if (g_stop.load() && !g_running.load()) break;
             if (!rd_fetches.empty()) {
                 f = std::move(rd_fetches.front());
                 rd_fetches.pop_front();
+            } else if (rd_order.empty()) {
+                f = std::move(rd_bulk.front());
+                rd_bulk.pop_front();
             } else {
                 const uint64_t page = rd_order.front();
                 rd_order.pop_front();
@@ -1990,6 +2041,8 @@ void read_main() {
     std::lock_guard<std::mutex> lk(rd_mu);
     for (auto& f : rd_fetches) f(nullptr);
     rd_fetches.clear();
+    for (auto& f : rd_bulk) f(nullptr);
+    rd_bulk.clear();
     rd_questions.clear();
     rd_order.clear();
 }
@@ -2337,9 +2390,41 @@ void stop() {
     if (read_thr.joinable()) read_thr.join();
 }
 
-void settings_restored() { g_restored = true; }
+void settings_restored() {
+    // (a replay outside a playback ends the sandbox: the user's settings are in force again)
+    if (!playback::active()) g_restore_gen.fetch_add(1);
+    g_restored = true;
+}
+
+void settings_replay_begins() {
+    // the test hook (KRAKEN_BAUD_TEST_WINDOW=1): one whole writer pass - with a
+    // trim pass asked for - runs now, before the replay; after a playback that is
+    // inside the window where the sandbox's settings are still in force
+    static const bool on = [] {
+        const char* e = std::getenv("KRAKEN_BAUD_TEST_WINDOW");
+        return e && *e == '1';
+    }();
+#ifdef BAUD_TEST
+    if (!on && !test::window) return;
+#else
+    if (!on) return;
+#endif
+    if (!g_running.load()) return;
+    const uint64_t before = g_forced_done.load();
+    {
+        std::lock_guard<std::mutex> lk(st_mu);
+        st_jobs.push_back([](Store&) {
+            if (!g_writer) return;
+            g_writer->limit_dirty = true;
+            g_writer->forced = true;
+        });
+    }
+    st_cv.notify_one();
+    for (int i = 0; i < 5000 && g_forced_done.load() == before && g_running.load(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+}
 
 void set_enabled(bool on) {
+    (void)sandboxed();   // (a command in a playback marks the sandbox even if nothing else looked yet)
     if (g_on.exchange(on) != on) {
         std::lock_guard<std::mutex> lk(s_mu);
         st_changed();
@@ -2349,6 +2434,7 @@ bool enabled() { return g_on.load(); }
 
 bool set_max_mb(double mb) {
     if (!is_finite_value(mb) || mb < MIN_MB || mb > MAX_MB) return false;
+    (void)sandboxed();
     if (g_mb.exchange(mb) != mb) {
         {
             std::lock_guard<std::mutex> lk(s_mu);
@@ -2367,16 +2453,20 @@ double max_mb() { return g_mb.load(); }
 // Deletions carry a cut through every stage (section 7): the command's wall
 // time; what is recorded before it is not written however late it reaches the
 // writer, and the file's audio before it goes
+// (a deletion made before a playback whose job the writer takes inside the
+// sandbox: its cut acts at once, its file part waits for the sandbox's end)
 bool delete_all() {
-    if (playback::active()) return false;
+    if (sandboxed()) return false;
     const int64_t cut = wall_ms();
     {
         std::lock_guard<std::mutex> lk(st_mu);
         st_jobs.push_back([cut](Store&) {
-            if (!g_writer || playback::active()) return;
+            if (!g_writer) return;
             g_writer->cut_all = std::max(g_writer->cut_all, cut);
-            g_writer->delete_before("", cut);
-            std::cout << "Bearing audio: every recording deleted" << std::endl;
+            g_writer->file_job([cut] {
+                g_writer->delete_before("", cut);
+                std::cout << "Bearing audio: every recording deleted" << std::endl;
+            });
         });
     }
     st_cv.notify_one();
@@ -2391,7 +2481,7 @@ void delete_tracks(int vfo, const std::vector<int64_t>& tracks, const std::vecto
     {
         std::lock_guard<std::mutex> lk(st_mu);
         st_jobs.push_back([vfo, tracks, keep, in, cut_ms, job_ms](Store&) {
-            if (!g_writer || playback::active()) return;
+            if (!g_writer) return;
             Writer::Cut c;
             c.vfo = vfo;
             c.t = cut_ms;
@@ -2401,7 +2491,7 @@ void delete_tracks(int vfo, const std::vector<int64_t>& tracks, const std::vecto
             c.kept = keep;
             c.made = steady_ms();
             g_writer->cuts.push_back(std::move(c));
-            if (!in.empty()) g_writer->delete_before(" AND track IN (" + in + ")", job_ms);
+            if (!in.empty()) g_writer->file_job([in, job_ms] { g_writer->delete_before(" AND track IN (" + in + ")", job_ms); });
         });
     }
     st_cv.notify_one();
