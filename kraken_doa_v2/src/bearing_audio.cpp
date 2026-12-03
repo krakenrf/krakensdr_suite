@@ -159,10 +159,13 @@ void st_changed() {   // s_mu held
 // the wall clock steps.
 constexpr double CREEP_PPM = 200;
 constexpr double HOLD_MS = 2000;          // a position is final this much stream later ...
-constexpr double HOLD_MAX_MS = 40000;     // ... or later while a late episode is open, at most this
+constexpr double HOLD_MAX_MS = 120000;    // ... or later while a late episode / a catch-up is open, at most this
+constexpr double EPOCH_HOLD_MS = 6000;    // nothing of an epoch is final before its stream has run this long (T3b)
+constexpr double ANCHOR_TOL_MS = 20;      // a piece's anchor this far from the final anchor: a new piece (T3b: no offset lasts)
+constexpr double CATCH_MS = 4;            // the least lateness of a 1 s window this much under the one before: catching up
 constexpr double LOSS_MIN_MS = 10;        // lateness that opens an episode; the smallest loss taken
 constexpr double FLAT_W_MS = 1000;        // an episode resolves after two such windows ...
-constexpr double FLAT_TOL_MS = 10;        // ... whose least lateness differs by no more than this
+constexpr double FLAT_TOL_MS = 10;        // ... whose least lateness grew no more than this (and fell no more than CATCH_MS)
 constexpr double FLAT_RATE = 0.9;         // ... each with packets at >= this share of the nominal rate
 constexpr double JUMP_MS = 5;             // the final anchor moving more between packets: a new piece
 constexpr double WALL_STEP_MS = 50;       // the wall - steady offset stepping more: a new piece
@@ -172,6 +175,8 @@ constexpr double MARK_MAX_MS = 300;       // ... up to this much loss in all: on
 constexpr double UNSURE_MS = 100;         // a placed loss this large: the packets around it ...
 constexpr int UNSURE_PK = 3;              // ... (this many each side) are not stored
 constexpr double FINAL_MARGIN_MS = 50;    // `final` is this much before the earliest audio still to come (jitter)
+constexpr double EARLY_MS = 500;          // ... and a position not final yet this much before its anchor now (a backlog that drains)
+constexpr double EARLY_START_MS = 2500;   // ... this much while an epoch starts or the stream catches up
 constexpr double VOICE_BACK_MS = 2000;    // a decoder's voice block is never placed earlier than this before it came
 
 struct PktRec {
@@ -200,6 +205,7 @@ struct Clock {
     bool ep = false;
     double ep_pos = 0, ep_a0 = 0;
     std::deque<std::pair<double, double>> marks;   // losses placed: (pos, ms), not final yet
+    bool cu = false;           // catching up (catchup_step): nothing is final
     // finalisation
     bool fin_init = false;
     double a_fin = 0, fin_last_a = 0, wall_prev = 0;
@@ -304,6 +310,21 @@ void place_losses(Clock& c, int64_t n_lost) {
     c.lost_ms += static_cast<double>(prev) * dur;
 }
 
+// T3b: the stream catching up - the earliest arrivals of the last 1 s earlier
+// (by CATCH_MS) than those of the 1 s before - proves the anchor so far late:
+// nothing is final meanwhile, so the whole catch-up takes the anchor it ends on
+void catchup_step(Clock& c) {
+    const PktRec& n = c.win.back();
+    double m1 = 1e300, m0 = 1e300;
+    for (auto it = c.win.rbegin(); it != c.win.rend(); ++it) {
+        const double age = n.a - it->a;
+        if (age >= 2 * FLAT_W_MS) break;
+        if (age < FLAT_W_MS) m1 = std::min(m1, it->obs);
+        else m0 = std::min(m0, it->obs);
+    }
+    c.cu = m0 < 1e299 && m1 < m0 - CATCH_MS;
+}
+
 // the newest packet (c.win.back()): open / resolve the late episode
 void episode_step(Clock& c) {
     const PktRec& n = c.win.back();
@@ -336,7 +357,8 @@ void episode_step(Clock& c) {
         return;
     }
     const double need = FLAT_RATE * FLAT_W_MS / std::max(0.1, n.dur);
-    if (static_cast<double>(n1) >= need && static_cast<double>(n0) >= need && std::fabs(m1 - m0) <= FLAT_TOL_MS) {
+    // (flat: a lateness that still falls - a slow catch-up, 1.02x is 20 ms a window - is not a loss)
+    if (static_cast<double>(n1) >= need && static_cast<double>(n0) >= need && m1 - m0 <= FLAT_TOL_MS && m0 - m1 <= CATCH_MS) {
         const int64_t nl = std::llround(m1 / n.dur);
         if (nl >= 1) place_losses(c, nl);
         c.ep = false;
@@ -344,7 +366,7 @@ void episode_step(Clock& c) {
 }
 
 void publish_piece(Clock& c, const PktRec& j, double wall0) {
-    if (c.have_piece && std::fabs(wall0 - c.wall_prev) <= JUMP_MS && std::fabs(wall0 - c.cur.wall0) <= DRIFT_MS) {
+    if (c.have_piece && std::fabs(wall0 - c.wall_prev) <= JUMP_MS && std::fabs(wall0 - c.cur.wall0) <= ANCHOR_TOL_MS) {
         c.wall_prev = wall0;
         return;
     }
@@ -365,7 +387,7 @@ void finalize(Clock& c, bool all) {
         const PktRec& j = c.win.front();
         const double age = c.newest - (j.pos + j.dur);
         const bool in_ep = c.ep && j.pos >= c.ep_pos;
-        bool ripe = all || (age >= HOLD_MS && !in_ep);
+        bool ripe = all || (age >= HOLD_MS && !in_ep && !c.cu && c.newest >= EPOCH_HOLD_MS);
         if (!ripe && age >= HOLD_MAX_MS) {
             // (an episode not resolved in time: the oldest goes on the anchor it has - no loss assumed)
             ripe = true;
@@ -409,6 +431,7 @@ void finalize(Clock& c, bool all) {
     }
     if (all) {
         c.ep = false;
+        c.cu = false;
         c.marks.clear();
     }
 }
@@ -454,8 +477,11 @@ double earliest_wall(uint64_t e, double pos) {   // ck_mu held
     const Clock& c = g_ck;
     uint64_t pid = 0;
     if (is_final(e, pos)) return wall_of(e, pos, &pid);
-    if (c.have_piece && c.cur.epoch == e) return c.cur.wall0 - c.cur.off + std::min(c.cur.off, c.newest_off) + pos;
-    if (e == c.epoch && c.init) return c.a_ref + c.newest_off + pos;
+    // (T3b: an anchor not final yet can still fall - by a standing backlog that drains, at most the
+    // buffers' span; while an epoch starts or the stream catches up, by its whole lateness)
+    const double early = c.cu || c.newest < EPOCH_HOLD_MS ? EARLY_START_MS : EARLY_MS;
+    if (c.have_piece && c.cur.epoch == e) return c.cur.wall0 - c.cur.off + std::min(c.cur.off, c.newest_off) + pos - early;
+    if (e == c.epoch && c.init) return c.a_ref + c.newest_off + pos - early;
     return wall_of(e, pos, &pid);
 }
 
@@ -1759,7 +1785,10 @@ struct Writer {
         for (const auto& [v, p] : pending)
             for (const auto& x : p) f = std::min(f, static_cast<double>(x.c.t));
         for (const auto& [tr, c] : batch) f = std::min(f, static_cast<double>(c.t));
-        g_final.store(f < 1 ? 0 : static_cast<int64_t>(std::floor(f)));
+        int64_t v = f < 1 ? 0 : static_cast<int64_t>(std::floor(f));
+        const int64_t prev = g_final.load();
+        if (v < prev && v > prev - 5) v = prev;   // (rounding: FINAL_MARGIN_MS covers a few ms)
+        g_final.store(v);
     }
 
     void run() {
@@ -2172,6 +2201,7 @@ Stamp stream_stamp(uint64_t seq, uint32_t samples, std::chrono::steady_clock::ti
         c.minq.push_back(idx);
         c.newest = pos + dur;
         c.newest_off = off;
+        catchup_step(c);
         episode_step(c);
         finalize(c, false);
         c.seq = seq;
