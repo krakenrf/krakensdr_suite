@@ -1546,6 +1546,15 @@ body.rp-both .rp-vsplit:hover, body.rp-both .rp-vsplit.dragging {background:var(
 .lr-warn b {color:var(--warn-t2)}
 .lr-strip .lr-warn label {display:inline-flex;color:var(--t0)}
 .lr-strip:not(.loaded) .lr-ld {display:none}
+/* a replay of the recording with audio (🔊 BEARING AUDIO): Audio, Skip silence, Select - icons alone in the compact form */
+.lr-aud {display:inline-flex;gap:4px;align-items:center;flex:none}
+.lr-aud[hidden] {display:none}
+.lr-aud .map-btn.w {color:var(--warn-t2);border-color:var(--warn-m)}
+.lr-aud .map-btn[aria-disabled="true"] {opacity:.55}
+.lr-strip.compact .lr-aud .map-btn > span {display:none}
+#lr-speed:disabled {opacity:.6}
+.dr-aud .ic {color:var(--t4)}
+.dr-aud.on .ic {color:var(--t1)}
 /* a file dragged over the map or the Bearings window */
 .map-pane.lr-drop::after,#info-body-brg.lr-drop::after {content:'Drop the DoA log here (CSV, or SQLite + its -wal file)';position:absolute;inset:8px;border:2px dashed var(--warn-t2);border-radius:6px;background:rgba(17,21,27,.65);color:var(--warn-t2);font-size:15px;display:flex;align-items:center;justify-content:center;text-align:center;padding:20px;z-index:8;pointer-events:none}
 #info-body-brg {position:relative}
@@ -4427,6 +4436,8 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
                 <select id="bh-vfo" onchange="bhSetVfo(this.value)" aria-label="VFO" title="Whose bearings: a VFO with DoA (the history of its frequency)"></select>
                 <span class="bh-rec" id="bh-rec">
                   <label class="dr-sw" title="Keep the DoA rows of every VFO with DoA (also while no page is open)"><input type="checkbox" class="sw" id="dr-on" onchange="send('BRG_HIST:' + (this.checked ? 1 : 0))"><span class="dr-state" id="dr-state">Record</span></label>
+                  <!-- (a receiver with the bearing audio: record the audio too - 🔊 BEARING AUDIO, baRecRender) -->
+                  <label class="dr-sw dr-aud" id="dr-aud-l" style="display:none"><input type="checkbox" class="sw" id="dr-aud" aria-label="Record the audio too" onchange="baSetRec(this)"><svg class="ic" aria-hidden="true"><use href="#i-speaker"/></svg></label>
                   <span class="bh-rec-t" id="bh-rec-t"></span>
                 </span>
                 <button type="button" class="btn sm" id="bh-recbtn" onclick="bhPopToggle('rec')" aria-haspopup="dialog" aria-expanded="false" aria-controls="bh-recpop" aria-label="Recording settings" title="Recording settings: since when, the size limit, how often a row is kept, a script's session; delete a frequency's history"><svg class="ic" aria-hidden="true"><use href="#i-gear"/></svg></button>
@@ -4463,6 +4474,18 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
                 <label title="How often a row is kept per VFO (1 ms - 60 s; shorter than a MUSIC frame: every frame)">Rows every</label>
                 <input type="number" id="dr-int" min="0.001" max="60" step="0.001" style="width:62px" aria-label="Row interval" title="1 ms - 60 s" onkeydown="if(event.key==='Enter')this.blur()" onchange="drSetInterval(this.value)">
                 <span class="u">s</span>
+              </div>
+              <!-- the audio recorded with the bearings (a receiver with brg_hist.audio - 🔊 BEARING AUDIO, baRecRender):
+                   its space and limit (BRG_AUD_MB), Delete audio (BRG_AUD_DELETE); its switch is in the top line -->
+              <div id="dr-aud-box" style="display:none">
+                <div class="ctrl-row">
+                  <label title="Space the recorded audio takes on the receiver, of its own size limit">Audio</label>
+                  <span id="dr-aud-used" class="dr-used">&mdash;</span><span class="u">of</span>
+                  <input type="number" id="dr-aud-mb" min="20" max="100000" step="10" style="width:62px" aria-label="Audio size limit" title="The audio's size limit (MB, 20 - 100000): past it the oldest audio goes" onkeydown="if(event.key==='Enter')this.blur()" onchange="baSetMb(this)">
+                  <span class="u">MB</span>
+                  <button type="button" class="btn sm" id="dr-aud-del" onclick="baDelete()" aria-label="Delete audio" title="Delete all recorded audio (the bearings stay)"><svg class="ic" aria-hidden="true"><use href="#i-trash"/></svg></button>
+                </div>
+                <div class="dr-note" id="dr-aud-note"></div>
               </div>
               <!-- protocol 3: the archives - what they hold, their limits (BRG_ARCH_MB / BRG_ARCH_DAYS), a rotation,
                    the grace after a limit change, errors (drArchRender) -->
@@ -4541,6 +4564,12 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
               <button class="btn sm" type="button" id="dr-x-btn" onclick="drExport()" title="Write the span to a file"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span>Export</span></button>
             </div>
             <div class="dr-note" id="dr-x-state"></div>
+            <!-- the audio of the graph's span as an Opus file (a receiver with brg_hist.audio - 🔊 BEARING AUDIO, baDownload) -->
+            <div class="ctrl-row" id="dr-x-aud" style="display:none">
+              <label title="The audio recorded with the bearings">Audio</label>
+              <span style="flex:1"></span>
+              <button class="btn sm" type="button" id="dr-x-aud-btn" onclick="baDownload()" title="Download the audio of the span the Bearings graph shows, of the VFO chosen above (All VFOs: the graph's VFO), as one Opus file - the pauses left out, at most 6 h of audio"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span>Download</span></button>
+            </div>
           </div>
           <div class="info-body" id="info-body-dec" style="flex-direction:column">
             <div id="info-dec-top"></div>
@@ -6010,6 +6039,26 @@ const lrUi = (() => {
 // lrOpen: the replay's drawings are on the map (Layers -> Replay; a replay loaded turns them on);
 // its controls are in the Bearings window (#lr-strip) while a replay is loaded, being read or asked for
 let lr = null, lrOpen = false, lrReady = false;
+// 🔊 the bearing audio (see 🔊 BEARING AUDIO): per browser the replay's Audio toggle and Skip silence
+// (localStorage kraken_ba); baLane: the newest answer for the Bearings graph's audio lane {track, t0, t1,
+// res, runs} (bhDrawHist draws it)
+const baUi = (() => {
+  const d = {on: false, skip: true};
+  try {
+    const s = JSON.parse(localStorage.getItem('kraken_ba') || '{}') || {};
+    if (typeof s.on === 'boolean') d.on = s.on;
+    if (typeof s.skip === 'boolean') d.skip = s.skip;
+  } catch (e) {}
+  return d;
+})();
+let baLane = null;
+// (the rest of its state here too: bhOnReplay, bhGeom and bhDrawHist reach it before that section is evaluated)
+// baS: the sound session - one generation of the replay's sound; baSt: the replay's fetched audio (its store);
+// baRp: the replay's runs (BRG_AUD_Q over its span); the questions (baQ*); the lane's asked range
+const BA_LANE = 4;
+let baS = null, baSt = null, baRp = null, baGen = 0, baDec = null, baDecBusy = false, baLiveMuted = false, baSelPend = null;
+let baReq = 0, baQFly = null, baQLast = 0, baQT = 0, baQSent = 0, baLaneAsked = null, baSkips = 0, baFault = '';
+const baQWant = {sel: null, rp: null, lane: null};
 // the Bearings window's mode (BEARING HISTORY: bhSetMode; remembered per browser): 'live' - this
 // receiver's recording, a replay of a span of it; 'file' - a DoA log file. A replay belongs to one of
 // them (lrModeOf): the graph, the controls and the playing follow the mode shown
@@ -8549,6 +8598,8 @@ class AudioEngine {
   constructor() {
     this.ctx=null;
     this.gain=null;
+    this.live=null;
+    this.rp=null;
     this.node=null;
     this.volume=0.5;
     this.init=false;
@@ -8576,6 +8627,12 @@ class AudioEngine {
       this.gain=this.ctx.createGain();
       this.gain.gain.value=this.volume;
       this.gain.connect(this.ctx.destination);
+      // two paths into the volume: the live audio (silenced while a replay's audio is heard -
+      // BEARING AUDIO) and a replay's audio (rp)
+      this.live=this.ctx.createGain();
+      this.live.connect(this.gain);
+      this.rp=this.ctx.createGain();
+      this.rp.connect(this.gain);
       await this.setupWorklet();
       this.init=true;
       return true;
@@ -8718,7 +8775,7 @@ class AudioEngine {
     const url=URL.createObjectURL(blob);
     await this.ctx.audioWorklet.addModule(url);
     this.node=new AudioWorkletNode(this.ctx,'audio-processor');
-    this.node.connect(this.gain);
+    this.node.connect(this.live);
     URL.revokeObjectURL(url);
   }
   async addAudioData(samples) {
@@ -13393,6 +13450,7 @@ function connect() {
           else if(msg.voice2text) { v2tOnMessage(msg.voice2text); }
           else if(msg.brg_hist) { bhOnStatus(msg.brg_hist); }
           else if(msg.brg_hist_at) { bhOnAt(msg.brg_hist_at); }
+          else if(msg.brg_aud) { baOnAnswer(msg.brg_aud); }
           else if(msg.brg_arch) { bhArchOnList(msg.brg_arch); }
           else if(msg.decimator_added) {
             requestDecimatorInfo(); // Refresh the list
@@ -22719,6 +22777,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
       if (X.err && X.state !== 'error' && X.state !== 'done') xh += `<span class="e">${escapeHtml(X.err)}</span>`;
     }
     set('dr-x-state', xh);
+    baRecRender(force);   // (the audio recorded with it - 🔊 BEARING AUDIO)
     drArchRender(force);
     const xb = $id('dr-x-btn');
     if (xb) xb.disabled = !!(X && X.state === 'running');
@@ -37528,6 +37587,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
   // to over days, a stop for lunch); a row stays "current" LR_HOLD
   const LR_GAP = 60000, LR_GAPC = 4000, LR_HOLD = 30000;
   const LR_SPEEDS = [0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500];
+  // the speed in force: 1x while a replay's audio is on (BEARING AUDIO) - the chosen one (lrUi.speed) stays
+  function lrSpeed() { return baOn() ? 1 : lrUi.speed; }
   const LR_LINES = [[0, 'Off'], [30, '30 s'], [120, '2 min'], [600, '10 min'], [-1, 'All']];
   const LR_COL = '#fdd89e';   // the replay's colour (no VFO's: getDecimatorColor)
   const LR_MODES = ['GPS', 'compass', 'KrakenSDR', 'manual'];
@@ -38062,10 +38123,13 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     // nothing shows it - neither the map (its drawings on and the map shown; drive mode's map
     // too) nor the Bearings window (not in drive mode: the page under it is hidden): pause
     if (!lrSeen()) { lrPlay(false); return; }
-    const dt = Math.min(250, now - lr.last);
+    // (listening to a replay of the recording: the audio's clock moves the playhead - 🔊 BEARING AUDIO)
+    if (!baTick()) {
+      const dt = Math.min(250, now - lr.last);
+      lr.a = Math.min(lr.A1, lr.a + dt * lrSpeed());
+      lr.t = lrTimeOf(lr.a);
+    }
     lr.last = now;
-    lr.a = Math.min(lr.A1, lr.a + dt * lrUi.speed);
-    lr.t = lrTimeOf(lr.a);
     if (lr.a >= lr.A1) lr.playing = false;
     // ~30 frames a second is plenty
     if (now - lrLastDraw >= 33 || !lr.playing) {
@@ -38415,6 +38479,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
             <button type="button" class="map-btn" onclick="lrStep(1)" title="The next row of this signal (→)">${icon('chev-r')}</button>
             <button type="button" class="map-btn lr-end" id="lr-end" onclick="lrToEnd()" aria-label="To the end" title="To the end (End): the replay's last row - the heat map, the track and the power dots of all of it (with timeframes selected: all of those). In Live: the end of what was fetched, not now - the graph's Now goes to the present">${icon('last')}</button>
             <select id="lr-speed" onchange="lrSet('speed', +this.value)" title="Playback speed (log time per second)">${LR_SPEEDS.map(s => `<option value="${s}">${s}×</option>`).join('')}</select>
+            ${baStripHtml()}
             <span class="lr-time" id="lr-time"></span><span class="lr-dim lr-pos" id="lr-pos"></span>
             </span>
             <span class="lr-sp"></span>
@@ -38590,7 +38655,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
         ` The graph and its span are real time (${bhDurName(lr.gspan)} first row to last)`;
       if (tipText($id('lr-pos')) !== t) $id('lr-pos').title = t;
     }
-    $id('lr-speed').value = lrUi.speed;
+    $id('lr-speed').value = lrSpeed();
+    baRender();   // (the Audio toggle, Skip silence, Select; the speed held at 1x while the audio is on)
     $id('lr-lines').value = lrUi.lines;
     if (document.activeElement !== $id('lr-range')) $id('lr-range').value = lrUi.range;
     for (const k of ['track', 'lobe', 'heat', 'power', 'follow']) $id('lr-b-' + k).classList.toggle('on', !!lrUi[k]);
@@ -39019,6 +39085,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     else if (e.key === 'ArrowRight') lrStep(1);
     else if (e.key === 'Home') lrSeekAxis(0);
     else if (e.key === 'End') lrToEnd();
+    else if ((e.key === 's' || e.key === 'S') && !e.ctrlKey && !e.metaKey && !e.altKey && baOffered()) baSelect();   // (Select by ear)
     else return;
     e.preventDefault();
   }
@@ -42662,7 +42729,8 @@ function bhLocT(ms, withS, withDay) {   // a replay's time (its own clock: shown
 function bhGeom() {
   const cv = $id('bh-hist');
   const w = cv.clientWidth, h = cv.clientHeight;
-  return {cv, w, h, x0: BH_GUT + BH_ACT + 2, x1: w - 4, y0: 2, y1: h - BH_MARG - BH_AX - 2, my0: h - BH_MARG - BH_AX, my1: h - BH_AX - 2};
+  // (a receiver that records audio: the audio lane right of the activity strip - BA_LANE px and a gap)
+  return {cv, w, h, x0: BH_GUT + BH_ACT + 2 + (baHas() ? BA_LANE + 1 : 0), x1: w - 4, y0: 2, y1: h - BH_MARG - BH_AX - 2, my0: h - BH_MARG - BH_AX, my1: h - BH_AX - 2};
 }
 // The rows asked for: each a whole number of the store's rows (seconds;
 // from 60 s on whole minutes, the per-minute table's), their edges on
@@ -42964,6 +43032,7 @@ function bhDrawHist() {
     c.fillStyle = '#707883'; c.font = '11px sans-serif'; c.textAlign = 'center';
     bhCanvasMsg(c, [[H ? (rp ? 'No row of this signal here' : 'Nothing recorded in this span') : 'Loading…', '#707883', 11]], g.x0 + 4, g.x1 - 4, g.y0 + mh / 2);
   }
+  baLaneDraw(c, g, rp, t0, t1, span);   // (when audio was recorded - 🔊 BEARING AUDIO)
   bhGridB(c, g.x0, g.x1, g.y0, g.y1);
   c.strokeStyle = '#333b46'; c.strokeRect(g.x0 + 0.5, g.y0 + 0.5, mw, mh);
   bhAxisB(c, g.x0, g.x1, g.h - BH_AX + 1, !H || H.north);
@@ -43935,6 +44004,7 @@ function bhRpMoment() {
 let bhRpWasOpen = false, bhRpWasView = false, bhRpWasSel = -1;
 function bhOnReplay() {
   if (!bhReady) return;
+  baSync();   // (the replay's audio: stopped when it should not be heard or the playhead moved - 🔊 BEARING AUDIO)
   const open = bhRpOpen(), view = bhRpView();
   if (!view) bhRpAnchor = null;
   if (bhHover && bhHover.key === 'rp' && !view) bhHover = null;   // (the replay went: the pointer's moment with it)
@@ -44331,6 +44401,669 @@ function bhWfUp(e) {
   bhReady = true;
   if (bhShown()) bhSync();
 })();
+
+// ================================================================
+// 🔊 BEARING AUDIO (bearing_audio.cpp; docs/dev/bearing-audio.md - its sections 5 and 8)
+// ================================================================
+// The audio recorded with the bearing history: the recording controls (brg_hist.audio: BRG_AUD,
+// BRG_AUD_MB, BRG_AUD_DELETE), the audio lane in the Bearings graph (BRG_AUD_Q), listening to a
+// replay of the recording in step with its playhead (GET bearing_audio, KBA1), Skip silence, Select
+// by ear and the Download (fmt=ogg). A receiver without `audio` in its status: none of it - no
+// control, no question, no fetch. The state is in the globals block (baUi, baLane, baS, baSt ...).
+const BA_HOLD = 1500;        // after a start / seek while playing: the playhead waits this long at most for the audio under it
+const BA_LEAD = 0.06;        // s: a session's clock starts this far ahead of the context's time (the first source can start there)
+const BA_MARGIN = 0.025;     // s: a source is never started closer to the context's time than this
+const BA_SCHED = 1.5, BA_SCHED_HID = 5;   // s of sound scheduled ahead (a hidden tab: its timers may run once a second)
+const BA_DEC = 4000, BA_DEC_HID = 8000;   // ms of audio decoded ahead of the playhead
+const BA_FETCH_TO = 6000;    // ms: a fetch's timeout (P4: the playhead never waits longer than BA_HOLD anyway)
+const BA_AHEAD = 12000, BA_REFILL = 7000;   // ms of playback the fetches reach ahead; asked again below this
+const BA_BEHIND = 20000, BA_KEEP = 600000;  // raw audio kept from this far behind the playhead; at most this much in all (P5)
+const BA_Q_GAP = 250, BA_Q_LOST = 4000;    // BRG_AUD_Q: at most one every BA_Q_GAP ms, one out at a time; no answer in BA_Q_LOST: lost
+const BA_SKIP_LOOK = 2000, BA_SKIP_PRE = 500;   // Skip silence: when the next 2 s are silent, to 0.5 s before the next audio
+let baTimer = 0, baCol = null;
+
+function baHas() { return !!(bhStatus && bhStatus.audio && typeof bhStatus.audio === 'object'); }
+// the replay can be listened to: a span of this receiver's recording, the receiver records audio
+function baOffered() { return baHas() && !!(lrReady && lr && lr.idx && lr.idx.length && lr.segs && lr.src && lr.src.kind === 'hist' && Number.isFinite(+lr.src.track)); }
+function baOn() { return baUi.on && baOffered(); }
+function baCtx() { const e = audioEngine; return e && e.init && e.ctx && e.rp ? e.ctx : null; }
+function baCtxOk() { const c = baCtx(); return !!(c && c.state === 'running'); }
+// the replay is to be heard now
+function baWant() { return baOn() && !!lr.playing && lrSeen() && baCtxOk(); }
+function baSave() { try { localStorage.setItem('kraken_ba', JSON.stringify({on: baUi.on, skip: baUi.skip})); } catch (e) {} }
+
+// --- the speakers' clock -------------------------------------------------------
+// the context time of the sample leaving the speakers now (monotonic within a session)
+function baE() {
+  const ctx = baCtx();
+  let e;
+  try {
+    const o = ctx.getOutputTimestamp ? ctx.getOutputTimestamp() : null;
+    if (o && o.contextTime > 0 && o.performanceTime > 0) e = o.contextTime + Math.max(0, performance.now() - o.performanceTime) / 1000;
+  } catch (x) {}
+  if (e === undefined || !Number.isFinite(e)) e = ctx.currentTime - (ctx.outputLatency || ctx.baseLatency || 0);
+  e = Math.min(e, ctx.currentTime);   // (never ahead of what the context has made)
+  if (baS) { if (baS.lastE !== undefined && e < baS.lastE) e = baS.lastE; baS.lastE = e; }
+  return e;
+}
+// the playhead of session S at speaker time E: before its start the anchor; in a time segment (sound
+// scheduled) the recording's time 1:1 from the segment's start; elsewhere the playback axis 1:1 from
+// the end of the last segment (or the anchor)
+function baPos(S, E) {
+  const G = S.ts;
+  let k = G.length - 1;
+  while (k >= 0 && G[k].Es > E) k--;
+  if (k < 0) {
+    if (S.E0 === null || E <= S.E0) return {a: S.a0, t: S.t0};
+    const a = S.a0 + (E - S.E0) * 1000;
+    return {a, t: lrTimeOf(a)};
+  }
+  const g = G[k];
+  if (E < g.Ee) { const t = g.t0 + (E - g.Es) * 1000; return {a: lrAxisOf(t), t}; }
+  const a = lrAxisOf(g.t0 + (g.Ee - g.Es) * 1000) + (E - g.Ee) * 1000;
+  return {a, t: lrTimeOf(a)};
+}
+
+// --- the session: one generation of the replay's sound --------------------------
+// (P2: baSync ends it whenever the replay is not to be heard or anything but the session moved the playhead)
+function baSync() {
+  const want = baWant();
+  if (baS && (!want || baS.lr !== lr || baS.segs !== lr.segs || baS.track !== +lr.src.track || lr.a !== baS.lastA)) baStop();
+  if (!baS && want) baStart();
+  baLiveMute(!!baS);
+  baTimerSet();
+  if (baOn()) { baStore(); baFetchPump(); baRpAsk(); }
+  else if (baSt && !(baOffered() && baSt.lr === lr)) { if (baSt.fly) { try { baSt.fly.ctl.abort(); } catch (e) {} } baSt = null; }
+  baRender();
+}
+function baStart() {
+  const ctx = baCtx();
+  const out = ctx.createGain();
+  out.connect(audioEngine.rp);
+  baS = {gen: ++baGen, lr, segs: lr.segs, track: +lr.src.track, a0: lr.a, t0: lr.t, lastA: lr.a, E0: null,
+         hold: performance.now() + BA_HOLD, out, src: [], ts: [], schedT: lr.t, lastE: undefined, at: performance.now()};
+  baStore();
+}
+function baStop() {
+  const S = baS;
+  baS = null;
+  if (!S) return;
+  const ctx = baCtx();
+  try {
+    const now = ctx.currentTime;
+    S.out.gain.cancelScheduledValues(now);
+    S.out.gain.setValueAtTime(S.out.gain.value, now);
+    S.out.gain.linearRampToValueAtTime(0, now + 0.002);
+    for (const s of S.src) { try { s.stop(now + 0.003); } catch (e) {} }
+  } catch (e) {}
+  S.src = [];
+  setTimeout(() => { try { S.out.disconnect(); } catch (e) {} }, 60);
+}
+function baLiveMute(m) {
+  if (m === baLiveMuted || !audioEngine || !audioEngine.live) { if (!audioEngine || !audioEngine.live) baLiveMuted = false; return; }
+  baLiveMuted = m;
+  try {
+    const g = audioEngine.live.gain, now = audioEngine.ctx.currentTime;
+    g.cancelScheduledValues(now);
+    g.setTargetAtTime(m ? 0 : 1, now, 0.004);
+  } catch (e) {}
+}
+// called by lrTick: true = the session moved the playhead (or holds it); false = no session, the tick
+// moves it (at 1x while the Audio toggle is on - lrSpeed)
+function baTick() {
+  baSync();
+  const S = baS;
+  if (!S) return false;
+  const ctx = baCtx();
+  if (S.E0 === null) {
+    if (performance.now() < S.hold && !baReadyAt(S.t0)) { baPump(); return true; }   // (the audio under the playhead first)
+    S.E0 = ctx.currentTime + BA_LEAD;
+  }
+  baSched();
+  const p = baPos(S, baE());
+  if (p.a >= lr.A1) { lr.a = lr.A1; lr.t = lrTimeOf(lr.A1); }
+  else { lr.a = Math.max(0, p.a); lr.t = p.t; }
+  S.lastA = lr.a;
+  baSkip();
+  return true;
+}
+// a 100 ms timer while the toggle is on: the checks of baSync between frames, the fetches and the
+// decoding; a hidden tab (no animation frames) is ticked from here
+function baTimerSet() {
+  const want = baOn() || !!baS;
+  if (want && !baTimer) baTimer = setInterval(baOnTimer, 100);
+  else if (!want && baTimer) { clearInterval(baTimer); baTimer = 0; }
+}
+function baOnTimer() {
+  try {
+    if (baS && lr && lr.playing && document.hidden) { cancelAnimationFrame(lrRaf); lrRaf = 0; lrTick(performance.now()); }
+    else baSync();
+    baEvict();
+    baPump();
+  } catch (e) { console.error('bearing audio:', e); }
+}
+
+// --- the fetched audio (per replay and track) ---------------------------------
+// baSt: {lr, track, ch: chunks in time order {t, flags, pk: [Uint8Array], dur, rs, pcm}, cov: known
+// intervals [[a, b)], fly, contNext, fails, retryAt, err}
+function baStore() {
+  if (!baOffered()) return null;
+  const tr = +lr.src.track;
+  if (baSt && baSt.lr === lr && baSt.track === tr) return baSt;
+  if (baSt && baSt.fly) { try { baSt.fly.ctl.abort(); } catch (e) {} }
+  baSt = {lr, track: tr, ch: [], cov: [], fly: null, contNext: null, fails: 0, retryAt: 0, err: '', decAt: null};
+  return baSt;
+}
+// the first time at or after t that is not known (the coverage)
+function baKnownTo(St, t) {
+  for (const [a, b] of St.cov) { if (a <= t && t < b) t = b; }
+  return t;
+}
+function baCovAdd(St, a, b) {
+  if (!(b > a)) return;
+  const out = [];
+  for (const x of St.cov) {
+    if (x[1] < a || x[0] > b) out.push(x);
+    else { a = Math.min(a, x[0]); b = Math.max(b, x[1]); }
+  }
+  out.push([a, b]);
+  out.sort((p, q) => p[0] - q[0]);
+  St.cov = out;
+}
+function baCovCut(St, a, b) {
+  const out = [];
+  for (const x of St.cov) {
+    if (x[1] <= a || x[0] >= b) { out.push(x); continue; }
+    if (x[0] < a) out.push([x[0], a]);
+    if (x[1] > b) out.push([b, x[1]]);
+  }
+  St.cov = out;
+}
+// the index of the first chunk ending after t
+function baChAt(St, t) {
+  const C = St.ch;
+  let lo = 0, hi = C.length;
+  while (lo < hi) { const m = (lo + hi) >> 1; if (C[m].t + C[m].dur <= t) lo = m + 1; else hi = m; }
+  return lo;
+}
+// the audio at time t can be scheduled: known, and its chunk (if any) decoded
+function baReadyAt(t) {
+  const St = baSt;
+  if (!St || baKnownTo(St, t) <= t) return false;
+  const c = St.ch[baChAt(St, t)];
+  return !c || c.t > t || !!c.pcm;
+}
+// the replay's span on the recording's clock (ms): its first and last row, the audio's pre-roll / hang around
+function baSpan() { return [lrTimeOf(0) - 1000, lrTimeOf(lr.A1) + 1500]; }
+function baFetchPump() {
+  const St = baStore();
+  if (!St || St.fly || performance.now() < St.retryAt || !baOn()) return;
+  const [s0, s1] = baSpan(), t = Math.max(s0, lr.t);
+  const ahead = d => Math.max(t + d, lrTimeOf(Math.min(lr.A1, lr.a + d)));
+  const u = baKnownTo(St, Math.max(s0, t - 300));
+  if (u >= Math.min(ahead(BA_REFILL), s1)) return;
+  const end = Math.min(Math.max(ahead(BA_AHEAD), u + 1000), s1);
+  if (end <= u) return;
+  baFetch(St, u, end, St.contNext !== null && Math.abs(u - St.contNext) < 1);
+}
+async function baFetch(St, t0, t1, cont) {
+  const ctl = new AbortController(), me = {ctl, t0, t1, cont, timedOut: false};
+  St.fly = me;
+  const to = setTimeout(() => { me.timedOut = true; ctl.abort(); }, BA_FETCH_TO);
+  const mine = () => baSt === St && St.fly === me;
+  try {
+    const r = await fetch(`bearing_audio?track=${St.track}&t0=${Math.floor(t0)}&t1=${Math.ceil(t1)}`,
+                          {cache: 'no-store', headers: bhExportHeaders(), signal: ctl.signal});
+    if (!mine()) return;
+    if (!r.ok) throw new Error(bhExportWhy(r.status, await r.text().catch(() => '')));
+    const buf = await r.arrayBuffer();
+    if (!mine()) return;
+    const A = baParse(buf);
+    if (A.track !== St.track) throw new Error('the receiver answered for another track');
+    baAdd(St, A, cont, Math.floor(t0));
+    St.fails = 0; St.err = '';
+  } catch (e) {
+    if (mine()) {
+      St.fails++;
+      St.err = me.timedOut ? 'the receiver did not send the audio in time' : (e && e.message) || String(e);
+      St.retryAt = performance.now() + Math.min(8000, 500 * Math.pow(2, St.fails));
+    }
+  } finally {
+    clearTimeout(to);
+    if (St.fly === me) St.fly = null;
+    if (baSt === St) { baPump(); baFetchPump(); baRender(); }
+  }
+}
+// KBA1 (bearing-audio.md, section 4) -> {track, t0, t1, next, ch: [{t, flags, pk}]}; throws when malformed
+function baParse(buf) {
+  const v = new DataView(buf), n = buf.byteLength;
+  if (n < 40 || v.getUint8(0) !== 75 || v.getUint8(1) !== 66 || v.getUint8(2) !== 65 || v.getUint8(3) !== 49) throw new Error('not the audio the page expects (KBA1)');
+  if (v.getUint32(4, true) !== 1) throw new Error('an audio format version this page does not know');
+  const i64 = o => Number(v.getBigInt64(o, true));
+  const A = {track: v.getUint32(8, true), t0: i64(16), t1: i64(24), next: i64(32), ch: []};
+  const nc = v.getUint32(12, true);
+  let o = 40;
+  for (let k = 0; k < nc; k++) {
+    if (o + 12 > n) throw new Error('the audio was cut short');
+    const t = i64(o), flags = v.getUint16(o + 8, true), np = v.getUint16(o + 10, true);
+    o += 12;
+    const pk = [];
+    for (let j = 0; j < np; j++) {
+      if (o + 2 > n) throw new Error('the audio was cut short');
+      const len = v.getUint16(o, true);
+      o += 2;
+      if (o + len > n) throw new Error('the audio was cut short');
+      pk.push(new Uint8Array(buf, o, len));
+      o += len;
+    }
+    if (np) A.ch.push({t, flags, pk});
+  }
+  return A;
+}
+function baAdd(St, A, cont, asked) {
+  const C = St.ch;
+  let first = true;
+  for (const x of A.ch) {
+    const c = {t: x.t, flags: x.flags, pk: x.pk, dur: 20 * x.pk.length, rs: first && !cont, pcm: null};
+    first = false;
+    let lo = 0, hi = C.length;
+    while (lo < hi) { const m = (lo + hi) >> 1; if (C[m].t < c.t) lo = m + 1; else hi = m; }
+    if (lo < C.length && C[lo].t === c.t) continue;   // (had it: a chunk across the range's edge comes again)
+    C.splice(lo, 0, c);
+  }
+  const end = A.next > 0 ? A.next : A.t1;
+  baCovAdd(St, Math.min(asked, A.t0), end);
+  St.contNext = A.next > 0 ? A.next : null;
+}
+// keep it bounded (P5): raw audio from BA_BEHIND behind the playhead, BA_KEEP in all (the farthest from the
+// playhead goes first); decoded samples only around the playhead
+function baEvict() {
+  const St = baSt;
+  if (!St) return;
+  if (St.lr !== lr) { if (St.fly) { try { St.fly.ctl.abort(); } catch (e) {} } baSt = null; return; }
+  const t = lr.t, C = St.ch;
+  let k = 0;
+  while (k < C.length && C[k].t + C[k].dur < t - BA_BEHIND) k++;
+  if (k) { C.splice(0, k); baCovCut(St, -Infinity, t - BA_BEHIND); }
+  let tot = 0;
+  for (const c of C) tot += c.dur;
+  while (tot > BA_KEEP && C.length) {
+    const a = C[0], b = C[C.length - 1], far = Math.abs(a.t - t) > Math.abs(b.t - t) ? 0 : C.length - 1, c = C[far];
+    C.splice(far, 1); tot -= c.dur;
+    baCovCut(St, c.t, c.t + c.dur);
+  }
+  const ah = document.hidden ? BA_DEC_HID : BA_DEC;
+  for (const c of C) if (c.pcm && (c.t + c.dur < t - 3000 || c.t > t + ah + 30000)) c.pcm = null;
+}
+// decoding: in time order from the playhead, BA_DEC ahead; the decoder reset at a run start, at the
+// first chunk of an answer that was not a continuation, wherever decoding does not continue the chunk
+// before (another store, a seek)
+async function baPump() {
+  if (baDecBusy) return;
+  baDecBusy = true;
+  try {
+    for (let n = 0; n < 600; n++) {
+      const St = baSt;
+      if (!St || St.lr !== lr || !lr) break;
+      const ah = document.hidden ? BA_DEC_HID : BA_DEC, t0 = lr.t - 300, t1 = lr.t + ah;
+      let c = null;
+      for (let k = baChAt(St, t0); k < St.ch.length && St.ch[k].t < t1; k++) if (!St.ch[k].pcm) { c = St.ch[k]; break; }
+      if (!c) break;
+      if (!baDec) {
+        const D = window['opus-decoder'] && window['opus-decoder'].OpusDecoder;
+        if (!D) throw new Error('the page\'s Opus decoder did not load');
+        const d = new D({channels: 1, sampleRate: 48000, preSkip: 0});
+        await d.ready;
+        baDec = d; St.decAt = null;
+      }
+      const at = St.decAt;
+      if ((c.flags & 1) || c.rs || !at || at.dec !== baDec || at.t !== c.t || baSt !== St) { await baDec.reset(); }
+      if (baSt !== St || St.ch.indexOf(c) < 0) continue;
+      const pcm = new Float32Array(c.pk.length * 960);
+      for (let j = 0; j < c.pk.length; j++) {
+        try {
+          const r = baDec.decodeFrame(c.pk[j]), d = r && r.channelData && r.channelData[0];
+          if (d) pcm.set(d.length > 960 ? d.subarray(0, 960) : d, j * 960);   // (20 ms each, whatever came: the time stays exact)
+        } catch (e) {}
+      }
+      c.pcm = pcm;
+      St.decAt = {dec: baDec, t: c.t + c.dur};
+      if (baS) baSched();
+    }
+  } catch (e) {
+    baFault = (e && e.message) || String(e);
+  } finally { baDecBusy = false; }
+}
+
+// --- scheduling: the decoded chunks onto the session's clock ---------------------
+function baSched() {
+  const S = baS, St = baSt, ctx = baCtx();
+  if (!S || S.E0 === null || !St || St.lr !== S.lr || St.track !== S.track || !ctx) return;
+  const horizon = ctx.currentTime + (document.hidden ? BA_SCHED_HID : BA_SCHED), minE = ctx.currentTime + BA_MARGIN;
+  for (let k = baChAt(St, S.schedT); k < St.ch.length; k++) {
+    const c = St.ch[k];
+    if (c.t + c.dur <= S.schedT) continue;
+    if (!c.pcm) break;                                     // (decoding is in order: wait for it)
+    if (baKnownTo(St, S.schedT) < c.t) break;             // (unknown between: there may be audio before it)
+    const g = S.ts[S.ts.length - 1], te = g ? g.t0 + (g.Ee - g.Es) * 1000 : S.t0;
+    let Es, off = Math.max(0, S.schedT - c.t), ext = false;
+    if (g && Math.abs(c.t + off - te) < 2 && g.Ee >= minE) { Es = g.Ee; ext = true; }   // contiguous: on the same segment
+    else {
+      // in silence the playhead follows the axis from the base: the chunk starts where the axis reaches it
+      const bE = g ? g.Ee : S.E0, bA = g ? lrAxisOf(te) : S.a0;
+      Es = bE + (lrAxisOf(c.t + off) - bA) / 1000;
+      if (Es < Math.max(bE, minE)) {                       // late (or the chunk holds the anchor): joined where the clock is
+        Es = Math.max(bE, minE);
+        const tj = lrTimeOf(bA + (Es - bE) * 1000);
+        if (tj >= c.t + c.dur) { S.schedT = c.t + c.dur; continue; }
+        off = Math.max(off, tj - c.t);
+      }
+    }
+    if (Es > horizon) break;
+    const n0 = Math.round(off * 48), len = c.pcm.length - n0;
+    if (len <= 0) { S.schedT = c.t + c.dur; continue; }
+    const b = ctx.createBuffer(1, len, 48000);
+    b.copyToChannel(n0 ? c.pcm.subarray(n0) : c.pcm, 0);
+    const s = ctx.createBufferSource();
+    s.buffer = b;
+    s.connect(S.out);
+    s.start(Es);
+    s.onended = () => { const i = S.src.indexOf(s); if (i >= 0) S.src.splice(i, 1); try { s.disconnect(); } catch (e) {} };
+    S.src.push(s);
+    if (ext) g.Ee += len / 48000;
+    else S.ts.push({Es, Ee: Es + len / 48000, t0: c.t + n0 / 48});
+    S.schedT = c.t + c.dur;
+    if (S.ts.length > 400) S.ts.splice(0, S.ts.length - 400);   // (only the last ones are read)
+  }
+}
+
+// --- Skip silence -------------------------------------------------------------
+// the next audio at or after t (ms) as known: the fetched chunks where fetched, else the replay's runs
+// (BRG_AUD_Q); null: none known / not known
+function baNextAudio(t) {
+  const St = baSt;
+  let u = t;
+  if (St && St.lr === lr) {
+    u = baKnownTo(St, t);
+    const c = St.ch[baChAt(St, t)];
+    if (c && c.t < u) return Math.max(t, c.t);
+  }
+  const R = baRp && baRp.lr === lr && baRp.track === +lr.src.track ? baRp : null;
+  if (!R || u < R.t0 || u >= R.t1) return u > t ? null : undefined;   // (nothing known past u)
+  for (const r of R.runs) if (r[1] > u) return Math.max(u, r[0]);
+  return null;
+}
+function baSkip() {
+  const S = baS;
+  if (!baUi.skip || !S || S.E0 === null || !lr.playing) return;
+  const g = S.ts[S.ts.length - 1];
+  if (g && baE() < g.Ee + 0.05) return;                    // (sound playing or just ended)
+  const t = lr.t, nx = baNextAudio(t);
+  if (nx === undefined || nx === null || nx < t + BA_SKIP_LOOK) return;   // (not known, none ahead, or audio within 2 s: no jump)
+  const tg = nx - BA_SKIP_PRE, end = lrTimeOf(lr.A1);
+  if (!(tg > t) || tg > end) return;
+  baSkips++;
+  lrSeekAxis(lrAxisOf(tg), false, true);   // (baSync: a new session from there)
+}
+
+// --- the questions: BRG_AUD_Q (one out at a time; the newest wanted one of each kind waits) ---------
+function baAsk(kind, track, t0, t1, extra) {
+  if (!baHas() || !Number.isFinite(+track)) return;
+  baQWant[kind] = Object.assign({kind, track: +track, t0: Math.floor(t0), t1: Math.ceil(t1)}, extra || {});
+  baQPump();
+}
+function baQPump() {
+  if (!baHas() || !ws || ws.readyState !== 1) return;
+  const now = performance.now();
+  if (baQFly && now - baQFly.at < BA_Q_LOST) return;
+  baQFly = null;
+  const k = baQWant.sel ? 'sel' : baQWant.rp ? 'rp' : baQWant.lane ? 'lane' : null;
+  if (!k) return;
+  if (now - baQLast < BA_Q_GAP) { if (!baQT) baQT = setTimeout(() => { baQT = 0; baQPump(); }, BA_Q_GAP - (now - baQLast) + 1); return; }
+  const q = baQWant[k];
+  baQWant[k] = null;
+  q.req = ++baReq; q.at = now;
+  baQFly = q; baQLast = now; baQSent++;
+  ws.send(`BRG_AUD_Q:${q.req}:${q.track}:${q.t0}:${q.t1}`);   // (transport level - not a command: no echo, never held back)
+}
+function baOnAnswer(m) {
+  const q = baQFly;
+  if (!q || !m || m.req !== q.req) return;   // (a lost question's late answer: dropped)
+  baQFly = null;
+  const runs = Array.isArray(m.runs) ? m.runs.filter(r => Array.isArray(r) && Number.isFinite(r[0]) && Number.isFinite(r[1]) && r[1] >= r[0]) : [];
+  const A = {track: q.track, t0: q.t0, t1: q.t1, res: Number.isFinite(m.res) && m.res > 0 ? m.res : 1000, runs, at: performance.now()};
+  if (q.kind === 'lane') { baLane = A; bhDrawSoon(); }
+  else if (q.kind === 'rp') { if (q.lr === lr) { baRp = Object.assign(A, {lr: q.lr}); baRender(); } }
+  else if (q.kind === 'sel') baSelAnswer(q, A);
+  baQPump();
+}
+// the replay's runs (for Skip silence and Select), asked once per replay
+function baRpAsk() {
+  if (!baOffered() || (baRp && baRp.lr === lr) || (baQWant.rp && baQWant.rp.lr === lr) || (baQFly && baQFly.kind === 'rp' && baQFly.lr === lr)) return;
+  const [a, b] = baSpan();
+  baAsk('rp', lr.src.track, a, b, {lr});
+}
+
+// --- the audio lane (bhDrawHist) -----------------------------------------------
+// left of the plot, right of the activity strip: where the VFO shown has audio (--spec), on the graph's
+// axis (a replay's: its cut gaps too); asked for the view and a quarter more on each side, again when
+// the view leaves that, when it is much narrower than what was asked, and every 5 s at the present
+function baLaneDraw(c, g, rp, t0, t1, span) {
+  if (!baHas()) return;
+  let track = null;
+  if (rp) { if (lr.src && lr.src.kind === 'hist') track = +lr.src.track; }
+  else { const vs = bhVfoStatus(bhVfo()); if (vs) track = +vs.track; }
+  const x = BH_GUT + BH_ACT + 1, mh = g.y1 - g.y0;
+  if (!baCol) {
+    const cs = getComputedStyle(document.documentElement);
+    baCol = {well: cs.getPropertyValue('--s0').trim() || '#05080c', run: cs.getPropertyValue('--spec').trim() || '#9a76d4'};
+  }
+  c.fillStyle = baCol.well;
+  c.fillRect(x, g.y0, BA_LANE, mh);
+  if (track === null || !Number.isFinite(track) || !(span > 0)) return;
+  // the view on the recording's clock (ms)
+  const ta = rp ? lrTOfG(Math.max(0, t0 * 1000)) : t0 * 1000, tb = rp ? lrTOfG(Math.min(lr.G1, t1 * 1000)) : t1 * 1000;
+  const L = baLane && baLane.track === track ? baLane : null, w = tb - ta, live = !rp && bhUi.live;
+  const want = !L || ta < L.t0 || tb > L.t1 || (L.t1 - L.t0 > 4 * 1.5 * w && L.res > 1000) || (live && performance.now() - L.at > 5000);
+  if (want && w > 0) {
+    const key = track + ':' + Math.round(ta / 1000) + ':' + Math.round(tb / 1000);
+    const W = baQWant.lane;
+    if (!(W && W.key === key) && !(baQFly && baQFly.kind === 'lane' && baQFly.key === key && !live))
+      baAsk('lane', track, ta - w / 4, tb + (live ? 0 : w / 4), {key});
+  }
+  if (!L) return;
+  const yOf = ms => g.y0 + (t1 - (rp ? lrGOf(ms) / 1000 : ms / 1000)) / span * mh;
+  c.save();
+  c.beginPath(); c.rect(x, g.y0, BA_LANE, mh); c.clip();
+  c.fillStyle = baCol.run;
+  for (const r of L.runs) {
+    if (r[1] < ta || r[0] > tb) continue;
+    const ya = yOf(r[1]), yb = yOf(r[0]);
+    c.fillRect(x, ya, BA_LANE, Math.max(1, yb - ya));
+  }
+  c.restore();
+}
+
+// --- the replay's controls: Audio, Skip silence, Select ---------------------------
+function baStripHtml() {
+  return `<span class="lr-aud" id="lr-aud" hidden>` +
+    `<button type="button" class="map-btn" id="lr-a-on" onclick="baToggle()" aria-pressed="false">${icon('speaker')}<span>Audio</span></button>` +
+    `<button type="button" class="map-btn" id="lr-a-skip" onclick="baSetSkip()" aria-pressed="false" title="Skip silence: where the next 2 s have no audio, jump to just before the next audio">${icon('next')}<span>Skip</span></button>` +
+    `<button type="button" class="map-btn" id="lr-a-sel" onclick="baSelect()" title="Select by ear (S): the stretch of audio under the playhead into the selected timeframes - pressed on a selected one, out again">${icon('plus')}<span>Select</span></button>` +
+    `</span>`;
+}
+let baRendered = '';
+function baRender() {
+  const box = $id('lr-aud');
+  if (!box) return;
+  const off = baOffered(), on = baOn();
+  let fault = '';
+  if (on) {
+    const ctx = baCtx();
+    if (!ctx) fault = 'The page\'s audio is not started yet: press Audio again';
+    else if (ctx.state !== 'running') fault = 'The browser holds the page\'s audio: press Audio (or anywhere on the page) to allow it';
+    else if (baSt && baSt.err) fault = 'The audio could not be fetched: ' + baSt.err + ' (trying again)';
+    else if (baFault) fault = baFault;
+  }
+  const run = on ? baRunAt(lr.t) : null, sel = !!(run && lrSelStored().some(q => q.t1 >= run[0] && q.t0 <= run[1]));
+  const k = [off, on, fault, baUi.skip, !!run, sel, lrSpeed()].join('|');
+  if (k === baRendered) return;
+  baRendered = k;
+  box.hidden = !off;
+  const a = $id('lr-a-on'), s = $id('lr-a-skip'), se = $id('lr-a-sel');
+  a.classList.toggle('on', on);
+  a.classList.toggle('w', !!fault);
+  a.setAttribute('aria-pressed', on ? 'true' : 'false');
+  a.innerHTML = icon(fault ? 'warn' : on ? 'speaker' : 'mute') + '<span>Audio</span>';
+  a.title = fault ? fault : on ? 'Audio on: the audio recorded with these bearings plays with the replay, at 1× (the live audio is silent meanwhile) - press to turn it off'
+                               : 'Audio: hear the audio recorded with these bearings in step with the replay (it then plays at 1×)';
+  s.classList.toggle('on', on && baUi.skip);
+  s.setAttribute('aria-pressed', baUi.skip ? 'true' : 'false');
+  s.setAttribute('aria-disabled', on ? 'false' : 'true');
+  se.classList.toggle('on', sel);
+  se.setAttribute('aria-disabled', run ? 'false' : 'true');
+  const sp = $id('lr-speed');
+  if (sp) { sp.disabled = on; const v = String(lrSpeed()); if (sp.value !== v) sp.value = v; }
+}
+async function baToggle() {
+  if (!baOffered()) return;
+  baUi.on = !baUi.on;
+  baSave();
+  baFault = '';
+  if (baUi.on) {
+    try {   // (a press: the browser lets the page's audio start)
+      if (!audioEngine.init) await audioEngine.initialize();
+      if (audioEngine.ctx && audioEngine.ctx.state !== 'running') await audioEngine.ctx.resume();
+    } catch (e) {}
+  }
+  if (lr) lr.last = performance.now();
+  baSync();
+  if (lr) lrRenderDyn(true);
+}
+function baSetSkip() {
+  if (!baOn()) return;
+  baUi.skip = !baUi.skip;
+  baSave();
+  baRender();
+}
+
+// --- Select by ear ---------------------------------------------------------------
+// the run (res 1000) holding time t: from the replay's runs, else from the fetched chunks around t
+function baRunAt(t) {
+  const R = baRp && baRp.lr === lr && baRp.res <= 1000 && t >= baRp.t0 && t <= baRp.t1 ? baRp : null;
+  if (R) { for (const r of R.runs) { if (r[0] <= t && t <= r[1]) return r; if (r[0] > t) break; } return null; }
+  return null;
+}
+function baSelect() {
+  if (!baOffered() || !lr || !lr.idx) return;
+  const t = lr.t;
+  if (baRp && baRp.lr === lr && baRp.res <= 1000 && t >= baRp.t0 && t <= baRp.t1) { baSelApply(baRunAt(t)); return; }
+  baSelPend = {lr, t, w: 15 * 60000, n: 0};
+  baAsk('sel', lr.src.track, t - baSelPend.w, t + baSelPend.w, {lr});
+}
+function baSelAnswer(q, A) {
+  const P = baSelPend;
+  if (!P || P.lr !== lr || q.lr !== lr) return;
+  let r = null;
+  for (const x of A.runs) if (x[0] <= P.t && P.t <= x[1]) { r = x; break; }
+  // (a coarser answer than 1 s: a narrower window; a run cut at the window's edge: a wider one)
+  if (A.res > 1000 && P.w > 60000 && P.n < 4) { P.w /= 4; P.n++; baAsk('sel', q.track, P.t - P.w, P.t + P.w, {lr}); return; }
+  if (r && A.res <= 1000 && (r[0] <= A.t0 || r[1] >= A.t1) && P.w < 6 * 3600000 && P.n < 4) { P.w *= 4; P.n++; baAsk('sel', q.track, P.t - P.w, P.t + P.w, {lr}); return; }
+  baSelPend = null;
+  if (A.res <= 1000) baSelApply(r);
+}
+function baSelApply(r) {
+  if (!r || !lr) return;   // (no audio under the playhead: nothing)
+  const S = lrSelStored(), hit = q => q.t1 >= r[0] && q.t0 <= r[1];
+  if (S.some(hit)) bhSelPut(S.filter(q => !hit(q)));
+  else bhSelAddMs(r[0], r[1]);
+  baRendered = '';
+  baRender();
+}
+
+// --- the recording controls (drRender) --------------------------------------------
+function baRecRender(force) {
+  const A = baHas() ? bhStatus.audio : null;
+  for (const id of ['dr-aud-l', 'dr-aud-box', 'dr-x-aud']) {
+    const e = $id(id), d = A ? '' : 'none';
+    if (e && e.style.display !== d) e.style.display = d;
+  }
+  if (!A) return;
+  const cb = $id('dr-aud'), l = $id('dr-aud-l');
+  if (cb) cb.checked = !!A.on;
+  if (l) {
+    l.classList.toggle('on', !!A.on);
+    const tt = A.on ? 'Audio is recorded with the bearings (each VFO the history records, while its squelch is open) - uncheck to stop'
+                    : 'Record the audio too: what each VFO the history records hears, while its squelch is open';
+    if (l.title !== tt) l.title = tt;
+  }
+  const mbf = b => b >= 1e9 ? (b / 1e9).toFixed(2) + ' GB' : (b / 1e6).toFixed(1) + ' MB';
+  const used = $id('dr-aud-used');
+  if (used) used.textContent = mbf(+A.bytes || 0);
+  const mb = $id('dr-aud-mb');
+  if (mb && (force || document.activeElement !== mb) && +mb.value !== +A.mb) mb.value = +A.mb;
+  const ids = Array.isArray(A.rec) ? A.rec.filter(Number.isFinite) : [];
+  const day = s => s > 0 ? bhTime(s, false, true) : '';
+  const h = (A.err ? `<div class="e">${icon('warn')} ${escapeHtml(String(A.err))}</div>` : '') +
+    (A.on && ids.length ? `<div>Recording the audio of ${ids.map(v => 'D' + (v | 0)).join(', ')}</div>` : '') +
+    (A.oldest > 0 ? `<div>Audio kept from ${escapeHtml(day(+A.oldest))}${A.newest > 0 ? ' to ' + escapeHtml(day(+A.newest)) : ''}</div>` : '') +
+    (A.dropped > 0 ? `<div class="w" title="Audio the receiver could not write in time (a slow disk): those moments have no audio">${(+A.dropped).toLocaleString()} chunks dropped</div>` : '');
+  const n = $id('dr-aud-note');
+  if (n && n.dataset.html !== h) { n.dataset.html = h; n.innerHTML = h; }
+}
+function baSetRec(cb) {
+  const A = baHas() ? bhStatus.audio : null;
+  if (A) send('BRG_AUD:' + (cb.checked ? 1 : 0));
+  cb.checked = !!(A && A.on);   // (the status says when it is: never ahead of the receiver)
+}
+function baSetMb(inp) {
+  const A = baHas() ? bhStatus.audio : null, v = Math.round(+inp.value);
+  if (A && Number.isFinite(v) && v > 0) send('BRG_AUD_MB:' + v);
+  if (A) inp.value = +A.mb;   // (the receiver's value until its status echoes the new one - it clamps)
+}
+async function baDelete() {
+  const A = baHas() ? bhStatus.audio : null;
+  if (!A) return;
+  const ok = await uiConfirm({title: 'Delete audio', icon: 'trash', ok: 'Delete', danger: true,
+    text: `All audio recorded with the bearings (${((+A.bytes || 0) / 1e6).toFixed(1)} MB) is deleted on the receiver. The bearings stay.`});
+  if (ok && baHas()) send('BRG_AUD_DELETE');
+}
+// the Export popover's Download: the audio of the graph's span (a replay of the recording shown: the
+// part of it the graph shows), of the VFO chosen there (All VFOs: the graph's VFO), as one Ogg Opus file
+async function baDownload() {
+  if (!baHas()) return;
+  let [t0, t1] = bhRange();
+  if (bhRpOpen()) { const R = bhRvGet(); t0 = lrTOfG(Math.max(0, R.a1 - R.span)) / 1000; t1 = lrTOfG(Math.min(lr.G1, R.a1)) / 1000; }
+  else if (bhRpView()) {
+    uiAlert({title: 'Download audio', icon: 'download', text: 'The Bearings graph shows a DoA log file, not the recording: close the replay (Close, under the graph) to download the audio of the span the graph shows.'});
+    return;
+  }
+  let track = +(($id('dr-x-vfo') || {}).value);
+  if (!(track >= 0)) { const vs = bhRpOpen() ? {track: lr.src.track} : bhVfoStatus(bhVfo()); track = vs ? +vs.track : NaN; }
+  if (!Number.isFinite(track)) { uiAlert({title: 'Download audio', icon: 'download', text: 'No VFO with a recorded history.'}); return; }
+  const btn = $id('dr-x-aud-btn');
+  if (btn) btn.disabled = true;
+  try {
+    const r = await fetch(`bearing_audio?track=${track}&t0=${Math.floor(t0 * 1000)}&t1=${Math.ceil(t1 * 1000)}&fmt=ogg`, {cache: 'no-store', headers: bhExportHeaders()});
+    if (!r.ok) {
+      const tx = await r.text().catch(() => '');
+      uiAlert({title: 'Download audio', icon: 'download', text: r.status === 413 ? 'More than 6 hours of audio in this span: zoom the graph in (the mouse wheel).'
+                                                              : r.status === 404 ? 'No audio was recorded in this span.' : bhExportWhy(r.status, tx)});
+      return;
+    }
+    const blob = await r.blob();
+    if (!blob.size) { uiAlert({title: 'Download audio', icon: 'download', text: 'No audio was recorded in this span.'}); return; }
+    const m = /filename="([^"/\\]+)"/.exec(r.headers.get('Content-Disposition') || '');
+    const url = URL.createObjectURL(blob), a = document.createElement('a');
+    a.href = url; a.download = m ? m[1] : `bearing_audio_${track}.opus`;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  } catch (e) {
+    uiAlert({title: 'Download audio', icon: 'download', text: 'The download failed: ' + ((e && e.message) || e)});
+  } finally { if (btn) btn.disabled = false; }
+}
+// (a tab hidden / shown: the timer takes over the ticks / gives them back)
+document.addEventListener('visibilitychange', () => { try { baSync(); } catch (e) {} });
 
 // ================================================================
 // 📼 RECORDER (recorder.cpp, recorder_audio.cpp; recordings played by playback.cpp)

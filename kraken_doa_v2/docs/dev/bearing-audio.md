@@ -217,3 +217,62 @@ Sync invariants (the page's part of "the audio lines up"):
 - This page with an older receiver: no `audio` in the status - no audio
   control, no `BRG_AUD_Q`, no fetch.
 - No binary WebSocket message type is added.
+
+## 8. The page
+
+The page's side (`kraken_doa.html`, the section "🔊 BEARING AUDIO" after
+the bearing history; its state `baUi` / `baLane` in the globals block).
+
+### Design principles
+
+1. **One clock while listening: the AudioContext's.** While a replay plays
+   with Audio on, the playhead is not moved by the animation frames' time
+   but by the time of the sample leaving the speakers (`baE`:
+   `getOutputTimestamp`, else `currentTime` less the output latency). The
+   session's clock (`baS.clk`) has two modes: where sound is scheduled the
+   playhead moves 1:1 in the recording's time from the sound's anchor
+   (`lr.t = v0 + (E - E0)`, the playback axis follows with `lrAxisOf`);
+   in silence it moves 1:1 on the playback axis (`lr.a = v0 + (E - E0)`,
+   `lrTimeOf` gives the time). The switch points are fixed in advance:
+   a run's first chunk is scheduled at the context time at which the
+   playhead's axis motion reaches its first sample, and the sound's end is
+   where the playhead leaves it. Because the sound and the playhead are
+   two readings of one clock, P1 does not depend on the frame rate: a
+   shortened pause (time runs faster than the axis there) is crossed on the
+   axis and the next run starts where the axis reaches it; a thinned
+   replay's holds only change which row is shown, not the clock; a hidden
+   tab keeps the clock (a 250 ms timer ticks while hidden and sound is
+   scheduled 5 s ahead then), and after a frozen page the position is read
+   from the clock again. A chunk that could not be started on time (late
+   decode or fetch) is started at the offset the clock says - joined late,
+   never shifted. A suspended or missing AudioContext: no session - the
+   replay plays at 1x on the animation-frame clock, silent, the toggle says
+   why.
+2. **P2 by construction: one writer of the playhead while sound plays.**
+   Sound comes only from the session (`baS`, one generation of source nodes
+   behind one GainNode). `baSync()` - called by `bhOnReplay` (every seek,
+   step, pause, close, signal change and every tick), by the tick and by a
+   100 ms timer - ends the generation when the replay should not be heard
+   (paused, closed, the toggle off, not shown, another replay or track) or
+   when the playhead is not where the session's clock last put it
+   (`lr.a !== baS.lastA`): any other writer of the playhead is a seek. A new
+   generation starts from the playhead as it is, with a new GainNode; the
+   old one is faded (2 ms) and disconnected. No caller has to remember to
+   stop the sound.
+3. **Fetching.** The audio is fetched by time from the playhead: whatever
+   is not yet known from the playhead (less 0.3 s) to 12 s of playback
+   ahead (on the playback axis - a shortened pause is minutes of time),
+   when less than 7 s ahead is known; one fetch at a time, 6 s timeout,
+   aborted when the replay or track changes (an answer for another store is
+   dropped). A `next_ms` is asked again from there as a continuation. The
+   raw chunks are kept from 20 s behind the playhead (at most 10 minutes of
+   audio in all); they are decoded (the page's own Opus decoder instance,
+   reset at every flagged chunk, at the first chunk of an answer that was
+   not a continuation and wherever decoding jumps) at most 4 s ahead (8 s
+   in a hidden tab) and the decoded samples are dropped 3 s behind. After a
+   start or a seek while playing the playhead waits for the audio under it
+   to be known, at most 1.5 s; a late fetch is silence while the playhead
+   goes on, and the sound joins at the right offset when it comes. Skip
+   silence reads the fetched chunks where they are known and otherwise the
+   `BRG_AUD_Q` runs of the replay (asked once per replay for its whole
+   span).
