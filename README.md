@@ -854,9 +854,10 @@ sudo apt-get install -y libcodec2-1.2
 ```
 
 The package name carries the library's version: `libcodec2-1.2` on Debian 13
-(trixie) and Ubuntu 24.04 or later, `libcodec2-1.0` on Debian 12 (bookworm,
-also Raspberry Pi OS) and Ubuntu 22.04, `libcodec2-0.9` on Debian 11
-(Ubuntu has them in `universe`). Only the runtime library is needed, not `libcodec2-dev`. macOS:
+(trixie) and Ubuntu 24.04 or later, `libcodec2-1.0` on Debian 12 (bookworm)
+and Ubuntu 22.04, `libcodec2-0.9` on Debian 11. Raspberry Pi OS uses the
+name of the Debian release it is built on; Ubuntu has them in `universe`.
+Only the runtime library is needed, not `libcodec2-dev`. macOS:
 `brew install codec2`. Set `KRAKEN_CODEC2_LIB=/path/to/libcodec2.so.1.2` to
 use one elsewhere (`none` turns it off; a path that doesn't load falls back
 to the system's). Without it the M17 decoder still shows everything of a

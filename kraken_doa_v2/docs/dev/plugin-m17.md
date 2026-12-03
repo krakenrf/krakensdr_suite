@@ -223,7 +223,56 @@ acquisitions (`M17-ACQ`), EoT (`M17-EOT`) and late joins (`M17-LATE`).
 
 ## Real recordings
 
-None was run. Public ones: the SigIDWiki "M17 RF Protocol" page links an
-IQ recording and an audio sample. A real recording, when someone takes
-one, goes into the IQ library (`~/krakensdr_iq_library`) and into
-`tools/testsignals.json`.
+No real IQ recording of M17 was found (2026-12-04). The one public sample,
+SigIDWiki's "M17 RF Protocol" page, is 30 s of receiver AUDIO as MP3,
+uploaded 2021-09 (IQ library `m17/sigidwiki__M17_10m`, private content).
+It does not decode, and what it shows is limited:
+
+- As it is, nothing: the receiver's de-emphasis (-11 dB at 1.2 kHz, -19 dB
+  at 3 kHz) and a sample clock that drifts ~240 ppm within the 30 s close
+  the eye (kurtosis at the symbol instants 2.7; four levels give 1.64).
+- Resampled onto its own 4800 Hz clock line and equalized (41-tap T/2 FIR,
+  trained on the stream sync word, then decision-directed; eye judged on the
+  184 non-sync symbols: MER 14.7 dB, kurtosis 1.61), then FM-modulated back
+  to IQ: the stream sync word is exact in 704 of 738 frames, the LICH's
+  Golay words pass (no correction needed in a third to a half of the
+  attempts), the LICH counter runs 0-5 in order and the link setup data
+  assembled from the LICH passes its CRC with TYPE = stream, voice, Codec 2
+  3200, no encryption. So the polarity, the dibit mapping, the randomizer,
+  the interleaver, the Golay code, the LICH layout and the LSF CRC are
+  confirmed on a real transmitter - by the plugin's dump and by a separate
+  check written from the spec alone.
+- The stream PAYLOAD fails in every frame (re-encode disagreements median
+  36-40, the limit is 26), in the separate spec-only check just the same
+  (27-35 errors a frame), and no variant tried fits (tap order, output
+  order, the 12 rotations of P2, no puncturing, P1, a 164-bit layout with a
+  CRC, every pair of K <= 5 polynomials). Its callsign field is also
+  little-endian base-40, with the broadcast address in the other field -
+  not the specification's layout. A transmitter of 2021 with an early frame
+  format, in other words: the recording can't settle whether the plugin
+  reads the convolutional code and P2 as today's transmitters send them.
+  That rests on the specification's vectors and on a second encoder written
+  independently from the specification (below).
+
+A recording of a current transmitter, when someone takes one, goes into
+the IQ library (`~/krakensdr_iq_library`) and its result here.
+
+## A second encoder, written independently (2026-12-04)
+
+`tools/m17_gen.py` and the decoder have one author, so their agreeing
+shows one reading of the specification to be self-consistent, no more. A
+reviewer therefore wrote an encoder of its own from v2.1.1 of the
+specification before opening the plugin's generator, coding layer or this
+file (job scratch, not in the repo; it asserts the spec's CRC vectors, the
+address example, the 12 rows of the Golay generator matrix and three
+interleaver entries). Result: on identical input the two encoders' symbol
+streams are identical - 120 link setup / stream frames, 10 packet frames,
+10 BERT frames, both preambles, the EoT - and the decoder decodes that
+encoder's transmissions exactly (voice 3200 and 1600 + data bit for bit
+against the library's own decode, text and GNSS META, extended callsigns,
+packets up to 823 bytes, BERT with injected errors, signed streams,
+encrypted streams muted; also at 12 dB with +1.5 kHz, inverted IQ, 0.6x
+and 1.4x deviation). Two readings of the text agree on the convolutional
+code, the three puncture patterns, the interleaver and the randomizer;
+neither was checked against another implementation or a current
+transmitter.

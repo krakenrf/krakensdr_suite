@@ -236,8 +236,8 @@ librtlsdr fork and its tools, libusb). Pass the folder on with the package
     `libcodec2.dll`, `libgcc_s_seh-1.dll` and `libwinpthread-1.dll` -
     MSYS2's `libcodec2.dll` needs the GCC runtime DLL, which needs the
     threads DLL; neither is on the PATH, and a PC with only the portable
-    package has none of them (the codec list then says "libcodec2.dll found
-    but not loadable"). Or set
+    package has none of them (the codec list then says "libcodec2.dll found,
+    but it lacks the DLLs it needs beside it"). Or set
     `KRAKEN_CODEC2_LIB=C:\msys64\ucrt64\bin\libcodec2.dll`: the other two
     are then found beside it. `libfdk-aac-2.dll` needs no such companions.
 

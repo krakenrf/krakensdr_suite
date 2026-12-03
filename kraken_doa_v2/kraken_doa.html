@@ -19488,7 +19488,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         // "not installed (libfdk-aac2)": the hint stays, "not installed" once
         const st = String(c[k.key] || '').replace(/\s*\(see README[^)]*\)/, '').replace(/^not installed(?= \()/, '');
         // a library that is there but can't be used ("<file> lacks the ... functions",
-        // "libcodec2.dll found but not loadable (needs ...)", an AAC decoder "not used")
+        // "libcodec2.dll found, but it lacks the DLLs it needs ...", an AAC decoder "not used")
         // reads "Not usable", not "Not installed"
         const lead = !ok && /\blacks\b|\bnot loadable\b|\bnot used\)/.test(st) ? 'Not usable' : 'Not installed';
         // a package (windows/package.sh) has no MSYS2: build it on any PC that has

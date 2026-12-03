@@ -223,9 +223,11 @@ Set up 2026-10-21 (the user's request): the root `LICENSE` maps the parts.
   `windows/build.sh` / `package.sh`. M17 itself is written from the M17
   specification (GPL-2.0 text: its FACTS - constants, polynomials, bit
   layouts - not its prose or code listings); the GPL implementations
-  (libm17, M17_Implementations, m17-cxx-demod, OpenRTX, SDR++, dsd-fme) are
-  black-box test references only, their sources not opened. THIRD_PARTY_NOTICES
-  section 3; plugins/m17/README.md says what was run
+  (libm17, M17_Implementations, m17-cxx-demod, OpenRTX, SDR++, dsd-fme) were
+  not used at all: none was downloaded, built, run or read. The decoder was
+  checked against the spec's own test vectors, a second encoder written
+  independently from the spec, and one public receiver-audio sample
+  (`kraken_doa_v2/docs/dev/plugin-m17.md`). THIRD_PARTY_NOTICES section 3
 
 ## Contributions (CONTRIBUTING.md, .github/)
 
