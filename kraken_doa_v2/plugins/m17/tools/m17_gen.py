@@ -14,7 +14,7 @@ P2 / P3, quadratic permutation interleaver, randomizer; LICH: Golay(24,12).
              [--can N] [--enc none|scr8|scr16|scr24|aes128|aes192|aes256]
              [--text "..."] [--gps LAT,LON[,ALT_M[,KMH,BEARING]]] [--station N]
              [--orig CALL --refl CALL] [--late N] [--signed 1] [--v3 1]
-             [--sms "..."] [--data "..."] [--audio SPEECH.wav] [--eot 0]
+             [--sms "..."] [--data "..."] [--audio SPEECH.wav] [--eot 0] [--eos 0]
              [--at ... (next transmission)]
 
   --mode voice     stream, Codec 2 3200 (default)
@@ -40,6 +40,9 @@ P2 / P3, quadratic permutation interleaver, randomizer; LICH: Golay(24,12).
                    8 kHz, looped); default a synthetic voice (vowels with a
                    moving pitch)
   --eot 0          no End of Transmission pattern at the end
+  --eos 0          no end-of-stream bit in the last frame's number (with
+                   --eot 0: a transmission that stops, as when another
+                   station takes over the channel)
 Per-transmission options given before the first --at are defaults for all.
 
 Voice: the system's libcodec2 through ctypes (KRAKEN_CODEC2_LIB as the
@@ -207,7 +210,7 @@ def type_field(c, meta_kind):
         meta = {'none': 0, 'gnss': 1, 'ecd': 2, 'text': 3, 'iv': 0xF}[meta_kind]
         return (pay << 12) | (ENC3[c['enc']] << 9) | ((1 if c['signed'] else 0) << 8) | (meta << 4) | (c['can'] & 0xF)
     ps = 0 if mode == 'packet' else 1
-    dt = {'voice': 2, 'voice1600': 3, 'data': 1, 'packet': 1}[mode]
+    dt = {'voice': 2, 'voice1600': 3, 'data': 1, 'packet': 0}[mode]   # packet mode: data type reserved (0)
     et, sub = ENC[c['enc']]
     if et == 0:
         sub = {'none': 0, 'text': 0, 'gnss': 1, 'ecd': 2}[meta_kind]
@@ -241,7 +244,8 @@ def gnss_meta(gps, station):
         spd, brg = int(round(v[3] * 2)), int(round(v[4])) % 360
     la = int(round(lat / 90.0 * 8388607)) & 0xFFFFFF
     lo = int(round(lon / 180.0 * 8388607)) & 0xFFFFFF
-    m = bytes([(1 << 4) | (station & 0xF), (valid << 4) | (2 << 1) | (brg >> 8), brg & 0xFF,
+    # no radius (its validity bit and value 0)
+    m = bytes([(1 << 4) | (station & 0xF), (valid << 4) | (brg >> 8), brg & 0xFF,
                la >> 16, (la >> 8) & 0xFF, la & 0xFF, lo >> 16, (lo >> 8) & 0xFF, lo & 0xFF,
                alt >> 8, alt & 0xFF, spd >> 4, (spd & 0xF) << 4, 0])
     return m
@@ -432,7 +436,7 @@ def transmission(c, rng, c2):
         sig = bytes(rng.integers(0, 256, 64, dtype=np.uint8))
         for i, fn in enumerate((0x7FFC, 0x7FFD, 0x7FFE, 0xFFFF)):
             frames.append((fn, sig[16 * i:16 * i + 16], []))
-    else:
+    elif c.get('eos', 1):
         fn, pay, c2f = frames[-1]
         frames[-1] = (fn | 0x8000, pay, c2f)
     for i, (fn, pay, c2f) in enumerate(frames):
@@ -476,7 +480,7 @@ def modulate(syms, rate):
 
 KEYS = {'dur': float, 'src': str, 'dst': str, 'mode': str, 'can': int, 'enc': str, 'text': str, 'gps': str,
         'station': int, 'orig': str, 'refl': str, 'late': int, 'signed': int, 'v3': int, 'sms': str, 'data': str,
-        'audio': str, 'eot': int}
+        'audio': str, 'eot': int, 'eos': int}
 
 
 def main():
@@ -488,7 +492,7 @@ def main():
     rate, seed = RATE, 7
     defaults = {'dur': 3.0, 'src': 'N0CALL', 'dst': 'BROADCAST', 'mode': 'voice', 'can': 0, 'enc': 'none',
                 'text': '', 'gps': '', 'station': 1, 'orig': '', 'refl': '', 'late': 0, 'signed': 0, 'v3': 0,
-                'sms': '', 'data': '', 'audio': '', 'eot': 1}
+                'sms': '', 'data': '', 'audio': '', 'eot': 1, 'eos': 1}
     txs, cur = [], defaults
     for i in range(1, len(a), 2):
         k, v = a[i].lstrip('-'), a[i + 1]

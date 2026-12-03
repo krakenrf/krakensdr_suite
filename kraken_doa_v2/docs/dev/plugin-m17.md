@@ -42,9 +42,131 @@ smoothed. End of Transmission: 22 of 24 symbols of the EoT pattern where
 the next frame was due (+-2 samples) ends the transmission; otherwise the
 end-of-stream bit, or 1 s without a frame.
 
-Late join: the 40-bit LICH chunks (counter 0-5) are collected; only when the reassembled link setup data passes its CRC are
-the callsigns, TYPE and META taken. Until then the stream is "Receiving
-M17" with no talker and no voice (the TYPE might say encrypted).
+Late join: a stream whose LSF was not received collects the 40-bit LICH
+chunks (counter 0-5) of its own frames; only when a superframe's six pass
+the link setup CRC are the callsigns, TYPE and META taken. Until then the
+voice state is "joined late - waiting for the link setup", with no talker
+and no voice (the TYPE might say encrypted). Its talker span then starts
+at its first frame - or, when an identity chunk received before disagrees
+with the link setup found, at the first frame after that whose identity
+chunk agrees. Which frames belong to the stream is the next section.
+
+### One continuous stream (review 2026-12-04)
+
+Talker identity and clear / encrypted are facts about ONE continuous
+stream, so the receiver keeps, per transmission, its last good frame L
+(sync timing, frame number n with the end-of-stream bit masked, LICH
+counter c). A stream frame F continues L after k slots iff
+
+- (a) k = round((p_F - p_L) / 1920) is 1..25 (MAX_SLOTS: the 1 s gap) and
+  |p_F - p_L - 1920 k| <= 5 + k/4 samples (the grid's window, plus +-100 ppm
+  of clock over k frames);
+- (b) n_F = n_L + k (mod 2^15); a trusted signed stream may jump to 7FFB
+  (its Authentication Frame);
+- (c) c_F = c_L + k (mod 6).
+
+After an LSF only (a) applies (the first stream frame's number and counter
+are free). A frame taken only at the grid's grade (27-30 re-encode errors)
+must continue the stream or the candidate, else it is refused. A frame at
+the search grade (<= 26) that continues neither is not played and not
+credited to L: it is held as the CANDIDATE first frame of a new
+transmission, and the next stream frame G decides:
+
+- G continues L (k counted from L, F's slot included): F was a bad frame
+  (a wrong frame number or a Golay-miscorrected counter); it is dropped,
+  the stream goes on, voice resumes with G;
+- G continues F: the break is confirmed. L's talker ends at L's end, a new
+  transmission starts AT F with F's and G's chunks as its own, link setup
+  unknown ("joined late"), named once six of its own chunks pass the CRC;
+- G continues neither: L ends at its last good frame, F is dropped, G is
+  the candidate. No G within 25 slots: L ends by the 1 s rule.
+
+So a break costs the old stream nothing after L and the new one nothing (it
+starts at F); a single bad frame costs that frame only. An LSF always
+starts a transmission; EoT and the end-of-stream bit end one.
+
+The link setup (from the LSF, or from the stream's own LICH) is trusted
+only within that continuous stream. Every LICH chunk accepted is compared
+with the trusted link setup's chunk of the same counter, on the identity
+only: chunk 0 = DST bytes 0-4; chunk 1 = DST byte 5 + SRC 0-3; chunk 2 =
+SRC 4-5 + TYPE masked (its byte 14, META[0], is not compared); chunks 3-5
+(META, CRC) carry no identity. The TYPE identity (`type_identity()`) is
+every bit but those that only say what META holds:
+
+| layout | identity | not identity |
+|---|---|---|
+| v2 (bits 12-15 zero) | packet / stream (0), data type (1-2), encryption type (3-4), CAN (7-10), signed (11), reserved (12-15); bits 5-6 when encrypted (the key length) | bits 5-6 when the encryption type is 00 (the META type: text / GNSS / extended callsign) |
+| v3 draft (bits 12-15 non-zero) | payload (15-12), encryption (11-9), signed (8), CAN (3-0) | META kind (7-4) |
+
+Each value is masked by its own layout, so clear and encrypted never
+compare equal. A chunk that differs makes the stream SUSPECT from that
+frame on: no voice (that frame's own included), the talker span frozen at
+the frame before it, facts untouched. The next superframe that passes the
+CRC settles it: the same identity - it was a Golay miscorrection, voice
+resumes and the held span is reported through (it comes late by about one
+superframe, within the host's 6 s frame wait); another identity - the
+suspect frame began another transmission: the old talker ends at the frame
+before it, the new transmission starts AT it with the chunks received since
+as its own (named at once when they make a CRC-passing superframe). (Two
+further steps of the first design - confirm at a second differing chunk or
+after 12 slots, clear when the same counter's chunk next agrees - changed
+no test result when removed, mutants below, and were deleted.)
+
+A difference in META or in the TYPE's META bits is the same call: one
+talker span; each superframe's META is read under that superframe's own
+META kind (text / GNSS round robin, the spec's "simple round robin manner").
+
+Bounds (zero failures over the envelope, `tests/continuity.py`):
+
+- H1: no frame of an encrypted transmission reaches the audio when the
+  stream breaks between it and the one before by (a), (b) or (c). A TYPE
+  that changes mid-stream without any break (the spec forbids it: "Only
+  the META field may change ... all other LSD fields shall remain
+  constant") is muted at the first frame carrying a chunk that differs:
+  with nothing lost, at most 5 frames (a change right after a chunk-2
+  frame when only TYPE differs; 2 frames when it falls on a superframe
+  boundary, the reviewer's s05d: frames 18 and 19 played, muted from 20);
+  each identity chunk lost adds up to 6.
+- H2: no frame is played as, or credited to, a callsign whose link setup
+  was not received in its own continuous stream (the same allowance for a
+  takeover that continues all of (a), (b), (c)).
+- H3: no talker span contains another station's slot or extends past its
+  stream's last good frame (spans end at the last frame credited).
+
+The residual: a frame of another station that continues L's timing,
+number and counter. Its timing falls in the window with p ~ 11 / 1920 = 0.6
+% (k = 1, random relative timing), its counter with 1/6, its frame number
+with 1/32768 for independent starting numbers (transmitters number from 0,
+so a match needs the new station's first received frame to carry exactly
+the number L's successor would): ~2e-8 a takeover, and even then the chunk
+comparison mutes it within the bound of H1.
+
+### META text
+
+Text is shown only from blocks all received since the text last changed,
+each of them twice. A change is recognised when a block's count (v2: the
+control byte's high-nibble mask; v3 draft: its block count) differs from
+the stored blocks' or a block differs from the one stored in its place; the
+stored blocks are then dropped. A change whose new blocks fall only where
+no block of the old text was received since its own change can't be seen
+(nothing in a block names its message); receiving each block twice makes a
+mixture rare: on the model with 20 % changes a superframe and 10 % frames
+lost, 1256 of 14163 v2 texts shown were never sent with "once", 23 of 6361
+with "twice"; at 5 % / 5 %, 119 / 8050 against 1 / 6293; at 2 % / 2 % 9
+against 0 - for one superframe more of delay (v2 2.0 -> 3.7 superframes
+mean, v3 2.7 -> 3.8 at the harshest setting). The spec doesn't expect the
+text to change within a transmission at all. A text is reported once per
+change; GNSS and extended callsign data likewise, each compared with its
+own last value (a round robin reports each content once).
+
+Text and SMS are UTF-8 (the spec): shown through `kp::wire::clean_text`
+(the SDK's: malformed sequences, overlong forms, surrogates, code points
+past U+10FFFF and a character cut off at the end are dropped, as are C0 /
+DEL / C1 controls) without the bidirectional embedding / override /
+isolate controls (U+202A-202E, U+2066-2069), which would reorder the text
+around it; zero-width characters and right-to-left text are kept. The text
+ends at its first NUL (v3 pads with NULs); trailing spaces (v2's padding)
+are trimmed. Each case and what it shows: `tests/utf8_text.py`.
 
 Front-end choice: kraken's shared FmFrontEnd (6.5 kHz) was replaced by the
 plugin's own 5.5 kHz filter, ~1 dB better at the FER knee: below ~8 dB the
@@ -69,7 +191,10 @@ distance of the symbol centres from the levels, in level steps):
 | MAX_ERR (search) | LSF 28, STREAM 26, PACKET -, BERT 40 | re-encode disagreements of the Viterbi path, of 368 / 272 / 368 / 368 coded bits |
 | MAX_ERR_GRID | 28, 30, 36, 44 | the same on the grid of a transmission already received |
 | LSF | CRC == 0 | |
-| LICH | each Golay word <= 3 corrections, <= LICH_MAX_ERR 8 over the 4 words, counter <= 5, on the grid the next in turn | |
+| LICH | each Golay word <= 3 corrections, <= LICH_MAX_ERR 8 over the 4 words, counter <= 5 | |
+| grid grade (27-30) stream frames | must continue the stream or the candidate: (a) timing, (b) frame number, (c) counter | "One continuous stream" |
+| MAX_SLOTS | 25 | a stream continues across at most 1 s of slots (the end-of-call gap) |
+| continuity timing | +-(5 + k/4) samples at k slots | the grid's +-3 window + 2, and +-100 ppm of clock |
 | packet frames | only on the grid of a packet-mode LSF | no LICH: a packet can't be joined late |
 | BERT | <= BERT_MAX_CHK 30 of the 188 PRBS9 recursion checks fail | b[n] = b[n-9] ^ b[n-5] |
 | MAX_MISS | 6 | one superframe |
@@ -92,9 +217,13 @@ payloads don't; E transmissions cut off into random 4FSK give exactly the
 frames sent; F an LSF with a wrong CRC gives nothing; G random LICHs are
 refused (600 good + 600 random: 600 accepted); H stream frames with a
 right LICH and a random payload are refused alone and on the grid; I LICH
-counters out of turn are refused on the grid. 20 mutants (each threshold
-too loose and too tight, the LSF CRC and the LICH counter rule removed)
-each fail at least one of A-I.
+counters out of turn are not credited on the grid (each is held as a
+candidate and dropped when the next frame continues the stream: no break,
+one talker); J on the grid, frames with 28 coded bit errors (the grid's
+grade) are taken when they continue the stream and never when their
+counter is out of turn. 20 mutants (each threshold too loose and too
+tight, the LSF CRC and the grid grade's continuity check removed) each
+fail at least one of A-J.
 
 ## Where the spec leaves a choice
 
@@ -109,33 +238,57 @@ each fail at least one of A-I.
 4. **Sync detection and decoding thresholds**, **when frame sync is lost**
    (6 frames), **when a call without EoT ends** (1 s), **how much of the EoT
    must match** (22 of 24 symbols): not given; the table above.
-5. **Late join**: the spec gives the LICH chunks and counter; the plugin
-   keeps the newest chunk of each counter value and takes the link setup
-   data when all six pass the LSF CRC (chunks of two superframes whose META
-   differs fail it; the next full set is tried), then announces the call
-   "(joined late)". A stream whose LICH later names other callsigns or
-   another TYPE is a new transmission (another talker).
+5. **Late join**: the plugin keeps the newest chunk of each counter value
+   and takes the link setup data when all six pass the LSF CRC (chunks of
+   two superframes whose META differs fail it; the next full set is tried),
+   then announces the call "(joined late)". That other callsigns or another
+   TYPE in the same stream are another transmission is not a choice: the
+   spec says "Only the META field may change during a transmission ... all
+   other LSD fields shall remain constant". That sentence conflicts with
+   its own META round robin in the v2 layout, where the META type lives in
+   TYPE's bits 5-6: the plugin's identity leaves those bits out ("One
+   continuous stream").
 6. **Talker**: the SOURCE field is "the station transmitting"; a source
    that is no callsign (reserved, broadcast, extended addresses) names
-   no talker. The extended callsign data's originator / reflector go into
-   the label and facts; a GNSS point is filed under the originator when
-   there is one, else the source.
+   no talker, gets no map point and no table row (its text is still an
+   event, its position a fact). The extended callsign data's originator /
+   reflector go into the label and facts; a GNSS point is filed under the
+   originator when it is a callsign, else under the source when that is
+   one (when the extended callsign data arrives after the position, the
+   point moves to the originator). An address's leading spaces are characters of it (" AB" is 40 x
+   "AB", another station): they are shown as '_' (not in the M17 alphabet),
+   so two addresses never share an id.
 7. **Scrambler and AES** streams are muted alike (the scrambler seed is a
    key the receiver doesn't have); the voice state says which.
 8. **Authentication and signature frames** (FN 7FFB-7FFE, FFFF) are
    reported (signer, destination, time) but never played and the signature
    isn't verified (no keys).
-9. **META text**: v2 blocks are space-padded, the control byte's mask
-   tells the block count; text is reported once all blocks of a message
-   arrived (and again only when it changes). The v3 draft's TYPE (a non-zero
-   top nibble) selects its layouts.
-10. **GNSS**: the v2 (metric) and the older v1.x (degrees) layouts are
-    told apart by which one gives valid fields; out-of-range fields are
-    NaN (unknown), not zero.
-11. **Packets**: type specifier 05 SMS, 02 APRS, 07 TLE as text, others
-    hex; a packet with a missing frame (counter gap) or a bad CRC is
-    reported as broken, not shown.
-12. **BERT**: the spec's receiver (sync on 18 good bits in a row, resync
+9. **META text**: when to show it (the spec: "It is up to the receiver"):
+   "META text" above - all blocks received since the text last changed,
+   each twice. The padding is the spec's (v2 spaces; the v3 draft NULs).
+10. **TYPE readings**: a TYPE is read in the v2 layout when its top nibble
+    is zero, else in the v3 draft's. A reading counts only when it is valid
+    under its own layout (v2: the reserved bits zero - "Reserved bits shall
+    be set to zero by the transmitter"; v3: a defined payload, encryption
+    and META code); both can't be valid at once. Voice plays iff a valid
+    reading says unencrypted voice; a TYPE with no valid reading is shown
+    as "unknown TYPE 0x...." and not played. The review's 0x2015 (v2 AES
+    with reserved bit 13 set) is not valid v2, and its v3 reading - voice,
+    clear, GNSS META, CAN 5 - is valid: it plays, which is right. Over all
+    65536 values (`tests/unit.cpp`): v2 valid 4096, v3 valid 3360, both 0,
+    neither 58080; the 256 v2 and 160 v3 clear voice values play, the 5952
+    encrypted under a valid reading are muted.
+11. **GNSS** of the v1.x specification (degrees + 1/65536, not in v2.1.1)
+    is read too, told apart from v2's metric layout by which one gives valid
+    fields; out-of-range fields are NaN (unknown), not zero.
+12. **Packets**: the spec's protocol identifiers (v2.1.1: 00 raw .. 06
+    Winlink); SMS (05) and APRS (02) as text, others hex. (07 "TLE" was
+    named here before: it is not in v2.1.1.) A packet with a missing frame
+    (counter gap) or a bad CRC is reported as broken, not shown.
+13. **Signature**: the spec's warning "when the Signer Callsign differs
+    from the originator of the stream" is in the Signature fact ("NOT the
+    originator ...").
+14. **BERT**: the spec's receiver (sync on 18 good bits in a row, resync
     after more than 18 errors in 128 bits, errors during sync not counted);
     the frame acceptance (BERT_MAX_CHK) is the plugin's.
 
@@ -181,7 +334,9 @@ one joined late, 100/100.0, 330/330.0.
 
 CPU (x86-64, one core, `decoder --file`, best of 3): m17 1.0 % on noise
 or random 4FSK, 1.15 % on a voice stream with Codec 2; ysf 0.78 / 0.72 /
-2.03 %.
+2.03 %. The continuity rules of the review (2026-12-04) against the code
+before them, interleaved, best of 12 on a loaded machine: noise 1.20 / 1.25
+%, a voice stream 1.40 / 1.43 % (within the measurement's spread).
 
 Debug playback (2026-12-04, a scratch TEST build of kraken_doa on its own
 ports, no heimdall, the page in headless Chromium; VFO 0 switched to Demod
@@ -218,8 +373,42 @@ then the summary: valid frames, the facts, the talkers with their spans
 (and bearings with --uca), the table, map points and the audio written.
 `KRAKEN_M17_DUMP=1` writes one line per decoding attempt to stderr
 (`M17-TRY t= kind= pol= grid= scale= center= err= chk= ok=`), refused
-acquisitions (`M17-ACQ`), EoT (`M17-EOT`) and late joins (`M17-LATE`).
+acquisitions (`M17-ACQ`), EoT (`M17-EOT`) and late joins (`M17-LATE`),
+and what became of each stream frame and transmission (the tests in
+`plugins/m17/tests` read these, sample positions in input samples):
+
+- `M17-SF a= fn= cnt= k= disp= src=`: a stream frame at sync a, its
+  number, LICH counter, slots since the last good frame (0 = the first),
+  and its fate: `voice` played (when someone listens), `muted` (encrypted,
+  data, no codec), `late` (link setup not known yet), `suspect`, `auth`
+  (a signed stream's tail), `data`, `cand` (held as a new transmission's
+  candidate first frame), `none`; src = the callsign it is credited to;
+- `M17-SPAN id= a= b=` / `M17-SPANEND id= b=`: a talker span as reported;
+- `M17-SUSPECT a= cnt=`, `M17-CLEAR a=`, `M17-CONFIRM a=`: an identity
+  chunk that contradicts the link setup, and how the next CRC-passing
+  superframe settled it;
+- `M17-BREAK a=`: a break confirmed by the next frame (a new transmission
+  from its candidate first frame).
+
 `KRAKEN_CODEC2_LIB=none` runs without voice.
+
+## Tests (`plugins/m17/tests/`)
+
+Run from that folder with `/usr/bin/python3` (numpy); each exits 1 on a
+failure; `--dec` takes another decoder build, `--out` the work folder.
+
+| test | what |
+|---|---|
+| `run_unit.sh` | `unit.cpp`: CRC / Golay / convolutional / address vectors, the TYPE table over all 65536 values, `chunk_identity_equal` |
+| `continuity.py` | H1-H3 over a random envelope of scenes (stations taking over with and without LSF, frames lost, Eb/N0 8-20 dB, offsets, TYPE changes, adversarial takeovers that continue the timing / number / counter), Y2 (frames until a late join is named; a station of which a whole superframe was decoded must be named) |
+| `clear_calls.py` | Y1: clear calls with nothing changing, by Eb/N0: what is lost and why, SUSPECT frames, calls split |
+| `text_rule.py` | the text rule: the decoder against its model, texts that were never sent |
+| `round_robin.py` | Y3: META round robin (text / GNSS / extended callsign) is one call |
+| `utf8_text.py` | what is shown for each kind of UTF-8 / control input, SMS |
+| `sources.py` | who a talker, map point and table row are filed under (non-callsign sources, originators, leading spaces) |
+
+`--enc2 FILE` (continuity.py) also draws scenes from a second encoder
+module with the same interface as `scene.Enc`.
 
 ## Real recordings
 
@@ -276,3 +465,68 @@ and 1.4x deviation). Two readings of the text agree on the convolutional
 code, the three puncture patterns, the interleaver and the randomizer;
 neither was checked against another implementation or a current
 transmitter.
+
+## Review 2026-12-04
+
+The same review fuzzed the decoder and built scenes of its own; what it
+found and what was done. Each rule is above; each test is in `tests/`
+(scenes drawn from an envelope, half of them from the reviewer's encoder)
+or in the job's scratch where named. Mutants: a copy of the sources with
+one rule step removed must fail the named test; a step whose mutant
+survived was deleted.
+
+| finding | rule now | proof |
+|---|---|---|
+| A1 frames decoded at the grid's timing read up to 5 samples past the data (ASan aborts on 43 of 50 fuzz files, on plain calls at 6-8 dB) | one readability test, `Receiver::readable(p)`: every sample a frame decode, level refit, EoT check or fit reads lies in the data; a frame that can't be read yet waits | a sanitizer build (ASan + UBSan + `_GLIBCXX_ASSERTIONS`) clean on the reviewer's 100 fuzz files, every mode and catalogue signal, 20 calls at 5-10 dB (the old sources abort on the 11 below 7.9 dB), a call cut at each of 1921 offsets, blocks of 1 / 7 / 480 / 4800 / 65536 samples (same frames and events at each); FER unchanged |
+| A2 / B1 t1: a clear station's tail and an AES station's LSF lost - 5 encrypted frames played as Codec 2 under the clear station's callsign | "One continuous stream": (a) timing, (b) frame number, (c) counter; a break is a new transmission joined late, decided by the next frame | `continuity.py` H1 (0 failures, 300 scenes); the reviewer's t1 at gaps 0 / 0.2 / 0.6 s: nothing of ZL8ENC played, its call "encrypted (AES-128) (joined late)" |
+| s05d: TYPE turns AES at a superframe, 0.20 s played | each identity chunk compared with the link setup (identity mask above); a difference mutes at once (SUSPECT) | H1's TYPE-change cases; s05d: frames 18-19 played, muted from frame 20 (the chunk with TYPE), a new talker from there |
+| B2 s08b / t1 / t2 / t5: spans over the other station's frames; error-free frames of B refused on the grid; after an incomplete late join B's talker started at A's first frame | spans end at the last frame credited; a frame out of turn is held as a candidate, not refused; a new transmission's span starts at its own first frame (or the first agreeing chunk) | H2, H3 (0 failures); thresholds I and J; s08b / t2 / t5: each span from its own station's first frame to its last |
+| t6: a text / GNSS round robin became 8 spans and repeated "joined late" | TYPE's META bits are not identity; each superframe's META read under its own kind | `round_robin.py` (40 streams, 0 failed); t6: one span, the text and position once |
+| B3 t9: a text no one sent ("AAAA...DDDD") | "META text": blocks all received since the last change, each twice | `text_rule.py` (decoder = model on 60 streams; 0 texts never sent); t8 shows both texts, t9 only the first (the second's block 0 is never sent) |
+| B4 t7: UTF-8 shown as `\xC3\xBC` | `kp::wire::clean_text` + the bidi controls removed | `utf8_text.py` (14 cases + SMS, table above); t7 "Grüße 73 € SP5"; the page in debug playback |
+| C1 0x2015 (v2 AES, reserved bit 13) read as v3 clear voice and played | "TYPE readings": only valid readings count; encrypted under any valid one = muted; none valid = "unknown TYPE" | `unit.cpp` over all 65536 values: v2 valid 4096, v3 valid 3360, both 0, neither 58080; 256 + 160 clear voice play, 5952 encrypted muted. 0x2015 is valid only as v3 (voice, clear, GNSS, CAN 5): played, which is right |
+| C2 text and positions filed under non-callsign sources that get no talker | a source that is no callsign gets no talker, no map point, no table row (its text stays an event, its position a fact); a position is filed under the originator if it is a callsign, else the source if it is one - also when the extended callsign data comes after the position in a round robin (the point moves) | `sources.py` (broadcast / zero sources, originators before and after the position) |
+| C3 leading spaces stripped from talker ids | an address is shown with its leading spaces as '_' (not in the M17 alphabet) | `sources.py` (" ZL1AB" and "ZL1AB": two talkers) |
+| C4 generator: packet TYPE data type 01, GNSS radius without validity | data type 0 in packet mode; the radius not written (the generator has no radius input, so its validity bit stays 0 and the field 0) | the reviewer's `cmp_encoders.py`: 182 checks, 0 differ |
+| C5 the "spec leaves a choice" list | items 5, 9, 10-12 corrected (above); 07 TLE dropped from the packet types; the signer warning added (13) | - |
+| C6 tests only in job scratch | `tests/` (table above) | - |
+
+Y1, clear calls with nothing changing (`clear_calls.py`, 2000 frames per
+point, 10 calls, offsets within +-1.5 kHz; per point: frames decoded,
+played, and where the rest went - not decoded, bad frame dropped as a
+candidate, held in SUSPECT, call not yet named):
+
+| Eb/N0 | decoded | played | not decoded | bad frame | SUSPECT | unnamed | SUSPECT / 1000 | calls split |
+|---|---|---|---|---|---|---|---|---|
+| 6 dB | 1908 | 1758 | 92 | 47 | 68 | 35 | 5.2 | 0 |
+| 7 dB | 1976 | 1926 | 24 | 14 | 25 | 11 | 2.0 | 0 |
+| 8 dB | 1997 | 1996 | 3 | 1 | 0 | 0 | 0 | 0 |
+| 10 / 15 dB | 2000 | 2000 | 0 | 0 | 0 | 0 | 0 | 0 |
+
+A miscorrected identity chunk (Golay decodes 4+ errors to a wrong word) is
+the SUSPECT loss: 1.3 % of the frames decoded at 7 dB, below the 3 % at
+which the rule would clear it sooner; the test fails above 3 % at 7 dB and
+5 % at 6 dB. The floor: nothing lost and no split at 8 dB and above.
+
+Y2, frames until a station joined without its LSF is named: median 6, 90 %
+9, max 19 (474 stations; 6 = one superframe, the least). Indistinguishable
+takeovers (the new station continues timing, number and counter: 83 of the
+212 adversarial changes, built on purpose): of their 119 frames before the
+first differing identity chunk, 23 were played or credited to the station
+before - the residual above.
+
+Mutants (each must fail its test; `mutants_p2.py` in the job scratch):
+each of (a), (b), (c) removed, the chunk comparison removed, the identity
+mask widened over the encryption bits, the talker start taken from the old
+stream (continuity.py); the grid grade without the continuity check (the
+threshold tests' I and J, with the 20 threshold mutants); "the next frame decides" removed and G counted without F's
+slot (clear_calls.py); the superframe's clear and its confirm of a SUSPECT
+(clear_calls.py, continuity.py); the text rule's three steps (text_rule.py);
+the position's move to a later originator, the '_' for leading spaces and
+the callsign test on the source (sources.py).
+Three steps were deleted because no test caught their removal: confirming
+a SUSPECT at a second differing chunk, after 12 slots, and clearing it when
+the same counter's chunk next agrees.
+
+Proven by code reading only: the table rows of C2 (`sources.py` checks
+talkers and map points), the signer warning, the TLE removal.

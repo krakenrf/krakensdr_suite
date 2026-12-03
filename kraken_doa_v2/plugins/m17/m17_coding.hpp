@@ -100,6 +100,11 @@ struct TypeInfo {
     Meta meta = Meta::NONE;
     bool is_signed = false;
     int can = 0;
+    // a valid reading of its layout: v2 = bits 12-15 zero (the reserved
+    // bits); v3 = a defined payload (1, 2, F), encryption (0-6) and META
+    // kind (0-3, F). Both can't be valid at once (v3 has a non-zero top
+    // nibble). Voice plays only from a valid, unencrypted TYPE
+    bool valid = false;
     bool stream() const { return content != Content::PACKET; }
 };
 // v2 (bits): 0 packet/stream, 1-2 data type, 3-4 encryption type, 5-6
@@ -107,6 +112,21 @@ struct TypeInfo {
 // stream, 12-15 reserved (0). v3 draft: 15-12 payload (0 = "before v3"),
 // 11-9 encryption, 8 signed, 7-4 META, 3-0 CAN. A non-zero top nibble = v3
 TypeInfo parse_type(uint16_t type);
+// The bits of TYPE that identify a transmission: all but those that only say
+// what META holds - v2: bits 5-6 when the encryption type (bits 3-4) is 00
+// (with a scrambler / AES they are the key length); v3: bits 7-4. Payload /
+// data type, encryption and key length, signed, CAN and the reserved bits are
+// identity. Two TYPEs are the same transmission's iff their identities match
+// (each masked by its own layout: clear and encrypted never match)
+uint16_t type_identity(uint16_t type);
+// LICH chunk cnt (0..5) of a link setup against the link setup's own bytes,
+// on the identity only: chunk 0 = DST 0-4, chunk 1 = DST 5 + SRC 0-3, chunk 2
+// = SRC 4-5 + TYPE identity (its byte 14, META[0], is not compared); chunks
+// 3-5 (META, CRC) carry no identity: always equal
+bool chunk_identity_equal(int cnt, const uint8_t* chunk5, const uint8_t* lsd30);
+bool lsd_identity_equal(const uint8_t* a30, const uint8_t* b30);
+// "unknown TYPE 0x...." for a TYPE with no valid reading, else the content's name
+std::string type_name(const TypeInfo& t);
 std::string content_name(Content c);
 std::string enc_name(const TypeInfo& t);
 

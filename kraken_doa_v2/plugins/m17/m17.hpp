@@ -65,8 +65,6 @@ private:
     int64_t expect_ = -1;                    // sync end of the next frame on the grid
     int misses_ = 0;
     int64_t last_sync_ = -1;
-    int lich_cnt_ = -1;                      // the last stream frame's LICH counter
-    int64_t lich_sync_ = 0;                  // and its sync end
     int expect_kind_ = STREAM;               // what the grid expects next
     float pol_ = 1.0f;                       // polarity of the last good frame
     float trk_scale_ = 0, trk_center_ = 0;   // levels of the last good frames (Hz per level, Hz)
@@ -86,28 +84,63 @@ private:
     int64_t frame_a_ = 0, frame_b_ = 0;
 
     // --- transmissions ---
+    // A stream frame as continuity sees it (docs/dev/plugin-m17.md "One
+    // continuous stream")
+    struct SFrame {
+        int64_t sync = 0, a = 0, b = 0;      // sync end; the frame's input samples [a, b)
+        int fn = 0, cnt = 0;                 // frame number (16 bits), LICH counter
+        uint8_t chunk[5] = {0};              // its LICH chunk
+        uint8_t pay[16] = {0};               // its payload
+    };
+    // slots from reference (sync, fn15, cnt) to f when f continues it: (a)
+    // on its 40 ms grid, (b) the frame number and (c) the LICH counter
+    // advanced by as many slots; 0 = not continuous. fn / cnt < 0: free
+    int slots(int64_t ref_sync, int ref_fn, int ref_cnt, bool signed_ok, const SFrame& f) const;
+    // the candidate: a stream frame that continued neither the stream nor
+    // an earlier candidate - the possible first frame of a new transmission,
+    // decided by the next stream frame
+    struct Cand { bool active = false; SFrame f; } cand_;
+    static constexpr int MAX_SLOTS = 25;     // 1 s: a stream continues across at most this many slots
+    struct IdRec { int64_t a; int cnt; uint8_t c[5]; };
     struct Tx {
         bool active = false;
         int kind = STREAM;                   // STREAM / PACKET / BERT
-        int64_t start = 0, last_end = 0;     // input indexes: first sample, end of the last good frame
+        int64_t start = 0, last_end = 0;     // input indexes: first sample, end of the last frame credited
+        int64_t span_start = 0;              // the talker span's start
+        int64_t last_b = 0;                  // end of the stream's last good frame (credited or not)
         bool from_lsf = false;
         bool have_lsd = false;
         uint8_t lsd[30] = {0};
         TypeInfo type;
         std::string src, dst;
         bool src_call = false;               // src is a callsign (a talker)
+        // the stream's last good frame (continuity reference): sync end,
+        // frame number (15 bits), LICH counter; -1 = none yet / free
+        int64_t ref_sync = -1;
+        int ref_fn = -1, ref_cnt = -1;
         // LICH: the six 40-bit chunks of the current superframe
         uint8_t chunk[6][5] = {{0}};
         int chunk_mask = 0;
-        int frames = 0, lost = 0, last_fn = -1;
+        // identity chunks (0-2) received, for where a link setup found late begins
+        std::deque<IdRec> id_hist;
+        bool id_hist_cut = false;            // its oldest entries dropped
+        // SUSPECT: an identity chunk contradicted the trusted link setup
+        bool suspect = false;
+        int64_t sus_a = 0, sus_end = 0;      // the suspect frame's start; the span's end before it
+        int sus_frames = 0;
+        uint8_t sus_chunk[6][5] = {{0}};
+        int sus_mask = 0;
+        int frames = 0, lost = 0;
         bool announced = false;
         std::string desc;                    // "SRC → DST"
-        // META
-        uint8_t meta[14] = {0};
-        bool meta_seen = false;
+        // META, each kind reported once per change
         uint8_t text[15][13] = {{0}};
-        int text_have = 0;
+        int text_have = 0, text_n = 0;       // blocks received since the text last changed; its block count
+        uint8_t text_seen[15] = {0};         // how often each (up to 2)
         std::string text_done, orig, refl;
+        std::string map_id;                  // the id this transmission's position is filed under
+        uint8_t gnss_last[14] = {0}, ecd_last[14] = {0};
+        bool gnss_seen = false, ecd_seen = false;
         // packet
         std::vector<uint8_t> pkt;
         int pkt_next = 0;
@@ -128,21 +161,25 @@ private:
         std::string signer;
     } tx_;
     static constexpr int64_t GAP = 48000;    // no frame for 1 s: the transmission is over
-    void begin_tx(int kind, bool from_lsf);
+    void begin_tx(int kind, bool from_lsf, int64_t a, int64_t b);
     void end_tx(const char* why);
     void apply_lsd(const uint8_t* lsd30, bool from_lsf);
     void lsd_facts();
     void announce();
-    void meta(const uint8_t* m14);
+    void meta(const uint8_t* m14, Meta kind);
     void meta_text(const uint8_t* m14, bool v3);
     void gnss(const uint8_t* m14);
-    void talker_frame();
+    void talker_frame(int64_t b);
     void on_lsf(const uint8_t* bits240);
     void on_stream(const uint8_t* lich48, const uint8_t* bits144);
+    bool stream_continues(const SFrame& f) const;
+    void stream_frame(const SFrame& f, int k);
+    void trust_lich(const uint8_t* lsd30);
+    void confirm_suspect(const SFrame& f);
     void on_packet(const uint8_t* bits206);
     void on_bert(const uint8_t* bits197);
     void packet_done();
-    void voice(const uint8_t* payload16, int fn);
+    bool voice(const uint8_t* payload16);
     void stream_data(const uint8_t* bytes, int n);
     void tick(int64_t now);
     std::string who() const;

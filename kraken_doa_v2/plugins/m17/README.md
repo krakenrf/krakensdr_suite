@@ -16,18 +16,21 @@ What it decodes:
   of the link setup data, Golay-coded, with its counter) and 16 bytes of
   payload: Codec 2 3200 voice, Codec 2 1600 voice + 8 data bytes, or 16
   data bytes. A stream joined late gets its callsigns and TYPE from the
-  LICH once a superframe's six chunks pass the link setup CRC.
+  LICH once a superframe's six chunks pass the link setup CRC. A TYPE
+  valid in neither the v2 nor the v3 draft layout is shown as "unknown
+  TYPE 0x...." and not played.
 - **META**: text (v2: up to 4 blocks of 13 bytes, v3 draft: up to 15),
   GNSS position (v2 layout, and the older v1.x one) as a map point with
   altitude, speed and heading, extended callsign data (originator,
   reflector). An AES stream's META is its nonce and isn't shown.
 - **Packet mode**: link setup frame, then up to 33 packet frames; the
-  packet's CRC is checked. SMS, APRS and TLE packets are shown as text,
+  packet's CRC is checked. SMS and APRS packets are shown as text (UTF-8),
   every other type as hex.
 - **BERT** (PRBS9): bits and bit errors counted.
 - **End of Transmission** pattern; a signed stream's Authentication and
-  signature frames (signer, destination, time; the signature itself isn't
-  verified - there are no public keys) are never played as voice.
+  signature frames (signer, destination, time, a warning when the signer
+  is not the originator; the signature itself isn't verified - there are
+  no public keys) are never played as voice.
 
 Facts: Source, Destination, Mode, Encryption, CAN, TYPE (with its layout),
 Signed, Text, Position, Altitude, Speed / bearing, Originator, Reflector,
@@ -56,7 +59,12 @@ decoded without it. Install it with the package manager:
 
 Voice is played only for unencrypted voice streams, only while someone
 listens, and only once the stream's TYPE is known (a late join waits for the
-LICH, about 0.3 s). An encrypted stream's voice state says "encrypted
+LICH, about 0.3 s: "joined late - waiting for the link setup (LICH)"). The
+callsigns and TYPE hold only within one continuous stream: a frame whose
+timing, frame number or LICH counter doesn't continue the stream starts a
+new transmission (it is joined late again), and a LICH chunk that
+contradicts the link setup stops the voice until the next superframe
+settles it ("a LICH chunk contradicts the link setup - not played"). An encrypted stream's voice state says "encrypted
 (AES-256) - not played"; without the library it says "Codec 2 voice codec
 not installed (libcodec2)" (in red on the page, as the Voice codec fact
 "Codec 2: not installed (libcodec2)").
@@ -98,7 +106,15 @@ META, late join, signed streams, the v3 draft's TYPE). Its voice is Codec 2
 through the same system library (random voice bits without it), and its
 sidecar JSON lists every frame with its Codec 2 bytes. Debug playback
 catalogue: `tools/testsignals.json` (`m17-three-stations`,
-`m17-late-encrypted-packet`).
+`m17-late-encrypted-packet`, `m17-takeover`: an encrypted station takes
+over without its link setup frame - silence over it).
+
+Tests (`tests/`, run from there with python3 + numpy; each exits 1 on a
+failure): `sh run_unit.sh` (coding vectors, the TYPE table), `continuity.py`
+(who is talking and whether it is clear, over random scenes of stations
+taking over), `clear_calls.py`, `text_rule.py`, `round_robin.py`,
+`utf8_text.py`, `sources.py` - what each proves: docs/dev/plugin-m17.md,
+*Tests*.
 
 Multi-antenna scenes for the per-talker DoA: `plugins/sdk/tools/uca_scene.py`
 with the generator's files, then `decoder --file SCENE.cf32 --channels 5

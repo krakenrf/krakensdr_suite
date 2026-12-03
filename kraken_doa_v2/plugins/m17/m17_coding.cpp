@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <vector>
 
 namespace m17 {
@@ -206,9 +207,11 @@ TypeInfo parse_type(uint16_t t) {
         r.meta = m == 0 ? Meta::NONE : m == 1 ? Meta::GNSS : m == 2 ? Meta::EXT_CALLSIGN : m == 3 ? Meta::TEXT_V3
                : m == 0xF ? Meta::AES_IV : Meta::RESERVED;
         r.can = t & 0xF;
+        r.valid = r.content != Content::RESERVED && e != 7 && r.meta != Meta::RESERVED;
         return r;
     }
     r.version = 2;
+    r.valid = true;   // the reserved nibble is zero (else the v3 reading above)
     const int ps = t & 1, dt = (t >> 1) & 3, et = (t >> 3) & 3, es = (t >> 5) & 3;
     r.content = !ps ? Content::PACKET : dt == 1 ? Content::DATA : dt == 2 ? Content::VOICE_3200
               : dt == 3 ? Content::VOICE_1600_DATA : Content::RESERVED;
@@ -227,6 +230,38 @@ TypeInfo parse_type(uint16_t t) {
     r.can = (t >> 7) & 0xF;
     r.is_signed = (t >> 11) & 1;
     return r;
+}
+
+uint16_t type_identity(uint16_t t) {
+    if (t >> 12) return static_cast<uint16_t>(t & ~0x00F0u);   // v3: the META kind
+    if (((t >> 3) & 3) == 0) return static_cast<uint16_t>(t & ~0x0060u);   // v2 null encryption: the META type
+    return t;
+}
+
+bool chunk_identity_equal(int cnt, const uint8_t* c, const uint8_t* l) {
+    switch (cnt) {
+        case 0: return std::memcmp(c, l, 5) == 0;
+        case 1: return std::memcmp(c, l + 5, 5) == 0;
+        case 2:
+            return c[0] == l[10] && c[1] == l[11] &&
+                   type_identity(static_cast<uint16_t>((c[2] << 8) | c[3])) == type_identity(static_cast<uint16_t>((l[12] << 8) | l[13]));
+        default: return true;
+    }
+}
+
+bool lsd_identity_equal(const uint8_t* a, const uint8_t* b) {
+    for (int c = 0; c < 3; c++)
+        if (!chunk_identity_equal(c, a + 5 * c, b)) return false;
+    return true;
+}
+
+std::string type_name(const TypeInfo& t) {
+    if (!t.valid) {
+        char b[32];
+        snprintf(b, sizeof b, "unknown TYPE 0x%04X", t.raw);
+        return b;
+    }
+    return content_name(t.content);
 }
 
 std::string content_name(Content c) {
