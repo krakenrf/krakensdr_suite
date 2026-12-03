@@ -220,9 +220,9 @@ the end of `kraken_doa_v2/CLAUDE.md`). Decoders also have
   full-window, one big bearing, big buttons, a Day look),
   `bearing-history.md` (= the DoA recording, always on: bearing
   waterfall, long-term histogram as the timeline, exports; the Bearings
-  window is also every replay's home - its controls, the replay's bearings
-  in the graph as its timeline; Live / File modes, selected timeframes
-  for the heat map, the bearing frame)
+  window is also every replay's home; Live / File modes,
+  selected timeframes for the heat map, the bearing frame),
+  `bearing-audio.md` (its optional audio, heard in a replay)
 - Recording and playback: `recorder.md` (`SIGMF.md`; also the antennas an
   IQ recording holds), `send-iq.md` (Send IQ to KrakenRF: the antennas chosen
   to the submission service), `debug-playback.md`,

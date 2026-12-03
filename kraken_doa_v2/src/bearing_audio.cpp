@@ -119,6 +119,11 @@ std::atomic<bool> g_stop{false};
 std::atomic<bool> g_dsp_done{false};   // stop(): the dsp thread has released its last chunks (the writer may end)
 std::atomic<uint64_t> g_dropped_ms{0};       // audio dropped at the input queue (ms; the status counts it in chunks)
 std::atomic<uint64_t> g_dropped_chunks{0};   // chunks dropped after encoding (writer queue, failed writes, the reserve)
+// the dsp thread cannot keep up: the input queue dropped a block of this VFO at this steady ms
+// (the status' err says so for OVER_SHOW_MS after the last such drop; the log once per episode)
+std::atomic<int> g_over_vfo{-1};
+std::atomic<int64_t> g_over_ms{0};
+constexpr int64_t OVER_SHOW_MS = 10000;
 
 // ============================================================================
 // status (s_mu)
@@ -549,8 +554,11 @@ void push_in(In&& in, size_t bytes, double dur_s) {
         size_t& q = in_bytes[in.vfo];
         const double rate_bytes = in.voice ? 8000.0 * 4 : static_cast<double>(in.rate) * sizeof(cf);
         if (bytes && (q + bytes > std::max<double>(64 * 1024, QUEUE_S * rate_bytes) || in_total + bytes > QUEUE_BYTES)) {
-            // (the dsp thread sees the sequence jump / the gap: its run ends there)
+            // (the dsp thread sees the sequence jump / the gap: its run ends there; the status'
+            // err says the audio thread is behind while this goes on)
             g_dropped_ms.fetch_add(static_cast<uint64_t>(std::llround(dur_s * 1000)), std::memory_order_relaxed);
+            g_over_vfo.store(in.vfo, std::memory_order_relaxed);
+            g_over_ms.store(steady_ms(), std::memory_order_relaxed);
             return;
         }
         q += bytes;
@@ -953,6 +961,10 @@ void on_iq(Vfo& v, In& in) {
         }
         const double p_first = v.ring.empty() ? in.pos : v.ring.front().pos;
         if (!run_begin(v.run, 48000, in.epoch, p_first, 0.0, in.rf, v.vfo)) return;
+        // WBFM: the 19 kHz stereo pilot reaches the encoder (the live demodulator's resampler passes
+        // it, -24 dB under the audio) and at 16 kbit/s Opus codes fullband: capped at superwideband
+        // (12 kHz; it keeps nothing above ~12 kHz at this rate anyway - section 7). A run keeps its mode
+        if (in.mode == DemodulatorMode::WBFM) opus_encoder_ctl(v.run.enc, OPUS_SET_MAX_BANDWIDTH(OPUS_BANDWIDTH_SUPERWIDEBAND));
         v.run_voice = false;
         for (auto& b : v.ring) demod_into_run(v, std::move(b.x), b.rate, in.mode);
         clear_ring(v);
@@ -1127,6 +1139,22 @@ void publish_floor() {
     g_dsp_floor = f - FINAL_MARGIN_MS;
 }
 
+// the dsp thread, every pass: an overload (the input queue dropping blocks) begins or ends - one
+// log line each, and the status (its err) goes out at once
+void note_overload(int64_t ts) {
+    static bool over = false;
+    const int64_t at = g_over_ms.load(std::memory_order_relaxed);
+    const bool now = at && ts - at < OVER_SHOW_MS;
+    if (now == over) return;
+    over = now;
+    if (now)
+        std::cerr << "Bearing audio: the audio thread cannot keep up - audio is dropped (D" << g_over_vfo.load() << " first)" << std::endl;
+    else
+        std::cout << "Bearing audio: the audio thread keeps up again" << std::endl;
+    std::lock_guard<std::mutex> lk(s_mu);
+    st_changed();
+}
+
 void dsp_main() {
     name_thread("baud-dsp");
     int64_t last_tick = 0;
@@ -1192,6 +1220,7 @@ void dsp_main() {
         }
         publish_rec();
         publish_floor();
+        note_overload(steady_ms());
         if (stop) break;
     }
     g_vfos.clear();
@@ -1275,28 +1304,27 @@ struct Store {
             if (d) sqlite3_close(d);
             if (fmt > FORMAT) {
                 why = std::string(DB_FILE) + " is of a newer format (a newer kraken_doa made it): not used - move it away to record audio";
-                std::cerr << "Bearing audio: " << why << std::endl;
                 return false;
             }
             if (!theirs.empty() && theirs != store && !set_aside(theirs)) {
                 why = std::string(DB_FILE) + " belongs to another bearing store and cannot be set aside";
-                std::cerr << "Bearing audio: " << why << std::endl;
                 return false;
             }
         }
         if (sqlite3_open(DB_FILE, &db) != SQLITE_OK) {
             why = std::string("cannot open ") + DB_FILE + ": " + (db ? sqlite3_errmsg(db) : "?");
-            std::cerr << "Bearing audio: " << why << std::endl;
             if (db) sqlite3_close(db);
             db = nullptr;
             return false;
         }
         sqlite3_busy_timeout(db, 2000);
-        // synchronous FULL: every commit (COMMIT_MS) is on the medium - a power cut loses the last seconds only
+        // WAL + synchronous NORMAL, as the bearing store: no fsync per commit (SD cards), only at the
+        // WAL's checkpoints. A crash of the process loses nothing committed; a power cut can lose the
+        // last commits (the WAL not yet synced), never the file's consistency (section 7)
         const char* schema =
             "PRAGMA auto_vacuum=INCREMENTAL;"
             "PRAGMA journal_mode=WAL;"
-            "PRAGMA synchronous=FULL;"
+            "PRAGMA synchronous=NORMAL;"
             "PRAGMA journal_size_limit=4194304;"
             "CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);"
             "CREATE TABLE IF NOT EXISTS chunks(id INTEGER PRIMARY KEY, track INTEGER NOT NULL, t INTEGER NOT NULL, t_end INTEGER NOT NULL,"
@@ -1306,7 +1334,6 @@ struct Store {
         char* e = nullptr;
         if (sqlite3_exec(db, schema, nullptr, nullptr, &e) != SQLITE_OK) {
             why = std::string("cannot open ") + DB_FILE + ": " + (e ? e : sqlite3_errmsg(db));
-            std::cerr << "Bearing audio: " << why << std::endl;
             sqlite3_free(e);
             close();
             return false;
@@ -1550,8 +1577,18 @@ struct Writer {
     int64_t last_commit = 0, last_free_check = 0, last_stats = 0, last_open_try = 0;
     bool disk_low = false;
     std::string werr;            // the last write failed
+    std::string logged;          // the cause last written to the log
+    // the status' `err` names the store's fault while it lasts; the log gets it once per cause
+    // (the open is retried every 10 s, a write every commit) and one line when it went
     void set_err() {
         std::string e = !st.why.empty() && !st.db ? st.why : disk_low ? std::string("the disk is full: audio is not recorded (100 MiB are kept free)") : werr;
+        if (e != logged) {
+            if (!e.empty())
+                std::cerr << "Bearing audio: " << e << std::endl;
+            else
+                std::cout << "Bearing audio: " << DB_FILE << " is usable again - recording audio" << std::endl;
+            logged = e;
+        }
         std::lock_guard<std::mutex> lk(s_mu);
         if (e != g_st.err) {
             g_st.err = e;
@@ -1789,23 +1826,28 @@ struct Writer {
         while (cuts.size() > 1 && steady_ms() - cuts.front().made > 600000) cuts.pop_front();
     }
 
+    // the disk's reserve: looked at every 5 s while the store is open, every 1 s while below it
+    // (recording resumes by itself), and at once when a write failed - a full disk is then one
+    // cause, not a failed write and then the reserve
+    void check_reserve(bool now) {
+        if (!st.db) return;
+        const int64_t ts = steady_ms();
+        if (!now && ts - last_free_check < (disk_low ? 1000 : 5000)) return;
+        last_free_check = ts;
+        const bool low = free_bytes() < RESERVE_BYTES;
+        if (low != disk_low) {
+            disk_low = low;
+            werr.clear();   // (a write that failed before is the same cause; the next commit tells)
+            set_err();
+        }
+    }
+
     bool commit() {
         if (batch.empty() || sb) return true;   // (the sandbox: what came before it waits for its end)
         if (!st.db) {
             g_dropped_chunks.fetch_add(batch.size(), std::memory_order_relaxed);
             batch.clear();
             return false;
-        }
-        const int64_t ts = steady_ms();
-        if (ts - last_free_check >= 5000 || disk_low) {
-            last_free_check = ts;
-            const bool low = free_bytes() < RESERVE_BYTES;
-            if (low != disk_low) {
-                disk_low = low;
-                std::cerr << "Bearing audio: " << (low ? "the disk is below its reserve (100 MiB free) - audio is not recorded" : "the disk has room again - recording audio")
-                          << std::endl;
-                set_err();
-            }
         }
         if (disk_low) {
             g_dropped_chunks.fetch_add(batch.size(), std::memory_order_relaxed);
@@ -1822,8 +1864,8 @@ struct Writer {
             const std::string e = st.db ? sqlite3_errmsg(st.db) : "?";
             st.exec("ROLLBACK");
             g_dropped_chunks.fetch_add(batch.size(), std::memory_order_relaxed);
-            if (werr.empty()) std::cerr << "Bearing audio: writing " << DB_FILE << " failed: " << e << std::endl;
             werr = "writing " + std::string(DB_FILE) + " failed: " + e;
+            check_reserve(true);
         } else {
             werr.clear();
         }
@@ -2015,6 +2057,7 @@ struct Writer {
                 ensure_open(have);
             }
             take(q, now, false);
+            check_reserve(false);
             const int64_t ts = steady_ms();
             if (ts - last_commit >= COMMIT_MS || batch.size() >= COMMIT_CHUNKS || stop) {
                 commit();
@@ -2697,7 +2740,13 @@ void delete_tracks(int vfo, const std::vector<int64_t>& tracks, const std::vecto
 
 std::string status_json() {
     const uint64_t dropped = g_dropped_chunks.load() + (g_dropped_ms.load() + 999) / 1000;
+    const int64_t over = g_over_ms.load();
+    const int over_vfo = g_over_vfo.load();
     std::lock_guard<std::mutex> lk(s_mu);
+    // (a fault of the store first: it loses everything; an overload loses stretches)
+    std::string err = g_st.err;
+    if (err.empty() && over && steady_ms() - over < OVER_SHOW_MS)
+        err = "the audio thread cannot keep up: audio is dropped (D" + std::to_string(over_vfo) + " and others)";
     g_st.sent = g_st.ver;
     std::ostringstream o;
     o << "{\"on\":" << (g_on.load() ? "true" : "false") << ",\"mb\":" << std::llround(g_mb.load()) << ",\"bytes\":" << g_st.bytes
@@ -2707,7 +2756,7 @@ std::string status_json() {
         o << (first ? "" : ",") << v;
         first = false;
     }
-    o << "],\"dropped\":" << dropped << ",\"err\":\"" << json_escape(g_st.err) << "\",\"final\":" << g_final.load() << "}";
+    o << "],\"dropped\":" << dropped << ",\"err\":\"" << json_escape(err) << "\",\"final\":" << g_final.load() << "}";
     return o.str();
 }
 

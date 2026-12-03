@@ -50,7 +50,7 @@ make -C plugins PLUGIN=<id>    # one plugin (a plugin that fails to compile only
   `scanner_manager`, `recorder*` / `sigmf` / `playback`, `voice2text`,
   `decoder_log`, `incidents` / `geo_*`, `rdf_engine` / `rdf_mapper`,
   `talker_doa`, `vfo_level`, `array_cal`, `station_info` (also the station identity: the colour, the push to heimdall), `ai_*`,
-  `bearing_history`, `submit` + `https_client` (Send IQ to KrakenRF), `sweep` (sweep mode's engine), `updater` (Setup Settings → Update: git fetch / fast-forward),
+  `bearing_history`, `bearing_audio` (the audio recorded with it), `submit` + `https_client` (Send IQ to KrakenRF), `sweep` (sweep mode's engine), `updater` (Setup Settings → Update: git fetch / fast-forward),
   `sigclass_service` (Signal ID's runtime; the classifier core is
   `src/sigclass/` + `include/sigclass/sigclass.hpp`).
 - `plugins/<id>/` decoders, `plugins/lib/` (libkrakendig), `plugins/sdk/`
@@ -167,7 +167,8 @@ Sandboxes and secrets
 - While a debug playback or a recording plays (`playback::active()`,
   `include/playback.hpp`), nothing may reach heimdall, the settings store
   is a sandbox, and the web mapper, decoder log, Voice to Text, incidents
-  and DoA recording pause. A new feature that sends to heimdall or the
+  and DoA recording (with its audio: the audio store is not even written
+  until the user's settings are back) pause. A new feature that sends to heimdall or the
   outside world, or persists anything, must respect that.
 - The web-mapper key is persisted but never echoed or replayed to
   browsers. New routes stay behind the Host / Origin checks; `/recordings`
@@ -249,6 +250,7 @@ the job's scratch directory (not committed). The established setup:
 | Mobile direction finding; log replay (its engine, formats, drawings on the map; its controls are in the Bearings window) | `mobile-df.md`, `log-replay.md` |
 | Drive mode (the map full-window, one big bearing, big buttons, Day / Night, wake lock) | `drive-mode.md` |
 | Bearing history = the DoA recording (the rail's Bearings; its controls in the window since round 3 - Live / File, selections, the bearing frame): the bearing waterfall, the long-term histogram as the timeline (scrub, the replay's playhead), its store, the DoA rows at the row interval, exports (files, the replay's download), the LOG_* commands; the rotation into compressed archives (`bearing_archive/`, their limits, the format, `tools/bh_archive.py`) and the bearing frames (relative / from north by each heading source); the Bearings window as every replay's home (its controls under the graph, the graph showing and seeking the replay) | `bearing-history.md` |
+| Bearing audio = the audio recorded with the bearing history (off by default: `BRG_AUD`): per VFO, paired with the track its bearing rows went under, stamped on the stream's sample clock (late / lost packets, the hold-back, `final`), its store (`bearing_audio.sqlite`, the limit), `BRG_AUD_Q`, the `/bearing_audio` route (KBA1, Ogg); the replay's Audio toggle, the audio lane, Mark | `bearing-audio.md` |
 | Range from signal strength (level -> dBm, calibration, the sweep, the posterior); a VFO's level on mouseover | `range.md` |
 | Array calibration from ADS-B (experimental) | `array-calibration.md` |
 | Debug playback | `debug-playback.md` |

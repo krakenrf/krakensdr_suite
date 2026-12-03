@@ -500,8 +500,8 @@ reader thread answers `BRG_AUD_Q` and the route.
   or leaves Digital. A retune does NOT end it: the pairing follows the
   bearing rows per moment. Nothing of an open squelch is dropped at a
   restart: the next run starts with the next block.
-- **Short runs.** A run as stored shorter than 200 ms (`MIN_RUN_PK`, 10
-  packets) is not stored, and what is left out is counted in `dropped`. At
+- **Short runs.** A run as stored of 200 ms or less (`MIN_RUN_PK`, 10
+  packets or fewer) is not stored, and what is left out is counted in `dropped`. At
   release (after the piece splits and the packets left out near a loss) an
   out-run's chunks wait in its map entry until it has 11 packets (one more:
   the writer may leave a run start's first packet out) and go if it ends
@@ -610,8 +610,9 @@ before F appears either); F does not go back unless the wall clock does.
   the dsp floor's 50 ms margin covers what is not released yet), and the
   older run's head is not dropped as a short run (`drop_short_head`) where it
   reaches below the published `final` (a stored run of 160 - 200 ms can stay
-  then). Found by the acceptance worker on 713b9eea: `final` at the new run's
-  start, the old tail's row back 0.5 s later with a new id (once in 600 s).
+  then). Without the margin, `final` could stand at the new run's start and
+  the old tail's row come back 0.5 s later with a new id (seen once in 600 s
+  on 713b9eea).
 - Every path a chunk takes to the store, and where it is counted while it
   waits:
   - *Release at 50 packets*: the full chunk goes into the hold (counted by
@@ -640,7 +641,7 @@ before F appears either); F does not go back unless the wall clock does.
     chunks committed after it (the 3 s wait for the last bearing rows) were
     counted in it.
   - *The insert*: the straddling packet, above.
-- No stored run under 200 ms: a stretch of one run stored under one track,
+- No stored run of 200 ms or less: a stretch of one run stored under one track,
   contiguous, has more than 10 packets (`MIN_RUN_PK`; the insert may still
   leave a run start's first packet out: 200 ms at least). Every way a
   stored stretch can END, and where the decision is taken:
@@ -662,18 +663,35 @@ before F appears either); F does not go back unless the wall clock does.
     more than 10 packets; one that ends with fewer - its run ended (the
     release marks the run's last stored packets), another run or track
     follows, a packet of it is not kept, or nothing came for 150 s (a
-    backstop: longer than the longest hold) - is dropped (counted). This
-    was the hole: one stretch of 120 ms stored on the real KrakenSDR (hw,
-    713b9eea, 8 s after start while VFOs and squelch levels were set);
-    reproduced on the rig with bearing rows that have gaps and change
-    tracks (`rowgaps`).
+    backstop: longer than the longest hold) - is dropped (counted). Without
+    this rule a stretch of 120 ms was stored on the real KrakenSDR (713b9eea,
+    8 s after start while VFOs and squelch levels were set); the rig's
+    `rowgaps` scene (bearing rows with gaps and track changes) makes such
+    stretches.
   - *The deletions' cuts* (the writer, `is_cut`): a cut packet ends the
     stretch as a packet without a row does.
   - *The insert* (newer audio cutting an older run): the older run's head
     before it is complete; under 10 packets it goes (`drop_short_head`,
     counted) - unless it reaches below the published `final`, which never
-    changes: then it stays (a stretch of 160 - 200 ms can remain; only after
-    a back-to-back overlap cut 1 - 2 packets of a run of 10 - 11). The part
+    changes: then it stays, short - the contract's exception (section 2):
+    "nothing below `final` changes" wins over the short-run rule. The path,
+    by code (not reproduced; no dedicated scene was built): a restart that
+    corrects the anchor back (T3b's disproof after a backlog taken for a
+    loss) starts a run that overlaps the older one; the insert cuts the
+    older run where the newer begins, by whole packets (a gap under 20 ms
+    before the newer run), and the head left can be under 10 packets with
+    its start already below `final` - the cut itself is at or above
+    `final` (audio below it never changes), so `final` stood inside the
+    head, a window of the head's length at the one commit that inserts the
+    newer chunk. Seen once (2d8c56da, the acceptance worker's 600 s
+    session): a run of 140 ms on an always-open VFO inside a 0.31 s sender
+    stall, between restarts with gaps of 48 ms and 10 ms. Why `final` wins:
+    deleting the head would change audio a client was told is complete;
+    avoiding the cut would change the overlap rule (newer audio wins), and
+    holding `final` back over every young stretch would change `final`'s
+    bookkeeping - for 140 ms of real audio kept. The harness lanes with
+    stalls and corrections (`run_fin7.sh`, `run_b2b.sh`) store no run of
+    200 ms or less (section *How it was tested*). The part
     of the older run after the newer chunk (stored as a run start) is not
     checked: a VFO's chunks never start before its previous chunk's end by
     more than the straddle (< one chunk), so it arises only where two VFOs'
@@ -795,8 +813,48 @@ commits; past `BRG_AUD_MB` it deletes whole chunks in `t_ms` order, any
 track, 400 per transaction and at most 25 transactions per pass (the writer
 goes on between passes), until 95 % of the limit, never a chunk ending within
 60 s of the newest audio. Freed pages go back to the file system by
-incremental vacuum. The store is WAL with `synchronous=FULL` and commits
-every 1 s or 200 chunks: a power cut loses at most that.
+incremental vacuum.
+
+The store is WAL with `synchronous=NORMAL` (the bearing store's settings) and
+commits every 1 s or 200 chunks (`COMMIT_MS` stays 1 s: `final` waits for
+the next commit). NORMAL means no fsync per commit, only when the WAL is
+checkpointed into the file: a crash of the process (kill -9) loses nothing
+committed, only what was still held back (`final`'s lag, ~3 s, plus the
+hang); a power cut can also lose the last commits not yet synced - at worst
+those since the last checkpoint (every 1000 pages, ~4 MB of WAL: about 4 min
+of one VFO's writes), in practice the last ~30 s (the OS writes dirty pages
+back within that) - but the file stays consistent and opens again (SQLite's
+WAL guarantee: a commit is lost whole or kept whole). Measured on the harness
+(`wal_cmp1.txt`, 3 VFOs, 300 s): FULL wrote 65 MB/h per VFO, NORMAL 61 MB/h,
+the WAL at most 4.2 MB, `final`'s lag the same (2.76 / 2.74 s median).
+Killed with SIGKILL 50 times while recording (`rx/test_kill.py`, one
+always-open and one keyed VFO, 12 - 40 s a run, the same file throughout):
+it opened with `integrity_check` ok every time and grew every time; the
+always-open VFO's newest stored end was 3.7 s before the kill (median; max
+4.8 s); over the whole file (2370 chunks) no T1 / T2 fault and every tone
+second right on the always-open VFO (7 of 752 wrong on the keyed one, each
+a key off inside that second).
+
+### When the store cannot be used
+
+The status' `err` names the cause while it lasts: the file cannot be opened
+or created (a read-only directory, a file that is not a database, one of a
+newer format, one of another bearing store that cannot be set aside), a
+write failed (SQLite's message), or the disk is below its reserve. The log
+gets one line per cause (stderr) when it begins and one line (stdout) when
+the store is usable again - not one per retry: the open is retried every
+10 s, a write at every commit, the reserve looked at every 5 s while the
+store is open (every 1 s while below it, and at once when a write fails, so
+a full disk is one cause, not a failed write and then the reserve). What is
+recorded meanwhile is dropped and counted in `dropped`. Recording resumes
+by itself when the cause goes: within 10 s for an open, at the next look
+for the reserve, at the next commit for a write. Tested on the test
+receiver (`rx/test_err.py`, one always-open VFO, 45 s of each fault): a
+file that is not a database, a read-only directory (audio switched on
+after it was made read-only), a full disk (the cwd a 130 MiB tmpfs of its
+own, filled): one log line each, `err` naming it at every poll, the audio
+in the meantime counted in `dropped`, `err` empty again 1 - 16 s after the
+cause went and chunks stored again.
 
 ### CPU
 
@@ -805,7 +863,99 @@ While a VFO's squelch is closed the decimation thread copies its IQ block
 the last 300 ms in a ring - no demodulation, no encoding. While it is open,
 the dsp thread runs a second instance of the live demodulator, resamples to
 48 kHz and encodes Opus (VOIP, 16 kbit/s, complexity 3); the writer does one
-SQLite transaction every 2 s.
+SQLite transaction every 1 s.
+
+Measured (`rx/test_cpu2.py`, x86 i7-11800H, the machine's load 31 - 43 from
+other jobs, 3 VFOs of a kind, 60 s, per-thread user + system time; perf is
+not allowed on this machine), per VFO, % of one core:
+
+| VFO | baud-dsp | baud-store |
+|---|---|---|
+| NBFM 12 kHz, squelch open (off) | 1.66 | 0.02 |
+| AM 10 kHz, open | 1.67 | 0.02 |
+| WBFM 200 kHz, open | 4.94 | 0.02 |
+| NBFM 12 kHz, closed (pre-roll only) | 0.05 | 0.01 |
+| WBFM 200 kHz, closed | 0.04 | 0.01 |
+
+With the feature off the dsp thread costs 0.1 % (its 20 ms wake). The
+receiver's own total moved by about the same as baud-dsp (noisy at that
+load). The real KrakenSDR run (x86) measured baud-dsp at 3.9 - 4.8 % for
+one 200 kHz WBFM VFO: the same. Estimate, not measured: a Pi 4 core is
+~4 - 6x slower than this one for this float DSP (as estimated for deflate
+in *bearing-history*), a Pi 5 core ~2 - 3x - so per open VFO ~7 - 10 %
+(Pi 4) / 3.5 - 5 % (Pi 5) of a core for NBFM / AM and ~20 - 30 % / 10 -
+15 % for WBFM; the dsp thread is one thread, so one Pi 4 core holds about
+4 open WBFM VFOs or 10 - 14 narrow ones before it overloads (below). A Pi
+run should check: baud-dsp's share per VFO kind (`top -H`), `dropped`
+staying put and `err` empty with the VFOs a user really records, and how
+many open WBFM VFOs it takes to reach the overload.
+
+WBFM: the live demodulator's resampler passes the 19 kHz stereo pilot to
+48 kHz (-46 dBFS, 24 dB under the audio, on a synthetic multiplex; nothing
+else above 15.5 kHz over -74 dB), and Opus at 16 kbit/s codes fullband. A
+WBFM run's encoder is capped at superwideband (`OPUS_SET_MAX_BANDWIDTH`,
+12 kHz): at this rate Opus keeps nothing above ~12 kHz anyway (tones at
+12.5 / 14.5 kHz decoded 31 dB down uncapped), the decoded pilot goes from
+-80 to -142 dB, below 12 kHz nothing changes, 3 % fewer bytes
+(`rx/item4c_wbfm.txt`). Other modes are not capped: their packets are
+byte-identical with and without this (harness, 30001 NBFM packets). Opus
+codes them fullband too, spending bits above 8 kHz on a voice channel's
+noise - left as it is (the contract's voice settings).
+
+### Overload
+
+When the dsp thread cannot keep up, its input queue (3 s per VFO, 16 MB in
+all - about 1.25 s of eight 200 kHz VFOs) fills and the decimation thread's
+newest blocks are dropped whole: the run ends at the jump, a new one starts
+with the next block taken (stamped by its position, as after any gap).
+What bounds memory and lag, however long the overload lasts (constants in
+`bearing_audio.cpp`):
+- memory: the input queue `QUEUE_BYTES` (16 MB) plus the one batch the dsp
+  thread works on (taken whole from the queue: 16 MB at most); the chunks
+  held until final (`HOLD_MAX_MS`, 120 s of Opus per VFO: ~0.3 MB), the
+  writer's queue (`STORE_Q_MAX`, 1500 chunks, ~3 MB; beyond it dropped and
+  counted), the pairing's wait (`PENDING_MAX`, 64 chunks per VFO). The
+  feature's own buffers stay under ~40 MB for eight VFOs.
+- lag (now - `final`): the input waits at most the queue (`QUEUE_S`, 3 s
+  per VFO) plus the batch; a position is final `HOLD_MS` (2 s) later, at
+  most `HOLD_MAX_MS` (120 s) while a late episode is open; a chunk waits
+  for its bearing rows at most `PEND_MAX_MS` (60 s); a stretch for its 11th
+  packet at most `SEG_IDLE_MS` (150 s, a backstop: another run or track
+  ends it at once); then the commit (1 s). Worst case about 150 s +
+  the queue; in practice the pairing's wait for the bearing store, which
+  falls behind on a machine that loaded, is the larger part.
+
+Measured (`rx/test_over.py`, 8 WBFM VFOs open on noise, the dsp thread
+pinned to one CPU beside 3 CPU hogs - it got 7 - 10 % of a core against
+the ~30 - 40 % it needs; machine load 35 - 50), 90 s and 900 s of
+overload:
+- memory: the receiver's RSS 102 - 228 MB in the 90 s run (from 102 MB
+  before the overload: the queue and batch filled, and the allocator keeps
+  what was freed), 185 - 231 MB through the 900 s run - flat, no growth;
+- lag: `final` up to 37 s behind in the 90 s run, up to 54 s in the 900 s
+  run (42 s at its end, 44 s 30 s after the hogs stopped) - not growing;
+- what is lost is counted in `dropped` (the queue's drops in ms, counted as
+  chunks of 1 s; 840 in the 90 s run, 26 500 in the 900 s);
+- `err` says so: "the audio thread cannot keep up: audio is dropped (D<n>
+  and others)" from the first drop until 10 s after the last, and one log
+  line per such episode;
+- the decimation thread does not wait for the dsp thread's work, only for
+  its locks, which the dsp thread holds briefly (the queue's swap; the
+  floor and the release under the stream clock's lock). In the 90 s run
+  (~200 000 blocks) the wait for `in_mu` was at most 0.7 ms and for
+  `ck_mu` at most 2 ms; in the 900 s run (1.1 million blocks) 99.98 %
+  under 1 ms, but 6 waits of 65 - 105 ms (`in_mu`) and 45 ms (`ck_mu`):
+  the dsp thread, starved by the hogs on its CPU, was preempted while it
+  held the lock. A limit of a starved machine, accepted: the lock is held
+  for a swap or the closed clock bookkeeping, nothing that could be moved
+  out without a change there.
+- Even unpinned, at that machine load, eight open WBFM VFOs overflowed the
+  16 MB now and then (a few hundred chunks in 25 s, with the dsp thread at
+  ~40 % of a core): its passes are not evenly spread. Not tuned: the queue
+  is a memory bound; overload is reported, not prevented. Narrow VFOs
+  beside wide ones are not served first (no priorities): every VFO's blocks
+  go through the one queue in order (a narrow VFO's small blocks fit a
+  little more often when it is full).
 
 ### Digital voice
 
@@ -817,10 +967,19 @@ voice between), so a block that came late behind its successors takes their
 time. A gap between blocks is silence only when over 40 ms and confirmed by
 the blocks after it; a gap longer than the hang, or voice ahead of the
 count by more than 250 ms, starts a new run. No per-plugin correction is
-applied: the stamps are late by the plugin's own delay. One case the
-arrivals cannot settle: blocks a decoder stall held back, right before a
-real gap, fit before the gap or after it; they are placed after it (late by
-up to the gap) and the silence before them.
+applied (contract section 2: none is known well enough to subtract), so
+the stamps are late by the plugin's own delay - decoding, the vocoder's
+frames, the pipe. Measured for P25 (the plugin on the test receiver, 30
+synthetic calls): the voice's onset 110 ms after the call's RF start
+(median; p95 154 ms, 96 - 180 ms), its end 5 ms before the RF end
+(median); the other voice plugins are not measured. One case the arrivals cannot
+settle: blocks a decoder stall held back, right before a real gap, fit
+before the gap or after it; they are placed after it (late by up to the
+gap) and the silence before them. On the harness (`voice` mode, 6 x 300 s,
+decoder delays 62 - 111 ms with jitter and stalls) 1 real gap of 266 came
+back 67 ms late (limit 40 ms) without the test classing it as that case;
+not investigated further - most likely the same limit with the stall's
+blocks outside the test's 300 ms window, unproven.
 
 ## 8. The page
 
