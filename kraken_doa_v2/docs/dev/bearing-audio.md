@@ -582,7 +582,7 @@ before F appears either); F does not go back unless the wall clock does.
   - *Release at 50 packets*: the full chunk goes into the hold (counted by
     its start and its end) until its last input position is final, then to
     the writer's queue (taken with the floor under one lock), then waits for
-    its track (`pending`) and the next commit (`batch`) - both counted by
+    its track (`pending`), its stretch's 11th packet (`segs`, below) and the next commit (`batch`) - all counted by
     their start less 20 ms - and is committed.
   - *A run's end* (the hang over after the squelch closed, a lost packet, a
     new epoch, a mode or rate change, Digital): the last, partial chunk with
@@ -605,6 +605,44 @@ before F appears either); F does not go back unless the wall clock does.
     chunks committed after it (the 3 s wait for the last bearing rows) were
     counted in it.
   - *The insert*: the straddling packet, above.
+- No stored run under 200 ms: a stretch of one run stored under one track,
+  contiguous, has more than 10 packets (`MIN_RUN_PK`; the insert may still
+  leave a run start's first packet out: 200 ms at least). Every way a
+  stored stretch can END, and where the decision is taken:
+  - *The run ends in the dsp thread* (hang over, a lost packet, a new
+    epoch, a mode or rate change, Digital, the VFO's blocks stop - removed,
+    gates closed, `BRG_AUD:0`, DoA off, a calibration check -, no packet
+    for 3 s, shutdown): at release, a run's packets wait in the run map
+    until its 11th; ending with fewer, they are dropped (`drop_short`,
+    counted in `dropped`).
+  - *A piece change or packets near a large loss* (release): the rest is a
+    new run, under the same rule; the part before it is complete and was
+    either released (11 or more) or dropped.
+  - *The track* (the writer): each packet goes under the track of its
+    moment's bearing row; a track change inside a run, or moments without a
+    row (a VFO whose rows begin or end inside the run - the first seconds
+    after a start or `add_vfo`, DoA switched, a squelch level that opens
+    for a tick with no row), cut a run into stretches. Per VFO the stretch
+    being made waits in the writer (`segs`, counted in `final`) until it has
+    more than 10 packets; one that ends with fewer - its run ended (the
+    release marks the run's last stored packets), another run or track
+    follows, a packet of it is not kept, or nothing came for 150 s (a
+    backstop: longer than the longest hold) - is dropped (counted). This
+    was the hole: one stretch of 120 ms stored on the real KrakenSDR (hw,
+    713b9eea, 8 s after start while VFOs and squelch levels were set);
+    reproduced on the rig with bearing rows that have gaps and change
+    tracks (`rowgaps`).
+  - *The deletions' cuts* (the writer, `is_cut`): a cut packet ends the
+    stretch as a packet without a row does.
+  - *The insert* (newer audio cutting an older run): the older run's head
+    before it is complete; under 10 packets it goes (`drop_short_head`,
+    counted) - unless it reaches below the published `final`, which never
+    changes: then it stays (a stretch of 160 - 200 ms can remain; only after
+    a back-to-back overlap cut 1 - 2 packets of a run of 10 - 11). The part
+    of the older run after the newer chunk (stored as a run start) is not
+    checked: a VFO's chunks never start before its previous chunk's end by
+    more than the straddle (< one chunk), so it arises only where two VFOs'
+    audio goes under one track - verified by code only.
 
 ### T4 in a stall
 

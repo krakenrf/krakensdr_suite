@@ -89,6 +89,7 @@ constexpr double TRIM_TO = 0.95;             // the limit trims down to this sha
 constexpr int64_t STALL_MS = 400;            // a VFO without blocks: its run ends when the stream is this far past its hang
 constexpr int64_t STALL_IDLE_MS = 3000;      // no packet this long (steady): every run ends
 constexpr int64_t SHUTDOWN_WAIT_MS = 3000;   // the last chunks wait for the bearing store's last rows this long at most
+constexpr int64_t SEG_IDLE_MS = 150000;      // a run's stretch waiting for its 11th packet with nothing new this long: ended (a backstop: > HOLD_MAX_MS)
 constexpr int64_t READ_Q_MAX = 8;            // route requests waiting for the reader
 constexpr int OPUS_COMPLEXITY = 3;           // (section 7: CPU) voice at 16 kbit/s
 
@@ -652,6 +653,7 @@ void release(bool all) {
             const std::vector<size_t> at = packet_offsets(c.data, c.n);
             const int n = static_cast<int>(at.size()) - 1;
             int from = 0;
+            const size_t out0 = out.size();
             while (from < n) {
                 // (a packet whose samples are near a large loss: left out - what follows is a new run)
                 const double pin = c.pos + from * FRAME_MS + c.lk;
@@ -700,6 +702,8 @@ void release(bool all) {
                 }
                 from = to;
             }
+            // (the run's last stored packets: the writer's stretch of it ends there)
+            if (c.last && out.size() > out0) out.back().last = true;
             if (c.last) {
                 auto it = g_runmap.find(c.run);
                 if (it != g_runmap.end()) {
@@ -1627,6 +1631,62 @@ struct Writer {
     };
     std::map<int, std::deque<Pend>> pending;   // per VFO, waiting for the bearing store to have watched its moment
     std::vector<std::pair<int64_t, Chunk>> batch;
+    // The short-run rule at the writer (rx4): what is stored of a run is cut again here - by the
+    // track (a packet goes under the track of its moment, a moment without a row is not kept) and by
+    // the deletions' cuts - so a stretch of a run under one track can be shorter than the run. Per
+    // VFO the stretch being made waits here until it has more than MIN_RUN_PK packets (then it and
+    // the rest of it go to the batch); one that ends shorter (its run ended, another run or track
+    // follows, a packet of it is not kept, nothing came for SEG_IDLE_MS) is not stored (counted)
+    struct Seg {
+        uint64_t run = 0;
+        int64_t track = 0, end = 0, n = 0, since = 0;
+        bool passed = false;
+        std::vector<std::pair<int64_t, Chunk>> wait;
+    };
+    std::map<int, Seg> segs;
+    void seg_close(int vfo) {
+        auto it = segs.find(vfo);
+        if (it == segs.end()) return;
+        if (!it->second.passed && !it->second.wait.empty()) g_dropped_chunks.fetch_add(it->second.wait.size(), std::memory_order_relaxed);
+        segs.erase(it);
+    }
+    void seg_put(int vfo, int64_t k, Chunk&& p) {
+        auto it = segs.find(vfo);
+        if (it != segs.end() && !(it->second.run == p.run && it->second.track == k && it->second.end == p.t)) {
+            seg_close(vfo);
+            it = segs.end();
+        }
+        if (it == segs.end()) {
+            it = segs.emplace(vfo, Seg{}).first;
+            it->second.run = p.run;
+            it->second.track = k;
+        }
+        Seg& sg = it->second;
+        sg.end = p.end();
+        sg.n += p.n;
+        sg.since = steady_ms();
+        const bool last = p.last;
+        if (sg.passed) {
+            batch.emplace_back(k, std::move(p));
+        } else {
+            sg.wait.emplace_back(k, std::move(p));
+            if (sg.n > MIN_RUN_PK) {   // (one more: the insert may leave a run start's first packet out)
+                for (auto& w : sg.wait) batch.push_back(std::move(w));
+                sg.wait.clear();
+                sg.passed = true;
+            }
+        }
+        if (last) seg_close(vfo);
+    }
+    void segs_idle(bool all) {
+        const int64_t ts = steady_ms();
+        for (auto it = segs.begin(); it != segs.end();) {
+            const int v = it->first;
+            ++it;
+            const Seg& sg = segs[v];
+            if (all || ts - sg.since > (sg.passed ? 2 * SEG_IDLE_MS : SEG_IDLE_MS)) seg_close(v);
+        }
+    }
     int64_t fin_off = 0;         // the wall - steady offset at the last `final` (a step back lets it go back)
     bool sb = false;             // sandboxed() at this pass: the file is not touched
     bool forced = false;         // this pass was asked for by settings_replay_begins() (a test hook)
@@ -1683,6 +1743,7 @@ struct Writer {
             if (k > 0 && !sandboxed) {
                 const bool cut_i = is_cut(c.vfo, k, ti);
                 while (j < n && tr[static_cast<size_t>(j)] == k && is_cut(c.vfo, k, c.t + static_cast<int64_t>(j) * FRAME_MS) == cut_i) j++;
+                if (cut_i) seg_close(c.vfo);
                 if (!cut_i) {
                     Chunk p;
                     p.vfo = c.vfo;
@@ -1692,10 +1753,12 @@ struct Writer {
                     p.t = ti;
                     p.n = j - i;
                     p.data = c.data.substr(at[static_cast<size_t>(i)], at[static_cast<size_t>(j)] - at[static_cast<size_t>(i)]);
-                    batch.emplace_back(k, std::move(p));
+                    p.last = c.last && j == n;
+                    seg_put(c.vfo, k, std::move(p));
                 }
             } else {
                 while (j < n && tr[static_cast<size_t>(j)] == k) j++;
+                seg_close(c.vfo);
                 if (k < 0 && !sandboxed) g_dropped_chunks.fetch_add(1, std::memory_order_relaxed);   // (could not be paired in time)
             }
             i = j;
@@ -1900,6 +1963,8 @@ struct Writer {
         for (const auto& [v, p] : pending)
             for (const auto& x : p) f = std::min(f, static_cast<double>(x.c.t - STRADDLE_MS));
         for (const auto& [tr, c] : batch) f = std::min(f, static_cast<double>(c.t - STRADDLE_MS));
+        for (const auto& [v, sg] : segs)
+            for (const auto& [tr, c] : sg.wait) f = std::min(f, static_cast<double>(c.t - STRADDLE_MS));
         int64_t v = f < 1 ? 0 : static_cast<int64_t>(std::floor(f));
         // (the floor falls when a correction moves the anchors not final yet back - T3b, at most
         // EARLY_MS, which the floor kept in hand: nothing lands below the `final` already given.
@@ -1958,6 +2023,7 @@ struct Writer {
             for (auto& j : jobs) j(st);
             bound();
             stats(false);
+            segs_idle(false);
             publish_final(wm);
             if (forced) {   // (the test hook's pass is done)
                 forced = false;
@@ -1981,6 +2047,7 @@ struct Writer {
             if (!waiting || last) break;
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
         }
+        segs_idle(true);   // (what still waits ends here: short, it is not stored)
         ensure_open(!batch.empty());
         commit();
         st.close();
