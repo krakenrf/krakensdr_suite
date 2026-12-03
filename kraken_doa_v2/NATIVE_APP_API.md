@@ -313,6 +313,28 @@ trailer (5.5); `brg_hist_at` gains `arch` and `hdgs`. One `BRG_HIST_Q` and one
 `BRG_HIST_AT` per connection and VFO wait at a time: a newer one replaces one
 still waiting, which gets no answer - send the next when the last is answered.
 
+### Bearing audio (`docs/dev/bearing-audio.md`)
+Optional audio of each recorded VFO, stored beside the bearing history and
+stamped on the receiver's wall clock; paired with the track its bearing rows
+went under at each moment.
+
+| Command | Meaning |
+|---|---|
+| `BRG_AUD:<0\|1>` | Record audio with the bearing history (default 0, persisted). |
+| `BRG_AUD_MB:<MB>` | Size limit of the audio store, 20-100000 (default 500, persisted, clamped): past it the oldest audio is deleted, never the last 60 s. |
+| `BRG_AUD_DELETE` | Delete all audio recorded before the command (also what is still on its way to the store). Refused during a playback. `BRG_HIST_DELETE` also deletes the audio of the tracks it deletes. |
+| `BRG_AUD_Q:<req>:<track>:<t0_ms>:<t1_ms>` | `{"brg_aud":{req, track, t0, t1, res, runs:[[a_ms, b_ms], ...]}}` to this connection: where audio of the track exists in `[t0, t1)` (<= 2000 entries, stretches closer than `res` ms merged). One question per connection waits; a newer one replaces it. |
+
+The `brg_hist` status gains `audio`: `{on, mb, bytes, oldest, newest (epoch
+s), rec: [VFO ids being recorded], dropped (chunks since start), err}`; a
+receiver without it has no bearing audio. Route (same protections as
+`/bearing_history/export`, header `X-Kraken-Export: 1`):
+`GET /bearing_audio?track=<id>&t0=<ms>&t1=<ms>` - the stored Opus packets
+(format KBA1: header, then chunks of up to 50 packets of 20 ms, `next_ms` to
+continue past 60 s; the layout is in the contract, section 4);
+`&fmt=ogg` - the same audio as one Ogg Opus file (at most 6 h; 404 when there
+is none).
+
 ### Beamforming
 | Command | Meaning |
 |---|---|

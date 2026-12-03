@@ -168,6 +168,8 @@ constexpr double WALL_STEP_MS = 50;       // the wall - steady offset stepping m
 constexpr double GAP_FAR_MS = 1000;       // a packet number jump whose arrival is this far off: a new epoch
 constexpr double MARK_SPAN_MS = 1000;     // drops placed within this much stream ...
 constexpr double MARK_MAX_MS = 300;       // ... up to this much loss in all: one restart
+constexpr double UNSURE_MS = 100;         // a placed loss this large: the packets around it ...
+constexpr int UNSURE_PK = 3;              // ... (this many each side) are not stored
 
 struct PktRec {
     uint64_t seq = 0;
@@ -201,6 +203,8 @@ struct Clock {
     Piece cur;
     uint64_t piece_ids = 0;
     std::deque<Piece> pieces;  // final, oldest first (read by the dsp thread under ck_mu)
+    // around a large placed loss: positions whose side of it the arrivals cannot tell (epoch, from, to)
+    std::deque<std::tuple<uint64_t, double, double>> unsure;
     uint64_t fr_epoch = 0;
     double fr_pos = -1e300;    // positions of fr_epoch before this are final (every older epoch's are)
     double newest = 0;         // the newest packet's end
@@ -373,6 +377,15 @@ void finalize(Clock& c, bool all) {
         } else {
             double jump = 0;
             while (!c.marks.empty() && c.marks.front().first <= j.pos + 1e-6) {
+                // The sender's model can put a loss a packet or two off where two drop
+                // places are close (the fresh packet arrives in the tail of the backlog's
+                // burst: by arrival it fits either side). A packet on the wrong side is
+                // off by the whole loss, so near a large one nothing is stored.
+                if (c.marks.front().second >= UNSURE_MS) {
+                    const double m = c.marks.front().first;
+                    c.unsure.emplace_back(c.epoch, m - UNSURE_PK * j.dur, m + UNSURE_PK * j.dur);
+                    while (c.unsure.size() > 4096) c.unsure.pop_front();
+                }
                 jump += c.marks.front().second;
                 c.marks.pop_front();
             }
@@ -415,6 +428,12 @@ double wall_of(uint64_t e, double pos, uint64_t* piece) {   // ck_mu held
     --it;
     *piece = it->id;
     return it->wall0 + pos;
+}
+// a position near a large placed loss (finalize): not stored
+bool is_unsure(uint64_t e, double pos) {   // ck_mu held
+    for (auto it = g_ck.unsure.rbegin(); it != g_ck.unsure.rend(); ++it)
+        if (std::get<0>(*it) == e && pos >= std::get<1>(*it) && pos < std::get<2>(*it)) return true;
+    return false;
 }
 bool is_final(uint64_t e, double pos) {   // ck_mu held
     return e < g_ck.epoch || (e == g_ck.fr_epoch && pos <= g_ck.fr_pos);
@@ -544,19 +563,31 @@ void release(bool all) {
         std::lock_guard<std::mutex> lk(ck_mu);
         while (!g_hold.empty()) {
             Chunk& c = g_hold.front();
-            // (an ended run's last chunks end in the padding after its last input)
-            const double last_in = std::min(c.pos + static_cast<double>(c.n) * FRAME_MS + c.lk, c.cap);
+            // (an ended run's last chunks end in the padding after its last input; its
+            // input's length is summed from block sizes - it can pass the packets'
+            // positions by a fraction of a sample: 1 ms of slack)
+            const double last_in = std::min(c.pos + static_cast<double>(c.n) * FRAME_MS + c.lk, c.cap - 1.0);
             if (!all && !is_final(c.epoch, last_in)) break;
             const std::vector<size_t> at = packet_offsets(c.data, c.n);
             const int n = static_cast<int>(at.size()) - 1;
             int from = 0;
             while (from < n) {
+                // (a packet whose samples are near a large loss: left out - what follows is a new run)
+                const double pin = c.pos + from * FRAME_MS + c.lk;
+                if (is_unsure(c.epoch, pin) || is_unsure(c.epoch, pin + FRAME_MS)) {
+                    auto it = g_runmap.find(c.run);
+                    if (it != g_runmap.end()) it->second.piece = UINT64_MAX;
+                    from++;
+                    continue;
+                }
                 uint64_t pid = 0;
                 const double w = wall_of(c.epoch, c.pos + from * FRAME_MS + c.lk, &pid);
                 // the packets on the same piece
                 int to = from + 1;
                 for (uint64_t p2 = 0; to < n; to++) {
-                    wall_of(c.epoch, c.pos + to * FRAME_MS + c.lk, &p2);
+                    const double pt = c.pos + to * FRAME_MS + c.lk;
+                    if (is_unsure(c.epoch, pt) || is_unsure(c.epoch, pt + FRAME_MS)) break;
+                    wall_of(c.epoch, pt, &p2);
                     if (p2 != pid) break;
                 }
                 auto it = g_runmap.find(c.run);
@@ -989,7 +1020,7 @@ void dsp_main() {
             std::lock_guard<std::mutex> lk(ck_mu);
             finalize(g_ck, true);
         }
-        release(stop);
+        release(stop || dead);   // (no packet for STALL_IDLE_MS: every run ended, everything final)
         if (ts - last_tick >= 1000 || stop) {
             last_tick = ts;
             if (!stop) sync_voice_taps();
@@ -1932,11 +1963,7 @@ void ogg_page(std::string& out, uint32_t serial, uint32_t seq, uint64_t granule,
 std::string utc_text(int64_t ms, bool file) {
     const time_t s = static_cast<time_t>(ms / 1000);
     struct tm tmv{};
-#ifdef _WIN32
-    gmtime_s(&tmv, &s);
-#else
-    gmtime_r(&s, &tmv);
-#endif
+    gmtime_r(&s, &tmv);   // (Windows: MinGW's, win/posix_compat.h - as the rest of the tree)
     char b[40];
     strftime(b, sizeof b, file ? "%Y%m%dT%H%M%SZ" : "%Y-%m-%dT%H:%M:%SZ", &tmv);
     return b;
@@ -2361,6 +2388,7 @@ size_t in_queued() {
 double clock_wall(uint64_t epoch, double pos) {
     std::lock_guard<std::mutex> lk(ck_mu);
     if (!is_final(epoch, pos)) return std::nan("");
+    if (is_unsure(epoch, pos)) return -1;   // (not stored: near a large loss)
     uint64_t p = 0;
     return wall_of(epoch, pos, &p);
 }
