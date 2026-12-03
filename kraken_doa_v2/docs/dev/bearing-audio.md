@@ -1515,5 +1515,7 @@ the load beside it, and live-edge timings in that window are not judged.
   last, 613 ms (p5 - p95 534 - 670) before the end - the squelch's hang.
   On the same recording rule 11's suite (D2, 240 s): RULE 0 / OVER 0
   (1 274 earlier rows dimmed in 49 runs); class 4: HARM 0, YIELD 26 / 26
-  and 5 / 5. The first try replayed a stretch where the fake heimdall's
+  and 5 / 5; B, 240 random actions (seed 43): no violation (its first
+  run counted a timeline click after which Skip silence jumped on as
+  not honoured - the test's). The first try replayed a stretch where the fake heimdall's
   key schedule had run out (D2 keyed for good): not judged.
