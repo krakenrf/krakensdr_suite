@@ -27,24 +27,33 @@ public:
     void reset();
 
     // thresholds (documented and tested in docs/dev/plugin-m17.md): a sync
-    // candidate needs a normalized 8-symbol correlation of SYNC_THRESHOLD;
-    // a frame passes only when its convolutional code re-encodes to within
-    // MAX_ERR[kind] of the received bits (MAX_ERR_GRID on the 40 ms grid of
-    // a transmission already received) and passes its own check: LSF CRC,
-    // LICH Golay + counter, packet counter, BERT PRBS9 (BERT_MAX_CHK of
-    // its 188 recursion checks may fail). Packet frames are taken only on
-    // the grid of a packet-mode LSF (no LICH: a packet can't be joined
-    // late). The grid is followed through MAX_MISS failed frames in a row.
+    // candidate needs a normalized 8-symbol correlation of SYNC_THRESHOLD
+    // and, off the grid, plausible levels (m17.cpp ACQ_*); a frame passes
+    // only when its convolutional code re-encodes to within MAX_ERR[kind]
+    // of the received bits (MAX_ERR_GRID on the 40 ms grid of a
+    // transmission already received) and passes its own check: LSF CRC;
+    // LICH Golay with at most LICH_MAX_ERR corrections, counter <= 5 and,
+    // on the grid, the next in turn; packet counter; BERT PRBS9
+    // (BERT_MAX_CHK of its 188 recursion checks may fail). Packet frames
+    // are taken only on the grid of a packet-mode LSF (no LICH: a packet
+    // can't be joined late). The grid is followed through MAX_MISS failed
+    // frames in a row.
     static constexpr float SYNC_THRESHOLD = 0.85f;
     static constexpr int MAX_ERR[4] = {28, 26, -1, 40};        // LSF / STREAM / PACKET / BERT, of 368 / 272 / 368 / 368 bits
-    static constexpr int MAX_ERR_GRID[4] = {28, 32, 36, 44};
+    static constexpr int MAX_ERR_GRID[4] = {28, 30, 36, 44};
     static constexpr int BERT_MAX_CHK = 30;
+    static constexpr int LICH_MAX_ERR = 8;                      // Golay corrections over the 4 LICH words
     static constexpr int MAX_MISS = 6;
 
 private:
     kp::Host& host_;
     double t0_ = 0;                          // host.time() of input sample 0
-    dig::FmFrontEnd fe_;
+    std::vector<float> lp_;                  // channel filter taps
+    std::vector<kp::cf> lph_;                // its history, twice over
+    size_t lpos_ = 0;
+    kp::cf lprev_{1, 0};
+    std::vector<float> disc_;                // discriminator output (Hz)
+    void front(const kp::cf* x, size_t n);
     std::vector<float> taps_, hist_;
     size_t hpos_ = 0;
     dig::SampleBuf buf_;                     // RRC output (Hz), absolute input sample indexes
@@ -56,6 +65,8 @@ private:
     int64_t expect_ = -1;                    // sync end of the next frame on the grid
     int misses_ = 0;
     int64_t last_sync_ = -1;
+    int lich_cnt_ = -1;                      // the last stream frame's LICH counter
+    int64_t lich_sync_ = 0;                  // and its sync end
     int expect_kind_ = STREAM;               // what the grid expects next
     float pol_ = 1.0f;                       // polarity of the last good frame
     float trk_scale_ = 0, trk_center_ = 0;   // levels of the last good frames (Hz per level, Hz)
@@ -65,7 +76,7 @@ private:
     void add_job(int64_t idx, int tpl, float sign);
     void tracked_job();
     void run_jobs();
-    bool fit(int64_t sync_end, int kind, float pol, float* scale, float* center) const;
+    bool fit(int64_t sync_end, int kind, float pol, float* scale, float* center, float* resid = nullptr) const;
     bool try_frame(int64_t sync_end, int kind, float pol, float scale, float center, bool grid);
     bool check_eot(int64_t sync_end);
     double t(int64_t idx) const { return t0_ + static_cast<double>(idx) / 48000.0; }

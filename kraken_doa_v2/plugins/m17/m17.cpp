@@ -1,20 +1,22 @@
 // M17 receiver, written from the M17 Protocol Specification Part I - Air
 // Interface (v2.1.1 and the v3.0.0 draft's TYPE / META; m17_coding.hpp).
 //
-// 4FSK at 4800 symbols/s, +-800 / +-2400 Hz, RRC 0.5 at both ends: the FM
-// discriminator (dig::FmFrontEnd) is filtered by the RRC (81 taps, 10
-// samples a symbol) and correlated at every sample with the two 8-symbol
+// 4FSK at 4800 symbols/s, +-800 / +-2400 Hz, RRC 0.5 at both ends: a 63-tap
+// channel filter (-6 dB at 5.5 kHz: fewer FM clicks than a wider one, see
+// docs/dev/plugin-m17.md) and the FM discriminator, then the RRC (81 taps,
+// 10 samples a symbol), correlated at every sample with the two 8-symbol
 // sync templates (LSF = -STREAM, PACKET = -BERT). A correlation peak of
 // SYNC_THRESHOLD is a candidate: its sync symbols give the symbol timing and
-// the levels (least squares: Hz per level, centre = carrier offset), and the
-// frame is decoded as each kind the sign allows in either polarity (an
-// inverted discriminator turns an LSF sync into a stream sync) - the frame's
-// own checks decide. Once a frame passed, the next one is expected 40 ms
-// (1920 samples) later and is decoded there however weak its sync (the
-// strongest correlation within +-3 samples), with the levels of the last
-// good frames when its own sync fit is off; MAX_MISS failures in a row end
-// the grid. After the last frame of a transmission, the expected position
-// is checked for the End of Transmission pattern.
+// the levels (least squares: Hz per level, centre = carrier offset; off the
+// grid they must be plausible), and the frame is decoded as each kind the
+// sign allows in either polarity (an inverted discriminator turns an LSF
+// sync into a stream sync) - the frame's own checks decide. Once a frame
+// passed, the next one is expected 40 ms (1920 samples) later and is
+// decoded there however weak its sync (at the strongest correlation within
+// +-3 samples if that is a sync, else at the grid's own timing), with the
+// levels of the last good frames when its own sync fit is off; MAX_MISS
+// failures in a row end the grid. Where the frame after the last was
+// expected, the End of Transmission pattern ends the transmission.
 //
 // Transmission: an LSF (CRC) opens it with its link setup data; a stream
 // joined late collects the six 40-bit LICH chunks (Golay) of a superframe
@@ -44,8 +46,14 @@ constexpr int RRC_SPAN = 4;               // +-4 symbols = 81 taps ("at least 8 
 constexpr float LIMIT_HZ = 7000.0f;       // discriminator clicks limited
 constexpr float MIN_SCALE = 100.0f;       // Hz per level unit below which a fit is noise (nominal 800)
 // samples between an input sample and its RRC output: the RRC + FmFrontEnd's 63-tap filter
-constexpr int64_t DELAY = RRC_SPAN * SPS + 31;
+constexpr int LP_TAPS = 63;
+constexpr float FRONT_HZ = 5500.0f;        // the channel filter's -6 dB point
+constexpr int64_t DELAY = RRC_SPAN * SPS + (LP_TAPS - 1) / 2;
 constexpr size_t MAX_JOBS = 64;
+// a sync that may start a transmission (Receiver::run_jobs)
+constexpr float ACQ_SCALE_MIN = 400.0f, ACQ_SCALE_MAX = 1300.0f;   // Hz a level step (nominal 800)
+constexpr float ACQ_CENTER_MAX = 3000.0f;                           // Hz
+constexpr float ACQ_RESID_MAX = 0.7f;                               // rms, in level steps
 
 std::string hex(const uint8_t* b, int n) {
     std::string s;
@@ -94,6 +102,8 @@ constexpr int Receiver::MAX_ERR_GRID[4];
 
 Receiver::Receiver(kp::Host& h) : host_(h) {
     taps_ = kp::fir_rrc(SPS, RRC_SPAN, 0.5f);
+    lp_ = kp::fir_lowpass(LP_TAPS, FRONT_HZ, 48000.0f);
+    lph_.assign(2 * lp_.size(), kp::cf(0, 0));
     hist_.assign(taps_.size(), 0.0f);
     for (int tpl = 0; tpl < 2; tpl++) {
         float s[SYNC_SYMS];
@@ -112,7 +122,9 @@ Receiver::Receiver(kp::Host& h) : host_(h) {
 }
 
 void Receiver::reset() {
-    fe_.reset();
+    std::fill(lph_.begin(), lph_.end(), kp::cf(0, 0));
+    lpos_ = 0;
+    lprev_ = kp::cf(1, 0);
     std::fill(hist_.begin(), hist_.end(), 0.0f);
     hpos_ = 0;
     buf_ = dig::SampleBuf();
@@ -120,6 +132,7 @@ void Receiver::reset() {
     jobs_.clear();
     std::memset(cring_, 0, sizeof cring_);
     expect_ = -1;
+    lich_cnt_ = -1;
     misses_ = 0;
     last_sync_ = -1;
     expect_kind_ = STREAM;
@@ -194,8 +207,10 @@ void Receiver::add_job(int64_t idx, int tpl, float sign) {
     jobs_.push_back({idx, tpl, sign, false});
 }
 
-// The next frame on the 40 ms grid, however weak its sync: the strongest
-// correlation of the expected sync within +-WIN samples
+// The next frame on the 40 ms grid, however weak its sync: at the strongest
+// correlation of the expected sync within +-WIN samples when that is a
+// sync (SYNC_THRESHOLD), else where the grid puts it (a damaged sync's best
+// match is anywhere in the window)
 void Receiver::tracked_job() {
     if (trk_scale_ == 0) return;
     for (const auto& j : jobs_)
@@ -211,11 +226,12 @@ void Receiver::tracked_job() {
             best = k;
         }
     }
+    if (bc < SYNC_THRESHOLD) best = expect_;
     if (jobs_.size() < MAX_JOBS) jobs_.push_back({best, tpl, sign, true});
 }
 
 // least squares fit of the sync symbols: y = scale * pol * s + center
-bool Receiver::fit(int64_t sync_end, int kind, float pol, float* scale, float* center) const {
+bool Receiver::fit(int64_t sync_end, int kind, float pol, float* scale, float* center, float* resid) const {
     const int64_t f0 = sync_end - static_cast<int64_t>(SYNC_SYMS - 1) * SPS;
     if (f0 < buf_.begin() || sync_end >= buf_.end()) return false;
     float s[SYNC_SYMS];
@@ -232,7 +248,16 @@ bool Receiver::fit(int64_t sync_end, int kind, float pol, float* scale, float* c
     if (std::fabs(den) < 1e-6f) return false;
     *scale = (SYNC_SYMS * sxy - sx * sy) / den;
     *center = (sy - *scale * sx) / SYNC_SYMS;
-    return *scale >= MIN_SCALE;
+    if (*scale < MIN_SCALE) return false;
+    if (resid) {
+        float e = 0;
+        for (int k = 0; k < SYNC_SYMS; k++) {
+            const float r = buf_.at(f0 + k * SPS) - (*scale * pol * s[k] + *center);
+            e += r * r;
+        }
+        *resid = std::sqrt(e / SYNC_SYMS) / *scale;
+    }
+    return true;
 }
 
 // The End of Transmission pattern where the next frame was expected: 24
@@ -291,14 +316,25 @@ void Receiver::run_jobs() {
         for (int i = 0; i < nc && !ok; i++) {
             const bool grid = near && c[i].kind == expect_kind_ && c[i].pol == pol_;
             if (!grid && MAX_ERR[c[i].kind] < 0) continue;   // packet frames: only on a packet LSF's grid
-            float scale = 0, center = 0;
-            const bool f = fit(j.sync_end, c[i].kind, c[i].pol, &scale, &center);
-            if (f) ok = try_frame(j.sync_end, c[i].kind, c[i].pol, scale, center, grid);
+            float scale = 0, center = 0, resid = 0;
+            const bool f = fit(j.sync_end, c[i].kind, c[i].pol, &scale, &center, &resid);
+            // a new signal: its sync must look like one (levels near the
+            // nominal 800 Hz a step, carrier within +-3 kHz, the 8 symbols on
+            // their levels) - noise and other modulations' data seldom do
+            const bool plausible = f && scale >= ACQ_SCALE_MIN && scale <= ACQ_SCALE_MAX && std::fabs(center) <= ACQ_CENTER_MAX &&
+                                   resid <= ACQ_RESID_MAX;
+            if (dump_ && f && !grid && !plausible)
+                fprintf(stderr, "M17-ACQ t=%.4f kind=%s pol=%+d scale=%.0f center=%.0f resid=%.2f rejected\n",
+                        static_cast<double>(j.sync_end) / 48000.0, kind_name(c[i].kind), c[i].pol > 0 ? 1 : -1, scale, center, resid);
+            if (f && (grid || plausible)) ok = try_frame(j.sync_end, c[i].kind, c[i].pol, scale, center, grid);
             // on the grid: the levels of the last good frames when this sync's own are off
             if (!ok && grid && trk_scale_ != 0 &&
                 (!f || scale / trk_scale_ < 0.6f || scale / trk_scale_ > 1.6f || std::fabs(center - trk_center_) > 0.5f * trk_scale_))
                 ok = try_frame(j.sync_end, c[i].kind, c[i].pol, trk_scale_, trk_center_, grid);
         }
+        // a sync too damaged to place the frame: the grid's own timing
+        if (!ok && near && j.sync_end != expect_ && trk_scale_ != 0)
+            ok = try_frame(expect_, expect_kind_, pol_, trk_scale_, trk_center_, true);
         if (!ok && near) {
             // the End of Transmission pattern: at the grid's own timing (the
             // sync search's best match of a frame sync in it may be off)
@@ -344,7 +380,13 @@ bool Receiver::try_frame(int64_t sync_end, int kind, float pol, float scale, flo
             for (int i = 0; i < 96; i++) h[i] = t3[i] < 0;
             chk = lich_decode(h, lich);
             err = conv_decode(t3 + 96, PAYLOAD_BITS - 96, STREAM_BITS, Punct::P2, bits);
-            ok = chk >= 0 && err <= max_err && dig::bits_to_u32(lich + 40, 3) <= 5;
+            const int cnt = static_cast<int>(dig::bits_to_u32(lich + 40, 3));
+            ok = chk >= 0 && chk <= LICH_MAX_ERR && err <= max_err && cnt <= 5;
+            // on the grid of a stream: the counter goes on from the last frame's
+            if (ok && grid && lich_cnt_ >= 0) {
+                const int64_t frames = (sync_end - lich_sync_ + FRAME / 2) / FRAME;
+                ok = cnt == static_cast<int>((lich_cnt_ + frames) % 6);
+            }
             break;
         }
         case PACKET: {
@@ -372,27 +414,25 @@ bool Receiver::try_frame(int64_t sync_end, int kind, float pol, float scale, flo
     // symbols before the sync end), back to the input's sample count
     frame_a_ = sync_end - static_cast<int64_t>((SYNC_SYMS - 1) * SPS + SPS / 2) - DELAY;
     frame_b_ = frame_a_ + FRAME;
-    // levels from the whole frame as it was sent (the decoded bits encoded
-    // again): least squares over its 192 symbols, smoothed over the frames
+    // levels from the frame's payload as it was sent (the decoded bits
+    // encoded again; the sync is left out - on the grid it may be damaged):
+    // least squares over its 184 symbols, smoothed over the frames
     {
         uint8_t pay[PAYLOAD_BITS];
         encode_payload(kind, bits, lich, pay);
-        float s[FRAME_SYMS];
-        word_symbols(SYNC_WORD[kind], s);
-        for (int j = 0; j < PAYLOAD_SYMS; j++) s[SYNC_SYMS + j] = static_cast<float>(symbol((pay[2 * j] << 1) | pay[2 * j + 1]));
-        const int64_t f0 = sync_end - static_cast<int64_t>(SYNC_SYMS - 1) * SPS;
         double sx = 0, sy = 0, sxx = 0, sxy = 0;
-        for (int k = 0; k < FRAME_SYMS; k++) {
-            const double x = pol * s[k], y = buf_.at(f0 + static_cast<int64_t>(k) * SPS);
+        for (int j = 0; j < PAYLOAD_SYMS; j++) {
+            const double x = pol * symbol((pay[2 * j] << 1) | pay[2 * j + 1]);
+            const double y = buf_.at(sync_end + static_cast<int64_t>(j + 1) * SPS);
             sx += x;
             sy += y;
             sxx += x * x;
             sxy += x * y;
         }
-        const double den = FRAME_SYMS * sxx - sx * sx;
+        const double den = PAYLOAD_SYMS * sxx - sx * sx;
         if (den > 1e-6) {
-            const float a = static_cast<float>((FRAME_SYMS * sxy - sx * sy) / den);
-            const float b = static_cast<float>((sy - a * sx) / FRAME_SYMS);
+            const float a = static_cast<float>((PAYLOAD_SYMS * sxy - sx * sy) / den);
+            const float b = static_cast<float>((sy - a * sx) / PAYLOAD_SYMS);
             if (a >= MIN_SCALE) {
                 if (trk_scale_ == 0 || std::fabs(a / trk_scale_ - 1) > 0.5f) {
                     trk_scale_ = a;
@@ -411,16 +451,44 @@ bool Receiver::try_frame(int64_t sync_end, int kind, float pol, float scale, flo
     host_.valid(t(frame_a_), t(frame_b_));
     host_.freq_error(trk_center_);
     switch (kind) {
-        case LSF: on_lsf(bits); break;
-        case STREAM: expect_kind_ = STREAM; on_stream(lich, bits); break;
+        case LSF: lich_cnt_ = -1; on_lsf(bits); break;
+        case STREAM:
+            expect_kind_ = STREAM;
+            lich_cnt_ = static_cast<int>(dig::bits_to_u32(lich + 40, 3));
+            lich_sync_ = sync_end;
+            on_stream(lich, bits);
+            break;
         case PACKET: expect_kind_ = PACKET; on_packet(bits); break;
         default: expect_kind_ = BERT; on_bert(bits); break;
     }
     return true;
 }
 
+// Channel filter + FM discriminator: a 63-tap low-pass (FRONT_HZ at -6 dB)
+// on the complex input, then the phase step between samples in Hz
+void Receiver::front(const kp::cf* x, size_t n) {
+    const size_t nt = lp_.size();
+    disc_.resize(n);
+    const float k = static_cast<float>(48000.0 / (2.0 * M_PI));
+    for (size_t i = 0; i < n; i++) {
+        // history twice over: the newest nt samples are contiguous from lpos_
+        lph_[lpos_] = lph_[lpos_ + nt] = x[i];
+        lpos_ = lpos_ == 0 ? nt - 1 : lpos_ - 1;
+        const kp::cf* h = &lph_[lpos_ + 1];
+        float re = 0, im = 0;
+        for (size_t j = 0; j < nt; j++) {
+            re += lp_[j] * h[j].real();
+            im += lp_[j] * h[j].imag();
+        }
+        const kp::cf y(re, im);
+        disc_[i] = std::arg(y * std::conj(lprev_)) * k;
+        lprev_ = y;
+    }
+}
+
 void Receiver::process(const kp::cf* x, size_t n) {
-    const auto& d = fe_.process(x, n);
+    front(x, n);
+    const auto& d = disc_;
     const size_t nt = taps_.size();
     for (size_t i = 0; i < n; i++) {
         hist_[hpos_] = std::clamp(d[i], -LIMIT_HZ, LIMIT_HZ);
