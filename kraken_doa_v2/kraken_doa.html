@@ -41637,11 +41637,12 @@ const bhUi = (() => {
     const s = JSON.parse(localStorage.getItem('kraken_bh') || '{}') || {};
     if (Number.isInteger(s.vfo) && s.vfo >= 0 && s.vfo < 64) d.vfo = s.vfo;
     // (an earlier frequency picked: its track, its frequency - a track number belongs to one store: the same
-    // number with another frequency is another history - and the end of its view. An older record with the track
-    // alone, s.trk, is dropped: the VFO choice)
-    const k = s.tk;
+    // number with another frequency is another history -, the end of its view and its last recorded second while
+    // no VFO was on it (its End: a takeover after a reload still knows whether the view was there). An older record
+    // with the track alone, s.trk, is dropped: the VFO choice)
+    const k = s.tk, okT = t => Number.isFinite(t) && t > 1e9 && t < 1e10;
     if (k && Number.isSafeInteger(k.id) && k.id > 0 && Number.isFinite(k.mhz) && k.mhz > 0)
-      d.tk = {id: k.id, mhz: k.mhz, t1: Number.isFinite(k.t1) && k.t1 > 1e9 && k.t1 < 1e10 ? k.t1 : 0};
+      d.tk = {id: k.id, mhz: k.mhz, t1: okT(k.t1) ? k.t1 : 0, last: okT(k.last) ? k.last : 0};
     if (Number.isFinite(s.span)) d.span = Math.round(Math.max(120, Math.min(400 * 86400, s.span)));
     if (typeof s.live === 'boolean') d.live = s.live;
     if (Number.isFinite(s.t1) && s.t1 > 1e9 && s.t1 < 1e10) d.t1 = s.t1;
@@ -41918,7 +41919,7 @@ function bhVfoStatus(v) { return bhStatus && (bhStatus.vfos || []).find(x => x.v
 // something shows or needs it: bhTkAsk). An earlier frequency is one no VFO of this page is on now (bhTkOwner).
 const BH_TK_WAIT = 15000;   // ms a pick waits for the list before the window shows the VFO choice
 const BH_TK_GAP = 3000;     // ms between two list questions while its version keeps moving
-let bhTk = {ver: null, ready: false, list: [], n: 0, req: 0, asked: null, at: -1e9, got: 0, waitAt: null, timer: null, needWas: false, pickLast: null};
+let bhTk = {ver: null, ready: false, list: [], n: 0, req: 0, asked: null, at: -1e9, got: 0, waitAt: null, timer: null, needWas: false};
 function bhTkCap() { return !!bhStatus && bhStatus.tracks_ver !== undefined; }
 function bhIsTk(v) { return typeof v === 'string'; }
 function bhTkId(v) { return +String(v).slice(1); }
@@ -41938,16 +41939,27 @@ function bhTkPending() {
   if (!bhStatus) return true;   // (the status says which: the pick, or - a receiver without the list - the VFO)
   return bhTkOn() && bhTkUnknown();
 }
-// The VFO of this page on track id now, or null: the status' vfos[] (a VFO's current track) or the list's owner;
-// a VFO the page does not have (removed - the receiver keeps its last track in vfos[]) is no owner. mhz: the
-// frequency the track must have (a track number belongs to one store)
+// Where this page's VFO id is tuned now (MHz, the true RF: the centre + its offset, as the receiver's watch()
+// takes it), or null when the page does not know
+function bhVfoMhzNow(id) {
+  const d = (decimatorInfo || []).find(x => x.id === id);
+  if (!d || !Number.isFinite(+d.freq_offset_hz)) return null;
+  const c = +vfoCenterMhz(d);
+  return Number.isFinite(c) && c > 0 ? c + (+d.freq_offset_hz) / 1e6 : null;
+}
+// The VFO of this page on track id NOW, or null - only on evidence of now: the receiver names the VFO for the
+// track (the status' vfos[] entry, or the list entry's vfo) AND this page's own VFO of that number is tuned
+// within RETUNE_HZ (10 kHz, the receiver's keep radius) of the track's frequency. (The status' vfos[] is a VFO
+// number's current OR LAST track: the receiver keeps a removed VFO's entry, and a new VFO gets the smallest free
+// number.) mhz: the frequency the track must have (a track number belongs to one store). The one test for the
+// group and the takeover
 function bhTkOwner(id, mhz) {
   if (!bhStatus) return null;
-  const ids = bhVfoIds();
-  const s = (bhStatus.vfos || []).find(x => x.track === id && ids.includes(x.vfo) && Math.abs(+x.mhz - mhz) <= 0.0000501);
+  const here = v => { const m = bhVfoMhzNow(v); return m !== null && Math.abs(m - mhz) <= 0.0100001; };
+  const s = (bhStatus.vfos || []).find(x => x.track === id && Math.abs(+x.mhz - mhz) <= 0.0000501 && here(x.vfo));
   if (s) return s.vfo;
   const e = bhTkEntry(id);
-  return e && e.vfo >= 0 && ids.includes(e.vfo) && Math.abs(e.mhz - mhz) <= 0.000001 ? e.vfo : null;
+  return e && e.vfo >= 0 && Math.abs(e.mhz - mhz) <= 0.000001 && here(e.vfo) ? e.vfo : null;
 }
 // the subject's history: a VFO's from the status, an earlier frequency's from the list ({track, mhz, first, last})
 function bhSubjStatus(v) {
@@ -41996,10 +42008,10 @@ function bhTkWaitMark() {
   setTimeout(() => { if (bhTkGaveUp()) { bhReconcile(); bhTkKick(); } }, BH_TK_WAIT + 50);
 }
 // what waited for the list or the status is asked now (bhTkPending)
+// (acts only when something waited: the subscription and the rest follow in bhReconcile, which runs first)
 function bhTkKick() {
   if (!bhReady || bhTkPending()) return;
   if (bhQWait && !bhQFly) bhQuery(0);
-  bhSync();
 }
 function bhOnTracks(m) {
   if (!m || !Array.isArray(m.tracks) || !(m.req >= bhTk.got)) return;   // (an older question's answer after a newer one's)
@@ -42031,19 +42043,19 @@ function bhTkResolve() {
   if (T === null || !bhStatus) return false;
   if (!bhTkCap()) { bhUi.tk = null; bhSave(); return true; }
   const e0 = bhTkEntry(T.id), mine = e0 && Math.abs(e0.mhz - T.mhz) <= 0.000001;
-  // (the End the user saw: the pick's last second while no VFO was on it)
-  if (mine && bhTkOwner(T.id, T.mhz) === null) bhTk.pickLast = e0.last;
   const own = bhTkOwner(T.id, T.mhz);
+  // (the End the user saw: the pick's last second while no VFO was on it - remembered with the pick)
+  if (mine && own === null && T.last !== e0.last) { T.last = e0.last; bhSave(); }
   if (own !== null) {
-    const atEnd = bhTk.pickLast !== null && T.t1 >= bhTk.pickLast + 0.5;
+    const atEnd = !(T.t1 > 0) || (T.last > 0 && T.t1 >= T.last + 0.5);
     bhUi.vfo = own;
     if (atEnd) { bhUi.live = true; bhUi.t1 = 0; } else { bhUi.live = false; bhUi.t1 = Math.min(T.t1, bhNow()); }
-    bhUi.tk = null; bhTk.pickLast = null;
+    bhUi.tk = null;
     bhSave();
     return true;
   }
   if (bhTkUnknown()) return false;
-  if (!mine) { bhUi.tk = null; bhTk.pickLast = null; bhSave(); return true; }
+  if (!mine) { bhUi.tk = null; bhSave(); return true; }
   if (!(T.t1 > 0)) { T.t1 = e0.last + 1; bhSave(); }   // (a remembered pick without its view's end: at its End)
   return false;
 }
@@ -42433,8 +42445,7 @@ function bhSetVfo(v) {
     // view is its own (bhUi.tk.t1): the VFOs' (bhUi.live / t1) stays as it was
     const e = bhTkEntry(bhTkId(v));
     if (!e) { bhRenderSide(); return; }
-    bhUi.tk = {id: e.track, mhz: e.mhz, t1: e.last + 1};
-    bhTk.pickLast = e.last;
+    bhUi.tk = {id: e.track, mhz: e.mhz, t1: e.last + 1, last: e.last};
   } else {
     bhUi.tk = null;
     bhUi.vfo = v === '' ? null : +v;
@@ -43098,7 +43109,7 @@ function bhDrawHist() {
           (hs && hs.partial ? ` <span class="w">${escapeHtml(hs.partial)}</span>` : ''), true);
   } else {
     H = bhHist && bhHist.vfo === vfo ? bhHist : null;
-    bhCap(`<span class="t">History · ${escapeHtml(bhSubjName(vfo))} ${H ? '· ' + bhHistWords(H) : ''} · ${bhTime(t0, span < 3600, span >= 86400)} – ${bhUi.live ? 'now' : bhTime(t1, span < 3600, span >= 86400)}` +
+    bhCap(`<span class="t">History · ${escapeHtml(bhSubjName(vfo))} ${H ? '· ' + bhHistWords(H) : ''} · ${bhTime(t0, span < 3600, span >= 86400)} – ${bhLive() ? 'now' : bhTime(t1, span < 3600, span >= 86400)}` +
           (H && H.src_s === 60 ? ' · per minute' : '') + '</span>' +
           (bhIsTk(vfo) ? ' <span class="w" title="No VFO is on this frequency: nothing is recorded for it now. Tune a VFO to it to record it again (its history continues)">not recorded now</span>' : ''));
   }
@@ -43560,7 +43571,7 @@ function bhDrawWf() {
   const c = bhFit(cv), wg = bhWfGeom(), {w, h, x0, x1, y0, y1} = wg;
   c.clearRect(0, 0, w, h);
   const cap = $id('bh-wf-cap');
-  if (cap && cap.title !== BH_WF_CAP_TIP) cap.title = BH_WF_CAP_TIP;
+  if (cap && tipText(cap) !== BH_WF_CAP_TIP) cap.title = BH_WF_CAP_TIP;   // (the page's tooltip may hold it: tipAdopt)
   const rows = bhRows, n = Math.min(rows.length, Math.max(0, Math.floor(y1 - y0)));
   const north = !rows.length || (rows[rows.length - 1].flags & 2);
   const lf = bhLiveFrame(), nmiss = rows.slice(-Math.max(1, Math.floor(y1 - y0))).filter(r => r.miss).length;
@@ -43637,7 +43648,7 @@ function bhTkLive(c, wg, v) {
   const {x0, x1, y0, y1} = wg, cap = $id('bh-wf-cap');
   if (cap) {
     cap.textContent = 'Live · ' + bhSubjName(v) + ' · not recorded now';
-    if (cap.title !== BH_TK_CAP_TIP) cap.title = BH_TK_CAP_TIP;
+    if (tipText(cap) !== BH_TK_CAP_TIP) cap.title = BH_TK_CAP_TIP;
   }
   const o = bhView && bhView.vfo === v ? bhView : null;
   c.strokeStyle = '#333b46'; c.strokeRect(x0 + 0.5, y0 + 0.5, x1 - x0, y1 - y0);
@@ -43696,11 +43707,12 @@ let bhTkPolarAt = null;   // (tests: where the earlier frequency's moment was dr
 // from a receiver with the list; the pick while its list is not known yet, by its remembered frequency. Built
 // only when what it shows changed - the list, the VFOs on tracks, the day (a date on the other days' entries), the
 // pick: bhRenderSide runs at every status, moment and wheel step, the list can hold hundreds
-let bhTkGroupKey = '', bhTkGroupHtml = '', bhTkGroupBuilds = 0;
+let bhTkGroupKey = '', bhTkGroupHtml = '', bhTkGroupBuilds = 0, bhVselHtml = null;
 function bhTkGroup(v) {
   if (!(opMode === 'coherent' && bhTkCap())) return '';
   const ids = bhVfoIds();
-  const key = [bhTk.n, bhTk.ready, ids.join(','), (bhStatus.vfos || []).map(x => x.vfo + ':' + x.track + ':' + x.mhz).join(','),
+  // (the inputs of bhTkOwner: the page's VFOs where they are tuned, the receiver's names for them)
+  const key = [bhTk.n, bhTk.ready, ids.map(id => id + '@' + bhVfoMhzNow(id)).join(','), (bhStatus.vfos || []).map(x => x.vfo + ':' + x.track + ':' + x.mhz).join(','),
                new Date(Date.now()).toDateString(), bhClockOff > 0 ? Math.floor(bhClockOff / 60) : Math.ceil(bhClockOff / 60),
                bhIsTk(v) ? v + ':' + bhSubjName(v) : ''].join('|');
   if (key === bhTkGroupKey) return bhTkGroupHtml;
@@ -43733,9 +43745,9 @@ function bhRenderSide() {
     const mhz = s ? s.mhz : d ? (vfoCenterMhz(d) + (d.freq_offset_hz || 0) / 1e6) : null;
     return `<option value="${id}">D${id}${mhz ? ' ' + (+mhz).toFixed(4) + ' MHz' : ''}</option>`;
   }).join('');
-  // (the group's HTML compared by the build that made it: its length does not count here)
-  const grp = bhTkGroup(v), key = vo + '|' + (grp ? bhTkGroupBuilds : '-');
-  if (vsel.dataset.key !== key) { vsel.dataset.key = key; vsel.innerHTML = vo + grp; }
+  // (the DOM touched only when what it shows changed - an open list stays open; the group's HTML is cached)
+  const html = vo + bhTkGroup(v);
+  if (bhVselHtml !== html) { bhVselHtml = html; vsel.innerHTML = html; }
   if (v !== null && vsel.value !== String(v)) vsel.value = String(v);
   // (an earlier frequency picked: the closed select wide enough for its frequency and unit)
   const sw = bhIsTk(v) ? Math.min(170, Math.ceil(bhTextW(bhSubjName(v), vsel)) + 30) + 'px' : '';
