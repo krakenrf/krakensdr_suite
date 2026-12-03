@@ -38114,7 +38114,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     if (!lr) return;
     on = on === undefined ? !lr.playing : !!on;
     if (on && !noAttach) bhRpAttach();
-    if (on && lr.a >= lr.A1) lr.a = 0;   // at the end: from the start
+    if (on && lr.a >= lr.A1) { lr.a = 0; lr.t = lrTimeOf(0); }   // at the end: from the start (its time too: read before the first tick)
     lr.playing = on;
     cancelAnimationFrame(lrRaf);
     lrRaf = 0;

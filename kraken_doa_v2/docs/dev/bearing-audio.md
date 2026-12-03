@@ -285,3 +285,16 @@ the bearing history; its state `baUi` / `baLane` in the globals block).
    silence reads the fetched chunks where they are known and otherwise the
    `BRG_AUD_Q` runs of the replay (asked once per replay for its whole
    span).
+   An answer near the present is known only up to now less 6 s
+   (`BA_EDGE`): the receiver stores a run's newest seconds later (T3), so
+   that stretch is asked again, once a second at most, as the playhead
+   comes near. A play or a seek retries a failed fetch at once (not after
+   its back-off) and drops a fetch still out for another stretch.
+4. **The lane** (`baLaneDraw`) asks `BRG_AUD_Q` for the view and a quarter
+   more on each side; again when the view leaves that, when the view is
+   much narrower than what was asked, and every 2 s while following the
+   present (`BA_LANE_LIVE`; at every frame it would sit at the rate limit).
+   All questions go through one queue (`baQPump`): one out at a time, one
+   every 250 ms at most, kinds by priority (Select > the replay's runs >
+   the lane), a newer question of a kind replaces an unsent one, an answer
+   to a question given up on (4 s) is dropped.
