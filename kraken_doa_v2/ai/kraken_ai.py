@@ -107,7 +107,7 @@ DEFAULTS = {
 # them too - uv's Pythons)
 SECRETS = ["api_token", "doa_settings.json", "server.key", "krakensdr-ca.key", "*.unreadable-*", "*.retired-*",
            "*.key.tmp", ".make-cert.*", "ai/ai_config.json", "ai/run", "ai/state", "noise_floors.json",
-           "rdf_session.bin"]
+           "rdf_session.bin", "decoder_secrets.json", "decoder_secrets.json.tmp"]
 HOME_SECRETS = [".claude", ".claude.json", ".ssh", ".gnupg", ".config", ".local/share", ".netrc", ".git-credentials",
                 ".aws", ".docker", ".pki", ".mozilla", ".bash_history", ".python_history", ".lesshst", ".viminfo"]
 if MACOS:

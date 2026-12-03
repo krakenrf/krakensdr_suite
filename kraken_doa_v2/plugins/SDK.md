@@ -778,8 +778,8 @@ void secrets(const std::string& key, const std::vector<kp::Secret>& entries) ove
 
   A row or talker that mixes sources is sent with every label that
   contributed. Don't nest scopes (the inner one's end ends it). Facts,
-  `valid()`, audio and `Host::log` are not scoped: put nothing decoded with
-  a secret into them. Header-only output (an ID from the clear header, a
+  `valid()`, audio, `Host::log`, plots, video, option choices and the trunk
+  reports are not scoped: put nothing decoded with a secret into them. Header-only output (an ID from the clear header, a
   frequency) needs no scope.
 - **What the receiver does with it**: scoped output is shown live on the page
   like any other, and kept - the decoder log, the AI assistant's tools,
@@ -795,7 +795,8 @@ void secrets(const std::string& key, const std::vector<kp::Secret>& entries) ove
 - **Offline**: `decoder --file x.cf32 --secret keys:Ops=<value>` (repeatable;
   the label is everything up to the first `=`; `--opt` refuses a secret key).
   Every line printed for output sent inside a scope - and the summary's
-  rows, map points, talkers and packets last sent in one - starts with
+  rows, map points, talkers, packets, spatial transmitters and talker
+  bearings whose label (or last update) was sent in one - starts with
   `[private <labels joined by ,>] `, so a test can check the scoping;
   `private scopes opened: N` in the summary. Use invented TEST keys only,
   never a real one.

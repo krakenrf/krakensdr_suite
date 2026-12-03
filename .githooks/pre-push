@@ -129,6 +129,14 @@ scan_range() {
                     fail=1
                     continue
                     ;;
+                # the decoders' secret entries (private-channel keys,
+                # kraken_doa_v2/docs/dev/decoder-secrets.md)
+                decoder_secrets.json|*/decoder_secrets.json|decoder_secrets.json.tmp|*/decoder_secrets.json.tmp)
+                    echo "BLOCKED: $f is committed in ${c:0:9} - it holds the decoders'" >&2
+                    echo "         private-channel keys and must stay untracked." >&2
+                    fail=1
+                    continue
+                    ;;
             esac
             blob=$(git show "$c:$f" 2>/dev/null) || continue
             if echo "$blob" | grep -Eq '"(krakenpro_key|web_mapper_key)"[[:space:]]*:[[:space:]]*"[^"]{6,}"'; then
@@ -146,7 +154,8 @@ scan_range() {
         done < <(git diff-tree --root -m --no-commit-id --name-only -r -z "$c" -- \
                      '*config.json' '*doa_settings.json' '*settings*.json' \
                      '*api_token' '*krakensdr-ca.key' '*server.key' \
-                     '*.unreadable-*' '*.retired-*' '*.key.tmp' '*.make-cert.*' | sort -zu)
+                     '*.unreadable-*' '*.retired-*' '*.key.tmp' '*.make-cert.*' \
+                     '*decoder_secrets.json' '*decoder_secrets.json.tmp' | sort -zu)
         # Voice codecs are never distributed (the ETSI TETRA codec may not be
         # redistributed, AMBE is DVSI's): a user-built codec program or
         # library, the ETSI zip or its sources (osmo-tetra's codec/ folder),

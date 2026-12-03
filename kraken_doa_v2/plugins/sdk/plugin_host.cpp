@@ -1243,6 +1243,7 @@ public:
     // spatial reports (array plugins): per id, the trace-normalised covariances summed
     struct Sp {
         std::string label;
+        std::string scope;   // the scope its label was last sent in
         uint64_t n = 0;
         int m = 0;
         double delay = NAN, power = NAN, snr = NAN, first = 0, last = 0;
@@ -1265,6 +1266,7 @@ public:
         k.n++;
         k.last = time();
         k.label = s.label;
+        k.scope = scope_;
         k.delay = s.delay_us;
         k.power = s.power_db;
         k.snr = s.snr_db;
@@ -1688,7 +1690,7 @@ public:
         uint64_t n = 0, npos = 0;   // packets, those with a position (Talker::lat / lon / alt_m)
         double first = 0, last = 0, len_us = 0;
         double lat = NAN, lon = NAN, alt = NAN;   // the latest position
-        std::string scope;                         // the scope of the last packet
+        std::string scope;                         // the scope its label was sent in (a private label stays marked)
     };
     std::map<std::string, Pk> packets_;
     uint64_t packets_total_ = 0;
@@ -1719,8 +1721,12 @@ public:
             k.n++;
             k.last = st;
             k.len_us += (en - st) * 1e6;
-            k.scope = scope_;
-            if (!t.label.empty()) k.label = t.label;
+            if (!t.label.empty()) {
+                k.label = t.label;
+                k.scope = scope_;
+            } else if (!scope_.empty()) {
+                k.scope = scope_;
+            }
             const bool pos = std::isfinite(t.lat) && std::isfinite(t.lon) && std::isfinite(t.alt_m);
             if (pos) {
                 k.npos++;
@@ -2112,12 +2118,15 @@ void talker_bearings(const BearingIn& in, const TestHost& host) {
     constexpr double GUARD_S = 0.04, MAX_PACKET_S = 0.25;
     struct Seg { std::string id, label; double a, b, freq, bw; bool packet; const std::vector<std::complex<double>>* cov = nullptr; };
     std::vector<Seg> segs;
-    std::map<std::string, std::string> labels;
+    std::map<std::string, std::string> labels, scopes;   // (a label sent in a private scope: marked as everywhere)
     for (const auto& s : host.spans_) {
         if (s.id == "?") continue;
         if (s.end - s.start > 2 * GUARD_S) segs.push_back({s.id, s.label, s.start + GUARD_S, s.end - GUARD_S, NAN, 0, false});
         labels[s.id] = s.label;
+        if (!s.scope.empty()) scopes[s.id] = s.scope;
     }
+    for (const auto& [id, k] : host.packets_)
+        if (!k.scope.empty()) scopes[id] = k.scope;
     size_t too_long = 0, overlap = 0;
     std::vector<bool> bad(host.pk_recs_.size(), false);
     for (size_t i = 0; i < host.pk_recs_.size(); i++) {
@@ -2258,7 +2267,8 @@ void talker_bearings(const BearingIn& in, const TestHost& host) {
         const double b = uca_bearing(A.sum, m, in.uca_r, in.lambda, &conf);
         char by[40] = "";
         if (A.coded) snprintf(by, sizeof by, "  [%llu by code]", static_cast<unsigned long long>(A.coded));
-        printf("  %-14s %-30s %5llu %s %8.2f s  bearing %6.1f deg  (peak/mean %.0f)%s\n", id.c_str(), labels[id].substr(0, 30).c_str(),
+        printf("%s  %-14s %-30s %5llu %s %8.2f s  bearing %6.1f deg  (peak/mean %.0f)%s\n", TestHost::pfx_of(scopes[id]).c_str(), id.c_str(),
+               labels[id].substr(0, 30).c_str(),
                static_cast<unsigned long long>(A.n), A.packet ? "packets" : "spans  ", A.secs, b, conf, by);
     }
 }
@@ -2387,7 +2397,7 @@ int test_array(const std::string& path, std::string fmt, double rate, int channe
                 const double b = uca_bearing(k.sum, k.m, uca_r, lambda, &conf);
                 snprintf(brg, sizeof brg, "  bearing %6.1f deg", b);
             }
-            printf("  %-8s %-34s %5llu reports  delay %8.3f us  %6.1f dB  snr %5.1f dB%s%s\n", id.c_str(), k.label.c_str(),
+            printf("%s  %-8s %-34s %5llu reports  delay %8.3f us  %6.1f dB  snr %5.1f dB%s%s\n", TestHost::pfx_of(k.scope).c_str(), id.c_str(), k.label.c_str(),
                    static_cast<unsigned long long>(k.n), k.delay, k.power, k.snr, k.ref ? " ref" : "    ", brg);
         }
     }

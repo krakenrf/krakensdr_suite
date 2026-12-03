@@ -121,6 +121,7 @@ struct Shared {
         // talkers (tid != ""): talker_doa.hpp's view; lobe / peak = its latest
         // transmission (held = rotated with an old heading, not current)
         std::string label;
+        bool label_private = false;        // tdoa::TalkerInfo::label_private
         bool active = false;
         bool packet = false;               // a packet talker (aircraft, ship): no heat map
         std::string plugin;                // the decoder that names it (adsb, ais...)
@@ -671,6 +672,7 @@ void sampler() {
                 v.sp_snr = d.ti.sp_snr;
                 if (d.ti.spatial) volatile_tid(d.ti.id);
                 v.label = d.ti.label;
+                v.label_private = d.ti.label_private;
                 v.active = d.ti.active;
                 v.packet = d.ti.packet;
                 v.plugin = d.ti.plugin;
@@ -1042,7 +1044,7 @@ void request_full() {
     SH().talkers_full = true;
 }
 
-std::string status_message(bool peek) {
+std::string status_message(bool peek, bool withhold_private) {
     Shared& S = SH();
     std::lock_guard<std::mutex> lk(S.mu);
     std::ostringstream o;
@@ -1116,7 +1118,7 @@ std::string status_message(bool peek) {
         if (k.tid.empty()) continue;
         if (!tfull && !v.active && !(v.last_ms > 0 && t - v.last_ms <= TALKERS_RECENT_MS)) continue;
         o << (first ? "" : ",") << "{\"vfo\":" << k.vfo << ",\"tid\":\"" << json_escape(k.tid) << "\",\"label\":\""
-          << json_escape(v.label) << "\",\"active\":" << (v.active ? "true" : "false") << ",\"tx\":" << v.tx
+          << json_escape(withhold_private && v.label_private ? std::string() : v.label) << "\",\"active\":" << (v.active ? "true" : "false") << ",\"tx\":" << v.tx
           << ",\"tframes\":" << v.tframes << ",\"tx_frames\":" << v.tx_frames << ",\"age\":" << age(v.last_ms)
           << ",\"tx_age\":" << age(v.tx_end_ms) << ",\"doa\":" << (v.doa >= 0 ? num(v.doa, 1) : "null")
           << (v.packet ? ",\"pk\":true" : "") << ",\"pl\":\"" << json_escape(v.plugin) << "\"";

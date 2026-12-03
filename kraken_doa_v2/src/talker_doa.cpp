@@ -566,6 +566,7 @@ void TalkerDoa::add_packet(const dig::TalkerSpan& s) {
              s.lat, s.lon, s.alt_m, s.keep_s};
     p.lag = lag;
     p.coded = coded;
+    p.label_private = s.label_private;
     // overlapping another talker's packet on the same channel (both decoded
     // through each other): neither holds one talker's signal alone - unless
     // its covariance came by code (that one holds its own transmitter; the
@@ -633,7 +634,10 @@ void TalkerDoa::commit_packet_locked(Packet& p, int64_t now) {
     tk.info.keep_s = p.keep;
     tk.info.plugin = p.plugin;
     tk.coded = p.coded;
-    if (!p.label.empty()) tk.info.label = p.label;
+    if (!p.label.empty()) {
+        tk.info.label = p.label;
+        tk.info.label_private = p.label_private;
+    }
     const double ts = static_cast<double>(p.a) / p.rate;
     if (tk.R.rows() != p.R.rows()) {
         tk.R = Eigen::MatrixXcd::Zero(p.R.rows(), p.R.cols());
@@ -693,7 +697,10 @@ void TalkerDoa::add_spatial(const dig::SpatialReport& s) {
     }
     tk.info.spatial = true;
     tk.info.plugin = s.plugin;
-    if (!s.label.empty()) tk.info.label = s.label;
+    if (!s.label.empty()) {
+        tk.info.label = s.label;
+        tk.info.label_private = s.label_private;
+    }
     tk.info.sp_delay_us = is_finite_value(s.delay_us) ? s.delay_us : 0;
     tk.info.sp_db = is_finite_value(s.power_db) ? s.power_db : 0;
     tk.info.sp_snr = is_finite_value(s.snr_db) ? s.snr_db : 0;
@@ -794,7 +801,10 @@ void TalkerDoa::add_span(const dig::TalkerSpan& s) {
         tk.info.air_s = tk.air_done + d;
     }
     tk.info.plugin = s.plugin;
-    if (!s.label.empty()) tk.info.label = s.label;
+    if (!s.label.empty()) {
+        tk.info.label = s.label;
+        tk.info.label_private = s.label_private;
+    }
     tk.info.last_ms = t;
     tk.open_ms = s.closed ? 0 : t;
     prune_locked(t);

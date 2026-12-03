@@ -43,6 +43,8 @@
 #include "decimator_manager.hpp"
 #include "scanner_manager.hpp"
 #include "digital/dig_plugin.hpp"
+#include "decoder_secrets.hpp"
+#include "../plugins/sdk/kraken_plugin.hpp"   // kp::wire::secret_label_ok / secret_value_ok
 #include "geo_address.hpp"   // geo::json_parse
 #include "globals.hpp"
 #include "networking/websocket_server.hpp"
@@ -954,6 +956,32 @@ std::string catalogue_commands(const std::string& decoder, const std::string& id
     return "";
 }
 
+// The entry's test keys for its decoder's secret options (vfo.secrets:
+// {"<option key>": {"<label>": "<value>", ...}}): invented ones, used in memory
+// for this playback only (decoder_secrets.hpp playback_begin). false = none
+bool catalogue_secrets(const std::string& decoder, const std::string& id, dig::secrets::Store* out) {
+    if (!dig::valid_plugin_id(decoder)) return false;
+    const std::string text = read_file(dig::PluginRegistry::dir() + "/" + decoder + "/tools/testsignals.json", 256 << 10);
+    geo::Json j;
+    if (text.empty() || !geo::json_parse(text, &j) || j.type != geo::Json::ARR) return false;
+    for (const auto& e : j.a) {
+        if (e.type != geo::Json::OBJ || e.str("id") != id) continue;
+        const geo::Json* v = e.get("vfo");
+        const geo::Json* s = v && v->type == geo::Json::OBJ ? v->get("secrets") : nullptr;
+        if (!s || s->type != geo::Json::OBJ) return false;
+        for (const auto& [key, entries] : s->o) {
+            if (!dig::is_secret_option(decoder, key) || entries.type != geo::Json::OBJ) continue;
+            auto& list = (*out)[decoder + "." + key];
+            for (const auto& [label, value] : entries.o)
+                if (value.type == geo::Json::STR && kp::wire::secret_label_ok(label) && kp::wire::secret_value_ok(value.s) &&
+                    list.size() < kp::wire::SECRETS_MAX)
+                    list.push_back({label, value.s, false});
+        }
+        return true;
+    }
+    return false;
+}
+
 void apply_session(const std::string& id) {
     double radius_m;
     {
@@ -982,6 +1010,9 @@ void apply_session(const std::string& id) {
     // keep the old ones); the cache's only when the catalogue has no such entry
     std::string cmds = str(side, "commands");
     if (const std::string cat = catalogue_commands(str(side, "decoder"), id); !cat.empty()) cmds = cat == "\n" ? "" : cat;
+    // its test keys (vfo.secrets) in place of the user's for the playback - else the user's
+    if (dig::secrets::Store test; catalogue_secrets(str(side, "decoder"), id, &test)) decsecret::playback_begin(std::move(test));
+    else decsecret::playback_end();
     std::istringstream extra(cmds);
     for (std::string line; std::getline(extra, line);)
         if (!line.empty() && !line.starts_with("PLAYBACK_")) run_internal(line);
@@ -1050,6 +1081,7 @@ std::string start_rec(const std::string& name, bool use_vfos, bool loop_on) {
     src->loop.store(loop_on);
     const bool was = g_active.load();
     if (!was) enter_sandbox();
+    decsecret::playback_end();   // a recording is played with the user's own keys
     for (const auto& d : decimator_manager.getDecimatorInfoList())
         decimator_manager.setDigitalMode(d.id, dig::Mode::OFF, "");
     {
@@ -1125,6 +1157,7 @@ void stop() {
         decimator_manager.setDigitalMode(d.id, dig::Mode::OFF, "");
     SettingsStore::end_sandbox();
     rdfmap::set_sandbox(false);
+    decsecret::playback_end();   // the user's keys back (a test entry's were in memory only)
     std::cout << "Playback stopped - restoring the settings, heimdall reconnects" << std::endl;
     ControlHandler::apply_persisted_settings();
     rdfmap::request_full();
