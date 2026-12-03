@@ -31,6 +31,7 @@
 #include <complex>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -123,6 +124,18 @@ bool parse_fetch(const std::string& track, const std::string& t0, const std::str
 // KBA1 blob (filename "") or the Ogg Opus file (its attachment name), else the
 // code and a message. false: not now (too many waiting - 503)
 using FetchDone = std::function<void(int code, std::string body, std::string filename)>;
-bool fetch(const Fetch& f, FetchDone done);
+bool fetch(const Fetch& f, FetchDone done);   // (KBA1 only)
+// fmt=ogg, in pieces (section 7): ogg_open plans the file on the reader thread
+// and calls start(200, "", filename, total bytes, stream) - or an error code and
+// a message (404 no audio, 413 over 6 h, 500, 503) with no stream; then each
+// ogg_next builds the next piece there: piece(bytes, ok) - ok false: the store
+// changed under the plan (end the response; the file would not be what it said).
+// Every step is a short read taken only when no question / fetch waits.
+// false: not now (503)
+struct OggStream;
+using OggStart = std::function<void(int code, std::string msg, std::string filename, uint64_t total, std::shared_ptr<OggStream> s)>;
+bool ogg_open(const Fetch& f, OggStart start);
+bool ogg_next(const std::shared_ptr<OggStream>& s, std::function<void(std::string piece, bool ok)> piece);
+void ogg_cancel(const std::shared_ptr<OggStream>& s);   // (the client went away)
 
 }  // namespace baud

@@ -2296,12 +2296,53 @@ std::string utc_text(int64_t ms, bool file) {
     strftime(b, sizeof b, file ? "%Y%m%dT%H%M%SZ" : "%Y-%m-%dT%H:%M:%SZ", &tmv);
     return b;
 }
-// the chunks' packets, pauses dropped, as one logical stream (pre-skip 0: the
-// stamps are the decoded audio's - section 7); a page holds whole packets
-std::string ogg_file(const std::vector<RChunk>& ch, int64_t track) {
+// --- fmt=ogg in pieces (section 7) ------------------------------------------------
+// The chunks' packets, pauses dropped, as one logical stream (pre-skip 0: the
+// stamps are the decoded audio's); a page holds whole packets. A download is
+// PLANNED first - the chunks it takes (t, n, bytes) and the file's exact size
+// (the HTTP length), reading OGG_PLAN_STEP chunks a step - then BUILT a piece
+// at a time when the socket has taken the one before. Every step is a short
+// read of its own on the reader thread, taken only when no question and no
+// fetch waits. A chunk of the plan changed or gone when its piece is built:
+// the download ends (the connection closes - never a file other than it said)
+struct OggPager {
+    uint32_t serial = 0, seq = 2;    // (after the two header pages)
+    uint64_t granule = 0;            // 48 kHz samples of the packets so far
+    size_t lacing = 0, body = 0;     // the page being filled
+    std::vector<std::string> pk;     // ... its packets (built only)
+    bool emit = false;
+    uint64_t bytes = 0;              // bytes of the pages completed
+    std::string out;                 // (built) the pages completed
+    void flush(uint8_t flags) {
+        if (emit) ogg_page(out, serial, seq, granule, flags, pk);
+        bytes += 27 + lacing + body;
+        seq++;
+        pk.clear();
+        lacing = body = 0;
+    }
+    void add(const char* p, size_t len) {
+        const size_t lv = len / 255 + 1;
+        if (lacing + lv > 255) flush(0);
+        if (emit) pk.emplace_back(p, len);
+        lacing += lv;
+        body += len;
+        granule += 960;
+    }
+    // a chunk's packets
+    void add_chunk(const char* data, size_t size, int n) {
+        const unsigned char* p = reinterpret_cast<const unsigned char*>(data);
+        size_t o = 0;
+        for (int i = 0; i < n && o + 2 <= size; i++) {
+            const size_t len = get16(p + o);
+            o += 2;
+            if (o + len > size) break;
+            add(data + o, len);
+            o += len;
+        }
+    }
+};
+std::string ogg_head(uint32_t serial, int64_t track, int64_t t_first, int64_t hz) {
     std::string out;
-    const uint32_t serial = static_cast<uint32_t>(std::random_device{}());
-    uint32_t seq = 0;
     std::string head = "OpusHead";
     head.push_back(1);
     head.push_back(1);
@@ -2309,14 +2350,12 @@ std::string ogg_file(const std::vector<RChunk>& ch, int64_t track) {
     put32(head, 48000);
     put16(head, 0);
     head.push_back(0);
-    ogg_page(out, serial, seq++, 0, 0x02, {head});
-    const double mhz = ch.empty() ? 0.0 : ch.front().hz / 1e6;
+    ogg_page(out, serial, 0, 0, 0x02, {head});
     char mh[32];
-    snprintf(mh, sizeof mh, "%.6f", mhz);
+    snprintf(mh, sizeof mh, "%.6f", static_cast<double>(hz) / 1e6);
     std::vector<std::string> tags = {"TITLE=Bearing audio " + std::string(mh) + " MHz", "KRAKEN_MHZ=" + std::string(mh),
-                                     "KRAKEN_TRACK=" + std::to_string(track),
-                                     "KRAKEN_START_UTC=" + (ch.empty() ? std::string() : utc_text(ch.front().t, false)),
-                                     "DATE=" + (ch.empty() ? std::string() : utc_text(ch.front().t, false))};
+                                     "KRAKEN_TRACK=" + std::to_string(track), "KRAKEN_START_UTC=" + utc_text(t_first, false),
+                                     "DATE=" + utc_text(t_first, false)};
     std::string tg = "OpusTags";
     const std::string vendor = std::string("kraken_doa bearing audio, ") + opus_get_version_string();
     put32(tg, static_cast<uint32_t>(vendor.size()));
@@ -2326,31 +2365,112 @@ std::string ogg_file(const std::vector<RChunk>& ch, int64_t track) {
         put32(tg, static_cast<uint32_t>(t.size()));
         tg += t;
     }
-    ogg_page(out, serial, seq++, 0, 0, {tg});
-    std::vector<std::string> pk;
-    size_t lacing = 0;
-    uint64_t granule = 0;
-    for (const auto& c : ch) {
-        const unsigned char* p = reinterpret_cast<const unsigned char*>(c.data.data());
-        size_t o = 0;
-        for (int i = 0; i < c.n && o + 2 <= c.data.size(); i++) {
-            const size_t len = get16(p + o);
-            o += 2;
-            if (o + len > c.data.size()) break;
-            const size_t lv = len / 255 + 1;
-            if (lacing + lv > 255) {
-                ogg_page(out, serial, seq++, granule, 0, pk);
-                pk.clear();
-                lacing = 0;
-            }
-            pk.emplace_back(c.data.data() + o, len);
-            lacing += lv;
-            o += len;
-            granule += 960;
-        }
-    }
-    ogg_page(out, serial, seq++, granule, 0x04, pk);
+    ogg_page(out, serial, 1, 0, 0, {tg});
     return out;
+}
+constexpr int OGG_PLAN_STEP = 2000;          // chunks read per planning step (~33 min of audio)
+constexpr int64_t OGG_PIECE = 256 * 1024;    // a piece is built up to about this size
+}  // namespace
+
+struct OggStream {
+    Fetch f;
+    struct Key {
+        int64_t t;
+        int n;
+        int64_t len;
+    };
+    std::vector<Key> keys;           // the plan: the chunks, in order
+    int64_t audio_ms = 0, hz = 0, from = 0;
+    uint64_t total = 0;              // the file's bytes
+    OggPager plan, build;            // (plan: lengths only)
+    size_t next = 0;                 // the next key to build
+    bool head_sent = false, done = false;
+    uint64_t sent = 0;               // bytes built so far
+    std::atomic<bool> cancelled{false};
+};
+
+namespace {
+// one planning step (false: a read error); *more: another step is needed
+bool ogg_plan_step(sqlite3* db, OggStream& s, bool* more) {
+    *more = false;
+    if (!db) return false;
+    sqlite3_stmt* q = nullptr;
+    if (sqlite3_prepare_v2(db, "SELECT t, t_end, n, data, hz FROM chunks WHERE track=? AND t>? AND t<? ORDER BY t LIMIT ?", -1, &q, nullptr) !=
+        SQLITE_OK) {
+        if (q) sqlite3_finalize(q);
+        return false;
+    }
+    sqlite3_bind_int64(q, 1, s.f.track);
+    sqlite3_bind_int64(q, 2, s.from);
+    sqlite3_bind_int64(q, 3, s.f.t1);
+    sqlite3_bind_int64(q, 4, OGG_PLAN_STEP);
+    int rows = 0, rc;
+    while ((rc = sqlite3_step(q)) == SQLITE_ROW) {
+        rows++;
+        const int64_t t = sqlite3_column_int64(q, 0), te = sqlite3_column_int64(q, 1);
+        s.from = t;
+        const int n = sqlite3_column_int(q, 2);
+        if (te <= s.f.t0 || n <= 0 || n > CHUNK_PACKETS) continue;   // (as read_chunks)
+        if (s.audio_ms + static_cast<int64_t>(n) * FRAME_MS > OGG_MAX_MS) {
+            s.audio_ms = OGG_MAX_MS + 1;   // (413)
+            break;
+        }
+        const char* d = static_cast<const char*>(sqlite3_column_blob(q, 3));
+        const int64_t len = sqlite3_column_bytes(q, 3);
+        if (s.keys.empty()) s.hz = sqlite3_column_int64(q, 4);
+        s.keys.push_back({t, n, len});
+        s.audio_ms += static_cast<int64_t>(n) * FRAME_MS;
+        s.plan.add_chunk(d, static_cast<size_t>(len), n);
+    }
+    sqlite3_finalize(q);
+    if (rc != SQLITE_ROW && rc != SQLITE_DONE) return false;
+    *more = rows == OGG_PLAN_STEP && s.audio_ms <= OGG_MAX_MS;
+    return true;
+}
+// the next piece (false: the store changed under the plan, or a read error)
+bool ogg_build_step(sqlite3* db, OggStream& s, std::string* piece) {
+    if (!db || s.done) return false;
+    if (!s.head_sent) {
+        *piece = ogg_head(s.build.serial, s.f.track, s.keys.front().t, s.hz);
+        s.head_sent = true;
+    }
+    // (this piece's chunks: about OGG_PIECE bytes, at most a planning step's)
+    const size_t from = s.next;
+    size_t to = from;
+    for (int64_t est = 0; to < s.keys.size() && to - from < static_cast<size_t>(OGG_PLAN_STEP) && est < OGG_PIECE; to++) est += s.keys[to].len;
+    sqlite3_stmt* q = nullptr;
+    if (sqlite3_prepare_v2(db, "SELECT t, n, data FROM chunks WHERE track=? AND t>=? AND t<=? ORDER BY t", -1, &q, nullptr) != SQLITE_OK) {
+        if (q) sqlite3_finalize(q);
+        return false;
+    }
+    sqlite3_bind_int64(q, 1, s.f.track);
+    sqlite3_bind_int64(q, 2, s.keys[from].t);
+    sqlite3_bind_int64(q, 3, s.keys[to - 1].t);
+    bool ok = true;
+    size_t k = from;
+    while (ok && k < to && sqlite3_step(q) == SQLITE_ROW) {
+        const int64_t t = sqlite3_column_int64(q, 0);
+        if (t < s.keys[k].t) continue;   // (a chunk written since the plan: not in it)
+        const int n = sqlite3_column_int(q, 1);
+        const int64_t len = sqlite3_column_bytes(q, 2);
+        if (t != s.keys[k].t || n != s.keys[k].n || len != s.keys[k].len) {   // (one of the plan's is gone or changed)
+            ok = false;
+            break;
+        }
+        s.build.add_chunk(static_cast<const char*>(sqlite3_column_blob(q, 2)), static_cast<size_t>(len), n);
+        k++;
+    }
+    sqlite3_finalize(q);
+    if (!ok || k < to) return false;
+    s.next = to;
+    if (s.next == s.keys.size()) {
+        s.build.flush(0x04);
+        s.done = true;
+    }
+    *piece += s.build.out;
+    s.build.out.clear();
+    s.sent += piece->size();
+    return s.sent <= s.total && (!s.done || s.sent == s.total);
 }
 
 }  // namespace
@@ -2715,6 +2835,7 @@ bool parse_fetch(const std::string& track, const std::string& t0, const std::str
 }
 
 bool fetch(const Fetch& f, FetchDone done) {
+    if (f.ogg) return false;   // (ogg_open)
     {
         std::lock_guard<std::mutex> lk(rd_mu);
         if (!g_running.load() || static_cast<int64_t>(rd_fetches.size()) >= READ_Q_MAX) return false;
@@ -2722,24 +2843,72 @@ bool fetch(const Fetch& f, FetchDone done) {
             if (!g_running.load() && g_stop.load()) return done(503, "shutting down", "");
             std::vector<RChunk> ch;
             int64_t next = 0, total = 0;
-            if (!f.ogg) {
-                if (!read_chunks(db, f.track, f.t0, f.t1, RESPONSE_MS, &ch, &next, &total)) return done(500, "cannot read the audio store", "");
-                return done(200, kba1(f, ch, next), "");
-            }
-            if (!read_chunks(db, f.track, f.t0, f.t1, OGG_MAX_MS + 1, &ch, &next, &total)) return done(500, "cannot read the audio store", "");
-            if (next) return done(413, "more than 6 h of audio: choose a shorter span", "");
-            if (ch.empty()) return done(404, "no audio of this track in this range", "");
-            const std::string mhz = ch.empty() ? std::string("0") : [&] {
-                char b[32];
-                snprintf(b, sizeof b, "%.4f", ch.front().hz / 1e6);
-                return std::string(b);
-            }();
-            const std::string name = "bearing_audio_" + mhz + "_" + (ch.empty() ? utc_text(f.t0, true) : utc_text(ch.front().t, true)) + ".opus";
-            done(200, ogg_file(ch, f.track), name);
+            if (!read_chunks(db, f.track, f.t0, f.t1, RESPONSE_MS, &ch, &next, &total)) return done(500, "cannot read the audio store", "");
+            done(200, kba1(f, ch, next), "");
         });
     }
     rd_cv.notify_one();
     return true;
+}
+
+namespace {
+// a download's planning, a step at a time (the first step in the fetch queue, the rest in bulk)
+void ogg_plan_job(const std::shared_ptr<OggStream>& s, const OggStart& start, sqlite3* db) {
+    if (s->cancelled.load()) return;
+    if (g_stop.load()) return start(503, "shutting down", "", 0, nullptr);
+    bool more = false;
+    if (db && !ogg_plan_step(db, *s, &more)) return start(500, "cannot read the audio store", "", 0, nullptr);
+    if (more) {
+        {
+            std::lock_guard<std::mutex> lk(rd_mu);
+            rd_bulk.push_back([s, start](sqlite3* d) { ogg_plan_job(s, start, d); });
+        }
+        rd_cv.notify_one();
+        return;
+    }
+    if (s->audio_ms > OGG_MAX_MS) return start(413, "more than 6 h of audio: choose a shorter span", "", 0, nullptr);
+    if (s->keys.empty()) return start(404, "no audio of this track in this range", "", 0, nullptr);
+    s->plan.flush(0x04);
+    s->total = ogg_head(s->build.serial, s->f.track, s->keys.front().t, s->hz).size() + s->plan.bytes;
+    char mhz[32];
+    snprintf(mhz, sizeof mhz, "%.4f", static_cast<double>(s->hz) / 1e6);
+    const std::string name = "bearing_audio_" + std::string(mhz) + "_" + utc_text(s->keys.front().t, true) + ".opus";
+    start(200, "", name, s->total, s);
+}
+}  // namespace
+
+bool ogg_open(const Fetch& f, OggStart start) {
+    auto s = std::make_shared<OggStream>();
+    s->f = f;
+    s->from = f.t0 - FRAME_MS * CHUNK_PACKETS;
+    s->build.emit = true;
+    s->build.serial = s->plan.serial = static_cast<uint32_t>(std::random_device{}());
+    {
+        std::lock_guard<std::mutex> lk(rd_mu);
+        if (!g_running.load() || static_cast<int64_t>(rd_fetches.size()) >= READ_Q_MAX) return false;
+        rd_fetches.push_back([s, start](sqlite3* db) { ogg_plan_job(s, start, db); });
+    }
+    rd_cv.notify_one();
+    return true;
+}
+
+bool ogg_next(const std::shared_ptr<OggStream>& s, std::function<void(std::string, bool)> piece) {
+    {
+        std::lock_guard<std::mutex> lk(rd_mu);
+        if (!g_running.load()) return false;
+        rd_bulk.push_back([s, piece](sqlite3* db) {
+            if (s->cancelled.load()) return;
+            std::string p;
+            const bool ok = !g_stop.load() && ogg_build_step(db, *s, &p);
+            piece(std::move(p), ok);
+        });
+    }
+    rd_cv.notify_one();
+    return true;
+}
+
+void ogg_cancel(const std::shared_ptr<OggStream>& s) {
+    if (s) s->cancelled = true;
 }
 
 #ifdef BAUD_TEST

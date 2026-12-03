@@ -747,6 +747,32 @@ debug playbacks (a Recorder IQ recording) sending `BRG_AUD_MB:20-59`,
 `BRG_AUD:0|1`, `BRG_AUD_DELETE`, `BRG_HIST_DELETE:-1` at random against a
 60 MB store, the window pass forced: the file's bytes unchanged.
 
+### The route: the Ogg file in pieces, 503
+
+`fmt=ogg` is built and sent in pieces, never whole in memory (a 6 h file is
+~56 MB). The reader thread plans first, in steps of 2000 chunks (~33 min of
+audio each): it counts the chunks and their packets and computes the Ogg
+pages' exact total, so the answer has a Content-Length; between steps it
+answers the KBA fetches and `BRG_AUD_Q` questions waiting (the bulk queue is
+taken only when the others are empty). Then each piece of ~256 KB of pages is
+built by one more reader step when the connection has sent the one before
+(uWS `tryEnd` with the total, `onWritable` for the next), checked against
+the plan (each chunk's time, packets and length) - a store changed meanwhile
+(the limit, a deletion) ends the connection, never a wrong file; an aborted
+download cancels its steps. The pages: BOS on the head, the tags page, then
+the audio; granule = 960 x the packets completed; EOS on the last page;
+pre-skip 0 (the stamps are the decoded audio's). Measured (`test_ogg.py`,
+x86, 5.95 h of audio from 42332 chunks, 5 % of packets of 255+ bytes): the
+KBA fetch's and `BRG_AUD_Q`'s extra delay during a download at full speed
+and at 3 MB/s at most 7.9 ms (limit 200 ms); the receiver's RSS +5 - 7 MB;
+RFC 7845 checks clean, ffmpeg decodes it, duration = the stored audio.
+
+The route answers 503 when 8 route requests already wait for the reader
+("busy: too many audio requests waiting"; a page tries again after ~1 s),
+while the receiver shuts down ("shutting down": again after it is back) -
+the same for `fmt=ogg`, whose planning takes a place in that queue. 404 /
+413 / 500 are not retried.
+
 ### The limit
 
 The writer measures the used bytes (pages minus the free list) after its
