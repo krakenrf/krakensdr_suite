@@ -25,6 +25,7 @@
 #include "sf_scanner.hpp"
 #include "trunk_follow.hpp"
 #include "decoder_log.hpp"
+#include "decoder_secrets.hpp"
 #include "rdf_mapper.hpp"
 #include "array_cal.hpp"
 #include "voice2text.hpp"
@@ -631,6 +632,8 @@ vector<string> ControlHandler::get_connect_sync_messages() {
     out.push_back(antbias::state_message());
     // Send IQ to KrakenRF: a recording / upload in progress, or the last result
     out.push_back(submit::state_message());
+    // the decoders' secret entries: their labels and Keep only
+    out.push_back(decsecret::state_message());
     // Signal ID: its state and the signals identified so far
     out.push_back(sigsvc::state_json());
     std::lock_guard<std::mutex> lock(sync_store_mutex);
@@ -3398,6 +3401,20 @@ string ControlHandler::apply_command(string_view message) {
         // pages draw {"submit":...}); refused during a playback there
         if (submit::is_command(message))
             return submit::handle_command(message, from_page && !g_replaying_settings.load());
+        // A decoder's secret entries (decoder_secrets.cpp, docs/dev/decoder-secrets.md:
+        // private-channel keys): a page's own socket only, never the replay, the AI
+        // assistant, a scanner or a test transmission; not persisted with the settings,
+        // never echoed, never printed past the option and the operation; refused during
+        // a playback there
+        if (decsecret::is_command(message))
+            return decsecret::handle_command(message, from_page && !g_replaying_settings.load());
+        // a secret option set as an ordinary one (DIGITAL_OPT:<vfo>:<plugin>.<key>:<value>
+        // - a value would be echoed, saved per VFO and copied into recordings):
+        // refused, and nothing of the value printed
+        if (decsecret::touches_secret(message)) {
+            cout << "Rejected control message: '" << decsecret::log_form(message) << "' (a secret option: entered on the page only)" << endl;
+            return "a secret option: entered in the decoder's panel only";
+        }
         // HTTPS certificate scope (cert_status.cpp, docs/dev/https-certificate.md):
         // a page's own socket only - the scope decides what the CA can vouch
         // for on every device that installed it. Not in the settings
@@ -3489,12 +3506,13 @@ string ControlHandler::apply_command(string_view message) {
             broadcast(make_sync_cmd_json(sync_msg));
         }
     } catch (const CommandRejected& e) {
-        cout << "Rejected control message: '" << string(message.substr(0, 100))
+        // (decsecret::log_form: a command with a secret is never printed whole)
+        cout << "Rejected control message: '" << decsecret::log_form(message)
              << "' (" << e.what() << ")" << endl;
         return e.what();
     } catch (const exception& e) {
         cerr << "Ignoring malformed control message: '"
-             << string(message.substr(0, 100)) << "' (" << e.what() << ")" << endl;
+             << decsecret::log_form(message) << "' (" << e.what() << ")" << endl;
         return string("malformed: ") + e.what();
     }
     return "";

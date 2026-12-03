@@ -180,6 +180,7 @@ NETWORKING_SRCS = \
 DIGITAL_SRCS = \
 	$(SRCDIR)/digital/dig_report.cpp \
 	$(SRCDIR)/digital/dig_plugin.cpp \
+	$(SRCDIR)/digital/dig_secrets.cpp \
 	$(SRCDIR)/digital/digital_decoder.cpp
 
 UTILS_SRCS = \
@@ -228,6 +229,7 @@ APP_SRCS = \
 	$(SRCDIR)/sf_scan_plan.cpp \
 	$(SRCDIR)/sf_scanner.cpp \
 	$(SRCDIR)/decoder_log.cpp \
+	$(SRCDIR)/decoder_secrets.cpp \
 	$(SRCDIR)/rdf_engine.cpp \
 	$(SRCDIR)/rdf_mapper.cpp \
 	$(SRCDIR)/bearing_history.cpp \
