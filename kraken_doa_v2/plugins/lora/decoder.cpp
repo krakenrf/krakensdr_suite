@@ -74,6 +74,11 @@ namespace {
 constexpr double FS = 2.4e6;
 constexpr int MAX_RX = 128;           // hard cap on (channel x SF x IQ) receivers
 constexpr double AC_KEEP_S = 3600;
+// per-transmitter state is bounded (anyone can send packets from new IDs with
+// the public default key): the node table and the node names each keep at
+// most this many (the least recently heard go first), and both expire after
+// AC_KEEP_S
+constexpr size_t MAX_NODES = 4096;
 constexpr double VFO_HALF = 1.05e6;   // usable half-width of the 2.4 MHz
 constexpr double HIST_S = 0.8;        // FFT history kept for the search's probes
 constexpr int MAX_PROBES = 4;         // probes alive at once
@@ -263,7 +268,7 @@ public:
         rf_used_ = NAN;
         nodes_.clear();
         n_mesh_ = n_lw_ = n_lw_dn_ = n_lora_ = n_bcn_ = 0;
-        n_priv_ = n_dm_ = 0;   // (name_priv_ stays with node_names_, which a reset keeps)
+        n_priv_ = n_dm_ = n_def_fail_ = 0;   // (name_priv_ stays with node_names_, which a reset keeps)
         summary_t_ = -1e9;
         built_ = false;
         learned_.clear();
@@ -310,16 +315,25 @@ public:
             size_t v0 = 0, v1 = s.value.size();
             while (v0 < v1 && s.value[v0] == ' ') v0++;
             while (v1 > v0 && s.value[v1 - 1] == ' ') v1--;
-            const std::string v = s.value.substr(v0, v1 - v0);
+            std::string v = s.value.substr(v0, v1 - v0);   // a copy of the key: wiped below
             if (mesh::is_channel_url(v)) {
                 e.url = true;
                 if (!mesh::parse_channel_url(v, e.chans, e.error)) e.chans.clear();
             } else {
                 mesh::UserChannel u;
                 u.name = s.label;
-                if (mesh::parse_psk_value(v, u.psk, e.error) && mesh::expand_psk(u.psk, u.key)) e.chans.push_back(std::move(u));
-                else if (e.error.empty()) e.error = "not a usable key";
+                if (!mesh::parse_psk_value(v, u.psk, e.error) || !mesh::expand_psk(u.psk, u.key)) {
+                    if (e.error.empty()) e.error = "not a usable key";
+                } else if (mesh::is_default_key(u.key)) {
+                    // private scope is only for keys that are not public: the
+                    // default path decodes this traffic already, unscoped
+                    e.error = "this is the public default key: that traffic is decoded already";
+                } else {
+                    e.chans.push_back(std::move(u));
+                }
+                u.clear_keys();
             }
+            mesh::wipe(v);
             keys_.push_back(std::move(e));
         }
         keys_seen_ = keys_seen_ || !keys_.empty();
@@ -415,8 +429,14 @@ private:
     bool keys_seen_ = false;
     std::string user_sig_;          // the user channels' watched slots at the last rebuild
     uint64_t n_priv_ = 0, n_dm_ = 0;
+    // packets with a default channel's hash whose default-key decrypt failed
+    // the strict content check (shown in Packets: a parser too strict for new
+    // traffic must be SEEN, not fail silently)
+    uint64_t n_def_fail_ = 0;
     // node names a user-key NODEINFO gave (its labels): such a name in a later
-    // event / map label is private too; a public NODEINFO erases the entry
+    // private event / map label is private too (a public packet's own event
+    // and map point name the node by !id); a public NODEINFO erases the entry.
+    // Kept with node_names_ (bounded, expiring).
     std::map<uint32_t, std::set<std::string>> name_priv_;
 
     static const Preset* preset_by_key(const std::string& k) {
@@ -494,8 +514,11 @@ private:
             std::string cs;
             for (size_t ci = 0; ci < e.chans.size(); ci++) {
                 const mesh::UserChannel& u = e.chans[ci];
-                std::string one = (e.url ? "\"" + mesh::utf8_printable(hash_name(u)) + "\" " : std::string()) +
-                                  mesh::cipher_name(u.psk, u.key) + fmt2(", hash 0x%02x", u.hash);
+                std::string one = (e.url ? "\"" + mesh::utf8_printable(hash_name(u)) + "\" " : std::string());
+                if (u.pub) one += "the public default key (decoded already, not as yours)";
+                else one += mesh::cipher_name(u.psk, u.key) + fmt2(", hash 0x%02x", u.hash);
+                if (u.failed) one += fmt(", %.0f ", static_cast<double>(u.failed)) + (u.failed == 1 ? "packet" : "packets") +
+                                     " of its hash failed the content check";
                 if (u.primary) {
                     // its slot per region in use, one entry per frequency; those outside the VFO counted
                     std::vector<std::pair<double, std::string>> fr;
@@ -512,7 +535,9 @@ private:
                         if (!inside(host.rf_hz(), f, p->bw)) { outside++; continue; }
                         fs += (fs.empty() ? "" : ", ") + fmt("%.3f MHz", f / 1e6) + " (" + rs + ")";
                     }
-                    if (!fs.empty()) one += ", " + std::string(p->name) + " slot " + fs + " watched";
+                    // a plain Name=Key entry may as well be a SECONDARY channel (sent on
+                    // its primary's slot): its own slot is only right for a primary
+                    if (!fs.empty()) one += std::string(e.url ? ", " : ", if it is the primary channel: ") + p->name + " slot " + fs + " watched";
                     if (outside) one += fmt(fs.empty() ? ", its slot is outside the VFO (%.0f frequencies)" : " (%.0f more outside the VFO)", outside);
                     if (fr.empty()) one += p ? ", its slot is outside the regions in use"
                                              : ", a modem without a preset here: its slot is not watched (the search covers it)";
@@ -521,7 +546,7 @@ private:
                 }
                 cs += (cs.empty() ? "" : "; ") + one;
             }
-            t += cs + fmt(" · %.0f packets decoded", static_cast<double>(e.decoded));
+            t += cs + fmt(" · %.0f ", static_cast<double>(e.decoded)) + (e.decoded == 1 ? "packet" : "packets") + " decoded";
         }
         host.fact("Private channels", t);
     }
@@ -1047,8 +1072,11 @@ private:
                 if (!known) drop = true;
             }
             if (drop) {
+                // read what is needed BEFORE the erase frees *c (it read c->probe after: a use after free)
+                const bool was_probe = c->probe;
                 chans_.erase(chans_.begin() + static_cast<long>(i));
-                if (!c->probe) describe();
+                c = nullptr;
+                if (!was_probe) describe();
             } else {
                 i++;
             }
@@ -1450,6 +1478,7 @@ private:
         bool is_mesh = false;
         int uk_e = -1, uk_c = -1;   // the user's channel (entry, channel) whose key decrypted it
         bool pki_dm = false;
+        bool def_fail = false;      // a default channel's hash, but the default key failed the content check
         // Meshtastic sends normal IQ with its own sync word (0x2B) - never a
         // LoRaWAN downlink (inverted) or a frame with the LoRaWAN public sync
         // word 0x34
@@ -1458,10 +1487,12 @@ private:
             // a key the user entered: ONLY on a packet whose header hash is
             // that channel's, accepted only on a strict Data parse (R2: never
             // every key on every packet); then the default key as before
+            bool uk_tried = false;
             for (size_t ei = 0; ei < keys_.size() && uk_e < 0; ei++)
                 for (size_t ci = 0; ci < keys_[ei].chans.size(); ci++) {
                     const mesh::UserChannel& u = keys_[ei].chans[ci];
-                    if (u.hash != mh.chan_hash) continue;
+                    if (u.pub || u.hash != mh.chan_hash) continue;
+                    uk_tried = true;
                     std::vector<uint8_t> d(fr.payload.begin() + 16, fr.payload.end());
                     if (mesh::decrypt_with(mh, u.key.data(), u.key.size(), d) && mesh::data_strict_ok(d)) {
                         uk_e = static_cast<int>(ei);
@@ -1469,10 +1500,23 @@ private:
                         break;
                     }
                 }
+            // the default key: the same acceptance rule as a user key (the
+            // strict parse) - a channel without a key is never shown as decoded
             if (uk_e < 0) {
                 std::vector<uint8_t> dec(fr.payload.begin() + 16, fr.payload.end());
                 mesh::decrypt_default(mh, dec);
-                mdec_ok = mesh::parse_data(dec).ok;
+                mdec_ok = mesh::data_strict_ok(dec);
+                // a known key that failed the content check: counted, so that
+                // a parser too strict for real traffic is SEEN (never loosened);
+                // Meshtastic's own sync word only (other LoRa traffic isn't ours to count)
+                if (!mdec_ok && fr.sync_word == 0x2B && plausible_mesh(mh, fr)) {
+                    def_fail = default_hash(mh.chan_hash);
+                    n_def_fail_ += def_fail;
+                    if (uk_tried)
+                        for (auto& e : keys_)
+                            for (auto& u : e.chans)
+                                if (!u.pub && u.hash == mh.chan_hash) u.failed++;
+                }
             }
             // a direct message since firmware 2.5: public-key encrypted
             // (AES-CCM, +12 bytes), channel hash 0, unicast - header only
@@ -1489,7 +1533,7 @@ private:
                              (c.lorawan || fr.sync_word == 0x34 || fr.sync_word < 0);
         if (is_mesh) {
             proto = "Meshtastic";
-            handle_mesh(c, rx, fr, mh, freq, ts, te, tid, label, uk_e, uk_c, pki_dm);
+            handle_mesh(c, rx, fr, mh, freq, ts, te, tid, label, uk_e, uk_c, pki_dm, mdec_ok, def_fail);
         } else if (lw_fits) {
             proto = "LoRaWAN";
             handle_lorawan(c, fr, lw, freq, tid, label);
@@ -1559,6 +1603,16 @@ private:
                      " " + hexstr(fr.payload));
     }
 
+    // the hash of a default channel (a preset's name or the `channel` option's
+    // name, with the default key): its packets are the default key's to decode
+    bool default_hash(uint8_t h) const {
+        static const std::vector<uint8_t> DK(mesh::DEFAULT_KEY, mesh::DEFAULT_KEY + 16);
+        if (!chan_name_.empty() && mesh::channel_hash(chan_name_, DK) == h) return true;
+        for (const Preset& p : PRESETS)
+            if (mesh::channel_hash(p.name, DK) == h) return true;
+        return false;
+    }
+
     static bool plausible_mesh(const mesh::Header& mh, const lora_phy::Frame& fr) {
         if (fr.payload.size() < 16 + 2) return false;   // header + a tiny Data
         // broadcast or a unicast with a sane hop configuration
@@ -1571,9 +1625,15 @@ private:
     // uk_e / uk_c: the user's channel whose key decrypted it (-1: the default
     // key or none). Everything its payload gives - the event, the nodes'
     // names / text / position, the map point - is private to that entry's
-    // label (Node::priv, name_priv_); header-only output is not.
+    // label (Node::priv, name_priv_); header-only output is not. A PUBLIC
+    // packet's own event and map point carry nothing private-derived (a node
+    // whose name came from a private NODEINFO is named by its !id there); the
+    // node's row and talker label, which mix sources, stay scoped.
+    // def_ok: the default key passed the strict parse (report()); def_fail: a
+    // default channel's hash whose content check failed.
     void handle_mesh(const Channel&, const lora_phy::LoraRx&, const lora_phy::Frame& fr, const mesh::Header& mh,
-                     double freq, double ts, double te, std::string& tid, std::string& label, int uk_e, int uk_c, bool pki_dm) {
+                     double freq, double ts, double te, std::string& tid, std::string& label, int uk_e, int uk_c, bool pki_dm,
+                     bool def_ok, bool def_fail) {
         (void)ts;
         (void)te;
         n_mesh_++;
@@ -1602,7 +1662,10 @@ private:
         } else {
             mesh::decrypt_default(mh, dec);
         }
-        mesh::Decoded d = mesh::parse_data(dec);
+        // only a packet that passed the strict parse in report() is parsed
+        // (one acceptance rule for every key)
+        mesh::Decoded d;
+        if (uk_e >= 0 || def_ok) d = mesh::parse_data(dec);
         Node& nd = nodes_[tid];
         std::string ev;
         std::set<std::string> ev_priv = priv;
@@ -1610,19 +1673,21 @@ private:
             auto it = name_priv_.find(from);
             if (it != name_priv_.end()) into.insert(it->second.begin(), it->second.end());
         };
+        // the node's name for THIS packet's output: a private packet may use a
+        // private name (and is scoped by it too); a public one only a public name
+        auto name_for = [&](uint32_t from, std::set<std::string>& scope) {
+            if (priv.empty() && name_priv_.count(from)) return "!" + hex8(from);
+            name_scope(from, scope);
+            return nd_name(from);
+        };
         if (d.ok) {
             if (d.portnum == mesh::TEXT && !d.text.empty()) {
                 nd.last_text = d.text;
                 nd.priv.insert(priv.begin(), priv.end());
-                if (!relayed) name_scope(mh.from, ev_priv);
-                ev = "💬" + via + " " + ((relayed) ? ("!" + hex8(mh.from)) : nd_name(mh.from)) + ": " + mesh::utf8_printable(d.text);
+                ev = "💬" + via + " " + ((relayed) ? ("!" + hex8(mh.from)) : name_for(mh.from, ev_priv)) + ": " + mesh::utf8_printable(d.text);
                 if (!relayed && label.empty()) label = d.text.substr(0, 24);
             } else if (d.portnum == mesh::NODEINFO) {
-                if (!d.longname.empty()) {
-                    node_names_[mh.from] = d.longname;
-                    if (priv.empty()) name_priv_.erase(mh.from);
-                    else name_priv_[mh.from] = priv;
-                }
+                if (!d.longname.empty()) set_node_name(mh.from, d.longname, priv);
                 Node& o = nodes_["!" + hex8(mh.from)];
                 o.longname = d.longname;
                 o.shortname = d.shortname;
@@ -1639,8 +1704,8 @@ private:
                 o.priv.insert(priv.begin(), priv.end());
                 if (!relayed) { nd.lat = d.lat; nd.lon = d.lon; nd.alt_m = d.alt_m; nd.pos_t = now_; nd.priv.insert(priv.begin(), priv.end()); }
                 std::set<std::string> mp = priv;
-                name_scope(mh.from, mp);
-                map_point(mh.from, d, mp);
+                const std::string nm = name_for(mh.from, mp);
+                map_point(mh.from, d, nm, mp);
                 ev = fmt2("📍%s", via.c_str()) + fmt2(" Position !%s: ", hex8(mh.from).c_str()) + fmt("%.5f", d.lat) + fmt(", %.5f", d.lon);
             } else {
                 ev = "📦" + via + " " + std::string(mesh::port_name(d.portnum)) + " from !" + hex8(mh.from);
@@ -1648,6 +1713,9 @@ private:
         } else if (pki_dm) {
             n_dm_++;
             ev = "🔒 Meshtastic direct message (public-key encrypted) !" + hex8(mh.from) + " → !" + hex8(mh.to) + " - header only";
+        } else if (def_fail) {
+            ev = "🔒 Meshtastic from !" + hex8(mh.from) + fmt2(" ch#%02x", mh.chan_hash) +
+                 " - a default channel's hash, but the content check failed: header only";
         } else {
             ev = "🔒 Meshtastic (not the default channel) from !" + hex8(mh.from) +
                  fmt2(" ch#%02x", mh.chan_hash) + " - header only";
@@ -1696,21 +1764,37 @@ private:
         }
     }
 
-    std::map<uint32_t, std::string> node_names_;
+    struct NodeName {
+        std::string name;
+        double t;   // when its NODEINFO was last heard
+    };
+    std::map<uint32_t, NodeName> node_names_;   // <= MAX_NODES, expire after AC_KEEP_S (with name_priv_)
     std::string nd_name(uint32_t from) {
         auto it = node_names_.find(from);
-        return it != node_names_.end() ? mesh::utf8_printable(it->second) : ("!" + hex8(from));
+        return it != node_names_.end() ? mesh::utf8_printable(it->second.name) : ("!" + hex8(from));
+    }
+    void set_node_name(uint32_t from, const std::string& name, const std::set<std::string>& priv) {
+        if (!node_names_.count(from) && node_names_.size() >= MAX_NODES) {
+            auto old = std::min_element(node_names_.begin(), node_names_.end(),
+                                        [](const auto& a, const auto& b) { return a.second.t < b.second.t; });
+            name_priv_.erase(old->first);
+            node_names_.erase(old);
+        }
+        node_names_[from] = {name, now_};
+        if (priv.empty()) name_priv_.erase(from);
+        else name_priv_[from] = priv;
     }
 
-    // priv: the labels of the user entries the position / name came from
-    void map_point(uint32_t from, const mesh::Decoded& d, const std::set<std::string>& priv) {
+    // name: the node's label for this point; priv: the labels of the user
+    // entries the position / name came from
+    void map_point(uint32_t from, const mesh::Decoded& d, const std::string& name, const std::set<std::string>& priv) {
         MaybePrivate ps(host, priv);
         kp::MapPoint p;
         p.id = "!" + hex8(from);
         p.lat = d.lat;
         p.lon = d.lon;
         p.kind = "station";
-        p.label = nd_name(from);
+        p.label = name;
         if (d.alt_m) p.altitude_m = d.alt_m;
         p.info = "Node: !" + hex8(from) + "\nType: Meshtastic";
         p.ttl_s = 3600;
@@ -1810,6 +1894,25 @@ private:
             else nr++;
             ++it;
         }
+        // the node table's bound: the least recently heard go first
+        while (nodes_.size() > MAX_NODES) {
+            auto old = std::min_element(nodes_.begin(), nodes_.end(), [](const auto& a, const auto& b) { return a.second.last < b.second.last; });
+            Node& nd = old->second;
+            if (nd.proto == "Meshtastic") nm--;
+            else if (nd.proto == "LoRaWAN") nl--;
+            else nr--;
+            if (nd.on_map) host.map_remove(nd.id);
+            host.table_remove(nd.id);
+            nodes_.erase(old);
+        }
+        for (auto it = node_names_.begin(); it != node_names_.end();) {
+            if (now_ - it->second.t > AC_KEEP_S) {
+                name_priv_.erase(it->first);
+                it = node_names_.erase(it);
+            } else {
+                ++it;
+            }
+        }
         // learned channels not heard for LEARNED_KEEP_S are dropped (their
         // channel goes in run_search)
         learned_.erase(std::remove_if(learned_.begin(), learned_.end(), [&](const Learned& l) { return now_ - l.last_t > LEARNED_KEEP_S; }),
@@ -1821,7 +1924,8 @@ private:
                                  std::to_string(n_lw_dn_) + " downlinks), " + std::to_string(n_bcn_) + " beacons, " +
                                  std::to_string(n_lora_) + " LoRa" +
                                  (n_priv_ ? " · " + std::to_string(n_priv_) + " Meshtastic decrypted with your channel keys" : "") +
-                                 (n_dm_ ? " · " + std::to_string(n_dm_) + " Meshtastic direct messages (public-key encrypted)" : ""));
+                                 (n_dm_ ? " · " + std::to_string(n_dm_) + " Meshtastic direct messages (public-key encrypted)" : "") +
+                                 (n_def_fail_ ? " · " + std::to_string(n_def_fail_) + " Meshtastic with the default key failed the content check" : ""));
         keys_fact();
         if (raw_.m >= 2 || n_coded_ + n_uncoded_ > 0)
             host.fact("Separation by code",
@@ -1946,11 +2050,13 @@ KRAKEN_PLUGIN(LoraDecoder, {.id = "lora",
                                          "With a chosen Meshtastic region (not Auto): retune the receiver once to its "
                                          "preset channel when it is outside the region's band (never inside it)"},
                                         {"keys", "Private channels", "", "",
-                                         "Meshtastic private channels you are AUTHORIZED to use: name = the channel's name, "
-                                         "key = its key as the Meshtastic app shows it (base64), or paste the channel URL. "
-                                         "Kept on this receiver only and never shown again. Tried only on packets of that "
-                                         "channel; keys are never guessed, recovered or brute-forced. Keep = also write the "
-                                         "channel's decoded traffic to the decoder log (off: shown live only)",
+                                         "Meshtastic private channels you are AUTHORIZED to use: name = the channel's name "
+                                         "(a channel without one: its preset's, e.g. LongFast), key = its key as the "
+                                         "Meshtastic app shows it (base64), or paste the channel URL (it also says which "
+                                         "channel is the primary). Kept on this receiver only and never shown again. Tried "
+                                         "only on packets of that channel, wherever they are heard; keys are never guessed, "
+                                         "recovered or brute-forced. Keep = also write this entry's decoded traffic to the "
+                                         "decoder log (off: shown live only)",
                                          false, true}},
                             .map = true,
                             .manual_only = true,
