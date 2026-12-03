@@ -275,7 +275,7 @@ Per connection (answered to that connection only, not through the settings sync)
 | `BRG_HIST_Q:<req>:<vfo>:<t0>:<t1>:<rows>` | Binary type `12` sub `1` (10 and 11 are sweep mode's): the time x bearing histogram of `[t0, t1)`, `rows` (1-2000) time bins x 360 bearing bins. |
 | `BRG_HIST_AT:<req>:<vfo>:<t0>:<t1>:<bearing\|-1>` | `{"brg_hist_at":{req, vfo, track, found, t, mhz, nf, conf, peak, north, static, hdg_ok, hdg, lat, lon, snr, lobe}}`: the stored second in `[t0, t1]` whose lobe is strongest at the bearing (-1: the one nearest the middle); `lobe` = base64 of 360 u8 (north frame, 1 deg bins, linear min..max). |
 | `BRG_HIST_LIVE:<vfo\|-1>` | Binary type `12` sub `2`, one per MUSIC frame of that VFO (first the last <= 600 kept), until `-1`. |
-| `BRG_HIST_TRACKS:<req>` | `{"brg_hist_tracks":{req, ver, ready, tracks:[{track, mhz, first, last, vfo}]}}`: every frequency with a stored history (store or archives; talkers' tracks not listed), by frequency then track; `vfo` = the VFO on it now, -1 none (an "earlier frequency"); `ver` = the status' `tracks_ver` it belongs to; `ready` false (and `tracks` empty) until the receiver has read its store once after a start. Ask again when the status' `tracks_ver` differs from the `ver` held. |
+| `BRG_HIST_TRACKS:<req>` | `{"brg_hist_tracks":{req, ver, ready, tracks:[{track, mhz, first, last, vfo}]}}`: every frequency with a stored history (store or archives; talkers' tracks not listed), by frequency then track; `vfo` = the VFO on it now, -1 none (an "earlier frequency"); `ver` = the status' `tracks_ver` it belongs to; `ready` false (and `tracks` empty) until the receiver has read its store once after a start. Ask again when the status' `tracks_ver` differs from the `ver` held, while the list is needed (the web page: at most once per 3 s while it moves). A track number belongs to one store: keep its `mhz` with it. |
 
 Earlier frequencies (2026-12-04; a receiver with `brg_hist.tracks_ver` has
 them): in `BRG_HIST_Q` and `BRG_HIST_AT` the `<vfo>` may be `T<track>` (a
@@ -283,7 +283,7 @@ track of `BRG_HIST_TRACKS`, digits only after the T): the history of that
 frequency whatever VFO is or was on it. The answers then carry `vfo` -1 and
 that `track` (`brg_hist_at` names its `track` always now). A receiver
 without them drops such a question (no answer) and refuses
-`BRG_HIST_DELETE:T<track>` as malformed. Questions by track share one place
+`BRG_HIST_DELETE:T<track>` as malformed (this receiver refuses any `T` form but 1-19 digits that fit an int64 the same way). Questions by track share one place
 in the per-connection queue (one waiting `BRG_HIST_Q` and one `BRG_HIST_AT`
 by track, beside one per VFO).
 
