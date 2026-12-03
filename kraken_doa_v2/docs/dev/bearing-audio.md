@@ -259,9 +259,11 @@ browser dialogs, shared state only from the receiver's broadcasts).
   - The transmission is a run of audio as `BRG_AUD_Q` reports it at `res`
     1000 (the stretch between two pauses).
   - Which one: a listener knows who spoke only once they have spoken. The
-    run under the playhead - but in a pause, and during the first 1.5 s of
-    the next run, still the run heard last (also after Skip silence has
-    jumped). The control shows which run a press would take.
+    run under the playhead - but in a pause, during the first 1.5 s of the
+    next run, and until the run heard last ended 3 s of listening ago
+    (playback time while playing; Skip silence shortens a pause to half a
+    second), still the run heard last. The control shows which run a press
+    would take.
   - Pressed on a run it marked before, it removes that mark. A run inside a
     larger timeframe made by hand is already selected: the press changes
     nothing (it never removes or cuts a hand-made timeframe).
