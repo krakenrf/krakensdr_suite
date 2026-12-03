@@ -73,7 +73,10 @@ orchestrating session). The implementers add their own sections after it
   the noise source replaces the antennas for about a second, the "not
   calibrating" gate of section 1 closes and about 1.3 s are not recorded -
   measured on a KrakenSDR: a restart at every check and nowhere else; with
-  the checks off, one run for at least ten minutes).
+  the checks off, one run for at least ten minutes). On a machine loaded
+  beyond its cores a run can still be cut for one packet (measured: 2 cuts
+  of 18 and 19 ms in 600 s at a load of 15 - 42 on 16 cores, the sender on
+  time; none on the KrakenSDR at a load of 13).
 - T3b (no offset lasts): an arrival EARLIER than the anchor predicts is
   proof that the anchor was late, whatever was judged before (a start-up
   that was caught up slowly, a lateness taken for a loss that then drained
@@ -103,9 +106,12 @@ orchestrating session). The implementers add their own sections after it
   is late by that backlog (never early); a backlog that builds up over
   seconds looks like a throttled sender's drops, so its start can make
   several run starts (4 - 6 a stretch were measured, against T3b's 3).
-- A run shorter than 200 ms is not stored (only stream faults make such
+- A run of 200 ms or less (10 packets) is not stored (only stream faults make such
   islands - the shortest transmission is longer with its pre-roll and hang)
-  and is counted in `dropped`.
+  and is counted in `dropped`. One exception, because what is below `final`
+  never changes (section 4) and that rule wins: when a restart cuts an
+  older run whose start was already final, the short head stays (seen once:
+  140 ms, in three 600 s sessions with sender stalls).
 - T4 (bearings): the audio of a transmission and its bearing rows describe
   the same moments within 0.5 s (the `secs` rows are keyed at the MUSIC
   stamp minus 300 ms, the replay's rows at about the publish time; both are
@@ -581,6 +587,15 @@ before F appears either); F does not go back unless the wall clock does.
   2 s hold, then the next commit - every 1 s, `COMMIT_MS`, so `final`
   follows closely) plus the bearing store's pairing wait in the receiver;
   longer while a late stretch is judged.
+  On the real KrakenSDR (hw, x86, 713b9eea, 25 min): median 3.7 s behind;
+  heimdall's calibration check every 5 min closes the "not calibrating"
+  gate - the always-open VFO's run ends there (gaps of 1.26 - 1.32 s, the
+  only restarts) and `final` climbs to 8.7 s behind for ~4 s after each.
+  The tap's squelch is `squelch_open` (as the Recorder's): at a marginal
+  level it opens for a tick that neither `decimator_squelch.open` nor a
+  bearing row of an open squelch reports: hw counted runs of ~0.8 s with no such row (56 of 224
+  runs at 1 dB over adjacent-channel leakage) - accepted: the recording
+  holds what a listener heard (section 1).
 - Rows below `final` do not change either: no row ending at or before a
   published F is committed after it, and the audio stamped before F stays
   as it was (only the user's deletions and the limit take it). The insert
@@ -746,6 +761,32 @@ before), the replay not ending it. End to end on the test receiver: real
 debug playbacks (a Recorder IQ recording) sending `BRG_AUD_MB:20-59`,
 `BRG_AUD:0|1`, `BRG_AUD_DELETE`, `BRG_HIST_DELETE:-1` at random against a
 60 MB store, the window pass forced: the file's bytes unchanged.
+
+### The route: the Ogg file in pieces, 503
+
+`fmt=ogg` is built and sent in pieces, never whole in memory (a 6 h file is
+~56 MB). The reader thread plans first, in steps of 2000 chunks (~33 min of
+audio each): it counts the chunks and their packets and computes the Ogg
+pages' exact total, so the answer has a Content-Length; between steps it
+answers the KBA fetches and `BRG_AUD_Q` questions waiting (the bulk queue is
+taken only when the others are empty). Then each piece of ~256 KB of pages is
+built by one more reader step when the connection has sent the one before
+(uWS `tryEnd` with the total, `onWritable` for the next), checked against
+the plan (each chunk's time, packets and length) - a store changed meanwhile
+(the limit, a deletion) ends the connection, never a wrong file; an aborted
+download cancels its steps. The pages: BOS on the head, the tags page, then
+the audio; granule = 960 x the packets completed; EOS on the last page;
+pre-skip 0 (the stamps are the decoded audio's). Measured (`test_ogg.py`,
+x86, 5.95 h of audio from 42332 chunks, 5 % of packets of 255+ bytes): the
+KBA fetch's and `BRG_AUD_Q`'s extra delay during a download at full speed
+and at 3 MB/s at most 7.9 ms (limit 200 ms); the receiver's RSS +5 - 7 MB;
+RFC 7845 checks clean, ffmpeg decodes it, duration = the stored audio.
+
+The route answers 503 when 8 route requests already wait for the reader
+("busy: too many audio requests waiting"; a page tries again after ~1 s),
+while the receiver shuts down ("shutting down": again after it is back) -
+the same for `fmt=ogg`, whose planning takes a place in that queue. 404 /
+413 / 500 are not retried.
 
 ### The limit
 
