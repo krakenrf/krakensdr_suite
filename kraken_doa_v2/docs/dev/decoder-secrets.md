@@ -114,7 +114,7 @@ Hidden (shown live on the page, nothing else):
 | output | page | withheld from |
 |---|---|---|
 | event | yes (`status_json`) | decoder log record; the assistant's `get_decoder`, `wait_for` (`status_json(..., withhold_private)`) |
-| table row / detail | yes | the assistant's `get_decoder` tables |
+| table row / detail | yes | the assistant's `get_decoder` tables - the whole row (a row with clear and private cells is not split; its last update decides) |
 | map point | yes (`map_json`) | decoder log position; the assistant's `get_map_points`, `get_decoder` |
 | raw frame | - | decoder log (Log All) |
 | text message | - | incidents and the decoder log message record |
@@ -156,7 +156,7 @@ gets (`{"playback":...}`, `catalogue_for_page`) has each entry's
 `vfo.secrets` as its labels only (`{"keys": ["Test A"]}`) and no
 `DIGITAL_SECRET` command - a user's own catalogue entry could hold a real
 key.
-`apply_session` puts them in place of the user's store in memory for that
+`apply_session` puts the test keys in place of the user's store in memory for that
 playback (`decsecret::playback_begin`; Keep off); the file is untouched and
 the user's entries come back at stop (`playback_end`), or when an entry
 without test keys or a recording is played - a played recording uses the
@@ -213,6 +213,39 @@ position, messages and raw frames inside a `PrivateScope` per entry.
 - The live path of a private talker label (TalkerDoa -> the rdf status ->
   `get_bearings`): Keep off, the talker's ID with an empty label; Keep on,
   its label.
+
+With the real `lora` plugin (`plugins/lora`, option `keys`; its scene
+`scene_mesh_private`: Team AES-128, Field AES-256, a node with the same
+channel hash and another key, one never entered, a public-key DM), the same
+TEST receiver with the fake heimdall replaying the scene's cu8:
+
+- Debug playback `lora-mesh-private` started from the page (Generate, Play):
+  the plugin's fact named Team and Field, the page "Test keys"; Team / Field
+  texts, NodeInfo and the position of !b2000003 in the events, the node
+  table and the map; the entry's Check 8 / 8 within 5 deg; the other nodes
+  header only. The page's catalogue had `"secrets":{"keys":["Team","Field"]}`.
+  Stop brought the user's entries back.
+- Keys typed into the page (real key events): Team only - its traffic
+  decoded, Field header only; Field by pasting the channel URL; an invalid
+  entry named "NOT USED" by its label in the fact; a wrong key under the
+  name Team decoded only the node that uses it; removing the Field entry
+  while streaming stopped its decoding at once. The node rows and talker
+  labels already shown stay on the page and stay private: a removed label
+  is unknown, so not kept - get_decoder kept the rows withheld and
+  get_bearings gave the talkers an empty label.
+- Keep off: the texts, names and position were on the page and in none of
+  the decoder log, get_decoder (events, rows), get_map_points, get_bearings
+  labels, wait_for, search_decoder_log; a private node's row is withheld
+  whole. Keep on for Team: Team's content reached the log and the tools,
+  Field's did not.
+- Leak hunt with the real test strings (both keys as base64, unpadded, hex,
+  raw bytes; the wrong key; the channel URL and its body): in no frame of
+  the second page (catalogue included), no log, no MCP output, not in the
+  plugin's facts or stderr tail, the recording's `.sigmf-meta`, the
+  plugin's cmdline / environ; in files only in `decoder_secrets.json` (0600)
+  and the plugin's own scene / catalogue.
+- main's page against this receiver: no key control, the plugin's other
+  options drawn, no console error.
 
 Not run here: the MinGW / zig syntax checks (not installed), a real
 KrakenSDR, Windows' DACL path of `write_private_file`, macOS.
