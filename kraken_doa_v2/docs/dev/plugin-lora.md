@@ -40,9 +40,10 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   these differently (self-consistent with its generator) and could not
   decode a real packet
 - Meshtastic (`meshtastic.hpp`): the clear 16-byte PacketHeader; the payload
-  decrypted ONLY with the PUBLISHED default channel key
-  (`d4f1bb3a20290759f0bcffabcf4e6901`, AES-128-CTR, `aes.hpp`) - a private
-  channel shows its clear header only, keys are never guessed. The Data
+  decrypted with the PUBLISHED default channel key
+  (`d4f1bb3a20290759f0bcffabcf4e6901`, AES-128-CTR, `aes.hpp`) and with the
+  keys the user entered (below: PRIVATE CHANNELS) - any other channel shows
+  its clear header only, keys are never guessed. The Data
   protobuf -> portnum + TEXT / POSITION (map point) / NODEINFO / TELEMETRY /
   ROUTING. LoRaWAN (`lorawan.hpp`): clear MAC header only (MHDR, DevAddr,
   FCtrl/FCnt/FPort; join DevEUI/JoinEUI) - the FRMPayload is encrypted.
@@ -50,6 +51,61 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   broadcast header with sane hops) = Meshtastic (never with inverted IQ or
   sync 0x34 / 0x12), else LoRaWAN when its direction matches the IQ (uplinks
   normal, downlinks / join accept inverted), else raw LoRa (id "lora MHz/SF")
+- PRIVATE CHANNELS WITH THE USER'S KEYS (2026-12-04, Carl's approval of a
+  user's request; requirements R1-R4 of the job: the key a secret, scoped to
+  the channels keyed, the UI says "authorized channels only, never
+  brute-forced", Keep per channel before anything is persisted). Secret
+  option `keys` (`Option::secret`, `Decoder::secrets()` - SDK.md *Secret
+  options and private output*; the host's store / page / Keep:
+  `decoder-secrets.md`). Facts verified 2026-12-04 against meshtastic.org
+  (encryption, channel config) and the protobuf / firmware sources READ AS
+  DOCUMENTATION (GPL-3, nothing translated): PSK 0 / 1 / 16 / 32 bytes, 1
+  byte n = the default key with n - 1 added to its last byte (0 = none);
+  channel hash = XOR(name bytes) ^ XOR(EXPANDED key bytes), an empty name =
+  the modem preset's display name; AES-256-CTR = AES-128's nonce (id 64-bit
+  LE, from 32-bit LE, 4-byte big-endian counter); the firmware tries a channel
+  only when its hash matches and accepts a decode on a Data parse with
+  portnum != 0; Data fields 1 portnum, 2 payload, 3 want_response, 4 dest,
+  5 source, 6 request_id, 7 reply_id, 8 emoji (4-8 fixed32), 9 bitfield, and
+  10 xeddsa_signature (bytes - new, not in the brief's list); ChannelSet 1 =
+  ChannelSettings (2 psk, 3 name), 2 = LoRaConfig (1 use_preset,
+  2 modem_preset, 7 region, 11 channel_num 1-based); a secondary without a
+  PSK uses the primary's; PKI direct messages: channel hash 0, unicast, AES-
+  CCM + 12 bytes. `aes.hpp` `Aes` (Nk 4 / 8), `meshtastic.hpp`
+  `parse_psk_value` (`0x` hex, `base64:`, 32 / 64 hex characters, else
+  base64 std / URL, padding optional, canonical only), `expand_psk`,
+  `channel_hash`, `parse_channel_url` (`meshtastic.org/e/` with / without
+  scheme, www., `?add=true`; every channel usable or the entry refused),
+  `data_strict_ok`. Decoder: `KeyEntry` per entry (label, error, channels,
+  packets decoded); in `report()` the user channels whose `hash` equals the
+  header's are tried FIRST with the strict parse, then the default key as
+  before (unchanged loose parse). Private output: `handle_mesh` with the
+  entry: the event (`💬 [Team] ...`) in a `MaybePrivate` scope, the node's
+  `Node::priv` (labels of every entry whose payload set its label / text /
+  names / position; never cleared while the node lives) scopes its talker
+  packets and its table row (`update_row`), `name_priv_` makes a node name
+  from a private NODEINFO private in later events / map labels (a public
+  NODEINFO erases it), `map_point` takes its scope. Scopes are never nested
+  (each opened and closed around one output). Slots: `user_slots()` - each
+  PRIMARY channel (a single key, a URL's first) per region in use (a URL's
+  region only), `mesh_freq_hz(name or preset name, the URL's channel_num)`,
+  Spec prio `P_USER` (after explicit / learned, before the default
+  channels), the plugin's preset (`sf_set`) for a plain key, the URL's
+  preset otherwise (unknown / custom modem: no slot); `secrets()` rebuilds
+  only when the slot set changes (`slot_sig`). Fact "Private channels"
+  (per entry: name, cipher, hash, the watched slots grouped by frequency and
+  "N more outside the VFO", packets decoded, or "NOT USED - <reason>"),
+  Packets "+ N decrypted with your channel keys". Direct messages (`pki_dm`:
+  hash 0, unicast, sync 0x2B, >= 29 bytes, no key decoded it) are now
+  Meshtastic ("direct message (public-key encrypted) !from → !to - header
+  only"; they were raw LoRa). No key / URL / plaintext in a fact, a log
+  line (`LORA_DUMP` prints the ciphertext only) or an error. Tests:
+  plugins/lora/README.md *Tests* - *Private channel tests* (AES vectors,
+  the strict parse's false-accept rate: exact 1.8e-8 mean over 10-237 bytes,
+  0 of 10^7 measured; scene_mesh_private: Team 6 / 6, Field 7 / 7, the
+  unknown-key / same-hash wrong-key / direct-message nodes 0 decodes, 8
+  bearings exact; every older scene's frames and bearings unchanged).
+  Scratch: ~/.claude/jobs/07529c9c/tmp/p/
 - ID separation: a `kp::Talker` packet per frame of the actual transmitter -
   the Meshtastic node (`!xxxxxxxx` from `from`), or the RELAYING node
   (`!relay-XX`, the header `relay_node` byte) when `hop_start != hop_limit`

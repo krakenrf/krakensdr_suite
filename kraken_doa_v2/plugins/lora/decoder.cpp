@@ -253,6 +253,8 @@ public:
 
     ~LoraDecoder() override {
         if (xtmp_) kfft_free(xtmp_);
+        for (KeyEntry& e : keys_)
+            for (auto& u : e.chans) u.clear_keys();
     }
 
     void reset() override {
