@@ -32,6 +32,7 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -1771,6 +1772,17 @@ void feed_voice(int vfo, const float* x8k, size_t n) {
     }
 }
 
+// Every number from a page or a request: decimal digits only, parsed by
+// std::from_chars (never throws), in range - else the input is refused
+static bool parse_count(std::string_view s, int64_t lo, int64_t hi, int64_t* out) {
+    if (s.empty() || s.size() > 19) return false;
+    int64_t v = 0;
+    const auto r = std::from_chars(s.data(), s.data() + s.size(), v);
+    if (r.ec != std::errc() || r.ptr != s.data() + s.size() || v < lo || v > hi) return false;
+    *out = v;
+    return true;
+}
+
 bool query(const std::string& cmd, std::function<void(std::string)> reply, uint64_t page) {
     // BRG_AUD_Q:<req>:<track>:<t0_ms>:<t1_ms>
     if (cmd.rfind("BRG_AUD_Q:", 0) != 0) return false;
@@ -1783,10 +1795,8 @@ bool query(const std::string& cmd, std::function<void(std::string)> reply, uint6
         p = e + 1;
     }
     int64_t v[4];
-    for (int i = 0; i < 4; i++) {
-        if (f[i].empty() || f[i].size() > 19 || f[i].find_first_not_of("0123456789") != std::string::npos) return false;
-        v[i] = std::stoll(f[i]);
-    }
+    for (int i = 0; i < 4; i++)
+        if (f[i].find_first_not_of("0123456789") != std::string::npos || !parse_count(f[i], 0, INT64_MAX, &v[i])) return false;
     if (v[0] > 0xFFFFFFFFLL || v[1] <= 0 || v[3] <= v[2] || v[3] - v[2] > 400LL * 86400 * 1000) return false;
     const uint32_t req = static_cast<uint32_t>(v[0]);
     const int64_t track = v[1], t0 = v[2], t1 = v[3];
@@ -1802,9 +1812,7 @@ bool query(const std::string& cmd, std::function<void(std::string)> reply, uint6
 
 bool parse_fetch(const std::string& track, const std::string& t0, const std::string& t1, const std::string& fmt, Fetch* f, std::string* err) {
     auto num = [](const std::string& s, int64_t* out) {
-        if (s.empty() || s.size() > 19 || s.find_first_not_of("0123456789") != std::string::npos) return false;
-        *out = std::stoll(s);
-        return true;
+        return s.find_first_not_of("0123456789") == std::string::npos && parse_count(s, 0, INT64_MAX, out);
     };
     if (!num(track, &f->track) || f->track <= 0 || f->track > 0xFFFFFFFFLL) return *err = "track must be a track id", false;
     if (!num(t0, &f->t0) || !num(t1, &f->t1) || f->t1 <= f->t0) return *err = "t0 / t1 must be epoch ms, t0 < t1", false;
