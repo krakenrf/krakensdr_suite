@@ -323,17 +323,39 @@ went under at each moment.
 | `BRG_AUD:<0\|1>` | Record audio with the bearing history (default 0, persisted). |
 | `BRG_AUD_MB:<MB>` | Size limit of the audio store, 20-100000 (default 500, persisted, clamped): past it the oldest audio is deleted, never the last 60 s. |
 | `BRG_AUD_DELETE` | Delete all audio recorded before the command (also what is still on its way to the store). Refused during a playback. `BRG_HIST_DELETE` also deletes the audio of the tracks it deletes. |
-| `BRG_AUD_Q:<req>:<track>:<t0_ms>:<t1_ms>` | `{"brg_aud":{req, track, t0, t1, res, runs:[[a_ms, b_ms], ...]}}` to this connection: where audio of the track exists in `[t0, t1)` (<= 2000 entries, stretches closer than `res` ms merged). One question per connection waits; a newer one replaces it. |
+| `BRG_AUD_Q:<req>:<track>:<t0_ms>:<t1_ms>` | `{"brg_aud":{req, track, t0, t1, res, final, runs:[[a_ms, b_ms], ...]}}` to this connection: where audio of the track exists in `[t0, t1)` (<= 2000 entries, stretches closer than `res` ms merged). One question per connection waits; a newer one replaces it. A malformed question gets no answer. |
 
 The `brg_hist` status gains `audio`: `{on, mb, bytes, oldest, newest (epoch
-s), rec: [VFO ids being recorded], dropped (chunks since start), err}`; a
-receiver without it has no bearing audio. Route (same protections as
-`/bearing_history/export`, header `X-Kraken-Export: 1`):
+s), rec: [VFO ids being recorded], dropped, err, final}`; a receiver without
+it has no bearing audio.
+- `final` (epoch ms, also in every `brg_aud` answer): the store is complete
+  up to it - audio stamped before it is never added later (audio is held
+  back until its stamp is certain: ~3 s normally, longer while a late
+  stretch of the stream is judged). Treat "no audio here" as true only
+  before `final`; after it, ask again. It goes back only with the wall clock.
+- `dropped`: chunks (about 1 s each) recorded but not stored since the start
+  - a full queue, an overloaded audio thread, a store that cannot be
+  written, a moment the pairing could not resolve, and every stretch of 200
+  ms or less (10 packets or fewer: such a run is not stored; only stream
+  faults make them). Audio of a moment with no bearing row is not stored and
+  not counted.
+- `err`: empty, or why audio is not being stored (the store cannot be
+  opened or written, the disk below its 100 MiB reserve, the audio thread
+  overloaded); it clears by itself when the cause goes.
+
+Route (same protections as `/bearing_history/export`: Host / Origin, the API
+token, header `X-Kraken-Export: 1`):
 `GET /bearing_audio?track=<id>&t0=<ms>&t1=<ms>` - the stored Opus packets
 (format KBA1: header, then chunks of up to 50 packets of 20 ms, `next_ms` to
-continue past 60 s; the layout is in the contract, section 4);
-`&fmt=ogg` - the same audio as one Ogg Opus file (at most 6 h; 404 when there
-is none).
+continue past 60 s; the layout is in the contract, section 4). An unknown
+track or a range without audio is an empty answer (`n_chunks` 0), not an
+error. `&fmt=ogg` - the same audio as one Ogg Opus file (attachment, pauses
+dropped); 404 when the range holds no audio (never a file with headers
+only), 413 when it holds more than 6 h.
+Errors: 400 malformed; 401 / 403 as the export route; 503 when 8 requests
+already wait for the audio reader ("busy: too many audio requests waiting")
+or the receiver is shutting down - try again after ~1 s (after a restart for
+the latter); 404 / 413 / 500 are not worth retrying.
 
 ### Beamforming
 | Command | Meaning |

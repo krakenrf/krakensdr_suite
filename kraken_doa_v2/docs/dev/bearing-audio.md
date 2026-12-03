@@ -497,8 +497,8 @@ reader thread answers `BRG_AUD_Q` and the route.
   or leaves Digital. A retune does NOT end it: the pairing follows the
   bearing rows per moment. Nothing of an open squelch is dropped at a
   restart: the next run starts with the next block.
-- **Short runs.** A run as stored shorter than 200 ms (`MIN_RUN_PK`, 10
-  packets) is not stored, and what is left out is counted in `dropped`. At
+- **Short runs.** A run as stored of 200 ms or less (`MIN_RUN_PK`, 10
+  packets or fewer) is not stored, and what is left out is counted in `dropped`. At
   release (after the piece splits and the packets left out near a loss) an
   out-run's chunks wait in its map entry until it has 11 packets (one more:
   the writer may leave a run start's first packet out) and go if it ends
@@ -607,8 +607,9 @@ before F appears either); F does not go back unless the wall clock does.
   the dsp floor's 50 ms margin covers what is not released yet), and the
   older run's head is not dropped as a short run (`drop_short_head`) where it
   reaches below the published `final` (a stored run of 160 - 200 ms can stay
-  then). Found by the acceptance worker on 713b9eea: `final` at the new run's
-  start, the old tail's row back 0.5 s later with a new id (once in 600 s).
+  then). Without the margin, `final` could stand at the new run's start and
+  the old tail's row come back 0.5 s later with a new id (seen once in 600 s
+  on 713b9eea).
 - Every path a chunk takes to the store, and where it is counted while it
   waits:
   - *Release at 50 packets*: the full chunk goes into the hold (counted by
@@ -637,7 +638,7 @@ before F appears either); F does not go back unless the wall clock does.
     chunks committed after it (the 3 s wait for the last bearing rows) were
     counted in it.
   - *The insert*: the straddling packet, above.
-- No stored run under 200 ms: a stretch of one run stored under one track,
+- No stored run of 200 ms or less: a stretch of one run stored under one track,
   contiguous, has more than 10 packets (`MIN_RUN_PK`; the insert may still
   leave a run start's first packet out: 200 ms at least). Every way a
   stored stretch can END, and where the decision is taken:
@@ -659,18 +660,39 @@ before F appears either); F does not go back unless the wall clock does.
     more than 10 packets; one that ends with fewer - its run ended (the
     release marks the run's last stored packets), another run or track
     follows, a packet of it is not kept, or nothing came for 150 s (a
-    backstop: longer than the longest hold) - is dropped (counted). This
-    was the hole: one stretch of 120 ms stored on the real KrakenSDR (hw,
-    713b9eea, 8 s after start while VFOs and squelch levels were set);
-    reproduced on the rig with bearing rows that have gaps and change
-    tracks (`rowgaps`).
+    backstop: longer than the longest hold) - is dropped (counted). Without
+    this rule a stretch of 120 ms was stored on the real KrakenSDR (713b9eea,
+    8 s after start while VFOs and squelch levels were set); the rig's
+    `rowgaps` scene (bearing rows with gaps and track changes) makes such
+    stretches.
   - *The deletions' cuts* (the writer, `is_cut`): a cut packet ends the
     stretch as a packet without a row does.
   - *The insert* (newer audio cutting an older run): the older run's head
     before it is complete; under 10 packets it goes (`drop_short_head`,
     counted) - unless it reaches below the published `final`, which never
-    changes: then it stays (a stretch of 160 - 200 ms can remain; only after
-    a back-to-back overlap cut 1 - 2 packets of a run of 10 - 11). The part
+    changes: then it stays, short. Open (2d8c56da, the acceptance worker's
+    600 s session): one stored run of 140 ms on an always-open VFO, inside
+    a 0.31 s sender stall, between restarts with gaps of 48 ms and 10 ms,
+    no command near it, the track unchanged; its store was gone, so whether
+    it was its own run or a stretch of a longer one is unknown. Read, not
+    reproduced: this path fits it - a restart that corrects the anchor back
+    (T3b's disproof after a backlog taken for a loss) starts a run that
+    overlaps the older one; the insert cuts the older run where the newer
+    begins (by whole packets: a gap under 20 ms, here 10 ms) and its head
+    can be shorter than 10 packets while reaching below a `final` already
+    published, so it stays: `final` must lie between the older run's start
+    and the cut (no stored audio at or above `final` changes, so the cut is
+    above it) - a window of the head's length, 140 ms here, at the one
+    commit that inserts the newer chunk. The rule as written allows this.
+    Two ways to close it, neither made: hold `final` below the start of a
+    young stretch (its first ~700 ms: 200 ms + `EARLY_MS`) - `final`'s
+    bookkeeping, closed; or, in the insert, let such a head keep its run's
+    packets above the cut until it has 11 and drop the newer chunk's first
+    packets instead (the older audio wins there; the newer run then needs
+    its own length check again) - a change to the overlap rule, for a
+    reviewed contract. Not reproduced (no dedicated scene was built); the
+    harness lanes with stalls and corrections (`run_fin7.sh`, `run_b2b.sh`) store
+    no run of 200 ms or less (section *How it was tested*). The part
     of the older run after the newer chunk (stored as a run start) is not
     checked: a VFO's chunks never start before its previous chunk's end by
     more than the straddle (< one chunk), so it arises only where two VFOs'
@@ -806,6 +828,13 @@ back within that) - but the file stays consistent and opens again (SQLite's
 WAL guarantee: a commit is lost whole or kept whole). Measured on the harness
 (`wal_cmp1.txt`, 3 VFOs, 300 s): FULL wrote 65 MB/h per VFO, NORMAL 61 MB/h,
 the WAL at most 4.2 MB, `final`'s lag the same (2.76 / 2.74 s median).
+Killed with SIGKILL 50 times while recording (`rx/test_kill.py`, one
+always-open and one keyed VFO, 12 - 40 s a run, the same file throughout):
+it opened with `integrity_check` ok every time and grew every time; the
+always-open VFO's newest stored end was 3.7 s before the kill (median; max
+4.8 s); over the whole file (2370 chunks) no T1 / T2 fault and every tone
+second right on the always-open VFO (7 of 752 wrong on the keyed one, each
+a key off inside that second).
 
 ### When the store cannot be used
 
@@ -893,7 +922,7 @@ against the ~40 % it needs; machine load 35 - 40):
   chunks of 1 s; 840 in the 90 s);
 - `err` says so: "the audio thread cannot keep up: audio is dropped (D<n>
   and others)" from the first drop until 10 s after the last, and one log
-  line per such episode (before this the status showed nothing);
+  line per such episode;
 - the decimation thread does not wait for the dsp thread's work, only for
   its locks: over ~200 000 blocks the wait for `in_mu` was at most 0.7 ms,
   for the stream clock's `ck_mu` (held by the dsp thread while it releases
