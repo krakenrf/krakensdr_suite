@@ -518,6 +518,15 @@ Codec2Lib::Codec2Lib() {
     }
     if (!h) {
         status_ = "not installed (libcodec2)";
+#if defined(_WIN32)
+        // MSYS2's libcodec2.dll imports libgcc_s_seh-1.dll (-> libwinpthread-1.dll):
+        // copied alone it fails to load just like a missing file - tell them apart
+        // ("lacks the": the page shows the Voice codec fact in red, digCodecFactBad)
+        if (FILE* f = std::fopen("libcodec2.dll", "rb")) {
+            std::fclose(f);
+            status_ = "libcodec2.dll found, but it lacks the DLLs it needs beside it (libgcc_s_seh-1.dll, libwinpthread-1.dll)";
+        }
+#endif
         return;
     }
     // only the file name in the status (a KRAKEN_CODEC2_LIB path may be long)
