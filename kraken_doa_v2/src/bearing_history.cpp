@@ -4991,6 +4991,7 @@ bool query(const std::string& cmd, Reply reply, uint64_t page) {
     // false: neither
     auto who = [](const std::string& s, int* vfo, int64_t* track) {
         if (!s.empty() && s[0] == 'T') {
+            if (s.size() < 2 || s[1] < '0' || s[1] > '9') return false;   // (digits only: no sign, no space)
             size_t n = 0;
             *track = std::stoll(s.substr(1), &n);
             *vfo = -1;
