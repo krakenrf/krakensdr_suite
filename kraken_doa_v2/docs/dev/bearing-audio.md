@@ -673,29 +673,25 @@ before F appears either); F does not go back unless the wall clock does.
   - *The insert* (newer audio cutting an older run): the older run's head
     before it is complete; under 10 packets it goes (`drop_short_head`,
     counted) - unless it reaches below the published `final`, which never
-    changes: then it stays, short. Open (2d8c56da, the acceptance worker's
-    600 s session): one stored run of 140 ms on an always-open VFO, inside
-    a 0.31 s sender stall, between restarts with gaps of 48 ms and 10 ms,
-    no command near it, the track unchanged; its store was gone, so whether
-    it was its own run or a stretch of a longer one is unknown. Read, not
-    reproduced: this path fits it - a restart that corrects the anchor back
-    (T3b's disproof after a backlog taken for a loss) starts a run that
-    overlaps the older one; the insert cuts the older run where the newer
-    begins (by whole packets: a gap under 20 ms, here 10 ms) and its head
-    can be shorter than 10 packets while reaching below a `final` already
-    published, so it stays: `final` must lie between the older run's start
-    and the cut (no stored audio at or above `final` changes, so the cut is
-    above it) - a window of the head's length, 140 ms here, at the one
-    commit that inserts the newer chunk. The rule as written allows this.
-    Two ways to close it, neither made: hold `final` below the start of a
-    young stretch (its first ~700 ms: 200 ms + `EARLY_MS`) - `final`'s
-    bookkeeping, closed; or, in the insert, let such a head keep its run's
-    packets above the cut until it has 11 and drop the newer chunk's first
-    packets instead (the older audio wins there; the newer run then needs
-    its own length check again) - a change to the overlap rule, for a
-    reviewed contract. Not reproduced (no dedicated scene was built); the
-    harness lanes with stalls and corrections (`run_fin7.sh`, `run_b2b.sh`) store
-    no run of 200 ms or less (section *How it was tested*). The part
+    changes: then it stays, short - the contract's exception (section 2):
+    "nothing below `final` changes" wins over the short-run rule. The path,
+    by code (not reproduced; no dedicated scene was built): a restart that
+    corrects the anchor back (T3b's disproof after a backlog taken for a
+    loss) starts a run that overlaps the older one; the insert cuts the
+    older run where the newer begins, by whole packets (a gap under 20 ms
+    before the newer run), and the head left can be under 10 packets with
+    its start already below `final` - the cut itself is at or above
+    `final` (audio below it never changes), so `final` stood inside the
+    head, a window of the head's length at the one commit that inserts the
+    newer chunk. Seen once (2d8c56da, the acceptance worker's 600 s
+    session): a run of 140 ms on an always-open VFO inside a 0.31 s sender
+    stall, between restarts with gaps of 48 ms and 10 ms. Why `final` wins:
+    deleting the head would change audio a client was told is complete;
+    avoiding the cut would change the overlap rule (newer audio wins), and
+    holding `final` back over every young stretch would change `final`'s
+    bookkeeping - for 140 ms of real audio kept. The harness lanes with
+    stalls and corrections (`run_fin7.sh`, `run_b2b.sh`) store no run of
+    200 ms or less (section *How it was tested*). The part
     of the older run after the newer chunk (stored as a run start) is not
     checked: a VFO's chunks never start before its previous chunk's end by
     more than the straddle (< one chunk), so it arises only where two VFOs'
@@ -912,26 +908,47 @@ When the dsp thread cannot keep up, its input queue (3 s per VFO, 16 MB in
 all - about 1.25 s of eight 200 kHz VFOs) fills and the decimation thread's
 newest blocks are dropped whole: the run ends at the jump, a new one starts
 with the next block taken (stamped by its position, as after any gap).
+What bounds memory and lag, however long the overload lasts (constants in
+`bearing_audio.cpp`):
+- memory: the input queue `QUEUE_BYTES` (16 MB) plus the one batch the dsp
+  thread works on (taken whole from the queue: 16 MB at most); the chunks
+  held until final (`HOLD_MAX_MS`, 120 s of Opus per VFO: ~0.3 MB), the
+  writer's queue (`STORE_Q_MAX`, 1500 chunks, ~3 MB; beyond it dropped and
+  counted), the pairing's wait (`PENDING_MAX`, 64 chunks per VFO). The
+  feature's own buffers stay under ~40 MB for eight VFOs.
+- lag (now - `final`): the input waits at most the queue (`QUEUE_S`, 3 s
+  per VFO) plus the batch; a position is final `HOLD_MS` (2 s) later, at
+  most `HOLD_MAX_MS` (120 s) while a late episode is open; a chunk waits
+  for its bearing rows at most `PEND_MAX_MS` (60 s); a stretch for its 11th
+  packet at most `SEG_IDLE_MS` (150 s, a backstop: another run or track
+  ends it at once); then the commit (1 s). Worst case about 150 s +
+  the queue; in practice the pairing's wait for the bearing store, which
+  falls behind on a machine that loaded, is the larger part.
+
 Measured (`rx/test_over.py`, 8 WBFM VFOs open on noise, the dsp thread
-pinned to one CPU beside 3 CPU hogs for 90 s - it got 7 - 10 % of a core
-against the ~40 % it needs; machine load 35 - 40):
-- memory stays bounded: the queue by its 16 MB (and the batch being
-  worked); the receiver's RSS 102 - 228 MB through it, the same range as
-  without the hogs;
-- the lag stays bounded: the input at most the queue; `final` up to 37 s
-  behind (the pairing's wait for the bearing store is the larger part: up
-  to 60 s by `PEND_MAX_MS`);
+pinned to one CPU beside 3 CPU hogs - it got 7 - 10 % of a core against
+the ~30 - 40 % it needs; machine load 35 - 50), 90 s and 900 s of
+overload:
+- memory: the receiver's RSS 102 - 228 MB in the 90 s run (from 102 MB
+  before the overload: the queue and batch filled, and the allocator keeps
+  what was freed), 185 - 231 MB through the 900 s run - flat, no growth;
+- lag: `final` up to 37 s behind in the 90 s run, up to 54 s in the 900 s
+  run (42 s at its end, 44 s 30 s after the hogs stopped) - not growing;
 - what is lost is counted in `dropped` (the queue's drops in ms, counted as
-  chunks of 1 s; 840 in the 90 s);
+  chunks of 1 s; 840 in the 90 s run, 26 500 in the 900 s);
 - `err` says so: "the audio thread cannot keep up: audio is dropped (D<n>
   and others)" from the first drop until 10 s after the last, and one log
   line per such episode;
 - the decimation thread does not wait for the dsp thread's work, only for
-  its locks: over ~200 000 blocks the wait for `in_mu` was at most 0.7 ms,
-  for the stream clock's `ck_mu` (held by the dsp thread while it releases
-  chunks and computes `final`) at most 2 ms, a handful above 0.1 ms; the
-  stamp and the push together at most 4.5 ms per block including the
-  machine's own preemption at that load.
+  its locks, which the dsp thread holds briefly (the queue's swap; the
+  floor and the release under the stream clock's lock). In the 90 s run
+  (~200 000 blocks) the wait for `in_mu` was at most 0.7 ms and for
+  `ck_mu` at most 2 ms; in the 900 s run (1.1 million blocks) 99.98 %
+  under 1 ms, but 6 waits of 65 - 105 ms (`in_mu`) and 45 ms (`ck_mu`):
+  the dsp thread, starved by the hogs on its CPU, was preempted while it
+  held the lock. A limit of a starved machine, accepted: the lock is held
+  for a swap or the closed clock bookkeeping, nothing that could be moved
+  out without a change there.
 - Even unpinned, at that machine load, eight open WBFM VFOs overflowed the
   16 MB now and then (a few hundred chunks in 25 s, with the dsp thread at
   ~40 % of a core): its passes are not evenly spread. Not tuned: the queue
