@@ -44519,7 +44519,9 @@ function baTick() {
   if (!S) return false;
   const ctx = baCtx();
   if (S.E0 === null) {
-    if (performance.now() < S.hold && !baReadyAt(S.t0)) { baPump(); return true; }   // (the audio under the playhead first)
+    // (the audio under the playhead first; meanwhile the playhead stands where the session starts - lrPlay at
+    // the end moved the axis to the start without its time)
+    if (performance.now() < S.hold && !baReadyAt(S.t0)) { lr.t = lrTimeOf(lr.a); baPump(); return true; }
     S.E0 = ctx.currentTime + BA_LEAD;
   }
   baSched();
@@ -45061,10 +45063,17 @@ async function baDownload() {
     }
     const ab = await r.arrayBuffer(), u8 = new Uint8Array(ab);
     // (no audio in the span is a 404 above; a receiver of the first milestone sent an Ogg of its two header pages -
-    // OpusHead, OpusTags - and nothing after them: the same answer for it)
-    let pages = 0;
-    for (let i = 0; i + 4 <= u8.length && pages < 3; i++) if (u8[i] === 79 && u8[i + 1] === 103 && u8[i + 2] === 103 && u8[i + 3] === 83) pages++;
-    if (pages < 3) { uiAlert({title: 'Download audio', icon: 'download', text: 'No audio was recorded in this span.'}); return; }
+    // OpusHead, OpusTags - and an empty last page at most: the same answer for it; audio = a page after the
+    // two header pages that carries a packet)
+    let page = 0, audio = false;
+    for (let i = 0; !audio && i + 27 <= u8.length && u8[i] === 79 && u8[i + 1] === 103 && u8[i + 2] === 103 && u8[i + 3] === 83; page++) {
+      const ns = u8[i + 26];
+      let body = 0;
+      for (let k = 0; k < ns && i + 27 + k < u8.length; k++) body += u8[i + 27 + k];
+      if (page >= 2 && body > 0) audio = true;
+      i += 27 + ns + body;
+    }
+    if (!audio) { uiAlert({title: 'Download audio', icon: 'download', text: 'No audio was recorded in this span.'}); return; }
     const blob = new Blob([ab], {type: 'audio/ogg'});
     const m = /filename="([^"/\\]+)"/.exec(r.headers.get('Content-Disposition') || '');
     const url = URL.createObjectURL(blob), a = document.createElement('a');
