@@ -927,7 +927,7 @@ the bearing history; its state `baUi` / `baLane` in the globals block).
    (amber, `--warn-t`, a pixel wider on each side) at every frame, from the same
    function a press uses, so what is shown is what a press takes.
    A press (`baMark`, the button or M): the run as `lrSelAdd` would add it
-   (cut to the rows, widened to the nearest row when it holds none); a
+   (cut to the rows; a run that holds none: nothing - principle 12); a
    stored timeframe that holds it - one Mark made: out again; one made by
    hand: nothing. Otherwise added through `lrSelAdd` / `bhSelPut`; the new
    timeframe is remembered as Mark's (`baMk.marks`, per track) only when
@@ -961,6 +961,51 @@ the bearing history; its state `baUi` / `baLane` in the globals block).
     gain node); the volume is the engine's one gain, after both paths. A
     hidden tab's ticks (the 250 ms timer) move the clock and draw nothing
     until the replay stops.
+11. **A voice is never shown with another transmission's bearing** (round
+    3, the contract's Listening; measured on the hardware: a call's first
+    row comes a median 564 ms after its audio starts, worst 4.5 s, and the
+    replay holds the previous call's row for up to 30 s). *Invariant*: while
+    a run of the replay's audio sounds, a row whose time is before that
+    run's start is never drawn as the current one; with no run sounding the
+    drawings are exactly as without the feature. *Sounding* is the
+    session's own clock (`baRunNow`): the speaker time `baS.lastE` lies
+    inside a piece of sound it scheduled - not a level, not a guess. *The
+    run's start* is the store's: from the chunk sounding back through the
+    chunks contiguous with it (T1) to a run-start flag, or to a gap the
+    page has fetched and knows to be empty. Where the walk reaches the
+    start of what was fetched (a seek into a long run; 20 s kept behind)
+    the start is not known: the replay's runs at res 1000 (`baMkRuns`, the
+    transmission as Mark takes it) decide when they hold both the row and
+    the playhead, else the row counts as earlier - the safe side. A row
+    that counts as earlier (`baRowOld`: its age) is drawn as an earlier one
+    everywhere a user reads "the bearing now": the replay's line ("3.1 s
+    earlier:" then the row dimmed, its tip says why), the playhead's ring
+    in the graph (dashed, dimmed, "-3.1 s" beside it), the map's lobe and
+    bearing line (dimmed; the age is in the line), and the DoA display's
+    moment (the Bearings window's moment line and the tag on the MUSIC
+    pane: "3.1 s earlier"; the polar plot keeps its shape - it shows the
+    row's own time already). Left as they are: drive mode (the listening
+    ends there - principle 10 - so no run sounds), the live DoA (not the
+    replay), the heat map and its estimate (a sum over rows, not "the
+    bearing now"). The readout's 150 ms refresh limit does not hold back a
+    row turning earlier or current (`lrInfoOld`: redrawn at once).
+12. **A run without a bearing row of its own cannot be marked** (round 3,
+    Select by ear; section 1: a squelch opened for a moment at its
+    threshold - 56 of 224 runs on the hardware). *Invariant (HARM)*: a press
+    on Mark never selects a row outside the run it takes. The run's rows
+    are the replay's rows of its signal inside it (`baMkHasRow`); without
+    one `baMkAction` gives nothing - before, `lrSelAdd` widened such a run
+    to the nearest row, another transmission's. The control shows it: Mark
+    disabled, its tip "has no bearing row of its own ... it cannot be
+    marked", and the target lit dimly (40 %) in the audio lane. Such a run
+    is still heard like any audio in the replay's span (principle 5) and,
+    as it has no row, the row shown meanwhile is an earlier one
+    (principle 11). Nothing else changes for it: it is still the run heard
+    last once heard, so a press after a real transmission that a
+    row-less run followed takes the row-less one - and does nothing.
+13. **A 503 from the audio route** (the receiver's reader busy, or shutting
+    down): the fetch is asked again after 1 s (`BA_BUSY`), never backed
+    off further; the toggle says why meanwhile (P4).
 
 ### The controls
 
@@ -983,8 +1028,12 @@ the bearing history; its state `baUi` / `baLane` in the globals block).
 - **Skip silence** (`baSkip`): when nothing is sounding and the next 2 s of
   the playhead hold no heard audio (principle 5), jump to 0.5 s before the
   next - a seek, so a new session.
-- **Mark** (M, `baMark`; principle 8). Its tip says what a press would do
-  (mark, take out, nothing: inside a hand-made timeframe).
+- **Mark** (M, `baMark`; principles 8, 12). Its tip says what a press would do
+  (mark, take out, nothing: inside a hand-made timeframe, or a run without a
+  bearing row of its own).
+- **An earlier row** (principle 11): while a run sounds, a row from before
+  it is drawn dimmed with its age - the replay's line, the playhead's ring,
+  the map, the DoA display's moment.
 - **Download** (the Export popover, `baDownload`): the graph's span (a
   replay: the part the graph shows) of the chosen VFO as one Ogg Opus file
   (`fmt=ogg`); 404 says no audio, 413 more than 6 hours (zoom in).

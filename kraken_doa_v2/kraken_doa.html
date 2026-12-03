@@ -45221,11 +45221,13 @@ function baLaneDraw(c, g, rp, t0, t1, span) {
     const ya = yOf(r[1]), yb = yOf(r[0]);
     c.fillRect(x, ya, BA_LANE, Math.max(1, yb - ya));
   }
-  // the run a press on Mark would take: lit, a pixel wider on each side (Mark's "shows which run")
+  // the run a press on Mark would take: lit, a pixel wider on each side (Mark's "shows which run"); one without a
+  // bearing row of its own (it cannot be marked): lit dimly
   const tg = rp ? baMkTarget() : null;
   if (tg && tg[1] >= ta && tg[0] <= tb) {
     const ya = yOf(tg[1]), yb = yOf(tg[0]);
     c.fillStyle = baCol.tg;
+    if (!baMkHasRow(tg)) c.globalAlpha = 0.4;
     c.fillRect(x - 1, ya, BA_LANE + 2, Math.max(2, yb - ya));
   }
   c.restore();
@@ -45288,7 +45290,7 @@ function baRender() {
   if (!box) return;
   const off = baOffered(), on = baOn(), fault = on ? baFaultText() : '';
   const tg = off ? baMkTarget() : null, act = tg ? baMkAction(tg) : null;
-  const k = [off, on, fault, baUi.skip, !!act, !!(act && act.rm), lrSpeed(), tg ? tg.join(',') : ''].join('|');
+  const k = [off, on, fault, baUi.skip, !!act, !!(act && act.rm), lrSpeed(), tg ? tg.join(',') : '', lr && lr.idx ? lr.idx.length : 0].join('|');
   if (k === baRendered) return;
   baRendered = k;
   if (box.hidden !== !off) { box.hidden = !off; if (off) lrPanelFit(); }   // (P7: shown - how much of it fits: baFit)
@@ -45307,6 +45309,7 @@ function baRender() {
   mk.setAttribute('aria-disabled', act ? 'false' : 'true');
   baTip(mk, act && act.rm ? 'Mark (M): the transmission heard last is marked (lit in the audio lane) - press to take it out of the selected timeframes again'
                           : act ? 'Mark (M): the transmission heard last (lit in the audio lane, left of the graph) into the selected timeframes'
+                          : tg && !baMkHasRow(tg) ? 'Mark (M): the transmission heard last has no bearing row of its own (the squelch opened for a moment, no bearing - lit dimly in the audio lane): it cannot be marked'
                           : tg ? 'Mark (M): the transmission heard last is inside a timeframe selected by hand already'
                           : 'Mark (M): marks the transmission heard last - once one has been heard');
   const sp = $id('lr-speed');
@@ -45423,11 +45426,20 @@ function baMkTarget() {
   if (M.in && baMkQual(M.in) && !(M.last && M.play - M.endPlay < BA_MK_AFTER)) return M.in.r;
   return M.last;
 }
+// run r holds a bearing row of its own (a row of the replay's signal inside it). A run without one - a squelch
+// opened for a moment at its threshold, no bearing (section 1) - cannot be marked: lrSelAdd would widen it to the
+// nearest row, another transmission's (the contract's Select by ear)
+function baMkHasRow(r) {
+  const T = lrSelRows(), n = T.length;
+  let lo = 0, hi = n;
+  while (lo < hi) { const m = (lo + hi) >> 1; if (T[m] < r[0]) lo = m + 1; else hi = m; }
+  return lo < n && T[lo] <= r[1];
+}
 // what a press on run r would do: {rm: the timeframe Mark made that holds it} | {put: the new selection, y: the
 // timeframe that holds the run then, mark: whether that is Mark's alone} | null (nothing: inside a hand-made
-// timeframe, or the run holds no row and none is near - lrSelAdd adds nothing)
+// timeframe, or the run has no bearing row of its own)
 function baMkAction(r) {
-  if (!r || !lr || !lr.idx || !lr.idx.length) return null;
+  if (!r || !lr || !lr.idx || !lr.idx.length || !baMkHasRow(r)) return null;
   const S = lrSelStored(), T = lrSelRows(), n = lr.idx.length, M = baMk;
   const isMark = x => M.marks.some(m => m.t0 === x.t0 && m.t1 === x.t1);
   const add = lrSelAdd([], r[0], r[1], T, n);
