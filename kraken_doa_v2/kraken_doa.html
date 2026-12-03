@@ -1555,6 +1555,8 @@ body.rp-both .rp-vsplit:hover, body.rp-both .rp-vsplit.dragging {background:var(
 #lr-speed:disabled {opacity:.6}
 .dr-aud .ic {color:var(--t4)}
 .dr-aud.on .ic {color:var(--t1)}
+/* (a phone's top line has no room for it: the audio's switch is in the Recording popover there - it is in both) */
+@media (max-width:768px) { #dr-aud-l {display:none !important} }
 /* a file dragged over the map or the Bearings window */
 .map-pane.lr-drop::after,#info-body-brg.lr-drop::after {content:'Drop the DoA log here (CSV, or SQLite + its -wal file)';position:absolute;inset:8px;border:2px dashed var(--warn-t2);border-radius:6px;background:rgba(17,21,27,.65);color:var(--warn-t2);font-size:15px;display:flex;align-items:center;justify-content:center;text-align:center;padding:20px;z-index:8;pointer-events:none}
 #info-body-brg {position:relative}
@@ -4480,6 +4482,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
               <div id="dr-aud-box" style="display:none">
                 <div class="ctrl-row">
                   <label title="Space the recorded audio takes on the receiver, of its own size limit">Audio</label>
+                  <input type="checkbox" class="sw" id="dr-aud2" aria-label="Record the audio too" onchange="baSetRec(this)">
                   <span id="dr-aud-used" class="dr-used">&mdash;</span><span class="u">of</span>
                   <input type="number" id="dr-aud-mb" min="20" max="100000" step="10" style="width:62px" aria-label="Audio size limit" title="The audio's size limit (MB, 20 - 100000): past it the oldest audio goes" onkeydown="if(event.key==='Enter')this.blur()" onchange="baSetMb(this)">
                   <span class="u">MB</span>
@@ -44740,6 +44743,10 @@ function baSched() {
   const S = baS, St = baSt, ctx = baCtx();
   if (!S || S.E0 === null || !St || St.lr !== S.lr || St.track !== S.track || !ctx) return;
   const horizon = ctx.currentTime + (document.hidden ? BA_SCHED_HID : BA_SCHED), minE = ctx.currentTime + BA_MARGIN;
+  // (audio that came too late for its moment: what the clock has passed by the first moment a source can
+  // start is passed - not decoded, not waited for)
+  const gl = S.ts[S.ts.length - 1];
+  if (!(gl && gl.Ee >= minE)) { const p = baPos(S, minE); if (p.t > S.schedT) S.schedT = p.t; }
   for (let k = baChAt(St, S.schedT); k < St.ch.length; k++) {
     const c = St.ch[k];
     if (c.t + c.dur <= S.schedT) continue;
@@ -44989,8 +44996,9 @@ function baRecRender(force) {
     if (e && e.style.display !== d) e.style.display = d;
   }
   if (!A) return;
-  const cb = $id('dr-aud'), l = $id('dr-aud-l');
+  const cb = $id('dr-aud'), cb2 = $id('dr-aud2'), l = $id('dr-aud-l');
   if (cb) cb.checked = !!A.on;
+  if (cb2) { cb2.checked = !!A.on; cb2.title = A.on ? 'Audio is recorded with the bearings - uncheck to stop' : 'Record the audio too'; }
   if (l) {
     l.classList.toggle('on', !!A.on);
     const tt = A.on ? 'Audio is recorded with the bearings (each VFO the history records, while its squelch is open) - uncheck to stop'
@@ -45051,8 +45059,13 @@ async function baDownload() {
                                                               : r.status === 404 ? 'No audio was recorded in this span.' : bhExportWhy(r.status, tx)});
       return;
     }
-    const blob = await r.blob();
-    if (!blob.size) { uiAlert({title: 'Download audio', icon: 'download', text: 'No audio was recorded in this span.'}); return; }
+    const ab = await r.arrayBuffer(), u8 = new Uint8Array(ab);
+    // (no audio in the span is a 404 above; a receiver of the first milestone sent an Ogg of its two header pages -
+    // OpusHead, OpusTags - and nothing after them: the same answer for it)
+    let pages = 0;
+    for (let i = 0; i + 4 <= u8.length && pages < 3; i++) if (u8[i] === 79 && u8[i + 1] === 103 && u8[i + 2] === 103 && u8[i + 3] === 83) pages++;
+    if (pages < 3) { uiAlert({title: 'Download audio', icon: 'download', text: 'No audio was recorded in this span.'}); return; }
+    const blob = new Blob([ab], {type: 'audio/ogg'});
     const m = /filename="([^"/\\]+)"/.exec(r.headers.get('Content-Disposition') || '');
     const url = URL.createObjectURL(blob), a = document.createElement('a');
     a.href = url; a.download = m ? m[1] : `bearing_audio_${track}.opus`;
