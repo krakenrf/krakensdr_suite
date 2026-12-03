@@ -298,3 +298,81 @@ the bearing history; its state `baUi` / `baLane` in the globals block).
    every 250 ms at most, kinds by priority (Select > the replay's runs >
    the lane), a newer question of a kind replaces an unsent one, an answer
    to a question given up on (4 s) is dropped.
+
+### The controls
+
+- **Recording** (the Recording popover, `baRecRender`): the Audio switch
+  (`BRG_AUD:<0|1>`; it shows the receiver's state, never ahead of it), the
+  space used, of the limit (`BRG_AUD_MB`; the input shows the receiver's
+  clamped value once its status echoes it) and Delete (`BRG_AUD_DELETE`,
+  after a `uiConfirm`); the oldest / newest kept, chunks dropped and a
+  fault (`err`, escaped) as notes. The switch is also in the popover's
+  top line, beside the recording's own (not on a narrow screen, where the
+  Audio row holds it).
+- **The replay's strip** (`baStripHtml`, beside the replay's speed): Audio
+  (speaker / mute; the `warn` icon and a tip saying why while it cannot
+  sound - the page's audio not started or held by the browser, a fetch
+  that failed), Skip silence and Select. With Audio on the speed is 1x and
+  its control disabled. Audio and Skip are remembered per browser
+  (localStorage `kraken_ba`). The live audio is silent while a session
+  sounds.
+- **Skip silence** (`baSkip`): when nothing is sounding and the next 2 s of
+  the playhead hold no audio (the fetched chunks where they are known,
+  else the replay's runs), jump to 0.5 s before the next audio - a seek,
+  so a new session.
+- **Select by ear** (S, `baSelect`): the run under the playhead (1 s
+  resolution, from the replay's runs, else a `BRG_AUD_Q` around it -
+  narrower while the answer is coarser, wider while the run is cut at the
+  window's edge) into the selected timeframes; pressed on a selected one,
+  out again. No audio under the playhead: nothing.
+- **Download** (the Export popover, `baDownload`): the graph's span (a
+  replay: the part the graph shows) of the chosen VFO as one Ogg Opus file
+  (`fmt=ogg`); 404 says no audio, 413 more than 6 hours (zoom in).
+- **The lane**: a thin band under the bearing strip in the Bearings graph,
+  the runs in the palette's `--spec` on a `--s0` well; a run cut by a gap of the
+  graph is drawn on both sides of the cut.
+- A receiver without `audio` in its status: none of it - no control, no
+  `BRG_AUD_Q`, no fetch; the replay is as before.
+
+### How it was tested (2026-12-04)
+
+A fake heimdall sending a time-coded tone (the second number as one of 20
+tones), keyed in scenes (always on; keyed 0.3 - 60 s on / up to 600 s off;
+short calls), into a test receiver at 49ae13c2; headless Chromium (muted)
+with a tap on `audioEngine.rp` (an AudioWorklet: the tone heard every
+10 ms over 40 ms) and a log of every frame's `lr.t`, `lr.a` and session.
+The tone heard is compared with the stored audio's tone at `lr.t`. The
+scripts are not in the repository.
+
+- **P1** (every 250 ms of 10 min, the tone changes heard against `lr.t`;
+  |error| median / p95 / max in ms; the machine shared, load 7 - 55):
+  plain 1.7 / 8.3 / 8.3, shortened pauses 4.4 / 8.6 / 33, thinned
+  2.3 / 7.7 / 7.7, after 20 seeks 3.3 / 6.0 / 26, after 30 s hidden
+  2.0 / 2.0 / 2.0, fetches delayed 0.5 - 4 s 5.3 / 5.3 / 5.8; Chromium on
+  two cores (`taskset -c 0,1`): 1.0 / 1.0 / 9.0, 6.6 / 9.0 / 9.4,
+  4.0 / 4.0 / 6.0, 3.0 / 5.1 / 5.9, 5.0 / 6.3 / 6.4, 4.3 / 4.4 / 7.6.
+  No sound for a time without stored audio in any case; silence where
+  audio is stored only in the hold after a seek and while a delayed fetch
+  is out.
+- **End to end** (short calls, Skip silence on, 105 call starts):
+  `lr.t` against the second the tone says, at the first sound of a call:
+  median -6 ms, extremes -18 / +10; at its end -16, extremes -24 / +24.
+  The first sound comes 322 ms before the key-up (the pre-roll). The
+  replay's row shown at a call's start is the previous call's last (a
+  squelched VFO has rows only with a bearing).
+- **P2 / P3**: thousands of random mouse and key actions (play, pause,
+  the timeline, the graph, steps, keys, the speed, Audio, Skip, Select,
+  reopen) on D0 / D1 / thinned replays; after each, within 100 ms the tap
+  is silent or carries the tone of the new `lr.t`; never sound while
+  paused or for a time without stored audio. Six planted faults were
+  caught (not stopping on a seek or a pause, a store of another replay, a
+  decoder not reset at a run start, scheduling one chunk late, a run
+  placed by time instead of on the axis - the last by P1's pauses case).
+- **P4 / P5**: every fetch fault (errors, timeouts, a hanging receiver,
+  wrong answers, late or lost `BRG_AUD_Q`): the playhead never stalled
+  longer than the hold (1.5 s), no exception, the fault on the toggle, the
+  sound back after it. 30 min at 1x: the page's heap 29 - 38 MB, at most
+  33 chunks and 1.5 MB of decoded audio.
+- The lane: pixel for pixel against `BRG_AUD_Q` across a cut gap; 4
+  questions in a 5 s drag; following the present, one question every 2 s
+  and its newest audio at most ~7 s old.
