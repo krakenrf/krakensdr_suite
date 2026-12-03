@@ -120,7 +120,8 @@ orchestrating session). The implementers add their own sections after it
 - `BRG_AUD_MB` limits its size (used bytes): past the limit the oldest audio
   (smallest `t_ms`, any track) is deleted until it is under 95 %. The newest
   60 s are never deleted by the limit. No archives.
-- Disk reserve 100 MiB free: below it nothing is written and the status'
+- Disk reserve 100 MiB free (looked at every 5 s, so up to 5 s of audio
+  more): below it nothing is written and the status'
   `audio.err` says so; recording resumes by itself.
 - `BRG_HIST_DELETE:<vfo|-1>` also deletes the audio of the tracks it deletes.
 - A crash or power cut loses at most the last ~10 s; the file opens again.
