@@ -1518,6 +1518,8 @@ body.rp-both .rp-vsplit:hover, body.rp-both .rp-vsplit.dragging {background:var(
   .lr-r1 select {flex:1 1 90px;min-width:0}
 }
 .lr-dim {color:var(--t4)}
+/* a row from before the transmission heard now (🔊 BEARING AUDIO): an earlier one, dimmed */
+.lr-old, .lr-old b {color:var(--t4); font-weight:normal}
 .lr-sp {flex:1}
 .lr-strip label {display:flex;align-items:center;gap:3px;white-space:nowrap}
 .lr-strip .map-btn {height:22px;min-width:24px;padding:0 5px;font-size:12px;display:inline-flex;align-items:center;gap:3px}
@@ -6076,6 +6078,8 @@ let baReq = 0, baQFly = null, baQLast = 0, baQT = 0, baQSent = 0, baLaneAsked = 
 // heard last, the timeframes it made)
 let baFin = -Infinity, baAudPrev = null, baCk = null, baMk = null, baQLostT = 0;
 const baQWant = {mk: null, rp: null, lane: null};
+// the tip of a row shown as an earlier one (a voice is never shown with another transmission's bearing: baRowOld)
+const BA_OLD_TIP = 'A row from before the transmission heard now: its first row comes a moment after its audio starts (about half a second) - until then this bearing is not this voice\'s';
 // the Bearings window's mode (BEARING HISTORY: bhSetMode; remembered per browser): 'live' - this
 // receiver's recording, a replay of a span of it; 'file' - a DoA log file. A replay belongs to one of
 // them (lrModeOf): the graph, the controls and the playing follow the mode shown
@@ -37609,7 +37613,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
   const LR_LINES = [[0, 'Off'], [30, '30 s'], [120, '2 min'], [600, '10 min'], [-1, 'All']];
   const LR_COL = '#fdd89e';   // the replay's colour (no VFO's: getDecimatorColor)
   const LR_MODES = ['GPS', 'compass', 'KrakenSDR', 'manual'];
-  let lrWorker = null, lrLoadSeq = 0, lrJobSeq = 0, lrRaf = 0, lrLastDraw = 0, lrInfoAt = 0, lrInfoT = 0, lrScrub = null;
+  let lrWorker = null, lrLoadSeq = 0, lrJobSeq = 0, lrRaf = 0, lrLastDraw = 0, lrInfoAt = 0, lrInfoT = 0, lrScrub = null, lrInfoOld = -1;
   let lrTouchDown = false;   // (a finger down on the controls: their lines are not replaced - lrRenderDyn)
   let lrLoadMsg = null, lrLoadName = '', lrLoadBytes = 0;   // loading / its error; the file being read, its bytes
   let lrTlView = null;   // where the Bearings graph's view was drawn on the timeline [x0, x1] (tests)
@@ -38371,9 +38375,12 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
       c.restore();
     }
     // the lobe of the row shown now, around the vehicle + its bearing to the edge of the map
-    const ri = lrRowAt(t), p = lrPosAt(t);
+    // (a row from before the transmission heard now - 🔊 BEARING AUDIO: an earlier one, dimmed; its age is in the
+    // replay's line)
+    const ri = lrRowAt(t), p = lrPosAt(t), old = ri < 0 ? 0 : baRowOld(ri);
+    lr.mapOld = ri >= 0 && p && !p.before ? {ri, old} : null;   // (what the map shows: the tests)
     if (ri >= 0 && p && !p.before) {
-      const [sx, sy] = mapToScreen(p.nx, p.ny), R = 0.25 * Math.min(mapW, mapH), hd = o.hdg[ri];
+      const [sx, sy] = mapToScreen(p.nx, p.ny), R = 0.25 * Math.min(mapW, mapH), hd = o.hdg[ri], fa = old ? 0.35 : 1;
       c.save();
       if (lrUi.lobe && o.lob[ri] >= 0 && Number.isFinite(hd)) {
         const b = o.lob[ri] * 360;
@@ -38385,12 +38392,12 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
           if (k) c.lineTo(x, y); else c.moveTo(x, y);
         }
         c.closePath();
-        c.globalAlpha = 0.18; c.fillStyle = LR_COL; c.fill();
-        c.globalAlpha = 1; c.strokeStyle = LR_COL; c.lineWidth = 1.8; c.stroke();
+        c.globalAlpha = 0.18 * fa; c.fillStyle = LR_COL; c.fill();
+        c.globalAlpha = fa; c.strokeStyle = LR_COL; c.lineWidth = 1.8; c.stroke();
       }
       if ((lrUi.lobe || lrUi.lines) && Number.isFinite(o.brg[ri])) {
         const a = o.brg[ri] * Math.PI / 180, L2 = 2 * Math.max(mapW, mapH);
-        c.globalAlpha = 1; c.strokeStyle = LR_COL; c.setLineDash([8, 5]); c.lineWidth = 2;
+        c.globalAlpha = fa; c.strokeStyle = LR_COL; c.setLineDash([8, 5]); c.lineWidth = 2;
         c.beginPath(); c.moveTo(sx, sy); c.lineTo(sx + L2 * Math.sin(a), sy - L2 * Math.cos(a)); c.stroke();
       }
       c.restore();
@@ -38838,19 +38845,26 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     // at most ~7 times a second - but a skipped one comes after (a seek just
     // after a heat update left the line on the moment before)
     clearTimeout(lrInfoT);
+    // (a row turning into an earlier one or back - the transmission heard now, 🔊 BEARING AUDIO - is said at once)
+    if (!force && lrInfoOld !== (() => { const r = lrRowAt(lr.t); return r >= 0 && baRowOld(r) ? r : -1; })()) force = true;
     if (!force && now - lrInfoAt < 150) { lrInfoT = setTimeout(() => lrRenderDyn(true), 150 - (now - lrInfoAt)); return; }
     lrInfoAt = now;
     const o = lr.o, ri = lrRowAt(lr.t), H = lr.heat, f1 = x => Number.isFinite(x) ? x.toFixed(1) : '–';
     let h = '', h2 = '';
     const h2tip = [];
+    // (a row from before the transmission heard now: an earlier one, dimmed, with its age - 🔊 BEARING AUDIO)
+    const old = ri < 0 ? 0 : baRowOld(ri);
+    lrInfoOld = old ? ri : -1;
     if (ri < 0) h += `<span class="lr-dim">${lr.t < o.t[lr.idx[0]] ? 'before this signal\'s first row' : 'no row of this signal in the last ' + Math.round((lr.hold || LR_HOLD) / 1000) + ' s'}</span>`;
     else {
       const sp = o.spd[ri], hm = LR_MODES[o.mode[ri]] || 'GPS';
+      if (old) h += `<span class="lr-dim">${baAgeTxt(old)} earlier:</span> <span class="lr-old">`;
       h += `<b>${Number.isFinite(o.brg[ri]) ? Math.round(o.brg[ri]) + '°' : '–'}</b> <span class="lr-dim">(${Number.isFinite(o.rel[ri]) ? Math.round(o.rel[ri]) + '° from the heading' : 'no bearing'})</span>` +
            ` · conf ${f1(o.conf[ri])} · ${f1(o.pow[ri])} dB · ${Number.isFinite(sp) ? Math.round(sp * 3.6) + ' km/h' : 'speed –'}` +
            ` · ${hm} heading ${Number.isFinite(o.hdg[ri]) ? Math.round(o.hdg[ri]) + '°' : '–'}` +
            (o.nosig && o.nosig[ri] ? ' <span class="w">· a flat spectrum: no signal, no bearing</span>' : o.lob[ri] < 0 ? ' <span class="w">· no spectrum (bearing only)</span>' : '') +
            (!Number.isFinite(o.lat[ri]) ? ' <span class="w">· no position</span>' : '');
+      if (old) h += '</span>';
     }
     // the heat map: what was used, the estimate at this moment
     if (H) {
@@ -38904,7 +38918,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
       if (d.dataset.html !== html) { d.dataset.html = html; d.innerHTML = html || '&nbsp;'; }
       if (tipText(d) !== tip) d.title = tip;
     };
-    put(el.children[0], h, tx(h));
+    put(el.children[0], h, tx(h) + (old ? '\n\n' + BA_OLD_TIP : ''));
+    el.children[0].dataset.ri = ri; el.children[0].dataset.old = old ? '1' : '';   // (what the line shows: the tests)
     put(el.children[1], h2, h2 ? tx(h2) + (h2tip.length ? '\n\n' + h2tip.join('\n') : '') : '');
   }
   // the clock's and the position's widths fixed per log and form (their widest text): a wider time
@@ -43264,18 +43279,34 @@ function bhRpDrawHead(c, g, t1, span) {
   c.fillStyle = BH_MOMENT_COL;
   if (yb > ya) { c.globalAlpha = 0.85; c.fillRect(BH_GUT - 4, ya, 2, Math.max(1, yb - ya)); }
   const ga = lrGOf(lr.t), y = yA(ga);
+  let ri = -1, old = 0;
   if (inM(y)) {
     c.globalAlpha = 1; c.strokeStyle = 'rgba(0,0,0,0.6)'; c.lineWidth = 3;
     c.beginPath(); c.moveTo(BH_GUT, y); c.lineTo(g.x1, y); c.stroke();
     c.strokeStyle = BH_MOMENT_COL; c.lineWidth = 1.5; c.stroke();
     c.beginPath(); c.moveTo(BH_GUT - 7, y - 5); c.lineTo(BH_GUT - 1, y); c.lineTo(BH_GUT - 7, y + 5); c.closePath(); c.fill();
     // the row shown: a ring at its bearing (the bearing from north - relative bearings in a graph without headings)
-    const ri = lrRowAt(lr.t);
+    // (a row from before the transmission heard now: an earlier one - the ring dimmed and dashed, its age beside it;
+    // 🔊 BEARING AUDIO)
+    ri = lrRowAt(lr.t);
+    old = ri < 0 ? 0 : baRowOld(ri);
     const b = ri < 0 ? NaN : bhRpBrgOf(ri);
-    if (Number.isFinite(b)) { c.beginPath(); c.arc(g.x0 + (((b % 360) + 360) % 360) / 360 * mw, y, 4, 0, 2 * Math.PI); c.stroke(); }
+    if (Number.isFinite(b)) {
+      const x = g.x0 + (((b % 360) + 360) % 360) / 360 * mw;
+      if (old) { c.globalAlpha = 0.5; c.setLineDash([2, 2]); }
+      c.beginPath(); c.arc(x, y, 4, 0, 2 * Math.PI); c.stroke();
+      if (old) {
+        c.setLineDash([]);
+        c.font = '10px sans-serif'; c.textBaseline = 'bottom';
+        const tx = '−' + baAgeTxt(old), w = c.measureText(tx).width, rt = x + 7 + w > g.x1;
+        c.textAlign = rt ? 'right' : 'left';
+        c.fillStyle = BH_MOMENT_COL; c.globalAlpha = 0.8;
+        c.fillText(tx, rt ? x - 7 : x + 7, y - 3);
+      }
+    }
   }
   c.restore();
-  bhRpHead = inM(y) ? {y, t: lr.t, a: lr.a, g: ga} : null;
+  bhRpHead = inM(y) ? {y, t: lr.t, a: lr.a, g: ga, ri, old} : null;
 }
 let bhTickPts = [];    // the time ticks drawn last (tests)
 let bhRpHead = null;   // where the replay's playhead was drawn on the graph (tests)
@@ -43585,8 +43616,9 @@ function bhRenderSide() {
     h = `<div class="bh-reg">${lead}` +
         `<button type="button" class="bh-x" onclick="bhCloseMoment()" title="${rp ? 'The live DoA again (Esc) - the replay stays loaded: Play or pointing at the graph shows it here again; its Close under the graph closes it' : 'Back to the live DoA (Esc)'}">${icon('close')}<span>Live</span></button></div>` +
         (o.gap ? `D${o.vfo} · <span class="w">${rp ? 'No row of the replay here' : 'Nothing recorded'}</span>` :
+        (o.old ? `<span class="lr-dim" title="${BA_OLD_TIP}">${baAgeTxt(o.old)} earlier:</span> <span class="lr-old">` : '') +
         `D${o.vfo}${o.mhz ? ' ' + (+o.mhz).toFixed(4) + ' MHz' : ''} · ${!Number.isFinite(o.peak) ? 'no bearing' : o.north ? bhDeg(o.peak) : bhDeg(o.peak) + ' (relative)'}` +
-        (Number.isFinite(+o.conf) ? ` · conf ${(+o.conf).toFixed(2)}` : '') + (o.snr !== null && o.snr !== undefined ? ` · ${o.snr} dB` : '') +
+        (Number.isFinite(+o.conf) ? ` · conf ${(+o.conf).toFixed(2)}` : '') + (o.snr !== null && o.snr !== undefined ? ` · ${o.snr} dB` : '') + (o.old ? '</span>' : '') +
         (rp ? '' : o.lat === null ? '<br><span class="w" title="The station had no position at that moment: the lobe is not drawn on the map">Not on the map: no position</span>'
           : o.north ? '' : '<br><span class="w" title="The station had no heading at that moment: the lobe is a relative bearing (from the front of the array), not drawn on the map">Not on the map: no heading</span>') +
         // (the chosen frame's heading missing at that second: shown as recorded - a BRG_HIST_AT moment's and a live row's alike)
@@ -44019,10 +44051,11 @@ function bhRpMoment() {
   const o = lr.o, ri = lrRowAt(lr.t), v = lr.src.vfo;
   if (ri < 0) return {vfo: v, t_ms: lr.t, src: 'replay', gap: true, track: lr.src.track, key: 'rp:gap:' + Math.round(lr.t / 1000)};
   const b = o.lob[ri], G = lr.idx && lr.idx.length ? bhRpGx() : null, nth = G ? G.north : Number.isFinite(o.hdg[ri]), pk = bhRpBrgOf(ri);
+  const old = baRowOld(ri);   // (a row from before the transmission heard now: said as an earlier one - 🔊 BEARING AUDIO)
   return {vfo: v, t_ms: o.t[ri], src: 'replay', arr: b >= 0 ? o.lobes.subarray(b * 360, b * 360 + 360) : null,
           peak: Number.isFinite(pk) ? (pk + 360) % 360 : NaN, conf: o.conf[ri], north: nth, hdg: o.hdg[ri],
           lat: Number.isFinite(o.lat[ri]) ? o.lat[ri] : null, lon: Number.isFinite(o.lon[ri]) ? o.lon[ri] : null,
-          mhz: lr.src.mhz, snr: null, track: lr.src.track, key: 'rp:' + ri};
+          mhz: lr.src.mhz, snr: null, track: lr.src.track, key: 'rp:' + ri + (old ? ':old' + Math.round(old / 1000) : ''), old};
 }
 // the replay moved / opened / closed (lrSeekAxis, lrTick, lrSeekRow, lrLoaded, lrSetSig, lrClose)
 let bhRpWasOpen = false, bhRpWasView = false, bhRpWasSel = -1;
@@ -44104,7 +44137,7 @@ function bhApplyPolar() {
       if (h4) h4.after(tag); else box.prepend(tag);
     }
     const html = icon(o.src === 'replay' ? 'replay' : o === bhPin ? 'pin' : 'clock') + '<span>' + bhTime(o.t_ms / 1000, true, true) +
-                 (o.gap ? (o.src === 'replay' ? ' · no row' : ' · nothing recorded') : '') + '</span>' +
+                 (o.gap ? (o.src === 'replay' ? ' · no row' : ' · nothing recorded') : o.old ? ' · ' + baAgeTxt(o.old) + ' earlier' : '') + '</span>' +
                  icon('close') + '<span>Live</span>';
     if (tag.dataset.html !== html) { tag.dataset.html = html; tag.innerHTML = html; }
   }
@@ -45028,6 +45061,40 @@ function baRunAud(r, u) {
   }
   return null;
 }
+// --- a voice is never shown with another transmission's bearing (the contract's Listening; section 8, principle 11) ---
+// While a run of the replay's audio sounds, the start of that run in the store: the chunk sounding now, back through
+// the chunks contiguous with it (T1) to a run-start flag or a gap the page knows to be empty -> {t0, sure: true};
+// reaching the start of what was fetched: {t0: the earliest such chunk, sure: false} (the run starts at or before it).
+// null: no run sounds (no session, before its first sound, between two pieces of sound, another replay)
+function baRunNow() {
+  const S = baS, St = baSt;
+  if (!S || S.lr !== lr || S.E0 === null || S.lastE === undefined || !St || St.lr !== lr || St.track !== S.track) return null;
+  const G = S.ts, E = S.lastE;
+  let k = G.length - 1;
+  while (k >= 0 && G[k].Es > E) k--;
+  if (k < 0 || E >= G[k].Ee) return null;
+  const t = G[k].t0 + (E - G[k].Es) * 1000, C = St.ch;
+  let j = baChAt(St, t);
+  if (j >= C.length || C[j].t > t) return null;
+  while (!(C[j].flags & 1) && j > 0 && C[j - 1].t + C[j - 1].dur === C[j].t) j--;
+  const c = C[j];
+  return {t0: c.t, sure: !!(c.flags & 1) || baKnownTo(St, c.t - 1) >= c.t};
+}
+// row ri of the replay as shown now: 0 = as the current row; else its age (ms before the playhead) - a row from
+// before the run sounding now, shown as an earlier one (the readout, the playhead's ring in the graph, the map's
+// bearing line, the DoA display). Not sure where the run starts (it began before what was fetched): the replay's
+// runs at res 1000 decide when they hold both (one transmission, as Mark takes it); else the row counts as earlier
+function baRowOld(ri) {
+  if (!(ri >= 0) || !baS) return 0;
+  const rs = baRunNow();
+  if (!rs) return 0;
+  const tr = lr.o.t[ri];
+  if (tr >= rs.t0) return 0;
+  if (!rs.sure) { const R = baMkRuns(lr.t), r = R ? baMkRunAt(R, lr.t) : null; if (r && r[0] <= tr) return 0; }
+  return Math.max(1, lr.t - tr);
+}
+// an earlier row's age as said: "0.6 s", "12 s", "2 min"
+function baAgeTxt(ms) { const s = ms / 1000; return s < 10 ? s.toFixed(1) + ' s' : s < 120 ? Math.round(s) + ' s' : Math.round(s / 60) + ' min'; }
 // the replay's runs (BRG_AUD_Q over its span) when they are this replay's
 function baRpGet() { return baRp && baRp.lr === lr && baRp.track === +lr.src.track ? baRp : null; }
 function baSkip() {
