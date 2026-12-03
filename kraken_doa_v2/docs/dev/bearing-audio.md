@@ -1463,3 +1463,57 @@ the load beside it, and live-edge timings in that window are not judged.
   focused actions. Round 1's harness edge in Select (a press 6 ms before
   a run's end) belonged to the old rule; Mark's suite reads the run each
   press took from the press itself, so it cannot occur there.
+- **Acceptance A - G again** (the page of 019813e5, the receiver of
+  2d8c56da). A, P1 measured: tone changes heard within 9.3 ms of the
+  playhead at worst, unpinned and on two cores, no mismatch, no sound
+  without stored audio; 6 - 8 silent windows only in the seeks and the
+  late-fetch cases (the fetch after a seek; round 1 had 5 - 7). B: 600
+  random actions (seed 15) and 300 focused on reopen / clicks on one core:
+  nothing at load 8 - 12; at load 28 - 33 one 1.1 s silence after a play
+  on recent D1 audio that a run of the same seed at load 12 did not show
+  (not explained; the fake was up to 11 s late then). C, Skip silence: 30
+  and 23 jumps, all to the next HEARD audio, 0.5 s before it (the first
+  run's two "not the next audio" were the test, which still counted audio
+  outside the rows' reach - principle 5). D, the controls: 30 checks ok.
+  E, the lane: ok; its live case (the newest audio pixel 4 - 7 s old,
+  failing) passed at load 11 (3.6 - 5.2 s). The live edge: ok. F: the
+  faults ok; memory over 30 min of play: heap 31 - 39 MB, +2.2 MB from the
+  first half to the second, at most 51 chunks. G: page checks and
+  screenshots ok. H, main's receiver (no audio) on a copy of the
+  history: no audio control, question or fetch, the same replay, axis
+  and 60-action session as main's page. Classes 1 - 6 (one seed each):
+  ok; class 2's split answers had one tone mismatch at load 47, none
+  again at load 8.
+- **The reviewer's checks** (its scripts, moved to these ports): the
+  clock (the playhead stood still) now moves 10.0 s in 10 s; the queue (a
+  lost answer never asked again) has the runs and the lane back after 5 s;
+  the live edge (the replay's runs ending 2 s before the fetched audio, a
+  reset inside a run) now ends where the audio ends, no reset; Skip as
+  before (16 jumps, none off); the spans (Audio on stuck inside a
+  shortened pause) now past it after 3 s; the layout's eight differences
+  now two (1024 x 768 with the map pane: four lines counted where three
+  were, the height unchanged; 900 x 700: the test's - no rail there); the
+  look (a hover moved the heard playhead; drive mode kept the session) and
+  the top line's switch (cut at 1366 / 1280) as principles 9 - 10 say; the
+  exits as before (three cases keep playing: Replay off on the map, the
+  graph's VFO, the replay refreshed - the replay's controls stay on screen,
+  principle 10). The late-press check calls the old Select and does not
+  run against Mark (class 4 replaces it).
+- **End to end on the final receiver** (bc251130, its own 20 min
+  recording, the mock off, load 11, the fake on time but for 1.1 s once):
+  a D2 replay of 1 140 s played whole at 1x with Skip silence (825 s),
+  123 transmissions heard, the second each one says (its time-coded tone)
+  against the row the graph's ring draws as current. At the sound's
+  start (the first drawing 60 ms after the tap's first loud window) the
+  previous call's row is shown as an earlier one in 105 of 106; this
+  call's first row becomes current a median 489 ms later (p95 508, max
+  1.08 s), its time 460 ms after the heard start (the stored pre-roll:
+  the heard start is 320 ms before the transmitter's key-up); no row from
+  before the heard start drawn as current (rule 11 end to end: 0 of 106).
+  The playhead's time against the time heard: 66 ms ahead (p95 79) at a
+  start (the drawing judged is 60 ms in), 37 ms behind at an end. At the sound's end the row shown is the call's
+  last, 613 ms (p5 - p95 534 - 670) before the end - the squelch's hang.
+  On the same recording rule 11's suite (D2, 240 s): RULE 0 / OVER 0
+  (1 274 earlier rows dimmed in 49 runs); class 4: HARM 0, YIELD 26 / 26
+  and 5 / 5. The first try replayed a stretch where the fake heimdall's
+  key schedule had run out (D2 keyed for good): not judged.
