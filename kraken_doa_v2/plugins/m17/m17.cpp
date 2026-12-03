@@ -45,7 +45,7 @@ constexpr int WIN = 3;                    // the grid's search window, +- sample
 constexpr int RRC_SPAN = 4;               // +-4 symbols = 81 taps ("at least 8 symbols")
 constexpr float LIMIT_HZ = 7000.0f;       // discriminator clicks limited
 constexpr float MIN_SCALE = 100.0f;       // Hz per level unit below which a fit is noise (nominal 800)
-// samples between an input sample and its RRC output: the RRC + FmFrontEnd's 63-tap filter
+// samples between an input sample and its RRC output: the RRC + the 63-tap channel filter
 constexpr int LP_TAPS = 63;
 constexpr float FRONT_HZ = 5500.0f;        // the channel filter's -6 dB point
 constexpr int64_t DELAY = RRC_SPAN * SPS + (LP_TAPS - 1) / 2;
@@ -104,7 +104,7 @@ Receiver::Receiver(kp::Host& h) : host_(h) {
     taps_ = kp::fir_rrc(SPS, RRC_SPAN, 0.5f);
     lp_ = kp::fir_lowpass(LP_TAPS, FRONT_HZ, 48000.0f);
     lph_.assign(2 * lp_.size(), kp::cf(0, 0));
-    hist_.assign(taps_.size(), 0.0f);
+    hist_.assign(2 * taps_.size(), 0.0f);
     for (int tpl = 0; tpl < 2; tpl++) {
         float s[SYNC_SYMS];
         word_symbols(SYNC_WORD[tpl == 0 ? LSF : PACKET], s);
@@ -491,14 +491,12 @@ void Receiver::process(const kp::cf* x, size_t n) {
     const auto& d = disc_;
     const size_t nt = taps_.size();
     for (size_t i = 0; i < n; i++) {
-        hist_[hpos_] = std::clamp(d[i], -LIMIT_HZ, LIMIT_HZ);
+        // history twice over, newest first from hpos_ (the RRC is symmetric)
+        hist_[hpos_] = hist_[hpos_ + nt] = std::clamp(d[i], -LIMIT_HZ, LIMIT_HZ);
+        const float* h = &hist_[hpos_];
         float acc = 0;
-        size_t p = hpos_;
-        for (size_t k = 0; k < nt; k++) {
-            acc += taps_[k] * hist_[p];
-            p = p == 0 ? nt - 1 : p - 1;
-        }
-        hpos_ = (hpos_ + 1) % nt;
+        for (size_t k = 0; k < nt; k++) acc += taps_[k] * h[k];
+        hpos_ = hpos_ == 0 ? nt - 1 : hpos_ - 1;
         buf_.push(acc);
         correlate();
         if (expect_ >= 0 && buf_.end() - 1 == expect_ + WIN + SPS + 1) tracked_job();
@@ -712,11 +710,12 @@ void Receiver::voice(const uint8_t* p, int fn) {
     const auto& lib = dig::Codec2Lib::instance();
     if (!lib.available()) {
         const std::string& s = lib.status();
+        // the page marks "codec not installed / disabled / not usable" red
+        // (digVoiceStateBad)
         std::string why;
-        if (s.rfind("disabled", 0) == 0) why = "voice codec disabled (" + s.substr(s.find('(') + 1);
+        if (s.rfind("disabled", 0) == 0) why = "Codec 2 voice codec " + s;   // "disabled (KRAKEN_CODEC2_LIB=none)"
         else if (s.rfind("not installed", 0) == 0) why = "Codec 2 voice codec not installed (libcodec2)";
-        else why = "voice codec not usable (" + s + ")";
-        if (why.back() != ')' && why.find('(') != std::string::npos) why += ")";
+        else why = "Codec 2 voice codec not usable: " + s;
         host_.voice_state(who() + ": " + why);
         return;
     }

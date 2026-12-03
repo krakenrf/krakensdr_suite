@@ -53,6 +53,7 @@ every session needs and points here.
 | `plugin-ils.md` | ILS / VOR / marker plugin |
 | `plugin-ism.md` | ISM devices plugin |
 | `plugin-lora.md` | LoRa / Meshtastic / LoRaWAN plugin |
+| `plugin-m17.md` | M17 plugin (4FSK digital voice: Codec 2 through the system's libcodec2, packets, BERT, late join from the LICH; thresholds, spec choices, FER against theory) |
 | `plugin-pagers.md` | Pagers plugin (POCSAG + FLEX) |
 | `plugin-radar.md` | Pulse radar plugin |
 | `plugin-radiosonde.md` | Radiosonde plugin |
