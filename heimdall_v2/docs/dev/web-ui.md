@@ -234,6 +234,27 @@ Now:
   The page has no tip on a large control (the `title`s stay the browser's
   own tooltips, which are on top and placed by the browser), so there is no
   pointer-anchored mode.
+- **A tip in the layer exists only while its `?` is rendered**: every child
+  of `#tip-layer` has an owner that is connected and has a box. A tip that
+  left its `?` would otherwise outlive it - pinned, on a card a STATE update
+  hides, it stayed on the page, and a scroll put it in the window's corner.
+  One place enforces it: while a tip is open a frame loop (`tipWatchStep`,
+  `requestAnimationFrame`; none runs on the idle page) checks the owner, and
+  `tipPlace` refuses an owner without a box. A `?` hidden (an ancestor's
+  `display:none` / `hidden`), removed or rebuilt takes its tip back within a
+  frame and unpins it; shown again it stays closed. The same loop re-places
+  the tip when its `?` moves (a banner or the Wideband card appearing above
+  it - the tip follows, as it does on a scroll), when its text changes its
+  size (`kerberos-sw-win`: an open tip above its `?` grows towards it) or
+  when the window's size changes; a `?` moved out of the window closes it,
+  as a scroll does. Today's page paths that hide a `?`: `applyWidebandState`
+  (the Wideband card, the bias tees), `applyGenericState` (the noise source,
+  per-bin EQ, periodic check and bias tees rows, the Array Elements card) -
+  both from STATE, so a tip pinned before the first STATE after a connect is
+  the reachable case; the dialog removes its `?` only after `tipClose`. No
+  code rebuilds a `?` with `innerHTML`; one rebuilt while its tip is open
+  would come back without its text (the text is in the layer at that
+  moment), so build them once in the markup or with `createElement`.
 - Everything else as before: hover opens and leaving closes, a press or
   Enter / Space pins, a press elsewhere and Esc close, a scroll moves it
   and closes it when its `?` leaves the window, focus opens and blur
@@ -254,8 +275,17 @@ and the `?` when some place is, above whenever above fits, centred on the
 `?`; ten mutants (below first, the cursor box ignored, no clamp, no gap,
 ...) each caught. 36 behaviour checks with real mouse, key and touch events
 before and after (the old page fails only "above the finger"); the tips'
-computed look identical before and after. Not seen: Firefox / Safari, a
-real touch screen.
+computed look identical before and after. The layer's invariant: a tip
+opened by hover, focus, a press and a tap, then its `?` hidden by the two
+STATE paths, a hidden card, the `?` removed, its parent's `innerHTML`
+rebuilt, or the dialog closed by its Cancel button - each time no tip
+shows, the layer is empty, the tip is back in its (possibly detached) `?`,
+a scroll doesn't bring it back and no loop runs; a pinned tip follows its
+`?` when the mode banner appears, closes when a layout shift moves it out
+of the window, is re-placed clear of its `?` when its text grows and inside
+the window on a resize (95 checks; with the enforcement removed 36 fail;
+Chromium blurs a focused `?` that is hidden, so the focus cases pass even
+then). Not seen: Firefox / Safari, a real touch screen.
 
 ## Station identity (2026-11-28)
 

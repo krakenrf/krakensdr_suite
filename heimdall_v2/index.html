@@ -754,9 +754,33 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
             const r = h.getBoundingClientRect();
             h.tipPtr = { dx: e.clientX - r.left, dy: e.clientY - r.top, touch: tipPtrType === 'touch' };
         };
+        // A tip is in the layer only while its "?" is rendered: every child of
+        // #tip-layer has an owner that is connected and has a box. While a tip
+        // is open a frame loop enforces that - a "?" hidden, removed or rebuilt
+        // (a STATE update) takes its tip back within a frame, pinned or focused
+        // alike - and follows the "?" when it moves (a banner or card appearing
+        // above it), when the tip's text changes its size or the window its
+        // size; a "?" moved out of the window closes it, as a scroll does. The
+        // idle page runs no loop.
+        let tipWatch = 0;
+        const tipShown = h => !!h && h.isConnected && h.getClientRects().length > 0;
+        const tipWatchStep = () => {
+            tipWatch = 0;
+            const de = document.documentElement;
+            Array.from(tipLayer.children).forEach(t => {
+                const h = t.tipOwner, a = h.tipAt;
+                if (!tipShown(h)) { tipHide(h); h.tipPinned = false; return; }
+                const r = h.getBoundingClientRect();
+                if (r.bottom < 0 || r.top > innerHeight) { tipHide(h); h.tipPinned = false; }
+                else if (!a || r.left !== a[0] || r.top !== a[1] || t.offsetWidth !== a[2] || t.offsetHeight !== a[3] ||
+                         de.clientWidth !== a[4] || de.clientHeight !== a[5]) tipPlace(h);
+            });
+            if (tipLayer.children.length) tipWatch = requestAnimationFrame(tipWatchStep);
+        };
         const tipPlace = h => {
             const t = tipOf(h);
             if (!t) return;
+            if (!tipShown(h)) { tipHide(h); h.tipPinned = false; return; }
             h.classList.add('tip-open');
             if (t.parentNode !== tipLayer) {
                 t.tipOwner = h;
@@ -769,6 +793,8 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
                 p ? { x: r.left + p.dx, y: r.top + p.dy, touch: p.touch } : null);
             t.style.left = pos.x + 'px';
             t.style.top = pos.y + 'px';
+            h.tipAt = [r.left, r.top, t.offsetWidth, t.offsetHeight, de.clientWidth, de.clientHeight];
+            if (!tipWatch) tipWatch = requestAnimationFrame(tipWatchStep);
         };
         // the tip goes back into its "?"
         const tipHide = h => {
