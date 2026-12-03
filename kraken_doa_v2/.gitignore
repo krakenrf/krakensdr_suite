@@ -20,7 +20,7 @@ doa_settings.json
 doa_settings.json.tmp
 # the decoders' secret options' entries (private-channel keys; docs/dev/decoder-secrets.md)
 secrets/
-*decoder_secrets*.json*
+*[Dd]ecoder_[Ss]ecrets*.[Jj][Ss][Oo][Nn]*
 *.pem
 *.key
 *.crt

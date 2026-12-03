@@ -328,25 +328,29 @@ std::string log_form(std::string_view m) {
                std::string(m.substr(c1 + 1, c2 == std::string_view::npos ? std::string_view::npos : c2 - c1 - 1)) +
                ":<withheld>";
     }
+    if (m.starts_with("DIGITAL_OPT:")) {
+        // DIGITAL_OPT:<vfo>:<key>:<value>: the value only for a declared, non-secret
+        // option of an installed plugin - a near miss of a secret one ("KEYS",
+        // "x.Keys", "keys") may hold a key the user typed or gave the assistant
+        const size_t c1 = m.find(':', 12);
+        if (c1 == std::string_view::npos) return "DIGITAL_OPT:<malformed>";
+        const size_t c2 = m.find(':', c1 + 1);
+        const std::string_view vfo = m.substr(12, c1 - 12);
+        const std::string key(m.substr(c1 + 1, c2 == std::string_view::npos ? std::string_view::npos : c2 - c1 - 1));
+        const size_t dot = key.find('.');
+        const bool plugin_key = dig::valid_option_key(key);
+        if (plugin_key && dig::is_plain_option(key.substr(0, dot), key.substr(dot + 1))) return std::string(m.substr(0, 100));
+        const bool host_key = !key.empty() && key.size() <= 32 && std::all_of(key.begin(), key.end(), [](char c) {
+            return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
+        });
+        return "DIGITAL_OPT:" + std::string(vfo_digits(vfo) ? vfo : std::string_view("<malformed>")) + ":" +
+               (plugin_key || host_key ? key : std::string("<malformed>")) + ":<withheld>";
+    }
     return std::string(m.substr(0, 100));
 }
 
 std::string ai_log_form(std::string_view m) {
-    if (is_command(m) || touches_secret(m)) return log_form(m);
-    if (!m.starts_with("DIGITAL_OPT:")) return std::string(m.substr(0, 200));
-    // DIGITAL_OPT:<vfo>:<key>:<value>: the value only for a declared, non-secret
-    // option of an installed plugin (a near miss of a secret one - "KEYS",
-    // "x.Keys" - may hold what the user gave the assistant as a key)
-    const size_t c1 = m.find(':', 12);
-    if (c1 == std::string_view::npos) return "DIGITAL_OPT:<malformed>";
-    const size_t c2 = m.find(':', c1 + 1);
-    const std::string_view vfo = m.substr(12, c1 - 12);
-    const std::string key(m.substr(c1 + 1, c2 == std::string_view::npos ? std::string_view::npos : c2 - c1 - 1));
-    const size_t dot = key.find('.');
-    const bool declared = dig::valid_option_key(key) && dig::is_plain_option(key.substr(0, dot), key.substr(dot + 1));
-    const std::string head = "DIGITAL_OPT:" + std::string(vfo_digits(vfo) ? vfo : std::string_view("<malformed>")) + ":" +
-                             (dig::valid_option_key(key) ? key : std::string("<malformed>"));
-    if (!declared) return head + ":<withheld>";
+    if (is_command(m) || m.starts_with("DIGITAL_OPT:")) return log_form(m);
     return std::string(m.substr(0, 200));
 }
 
