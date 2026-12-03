@@ -2588,9 +2588,11 @@ void ControlHandler::handle_message_impl(string_view message) {
         if (a.starts_with("T")) {
             // T<track>: one frequency's history by its track (an earlier frequency no VFO is on); the T makes an
             // older receiver's stoi fail - it refuses the command rather than delete a VFO's history
+            // (digits only, a number that fits: any other form is refused the same way - "Rejected control message")
             size_t n = 0;
-            if (a.size() < 2 || a[1] < '0' || a[1] > '9') throw CommandRejected("BRG_HIST_DELETE:T<track>");
-            const int64_t tr = std::stoll(a.substr(1), &n);
+            if (a.size() < 2 || a.size() > 20 || a.find_first_not_of("0123456789", 1) != string::npos) throw CommandRejected("BRG_HIST_DELETE:T<track>");
+            int64_t tr = 0;
+            try { tr = std::stoll(a.substr(1), &n); } catch (const std::exception&) { throw CommandRejected("BRG_HIST_DELETE:T<track>"); }
             if (n + 1 != a.size()) throw CommandRejected("BRG_HIST_DELETE:T<track>");
             string err;
             if (!bhist::delete_track(tr, &err)) throw CommandRejected(err);

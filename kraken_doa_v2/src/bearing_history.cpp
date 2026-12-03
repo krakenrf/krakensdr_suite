@@ -3672,11 +3672,13 @@ bool store_scan(sqlite3* ro, const std::function<bool(std::function<void()>)>& c
     Shared& S = SH();
     S.st_scanning = false;
     if (rc != SQLITE_DONE || !asked) {
-        // (the next one tries again; the tracks written meanwhile are in st_has already)
+        // (the next one tries again; the tracks written meanwhile are in st_has already. A stop - the worker no
+        // longer answers - is no fault: nothing said)
         static int64_t logged = -1000000;
-        if (steady_ms() - logged > 600000) {
+        if (!g_stop.load() && steady_ms() - logged > 600000) {
             logged = steady_ms();
-            std::cerr << "Bearing history: cannot list the store's frequencies: " << (ro ? sqlite3_errstr(rc) : "no connection") << std::endl;
+            std::cerr << "Bearing history: cannot list the store's frequencies: "
+                      << (!ro ? "no read connection to the store" : rc != SQLITE_DONE ? sqlite3_errstr(rc) : "the store's writer did not answer") << std::endl;
         }
         return false;
     }
@@ -3719,7 +3721,9 @@ void arch_main() {
         for (auto& j : js) j();
         run_snaps();
         const int64_t ts = steady_ms();
-        if (ro && scan_due && ts >= scan_ms) {
+        // (without the read connection the scan cannot run: it says so - once in 10 min - and the list stays not
+        // ready; a page shows its VFOs then)
+        if (scan_due && ts >= scan_ms) {
             scan_due = !store_scan(ro, on_worker);
             scan_ms = ts + BOUND_MS;
         }
