@@ -3,6 +3,7 @@
 #include <atomic>
 #include <string>
 #include <array>
+#include <string>
 #include <vector>
 #include <mutex>
 #include <chrono>
@@ -12,6 +13,7 @@ struct HardwareStats {
     float cpu_usage_pct = 0.0f;  // CPU usage percentage (0-100)
     float ram_used_mb = 0.0f;    // RAM used in MB
     float ram_total_mb = 0.0f;   // Total RAM in MB
+    std::string model;           // board model (Linux device tree, e.g. "Raspberry Pi 5 Model B Rev 1.1"), "" if unknown
 };
 
 // Get current hardware stats (CPU temp, CPU usage, RAM)
@@ -19,6 +21,14 @@ struct HardwareStats {
 // (Windows: GetSystemTimes / GlobalMemoryStatusEx, no temperature - see
 // utils/platform.hpp)
 HardwareStats get_hardware_stats();
+
+// CPU used by kraken_doa and the processes it started (decoder plugins, the
+// whisper / AI / test-signal helpers), as a share of the whole machine: the
+// scale of HardwareStats::cpu_usage_pct (every core busy = 100). For the
+// terminal dashboard: sampled at most once a second (each sample reads the
+// process list - platform::process_tree_cpu_ns) and held in between; 0 until
+// the second sample. Thread-safe.
+float get_program_cpu_usage();
 
 class SystemStats {
 private:

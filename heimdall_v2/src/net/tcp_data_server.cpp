@@ -2,6 +2,7 @@
 #include "../core/config.hpp"
 #include "../core/utils.hpp"
 #include "../dsp/compensation.hpp"
+#include "../sdr/sweep.hpp"
 #include <iostream>
 #include <algorithm>
 #include <chrono>
@@ -115,11 +116,29 @@ void TcpDataServer::broadcast_data(const std::vector<ComplexBuffer>& channel_dat
     // Get gain from global state (same for all channels)
     float gain_db = (current_gain.load() == -1) ? -1.0f : (current_gain.load() / 10.0f);
 
-    // Outside coherent mode (wideband scan / independent) every tuner reports
-    // its own frequency; independent mode also its own gain
+    // Outside coherent mode (wideband scan / independent / sweep) every tuner
+    // reports its own frequency; independent mode also its own gain
     const OperatingMode mode = operating_mode.load();
     const bool is_wideband = mode != OperatingMode::COHERENT;
     const bool independent = mode == OperatingMode::INDEPENDENT;
+    const bool sweep = mode == OperatingMode::SWEEP;
+
+    // The per-channel frequencies FIRST, the retuning flag after them (below):
+    // a retune sets the flag before any tuner moves and stores a tuner's new
+    // frequency only once it took it, so a header that holds a new frequency
+    // also holds the flag that covers it (the sweep's guarantee, sweep.cpp;
+    // the discrete scanner's hops are ordered the same way)
+    // The per-tuner gains with them (independent / sweep mode): sweep mode
+    // writes a hop's gain with its retune and stores it after the tuner took
+    // it, like the frequency - so the header's gain is the one this packet's
+    // samples were taken with
+    float ch_frequency_hz[NUM_DEVICES];
+    int ch_tuner_gain[NUM_DEVICES];
+    for (uint32_t ch = 0; ch < num_channels && ch < NUM_DEVICES; ch++) {
+        ch_frequency_hz[ch] = is_wideband ? static_cast<float>(wideband_config.get_tuner_frequency(ch))
+                                          : static_cast<float>(current_frequency.load());
+        ch_tuner_gain[ch] = wideband_config.get_tuner_gain(static_cast<int>(ch));
+    }
 
     if (first_broadcast) {
         std::cout << "TCP Data Format: " << num_channels << " channels, "
@@ -174,6 +193,8 @@ void TcpDataServer::broadcast_data(const std::vector<ComplexBuffer>& channel_dat
     //   bit 9 (0x200) = calibration STALE (settings changed since calibrating)
     //   bit 10 (0x400) = wideband scan mode (tuners spread, no calibration)
     //   bit 11 (0x800) = independent mode (every tuner its own receiver)
+    //   bit 12 (0x1000) = generic RTL-SDRs: no coherent array, coherent mode
+    //                     unavailable (set on every frame, with 0x800 / 0x400)
     // --kerberos_sw is intentionally NOT flagged: calibration is automatic
     // there, so the client should behave exactly as with a KrakenSDR.
     auto phase_state = get_phase_compensation_state_nonblocking();
@@ -183,7 +204,11 @@ void TcpDataServer::broadcast_data(const std::vector<ComplexBuffer>& channel_dat
         if (kerberos_cal_stale.load(std::memory_order_relaxed)) phase_state_value |= 0x200u;
     }
     if (mode == OperatingMode::WIDEBAND_SCAN) phase_state_value |= 0x400u;
-    if (independent) phase_state_value |= 0x800u;
+    // bit 13 (0x2000) = sweep mode, always with 0x800: a client that doesn't
+    // know sweep mode takes the stream for independent tuners
+    if (independent || sweep) phase_state_value |= 0x800u;
+    if (sweep) phase_state_value |= 0x2000u;
+    if (generic_rtlsdr()) phase_state_value |= 0x1000u;
     uint32_t noise_source_active = bias_tee_enabled.load() ? 1 : 0;
 
     append_big_endian(packet, phase_state_value);
@@ -191,9 +216,14 @@ void TcpDataServer::broadcast_data(const std::vector<ComplexBuffer>& channel_dat
 
     // Add discrete scanner fields (server-side scanner implementation)
     // These values come from the global discrete_scanner state
-    uint32_t frequency_change_counter = discrete_scanner.frequency_change_counter.load(std::memory_order_acquire);
-    uint32_t current_group_index = discrete_scanner.current_group_index.load(std::memory_order_acquire);
-    uint32_t retuning_in_progress = discrete_scanner.retuning_in_progress.load(std::memory_order_acquire) ? 1 : 0;
+    // Sweep mode: + 1 per round, the round the tuners are on, the hop's
+    // retuning flag (read after the frequencies above)
+    uint32_t frequency_change_counter = sweep ? sweep_state.frequency_change_counter.load()
+                                              : discrete_scanner.frequency_change_counter.load(std::memory_order_acquire);
+    uint32_t current_group_index = sweep ? sweep_state.round.load()
+                                         : discrete_scanner.current_group_index.load(std::memory_order_acquire);
+    uint32_t retuning_in_progress = (sweep ? sweep_state.retuning_in_progress.load()
+                                           : discrete_scanner.retuning_in_progress.load(std::memory_order_acquire)) ? 1 : 0;
 
     append_big_endian(packet, frequency_change_counter);
     append_big_endian(packet, current_group_index);
@@ -203,18 +233,12 @@ void TcpDataServer::broadcast_data(const std::vector<ComplexBuffer>& channel_dat
     // In wideband mode, each tuner has a different frequency
     // In coherent mode, all tuners share the same frequency
     for (uint32_t ch = 0; ch < num_channels; ch++) {
-        float ch_frequency_hz;
-        if (is_wideband) {
-            ch_frequency_hz = static_cast<float>(wideband_config.get_tuner_frequency(ch));
-        } else {
-            ch_frequency_hz = static_cast<float>(current_frequency.load());
-        }
-
-        packet.insert(packet.end(), reinterpret_cast<const uint8_t*>(&ch_frequency_hz),
-                      reinterpret_cast<const uint8_t*>(&ch_frequency_hz) + sizeof(float));
+        const float f_hz = ch < NUM_DEVICES ? ch_frequency_hz[ch] : 0.0f;
+        packet.insert(packet.end(), reinterpret_cast<const uint8_t*>(&f_hz),
+                      reinterpret_cast<const uint8_t*>(&f_hz) + sizeof(float));
         float ch_gain_db = gain_db;
-        if (independent) {
-            const int g = wideband_config.get_tuner_gain(ch);
+        if ((independent || sweep) && ch < NUM_DEVICES) {
+            const int g = ch_tuner_gain[ch];
             ch_gain_db = (g == -1) ? -1.0f : g / 10.0f;
         }
         packet.insert(packet.end(), reinterpret_cast<const uint8_t*>(&ch_gain_db),
@@ -225,22 +249,26 @@ void TcpDataServer::broadcast_data(const std::vector<ComplexBuffer>& channel_dat
     // Data layout: [All Ch0 samples][All Ch1 samples][All Ch2 samples]...
     for (uint32_t ch = 0; ch < num_channels; ch++) {
         if (ch < channel_data.size() && channel_data[ch].size() == expected_samples) {
-            // Channel has correct data
-            for (size_t s = 0; s < expected_samples; s++) {
-                const auto& sample = channel_data[ch][s];
-                
-                // Convert float (-1 to +1) back to uint8 with the exact inverse
-                // of every decoder (heimdall's iq_lut, the DoA client, the GR
-                // source: (u - 127.5) / 127.5), so a code round-trips unchanged.
-                // (x*127 + 128 mapped zero to 128 = +0.5 LSB: an identical DC
-                // term on every channel, and merged codes 127/128.)
-                uint8_t i_val = static_cast<uint8_t>(clamp(
-                    roundf(sample.real() * 127.5f + 127.5f), 0.0f, 255.0f));
-                uint8_t q_val = static_cast<uint8_t>(clamp(
-                    roundf(sample.imag() * 127.5f + 127.5f), 0.0f, 255.0f));
-                
-                packet.push_back(i_val);
-                packet.push_back(q_val);
+            // Channel has correct data.
+            // Convert float (-1 to +1) back to uint8 with the exact inverse
+            // of every decoder (heimdall's iq_lut, the DoA client, the GR
+            // source: (u - 127.5) / 127.5), so a code round-trips unchanged.
+            // (x*127 + 128 mapped zero to 128 = +0.5 LSB: an identical DC
+            // term on every channel, and merged codes 127/128.)
+            // I and Q alike over the interleaved floats, into space sized once
+            // (a push_back per byte + roundf kept it scalar: 4x slower). The
+            // rounding is roundf's, half away from zero, for v >= 0 (below 0
+            // clamps to 0 either way) - the same byte as
+            // clamp(roundf(v), 0, 255) for every non-NaN float (checked).
+            const size_t at = packet.size();
+            packet.resize(at + 2 * expected_samples);
+            const float* __restrict src = reinterpret_cast<const float*>(channel_data[ch].data());
+            uint8_t* __restrict dst = packet.data() + at;
+            for (size_t k = 0; k < 2 * expected_samples; k++) {
+                const float v = src[k] * 127.5f + 127.5f;
+                const float t = std::trunc(v);
+                const float r = (v - t >= 0.5f) ? t + 1.0f : t;
+                dst[k] = static_cast<uint8_t>(static_cast<int>(clamp(r, 0.0f, 255.0f)));
             }
         } else {
             // Channel data is missing or wrong size - send zeros (reuses the

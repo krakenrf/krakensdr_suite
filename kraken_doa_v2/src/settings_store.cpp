@@ -114,11 +114,19 @@ bool write_file_atomic(const char* path, const std::string& data) {
         {"edge_clip",                "EDGE_CLIP:",                VType::NUMBER, "0.80"},
         // FFT
         {"fft_size",                 "FFT_SIZE:",                 VType::NUMBER, "16384"},
+        // 🎨 Bearing spectrum: the spectrum coloured by direction (bin_doa.hpp)
+        {"bin_doa",                  "BIN_DOA:",                  VType::BOOL,   "0"},
+        // CW demod: the BFO pitch and the audio filter's width (Hz, every CW VFO)
+        {"cw_pitch",                 "CW_PITCH:",                 VType::NUMBER, "700"},
+        {"cw_width",                 "CW_WIDTH:",                 VType::NUMBER, "500"},
+        // Signal ID: every signal labelled with its type (sigclass_service.hpp)
+        {"sigclass",                 "SIGCLASS:",                 VType::BOOL,   "0"},
         // Decimator (VFO) setup - one composite value because the set is
         // dynamic: "<heard>|<vfo>;<vfo>;..." with each <vfo> =
         // "offset_hz,bw_index,demod,squelch_en,squelch_db,squelch_method (0 FFT /
         // 3 Digital),0 (was the eigenvalue threshold),digital_mode,digital_opts,tuner,
-        // transcribe (0|1, Voice to Text)"
+        // transcribe (0|1, Voice to Text),bandwidth_hz (any width; bw_index = the
+        // nearest BANDWIDTH_OPTIONS size, for an older kraken_doa)"
         // and heard the LIST POSITIONS of the VFOs heard in the live audio
         // (🔊, "0,2"; "-1" = none; was one position, the single Audio Src) - ids
         // are renumbered 0..N-1 across restarts. Built and parsed in
@@ -127,11 +135,15 @@ bool write_file_atomic(const char* path, const std::string& data) {
         // Incident map: addresses in decoder messages are looked up within
         // this many km of the station
         {"geo_radius_km",            "GEO_RADIUS_KM:",            VType::NUMBER, "300"},
-        // Decoder data log (sidebar 🗂 Decoder Logging): the folder first, so
-        // switching it on doesn't create the default folder
+        // Decoder data log (⚙ Setup Settings → Decoder Logging): the folder first, so
+        // switching it on doesn't create the default folder. Of the types only
+        // "voice" (the transcripts' Logging) still decides; each VFO decoder's
+        // Logging is in its options (DECIMATORS). Before DECIMATORS: a "raw"
+        // here makes VFOs stored without a logging mode Log All (migration)
         {"decoder_log_dir",          "DECODER_LOG_DIR:",          VType::STRING, "decoder_logs"},
         {"decoder_log_types",        "DECODER_LOG_TYPES:",        VType::STRING, "event,message,position,incident,voice"},
         {"decoder_log_days",         "DECODER_LOG_DAYS:",         VType::NUMBER, "7"},
+        {"decoder_log_zip_days",     "DECODER_LOG_ZIP_DAYS:",     VType::NUMBER, "30"},
         {"decoder_log_pos_s",        "DECODER_LOG_POS_S:",        VType::NUMBER, "10"},
         {"decoder_log",              "DECODER_LOG:",              VType::BOOL,   "0"},
         // 🗣 Voice to Text (voice2text.cpp) - before DECIMATORS, whose VFOs may
@@ -143,10 +155,27 @@ bool write_file_atomic(const char* path, const std::string& data) {
         {"voice2text_vad",           "VOICE2TEXT_VAD:",           VType::BOOL,   "1"},
         {"voice2text_translate",     "VOICE2TEXT_TRANSLATE:",     VType::BOOL,   "0"},
         {"voice2text_keep_audio",    "VOICE2TEXT_KEEP_AUDIO:",    VType::BOOL,   "1"},
+        // Live text (partial transcripts while someone talks): off - its CPU
+        {"voice2text_live",          "VOICE2TEXT_LIVE:",          VType::BOOL,   "0"},
         // Mobile DF heat map on the 🗺 Map: collect bearings while driving,
         // half-width of the grid (km)
         {"rdf_enabled",              "RDF:",                      VType::BOOL,   "1"},
         {"rdf_range_km",             "RDF_RANGE_KM:",             VType::NUMBER, "10"},
+        // Bearing history (bearing_history.sqlite): recording on, its size limit (MB)
+        {"brg_hist_enabled",         "BRG_HIST:",                 VType::BOOL,   "1"},
+        {"brg_hist_mb",              "BRG_HIST_MB:",              VType::NUMBER, "500"},
+        // its archives (bearing_archive/): their size limit (MB, 0 = off) and age limit (days recorded, 0 = none)
+        {"brg_arch_mb",              "BRG_ARCH_MB:",              VType::NUMBER, "1000"},
+        {"brg_arch_days",            "BRG_ARCH_DAYS:",            VType::NUMBER, "0"},
+        // 📻 Saved-frequency scan (sf_scanner.hpp): squelch (dB over the
+        // noise floor), dwell per band, delay after a transmission, longest
+        // stay on one frequency (0 = no limit) - ms. What it scans is kept
+        // with the saved frequencies (saved_frequencies.json)
+        {"sfscan_squelch_db",        "SFSCAN_SQUELCH:",           VType::NUMBER, "12.0"},
+        {"sfscan_dwell_ms",          "SFSCAN_DWELL:",             VType::NUMBER, "2000"},
+        {"sfscan_hang_ms",           "SFSCAN_HANG:",              VType::NUMBER, "2000"},
+        {"sfscan_max_ms",            "SFSCAN_MAX:",               VType::NUMBER, "0"},
+        {"sfscan_multi",             "SFSCAN_MULTI:",             VType::BOOL,   "0"},
         {"decimators",               "DECIMATORS:",               VType::STRING, "0|0.00,7,WBFM,0,15.00,0,2.00"},
         // Decoder plugins the user excluded from the Digital Decoder's "Auto
         // detect" ("id,id"; empty = every plugin takes part)
@@ -161,9 +190,36 @@ bool write_file_atomic(const char* path, const std::string& data) {
         // GAIN and the VFOs (their tuners); TUNERS before the mode, which
         // re-sends it to heimdall when independent mode is entered
         {"independent_tuners",       "TUNERS:",                   VType::STRING, ""},
+        // Sweep mode (sweep.hpp): range MHz, tuners, FFT size, dwell - before
+        // the mode, which sends heimdall the plan (SWEEP_RUN isn't saved:
+        // entering the mode runs)
+        {"sweep_range",              "SWEEP_RANGE:",              VType::STRING, "87.500000:108.000000"},
+        {"sweep_tuners",             "SWEEP_TUNERS:",             VType::STRING, "all"},
+        {"sweep_res",                "SWEEP_RES:",                VType::STRING, "auto"},
+        {"sweep_dwell_ms",           "SWEEP_DWELL:",              VType::NUMBER, "5"},   // SWEEP_DWELL_DEFAULT_MS
+        // gain by region: "<f1,f2,..>|<g0,g1,..>" (Hz | dB), "|" = no table
+        {"sweep_gains",              "SWEEP_GAINS:",              VType::STRING, "|"},
+        // how a gain table's regions are drawn: "noise" (every gain's noise at 0 dB) | "signal"
+        {"sweep_levels",             "SWEEP_LEVELS:",             VType::STRING, "noise"},
         {"operating_mode",           "OPERATING_MODE:",           VType::STRING, "coherent"},
+        // Trunk following (trunk_follow.hpp): on / off, voice VFOs at most,
+        // follow encrypted / unit-to-unit calls, hear followed calls, hang
+        // time (s), a talkgroup through every site that grants it. What it knows about each system is in trunk_systems.json
+        {"trunk_follow",             "TRUNK_FOLLOW:",             VType::BOOL,   "0"},
+        {"trunk_max_vfos",           "TRUNK_MAX_VFOS:",           VType::NUMBER, "2"},
+        {"trunk_encrypted",          "TRUNK_ENCRYPTED:",          VType::BOOL,   "1"},
+        {"trunk_unit",               "TRUNK_UNIT:",               VType::BOOL,   "1"},
+        {"trunk_audio",              "TRUNK_AUDIO:",              VType::BOOL,   "1"},
+        {"trunk_hang_s",             "TRUNK_HANG:",               VType::NUMBER, "2.0"},
+        {"trunk_all_sites",          "TRUNK_ALL_SITES:",          VType::BOOL,   "0"},
+        {"trunk_retune",             "TRUNK_RETUNE:",             VType::BOOL,   "0"},
+        {"trunk_retune_cal",         "TRUNK_RETUNE_CAL:",         VType::BOOL,   "1"},
+        {"trunk_retune_max_s",       "TRUNK_RETUNE_MAX:",         VType::NUMBER, "120"},
+        {"trunk_tuners",             "TRUNK_TUNERS:",             VType::STRING, ""},
         // Station
         {"station_id",               "STATION_ID:",               VType::STRING, "KrakenSDR"},
+        // the station's colour: a swatch id or "none" (docs/dev/station-identity.md at the repo root)
+        {"station_color",            "STATION_COLOR:",            VType::STRING, "none"},
         {"location_source",          "LOCATION_SOURCE:",          VType::STRING, "gps"},
         {"static_location",          "STATIC_LOCATION:",          VType::STRING, "0,0,0"},
         // Web mapper output (built-in replacement for web_mapper_middleware).
@@ -188,10 +244,18 @@ bool write_file_atomic(const char* path, const std::string& data) {
         {"recorder_audio_skip",      "RECORDER_AUDIO_SKIP:",      VType::BOOL,   "0"},
         {"recorder_audio_vfos",      "RECORDER_AUDIO_VFOS:",      VType::STRING, "all"},
         {"recorder_location",        "RECORDER_LOCATION:",        VType::BOOL,   "1"},
+        {"recorder_antennas",        "RECORDER_ANTENNAS:",        VType::STRING, "all"},
         // DoA recording (config only — recording is never auto-started;
         // the target filename is transient and not persisted)
         {"log_interval_sec",         "LOG_INTERVAL:",             VType::NUMBER, "1"},
         {"log_format",               "LOG_FORMAT:",               VType::STRING, "sqlite"},
+        // Wideband board / host telemetry logs (wb_board.hpp): on/off, seconds
+        // between rows, days plain (a stored value stays; 7 for a new install -
+        // 30 before the gzip days), then days gzipped (0 = deleted after Keep)
+        {"wb_log_enabled",           "WB_LOG_ENABLE:",            VType::BOOL,   "1"},
+        {"wb_log_period_sec",        "WB_LOG_PERIOD:",            VType::NUMBER, "10"},
+        {"wb_log_keep_days",         "WB_LOG_KEEP:",              VType::NUMBER, "7"},
+        {"wb_log_zip_days",          "WB_LOG_ZIP:",               VType::NUMBER, "30"},
         // Spectrum / waterfall display preferences (UI:* keys)
         {"doa_convention",           "UI:DOA_CONV:",              VType::STRING, "compass"},
         {"waterfall_fft_ymax",       "UI:FFT_Y:",                 VType::NUMBER, "60"},

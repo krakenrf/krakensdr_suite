@@ -1,3 +1,9 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (C) 2026 KrakenRF Inc.
+// Part of the KrakenSDR `ism` decoder plugin, licensed under the GNU General
+// Public License version 2 or (at your option) any later version - see LICENSE
+// in this folder. KrakenSDR's own code (no rtl_433 counterpart).
+
 // ISM band devices (315 / 345 / 433 / 868 / 915 MHz): weather stations and
 // thermometers, tyre pressure sensors, key fobs and remotes, door / motion /
 // smoke sensors, energy meters - the short OOK / FSK bursts of the licence-
@@ -329,7 +335,7 @@ private:
         d.fc = b.fc;
         d.snr = std::isfinite(d.snr) ? d.snr + 0.3f * (static_cast<float>(b.snr_db) - d.snr) : static_cast<float>(b.snr_db);
         const double rf = host.rf_hz();
-        d.rf_hz = std::isfinite(rf) ? (host.rf_inverted() ? rf - b.fc : rf + b.fc) : NAN;
+        d.rf_hz = std::isfinite(rf) ? rf + b.fc : NAN;
         d.summary = summarize(m);
 
         // the confirmed samples: valid frame + this device's DoA
@@ -535,6 +541,7 @@ private:
 KRAKEN_PLUGIN(IsmDecoder,
               {.id = "ism",
                .name = "ISM devices (433 MHz etc.)",
+               .category = "ISM & IoT",
                .description = "Weather stations and thermometers, tyre pressure sensors (TPMS), key fobs and remotes, "
                               "door / motion / smoke sensors and energy meters on 315 / 345 / 433 / 868 / 915 MHz "
                               "(OOK and FSK) anywhere in the 2.4 MHz the tuner receives: the VFO sits on the tuner's "

@@ -52,9 +52,36 @@ std::string list_message();
 
 // true while an IQ recording runs (playback refuses to start then)
 bool iq_recording();
+
+// Send IQ to KrakenRF (submit.cpp): an IQ recording of antennas `ants` (one
+// or more) for `seconds` - the full band (vfo = SINGLE_FULL_BAND) or one VFO's
+// band (vfo = its id, -1 = the VFO listened to, as RECORDER_BAND_VFO:-1) -
+// without the station's position; the user's recorder settings are not
+// touched. "" = started (*name = its name), else the reason (the recorder's:
+// a VFO as wide as the full band, not in coherent mode, ...).
+constexpr int SINGLE_FULL_BAND = -2;
+std::string start_iq_antennas(const std::vector<int>& ants, int seconds, int vfo, const std::string& notes, std::string* name);
+// Send IQ: recording `name` was uploaded to KrakenRF (its antennas, "full" |
+// "band") - into the recordings folder's upload log; the list's items carry
+// their uploads (the page: "Uploaded to KrakenRF on ...")
+void note_upload(const std::string& name, int64_t t_ms, const std::string& id, const std::string& status,
+                 const std::vector<int>& ants, const std::string& format);
+// stops the IQ recording `name` if it is the one running (true)
+bool stop_iq(const std::string& name);
+// the last recording that ended (IQ or audio)
+struct LastInfo {
+    std::string kind, name, reason, error;
+    uint64_t bytes = 0;
+    double seconds = 0;
+    int64_t t_ms = 0;
+};
+LastInfo last_info();
 // a recording in the folder by its listed name (folder / .sigmf archive) -> its path, "" = none
 std::string item_path(const std::string& name);
 std::string recording_name();   // the one being written ("" = none)
+// an IQ or audio recording is open - also while RECORDER_STOP finishes it
+// (the rest of the queue, the metadata); false once its files are complete
+bool writing();
 
 // --- IQ taps ---
 // 0 = none, 1 = full band, 2 = a VFO's band (g_band_vfo)

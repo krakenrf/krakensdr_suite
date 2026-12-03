@@ -13,14 +13,14 @@ Source of truth: `/home/krakenrf/krakensdr_v2/heimdall_v2/src/net/tcp_control_se
 - Multiple commands coalesced into one TCP segment are each processed.
 - A command split across `recv()` calls is reassembled.
 - Garbage before a `{` is dropped up to the next `\n`. An unterminated object > 65536 bytes clears the buffer.
-- **Command matching is substring-based** (`json_str.find("\"set_frequency\"")` etc.) — the server never parses a `"command"` key properly. Convention: `{"command":"set_frequency","frequency":100000000}`. Any JSON containing the quoted command name works; **only the first matching command name in the object is handled** (matching order = code order below).
+- **Command matching is substring-based** (`json_str.find("\"set_frequency\"")` etc.) — the server never parses a `"command"` key properly. Convention: `{"command":"set_frequency","frequency":100000000}`. Any JSON containing the quoted command name works; **only the first matching command name in the object is handled** (matching order = code order below). The one exception is `set_station_identity` (§2.19): checked before everything else and parsed as a real JSON object, because its callsign is free text that may be a command word.
 
 **Server → client**: two interleaved kinds of messages on the same socket, each a single-line JSON object terminated by `"\n"`:
 1. **Command responses** — sent immediately after each processed command, `response + "\n"`. Always contain `"status":"success"` or `"status":"error"` (+ `"message"` on error). Parse exception → `{"status":"error","message":"<what>"}\n`.
 2. **Unsolicited status broadcasts** — from the `tcp_status_broadcaster` thread (`src/main.cpp:74–84`): `broadcast_status()` every **500 ms (2 Hz)**, terminated `"}\n"`. Skipped entirely while no clients are connected. A client must therefore read line-by-line and distinguish: broadcasts have a top-level `"settings"` key and no `"status"` key; responses have `"status"`.
 
 Unknown command → `{"status":"error","message":"Unknown command"}`.
-**Note:** `get_status` (mentioned in docs/CLAUDE.md) is **not implemented** — it returns the Unknown-command error. The 2 Hz broadcast is the status mechanism.
+`{"command":"get_status"}` returns the broadcast's object (section 3) with `"status":"success"` added (`build_status_json(true)`; answered also during an element-count reconfiguration, which refuses every other command except `set_station_identity`). The 2 Hz broadcast is the main status mechanism.
 
 ---
 
@@ -147,7 +147,223 @@ plus, when enabled: `"tuner_frequencies":[...]`, `"usable_bandwidth_per_tuner":<
 ```
 (`current_frequency` only when `num_groups > 0`.)
 
+### 2.15 `restart` (added 2026-11-16, checked right after `get_status`)
+```json
+{"command":"restart"}
+```
+- Only when heimdall was started by a supervisor that restarts it: the
+  environment variable `KRAKEN_RESTART_EXIT` (2-125) is set (run.sh's
+  supervisor and headless loop, `docker-compose.yml`, krakensdr.exe).
+  Otherwise `{"status":"error","message":"not started by a supervisor that
+  restarts it (run.sh, Docker, krakensdr.exe)"}`.
+- Success: `{"status":"success","message":"restarting"}`, then the normal
+  shutdown (dongles released) and exit with that status; the supervisor
+  starts heimdall again. kraken_doa's ↻ Restart software sends it on a
+  connection of its own (`kraken_doa_v2/docs/dev/power.md`). Like every
+  command on this port it needs no authentication.
+
+### 2.16 Generic RTL-SDR mode (added 2026-11-16)
+Started without a KrakenSDR / KerberosSDR (fewer than 2 of the serials
+1000-1007 attached, no `--serials` or hardware flag), heimdall runs whatever
+RTL-SDRs are attached - 1 to 8, any serials - as independent receivers. The
+status JSON says `"generic_rtlsdr":true` (always present, `false` otherwise),
+`num_channels` / `max_elements` are the dongles opened (may be 1), and
+`operating_mode` is `independent` (or `wideband` with 2+ tuners). Refused with
+`{"status":"error","message":...}`:
+- `set_operating_mode` `coherent` ("coherent mode needs a KrakenSDR /
+  KerberosSDR - generic RTL-SDRs run as independent receivers"); `wideband`
+  (and `set_wideband_mode` `enable:true`) with a single dongle.
+  `set_wideband_mode` `enable:false` leaves the scan for **independent** mode
+  (and stops a running discrete scanner).
+- `check_calibration`, `reset_lag_compensation`; `set_num_elements` with any
+  count other than the current one.
+
+`set_independent_tuner`, `set_frequency` / `set_gain` (every tuner),
+`set_rtl_tcp_channel` work as in independent mode.
+
+### 2.17 `set_antenna_bias_tees` (added 2026-11-18, checked right after `set_num_elements`)
+```json
+{"command":"set_antenna_bias_tees","mask":5}
+```
+The per-port antenna bias tees - DC on the antenna ports for active antennas
+and LNAs, bit N = channel N (GPIO N+1 of the channel-0 chip). Not the
+calibration noise source, which older names (`bias_tee_enabled`,
+`BIAS_TEE_ENABLE`) call "bias tee". The same as heimdall's web page's
+`ANT_BIAS_MASK:<mask>`; both go through `request_antenna_bias_tees()`
+(`src/sdr/sdr_init.cpp`): the GPIOs are written under `device_io_mutex` on
+the control thread, the mask is saved (`antenna_bias_tee_mask` in
+`heimdall_settings.conf`) and re-applied whenever the dongles are opened.
+- `mask`: a whole number 0-255 (`NUM_DEVICES` bits). Only the open channels
+  (`num_channels`) take the new value; the others keep their saved bit. CH7
+  has no GPIO and is always off.
+- Every reply carries the mask in effect, an error reply too (as a failed
+  retune replies the frequency in effect):
+  `{"status":"success","antenna_bias_tee_mask":5}`.
+- `--ext_noise`: CH0's bias tee powers the external noise source and is never
+  switched from here - bit 0 is cleared and the reply is a success with
+  `"message":"CH0 is reserved for the external noise source (--ext_noise) - left off"`.
+- Refused, `{"status":"error","message":...,"antenna_bias_tee_mask":0}`:
+  generic RTL-SDRs ("Antenna bias tees not available with generic RTL-SDRs
+  (independent receivers, no calibration, no GPIOs)" - nothing written, the
+  saved KrakenSDR mask kept), the Wideband variant ("... not available on the
+  Wideband variant (GPIO1-6 drive the RF path switches)"), a bad mask ("mask
+  must be a whole number 0-255 (bit N = channel N)"). Also an error: "channel
+  0 device unavailable", "some GPIO writes failed". During an element-count
+  change, like every command but `get_status`: "Element-count reconfiguration
+  in progress - retry shortly".
+- A heimdall from before 2026-11-18 answers `Unknown command` and its status
+  has none of the fields below: a client tells the two apart by
+  `antenna_bias_tees_available` and does not send the command to an older one
+  (kraken_doa: `kraken_doa_v2/docs/dev/bias-tees.md`).
+- KerberosSDR (`--kerberos*`): available, as on heimdall's page (the code
+  doesn't know whether that hardware has per-port bias tees).
+
 ---
+
+### 2.18 `set_sweep` and sweep mode (added 2026-11-20, checked right after `set_independent_tuner`)
+The interface is fixed in `kraken_doa_v2/docs/dev/sweep-mode.md` ("The
+contract"); heimdall's design: `heimdall_v2/docs/dev/operating-modes.md`,
+*Sweep mode*.
+```json
+{"command":"set_operating_mode","mode":"sweep"}
+{"command":"set_sweep","first_center_hz":88956250,"step_hz":1912500,"steps":11,
+ "tuners":[0,1,2,3,4],"dwell_ms":20,"settle_ms":5,"run":true}
+```
+- `set_operating_mode` `sweep`: the calibration parks as in the other
+  non-coherent modes (noise source off); every tuner on the common gain.
+  Refused on the Wideband variant (`--wideband`) and while the discrete
+  scanner runs; allowed with generic RTL-SDRs, also with one. Entering the
+  mode runs the plan (`run` true) from round 0. Leaving it: to coherent every
+  tuner returns to `center_freq` and the array recalibrates (KerberosSDR:
+  its manual-calibration rules); to independent the tuners stay where the
+  sweep left them; to wideband they are spread as usual.
+- `set_sweep`: accepted in every mode, used in sweep mode, saved in
+  `heimdall_settings.conf` (`sweep_*`; not `run`). Every field optional; the
+  three plan fields only together. Whitespace around the colons is allowed.
+  - `first_center_hz`, `step_hz`, `steps`: hop h's tuner centre is
+    `first_center_hz + h * step_hz`. Whole numbers; every centre inside the
+    tuner range (24-1766 MHz), `step_hz` 100000-2400000, `steps` 1-20000.
+  - `tuners`: the tuners that take part - unique whole numbers below
+    `num_channels`, at least one.
+  - `dwell_ms` 5-5000 (default 5): how much settled data a hop delivers, in
+    whole 8091 packets per tuner: `ceil(dwell_ms x 2.4e6 / (1000 x 16384))`
+    (5 ms -> 1, 10 -> 2, 20 -> 3, 50 -> 8, 100 -> 15; the status object's
+    `hop_packets`). `settle_ms` 0-1000 (default `SWEEP_SETTLE_MS` = 2 ms,
+    config.h): the wait between the end of the retune and the first sample
+    that may count. Both take effect at once and don't restart the sweep.
+  - `run`: `false` pauses (the tuners stay put; the retuning flag is 0 again
+    once a hop under way has settled), `true` resumes at the round it was on.
+  - A hop ends as soon as its `hop_packets` have gone out on 8091 with the
+    flag 0 (it waits for them at most 250 ms longer than they take). Before
+    them every dongle's packets that can hold a sample from before the
+    retune's end + the settle are dropped, per dongle. A tuner already on
+    its round's hop is not retuned (with as many tuners as hops the stream
+    runs on without a gap; the counter still counts the rounds). A dongle
+    that stops delivering keeps the flag at 1 (`stalled_tuners`).
+  - Reply `{"status":"success","sweep":{...}}` (the status object below) or
+    `{"status":"error","message":"..."}`; nothing changes on an error. A plan
+    or tuner change restarts the sweep at round 0.
+- Who measures what: K' = min(selected tuners, steps); the k-th selected
+  tuner (ascending index, k < K') covers the contiguous hops
+  `[floor(k*H/K'), floor((k+1)*H/K'))`; in round r (`R = ceil(H/K')` rounds)
+  it goes to hop `base + r` if it has one, else stays. Tuners that take no
+  part (unselected, or selected beyond K') are never retuned.
+- In sweep mode: `set_frequency` is refused (`{"status":"error",...,
+  "frequency":<center_freq>}`; the web page's frequency box too), as are
+  `set_independent_tuner`, `start_scanner` and `set_num_elements`;
+  `set_gain` sets every tuner (and marks the stream invalid until the next
+  settle, like a hop).
+- Gain by region (added 2026-11-24; `heimdall_v2/docs/dev/operating-modes.md`,
+  "Gain by region"): `{"command":"set_sweep_gains","points_hz":[f1,...,fn],
+  "gains_db":[g0,...,gn]}` - n <= 64 points (whole Hz, strictly rising) cut
+  the sweep's frequency axis into n + 1 regions, `gi` for `points[i-1] <= f <
+  points[i]`; each gain in dB as `set_gain` takes it (0 - 50; the tuner's AGC,
+  -1, is refused in a table), put on the nearest value of the tuners' gain
+  list. `points_hz: []` with `gains_db: []` clears the table (the sweep takes
+  the common gain again). All or nothing: `{"status":"success","points_hz":
+  [..],"gains_db":[..]}` with the table as applied, or `{"status":"error",
+  "message":"..."}` and nothing changes. A hop takes the gain of the region
+  its centre lies in, written with its retune, from the next hop on (no
+  restart of the plan). Accepted in every mode, used in sweep mode, not
+  saved (the client sends it after its plan). With a table the common gain
+  (`set_gain`) is left alone - the other modes use it and every tuner
+  returns to it when sweep mode is left; with the common gain at the tuner's
+  AGC the table still wins in sweep mode. The gain a packet was taken with
+  is in its 8091 header (the data protocol's sweep paragraph). The status'
+  sweep object always carries `gain_points_hz` and `gain_db` (the table as
+  applied, empty = none: their presence is how a client tells this heimdall
+  from an older one, whose unknown-command error names nothing), and
+  `gain_writes` (of the last completed sweep), `gain_write_failures`,
+  `gain_fast` (the tuner library has the fast gain write) and
+  `gain_real_db` (`[[g, real], ...]`: the measured gain of each value of
+  the tuner's gain list in dB against the list's top - the list itself is up
+  to 6.7 dB off; only for tuners it was measured for, R820T / R828D).
+  (Rounds 9 - 10's `set_sweep_auto_gain` and its status counts were removed
+  2026-11-24: an older client that sends it gets "Unknown command".)
+- Status (2 Hz broadcast, `get_status`, the web STATE): always
+  `"sweep":{"first_center_hz","step_hz","steps","tuners":[..],"dwell_ms",
+  "settle_ms","run","round","rounds","sweeps","round_ms"}` - `tuners` the
+  ones taking part (every open tuner when the saved list names none of
+  them), `sweeps` completed since the plan changed, `round_ms` the measured
+  time of the last round - plus three diagnostic fields beyond the contract:
+  `retuning` (the 8091 flag, false outside sweep mode), `failed_retunes`
+  (tuner retunes that failed twice this session; such a tuner's 8091
+  frequency is 0 until its next successful retune - see the data protocol),
+  `failed_tuners` (the tuners whose last retune failed) and
+  `l1_unquiet_flushes` (L1 flushes
+  that found no quiet point between USB packet rounds, since startup).
+  Since 2026-11-21 also `hop_packets` (valid packets per tuner and hop, from
+  `dwell_ms`), `stalled_tuners` (dongles that deliver nothing: the flag
+  stays 1 while there is one), `gates_failed` / `gates_late` (hops whose
+  per-dongle drop of pre-settle packets had to be retried / was served
+  late) and `timing` (a hop's timeline in ms, averaged over the last 64
+  hops: `retune_ms`, `tune_max_ms`, `settle_ms`, `gate_ms`,
+  `first_valid_ms`, `dwell_ms`, `round_ms`, `valid_per_hop`, ...).
+  `operating_mode` is `"sweep"` and `tuner_frequencies` lists every tuner.
+
+### 2.19 `set_station_identity` (added 2026-11-28, checked FIRST - before `get_status` and `restart`)
+```json
+{"command":"set_station_identity","callsign":"VK2ABC","color":"red"}
+```
+The station's identity, owned by kraken_doa (Station Information: the
+callsign `STATION_ID:` and the colour `STATION_COLOR:`) and sent here so
+heimdall's page shows the same tab title, favicon, badge and band
+(`docs/dev/station-identity.md` at the repository root - the contract).
+kraken_doa sends it once its control link is up, on every reconnect and on
+every change; heimdall keeps it in memory and in `heimdall_settings.conf`
+(`station_callsign`, `station_color`), so its page shows it while kraken_doa
+is not running.
+- **Dispatch**: this one command is parsed as a real JSON object and
+  checked before every other command, because the others are matched by
+  substring and a callsign that is a command word (`"restart"`,
+  `"get_status"`, `"set_frequency"`) would otherwise run that command. Only
+  an object whose top-level `"command"` is `set_station_identity` (written
+  without escapes - the check starts from the plain text) is this command;
+  one that names it but is not well-formed JSON is answered
+  `{"status":"error","message":"set_station_identity: malformed JSON"}` and
+  never reaches the other matchers. Senders should still escape the
+  callsign's first character when it is ASCII (`"restart"`; kraken_doa
+  does), so an older heimdall without this command can't mistake it either.
+  Answered during an element-count reconfiguration too (it touches no
+  device).
+- `callsign`: a JSON string - every escape of the JSON grammar (`\" \\ \/
+  \b \f \n \r \t \uXXXX`, a surrogate pair = one character; a lone
+  surrogate becomes U+FFFD), raw UTF-8 (an invalid byte becomes U+FFFD).
+  Control characters (C0, DEL, C1 U+0080-U+009F) are removed, then the text
+  is cut to 64 bytes of UTF-8 at a character boundary (never inside one). No
+  trimming. Missing or `null` = `""` (the page then shows the host name);
+  any other non-string, or an unknown escape (`\x`, a bad `\u`), is refused
+  with an error and nothing changes.
+- `color`: one of `none red orange yellow lime green teal sky blue purple
+  magenta hazard candy checker dots bars grid` (exact, lower case). Missing,
+  unknown or not a string = `none` - not an error (a newer kraken_doa may know
+  more ids).
+- Reply: `{"status":"success","station":{"callsign":"...","color":"..."}}` -
+  what was stored. Saved to the settings file only when it changed.
+- Status: always `"station":{"callsign":"...","color":"..."}` (the callsign
+  JSON-escaped: `"`, `\`, control characters, U+2028 / U+2029); the web
+  STATE message carries the same object, and is re-sent at once when it
+  changes. Never set = `{"callsign":"","color":"none"}`.
 
 ## 3. The 2 Hz status broadcast (exact schema, `broadcast_status()` lines 53–147)
 
@@ -164,6 +380,16 @@ One line per broadcast, terminated `"}\n"`:
   "num_channels": 5,                 // active_num_elements
   "operating_mode": "coherent",      // "wideband" iff OperatingMode::WIDEBAND_SCAN, else "coherent"
   "wideband_enabled": false,         // wideband_config.enabled (tuner-spread scan)
+  "generic_rtlsdr": false,           // true: generic RTL-SDRs, no coherent mode (§2.16)
+  // the antenna bias tees (§2.17, added 2026-11-18; absent from an older heimdall):
+  "antenna_bias_tees_available": true, // false: generic RTL-SDRs, the Wideband variant
+  "antenna_bias_tee_mask": 0,        // in effect, bit N = channel N; 0 when not available.
+                                     //   Bits past num_channels: the saved setting of channels not open
+  "antenna_bias_tee_reserved": 128,  // channels that can't be switched: bit 0 under --ext_noise, bit 7 (no GPIO)
+  // the per-bin EQ (added 2026-11-27; absent from an older heimdall):
+  "per_bin_eq": true,                // switched on (the default; web PER_BIN_ENABLE / _DISABLE, saved)
+  "per_bin_eq_applied": true,        // its 12-tap filters are in the stream now; false while measured
+                                     //   (phase_state 6), outside coherent mode, or when a design was refused
 
   // ONLY when downconverter (--wideband variant) is enabled:
   "downconverter": {
@@ -188,9 +414,46 @@ One line per broadcast, terminated `"}\n"`:
 
   // Always present:
   "coherence_events": 0,             // running count of detected desync events
-  "recovering": false                // true while a coherence recovery (flush + full recal) is in flight
+  "recovering": false,               // true while a coherence recovery (flush + full recal) is in flight
+  "lag_no_peak": [],                 // channels whose lag calibration finds no correlation peak (below)
+  "version": {                       // the suite's version (below)
+    "text": "r294 · 63a4917",
+    "count": 294, "hash": "63a4917", "date": "2026-11-16T00:23:16+13:00",
+    "branch": "main", "modified": false, "source": "git"
+  },
+  "station": {                       // the station identity (§2.19, added 2026-11-28)
+    "callsign": "VK2ABC",            //   "" = never set
+    "color": "red"                   //   a swatch id or "none"
+  }
 }
 ```
+
+`version` (added 2026-11-16, `src/core/version_info.hpp`, `docs/dev/version.md`
+at the repository root): the suite's version as heimdall knows it. `text` is
+what the web UIs show: `r<commits on HEAD> · <hash>`, on a shallow clone
+`<commit date> · <hash>`, with ` · modified` appended when tracked files differ
+from the commit; `""` when not known. `count` (absent on a shallow clone, which
+then has `"shallow":true`), `hash`, `date` (commit date, ISO 8601) and `branch`
+(absent on a detached HEAD) are the parts; `modified` is always present;
+`source` says where it came from: `git` (the work tree heimdall runs in, re-read
+in the background), `file` (`./VERSION`: Docker image, Windows package), `build`
+(compiled in by the Makefile) or `unknown`; `build` (only when it differs from
+`text`) is the compiled-in text - the program was built from another commit
+than the tree it runs in. kraken_doa reads this object from the broadcast and
+shows it in its sidebar's version tooltip. The web STATE message carries the
+same field.
+
+`lag_no_peak` (added 2026-11-13): the channel numbers whose lag calibration has
+servoed for `LAG_NO_PEAK_WARN_S` (60 s) without a lock while the median
+correlation peak / mean magnitude of its last 32 readings stayed below
+`LAG_NO_PEAK_RATIO` (8) - no peak in the correlator's +-16384-sample range,
+typically because the dongles' streams started further apart than that; the
+calibration then never converges on its own. A channel enters the list together
+with heimdall's one-line stderr warning and leaves it when it locks or a new
+calibration starts (Full Recalibration / `reset_lag_compensation`, an
+element-count change). Always `[]` outside coherent mode. The remedy is a Full
+Recalibration (its buffer flush re-pairs the streams), else a heimdall restart.
+The web STATE message carries the same field.
 
 **Important — what is NOT in this JSON:** the numeric `phase_state` and per-channel lag state are **not** broadcast on port 8092. They travel in the **data-port packet header (port 8091)**, big-endian uint32s (`tcp_data_server.cpp:88–166`):
 
@@ -209,7 +472,12 @@ then uint8 interleaved IQ per channel
   - `3` = `VERIFYING_CONVERGENCE`
   - `4` = `CONVERGED` ← the only "fully calibrated" state
   - `5` = `WAITING_FOR_STABILITY` (retune/gain cooldown)
-  - `6` = `MEASURING_PER_BIN` (optional per-bin equalizer measurement)
+  - `6` = `MEASURING_PER_BIN` (per-bin equalizer measurement; on by default, 8 snapshots, then the band-average phase is re-measured in state 3)
+  - That is the LOW BYTE; higher bits are flags - mask them off: `0x100`
+    KerberosSDR manual mode, `0x200` calibration stale, `0x400` wideband scan,
+    `0x800` independent, `0x1000` generic RTL-SDRs (no coherent array; set on
+    every frame with `0x800` or `0x400`, §2.16), `0x2000` sweep mode (with
+    `0x800`, §2.18).
 - `noise_source` = `bias_tee_enabled ? 1 : 0` (1 = calibration noise source is routed in; data is NOT antenna signal).
 - Lag states (`LagCompensatorState`, types.hpp:22): `0`=`MEASURING`, `1`=`SERVOING`, `2`=`CONVERGED` — visible only in the web UI/WebSocket, not on 8092/8091.
 
@@ -220,7 +488,7 @@ then uint8 interleaved IQ per channel
 1. Send `{"command":"set_frequency","frequency":F}`; read the immediate `{"status":"success","frequency":F}` line.
 2. Hardware retunes right away; the server enters the cooldown: noise source OFF, `phase_state` → **5** (`WAITING_FOR_STABILITY`), compensation vector reset to **identity**, per-bin EQ disabled. The 8092 broadcasts flip to `"cooldown_active":true` with `"cooldown_remaining_ms"` counting down from `stability_delay_override_ms` (default **3000 ms**, settable 100–10000 via `set_stability_delay`); `"channel_comp"` shows 0 dB / 0°.
 3. Any further `set_frequency`/`set_gain` during the cooldown **restarts** the timer (rapid scrolling never triggers calibration mid-drag).
-4. When the timer expires (checked in the compensation thread, `compensation.cpp:996–1023`): `cooldown_active=false`, then `handle_settings_change()` (`sdr_init.cpp:446+`) — **noise source ON**, `phase_state` → **1** (`MEASURING_INITIAL_PHASE`); lag states stay CONVERGED (phase-only recal). It then walks 1 → 3 (`VERIFYING_CONVERGENCE`) → optionally 6 → **4** (`CONVERGED`), at which point `complete_phase_calibration_locked()` (`compensation.cpp:24–47`) switches the **noise source OFF** and auto-disables server-side FFT.
+4. When the timer expires (checked in the compensation thread, `compensation.cpp:996–1023`): `cooldown_active=false`, then `handle_settings_change()` (`sdr_init.cpp:446+`) — **noise source ON**, `phase_state` → **1** (`MEASURING_INITIAL_PHASE`); lag states stay CONVERGED (phase-only recal). It then walks 1 → 3 (`VERIFYING_CONVERGENCE`) → 6 (the per-bin EQ, on by default) → 3 again (the band-average phase of the equalized stream) → **4** (`CONVERGED`), at which point `complete_phase_calibration_locked()` (`compensation.cpp:24–47`) switches the **noise source OFF** and auto-disables server-side FFT.
 5. **Data-validity rule for a DoA client**: samples on port 8091 are antenna data with valid calibration only when the packet header has `phase_state == 4` **AND** `noise_source == 0`. During states 1/2/3/6 (or whenever `noise_source == 1`) the channels carry calibration noise; during state 5 the calibration vector is identity (uncalibrated antenna data — fine for spectrum display, wrong for DoA). Do **not** treat `phase_state < 5` alone as "frozen" (per project memory: gate on the noise source; 4 is converged).
 6. During the cooldown itself data flows continuously (identity compensation) — spectrum display keeps working; only DoA output should be gated.
 7. If `"recovering":true` (coherence recovery), frequency/gain changes still retune hardware but skip the cooldown; wait for `recovering:false` + `phase_state==4`.

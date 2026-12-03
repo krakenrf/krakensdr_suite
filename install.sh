@@ -14,8 +14,9 @@
 # linked statically against it) for other software that wants it.
 #
 # Also installs gpsd (the DoA client reads it via JSON on port 2947) and
-# generates a self-signed SSL certificate for the DoA client's HTTPS web UI
-# (kraken_doa_v2/server.crt + server.key) if one is not already present.
+# makes the DoA client's HTTPS certificate (scripts/make-cert.sh: this
+# receiver's CA, kraken_doa_v2/krakensdr-ca.crt, and the server certificate it
+# signs, server.crt + server.key), or keeps the one already there.
 #
 # Usage:
 #   ./install.sh                # install deps + librtlsdr fork + build both apps
@@ -26,6 +27,15 @@
 #                               # make still builds the static library if missing)
 #   WHISPER=1 ./install.sh      # also set up Voice to Text (local speech-to-text:
 #                               # whisper.cpp + a 142 MB model, ~10 min more)
+#   WHISPER=1 WHISPER_GPU=off ./install.sh   # ... on the CPU even on Apple
+#                               # Silicon (auto = its GPU there; on / off force it)
+#
+# macOS: the same script, with Homebrew in place of apt (no sudo). The steps
+# that are Linux-only are skipped there: no udev rules or DVB driver to keep
+# off the dongles, no rtprio / memlock limits (heimdall gets SCHED_RR without
+# one and locks its memory on Linux only), and the librtlsdr fork is built but
+# not installed into Homebrew's /usr/local (heimdall links it statically; its
+# rtl_* tools stay in librtlsdr/build/src).
 #
 # -E (errtrace): without it bash does not run the ERR trap inside functions or
 # subshells - and nearly every step lives in one (install_librtlsdr,
@@ -42,12 +52,18 @@ HEIMDALL_DIR="$SCRIPT_DIR/heimdall_v2"
 KRAKEN_DIR="$SCRIPT_DIR/kraken_doa_v2"
 LIBRTLSDR_DIR="$SCRIPT_DIR/librtlsdr"
 LIBRTLSDR_REPO="https://github.com/krakenrf/librtlsdr"
+MACOS=0
+[[ "$(uname -s)" == Darwin ]] && MACOS=1
 
 # Build parallelism. Each g++ job on the Eigen-heavy files needs ~1 GB+ at -O3,
 # so scale the default to the machine's RAM: a 2 GB Pi 4 OOM-kills cc1plus even
 # at -j3, while an 8 GB Pi 5 handles -j3 fine (-j4 crashes: all cores busy).
 if [[ -z "${JOBS:-}" ]]; then
-    MEM_MB="$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 0)"
+    if [[ "$MACOS" == "1" ]]; then
+        MEM_MB=$(( $(sysctl -n hw.memsize 2>/dev/null || echo 0) / 1048576 ))
+    else
+        MEM_MB="$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 0)"
+    fi
     if   (( MEM_MB >= 7000 )); then JOBS=3
     elif (( MEM_MB >= 3500 )); then JOBS=2
     else                            JOBS=1
@@ -75,9 +91,15 @@ die()  { echo "${RED}${BOLD}Error:${RST} $*" >&2; exit 1; }
 # the rest:
 #   libusb-1.0-0-dev/libusb-dev - required to build librtlsdr
 #   libopus-dev  - kraken links -lopus (missing from its `make deps`, added here)
+#   libjpeg-dev  - the decoder plugins link -ljpeg (libjpeg-turbo) to compress
+#                  video frames (plugin-only, IJG/BSD-3-Clause/zlib; the main app
+#                  never links it - without it the plugins fall back to raw pixels)
 #   zlib1g-dev   - both link -lz
 #   libsqlite3-dev - kraken links -lsqlite3
 #   tmux         - used by run.sh for the split-screen dashboards
+#   python3-numpy python3-scipy - Debug Playback's test-transmission
+#                  generators (kraken_doa runs the python3 first on its PATH:
+#                  a conda / venv one needs its own - the page says which)
 #   (no libfftw3-dev: both apps use the vendored pffft - external/pffft; no
 #    libliquid-dev: kraken_doa's make fetches liquid-dsp at a pinned commit and
 #    builds it as a static library without FFTW / libfec - liquid.mk)
@@ -87,16 +109,37 @@ PACKAGES=(
     libeigen3-dev                            # eigenvalue decomposition (both)
     libssl-dev libcrypto++-dev               # SSL for uWebSockets (both)
     libopus-dev                              # Opus audio codec (kraken)
+    libjpeg-dev                              # JPEG compression of decoder video frames (plugins only; libjpeg-turbo, IJG/BSD-3-Clause/zlib)
     zlib1g-dev                               # zlib -lz (both)
     libsqlite3-dev                           # settings store (kraken)
     tmux                                     # split-screen dashboards (run.sh)
     gpsd gpsd-tools                          # GPS daemon (kraken talks JSON to port 2947; tools = cgps/gpsmon for debugging)
-    openssl                                  # self-signed cert generation for the kraken web UI
+    openssl                                  # the web UI's HTTPS certificate (scripts/make-cert.sh)
     bubblewrap socat                         # AI assistant: sandboxes (its shell commands, plugins it changed)
+    python3 python3-numpy python3-scipy      # Debug Playback: generating the test transmissions
 )
 
+# macOS (Homebrew): the same, by Homebrew's names. Not included: gpsd (not
+# needed unless a GPS is attached - `brew install gpsd`) and the AI
+# assistant's sandboxes (macOS has its own: sandbox-exec). openssl@3 also
+# gives scripts/make-cert.sh an OpenSSL CLI (macOS's own openssl is LibreSSL)
+BREW_PACKAGES=(cmake pkg-config libusb eigen openssl@3 opus jpeg-turbo tmux)
+
 if [[ "${SKIP_DEPS:-0}" == "1" ]]; then
-    say "Skipping apt dependency install (SKIP_DEPS=1)"
+    say "Skipping dependency install (SKIP_DEPS=1)"
+elif [[ "$MACOS" == "1" ]]; then
+    xcode-select -p >/dev/null 2>&1 ||
+        die "The Xcode command line tools (the compiler) are missing - run: xcode-select --install, then this again"
+    command -v brew >/dev/null 2>&1 ||
+        die "Homebrew is needed for the dependencies - install it from https://brew.sh, then run this again"
+    say "Installing dependencies (Homebrew)"
+    # only what's missing: `brew install` of an installed formula may upgrade it
+    missing=()
+    for p in "${BREW_PACKAGES[@]}"; do brew list --formula "$p" >/dev/null 2>&1 || missing+=("$p"); done
+    if (( ${#missing[@]} )); then
+        brew install "${missing[@]}"
+    fi
+    ok "Dependencies installed"
 elif command -v apt-get >/dev/null 2>&1; then
     say "Installing system dependencies (apt)"
     sudo apt-get update
@@ -136,6 +179,18 @@ install_librtlsdr() {
         git clone "$LIBRTLSDR_REPO" "$LIBRTLSDR_DIR"
     fi
 
+    # macOS: built only - heimdall links build/src/librtlsdr.a statically, and
+    # installing into /usr/local (Homebrew's prefix there) would collide with
+    # Homebrew's own librtlsdr; no udev, no ldconfig, no DVB driver on a Mac
+    if [[ "$MACOS" == "1" ]]; then
+        rm -rf "$LIBRTLSDR_DIR/build"
+        cmake -S "$LIBRTLSDR_DIR" -B "$LIBRTLSDR_DIR/build" -DCMAKE_BUILD_TYPE=Release \
+            -DLINK_RTLTOOLS_AGAINST_STATIC_LIB=ON
+        make -C "$LIBRTLSDR_DIR/build" -j"$JOBS"
+        ok "librtlsdr fork built (rtl_test & co. in ${LIBRTLSDR_DIR#$SCRIPT_DIR/}/build/src)"
+        return
+    fi
+
     # Build and install to /usr/local, with udev rules for non-root USB access.
     # build/src/librtlsdr.a is what heimdall links (see heimdall_v2/Makefile).
     rm -rf "$LIBRTLSDR_DIR/build"
@@ -163,15 +218,35 @@ install_librtlsdr() {
 # Only these two thread classes are meant to be realtime - do NOT run the whole
 # process under chrt: the conversion worker is deliberately normal priority
 # (its malloc/mutex use would priority-invert against the web/correlation threads).
-install_rtprio_limit() {
+# Memory locking, for the same threads: heimdall locks its memory in RAM
+# (mlockall, best-effort) so the pages they use can't be swapped out under
+# them - only with an unlimited memlock limit; without one it logs once and
+# runs as before. (The limit covers every process of this user: on a dedicated
+# receiver that's fine.)
+# Each line is added on its own, so an install from before the memlock line
+# still gets it.
+add_user_limit() {   # <limits.conf> <user> <item> <value> [regex of values that are enough]
+    local conf="$1" user="$2" item="$3" value="$4" enough="${5:-.*}" user_re existing
+    user_re=$(printf '%s' "$user" | sed 's/[][\.*^$()+?{}|]/\\&/g')   # the name is not a regex
+    # (|| true: no match is the normal case, and set -e + pipefail would abort)
+    existing=$(grep -Es "^[[:space:]]*${user_re}[[:space:]].*[[:space:]]${item}([[:space:]]|$)" "$conf" 2>/dev/null \
+        | tail -n 1 || true)
+    if [[ -z "$existing" ]]; then
+        echo "${user} - ${item} ${value}" | sudo tee -a "$conf" >/dev/null
+        ok "Granted ${item} ${value} to '${user}' in limits.conf (takes effect on next login)"
+    elif [[ "$existing" =~ ^[[:space:]]*[^[:space:]]+[[:space:]]+(-|hard)[[:space:]]+${item}[[:space:]]+(${enough})[[:space:]]*(#.*)?$ ]]; then
+        ok "${item} limit for '${user}' already present in limits.conf: ${existing}"
+    else
+        # an existing line is the user's own choice: left as it is
+        warn "limits.conf already has '${existing}' - not changed, but heimdall needs"
+        echo "     '${user} - ${item} ${value}' (edit that line to enable it)"
+    fi
+}
+install_realtime_limits() {
     local user="${SUDO_USER:-$USER}"
     local conf=/etc/security/limits.conf
-    if ! grep -Eqs "^[[:space:]]*${user}[[:space:]].*rtprio" "$conf" 2>/dev/null; then
-        echo "${user} - rtprio 30" | sudo tee -a "$conf" >/dev/null
-        ok "Granted rtprio 30 to '${user}' in limits.conf (takes effect on next login)"
-    else
-        ok "rtprio limit for '${user}' already present in limits.conf"
-    fi
+    add_user_limit "$conf" "$user" rtprio 30
+    add_user_limit "$conf" "$user" memlock unlimited 'unlimited|infinity|-1'
 }
 
 # KrakenSDR Wideband variant: heimdall --wideband programs the downconverter LO
@@ -192,8 +267,12 @@ if [[ "${SKIP_RTLSDR:-0}" == "1" ]]; then
 else
     install_librtlsdr
 fi
-install_morfeus_udev_rule
-install_rtprio_limit
+# (Linux only: macOS has no udev, heimdall gets SCHED_RR there without a limit
+# and doesn't lock its memory)
+if [[ "$MACOS" != "1" ]]; then
+    install_morfeus_udev_rule
+    install_realtime_limits
+fi
 
 # --- 3. build both applications ---------------------------------------------
 # (build AFTER librtlsdr so heimdall links the freshly built fork's static library)
@@ -226,25 +305,44 @@ if [[ "${WHISPER:-0}" == "1" ]]; then
     ok "Voice to Text ready -> kraken_doa_v2/transcribe/"
 fi
 
-# --- 4. SSL certificate for the DoA client web UI ----------------------------
+# --- 4. HTTPS certificate for the DoA client web UI --------------------------
 # kraken_doa serves HTTPS/WSS on port 8080 and loads server.crt/server.key from
 # its working directory (SSL_CERT_FILE/SSL_KEY_FILE in include/config.hpp).
+# scripts/make-cert.sh (kraken_doa_v2/docs/dev/https-certificate.md) keeps
+# this receiver's CA (krakensdr-ca.crt: what devices install, once) and
+# re-issues the server certificate it signs when the names / addresses
+# changed or it gets old. Same messages as run.sh's cert_check.
 install_kraken_certs() {
-    local crt="$KRAKEN_DIR/server.crt" key="$KRAKEN_DIR/server.key"
-    if [[ -s "$crt" && -s "$key" ]]; then
-        # The files existing is not enough: the cert must actually belong to
-        # the key, or the web server's SSL context (and its listen) fails.
-        if [[ "$(openssl x509 -noout -pubkey -in "$crt" 2>/dev/null)" == \
-              "$(openssl pkey -in "$key" -pubout 2>/dev/null)" ]]; then
-            ok "SSL certificate already present: kraken_doa_v2/server.crt"
-            return
-        fi
-        warn "server.crt does not match server.key - regenerating the pair"
+    local mc="$SCRIPT_DIR/scripts/make-cert.sh" out state reason
+    if ! out="$("$mc" "$KRAKEN_DIR" 2>&1)"; then
+        warn "could not make the web UI certificate (${out##*$'\n'}) - kraken_doa tries itself when it starts"
+        return 0
     fi
-    say "Generating self-signed SSL certificate for the DoA client web UI"
-    openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
-        -keyout "$key" -out "$crt" -subj "/CN=krakensdr" 2>/dev/null
-    ok "Created kraken_doa_v2/server.crt + server.key (self-signed, 10 years)"
+    state="${out##*$'\n'}"
+    reason="$(printf '%s\n' "$out" | sed -n 's/^reason: //p' | tail -n 1)"
+    # as run.sh's cert_check: names outside this receiver's CA, left out of
+    # the certificate (fine rule 18); a key or certificate kept aside (12, 15)
+    local nc moved
+    nc="$(printf '%s\n' "$out" | sed -n 's/^not-covered: *//p' | tail -n 1)"
+    [[ -z "$nc" ]] || warn "Web UI certificate: ${nc} not in it (outside this receiver's CA) - a new certificate authority takes them in (KrakenSDR DOA page: Telemetry sheet -> HTTPS certificate -> New certificate authority, or scripts/make-cert.sh kraken_doa_v2 --new-ca), then every device installs it."
+    moved="$(printf '%s\n' "$out" | sed -n -e 's/^moved: //p' -e 's/^saved: //p' | tr '\n' ' ')"
+    [[ -z "$moved" ]] || warn "Web UI certificate: kept aside in kraken_doa_v2: ${moved% }"
+    case "$state" in
+    issued)
+        ok "Web UI certificate re-issued (${reason}) - devices that installed this receiver's certificate need nothing new." ;;
+    ca-created)
+        if [[ "$reason" == "first certificate" ]]; then
+            warn "Web UI: install this receiver's certificate once on every device that opens the page (KrakenSDR DOA page: Telemetry sheet -> HTTPS certificate)."
+        else
+            warn "Web UI: NEW certificate for this receiver (${reason}) - every device must install the new certificate and remove the old one (KrakenSDR DOA page: Telemetry sheet -> HTTPS certificate)."
+        fi ;;
+    not-managed)
+        ok "Web UI certificate: kraken_doa_v2/server.crt is your own - left as it is." ;;
+    esac
+    # fine rule 26: the CA's SHA-256 where only the owner sees it
+    local fp
+    fp="$(printf '%s\n' "$out" | sed -n 's/^ca-sha256: //p' | tail -n 1)"
+    [[ -z "$fp" ]] || ok "Web UI certificate authority SHA-256: ${fp} - compare it with what each device shows before trusting it."
 }
 install_kraken_certs
 
@@ -269,12 +367,17 @@ echo
 say "${GRN}Install complete.${RST}"
 echo "   Start everything with:  ${BOLD}${SCRIPT_DIR}/run.sh${RST}"
 echo
-warn "RTL-SDR USB permissions: the udev rules were installed, but if Heimdall still"
-echo "     reports no devices, add yourself to plugdev and re-plug / re-login:"
-echo "       sudo usermod -aG plugdev \"\$USER\""
-warn "Realtime scheduling (rtprio) was granted in limits.conf but only applies to"
-echo "     NEW logins - log out and back in (or reboot) before the first run."
-echo "     Verify with:  rtl_test -t   (rtl_test ships with the fork's rtl-tools)"
+if [[ "$MACOS" == "1" ]]; then
+    echo "   Check the dongles with:  ${LIBRTLSDR_DIR#$SCRIPT_DIR/}/build/src/rtl_test -t"
+else
+    warn "RTL-SDR USB permissions: the udev rules were installed, but if Heimdall still"
+    echo "     reports no devices, add yourself to plugdev and re-plug / re-login:"
+    echo "       sudo usermod -aG plugdev \"\$USER\""
+    warn "The realtime scheduling (rtprio) and memory locking (memlock) limits in"
+    echo "     limits.conf only apply to NEW logins - log out and back in (or reboot)"
+    echo "     before the first run."
+    echo "     Verify with:  rtl_test -t   (rtl_test ships with the fork's rtl-tools)"
+fi
 if [[ ! -x "$KRAKEN_DIR/transcribe/build/kraken_whisper" ]]; then
     echo "   Optional - Voice to Text (speech on the VFOs written down, locally):"
     echo "       cd kraken_doa_v2 && make whisper"

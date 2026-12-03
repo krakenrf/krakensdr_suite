@@ -209,7 +209,7 @@ private:
     double rf_of(double f) const {   // RF of an offset in the input band (NAN = unknown)
         const double rf = host.rf_hz();
         if (!std::isfinite(rf)) return NAN;
-        return host.rf_inverted() ? rf - f : rf + f;
+        return rf + f;
     }
     std::string mhz(double f, int dec = 3) const {
         const double r = rf_of(f);
@@ -1138,6 +1138,7 @@ private:
 KRAKEN_PLUGIN(RadarDecoder,
               {.id = "radar",
                .name = "Pulse radar (L-band ATC / surveillance)",
+               .category = "Aviation",
                .description = "Pulsed radars in the 2.4 MHz the tuner receives - airport and en-route surveillance radars "
                               "(1215-1400 MHz), wind profilers and other pulse radars: each radar's pulses (width, "
                               "frequency, linear FM chirp), PRF and PRI pattern (stagger, blocks, jitter, switching PRI "

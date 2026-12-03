@@ -1,6 +1,7 @@
 #include "rdf_mapper.hpp"
 
 #include "array_cal.hpp"
+#include "bearing_history.hpp"
 #include "channel_manager.hpp"
 #include "decimator_manager.hpp"
 #include "doa_logger.hpp"
@@ -13,6 +14,7 @@
 #include "utils/fs_compat.hpp"
 #include "utils/json_escape.hpp"
 #include "utils/parse_num.hpp"
+#include "vfo_level.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -83,7 +85,17 @@ struct Fix {
     int64_t t;          // when it was valid (local clock)
     double lat, lon, hdg, spd;
     bool hvalid, compass, fixed;   // fixed = static location
+    // every heading source then (the bearing history keeps them all: the
+    // bearing frames), whichever one hdg is: the GPS course, the compass
+    bool gps = false, cmp = false;
+    double gps_hdg = 0, cmp_hdg = 0;
+    double gps_yaw = 0;            // (fix_at: the GPS course's turn rate)
 };
+
+// 📏 the received level (the page's range from signal strength, kraken_doa.html
+// "📏 RANGE"): a VFO's from vfo_level.cpp (every VFO, every mode); a talker
+// takes the VFO's moments that lie inside its own transmission
+using Lvl = vlvl::Level;
 
 // --- shared state (mu) --------------------------------------------------------
 struct Shared {
@@ -123,6 +135,7 @@ struct Shared {
         bool sp = false, sp_ref = false;
         double sp_us = 0, sp_db = 0, sp_snr = 0;
         double dur_s = 0, air_s = 0;       // transmissions: the latest one's length, all together
+        Lvl lvl;                           // 📏 the received level
     };
     std::map<Key, V> v;
     bool full = true;
@@ -184,7 +197,20 @@ struct SVfo {
     rdf::Gate gate{rdf::GateCfg{}};
     int64_t last_stamp = 0;
     double freq = 0;
+    Lvl lvl;                 // a talker's (a VFO's comes from vfo_level)
+    uint64_t lvl_seq = 0;    // a VFO's: the vfo_level moment last taken for its talkers
+    std::deque<vlvl::Moment> lvl_wait;   // a VFO's: its moments until the decoder says whose they are
 };
+
+// 📏 a VFO moment goes to the talker whose transmission holds its stream
+// position +- LVL_GUARD_S (the spans' edge precision, as TalkerDoa's frames,
+// + the FFT frame vs the decimated stream: a few 6.8 ms packets apart, the
+// decimator's delay), once an open span has been reported LVL_SETTLE_S past
+// it (P25 / DMR / NXDN name their radio every 320-360 ms superframe); not
+// decided in FRAME_WAIT_S: dropped
+constexpr double LVL_GUARD_S = 0.15;
+constexpr double LVL_SETTLE_S = 0.5;
+constexpr int64_t LVL_WAIT_MS = static_cast<int64_t>(tdoa::FRAME_WAIT_S * 1000);
 
 // position / heading at time t from the track (false: no usable fix then)
 bool fix_at(const std::deque<Fix>& tr, int64_t t, Fix* out, double* yaw_dps) {
@@ -207,6 +233,10 @@ bool fix_at(const std::deque<Fix>& tr, int64_t t, Fix* out, double* yaw_dps) {
     out->spd = a.spd + f * (b.spd - a.spd);
     out->hdg = wrap360(a.hdg + f * std::remainder(b.hdg - a.hdg, 360.0));
     out->hvalid = a.hvalid && b.hvalid;
+    out->gps = a.gps && b.gps;
+    out->cmp = a.cmp && b.cmp;
+    out->gps_hdg = wrap360(a.gps_hdg + f * std::remainder(b.gps_hdg - a.gps_hdg, 360.0));
+    out->cmp_hdg = wrap360(a.cmp_hdg + f * std::remainder(b.cmp_hdg - a.cmp_hdg, 360.0));
     // turn rate over the second around t
     const Fix* p0 = &tr.front();
     const Fix* p1 = &tr.back();
@@ -215,6 +245,7 @@ bool fix_at(const std::deque<Fix>& tr, int64_t t, Fix* out, double* yaw_dps) {
         if (x.t >= t + 500) { p1 = &x; break; }
     }
     *yaw_dps = p1->t > p0->t ? std::fabs(std::remainder(p1->hdg - p0->hdg, 360.0)) / ((p1->t - p0->t) / 1000.0) : 0;
+    out->gps_yaw = p1->t > p0->t ? std::fabs(std::remainder(p1->gps_hdg - p0->gps_hdg, 360.0)) / ((p1->t - p0->t) / 1000.0) : 0;
     return true;
 }
 
@@ -255,7 +286,7 @@ void sampler() {
     struct TLobe { int64_t t = -1; std::string lobe; double peak = NAN; bool held = false; std::map<int64_t, double> hist; };
     std::map<Key, TLobe> tlobes;
     int64_t last_fix_stamp = -1;
-    double last_lat = 0, last_lon = 0, last_hdg = -1;
+    double last_lat = 0, last_lon = 0, last_hdg = -1, last_gps_h = -1, last_cmp_h = -1;
     while (!g_stop.load()) {
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
         const int64_t t = now_ms();
@@ -264,8 +295,20 @@ void sampler() {
         const bool fixed = sl.source == LocationSource::STATIC;
         const bool has = !(sl.lat == 0.0 && sl.lon == 0.0) && is_finite_value(sl.lat) && is_finite_value(sl.lon);
         if (has) {
+            // every heading source (a GPS with a compass: both, whichever one the station uses)
+            bool gps_v = false, cmp_v = false;
+            double gps_h = 0, cmp_h = 0;
+            if (sl.source == LocationSource::GPS) {
+                const GpsFix gf = gps_client.get();
+                gps_v = gf.track_valid;
+                gps_h = gf.track;
+                cmp_v = gf.has_compass;
+                cmp_h = gf.compass_heading;
+            }
             const bool fresh = fixed || sl.timestamp_ms != last_fix_stamp || sl.lat != last_lat || sl.lon != last_lon ||
-                               sl.heading != last_hdg;
+                               sl.heading != last_hdg || gps_h != last_gps_h || cmp_h != last_cmp_h;
+            last_gps_h = gps_h;
+            last_cmp_h = cmp_h;
             if (fresh) {
                 last_fix_stamp = sl.timestamp_ms;
                 last_lat = sl.lat;
@@ -273,6 +316,10 @@ void sampler() {
                 last_hdg = sl.heading;
                 Fix f{fixed ? t : t - static_cast<int64_t>(FIX_LATENCY_S * 1000), sl.lat, sl.lon, sl.heading, sl.speed,
                       sl.heading_valid, sl.from_compass, fixed};
+                f.gps = gps_v;
+                f.gps_hdg = gps_h;
+                f.cmp = cmp_v;
+                f.cmp_hdg = cmp_h;
                 if (fixed) track.clear();
                 track.push_back(f);
             }
@@ -322,6 +369,7 @@ void sampler() {
             tdoa::TalkerInfo ti;
             std::vector<Shared::V::H> hist;
             tdoa::PacketStats pk;          // a VFO's: what became of its decoder's packets
+            Lvl lvl;
         };
         std::vector<Disp> disp;
         std::map<Key, rdf::Estimate> ests;
@@ -341,6 +389,38 @@ void sampler() {
             const int n = static_cast<int>(spec.size());
             Fix f;
             double yaw = 0;
+            if (k.tid.empty()) {
+                // every VFO frame into the bearing history, with or without a fix (bearing_history.hpp)
+                Fix bfix{};
+                double byaw = 0;
+                const bool pos = fix_ok && fix_at(track, stamp - static_cast<int64_t>(FRAME_LAG_S * 1000), &bfix, &byaw);
+                bhist::Frame bf;
+                bf.vfo = k.vfo;
+                bf.freq_hz = s.freq;
+                bf.t_ms = stamp - static_cast<int64_t>(FRAME_LAG_S * 1000);
+                bf.spec = spec.data();
+                bf.n = n;
+                bf.res_deg = res;
+                bf.conf = conf;
+                bf.pos = pos;
+                bf.lat = bfix.lat;
+                bf.lon = bfix.lon;
+                bf.heading = pos && bfix.hvalid;
+                bf.hdg = bfix.hdg;
+                bf.spd = bfix.spd;
+                bf.yaw_dps = byaw;
+                bf.compass = bfix.compass;
+                bf.fixed = bfix.fixed;
+                // every source of that moment (the bearing frames)
+                bf.gps = pos && bfix.gps;
+                bf.gps_hdg = bfix.gps_hdg;
+                bf.gps_ok = bf.gps && bfix.spd >= MIN_SPEED_MPS && bfix.gps_yaw <= YAW_LIMIT_GPS_DPS;
+                bf.cmp = pos && bfix.cmp;
+                bf.cmp_hdg = bfix.cmp_hdg;
+                bf.fix = pos && bfix.fixed && bfix.hvalid;
+                bf.fix_hdg = bfix.hdg;
+                bhist::frame(bf);
+            }
             if (!fix_for(stamp, &f, &yaw)) {
                 if (state == "ok") frame_state = fix_ok ? "no_heading" : "no_fix";
                 return;
@@ -379,6 +459,8 @@ void sampler() {
                 const bool first = s.freq == 0;
                 s.freq = freq;
                 s.gate.reset();
+                s.lvl = Lvl{};
+                s.lvl_wait.clear();
                 push({first ? Job::HELLO : Job::RESET, k, freq, {}});
             }
             return s;
@@ -398,7 +480,8 @@ void sampler() {
                 d.k = vk;
                 d.mhz = freq / 1e6;
                 const int64_t stamp = mp.getResultStampMs();
-                if (!mp.isResultStale() && stamp != 0 && stamp != s.last_stamp) {
+                // (not a noise-source frame: the Debug switch's, for the page only)
+                if (!mp.isResultStale() && !mp.isResultNoise() && stamp != 0 && stamp != s.last_stamp) {
                     s.last_stamp = stamp;
                     auto spec_d = mp.getPseudospectrum();
                     const int n = mp.getNumAngles();
@@ -412,6 +495,17 @@ void sampler() {
                 d.frames = s.gate.frames();
                 d.gate = s.gate.gate_m();
                 d.moved = s.gate.moved_m();
+                // 📏 its level (vfo_level.cpp); a moment counted since the last tick
+                // waits for its talker (below)
+                vlvl::Level vl;
+                if (vlvl::level(id, &vl)) d.lvl = vl;
+                vlvl::Moment mo;
+                const int64_t lvl_t = vlvl::now_ms();
+                if (vlvl::moment(id, &mo) && mo.seq != s.lvl_seq) {
+                    s.lvl_seq = mo.seq;
+                    s.lvl_wait.push_back(mo);
+                }
+                while (!s.lvl_wait.empty() && lvl_t - s.lvl_wait.front().t > LVL_WAIT_MS) s.lvl_wait.pop_front();
                 disp.push_back(std::move(d));
                 const size_t vfo_disp = disp.size() - 1;
 
@@ -447,6 +541,7 @@ void sampler() {
                     td_.frames = ts.gate.frames();
                     td_.gate = ts.gate.gate_m();
                     td_.moved = ts.gate.moved_m();
+                    td_.lvl = ts.lvl;
                     // the latest transmission's lobe, north frame (heading at its last
                     // frame); a packet talker's (aircraft) = its bearing of the last
                     // packets, recomputed about once a second
@@ -497,6 +592,8 @@ void sampler() {
                 if (!td || !td->active()) continue;
                 std::vector<tdoa::TalkerFrame> tframes;
                 td->update(mp, &tframes);
+                // (with the Digital squelch the VFO's DoA is published by update(): its DoA row, bearing_history.hpp)
+                bhist::music_frame(*dec);
                 disp[vfo_disp].pk = td->packet_stats();
                 // aircraft packets with their positions -> the array calibration
                 std::vector<tdoa::CalPacket> cps;
@@ -508,7 +605,28 @@ void sampler() {
                         array_cal::add(c.R, c.id, c.lat, c.lon, c.alt_m, sl.lat, sl.lon, st_alt, sl.heading, fixed, off, f_hz);
                 }
                 talker_frames(tframes);
-                for (auto& ti : td->snapshot()) add_talker(std::move(ti));
+                auto snap = td->snapshot();
+                // 📏 the VFO's moments: a talker's when they lie inside its own
+                // transmission, no one else's touching them (spans only: packet /
+                // spatial talkers share the band - no level). By stream position,
+                // not by who is `active` now - that lags the air by the decoder's
+                // latency and stays up to ACTIVE_MS, so a radio keying up right
+                // after another one ended was averaged into the other's level
+                for (auto it = s.lvl_wait.begin(); it != s.lvl_wait.end();) {
+                    const vlvl::Moment& m = *it;
+                    const uint64_t g = static_cast<uint64_t>(LVL_GUARD_S * m.rate);
+                    std::string tid;
+                    const int who = m.pos > g ? td->talker_at(m.pos - g, m.pos + g, static_cast<uint64_t>(LVL_SETTLE_S * m.rate),
+                                                              lvl_t - m.t, &tid)
+                                              : -1;
+                    if (who == 0) {   // not known yet
+                        ++it;
+                        continue;
+                    }
+                    if (who == 1) follow(Key{id, tid}, freq).lvl.add(m.t, m.sig, m.noise, m.total, m.gain);
+                    it = s.lvl_wait.erase(it);
+                }
+                for (auto& ti : snap) add_talker(std::move(ti));
             }
         }
         if (cal_on) array_cal::set_state(cal_state);
@@ -543,6 +661,7 @@ void sampler() {
             v.frames = d.frames;
             v.gate_m = d.gate;
             v.moved_m = d.moved;
+            v.lvl = d.lvl;
             if (d.k.tid.empty()) v.pk = std::move(d.pk);
             if (d.talker) {
                 v.sp = d.ti.spatial;
@@ -954,6 +1073,9 @@ std::string status_message(bool peek) {
           << ",\"peak\":" << (v.lobe.empty() ? "null" : num(v.peak, 1)) << ",\"conf\":" << num(v.conf, 2)
           << ",\"held\":" << (v.held ? "true" : "false") << ",\"frames\":" << v.frames << ",\"gate_m\":"
           << num(v.gate_m, 0) << ",\"moved_m\":" << num(v.moved_m, 0) << ",\"records\":" << v.records;
+        // 📏 the received level (vfo_level.hpp): dBFS of the signal, the band's
+        // noise, the whole band (clipping), the tuner gain then, its age, moments
+        vlvl::write_json(o, v.lvl);
     };
     o << ",\"vfos\":[";
     bool first = true;

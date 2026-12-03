@@ -17,6 +17,9 @@ const char* mode_name(DemodulatorMode m) {
         case DemodulatorMode::NBFM: return "NBFM";
         case DemodulatorMode::AM: return "AM";
         case DemodulatorMode::DIGITAL: return "DIGI";
+        case DemodulatorMode::USB: return "USB";
+        case DemodulatorMode::LSB: return "LSB";
+        case DemodulatorMode::CW: return "CW";
     }
     return "?";
 }

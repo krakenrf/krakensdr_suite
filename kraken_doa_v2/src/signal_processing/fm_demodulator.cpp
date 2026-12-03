@@ -7,6 +7,16 @@
 #include <chrono>
 #include <atomic>
 
+std::atomic<float> FMDemodulatorRobust::s_cw_pitch_{700.0f};
+std::atomic<float> FMDemodulatorRobust::s_cw_width_{500.0f};
+std::atomic<int> FMDemodulatorRobust::s_cw_gen_{0};
+
+void FMDemodulatorRobust::set_cw(float pitch_hz, float width_hz) {
+    s_cw_pitch_ = pitch_hz;
+    s_cw_width_ = width_hz;
+    s_cw_gen_++;
+}
+
 FMDemodulatorRobust::FMDemodulatorRobust() : audio_ring_buffer(AUDIO_RING_BUFFER_SIZE) {
     // Initialize with default values
     input_sample_rate = 240000.0f;
@@ -46,10 +56,13 @@ void FMDemodulatorRobust::setDemodulatorMode(DemodulatorMode mode) {
             case DemodulatorMode::WBFM: mode_name = "WBFM"; break;
             case DemodulatorMode::NBFM: mode_name = "NBFM"; break;
             case DemodulatorMode::AM:   mode_name = "AM"; break;
+            case DemodulatorMode::USB:  mode_name = "USB"; break;
+            case DemodulatorMode::LSB:  mode_name = "LSB"; break;
+            case DemodulatorMode::CW:   mode_name = "CW"; break;
             default: mode_name = "Unknown"; break;
         }
 
-        if (mode == DemodulatorMode::AM) {
+        if (mode == DemodulatorMode::AM || is_ssb_mode(mode)) {
             std::cout << "Demodulator mode changed to " << mode_name
                       << " (envelope detection)" << std::endl;
         } else {
@@ -121,6 +134,8 @@ void FMDemodulatorRobust::setupAudioProcessing(float input_rate) {
 }
 
 void FMDemodulatorRobust::updateFiltersIfNeeded() {
+    // CW's pitch / width changed (a setting for every CW VFO)
+    if (current_mode.load() == DemodulatorMode::CW && cw_gen_seen_ != s_cw_gen_.load()) need_filter_recreation = true;
     if (need_filter_recreation.exchange(false)) {
         std::lock_guard<std::mutex> lock(process_mutex);
         recreateFilters();
@@ -177,7 +192,22 @@ void FMDemodulatorRobust::recreateFilters() {
         case DemodulatorMode::WBFM: mode_name = "WBFM"; break;
         case DemodulatorMode::NBFM: mode_name = "NBFM"; break;
         case DemodulatorMode::AM:   mode_name = "AM"; break;
+        case DemodulatorMode::USB:  mode_name = "USB"; break;
+        case DemodulatorMode::LSB:  mode_name = "LSB"; break;
+        case DemodulatorMode::CW:   mode_name = "CW"; break;
         default: mode_name = "Unknown"; break;
+    }
+
+    // SSB / CW: the demodulator works at its own rate (<= 12 kHz)
+    if (is_ssb_mode(mode)) {
+        const SsbDemod::Kind k = mode == DemodulatorMode::USB ? SsbDemod::USB
+                               : mode == DemodulatorMode::LSB ? SsbDemod::LSB : SsbDemod::CW;
+        cw_gen_seen_ = s_cw_gen_.load();
+        ssb_.setup(current_input_rate, k, s_cw_pitch_.load(), s_cw_width_.load());
+        std::cout << "Created " << mode_name << " demodulator: input_rate=" << (current_input_rate / 1000.0f)
+                  << "kHz, working at " << (ssb_.out_rate() / 1000.0f) << "kHz";
+        if (mode == DemodulatorMode::CW) std::cout << ", pitch " << s_cw_pitch_.load() << " Hz, filter " << s_cw_width_.load() << " Hz";
+        std::cout << std::endl;
     }
 
     // Demodulation itself is done inline in process_decimated_samples
@@ -193,8 +223,9 @@ void FMDemodulatorRobust::recreateFilters() {
                   << "kHz, input_rate=" << (current_input_rate/1000.0f) << "kHz" << std::endl;
     }
     
-    // ALWAYS use audio resampler to guarantee exactly 48kHz output
-    float ratio = resampling_ratio.load();
+    // ALWAYS use audio resampler to guarantee exactly 48kHz output (SSB / CW:
+    // from the demodulator's own working rate)
+    float ratio = is_ssb_mode(mode) && ssb_.out_rate() > 0 ? AUDIO_SAMPLE_RATE / ssb_.out_rate() : resampling_ratio.load();
     built_ratio_ = ratio;
     
     // Design resampler parameters
@@ -332,7 +363,10 @@ void FMDemodulatorRobust::process_decimated_samples(
     float current_rate = input_sample_rate.load();
     DemodulatorMode mode = current_mode.load();
 
-    if (mode == DemodulatorMode::AM) {
+    if (is_ssb_mode(mode)) {
+        // USB / LSB / CW: band-pass + real part + AGC (ssb_demod.cpp)
+        ssb_.process(decimated_samples.data(), decimated_samples.size(), work_demod_audio_);
+    } else if (mode == DemodulatorMode::AM) {
         // AM demodulation: envelope detection
         // Simply take the magnitude of the complex signal
         for (const auto& sample : decimated_samples) {
@@ -486,6 +520,12 @@ void FMDemodulatorRobust::process_decimated_samples(
                 // AM: Moderate gain - AGC already applied in demodulation
                 gain_compensation = 1.5f;
                 break;
+            case DemodulatorMode::USB:
+            case DemodulatorMode::LSB:
+            case DemodulatorMode::CW:
+                // their AGC sets the level (peaks ~0.3, like AM after its gain)
+                gain_compensation = 1.5f;
+                break;
             case DemodulatorMode::WBFM:
             default:
                 // WBFM: modest makeup gain. The discriminator now outputs ±1
@@ -520,20 +560,73 @@ void FMDemodulatorRobust::add_audio_samples(const std::vector<float>& samples) {
     if (!initial_fill_complete.load()) {
         if (audio_ring_buffer.available() >= INITIAL_FILL_TARGET) {
             initial_fill_complete = true;
-            std::cout << "Audio buffer initial fill complete" << std::endl;
+            // once: it buffers again after every underrun (a retune's gap)
+            if (!first_fill_logged_.exchange(true))
+                std::cout << "Audio buffer initial fill complete" << std::endl;
         }
     }
 }
 
 std::vector<float> FMDemodulatorRobust::get_audio_buffer(size_t requested_samples) {
-    std::vector<float> result(requested_samples);
+    std::vector<float> result(requested_samples, 0.0f);
 
     if (!processing_enabled.load() || !initial_fill_complete.load()) {
-        std::fill(result.begin(), result.end(), 0.0f);
+        // (re)buffering: the latency window starts with the playback
+        lat_min_ = SIZE_MAX;
+        lat_reads_ = 0;
+        fade_in_ = true;
         return result;
     }
 
-    audio_ring_buffer.read(result.data(), requested_samples);
+    const size_t avail = audio_ring_buffer.readable();
+    if (avail < requested_samples) {
+        // Underrun: what is left, faded out, then INITIAL_FILL_TARGET again
+        // before playing on - left playing at the empty edge, every later
+        // dip of the feed was another gap (got: the FM thread may have
+        // written more since readable())
+        const size_t got = audio_ring_buffer.read(result.data(), requested_samples);
+        for (size_t i = 0; i < got; i++)
+            result[i] *= static_cast<float>(got - i) / static_cast<float>(got);
+        initial_fill_complete = false;
+        return result;
+    }
+
+    // Latency control: the least the ring held before a read over the
+    // window is time it never needed
+    lat_min_ = std::min(lat_min_, avail);
+    size_t drop = 0;
+    if (++lat_reads_ >= AUDIO_TRIM_WINDOW_READS) {
+        if (lat_min_ > static_cast<size_t>(AUDIO_TRIM_ABOVE))
+            drop = lat_min_ - static_cast<size_t>(INITIAL_FILL_TARGET);
+        lat_min_ = SIZE_MAX;
+        lat_reads_ = 0;
+    }
+
+    const size_t nf = std::min<size_t>(AUDIO_FADE_SAMPLES, requested_samples);
+    if (drop >= nf && nf > 0) {
+        // Drop the late audio, crossfading from its first samples into what
+        // follows it (avail >= drop + requested_samples: drop <= lat_min_ -
+        // INITIAL_FILL_TARGET)
+        xfade_.resize(nf);
+        audio_ring_buffer.read(xfade_.data(), nf);
+        audio_ring_buffer.skip(drop - nf);
+        audio_ring_buffer.read(result.data(), requested_samples);
+        for (size_t i = 0; i < nf; i++) {
+            const float t = (static_cast<float>(i) + 0.5f) / static_cast<float>(nf);
+            result[i] = xfade_[i] * (1.0f - t) + result[i] * t;
+        }
+        const size_t ms_per = static_cast<size_t>(AUDIO_SAMPLE_RATE) / 1000;
+        std::cout << "Audio: " << drop / ms_per << " ms of late audio dropped (the buffer held >= "
+                  << (drop + INITIAL_FILL_TARGET) / ms_per << " ms for 2 s)" << std::endl;
+    } else {
+        audio_ring_buffer.read(result.data(), requested_samples);
+    }
+
+    if (fade_in_) {
+        for (size_t i = 0; i < nf; i++)
+            result[i] *= (static_cast<float>(i) + 0.5f) / static_cast<float>(nf);
+        fade_in_ = false;
+    }
     return result;
 }
 

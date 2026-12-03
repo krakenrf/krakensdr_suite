@@ -49,8 +49,11 @@ public:
     // buffer_generation: persistent_data_buffer generation the data was
     // written under (0 = data not from the shared buffer). If the generation
     // changes while reading, the frame is discarded as possibly overwritten.
+    // freq_hz / seq: the channel's frequency in that packet's header and the
+    // packet's number - in wideband scan mode a retuned tuner's average is
+    // shifted with it (0 = not given)
     static void process_channel_fft(const std::complex<float>* iq_data, size_t num_samples, int channel,
-                                    uint32_t buffer_generation = 0);
+                                    uint32_t buffer_generation = 0, double freq_hz = 0.0, uint64_t seq = 0);
 
     // Dynamic FFT resizing
     static void resize(int new_fft_size);
@@ -59,14 +62,19 @@ public:
     // Compressed decimation (uses uint8 for magnitudes)
     static CompressedDecimatedFFT decimate_fft_compressed(const std::vector<float>& fft_data, float center_freq_mhz, int decimation);
 
-    // Wideband FFT stitching
-    static void stitch_wideband_fft(
+    // Wideband scan mode: the tuners' spectra (channel_ffts - the averaged
+    // ones) side by side on one grid of FFT bins, each frequency from the
+    // tuner whose centre is nearest, each flattened by the tuners' common
+    // response (nfloor::shape_db) and relative to that tuner's noise floor
+    // (channel_noise_floor). The edge-clipped band of the lowest tuner to the
+    // highest's; bin i at f0_hz + i * step_hz. False = nothing to stitch
+    static bool stitch_wideband_fft(
         const std::vector<std::vector<float>>& channel_ffts,
-        const std::array<uint32_t, MAX_CHANNELS>& tuner_freqs,
+        const std::array<uint64_t, MAX_CHANNELS>& tuner_hz,
         int num_tuners,
         std::vector<float>& output_fft,
-        float& min_freq_mhz,
-        float& max_freq_mhz
+        double& f0_hz,
+        double& step_hz
     );
 
     // Compress float magnitudes to uint8 (dB range: -120 to 0 dB)
@@ -122,6 +130,20 @@ public:
                                        float center_freq_mhz, float bandwidth_mhz,
                                        int exclude_dc_bins = 0);
 
+    // 📏 The power in a band of channel `channel`'s LATEST raw frame, absolute:
+    // linear, 1 = a full-scale complex tone (the samples as converted, (u -
+    // 127.5) / 127.5) = 0 dBFS. By Parseval: the band's bins summed, the
+    // window's power (Hamming, 0.3974) taken out. sig = the band minus its
+    // noise (nfloor::bin_noise_db per bin; <= 0 when nothing is above it),
+    // noise = the band's noise, total = the whole frame (the ADC's load).
+    // thresh = what sig must exceed to be a signal: 2x the noise (a few dB of
+    // ripple across the tuner band) and the noise's own 1e-5 upper quantile
+    // for this many bins (a narrow band's noise alone passes 2x often).
+    // The bins +-exclude_dc_bins around the centre are left out and the
+    // band's sum scaled up for them. False without a recent frame.
+    struct BandPower { double sig = 0, noise = 0, total = 0, thresh = 0; int bins = 0; };
+    static bool band_power(int channel, float offset_hz, float bandwidth_hz, int exclude_dc_bins, BandPower* out);
+
     // Check squelch on one decimator's beamformed FFT data.
     // Returns true if squelch is open (signal present above threshold).
     // Note: beamformed FFT is normalized to noise floor = 0dB inside.
@@ -129,8 +151,12 @@ public:
 
     // Process beamformed IQ data into a decimator's beamformed-FFT slice (out).
     // Uses a shared FFT context (mutex-guarded) since beamformed data has a
-    // different sample rate than the main FFT.
+    // different sample rate than the main FFT. bandwidth_hz (> 0, <= the
+    // rate): only the bins within the VFO's bandwidth are kept - a VFO
+    // narrower than its rate has its filter's stopband in the rest, which
+    // would pull the squelch's noise floor (10th percentile) down.
     static void process_beamformed_fft(BeamformedFFTData& out,
                                         const std::complex<float>* iq_data, size_t num_samples,
-                                        float center_freq_hz, float sample_rate_hz);
+                                        float center_freq_hz, float sample_rate_hz,
+                                        float bandwidth_hz = 0.0f);
 };

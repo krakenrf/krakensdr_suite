@@ -9,6 +9,8 @@
 #include "decimator_manager.hpp"
 #include "scanner_manager.hpp"
 #include "continuous_scanner.hpp"
+#include "sf_scanner.hpp"
+#include "trunk_follow.hpp"
 #include "networking/websocket_server.hpp"
 #include "networking/data_receiver.hpp"
 #include "networking/tcp_client.hpp"
@@ -19,8 +21,11 @@
 #include "utils/system_stats.hpp"
 #include "utils/status_dashboard.hpp"
 #include "utils/platform.hpp"
+#include "utils/version_info.hpp"
+#include "app_version.hpp"
 #include "channel_manager.hpp"
 #include "settings_store.hpp"
+#include "utils/parse_num.hpp"
 #include "doa_logger.hpp"
 #include "ai_manager.hpp"
 #include "incidents.hpp"
@@ -28,14 +33,23 @@
 #include "voice2text.hpp"
 #include "decoder_log.hpp"
 #include "rdf_mapper.hpp"
+#include "bearing_history.hpp"
+#include "vfo_level.hpp"
 #include "array_cal.hpp"
 #include "recorder.hpp"
+#include "sweep.hpp"
+#include "power.hpp"
+#include "updater.hpp"
+#include "submit.hpp"
+#include "sigclass_service.hpp"
 #include "digital/dig_plugin.hpp"
 #include <iostream>
 #include <thread>
 #include <chrono>
 #include <iomanip>
-#include <malloc.h>
+#ifndef __APPLE__
+#include <malloc.h>   // mallopt (glibc); macOS has <malloc/malloc.h>
+#endif
 #include <cstring>
 #include <cstdlib>
 #include <csignal>
@@ -56,6 +70,8 @@ atomic<int> active_num_elements{DOA_DEFAULT_ELEMENTS};  // Synced from the serve
 // KerberosSDR support mode (synced from the packet header's high bits)
 atomic<bool> server_kerberos_mode{false};
 atomic<bool> server_cal_stale{false};
+// heimdall runs generic RTL-SDRs, no KrakenSDR (header flag 0x1000)
+atomic<bool> server_generic_rtlsdr{false};
 atomic<int> active_channel{0};
 
 atomic<bool> data_ready{false};
@@ -69,6 +85,7 @@ atomic<int> ws_client_count{0};  // live browser WebSocket client count (dashboa
 // Wideband scan mode
 atomic<bool> wideband_mode_enabled{false};
 atomic<bool> independent_mode_enabled{false};
+atomic<bool> sweep_mode_enabled{false};
 atomic<bool> doa_enabled_before_wideband{false};  // DoA state before leaving coherent mode
 atomic<double> indep_tuner_freq_hz[8] = {};
 atomic<uint64_t> requested_freq_hz{0};
@@ -76,8 +93,10 @@ atomic<float> indep_tuner_gain_db[8] = {-999.0f, -999.0f, -999.0f, -999.0f, -999
 static_assert(MAX_CHANNELS <= 8, "indep_tuner_* hold 8 tuners");
 atomic<bool> fm_enabled_before_scanner{false};     // Store FM state before discrete scanner
 atomic<uint32_t> fft_reset_generation{0};          // Generation counter for FFT reset (scanner retune)
-atomic<uint32_t> wideband_last_reset_gen{0};       // Track wideband FFT reset generation
 atomic<bool> fft_data_valid{true};                 // False after reset until first valid FFT frame
+std::array<std::atomic<uint64_t>, MAX_CHANNELS> fft_frame_hz{};
+std::array<std::atomic<uint64_t>, MAX_CHANNELS> fft_frames_here{};
+atomic<bool> server_retuning{false};               // heimdall's header: retuning (packets skipped)
 array<atomic<uint64_t>, MAX_CHANNELS> tuner_frequencies;
 
 // KrakenSDR Wideband (downconverter) variant - set by --wideband at startup
@@ -86,14 +105,6 @@ atomic<int> wb_variant_mixer_side{WB_SIDE_HIGH};
 atomic<int> wb_variant_array{0};
 atomic<int> wb_variant_lo_current{3};
 atomic<bool> wb_topology_active{false};
-vector<float> wideband_fft_magnitudes;
-vector<float> wideband_fft_averaged;
-mutex wideband_fft_mutex;
-
-// Wideband reference noise floor for coherent mode normalization
-// This is the maximum noise floor from all tuners in wideband mode
-// Used to normalize coherent mode FFT to match wideband display levels
-atomic<float> wideband_reference_noise_floor{-200.0f};  // Start very low (invalid)
 
 TCPClient data_client, control_client;
 
@@ -184,6 +195,8 @@ int main(int argc, char* argv[]) {
     // (kraken_doa.html, server.crt, doa_settings.json, plugins/ ...). No-op on
     // Linux, where run.sh / the Docker entrypoint set the cwd.
     platform::chdir_to_exe_dir_if_missing("kraken_doa.html");
+    // The version indicator (docs/dev/version.md) asks git through kproc
+    app_version_init();
 
     // Parse command line arguments
     // Pre-connect default only: once data flows, the element count follows
@@ -201,6 +214,12 @@ int main(int argc, char* argv[]) {
             num_elements = static_cast<int>(n);
         } else if (strcmp(argv[i], "-w") == 0 || strcmp(argv[i], "--wideband") == 0) {
             wb_variant_enabled = true;
+        } else if (strcmp(argv[i], "--version") == 0) {
+            // the suite's version (git of the work tree, ./VERSION or the
+            // compiled-in one) - the text the web UI's sidebar shows
+            appver::resolve_now();
+            cout << appver::describe() << flush;
+            return 0;
         } else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
             cout << "Usage: " << argv[0] << " [options]\n"
                  << "Options:\n"
@@ -209,6 +228,7 @@ int main(int argc, char* argv[]) {
                  << "  -w, --wideband          KrakenSDR Wideband variant: web UI gains RF tuning across the\n"
                  << "                          downconverter range plus high/low/below mixing-side control\n"
                  << "                          (IF " << WB_VARIANT_IF_HZ / 1e6 << " MHz; start heimdall with --wideband too)\n"
+                 << "  --version               Print the version (e.g. r294 \xC2\xB7 63a4917) and exit\n"
                  << "  -h, --help              Show this help message\n";
             return 0;
         } else {
@@ -277,6 +297,11 @@ int main(int argc, char* argv[]) {
     }
     cout << "=======================================================================" << endl;
 
+    // The version: resolved and logged ("Version: ...") by a background
+    // thread, which keeps it current for the web UI (git can take a second
+    // on a Pi's SD card - never on the startup path or the uWS loop)
+    appver::start();
+
     // Initialize components
     FFTProcessor::initialize();  // per-channel FFT contexts (pffft)
 
@@ -299,6 +324,12 @@ int main(int argc, char* argv[]) {
     SettingsStore::load();
     SettingsStore::start();
 
+    // ⏻ / ↻ the page's Shut down / Restart: which this installation offers
+    // (the reboot / shutdown check runs on a worker thread)
+    power::init();
+    // ⬇ Setup Settings → Update: the checkout and its upstream (a worker thread)
+    updater::init();
+
     // Decoder plugins (plugins/<id>/build/decoder) - before the settings
     // replay, which may select one on a VFO - and the AI assistant
     dig::PluginRegistry::instance().scan();
@@ -316,12 +347,13 @@ int main(int argc, char* argv[]) {
     // settings replay / from the web UI sidebar).
     web_mapper.start();
 
-    // Incident map: addresses in decoder text messages (POCSAG), looked up
+    // Incident map: addresses in decoder text messages (POCSAG / FLEX pages), looked up
     // online (OpenStreetMap Nominatim) -> 🗺 Map
     incidents::start();
 
     // 📻 Saved frequencies + the map markers (saved_frequencies.json)
     savedfreq::load();
+    trunk::load();   // trunk_systems.json (trunk following)
 
     // The receivers' own noise floors (noise_floors.json) - the spectrum's 0 dB
     // while a signal fills the band
@@ -334,8 +366,41 @@ int main(int argc, char* argv[]) {
     // whisper helper only runs while one does)
     v2t::start();
 
+    // 📏 Each VFO's received level (dBFS + the gain), every mode: the page's
+    // hover readout on a VFO and the range estimate (rdf_mapper reads it)
+    vlvl::start();
+
     // Mobile DF on the map: DoA lobes + the transmitter heat map (coherent mode)
     rdfmap::start();
+
+    // Bearing history: every VFO's bearings over hours to days (bearing_history.sqlite).
+    // Its persisted size limit, on / off and row interval first: the settings
+    // replay runs only once heimdall answers, and the size check must never
+    // trim with the default limit what a larger saved one keeps
+    for (const auto& c : SettingsStore::apply_commands()) {
+        if (c.rfind("BRG_HIST_MB:", 0) == 0) {
+            char* end = nullptr;
+            const double v = std::strtod(c.c_str() + 12, &end);
+            if (end == c.c_str() + 12 || *end != 0 || !bhist::set_max_mb(v)) bhist::set_max_mb(bhist::DEFAULT_MB);
+        } else if (c.rfind("BRG_ARCH_MB:", 0) == 0) {
+            char* end = nullptr;
+            const double v = std::strtod(c.c_str() + 12, &end);
+            if (end == c.c_str() + 12 || *end != 0 || !bhist::set_arch_mb(v, false)) bhist::set_arch_mb(bhist::ARCH_DEFAULT_MB, false);
+        } else if (c.rfind("BRG_ARCH_DAYS:", 0) == 0) {
+            char* end = nullptr;
+            const long v = std::strtol(c.c_str() + 14, &end, 10);
+            if (end == c.c_str() + 14 || *end != 0 || !bhist::set_arch_days(static_cast<int>(v), false)) bhist::set_arch_days(0, false);
+        } else if (c.rfind("BRG_HIST:", 0) == 0) {
+            bhist::set_enabled(std::atoi(c.c_str() + 9) != 0);
+        } else if (c.rfind("LOG_INTERVAL:", 0) == 0) {
+            // missing, damaged (the settings file writes a non-number as 0) or
+            // non-positive: the 1 s default, not every frame
+            char* end = nullptr;
+            const double v = std::strtod(c.c_str() + 13, &end);
+            doa_logger.setIntervalSeconds(end != c.c_str() + 13 && *end == 0 && is_finite_value(v) && v > 0 ? v : 1.0);
+        }
+    }
+    bhist::start();
 
     // ✈ Array calibration from ADS-B aircraft (array_cal.json + the fit worker)
     array_cal::start();
@@ -345,6 +410,12 @@ int main(int argc, char* argv[]) {
 
     // 📼 IQ & audio recorder (recordings folder; nothing runs until asked)
     rec::start();
+
+    // Sweep mode's engine (sweep.hpp): idle until the mode is entered
+    sweep::start();
+
+    // Signal ID: the classifier's worker (idle until SIGCLASS:1; parked in sweep mode)
+    sigsvc::start();
 
     // Start worker threads
     thread data_worker(DataReceiver::data_receiver_thread);
@@ -448,25 +519,31 @@ int main(int argc, char* argv[]) {
         incidents::save_now();
         nfloor::save_now();
         declog::stop();
-        doa_logger.stop();
+        doa_logger.stopAndWait(2000);   // the DoA Recording's last rows (bearing_history.hpp)
         rec::stop();              // the writer drops its backlog at once, then the final metadata
     }
 
     // Stop the continuous scanner first: its thread drives decimators, the
     // FFT processor and the websocket broadcast path, all torn down below.
     // stop() joins the scanner thread and is a no-op if it never ran.
+    // (The saved-frequency scan the same - its thread only: the tuning it
+    // left isn't saved, the settings file keeps the user's)
+    sfscan::shutdown();
+    trunk::save_now();   // the systems file's last unsaved change (trunk following)
     continuous_scanner.stop();
 
     // Stop the gpsd client thread (its socket read has a 2s timeout so the
     // join completes promptly).
     gps_client.stop();
 
-    // Stop the DoA logger: flush + close the open file before the decimators
-    // and station/scanner state it reads are torn down.
-    doa_logger.stop();
+    // A DoA Recording session: its last rows into its file, the file closed
+    // (the bearing history writes it; bhist::stop() below would finish it too)
+    doa_logger.stopAndWait(10000);
 
     // 📼 an IQ / audio recording is finished (its metadata written)
     rec::stop();
+    // Send IQ to KrakenRF: an upload is cancelled (its thread joined)
+    submit::shutdown();
 
     // Stop the web mapper worker (reads the same decimator/station state).
     web_mapper.stop();
@@ -474,8 +551,11 @@ int main(int argc, char* argv[]) {
     nfloor::save_now();
     v2t::stop();       // before the decoder log's last write
     declog::stop();
+    bhist::stop();     // its last rows written (frame() ignores what rdfmap still sends)
     rdfmap::stop();
+    vlvl::stop();
     array_cal::stop();
+    sigsvc::stop();
 
     // Signal all condition variables for shutdown
     {
@@ -486,6 +566,7 @@ int main(int argc, char* argv[]) {
     // Join the processing threads (all poll `running`)
     if (decimation_worker.joinable()) decimation_worker.join();
     if (fm_worker.joinable()) fm_worker.join();
+    sweep::stop();
 
     for (auto& fft_thread : fft_workers) {
         if (fft_thread.joinable()) fft_thread.join();
@@ -503,9 +584,12 @@ int main(int argc, char* argv[]) {
 
     FFTProcessor::cleanup();
 
-    cout << "Shutdown complete" << endl;
+    // ↻ Restart from the page: the status the supervisor restarts on (power.hpp)
+    const int exit_status = power::exit_code();
+    cout << "Shutdown complete" << (exit_status ? " - restarting (exit status " + to_string(exit_status) + ")" : "")
+         << endl;
     cout.flush();
     // _Exit on Linux; Windows: TerminateProcess, after putting the console's
     // code page / modes back (see platform.hpp)
-    platform::fast_exit(0);
+    platform::fast_exit(exit_status);
 }

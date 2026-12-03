@@ -113,7 +113,7 @@ last one, is rejected.
   pulses), bit repair (how many messages, with 2-3 bits, replies, all-calls,
   refused by the signature)
 - Events: new aircraft, its callsign, its first position, emergencies (7500,
-  7600, 7700 or the emergency state); every message with "Log all"
+  7600, 7700 or the emergency state); every message with "Show all messages"
 - Map: one marker per aircraft (ttl 60 s), details in its popup - once
   "🗺 Plot on map" is ticked in the decoder tab
 - Options (the decoder tab): `range` (300 / 500 / 1000 km / no limit),
@@ -209,7 +209,7 @@ with ~70 ns edges and integrated to 2.4 MHz, random sub-sample timing and
 carrier phase, a carrier offset per aircraft (-110..+160 kHz), 17-25 dB.
 `tools/scene_six.json`: six aircraft (ANZ123 C81A2B 40°, QFA44 7C4A51 95°,
 UAL917 A0B1C2 150°, BAW12 406B90 215°, ZKTCA C82F11 270°, DLH410 3C4AD7
-330°) 25-120 km from the station at their compass bearings (the station's
+330°) 25-120 km from the station at their bearings from north (the station's
 position at generation time; fixed positions - the playback loops), three
 pairs of messages forced to overlap. The generator's identification of
 KLM1023 is the Riddle's frame byte for byte. Offline (`--channels 5 --uca
@@ -219,7 +219,7 @@ its noise nothing; through kraken_doa's debug playback 6 / 6 talkers at
 0.0°.
 
 **Real recording + reference decoder** (2026-10-16; dump1090 - antirez's,
-GPL - built in scratch as the reference, not in this repo):
+BSD-3-Clause - built in scratch as the reference, not in this repo):
 - dump1090's own test capture `testfiles/modes1.bin` (2 MS/s cu8, real
   messages of one aircraft, 4D2023 AMC421): dump1090 217 messages (111
   different); the plugin (resampled to 2.4 MHz) 328 - every one of

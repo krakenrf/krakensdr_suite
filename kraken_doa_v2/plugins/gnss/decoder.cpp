@@ -1397,6 +1397,7 @@ private:
 KRAKEN_PLUGIN(GnssDecoder,
               {.id = "gnss",
                .name = "GNSS (GPS, Galileo, BeiDou, GLONASS, QZSS, SBAS, NavIC + jamming / spoofing monitor)",
+               .category = "Telemetry & tracking",
                .description = "Satellite navigation receiver on one band at a time (the Band option). L1 1575.42 MHz: GPS "
                               "L1 C/A + L1C (CNAV-2), QZSS L1 C/A, L1C/B, L1S (SLAS) and L1C, SBAS L1 messages (their "
                               "corrections in the fix on request), Galileo E1 (I/NAV + OSNMA authentication), BeiDou "

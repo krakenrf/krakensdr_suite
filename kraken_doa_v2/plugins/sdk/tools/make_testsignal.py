@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 KrakenRF Inc. - the plugin SDK (plugins/sdk/LICENSE)
 """Debug playback: builds one test transmission of a decoder's catalogue
 (plugins/<id>/tools/testsignals.json) into kraken_doa's playback cache.
 
@@ -54,6 +56,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -61,6 +64,7 @@ import time
 
 ID_RE = re.compile(r'^[a-z0-9][a-z0-9-]{0,47}$')
 WINDOWS = os.name == 'nt'
+MACOS = sys.platform == 'darwin'
 
 
 def catalogues(plugins):
@@ -83,6 +87,21 @@ def progress(pct, text):
 def fail(msg):
     print('ERROR ' + msg, flush=True)
     sys.exit(1)
+
+
+def install_hint(modules):
+    """the command that installs modules for the Python running this"""
+    if WINDOWS:
+        return '"%s" -m pip install %s' % (sys.executable, ' '.join(modules))
+    exe = shlex.quote(sys.executable)
+    if MACOS:
+        # Apple's python3 has no writable site-packages (see run())
+        return '%s -m pip install --user %s' % (exe, ' '.join(modules))
+    if os.path.realpath(sys.executable).startswith('/usr/bin/') and shutil.which('apt-get'):
+        # the distro's Python: its pip refuses (PEP 668 on Debian 12,
+        # Ubuntu 23.04 and later)
+        return 'sudo apt-get install %s' % ' '.join('python3-' + m for m in modules)
+    return '%s -m pip install %s' % (exe, ' '.join(modules))
 
 
 def subst(v, ctx):
@@ -113,8 +132,11 @@ def run(argv, work, cache, plugins, log):
         # Windows: UTF-8 mode, as kraken_doa runs this script (open() and the
         # pipes default to the ANSI code page there; -E ignores PYTHONUTF8),
         # and -E instead of -I: -I also hides the user site-packages, where
-        # the Microsoft Store Python's pip installs numpy + scipy
-        argv = ([sys.executable, '-X', 'utf8', '-E'] if WINDOWS else [sys.executable, '-I']) + argv
+        # the Microsoft Store Python's pip installs numpy + scipy (macOS:
+        # likewise - Apple's python3 has no writable site-packages, pip
+        # installs with --user)
+        argv = ([sys.executable, '-X', 'utf8', '-E'] if WINDOWS else
+                [sys.executable, '-E'] if MACOS else [sys.executable, '-I']) + argv
     elif exe.endswith('.cpp'):
         name = os.path.splitext(os.path.basename(exe))[0]
         bindir = os.path.join(cache, '.bin')
@@ -124,8 +146,10 @@ def run(argv, work, cache, plugins, log):
         # "-o name.exe.tmp"
         binp = os.path.join(bindir, name + ('.exe' if WINDOWS else ''))
         # what the binary is built from: the generator, the headers beside it and
-        # the plugin's sources (a generator may #include them - the gnss one
-        # includes the plugin's .cpp files and its tools/gen_<sys>.hpp modules)
+        # the plugin's sources (-I: a generator may #include them - the gnss one
+        # includes the plugin's .cpp files and its tools/gen_<sys>.hpp modules,
+        # dab its dab_gen_*.hpp) - the newest. The .cpp alone kept a stale
+        # binary after a header-only change
         src_dir = os.path.dirname(os.path.dirname(exe))
         newest = os.path.getmtime(exe)
         for d, ext in ((os.path.dirname(exe), ('.hpp', '.h')), (src_dir, ('.cpp', '.hpp', '.h'))):
@@ -139,9 +163,13 @@ def run(argv, work, cache, plugins, log):
         if WINDOWS and os.path.exists(pre) and (os.path.getmtime(pre) >= newest or not shutil.which('g++')):
             binp = pre
         elif not os.path.exists(binp) or os.path.getmtime(binp) < newest:
+            # a plugin with its own LICENSE (plugins/Makefile): the SDK and
+            # pffft only, never the source-available lib/
+            libdir = os.path.join(plugins, 'lib', 'build')
+            libs = ([os.path.join(libdir, 'pffft.o'), os.path.join(libdir, 'pffft_common.o')]
+                    if os.path.exists(os.path.join(src_dir, 'LICENSE')) else [os.path.join(libdir, 'libkrakendig.a')])
             cmd = ['g++', '-std=c++20', '-O2', '-I' + src_dir, '-I' + os.path.join(plugins, 'sdk'),
-                   '-I' + os.path.join(plugins, '..', 'external', 'pffft'), exe,
-                   os.path.join(plugins, 'lib', 'build', 'libkrakendig.a'), '-lm', '-o', binp + '.tmp']
+                   '-I' + os.path.join(plugins, '..', 'external', 'pffft'), exe] + libs + ['-lm', '-o', binp + '.tmp']
             if WINDOWS:
                 if not shutil.which('g++'):
                     fail('%s is not built: run make in kraken_doa_v2/plugins (MSYS2 UCRT64) - it makes %s'
@@ -159,6 +187,9 @@ def run(argv, work, cache, plugins, log):
                 cmd.insert(cmd.index(exe) + 1, os.path.join(win, 'win_init.cpp'))
                 k = cmd.index('-lm') + 1
                 cmd[k:k] = ['-static', '-lws2_32', '-lwinmm']
+            elif MACOS:
+                # the plugins' macOS shims (plugins/Makefile: -include ../mac/posix_compat.h)
+                cmd[1:1] = ['-include', os.path.join(plugins, '..', 'mac', 'posix_compat.h')]
             r = subprocess.run(cmd, cwd=work, stdout=log, stderr=subprocess.STDOUT)
             if r.returncode != 0:
                 fail('compiling %s failed (see %s)' % (os.path.basename(exe), log.name))
@@ -288,15 +319,20 @@ def main():
     if not match:
         fail('no test transmission "%s"' % ident)
     e = match[0]
-    if WINDOWS:
-        # a Windows Python seldom has them: say so on the page (kraken_doa
-        # shows the ERROR line), not in a traceback in the log
-        # (scipy: uca_scene.py and most generators written in Python)
-        need = ['numpy'] + (['scipy'] if 'scene' in e or any(str(st[0]).endswith('.py') for st in e.get('steps', [])) else [])
-        missing = [m for m in need if importlib.util.find_spec(m) is None]
-        if missing:
-            fail('Python needs %s for test transmissions: "%s" -m pip install %s'
-                 % (' + '.join(missing), sys.executable, ' '.join(missing)))
+    # missing modules: say so on the page (kraken_doa shows the ERROR line)
+    # and name the interpreter - kraken_doa runs the python3 first on its
+    # PATH, which may be a conda / venv one without them although the
+    # system's has them - not in a traceback in the log (to_cu8's would not
+    # even reach the entry's log). numpy: uca_scene.py, the generators
+    # written in Python and a cf32 output (to_cu8); scipy: uca_scene.py and
+    # most of those generators. An entry of C++ steps writing cu8 needs
+    # neither (dab).
+    py_steps = any(str(st[0]).endswith('.py') for st in e.get('steps', []))
+    need = ((['numpy'] if 'scene' in e or py_steps or str(e.get('output', '')).endswith('.cf32') else [])
+            + (['scipy'] if 'scene' in e or py_steps else []))
+    missing = [m for m in need if importlib.util.find_spec(m) is None]
+    if missing:
+        fail('Python needs %s for test transmissions: %s' % (' + '.join(missing), install_hint(missing)))
     cache = os.path.abspath(o['cache'])
     os.makedirs(cache, exist_ok=True)
     work = os.path.join(cache, '.work-' + ident)

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <vector>
 
@@ -11,6 +13,17 @@ constexpr int DOA_HTTP_PORT = 8081;     // Plain HTTP for DOA_value.html (Androi
 constexpr int AI_MCP_PORT = 8079;
 constexpr int TCP_DATA_PORT = 8091;
 constexpr int TCP_CONTROL_PORT = 8092;
+
+// Send IQ to KrakenRF (docs/dev/send-iq.md): the submission service (a
+// write-only Cloudflare Worker; KRAKEN_SUBMIT_URL overrides it for tests), this
+// release's submit key (public by design: it only lets a client submit) and
+// the version of the terms the page shows (the Worker's TERMS_VERSIONS must
+// list it)
+constexpr const char* SUBMIT_URL = "https://submit.krakenrf.com";
+constexpr const char* SUBMIT_KEY = "ks-2026-12";
+constexpr const char* SUBMIT_TERMS_VERSION = "2026-12-01";
+constexpr int SUBMIT_MIN_S = 30;
+constexpr int SUBMIT_MAX_S = 60;
 constexpr uint32_t TCP_MAGIC = 0x4D434851; // 'MCHQ'
 
 // GPS / gpsd Configuration
@@ -40,6 +53,35 @@ constexpr float SAMPLE_RATE = 2.4e6f; // 2.4 MSPS
 // is rejected. The Wideband variant uses wb_variant_rf_union_range instead.
 constexpr uint64_t RTL_TUNER_MIN_HZ = 24000000ULL;
 constexpr uint64_t RTL_TUNER_MAX_HZ = 1766000000ULL;
+// Sweep mode (src/sweep.cpp, docs/dev/sweep-mode.md "The contract"): FFT
+// size N (a power of two) -> bin fs / N; every hop contributes its centre
+// N * 51 / 64 bins, so the hops are SWEEP_STEP_HZ apart for every N. The
+// range keeps the last hop's centre below the tuners' 1766 MHz.
+constexpr int64_t SWEEP_STEP_HZ = 1912500;
+constexpr int64_t SWEEP_MIN_HZ = 24000000;
+constexpr int64_t SWEEP_MAX_HZ = 1765000000;
+constexpr int64_t SWEEP_MIN_SPAN_HZ = 100000;
+constexpr int SWEEP_FFT_MIN = 128;
+// SWEEP_RES:<N> up to SWEEP_FFT_MAX (37 Hz bins). An N over one 8091 packet
+// (16384 samples) spans the packets of a hop, so it needs a hop of at least
+// N samples: 32768 from dwell 7 ms (2 packets), 65536 from 21 ms (4).
+// Auto never goes past one packet (SWEEP_AUTO_FFT_MAX)
+constexpr int SWEEP_FFT_MAX = 65536;
+constexpr int SWEEP_AUTO_FFT_MAX = 16384;
+// The bins of one sweep: SWEEP_RES:<N> takes a smaller N when its sweep
+// would hold more, or when a hop at the dwell holds fewer than N samples (the
+// applied size is reported as fft_size); auto picks the largest N whose sweep
+// holds at most SWEEP_AUTO_BINS and whose hops still average
+// SWEEP_AUTO_FRAMES frames (50 % overlap) at the dwell. The store costs ~4
+// bytes a bin (the bins + their max pyramid, int16): 1 << 24 = 64 MB at most;
+// the whole range at 16384 (146 Hz bins) is 11.9 M bins, 48 MB
+constexpr int64_t SWEEP_MAX_BINS = 1 << 24;
+constexpr int64_t SWEEP_AUTO_BINS = 1 << 19;
+constexpr int SWEEP_AUTO_FRAMES = 8;
+constexpr int SWEEP_DWELL_MIN_MS = 5;
+constexpr int SWEEP_DWELL_MAX_MS = 1000;
+constexpr int SWEEP_DWELL_DEFAULT_MS = 5;   // one 8091 packet a hop (heimdall's SWEEP_DWELL_MS)
+constexpr size_t SWEEP_GAIN_POINTS_MAX = 64;   // gain by region: points (borders) at most (heimdall's limit)
 constexpr int DECIMATION_FACTOR = 10;
 // IMPORTANT: If browser uses different rate, change this to match!
 // Common rates: 44100 (CD quality), 48000 (professional), 96000 (high-end)
@@ -62,6 +104,9 @@ constexpr uint64_t WB_VARIANT_IF_HZ = 1268000000ULL;
 constexpr uint64_t WB_LO_MIN_HZ = 85000000ULL;      // moRFeus synthesizer span
 constexpr uint64_t WB_LO_MAX_HZ = 5400000000ULL;
 constexpr uint64_t WB_RF_MIN_HZ = 24000000ULL;      // front-end floor
+// Automatic mixer side: high below this RF, below from it up (the high side
+// loses conversion gain as its LO climbs - see heimdall_v2/config.h)
+constexpr uint64_t WB_SIDE_CROSSOVER_HZ = 2200000000ULL;
 
 enum WbMixerSide : int { WB_SIDE_HIGH = 0, WB_SIDE_LOW = 1, WB_SIDE_BELOW = 2 };
 
@@ -103,11 +148,20 @@ inline bool wb_side_valid(int side, uint64_t rf_hz) {
     return rf_hz >= min_hz && rf_hz <= max_hz;
 }
 
-// Preferred side when the current one can't reach the RF: high covers
-// everything up to its ceiling (low's range is a strict subset of high's),
-// below covers the rest. Must match heimdall's downconverter_auto_side().
+// Preferred side for an RF: high below WB_SIDE_CROSSOVER_HZ, below from it
+// up (low's range is a strict subset of high's and only ever a manual
+// choice). Must match heimdall's downconverter_auto_side().
 inline int wb_auto_side(uint64_t rf_hz) {
-    return rf_hz <= WB_LO_MAX_HZ - WB_VARIANT_IF_HZ ? WB_SIDE_HIGH : WB_SIDE_BELOW;
+    return rf_hz < WB_SIDE_CROSSOVER_HZ ? WB_SIDE_HIGH : WB_SIDE_BELOW;
+}
+
+// Side for a retune from prev_rf_hz to rf_hz: the current side (it may be a
+// manual choice) while it reaches the RF and the retune stays on one side of
+// the crossover, the preferred side otherwise. Must match heimdall's
+// downconverter_side_for_retune().
+inline int wb_side_for_retune(int current, uint64_t prev_rf_hz, uint64_t rf_hz) {
+    const bool crossed = (prev_rf_hz < WB_SIDE_CROSSOVER_HZ) != (rf_hz < WB_SIDE_CROSSOVER_HZ);
+    return (crossed || !wb_side_valid(current, rf_hz)) ? wb_auto_side(rf_hz) : current;
 }
 
 // Antenna ring auto-selection: the Wideband hardware's three concentric
@@ -138,6 +192,20 @@ constexpr int DOA_NUM_SNAPSHOTS = 64;        // Number of snapshots for covarian
 constexpr int DOA_ANGULAR_RESOLUTION = 1;    // Degrees
 constexpr int DOA_NUM_ANGLES = 360;          // Full circle scan
 
+// VFO bandwidth: ANY whole Hz from VFO_BW_MIN_HZ to the whole band. The
+// decimation stays an integer one: by the largest divisor D of the input rate
+// (2.4 MHz = 2^8 * 3 * 5^5 - 59 divisors up to 2400, every one a cascade of
+// stages <= 8) whose output rate SAMPLE_RATE / D still holds the bandwidth;
+// the last stage's low-pass is cut at the bandwidth itself
+// (shared_decimator.cpp). A bandwidth EQUAL to its rate wastes nothing
+// (bandwidth_is_efficient - the BANDWIDTH_OPTIONS below are such sizes);
+// between two of them the rate is at most 1.25x the bandwidth from D = 8 on
+// (300 kHz and narrower), 1.33-2x between 300 kHz and 2.4 MHz.
+constexpr int SAMPLE_RATE_HZ = 2400000;
+constexpr int VFO_BW_MIN_HZ = 1000;
+constexpr int VFO_BW_MAX_HZ = SAMPLE_RATE_HZ;
+constexpr int VFO_MAX_DECIMATION = SAMPLE_RATE_HZ / VFO_BW_MIN_HZ;   // 2400
+
 // Bandwidth Configuration Structure
 struct BandwidthOption {
     int decimation_factor;
@@ -148,7 +216,10 @@ struct BandwidthOption {
         : decimation_factor(dec), bandwidth_mhz(bw), display_name(name) {}
 };
 
-// Available bandwidth options (no resampling, integer decimation only)
+// The bandwidth sizes older pages / saved settings / scripts know by INDEX
+// (SET_DECIMATOR_BW:id:index, DECIMATORS snapshot field 2): each one an
+// efficient size (bandwidth = output rate). A VFO keeps its bandwidth in Hz
+// (DecimatorInstance::bandwidth_hz); its index is the nearest of these.
 constexpr BandwidthOption BANDWIDTH_OPTIONS[] = {
     {1, 2.400f, "2.4 MHz (No decimation)"},
     {2, 1.200f, "1.2 MHz"},
@@ -190,7 +261,16 @@ constexpr int DEFAULT_BANDWIDTH_INDEX = 7;  // 240 kHz (decimation 10)
 // Computed constants
 constexpr float AUDIO_PACKET_TIME_MS = (AUDIO_SAMPLES_PER_PACKET * 1000.0f) / AUDIO_SAMPLE_RATE;
 constexpr int AUDIO_RING_BUFFER_SIZE = AUDIO_SAMPLE_RATE * 1; // 1 second
-constexpr int INITIAL_FILL_TARGET = AUDIO_SAMPLE_RATE / 10;   // 0.1 seconds
+constexpr int INITIAL_FILL_TARGET = AUDIO_SAMPLE_RATE / 10;   // 0.1 seconds (also after an underrun)
+// Live audio latency (FMDemodulatorRobust::get_audio_buffer): a VFO's ring
+// that held more than AUDIO_TRIM_ABOVE before EVERY read of a window of
+// AUDIO_TRIM_WINDOW_READS packets (2 s) holds audio that is only late - a
+// busy moment's backlog, or the receiver's clock a little faster than the
+// audio timer's - and drops it down to INITIAL_FILL_TARGET (crossfaded over
+// AUDIO_FADE_SAMPLES). Left alone it stayed late for good
+constexpr int AUDIO_TRIM_ABOVE = INITIAL_FILL_TARGET * 2;       // 0.2 s
+constexpr int AUDIO_TRIM_WINDOW_READS = 50;                     // x 40 ms
+constexpr int AUDIO_FADE_SAMPLES = AUDIO_SAMPLE_RATE / 200;     // 5 ms
 
 // File Configuration
 constexpr const char* HTML_FILE = "kraken_doa.html";
@@ -203,6 +283,44 @@ constexpr const char* SSL_KEY_FILE = "server.key";
 constexpr const char* AUTH_TOKEN_FILE = "api_token";
 
 // Utility functions
+// A requested bandwidth as a VFO bandwidth (whole Hz, within the limits;
+// NaN / <= 0 = the narrowest)
+inline int clamp_bandwidth_hz(double hz) {
+    if (!(hz > 0)) return VFO_BW_MIN_HZ;
+    if (hz >= VFO_BW_MAX_HZ) return VFO_BW_MAX_HZ;
+    return std::max(VFO_BW_MIN_HZ, static_cast<int>(std::llround(hz)));
+}
+
+// The decimation factors that divide the input rate, ascending (1 .. 2400)
+inline const std::vector<int>& efficient_decimations() {
+    static const std::vector<int> d = [] {
+        std::vector<int> v;
+        for (int k = 1; k <= VFO_MAX_DECIMATION; k++)
+            if (SAMPLE_RATE_HZ % k == 0) v.push_back(k);
+        return v;
+    }();
+    return d;
+}
+
+// The decimation a bandwidth runs at: the largest divisor D of the input
+// rate with SAMPLE_RATE / D >= the bandwidth
+inline int decimation_for_bandwidth(int hz) {
+    const int lim = SAMPLE_RATE_HZ / clamp_bandwidth_hz(hz);   // >= 1
+    const auto& d = efficient_decimations();
+    return *(std::upper_bound(d.begin(), d.end(), lim) - 1);
+}
+
+// The bandwidth fills its output rate: nothing decimated is wasted
+inline bool bandwidth_is_efficient(int hz) {
+    return hz >= VFO_BW_MIN_HZ && hz <= VFO_BW_MAX_HZ && SAMPLE_RATE_HZ % hz == 0;
+}
+
+// The narrowest efficient size that holds hz (a decoder's minimum: its VFO
+// gets a whole rate, no filter narrower than it)
+inline int efficient_bandwidth_at_least(int hz) {
+    return SAMPLE_RATE_HZ / decimation_for_bandwidth(hz);
+}
+
 inline int find_bandwidth_index(int decimation_factor) {
     for (int i = 0; i < NUM_BANDWIDTH_OPTIONS; i++) {
         if (BANDWIDTH_OPTIONS[i].decimation_factor == decimation_factor) {
@@ -217,4 +335,22 @@ inline const BandwidthOption& get_bandwidth_option(int index) {
         return BANDWIDTH_OPTIONS[index];
     }
     return BANDWIDTH_OPTIONS[DEFAULT_BANDWIDTH_INDEX];
+}
+
+// The bandwidth (Hz) of a BANDWIDTH_OPTIONS index (out of range: the default)
+inline int bandwidth_option_hz(int index) {
+    return SAMPLE_RATE_HZ / get_bandwidth_option(index).decimation_factor;
+}
+
+// The BANDWIDTH_OPTIONS index nearest a bandwidth (on a log scale) - what a
+// page / file / script from before arbitrary bandwidths knows it as
+inline int nearest_bandwidth_index(double hz) {
+    const double h = clamp_bandwidth_hz(hz);
+    int best = DEFAULT_BANDWIDTH_INDEX;
+    double bd = 1e18;
+    for (int i = 0; i < NUM_BANDWIDTH_OPTIONS; i++) {
+        const double d = std::fabs(std::log(bandwidth_option_hz(i) / h));
+        if (d < bd) bd = d, best = i;
+    }
+    return best;
 }

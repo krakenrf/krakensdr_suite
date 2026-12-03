@@ -89,7 +89,7 @@ constexpr double REPORT_S = 1.0;
 constexpr double ACTIVE_S = 5.0;                     // a channel without pairs this long is quiet
 
 std::string fmt(const char* f, double v) {
-    char b[64];
+    char b[160];   // the "... is not a DME frequency ..." fact is ~80 characters
     snprintf(b, sizeof b, f, v);
     return b;
 }
@@ -351,7 +351,7 @@ private:
             const int lo = static_cast<int>(std::ceil((rf - CH_MAX_OFF_HZ) / 1e6));
             const int hi = static_cast<int>(std::floor((rf + CH_MAX_OFF_HZ) / 1e6));
             for (int f = std::max(lo, 962); f <= std::min(hi, 1213); f++) {
-                const double off = (f * 1e6 - rf) * (host.rf_inverted() ? -1 : 1);
+                const double off = f * 1e6 - rf;
                 want.emplace_back(f, off);
             }
             if (want.empty())
@@ -996,6 +996,7 @@ private:
 
 KRAKEN_PLUGIN(Dme, {.id = "dme",
                     .name = "DME / TACAN",
+                    .category = "Aviation",
                     .description = "DME and TACAN beacons (962-1213 MHz): every DME channel in the VFO's band - "
                                    "Morse ident, channel and its VOR / ILS pairing, X / Y mode, pulse spacing / width, "
                                    "pairs per second, the carrier's exact frequency, TACAN bearing; aircraft "

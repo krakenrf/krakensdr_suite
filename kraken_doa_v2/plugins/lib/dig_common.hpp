@@ -1,9 +1,9 @@
 #pragma once
 
 // Shared code of the digital-radio plugins that ship with the suite (P25,
-// DMR, TETRA, D-STAR, NXDN, MPT1327): the receiver-side types those decoders
-// were written against (RxContext, Report, SampleBuf, SymSrc), mapped onto
-// the plugin API (kp::Host), plus the front ends they share. Linked into
+// DMR, TETRA, D-STAR, NXDN, MPT1327, YSF): the receiver-side types those
+// decoders were written against (RxContext, Report, SampleBuf, SymSrc), mapped
+// onto the plugin API (kp::Host), plus the front ends they share. Linked into
 // every plugin as plugins/lib/build/libkrakendig.a - a plugin of your own
 // can use it too (FEC: dig_fec.hpp, 4FSK sync: dig_fsk4.hpp, vocoders:
 // dig_vocoder.hpp).
@@ -22,7 +22,7 @@ namespace dig {
 
 // Which protocol a call is about. Inside one plugin it only matters to code
 // that handles two protocols at once (the 4FSK receiver: P25 / DMR).
-enum class Mode : int { OFF = 0, AUTO = 1, P25 = 2, DMR = 3, TETRA = 4, DSTAR = 5, NXDN = 6, MPT1327 = 7 };
+enum class Mode : int { OFF = 0, AUTO = 1, P25 = 2, DMR = 3, TETRA = 4, DSTAR = 5, NXDN = 6, MPT1327 = 7, YSF = 8 };
 
 inline int64_t now_ms() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -168,6 +168,8 @@ public:
     int64_t end() const { return base_ + static_cast<int64_t>(buf_.size()); }
     bool has(int64_t abs) const { return abs >= base_ && abs < end(); }
     void trim_before(int64_t abs);
+    // empty, the next push() lands at absolute index abs
+    void restart(int64_t abs) { buf_.clear(); base_ = abs; }
 private:
     std::vector<float> buf_;
     int64_t base_ = 0;
@@ -184,8 +186,13 @@ struct SymSrc {
     float center = 0.0f;  // Hz
     float pol = 1.0f;
     bool has(int k) const { return buf->has(sync_end + static_cast<int64_t>(k) * sps); }
+    // A symbol outside the history (in front of its start, past its end)
+    // reads as the centre (0: no information) instead of past the buffer -
+    // the receivers bound their reads; this keeps a slip from reading memory
     float sym(int k) const {
-        return pol * (buf->at(sync_end + static_cast<int64_t>(k) * sps) - center) / scale;
+        const int64_t i = sync_end + static_cast<int64_t>(k) * sps;
+        if (!buf->has(i)) return 0.0f;
+        return pol * (buf->at(i) - center) / scale;
     }
     // 4FSK dibit: +3 -> 01, +1 -> 00, -1 -> 10, -3 -> 11
     static uint8_t dibit(float s) { return s >= 2.0f ? 1 : (s >= 0.0f ? 0 : (s >= -2.0f ? 2 : 3)); }

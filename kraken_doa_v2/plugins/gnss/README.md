@@ -98,11 +98,11 @@ signal tracked alone reports under the satellite's id).
     every antenna's FFT bin), `In-band signal` (a weak coherent source under
     the noise - often a spoofer's PRNs together), `Spoofer` (the covariance of
     the satellites that share one signature), `DME/TACAN 1176 MHz` (L5)
-  - UI kinds (kraken_doa.html, the 📡 DF panel): `gnss` 🛰 for every system's
+  - UI kinds (kraken_doa.html, the 📡 DF panel): `gnss` (a satellite icon) for every system's
     satellites (list Satellite / System · direction · C/N0 / Captures, Dist +
     Δ pos from the sub-satellite points; sorted by system - GPS, Galileo,
     BeiDou, GLONASS, QZSS, NavIC, SBAS - then number, the system letter in its
-    colour), `beacon` 📡 for the DME / TACAN stations, `jammer` ⚠ / 🎭 for the
+    colour), `beacon` (an antenna) for the DME / TACAN stations, `jammer` (a warning sign) for the
     rest; a list of only this plugin's talkers keeps the satellites' columns
     and order, its jammers / spoofer / DME after the satellites. On the 🗺 Map
     each sub-satellite point is a satellite (body in the VFO's colour, panels

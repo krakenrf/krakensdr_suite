@@ -1,0 +1,264 @@
+#pragma once
+
+// Bearing history = the DoA recording (coherent mode, every VFO with DoA): an
+// always-on, bounded store of each VFO's MUSIC bearings over hours to days,
+// for the page's live azimuth-versus-time waterfall and long-term bearing
+// histogram (kraken_doa.html "BEARING HISTORY"), and the rows of the legacy
+// DoA recording formats (doa_logger.hpp), exported as files or streamed to
+// the page for its map replay (docs/dev/bearing-history.md).
+//
+// Feeds:
+// - rdf_mapper's sampler hands every NEW frame of a VFO with DoA to frame()
+//   (not stale after a retune - isResultStale -, with the station's position
+//   + heading at the frame's time, the same time alignment as the heat map).
+//   Each frame becomes a 360 x 1 deg lobe (the pseudospectrum linear,
+//   min..max -> 0..255, turned to the north frame by the heading; the array
+//   frame in compass sense when there is no heading), kept in a ring for the
+//   live waterfall and summed into the second's row.
+// - data_receiver calls music_frame() when a VFO's MUSIC publishes a frame:
+//   at the row interval (LOG_INTERVAL:, 1 ms .. 60 s, default 1 s - every
+//   frame when it is shorter than the frame rate) the frame's legacy row
+//   (capture_doa_record, the DOA_value.html row) is stored.
+// Frames while the noise source calibrates are dropped; while a debug playback
+// / recording plays (playback::active()) nothing is stored.
+//
+// Store (bearing_history.sqlite in the working directory, gitignored):
+//   secs  one row per VFO and second while the VFO is watched (coherent +
+//         DoA on + its MUSIC on, not calibrating) - the level, the squelch,
+//         and when MUSIC ran: the frames' mean lobe, peak, confidence,
+//         position, heading, bearing sigma. A watched second without frames =
+//         the signal was off (squelch closed); no row = nobody watched.
+//   mins  one row per VFO and minute: the confidence-weighted bearing
+//         histogram of its frames + watched / on seconds (the long spans).
+//   recs  the legacy rows (one per VFO and row interval while it has frames):
+//         every field of the DOA_value.html / SQLite row, the spectrum as the
+//         SQLite format's u8 blob + its max (deflated).
+//   strs  the station IDs the rows name.
+//   tracks  a frequency's history (key: frequency + talker ID, "" = the VFO's
+//         whole signal; a VFO moved by more than RETUNE_HZ continues the track
+//         within CLAIM_HZ of its new frequency, or starts one).
+// Bounded: past the size limit (BRG_HIST_MB, default DEFAULT_MB) the oldest
+// data, in recording order, moves into compressed archive files (bearing_archive/,
+// bearing_rotate.hpp) - or is deleted when archives are off; the archives have
+// their own limits (BRG_ARCH_MB, BRG_ARCH_DAYS). The database's freed pages are
+// reused - the file stays at about the limit. Queries and exports read through
+// the archives.
+//
+// Commands (control_handler.cpp): BRG_HIST:0|1 (persisted, default on),
+// BRG_HIST_MB:<MB> (persisted), BRG_HIST_DELETE:<vfo|-1>, GET_BRG_HIST,
+// BRG_HIST_EXPORT:<t0>:<t1>:<track|-1>:<csv|sqlite>:<name> (a file in
+// doa_recordings/), BRG_HIST_EXPORT_CANCEL; the LOG_* commands
+// (doa_logger.hpp). Per page (websocket_server.cpp, transport level, the
+// answer goes only to that page): BRG_HIST_Q (a histogram, binary type 12 sub
+// 1), BRG_HIST_AT (the lobe at a time, {"brg_hist_at":..}),
+// BRG_HIST_LIVE:<vfo|-1> (the waterfall's frames, binary type 12 sub 2).
+// Route: GET /bearing_history/export?t0=&t1=&track=&fmt= with the header
+// X-Kraken-Export: 1 (a span's rows as a legacy CSV / SQLite file, for the
+// page's replay).
+
+#include "decimator_manager.hpp"
+#include "doa_logger.hpp"
+
+#include <atomic>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace bhist {
+
+constexpr int BINS = 360;                  // stored lobe: 1 deg bins
+// the binary message type of the histogram (sub 1) and the live waterfall (sub 2); 10 and 11 are
+// sweep mode's (main's sweep mode took them first)
+constexpr uint32_t BRG_HIST_BIN_TYPE = 12;
+constexpr double RETUNE_HZ = 10000;        // a VFO moved further: another frequency's history
+constexpr double CLAIM_HZ = 5000;          // a frequency within this of a track continues it
+constexpr size_t LIVE_ROWS = 1200;         // frames kept per VFO for the live waterfall
+constexpr double DEFAULT_MB = 500, MIN_MB = 20, MAX_MB = 100000;
+constexpr int64_t STREAM_MAX_ROWS = 400000; // rows one /bearing_history/export request may carry
+// rows a thinned stream (&max=) may read: it reads the whole span to keep one of
+// each k - a long span would keep the export thread (and the replay waiting)
+// busy for minutes on a Pi (measured: bearing-history.md, (c'))
+constexpr int64_t STREAM_MAX_READ = 2000000;   // (the page's BH_RP_MAX_READ: keep equal)
+// a thinning group closes at a gap in its rows longer than max(this, every x the row
+// interval) - what a group spans at the interval; this: the page's shortest hold of a
+// replay row (LR_HOLD) - so rows across a quiet stretch never compete and each side
+// keeps a row the page can show
+constexpr int64_t THIN_GAP_MIN_MS = 30000;
+
+// frame flags (stored per second, sent with the live rows)
+constexpr uint32_t F_POS = 1;              // the station's position is known
+constexpr uint32_t F_NORTH = 2;            // its heading is known: the lobe is a compass bearing
+constexpr uint32_t F_STATIC = 4;           // a static location (Station Information)
+constexpr uint32_t F_COMPASS = 8;          // the heading came from a compass
+constexpr uint32_t F_HDG_OK = 16;          // the heading is good enough for the heat map (rdf_mapper's gates)
+constexpr uint32_t F_SANDBOX = 32;         // a debug playback's frame (live rows only, never stored)
+
+struct Frame {
+    int vfo = -1;
+    double freq_hz = 0;
+    int64_t t_ms = 0;                      // when its samples were taken (stamp - FRAME_LAG)
+    const float* spec = nullptr;           // pseudospectrum, linear, array frame (unit circle CCW from ANT0)
+    int n = 0;
+    double res_deg = 0;
+    float conf = 0;
+    bool pos = false;                      // position then known (lat, lon)
+    double lat = 0, lon = 0;
+    bool heading = false;                  // heading then known (hdg, compass deg)
+    double hdg = 0, spd = 0, yaw_dps = 0;
+    bool compass = false, fixed = false;   // heading from a compass / a static location
+    // every heading source of that moment (the bearing frames, protocol 3): the
+    // GPS course (gps_ok: it passes the heat map's gate - moving, not turning),
+    // the compass, a static location's fixed heading
+    bool gps = false, gps_ok = false, cmp = false, fix = false;
+    double gps_hdg = 0, cmp_hdg = 0, fix_hdg = 0;
+};
+
+void start();
+void stop();
+// rdf_mapper's sampler: every new frame of a VFO with DoA (cheap: a lobe + a queue)
+void frame(const Frame& f);
+// data_receiver, on the VFO's pipeline thread right after its MUSIC published
+// a frame: its legacy row when the row interval says so (cheap otherwise: a
+// lock + a compare)
+void music_frame(const DecimatorManager::DecimatorInstance& dec);
+
+// the startup settings replay ran (control_handler): before it nothing is
+// stored - the receiver doesn't know its frequency yet (it takes heimdall's
+// data for its default 100 MHz), rows would land on a wrong track
+void settings_restored();
+void set_enabled(bool on);
+bool enabled();
+bool set_max_mb(double mb);
+double max_mb();
+// the archives (bearing_archive.hpp, bearing_rotate.hpp): their size limit (0 =
+// off: the oldest is deleted when the store is full) and age limit in days
+// recorded (0 = none). from_page: a page's change (not the startup / replay) -
+// deletions wait DELETE_GRACE after the last one
+constexpr double ARCH_DEFAULT_MB = 1000, ARCH_MIN_MB = 20, ARCH_MAX_MB = 1000000;
+constexpr int ARCH_MAX_DAYS = 36500;
+bool set_arch_mb(double mb, bool from_page);
+bool set_arch_days(int days, bool from_page);
+double arch_mb();
+int arch_days();
+// a size limit changed from a page (BRG_HIST_MB): deletions wait the grace too
+void limit_changed_from_page();
+// {"brg_arch":{ver, dir, files:[...]}} (BRG_ARCH_LIST)
+std::string arch_list_message();
+// the archive list changed since the last call (the pages are sent it again)
+bool take_arch_changed();
+// BRG_ARCH_LIST: the folder rescanned on the archive thread (a stat per file, a file read
+// only when it changed), then every page sent the list (take_arch_changed); false: not
+// running - the caller sends arch_list_message() itself
+bool arch_list_request();
+// BRG_ARCH_DELETE:<name|day> / BRG_ARCH_EXPORT:<name|day>:<fmt>[:<file>]: queued; the
+// answer (or refusal) in the status' arch.last (a day: "<YYYY-MM-DD>@<store id>"; its
+// delete takes every part or none)
+void arch_command(const std::string& cmd);
+// an archive file's path for the download route ("" = no such archive)
+std::string arch_path(const std::string& name);
+// a day of one store, "<YYYY-MM-DD>@<store id>" (the list's `dayref` / days[].ref): true + its parts
+bool parse_day_ref(const std::string& ref, std::string* day, std::string* store);
+// what an archive reference names in the published list: a file name -> that file; a day
+// reference -> the day's files in recording order (part 1 first); empty: nothing listed
+std::vector<std::string> arch_names(const std::string& ref);
+// GET /bearing_archive/<name>: a consistent copy of the archive into a temporary
+// file (doa_recordings/bhx-arch-*.tmp, the caller removes it), made on the archive
+// thread - never of a file in the middle of a write. done(200, path) or done(code,
+// message); false: not now (not running, too many waiting)
+using SnapDone = std::function<void(int code, const std::string& path_or_msg)>;
+bool arch_snapshot(const std::string& name, SnapDone done);
+// the copy's bytes stay held (capped, counted as free for the disk rule) until the lease is dropped - the
+// route keeps it while it sends the copy; a copy nobody takes: copy_release
+std::shared_ptr<void> copy_lease(const std::string& path);
+void copy_release(const std::string& path);
+// the route: how to end a copy's download while it is sent (the disk rule takes the copies' room back first)
+void copy_on_cancel(const std::string& path, std::function<void()> fn);
+// the disk short: every download copy held is stopped and its bytes given back (true: there were some)
+bool release_copies();
+// the legacy rows' interval (LOG_INTERVAL:), 1 .. 60000 ms
+void set_interval_ms(int ms);
+int interval_ms();
+// forget the history of the VFO's current frequency (-1: everything)
+void delete_history(int vfo);
+// {"brg_hist":{on, mb, bytes, ..., vfos:[...], export:{...}}} - see the doc
+std::string status_message();
+bool status_changed();   // since the last status_message() (+ every 5 s)
+// a file in doa_recordings/ was written or finished since the last call (the
+// pages' recordings list is sent again)
+bool take_files_changed();
+
+// Per-page queries: parse cmd (BRG_HIST_Q:... / BRG_HIST_AT:...), run it on
+// the history's thread, the answer to reply() from there. false: malformed
+using Reply = std::function<void(std::string msg, bool binary)>;
+// page: the asking page (0: none) - a page has one question of a kind per VFO
+// queued at most: a newer one replaces a queued older one, which gets no answer
+bool query(const std::string& cmd, Reply reply, uint64_t page = 0);
+// the live waterfall: the VFO's frames after *seq (binary type 12 sub 2), at
+// most max (the newest); *seq moves on
+std::vector<std::string> live_rows(int vfo, uint64_t* seq, size_t max);
+
+// --- exports: a span of the legacy rows in the legacy formats ---------------
+struct Span {
+    int64_t t0_ms = 0, t1_ms = 0;          // [t0, t1)
+    int64_t track = -1;                    // a track's rows; -1 = every track (every VFO)
+    DoaFormat fmt = DoaFormat::CSV;
+    int64_t max_rows = 0;                  // a stream (the replay): at most ~this many - one row of each k (0: all)
+    std::string arch;                      // only this archive file's rows, or a day's ("<day>@<store>": every part, rows once in
+                                           // recording order) ("" = the store and this store's archives)
+    std::vector<std::pair<int64_t, int64_t>> spans;   // only rows inside these [a, b) ms (empty: all of [t0, t1))
+};
+// parse "<a>-<b>,<a>-<b>" (epoch s, decimals allowed; <= 64) into sp->spans; false + *err
+bool parse_spans(const std::string& s, Span* sp, std::string* err);
+// parse "<t0>:<t1>:<track|-1>:<csv|sqlite>" (epoch s, decimals allowed); false + *err
+bool parse_span(const std::string& s, Span* out, std::string* err);
+// write it into doa_recordings/<name> (a new file; one export at a time):
+// progress and the result in the status' "export"; false + *err: refused
+bool export_file(const Span& sp, const std::string& name, std::string* err);
+// BRG_HIST_EXPORT:'s argument "<t0>:<t1>:<track|-1>:<csv|sqlite>:<name>" ->
+// export_file; a refusal is also put into the status' "export" (state
+// "error"), so the page that asked sees why
+bool export_command(const std::string& arg, std::string* err);
+void export_cancel();
+// the same into a temporary file for the route: done() on the export thread
+// with the HTTP status (200: path = the file, to stream and remove; else
+// path = the message), the rows, the first stored second of the span
+// (every: 1 = every row of the span, k = one row of each k - Span::max_rows)
+using StreamDone = std::function<void(int status, const std::string& path, int64_t rows, int64_t first_s, int64_t every)>;
+// (round 9, D2) the same with the answer's note: "" or, at 200, what the file lacks - blocks of an archive that did not
+// decode were skipped ("some of the archive <name> could not be read (a block that does not decode)"); the route sends
+// it as the header X-Kraken-Partial
+using StreamDoneNote = std::function<void(int status, const std::string& path, int64_t rows, int64_t first_s, int64_t every, const std::string& note)>;
+bool export_stream(const Span& sp, StreamDoneNote done, std::string* err, std::shared_ptr<std::atomic<bool>> gone = nullptr);
+// gone: set when the client goes away - the export then ends at its next step
+// (waiting or halfway) with 499 and its place in the queue is free
+bool export_stream(const Span& sp, StreamDone done, std::string* err, std::shared_ptr<std::atomic<bool>> gone = nullptr);
+
+// --- the legacy DoA Recording session (LOG_START .. LOG_STOP; doa_logger.hpp)
+struct SessionInfo {
+    bool running = false;                  // LOG_START .. LOG_STOP
+    bool finishing = false;                // LOG_STOP sent, the last rows being written
+    DoaFormat fmt = DoaFormat::SQLITE;
+    std::string name;                      // the file in doa_recordings/
+    int64_t t0_ms = 0, t1_ms = 0;
+    uint64_t bytes = 0, entries = 0;
+    std::string err;
+};
+// the rows queued from now on (every VFO, by row number - not by the clock)
+// go into doa_recordings/<name> too (added to an existing file, as the logger
+// did). Never waits: the file is opened on the export thread, a session still
+// being finished is followed by this one. false + *err: refused (no name, CSV
+// onto SQLite, a file export's name, the store can't record)
+bool session_start(DoaFormat fmt, const std::string& name, std::string* err);
+// the rows queued up to now are written, then the file closed (asynchronous;
+// SessionInfo::finishing until then)
+void session_stop();
+bool session_wait(int timeout_ms);         // true: no session busy (any more)
+SessionInfo session_info();
+// a session or a file export writes doa_recordings/<name> (LOG_DELETE refuses it)
+bool name_busy(const std::string& name);
+// the store can't write ("" = fine): the database can't be opened / the last write failed
+std::string store_error();
+
+}  // namespace bhist

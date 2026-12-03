@@ -487,7 +487,7 @@ private:
     double carrier_mhz() const {
         const double rf = host.rf_hz();
         if (!std::isfinite(rf)) return NAN;
-        return (rf + (host.rf_inverted() ? -1 : 1) * main_.off_hz) / 1e6;
+        return (rf + main_.off_hz) / 1e6;
     }
     // the nominal channel (50 kHz grid; markers 75 MHz)
     double channel_mhz() const {
@@ -675,6 +675,7 @@ private:
 
 KRAKEN_PLUGIN(Ils, {.id = "ils",
                     .name = "ILS / VOR / marker",
+                    .category = "Aviation",
                     .description = "Aviation navigation aids: ILS localizer (108-112 MHz) and glide slope (329-335 MHz) - "
                                    "course / glide path deviation (DDM), two-carrier systems; VOR (108-118 MHz) - radial; "
                                    "marker beacons (75 MHz); Morse idents; the paired glide slope / DME channel. A 48 kHz VFO "

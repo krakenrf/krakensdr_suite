@@ -1,4 +1,6 @@
 #include "control_handler.hpp"
+#include "sweep.hpp"
+#include "wb_board.hpp"
 #include "playback.hpp"
 #include "recorder.hpp"
 #include "globals.hpp"
@@ -9,6 +11,8 @@
 #include "signal_processing/fft_processor.hpp"
 #include "signal_processing/beamformer.hpp"
 #include "signal_processing/music_processor.hpp"
+#include "signal_processing/bin_doa.hpp"
+#include "sigclass_service.hpp"
 #include "decimator_manager.hpp"
 #include "scanner_manager.hpp"
 #include "continuous_scanner.hpp"
@@ -18,10 +22,13 @@
 #include "message_builders.hpp"
 #include "incidents.hpp"
 #include "saved_freqs.hpp"
+#include "sf_scanner.hpp"
+#include "trunk_follow.hpp"
 #include "decoder_log.hpp"
 #include "rdf_mapper.hpp"
 #include "array_cal.hpp"
 #include "voice2text.hpp"
+#include "bearing_history.hpp"
 #include "networking/data_receiver.hpp"
 #include "networking/web_mapper.hpp"
 #include "networking/websocket_server.hpp"
@@ -33,7 +40,13 @@
 #include "geo_address.hpp"   // geo::json_parse
 #include "digital/dig_plugin.hpp"
 #include "utils/parse_num.hpp"
+#include "power.hpp"
+#include "updater.hpp"
+#include "antenna_bias.hpp"
+#include "submit.hpp"
+#include "cert_status.hpp"
 #include <string>
+#include <utility>
 #include <sstream>
 #include <iostream>
 #include <algorithm>
@@ -129,6 +142,9 @@ static void broadcast(const string& json) {
 
 // True while the saved settings are replayed (see the note further down)
 static std::atomic<bool> g_replaying_settings{false};
+// the startup replay ran (the sweep's saved plan is the client's): until then
+// a sweep mode adopted from heimdall's header leaves the plan to the replay
+static std::atomic<bool> g_settings_replayed{false};
 
 // --- AI assistant + decoder plugins ---
 //   AI_STATE                       -> {"ai_state":{...,"log":[...]}} + plugins, conversations, marks
@@ -323,7 +339,15 @@ static bool is_query_command(string_view msg) {
            msg.starts_with("LOG_DELETE:") ||   // delete acks via its own list broadcast
            msg.starts_with("AI_") ||           // AI assistant: results come as ai_event / ai_state
            msg.starts_with("PLUGIN") ||        // plugins: own broadcasts
+           // bearing history: a deletion / an export answer with {"brg_hist":...};
+           // BRG_HIST_SEL: (a command of the first bearing-history pages) is ignored
+           msg.starts_with("BRG_HIST_SEL:") || msg.starts_with("BRG_HIST_DELETE:") ||
+           msg.starts_with("BRG_HIST_EXPORT") ||
+           // the archives' list / deletion / export: {"brg_arch":..} and the status' arch.last
+           msg == "BRG_ARCH_LIST" || msg.starts_with("BRG_ARCH_DELETE:") || msg.starts_with("BRG_ARCH_EXPORT:") ||
            msg.starts_with("SF_") ||           // 📻 saved frequencies + map markers: {"savedfreq":...} broadcasts
+           msg.starts_with("SFSCAN_") ||       // 📻 saved-frequency scan: {"sfscan":...} broadcasts (saves its settings itself)
+           msg.starts_with("TRUNK_") ||        // trunk following: {"trunk":...} broadcasts (saves its settings itself)
            msg.starts_with("ARRAY_CAL") ||     // ✈ array calibration: {"array_cal":...} broadcasts
            msg.starts_with("RECORDER_") ||     // 📼 recorder: {"recorder":...} / {"recordings":...} broadcasts
            msg.starts_with("AUDIO_VFO:") ||    // 🔊 VFOs heard: decimator_info broadcasts
@@ -334,6 +358,8 @@ static bool is_query_command(string_view msg) {
            // operating mode / independent tuners: {"operating_mode":...} broadcasts
            msg.starts_with("OPERATING_MODE:") || msg.starts_with("WIDEBAND_MODE:") ||
            msg.starts_with("TUNER_") || msg.starts_with("TUNERS:") ||
+           // sweep mode: {"sweep":...} broadcasts (the handlers save their settings)
+           msg.starts_with("SWEEP_") ||
            msg.starts_with("FFT_DECIMATION:");    // removed setting, ignored
 }
 
@@ -351,7 +377,10 @@ static bool is_replayed_command(string_view msg) {
         // only does while beamforming is on)
         "BEAMFORMING_MODE:", "MANUAL_STEERING:", "STEERING_ANGLE:",
         "MVDR_DIAGONAL_LOADING:",
-        "STATION_ID:", "LOCATION_SOURCE:", "STATIC_LOCATION:",
+        "BIN_DOA:",   // 🎨 bearing spectrum
+        "CW_PITCH:", "CW_WIDTH:",   // the CW demod's BFO pitch and filter
+        "SIGCLASS:",  // Signal ID (the pages draw the {"sigclass"} state)
+        "STATION_ID:", "STATION_COLOR:", "LOCATION_SOURCE:", "STATIC_LOCATION:",
         "LOG_INTERVAL:", "LOG_FORMAT:",
         "WEB_MAPPER:", "WEB_MAPPER_MODE:", "WEB_MAPPER_KEY:",
         "WEB_MAPPER_URL:", "WEB_MAPPER_WS_PORT:",
@@ -416,9 +445,16 @@ static void store_for_replay(string_view msg, size_t key_len) {
 // POSITIONS, not ids: ids can become non-contiguous after removals but are
 // renumbered 0..N-1 on the next start. "0,2" = the first and third, "-1" =
 // none (was ONE position - the single "Audio Src": an older kraken_doa reads
-// the first number, "-1" as the first VFO).
+// the first number, "-1" as the first VFO). The bandwidth: field 2 the nearest
+// BANDWIDTH_OPTIONS index (what an older kraken_doa reads), the last field
+// (12) the bandwidth in Hz (arbitrary bandwidths; a file without it: the index).
 static string build_decimator_snapshot() {
     auto info = decimator_manager.getDecimatorInfoList();
+    // the trunk manager's voice VFOs are never part of the user's setup: left
+    // out, the positions of the VFOs heard counted without them
+    info.erase(std::remove_if(info.begin(), info.end(),
+                              [](const DecimatorManager::DecimatorInfo& d) { return trunk::is_trunk_vfo(d.id); }),
+               info.end());
     string heard;
     for (size_t i = 0; i < info.size(); i++)
         if (info[i].audio_out) heard += (heard.empty() ? "" : ",") + to_string(i);
@@ -428,14 +464,17 @@ static string build_decimator_snapshot() {
     for (size_t i = 0; i < info.size(); i++) {
         const auto& d = info[i];
         if (i) ss << ";";
-        ss << d.frequency_offset_hz << "," << d.bandwidth_index << ","
+        float off = d.frequency_offset_hz;
+        trunk::home_offset(d.id, &off);   // (a control VFO an excursion moved: where it is at home)
+        ss << off << "," << d.bandwidth_index << ","
            << DecimatorManager::demodModeToString(d.demod_mode) << ","
            << (d.squelch_enabled ? 1 : 0) << "," << d.squelch_level << ","
            << d.squelch_method << ",0,"   // (was the eigenvalue threshold: the column stays for older files)
            << dig::mode_string(static_cast<dig::Mode>(d.digital_mode), d.digital_plugin) << ","
            << dig::options_to_string(d.digital_opts) << ",";
         auto inst = decimator_manager.getDecimator(d.id);
-        ss << (inst ? inst->tuner_channel.load() : 0) << "," << (d.transcribe ? 1 : 0);
+        ss << (inst ? inst->tuner_channel.load() : 0) << "," << (d.transcribe ? 1 : 0)
+           << "," << d.bandwidth_hz;
     }
     return ss.str();
 }
@@ -445,10 +484,12 @@ static string build_decimator_snapshot() {
 // would capture their transient state.
 static void record_decimator_snapshot() {
     if (g_replaying_settings.load()) return;
+    // the trunk manager setting up its voice VFOs: the snapshot leaves them out anyway
+    if (trunk::dispatching()) return;
     // While a scanner runs, the live VFO set is the scan's (offsets, VFOs heard,
     // bandwidths it moved) - saving it made the scan state the user's setup
     // after a restart. Edits made during a scan are therefore not persisted.
-    if (scanner_manager.isRunning() || continuous_scanner.isRunning()) return;
+    if (scanner_manager.isRunning() || continuous_scanner.isRunning() || sfscan::running()) return;
     SettingsStore::record("DECIMATORS:" + build_decimator_snapshot());
 }
 
@@ -467,6 +508,7 @@ static bool apply_decimator_snapshot(const string& snap) {
         std::string plugin;
         int tuner = 0;
         bool transcribe = false;   // 🗣 Voice to Text
+        int bw_hz = 0;             // the bandwidth in Hz (0 = the index's)
     };
     vector<int> heard_pos;   // list positions of the VFOs heard
     vector<Vfo> vfos;
@@ -499,11 +541,22 @@ static bool apply_decimator_snapshot(const string& snap) {
             // or the old "verbose/slot/nac/invert")
             string tok;
             if (getline(es, tok, ',') && !dig::parse_mode_string(tok, &v.digital, &v.plugin)) v.digital = dig::Mode::OFF;
-            if (getline(es, tok, ',')) v.dopts = dig::options_from_string(tok);
+            if (getline(es, tok, ',')) {
+                // options stored before the logging mode (2026-11-19) get Log; Log All where the
+                // old log types had raw frames (DECODER_LOG_TYPES is replayed before DECIMATORS).
+                // Stored before the per-VFO Positions every: the old global DECODER_LOG_POS_S
+                // (also replayed before), so nothing changes for an updated receiver
+                bool no_log_key = false, no_pos_key = false;
+                v.dopts = dig::options_from_string(tok, &no_log_key, &no_pos_key);
+                if (no_log_key && declog::legacy_raw()) v.dopts.log = dig::LOG_ALL;
+                if (no_pos_key) v.dopts.pos_s = declog::pos_interval();
+            }
             // optional (newer files): the VFO's tuner (wideband / independent mode)
             if (getline(es, tok, ',') && !tok.empty()) v.tuner = std::clamp(stoi(tok), 0, MAX_CHANNELS - 1);
             // optional (newer files): Voice to Text on this VFO
             if (getline(es, tok, ',')) v.transcribe = tok == "1";
+            // optional (newer files): the bandwidth in Hz (any width)
+            if (getline(es, tok, ',') && !tok.empty()) v.bw_hz = clamp_bandwidth_hz(stof_finite(tok));
             vfos.push_back(v);
         }
     } catch (const exception&) {
@@ -511,6 +564,9 @@ static bool apply_decimator_snapshot(const string& snap) {
     }
     if (vfos.empty()) return false;
 
+    // the snapshot works by list position: the trunk manager's voice VFOs go
+    // first (a replay after a playback, RESET_SETTINGS)
+    trunk::release_all_vfos("settings");
     auto info = decimator_manager.getDecimatorInfoList();
     while (info.size() < vfos.size()) {
         if (decimator_manager.addDecimator() < 0) break;
@@ -526,12 +582,16 @@ static bool apply_decimator_snapshot(const string& snap) {
         const Vfo& v = vfos[i];
         int id = info[i].id;
         decimator_manager.setFrequencyOffset(id, v.offset_hz);
-        decimator_manager.setBandwidthIndex(id, v.bw_index);
+        if (v.bw_hz > 0) decimator_manager.setBandwidthHz(id, v.bw_hz);
+        else decimator_manager.setBandwidthIndex(id, v.bw_index);
         decimator_manager.setDemodMode(id, v.demod);
         decimator_manager.setSquelchEnabled(id, v.sq_en);
         decimator_manager.setSquelchLevel(id, v.sq_db);
         decimator_manager.setSquelchMethod(id, v.sq_method);
-        if (auto inst = decimator_manager.getDecimator(id)) inst->tuner_channel = v.tuner;
+        // a tuner this receiver doesn't have (a snapshot from a bigger array -
+        // a KrakenSDR's VFOs on one generic dongle): tuner 0
+        if (auto inst = decimator_manager.getDecimator(id))
+            inst->tuner_channel = v.tuner < std::clamp(active_num_elements.load(), 1, MAX_CHANNELS) ? v.tuner : 0;
         if (v.digital != dig::Mode::OFF) decimator_manager.setDigitalOptions(id, v.dopts);
         decimator_manager.setDigitalMode(id, v.digital, v.plugin);
         decimator_manager.setTranscribe(id, v.transcribe);
@@ -555,11 +615,24 @@ vector<string> ControlHandler::get_connect_sync_messages() {
     // Live toggle state first, then stored settings
     out.push_back(make_sync_cmd_json(fm_enabled.load() ? "FM:1" : "FM:0"));
     out.push_back(make_sync_cmd_json(doa_enabled.load() ? "DOA:1" : "DOA:0"));
+    out.push_back(make_sync_cmd_json(doa_debug_enabled() ? "DOA_DEBUG:1" : "DOA_DEBUG:0"));   // (never saved)
     // Wideband (downconverter) variant state - tells the browser whether to
     // show the mixing-side controls and which RF range to allow
     out.push_back(build_wb_variant_json());
     // Operating mode + independent mode's per-tuner tuning
     out.push_back(build_operating_mode_json());
+    // sweep mode's settings (a page takes it as "the receiver knows sweep mode")
+    out.push_back(sweep::state_json());
+    // ⏻ / ↻ the power actions this installation offers (and one in progress)
+    out.push_back(power::state_message());
+    // ⬇ the checkout, its upstream and the last check for updates
+    out.push_back(updater::state_message());
+    // the antenna bias tees as heimdall reports them (also in every system_status)
+    out.push_back(antbias::state_message());
+    // Send IQ to KrakenRF: a recording / upload in progress, or the last result
+    out.push_back(submit::state_message());
+    // Signal ID: its state and the signals identified so far
+    out.push_back(sigsvc::state_json());
     std::lock_guard<std::mutex> lock(sync_store_mutex);
     for (const auto& [key, cmd] : sync_replay_store) {
         out.push_back(make_sync_cmd_json(cmd));
@@ -585,6 +658,7 @@ std::string ControlHandler::request_plugin_tune(int vfo, double rf_hz) {
     if (!is_finite_value(rf_hz) || rf_hz <= 0) return "not a frequency";
     if (playback::active()) return "debug playback: the receiver frequency is fixed";
     if (wideband_mode_enabled.load(std::memory_order_relaxed)) return "the receiver is in wideband scan mode";
+    if (sweep_mode_enabled.load(std::memory_order_relaxed)) return "the receiver is in sweep mode";
     // the VFO sits at (or near) its tuner's centre: the RF itself must be tunable
     const uint64_t hz = static_cast<uint64_t>(llround(rf_hz));
     if (wb_variant_enabled.load(std::memory_order_relaxed)) {
@@ -671,7 +745,12 @@ bool ControlHandler::follow_wideband_ring(uint64_t rf_hz, bool from_stream) {
 // the DOA: handler's wideband branch; the scanner's worker thread calls the former)
 static std::mutex wideband_state_mutex;
 
-static const char* mode_name(int m) { return m == 1 ? "wideband" : m == 2 ? "independent" : "coherent"; }
+static const char* mode_name(int m) {
+    return m == 1 ? "wideband" : m == 2 ? "independent" : m == 3 ? "sweep" : "coherent";
+}
+
+// Why a tuning command can't run in sweep mode (the tuners follow the sweep)
+static const char* SWEEP_REFUSAL = "not in sweep mode - the tuners follow the sweep (Mode: Coherent / Wideband / Independent to tune)";
 
 // When the client last changed the mode itself (steady ms): heimdall's packets
 // keep reporting the old mode for a moment, which must not be "adopted" back
@@ -681,7 +760,7 @@ static long long steady_ms_now() {
         std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
-string ControlHandler::build_operating_mode_json() {
+string ControlHandler::build_operating_mode_json(const string& error) {
     ostringstream o;
     o << "{\"operating_mode\":{\"mode\":\"" << mode_name(operating_mode_index()) << "\",\"tuners\":[";
     for (int i = 0; i < MAX_CHANNELS; i++) {
@@ -689,8 +768,46 @@ string ControlHandler::build_operating_mode_json() {
         o << "{\"f\":" << static_cast<long long>(llround(indep_tuner_freq_hz[i].load()))
           << ",\"g\":" << indep_tuner_gain_db[i].load() << "}";
     }
-    o << "]}}";
+    // generic RTL-SDRs (no KrakenSDR): the page disables Coherent (and
+    // Wideband with one tuner: system_status active_elements)
+    o << "],\"generic_rtlsdr\":" << (server_generic_rtlsdr.load() ? "true" : "false");
+    if (!error.empty()) o << ",\"error\":\"" << json_escape(error) << "\"";
+    o << "}}";
     return o.str();
+}
+
+// Why heimdall can't run mode m now ("" = it can): generic RTL-SDRs have no
+// coherent array, and one tuner no wideband scan. A debug playback is a
+// coherent array of its own (its packets never set the generic flag)
+static string generic_mode_refusal(int m) {
+    if (!server_generic_rtlsdr.load() || playback::active()) return "";
+    if (m == 0) return "coherent mode needs a KrakenSDR - generic RTL-SDRs run as independent receivers";
+    if (m == 1 && min(active_num_elements.load(), num_channels.load()) < 2)
+        return "the wideband scan needs two or more tuners";
+    return "";
+}
+
+void ControlHandler::on_generic_rtlsdr_changed() {
+    broadcast(build_operating_mode_json());
+}
+
+void ControlHandler::clamp_vfo_tuners() {
+    const int n = std::clamp(active_num_elements.load(), 1, MAX_CHANNELS);
+    bool moved = false;
+    for (const auto& inst : decimator_manager.getAllDecimators()) {
+        if (!inst || inst->being_deleted.load()) continue;
+        const int t = inst->tuner_channel.load();
+        if (t < n) continue;
+        inst->tuner_channel = 0;
+        moved = true;
+        cout << "VFO " << inst->id << ": tuner " << t << " is gone (" << n << " tuner" << (n == 1 ? "" : "s")
+             << ") - on tuner 0 now" << endl;
+    }
+    if (moved) broadcast(MessageBuilders::build_decimator_info_message());
+    // the sweep's tuners: indices that are gone drop out (none left = all)
+    sweep::on_elements();
+    if (sweep_mode_enabled.load() && sweep::take_plan_changed()) send_sweep_plan_now();
+    broadcast(sweep::state_json());
 }
 
 bool ControlHandler::apply_operating_mode_state(int mode) {
@@ -726,6 +843,12 @@ bool ControlHandler::apply_operating_mode_state(int mode) {
             }
             wideband_mode_enabled = (mode == 1);
             independent_mode_enabled = (mode == 2);
+            sweep_mode_enabled = (mode == 3);
+            // the sweep engine takes the packets only in sweep mode (sweep.hpp);
+            // back from it every averaged spectrum restarts (they hold the
+            // bands from before the sweep)
+            if (cur == 3 || mode == 3) sweep::on_mode(mode == 3);
+            if (cur == 3) fft_reset_generation.fetch_add(1, std::memory_order_release);
             if (mode == 0 && doa_enabled_before_wideband.exchange(false)) {
                 if (!doa_enabled.load(std::memory_order_relaxed)) {
                     doa_enabled = true;
@@ -737,6 +860,7 @@ bool ControlHandler::apply_operating_mode_state(int mode) {
         }
     }
     if (changed) broadcast(build_operating_mode_json());
+    if (changed) broadcast(sweep::state_json());   // "active"
     return changed;
 }
 
@@ -755,7 +879,10 @@ static string tuners_string() {
     ostringstream o;
     for (int i = 0; i < MAX_CHANNELS; i++) {
         if (i) o << ",";
-        o << static_cast<long long>(llround(indep_tuner_freq_hz[i].load())) << "/" << indep_tuner_gain_db[i].load();
+        double f = indep_tuner_freq_hz[i].load();
+        float g = indep_tuner_gain_db[i].load();
+        trunk::tuner_home(i, &f, &g);   // (a voice tuner of the trunk manager: where the user had it)
+        o << static_cast<long long>(llround(f)) << "/" << g;
     }
     return o.str();
 }
@@ -773,26 +900,184 @@ static void send_independent_tuner(int ch) {
     ControlHandler::send_control_command(o.str());
 }
 
+// 📻 A saved-frequency scan ended: what it left tuned is the user's now (its
+// retunes, gains and VFO changes weren't saved while it ran - sfscan::dispatching)
+static void persist_after_sf_scan() {
+    if (g_replaying_settings.load()) return;
+    char c[48];
+    if (independent_mode_enabled.load()) {
+        SettingsStore::record("TUNERS:" + tuners_string());
+    } else {
+        // (wideband scan mode: no FREQ, as before - WIDEBAND_FREQ isn't a
+        // saved setting; the gain is)
+        if (!wideband_mode_enabled.load()) {
+            if (const uint64_t hz = requested_freq_hz.load()) {
+                snprintf(c, sizeof c, "FREQ:%.6f", hz / 1e6);
+                SettingsStore::record(c);
+            }
+        }
+        const float g = ChannelManager::get_gain(active_channel.load());
+        snprintf(c, sizeof c, "GAIN:%.1f", g < 0 ? -1.0f : g);
+        SettingsStore::record(c);
+    }
+    record_decimator_snapshot();
+}
+
+// Sweep mode asked of heimdall (steady ms; 0 = not waiting), when its header
+// last showed the sweep flag, and the reason an older heimdall gave
+static std::atomic<long long> g_sweep_asked_ms{0};
+static std::atomic<bool> g_sweep_refused{false};
+static std::mutex g_sweep_reason_mu;
+static string g_sweep_reason;
+// heimdall shows the flag within ~1 s of the switch; an older one never does
+static constexpr long long SWEEP_FALLBACK_MS = 4000;
+
 void ControlHandler::note_server_mode(int mode) {
     static std::atomic<bool> pending{false};
     if (mode == operating_mode_index()) return;
+    // the client in sweep mode that heimdall hasn't shown yet: note_sweep_header decides
+    if (sweep_mode_enabled.load(std::memory_order_relaxed) && g_sweep_asked_ms.load(std::memory_order_relaxed) != 0) return;
+    // The client in coherent mode against generic RTL-SDRs (the startup
+    // default, a coherent request heimdall refused): it can't be - follow at
+    // once, and don't save it (a KrakenSDR's saved mode stays the user's)
+    auto forced = [] {
+        return operating_mode_index() == 0 && !generic_mode_refusal(0).empty();
+    };
     // A change the client made itself is still on its way through heimdall
-    if (steady_ms_now() - g_mode_change_ms.load(std::memory_order_relaxed) < 3000) return;
+    if (!forced() && steady_ms_now() - g_mode_change_ms.load(std::memory_order_relaxed) < 3000) return;
     if (!loop || pending.exchange(true)) return;
-    loop->defer([mode] {
+    loop->defer([mode, forced] {
         pending = false;
+        const bool force = forced();
         if (mode == operating_mode_index() ||
-            steady_ms_now() - g_mode_change_ms.load(std::memory_order_relaxed) < 3000) return;
-        cout << "heimdall is in " << mode_name(mode) << " mode - following it" << endl;
+            (!force && steady_ms_now() - g_mode_change_ms.load(std::memory_order_relaxed) < 3000)) return;
+        cout << "heimdall is in " << mode_name(mode) << " mode - following it"
+             << (force ? " (generic RTL-SDRs: no coherent mode)" : "") << endl;
         if (mode == 2) {
             // what the tuners actually run (the header's float frequency)
             for (int i = 0; i < min(num_channels.load(), MAX_CHANNELS); i++)
                 indep_tuner_freq_hz[i] = static_cast<double>(tuner_frequencies[i].load());
         }
         if (mode != 1 && scanner_manager.isRunning()) scanner_manager.stop();
+        if (mode != 0 && continuous_scanner.isRunning()) continuous_scanner.stop();
+        if (sfscan::running()) sfscan::stop(string("heimdall switched to ") + mode_name(mode) + " mode");
+        // heimdall sweeps: with the client's plan (the same, normally - both
+        // persist it); before the startup replay the replay sends it (the
+        // settings here are still the defaults)
+        if (mode == 3) {
+            // a recording (IQ: a fixed band; audio: nothing is demodulated) ends here
+            if (rec::writing()) handle_websocket_message("RECORDER_STOP");
+            sweep::set_running(true);
+            if (g_settings_replayed.load()) send_sweep_plan_now();
+        }
         apply_operating_mode_state(mode);
-        SettingsStore::record(string("OPERATING_MODE:") + mode_name(mode));
+        if (!force) SettingsStore::record(string("OPERATING_MODE:") + mode_name(mode));
     });
+}
+
+void ControlHandler::note_sweep_header(int hmode) {
+    const long long now = steady_ms_now();
+    if (hmode == 3) {
+        g_sweep_asked_ms.store(0, std::memory_order_relaxed);   // heimdall sweeps
+        return;
+    }
+    const long long asked = g_sweep_asked_ms.load(std::memory_order_relaxed);
+    if (asked == 0 || !sweep_mode_enabled.load(std::memory_order_relaxed)) return;
+    if (!g_sweep_refused.load(std::memory_order_relaxed) && now - asked < SWEEP_FALLBACK_MS) return;
+    if (!loop || g_sweep_asked_ms.exchange(0) == 0) return;   // once
+    loop->defer([hmode] {
+        if (!sweep_mode_enabled.load()) return;
+        string why;
+        {
+            std::lock_guard<std::mutex> lk(g_sweep_reason_mu);
+            why = g_sweep_reason;
+        }
+        why = why.empty() ? "heimdall did not switch to sweep mode (an older heimdall? update it)"
+                          : "heimdall refused sweep mode: " + why;
+        const int back = hmode == 3 ? 0 : hmode;
+        cerr << "Sweep mode: " << why << " - back to " << mode_name(back) << " mode" << endl;
+        apply_operating_mode_state(back);
+        SettingsStore::record(string("OPERATING_MODE:") + mode_name(back));
+        broadcast(build_operating_mode_json(why));
+    });
+}
+
+void ControlHandler::ingest_sweep_reply(const char* data, size_t n) {
+    // heimdall answers every command with ONE line, "status" first; the 2 Hz
+    // status broadcast has no "status". Whole lines only (a reply can be split
+    // over two reads), and only the replies that answer a sweep request:
+    // set_operating_mode's ({"status":"success","operating_mode":..} or one of
+    // its errors) and an older heimdall's "Unknown command" for set_sweep (a
+    // hint for the reason only - other unknown commands exist). Unrelated
+    // errors that merely contain "mode" / "sweep" are not a refusal
+    static std::mutex mu;
+    static string buf;
+    std::lock_guard<std::mutex> lk(mu);
+    const long long asked = g_sweep_asked_ms.load(std::memory_order_relaxed);
+    if (asked == 0 || steady_ms_now() - asked > SWEEP_FALLBACK_MS) {
+        buf.clear();
+        return;
+    }
+    buf.append(data, n);
+    if (buf.size() > (64u << 10)) buf.erase(0, buf.size() - (64u << 10));
+    size_t nl;
+    while ((nl = buf.find('\n')) != string::npos) {
+        const string line = buf.substr(0, nl);
+        buf.erase(0, nl + 1);
+        if (line.find("\"status\":\"error\"") == string::npos) continue;
+        const size_t m = line.find("\"message\":\"");
+        if (m == string::npos) continue;
+        const size_t a = m + 11, b = line.find('"', a);
+        const string msg = b == string::npos ? string() : line.substr(a, std::min<size_t>(b - a, 160));
+        const bool refusal = msg == "mode must be coherent, wideband or independent" ||   // an older heimdall
+                             msg == "sweep mode refused (not available on this hardware)" ||
+                             msg == "stop the scanner first";
+        if (msg == "Unknown command") {
+            std::lock_guard<std::mutex> lk2(g_sweep_reason_mu);
+            if (g_sweep_reason.empty()) g_sweep_reason = "it doesn't know set_sweep (an older heimdall - update it)";
+            continue;
+        }
+        if (!refusal) continue;
+        {
+            std::lock_guard<std::mutex> lk2(g_sweep_reason_mu);
+            g_sweep_reason = msg == "mode must be coherent, wideband or independent"
+                                 ? "it doesn't know sweep mode (an older heimdall - update it)" : msg;
+        }
+        g_sweep_refused.store(true, std::memory_order_relaxed);
+    }
+}
+
+// After a settings replay (startup, Reset settings): still in sweep mode - the
+// replayed mode was sweep, or another mode was refused (generic RTL-SDRs:
+// coherent), or heimdall's sweep was adopted before the replay - heimdall gets
+// the replayed plan: the SWEEP_* setters send nothing during a replay, and
+// heimdall may hold another plan (its own persisted one). Sent even when the
+// replayed OPERATING_MODE:sweep sent it already (heimdall restarts only on a
+// changed plan)
+static void sweep_plan_after_replay() {
+    if (!sweep_mode_enabled.load()) return;
+    sweep::take_plan_changed();
+    ControlHandler::send_sweep_plan_now();
+}
+
+// the plan, then the gain table (heimdall doesn't keep it: it goes wherever the
+// plan goes)
+void ControlHandler::send_sweep_plan_now() {
+    send_control_command(sweep::plan_command());
+    send_sweep_gains_now();
+}
+
+// (counted as asked BEFORE what heimdall sent so far is read: an answer to an earlier
+// table drained here then leaves this one open and is not taken over it)
+void ControlHandler::send_sweep_gains_now() {
+    sweep::note_gains_asked();
+    DataReceiver::drain_control_socket();
+    sweep::note_gains_sent();
+    send_control_command(sweep::gains_command());
+}
+
+void ControlHandler::send_sweep_plan() {
+    if (sweep_mode_enabled.load()) send_sweep_plan_now();
 }
 
 // Handle legacy FREQ_OFFSET[_n] for a decimator by POSITION. Decimator IDs
@@ -833,7 +1118,7 @@ static void broadcast_recording_status() {
 static std::string build_log_list_json() {
     // For the file currently being recorded, report the live logical size (same
     // as the status panel) instead of the lagging on-disk main-file size.
-    bool running = doa_logger.isRunning();
+    bool running = doa_logger.isBusy();
     std::string active = running ? doa_logger.activeFilename() : std::string();
     uint64_t active_bytes = running ? doa_logger.fileBytes() : 0;
 
@@ -878,14 +1163,25 @@ void ControlHandler::handle_message_impl(string_view message) {
             // Standard hardware: heimdall only tunes the R820T range
             throw CommandRejected("outside the tuner range (24-1766 MHz)");
         }
+        if (sweep_mode_enabled.load(std::memory_order_relaxed)) {
+            if (!g_replaying_settings.load()) throw CommandRejected(SWEEP_REFUSAL);
+            // the replay (a start with heimdall sweeping, Reset settings): the
+            // frequency is the user's - kept for coherent / wideband scan mode,
+            // sent to heimdall when the mode leaves sweep (OPERATING_MODE:)
+            requested_freq_hz.store(freq_hz, std::memory_order_relaxed);
+            forEachMusicProcessor([&](auto* mp) { mp->setFrequency(static_cast<float>(freq_hz)); });
+            return;
+        }
 
         // If wideband mode is active, disable it first to turn off bias-tee/noise source
         // A manual retune ends a discrete scan: heimdall would keep hopping
         // over it (and the client scanner is only fed in wideband mode)
-        if (scanner_manager.isRunning() && !g_replaying_settings.load()) {
+        if (scanner_manager.isRunning() && !g_replaying_settings.load() && !trunk::dispatching()) {
             cout << "Manual retune: stopping the discrete scanner" << endl;
             scanner_manager.stop();
         }
+        if (sfscan::running() && !sfscan::dispatching() && !trunk::dispatching() && !g_replaying_settings.load())
+            sfscan::stop("the receiver was retuned by hand");
         if (wideband_mode_enabled.load(std::memory_order_relaxed)) {
             cout << "Disabling wideband mode before manual frequency retune (prevents bias-tee staying active)" << endl;
 
@@ -898,10 +1194,11 @@ void ControlHandler::handle_message_impl(string_view message) {
         // set_frequency does the same); the mode stays
         if (independent_mode_enabled.load(std::memory_order_relaxed)) {
             for (int i = 0; i < MAX_CHANNELS; i++) indep_tuner_freq_hz[i] = static_cast<double>(freq_hz);
-            if (!g_replaying_settings.load()) SettingsStore::record("TUNERS:" + tuners_string());
+            if (!g_replaying_settings.load() && !sfscan::dispatching()) SettingsStore::record("TUNERS:" + tuners_string());
             broadcast(build_operating_mode_json());
         }
 
+        const uint64_t prev_freq_hz = requested_freq_hz.load(std::memory_order_relaxed);  // 0 before the first retune
         requested_freq_hz.store(freq_hz, std::memory_order_relaxed);
         ChannelManager::set_frequency(static_cast<float>(freq_hz), active_channel.load(std::memory_order_relaxed));
 
@@ -919,11 +1216,11 @@ void ControlHandler::handle_message_impl(string_view message) {
             bool changed = false;
 
             int side = wb_variant_mixer_side.load(std::memory_order_relaxed);
-            if (!wb_side_valid(side, freq_hz)) {
-                side = wb_auto_side(freq_hz);
+            if (const int want = wb_side_for_retune(side, prev_freq_hz, freq_hz); want != side) {
+                side = want;
                 wb_variant_mixer_side = side;
                 string side_cmd = string("MIXER_SIDE:") + wb_mixer_side_name(side);
-                SettingsStore::record(side_cmd);
+                if (!trunk::dispatching()) SettingsStore::record(side_cmd);   // (an excursion's: not the user's)
                 broadcast(make_sync_cmd_json(side_cmd));
                 cout << "Mixer side auto-selected: " << wb_mixer_side_name(side)
                      << " for " << freq_hz / 1e6 << " MHz" << endl;
@@ -1027,6 +1324,10 @@ void ControlHandler::handle_message_impl(string_view message) {
             throw CommandRejected("outside the tuner range (24-1766 MHz)");
         }
         const uint64_t freq_hz = static_cast<uint64_t>(llround(freq_mhz * 1e6));
+        if (sweep_mode_enabled.load(std::memory_order_relaxed)) throw CommandRejected(SWEEP_REFUSAL);
+        // a retune by hand ends a saved-frequency scan (its own come through dispatching)
+        if (sfscan::running() && !sfscan::dispatching() && !g_replaying_settings.load())
+            sfscan::stop("the receiver was retuned by hand");
 
         ChannelManager::set_frequency(freq_hz, active_channel.load(std::memory_order_relaxed));
 
@@ -1065,6 +1366,8 @@ void ControlHandler::handle_message_impl(string_view message) {
         stringstream json;
         json << "{\"set_gain\":{\"gain\":" << gain_db << ",\"channel\":" << ch << "}}";
         send_control_command(json.str());
+        // sweep mode: no type 7 header tells the other pages - the sweep message does
+        if (sweep::note_gain(gain_db, false) && sweep_mode_enabled.load()) broadcast(sweep::state_json());
     }
     else if (message.starts_with("CHANNEL:")) {
         int new_channel = parse_int(message, 8);
@@ -1094,8 +1397,9 @@ void ControlHandler::handle_message_impl(string_view message) {
         averaging_alpha = alpha;
         set_applied("AVG:", alpha, 3);
 
-        // In wideband / independent mode, reset ALL channel FFTs (and the
-        // wideband stitched buffer). Otherwise, only reset the active channel
+        // In wideband / independent mode, reset ALL channel FFTs (the wideband
+        // scan's stitched spectrum is built from them). Otherwise, only reset
+        // the active channel
         bool is_wideband = multi_tuner_mode();
 
         lock_guard<mutex> lock(fft_mutex);
@@ -1110,11 +1414,7 @@ void ControlHandler::handle_message_impl(string_view message) {
                 }
             }
 
-            // Clear wideband stitched averaging buffer (same as scanner retune does)
-            lock_guard<mutex> wb_lock(wideband_fft_mutex);
-            wideband_fft_averaged.clear();
-
-            cout << "FFT averaging reset: All " << channels << " channels + wideband buffer cleared (wideband mode)" << endl;
+            cout << "FFT averaging reset: All " << channels << " channels (wideband / independent mode)" << endl;
         } else {
             // Normal mode: only reset active channel
             if (active_ch < min(channels, MAX_CHANNELS)) {
@@ -1152,6 +1452,12 @@ void ControlHandler::handle_message_impl(string_view message) {
         } else if (mode_str == "AM" || mode_str == "am") {
             new_mode = DemodulatorMode::AM;
             suggested_bandwidth_index = find_bandwidth_index(40);   // 60 kHz
+        } else if (mode_str == "USB" || mode_str == "usb" || mode_str == "LSB" || mode_str == "lsb") {
+            new_mode = DecimatorManager::stringToDemodMode(mode_str);
+            suggested_bandwidth_index = find_bandwidth_index(400);  // 6 kHz
+        } else if (mode_str == "CW" || mode_str == "cw") {
+            new_mode = DemodulatorMode::CW;
+            suggested_bandwidth_index = find_bandwidth_index(1200); // 2 kHz (none in the legacy list: kept)
         } else {
             new_mode = DemodulatorMode::WBFM;  // Default to WBFM
             suggested_bandwidth_index = find_bandwidth_index(10);   // 240 kHz
@@ -1192,6 +1498,9 @@ void ControlHandler::handle_message_impl(string_view message) {
             case DemodulatorMode::WBFM: mode_name = "WBFM"; break;
             case DemodulatorMode::NBFM: mode_name = "NBFM"; break;
             case DemodulatorMode::AM:   mode_name = "AM"; break;
+            case DemodulatorMode::USB:  mode_name = "USB"; break;
+            case DemodulatorMode::LSB:  mode_name = "LSB"; break;
+            case DemodulatorMode::CW:   mode_name = "CW"; break;
             default: mode_name = "WBFM"; break;
         }
 
@@ -1199,7 +1508,8 @@ void ControlHandler::handle_message_impl(string_view message) {
         stringstream json;
         json << "{\"demod_mode\":{\"mode\":\"" << mode_name << "\"";
         if (suggested_bandwidth_index >= 0) {
-            json << ",\"bandwidth_index\":" << suggested_bandwidth_index;
+            json << ",\"bandwidth_index\":" << suggested_bandwidth_index
+                 << ",\"bandwidth_hz\":" << bandwidth_option_hz(suggested_bandwidth_index);
         }
         json << "}}";
         broadcast(json.str());
@@ -1219,7 +1529,7 @@ void ControlHandler::handle_message_impl(string_view message) {
 
         // (each VFO heard follows its own rate block by block: audio_mixer)
         if (!all_decimators.empty() && all_decimators.front() && all_decimators.front()->decimator)
-            cout << "Processing bandwidth changed to: " << all_decimators.front()->decimator->getBandwidthName() << endl;
+            cout << "Processing bandwidth changed to: " << all_decimators.front()->decimator->getBandwidthHz() << " Hz" << endl;
 
         cout << "Bandwidth updated for all decimators" << endl;
         record_decimator_snapshot();
@@ -1243,6 +1553,19 @@ void ControlHandler::handle_message_impl(string_view message) {
             doa_enabled = enable;
             setAllDoaEnabled(enable);
             cout << (enable ? "Enabling" : "Disabling") << " MUSIC DoA processors for all decimators" << endl;
+        }
+    }
+    else if (message.starts_with("DOA_DEBUG:")) {
+        // Debug (doa_logger.hpp doa_display_held): DoA through the noise
+        // source, for the pages and DOA_value.html. Not in the settings
+        // schema (off at every start), echoed to every page; a page
+        // connecting gets it with the live toggles (get_connect_sync_messages)
+        const string_view v = message.substr(10);
+        if (v != "0" && v != "1") throw CommandRejected("format: DOA_DEBUG:0|1");
+        if ((v == "1") != doa_debug_enabled()) {
+            set_doa_debug_enabled(v == "1");
+            cout << "DoA debug " << (v == "1" ? "on: DoA runs while the noise source is on (pages and DOA_value.html only)"
+                                              : "off") << endl;
         }
     }
     else if (message.starts_with("BEAMFORMING:")) {
@@ -1635,6 +1958,24 @@ void ControlHandler::handle_message_impl(string_view message) {
         string id = string(message.substr(11));
         station_info.setId(id);
         cout << "Station ID set to '" << id << "'" << endl;
+        stnident::push();   // heimdall's copy (nothing before the startup replay is done)
+    }
+    // The station's colour (docs/dev/station-identity.md at the repo root): an
+    // id of the one list (station_color_valid). A saved value not in it (a
+    // hand-edited file, a newer receiver's id) loads as none; from anywhere
+    // else it is refused
+    else if (message.starts_with("STATION_COLOR:")) {
+        const string id = string(message.substr(14));
+        if (!station_color_valid(id)) {
+            if (!g_replaying_settings.load()) throw CommandRejected("unknown station colour");
+            cout << "Station colour: saved value '" << id.substr(0, 40) << "' unknown - none" << endl;
+            station_info.setColor("none");
+            g_applied_cmd = string("STATION_COLOR:none");
+        } else {
+            station_info.setColor(id);
+            cout << "Station colour set to '" << id << "'" << endl;
+        }
+        stnident::push();
     }
     else if (message.starts_with("LOCATION_SOURCE:")) {
         string src = string(message.substr(16));
@@ -1738,7 +2079,9 @@ void ControlHandler::handle_message_impl(string_view message) {
             if (size_t c2 = rest_s.find(':'); c2 != string::npos) {
                 tuner = stoi(rest_s.substr(c2 + 1));
                 rest_s = rest_s.substr(0, c2);
-                if (tuner < 0 || tuner >= MAX_CHANNELS) throw CommandRejected("no such tuner");
+                if (tuner < 0 || tuner >= MAX_CHANNELS ||
+                    (independent_mode_enabled.load() && tuner >= active_num_elements.load()))
+                    throw CommandRejected("no such tuner");
             }
             float offset_khz = stof_finite(rest_s);
             float offset_hz = offset_khz * 1000.0f;
@@ -1827,19 +2170,33 @@ void ControlHandler::handle_message_impl(string_view message) {
             }
         }
     }
-    else if (message.starts_with("SET_DECIMATOR_BW:")) {
-        // Format: SET_DECIMATOR_BW:id:bandwidth_index
-        string params = string(message.substr(17));
+    else if (message.starts_with("SET_DECIMATOR_BW:") || message.starts_with("SET_DECIMATOR_BW_HZ:")) {
+        // Format: SET_DECIMATOR_BW_HZ:id:hz (any whole Hz, clamped to
+        // VFO_BW_MIN_HZ .. the whole band) or SET_DECIMATOR_BW:id:index (a
+        // BANDWIDTH_OPTIONS size - older pages / scripts)
+        const bool hz_form = message.starts_with("SET_DECIMATOR_BW_HZ:");
+        string params = string(message.substr(hz_form ? 20 : 17));
         size_t colon_pos = params.find(':');
         if (colon_pos != string::npos) {
             int id = stoi(params.substr(0, colon_pos));
-            int bw_index = stoi(params.substr(colon_pos + 1));
+            int bw_hz = 0;
+            bool ok;
+            if (hz_form) {
+                ok = decimator_manager.setBandwidthHz(id, clamp_bandwidth_hz(stod_finite(params.substr(colon_pos + 1))), &bw_hz);
+            } else {
+                const int bw_index = stoi(params.substr(colon_pos + 1));
+                ok = decimator_manager.setBandwidthIndex(id, bw_index);
+                bw_hz = bandwidth_option_hz(bw_index);
+            }
 
-            if (decimator_manager.setBandwidthIndex(id, bw_index)) {
-                cout << "Decimator " << id << " bandwidth index set to " << bw_index << endl;
+            if (ok) {
+                cout << "Decimator " << id << " bandwidth set to " << bw_hz << " Hz (decimation "
+                     << decimation_for_bandwidth(bw_hz) << ")" << endl;
+                if (hz_form) set_applied("SET_DECIMATOR_BW_HZ:" + to_string(id) + ":", bw_hz, 0);
 
                 stringstream json;
-                json << "{\"decimator_bandwidth\":{\"id\":" << id << ",\"bandwidth_index\":" << bw_index << "}}";
+                json << "{\"decimator_bandwidth\":{\"id\":" << id << ",\"bandwidth_index\":" << nearest_bandwidth_index(bw_hz)
+                     << ",\"bandwidth_hz\":" << bw_hz << ",\"decimation\":" << decimation_for_bandwidth(bw_hz) << "}}";
                 broadcast(json.str());
                 record_decimator_snapshot();
             }
@@ -1922,9 +2279,11 @@ void ControlHandler::handle_message_impl(string_view message) {
         record_decimator_snapshot();
     }
     else if (message.starts_with("DIGITAL_OPT:")) {
-        // Format: DIGITAL_OPT:id:key:value - verbose 0|1, invert 0|1, map 0|1 (Plot on map), or a
-        // plugin's own option "<plugin id>.<key>" (value "" = its default;
-        // the plugin checks the value). Old keys: dmr_slot, p25_nac
+        // Format: DIGITAL_OPT:id:key:value - verbose 0|1 (Show all messages), log 0|1|2 (Logging:
+        // Off / Log / Log All; also the words off, log, all), pos_s 1-3600 (Positions every N s:
+        // the decoder log's position rate), map 0|1 (Plot on map), or a plugin's own
+        // option "<plugin id>.<key>" (value "" = its default; the plugin checks the
+        // value). Old keys: dmr_slot, p25_nac; invert (removed 2026-11-19) is refused
         string params = string(message.substr(12));
         size_t c1 = params.find(':');
         size_t c2 = c1 == string::npos ? string::npos : params.find(':', c1 + 1);
@@ -1941,7 +2300,19 @@ void ControlHandler::handle_message_impl(string_view message) {
             if (val == "any" || val == "-1") val.clear();
         }
         if (key == "verbose") o.verbose = val == "1";
-        else if (key == "invert") o.invert = val == "1";
+        else if (key == "log") {
+            const int m = dig::parse_log_mode(val);
+            if (m < 0) throw CommandRejected("log must be 0 (Off), 1 (Log) or 2 (Log All)");
+            o.log = m;
+            g_applied_cmd = "DIGITAL_OPT:" + to_string(id) + ":log:" + to_string(m);
+        }
+        else if (key == "pos_s") {
+            const int n = dig::parse_pos_s(val);
+            if (n < 0) throw CommandRejected("pos_s must be 1-3600 (seconds)");
+            o.pos_s = n;
+            g_applied_cmd = "DIGITAL_OPT:" + to_string(id) + ":pos_s:" + to_string(n);
+        }
+        else if (key == "invert") throw CommandRejected("the decoders' Invert option was removed");
         else if (key == "map") {
             o.map = val == "1";
             MessageBuilders::request_map_full();   // pages get the points back at once
@@ -1969,7 +2340,8 @@ void ControlHandler::handle_message_impl(string_view message) {
     else if (message.starts_with("DIGITAL_HISTORY:")) {
         // A page opening the decoder panel asks for the whole event log
         int id = parse_int(message, 16);
-        broadcast(MessageBuilders::build_digital_message(id, true));
+        const string m = MessageBuilders::build_digital_message(id, true);
+        if (!m.empty()) broadcast(m);   // (no such VFO / no decoder - a probe gone already: nothing)
     }
     else if (message.starts_with("GEO_RADIUS_KM:")) {
         // Incident map: addresses are looked up within this radius of the
@@ -1992,26 +2364,58 @@ void ControlHandler::handle_message_impl(string_view message) {
         for (const auto& m : rec::tick_messages()) broadcast(m);
     }
     else if (message.starts_with("DECODER_LOG:")) {
-        // Decoder data log (sidebar 🗂 Decoder Logging, decoder_log.cpp)
+        // Decoder data log (⚙ Setup Settings → Decoder Logging, decoder_log.cpp): "Allow logging
+        // to disk" - what is written is each VFO decoder's Logging (DIGITAL_OPT:id:log) and the
+        // transcripts' (the voice member of DECODER_LOG_TYPES)
         const bool on = parse_int(message, 12) != 0;
         declog::set_enabled(on);
         g_applied_cmd = string("DECODER_LOG:") + (on ? "1" : "0");
         broadcast(declog::status_message());
     }
     else if (message.starts_with("DECODER_LOG_TYPES:")) {
+        // the transcripts' Logging (the Transcription panel): only "voice" counts since
+        // 2026-11-19; the other names (an older page's What to log ticks) are accepted and
+        // kept as sent, but chosen per VFO now ("raw" only migrates the stored VFOs)
         if (!declog::set_types(string(message.substr(18)))) throw CommandRejected("unknown log type");
         broadcast(declog::status_message());
     }
     else if (message.starts_with("DECODER_LOG_DAYS:")) {
+        // Keep: the days a finished day stays plain (0 = keep forever: nothing compressed or deleted)
         const int d = parse_int(message, 17);
         if (d < 0 || d > 3650) throw CommandRejected("days must be 0-3650");
         declog::set_days(d);
         broadcast(declog::status_message());
     }
+    else if (message.starts_with("DECODER_LOG_ZIP_DAYS:")) {
+        // Then compressed: the days after Keep a day is kept gzipped, then deleted (0 = none)
+        const int d = parse_int(message, 21);
+        if (d < 0 || d > 3650) throw CommandRejected("compressed days must be 0-3650");
+        declog::set_zip_days(d);
+        broadcast(declog::status_message());
+    }
     else if (message.starts_with("DECODER_LOG_POS_S:")) {
+        // the old global Positions every (an older page; the stored value): what a VFO stored
+        // without its own pos_s gets - and, from a page, every VFO decoder's pos_s (2026-11-19)
         const int sec = parse_int(message, 18);
         if (sec < 1 || sec > 3600) throw CommandRejected("position interval must be 1-3600 s");
         declog::set_pos_interval(sec);
+        if (!g_replaying_settings.load()) {
+            bool any = false;
+            for (const auto& d : decimator_manager.getDecimatorInfoList()) {
+                auto inst = decimator_manager.getDecimator(d.id);
+                auto dd = inst ? inst->getDigital() : nullptr;
+                if (!dd) continue;
+                dig::Options o = dd->options();
+                if (o.pos_s == sec) continue;
+                o.pos_s = sec;
+                decimator_manager.setDigitalOptions(d.id, o);
+                any = true;
+            }
+            if (any) {
+                broadcast(MessageBuilders::build_decimator_info_message());
+                record_decimator_snapshot();
+            }
+        }
         broadcast(declog::status_message());
     }
     else if (message.starts_with("DECODER_LOG_DIR:")) {
@@ -2067,6 +2471,13 @@ void ControlHandler::handle_message_impl(string_view message) {
         v2t::set_keep_audio(parse_int(message, 22) != 0);
         broadcast(v2t::status_message());
     }
+    else if (message.starts_with("VOICE2TEXT_LIVE:")) {
+        // Live text: partial transcripts while a transmission lasts (CPU: see voice2text.hpp)
+        const string v(message.substr(16));
+        if (v != "0" && v != "1") throw CommandRejected("format: VOICE2TEXT_LIVE:0|1");
+        v2t::set_live(v == "1");
+        broadcast(v2t::status_message());
+    }
     else if (message.starts_with("VOICE2TEXT_DOWNLOAD:")) {
         // a model of the catalogue (fixed Hugging Face URLs) into the models folder
         string err;
@@ -2090,9 +2501,11 @@ void ControlHandler::handle_message_impl(string_view message) {
         broadcast(v2t::lobe_message(strtoull(id.c_str(), nullptr, 10)));
     }
     else if (message == "GET_VOICE2TEXT") {
-        // a page connecting: the settings / state and the latest transcripts
+        // a page connecting: the settings / state, the latest transcripts and
+        // the live rows (Live text)
         broadcast(v2t::status_message());
         broadcast(v2t::history_message(300));
+        broadcast(v2t::live_message());
     }
     else if (message.starts_with("RDF:")) {
         // Mobile DF heat map: collect bearings while driving (rdf_mapper.cpp)
@@ -2113,8 +2526,71 @@ void ControlHandler::handle_message_impl(string_view message) {
     else if (message == "GET_RDF") {
         rdfmap::request_full();   // a page opening the map: every VFO's heat map next push
     }
+    // Bearing history = the DoA recording (bearing_history.hpp): recording
+    // on / off, its size limit (both persisted), deleting a frequency's
+    // history, exporting a span to a file (the delete / export answer with
+    // the {"brg_hist":..} status push)
+    else if (message.starts_with("BRG_HIST:")) {
+        const bool on = parse_int(message, 9) != 0;
+        // a DoA Recording session's rows are the store's: off would leave it
+        // running with nothing going into its file
+        if (!on && doa_logger.isRunning()) throw CommandRejected("a DoA Recording runs (LOG_START): stop it first");
+        bhist::set_enabled(on);
+        g_applied_cmd = string("BRG_HIST:") + (on ? "1" : "0");
+    }
+    else if (message.starts_with("BRG_HIST_MB:")) {
+        const double mb = std::stod(string(message.substr(12)));
+        const double cur = bhist::max_mb();
+        if (!bhist::set_max_mb(mb)) throw CommandRejected("size limit must be 20-100000 MB");
+        // a change from a page / the assistant (not the startup replay): what the
+        // new limit deletes (archives off) waits the deletion grace
+        if (!g_replaying_settings.load() && mb != cur) bhist::limit_changed_from_page();
+        set_applied("BRG_HIST_MB:", mb, 0);
+    }
+    // the archives (bearing_archive.hpp): their size limit (0 = off), their age
+    // limit in days recorded (0 = none) - both persisted; a lowered limit deletes
+    // 10 min after the last change (the status' arch.grace)
+    else if (message.starts_with("BRG_ARCH_MB:")) {
+        const double mb = std::stod(string(message.substr(12)));
+        if (!bhist::set_arch_mb(mb, !g_replaying_settings.load())) throw CommandRejected("archive limit must be 0 (off) or 20-1000000 MB");
+        set_applied("BRG_ARCH_MB:", mb, 0);
+    }
+    else if (message.starts_with("BRG_ARCH_DAYS:")) {
+        const int d = std::stoi(string(message.substr(14)));
+        if (!bhist::set_arch_days(d, !g_replaying_settings.load())) throw CommandRejected("archive days must be 0 (no limit) or 1-36500");
+        g_applied_cmd = "BRG_ARCH_DAYS:" + std::to_string(d);
+    }
+    else if (message == "BRG_ARCH_LIST") {
+        // rescanned (a file restored or removed by hand is listed as it is now), then sent to
+        // every page by the 200 ms timer
+        if (!bhist::arch_list_request()) broadcast(bhist::arch_list_message());
+    }
+    else if (message.starts_with("BRG_ARCH_DELETE:") || message.starts_with("BRG_ARCH_EXPORT:")) {
+        bhist::arch_command(string(message));   // (the answer: the status' arch.last)
+    }
+    else if (message.starts_with("BRG_HIST_SEL:")) {
+        // the first bearing-history pages' regions that fed a VFO's heat map are gone (the history
+        // graph is the timeline now): a page from before sends it - nothing
+        // to do, nothing to say
+    }
+    else if (message.starts_with("BRG_HIST_EXPORT:")) {
+        // BRG_HIST_EXPORT:<t0>:<t1>:<track|-1>:<csv|sqlite>:<name> -> doa_recordings/<name>
+        // (a refusal is also the status' export: {"state":"error","err":..})
+        string err;
+        if (!bhist::export_command(string(message.substr(16)), &err)) throw CommandRejected(err);
+    }
+    else if (message == "BRG_HIST_EXPORT_CANCEL") {
+        bhist::export_cancel();
+    }
+    else if (message.starts_with("BRG_HIST_DELETE:")) {
+        if (playback::active()) throw CommandRejected("not while a playback runs");
+        bhist::delete_history(std::stoi(string(message.substr(16))));
+    }
+    else if (message == "GET_BRG_HIST") {
+        broadcast(bhist::status_message());
+    }
     else if (message == "GET_DECODER_LOG") {
-        broadcast(declog::status_message());   // a page opening the sidebar section
+        broadcast(declog::status_message());   // a page opening (Setup Settings → Decoder Logging)
     }
     else if (message == "INCIDENTS_CLEAR") {
         incidents::clear();
@@ -2157,6 +2633,109 @@ void ControlHandler::handle_message_impl(string_view message) {
     else if (message == "GET_SF") {
         broadcast(savedfreq::message_json());   // a page connecting
     }
+    else if (message.starts_with("SF_SCAN:")) {
+        // what the scan takes: frequencies / categories ticked (saved_freqs.hpp)
+        string err;
+        const bool ok = savedfreq::set_scan(string(message.substr(8)), &err);
+        broadcast(savedfreq::message_json(ok ? "" : err, "sfscan"));
+        if (!ok) throw CommandRejected(err);
+    }
+    // 📻 Saved-frequency scan (sf_scanner.hpp): every change answered to every
+    // page with its status; refusals carry "err" (the page that asked shows it)
+    else if (message.starts_with("SFSCAN_START")) {
+        const int vfo = message.size() > 13 ? parse_int(message, 13) : -1;
+        string why = scanner_manager.isRunning()       ? "stop the discrete scanner first"
+                     : continuous_scanner.isRunning()  ? "stop the continuous scanner first"
+                                                       : "";
+        if (why.empty()) {
+            sfscan::set_on_stop(persist_after_sf_scan);
+            why = sfscan::start(vfo);
+        }
+        if (!why.empty()) {
+            string st = sfscan::status_json();
+            st.insert(st.size() - 2, ",\"err\":\"" + json_escape(why) + "\"");
+            broadcast(st);
+            throw CommandRejected(why);
+        }
+        broadcast(sfscan::status_json());
+    }
+    else if (message == "SFSCAN_STOP") {
+        if (!sfscan::stop("")) broadcast(sfscan::status_json());   // (a stop tells the pages itself)
+    }
+    else if (message == "SFSCAN_SKIP") {
+        sfscan::skip();
+    }
+    else if (message.starts_with("SFSCAN_HOLD:")) {
+        sfscan::hold(parse_bool(message.substr(12)));
+        broadcast(sfscan::status_json());
+    }
+    // Wideband board / host telemetry logs (wb_board.cpp): on/off, seconds
+    // between rows, days plain (Keep), then days gzipped (Then compressed; a
+    // change of either runs the retention pass). The values in force ride
+    // system_status (wb_telemetry.logging, hw.logging), so every browser shows
+    // them; the value as clamped is what is saved and echoed (set_applied)
+    else if (message.starts_with("WB_LOG_ENABLE:") || message.starts_with("WB_LOG_PERIOD:") ||
+             message.starts_with("WB_LOG_KEEP:") || message.starts_with("WB_LOG_ZIP:")) {
+        const size_t colon = message.find(':');
+        const double v = parse_double(message, colon + 1);
+        if (!std::isfinite(v)) throw CommandRejected("a number is required");
+        const string_view prefix = message.substr(0, colon + 1);
+        double applied;
+        if (message.starts_with("WB_LOG_ENABLE:")) {
+            wb_board_set_log_enabled(v != 0);
+            applied = v != 0 ? 1 : 0;
+        } else if (message.starts_with("WB_LOG_PERIOD:")) {
+            applied = wb_board_set_log_period(static_cast<int>(std::clamp(v, 1.0, 3600.0)));
+        } else if (message.starts_with("WB_LOG_KEEP:")) {
+            applied = wb_board_set_log_keep_days(static_cast<int>(std::clamp(v, 1.0, 365.0)));
+        } else {
+            applied = wb_board_set_log_zip_days(static_cast<int>(std::clamp(v, 0.0, 3650.0)));
+        }
+        set_applied(prefix, applied, 0);
+        cout << "Wideband board / host log: " << *g_applied_cmd << endl;
+    }
+    // WB_LOG_RETENTION:<keep>,<then compressed> - the page's two selects as ONE change (one pass on
+    // the final pair; a page that has it sends both whenever either changes). Saved as the two
+    // settings above (the replay uses those), clamped like them; the clamped pair is echoed.
+    // WB_LOG_KEEP / WB_LOG_ZIP stay for older pages, the replay and scripts
+    else if (message.starts_with("WB_LOG_RETENTION:")) {
+        const string_view v = message.substr(17);
+        const size_t comma = v.find(',');
+        if (comma == string_view::npos) throw CommandRejected("format: WB_LOG_RETENTION:<keep days>,<then compressed days>");
+        const double k = parse_double(v.substr(0, comma), 0), z = parse_double(v, comma + 1);
+        int keep = 0, zip = 0;
+        wb_board_set_log_retention(static_cast<int>(std::clamp(k, 1.0, 365.0)), static_cast<int>(std::clamp(z, 0.0, 3650.0)), &keep, &zip);
+        if (!g_replaying_settings.load() && !sfscan::dispatching()) {
+            SettingsStore::record("WB_LOG_KEEP:" + to_string(keep));
+            SettingsStore::record("WB_LOG_ZIP:" + to_string(zip));
+        }
+        g_applied_cmd = "WB_LOG_RETENTION:" + to_string(keep) + "," + to_string(zip);
+        cout << "Wideband board / host log: " << *g_applied_cmd << endl;
+    }
+    else if (message.starts_with("SFSCAN_SQUELCH:") || message.starts_with("SFSCAN_DWELL:") ||
+             message.starts_with("SFSCAN_HANG:") || message.starts_with("SFSCAN_MAX:") ||
+             message.starts_with("SFSCAN_MULTI:")) {
+        const size_t colon = message.find(':');
+        string key(message.substr(7, colon - 7));
+        for (auto& ch : key) ch = static_cast<char>(tolower(static_cast<unsigned char>(ch)));
+        string applied;
+        const string why = sfscan::set(key, parse_double(message, colon + 1), &applied);
+        if (!why.empty()) throw CommandRejected(why);
+        if (!g_replaying_settings.load()) SettingsStore::record(applied);
+        broadcast(sfscan::status_json());
+    }
+    else if (message == "GET_SFSCAN") {
+        broadcast(sfscan::status_json());   // a page connecting
+    }
+    // Trunk following (trunk_follow.hpp, docs/dev/trunk-following.md): every
+    // command answered with {"trunk":...} to every page, a refusal also with
+    // {"trunk_error":...}; its settings saved here (TRUNK_ is a query command)
+    else if (message.starts_with("TRUNK_") || message == "GET_TRUNK" || message == "GET_TRUNK_CC" || message.starts_with("GET_TRUNK_SYS:")) {
+        string err, persist;
+        if (!trunk::handle_command(string(message), &err, &persist)) throw CommandRejected("unknown trunk command");
+        if (!err.empty()) throw CommandRejected(err);
+        if (!persist.empty() && !g_replaying_settings.load()) SettingsStore::record(persist);
+    }
     // ✈ Array calibration from ADS-B aircraft (array_cal.hpp; array_cal.json, not
     // the settings file). Collecting is not remembered across restarts (the
     // packets aren't either)
@@ -2188,6 +2767,37 @@ void ControlHandler::handle_message_impl(string_view message) {
     else if (message == "GET_ARRAY_CAL") {
         broadcast(array_cal::status_message());   // a page connecting
     }
+    else if (message.starts_with("CW_PITCH:") || message.starts_with("CW_WIDTH:")) {
+        // CW demod: the BFO pitch (the carrier heard as this tone) and the
+        // audio filter's width, Hz - for every CW VFO (persisted, replayed);
+        // a CW demodulator rebuilds with its next block
+        const bool pitch = message.starts_with("CW_PITCH:");
+        const string v = string(message.substr(9));
+        char* end = nullptr;
+        const double hz = std::strtod(v.c_str(), &end);
+        if (v.empty() || end == v.c_str() || *end || !std::isfinite(hz))
+            throw CommandRejected(pitch ? "format: CW_PITCH:<Hz 300-1500>" : "format: CW_WIDTH:<Hz 100-2000>");
+        const double c = pitch ? std::clamp(hz, 300.0, 1500.0) : std::clamp(hz, 100.0, 2000.0);
+        const long r = std::lround(c);
+        if (pitch) FMDemodulatorRobust::set_cw(static_cast<float>(r), FMDemodulatorRobust::cw_width());
+        else FMDemodulatorRobust::set_cw(FMDemodulatorRobust::cw_pitch(), static_cast<float>(r));
+        set_applied(pitch ? "CW_PITCH:" : "CW_WIDTH:", static_cast<double>(r), 0);
+    }
+    else if (message.starts_with("BIN_DOA:")) {
+        // 🎨 Bearing spectrum on / off (bin_doa.hpp; persisted, replayed);
+        // its state goes out as {"bin_doa":...}
+        const string_view v = message.substr(8);
+        if (v != "0" && v != "1") throw CommandRejected("format: BIN_DOA:0|1");
+        bin_doa::set_enabled(v == "1");
+    }
+    else if (message.starts_with("SIGCLASS:")) {
+        // Signal ID on / off (sigclass_service.hpp; persisted, replayed);
+        // its state goes out as {"sigclass":...}. Read-only: nothing reaches
+        // heimdall, so it is allowed during a playback (sandboxed setting)
+        const string_view v = message.substr(9);
+        if (v != "0" && v != "1") throw CommandRejected("format: SIGCLASS:0|1");
+        sigsvc::set_enabled(v == "1");
+    }
     else if (message.starts_with("DIGITAL_CLEAR:")) {
         int id = parse_int(message, 14);
         auto inst = decimator_manager.getDecimator(id);
@@ -2213,6 +2823,52 @@ void ControlHandler::handle_message_impl(string_view message) {
         }
         handle_message_impl("GET_DECIMATOR_INFO");  // push restored state to browsers
     }
+    else if (message.starts_with("SWEEP_RANGE:") || message.starts_with("SWEEP_TUNERS:") ||
+             message.starts_with("SWEEP_RES:") || message.starts_with("SWEEP_DWELL:") || message.starts_with("SWEEP_RUN:")) {
+        // Sweep mode's settings (sweep.hpp, docs/dev/sweep-mode.md): each is
+        // answered by the sweep message to every page (no echo); all but
+        // SWEEP_RUN saved; heimdall gets the plan when it changed in sweep
+        // mode (the settings replay leaves that to OPERATING_MODE:sweep)
+        const size_t c = message.find(':');
+        const string key(message.substr(0, c + 1)), val(message.substr(c + 1));
+        string applied;
+        try {
+            if (key == "SWEEP_RANGE:") {
+                const size_t c2 = val.find(':');
+                if (c2 == string::npos) throw std::invalid_argument("format: SWEEP_RANGE:<start MHz>:<stop MHz>");
+                size_t u1 = 0, u2 = 0;
+                const string a = val.substr(0, c2), b = val.substr(c2 + 1);
+                const double lo = stod(a, &u1), hi = stod(b, &u2);
+                require_whole(a, u1);
+                require_whole(b, u2);
+                applied = sweep::set_range(lo, hi);
+            } else if (key == "SWEEP_TUNERS:") {
+                applied = sweep::set_tuners(val);
+            } else if (key == "SWEEP_RES:") {
+                applied = sweep::set_res(val);
+            } else if (key == "SWEEP_DWELL:") {
+                applied = sweep::set_dwell(parse_double(message, key.size()));
+            } else {
+                if (val != "1" && val != "0" && val != "true" && val != "false")
+                    throw std::invalid_argument("SWEEP_RUN takes 1 or 0");
+                const bool on = parse_bool(val);
+                sweep::set_running(on);
+                if (sweep_mode_enabled.load())
+                    send_control_command(string("{\"command\":\"set_sweep\",\"run\":") + (on ? "true" : "false") + "}");
+            }
+        } catch (const std::invalid_argument& e) {
+            throw CommandRejected(e.what());
+        } catch (const std::out_of_range&) {
+            throw CommandRejected("number out of range");
+        }
+        if (!applied.empty()) {
+            g_applied_cmd = applied;
+            if (!g_replaying_settings.load() && !sfscan::dispatching()) SettingsStore::record(applied);
+            if (sweep_mode_enabled.load() && !g_replaying_settings.load() && sweep::take_plan_changed())
+                send_sweep_plan_now();
+        }
+        broadcast(sweep::state_json());
+    }
     else if (message.starts_with("WIDEBAND_MODE:")) {
         // Old form of OPERATING_MODE (older pages / scripts): off only leaves
         // the wideband scan
@@ -2226,13 +2882,22 @@ void ControlHandler::handle_message_impl(string_view message) {
         // Top-bar Mode selector: coherent | wideband | independent
         string m(message.substr(15));
         for (auto& c : m) c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
-        const int mode = m == "coherent" ? 0 : m == "wideband" ? 1 : m == "independent" ? 2 : -1;
-        if (mode < 0) throw CommandRejected("mode must be coherent, wideband or independent");
+        const int mode = m == "coherent" ? 0 : m == "wideband" ? 1 : m == "independent" ? 2 : m == "sweep" ? 3 : -1;
+        if (mode < 0) throw CommandRejected("mode must be coherent, wideband, independent or sweep");
         // The Wideband (downconverter) variant parks every tuner at the IF:
         // heimdall refuses both non-coherent modes
         if (mode != 0 && wb_variant_enabled.load(std::memory_order_relaxed)) {
             broadcast(build_operating_mode_json());
             throw CommandRejected("only coherent mode exists on the KrakenSDR Wideband variant");
+        }
+        // Generic RTL-SDRs (no KrakenSDR): heimdall refuses coherent mode (and
+        // the wideband scan with one tuner) - nothing changes here either, so
+        // the client never disagrees with it. The pages resync; the error is
+        // shown unless it is the settings replay (a KrakenSDR session's saved
+        // coherent mode, refused quietly on every start)
+        if (const string why = generic_mode_refusal(mode); !why.empty()) {
+            broadcast(build_operating_mode_json(g_replaying_settings.load() ? string() : why));
+            throw CommandRejected(why);
         }
         // The discrete scanner needs wideband mode; the continuous one coherent
         if (mode != 1 && scanner_manager.isRunning()) {
@@ -2243,9 +2908,37 @@ void ControlHandler::handle_message_impl(string_view message) {
             cout << "Leaving coherent mode: stopping the continuous scanner" << endl;
             continuous_scanner.stop();
         }
+        if (mode != operating_mode_index() && sfscan::running()) sfscan::stop(string("the mode changed to ") + mode_name(mode));
         const bool was_coherent = operating_mode_index() == 0;
+        const bool was_sweep = operating_mode_index() == 3;
+        if (mode == 3) {
+            // a recording ends: IQ takes a fixed band, audio has nothing to demodulate
+            // (the assistant's capture ends at the first hop by itself)
+            if (rec::writing()) handle_websocket_message("RECORDER_STOP");
+            // entering runs; the plan goes first (heimdall starts hopping with it)
+            sweep::set_running(true);
+            send_sweep_plan_now();
+            {
+                std::lock_guard<std::mutex> lk(g_sweep_reason_mu);
+                g_sweep_reason.clear();
+            }
+            g_sweep_refused.store(false);
+            g_sweep_asked_ms.store(playback::active() ? 0 : steady_ms_now(), std::memory_order_relaxed);
+        } else {
+            g_sweep_asked_ms.store(0, std::memory_order_relaxed);
+        }
         ControlHandler::apply_operating_mode_state(mode);   // parks / restores DoA, tells browsers
         send_control_command(string("{\"set_operating_mode\":{\"mode\":\"") + mode_name(mode) + "\"}}");
+        if (mode == 3) sweep::take_plan_changed();   // (sent just above)
+        // Out of sweep mode into coherent / wideband scan: heimdall goes back to
+        // ITS frequency - the client's (a FREQ replayed meanwhile) goes after it
+        if (was_sweep && (mode == 0 || mode == 1)) {
+            if (const uint64_t hz = requested_freq_hz.load()) {
+                ChannelManager::set_frequency(static_cast<float>(hz), active_channel.load(std::memory_order_relaxed));
+                send_control_command("{\"set_frequency\":{\"frequency\":" + to_string(hz) + ",\"channel\":" +
+                                     to_string(active_channel.load()) + "}}");
+            }
+        }
         // Saved here: OPERATING_MODE is not echoed to browsers (is_query_command,
         // they get the operating_mode message), and that path is also what saves
         // a command - the mode was never remembered, so every cold start put
@@ -2253,8 +2946,13 @@ void ControlHandler::handle_message_impl(string_view message) {
         if (!g_replaying_settings.load()) SettingsStore::record(string("OPERATING_MODE:") + mode_name(mode));
         // Entering independent from coherent: tuners without a saved tuning
         // start where the array was (so the saved set is complete)
-        if (mode == 2 && was_coherent) {
-            const double f0 = static_cast<double>(tuner_frequencies[0].load());
+        if (mode == 2 && (was_coherent || was_sweep)) {
+            // (the centre asked for: from coherent the stream's header may
+            // still be a control-channel search step / an excursion's centre;
+            // from sweep mode it is where the array was before it - the
+            // sweep's hops aren't anyone's tuning)
+            const uint64_t req = requested_freq_hz.load();
+            const double f0 = req ? static_cast<double>(req) : static_cast<double>(tuner_frequencies[0].load());
             for (int ch = 0; ch < MAX_CHANNELS; ch++)
                 if (indep_tuner_freq_hz[ch].load() <= 0 && f0 > 0) indep_tuner_freq_hz[ch] = f0;
             if (!g_replaying_settings.load()) SettingsStore::record("TUNERS:" + tuners_string());
@@ -2273,11 +2971,14 @@ void ControlHandler::handle_message_impl(string_view message) {
         if (c == string::npos) throw CommandRejected("format: TUNER_FREQ:ch:mhz / TUNER_GAIN:ch:db");
         const int ch = parse_int(p.substr(0, c), 0);
         const double v = parse_double(p.substr(c + 1), 0);
+        if (sweep_mode_enabled.load()) throw CommandRejected(SWEEP_REFUSAL);
         if (!independent_mode_enabled.load()) throw CommandRejected("only in independent mode");
         if (ch < 0 || ch >= min(active_num_elements.load(), MAX_CHANNELS)) throw CommandRejected("no such tuner");
         if (is_freq) {
             if (!(v * 1e6 >= RTL_TUNER_MIN_HZ && v * 1e6 <= RTL_TUNER_MAX_HZ))
                 throw CommandRejected("outside the tuner range (24-1766 MHz)");
+            if (sfscan::uses_tuner(ch) && !sfscan::dispatching() && !trunk::dispatching())
+                sfscan::stop("tuner " + to_string(ch) + " was retuned by hand");
             const double hz = static_cast<double>(llround(v * 1e6));
             indep_tuner_freq_hz[ch] = hz;
             ChannelManager::set_frequency(static_cast<float>(hz), ch);
@@ -2291,7 +2992,8 @@ void ControlHandler::handle_message_impl(string_view message) {
             o << "{\"set_independent_tuner\":{\"channel\":" << ch << ",\"gain\":" << g << "}}";
             send_control_command(o.str());
         }
-        SettingsStore::record("TUNERS:" + tuners_string());
+        // (the trunk manager's voice tuners: not the user's tuning - not saved)
+        if (!sfscan::dispatching() && !trunk::dispatching()) SettingsStore::record("TUNERS:" + tuners_string());
         broadcast(build_operating_mode_json());
     }
     else if (message.starts_with("TUNERS:")) {
@@ -2319,6 +3021,7 @@ void ControlHandler::handle_message_impl(string_view message) {
             throw CommandRejected("outside the tuner range (24-1766 MHz)");
         }
         const uint64_t base_freq_hz = static_cast<uint64_t>(llround(freq_mhz * 1e6));
+        if (sweep_mode_enabled.load(std::memory_order_relaxed)) throw CommandRejected(SWEEP_REFUSAL);
 
         // Send command to Heimdall server
         stringstream json;
@@ -2348,9 +3051,18 @@ void ControlHandler::handle_message_impl(string_view message) {
     else if (message.starts_with("SCANNER_START")) {
         // Start discrete scanner. Not alongside the continuous scanner: both
         // retune the array and drive the VFOs, and fought over them.
-        if (continuous_scanner.isRunning()) {
+        if (continuous_scanner.isRunning() || sfscan::running()) {
             broadcast("{\"scanner_stopped\":true}");  // resets the browser's Start button
-            throw CommandRejected("stop the continuous scanner first");
+            throw CommandRejected(sfscan::running() ? "stop the saved-frequency scan first" : "stop the continuous scanner first");
+        }
+        if (sweep_mode_enabled.load()) {
+            broadcast("{\"scanner_stopped\":true}");
+            throw CommandRejected("not in sweep mode - the discrete scanner runs in wideband scan mode");
+        }
+        // it locks onto a signal by switching to coherent mode (DoA)
+        if (const string why = generic_mode_refusal(0); !why.empty()) {
+            broadcast("{\"scanner_stopped\":true}");
+            throw CommandRejected("the discrete scanner locks in coherent mode: " + why);
         }
         if (!scanner_manager.start()) {
             // The browser switched its button to "running" already: tell
@@ -2376,6 +3088,10 @@ void ControlHandler::handle_message_impl(string_view message) {
     }
     // Continuous Scanner Commands
     else if (message.starts_with("CONTINUOUS_SCANNER_START")) {
+        if (sfscan::running()) {
+            broadcast("{\"continuous_scanner\":{\"state\":\"stopped\",\"error\":\"stop the saved-frequency scan first\"}}");
+            throw CommandRejected("stop the saved-frequency scan first");
+        }
         if (scanner_manager.isRunning()) {
             broadcast("{\"continuous_scanner\":{\"state\":\"stopped\",\"error\":\"stop the discrete scanner first\"}}");
             throw CommandRejected("stop the discrete scanner first");
@@ -2475,6 +3191,44 @@ void ControlHandler::handle_message_impl(string_view message) {
 
         cout << "FFT size changed: " << old_size << " -> " << FFTProcessor::get_current_size() << endl;
     }
+    else if (message.starts_with("SWEEP_GAINS:")) {
+        // Sweep mode's gain by region (sweep.hpp, docs/dev/sweep-mode.md): the
+        // whole table, validated; saved (heimdall's answer replaces it when it
+        // applied other values - sweep::take_gains_save); every page gets the
+        // sweep message (no echo); heimdall gets it at once in sweep mode, else
+        // with the plan at the mode's entry (the replay leaves it to that too)
+        string applied;
+        try {
+            applied = sweep::set_gains(string(message.substr(12)));
+        } catch (const std::invalid_argument& e) {
+            throw CommandRejected(e.what());
+        } catch (const std::out_of_range&) {
+            throw CommandRejected("number out of range");
+        }
+        g_applied_cmd = applied;
+        if (!g_replaying_settings.load() && !sfscan::dispatching()) SettingsStore::record(applied);
+        if (sweep_mode_enabled.load() && !g_replaying_settings.load()) send_sweep_gains_now();
+        broadcast(sweep::state_json());
+    }
+    else if (message.starts_with("SWEEP_LEVELS:")) {
+        // Sweep mode's levels with a gain table (sweep.hpp, docs/dev/sweep-mode.md):
+        // noise | signal, else refused; saved; every page gets the sweep message (no
+        // echo); nothing goes to heimdall - the stored sweep is redrawn at once
+        string applied;
+        try {
+            applied = sweep::set_levels(string(message.substr(13)));
+        } catch (const std::invalid_argument& e) {
+            throw CommandRejected(e.what());
+        }
+        g_applied_cmd = applied;
+        if (!g_replaying_settings.load() && !sfscan::dispatching()) SettingsStore::record(applied);
+        broadcast(sweep::state_json());
+    }
+    else if (message.starts_with("SWEEP_AUTO_GAIN:")) {
+        // Sweep mode's Auto gain was removed (2026-11-24; docs/dev/sweep-mode.md):
+        // accepted and ignored for an older page in an open tab (SWEEP_ is in
+        // is_query_command: not echoed, not saved)
+    }
     else if (message.starts_with("FFT_DECIMATION:")) {
         // The "Downsampling" setting is gone: each page gets its plot's width
         // in points (spectrum views, FFT_VIEW). Accepted and ignored for old
@@ -2546,8 +3300,15 @@ void ControlHandler::handle_message_impl(string_view message) {
         send_control_command(server_json.str());
         // Browsers pick up the change from the EDGE_CLIP sync_cmd echo.
     }
-    // --- Local DoA recording ---
+    // --- Local DoA recording (the legacy commands; the rows are the bearing
+    // history's, doa_logger.hpp) ---
     else if (message.starts_with("LOG_START")) {
+        // a session needs the recording on (the store keeps its rows)
+        if (!bhist::enabled() && !doa_logger.filename().empty()) {
+            bhist::set_enabled(true);
+            if (!g_replaying_settings.load()) SettingsStore::record("BRG_HIST:1");
+            broadcast(make_sync_cmd_json("BRG_HIST:1"));
+        }
         bool ok = doa_logger.start();
         broadcast_recording_status();
         broadcast(build_log_list_json());  // new file appears in the list
@@ -2559,7 +3320,14 @@ void ControlHandler::handle_message_impl(string_view message) {
         broadcast(build_log_list_json());  // final size reflected
     }
     else if (message.starts_with("LOG_INTERVAL:")) {
-        double sec = std::clamp(static_cast<double>(parse_float(message, 13)), 0.001, 60.0);  // the logger's clamp
+        // 0 or less: sent live, the fastest rate (the old receiver's clamp:
+        // every frame); from the saved settings (the replay, RESET_SETTINGS)
+        // the 1 s default - the file writes a damaged value out as 0, and the
+        // interval drives the always-on store, not only a session. A live 0 is
+        // saved as applied (0.001), so it stays the fastest after a restart.
+        double sec = static_cast<double>(parse_float(message, 13));
+        if (!(sec > 0)) sec = g_replaying_settings.load() ? 1.0 : 0.001;
+        sec = std::clamp(sec, 0.001, 60.0);  // the logger's clamp
         doa_logger.setIntervalSeconds(sec);
         set_applied("LOG_INTERVAL:", sec, 3);
         cout << "DoA log interval set to " << sec << " s" << endl;
@@ -2578,8 +3346,9 @@ void ControlHandler::handle_message_impl(string_view message) {
     }
     else if (message.starts_with("LOG_DELETE:")) {
         string name = string(message.substr(11));
-        // fs_same_name: on Windows "REC.csv" / "rec.csv." are the active rec.csv too
-        if (doa_logger.isRunning() && fs_same_name(doa_sanitize_filename(name), doa_logger.activeFilename())) {
+        // a session's or a file export's file, while written (fs_same_name: on
+        // Windows "REC.csv" / "rec.csv." are the active rec.csv too)
+        if (bhist::name_busy(name)) {
             cout << "DoA log delete refused (recording in progress): " << name << endl;
         } else {
             bool ok = doa_delete_recording(name);
@@ -2593,12 +3362,68 @@ void ControlHandler::handle_websocket_message(string_view message) {
     apply_command(message);
 }
 
+// Set only around a page's own command; apply_command takes it at once, so a
+// command dispatched from inside that one (RESET_SETTINGS' defaults, the power
+// sequence's RECORDER_STOP) doesn't count as the page's. thread_local: a
+// dispatch on another thread (a rule break, but) can't see the loop's flag.
+static thread_local bool g_from_page = false;
+
+void ControlHandler::handle_page_message(string_view message) {
+    g_from_page = true;
+    apply_command(message);
+    g_from_page = false;
+}
+
 string ControlHandler::apply_command(string_view message) {
+    const bool from_page = std::exchange(g_from_page, false);
     // A malformed number in any command (stof/stoi throwing) must not
     // propagate into the uWS event loop, which would exit(1) the process.
     try {
+        // ⏻ / ↻ (power.cpp): a page's buttons only - not persisted (not in
+        // the settings schema), not echoed, never replayed
+        if (power::is_command(message))
+            return power::handle_command(message, from_page && !g_replaying_settings.load());
+        // ⬇ Update (updater.cpp): the same - a page's own socket only, not
+        // persisted, not echoed (every page draws the update state)
+        if (updater::is_command(message))
+            return updater::handle_command(message, from_page && !g_replaying_settings.load());
+        // Antenna bias tees (antenna_bias.cpp): the same - a page's own socket
+        // only, not persisted, not echoed (the pages draw heimdall's status);
+        // refused during a playback there
+        if (antbias::is_command(message))
+            return antbias::handle_command(message, from_page && !g_replaying_settings.load());
+        // Send IQ to KrakenRF (submit.cpp, docs/dev/send-iq.md): it sends a
+        // recording out of the receiver - a page's own socket only, never the
+        // replay, the AI assistant or a scanner; not persisted, not echoed (the
+        // pages draw {"submit":...}); refused during a playback there
+        if (submit::is_command(message))
+            return submit::handle_command(message, from_page && !g_replaying_settings.load());
+        // HTTPS certificate scope (cert_status.cpp, docs/dev/https-certificate.md):
+        // a page's own socket only - the scope decides what the CA can vouch
+        // for on every device that installed it. Not in the settings
+        // (cert_options is its store, read at the next start), refused during
+        // a playback; the applied value is echoed (the pages draw the status)
+        if (message.starts_with("CERT_SCOPE:")) {
+            string applied;
+            const string why = certstatus::set_scope(message.substr(11), from_page && !g_replaying_settings.load(), &applied);
+            if (why.empty()) broadcast(make_sync_cmd_json(applied));
+            return why;
+        }
+        // a new certificate authority at the next start (fine rule 29): the
+        // same rules - every device must then install the new one
+        if (message.starts_with("CERT_NEW_CA:")) {
+            string applied;
+            const string why = certstatus::set_new_ca(message.substr(12), from_page && !g_replaying_settings.load(), &applied);
+            if (why.empty()) broadcast(make_sync_cmd_json(applied));
+            return why;
+        }
         // Debug playback (playback.hpp): its own commands, and what can't run
         // while a test transmission plays (told to every page)
+        // (an excursion outside the span ends first; a control-channel search refuses the other scanners / a playback)
+        if (const char* why = trunk::before_command(message)) {
+            cout << "Rejected control message: '" << string(message.substr(0, 100)) << "' (" << why << ")" << endl;
+            return why;
+        }
         if (playback::handle_command(message)) return "";
         if (playback::active() && !playback::internal() && !g_replaying_settings.load()) {
             uint64_t f = 0;
@@ -2623,6 +3448,7 @@ string ControlHandler::apply_command(string_view message) {
             g_replaying_settings.store(true);
             for (const auto& cmd : defaults) handle_websocket_message(cmd);
             g_replaying_settings.store(false);
+            sweep_plan_after_replay();
             return "";
         }
 
@@ -2657,7 +3483,7 @@ string ControlHandler::apply_command(string_view message) {
             }
             // Persist remembered settings to disk (the schema decides which;
             // skipped while we are replaying the saved file ourselves).
-            if (!g_replaying_settings.load()) {
+            if (!g_replaying_settings.load() && !sfscan::dispatching() && !trunk::dispatching()) {
                 SettingsStore::record(applied);
             }
             broadcast(make_sync_cmd_json(sync_msg));
@@ -2680,7 +3506,14 @@ void ControlHandler::send_control_command(const string& cmd) {
 
 void ControlHandler::apply_persisted_settings() {
     auto commands = SettingsStore::apply_commands();
-    if (commands.empty()) return;
+    if (commands.empty()) {
+        g_settings_replayed = true;
+        stnident::settings_ready();
+        declog::settings_restored();
+        bhist::settings_restored();
+        wb_board_settings_restored();
+        return;
+    }
     cout << "Restoring " << commands.size() << " persisted setting(s)" << endl;
     g_replaying_settings.store(true);
     for (const auto& cmd : commands) {
@@ -2689,4 +3522,12 @@ void ControlHandler::apply_persisted_settings() {
         handle_websocket_message(cmd);
     }
     g_replaying_settings.store(false);
+    g_settings_replayed = true;
+    sweep_plan_after_replay();
+    // the station identity to heimdall: from now on (and on every reconnect)
+    stnident::settings_ready();
+    // the decoder log's retention pass waited for the stored Keep / Then compressed days
+    declog::settings_restored();
+    wb_board_settings_restored();   // ... and the telemetry logs' (WB_LOG_KEEP / WB_LOG_ZIP)
+    bhist::settings_restored();   // the tuning is known: the bearing history may store
 }

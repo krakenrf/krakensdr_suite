@@ -7,8 +7,11 @@
 #include "control_handler.hpp"
 #include "config.hpp"
 #include "channel_manager.hpp"
+#include "message_builders.hpp"
+#include "networking/websocket_server.hpp"
 #include "signal_processing/fft_processor.hpp"
 #include "voice2text.hpp"
+#include "trunk_follow.hpp"
 #include <atomic>
 #include <iostream>
 #include <algorithm>
@@ -36,10 +39,9 @@ void DecimatorManager::initialize(int num_channels, int initial_decimators) {
     for (int i = 0; i < initial_decimators; ++i) {
         auto instance = std::make_shared<DecimatorInstance>(next_id++);
         instance->decimator->initialize(num_channels);
-        instance->decimator->setBandwidthIndex(instance->bandwidth_index);
-        std::cout << "Decimator " << instance->id << " initialized: bandwidth_index=" << instance->bandwidth_index
-                  << ", decimation=" << instance->decimator->getDecimationFactor()
-                  << ", bandwidth=" << instance->decimator->getBandwidthMhz() << " MHz" << std::endl;
+        instance->decimator->setBandwidthHz(instance->bandwidth_hz);
+        std::cout << "Decimator " << instance->id << " initialized: bandwidth=" << instance->bandwidth_hz
+                  << " Hz, decimation=" << instance->decimator->getDecimationFactor() << std::endl;
         // MUSICProcessor and Beamformer initialize automatically in constructor
         applyBeamformingConfig(instance);
         decimators.push_back(std::move(instance));
@@ -110,8 +112,8 @@ int DecimatorManager::addDecimator() {
         const auto& reference = decimators[0];
         if (reference) {
             // Copy bandwidth setting
-            instance->bandwidth_index = reference->bandwidth_index.load();
-            instance->decimator->setBandwidthIndex(reference->bandwidth_index);
+            instance->bandwidth_hz = reference->bandwidth_hz.load();
+            instance->decimator->setBandwidthHz(reference->bandwidth_hz);
 
             // DO NOT copy frequency offset - new decimators start at 0 Hz (center)
             // User will position them via UI
@@ -154,13 +156,13 @@ int DecimatorManager::addDecimator() {
     applyBeamformingConfig(instance);
 
     float new_offset = instance->frequency_offset_hz;
-    int new_bw_idx = instance->bandwidth_index;
+    int new_bw_hz = instance->bandwidth_hz;
 
     decimators.push_back(std::move(instance));
 
     std::cout << "Added new decimator with ID " << new_id
               << " (offset=" << (new_offset / 1000.0f) << " kHz, "
-              << "bw_idx=" << new_bw_idx << ")" << std::endl;
+              << "bandwidth=" << new_bw_hz << " Hz)" << std::endl;
     return new_id;
 }
 
@@ -278,19 +280,23 @@ bool DecimatorManager::setFrequencyOffset(int id, float offset_hz) {
     return false;
 }
 
+bool DecimatorManager::setBandwidthHz(int id, int hz, int* applied) {
+    auto decimator = getDecimator(id);
+    if (!decimator) return false;
+    const int bw = clamp_bandwidth_hz(hz);
+    decimator->bandwidth_hz = bw;
+    decimator->decimator->setBandwidthHz(bw);
+    if (applied) *applied = bw;
+    return true;
+}
+
 bool DecimatorManager::setBandwidthIndex(int id, int index) {
     if (index < 0 || index >= NUM_BANDWIDTH_OPTIONS) {
         std::cerr << "DecimatorManager: rejecting out-of-range bandwidth index "
                   << index << std::endl;
         return false;
     }
-    auto decimator = getDecimator(id);
-    if (decimator) {
-        decimator->bandwidth_index = index;
-        decimator->decimator->setBandwidthIndex(index);
-        return true;
-    }
-    return false;
+    return setBandwidthHz(id, bandwidth_option_hz(index));
 }
 
 bool DecimatorManager::setEnabled(int id, bool enabled) {
@@ -368,7 +374,8 @@ bool DecimatorManager::setDigitalOptions(int id, const dig::Options& opts) {
 
 void DecimatorManager::ensureDigital(DecimatorInstance& inst) {
     if (inst.digital) return;
-    inst.digital = std::make_shared<dig::DigitalDecoder>();
+    // threaded; the pipeline makes Auto detect's internal streams (data_receiver.cpp)
+    inst.digital = std::make_shared<dig::DigitalDecoder>(true, true);
     inst.digital->set_vfo(inst.id);
     inst.digital->set_voice_tap(inst.transcribe.load(std::memory_order_relaxed));
     // who transmits when -> the per-talker DoA (holds the TalkerDoa, not the
@@ -381,6 +388,23 @@ void DecimatorManager::ensureDigital(DecimatorInstance& inst) {
     // on the uWS loop like a browser's command (only the VFO's id is held)
     const int id = inst.id;
     inst.digital->set_tune_handler([id](double rf_hz) { return ControlHandler::request_plugin_tune(id, rf_hz); });
+    // what a plugin reports about a trunked system (kp::Host::grant ...) and
+    // the decoder's RESETs -> the trunk manager (trunk_follow.cpp)
+    // (the decoder's serial: the manager tells a reused id's events apart - an
+    // address could be the new decoder's too, a serial is never repeated)
+    static std::atomic<uint64_t> serials{0};
+    const uint64_t sn = serials.fetch_add(1) + 1;
+    inst.digital_serial = sn;
+    inst.digital->set_trunk_handler([id, sn](const std::string& plugin, trunk::PluginEvent&& ev) {
+        trunk::on_plugin_event(id, sn, plugin, std::move(ev));
+    });
+    // reconstructed pictures (kp::Info::video plugins) -> the decoder panel's
+    // canvas, as a binary frame carrying this VFO's id (type 8)
+    inst.digital->set_video_handler([id](const dig::VideoFrameReport& f) {
+        std::string msg = MessageBuilders::build_video_message(id, f.width, f.height, f.format, f.encoding, f.label,
+                                                               f.pixels.data(), f.pixels.size());
+        if (!msg.empty()) WebSocketServer::publish_video(std::move(msg));
+    });
 }
 
 bool DecimatorManager::setSquelchEnabled(int id, bool enabled) {
@@ -488,6 +512,9 @@ std::string DecimatorManager::demodModeToString(DemodulatorMode mode) {
         case DemodulatorMode::NBFM: return "NBFM";
         case DemodulatorMode::AM:   return "AM";
         case DemodulatorMode::DIGITAL: return "DIGITAL";
+        case DemodulatorMode::USB:  return "USB";
+        case DemodulatorMode::LSB:  return "LSB";
+        case DemodulatorMode::CW:   return "CW";
         default: return "WBFM";
     }
 }
@@ -496,6 +523,9 @@ DemodulatorMode DecimatorManager::stringToDemodMode(const std::string& str) {
     if (str == "NBFM" || str == "nbfm") return DemodulatorMode::NBFM;
     if (str == "AM" || str == "am") return DemodulatorMode::AM;
     if (str == "DIGITAL" || str == "digital") return DemodulatorMode::DIGITAL;
+    if (str == "USB" || str == "usb") return DemodulatorMode::USB;
+    if (str == "LSB" || str == "lsb") return DemodulatorMode::LSB;
+    if (str == "CW" || str == "cw") return DemodulatorMode::CW;
     return DemodulatorMode::WBFM;  // Default
 }
 
@@ -542,8 +572,10 @@ std::vector<DecimatorManager::DecimatorInfo> DecimatorManager::getDecimatorInfoL
         DecimatorInfo info;
         info.id = inst->id;
         info.frequency_offset_hz = inst->frequency_offset_hz;
-        info.bandwidth_index = inst->bandwidth_index;
-        info.bandwidth_mhz = inst->decimator->getBandwidthMhz();
+        info.bandwidth_hz = inst->bandwidth_hz.load(std::memory_order_relaxed);
+        info.bandwidth_index = nearest_bandwidth_index(info.bandwidth_hz);
+        info.bandwidth_mhz = info.bandwidth_hz / 1e6f;
+        info.decimation = decimation_for_bandwidth(info.bandwidth_hz);
         info.enabled = inst->enabled;
         info.audio_out = inst->audio_out.load(std::memory_order_relaxed);
         info.demod_mode = inst->demod_mode;

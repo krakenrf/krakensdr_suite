@@ -1,0 +1,63 @@
+[
+{
+ "id": "morse-ardf-sprint",
+ "title": "ARDF sprint: five foxes taking turns on 144.700 MHz, and a CW beacon",
+ "description": "IARU ARDF sprint timing on 2 m, 60 s looped: MOE, MOI, MOS, MOH, MO5 (foxes 1 - 5) send their codes at 10 WPM, 12 s each of the 1-minute cycle (A2A: a continuous carrier, the 1 kHz tone keyed at 75 % depth), their carriers a few hundred Hz apart (+300, -200, +800, +100, -500 Hz) as real crystals are, at bearings 30, 100, 170, 240 (6 dB weaker) and 310 deg; a CW beacon (A1A, 14 WPM) 7 kHz up sends 'VVV DE GB3XYZ IO91' all the time from 200 deg. Expect each fox named as it comes on the air ('MOE (Fox 1) on the air'), a talker per fox at its bearing from its own marks only, GB3XYZ at 200 deg, and after a loop the ARDF fact 'sprint, 12 s per fox, cycle 1:00' with the next fox due.",
+ "rf_hz": 144700000.0,
+ "tuner_offset_hz": 300000,
+ "seconds": 60,
+ "vfo": {"bw_khz": 32},
+ "steps": [
+  ["{tools}/morse_gen.py", "fox1.cf32", "--seconds", "60", "--ardf", "sprint", "--fox", "1", "--wpm", "10", "--mode", "am", "--offset", "300", "--seed", "1"],
+  ["{tools}/morse_gen.py", "fox2.cf32", "--seconds", "60", "--ardf", "sprint", "--fox", "2", "--wpm", "10", "--mode", "am", "--offset", "-200", "--seed", "2"],
+  ["{tools}/morse_gen.py", "fox3.cf32", "--seconds", "60", "--ardf", "sprint", "--fox", "3", "--wpm", "10", "--mode", "am", "--offset", "800", "--seed", "3"],
+  ["{tools}/morse_gen.py", "fox4.cf32", "--seconds", "60", "--ardf", "sprint", "--fox", "4", "--wpm", "10", "--mode", "am", "--offset", "100", "--seed", "4"],
+  ["{tools}/morse_gen.py", "fox5.cf32", "--seconds", "60", "--ardf", "sprint", "--fox", "5", "--wpm", "10", "--mode", "am", "--offset", "-500", "--seed", "5"],
+  ["{tools}/morse_gen.py", "beacon.cf32", "--seconds", "60", "--text", "VVV DE GB3XYZ IO91", "--wpm", "14", "--mode", "cw", "--offset", "7000", "--seed", "9"]
+ ],
+ "scene": {"rate": 32000, "snr_db": 8, "seed": 3, "sources": [
+  {"name": "MOE", "file": "fox1.cf32", "rate": 32000, "at": 0, "bearing": 30},
+  {"name": "MOI", "file": "fox2.cf32", "rate": 32000, "at": 0, "bearing": 100},
+  {"name": "MOS", "file": "fox3.cf32", "rate": 32000, "at": 0, "bearing": 170},
+  {"name": "MOH", "file": "fox4.cf32", "rate": 32000, "at": 0, "bearing": 240, "gain_db": -6},
+  {"name": "MO5", "file": "fox5.cf32", "rate": 32000, "at": 0, "bearing": 310},
+  {"name": "GB3XYZ", "file": "beacon.cf32", "rate": 32000, "at": 0, "bearing": 200, "gain_db": -3}
+ ]},
+ "expect": [
+  {"tid": "MOE", "bearing": 30},
+  {"tid": "MOI", "bearing": 100},
+  {"tid": "MOS", "bearing": 170},
+  {"tid": "MOH", "bearing": 240},
+  {"tid": "MO5", "bearing": 310},
+  {"tid": "GB3XYZ", "bearing": 200},
+  {"event": "MOE (Fox 1) on the air"}
+ ],
+ "tol_deg": 5
+},
+{
+ "id": "morse-mixed-emissions",
+ "title": "Morse on three emissions at once: A1A beacon, FM MCW fox, A2A finish beacon",
+ "description": "Three transmitters keying at the same time in a 32 kHz VFO on 144.900 MHz, 30 s looped: a CW beacon (A1A, keyed carrier, 16 WPM) sending 'VVV DE GB3ABC JO01' at -6 kHz from 60 deg; an FM fox (3 kHz deviation, 800 Hz tone keyed - the MCW ID of FM fox transmitters) sending 'MOE MOE MOE DE W1AW' at 12 WPM on +2.5 kHz from 150 deg; a finish beacon sending 'MO' continuously at 8 WPM with its carrier keyed together with a 1020 Hz tone (A2A) on +8 kHz from 290 deg, 4 dB weaker. Expect three talkers - GB3ABC at 60 deg, MOE at 150 deg (its callsign W1AW in the row's details), MO (Finish beacon) at 290 deg -, the beacon's text as an event, and the emission of each carrier in its fact (A1A, FM MCW 800 Hz, A2A keyed carrier).",
+ "rf_hz": 144900000.0,
+ "tuner_offset_hz": 300000,
+ "seconds": 30,
+ "vfo": {"bw_khz": 32},
+ "steps": [
+  ["{tools}/morse_gen.py", "cw.cf32", "--seconds", "30", "--text", "VVV DE GB3ABC JO01", "--wpm", "16", "--mode", "cw", "--offset", "-6000", "--rf", "144.9e6", "--seed", "1"],
+  ["{tools}/morse_gen.py", "fm.cf32", "--seconds", "30", "--text", "MOE MOE MOE DE W1AW", "--wpm", "12", "--mode", "fm", "--dev", "3000", "--tone", "800", "--offset", "2500", "--rf", "144.9e6", "--seed", "2"],
+  ["{tools}/morse_gen.py", "mo.cf32", "--seconds", "30", "--text", "MO", "--wpm", "8", "--mode", "am-keyed", "--tone", "1020", "--offset", "8000", "--rf", "144.9e6", "--seed", "3"]
+ ],
+ "scene": {"rate": 32000, "snr_db": 8, "seed": 4, "sources": [
+  {"name": "GB3ABC", "file": "cw.cf32", "rate": 32000, "at": 0, "bearing": 60},
+  {"name": "MOE", "file": "fm.cf32", "rate": 32000, "at": 0, "bearing": 150},
+  {"name": "MO", "file": "mo.cf32", "rate": 32000, "at": 0, "bearing": 290, "gain_db": -4}
+ ]},
+ "expect": [
+  {"tid": "GB3ABC", "bearing": 60},
+  {"tid": "MOE", "bearing": 150},
+  {"tid": "MO", "bearing": 290},
+  {"event": "GB3ABC"}
+ ],
+ "tol_deg": 5
+}
+]

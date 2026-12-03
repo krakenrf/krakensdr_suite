@@ -1,0 +1,332 @@
+# GNSS plugin
+
+Moved verbatim from `kraken_doa_v2/CLAUDE.md` on 2026-12-03, when the gnss
+branch was brought up to date with main (main had moved every topic to this
+folder on 2026-10-24); only the DF list's emoji became main's icon names. Not loaded automatically. *Italic* topic names refer
+to the other files in this folder (index: `README.md` here, or the table in
+`kraken_doa_v2/CLAUDE.md`).
+
+**GNSS (`plugins/gnss/`, was `plugins/gps/`; README.md there - every system, check and test):**
+- The user's request (2026-10-21): a GPS decoder that also detects terrestrial
+  jammers and spoofed signals; extended 2026-10-22/23 to every constellation
+  the 2.4 MHz can hold, renamed `gps` -> `gnss` (v2.0; `dig_report.cpp
+  renamed_plugin`: a saved `PLUGIN:gps` VFO loads as gnss). `fixed_freq_hz`
+  1575.42 MHz (picking it tunes L1), `sample_rate` 2.4 MHz, `min_vfo_rate` 2
+  MHz, manual only, talkers, map, multichannel (every antenna in coherent mode
+  with DoA on; one otherwise - the receiver and the one-antenna checks work
+  the same), `tunes` (the `band` option asks `Host::tune` once)
+- ONE band per tuning (`band`: auto = the band the VFO is on, else L1): L1
+  1575.42 MHz - GPS C/A + L1C, Galileo E1-B / E1-C, SBAS, QZSS L1C/A / L1C/B /
+  L1S / L1C, BeiDou B1C, NavIC L1 (NVS-01); B1I 1561.098 MHz - BeiDou D1 / D2;
+  G1 - GLONASS L1OF, 4 FDMA channels per `glo_window` (auto 1601.719 MHz =
+  k -2..+1; windows 1-4 cover k -7..+7); L5 1176.45 MHz - NavIC L5 SPS.
+  Options: systems `gps sbas gal bds qzss l1c glo irn` (all on), `sbas_corr`
+  0 / 1 / 2 (MT0 too), `osnma` / `osnma_root` / `osnma_cold_start`,
+  `anti_jam`, `pc_clock` (off for recordings), `sats_map`, `pos_tol` (300 m),
+  `cpu` 0 / 1 / 2 = 8 / 12 / 16 slots and 700 / 1500 / 5000 FFTs per second
+  of search (x6 for a cold start)
+- Structure - a system is new files only: `signals.cpp` the signal table +
+  registries (`CodeReg`, `SigTuneReg`, `NavReg`, `LnavPageReg`, `MeasCorrReg`;
+  two of one signal fail the self-test), `codes_<sys>.cpp`, the message
+  decoders `nav_lnav` / `nav_qzss` / `nav_cnav2` / `nav_inav` (+ `osnma`,
+  `crypto`) / `nav_d1d2` / `nav_bcnav1` (+ `ldpc`, `bdgim`) / `nav_glo` /
+  `nav_sbas` (+ `sbas_corr`) / `nav_irn` / `nav_irn_l1`, `eph.cpp` every orbit
+  model (Kepler with the CNAV terms, BeiDou GEO, GLONASS RK4 PZ-90.11, SBAS ECEF
+  states; `Eph::msg`: two messages of one satellite - B1I / B1C, NavIC L5 /
+  L1 - the tracked signal's wins, `eph_claim` / `eph_last` / `eph_store`),
+  `receiver.cpp` + `acq.cpp`, `pvt.cpp` (a clock per clock group; GPS + QZSS
+  share one; `pvt_gps.cpp` the GPS-only solver), `monitor.cpp`, `spoof.cpp`,
+  `xsys.cpp` (checks across systems / signals), `decoder.cpp`
+- Receiver: every ms FFT'd once (500 Hz coarse bins x whole-kHz shifts, Kc ms
+  coherent by a small DFT across the ms, K blocks non-coherent, Gamma(K)
+  threshold 1e-4 per search); passes 8 x 1 / 8 x 4 / 8 x 10 ms (~29 dB-Hz),
+  +-10 kHz (+-5 once the oscillator is known from an ephemeris + the station),
+  a lost satellite searched first near its Doppler for 4 s, now and then each
+  tracked PRN with its code phase masked (the second-signal check). GPS +
+  SBAS keep the original GPS receiver's scheduler and its whole budget; every
+  other signal has a list of its own sharing the budget on top, aided by an
+  almanac / ephemeris / the same satellite on another signal; QZSS, BeiDou's
+  GEOs and NavIC are not searched where their orbits stay under -5 deg (once
+  the station's location or a fix is known). Slots: `cpu`'s 8 / 12 / 16 + up
+  to 3 SBAS GEOs + ONE for a second signal (L1C / L1S, in turns: 60 s on, 5
+  min off), shared over the systems in view (a system short of its share
+  takes a slot of one over it - without an ephemeris first, never one 6 dB
+  stronger than the newcomer; the one that gave way is searched again first;
+  a satellite whose clock group has < 2 takes no free slot for 20 s after a
+  ranging one of a group with 2+ was lost - loop seams, `newcomer_waits`).
+  The AUDIT (an array, a list with < 4 tracked): a satellite with no slot is
+  searched anyway (half pass 0's blocks), found -> its per-antenna
+  correlations over the rings (`acq_capture`, `AcqSig`) = its spatial
+  signature, found again every 2 s (3 times) then 5 s within 150 Hz
+  (`audit_mem_`, Job::AUDIT) - the one-direction test sees the spoofer of a
+  system with no slot (B1C at Normal, Galileo at Low).
+  Tracking per code period: FLL-assisted Costas PLL + carrier-aided DLL, hard
+  chips or band-limited replicas (BOC(1,1), BPSK(2) at +-1.2 MHz), secondary
+  codes (NH, CS25, L1CO, B1C / NavIC L1 overlays) synced from the prompts'
+  signs and wiped, bit sync by energy; ONE false-lock watchdog for every
+  signal (a pilot's secondary code that fits no phase, or C/N0 without phase
+  lock: the carrier refined from the ring, moved by the 1 / 2T alias; a move
+  starts the channel's 3 s cross-correlation check again -
+  `Channel::xc_from_ms`: one landed QZSS J01 on a 57 dB-Hz G05's line, and it
+  decoded G05's data); a C/A-family channel whose clock / orbit subframe is
+  bit for bit a >= 18 dB stronger satellite's (`NavDec::dup_key`) or whose
+  LNAV orbit isn't its system's (sqrt A: GPS 5100-5210, QZSS 6400-6600 -
+  `NavDec::foreign_orbit`, not stored) is dropped as a cross-correlation
+- Per system: GPS LNAV + L1C (TMBOC pilot masked, CNAV-2 LDPC: its orbit
+  checked against the LNAV's, not in the fix); Galileo E1-B I/NAV (page sync
+  confirmed 250 symbols on, CRC-24Q, GGTO) + E1-C CS25, the E20 false
+  acquisition gate; BeiDou B1I (D1 + NH / D2 GEOs, BCH(15,11) by maximum
+  likelihood, the BDS ionosphere, BDT = GPST - 14 s) and B1C (pilot loops,
+  B-CNAV1 GF(64) LDPC, BDGIM, SIF / DIF health); GLONASS (`Rk+n` until string
+  4 names the slot `Rnn` - row, talker, map point, spoofing entry re-keyed;
+  the time of day lent between satellites; no ionosphere broadcast); QZSS
+  L1C/A or L1C/B per satellite (LNAV + its pages, the alert flag = unhealthy),
+  L1S (SLAS on the SBAS framing), L1C; SBAS (500 symbol/s K=7, preamble cycle,
+  every MT decoded, MT9 / MT17 = the GEO's ephemeris / direction / map point,
+  `sbas_corr` = DO-229 fast + long-term + grid to the GPS satellites, GEOs
+  never in the fix); NavIC L5 (K=7, 0xEB90, MT7 almanacs, MT9 / MT26 time,
+  MT11 ionosphere; DME / TACAN replies a kind of their own) and NVS-01's L1
+  (searched only around its slot's Doppler once there is a fix)
+- Fix: least squares at one receive sample, a clock unknown per clock group,
+  Earth rotation, satellite clock + relativity + the signal's group delay,
+  Klobuchar (else BDGIM / BDS / NavIC MT11), troposphere, elevation weights,
+  5 deg mask, RAIM (6+), DOP, velocity + oscillator drift from the Dopplers;
+  transmit times > 0.1 s from the others' (a loop seam, a takeover) left out
+  until their next frame; the 10-bit weeks' era from Galileo / BeiDou /
+  GLONASS or the trusted PC clock; the leap seconds from GPS page 18 at once,
+  another system's once two satellites agree ("leap seconds assumed" before)
+- Calibration noise: `kp::Host::calibrating()` (kraken_plugin.hpp, wire CAL
+  10, a byte before the samples when it changes; `WireHost::cal_`).
+  kraken_doa: `DigitalDecoder::push(.., cal)` (Block::cal) -> Engine `cal_` ->
+  `send_settings` sends W_CAL per runner (`cal_sent`); the data receiver
+  passes `doa_is_calibrating() || doa_retune_hold_active()`. The receiver
+  marks such samples `bad_` (epochs coast, the search block restarts, the
+  monitor learns nothing). Plugins that never call it are unchanged
+- Talkers (packets with `kp::Talker::cov`): a satellite = its prompt on every
+  antenna over 50 ms of each second, whitened by the antennas' noise + jammer
+  covariance (Rin^-1/2), the one eigenvalue above 1, its eigenvector
+  de-whitened = the steering vector, cov = a a^H + 0.01 I (accepted at 6 /
+  sqrt(epochs) over the rest; subtracting the noise instead put every
+  satellite at a CW's bearing); id = the satellite - `G05`, `E11`, `C19`,
+  `R09` / `Rk-2`, `J02` (an L1C/B one under its C/A number), `I10`, `S122` -
+  label "GPS · az 160° el 20° · 41 dB-Hz", avg 10 s, kept 5 min (a re-keyed
+  GLONASS name: `talker_forget`); a satellite on two signals reports its
+  ranging one's (the second's signature goes to xsys); none for a satellite
+  too near the zenith (option `zenith`, decoder.cpp `zen_holds`: kraken_doa's
+  MUSIC steers the horizontal array in azimuth only, and a high satellite
+  comes out at a wrong - often the opposite - bearing; held back, not marked:
+  kraken_doa draws a bearing from the covariance whatever the label says;
+  `talker_forget` on crossing. Auto: with the array's geometry fitted on the
+  satellites - spoof.cpp's direction-check fit, 6+ above 10 deg, kept 5 min -
+  per satellite where the azimuth-only spectrum of its direction on that
+  array peaks > 10 deg off (`Spoof::azimuth_error`; a line array's mirror tie
+  counts as right) or above 80 deg, unless its signature fits a horizon
+  source >= 0.8 where the array tells them apart (`horizon_fit`: a spoofer's
+  copy keeps its bearing); without the fit above 70 deg; else the option's
+  elevation; before its direction is known (ephemeris / almanac) held while
+  its signature is in phase on every antenna (|sum u|^2 / (M sum |u|^2) >=
+  0.5 - near the zenith of a planar array: ~65 deg on the 0.08 m UCA; the
+  regression's 10 s jammer scenes' satellites above 66 deg had read 160-185
+  deg wrong; holding every one without a direction left those scenes with no
+  satellite bearing). `zenith_of` (every azimuth at 1 deg) = every azimuth
+  right up to: 5 x 0.08 m UCA at L1 66 deg, 0.12 m 40, 0.06 m 80 (cap), 4 x
+  0.08 m 10; fact "DoA near the zenith"); the band's `Jammer`,
+  `CW +150 kHz` (in a GLONASS window `CW on GLONASS k=-1`), `In-band signal`,
+  `DME/TACAN 1176 MHz`, `Spoofer`. Map points (Plot on map, `sats_map`): each
+  satellite's sub-satellite point, ONE per satellite (id = its talker and
+  table row `J02`, also on its second signal alone; a second signal's own
+  row `G05-L1C` / `J02-L1S` exists only beside its ranging one and has no
+  point) + the fix
+- Jamming (`monitor.cpp`, every 0.25 s, raw antennas): power over the learned
+  floor, the antennas' eigenvalues (J/N without a floor), 1024-bin lines, the
+  envelope's periodicity, kurtosis, clipping -> CW / narrowband / swept /
+  pulsed / pulsed (DME/TACAN, L5) / wideband noise / in-band signal (a kind
+  change after 3 evaluations); ⚠ JAMMED at J/N >= +10 dB or every satellite
+  down >= 6 dB (the "⚠ JAMMING" event once per interference, when its J/N
+  first reaches +10 dB: a jammer switched on inside a window is first seen
+  weak - the playback's GLONASS CW entry had none in 1 run of 2); the verdict names the band's systems ("GPS / Galileo / BeiDou
+  B1C / QZSS / SBAS band", "GLONASS window k -2..+1"), the fact "C/N0 per
+  system", a system with 2+ satellites down >= 3 dB more than the least hit
+  named - one with a lone satellite only when a monitor line lies in its
+  signal's main lobe (`psd_rel`: a CW 1 MHz off L1 names B1C beside Galileo,
+  not GPS C/A) - never under wideband noise. Anti-jam: lines (J/N > -8 dB, < 30 kHz)
+  notched alike on every antenna (complex single pole, r 0.98; the covariance
+  restarts with the notches), then power inversion (> +3 dB coherent J/N for
+  1 s, off under -3 dB for 2 s, w = (R + 0.1 sigma^2 I)^-1 e0)
+- Spoofing (`spoof.cpp`, `xsys.cpp`, the modules' hints; weights -> "no signs"
+  0, "suspicious" 1-2, "⚠ SPOOFING LIKELY" 3+, held 15 s): one direction
+  (|u_i^H u_j|^2 >= 0.9 for 3 satellites the ephemeris puts >= 25 deg apart -
+  needs neither the array's geometry nor its calibration; members within 25
+  deg of each other count as one; the audit's satellites by their
+  acquisition's signature, 0.97 alike without an orbit, and with one judged
+  against the fitted array like a GEO; satellites first tracked / found while
+  a jammer of J/N >= +6 dB is on count only once their data decodes -
+  `SatInfo::jam_acq`: a pulsed jammer with anti-jam off was acquired as
+  satellites "from ONE direction", SPOOFING LIKELY), two signals of one PRN (a
+  peak beside the tracked one, no cross-correlation, found again by the next
+  search; not for such a jammer-born satellite), the fix
+  vs the station (`pos_tol`), below the horizon (only by a healthy, fresh
+  ephemeris), Doppler / RAIM, transmit-time / clock jumps (whole seconds =
+  replay; LNAV frame sync needs the HOW's subframe ID to follow its TOW + the
+  t-bits 00, a jump confirmed by the next subframe), PC clock, C/N0 strong /
+  uniform, levels together (steady tracking only, never near a gap of the
+  whole signal or interference), an ephemeris without a new issue (like with
+  like), an in-band signal, GLONASS channel vs almanac / tb / Hamming, L1C vs
+  LNAV, B1C data / pilot sign, SBAS GEO direction vs MT9 (the array fitted on
+  the ranging satellites) / Doppler / messages (each judged by its own
+  Es/N0), NavIC subframe order, OSNMA. Across systems (L1): each system's time
+  vs its broadcast offset (GGTO, BGTO / A0GPS, NavIC MT26 / MT17; QZSS = GPS
+  time, not judged while GPS itself is suspect - GPS is named then) and its
+  steps; each system's own position (4+ satellites alone, 2-3 by their own
+  clock; the station's height = the median of the good fixes', else free in
+  -500..9000 m); ranges / time at the station without a fix; one satellite's
+  two signals (code, Doppler, signature); L1C missing. A system arriving from
+  one direction, with second signals or failing its own position / time
+  leaves a fix of several while the others still give one (at the first fix
+  at once when no height explains its spread)
+- OSNMA trust model (`osnma.cpp`; `crypto.cpp` SHA-2 / SHA-3 / HMAC / CMAC /
+  ECDSA P-256 / P-521): trust anchors = the compiled-in operational Merkle
+  root (832E15ED...) + `osnma_root` (the next tree's before a renewal, a test
+  chain's); a public key only through a Merkle proof against one of them
+  (DSM-PKR), a DSM-KROOT only signed by such a key, TESLA keys and MAC tags
+  only through a verified DSM-KROOT; a PKID floor per root (no going back);
+  the engine in `NavCtx::kept_state` (survives a reset / retune). The coarse
+  time (TESLA's 15 s rule): the PC clock (`pc_clock`, NTP) or an
+  already-authenticated Galileo fix; `osnma_cold_start` takes the receiver's
+  OWN GNSS time (no NTP, recordings - OSNMA then can't catch a replay). A
+  satellite is authenticated by an ADKD 0 tag for its ephemeris in use within
+  180 s (ADKD 12: 480 s); a failed tag, TESLA key / MACSEQ / DSM failures
+  weigh 3 (in a MACK whose NMAS says Don't use: a note); an unknown Merkle
+  tree is a FACT ("not in osnma_root (renewed?)"), not a finding; "OSNMA
+  absent" only after it was received (stripped: 1 for 10 min, then 2) or with
+  a chain in force and nothing authenticated for 5 / 12 min while TESLA keys
+  arrive or the OSNMA fields are WITHHELD (pages received, CRC-valid, their
+  field zero on >= half the satellite sub-frames of 5 min - `Summary::
+  sf_withheld`, fact "OSNMA withheld": a spoofer zeroing the key's last page
+  everywhere stops the keys and the DSM-KROOT, so neither "no keys" nor
+  "stale" excuses it then; genuine Galmon pages: at most 8 of 39)
+- Generator `tools/gnss_gen.cpp` (+ `gen_<sys>.hpp`, one translation unit
+  including the plugin's sources; prebuilt into tools/build by the Windows
+  plugins Makefile): `--sky NAME:az:el[:cn0]` (orbits built through those
+  directions with each system's constants - bearings known wherever the
+  station is), `--const`, `--band`, `--add L1C`, `--jammer
+  cw|chirp|noise|pulse`, `--spoofer` (`--spoof-sys`, `--no-genuine`,
+  `--genuine-until` = a takeover, `--spoof-dt-us`, `--spoof-no-add`),
+  `--gal-osnma` (a TEST chain: test P-256 key, 16-leaf Merkle tree, root
+  776532CE...BA87) + `--gal-osnma-forge tag|nav|key|kroot|replay|strip`,
+  `--sbas-err` / `--sbas-mt0` ...; cu8 of every antenna + sidecar
+- Catalogue (`tools/testsignals.json`, 22 entries, `pc_clock` 0): GPS
+  open-sky / cw-jammer / chirp-jammer / spoofer, SBAS sky / spoofer /
+  geo-spoofer, GLONASS open-sky / cw-jammer / spoofer, B1I sky / spoofer, B1C
+  sky / spoofer, QZSS sky / spoofer (its J02 at 60 deg: no array fit there,
+  so the zenith rule's 70 deg default would hold it), NavIC L5 sky / spoofer + L1 nvs01 (made
+  for Auckland: its slot must be up at the fix), Galileo osnma-sky (200 s on 3
+  antennas - 5 would be 5.8 GB, over the cache's 3 GB) / osnma-forgery (260 s
+  on 2 antennas - the playback's minimum -, E01's data forged: tag failure +
+  SPOOFING LIKELY at 131 s offline, 131-192 s through the pipeline - a
+  satellite found late gets the DSM blocks a 90 s cycle later -, the genuine
+  six authenticated) / spoofer. Bearing rows only for satellites below the
+  zenith limit of the entry's array
+- UI (kraken_doa.html): `GNSS_SYS` (letter -> system, list order, colour),
+  `gnssSat(id)`, `rdfIsGnss`; `rdfKind`: a satellite id -> `gnss` (icon `satellite`, also in the map search),
+  `DME/TACAN ...` -> `beacon` (`antenna`), the rest `jammer` (`warn`, the Spoofer too);
+  `rdfListKind`: a list of only the gnss plugin's talkers keeps the
+  satellites' columns (Satellite / System · direction · C/N0 / Captures; Dist
+  + Δ pos from the sub-satellite points) and order - `RDF_SORT_KEYS.name`: by
+  system (GPS, Galileo, BeiDou, GLONASS, QZSS, NavIC, SBAS), then number
+  (GLONASS slots before the unnamed Rk channels), its jammers / spoofer / DME
+  after; the name cell's system letter in the system's colour (tip "GPS
+  satellite G05"); the gnss plugin's jammer / DME talkers count "reports";
+  `rdfMapPt`: a satellite on its second signal alone finds its `G05-L1C`
+  point (plugins before 2026-11-16; now that point is `G05`); map:
+  `mapGnssSat` = a satellite glyph (body the VFO's colour, panels the
+  system's), `mapGnssDup` hides a second-signal point beside its
+  satellite's own (older plugins - the plugin no longer sends one), altitudes >= 100 km in km; `mapFitAll` takes the shortest
+  longitude arc (from New Zealand the sub-satellite points east of 180 deg
+  made the fit the whole world)
+- Tests (job scratch 76ba0268 `.tmp` of the worktree; the numbers in the
+  README's *Tests*): self-tests (`GNSS_SELFTEST=1`: every code's ICD check
+  values, every codec's round trips / test vectors) 0 failed; independent
+  references - gps-sdr-sim (fix 1.5 m), the verifiers' own Python generators
+  per system, bladeGPS (GLONASS / B1I / Galileo ephemerides = the RINEX; its
+  pseudoranges carry its own bugs), the GSC OSNMA test vectors (all 18
+  configurations: 0 failures; revocations / alerts: 0 authenticated), the
+  research encoders (B-CNAV1 22 100 fields, 160 real MSAS messages, 1600
+  NavIC subframes: 0 differences); real recordings, one antenna, truth from
+  the broadcast RINEX: ION 2017 RTL-SDR L1 (10 GPS + 5 Galileo ephemerides,
+  fix 2.4 m), Pocket SDR 2022 / 2025 (GPS, Galileo, B1C, B1I GEOs, GLONASS,
+  NVS-01's L1 = its L5 orbit within 0.4 m; fixes 2.6-5.3 m), NavIC L5 Zenodo
+  2019 (a NavIC-only fix in Goa), CTTC 2013, Galmon OSNMA pages (July 2025:
+  306 756 tags, none failed; December 2023: 111 245, none failed, once the
+  log's own defect is undone - page 15 filed as page 8 (word type 16, sent in
+  both, names no time), the 11 "failures" at MACK tag position 5; an
+  independent ICD verifier and OSNMAlib agree; tag failures weigh 3 again,
+  Don't-use MACKs a note, "OSNMA absent" needs keys arriving or fields
+  withheld / 5 sub-frames without it - no finding on either set; the last
+  page's field withheld on every satellite of the July pages: the sign from +6
+  min to the end), GATEMAN chirp (no false finding at +10 dB); the detection
+  matrix (README *After the detection verification*: every system's spoofer
+  flagged - one direction at 5 s where the array sees it; B1C at `cpu` Normal
+  by the audit at 61 s (High 29 s), Galileo at Low 54 s; every band's CW /
+  noise at onset + 1 s; clean 10-min loops: none; a pulsed jammer with
+  anti-jam off and a 57 dB-Hz GPS satellite's cross-correlation as QZSS:
+  no false finding now); the GPS regression with the other systems off =
+  `reg_base_final` but for the satellites above the zenith limit no longer
+  published (7 / 12 identical); CPU every system at `cpu` Normal ~12 % of a
+  desktop core for 5 antennas (the audit +1 point, a cold start's first
+  minutes +2 - Low 8.5 -> 10.7 %; GPS alone 7.5 %, High 14-17 %; a Pi 5 core
+  ~3-4x slower)
+- End to end (2026-10-23 / 24, `.tmp\ktest\t_gnss.py` of the job scratch): a TEST
+  kraken_doa (ports 4707x-4709x, no heimdall, its own folder / settings,
+  `KRAKEN_PLUGIN_DIR` = the worktree's plugins, below-normal priority beside
+  the live stack, station Auckland) generated (`PLAYBACK_GEN`) and played every
+  one of the 21 entries over its WebSocket, each expect row checked every
+  second as the page's Check does: the first pass 116 / 120 - fixed: the B1I
+  entries start at TOW 180010 (their only D1 subframe 1 came 2 s in, before
+  the decoder - started ~1.2 s into a playback - or a channel found again
+  after a seam had frame sync: no MEO ephemeris, no fix; reproduced fed live
+  with `--serve` from 1.3 s in), the GLONASS CW talker is `CW on GLONASS
+  k=-1`, the QZSS spoofer's `Spoofer` row (2 QZSS satellites tracked in the
+  loop: no one-direction group) became the `In-band signal` + "QZSS left out"
+  rows, and the monitor's "⚠ JAMMING" event (missing in 1 run of 2); the
+  final build 121 / 121. Again 2026-10-24 after the zenith rule / audit /
+  cross-correlation / jammer / OSNMA commits (264e007..19ce8cf), every one of
+  the 22 entries generated fresh, the harness now keeping the DF list as the
+  page's `rdfOnStatus` does (a full push replaces it - before, a talker
+  kraken_doa had forgotten still passed; the 2026-10-23 run re-checked so:
+  121 / 121): 124 / 125 - `gnss-qzss-spoofer`'s "J02 @ 300" failed from ~30
+  s (no array fit with four genuine satellites: the zenith rule's 70 deg
+  default held the spoofed J02, placed at exactly 70 deg, once its ephemeris
+  came - intended; the entry has J02 at 60 now), and `gnss-gal-osnma-forgery`
+  passed but with its OSNMA verdict at 192 s in one run, 8 s before its 200 s
+  seam (now 260 s: 132 / 162 s); then 125 / 125, bearings within 0.6 deg on
+  the clean skies (the chirp's G29 3.2, the spoofer's faked G05 4.3), OSNMA
+  authenticated at 161 s, the open sky's G14 (75 deg) and the QZSS sky's J02
+  (70 deg) never a talker, doa_settings.json byte-identical after every Stop,
+  0 samples dropped (the test exe renamed `kraken_e2e_test.exe`: another
+  session's `krakensdr.exe` start-up sweep stops every `kraken_doa.exe` of
+  the user). UI (`.tmp\ktest\t_ui_gnss.py`: headless Chrome over
+  the DevTools protocol on the test build's page, two live playbacks + the
+  captured rdf / map messages of all 21 entries): every kind, the list's
+  order / heads / name cells, the glyphs and hidden second-signal points; Δ
+  pos within 0.6 deg on every system's clean scene below 65 deg elevation,
+  20-170 deg on the spoofers' faked satellites; 0 page errors
+- Limits (README *Limits*): a satellite inside the array's beam around a
+  strong SWEPT jammer reads a few degrees towards it; no azimuth near the
+  zenith (held back - before the ephemeris / almanac gives its direction a
+  satellite is judged by its in-phase signature only: a larger array's
+  satellites between its limit and ~70 deg get a bearing then; without the
+  array fit the 70 deg rule); at `cpu` Normal a rich L1 sky gives B1C no slot (not in the fix; a
+  B1C spoofer seen by the audit later - 61 s against High's 29 s, at Low 97 s
+  - and only with an array; PRNs it hasn't found yet wait for its next blind
+  sweep, ~6 min at Normal; a spoofer at the genuine signals' own power isn't
+  seen by the audit: one copy per PRN, no second-signal search); OSNMA's
+  "absent" sign doesn't see a spoofer that breaks the withheld page's CRC
+  instead of zeroing its field (= page loss); GLONASS: 4 of 15 channels per
+  tuning (rarely a fix), pull-in under ~32 dB-Hz unreliable; NavIC L1 not
+  verified on air (whether NVS-01 sends it is unknown); OSNMA can't tell a
+  spoofer that never sends it from a sky without it, a replay under 165 s
+  stays authenticated by the slow MAC, with `osnma_cold_start` none is caught;
+  the playback loops (OSNMA authenticates in the first pass only); not
+  tried on the live array
+  (needs active GNSS antennas on the bias tees)

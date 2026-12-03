@@ -123,5 +123,10 @@ struct Recording {
 // path: a recording folder, a .sigmf archive, a .sigmf-collection or a
 // .sigmf-meta file
 bool open_recording(const std::string& path, Recording* out, std::string* err);
+// The text of stream `s`'s .sigmf-meta, of a recording open_recording read
+// (folder, archive or a metadata file) - Send IQ to KrakenRF rewrites it
+bool read_stream_meta(const Recording& r, const Stream& s, std::string* text, std::string* err);
+// pread until n bytes are read (false: an error or the end of the file)
+bool read_at(int fd, void* buf, size_t n, uint64_t off);
 
 }  // namespace sigmf

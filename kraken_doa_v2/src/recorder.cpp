@@ -25,6 +25,7 @@
 #include "channel_manager.hpp"
 #include "config.hpp"
 #include "decimator_manager.hpp"
+#include "geo_address.hpp"   // geo::Json (the upload log)
 #include "globals.hpp"
 #include "playback.hpp"
 #include "settings_store.hpp"
@@ -152,9 +153,10 @@ bool write_file(const std::string& path, const std::string& data) {
 }
 
 uint64_t mem_available() {
-#ifdef _WIN32
-    // no /proc/meminfo: GlobalMemoryStatusEx's available physical memory
-    // (without it the memory buffer fell to its 64 MB floor)
+#if defined(_WIN32) || defined(__APPLE__)
+    // no /proc/meminfo: GlobalMemoryStatusEx's available physical memory /
+    // the Mach VM statistics (without it the memory buffer fell to its 64 MB
+    // floor)
     return fs_mem_available();
 #else
     std::ifstream f("/proc/meminfo");
@@ -180,8 +182,40 @@ struct Settings {
     bool askip = false;             // audio: leave out what the squelch closed
     std::string avfos = "all";      // all | id,id,...
     bool location = true;           // the station's position in the metadata
+    std::string ants = "all";       // IQ: the antennas recorded - "all" or "0,4"
     std::string name, notes;        // the next recording (not persisted)
 };
+
+// "all" or antenna numbers "0,4" -> sorted, unique (0..MAX_CHANNELS-1); false: not that form
+bool parse_ants(const std::string& v, std::vector<int>* out) {
+    out->clear();
+    if (v == "all") return true;
+    std::stringstream ss(v);
+    std::string t;
+    while (std::getline(ss, t, ',')) {
+        if (t.empty() || t.size() > 2 || t.find_first_not_of("0123456789") != std::string::npos) return false;
+        const int a = atoi(t.c_str());
+        if (a < 0 || a >= MAX_CHANNELS) return false;
+        out->push_back(a);
+    }
+    std::sort(out->begin(), out->end());
+    out->erase(std::unique(out->begin(), out->end()), out->end());
+    return !out->empty();
+}
+
+std::string ants_list(const std::vector<int>& a, const char* sep) {
+    std::string o;
+    for (size_t i = 0; i < a.size(); i++) o += (i ? sep : "") + std::to_string(a[i]);
+    return o;
+}
+
+// a recording's antenna numbers in stream order (spatial:channel_index, else the position)
+std::string antennas_json(const sigmf::Recording& r) {
+    std::string o = "[";
+    for (size_t i = 0; i < r.streams.size(); i++)
+        o += (i ? "," : "") + std::to_string(r.streams[i].index >= 0 ? r.streams[i].index : static_cast<int>(i));
+    return o + "]";
+}
 
 // --- IQ recording -------------------------------------------------------------------
 struct CapInfo {
@@ -209,7 +243,9 @@ struct Seg {
 struct IqSession {
     // fixed at the start
     bool band = false;
-    int M = 0;
+    int M = 0;                        // files = antennas recorded
+    std::vector<int> ants;            // file k holds antenna ants[k] (sorted; all of them: 0..M_array-1)
+    int M_array = 0;                  // the array's antennas (the packets carry them all)
     int bpc = 2;                      // bytes per complex sample (cu8 2, ci16 4)
     double rate = FS;
     int vfo = -1, decim = 1;
@@ -326,6 +362,59 @@ void bump_list() {
 
 std::string dir_abs_locked() { return diskutil::absolute(g_set.dir); }
 
+// --- the KrakenRF upload log (Send IQ, docs/dev/send-iq.md) --------------------------
+// <recordings folder>/.krakenrf_uploads.json (hidden: never listed, served or
+// packed): {"<recording>":[{"t":ms,"id":"...","status":"received",
+// "ants":[0,4],"format":"full"}, ...]}. It travels with the folder; deleting a
+// recording drops its entries. Entries are rebuilt from their parsed fields on
+// every load, so the file's text never reaches a page as it is.
+std::string uploads_path_locked() { return dir_abs_locked() + "/.krakenrf_uploads.json"; }
+
+std::string upload_entry_json(int64_t t, const std::string& id, const std::string& status, const std::vector<int>& ants,
+                              const std::string& format) {
+    return "{\"t\":" + std::to_string(t) + ",\"id\":\"" + json_escape(id) + "\",\"status\":\"" + json_escape(status) +
+           "\",\"ants\":[" + ants_list(ants, ",") + "],\"format\":\"" + json_escape(format) + "\"}";
+}
+
+std::map<std::string, std::vector<std::string>> uploads_load_locked() {
+    std::map<std::string, std::vector<std::string>> m;
+    std::ifstream f(uploads_path_locked());
+    if (!f) return m;
+    std::stringstream ss;
+    ss << f.rdbuf();
+    geo::Json j;
+    if (!geo::json_parse(ss.str(), &j) || j.type != geo::Json::OBJ) return m;
+    for (const auto& [name, arr] : j.o) {
+        if (arr.type != geo::Json::ARR || !valid_name(name)) continue;
+        for (const auto& e : arr.a) {
+            if (e.type != geo::Json::OBJ) continue;
+            const geo::Json* t = e.get("t");
+            if (!t || t->type != geo::Json::NUM || !(t->n > 0)) continue;
+            std::vector<int> ants;
+            if (const geo::Json* a = e.get("ants"); a && a->type == geo::Json::ARR)
+                for (const auto& x : a->a)
+                    if (x.type == geo::Json::NUM && x.n >= 0 && x.n < MAX_CHANNELS) ants.push_back(static_cast<int>(x.n));
+            m[name].push_back(upload_entry_json(static_cast<int64_t>(t->n), e.str("id").substr(0, 80), e.str("status").substr(0, 20), ants,
+                                                e.str("format").substr(0, 10)));
+        }
+    }
+    return m;
+}
+
+bool uploads_save_locked(const std::map<std::string, std::vector<std::string>>& m) {
+    std::string o = "{";
+    bool first = true;
+    for (const auto& [name, entries] : m) {
+        if (entries.empty()) continue;
+        o += (first ? "\n\"" : ",\n\"") + json_escape(name) + "\":[";
+        for (size_t i = 0; i < entries.size(); i++) o += (i ? "," : "") + entries[i];
+        o += "]";
+        first = false;
+    }
+    o += "\n}\n";
+    return write_file(uploads_path_locked(), o);
+}
+
 uint64_t reserve_for(uint64_t total) {
     // keep max(512 MiB, 2 %) free, at most 4 GiB
     return std::min<uint64_t>(4ull << 30, std::max<uint64_t>(512ull << 20, total / 50));
@@ -351,8 +440,9 @@ std::string seg_json(const IqSession& s, const Seg& g, int k) {
 }
 
 std::string description(const IqSession& s, int k) {
-    std::string d = "KrakenSDR coherent IQ recording, antenna " + std::to_string(k) + " of " + std::to_string(s.M) +
-                    " (ANT" + std::to_string(k) + "), ";
+    const int a = s.ants[static_cast<size_t>(k)];
+    std::string d = "KrakenSDR coherent IQ recording, antenna " + std::to_string(a) + " of " + std::to_string(s.M_array) +
+                    " (ANT" + std::to_string(a) + "), ";
     d += s.band ? "VFO D" + std::to_string(s.vfo) + " band " + fmt(s.band_bw_hz / 1e3, 1) + " kHz"
                 : "full band 2.4 MHz";
     if (!s.notes.empty()) d += " - " + s.notes;
@@ -369,7 +459,7 @@ std::string meta_json(const IqSession& s, int k, const std::string& sha) {
     o << ",\"core:extensions\":" << extensions_json();
     if (s.location && s.st_valid)
         o << ",\"core:geolocation\":{\"type\":\"Point\",\"coordinates\":[" << fmt(s.st_lon, 7) << "," << fmt(s.st_lat, 7) << "]}";
-    o << ",\"spatial:num_elements\":" << s.M << ",\"spatial:channel_index\":" << k << ",\"krakensdr:format\":\""
+    o << ",\"spatial:num_elements\":" << s.M_array << ",\"spatial:channel_index\":" << s.ants[static_cast<size_t>(k)] << ",\"krakensdr:format\":\""
       << (s.band ? "band" : "full") << "\"";
     if (s.band) o << ",\"krakensdr:iq_scale\":" << fmt(BAND_SCALE, 0);
     o << "},\"captures\":[";
@@ -381,7 +471,10 @@ std::string meta_json(const IqSession& s, int k, const std::string& sha) {
 std::string collection_json(const IqSession& s, const std::vector<std::string>& hashes, bool final,
                             const std::string& reason) {
     std::ostringstream o;
-    std::string desc = std::string("KrakenSDR coherent IQ recording: ") + std::to_string(s.M) + " antennas, " +
+    std::string desc = std::string("KrakenSDR coherent IQ recording: ") +
+                       (s.M < s.M_array ? std::string(s.M == 1 ? "antenna " : "antennas ") + ants_list(s.ants, ", ") + " of " +
+                                              std::to_string(s.M_array)
+                                        : std::to_string(s.M) + " antennas") + ", " +
                        (s.band ? "VFO D" + std::to_string(s.vfo) + " band " + fmt(s.band_bw_hz / 1e3, 1) + " kHz"
                                : "full band 2.4 MHz");
     if (!s.notes.empty()) desc += " - " + s.notes;
@@ -389,18 +482,20 @@ std::string collection_json(const IqSession& s, const std::vector<std::string>& 
       << "\",\"core:author\":\"" << json_escape(s.station_id) << "\",\"core:extensions\":" << extensions_json()
       << ",\"core:streams\":[";
     for (int k = 0; k < s.M; k++)
-        o << (k ? "," : "") << "{\"name\":\"" << json_escape(s.name) << "_ch" << k << "\",\"hash\":\"" << hashes[static_cast<size_t>(k)] << "\"}";
+        o << (k ? "," : "") << "{\"name\":\"" << json_escape(s.name) << "_ch" << s.ants[static_cast<size_t>(k)] << "\",\"hash\":\"" << hashes[static_cast<size_t>(k)] << "\"}";
     o << "],\"spatial:element_geometry\":[";
     for (int k = 0; k < s.M; k++) {
         o << (k ? "," : "");
-        if (static_cast<int>(s.geometry.size()) == s.M)
-            o << "{\"point\":[" << fmt(s.geometry[static_cast<size_t>(k)][0], 5) << "," << fmt(s.geometry[static_cast<size_t>(k)][1], 5)
-              << "," << fmt(s.geometry[static_cast<size_t>(k)][2], 5) << "]}";
+        const size_t a = static_cast<size_t>(s.ants[static_cast<size_t>(k)]);
+        if (static_cast<int>(s.geometry.size()) == s.M_array && a < s.geometry.size())
+            o << "{\"point\":[" << fmt(s.geometry[a][0], 5) << "," << fmt(s.geometry[a][1], 5) << "," << fmt(s.geometry[a][2], 5) << "]}";
         else
             o << "{\"unknown\":true}";
     }
     const double secs = static_cast<double>(s.written) / s.rate;
-    o << "],\"krakensdr:format\":\"" << (s.band ? "band" : "full") << "\",\"krakensdr:channels\":" << s.M
+    o << "],\"krakensdr:format\":\"" << (s.band ? "band" : "full") << "\",\"krakensdr:channels\":" << s.M;
+    if (s.M < s.M_array) o << ",\"krakensdr:antennas\":[" << ants_list(s.ants, ",") << "],\"krakensdr:array_elements\":" << s.M_array;
+    o
       << ",\"krakensdr:start\":\"" << sigmf::iso_utc(s.start_ms) << "\",\"krakensdr:seconds\":" << fmt(secs, 3)
       << ",\"krakensdr:complete\":" << (final ? "true" : "false");
     if (final) o << ",\"krakensdr:stop_reason\":\"" << json_escape(reason) << "\"";
@@ -439,7 +534,7 @@ bool write_metadata(IqSession& s, bool final, const std::string& reason) {
         const std::string sha = final && s.sha[static_cast<size_t>(k)] ? s.sha[static_cast<size_t>(k)]->hex() : "";
         const std::string m = meta_json(s, k, sha);
         hashes.push_back(sigmf::sha512_hex(m));
-        ok = write_file(s.folder + "/" + s.name + "_ch" + std::to_string(k) + ".sigmf-meta", m) && ok;
+        ok = write_file(s.folder + "/" + s.name + "_ch" + std::to_string(s.ants[static_cast<size_t>(k)]) + ".sigmf-meta", m) && ok;
     }
     ok = write_file(s.folder + "/" + s.name + ".sigmf-collection", collection_json(s, hashes, final, reason)) && ok;
     return ok;
@@ -686,6 +781,8 @@ std::string unique_folder(const std::string& dir, const std::string& base) {
 }
 
 struct Need {
+    std::vector<int> ants;     // IQ: the antennas recorded (M = files = ants.size())
+    int M_array = 0;           // the array's antennas
     double bps = 0;            // bytes / s of the whole recording
     double per_file_bps = 0;
     int files = 0;
@@ -695,10 +792,10 @@ struct Need {
     std::vector<int> vfos;     // audio
 };
 
-// what the current settings would record (uWS loop, g_mu held)
-Need need_locked() {
+// what settings `s` would record (uWS loop, g_mu held); `only`: these antennas
+// instead of the setting's (Send IQ to KrakenRF)
+Need need_for(const Settings& s, const std::vector<int>* only) {
     Need n;
-    const Settings& s = g_set;
     if (s.mode == "audio") {
         auto list = decimator_manager.getDecimatorInfoList();
         if (s.avfos == "all") {
@@ -713,12 +810,25 @@ Need need_locked() {
             }
         }
         if (n.vfos.empty()) n.why = "no VFO chosen";
+        if (sweep_mode_enabled.load()) n.why = "not in sweep mode (nothing is demodulated)";
         n.per_file_bps = detail::audio_bytes_per_s(s.aformat == "wav", s.arate, s.akbps);
         n.files = static_cast<int>(n.vfos.size());
         n.bps = n.per_file_bps * n.files;
         return n;
     }
-    n.M = std::clamp(active_num_elements.load(), 1, MAX_CHANNELS);
+    n.M_array = std::clamp(active_num_elements.load(), 1, MAX_CHANNELS);
+    if (only) n.ants = *only;
+    else if (!parse_ants(s.ants, &n.ants)) n.ants.clear();
+    if (n.ants.empty() && (only || s.ants == "all"))
+        for (int a = 0; a < n.M_array; a++) n.ants.push_back(a);
+    if (n.ants.empty()) n.why = "no antenna chosen";
+    for (int a : n.ants)
+        if (a >= n.M_array) {
+            n.why = "antenna " + std::to_string(a) + " is not in use (" + std::to_string(n.M_array) + " antennas: 0-" +
+                    std::to_string(n.M_array - 1) + ")";
+            break;
+        }
+    n.M = std::max<int>(1, static_cast<int>(n.ants.size()));
     if (multi_tuner_mode()) n.why = "IQ recording needs coherent mode (the antennas as one array)";
     else if (playback::active()) n.why = "not during a playback";
     if (s.iq == "band") {
@@ -738,7 +848,8 @@ Need need_locked() {
         } else {
             n.decim = inst->decimator->getDecimationFactor();
             n.rate = FS / std::max(1, n.decim);
-            if (n.decim <= 1 && n.why.empty()) n.why = "VFO D" + std::to_string(n.vfo) + " is 2.4 MHz wide - record the full band instead";
+            if (n.decim <= 1 && n.why.empty())
+                n.why = "VFO D" + std::to_string(n.vfo) + " runs at the full 2.4 MHz (wider than 1.2 MHz) - record the full band instead";
         }
         n.per_file_bps = n.rate * 4;
     } else {
@@ -749,6 +860,9 @@ Need need_locked() {
     n.bps = n.per_file_bps * n.M;
     return n;
 }
+
+// what the current settings would record (uWS loop, g_mu held)
+Need need_locked() { return need_for(g_set, nullptr); }
 
 // (g_mu held) why a recording of `limit_s` can't start on this drive, "" = it can
 std::string disk_check_locked(const Need& n, double limit_s, uint64_t* reserve, bool* fat, std::string* note) {
@@ -784,9 +898,8 @@ std::string disk_check_locked(const Need& n, double limit_s, uint64_t* reserve, 
     return "";
 }
 
-std::string start_iq_locked() {
-    const Settings& set = g_set;
-    Need n = need_locked();
+std::string start_iq_locked(const Settings& set, const std::vector<int>* only) {
+    Need n = need_for(set, only);
     if (!n.why.empty()) return n.why;
     if (playback::active()) return "not during a playback";
     uint64_t reserve = 0;
@@ -799,6 +912,8 @@ std::string start_iq_locked() {
     auto s = std::make_shared<IqSession>();
     s->band = set.iq == "band";
     s->M = n.M;
+    s->ants = n.ants;
+    s->M_array = n.M_array;
     s->bpc = s->band ? 4 : 2;
     s->rate = n.rate;
     s->vfo = n.vfo;
@@ -814,11 +929,15 @@ std::string start_iq_locked() {
     s->kerberos = server_kerberos_mode.load();
     s->wb_variant = wb_variant_enabled.load();
     s->hw = std::string(s->wb_variant ? "KrakenSDR Wideband (downconverter)" : s->kerberos ? "KerberosSDR" : "KrakenSDR") + ", " +
-            std::to_string(n.M) + " coherent RTL-SDR (R820T) channels, heimdall_v2 phase calibration";
+            std::to_string(n.M_array) + " coherent RTL-SDR (R820T) channels, heimdall_v2 phase calibration";
     auto all = decimator_manager.getAllDecimators();
     auto any = all.empty() ? nullptr : all.front();
-    s->array_cmds = array_commands(any);
-    s->geometry = geometry(any, n.M);
+    // the array's settings describe every antenna: a recording of some of them
+    // leaves them out, and playback sets those antennas' positions up as a
+    // custom array (spatial:element_geometry) - else it would run the whole
+    // array's DoA on fewer channels
+    if (s->M == s->M_array) s->array_cmds = array_commands(any);
+    s->geometry = geometry(any, n.M_array);
     for (const auto& c : SettingsStore::apply_commands())
         if (c.rfind("DECIMATORS:", 0) == 0) s->vfos_snapshot = c;
     if (set.location) {
@@ -833,7 +952,7 @@ std::string start_iq_locked() {
     if (s->band) {
         auto inst = decimator_manager.getDecimator(n.vfo);
         s->band_offset_hz = inst->frequency_offset_hz.load();
-        s->band_bw_hz = inst->decimator->getBandwidthMhz() * 1e6;
+        s->band_bw_hz = inst->bandwidth_hz.load();
         s->tuner_hz0 = static_cast<double>(tuner);
     }
     std::string base = clean_name(set.name);
@@ -844,7 +963,7 @@ std::string start_iq_locked() {
     s->folder = dir + "/" + s->name;
     if (mkdir(s->folder.c_str(), 0755) != 0) return "can't create " + s->folder + ": " + strerror(errno);
     for (int k = 0; k < s->M; k++) {
-        const std::string p = s->folder + "/" + s->name + "_ch" + std::to_string(k) + ".sigmf-data";
+        const std::string p = s->folder + "/" + s->name + "_ch" + std::to_string(s->ants[static_cast<size_t>(k)]) + ".sigmf-data";
         const int fd = ::open(p.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
         if (fd < 0) {
             const std::string e = "can't create " + p + ": " + strerror(errno);
@@ -861,7 +980,10 @@ std::string start_iq_locked() {
     g_band_vfo.store(s->vfo);
     g_iq_mode.store(s->band ? 2 : 1);
     std::thread(writer_main, s).detach();
-    std::cout << "Recorder: IQ " << s->name << " - " << s->M << " antennas, " << (s->band ? "VFO band " : "full band ")
+    std::cout << "Recorder: IQ " << s->name << " - "
+              << (s->M < s->M_array ? "antennas " + ants_list(s->ants, ", ") + " of " + std::to_string(s->M_array) + ", "
+                                    : std::to_string(s->M) + " antennas, ")
+              << (s->band ? "VFO band " : "full band ")
               << fmt(s->rate / 1e3, 3) << " kHz, " << fmt(n.bps / 1e6, 2) << " MB/s"
               << (s->limit ? ", " + std::to_string(set.duration_s) + " s" : ", no time limit")
               << (note.empty() ? "" : " (" + note + ")") << std::endl;
@@ -964,6 +1086,7 @@ double audio_file_seconds(const std::string& path, uint64_t size) {
 }
 
 std::string list_json_locked() {
+    const auto uploads = uploads_load_locked();
     const std::string dir = dir_abs_locked();
     const std::string cur_iq = g_iq ? g_iq->name : "";
     const std::string aj = detail::audio_status_json();
@@ -1007,8 +1130,8 @@ std::string list_json_locked() {
                     std::string err;
                     if (writing) {
                     } else if (sigmf::open_recording(p, &r, &err)) {
-                        o << ",\"channels\":" << r.channels << ",\"rate\":" << fmt(r.rate, 1) << ",\"datatype\":\""
-                          << json_escape(r.datatype) << "\",\"seconds\":" << fmt(r.rate > 0 ? r.samples / r.rate : 0, 2)
+                        o << ",\"channels\":" << r.channels << ",\"antennas\":" << antennas_json(r) << ",\"rate\":" << fmt(r.rate, 1)
+                          << ",\"datatype\":\"" << json_escape(r.datatype) << "\",\"seconds\":" << fmt(r.rate > 0 ? r.samples / r.rate : 0, 2)
                           << ",\"freq_hz\":" << fmt(r.streams[0].captures.front().freq_hz, 0) << ",\"start\":" << r.start_ms
                           << ",\"format\":\"" << json_escape(r.format) << "\",\"description\":\"" << json_escape(r.description) << "\"";
                     } else {
@@ -1031,7 +1154,8 @@ std::string list_json_locked() {
                 o << "{\"name\":\"" << json_escape(n) << "\",\"kind\":\"iq\",\"form\":\"archive\",\"bytes\":" << st.st_size
                   << ",\"mtime\":" << mtime << ",\"writing\":false";
                 if (sigmf::open_recording(p, &r, &err))
-                    o << ",\"channels\":" << r.channels << ",\"rate\":" << fmt(r.rate, 1) << ",\"datatype\":\"" << json_escape(r.datatype)
+                    o << ",\"channels\":" << r.channels << ",\"antennas\":" << antennas_json(r) << ",\"rate\":" << fmt(r.rate, 1)
+                      << ",\"datatype\":\"" << json_escape(r.datatype)
                       << "\",\"seconds\":" << fmt(r.rate > 0 ? r.samples / r.rate : 0, 2) << ",\"freq_hz\":"
                       << fmt(r.streams[0].captures.front().freq_hz, 0) << ",\"start\":" << r.start_ms << ",\"format\":\""
                       << json_escape(r.format) << "\",\"description\":\"" << json_escape(r.description) << "\"";
@@ -1041,7 +1165,15 @@ std::string list_json_locked() {
             } else {
                 continue;
             }
-            items.push_back({mtime, o.str()});
+            std::string item = o.str();
+            // its KrakenRF uploads (Send IQ), oldest first
+            if (auto u = uploads.find(n); u != uploads.end() && !item.empty() && item.back() == '}') {
+                item.pop_back();
+                item += ",\"uploads\":[";
+                for (size_t i = 0; i < u->second.size(); i++) item += (i ? "," : "") + u->second[i];
+                item += "]}";
+            }
+            items.push_back({mtime, item});
         }
         closedir(d);
     }
@@ -1167,7 +1299,7 @@ std::string settings_json_locked() {
     o << "{\"dir\":\"" << json_escape(s.dir) << "\",\"mode\":\"" << s.mode << "\",\"iq\":\"" << s.iq << "\",\"duration\":"
       << s.duration_s << ",\"band_vfo\":" << s.band_vfo << ",\"aformat\":\"" << s.aformat << "\",\"arate\":" << s.arate
       << ",\"akbps\":" << s.akbps << ",\"askip\":" << (s.askip ? "true" : "false") << ",\"avfos\":\"" << json_escape(s.avfos)
-      << "\",\"location\":" << (s.location ? "true" : "false") << ",\"name\":\"" << json_escape(s.name) << "\",\"notes\":\""
+      << "\",\"location\":" << (s.location ? "true" : "false") << ",\"ants\":\"" << json_escape(s.ants) << "\",\"name\":\"" << json_escape(s.name) << "\",\"notes\":\""
       << json_escape(s.notes) << "\"}";
     return o.str();
 }
@@ -1245,6 +1377,57 @@ bool iq_recording() {
     return g_iq != nullptr;
 }
 
+std::string start_iq_antennas(const std::vector<int>& ants, int seconds, int vfo, const std::string& notes, std::string* name) {
+    std::lock_guard<std::mutex> lk(g_mu);
+    if (busy_locked()) return "a recording is running - stop it first";
+    Settings set = g_set;          // the user's recorder settings stay as they are
+    set.mode = "iq";
+    set.iq = vfo == SINGLE_FULL_BAND ? "full" : "band";
+    if (vfo != SINGLE_FULL_BAND) set.band_vfo = vfo;   // -1: the VFO listened to
+    set.duration_s = seconds;
+    set.location = false;          // no station position, heading or track in what is sent
+    set.name.clear();
+    set.notes = notes.substr(0, 500);
+    for (char& c : set.notes)
+        if (static_cast<unsigned char>(c) < 0x20) c = ' ';
+    std::vector<int> a = ants;
+    std::sort(a.begin(), a.end());
+    a.erase(std::unique(a.begin(), a.end()), a.end());
+    const std::string e = start_iq_locked(set, &a);
+    if (!e.empty()) {
+        std::cout << "Recorder: Send IQ not started - " << e << std::endl;
+        return e;
+    }
+    *name = g_iq->name;
+    bump_list();
+    return "";
+}
+
+bool stop_iq(const std::string& name) {
+    std::lock_guard<std::mutex> lk(g_mu);
+    if (!g_iq || g_iq->name != name) return false;
+    stop_recording_locked("stopped");
+    bump();
+    return true;
+}
+
+void note_upload(const std::string& name, int64_t t_ms, const std::string& id, const std::string& status,
+                 const std::vector<int>& ants, const std::string& format) {
+    std::lock_guard<std::mutex> lk(g_mu);
+    if (item_path_locked(name).empty()) return;   // deleted meanwhile
+    auto m = uploads_load_locked();
+    auto& v = m[name];
+    v.push_back(upload_entry_json(t_ms, id, status, ants, format));
+    if (v.size() > 20) v.erase(v.begin(), v.end() - 20);
+    if (!uploads_save_locked(m)) std::cerr << "Recorder: can't write " << uploads_path_locked() << std::endl;
+    bump_list();
+}
+
+LastInfo last_info() {
+    std::lock_guard<std::mutex> lk(g_mu);
+    return LastInfo{g_last.kind, g_last.name, g_last.reason, g_last.error, g_last.bytes, g_last.seconds, g_last.t_ms};
+}
+
 std::string item_path(const std::string& name) {
     std::lock_guard<std::mutex> lk(g_mu);
     return item_path_locked(name);
@@ -1255,10 +1438,19 @@ std::string recording_name() {
     return g_iq ? g_iq->name : "";
 }
 
+bool writing() {
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        if (g_iq) return true;
+    }
+    return detail::audio_running();
+}
+
 bool is_setting(std::string_view m) {
     static const char* keys[] = {"RECORDER_DIR:", "RECORDER_MODE:", "RECORDER_IQ:", "RECORDER_DURATION:", "RECORDER_BAND_VFO:",
                                  "RECORDER_AUDIO_FORMAT:", "RECORDER_AUDIO_RATE:", "RECORDER_AUDIO_KBPS:",
-                                 "RECORDER_AUDIO_SKIP:", "RECORDER_AUDIO_VFOS:", "RECORDER_LOCATION:"};
+                                 "RECORDER_AUDIO_SKIP:", "RECORDER_AUDIO_VFOS:", "RECORDER_LOCATION:",
+                                 "RECORDER_ANTENNAS:"};
     for (const char* k : keys)
         if (m.starts_with(k)) return true;
     return false;
@@ -1270,7 +1462,7 @@ bool handle_command(std::string_view m, std::string* err, std::string* applied) 
     applied->clear();
     if (m == "RECORDER_START") {
         if (busy_locked()) return *err = "already recording - stop it first", false;
-        *err = g_set.mode == "audio" ? start_audio_locked() : start_iq_locked();
+        *err = g_set.mode == "audio" ? start_audio_locked() : start_iq_locked(g_set, nullptr);
         if (!err->empty()) {
             g_error = *err;
             std::cout << "Recorder: not started - " << *err << std::endl;
@@ -1297,6 +1489,7 @@ bool handle_command(std::string_view m, std::string* err, std::string* applied) 
         if (!err->empty() && err->rfind("deleted", 0) != 0) return false;
         std::cout << "Recorder: deleted " << val(16) << std::endl;
         err->clear();
+        if (auto up = uploads_load_locked(); up.erase(val(16))) uploads_save_locked(up);
         bump_list();
         return true;
     }
@@ -1328,7 +1521,7 @@ bool handle_command(std::string_view m, std::string* err, std::string* applied) 
     if (busy_locked() && !m.starts_with("RECORDER_LOCATION:")) {
         // what a running recording uses can't change under it
         if (m.starts_with("RECORDER_DIR:") || m.starts_with("RECORDER_MODE:") || m.starts_with("RECORDER_IQ:") ||
-            m.starts_with("RECORDER_BAND_VFO:") || m.starts_with("RECORDER_AUDIO_FORMAT:"))
+            m.starts_with("RECORDER_BAND_VFO:") || m.starts_with("RECORDER_AUDIO_FORMAT:") || m.starts_with("RECORDER_ANTENNAS:"))
             return *err = "not while recording", false;
     }
     if (m.starts_with("RECORDER_DIR:")) {
@@ -1442,6 +1635,17 @@ bool handle_command(std::string_view m, std::string* err, std::string* applied) 
         bump();
         return true;
     }
+    if (m.starts_with("RECORDER_ANTENNAS:")) {
+        // which antennas an IQ recording holds: "all" or numbers ("0,4"); an
+        // antenna beyond the array's is refused at the start (the need says why)
+        std::vector<int> a;
+        const std::string v = val(18);
+        if (!parse_ants(v, &a)) return *err = "antennas: all or numbers 0-" + std::to_string(MAX_CHANNELS - 1), false;
+        g_set.ants = v == "all" ? "all" : ants_list(a, ",");
+        *applied = "RECORDER_ANTENNAS:" + g_set.ants;
+        bump();
+        return true;
+    }
     if (m.starts_with("RECORDER_LOCATION:")) {
         g_set.location = val(18) == "1" || val(18) == "true";
         *applied = std::string("RECORDER_LOCATION:") + (g_set.location ? "1" : "0");
@@ -1475,7 +1679,7 @@ std::string status_message() {
     o << "],\"disk\":{\"dir_abs\":\"" << json_escape(dir) << "\",\"free\":" << fr << ",\"total\":" << tot << ",\"reserve\":"
       << reserve << ",\"fs\":\"" << json_escape(fs) << "\",\"mount\":\"" << json_escape(mount) << "\"},\"mounts\":" << mounts
       << ",\"need\":{\"bps\":" << fmt(n.bps, 0) << ",\"files\":" << n.files << ",\"rate\":" << fmt(n.rate, 1) << ",\"channels\":"
-      << n.M << ",\"vfo\":" << n.vfo << ",\"max_s\":" << fmt(max_s, 1) << ",\"ram_s\":" << fmt(ram_s, 1) << ",\"why\":\""
+      << n.M << ",\"ants\":[" << ants_list(n.ants, ",") << "],\"array\":" << n.M_array << ",\"vfo\":" << n.vfo << ",\"max_s\":" << fmt(max_s, 1) << ",\"ram_s\":" << fmt(ram_s, 1) << ",\"why\":\""
       << json_escape(n.why) << "\",\"mem\":" << detail::mem_budget() << "}";
     if (sp != g_speed.end())
         o << ",\"speed\":{\"mbps\":" << fmt(sp->second.mbps, 2) << ",\"t\":" << sp->second.t_ms << ",\"live\":"
@@ -1489,7 +1693,8 @@ std::string status_message() {
         const uint64_t w = s.a_written.load();
         std::ostringstream c;
         c << "{\"kind\":\"iq\",\"name\":\"" << json_escape(s.name) << "\",\"iq\":\"" << (s.band ? "band" : "full")
-          << "\",\"state\":\"" << (s.finishing.load() ? "finishing" : "recording") << "\",\"channels\":" << s.M << ",\"rate\":"
+          << "\",\"state\":\"" << (s.finishing.load() ? "finishing" : "recording") << "\",\"channels\":" << s.M
+          << ",\"ants\":[" << ants_list(s.ants, ",") << "],\"array\":" << s.M_array << ",\"rate\":"
           << fmt(s.rate, 1) << ",\"vfo\":" << s.vfo << ",\"started\":" << s.start_ms << ",\"elapsed_s\":"
           << fmt(static_cast<double>(s.a_taken.load()) / s.rate, 2) << ",\"written_s\":" << fmt(static_cast<double>(w) / s.rate, 2)
           << ",\"limit_s\":" << fmt(s.limit / s.rate, 1) << ",\"bytes\":" << s.a_bytes.load()
@@ -1562,7 +1767,7 @@ void on_packet(const uint8_t* iq, uint32_t channels, uint32_t samples, const Pac
         if (s.taken) s.gap_pending += samples;
         return;
     }
-    if (static_cast<int>(channels) != s.M) return producer_stop(s, "the number of antennas changed");
+    if (static_cast<int>(channels) != s.M_array) return producer_stop(s, "the number of antennas changed");
     uint32_t n = samples;
     if (s.limit) {
         if (s.taken >= s.limit) return producer_stop(s, "time limit");
@@ -1571,9 +1776,10 @@ void on_packet(const uint8_t* iq, uint32_t channels, uint32_t samples, const Pac
     CapInfo ci;
     const double f0 = static_cast<double>(coherent_tuner_hz());
     for (int k = 0; k < s.M; k++) {
-        const double hdr = pi.freq_hz ? pi.freq_hz[k] : 0;
+        const int a = s.ants[static_cast<size_t>(k)];
+        const double hdr = pi.freq_hz ? pi.freq_hz[a] : 0;
         ci.freq[k] = std::fabs(hdr - f0) < 500 ? f0 : hdr;
-        ci.gain[k] = pi.gain_db ? pi.gain_db[k] : -999.0f;
+        ci.gain[k] = pi.gain_db ? pi.gain_db[a] : -999.0f;
     }
     ci.phase = pi.phase_state;
     ci.noise = pi.noise;
@@ -1594,7 +1800,7 @@ void on_packet(const uint8_t* iq, uint32_t channels, uint32_t samples, const Pac
     const uint64_t per = static_cast<uint64_t>(n) * 2;
     c.buf.reset(new uint8_t[per * static_cast<uint64_t>(s.M)]);
     for (int k = 0; k < s.M; k++)
-        memcpy(c.buf.get() + per * static_cast<uint64_t>(k), iq + static_cast<size_t>(k) * samples * 2, per);
+        memcpy(c.buf.get() + per * static_cast<uint64_t>(k), iq + static_cast<size_t>(s.ants[static_cast<size_t>(k)]) * samples * 2, per);
     c.n = n;
     c.cap = cap;
     if (cap) c.ci = ci;
@@ -1616,7 +1822,7 @@ void on_band_block(int vfo, uint64_t seq, const std::complex<float>* const* ch, 
     auto sp = session();
     if (!sp || !sp->band || sp->vfo != vfo) return;
     IqSession& s = *sp;
-    if (m != s.M) return producer_stop(s, "the number of antennas changed");
+    if (m != s.M_array) return producer_stop(s, "the number of antennas changed");
     if (std::fabs(rate_hz - s.rate) > 0.5) return producer_stop(s, "the VFO's bandwidth changed");
     if (s.have_seq && seq != s.last_seq + 1 && seq > s.last_seq)
         s.gap_pending += static_cast<uint64_t>(std::llround((seq - s.last_seq - 1) * 16384.0 * rate_hz / FS));
@@ -1630,7 +1836,7 @@ void on_band_block(int vfo, uint64_t seq, const std::complex<float>* const* ch, 
     CapInfo ci;
     for (int k = 0; k < s.M; k++) {
         ci.freq[k] = rf_hz;
-        ci.gain[k] = ChannelManager::get_gain(k);
+        ci.gain[k] = ChannelManager::get_gain(s.ants[static_cast<size_t>(k)]);
     }
     ci.phase = phase_state;
     ci.noise = noise;
@@ -1652,7 +1858,7 @@ void on_band_block(int vfo, uint64_t seq, const std::complex<float>* const* ch, 
     c.buf.reset(new uint8_t[per * static_cast<uint64_t>(s.M)]);
     for (int k = 0; k < s.M; k++) {
         auto* o = reinterpret_cast<int16_t*>(c.buf.get() + per * static_cast<uint64_t>(k));
-        const std::complex<float>* x = ch[k];
+        const std::complex<float>* x = ch[s.ants[static_cast<size_t>(k)]];
         for (size_t i = 0; i < take; i++) {
             const float re = std::clamp(x[i].real() * static_cast<float>(BAND_SCALE), -32767.0f, 32767.0f);
             const float im = std::clamp(x[i].imag() * static_cast<float>(BAND_SCALE), -32767.0f, 32767.0f);

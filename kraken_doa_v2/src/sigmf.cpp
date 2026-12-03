@@ -680,4 +680,26 @@ bool open_recording(const std::string& path_in, Recording* r, std::string* err) 
     return true;
 }
 
+bool read_stream_meta(const Recording& r, const Stream& s, std::string* text, std::string* err) {
+    const std::string name = s.name + ".sigmf-meta";
+    Files f;
+    if (r.form == "archive") {
+        std::vector<TarMember> mem;
+        if (!tar_index(r.path, &mem, err)) return false;
+        f.tar = r.path;
+        for (const auto& m : mem) f.at[m.name] = {m.offset, m.size};
+    } else {
+        f.folder = r.form == "folder" ? r.path : dir_of(r.path);
+        if (f.folder.empty()) f.folder = ".";
+        struct stat st{};
+        const std::string p = f.folder + "/" + name;
+        if (stat(p.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) return *err = "missing " + name, false;
+        f.at[name] = {0, static_cast<uint64_t>(st.st_size)};
+    }
+    if (!f.read(name, text, 16u << 20)) return *err = "can't read " + name, false;
+    return true;
+}
+
+bool read_at(int fd, void* buf, size_t n, uint64_t off) { return pread_all(fd, buf, n, off); }
+
 }  // namespace sigmf

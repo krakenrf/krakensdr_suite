@@ -62,9 +62,10 @@ need the radio to change are translated here, e.g.:
 If a send fails the socket is dropped and reopened on the next command.
 
 ### Browser socket — port `8080` (HTTPS / WSS)
-`web_server_main()` (uWebSockets) serves `kraken_doa.html` over **HTTPS with a
-self-signed cert** (`server.crt`/`server.key`) — HTTPS is required because the Web
-Audio API needs a secure context. Open `https://<host>:8080` and accept the cert.
+`web_server_main()` (uWebSockets) serves `kraken_doa.html` over **HTTPS**
+(`server.crt`/`server.key`, signed by the receiver's own CA `krakensdr-ca.crt`:
+install it once per device - [HTTPS certificate](../README.md#https-certificate)) — HTTPS is required because the Web
+Audio API needs a secure context. Open `https://<host>:8080`.
 A plain-HTTP companion endpoint runs on `8081` (`DOA_value.html`, for the Android app).
 
 The browser receives **binary** frames tagged by a leading `uint32` type:
@@ -74,6 +75,7 @@ The browser receives **binary** frames tagged by a leading `uint32` type:
 | `0` | FFT spectrum (compressed min/max envelope + metadata) | ~50 ms |
 | `1` | Opus-encoded FM audio (48 kHz, 40 ms packets) | ~40 ms |
 | `3` | per-decimator MUSIC DoA spectrum (+ elevation for 3D arrays) | ~200 ms |
+| `9` | bearing spectrum: a bearing + confidence per point of the main spectrum view (`BIN_DOA:1`, pages that sent `BIN_DOA_VIEW:1`) | ~50 ms |
 
 plus periodic JSON system status, and `{"sync_cmd":...}` echoes so multiple open
 browsers stay in sync. The browser sends back short text commands (`FREQ:100.5`,
@@ -83,27 +85,92 @@ browsers stay in sync. The browser sends back short text commands (`FREQ:100.5`,
 
 ## Sidebar features
 
-The collapsible left sidebar groups all controls. Top bar (always visible) has the
-**center-frequency dial, gain slider, FFT channel selector, audio on/off + volume**,
-live hardware stats, and status badges (connection / coherent mode / calibration /
-cooldown / scanner).
+The left sidebar groups all controls in boxes. The **menu** button (three lines) at the left of the
+top bar hides the whole sidebar and brings it back (remembered in the browser),
+giving its room to the spectrum. Click a box's header to collapse or
+open it. To move a box, drag it by its header to a new place (with a mouse just
+drag; on a touch screen hold the header for a moment until the box lifts, then
+drag - a quick swipe still scrolls the sidebar; Esc cancels). While you drag,
+every box shows only its header, so the whole list fits; the sidebar scrolls when
+you reach its top or bottom edge. The order and the collapsed boxes are
+remembered in the browser (also over a
+restart). **Collapse all / Open all / Order** at the bottom of the sidebar act on
+every box. Explanations are behind the **?** icons and tooltips. Tooltips show when the
+mouse rests on a control or the keyboard moves to it; on a touch screen tap the **?** button
+at the right of the top bar (help mode), then tap any control to see what it does instead of
+working it (tap the **?** again, an empty spot or Esc to leave) - or press and hold a button
+for a moment.
+Dialogs and the phone's sidebar drawer have the same **?** in their headers. Top bar (always visible), left
+to right: the **center-frequency dial**; **Gain** (the amplifier-triangle icon, then the gain bar);
+**Audio** (the speaker button: blue while the audio is on, a crossed speaker while it is off; then
+the volume bar) - the two bars show their value inside and fill up to it: drag in the box, or turn
+the mouse wheel over it (one gain step, or 5 % volume, per notch); **Step** (the icon of two marks with
+a double arrow, the tuning step); **Mode** (the ring-of-dots icon, the operating mode); the **Bias
+tee** button (with the KrakenSDR Wideband the **mixer**, a circle with a cross, follows the dial). The bar has no captions - each control's name shows when the mouse rests on it or
+on its icon, or in help mode. On a phone Gain, Audio and Step are rows with their names in the
+sidebar drawer's Tuner & Audio box. At the right the status chips (calibration - with the cooldown
+countdown -, connection, and the scanner while one runs) above the live hardware
+stats. The antenna whose signal the spectrum shows is chosen on the spectrum's
+header. The rail at the right edge opens and closes the panels: **DoA & Map**
+(the right-hand pane with its MUSIC DoA / Map / Both tabs - hidden, MUSIC DoA
+is hidden too and the spectrum takes the room; drag the pane's left edge to
+make it wider or narrower, double-click it for the default width - the DoA
+plots grow with it), **Decoders**,
+**Transcription**, **Bearings** and the **Assistant**. Decoders,
+Transcription and Bearings share the panel under the waterfall, which shows one of them at
+a time: the decoders - a tab for each decoder in use (a VFO runs it, or it
+has data to show) and **All decoders**, a filterable list of every installed
+one -, the transcripts by themselves, or the bearing history (see the table). **Drive** at the foot of the rail (on a phone: in
+the drawer's Panels box; or the address `#drive`) switches the page to drive mode for
+direction finding from a vehicle: the map full-window, following the vehicle, the
+selected VFO's bearing in large digits with an arrow from the vehicle's front, the
+level and the confidence, and big buttons - previous / next VFO, audio, Follow, reset
+bearings, zoom, layers, a Day / Night look for these controls, Exit (or Esc). It keeps
+the screen awake and gives the page back as it was (`docs/dev/drive-mode.md`).
 
 | Section | What it does |
 |---------|--------------|
-| **⚙️ Decimators** | Add/remove **virtual decimators**. Each is an independent tuned "receiver" with its own frequency offset, bandwidth, and demod mode — run a narrowband DoA search on one while FM audio plays from another. |
-| **🎯 MUSIC DoA** | Toggle DoA; pick array **topology** (UCA / ULA / Custom with per-element X/Y/Z positions → 3D arrays unlock an elevation spectrum); set **radius/spacing**; **FB averaging** (ULA only) to decorrelate coherent multipath; an **Averaging** slider (exponential covariance smoothing across updates) for steadier bearings on weak signals; **Signal Sources** 1–4 or **Auto** (per-frame eigenvalue estimate); and tune **snapshots** and **snapshot length**. Bearings are read out with sub-degree precision via parabolic peak interpolation on the fixed 1° grid. |
-| **📡 Beamforming / Diversity** | Coherently combine all channels for ~7 dB SNR gain. Modes: **Delay-and-Sum**, **Freq-Domain DAS**, **MVDR** (adaptive null-steering, with regularization + condition number), and **Selection Diversity** (pick best-SNR channel, anti-multipath). Auto-steers to the DoA bearing or use **manual steering**. Shows live steering angle, confidence, and SNR boost. |
-| **📻 Wideband Mode** | Spread all tuners across the full 2.4 MHz for wide spectrum viewing (DoA disabled). Drag the spectrum to retune. Required for the discrete Scanner. |
-| **🖥️ Display** | Spectrum **averaging** (smoothing) and **edge clip** (trim filter roll-off at band edges). |
-| **🔇 Squelch** | Per-decimator signal-present detection (in each decimator's panel): **FFT Peak** (the strongest FFT bin in the VFO's band vs a dB level, draggable on the spectrum) or, with the VFO's digital decoder on, **Digital** (opens only on frames the decoder confirms - FEC / CRC passed - and stays open 1.5 s after the last; the VFO's DoA is then computed from exactly the confirmed samples, so noise, other signals and interference between the frames never get into the bearing). Gates audio, scanner dwell, the web mapper and the DoA output (a closed squelch freezes the bearing display/logs at the last open frame, beamforming included; DoA is also frozen automatically whenever heimdall runs a calibration). The eigenvalue methods were removed (too hard to set up); saved settings fall back to FFT Peak. |
-| **📝 DoA Recording** | Logs the DoA results (bearing, confidence, lobe of every VFO) to a CSV / SQLite file on the receiver (was "Local Recording"). **🗺 Replay** plays a saved one back on the map (the map's ⏯ Replay, which also opens the KrakenSDR Android app's logs). |
-| **📼 IQ & Audio Recorder** | Records **IQ of every antenna** (coherent mode: the full 2.4 MHz or one VFO's band, as a SigMF collection - see `SIGMF.md`) or the **audio of one or more VFOs** (WAV / Opus), for 10 s .. 24 h or until the drive's reserve; refuses what can't fit. **Open** plays an IQ recording back through the receiver (spectrum, VFOs, decoders, DoA, map); download as one `.sigmf` archive, upload one from elsewhere. |
-| **📊 FFT Settings** | FFT **size** (1024–65536): bigger = finer detail when zoomed in, more CPU. The spectrum is sent at about one point per pixel of the plot (zoomed in: more detail, same data); **Slow link** halves that for a slow connection (per browser). Shows the points sent. |
-| **📻 Scanner** | Discrete frequency-list scanner (needs wideband mode). Load/save/new scan files, per-frequency enable, squelch, dwell time; locks onto and reports active frequencies. Start / Next controls. |
-| **🔍 Continuous Scanner** | Sweeps for active signals automatically — either within the current bandwidth or across a **wideband MHz range** (e.g. 88–108). Adjustable squelch, dwell, and signal-decay; lists tracked signals as they appear. |
+| **Decimators** | Add/remove **virtual decimators**. Each is an independent tuned "receiver" with its own frequency offset, bandwidth, and demod mode — run a narrowband DoA search on one while FM audio plays from another. |
+| **MUSIC DoA** | Toggle DoA; pick array **topology** (UCA / ULA / Custom with per-element X/Y/Z positions → 3D arrays unlock an elevation spectrum); set **radius/spacing**; **FB averaging** (ULA only) to decorrelate coherent multipath; an **Averaging** slider (exponential covariance smoothing across updates) for steadier bearings on weak signals; **Signal Sources** 1–4 or **Auto** (per-frame eigenvalue estimate); and tune **snapshots** and **snapshot length**. Bearings are read out with sub-degree precision via parabolic peak interpolation on the fixed 1° grid. |
+| **Bearing colours** (in MUSIC DoA) | Colours the whole spectrum and waterfall by the **direction each signal comes from** - no VFO needed: signals from one direction share a colour, a short burst or a hopper shows where it came from, an interferer stands out. Every point is drawn in its bearing's colour - the trace line itself, the area under it and the waterfall (the noise between signals too, as a random mix); the colour ring (on the spectrum, in the sidebar and around the DoA plots) is the legend; hover for the number. The colour is the bearing a VFO's MUSIC would show there. Uses the MUSIC DoA's array settings; coherent mode only, paused while heimdall calibrates. Costs receiver CPU while on (see `docs/dev/bearing-spectrum.md`). |
+| **Beamforming / Diversity** | Coherently combine all channels for ~7 dB SNR gain. Modes: **Delay-and-Sum**, **Freq-Domain DAS**, **MVDR** (adaptive null-steering, with regularization + condition number), and **Selection Diversity** (pick best-SNR channel, anti-multipath). Auto-steers to the DoA bearing or use **manual steering**. Shows live steering angle, confidence, and SNR boost. |
+| **Wideband Mode** | Spread all tuners across the full 2.4 MHz for wide spectrum viewing (DoA disabled). Drag the spectrum to retune. Required for the discrete Scanner. |
+| **Display** | FFT **size** (1024–65536): bigger = finer detail when zoomed in, more CPU. Spectrum **averaging** (smoothing) and **edge clip** (trim filter roll-off at band edges). The spectrum is sent at about one point per pixel of the plot (zoomed in: more detail, same data); **Slow link** halves that for a slow connection (per browser). Shows the points sent. |
+| **Squelch** | Per-decimator signal-present detection (in each decimator's panel): **FFT Peak** (the strongest FFT bin in the VFO's band vs a dB level, draggable on the spectrum) or, with the VFO's digital decoder on, **Digital** (opens only on frames the decoder confirms - FEC / CRC passed - and stays open 1.5 s after the last; the VFO's DoA is then computed from exactly the confirmed samples, so noise, other signals and interference between the frames never get into the bearing). Gates audio, scanner dwell, the web mapper and the DoA output (a closed squelch freezes the bearing display/logs at the last open frame, beamforming included; DoA is also frozen automatically whenever heimdall runs a calibration). The eigenvalue methods were removed (too hard to set up); saved settings fall back to FFT Peak. |
+| **DoA Recording** | The receiver records the DoA results of every VFO with DoA (bearing, confidence, lobe, power, frequency, the station's position and heading) **all the time**, on its own disk, up to a size limit (500 MB by default; the oldest go first) - the history the Bearings panel shows. The Bearings window's top line (Live) switches it on / off and shows how much is stored of the limit; its gear sets the size limit and **Rows every** (1 s by default; down to every MUSIC frame, which costs ~1.1 GB per VFO and day). **Export** writes a span (the Bearings graph's, or the last 10 min / hour / day; every VFO or one) to a CSV / SQLite file in the same formats as before (DOA_value.html lines / the Android app's layout); the files (the window's **File** mode) can be downloaded, deleted or played back in the Bearings window and on the map (**Open**). Older pages and scripts can still use LOG_START / LOG_STOP. |
+| **Bearings** (the rail) | Every VFO's bearings are kept on the receiver (up to a size limit, 500 MB by default) - also while no page is open. A live **bearing waterfall** (each DoA frame a row) and a **long-term bearing histogram** (minutes to months, zoomable) show when an intermittent transmitter was on and from where (a **peak line** follows the strongest bearing over time; coherent mode). Moving the pointer over either plot shows that moment's lobe in the DoA display and on the map (a click keeps it; Esc: live); the wheel zooms, a right or middle button drag moves earlier / later. The window is also where replays play, in every mode: **Replay** plays the span the graph shows, straight from the recording; **Open** (or a file dropped on the window or the map) plays a DoA log - the Android app's or a DoA Recording file. The graph then shows the replay's bearings (long pauses shortened) and is its timeline - point, click or drag to go there; the replay's controls (transport, speed, the map's layers, its timeline with times, **Close**) are under the graph, its drawings on the map. Two modes at the window's top: **Live** (the recording; its gear also shows and sets the **archives** the recording rotates its oldest data into when it is full) and **File** (a log to analyse - also an **archived day** of the recording: open it, download the .bha, make a CSV of it, delete it). **Ctrl + drag** on the graph or the timeline (Cmd on a Mac, **Select** on touch) selects timeframes - only they feed the heat map; at a fixed station they give the combined bearing of those moments. The graph shows the **relative bearing** or the **bearing from north** (by the heading recorded, the GPS course, the compass, a fixed heading). |
+| **Decoder Logging** | Saves what the decoders report to JSON Lines files on the receiver: a folder per decoder, one file per day (`decoder_logs/adsb/adsb-YYYY-MM-DD.jsonl`; transcripts in `transcripts/`). A finished day stays plain for **Keep** days (7), then gzipped for **Then compressed** days (30; read with `zcat` / `zgrep`), then deleted. Allow it once in ⚙ Setup Settings → Decoder Logging ("Allow logging to disk"), then pick per decoder in its tab: **Logging** **Log** (events, text messages, positions, incidents) or **Log All** (also raw frames and the messages a control channel repeats); voice transcripts by the Transcription panel's **Logging**. Decoders that report positions (ADS-B, AIS ...) have **Positions every** beside it: how often one aircraft's / ship's position is written. |
+| **IQ & Audio Recorder** | Records **IQ of every antenna** (coherent mode: the full 2.4 MHz or one VFO's band, as a SigMF collection - see `SIGMF.md`) or the **audio of one or more VFOs** (WAV / Opus), for 10 s .. 24 h or until the drive's reserve; refuses what can't fit. **Open** plays an IQ recording back through the receiver (spectrum, VFOs, decoders, DoA, map); download as one `.sigmf` archive, upload one from elsewhere. |
+| **Scanner** | Discrete frequency-list scanner (needs wideband mode). Load/save/new scan files, per-frequency enable, squelch, dwell time; locks onto and reports active frequencies. Start / Next controls. |
+| **Continuous Scanner** | Sweeps for active signals automatically — either within the current bandwidth or across a **wideband MHz range** (e.g. 88–108). Adjustable squelch, dwell, and signal-decay; lists tracked signals as they appear. |
+| **Saved Frequencies: Scan** | Scans the saved frequencies you tick — one by one, or a whole category (also entries added to it later). The selected VFO goes to each active one with its demod / bandwidth / decoder / gain and is heard while it is (+ Delay). Every frequency in a tuner band is watched at once; coherent mode takes the bands in turn (recalibrating after each retune), independent mode watches a band on every free tuner, wideband mode one band as wide as the tuner spread (~10.8 MHz). Skip, Hold, Squelch, Dwell, Longest stay; "one VFO per active frequency" hears / transcribes everything active in the band at once (the extra VFOs are made and removed by the scan). Coherent, wideband or independent mode. |
+
+**Restart / Shut down** (at the bottom of the sidebar, where the receiver offers
+them): restart the software (heimdall + this program; needs `run.sh`, Docker or
+`krakensdr.exe`, which start them again), reboot the computer, or power it off so a
+Pi can be unplugged safely. A running IQ / audio / DoA recording is finished and the
+settings and logs are written first, and every open page shows what is happening
+and reconnects by itself after a restart. What the installation can't do is shown
+greyed out, and using it says why (Setup Settings → System lists all three);
+rebooting / shutting down when this user may not without a password:
+`./install-pi-service.sh --power-only` (only the sudo rule for those two commands,
+no boot service; `--power-only --uninstall` removes it), then restart the software.
+`KRAKEN_NO_POWER=1` hides the buttons, `KRAKEN_POWER=restart` offers only the
+software restart; details in `docs/dev/power.md`.
+
+**Bias tee** (the top bar, right of Mode): a switch per open antenna and All, for
+the antenna ports' bias tees (DC for active antennas / LNAs - only for antennas that
+take it). Two presses on purpose: the button opens the switches. Amber with the count
+("2/5") while any is on; heimdall owns and remembers the setting (`ANT_BIAS:<mask>`
+-> its control port's `set_antenna_bias_tees`). Hidden with generic RTL-SDRs and on
+the Wideband variant; disabled during a debug playback. Needs this program AND
+heimdall rebuilt and restarted; details in `docs/dev/bias-tees.md`.
 
 The main area shows the **spectrum + waterfall** (click/drag the tuning bar to set the
-listen frequency; waterfall has speed, colormap, and min/max/auto-range controls) and
+listen frequency - it lands on a multiple of the top bar's **Step**, 1 Hz to 100 kHz;
+hold Shift while dragging to tune finely, to the Hz; the **View** button on its header
+opens the display settings - scale, zoom, waterfall speed, colours, waterfall contrast
+(Auto, Min / Max); in Independent mode each tuner pane has its own View button and settings) and
 the **MUSIC DoA panel** (compass-style bearing display, one per active decimator).
 
 ---
@@ -115,7 +182,7 @@ Pipeline (see `src/networking/data_receiver.cpp` for the hot path):
 ```
 TCP 8091 ─► IQ convert (uint8→complex<float>) ─► raw data buffer (bounded, auto-cleanup)
    │
-   ├─► decimation_processor_thread ─► per-decimator decimation (thread-local, cached coeffs)
+   ├─► decimation_processor_thread ─► per-VFO decimation (mixer + planned FIR cascade, per antenna in parallel)
    │        │
    │        ├─► 8× per-channel FFT workers (pffft, per-channel plans, true parallel) ─► spectrum
    │        ├─► fm_processor_thread ─► FM demod + Opus ─► 48 kHz audio
@@ -130,9 +197,11 @@ receiver → decimation processor → 8 FFT workers → FM processor → web ser
 DoA HTTP server (8081) → status monitor. ~23–28 threads total — intentional
 oversubscription on 4 cores, since most are I/O-bound.
 
-**Key design choices** (details in `OPTIMIZATION_SUMMARY.md`, `CLAUDE.md`):
+**Key design choices** (details in `OPTIMIZATION_SUMMARY.md`, `CLAUDE.md`, `docs/dev/`):
 - Compiler auto-vectorization for IQ conversion (beats hand-written NEON here).
-- Thread-local decimators with a shared coefficient cache (zero alloc in hot path).
+- Per-VFO decimator: integer decimation only, the cheapest split into stages of 2-8
+  (a cost model of the kernels picks it; halfband stages for 2), the mixer folded into
+  the first stage where that is cheaper, block FIR stages (4 outputs per NEON pass).
 - Per-channel FFT plans: pffft (vendored in `external/pffft`, BSD-style licence,
   NEON) behind `plugins/sdk/kraken_fft.hpp`, the plugins' FFT too - no planning,
   no wisdom file (a `fft_wisdom.dat` from older versions can be deleted).
@@ -193,7 +262,21 @@ commit and built by `make` as a static library without FFTW / libfec
 | `FFT_SIZE` | `16384` | Default; runtime-selectable in UI |
 | `MAX_CHANNELS` / `DOA_NUM_ELEMENTS` | `5` | Antenna channels |
 | `AUDIO_SAMPLE_RATE` | `48000` | **Must match the browser's native rate** (see console) |
-| `BANDWIDTH_OPTIONS[]` | 2.4 MHz → 1 kHz | Integer decimation only, no resampling |
+| `VFO_BW_MIN_HZ` / `VFO_BW_MAX_HZ` | 1 kHz / 2.4 MHz | A VFO takes any width in between; integer decimation only (by a divisor of 2.4 MHz), no resampling |
 
-For deeper architecture and tuning notes, see `CLAUDE.md`, `OPTIMIZATION_SUMMARY.md`,
-and the root `../CLAUDE.md` (full server + client system).
+For deeper architecture and tuning notes, see `CLAUDE.md` (rules), `docs/dev/` (one file per feature), `OPTIMIZATION_SUMMARY.md`,
+and `../docs/dev/suite-reference.md` (full server + client system).
+
+## Licence
+
+Copyright (c) 2026 KrakenRF Inc. The KrakenSDR DoA software, including its
+decoder plugins, is under the KrakenSDR Source Available Licence (`LICENSE`):
+free for personal and hobbyist use - you may use, study, change and share it
+for that. Organisations may evaluate it free for up to 180 days (testing it,
+not yet relying on it in their work). Deploying it, and any other commercial
+use, requires a licence from KrakenRF Inc. (standard terms:
+`COMMERCIAL_TERMS.md`); contact thekraken@krakenrf.com for details.
+Third-party components keep their own licences: `THIRD_PARTY_NOTICES.md`.
+Contributions are made under section 5 of the licence (KrakenRF may use and
+license them under any terms, including commercially); a pull request
+confirms that in its description: `../CONTRIBUTING.md`.

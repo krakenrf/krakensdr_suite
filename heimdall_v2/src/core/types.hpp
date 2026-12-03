@@ -2,6 +2,8 @@
 
 #include "config.hpp"  // Need this for NUM_DEVICES, BUFFER_SIZE, etc.
 #include "atomic_complex.hpp"
+#include <array>
+#include <cstdint>
 #include <vector>
 #include <complex>
 #include <map>
@@ -103,7 +105,7 @@ struct ChannelCompensation {
     bool kick_pending = false;
     int updates_since_write = 0;
     // Software fractional-delay command (samples), applied by the sample
-    // pipeline as an 8-tap windowed-sinc FIR. Deterministic sub-sample
+    // pipeline as a 16-tap windowed-sinc FIR. Deterministic sub-sample
     // alignment: hardware register writes kick the lag by a random
     // +/-0.2-0.3 samples, so the final correction must not touch hardware.
     std::atomic<float> frac_delay{0.0f};
@@ -113,6 +115,22 @@ struct ChannelCompensation {
     // Throttle for the locked-channel drift warning (per channel: touched only
     // by this channel's lag thread, under compensation_mutex)
     std::chrono::steady_clock::time_point last_drift_warning;
+    // No-peak detector (config.h LAG_NO_PEAK_*): active acquisition time and
+    // the last readings' correlation peak / mean magnitude and lag, reset when
+    // the servo engages. Touched by this channel's lag thread under
+    // compensation_mutex; lag_no_peak is read lock-free by the status JSON.
+    float acq_active_s = 0.0f;
+    std::chrono::steady_clock::time_point acq_last_reading;
+    float peak_ratio_ring[LAG_NO_PEAK_READINGS] = {0};
+    float lag_ring[LAG_NO_PEAK_READINGS] = {0};
+    int peak_ring_count = 0;
+    bool no_peak_warned = false;          // once per calibration attempt
+    std::atomic<bool> lag_no_peak{false};  // warned and not locked since
+    // handed back to the servo by the phase recalibration's lag check (a
+    // slip): a no-peak warning then ends in the coherence recovery (its
+    // flush re-pairs the streams) instead of waiting for the user. Cleared
+    // on lock and on a full lag reset.
+    bool reacquire_from_recal = false;
 };
 
 struct PhaseCompensationData {
@@ -121,6 +139,18 @@ struct PhaseCompensationData {
     // Lock-free atomic compensation vector for hot-path reads
     // No mutex needed for reads during sample processing!
     AtomicCompensationVector<NUM_DEVICES> compensation_vector;
+
+    // After the per-bin EQ is published (MEASURING_PER_BIN -> VERIFYING_CONVERGENCE):
+    // the next FOLD_READINGS phase readings - of the equalized stream, the first
+    // after the L2 flush skipped - are averaged and folded into the compensation
+    // vector, so the band-average phase is set by the same estimator, on the
+    // same stream, as without the EQ (and as the calibration check reads it).
+    // The EQ moves it a little: the band edges the fit leaves out, and a clipped
+    // noise source, which shifts the eigenvector away from the pairwise phases.
+    static constexpr int FOLD_READINGS = 3;
+    bool fold_after_eq = false;
+    int fold_readings = 0;
+    std::array<Complex, NUM_DEVICES> fold_accum{};
 
     bool compensation_applied = false;
     int convergence_count = 0, stable_nonzero_count = 0, failed_convergence_attempts = 0, checks_since_compensation = 0;
@@ -198,21 +228,30 @@ struct PhaseCompensationData {
 // band. The FIR is applied to the broadband stream so every downstream
 // frequency is coherent with no feedback needed.
 //
-// OFF by default: it adds a per-channel complex FIR to the hot path, only
-// worthwhile on faster hardware. When off, nothing here runs and the hot path
-// is unchanged (scalar multiply only).
+// The design (src/dsp/per_bin_wls.cpp): a 12-tap weighted least-squares fit to
+// the phase-only correction over |f| <= 0.42 fs (the band beyond is left as it
+// is), on 128 groups of bins, gated against the median group power. Applied in
+// the conversion's block loop (convblk::PlanarEq: a planar kernel the
+// compilers vectorize; CH0 a plain delay of DELAY samples). ON by default
+// since 2026-11-27 (the setting `per_bin_eq_ls12`): measured in
+// docs/dev/calibration.md *A faster per-bin EQ* and docs/dev/architecture.md
+// *Parallel conversion*.
 struct PerBinCalibration {
-    static constexpr int FIR_LEN = 32;            // equalizer taps (group delay FIR_LEN/2)
-    static constexpr int REQUIRED_SNAPSHOTS = 32; // cross-spectra averaged before design
-    static constexpr float SNR_GATE = 0.05f;      // bins below this fraction of peak ref power -> no correction
+    static constexpr int FIR_LEN = 12;             // equalizer taps
+    static constexpr int DELAY = FIR_LEN / 2;      // their group delay; CH0 is delayed by it
+    static constexpr double FIT_BAND = 0.42;       // fit over |f| <= FIT_BAND x fs
+    static constexpr int REQUIRED_SNAPSHOTS = 8;   // cross-spectra averaged before design (32 measured within 0.1 deg)
 
-    std::atomic<bool> enabled{false};             // UI toggle (default OFF)
+    std::atomic<bool> enabled{true};              // UI toggle (default ON)
     // Single publish flag for the designed equalizer set. Set true (release)
     // only after EVERY channel's eq_coeff is written, so the hot path never
     // sees a partially-equalized channel set; cleared on any (re)calibration.
     // Gating the hot path on this one flag (not per-device flags) makes the
     // whole channel set switch in/out atomically.
     std::atomic<bool> ready{false};
+    // + 1 with every published design (written before `ready`): a conversion
+    // thread that sees a new one restarts that channel's EQ history
+    std::atomic<uint32_t> generation{0};
 
     // Measurement accumulators (written by the correlation thread during
     // MEASURING_PER_BIN, read by the designer thread once snapshots complete).
@@ -281,6 +320,9 @@ struct CorrelationResult {
     std::vector<float> scale_factors;
     std::map<int, float> lags, phases;
     std::map<int, float> amplitudes;  // Amplitude correction factors from eigenvalue decomposition
+    // Per channel: correlation peak / mean magnitude of the latest set (~4-5
+    // with no common signal in the lag range; see LAG_NO_PEAK_RATIO)
+    std::map<int, float> peak_ratios;
     std::map<int, LagCompensatorState> channel_states;
     std::map<int, int> channel_zero_counts;
     mutable std::mutex data_mutex;  // mutable allows locking in const functions
@@ -300,19 +342,86 @@ struct CorrelationResult {
 //                   spectrum, setup_wideband_frequencies)
 //   INDEPENDENT   - every tuner is its own receiver: own frequency and gain
 //                   (set_independent_tuner), no compensation applied
+//   SWEEP         - the chosen tuners hop through a plan of hop centres
+//                   (set_sweep, SweepState below; sdr/sweep.cpp), common gain,
+//                   no compensation applied
 enum class OperatingMode {
     COHERENT = 0,       // Normal phase-coherent operation
     WIDEBAND_SCAN = 1,  // Wideband scan mode (no phase calibration)
-    INDEPENDENT = 2     // Non-coherent independent tuners
+    INDEPENDENT = 2,    // Non-coherent independent tuners
+    SWEEP = 3           // Tuners hop through the sweep plan (no calibration)
 };
 
 inline const char* operating_mode_name(OperatingMode m) {
     switch (m) {
         case OperatingMode::WIDEBAND_SCAN: return "wideband";
         case OperatingMode::INDEPENDENT: return "independent";
+        case OperatingMode::SWEEP: return "sweep";
         default: return "coherent";
     }
 }
+
+// Sweep mode's plan (8092 set_sweep; persisted). Hop h's tuner centre is
+// first_center_hz + h * step_hz, h = 0 .. steps - 1. tuner_mask: bit N =
+// tuner N takes part (bits of tuners that aren't open are ignored; none
+// left = every open tuner).
+struct SweepPlan {
+    uint64_t first_center_hz = SWEEP_DEFAULT_START_HZ + SWEEP_STEP_HZ / 2;
+    uint64_t step_hz = SWEEP_STEP_HZ;
+    uint32_t steps = SWEEP_DEFAULT_STEPS;
+    uint32_t tuner_mask = (1u << NUM_DEVICES) - 1;
+    uint32_t dwell_ms = SWEEP_DWELL_MS;
+    uint32_t settle_ms = SWEEP_SETTLE_MS;
+    bool run = true;
+};
+
+// "" if a sweep plan is valid (every hop centre inside the tuner range, step
+// SWEEP_STEP_MIN_HZ .. SWEEP_STEP_MAX_HZ, 1 .. SWEEP_STEPS_MAX hops) - the one
+// check for 8092 set_sweep and the settings file. Inputs up to 2^63 can't
+// wrap: steps and step are bounded before the last centre is computed.
+inline std::string validate_sweep_plan(uint64_t first_center_hz, uint64_t step_hz, uint64_t steps) {
+    if (steps < 1 || steps > SWEEP_STEPS_MAX) return "steps must be 1-" + std::to_string(SWEEP_STEPS_MAX);
+    if (step_hz < SWEEP_STEP_MIN_HZ || step_hz > SWEEP_STEP_MAX_HZ)
+        return "step_hz must be " + std::to_string(SWEEP_STEP_MIN_HZ) + "-" + std::to_string(SWEEP_STEP_MAX_HZ);
+    if (first_center_hz < RTL_TUNER_MIN_HZ || first_center_hz > RTL_TUNER_MAX_HZ ||
+        (steps - 1) * step_hz > RTL_TUNER_MAX_HZ - first_center_hz)
+        return "hop centres must lie in the tuner range (" + std::to_string(RTL_TUNER_MIN_HZ) + "-" +
+               std::to_string(RTL_TUNER_MAX_HZ) + " Hz; the last is " +
+               std::to_string(first_center_hz + (steps - 1) * step_hz) + ")";
+    return "";
+}
+
+// Sweep mode's live state. The plan is guarded by `mutex`; the rest is read
+// lock-free by the 8091 header, the status JSON and the dashboard.
+struct SweepState {
+    mutable std::mutex mutex;
+    SweepPlan plan;
+    // Bumped (under `mutex`) by a plan or tuner change: the sweep restarts at
+    // round 0. change_seq is bumped by EVERY change (plan, dwell, settle, run,
+    // the mode entered / left), which wakes the sweep thread's waits.
+    std::atomic<uint32_t> plan_generation{0};
+    std::atomic<uint32_t> change_seq{0};
+    std::atomic<uint32_t> round{0};          // the round the tuners are on
+    std::atomic<uint32_t> sweeps{0};         // completed since the plan changed
+    std::atomic<uint32_t> round_ms{0};       // measured time of the last round
+    std::atomic<uint32_t> frequency_change_counter{0};  // + 1 per round (8091)
+    // 8091 retuning_in_progress in sweep mode: set before the tuners move,
+    // cleared after the settle and the flush that follows it
+    std::atomic<bool> retuning_in_progress{false};
+    std::atomic<int64_t> last_retune_ns{0};  // steady clock of the last retune (or mode entry)
+    std::atomic<uint32_t> failed_retunes{0}; // tuner retunes that failed twice (session)
+    // bit N: tuner N's last retune failed - its tuner_frequencies entry is 0
+    // ("no valid frequency") until its next successful retune
+    std::atomic<uint32_t> failed_mask{0};
+    // sets broadcast with the flag 0 (conversion worker): a dwell lasts until
+    // at least one went out, so no hop goes without data
+    std::atomic<uint32_t> valid_sets{0};
+
+    SweepPlan get_plan() const {
+        std::lock_guard<std::mutex> lock(mutex);
+        return plan;
+    }
+};
 
 // Discrete scanner configuration and state
 struct DiscreteScannerConfig {
@@ -419,6 +528,11 @@ extern std::atomic<bool> global_running;
 // Set with global_running = false by a fatal error after startup (e.g. the web
 // port is taken): the shutdown path then exits 1, so supervisors see a failure.
 extern std::atomic<bool> fatal_exit;
+// {"command":"restart"} on the control port (kraken_doa's ↻ Restart): set with
+// global_running = false to KRAKEN_RESTART_EXIT, the exit status the
+// supervisor that started heimdall restarts it on (run.sh, Docker,
+// krakensdr.exe); 0 = a normal stop
+extern std::atomic<int> restart_exit_status;
 extern std::atomic<OperatingMode> operating_mode;
 extern std::atomic<int> active_num_elements;  // Set via -n flag at startup (2 to NUM_DEVICES)
 
@@ -437,6 +551,7 @@ extern std::atomic<bool> recovery_in_progress;
 extern std::atomic<uint32_t> coherence_event_count;
 extern WidebandConfig wideband_config;
 extern DiscreteScannerConfig discrete_scanner;
+extern SweepState sweep_state;
 
 // ---- Periodic calibration check ----
 // The periodic calibration monitor re-verifies lag/phase coherence every
