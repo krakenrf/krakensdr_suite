@@ -43571,8 +43571,11 @@ function bhDrawWf() {
   const c = bhFit(cv), wg = bhWfGeom(), {w, h, x0, x1, y0, y1} = wg;
   c.clearRect(0, 0, w, h);
   const cap = $id('bh-wf-cap');
-  if (cap && tipText(cap) !== BH_WF_CAP_TIP) cap.title = BH_WF_CAP_TIP;   // (the page's tooltip may hold it: tipAdopt)
   const rows = bhRows, n = Math.min(rows.length, Math.max(0, Math.floor(y1 - y0)));
+  // (the caption's help, decided once per draw - an earlier frequency's empty plot (bhTkLive) or the frames' -,
+  // written only when it differs: the page's tooltip may hold it, tipAdopt)
+  const tip = !n && opMode === 'coherent' && bhIsTk(bhVfo()) ? BH_TK_CAP_TIP : BH_WF_CAP_TIP;
+  if (cap && tipText(cap) !== tip) cap.title = tip;
   const north = !rows.length || (rows[rows.length - 1].flags & 2);
   const lf = bhLiveFrame(), nmiss = rows.slice(-Math.max(1, Math.floor(y1 - y0))).filter(r => r.miss).length;
   if (cap) cap.textContent = 'Live' + (rows.length ? ` · D${bhLiveSub} ${(rows[rows.length - 1].freq / 1e6).toFixed(4)} MHz` +
@@ -43646,10 +43649,7 @@ const BH_TK_CAP_TIP = 'No VFO is on this frequency now, so it has no live bearin
                       'Tune a VFO to it to record it again (its history continues)';
 function bhTkLive(c, wg, v) {
   const {x0, x1, y0, y1} = wg, cap = $id('bh-wf-cap');
-  if (cap) {
-    cap.textContent = 'Live · ' + bhSubjName(v) + ' · not recorded now';
-    if (tipText(cap) !== BH_TK_CAP_TIP) cap.title = BH_TK_CAP_TIP;
-  }
+  if (cap) cap.textContent = 'Live · ' + bhSubjName(v) + ' · not recorded now';   // (its help: bhDrawWf, BH_TK_CAP_TIP)
   const o = bhView && bhView.vfo === v ? bhView : null;
   c.strokeStyle = '#333b46'; c.strokeRect(x0 + 0.5, y0 + 0.5, x1 - x0, y1 - y0);
   if (!o || o.gap) {
