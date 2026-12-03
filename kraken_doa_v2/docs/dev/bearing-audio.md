@@ -58,7 +58,9 @@ orchestrating session). The implementers add their own sections after it
   packet sequence jumps, a reconnect), the wall clock steps, or the anchor
   itself has moved more than 250 ms for good (the sample clock's drift) -
   and then a new run starts with the next sample: nothing of an open squelch
-  is dropped at a restart.
+  is dropped at a restart - except what a FAST sample clock has put ahead of
+  the wall clock by then (the overlap, at most 250 ms a restart: time cannot
+  hold more audio than it has; at a crystal's few ppm that is hours apart).
 - T3a (samples lost at the sender): heimdall drops whole packets for a
   client that is behind and its header has no counter, so such a loss
   arrives as lateness that is NOT caught up (a stall's backlog comes faster
@@ -132,8 +134,15 @@ receiver has this feature (a page hides every audio control without it):
            "oldest": <epoch s of the oldest audio, 0 = none>,
            "newest": <epoch s of the newest audio, 0 = none>,
            "rec": [<vfo ids being recorded right now>],
-           "dropped": <chunks dropped since start>, "err": "" }
+           "dropped": <chunks dropped since start>, "err": "",
+           "final": <epoch ms> }
 ```
+
+`final`: the store is complete up to this moment - audio stamped before it
+is never added later (audio is held back until its stamp is final: about
+3 s normally, longer while a late stretch of the stream is being judged). It
+never goes backwards except with the wall clock. A page treats "no audio"
+in an answer as true only before `final`; after it, it asks again.
 
 Per page (transport level, answered to that socket only, like `BRG_HIST_Q`):
 
@@ -141,8 +150,10 @@ Per page (transport level, answered to that socket only, like `BRG_HIST_Q`):
 
 ```
 {"brg_aud":{"req":<req>,"track":<track>,"t0":<t0_ms>,"t1":<t1_ms>,
-            "res":<ms>,"runs":[[a_ms,b_ms],...]}}
+            "res":<ms>,"final":<ms>,"runs":[[a_ms,b_ms],...]}}
 ```
+
+- `final`: as in the status, at the moment the answer was made.
 
 - `runs`: where audio of that track exists in `[t0, t1)`, increasing, not
   overlapping, clipped to the range, at most 2000. `res` is the merge gap:
