@@ -45,7 +45,7 @@ constexpr int64_t PROTECT_MS = 60000;      // the newest audio the size limit ne
 constexpr int64_t RESPONSE_MS = 60000;     // audio in one /bearing_audio answer at most
 constexpr int64_t OGG_MAX_MS = 6LL * 3600 * 1000;   // a fmt=ogg file at most (413 beyond)
 constexpr int MAX_RUNS = 2000;             // BRG_AUD_Q entries at most
-constexpr int64_t DRIFT_MS = 250;          // a run whose stamps left the stream clock's anchor this far ends
+constexpr int64_t DRIFT_MS = 250;          // a run whose anchor drifted this far from the stream clock's restarts (T3)
 constexpr uint16_t FLAG_RUN_START = 1;
 
 // startup (main.cpp): the persisted settings first (set_enabled, set_max_mb),
@@ -58,8 +58,14 @@ bool set_max_mb(double mb);                // false: outside MIN_MB .. MAX_MB (n
 double max_mb();
 // BRG_AUD_DELETE: every chunk (false: not now - a playback runs)
 bool delete_all();
-// BRG_HIST_DELETE: the audio of these bearing tracks (queued to the writer)
-void delete_tracks(const std::vector<int64_t>& tracks);
+// BRG_HIST_DELETE:<vfo|-1> (bearing_history.cpp, on its worker when it ran):
+// the audio of the deleted tracks; and what is still on its way from before
+// the command (cut_ms, wall) of that VFO (-1: any) goes too unless it is on a
+// track in `kept` (the tracks that existed then and stay); job_ms: when the
+// deletion ran (a deleted track's id may be used again after it)
+void delete_tracks(int vfo, const std::vector<int64_t>& tracks, const std::vector<int64_t>& kept, int64_t cut_ms, int64_t job_ms);
+// the settings replay is done (the contract's gate; before it nothing is recorded)
+void settings_restored();
 
 // the brg_hist status' "audio" member ({"on":..,"mb":..,...}); status_changed:
 // something a page should see at once (on / off, the limit, a deletion, the
@@ -73,21 +79,21 @@ bool status_changed();
 bool wants(int vfo, bool music_on);
 // The stream clock (section 7): every IQ packet the decimation thread takes,
 // in order (seq: the packet's number - a jump = lost samples; samples per
-// channel; when it arrived). -> the wall ms of its first sample on the stream's
-// sample count, and the count's discontinuity number (it changes where samples
-// were lost, the wall clock stepped or the anchor moved for good). reanchor:
-// heimdall calibrates (it may flush samples) - the count starts again
+// channel; when it arrived) -> its position on the stream's sample count: the
+// epoch (a new one where the count starts again: a reconnect, heimdall
+// calibrating - reanchor -) and the ms since the epoch's sample 0. Wall times
+// are given to positions later, when they are final (the hold-back)
 struct Stamp {
-    uint64_t disc = 0;
-    int64_t t_ms = 0;
+    uint64_t epoch = 0;
+    double pos = 0;
 };
 Stamp stream_stamp(uint64_t seq, uint32_t samples, std::chrono::steady_clock::time_point arrival, bool reanchor);
 // its block: the samples its live audio gets (n may be 0: a beamformer's empty
 // block keeps the sequence), at rate_hz, on rf_hz; seq = the IQ packet's
-// number, disc / t_ms = its Stamp, t_ms less the decimator's delay (the time of
-// the block's first sample)
+// number, epoch / pos = its Stamp, pos less the decimator's delay (the
+// position of the signal in the block's first sample)
 void feed_iq(int vfo, const std::complex<float>* x, size_t n, float rate_hz, double rf_hz, DemodulatorMode mode,
-             bool squelch_on, bool squelch_open, bool digital_voice, uint64_t seq, uint64_t disc, int64_t t_ms);
+             bool squelch_on, bool squelch_open, bool digital_voice, uint64_t seq, uint64_t epoch, double pos);
 // a digital decoder's voice (8 kHz), on the decoder's thread
 void feed_voice(int vfo, const float* x8k, size_t n);
 

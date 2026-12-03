@@ -62,8 +62,9 @@ namespace test {
 std::function<int64_t()> now;
 std::function<int64_t()> free_bytes;
 std::function<std::string()> store;
-std::function<int64_t(int, double, int64_t, int64_t)> resolve;
+std::function<int64_t(int, int64_t, int64_t, bool)> resolve;   // (vfo, t, now, wait)
 std::function<double()> wall_off;   // the wall clock - the steady clock (ms)
+double voice_rf = 0;                // > 0: feed_voice takes any VFO as a Digital one on this rf
 }  // namespace test
 #endif
 
@@ -75,7 +76,8 @@ constexpr int FORMAT = 1;
 constexpr int64_t COMMIT_MS = 2000;          // the chunks are written in one transaction this often
 constexpr size_t COMMIT_CHUNKS = 200;        // ... or when this many wait
 constexpr size_t STORE_Q_MAX = 1500;         // chunks waiting for the writer (~25 min of one VFO) - then dropped
-constexpr size_t PENDING_MAX = 64;           // chunks per VFO waiting for their track
+constexpr size_t PENDING_MAX = 64;           // chunks per VFO waiting for their track ...
+constexpr int64_t PEND_MAX_MS = 60000;       // ... and this long at most (then decided as they stand)
 constexpr double QUEUE_S = 3.0;              // input per VFO waiting for the dsp thread at most ...
 constexpr size_t QUEUE_BYTES = 16u << 20;    // ... and every VFO's together
 constexpr int64_t RESERVE_BYTES = 100LL << 20;   // the disk keeps this much free (rot::RESERVE, voice2text's)
@@ -84,8 +86,7 @@ constexpr int TRIM_BATCHES = 25;             // ... and per pass (the writer goe
 constexpr double TRIM_TO = 0.95;             // the limit trims down to this share of it
 constexpr int64_t STALL_MS = 400;            // a VFO without blocks: its run ends when the stream is this far past its hang
 constexpr int64_t STALL_IDLE_MS = 3000;      // no packet this long (steady): every run ends
-constexpr double RUN_SETTLE_MS = 3000;       // a run's first chunks are held back this long (its start may still move earlier)
-constexpr double RF_STEP_HZ = 2500;          // a VFO moved further ends its run (a chunk is on one frequency)
+constexpr int64_t SHUTDOWN_WAIT_MS = 3000;   // the last chunks wait for the bearing store's last rows this long at most
 constexpr int64_t READ_Q_MAX = 8;            // route requests waiting for the reader
 constexpr int OPUS_COMPLEXITY = 3;           // (section 7: CPU) voice at 16 kbit/s
 
@@ -130,45 +131,293 @@ void st_changed() {   // s_mu held
 }
 
 // ============================================================================
-// the stream clock (the decimation thread's)
+// the stream clock (section 7: "Time")
 // ============================================================================
-// The IQ stream's sample count, anchored to the steady clock by the packets'
-// arrivals: a packet can come late (a stalled link, a busy machine), never
-// early, so the anchor (the steady time of the epoch's sample 0) is the lower
-// envelope of "arrival - samples so far / rate": it follows an earlier arrival
-// at once and a later one by at most CREEP_PPM (the sample clock's own drift
-// against the steady clock - a crystal is good to ~50 ppm). The wall clock is
-// the steady clock + an offset read at every packet; a step of the offset is
-// a discontinuity (NTP's slewing is not one). Discontinuities also: packets
-// lost after the parse (the numbers jump: the count goes on by them), a
-// reconnect (a new epoch), heimdall calibrating (a new epoch at every packet:
-// its flushes drop samples), lateness lasting LASTING_MS (samples the sender
-// left out look like lateness that never comes back) and, once settled, a
-// packet more than LOSS_MS earlier than the anchor.
+// The dsp thread works on the IQ stream's own sample count: a position is
+// (epoch, ms since the epoch's sample 0). A wall time is given to a position
+// only once it is FINAL, HOLD_MS of stream later (longer while a late episode
+// is open): the chunks wait for it (the hold-back), so nothing is stored
+// before what came after it is known.
+//
+// obs = arrival - (pos + dur): the steady time of the epoch's sample 0 if the
+// packet came with no delay. A packet can be late, never early, and the
+// sender only ever LOSES samples (heimdall drops whole packets for a client
+// that is behind - tcp_data_server.cpp; its header has no counter), which
+// moves the anchor later for good. So the final anchor of a packet is
+//   min(earliest obs of the packet and its future in the window,
+//       the previous packet's anchor + CREEP_PPM)  + the losses placed at it.
+// A late episode (lateness above LOSS_MIN_MS) ends caught up (a stall: no
+// loss), or flat at the nominal rate (a loss of that lateness, in whole
+// packets). Where the losses were is found by the sender's own queue model:
+// a FIFO of Q packets whose new packet is dropped whole when it is full - the
+// Q that drops as many packets as were lost places each drop (a stall: after
+// Q packets of the backlog; a throttle: spread over it).
+// The wall time of a final position: anchor + its packet's (wall - steady)
+// offset. Pieces: stretches of positions whose wall times follow one anchor;
+// a new piece (a run restart at release) where it jumps, drifts DRIFT_MS or
+// the wall clock steps.
 constexpr double CREEP_PPM = 200;
-constexpr double LOSS_MS = 15;
-constexpr double WALL_STEP_MS = 50;
-constexpr double SETTLE_MS = 10000;   // an epoch's first seconds: an early packet corrects the anchor (a late start)
-constexpr double LASTING_MS = 60000;  // lateness this long without one packet on time: samples were left out
-struct StreamClock {
-    bool init = false;
+constexpr double HOLD_MS = 2000;          // a position is final this much stream later ...
+constexpr double HOLD_MAX_MS = 40000;     // ... or later while a late episode is open, at most this
+constexpr double LOSS_MIN_MS = 10;        // lateness that opens an episode; the smallest loss taken
+constexpr double FLAT_W_MS = 1000;        // an episode resolves after two such windows ...
+constexpr double FLAT_TOL_MS = 10;        // ... whose least lateness differs by no more than this
+constexpr double FLAT_RATE = 0.9;         // ... each with packets at >= this share of the nominal rate
+constexpr double JUMP_MS = 5;             // the final anchor moving more between packets: a new piece
+constexpr double WALL_STEP_MS = 50;       // the wall - steady offset stepping more: a new piece
+constexpr double GAP_FAR_MS = 1000;       // a packet number jump whose arrival is this far off: a new epoch
+constexpr double MARK_SPAN_MS = 1000;     // drops placed within this much stream ...
+constexpr double MARK_MAX_MS = 300;       // ... up to this much loss in all: one restart
+
+struct PktRec {
     uint64_t seq = 0;
-    uint32_t last_n = 0;
-    double k = 0;              // the epoch's samples before this packet
-    double anchor = 0;         // steady ms of the epoch's sample 0
-    double off = 0;            // wall - steady (ms)
-    double last_arrival = 0;   // steady ms
-    double epoch_start = 0;    // steady ms
-    double late_since = -1;    // steady ms the packets began to come late (-1: on time)
-    double late_min = 0;       // the earliest anchor they showed since
-    uint64_t disc = 0;
-} g_sc;
-std::atomic<int64_t> g_stream_ms{0};       // the wall ms the stream clock has reached (the end of the newest packet)
-std::atomic<int64_t> g_stream_steady{0};   // ... updated then (steady ms)
-std::atomic<uint64_t> g_stream_disc{0};
+    double pos = 0, dur = 0, a = 0, obs = 0, off = 0;
+};
+struct Piece {
+    uint64_t epoch = 0;
+    double from = 0;     // epoch ms it starts at
+    uint64_t id = 0;
+    double wall0 = 0;    // wall ms of the epoch's position 0 on it
+};
+std::mutex ck_mu;
+struct Clock {
+    bool init = false;
+    uint64_t epoch = 0, seq = 0;
+    double next = 0;           // the next packet's position (ms)
+    double last_dur = 0;
+    double a_ref = 0;          // the reference anchor of the newest packets (lateness = obs - a_ref)
+    double last_a = 0;
+    std::deque<PktRec> win;    // not final yet (this epoch)
+    std::deque<size_t> minq;   // indices into win (+ popped) of its running minimum of obs
+    size_t popped = 0;         // packets taken off win's front so far (minq's indices are absolute)
+    // the open late episode
+    bool ep = false;
+    double ep_pos = 0, ep_a0 = 0;
+    std::deque<std::pair<double, double>> marks;   // losses placed: (pos, ms), not final yet
+    // finalisation
+    bool fin_init = false;
+    double a_fin = 0, fin_last_a = 0, wall_prev = 0;
+    bool have_piece = false;
+    Piece cur;
+    uint64_t piece_ids = 0;
+    std::deque<Piece> pieces;  // final, oldest first (read by the dsp thread under ck_mu)
+    uint64_t fr_epoch = 0;
+    double fr_pos = -1e300;    // positions of fr_epoch before this are final (every older epoch's are)
+    double newest = 0;         // the newest packet's end
+    uint64_t losses = 0;       // (counts, for the tests and the log)
+    double lost_ms = 0;
+} g_ck;
+std::atomic<int64_t> g_stream_steady{0};   // steady ms of the newest packet (0: none yet)
 
 double steady_ms_d(std::chrono::steady_clock::time_point t) {
     return std::chrono::duration<double, std::milli>(t.time_since_epoch()).count();
+}
+
+const PktRec& win_at(const Clock& c, size_t abs) { return c.win[abs - c.popped]; }
+
+// the sender's queue (tcp_data_server.cpp): received packets E (in order) in an
+// episode that began with an empty queue at anchor a0; capacity q packets. The
+// packets produced since the first one are enqueued unless the queue is full
+// (then dropped whole); the k-th enqueued one is the k-th received. -> drops in
+// all; before[k]: drops before the k-th received
+int64_t queue_sim(const std::vector<const PktRec*>& E, double a0, size_t q, std::vector<int64_t>* before) {
+    if (before) before->assign(E.size(), 0);
+    const double dur = E.front()->dur, p0 = E.front()->pos;
+    size_t enq = 0, deliv = 0;
+    int64_t drops = 0;
+    const int64_t cap = static_cast<int64_t>(E.size()) * 4 + 100000;
+    for (int64_t m = 0; enq < E.size() && drops < cap; m++) {
+        const double t = a0 + p0 + static_cast<double>(m + 1) * dur;   // its last sample produced
+        while (deliv < enq && E[deliv]->a <= t) deliv++;
+        if (enq - deliv < q) {
+            if (before) (*before)[enq] = drops;
+            enq++;
+        } else {
+            drops++;
+        }
+    }
+    return drops;
+}
+
+// an episode resolved with n_lost packets lost: place them (the queue model)
+void place_losses(Clock& c, int64_t n_lost) {
+    std::vector<const PktRec*> E;
+    for (const auto& p : c.win)
+        if (p.pos >= c.ep_pos) E.push_back(&p);
+    if (E.empty() || n_lost <= 0) return;
+    const double dur = E.front()->dur;
+    // drops(Q) does not grow with Q: the least Q with drops <= n_lost, or the one below it if nearer
+    size_t lo = 1, hi = E.size() + 1;
+    while (lo < hi) {
+        const size_t mid = (lo + hi) / 2;
+        if (queue_sim(E, c.ep_a0, mid, nullptr) <= n_lost) hi = mid;
+        else lo = mid + 1;
+    }
+    size_t q = lo;
+    if (q > 1) {
+        const int64_t d1 = queue_sim(E, c.ep_a0, q, nullptr), d0 = queue_sim(E, c.ep_a0, q - 1, nullptr);
+        if (std::llabs(d0 - n_lost) < std::llabs(d1 - n_lost)) q--;
+    }
+    std::vector<int64_t> before;
+    int64_t total = queue_sim(E, c.ep_a0, q, &before);
+    if (total <= 0) {
+        // (the model cannot make them: they go where the flat lateness began - the last packets before it keep the old anchor)
+        total = n_lost;
+        before.assign(E.size(), 0);
+        size_t k = E.size();
+        while (k > 0 && E[k - 1]->obs - c.ep_a0 >= n_lost * dur - FLAT_TOL_MS) k--;
+        for (size_t i = k; i < E.size(); i++) before[i] = n_lost;
+    }
+    // the drops in groups (a throttle drops a packet every few: one restart per
+    // drop would cut the audio into 20 ms runs): a group spans at most
+    // MARK_SPAN_MS of the stream and MARK_MAX_MS of loss; its loss goes where
+    // half of it has happened (the stamps between are off by half a group at most)
+    int64_t prev = 0;
+    for (size_t k = 0; k < E.size();) {
+        if (before[k] <= prev) {
+            k++;
+            continue;
+        }
+        const double g0 = E[k]->pos;
+        const int64_t base = prev;
+        size_t e = k;
+        for (size_t i = k; i < E.size() && E[i]->pos - g0 <= MARK_SPAN_MS && static_cast<double>(before[i] - base) * dur <= MARK_MAX_MS; i++) e = i;
+        const int64_t sum = before[e] - base;
+        size_t h = k;
+        while (h < e && 2 * (before[h] - base) < sum) h++;
+        c.marks.push_back({E[h]->pos, static_cast<double>(sum) * dur});
+        prev = before[e];
+        k = e + 1;
+    }
+    // what comes after the episode is on the anchor after all of them
+    c.a_ref = std::max(c.a_ref, c.ep_a0 + static_cast<double>(prev) * dur);
+    c.losses++;
+    c.lost_ms += static_cast<double>(prev) * dur;
+}
+
+// the newest packet (c.win.back()): open / resolve the late episode
+void episode_step(Clock& c) {
+    const PktRec& n = c.win.back();
+    const double l = n.obs - c.a_ref;
+    if (!c.ep) {
+        if (l > LOSS_MIN_MS) {
+            c.ep = true;
+            c.ep_pos = n.pos;
+            c.ep_a0 = c.a_ref;
+        }
+        return;
+    }
+    // the least lateness in the last two windows (arrival time)
+    double m1 = 1e300, m0 = 1e300;
+    size_t n1 = 0, n0 = 0;
+    for (auto it = c.win.rbegin(); it != c.win.rend(); ++it) {
+        const double age = n.a - it->a;
+        if (age >= 2 * FLAT_W_MS || it->pos < c.ep_pos) break;
+        const double li = it->obs - c.a_ref;
+        if (age < FLAT_W_MS) {
+            m1 = std::min(m1, li);
+            n1++;
+        } else {
+            m0 = std::min(m0, li);
+            n0++;
+        }
+    }
+    if (m1 <= LOSS_MIN_MS) {   // caught up: it was a stall
+        c.ep = false;
+        return;
+    }
+    const double need = FLAT_RATE * FLAT_W_MS / std::max(0.1, n.dur);
+    if (static_cast<double>(n1) >= need && static_cast<double>(n0) >= need && std::fabs(m1 - m0) <= FLAT_TOL_MS) {
+        const int64_t nl = std::llround(m1 / n.dur);
+        if (nl >= 1) place_losses(c, nl);
+        c.ep = false;
+    }
+}
+
+void publish_piece(Clock& c, const PktRec& j, double wall0) {
+    if (c.have_piece && std::fabs(wall0 - c.wall_prev) <= JUMP_MS && std::fabs(wall0 - c.cur.wall0) <= DRIFT_MS) {
+        c.wall_prev = wall0;
+        return;
+    }
+    c.cur.epoch = c.epoch;
+    c.cur.from = j.pos;
+    c.cur.id = ++c.piece_ids;
+    c.cur.wall0 = wall0;
+    c.have_piece = true;
+    c.wall_prev = wall0;
+    c.pieces.push_back(c.cur);
+    while (c.pieces.size() > 20000) c.pieces.pop_front();
+}
+
+// the packets whose future is known (all: an epoch ends, the stream stopped)
+void finalize(Clock& c, bool all) {
+    while (!c.win.empty()) {
+        const PktRec& j = c.win.front();
+        const double age = c.newest - (j.pos + j.dur);
+        const bool in_ep = c.ep && j.pos >= c.ep_pos;
+        bool ripe = all || (age >= HOLD_MS && !in_ep);
+        if (!ripe && age >= HOLD_MAX_MS) {
+            // (an episode not resolved in time: the oldest goes on the anchor it has - no loss assumed)
+            ripe = true;
+            if (in_ep) {
+                c.ep_pos = j.pos + j.dur;
+                c.ep_a0 = c.a_fin;
+            }
+        }
+        if (!ripe) break;
+        const double u = win_at(c, c.minq.front()).obs;   // the earliest of it and its future
+        double a;
+        if (!c.fin_init) {
+            a = u;
+            c.fin_init = true;
+        } else {
+            double jump = 0;
+            while (!c.marks.empty() && c.marks.front().first <= j.pos + 1e-6) {
+                jump += c.marks.front().second;
+                c.marks.pop_front();
+            }
+            c.a_fin += jump;
+            a = std::min(u, c.a_fin + std::max(0.0, j.a - c.fin_last_a) * CREEP_PPM * 1e-6);
+        }
+        c.a_fin = a;
+        c.fin_last_a = j.a;
+        publish_piece(c, j, a + j.off);
+        c.fr_epoch = c.epoch;
+        c.fr_pos = j.pos + j.dur;
+        if (c.minq.front() == c.popped) c.minq.pop_front();
+        c.win.pop_front();
+        c.popped++;
+    }
+    if (all) {
+        c.ep = false;
+        c.marks.clear();
+    }
+}
+
+// the wall ms of position pos of epoch e (final; the piece it is on) -> its piece id
+double wall_of(uint64_t e, double pos, uint64_t* piece) {   // ck_mu held
+    const auto& P = g_ck.pieces;
+    // the last piece (e, from <= pos); before the epoch's first one: that one
+    auto it = std::upper_bound(P.begin(), P.end(), std::make_pair(e, pos),
+                               [](const std::pair<uint64_t, double>& k, const Piece& p) { return k.first < p.epoch || (k.first == p.epoch && k.second < p.from); });
+    if (it == P.begin() || std::prev(it)->epoch != e) {
+        if (it != P.end() && it->epoch == e) {
+            *piece = it->id;
+            return it->wall0 + pos;
+        }
+        if (it != P.begin()) {   // (pruned / never final: the nearest older one)
+            *piece = std::prev(it)->id;
+            return std::prev(it)->wall0 + pos;
+        }
+        *piece = 0;
+        return 0;
+    }
+    --it;
+    *piece = it->id;
+    return it->wall0 + pos;
+}
+bool is_final(uint64_t e, double pos) {   // ck_mu held
+    return e < g_ck.epoch || (e == g_ck.fr_epoch && pos <= g_ck.fr_pos);
 }
 
 // ============================================================================
@@ -184,18 +433,20 @@ struct In {
     DemodulatorMode mode = DemodulatorMode::NBFM;
     bool sq_on = false, sq_open = false, dig = false;
     uint64_t seq = 0;
-    uint64_t disc = 0;           // the stream clock's discontinuity number
-    int64_t t_ms = 0;            // wall ms of the first sample (voice: of the block's end)
+    uint64_t epoch = 0;
+    double pos = 0;              // position of the first sample (voice: the stream's newest when it came)
 };
 std::mutex in_mu;
 std::condition_variable in_cv;
 std::deque<In> in_q;
 std::map<int, size_t> in_bytes;   // per VFO, waiting
 size_t in_total = 0;
+std::atomic<bool> g_restored{false};   // the settings replay is done (main.cpp)
 
 bool gates_global() {
-    return g_running.load(std::memory_order_relaxed) && g_on.load(std::memory_order_relaxed) && bhist::enabled() &&
-           !multi_tuner_mode() && doa_enabled.load(std::memory_order_relaxed) && !playback::active() && !doa_is_calibrating();
+    return g_running.load(std::memory_order_relaxed) && g_on.load(std::memory_order_relaxed) && g_restored.load(std::memory_order_relaxed) &&
+           bhist::enabled() && !multi_tuner_mode() && doa_enabled.load(std::memory_order_relaxed) && !playback::active() &&
+           !doa_is_calibrating();
 }
 
 void push_in(In&& in, size_t bytes, double dur_s) {
@@ -213,7 +464,6 @@ void push_in(In&& in, size_t bytes, double dur_s) {
         in_total += bytes;
         in_q.push_back(std::move(in));
     }
-    in_cv.notify_one();
 }
 
 // ============================================================================
@@ -222,11 +472,18 @@ void push_in(In&& in, size_t bytes, double dur_s) {
 struct Chunk {
     int vfo = -1;
     double rf = 0;
-    int64_t t = 0;               // wall ms of its first sample (decoded)
+    int64_t t = 0;               // wall ms of its first sample (decoded) - given at release
     uint16_t flags = 0;
     uint64_t run = 0;
     int n = 0;                   // packets
     std::string data;            // n x {u16 len, bytes}
+    // until release (the dsp thread's)
+    uint64_t epoch = 0;
+    double pos = 0;              // position of its first decoded sample
+    double lk = 0;               // + this: the position of that sample's IQ packet
+    int64_t pk = 0;              // packets of its run before it
+    bool last = false;           // its run's last chunk
+    double cap = 1e300;          // its run ended: the position of its last input
     int64_t end() const { return t + static_cast<int64_t>(n) * FRAME_MS; }
 };
 std::mutex st_mu;
@@ -245,6 +502,17 @@ void put64(std::string& s, uint64_t v) {
     for (int i = 0; i < 8; i++) s.push_back(static_cast<char>(v >> (8 * i)));
 }
 uint16_t get16(const unsigned char* p) { return static_cast<uint16_t>(p[0] | (p[1] << 8)); }
+// the byte offsets of a chunk's packets (n + 1 entries: the last is the end)
+std::vector<size_t> packet_offsets(const std::string& data, int n) {
+    std::vector<size_t> at;
+    size_t p = 0;
+    for (int i = 0; i < n && p + 2 <= data.size(); i++) {
+        at.push_back(p);
+        p += 2 + get16(reinterpret_cast<const unsigned char*>(data.data()) + p);
+    }
+    at.push_back(std::min(p, data.size()));
+    return at;
+}
 
 void emit_chunk(Chunk&& c) {
     if (c.n <= 0) return;
@@ -259,37 +527,99 @@ void emit_chunk(Chunk&& c) {
     st_cv.notify_one();
 }
 
-// ============================================================================
-// the dsp thread: runs
-// ============================================================================
+// ---- the hold-back: chunks wait until their positions are final, then get
+// their wall times (split where the piece changes: a new run from there)
+std::deque<Chunk> g_hold;   // the dsp thread's, in the order made
+struct RunMap {
+    uint64_t piece = 0, out = 0;
+    int64_t t0 = 0, pk0 = 0;   // the out-run's first packet: wall ms, packet index in the run
+};
+std::map<uint64_t, RunMap> g_runmap;
 std::atomic<uint64_t> g_run_seq{0};
 uint64_t g_run_base = 0;
 
+void release(bool all) {
+    std::vector<Chunk> out;
+    {
+        std::lock_guard<std::mutex> lk(ck_mu);
+        while (!g_hold.empty()) {
+            Chunk& c = g_hold.front();
+            // (an ended run's last chunks end in the padding after its last input)
+            const double last_in = std::min(c.pos + static_cast<double>(c.n) * FRAME_MS + c.lk, c.cap);
+            if (!all && !is_final(c.epoch, last_in)) break;
+            const std::vector<size_t> at = packet_offsets(c.data, c.n);
+            const int n = static_cast<int>(at.size()) - 1;
+            int from = 0;
+            while (from < n) {
+                uint64_t pid = 0;
+                const double w = wall_of(c.epoch, c.pos + from * FRAME_MS + c.lk, &pid);
+                // the packets on the same piece
+                int to = from + 1;
+                for (uint64_t p2 = 0; to < n; to++) {
+                    wall_of(c.epoch, c.pos + to * FRAME_MS + c.lk, &p2);
+                    if (p2 != pid) break;
+                }
+                auto it = g_runmap.find(c.run);
+                const bool start = it == g_runmap.end() || it->second.piece != pid;
+                if (start) {
+                    RunMap m;
+                    m.piece = pid;
+                    m.out = it == g_runmap.end() ? c.run : g_run_base + g_run_seq.fetch_add(1);
+                    m.t0 = std::llround(w - c.lk);
+                    m.pk0 = c.pk + from;
+                    g_runmap[c.run] = m;
+                    it = g_runmap.find(c.run);
+                }
+                Chunk o;
+                o.vfo = c.vfo;
+                o.rf = c.rf;
+                o.run = it->second.out;
+                o.flags = (start || ((c.flags & FLAG_RUN_START) && from == 0)) ? FLAG_RUN_START : 0;
+                o.t = it->second.t0 + (c.pk + from - it->second.pk0) * FRAME_MS;
+                o.n = to - from;
+                o.data = c.data.substr(at[static_cast<size_t>(from)], at[static_cast<size_t>(to)] - at[static_cast<size_t>(from)]);
+                out.push_back(std::move(o));
+                from = to;
+            }
+            if (c.last) g_runmap.erase(c.run);
+            g_hold.pop_front();
+        }
+    }
+    for (auto& o : out) emit_chunk(std::move(o));
+}
+
+// ============================================================================
+// the dsp thread: runs
+// ============================================================================
 struct Run {
     OpusEncoder* enc = nullptr;
     int rate = 48000;            // the encoder's input rate
     int frame = 960;             // samples of 20 ms at it
-    int64_t t0 = 0;              // wall ms of the first decoded sample (the first input sample - the lookahead)
     int64_t la_ms = 0;
     uint64_t id = 0;
     int64_t packets = 0;         // encoded so far
-    int64_t t_first = 0;         // stamp of the first input sample
-    double in_ms = 0;            // input fed so far (ms; the demodulator's own delay left out)
-    // its first RUN_SETTLE_MS: the chunks are held back - an earlier anchor (the
-    // stream clock settles on its earliest packets) still moves them all
-    std::vector<Chunk> held;
-    bool settled = false;
+    uint64_t epoch = 0;
+    double p0 = 0;               // position of its first decoded sample (the first input sample's - the lookahead)
+    double lk = 0;
+    double in_ms = 0;            // input fed so far (ms)
     double rf = 0;
     std::vector<float> pend;     // < one frame
     Chunk cur;
     bool active() const { return enc != nullptr; }
-    // wall ms the next input sample has on the run's count
-    int64_t expected() const {
-        return t0 + la_ms + static_cast<int64_t>(std::llround((static_cast<double>(packets) * frame + static_cast<double>(pend.size())) * 1000.0 / rate));
-    }
 };
 
-bool run_begin(Run& r, int rate, int64_t t_first, double rf, int vfo) {
+void chunk_new(Run& r, int vfo) {
+    r.cur = Chunk();
+    r.cur.vfo = vfo;
+    r.cur.rf = r.rf;
+    r.cur.run = r.id;
+    r.cur.epoch = r.epoch;
+    r.cur.pos = r.p0 + static_cast<double>(r.packets) * FRAME_MS;
+    r.cur.lk = r.lk;
+    r.cur.pk = r.packets;
+}
+
+bool run_begin(Run& r, int rate, uint64_t epoch, double p_first, double lk, double rf, int vfo) {
     int err = 0;
     r.enc = opus_encoder_create(rate, 1, OPUS_APPLICATION_VOIP, &err);
     if (!r.enc || err != OPUS_OK) {
@@ -305,22 +635,17 @@ bool run_begin(Run& r, int rate, int64_t t_first, double rf, int vfo) {
     r.frame = rate / 50;
     r.la_ms = std::llround(la * 1000.0 / rate);
     // (the decoder's output lags the input by the lookahead: the stamps are the
-    // decoded audio's, so sample k of a decoded run is at t0 + k / 48 ms)
-    r.t0 = t_first - r.la_ms;
-    r.t_first = t_first;
+    // decoded audio's, so sample k of a decoded run is at p0 + k / 48 ms)
+    r.epoch = epoch;
+    r.p0 = p_first - static_cast<double>(r.la_ms);
+    r.lk = lk + static_cast<double>(r.la_ms);
     r.in_ms = 0;
-    r.held.clear();
-    r.settled = false;
     r.id = g_run_base + g_run_seq.fetch_add(1);
     r.packets = 0;
     r.rf = rf;
     r.pend.clear();
-    r.cur = Chunk();
-    r.cur.vfo = vfo;
-    r.cur.rf = rf;
-    r.cur.t = r.t0;
+    chunk_new(r, vfo);
     r.cur.flags = FLAG_RUN_START;
-    r.cur.run = r.id;
     return true;
 }
 
@@ -328,7 +653,7 @@ void run_frame(Run& r, const float* f) {
     unsigned char out[1500];
     const int len = opus_encode_float(r.enc, f, r.frame, out, sizeof out);
     if (len <= 0) {
-        // (never seen: the frame is left out - the run's later stamps would be 20 ms late, inside T3)
+        // (never seen: a frame of silence keeps the count - a packet of 1 byte is not valid, so one encoded from zeros)
         static int64_t logged = 0;
         if (steady_ms() - logged > 60000) {
             logged = steady_ms();
@@ -342,18 +667,8 @@ void run_frame(Run& r, const float* f) {
     r.packets++;
     if (r.cur.n >= CHUNK_PACKETS) {
         Chunk c = std::move(r.cur);
-        r.cur = Chunk();
-        r.cur.vfo = c.vfo;
-        r.cur.rf = c.rf;
-        r.cur.run = c.run;
-        r.cur.t = r.t0 + r.packets * FRAME_MS;
-        if (!r.settled && r.in_ms >= RUN_SETTLE_MS) {
-            r.settled = true;
-            for (auto& h : r.held) emit_chunk(std::move(h));
-            r.held.clear();
-        }
-        if (r.settled) emit_chunk(std::move(c));
-        else r.held.push_back(std::move(c));
+        chunk_new(r, c.vfo);
+        g_hold.push_back(std::move(c));
     }
 }
 
@@ -386,35 +701,33 @@ void run_end(Run& r) {
         run_frame(r, r.pend.data());
         r.pend.clear();
     }
-    for (auto& h : r.held) emit_chunk(std::move(h));
-    r.held.clear();
-    if (r.cur.n > 0) emit_chunk(std::move(r.cur));
+    const double in_end = r.p0 + static_cast<double>(r.la_ms) + r.in_ms;
+    for (auto& c : g_hold)
+        if (c.run == r.id) c.cap = in_end;
+    if (r.cur.n > 0) {
+        r.cur.last = true;
+        r.cur.cap = in_end;
+        g_hold.push_back(std::move(r.cur));
+    } else {
+        auto it = std::find_if(g_hold.rbegin(), g_hold.rend(), [&](const Chunk& c) { return c.run == r.id; });
+        if (it != g_hold.rend()) it->last = true;
+        else g_runmap.erase(r.id);   // (its last chunk already released: no more of it)
+    }
     r.cur = Chunk();
     opus_encoder_destroy(r.enc);
     r.enc = nullptr;
 }
 
-// the drift rule (T3): the block's stamp (the stream clock: lateness filtered
-// out already) against the run's count - the anchor moved for good (the
-// sample clock's drift, NTP slewing the wall clock, a late start settling)
-bool run_drifted(Run& r, int64_t tb) {
-    const int64_t d = tb - (r.t_first + std::llround(r.in_ms));
-    // in the run's first RUN_SETTLE_MS (its chunks held back) an earlier anchor
-    // (the stream clock settles on the earliest packets) moves it all back
-    if (d < 0 && d >= -DRIFT_MS && !r.settled) {
-        r.t0 += d;
-        r.t_first += d;
-        r.cur.t += d;
-        for (auto& h : r.held) h.t += d;
-        return false;
-    }
-    return d < -DRIFT_MS || d > DRIFT_MS;
-}
-
 struct Blk {
     std::vector<cf> x;
-    int64_t t = 0;
+    double pos = 0;
     float rate = 0;
+};
+struct VBlk {
+    std::vector<float> v;
+    uint64_t epoch = 0;
+    double end = 0;              // the stream's position when it came (its last sample's, at the latest)
+    double rf = 0;
 };
 
 struct Vfo {
@@ -426,16 +739,19 @@ struct Vfo {
     std::deque<Blk> ring;        // the pre-roll while closed
     double ring_ms = 0;
     uint64_t last_seq = 0;
-    double rf = 0;
     float rate = 0;
     DemodulatorMode mode = DemodulatorMode::NBFM;
-    int64_t open_until = 0;      // stamp the hang ends at
-    uint64_t last_disc = 0;
+    double open_until = 0;       // position the hang ends at
+    uint64_t last_epoch = 0;
     int64_t last_steady = 0;     // steady ms of its last block
     Run run;
     bool run_voice = false;      // the run is a decoder's voice (8 kHz)
     std::vector<float> a48;
+    // digital voice: held VOICE_HOLD_MS (its blocks' times are known from what comes after them)
+    std::deque<VBlk> vq;
+    double v_count = 0;          // voice fed to the run (ms, silence included)
 };
+constexpr double VOICE_HOLD_MS = 1000;
 
 void clear_ring(Vfo& v) {
     if (v.ring.empty()) return;
@@ -458,48 +774,49 @@ void demod_into_run(Vfo& v, std::vector<cf>&& x, float rate, DemodulatorMode mod
     if (!v.a48.empty()) run_pcm(v.run, v.a48.data(), v.a48.size());
 }
 
+void voice_release(Vfo& v, bool all);
+
 void on_iq(Vfo& v, In& in) {
     // lost samples (the VFO's packets jumped: lost, or it was not recorded
-    // meanwhile), a discontinuity of the stream clock: the run ends; a new one
-    // starts with this block if the squelch is open
-    const bool gap = v.last_seq && (in.seq != v.last_seq + 1 || in.disc != v.last_disc);
+    // meanwhile), a new epoch: the run ends; a new one starts with this block
+    // if the squelch is open. (A retune does not end it: the pairing follows
+    // the bearing rows per moment, and the demodulator goes on.)
+    const bool gap = v.last_seq && (in.seq != v.last_seq + 1 || in.epoch != v.last_epoch);
     v.last_seq = in.seq;
-    v.last_disc = in.disc;
-    const bool moved = std::fabs(in.rf - v.rf) > RF_STEP_HZ || in.mode != v.mode || std::fabs(in.rate - v.rate) > 0.5f;
+    v.last_epoch = in.epoch;
+    const bool moved = in.mode != v.mode || std::fabs(in.rate - v.rate) > 0.5f;
     if (gap || moved || in.dig) {
         if (v.run.active() && !v.run_voice) end_run(v);
         clear_ring(v);
     }
-    v.rf = in.rf;
     v.mode = in.mode;
     v.rate = in.rate;
     // demod Digital: the decoder's voice is the audio (feed_voice); a mode without audio records none
     if (in.dig || in.mode == DemodulatorMode::DIGITAL || !(in.rate > 0)) return;
-    const int64_t dur = static_cast<int64_t>(std::llround(in.x.size() * 1000.0 / in.rate));
+    if (v.run.active() && v.run_voice) {   // (the VFO left Digital)
+        voice_release(v, true);
+        end_run(v);
+    }
+    const double dur = in.x.size() * 1000.0 / in.rate;
     const bool open = !in.sq_on || in.sq_open;
-    if (open) v.open_until = in.t_ms + dur + HANG_MS;
-    if (v.run.active() && !v.run_voice) {
-        if (in.t_ms > v.open_until) {
+    if (open) v.open_until = in.pos + dur + HANG_MS;
+    if (v.run.active()) {
+        if (in.pos > v.open_until) {
             end_run(v);   // the hang is over
-        } else if (run_drifted(v.run, in.t_ms)) {
-            end_run(v);   // (T3: a new run from this block on)
-            if (!run_begin(v.run, 48000, in.t_ms, in.rf, v.vfo)) return;
-            v.run_voice = false;
-            demod_into_run(v, std::move(in.x), in.rate, in.mode);
-            return;
         } else {
+            v.run.rf = in.rf;
             demod_into_run(v, std::move(in.x), in.rate, in.mode);
             return;
         }
     }
     if (open && !v.run.active()) {
         // the pre-roll: the ring's blocks from PREROLL_MS before this one (contiguous - a gap cleared it)
-        while (!v.ring.empty() && v.ring.front().t + std::llround(v.ring.front().x.size() * 1000.0 / v.ring.front().rate) <= in.t_ms - PREROLL_MS) {
+        while (!v.ring.empty() && v.ring.front().pos + v.ring.front().x.size() * 1000.0 / v.ring.front().rate <= in.pos - PREROLL_MS) {
             v.ring_ms -= v.ring.front().x.size() * 1000.0 / v.ring.front().rate;
             v.ring.pop_front();
         }
-        const int64_t t_first = v.ring.empty() ? in.t_ms : v.ring.front().t;
-        if (!run_begin(v.run, 48000, t_first, in.rf, v.vfo)) return;
+        const double p_first = v.ring.empty() ? in.pos : v.ring.front().pos;
+        if (!run_begin(v.run, 48000, in.epoch, p_first, 0.0, in.rf, v.vfo)) return;
         v.run_voice = false;
         for (auto& b : v.ring) demod_into_run(v, std::move(b.x), b.rate, in.mode);
         clear_ring(v);
@@ -508,9 +825,9 @@ void on_iq(Vfo& v, In& in) {
     }
     // closed: into the ring (PREROLL_MS + one block)
     Blk b;
-    b.t = in.t_ms;
+    b.pos = in.pos;
     b.rate = in.rate;
-    v.ring_ms += in.x.size() * 1000.0 / in.rate;
+    v.ring_ms += dur;
     b.x = std::move(in.x);
     v.ring.push_back(std::move(b));
     while (v.ring.size() > 1 && v.ring_ms - v.ring.front().x.size() * 1000.0 / v.ring.front().rate >= PREROLL_MS) {
@@ -519,40 +836,79 @@ void on_iq(Vfo& v, In& in) {
     }
 }
 
+// A decoder's voice: a block came when the stream had reached `end`; it can
+// come late (the decoder works in bursts), never early. Held VOICE_HOLD_MS: a
+// block's start is the earliest its own and the later blocks' arrivals allow
+// (each later block's arrival less the voice between) - so lateness that the
+// next blocks take back inserts nothing, and silence goes in only for a gap
+// that the later blocks confirm.
+void voice_release(Vfo& v, bool all) {
+    while (!v.vq.empty()) {
+        const VBlk& f = v.vq.front();
+        if (!all && v.vq.back().epoch == f.epoch && v.vq.back().end - f.end < VOICE_HOLD_MS) break;
+        // the front's start: min over k of (end_k - its voice - the voice between the front and it)
+        double s = 1e300, between = 0;
+        for (const auto& b : v.vq) {
+            if (b.epoch != f.epoch) break;
+            const double d = b.v.size() / 8.0;
+            s = std::min(s, b.end - d - between);
+            between += d;
+        }
+        if (v.run.active() && (!v.run_voice || v.run.epoch != f.epoch)) end_run(v);
+        if (v.run.active()) {
+            const double e = v.run.p0 + static_cast<double>(v.run.la_ms) + v.v_count;   // where the next sample is on the run's count
+            const double gap = s - e;
+            if (gap > HANG_MS || gap < -DRIFT_MS) {
+                end_run(v);
+            } else if (gap > 2 * FRAME_MS) {
+                std::vector<float> z(static_cast<size_t>(gap * 8), 0.0f);
+                run_pcm(v.run, z.data(), z.size());
+                v.v_count += z.size() / 8.0;
+            }
+        }
+        if (!v.run.active()) {
+            if (!run_begin(v.run, 8000, f.epoch, s, 0.0, f.rf, v.vfo)) {
+                v.vq.pop_front();
+                continue;
+            }
+            v.run_voice = true;
+            v.v_count = 0;
+        }
+        v.run.rf = f.rf;
+        run_pcm(v.run, f.v.data(), f.v.size());
+        v.v_count += f.v.size() / 8.0;
+        v.vq.pop_front();
+    }
+}
+
 void on_voice(Vfo& v, In& in) {
-    // a decoder's voice: stamped where the stream clock was when it came (the
-    // block's end), on the run's count while it keeps coming (gaps up to the
-    // hang filled with silence)
-    const int64_t dur = static_cast<int64_t>(std::llround(in.v.size() / 8.0));
-    const int64_t tb = in.t_ms - dur;
     if (v.run.active() && !v.run_voice) {
         end_run(v);
         clear_ring(v);
     }
-    if (v.run.active()) {
-        const int64_t e = v.run.expected();
-        if (tb > e + HANG_MS || tb < e - DRIFT_MS || std::fabs(in.rf - v.run.rf) > RF_STEP_HZ) {
-            end_run(v);
-        } else if (tb > e + 2 * FRAME_MS) {
-            std::vector<float> z(static_cast<size_t>((tb - e) * 8), 0.0f);
-            run_pcm(v.run, z.data(), z.size());
-        }
-    }
-    if (!v.run.active()) {
-        if (!run_begin(v.run, 8000, tb, in.rf, v.vfo)) return;
-        v.run_voice = true;
-    }
-    run_pcm(v.run, in.v.data(), in.v.size());
-    v.open_until = in.t_ms + HANG_MS;
+    VBlk b;
+    b.v = std::move(in.v);
+    b.epoch = in.epoch;
+    b.end = in.pos;
+    b.rf = in.rf;
+    v.vq.push_back(std::move(b));
+    v.open_until = in.pos + HANG_MS + VOICE_HOLD_MS;
+    v.last_epoch = in.epoch;
+    voice_release(v, false);
 }
 
 std::map<int, Vfo> g_vfos;   // the dsp thread's
 std::thread dsp_thr, store_thr, read_thr;
 
 void publish_rec() {
-    std::set<int> rec;
+    // (the dsp thread only: the status lock is taken when the set changed)
+    static std::vector<int> last;
+    std::vector<int> now;
     for (auto& [id, v] : g_vfos)
-        if (v.run.active()) rec.insert(id);
+        if (v.run.active() || !v.vq.empty()) now.push_back(id);
+    if (now == last) return;
+    last = now;
+    std::set<int> rec(now.begin(), now.end());
     std::lock_guard<std::mutex> lk(s_mu);
     if (rec != g_st.rec) {
         g_st.rec = std::move(rec);
@@ -573,18 +929,20 @@ void sync_voice_taps() {
     }
 }
 
+constexpr int64_t DSP_WAKE_MS = 20;   // the dsp thread takes its input in batches this often (one packet of audio)
+
 void dsp_main() {
     name_thread("baud-dsp");
     int64_t last_tick = 0;
-    int64_t latest = INT64_MIN;     // the stream's time (stamp) the newest block reached
-    uint64_t latest_disc = 0;
+    double latest = -1e300;         // the stream position the newest block / tick reached
+    uint64_t latest_epoch = 0;
     int64_t last_in = steady_ms();  // when a block came last
     for (;;) {
         std::deque<In> q;
         bool stop;
         {
             std::unique_lock<std::mutex> lk(in_mu);
-            in_cv.wait_for(lk, std::chrono::milliseconds(100), [] { return !in_q.empty() || g_stop.load(); });
+            in_cv.wait_for(lk, std::chrono::milliseconds(DSP_WAKE_MS), [] { return g_stop.load(); });
             q.swap(in_q);
             in_bytes.clear();
             in_total = 0;
@@ -593,8 +951,8 @@ void dsp_main() {
         const int64_t ts = steady_ms();
         for (auto& in : q) {
             if (in.vfo < 0) {   // a tick
-                if (in.disc != latest_disc || in.t_ms > latest) latest = in.t_ms;
-                latest_disc = in.disc;
+                if (in.epoch != latest_epoch || in.pos > latest) latest = in.pos;
+                latest_epoch = in.epoch;
                 last_in = ts;
                 continue;
             }
@@ -605,9 +963,6 @@ void dsp_main() {
                 on_voice(v, in);
             } else {
                 on_iq(v, in);
-                const int64_t e = in.t_ms + (in.rate > 0 ? static_cast<int64_t>(std::llround(in.x.size() * 1000.0 / in.rate)) : 0);
-                if (in.disc != latest_disc || e > latest) latest = e;
-                latest_disc = in.disc;
             }
             last_in = ts;
         }
@@ -620,12 +975,21 @@ void dsp_main() {
         const bool dead = ts - last_in > STALL_IDLE_MS;
         for (auto it = g_vfos.begin(); it != g_vfos.end();) {
             Vfo& v = it->second;
-            const bool idle = dead || (latest != INT64_MIN && (latest_disc != v.last_disc || latest > v.open_until + STALL_MS));
-            if (idle && v.run.active()) end_run(v);
+            const bool idle = dead || stop || (latest > -1e299 && (latest_epoch != v.last_epoch || latest > v.open_until + STALL_MS));
+            if (idle) {
+                voice_release(v, true);
+                if (v.run.active()) end_run(v);
+            }
             if (dead) clear_ring(v);
-            if (ts - v.last_steady > 60000 && !v.run.active()) it = g_vfos.erase(it);
+            if (ts - v.last_steady > 60000 && !v.run.active() && v.vq.empty()) it = g_vfos.erase(it);
             else ++it;
         }
+        if (dead || stop) {
+            // (nothing comes after the newest packets: they are final as they are)
+            std::lock_guard<std::mutex> lk(ck_mu);
+            finalize(g_ck, true);
+        }
+        release(stop);
         if (ts - last_tick >= 1000 || stop) {
             last_tick = ts;
             if (!stop) sync_voice_taps();
@@ -633,8 +997,6 @@ void dsp_main() {
         publish_rec();
         if (stop) break;
     }
-    for (auto& [id, v] : g_vfos)
-        if (v.run.active()) end_run(v);
     g_vfos.clear();
     publish_rec();
     for (const auto& dec : decimator_manager.getAllDecimators())
@@ -953,12 +1315,6 @@ struct Writer {
     int64_t last_commit = 0, last_free_check = 0, last_stats = 0, last_open_try = 0;
     bool disk_low = false;
     std::string werr;            // the last write failed
-    std::map<int, std::deque<Chunk>> pending;   // per VFO, waiting for its track
-    std::vector<std::pair<int64_t, Chunk>> batch;
-    int64_t sandbox_since = 0;   // wall ms a playback began (0: none)
-    int64_t cut_ms = INT64_MIN;  // BRG_AUD_DELETE: audio from before this stamp is not written any more
-    bool limit_dirty = true;
-
     void set_err() {
         std::string e = !st.why.empty() && !st.db ? st.why : disk_low ? std::string("the disk is full: audio is not recorded (100 MiB are kept free)") : werr;
         std::lock_guard<std::mutex> lk(s_mu);
@@ -982,11 +1338,13 @@ struct Writer {
         if (!diskutil::disk_space(".", &fr, &tot)) return INT64_MAX;
         return static_cast<int64_t>(std::min<uint64_t>(fr, static_cast<uint64_t>(INT64_MAX)));
     }
-    int64_t resolve(const Chunk& c, int64_t now) {
+    // the track of the bearing rows of vfo at wall ms t (bhist::audio_track: -1 not watched yet)
+    int64_t resolve(int vfo, int64_t t, int64_t now, bool wait = true) {
 #ifdef BAUD_TEST
-        if (test::resolve) return test::resolve(c.vfo, c.rf, c.t, now);
+        if (test::resolve) return test::resolve(vfo, t, now, wait);
 #endif
-        return bhist::audio_track(c.vfo, c.rf, c.t, now);
+        (void)now;
+        return bhist::audio_track(vfo, t, wait);
     }
 
     // the store opens once the bearing store's id is known - and only when
@@ -1032,29 +1390,100 @@ struct Writer {
         }
     }
 
-    // each VFO's chunks in their order: the track the bearing rows of that moment got
-    void drain(std::deque<Chunk>& p, int64_t now) {
+    struct Pend {
+        Chunk c;
+        int64_t since = 0;       // steady ms it came
+    };
+    std::map<int, std::deque<Pend>> pending;   // per VFO, waiting for the bearing store to have watched its moment
+    std::vector<std::pair<int64_t, Chunk>> batch;
+    int64_t sandbox_since = 0;   // wall ms a playback began (0: none)
+    // the deletions' cuts (section 7): BRG_AUD_DELETE - nothing before cut_all;
+    // BRG_HIST_DELETE - nothing of a deleted track before the deletion ran (job:
+    // its id may be used again after it), nothing of that VFO (-1: any) before
+    // the command (t) on a track that did not exist then and was not kept
+    int64_t cut_all = INT64_MIN;
+    struct Cut {
+        int vfo = -1;
+        int64_t t = 0, job = 0, made = 0;
+        std::vector<int64_t> deleted, kept;   // sorted
+    };
+    std::deque<Cut> cuts;
+    bool limit_dirty = true;
+
+    bool is_cut(int vfo, int64_t track, int64_t t) const {
+        if (t < cut_all) return true;
+        for (const auto& c : cuts) {
+            if (t < c.job && std::binary_search(c.deleted.begin(), c.deleted.end(), track)) return true;
+            if ((c.vfo < 0 || c.vfo == vfo) && t < c.t && !std::binary_search(c.kept.begin(), c.kept.end(), track)) return true;
+        }
+        return false;
+    }
+
+    // A chunk is paired by its VFO and its moment alone (section 7): each
+    // packet goes under the track the bearing rows of that VFO and moment went
+    // under (a track change inside a chunk splits it); a moment with no row is
+    // not kept (not dropped: there is nothing it belongs to). false: a moment
+    // the bearing store has not reached yet (the chunk waits, unless `force`:
+    // its unknown packets are dropped and counted)
+    bool place(Chunk& c, int64_t now, bool force) {
+        const std::vector<size_t> at = packet_offsets(c.data, c.n);
+        const int n = static_cast<int>(at.size()) - 1;
+        std::vector<int64_t> tr(static_cast<size_t>(n));
+        for (int i = 0; i < n; i++) {
+            tr[static_cast<size_t>(i)] = resolve(c.vfo, c.t + static_cast<int64_t>(i) * FRAME_MS + FRAME_MS / 2, now, !force);
+            if (tr[static_cast<size_t>(i)] < 0 && !force) return false;
+        }
+        // (recorded during a playback: never kept)
+        const bool sandboxed = sandbox_since && c.t >= sandbox_since;
+        int i = 0;
+        while (i < n) {
+            const int64_t k = tr[static_cast<size_t>(i)];
+            const int64_t ti = c.t + static_cast<int64_t>(i) * FRAME_MS;
+            int j = i + 1;
+            if (k > 0 && !sandboxed) {
+                const bool cut_i = is_cut(c.vfo, k, ti);
+                while (j < n && tr[static_cast<size_t>(j)] == k && is_cut(c.vfo, k, c.t + static_cast<int64_t>(j) * FRAME_MS) == cut_i) j++;
+                if (!cut_i) {
+                    Chunk p;
+                    p.vfo = c.vfo;
+                    p.rf = c.rf;
+                    p.run = c.run;
+                    p.flags = i == 0 ? c.flags : FLAG_RUN_START;
+                    p.t = ti;
+                    p.n = j - i;
+                    p.data = c.data.substr(at[static_cast<size_t>(i)], at[static_cast<size_t>(j)] - at[static_cast<size_t>(i)]);
+                    batch.emplace_back(k, std::move(p));
+                }
+            } else {
+                while (j < n && tr[static_cast<size_t>(j)] == k) j++;
+                if (k < 0 && !sandboxed) g_dropped_chunks.fetch_add(1, std::memory_order_relaxed);   // (could not be paired in time)
+            }
+            i = j;
+        }
+        return true;
+    }
+    // each VFO's chunks in their order
+    void drain(std::deque<Pend>& p, int64_t now, bool force) {
+        const int64_t ts = steady_ms();
         while (!p.empty()) {
-            const int64_t tr = resolve(p.front(), now);
-            if (tr < 0) break;   // not watched yet: later
-            // (not: recorded during a playback; recorded before a BRG_AUD_DELETE - a run's held chunks)
-            if (tr > 0 && !(sandbox_since && p.front().t >= sandbox_since) && p.front().t >= cut_ms) batch.emplace_back(tr, std::move(p.front()));
+            if (!place(p.front().c, now, force || ts - p.front().since > PEND_MAX_MS)) break;
             p.pop_front();
         }
     }
-    void take(std::deque<Chunk>& q, int64_t now) {
+    void take(std::deque<Chunk>& q, int64_t now, bool force) {
+        const int64_t ts = steady_ms();
         for (auto& c : q) {
             auto& p = pending[c.vfo];
-            p.push_back(std::move(c));
-            drain(p, now);
-            // (only chunks whose moment the bearing history has not reached yet wait - a bounded few)
+            p.push_back(Pend{std::move(c), ts});
+            // (a bearing store far behind: the oldest is decided as it stands)
             if (p.size() > PENDING_MAX) {
+                place(p.front().c, now, true);
                 p.pop_front();
-                g_dropped_chunks.fetch_add(1, std::memory_order_relaxed);
             }
         }
         q.clear();
-        for (auto& [vfo, p] : pending) drain(p, now);
+        for (auto& [vfo, p] : pending) drain(p, now, force);
+        while (cuts.size() > 1 && steady_ms() - cuts.front().made > 600000) cuts.pop_front();
     }
 
     bool commit() {
@@ -1159,10 +1588,58 @@ struct Writer {
         st.exec(sql.c_str());
     }
 
-    void delete_where(const std::string& where) {
+    // a deletion: the audio before `cut` (and `and_where`) goes - a chunk across
+    // the cut keeps its packets from the cut on (a run start then)
+    void delete_before(const std::string& and_where, int64_t cut) {
+        ensure_open(false);
         if (!st.db) return;
         commit();
-        if (st.exec(("DELETE FROM chunks" + where).c_str())) give_back(static_cast<int64_t>(g_mb.load() * 1e6));
+        bool ok = st.exec("BEGIN IMMEDIATE") && st.exec(("DELETE FROM chunks WHERE t_end <= " + std::to_string(cut) + and_where).c_str());
+        if (ok) {
+            sqlite3_stmt* q = nullptr;
+            struct Across {
+                int64_t id, t;
+                int n, flags;
+                std::string data;
+            };
+            std::vector<Across> ac;
+            const std::string sql = "SELECT id, t, n, flags, data FROM chunks WHERE t < " + std::to_string(cut) + " AND t_end > " + std::to_string(cut) + and_where;
+            if (sqlite3_prepare_v2(st.db, sql.c_str(), -1, &q, nullptr) == SQLITE_OK) {
+                while (sqlite3_step(q) == SQLITE_ROW) {
+                    Across a;
+                    a.id = sqlite3_column_int64(q, 0);
+                    a.t = sqlite3_column_int64(q, 1);
+                    a.n = sqlite3_column_int(q, 2);
+                    a.flags = sqlite3_column_int(q, 3);
+                    const void* d = sqlite3_column_blob(q, 4);
+                    a.data.assign(static_cast<const char*>(d), static_cast<size_t>(sqlite3_column_bytes(q, 4)));
+                    ac.push_back(std::move(a));
+                }
+            } else {
+                ok = false;
+            }
+            if (q) sqlite3_finalize(q);
+            for (auto& a : ac) {
+                const std::vector<size_t> at = packet_offsets(a.data, a.n);
+                const int n = static_cast<int>(at.size()) - 1;
+                const int k = static_cast<int>(std::clamp<int64_t>((cut - a.t + FRAME_MS - 1) / FRAME_MS, 1, n));
+                const std::string rest = a.data.substr(at[static_cast<size_t>(k)]);
+                sqlite3_reset(st.upd);
+                sqlite3_bind_int64(st.upd, 1, a.t + static_cast<int64_t>(k) * FRAME_MS);
+                sqlite3_bind_int64(st.upd, 2, a.flags | FLAG_RUN_START);
+                sqlite3_bind_int64(st.upd, 3, n - k);
+                sqlite3_bind_blob(st.upd, 4, rest.data(), static_cast<int>(rest.size()), SQLITE_TRANSIENT);
+                sqlite3_bind_int64(st.upd, 5, a.id);
+                ok = ok && sqlite3_step(st.upd) == SQLITE_DONE;
+            }
+        }
+        if (ok) ok = st.exec("COMMIT");
+        if (!ok) {
+            st.exec("ROLLBACK");
+            std::cerr << "Bearing audio: deleting audio failed: " << sqlite3_errmsg(st.db) << std::endl;
+        } else {
+            give_back(static_cast<int64_t>(g_mb.load() * 1e6));
+        }
         stats(true);
         std::lock_guard<std::mutex> lk(s_mu);
         st_changed();
@@ -1193,7 +1670,7 @@ struct Writer {
             } else {
                 sandbox_since = 0;
             }
-            take(q, now);
+            take(q, now, false);
             const int64_t ts = steady_ms();
             if (ts - last_commit >= COMMIT_MS || batch.size() >= COMMIT_CHUNKS || stop) {
                 commit();
@@ -1205,18 +1682,19 @@ struct Writer {
             if (stop) break;
         }
         // shutdown: what still waits for its track gets a last chance (the bearing
-        // history's worker still watches), then it is written
-        const int64_t until = steady_ms() + 1500;
+        // history's worker still watches), then it is placed as it stands
+        const int64_t until = steady_ms() + SHUTDOWN_WAIT_MS;
         for (;;) {
             std::deque<Chunk> q;
             {
                 std::lock_guard<std::mutex> lk(st_mu);
                 q.swap(st_q);
             }
-            take(q, wall_ms());
+            const bool last = steady_ms() > until;
+            take(q, wall_ms(), last);
             bool waiting = false;
             for (auto& [v, p] : pending) waiting = waiting || !p.empty();
-            if (!waiting || steady_ms() > until) break;
+            if (!waiting || last) break;
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
         }
         ensure_open(!batch.empty());
@@ -1526,7 +2004,6 @@ std::string ogg_file(const std::vector<RChunk>& ch, int64_t track) {
 // public
 // ============================================================================
 Stamp stream_stamp(uint64_t seq, uint32_t samples, std::chrono::steady_clock::time_point arrival, bool reanchor) {
-    StreamClock& c = g_sc;
     const double a = steady_ms_d(arrival);
     double off;
 #ifdef BAUD_TEST
@@ -1538,80 +2015,63 @@ Stamp stream_stamp(uint64_t seq, uint32_t samples, std::chrono::steady_clock::ti
         const auto wn = std::chrono::system_clock::now();
         off = std::chrono::duration<double, std::milli>(wn.time_since_epoch()).count() - steady_ms_d(sn);
     }
-    const double per_ms = 1000.0 / static_cast<double>(SAMPLE_RATE);
-    const double dur = samples * per_ms;
-    bool d = !c.init || reanchor || std::fabs(off - c.off) > WALL_STEP_MS;
-    if (!d && seq != c.seq + 1) {
-        // packets lost after they arrived (a full queue): the count goes on by
-        // them, the anchor stays - unless this packet is far off it (a
-        // reconnect, heimdall restarted: a new epoch)
-        const double k2 = c.k + c.last_n + static_cast<double>(seq - c.seq - 1) * c.last_n;
-        const double obs = a - (k2 + samples) * per_ms;
-        if (seq > c.seq && std::fabs(obs - c.anchor) < DRIFT_MS) {
-            c.k = k2 - c.last_n;   // (+ last_n below)
-            c.disc++;
-        } else {
-            d = true;
-        }
-    }
-    if (!d) {
-        c.k += c.last_n;
-        // the epoch's sample 0 if this packet came on time
-        const double obs = a - (c.k + samples) * per_ms;
-        if (obs < c.anchor - LOSS_MS && a - c.epoch_start > SETTLE_MS) {
-            // a settled anchor proved late (it was moved up by a lateness that
-            // came back after LASTING_MS): earlier at once, a discontinuity
-            c.anchor = obs;
-            c.disc++;
-            c.late_since = -1;
-        } else {
-            // the lower envelope: an earlier arrival at once, a later one by the creep at most
-            const double up = c.anchor + std::max(0.0, a - c.last_arrival) * CREEP_PPM * 1e-6;
-            c.anchor = std::min(up, obs);
-            // lateness that never comes back (samples the sender left out - not
-            // seen in the packet numbers): after LASTING_MS the anchor moves up
-            // to the earliest of it, a discontinuity
-            if (obs > c.anchor + LOSS_MS) {
-                if (c.late_since < 0) {
-                    c.late_since = a;
-                    c.late_min = obs;
-                }
-                c.late_min = std::min(c.late_min, obs);
-                if (a - c.late_since >= LASTING_MS) {
-                    c.anchor = c.late_min;
-                    c.disc++;
-                    c.late_since = -1;
-                }
-            } else {
-                c.late_since = -1;
-            }
-        }
-    } else {
-        c.disc++;
-        c.k = 0;
-        c.anchor = a - dur;
-        c.epoch_start = a;
-        c.late_since = -1;
-        c.init = true;
-    }
-    c.seq = seq;
-    c.last_n = samples;
-    c.off = off;
-    c.last_arrival = a;
+    const double dur = samples * 1000.0 / static_cast<double>(SAMPLE_RATE);
     Stamp s;
-    s.disc = c.disc;
-    s.t_ms = std::llround(c.anchor + c.k * per_ms + off);
-    g_stream_ms.store(std::llround(c.anchor + (c.k + samples) * per_ms + off));
+    {
+        std::lock_guard<std::mutex> lk(ck_mu);
+        Clock& c = g_ck;
+        // a new epoch: the first packet, heimdall calibrating (its flushes drop
+        // samples), a packet number jump whose arrival is far off its count (a
+        // reconnect, heimdall restarted). Packets lost after they arrived (a full
+        // queue, a stale one): the count goes on by them
+        bool fresh = !c.init || reanchor;
+        double pos = c.next;
+        if (!fresh && seq != c.seq + 1) {
+            const double p2 = c.next + static_cast<double>(seq - c.seq - 1) * c.last_dur;
+            if (seq > c.seq && std::fabs(a - (p2 + dur) - c.a_ref) < GAP_FAR_MS) pos = p2;
+            else fresh = true;
+        }
+        if (fresh) {
+            finalize(c, true);
+            c.epoch++;
+            c.fin_init = false;
+            pos = 0;
+            c.a_ref = a - dur;
+            c.init = true;
+        } else {
+            // the reference: the earliest arrivals, later ones by the creep at most (losses come by the episodes)
+            c.a_ref = std::min(c.a_ref + std::max(0.0, a - c.last_a) * CREEP_PPM * 1e-6, a - (pos + dur));
+        }
+        PktRec p;
+        p.seq = seq;
+        p.pos = pos;
+        p.dur = dur;
+        p.a = a;
+        p.obs = a - (pos + dur);
+        p.off = off;
+        c.win.push_back(p);
+        const size_t idx = c.popped + c.win.size() - 1;
+        while (!c.minq.empty() && win_at(c, c.minq.back()).obs >= p.obs) c.minq.pop_back();
+        c.minq.push_back(idx);
+        c.newest = pos + dur;
+        episode_step(c);
+        finalize(c, false);
+        c.seq = seq;
+        c.next = pos + dur;
+        c.last_dur = dur;
+        c.last_a = a;
+        s.epoch = c.epoch;
+        s.pos = pos;
+    }
+    g_stream_steady.store(std::max<int64_t>(1, steady_ms()));
     if (g_running.load(std::memory_order_relaxed) && g_on.load(std::memory_order_relaxed)) {
-        // (a tick: the dsp thread ends a run by the stream's time - no VFO fed, the gates closed)
+        // (a tick: the dsp thread ends a run by the stream's position - no VFO fed, the gates closed)
         In tk;
         tk.vfo = -1;
-        tk.disc = c.disc;
-        tk.t_ms = std::llround(c.anchor + (c.k + samples) * per_ms + off);
+        tk.epoch = s.epoch;
+        tk.pos = s.pos + dur;
         push_in(std::move(tk), 0, 0);
     }
-    g_stream_disc.store(c.disc);
-    g_stream_steady.store(std::max<int64_t>(1, steady_ms()));
     return s;
 }
 
@@ -1633,8 +2093,8 @@ void start() {
 void stop() {
     if (!g_running.exchange(false)) return;
     dig::set_brg_voice_handler(nullptr);
-    // the dsp thread ends its runs (their chunks queued), then the writer writes
-    // everything, then the reader goes
+    // the dsp thread ends its runs (their chunks released), then the writer
+    // writes everything, then the reader goes
     g_stop = true;
     in_cv.notify_all();
     if (dsp_thr.joinable()) dsp_thr.join();
@@ -1643,6 +2103,8 @@ void stop() {
     rd_cv.notify_all();
     if (read_thr.joinable()) read_thr.join();
 }
+
+void settings_restored() { g_restored = true; }
 
 void set_enabled(bool on) {
     if (g_on.exchange(on) != on) {
@@ -1669,18 +2131,18 @@ bool set_max_mb(double mb) {
 }
 double max_mb() { return g_mb.load(); }
 
+// Deletions carry a cut through every stage (section 7): the command's wall
+// time; what is recorded before it is not written however late it reaches the
+// writer, and the file's audio before it goes
 bool delete_all() {
     if (playback::active()) return false;
-    // (what the dsp thread still holds or has queued is from before it: cut by its stamp)
-    const int64_t cut = std::max<int64_t>(g_stream_ms.load(), wall_ms());
+    const int64_t cut = wall_ms();
     {
         std::lock_guard<std::mutex> lk(st_mu);
         st_jobs.push_back([cut](Store&) {
             if (!g_writer || playback::active()) return;
-            g_writer->cut_ms = cut;
-            g_writer->pending.clear();
-            g_writer->batch.clear();
-            g_writer->delete_where("");
+            g_writer->cut_all = std::max(g_writer->cut_all, cut);
+            g_writer->delete_before("", cut);
             std::cout << "Bearing audio: every recording deleted" << std::endl;
         });
     }
@@ -1688,15 +2150,25 @@ bool delete_all() {
     return true;
 }
 
-void delete_tracks(const std::vector<int64_t>& tracks) {
-    if (tracks.empty()) return;
+void delete_tracks(int vfo, const std::vector<int64_t>& tracks, const std::vector<int64_t>& kept, int64_t cut_ms, int64_t job_ms) {
     std::string in;
     for (int64_t t : tracks) in += (in.empty() ? "" : ",") + std::to_string(t);
+    std::vector<int64_t> keep(kept);
+    std::sort(keep.begin(), keep.end());
     {
         std::lock_guard<std::mutex> lk(st_mu);
-        st_jobs.push_back([in](Store&) {
+        st_jobs.push_back([vfo, tracks, keep, in, cut_ms, job_ms](Store&) {
             if (!g_writer || playback::active()) return;
-            g_writer->delete_where(" WHERE track IN (" + in + ")");
+            Writer::Cut c;
+            c.vfo = vfo;
+            c.t = cut_ms;
+            c.job = job_ms;
+            c.deleted = tracks;
+            std::sort(c.deleted.begin(), c.deleted.end());
+            c.kept = keep;
+            c.made = steady_ms();
+            g_writer->cuts.push_back(std::move(c));
+            if (!in.empty()) g_writer->delete_before(" AND track IN (" + in + ")", job_ms);
         });
     }
     st_cv.notify_one();
@@ -1729,7 +2201,7 @@ bool wants(int vfo, bool music_on) {
 }
 
 void feed_iq(int vfo, const std::complex<float>* x, size_t n, float rate_hz, double rf_hz, DemodulatorMode mode, bool squelch_on,
-             bool squelch_open, bool digital_voice, uint64_t seq, uint64_t disc, int64_t t_ms) {
+             bool squelch_open, bool digital_voice, uint64_t seq, uint64_t epoch, double pos) {
     if (!g_running.load(std::memory_order_relaxed) || !(rate_hz > 0)) return;
     In in;
     in.vfo = vfo;
@@ -1743,33 +2215,43 @@ void feed_iq(int vfo, const std::complex<float>* x, size_t n, float rate_hz, dou
     in.sq_open = squelch_open;
     in.dig = digital_voice;
     in.seq = seq;
-    in.disc = disc;
-    in.t_ms = t_ms;
+    in.epoch = epoch;
+    in.pos = pos;
     const size_t bytes = in.x.size() * sizeof(cf);
     push_in(std::move(in), bytes, n / static_cast<double>(rate_hz));
 }
 
 void feed_voice(int vfo, const float* x8k, size_t n) {
     if (!g_running.load(std::memory_order_relaxed) || n == 0 || !gates_global()) return;
+    double rf;
+#ifdef BAUD_TEST
+    if (test::voice_rf > 0) {
+        rf = test::voice_rf;
+    } else
+#endif
     {
         auto inst = decimator_manager.getDecimator(vfo);
         if (!inst || inst->being_deleted.load() || !inst->music_processor || !inst->music_processor->isEnabled() ||
             inst->demod_mode.load() != DemodulatorMode::DIGITAL)
             return;
-        In in;
-        in.vfo = vfo;
-        in.voice = true;
-        in.v.reserve(n);
-        for (size_t i = 0; i < n; i++) in.v.push_back(is_finite_value(x8k[i]) ? x8k[i] : 0.0f);
-        in.rate = 8000;
-        in.rf = static_cast<double>(coherent_tuner_hz()) + inst->frequency_offset_hz.load();
-        in.mode = DemodulatorMode::DIGITAL;
-        // the stream clock's time (the decoder's input reached it; a stall holds it), else the wall clock
-        const int64_t sst = g_stream_steady.load();
-        in.t_ms = sst && steady_ms() - sst < 3000 ? g_stream_ms.load() : wall_ms();
-        in.disc = g_stream_disc.load();
-        push_in(std::move(in), n * sizeof(float), n / 8000.0);
+        rf = static_cast<double>(coherent_tuner_hz()) + inst->frequency_offset_hz.load();
     }
+    In in;
+    in.vfo = vfo;
+    in.voice = true;
+    in.v.reserve(n);
+    for (size_t i = 0; i < n; i++) in.v.push_back(is_finite_value(x8k[i]) ? x8k[i] : 0.0f);
+    in.rate = 8000;
+    in.rf = rf;
+    in.mode = DemodulatorMode::DIGITAL;
+    // where the stream is now (the decoder's input reached it - a block is late, never early)
+    {
+        std::lock_guard<std::mutex> lk(ck_mu);
+        if (!g_ck.init) return;
+        in.epoch = g_ck.epoch;
+        in.pos = g_ck.next;
+    }
+    push_in(std::move(in), n * sizeof(float), n / 8000.0);
 }
 
 // Every number from a page or a request: decimal digits only, parsed by
@@ -1874,7 +2356,23 @@ size_t queued() {
 size_t in_queued() {
     std::lock_guard<std::mutex> lk(in_mu);
     return in_q.size();
-}}  // namespace test
+}
+// the final wall ms of a stream position (nan: not final yet)
+double clock_wall(uint64_t epoch, double pos) {
+    std::lock_guard<std::mutex> lk(ck_mu);
+    if (!is_final(epoch, pos)) return std::nan("");
+    uint64_t p = 0;
+    return wall_of(epoch, pos, &p);
+}
+// losses the clock took (count, ms) and its pieces so far
+void clock_stats(uint64_t* losses, double* lost_ms, uint64_t* pieces) {
+    std::lock_guard<std::mutex> lk(ck_mu);
+    *losses = g_ck.losses;
+    *lost_ms = g_ck.lost_ms;
+    *pieces = g_ck.piece_ids;
+}
+size_t held() { return g_hold.size(); }   // (the dsp thread's: read only when it is idle)
+}  // namespace test
 #endif
 
 }  // namespace baud

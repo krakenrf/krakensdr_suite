@@ -181,14 +181,14 @@ struct Shared {
     int64_t grace_until_ms = 0;            // (unused since round 5)
     std::string arch_notice;               // said once a run: an older copy of the recording was found (new 2)
     bool lost = false;                     // something recorded was ever deleted (trimmed is a claim then)
-    // the bearing audio's pairing (audio_track): per VFO the stretches of wall time
-    // watch() watched it, with the track and the frequency then (newest last)
-    struct Watched {
+    // the bearing audio's pairing (audio_track): per VFO and second, the tracks
+    // its rows went under (frames at their time, watches at theirs) and the
+    // span of those moments in the second
+    struct RowNote {
         int64_t track = 0;
-        double freq = 0;
-        int64_t from = 0, to = 0;          // wall ms of the first / last watch of the stretch
+        int64_t lo = 0, hi = 0;            // wall ms
     };
-    std::map<int, std::deque<Watched>> watched;
+    std::map<int, std::map<int64_t, std::vector<RowNote>>> rows;
     struct Last {
         uint64_t id = 0;
         std::string cmd, msg;
@@ -328,24 +328,27 @@ void post(std::function<void()> j) {
 void mark_changed() { SH().ver++; }   // caller holds SH().mu
 
 // --- the bearing audio's pairing (audio_track; bearing_audio.hpp) ---------------
-// watch() runs every ~200 ms: watches closer than AUD_JOIN_MS on the same track
-// are one stretch. A chunk of audio (<= 1 s) belongs to a stretch when it starts
-// from AUD_BEFORE_MS before its first watch (the pre-roll, a chunk that began
-// just before) to AUD_AFTER_MS after its last one (the watch cadence)
-constexpr int64_t AUD_JOIN_MS = 1500, AUD_BEFORE_MS = 1000, AUD_AFTER_MS = 300;
-constexpr int64_t AUD_WAIT_MS = 5000;      // a moment the worker has not watched yet: "not known" this long
-constexpr size_t AUD_KEEP = 64;            // stretches kept per VFO (and none older than AUD_KEEP_MS)
-constexpr int64_t AUD_KEEP_MS = 600000;
-void note_watched(int vfo, int64_t track, double freq, int64_t t) {   // caller holds SH().mu
-    auto& d = SH().watched[vfo];
-    if (!d.empty() && d.back().track == track && std::fabs(d.back().freq - freq) <= RETUNE_HZ && t >= d.back().to &&
-        t - d.back().to <= AUD_JOIN_MS) {
-        d.back().to = t;
-        d.back().freq = freq;
-    } else {
-        d.push_back({track, freq, t, t});
-    }
-    while (d.size() > AUD_KEEP || (d.size() > 1 && d.front().to < t - AUD_KEEP_MS)) d.pop_front();
+// Where a row is made (take: a frame, watch: a watched VFO) its VFO, track and
+// moment are noted. A moment of audio pairs with the rows of its VFO in its
+// second (the one nearest in time if there are several tracks); a second
+// without a row of that VFO takes the nearest row within AUD_NEAR_MS (T4: the
+// rows' moments and the audio's agree that well); none: no row - not kept
+constexpr int64_t AUD_NEAR_MS = 500;
+constexpr int64_t AUD_KEEP_S = 600;        // seconds of notes kept per VFO
+std::atomic<int64_t> g_aud_progress{INT64_MIN};   // wall ms the worker's last pass watched (its rows up to it are made)
+void note_row(int vfo, int64_t track, int64_t t) {   // caller holds SH().mu
+    auto& m = SH().rows[vfo];
+    const int64_t s = floor_div(t, 1000);
+    auto& v = m[s];
+    bool found = false;
+    for (auto& n : v)
+        if (n.track == track) {
+            n.lo = std::min(n.lo, t);
+            n.hi = std::max(n.hi, t);
+            found = true;
+        }
+    if (!found) v.push_back({track, t, t});
+    while (!m.empty() && m.begin()->first < s - AUD_KEEP_S) m.erase(m.begin());
 }
 
 // ============================================================================
@@ -1107,6 +1110,10 @@ struct Worker {
         const int64_t tr = track_for(f.vfo, f.freq);
         if (!tr) return;
         const int64_t s = floor_div(f.t_ms, 1000);   // (a clock before 1970: the second it is in, not the next one)
+        {
+            std::lock_guard<std::mutex> lk(SH().mu);
+            note_row(f.vfo, tr, f.t_ms);   // (the bearing audio's pairing: audio_track)
+        }
         Sec& x = secs[{tr, s}];
         x.vfo = f.vfo;
         x.mon = true;
@@ -1197,7 +1204,7 @@ struct Worker {
             {
                 std::lock_guard<std::mutex> lk(SH().mu);
                 SH().vfo_seen_ms[id] = ts;
-                if (tr) note_watched(id, tr, freq, t);   // (the bearing audio's pairing: audio_track)
+                if (tr) note_row(id, tr, t);   // (the bearing audio's pairing: audio_track)
             }
             if (!tr) continue;
             Sec& x = secs[{tr, s}];
@@ -1774,6 +1781,7 @@ struct Worker {
                 watch(t);
                 close(t, false);
             }
+            g_aud_progress.store(t);   // (the bearing audio's pairing: every row up to t is made - frames come CLOSE_LAG_MS late)
             if (ts - flushed_ms >= FLUSH_MS) {
                 flush();
                 flushed_ms = ts;
@@ -3971,19 +3979,34 @@ std::string store_id() {
     return SH().store;
 }
 
-int64_t audio_track(int vfo, double freq_hz, int64_t t_ms, int64_t now) {
+int64_t audio_track(int vfo, int64_t t_ms, bool wait) {
+    // every row that could pair with t_ms is made once the worker has closed
+    // the seconds up to t_ms + AUD_NEAR_MS (frames come CLOSE_LAG_MS late)
+    const bool known = g_aud_progress.load() >= (floor_div(t_ms + AUD_NEAR_MS, 1000) + 1) * 1000 + CLOSE_LAG_MS;
+    if (wait && !known) return -1;
     std::lock_guard<std::mutex> lk(SH().mu);
-    auto it = SH().watched.find(vfo);
-    int64_t last_to = INT64_MIN;
-    if (it != SH().watched.end()) {
-        // the newest stretch first (a clock stepped back: the newer one wins)
-        for (auto w = it->second.rbegin(); w != it->second.rend(); ++w) {
-            last_to = std::max(last_to, w->to);
-            if (std::fabs(w->freq - freq_hz) <= RETUNE_HZ && t_ms >= w->from - AUD_BEFORE_MS && t_ms <= w->to + AUD_AFTER_MS) return w->track;
+    auto it = SH().rows.find(vfo);
+    int64_t best = 0, bd = INT64_MAX;
+    if (it != SH().rows.end()) {
+        const int64_t s = floor_div(t_ms, 1000);
+        auto look = [&](int64_t sec, int64_t lim) {
+            auto r = it->second.find(sec);
+            if (r == it->second.end()) return;
+            for (const auto& n : r->second) {
+                const int64_t d = t_ms < n.lo ? n.lo - t_ms : t_ms > n.hi ? t_ms - n.hi : 0;
+                if (d <= lim && (d < bd || (d == bd && n.track > best))) {
+                    bd = d;
+                    best = n.track;
+                }
+            }
+        };
+        look(s, INT64_MAX);   // its own second's rows first
+        if (!best) {
+            look(s - 1, AUD_NEAR_MS);
+            look(s + 1, AUD_NEAR_MS);
         }
     }
-    // after the last watch of the VFO, and recent: the worker may still watch it
-    return t_ms > last_to + AUD_AFTER_MS && now - t_ms < AUD_WAIT_MS ? -1 : 0;
+    return best ? best : known ? 0 : -1;
 }
 
 SessionInfo session_info() {
@@ -4613,9 +4636,10 @@ bool parse_spans(const std::string& str, Span* sp, std::string* err) {
 void delete_history(int vfo) {
     // on the archive thread (never while a rotation reads these rows): the store's
     // part on the worker, then this store's archives
-    arch_post([vfo] {
+    const int64_t cmd_ms = now_ms();   // (the bearing audio: what it recorded before this goes - its cut)
+    arch_post([vfo, cmd_ms] {
         auto trsp = std::make_shared<std::vector<int64_t>>();
-        if (!on_worker([vfo, trsp] {
+        if (!on_worker([vfo, trsp, cmd_ms] {
             std::vector<int64_t>& trs = *trsp;
             Worker* w = g_worker;
             if (!w || !w->db.db || playback::active()) return;
@@ -4642,16 +4666,21 @@ void delete_history(int vfo) {
             }
             w->db.exec("COMMIT");
             w->stats();
+            std::vector<int64_t> kept;
             {
-                // (audio still on its way - held, queued - finds no stretch of a deleted track:
+                // (audio still on its way - held, queued - finds no row of a deleted track:
                 // audio_track never pairs it with one again)
                 std::lock_guard<std::mutex> lk(SH().mu);
-                for (auto& [v, dq] : SH().watched)
-                    dq.erase(std::remove_if(dq.begin(), dq.end(),
-                                            [&](const Shared::Watched& s) { return std::find(trs.begin(), trs.end(), s.track) != trs.end(); }),
-                             dq.end());
+                for (auto& [v, m] : SH().rows)
+                    for (auto& [s, notes] : m)
+                        notes.erase(std::remove_if(notes.begin(), notes.end(),
+                                                   [&](const Shared::RowNote& n) { return std::find(trs.begin(), trs.end(), n.track) != trs.end(); }),
+                                    notes.end());
+                for (const auto& [id, t] : SH().tracks)
+                    if (std::find(trs.begin(), trs.end(), id) == trs.end()) kept.push_back(id);
             }
-            baud::delete_tracks(trs);   // their audio too (bearing_audio.hpp; queued to its writer)
+            // their audio too, and what is on its way from before the command (bearing_audio.hpp; queued to its writer)
+            baud::delete_tracks(vfo, trs, kept, cmd_ms, now_ms());
         }))
             return;   // (stopping)
         const std::vector<int64_t> trs = *trsp;

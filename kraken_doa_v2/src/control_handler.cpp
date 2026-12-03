@@ -3535,6 +3535,7 @@ void ControlHandler::apply_persisted_settings() {
         stnident::settings_ready();
         declog::settings_restored();
         bhist::settings_restored();
+        baud::settings_restored();
         wb_board_settings_restored();
         return;
     }
@@ -3554,4 +3555,5 @@ void ControlHandler::apply_persisted_settings() {
     declog::settings_restored();
     wb_board_settings_restored();   // ... and the telemetry logs' (WB_LOG_KEEP / WB_LOG_ZIP)
     bhist::settings_restored();   // the tuning is known: the bearing history may store
+    baud::settings_restored();    // ... and the bearing audio record (its gate)
 }

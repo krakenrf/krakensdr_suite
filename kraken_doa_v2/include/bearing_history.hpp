@@ -264,10 +264,11 @@ std::string store_error();
 // --- the bearing audio's pairing (bearing_audio.hpp) ----------------------------
 // this store's id ("" until the store is open)
 std::string store_id();
-// the track the bearing rows of VFO vfo on freq_hz at wall time t_ms (epoch ms)
-// were stored under: > 0 that track; 0 none (the history did not record that VFO
-// then - nothing of that moment is kept); -1 not known yet (the worker has not
-// watched that moment yet - ask again). now_ms: the caller's wall clock
-int64_t audio_track(int vfo, double freq_hz, int64_t t_ms, int64_t now_ms);
+// the track the bearing rows of VFO vfo at wall time t_ms (epoch ms) were
+// stored under - by the VFO and the moment alone: > 0 that track; 0 none (no
+// row of that VFO then - nothing of that moment is kept); -1 not known yet (the
+// worker has not closed that moment's seconds - ask again; wait = false: the
+// rows made so far decide, -1 only if there is none and the moment is open)
+int64_t audio_track(int vfo, int64_t t_ms, bool wait);
 
 }  // namespace bhist

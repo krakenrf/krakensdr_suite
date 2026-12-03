@@ -1447,8 +1447,8 @@ void DataReceiver::decimation_processor_thread() {
             }
 
             // Bearing audio (bearing_audio.hpp): each VFO the bearing history
-            // records, the same stream as the Recorder's, stamped on the stream
-            // clock (every packet teaches it) less the decimator's delay
+            // records, the same stream as the Recorder's, at its position on the
+            // stream clock (every packet teaches it) less the decimator's delay
             {
                 const baud::Stamp pkt = baud::stream_stamp(raw_packet.seq, raw_packet.samples_per_channel, raw_packet.timestamp,
                                                          doa_is_calibrating());
@@ -1479,7 +1479,8 @@ void DataReceiver::decimation_processor_thread() {
                     baud::feed_iq(inst->id, src ? src->data() : nullptr, src ? src->size() : 0, result.decimated_data.output_rate_hz, rf,
                                   dm, inst->squelch_enabled.load(std::memory_order_relaxed),
                                   inst->squelch_open.load(std::memory_order_relaxed),
-                                  dm == DemodulatorMode::DIGITAL && dd && dd->takes_voice(), raw_packet.seq, pkt.disc, pkt.t_ms - d->second);
+                                  dm == DemodulatorMode::DIGITAL && dd && dd->takes_voice(), raw_packet.seq, pkt.epoch,
+                                  pkt.pos - static_cast<double>(d->second));
                 }
             }
 
