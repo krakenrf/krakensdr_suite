@@ -12,7 +12,7 @@
 # own directory under /data with the read-only web files symlinked in:
 #   (VERSION, the image's version - docs/dev/version.md - is linked in too)
 #   /data/heimdall    heimdall_settings.conf, s2p_calibration/
-#   /data/kraken_doa  doa_settings.json, api_token, decoder_secrets.json (0600), the HTTPS certificate
+#   /data/kraken_doa  doa_settings.json, api_token, secrets/decoder_secrets.json (0700 / 0600), the HTTPS certificate
 #                     (krakensdr-ca.crt/.key, server.crt/.key, cert_options),
 #                     fft_wisdom.dat, doa_recordings/, bearing_history.sqlite +
 #                     bearing_archive/ (the DoA recording), saved_frequencies.json,

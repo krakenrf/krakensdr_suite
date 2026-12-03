@@ -188,7 +188,7 @@ Sandboxes and secrets
   `docs/dev/update.md`). And `SUBMIT_*` (Send IQ to KrakenRF, `submit.cpp`:
   a recording leaves the receiver; refused during a playback, never from
   the assistant; `docs/dev/send-iq.md`). And `DIGITAL_SECRET:` (a decoder's
-  secret entries - private-channel keys - in `decoder_secrets.json`, 0600):
+  secret entries - private-channel keys - in `secrets/decoder_secrets.json`, folder 0700, file 0600):
   never echoed or printed, values never to a page, the assistant, a log or
   a recording; private output not Kept stays live only
   (`docs/dev/decoder-secrets.md`).
@@ -239,7 +239,7 @@ the job's scratch directory (not committed). The established setup:
 | FFT (pffft); liquid-dsp | `fft-pffft.md`, `liquid-dsp.md` |
 | Digital decoders: engine, AFC, protocol receivers, decoder tabs and tables | `digital-decoders.md` |
 | Decoder plugins (process model, registry); digital voice (codecs, incl. DAB+'s AAC library) | `decoder-plugins.md`, `digital-voice.md` |
-| Decoder secret options (private-channel keys: the store `decoder_secrets.json`, page-only `DIGITAL_SECRET:`, SECRETS / PRIVATE wire, live-only output unless Keep, what is withheld from the log and the assistant) | `decoder-secrets.md` |
+| Decoder secret options (private-channel keys: the store `secrets/decoder_secrets.json`, page-only `DIGITAL_SECRET:`, SECRETS / PRIVATE wire, live-only output unless Keep, what is withheld from the log and the assistant) | `decoder-secrets.md` |
 | Digital squelch; fixed-frequency decoders | `digital-squelch.md`, `fixed-frequency-decoders.md` |
 | DoA per talker (ID separation, packets, covariances) | `doa-per-talker.md` |
 | Plugins: ACARS, VDL Mode 2, ADS-B, AIS, ISM, LoRa, Pagers, RDS, DAB / DAB+, Radiosonde, FLARM / OGN, Digital TV, LTE / 5G NR, Pulse radar, 1030 MHz, UAT, DME, ILS / VOR, Analog FM IDs, 406 MHz, 121.5 MHz beacons, Wildlife, Inmarsat-C, Inmarsat Classic Aero, Morse / ARDF foxes | `plugin-acars.md`, `plugin-vdl2.md`, `plugin-adsb.md`, `plugin-ais.md`, `plugin-ism.md`, `plugin-lora.md`, `plugin-pagers.md`, `plugin-rds.md`, `plugin-dab.md`, `plugin-radiosonde.md`, `plugin-flarm.md`, `plugin-dtv.md`, `plugin-cells.md`, `plugin-radar.md`, `plugin-ssr1030.md`, `plugin-uat.md`, `plugin-dme.md`, `plugin-ils.md`, `plugin-analog-id.md`, `plugin-beacon406.md`, `plugin-beacon121.md`, `plugin-wildlife.md`, `plugin-inmarsat-c.md`, `plugin-inmarsat-aero.md`, `plugin-morse.md` |

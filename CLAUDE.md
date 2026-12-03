@@ -339,7 +339,7 @@ the end of `kraken_doa_v2/CLAUDE.md`). Decoders also have
 
 ### Secrets and git
 - `doa_settings.json`, `api_token`, `server.key`, `krakensdr-ca.key` and
-  `decoder_secrets.json` (decoders' private-channel keys) stay untracked. A clean filter (`scripts/git-secrets-clean`) blanks API keys
+  `secrets/` (kraken_doa's store of the decoders' private-channel keys) stay untracked. A clean filter (`scripts/git-secrets-clean`) blanks API keys
   and station coordinates in committed settings JSON, and
   `.githooks/pre-push` blocks secrets, recognisable map provider API keys
   added to any file, voice codecs and any `*.exe` / `*.dll`. install.sh

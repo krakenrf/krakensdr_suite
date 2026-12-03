@@ -29,8 +29,17 @@ guess, derive, recover or brute-force a key.
 
 ## Store
 
-`decoder_secrets.json` in kraken_doa's cwd (Docker: `/data/kraken_doa`),
-receiver-wide (not per VFO): every VFO running the plugin gets every entry.
+`secrets/decoder_secrets.json` under kraken_doa's cwd (Docker:
+`/data/kraken_doa/secrets/`), receiver-wide (not per VFO): every VFO running
+the plugin gets every entry. The folder is the unit of protection:
+`decsecret::load` creates it 0700 at startup, before any plugin can start,
+also when there are no keys; the AI sandbox of an untrusted plugin masks
+the whole folder (bwrap: a tmpfs on it; macOS: a `subpath` deny; the
+assistant's own shell: `SECRETS` in `ai/kraken_ai.py`). A mask on the file
+itself would not do: bwrap puts `/dev/null` over a file that exists at the
+plugin's start, so a store created later, or replaced by the save's rename,
+was readable by the plugin (found by review; the folder's tmpfs hides
+whatever the real folder holds, created or renamed later).
 
 ```json
 {"version":1,"options":{"lora.keys":[{"label":"Ops","value":"<key>","keep":false}]}}
@@ -38,13 +47,24 @@ receiver-wide (not per VFO): every VFO running the plugin gets every entry.
 
 - Written owner-only and atomically: `tlscert::write_private_file` (mode
   0600 whatever the umask; Windows a DACL of the user, SYSTEM, the
-  Administrators - the server.key pattern) to `decoder_secrets.json.tmp`,
-  then `fs_replace`. A failed write: in use, "not saved" on the page.
-- Read once at startup (`decsecret::load`, after the plugin scan); an entry
-  that isn't valid is dropped with a count, never printed; the file is
-  chmod 0600 again.
-- Limits (`kp::wire`): label 1-64 characters of text (`clean_text`), value
-  1-1024 printable ASCII, 16 entries per option.
+  Administrators - the server.key pattern) to `secrets/decoder_secrets.json.tmp`,
+  then `fs_replace`, then `fs_fsync_dir` (as the settings store; on the uWS
+  loop thread - a rare user action, a few ms). A failed write: in use, "not
+  saved" on the page.
+- Read once at startup (`decsecret::load`, after the plugin scan), never
+  through a symlink (`O_NOFOLLOW`), only a regular file of this user, made
+  0600 before it is read; an entry that isn't valid is dropped with a count,
+  never printed.
+- A store that exists but can't be used - not readable, a symlink, not a
+  regular file of this user, the folder a symlink or someone else's - is
+  left as it is and BLOCKS every change: one line on stderr, the pages get
+  `"decoder_secrets_unusable":"<why>"` and the keys block shows "Store
+  unreadable" (its add row off); never silently replaced. A file that is
+  not JSON is moved aside, owner-only, to
+  `secrets/decoder_secrets.json.corrupt-<UTC time>` with one stderr line,
+  and a fresh store starts.
+- Limits (`kp::wire`): label 1-64 bytes of text (`clean_text`; the page
+  counts bytes too), value 1-1024 printable ASCII, 16 entries per option.
 - In memory: `dig::secrets` (`src/digital/dig_secrets.cpp`, no file or
   network code so the offline tools that link `src/digital/` have it),
   a generation that moves with every change.
@@ -52,8 +72,17 @@ receiver-wide (not per VFO): every VFO running the plugin gets every entry.
   refused; `options_from_string` - `DECIMATORS:` - and trunk systems'
   options drop secret keys), `dig::Options` (so `decimator_info`,
   `status_json`, recordings' metadata and Send IQ never see them), git
-  (`.gitignore`, `.githooks/pre-push` blocks it), the assistant's shell
-  (`SECRETS` in `src/ai_sandbox.cpp` and `ai/kraken_ai.py`).
+  (`.gitignore` - `secrets/` and `*decoder_secrets*.json*` in both -, and
+  `.githooks/pre-push` blocks the same plus anything under
+  `kraken_doa_v2/secrets/`), the assistant's shell and untrusted plugins
+  (`SECRETS` in `src/ai_sandbox.cpp` and `ai/kraken_ai.py`: the folder).
+- Memory: the copies that held a value are zeroed after use where it is one
+  line (the file buffer, the `SECRETS` payload on both ends, a dropped
+  entry); the pages' view copies labels and Keep only. The process is not
+  made non-dumpable: a core dump of kraken_doa or of a plugin can hold keys.
+- Downgrade: an older `kraken_ai.py` / `ai_sandbox.cpp` does not name the
+  folder, so with an older build the store is not masked from the
+  assistant's shell or an untrusted plugin.
 
 ## Commands (page only)
 
@@ -66,15 +95,32 @@ DIGITAL_SECRET:<plugin>.<key>:del:<label>
 DIGITAL_SECRET:<plugin>.<key>:keep:<label>:0|1
 ```
 
-label and value percent-encoded (`%XX`; the page encodes every byte). As
-`POWER:` / `ANT_BIAS:` / `SUBMIT_*`: only from a page's own socket
+label and value percent-encoded (`%XX`; the page encodes every byte).
+`set` and `keep:1` work for an installed plugin's secret option; `del` and
+`keep:0` for anything stored, so the entries of a plugin since removed (or
+an option renamed) can be removed - every decoder tab lists them under
+"Keys of decoders not installed", each with its trash button.
+
+As `POWER:` / `ANT_BIAS:` / `SUBMIT_*`: only from a page's socket
 (`handle_page_message`), never the settings replay, a scanner, the web
 mapper, the assistant or a test transmission's commands; refused while a
-playback runs. Never echoed (no `sync_cmd`), never persisted with the
-settings. What is printed of one is `decsecret::log_form`:
-`DIGITAL_SECRET:<plugin>.<key>:<op>` - also when refused, malformed or
-caught by `apply_command`'s handlers, and for a `DIGITAL_OPT` on a secret
-key (`...:<withheld>`).
+playback runs. "A page" is any WebSocket client that passes the Host /
+Origin checks and, if one is set, the API token - a client that sends no
+Origin header (a script on the LAN) counts too when no API token is set.
+Set the API token on a receiver others can reach. Never echoed (no
+`sync_cmd`), never persisted with the settings.
+
+What is printed of one is `decsecret::log_form`, made only of what was
+validated: `DIGITAL_SECRET:<plugin>.<key>:<op>` where the option is an
+installed plugin's secret option or a stored one and the op is set / del /
+keep - anything else is the literal `<malformed>`, never a piece of the
+command (a value can sit in any position). The same for a refused,
+malformed or caught command (`apply_command`'s handlers, the trunk and
+playback refusals) and a `DIGITAL_OPT` on a secret key
+(`DIGITAL_OPT:<vfo>:<key>:<withheld>`). The assistant's commands are
+printed through `decsecret::ai_log_form`: a `DIGITAL_OPT`'s value only for a
+declared, non-secret option of an installed plugin (a near miss such as
+`KEYS` or `x.Keys` may hold what the user gave the assistant as a key).
 
 To the pages, on every change and to a connecting page
 (`get_connect_sync_messages`): labels and Keep only -
@@ -83,8 +129,9 @@ To the pages, on every change and to a connecting page
 {"decoder_secrets":{"lora.keys":[{"label":"Ops","keep":false}]},"decoder_secrets_test":true}
 ```
 
-(`decoder_secrets_test` only while a playback's test keys are in use), and
-after a refusal `{"decoder_secrets_notice":"<why>"}`.
+(`decoder_secrets_test` only while a playback's test keys are in use,
+`decoder_secrets_unusable` while the store can't be used), and after a
+refusal `{"decoder_secrets_notice":"<why>"}`.
 
 ## To the plugins
 
@@ -104,10 +151,22 @@ never in the plugin's argv or environment.
 
 The plugin wraps output decoded with a secret entry in
 `kp::PrivateScope` (wire `PRIVATE` 49: the entries' labels joined by `\n`,
-"" = scope ends; sent only on a change). The engine asks per item
-(`hide(r)`): the scope is not empty and not every label is an entry of the
-plugin's secret options with Keep on (an unknown label: not kept). So
+"" = scope ends; sent only on a change). `dig::secrets::parse_scope` reads
+the payload; the invariant of `dig::secrets::kept`: **true only if the full,
+untruncated label list was parsed and every label is an entry of one of the
+plugin's secret options with Keep on**. Every doubt fails closed - a
+payload over 4096 bytes, over 32 labels, an empty label, one `clean_text`
+would change (control characters, invalid UTF-8): the scope is private and
+never kept; an unknown label is not kept. The engine asks per item, so
 switching Keep on counts for the next item, no restart.
+
+Where it is decided: the engine's `may_leave(r)` (= not `hide(r)`), passed
+to every `deliver_*` that hands something on beyond the page's live view -
+`deliver_record` (the decoder log), `deliver_message` (incidents),
+`deliver_voice_tap` (Voice to Text), `deliver_record_voice` (the
+recorder's voice track) - which drop the item when it may not leave;
+trunk reports in such a scope are not followed. The consumers know nothing
+of the rule. Talker spans carry `label_private` for the DF consumers.
 
 Hidden (shown live on the page, nothing else):
 
@@ -118,13 +177,17 @@ Hidden (shown live on the page, nothing else):
 | map point | yes (`map_json`) | decoder log position; the assistant's `get_map_points`, `get_decoder` |
 | raw frame | - | decoder log (Log All) |
 | text message | - | incidents and the decoder log message record |
-| talker label | yes (DF panel, rdf status) | the assistant's `get_bearings` (`rdfmap::status_message(.., true)`); Voice to Text's transcript label |
+| talker label | yes (DF panel, rdf status) | the assistant's `get_bearings` (`rdfmap::status_message(.., true)`); Voice to Text's transcript label (the talker's ID only) |
+| audio sent in the scope | played live | Voice to Text, the recorder's voice track |
+| trunk report | - | the trunk follower (not followed) |
 | talker / packet position | - | array calibration samples (cleared at the source; `array_cal.cpp` untouched) |
 
 The talker ID stays (it comes from the clear header). `rdf_session.bin`
-and the bearing history store only the ID. Facts, `valid`, audio and the
-plugin's log (stderr tail) are not scoped (SDK). The web mapper forwards
-none of the decoders' output.
+and the bearing history store only the ID. Talker IDs, bearings, sequence
+numbers, packet counters and the facts' counts still show the assistant
+THAT private traffic exists, and from whom - only its content is withheld.
+Facts, `valid` and the plugin's log (stderr tail) are not scoped (SDK). The
+web mapper forwards none of the decoders' output.
 
 ## Page
 
@@ -134,11 +197,20 @@ because the store is the receiver's and the 4 Hz rebuild of the rows would
 throw away a key being typed. The option's label with its `?` (the
 plugin's `help`: authorized private channels only, never key recovery);
 the entries - name, Keep (a button lit while on; title says what it does),
-remove (trash, `uiConfirm` "Remove"); the add row - Name, Key
-(`type="password"`, `autocomplete="new-password"`, no spellcheck /
-autocorrect), Add; both fields emptied after Add. The add row is built once
-per tab, only the list is redrawn. "Withheld" when a VFO runs the plugin
-untrusted, "Test keys" during a playback with test keys (the add row off).
+remove (trash, `uiConfirm` "Remove"); the add row - Name (64 bytes at
+most, counted with `TextEncoder`), Key, Add; both fields emptied after Add.
+The Key field is masked without being a password field where the browser
+supports `-webkit-text-security` (`CSS.supports`: Chromium, Safari, Firefox
+119+): `type="text"` with the disc mask, `autocomplete="off"`,
+`data-1p-ignore` / `data-lpignore` / `data-bwignore` - so a browser's
+password manager has no password field to offer to save (a copy of a
+channel key outside the receiver). Elsewhere it falls back to
+`type="password"` + `autocomplete="new-password"`. Checked in headless
+Chromium (the mask applied, `type="text"`); Firefox and Safari's password
+managers not checked. The add row is built once per tab, only the list is
+redrawn. "Withheld" when a VFO runs the plugin untrusted, "Test keys"
+during a playback with test keys, "Store unreadable" when the receiver's
+store can't be used (the add row off in the last two).
 An older page: the option is hidden (it reads the sixth field). An older
 receiver: no `secret` flag - the option stays hidden.
 
