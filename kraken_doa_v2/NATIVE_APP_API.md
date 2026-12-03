@@ -210,7 +210,7 @@ absence as "not available".
 | `LOG_INTERVAL:<s>` | The row interval of the stored DoA rows, 0.001-60 s (default 1, persisted; 0 or less or below 0.001 = 0.001, the fastest - saved as 0.001; only a damaged or non-positive value in the settings file means 1 s): one row per VFO and interval (the first MUSIC frame at or after each interval's due time, as the old logger wrote them) - shorter than the frame time = every frame. (The per-second history is not affected.) |
 | `BRG_HIST_EXPORT:<t0>:<t1>:<track\|-1>:<csv\|sqlite>:<name>` | Write the stored rows of `[t0, t1)` (epoch s, decimals allowed) of one track (`vfos[].track` of the status) or of every VFO (`-1`) into `doa_recordings/<name>` in a legacy format (below). A new file only (an existing name is refused), one export at a time; progress and the result in the status' `export`, the recordings list (`log_list`) is sent again when it is there. |
 | `BRG_HIST_EXPORT_CANCEL` | Stop the running file export (its partial file is removed; `export.state` = `cancelled`). |
-| `BRG_HIST_DELETE:<vfo\|-1>` | Delete the history of the VFO's frequency (-1: everything), its rows too. Refused during a playback. |
+| `BRG_HIST_DELETE:<vfo\|-1\|T<track>>` | Delete the history of the VFO's frequency (-1: everything; `T<track>`: that track's - a frequency of `BRG_HIST_TRACKS`, refused when it does not exist), its rows too, in the archives as well. Refused during a playback. |
 | `GET_BRG_HIST` | The `brg_hist` status now. |
 | `BRG_HIST_SEL:...` | Ignored (a command of the first bearing-history pages, before 2026-11-22; such a page still sends it). |
 
@@ -273,8 +273,19 @@ Per connection (answered to that connection only, not through the settings sync)
 | Command | Answer |
 |---|---|
 | `BRG_HIST_Q:<req>:<vfo>:<t0>:<t1>:<rows>` | Binary type `12` sub `1` (10 and 11 are sweep mode's): the time x bearing histogram of `[t0, t1)`, `rows` (1-2000) time bins x 360 bearing bins. |
-| `BRG_HIST_AT:<req>:<vfo>:<t0>:<t1>:<bearing\|-1>` | `{"brg_hist_at":{req, vfo, found, t, mhz, nf, conf, peak, north, static, hdg_ok, hdg, lat, lon, snr, lobe}}`: the stored second in `[t0, t1]` whose lobe is strongest at the bearing (-1: the one nearest the middle); `lobe` = base64 of 360 u8 (north frame, 1 deg bins, linear min..max). |
+| `BRG_HIST_AT:<req>:<vfo>:<t0>:<t1>:<bearing\|-1>` | `{"brg_hist_at":{req, vfo, track, found, t, mhz, nf, conf, peak, north, static, hdg_ok, hdg, lat, lon, snr, lobe}}`: the stored second in `[t0, t1]` whose lobe is strongest at the bearing (-1: the one nearest the middle); `lobe` = base64 of 360 u8 (north frame, 1 deg bins, linear min..max). |
 | `BRG_HIST_LIVE:<vfo\|-1>` | Binary type `12` sub `2`, one per MUSIC frame of that VFO (first the last <= 600 kept), until `-1`. |
+| `BRG_HIST_TRACKS:<req>` | `{"brg_hist_tracks":{req, ver, ready, tracks:[{track, mhz, first, last, vfo}]}}`: every frequency with a stored history (store or archives; talkers' tracks not listed), by frequency then track; `vfo` = the VFO on it now, -1 none (an "earlier frequency"); `ver` = the status' `tracks_ver` it belongs to; `ready` false (and `tracks` empty) until the receiver has read its store once after a start. Ask again when the status' `tracks_ver` differs from the `ver` held. |
+
+Earlier frequencies (2026-12-04; a receiver with `brg_hist.tracks_ver` has
+them): in `BRG_HIST_Q` and `BRG_HIST_AT` the `<vfo>` may be `T<track>` (a
+track of `BRG_HIST_TRACKS`, digits only after the T): the history of that
+frequency whatever VFO is or was on it. The answers then carry `vfo` -1 and
+that `track` (`brg_hist_at` names its `track` always now). A receiver
+without them drops such a question (no answer) and refuses
+`BRG_HIST_DELETE:T<track>` as malformed. Questions by track share one place
+in the per-connection queue (one waiting `BRG_HIST_Q` and one `BRG_HIST_AT`
+by track, beside one per VFO).
 
 **Protocol 3 (`brg_hist.v` = 3, 2026-11-25): archives and the bearing frames.**
 The full contract with examples is `docs/dev/bearing-history.md`, "Protocol 3".
@@ -566,7 +577,11 @@ Delivered on the always-on control channel:
   than `now`), `export` (null or the last
   file export: `{id, state: running|done|error|cancelled, name, fmt, t0, t1,
   track, rows, total, pct, bytes, first, err}`), `log` (the LOG_START
-  session: `{running, finishing, file, fmt, t0, t1, entries, bytes, err}`).
+  session: `{running, finishing, file, fmt, t0, t1, entries, bytes, err}`),
+  `tracks_ver` (a number that changes whenever `BRG_HIST_TRACKS`' list
+  would: a frequency's history added or gone, a VFO onto or off a track, an
+  earlier frequency's first / last second; not for a watched track's
+  growing `last`).
 
 ---
 

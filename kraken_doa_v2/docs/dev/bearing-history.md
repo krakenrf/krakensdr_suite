@@ -1520,7 +1520,7 @@ impossible.
 
 - Commands (control_handler.cpp, uWS loop): `BRG_HIST:0|1`,
   `BRG_HIST_MB:<MB>` (both in the settings schema, after RDF_RANGE_KM:),
-  `BRG_HIST_DELETE:<vfo|-1>`, `BRG_HIST_EXPORT:<t0>:<t1>:<track|-1>:<csv|sqlite>:<name>`,
+  `BRG_HIST_DELETE:<vfo|-1|T<track>>`, `BRG_HIST_EXPORT:<t0>:<t1>:<track|-1>:<csv|sqlite>:<name>`,
   `BRG_HIST_EXPORT_CANCEL` (is_query_command: not echoed, not in
   doa_settings.json - answered by the status push), `GET_BRG_HIST`; the
   LOG_* commands (`LOG_INTERVAL:` / `LOG_FORMAT:` persisted and replayed to
@@ -1541,7 +1541,9 @@ impossible.
   last <= 600 of the ring of 1200). Queries run on the history's thread;
   the answer is deferred onto the loop and sent if the page (a serial per
   socket, `g_bh_pages`) is still there. Layouts: NATIVE_APP_API.md 5.5.
-  Unchanged by the 2026-11-22 rework.
+  Unchanged by the 2026-11-22 rework. Since 2026-12-04 `<vfo>` may be
+  `T<track>` and `BRG_HIST_TRACKS:<req>` lists the tracks ("Earlier
+  frequencies" below).
 - Round 3 (protocol 3): `BRG_ARCH_MB:`, `BRG_ARCH_DAYS:` (persisted, in the
   schema after BRG_HIST_MB:), `BRG_ARCH_LIST`, `BRG_ARCH_DELETE:`,
   `BRG_ARCH_EXPORT:` (query commands: not echoed, not saved - answered by
@@ -1967,6 +1969,114 @@ frame but "as recorded" (and say why), no archives, send no `BRG_ARCH_*`
 (ignored there: the whole span would come - filter the rows in the page if
 you must use spans against it).
 
+### Earlier frequencies (2026-12-04, bfp)
+
+A frequency's history stays in the store (and its archives) after every VFO
+has left it. The Bearings window (Live, coherent mode) lets the user pick
+such an "earlier frequency" and use it like a VFO's history.
+
+**Behaviour.** The VFO select keeps its VFO entries first, as before; then an
+`<optgroup label="Earlier frequencies">` lists every listed track with no
+VFO on it, by frequency, labelled `433.0500 MHz · 14:02` (when it was last
+recorded; with the date when not today). Picking one shows its history at
+once: the view ends at the track's last recorded second (`last + 1`) with
+the user's span, Now is off and reads End (it goes back to that end, never
+live). The live plot's place says "<MHz> is not recorded now: no VFO is on
+it, so it has no live bearings" and draws there the moment pointed at or
+clicked (its lobe, a small polar; `bhTkLive`) - no VFO's DoA display shows
+it. Scrub, click, zoom, drag, the frame, Replay (`History <MHz> MHz`),
+Export (`#dr-x-vfo` lists it, `<MHz> MHz (earlier)`) and Delete (the
+Recording popover: "Delete 433.0500 MHz's history") work on it. The pick is
+`bhUi.trk` (remembered with the window's other choices); `bhVfo()` then
+returns the string `'T<track>'`, which the wire forms take as they are.
+
+**Wire additions** (old forms unchanged):
+- status `brg_hist.tracks_ver` (u32, random start): changes whenever the
+  list below would - an entry added or gone, a VFO onto / off a track, an
+  earlier frequency's frequency / first / last; not for a watched track's
+  growing `last` (no change every second). Its presence is the capability.
+- `BRG_HIST_TRACKS:<req>` (per page) ->
+  `{"brg_hist_tracks":{"req":R,"ver":V,"ready":true,"tracks":[{"track":3,"mhz":100.100000,"first":1796300672,"last":1796301688,"vfo":-1}, ...]}}`
+  (`vfo` the VFO on it now, -1 none; `ver` equals the status' `tracks_ver`
+  of the same moment). The page asks when `tracks_ver` differs from the
+  `ver` it holds (again after 5 s if unanswered); the answer is made on the
+  uWS loop from the cached list (no store read).
+- `BRG_HIST_Q:<req>:T<track>:<t0>:<t1>:<rows>[:<frame>]` and
+  `BRG_HIST_AT:<req>:T<track>:<t0>:<t1>:<bearing|-1>[:<frame>]`: that
+  track's history. The binary header's `vfo` is -1 and `track` the one
+  asked; `brg_hist_at` gains `"track"` (every answer: the track read).
+  `T` + decimal digits, > 0, nothing else (`T0`, `T-3`, `T 2`, `T5x`, `t5`
+  are dropped, no answer). Questions by track share ONE place in the
+  per-page queue (slot 16, beside the 16 VFOs'): at most one waiting
+  `BRG_HIST_Q` and one `BRG_HIST_AT` by track per page, a newer replacing
+  the waiting one - the queue's bound grows from 2 x 16 to 2 x 17.
+- `BRG_HIST_DELETE:T<track>`: delete that track's rows in the store and in
+  this store's archives (as a VFO's delete; the archive files left empty
+  go). Refused (logged "Rejected control message", nothing done) during a
+  playback, for a malformed number, and for a track the store does not
+  know ("no such frequency's history (track N)").
+- Query commands: none of these is echoed, saved or replayed; nothing new
+  is persisted. The AI assistant's tools are unchanged (they use VFO
+  numbers).
+
+**What is listed (the receiver, `tk_build_locked`).** Track `id` is listed
+iff its `tid` is "" (talker tracks are not) and it has DATA: (1) a row in
+the store - `st_has`, the set of tracks with minutes in the store, kept by
+the worker (every flush adds the tracks of the seconds / minutes it wrote)
+and rebuilt by a scan (`store_scan`: `SELECT DISTINCT track FROM mins` on
+the archive thread's read-only connection, at start and after every
+rotation pass that archived or deleted; changes made meanwhile are
+replayed onto its result: tracks written added, tracks deleted removed,
+the worker's open minutes added) - or (2) seconds or minutes in an archive
+file of THIS store (`files[]` with `ok`, not `missing`, `store` = ours,
+`TrackInfo.secs > 0 || mins > 0`; copies of the store counted as the
+readers count them). The minutes suffice for (1): every watched second
+makes its minute, written at or after its seconds' chunk, so a track with
+seconds in the store has a minute there or still open in the worker. A
+track with only legacy `recs` rows (a format-2 store's DoA rows, no
+seconds) is not listed: the graph has nothing to show for it. Order:
+frequency ascending, then track id. `first` / `last` are `tracks.first_s /
+last_s` (as recorded; a rotation does not move them). Until the first scan
+after a start has finished, `ready` is false and the list empty; a failed
+scan keeps the previous set (one throttled stderr line) and is retried.
+
+**Invariants** (tested, below):
+- the list equals the model: tracks with tid "" and seconds / minutes in
+  the store or this store's archives, by (frequency, id); `vfo` = the VFO
+  whose track it is now;
+- `tracks_ver` moves exactly when the list (with the rule above for
+  watched tracks' `first` / `last`) or `ready` changes; an answer's `ver`
+  is the status' of that moment;
+- not ready -> empty list;
+- a VFO claims the nearest free track within CLAIM_HZ (5 kHz) - free = no
+  VFO, tid "" - a tie to the higher id; it keeps its track within
+  RETUNE_HZ (10 kHz); a new track gets max id + 1;
+- the page: the view of an earlier frequency ends at `last + 1`, never
+  past now, never live; a pick that is gone from a READY list (deleted,
+  rotated out) or a receiver without `tracks_ver` falls back to the VFO
+  choice (`bhUi.trk` null, live, no error); a VFO whose status `track` is
+  the picked one (it claimed it: tuned within 5 kHz) becomes the
+  selection - the same history continues; a VFO retuned away from its
+  track behaves as before (its new track). Until the list is known the
+  pick is held as it is (`bhTkPending`: no question asked; the group shows
+  it by its MHz).
+
+**Compatibility.** This page with an older receiver (no `tracks_ver`): no
+group, no `BRG_HIST_TRACKS`, no `T` form sent, a remembered pick falls back
+to the VFOs. An older page with this receiver: it ignores `tracks_ver` and
+`brg_hist_at.track`, sends no new form. An older receiver given the new
+forms: `BRG_HIST_Q` / `BRG_HIST_AT` by `T` are dropped (its `stoi` throws),
+`BRG_HIST_TRACKS:` is ignored, `BRG_HIST_DELETE:T5` is refused as
+malformed - nothing deleted (all four checked, Test history).
+
+**Other modes.** Recording happens only in coherent mode (`watch()`
+returns in independent / wideband scan / sweep mode), so outside it no
+track grows; the list and the `T` forms work in any mode on the receiver
+side, and the page offers the group in coherent mode only, like the
+history graph itself. Showing it in the other modes would be a page change
+of one condition, but the window says "Bearing history needs the coherent
+mode" there.
+
 ## The page ("Bearings" in the panel under the waterfall, every mode)
 
 - Where it lives (since the merge with main's redesign, 2026-11-22): the
@@ -2007,7 +2117,8 @@ you must use spans against it).
   bar - main removed both the bar and the shared tab strip.
 - Left column (`.bh-side`; since round 3 the VFO select and Open are in the
   top line, the frame and the selection's row added - "The window's two
-  modes" below): the VFO select; the span (10 min .. 90 days;
+  modes" below): the VFO select (and its Earlier frequencies, "Earlier
+  frequencies" above); the span (10 min .. 90 days;
   the mouse wheel over the histogram zooms around the pointer, a drag - the
   left button with Select off and no Ctrl, the right, the middle - moves it
   in time), Earlier / Later (`chev-l` /
@@ -2023,7 +2134,8 @@ you must use spans against it).
   "D0 433.0500 MHz since ..", "Playback: not stored", an error, a red
   Delete with the trash icon). Delete asks with the page's dialog
   (`uiConfirm`, "Delete bearing history", danger, the verb Delete) and sends
-  `BRG_HIST_DELETE` only if the VFO still watches the track it asked about.
+  `BRG_HIST_DELETE` only if the VFO still watches the track it asked about
+  (an earlier frequency: `BRG_HIST_DELETE:T<track>`, by its track).
 - Every control has one home (2026-11-22, stage 2; since round 3 the box's
   part is in the window's top line, its popovers and File's lists): the DoA Recording box
   (below) holds the recording's settings and its files - Record on / off,
@@ -5917,3 +6029,31 @@ next to the outputs, `out/cfc4df8/harness`, `harness_long2`).
   export 200 without its rows (14020). Gaps of the test fixed: F1 across another store generation, R2 for rows put
   back (back_wseq), P22 with a newer recorded part missing, B4 counting one segment of two files twice, K5's readers.
 - Not run: the Windows / macOS / glibc syntax checks (no MinGW / zig here), a Pi, the page side.
+
+### Earlier frequencies (bfp, 2026-12-04)
+
+- Cost, x86 (the dev machine), a store made by the real worker to the default 500 MB (498 MB: 2.26 M seconds' rows,
+  37,684 minutes' rows, 411 tracks - 4 VFOs retuned every 20 min among 400 frequencies): the store scan (`SELECT
+  DISTINCT track FROM mins`, on the archive thread's own connection) 11.9 ms median, 12.5 max, page cache warm - it
+  reads only the minutes' table, 13 MB = 2.6 % of the file (cold on a Pi's SD card: estimated ~0.3 s, not
+  measured); the list rebuilt under the shared lock with 300 archive files x 60 tracks listed 0.47 ms; the
+  `BRG_HIST_TRACKS` answer (411 entries, 31.6 kB) 0.9 ms and the whole status 0.5 ms on the uWS loop; the worker's
+  5-s write 1.51 ms median alone, 1.91 ms while scans ran back to back (WAL: the reader never blocks the writer).
+- The list against a plain model (bearing_history.cpp with BHIST_TEST): random retunes within / past RETUNE_HZ and
+  CLAIM_HZ, ties, VFOs added / gone (GONE_MS), talker tracks, deletes by VFO / track / unknown track / all,
+  rotation into archives with varying limits (archives on and off), scans with writes and deletes made during them
+  (1-150 s), failed scans, restarts; checked after every step: the list = the model's, by (frequency, id),
+  `ready`, not ready -> empty, the version moves exactly when the list does, the answer's format, the status'
+  `tracks_ver`. Seeds 1-12 x 300 steps: 0 failing. 18 mutants (archives ignored, store ignored, sorted by id, the
+  tie order, the version's three rules, the scan's three replays, flush not noting, delete keeping the set, ready
+  early, talkers listed, archive minutes not counted, the claim tie, a list while not ready, a failed scan as
+  ready): 18 caught - "tracks written during a scan" only once the mid-scan writes spanned a minute.
+- Wire (a TEST receiver + fake heimdall): the T forms answered with vfo -1 and the track; `T0` / `T-3` / `T 2` /
+  `T5x` / `t5` / `16` / `-1` dropped (`T 2` was read as track 2 until stoll's leading space and sign were
+  refused); bursts of 60 / 40 questions by track answered 1-4 times with the newest among them; unknown /
+  malformed deletes refused; a delete by track removing only that track.
+- Page (headless Chromium): the group after the VFOs, pick, the view's end, End, scrub / click with the lobe in the
+  live plot's place (not the DoA display), zoom, frame, Replay, Export holding only that frequency's rows, Delete by
+  track, the pick remembered across a reload, a VFO tuned onto it taking the selection, a deleted pick falling
+  back to the VFO. Compatibility both ways with main's receiver and main's page, as in "Earlier frequencies".
+- Not run: a Pi, the Windows / macOS / glibc syntax checks, a real KrakenSDR.
