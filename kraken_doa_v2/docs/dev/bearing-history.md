@@ -2224,14 +2224,30 @@ their bearings over the graph, show who was on the air at a moment and draw one 
 - `idp(t, track, k, n, hd BLOB, pts BLOB)`, unique `(t, track, k)`, indexes `(track, t)`, `(k)`: a piece = a
   track's points of one UTC minute (t = its first second) in one chunk k. The worker keeps a minute open while
   results can come (a minute + ID_HOLD_S 30 s after its end; at most ID_OPEN_MAX 4,000 open) and writes it whole
-  into its row at every flush (5 s) - only ever a row of the open chunk: a piece whose chunk is no longer the open
-  one keeps that row, what came since goes into a row of the open chunk (a second can then be in two rows). So a
-  piece moves with its chunk (rotation, archives, `recover()`, deletes) like the seconds. `n` = its points. A
-  row of the key in the open chunk that this program cannot decode (a later head version, damage) is never
-  overwritten or deleted by the writer (fix round 2, S4): the piece waits (dirty, counted in the bounds) and the
-  next write starts a new chunk, so its points go into a row beside the foreign one, as after a chunk change
-  (`t_fix v3`: a version-3 head kept byte for byte, the 20 points since in a row of their own; before, the
-  `INSERT OR REPLACE` replaced it).
+  into its row at every flush (5 s) - only ever a row of the open chunk. A minute's piece is ONE row (fix round 3,
+  T1): the chunk changes every 60 s of writing wherever that falls in the minute, and the piece's row in the
+  earlier chunk then JOINS the open chunk's - written there whole and deleted from the earlier chunk in the same
+  transaction (its bytes leave that chunk's count) - while the rotation cannot take that chunk: the store holds
+  it and fewer than PROTECT_S (600) seconds are recorded after it. The rotation never takes the newest chunks
+  holding the last 600 s; the seconds after a chunk only grow and chunks leave oldest first, so such a chunk was
+  protected in every state the archive thread may have read, and none of its rows can be in an archive copy
+  waiting for its delete (`t_fix joinsafe`: a late result that `drop()` writes between the archive's copy and the
+  store's delete goes beside the row, never takes it out of the chunk). The key's other rows join the same way
+  (a restart within the minute, a piece retired and come again: read, added to, deleted). A row in a chunk that
+  may be leaving keeps its points, and what came since goes into a row of the open chunk (a second can then be in
+  two rows) - in practice a result some 10 minutes of recording late. So a piece moves with its chunk (rotation,
+  archives, `recover()`, deletes) like the seconds. `n` = its points. Before fix round 3 a chunk change split
+  nearly every minute's piece over two rows (writes every 5.0-5.2 s, so the change wanders through the minute),
+  and every question decoded every point of every ID of those minutes (the review: 9,520 of 10,080 minutes of a
+  7-day store in two rows; IDQ 7 d 2.3 s and cut - the table under "Wire"). A store written before stays so
+  until the rotation takes those minutes: they are read right, the slow way (`t_fix seedcmp` on `seed_ids.py
+  --layout split`). A row of the key in the open chunk that this program cannot decode (a later head version,
+  damage) is never overwritten or deleted by the writer (fix round 2, S4), nor a row of an earlier chunk by a
+  join: the piece waits and a new chunk starts, so its points go into a row beside the foreign one (`t_fix v3`: a
+  version-3 head kept byte for byte, the 20 points since in a row of their own; before, the `INSERT OR REPLACE`
+  replaced it). The new chunk's write follows in the same flush (fix round 3, T3): before, it waited for the next
+  flush, and a stop - whose last flush is one write - left those points neither written nor counted (`t_fix
+  stop3`: 10 of 10 stored after the stop's write; fbf6ba81: 0, none counted).
 - **A second split over two rows** (fix round 1, R6) - one rule, in `each_piece`, so every reader (IDQ, IDT, an
   ID's history, its moment, the moment's IDs) sees a key's rows as ONE piece
   (`bids::combine`): the same second's points combine as results do (by n: the bearing the n-weighted vector sum,
@@ -2243,8 +2259,15 @@ their bearings over the graph, show who was on the air at a moment and draw one 
   can hold it (the newest minute a source not read yet may hold - the next store row's, the next block's newest
   - is below it), with all its rows and pieces combined; a store row alone in its minute (`GROUP BY t` finds the
   keys with several) goes straight on. Tested: every answer of a store whose every second is split over two
-  chunks equals the same results' unsplit (`t_fix split`, 4 seeds x 120 random questions; the randomized
-  `t_ids` checks every point and each key one piece).
+  chunks equals the same results' unsplit (`t_fix old:split`, the writer before fix round 3, 4 seeds x 120 random
+  questions; the randomized `t_ids` checks every point and each key one piece - a third of its seeds with the
+  writer before, a third joining only within a few seconds recorded after a chunk). A key's rows combined cost
+  every point of every ID of the minute, whatever the question asks; since fix round 3 the writer leaves a key one
+  row but for the cases above, so a question reads what it says below - the per-minute forms heads only, a
+  question with handles those IDs' points, an ID's moment its own (`t_fix layout`: a store the real writer made in
+  the worker's loop order - a write every 5.0-5.2 s, a chunk every 60 s of writing -, every form's answer the same
+  as the same points in one row a minute, the same ID sections decoded - none by the per-minute forms -, the same
+  bytes read, the same time; fbf6ba81: 172 of 180 minutes in two rows, every form x 2-10 the time).
 - `hd` = the head (version 2; version 1 heads still read): per ID its text, plugin, packet flag, points, first /
   last second, the last point's bearing / confidence / n, the circular mean of its points (3600 = none); then per
   bearing frame f its sums (fix round 1, R5): fc[f] the points with that frame's heading known (stored only when
@@ -2258,7 +2281,8 @@ their bearings over the graph, show who was on the air at a moment and draw one 
   day (`idp` + indexes 27.49 MB instead of 27.37 MB a day).
 - `chunks.bytes` counts a piece's row as its blobs + 60; a row rewritten adds only the difference (fix round 1,
   R11: within 0.0 % of the rows' real bytes, `t_fix bytes`; before, every rewrite added the whole row - a minute
-  rewritten at every flush counted ~10 x: a chunk of 1,003 real bytes as 10,440).
+  rewritten at every flush counted ~10 x: a chunk of 1,003 real bytes as 10,440); a row joined into a later
+  chunk's takes its bytes out of its chunk's count (fix round 3: a chunk whose rows all joined later ones counts 0).
 - `ids(track, tid, label, plugin, packet, first_s, last_s, npts)` WITHOUT ROWID, key `(track, tid)`, index
   `ids_last(last_s)`: the directory - the latest label, first / last second and `npts` = the seconds with a point
   (`recorded` on the wire), each (ID, second) counted once: at a write the worker counts the seconds not counted
@@ -2289,7 +2313,17 @@ their bearings over the graph, show who was on the air at a moment and draw one 
   minute (1,800: 1.1 % of the results, 1-2 seconds a minute short; 2,000: 5.3 %, seconds 0-3 and 58), and at
   2,500 IDs every second 20.6 %, 13 seconds of every minute (0-3 and 48-59, the reviewer saw 47-59). ID_RES_MAX
   (100,000 waiting) is not reached by any of these (10,000 waiting at most at 2,500). Every result given up is in
-  `dropped`. While unwritable, `t_fix wfail 10 2500` holds at most 120,000 points / 60,000 waiting results, a
+  `dropped`. These numbers hold at EVERY phase of the writes in the minute since fix round 3 (T2; `t_fix capsw
+  N 1`: the recording started at each of the 60 seconds of a minute, stored + given up = taken, the directory's
+  counts = the store's): at the points cap the worker first lets go of the pieces already written (at most once a
+  write; a later result of such a minute reads its row back, as after the retiring), so the cap gives up results
+  only when the unwritten points alone reach it - 1,600 and 1,700 IDs: 0 given up at all 60 phases; 1,800:
+  0.89-1.12 % (the worst phase 1); 2,000: 4.36-5.31 % (phase 1). Round 2's sentence held at one phase only: the
+  writer before (fbf6ba81, `t_fix_old capsw`) held a written piece until it retired, and the minute's chunk change
+  freed what the rows of the chunk before held - wherever the change fell in the minute, so which seconds were lost
+  depended on the phase: 1,300 IDs 0 at every phase, 1,400 up to 0.14 % (phases 5-9, the seconds where the held
+  points peaked), 1,700 IDs 8.9 % at phase 5 (phases 5-14 lost 2.3-8.9 %, the other 50 nothing - round 2 had measured phase 0). With the minute's piece one row (T1) the chunk change no longer
+  frees anything, and without the letting go the cap was reached from ~1,400 IDs at every phase (4.3 %). While unwritable, `t_fix wfail 10 2500` holds at most 120,000 points / 60,000 waiting results, a
   failing flush <= 61 ms. (Before fix round 2 this said the caps were reached at ~650 IDs a second - a model,
   not a measurement.)
 - Archives: table `idblk(id INTEGER PRIMARY KEY, seg, track, t0, t1, n, data BLOB)` + index `idblk_q(track, t0)`
@@ -2340,8 +2374,10 @@ number or `T<track>`.
   recording) or a span over 7 days: the directory (mode "dir": its entries, overlapping the span; no bearing). Answer (JSON):
   `{"brg_hist_ids":{"req","vfo","track","t0","t1","frame","mode":"span"|"dir","total","n","arch","ok","cut",
   "ids":[{"h","id","label","plugin","packet","first","last","recorded","pts","f","l","brg","conf"}],"ms"}}` -
-  `total` IDs found (before the cap), `n` listed, `arch` some came from archives, `ok` false: an archive could not
-  be read, `cut` true: the read limit was reached (span mode; the IDs of the newest part read, their latest
+  `total` IDs found (before the cap), `n` listed, `arch` some came from archives, `ok` false: a piece of the span
+  could not be read - an archive, or a row of the store this program cannot decode, a later head version or damage
+  (fix round 3, T4: before, such a row was skipped and `ok` stayed true; the same for IDT's / an ID's history's
+  flag 2 and the moment's IDs' `ids_ok`; an ID's moment has no such field, for an archive neither), `cut` true: the read limit was reached (span mode; the IDs of the newest part read, their latest
   points the span's, their counts the part's). Per ID, by
   mode (R7):
 
@@ -2356,6 +2392,8 @@ number or `T<track>`.
 
   Order: `pts` descending, then `l` descending, then the ID text. Span mode reads only the pieces' heads for whole
   minutes inside the span (the edge minutes' points decoded). Dir mode reads only the directory (`cut` false).
+  One ID text under two plugins in the span: `plugin` is the newest piece's (since fix round 2's newest-first
+  reading; before, the oldest's); `label` stays the directory's latest.
 - `BRG_HIST_IDT:<req>:<subject>:<t0>:<t1>:<rows>:<frame>:<max>[:<h1>,<h2>,..]` - traces. `rows` 1..2000, `max`
   1..64; the handles: those IDs (others' handles dropped), else the IDs with the most points in the span (IDQ's
   order). The SAME row grid as `BRG_HIST_Q`, ends included (R9): row r = [t1 - (r+1) bin, t1 - r bin), bin = (t1 -
@@ -2370,7 +2408,7 @@ number or `T<track>`.
   little-endian: `u32 12, u32 3, u32 req, i32 vfo, i64
   track, f64 t0, f64 t1, u32 rows, u32 frame, u32 nids, u32 total, u32 flags, u32 ms` (64 bytes), then per ID
   `u16 len, handle, u16 len, ID text, rows x u16 bearing (0.1 deg; 0xFFFF none), rows x u8 points (<= 255)`.
-  flags: 1 some from archives, 2 an archive could not be read, 4 cut by the cap, 8 per-minute means, 16 cut by the
+  flags: 1 some from archives, 2 a piece could not be read (an archive, a row of the store that does not decode), 4 cut by the cap, 8 per-minute means, 16 cut by the
   read limit (ID_READ_MAX: rows 0 - the newest - up to the stop as uncut, that row partly, the older ones empty;
   the IDs picked from the part read). Cap: min(max, 64, 290000 / (3 rows + 96)) IDs (<= ~300 kB).
 - `BRG_HIST_Q:<req>:I<track>.<hex>:<t0>:<t1>:<rows>[:<frame>]` - one ID's own history in type 12 sub 1 (the
@@ -2378,7 +2416,9 @@ number or `T<track>`.
   share of the row's watched seconds the ID has a point in, snr the track's; the cells: each point a Gaussian of
   sigma 2 deg (+-6 bins, normalised) weighted (conf + 1) / 256 - a point ~1 in the row's sum -, the cell of its
   bearing at least 1 (never drawn empty); coverage = the share of its points whose frame's heading was known. The
-  `RHT3` trailer's flags: also 16 = cut by the read limit (the rows from the newest as for IDT).
+  `RHT3` trailer's flags: also 16 = cut by the read limit (the rows from the newest as for IDT); 2 also a row of
+  the store that does not decode (T4). Rows longer than a minute may differ from dba4767f's in the last bit of a
+  float (fix round 2's newest-first reading sums the minutes in another order).
 - `BRG_HIST_AT:<req>:I<track>.<hex>:<t0>:<t1>:<b>[:<frame>]` - the ID's point in [t0, t1] nearest b in the
   frame (b < 0: the one nearest the middle); t1 - t0 <= 3600 s: `{"brg_hist_at":{"req","vfo":-1,"track",
   "id":<handle>,"tid","found","t","brg","rec","conf","n","north","static","hdg_ok","hdg","lat","lon","arch",
@@ -2402,20 +2442,30 @@ number or `T<track>`.
 - Status (`brg_hist`): `"ids":{"v":1,"on":<BRG_HIST_IDS>,"span_max":604800,"dropped":<results given up>}` - the
   page's capability test (v 1 = everything above). `dropped` counts every ID result given up since the start: a
   full queue, the recording caps, a write that failed (R1), the open pieces a debug playback's start or end drops.
-- Worst cases (fix round 2 on 8472af7f, after S1-S3; the worker itself, x86 dev machine under load ~15-20, best of
-  3; `t_fix hostile`). Two dense stores: 7 days of 100 IDs each heard EVERY second (60 M points, `idp` 64 MB,
-  heads 10 MB), and 2 days of 600 IDs every second (104 M points, `idp` 107 MB, heads 16 MB - past the read limit
-  for points):
+- Worst cases (fix round 3; the worker itself, x86 dev machine under load ~8-15, best of 3; `t_fix hostile ...
+  loop`). Two dense stores, written by the real writer in the worker's loop order (a write every 5.0-5.2 s, a chunk
+  every 60 s of writing, a VFO frame every second - the layout a receiver makes; 0 minutes in two rows): 7 days of
+  100 IDs each heard EVERY second (60 M points, `idp` 64 MB, heads 10 MB), and 2 days of 600 IDs every second
+  (104 M points, `idp` 107 MB, heads 16 MB - past the read limit for points). Each cell: that store / the same
+  points seeded one row a minute without frames (`t_fix hostile` without `loop`, the table's store before fix
+  round 3 - its 8472af7f numbers were 1.6 / 3.2 / 225 / 475 / 225 / 112 / 577 ms for 7 d x 100):
 
   | question | 7 d x 100 IDs | 2 d x 600 IDs |
   |---|---|---|
-  | `BRG_HIST_AT ...:1` (the moment's IDs), 3600 s | 1.6 ms | 8.3 ms |
-  | `BRG_HIST_AT I...` (an ID's moment), 3600 s | 3.2 ms (before R2: 649 ms over 7 days) | 17.1 ms |
-  | `BRG_HIST_IDQ` 7 days, span mode, max 500 | 225 ms | 373 ms |
-  | `BRG_HIST_IDT` 7 days (per-minute rows: heads only), 2000 rows / 1000 rows frame 1 | 475 / 475 ms | 704 / 725 ms |
-  | `BRG_HIST_IDT` 33 h (every point), 2000 rows, 64 IDs | 225 ms | 889 ms, cut: two passes (its pieces past ID_KEEP_MAX), the newest part, every listed ID with points (fix round 1: 384 ms, 47 IDs with NO point) |
-  | `BRG_HIST_IDT` 33 h, 2000 rows, 1 handle | 112 ms | 514 ms, cut (the newest part) |
-  | an ID's `BRG_HIST_Q` 7 days, 2000 / 1000 rows | 577 / 551 ms | 520 / 517 ms |
+  | `BRG_HIST_AT ...:1` (the moment's IDs), 3600 s | 9.5 / 1.8 ms (the loop store's frames: its seconds read too) | 19.6 / 9.5 ms |
+  | `BRG_HIST_AT I...` (an ID's moment), 3600 s | 4.2 / 4.4 ms (before R2: 649 ms over 7 days) | 20.2 / 20.6 ms |
+  | `BRG_HIST_IDQ` 7 days, span mode, max 500 | 282 / 241 ms | 470 / 425 ms |
+  | `BRG_HIST_IDT` 7 days (per-minute rows: heads only), 2000 rows / 1000 rows frame 1 | 604 / 610 ms - 512 / 515 ms | 854 / 861 ms - 824 / 827 ms |
+  | `BRG_HIST_IDT` 33 h (every point), 2000 rows, 64 IDs | 295 / 233 ms | 1092 / 1104 ms, cut: two passes (its pieces past ID_KEEP_MAX), the newest part, every listed ID with points (fix round 1: 384 ms, 47 IDs with NO point) |
+  | `BRG_HIST_IDT` 33 h, 2000 rows, 1 handle | 147 / 116 ms | 612 / 628 ms, cut (the newest part) |
+  | an ID's `BRG_HIST_Q` 7 days, 2000 / 1000 rows | 775 / 737 ms - 601 / 656 ms | 608 / 611 ms - 633 / 629 ms |
+
+  The worker's layout costs 1.0-1.3 x the one-row store here (its store is bigger - every second's frames between
+  the rows -, the controlled comparison is `t_fix layout`: the same frames on both sides, <= 1.3 x + 2 ms, checked).
+  On fbf6ba81's writer that layout was the review's finding (`p_ans make2 ... drift`, 7 d x 100 IDs every second,
+  9,520 of 10,080 minutes in two rows - the same recipe on this code, 0, `r7`): IDQ 7 d 3355 ms and cut -> 333 ms
+  whole, IDT 7 d 2000 rows (heads only) 6917 ms cut -> 661 ms whole, IDT 24 h 1440 rows 1062 -> 65 ms, IDT 33 h
+  1648 -> 333 ms, an ID's Q 7 d 3186 ms cut -> 765 ms whole, AT I 20 -> 4.4 ms, the moment's IDs 29 -> 2.3 ms.
 
   The bound behind every row is the read limit: a question reads at most 64 MiB of blobs (a trace answer whose
   IDs are picked and whose pieces pass ID_KEEP_MAX: the same part twice, at most 128 MiB), so its time is at most
@@ -6644,3 +6694,50 @@ No wire field changed.
   1 h 3.6 ms, the directory 3.4 ms, IDT 24 h 2000 / 1000 / 300 rows 69 / 58 / 54 ms, an ID's Q 2000 / 500 rows
   125 / 40 ms, AT 0.5 ms, AT :1 1.2 ms - round 1: 75, 5.3, 7.5, 123 / 84 / 88, 227 / 52, 0.5, 2.1 ms, the
   machine less loaded now).
+
+#### IDs in the history: fix round 3 (2026-12-05)
+
+The third review passed round 2 (S1-S4) and found one cost every seeded test store had hidden, plus three small
+items (T1-T4); each a rule, tested first (the new modes fail on fbf6ba81's code: `t_fix_old`), then fixed. No
+wire field changed; `ok` false / flag 2 now also say a store row did not decode (T4).
+- T1: on a store the worker itself writes, the chunk changes every 60 s of writing, wherever that falls in the
+  minute (writes every 5.0-5.2 s), so nearly every minute's piece was split over two rows - and a key in two rows
+  made every form decode every point of every ID of that minute (the review: IDQ 7 d x 100 IDs 2271 ms and cut,
+  the "heads only" IDT 7 d 4417 ms, IDT 24 h 746 ms). Every earlier store was seeded one row a minute. Now a
+  minute's piece is one row: the row of an earlier chunk joins the open chunk's at the write (the Store bullet:
+  only while the rotation can't take that chunk - the store holds it and < 600 s are recorded after it). Tests:
+  `t_fix layout 3 40` / `6 40` - the real writer in the loop's order (the reviewer's recipe: writes drifting
+  through the minute, a chunk every 60 s of writing, a VFO frame every second) against the same results with one
+  chunk: rows a minute, every form's answer byte for byte, the ID sections decoded (a counter around `dec_pts`:
+  the per-minute forms decode none, a question with handles only theirs, an ID's moment only its minute's), the
+  bytes read and the time (<= 1.3 x + 2 ms); fbf6ba81: 172 of 180 minutes in two rows, 42 failures (IDQ whole
+  13,760 ID sections vs 0, 20.1 vs 2.0 ms). `t_fix joinsafe 0 / 1`: a late result (its piece retired / still
+  open) for a minute whose chunk the rotation takes in the same pass goes beside the row, never joins it - the
+  archive copy and the store agree, every second's n right. `t_fix rejoin`: a retired piece's late result within
+  the protected window joins its row (one row, its chunk's bytes 0). `seed_ids.py` writes the worker's layout by
+  default (`--layout split` round 2's split minutes, `--layout minute` one row a minute in hour chunks); `t_fix
+  seedcmp`: the 24 h ADS-B day seeded in all three answers every form the same (split vs the others: one
+  IDT bearing 0.1 deg apart, the sum in another order), the split one at round 2's cost (IDQ 24 h 405 vs 55 ms,
+  IDT 24 h 716 vs 58 ms, 271,755 vs 0 ID sections decoded) - a store written before this round stays on the slow
+  path for those minutes until the rotation takes them. The round-2 split tests run on the writer before
+  (`old:` = ID_JOIN_S 0): `t_fix old:split 1-4`, `old:flags`, `old:keep`, `old:cut 0 / 1`; `t_ids` runs a third
+  of its seeds on each of: the writer before, joins at PROTECT_S, joins only within a few seconds. Mutants (6):
+  the own row never joined, a fresh piece's rows never joined, a row joined whatever the rotation may take (own /
+  fresh), the joined rows left in their chunk, their bytes left in its count - all caught.
+- T2: round 2's caps sentence held at one phase only. `t_fix capsw N step` walks the 60 phases (stored + given up
+  = taken, the directory's counts = the store's, no minute in two rows). fbf6ba81: 1,300 IDs 0 at every phase,
+  1,400 up to 0.14 % (phases 5-9), 1,700 up to 8.9 % (phases 5-14; round 2 measured phase 0). With T1 alone the cap was reached at 1,400 IDs at every phase (4.3 %: no chunk
+  change frees memory any more); now written pieces are let go at the cap (once a write): 1,600 / 1,700 IDs 0 at
+  all 60 phases, 1,800 0.89-1.12 %, 2,000 4.36-5.31 %. Mutant: no letting go - caught (1,600 IDs: 12.3 % at
+  phase 52).
+- T3: a piece that met a foreign row waited for the next flush's new chunk; at the stop (one last write) it was
+  neither written nor counted. Now the flush writes again at once in the new chunk. `t_fix stop3`: 10 of 10
+  stored after the stop's write (fbf6ba81: 0, none counted). Mutant: caught.
+- T4: a store row whose head or points do not decode was skipped with `ok` true / no flag 2 (an archive's
+  failure set them). Now the same: `t_fix stop3` asks IDQ, IDT, an ID's Q and the moment's IDs over a version-3
+  head and over damaged points: `ok` false, flag 2, `ids_ok` false. Mutants (head, points): caught.
+- Doc only: an IDQ entry's `plugin` under one ID text heard by two plugins is the newest piece's since round 2;
+  rows longer than a minute of an ID's `BRG_HIST_Q` may differ from dba4767f's in the last float bit.
+- The worst-case table measured again on the worker's layout and one row a minute (the table under "Wire"); the
+  reviewer's recipe on this code (`p_ans make2 ... drift`, copied from the review): IDQ 7 d 333 ms whole (fbf6ba81
+  3355 ms cut), IDT 7 d 661 ms whole (6917 cut), IDT 24 h 65 ms (1062).
