@@ -59,5 +59,28 @@
   {"event": "GB3ABC"}
  ],
  "tol_deg": 5
+},
+{
+ "id": "morse-piccon",
+ "title": "Two PicCon-style FM foxes taking turns on 146.565 MHz",
+ "description": "Two FM fox transmitters as a PicCon controller keys them (a handheld FM radio: carrier up, a tune and the callsign once in Morse on an AF tone, CTCSS under all of it), taking turns on one frequency, 60 s looped. K1ABC (the controllers' default order: a 15 s tune, then its ID at 21 WPM on an 800 Hz tone, CTCSS 162.2 Hz) from 0.6 s at 60 deg; W2XYZ (its ID, the tune, its ID again: 21 WPM on 1000 Hz, CTCSS 100.0 Hz, its carrier 120 Hz higher) from 22.3 s at 200 deg; both silent from ~47 s. Expect both named as Morse transmitters ('K1ABC on the air', 'W2XYZ on the air') with bearings 60 and 200 deg from their whole carriers: once its ID names a fox, from ~1.2 s before the ID's end (as far back as the receiver keeps) to its carrier-down. Two foxes taking turns this close in frequency are never presumed from carrier-up (the tune before K1ABC's ID gets no bearing).",
+ "rf_hz": 146565000.0,
+ "tuner_offset_hz": 300000,
+ "seconds": 60,
+ "vfo": {"bw_khz": 24, "demod": "NBFM"},
+ "steps": [
+  ["{tools}/morse_gen.py", "foxa.cf32", "--piccon", "tune,id", "--text", "K1ABC", "--wpm", "21", "--tone", "800", "--tone-dev", "850", "--ctcss", "162.2", "--ctcss-dev", "300", "--rate", "48000", "--offset", "0", "--at", "0.6", "--seconds", "60", "--rf", "146.565e6", "--seed", "1"],
+  ["{tools}/morse_gen.py", "foxb.cf32", "--piccon", "id,tune,id", "--text", "W2XYZ", "--wpm", "21", "--tone", "1000", "--tone-dev", "900", "--ctcss", "100.0", "--ctcss-dev", "300", "--rate", "48000", "--offset", "120", "--at", "22.3", "--seconds", "60", "--rf", "146.565e6", "--seed", "2"]
+ ],
+ "scene": {"rate": 48000, "snr_db": 8, "seed": 5, "sources": [
+  {"name": "K1ABC", "file": "foxa.cf32", "rate": 48000, "at": 0, "bearing": 60},
+  {"name": "W2XYZ", "file": "foxb.cf32", "rate": 48000, "at": 0, "bearing": 200}
+ ]},
+ "expect": [
+  {"tid": "K1ABC", "bearing": 60},
+  {"tid": "W2XYZ", "bearing": 200},
+  {"event": "K1ABC on the air"}
+ ],
+ "tol_deg": 5
 }
 ]

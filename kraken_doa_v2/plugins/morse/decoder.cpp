@@ -67,7 +67,8 @@ constexpr double HANDOVER_DB = 6;          // a transmitter moves to a channel t
 constexpr double CALL_DPRIME = 6;          // levels this clear: one perfect sighting names a callsign
 constexpr double PENDING_S = 1.2;          // marks this recent still reach the DoA (the host keeps 1.5 s)
 constexpr double CARRIER_BACK_S = 1.25;    // whole-carrier packets reach this far back (the host keeps 1.5 s)
-constexpr double PACKET_S = 0.24;          // a DoA packet's length (the host takes <= 0.25 s)
+constexpr double PACKET_S = 0.24;
+constexpr double SEG_EDGE_S = 0.02;        // a segment's packets keep this far from its edges (the tracker's timing)          // a DoA packet's length (the host takes <= 0.25 s)
 // the next burst presumed the same transmitter (an FM fox sending its ID once
 // around a tune: the tune before the ID gets its bearing) only when: the last
 // PRESUME_BURSTS bursts of this channel were all named by that transmitter's
@@ -85,7 +86,7 @@ constexpr int PRESUME_BURSTS = 2;
 constexpr double PRESUME_SEP_HZ = 1500;
 constexpr double PRESUME_GAP_S = 900;
 constexpr double PRESUME_WAIT_S = 1.5;     // a burst's sub-tone is measured within this (else no presumption)
-constexpr double FM_WIDTH_HZ = 7000;       // a carrier this wide (99 % of its power) is FM
+constexpr double FM_HOLD_S = 2.0;          // an FM carrier on this long in one piece is held through the marks
 
 struct ArdfCode {
     const char* code;
@@ -143,6 +144,21 @@ bool truncation_of(const std::string& word_code, const std::string& code_text) {
         full += m;
     }
     return word_code.size() < full.size() && full.compare(0, word_code.size(), word_code) == 0;
+}
+
+// a word whose marks are the start or the end of code_text's (its first or
+// last marks lost: "K1ABN" for K1ABC, "S4LMN" for KB4LMN)
+bool piece_of(const std::string& word_code, const std::string& code_text) {
+    std::string full;
+    for (char ch : code_text) {
+        const char* m = morse_code(ch);
+        if (!m) return false;
+        if (!full.empty()) full += ' ';
+        full += m;
+    }
+    if (word_code.size() >= full.size()) return false;
+    return full.compare(0, word_code.size(), word_code) == 0 ||
+           full.compare(full.size() - word_code.size(), word_code.size(), word_code) == 0;
 }
 
 struct Token {
@@ -381,15 +397,19 @@ private:
                      fmt(" q%.2f", w.quality) + fmt(" %.1f WPM", wpm) + fmt(" bias %.1f", w.bias_ticks) +
                      fmt(" .. %.3f", te));
         const bool clean = w.unknown == 0 && w.quality >= 0.75;
+        // a known transmitter's ID with its first or last marks lost: a cut word
+        bool cut = w.cut;
+        for (const auto& [id, x] : txs_)
+            if (!cut && id != w.text && piece_of(w.code, id)) cut = true;
         // a presumed transmitter, and the burst sends another's ID: the presumption ends now
-        if (c.presumed && clean && !c.id.empty() && w.text != c.id && (ardf_code(w.text) || is_callsign(w.text))) {
+        if (c.presumed && clean && !cut && !c.id.empty() && w.text != c.id && (ardf_code(w.text) || is_callsign(w.text))) {
             if (debug_) host.log(fmt("[%8.3f] ", ta) + fmt("ch%.0f presumption refuted: ", c.chan) + c.id + " / " + w.text);
             c.presumed = false;
             c.att_seg = 0;
             id_off(c, ta);
         }
-        if (w.cut) {
-            // its first mark may be missing: shown, not counted, names only what was named before
+        if (cut) {
+            // its first (or last) marks may be missing: shown, not counted, names only what was named before
             std::string shown = w.text;
             for (char& ch : shown) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
             c.text += shown + " ";
@@ -504,7 +524,7 @@ private:
             if (te < a || te > e) continue;
             if (c.att_seg != sg.id) {
                 c.att_seg = sg.id;
-                c.att_to = std::max(c.att_to, a);
+                c.att_to = std::max(c.att_to, a + SEG_EDGE_S);
             }
             c.named_burst = sg.burst;
             txs_[c.id].whole = true;
@@ -525,10 +545,13 @@ private:
         auto it = chans_.find(ci.chan);
         if (it == chans_.end()) return;
         ChanState& c = it->second;
-        // FM: the observables say so, or its carrier has a sub-tone or an FM's width
-        if (fm_signal(ci)) c.fm = true;
+        // FM with its carrier on through the marks (FM_HOLD_S): the observables
+        // say FM and a burst outlasts a mark by far (an FM fox keyed with its
+        // carrier - and A1A - keep the bearing from their marks)
+        bool held = false;
         for (const auto& sg : ci.segs)
-            if (sg.settled && (sg.ctcss_hz > 0 || sg.bw_hz >= FM_WIDTH_HZ)) c.fm = true;
+            if (sg.e_abs - sg.a_abs >= FM_HOLD_S * FS) held = true;
+        if (fm_signal(ci) && held) c.fm = true;   // kept: a second carrier on top upsets the observables, not the carrier
         if (!whole(c) || ci.segs.empty()) return;
         const double now = host.time();
         if (c.att_seg && !c.id.empty()) {
@@ -538,7 +561,8 @@ private:
             if (!sg) {
                 c.att_seg = 0;
             } else {
-                send(c, std::max(c.att_to, t_of(sg->a_abs)), t_of(sg->e_abs), sg->bw_hz, !sg->open);
+                send(c, std::max(c.att_to, t_of(sg->a_abs) + SEG_EDGE_S), t_of(sg->e_abs) - (sg->open ? 0 : SEG_EDGE_S),
+                     sg->bw_hz, !sg->open);
                 if (!sg->open) c.att_seg = 0;   // a step (someone on top) or carrier-down: no more
             }
         }
@@ -563,7 +587,7 @@ private:
             }
             if (!c.id.empty()) {
                 if (c.att_seg == 0 || c.att_seg == sg.id) {
-                    if (c.att_seg == sg.id) send(c, c.att_to, e, sg.bw_hz, true);
+                    if (c.att_seg == sg.id) send(c, c.att_to, e - SEG_EDGE_S, sg.bw_hz, true);
                     c.att_seg = 0;
                     c.presumed = false;
                     id_off(c, e);
@@ -606,7 +630,7 @@ private:
         if (c.id != id) return;
         c.presumed = true;
         c.att_seg = sg.id;
-        c.att_to = a;
+        c.att_to = a + SEG_EDGE_S;
     }
 
     // whole-carrier packets [a, e) (host time), back to back, no older than
@@ -807,18 +831,22 @@ private:
         c.fit_line = 0;
         c.n_line = 0;
         while (!l.empty() && l.back() == ' ') l.pop_back();
-        // a line of nothing but transmitters' IDs: they have their own events
+        // a line of nothing but transmitters' IDs: they have their own events;
+        // and a line with one real word (3+ letters) among fragments: an ID
+        // sent once and not confirmed (a misread callsign), no text
         {
             std::string rest, wd;
+            int words3 = 0;
             for (size_t i = 0; i <= l.size(); i++) {
                 if (i < l.size() && l[i] != ' ') {
                     wd += l[i];
                     continue;
                 }
                 if (!wd.empty() && txs_.find(wd) == txs_.end()) rest += wd + " ";
+                if (wd.size() >= 3) words3++;
                 wd.clear();
             }
-            if (rest.empty()) return;
+            if (rest.empty() || words3 < 2) return;
         }
         // only a transmission that is Morse throughout (voice, pulse trains and
         // noise make short "words" of E, T, I ... with no rhythm)

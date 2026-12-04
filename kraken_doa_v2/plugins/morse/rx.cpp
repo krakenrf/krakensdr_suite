@@ -86,6 +86,7 @@ constexpr double CAND_BETTER = 1.3;     // a keyed candidate replaces a keyed to
 // through the other's observable (+-125 Hz) - a tune's note next to the ID's
 // pitch. The tone is the one whose discriminator line is PRODUCT_RATIO stronger
 constexpr double PRODUCT_RATIO = 2.0;
+constexpr float SIDE_ASYM = 10;         // a discriminator line whose RF sidebands differ this much (10 dB) is another carrier
 constexpr double SAME_KEYING = 0.7;     // two pitches' marks this alike (shared / all ticks on): the same Morse
 constexpr int WARM = 20;               // ticks before a fresh observable's levels are valid (its low-pass + smoothing)
 constexpr float GATED = -400;           // a level not counted (the FM observable with no carrier)
@@ -118,6 +119,7 @@ constexpr double CHANGE_SIGMAS = 4;     // a segment change: also this many time
 constexpr double SIGMA_RATE = 0.01;     // ... learnt over ~100 ticks
 constexpr double LOCK_S = 30;           // a tone that read a clear word stays (no carrier tracked: this long)
 constexpr double SHORT_END_S = 1.0;     // a transmission of a few marks (no speed of its own) is over after this pause, with a known speed
+constexpr int BAD_WORDS = 2;           // a transmission reading this many bad words in a row may change its observable
 constexpr double TUNE_TOUCH = 1;        // a word this many units (4 - 15 ticks) from a tune's notes is cut
 
 }  // namespace
@@ -948,6 +950,7 @@ private:
     // the tone's own level in its marks (dB, per view) and the ticks a tune played
     double mark_db_[2] = {0, 0};
     int mark_n_ = 0;
+    int bad_run_ = 0;                // words in a row that read badly
     int64_t pend_a_ = -1000000, pend_e_ = -1000000;
     int64_t lock_t_ = -1, lock_seg_ = 0;      // a clear word read on the tone: when, in which segment
     std::deque<std::pair<int64_t, int64_t>> tune_;
@@ -1289,6 +1292,7 @@ private:
 public:
     // a word read (after its cut flag): a clear one locks the tone
     void note_word(const Word& w) {
+        bad_run_ = !w.cut && w.unknown == 0 && w.quality >= 0.85 ? 0 : bad_run_ + 1;
         if (w.cut || w.unknown || w.quality < 0.9 || w.text.size() < 3) return;
         lock_t_ = t_;
         lock_seg_ = !segs_.empty() && segs_.back().open ? segs_.back().id : 0;
@@ -1330,11 +1334,23 @@ private:
     // keys too: then only one keyed much more clearly (CAND_BETTER), and in
     // the middle of a transmission that read, only with the same marks (the
     // tone's sideband, a sub-tone's product with it: the same Morse read better)
-    // the discriminator's line at pitch f (+-1 bin)
-    float fline(double f) const {
+    // the discriminator's line at pitch f (+-1 bin) in the frames wholly
+    // inside the marks of a key (its median; 0 = fewer than 2 such frames) -
+    // during the marks, not on average (a tune's note is loud in between)
+    float fline(double f, const Keyed& K) const {
         const int k = static_cast<int>(std::lround(f / SBIN_HZ));
-        if (k < 1 || k + 1 >= NS / 2) return 0;
-        return std::max({favg_[static_cast<size_t>(k - 1)], favg_[static_cast<size_t>(k)], favg_[static_cast<size_t>(k + 1)]});
+        if (k < 1 || k + 1 >= NDB || K.on.empty()) return 0;
+        std::vector<float> v;
+        for (const auto& fr : dfr_) {
+            if (fr.t0 < 0) continue;
+            bool on = true;
+            for (int64_t t = fr.t0 + 2; t < fr.t0 + 14 && on; t++) {
+                const int64_t i = t - K.first;
+                on = i >= 0 && i < static_cast<int64_t>(K.on.size()) && K.on[static_cast<size_t>(i)];
+            }
+            if (on) v.push_back(std::max({fr.p[k - 1], fr.p[k], fr.p[k + 1]}));
+        }
+        return v.size() < 2 ? 0.0f : median_f(v);
     }
     static bool subtone_apart(double f1, double f2) {
         const double d = std::fabs(f1 - f2);
@@ -1375,9 +1391,10 @@ private:
         if (best.d <= 0) return;
         // a product of the tone with the sub-tone: the tone itself instead
         for (auto& c : cands_) {
-            if (!subtone_apart(c.f, bf) || fline(c.f) < PRODUCT_RATIO * fline(bf)) continue;
+            if (!subtone_apart(c.f, bf) || std::fabs(c.f - bf) < 30) continue;
             Keyed k = keyed_at(c.f);
             if (k.d <= 0 || agreement(k, best) < SAME_KEYING) continue;
+            if (fline(c.f, best) < PRODUCT_RATIO * fline(bf, best)) continue;
             if (dbg) std::fprintf(stderr, "  %.0f is a product of %.0f\n", bf, c.f);
             best = std::move(k);
             bf = c.f;
@@ -1389,7 +1406,7 @@ private:
             if (dbg) std::fprintf(stderr, "  vs tone %.0f d' %.1f same %d\n", tone_, cur.d, same);
             if (same && subtone_apart(tone_, bf)) {
                 // the same Morse a sub-tone's pitch away: the stronger discriminator line
-                if (fline(bf) < PRODUCT_RATIO * fline(tone_)) return;
+                if (fline(bf, cur) < PRODUCT_RATIO * fline(tone_, cur)) return;
             } else {
                 if (lk) return;
                 if (cur.d > 0 && best.d < CAND_BETTER * cur.d) return;
@@ -1590,7 +1607,9 @@ private:
             return pick == PICK_AUTO || (pick == PICK_CARRIER && s == SRC_CARRIER) || (pick == PICK_TONE && s != SRC_CARRIER);
         };
         auto score = [&](int s, int v) { return lv_[s][v].dprime * (s == SRC_FM ? 1.25 : 1.0); };
-        if (!cur_ok || !ms_.in_tx()) {
+        // between transmissions, or in one that reads badly (no clean word
+        // yet, or BAD_WORDS bad ones in a row): another observable 1.2 x clearer
+        if (!cur_ok || !ms_.in_tx() || ms_.clean_words() == 0 || bad_run_ >= BAD_WORDS) {
             int bs = -1, bvv = -1;
             for (int s = 0; s < NSRC; s++) {
                 if (!allowed(s)) continue;
@@ -2034,6 +2053,12 @@ private:
             }
             for (int bk : {b1, b2}) {
                 if (!bk) continue;
+                // FM's sidebands at +-f are equal (any index, any number of
+                // tones); a line on one side only is another carrier beating
+                // with this one in the discriminator - not a tone
+                auto side = [&](int k) { return std::max({P(k - 1), P(k), P(k + 1)}); };
+                const float up = side(bk), lo = side(-bk);
+                if (std::max(up, lo) > 10 * noise && std::max(up, lo) > SIDE_ASYM * std::min(up, lo)) continue;
                 const double d = parabolic(db(F(bk - 1)), db(F(bk)), db(F(bk + 1)));
                 tone_line((bk + d) * SBIN_HZ, F(bk) / fn);
             }
