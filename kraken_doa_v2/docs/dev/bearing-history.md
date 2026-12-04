@@ -2345,7 +2345,10 @@ archive leave `idblk` rows the readers skip. Nothing it does corrupts or wipes e
   heard second (an earlier frequency's End; a VFO's ID heard within 120 s: Now).
 - The IDs at a moment: pointing reads them from the traces already there (the traced IDs at the trace row under
   the pointer, only from traces of the filter and frame shown) - nothing is asked per pointer move; a kept moment
-  (click) asks `BRG_HIST_AT ..:<frame>:1` and takes its `ids` (complete up to 200, "+N" beyond). Either way the IDs
+  (click) asks `BRG_HIST_AT ..:<frame>:1` and takes its `ids` (complete up to 200, "+N" beyond; `ids_cut` - the
+  receiver's read limit - said as "a part"; over a row longer than an hour - a 40-day view, a 7-day graph of few
+  rows - it asks the hour of the row at the pointer (`BH_AT_ID_MAX` = 3600 s, the receiver's bound: never a longer
+  question) and says so: "heard 04:28 – 05:28: a part of the 5.5 h row"). Either way the IDs
   are lit in the list (`.at`), named in the readout and drawn in the moment's polar plot as marks in their colours
   (`PolarPlot.draw` marks). A pointed moment never under-reports: when the traces are cut (64 of N) the readout
   says in its text that it is a part - "3 of 64 traced · up to 12 more may have been heard: click for all", or
@@ -2354,8 +2357,14 @@ archive leave `idblk` rows the readers skip. Nothing it does corrupts or wipes e
   moment keeps its lobe readable (`bhMarksDraw`): names for at most 5 (`BH_MARK_NAMES`: the one hovered or focused
   in the list first, then by confidence), each cut to fit and kept inside the canvas, the others a short tick at
   the rim; the readout says how many.
-  An ID's own moment (its graph): its bearing and confidence as the polar's line, no lobe (the answer has none),
-  and "Not on the map" (the answer has no position: a wire gap, below).
+  An ID's own moment (its graph, pointed or kept; the same 3600 s bound): its bearing and confidence as the
+  polar's line, no lobe (the answer has none); on the map exactly as the frequency's moment - one code
+  (`bhMapDraw`): from the station's position that second (the answer's `lat` / `lon`) the bearing line in the
+  frame's north reference, the dot, the label with the ID's short name; "Not on the map: no position" only when the
+  recording has no position for it (null), "... no heading" when the frame has no north reference then (the
+  relative frame, no heading). An ID heard without a bearing (null): "no bearing", the position alone on the map,
+  a flat polar (no lobe and no mark - before, such a moment threw in `bhApplyPolar`). Not found in a cut answer:
+  "Not heard in what was read (the receiver's read limit)".
 - One ID picked (`bhUi.id` = {mhz, tid, t1, last, label, pl, pk}: the frequency + the ID text, never a bare
   handle): on a VFO while it was heard within 120 s (`BH_ID_HEARD`) and the view is at Now the graph follows the
   present; otherwise its own view end (`bhIdOwnEnd`, like an earlier frequency's End) at its last heard second.
@@ -2386,8 +2395,20 @@ archive leave `idblk` rows the readers skip. Nothing it does corrupts or wipes e
 - Questions: per kind (q = probe / check / list / find in that order, t = traces) one in flight, the next built
   when sent (a moving view ends with its newest), >= 300 ms apart (`BH_ID_GAP`); a question not answered in
   `BH_Q_LOST` is forgotten (and asked again if still wanted). None while the window is closed, in File mode,
-  outside coherent mode, without the capability (or before this connection's status says it) or a subject. A `brg_hist_ids_err` ends the question (an ID's history / moment refused: the whole
-  signal). The histogram's rows at most 999 with the capability (an ID question <= 1000 rows).
+  outside coherent mode, without the capability (or before this connection's status says it) or a subject. A `brg_hist_ids_err` ends the question (an ID's history refused: the whole
+  signal; a moment refused: nothing waits for it, the next is asked). The histogram's rows at most 999 with the
+  capability (an ID question <= 1000 rows). Every question is strictly formed (integers as digits - the grid's
+  ends, rows, the moment's seconds and bearing; the filter lowercase hex): the receiver answers nothing else
+  (tested: every question of `t_wire` against its grammar).
+- The receiver's read limit (its fix round 1: 64 MiB a question): an `IDQ` answer with `cut` - the count "at least
+  N", the control "(N+)", the header "list: a part (read limit)"; traces with flag 16 - "traces: a part (read
+  limit)" (also with "N of M"), and a pointed moment's IDs "of what was read: a part"; an ID's history (the
+  `RHT3` trailer's flag 16) - the caption's words "a part: the receiver's read limit was reached - the rest of the
+  span is not in it". Never shown as the whole.
+- A bearing can be null anywhere (heard, no bearing): "—" in the list, no mark and no "0°" at a moment, no trace
+  point (a trace row 0xFFFF with a count lights the strip only), "no bearing" for an ID's moment. Dir mode (0:0,
+  over 7 days): the rows' counts and times are the whole recording's (their tooltip says "In the recording"), no
+  strip, no bearing.
 - Replay, Export and Delete stay the whole signal's (the frequency's rows): Replay's tooltip says so while an ID
   is picked, Delete's that it deletes the whole signal and every ID; nothing claims to be the ID's. Replay's
   pre-check (`bhRpEstimate`, "too long for a replay") works with a pick: the ID's histogram's watched seconds
@@ -2400,9 +2421,11 @@ archive leave `idblk` rows the readers skip. Nothing it does corrupts or wipes e
   frequency cut): at 1920 and 2560 px whole; at 1600 px not - the top line is 549 px, the wider select (+32 px)
   would cost the Recording text its "every 1 s" (it already drops "since ..." there). An earlier frequency's select
   is wide as before.
-- The Recording popover: the IDs switch (`#dr-ids`, `BRG_HIST_IDS:0|1`) shown only with the capability.
-- Gaps of the wire (reported, not worked around): an ID's `BRG_HIST_AT` answer has no `lat` / `lon` (its moment
-  can't go on the map) and no lobe; `BRG_HIST_IDT` has no per-row count of the IDs heard (a pointed moment of a cut
+- The Recording popover: the IDs switch (`#dr-ids`, `BRG_HIST_IDS:0|1`) shown only with the capability; the
+  Bearings window's store lines say "N ID results not kept" beside the store's error when the status'
+  `ids.dropped` is above 0 (its tooltip: the queue full, the caps, a failed write).
+- Gaps of the wire (reported, not worked around): an ID's moment has no lobe; `BRG_HIST_IDT` has no per-row count
+  of the IDs heard (a pointed moment of a cut
   trace set can only say "up to N more may have been heard" - a u16 per row would make it exact, cheaply: the
   pieces' heads are read anyway).
 
@@ -6565,3 +6588,18 @@ with the commit in line 1; load 17-25 on 16 cores):
   receiver is replaced on the same port by fpb (24db7dbf), then mainb (9d6f2523), then testb again. `t_live` - P2
   a real wheel near the top and the bottom under a pick following the present (the P25 scene through the real
   decoder): the equivalence after each step, the VFO view untouched, Whole signal gives it back.
+- The receiver's fix round 1 on the page (its wire at dba4767f; the TEST receiver rebuilt from it, the store seeded
+  by its `seed_ids.py`): `t_wire` (a fake receiver speaking that wire - strict grammar, no answer to a malformed
+  question, the 3600 s moment bound with `brg_hist_ids_err`, `lat` / `lon` / `cut`, `ids_cut`, IDQ `cut` and dir
+  mode, IDT flag 16 and 0xFFFF rows with a count, the RHT3 trailer's flag 16, null bearings, `dropped`): W1 a
+  picked ID's kept moment on the map (the bearing line from the position, the label; no position: "Not on the map:
+  no position", nothing drawn; the relative frame: "... no heading"), W2 an ID's moment on a 6-day graph of 20 rows
+  (25,920 s a row) and the moment's IDs on a 40-day view asked over 3600 s exactly, answered, said as a part; a
+  refused moment leaves nothing waiting; W3-W6 the read limit said wherever its flag comes; W7 null bearings ("—",
+  no mark, no NaN, "no bearing", the position alone on the map - and no exception: such a moment threw in
+  `bhApplyPolar` before); W8 every question strictly formed; W9 dropped: 25 / 25; 9 / 25 on the page before.
+  Mutants: the bound removed, the position dropped, the list's cut ignored - caught. End to end `t_mape2e` (real
+  mouse, the map tab): the geometry on the new receiver (the page's traces and the ID's own histogram asked on the
+  same grid: the same 162 rows heard, each trace point on its histogram's brightest cell within 1.5 deg), a picked
+  ID's kept moment with the station's position (47.5, 8.5) and its line on the map, the moment's IDs on a 40-day
+  view over 3600 s, every question of the session strictly formed, nothing refused in the receiver's log.
