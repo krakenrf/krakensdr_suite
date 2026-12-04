@@ -747,6 +747,8 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .bh-ptabs button + button {border-left:1px solid var(--l4)}
 .bh-ptabs button[aria-pressed="true"] {background:var(--ac-d);color:var(--t0);font-weight:600}
 .bh-pane-w.ids .bh-cap {display:none}
+/* (the list wider than the live plot - only while it is shown: a callsign and its ICAO readable at 1600 px) */
+.bh-pane-w.ids {flex:1.35 1 0}
 .bh-pane-w.ids canvas {display:none}
 .bh-pane-w.ids.tk canvas {display:block;flex:0 0 140px}
 .bh-ids {flex:1 1 auto;min-height:0;display:flex;flex-direction:column;gap:3px;font-size:11.5px;color:var(--t2);container-type:inline-size}
@@ -774,10 +776,11 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .bh-idf {flex:none;max-height:40%;overflow-y:auto;overflow-x:hidden}
 .bh-idf:empty {display:none}
 .bh-idfh {color:var(--t4);padding:3px 2px 2px;border-top:1px solid var(--l2)}
-.bh-idfr {grid-template-columns:8px minmax(0,1fr) auto}
-.bh-idfl {color:var(--t4);white-space:nowrap;font-variant-numeric:tabular-nums}
-@container (max-width:250px) { .bh-idr {grid-template-columns:8px minmax(0,1fr) 32px 36px} .bh-idr .bh-ida {display:none} .bh-idfr {grid-template-columns:8px minmax(0,1fr) auto} }
-@container (max-width:180px) { .bh-idr {grid-template-columns:8px minmax(0,1fr) 32px} .bh-idr .bh-idt {display:none} .bh-idfl {display:none} }
+.bh-idr.bh-idfr {grid-template-columns:8px minmax(0,1fr);row-gap:0}
+.bh-idfl {grid-column:2;color:var(--t4);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:10.5px;font-variant-numeric:tabular-nums}
+/* (a narrow pane: the activity strip goes first, then the last heard time - both stay in the row's tooltip) */
+@container (max-width:280px) { .bh-idr {grid-template-columns:8px minmax(0,1fr) 32px 36px} .bh-idr .bh-ida {display:none} }
+@container (max-width:200px) { .bh-idr {grid-template-columns:8px minmax(0,1fr) 32px} .bh-idr .bh-idt {display:none} }
 .bh-idv {display:flex;flex-wrap:wrap;gap:2px 8px;margin-top:2px}
 .bh-idv > span {display:inline-flex;align-items:center;gap:3px;white-space:nowrap}
 .bh-pop .ctrl-row[hidden] {display:none}
@@ -959,8 +962,11 @@ body.ai-dk-off .ai-dk-hist,body.ai-dk-off .ai-dk-head .ai-on {display:none !impo
   #bh-view:empty {visibility:hidden}
   .bh-pane {flex:none;height:170px}
   .bh-pane.bh-pane-h {height:300px}
-  .bh-pane.bh-pane-w.ids {height:280px}
-  .bh-hl #bh-idm {flex:0 1 auto;max-width:42%}
+  .bh-pane.bh-pane-w.ids {flex:none;height:280px}
+  /* (the IDs' control on a line of its own: the VFO keeps its width) */
+  .bh-head.ids .bh-hl {flex-wrap:wrap;row-gap:4px}
+  .bh-head.ids .bh-hl #bh-vfo {flex:1 1 0}
+  .bh-head.ids .bh-hl #bh-idm {order:9;flex:1 1 100%;max-width:none;width:auto !important}
 }
 .slider {flex:1;height:5px;-webkit-appearance:none;background:var(--l1);outline:none;border-radius:2px;max-width:120px}
 .slider::-webkit-slider-thumb {-webkit-appearance:none;width:14px;height:14px;background:var(--ac);cursor:pointer;border-radius:50%}
@@ -45266,7 +45272,10 @@ setInterval(() => {
   if (bhId.dir && !(bhId.dir.total > 0) && performance.now() - bhId.dir.at > BH_ID_PROBE && bhIdNeed()) bhIdWant('q', 'probe');
   // (the picked ID's history not answered within BH_ID_WAIT: the whole signal - the pick stays remembered)
   if (bhId.hAsk && performance.now() - bhId.hAsk.at > BH_ID_WAIT && !(bhHist && bhHist.vfo === bhId.hAsk.gs)) {
+    const gs = bhId.hAsk.gs;
     bhId.hAsk = null;
+    // (its question given up at once: the frequency's graph is asked now, not after BH_Q_LOST)
+    if (bhQFly && bhQSubjOf(bhQFly.req) === gs) bhQFly = null;
     if (bhIdPickOn()) { bhId.lost = true; bhReconcile(); }
   }
 }, 1000);
@@ -45278,7 +45287,7 @@ function bhIdOnIds(m) {
   K.fly = null;
   const ids = Array.isArray(m.ids) ? m.ids.filter(e => e && typeof e.h === 'string' && typeof e.id === 'string') : [];
   if (f.sk === bhId.sk && +m.track === f.track) {
-    const now = performance.now();
+    const now = performance.now(), was = bhIdShown();
     if (f.what === 'probe') {
       bhId.dir = {total: +m.total || 0, at: now};
       if (bhId.dir.total > 0) bhIdViewMoved();
@@ -45301,7 +45310,8 @@ function bhIdOnIds(m) {
     } else if (f.what === 'find') {
       bhId.found = {q: f.q, total: +m.total || 0, n: ids.length, ids};
     }
-    bhRenderSide();
+    // (a probe that found none changes nothing shown: a page without IDs does no more than one did before)
+    if (f.what !== 'probe' || bhIdShown() !== was) bhRenderSide();
     if (f.what === 'list') bhDrawSoon();
   }
   bhIdPump();
@@ -45540,8 +45550,8 @@ function bhIdRender() {
   const pname = P ? bhIdName(bhIdEntry(bhIdHandle(bhIdSubj().track, P.tid)) || {id: P.tid, label: P.label, plugin: P.pl, packet: P.pk}) : '';
   const opts = !shown ? '' : '<option value="">Whole signal</option>' + `<option value="*">Every ${digEsc(word)}${L ? ' (' + L.total.toLocaleString() + ')' : ''}</option>` +
                (P ? `<option value="p">${digEsc(pname)}</option>` : '');
-  if (sel.hidden === shown) sel.hidden = !shown;
-  if (sel.dataset.html !== opts && document.activeElement !== sel) { sel.dataset.html = opts; sel.innerHTML = opts; }
+  if (sel.hidden === shown) { sel.hidden = !shown; const hd = $id('bh-head'); if (hd) hd.classList.toggle('ids', shown); }
+  if ((sel.dataset.html || '') !== opts && document.activeElement !== sel) { sel.dataset.html = opts; sel.innerHTML = opts; }
   if (shown && document.activeElement !== sel && sel.value !== mode) sel.value = mode;
   if (shown) {   // (the closed control as wide as its choice: measured when the choice's text changes)
     const txt = sel.options[sel.selectedIndex] ? sel.options[sel.selectedIndex].textContent : '';
