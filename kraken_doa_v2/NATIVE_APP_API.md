@@ -299,8 +299,15 @@ lowercase hex>`. `<subject>` = a VFO number or `T<track>`; frames as below
 (`BRG_HIST_AT ...:1`) at most 3600 s (longer: refused with
 `{"brg_hist_ids_err":{req, q, err}}`); `BRG_HIST_IDQ` over `span_max` (or
 `0:0`) is not refused: it answers from the directory (`mode` "dir"). Every
-question reads at most 64 MiB of the recording; beyond, its answer is cut
-there and says so (`cut` / `ids_cut` true, binary flag 16). Malformed
+question reads at most 64 MiB of the recording (an ID traces answer whose
+IDs are picked may read the same part twice: at most 128 MiB), newest first;
+where the next part would pass that, its answer is cut and says so (`cut` /
+`ids_cut` true, binary flag 16). A cut answer is the NEWEST part of the span,
+whole, and nothing older: rows from row 0 (the newest) up to where reading
+stopped are as uncut, that row partly, older rows empty; a list's `l` / `brg`
+and the moment's IDs are each ID's latest point (counts: the part read; an ID
+heard only before it is missing); an ID's moment is the point nearest the
+bearing among the part read. Never an ID without points. Malformed
 questions (a space, a sign, trailing text in a number field) get no answer.
 A bearing is never 0 for "none": results that cancel give no point / null /
 0xFFFF.
@@ -578,7 +585,8 @@ Sub `3`, ID traces (after `BRG_HIST_IDT`): `req` uint32, `vfo` int32,
 `track` int64, `t0` f64, `t1` f64, `rows` uint32, `frame` uint32, `nids`
 uint32, `total` uint32 (IDs found before the cap), `flags` uint32 (1 some
 from archives, 2 an archive could not be read, 4 cut by the cap, 8 per-minute
-rows, 16 cut by the read limit), `ms` uint32 (64 bytes with type and sub); then per ID: uint16 length
+rows, 16 cut by the read limit: the newest rows from row 0 answered, the older
+ones empty), `ms` uint32 (64 bytes with type and sub); then per ID: uint16 length
 + the handle, uint16 length + the ID text (UTF-8), `rows` uint16 bearings
 (0.1 deg, 0xFFFF none - also when the row's points cancel; row 0 the newest),
 `rows` u8 points in the row (with that frame's heading known).
