@@ -5,14 +5,17 @@
 
 #include "sigmf.hpp"
 
+#include "config.hpp"        // SAMPLE_RATE_HZ, decimation_for_bandwidth
 #include "geo_address.hpp"   // geo::json_parse
 
 #include <openssl/evp.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cerrno>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <dirent.h>
@@ -440,6 +443,7 @@ void read_kraken(const Json& o, Recording* r) {
     if (const Json* b = o.get("krakensdr:band"); b && b->type == Json::OBJ) {
         r->band_offset_hz = num(b->get("offset_hz"), r->band_offset_hz);
         r->tuner_hz = num(b->get("tuner_hz"), r->tuner_hz);
+        r->band_bw_hz = num(b->get("bandwidth_hz"), r->band_bw_hz);
     }
     if (const Json* s = o.get("krakensdr:station"); s && s->type == Json::OBJ && !r->station_valid) {
         const double la = num(s->get("lat"), NAN), lo = num(s->get("lon"), NAN);
@@ -546,6 +550,35 @@ bool load_stream(const Files& f, const std::string& meta_name, Stream* s, Json* 
 }
 
 }  // namespace
+
+double band_width_hz(const Recording& r, const char** how) {
+    if (how) *how = "";
+    if (r.format != "band" || !(r.rate > 0)) return 0;
+    const int D = static_cast<int>(std::lround(SAMPLE_RATE_HZ / r.rate));
+    if (D < 1 || std::fabs(D * r.rate - SAMPLE_RATE_HZ) > 0.5) return 0;
+    // a width is taken only if it runs at the recording's rate
+    auto fits = [&](double w) { return w > 0 && w <= SAMPLE_RATE_HZ && decimation_for_bandwidth(static_cast<int>(std::lround(w))) == D; };
+    if (fits(r.band_bw_hz)) {
+        if (how) *how = "band";
+        return r.band_bw_hz;
+    }
+    // the recorder's description: "... VFO D<n> band <x> kHz[ - notes]"
+    for (size_t at = r.description.find("VFO D"); at != std::string::npos; at = r.description.find("VFO D", at + 5)) {
+        size_t k = at + 5;
+        while (k < r.description.size() && std::isdigit(static_cast<unsigned char>(r.description[k]))) k++;
+        if (k == at + 5 || r.description.compare(k, 6, " band ") != 0) continue;
+        const char* p = r.description.c_str() + k + 6;
+        char* end = nullptr;
+        const double khz = std::strtod(p, &end);
+        if (end == p || std::strncmp(end, " kHz", 4) != 0) continue;
+        if (fits(khz * 1e3)) {
+            if (how) *how = "description";
+            return std::round(khz * 1e3);
+        }
+    }
+    if (how) *how = "rate";
+    return SAMPLE_RATE_HZ / static_cast<double>(D);
+}
 
 bool open_recording(const std::string& path_in, Recording* r, std::string* err) {
     *r = Recording();

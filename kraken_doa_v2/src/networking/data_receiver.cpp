@@ -1412,7 +1412,7 @@ void DataReceiver::decimation_processor_thread() {
                     }
                     if (m > 0 && ns > 0)
                         rec::on_band_block(inst->id, raw_packet.seq, ptr, m, ns, result.decimated_data.output_rate_hz,
-                                           static_cast<double>(coherent_tuner_hz()) + result.decimated_data.freq_offset_hz,
+                                           result.decimated_data.bandwidth_hz, static_cast<double>(coherent_tuner_hz()) + result.decimated_data.freq_offset_hz,
                                            result.decimated_data.freq_offset_hz, raw_packet.noise_source_active != 0,
                                            raw_packet.phase_compensation_state);
                 }

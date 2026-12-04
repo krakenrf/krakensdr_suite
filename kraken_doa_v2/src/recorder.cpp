@@ -755,19 +755,6 @@ void writer_main(std::shared_ptr<IqSession> sp) {
 }
 
 // --- start -------------------------------------------------------------------------
-// The passband gain of a VFO of that width: the product of its decimator's
-// stage gains, each the sum of its taps (SharedDecimator::planStages - the
-// plan the VFO runs; measured through the decimator: within 0.08 %, and 2.4
-// MHz / width within 0.3 %)
-double vfo_gain_for(int bandwidth_hz) {
-    double g = 1;
-    for (const auto& st : SharedDecimator::planStages(bandwidth_hz).stages) {
-        double sum = 0;
-        for (float t : st.taps) sum += t;
-        g *= sum;
-    }
-    return g > 0 && is_finite_value(g) ? g : 1.0;
-}
 
 // the array's settings as commands (playback puts them back), WIDEBAND as the
 // UCA of its ring
@@ -1340,6 +1327,21 @@ std::string settings_json_locked() {
 
 }  // namespace
 
+// The passband gain of a VFO of that width: the product of its decimator's
+// stage gains, each the sum of its taps (SharedDecimator::planStages - the
+// plan the VFO runs; measured through the decimator: within 0.08 %, and 2.4
+// MHz / width within 0.3 %). The recorder divides it out; the playback
+// divides it out of an older band recording (recorder.hpp)
+double vfo_gain_for(int bandwidth_hz) {
+    double g = 1;
+    for (const auto& st : SharedDecimator::planStages(bandwidth_hz).stages) {
+        double sum = 0;
+        for (float t : st.taps) sum += t;
+        g *= sum;
+    }
+    return g > 0 && is_finite_value(g) ? g : 1.0;
+}
+
 // --- detail (shared with recorder_audio.cpp) ----------------------------------------
 namespace detail {
 
@@ -1850,8 +1852,8 @@ void on_packet(const uint8_t* iq, uint32_t channels, uint32_t samples, const Pac
     if (s.limit && s.taken >= s.limit) producer_stop(s, "time limit");
 }
 
-void on_band_block(int vfo, uint64_t seq, const std::complex<float>* const* ch, int m, size_t n, float rate_hz, double rf_hz,
-                   float offset_hz, bool noise, uint32_t phase_state) {
+void on_band_block(int vfo, uint64_t seq, const std::complex<float>* const* ch, int m, size_t n, float rate_hz, int bw_hz,
+                   double rf_hz, float offset_hz, bool noise, uint32_t phase_state) {
     if (band_vfo() != vfo || n == 0) return;
     auto sp = session();
     if (!sp || !sp->band || sp->vfo != vfo) return;
@@ -1859,10 +1861,9 @@ void on_band_block(int vfo, uint64_t seq, const std::complex<float>* const* ch, 
     if (m != s.M_array) return producer_stop(s, "the number of antennas changed");
     if (std::fabs(rate_hz - s.rate) > 0.5) return producer_stop(s, "the VFO's bandwidth changed");
     // another width at the same rate (a custom width) has another gain: a
-    // recording keeps the one in its metadata (krakensdr:vfo_gain)
-    if (auto inst = decimator_manager.getDecimator(vfo);
-        inst && inst->decimator && inst->decimator->getBandwidthHz() != static_cast<int>(s.band_bw_hz))
-        return producer_stop(s, "the VFO's bandwidth changed");
+    // recording keeps the one in its metadata (krakensdr:vfo_gain). bw_hz =
+    // the width this block was filtered to (the decimator's own record)
+    if (bw_hz != static_cast<int>(s.band_bw_hz)) return producer_stop(s, "the VFO's bandwidth changed");
     if (s.have_seq && seq != s.last_seq + 1 && seq > s.last_seq)
         s.gap_pending += static_cast<uint64_t>(std::llround((seq - s.last_seq - 1) * 16384.0 * rate_hz / FS));
     s.last_seq = seq;

@@ -121,12 +121,22 @@ struct Recording {
     std::string decimators;        // krakensdr:vfos (DECIMATORS snapshot)
     double band_offset_hz = 0;     // krakensdr:band (the VFO's offset from the tuner centre)
     double tuner_hz = 0;           // the tuner centre at the start (band recordings)
+    double band_bw_hz = 0;         // krakensdr:band bandwidth_hz (the recorder's collection; 0 = not given)
     bool station_valid = false;
     double station_lat = 0, station_lon = 0, station_heading = -1;
     std::string station_id, station_source;
     std::vector<std::array<double, 4>> track;   // [t_s, lat, lon, heading (-1 = none)]
     int64_t start_ms = 0;
 };
+// The width (Hz) a VFO band recording was made at, from its metadata alone:
+// the collection's krakensdr:band bandwidth_hz, else the recorder's "VFO D<n>
+// band <x> kHz" in core:description (0.1 kHz; the form Send IQ sends: no
+// collection, or one without the width), else 2.4 MHz / the rate (the
+// efficient width of that decimation - a custom width plays up to 3.5 dB
+// loud, SIGMF.md). A width whose decimation doesn't give the recording's
+// rate is not taken. 0 = not a band recording. how (optional): "band",
+// "description" or "rate"
+double band_width_hz(const Recording& r, const char** how = nullptr);
 // path: a recording folder, a .sigmf archive, a .sigmf-collection or a
 // .sigmf-meta file
 bool open_recording(const std::string& path, Recording* out, std::string* err);
