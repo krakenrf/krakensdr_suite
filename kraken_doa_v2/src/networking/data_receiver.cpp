@@ -1120,9 +1120,11 @@ void DataReceiver::decimation_processor_thread() {
                         // Inside the squelch gate, a closed FFT squelch left the ring
                         // empty: on a 2.4 MHz ISM VFO the averaged spectrum opens late or
                         // never for a short burst, so a device decoded at once took
-                        // minutes to reach the DF list, or never did
+                        // minutes to reach the DF list, or never did. Every block is
+                        // offered (add_block keeps none unless wants_blocks()): the
+                        // stream's head is how a packet the plugin coded itself gets
+                        // its air time (the bearing history's second)
                         if (!wideband_enabled && !doa_held && inst->talker_doa &&
-                            inst->talker_doa->wants_blocks() &&
                             !inst->being_deleted.load(std::memory_order_relaxed))
                             inst->talker_doa->add_block(result.decimated_data);
 

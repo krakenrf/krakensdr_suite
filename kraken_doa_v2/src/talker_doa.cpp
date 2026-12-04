@@ -214,6 +214,10 @@ void TalkerDoa::free_ring() {
 }
 
 void TalkerDoa::add_block(const SharedDecimator::MultiChannelDecimated& d) {
+    if (d.min_samples > 0 && d.output_rate_hz > 0) {
+        head_rate_.store(d.output_rate_hz, std::memory_order_relaxed);
+        head_pos_.store(d.stream_pos + d.min_samples, std::memory_order_relaxed);
+    }
     if (!wants_blocks()) return;
     const int m = static_cast<int>(std::min<size_t>(std::min(d.num_channels, d.channels.size()), 8));
     const size_t n = d.min_samples;
@@ -542,6 +546,14 @@ void TalkerDoa::add_packet(const dig::TalkerSpan& s) {
         const double tr = R.trace().real();
         ok = tr > 1e-30;
         if (ok) R /= tr;
+        // (its air time as a ring packet's: the stream's newest sample now minus its end - the plugin's stream
+        // positions; a report without them, or one past the stream, keeps the report's time)
+        const uint64_t hp = head_pos_.load(std::memory_order_relaxed);
+        const float hr = head_rate_.load(std::memory_order_relaxed);
+        if (hp && hr > 0 && s.end > 0 && s.end <= hp) {
+            const double l = static_cast<double>(hp - s.end) / hr;
+            if (l <= 60) lag = l;
+        }
     } else {
         want_blocks_ = true;   // the stream is kept from now on (this first packet may come too early)
         if (is_finite_value(s.freq_hz) && s.bw_hz > 0 && s.bw_hz <= WIDE_CHAN_MAX_BW) want_wide_ = true;

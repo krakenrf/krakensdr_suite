@@ -352,6 +352,10 @@ private:
     // above RAW_MAX_RATE once a packet named a channel <= WIDE_CHAN_MAX_BW:
     // raw mode with the samples in wide_raw_ (16-bit, same layout as raw_)
     std::atomic<bool> want_wide_{false};
+    // the VFO stream's newest sample and rate (every block, kept or not): how far a packet the plugin coded itself
+    // (its own covariance - no stream kept) lies behind the stream when it is reported - its air time
+    std::atomic<uint64_t> head_pos_{0};
+    std::atomic<float> head_rate_{0.f};
     bool wide_ = false;
     std::vector<std::complex<int16_t>> wide_raw_;
     void free_ring();
