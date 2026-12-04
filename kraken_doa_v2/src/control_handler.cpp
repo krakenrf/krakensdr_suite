@@ -2538,6 +2538,12 @@ void ControlHandler::handle_message_impl(string_view message) {
         bhist::set_enabled(on);
         g_applied_cmd = string("BRG_HIST:") + (on ? "1" : "0");
     }
+    else if (message.starts_with("BRG_HIST_IDS:")) {
+        // IDs in the history (persisted, default on): off = no new ID points, the stored ones stay readable
+        const bool on = parse_int(message, 13) != 0;
+        bhist::set_ids_enabled(on);
+        g_applied_cmd = string("BRG_HIST_IDS:") + (on ? "1" : "0");
+    }
     else if (message.starts_with("BRG_HIST_MB:")) {
         const double mb = std::stod(string(message.substr(12)));
         const double cur = bhist::max_mb();

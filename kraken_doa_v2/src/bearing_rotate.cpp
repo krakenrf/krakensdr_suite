@@ -1,6 +1,7 @@
 // The bearing history's rotation and the archives' retention: see
 // bearing_rotate.hpp for the rule.
 #include "bearing_rotate.hpp"
+#include "bearing_ids.hpp"
 
 #include <sqlite3.h>
 #include <zlib.h>
@@ -395,6 +396,49 @@ bool put_block(arch::File& f, int64_t seg, int tbl, std::vector<Row>& rows, Enc 
 }
 }  // namespace
 
+namespace {
+constexpr int ID_BLOCK = 60;   // pieces per archive block (an hour of one track)
+bool archive_ids(sqlite3* db, arch::File& f, int64_t seg, const Unit& u, std::set<int64_t>* trs, const std::function<void(int64_t)>& span, std::string* err) {
+    sqlite3_stmt* q = nullptr;
+    if (sqlite3_prepare_v2(db, ("SELECT track, t, k, hd, pts FROM idp WHERE" + unit_where(u, false) + " ORDER BY track, t, k").c_str(), -1, &q, nullptr) != SQLITE_OK) {
+        if (err) *err = sqlite3_errmsg(db);
+        return false;
+    }
+    std::vector<bids::ArchPiece> v;
+    int64_t cur = 0;
+    bool ok = true;
+    auto put = [&] {
+        if (v.empty()) return true;
+        const bool r = f.add_id_block(seg, cur, v.front().t0, v.back().t0, static_cast<int64_t>(v.size()), bids::enc_block(v), err);
+        v.clear();
+        arch::crash_point("archive:block");
+        return r;
+    };
+    int rc = SQLITE_DONE;
+    while (ok && (rc = sqlite3_step(q)) == SQLITE_ROW) {
+        const int64_t tr = sqlite3_column_int64(q, 0);
+        if (tr != cur || v.size() >= static_cast<size_t>(ID_BLOCK)) {
+            ok = put();
+            cur = tr;
+        }
+        trs->insert(tr);
+        span(sqlite3_column_int64(q, 1));
+        bids::ArchPiece a;
+        a.t0 = sqlite3_column_int64(q, 1);
+        a.k = sqlite3_column_int64(q, 2);
+        a.head.assign(static_cast<const char*>(sqlite3_column_blob(q, 3)), static_cast<size_t>(sqlite3_column_bytes(q, 3)));
+        a.pts.assign(static_cast<const char*>(sqlite3_column_blob(q, 4)), static_cast<size_t>(sqlite3_column_bytes(q, 4)));
+        v.push_back(std::move(a));
+    }
+    if (ok && rc != SQLITE_DONE) {
+        if (err) *err = std::string("read: ") + sqlite3_errmsg(db);
+        ok = false;
+    }
+    sqlite3_finalize(q);
+    return ok && put();
+}
+}  // namespace
+
 bool archive_unit(sqlite3* db, const std::string& dir, const State& st, const Unit& u, std::string* name, int64_t* seq_used, std::string* err,
                   const std::atomic<bool>* stop, double file_cap, Unit* rec) {
     *seq_used = 0;
@@ -545,6 +589,9 @@ bool archive_unit(sqlite3* db, const std::string& dir, const State& st, const Un
         for (auto& [k, v] : br) ok = ok && put_block(f, seg, tbl, v, arch::encode_recs, err);
         for (auto& [k, v] : bm) ok = ok && put_block(f, seg, tbl, v, arch::encode_mins, err);
     }
+    // the IDs' pieces of its chunks (bearing_ids.hpp; none in a legacy unit): as they are, a block per track of
+    // up to ID_BLOCK pieces, into the file's idblk - in the segment's transaction (nothing in both, nothing in neither)
+    if (ok && !u.legacy) ok = archive_ids(db, f, seg, u, &trs, span, err);
     // the tracks and station IDs its rows name
     sqlite3_stmt* q = nullptr;
     if (ok && sqlite3_prepare_v2(db, "SELECT freq_hz, tid FROM tracks WHERE id=?", -1, &q, nullptr) == SQLITE_OK) {
@@ -623,7 +670,8 @@ bool drop_unit(sqlite3* db, const Unit& u, int64_t seq_used, std::string* err) {
     bool ok = exec(db, "DELETE FROM secs WHERE" + unit_where(u, false), err) && exec(db, "DELETE FROM mins WHERE" + unit_where(u, false), err) &&
               exec(db, "DELETE FROM recs WHERE" + unit_where(u, true), err);
     if (ok && !u.legacy)
-        ok = exec(db, "DELETE FROM chunks WHERE k >= " + S(u.k0) + " AND k <= " + S(u.k1) + ";"
+        ok = exec(db, "DELETE FROM idp WHERE" + unit_where(u, false), err) &&
+             exec(db, "DELETE FROM chunks WHERE k >= " + S(u.k0) + " AND k <= " + S(u.k1) + ";"
                       "INSERT OR REPLACE INTO meta(key, value) VALUES('k_done', CAST(MAX(" + S(u.k1) +
                       ", IFNULL((SELECT CAST(value AS INTEGER) FROM meta WHERE key='k_done'), 0)) AS TEXT))",
                   err);
@@ -1121,11 +1169,38 @@ int recover(sqlite3* db, const std::string& dir, std::string* err, std::string* 
         if (it == rec.files.end() || it->second.name != s.file || s.inrec) return;
         it->second.segs.push_back({s.seg, s.k0, s.k1, s.leg, s.t0, s.t1});
     };
+    // the store's ID pieces (bearing_ids.hpp) of chunks k0..k1 that the segment holds - copies, deleted with its
+    // other rows (SQL into *sql). A piece the segment lacks (an older program archived the chunk: its segments hold
+    // no IDs) stays: the start gives it a new chunk (Worker::ids_stranded) - never deleted unarchived
+    auto idp_copies = [&](const Sg& s, int64_t k0, int64_t k1, std::string* sql) {
+        sql->clear();
+        std::vector<std::tuple<int64_t, int64_t, int64_t>> mine;
+        {
+            sqlite3_stmt* q = nullptr;
+            int rc = SQLITE_ERROR;
+            if (sqlite3_prepare_v2(db, ("SELECT track, t, k FROM idp WHERE k >= " + S(k0) + " AND k <= " + S(k1)).c_str(), -1, &q, nullptr) == SQLITE_OK)
+                while ((rc = sqlite3_step(q)) == SQLITE_ROW) mine.push_back({sqlite3_column_int64(q, 0), sqlite3_column_int64(q, 1), sqlite3_column_int64(q, 2)});
+            if (q) sqlite3_finalize(q);
+            if (rc != SQLITE_DONE) {
+                if (err) *err = "cannot read the store's ID pieces";
+                return false;
+            }
+        }
+        if (mine.empty()) return true;
+        arch::File f;
+        std::set<std::tuple<int64_t, int64_t, int64_t>> keys;
+        if (!f.open(dir + "/" + s.file, true, nullptr) || !f.id_keys(s.seg, &keys)) return true;   // (not told: kept - the start renumbers them)
+        for (const auto& [tr, t, k] : mine)
+            if (keys.count({tr, t, k})) *sql += "DELETE FROM idp WHERE track = " + S(tr) + " AND t = " + S(t) + " AND k = " + S(k) + "; ";
+        return true;
+    };
     auto settle = [&](const Sg& s, int verdict) {
         const std::string w = " WHERE k >= " + S(s.k0) + " AND k <= " + S(s.k1);
         adopt(s);
         if (verdict == 1) {
-            if (!exec_or("BEGIN IMMEDIATE; DELETE FROM secs" + w + "; DELETE FROM mins" + w + "; DELETE FROM recs" + w + "; DELETE FROM chunks" + w + "; " + rec_sql() + " COMMIT;")) return false;
+            std::string idd;
+            if (!idp_copies(s, s.k0, s.k1, &idd)) return false;
+            if (!exec_or("BEGIN IMMEDIATE; DELETE FROM secs" + w + "; DELETE FROM mins" + w + "; DELETE FROM recs" + w + "; DELETE FROM chunks" + w + "; " + idd + rec_sql() + " COMMIT;")) return false;
             arch::rec_put(rec, false);
             rolled++;
         } else {
@@ -1239,7 +1314,9 @@ int recover(sqlite3* db, const std::string& dir, std::string* err, std::string* 
                 if (!store_vs_seg(one, &v1, true)) return -1;
                 if (v1 != 1) continue;   // (3: cannot tell - kept)
                 const std::string w1 = " WHERE k = " + S(k);
-                if (!exec_or("BEGIN IMMEDIATE; DELETE FROM secs" + w1 + "; DELETE FROM mins" + w1 + "; DELETE FROM recs" + w1 + "; DELETE FROM chunks" + w1 + "; COMMIT;")) return -1;
+                std::string idd;
+                if (!idp_copies(s, k, k, &idd)) return -1;
+                if (!exec_or("BEGIN IMMEDIATE; DELETE FROM secs" + w1 + "; DELETE FROM mins" + w1 + "; DELETE FROM recs" + w1 + "; DELETE FROM chunks" + w1 + "; " + idd + "COMMIT;")) return -1;
                 rolled++;
             }
             if (!store_vs_seg(s, &verdict)) return -1;
@@ -1270,7 +1347,7 @@ int recover(sqlite3* db, const std::string& dir, std::string* err, std::string* 
             adopt(s);
             // (two steps: the new numbers never meet the old ones - every new one is above every old one)
             if (!exec_or("BEGIN IMMEDIATE; UPDATE chunks SET k = k + " + d + ww + "; UPDATE secs SET k = k + " + d + ww + "; UPDATE recs SET k = k + " + d + ww +
-                         "; UPDATE mins SET k = k + " + d + ww +
+                         "; UPDATE mins SET k = k + " + d + ww + "; UPDATE idp SET k = k + " + d + ww +
                          // (the conversion's chunk moves with them: its seconds stay rebuildable)
                          "; UPDATE meta SET value = CAST(CAST(value AS INTEGER) + " + d + " AS TEXT) WHERE key = 'rebuild_k' AND CAST(value AS INTEGER) >= " + S(from) +
                          " AND CAST(value AS INTEGER) > 0; INSERT OR REPLACE INTO meta(key, value) VALUES('k_next', CAST(" + S(base) + " + (SELECT IFNULL(MAX(k), 0) FROM chunks) - " +

@@ -53,6 +53,10 @@
 // 1), BRG_HIST_AT (the lobe at a time, {"brg_hist_at":..}),
 // BRG_HIST_LIVE:<vfo|-1> (the waterfall's frames, binary type 12 sub 2),
 // BRG_HIST_TRACKS:<req> (the earlier frequencies, {"brg_hist_tracks":..}).
+// IDs in the history (2026-12-05): BRG_HIST_IDS:0|1 (persisted); per page
+// BRG_HIST_IDQ (the IDs of a span, {"brg_hist_ids":..}), BRG_HIST_IDT (their
+// traces, binary type 12 sub 3), BRG_HIST_Q / BRG_HIST_AT with an ID's handle
+// I<track>.<hex> as the subject, BRG_HIST_AT's ":1" (the IDs of the moment).
 // Route: GET /bearing_history/export?t0=&t1=&track=&fmt= with the header
 // X-Kraken-Export: 1 (a span's rows as a legacy CSV / SQLite file, for the
 // page's replay).
@@ -131,6 +135,14 @@ void music_frame(const DecimatorManager::DecimatorInstance& dec);
 void settings_restored();
 void set_enabled(bool on);
 bool enabled();
+// IDs in the history (docs "IDs in the history", bearing_ids.hpp): rdf_mapper's sampler, a talker's new result -
+// a transmission's frame (f.t_ms = its stamp - FRAME_LAG) or a packet talker's recomputed bearing (f.t_ms = the
+// air time of its newest packet); its spectrum's peak is the bearing, as frame() takes a VFO's. tid "" / "?" and
+// spatial talkers never come here. n = the frames / packets it is from. Cheap: a peak + a queue
+void id_frame(const Frame& f, const std::string& tid, const std::string& label, const std::string& plugin, bool packet, int n);
+// BRG_HIST_IDS:0|1 (persisted, default on): off = no new ID points (the stored ones stay readable)
+void set_ids_enabled(bool on);
+bool ids_enabled();
 bool set_max_mb(double mb);
 double max_mb();
 // the archives (bearing_archive.hpp, bearing_rotate.hpp): their size limit (0 =

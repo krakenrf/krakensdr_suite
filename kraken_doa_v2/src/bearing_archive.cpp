@@ -2,6 +2,7 @@
 // archive file (bearing_archive.hpp; the format: docs/dev/bearing-history.md
 // "Archive format").
 #include "bearing_archive.hpp"
+#include "bearing_ids.hpp"
 
 #include "utils/fs_compat.hpp"
 
@@ -882,11 +883,16 @@ bool File::create(const std::string& path, const std::string& store, int64_t seq
         "CREATE TABLE blocks(id INTEGER PRIMARY KEY, seg INTEGER NOT NULL, tbl INTEGER NOT NULL, track INTEGER NOT NULL,"
         " t0 INTEGER NOT NULL, t1 INTEGER NOT NULL, n INTEGER NOT NULL, codec INTEGER NOT NULL, data BLOB NOT NULL);"
         "CREATE INDEX blocks_q ON blocks(tbl, track, t0);"
+        // IDs in the history (2026-12-05): their pieces (File::add_id_block)
+        "CREATE TABLE idblk(id INTEGER PRIMARY KEY, seg INTEGER NOT NULL, track INTEGER NOT NULL, t0 INTEGER NOT NULL, t1 INTEGER NOT NULL,"
+        " n INTEGER NOT NULL, data BLOB NOT NULL);"
+        "CREATE INDEX idblk_q ON idblk(track, t0);"
         "INSERT INTO meta VALUES('format', 'kraken_doa bearing archive');"
         "INSERT INTO meta VALUES('version', '1');"
         "INSERT INTO meta VALUES('about', 'The DoA recording of a KrakenSDR receiver (kraken_doa bearing history), moved out of"
         " bearing_history.sqlite when it was full: blocks of rows of one table (1 per-second history, 2 legacy DoA rows, 3 per-minute"
-        " histograms) and one track (a frequency), columnar and zlib-deflated. Format: kraken_doa_v2/docs/dev/bearing-history.md"
+        " histograms) and one track (a frequency), columnar and zlib-deflated; idblk: the IDs (talkers) heard on a track, a minute a"
+        " piece. Format: kraken_doa_v2/docs/dev/bearing-history.md"
         " (Archive format); tools/bh_archive.py writes it as a legacy CSV / SQLite DoA log.');";
     sqlite3_stmt* st = nullptr;
     bool ok = exec(db, schema.c_str(), err);
@@ -1097,6 +1103,119 @@ bool File::block_data(int64_t id, std::string* data) {
     return ok;
 }
 
+bool File::has_ids() {
+    if (!db_) return false;
+    sqlite3_stmt* st = nullptr;
+    bool have = false;
+    if (sqlite3_prepare_v2(db_, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='idblk'", -1, &st, nullptr) == SQLITE_OK && sqlite3_step(st) == SQLITE_ROW)
+        have = true;
+    if (st) sqlite3_finalize(st);
+    return have;
+}
+
+bool File::add_id_block(int64_t seg, int64_t track, int64_t t0, int64_t t1, int64_t n, const std::string& data, std::string* err) {
+    // (a file an older program made, or one made before: the table now - in the segment's transaction)
+    if (!has_ids() && !exec(db_, "CREATE TABLE IF NOT EXISTS idblk(id INTEGER PRIMARY KEY, seg INTEGER NOT NULL, track INTEGER NOT NULL, t0 INTEGER NOT NULL,"
+                                 " t1 INTEGER NOT NULL, n INTEGER NOT NULL, data BLOB NOT NULL); CREATE INDEX IF NOT EXISTS idblk_q ON idblk(track, t0);",
+                             err))
+        return false;
+    sqlite3_stmt* st = nullptr;
+    bool ok = !data.empty() && sqlite3_prepare_v2(db_, "INSERT INTO idblk(seg, track, t0, t1, n, data) VALUES(?,?,?,?,?,?)", -1, &st, nullptr) == SQLITE_OK;
+    if (ok) {
+        sqlite3_bind_int64(st, 1, seg);
+        sqlite3_bind_int64(st, 2, track);
+        sqlite3_bind_int64(st, 3, t0);
+        sqlite3_bind_int64(st, 4, t1);
+        sqlite3_bind_int64(st, 5, n);
+        sqlite3_bind_blob(st, 6, data.data(), static_cast<int>(data.size()), SQLITE_STATIC);
+        ok = sqlite3_step(st) == SQLITE_DONE;
+    }
+    if (st) sqlite3_finalize(st);
+    if (!ok && err) *err = sqlite3_errmsg(db_);
+    return ok;
+}
+
+bool File::id_blocks(int64_t track, int64_t lo, int64_t hi, std::vector<Block>* out) {
+    if (!db_) {
+        rc_ = SQLITE_CANTOPEN;
+        return false;
+    }
+    if (!has_ids()) return true;   // (none)
+    sqlite3_stmt* st = nullptr;
+    // (a committed segment of the file and its track in the file: an older program's drop of either leaves the rows)
+    if (sqlite3_prepare_v2(db_,
+                           "SELECT b.id, b.seg, b.track, b.t0, b.t1, b.n, s.k1, s.leg FROM idblk b JOIN segs s ON s.seg = b.seg"
+                           " WHERE (?1 < 0 OR b.track=?1) AND b.t0 <= ?3 AND b.t1 >= ?2 AND b.track IN (SELECT id FROM tracks) ORDER BY b.t0, b.track, b.id",
+                           -1, &st, nullptr) != SQLITE_OK) {
+        rc_ = sqlite3_extended_errcode(db_);
+        return false;
+    }
+    sqlite3_bind_int64(st, 1, track);
+    sqlite3_bind_int64(st, 2, lo);
+    sqlite3_bind_int64(st, 3, hi);
+    int rc;
+    while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
+        Block b;
+        b.id = sqlite3_column_int64(st, 0);
+        b.seg = sqlite3_column_int64(st, 1);
+        if (skip_.count(b.seg)) continue;
+        b.track = sqlite3_column_int64(st, 2);
+        b.t0 = sqlite3_column_int64(st, 3);
+        b.t1 = sqlite3_column_int64(st, 4);
+        b.n = sqlite3_column_int64(st, 5);
+        b.codec = 1;
+        b.k1 = sqlite3_column_int64(st, 6);
+        b.leg = sqlite3_column_int64(st, 7);
+        out->push_back(b);
+    }
+    if (rc != SQLITE_DONE) rc_ = sqlite3_extended_errcode(db_);
+    sqlite3_finalize(st);
+    return rc == SQLITE_DONE;
+}
+
+bool File::id_block_data(int64_t id, std::string* data) {
+    sqlite3_stmt* st = nullptr;
+    if (!db_ || sqlite3_prepare_v2(db_, "SELECT data FROM idblk WHERE id=?", -1, &st, nullptr) != SQLITE_OK) {
+        rc_ = db_ ? sqlite3_extended_errcode(db_) : SQLITE_CANTOPEN;
+        return false;
+    }
+    sqlite3_bind_int64(st, 1, id);
+    bool ok = false;
+    const int rc = sqlite3_step(st);
+    if (rc == SQLITE_ROW) {
+        const void* p = sqlite3_column_blob(st, 0);
+        const int n = sqlite3_column_bytes(st, 0);
+        data->assign(static_cast<const char*>(p), p ? static_cast<size_t>(n) : 0);
+        ok = true;
+    } else {
+        rc_ = rc == SQLITE_DONE ? 0 : sqlite3_extended_errcode(db_);
+    }
+    sqlite3_finalize(st);
+    return ok;
+}
+
+bool File::id_keys(int64_t seg, std::set<std::tuple<int64_t, int64_t, int64_t>>* keys) {
+    keys->clear();
+    if (!db_) return false;
+    if (!has_ids()) return true;
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(db_, "SELECT track, data FROM idblk WHERE seg=?", -1, &st, nullptr) != SQLITE_OK) return false;
+    sqlite3_bind_int64(st, 1, seg);
+    int rc;
+    std::vector<bids::ArchPiece> v;
+    bool ok = true;
+    while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
+        const int64_t tr = sqlite3_column_int64(st, 0);
+        if (!bids::dec_block(sqlite3_column_blob(st, 1), static_cast<size_t>(sqlite3_column_bytes(st, 1)), &v)) {
+            ok = false;
+            continue;
+        }
+        for (const auto& a : v) keys->insert({tr, a.t0, a.k});
+    }
+    sqlite3_finalize(st);
+    return ok && rc == SQLITE_DONE;
+}
+
 std::map<int64_t, std::string> File::strs() {
     std::map<int64_t, std::string> m;
     sqlite3_stmt* st = nullptr;
@@ -1240,7 +1359,8 @@ int File::drop_uncommitted(int64_t k_done, int64_t leg_step, const std::string& 
     if (n < 0) return -1;
     if (!n) return 0;
     std::string err;
-    const bool ok = exec(db_, ("BEGIN IMMEDIATE; DELETE FROM blocks WHERE seg IN (SELECT seg FROM segs WHERE " + w + "); DELETE FROM segs WHERE " + w + "; COMMIT;").c_str(), &err);
+    const std::string ids = has_ids() ? "DELETE FROM idblk WHERE seg IN (SELECT seg FROM segs WHERE " + w + "); " : std::string();
+    const bool ok = exec(db_, ("BEGIN IMMEDIATE; DELETE FROM blocks WHERE seg IN (SELECT seg FROM segs WHERE " + w + "); " + ids + "DELETE FROM segs WHERE " + w + "; COMMIT;").c_str(), &err);
     if (!ok) {
         sqlite3_exec(db_, "ROLLBACK", nullptr, nullptr, nullptr);
         return -1;
@@ -1255,17 +1375,27 @@ bool File::drop_tracks(const std::vector<int64_t>& trs, std::string* err) {
     for (int64_t t : trs) in += (in.empty() ? "" : ",") + std::to_string(t);
     int64_t n = 0;
     sqlite3_stmt* st = nullptr;
-    if (sqlite3_prepare_v2(db_, ("SELECT COUNT(*) FROM blocks WHERE track IN (" + in + ")").c_str(), -1, &st, nullptr) == SQLITE_OK && sqlite3_step(st) == SQLITE_ROW)
+    const bool ids = has_ids();
+    if (sqlite3_prepare_v2(db_, ("SELECT (SELECT COUNT(*) FROM blocks WHERE track IN (" + in + "))" + (ids ? " + (SELECT COUNT(*) FROM idblk WHERE track IN (" + in + "))" : std::string())).c_str(),
+                           -1, &st, nullptr) == SQLITE_OK &&
+        sqlite3_step(st) == SQLITE_ROW)
         n = sqlite3_column_int64(st, 0);
     if (st) sqlite3_finalize(st);
     if (!n) return false;
-    // the segments' counts follow (what is left of each)
-    const std::string sql = "BEGIN IMMEDIATE; DELETE FROM blocks WHERE track IN (" + in + "); DELETE FROM tracks WHERE id IN (" + in + ");"
+    // the segments' counts follow (what is left of each); the tracks' IDs go with them
+    const std::string sql = "BEGIN IMMEDIATE; DELETE FROM blocks WHERE track IN (" + in + "); DELETE FROM tracks WHERE id IN (" + in + ");" +
+                            (ids ? "DELETE FROM idblk WHERE track IN (" + in + ");" : std::string()) +
                             " UPDATE segs SET recs = (SELECT IFNULL(SUM(n), 0) FROM blocks b WHERE b.seg = segs.seg AND b.tbl = 2),"
                             " secs = (SELECT IFNULL(SUM(n), 0) FROM blocks b WHERE b.seg = segs.seg AND b.tbl = 1),"
-                            " mins = (SELECT IFNULL(SUM(n), 0) FROM blocks b WHERE b.seg = segs.seg AND b.tbl = 3),"
-                            " t0 = IFNULL((SELECT MIN(CASE tbl WHEN 2 THEN t0 / 1000 ELSE t0 END) FROM blocks b WHERE b.seg = segs.seg), 0),"
-                            " t1 = IFNULL((SELECT MAX(CASE tbl WHEN 2 THEN t1 / 1000 ELSE t1 END) FROM blocks b WHERE b.seg = segs.seg), 0);"
+                            " mins = (SELECT IFNULL(SUM(n), 0) FROM blocks b WHERE b.seg = segs.seg AND b.tbl = 3)," +
+                            (ids ? std::string(" t0 = IFNULL(MIN((SELECT MIN(CASE tbl WHEN 2 THEN t0 / 1000 ELSE t0 END) FROM blocks b WHERE b.seg = segs.seg),"
+                                               " (SELECT MIN(t0) FROM idblk i WHERE i.seg = segs.seg)), IFNULL((SELECT MIN(CASE tbl WHEN 2 THEN t0 / 1000 ELSE t0 END)"
+                                               " FROM blocks b WHERE b.seg = segs.seg), IFNULL((SELECT MIN(t0) FROM idblk i WHERE i.seg = segs.seg), 0))),"
+                                               " t1 = IFNULL(MAX((SELECT MAX(CASE tbl WHEN 2 THEN t1 / 1000 ELSE t1 END) FROM blocks b WHERE b.seg = segs.seg),"
+                                               " (SELECT MAX(t1) FROM idblk i WHERE i.seg = segs.seg)), IFNULL((SELECT MAX(CASE tbl WHEN 2 THEN t1 / 1000 ELSE t1 END)"
+                                               " FROM blocks b WHERE b.seg = segs.seg), IFNULL((SELECT MAX(t1) FROM idblk i WHERE i.seg = segs.seg), 0)));")
+                                 : std::string(" t0 = IFNULL((SELECT MIN(CASE tbl WHEN 2 THEN t0 / 1000 ELSE t0 END) FROM blocks b WHERE b.seg = segs.seg), 0),"
+                                               " t1 = IFNULL((SELECT MAX(CASE tbl WHEN 2 THEN t1 / 1000 ELSE t1 END) FROM blocks b WHERE b.seg = segs.seg), 0);")) +
                             " COMMIT;";
     if (!exec(db_, sql.c_str(), err)) {
         sqlite3_exec(db_, "ROLLBACK", nullptr, nullptr, nullptr);

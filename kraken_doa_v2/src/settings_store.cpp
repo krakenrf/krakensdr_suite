@@ -164,6 +164,8 @@ bool write_file_atomic(const char* path, const std::string& data) {
         // Bearing history (bearing_history.sqlite): recording on, its size limit (MB)
         {"brg_hist_enabled",         "BRG_HIST:",                 VType::BOOL,   "1"},
         {"brg_hist_mb",              "BRG_HIST_MB:",              VType::NUMBER, "500"},
+        // IDs in the history (each talker's bearing over time): on
+        {"brg_hist_ids",             "BRG_HIST_IDS:",             VType::BOOL,   "1"},
         // its archives (bearing_archive/): their size limit (MB, 0 = off) and age limit (days recorded, 0 = none)
         {"brg_arch_mb",              "BRG_ARCH_MB:",              VType::NUMBER, "1000"},
         {"brg_arch_days",            "BRG_ARCH_DAYS:",            VType::NUMBER, "0"},

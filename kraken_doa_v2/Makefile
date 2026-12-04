@@ -233,6 +233,7 @@ APP_SRCS = \
 	$(SRCDIR)/bearing_history.cpp \
 	$(SRCDIR)/bearing_rotate.cpp \
 	$(SRCDIR)/bearing_archive.cpp \
+	$(SRCDIR)/bearing_ids.cpp \
 	$(SRCDIR)/vfo_level.cpp \
 	$(SRCDIR)/talker_doa.cpp \
 	$(SRCDIR)/trunk_follow.cpp \

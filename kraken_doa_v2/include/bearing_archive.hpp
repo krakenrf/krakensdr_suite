@@ -29,6 +29,7 @@
 #include <set>
 #include <map>
 #include <string>
+#include <tuple>
 #include <vector>
 
 struct sqlite3;
@@ -283,6 +284,16 @@ public:
     };
     bool blocks(int tbl, int64_t track, int64_t lo, int64_t hi, std::vector<Block>* out);
     bool block_data(int64_t id, std::string* data);
+    // IDs in the history (bearing_ids.hpp): their pieces in a table of their own, idblk (an older program reads,
+    // copies and deletes files without looking at it). A block = pieces of one track (bids::enc_block); read only
+    // with a committed segment of its file and its track in the file's tracks (an older program's drop of the
+    // track or of an uncommitted segment leaves its idblk rows: never read). t0 / t1: the pieces' minutes
+    bool add_id_block(int64_t seg, int64_t track, int64_t t0, int64_t t1, int64_t n, const std::string& data, std::string* err);
+    bool id_blocks(int64_t track, int64_t lo, int64_t hi, std::vector<Block>* out);
+    bool id_block_data(int64_t id, std::string* data);
+    bool has_ids();   // the file has the table (a file of an older program, or one no ID went into: false)
+    // (the segment's pieces' keys (track, t0, k): the recovery's test of a store's pieces against a segment)
+    bool id_keys(int64_t seg, std::set<std::tuple<int64_t, int64_t, int64_t>>* keys);
     std::string meta(const std::string& key);
     std::map<int64_t, std::string> strs();
     std::map<int64_t, std::pair<int64_t, std::string>> tracks();   // id -> (freq, tid)
