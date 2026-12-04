@@ -2278,6 +2278,70 @@ ID tables, so while they alone pass its limit it archives its own rows down to t
 leaves that track's ID rows (and `ids` entries, pruned later); its `drop_tracks` / `drop_uncommitted` in an
 archive leave `idblk` rows the readers skip. Nothing it does corrupts or wipes either part.
 
+**The page** (kraken_doa.html, the section "IDs in the history" before `bhInit`; the Bearings window, Live mode).
+- When: only in coherent mode, with a status whose `ids.v` >= 1 (`bhIdCap`), the window open in Live, no replay
+  as the graph, a subject the status lists with its track (`bhIdSubj`: a VFO or `T<track>`) - `bhIdNeed`. Then
+  one probe per frequency (`IDQ ..:0:0:1:0`); the IDs become part of the window (`bhIdShown`) only when the
+  frequency's recording holds IDs (the probe's `total`), the span's list has some, an ID is picked or the
+  filter has text. Until then, and on an older receiver, the window is the one without IDs - nothing else sent,
+  drawn or mutated (tested against the base page, `t_noid`); while the frequency has none the probe repeats every
+  10 s at Now (a decoder's first ID shows within ~10 s; measured with the P25 scene: 33 s after the start, the
+  first unit's call ending ~25 s in), every 30 s in the past.
+- The control (`#bh-idm`, next to the frequency selector): Whole signal / Every <kind> (N) / the picked ID
+  (`bhUi.idm`, `bhUi.id`). N = the span's IDs (the list's `total`); the kind named as the DF panel's "Every ..."
+  (`rdfKinds`: aircraft, radio, device ...; "talker" when mixed).
+- The graph (`bhIdMode`): '' the whole signal (as without IDs); '*' every ID - the heat dimmed (`BH_ID_DIM`), the
+  traces over it in the DF panel's colour of each ID (`rdfTidColor`, factored out of `rdfTalkerColor`), on the
+  histogram's own row grid (`bhGrid` - the same t0, t1, rows as its `BRG_HIST_Q`), lines split where the bearing
+  jumps more than 180 deg (the 359/0 wrap: to the plot's edges, never across it) and at rows without a point
+  (`bhLineRuns`, shared with the peak line, which is hidden in this mode); a single point a short dash. The
+  traces are drawn into an image once per answer / size / hovered ID (`bhIdTrImg`): a draw adds ~0 ms, the image
+  itself 5-17 ms in the headless test browser (software raster, load 9-27). 'p' one ID: the graph's subject is
+  its handle (`bhGSubj` -> `BRG_HIST_Q:..:I<track>.<hex>:..`), the caption names it ("<name> on <frequency>",
+  tooltip `BH_CAP_TIP_ID`).
+- The list (the live pane's IDs tab - `#bh-ptabs` Live | IDs N; the pane 1.35x wider while it shows; on an earlier
+  frequency below the polar plot): the span's IDs from `IDQ` on the graph's grid (max 300, "N of M" over that),
+  each row: the colour, the DF panel's name (`rdfTalkerName`) with its icon, the bearing of its latest point in
+  the span (the graph's frame), the time it was last heard, a 48-px activity strip (its trace's rows, else its
+  first to last point in the span, paler) and a tooltip with the label, plugin, the span's and the recording's
+  times. Order = the receiver's (points, last heard, text); frozen while the pointer is over the list (a new
+  answer updates the rows in place, new IDs at the end) - `bhId.freeze`. A pick = press and release on the same
+  row (a drag / scroll picks nothing). Rows are rebuilt only when what they show changes (a key of the answers'
+  content, `ck`); the columns drop by the list's own width (container queries: the strip under 280 px, the time
+  under 200 px) - at 1600 px and 390 px no horizontal scroll. Third-party text (IDs, labels) only through
+  `digEsc` / `escapeHtml`.
+- The filter (`#bh-idq`): asks the list again with the text (`IDQ ..:<hex>`, <= 100 bytes cut at a character),
+  the traces for the filtered IDs (their handles) and searches the whole recording (`IDQ 0:0:50:..:<hex>`, the
+  results under the list on two lines: name, recorded first - last); a result picked: the view moves to its last
+  heard second (an earlier frequency's End; a VFO's ID heard within 120 s: Now).
+- The IDs at a moment: pointing reads them from the traces already there (the traced IDs at the trace row under
+  the pointer, only when the traces' frame is the graph's) - nothing is asked per pointer move; a kept moment
+  (click) asks `BRG_HIST_AT ..:<frame>:1` and takes its `ids`. Either way the IDs are lit in the list (`.at`),
+  named in the readout and drawn in the moment's polar plot as marks in their colours (`PolarPlot.draw` marks).
+  An ID's own moment (its graph): its bearing and confidence as the polar's line, no lobe (the answer has none),
+  and "Not on the map" (the answer has no position: a wire gap, below).
+- One ID picked (`bhUi.id` = {mhz, tid, t1, last, label, pl, pk}: the frequency + the ID text, never a bare
+  handle): on a VFO while it was heard within 120 s and the view is at Now the graph follows the present;
+  otherwise its own view end (`bhIdOwnEnd`, like an earlier frequency's End) at its last heard second. Kept in
+  the settings: on the next load the graph waits for the status (one pending mechanism, `bhPending` = the earlier
+  frequencies' or the pick's), checks the ID (`IDQ 0:0:50:0:<hex>`) - gone from the recording: the whole signal,
+  the pick forgotten, no error; a receiver without IDs / another frequency: forgotten; no answer to its history in
+  15 s (`BH_ID_WAIT`): the whole signal for now (`bhId.lost`, cleared on a reconnect or a new pick). Another
+  frequency chosen: the whole signal (Every not kept either).
+- Spans over the receiver's `span_max` (7 days): no traces, no ID history asked (they would be refused); the
+  graph shows the frequency, the caption says "<name>: zoom in" / "no traces: zoom in", the list stays (`IDQ`
+  answers the directory over 7 days).
+- Questions: per kind (q = probe / check / list / find in that order, t = traces) one in flight, the next built
+  when sent (a moving view ends with its newest), >= 300 ms apart (`BH_ID_GAP`); a question not answered in
+  `BH_Q_LOST` is forgotten. None while the window is closed, in File mode, outside coherent mode, without the
+  capability or a subject. A `brg_hist_ids_err` ends the question (an ID's history / moment refused: the whole
+  signal). The histogram's rows at most 999 with the capability (an ID question <= 1000 rows).
+- Replay, Export and Delete stay the whole signal's (the frequency's rows): Replay's tooltip says so while an ID
+  is picked, Delete's that it deletes the whole signal and every ID; nothing claims to be the ID's.
+- The Recording popover: the IDs switch (`#dr-ids`, `BRG_HIST_IDS:0|1`) shown only with the capability.
+- Gaps of the wire (reported, not worked around): an ID's `BRG_HIST_AT` answer has no `lat` / `lon` (its moment
+  can't go on the map) and no lobe.
+
 **Not in this round** (decision 9): per-ID export files (cheap: an `idp` reader exists - a CSV per ID is ~60
 lines), the map replay per ID (the replay's bearing lines would take an ID's points instead of the lobe peak - a
 page change plus `BRG_HIST_AT` per second, which exists), a per-ID delete (needs rewriting the pieces of a key:
@@ -6365,3 +6429,30 @@ said.
     chunks - and left 1,915 of the 1,925 ID rows on chunks it had moved, none deleted, integrity ok; this receiver
     then: every ID's directory entry, points and per-second bearings (8 IDs x up to 2,000 s per track, 4 tracks)
     as before main, no ID row outside a chunk, recording on).
+- The page (scratch, uncommitted; outputs with the commit in line 1):
+  - probes (the page with a fake receiver in headless Chromium, virtual time): `t_ids` 70 / 70 (closed window, the
+    probe, list / traces on the graph's grid, escaping, scrubbing without a question, a kept moment with `:1`,
+    Every, a pick, the order under the pointer, caps "N of M", per status nothing rebuilt or touched, span_max,
+    one in flight, a lost answer, the search, the switch, another frequency, modes, a reconnect); a state table
+    (`t_state`: subject VFO / earlier frequency x no IDs / whole / every / picked x live / scrolled back x the five
+    frames = 630 checks: the questions' subject, grid and frame, the parts shown, the view's end); the remembered
+    pick (`t_pick` ok / gone / never had IDs / no capability / its history never answered: 5 / 5 runs); a page that
+    never had IDs against the base page 6b8e7f30 (`t_noid`, a receiver with and without the capability: the same
+    commands - only the probe more -, the same kinds of DOM mutations and canvas calls per draw within 4 % (the base
+    page against itself: up to 3.1 % under load), 9 / 9 each);
+  - page mutants (17, each rule broken once - one in flight, asked while closed, unescaped label, a trace across
+    north, the order under the pointer, a question per pointer move, ID questions over span_max, the pick kept on
+    another frequency, a kept moment without `:1`, two pending mechanisms, a pick waiting forever, the pick kept
+    without the capability / when gone, the switch on any receiver, the list rebuilt per status, the probe per
+    status, the list asked in the wrong frame): 17 caught;
+  - end to end on seeded stores (receiver `testb` = 6b8e7f30, its `seed_ids.py`-like store: ADS-B 1090 MHz, P25
+    154.43 MHz as an earlier frequency, ISM 433.92 MHz) with real mouse / keys: 18 / 18 incl. the budgets on a
+    3 h ADS-B span (300 of ~420 IDs listed, 64 traces of 91 rows): a draw with the traces +0.0 ms (the traces'
+    image, once per answer, 10 ms), a pointer move 0.03 ms, a list rebuild 16 ms (25 ms with its layout; was 79 ms
+    before the rows' dates were cached and 66 ms with layout before `content-visibility`) - load 20-27 on 16 cores
+    during these runs; screenshots at 1600 x 1000 and 390 px (no horizontal scroll);
+  - live P25 (the real decoder, a fake heimdall looping the three-unit scene): the three units listed 33 s after
+    the start with bearings 0.0 off, 21 trace points within 0.0 deg of their unit and on the VFO's ridge, a unit
+    picked at Now followed the present: 9 / 9;
+  - compatibility: this page on worktree-bearing-freq-picker 24db7dbf and main 9d6f2523 (a remembered pick in the
+    settings): nothing of the IDs sent or shown, the pick forgotten, no exception, no rejected command: 9 / 9 each.
