@@ -2388,9 +2388,10 @@ struct Worker {
     }
     // ---- IDs in the history: the pages' questions (docs "IDs in the history") -----------------
     // every ID piece of track tr with its minute in [lo, hi] - the archives' (older) first, then the store's - to f
-    // (false: stop): heads decoded; the points of the IDs in want (nullptr: every ID) when need(piece) says so.
-    // false: an archive could not be read (its pieces are missing)
-    template <typename N, typename F> bool each_piece(int64_t tr, int64_t lo, int64_t hi, const std::set<std::string>* want, N need, F f) {
+    // (false: stop): heads decoded; the points of the IDs in want (nullptr: every ID) when need(piece) says so, else
+    // with keep the points' blob as it is (DPiece::blob). false: an archive could not be read (its pieces are missing)
+    template <typename N, typename F>
+    bool each_piece(int64_t tr, int64_t lo, int64_t hi, const std::set<std::string>* want, N need, F f, bool keep = false) {
         const Seen seen = seen_of(db.db);
         bool ok = true, stop = false;
         {
@@ -2432,16 +2433,24 @@ struct Worker {
                         ok = false;
                         continue;
                     }
-                    for (const auto& a : v) {
+                    for (auto& a : v) {
                         if (a.t0 < lo || a.t0 > hi) continue;
                         bids::DPiece d;
                         d.track = b.track;
                         d.t0 = a.t0;
                         d.k = a.k;
                         d.arch = true;
-                        if (!bids::dec_head(a.head.data(), a.head.size(), &d) || (need(d) && !bids::dec_pts(a.pts.data(), a.pts.size(), &d, want))) {
+                        if (!bids::dec_head(a.head.data(), a.head.size(), &d)) {
                             ok = false;
                             continue;
+                        }
+                        if (need(d)) {
+                            if (!bids::dec_pts(a.pts.data(), a.pts.size(), &d, want)) {
+                                ok = false;
+                                continue;
+                            }
+                        } else if (keep) {
+                            d.blob = std::move(a.pts);
                         }
                         if (!f(d)) {
                             stop = true;
@@ -2463,7 +2472,12 @@ struct Worker {
             d.t0 = sqlite3_column_int64(st, 0);
             d.k = sqlite3_column_int64(st, 1);
             if (!bids::dec_head(sqlite3_column_blob(st, 2), static_cast<size_t>(sqlite3_column_bytes(st, 2)), &d)) continue;
-            if (need(d) && !bids::dec_pts(sqlite3_column_blob(st, 3), static_cast<size_t>(sqlite3_column_bytes(st, 3)), &d, want)) continue;
+            if (need(d)) {
+                if (!bids::dec_pts(sqlite3_column_blob(st, 3), static_cast<size_t>(sqlite3_column_bytes(st, 3)), &d, want)) continue;
+            } else if (keep) {
+                const void* pb = sqlite3_column_blob(st, 3);
+                if (pb) d.blob.assign(static_cast<const char*>(pb), static_cast<size_t>(sqlite3_column_bytes(st, 3)));
+            }
             if (!f(d)) break;
         }
         sqlite3_finalize(st);
@@ -2628,6 +2642,8 @@ struct Worker {
         uint32_t flags = 0;
         std::vector<std::string> ids;
         int64_t total = 0;
+        std::vector<bids::DPiece> kept;   // (the IDs not given: the pieces read once)
+        bool kept_all = false;
         auto row_of = [&](double tc) { return static_cast<int>(std::floor((t1 - tc) / bin)); };
         if (tr && db.db) {
             if (!hs.empty()) {
@@ -2640,10 +2656,15 @@ struct Worker {
                 }
                 total = static_cast<int64_t>(ids.size());
             } else {
-                // (points / last in the span: a minute wholly inside by its head, an edge minute's decoded - as IDQ)
+                // (points / last in the span: a minute wholly inside by its head, an edge minute's decoded - as IDQ).
+                // The pieces are read once: kept with their points' blobs (a day of 100 aircraft ~30 MB) for the
+                // traces below, unless they pass KEEP_MAX - then read again (a second pass of the heads)
+                constexpr size_t KEEP_MAX = size_t{96} << 20;
+                size_t kb = 0;
+                kept_all = true;
                 std::map<std::string, std::pair<int64_t, int64_t>> cnt;   // points, last
                 if (!each_piece(tr, t0 - (bids::PIECE_S - 1), t1 - 1, nullptr, [&](const bids::DPiece& p) { return p.t0 < t0 || p.t0 + bids::PIECE_S > t1; },
-                                [&](const bids::DPiece& p) {
+                                [&](bids::DPiece& p) {
                         for (const auto& x : p.ids) {
                             int64_t n = 0, l = 0;
                             if (x.have_pts) {
@@ -2662,8 +2683,18 @@ struct Worker {
                             c.first += n;
                             c.second = std::max(c.second, l);
                         }
+                        if (kept_all) {
+                            kb += sizeof(bids::DPiece) + p.blob.size() + p.ids.size() * (sizeof(bids::DId) + 32);
+                            for (const auto& x : p.ids) kb += x.pts.size() * sizeof(bids::DPt);
+                            if (kb > KEEP_MAX) {
+                                kept_all = false;
+                                std::vector<bids::DPiece>().swap(kept);
+                            } else {
+                                kept.push_back(std::move(p));
+                            }
+                        }
                         return true;
-                    }))
+                    }, fine))
                     flags |= 2;
                 std::vector<std::pair<std::string, std::pair<int64_t, int64_t>>> v(cnt.begin(), cnt.end());
                 std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) {
@@ -2690,40 +2721,54 @@ struct Worker {
             }
             return v;
         }();
-        if (!ids.empty() &&
-            !each_piece(tr, t0 - (bids::PIECE_S - 1), t1 - 1, &want, [&](const bids::DPiece&) { return fine; }, [&](const bids::DPiece& p) {
-                if (p.arch) flags |= 1;
-                for (const auto& x : p.ids) {
-                    auto it = at.find(x.tid);
-                    if (it == at.end()) continue;
-                    auto add = [&](double tc, double b, int w) {
-                        const int r = row_of(tc);
-                        if (r < 0 || r >= rows || !is_finite_value(b)) return;
+        // a piece into the rows: rows < 60 s its points, else its mean at the minute's middle (by its points)
+        auto acc = [&](const bids::DPiece& p) {
+            if (p.arch) flags |= 1;
+            for (const auto& x : p.ids) {
+                auto it = at.find(x.tid);
+                if (it == at.end()) continue;
+                if (fine) {
+                    if (!x.have_pts) continue;
+                    // (every point of a day: integers and a table - sin / cos per point were 2/3 of the answer's time)
+                    for (const auto& q : x.pts) {
+                        const int64_t t = p.t0 + q.sec;
+                        if (t < t0 || t >= t1) continue;
+                        const int cd = bids::frame_cd(q.brg, p.hd[q.sec], frame);
+                        const int r = row_of(t + 0.5);
+                        if (cd < 0 || r < 0 || r >= rows) continue;
                         const size_t i = it->second * static_cast<size_t>(rows) + static_cast<size_t>(r);
-                        C[i] += w * std::cos(b * M_PI / 180.0);
-                        S[i] += w * std::sin(b * M_PI / 180.0);
-                        W[i] += w;
-                    };
-                    if (x.have_pts) {
-                        // (every point of a day: integers and a table - sin / cos per point were 2/3 of the answer's time)
-                        for (const auto& q : x.pts) {
-                            const int64_t t = p.t0 + q.sec;
-                            if (t < t0 || t >= t1) continue;
-                            const int cd = bids::frame_cd(q.brg, p.hd[q.sec], frame);
-                            const int r = row_of(t + 0.5);
-                            if (cd < 0 || r < 0 || r >= rows) continue;
-                            const size_t i = it->second * static_cast<size_t>(rows) + static_cast<size_t>(r);
-                            C[i] += cs[2 * cd];
-                            S[i] += cs[2 * cd + 1];
-                            W[i]++;
-                        }
-                    } else if (p.t0 + 30 >= t0 && p.t0 + 30 < t1) {
-                        add(p.t0 + 30.0, bids::frame_brg(x.mbrg / 10.0, p.hd[x.l], frame), x.npts);
+                        C[i] += cs[2 * cd];
+                        S[i] += cs[2 * cd + 1];
+                        W[i]++;
                     }
+                } else if (p.t0 + 30 >= t0 && p.t0 + 30 < t1) {
+                    const double b = bids::frame_brg(x.mbrg / 10.0, p.hd[x.l], frame);
+                    const int r = row_of(p.t0 + 30.0);
+                    if (r < 0 || r >= rows || !is_finite_value(b)) continue;
+                    const size_t i = it->second * static_cast<size_t>(rows) + static_cast<size_t>(r);
+                    C[i] += x.npts * std::cos(b * M_PI / 180.0);
+                    S[i] += x.npts * std::sin(b * M_PI / 180.0);
+                    W[i] += x.npts;
                 }
-                return true;
-            }))
-            flags |= 2;
+            }
+        };
+        if (!ids.empty()) {
+            if (kept_all) {
+                for (auto& p : kept) {
+                    // (a minute inside the span: the points of the IDs drawn; an edge minute's are decoded already)
+                    if (fine && !p.blob.empty() && !bids::dec_pts(p.blob.data(), p.blob.size(), &p, &want)) {
+                        flags |= 2;
+                        continue;
+                    }
+                    acc(p);
+                }
+            } else if (!each_piece(tr, t0 - (bids::PIECE_S - 1), t1 - 1, &want, [&](const bids::DPiece&) { return fine; }, [&](const bids::DPiece& p) {
+                           acc(p);
+                           return true;
+                       })) {
+                flags |= 2;
+            }
+        }
         std::string m;
         put<uint32_t>(m, BRG_HIST_BIN_TYPE);
         put<uint32_t>(m, 3);

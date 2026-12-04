@@ -84,6 +84,7 @@ struct DPiece {
     bool arch = false;
     std::vector<DId> ids;
     std::array<Hd, PIECE_S> hd{};
+    std::string blob;                // the points' blob, undecoded (each_piece's keep: decoded later for some IDs)
 };
 
 // the blobs (deflated; a varint of the raw size first)
