@@ -4,7 +4,10 @@ Decodes Morse code from every keyed signal in the VFO and names each
 transmitter, so the KrakenSDR gives a bearing per transmitter - made for
 **ARDF** (amateur radio direction finding, "fox hunting"), where several
 transmitters take turns on one frequency and each one's bearing is what
-matters. Also reads CW beacons and ordinary hand-sent CW.
+matters. Also reads CW beacons, ordinary hand-sent CW and FM fox
+transmitters built from a handheld radio and a controller (PicCon-style:
+carrier up, a tune, the callsign once in Morse, CTCSS under all of it) - an
+FM transmitter's bearing comes from its whole carrier, tune included.
 
 Pick **Morse code / ARDF foxes (CW, MCW)** as a VFO's decoder (category
 *Amateur radio*; manual only - it doesn't run in Auto detect). Tune the VFO
@@ -34,7 +37,7 @@ ignores anything beyond it (the resampler's images of a strong carrier).
 |---|---|---|
 | A1A | the carrier switched on and off (CW; ARDF on 80 m, CW beacons) | the carrier |
 | A2A | AM: a continuous carrier with the AF tone keyed, or the carrier keyed together with the tone (ARDF on 2 m) | the tone's sidebands, detected coherently against the carrier |
-| FM MCW | FM with a keyed AF tone (the CW ID of FM fox transmitters) | the discriminator's tone, or its sideband pair when too weak for the discriminator |
+| FM MCW | FM with a keyed AF tone (the CW ID of FM fox transmitters), also between the notes of a tune and over a CTCSS sub-tone | the discriminator's tone, or its sideband pair when too weak for the discriminator |
 
 Speed 4 - 50 WPM, found by itself from the marks (dot = u + b, dash = 3u +
 b, the gap in a letter u - b: the detector's lengthening b cancels out), also
@@ -46,6 +49,17 @@ transmission). Hand keying with +-12 % timing jitter reads cleanly. Repeater
 IDs (FM, once per ID, 10 - 20 WPM) and PicCon-style fox / beacon
 controllers (FM MCW, 5 - 20 WPM, with or without Farnsworth) are covered -
 results below.
+
+**FM foxes with a tune** (a PicCon-style controller keying a handheld FM
+radio: carrier up, a melody, the callsign once at ~20 WPM on an AF tone, a
+CTCSS sub-tone under all of it; ID - tune - ID, tune - ID, ID - tune or ID
+alone): the ID is read in any order, from the first cycle, with or without
+CTCSS. The tone is taken only on keying evidence - a pitch whose marks have
+Morse's lengths and whose gaps are quiet - so a tune's notes are never the
+tone, and the tone that read a clear word stays over the tune and the next
+bursts. The tune ends a transmission (no Morse is read in it) and a word
+touching it is "cut": a cut word, or one that is the start or end of a
+known ID, never names a transmitter.
 
 ## ARDF
 
@@ -101,6 +115,33 @@ on the same frequency at the minute, a level jump of 8 dB, or anything in
 the gaps never lends its samples to MOE. A transmitter heard on two channels
 (a strong fox leaking into a neighbour) belongs to the clearer one.
 
+**FM: the whole carrier** (option **FM bearing**, default *Whole carrier*).
+An FM fox's carrier is on through its marks, its tune and the gaps, so its
+bearing can come from all of it. Each channel follows its carrier: up /
+down, and inside a burst SEGMENTS that end at a level, frequency or
+envelope-mix step (someone keying up on top). An ID read in a segment
+attributes that segment to its transmitter: `kp::Talker` packets back to
+back (<= 0.24 s, `bw_hz` the carrier's occupied width, kept 1.5 kHz clear
+of any other channel's carrier) from as far back as the receiver keeps
+samples (1.25 s before the packet is sent) to the segment's end, 20 ms clear
+of its edges. The transmitter is on the air from carrier-up (when its ID is
+in the burst's first segment) to carrier-down. A step stops the packets
+until an ID confirms the transmitter again. The tune before an ID gets no
+bearing (only the last 1.25 s before the ID's end) - unless *Whole carrier +
+next bursts* is chosen (opt-in) and the burst is **presumed**: the channel's last two bursts
+were both named by that transmitter's own ID, the new one is within 12 Hz,
+6 dB and 1.5 Hz of sub-tone of the last one (a CTCSS sub-tone measured on
+both - without one, nothing is presumed), no other transmitter was ever
+named within 1.5 kHz, and the last burst ended within 15 minutes. A burst
+no ID named breaks the run (foxes taking turns are never presumed), and a
+clean ID of another transmitter in a presumed burst ends it at once. Two
+foxes alike in carrier (12 Hz), sub-tone (1.5 Hz) and level (6 dB) taking
+turns after one of them sent twice in a row are confused (the second one's
+tune got the first one's bearing in the test) - nothing in the signal tells
+them apart, so presumption is not the default. A1A, A2A and FM keyed together
+with its carrier (a burst shorter than 2 s) keep the bearing from their
+marks.
+
 Talkers are listed in the 🗺 Map's 📡 DF panel as *Morse transmitters*
 (averaged over the **DoA per transmitter** option, default 10 s; kept for
 **Keep transmitters**, default 6 h - foxes come back every cycle).
@@ -113,6 +154,7 @@ Talkers are listed in the 🗺 Map's 📡 DF panel as *Morse transmitters*
 | Tone (Hz) | empty = found by itself; or the AF tone, 250 - 2700 Hz (a voice or a second tone confusing the search) |
 | Passband | +-12 kHz (default) / 5 / 2 / 1 kHz / 500 / 200 / 100 Hz around the VFO centre: only carriers in it are decoded - narrow it to one transmitter |
 | Signal gate | Auto / 8 / 12 / 16 / 20 / 30 dB: the S/N (the key's on and off levels apart) a signal needs to be decoded at all. 12 dB already keeps voice and fading noise from making text; weak foxes need Auto |
+| FM bearing | Whole carrier (default: from as far back as the receiver keeps, through the tune, to carrier-down - once an ID named it) / Whole carrier + next bursts (also a fox's next bursts from carrier-up when carrier, level and sub-tone match - a lone fox's tune; two alike foxes taking turns get mixed up) / Marks only |
 | DoA per transmitter | 3 / 10 / 30 / 60 s |
 | Keep transmitters | 1 / 6 / 24 h |
 
@@ -122,7 +164,8 @@ Talkers are listed in the 🗺 Map's 📡 DF panel as *Morse transmitters*
   emission (`A1A`, `A2A 1000 Hz`, `A2A keyed carrier 1020 Hz`, `FM 800 Hz`),
   WPM, S/N (the key's two levels apart), Fit % (the median timing fit of
   its last 20 words - a confidence), on the air, repeats every, next.
-  Details: callsign, frequency, transmissions, DoA packets, first heard.
+  Details: callsign, frequency, transmissions, DoA packets ("its whole
+  carrier" or "its own marks"), first heard.
 - Facts: `VFO` (the measured passband, with a hint when it is too narrow
   for an MCW tone), `Carriers`, a `Carrier N` line per carrier (frequency, emission,
   speed, S/N, keying / pause / idle, its transmitter), `Text N` (the last
@@ -162,6 +205,24 @@ carrier dips while the tone is on). When a channel's levels turn keyed, its
 last 3 s are decided again, so a transmission's first marks are read. The
 Morse layer turns the debounced key into marks, letters and words as they
 happen.
+
+FM foxes with a tune: each channel keeps its last 4 s of samples. A line in
+its spectrum (an AM sideband pair, or the discriminator's) is a candidate
+pitch; its observables are rebuilt from the kept samples and it becomes the
+tone only when they key like Morse (several marks under 0.9 s, short gaps)
+and its gaps are quiet (no other note there - a tune plays on between its
+notes). Then the last seconds are read again with it, so the ID's first
+letters are not lost. Two pitches keyed alike (FM's sidebands at the tone
++- the sub-tone, a tune's note keyed along): the one with the stronger
+discriminator line in the marks. The tone that read a clear word stays for
+its carrier's burst, and over the next bursts of the same carrier unless a
+pitch keys with Morse's two mark lengths. A tune is seen live, 64 ms
+spectrum frames one frame late: another note in a gap of the tone (the
+discriminator's spectrum while the discriminator reads the keying and the
+carrier is up; the channel's in a whole gap) for two frames in a row. A
+carrier tracker per channel (+-3.5 kHz) gives the bursts and segments the
+whole-carrier bearing uses, and the sub-tone (a discriminator line 60 -
+260 Hz).
 
 CPU: 0.4 - 0.7 % of real time on a desktop x86 core with one carrier, 1 - 4
 % with 3 - 8 carriers (offline `decoder --file`; not measured on a Pi).

@@ -27,9 +27,13 @@
 // frequency or mix step - someone keying up on top - starts a new one). An ID
 // read in a segment attributes it to its transmitter: packets go back to back
 // from as far back as the host keeps samples through to the segment's end.
-// The transmitter is on the air from carrier-up to carrier-down. The next
-// burst is presumed to be the same transmitter only when that is safe (see
-// presume()); an ID that says otherwise ends the presumption at once.
+// The transmitter is on the air from carrier-up to carrier-down. With
+// "Whole carrier + next bursts" (opt-in) the next burst is presumed to be the
+// same transmitter when its carrier, level and sub-tone match (see
+// presume()); an ID that says otherwise ends the presumption at once. Not
+// the default: two foxes alike in all three taking turns, the first having
+// sent twice in a row, gave the second one's tune the first one's bearing
+// (83 packets 44 deg off) - nothing in the signal tells them apart.
 //
 // A1A / A2A (and FM with "Marks only"): the DoA comes from exactly its own marks:
 // once a transmission is known to be "MOE", each following mark is checked
@@ -67,15 +71,15 @@ constexpr double HANDOVER_DB = 6;          // a transmitter moves to a channel t
 constexpr double CALL_DPRIME = 6;          // levels this clear: one perfect sighting names a callsign
 constexpr double PENDING_S = 1.2;          // marks this recent still reach the DoA (the host keeps 1.5 s)
 constexpr double CARRIER_BACK_S = 1.25;    // whole-carrier packets reach this far back (the host keeps 1.5 s)
-constexpr double PACKET_S = 0.24;
-constexpr double SEG_EDGE_S = 0.02;        // a segment's packets keep this far from its edges (the tracker's timing)          // a DoA packet's length (the host takes <= 0.25 s)
+constexpr double PACKET_S = 0.24;          // a DoA packet's length (the host takes <= 0.25 s)
+constexpr double SEG_EDGE_S = 0.02;        // a segment's packets keep this far from its edges (the tracker's timing)
 // the next burst presumed the same transmitter (an FM fox sending its ID once
 // around a tune: the tune before the ID gets its bearing) only when: the last
 // PRESUME_BURSTS bursts of this channel were all named by that transmitter's
 // own ID (a burst no ID named, or another's, starts the count again - foxes
 // taking turns on one frequency are never presumed), its carrier within
 // PRESUME_HZ of the last burst's, its level within PRESUME_DB, its sub-tone
-// the same (PRESUME_CTCSS_HZ, both measured or both none), no other
+// the same (PRESUME_CTCSS_HZ, measured on both - none, no presumption), no other
 // transmitter ever named within PRESUME_SEP_HZ, the last burst ended within
 // PRESUME_GAP_S. A presumed burst with no ID keeps the count; an ID that is
 // another transmitter's ends the presumption at once
@@ -271,6 +275,7 @@ public:
             avg_s_ = v > 0 ? std::clamp(v, 1.0, 600.0) : 10.0;
         } else if (key == "fm_bearing") {
             whole_ = value != "marks";
+            presume_ = value == "presume";
         } else if (key == "keep_h") {
             const double v = std::atof(value.c_str());
             keep_s_ = (v > 0 ? std::clamp(v, 0.1, 168.0) : 6.0) * 3600;
@@ -303,6 +308,7 @@ private:
     double avg_s_ = 10, keep_s_ = 6 * 3600;
     bool debug_ = std::getenv("MORSE_DEBUG") != nullptr;
     bool whole_ = true;            // FM: bearing from the whole carrier
+    bool presume_ = false;         // ... and the next bursts presumed (opt-in: not provably safe)
 
     double t_of(double abs_idx) const { return base_ + abs_idx / FS; }
     double t_tick(const ChanReport& r, int64_t tick) const {
@@ -598,7 +604,7 @@ private:
                 }
             }
         }
-        presume(c, ci.segs.back(), now);
+        if (presume_) presume(c, ci.segs.back(), now);
     }
 
     // the next burst: the same transmitter as the last, when that is safe
@@ -616,8 +622,10 @@ private:
         bool ok = xt != txs_.end() && !xt->second.on_air;
         ok = ok && std::fabs(sg.freq_hz - c.last_freq) <= PRESUME_HZ;
         ok = ok && std::fabs(sg.level_db - c.last_db) <= PRESUME_DB;
-        ok = ok && ((sg.ctcss_hz <= 0 && c.last_ctcss <= 0) ||
-                    (sg.ctcss_hz > 0 && c.last_ctcss > 0 && std::fabs(sg.ctcss_hz - c.last_ctcss) <= PRESUME_CTCSS_HZ));
+        // a sub-tone on both, the same: two foxes without one, alike in carrier
+        // and level, taking turns gave the second one's tune the first one's
+        // bearing (83 packets, 44 deg off)
+        ok = ok && sg.ctcss_hz > 0 && c.last_ctcss > 0 && std::fabs(sg.ctcss_hz - c.last_ctcss) <= PRESUME_CTCSS_HZ;
         ok = ok && c.run_n >= PRESUME_BURSTS;
         for (const auto& [id, x] : txs_)
             if (id != c.last_id && std::fabs(x.freq - sg.freq_hz) <= PRESUME_SEP_HZ) ok = false;
@@ -1185,10 +1193,12 @@ KRAKEN_PLUGIN(MorseDecoder, {.id = "morse",
                                           "fading makes text"},
                                          {"doa_avg", "DoA per transmitter", "10", "3=3 seconds|10=10 seconds|30=30 seconds|60=1 minute",
                                           "How long each transmitter's marks are averaged for its bearing"},
-                                         {"fm_bearing", "FM bearing", "carrier", "carrier=Whole carrier|marks=Marks only",
+                                         {"fm_bearing", "FM bearing", "carrier", "carrier=Whole carrier|presume=Whole carrier + next bursts|marks=Marks only",
                                           "An FM transmitter's bearing: from its whole carrier (from as far back as "
                                           "the receiver keeps, through its tune, to carrier-down - once its ID named "
-                                          "it) or only from its Morse marks"},
+                                          "it); + next bursts: also its next bursts from carrier-up when they match its "
+                                          "carrier, level and sub-tone (two alike foxes taking turns get mixed up); or "
+                                          "only from its Morse marks"},
                                          {"keep_h", "Keep transmitters", "6", "1=1 hour|6=6 hours|24=24 hours",
                                           "How long a transmitter stays listed (table, DF list) after it was last heard"}},
                              .manual_only = true,

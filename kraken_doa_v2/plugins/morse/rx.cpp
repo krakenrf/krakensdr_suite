@@ -84,11 +84,11 @@ constexpr int CAND_MARKS = 4, CAND_GAPS = 2;
 constexpr double CAND_RECHECK_S = 0.75;
 constexpr int CAND_CHECKS = 3;          // candidates checked per statistics pass
 constexpr double CAND_BETTER = 1.3;     // a keyed candidate replaces a keyed tone only this much clearer (d')
-// two pitches keyed alike and a sub-tone's pitch apart (COMB_MIN_HZ ..
-// COMB_MAX_HZ): one is the other's product with the sub-tone (FM's RF
-// sidebands at tone +- sub-tone); closer than that: the same note seen
-// through the other's observable (+-125 Hz) - a tune's note next to the ID's
-// pitch. The tone is the one whose discriminator line is PRODUCT_RATIO stronger
+// two pitches keyed alike up to a sub-tone's pitch apart (COMB_MAX_HZ): one
+// is the other's product with the sub-tone (FM's RF sidebands at tone +-
+// sub-tone) or the same note seen through the other's observable (+-125 Hz);
+// in an FM carrier at any distance (a tune's note keyed along). The tone is
+// the one whose discriminator line in the marks is PRODUCT_RATIO stronger
 constexpr double PRODUCT_RATIO = 2.0;
 constexpr float SIDE_ASYM = 10;         // a discriminator line whose RF sidebands differ this much (10 dB) is another carrier
 constexpr double SAME_KEYING = 0.7;     // two pitches' marks this alike (shared / all ticks on): the same Morse
@@ -104,8 +104,8 @@ constexpr double UP_DB = 2.0, DOWN_DB = 1.0;
 constexpr int NC = 50, PERSIST = 25, SETTLE = 10, REF_N = 75;
 constexpr double LEVEL_STEP_DB = 3, FREQ_STEP_HZ = 15, MIX_STEP = 0.06;
 constexpr int EDGE_TICKS = 24;          // the FM observable counts from this long after carrier-up (and before down)
-constexpr int CUT_NEAR_CARRIER = 12;
-constexpr double HELD_S = 2.0;           // a carrier burst this long is held through the marks (not keyed with them)    // a mark starting this close to carrier-up may have started before it
+constexpr int CUT_NEAR_CARRIER = 12;    // a mark starting this close to carrier-up may have started before it
+constexpr double HELD_S = 2.0;           // a carrier burst this long is held through the marks (not keyed with them)
 constexpr double CARRIER_CUT_HZ = 3500;  // the carrier filter: an FM fox's ID and tune; a neighbour 5 kHz away out
 constexpr double COMB_MIN_HZ = 60;       // a sub-tone comb's spacing (CTCSS 67 - 254 Hz)
 constexpr double COMB_MAX_HZ = 260;
@@ -124,7 +124,7 @@ constexpr double CHANGE_SIGMAS = 4;     // a segment change: also this many time
 constexpr double SIGMA_RATE = 0.01;     // ... learnt over ~100 ticks
 constexpr double LOCK_S = 30;           // a tone that read a clear word stays (no carrier tracked: this long)
 constexpr double SHORT_END_S = 1.0;     // a transmission of a few marks (no speed of its own) is over after this pause, with a known speed
-constexpr int BAD_WORDS = 2;
+constexpr int BAD_WORDS = 2;            // a transmission reading this many bad words in a row may change its observable
 // the tone's lock carried to the carrier's next burst: frequency and
 // sub-tone this close; a new pitch then needs marks of two lengths, the
 // longer DASH_MIN .. DASH_MAX x the shorter
@@ -135,7 +135,7 @@ constexpr double DASH_MIN = 2.2, DASH_MAX = 5.0;
 // the ID's first dash as a tune; its harmonics' bins stay narrow - a tune
 // note 120 Hz from the third harmonic was missed)
 constexpr double KEY_SPLAT_HZ = 110;
-constexpr double FM_SEEN_S = 30;         // the discriminator read the keying this recently: an FM tone           // a transmission reading this many bad words in a row may change its observable
+constexpr double FM_SEEN_S = 30;         // the discriminator read the keying this recently: an FM tone
 constexpr double TUNE_TOUCH = 1;        // a word this many units (4 - 15 ticks) from a tune's notes is cut
 
 }  // namespace
