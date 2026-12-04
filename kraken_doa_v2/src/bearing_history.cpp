@@ -74,13 +74,23 @@ constexpr int64_t RETUNE_GRACE_MS = 6000;   // after a VFO moved: not watched wh
 constexpr int64_t GONE_MS = 3000;           // a VFO not seen this long lets go of its track
 // IDs (bearing_ids.hpp): an open piece leaves memory this long after its minute's end once written (its late results
 // - a frame waits FRAME_WAIT_S 6 s for its talker, a packet is reported 1-2 s after the air - come before; a later one
-// starts a new row of that minute); at most ID_OPEN_MAX open pieces (a store that can't be written: the oldest go)
+// starts a new row of that minute); at most ID_OPEN_MAX open pieces holding at most ID_PTS_MAX points, at most
+// ID_RES_MAX results waiting for a write (beyond: a result is given up, counted in the status' ids.dropped; a write
+// that fails gives up what waited for it, as the VFO's seconds - the memory and a write's work stay bounded while the
+// store can't be written)
 constexpr int64_t ID_HOLD_S = 30;
 constexpr int64_t ID_MOVED_MS = 30000;      // a result of samples this long before its VFO moved: the old frequency's
 constexpr size_t ID_OPEN_MAX = 4000;
+constexpr size_t ID_PTS_MAX = 120000;
+constexpr size_t ID_RES_MAX = 100000;
 // the IDs' questions: spans read piece by piece at most this long (a list of a longer span - or of the whole
-// recording - comes from the directory; traces, an ID's own history: refused)
+// recording - comes from the directory; traces, an ID's own history: refused); an ID's moment and the moment's
+// IDs (BRG_HIST_AT: one graph row) at most ID_MOMENT_MAX_S; and every question reads at most ID_READ_MAX bytes of
+// pieces (heads, and points where it needs them) - beyond, its answer is cut there and says so
 BH_TESTABLE int64_t ID_SPAN_MAX_S = 7 * 86400;
+BH_TESTABLE int64_t ID_MOMENT_MAX_S = 3600;
+BH_TESTABLE int64_t ID_READ_MAX = int64_t{64} << 20;
+BH_TESTABLE size_t ID_KEEP_MAX = size_t{96} << 20;   // (a trace answer's pieces kept between its two passes)
 constexpr size_t QUEUE_MAX = 20000;         // frames waiting for the thread
 constexpr size_t RQUEUE_MAX = 20000;        // legacy rows waiting for the thread
 constexpr int64_t SYNC_MS = 30000;          // a session's file is made durable this often (as the logger did)
@@ -527,7 +537,7 @@ struct Db {
                                " t_lo=MIN(t_lo, excluded.t_lo), t_hi=MAX(t_hi, excluded.t_hi), nsec=nsec+excluded.nsec, bytes=bytes+excluded.bytes",
                            -1, &up_chunk, nullptr);
         sqlite3_prepare_v2(db, "INSERT OR REPLACE INTO idp(t, track, k, n, hd, pts) VALUES(?,?,?,?,?,?)", -1, &ins_idp, nullptr);
-        sqlite3_prepare_v2(db, "SELECT hd, pts FROM idp WHERE t=? AND track=? AND k=?", -1, &get_idp, nullptr);
+        sqlite3_prepare_v2(db, "SELECT k, hd, pts FROM idp WHERE t=? AND track=?", -1, &get_idp, nullptr);
         sqlite3_prepare_v2(db, "INSERT INTO ids(track, tid, label, plugin, packet, first_s, last_s, npts) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(track, tid) DO UPDATE SET"
                                " label=CASE WHEN excluded.label <> '' THEN excluded.label ELSE label END, plugin=CASE WHEN excluded.plugin <> '' THEN excluded.plugin ELSE plugin END,"
                                " packet=MAX(packet, excluded.packet), first_s=MIN(first_s, excluded.first_s), last_s=MAX(last_s, excluded.last_s), npts=npts+excluded.npts",
@@ -1111,7 +1121,7 @@ struct Worker {
         if (db.db && sqlite3_prepare_v2(db.db, "INSERT INTO tracks(freq_hz, tid, first_s, last_s) VALUES(?,?,?,?)", -1, &st,
                                         nullptr) == SQLITE_OK) {
             sqlite3_bind_int64(st, 1, std::llround(freq));
-            sqlite3_bind_text(st, 2, tid.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(st, 2, tid.data(), static_cast<int>(tid.size()), SQLITE_TRANSIENT);
             sqlite3_bind_int64(st, 3, s);
             sqlite3_bind_int64(st, 4, s);
             if (sqlite3_step(st) == SQLITE_DONE) id = sqlite3_last_insert_rowid(db.db);
@@ -1249,23 +1259,54 @@ struct Worker {
         bids::Piece delta;   // what came since the last write (the row of a new chunk when the chunk changed)
         bool dirty = false;
         bool fresh = true;   // not written by this run: its key's row may be there (a restart, a retired piece) - added to
+        int64_t row_bytes = 0;   // its row's bytes (chunk p.k) as last written: a rewrite adds only the difference
+        int64_t nres = 0;        // results since the last write (given up - counted - when a write fails)
+        int64_t npt = 0;         // points held (p + delta: the memory bound)
+        std::map<std::string, uint64_t> counted;   // per ID the seconds the directory's points count (once each)
     };
     std::map<std::pair<int64_t, int64_t>, IdOpen> pieces;   // (track, minute) -> its open piece
     struct DirD {                                          // the directory's change since the last write
         std::string label, plugin;
         bool packet = false;
-        int64_t first = INT64_MAX, last = INT64_MIN, npts = 0;
+        int64_t first = INT64_MAX, last = INT64_MIN, npts = 0;   // (of the points written: flush)
     };
     std::map<std::pair<int64_t, std::string>, DirD> dird;
     std::map<int, double> id_vfo_freq;
     std::map<int, int64_t> id_vfo_moved;   // wall ms a VFO was seen moved: an ID result of samples before it is the old frequency's
-    int64_t ids_dropped = 0;               // results lost: open pieces a store that could not be written held
+    // the retune hold (decision 4, as the VFO's seconds): wall ms [from, until) a VFO's DoA was still the old
+    // frequency's after it moved (watch: until = the first watch that saw it current, or the grace's end) - an ID
+    // result of samples then is not stored
+    std::map<int, std::pair<int64_t, int64_t>> id_vfo_hold;
+    int64_t ids_res_ = 0, ids_pts_ = 0;   // results waiting for a write, points held (ID_RES_MAX, ID_PTS_MAX)
+    void ids_lost(int64_t n) {
+        if (n > 0) g_qi_lost += static_cast<uint64_t>(n);
+    }
+    static int64_t count_pts(const bids::Piece& p) {
+        int64_t n = 0;
+        for (const auto& [tid, id] : p.ids) n += static_cast<int64_t>(id.pts.size());
+        return n;
+    }
+    // an open piece leaves memory: what it held unwritten is given up (counted)
+    std::map<std::pair<int64_t, int64_t>, IdOpen>::iterator ids_erase(std::map<std::pair<int64_t, int64_t>, IdOpen>::iterator it) {
+        if (it->second.dirty) ids_lost(it->second.nres);
+        ids_res_ -= it->second.nres;
+        ids_pts_ -= it->second.npt;
+        return pieces.erase(it);
+    }
 
     // a VFO's frequency now (watch): moved?
     void id_vfo_at(int id, double freq, int64_t t) {
         auto f = id_vfo_freq.find(id);
-        if (f != id_vfo_freq.end() && std::fabs(f->second - freq) > RETUNE_HZ) id_vfo_moved[id] = t;
+        if (f != id_vfo_freq.end() && std::fabs(f->second - freq) > RETUNE_HZ) {
+            id_vfo_moved[id] = t;
+            id_vfo_hold[id] = {t, INT64_MAX};
+        }
         id_vfo_freq[id] = freq;
+    }
+    // watch(): a VFO's DoA is current (not stale, or the grace over) at wall ms t: its hold ends
+    void id_vfo_current(int id, int64_t t) {
+        auto h = id_vfo_hold.find(id);
+        if (h != id_vfo_hold.end() && h->second.second == INT64_MAX) h->second.second = t;
     }
     void take_id(const QI& q) {
         // (a result of samples from before its VFO moved: the old frequency's, not this track's)
@@ -1274,23 +1315,33 @@ struct Worker {
         id_vfo_at(q.vfo, q.freq, now_ms());
         auto mv = id_vfo_moved.find(q.vfo);
         if (mv != id_vfo_moved.end() && q.t_ms < mv->second && mv->second - q.t_ms < ID_MOVED_MS) return;
+        // (samples of the retune hold: the VFO's seconds are not stored then either)
+        auto hv = id_vfo_hold.find(q.vfo);
+        if (hv != id_vfo_hold.end() && q.t_ms >= hv->second.first && q.t_ms < hv->second.second) return;
         const int64_t tr = track_for(q.vfo, q.freq);
         if (!tr) return;
+        // (bounded whatever is heard and whether the store can be written: at most ID_RES_MAX results waiting for a
+        // write, ID_PTS_MAX points open - beyond, a result is given up and counted, as a full queue's)
+        if (ids_res_ >= static_cast<int64_t>(ID_RES_MAX) || ids_pts_ >= static_cast<int64_t>(ID_PTS_MAX)) {
+            ids_lost(1);
+            return;
+        }
         const int64_t s = floor_div(q.t_ms, 1000), t0 = s - (s % 60 + 60) % 60;
         IdOpen& o = pieces[{tr, t0}];
         o.p.track = o.delta.track = tr;
         o.p.t0 = o.delta.t0 = t0;
         const int sec = static_cast<int>(s - t0);
-        const bool fresh = o.p.add(sec, q.tid, q.plugin, q.packet, q.rec, q.conf, q.n, q.hd);
-        o.delta.add(sec, q.tid, q.plugin, q.packet, q.rec, q.conf, q.n, q.hd);
+        const int np = (o.p.add(sec, q.tid, q.plugin, q.packet, q.rec, q.conf, q.n, q.hd) ? 1 : 0) +
+                       (o.delta.add(sec, q.tid, q.plugin, q.packet, q.rec, q.conf, q.n, q.hd) ? 1 : 0);
+        o.npt += np;
+        ids_pts_ += np;
+        o.nres++;
+        ids_res_++;
         o.dirty = true;
         DirD& d = dird[{tr, q.tid}];
         if (!q.label.empty()) d.label = q.label;
         if (!q.plugin.empty()) d.plugin = q.plugin;
         d.packet = d.packet || q.packet;
-        d.first = std::min(d.first, s);
-        d.last = std::max(d.last, s);
-        if (fresh) d.npts++;
     }
     bool ids_pending() const {
         if (!dird.empty()) return true;
@@ -1302,15 +1353,14 @@ struct Worker {
     void ids_retire(int64_t now_s) {
         for (auto it = pieces.begin(); it != pieces.end();) {
             const int64_t t0 = it->first.second;
-            if (!it->second.dirty && (t0 + bids::PIECE_S + ID_HOLD_S < now_s || t0 > now_s + 600)) it = pieces.erase(it);
+            if (!it->second.dirty && (t0 + bids::PIECE_S + ID_HOLD_S < now_s || t0 > now_s + 600)) it = ids_erase(it);
             else ++it;
         }
         while (pieces.size() > ID_OPEN_MAX) {
             auto old = pieces.begin();
             for (auto it = pieces.begin(); it != pieces.end(); ++it)
                 if (it->first.second < old->first.second) old = it;
-            ids_dropped++;
-            pieces.erase(old);
+            ids_erase(old);
         }
     }
     // the start: pieces whose chunk the store does not hold (an older program rotated or recovered the chunk and
@@ -1386,6 +1436,7 @@ struct Worker {
                 if (f.store != SH().store) continue;
                 if (!f.ok || f.missing) return;   // (a file of this store not readable now: its IDs' last points unknown)
                 if (f.recs + f.secs + f.mins > 0) lo = std::min(lo, f.t0 - 2 * bids::PIECE_S);
+                if (f.idblks > 0) lo = std::min(lo, f.id_t0);   // (a file holding only ID pieces holds points too)
             }
         }
         if (lo == INT64_MAX) {
@@ -1429,6 +1480,7 @@ struct Worker {
             for (const auto& [id, freq] : g_test_vfos()) {
                 const int64_t tr = track_for(id, freq);
                 id_vfo_at(id, freq, t);
+                id_vfo_current(id, t);
                 {
                     std::lock_guard<std::mutex> lk(SH().mu);
                     SH().vfo_seen_ms[id] = ts;
@@ -1455,6 +1507,7 @@ struct Worker {
             id_vfo_at(id, freq, t);
             // just moved and its DoA still the old frequency's (the retune hold): not watched yet
             if (mp.isResultStale() && ts - vfo_moved_ms[id] < RETUNE_GRACE_MS) continue;
+            id_vfo_current(id, t);
             const int64_t tr = track_for(id, freq);
             {
                 std::lock_guard<std::mutex> lk(SH().mu);
@@ -1781,39 +1834,61 @@ struct Worker {
         // archive's copy would be lost by the drop). A piece of an earlier chunk keeps its row; what came since goes
         // into a row of this chunk (a second's results in two rows: the readers combine them). A row of the key
         // already there (a restart within the minute, a piece retired and come again): added to
+        // (the directory's points: each (ID, second) with a stored point counted once - the seconds the key's rows
+        // hold already, of this run or before it, are not counted again; first / last of the points written)
         struct IdW {
             std::pair<int64_t, int64_t> key;
             bool sealed, merged;
-            int64_t k;
+            int64_t k, rb;
             bids::Piece mp;
+            std::map<std::string, uint64_t> cnt;
         };
         std::vector<IdW> idw;
         for (auto& [key, o] : pieces) {
             if (!o.dirty) continue;
             const bool sealed = o.p.k != 0 && o.p.k != cur_k_;
             const int64_t kw = cur_k_;
-            IdW w{key, sealed, false, kw, {}};
+            IdW w{key, sealed, false, kw, 0, {}, o.counted};
             const bids::Piece* wp = sealed ? &o.delta : &o.p;
+            int64_t old_b = !sealed && !o.fresh ? o.row_bytes : 0;   // (the row rewritten: its bytes counted already)
             if (sealed || o.fresh) {
+                // the key's rows already there (a restart within the minute, a piece retired and come again): their
+                // seconds counted; the open chunk's row added to
                 sqlite3_stmt* g = db.get_idp;
                 sqlite3_bind_int64(g, 1, key.second);
                 sqlite3_bind_int64(g, 2, key.first);
-                sqlite3_bind_int64(g, 3, kw);
-                if (sqlite3_step(g) == SQLITE_ROW) {
+                while (sqlite3_step(g) == SQLITE_ROW) {
                     bids::DPiece dp;
-                    if (bids::dec_head(sqlite3_column_blob(g, 0), static_cast<size_t>(sqlite3_column_bytes(g, 0)), &dp) &&
-                        bids::dec_pts(sqlite3_column_blob(g, 1), static_cast<size_t>(sqlite3_column_bytes(g, 1)), &dp)) {
-                        w.mp = *wp;
-                        bids::merge_into(dp, &w.mp);
-                        w.merged = true;
-                        wp = &w.mp;
-                    }
+                    if (!bids::dec_head(sqlite3_column_blob(g, 1), static_cast<size_t>(sqlite3_column_bytes(g, 1)), &dp) ||
+                        !bids::dec_pts(sqlite3_column_blob(g, 2), static_cast<size_t>(sqlite3_column_bytes(g, 2)), &dp))
+                        continue;
+                    for (const auto& x : dp.ids)
+                        for (const auto& q : x.pts) w.cnt[x.tid] |= uint64_t{1} << q.sec;
+                    if (sqlite3_column_int64(g, 0) != kw) continue;
+                    w.mp = *wp;
+                    bids::merge_into(dp, &w.mp);
+                    w.merged = true;
+                    wp = &w.mp;
+                    old_b = sqlite3_column_bytes(g, 1) + sqlite3_column_bytes(g, 2) + 60;
                 }
                 sqlite3_reset(g);
             }
-            const std::string zh = bids::enc_head(*wp), zp = bids::enc_pts(*wp);
+            const bids::DPiece dp = bids::stored(*wp);
+            const std::string zh = bids::enc_head(dp), zp = bids::enc_pts(dp);
             int np = 0;
-            for (const auto& [tid, id] : wp->ids) np += static_cast<int>(id.pts.size());
+            for (const auto& x : dp.ids) {
+                np += static_cast<int>(x.pts.size());
+                DirD& d = dird[{key.first, x.tid}];
+                uint64_t& m = w.cnt[x.tid];
+                for (const auto& q : x.pts) {
+                    if (!(m >> q.sec & 1)) {
+                        m |= uint64_t{1} << q.sec;
+                        d.npts++;
+                    }
+                    d.first = std::min(d.first, key.second + q.sec);
+                    d.last = std::max(d.last, key.second + q.sec);
+                }
+            }
             sqlite3_stmt* st = db.ins_idp;
             sqlite3_bind_int64(st, 1, key.second);
             sqlite3_bind_int64(st, 2, key.first);
@@ -1824,15 +1899,18 @@ struct Worker {
             chk(sqlite3_step(st));
             sqlite3_reset(st);
             sqlite3_clear_bindings(st);
-            bytes += static_cast<int64_t>(zh.size() + zp.size()) + 60;
+            // (the chunk's bytes: what its rows hold - a rewritten row its growth only)
+            w.rb = static_cast<int64_t>(zh.size() + zp.size()) + 60;
+            bytes += w.rb - old_b;
             idw.push_back(std::move(w));
         }
         for (const auto& [key, d] : dird) {
+            if (d.first == INT64_MAX) continue;   // (no point stored: its results cancelled)
             sqlite3_stmt* st = db.ins_ids;
             sqlite3_bind_int64(st, 1, key.first);
-            sqlite3_bind_text(st, 2, key.second.c_str(), -1, SQLITE_TRANSIENT);
-            sqlite3_bind_text(st, 3, d.label.c_str(), -1, SQLITE_TRANSIENT);
-            sqlite3_bind_text(st, 4, d.plugin.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(st, 2, key.second.data(), static_cast<int>(key.second.size()), SQLITE_TRANSIENT);
+            sqlite3_bind_text(st, 3, d.label.data(), static_cast<int>(d.label.size()), SQLITE_TRANSIENT);
+            sqlite3_bind_text(st, 4, d.plugin.data(), static_cast<int>(d.plugin.size()), SQLITE_TRANSIENT);
             sqlite3_bind_int(st, 5, d.packet ? 1 : 0);
             sqlite3_bind_int64(st, 6, d.first);
             sqlite3_bind_int64(st, 7, d.last);
@@ -1881,9 +1959,20 @@ struct Worker {
                 o.delta.t0 = w.key.second;
                 o.dirty = false;
                 o.fresh = false;
+                o.row_bytes = w.rb;
+                o.counted = std::move(w.cnt);
+                ids_res_ -= o.nres;
+                o.nres = 0;
+                ids_pts_ -= o.npt;
+                o.npt = count_pts(o.p);
+                ids_pts_ += o.npt;
             }
-            dird.clear();
+        } else {
+            // (not written: given up - counted -, as the VFO's seconds; the pieces go: a later result of their minute
+            // starts a fresh one, added to the rows that are there - nothing twice)
+            for (auto it = pieces.begin(); it != pieces.end();) it = it->second.dirty ? ids_erase(it) : std::next(it);
         }
+        dird.clear();
         std::string werr;
         if (rc_bad != SQLITE_OK) {
             werr = std::string("cannot write ") + DB_FILE + ": " + sqlite3_errstr(rc_bad);
@@ -2001,6 +2090,7 @@ struct Worker {
 
     void drop_open() {
         pieces.clear();
+        ids_res_ = ids_pts_ = 0;
         dird.clear();
         secs.clear();
         mins.clear();
@@ -2390,10 +2480,86 @@ struct Worker {
     // every ID piece of track tr with its minute in [lo, hi] - the archives' (older) first, then the store's - to f
     // (false: stop): heads decoded; the points of the IDs in want (nullptr: every ID) when need(piece) says so, else
     // with keep the points' blob as it is (DPiece::blob). false: an archive could not be read (its pieces are missing)
+    // A key's rows (track, minute: a second can be in two - the chunk changed within the minute, a restart, a
+    // write that failed) reach f as ONE piece, as one row would hold them (bids::combine: every ID's points decoded):
+    // the store's keys with several rows from the store's index, an archive's piece whose key the store holds too or
+    // whose minute two archive blocks' spans share (held until every block is read). A question reads at most
+    // ID_READ_MAX bytes (rd_begin): beyond, each_piece stops (rd_cut_)
+    int64_t rd_left_ = INT64_MAX;
+    bool rd_cut_ = false;
+    void rd_begin() {
+        rd_left_ = ID_READ_MAX;
+        rd_cut_ = false;
+    }
+    bool rd_end() {
+        rd_left_ = INT64_MAX;
+        return rd_cut_;
+    }
+    bool rd_take(int64_t n) {
+        if (rd_left_ <= 0) {
+            rd_cut_ = true;
+            return false;
+        }
+        rd_left_ -= n;
+        return true;
+    }
     template <typename N, typename F>
     bool each_piece(int64_t tr, int64_t lo, int64_t hi, const std::set<std::string>* want, N need, F f, bool keep = false) {
         const Seen seen = seen_of(db.db);
         bool ok = true, stop = false;
+        // the store's keys in the span and their rows
+        std::map<int64_t, int> srows;
+        {
+            sqlite3_stmt* q = nullptr;
+            if (sqlite3_prepare_v2(db.db, "SELECT t, COUNT(*) FROM idp WHERE track=? AND t>=? AND t<=? GROUP BY t", -1, &q, nullptr) != SQLITE_OK) return false;
+            sqlite3_bind_int64(q, 1, tr);
+            sqlite3_bind_int64(q, 2, lo);
+            sqlite3_bind_int64(q, 3, hi);
+            while (sqlite3_step(q) == SQLITE_ROW) srows.emplace_hint(srows.end(), sqlite3_column_int64(q, 0), sqlite3_column_int(q, 1));
+            sqlite3_finalize(q);
+        }
+        struct Held {
+            bids::DPiece d;
+            std::string pts;
+        };
+        // one piece to f: its points as need() / keep ask
+        auto one = [&](Held& h) {
+            if (need(h.d)) {
+                if (!bids::dec_pts(h.pts.data(), h.pts.size(), &h.d, want)) {
+                    ok = false;
+                    return true;
+                }
+            } else if (keep) {
+                h.d.blob = std::move(h.pts);
+            }
+            return f(h.d);
+        };
+        // a key's pieces to f as one
+        auto group = [&](std::vector<Held>& v) {
+            if (v.empty()) return true;
+            if (v.size() == 1) return one(v[0]);
+            std::sort(v.begin(), v.end(), [](const Held& a, const Held& b) { return a.d.k < b.d.k; });
+            bids::DPiece c;
+            bool first = true;
+            for (auto& h : v) {
+                if (!bids::dec_pts(h.pts.data(), h.pts.size(), &h.d, nullptr)) {
+                    ok = false;
+                    continue;
+                }
+                if (first) {
+                    c = std::move(h.d);
+                    first = false;
+                } else {
+                    c.arch = c.arch || h.d.arch;
+                    c.k = h.d.k;
+                    bids::combine(&c, h.d);
+                }
+            }
+            return first || f(c);
+        };
+        // the archives' pieces: a minute only one block (of all the files) may hold goes to f as read; one that two
+        // blocks' spans share (a chunk changed within it, the clock set back) or the store holds too waits for the others
+        std::map<int64_t, std::vector<Held>> hold, later;
         {
             bool complete = true;
             std::vector<arch::FileInfo> miss;
@@ -2403,11 +2569,18 @@ struct Worker {
             for (const auto& m : miss)
                 if (!(m.t1 < lo || m.t0 - 2 * bids::PIECE_S > hi)) ok = false;
             const std::string dir = arch::dir_path();
-            std::string data;
-            std::vector<bids::ArchPiece> v;
-            for (const auto& fi : files) {
-                if (stop) break;
-                if (fi.t1 < lo || fi.t0 - 2 * bids::PIECE_S > hi) continue;   // (a piece's minute starts before its file's first second)
+            // pass 1: the blocks to read and the minutes two of them may hold
+            struct FB {
+                size_t fi;
+                arch::File::Block b;
+            };
+            std::vector<FB> todo;
+            std::vector<std::pair<int64_t, int>> ev;
+            for (size_t i = 0; i < files.size(); i++) {
+                const auto& fi = files[i];
+                if (fi.t1 < lo || fi.t0 - 2 * bids::PIECE_S > hi) {
+                    if (!(fi.idblks > 0 && fi.id_t0 <= hi)) continue;   // (a piece's minute starts before its file's first second)
+                }
                 arch::File af;
                 std::string oe;
                 if (!af.open(dir + "/" + fi.name, true, &oe)) {
@@ -2422,42 +2595,88 @@ struct Worker {
                     ok = false;
                 }
                 for (const auto& b : bl) {
-                    if (stop) break;
                     if (!seen.ok(fi, b)) continue;   // (the store still holds these pieces)
-                    if (!af.id_block_data(b.id, &data)) {
-                        read_fail(fi.name, af.last_rc(), rc_why(af, ""));
+                    todo.push_back({i, b});
+                    ev.push_back({std::max(b.t0, lo), 1});
+                    ev.push_back({std::min(b.t1, hi) + 1, -1});
+                }
+            }
+            std::sort(ev.begin(), ev.end());
+            std::vector<std::pair<int64_t, int64_t>> two;   // [a, b): two blocks or more
+            {
+                int c = 0;
+                int64_t from = 0;
+                for (const auto& [t, d] : ev) {
+                    const int nc = c + d;
+                    if (c < 2 && nc >= 2) from = t;
+                    if (c >= 2 && nc < 2 && t > from) two.push_back({from, t});
+                    c = nc;
+                }
+            }
+            auto shared = [&](int64_t t) {
+                auto it = std::upper_bound(two.begin(), two.end(), std::make_pair(t, INT64_MAX));
+                return it != two.begin() && t < std::prev(it)->second;
+            };
+            // pass 2: the blocks' pieces
+            std::string data;
+            std::vector<bids::ArchPiece> v;
+            std::unique_ptr<arch::File> af;
+            size_t cur = SIZE_MAX;
+            for (const auto& x : todo) {
+                if (stop) break;
+                const auto& fi = files[x.fi];
+                if (x.fi != cur) {
+                    cur = x.fi;
+                    af = std::make_unique<arch::File>();
+                    std::string oe;
+                    if (!af->open(dir + "/" + fi.name, true, &oe)) {
+                        read_fail(fi.name, af->last_rc(), oe);
                         ok = false;
-                        continue;
-                    }
-                    if (!bids::dec_block(data.data(), data.size(), &v)) {
-                        ok = false;
-                        continue;
-                    }
-                    for (auto& a : v) {
-                        if (a.t0 < lo || a.t0 > hi) continue;
-                        bids::DPiece d;
-                        d.track = b.track;
-                        d.t0 = a.t0;
-                        d.k = a.k;
-                        d.arch = true;
-                        if (!bids::dec_head(a.head.data(), a.head.size(), &d)) {
-                            ok = false;
-                            continue;
-                        }
-                        if (need(d)) {
-                            if (!bids::dec_pts(a.pts.data(), a.pts.size(), &d, want)) {
-                                ok = false;
-                                continue;
-                            }
-                        } else if (keep) {
-                            d.blob = std::move(a.pts);
-                        }
-                        if (!f(d)) {
-                            stop = true;
-                            break;
-                        }
+                        af.reset();
+                    } else {
+                        af->set_skip(fi.skip);
                     }
                 }
+                if (!af) continue;
+                if (!rd_take(0)) {
+                    stop = true;
+                    break;
+                }
+                if (!af->id_block_data(x.b.id, &data)) {
+                    read_fail(fi.name, af->last_rc(), rc_why(*af, ""));
+                    ok = false;
+                    continue;
+                }
+                rd_take(static_cast<int64_t>(data.size()));
+                if (!bids::dec_block(data.data(), data.size(), &v)) {
+                    ok = false;
+                    continue;
+                }
+                std::map<int64_t, int> inb;   // (a unit's block holds every chunk's pieces of the track: a key twice in it too)
+                for (const auto& a : v) inb[a.t0]++;
+                for (auto& a : v) {
+                    if (a.t0 < lo || a.t0 > hi) continue;
+                    Held h;
+                    h.d.track = x.b.track;
+                    h.d.t0 = a.t0;
+                    h.d.k = a.k;
+                    h.d.arch = true;
+                    if (!bids::dec_head(a.head.data(), a.head.size(), &h.d)) {
+                        ok = false;
+                        continue;
+                    }
+                    h.pts = std::move(a.pts);
+                    if (srows.count(a.t0)) later[a.t0].push_back(std::move(h));
+                    else if (inb[a.t0] > 1 || shared(a.t0)) hold[a.t0].push_back(std::move(h));
+                    else if (!one(h)) {
+                        stop = true;
+                        break;
+                    }
+                }
+            }
+            for (auto& [t, hv] : hold) {
+                if (stop) break;
+                if (!group(hv)) stop = true;
             }
         }
         if (stop) return ok;
@@ -2466,20 +2685,54 @@ struct Worker {
         sqlite3_bind_int64(st, 1, tr);
         sqlite3_bind_int64(st, 2, lo);
         sqlite3_bind_int64(st, 3, hi);
-        while (sqlite3_step(st) == SQLITE_ROW) {
-            bids::DPiece d;
-            d.track = tr;
-            d.t0 = sqlite3_column_int64(st, 0);
-            d.k = sqlite3_column_int64(st, 1);
-            if (!bids::dec_head(sqlite3_column_blob(st, 2), static_cast<size_t>(sqlite3_column_bytes(st, 2)), &d)) continue;
-            if (need(d)) {
-                if (!bids::dec_pts(sqlite3_column_blob(st, 3), static_cast<size_t>(sqlite3_column_bytes(st, 3)), &d, want)) continue;
+        std::vector<Held> grp;   // (a key with several rows - or an archive's piece too: one piece)
+        int64_t gt = INT64_MIN;
+        while (!stop && sqlite3_step(st) == SQLITE_ROW) {
+            const int64_t t = sqlite3_column_int64(st, 0);
+            if (t != gt && !grp.empty()) {
+                if (!group(grp)) stop = true;
+                grp.clear();
+                if (stop) break;
+            }
+            gt = t;
+            if (!rd_take(0)) {
+                stop = true;
+                break;
+            }
+            auto lt = later.find(t);
+            const bool several = srows[t] > 1 || lt != later.end();
+            const int hb = sqlite3_column_bytes(st, 2);
+            rd_take(hb);
+            Held h;
+            h.d.track = tr;
+            h.d.t0 = t;
+            h.d.k = sqlite3_column_int64(st, 1);
+            if (!bids::dec_head(sqlite3_column_blob(st, 2), static_cast<size_t>(hb), &h.d)) continue;
+            if (several) {
+                const void* pb = sqlite3_column_blob(st, 3);
+                const int pn = sqlite3_column_bytes(st, 3);
+                rd_take(pn);
+                if (pb) h.pts.assign(static_cast<const char*>(pb), static_cast<size_t>(pn));
+                if (lt != later.end()) {
+                    for (auto& x : lt->second) grp.push_back(std::move(x));
+                    later.erase(lt);
+                }
+                grp.push_back(std::move(h));
+                continue;
+            }
+            if (need(h.d)) {
+                const int pn = sqlite3_column_bytes(st, 3);
+                rd_take(pn);
+                if (!bids::dec_pts(sqlite3_column_blob(st, 3), static_cast<size_t>(pn), &h.d, want)) continue;
             } else if (keep) {
                 const void* pb = sqlite3_column_blob(st, 3);
-                if (pb) d.blob.assign(static_cast<const char*>(pb), static_cast<size_t>(sqlite3_column_bytes(st, 3)));
+                const int pn = sqlite3_column_bytes(st, 3);
+                rd_take(pn);
+                if (pb) h.d.blob.assign(static_cast<const char*>(pb), static_cast<size_t>(pn));
             }
-            if (!f(d)) break;
+            if (!f(h.d)) stop = true;
         }
+        if (!stop && !grp.empty()) group(grp);
         sqlite3_finalize(st);
         return ok;
     }
@@ -2489,16 +2742,21 @@ struct Worker {
         bool packet = false, found = false;
         int64_t first = 0, last = 0, npts = 0;
     };
+    // a text column as its bytes (an ID text with a 00 byte stays whole)
+    static std::string col_bytes(sqlite3_stmt* st, int i) {
+        const unsigned char* c = sqlite3_column_text(st, i);
+        return c ? std::string(reinterpret_cast<const char*>(c), static_cast<size_t>(sqlite3_column_bytes(st, i))) : std::string();
+    }
     DirE dir_of(int64_t tr, const std::string& tid) {
         DirE e;
         sqlite3_stmt* g = db.get_ids;
         if (!g) return e;
         sqlite3_bind_int64(g, 1, tr);
-        sqlite3_bind_text(g, 2, tid.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(g, 2, tid.data(), static_cast<int>(tid.size()), SQLITE_TRANSIENT);   // (by length: a text with a 00 byte is its bytes)
         if (sqlite3_step(g) == SQLITE_ROW) {
             e.found = true;
-            if (sqlite3_column_text(g, 0)) e.label = reinterpret_cast<const char*>(sqlite3_column_text(g, 0));
-            if (sqlite3_column_text(g, 1)) e.plugin = reinterpret_cast<const char*>(sqlite3_column_text(g, 1));
+            e.label = col_bytes(g, 0);
+            e.plugin = col_bytes(g, 1);
             e.packet = sqlite3_column_int(g, 2) != 0;
             e.first = sqlite3_column_int64(g, 3);
             e.last = sqlite3_column_int64(g, 4);
@@ -2539,6 +2797,7 @@ struct Worker {
         std::map<std::string, E> m;
         bool ok = true, arch_ = false;
         const std::string fl = lower(filt);
+        rd_begin();
         if (tr && db.db && !whole) {
             ok = each_piece(tr, t0 - (bids::PIECE_S - 1), t1 - 1, nullptr,
                             [&](const bids::DPiece& p) { return p.t0 < t0 || p.t0 + bids::PIECE_S > t1; },   // (a minute across the span's edge: its points)
@@ -2573,6 +2832,7 @@ struct Worker {
                                 return true;
                             });
         }
+        const bool cut = rd_end();
         std::vector<E> v;
         int64_t total = 0;
         if (tr && db.db && whole) {
@@ -2588,10 +2848,10 @@ struct Worker {
                 }
                 while (sqlite3_step(q) == SQLITE_ROW) {
                     E e;
-                    e.tid = sqlite3_column_text(q, 0) ? reinterpret_cast<const char*>(sqlite3_column_text(q, 0)) : "";
+                    e.tid = col_bytes(q, 0);
                     e.d.found = true;
-                    e.d.label = sqlite3_column_text(q, 1) ? reinterpret_cast<const char*>(sqlite3_column_text(q, 1)) : "";
-                    e.plugin = e.d.plugin = sqlite3_column_text(q, 2) ? reinterpret_cast<const char*>(sqlite3_column_text(q, 2)) : "";
+                    e.d.label = col_bytes(q, 1);
+                    e.plugin = e.d.plugin = col_bytes(q, 2);
                     e.packet = e.d.packet = sqlite3_column_int(q, 3) != 0;
                     e.f = e.d.first = sqlite3_column_int64(q, 4);
                     e.l = e.d.last = sqlite3_column_int64(q, 5);
@@ -2615,7 +2875,7 @@ struct Worker {
         std::ostringstream o;
         o << "{\"brg_hist_ids\":{\"req\":" << req << ",\"vfo\":" << vfo << ",\"track\":" << tr << ",\"t0\":" << t0 << ",\"t1\":" << t1 << ",\"frame\":" << frame
           << ",\"mode\":\"" << (whole ? "dir" : "span") << "\",\"total\":" << total << ",\"n\":" << v.size() << ",\"arch\":" << (arch_ ? "true" : "false")
-          << ",\"ok\":" << (ok ? "true" : "false") << ",\"ids\":[";
+          << ",\"ok\":" << (ok ? "true" : "false") << ",\"cut\":" << (cut ? "true" : "false") << ",\"ids\":[";
         bool first = true;
         for (const auto& e : v) {
             o << (first ? "" : ",") << "{\"h\":\"" << bids::handle(tr, e.tid) << "\",\"id\":\"" << json_escape(e.tid) << "\",\"label\":\"" << json_escape(e.d.label)
@@ -2645,6 +2905,14 @@ struct Worker {
         std::vector<bids::DPiece> kept;   // (the IDs not given: the pieces read once)
         bool kept_all = false;
         auto row_of = [&](double tc) { return static_cast<int>(std::floor((t1 - tc) / bin)); };
+        // (rows of a minute or more: the heads' frame sums - a head 1 has none: its points)
+        auto need_c = [&](const bids::DPiece& p) {
+            if (fine) return true;
+            for (const auto& x : p.ids)
+                if (!x.fsum) return true;
+            return false;
+        };
+        rd_begin();
         if (tr && db.db) {
             if (!hs.empty()) {
                 std::set<std::string> seen_h;
@@ -2659,11 +2927,12 @@ struct Worker {
                 // (points / last in the span: a minute wholly inside by its head, an edge minute's decoded - as IDQ).
                 // The pieces are read once: kept with their points' blobs (a day of 100 aircraft ~30 MB) for the
                 // traces below, unless they pass KEEP_MAX - then read again (a second pass of the heads)
-                constexpr size_t KEEP_MAX = size_t{96} << 20;
+                const size_t KEEP_MAX = ID_KEEP_MAX;
                 size_t kb = 0;
                 kept_all = true;
                 std::map<std::string, std::pair<int64_t, int64_t>> cnt;   // points, last
-                if (!each_piece(tr, t0 - (bids::PIECE_S - 1), t1 - 1, nullptr, [&](const bids::DPiece& p) { return p.t0 < t0 || p.t0 + bids::PIECE_S > t1; },
+                if (!each_piece(tr, t0 - (bids::PIECE_S - 1), t1 - 1, nullptr,
+                                [&](const bids::DPiece& p) { return p.t0 < t0 || p.t0 + bids::PIECE_S > t1 || (!fine && need_c(p)); },
                                 [&](bids::DPiece& p) {
                         for (const auto& x : p.ids) {
                             int64_t n = 0, l = 0;
@@ -2741,14 +3010,31 @@ struct Worker {
                         S[i] += cs[2 * cd + 1];
                         W[i]++;
                     }
-                } else if (p.t0 + 30 >= t0 && p.t0 + 30 < t1) {
-                    const double b = bids::frame_brg(x.mbrg / 10.0, p.hd[x.l], frame);
+                } else {
+                    // (the row of the minute's middle - BRG_HIST_Q's per-minute rule, ends included: a middle at t1
+                    // is row 0, one at t0 none; the circular mean of the row's points in the frame, each turned by
+                    // its own second's heading: the head's frame sums, or the points of a head 1)
                     const int r = row_of(p.t0 + 30.0);
-                    if (r < 0 || r >= rows || !is_finite_value(b)) continue;
+                    if (r < 0 || r >= rows) continue;
                     const size_t i = it->second * static_cast<size_t>(rows) + static_cast<size_t>(r);
-                    C[i] += x.npts * std::cos(b * M_PI / 180.0);
-                    S[i] += x.npts * std::sin(b * M_PI / 180.0);
-                    W[i] += x.npts;
+                    if (x.fsum) {
+                        const int c = x.fc[static_cast<size_t>(frame)];
+                        if (c <= 0) continue;
+                        W[i] += c;
+                        const int mn = x.fmn[static_cast<size_t>(frame)];
+                        if (mn < 0) continue;
+                        const double m = c * x.fr[static_cast<size_t>(frame)] / 255.0;
+                        C[i] += m * cs[2 * static_cast<size_t>(mn) * 10];
+                        S[i] += m * cs[2 * static_cast<size_t>(mn) * 10 + 1];
+                    } else if (x.have_pts) {
+                        for (const auto& q : x.pts) {
+                            const int cd = bids::frame_cd(q.brg, p.hd[q.sec], frame);
+                            if (cd < 0) continue;
+                            C[i] += cs[2 * cd];
+                            S[i] += cs[2 * cd + 1];
+                            W[i]++;
+                        }
+                    }
                 }
             }
         };
@@ -2762,13 +3048,14 @@ struct Worker {
                     }
                     acc(p);
                 }
-            } else if (!each_piece(tr, t0 - (bids::PIECE_S - 1), t1 - 1, &want, [&](const bids::DPiece&) { return fine; }, [&](const bids::DPiece& p) {
+            } else if (!each_piece(tr, t0 - (bids::PIECE_S - 1), t1 - 1, &want, need_c, [&](const bids::DPiece& p) {
                            acc(p);
                            return true;
                        })) {
                 flags |= 2;
             }
         }
+        if (rd_end()) flags |= 16;
         std::string m;
         put<uint32_t>(m, BRG_HIST_BIN_TYPE);
         put<uint32_t>(m, 3);
@@ -2791,7 +3078,7 @@ struct Worker {
             m += ids[i].substr(0, 1000);
             for (int r = 0; r < rows; r++) {
                 const size_t j = i * static_cast<size_t>(rows) + static_cast<size_t>(r);
-                const double b = W[j] > 0 ? bids::circ_deg(C[j], S[j]) : NAN;
+                const double b = W[j] > 0 ? bids::mean_deg(C[j], S[j], W[j]) : NAN;
                 put<uint16_t>(m, is_finite_value(b) ? static_cast<uint16_t>(static_cast<int>(std::lround(b * 10)) % 3600) : uint16_t{0xffff});
             }
             for (int r = 0; r < rows; r++) m += static_cast<char>(std::min(W[i * static_cast<size_t>(rows) + static_cast<size_t>(r)], 255));
@@ -2844,6 +3131,7 @@ struct Worker {
                     hflags |= 2;
             }
             const std::set<std::string> want{tid};
+            rd_begin();
             if (!each_piece(tr, t0 - (bids::PIECE_S - 1), t1 - 1, &want, [&](const bids::DPiece& p) {
                     for (const auto& x : p.ids)
                         if (x.tid == tid) return true;
@@ -2874,6 +3162,7 @@ struct Worker {
                     return true;
                 }))
                 hflags |= 2;
+            if (rd_end()) hflags |= 16;
         }
         const double bs = from_secs ? bin : std::max(bin, 60.0);
         for (int r = 0; r < rows; r++) {
@@ -2897,6 +3186,7 @@ struct Worker {
         bids::Hd bh;
         int64_t bt = 0;
         const std::set<std::string> want{tid};
+        rd_begin();
         if (db.db)
             each_piece(tr, t0 - (bids::PIECE_S - 1), t1, &want, [&](const bids::DPiece& p) {
                 for (const auto& x : p.ids)
@@ -2932,12 +3222,14 @@ struct Worker {
             o << ",\"found\":true,\"t\":" << bt << ",\"brg\":" << jnum(bids::frame_brg(bp.brg / 10.0, bh, frame), 1) << ",\"rec\":" << num(bp.brg / 10.0, 1)
               << ",\"conf\":" << num(bp.conf / 255.0, 2) << ",\"n\":" << bp.n << ",\"north\":" << ((bh.flags & bids::FL_NORTH) ? "true" : "false")
               << ",\"static\":" << ((bh.flags & bids::FL_STATIC) ? "true" : "false") << ",\"hdg_ok\":" << ((bh.flags & bids::FL_HDG_OK) ? "true" : "false")
-              << ",\"hdg\":" << ((bh.flags & bids::FL_NORTH) && bh.hdg != bids::NONE_H ? num(bh.hdg / 100.0, 2) : "null") << ",\"arch\":" << (arch_ ? "true" : "false")
+              << ",\"hdg\":" << ((bh.flags & bids::FL_NORTH) && bh.hdg != bids::NONE_H ? num(bh.hdg / 100.0, 2) : "null")
+              << ",\"lat\":" << ((bh.flags & bids::FL_POS) && bh.has_pos ? num(bh.lat / 1e7, 7) : "null")
+              << ",\"lon\":" << ((bh.flags & bids::FL_POS) && bh.has_pos ? num(bh.lon / 1e7, 7) : "null") << ",\"arch\":" << (arch_ ? "true" : "false")
               << ",\"hdgs\":" << hdgs_of(bh);
         } else {
             o << ",\"found\":false";
         }
-        o << "}}";
+        o << ",\"cut\":" << (rd_end() ? "true" : "false") << "}}";
         return o.str();
     }
 
@@ -2953,6 +3245,7 @@ struct Worker {
         };
         std::map<std::string, E> m;
         bool ok = true;
+        rd_begin();
         if (tr && db.db)
             ok = each_piece(tr, t0 - (bids::PIECE_S - 1), t1, nullptr, [&](const bids::DPiece& p) { return p.t0 + bids::PIECE_S - 1 > t1 || p.t0 < t0; },
                             [&](const bids::DPiece& p) {
@@ -2976,6 +3269,7 @@ struct Worker {
                                 }
                                 return true;
                             });
+        const bool cut = rd_end();
         std::vector<std::pair<std::string, E>> v(m.begin(), m.end());
         std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.second.t != b.second.t ? a.second.t > b.second.t : a.first < b.first; });
         const size_t total = v.size();
@@ -2991,7 +3285,7 @@ struct Worker {
               << ",\"conf\":" << num(e.conf / 255.0, 2) << ",\"n\":" << e.n << "}";
             first = false;
         }
-        o << "],\"ids_total\":" << total << ",\"ids_ok\":" << (ok ? "true" : "false");
+        o << "],\"ids_total\":" << total << ",\"ids_ok\":" << (ok ? "true" : "false") << ",\"ids_cut\":" << (cut ? "true" : "false");
         return o.str();
     }
 
@@ -5154,6 +5448,13 @@ void id_frame(const Frame& f, const std::string& tid, const std::string& label, 
     q.hd.hg = cd(hg);
     q.hd.hc = cd(hc);
     q.hd.hf = cd(hf);
+    // (the station's position then: the VFO seconds' unit, kept with the ID's piece - its moment can go on the map
+    // also when the VFO's own second has none: a packet ID heard while the VFO's MUSIC did not run)
+    if (flags & F_POS) {
+        q.hd.has_pos = true;
+        q.hd.lat = std::llround(f.lat * 1e7);
+        q.hd.lon = std::llround(f.lon * 1e7);
+    }
     std::lock_guard<std::mutex> lk(q_mu);
     if (qi.size() >= IQUEUE_MAX) {
         qi.pop_front();
@@ -5764,7 +6065,12 @@ void delete_store_part(int vfo, int64_t track, std::vector<int64_t>* trsp) {
         it = std::find(trs.begin(), trs.end(), it->first.first) != trs.end() ? w->mins.erase(it) : std::next(it);
     // (the IDs heard there go with it: their open pieces, their directory entries, their stored pieces)
     for (auto it = w->pieces.begin(); it != w->pieces.end();)
-        it = std::find(trs.begin(), trs.end(), it->first.first) != trs.end() ? w->pieces.erase(it) : std::next(it);
+        if (std::find(trs.begin(), trs.end(), it->first.first) != trs.end()) {
+            it->second.dirty = false;   // (deleted on purpose: not lost)
+            it = w->ids_erase(it);
+        } else {
+            ++it;
+        }
     for (auto it = w->dird.begin(); it != w->dird.end();)
         it = std::find(trs.begin(), trs.end(), it->first.first) != trs.end() ? w->dird.erase(it) : std::next(it);
     w->flush();
@@ -6046,6 +6352,8 @@ bool query(const std::string& cmd, Reply reply, uint64_t page) {
             if (!(v[i] >= '0' && v[i] <= '9') && !(neg && i == 0 && v[i] == '-' && v.size() > 1)) return false;
         return true;
     };
+    // (the IDs' questions: the subject as digits only - a VFO number or T + digits: no space, no sign)
+    auto strict_who = [&](const std::string& v) { return !v.empty() && (v[0] == 'T' ? digits(v.substr(1), false) : digits(v, false)); };
     // (an error the page can show: a question of the right form the receiver will not answer)
     auto refuse = [&](uint32_t req, const char* q, const std::string& why) {
         reply("{\"brg_hist_ids_err\":{\"req\":" + std::to_string(req) + ",\"q\":\"" + q + "\",\"err\":\"" + json_escape(why) + "\"}}", false);
@@ -6058,20 +6366,26 @@ bool query(const std::string& cmd, Reply reply, uint64_t page) {
             const std::vector<std::string> a = split(q ? 11 : 12);
             int64_t tr = 0;
             std::string tid;
-            if (a.size() < 5 || a.size() > 6 || !digits(a[0], false) || !bids::parse_handle(a[1], &tr, &tid) || !digits(a[2], true) || !digits(a[3], true)) return false;
+            if (a.size() < 5 || a.size() > 6 || !digits(a[0], false) || !bids::parse_handle(a[1], &tr, &tid) || !digits(a[2], true) || !digits(a[3], true) ||
+                (a.size() > 5 && !digits(a[5], false)))
+                return false;
             const uint32_t req = static_cast<uint32_t>(std::stoul(a[0]));
             const int64_t t0 = std::stoll(a[2]), t1 = std::stoll(a[3]);
             const int frame = a.size() > 5 ? std::stoi(a[5]) : 0;
             if (frame < 0 || frame > 4) return false;
             if (q) {
+                if (!digits(a[4], false)) return false;
                 const int rows = std::stoi(a[4]);
                 if (rows < 1 || rows > 2000 || t1 <= t0 || t0 < 0) return false;
                 if (t1 - t0 > ID_SPAN_MAX_S) return refuse(req, "BRG_HIST_Q", "an ID's history: at most " + std::to_string(ID_SPAN_MAX_S / 86400) + " days a question");
                 return post_question(page, 0, Q_ID, [=] { if (g_worker) reply(g_worker->id_hist(req, tr, tid, t0, t1, rows, frame), true); });
             }
-            const double b = std::stod(a[4]);
-            if (t1 < t0 || t0 < 0 || !is_finite_value(b)) return false;
-            if (t1 - t0 > ID_SPAN_MAX_S) return refuse(req, "BRG_HIST_AT", "an ID's moment: at most " + std::to_string(ID_SPAN_MAX_S / 86400) + " days a question");
+            // (the bearing: a decimal number, nothing before or after it)
+            if (a[4].empty() || a[4].size() > 24 || a[4].find_first_not_of("0123456789.-+eE") != std::string::npos) return false;
+            size_t bn = 0;
+            const double b = std::stod(a[4], &bn);
+            if (bn != a[4].size() || t1 < t0 || t0 < 0 || !is_finite_value(b)) return false;
+            if (t1 - t0 > ID_MOMENT_MAX_S) return refuse(req, "BRG_HIST_AT", "an ID's moment: at most " + std::to_string(ID_MOMENT_MAX_S) + " s a question");
             return post_question(page, 1, Q_ID, [=] { if (g_worker) reply(g_worker->id_at(req, tr, tid, t0, t1, b < 0 ? -1.0 : wrap360(b), frame), false); });
         }
         if (cmd.rfind("BRG_HIST_IDQ:", 0) == 0) {
@@ -6081,7 +6395,7 @@ bool query(const std::string& cmd, Reply reply, uint64_t page) {
             const uint32_t req = static_cast<uint32_t>(std::stoul(a[0]));
             int vfo;
             int64_t track;
-            if (!who(a[1], &vfo, &track) || (!track && (vfo < 0 || vfo >= Q_VFOS))) return false;
+            if (!strict_who(a[1]) || !who(a[1], &vfo, &track) || (!track && (vfo < 0 || vfo >= Q_VFOS))) return false;
             const int64_t t0 = std::stoll(a[2]), t1 = std::stoll(a[3]);
             const int mx = std::stoi(a[4]), frame = std::stoi(a[5]);
             std::string filt;
@@ -6098,7 +6412,7 @@ bool query(const std::string& cmd, Reply reply, uint64_t page) {
             const uint32_t req = static_cast<uint32_t>(std::stoul(a[0]));
             int vfo;
             int64_t track;
-            if (!who(a[1], &vfo, &track) || (!track && (vfo < 0 || vfo >= Q_VFOS))) return false;
+            if (!strict_who(a[1]) || !who(a[1], &vfo, &track) || (!track && (vfo < 0 || vfo >= Q_VFOS))) return false;
             const int64_t t0 = std::stoll(a[2]), t1 = std::stoll(a[3]);
             const int rows = std::stoi(a[4]), frame = std::stoi(a[5]), mx = std::stoi(a[6]);
             std::vector<std::string> hs;
@@ -6147,6 +6461,8 @@ bool query(const std::string& cmd, Reply reply, uint64_t page) {
             const size_t c2 = c == std::string::npos ? std::string::npos : f[4].find(':', c + 1);
             const bool with_ids = c2 != std::string::npos && f[4].substr(c2 + 1) == "1";
             if (t1 < t0 || t0 < 0 || t1 - t0 > 40LL * 86400 || !is_finite_value(b) || frame < 0 || frame > 4) return false;
+            // (the moment's IDs: one graph row - at most ID_MOMENT_MAX_S)
+            if (with_ids && t1 - t0 > ID_MOMENT_MAX_S) return refuse(req, "BRG_HIST_AT", "a moment's IDs: at most " + std::to_string(ID_MOMENT_MAX_S) + " s a question");
             return post_question(page, 1, track ? Q_VFOS : vfo,
                                  [=] { if (g_worker) reply(g_worker->lobe_at(req, vfo, t0, t1, b < 0 ? -1.0 : wrap360(b), frame, track, with_ids), false); });
         }

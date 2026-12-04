@@ -12,6 +12,7 @@ namespace bids {
 namespace {
 constexpr int HB_GPS = 1, HB_CMP = 4, HB_FIX = 8;   // (bearing_archive.hpp's HB_*)
 constexpr size_t RAW_MAX = 64u << 20;               // a blob's raw size at most (a damaged one is refused)
+constexpr int HP_SAME = 32, HP_NEW = 64;            // (head 2, a second's flag byte: its position = the previous one's / follows)
 
 void put_v(std::string& o, uint64_t v) {
     while (v >= 0x80) {
@@ -101,8 +102,40 @@ int deci(double deg) {
     int v = static_cast<int>(std::lround(d * 10.0));
     return v >= 3600 ? v - 3600 : v;
 }
-int pt_conf(const Pt& p) { return static_cast<int>(std::lround(255.0 * std::clamp(p.nfr > 0 ? p.csum / p.nfr : 0.0, 0.0, 1.0))); }
+int pt_conf(const Pt& p) { return static_cast<int>(std::lround(255.0 * std::clamp(p.n > 0 ? p.csum / p.n : 0.0, 0.0, 1.0))); }
+int wrap_dd(int d) {   // a difference of decidegrees into [-1800, 1800)
+    d %= 3600;
+    if (d >= 1800) d -= 3600;
+    if (d < -1800) d += 3600;
+    return d;
+}
+// a frame's expected mean from the piece's mean: turned by the heading of the ID's last second (the long spans' rows
+// before 2026-12-05) - for a station that did not turn it is the frame's mean: its difference stored, ~1 byte
+int pred_dd(int mbrg, const Hd& h, int frame) {
+    const int base = mbrg >= 0 ? mbrg : 0;
+    const int cd = frame_cd(base, h, frame);
+    return cd >= 0 ? ((cd + 5) / 10) % 3600 : base;
+}
+constexpr uint32_t FL_AND = FL_POS | FL_NORTH | FL_HDG_OK, FL_LAST = FL_STATIC | FL_COMPASS;
+// a second's headings, a later one's on top: its own, but F_POS / F_NORTH / F_HDG_OK only when both had them
+void hd_and(Hd* into, const Hd& later) {
+    if (!later.set) return;
+    if (!into->set) {
+        *into = later;
+        return;
+    }
+    const uint32_t f = (into->flags & later.flags & FL_AND) | (later.flags & FL_LAST);
+    *into = later;
+    into->flags = f;
+    if (!(f & FL_NORTH)) into->hdg = NONE_H;
+}
 }  // namespace
+
+double mean_deg(double c, double s, double w) {
+    if (!std::isfinite(c) || !std::isfinite(s) || !(w > 0) || !(c * c + s * s > 1e-8 * w * w)) return NAN;
+    double d = std::atan2(s, c) * 180.0 / M_PI;
+    return d < 0 ? d + 360.0 : d;
+}
 
 bool Piece::add(int sec, const std::string& tid, const std::string& plugin, bool packet, double rec, double conf, int n, const Hd& h) {
     if (sec < 0 || sec >= PIECE_S || !std::isfinite(rec)) return false;
@@ -111,12 +144,12 @@ bool Piece::add(int sec, const std::string& tid, const std::string& plugin, bool
     id.packet = id.packet || packet;
     auto [it, fresh] = id.pts.try_emplace(sec);
     Pt& p = it->second;
-    const double r = rec * M_PI / 180.0;
-    p.c += std::cos(r);
-    p.s += std::sin(r);
-    p.csum += std::isfinite(conf) ? std::clamp(conf, 0.0, 1.0) : 0.0;
+    const double r = rec * M_PI / 180.0, w = std::max(1, n);
+    p.c += w * std::cos(r);
+    p.s += w * std::sin(r);
+    p.csum += w * (std::isfinite(conf) ? std::clamp(conf, 0.0, 1.0) : 0.0);
     p.nfr++;
-    p.n += std::max(1, n);
+    p.n += static_cast<int>(w);
     // the second's headings: its last frame's (F_POS / F_NORTH / F_HDG_OK: every frame's)
     fand[sec] &= h.flags;
     Hd& x = hd[sec];
@@ -127,69 +160,189 @@ bool Piece::add(int sec, const std::string& tid, const std::string& plugin, bool
     return fresh;
 }
 
-std::string enc_head(const Piece& p) {
-    std::string o;
-    o += static_cast<char>(1);
-    put_v(o, p.ids.size());
+DPiece stored(const Piece& p) {
+    DPiece d;
+    d.track = p.track;
+    d.t0 = p.t0;
+    d.k = p.k;
+    d.hd = p.hd;
     for (const auto& [tid, id] : p.ids) {
-        put_s(o, tid);
-        put_s(o, id.plugin);
-        o += static_cast<char>(id.packet ? 1 : 0);
-        put_v(o, id.pts.size());
-        const int f = id.pts.empty() ? 0 : id.pts.begin()->first, l = id.pts.empty() ? 0 : id.pts.rbegin()->first;
-        o += static_cast<char>(f);
-        o += static_cast<char>(l);
-        if (!id.pts.empty()) {
-            const Pt& lp = id.pts.rbegin()->second;
-            put_v(o, static_cast<uint64_t>(deci(circ_deg(lp.c, lp.s))));
-            o += static_cast<char>(pt_conf(lp));
-            put_v(o, static_cast<uint64_t>(std::max(1, lp.n)));
-            double c = 0, sn = 0;
-            for (const auto& [s, q] : id.pts) {
-                const double r = circ_deg(q.c, q.s) * M_PI / 180.0;
-                c += std::cos(r);
-                sn += std::sin(r);
+        DId x;
+        x.tid = tid;
+        x.plugin = id.plugin;
+        x.packet = id.packet;
+        for (const auto& [s, pt] : id.pts) {
+            const double b = mean_deg(pt.c, pt.s, pt.n);
+            if (!std::isfinite(b)) continue;   // (its results cancel: no bearing - not a point)
+            x.pts.push_back(DPt{s, deci(b), pt_conf(pt), std::max(1, pt.n)});
+        }
+        if (x.pts.empty()) continue;
+        x.have_pts = true;
+        d.ids.push_back(std::move(x));
+    }
+    summarize(&d);
+    return d;
+}
+
+void summarize(DPiece* p) {
+    static const std::vector<double> cs = [] {   // cos, sin per centidegree
+        std::vector<double> v(72000);
+        for (int i = 0; i < 36000; i++) {
+            v[2 * i] = std::cos(i * M_PI / 18000.0);
+            v[2 * i + 1] = std::sin(i * M_PI / 18000.0);
+        }
+        return v;
+    }();
+    for (auto& x : p->ids) {
+        if (!x.have_pts) continue;
+        x.npts = static_cast<int>(x.pts.size());
+        x.fsum = true;
+        x.fc.fill(0);
+        x.fmn.fill(-1);
+        x.fr.fill(0);
+        if (x.pts.empty()) {
+            x.f = x.l = x.lbrg = x.lconf = x.ln = 0;
+            x.mbrg = -1;
+            continue;
+        }
+        x.f = x.pts.front().sec;
+        x.l = x.pts.back().sec;
+        x.lbrg = x.pts.back().brg;
+        x.lconf = x.pts.back().conf;
+        x.ln = x.pts.back().n;
+        for (int f = 0; f < 5; f++) {
+            double c = 0, s = 0;
+            int n = 0;
+            for (const auto& q : x.pts) {
+                const int cd = frame_cd(q.brg, p->hd[static_cast<size_t>(q.sec)], f);
+                if (cd < 0) continue;
+                c += cs[2 * static_cast<size_t>(cd)];
+                s += cs[2 * static_cast<size_t>(cd) + 1];
+                n++;
             }
-            const double m = circ_deg(c, sn);
-            put_v(o, static_cast<uint64_t>(std::isfinite(m) ? deci(m) : deci(circ_deg(lp.c, lp.s))));
-        } else {
-            put_v(o, 0);
-            o += static_cast<char>(0);
-            put_v(o, 0);
-            put_v(o, 0);
+            x.fc[f] = n;
+            const double m = mean_deg(c, s, n);
+            if (std::isfinite(m)) {
+                x.fmn[f] = deci(m);
+                x.fr[f] = std::clamp(static_cast<int>(std::lround(255.0 * std::sqrt(c * c + s * s) / n)), 1, 255);
+            }
+        }
+        x.mbrg = x.fmn[0];
+    }
+}
+
+void combine(DPiece* a, const DPiece& b) {
+    for (const auto& bx : b.ids) {
+        DId* ax = nullptr;
+        for (auto& x : a->ids)
+            if (x.tid == bx.tid) ax = &x;
+        if (!ax) {
+            a->ids.push_back(bx);
+            continue;
+        }
+        if (ax->plugin.empty()) ax->plugin = bx.plugin;
+        ax->packet = ax->packet || bx.packet;
+        std::vector<DPt> m;
+        m.reserve(ax->pts.size() + bx.pts.size());
+        size_t i = 0, j = 0;
+        while (i < ax->pts.size() || j < bx.pts.size()) {
+            if (j >= bx.pts.size() || (i < ax->pts.size() && ax->pts[i].sec < bx.pts[j].sec)) {
+                m.push_back(ax->pts[i++]);
+            } else if (i >= ax->pts.size() || bx.pts[j].sec < ax->pts[i].sec) {
+                m.push_back(bx.pts[j++]);
+            } else {
+                const DPt &p = ax->pts[i++], &q = bx.pts[j++];
+                const double wp = std::max(1, p.n), wq = std::max(1, q.n);
+                const double c = wp * std::cos(p.brg * M_PI / 1800.0) + wq * std::cos(q.brg * M_PI / 1800.0);
+                const double s = wp * std::sin(p.brg * M_PI / 1800.0) + wq * std::sin(q.brg * M_PI / 1800.0);
+                const double bd = mean_deg(c, s, wp + wq);
+                if (!std::isfinite(bd)) continue;   // (they cancel: no bearing - not a point)
+                m.push_back(DPt{p.sec, deci(bd), static_cast<int>(std::lround((wp * p.conf + wq * q.conf) / (wp + wq))), static_cast<int>(wp + wq)});
+            }
+        }
+        ax->pts = std::move(m);
+        ax->have_pts = true;
+    }
+    for (int s = 0; s < PIECE_S; s++) hd_and(&a->hd[static_cast<size_t>(s)], b.hd[static_cast<size_t>(s)]);
+    a->ids.erase(std::remove_if(a->ids.begin(), a->ids.end(), [](const DId& x) { return x.pts.empty(); }), a->ids.end());
+    std::sort(a->ids.begin(), a->ids.end(), [](const DId& x, const DId& y) { return x.tid < y.tid; });
+    summarize(a);
+}
+
+std::string enc_head(const DPiece& p) {
+    std::string o;
+    o += static_cast<char>(2);
+    put_v(o, p.ids.size());
+    for (const auto& x : p.ids) {
+        put_s(o, x.tid);
+        put_s(o, x.plugin);
+        o += static_cast<char>(x.packet ? 1 : 0);
+        put_v(o, static_cast<uint64_t>(x.npts));
+        o += static_cast<char>(x.f);
+        o += static_cast<char>(x.l);
+        put_v(o, static_cast<uint64_t>(x.lbrg));
+        o += static_cast<char>(x.lconf);
+        put_v(o, static_cast<uint64_t>(std::max(1, x.ln)));
+        put_v(o, static_cast<uint64_t>(x.mbrg >= 0 ? x.mbrg : 3600));
+        // the frames' sums: a count only when not every point has that frame's heading; per frame with points
+        // the mean as a difference from pred_dd (frame 0: mbrg) and the length (0: none)
+        uint8_t pm = 0;
+        for (int f = 0; f < 5; f++)
+            if (x.fc[f] != x.npts) pm |= static_cast<uint8_t>(1u << f);
+        o += static_cast<char>(pm);
+        for (int f = 0; f < 5; f++) {
+            if (pm >> f & 1) put_v(o, static_cast<uint64_t>(x.fc[f]));
+            if (x.fc[f] <= 0) continue;
+            if (f > 0) put_v(o, zz(x.fmn[f] >= 0 ? wrap_dd(x.fmn[f] - pred_dd(x.mbrg, p.hd[static_cast<size_t>(x.l)], f)) : 0));
+            o += static_cast<char>(x.fmn[f] >= 0 ? x.fr[f] : 0);
         }
     }
     uint64_t mask = 0;
     for (int s = 0; s < PIECE_S; s++)
         if (p.hd[s].set) mask |= uint64_t{1} << s;
     put_v(o, mask);
+    // (the position of a second with F_POS: the difference from the previous one's as zigzag varints - none at all,
+    // flag 32, when it is the same: a static station costs the piece's first second only)
+    int64_t plat = 0, plon = 0;
+    bool prev = false;
     for (int s = 0; s < PIECE_S; s++) {
         const Hd& h = p.hd[s];
         if (!h.set) continue;
-        o += static_cast<char>(h.flags & 0xff);
+        const bool pos = (h.flags & FL_POS) && h.has_pos;
+        const bool same = pos && prev && h.lat == plat && h.lon == plon;
+        o += static_cast<char>((h.flags & 0x1f) | (same ? HP_SAME : 0) | (pos && !same ? HP_NEW : 0));
         o += static_cast<char>(h.hb & 0xff);
         if (h.flags & FL_NORTH) put_v(o, static_cast<uint64_t>(std::max(0, h.hdg)));
         if (h.hb & HB_GPS) put_v(o, static_cast<uint64_t>(std::max(0, h.hg)));
         if (h.hb & HB_CMP) put_v(o, static_cast<uint64_t>(std::max(0, h.hc)));
         if (h.hb & HB_FIX) put_v(o, static_cast<uint64_t>(std::max(0, h.hf)));
+        if (pos && !same) {
+            put_v(o, zz(h.lat - plat));
+            put_v(o, zz(h.lon - plon));
+        }
+        if (pos) {
+            plat = h.lat;
+            plon = h.lon;
+            prev = true;
+        }
     }
     return pack(o);
 }
 
-std::string enc_pts(const Piece& p) {
+std::string enc_pts(const DPiece& p) {
     std::string o;
     o += static_cast<char>(1);
     std::string sec;
-    for (const auto& [tid, id] : p.ids) {
+    for (const auto& x : p.ids) {
         sec.clear();
         uint64_t mask = 0;
-        for (const auto& [s, pt] : id.pts) mask |= uint64_t{1} << s;
+        for (const auto& pt : x.pts) mask |= uint64_t{1} << pt.sec;
         put_v(sec, mask);
         // columnar: the bearings (the first, then the differences, shortest way round), the confidences, the counts
         int prev = 0;
         bool first = true;
-        for (const auto& [s, pt] : id.pts) {
-            const int b = deci(circ_deg(pt.c, pt.s));
+        for (const auto& pt : x.pts) {
+            const int b = pt.brg;
             int d = first ? b : b - prev;
             if (!first) {
                 if (d > 1800) d -= 3600;
@@ -199,8 +352,8 @@ std::string enc_pts(const Piece& p) {
             prev = b;
             first = false;
         }
-        for (const auto& [s, pt] : id.pts) sec += static_cast<char>(pt_conf(pt));
-        for (const auto& [s, pt] : id.pts) put_v(sec, static_cast<uint64_t>(std::max(1, pt.n)));
+        for (const auto& pt : x.pts) sec += static_cast<char>(pt.conf);
+        for (const auto& pt : x.pts) put_v(sec, static_cast<uint64_t>(std::max(1, pt.n)));
         put_v(o, sec.size());
         o += sec;
     }
@@ -211,11 +364,14 @@ bool dec_head(const void* d, size_t n, DPiece* out) {
     std::string raw;
     if (!unpack(d, n, &raw)) return false;
     Rd r{reinterpret_cast<const uint8_t*>(raw.data()), reinterpret_cast<const uint8_t*>(raw.data()) + raw.size()};
-    if (r.u8() != 1) return false;
+    const int ver = r.u8();
+    if (ver != 1 && ver != 2) return false;
     const uint64_t nid = r.v();
     if (!r.ok || nid > 1000000) return false;
     out->ids.clear();
     out->ids.resize(static_cast<size_t>(nid));
+    std::vector<std::array<int, 5>> dif(ver == 2 ? static_cast<size_t>(nid) : 0);
+    size_t i = 0;
     for (auto& x : out->ids) {
         x.tid = r.s();
         x.plugin = r.s();
@@ -227,22 +383,61 @@ bool dec_head(const void* d, size_t n, DPiece* out) {
         x.lconf = r.u8();
         x.ln = static_cast<int>(r.v());
         x.mbrg = static_cast<int>(r.v());
-        if (!r.ok || x.npts < 0 || x.npts > PIECE_S || x.f >= PIECE_S || x.l >= PIECE_S || x.lbrg >= 3600 || x.mbrg >= 3600) return false;
+        if (!r.ok || x.npts < 0 || x.npts > PIECE_S || x.f >= PIECE_S || x.l >= PIECE_S || x.lbrg >= 3600 || x.mbrg > 3600 || (ver == 1 && x.mbrg == 3600))
+            return false;
+        if (x.mbrg == 3600) x.mbrg = -1;
+        if (ver == 2) {
+            // (the frames' sums: the means resolved below, with the seconds' headings)
+            const int pm = r.u8();
+            x.fsum = true;
+            for (int f = 0; f < 5; f++) {
+                x.fc[f] = (pm >> f & 1) ? static_cast<int>(r.v()) : x.npts;
+                x.fmn[f] = -1;
+                x.fr[f] = 0;
+                dif[i][f] = 0;
+                if (!r.ok || x.fc[f] < 0 || x.fc[f] > x.npts) return false;
+                if (x.fc[f] <= 0) continue;
+                if (f > 0) dif[i][f] = static_cast<int>(unzz(r.v()));
+                x.fr[f] = r.u8();
+                if (!r.ok || dif[i][f] < -1800 || dif[i][f] >= 1800) return false;
+            }
+        }
+        i++;
     }
     const uint64_t mask = r.v();
+    int64_t plat = 0, plon = 0;
     for (int s = 0; s < PIECE_S; s++) {
         Hd& h = out->hd[s];
         h = Hd{};
         if (!(mask >> s & 1)) continue;
         h.set = true;
-        h.flags = r.u8();
+        const int fb = r.u8();
+        h.flags = static_cast<uint32_t>(ver == 2 ? fb & 0x1f : fb);
         h.hb = r.u8();
         if (h.flags & FL_NORTH) h.hdg = static_cast<int>(r.v());
         if (h.hb & HB_GPS) h.hg = static_cast<int>(r.v());
         if (h.hb & HB_CMP) h.hc = static_cast<int>(r.v());
         if (h.hb & HB_FIX) h.hf = static_cast<int>(r.v());
+        if (ver == 2 && (fb & (HP_SAME | HP_NEW))) {
+            if (fb & HP_NEW) {
+                plat += unzz(r.v());
+                plon += unzz(r.v());
+            }
+            h.has_pos = true;
+            h.lat = plat;
+            h.lon = plon;
+        }
     }
-    return r.ok && !(mask >> PIECE_S);
+    if (!r.ok || (mask >> PIECE_S)) return false;
+    for (size_t j = 0; j < dif.size(); j++) {
+        DId& x = out->ids[j];
+        for (int f = 0; f < 5; f++) {
+            if (x.fc[f] <= 0 || x.fr[f] == 0) continue;
+            x.fmn[f] = f == 0 ? x.mbrg : (((pred_dd(x.mbrg, out->hd[static_cast<size_t>(x.l)], f) + dif[j][f]) % 3600) + 3600) % 3600;
+            if (x.fmn[f] < 0) x.fr[f] = 0;
+        }
+    }
+    return true;
 }
 
 bool dec_pts(const void* d, size_t n, DPiece* out, const std::set<std::string>* want) {
@@ -289,17 +484,29 @@ void merge_into(const DPiece& d, Piece* p) {
         id.packet = id.packet || x.packet;
         for (const auto& q : x.pts) {
             Pt& t = id.pts[q.sec];
-            // (a stored point weighs as the results it is from: its unit vector x its results)
+            // (a stored point weighs as the frames / packets it is from: its unit vector x its n - as its results did)
             const double r = q.brg * M_PI / 1800.0, w = std::max(1, q.n);
             t.c += w * std::cos(r);
             t.s += w * std::sin(r);
             t.csum += w * q.conf / 255.0;
-            t.nfr += static_cast<int>(w);
-            t.n += q.n;
+            t.nfr++;
+            t.n += static_cast<int>(w);
         }
     }
-    for (int s = 0; s < PIECE_S; s++)
-        if (d.hd[s].set && !p->hd[s].set) p->hd[s] = d.hd[s];
+    // the stored seconds' headings: the open piece's (later) on top, F_POS / F_NORTH / F_HDG_OK only when both had
+    // them (the stored row's flags join the open piece's AND - its later results AND with them too)
+    for (int s = 0; s < PIECE_S; s++) {
+        const Hd& h = d.hd[static_cast<size_t>(s)];
+        if (!h.set) continue;
+        p->fand[static_cast<size_t>(s)] &= h.flags;
+        Hd& x = p->hd[static_cast<size_t>(s)];
+        if (!x.set) {
+            x = h;
+            continue;
+        }
+        x.flags = (p->fand[static_cast<size_t>(s)] & FL_AND) | (x.flags & FL_LAST);
+        if (!(x.flags & FL_NORTH)) x.hdg = NONE_H;
+    }
 }
 
 double frame_brg(double rec, const Hd& h, int frame) {

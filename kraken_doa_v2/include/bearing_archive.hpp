@@ -123,6 +123,7 @@ struct FileInfo {
     std::string store;          // the store that wrote it
     int64_t t0 = 0, t1 = 0;     // first / last second
     int64_t bytes = 0, raw = 0, recs = 0, secs = 0, mins = 0;
+    int64_t idblks = 0, id_t0 = 0;   // its blocks of ID pieces, their oldest minute
     int64_t k1 = 0;             // the newest chunk in it (0: only legacy rows)
     std::vector<TrackInfo> tracks;
     bool ok = true;

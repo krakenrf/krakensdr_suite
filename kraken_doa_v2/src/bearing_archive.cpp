@@ -1289,6 +1289,20 @@ bool File::info(FileInfo* fi) {
     }
     if (st) sqlite3_finalize(st);
     st = nullptr;
+    // (its ID pieces: how many blocks, the oldest minute - a file holding only those still holds points)
+    fi->idblks = 0;
+    fi->id_t0 = 0;
+    if (ok && has_ids() && sqlite3_prepare_v2(db_, "SELECT COUNT(*), IFNULL(MIN(t0), 0) FROM idblk", -1, &st, nullptr) == SQLITE_OK) {
+        if (sqlite3_step(st) == SQLITE_ROW) {
+            fi->idblks = sqlite3_column_int64(st, 0);
+            fi->id_t0 = sqlite3_column_int64(st, 1);
+        } else {
+            ok = false;
+            rc_ = sqlite3_extended_errcode(db_);
+        }
+    }
+    if (st) sqlite3_finalize(st);
+    st = nullptr;
     // (round 8: its segments - the record's check, the readers' plan)
     fi->segs.clear();
     if (ok) {
