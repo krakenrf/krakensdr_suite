@@ -4,11 +4,19 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 namespace morse {
 
 namespace {
+
+// MORSE_FDEBUG=1: the receiver's decisions on stderr (tones, tunes, segments, replays)
+bool fdebug() {
+    static const bool on = std::getenv("MORSE_FDEBUG") != nullptr;
+    return on;
+}
 
 // ITU-R M.1677-1 (International Morse code), plus the common prosigns
 const char* const MORSE[][2] = {
@@ -72,6 +80,12 @@ constexpr int CAND_MARKS = 4, CAND_GAPS = 2;
 constexpr double CAND_RECHECK_S = 0.75;
 constexpr int CAND_CHECKS = 3;          // candidates checked per statistics pass
 constexpr double CAND_BETTER = 1.3;     // a keyed candidate replaces a keyed tone only this much clearer (d')
+// two pitches keyed alike and a sub-tone's pitch apart (COMB_MIN_HZ ..
+// COMB_MAX_HZ): one is the other's product with the sub-tone (FM's RF
+// sidebands at tone +- sub-tone); closer than that: the same note seen
+// through the other's observable (+-125 Hz) - a tune's note next to the ID's
+// pitch. The tone is the one whose discriminator line is PRODUCT_RATIO stronger
+constexpr double PRODUCT_RATIO = 2.0;
 constexpr double SAME_KEYING = 0.7;     // two pitches' marks this alike (shared / all ticks on): the same Morse
 constexpr int WARM = 20;               // ticks before a fresh observable's levels are valid (its low-pass + smoothing)
 constexpr float GATED = -400;           // a level not counted (the FM observable with no carrier)
@@ -89,16 +103,22 @@ constexpr int CUT_NEAR_CARRIER = 12;    // a mark starting this close to carrier
 constexpr double CARRIER_CUT_HZ = 3500;  // the carrier filter: an FM fox's ID and tune; a neighbour 5 kHz away out
 constexpr double COMB_MIN_HZ = 60;       // a sub-tone comb's spacing (CTCSS 67 - 254 Hz)
 constexpr double COMB_MAX_HZ = 260;
-constexpr double BUSY_SPAN_S = 0.5;     // ... in gaps with a mark this close on both sides
-constexpr double BUSY_DB[2] = {12, 6};  // ... within this of the pitch's own marks (discriminator, channel spectrum)
+// another note (a tune) in a pitch's gaps: a 64 ms frame wholly in a gap
+// between two marks (each within BUSY_SPAN_S), at least QUIET_FRAMES such
+// frames, with another line within BUSY_DB of the pitch's own marks (the
+// discriminator's spectrum, the channel's) and over its bin's median by
+// BUSY_OVER (13 dB; noise: ~1 frame in 6000) - in the channel a sideband
+// pair, each BUSY_PAIR_OVER (8.5 dB) over its bins' medians
+constexpr double BUSY_SPAN_S = 0.5;
+constexpr double BUSY_DB[2] = {12, 6};
 constexpr float BUSY_OVER = 20;
-constexpr float BUSY_PAIR_OVER = 7;     // ... or a sideband pair each 8.5 dB over its bins' medians         // ... and 13 dB over its bin's median (noise: 1 in 6000 frames)
+constexpr float BUSY_PAIR_OVER = 7;
 constexpr int QUIET_FRAMES = 3;
 constexpr double CHANGE_SIGMAS = 4;     // a segment change: also this many times the measure's own spread
 constexpr double SIGMA_RATE = 0.01;     // ... learnt over ~100 ticks
 constexpr double LOCK_S = 30;           // a tone that read a clear word stays (no carrier tracked: this long)
 constexpr double SHORT_END_S = 1.0;     // a transmission of a few marks (no speed of its own) is over after this pause, with a known speed
-constexpr double TUNE_TOUCH = 1;        // a word this many units (4 - 15 ticks) from a tune's notes is cut         // ... and this many gap frames (64 ms) seen at all           // a tune: another line this close to the pitch's marks in its gaps
+constexpr double TUNE_TOUCH = 1;        // a word this many units (4 - 15 ticks) from a tune's notes is cut
 
 }  // namespace
 
@@ -196,7 +216,7 @@ void MorseStream::add_run(const Run& r, MorseEvents& ev) {
         // or than any Morse mark - no keying. It ends the transmission (the
         // marks before it are decoded) and starts none
         if (long_note(r.len)) {
-            if (std::getenv("MORSE_FDEBUG"))
+            if (fdebug())
                 std::fprintf(stderr, "LONGNOTE %.2f len %d unit %.1f prior %.1f bias %.1f\n", r.a * TICK_S, r.len, unit_, prior_, bias_);
             if (started_) {
                 end_tx(ev);
@@ -454,7 +474,7 @@ void MorseStream::flush_word(MorseEvents& ev) {
 }
 
 void MorseStream::end_tx(MorseEvents& ev) {
-    if (std::getenv("MORSE_FDEBUG"))
+    if (fdebug())
         std::fprintf(stderr, "ENDTX %.2f..%.2f unit %.1f curlen %d cur %d\n", tx_a_ * TICK_S, last_mark_e_ * TICK_S, unit_, curlen_, cur_);
     if (unit_ > 0) flush_word(ev);
     if (started_) {
@@ -817,6 +837,14 @@ public:
     double unit_ticks() const { return ms_.unit_ticks() > 0 ? ms_.unit_ticks() : ms_.prior_unit_ticks(); }
     bool carrier_up() const { return state_ == UP; }
     const std::vector<Segment>& segments() const { return segs_; }
+    // its carrier tracker saw a carrier at or after input index t
+    bool carrier_since(double t) const { return !segs_.empty() && (segs_.back().open || segs_.back().e_abs >= t); }
+    // the sub-tone its last segments measured (0 = none)
+    double ctcss() const {
+        for (auto it = segs_.rbegin(); it != segs_.rend(); ++it)
+            if (it->ctcss_hz > 0) return it->ctcss_hz;
+        return 0;
+    }
     // tick -> input sample index of a key edge: a tick's value is the
     // low-pass over its last 3 ticks (centred 1.5 ticks back), the level at
     // tick t then spans VC + VS - 1 such values
@@ -969,7 +997,7 @@ private:
     // a new tone: its observables rebuilt from the kept samples, the Morse
     // decided again from where they begin
     void acquire(double f) {
-        if (std::getenv("MORSE_FDEBUG")) std::fprintf(stderr, "TONE ch%d %.0f -> %.0f t %.2f\n", serial_, tone_, f, t_ * TICK_S);
+        if (fdebug()) std::fprintf(stderr, "TONE ch%d %.0f -> %.0f t %.2f\n", serial_, tone_, f, t_ * TICK_S);
         set_tone_now(f);
         const int64_t first = first_kept_tick();
         rebuild(first);
@@ -1122,7 +1150,7 @@ private:
             }
             dl += " |";
         }
-        if (std::getenv("MORSE_FDEBUG"))
+        if (fdebug())
             std::fprintf(stderr, "  quiet %.0f: marks %zu gaps %zu busy %d/%d:%s\n", f, mf.size(), gf.size(), busy_d, busy_r, dl.c_str());
         const int gaps = static_cast<int>(gf.size());
         return 2 * busy_d < gaps && 2 * busy_r < gaps;
@@ -1212,10 +1240,6 @@ private:
         while (ta < te && key_at(ta)) ta++;
         const int kf = static_cast<int>(std::lround(tone_ / SBIN_HZ));
         if (kf + 2 >= NDB) return;
-        if (std::getenv("MORSE_FDEBUG2")) {
-            std::fprintf(stderr, "FR ch%d %.2f on %d off %d mark %.0f/%.0f other %.0f/%.0f\n", serial_, a * TICK_S, on, off, mark_db_[0], mark_db_[1],
-                         db(frame_other(fr, 0, kf, frame_bg(0, kf))), db(frame_other(fr, 1, kf, frame_bg(1, kf))));
-        }
         if (on) {
             for (int v = 0; v < 2; v++) {
                 const double o = db(frame_own(fr, v, kf));
@@ -1245,7 +1269,7 @@ private:
             }
             tune_.emplace_back(a0, te);
             while (tune_.size() > 64) tune_.pop_front();
-            if (std::getenv("MORSE_FDEBUG"))
+            if (fdebug())
                 std::fprintf(stderr, "TUNE ch%d from %.2f (view %d)\n", serial_, a0 * TICK_S, v);
             return;
         }
@@ -1306,6 +1330,16 @@ private:
     // keys too: then only one keyed much more clearly (CAND_BETTER), and in
     // the middle of a transmission that read, only with the same marks (the
     // tone's sideband, a sub-tone's product with it: the same Morse read better)
+    // the discriminator's line at pitch f (+-1 bin)
+    float fline(double f) const {
+        const int k = static_cast<int>(std::lround(f / SBIN_HZ));
+        if (k < 1 || k + 1 >= NS / 2) return 0;
+        return std::max({favg_[static_cast<size_t>(k - 1)], favg_[static_cast<size_t>(k)], favg_[static_cast<size_t>(k + 1)]});
+    }
+    static bool subtone_apart(double f1, double f2) {
+        const double d = std::fabs(f1 - f2);
+        return d <= COMB_MAX_HZ + 10;
+    }
     void check_cands() {
         cands_.erase(std::remove_if(cands_.begin(), cands_.end(),
                                     [&](const Cand& c) { return t_ - c.seen > static_cast<int64_t>(2.0 / TICK_S); }),
@@ -1313,15 +1347,16 @@ private:
         if (cands_.empty() || fixed_tone_ > 0) return;
         // the tone read Morse in this carrier's burst: it stays for the burst
         // (one fox per burst; a tune's notes with rests between them can look
-        // like slow keying)
-        if (tone_ > 0 && locked()) return;
+        // like slow keying) - but for its own product with the sub-tone
+        const bool lk = tone_ > 0 && locked();
         std::sort(cands_.begin(), cands_.end(), [](const Cand& x, const Cand& y) { return x.p > y.p; });
-        const bool dbg = std::getenv("MORSE_FDEBUG") != nullptr;
+        const bool dbg = fdebug();
         int checks = 0;
         Keyed best;
         double bf = 0;
         for (auto& c : cands_) {
             if (checks >= CAND_CHECKS) break;
+            if (lk && !subtone_apart(c.f, tone_)) continue;
             const int64_t wait = static_cast<int64_t>(CAND_RECHECK_S / TICK_S) * (c.fails >= 3 ? 6 : 1);
             if (t_ - c.checked < wait) continue;
             c.checked = t_;
@@ -1338,12 +1373,28 @@ private:
             }
         }
         if (best.d <= 0) return;
+        // a product of the tone with the sub-tone: the tone itself instead
+        for (auto& c : cands_) {
+            if (!subtone_apart(c.f, bf) || fline(c.f) < PRODUCT_RATIO * fline(bf)) continue;
+            Keyed k = keyed_at(c.f);
+            if (k.d <= 0 || agreement(k, best) < SAME_KEYING) continue;
+            if (dbg) std::fprintf(stderr, "  %.0f is a product of %.0f\n", bf, c.f);
+            best = std::move(k);
+            bf = c.f;
+            break;
+        }
         if (tone_ > 0) {
             const Keyed cur = keyed_at(tone_);
             const bool same = cur.d > 0 && agreement(cur, best) >= SAME_KEYING;
             if (dbg) std::fprintf(stderr, "  vs tone %.0f d' %.1f same %d\n", tone_, cur.d, same);
-            if (cur.d > 0 && best.d < CAND_BETTER * cur.d) return;
-            if (ms_.in_tx() && ms_.clean_words() > 0 && !same) return;
+            if (same && subtone_apart(tone_, bf)) {
+                // the same Morse a sub-tone's pitch away: the stronger discriminator line
+                if (fline(bf) < PRODUCT_RATIO * fline(tone_)) return;
+            } else {
+                if (lk) return;
+                if (cur.d > 0 && best.d < CAND_BETTER * cur.d) return;
+                if (ms_.in_tx() && ms_.clean_words() > 0 && !same) return;
+            }
         }
         cands_.erase(std::remove_if(cands_.begin(), cands_.end(), [&](const Cand& c) { return std::fabs(c.f - bf) < 30; }),
                      cands_.end());
@@ -1431,7 +1482,7 @@ private:
         if (last_d_ < 0) return;
         const int64_t from = std::max({from_tick, last_d_ - back, t_ - WIN_TICKS + 1, clean_until_ + 1, int64_t(0)});
         if (from > last_d_) return;
-        if (std::getenv("MORSE_FDEBUG"))
+        if (fdebug())
             std::fprintf(stderr, "REPLAY ch%d %.2f .. %.2f src %d var %d\n", serial_, from * TICK_S, last_d_ * TICK_S, src_, var_);
         ms_.abort(ev);
         ms_.restart();
@@ -1554,7 +1605,7 @@ private:
             if (!allowed(ws)) ws = -1;
         }
         if (ws != src_ || wv != var_) {
-            if (std::getenv("MORSE_FDEBUG"))
+            if (fdebug())
                 std::fprintf(stderr, "SRC ch%d %d/%d -> %d/%d t %.2f (d' %.1f %.1f %.1f %.1f ok %d%d%d%d)\n", serial_, src_, var_, ws, wv, t_ * TICK_S,
                              lv_[0][best_var_[0]].dprime, lv_[1][best_var_[1]].dprime, lv_[2][best_var_[2]].dprime, lv_[3][best_var_[3]].dprime,
                              lv_[0][best_var_[0]].ok, lv_[1][best_var_[1]].ok, lv_[2][best_var_[2]].ok, lv_[3][best_var_[3]].ok);
@@ -1728,7 +1779,7 @@ private:
         return env_var(j, n) - v1;
     }
     void seg_open(int64_t a, int cause, bool up_seen) {
-        if (std::getenv("MORSE_FDEBUG")) {
+        if (fdebug()) {
             if (!segs_.empty()) {
                 const Segment& p = segs_.back();
                 std::fprintf(stderr, "SEG ch%d #%lld end cause %d: %.2f..%.2f lvl %.1f f %.1f ctcss %.1f bw %.0f\n", serial_,
@@ -2241,7 +2292,7 @@ void Receiver::finder() {
             }
             combs.push_back(cb);
         }
-        if (std::getenv("MORSE_FDEBUG")) {
+        if (fdebug()) {
             std::fprintf(stderr, "F %.2f:", static_cast<double>(n_in_) / FS);
             for (const auto& l : lines) std::fprintf(stderr, " %.0f/%.0f", l.f, db(l.p));
             for (const auto& c : combs) std::fprintf(stderr, " C%.0f/%.0f", c.c, c.sp);
@@ -2380,10 +2431,18 @@ void Receiver::finder() {
         const Comb* mine = nullptr;
         for (const auto& cb : combs)
             if (std::fabs(cb.c - c->freq()) <= 40) mine = &cb;
+        // another carrier near it: only while its tracker sees a carrier (a
+        // spectrum's fading lines after carrier-down are nobody's), and not
+        // a line its sub-tone's pitch away (its own comb, partly seen)
+        const bool up = c->carrier_since(now - FS);
+        const double ct = c->ctcss();
         for (const Line& l : lines) {
             const double d = std::fabs(l.f - c->freq());
             if (d <= 40 && !own) own = &l;
-            if (d < MIN_SEP_HZ && !near && !(mine && comb_of(l.f) == mine)) near = &l;
+            bool comb_line = mine && comb_of(l.f) == mine;
+            for (int k = 1; k <= 3 && ct > 0; k++)
+                if (std::fabs(d - k * ct) <= 10) comb_line = true;
+            if (d < MIN_SEP_HZ && !near && up && !comb_line) near = &l;
         }
         if (mine) {
             c->set_comb(true);
@@ -2491,7 +2550,7 @@ void Receiver::start_channel(double f) {
 std::unique_ptr<Channel> Receiver::make_channel(double f, double am_tone, double fm_tone) {
     const double now = static_cast<double>(n_in_);
     const size_t nb = std::min(backlog_.size(), static_cast<size_t>(n_in_));
-    if (std::getenv("MORSE_FDEBUG")) std::fprintf(stderr, "NEWCH %d at %.0f Hz t %.2f\n", next_serial_, f, now / FS);
+    if (fdebug()) std::fprintf(stderr, "NEWCH %d at %.0f Hz t %.2f\n", next_serial_, f, now / FS);
     auto c = std::make_unique<Channel>(next_serial_++, f, now - static_cast<double>(nb));
     c->created_abs = now;
     c->last_seen_abs = now;

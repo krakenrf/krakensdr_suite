@@ -17,7 +17,21 @@
 // each one comes next.
 //
 // ID separation: a transmitter = its ARDF code, else a callsign it sends
-// (twice, or again within 30 min). The DoA comes from exactly its own marks:
+// (twice, or again within 30 min). A word whose first mark may have been cut
+// (it began where the channel began to see: the history's start, carrier-up,
+// a new tone, the end of a tune) names nothing on its own.
+//
+// FM transmitters (fm_bearing "Whole carrier", the default): the bearing comes
+// from the whole carrier, not only the marks. rx.cpp reports each channel's
+// carrier bursts (carrier-up .. carrier-down) and their segments (a level,
+// frequency or mix step - someone keying up on top - starts a new one). An ID
+// read in a segment attributes it to its transmitter: packets go back to back
+// from as far back as the host keeps samples through to the segment's end.
+// The transmitter is on the air from carrier-up to carrier-down. The next
+// burst is presumed to be the same transmitter only when that is safe (see
+// presume()); an ID that says otherwise ends the presumption at once.
+//
+// A1A / A2A (and FM with "Marks only"): the DoA comes from exactly its own marks:
 // once a transmission is known to be "MOE", each following mark is checked
 // against the code's next element (dot / dash and the gap before it) and
 // only a mark that fits becomes a kp::Talker packet on the carrier's channel
@@ -52,6 +66,26 @@ constexpr double STRONG_DPRIME = 8;        // levels this clear: one perfect wor
 constexpr double HANDOVER_DB = 6;          // a transmitter moves to a channel this much clearer
 constexpr double CALL_DPRIME = 6;          // levels this clear: one perfect sighting names a callsign
 constexpr double PENDING_S = 1.2;          // marks this recent still reach the DoA (the host keeps 1.5 s)
+constexpr double CARRIER_BACK_S = 1.25;    // whole-carrier packets reach this far back (the host keeps 1.5 s)
+constexpr double PACKET_S = 0.24;          // a DoA packet's length (the host takes <= 0.25 s)
+// the next burst presumed the same transmitter (an FM fox sending its ID once
+// around a tune: the tune before the ID gets its bearing) only when: the last
+// PRESUME_BURSTS bursts of this channel were all named by that transmitter's
+// own ID (a burst no ID named, or another's, starts the count again - foxes
+// taking turns on one frequency are never presumed), its carrier within
+// PRESUME_HZ of the last burst's, its level within PRESUME_DB, its sub-tone
+// the same (PRESUME_CTCSS_HZ, both measured or both none), no other
+// transmitter ever named within PRESUME_SEP_HZ, the last burst ended within
+// PRESUME_GAP_S. A presumed burst with no ID keeps the count; an ID that is
+// another transmitter's ends the presumption at once
+constexpr double PRESUME_HZ = 12;
+constexpr double PRESUME_DB = 6;
+constexpr double PRESUME_CTCSS_HZ = 1.5;
+constexpr int PRESUME_BURSTS = 2;
+constexpr double PRESUME_SEP_HZ = 1500;
+constexpr double PRESUME_GAP_S = 900;
+constexpr double PRESUME_WAIT_S = 1.5;     // a burst's sub-tone is measured within this (else no presumption)
+constexpr double FM_WIDTH_HZ = 7000;       // a carrier this wide (99 % of its power) is FM
 
 struct ArdfCode {
     const char* code;
@@ -140,6 +174,7 @@ struct Transmitter {
     int packets = 0, transmissions = 0;
     std::deque<double> fits;       // its last words' timing fit (0..1)
     double table_t = -1e9;
+    bool whole = false;            // its DoA from its whole carrier (FM)
 };
 
 struct ChanState {
@@ -171,6 +206,17 @@ struct ChanState {
     double fit_line = 0;
     int n_line = 0;
     int src = -1;
+    // FM: the bearing from the whole carrier
+    bool fm = false;
+    int64_t att_seg = 0;           // the segment attributed to id (0 = none)
+    double att_to = -1e18;         // packets sent up to (host time)
+    bool presumed = false;         // id presumed for this burst, no ID read in it yet
+    int64_t seen_burst = 0;        // the burst presumption was decided for
+    int64_t named_burst = 0;       // the last burst an ID named
+    int64_t down_burst = 0;        // the last burst whose carrier-down was handled
+    std::string last_id;           // the transmitter of the last bursts (named by its ID or presumed)
+    int run_n = 0;                 // ... the bursts in a row its ID named
+    double last_freq = 0, last_ctcss = 0, last_db = 0, last_end = -1e18;
 };
 
 class MorseDecoder : public kp::Decoder {
@@ -204,6 +250,8 @@ public:
         } else if (key == "doa_avg") {
             const double v = std::atof(value.c_str());
             avg_s_ = v > 0 ? std::clamp(v, 1.0, 600.0) : 10.0;
+        } else if (key == "fm_bearing") {
+            whole_ = value != "marks";
         } else if (key == "keep_h") {
             const double v = std::atof(value.c_str());
             keep_s_ = (v > 0 ? std::clamp(v, 0.1, 168.0) : 6.0) * 3600;
@@ -216,6 +264,8 @@ public:
         reports_.clear();
         rx_.process(x, n, &reports_);
         for (auto& r : reports_) handle(r);
+        if (whole_)
+            for (const auto& ci : rx_.channels()) carrier(ci);
         const double now = host.time() + static_cast<double>(n) / FS;
         if (now - facts_t_ >= FACTS_EVERY_S) {
             facts_t_ = now;
@@ -233,6 +283,7 @@ private:
     double base_ = 0, facts_t_ = -1e9;
     double avg_s_ = 10, keep_s_ = 6 * 3600;
     bool debug_ = std::getenv("MORSE_DEBUG") != nullptr;
+    bool whole_ = true;            // FM: bearing from the whole carrier
 
     double t_of(double abs_idx) const { return base_ + abs_idx / FS; }
     double t_tick(const ChanReport& r, int64_t tick) const {
@@ -308,7 +359,7 @@ private:
         }
         if (c.text.size() > 160) c.text.erase(0, c.text.size() - 160);
         if (ev.tx_end) {
-            if (!c.id.empty()) id_off(c, c.id_last_e);
+            if (!c.id.empty() && !whole(c)) id_off(c, c.id_last_e);
             flush_line(c);
             c.tx = false;
             if (!c.text.empty() && c.text.back() != ' ') c.text += ' ';
@@ -330,6 +381,28 @@ private:
                      fmt(" q%.2f", w.quality) + fmt(" %.1f WPM", wpm) + fmt(" bias %.1f", w.bias_ticks) +
                      fmt(" .. %.3f", te));
         const bool clean = w.unknown == 0 && w.quality >= 0.75;
+        // a presumed transmitter, and the burst sends another's ID: the presumption ends now
+        if (c.presumed && clean && !c.id.empty() && w.text != c.id && (ardf_code(w.text) || is_callsign(w.text))) {
+            if (debug_) host.log(fmt("[%8.3f] ", ta) + fmt("ch%.0f presumption refuted: ", c.chan) + c.id + " / " + w.text);
+            c.presumed = false;
+            c.att_seg = 0;
+            id_off(c, ta);
+        }
+        if (w.cut) {
+            // its first mark may be missing: shown, not counted, names only what was named before
+            std::string shown = w.text;
+            for (char& ch : shown) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            c.text += shown + " ";
+            c.partial.clear();
+            if (!clean || !is_callsign(w.text)) return;
+            auto it = c.calls.find(w.text);
+            if (it == c.calls.end() || ta - it->second > CALL_MEMORY_S || c.ardf) return;
+            if (c.id != w.text) set_id(c, w.text, false, c.ids_tx == 0 ? c.tx_t0 : ta);
+            if (c.id != w.text) return;
+            c.calls[w.text] = te;
+            confirmed(c, ta, te);
+            return;
+        }
         if (clean && w.text.size() >= 3) c.good_words_tx++;
         if (clean) c.clean_words_tx++;
         c.words_n_tx++;
@@ -382,7 +455,7 @@ private:
                 c.suspended = false;
             }
             if (c.id != w.text) return;  // another channel has it
-            flush_pending(c, ta);
+            confirmed(c, ta, te);
             c.pos = 0;                   // the next mark starts the code again
             txs_[c.id].wpm = wpm;
             return;
@@ -407,9 +480,164 @@ private:
         }
         if (c.id != w.text) set_id(c, w.text, false, c.ids_tx == 0 ? c.tx_t0 : ta);
         if (c.id != w.text) return;
-        flush_pending(c, ta);
+        confirmed(c, ta, te);
         txs_[c.id].wpm = wpm;
         c.suspended = false;
+    }
+
+    // an FM channel with its bearing from the whole carrier
+    bool whole(const ChanState& c) const { return whole_ && c.fm; }
+
+    // c's transmitter confirmed by a word [ta, te]: its marks (A1A / A2A), or
+    // the segment of the carrier the word is in (FM)
+    void confirmed(ChanState& c, double ta, double te) {
+        c.presumed = false;
+        if (!whole(c)) {
+            flush_pending(c, ta);
+            return;
+        }
+        c.pending.clear();
+        const std::vector<Segment>* segs = rx_.segments(c.chan);
+        if (!segs) return;
+        for (const Segment& sg : *segs) {
+            const double a = t_of(sg.a_abs), e = sg.open ? 1e300 : t_of(sg.e_abs);
+            if (te < a || te > e) continue;
+            if (c.att_seg != sg.id) {
+                c.att_seg = sg.id;
+                c.att_to = std::max(c.att_to, a);
+            }
+            c.named_burst = sg.burst;
+            txs_[c.id].whole = true;
+            // on the air from carrier-up when the ID is in the burst's first segment
+            Transmitter& x = txs_[c.id];
+            if ((sg.cause == SEG_UP || sg.cause == SEG_START) && x.on_air && a < x.on_start) {
+                if (!x.starts.empty() && x.starts.back() == x.on_start) x.starts.back() = a;
+                x.on_start = a;
+                x.table_t = -1e9;
+            }
+            return;
+        }
+    }
+
+    // FM: packets for the attributed segment, the transmitter off at
+    // carrier-down, the next burst presumed when safe
+    void carrier(const ChanInfo& ci) {
+        auto it = chans_.find(ci.chan);
+        if (it == chans_.end()) return;
+        ChanState& c = it->second;
+        // FM: the observables say so, or its carrier has a sub-tone or an FM's width
+        if (fm_signal(ci)) c.fm = true;
+        for (const auto& sg : ci.segs)
+            if (sg.settled && (sg.ctcss_hz > 0 || sg.bw_hz >= FM_WIDTH_HZ)) c.fm = true;
+        if (!whole(c) || ci.segs.empty()) return;
+        const double now = host.time();
+        if (c.att_seg && !c.id.empty()) {
+            const Segment* sg = nullptr;
+            for (const auto& x : ci.segs)
+                if (x.id == c.att_seg) sg = &x;
+            if (!sg) {
+                c.att_seg = 0;
+            } else {
+                send(c, std::max(c.att_to, t_of(sg->a_abs)), t_of(sg->e_abs), sg->bw_hz, !sg->open);
+                if (!sg->open) c.att_seg = 0;   // a step (someone on top) or carrier-down: no more
+            }
+        }
+        // carrier-down: the transmitter of the burst is off the air
+        for (const auto& sg : ci.segs) {
+            if (sg.open || sg.end_cause != SEG_DOWN || sg.burst <= c.down_burst) continue;
+            c.down_burst = sg.burst;
+            const double e = t_of(sg.e_abs);
+            // the run of bursts one transmitter's ID named
+            if (!c.id.empty() && c.named_burst == sg.burst) {
+                c.run_n = c.last_id == c.id ? c.run_n + 1 : 1;
+                c.last_id = c.id;
+            } else if (!(c.presumed && c.id == c.last_id)) {
+                c.last_id.clear();       // a burst nobody (or someone else, unread) sent
+                c.run_n = 0;
+            }
+            if (!c.last_id.empty()) {
+                c.last_freq = sg.freq_hz;
+                c.last_ctcss = sg.ctcss_hz;
+                c.last_db = sg.level_db;
+                c.last_end = e;
+            }
+            if (!c.id.empty()) {
+                if (c.att_seg == 0 || c.att_seg == sg.id) {
+                    if (c.att_seg == sg.id) send(c, c.att_to, e, sg.bw_hz, true);
+                    c.att_seg = 0;
+                    c.presumed = false;
+                    id_off(c, e);
+                }
+            }
+        }
+        presume(c, ci.segs.back(), now);
+    }
+
+    // the next burst: the same transmitter as the last, when that is safe
+    void presume(ChanState& c, const Segment& sg, double now) {
+        if (!sg.open || !sg.settled || sg.cause != SEG_UP || sg.burst == c.seen_burst || !c.id.empty()) return;
+        const double a = t_of(sg.a_abs);
+        if (c.last_id.empty() || a - c.last_end > PRESUME_GAP_S) {
+            c.seen_burst = sg.burst;
+            return;
+        }
+        // the sub-tone measured (or the burst old enough that there is none)
+        if (sg.ctcss_hz <= 0 && c.last_ctcss > 0 && now - a < PRESUME_WAIT_S) return;
+        c.seen_burst = sg.burst;
+        auto xt = txs_.find(c.last_id);
+        bool ok = xt != txs_.end() && !xt->second.on_air;
+        ok = ok && std::fabs(sg.freq_hz - c.last_freq) <= PRESUME_HZ;
+        ok = ok && std::fabs(sg.level_db - c.last_db) <= PRESUME_DB;
+        ok = ok && ((sg.ctcss_hz <= 0 && c.last_ctcss <= 0) ||
+                    (sg.ctcss_hz > 0 && c.last_ctcss > 0 && std::fabs(sg.ctcss_hz - c.last_ctcss) <= PRESUME_CTCSS_HZ));
+        ok = ok && c.run_n >= PRESUME_BURSTS;
+        for (const auto& [id, x] : txs_)
+            if (id != c.last_id && std::fabs(x.freq - sg.freq_hz) <= PRESUME_SEP_HZ) ok = false;
+        for (const auto& [k, o] : chans_)
+            if (k != c.chan && !o.id.empty() && std::fabs(o.freq - sg.freq_hz) <= PRESUME_SEP_HZ) ok = false;
+        if (debug_)
+            host.log(fmt("[%8.3f] ", a) + fmt("ch%.0f burst ", c.chan) + (ok ? "presumed " : "not presumed ") + c.last_id +
+                     fmt(" (%+.1f Hz", sg.freq_hz - c.last_freq) + fmt(" %+.1f dB", sg.level_db - c.last_db) +
+                     fmt(" run %.0f", c.run_n) + fmt(", sub-tone %.1f", sg.ctcss_hz) +
+                     fmt(" / %.1f)", c.last_ctcss));
+        if (!ok) return;
+        const std::string id = c.last_id;
+        set_id(c, id, xt->second.fox >= 0, a);
+        if (c.id != id) return;
+        c.presumed = true;
+        c.att_seg = sg.id;
+        c.att_to = a;
+    }
+
+    // whole-carrier packets [a, e) (host time), back to back, no older than
+    // the host keeps: whole PACKET_S pieces, the rest once the segment is over
+    void send(ChanState& c, double a, double e, double bw, bool last = false) {
+        if (c.id.empty()) return;
+        a = std::max(a, host.time() - CARRIER_BACK_S);
+        if (!last) e = a + std::floor((e - a) / PACKET_S) * PACKET_S;
+        if (e - a < 0.01) {
+            if (last) c.att_to = std::max(c.att_to, e);
+            return;
+        }
+        Transmitter& x = txs_[c.id];
+        host.valid(a, e);
+        for (; a < e - 0.01; a += PACKET_S) {
+            kp::Talker t;
+            t.id = c.id;
+            t.label = x.label;
+            t.start_s = a;
+            t.end_s = std::min(e, a + PACKET_S);
+            t.packet = true;
+            t.freq_hz = c.freq;
+            t.bw_hz = bw > 0 ? bw : 12000;
+            t.avg_s = avg_s_;
+            t.keep_s = keep_s_;
+            host.talker(t);
+            x.packets++;
+        }
+        c.att_to = std::max(c.att_to, e);
+        c.id_last_e = std::max(c.id_last_e, e);
+        x.last_t = std::max(x.last_t, e);
     }
 
     // a mark's samples, less half the detector's lengthening at each end and a margin
@@ -421,6 +649,7 @@ private:
     }
 
     void on_mark(const ChanReport& r, ChanState& c, const Mark& m) {
+        if (whole(c)) return;            // its whole carrier gives its bearing
         if (c.id.empty() || c.suspended) {
             // not anyone's yet: kept, the word it belongs to may name its transmitter
             if (m.fit) {
@@ -578,6 +807,19 @@ private:
         c.fit_line = 0;
         c.n_line = 0;
         while (!l.empty() && l.back() == ' ') l.pop_back();
+        // a line of nothing but transmitters' IDs: they have their own events
+        {
+            std::string rest, wd;
+            for (size_t i = 0; i <= l.size(); i++) {
+                if (i < l.size() && l[i] != ' ') {
+                    wd += l[i];
+                    continue;
+                }
+                if (!wd.empty() && txs_.find(wd) == txs_.end()) rest += wd + " ";
+                wd.clear();
+            }
+            if (rest.empty()) return;
+        }
         // only a transmission that is Morse throughout (voice, pulse trains and
         // noise make short "words" of E, T, I ... with no rhythm)
         if (l.empty() || c.good_words_tx == 0 || c.ardf || !morse_like(c, Word()) ||
@@ -860,7 +1102,7 @@ private:
             det.push_back({"Transmissions", fmt("%.0f", x.transmissions)});
             if (std::isfinite(durm)) det.push_back({"On the air", mmss(durm) + " each"});
             if (std::isfinite(p)) det.push_back({"Repeats every", mmss(p)});
-            det.push_back({"DoA packets", fmt("%.0f", x.packets) + " (its own marks)"});
+            det.push_back({"DoA packets", fmt("%.0f", x.packets) + (x.whole ? " (its whole carrier)" : " (its own marks)")});
             det.push_back({"First heard", mmss(now - x.first_t) + " ago"});
             host.table_detail(id, det);
         }
@@ -877,7 +1119,8 @@ KRAKEN_PLUGIN(MorseDecoder, {.id = "morse",
                                             "are named by their IARU codes - MOE, MOI, MOS, MOH, MO5 (foxes 1 - 5), MO (finish "
                                             "beacon), S (spectator) - with their on-air times, cycle (classic 5 x 60 s, "
                                             "sprint 5 x 12 s) and when each is due next; other transmitters by the callsign "
-                                            "they send. A DoA per transmitter from its own marks only",
+                                            "they send. A DoA per transmitter from its own marks, an FM transmitter's from its "
+                                            "whole carrier",
                              .version = "1.0",
                              .sample_rate = FS,
                              .min_vfo_rate = 1000,
@@ -900,6 +1143,10 @@ KRAKEN_PLUGIN(MorseDecoder, {.id = "morse",
                                           "fading makes text"},
                                          {"doa_avg", "DoA per transmitter", "10", "3=3 seconds|10=10 seconds|30=30 seconds|60=1 minute",
                                           "How long each transmitter's marks are averaged for its bearing"},
+                                         {"fm_bearing", "FM bearing", "carrier", "carrier=Whole carrier|marks=Marks only",
+                                          "An FM transmitter's bearing: from its whole carrier (from as far back as "
+                                          "the receiver keeps, through its tune, to carrier-down - once its ID named "
+                                          "it) or only from its Morse marks"},
                                          {"keep_h", "Keep transmitters", "6", "1=1 hour|6=6 hours|24=24 hours",
                                           "How long a transmitter stays listed (table, DF list) after it was last heard"}},
                              .manual_only = true,
