@@ -6528,6 +6528,16 @@ removed) - 21 mutants, 21 caught:
 - The earlier suites on the new code: `t_ids` 40 seeds x 200 steps (now also: results with n 1-3, F_POS varying,
   the directory's `recorded` = the model's seconds, the coarse rows = the points' mean within 0.25 deg), its
   mutants, `t_inv`, `t_p25`, `t_adsb`, `t_play`, `t_compat` (both), `t_down`; the 24 h answers table on a store
-  seeded with head version 2 (`seed_ids.py`): no answer slower (IDQ 24 h 94 / 86 ms, IDT 24 h 2000 rows 112 ms,
-  an ID's Q 2000 rows 208 ms, AT :1 1.6 ms), `idp` 27.49 MB a day (+0.4 %).
+  seeded with head version 2 (`seed_ids.py`; final run on 14ab5f86, the machine under load ~20): IDQ 24 h max
+  500 / 50 75 / 75 ms (before 90 / 89), 1 h 5.3 ms, the directory 7.5 ms, IDT 24 h 2000 / 1000 / 300 rows 123 /
+  84 / 88 ms (before 113 / 82 / 85), an ID's Q 2000 / 500 rows 227 / 52 ms (before 227 / 66), AT 0.5 ms, AT :1
+  2.1 ms (before 2.3) - the same within the machine's noise; `idp` 27.48 MB a day (+0.4 %). All passed: t_ids
+  40 x 200 (10,211 checks), its 16 mutants 15 caught - the survivor (a merge keeping the stored row's headings)
+  is caught by `t_fix flags` -, the 21 mutants of this round 21 caught, t_inv, t_p25 25 / 25, t_play 5 / 5,
+  t_adsb 10 / 10, t_r4 3 / 3, t_rxfix 7 / 7, t_compat_ids 3 / 3 (main's page on this receiver), t_down 16 / 16
+  (main's receiver on a store with IDs, then this one; 2 tracks this time).
+- `seed_ids.py` fixed meanwhile (scratch tool): it rounded halves to even (a piece's mean 0.1 deg off the
+  receiver's in ~0.02 % of the ID-minutes) and, when two ISM devices drew the same ID and sent in the same
+  second, wrote a piece the receiver rightly refuses as damaged (1 of 361 ISM pieces) - `t_fix verify` now
+  checks every seeded head against its points.
 - Not changed: the histogram (the page asks <= 1000 rows for an ID question), per-packet bearings (decision: no).
