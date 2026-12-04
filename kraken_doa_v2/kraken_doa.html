@@ -45198,9 +45198,10 @@ const BH_ID_WAIT = 15000;    // ms a pick waits (its frequency not known, its hi
 const BH_ID_HEARD = 120;     // s: an ID heard this recently is being heard (a pick follows the present)
 const BH_ID_STRIP = 48;      // the activity strip's width (its buckets)
 const BH_NUM = new Intl.NumberFormat();   // (a number's toLocaleString builds a formatter per call: per row too slow)
-let bhId = {sk: '', dir: null, /* k.t.g: the grid + filter of the traces' question being built */ list: null, tr: null, found: null, req: 0, sent: 0, okTid: '', gaveUp: false, lost: false, waitAt: null,
+let bhId = {sk: '', dir: null, list: null, tr: null, found: null, req: 0, sent: 0, okTid: '', gaveUp: false, lost: false, waitAt: null,
             hAsk: null, hl: '', freeze: null, renders: 0, rowEl: null, marked: new Map(), key: '', selKey: '', q: '', qT: null,
-            k: {q: {fly: null, want: {}, last: -1e9, t: null}, t: {fly: null, want: {}, last: -1e9, t: null}}};
+            // (k.t.g: the filter, span and frame of the traces' question built last - its fly carries them)
+            k: {q: {fly: null, want: {}, last: -1e9, t: null}, t: {fly: null, want: {}, last: -1e9, t: null, g: null}}};
 let bhCurGS;                 // the graph's subject the state was set up for (bhReconcile)
 const bhQSubj = [];          // the subject each of the newest histogram questions named (req & 15)
 // (the capability is THIS connection's: unknown from a reconnect until the new receiver's first status - bhStatusNew;
@@ -45889,7 +45890,7 @@ function bhIdViewHtml(o) {
   else if (T && T.ids.length < T.total) {
     const L = bhIdListCur(), tm = o.t_ms / 1000;
     const may = L ? L.ids.filter(e => !T.byH.has(e.h) && +e.f <= tm + 1 && tm <= +e.l + 1).length + Math.max(0, L.total - L.ids.length) : T.total - T.ids.length;
-    part = `${M.length ? '' : 'None '}of ${T.ids.length} traced` + (may ? ` · up to ${may} more may have been heard: click for all` : '');
+    part = `of the ${T.ids.length} traced` + (may ? ` · up to ${may} more may have been heard: click for all` : '');
     ptip = ` - only the ${T.ids.length} traced IDs are read here (the ${T.total.toLocaleString()} of the span are too many to trace); ${may ? 'up to ' + may + ' others may have been heard then: a click asks the receiver for every ID of that moment' : 'no other was heard in the span then'}`;
   }
   if (!M.length && !part) return `<div class="bh-idv">No ID heard then${bhId.q ? ' (of those holding “' + digEsc(bhId.q) + '”)' : ''}</div>`;
@@ -45897,7 +45898,7 @@ function bhIdViewHtml(o) {
   const tip = (o.ids ? 'The IDs heard in this row\'s seconds' : 'The IDs whose traces have a point in this row') + (bhId.q ? ' (holding “' + bhId.q + '”)' : '') + ': ' + (all || 'none') + ptip +
               (o.ids && n > M.length ? ` (+${n - M.length} without a bearing in this frame, or beyond 200)` : '');
   return `<div class="bh-idv" title="${digEsc(tip)}">` + M.slice(0, 4).map(m => `<span><i class="bh-idc" style="background:${m.col}"></i><span class="n">${digEsc(m.name)}</span> ${bhIdBrgTxt(m.b)}</span>`).join(' ') +
-         (n > 4 ? ` <span class="u">+${n - 4}</span>` : '') + (part ? ` <span class="u">${M.length ? digEsc(M.length + ' ' + part) : digEsc(part)}</span>` : '') + '</div>';
+         (n > 4 ? ` <span class="u">+${n - 4}</span>` : '') + (part ? ` <span class="u">${digEsc((M.length ? '· ' + M.length : 'None') + ' ' + part)}</span>` : '') + '</div>';
 }
 
 // --- the traces on the graph (Every ID) -----------------------------------------------------------------------------
