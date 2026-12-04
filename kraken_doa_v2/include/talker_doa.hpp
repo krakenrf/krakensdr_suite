@@ -139,7 +139,16 @@ struct TalkerFrame {
     std::vector<float> spec;       // pseudospectrum, like MUSICProcessor::getPseudospectrum()
     double res = 1;                // degrees per bin
     float conf = 0;
+    // (the bearing history's IDs, bearing_history.hpp id_frame)
+    std::string plugin;
+    int kind = 0;                  // TF_FRAME / TF_SPATIAL / TF_PACKET
+    int n = 1;                     // frames / packets it is from
 };
+// a TalkerFrame: one frame of a transmission (stamp_ms: when MUSIC computed it); a spatial report (a mobile DF
+// record of a plugin's spatial talker); a packet talker's bearing recomputed (update(): its averaged packets -
+// stamp_ms = the air time of its newest packet: the report's time - the stream's lag then; only to the bearing
+// history - not a heat map's frame)
+constexpr int TF_FRAME = 0, TF_SPATIAL = 1, TF_PACKET = 2;
 
 // A packet whose talker said where it was (kp::Talker::lat / lon / alt_m):
 // handed to the array calibration (array_cal.hpp) while it collects
@@ -290,6 +299,8 @@ private:
         // packet talkers: R / w decay with stream time
         double last_s = 0;         // stream time of the latest packet
         int64_t computed_ms = 0, hist_ms = 0;
+        int64_t air_ms = 0;        // packet talkers: the air time of the newest packet (report time - lag)
+        int npk = 0;               // packets since the last recomputation
         // transmissions' lengths: the span info.dur_s is of, the earlier ones' sum
         uint64_t dur_seq = ~0ull;
         double air_done = 0;

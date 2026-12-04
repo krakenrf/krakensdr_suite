@@ -655,6 +655,11 @@ void TalkerDoa::commit_packet_locked(Packet& p, int64_t now) {
     tk.info.last_ms = now;
     tk.open_ms = now;
     tk.dirty = true;
+    // (the bearing history's time of its next bearing: when its newest packet was on the air - reported lag s
+    // after its end in the stream, as the stream's newest sample is now)
+    const int64_t air = p.stamp_ms - (is_finite_value(p.lag) && p.lag > 0 ? static_cast<int64_t>(std::llround(p.lag * 1000)) : 0);
+    tk.air_ms = std::max(tk.air_ms, air);
+    tk.npk++;
 }
 
 void TalkerDoa::add_spatial(const dig::SpatialReport& s) {
@@ -826,6 +831,11 @@ void TalkerDoa::update(MUSICProcessor& mp, std::vector<TalkerFrame>* out) {
         int64_t stamp_ms;
         Eigen::MatrixXcd R;
         int sources = 0;          // MUSIC signal sources (0 = the processor's setting; spatial talkers: 1)
+        // (the bearing history's IDs: a frame's plugin and kind; a packet talker's air time and packets)
+        std::string plugin;
+        int kind = TF_FRAME;
+        int64_t air_ms = 0;
+        int n = 1;
     };
     std::vector<Job> jobs;
     const int64_t t = now_ms();
@@ -902,7 +912,7 @@ void TalkerDoa::update(MUSICProcessor& mp, std::vector<TalkerFrame>* out) {
                 tk.info.frames++;
                 tk.info.tx_end_ms = f.stamp_ms;
                 tk.dirty = true;
-                jobs.push_back({s.id, s.label, 0, false, f.stamp_ms, f.R});
+                jobs.push_back({s.id, s.label, 0, false, f.stamp_ms, f.R, 0, s.plugin, TF_FRAME});
                 continue;
             }
             // not decided yet: its talker may still be reported, or extended over it
@@ -910,7 +920,7 @@ void TalkerDoa::update(MUSICProcessor& mp, std::vector<TalkerFrame>* out) {
         }
         frames_.swap(keep);
         // spatial reports: each one a mobile DF record of its talker
-        for (auto& f : sp_frames_) jobs.push_back({f.id, f.label, 0, false, f.stamp_ms, std::move(f.R), 1});
+        for (auto& f : sp_frames_) jobs.push_back({f.id, f.label, 0, false, f.stamp_ms, std::move(f.R), 1, "", TF_SPATIAL});
         sp_frames_.clear();
         // 2. the bearings to (re)compute
         const bool all = t - recompute_ms_ > RECOMPUTE_MS;
@@ -924,7 +934,9 @@ void TalkerDoa::update(MUSICProcessor& mp, std::vector<TalkerFrame>* out) {
                 continue;
             }
             tk.dirty = false;
-            jobs.push_back({id, tk.info.label, tk.seq, true, tk.info.tx_end_ms, tk.R / tk.w, tk.info.spatial || tk.coded ? 1 : 0});
+            jobs.push_back({id, tk.info.label, tk.seq, true, tk.info.tx_end_ms, tk.R / tk.w, tk.info.spatial || tk.coded ? 1 : 0, tk.info.plugin,
+                            tk.info.packet && !tk.info.spatial ? TF_PACKET : TF_FRAME, tk.air_ms, std::max(1, tk.npk)});
+            if (tk.info.packet) tk.npk = 0;
         }
         prune_locked(t);
     }
@@ -972,7 +984,7 @@ void TalkerDoa::update(MUSICProcessor& mp, std::vector<TalkerFrame>* out) {
         std::vector<float> spec(static_cast<size_t>(res[i].spec.size()));
         for (size_t k = 0; k < spec.size(); k++) spec[k] = static_cast<float>(res[i].spec(static_cast<Eigen::Index>(k)));
         if (!j.talker) {
-            if (out) out->push_back({j.id, j.label, j.stamp_ms, std::move(spec), step, res[i].conf});
+            if (out) out->push_back({j.id, j.label, j.stamp_ms, std::move(spec), step, res[i].conf, j.plugin, j.kind, 1});
             continue;
         }
         auto it = talkers_.find(j.id);
@@ -988,6 +1000,8 @@ void TalkerDoa::update(MUSICProcessor& mp, std::vector<TalkerFrame>* out) {
         }
         in.spec_ms = t;
         if (in.spatial) in.tx_end_ms = t;   // the lobe follows each recomputation (rdf_mapper)
+        // a packet talker's new bearing: to the bearing history (its time: its newest packet's air time)
+        if (out && j.kind == TF_PACKET && j.air_ms > 0) out->push_back({j.id, j.label, j.air_ms, spec, step, res[i].conf, j.plugin, TF_PACKET, j.n});
         in.spec = std::move(spec);
         in.res = step;
         in.doa = res[i].peak;

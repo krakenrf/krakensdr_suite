@@ -383,6 +383,37 @@ void sampler() {
             const int64_t tq = stamp - static_cast<int64_t>(FRAME_LAG_S * 1000);
             return fix_ok && fix_at(track, tq, f, yaw) && f->hvalid;
         };
+        // a frame for the bearing history (bearing_history.hpp): the samples' time t_ms, the vehicle then
+        auto hist_frame = [&](int vfo, double freq, const std::vector<float>& spec, double res, float conf, int64_t t_ms, bhist::Frame* out) {
+            bhist::Frame& bf = *out;
+            Fix bfix{};
+            double byaw = 0;
+            const bool pos = fix_ok && fix_at(track, t_ms, &bfix, &byaw);
+            bf.vfo = vfo;
+            bf.freq_hz = freq;
+            bf.t_ms = t_ms;
+            bf.spec = spec.data();
+            bf.n = static_cast<int>(spec.size());
+            bf.res_deg = res;
+            bf.conf = conf;
+            bf.pos = pos;
+            bf.lat = bfix.lat;
+            bf.lon = bfix.lon;
+            bf.heading = pos && bfix.hvalid;
+            bf.hdg = bfix.hdg;
+            bf.spd = bfix.spd;
+            bf.yaw_dps = byaw;
+            bf.compass = bfix.compass;
+            bf.fixed = bfix.fixed;
+            // every source of that moment (the bearing frames)
+            bf.gps = pos && bfix.gps;
+            bf.gps_hdg = bfix.gps_hdg;
+            bf.gps_ok = bf.gps && bfix.spd >= MIN_SPEED_MPS && bfix.gps_yaw <= YAW_LIMIT_GPS_DPS;
+            bf.cmp = pos && bfix.cmp;
+            bf.cmp_hdg = bfix.cmp_hdg;
+            bf.fix = pos && bfix.fixed && bfix.hvalid;
+            bf.fix_hdg = bfix.hdg;
+        };
         // one MUSIC frame of a VFO or talker: its live lobe + the gate of its heat map
         auto feed = [&](const Key& k, SVfo& s, const std::vector<float>& spec, double res, float conf, int64_t stamp,
                         Disp* d) {
@@ -391,34 +422,8 @@ void sampler() {
             double yaw = 0;
             if (k.tid.empty()) {
                 // every VFO frame into the bearing history, with or without a fix (bearing_history.hpp)
-                Fix bfix{};
-                double byaw = 0;
-                const bool pos = fix_ok && fix_at(track, stamp - static_cast<int64_t>(FRAME_LAG_S * 1000), &bfix, &byaw);
                 bhist::Frame bf;
-                bf.vfo = k.vfo;
-                bf.freq_hz = s.freq;
-                bf.t_ms = stamp - static_cast<int64_t>(FRAME_LAG_S * 1000);
-                bf.spec = spec.data();
-                bf.n = n;
-                bf.res_deg = res;
-                bf.conf = conf;
-                bf.pos = pos;
-                bf.lat = bfix.lat;
-                bf.lon = bfix.lon;
-                bf.heading = pos && bfix.hvalid;
-                bf.hdg = bfix.hdg;
-                bf.spd = bfix.spd;
-                bf.yaw_dps = byaw;
-                bf.compass = bfix.compass;
-                bf.fixed = bfix.fixed;
-                // every source of that moment (the bearing frames)
-                bf.gps = pos && bfix.gps;
-                bf.gps_hdg = bfix.gps_hdg;
-                bf.gps_ok = bf.gps && bfix.spd >= MIN_SPEED_MPS && bfix.gps_yaw <= YAW_LIMIT_GPS_DPS;
-                bf.cmp = pos && bfix.cmp;
-                bf.cmp_hdg = bfix.cmp_hdg;
-                bf.fix = pos && bfix.fixed && bfix.hvalid;
-                bf.fix_hdg = bfix.hdg;
+                hist_frame(k.vfo, s.freq, spec, res, conf, stamp - static_cast<int64_t>(FRAME_LAG_S * 1000), &bf);
                 bhist::frame(bf);
             }
             if (!fix_for(stamp, &f, &yaw)) {
@@ -526,6 +531,15 @@ void sampler() {
                 auto talker_frames = [&](const std::vector<tdoa::TalkerFrame>& tframes) {
                     for (const auto& f : tframes) {
                         if (static_cast<int>(f.spec.size()) < 8 || !(f.res > 0)) continue;
+                        // the bearing history's IDs (bearing_history.hpp id_frame): a transmission's frames, a packet
+                        // talker's bearings - never a spatial talker's (its IDs are per run) nor the unnamed one
+                        if (f.kind != tdoa::TF_SPATIAL && !tdoa::unnamed_talker(f.id) && !f.id.empty() && !is_volatile_tid(f.id)) {
+                            bhist::Frame bf;
+                            hist_frame(id, freq, f.spec, f.res, f.conf,
+                                       f.kind == tdoa::TF_PACKET ? f.stamp_ms : f.stamp_ms - static_cast<int64_t>(FRAME_LAG_S * 1000), &bf);
+                            bhist::id_frame(bf, f.id, f.label, f.plugin, f.kind == tdoa::TF_PACKET, f.n);
+                        }
+                        if (f.kind == tdoa::TF_PACKET) continue;   // (its packets' own lobe is the DF panel's - below)
                         const Key tk{id, f.id};
                         Disp scratch;
                         feed(tk, follow(tk, freq), f.spec, f.res, f.conf, f.stamp_ms, &scratch);
