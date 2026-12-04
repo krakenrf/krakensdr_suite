@@ -292,7 +292,11 @@ follows, every test number and the sources: `plugins/morse/README.md`.
   are each other's prefixes (MO, MOE) and keep their own rule (the mixed
   entry's MO beacon went unnamed); a text line of only known IDs, or with a
   single 3+ letter word, makes no event. A keyed carrier's carrier-up cuts
-  no word (`HELD_S`). The first word of a file or of a channel's first
+  no word (`HELD_S`). The END of a word can be lost too: a word the tune
+  broke off is cut, and so is one a held carrier's carrier-down follows
+  within `END_GAP_UNITS` (7) dots - the morse-piccon entry through the TEST
+  kraken_doa named "W2XN" (W2XYZ ended early) in 3 of 6 noise seeds through
+  the engine, never offline. The first word of a file or of a channel's first
   second is cut, so the classic test names MOE at 13 s (2nd clean word)
   where the old decoder named it at 7 s from a cut word plus one
 - Tests (scratch, job 5422ca20 `tmp/w_morse/`: `kit/` - today.py, y1.py,
