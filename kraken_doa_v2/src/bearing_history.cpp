@@ -1271,6 +1271,7 @@ struct Worker {
         int64_t first = INT64_MAX, last = INT64_MIN, npts = 0;   // (of the points written: flush)
     };
     std::map<std::pair<int64_t, std::string>, DirD> dird;
+    std::map<std::pair<int64_t, std::string>, DirD> dird_wait;   // (flush: the labels of pieces waiting for a new chunk - S4)
     std::map<int, double> id_vfo_freq;
     std::map<int, int64_t> id_vfo_moved;   // wall ms a VFO was seen moved: an ID result of samples before it is the old frequency's
     // the retune hold (decision 4, as the VFO's seconds): wall ms [from, until) a VFO's DoA was still the old
@@ -1851,17 +1852,21 @@ struct Worker {
             IdW w{key, sealed, false, kw, 0, {}, o.counted};
             const bids::Piece* wp = sealed ? &o.delta : &o.p;
             int64_t old_b = !sealed && !o.fresh ? o.row_bytes : 0;   // (the row rewritten: its bytes counted already)
+            bool foreign = false;   // (S4: the open chunk's row of the key does not decode - a later head version, damage)
             if (sealed || o.fresh) {
                 // the key's rows already there (a restart within the minute, a piece retired and come again): their
-                // seconds counted; the open chunk's row added to
+                // seconds counted; the open chunk's row added to - unless this program cannot read it: then it stays as
+                // it is, and the piece waits for the next write, in a new chunk (a row beside it, as after a chunk change)
                 sqlite3_stmt* g = db.get_idp;
                 sqlite3_bind_int64(g, 1, key.second);
                 sqlite3_bind_int64(g, 2, key.first);
                 while (sqlite3_step(g) == SQLITE_ROW) {
                     bids::DPiece dp;
                     if (!bids::dec_head(sqlite3_column_blob(g, 1), static_cast<size_t>(sqlite3_column_bytes(g, 1)), &dp) ||
-                        !bids::dec_pts(sqlite3_column_blob(g, 2), static_cast<size_t>(sqlite3_column_bytes(g, 2)), &dp))
+                        !bids::dec_pts(sqlite3_column_blob(g, 2), static_cast<size_t>(sqlite3_column_bytes(g, 2)), &dp)) {
+                        if (sqlite3_column_int64(g, 0) == kw) foreign = true;
                         continue;
+                    }
                     for (const auto& x : dp.ids)
                         for (const auto& q : x.pts) w.cnt[x.tid] |= uint64_t{1} << q.sec;
                     if (sqlite3_column_int64(g, 0) != kw) continue;
@@ -1872,6 +1877,18 @@ struct Worker {
                     old_b = sqlite3_column_bytes(g, 1) + sqlite3_column_bytes(g, 2) + 60;
                 }
                 sqlite3_reset(g);
+            }
+            if (foreign) {
+                id_k_new_ = true;   // (the piece stays open and dirty: written at the next flush, in a new chunk)
+                for (const auto& [tid, x] : o.p.ids) {
+                    auto d = dird.find({key.first, tid});
+                    if (d == dird.end()) continue;
+                    DirD& k = dird_wait[d->first];   // (its IDs' labels: written with it - the points' counts then)
+                    k.label = d->second.label;
+                    k.plugin = d->second.plugin;
+                    k.packet = d->second.packet;
+                }
+                continue;
             }
             const bids::DPiece dp = bids::stored(*wp);
             const std::string zh = bids::enc_head(dp), zp = bids::enc_pts(dp);
@@ -1947,7 +1964,11 @@ struct Worker {
         }
         if (rc_bad == SQLITE_OK) chk(sqlite3_exec(db.db, "COMMIT", nullptr, nullptr, nullptr));
         if (rc_bad == SQLITE_OK) k_bytes_ += bytes;
-        // (the IDs' pieces as written - not written: they stay open, again at the next flush)
+        if (id_k_new_) {
+            cur_k_ = 0;   // (S4: a row this program can't read in the open chunk - the next write starts a new one)
+            id_k_new_ = false;
+        }
+        // (the IDs' pieces as written; not written - the write failed: given up, below)
         if (rc_bad == SQLITE_OK) {
             for (auto& w : idw) {
                 IdOpen& o = pieces[w.key];
@@ -1971,8 +1992,10 @@ struct Worker {
             // (not written: given up - counted -, as the VFO's seconds; the pieces go: a later result of their minute
             // starts a fresh one, added to the rows that are there - nothing twice)
             for (auto it = pieces.begin(); it != pieces.end();) it = it->second.dirty ? ids_erase(it) : std::next(it);
+            dird_wait.clear();
         }
         dird.clear();
+        dird.swap(dird_wait);
         std::string werr;
         if (rc_bad != SQLITE_OK) {
             werr = std::string("cannot write ") + DB_FILE + ": " + sqlite3_errstr(rc_bad);
@@ -2088,8 +2111,11 @@ struct Worker {
     int64_t k_bytes_ = 0;                                                       // its bytes so far (about)
     char sql_[400];
 
+    bool id_k_new_ = false;   // (flush: a new chunk at the next write - S4)
+
     void drop_open() {
-        pieces.clear();
+        // (the IDs' open pieces: what they held unwritten given up - counted, as everything given up)
+        for (auto it = pieces.begin(); it != pieces.end();) it = ids_erase(it);
         ids_res_ = ids_pts_ = 0;
         dird.clear();
         secs.clear();
@@ -2477,36 +2503,43 @@ struct Worker {
         return o.str();
     }
     // ---- IDs in the history: the pages' questions (docs "IDs in the history") -----------------
-    // every ID piece of track tr with its minute in [lo, hi] - the archives' (older) first, then the store's - to f
-    // (false: stop): heads decoded; the points of the IDs in want (nullptr: every ID) when need(piece) says so, else
-    // with keep the points' blob as it is (DPiece::blob). false: an archive could not be read (its pieces are missing)
+    // every ID piece of track tr with its minute in [lo, hi] to f (false: stop), the NEWEST minute first (fix round
+    // 2, S3: under the read limit the newest part of the span is answered - a live view keeps its newest rows):
+    // heads decoded; the points of the IDs in want (nullptr: every ID) when need(piece) says so, else with keep the
+    // points' blob as it is (DPiece::blob). false: an archive could not be read (its pieces are missing)
     // A key's rows (track, minute: a second can be in two - the chunk changed within the minute, a restart, a
     // write that failed) reach f as ONE piece, as one row would hold them (bids::combine: every ID's points decoded):
-    // the store's keys with several rows from the store's index, an archive's piece whose key the store holds too or
-    // whose minute two archive blocks' spans share (held until every block is read). A question reads at most
-    // ID_READ_MAX bytes (rd_begin): beyond, each_piece stops (rd_cut_)
-    int64_t rd_left_ = INT64_MAX;
+    // the store's rows and the archives' blocks are read as one stream, newest first (the store's rows by t
+    // descending, the blocks by their newest minute descending); a minute goes to f once no source left unread can
+    // hold it. A question reads at most ID_READ_MAX bytes (rd_begin; each row / block counted BEFORE it is read):
+    // where the next one would pass it, reading stops (rd_cut_) - f has had every minute newer than what was not
+    // read, complete, and nothing older (from: the oldest minute it may hold, lo when nothing was cut)
+    int64_t rd_left_ = INT64_MAX, rd_bytes_ = 0;   // (rd_bytes_: what the last question read - its tests)
     bool rd_cut_ = false;
     void rd_begin() {
         rd_left_ = ID_READ_MAX;
         rd_cut_ = false;
+        rd_bytes_ = 0;
     }
     bool rd_end() {
         rd_left_ = INT64_MAX;
         return rd_cut_;
     }
+    // n bytes to read: within the limit (counted), or not (the question is cut there)
     bool rd_take(int64_t n) {
-        if (rd_left_ <= 0) {
+        if (n > rd_left_) {
             rd_cut_ = true;
             return false;
         }
         rd_left_ -= n;
+        rd_bytes_ += n;
         return true;
     }
     template <typename N, typename F>
-    bool each_piece(int64_t tr, int64_t lo, int64_t hi, const std::set<std::string>* want, N need, F f, bool keep = false) {
+    bool each_piece(int64_t tr, int64_t lo, int64_t hi, const std::set<std::string>* want, N need, F f, bool keep = false, int64_t* from = nullptr) {
         const Seen seen = seen_of(db.db);
         bool ok = true, stop = false;
+        if (from) *from = lo;
         // the store's keys in the span and their rows
         std::map<int64_t, int> srows;
         {
@@ -2557,88 +2590,119 @@ struct Worker {
             }
             return first || f(c);
         };
-        // the archives' pieces: a minute only one block (of all the files) may hold goes to f as read; one that two
-        // blocks' spans share (a chunk changed within it, the clock set back) or the store holds too waits for the others
-        std::map<int64_t, std::vector<Held>> hold, later;
+        // the archives' blocks of the span (their lists: nothing of their data read yet) - only from the files whose
+        // ID blocks' minutes meet it (S2: a question's cost does not grow with the files it does not need)
+        std::vector<arch::FileInfo> files;
+        std::vector<std::unique_ptr<arch::File>> open;   // (each file opened once a question)
+        struct FB {
+            size_t fi;
+            arch::File::Block b;
+        };
+        std::vector<FB> todo;
+        const std::string dir = arch::dir_path();
         {
             bool complete = true;
             std::vector<arch::FileInfo> miss;
             const rot::State pst = state_of(seen);
-            const std::vector<arch::FileInfo> files = rot::store_files(seen.store, &miss, &complete, nullptr, &pst);
+            files = rot::store_files(seen.store, &miss, &complete, nullptr, &pst);
             if (!complete || seen.store.empty()) ok = false;
             for (const auto& m : miss)
                 if (!(m.t1 < lo || m.t0 - 2 * bids::PIECE_S > hi)) ok = false;
-            const std::string dir = arch::dir_path();
-            // pass 1: the blocks to read and the minutes two of them may hold
-            struct FB {
-                size_t fi;
-                arch::File::Block b;
-            };
-            std::vector<FB> todo;
-            std::vector<std::pair<int64_t, int>> ev;
+            open.resize(files.size());
             for (size_t i = 0; i < files.size(); i++) {
                 const auto& fi = files[i];
-                if (fi.t1 < lo || fi.t0 - 2 * bids::PIECE_S > hi) {
-                    if (!(fi.idblks > 0 && fi.id_t0 <= hi)) continue;   // (a piece's minute starts before its file's first second)
-                }
-                arch::File af;
+                if (!(fi.idblks > 0 && fi.id_t0 <= hi && fi.id_t1 >= lo)) continue;
+                auto af = std::make_unique<arch::File>();
                 std::string oe;
-                if (!af.open(dir + "/" + fi.name, true, &oe)) {
-                    read_fail(fi.name, af.last_rc(), oe);
+                if (!af->open(dir + "/" + fi.name, true, &oe)) {
+                    read_fail(fi.name, af->last_rc(), oe);
                     ok = false;
                     continue;
                 }
-                af.set_skip(fi.skip);
+                af->set_skip(fi.skip);
                 std::vector<arch::File::Block> bl;
-                if (!af.id_blocks(tr, lo, hi, &bl)) {
-                    read_fail(fi.name, af.last_rc(), rc_why(af, ""));
+                if (!af->id_blocks(tr, lo, hi, &bl)) {
+                    read_fail(fi.name, af->last_rc(), rc_why(*af, ""));
                     ok = false;
                 }
-                for (const auto& b : bl) {
-                    if (!seen.ok(fi, b)) continue;   // (the store still holds these pieces)
-                    todo.push_back({i, b});
-                    ev.push_back({std::max(b.t0, lo), 1});
-                    ev.push_back({std::min(b.t1, hi) + 1, -1});
-                }
+                for (const auto& b : bl)
+                    if (seen.ok(fi, b)) todo.push_back({i, b});   // (else the store still holds these pieces)
+                if (!bl.empty()) open[i] = std::move(af);
             }
-            std::sort(ev.begin(), ev.end());
-            std::vector<std::pair<int64_t, int64_t>> two;   // [a, b): two blocks or more
-            {
-                int c = 0;
-                int64_t from = 0;
-                for (const auto& [t, d] : ev) {
-                    const int nc = c + d;
-                    if (c < 2 && nc >= 2) from = t;
-                    if (c >= 2 && nc < 2 && t > from) two.push_back({from, t});
-                    c = nc;
-                }
+            std::sort(todo.begin(), todo.end(), [&](const FB& a, const FB& b) {
+                const int64_t x = std::min(a.b.t1, hi), y = std::min(b.b.t1, hi);
+                return x != y ? x > y : a.fi != b.fi ? a.fi < b.fi : a.b.id < b.b.id;
+            });
+        }
+        sqlite3_stmt* st = nullptr;
+        if (sqlite3_prepare_v2(db.db, "SELECT t, k, LENGTH(hd), LENGTH(pts), hd, pts FROM idp WHERE track=? AND t>=? AND t<=? ORDER BY t DESC", -1, &st, nullptr) != SQLITE_OK) return false;
+        sqlite3_bind_int64(st, 1, tr);
+        sqlite3_bind_int64(st, 2, lo);
+        sqlite3_bind_int64(st, 3, hi);
+        bool srow = sqlite3_step(st) == SQLITE_ROW;
+        std::map<int64_t, std::vector<Held>> pend;   // (minutes read that a source not read yet may still hold)
+        std::string data;
+        std::vector<bids::ArchPiece> v;
+        size_t bi = 0;
+        int64_t w = INT64_MIN;   // the newest minute a source not read yet may hold
+        for (;;) {
+            const int64_t nb = bi < todo.size() ? std::min(todo[bi].b.t1, hi) : INT64_MIN;
+            const int64_t ns = srow ? sqlite3_column_int64(st, 0) : INT64_MIN;
+            w = std::max(nb, ns);
+            // every minute newer than that: complete - to f, the newest first
+            while (!stop && !pend.empty() && pend.rbegin()->first > w) {
+                auto it = std::prev(pend.end());
+                if (!group(it->second)) stop = true;
+                pend.erase(it);
             }
-            auto shared = [&](int64_t t) {
-                auto it = std::upper_bound(two.begin(), two.end(), std::make_pair(t, INT64_MAX));
-                return it != two.begin() && t < std::prev(it)->second;
-            };
-            // pass 2: the blocks' pieces
-            std::string data;
-            std::vector<bids::ArchPiece> v;
-            std::unique_ptr<arch::File> af;
-            size_t cur = SIZE_MAX;
-            for (const auto& x : todo) {
-                if (stop) break;
-                const auto& fi = files[x.fi];
-                if (x.fi != cur) {
-                    cur = x.fi;
-                    af = std::make_unique<arch::File>();
-                    std::string oe;
-                    if (!af->open(dir + "/" + fi.name, true, &oe)) {
-                        read_fail(fi.name, af->last_rc(), oe);
-                        ok = false;
-                        af.reset();
-                    } else {
-                        af->set_skip(fi.skip);
+            if (stop || w == INT64_MIN) break;
+            if (ns >= nb) {
+                // the store's rows of minute ns: alone (its only row, no archive piece read or to read may hold it)
+                // straight to f; else held with the others of its key
+                const int64_t t = ns;
+                const auto sr = srows.find(t);
+                const bool several = (sr != srows.end() && sr->second > 1) || pend.count(t) || nb >= t;
+                while (srow && sqlite3_column_int64(st, 0) == t) {
+                    const int64_t hb = sqlite3_column_int64(st, 2), pn = sqlite3_column_int64(st, 3);
+                    if (!rd_take(several ? hb + pn : hb)) {
+                        stop = true;
+                        break;
                     }
+                    Held h;
+                    h.d.track = tr;
+                    h.d.t0 = t;
+                    h.d.k = sqlite3_column_int64(st, 1);
+                    if (bids::dec_head(sqlite3_column_blob(st, 4), static_cast<size_t>(hb), &h.d)) {
+                        if (several) {
+                            const void* pb = sqlite3_column_blob(st, 5);
+                            if (pb) h.pts.assign(static_cast<const char*>(pb), static_cast<size_t>(pn));
+                            pend[t].push_back(std::move(h));
+                        } else {
+                            const bool nd = need(h.d);
+                            if ((nd || keep) && !rd_take(pn)) {
+                                stop = true;
+                                break;
+                            }
+                            bool give = true;
+                            if (nd) give = bids::dec_pts(sqlite3_column_blob(st, 5), static_cast<size_t>(pn), &h.d, want);
+                            else if (keep) {
+                                const void* pb = sqlite3_column_blob(st, 5);
+                                if (pb) h.d.blob.assign(static_cast<const char*>(pb), static_cast<size_t>(pn));
+                            }
+                            if (give && !f(h.d)) stop = true;
+                        }
+                    }
+                    srow = sqlite3_step(st) == SQLITE_ROW;
+                    if (stop) break;
                 }
+                if (stop) break;
+            } else {
+                // the next block (the newest one left): its pieces held until no source left may hold their minutes
+                const FB& x = todo[bi++];
+                const auto& fi = files[x.fi];
+                arch::File* af = open[x.fi].get();
                 if (!af) continue;
-                if (!rd_take(0)) {
+                if (!rd_take(x.b.bytes)) {
                     stop = true;
                     break;
                 }
@@ -2647,13 +2711,10 @@ struct Worker {
                     ok = false;
                     continue;
                 }
-                rd_take(static_cast<int64_t>(data.size()));
                 if (!bids::dec_block(data.data(), data.size(), &v)) {
                     ok = false;
                     continue;
                 }
-                std::map<int64_t, int> inb;   // (a unit's block holds every chunk's pieces of the track: a key twice in it too)
-                for (const auto& a : v) inb[a.t0]++;
                 for (auto& a : v) {
                     if (a.t0 < lo || a.t0 > hi) continue;
                     Held h;
@@ -2666,74 +2727,13 @@ struct Worker {
                         continue;
                     }
                     h.pts = std::move(a.pts);
-                    if (srows.count(a.t0)) later[a.t0].push_back(std::move(h));
-                    else if (inb[a.t0] > 1 || shared(a.t0)) hold[a.t0].push_back(std::move(h));
-                    else if (!one(h)) {
-                        stop = true;
-                        break;
-                    }
+                    pend[a.t0].push_back(std::move(h));
                 }
             }
-            for (auto& [t, hv] : hold) {
-                if (stop) break;
-                if (!group(hv)) stop = true;
-            }
         }
-        if (stop) return ok;
-        sqlite3_stmt* st = nullptr;
-        if (sqlite3_prepare_v2(db.db, "SELECT t, k, hd, pts FROM idp WHERE track=? AND t>=? AND t<=? ORDER BY t, k", -1, &st, nullptr) != SQLITE_OK) return false;
-        sqlite3_bind_int64(st, 1, tr);
-        sqlite3_bind_int64(st, 2, lo);
-        sqlite3_bind_int64(st, 3, hi);
-        std::vector<Held> grp;   // (a key with several rows - or an archive's piece too: one piece)
-        int64_t gt = INT64_MIN;
-        while (!stop && sqlite3_step(st) == SQLITE_ROW) {
-            const int64_t t = sqlite3_column_int64(st, 0);
-            if (t != gt && !grp.empty()) {
-                if (!group(grp)) stop = true;
-                grp.clear();
-                if (stop) break;
-            }
-            gt = t;
-            if (!rd_take(0)) {
-                stop = true;
-                break;
-            }
-            auto lt = later.find(t);
-            const bool several = srows[t] > 1 || lt != later.end();
-            const int hb = sqlite3_column_bytes(st, 2);
-            rd_take(hb);
-            Held h;
-            h.d.track = tr;
-            h.d.t0 = t;
-            h.d.k = sqlite3_column_int64(st, 1);
-            if (!bids::dec_head(sqlite3_column_blob(st, 2), static_cast<size_t>(hb), &h.d)) continue;
-            if (several) {
-                const void* pb = sqlite3_column_blob(st, 3);
-                const int pn = sqlite3_column_bytes(st, 3);
-                rd_take(pn);
-                if (pb) h.pts.assign(static_cast<const char*>(pb), static_cast<size_t>(pn));
-                if (lt != later.end()) {
-                    for (auto& x : lt->second) grp.push_back(std::move(x));
-                    later.erase(lt);
-                }
-                grp.push_back(std::move(h));
-                continue;
-            }
-            if (need(h.d)) {
-                const int pn = sqlite3_column_bytes(st, 3);
-                rd_take(pn);
-                if (!bids::dec_pts(sqlite3_column_blob(st, 3), static_cast<size_t>(pn), &h.d, want)) continue;
-            } else if (keep) {
-                const void* pb = sqlite3_column_blob(st, 3);
-                const int pn = sqlite3_column_bytes(st, 3);
-                rd_take(pn);
-                if (pb) h.d.blob.assign(static_cast<const char*>(pb), static_cast<size_t>(pn));
-            }
-            if (!f(h.d)) stop = true;
-        }
-        if (!stop && !grp.empty()) group(grp);
         sqlite3_finalize(st);
+        // (cut: the minutes a source not read may still hold are not answered - the answer is the newest part, whole)
+        if (stop && from) *from = w == INT64_MIN ? lo : std::max(lo, w + 1);
         return ok;
     }
     // the directory's entry of an ID (found false: none - it was pruned, or the store lost)
@@ -2903,6 +2903,7 @@ struct Worker {
         std::vector<std::string> ids;
         int64_t total = 0;
         std::vector<bids::DPiece> kept;   // (the IDs not given: the pieces read once)
+        int64_t from1 = t0 - (bids::PIECE_S - 1);   // (the oldest minute the first pass answered)
         bool kept_all = false;
         auto row_of = [&](double tc) { return static_cast<int>(std::floor((t1 - tc) / bin)); };
         // (rows of a minute or more: the heads' frame sums - a head 1 has none: its points)
@@ -2926,7 +2927,8 @@ struct Worker {
             } else {
                 // (points / last in the span: a minute wholly inside by its head, an edge minute's decoded - as IDQ).
                 // The pieces are read once: kept with their points' blobs (a day of 100 aircraft ~30 MB) for the
-                // traces below, unless they pass KEEP_MAX - then read again (a second pass of the heads)
+                // traces below, unless they pass KEEP_MAX - then read again (a second pass: the same part - the
+                // minutes the first pass answered, from from1 -, so that it answers as the one pass would)
                 const size_t KEEP_MAX = ID_KEEP_MAX;
                 size_t kb = 0;
                 kept_all = true;
@@ -2963,7 +2965,7 @@ struct Worker {
                             }
                         }
                         return true;
-                    }, fine))
+                    }, fine, &from1))
                     flags |= 2;
                 std::vector<std::pair<std::string, std::pair<int64_t, int64_t>>> v(cnt.begin(), cnt.end());
                 std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) {
@@ -3048,11 +3050,15 @@ struct Worker {
                     }
                     acc(p);
                 }
-            } else if (!each_piece(tr, t0 - (bids::PIECE_S - 1), t1 - 1, &want, need_c, [&](const bids::DPiece& p) {
-                           acc(p);
-                           return true;
-                       })) {
-                flags |= 2;
+            } else {
+                // (S1: the second pass reads the part the first one answered - never more bytes than it read: the
+                // two together at most twice ID_READ_MAX - and answers it whole, as the one pass under the same limit)
+                rd_left_ = ID_READ_MAX;
+                if (!each_piece(tr, from1, t1 - 1, &want, need_c, [&](const bids::DPiece& p) {
+                        acc(p);
+                        return true;
+                    }))
+                    flags |= 2;
             }
         }
         if (rd_end()) flags |= 16;
@@ -3207,7 +3213,7 @@ struct Worker {
                         } else {
                             score = -std::fabs(t - mid);
                         }
-                        if (score <= best) continue;
+                        if (score < best || (score == best && t > bt)) continue;   // (a tie: the older - read newest first)
                         best = score;
                         found = true;
                         bp = q;
