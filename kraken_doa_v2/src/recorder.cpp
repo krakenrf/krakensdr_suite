@@ -1867,13 +1867,12 @@ void on_band_block(int vfo, uint64_t seq, const std::complex<float>* const* ch, 
     // every block written must have been filtered to that width (bw_hz, the
     // decimator's own record of the block): another width at the same rate
     // (a custom width) has another gain, and a recording keeps the one in
-    // its metadata. Before the first sample, a block of another width is one
-    // still in flight from before a change just ahead of the start: skipped.
-    // After it, one stops the recording
-    if (std::fabs(rate_hz - s.rate) > 0.5 || bw_hz != static_cast<int>(s.band_bw_hz)) {
-        if (!s.have_seq) return;
+    // its metadata - a block of another width or rate stops it, the first
+    // one too (a change right after the start). A block decimated before the
+    // start never gets here: the data thread reads band_vfo() (-1 until the
+    // session is published) before it reads the VFO's width
+    if (std::fabs(rate_hz - s.rate) > 0.5 || bw_hz != static_cast<int>(s.band_bw_hz))
         return producer_stop(s, "the VFO's bandwidth changed");
-    }
     if (s.have_seq && seq != s.last_seq + 1 && seq > s.last_seq)
         s.gap_pending += static_cast<uint64_t>(std::llround((seq - s.last_seq - 1) * 16384.0 * rate_hz / FS));
     s.last_seq = seq;
