@@ -6351,7 +6351,7 @@ said.
     before, the directory pruned early / forgetting archived units not yet listed, an older chunk's piece
     rewritten, results from before a VFO move kept, a track delete leaving its pieces, a row overwritten not
     merged, the traces' arithmetic mean, a frame turned the wrong way, the list's order, the moment's first point,
-    IDS:0 ignored, a piece retired while dirty, ...): 15 caught (the frame one by `t_inv`); the survivor (a
+    IDS:0 ignored, a piece retired while dirty): 15 caught (seeds 1-8, the final code); the survivor (a
     merge keeping the stored headings flags instead of ANDing the new ones) is equivalent in the harness, whose
     flags are the same for every result of a second;
   - the decision-1 invariant (`t_inv`: 5 scenes x 5 frames, a heading turning 12 deg/s): ID bearing vs the VFO
