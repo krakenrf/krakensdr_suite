@@ -1863,11 +1863,17 @@ void on_band_block(int vfo, uint64_t seq, const std::complex<float>* const* ch, 
     if (!sp || !sp->band || sp->vfo != vfo) return;
     IqSession& s = *sp;
     if (m != s.M_array) return producer_stop(s, "the number of antennas changed");
-    if (std::fabs(rate_hz - s.rate) > 0.5) return producer_stop(s, "the VFO's bandwidth changed");
-    // another width at the same rate (a custom width) has another gain: a
-    // recording keeps the one in its metadata (krakensdr:vfo_gain). bw_hz =
-    // the width this block was filtered to (the decimator's own record)
-    if (bw_hz != static_cast<int>(s.band_bw_hz)) return producer_stop(s, "the VFO's bandwidth changed");
+    // the session's width, rate and gain are the decimator's at the start;
+    // every block written must have been filtered to that width (bw_hz, the
+    // decimator's own record of the block): another width at the same rate
+    // (a custom width) has another gain, and a recording keeps the one in
+    // its metadata. Before the first sample, a block of another width is one
+    // still in flight from before a change just ahead of the start: skipped.
+    // After it, one stops the recording
+    if (std::fabs(rate_hz - s.rate) > 0.5 || bw_hz != static_cast<int>(s.band_bw_hz)) {
+        if (!s.have_seq) return;
+        return producer_stop(s, "the VFO's bandwidth changed");
+    }
     if (s.have_seq && seq != s.last_seq + 1 && seq > s.last_seq)
         s.gap_pending += static_cast<uint64_t>(std::llround((seq - s.last_seq - 1) * 16384.0 * rate_hz / FS));
     s.last_seq = seq;
