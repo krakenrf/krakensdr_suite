@@ -48,13 +48,15 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   `rec::on_packet` in the data receiver thread right after the header is
   parsed (before the retune skip: a retuning packet only adds to
   `gap_pending`); BAND = one VFO's decimated block of every antenna
-  (`rec::on_band_block` after the decimation barrier; ci16_le, x16384 =
-  `krakensdr:iq_scale`, at 2.4 MHz / D; D = 1 refused): while it runs the
+  (`rec::on_band_block` after the decimation barrier; ci16_le, the VFO's
+  gain divided out and x8192 = `krakensdr:iq_scale` - *Band scale* below;
+  at 2.4 MHz / D; D = 1 refused): while it runs the
   receiver converts every antenna and the pass is NOT fm_only (as with DoA
   on - every VFO decimates every antenna; `rec::band_vfo()`), packet loss
   before the decimation shows as a jump of `RawDataPacket::seq` (new, every
   parsed packet numbered) -> a gap. A VFO bandwidth change stops a band
-  recording (SigMF has one rate per file), a channel-count change stops both
+  recording (SigMF has one rate per file; since 2026-12-05 also a custom
+  width at the same rate - its gain differs), a channel-count change stops both
 - Producer -> `IqSession` queue (chunks, channel-major, each optionally
   opening a capture segment) -> ONE writer thread (detached; it resets
   `g_iq` and signals `g_done_cv` itself - joining it from the uWS loop under
@@ -220,6 +222,62 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   - **For *send-iq.md*:** `rec::start_iq_antennas(ants, seconds, notes,
     &name)` (a full-band recording of those antennas, location off, the
     user's settings untouched), `rec::stop_iq(name)`, `rec::last_info()`.
+- **Band scale** (2026-12-05; a VFO-band recording sent through Send IQ -
+  24 kHz, gain 49.6 dB - had 99 % of its samples at +-32767 during the
+  transmission and 33 % of its noise samples without one):
+  - **The defect:** `on_band_block` wrote the VFO's decimated sample x16384
+    as if 1.0 were the tuner's full scale, but the decimator has a passband
+    gain G = 2.4 MHz / bandwidth (each stage 1 / (2 cutoff), *vfo-bandwidth.md*:
+    x100 at 24 kHz, x2400 at 1 kHz). Anything above 2 / G of full scale
+    clipped (24 kHz: -34 dBFS; noise of 26 LSB rms per I / Q). The playback
+    reads `value / iq_scale` and interpolates with unity gain, so such files
+    also played G louder than received (measured +18 .. +66 dB, held near
+    +1.8 dBFS by the clipping of the 8-bit re-quantisation).
+  - **The decimator's gain, measured** (job scratch `gain_check.cpp`, the
+    real `SharedDecimator`, 19 widths 1 kHz - 1.5 MHz): G = the product of
+    each stage's tap sum (`planStages`) = 2.4 MHz / bw within 0.3 % (13 kHz,
+    a custom width: 185.09 vs 184.62; efficient widths within 0.1 %); a tone
+    through the decimator within 0.08 % of G; the passband's peak <= 1.003 G.
+    A saturated tone (I, Q = +-full scale) gives 1.27 - 1.30 x full scale up
+    to 50 kHz and 1.66 - 1.84 from 100 kHz (harmonics in the band); the bound
+    for ANY input with |I|, |Q| <= 1 (sqrt 2 x the L1 norm of the whole
+    cascade / G) is 2.24 - 2.52. The worst input built for it (`adv_check.cpp`:
+    every sample a corner of the 8 bits, 0 / 255, each in phase with its tap
+    of the cascade and the mixer at one output sample) reaches 2.00 - 2.30
+    with the VFO off the tuner's centre (1.58 - 1.78 on it).
+  - **The fix:** each sample x `BAND_SCALE` / G, G = `vfo_gain_for(width)`
+    (the plan's, at the start); `BAND_SCALE` 8192, so the bound is 20.6k
+    counts. Metadata per stream: `krakensdr:iq_scale` 8192 (= the tuner's
+    full scale) and `krakensdr:vfo_gain` G - the key that marks the new
+    meaning (the krakensdr extension 1.1.0; `sigmf::Stream::vfo_gain`, 0 =
+    an older file). A custom width changed at the same rate now stops a band
+    recording too (its gain differs).
+  - **Why 8192, not 16384:** at 16384 the built worst input clips (37.6k
+    counts) - 8192 holds it (18.8k) and the bound (20.6k). Random realistic
+    scenes (`rand_check.cpp`, 2500 at 16384 and 800 at 8192: noise 0.5 - 40
+    LSB, 0 - 3 tones -80 .. +6 dBFS, hard-limited bands of noise, any width
+    and offset, all through the 8 bits' clipping) peaked at 1.94 x full
+    scale: 31.8k counts at 16384, 0.3 dB from the cap.
+    What 8192 costs: the 16 bits' own rounding (0.29 counts rms) next to the
+    tuner's noise after the VFO - its 8-bit quantisation alone is 0.37
+    counts rms at 1 kHz. A weak tone's SNR in the band, file vs the 8-bit
+    bytes: <= 0.05 dB with 2 LSB of tuner noise at every width; 0.54 dB at
+    1 kHz and 0.16 at 5 kHz with an unrealistically quiet 0.5 LSB (no
+    R820T delivers that little). No dither: the tuner's noise already
+    dithers the 16 bits.
+  - **Old files** (no `vfo_gain`) are read exactly as before - playback,
+    list, Send IQ, hashes (SIGMF.md, "VFO band levels" says how to scale
+    them offline). They play G louder than received, as they always did.
+  - **Who reads or writes band recordings:** the recorder (`on_band_block`,
+    `meta_json`; the collection keeps `krakensdr:band`), Send IQ
+    (`rec::start_iq_antennas` - the same path - and `prepare()`, which
+    re-serialises each stream's metadata: `iq_scale` / `vfo_gain` go along),
+    playback (`RecSource`, unchanged: `value / iq_scale`), the upload
+    (`sigmf::open_recording`). The plugin SDK's offline reader and
+    `make_testsignal.py` read no SigMF; the AI assistant's `capture_iq`
+    (`ai_capture.cpp`) has its own decimator with unity-gain taps and
+    writes cf32 - not affected.
+  - **Tests:** see the end of this file.
 - Shared: `include/utils/disk_util.hpp` (mkdirs, absolute, disk_space,
   fs_type, mounts_json - moved out of decoder_log.cpp, which uses it now)
 - Tests (job scratch 46eef211, not in the repo; a TEST build on 5708x +

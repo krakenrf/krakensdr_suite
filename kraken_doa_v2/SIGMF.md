@@ -47,7 +47,7 @@ iq_20261016_181503_433_920MHz.sigmf               the download: a tar of that fo
 | `krakensdr:format` | What | Datatype | Rate | Data rate (5 antennas) |
 |---|---|---|---|---|
 | `full` | heimdall's 8091 stream itself: the whole 2.4 MHz, already phase-calibrated (the bytes as they arrive) | `cu8` | 2.4 MHz | 24 MB/s |
-| `band` | one VFO's band, decimated by the receiver (the VFO's bandwidth option) | `ci16_le`, `krakensdr:iq_scale` 16384 counts = the receiver's full scale | 2.4 MHz / N | e.g. 1 MB/s at 50 kHz |
+| `band` | one VFO's band, decimated by the receiver (the VFO's bandwidth option) | `ci16_le`, `krakensdr:iq_scale` 8192 counts = the tuner's full scale (see *VFO band levels*) | 2.4 MHz / N | e.g. 1 MB/s at 50 kHz |
 
 An SD card takes roughly 8-20 MB/s: a full-band recording is buffered in
 memory and written after it ends (only short ones fit; the recorder refuses
@@ -69,12 +69,13 @@ long recordings.
    "core:collection": "<name>",
    "core:sha512": "<the dataset's SHA-512>",  written when the recording ends
    "core:extensions": [{"name": "spatial", "version": "1.1.0", "optional": true},
-                       {"name": "krakensdr", "version": "1.0.0", "optional": true}],
+                       {"name": "krakensdr", "version": "1.1.0", "optional": true}],
    "core:geolocation": {"type": "Point", "coordinates": [lon, lat]},   with "save the station's position"
    "spatial:num_elements": 5,
    "spatial:channel_index": 1,
    "krakensdr:format": "full",
-   "krakensdr:iq_scale": 16384                 VFO band only
+   "krakensdr:iq_scale": 8192,                 VFO band only: counts per tuner full scale
+   "krakensdr:vfo_gain": 99.9681               VFO band only: the VFO's gain, divided out (see below)
  },
  "captures": [ { "core:sample_start": 0, "core:global_index": 0,
                  "core:frequency": 433920000,          tuner centre (full) / the VFO's centre (band), Hz
@@ -96,6 +97,50 @@ not the antennas; playback raises heimdall's noise flag so the DoA holds
 exactly as it did live) and after a **gap**: samples heimdall marked as
 retuning (noise) are not recorded, and `core:global_index` counts them
 (`global_index - sample_start` = samples missing before that segment).
+
+## VFO band levels
+
+A VFO band recording's samples are at the **tuner's level**: `sample /
+krakensdr:iq_scale` is the band as the tuner delivered it, 1.0 = the 8-bit
+tuner's full scale (a byte of 0 or 255, i.e. +-127.5 around 127.5) - the same
+units as a full-band `cu8` file's `(byte - 127.5) / 127.5`. A tone of -20 dBFS
+on the tuner is 819 counts (8192 x 0.1) at every bandwidth.
+
+The receiver's VFO decimator has a gain: its filters pass a band of B Hz out
+of 2.4 MHz with a gain of about 2.4 MHz / B (x100 at 24 kHz - the noise
+outside the band is gone, so the band's level rises). The recorder divides it
+out and writes the exact value it divided by as `krakensdr:vfo_gain`. Nothing
+an 8-bit tuner can deliver clips: no input can drive the decimator past 2.52 x
+full scale in I or Q (20.6k counts of 32767); the worst input built for it
+reaches 2.30 x, a saturated tone 1.27 - 1.84 x. The 16 bits add less noise
+than the tuner's own 8 bits (their quantisation noise alone is 0.37 counts rms
+after a 1 kHz VFO). A band can peak above 8192 counts (a saturated tuner);
+the receiver's playback, an 8-bit stream again, clips such a band at the
+tuner's full scale (a saturated tone plays ~1.1 dB under its live level; the
+file itself holds it unclipped).
+
+**Older band recordings** (made before 2026-12-05: no `krakensdr:vfo_gain`,
+`krakensdr:iq_scale` 16384, the krakensdr extension 1.0.0) hold the VFO's
+samples WITH its gain: `sample / 16384` is the tuner's level x 2.4 MHz / B (B:
+`krakensdr:band` `bandwidth_hz` in the collection, or the "band 24.0 kHz" of
+`core:description`). Anything above 2 / gain of the tuner's full scale was
+clipped at +-32767 - at 24 kHz everything above -34 dBFS, and at a high gain
+the noise itself; count the samples at +-32767 before using such a file. They
+cannot be repaired. The receiver plays them the way it always did
+(`sample / iq_scale`), which is 2.4 MHz / B louder than they were received.
+
+Tell them apart by `krakensdr:vfo_gain` in each stream's metadata, not by the
+extension's version: Send IQ to KrakenRF sends each stream's metadata as it is
+but writes a new collection (version 1.1.0) for an older recording too.
+
+```python
+import json, numpy as np
+g = json.load(open('name_ch0.sigmf-meta'))['global']
+d = np.fromfile('name_ch0.sigmf-data', '<i2').astype(np.float32)
+x = (d[0::2] + 1j * d[1::2]) / g['krakensdr:iq_scale']   # the tuner's level (full scale 1.0)
+if 'krakensdr:vfo_gain' not in g:                         # an older band recording
+    x /= 2.4e6 / bandwidth_hz                              # (from the collection's krakensdr:band)
+```
 
 ## The collection (`<name>.sigmf-collection`)
 
@@ -177,8 +222,9 @@ into the recordings folder, or ⬆ Upload a `.sigmf` archive):
   `.sigmf-meta` files (by name), or one `.sigmf-meta`
 - `core:num_channels` > 1 (interleaved) datasets too; 1 to 8 channels in all
 - complex datatypes `cu8`, `ci8`, `cu16`/`ci16`/`cu32`/`ci32` and
-  `cf32`/`cf64`, `_le` or `_be` (integers scaled from their full scale,
-  data far outside the receiver's range brought into it)
+  `cf32`/`cf64`, `_le` or `_be` (integers scaled from their full scale - a
+  `ci16` with `krakensdr:iq_scale` from that -, data far outside the
+  receiver's range brought into it)
 - sample rate 2.4 MHz, or 2.4 MHz divided by a whole number (interpolated)
 - non-conforming datasets via `core:dataset` (a header only before the first
   sample, `core:trailing_bytes`)

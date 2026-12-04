@@ -442,7 +442,13 @@ struct RecSource {
                 stride.push_back(static_cast<size_t>(st.dt.bytes()) * st.nch);
             }
         const sigmf::Datatype& dt = r.dt;
-        // the datatype's full scale -> the receiver's (+-1)
+        // the datatype's full scale -> the receiver's (+-1). A VFO band with
+        // krakensdr:vfo_gain: iq_scale counts = the tuner's full scale, and
+        // the interpolator (design_interp) has unity gain - it plays at the
+        // level it was received at. An older band (no vfo_gain) holds 16384 x
+        // the VFO's own samples, i.e. x its gain 2.4 MHz / bandwidth: read the
+        // same way it always was, it plays that much louder (SIGMF.md, "VFO
+        // band levels")
         if (dt.kind == 'i' && dt.bits == 16 && r.streams[0].iq_scale > 0) scale = 1.0 / r.streams[0].iq_scale;
         else if (dt.kind == 'i') scale = 1.0 / std::ldexp(1.0, dt.bits - 1);
         else if (dt.kind == 'u') scale = 1.0 / (std::ldexp(1.0, dt.bits - 1) - 0.5);

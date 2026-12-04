@@ -25,7 +25,9 @@ namespace sigmf {
 
 constexpr const char* CORE_VERSION = "1.2.0";
 constexpr const char* SPATIAL_VERSION = "1.1.0";
-constexpr const char* KRAKEN_VERSION = "1.0.0";
+// 1.1.0 (2026-12): krakensdr:vfo_gain - a VFO band's samples normalised to the
+// tuner's full scale (SIGMF.md, "VFO band levels")
+constexpr const char* KRAKEN_VERSION = "1.1.0";
 
 // "2026-10-16T05:15:03.123Z" (RFC 3339, UTC as the spec requires)
 std::string iso_utc(int64_t unix_ms);
@@ -93,6 +95,11 @@ struct Stream {
     int index = -1;          // spatial:channel_index (-1 = not given)
     double rate = 0;
     double iq_scale = 0;     // krakensdr:iq_scale (counts per receiver full scale)
+    // krakensdr:vfo_gain: the VFO's passband gain the recorder divided out - a
+    // VFO band whose iq_scale is the tuner's full scale. 0 = not given: a band
+    // recorded before 2026-12 holds 16384 x the VFO's own samples (x 2.4 MHz /
+    // bandwidth the tuner's level - SIGMF.md, "VFO band levels")
+    double vfo_gain = 0;
     std::vector<Capture> captures;
 };
 

@@ -489,6 +489,8 @@ bool load_stream(const Files& f, const std::string& meta_name, Stream* s, Json* 
     if (s->nch < 1 || s->nch > 64) return *err = meta_name + ": bad core:num_channels", false;
     s->index = static_cast<int>(num(g->get("spatial:channel_index"), -1));
     s->iq_scale = num(g->get("krakensdr:iq_scale"), 0);
+    s->vfo_gain = num(g->get("krakensdr:vfo_gain"), 0);
+    if (!(s->vfo_gain > 0) || !std::isfinite(s->vfo_gain)) s->vfo_gain = 0;
     if (meta->get("global")->get("core:metadata_only") && meta->get("global")->get("core:metadata_only")->b)
         return *err = meta_name + " is metadata only (no samples)", false;
     // the dataset: <base>.sigmf-data, or a non-conforming one (core:dataset)
