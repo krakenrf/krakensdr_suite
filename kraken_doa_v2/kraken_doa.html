@@ -42342,13 +42342,15 @@ function bhVfoStatus(v) { return bhStatus && (bhStatus.vfos || []).find(x => x.v
 // something shows or needs it: bhTkAsk). An earlier frequency is one no VFO of this page is on now (bhTkOwner).
 const BH_TK_WAIT = 15000;   // ms a pick waits for the list before the window shows the VFO choice
 const BH_TK_GAP = 3000;     // ms between two list questions while its version keeps moving
-let bhTk = {ver: null, ready: false, list: [], n: 0, req: 0, asked: null, at: -1e9, got: 0, waitAt: null, timer: null, needWas: false};
+let bhTk = {ver: null, ready: false, list: [], n: 0, req: 0, asked: null, at: -1e9, got: 0, waitAt: null, timer: null, needWas: false, held: false};
 function bhTkCap() { return !!bhStatus && bhStatus.tracks_ver !== undefined; }
 function bhIsTk(v) { return typeof v === 'string'; }
 function bhTkId(v) { return +String(v).slice(1); }
 function bhTkEntry(id) { return bhTk.list.find(e => e.track === id) || null; }
-// the list is not known (yet): never fetched since the connection, or the receiver has not read its store yet
-function bhTkUnknown() { return bhTk.ver === null || !bhTk.ready; }
+// the list is not known (yet): never fetched since the connection, or the receiver has not read its store yet, or
+// - held: the last connection's list, asked again after a reconnect - not this connection's yet (the questions wait
+// for it, a pick is not let go by it; the subject it names stays meanwhile: bhIdSubj)
+function bhTkUnknown() { return bhTk.ver === null || !bhTk.ready || bhTk.held; }
 // the pick waits for the list longer than BH_TK_WAIT after a status with the capability (a receiver whose
 // store scan cannot run): the window is the VFO choice meanwhile; a ready list resolves the pick
 function bhTkGaveUp() { return bhTk.waitAt !== null && performance.now() - bhTk.waitAt > BH_TK_WAIT; }
@@ -42411,7 +42413,7 @@ function bhTkNeed() {
 function bhTkAsk() {
   const need = bhTkNeed(), start = need && !bhTk.needWas;
   bhTk.needWas = need;
-  if (!need || bhStatus.tracks_ver === bhTk.ver) return;
+  if (!need || (bhStatus.tracks_ver === bhTk.ver && !bhTk.held)) return;
   const now = performance.now();
   if (bhTk.asked === bhStatus.tracks_ver && now - bhTk.at < 5000) return;   // (this version's answer awaited)
   const wait = start || bhTkUnknown() ? 0 : bhTk.at + BH_TK_GAP - now;
@@ -42441,6 +42443,7 @@ function bhTkKick() {
 function bhOnTracks(m) {
   if (!m || !Array.isArray(m.tracks) || !(m.req >= bhTk.got)) return;   // (an older question's answer after a newer one's)
   bhTk.got = m.req;
+  bhTk.held = false;
   bhTk.ver = m.ver;
   bhTk.ready = !!m.ready;
   bhTk.n++;
@@ -42590,7 +42593,11 @@ function bhReconnect() {
   bhStatusNew = false;   // (perhaps another receiver: what it can do is not known until its status)
   bhLiveSub = null;
   // (perhaps another run: its list asked again - the picked one waits for it, its questions too: bhTkPending)
-  bhTk.ver = null; bhTk.asked = null; bhTk.got = 0; bhTk.waitAt = null; bhTk.needWas = false;
+  // (a known list is held - the earlier frequency it names stays the subject, a pick on it too - until this
+  // connection's answer: then kept or let go by it)
+  bhTk.held = bhTk.ver !== null && bhTk.ready;
+  if (!bhTk.held) bhTk.ver = null;
+  bhTk.asked = null; bhTk.got = 0; bhTk.waitAt = null; bhTk.needWas = false;
   bhRows = []; bhRowsVfo = null;
   bhQFly = null;   // (a histogram question out on the old socket is never answered: asked again below, or when the list comes)
   const q = bhAtFly;
@@ -45282,7 +45289,7 @@ function bhIdIsH(s) { return typeof s === 'string' && s[0] === 'I'; }
 // The frequency whose IDs are asked about: {v (the VFO number or T<track>), track, mhz, sk}, or null - outside
 // coherent mode, without the capability, while the subject is pending or not listed by the receiver
 function bhIdSubj() {
-  if (opMode !== 'coherent' || !bhIdCap() || bhTkPending()) return null;
+  if (opMode !== 'coherent' || !bhIdCap() || (bhTkPending() && !bhTk.held)) return null;   // (a held list: its subject stays - bhReconnect)
   const v = bhVfo();
   if (v === null) return null;
   const s = bhSubjStatus(v);
@@ -45510,8 +45517,11 @@ function bhIdOnIds(m) {
   if (f.sk === bhId.sk && +m.track === f.track) {
     const now = performance.now(), was = bhIdShown();
     if (f.what === 'probe') {
+      // (IDs found where none were known: the span's list and traces asked - already known: the histogram's
+      // questions ask them, not the periodic probe again)
+      const had = !!(bhId.dir && bhId.dir.total > 0);
       bhId.dir = {total: +m.total || 0, at: now};
-      if (bhId.dir.total > 0) bhIdViewMoved();
+      if (bhId.dir.total > 0 && !had) bhIdViewMoved();
     } else if (f.what === 'check') {
       // (about the pick that asked only - a row pressed meanwhile is not judged by it. Every ID holding the text, up
       // to BH_ID_CHECK: found - its last heard second sets the view; not found in a complete answer - gone from the
