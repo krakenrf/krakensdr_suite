@@ -261,10 +261,9 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
     What 8192 costs: the 16 bits' own rounding (0.29 counts rms) next to the
     tuner's noise after the VFO - its 8-bit quantisation alone is 0.37
     counts rms at 1 kHz. A weak tone's SNR in the band, file vs the 8-bit
-    bytes: <= 0.05 dB with 2 LSB of tuner noise at every width; 0.54 dB at
-    1 kHz and 0.16 at 5 kHz with an unrealistically quiet 0.5 LSB (no
-    R820T delivers that little). No dither: the tuner's noise already
-    dithers the 16 bits.
+    bytes: <= 0.05 dB with 2 LSB of tuner noise at every width; 0.46 dB at
+    1 kHz and 0.12 at 5 kHz (<= 0.05 from 12.5 kHz) with an unusually quiet
+    0.5 LSB. No dither: the tuner's noise already dithers the 16 bits.
   - **Old files** (no `vfo_gain`) are read exactly as before - playback,
     list, Send IQ, hashes (SIGMF.md, "VFO band levels" says how to scale
     them offline). They play G louder than received, as they always did.
@@ -277,6 +276,14 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
     `make_testsignal.py` read no SigMF; the AI assistant's `capture_iq`
     (`ai_capture.cpp`) has its own decimator with unity-gain taps and
     writes cf32 - not affected.
+  - **Playback limits** (the reader, unchanged): a band peaking above the
+    tuner's full scale (a saturated tuner) clips in the playback's 8-bit
+    stream - a saturated tone plays 1.0 - 1.2 dB under live, the file holds
+    it whole. The playback's 0.6 LSB dither adds to the band's noise: +0.45
+    dB over a 2 LSB tuner floor (measured mean of 8 widths +0.44). The VFO's
+    `lvl` reading (band power over the floor) reads a weak tone in a wide
+    band up to 2 dB high in playback - the floor comes from the silent
+    spectrum outside the band; the peak bin agrees.
   - **Tests:** see the end of this file.
 - Shared: `include/utils/disk_util.hpp` (mkdirs, absolute, disk_space,
   fs_type, mounts_json - moved out of decoder_log.cpp, which uses it now)
@@ -299,4 +306,37 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   sigmf-python recordings (3-antenna ci16 collection with spatial geometry
   only -> 130.0 deg; 1-channel cf32 at 240 kHz interpolated); debug playback
   regression (ais-four-ships 4/4 within 0.1 deg)
+- Band scale tests (2026-12-05, job scratch 5422ca20 `w_rec`, not in the
+  repo; TEST builds on 288xx of the unmodified tree and the fix, a
+  fake_heimdall scene per case - 5-antenna UCA, the tone from 60 deg, its
+  truth measured from antenna 0's own bytes):
+  - Offline, the real `SharedDecimator`: `gain_check` (G per width, above),
+    `adv_check` (the built worst input: 2.30 x; clips at 16384, 18.8k counts
+    at 8192), `rand_check` (2500 at 16384 + 800 at 8192 random scenes: none
+    at the cap, a lone tone at the scale x its fraction within 0.04 dB in
+    all 314 checked).
+  - Live, 8 widths 1 kHz - 1.2 MHz x tones -60 .. 0 dBFS over 2 LSB, a
+    saturated tone, a hard-limited band, -60 dBFS over 0.5 LSB, noise 2 / 26
+    LSB, the 24 kHz submission's scene (an FM carrier past full scale over
+    26 LSB): before - 1 kHz -60 dBFS 35 % of the samples at +-32767, 24 kHz
+    -20 dBFS 87 %, the submission's scene 98.9 %, playback +18 .. +66 dB;
+    after - 0 samples at the cap in all 81, every tone 8192 x its fraction
+    within 0.01 dB, the band's power the bytes' within 0.03 dB; playback
+    (the peak bin, mean over the window) within 0.5 dB of live for every
+    tone but one at -60 dBFS (+0.57; its bin ~9 dB over the noise), noise
+    as live + the dither within the meter's own scatter (live vs live sd
+    0.65 dB); DoA = live wherever live found the source. 20 random cases
+    (width, offset, level, bearing, noise): the same.
+  - Old files (made by the unmodified build, played on both): the same
+    level (3 plays each: within 0.05 dB lvl, 0.11 dB peak bin - the meter's
+    spread), DoA, list items, hashes. New files on the unmodified build:
+    the live level (it reads `iq_scale` the same way).
+  - Send IQ (a fake service on 127.0.0.1, `KRAKEN_SUBMIT_URL`): the 24 kHz
+    band of antennas 0 + 4, a -30 dBFS tone: before 810k samples at the cap
+    per antenna (45 %), after none, the tone within 0.01 dB, `vfo_gain`
+    sent. Antennas 1 / 2 / 5, a retune (segments), 24 -> 50 kHz and 13 ->
+    14 kHz (same rate) stop it, SHA-512 of every file.
+  - Mutants caught: no gain divided (clips, +34 dB), D for G (+1.26 dB at
+    13 kHz), `iq_scale` 16384 written over 8192 counts (-6 dB, headroom),
+    BAND_SCALE 16384 (headroom: 37.6k counts), the same-rate stop removed.
 
