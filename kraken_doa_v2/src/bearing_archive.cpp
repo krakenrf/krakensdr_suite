@@ -1144,7 +1144,7 @@ bool File::id_blocks(int64_t track, int64_t lo, int64_t hi, std::vector<Block>* 
     sqlite3_stmt* st = nullptr;
     // (a committed segment of the file and its track in the file: an older program's drop of either leaves the rows)
     if (sqlite3_prepare_v2(db_,
-                           "SELECT b.id, b.seg, b.track, b.t0, b.t1, b.n, s.k1, s.leg FROM idblk b JOIN segs s ON s.seg = b.seg"
+                           "SELECT b.id, b.seg, b.track, b.t0, b.t1, b.n, s.k1, s.leg, LENGTH(b.data) FROM idblk b JOIN segs s ON s.seg = b.seg"
                            " WHERE (?1 < 0 OR b.track=?1) AND b.t0 <= ?3 AND b.t1 >= ?2 AND b.track IN (SELECT id FROM tracks) ORDER BY b.t0, b.track, b.id",
                            -1, &st, nullptr) != SQLITE_OK) {
         rc_ = sqlite3_extended_errcode(db_);
@@ -1166,6 +1166,7 @@ bool File::id_blocks(int64_t track, int64_t lo, int64_t hi, std::vector<Block>* 
         b.codec = 1;
         b.k1 = sqlite3_column_int64(st, 6);
         b.leg = sqlite3_column_int64(st, 7);
+        b.bytes = sqlite3_column_int64(st, 8);
         out->push_back(b);
     }
     if (rc != SQLITE_DONE) rc_ = sqlite3_extended_errcode(db_);
@@ -1289,13 +1290,17 @@ bool File::info(FileInfo* fi) {
     }
     if (st) sqlite3_finalize(st);
     st = nullptr;
-    // (its ID pieces: how many blocks, the oldest minute - a file holding only those still holds points)
+    // (its ID pieces: how many blocks, the oldest and the newest minute - a file holding only those still holds
+    // points; an ID question opens only a file whose blocks' minutes meet its span. From the blocks themselves: a
+    // file of any version that has them)
     fi->idblks = 0;
     fi->id_t0 = 0;
-    if (ok && has_ids() && sqlite3_prepare_v2(db_, "SELECT COUNT(*), IFNULL(MIN(t0), 0) FROM idblk", -1, &st, nullptr) == SQLITE_OK) {
+    fi->id_t1 = 0;
+    if (ok && has_ids() && sqlite3_prepare_v2(db_, "SELECT COUNT(*), IFNULL(MIN(t0), 0), IFNULL(MAX(t1), 0) FROM idblk", -1, &st, nullptr) == SQLITE_OK) {
         if (sqlite3_step(st) == SQLITE_ROW) {
             fi->idblks = sqlite3_column_int64(st, 0);
             fi->id_t0 = sqlite3_column_int64(st, 1);
+            fi->id_t1 = sqlite3_column_int64(st, 2);
         } else {
             ok = false;
             rc_ = sqlite3_extended_errcode(db_);

@@ -123,7 +123,7 @@ struct FileInfo {
     std::string store;          // the store that wrote it
     int64_t t0 = 0, t1 = 0;     // first / last second
     int64_t bytes = 0, raw = 0, recs = 0, secs = 0, mins = 0;
-    int64_t idblks = 0, id_t0 = 0;   // its blocks of ID pieces, their oldest minute
+    int64_t idblks = 0, id_t0 = 0, id_t1 = 0;   // its blocks of ID pieces, their oldest / newest minute (read from the blocks)
     int64_t k1 = 0;             // the newest chunk in it (0: only legacy rows)
     std::vector<TrackInfo> tracks;
     bool ok = true;
@@ -282,6 +282,7 @@ public:
         int64_t id = 0, seg = 0, track = 0, t0 = 0, t1 = 0, n = 0;
         int codec = 0;
         int64_t k1 = 0, leg = 0;   // its segment's newest chunk / legacy step (a reader takes only committed ones)
+        int64_t bytes = 0;         // (id_blocks: its data's size - a question's read limit, before reading it)
     };
     bool blocks(int tbl, int64_t track, int64_t lo, int64_t hi, std::vector<Block>* out);
     bool block_data(int64_t id, std::string* data);
