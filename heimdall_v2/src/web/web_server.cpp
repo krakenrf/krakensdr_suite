@@ -176,7 +176,8 @@ static std::string build_state_message() {
     // KrakenSDR Wideband variant: mixer state + board telemetry for the
     // "Wideband board" card (same object as get_status "downconverter").
     if (downconverter.enabled.load()) {
-        s += ",\"downconverter\":{\"enabled\":true,\"if_hz\":" + std::to_string(WB_VARIANT_IF_HZ)
+        s += ",\"downconverter\":{\"enabled\":true,\"variant\":\"" + std::string(wb_profile().name) + "\""
+           + ",\"if_hz\":" + std::to_string(wb_profile().if_hz)
            + ",\"side\":\"" + mixer_side_name(downconverter.side.load()) + "\""
            + ",\"lo_hz\":" + std::to_string(downconverter.lo_hz.load())
            + ",\"lo_current\":" + std::to_string(downconverter.lo_current.load())

@@ -9,11 +9,11 @@
 //                                 a headless run) cleanly, force after 10 s
 //   krakensdr.exe --headless      no dashboards: both apps log to logs\*.log and
 //                                 this console follows the logs; Ctrl+C stops
-//   flags (combinable, as run.sh): --wideband / -w, --kerberos, --kerberos_sw,
+//   flags (combinable, as run.sh): --wideband / -w, --wideband_2G4, --kerberos, --kerberos_sw,
 //                                 --ext_noise, plus --no-browser, --no-wt,
 //                                 --wait-timeout <s>
 //   env (as run.sh): WAIT_TIMEOUT (300, 0 = forever), RESTART_DELAY (5),
-//                    NO_TMUX=1 (= --headless), WIDEBAND / KERBEROS /
+//                    NO_TMUX=1 (= --headless), WIDEBAND / WIDEBAND_2G4 / KERBEROS /
 //                    KERBEROS_SW / EXT_NOISE = 1, NO_BROWSER=1, NO_WT=1
 //
 // Pieces (each mirrors a run.sh function):
@@ -631,7 +631,7 @@ void warn_uncalibrated() {
 // options
 // ---------------------------------------------------------------------------
 struct Options {
-    bool wideband = false, kerberos = false, kerberos_sw = false, ext_noise = false;
+    bool wideband = false, wideband_2g4 = false, kerberos = false, kerberos_sw = false, ext_noise = false;
     bool headless = false, no_browser = false, no_wt = false, pause_on_error = false;
     int wait_timeout = 300;
     int restart_delay = 5;
@@ -639,6 +639,7 @@ struct Options {
     std::vector<std::wstring> heimdall_flags() const {
         std::vector<std::wstring> f;
         if (wideband) f.push_back(L"--wideband");
+        if (wideband_2g4) f.push_back(L"--wideband_2G4");
         if (kerberos_sw) f.push_back(L"--kerberos_sw");
         else if (kerberos) f.push_back(L"--kerberos");
         if (ext_noise) f.push_back(L"--ext_noise");
@@ -647,6 +648,7 @@ struct Options {
     std::vector<std::wstring> client_flags() const {
         std::vector<std::wstring> f;
         if (wideband) f.push_back(L"--wideband");
+        if (wideband_2g4) f.push_back(L"--wideband_2G4");
         return f;
     }
 };
@@ -664,6 +666,8 @@ void usage(FILE* f) {
         "                                 the client waits for Heimdall's phase convergence\n"
         "  krakensdr.exe stop             stop everything (cleanly; force after 10 s)\n"
         "  krakensdr.exe --wideband       KrakenSDR Wideband variant (both apps; WIDEBAND=1 too)\n"
+        "  krakensdr.exe --wideband_2G4   Array-2400, 2.4 GHz downconverter array (both apps;\n"
+        "                                 WIDEBAND_2G4=1 too)\n"
         "  krakensdr.exe --kerberos       KerberosSDR, manual calibration only: the client starts\n"
         "                                 at once - calibrate from the heimdall web UI (:8070)\n"
         "  krakensdr.exe --kerberos_sw    KerberosSDR with CKOVAL antenna switches (automatic\n"
@@ -682,6 +686,7 @@ bool parse_flags(int argc, wchar_t** argv, int first, Options* o, std::vector<st
     if (const char* t = std::getenv("WAIT_TIMEOUT")) o->wait_timeout = std::atoi(t);
     if (const char* r = std::getenv("RESTART_DELAY")) o->restart_delay = std::max(0, std::atoi(r));
     o->wideband = env_on("WIDEBAND");
+    o->wideband_2g4 = env_on("WIDEBAND_2G4");
     o->kerberos = env_on("KERBEROS");
     o->kerberos_sw = env_on("KERBEROS_SW");
     o->ext_noise = env_on("EXT_NOISE");
@@ -691,6 +696,8 @@ bool parse_flags(int argc, wchar_t** argv, int first, Options* o, std::vector<st
     for (int i = first; i < argc; i++) {
         std::wstring a = argv[i];
         if (a == L"--wideband" || a == L"-w") o->wideband = true;
+        else if (a == L"--wideband_2G4" || a == L"--wideband-2G4" || a == L"--wideband_2g4" ||
+                 a == L"--wideband-2g4") o->wideband_2g4 = true;
         else if (a == L"--kerberos") o->kerberos = true;
         else if (a == L"--kerberos_sw" || a == L"--kerberos-sw") o->kerberos_sw = true;
         else if (a == L"--ext_noise" || a == L"--ext-noise") o->ext_noise = true;
@@ -707,7 +714,11 @@ bool parse_flags(int argc, wchar_t** argv, int first, Options* o, std::vector<st
         }
     }
     if (o->kerberos_sw) o->kerberos = true;
-    if (o->ext_noise && (o->wideband || o->kerberos)) {
+    if (o->wideband && o->wideband_2g4) {
+        err("--wideband and --wideband_2G4 are different hardware - pick one");
+        return false;
+    }
+    if (o->ext_noise && (o->wideband || o->wideband_2g4 || o->kerberos)) {
         err("--ext_noise cannot be combined with --wideband or --kerberos(_sw)");
         return false;
     }
@@ -880,6 +891,7 @@ int launch_windowed(const Options& o) {
     for (const auto& f : o.heimdall_flags()) hcmd.push_back(f);
     std::vector<std::wstring> pane{self, L"__client_pane", L"--wait-timeout", std::to_wstring(o.wait_timeout)};
     if (o.wideband) pane.push_back(L"--wideband");
+    if (o.wideband_2g4) pane.push_back(L"--wideband_2G4");
     if (o.kerberos_sw) pane.push_back(L"--kerberos_sw");
     else if (o.kerberos) pane.push_back(L"--kerberos");
     if (o.no_browser) pane.push_back(L"--no-browser");

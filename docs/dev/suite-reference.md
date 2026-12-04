@@ -1490,6 +1490,43 @@ with `--wideband` (`-w`) on BOTH apps, or `./run.sh --wideband` for the stack.
 - Frequencies are `uint64_t` end-to-end (headroom for LO/RF math; nothing
   currently exceeds uint32 but the plumbing doesn't assume it)
 
+### Array-2400 (--wideband_2G4)
+
+A second profile of the downconverter variant: Array-2400, a cut-down
+Wideband front end for the 2.4 GHz band in front of a standard KrakenSDR
+(embedded moRFeus-class LO on the same HID protocol and fw-krakendown
+firmware, 1420 MHz SAW IF). `--wideband_2G4` on BOTH apps, or
+`./run.sh --wideband_2G4` (`WIDEBAND_2G4=1`; docker `VARIANT_FLAGS`, Windows
+`krakensdr.exe --wideband_2G4`). Everything in the section above applies,
+except:
+
+- IF 1420 MHz (`WB2G4_IF_HZ`), one mixer side - below, `LO = RF - IF`,
+  upright - and LO 930-1120 MHz (`WB2G4_LO_MIN_HZ` / `_MAX_HZ`) -> RF
+  2350-2540 MHz (measured on the first unit 2026-12-04: LO within +-3 dB
+  over that span, RF -3 dB passband 2380-2525 MHz). The heimdall constants
+  live in `heimdall_v2/config.h`, the client's in
+  `kraken_doa_v2/include/config.hpp`; they must match. The profile is a
+  runtime table (`wb_profile()` in `downconverter.cpp`, `g_wb_profile` in the
+  client): range, side and ring rules read it, the IF is no longer a
+  compile-time constant anywhere but the table
+- High / low sides have an empty range: `set_mixer_side` refuses them, the
+  web UI hides their buttons; side auto-selection always returns below
+- One antenna array: no ring auto-selection, `set_array` accepts only 0, the
+  WIDEBAND DoA topology falls back to UCA (set the array's radius in UCA)
+- All five channels (CH0-CH4) carry RF
+- Noise: the KrakenSDR's own noise source (GPIO0) stays OFF; the array's
+  noise source and its RF switches hang off GPIO1-6 of the channel-0 chip
+  (GPIO1 = the CH0 bias tee). `wideband_set_noise_path()` writes
+  `WB2G4_NOISE_GPIO` / `WB2G4_ANTENNA_GPIO` (GPIO1 only, from the bench
+  measurement: GPIO1 on = noise on, antenna path about 36 dB down)
+- A startup frequency outside the range (the compiled-in 100 MHz, one saved
+  by another variant) starts at `WB2G4_DEFAULT_RF_HZ` (2450 MHz)
+- Status JSON `downconverter.variant` (`"wideband"` / `"wideband_2G4"`),
+  client `wb_variant` gains `variant`, `label`, `below_only`, `rings`
+- `--wideband` and `--wideband_2G4` are exclusive (run.sh / krakensdr.exe
+  refuse both; in the apps the last one wins); neither combines with
+  `--ext_noise`
+
 ### KerberosSDR Support (--kerberos / --kerberos_sw)
 
 The older 4-channel KerberosSDR has **no noise-source RF switch** - the noise

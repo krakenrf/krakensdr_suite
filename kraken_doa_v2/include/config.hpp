@@ -110,32 +110,58 @@ constexpr uint64_t WB_SIDE_CROSSOVER_HZ = 2200000000ULL;
 
 enum WbMixerSide : int { WB_SIDE_HIGH = 0, WB_SIDE_LOW = 1, WB_SIDE_BELOW = 2 };
 
+// --wideband_2G4: Array-2400 (2.4 GHz downconverter array in front of a
+// standard KrakenSDR): below side only (LO = RF - IF), 1420 MHz IF, LO
+// 930-1120 MHz -> RF 2350-2540 MHz, one antenna array (no ring switching).
+// Must match heimdall_v2/config.h WB2G4_*.
+constexpr uint64_t WB2G4_IF_HZ = 1420000000ULL;
+constexpr uint64_t WB2G4_LO_MIN_HZ = 930000000ULL;
+constexpr uint64_t WB2G4_LO_MAX_HZ = 1120000000ULL;
+constexpr uint64_t WB2G4_DEFAULT_RF_HZ = 2450000000ULL;   // start here when the saved RF is out of range
+
+// Which downconverter hardware --wideband* selected: 0 = KrakenSDR Wideband
+// (--wideband), 1 = Array-2400 (--wideband_2G4). Set once in main() before
+// any thread starts.
+enum WbProfileId : int { WB_PROFILE_KRAKEN_WB = 0, WB_PROFILE_2G4 = 1 };
+inline int g_wb_profile = WB_PROFILE_KRAKEN_WB;
+inline bool wb_is_2g4() { return g_wb_profile == WB_PROFILE_2G4; }
+inline uint64_t wb_if_hz() { return wb_is_2g4() ? WB2G4_IF_HZ : WB_VARIANT_IF_HZ; }
+inline uint64_t wb_lo_min_hz() { return wb_is_2g4() ? WB2G4_LO_MIN_HZ : WB_LO_MIN_HZ; }
+inline uint64_t wb_lo_max_hz() { return wb_is_2g4() ? WB2G4_LO_MAX_HZ : WB_LO_MAX_HZ; }
+inline bool wb_below_only() { return wb_is_2g4(); }
+inline bool wb_ring_switching() { return !wb_is_2g4(); }
+inline const char* wb_variant_name() { return wb_is_2g4() ? "wideband_2G4" : "wideband"; }
+inline const char* wb_variant_label() { return wb_is_2g4() ? "Array-2400" : "KrakenSDR Wideband"; }
+
 // Wire/UI name, matching heimdall's set_mixer_side values
 inline const char* wb_mixer_side_name(int side) {
     return side == WB_SIDE_LOW ? "low" : side == WB_SIDE_BELOW ? "below" : "high";
 }
 
 inline void wb_variant_rf_range(int side, uint64_t& min_hz, uint64_t& max_hz) {
-    if (side == WB_SIDE_LOW) {
+    if (wb_below_only() && side != WB_SIDE_BELOW) {   // no such side on this board: empty
+        min_hz = 1;
+        max_hz = 0;
+    } else if (side == WB_SIDE_LOW) {
         // LO = IF - RF >= LO_MIN caps the top.
         min_hz = WB_RF_MIN_HZ;
-        max_hz = WB_VARIANT_IF_HZ - WB_LO_MIN_HZ;
+        max_hz = wb_if_hz() - wb_lo_min_hz();
     } else if (side == WB_SIDE_BELOW) {
         // LO = RF - IF: the whole LO span shifted up by the IF.
-        min_hz = WB_VARIANT_IF_HZ + WB_LO_MIN_HZ;
-        max_hz = WB_VARIANT_IF_HZ + WB_LO_MAX_HZ;
+        min_hz = wb_if_hz() + wb_lo_min_hz();
+        max_hz = wb_if_hz() + wb_lo_max_hz();
     } else {
         // LO = IF + RF <= LO_MAX caps the top; the floor is the front end.
         min_hz = WB_RF_MIN_HZ;
-        max_hz = WB_LO_MAX_HZ - WB_VARIANT_IF_HZ;
+        max_hz = wb_lo_max_hz() - wb_if_hz();
     }
 }
 
 // RF span reachable on SOME side (union of the three): the tuning limits now
 // that the side auto-switches when the current one can't reach the RF.
 inline void wb_variant_rf_union_range(uint64_t& min_hz, uint64_t& max_hz) {
-    min_hz = WB_RF_MIN_HZ;
-    max_hz = WB_VARIANT_IF_HZ + WB_LO_MAX_HZ;
+    min_hz = wb_below_only() ? wb_if_hz() + wb_lo_min_hz() : WB_RF_MIN_HZ;
+    max_hz = wb_if_hz() + wb_lo_max_hz();
 }
 
 // Sanity ceiling for a continuous-scanner wideband range: the highest RF any
@@ -152,6 +178,7 @@ inline bool wb_side_valid(int side, uint64_t rf_hz) {
 // up (low's range is a strict subset of high's and only ever a manual
 // choice). Must match heimdall's downconverter_auto_side().
 inline int wb_auto_side(uint64_t rf_hz) {
+    if (wb_below_only()) return WB_SIDE_BELOW;
     return rf_hz < WB_SIDE_CROSSOVER_HZ ? WB_SIDE_HIGH : WB_SIDE_BELOW;
 }
 
@@ -160,6 +187,7 @@ inline int wb_auto_side(uint64_t rf_hz) {
 // the crossover, the preferred side otherwise. Must match heimdall's
 // downconverter_side_for_retune().
 inline int wb_side_for_retune(int current, uint64_t prev_rf_hz, uint64_t rf_hz) {
+    if (wb_below_only()) return WB_SIDE_BELOW;
     const bool crossed = (prev_rf_hz < WB_SIDE_CROSSOVER_HZ) != (rf_hz < WB_SIDE_CROSSOVER_HZ);
     return (crossed || !wb_side_valid(current, rf_hz)) ? wb_auto_side(rf_hz) : current;
 }
@@ -175,6 +203,7 @@ constexpr float WB_RING_RADIUS_MM[3] = {127.5f, 51.0f, 20.4f};  // outer, center
 constexpr const char* WB_RING_NAMES[3] = {"Outer", "Center", "Inner"};
 
 inline int wb_ring_for_rf(uint64_t rf_hz) {
+    if (!wb_ring_switching()) return 0;   // single array
     return rf_hz < WB_RING_CENTER_MIN_HZ ? 0 : rf_hz < WB_RING_INNER_MIN_HZ ? 1 : 2;
 }
 

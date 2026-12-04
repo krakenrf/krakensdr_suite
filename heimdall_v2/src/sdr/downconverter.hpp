@@ -66,6 +66,29 @@ struct Downconverter {
 
 extern Downconverter downconverter;
 
+// ---- Front-end profile: which downconverter hardware --wideband* selected ----
+// KRAKEN_WB (--wideband): the KrakenSDR Wideband board - three mixer sides,
+// three antenna rings, IF 1268 MHz. ARRAY_2G4 (--wideband_2G4): Array-2400 -
+// below side only, one array, IF 1420 MHz, its own noise source on the CH0
+// GPIOs (config.h WB2G4_*). Chosen once at startup, before downconverter_init.
+enum class WbVariant : int { KRAKEN_WB = 0, ARRAY_2G4 = 1 };
+struct WbProfile {
+    WbVariant id;
+    const char* name;        // status JSON "variant": "wideband" / "wideband_2G4"
+    const char* label;       // human-readable board name
+    uint64_t if_hz;          // tuners parked here
+    uint64_t lo_min_hz, lo_max_hz;
+    uint64_t rf_min_hz, rf_max_hz;   // tunable RF (union over the allowed sides)
+    bool below_only;         // single mixer side (LO = RF - IF)
+    bool ring_switching;     // three switchable antenna rings
+    bool internal_noise;     // the KrakenSDR's own GPIO0 noise source is used
+    bool board_sensors;      // INA219 + humidity sensor on the board (telemetry poller)
+    int noise_gpio[6];       // CH0 GPIO1-6, noise routed (single-array boards)
+    int antenna_gpio[6];     // CH0 GPIO1-6, antennas routed
+};
+const WbProfile& wb_profile();
+void wb_set_profile(WbVariant v);
+
 // Open the LO synthesizer and program it for initial_rf_hz on the current
 // side, after the drive current and generator mode (function 130 = 1:
 // without it the board only gets the mixer's LO leakage; status fw.lo_mode

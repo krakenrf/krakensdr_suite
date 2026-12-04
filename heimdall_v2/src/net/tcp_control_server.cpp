@@ -394,7 +394,8 @@ std::string TcpControlServer::build_status_json(bool as_reply) {
     if (downconverter.enabled.load()) {
         status_json << ",\"downconverter\":{"
                     << "\"enabled\":true,"
-                    << "\"if_hz\":" << WB_VARIANT_IF_HZ << ","
+                    << "\"variant\":\"" << wb_profile().name << "\","
+                    << "\"if_hz\":" << wb_profile().if_hz << ","
                     << "\"side\":\"" << mixer_side_name(downconverter.side.load()) << "\","
                     << "\"lo_hz\":" << downconverter.lo_hz.load() << ","
                     << "\"array\":" << downconverter.array_select.load() << ","
@@ -1131,6 +1132,10 @@ std::string TcpControlServer::process_command(const std::string& json_str) {
             if (!downconverter_rf_valid(rf, side)) {
                 uint64_t min_hz, max_hz;
                 downconverter_rf_range(side, min_hz, max_hz);
+                if (min_hz > max_hz) {   // --wideband_2G4: the board has no such side
+                    return std::string("{\"status\":\"error\",\"message\":\"") + wb_profile().label +
+                           " has only the below side (LO = RF - IF)\"}";
+                }
                 return "{\"status\":\"error\",\"message\":\"" +
                        std::string(mixer_side_name(side)) + " side cannot reach RF " +
                        std::to_string(rf / 1000000) + " MHz (covers " +
@@ -1176,6 +1181,10 @@ std::string TcpControlServer::process_command(const std::string& json_str) {
             array = std::stoi(json_str.substr(pos, end_pos - pos));
         } catch (...) {
             return "{\"status\":\"error\",\"message\":\"Invalid array value\"}";
+        }
+        if (!wb_profile().ring_switching && array != 0) {
+            return std::string("{\"status\":\"error\",\"message\":\"") + wb_profile().label +
+                   " has a single antenna array (0)\"}";
         }
         if (array < 0 || array > 2) {
             return "{\"status\":\"error\",\"message\":\"array must be 0 (outer), 1 (center) or 2 (inner)\"}";

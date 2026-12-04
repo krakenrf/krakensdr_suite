@@ -429,6 +429,11 @@ int main(int argc, char* argv[]) {
             }
         } else if (strcmp(argv[i], "-w") == 0 || strcmp(argv[i], "--wideband") == 0) {
             downconverter.enabled = true;
+            wb_set_profile(WbVariant::KRAKEN_WB);
+        } else if (strcmp(argv[i], "--wideband_2G4") == 0 || strcmp(argv[i], "--wideband-2G4") == 0 ||
+                   strcmp(argv[i], "--wideband_2g4") == 0 || strcmp(argv[i], "--wideband-2g4") == 0) {
+            downconverter.enabled = true;
+            wb_set_profile(WbVariant::ARRAY_2G4);
         } else if (strcmp(argv[i], "--kerberos") == 0) {
             kerberos_mode = true;
         } else if (strcmp(argv[i], "--kerberos_sw") == 0 || strcmp(argv[i], "--kerberos-sw") == 0) {
@@ -453,6 +458,11 @@ int main(int argc, char* argv[]) {
                       << "  -w, --wideband          KrakenSDR Wideband variant: tuners parked at the "
                       << WB_VARIANT_IF_HZ / 1e6 << " MHz IF,\n"
                       << "                          retunes reprogram the built-in downconverter LO (moRFeus)\n"
+                      << "  --wideband_2G4          Array-2400 (2.4 GHz downconverter array on a KrakenSDR):\n"
+                      << "                          tuners at the " << WB2G4_IF_HZ / 1e6 << " MHz IF, LO = RF - IF,\n"
+                      << "                          RF " << (WB2G4_IF_HZ + WB2G4_LO_MIN_HZ) / 1e6 << "-"
+                      << (WB2G4_IF_HZ + WB2G4_LO_MAX_HZ) / 1e6 << " MHz; its noise source and RF switches\n"
+                      << "                          on the CH0 GPIOs, the internal noise source stays off\n"
                       << "  --kerberos              KerberosSDR: no noise-source RF switch (noise coupled\n"
                       << "                          via directional coupler). Manual calibration only -\n"
                       << "                          disconnect the antennas, then press Recalibrate in the\n"
@@ -594,6 +604,19 @@ int main(int argc, char* argv[]) {
                       << " MHz is outside the tunable range - using the default" << std::endl;
         }
     }
+    // Downconverter boards with a narrow band (--wideband_2G4): the compiled-in
+    // CENTER_FREQ (or a frequency saved by another variant) can't be reached -
+    // start in the board's band, or downconverter_init fails on it
+    if (downconverter.enabled.load() && !rf_frequency_valid(current_frequency.load())) {
+        uint64_t lo_hz, hi_hz;
+        rf_frequency_range(lo_hz, hi_hz);
+        const uint64_t f = wb_profile().id == WbVariant::ARRAY_2G4 ? WB2G4_DEFAULT_RF_HZ : (lo_hz + hi_hz) / 2;
+        std::cerr << "Startup frequency " << current_frequency.load() / 1e6 << " MHz is outside the "
+                  << wb_profile().label << " range (" << lo_hz / 1e6 << "-" << hi_hz / 1e6 << " MHz) - using "
+                  << f / 1e6 << " MHz" << std::endl;
+        current_frequency = f;
+        if (forward_comp.enabled.load(std::memory_order_relaxed)) fwdcomp::recompute(static_cast<double>(f));
+    }
     if (const int g = settings::persisted_gain.load(); g == -1 || (g >= 0 && g <= 500)) {
         current_gain = g;
     }
@@ -657,8 +680,8 @@ int main(int argc, char* argv[]) {
          << "Frequency: " << std::fixed << std::setprecision(1) << current_frequency.load()/1e6
          << " MHz, Sample Rate: " << SAMPLE_RATE/1e6 << " MSPS\n"
          << (downconverter.enabled.load()
-                 ? std::string("Mode: KrakenSDR WIDEBAND variant (tuners at ") +
-                       std::to_string(static_cast<unsigned>(WB_VARIANT_IF_HZ / 1000000)) +
+                 ? std::string("Mode: ") + wb_profile().label + " downconverter variant (tuners at " +
+                       std::to_string(static_cast<unsigned>(wb_profile().if_hz / 1000000)) +
                        " MHz IF, downconverter LO retuning)\n"
                  : std::string())
          << (kerberos_mode.load()

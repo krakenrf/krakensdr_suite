@@ -218,6 +218,7 @@ run_kraken_doa() {
     local args=() f
     for f in "${VARIANT[@]}"; do
         [[ $f == --wideband || $f == -w ]] && args+=(--wideband)
+        [[ ${f,,} == --wideband[_-]2g4 ]] && args+=(--wideband_2G4)
     done
     mkdir -p "$DATA/kraken_doa"
     link_files "$DATA/kraken_doa" "$APP/kraken_doa_v2" \

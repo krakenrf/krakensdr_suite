@@ -214,6 +214,12 @@ int main(int argc, char* argv[]) {
             num_elements = static_cast<int>(n);
         } else if (strcmp(argv[i], "-w") == 0 || strcmp(argv[i], "--wideband") == 0) {
             wb_variant_enabled = true;
+            g_wb_profile = WB_PROFILE_KRAKEN_WB;
+        } else if (strcmp(argv[i], "--wideband_2G4") == 0 || strcmp(argv[i], "--wideband-2G4") == 0 ||
+                   strcmp(argv[i], "--wideband_2g4") == 0 || strcmp(argv[i], "--wideband-2g4") == 0) {
+            wb_variant_enabled = true;
+            g_wb_profile = WB_PROFILE_2G4;
+            wb_variant_mixer_side = WB_SIDE_BELOW;   // the only side the board has
         } else if (strcmp(argv[i], "--version") == 0) {
             // the suite's version (git of the work tree, ./VERSION or the
             // compiled-in one) - the text the web UI's sidebar shows
@@ -228,6 +234,10 @@ int main(int argc, char* argv[]) {
                  << "  -w, --wideband          KrakenSDR Wideband variant: web UI gains RF tuning across the\n"
                  << "                          downconverter range plus high/low/below mixing-side control\n"
                  << "                          (IF " << WB_VARIANT_IF_HZ / 1e6 << " MHz; start heimdall with --wideband too)\n"
+                 << "  --wideband_2G4          Array-2400: RF " << (WB2G4_IF_HZ + WB2G4_LO_MIN_HZ) / 1e6 << "-"
+                 << (WB2G4_IF_HZ + WB2G4_LO_MAX_HZ) / 1e6 << " MHz through the " << WB2G4_IF_HZ / 1e6
+                 << " MHz IF, below side only,\n"
+                 << "                          one array (start heimdall with --wideband_2G4 too)\n"
                  << "  --version               Print the version (e.g. r294 \xC2\xB7 63a4917) and exit\n"
                  << "  -h, --help              Show this help message\n";
             return 0;
@@ -292,8 +302,12 @@ int main(int argc, char* argv[]) {
     cout << "Active Elements: " << num_elements << " (of " << DOA_NUM_ELEMENTS << " max)" << endl;
     cout << "Web UI: https://krakensdr:" << WEB_PORT << " (HTTPS required)" << endl;
     if (wb_variant_enabled.load()) {
-        cout << "Mode: KrakenSDR WIDEBAND variant (IF " << WB_VARIANT_IF_HZ / 1e6
-             << " MHz, high/low mixing-side control in web UI)" << endl;
+        if (wb_is_2g4())
+            cout << "Mode: Array-2400 downconverter variant (IF " << wb_if_hz() / 1e6
+                 << " MHz, below side, one array)" << endl;
+        else
+            cout << "Mode: KrakenSDR WIDEBAND variant (IF " << WB_VARIANT_IF_HZ / 1e6
+                 << " MHz, high/low mixing-side control in web UI)" << endl;
     }
     cout << "=======================================================================" << endl;
 

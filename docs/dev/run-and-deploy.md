@@ -14,7 +14,7 @@ network access checks, git secret guards.
   *Dependencies*) and both apps. It does NOT remove distro RTL-SDR packages -
   heimdall links the fork statically, so gqrx, gr-osmosdr, rtl_433 etc. can
   stay installed on the stock library.
-- `./run.sh [--wideband|-w] [--kerberos] [--kerberos_sw|--kerberos-sw] [--ext_noise|--ext-noise]` starts
+- `./run.sh [--wideband|-w|--wideband_2G4] [--kerberos] [--kerberos_sw|--kerberos-sw] [--ext_noise|--ext-noise]` starts
   both apps in a tmux split (`NO_TMUX=1` = headless, logs in `logs/`);
   `./run.sh stop` stops everything (`NO_AUTOBUILD=1`: don't build first,
   see *Automatic build*). Unknown arguments are an error (a

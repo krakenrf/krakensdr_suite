@@ -36,6 +36,15 @@ std::recursive_mutex device_io_mutex;
 // --ext_noise: power the add-on array's noise source (CH0 bias tee); below
 static bool set_external_noise_power(bool on, const std::vector<std::unique_ptr<SDRDevice>>& devices);
 
+// The KrakenSDR's internal noise source (GPIO0 of every chip) stays off: with
+// --ext_noise (the add-on array's source on the CH0 bias tee) and on a
+// downconverter board with its own source (--wideband_2G4: Array-2400,
+// switched through wideband_set_noise_path)
+static bool internal_noise_unused() {
+    return external_noise_mode.load(std::memory_order_relaxed) ||
+           (downconverter.enabled.load(std::memory_order_relaxed) && !wb_profile().internal_noise);
+}
+
 // Forward declarations for functions defined elsewhere
 extern void clear_l2_buffer();
 extern std::atomic<size_t> l2_raw_cap;  // C5: runtime L2-raw depth cap (defined in sdr_pipeline.cpp)
@@ -460,7 +469,7 @@ bool init_rtlsdr_device(SDRDevice* sdr) {
     // startup they are equal, and a runtime element-count reconfiguration
     // reopens devices at whatever the user had tuned.
     check(rtlsdr_set_center_freq(sdr->dev, downconverter.enabled.load()
-                                               ? static_cast<uint32_t>(WB_VARIANT_IF_HZ)
+                                               ? static_cast<uint32_t>(wb_profile().if_hz)
                                                : static_cast<uint32_t>(current_frequency.load())),
           "setting the center frequency", true);
     const int gain_now = current_gain.load();
@@ -483,7 +492,7 @@ bool init_rtlsdr_device(SDRDevice* sdr) {
     // bias tee on an RTL-SDR Blog dongle (4.5 V on the antenna port).
     if (generic_rtlsdr()) {
         // nothing
-    } else if (external_noise_mode.load(std::memory_order_relaxed))
+    } else if (internal_noise_unused())
         check(rtlsdr_set_bias_tee(sdr->dev, 0), "disabling the internal noise source", false);
     else if (!kerberos_manual_cal_only())
         check(rtlsdr_set_bias_tee(sdr->dev, 1), "enabling the noise source", false);
@@ -716,13 +725,17 @@ void wideband_set_noise_path(bool noise_on, const std::vector<std::unique_ptr<SD
 
     const int array = std::clamp(downconverter.array_select.load(), 0, 2);
     const int* pattern = noise_on ? NOISE_PATTERN[array] : ANTENNA_PATTERN[array];
+    // Single-array boards (--wideband_2G4): their own pattern, config.h WB2G4_*
+    const WbProfile& prof = wb_profile();
+    if (!prof.ring_switching) pattern = noise_on ? prof.noise_gpio : prof.antenna_gpio;
 
     bool ok = true;
     for (int gpio = 1; gpio <= 6; gpio++) {
         if (rtlsdr_set_bias_tee_gpio(ctrl, gpio, pattern[gpio - 1]) != 0) ok = false;
     }
     std::cout << "Wideband RF path: switched to " << (noise_on ? "noise source" : "antennas")
-              << " (" << ARRAY_NAMES[array] << " ring)" << (ok ? "" : " - some GPIO writes FAILED")
+              << " (" << (prof.ring_switching ? ARRAY_NAMES[array] : prof.label)
+              << (prof.ring_switching ? " ring)" : ")") << (ok ? "" : " - some GPIO writes FAILED")
               << std::endl;
 }
 
@@ -761,7 +774,7 @@ void set_bias_tee_all_devices(bool enable, const std::vector<std::unique_ptr<SDR
     // --ext_noise: the KrakenSDR's own noise source (GPIO0) stays OFF - the
     // add-on array's noise source, on the CH0 bias tee, is switched instead
     const bool ext = external_noise_mode.load(std::memory_order_relaxed);
-    const bool internal_on = enable && !ext;
+    const bool internal_on = enable && !internal_noise_unused();
     std::cout << "Bias Tee: " << (internal_on ? "Enabling" : "Disabling") << " on all devices..." << std::endl;
     // The noise-source GPIO (a GPIO register read + write per dongle, ~1.8 ms
     // each on a Pi 5) through for_each_tuner: in parallel on Linux, where
@@ -1891,7 +1904,7 @@ bool reopen_device_after_stream_loss(SDRDevice* sdr) {
     if (generic_rtlsdr()) return true;  // no GPIO is ever written there
     const bool ext = external_noise_mode.load(std::memory_order_relaxed);
     const bool noise = bias_tee_enabled.load();
-    rtlsdr_set_bias_tee(sdr->dev, noise && !ext ? 1 : 0);
+    rtlsdr_set_bias_tee(sdr->dev, noise && !internal_noise_unused() ? 1 : 0);
     if (sdr->index == 0) {
         // The channel-0 chip's other GPIOs (lost with a replug): the external
         // noise source, the Wideband RF switches, the antenna bias tees

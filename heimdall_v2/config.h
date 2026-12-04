@@ -153,6 +153,23 @@
 #define WB_RING_CENTER_MIN_HZ 1000000000ULL   // outer ring below 1 GHz
 #define WB_RING_INNER_MIN_HZ  2500000000ULL   // center ring below 2.5 GHz, inner above
 
+// --wideband_2G4: Array-2400, a cut-down Wideband front end for the 2.4 GHz
+// band in front of a standard KrakenSDR (all five channels CH0-CH4 carry RF).
+// One fixed mixer side (below: LO = RF - IF, upright), a 1420 MHz SAW IF, an
+// embedded moRFeus-class LO on the same HID protocol, one antenna array (no
+// ring switching). Its own noise source and RF switches hang off GPIO1-6 of
+// the channel-0 RTL2832U (GPIO1 = the CH0 bias tee); the KrakenSDR's internal
+// noise source (GPIO0) stays off. LO span measured on the first unit
+// (2026-12-04): 930-1120 MHz within +-3 dB -> RF 2350-2540 MHz (RF -3 dB
+// passband 2380-2525 MHz). Must match the client's WB2G4_* constants.
+#define WB2G4_IF_HZ          1420000000ULL
+#define WB2G4_LO_MIN_HZ       930000000ULL
+#define WB2G4_LO_MAX_HZ      1120000000ULL
+#define WB2G4_DEFAULT_RF_HZ  2450000000ULL   // startup RF when the saved one is out of range
+// CH0 GPIO1..GPIO6 with the noise source routed / with the antennas routed
+#define WB2G4_NOISE_GPIO     {1, 0, 0, 0, 0, 0}
+#define WB2G4_ANTENNA_GPIO   {0, 0, 0, 0, 0, 0}
+
 // Sample Processing
 #define NUM_SAMPLES     16384       // Samples per FFT (power of 2)
 #define CORRELATION_SIZE (NUM_SAMPLES * 2)  // Zero-padded correlation size

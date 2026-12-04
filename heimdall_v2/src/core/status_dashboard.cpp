@@ -529,7 +529,7 @@ void render() {
               << (downconverter.side.load() == MixerSide::HIGH  ? "HIGH (inverted, corrected)"
                 : downconverter.side.load() == MixerSide::BELOW ? "BELOW (LO under RF)"
                                                                 : "LOW")
-              << col::DIM << "  IF " << col::RST << f3(WB_VARIANT_IF_HZ / 1e6) << " MHz";
+              << col::DIM << "  IF " << col::RST << f3(wb_profile().if_hz / 1e6) << " MHz";
             add(w.str());
             const std::string tl = downconverter_telemetry_line();
             if (!tl.empty()) {
