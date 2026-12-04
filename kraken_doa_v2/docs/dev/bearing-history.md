@@ -6626,5 +6626,21 @@ No wire field changed.
   ~1,700 IDs heard every second, the loss from ~1,800, the round-1 doc's "~650" was a model); the worst-case
   table measured again after S1-S3; the 7-day head forms' cost traced to the version-2 head (`t_fix headcost`);
   the sentences about cut answers rewritten to what the code now does.
-- The reviewer's probes on this code (`p_cut`, `p_files 200`) and every earlier suite: in the final run's
-  outputs (Test history of the report).
+- The reviewer's probes on this code: `p_cut` - at a third of the hour's bytes IDQ's A1 `l` +3599 s brg 59
+  (dba4767f: +1919 s, 31), IDT 600 rows: rows 0..189 (dba4767f: 390..599), 30 rows 0..14, the ID's history rows
+  0..18, the ID's moment nearest 58 deg +3480 s (dba4767f: +1259 s), the moment's IDs +3599 s; the two-pass
+  forms at 1.5 x the hour not cut (dba4767f: cut), at 3/4 rows 0..439 (dba4767f: none); `p_files 200` - the
+  last minute's four questions 1.3-1.5 ms (dba4767f 39.5-41.7 ms, 6b8e7f30 2.2-2.8 ms), the first day's file
+  still found (900 points). The dense 2 d x 600 store's 33 h IDT (two passes, cut): 47 of 47 IDs with points,
+  rows 0..1811 all there (fix round 1: 47 IDs with none).
+- The final run (4c4e8d8a, one suite at a time, x86 under load ~15): `t_fix` every mode passed (cut 0 / 1: 873
+  / 874 checks, keep 69, files 9, v3 5, caps 8, the three hostile stores 11 each); the round-2 modes on
+  dba4767f's code all fail (`t_fix_old`: keep, cut 0, cut 1, files 20, v3); the fix rounds' mutants 31 of 31
+  caught (R6's two now on the new reader; S1 2, S2 2, S3 4, S4 2); `t_ids` 40 seeds x 200 steps 0 failing
+  (10,211 checks), its 16 mutants 15 caught (m15 caught by `t_fix flags`, as before); t_inv; t_p25 25 / 25,
+  t_play 5 / 5, t_adsb 10 / 10, t_r4 3 / 3, t_rxfix 7 / 7, t_compat_ids 3 / 3, t_down 16 / 16 (main's receiver
+  on a store with IDs, then this one; run again on its own - the run script had deleted the P25 scene it streams
+  before it, and its first try stopped without a heimdall stream); the 24 h answers table no slower than round 1's (IDQ 24 h 52 ms,
+  1 h 3.6 ms, the directory 3.4 ms, IDT 24 h 2000 / 1000 / 300 rows 69 / 58 / 54 ms, an ID's Q 2000 / 500 rows
+  125 / 40 ms, AT 0.5 ms, AT :1 1.2 ms - round 1: 75, 5.3, 7.5, 123 / 84 / 88, 227 / 52, 0.5, 2.1 ms, the
+  machine less loaded now).
