@@ -2406,10 +2406,18 @@ archive leave `idblk` rows the readers skip. Nothing it does corrupts or wipes e
   is re-derived both ways, so when none is left (deleted, rotated out) and nothing is picked or typed the window
   is the one without IDs within one probe period; a delete from this page's Recording popover forgets what was
   known at once and probes again (`bhIdDeleted`).
-- Nothing about IDs is known until THIS connection's receiver says so (`bhIdCapKnown`: a status since the last
-  reconnect): from the socket's close until the new connection's first status nothing ID-related is sent (no
-  `IDQ` / `IDT`, no check, no `I...` subject, no `:1`), the list and a pick are kept, not judged; then what was
-  wanted is asked (the pending mechanism) - or, on a receiver without the capability, forgotten.
+- Nothing about IDs is ASKED until THIS connection's receiver says so (`bhIdCapKnown`: a status received on the
+  current socket - unknown from the socket's close, `onclose`; the page's reconnect step `bhReconnect` runs in the
+  new socket's `onopen`, before any of its messages, so it never throws away a status that came - the receiver
+  sends one unasked ~200 ms after the open): until then nothing ID-related is sent (no `IDQ` / `IDT`, no check, no
+  `I...` subject, no `:1`; `bhIdPump` / `bhAtPump` keep what is wanted, `bhOnStatus` sends it). What is SHOWN
+  follows the last status's capability (`bhIdCap`) - through a reconnect the old receiver's, held until the new
+  status: the list, the IDs tab, a pick's graph (its subject unchanged, nothing emptied) and a kept moment stay;
+  the pick is checked again after the status (`bhId.recheck`, its view not moved) and let go only when that check
+  says it is gone - or, on a receiver without the capability, forgotten. A reconnect asks each thing once: the
+  histogram at the open (after AUTH), the IDs' questions after the status; a frequency known to hold IDs is not
+  probed again (its list and traces come with the histogram's question); a click's question out on the old socket
+  is asked again whole (its row, its part).
 - The control (`#bh-idm`, next to the frequency selector): Whole signal / Every <kind> (N) / the picked ID
   (`bhUi.idm`, `bhUi.id`). N = the span's IDs (the list's `total`) - only from an answer to the filter typed
   ("N found" with a filter; no count while that answer is out: a list of another filter is not the span's); the
@@ -2423,7 +2431,10 @@ archive leave `idblk` rows the readers skip. Nothing it does corrupts or wipes e
   drawn into an image once per answer and graph size (`bhIdTrImg`, key = the answer's content `ck`, width, height
   x pixel ratio), over the part of the answer's span the graph shows, at the graph's own resolution - never more
   than width x height x ratio pixels, whatever span the answer covers; a wheel / drag step only places that image
-  (scaled / moved) until the new answer comes; the row hovered or focused in the list: its one trace drawn over
+  (scaled / moved) until the new answer comes - only its rows the graph shows, without smoothing like the
+  histogram's image (smoothed, the scaling of 2.5 M device pixels cost a wheel step 7.2-8.9 ms at 900 x 700 and
+  pixel ratio 2 in software raster; so 1.8-2.6 ms, 2.4-2.8 with a row hovered - `t_v2c`; the lines look stepped only while
+  scaled); the row hovered or focused in the list: its one trace drawn over
   the image at each draw (`bhIdTracePath`) - the other 63 are not drawn again. Measured (`t_v2b` = the review's
   `t_v2` with the answer's new fields, real time, 64 traces; and `t_p8` on the page itself, 300 IDs, Every, at
   the rows the page asks - the graph's height in pixels, 172-173 at 1600 x 1000 -, ratio 1 and 2): see "Test
@@ -2439,8 +2450,10 @@ archive leave `idblk` rows the readers skip. Nothing it does corrupts or wipes e
   the span (the graph's frame), the time it was last heard, a 48-px activity strip (its trace's rows, else its
   first to last point in the span, paler) and a tooltip with the label, plugin, the span's and the recording's
   times. Order (`bhIdOrder`): points in the span descending, then the name shown, then the ID text; frozen while
-  the pointer or the keyboard is in the list (a new answer updates the rows in place, new IDs at the end) -
-  `bhId.freeze`. A pick = press and release on the same row (a drag / scroll / cancelled pointer picks nothing).
+  the pointer is over the list or the keyboard moves in it (a new answer updates the rows in place, new IDs at the
+  end) - `bhId.freeze`: the keyboard's freeze from a key in the list (or the focus brought in by Tab) until 5 s
+  after the last key (`BH_ID_KEY_HOLD`) or the focus leaving; a row focused by a click freezes nothing of its own -
+  the pointer leaving the list ends the freeze and the live order is back at once (`bhIdKbMark`, `bhIdKbEnd`). A pick = press and release on the same row (a drag / scroll / cancelled pointer picks nothing).
   Rows are rebuilt only when what they show changes: a key of the answers' content (`ck`), the filter, the pick,
   the clock's minute and day - and the order itself (the pointer entering or leaving the list rebuilds nothing
   when the order stays). The columns drop by the list's own width (container queries) in this order: the last
@@ -2462,9 +2475,12 @@ archive leave `idblk` rows the readers skip. Nothing it does corrupts or wipes e
 - The IDs at a moment: pointing reads them from the traces already there (the traced IDs at the trace row under
   the pointer, only from traces of the filter and frame shown) - nothing is asked per pointer move; a kept moment
   (click) asks `BRG_HIST_AT ..:<frame>:1` and takes its `ids` (complete up to 200, "+N" beyond; `ids_cut` - the
-  receiver's read limit - said as "a part"; over a row longer than an hour - a 40-day view, a 7-day graph of few
-  rows - it asks the hour of the row at the pointer (`BH_AT_ID_MAX` = 3600 s, the receiver's bound: never a longer
-  question) and says so: "heard 04:28 – 05:28: a part of the 5.5 h row"). Either way the IDs
+  receiver's read limit - said as "a part"; on a row longer than an hour - a 30-day view, a 7-day graph of few
+  rows - the click finds the moment over the whole row exactly as pointing does (the same question, `:1`-less,
+  taken from the cache when pointed at), then asks its IDs second over the hour around the moment FOUND, inside
+  the row (`bhAtIdsOf`; `BH_AT_ID_MAX` = 3600 s, the receiver's bound: never a longer question) and says so:
+  "heard 04:28 – 05:28: a part of the 5.5 h row" - at most two questions, the moment kept from the first answer,
+  its IDs joining it; an answer without IDs is never cached under a key with them). Either way the IDs
   are lit in the list (`.at`), named in the readout and drawn in the moment's polar plot as marks in their colours
   (`PolarPlot.draw` marks). A pointed moment never under-reports: when the traces are cut (64 of N) the readout
   says in its text that it is a part - "3 of 64 traced · up to 12 more may have been heard: click for all", or
@@ -2473,7 +2489,9 @@ archive leave `idblk` rows the readers skip. Nothing it does corrupts or wipes e
   moment keeps its lobe readable (`bhMarksDraw`): names for at most 5 (`BH_MARK_NAMES`: the one hovered or focused
   in the list first, then by confidence), each cut to fit and kept inside the canvas, the others a short tick at
   the rim; the readout says how many.
-  An ID's own moment (its graph, pointed or kept; the same 3600 s bound): its bearing and confidence as the
+  An ID's own moment (its graph, pointed or kept alike; the same 3600 s bound - on a longer row the hour at the
+  pointer, moved onto the ID's first to last heard in the span when the pointer is outside it; not found there:
+  "Not heard 04:28 – 05:28: the hour asked of the 5.5 h row ..."): its bearing and confidence as the
   polar's line, no lobe (the answer has none); on the map exactly as the frequency's moment - one code
   (`bhMapDraw`): from the station's position that second (the answer's `lat` / `lon`) the bearing line in the
   frame's north reference, the dot, the label with the ID's short name; "Not on the map: no position" only when the
@@ -2484,9 +2502,11 @@ archive leave `idblk` rows the readers skip. Nothing it does corrupts or wipes e
 - One ID picked (`bhUi.id` = {mhz, tid, t1, last, label, pl, pk}: the frequency + the ID text, never a bare
   handle): on a VFO while it was heard within 120 s (`BH_ID_HEARD`) and the view is at Now the graph follows the
   present; otherwise its own view end (`bhIdOwnEnd`, like an earlier frequency's End) at its last heard second.
-  Whenever a pick becomes the graph's subject (a press, a restore at load, after a reconnect, after the lost state
-  heals) it is checked first (`IDQ 0:0:500:0:<hex>`, `BH_ID_CHECK`: every ID holding its text, the receiver's cap)
-  and follows the present only if that answer says it was heard within BH_ID_HEARD (`bhIdEndOfPick`). A pick is
+  A press picks a row of this connection's answer as it is (the row is the receiver's word: no check; its view's
+  end from the row's last heard second). A pick restored at load or after the lost state heals is checked before
+  it becomes the graph's subject (`IDQ 0:0:500:0:<hex>`, `BH_ID_CHECK`: every ID holding its text, the receiver's
+  cap) and follows the present only if that answer says it was heard within BH_ID_HEARD (`bhIdEndOfPick`); one
+  shown through a reconnect stays the subject and is checked again after the status (its view not moved). A pick is
   dropped only on evidence about THAT ID: an answer to the check asked for the pick current when it arrives (its
   ID text and frequency), complete (not cut: `ids.length >= total`, no unreadable archive) and without it - gone
   from the recording: the whole signal, no error. Kept in the settings: on the next load the graph waits for the
@@ -2499,15 +2519,24 @@ archive leave `idblk` rows the readers skip. Nothing it does corrupts or wipes e
   frequency's list or the status not here, a VFO not listed yet) changes nothing and forgets nothing.
 - Each view has ONE owner of its end (`bhEndOwner` = the picked ID's, the earlier frequency's or the VFO's;
   `bhEndOf`, `bhSetEnd`, `bhEndHome`, `bhVfoEndSet`): every writer - wheel, drag, the pan buttons, Now / End, the
-  span select, a takeover - goes through it, and nothing else writes `bhUi.live` / `t1`, `bhUi.tk.t1` or
-  `bhUi.id.t1`. For every subject at any time: the range ends at the present <=> `bhLive()` <=> Now lit <=> the
+  span select, a takeover - goes through it. Outside the owner a view's end is written only where that view is
+  made: a pick (`bhIdPick`; `bhIdEndOfPick` when its check answers, only a view the user has not set), an earlier
+  frequency chosen (`bhSetVfo`) or a remembered one without its end (`bhTkResolve`); every later change of
+  `bhUi.live` / `t1`, `bhUi.tk.t1` or `bhUi.id.t1` goes through the owner. For every subject at any time: the range ends at the present <=> `bhLive()` <=> Now lit <=> the
   caption says "now" <=> the periodic re-ask runs (tested as a table: 4 views x 2 starts x 9 writers). A pick and
   everything done under it leave the VFO view's own end as it was; an end within 1.5 s of the present (a pan
   forward, a drag to the top) is the present.
-- Spans over the receiver's `span_max` (7 days): no traces, no ID history asked (they would be refused); the
-  graph shows the frequency, the caption says "<name>: zoom in" / "no traces: zoom in", the list stays (`IDQ`
-  answers the directory over 7 days) and its header says "no traces over 7 days" (not an earlier span's cap). The
-  traces' cap ("traces: 64 of N") is said only where traces are drawn (Every ID).
+- Spans up to the receiver's `span_max` (7 days) - the span select's "7 days" included - ask at most `span_max`:
+  the grid's rows are whole minutes and its end is rounded up to a row, so `bhGrid` cuts the row or two past it at
+  the old end (604,800 s asked, not 605,340; the graph's bottom pixel or two empty) - the list, the traces and an
+  ID's history work there as at 3 days. Over it: no traces, no ID history asked (they would be refused); the graph
+  shows the frequency, the caption says "<name>: zoom in" / "no traces: zoom in", the list is the receiver's
+  directory - the whole recording's IDs, `IDQ` over 7 days - and its header says so ("over 7 days: the whole
+  recording's", and "no traces over 7 days" with Every ID). Traces are drawn and counted only of the span the list
+  shows (`bhIdTrCur`: none over `span_max`, none whose span differs from the list's by more than a row and a
+  half): the traces' cap ("traces: 64 of N") is said only where traces are drawn (Every ID). A refused question of
+  the pick's history (`brg_hist_ids_err`) is said ("The receiver refused <name>'s history for this span (<its
+  text>): the whole signal is shown"), never a silent fall back.
 - Questions: per kind (q = probe / check / list / find in that order, t = traces) one in flight, the next built
   when sent (a moving view ends with its newest), >= 300 ms apart (`BH_ID_GAP`); a question not answered in
   `BH_Q_LOST` is forgotten (and asked again if still wanted). None while the window is closed, in File mode,
@@ -6719,6 +6748,49 @@ with the commit in line 1; load 17-25 on 16 cores):
   same grid: the same 162 rows heard, each trace point on its histogram's brightest cell within 1.5 deg), a picked
   ID's kept moment with the station's position (47.5, 8.5) and its line on the map, the moment's IDs on a 40-day
   view over 3600 s, every question of the session strictly formed, nothing refused in the receiver's log.
+
+### IDs in the history: the page's fix round 2 (2026-12-05)
+
+The second review (00ccee33, the real receiver dba4767f and real mouse input) left eight items (Q1-Q8); each got a
+test first (`t_fix2`, a fake receiver that refuses an ID's history / traces over `span_max` and answers `IDQ` over
+7 days with the directory, as the receiver does) and a mutant of the old code. Results on the tip (scratch, outputs
+with the commit in line 1; load 4-7 on 16 cores):
+- Q1 "7 days": the grid asked 171 x 3540 s = 605,340 s - the list was the whole recording's (an ID heard nine days
+  ago listed), the last span's traces stayed drawn with their cap, a pick was refused and silently "lost". Now
+  `bhGrid` cuts the rows past `span_max` (601,800 s asked on the real receiver: 170 rows of 3540 s); `t_fix2` every
+  option of the span select (10 min - 90 days): up to 7 days no ID question over `span_max`, the span's list,
+  traces of this span; over it said, no traces drawn, counted or asked; a pick at 7 days is the graph; a refusal
+  said. The reviewer's `t_r1` on the real receiver (adapted copy `t_r1b`): R3a / R3b pass (the span's list of
+  3,000, 64 traces of 601,800 s, a clicked ID's history at 7 days, nothing refused).
+- Q2 the reconnect: ID questions went out 404 ms after the open, before that connection's status; the +910 ms step
+  asked everything twice and emptied a picked ID's graph and its kept moment. Now the reset is in `onopen`; `t_fix2`
+  (the page's own `connect()` / `onopen`, judged by the new socket's own traffic): nothing of the IDs before its
+  status, the pick's graph never empty (sampled every 20 ms), the kept moment kept, nothing asked twice, no
+  `LIVE:0` then `:-1`; the reviewer's `t_w1` 8 / 8; `t_swap` now judges "before its status" by each socket's own
+  received status (a wrapper marks it per socket - never `bhIdCapKnown`): 19 / 19; `t_r1b` R1 (the receiver
+  restarted, Every and a pick): nothing early, the subject unchanged and never empty.
+- Q3 a click on a row longer than an hour: `t_fix2` (30 days, 4.2 h rows) - the click keeps the moment pointing
+  shows, two questions at most, the IDs of the hour around it joined and said as a part; a picked ID's long row
+  (a 108 px graph, 2.45 h rows): pointing far from its seconds finds it, a click keeps it. The reviewer's `t_w3`
+  6 / 6 (S7a-c, P30a-c).
+- Q4 `t_fix2`: a clicked row and the pointer gone - no freeze; keys freeze, 7 s after the last key free again.
+  `t_r1b` R2 (a real click, the pointer away 12 s): not frozen.
+- Q5 / Q6: the reviewer's `t_w2` 8 / 9 (F1, C1, C2, M1-M4 pass; L0 is its own precondition - the graph's rows here
+  are 3540 s, not longer than an hour - `t_fix2` Q3b covers that case with a shorter graph).
+- Q7 `t_v2c` at 900 x 700, ratio 2: a wheel step over the placed image 2.6 ms, 2.8 hovered (00ccee33 at the same
+  load: 7.2 / 7.6); `t_p8` on the page: a wheel step 0.8-1.0 ms median (p90 1.2-1.5), a pointer move 0.2.
+- Mutants: the 28 earlier (two patterns moved) and 11 new - Q1 the grid / the traces' span / the refusal unsaid,
+  Q2 the +910 ms step / the pick's check forgotten / the capability unknown = not shown, Q3 the click's hour / a
+  pick's hour not moved, Q4 a click's focus freezing, Q5, Q6: 39 / 39 caught.
+- Unchanged and passing: `t_ids` 70 / 70, `t_state`, `t_pick` (5 modes), `t_noid` 9 / 9 x 2, `t_fix` 33 / 33,
+  `t_wire` 25 / 25, `t_head` x 3, `t_p8` 6 / 6 x 3, `t_v2b`, `t_store` 18 / 18, `t_fixe2e` 22 / 22, `t_live`
+  14 / 14, `t_compat` 9 / 9 x 2, `theme_palette.py --check`; the review's first-pass probes as before (`t_v3` 11 /
+  17, `t_v4` 18 / 24 - once 17: a grid that moved by a row between two answers while following -, `t_v7` 3 / 4; the
+  reviewer's corrected `t_v4b` 30 / 30 at ratio 1 and 2, `t_v7b` 4 / 4). `t_mape2e` 9 / 10 in two of three runs:
+  its geometry check (the receiver's traces against the ID's own histogram, both from the receiver) found a row's
+  trace 1.6-1.7 deg from the brightest cell (the check allows 1.5) - the rows heard identical; not the page's.
+- Not done: the first load still asks the histogram twice (a question waiting while the first is out - as at
+  00ccee33, not a reconnect).
 
 #### IDs in the history: fix round 1 (2026-12-05)
 
