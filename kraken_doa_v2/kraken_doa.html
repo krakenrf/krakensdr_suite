@@ -43715,6 +43715,7 @@ function bhHistWords(H) {
   for (let r = 0; r < H.rows; r++) if (H.on[r]) onN++;
   if (H.miss && H.missAll === onN) w += ` · no row here has ${hw} (none then, or recorded before protocol 3: only the heading in force was kept)`;
   else if (H.miss) w += ` · ${H.miss === H.missAll ? '' : 'partly '}${H.miss.toLocaleString()} rows without ${hw}`;
+  if (H.aflags & 16) w += ' · a part: the receiver\'s read limit was reached - the rest of the span is not in it';
   if (H.aflags & 2) w += ' · some of it could not be read (an archive, or the store\'s state): its rows are missing';
   else if (H.aflags & 1) w += ' · partly from archives';
   return w;
@@ -44311,15 +44312,15 @@ function bhRenderSide() {
                     : `<b${pin ? ' title="Pinned: it stays when the pointer leaves the plots"' : ''}>${pin ? icon('pin') + ' ' : ''}${bhTime(o.t_ms / 1000, true, true)}</b>`;
     h = `<div class="bh-reg">${lead}` +
         `<button type="button" class="bh-x" onclick="bhCloseMoment()" title="${rp ? 'The live DoA again (Esc) - the replay stays loaded: Play or pointing at the graph shows it here again; its Close under the graph closes it' : 'Back to the live DoA (Esc)'}">${icon('close')}<span>Live</span></button></div>` +
-        (o.gap ? `${escapeHtml(bhSubjName(o.vfo, o.mhz))} · <span class="w">${rp ? 'No row of the replay here' : o.idh ? 'Not heard there' : 'Nothing recorded'}</span>` :
+        (o.gap ? `${escapeHtml(bhSubjName(o.vfo, o.mhz))} · <span class="w">${rp ? 'No row of the replay here' : o.idh ? (o.cut ? 'Not heard in what was read (the receiver\'s read limit)' : 'Not heard there') : 'Nothing recorded'}</span>` :
         // (a picked ID's moment: its name, its bearing and confidence - its own)
         `${bhIsTk(o.vfo) ? escapeHtml(bhSubjName(o.vfo, o.mhz)) : 'D' + o.vfo + (o.mhz ? ' ' + (+o.mhz).toFixed(4) + ' MHz' : '')}` +
-        (o.idh ? ` · <i class="bh-idc" style="background:${rdfTidColor(o.tid || '')}"></i> ${digEsc(bhIdName(bhIdEntry(o.idh) || {id: o.tid || ''}))}` : '') +
+        (o.idh ? ` · <i class="bh-idc" style="background:${rdfTidColor(bhIdOfMoment(o).id)}"></i> ${digEsc(bhIdName(bhIdOfMoment(o)))}` : '') +
         ` · ${!Number.isFinite(o.peak) ? 'no bearing' : o.north ? bhDeg(o.peak) : bhDeg(o.peak) + ' (relative)'}` +
         (Number.isFinite(+o.conf) ? ` · conf ${(+o.conf).toFixed(2)}` : '') + (o.snr !== null && o.snr !== undefined ? ` · ${o.snr} dB` : '') +
-        (rp ? '' : o.idh ? '<br><span class="u" title="The receiver answers an ID\'s moment without the station\'s position: its bearing is not drawn on the map">Not on the map</span>'
-          : o.lat === null ? '<br><span class="w" title="The station had no position at that moment: the lobe is not drawn on the map">Not on the map: no position</span>'
-          : o.north ? '' : '<br><span class="w" title="The station had no heading at that moment: the lobe is a relative bearing (from the front of the array), not drawn on the map">Not on the map: no heading</span>') +
+        (rp ? '' : o.lat === null || o.lat === undefined ? `<br><span class="w" title="${o.idh ? 'The recording has no position of the station for that second (none then, or recorded by an older receiver): the ID\'s bearing is not drawn on the map' : 'The station had no position at that moment: the lobe is not drawn on the map'}">Not on the map: no position</span>`
+          : o.north ? '' : `<br><span class="w" title="${o.idh ? 'No north reference in this frame at that second (a relative bearing, or no heading then): the ID\'s bearing is not drawn on the map' : 'The station had no heading at that moment: the lobe is a relative bearing (from the front of the array), not drawn on the map'}">Not on the map: no heading</span>`) +
+        (o.idh && o.cut ? '<br><span class="w" title="The receiver reads at most so much a question: its answer is of what it read">A part: the receiver\'s read limit</span>' : '') +
         // (the chosen frame's heading missing at that second: shown as recorded - a BRG_HIST_AT moment's and a live row's alike)
         (o.frameMiss && BH_FRAMES[o.frameMiss] ? (o.idh ? `<br><span class="w bh-fmiss" title="That second has no heading for the frame chosen (${escapeHtml(BH_FRAMES[o.frameMiss][1])})">${escapeHtml(BH_FRAMES[o.frameMiss][0])}: no such heading then</span>`
           : `<br><span class="w bh-fmiss" title="That second has no heading for the frame chosen (${escapeHtml(BH_FRAMES[o.frameMiss][1])}): its lobe and bearing are shown as recorded">${escapeHtml(BH_FRAMES[o.frameMiss][0])}: no such heading then - shown as recorded</span>`) : '') +
@@ -44339,6 +44340,8 @@ function bhRenderSide() {
     else if (bhStatus.oldest) lines.push(`Recorded since ${bhTime(bhStatus.oldest, false, true)}`);
     if (bhStatus.sandbox) lines.push('<span class="w" title="A debug playback or a recording plays: its bearings are shown live but nothing is stored">Playback: not stored</span>');
     if (bhStatus.err) lines.push(`<span class="w">${digEsc(bhStatus.err)}</span>`);
+    const drop = bhStatus.ids && +bhStatus.ids.dropped > 0 ? +bhStatus.ids.dropped : 0;
+    if (drop) lines.push(`<span class="w" title="IDs' results the receiver could not keep since it started (its queue full, the recording's caps, a write that failed)">${drop.toLocaleString()} ID result${drop === 1 ? '' : 's'} not kept</span>`);
     h = lines.join('<br>') +
         (vs ? `<div class="bh-row" style="margin-top:3px"><button class="btn sm danger" type="button" onclick="bhDelete()" title="Delete everything kept for this frequency on the receiver${bhIdShown() ? ' - the whole signal and every ID\'s bearings (no single ID is deleted)' : ''}">${icon('trash')}<span>Delete ${bhIsTk(v) ? (+vs.mhz).toFixed(4) + ' MHz' : 'D' + v}'s history</span></button></div>` : '');
   }
@@ -44477,8 +44480,15 @@ function bhAtOf(p, withIds) {
   if (a === null) { const half = Math.max(1, bhRange()[2] / 600); a = Math.floor(p.t - half); b = Math.ceil(p.t + half); }
   const brg = p.zone === 'm' ? Math.round(p.b) % 360 : -1;
   const fr = bhLiveFrame();
-  return {vfo: v, gs, idh, ids, track: bhTrack, t0: a, t1: b, b: brg, frame: fr, key: `${gs}:${a}:${b}:${brg}:${fr}` + (ids ? ':i' : '')};
+  let part = false, row = b - a + 1;
+  if ((idh || ids) && b - a > BH_AT_ID_MAX) {
+    const m = Math.round(Math.min(b, Math.max(a, p.t)));
+    a = Math.max(a, m - BH_AT_ID_MAX / 2); b = Math.min(b, a + BH_AT_ID_MAX); a = b - BH_AT_ID_MAX;
+    part = true;
+  }
+  return {vfo: v, gs, idh, ids, track: bhTrack, t0: a, t1: b, b: brg, frame: fr, part, row, key: `${gs}:${a}:${b}:${brg}:${fr}` + (ids ? ':i' : '')};
 }
+const BH_AT_ID_MAX = 3600;   // s: an ID's moment and a moment's IDs - one question at most (the receiver refuses longer)
 function bhAtAsk(q) { bhAtWant = q; bhAtPump(); }
 function bhAtPump() {
   clearTimeout(bhAtT);
@@ -44513,12 +44523,16 @@ function bhOnAt(m) {
   if (m.track !== undefined && q.track !== null && q.track !== undefined && m.track !== q.track) { bhAtPump(); return; }
   let o;
   if (q.idh) {
-    // an ID's point: its bearing in the frame asked (null: the frame's heading not known then), its confidence -
-    // no lobe of its own, no position (the answer has none: no map)
+    // an ID's point: its bearing in the frame asked (null: heard, no bearing - the frame's heading not known then, or
+    // its points cancel), its confidence, the station's position that second (null: the recording has none) - no lobe
+    // of its own: on the map its bearing line from there (bhMapDraw, the frequency's moment's code); cut: the
+    // receiver's read limit reached (not found: maybe beyond what was read)
+    const num = x => typeof x === 'number' && Number.isFinite(x) ? x : null;
     o = m.found ? {vfo: q.vfo, idh: q.idh, tid: typeof m.tid === 'string' ? m.tid : '', t_ms: (+m.t + 0.5) * 1000, src: 'hist',
-                   peak: m.brg !== null && Number.isFinite(+m.brg) ? ((+m.brg % 360) + 360) % 360 : NaN, conf: +m.conf, north: !!m.north,
-                   hdg: m.hdg, lat: null, lon: null, arch: !!m.arch}
-                : {vfo: q.vfo, idh: q.idh, t_ms: 500 * (q.t0 + q.t1 + 1), src: 'hist', gap: true};
+                   peak: num(m.brg) !== null ? ((m.brg % 360) + 360) % 360 : NaN, conf: num(m.conf) !== null ? m.conf : NaN, north: !!m.north,
+                   hdg: m.hdg, lat: num(m.lat), lon: num(m.lon), arch: !!m.arch, cut: !!m.cut}
+                : {vfo: q.vfo, idh: q.idh, t_ms: 500 * (q.t0 + q.t1 + 1), src: 'hist', gap: true, cut: !!m.cut};
+    if (o.lat === null || o.lon === null) { o.lat = null; o.lon = null; }
     // (its frame's north and heading - the frame's own, as a lobe would be turned: bhTurnLobe - for the polar plot)
     if (m.found && q.frame && q.frame !== 'rec') {
       const T = bhTurnLobe(new Uint8Array(360), !!m.north, +m.hdg, q.frame, m.hdgs || null);
@@ -44548,7 +44562,10 @@ function bhOnAt(m) {
   o.track = q.track;
   o.gs = q.gs;
   // (the moment's IDs: an older receiver answers ..:1 without them - none then)
-  if (q.ids && Array.isArray(m.ids)) { o.ids = m.ids.filter(e => e && typeof e.h === 'string' && typeof e.id === 'string'); o.idsTotal = +m.ids_total || o.ids.length; }
+  if (q.ids && Array.isArray(m.ids)) {
+    o.ids = m.ids.filter(e => e && typeof e.h === 'string' && typeof e.id === 'string'); o.idsTotal = +m.ids_total || o.ids.length;
+    o.idsCut = !!m.ids_cut; o.idsPart = q.part ? [q.t0, q.t1, q.row] : null;
+  }
   if (q.t1 < bhNow() - 5) {   // (the last seconds may still be written)
     bhAtCache.set(q.key, o);
     if (bhAtCache.size > BH_AT_KEEP) bhAtCache.delete(bhAtCache.keys().next().value);
@@ -44873,7 +44890,8 @@ function bhApplyPolar() {
   // moment: its bearing line alone, it has no lobe)
   const M = o.gap ? null : bhMomentMarks(o);
   const marks = M ? {noLobe: !!M.noLobe, list: M.list, pos: (b, r) => plot.azPos((((H - b) % 360) + 360) % 360, r)} : null;
-  const flat = o.gap || (o.src === 'replay' && !o.arr) || !!(marks && marks.noLobe);
+  // (no lobe: a replay's row without one, a picked ID's moment - with no bearing it has no mark either: flat)
+  const flat = o.gap || (o.src === 'replay' && !o.arr) || !!(marks && marks.noLobe) || (!o.lobe && !o.arr);
   if (marks || plot.marks) { plot.marks = marks; if (marks && marks.noLobe) plot.draw(); }
   if (!(marks && marks.noLobe)) {
     for (let az = 0; az < 360; az++)
@@ -44896,7 +44914,7 @@ function bhApplyPolar() {
     }
     const html = icon(o.src === 'replay' ? 'replay' : o === bhPin ? 'pin' : 'clock') + '<span>' + bhTime(o.t_ms / 1000, true, true) +
                  (o.gap ? (o.src === 'replay' ? ' · no row' : ' · nothing recorded') : '') +
-                 (o.idh ? ' · ' + digEsc(rdfShortName(bhIdTk(bhIdEntry(o.idh) || {id: o.tid || ''}))) : '') + '</span>' +
+                 (o.idh ? ' · ' + digEsc(rdfShortName(bhIdTk(bhIdOfMoment(o)))) : '') + '</span>' +
                  icon('close') + '<span>Live</span>';
     if (tag.dataset.html !== html) { tag.dataset.html = html; tag.innerHTML = html; }
   }
@@ -44908,18 +44926,21 @@ function bhMapDraw(c) {
   if (!o || o.gap || o.src === 'replay' || !o.north || o.lat === null || o.lat === undefined || !Number.isFinite(o.lat) || opMode !== 'coherent') return;
   const [sx, sy] = mapLatLonToScreen(o.lat, o.lon), R = 0.3 * Math.min(mapW, mapH);
   c.save();
-  rdfLobePath(c, o.b64, sx, sy, R);
-  c.globalAlpha = 0.18; c.fillStyle = BH_MOMENT_COL; c.fill();
-  c.globalAlpha = 1; c.strokeStyle = 'rgba(0,0,0,0.75)'; c.lineWidth = 4; c.stroke();
-  c.strokeStyle = BH_MOMENT_COL; c.lineWidth = 2; c.setLineDash([7, 4]); c.stroke();
-  c.setLineDash([]);
+  // (a picked ID's moment has no lobe: its bearing line alone, labelled with its name)
+  if (o.b64) {
+    rdfLobePath(c, o.b64, sx, sy, R);
+    c.globalAlpha = 0.18; c.fillStyle = BH_MOMENT_COL; c.fill();
+    c.globalAlpha = 1; c.strokeStyle = 'rgba(0,0,0,0.75)'; c.lineWidth = 4; c.stroke();
+    c.strokeStyle = BH_MOMENT_COL; c.lineWidth = 2; c.setLineDash([7, 4]); c.stroke();
+    c.setLineDash([]);
+  }
   const a = o.peak * Math.PI / 180, L = 2 * Math.max(mapW, mapH);
   c.strokeStyle = BH_MOMENT_COL; c.lineWidth = 1.5; c.globalAlpha = 0.8; c.setLineDash([3, 4]);
   if (Number.isFinite(a)) { c.beginPath(); c.moveTo(sx, sy); c.lineTo(sx + L * Math.sin(a), sy - L * Math.cos(a)); c.stroke(); }
   c.setLineDash([]); c.globalAlpha = 1;
   c.beginPath(); c.arc(sx, sy, 5, 0, 2 * Math.PI); c.fillStyle = BH_MOMENT_COL; c.fill();
-  rdfMapLabel(c, `${bhSubjName(o.vfo, o.mhz)} ${bhTime(o.t_ms / 1000, true)} ${Number.isFinite(o.peak) ? o.peak.toFixed(1) + "°" : "no bearing"}`,
-              sx + 1.08 * R * Math.sin(a) + 4, sy - 1.08 * R * Math.cos(a));
+  rdfMapLabel(c, `${o.idh ? rdfShortName(bhIdTk(bhIdOfMoment(o))) : bhSubjName(o.vfo, o.mhz)} ${bhTime(o.t_ms / 1000, true)} ${Number.isFinite(o.peak) ? o.peak.toFixed(1) + "°" : "no bearing"}`,
+              sx + (Number.isFinite(a) ? 1.08 * R * Math.sin(a) + 4 : 8), sy - (Number.isFinite(a) ? 1.08 * R * Math.cos(a) : 0));
   c.restore();
 }
 
@@ -45265,6 +45286,13 @@ function bhIdPending() {
   return !bhIdSubj() || bhIdPickWaits();
 }
 function bhIdHandle(track, tid) { return 'I' + track + '.' + bhIdHex(tid); }
+// an ID's text from its handle (the hex of its bytes) - for a moment whose answer does not name it
+function bhIdTidOf(h) {
+  const x = typeof h === 'string' ? h.slice(h.indexOf('.') + 1) : '';
+  try { return new TextDecoder().decode(Uint8Array.from(x.match(/../g) || [], b => parseInt(b, 16))); } catch (e) { return ''; }
+}
+// the entry (the list's, the search's) of a moment's ID, else one made of what the moment knows
+function bhIdOfMoment(o) { return bhIdEntry(o.idh) || {id: o.tid || bhIdTidOf(o.idh) || '?'}; }
 // the graph's subject: the picked ID's handle, else the frequency (bhVfo)
 // (over span_max the receiver has no ID's history: the frequency's graph then - its caption says why)
 function bhGSubj() {
@@ -45442,10 +45470,10 @@ function bhIdOnIds(m) {
     } else if (f.what === 'list') {
       if (+m.total > 0 && bhId.dir) bhId.dir.total = Math.max(+m.total, bhId.dir.total);   // (some there: at least these - the probe says when none)
       // (ck: what the rows show - an answer like the last one rebuilds nothing)
-      const ck = [m.t0, m.t1, m.frame, m.mode, m.total, f.q].join(':') + '|' + ids.map(e => [e.h, e.label, e.pts, e.f, e.l, e.brg, e.first, e.last].join(',')).join(';');
+      const ck = [m.t0, m.t1, m.frame, m.mode, m.total, f.q, !!m.cut].join(':') + '|' + ids.map(e => [e.h, e.label, e.pts, e.f, e.l, e.brg, e.first, e.last].join(',')).join(';');
       bhId.list = bhId.list && bhId.list.ck === ck ? bhId.list
                 : {req: m.req, ck, t0: +m.t0, t1: +m.t1, frame: +m.frame, mode: m.mode, total: +m.total || 0, n: ids.length, ids, q: f.q,
-                   byH: new Map(ids.map(e => [e.h, e])), arch: !!m.arch, ok: m.ok !== false};
+                   byH: new Map(ids.map(e => [e.h, e])), arch: !!m.arch, ok: m.ok !== false, cut: !!m.cut};
       // (the picked ID heard later than remembered: its End moves with it)
       const P = bhUi.id, e = P && ids.find(x => x.id === P.tid);
       if (e && +e.last > P.last) { P.last = +e.last; bhSave(); }
@@ -45592,7 +45620,7 @@ function bhMomentMarks(o) {
   if (!o) return null;
   if (o.idh) {
     if (!Number.isFinite(o.peak)) return null;
-    const t = bhIdTk(bhIdEntry(o.idh) || {id: o.tid});
+    const t = bhIdTk(bhIdOfMoment(o));
     return {noLobe: true, list: [{b: o.peak, col: rdfTidColor(o.tid), w: 2.4, conf: o.conf,
                                   label: rdfShortName(t) + (Number.isFinite(+o.conf) ? ' · ' + Math.round(100 * o.conf) + ' %' : '')}]};
   }
@@ -45752,7 +45780,7 @@ function bhIdRowHtml(e, L, T, sel) {
   const t = bhIdTk(e), col = rdfTidColor(e.id), name = rdfTalkerName(t), kind = rdfKind(t);
   const ap = kind === 'aircraft' ? rdfAirParts(t) : null;
   const tip = `${name}${ap && ap.rest ? ' · ' + ap.rest : ''}${!ap && e.label && !name.includes(e.label) ? ' · ' + e.label : ''} - ${RDF_KIND_WORD[kind] || kind}` +
-              (e.plugin ? ` (${e.plugin})` : '') + `\nIn the span: ${BH_NUM.format(+e.pts || 0)} s heard, ${bhTime(+e.f, true, true)} – ${bhTime(+e.l, true, true)}` +
+              (e.plugin ? ` (${e.plugin})` : '') + `\n${L.mode === 'dir' ? 'In the recording' : 'In the span'}: ${BH_NUM.format(+e.pts || 0)} s heard, ${bhTime(+e.f, true, true)} – ${bhTime(+e.l, true, true)}` +
               `\nRecorded: ${bhTime(+e.first, false, true)} – ${bhTime(+e.last, false, true)}` + (T && !T.byH.has(e.h) && L.mode === 'span' ? '\n(no trace asked: one of the IDs beyond the traces\' cap - the strip shows its first to last point)' : '') +
               (sel ? '\nPicked: the graph is its history - again: the whole signal' : '\nShow its history on the graph');
   return `<div class="bh-idr${sel ? ' sel' : ''}" role="option" aria-selected="${!!sel}" tabindex="-1" data-h="${digEsc(e.h)}" title="${digEsc(tip)}"><i class="bh-idc" style="background:${col}"></i>` +
@@ -45772,7 +45800,8 @@ function bhIdRender() {
   const kinds = L ? bhId.kc.k : 'talker', word = RDF_KIND_WORD[kinds] || kinds;
   const pname = P ? bhIdName(bhIdEntry(bhIdHandle(bhIdSubj().track, P.tid)) || {id: P.tid, label: P.label, plugin: P.pl, packet: P.pk}) : '';
   // (the count: of an answer to the filter typed only - "found" with a filter)
-  const cnt = !Lc ? '' : bhId.q ? ` (${Lc.total.toLocaleString()} found)` : ` (${Lc.total.toLocaleString()})`;
+  // (cut by the receiver's read limit: at least that many - "+")
+  const cnt = !Lc ? '' : ` (${Lc.total.toLocaleString()}${Lc.cut ? '+' : ''}${bhId.q ? ' found' : ''})`;
   const opts = !shown ? '' : '<option value="">Whole signal</option>' + `<option value="*">Every ${digEsc(word)}${cnt}</option>` +
                (P ? `<option value="p">${digEsc(pname)}</option>` : '');
   if (sel.hidden === shown) { sel.hidden = !shown; const hd = $id('bh-head'); if (hd) hd.classList.toggle('ids', shown); }
@@ -45801,19 +45830,22 @@ function bhIdRender() {
   // the header (its text set only when it changed)
   const k = $id('bh-idk'), nm = $id('bh-idnm');
   // (the count of the filter typed only: another filter's answer - typed or cleared a moment ago - is "…")
-  const kt = !Lc ? '…' : Lc.total ? `${Lc.total.toLocaleString()} ${Lc.total === 1 ? RDF_KIND_WORD[kinds] || kinds : rdfPlural(kinds)}${bhId.q ? ' found' : ''}` : bhId.q ? 'None match' : 'None in this span';
+  const kt = !Lc ? '…' : Lc.total ? `${Lc.cut ? 'at least ' : ''}${Lc.total.toLocaleString()} ${Lc.total === 1 && !Lc.cut ? RDF_KIND_WORD[kinds] || kinds : rdfPlural(kinds)}${bhId.q ? ' found' : ''}` : Lc.cut ? 'None in what was read' : bhId.q ? 'None match' : 'None in this span';
   if (k.textContent !== kt) k.textContent = kt;
   // (the receiver's caps said: "N of M" - the list's; the traces' only where traces are drawn - Every ID; over
   // span_max the limit, not an older span's cap)
   const drawn = mode === '*', over = drawn && bhIdOver();
   const cut = Lc && Lc.n < Lc.total ? `${Lc.n.toLocaleString()} of ${Lc.total.toLocaleString()}` : '';
-  const tcut = drawn && !over && Tok && Tok.ids.length < Tok.total ? `traces: ${Tok.ids.length} of ${Tok.total.toLocaleString()}` : '';
+  const tcut = drawn && !over && Tok && Tok.ids.length < Tok.total ? `traces: ${Tok.ids.length} of ${Tok.total.toLocaleString()}` + (Tok.flags & 16 ? ' (a part: read limit)' : '')
+             : drawn && !over && Tok && (Tok.flags & 16) ? 'traces: a part (read limit)' : '';
   const ovt = over ? `no traces over ${bhSpanName(bhIdSpanMax())}` : '';
-  const nt = [cut, tcut || ovt].filter(Boolean).join(' · ');
+  const lim = Lc && Lc.cut ? 'list: a part (read limit)' : '';
+  const nt = [cut, lim, tcut || ovt].filter(Boolean).join(' · ');
   if (nm.textContent !== nt) nm.textContent = nt;
   const ntip = (cut ? `The receiver lists at most ${Lc.n.toLocaleString()} IDs a question: the most heard. The filter finds the others. ` : '') +
                (tcut ? `Traces (the lines on the graph, the strips here) are drawn for the ${Tok.ids.length} most heard; the others' strips show their first to last point. ` : '') +
-               (ovt ? `Over ${bhSpanName(bhIdSpanMax())} the receiver gives no traces and no ID's own history: zoom in.` : '');
+               (ovt ? `Over ${bhSpanName(bhIdSpanMax())} the receiver gives no traces and no ID's own history: zoom in.` : '') +
+               (lim || (Tok && (Tok.flags & 16)) ? 'The receiver reads at most so much a question and reached it: what is listed and traced is of what it read - the rest of the span is not in it (zoom in). ' : '');
   if (tipText(nm) !== ntip) nm.title = ntip;
   // the rows: rebuilt only when what they show changed - the answers' content (ck), the filter, the pick, the clock's
   // minute, the order (the pointer entering or leaving the list changes nothing by itself: P14)
@@ -45886,19 +45918,28 @@ function bhIdViewHtml(o) {
   const T = o.ids ? null : bhIdTrCur();
   if (!M.length && !o.ids && !T) return '';
   let n = M.length, part = '', ptip = '';
-  if (o.ids) n = +o.idsTotal || M.length;
-  else if (T && T.ids.length < T.total) {
+  if (o.ids) {
+    n = +o.idsTotal || M.length;
+    // (a part: the receiver's read limit reached, or the row longer than a question may be - its hour at the pointer)
+    if (o.idsPart) { part = `heard ${bhTime(o.idsPart[0], true)} – ${bhTime(o.idsPart[1], true)}: a part of the ${bhDurShort(o.idsPart[2] * 1000)} row`;
+                     ptip = ` - the receiver answers a moment's IDs over an hour at most: these are of the hour at the pointer, not of the whole ${bhDurShort(o.idsPart[2] * 1000)} row`; }
+    if (o.idsCut) { part = (part ? part + ' · ' : 'a part: ') + 'the receiver\'s read limit'; ptip += ' - the receiver reached its read limit: other IDs may have been heard then'; }
+  } else if (T && T.ids.length >= T.total && (T.flags & 16)) {
+    part = 'of what was read: a part (the receiver\'s read limit)';
+    ptip = ' - the receiver reached its read limit for the traces: other IDs may have been heard then';
+  } else if (T && T.ids.length < T.total) {
     const L = bhIdListCur(), tm = o.t_ms / 1000;
     const may = L ? L.ids.filter(e => !T.byH.has(e.h) && +e.f <= tm + 1 && tm <= +e.l + 1).length + Math.max(0, L.total - L.ids.length) : T.total - T.ids.length;
     part = `of the ${T.ids.length} traced` + (may ? ` · up to ${may} more may have been heard: click for all` : '');
     ptip = ` - only the ${T.ids.length} traced IDs are read here (the ${T.total.toLocaleString()} of the span are too many to trace); ${may ? 'up to ' + may + ' others may have been heard then: a click asks the receiver for every ID of that moment' : 'no other was heard in the span then'}`;
   }
   if (!M.length && !part) return `<div class="bh-idv">No ID heard then${bhId.q ? ' (of those holding “' + digEsc(bhId.q) + '”)' : ''}</div>`;
+  if (o.ids && part) part = (M.length ? '' : 'none with a bearing · ') + part;
   const all = M.map(m => `${m.name} ${bhIdBrgTxt(m.b)}`).join(', ');
   const tip = (o.ids ? 'The IDs heard in this row\'s seconds' : 'The IDs whose traces have a point in this row') + (bhId.q ? ' (holding “' + bhId.q + '”)' : '') + ': ' + (all || 'none') + ptip +
               (o.ids && n > M.length ? ` (+${n - M.length} without a bearing in this frame, or beyond 200)` : '');
   return `<div class="bh-idv" title="${digEsc(tip)}">` + M.slice(0, 4).map(m => `<span><i class="bh-idc" style="background:${m.col}"></i><span class="n">${digEsc(m.name)}</span> ${bhIdBrgTxt(m.b)}</span>`).join(' ') +
-         (n > 4 ? ` <span class="u">+${n - 4}</span>` : '') + (part ? ` <span class="u">${digEsc((M.length ? '· ' + M.length : 'None') + ' ' + part)}</span>` : '') + '</div>';
+         (n > 4 ? ` <span class="u">+${n - 4}</span>` : '') + (part ? ` <span class="u">${digEsc(o.ids ? '· ' + part : (M.length ? '· ' + M.length : 'None') + ' ' + part)}</span>` : '') + '</div>';
 }
 
 // --- the traces on the graph (Every ID) -----------------------------------------------------------------------------
