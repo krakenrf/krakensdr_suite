@@ -2165,26 +2165,58 @@ their bearings over the graph, show who was on the air at a moment and draw one 
 **What is recorded.**
 - A point = (track, ID text, second): the bearing = the peak of the ID's own MUSIC spectrum (parabolic, as a VFO
   frame's `pk`), as recorded (from north by the heading used when the frame had one - F_NORTH -, relative
-  without); several results in a second are combined by their unit vectors (a circular mean: 350 and 10 deg are 0),
-  the confidence is their mean (0..1, stored 0..255), n = the frames / packets they are from (summed). No lobe per
-  ID (the page draws a line).
+  without); n = the frames / packets its results are from (summed). No lobe per ID (the page draws a line).
+- **How results become one bearing** (one rule, everywhere: a second's results, a second split over two rows, a
+  piece's mean, a trace row): each result weighs its n - the bearing is the direction of the sum of n x its unit
+  vector (a circular mean: 350 and 10 deg are 0), the confidence the n-weighted mean (0..1, stored 0..255).
+  `bids::mean_deg`: a sum shorter than 1/10,000 of its weight (results that cancel, 10 and 190 deg) or not finite
+  has NO bearing - never 0 deg: such a second is no point (not stored; an ID with no point left is not in the
+  piece), such a mean is "none" (a head's 3600 / -1, a trace row's 0xFFFF, a list's null). Rows (`IDT`) weigh
+  each POINT once (its n is already in its bearing).
 - The headings: per piece-second once, shared by its IDs - as a VFO second keeps them (the last result's heading
-  used and its sources hg / hc / hf / hb; F_POS / F_NORTH / F_HDG_OK only when every result had them,
-  F_STATIC / F_COMPASS the last's). Every bearing frame is answered as for a VFO second (`sec_frame`): relative =
+  used and its sources hg / hc / hf / hb; F_POS / F_NORTH / F_HDG_OK only when every result had them - also over
+  two rows of the second -, F_STATIC / F_COMPASS the last's).
+- The station's position (fix round 1, R16): with F_POS, the last result's lat / lon (1e-7 deg, the VFO seconds'
+  unit) kept with the second's headings in the piece's head - the ID's moment (`BRG_HIST_AT I...`) answers it, also
+  when the track has no second then (a packet ID heard while the VFO's MUSIC did not run, or its second not
+  stored): that is why it is kept with the piece, not looked up in the track's seconds. It comes from
+  `hist_frame`, the station state a VFO frame of that moment gets (the location source: static or GPS), so both
+  moments of one second give the same lat / lon (tested end to end, `t_rxfix`). A piece written before this
+  round (head version 1) or a second without F_POS: `lat` / `lon` null. Its cost is per track and second, shared by the IDs (not per ID): a second whose
+  position equals the previous one's (a static station) costs nothing - only the piece's first such second, 2
+  varints (~8 bytes a track-minute); a moving station ~4-6 bytes a second raw (zigzag differences of 1e-7 deg), at
+  most ~0.5 MB a day per track heard all day. Measured (`t_fix pos`, one ID heard every second, a piece's head
+  deflated): 45 bytes without a position, 55 static, 67 moving. Decision 5's budget (<= ~40 MB a day at 100
+  aircraft; 27.4 MB measured) holds: a static station adds ~0.01 MB a day, a moving one <= ~0.5 MB.
+- Every bearing frame is answered as for a VFO second (`sec_frame`): relative =
   as recorded - the heading used; GPS course / compass / fixed = relative + that source's heading of the second
   (unknown then: null). Invariant (tested, `t_inv`): one transmitter heard by a VFO and as an ID - the ID's bearing
   and the peak of the VFO second's stored lobe in each of the five frames within 1 deg (0.21 deg at most, a heading
   turning 12 deg/s frame by frame), or both unknown.
 - Which results: a transmission talker's frames (time = the frame's stamp - FRAME_LAG_S, the VFO seconds' clock);
   a packet talker's bearing each time `TalkerDoa::update` recomputes it (<= 1 a second, when new packets came) -
-  its time = the air time of its newest packet (`Packet::stamp_ms` - its `lag` s: the stream's newest sample
-  when the plugin reported it), not `spec_ms` / `last_ms` (when the receiver computed: 1-2 s after the air, a
-  bearing in the wrong second); n = the packets since the last bearing. Not: spatial talkers (mobile DF records:
-  their IDs live for one run), the unnamed talker ("" / "?"), volatile IDs.
+  its time = the air time of its newest packet (`Packet::stamp_ms` - its `lag` s: how far the packet's end lies
+  behind the stream's newest sample when the plugin reported it), not `spec_ms` / `last_ms` (when the receiver
+  computed: 1-2 s after the air, a bearing in the wrong second); n = the packets since the last bearing. Every
+  packet gets its lag, ring or not (fix round 1, R4): a packet the plugin coded itself (its own covariance -
+  ADS-B's default `pulse_doa`, DAB TII, cells, DTV - no ring kept) is measured against the VFO stream's head:
+  the pipeline offers `TalkerDoa::add_block` every block (not only while it keeps a ring), which notes the head
+  (`head_pos_` / `head_rate_`) before anything else; lag = (head - the report's `end`) / rate, as a ring
+  packet's. Only a report without stream positions, or one past the stream's head or > 60 s behind it,
+  keeps the report's time. Measured (`t_r4`, the six aircraft): pulse_doa on / off - the status' `pk.lag_med`
+  the same within 5 ms both ways - 11 / 14 ms median / max each (before: null with pulse_doa on, every coded point
+  stamped at the report; the first try of the fix, the head noted only while a ring was kept, failed this test
+  the same way).
+  Not: spatial talkers (mobile DF records: their IDs live for one run), the unnamed talker ("" / "?"), volatile
+  IDs.
 - Not stored when the VFO's seconds are not (`id_frame`): the history off, `BRG_HIST_IDS:0`, before
   `settings_restored()`, calibrating, a debug playback; outside the coherent mode / with DoA off there are no
-  talker bearings. A result of samples from before its VFO moved past RETUNE_HZ (the old frequency's, up to
-  30 s before the move the worker saw) is dropped - the first second after a retune can lose a point.
+  talker bearings. After a retune (decision 4, fix round 1 R14) - the VFO moved past RETUNE_HZ: a result of samples
+  from before the move (the old frequency's, up to ID_MOVED_MS 30 s before it) is dropped, and so is one of
+  samples in the retune hold (`id_vfo_hold`: from the move until the first `watch()` that sees the VFO's DoA
+  current - not stale, or RETUNE_GRACE_MS 6 s over - the span the VFO's own seconds are not stored either). Tested
+  end to end (`t_rxfix`, P25, 8 retunes at every phase of the calls): no point on the new frequency's track, none
+  on the old track while the VFO was away. The first second or two after a retune can lose a point.
 - `BRG_HIST_IDS:0|1` (settings key `brg_hist_ids`, default 1; the startup replay applies it first): 0 = no new ID
   points, everything stored stays readable.
 
@@ -2193,22 +2225,58 @@ their bearings over the graph, show who was on the air at a moment and draw one 
   track's points of one UTC minute (t = its first second) in one chunk k. The worker keeps a minute open while
   results can come (a minute + ID_HOLD_S 30 s after its end; at most ID_OPEN_MAX 4,000 open) and writes it whole
   into its row at every flush (5 s) - only ever a row of the open chunk: a piece whose chunk is no longer the open
-  one keeps that row, what came since goes into a row of the open chunk (a second can then be in two rows: the
-  readers combine them by n). So a piece moves with its chunk (rotation, archives, `recover()`, deletes) like the
-  seconds. `n` = its points. `hd` = the head: per ID its text, plugin, packet flag, points, first / last second,
-  the last point's bearing / confidence / n, the circular mean of its points; then the seconds' headings. `pts` =
-  per ID one section (length first: a reader skips the IDs it doesn't want): a 60-bit mask of its seconds, the
-  bearings in 0.1 deg (the first, then the differences the short way round, zigzag varints), the confidences
-  (u8), the n (varints). Each blob = varint(raw size << 1 | stored) + deflate (zlib level 6) - kept
-  as it is (stored) unless deflate saves a quarter: noisy points deflate by ~15 %, and inflating them was 3/4 of a
-  day's traces.
+  one keeps that row, what came since goes into a row of the open chunk (a second can then be in two rows). So a
+  piece moves with its chunk (rotation, archives, `recover()`, deletes) like the seconds. `n` = its points.
+- **A second split over two rows** (fix round 1, R6) - one rule, in `each_piece`, so every reader (IDQ, IDT, an
+  ID's history, its moment, the moment's IDs) sees a key's rows as ONE piece
+  (`bids::combine`): the same second's points combine as results do (by n: the bearing the n-weighted vector sum,
+  the confidence the n-weighted mean, n summed; cancelling: no point), the second's headings are the later row's
+  with F_POS / F_NORTH / F_HDG_OK ANDed (the worker's `merge_into` ANDs them the same way when it adds to a stored
+  row); then the head's sums are formed again. Which rows: the store's rows of a key (`GROUP BY t` finds the
+  keys with several) are read together; an archive piece is held back while the store holds its key, another
+  block's span covers the same minute (a sweep over the blocks' spans) or its block holds the key twice, and
+  combined when the last of them is read. Tested: every answer of a store whose every second is split over two
+  chunks equals the same results' unsplit (`t_fix split`, 4 seeds x 120 random questions; the randomized
+  `t_ids` checks every point and each key one piece).
+- `hd` = the head (version 2; version 1 heads still read): per ID its text, plugin, packet flag, points, first /
+  last second, the last point's bearing / confidence / n, the circular mean of its points (3600 = none); then per
+  bearing frame f its sums (fix round 1, R5): fc[f] the points with that frame's heading known (stored only when
+  not all), fmn[f] the mean of those points each turned by ITS OWN second's heading (0.1 deg, as a difference from
+  the recorded mean turned by the last second's heading - ~1 byte), fr[f] its resultant length (u8, 255 = all
+  alike, 0 = none); then the seconds' headings and positions (R16). `pts` = per ID one section (length first: a
+  reader skips the IDs it doesn't want): a 60-bit mask of its seconds, the bearings in 0.1 deg (the first, then
+  the differences the short way round, zigzag varints), the confidences (u8), the n (varints). Each blob =
+  varint(raw size << 1 | stored) + deflate (zlib level 6) - kept as it is (stored) unless deflate saves a quarter:
+  noisy points deflate by ~15 %, and inflating them was 3/4 of a day's traces. The frame sums and a static station's position cost +0.4 % on the seeded ADS-B
+  day (`idp` + indexes 27.49 MB instead of 27.37 MB a day).
+- `chunks.bytes` counts a piece's row as its blobs + 60; a row rewritten adds only the difference (fix round 1,
+  R11: within 0.0 % of the rows' real bytes, `t_fix bytes`; before, every rewrite added the whole row - a minute
+  rewritten at every flush counted ~10 x: a chunk of 1,003 real bytes as 10,440).
 - `ids(track, tid, label, plugin, packet, first_s, last_s, npts)` WITHOUT ROWID, key `(track, tid)`, index
-  `ids_last(last_s)`: the directory - the latest label, first / last second, the points written (a second split
-  over two rows counts twice). Kept across hour gaps, restarts, `TalkerDoa` forgetting an ID, rotation: the
-  history of "track + ID text" goes on. Pruned (`ids_prune`, every BOUND_MS and after a rotation's delete): an
-  entry whose last second is older than everything the recording holds (the store's oldest second / minute /
-  piece, this store's archive files' t0 - 120 s, a unit archived whose file the list doesn't show yet) - it has
-  no point left; never while one of this store's files can't be read. Heard again: a new entry of the same key.
+  `ids_last(last_s)`: the directory - the latest label, first / last second and `npts` = the seconds with a point
+  (`recorded` on the wire), each (ID, second) counted once: at a write the worker counts the seconds not counted
+  before (a mask per open piece and ID, filled from all the key's rows when the piece is opened again). One
+  exception: a second heard again after its minute's rows were archived (the clock set back over an hour) counts
+  again. Written only with a point (an ID whose results all cancelled gets no entry). Kept across hour gaps,
+  restarts, `TalkerDoa` forgetting an ID, rotation: the history of "track + ID text" goes on. Pruned
+  (`ids_prune`, every BOUND_MS and after a rotation's delete): an entry whose last second is older than everything
+  the recording holds (the store's oldest second / minute / piece, this store's archive files' t0 - 120 s - also
+  a file that holds only ID blocks: its oldest block's t0 (R8) -, a unit archived whose file the list doesn't
+  show yet) - it has no point left; never while one of this store's files can't be read. Heard again: a new
+  entry of the same key. The ID texts are bound and read by length (R13): "AB" and "AB<00>X" are two IDs.
+- **Bounds while recording** (fix round 1, R1): at most ID_OPEN_MAX 4,000 open pieces, ID_PTS_MAX 120,000 points
+  held in them, ID_RES_MAX 100,000 results waiting for a write; beyond, a result is given up. A write that fails
+  (the disk full, the store read-only) gives up every piece that waited for it, as the VFO's seconds are given up
+  ("N seconds lost"); every result given up - a full queue, a cap, a failed write - is counted in the status'
+  `ids.dropped`. So while the store can't be written the memory and a flush's work stay bounded (measured,
+  `t_fix wfail 6000 100`: 6,000 minutes of 100 IDs unwritable - 36,000,000 results, all counted dropped; RSS
+  +5 MB at most, a flush <= 7.4 ms, the same at the end as at the start), and when it can be written again
+  recording goes on without a restart; nothing is written twice and nothing of the failing time appears (every
+  (ID, second) sent while writable held once with its n). The caps are reached at ~650 IDs heard in
+  every second (an open piece holds its minute + 30 s, its points twice: the piece and what is new since the
+  last write): `t_fix wfail 10 2500` holds at most 120,000 points / 60,000 waiting results, gives up and counts
+  the rest (also while writable: 236,483 results there, each a missing point - every one in `dropped`), a
+  failing flush <= 61 ms.
 - Archives: table `idblk(id INTEGER PRIMARY KEY, seg, track, t0, t1, n, data BLOB)` + index `idblk_q(track, t0)`
   in the day file, written in the unit's transaction (blocks of <= 60 pieces of a track: codec 1, count, per
   piece zigzag t0, k, the two blobs). Readers take a block only of a committed segment of the file (JOIN segs) and
@@ -2222,51 +2290,99 @@ their bearings over the graph, show who was on the air at a moment and draw one 
 
 **Wire** (every question per page, the answer only to the asker, queued like `BRG_HIST_Q` - one per page, kind and
 slot, the newest replacing: kinds Q / AT / IDQ / IDT, slots the 16 VFOs, "by track", "by an ID": <= 4 x 18 a page).
-Spans of an ID's own history, traces and an ID's moment: at most `ID_SPAN_MAX_S` = 7 days (longer: refused with
-`brg_hist_ids_err`). A malformed question gets no answer. `<subject>` = a VFO number or `T<track>`.
+Each question has its own bound (fix round 1, R2): spans of an ID's own history and traces at most `ID_SPAN_MAX_S`
+= 7 days, an ID's moment and the moment's IDs at most `ID_MOMENT_MAX_S` = 3600 s (one graph row: a 7-day view
+of 200 rows is 3,024 s a row) - longer: refused with `brg_hist_ids_err`; an IDQ over 7 days answers from the
+directory. And every question reads at most `ID_READ_MAX` = 64 MiB of pieces (heads, points, archive blocks):
+beyond, it stops reading there and its answer says so (`cut`, flag 16) - what it has read is answered, the rest of
+the span is not in it. The worst cases measured are in the table below. A malformed question gets no answer: every
+number field digits only (no space, no sign but a t0 / t1 minus, no trailing text), the subject a VFO number or
+`T` + digits, an ID moment's bearing a decimal number and nothing else (fix round 1, R12). `<subject>` = a VFO
+number or `T<track>`.
 
 - `BRG_HIST_IDQ:<req>:<subject>:<t0>:<t1>:<max>:<frame>[:<filter>]` - the IDs. `max` 1..500, `frame` 0..4 (0 as
   recorded, 1 relative, 2 GPS course, 3 compass, 4 fixed), `filter` = the UTF-8 text as hex (<= 100 bytes: ID or
   label contains it, ASCII case ignored). t0 < t1 (whole epoch seconds, digits only): the IDs with points in [t0, t1); `0:0` (the whole
   recording) or a span over 7 days: the directory (mode "dir": its entries, overlapping the span; no bearing). Answer (JSON):
-  `{"brg_hist_ids":{"req","vfo","track","t0","t1","frame","mode":"span"|"dir","total","n","arch","ok",
+  `{"brg_hist_ids":{"req","vfo","track","t0","t1","frame","mode":"span"|"dir","total","n","arch","ok","cut",
   "ids":[{"h","id","label","plugin","packet","first","last","recorded","pts","f","l","brg","conf"}],"ms"}}` -
   `total` IDs found (before the cap), `n` listed, `arch` some came from archives, `ok` false: an archive could not
-  be read; per ID: `h` its handle, `id` the text, `label` the latest, `first` / `last` / `recorded` the
-  directory's (the whole recording; the span's when it has no entry), `pts` / `f` / `l` its points / first / last
-  second in the span, `brg` (deg, the frame; null: that heading unknown then) / `conf` (0..1) its latest point in
-  the span. Order: `pts` descending, then `l` descending, then the ID text. Span mode reads only the pieces' heads
-  for whole minutes inside the span (the edge minutes' points decoded).
+  be read, `cut` true: the read limit was reached (span mode; the IDs and counts of what was read). Per ID, by
+  mode (R7):
+
+  | field | span mode | dir mode |
+  |---|---|---|
+  | `h`, `id`, `plugin`, `packet` | handle, text, plugin, packet talker | the same |
+  | `label` | the directory's latest ("" without an entry) | the directory's latest |
+  | `first` / `last` / `recorded` | the directory's: the whole recording (the span's own when it has no entry) | the directory's |
+  | `pts` / `f` / `l` | its points / first / last second IN THE SPAN | the same as `recorded` / `first` / `last`: the whole recording |
+  | `brg` | its latest point in the span, deg in the frame (null: that heading unknown then) | null |
+  | `conf` | that point's, 0..1 | null |
+
+  Order: `pts` descending, then `l` descending, then the ID text. Span mode reads only the pieces' heads for whole
+  minutes inside the span (the edge minutes' points decoded). Dir mode reads only the directory (`cut` false).
 - `BRG_HIST_IDT:<req>:<subject>:<t0>:<t1>:<rows>:<frame>:<max>[:<h1>,<h2>,..]` - traces. `rows` 1..2000, `max`
   1..64; the handles: those IDs (others' handles dropped), else the IDs with the most points in the span (IDQ's
-  order). The SAME row grid as `BRG_HIST_Q` (row r = [t1 - (r+1) bin, t1 - r bin), bin = (t1 - t0) / rows, row 0
-  the newest; a point at second t in row floor((t1 - t - 0.5) / bin)). Per ID and row: the circular mean of its
-  points' bearings in the frame and how many points; rows of 60 s or more: each piece's mean at its minute's
-  middle, weighted by its points (flag 8). Answer: binary, little-endian: `u32 12, u32 3, u32 req, i32 vfo, i64
+  order). The SAME row grid as `BRG_HIST_Q`, ends included (R9): row r = [t1 - (r+1) bin, t1 - r bin), bin = (t1 -
+  t0) / rows, row 0 the newest; rows under 60 s: a point at second t in row floor((t1 - t - 0.5) / bin); rows of
+  60 s or more (flag 8): a minute in the row of its middle, floor((t1 - (minute + 30)) / bin) - a middle at t1 is
+  row 0, one at t0 in none - as `BRG_HIST_Q`'s per-minute rows (tested: IDT's minutes per row = Q's watched share,
+  t1 walked across minute middles, `t_fix grid`). Per ID and row: the circular mean of its points' bearings in the
+  frame, each point turned by its OWN second's heading (R5: rows of 60 s or more from the heads' frame sums - the
+  same mean, within 0.06 deg over the five frames for a station turning 30 deg a minute, `t_fix frames`; the rule
+  before took the minute's mean as recorded turned by its last second's heading: off by up to 14.8 deg there), and
+  the points with that frame's heading known; a row whose points cancel: 0xFFFF with its count. Answer: binary,
+  little-endian: `u32 12, u32 3, u32 req, i32 vfo, i64
   track, f64 t0, f64 t1, u32 rows, u32 frame, u32 nids, u32 total, u32 flags, u32 ms` (64 bytes), then per ID
   `u16 len, handle, u16 len, ID text, rows x u16 bearing (0.1 deg; 0xFFFF none), rows x u8 points (<= 255)`.
-  flags: 1 some from archives, 2 an archive could not be read, 4 cut by the cap, 8 per-minute means. Cap: min(max,
-  64, 290000 / (3 rows + 96)) IDs (<= ~300 kB).
+  flags: 1 some from archives, 2 an archive could not be read, 4 cut by the cap, 8 per-minute means, 16 cut by the
+  read limit (ID_READ_MAX: the rows of what was read). Cap: min(max, 64, 290000 / (3 rows + 96)) IDs (<= ~300 kB).
 - `BRG_HIST_Q:<req>:I<track>.<hex>:<t0>:<t1>:<rows>[:<frame>]` - one ID's own history in type 12 sub 1 (the
   layout of a VFO's, vfo -1, the track): watched = the track's seconds / minutes (as for `T<track>`), heard = the
   share of the row's watched seconds the ID has a point in, snr the track's; the cells: each point a Gaussian of
   sigma 2 deg (+-6 bins, normalised) weighted (conf + 1) / 256 - a point ~1 in the row's sum -, the cell of its
-  bearing at least 1 (never drawn empty); coverage = the share of its points whose frame's heading was known.
+  bearing at least 1 (never drawn empty); coverage = the share of its points whose frame's heading was known. The
+  `RHT3` trailer's flags: also 16 = cut by the read limit.
 - `BRG_HIST_AT:<req>:I<track>.<hex>:<t0>:<t1>:<b>[:<frame>]` - the ID's point in [t0, t1] nearest b in the
-  frame (b < 0: the one nearest the middle): `{"brg_hist_at":{"req","vfo":-1,"track","id":<handle>,"tid","found",
-  "t","brg","rec","conf","n","north","static","hdg_ok","hdg","arch","hdgs":{"used","gps","gps_ok","compass","fixed",
-  "all"}}}` (`brg` the frame's, `rec` as recorded; found false: nothing else).
+  frame (b < 0: the one nearest the middle); t1 - t0 <= 3600 s: `{"brg_hist_at":{"req","vfo":-1,"track",
+  "id":<handle>,"tid","found","t","brg","rec","conf","n","north","static","hdg_ok","hdg","lat","lon","arch",
+  "hdgs":{"used","gps","gps_ok","compass","fixed","all"},"cut"}}` (`brg` the frame's, `rec` as recorded; `lat` /
+  `lon` the station's position that second, deg - the same fields and units as a VFO's moment -, null when the
+  recording has none for it (no position then, or a piece written before fix round 1); `cut` the read limit
+  reached; found false: nothing else but `cut`).
 - `BRG_HIST_AT:<req>:<subject>:<t0>:<t1>:<b>:<frame>:1` - as before (the VFO's / track's second) plus the
-  moment's IDs: `"ids":[{"h","id","label","plugin","packet","t","brg","conf","n"}],"ids_total","ids_ok"` - each ID
-  with a point in [t0, t1] (one row: the page's row span), its latest point there; newest first, then the ID text;
-  at most 200. (Also when the subject's second isn't found.)
+  moment's IDs: `"ids":[{"h","id","label","plugin","packet","t","brg","conf","n"}],"ids_total","ids_ok","ids_cut"` -
+  each ID with a point in [t0, t1] (one row: the page's row span; t1 - t0 <= 3600 s, longer: refused - the
+  question without `:1` keeps its 40 days), its latest point there; newest first, then the ID text; at most 200;
+  `ids_cut` the read limit reached. (Also when the subject's second isn't found.)
 - The handle `I<track>.<the ID text's UTF-8 bytes as lowercase hex>`: any text (spaces, dashes, colons), <= 600
   characters. It stays valid across the directory's pruning (the points carry the text); an unknown one answers
   `found:false` / empty rows.
 - Refused (form right, span too long): `{"brg_hist_ids_err":{"req","q":"BRG_HIST_Q"|"BRG_HIST_AT"|"BRG_HIST_IDT",
-  "err":<text>}}`.
-- Status (`brg_hist`): `"ids":{"v":1,"on":<BRG_HIST_IDS>,"span_max":604800,"dropped":<results lost from a full
-  queue>}` - the page's capability test (v 1 = everything above).
+  "err":<text>}}` - texts: "an ID's history: at most 7 days a question", "ID traces: at most 7 days a question",
+  "an ID's moment: at most 3600 s a question", "a moment's IDs: at most 3600 s a question".
+- Status (`brg_hist`): `"ids":{"v":1,"on":<BRG_HIST_IDS>,"span_max":604800,"dropped":<results given up>}` - the
+  page's capability test (v 1 = everything above). `dropped` counts every ID result given up since the start: a
+  full queue, the recording caps, a write that failed (R1).
+- Worst cases (fix round 1, R2; the worker itself, x86 dev machine under load ~20, best of 3; `t_fix hostile`). Two
+  dense stores: 7 days of 100 IDs each heard EVERY second (60 M points, `idp` 64 MB, heads 10 MB), and 2 days of
+  600 IDs every second (104 M points, `idp` 107 MB, heads 16 MB - past the read limit for points):
+
+  | question | 7 d x 100 IDs | 2 d x 600 IDs |
+  |---|---|---|
+  | `BRG_HIST_AT ...:1` (the moment's IDs), 3600 s | 2.8 ms | 9.4 ms |
+  | `BRG_HIST_AT I...` (an ID's moment), 3600 s | 4.5 ms (before: 649 ms over 7 days) | 29.7 ms |
+  | `BRG_HIST_IDQ` 7 days, span mode, max 500 | 258 ms | 461 ms |
+  | `BRG_HIST_IDT` 7 days (per-minute rows: heads only), 2000 rows / 1000 rows frame 1 | 622 / 697 ms | 909 / 1158 ms |
+  | `BRG_HIST_IDT` 33 h (every point), 2000 rows, 64 IDs | 264 ms | 384 ms, cut |
+  | `BRG_HIST_IDT` 33 h, 2000 rows, 1 handle | 122 ms | 712 ms, cut |
+  | an ID's `BRG_HIST_Q` 7 days, 2000 / 1000 rows | 689 / 710 ms | 830 / 800 ms |
+
+  The bound behind every row is the read limit: a question reads at most 64 MiB of blobs, so its time is at most
+  what reading and decoding 64 MiB takes - for points ~0.7 s here (the 33 h rows, cut); heads decode slower per
+  byte (each ID-minute ~9 bytes): the 7-day per-minute questions reach ~1.2 s at 16 MB of heads and, on a store
+  denser still (~740 IDs heard in every minute of 7 days: 64 MiB of heads), ~5 s (not measured on a Pi; expect
+  several times that there). A realistic day (the seeded 24 h ADS-B track, 100 aircraft) answers in <= 120 ms (Test history).
 - An older receiver: `BRG_HIST_IDQ` / `BRG_HIST_IDT` are not on its transport list (no answer); `I...` in
   `BRG_HIST_Q` / `BRG_HIST_AT` makes its `stoi` fail (dropped); `BRG_HIST_AT ...:<frame>:1` is answered as
   `...:<frame>` (its stoi reads the frame and stops). An older page with this receiver: sees nothing new.
@@ -6365,3 +6481,53 @@ said.
     chunks - and left 1,915 of the 1,925 ID rows on chunks it had moved, none deleted, integrity ok; this receiver
     then: every ID's directory entry, points and per-second bearings (8 IDs x up to 2,000 s per track, 4 tracks)
     as before main, no ID row outside a chunk, recording on).
+
+#### IDs in the history: fix round 1 (2026-12-05)
+
+An independent review of 6b8e7f30 found no wrong answer or crash but bounds that were not bounds and smaller
+gaps; each was made a rule (R1-R16), tested first, then fixed. The test `t_fix` (scratch, one mode per rule, the
+worker itself under BHIST_TEST) and its mutants (`mutants_fix.py`: the code before each fix, or a rule's core
+removed) - 21 mutants, 21 caught:
+- R1 an unwritable store (`PRAGMA query_only`): 6,000 minutes x 100 IDs - every result counted in `dropped`,
+  RSS +5 MB, a flush <= 7.4 ms all the way, recording on afterwards without a restart, nothing twice, nothing of
+  the failing time; at the caps (2,500 IDs every second; reached at ~650) <= 120,000 points / 100,000 results held, every result
+  given up counted. Mutants: a failed write keeping its pieces (the code before: 8 % of the results neither
+  written nor counted), no caps.
+- R2 the worst cases (the table under "Wire"); the moment forms over 3600 s refused (mutant: no cap).
+- R3 a missing bearing is never 0: a second of 10 + 190 deg, an ID of only such a second, a piece's mean, two rows
+  of one second, a fine and a coarse trace row, the list's latest, the moment (mutants: the code before - the
+  cancelled second stored as 0 deg -, any non-zero vector a bearing, two rows that cancel a point).
+- R5 coarse rows over the five frames, bin 60 / 120 / 180 s, a static station and one turning 30 deg a minute
+  with GPS course, compass and fixed headings: <= 0.055 deg from the mean of the row's points each turned by its
+  own second (the code before: up to 14.75 deg off - caught).
+- R6 every second split over two chunks vs the same results unsplit: 4 seeds x 120 random questions of every
+  form, every point's bearing / confidence / n / flags - equal (mutants: the store's rows of a key apart - the
+  code before -, an archive block's two pieces of a key apart (t_ids), results not weighted by n).
+- R9 IDT's minutes per row = BRG_HIST_Q's watched share, t1 walked across minute middles -1 / 0 / +1, bins 90 /
+  150 s: 1,200 rows equal (the code before - a middle at t1 left out - caught).
+- R10 the flags of a second over a write, over the row added to (a piece come again in its chunk), over a chunk
+  change and a restart, off first or on first: F_POS / F_HDG_OK only when every result had them (the review's
+  surviving mutant m15 - merge_into not ANDing - now caught; also two rows' flags not ANDed).
+- R11 `chunks.bytes` = the rows' blobs + 60 exactly (30 chunks; the code before counted a chunk ~10 x).
+- R8 a file holding only ID blocks (a day of IDs with no VFO second): its IDs' entries kept (the code before
+  pruned them).
+- R12 / R13 the reviewer's cases 24 (` 0`) and 44 (`180abc:0junk`) and 11 more malformed forms: no answer; "AB"
+  and "AB<00>X" two directory entries, two handles in both list modes, each moment its own (mutants: the old
+  parsing of the subject and of rows / frame, a C-string bind of the ID text in the reader and in the directory
+  write, the directory read back as a C string - the last found by this test, fixed in this round).
+- R16 the ID's moment's position: static, moving (every second its own), none - each answered as stored (mutant:
+  no position kept).
+- answer 3 (the 96 MB keep limit): the fallback (limit 4 kB: the pieces read again) answers byte for byte as the
+  one pass - 27 questions (spans 600-3600 s, 50-2000 rows, frames 0 / 1 / 4) on a store with chunk changes.
+- End to end (fake heimdall, the real plugins): R14 P25 with 8 retunes away (5 s) and back at every phase of the
+  calls: the away frequency's track got no ID, the old track no point while the VFO was away (the points of the
+  move's own second are the samples before it, the move back's the samples after); R16 the ID's moment and the
+  track's moment of the same second: the same lat / lon (8 of 8 seconds, the static location); R4 ADS-B six
+  aircraft, pulse_doa on / off: the coded packets' lag 11 / 14 ms median / max, the ring's the same (the code
+  before: none - caught by this test, also the fix's first try).
+- The earlier suites on the new code: `t_ids` 40 seeds x 200 steps (now also: results with n 1-3, F_POS varying,
+  the directory's `recorded` = the model's seconds, the coarse rows = the points' mean within 0.25 deg), its
+  mutants, `t_inv`, `t_p25`, `t_adsb`, `t_play`, `t_compat` (both), `t_down`; the 24 h answers table on a store
+  seeded with head version 2 (`seed_ids.py`): no answer slower (IDQ 24 h 94 / 86 ms, IDT 24 h 2000 rows 112 ms,
+  an ID's Q 2000 rows 208 ms, AT :1 1.6 ms), `idp` 27.49 MB a day (+0.4 %).
+- Not changed: the histogram (the page asks <= 1000 rows for an ID question), per-packet bearings (decision: no).

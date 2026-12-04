@@ -294,18 +294,25 @@ names (a P25 unit, an aircraft's ICAO address ...; transmission and packet
 talkers, not spatial / unnamed / volatile ones) gets a bearing per second on
 its frequency's track. An ID's handle is `I<track>.<the ID text's UTF-8 as
 lowercase hex>`. `<subject>` = a VFO number or `T<track>`; frames as below
-(0 as recorded .. 4 fixed). Spans of IDQ's span mode, IDT and an ID's own
-`BRG_HIST_Q` / `BRG_HIST_AT`: at most `span_max` s (longer:
-`{"brg_hist_ids_err":{req, q, err}}`).
+(0 as recorded .. 4 fixed). Bounds: `BRG_HIST_IDT` and an ID's own
+`BRG_HIST_Q` at most `span_max` s; an ID's `BRG_HIST_AT` and the moment's IDs
+(`BRG_HIST_AT ...:1`) at most 3600 s (longer: refused with
+`{"brg_hist_ids_err":{req, q, err}}`); `BRG_HIST_IDQ` over `span_max` (or
+`0:0`) is not refused: it answers from the directory (`mode` "dir"). Every
+question reads at most 64 MiB of the recording; beyond, its answer is cut
+there and says so (`cut` / `ids_cut` true, binary flag 16). Malformed
+questions (a space, a sign, trailing text in a number field) get no answer.
+A bearing is never 0 for "none": results that cancel give no point / null /
+0xFFFF.
 
 | Command | Meaning |
 |---|---|
 | `BRG_HIST_IDS:<0\|1>` | Record IDs (default 1, persisted); 0 keeps what is stored readable. |
-| `BRG_HIST_IDQ:<req>:<subject>:<t0>:<t1>:<max 1-500>:<frame>[:<hex filter>]` | `{"brg_hist_ids":{req, vfo, track, t0, t1, frame, mode, total, n, arch, ok, ids:[{h, id, label, plugin, packet, first, last, recorded, pts, f, l, brg, conf}], ms}}`: the IDs with points in `[t0, t1)`, most points first (`mode` "span"); `0:0` or a span over `span_max`: the directory of the whole recording (`mode` "dir", no `brg`). The filter: text as hex, ID or label containing it. |
-| `BRG_HIST_IDT:<req>:<subject>:<t0>:<t1>:<rows 1-2000>:<frame>:<max 1-64>[:<h1>,<h2>..]` | Binary type `12` sub `3` (5.5): per ID and row (the `BRG_HIST_Q` grid) the circular mean bearing and its points; those handles, else the IDs with most points. |
-| `BRG_HIST_Q:<req>:I<track>.<hex>:<t0>:<t1>:<rows>[:<frame>]` | One ID's own history: type `12` sub `1` as a track's (vfo -1). |
-| `BRG_HIST_AT:<req>:I<track>.<hex>:<t0>:<t1>:<b>[:<frame>]` | `{"brg_hist_at":{req, vfo:-1, track, id, tid, found, t, brg, rec, conf, n, north, static, hdg_ok, hdg, arch, hdgs}}`: the ID's point nearest the bearing (b < 0: the middle). |
-| `BRG_HIST_AT:<req>:<subject>:<t0>:<t1>:<b>:<frame>:1` | As without `:1`, plus `ids:[{h, id, label, plugin, packet, t, brg, conf, n}]`, `ids_total`, `ids_ok`: the IDs with a point in `[t0, t1]` (<= 200, newest first). |
+| `BRG_HIST_IDQ:<req>:<subject>:<t0>:<t1>:<max 1-500>:<frame>[:<hex filter>]` | `{"brg_hist_ids":{req, vfo, track, t0, t1, frame, mode, total, n, arch, ok, cut, ids:[{h, id, label, plugin, packet, first, last, recorded, pts, f, l, brg, conf}], ms}}`. `mode` "span": the IDs with points in `[t0, t1)`, most points first; `pts` / `f` / `l` = points / first / last second in the span, `brg` / `conf` its latest point there; `first` / `last` / `recorded` the whole recording's (the directory). `0:0` or a span over `span_max`: `mode` "dir", the directory: `pts` / `f` / `l` the whole recording's (= `recorded` / `first` / `last`), `brg` and `conf` null. The filter: text as hex, ID or label containing it. |
+| `BRG_HIST_IDT:<req>:<subject>:<t0>:<t1>:<rows 1-2000>:<frame>:<max 1-64>[:<h1>,<h2>..]` | Binary type `12` sub `3` (5.5): per ID and row (the `BRG_HIST_Q` grid, ends included) the circular mean of its points' bearings in the frame (each by its own second's heading) and its points; those handles, else the IDs with most points. |
+| `BRG_HIST_Q:<req>:I<track>.<hex>:<t0>:<t1>:<rows>[:<frame>]` | One ID's own history: type `12` sub `1` as a track's (vfo -1); trailer flag 16 = cut by the read limit. |
+| `BRG_HIST_AT:<req>:I<track>.<hex>:<t0>:<t1>:<b>[:<frame>]` | `{"brg_hist_at":{req, vfo:-1, track, id, tid, found, t, brg, rec, conf, n, north, static, hdg_ok, hdg, lat, lon, arch, hdgs, cut}}`: the ID's point nearest the bearing (b < 0: the middle); `lat` / `lon` the station's position that second (deg, as a VFO's moment; null: not known). |
+| `BRG_HIST_AT:<req>:<subject>:<t0>:<t1>:<b>:<frame>:1` | As without `:1`, plus `ids:[{h, id, label, plugin, packet, t, brg, conf, n}]`, `ids_total`, `ids_ok`, `ids_cut`: the IDs with a point in `[t0, t1]` (<= 200, newest first). |
 
 `BRG_HIST_DELETE` deletes a track's / VFO's / every ID with its rows (no
 per-ID delete). An older receiver gives no answer to `BRG_HIST_IDQ`,
@@ -571,9 +578,10 @@ Sub `3`, ID traces (after `BRG_HIST_IDT`): `req` uint32, `vfo` int32,
 `track` int64, `t0` f64, `t1` f64, `rows` uint32, `frame` uint32, `nids`
 uint32, `total` uint32 (IDs found before the cap), `flags` uint32 (1 some
 from archives, 2 an archive could not be read, 4 cut by the cap, 8 per-minute
-means), `ms` uint32 (64 bytes with type and sub); then per ID: uint16 length
+rows, 16 cut by the read limit), `ms` uint32 (64 bytes with type and sub); then per ID: uint16 length
 + the handle, uint16 length + the ID text (UTF-8), `rows` uint16 bearings
-(0.1 deg, 0xFFFF none; row 0 the newest), `rows` u8 points in the row.
+(0.1 deg, 0xFFFF none - also when the row's points cancel; row 0 the newest),
+`rows` u8 points in the row (with that frame's heading known).
 
 ## 6. Control/status messages (JSON text, received down)
 
