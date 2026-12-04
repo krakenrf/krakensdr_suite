@@ -353,7 +353,7 @@ std::mutex q_mu;
 std::condition_variable q_cv;
 std::deque<QF> qf;
 std::deque<QI> qi;                         // ID results (q_mu)
-uint64_t g_qi_lost = 0;                    // (q_mu) dropped from a full queue
+std::atomic<uint64_t> g_qi_lost{0};        // dropped from a full queue (the status's ids.dropped)
 std::deque<std::pair<uint64_t, DoaRecord>> qr;   // legacy rows (music_frame), numbered in queue order
 uint64_t g_rec_seq = 0;                    // (q_mu) the number of the last row queued
 std::deque<std::function<void()>> jobs;
@@ -5049,7 +5049,9 @@ void frame_heads(const Frame& f, bool north, int* hb, double* hg, double* hc, do
 }  // namespace
 
 void id_frame(const Frame& f, const std::string& tid, const std::string& label, const std::string& plugin, bool packet, int n) {
-    if (!g_on.load(std::memory_order_relaxed) || !g_running.load(std::memory_order_relaxed) || !g_ids_on.load(std::memory_order_relaxed)) return;
+    if (!g_on.load(std::memory_order_relaxed) || !g_running.load(std::memory_order_relaxed) || !g_ids_on.load(std::memory_order_relaxed) ||
+        !g_db_ready.load() || !g_restored.load(std::memory_order_relaxed))
+        return;
     if (tid.empty() || tid == "?" || !f.spec || f.n < 8 || !(f.res_deg > 0) || f.vfo < 0 || doa_is_calibrating() || playback::active()) return;
     int im;
     float mx, mn;
@@ -5865,7 +5867,7 @@ std::string status_message() {
         o << ",\"hdg\":" << hdg_now_json();
     }
     // IDs in the history: the capability (v: the questions of "IDs in the history (2026-12-05)") and the switch
-    o << ",\"ids\":{\"v\":1,\"on\":" << (g_ids_on.load() ? "true" : "false") << ",\"span_max\":" << ID_SPAN_MAX_S << "}";
+    o << ",\"ids\":{\"v\":1,\"on\":" << (g_ids_on.load() ? "true" : "false") << ",\"span_max\":" << ID_SPAN_MAX_S << ",\"dropped\":" << g_qi_lost.load() << "}";
     // the earlier frequencies' list: its version (BRG_HIST_TRACKS answers the list; a page asks again when this moves)
     tk_refresh_locked();
     o << ",\"tracks_ver\":" << S.tk_ver;

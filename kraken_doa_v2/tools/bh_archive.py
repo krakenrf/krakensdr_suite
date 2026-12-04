@@ -22,6 +22,11 @@ tool needs only the Python standard library (sqlite3, zlib).
                                                     write and the store's delete: the receiver removes
                                                     them at its next start) - in that store's files only
 
+IDs in the history (2026-12-05): a file can also hold the IDs' pieces (table idblk:
+per track and minute every ID's bearing per second - bearing-history.md "IDs in the
+history"); info lists them per track (pieces, the minutes they span). No legacy format
+either: csv / sqlite don't write them.
+
 The legacy formats are the KrakenSDR Android app's and the receiver's own DoA
 log files: the page's replay (File mode) opens them. Every field is the
 archive's; the CSV's spectrum values are the receiver's export's (u / 255 x
@@ -277,6 +282,17 @@ def select(inputs, day, store):
     return out
 
 
+def id_info(db, indent):
+    """the IDs' pieces of a file per track (pieces, points, minutes): lines"""
+    if not db.execute("SELECT name FROM sqlite_master WHERE name = 'idblk'").fetchone():
+        return []
+    out = []
+    for tr, fr, nb, npc, t0, t1 in db.execute('SELECT b.track, t.freq_hz, COUNT(*), SUM(b.n), MIN(b.t0), MAX(b.t1) FROM idblk b JOIN segs s ON s.seg = b.seg'
+                                              ' LEFT JOIN tracks t ON t.id = b.track GROUP BY b.track'):
+        out.append('%strack %d: %.4f MHz, IDs: %d pieces (minutes %d-%d) in %d blocks' % (indent, tr, (fr or 0) / 1e6, npc, t0, t1, nb))
+    return out
+
+
 def all_rows(files, track, held, held_store):
     """the rows of several files of one store merged in (t, track) order - each row once (a segment is in one file)"""
     its = [rows(db, track, held if held is not None and meta.get('store') == held_store else None) for _, db, meta in files]
@@ -310,6 +326,8 @@ def main(a):
                 n = db.execute('SELECT COALESCE(SUM(n), 0) FROM blocks WHERE tbl = 2').fetchone()[0]
                 tot += n
                 print('%s: day %s, seq %s, store %s, %d rows' % (os.path.basename(p), meta.get('day'), meta.get('seq'), meta.get('store'), n))
+                for line in id_info(db, '  '):
+                    print(line)
             print('%d file(s), %d rows' % (len(files), tot))
             return 0
         if out_path is None:
@@ -327,6 +345,8 @@ def main(a):
             print('  segment %d: %s, %d-%d, %d rows, %d seconds, %d minutes' % (seg, 'legacy step %d' % leg if leg else 'chunks %d-%d' % (k0, k1), t0, t1, nr, ns, nm))
         for tid, fr, n in db.execute('SELECT b.track, t.freq_hz, SUM(b.n) FROM blocks b LEFT JOIN tracks t ON t.id = b.track WHERE b.tbl = 2 GROUP BY b.track'):
             print('  track %d: %.4f MHz, %d rows' % (tid, (fr or 0) / 1e6, n))
+        for line in id_info(db, '  '):
+            print(line)
         return 0
     return write(a[0], a[2], rows(db, track, held if held is not None and meta.get('store') == held_store else None), meta)
 
