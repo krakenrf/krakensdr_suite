@@ -22,6 +22,8 @@
 #                               # stale heimdall/kraken_doa left outside it)
 #   ./run.sh --wideband         # KrakenSDR Wideband variant (passes --wideband
 #                               # to both apps; WIDEBAND=1 ./run.sh also works)
+#   ./run.sh --wideband_2G4     # Array-2400 (2.4 GHz downconverter array on a
+#                               # KrakenSDR; WIDEBAND_2G4=1 also works)
 #   ./run.sh --kerberos         # KerberosSDR: manual calibration only - the
 #                               # client starts immediately (no convergence
 #                               # wait; calibrate from the heimdall web UI at
@@ -90,14 +92,17 @@ fi
 
 # Hardware-variant flags (combinable, order-independent):
 #   --wideband / -w  KrakenSDR Wideband variant (passed to BOTH apps)
+#   --wideband_2G4   Array-2400: 2.4 GHz downconverter array on a KrakenSDR
+#                    (passed to BOTH apps; not with --wideband)
 #   --kerberos       KerberosSDR, manual calibration (heimdall only; the
 #                    client auto-detects the mode from the data stream)
 #   --kerberos_sw    KerberosSDR with CKOVAL antenna switches (heimdall only)
 #   --ext_noise      add-on array with its own noise source, powered from the
 #                    CH0 bias tee (heimdall only; not with --wideband/--kerberos)
-# Matching env vars (WIDEBAND=1 / KERBEROS=1 / KERBEROS_SW=1 / EXT_NOISE=1) also work and
+# Matching env vars (WIDEBAND=1 / WIDEBAND_2G4=1 / KERBEROS=1 / KERBEROS_SW=1 / EXT_NOISE=1) also work and
 # are how the flags survive into the tmux client pane re-invocation.
 WIDEBAND="${WIDEBAND:-0}"
+WIDEBAND_2G4="${WIDEBAND_2G4:-0}"
 KERBEROS="${KERBEROS:-0}"
 KERBEROS_SW="${KERBEROS_SW:-0}"
 EXT_NOISE="${EXT_NOISE:-0}"
@@ -107,6 +112,7 @@ EXT_NOISE="${EXT_NOISE:-0}"
 while (( $# )); do
     case "$1" in
         --wideband|-w)                WIDEBAND=1 ;;
+        --wideband_2G4|--wideband-2G4|--wideband_2g4|--wideband-2g4) WIDEBAND_2G4=1 ;;
         --kerberos)                   KERBEROS=1 ;;
         --kerberos_sw|--kerberos-sw)  KERBEROS_SW=1 ;;
         --ext_noise|--ext-noise)      EXT_NOISE=1 ;;
@@ -116,6 +122,7 @@ while (( $# )); do
 done
 WB_FLAG=""
 [[ "$WIDEBAND" == "1" ]] && WB_FLAG="--wideband"
+[[ "$WIDEBAND_2G4" == "1" ]] && WB_FLAG="--wideband_2G4"
 # --kerberos_sw implies (and supersedes) --kerberos on the heimdall side.
 KB_FLAG=""
 [[ "$KERBEROS" == "1" ]] && KB_FLAG="--kerberos"
@@ -149,7 +156,9 @@ case "${1:-}" in
     *) echo "${RED}${BOLD}Error:${RST} unknown option '$1'" >&2; usage >&2; exit 2 ;;
 esac
 # heimdall refuses this combination too - fail here, before anything is stopped
-[[ "$EXT_NOISE" == "1" && ( "$WIDEBAND" == "1" || -n "$KB_FLAG" ) ]] &&
+[[ "$WIDEBAND" == "1" && "$WIDEBAND_2G4" == "1" ]] &&
+    die "--wideband and --wideband_2G4 are different hardware - pick one"
+[[ "$EXT_NOISE" == "1" && ( -n "$WB_FLAG" || -n "$KB_FLAG" ) ]] &&
     die "--ext_noise cannot be combined with --wideband or --kerberos(_sw)"
 
 # ===========================================================================
@@ -348,7 +357,7 @@ supervise() {  # supervise [--before <function>] [--rebuild heimdall|client] <na
 # ===========================================================================
 pane_env() {
     local v out=" TMUX_SESSION=$(printf '%q' "$SESSION")"
-    for v in WAIT_TIMEOUT WIDEBAND KERBEROS KERBEROS_SW EXT_NOISE JOBS RESTART_DELAY REBUILD_ON_RESTART \
+    for v in WAIT_TIMEOUT WIDEBAND WIDEBAND_2G4 KERBEROS KERBEROS_SW EXT_NOISE JOBS RESTART_DELAY REBUILD_ON_RESTART \
              BUILD_PAGE_HTTP_PORT BUILD_PAGE_HTTPS_PORT HEIMDALL_VERBOSE_LOG KRAKEN_DOA_VERBOSE_LOG \
              KRAKEN_CERT_HOST KRAKEN_CERT_NAMES; do
         if [[ -n "${!v+x}" ]]; then out="$out $v=$(printf '%q' "${!v}")"; fi

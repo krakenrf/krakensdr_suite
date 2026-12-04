@@ -315,9 +315,13 @@ static string build_wb_variant_json() {
     if (en) wb_variant_rf_union_range(min_hz, max_hz);
     stringstream ss;
     ss << "{\"wb_variant\":{\"enabled\":" << (en ? "true" : "false")
-       << ",\"if_hz\":" << WB_VARIANT_IF_HZ
-       << ",\"lo_min_hz\":" << WB_LO_MIN_HZ
-       << ",\"lo_max_hz\":" << WB_LO_MAX_HZ
+       << ",\"variant\":\"" << wb_variant_name() << "\""
+       << ",\"label\":\"" << wb_variant_label() << "\""
+       << ",\"below_only\":" << (wb_below_only() ? "true" : "false")
+       << ",\"rings\":" << (wb_ring_switching() ? "true" : "false")
+       << ",\"if_hz\":" << wb_if_hz()
+       << ",\"lo_min_hz\":" << wb_lo_min_hz()
+       << ",\"lo_max_hz\":" << wb_lo_max_hz()
        << ",\"ring1_hz\":" << WB_RING_CENTER_MIN_HZ
        << ",\"ring2_hz\":" << WB_RING_INNER_MIN_HZ
        << ",\"ring_radii_mm\":[" << WB_RING_RADIUS_MM[0] << ","
@@ -1153,6 +1157,10 @@ void ControlHandler::handle_message_impl(string_view message) {
             uint64_t min_hz, max_hz;
             wb_variant_rf_union_range(min_hz, max_hz);
             uint64_t clamped = std::clamp(freq_hz, min_hz, max_hz);
+            // A narrow-band board (--wideband_2G4) replaying a frequency far
+            // outside its band (the 100 MHz default, one saved on other
+            // hardware): its centre, not the band edge
+            if (clamped != freq_hz && wb_is_2g4() && g_replaying_settings.load()) clamped = WB2G4_DEFAULT_RF_HZ;
             if (clamped != freq_hz) {
                 cout << "FREQ " << freq_hz / 1e6 << " MHz outside wideband range, clamped to "
                      << clamped / 1e6 << " MHz" << endl;
@@ -1703,8 +1711,9 @@ void ControlHandler::handle_message_impl(string_view message) {
         // (WB_RING_RADIUS_MM). Only meaningful with --wideband; otherwise
         // fall back to plain UCA.
         bool wb_topo = (topology_str == "WIDEBAND");
-        if (wb_topo && !wb_variant_enabled.load(std::memory_order_relaxed)) {
-            cout << "TOPOLOGY: WIDEBAND requires --wideband mode - using UCA" << endl;
+        if (wb_topo && (!wb_variant_enabled.load(std::memory_order_relaxed) || !wb_ring_switching())) {
+            // --wideband_2G4: one array, its radius is the user's UCA setting
+            cout << "TOPOLOGY: WIDEBAND requires --wideband mode (three rings) - using UCA" << endl;
             wb_topo = false;
             g_applied_cmd = "TOPOLOGY:UCA";  // persist/echo what actually applies
         }

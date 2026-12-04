@@ -805,7 +805,10 @@ std::string downconverter_status_json_fields() {
       << ",\"lo_mode\":\"" << lo_mode_name(static_cast<LoMode>(lo_mode.load())) << "\"}";
     if (!poller_started.load()) {
         j << ",\"telemetry\":{\"enabled\":false,\"reason\":\""
-          << (d < 0 ? "no firmware version reply" : "board firmware too old: update to fw20261110.3") << "\"}";
+          << (!wb_profile().board_sensors ? "no board sensors on this hardware"
+              : d < 0                     ? "no firmware version reply"
+                                          : "board firmware too old: update to fw20261110.3")
+          << "\"}";
         return j.str();
     }
     std::lock_guard<std::mutex> lk(telem_mutex);
@@ -852,6 +855,18 @@ std::string downconverter_telemetry_line() {
     return s + "  " + fw;
 }
 
+static const WbProfile WB_PROFILES[2] = {
+    {WbVariant::KRAKEN_WB, "wideband", "KrakenSDR Wideband", WB_VARIANT_IF_HZ, WB_LO_MIN_HZ, WB_LO_MAX_HZ,
+     WB_RF_MIN_HZ, WB_VARIANT_IF_HZ + WB_LO_MAX_HZ, false, true, true, true, {0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0}},
+    {WbVariant::ARRAY_2G4, "wideband_2G4", "Array-2400", WB2G4_IF_HZ, WB2G4_LO_MIN_HZ, WB2G4_LO_MAX_HZ,
+     WB2G4_IF_HZ + WB2G4_LO_MIN_HZ, WB2G4_IF_HZ + WB2G4_LO_MAX_HZ, true, false, false, false, WB2G4_NOISE_GPIO,
+     WB2G4_ANTENNA_GPIO},
+};
+static std::atomic<int> wb_profile_index{0};
+
+const WbProfile& wb_profile() { return WB_PROFILES[wb_profile_index.load(std::memory_order_relaxed)]; }
+void wb_set_profile(WbVariant v) { wb_profile_index.store(static_cast<int>(v), std::memory_order_relaxed); }
+
 const char* mixer_side_name(MixerSide side) {
     switch (side) {
         case MixerSide::LOW:   return "low";
@@ -860,27 +875,35 @@ const char* mixer_side_name(MixerSide side) {
     }
 }
 void downconverter_rf_range(MixerSide side, uint64_t& min_hz, uint64_t& max_hz) {
+    const WbProfile& p = wb_profile();
+    if (p.below_only && side != MixerSide::BELOW) {   // the board has no such side: empty range
+        min_hz = 1;
+        max_hz = 0;
+        return;
+    }
     switch (side) {
     case MixerSide::LOW:
         // LO = IF - RF: the synthesizer floor caps the RF (IF - RF >= LO_MIN).
-        min_hz = WB_RF_MIN_HZ;
-        max_hz = WB_VARIANT_IF_HZ - WB_LO_MIN_HZ;
+        min_hz = p.rf_min_hz;
+        max_hz = p.if_hz - p.lo_min_hz;
         break;
     case MixerSide::BELOW:
         // LO = RF - IF: the whole LO span shifted up by the IF - the only
         // side whose ceiling exceeds LO_MAX.
-        min_hz = WB_VARIANT_IF_HZ + WB_LO_MIN_HZ;
-        max_hz = WB_VARIANT_IF_HZ + WB_LO_MAX_HZ;
+        min_hz = p.if_hz + p.lo_min_hz;
+        max_hz = p.if_hz + p.lo_max_hz;
         break;
     case MixerSide::HIGH:
     default:
         // LO = IF + RF must stay within [LO_MIN, LO_MAX]. IF + RF_MIN is
         // already far above LO_MIN, so only the top constrains; the floor is
         // the front end.
-        min_hz = WB_RF_MIN_HZ;
-        max_hz = WB_LO_MAX_HZ - WB_VARIANT_IF_HZ;
+        min_hz = p.rf_min_hz;
+        max_hz = p.lo_max_hz - p.if_hz;
         break;
     }
+    min_hz = std::max(min_hz, p.rf_min_hz);
+    max_hz = std::min(max_hz, p.rf_max_hz);
 }
 
 bool downconverter_rf_valid(uint64_t rf_hz, MixerSide side) {
@@ -890,20 +913,23 @@ bool downconverter_rf_valid(uint64_t rf_hz, MixerSide side) {
 }
 
 void downconverter_rf_union_range(uint64_t& min_hz, uint64_t& max_hz) {
-    min_hz = WB_RF_MIN_HZ;                     // high/low floor (front end)
-    max_hz = WB_VARIANT_IF_HZ + WB_LO_MAX_HZ;  // below-side ceiling
+    min_hz = wb_profile().rf_min_hz;   // Wideband: high/low floor (front end)
+    max_hz = wb_profile().rf_max_hz;   // below-side ceiling
 }
 
 MixerSide downconverter_auto_side(uint64_t rf_hz) {
+    if (wb_profile().below_only) return MixerSide::BELOW;
     return rf_hz < WB_SIDE_CROSSOVER_HZ ? MixerSide::HIGH : MixerSide::BELOW;
 }
 
 MixerSide downconverter_side_for_retune(MixerSide current, uint64_t prev_rf_hz, uint64_t rf_hz) {
+    if (wb_profile().below_only) return MixerSide::BELOW;
     const bool crossed = (prev_rf_hz < WB_SIDE_CROSSOVER_HZ) != (rf_hz < WB_SIDE_CROSSOVER_HZ);
     return (crossed || !downconverter_rf_valid(rf_hz, current)) ? downconverter_auto_side(rf_hz) : current;
 }
 
 int wb_ring_for_rf(uint64_t rf_hz) {
+    if (!wb_profile().ring_switching) return 0;   // single array
     if (rf_hz < WB_RING_CENTER_MIN_HZ) return 0;  // outer
     if (rf_hz < WB_RING_INNER_MIN_HZ)  return 1;  // center
     return 2;                                     // inner
@@ -925,10 +951,10 @@ static bool program_lo(uint64_t rf_hz, MixerSide side) {
 
     uint64_t lo = 0;
     switch (side) {
-        case MixerSide::LOW:   lo = WB_VARIANT_IF_HZ - rf_hz; break;
-        case MixerSide::BELOW: lo = rf_hz - WB_VARIANT_IF_HZ; break;
+        case MixerSide::LOW:   lo = wb_profile().if_hz - rf_hz; break;
+        case MixerSide::BELOW: lo = rf_hz - wb_profile().if_hz; break;
         case MixerSide::HIGH:
-        default:               lo = WB_VARIANT_IF_HZ + rf_hz; break;
+        default:               lo = wb_profile().if_hz + rf_hz; break;
     }
     if (!mrf_set(FUNC_FREQUENCY, lo)) {
         std::cerr << "Downconverter: failed to program LO to " << lo / 1e6 << " MHz" << std::endl;
@@ -939,7 +965,7 @@ static bool program_lo(uint64_t rf_hz, MixerSide side) {
     downconverter.side.store(side);
     std::cout << "Downconverter: RF " << rf_hz / 1e6 << " MHz -> LO " << lo / 1e6
               << " MHz (" << mixer_side_name(side) << " side, IF "
-              << WB_VARIANT_IF_HZ / 1e6 << " MHz)" << std::endl;
+              << wb_profile().if_hz / 1e6 << " MHz)" << std::endl;
     return true;
 }
 
@@ -1001,8 +1027,8 @@ static void probe_firmware() {
 }
 
 bool downconverter_init(uint64_t initial_rf_hz) {
-    std::cout << "Downconverter: initializing KrakenSDR Wideband LO (IF "
-              << WB_VARIANT_IF_HZ / 1e6 << " MHz)" << std::endl;
+    std::cout << "Downconverter: initializing " << wb_profile().label << " LO (IF "
+              << wb_profile().if_hz / 1e6 << " MHz)" << std::endl;
     {
         std::lock_guard<std::mutex> lock(mrf_mutex);
         if (!hid_is_open() && !hid_open_locked()) return false;
@@ -1027,7 +1053,9 @@ bool downconverter_init(uint64_t initial_rf_hz) {
     } else if (!downconverter_apply_rf(initial_rf_hz)) return false;
 
     board_configured = true;   // a reopen from now on re-sends mode, current and LO
-    if (fw_date.load() >= WB_MIN_SENSOR_FW) start_poller();
+    // Array-2400 has no INA219 / humidity sensor: every poll would fail (and
+    // hold the HID lock for its reply timeout)
+    if (fw_date.load() >= WB_MIN_SENSOR_FW && wb_profile().board_sensors) start_poller();
     std::cout << "Downconverter: ready - tuners parked at IF, retunes reprogram the LO ('s', no Flash save)"
               << std::endl;
     return true;

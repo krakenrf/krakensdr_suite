@@ -166,6 +166,11 @@ independent tuners). Every consumer masks the low byte.
   `heimdall_v2/config.h` and `kraken_doa_v2/include/config.hpp` must match;
   frequencies are `uint64_t` end to end. Not the same thing as wideband scan
   mode, which is refused with this variant.
+- **`--wideband_2G4`** (Array-2400, both apps): the same downconverter code
+  with a second profile (`wb_profile()`): IF 1420 MHz, below side only,
+  RF 2350-2540 MHz, one array, its own noise source on the CH0 GPIO1-6
+  (`WB2G4_*` in both config files; internal GPIO0 noise off).
+  `docs/dev/suite-reference.md` *Array-2400*.
 - **`--kerberos`** (KerberosSDR, no noise-source switch): it never
   calibrates on its own, because the antennas must be disconnected by hand;
   only the web UI's Full Recalibration runs one, and a retune marks the

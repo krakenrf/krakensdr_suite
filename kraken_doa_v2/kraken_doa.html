@@ -10400,14 +10400,16 @@ let freqUserChangeTimeout = null;
 // side availability, the ring indicator and the Wideband-topology radius.
 let wbVariant = { enabled:false, ifHz:1268000000, loMinHz:85e6, loMaxHz:5400e6,
                   ring1Hz:1000e6, ring2Hz:2500e6, ringRadii:[127.5,51,20.4],
-                  side:'high', array:0, loCurrent:3 };
+                  side:'high', array:0, loCurrent:3,
+                  // --wideband_2G4 (Array-2400): below side only, one array
+                  variant:'wideband', label:'KrakenSDR Wideband', belowOnly:false, rings:true };
 
 // Which mixer sides can reach this RF (mirrors the backend's range math)
 function wbSideAvail(freqMhz) {
   const hz = freqMhz * 1e6, IF = wbVariant.ifHz;
   return {
-    high:  hz <= wbVariant.loMaxHz - IF,
-    low:   hz <= IF - wbVariant.loMinHz,
+    high:  !wbVariant.belowOnly && hz <= wbVariant.loMaxHz - IF,
+    low:   !wbVariant.belowOnly && hz <= IF - wbVariant.loMinHz,
     below: hz >= IF + wbVariant.loMinHz && hz <= IF + wbVariant.loMaxHz
   };
 }
@@ -10415,6 +10417,7 @@ function wbSideAvail(freqMhz) {
 // Antenna ring the backend selects for this RF (outer/center/inner)
 function wbRingForFreq(freqMhz) {
   const hz = freqMhz * 1e6;
+  if (!wbVariant.rings) return 0;
   return hz < wbVariant.ring1Hz ? 0 : hz < wbVariant.ring2Hz ? 1 : 2;
 }
 
@@ -10429,11 +10432,22 @@ function applyWbVariant(wb) {
   wbVariant.side = (wb.side === 'low' || wb.side === 'below') ? wb.side : 'high';
   wbVariant.array = (wb.array === 1 || wb.array === 2) ? wb.array : 0;
   if (wb.lo_current >= 0 && wb.lo_current <= 7) wbVariant.loCurrent = wb.lo_current;
+  wbVariant.variant = wb.variant === 'wideband_2G4' ? 'wideband_2G4' : 'wideband';
+  wbVariant.label = typeof wb.label === 'string' ? wb.label : 'KrakenSDR Wideband';
+  wbVariant.belowOnly = wb.below_only === true;
+  wbVariant.rings = wb.rings !== false;
 
-  // The Wideband topology option only exists on this hardware
+  // The Wideband topology option only exists on the three-ring hardware
+  // (Array-2400 has one array: plain UCA with the user's radius)
+  const wbTopo = wbVariant.enabled && wbVariant.rings;
   const wbTopoBtn = $id('wbb');
-  if (wbTopoBtn) wbTopoBtn.style.display = wbVariant.enabled ? '' : 'none';
-  if (!wbVariant.enabled && currentTopology === 'WIDEBAND') sto('UCA');
+  if (wbTopoBtn) wbTopoBtn.style.display = wbTopo ? '' : 'none';
+  if (!wbTopo && currentTopology === 'WIDEBAND') sto('UCA');
+  // One mixer side: no side buttons to pick from
+  for (const name of ['high', 'low']) {
+    const b = $id('wbv-' + name);
+    if (b) b.style.display = wbVariant.belowOnly ? 'none' : '';
+  }
 
   const grp = $id('wbv-group');
   if (grp) grp.style.display = wbVariant.enabled ? '' : 'none';
@@ -10500,7 +10514,12 @@ function updateWbReadout() {
   const side = avail[wbVariant.side] ? wbVariant.side : (avail.high ? 'high' : 'below');
 
   const ringInd = $id('wbv-ring-ind');
-  if (ringInd) ringInd.textContent = 'Ring: ' + ringNames[ring];
+  if (ringInd) {
+    ringInd.textContent = wbVariant.rings ? 'Ring: ' + ringNames[ring] : wbVariant.label;
+    ringInd.title = wbVariant.rings
+      ? 'Active antenna ring - selected automatically by the tuned frequency: Outer below 1 GHz, Center 1-2.5 GHz, Inner above 2.5 GHz. Ring changes trigger a phase recalibration.'
+      : wbVariant.label + ': one antenna array, LO = RF - IF';
+  }
 
   for (const name of ['high', 'low', 'below']) {
     const b = $id('wbv-' + name);
