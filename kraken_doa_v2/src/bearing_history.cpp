@@ -2640,12 +2640,27 @@ struct Worker {
                 }
                 total = static_cast<int64_t>(ids.size());
             } else {
+                // (points / last in the span: a minute wholly inside by its head, an edge minute's decoded - as IDQ)
                 std::map<std::string, std::pair<int64_t, int64_t>> cnt;   // points, last
-                if (!each_piece(tr, t0 - (bids::PIECE_S - 1), t1 - 1, nullptr, [](const bids::DPiece&) { return false; }, [&](const bids::DPiece& p) {
+                if (!each_piece(tr, t0 - (bids::PIECE_S - 1), t1 - 1, nullptr, [&](const bids::DPiece& p) { return p.t0 < t0 || p.t0 + bids::PIECE_S > t1; },
+                                [&](const bids::DPiece& p) {
                         for (const auto& x : p.ids) {
+                            int64_t n = 0, l = 0;
+                            if (x.have_pts) {
+                                for (const auto& q : x.pts) {
+                                    const int64_t t = p.t0 + q.sec;
+                                    if (t < t0 || t >= t1) continue;
+                                    n++;
+                                    l = std::max(l, t);
+                                }
+                            } else {
+                                n = x.npts;
+                                l = p.t0 + x.l;
+                            }
+                            if (!n) continue;
                             auto& c = cnt[x.tid];
-                            c.first += x.npts;
-                            c.second = std::max(c.second, p.t0 + x.l);
+                            c.first += n;
+                            c.second = std::max(c.second, l);
                         }
                         return true;
                     }))
