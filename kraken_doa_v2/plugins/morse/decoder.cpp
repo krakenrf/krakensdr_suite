@@ -395,12 +395,13 @@ private:
         if (debug_)
             host.log(fmt("[%8.3f] ", ta) + fmt("ch%.0f word ", c.chan) + w.text + " [" + w.code + "]" +
                      fmt(" q%.2f", w.quality) + fmt(" %.1f WPM", wpm) + fmt(" bias %.1f", w.bias_ticks) +
-                     fmt(" .. %.3f", te));
+                     fmt(" .. %.3f", te) + (w.cut ? " cut" : ""));
         const bool clean = w.unknown == 0 && w.quality >= 0.75;
-        // a known transmitter's ID with its first or last marks lost: a cut word
+        // a known callsign with its first or last marks lost: a cut word (ARDF
+        // codes are each other's prefixes - MO, MOE - and have their own rule)
         bool cut = w.cut;
         for (const auto& [id, x] : txs_)
-            if (!cut && id != w.text && piece_of(w.code, id)) cut = true;
+            if (!cut && x.fox < 0 && id != w.text && !ardf_code(w.text) && piece_of(w.code, id)) cut = true;
         // a presumed transmitter, and the burst sends another's ID: the presumption ends now
         if (c.presumed && clean && !cut && !c.id.empty() && w.text != c.id && (ardf_code(w.text) || is_callsign(w.text))) {
             if (debug_) host.log(fmt("[%8.3f] ", ta) + fmt("ch%.0f presumption refuted: ", c.chan) + c.id + " / " + w.text);

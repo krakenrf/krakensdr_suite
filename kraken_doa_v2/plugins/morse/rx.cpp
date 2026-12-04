@@ -103,7 +103,8 @@ constexpr double UP_DB = 2.0, DOWN_DB = 1.0;
 constexpr int NC = 50, PERSIST = 25, SETTLE = 10, REF_N = 75;
 constexpr double LEVEL_STEP_DB = 3, FREQ_STEP_HZ = 15, MIX_STEP = 0.06;
 constexpr int EDGE_TICKS = 24;          // the FM observable counts from this long after carrier-up (and before down)
-constexpr int CUT_NEAR_CARRIER = 12;    // a mark starting this close to carrier-up may have started before it
+constexpr int CUT_NEAR_CARRIER = 12;
+constexpr double HELD_S = 2.0;           // a carrier burst this long is held through the marks (not keyed with them)    // a mark starting this close to carrier-up may have started before it
 constexpr double CARRIER_CUT_HZ = 3500;  // the carrier filter: an FM fox's ID and tune; a neighbour 5 kHz away out
 constexpr double COMB_MIN_HZ = 60;       // a sub-tone comb's spacing (CTCSS 67 - 254 Hz)
 constexpr double COMB_MAX_HZ = 260;
@@ -127,7 +128,9 @@ constexpr int BAD_WORDS = 2;
 // sub-tone this close; a new pitch then needs marks of two lengths, the
 // longer DASH_MIN .. DASH_MAX x the shorter
 constexpr double LOCK_HZ = 12, LOCK_CTCSS_HZ = 1.5;
-constexpr double DASH_MIN = 2.2, DASH_MAX = 5.0;           // a transmission reading this many bad words in a row may change its observable
+constexpr double DASH_MIN = 2.2, DASH_MAX = 5.0;
+constexpr double KEY_SPLAT_HZ = 160;     // a mark's edge in a 64 ms frame spreads the tone's line this far (bins at 5 x 15.6 Hz reached 20 x the median)
+constexpr double FM_SEEN_S = 30;         // the discriminator read the keying this recently: an FM tone           // a transmission reading this many bad words in a row may change its observable
 constexpr double TUNE_TOUCH = 1;        // a word this many units (4 - 15 ticks) from a tune's notes is cut
 
 }  // namespace
@@ -852,6 +855,21 @@ public:
     double unit_ticks() const { return ms_.unit_ticks() > 0 ? ms_.unit_ticks() : ms_.prior_unit_ticks(); }
     bool carrier_up() const { return state_ == UP; }
     const std::vector<Segment>& segments() const { return segs_; }
+    // the carrier's last burst before the open one lasted HELD_S or more (or none was seen)
+    bool last_burst_held() const {
+        int64_t b = -1;
+        double a = 0, e = 0;
+        for (auto it = segs_.rbegin(); it != segs_.rend(); ++it) {
+            if (it->open) continue;
+            if (b < 0) {
+                b = it->burst;
+                e = it->e_abs;
+            }
+            if (it->burst != b) break;
+            a = it->a_abs;
+        }
+        return b < 0 || e - a >= HELD_S * FS;
+    }
     // its carrier tracker saw a carrier at or after input index t
     bool carrier_since(double t) const { return decided_ < 0 || state_ == UNKNOWN || state_ == UP || (last_up_ >= 0 && seg_abs(last_up_) >= t); }
     // the sub-tone its last segments measured (0 = none)
@@ -966,7 +984,8 @@ private:
     int bad_run_ = 0;                // words in a row that read badly
     int64_t pend_a_ = -1000000, pend_e_ = -1000000;
     int64_t lock_t_ = -1, lock_seg_ = 0;
-    double lock_tone_ = 0, lock_freq_ = 0, lock_ct_ = 0;      // a clear word read on the tone: when, in which segment
+    double lock_tone_ = 0, lock_freq_ = 0, lock_ct_ = 0;
+    int64_t fm_seen_t_ = -1;                  // the last tick the discriminator read the keying      // a clear word read on the tone: when, in which segment
     std::deque<std::pair<int64_t, int64_t>> tune_;
     std::vector<uint8_t> tmask_ = std::vector<uint8_t>(WIN_TICKS, 0);
     // tone candidates: pitches seen as lines, checked for keying in the kept samples
@@ -1190,11 +1209,11 @@ private:
     }
     // bins no other note is looked for in: the sub-tone's comb around the
     // carrier, the pitch and its harmonics, and their products with the sub-tone (kct bins)
-    static bool frame_skip(int k, int kf, int kct) {
+    static bool frame_skip(int k, int kf, int kct, int near = 4) {
         const int a = std::abs(k);
         if (a < static_cast<int>(std::ceil(COMB_MAX_HZ / SBIN_HZ))) return true;
         for (int m = 1; m <= 4; m++) {
-            if (std::abs(a - m * kf) <= 4) return true;
+            if (std::abs(a - m * kf) <= near) return true;
             if (kct > 0)
                 for (int j = 1; j <= 2; j++)
                     if (std::abs(a - m * kf - j * kct) <= 2 || std::abs(a - m * kf + j * kct) <= 2) return true;
@@ -1218,11 +1237,14 @@ private:
         }
         return bg;
     }
-    float frame_other(const DFrame& fr, int view, int kf, const std::vector<float>& bg) const {
+    // edge: a mark's edge in the frame (its keying splatters the tone's line
+    // over KEY_SPLAT_HZ either side)
+    float frame_other(const DFrame& fr, int view, int kf, const std::vector<float>& bg, bool edge = false) const {
         const int lo = view ? 1 - NDB : 0, kc = kct();
+        const int near = edge ? static_cast<int>(std::lround(KEY_SPLAT_HZ / SBIN_HZ)) : 4;
         float other = 0;
         for (int k = view ? 1 : 0; k < NDB; k++) {
-            if (frame_skip(k, kf, kc)) continue;
+            if (frame_skip(k, kf, kc, near)) continue;
             const float b = bg[static_cast<size_t>(k - lo)], x = frame_at(fr, view, k);
             if (!view) {
                 if (x >= BUSY_OVER * b) other = std::max(other, x - b);
@@ -1237,6 +1259,7 @@ private:
     // - a tune is playing. Its ticks are no keying (they end a transmission)
     // and a word next to them is cut (a tune's notes at the tone's pitch)
     void live_tune(const DFrame& fr) {
+        if (fm_read()) fm_seen_t_ = t_;
         if (tone_ <= 0 || src_ < SRC_TONE || var_ < 0 || !lv_[src_][var_].ok) return;
         const int span = VC[var_] + VS[var_] - 1;
         const int64_t a = fr.t0 + 2 + span / 2 - 2, e = fr.t0 + 16 + 2 + span / 2 + 2;
@@ -1274,9 +1297,11 @@ private:
             // with the sub-tone and the noise make lines next to its marks there)
             if (v == 1 && !off) continue;
             // the discriminator only with the carrier up (a keyed carrier's
-            // gaps are the discriminator's noise, not another note)
-            if (v == 0 && !carrier_held(fr.t0, fr.t0 + 16)) continue;
-            const float other = frame_other(fr, v, kf, frame_bg(v, kf));
+            // gaps are the discriminator's noise, not another note) and when it
+            // reads the keying (an FM tone: an AM tone's dips make broadband
+            // discriminator noise, no note)
+            if (v == 0 && (!carrier_held(fr.t0, fr.t0 + 16) || !fm_seen())) continue;
+            const float other = frame_other(fr, v, kf, frame_bg(v, kf), !off);
             if (other <= 0 || db(other) < mark_db_[v] - BUSY_DB[v]) continue;
             // a tune plays on: two such frames in a row (one alone may be a click)
             const bool run = pend_e_ >= a - 4;
@@ -1409,8 +1434,13 @@ private:
         }
         return ratio.size() < 2 || median_f(ratio) < SIDE_ASYM;
     }
-    // two pitches that may be one note seen twice (not the same line)
-    static bool subtone_apart(double f1, double f2) { return std::fabs(f1 - f2) >= 30; }
+    // two pitches a sub-tone's products apart (or neighbouring notes)
+    static bool subtone_apart(double f1, double f2) { return std::fabs(f1 - f2) <= COMB_MAX_HZ + 10; }
+    // the discriminator reads the keying: an FM tone (its line is the tone's
+    // own; an AM tone's discriminator is noise)
+    bool fm_read() const { return lv_[SRC_FM][best_var_[SRC_FM]].ok; }
+    // ... within the last FM_SEEN_S (its levels flicker while a tune plays)
+    bool fm_seen() const { return fm_seen_t_ >= 0 && t_ - fm_seen_t_ < static_cast<int64_t>(FM_SEEN_S / TICK_S); }
     // a key with Morse's two mark lengths (dash ~ 3 dots): a callsign ID has
     // both; a tune's notes of one length (and rests) don't
     static bool dot_dash(const Keyed& K) {
@@ -1446,7 +1476,7 @@ private:
         double bf = 0;
         for (auto& c : cands_) {
             if (checks >= CAND_CHECKS) break;
-            if (lk && !subtone_apart(c.f, tone_)) continue;
+            if (lk && !(fm_read() ? std::fabs(c.f - tone_) >= 30 : subtone_apart(c.f, tone_))) continue;
             const int64_t wait = static_cast<int64_t>(CAND_RECHECK_S / TICK_S) * (c.fails >= 3 ? 6 : 1);
             if (t_ - c.checked < wait) continue;
             c.checked = t_;
@@ -1486,12 +1516,18 @@ private:
             bf = c.f;
             break;
         }
+        // the lock carried over: another pitch only with Morse's two mark lengths
+        if (soft && !dot_dash(best) && !subtone_apart(bf, tone_)) {
+            if (dbg) std::fprintf(stderr, "  %.0f: no dots and dashes (soft lock)\n", bf);
+            return;
+        }
         if (tone_ > 0) {
             const Keyed cur = keyed_at(tone_);
             const bool same = cur.d > 0 && agreement(cur, best) >= SAME_KEYING;
             if (dbg) std::fprintf(stderr, "  vs tone %.0f d' %.1f same %d\n", tone_, cur.d, same);
-            if (same && subtone_apart(tone_, bf)) {
-                // the same Morse a sub-tone's pitch away: the stronger discriminator line
+            if (same && fm_read() && std::fabs(tone_ - bf) >= 30) {
+                // the same Morse at another pitch of an FM carrier (a sub-tone's
+                // product, a tune's note keyed with it): the stronger discriminator line
                 if (fline(bf, cur) < PRODUCT_RATIO * fline(tone_, cur)) return;
             } else {
                 if (lk) return;
@@ -1533,8 +1569,10 @@ private:
     // the key at level index d -> debounce -> the Morse stream
     void decide(int64_t d) {
         if (d == 0) ms_.set_visible(0, hard_near());
-        // the carrier came up: a tone observable sees from here (nothing was sent before)
-        if (src_ >= SRC_TONE && up_edge(d)) ms_.set_visible(d, CUT_NEAR_CARRIER);
+        // the carrier came up: a tone observable sees from here (nothing was sent
+        // before) - when the carrier is held through the marks (its last burst
+        // HELD_S or longer); a carrier keyed with the tone starts each mark
+        if (src_ >= SRC_TONE && up_edge(d) && last_burst_held()) ms_.set_visible(d, CUT_NEAR_CARRIER);
         bool key = false;
         const bool tune = src_ >= SRC_TONE && in_tune(d);
         if (tune && ms_.in_tx()) ms_.end_now(ev);
