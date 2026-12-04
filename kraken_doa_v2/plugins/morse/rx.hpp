@@ -182,6 +182,11 @@ public:
     double prior_unit_ticks() const { return prior_; }
     bool in_tx() const { return in_tx_; }
     int64_t tx_start() const { return tx_a_; }
+    // the end of the last word it gave in this transmission (-1: none yet)
+    int64_t tx_word_end() const { return tx_word_e_; }
+    // marks and words ending at or before tick t were given already: read
+    // again (their timing counts), not given twice
+    void mute_until(int64_t t) { mute_e_ = t; }
     // clean words (no unknown letter, timing fit >= 75 %) in this transmission
     int clean_words() const { return clean_tx_; }
     // the observable began to see at tick t: a mark starting within `near`
@@ -219,6 +224,8 @@ private:
     int curlen_ = 0;
     bool in_tx_ = false;
     int64_t tx_a_ = 0, last_mark_e_ = 0;
+    int64_t tx_word_e_ = -1;
+    int64_t mute_e_ = -1;
     int64_t vis_t_ = -1000000;       // the observable sees from this tick
     int vis_near_ = 0;
     bool cut_next_ = false;          // the next mark decoded is the transmission's first and touched it

@@ -65,6 +65,7 @@ constexpr double MAX_MARK_S = 2.0;
 constexpr double CHAN_IDLE_S = 30 * 60;
 constexpr double REPLACE_IDLE_S = 30;
 constexpr int64_t REPLAY_TICKS = 750;  // 3 s
+constexpr int64_t MUTE_SLACK = 10;     // 40 ms; words are >= 5 units (>= 120 ms at 50 WPM) apart
 // a mark this many dots long (or this long with no speed known) is a steady
 // note - a tune's, 0.5 s - not keying: it ends the transmission
 // - and never under LONG_MIN_S (a speed learnt from a tune's junk, 46 WPM,
@@ -129,7 +130,11 @@ constexpr int BAD_WORDS = 2;
 // longer DASH_MIN .. DASH_MAX x the shorter
 constexpr double LOCK_HZ = 12, LOCK_CTCSS_HZ = 1.5;
 constexpr double DASH_MIN = 2.2, DASH_MAX = 5.0;
-constexpr double KEY_SPLAT_HZ = 160;     // a mark's edge in a 64 ms frame spreads the tone's line this far (bins at 5 x 15.6 Hz reached 20 x the median)
+// a mark's edge in a 64 ms frame spreads the tone's own line this far (bins
+// 5 - 6 x 15.6 Hz off reached 20 - 65 x the median: an FM fox's tune read
+// the ID's first dash as a tune; its harmonics' bins stay narrow - a tune
+// note 120 Hz from the third harmonic was missed)
+constexpr double KEY_SPLAT_HZ = 110;
 constexpr double FM_SEEN_S = 30;         // the discriminator read the keying this recently: an FM tone           // a transmission reading this many bad words in a row may change its observable
 constexpr double TUNE_TOUCH = 1;        // a word this many units (4 - 15 ticks) from a tune's notes is cut
 
@@ -168,6 +173,7 @@ void MorseStream::reset() {
     word_fit_ = word_n_ = word_unknown_ = 0;
     cut_next_ = word_cut_ = false;
     clean_tx_ = 0;
+    tx_word_e_ = mute_e_ = -1;
 }
 
 void MorseStream::restart() {
@@ -212,6 +218,7 @@ void MorseStream::push(bool key, int64_t t, MorseEvents& ev) {
         word_fit_ = word_n_ = word_unknown_ = 0;
         flushed_char_ = flushed_word_ = false;
         clean_tx_ = 0;
+        tx_word_e_ = -1;
         word_cut_ = false;
         // its first mark began where the observable began to see: maybe not its start
         cut_next_ = t - vis_t_ <= vis_near_;
@@ -399,7 +406,7 @@ void MorseStream::decode_run(const Run& r, MorseEvents& ev) {
         mk.gap_before = gap_next_;
         mk.fit = fit;
         mk.cut = cut;
-        ev.marks.push_back(mk);
+        if (mk.e > mute_e_) ev.marks.push_back(mk);
         gap_next_ = GAP_INTRA;
         flushed_char_ = flushed_word_ = false;
         last_mark_e_ = r.a + r.len;
@@ -455,7 +462,7 @@ void MorseStream::flush_char(MorseEvents& ev) {
     word_unknown_ += !c;
     if (!word_code_.empty()) word_code_ += ' ';
     word_code_ += char_;
-    ev.chars += c ? c : "?";
+    if (word_e_ > mute_e_) ev.chars += c ? c : "?";
     char_.clear();
 }
 
@@ -468,6 +475,7 @@ void MorseStream::flush_word(MorseEvents& ev) {
     w.code = word_code_;
     w.a = word_a_;
     w.e = word_e_;
+    tx_word_e_ = word_e_;
     w.quality = word_n_ ? static_cast<double>(word_fit_) / word_n_ : 0;
     w.elements = word_n_;
     w.unknown = word_unknown_;
@@ -484,8 +492,10 @@ void MorseStream::flush_word(MorseEvents& ev) {
     if (w.unknown == 0 && w.quality >= 0.85 && w.text.size() >= 3 && !w.cut && w.code.find('.') != std::string::npos &&
         w.code.find('-') != std::string::npos)
         clean_tx_++;
-    ev.words.push_back(w);
-    ev.chars += ' ';
+    if (w.e > mute_e_) {
+        ev.words.push_back(w);
+        ev.chars += ' ';
+    }
     word_.clear();
     word_code_.clear();
     word_fit_ = word_n_ = word_unknown_ = 0;
@@ -989,7 +999,7 @@ private:
     std::deque<std::pair<int64_t, int64_t>> tune_;
     std::vector<uint8_t> tmask_ = std::vector<uint8_t>(WIN_TICKS, 0);
     // tone candidates: pitches seen as lines, checked for keying in the kept samples
-    struct Cand { double f; float p; int64_t seen, checked; int fails; };
+    struct Cand { double f; float p; int64_t seen, checked; int fails; int64_t first; };
     std::vector<Cand> cands_;
     // carrier: the carrier filter (+-the signal's width), its power, mean
     // frequency and slow envelope per tick; up / down; segments
@@ -1213,7 +1223,7 @@ private:
         const int a = std::abs(k);
         if (a < static_cast<int>(std::ceil(COMB_MAX_HZ / SBIN_HZ))) return true;
         for (int m = 1; m <= 4; m++) {
-            if (std::abs(a - m * kf) <= near) return true;
+            if (std::abs(a - m * kf) <= (m == 1 ? near : 4)) return true;
             if (kct > 0)
                 for (int j = 1; j <= 2; j++)
                     if (std::abs(a - m * kf - j * kct) <= 2 || std::abs(a - m * kf + j * kct) <= 2) return true;
@@ -1385,7 +1395,7 @@ private:
                 c.seen = t_;
                 return;
             }
-        if (cands_.size() < 8) cands_.push_back({f, p, t_, -1000000, 0});
+        if (cands_.size() < 8) cands_.push_back({f, p, t_, -1000000, 0, t_});
     }
     // check the candidates (strongest first, up to CAND_CHECKS each time, each
     // now and then); the clearest keyed one becomes the tone - unless the tone
@@ -1496,7 +1506,10 @@ private:
                 k.d = 0;
             }
             if (k.d <= 0) {
-                c.fails++;
+                // (a fail counts once the pitch's kept samples cover the window:
+                // an A2A fox at 33 dBHz failed thrice in its first 2.5 s and was
+                // looked at again only after 4.5 s more)
+                if (t_ - c.first >= static_cast<int64_t>(CAND_WINDOW_S / TICK_S)) c.fails++;
                 continue;
             }
             if (k.d > best.d) {
@@ -1619,7 +1632,7 @@ private:
     // the key observable just became valid (or a new tone): the last seconds
     // decided again with its levels (a transmission's first marks came before
     // the levels knew there was a signal)
-    void replay(int64_t from_tick, int64_t back = REPLAY_TICKS) {
+    void replay(int64_t from_tick, int64_t back = REPLAY_TICKS, int64_t mute = -1) {
         if (last_d_ < 0) return;
         const int64_t from = std::max({from_tick, last_d_ - back, t_ - WIN_TICKS + 1, clean_until_ + 1, int64_t(0)});
         if (from > last_d_) return;
@@ -1627,6 +1640,7 @@ private:
             std::fprintf(stderr, "REPLAY ch%d %.2f .. %.2f src %d var %d\n", serial_, from * TICK_S, last_d_ * TICK_S, src_, var_);
         ms_.abort(ev);
         ms_.restart();
+        ms_.mute_until(mute);
         ms_.set_visible(from, hard_near());
         raw_ = deb_ = false;
         deb_n_ = 0;
@@ -1772,8 +1786,20 @@ private:
         const bool ok_now = src_ >= 0 && var_ >= 0 && lv_[src_][var_].ok;
         // the key observable just became valid, or another one is clearer: the
         // last seconds decided again with it (unless they read already)
-        if (ok_now && ((!was_ok_ && !ms_.in_tx()) || ((src_ != s0 || var_ != v0) && ms_.clean_words() == 0)))
-            replay(tstart_[src_]);
+        // (a switch within a transmission: from before its first mark - clear
+        // of the cut a visibility start makes -, as far as the levels reach,
+        // the words it gave already read again but not given twice; a replay
+        // starting inside the ID's first dash lost it, one starting after a
+        // Farnsworth sender's word gaps split its next word's letters)
+        if (ok_now && ((!was_ok_ && !ms_.in_tx()) || ((src_ != s0 || var_ != v0) && ms_.clean_words() == 0))) {
+            int64_t back = REPLAY_TICKS, mute = -1;
+            if (ms_.in_tx() && last_d_ >= 0) {
+                back = std::max(back, last_d_ - (ms_.tx_start() - hard_near() - 2));
+                // (+ MUTE_SLACK: another variant's smoothing moves a mark's end a few ticks)
+                if (ms_.tx_word_end() >= 0) mute = ms_.tx_word_end() + MUTE_SLACK;
+            }
+            replay(tstart_[src_], back, mute);
+        }
         was_ok_ = ok_now;
     }
 

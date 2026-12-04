@@ -87,6 +87,9 @@ constexpr double PRESUME_SEP_HZ = 1500;
 constexpr double PRESUME_GAP_S = 900;
 constexpr double PRESUME_WAIT_S = 1.5;     // a burst's sub-tone is measured within this (else no presumption)
 constexpr double FM_HOLD_S = 2.0;          // an FM carrier on this long in one piece is held through the marks
+// whole-carrier packets' band clear of another channel's carrier by this
+// much (an A2A tone's sideband up to ~1.2 kHz from it), never under CLEAR_MIN_HZ
+constexpr double CLEAR_HZ = 1500, CLEAR_MIN_HZ = 1000;
 
 struct ArdfCode {
     const char* code;
@@ -654,7 +657,7 @@ private:
             t.end_s = std::min(e, a + PACKET_S);
             t.packet = true;
             t.freq_hz = c.freq;
-            t.bw_hz = bw > 0 ? bw : 12000;
+            t.bw_hz = clear_bw(c, bw > 0 ? bw : 12000);
             t.avg_s = avg_s_;
             t.keep_s = keep_s_;
             host.talker(t);
@@ -663,6 +666,16 @@ private:
         c.att_to = std::max(c.att_to, e);
         c.id_last_e = std::max(c.id_last_e, e);
         x.last_t = std::max(x.last_t, e);
+    }
+
+    // the packets' band: the carrier's width, but clear of every other
+    // channel's carrier by CLEAR_HZ (an A2A beacon 5.5 kHz from an FM fox sat
+    // inside its 12 kHz and pulled its bearing 1 deg)
+    double clear_bw(const ChanState& c, double bw) const {
+        double half = bw / 2;
+        for (const auto& kv : chans_)
+            if (&kv.second != &c) half = std::min(half, std::fabs(kv.second.freq - c.freq) - CLEAR_HZ);
+        return std::max(2 * half, CLEAR_MIN_HZ);
     }
 
     // a mark's samples, less half the detector's lengthening at each end and a margin
