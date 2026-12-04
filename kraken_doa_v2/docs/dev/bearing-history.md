@@ -2239,9 +2239,12 @@ their bearings over the graph, show who was on the air at a moment and draw one 
   archives, `recover()`, deletes) like the seconds. `n` = its points. Before fix round 3 a chunk change split
   nearly every minute's piece over two rows (writes every 5.0-5.2 s, so the change wanders through the minute),
   and every question decoded every point of every ID of those minutes (the review: 9,520 of 10,080 minutes of a
-  7-day store in two rows; IDQ 7 d 2.3 s and cut - the table under "Wire"). A store written before stays so
-  until the rotation takes those minutes: they are read right, the slow way (`t_fix seedcmp` on `seed_ids.py
-  --layout split`). A row of the key in the open chunk that this program cannot decode (a later head version,
+  7-day store in two rows; IDQ 7 d 2.3 s and cut - the table under "Wire"). A store written before stays so -
+  also after the rotation archived those minutes: the archive keeps both pieces of a minute and the reader
+  combines them (the last review: 24 h x 100 IDs written by fbf6ba81's writer, all but 10 min archived - IDQ 24 h
+  366 ms, IDT 717 ms, against 36 / 51 ms from this writer) - until those minutes are deleted with their archive
+  files; they are read right, the slow way (`t_fix seedcmp` on `seed_ids.py --layout split`). No released
+  receiver wrote such a store (the IDs are first released with this writer). A row of the key in the open chunk that this program cannot decode (a later head version,
   damage) is never overwritten or deleted by the writer (fix round 2, S4), nor a row of an earlier chunk by a
   join: the piece waits and a new chunk starts, so its points go into a row beside the foreign one (`t_fix v3`: a
   version-3 head kept byte for byte, the 20 points since in a row of their own; before, the `INSERT OR REPLACE`
@@ -2296,7 +2299,9 @@ their bearings over the graph, show who was on the air at a moment and draw one 
   show yet) - it has no point left; never while one of this store's files can't be read. Heard again: a new
   entry of the same key. The ID texts are bound and read by length (R13): "AB" and "AB<00>X" are two IDs.
 - **Bounds while recording** (fix round 1, R1): at most ID_OPEN_MAX 4,000 open pieces, ID_PTS_MAX 120,000 points
-  held in them, ID_RES_MAX 100,000 results waiting for a write; beyond, a result is given up. A write that fails
+  held in them (tested when a result is taken: a write that reads rows back for late results can hold more until
+  the next result lets them go - the last review saw 151,300 once, at 1,700 IDs a second with 5 % of them also
+  70 s late), ID_RES_MAX 100,000 results waiting for a write; beyond, a result is given up. A write that fails
   (the disk full, the store read-only) gives up every piece that waited for it, as the VFO's seconds are given up
   ("N seconds lost"); every result given up - a full queue, a cap, a failed write, the open pieces dropped when a
   debug playback starts or ends (`drop_open`, fix round 2 S4: before, not counted; `t_fix v3`) - is counted in
@@ -2313,12 +2318,17 @@ their bearings over the graph, show who was on the air at a moment and draw one 
   minute (1,800: 1.1 % of the results, 1-2 seconds a minute short; 2,000: 5.3 %, seconds 0-3 and 58), and at
   2,500 IDs every second 20.6 %, 13 seconds of every minute (0-3 and 48-59, the reviewer saw 47-59). ID_RES_MAX
   (100,000 waiting) is not reached by any of these (10,000 waiting at most at 2,500). Every result given up is in
-  `dropped`. These numbers hold at EVERY phase of the writes in the minute since fix round 3 (T2; `t_fix capsw
+  `dropped`. For results that come within their minute these numbers hold at EVERY phase of the writes in the minute since fix round 3 (T2; `t_fix capsw
   N 1`: the recording started at each of the 60 seconds of a minute, stored + given up = taken, the directory's
   counts = the store's): at the points cap the worker first lets go of the pieces already written (at most once a
-  write; a later result of such a minute reads its row back, as after the retiring), so the cap gives up results
-  only when the unwritten points alone reach it - 1,600 and 1,700 IDs: 0 given up at all 60 phases; 1,800:
-  0.89-1.12 % (the worst phase 1); 2,000: 4.36-5.31 % (phase 1). Round 2's sentence held at one phase only: the
+  write; a later result of such a minute reads its row back, as after the retiring), so the cap counts
+  only the pieces that hold an unwritten result - each whole, the written part of its minute too (a piece with
+  one unwritten result is not let go) - 1,600 and 1,700 IDs: 0 given up at all 60 phases; 1,800:
+  0.89-1.12 % (the worst phase 1); 2,000: 4.36-5.31 % (phase 1). Late results lower these numbers, because a
+  result for an earlier minute brings that minute's whole piece back (the last review's probe, 5 % of the IDs
+  also sending a result 70 s late: 1,200 IDs 0 given up; 1,400 IDs 5.3-7.0 % at phases 7 / 22 / 37 / 52; 1,700
+  IDs 7.1-7.2 % at phases 7 / 22, 0 at phases 0 / 37 / 52), and the write reads rows back: a write at 1,700 IDs
+  a second 14.5 ms mean / 40 ms longest without late results, 28-31 / 56 ms with them (x86). Round 2's sentence held at one phase only: the
   writer before (fbf6ba81, `t_fix_old capsw`) held a written piece until it retired, and the minute's chunk change
   freed what the rows of the chunk before held - wherever the change fell in the minute, so which seconds were lost
   depended on the phase: 1,300 IDs 0 at every phase, 1,400 up to 0.14 % (phases 5-9, the seconds where the held
@@ -7029,7 +7039,8 @@ wire field changed; `ok` false / flag 2 now also say a store row did not decode 
   seedcmp`: the 24 h ADS-B day seeded in all three answers every form the same (split vs the others: one
   IDT bearing 0.1 deg apart, the sum in another order), the split one at round 2's cost (IDQ 24 h 405 vs 55 ms,
   IDT 24 h 716 vs 58 ms, 271,755 vs 0 ID sections decoded) - a store written before this round stays on the slow
-  path for those minutes until the rotation takes them. The round-2 split tests run on the writer before
+  path for those minutes, in the store and in its archives, until they are deleted (the last review; the Store
+  bullet under "IDs in the history" has the numbers). The round-2 split tests run on the writer before
   (`old:` = ID_JOIN_S 0): `t_fix old:split 1-4`, `old:flags`, `old:keep`, `old:cut 0 / 1`; `t_ids` runs a third
   of its seeds on each of: the writer before, joins at PROTECT_S, joins only within a few seconds. Mutants (6):
   the own row never joined, a fresh piece's rows never joined, a row joined whatever the rotation may take (own /
