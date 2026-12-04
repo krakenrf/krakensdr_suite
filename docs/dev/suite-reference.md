@@ -1515,10 +1515,12 @@ except:
   WIDEBAND DoA topology falls back to UCA (set the array's radius in UCA)
 - All five channels (CH0-CH4) carry RF
 - Noise: the KrakenSDR's own noise source (GPIO0) stays OFF; the array's
-  noise source and its RF switches hang off GPIO1-6 of the channel-0 chip
-  (GPIO1 = the CH0 bias tee). `wideband_set_noise_path()` writes
-  `WB2G4_NOISE_GPIO` / `WB2G4_ANTENNA_GPIO` (GPIO1 only, from the bench
-  measurement: GPIO1 on = noise on, antenna path about 36 dB down)
+  is switched by the CH0 bias tee = GPIO1 of the channel-0 chip (noise
+  source VDD + NOISE_CTRL, which also throws the noise / antenna switch).
+  The board itself runs from USB (the bias tees can't supply it): LNAs and
+  RF switch always powered, the CH1-CH4 bias-tee inputs end in a choke and a
+  test point. `wideband_set_noise_path()` writes `WB2G4_NOISE_GPIO` /
+  `WB2G4_ANTENNA_GPIO` (GPIO1 only; measured: GPIO2-5 change nothing)
 - A startup frequency outside the range (the compiled-in 100 MHz, one saved
   by another variant) starts at `WB2G4_DEFAULT_RF_HZ` (2450 MHz)
 - Status JSON `downconverter.variant` (`"wideband"` / `"wideband_2G4"`),

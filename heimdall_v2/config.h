@@ -166,7 +166,13 @@
 #define WB2G4_LO_MIN_HZ       930000000ULL
 #define WB2G4_LO_MAX_HZ      1120000000ULL
 #define WB2G4_DEFAULT_RF_HZ  2450000000ULL   // startup RF when the saved one is out of range
-// CH0 GPIO1..GPIO6 with the noise source routed / with the antennas routed
+// CH0-chip GPIO1..GPIO6 = the KrakenSDR's CH0..CH4 bias tees (GPIO6 unused).
+// Array-2400 as built: the board runs from USB (the KrakenSDR bias tees
+// can't supply its current), LNAs and RF switch always powered; only the CH0
+// bias tee (GPIO1) is used - noise source VDD + NOISE_CTRL, which also
+// throws the noise / antenna switch. The CH1-CH4 bias-tee inputs end in a
+// choke and a test point. (The schematic's LNA bypass / LNA enable / switch
+// VDD on GPIO2-5 are not fitted.)
 #define WB2G4_NOISE_GPIO     {1, 0, 0, 0, 0, 0}
 #define WB2G4_ANTENNA_GPIO   {0, 0, 0, 0, 0, 0}
 
