@@ -67,8 +67,11 @@ constexpr double REPLACE_IDLE_S = 30;
 constexpr int64_t REPLAY_TICKS = 750;  // 3 s
 // a mark this many dots long (or this long with no speed known) is a steady
 // note - a tune's, 0.5 s - not keying: it ends the transmission
+// - and never under LONG_MIN_S (a speed learnt from a tune's junk, 46 WPM,
+// made every dash of the next ID a "steady note")
 constexpr double LONG_UNITS = 6.5;
 constexpr double LONG_S = 1.2;
+constexpr double LONG_MIN_S = 0.3;
 // tones: a candidate pitch keys when, in its observables rebuilt over the
 // last CAND_WINDOW_S of kept samples, its levels are keyed (Levels.ok) with
 // >= CAND_MARKS marks <= CAND_MARK_S long and >= CAND_GAPS gaps <= CAND_GAP_S
@@ -119,7 +122,12 @@ constexpr double CHANGE_SIGMAS = 4;     // a segment change: also this many time
 constexpr double SIGMA_RATE = 0.01;     // ... learnt over ~100 ticks
 constexpr double LOCK_S = 30;           // a tone that read a clear word stays (no carrier tracked: this long)
 constexpr double SHORT_END_S = 1.0;     // a transmission of a few marks (no speed of its own) is over after this pause, with a known speed
-constexpr int BAD_WORDS = 2;           // a transmission reading this many bad words in a row may change its observable
+constexpr int BAD_WORDS = 2;
+// the tone's lock carried to the carrier's next burst: frequency and
+// sub-tone this close; a new pitch then needs marks of two lengths, the
+// longer DASH_MIN .. DASH_MAX x the shorter
+constexpr double LOCK_HZ = 12, LOCK_CTCSS_HZ = 1.5;
+constexpr double DASH_MIN = 2.2, DASH_MAX = 5.0;           // a transmission reading this many bad words in a row may change its observable
 constexpr double TUNE_TOUCH = 1;        // a word this many units (4 - 15 ticks) from a tune's notes is cut
 
 }  // namespace
@@ -209,7 +217,8 @@ void MorseStream::push(bool key, int64_t t, MorseEvents& ev) {
 
 bool MorseStream::long_note(int len) const {
     const double u = unit_ > 0 ? unit_ : prior_;
-    return len * TICK_S > LONG_S || (u > 0 && len > LONG_UNITS * u + std::max(0.0, bias_));
+    return len * TICK_S > LONG_S ||
+           (u > 0 && len > LONG_UNITS * u + std::max(0.0, bias_) && len * TICK_S > LONG_MIN_S);
 }
 
 void MorseStream::add_run(const Run& r, MorseEvents& ev) {
@@ -467,7 +476,11 @@ void MorseStream::flush_word(MorseEvents& ev) {
     w.word_u = t_word_;
     w.cut = word_cut_;
     word_cut_ = false;
-    if (w.unknown == 0 && w.quality >= 0.85 && w.text.size() >= 3 && !w.cut) clean_tx_++;
+    // a clean word gives the next transmission its speed - one with dots and
+    // dashes (a word of one mark kind, "IEE" from a tune, has no dot length of its own)
+    if (w.unknown == 0 && w.quality >= 0.85 && w.text.size() >= 3 && !w.cut && w.code.find('.') != std::string::npos &&
+        w.code.find('-') != std::string::npos)
+        clean_tx_++;
     ev.words.push_back(w);
     ev.chars += ' ';
     word_.clear();
@@ -840,7 +853,7 @@ public:
     bool carrier_up() const { return state_ == UP; }
     const std::vector<Segment>& segments() const { return segs_; }
     // its carrier tracker saw a carrier at or after input index t
-    bool carrier_since(double t) const { return !segs_.empty() && (segs_.back().open || segs_.back().e_abs >= t); }
+    bool carrier_since(double t) const { return decided_ < 0 || state_ == UNKNOWN || state_ == UP || (last_up_ >= 0 && seg_abs(last_up_) >= t); }
     // the sub-tone its last segments measured (0 = none)
     double ctcss() const {
         for (auto it = segs_.rbegin(); it != segs_.rend(); ++it)
@@ -952,7 +965,8 @@ private:
     int mark_n_ = 0;
     int bad_run_ = 0;                // words in a row that read badly
     int64_t pend_a_ = -1000000, pend_e_ = -1000000;
-    int64_t lock_t_ = -1, lock_seg_ = 0;      // a clear word read on the tone: when, in which segment
+    int64_t lock_t_ = -1, lock_seg_ = 0;
+    double lock_tone_ = 0, lock_freq_ = 0, lock_ct_ = 0;      // a clear word read on the tone: when, in which segment
     std::deque<std::pair<int64_t, int64_t>> tune_;
     std::vector<uint8_t> tmask_ = std::vector<uint8_t>(WIN_TICKS, 0);
     // tone candidates: pitches seen as lines, checked for keying in the kept samples
@@ -973,7 +987,8 @@ private:
     std::vector<uint8_t> cst_;       // per tick: UNKNOWN / DOWN / UP
     std::vector<int> uprun_;         // per tick: UP ticks in a row up to it
     std::vector<float> pw_, fq_, fw_, ev_;
-    int64_t decided_ = -1;           // the last tick whose carrier state is decided
+    int64_t decided_ = -1;
+    int64_t last_up_ = -1;           // the last tick decided up           // the last tick whose carrier state is decided
     int state_ = UNKNOWN, want_n_ = 0;
     double noise_in_ = 0;            // the finder's noise per input sample
     double nratio_ = 1;              // the measured noise over the finder's
@@ -1258,6 +1273,9 @@ private:
             // the channel's spectrum only in a whole gap (the tone's own products
             // with the sub-tone and the noise make lines next to its marks there)
             if (v == 1 && !off) continue;
+            // the discriminator only with the carrier up (a keyed carrier's
+            // gaps are the discriminator's noise, not another note)
+            if (v == 0 && !carrier_held(fr.t0, fr.t0 + 16)) continue;
             const float other = frame_other(fr, v, kf, frame_bg(v, kf));
             if (other <= 0 || db(other) < mark_db_[v] - BUSY_DB[v]) continue;
             // a tune plays on: two such frames in a row (one alone may be a click)
@@ -1284,6 +1302,16 @@ private:
         return false;
     }
 
+    // the next burst of the same carrier (its frequency and sub-tone) as the
+    // one whose tone read a clear word, with that tone still: a new pitch then
+    // needs Morse's two mark lengths (a tune before the ID keys at its notes)
+    bool soft_locked() const {
+        if (lock_seg_ <= 0 || segs_.empty() || std::fabs(tone_ - lock_tone_) >= 30) return false;
+        const Segment& g = segs_.back();
+        if (!g.open || !g.settled || g.id == lock_seg_) return false;
+        return std::fabs(g.freq_hz - lock_freq_) <= LOCK_HZ &&
+               ((g.ctcss_hz <= 0 && lock_ct_ <= 0) || std::fabs(g.ctcss_hz - lock_ct_) <= LOCK_CTCSS_HZ);
+    }
     bool locked() const {
         if (lock_seg_ > 0 && !segs_.empty() && segs_.back().open && segs_.back().id == lock_seg_) return true;
         return lock_t_ >= 0 && t_ - lock_t_ < static_cast<int64_t>(LOCK_S / TICK_S) && state_ != DOWN && segs_.empty();
@@ -1296,6 +1324,11 @@ public:
         if (w.cut || w.unknown || w.quality < 0.9 || w.text.size() < 3) return;
         lock_t_ = t_;
         lock_seg_ = !segs_.empty() && segs_.back().open ? segs_.back().id : 0;
+        lock_tone_ = tone_;
+        if (lock_seg_) {
+            lock_freq_ = segs_.back().freq_hz;
+            lock_ct_ = segs_.back().ctcss_hz;
+        }
     }
     // a word (stream ticks) next to a tune's notes: TUNE_TOUCH units (clamped) on either side
     bool touches_tune(int64_t a, int64_t e) const {
@@ -1352,9 +1385,49 @@ private:
         }
         return v.size() < 2 ? 0.0f : median_f(v);
     }
-    static bool subtone_apart(double f1, double f2) {
-        const double d = std::fabs(f1 - f2);
-        return d <= COMB_MAX_HZ + 10;
+    // a pitch's RF sidebands in the frames inside its marks: AM's and FM's are
+    // a pair of equal power; a carrier on one side only (a neighbour keying
+    // - two neighbours taking turns at +-f look like a pair on average) is no tone
+    bool pair_in_marks(double f, const Keyed& K) const {
+        const int k = static_cast<int>(std::lround(f / SBIN_HZ));
+        if (k < 1 || k + 1 >= NDB || K.on.empty()) return true;
+        std::vector<float> ratio, tmp;
+        for (const auto& fr : dfr_) {
+            if (fr.t0 < 0) continue;
+            bool on = true;
+            for (int64_t t = fr.t0 + 2; t < fr.t0 + 14 && on; t++) {
+                const int64_t i = t - K.first;
+                on = i >= 0 && i < static_cast<int64_t>(K.on.size()) && K.on[static_cast<size_t>(i)];
+            }
+            if (!on) continue;
+            auto at = [&](int j) { return std::max({fr.r[j - 1 + NDB], fr.r[j + NDB], fr.r[j + 1 + NDB]}); };
+            const float up = at(k), lo = at(-k);
+            tmp.assign(fr.r, fr.r + 2 * NDB);
+            const float noise = median_f(tmp) + 1e-30f;
+            if (std::max(up, lo) < 10 * noise) continue;   // too weak to tell (FM with J1 ~ 0)
+            ratio.push_back(std::max(up, lo) / (std::min(up, lo) + 1e-30f));
+        }
+        return ratio.size() < 2 || median_f(ratio) < SIDE_ASYM;
+    }
+    // two pitches that may be one note seen twice (not the same line)
+    static bool subtone_apart(double f1, double f2) { return std::fabs(f1 - f2) >= 30; }
+    // a key with Morse's two mark lengths (dash ~ 3 dots): a callsign ID has
+    // both; a tune's notes of one length (and rests) don't
+    static bool dot_dash(const Keyed& K) {
+        std::vector<int> m;
+        int run = 0;
+        for (size_t i = 0; i <= K.on.size(); i++) {
+            if (i < K.on.size() && K.on[i]) {
+                run++;
+                continue;
+            }
+            if (run > 0) m.push_back(run);
+            run = 0;
+        }
+        if (m.size() < 4) return false;
+        std::sort(m.begin(), m.end());
+        const double sh = m[m.size() / 4], lo = m[(m.size() * 9) / 10 < m.size() ? (m.size() * 9) / 10 : m.size() - 1];
+        return lo >= DASH_MIN * sh && lo <= DASH_MAX * sh;
     }
     void check_cands() {
         cands_.erase(std::remove_if(cands_.begin(), cands_.end(),
@@ -1365,6 +1438,7 @@ private:
         // (one fox per burst; a tune's notes with rests between them can look
         // like slow keying) - but for its own product with the sub-tone
         const bool lk = tone_ > 0 && locked();
+        const bool soft = tone_ > 0 && !lk && soft_locked();
         std::sort(cands_.begin(), cands_.end(), [](const Cand& x, const Cand& y) { return x.p > y.p; });
         const bool dbg = fdebug();
         int checks = 0;
@@ -1379,6 +1453,18 @@ private:
             checks++;
             Keyed k = keyed_at(c.f);
             if (dbg) std::fprintf(stderr, "CAND ch%d %.0f d' %.1f (tone %.0f) t %.2f\n", serial_, c.f, k.d, tone_, t_ * TICK_S);
+            if (k.d > 0 && soft && !dot_dash(k)) {
+                // checked below against the tone when it is the same Morse
+                const Keyed cur = keyed_at(tone_);
+                if (!(cur.d > 0 && agreement(cur, k) >= SAME_KEYING)) {
+                    if (dbg) std::fprintf(stderr, "  %.0f: no dots and dashes (soft lock)\n", c.f);
+                    k.d = 0;
+                }
+            }
+            if (k.d > 0 && !pair_in_marks(c.f, k)) {
+                if (dbg) std::fprintf(stderr, "  %.0f one-sided: another carrier\n", c.f);
+                k.d = 0;
+            }
             if (k.d <= 0) {
                 c.fails++;
                 continue;
@@ -1751,6 +1837,7 @@ private:
         cst_[w] = static_cast<uint8_t>(st);
         const int prev = i > 0 ? uprun_[static_cast<size_t>((i - 1) % WIN_TICKS)] : 0;
         uprun_[w] = st == UP ? prev + 1 : 0;
+        if (st == UP) last_up_ = i;
     }
     bool up_edge(int64_t d) const {
         if (d < 1 || d > decided_) return false;
@@ -1758,6 +1845,13 @@ private:
     }
     // the FM observable counts at tick k (variant v): the carrier up over
     // everything its level spans, clear of the up / down edges' clicks
+    // the carrier up over ticks [a, e) as far as decided (and up since)
+    bool carrier_held(int64_t a, int64_t e) const {
+        if (decided_ < 0 || state_ == UNKNOWN) return true;   // no carrier tracked: no gating
+        const int64_t j = std::min(e - 1, decided_);
+        if (j < a) return state_ == UP;
+        return uprun_[static_cast<size_t>(j % WIN_TICKS)] >= j - a + 1 && (j == e - 1 || state_ == UP);
+    }
     bool fm_valid(int64_t k, int v) const {
         const int64_t e = k + 6;     // ... and a few ticks before the carrier drops (its click)
         if (e > decided_ || state_ == UNKNOWN) return state_ == UNKNOWN && decided_ < 0;
@@ -1802,7 +1896,7 @@ private:
             if (!segs_.empty()) {
                 const Segment& p = segs_.back();
                 std::fprintf(stderr, "SEG ch%d #%lld end cause %d: %.2f..%.2f lvl %.1f f %.1f ctcss %.1f bw %.0f\n", serial_,
-                             static_cast<long long>(p.id), cause, p.a_abs / FS, (seg_abs(a)) / FS, p.level_db, p.freq_hz, p.ctcss_hz, p.bw_hz);
+                             static_cast<long long>(p.id), cause, p.a_abs / FS, p.e_abs / FS, p.level_db, p.freq_hz, p.ctcss_hz, p.bw_hz);
             }
             std::fprintf(stderr, "SEG ch%d open %.2f cause %d (t %.2f)\n", serial_, seg_abs(a) / FS, cause, t_ * TICK_S);
         }
@@ -2456,11 +2550,11 @@ void Receiver::finder() {
         const Comb* mine = nullptr;
         for (const auto& cb : combs)
             if (std::fabs(cb.c - c->freq()) <= 40) mine = &cb;
-        // another carrier near it: only while its tracker sees a carrier (a
+        // another carrier near it: for a held carrier (a keyed tone) only while its tracker sees a carrier (a
         // spectrum's fading lines after carrier-down are nobody's), and not
         // a line its sub-tone's pitch away (its own comb, partly seen)
-        const bool up = c->carrier_since(now - FS);
-        const double ct = c->ctcss();
+        const bool up = c->src() == SRC_CARRIER || c->carrier_since(now - FS);   // a keyed carrier's tracker is as narrow as its line
+        const double ct = c->src() == SRC_CARRIER ? 0 : c->ctcss();   // a keyed carrier has no sub-tone
         for (const Line& l : lines) {
             const double d = std::fabs(l.f - c->freq());
             if (d <= 40 && !own) own = &l;

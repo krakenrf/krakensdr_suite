@@ -196,7 +196,9 @@ public:
     }
     // a word it gave turned out to be cut (a tune's): it no longer counts as read Morse
     void uncount(const Word& w) {
-        if (clean_tx_ > 0 && w.unknown == 0 && w.quality >= 0.85 && w.text.size() >= 3) clean_tx_--;
+        if (clean_tx_ > 0 && w.unknown == 0 && w.quality >= 0.85 && w.text.size() >= 3 &&
+            w.code.find('.') != std::string::npos && w.code.find('-') != std::string::npos)
+            clean_tx_--;
     }
     // ... dropping the letter and word in progress (they are read again)
     void abort(MorseEvents& ev) {
