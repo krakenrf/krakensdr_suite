@@ -99,7 +99,12 @@ struct Stream {
     // VFO band whose iq_scale is the tuner's full scale. 0 = not given: a band
     // recorded before 2026-12 holds 16384 x the VFO's own samples (x 2.4 MHz /
     // bandwidth the tuner's level - SIGMF.md, "VFO band levels")
+    // A malformed value (not a number, <= 0, NaN, outside 0.5 .. 2400) reads
+    // as 0 but has_vfo_gain stays true: the samples are normalised, nothing
+    // is divided at playback
     double vfo_gain = 0;
+    bool has_vfo_gain = false;   // the key is there (a band recorded since 2026-12-05)
+    double bw_hz = 0;            // krakensdr:bandwidth_hz: the band's width (new band files; 0 = not given)
     std::vector<Capture> captures;
 };
 
@@ -128,14 +133,14 @@ struct Recording {
     std::vector<std::array<double, 4>> track;   // [t_s, lat, lon, heading (-1 = none)]
     int64_t start_ms = 0;
 };
-// The width (Hz) a VFO band recording was made at, from its metadata alone:
-// the collection's krakensdr:band bandwidth_hz, else the recorder's "VFO D<n>
-// band <x> kHz" in core:description (0.1 kHz; the form Send IQ sends: no
-// collection, or one without the width), else 2.4 MHz / the rate (the
-// efficient width of that decimation - a custom width plays up to 3.5 dB
-// loud, SIGMF.md). A width whose decimation doesn't give the recording's
-// rate is not taken. 0 = not a band recording. how (optional): "band",
-// "description" or "rate"
+// The width (Hz) a VFO band recording was made at, from its metadata alone,
+// through the VFO's limits (clamp_bandwidth_hz): the collection's
+// krakensdr:band bandwidth_hz, else the first stream's krakensdr:bandwidth_hz
+// (band files since 2026-12-05), else the recorder's "VFO D<n> band <x> kHz"
+// in core:description (0.1 kHz - what an older Send IQ archive carries),
+// else 2.4 MHz / the rate (exact for a width that fills its rate; a custom
+// width plays up to 6 dB loud - SIGMF.md). 0 = not a band recording.
+// how (optional): "band", "meta", "description" or "rate"
 double band_width_hz(const Recording& r, const char** how = nullptr);
 // path: a recording folder, a .sigmf archive, a .sigmf-collection or a
 // .sigmf-meta file

@@ -7,6 +7,7 @@
 
 #include "config.hpp"        // SAMPLE_RATE_HZ, decimation_for_bandwidth
 #include "geo_address.hpp"   // geo::json_parse
+#include "utils/parse_num.hpp"  // is_finite_value
 
 #include <openssl/evp.h>
 
@@ -444,6 +445,7 @@ void read_kraken(const Json& o, Recording* r) {
         r->band_offset_hz = num(b->get("offset_hz"), r->band_offset_hz);
         r->tuner_hz = num(b->get("tuner_hz"), r->tuner_hz);
         r->band_bw_hz = num(b->get("bandwidth_hz"), r->band_bw_hz);
+        if (!is_finite_value(r->band_bw_hz) || r->band_bw_hz <= 0) r->band_bw_hz = 0;
     }
     if (const Json* s = o.get("krakensdr:station"); s && s->type == Json::OBJ && !r->station_valid) {
         const double la = num(s->get("lat"), NAN), lo = num(s->get("lon"), NAN);
@@ -493,8 +495,11 @@ bool load_stream(const Files& f, const std::string& meta_name, Stream* s, Json* 
     if (s->nch < 1 || s->nch > 64) return *err = meta_name + ": bad core:num_channels", false;
     s->index = static_cast<int>(num(g->get("spatial:channel_index"), -1));
     s->iq_scale = num(g->get("krakensdr:iq_scale"), 0);
+    s->has_vfo_gain = g->get("krakensdr:vfo_gain") != nullptr;
     s->vfo_gain = num(g->get("krakensdr:vfo_gain"), 0);
-    if (!(s->vfo_gain > 0) || !std::isfinite(s->vfo_gain)) s->vfo_gain = 0;
+    if (!is_finite_value(s->vfo_gain) || s->vfo_gain < 0.5 || s->vfo_gain > 2400) s->vfo_gain = 0;
+    s->bw_hz = num(g->get("krakensdr:bandwidth_hz"), 0);
+    if (!is_finite_value(s->bw_hz) || s->bw_hz <= 0) s->bw_hz = 0;
     if (meta->get("global")->get("core:metadata_only") && meta->get("global")->get("core:metadata_only")->b)
         return *err = meta_name + " is metadata only (no samples)", false;
     // the dataset: <base>.sigmf-data, or a non-conforming one (core:dataset)
@@ -554,13 +559,15 @@ bool load_stream(const Files& f, const std::string& meta_name, Stream* s, Json* 
 double band_width_hz(const Recording& r, const char** how) {
     if (how) *how = "";
     if (r.format != "band" || !(r.rate > 0)) return 0;
-    const int D = static_cast<int>(std::lround(SAMPLE_RATE_HZ / r.rate));
-    if (D < 1 || std::fabs(D * r.rate - SAMPLE_RATE_HZ) > 0.5) return 0;
-    // a width is taken only if it runs at the recording's rate
-    auto fits = [&](double w) { return w > 0 && w <= SAMPLE_RATE_HZ && decimation_for_bandwidth(static_cast<int>(std::lround(w))) == D; };
-    if (fits(r.band_bw_hz)) {
+    // a width that is known is taken as it is (through the VFO's limits) -
+    // never the rate's, which is up to 6 dB off for a custom width
+    if (r.band_bw_hz > 0) {
         if (how) *how = "band";
-        return r.band_bw_hz;
+        return clamp_bandwidth_hz(r.band_bw_hz);
+    }
+    if (!r.streams.empty() && r.streams[0].bw_hz > 0) {
+        if (how) *how = "meta";
+        return clamp_bandwidth_hz(r.streams[0].bw_hz);
     }
     // the recorder's description: "... VFO D<n> band <x> kHz[ - notes]"
     for (size_t at = r.description.find("VFO D"); at != std::string::npos; at = r.description.find("VFO D", at + 5)) {
@@ -570,14 +577,14 @@ double band_width_hz(const Recording& r, const char** how) {
         const char* p = r.description.c_str() + k + 6;
         char* end = nullptr;
         const double khz = std::strtod(p, &end);
-        if (end == p || std::strncmp(end, " kHz", 4) != 0) continue;
-        if (fits(khz * 1e3)) {
-            if (how) *how = "description";
-            return std::round(khz * 1e3);
-        }
+        if (end == p || std::strncmp(end, " kHz", 4) != 0 || !is_finite_value(khz) || khz <= 0) continue;
+        if (how) *how = "description";
+        return clamp_bandwidth_hz(khz * 1e3);
     }
+    const int D = static_cast<int>(std::lround(SAMPLE_RATE_HZ / r.rate));
+    if (D < 1 || std::fabs(D * r.rate - SAMPLE_RATE_HZ) > 0.5) return 0;
     if (how) *how = "rate";
-    return SAMPLE_RATE_HZ / static_cast<double>(D);
+    return clamp_bandwidth_hz(SAMPLE_RATE_HZ / static_cast<double>(D));
 }
 
 bool open_recording(const std::string& path_in, Recording* r, std::string* err) {

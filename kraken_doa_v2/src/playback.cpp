@@ -457,11 +457,16 @@ struct RecSource {
         else if (dt.kind == 'i') scale = 1.0 / std::ldexp(1.0, dt.bits - 1);
         else if (dt.kind == 'u') scale = 1.0 / (std::ldexp(1.0, dt.bits - 1) - 0.5);
         else scale = 1.0;
-        if (r.format == "band" && dt.kind == 'i' && dt.bits == 16 && r.streams[0].iq_scale > 0 && !(r.streams[0].vfo_gain > 0)) {
+        // an older band recording: the recorder's band, the vfo_gain KEY
+        // absent (a present but unusable value = normalised samples: nothing
+        // divided) and the old scale. Not the extension's version - Send IQ
+        // writes 1.1.0 into an older file's collection. No auto-ranging:
+        // +-32767 there is clipping, not signal
+        if (r.format == "band" && dt.kind == 'i' && dt.bits == 16 && r.streams[0].iq_scale == 16384 && !r.streams[0].has_vfo_gain) {
             const char* how = "";
             const double bw = sigmf::band_width_hz(r, &how);
             if (bw > 0) {
-                old_gain = rec::vfo_gain_for(static_cast<int>(std::lround(bw)));
+                old_gain = std::clamp(rec::vfo_gain_for(static_cast<int>(std::lround(bw))), 1.0, 2400.0);
                 old_gain_from = how;
                 scale /= old_gain;
             }

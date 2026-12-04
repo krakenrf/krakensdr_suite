@@ -80,9 +80,11 @@ constexpr int64_t NO_DATA_MS = 5000;
 // I or Q (sqrt 2 x the L1 norm of every plan's whole cascade over its gain,
 // 1 kHz - 1.5 MHz), 20.6k counts; the worst one built (every sample a corner
 // of the 8 bits, in phase with the cascade) reaches 2.30, a saturated tone
-// 1.27 - 1.84 - at 16384 the first would clip. The
-// quantisation of the 16 bits stays below the tuner's own: its 8-bit noise
-// alone is 0.37 counts rms at 1 kHz (docs/dev/recorder.md, "Band scale").
+// 1.27 - 1.84 - at 16384 the first would clip (12288 too: 2.50 x 12288 =
+// 30.7k counts leaves no margin). The cost, the 16 bits' rounding next to
+// the tuner's own noise in a narrow band: +0.57 dB of noise at 1 kHz over
+// an RTL-SDR's quietest floor (~0.5 LSB), +0.3 dB at 2 kHz, <= 0.17 dB from
+// 5 kHz, <= 0.05 dB over 2 LSB (docs/dev/recorder.md, "Band scale").
 // Until 2026-12 the samples were written unnormalised at 16384 (a 24 kHz
 // band clipped from -34 dBFS); those files carry no krakensdr:vfo_gain
 // (SIGMF.md, "VFO band levels").
@@ -478,7 +480,9 @@ std::string meta_json(const IqSession& s, int k, const std::string& sha) {
       << (s.band ? "band" : "full") << "\"";
     // vfo_gain marks the samples as normalised: iq_scale counts = the tuner's
     // full scale (a file without it: x16384 of the VFO's own level, SIGMF.md)
-    if (s.band) o << ",\"krakensdr:iq_scale\":" << fmt(BAND_SCALE, 0) << ",\"krakensdr:vfo_gain\":" << fmt(s.vfo_gain, 4);
+    if (s.band)
+        o << ",\"krakensdr:iq_scale\":" << fmt(BAND_SCALE, 0) << ",\"krakensdr:vfo_gain\":" << fmt(s.vfo_gain, 4)
+          << ",\"krakensdr:bandwidth_hz\":" << fmt(s.band_bw_hz, 0);
     o << "},\"captures\":[";
     for (size_t i = 0; i < s.segs.size(); i++) o << (i ? "," : "") << seg_json(s, s.segs[i], k);
     o << "],\"annotations\":[]}";
