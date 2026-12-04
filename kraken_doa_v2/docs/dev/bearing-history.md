@@ -2285,8 +2285,8 @@ archive leave `idblk` rows the readers skip. Nothing it does corrupts or wipes e
   frequency's recording holds IDs (the probe's `total`), the span's list has some, an ID is picked or the
   filter has text. Until then, and on an older receiver, the window is the one without IDs - nothing else sent,
   drawn or mutated (tested against the base page, `t_noid`); while the frequency has none the probe repeats every
-  10 s at Now (a decoder's first ID shows within ~10 s; measured with the P25 scene: 33 s after the start, the
-  first unit's call ending ~25 s in), every 30 s in the past.
+  10 s at Now (a decoder's first ID shows within ~10 s; measured with the P25 scene on a fresh store: the units in
+  the list 2-13 s after the page was up - 33 s with a 30 s probe), every 30 s in the past.
 - The control (`#bh-idm`, next to the frequency selector): Whole signal / Every <kind> (N) / the picked ID
   (`bhUi.idm`, `bhUi.id`). N = the span's IDs (the list's `total`); the kind named as the DF panel's "Every ..."
   (`rdfKinds`: aircraft, radio, device ...; "talker" when mixed).
@@ -6448,11 +6448,11 @@ said.
   - end to end on seeded stores (receiver `testb` = 6b8e7f30, its `seed_ids.py`-like store: ADS-B 1090 MHz, P25
     154.43 MHz as an earlier frequency, ISM 433.92 MHz) with real mouse / keys: 18 / 18 incl. the budgets on a
     3 h ADS-B span (300 of ~420 IDs listed, 64 traces of 91 rows): a draw with the traces +0.0 ms (the traces'
-    image, once per answer, 10 ms), a pointer move 0.03 ms, a list rebuild 16 ms (25 ms with its layout; was 79 ms
-    before the rows' dates were cached and 66 ms with layout before `content-visibility`) - load 20-27 on 16 cores
-    during these runs; screenshots at 1600 x 1000 and 390 px (no horizontal scroll);
-  - live P25 (the real decoder, a fake heimdall looping the three-unit scene): the three units listed 33 s after
-    the start with bearings 0.0 off, 21 trace points within 0.0 deg of their unit and on the VFO's ridge, a unit
-    picked at Now followed the present: 9 / 9;
+    image, once per answer, 8-10 ms), a pointer move 0.02-0.03 ms, a list rebuild 11-16 ms (22-34 ms with its
+    layout; was 79 ms before the rows' dates were cached, and with layout 66-78 ms without `content-visibility`) -
+    load 20-32 on 16 cores during these runs; screenshots at 1600 x 1000 and 390 px (no horizontal scroll);
+  - live P25 (the real decoder, a fake heimdall looping the three-unit scene, a fresh store): the three units
+    listed 2-13 s after the page was up with bearings 0.0 off, 16-21 trace points within 0.0 deg of their unit and
+    on the VFO's ridge, a unit picked at Now followed the present: 9 / 9;
   - compatibility: this page on worktree-bearing-freq-picker 24db7dbf and main 9d6f2523 (a remembered pick in the
     settings): nothing of the IDs sent or shown, the pick forgotten, no exception, no rejected command: 9 / 9 each.
