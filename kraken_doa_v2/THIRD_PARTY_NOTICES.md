@@ -9,7 +9,9 @@ every component in their `licenses/` folder.
 
 No component of kraken_doa, its plugin library (`plugins/lib`) or the plugin
 SDK is under the GPL, AGPL or LGPL (glibc on Linux and the GCC runtime are
-system libraries, see below). One decoder plugin is itself a GPL program,
+system libraries, see below; Codec 2, LGPL, is the system's library that the
+plugins load at run time for M17 voice - never linked or contained, section
+3). One decoder plugin is itself a GPL program,
 built separately from them: `plugins/ism` and `plugins/flarm` (section 1a).
 
 ## 1. Third-party code in this folder
@@ -87,6 +89,18 @@ having the rights (including any patent rights) to use them.
   Ubuntu multiverse, MSYS2, Homebrew); the dab plugin loads it at run time
   and never contains or ships it. AAC / HE-AAC may be covered by patents in
   some countries.
+- **M17 voice**: Codec 2 (libcodec2, David Rowe and contributors,
+  LGPL-2.1), the system's shared library: the plugins load it at run time
+  (`plugins/lib/dig_vocoder.cpp`, `Codec2Lib`; `KRAKEN_CODEC2_LIB`) and are
+  neither linked against it nor contain any of its code or headers.
+  `install.sh` installs the distribution's package (Debian / Ubuntu
+  `libcodec2-<version>`, Homebrew `codec2`); on Windows you install it from
+  MSYS2 (`mingw-w64-ucrt-x86_64-codec2`) and copy its DLL yourself - the
+  Windows package does not contain it. The one exception to "not
+  distributed": the Docker image installs Debian's unmodified package, as it
+  does the image's other Debian runtime libraries - its licence is in
+  `/usr/share/doc/libcodec2-*/copyright`, its source in the Debian archive
+  (`apt-get source codec2`).
 - **AI assistant**: Claude Code (Anthropic's terms), Python with numpy / scipy
   (BSD-3-Clause), bubblewrap, socat, curl.
 

@@ -476,6 +476,136 @@ int AmbeStream::decode49(const char d[49], int errs, float* out) {
     return r;
 }
 
+// ---------------------------------------------------------------------------
+// Codec 2 (the system's libcodec2, loaded at run time) - dig_vocoder.hpp
+// ---------------------------------------------------------------------------
+Codec2Lib& Codec2Lib::instance() {
+    static Codec2Lib c;
+    return c;
+}
+
+Codec2Lib::Codec2Lib() {
+    std::vector<std::string> names;
+    if (const char* e = std::getenv("KRAKEN_CODEC2_LIB")) {
+        std::string v = e;
+        if (v == "none" || v == "off") {
+            status_ = "disabled (KRAKEN_CODEC2_LIB=" + v + ")";
+            return;
+        }
+        if (!v.empty()) names.push_back(v);
+    }
+#if defined(_WIN32)
+    // dlfcn-win32's LoadLibrary: next to the plugin's working directory
+    // (kraken_doa_v2, like libmbe.dll), the system folders, PATH
+    for (const char* n : {"libcodec2.dll"})
+#elif defined(__APPLE__)
+    // Homebrew's codec2: lib/libcodec2.dylib (-> libcodec2.<version>.dylib),
+    // under /opt/homebrew (Apple silicon) or /usr/local (Intel)
+    for (const char* n : {"libcodec2.dylib", "/opt/homebrew/lib/libcodec2.dylib", "/usr/local/lib/libcodec2.dylib",
+                          "libcodec2.1.2.dylib", "/opt/homebrew/lib/libcodec2.1.2.dylib", "/usr/local/lib/libcodec2.1.2.dylib",
+                          "libcodec2.1.1.dylib", "/opt/homebrew/lib/libcodec2.1.1.dylib", "/usr/local/lib/libcodec2.1.1.dylib"})
+#else
+    // Debian / Ubuntu name the runtime package libcodec2-<version> and its
+    // file libcodec2.so.<version> (no plain libcodec2.so without -dev)
+    for (const char* n : {"libcodec2.so.1.2", "libcodec2.so.1.1", "libcodec2.so.1.0", "libcodec2.so.0.9", "libcodec2.so"})
+#endif
+        names.push_back(n);
+    void* h = nullptr;
+    std::string used;
+    for (const auto& n : names) {
+        h = dlopen(n.c_str(), RTLD_NOW | RTLD_LOCAL);
+        if (h) { used = n; break; }
+    }
+    if (!h) {
+        status_ = "not installed (libcodec2)";
+#if defined(_WIN32)
+        // MSYS2's libcodec2.dll imports libgcc_s_seh-1.dll (-> libwinpthread-1.dll):
+        // copied alone it fails to load just like a missing file - tell them apart
+        // ("lacks the": the page shows the Voice codec fact in red, digCodecFactBad)
+        if (FILE* f = std::fopen("libcodec2.dll", "rb")) {
+            std::fclose(f);
+            status_ = "libcodec2.dll found, but it lacks the DLLs it needs beside it (libgcc_s_seh-1.dll, libwinpthread-1.dll)";
+        }
+#endif
+        return;
+    }
+    // only the file name in the status (a KRAKEN_CODEC2_LIB path may be long)
+    std::string shown = used;
+    const size_t sl = shown.find_last_of("/\\");
+    if (sl != std::string::npos) shown = shown.substr(sl + 1);
+    create_ = reinterpret_cast<decltype(create_)>(dlsym(h, "codec2_create"));
+    destroy_ = reinterpret_cast<decltype(destroy_)>(dlsym(h, "codec2_destroy"));
+    decode_ = reinterpret_cast<decltype(decode_)>(dlsym(h, "codec2_decode"));
+    samples_ = reinterpret_cast<decltype(samples_)>(dlsym(h, "codec2_samples_per_frame"));
+    bits_ = reinterpret_cast<decltype(bits_)>(dlsym(h, "codec2_bits_per_frame"));
+    if (!create_ || !destroy_ || !decode_ || !samples_ || !bits_) {
+        status_ = shown + " lacks the Codec 2 functions";
+        return;
+    }
+    // The modes by behaviour: codec2.h's CODEC2_MODE_3200 = 0 and
+    // CODEC2_MODE_1600 = 2 (stable since the 0.x releases; checked against
+    // libcodec2 1.0.1), taken only when the library says 64 bits make 160
+    // (3200) / 320 (1600) samples - another numbering would be refused
+    // rather than decoded with the wrong mode
+    auto probe = [&](int mode, int samples) {
+        void* st = create_(mode);
+        if (!st) return false;
+        const bool ok = bits_(st) == 64 && samples_(st) == samples;
+        destroy_(st);
+        return ok;
+    };
+    if (probe(0, 160)) mode3200_ = 0;
+    if (probe(2, 320)) mode1600_ = 2;
+    if (mode3200_ < 0 || mode1600_ < 0) {
+        status_ = shown + " lacks the Codec 2 3200 / 1600 modes";
+        return;
+    }
+    status_ = shown;
+    ok_ = true;
+}
+
+void* Codec2Lib::create(int rate) const {
+    if (!ok_ || (rate != 3200 && rate != 1600)) return nullptr;
+    return create_(rate == 3200 ? mode3200_ : mode1600_);
+}
+
+void Codec2Lib::destroy(void* st) const {
+    if (ok_ && st) destroy_(st);
+}
+
+void Codec2Lib::decode(void* st, int16_t* out, const uint8_t* bytes8) const {
+    if (ok_ && st) decode_(st, reinterpret_cast<short*>(out), bytes8);
+}
+
+Codec2Stream::Codec2Stream(int rate) : rate_(rate == 1600 ? 1600 : 3200) {
+    st_ = Codec2Lib::instance().create(rate_);
+    pcm_.assign(static_cast<size_t>(samples()), 0);
+}
+
+Codec2Stream::~Codec2Stream() { Codec2Lib::instance().destroy(st_); }
+
+void Codec2Stream::reset() {
+    // Codec 2 keeps its synthesis state (phases, the previous frame's
+    // parameters for 1600's interpolation): a new state per transmission
+    if (st_) {
+        Codec2Lib::instance().destroy(st_);
+        st_ = Codec2Lib::instance().create(rate_);
+    }
+    lim_.reset();
+}
+
+int Codec2Stream::decode(const uint8_t* bytes8, float* out) {
+    const int n = samples();
+    if (!st_) {
+        std::fill(out, out + n, 0.0f);
+        return -1;
+    }
+    Codec2Lib::instance().decode(st_, pcm_.data(), bytes8);
+    for (int i = 0; i < n; i++) out[i] = static_cast<float>(pcm_[static_cast<size_t>(i)]) * (1.0f / 32768.0f);
+    lim_.process(out, n);
+    return n;
+}
+
 }  // namespace dig
 
 // ---------------------------------------------------------------------------

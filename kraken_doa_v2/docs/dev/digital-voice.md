@@ -199,6 +199,26 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   (random: 1.46 octaves), 28 % of the time active. Nobody listened to any
   call; decoded audio existed only in memory for these figures. The L-band
   downlink carries only the ground-to-aircraft half of a call
+- M17 (2026-12, `plugins/m17`; *plugin-m17*): Codec 2 at 3200 bit/s (two
+  8-byte frames a 40 ms stream frame) or 1600 bit/s (one, beside 8 data
+  bytes), through `dig::Codec2Lib` / `Codec2Stream` (`plugins/lib/
+  dig_vocoder.cpp`), which dlopens the SYSTEM's libcodec2 - LGPL-2.1, so
+  only as a dynamic library: neither it nor its header is built, vendored
+  or copied (the five functions used are declared by hand, and the 3200 /
+  1600 mode numbers are checked by behaviour at load). `KRAKEN_CODEC2_LIB` = a
+  path, or `none` / `off`; else Linux libcodec2.so.1.2 / .1.1 / .1.0 /
+  .0.9 / libcodec2.so, macOS libcodec2.dylib (+ Homebrew's), Windows
+  libcodec2.dll (MSYS2's: it needs libgcc_s_seh-1.dll and
+  libwinpthread-1.dll beside it - WINDOWS.md). Install: `apt install
+  libcodec2-1.2` (or -1.0 / -0.9, whichever the release has), `brew install
+  codec2`. Output through a `VoiceLimiter` like `AmbeStream`; one stream per
+  plugin process, reset per transmission. Codec 2 draws on the C library's
+  rand() (unvoiced phases): a bit-exact reference decode needs a fresh
+  process. The codecs box: `codec2_ok` / `codec2`, row "Codec 2
+  (libcodec2)"; the Voice codec fact "Codec 2: <file>" / "Codec 2: not
+  installed (libcodec2)" (red, like the others). Checked against the
+  library's own decode of the same frames: identical but for int16 rounding
+  (`plugin-m17.md`)
 - Codec availability: ⚙ Setup Settings → Decoders (above), and each voice plugin sets a "Voice codec" fact (e.g.
   "AMBE+2: libmbe.so.1 (mbelib 1.3.0)" / "not installed"), and its voice
   state says "... codec not installed" while someone listens. The page

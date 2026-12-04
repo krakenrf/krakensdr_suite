@@ -203,9 +203,9 @@ the end of `kraken_doa_v2/CLAUDE.md`). Decoders also have
   how controls and text are written on the whole page), `theme.md` (the
   colour palette), `icons.md` (the icon set: no emoji)
 - Decoders (every decoder is a plugin): `decoder-plugins.md`,
-  `digital-decoders.md`, `digital-voice.md`, `digital-squelch.md`,
-  `doa-per-talker.md`, `fixed-frequency-decoders.md`, and
-  `plugin-<id>.md` per plugin
+  `digital-decoders.md`, `digital-voice.md` (also M17's Codec 2),
+  `digital-squelch.md`, `doa-per-talker.md`, `fixed-frequency-decoders.md`,
+  and `plugin-<id>.md` per plugin
 - Scanning: `saved-frequency-scan.md` (the discrete, continuous and
   saved-frequency scanners are mutually exclusive), `saved-frequencies.md`
 - Trunked systems: `trunk-following.md` (a voice VFO per granted call,
@@ -345,7 +345,9 @@ the end of `kraken_doa_v2/CLAUDE.md`). Decoders also have
   added to any file, voice codecs and any `*.exe` / `*.dll`. install.sh
   registers both per clone.
 - Voice codecs (ETSI TETRA, AMBE / mbelib, libfdk-aac for DAB+) are never
-  committed or packaged (licensing); users install them themselves.
+  committed or packaged (licensing); users install them themselves. Codec 2
+  (M17, LGPL): the distro package from install.sh / Docker, dlopened; on
+  Windows the user adds the DLL.
 
 ### Testing run.sh
 - Running a copy of run.sh still stops the live stack: it replaces the tmux

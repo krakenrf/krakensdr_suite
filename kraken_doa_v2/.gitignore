@@ -69,6 +69,8 @@ api_token
 plugins/*/build/
 # prebuilt test-signal generators (Windows: plugins/Makefile)
 plugins/*/tools/build/
+# a plugin's own test programs (plugins/m17/tests/run_unit.sh)
+plugins/*/tests/build/
 plugins/sdk/build/
 # AI Signal Lab: per-receiver config and session data (captures, analyses)
 ai/ai_config.json

@@ -225,7 +225,8 @@ docker-data/codecs/                           optional self-built voice codecs (
                                               cdecoder, sdecoder; libfdk-aac.so.2 for DAB+ -
                                               README "Digital voice codecs"; for Inmarsat Aero
                                               voice the libmbe.so.1 is libaeroambe's build, which
-                                              serves the other decoders too)
+                                              serves the other decoders too). Codec 2 (M17 voice)
+                                              needs nothing here: the image has Debian's libcodec2
 docker-data/whisper_models/                   Voice to Text speech models ("⬇ Get" in ⚙ Setup Settings → 🗣 Voice to Text)
 docker-data/kraken_doa/transcripts.jsonl      Voice to Text history (🗣 Transcription)
 docker-data/kraken_doa/decoder_logs/          Decoder Logging files (a folder per decoder, transcripts/),

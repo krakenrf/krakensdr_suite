@@ -60,8 +60,8 @@ client page was redesigned. It now follows the client's palette and rules:
   (`../../../kraken_doa_v2/docs/dev/sidebar.md`): labels of one to three
   words without colons, states in a few words, everything else in a `?` help
   tip (`<span class="help">?<span class="tip">…</span></span>`, opened on
-  hover, focus or a tap and placed inside the window by `tipPlace`) or a
-  `title`. Readouts that carry numbers (the phase line under the graph, the
+  hover, focus or a tap, shown in the tips' layer above the `?`; *Help tips*
+  below) or a `title`. Readouts that carry numbers (the phase line under the graph, the
   Wideband board) stay as they are. No emoji: the few icons are inline SVG
   drawn for this page in the client's icon style (16 x 16, `stroke-width
   1.6`, `currentColor`; `ICONS` in the script, filled into
@@ -167,9 +167,8 @@ for a longer explanation.
   element-count select goes back to the count in use; while its question is
   open a STATE leaves the select alone). STATE and frames keep updating the
   page underneath an open dialog.
-- It is the top layer (z-index 300, over the sticky bar); help tips inside
-  it still show (no `transform` on the card, the tips are
-  `position:fixed`). Phone: the card fits 320 px, buttons are at least
+- It is over the page (z-index 300, over the sticky bar); its help tip shows
+  over it, in the tips' layer (*Help tips*). Phone: the card fits 320 px, buttons are at least
   40 px high and wrap.
 
 The converted sites:
@@ -187,6 +186,106 @@ showed "1/1/70" times) and counts updates now; "No data" (was "Waiting for C
 program...") came up whenever the per-second frame counter had just
 restarted, so it uses a total now; the lag table's states read Measuring /
 Servo / Converged instead of upper case.
+
+## Help tips (2026-12-03)
+
+The user reported that tooltips showed under the mouse and under other
+elements, hidden and hard to read, and asked for them on top. Measured on
+this page (headless Chromium, every `?` by hover, focus and tap, the dialog's
+`?`, each window edge, the sticky bar, a phone, a window smaller than a
+tip):
+
+- **Under the pointer**: `tipPlace` put the tip below the `?`, so the
+  cursor's image (it hangs down and to the right of the pointer) or the
+  finger lay over its first lines - every hover and every tap.
+- **Under other elements, see-through**: the tip was a child of its `?`, so
+  it lived in its row's stacking context. The noise source / FFT graphs /
+  per-bin EQ rows get `.disabled` (opacity .5) while the page is connecting
+  and during every calibration: an open tip there (keyboard focus, or pinned
+  when a calibration starts) was drawn at half opacity and the later rows,
+  their switches and `?`s painted over it.
+- **Under the scroll bar**: the window size came from `innerWidth` /
+  `innerHeight`, which include a classic scroll bar, so a tip near the right
+  edge ended 7 px under it.
+
+Now:
+
+- **One layer**: while a tip shows, its `.tip` element moves into
+  `#tip-layer` (fixed, `z-index` 1000, a child of `<body>`, never made
+  `inert` by the dialog; nothing newer than the page already uses, so no
+  fallback is needed) and goes back into its `?` when it closes. No
+  row, card, sticky bar, band or dialog can paint over it, fade it or clip
+  it. The `?`'s markup, attributes, look and text are unchanged; `.wide`
+  goes onto the tip while it is in the layer. Code that changes a tip's
+  text by id still works while it is open (`kerberos-sw-win`); the `?`
+  keeps its tip as `tipEl`.
+- **Placement** (`tipPos`, a pure function): above the `?`, centred on it
+  and kept 8 px inside the window (`clientWidth` / `clientHeight`, without
+  scroll bars); below only without room above; beside it when neither has
+  room. It stays 6 px clear of the `?` and of the cursor box: the arrow /
+  help cursor's image (hotspot at the top left, 16 x 24 px) anywhere the
+  pointer can still go on the `?` and its touch area (the phone layout's
+  `::after`, read from the CSS), or a finger round a tap (32 x 64 px,
+  mostly below the touch point). Without room for that it keeps clear of
+  where the pointer is and the `?`, then of the `?` alone; with no room at
+  all (a tip taller than the window) it goes over them, inside the window.
+  Keyboard focus has no pointer: only the `?`. The pointer is kept relative
+  to its `?`, so a scroll re-places an open tip with its `?` as before.
+  The page has no tip on a large control (the `title`s stay the browser's
+  own tooltips, which are on top and placed by the browser), so there is no
+  pointer-anchored mode.
+- **A tip in the layer exists only while its `?` is rendered**: every child
+  of `#tip-layer` has an owner that is connected and has a box. A tip that
+  left its `?` would otherwise outlive it - pinned, on a card a STATE update
+  hides, it stayed on the page, and a scroll put it in the window's corner.
+  One place enforces it: while a tip is open a frame loop (`tipWatchStep`,
+  `requestAnimationFrame`; none runs on the idle page) checks the owner, and
+  `tipPlace` refuses an owner without a box. A `?` hidden (an ancestor's
+  `display:none` / `hidden`), removed or rebuilt takes its tip back within a
+  frame and unpins it; shown again it stays closed. The same loop re-places
+  the tip when its `?` moves (a banner or the Wideband card appearing above
+  it - the tip follows, as it does on a scroll), when its text changes its
+  size (`kerberos-sw-win`: an open tip above its `?` grows towards it) or
+  when the window's size changes; a `?` moved out of the window closes it,
+  as a scroll does. Today's page paths that hide a `?`: `applyWidebandState`
+  (the Wideband card, the bias tees), `applyGenericState` (the noise source,
+  per-bin EQ, periodic check and bias tees rows, the Array Elements card) -
+  both from STATE, so a tip pinned before the first STATE after a connect is
+  the reachable case; the dialog removes its `?` only after `tipClose`. No
+  code rebuilds a `?` with `innerHTML`; one rebuilt while its tip is open
+  would come back without its text (the text is in the layer at that
+  moment), so build them once in the markup or with `createElement`.
+- Everything else as before: hover opens and leaving closes, a press or
+  Enter / Space pins, a press elsewhere and Esc close, a scroll moves it
+  and closes it when its `?` leaves the window, focus opens and blur
+  closes, a tap opens and pins. The `?`s of disabled rows still don't
+  answer the pointer (`pointer-events:none`), only focus.
+
+Tests (scratch, no heimdall: the page from a static server, its WebSocket
+failing): the check samples 96 points of the open tip with
+`elementsFromPoint` while every element takes pointer events (paint order),
+multiplies the opacity of the tip and its ancestors, and intersects it with
+the cursor box and the `?`. 154 measurements (1600 x 900, 1280 x 720, a
+390 x 844 phone with touch, 360 x 240): before 5 painted over, 5
+see-through, 113 under the cursor box, 12 under the scroll bar; after none.
+In 360 x 240 a long tip has no place clear of the `?` (listed, not fails).
+`tipPos` with 200 000 random cases (window, `?`, touch area, tip size,
+pointer or finger): inside the window when it fits, clear of the cursor box
+and the `?` when some place is, above whenever above fits, centred on the
+`?`; ten mutants (below first, the cursor box ignored, no clamp, no gap,
+...) each caught. 36 behaviour checks with real mouse, key and touch events
+before and after (the old page fails only "above the finger"); the tips'
+computed look identical before and after. The layer's invariant: a tip
+opened by hover, focus, a press and a tap, then its `?` hidden by the two
+STATE paths, a hidden card, the `?` removed, its parent's `innerHTML`
+rebuilt, or the dialog closed by its Cancel button - each time no tip
+shows, the layer is empty, the tip is back in its (possibly detached) `?`,
+a scroll doesn't bring it back and no loop runs; a pinned tip follows its
+`?` when the mode banner appears, closes when a layout shift moves it out
+of the window, is re-placed clear of its `?` when its text grows and inside
+the window on a resize (95 checks; with the enforcement removed 36 fail;
+Chromium blurs a focused `?` that is hidden, so the focus cases pass even
+then). Not seen: Firefox / Safari, a real touch screen.
 
 ## Station identity (2026-11-28)
 
@@ -217,8 +316,8 @@ shows it.
   layout). Read-only: its title is the full name and "Set in the KrakenSDR
   DoA page: Station Information".
 - **Band** `#stn-band`, the first element of `<body>`: fixed, top 0, full
-  width, 4 px, `z-index` 50 (over the sticky bar's 20, under the tips' 100
-  and the dialogs' 300), `pointer-events:none`, `stnTileURL(id, 8)` repeated
+  width, 4 px, `z-index` 50 (over the sticky bar's 20, under the dialogs'
+  300 and the tips' layer, 1000), `pointer-events:none`, `stnTileURL(id, 8)` repeated
   at `0 50%`; hidden with no colour. It takes no layout space.
 - **Script**: `applyStationState` (from `handleTextMessage`) takes
   `STATE.station`, saves it to the cache and calls `showStation` (head,
