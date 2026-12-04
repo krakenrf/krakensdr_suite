@@ -99,6 +99,8 @@ void merge_into(const DPiece& d, Piece* p);
 // VFO seconds' rule (sec_frame): relative = as recorded - the heading used; by a source = relative + its
 // heading. NaN: that heading not known then
 double frame_brg(double rec_deg, const Hd& h, int frame);
+// the same in integers: a recorded bearing (decideg) in the frame, centidegrees 0..35999; -1 = that heading unknown
+int frame_cd(int rec_dd, const Hd& h, int frame);
 
 // circular mean of unit vectors: degrees 0..360 (NaN: none)
 inline double circ_deg(double c, double s) {

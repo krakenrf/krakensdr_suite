@@ -2682,6 +2682,14 @@ struct Worker {
         for (size_t i = 0; i < ids.size(); i++) at[ids[i]] = i;
         std::vector<double> C(ids.size() * static_cast<size_t>(rows), 0.0), S(C.size(), 0.0);
         std::vector<int> W(C.size(), 0);
+        static const std::vector<float> cs = [] {   // cos, sin per centidegree
+            std::vector<float> v(72000);
+            for (int i = 0; i < 36000; i++) {
+                v[2 * i] = static_cast<float>(std::cos(i * M_PI / 18000.0));
+                v[2 * i + 1] = static_cast<float>(std::sin(i * M_PI / 18000.0));
+            }
+            return v;
+        }();
         if (!ids.empty() &&
             !each_piece(tr, t0 - (bids::PIECE_S - 1), t1 - 1, &want, [&](const bids::DPiece&) { return fine; }, [&](const bids::DPiece& p) {
                 if (p.arch) flags |= 1;
@@ -2697,10 +2705,17 @@ struct Worker {
                         W[i] += w;
                     };
                     if (x.have_pts) {
+                        // (every point of a day: integers and a table - sin / cos per point were 2/3 of the answer's time)
                         for (const auto& q : x.pts) {
                             const int64_t t = p.t0 + q.sec;
                             if (t < t0 || t >= t1) continue;
-                            add(t + 0.5, bids::frame_brg(q.brg / 10.0, p.hd[q.sec], frame), 1);
+                            const int cd = bids::frame_cd(q.brg, p.hd[q.sec], frame);
+                            const int r = row_of(t + 0.5);
+                            if (cd < 0 || r < 0 || r >= rows) continue;
+                            const size_t i = it->second * static_cast<size_t>(rows) + static_cast<size_t>(r);
+                            C[i] += cs[2 * cd];
+                            S[i] += cs[2 * cd + 1];
+                            W[i]++;
                         }
                     } else if (p.t0 + 30 >= t0 && p.t0 + 30 < t1) {
                         add(p.t0 + 30.0, bids::frame_brg(x.mbrg / 10.0, p.hd[x.l], frame), x.npts);

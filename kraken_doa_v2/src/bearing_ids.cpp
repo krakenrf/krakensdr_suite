@@ -62,14 +62,15 @@ struct Rd {
         return r;
     }
 };
-// a blob: the raw size as a varint, then deflated (stored as it is when deflate does not shrink it: flag in the
-// size's low bit)
+// a blob: the raw size as a varint, then deflated - stored as it is (flag in the size's low bit) when deflate saves
+// less than a quarter: noisy points (bearings, confidences) deflate by ~15 %, and inflating them was 3/4 of a day's
+// traces (216 of 290 ms for 64 aircraft; stored 60 ms) - a few % more bytes for answers within decision 8's 150 ms
 std::string pack(const std::string& raw) {
     std::string o;
     uLongf len = compressBound(static_cast<uLong>(raw.size()));
     std::string z(len, '\0');
     if (compress2(reinterpret_cast<Bytef*>(z.data()), &len, reinterpret_cast<const Bytef*>(raw.data()), static_cast<uLong>(raw.size()), 6) == Z_OK &&
-        len < raw.size()) {
+        static_cast<uint64_t>(len) * 4 < static_cast<uint64_t>(raw.size()) * 3) {
         z.resize(len);
         put_v(o, raw.size() << 1);
         o += z;
@@ -316,6 +317,20 @@ double frame_brg(double rec, const Hd& h, int frame) {
     double b = std::fmod(rec - hu + hs, 360.0);
     if (b < 0) b += 360.0;
     return b;
+}
+
+int frame_cd(int rec_dd, const Hd& h, int frame) {
+    const int rc = rec_dd * 10;
+    if (frame == 0) return ((rc % 36000) + 36000) % 36000;
+    const int hu = (h.flags & FL_NORTH) && h.hdg != NONE_H ? h.hdg : 0;
+    int hs = 0;
+    if (frame >= 2 && frame <= 4) {
+        hs = frame == 2 ? ((h.hb & HB_GPS) ? h.hg : NONE_H) : frame == 3 ? ((h.hb & HB_CMP) ? h.hc : NONE_H) : ((h.hb & HB_FIX) ? h.hf : NONE_H);
+        if (hs == NONE_H) return -1;
+    } else if (frame != 1) {
+        return -1;
+    }
+    return (((rc - hu + hs) % 36000) + 36000) % 36000;
 }
 
 std::string hex_of(const std::string& s) {
