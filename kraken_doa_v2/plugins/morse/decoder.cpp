@@ -303,6 +303,10 @@ private:
     std::vector<ChanReport> reports_;
     std::map<int, ChanState> chans_;
     std::map<std::string, Transmitter> txs_;
+    // clean callsigns heard on any channel -> last heard: foxes taking turns
+    // on one frequency each get a fresh channel per transmission, and one
+    // that sends its ID once per transmission is heard again only on the next
+    std::map<std::string, double> heard_;
     std::vector<std::string> facts_;
     double base_ = 0, facts_t_ = -1e9;
     double avg_s_ = 10, keep_s_ = 6 * 3600;
@@ -494,8 +498,13 @@ private:
         if (!is_callsign(w.text)) return;
         const int n = ++c.words_tx[w.text];
         auto it = c.calls.find(w.text);
-        const bool before = it != c.calls.end() && ta - it->second <= CALL_MEMORY_S;
+        bool before = it != c.calls.end() && ta - it->second <= CALL_MEMORY_S;
         c.calls[w.text] = te;
+        auto g = heard_.find(w.text);
+        if (g != heard_.end() && ta - g->second <= CALL_MEMORY_S) before = true;
+        heard_[w.text] = te;
+        if (heard_.size() > 256)
+            for (auto h = heard_.begin(); h != heard_.end();) h = ta - h->second > CALL_MEMORY_S ? heard_.erase(h) : std::next(h);
         // a repeater / beacon IDs once: one perfect, clearly keyed sighting in Morse-like text will do
         const bool clear = w.quality >= 0.95 && w.dprime >= CALL_DPRIME && morse_like(c, w);
         if (n < 2 && !before && !clear) return;

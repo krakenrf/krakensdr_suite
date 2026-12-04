@@ -105,7 +105,6 @@ constexpr int NC = 50, PERSIST = 25, SETTLE = 10, REF_N = 75;
 constexpr double LEVEL_STEP_DB = 3, FREQ_STEP_HZ = 15, MIX_STEP = 0.06;
 constexpr int EDGE_TICKS = 24;          // the FM observable counts from this long after carrier-up (and before down)
 constexpr int CUT_NEAR_CARRIER = 12;    // a mark starting this close to carrier-up may have started before it
-constexpr double END_GAP_UNITS = 7;     // a word's end this close to a held carrier's carrier-down may be lost
 constexpr double HELD_S = 2.0;           // a carrier burst this long is held through the marks (not keyed with them)
 constexpr double CARRIER_CUT_HZ = 3500;  // the carrier filter: an FM fox's ID and tune; a neighbour 5 kHz away out
 constexpr double COMB_MIN_HZ = 60;       // a sub-tone comb's spacing (CTCSS 67 - 254 Hz)
@@ -1589,7 +1588,8 @@ private:
         if (src_ >= SRC_TONE && up_edge(d) && last_burst_held()) ms_.set_visible(d, CUT_NEAR_CARRIER);
         bool key = false;
         const bool tune = src_ >= SRC_TONE && in_tune(d);
-        // a word the tune broke off: its end may be lost (cut)
+        // a word the tune broke off: its end may be lost (cut - the morse-piccon
+        // entry through kraken_doa named a W2XYZ broken off in its Y)
         const size_t nw0 = ev.words.size();
         if (tune && ms_.in_tx()) ms_.end_now(ev);
         for (size_t i = nw0; i < ev.words.size(); i++)
@@ -1625,14 +1625,6 @@ private:
         for (size_t i = nw; i < ev.words.size(); i++)
             if (!ev.words[i].cut && touches_tune(ev.words[i].a, ev.words[i].e)) {
                 ev.words[i].cut = tuned = true;
-                ms_.uncount(ev.words[i]);
-            }
-        // a word a held carrier's carrier-down followed within a word gap:
-        // the transmitter may have stopped in it (its end lost - "W2XN" from
-        // W2XYZ named a transmitter that doesn't exist)
-        for (size_t i = nw; i < ev.words.size(); i++)
-            if (!ev.words[i].cut && down_after(ev.words[i].e, std::lround(END_GAP_UNITS * std::max(unit_ticks(), 5.0)))) {
-                ev.words[i].cut = true;
                 ms_.uncount(ev.words[i]);
             }
         if (tuned && ms_.in_tx()) ms_.end_now(ev);
@@ -1918,15 +1910,6 @@ private:
         const int prev = i > 0 ? uprun_[static_cast<size_t>((i - 1) % WIN_TICKS)] : 0;
         uprun_[w] = st == UP ? prev + 1 : 0;
         if (st == UP) last_up_ = i;
-    }
-    // the carrier, held through the marks (up HELD_S at e), went down within span ticks after e
-    bool down_after(int64_t e, int64_t span) const {
-        if (decided_ < 0 || e < 0 || e > decided_ || decided_ - e >= WIN_TICKS) return false;
-        if (uprun_[static_cast<size_t>(e % WIN_TICKS)] < static_cast<int>(HELD_S / TICK_S)) return false;
-        const int64_t lim = std::min(e + span, decided_);
-        for (int64_t k = e + 1; k <= lim; k++)
-            if (cst_[static_cast<size_t>(k % WIN_TICKS)] == DOWN) return true;
-        return false;
     }
     bool up_edge(int64_t d) const {
         if (d < 1 || d > decided_) return false;

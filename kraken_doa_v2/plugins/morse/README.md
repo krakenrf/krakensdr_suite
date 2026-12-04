@@ -58,9 +58,9 @@ CTCSS. The tone is taken only on keying evidence - a pitch whose marks have
 Morse's lengths and whose gaps are quiet - so a tune's notes are never the
 tone, and the tone that read a clear word stays over the tune and the next
 bursts. The tune ends a transmission (no Morse is read in it) and a word
-touching it is "cut", and so is a word the carrier went down right after
-(its last letters may be missing): a cut word, or one that is the start or
-end of a known callsign, never names a transmitter.
+touching it is "cut", and so is a word the tune's start broke off (its
+last letters may be missing): a cut word, or one that is the start or end
+of a known callsign, never names a transmitter.
 
 ## ARDF
 

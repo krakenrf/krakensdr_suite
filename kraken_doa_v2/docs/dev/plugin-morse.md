@@ -293,10 +293,18 @@ follows, every test number and the sources: `plugins/morse/README.md`.
   entry's MO beacon went unnamed); a text line of only known IDs, or with a
   single 3+ letter word, makes no event. A keyed carrier's carrier-up cuts
   no word (`HELD_S`). The END of a word can be lost too: a word the tune
-  broke off is cut, and so is one a held carrier's carrier-down follows
-  within `END_GAP_UNITS` (7) dots - the morse-piccon entry through the TEST
-  kraken_doa named "W2XN" (W2XYZ ended early) in 3 of 6 noise seeds through
-  the engine, never offline. The first word of a file or of a channel's first
+  broke off (flushed by the tune's start) is cut - the morse-piccon entry
+  through the decoder engine named a W2XYZ broken off in its Y in 3 of 6
+  noise seeds (`kit/e2seeds.py`), never offline. Cutting a word a held
+  carrier's carrier-down follows was tried and dropped: a fox's ID ends at
+  its carrier-down, and whether the tracker has decided that edge when the
+  word comes out depends on the chunking - through kraken_doa it cut every
+  K1ABC. A callsign needs one sighting with d' >= `CALL_DPRIME` (6) or two
+  clean ones within `CALL_MEMORY_S`; the playback's FM d' is 4.6-5.4, and
+  foxes taking turns on one frequency get a fresh channel per transmission,
+  so the second sighting is looked up across channels (`heard_`, the VFO's
+  clean callsigns) - W2XYZ, which sends its ID once per transmission, is
+  named on its second one. The first word of a file or of a channel's first
   second is cut, so the classic test names MOE at 13 s (2nd clean word)
   where the old decoder named it at 7 s from a cut word plus one
 - Tests (scratch, job 5422ca20 `tmp/w_morse/`: `kit/` - today.py, y1.py,
