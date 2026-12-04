@@ -566,7 +566,8 @@ int8 SNR dB (-128 none), `cols` f32 the bearings of the whole span (frames).
 Protocol 3 appends a trailer (a reader that stops after the marginal is
 unaffected): `magic` uint32 0x33544852, `frame` uint32 (as applied: 0 as
 recorded, 1 relative, 2 GPS course, 3 compass, 4 fixed), `flags` uint32 (1
-some rows came from archives, 2 an archive of the span could not be read, 4
+some rows came from archives, 2 an archive of the span could not be read - for
+an ID's own history also a stored row this receiver cannot decode -, 4
 some rows lack the frame's heading), `arch_t1` f64 (the newest archived
 second, 0 none), `trimmed` f64, then `rows` u8 coverage (the share of the
 row's seconds with frames that had the frame's heading, 255 = all).
@@ -584,7 +585,8 @@ passes the heat map's gate, 4 compass present, 8 fixed heading present).
 Sub `3`, ID traces (after `BRG_HIST_IDT`): `req` uint32, `vfo` int32,
 `track` int64, `t0` f64, `t1` f64, `rows` uint32, `frame` uint32, `nids`
 uint32, `total` uint32 (IDs found before the cap), `flags` uint32 (1 some
-from archives, 2 an archive could not be read, 4 cut by the cap, 8 per-minute
+from archives, 2 a piece of the span could not be read - an archive, or a
+stored row this receiver cannot decode -, 4 cut by the cap, 8 per-minute
 rows, 16 cut by the read limit: the newest rows from row 0 answered, the older
 ones empty), `ms` uint32 (64 bytes with type and sub); then per ID: uint16 length
 + the handle, uint16 length + the ID text (UTF-8), `rows` uint16 bearings

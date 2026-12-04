@@ -83,6 +83,10 @@ constexpr int64_t ID_MOVED_MS = 30000;      // a result of samples this long bef
 constexpr size_t ID_OPEN_MAX = 4000;
 constexpr size_t ID_PTS_MAX = 120000;
 constexpr size_t ID_RES_MAX = 100000;
+// a minute's piece in ONE row (flush, fix round 3): a row of its key in an earlier chunk joins the open chunk's row
+// while fewer than this many seconds are recorded after that chunk - the rotation never takes it then (its
+// PROTECT_S; a test may lower it: 0 = never, the layout of the writer before)
+BH_TESTABLE int64_t ID_JOIN_S = rot::PROTECT_S;
 // the IDs' questions: spans read piece by piece at most this long (a list of a longer span - or of the whole
 // recording - comes from the directory; traces, an ID's own history: refused); an ID's moment and the moment's
 // IDs (BRG_HIST_AT: one graph row) at most ID_MOMENT_MAX_S; and every question reads at most ID_READ_MAX bytes of
@@ -1279,6 +1283,7 @@ struct Worker {
     // result of samples then is not stored
     std::map<int, std::pair<int64_t, int64_t>> id_vfo_hold;
     int64_t ids_res_ = 0, ids_pts_ = 0;   // results waiting for a write, points held (ID_RES_MAX, ID_PTS_MAX)
+    bool ids_shed_ok_ = true;             // (take_id: the written pieces may leave at the bound - again after a write)
     void ids_lost(int64_t n) {
         if (n > 0) g_qi_lost += static_cast<uint64_t>(n);
     }
@@ -1323,6 +1328,12 @@ struct Worker {
         if (!tr) return;
         // (bounded whatever is heard and whether the store can be written: at most ID_RES_MAX results waiting for a
         // write, ID_PTS_MAX points open - beyond, a result is given up and counted, as a full queue's)
+        // (fix round 3: at the points' bound the written pieces leave memory first - their points are in the store, a
+        // later result of theirs reads its row again - once a write; then a result is given up)
+        if (ids_pts_ >= static_cast<int64_t>(ID_PTS_MAX) && ids_shed_ok_) {
+            ids_shed_ok_ = false;
+            for (auto it = pieces.begin(); it != pieces.end();) it = it->second.dirty ? std::next(it) : ids_erase(it);
+        }
         if (ids_res_ >= static_cast<int64_t>(ID_RES_MAX) || ids_pts_ >= static_cast<int64_t>(ID_PTS_MAX)) {
             ids_lost(1);
             return;
@@ -1832,9 +1843,14 @@ struct Worker {
         }
         // the IDs' pieces (bearing_ids.hpp): each open piece written whole into its row (minute, track, chunk) - only
         // ever a row of the open chunk (a chunk before it may be archived meanwhile: a row of it written after the
-        // archive's copy would be lost by the drop). A piece of an earlier chunk keeps its row; what came since goes
-        // into a row of this chunk (a second's results in two rows: the readers combine them). A row of the key
-        // already there (a restart within the minute, a piece retired and come again): added to
+        // archive's copy would be lost by the drop). A minute's piece is ONE row (fix round 3: a question reads its
+        // head only): a row of the key in an earlier chunk the rotation cannot take now JOINS the open chunk's row -
+        // its points written there, the row deleted (movable: the store holds the chunk and fewer than ID_JOIN_S <=
+        // PROTECT_S seconds are recorded after it - protected now and in every state the archive thread may have
+        // read: the seconds after a chunk only grow, chunks leave oldest first; recover() moving numbers mid-run
+        // drops the pieces first). A row of a chunk that may be leaving keeps its points; what came since goes into a
+        // row of this chunk (a second's results in two rows: the readers combine them). A row of the key already in
+        // the open chunk (a restart within the minute, a piece retired and come again): added to
         // (the directory's points: each (ID, second) with a stored point counted once - the seconds the key's rows
         // hold already, of this run or before it, are not counted again; first / last of the points written)
         struct IdW {
@@ -1845,38 +1861,80 @@ struct Worker {
             std::map<std::string, uint64_t> cnt;
         };
         std::vector<IdW> idw;
+        std::map<int64_t, bool> mvk;
+        auto movable = [&](int64_t k) {
+            if (k <= 0 || k == cur_k_ || ID_JOIN_S <= 0) return false;
+            auto it = mvk.find(k);
+            if (it != mvk.end()) return it->second;
+            bool r = false;
+            sqlite3_stmt* q = nullptr;
+            if (sqlite3_prepare_v2(db.db, "SELECT EXISTS(SELECT 1 FROM chunks WHERE k=?1), (SELECT IFNULL(SUM(nsec), 0) FROM chunks WHERE k>?1)", -1, &q, nullptr) == SQLITE_OK) {
+                sqlite3_bind_int64(q, 1, k);
+                if (sqlite3_step(q) == SQLITE_ROW) r = sqlite3_column_int(q, 0) == 1 && sqlite3_column_int64(q, 1) < std::min<int64_t>(ID_JOIN_S, rot::PROTECT_S);
+            }
+            if (q) sqlite3_finalize(q);
+            mvk[k] = r;
+            return r;
+        };
+        struct Joined {
+            int64_t t, track, k, bytes;
+        };
+        std::vector<Joined> joined;   // (rows of earlier chunks joined into the open chunk's: deleted with this write)
         for (auto& [key, o] : pieces) {
             if (!o.dirty) continue;
-            const bool sealed = o.p.k != 0 && o.p.k != cur_k_;
             const int64_t kw = cur_k_;
-            IdW w{key, sealed, false, kw, 0, {}, o.counted};
-            const bids::Piece* wp = sealed ? &o.delta : &o.p;
-            int64_t old_b = !sealed && !o.fresh ? o.row_bytes : 0;   // (the row rewritten: its bytes counted already)
-            bool foreign = false;   // (S4: the open chunk's row of the key does not decode - a later head version, damage)
-            if (sealed || o.fresh) {
-                // the key's rows already there (a restart within the minute, a piece retired and come again): their
-                // seconds counted; the open chunk's row added to - unless this program cannot read it: then it stays as
-                // it is, and the piece waits for the next write, in a new chunk (a row beside it, as after a chunk change)
+            const int64_t own = o.p.k;   // (the chunk of the row o.p holds - 0: not written by this run)
+            // the key's rows already there - read unless the piece's own row is the open chunk's (its rows are o.p then)
+            struct Row {
+                int64_t k, bytes;
+                bool good;
+                bids::DPiece d;
+            };
+            std::vector<Row> rows;
+            if (own != kw) {
                 sqlite3_stmt* g = db.get_idp;
                 sqlite3_bind_int64(g, 1, key.second);
                 sqlite3_bind_int64(g, 2, key.first);
                 while (sqlite3_step(g) == SQLITE_ROW) {
-                    bids::DPiece dp;
-                    if (!bids::dec_head(sqlite3_column_blob(g, 1), static_cast<size_t>(sqlite3_column_bytes(g, 1)), &dp) ||
-                        !bids::dec_pts(sqlite3_column_blob(g, 2), static_cast<size_t>(sqlite3_column_bytes(g, 2)), &dp)) {
-                        if (sqlite3_column_int64(g, 0) == kw) foreign = true;
-                        continue;
-                    }
-                    for (const auto& x : dp.ids)
-                        for (const auto& q : x.pts) w.cnt[x.tid] |= uint64_t{1} << q.sec;
-                    if (sqlite3_column_int64(g, 0) != kw) continue;
-                    w.mp = *wp;
-                    bids::merge_into(dp, &w.mp);
-                    w.merged = true;
-                    wp = &w.mp;
-                    old_b = sqlite3_column_bytes(g, 1) + sqlite3_column_bytes(g, 2) + 60;
+                    Row r;
+                    r.k = sqlite3_column_int64(g, 0);
+                    r.bytes = sqlite3_column_bytes(g, 1) + sqlite3_column_bytes(g, 2) + 60;
+                    r.good = bids::dec_head(sqlite3_column_blob(g, 1), static_cast<size_t>(sqlite3_column_bytes(g, 1)), &r.d) &&
+                             bids::dec_pts(sqlite3_column_blob(g, 2), static_cast<size_t>(sqlite3_column_bytes(g, 2)), &r.d);
+                    rows.push_back(std::move(r));
                 }
                 sqlite3_reset(g);
+            }
+            // (S4: the open chunk's row of the key does not decode - a later head version, damage: it stays as it is, and
+            // the piece is written in a new chunk, beside it; the piece's own row of an earlier chunk that does not
+            // decode now, or is gone, is never deleted: what came since goes beside it)
+            bool foreign = false, own_ok = false;
+            for (const auto& r : rows) {
+                if (!r.good && r.k == kw) foreign = true;
+                if (r.good && r.k == own) own_ok = true;
+            }
+            const bool join_own = own != 0 && own != kw && own_ok && movable(own);
+            const bool sealed = own != 0 && own != kw && !join_own;
+            IdW w{key, sealed, false, kw, 0, {}, o.counted};
+            const bids::Piece* wp = sealed ? &o.delta : &o.p;
+            int64_t old_b = own == kw ? o.row_bytes : 0;   // (the row rewritten: its bytes counted already)
+            if (!foreign) {
+                for (auto& r : rows) {
+                    if (!r.good) continue;
+                    for (const auto& x : r.d.ids)
+                        for (const auto& q : x.pts) w.cnt[x.tid] |= uint64_t{1} << q.sec;
+                    if (r.k == own) {
+                        if (join_own) joined.push_back({key.second, key.first, r.k, r.bytes});   // (its points: o.p's)
+                        continue;
+                    }
+                    if (r.k != kw && !movable(r.k)) continue;   // (a chunk that may be leaving: the row stays)
+                    w.mp = *wp;
+                    bids::merge_into(r.d, &w.mp);
+                    w.merged = true;
+                    wp = &w.mp;
+                    if (r.k == kw) old_b = r.bytes;
+                    else joined.push_back({key.second, key.first, r.k, r.bytes});
+                }
             }
             if (foreign) {
                 id_k_new_ = true;   // (the piece stays open and dirty: written at the next flush, in a new chunk)
@@ -1921,6 +1979,29 @@ struct Worker {
             bytes += w.rb - old_b;
             idw.push_back(std::move(w));
         }
+        // (the rows joined into the open chunk's: deleted - their chunk's bytes without them)
+        for (const auto& j : joined) {
+            sqlite3_stmt* st = nullptr;
+            if (sqlite3_prepare_v2(db.db, "DELETE FROM idp WHERE t=? AND track=? AND k=?", -1, &st, nullptr) == SQLITE_OK) {
+                sqlite3_bind_int64(st, 1, j.t);
+                sqlite3_bind_int64(st, 2, j.track);
+                sqlite3_bind_int64(st, 3, j.k);
+                chk(sqlite3_step(st));
+            } else {
+                chk(SQLITE_ERROR);
+            }
+            if (st) sqlite3_finalize(st);
+            st = db.up_chunk;
+            sqlite3_bind_int64(st, 1, j.k);
+            sqlite3_bind_int64(st, 2, j.t);
+            sqlite3_bind_int64(st, 3, j.t);
+            sqlite3_bind_int64(st, 4, 0);
+            sqlite3_bind_int64(st, 5, -j.bytes);
+            sqlite3_bind_int64(st, 6, floor_div(j.t, 86400));
+            chk(sqlite3_step(st));
+            sqlite3_reset(st);
+            sqlite3_clear_bindings(st);
+        }
         for (const auto& [key, d] : dird) {
             if (d.first == INT64_MAX) continue;   // (no point stored: its results cancelled)
             sqlite3_stmt* st = db.ins_ids;
@@ -1964,6 +2045,7 @@ struct Worker {
         }
         if (rc_bad == SQLITE_OK) chk(sqlite3_exec(db.db, "COMMIT", nullptr, nullptr, nullptr));
         if (rc_bad == SQLITE_OK) k_bytes_ += bytes;
+        const bool again = id_k_new_ && rc_bad == SQLITE_OK;
         if (id_k_new_) {
             cur_k_ = 0;   // (S4: a row this program can't read in the open chunk - the next write starts a new one)
             id_k_new_ = false;
@@ -1988,6 +2070,7 @@ struct Worker {
                 o.npt = count_pts(o.p);
                 ids_pts_ += o.npt;
             }
+            ids_shed_ok_ = true;
         } else {
             // (not written: given up - counted -, as the VFO's seconds; the pieces go: a later result of their minute
             // starts a fresh one, added to the rows that are there - nothing twice)
@@ -2036,7 +2119,15 @@ struct Worker {
         ready_min.clear();
         ready_rec.clear();
         mark_flushed();
+        // (T3: the pieces that waited for a new chunk are written now - one more write, in it: a stop's last write
+        // leaves nothing taken unwritten or uncounted)
+        if (again && !reflush_) {
+            reflush_ = true;
+            flush();
+            reflush_ = false;
+        }
     }
+    bool reflush_ = false;
     void hand_to_session();
     // rows numbered up to the last swap are written (or dropped): a session
     // ending at a number below it is complete
@@ -2689,8 +2780,11 @@ struct Worker {
                                 const void* pb = sqlite3_column_blob(st, 5);
                                 if (pb) h.d.blob.assign(static_cast<const char*>(pb), static_cast<size_t>(pn));
                             }
-                            if (give && !f(h.d)) stop = true;
+                            if (!give) ok = false;   // (T4: a row that does not decode is said - as an archive's)
+                            else if (!f(h.d)) stop = true;
                         }
+                    } else {
+                        ok = false;   // (T4: a head this program cannot read - a later version, damage: said, as an archive's)
                     }
                     srow = sqlite3_step(st) == SQLITE_ROW;
                     if (stop) break;
@@ -4791,7 +4885,11 @@ rot::Result arch_pass(sqlite3* ro, const std::string& dir, const std::function<b
         std::string notice;
         call([&rec, dir, &e, &notice] {
             if (!g_worker || !g_worker->db.db) return;
+            // (the open pieces know the chunk of their rows - recover() may renumber chunks: they are written first
+            // and leave memory, a later result of theirs reads its rows again)
+            g_worker->flush();
             rec = rot::recover(g_worker->db.db, dir, &e, &notice);
+            for (auto it = g_worker->pieces.begin(); it != g_worker->pieces.end();) it = it->second.dirty ? std::next(it) : g_worker->ids_erase(it);
             if (rec >= 0) {
                 g_worker->k_next_ = std::max<int64_t>(g_worker->k_next_, std::atoll(g_worker->db.text("SELECT value FROM meta WHERE key='k_next'").c_str()));
                 g_worker->cur_k_ = 0;   // (a new chunk at the next write)
