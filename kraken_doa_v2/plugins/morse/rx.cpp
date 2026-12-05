@@ -1930,6 +1930,20 @@ private:
                 st = DOWN;
                 from = j - want_n_ + 1;
                 want_n_ = 0;
+                // down after the carrier's last tick (a strong carrier keeps the
+                // 5-tick mean over DOWN_DB up to 6 ticks past its end: a burst's
+                // last packet ran 5 ms past the carrier): the newest tick, back
+                // over the mean's span, whose own power is over the noise by half
+                // the burst's level in dB (a tick the carrier fills >= 1 / sqrt
+                // of it; the noise's own ticks stay far under that)
+                if (!segs_.empty() && segs_.back().open && segs_.back().settled) {
+                    const double half = fl * std::pow(10.0, std::max(UP_DB, segs_.back().level_db / 2) / 10);
+                    for (int64_t i = from; i >= std::max<int64_t>(0, from - 8); i--)
+                        if (pw_[static_cast<size_t>(i % WIN_TICKS)] > half) {
+                            from = std::min(from, i + 1);
+                            break;
+                        }
+                }
             }
         }
         if (st != state_) {
