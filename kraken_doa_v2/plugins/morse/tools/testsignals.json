@@ -37,14 +37,14 @@
 {
  "id": "morse-mixed-emissions",
  "title": "Morse on three emissions at once: A1A beacon, FM MCW fox, A2A finish beacon",
- "description": "Three transmitters keying at the same time in a 32 kHz VFO on 144.900 MHz, 30 s looped: a CW beacon (A1A, keyed carrier, 16 WPM) sending 'VVV DE GB3ABC JO01' at -6 kHz from 60 deg; an FM fox (3 kHz deviation, 800 Hz tone keyed - the MCW ID of FM fox transmitters) sending 'MOE MOE MOE DE W1AW' at 12 WPM on +2.5 kHz from 150 deg; a finish beacon sending 'MO' continuously at 8 WPM with its carrier keyed together with a 1020 Hz tone (A2A) on +8 kHz from 290 deg, 4 dB weaker. Expect three talkers - GB3ABC at 60 deg, MOE at 150 deg (its callsign W1AW in the row's details), MO (Finish beacon) at 290 deg -, the beacon's text as an event, and the emission of each carrier in its fact (A1A, FM MCW 800 Hz, A2A keyed carrier).",
+ "description": "Three transmitters keying at the same time in a 32 kHz VFO on 144.900 MHz, 30 s looped: a CW beacon (A1A, keyed carrier, 16 WPM) sending 'VVV DE GB3ABC JO01' at -6 kHz from 60 deg; an FM fox (3 kHz deviation, 800 Hz tone keyed - the MCW ID of FM fox transmitters) sending 'MOE MOE MOE DE W1XY' at 12 WPM on +2.5 kHz from 150 deg; a finish beacon sending 'MO' continuously at 8 WPM with its carrier keyed together with a 1020 Hz tone (A2A) on +8 kHz from 290 deg, 4 dB weaker. Expect three talkers - GB3ABC at 60 deg, MOE at 150 deg (its callsign W1XY in the row's details), MO (Finish beacon) at 290 deg -, the beacon's text as an event, and the emission of each carrier in its fact (A1A, FM MCW 800 Hz, A2A keyed carrier).",
  "rf_hz": 144900000.0,
  "tuner_offset_hz": 300000,
  "seconds": 30,
  "vfo": {"bw_khz": 32},
  "steps": [
   ["{tools}/morse_gen.py", "cw.cf32", "--seconds", "30", "--text", "VVV DE GB3ABC JO01", "--wpm", "16", "--mode", "cw", "--offset", "-6000", "--rf", "144.9e6", "--seed", "1"],
-  ["{tools}/morse_gen.py", "fm.cf32", "--seconds", "30", "--text", "MOE MOE MOE DE W1AW", "--wpm", "12", "--mode", "fm", "--dev", "3000", "--tone", "800", "--offset", "2500", "--rf", "144.9e6", "--seed", "2"],
+  ["{tools}/morse_gen.py", "fm.cf32", "--seconds", "30", "--text", "MOE MOE MOE DE W1XY", "--wpm", "12", "--mode", "fm", "--dev", "3000", "--tone", "800", "--offset", "2500", "--rf", "144.9e6", "--seed", "2"],
   ["{tools}/morse_gen.py", "mo.cf32", "--seconds", "30", "--text", "MO", "--wpm", "8", "--mode", "am-keyed", "--tone", "1020", "--offset", "8000", "--rf", "144.9e6", "--seed", "3"]
  ],
  "scene": {"rate": 32000, "snr_db": 8, "seed": 4, "sources": [

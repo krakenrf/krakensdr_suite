@@ -135,7 +135,7 @@ double median(std::vector<double> v) {
     return n % 2 ? v[n / 2] : 0.5 * (v[n / 2 - 1] + v[n / 2]);
 }
 
-// a callsign: prefix, one digit, 1 - 4 letters (W1AW, GB3VHF, 9A1ABC, K1ABC/B)
+// a callsign: prefix, one digit, 1 - 4 letters (K1ABC, W2XYZ, K1ABC/B)
 bool is_callsign(const std::string& w) {
     static const std::regex re("^(?:[A-Z0-9]{1,4}/)?(?:[A-Z]{1,2}|[0-9][A-Z]{1,2}|[A-Z][0-9][A-Z]?)[0-9][A-Z]{1,4}(?:/[A-Z0-9]{1,4})?$");
     if (w.size() < 3 || w.size() > 14) return false;
@@ -155,7 +155,7 @@ bool truncation_of(const std::string& word_code, const std::string& code_text) {
 }
 
 // a word whose marks are the start or the end of code_text's (its first or
-// last marks lost: "K1ABN" for K1ABC, "S4LMN" for KB4LMN)
+// last marks lost: "K1ABN" for K1ABC, "M2XYZ" for W2XYZ)
 bool piece_of(const std::string& word_code, const std::string& code_text) {
     std::string full;
     for (char ch : code_text) {

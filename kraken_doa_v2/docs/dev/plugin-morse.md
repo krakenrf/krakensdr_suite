@@ -288,7 +288,7 @@ follows, every test number and the sources: `plugins/morse/README.md`.
   hence opt-in, and H2 holds only for the default
 - ID safety: a cut word names nothing new (it confirms an ID named before);
   a word whose code is the start or the end of a known callsign's (its
-  first or last marks lost: "S4LMN" for KB4LMN) is a cut word - ARDF codes
+  first or last marks lost: "M2XYZ" for W2XYZ) is a cut word - ARDF codes
   are each other's prefixes (MO, MOE) and keep their own rule (the mixed
   entry's MO beacon went unnamed); a text line of only known IDs, or with a
   single 3+ letter word, makes no event. A keyed carrier's carrier-up cuts

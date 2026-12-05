@@ -89,7 +89,7 @@ What the decoder does with them:
   only, four times). A fox that
   switches off in the middle of its code (MOS cut after two dots reads
   "MOI") is not taken for another fox. A callsign the fox sends ("MOE MOE DE
-  W1AW") is noted in its row; the fox keeps its code as its ID.
+  W1XY") is noted in its row; the fox keeps its code as its ID.
 - **On the air / off the air** events per transmission, the time each fox
   is on, how often it repeats, and the **cycle** from the foxes heard in
   turn: the `ARDF` fact reads e.g. `classic, 60 s per fox, cycle 5:00; on
@@ -304,7 +304,7 @@ Repeater IDs and PicCon-style controllers (FM MCW at 42 - 45 dBHz):
 
 | Signal | Result |
 |---|---|
-| repeater ID once, carrier up around it: W1XYZ/R 20 WPM, DE K2ABC/R 15 WPM, VE3RPT 10 WPM | each decoded at 100 % fit, a talker with a bearing from its last letters |
+| repeater ID once, carrier up around it: W1XYZ/R 20 WPM, DE K2ABC/R 15 WPM, VE3XYZ 10 WPM | each decoded at 100 % fit, a talker with a bearing from its last letters |
 | "DE K1ABC FOX" FM, 1 kHz-class tone: 5 / 13 / 20 WPM | read right, K1ABC a talker |
 | the same, 800 Hz tone at 3 kHz deviation (its first sidebands nearly vanish), 8 WPM | the speed right, 2 letters wrong in 40 s (fit 95 %) |
 | Farnsworth 18/8, 15/10 | right from the second letter |
