@@ -1281,13 +1281,15 @@ private:
     std::vector<float> frame_bg(int view, int kf) const {
         const int lo = view ? 1 - NDB : 0, kc = kct();
         std::vector<float> bg(static_cast<size_t>(NDB - lo), 0.0f), col;
-        // the channel's spectrum: the frames with the carrier up only - after
-        // a pause the window is the noise's, and a strong carrier's sub-tone
-        // comb past COMB_MAX_HZ (its 3rd - 8th lines at 80 dBHz) became a "tune"
-        // between carrier-up and the ID's first mark (its first letter cut)
+        // the channel's spectrum of a carrier with a sub-tone: the frames with
+        // the carrier up only - after a pause the window is the noise's, and a
+        // strong carrier's sub-tone comb past COMB_MAX_HZ (its 3rd - 8th lines
+        // at 80 dBHz) became a "tune" between carrier-up and the ID's first
+        // mark (its first letter cut). (Without a sub-tone, all frames: a weak
+        // A2A carrier's tracker drops out, and MOE at 33 dBHz went unread)
         std::vector<const DFrame*> use;
         for (const auto& fr : dfr_)
-            if (fr.t0 >= 0 && (!view || carrier_held(fr.t0, fr.t0 + 16))) use.push_back(&fr);
+            if (fr.t0 >= 0 && (!view || kc <= 0 || carrier_held(fr.t0, fr.t0 + 16))) use.push_back(&fr);
         for (int k = lo; k < NDB; k++) {
             if (frame_skip(k, kf, kc)) continue;
             col.clear();
