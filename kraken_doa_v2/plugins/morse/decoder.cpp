@@ -806,6 +806,9 @@ private:
     // a mark of c's transmitter: valid frame + DoA packets on its carrier
     void emit(ChanState& c, double ta, double te, int src) {
         c.id_last_e = std::max(c.id_last_e, te);
+        // no older than the host keeps (a channel started from the backlog reads marks seconds old)
+        ta = std::max(ta, host.time() - PENDING_S);
+        if (te - ta < 0.015) return;
         Transmitter& x = txs_[c.id];
         x.last_t = std::max(x.last_t, te);
         host.valid(ta, te);
