@@ -887,6 +887,13 @@ public:
     // its carrier tracker saw a carrier at or after input index t
     bool carrier_since(double t) const { return decided_ < 0 || state_ == UNKNOWN || state_ == UP || (last_up_ >= 0 && seg_abs(last_up_) >= t); }
     // the sub-tone its last segments measured (0 = none)
+    // a held FM carrier (up HELD_S, FM by its keying or its sub-tone): half its occupied width, else 0
+    double fm_half_width() const {
+        if (state_ != UP || decided_ < 0 || segs_.empty() || !segs_.back().open || segs_.back().bw_hz <= 0) return 0;
+        if (uprun_[static_cast<size_t>(decided_ % WIN_TICKS)] < static_cast<int>(HELD_S / TICK_S)) return 0;
+        if (!(fm_seen() || ctcss() > 0 || src_ == SRC_FM)) return 0;
+        return segs_.back().bw_hz / 2;
+    }
     // the sub-tone measured (or its absence): SUBTONE_FRAMES frames of carrier up
     bool subtone_known() const { return up_frames_ >= SUBTONE_FRAMES; }
     double ctcss() const {
@@ -2619,6 +2626,13 @@ void Receiver::finder() {
             for (int k = 1; k <= 3; k++)
                 if (std::fabs(d - k * t) <= 25) side = true;
         }
+        // inside a held FM carrier's occupied width: its sidebands and their
+        // products (tone +- sub-tone, the tune's notes), not a transmitter
+        for (const auto& c : chans_) {
+            if (side) break;
+            const double hw = c->fm_half_width();
+            if (hw > 0 && std::fabs(lc.f - c->freq()) >= MIN_SEP_HZ && std::fabs(lc.f - c->freq()) < hw) side = true;
+        }
         if (!side) carriers.push_back(lc);
     }
     const double now = static_cast<double>(n_in_);
@@ -2647,6 +2661,20 @@ void Receiver::finder() {
         if (mine) {
             c->set_comb(true);
             c->steer(mine->c);
+        }
+        // a channel inside an older held FM carrier's occupied width (made
+        // before that carrier was held): its sideband, not a transmitter -
+        // stops keying, goes once its transmission is over
+        bool inside = false;
+        for (const auto& o : chans_) {
+            if (o.get() == c.get() || o->serial() > c->serial()) continue;
+            const double hw = o->fm_half_width(), d = std::fabs(o->freq() - c->freq());
+            if (hw > 0 && d >= MIN_SEP_HZ && d < hw) inside = true;
+        }
+        if (inside) {
+            c->shadow = true;
+            if (!c->in_tx()) c->last_seen_abs = c->last_key_abs = c->created_abs = -1e18;
+            continue;
         }
         // a channel that turned out to sit on a sideband - another
         // transmitter's, now - stops keying (that one gets its own channel),
