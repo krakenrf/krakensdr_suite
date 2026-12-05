@@ -395,6 +395,8 @@ struct RecSource {
     std::vector<size_t> stride;       // bytes from one sample of channel c to the next
     std::vector<std::unique_ptr<FsMappedFile>> maps;   // every data file, mapped
     double scale = 1;                 // the datatype -> the receiver's units (+ the level fix)
+    double old_gain = 0;              // an older band recording: the VFO gain divided out (0 = none)
+    std::string old_gain_from;        // where its width came from: "band" | "meta" | "description" | "rate"
     float sigma = 0;                  // dither (output units)
     double shift_hz = 0;              // where the band goes in the 2.4 MHz (VFO-band recordings)
     std::vector<float> hr, gauss;
@@ -442,11 +444,33 @@ struct RecSource {
                 stride.push_back(static_cast<size_t>(st.dt.bytes()) * st.nch);
             }
         const sigmf::Datatype& dt = r.dt;
-        // the datatype's full scale -> the receiver's (+-1)
+        // the datatype's full scale -> the receiver's (+-1). A VFO band with
+        // krakensdr:vfo_gain: iq_scale counts = the tuner's full scale, and
+        // the interpolator (design_interp) has unity gain - it plays at the
+        // level it was received at. An older band (no vfo_gain) holds
+        // iq_scale x the VFO's own samples, i.e. x the gain of its width: that
+        // gain is divided out here (the recorder's own vfo_gain_for, the width
+        // from the metadata - sigmf::band_width_hz), so it plays at the level
+        // it was received at too. What clipped when it was recorded stays
+        // clipped - at 2 / gain of full scale (SIGMF.md, "VFO band levels")
         if (dt.kind == 'i' && dt.bits == 16 && r.streams[0].iq_scale > 0) scale = 1.0 / r.streams[0].iq_scale;
         else if (dt.kind == 'i') scale = 1.0 / std::ldexp(1.0, dt.bits - 1);
         else if (dt.kind == 'u') scale = 1.0 / (std::ldexp(1.0, dt.bits - 1) - 0.5);
         else scale = 1.0;
+        // an older band recording: the recorder's band, the vfo_gain KEY
+        // absent (a present but unusable value = normalised samples: nothing
+        // divided) and the old scale. Not the extension's version - Send IQ
+        // writes 1.1.0 into an older file's collection. No auto-ranging:
+        // +-32767 there is clipping, not signal
+        if (r.format == "band" && dt.kind == 'i' && dt.bits == 16 && r.streams[0].iq_scale == 16384 && !r.streams[0].has_vfo_gain) {
+            const char* how = "";
+            const double bw = sigmf::band_width_hz(r, &how);
+            if (bw > 0) {
+                old_gain = std::clamp(rec::vfo_gain_for(static_cast<int>(std::lround(bw))), 1.0, 2400.0);
+                old_gain_from = how;
+                scale /= old_gain;
+            }
+        }
         fast = dt.kind == 'u' && dt.bits == 8 && L == 1;
         // data from elsewhere far off the receiver's range: brought into it
         if (r.format.empty() && !fast) {
@@ -731,7 +755,11 @@ std::string status_json() {
               << ",\"ended\":" << (r.ended.load() ? "true" : "false") << ",\"t_ms\":" << r.cur_t_ms.load()
               << ",\"start_ms\":" << r.r.start_ms << ",\"station\":" << (r.r.station_valid || !r.r.track.empty() ? "true" : "false")
               << ",\"moving\":" << (r.r.track.empty() ? "false" : "true") << ",\"vfos\":" << (r.r.decimators.empty() ? "false" : "true")
-              << ",\"description\":\"" << json_escape(r.r.description) << "\"}" << std::defaultfloat << std::setprecision(6);
+              << ",\"description\":\"" << json_escape(r.r.description) << "\"";
+            if (r.old_gain > 0)
+                o << ",\"vfo_gain_divided\":" << std::setprecision(4) << r.old_gain << ",\"vfo_gain_from\":\"" << r.old_gain_from << "\""
+                  << std::setprecision(2);
+            o << "}" << std::defaultfloat << std::setprecision(6);
         }
         if (g_src) {
             const double secs = static_cast<double>(g_src->N) / g_src->rate;
