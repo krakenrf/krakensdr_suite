@@ -199,9 +199,11 @@ follows, every test number and the sources: `plugins/morse/README.md`.
   a clear word: a new pitch needs Morse's two mark lengths (`dot_dash`: the
   long marks `DASH_MIN` 2.2 - `DASH_MAX` 5 x the short ones) - a tune's
   notes keyed at one length took the tone in burst 2 of a lone fox (740 /
-  1140 Hz) and its ID read "IN". A transmission reading `BAD_WORDS` (2) bad
-  words in a row may change its observable (an A2A fox at 1500 Hz stuck on
-  a TONE variant that read nothing)
+  1140 Hz) and its ID read "IN". A transmission with no clean word yet may
+  change its observable (a clause "`BAD_WORDS` 2 bad words in a row", for
+  an A2A fox at 1500 Hz stuck on a TONE variant that read nothing in an
+  intermediate build, changed no kit or reviewer result when off in either
+  round, and was deleted)
 - A candidate's failed checks count (and back it off 6x) only once its kept
   samples cover `CAND_WINDOW_S` (an A2A fox at 33 dBHz failed thrice in its
   first 2.5 s and was looked at again 4.5 s later)
@@ -236,7 +238,16 @@ follows, every test number and the sources: `plugins/morse/README.md`.
   hysteresis against the noise the finder measures; inside a burst
   SEGMENTS that end at a level, frequency or envelope-mix step (thresholds
   the larger of the fixed step and `CHANGE_SIGMAS` x the measure's own
-  spread - an FM tone moves the mean frequency); each segment's carrier,
+  spread - an FM tone moves the mean frequency) or at a sub-tone change
+  (`SEG_TONE`: the discriminator over the last ~4 frames, `SUBTONE_SHORT_A`,
+  against the segment's mean; the segment's pitch gone - its 3 bins'
+  power under `SUBTONE_GONE` -10 dB of the segment's mean there, for
+  `SUBTONE_CHANGE_FRAMES` 4 frames -, or a new pitch `SUBTONE_GONE` over
+  the mean at one pitch for `SUBTONE_APPEAR_FRAMES` 8 frames; back-dated by
+  the window's decay. A first version compared the readings only: a
+  voice's 100 - 140 Hz pitch and the last burst's sub-tone kept in the
+  short window made 680 false splits in 286 single-fox scenes, now 3, in
+  a voice tune over a carrier without a sub-tone); each segment's carrier,
   level, sub-tone (discriminator line 60 - 260 Hz) and occupied width. The
   FM observable counts only while the carrier is up (`EDGE_TICKS` from its
   edges); a mark next to carrier-up is cut when the carrier is held through
@@ -252,7 +263,53 @@ follows, every test number and the sources: `plugins/morse/README.md`.
   spectrum's fading comb lines replaced the channel with one on a
   sideband); a keyed carrier's channel (CARRIER observable) any time - its
   tracker is as narrow as its line, and the classic foxes +-300 Hz apart
-  (MOH, MO5) got no channel
+  (MOH, MO5) got no channel. The 1 s of carrier also covers the sub-tone's
+  measurement: a separate guard (`SUBTONE_FRAMES`, 0.5 s of carrier before
+  a near replacement, and before a sub-tone split test) changed nothing
+  in e2, e3, e6, e7 or the channel churn when set to 0 and was deleted -
+  the comb's lines stopped replacing channels with the AFC fix below (new
+  channels per CTCSS-100 scene of e3: 418 -> 78 in 18 scenes)
+- Carrier AFC: the strongest line within `AFC_BINS` (2 bins, 31 Hz - under
+  half the lowest sub-tone). It searched +-10 bins: an FM carrier's comb
+  lines (67 - 254 Hz out, stronger than the carrier) pulled it off, and
+  the reviewer's e6 got 579 packets of the wrong fox. It also pulled two
+  channels onto one line, which were never removed (seven channels at one
+  frequency after 991 s, CPU 3.7 -> 12.1 %): with +-2 bins, and no new
+  channel within `MIN_SEP_HZ` of another, that no longer happens - a
+  dedupe pass (two channels within the AFC's reach: one shadowed) changed
+  nothing on the 1 h repeated file, 5 repeats of the CPU file or the h2
+  scenes when switched off, and was deleted
+- A held FM carrier's occupied width (`fm_half_width`: up `HELD_S`, FM by
+  its keying, sub-tone or observable): a finder line inside it, at least
+  `MIN_SEP_HZ` out, is its sideband (tone +- sub-tone products, the tune's
+  notes), not a carrier; a younger channel inside it is shadowed (the
+  reviewer's e2_o100_g0.3_l-3_c100 named a "W2XYG" at -1170 Hz from the
+  other fox's marks). Only while the channel's own carrier is a line in
+  the finder's spectrum, or a sub-tone comb's centre (`held_fm_hw`): in
+  the morse-ardf-sprint entry MOE's channel, off the air, was held up by
+  the next fox's carrier 500 Hz away, measured its width (12.5 kHz) and
+  keying, and MOS and MO5 never got a channel (y4: no bearing; now 14 / 10
+  packets at 169.9 / 310.0 deg)
+- The finder's passband follows each 500 Hz block's 10 % quantile
+  (`BLOCK_LOW_Q`), the noise is the passband blocks' 25 % quantile
+  (`NOISE_BLOCK_Q`): the blocks' medians, which a strong FM signal on the
+  centre fills, ended the passband early and set a too-high floor (70
+  dBHz read less than 55)
+- The tune test's spectra reach `TUNE_HI_HZ` 3.5 kHz (a PicCon tune's 3080
+  Hz note); in the discriminator a note must be a line, `LINE_OVER` over
+  the bins `LINE_NB` (62 Hz) away on both sides: a keyed tone's onset
+  spreads smoothly over hundreds of Hz below it, 20 dB over a strong
+  signal's floor, and the ID's first dash after a tune became a "tune"
+  (K1ABC read "T1ABC", cut, at 70 dBHz). In the channel's spectrum (view
+  1) of a carrier with a sub-tone each bin's background is its median
+  over the frames with the carrier up only: after a pause of more than the
+  3 s window the frames were the noise's, and a strong carrier's sub-tone
+  comb past `COMB_MAX_HZ` (its 3rd - 8th lines, up to 56 dB over the noise
+  at 80 dBHz) was a "tune" between carrier-up and the ID's first mark,
+  which was cut (W2XYZ read 2XYZ in every burst but the first; mutant
+  "all frames": IDs read at 80 dBHz 68.2 -> 63.8 %, 576 runs). Without a
+  sub-tone all frames: a weak A2A carrier's tracker drops in and out, and
+  the reviewer's a2a_moe_33 (MOE at 33 dBHz) went from 10 packets to 0
 - Decoder (`decoder.cpp`): an FM channel whose carrier stays up through the
   marks (a segment >= `FM_HOLD_S` 2 s; FM keyed with its carrier and A1A
   keep mark packets) is "whole carrier" (option `fm_bearing`, default). An
@@ -266,7 +323,17 @@ follows, every test number and the sources: `plugins/morse/README.md`.
   carrier-down; a level / frequency / mix step stops the packets until an
   ID confirms again. `fm` is sticky per channel (a second carrier on top
   upsets the observables, not the carrier; non-sticky flapped and attributed
-  packets while another fox was on)
+  packets while another fox was on). An ID whose segment closed at
+  carrier-down before the word came out (a tail under ~0.6 s) sends that
+  segment's packets, counts the burst and takes the transmitter off the air
+  (before: on the air through the gap, the burst never counted). Mark
+  packets (`emit`) are clipped to `PENDING_S` like `flush_pending` (a
+  channel started from the backlog sent marks 2.4 - 3.9 s old). A replay
+  ends a transmission and starts it again in one report
+  (`MorseEvents::tx_abort` + `tx_start`): that end takes nobody off the air
+  (a continuous beacon got two "on the air"). A transmission's first mark
+  that touched the visibility start has no length in the speed estimate
+  ("S" from t = 0 read "TTT": its cut first dot made the dots dashes)
 - Presumption (the next burst = the last one's transmitter, from
   carrier-up; opt-in, `fm_bearing` = presume, "Whole carrier + next
   bursts" - first the default, until the identical-fox scene below): only after `PRESUME_BURSTS` (2) bursts in a row named by that
@@ -307,28 +374,64 @@ follows, every test number and the sources: `plugins/morse/README.md`.
   named on its second one. The first word of a file or of a channel's first
   second is cut, so the classic test names MOE at 13 s (2nd clean word)
   where the old decoder named it at 7 s from a cut word plus one
+- Naming invariant (D1): ONE TRANSMITTER PER CARRIER. A second sighting
+  counts only if it began after the last one ended (`heard_`: Sighting e /
+  n - not the same word on a duplicate channel). A callsign within one
+  letter edit (`one_edit`) of a named transmitter on the same carrier
+  (`CARRIER_TOL_HZ` 25 Hz, same sub-tone state) or whose naming word
+  overlaps it in time (a sideband channel read it too) is that
+  transmitter: the one with more sightings is the name (`reconcile`); a
+  single sighting next to a name sighted more names nothing; two readings
+  each sighted once are both provisional (before, the first one named and
+  the second was held back: e7_035's wrong first reading kept 148 packets,
+  now 77 until the right one was read again); a
+  provisional name (one sighting) that the other reading outnumbers is
+  forgotten (`forget`: table row, `talker_forget`, `heard_`, event "X was
+  Y read wrong - forgotten"). So wrong names can be PUBLISHED (a garbled
+  single sighting) but should not REMAIN: the kits count both (h1y2
+  "ever published" / "listed at the end"; the reviewer's ev.py
+  `wrong_ids` / `wrong_end`). ARDF codes keep their rules. "Two sightings
+  before any name" was measured, not built: reviewer's e7 wrong-ID scenes
+  8 -> 3 of 160, bursts hit 232 -> 180 of 480, and a repeater that IDs
+  once is never named
 - Tests (scratch, job 5422ca20 `tmp/w_morse/`: `kit/` - today.py, y1.py,
   y3.py, pres.py, h1y2.py, h2.py, h3.py, y4.py (the README's tables),
-  y5.py, e1.py, piccon_entry.py, e2seeds.py; `mut.py` threshold mutants,
-  `run_mut.py` / `run_mut2.py`, `out_mut*/report.txt`; `out_*/` the
+  y5.py, e1.py, piccon_entry.py, e2seeds.py, vfonoise.py, sprintbis.py
+  (y4's playback entries with packets per fox, several builds); `mut.py` threshold mutants,
+  `run_mut.py` / `run_mut2.py`, `mut3.py` (round 2), `out_mut*/report.txt`;
+  `rev/` the independent reviewer's scenes e1 - e7 and its ev.py (truth
+  per packet: ok / wrong / mixed / nobody / old / long), with revset.py,
+  revtab.py, reg2.py, regs2.py, segcount.py, chcount.py; `out_*/` the
   saved outputs, the commit in line 1). Numbers in the plugin README. The
   user's recording and its rebuilds (`recon_C_sN`, the recording's
   parameters measured, re-synthesised at C/N0 60 / 50 / 45 / 40 dBHz) are
   not in the repo (a real station's callsign)
-- Not met (the 57,600-run matrix, h1y2.py): 718 runs (1.2 %, before 7,677)
-  name an ID that was not sent - a letter added, lost or misread at a
-  word's end (TK1ABC, E1ABC, K1ABK), 455 of them with a 100 Hz sub-tone;
-  IDs read 67 / 74 / 75 / 50 / 44 % at 70 / 55 / 50 / 45 / 40 dBHz, 95 %
-  only without CTCSS at 50 dBHz. A 100 Hz sub-tone's comb (lines 100 Hz
-  apart through the tone's sidebands) is the weakest case; yield at 70
-  dBHz below 55 dBHz is unexplained
-- Mutants no test catches (each changed alone, every kit run, no result
-  changed): `HELD_S` = 0, `FM_SEEN_S` = inf, `BAD_WORDS` = 99,
-  `LEVEL_STEP_DB` = 20 - each was added for a failure an intermediate build
-  had (a keyed-carrier MO unnamed, sprint MOS read as MOI, ...) that later
-  changes also cover; kept as guards, unpinned. `FM_HOLD_S` = 0 only moves
-  one weak recording's packets. The other thresholds each change a kit's
-  result when mutated (`out_mut/report.txt`).
+- Not met (the 57,600-run matrix, h1y2.py, round 2 at eab3a26f; round 1
+  in brackets): 751 runs (1.3 %; 718, before the PicCon work 7,677)
+  published an ID that was not sent, 620 still list it at the end
+  (`kit/h1kinds.py`): 403 with the ID right after the tune - the tune's
+  last note at the ID's pitch joined to the first letter (T in front:
+  135), the first letter lost (188) or changed (130), the rest elsewhere
+  in the word. The same misreading comes back every cycle, so D1's
+  "the reading sighted more often" cannot overrule it; what would is
+  the tune / ID boundary itself (a note at the ID's pitch ending the tune
+  is no Morse mark). IDs read 76.8 / 82.0 / 82.8 / 66.6 / 50.9 % at 70 /
+  55 / 50 / 45 / 40 dBHz (67 / 74 / 75 / 50 / 44); without CTCSS 84.3 /
+  89.2 / 95.5 / 84.8 / 84.3 %. 70 dBHz still under 55 in most rows; the
+  weakest case is 3 kHz deviation with CTCSS (37 - 58 %)
+- Round 1's unpinned constants, mutated again after the round-2 fixes
+  against the reviewer's sets (`out_mut3/run_old.log`, `m5_*`): `HELD_S` =
+  0 - e7 bursts named 232 -> 223 (kept); `FM_HOLD_S` = 0 - e7 228, 70 ok
+  packets fewer (kept); `FM_SEEN_S` - inf: e7 231; 0.5 s: e7 wrong names
+  at the end 7 -> 8, ever 9 -> 10 (e3 +3 bursts) (kept);
+  `LEVEL_STEP_DB` - 20 dB or the level step off: no wrong / mixed packet or
+  name changes anywhere (e2 - e7, h2, the regression signals), only ok
+  packets (e4 -19 of 5727 off, e7 +49 at 20 dB): kept, but nothing safety
+  pins it - a stronger transmitter keying on top is also a MIX step; the
+  review expected e6's -10 dB scenes to pin it and they do not (same at
+  5cc37c34). `BAD_WORDS` = 99 changed nothing in either round: deleted. The
+  other thresholds each change a kit's result when mutated
+  (`out_mut/report.txt`, `out_mut3/report.txt`).
 - Not done: a Pi, MinGW / zig syntax checks (neither on the machine), a
   browser look at the PicCon entry (E2 played it through a TEST kraken_doa
   and read its API: both foxes named at their bearings, 3 of 3 runs)
