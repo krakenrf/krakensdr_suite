@@ -309,11 +309,26 @@ follows, every test number and the sources: `plugins/morse/README.md`.
   where the old decoder named it at 7 s from a cut word plus one
 - Tests (scratch, job 5422ca20 `tmp/w_morse/`: `kit/` - today.py, y1.py,
   y3.py, pres.py, h1y2.py, h2.py, h3.py, y4.py (the README's tables),
-  y5.py, e1.py, piccon_entry.py; `mut.py` threshold mutants; `out_*/` the
+  y5.py, e1.py, piccon_entry.py, e2seeds.py; `mut.py` threshold mutants,
+  `run_mut.py` / `run_mut2.py`, `out_mut*/report.txt`; `out_*/` the
   saved outputs, the commit in line 1). Numbers in the plugin README. The
   user's recording and its rebuilds (`recon_C_sN`, the recording's
   parameters measured, re-synthesised at C/N0 60 / 50 / 45 / 40 dBHz) are
   not in the repo (a real station's callsign)
+- Not met (the 57,600-run matrix, h1y2.py): 718 runs (1.2 %, before 7,677)
+  name an ID that was not sent - a letter added, lost or misread at a
+  word's end (TK1ABC, E1ABC, K1ABK), 455 of them with a 100 Hz sub-tone;
+  IDs read 67 / 74 / 75 / 50 / 44 % at 70 / 55 / 50 / 45 / 40 dBHz, 95 %
+  only without CTCSS at 50 dBHz. A 100 Hz sub-tone's comb (lines 100 Hz
+  apart through the tone's sidebands) is the weakest case; yield at 70
+  dBHz below 55 dBHz is unexplained
+- Mutants no test catches (each changed alone, every kit run, no result
+  changed): `HELD_S` = 0, `FM_SEEN_S` = inf, `BAD_WORDS` = 99,
+  `LEVEL_STEP_DB` = 20 - each was added for a failure an intermediate build
+  had (a keyed-carrier MO unnamed, sprint MOS read as MOI, ...) that later
+  changes also cover; kept as guards, unpinned. `FM_HOLD_S` = 0 only moves
+  one weak recording's packets. The other thresholds each change a kit's
+  result when mutated (`out_mut/report.txt`).
 - Not done: a Pi, MinGW / zig syntax checks (neither on the machine), a
-  live browser playback of the PicCon entry (E2 ran the entry through
-  `digi_test`)
+  browser look at the PicCon entry (E2 played it through a TEST kraken_doa
+  and read its API: both foxes named at their bearings, 3 of 3 runs)

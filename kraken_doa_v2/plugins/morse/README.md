@@ -225,8 +225,11 @@ carrier tracker per channel (+-3.5 kHz) gives the bursts and segments the
 whole-carrier bearing uses, and the sub-tone (a discriminator line 60 -
 260 Hz).
 
-CPU: 0.4 - 0.7 % of real time on a desktop x86 core with one carrier, 1 - 4
-% with 3 - 8 carriers (offline `decoder --file`; not measured on a Pi).
+CPU: 0.4 - 0.7 % of real time on a desktop x86 core with one keyed carrier,
+1.8 % with a PicCon-style FM fox (tune and CTCSS: the discriminator views
+and the carrier tracker), 1 - 4 % with 3 - 8 carriers (offline `decoder
+--file`; not measured on a Pi). Memory: 6.5 MB peak with one carrier, 9.4
+MB with the 6-transmitter sprint scene.
 
 ## Testing
 
@@ -249,6 +252,33 @@ Debug playback (`tools/testsignals.json`): `morse-ardf-sprint` (five foxes
 in turn a few hundred Hz apart + a CW beacon, 60 s) and
 `morse-mixed-emissions` (an A1A beacon, an FM fox and an A2A finish beacon
 keying at once, 30 s).
+
+### Results: PicCon-style FM foxes (2026-12-05)
+
+Generated foxes (`tools/morse_gen.py --piccon`: an ID once around a tune, FM
+MCW, with and without CTCSS), and a real recording of one such fox (not in
+the repo). Before = the plugin before this work, after = now:
+
+| Test | Before | After |
+|---|---|---|
+| ID orders id / id,tune / id,tune,id / tune,id, CTCSS 0 / 100 / 162.2 Hz, tones 500 - 1500 Hz, 40 - 70 dBHz (57,600 runs) | IDs read 44 / 39 / 33 / 24 / 11 % at 70 / 55 / 50 / 45 / 40 dBHz; 7,677 runs named an ID that was not sent | IDs read 67 / 74 / 75 / 50 / 44 % (without CTCSS 84 / 91 / 95 / 80 / 79 %, with a 100 Hz sub-tone 51 / 56 / 57 / 28 / 12 %); 718 runs named an ID that was not sent (a letter added, lost or wrong at an end: TK1ABC, E1ABC, K1ABK) - not solved |
+| the real recording | a wrong ID named, 9 packets | its callsign named, 87 packets from 0.73 s before the first ID's end to carrier-down |
+| reconstructions of it at 60 / 50 dBHz (3 seeds each) | nothing named | named, 88 packets, no other event |
+| the same at 45 / 40 dBHz | nothing named | named in 1 and 2 of 3 runs (a few packets), never a wrong ID |
+| one fox, 30 s bursts (15 s tune, then the ID), 60 / 50 dBHz | nothing named | named in the first cycle (11 of 12 runs; the 12th in cycle 3) |
+| the same at 45 dBHz | nothing named | without CTCSS named (cycle 1 - 2); with CTCSS 162.2 Hz not named (letters lost) |
+| 2 - 3 foxes taking turns on one frequency (0 / 40 / 300 Hz apart, same or different CTCSS), and overlapping | over-scenes pulled to 26.8 deg off, packets while the other fox was on | every bearing within 0.3 deg, no packet while another fox's carrier is on |
+| false alarms: noise, carriers, AM tone, ELT, swept beacon, FM with CTCSS only, FM tune only, AM / NFM voice | 0 | 0 events, 0 packets |
+| the `morse-piccon` playback entry offline / through the decoder engine (6 noise seeds) | nothing named | both named at 59.9 / 200.0 deg, both named in 6 of 6 |
+
+With "Whole carrier" a fox gets its bearing from the burst its ID is in,
+1.25 s back from the ID (what the host keeps) to carrier-down: with the ID
+at the end of a 20 s burst that is about 7 % of the burst; with the ID at
+the start (the `morse-piccon` entry's W2XYZ) 85 %. "Whole carrier + next
+bursts" carries the fox into its next bursts (99.9 % of 9 of
+10 bursts from the third cycle in those tests) only when its CTCSS is measured: two foxes alike in frequency,
+level and CTCSS are indistinguishable, and the presumption then gives the
+second fox's tune the first one's bearing.
 
 ### Results (2026-11-27)
 
@@ -320,7 +350,10 @@ QSO text from several stations at 13 - 26 WPM, each on its own carrier; a
 KiwiSDR recording (12 kS/s, receiver AGC) and a PI4 beacon (4-tone FSK) -
 garbled text, no events or talkers.
 
-Not done: a Pi CPU measurement, a live debug playback in the browser, the
+Not done: a Pi CPU measurement, a live debug playback in the browser (the
+`morse-piccon` entry was played through a TEST kraken_doa and read over its
+API: both foxes at their bearings in 3 runs of 3 minutes after the last
+fixes, one fox missed in a run before them), the
 Windows (MinGW) and glibc (zig) syntax checks (neither compiler on the
 development machine), a real ARDF fox recording (none at hand - one would
 be the next test).
