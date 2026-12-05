@@ -1098,12 +1098,18 @@ private:
         stats_levels();
         choose();
         // the tune's ticks found again for this tone, over the kept frames
-        // (oldest first); where a tune played less this tone's marks (at the
-        // old tone they were "another note"; a tune's note at this pitch too)
+        // (oldest first); where a tune played kept from before them only (at
+        // the old tone this tone's marks and the gaps between them were
+        // "another note": a second fox's ID after the first's burst)
         tune_.clear();
         mark_n_ = 0;
         pend_a_ = pend_e_ = -1000000;
-        carve_tunes(first + WARM);
+        int64_t f0 = t_;
+        for (const auto& fr : dfr_)
+            if (fr.t0 >= 0) f0 = std::min(f0, fr.t0);
+        for (auto& t : tunes_any_) t.second = std::min(t.second, f0);
+        tunes_any_.erase(std::remove_if(tunes_any_.begin(), tunes_any_.end(), [](const auto& t) { return t.second <= t.first; }),
+                         tunes_any_.end());
         // twice: the first pass learns the tone's level in its marks, the
         // second finds a tune before the first mark too (the one before an ID)
         for (int pass = 0; pass < 2; pass++) {
@@ -1394,27 +1400,6 @@ private:
                 std::fprintf(stderr, "TUNE ch%d from %.2f (view %d)\n", serial_, a0 * TICK_S, v);
             return;
         }
-    }
-    // the ticks from h0 on where the key observable's level is over the
-    // middle of its two levels taken out of tunes_any_ (pieces under a frame
-    // dropped: a tune span is two frames or more, a piece under one is a
-    // mark's edge)
-    void carve_tunes(int64_t h0) {
-        if (src_ < 0 || var_ < 0 || !lv_[src_][var_].ok) return;
-        const Levels& L = lv_[src_][var_];
-        const float thr = static_cast<float>(L.lo + 0.5 * L.contrast);
-        h0 = std::max(h0, t_ - WIN_TICKS + 1);
-        std::deque<std::pair<int64_t, int64_t>> out;
-        for (const auto& t : tunes_any_) {
-            int64_t a = t.first;
-            for (int64_t k = std::max(t.first, h0); k < std::min(t.second, t_); k++) {
-                if (wdb_[src_][var_][static_cast<size_t>(k % WIN_TICKS)] <= thr) continue;
-                if (k - a >= FRAME_TICKS) out.emplace_back(a, k);
-                a = k + 1;
-            }
-            if (t.second - a >= FRAME_TICKS) out.emplace_back(a, t.second);
-        }
-        tunes_any_ = std::move(out);
     }
     void note_tune(int64_t a, int64_t e) {
         for (auto& t : tunes_any_)
