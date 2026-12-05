@@ -200,6 +200,7 @@ struct Transmitter {
     double table_t = -1e9;
     bool whole = false;            // its DoA from its whole carrier (FM)
     double ctcss = -1;             // its carrier's sub-tone when named (Hz, 0 = none, -1 = not measured)
+    double word_a = -1e18, word_e = -1e18;   // the last word that named it (s)
 };
 
 // one letter added, lost or changed (anywhere): the same callsign read two ways
@@ -539,11 +540,15 @@ private:
         // one transmitter per carrier: a callsign one letter from another
         // named on this carrier is that one read two ways - the one sighted
         // more often is the name, the other is forgotten
-        const std::string name = reconcile(c, w.text);
+        const std::string name = reconcile(c, w.text, ta, te);
         if (c.id != name) set_id(c, name, false, c.ids_tx == 0 ? c.tx_t0 : ta);
         if (c.id != name) return;
         confirmed(c, ta, te);
         txs_[c.id].wpm = wpm;
+        if (name == w.text) {
+            txs_[c.id].word_a = ta;
+            txs_[c.id].word_e = te;
+        }
         c.suspended = false;
     }
 
@@ -561,11 +566,14 @@ private:
     // same carrier one letter away (the one with more sightings - a wrong
     // reading of a known name names nothing; a name read once that turns out
     // to be the wrong reading is forgotten, its row and bearings with it)
-    std::string reconcile(const ChanState& c, const std::string& call) {
+    // (also one read at the same time on another channel: a channel on the
+    // first one's sideband read the word too, a letter wrong)
+    std::string reconcile(const ChanState& c, const std::string& call, double ta, double te) {
         const double ct = chan_ctcss(c);
         for (auto& [id, x] : txs_) {
             if (x.fox >= 0 || !one_edit(id, call)) continue;
-            if (std::fabs(x.freq - c.freq) > CARRIER_TOL_HZ || !same_subtone(x.ctcss, ct)) continue;
+            const bool same_time = x.word_e > ta && x.word_a < te;
+            if (!same_time && (std::fabs(x.freq - c.freq) > CARRIER_TOL_HZ || !same_subtone(x.ctcss, ct))) continue;
             const int n_new = heard_.count(call) ? heard_[call].n : 0, n_old = heard_.count(id) ? heard_[id].n : 0;
             if (n_new <= n_old) return id;
             forget(id, call);
