@@ -43,6 +43,13 @@ float median_f(std::vector<float>& v) {
     std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
     return v[v.size() / 2];
 }
+// the q-quantile (0..1) of v (reordered)
+float quantile_f(std::vector<float>& v, double q) {
+    if (v.empty()) return 0;
+    const size_t i = std::min(v.size() - 1, static_cast<size_t>(q * static_cast<double>(v.size())));
+    std::nth_element(v.begin(), v.begin() + static_cast<std::ptrdiff_t>(i), v.end());
+    return v[i];
+}
 
 // vertex offset of a parabola through three points (-0.5 .. 0.5)
 double parabolic(double a, double b, double c) {
@@ -109,6 +116,8 @@ constexpr double HELD_S = 2.0;           // a carrier burst this long is held th
 constexpr double CARRIER_CUT_HZ = 3500;  // the carrier filter: an FM fox's ID and tune; a neighbour 5 kHz away out
 constexpr double COMB_MIN_HZ = 60;       // a sub-tone comb's spacing (CTCSS 67 - 254 Hz)
 constexpr double COMB_MAX_HZ = 260;
+constexpr double BLOCK_LOW_Q = 0.1;      // a finder block's level for its passband: its 10 % quantile (noise between lines)
+constexpr double NOISE_BLOCK_Q = 0.25;   // the noise: the passband's blocks' 25 % quantile (a signal fills fewer than 3 in 4)
 constexpr int AFC_BINS = 2;              // the carrier AFC looks this far (31 Hz): under half the lowest sub-tone (67 Hz), never onto a comb line
 constexpr double DUP_HZ = (AFC_BINS + 0.5) * SBIN_HZ;   // two channels this close track the same line: one carrier
 constexpr int SUBTONE_FRAMES = 8;        // spectrum frames (0.5 s) of carrier up before a carrier's sub-tone counts as measured
@@ -2374,10 +2383,11 @@ void Receiver::finder() {
     const int KS = static_cast<int>(SEARCH_HZ / BIN_HZ);
     constexpr int BLK = 64;
     const int nb = (2 * KS) / BLK;
-    std::vector<float> bmed(nb), tmp(BLK);
+    std::vector<float> bmed(nb), blow(nb), tmp(BLK);
     for (int b = 0; b < nb; b++) {
         for (int j = 0; j < BLK; j++) tmp[j] = P(-KS + b * BLK + j);
         bmed[b] = median_f(tmp);
+        blow[b] = quantile_f(tmp, BLOCK_LOW_Q);   // the gaps between a strong signal's lines: the noise there
     }
     {
         std::vector<float> t2 = bmed;
@@ -2388,21 +2398,24 @@ void Receiver::finder() {
     // resampler's images of a strong carrier): out from the centre while a
     // block's noise is within 10 dB of the centre's (a VFO is >= 1 kHz wide)
     {
+        // (the blocks' low quantile: a strong FM signal on the centre fills
+        // its blocks' medians, and the noise 10 dB under it ended the passband)
         const int c0 = nb / 2 - 1, c1 = nb / 2;
-        const float ref = std::min(bmed[c0], bmed[c1]) * 0.1f;
+        const float ref = std::min(blow[c0], blow[c1]) * 0.1f;
         int lo = c0, hi = c1;
-        while (lo > 0 && bmed[lo - 1] >= ref) lo--;
-        while (hi < nb - 1 && bmed[hi + 1] >= ref) hi++;
+        while (lo > 0 && blow[lo - 1] >= ref) lo--;
+        while (hi < nb - 1 && blow[hi + 1] >= ref) hi++;
         double pb = std::min((c0 - lo + 1), (hi - c1 + 1)) * BLK * BIN_HZ;
         // no noise to measure (a noise-free test file): the whole input
         float top_b = 0;
         for (int k = -KS; k <= KS; k++) top_b = std::max(top_b, P(k));
         if (std::min(bmed[c0], bmed[c1]) < top_b * 1e-6f) pb = SEARCH_HZ;
         passband_hz_ = passband_hz_ > 0 ? 0.8 * passband_hz_ + 0.2 * pb : pb;
-        // the noise per input sample: the passband's blocks (a Hann window's
-        // power gain 0.375 per point) - the channels' carrier detectors' floor
+        // the noise per input sample: a low quantile of the passband's blocks
+        // (those a strong signal fills are above it; a Hann window's power
+        // gain 0.375 per point) - the channels' carrier detectors' floor
         std::vector<float> in(bmed.begin() + lo, bmed.begin() + hi + 1);
-        const double nbin = median_f(in);
+        const double nbin = quantile_f(in, NOISE_BLOCK_Q);
         noise_in_ = nbin / (0.375 * NF);
         for (auto& c : chans_) c->set_noise(noise_in_);
     }
