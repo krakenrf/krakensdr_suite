@@ -49,8 +49,8 @@ PicCon-style FM fox controllers (a controller keying a handheld FM radio):
 (default here 0.36), the parts - the ID once (--text at --wpm, the tone
 --tone at --tone-dev Hz deviation, default --dev), 0.75 s pause after an ID
 that is followed by another part, the tune (30 notes of 0.5 s, 680 - 3080
-Hz at 350 - 1840 Hz deviation, some notes a weak two-tone buzz) then 0.45 s
--, 0.7 s of carrier after the last part, carrier down. --ctcss HZ adds a
+Hz at 350 - 1840 Hz deviation, some notes a weak two-tone buzz) then
+--tune-gap s (default 0.45) -, 0.7 s of carrier after the last part, carrier down. --ctcss HZ adds a
 continuous sub-tone at --ctcss-dev Hz deviation under every on-air period
 (also for --mode fm / fm-keyed). Transmissions: --cycles N of them, --off s
 apart (carrier down), the first at --at (default 0.6 s); or one every
@@ -120,7 +120,7 @@ def piccon(a, rng):
             else:
                 for f, d in TUNE:
                     s.append((TUNE_NOTE_S, 'n', f, d))
-                s.append((0.45, 'c', 0, 0))
+                s.append((a.tune_gap, 'c', 0, 0))
         s.append((0.7, 'c', 0, 0))
         return s, ids
     # the transmissions' start times
@@ -258,6 +258,7 @@ def main():
     p.add_argument('--ctcss-dev', type=float, default=300, help='its deviation, Hz')
     p.add_argument('--cycles', type=int, default=1, help='--piccon: transmissions')
     p.add_argument('--off', type=float, default=6.0, help='--piccon: carrier down between them, s')
+    p.add_argument('--tune-gap', type=float, default=0.45, help='--piccon: carrier after the tune, s')
     a = p.parse_args()
     argv = ' '.join(__import__('sys').argv[1:])
     a.lead_set = '--lead' in argv
