@@ -160,6 +160,8 @@ struct Word {
     // letter, between letters, between words (0 = none seen yet)
     double dash_u = 0, intra_u = 0, char_u = 0, word_u = 0;
     bool cut = false;                // its first mark touched the start of what could be seen
+    bool edge = false;               // ... or a tune within a word gap: its edge uncertain (cut too)
+    bool pitch_known = false;        // its transmission began at a pitch already read clear (the lock)
 };
 
 struct MorseEvents {

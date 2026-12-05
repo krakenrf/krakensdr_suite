@@ -161,7 +161,8 @@ constexpr double DASH_MIN = 2.2, DASH_MAX = 5.0;
 // note 120 Hz from the third harmonic was missed)
 constexpr double KEY_SPLAT_HZ = 110;
 constexpr double FM_SEEN_S = 30;         // the discriminator read the keying this recently: an FM tone
-constexpr double TUNE_TOUCH = 1;        // a word this many units (4 - 15 ticks) from a tune's notes is cut
+constexpr double WORD_UNITS = 7;         // Morse's word gap, dots
+constexpr int FRAME_TICKS = NS / TICK;   // a channel spectrum frame (64 ms): the tune detector's resolution
 
 }  // namespace
 
@@ -1034,6 +1035,10 @@ private:
     double lock_tone_ = 0, lock_freq_ = 0, lock_ct_ = 0;
     int64_t fm_seen_t_ = -1;                  // the last tick the discriminator read the keying      // a clear word read on the tone: when, in which segment
     std::deque<std::pair<int64_t, int64_t>> tune_;
+    // every tune span found, at any tone (tune_ is found again for each new
+    // tone; this one is kept): where a tune played, for the edges of words
+    std::deque<std::pair<int64_t, int64_t>> tunes_any_;
+    bool tx_pitch_ = false;                   // the transmission being read began at an established pitch
     std::vector<uint8_t> tmask_ = std::vector<uint8_t>(WIN_TICKS, 0);
     // tone candidates: pitches seen as lines, checked for keying in the kept samples
     struct Cand { double f; float p; int64_t seen, checked; int fails; int64_t first; };
@@ -1092,13 +1097,22 @@ private:
         for (int s : {SRC_TONE, SRC_FM, SRC_SB}) tstart_[s] = first + WARM;
         stats_levels();
         choose();
-        // the tune's ticks found again for this tone, over the kept frames (oldest first)
+        // the tune's ticks found again for this tone, over the kept frames
+        // (oldest first); where a tune played less this tone's marks (at the
+        // old tone they were "another note"; a tune's note at this pitch too)
         tune_.clear();
         mark_n_ = 0;
         pend_a_ = pend_e_ = -1000000;
-        for (size_t i = 0; i < dfr_.size(); i++) {
-            const DFrame& fr = dfr_[(dfp_ + i) % dfr_.size()];
-            if (fr.t0 >= 0) live_tune(fr);
+        carve_tunes(first + WARM);
+        // twice: the first pass learns the tone's level in its marks, the
+        // second finds a tune before the first mark too (the one before an ID)
+        for (int pass = 0; pass < 2; pass++) {
+            tune_.clear();
+            pend_a_ = pend_e_ = -1000000;
+            for (size_t i = 0; i < dfr_.size(); i++) {
+                const DFrame& fr = dfr_[(dfp_ + i) % dfr_.size()];
+                if (fr.t0 >= 0) live_tune(fr);
+            }
         }
         if (src_ >= 0 && var_ >= 0 && lv_[src_][var_].ok) {
             replay(tstart_[src_], HIST_TICKS);
@@ -1369,6 +1383,7 @@ private:
             pend_a_ = ta;
             pend_e_ = e;
             if (!run || te <= ta) return;
+            note_tune(a0, te);
             if (!tune_.empty() && tune_.back().second >= a0) {
                 tune_.back().second = te;
                 return;
@@ -1379,6 +1394,43 @@ private:
                 std::fprintf(stderr, "TUNE ch%d from %.2f (view %d)\n", serial_, a0 * TICK_S, v);
             return;
         }
+    }
+    // the ticks from h0 on where the key observable's level is over the
+    // middle of its two levels taken out of tunes_any_ (pieces under a frame
+    // dropped: a tune span is two frames or more, a piece under one is a
+    // mark's edge)
+    void carve_tunes(int64_t h0) {
+        if (src_ < 0 || var_ < 0 || !lv_[src_][var_].ok) return;
+        const Levels& L = lv_[src_][var_];
+        const float thr = static_cast<float>(L.lo + 0.5 * L.contrast);
+        h0 = std::max(h0, t_ - WIN_TICKS + 1);
+        std::deque<std::pair<int64_t, int64_t>> out;
+        for (const auto& t : tunes_any_) {
+            int64_t a = t.first;
+            for (int64_t k = std::max(t.first, h0); k < std::min(t.second, t_); k++) {
+                if (wdb_[src_][var_][static_cast<size_t>(k % WIN_TICKS)] <= thr) continue;
+                if (k - a >= FRAME_TICKS) out.emplace_back(a, k);
+                a = k + 1;
+            }
+            if (t.second - a >= FRAME_TICKS) out.emplace_back(a, t.second);
+        }
+        tunes_any_ = std::move(out);
+    }
+    void note_tune(int64_t a, int64_t e) {
+        for (auto& t : tunes_any_)
+            if (t.first <= e && a <= t.second) {
+                t.first = std::min(t.first, a);
+                t.second = std::max(t.second, e);
+                return;
+            }
+        tunes_any_.emplace_back(a, e);
+        std::sort(tunes_any_.begin(), tunes_any_.end());
+        while (tunes_any_.size() > 64) tunes_any_.pop_front();
+    }
+    // the pitch is the one a clear word was read at (in this burst, or in the
+    // last burst of the same carrier and sub-tone)
+    bool pitch_established() const {
+        return tone_ > 0 && lock_tone_ > 0 && std::fabs(tone_ - lock_tone_) < 30 && (locked() || soft_locked());
     }
     bool in_tune(int64_t k) const {
         for (auto it = tune_.rbegin(); it != tune_.rend(); ++it)
@@ -1405,7 +1457,8 @@ private:
 public:
     // a word read (after its cut flag): a clear one locks the tone
     void note_word(const Word& w) {
-        if (w.cut || w.unknown || w.quality < 0.9 || w.text.size() < 3) return;
+        // (a word cut only for a tune at its edge was still read at its pitch)
+        if ((w.cut && !w.edge) || w.unknown || w.quality < 0.9 || w.text.size() < 3) return;
         lock_t_ = t_;
         // its segment: the open one - or the last, closed after the word's
         // last mark (an ID at the end of a burst comes out after carrier-down:
@@ -1421,13 +1474,43 @@ public:
             lock_ct_ = segs_.back().ctcss_hz;
         }
     }
-    // a word (stream ticks) next to a tune's notes: TUNE_TOUCH units (clamped) on either side
-    bool touches_tune(int64_t a, int64_t e) const {
-        const double u = unit_ticks();
-        const int64_t m = static_cast<int64_t>(std::clamp((u > 0 ? TUNE_TOUCH * u : 15.0), 4.0, 15.0));
+    // a word (stream ticks) with a tune's notes (at this tone) inside it
+    bool overlaps_tune(int64_t a, int64_t e) const {
         const int64_t off = G_ - 1;    // stream ticks -> level ticks
         for (const auto& t : tune_)
-            if (t.first < e + off + m && t.second > a + off - m) return true;
+            if (t.first < e + off && t.second > a + off) return true;
+        return false;
+    }
+    // a word's edge a tune may have made: a tune (found at any tone) less
+    // than a word gap - 7 dots at the word's own speed - before its first
+    // mark or after its last. By timing alone the tune's last note may be
+    // the word's first letter (its first the word's last). Pitch settles
+    // it when the word's transmission began at an established pitch (the
+    // tune's notes at other pitches are no marks there) - unless the tune
+    // touches the word (within one spectrum frame: a note at the pitch
+    // itself, right after or before the tune's others)
+    bool edge_uncertain(const Word& w) const {
+        const double u = w.unit_ticks > 0 ? w.unit_ticks : unit_ticks();
+        const int64_t g = u > 0 ? static_cast<int64_t>(std::lround(WORD_UNITS * u)) : static_cast<int64_t>(UMAX * WORD_UNITS);
+        const int64_t off = G_ - 1;
+        const int64_t a = w.a + off, e = w.e + off;
+        bool near = false, touch = false;
+        for (const auto& t : tunes_any_) {
+            if (t.second <= a - g || t.first >= e + g) continue;
+            near = true;
+            if (t.second > a - FRAME_TICKS && t.first < e + FRAME_TICKS) touch = true;
+            if (fdebug())
+                std::fprintf(stderr, "EDGE ch%d word %s %.2f..%.2f tune %.2f..%.2f g %.2f s pitch %d\n", serial_, w.text.c_str(),
+                             a * TICK_S, e * TICK_S, t.first * TICK_S, t.second * TICK_S, g * TICK_S, w.pitch_known);
+        }
+        return near && (touch || !w.pitch_known);
+    }
+    // a word's cut for a tune: one with the tune's notes in it (true: its
+    // transmission ends, the next marks start afresh), one with an uncertain edge
+    bool tune_cut(Word& w) const {
+        if (w.cut) return false;
+        if (overlaps_tune(w.a, w.e)) return w.cut = true;
+        if (edge_uncertain(w)) w.cut = w.edge = true;
         return false;
     }
 
@@ -1648,11 +1731,13 @@ private:
         // entry through kraken_doa named a W2XYZ broken off in its Y)
         const size_t nw0 = ev.words.size();
         if (tune && ms_.in_tx()) ms_.end_now(ev);
-        for (size_t i = nw0; i < ev.words.size(); i++)
+        for (size_t i = nw0; i < ev.words.size(); i++) {
+            ev.words[i].pitch_known = tx_pitch_;
             if (!ev.words[i].cut) {
                 ev.words[i].cut = true;
                 ms_.uncount(ev.words[i]);
             }
+        }
         if (!tune && !shadow && src_ >= 0 && var_ >= 0 && lv_[src_][var_].ok && d >= tstart_[src_] &&
             (src_ != SRC_FM || fm_valid(d, var_))) {
             const Levels& L = lv_[src_][var_];
@@ -1677,12 +1762,15 @@ private:
         // a word next to a tune's notes is the tune's: cut, and its
         // transmission ends with it (the next marks start afresh - an ID after
         // a pause is not read at the tune's "speed")
+        if (!was && ms_.in_tx()) tx_pitch_ = pitch_established();
         bool tuned = false;
-        for (size_t i = nw; i < ev.words.size(); i++)
-            if (!ev.words[i].cut && touches_tune(ev.words[i].a, ev.words[i].e)) {
-                ev.words[i].cut = tuned = true;
-                ms_.uncount(ev.words[i]);
-            }
+        for (size_t i = nw; i < ev.words.size(); i++) {
+            Word& w = ev.words[i];
+            w.pitch_known = tx_pitch_;
+            const bool c0 = w.cut;
+            tuned |= tune_cut(w);
+            if (w.cut && !c0) ms_.uncount(w);
+        }
         if (tuned && ms_.in_tx()) ms_.end_now(ev);
         if (was && !ms_.in_tx() && clean > 0) clean_until_ = d;
         last_d_ = d;
@@ -2449,7 +2537,7 @@ void Receiver::process(const kp::cf* x, size_t n, std::vector<ChanReport>* out) 
         }
         for (auto& w : e.words) {
             w.dprime = c->src() >= 0 ? c->levels(c->src()).dprime : 0;
-            if (c->touches_tune(w.a, w.e)) w.cut = true;
+            c->tune_cut(w);
             c->note_word(w);
             w.contrast = c->src() >= 0 ? c->levels(c->src()).contrast : 0;
         }
