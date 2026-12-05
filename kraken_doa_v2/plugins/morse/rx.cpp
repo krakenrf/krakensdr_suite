@@ -118,6 +118,7 @@ constexpr double COMB_MIN_HZ = 60;       // a sub-tone comb's spacing (CTCSS 67 
 constexpr double COMB_MAX_HZ = 260;
 constexpr double BLOCK_LOW_Q = 0.1;      // a finder block's level for its passband: its 10 % quantile (noise between lines)
 constexpr double NOISE_BLOCK_Q = 0.25;   // the noise: the passband's blocks' 25 % quantile (a signal fills fewer than 3 in 4)
+constexpr double TUNE_HI_HZ = 3500;      // a tune's notes are looked for up to here (a PicCon tune: 680 - 3080 Hz)
 constexpr int AFC_BINS = 2;              // the carrier AFC looks this far (31 Hz): under half the lowest sub-tone (67 Hz), never onto a comb line
 constexpr double DUP_HZ = (AFC_BINS + 0.5) * SBIN_HZ;   // two channels this close track the same line: one carrier
 constexpr int SUBTONE_FRAMES = 8;        // spectrum frames (0.5 s) of carrier up before a carrier's sub-tone counts as measured
@@ -131,6 +132,12 @@ constexpr double BUSY_SPAN_S = 0.5;
 constexpr double BUSY_DB[2] = {12, 6};
 constexpr float BUSY_OVER = 20;
 constexpr float BUSY_PAIR_OVER = 7;
+// ... and in the discriminator a LINE: LINE_OVER over the bins LINE_NB away
+// on both sides (a keyed tone's onset spreads smoothly over hundreds of Hz
+// below it, 20 dB over a strong signal's floor: a "tune" in an ID's first
+// dash, its K read as T)
+constexpr int LINE_NB = 4;
+constexpr float LINE_OVER = 4;
 constexpr int QUIET_FRAMES = 3;
 constexpr double CHANGE_SIGMAS = 4;     // a segment change: also this many times the measure's own spread
 constexpr double SIGMA_RATE = 0.01;     // ... learnt over ~100 ticks
@@ -1004,8 +1011,10 @@ private:
     int nspec_ = 0;
     double fixed_tone_ = 0, gate_db_ = 0, tone_max_ = TONE_HI_HZ;
     int64_t comb_until_ = -1;
-    // the discriminator's spectra (to NDB bins) of the last seconds: the tune test
-    static constexpr int NDB = static_cast<int>(TONE_HI_HZ / SBIN_HZ) + 2;
+    // the discriminator's spectra (to NDB bins) of the last seconds: the tune
+    // test - over the whole band a tune's notes use (a PicCon tune's top note
+    // is 3080 Hz, over the highest ID tone)
+    static constexpr int NDB = static_cast<int>(TUNE_HI_HZ / SBIN_HZ) + 2;
     // ... and the channel's own (RF) around its carrier, -NDB < k < NDB at r[k + NDB]
     struct DFrame { int64_t t0 = -1; float p[NDB] = {}; float r[2 * NDB] = {}; };
     std::vector<DFrame> dfr_ = std::vector<DFrame>(static_cast<size_t>(CAND_WINDOW_S * FS2 / NS) + 4);
@@ -1280,7 +1289,8 @@ private:
             if (frame_skip(k, kf, kc, near)) continue;
             const float b = bg[static_cast<size_t>(k - lo)], x = frame_at(fr, view, k);
             if (!view) {
-                if (x >= BUSY_OVER * b) other = std::max(other, x - b);
+                const float l = k >= LINE_NB ? fr.p[k - LINE_NB] : 0.0f, r = k + LINE_NB < NDB ? fr.p[k + LINE_NB] : 0.0f;
+                if (x >= BUSY_OVER * b && x >= LINE_OVER * std::max(l, r)) other = std::max(other, x - b);
                 continue;
             }
             const float b2 = bg[static_cast<size_t>(-k - lo)], x2 = frame_at(fr, view, -k);
