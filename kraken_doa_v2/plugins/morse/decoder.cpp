@@ -68,6 +68,7 @@ constexpr double LEVEL_JUMP_DB = 8;        // a mark this far from the transmitt
 constexpr int LINE_CHARS = 64;
 constexpr double STRONG_DPRIME = 8;        // levels this clear: one perfect word names a fox
 constexpr double HANDOVER_DB = 6;          // a transmitter moves to a channel this much clearer
+constexpr double CARRIER_TOL_HZ = 25;     // two callsigns' carriers this close (and alike in sub-tone): one transmitter
 constexpr double CALL_DPRIME = 6;          // levels this clear: one perfect sighting names a callsign
 constexpr double PENDING_S = 1.2;          // marks this recent still reach the DoA (the host keeps 1.5 s)
 constexpr double CARRIER_BACK_S = 1.25;    // whole-carrier packets reach this far back (the host keeps 1.5 s)
@@ -198,7 +199,20 @@ struct Transmitter {
     std::deque<double> fits;       // its last words' timing fit (0..1)
     double table_t = -1e9;
     bool whole = false;            // its DoA from its whole carrier (FM)
+    double ctcss = -1;             // its carrier's sub-tone when named (Hz, 0 = none, -1 = not measured)
 };
+
+// one letter added, lost or changed (anywhere): the same callsign read two ways
+bool one_edit(const std::string& a, const std::string& b) {
+    if (a == b) return false;
+    const std::string& s = a.size() <= b.size() ? a : b;
+    const std::string& l = a.size() <= b.size() ? b : a;
+    if (l.size() - s.size() > 1) return false;
+    size_t i = 0;
+    while (i < s.size() && s[i] == l[i]) i++;
+    if (s.size() == l.size()) return s.compare(i + 1, std::string::npos, l, i + 1, std::string::npos) == 0;
+    return s.compare(i, std::string::npos, l, i + 1, std::string::npos) == 0;
+}
 
 struct ChanState {
     int chan = 0;
@@ -303,10 +317,13 @@ private:
     std::vector<ChanReport> reports_;
     std::map<int, ChanState> chans_;
     std::map<std::string, Transmitter> txs_;
-    // clean callsigns heard on any channel -> last heard: foxes taking turns
-    // on one frequency each get a fresh channel per transmission, and one
-    // that sends its ID once per transmission is heard again only on the next
-    std::map<std::string, double> heard_;
+    // clean callsigns heard on any channel: foxes taking turns on one
+    // frequency each get a fresh channel per transmission, and one that sends
+    // its ID once per transmission is heard again only on the next. A
+    // sighting counts when it began after the last one ended (not the same
+    // word read on a second channel)
+    struct Sighting { double e = -1e18; int n = 0; };
+    std::map<std::string, Sighting> heard_;
     std::vector<std::string> facts_;
     double base_ = 0, facts_t_ = -1e9;
     double avg_s_ = 10, keep_s_ = 6 * 3600;
@@ -497,14 +514,13 @@ private:
         // a callsign (also "DE <call>" - the word itself)
         if (!is_callsign(w.text)) return;
         const int n = ++c.words_tx[w.text];
-        auto it = c.calls.find(w.text);
-        bool before = it != c.calls.end() && ta - it->second <= CALL_MEMORY_S;
         c.calls[w.text] = te;
-        auto g = heard_.find(w.text);
-        if (g != heard_.end() && ta - g->second <= CALL_MEMORY_S) before = true;
-        heard_[w.text] = te;
+        Sighting& sg = heard_[w.text];
+        const bool before = sg.n > 0 && sg.e < ta && ta - sg.e <= CALL_MEMORY_S;
+        if (sg.e < ta) sg.n = before ? sg.n + 1 : 1;
+        sg.e = std::max(sg.e, te);
         if (heard_.size() > 256)
-            for (auto h = heard_.begin(); h != heard_.end();) h = ta - h->second > CALL_MEMORY_S ? heard_.erase(h) : std::next(h);
+            for (auto h = heard_.begin(); h != heard_.end();) h = ta - h->second.e > CALL_MEMORY_S ? heard_.erase(h) : std::next(h);
         // a repeater / beacon IDs once: one perfect, clearly keyed sighting in Morse-like text will do
         const bool clear = w.quality >= 0.95 && w.dprime >= CALL_DPRIME && morse_like(c, w);
         if (n < 2 && !before && !clear) return;
@@ -517,11 +533,54 @@ private:
             }
             return;
         }
-        if (c.id != w.text) set_id(c, w.text, false, c.ids_tx == 0 ? c.tx_t0 : ta);
-        if (c.id != w.text) return;
+        // one transmitter per carrier: a callsign one letter from another
+        // named on this carrier is that one read two ways - the one sighted
+        // more often is the name, the other is forgotten
+        const std::string name = reconcile(c, w.text);
+        if (c.id != name) set_id(c, name, false, c.ids_tx == 0 ? c.tx_t0 : ta);
+        if (c.id != name) return;
         confirmed(c, ta, te);
         txs_[c.id].wpm = wpm;
         c.suspended = false;
+    }
+
+    // the carrier's sub-tone now (Hz, 0 = none, -1 = not measured)
+    double chan_ctcss(const ChanState& c) const {
+        const std::vector<Segment>* segs = rx_.segments(c.chan);
+        if (!segs) return -1;
+        for (auto it = segs->rbegin(); it != segs->rend(); ++it)
+            if (it->settled) return it->ctcss_hz;
+        return -1;
+    }
+    static bool same_subtone(double a, double b) { return a < 0 || b < 0 || std::fabs(a - b) <= 1.5; }
+
+    // the name a sighted callsign stands for: itself, or a transmitter on the
+    // same carrier one letter away (the one with more sightings - a wrong
+    // reading of a known name names nothing; a name read once that turns out
+    // to be the wrong reading is forgotten, its row and bearings with it)
+    std::string reconcile(const ChanState& c, const std::string& call) {
+        const double ct = chan_ctcss(c);
+        for (auto& [id, x] : txs_) {
+            if (x.fox >= 0 || !one_edit(id, call)) continue;
+            if (std::fabs(x.freq - c.freq) > CARRIER_TOL_HZ || !same_subtone(x.ctcss, ct)) continue;
+            const int n_new = heard_.count(call) ? heard_[call].n : 0, n_old = heard_.count(id) ? heard_[id].n : 0;
+            if (n_new <= n_old) return id;
+            forget(id, call);
+            break;
+        }
+        return call;
+    }
+    // a name that was the wrong reading of another: gone
+    void forget(const std::string& id, const std::string& right) {
+        auto it = txs_.find(id);
+        if (it == txs_.end()) return;
+        for (auto& [k, o] : chans_)
+            if (o.id == id) o.id.clear();   // the right name is set on it (on the air from there)
+        host.table_remove(id);
+        host.talker_forget(id);
+        txs_.erase(it);
+        heard_.erase(id);
+        host.event(id + " was " + right + " read wrong - forgotten", 0.0);
     }
 
     // an FM channel with its bearing from the whole carrier
@@ -823,6 +882,7 @@ private:
             x.label = "CW " + mhz(c.freq);
         }
         if (fresh) x.first_t = t_start;
+        if (fresh) x.ctcss = chan_ctcss(c);
         x.table_t = -1e9;
         if (handover && x.on_air) return;
         x.on_air = true;
