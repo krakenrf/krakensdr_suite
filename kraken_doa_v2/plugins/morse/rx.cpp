@@ -121,7 +121,13 @@ constexpr double NOISE_BLOCK_Q = 0.25;   // the noise: the passband's blocks' 25
 constexpr double TUNE_HI_HZ = 3500;      // a tune's notes are looked for up to here (a PicCon tune: 680 - 3080 Hz)
 constexpr double SUBTONE_SHORT_A = 0.25;  // the sub-tone over the last ~4 spectrum frames (0.26 s)
 constexpr int SUBTONE_CHANGE_FRAMES = 4;   // ... differing from the segment's this many frames in a row: another transmitter (or this one changed)
+constexpr int SUBTONE_APPEAR_FRAMES = 8;   // ... a sub-tone appearing on a carrier without one: this many frames, at one pitch
 constexpr double SUBTONE_SAME_HZ = 8;      // two sub-tone readings this close are one (half a bin)
+// a sub-tone gone from the short window: its bins' power SUBTONE_GONE under
+// the segment's mean there (FM: the discriminator's sub-tone does not fade
+// with the carrier's level; a voice over it raises the median, not this)
+// - and one appearing that much over the segment's mean at its pitch
+constexpr double SUBTONE_GONE = 0.1;
 constexpr int AFC_BINS = 2;              // the carrier AFC looks this far (31 Hz): under half the lowest sub-tone (67 Hz), never onto a comb line
 constexpr double DUP_HZ = (AFC_BINS + 0.5) * SBIN_HZ;   // two channels this close track the same line: one carrier
 constexpr int SUBTONE_FRAMES = 8;        // spectrum frames (0.5 s) of carrier up before a carrier's sub-tone counts as measured
@@ -1076,6 +1082,7 @@ private:
     std::vector<double> dshort_ = std::vector<double>(40, 0.0);   // the discriminator's spectrum, the last frames
     int tone_diff_n_ = 0;
     int64_t tone_diff_t_ = 0;
+    double tone_diff_hz_ = 0;        // the short window's sub-tone when it began to differ
     int up_frames_ = 0;   // spectrum frames with the carrier up, in the channel's life
 
     // --- tones ---------------------------------------------------------------
@@ -2033,6 +2040,8 @@ private:
         exc_run_ = 0;
         std::fill(seg_spec_.begin(), seg_spec_.end(), 0.0);
         std::fill(seg_dspec_.begin(), seg_dspec_.end(), 0.0);
+        std::fill(dshort_.begin(), dshort_.end(), 0.0);   // (it kept the last burst's sub-tone through the carrier's absence)
+        tone_diff_n_ = 0;
         seg_frames_ = 0;
     }
     void seg_close(int64_t e, int cause) {
@@ -2140,16 +2149,44 @@ private:
         // the sub-tone appearing, vanishing or changing against the segment's
         // (measured): another transmitter on the carrier - or this one changed
         // - the segment ends where the short window began to differ
+        // (a voice's pitch in 60 - 260 Hz is no sub-tone: an appearing one must
+        // stay at one pitch, and a changing one must leave the old pitch empty)
         if (seg_frames_ >= SUBTONE_FRAMES) {
             const double st = subtone_in(dshort_);
-            const bool differs = (st > 0) != (sg.ctcss_hz > 0) || (st > 0 && std::fabs(st - sg.ctcss_hz) > SUBTONE_SAME_HZ);
+            const double n = seg_frames_;
+            // the power at a pitch (3 bins) in the short window over the segment's mean there
+            auto rel = [&](double hz) {
+                const int k = static_cast<int>(std::lround(hz / SBIN_HZ));
+                double s = 0, l = 0;
+                for (int j = std::max(1, k - 1); j <= std::min(38, k + 1); j++) {
+                    s += dshort_[static_cast<size_t>(j)];
+                    l += seg_dspec_[static_cast<size_t>(j)] / n;
+                }
+                return s / (l + 1e-30);
+            };
+            const double A = sg.ctcss_hz;
+            bool differs = false;
+            int need = SUBTONE_CHANGE_FRAMES;
+            if (A > 0) {
+                // vanishing or changing: the segment's pitch gone
+                differs = rel(A) < SUBTONE_GONE && (st <= 0 || std::fabs(st - A) > SUBTONE_SAME_HZ);
+            } else if (st > 0 && rel(st) > 1 / SUBTONE_GONE) {
+                // appearing: at one pitch all along
+                differs = tone_diff_n_ == 0 || std::fabs(st - tone_diff_hz_) <= SUBTONE_SAME_HZ;
+                need = SUBTONE_APPEAR_FRAMES;
+            }
             const int64_t ft = (n2_ - NS) / TICK;   // the frame's first tick
             if (!differs) {
                 tone_diff_n_ = 0;
             } else if (tone_diff_n_++ == 0) {
-                tone_diff_t_ = ft - static_cast<int64_t>(2 * NS / TICK);   // the short window's lag
+                // the short window's lag: an old pitch's power falls under
+                // SUBTONE_GONE after ln(GONE) / ln(1 - a) frames (8); a new
+                // one is over the segment's mean in one
+                const double back = A > 0 ? std::ceil(std::log(SUBTONE_GONE) / std::log(1 - SUBTONE_SHORT_A)) : 1;
+                tone_diff_t_ = ft - static_cast<int64_t>(back) * (NS / TICK);
+                tone_diff_hz_ = st;
             }
-            if (tone_diff_n_ >= SUBTONE_CHANGE_FRAMES && tone_diff_t_ > seg_a_) {
+            if (tone_diff_n_ >= need && tone_diff_t_ > seg_a_) {
                 tone_diff_n_ = 0;
                 seg_close(tone_diff_t_, SEG_TONE);
                 seg_open(tone_diff_t_, SEG_TONE, false);
