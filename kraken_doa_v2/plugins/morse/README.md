@@ -129,12 +129,12 @@ the gaps never lends its samples to MOE. A transmitter heard on two channels
 **FM: the whole carrier** (option **FM bearing**, default *Whole carrier*).
 An FM fox's carrier is on through its marks, its tune and the gaps, so its
 bearing can come from all of it. Each channel follows its carrier: up /
-down, and inside a burst SEGMENTS that end at a level, frequency or
+down, and inside a burst SEGMENTS that end at a frequency or
 envelope-mix step (someone keying up on top) or a sub-tone change (one
 appearing, vanishing or changing: another transmitter took the carrier
 over). What no segment can show: a gap-0 handover between two transmitters
-with the same sub-tone, the same level (within 3 dB) and the same carrier
-(within the tracker's ~30 Hz) - in the reviewer's 100 handover scenes 2
+with the same sub-tone and the same carrier (within the tracker's ~30 Hz;
+the level starts no segment) - in the reviewer's 100 handover scenes 2
 are such, and they hold 342 of the 356 packets that went to the wrong fox
 or mixed two (the rest: 5 at a 40 Hz handover, 9 around sub-tone
 splits); and a second transmitter keying up 10

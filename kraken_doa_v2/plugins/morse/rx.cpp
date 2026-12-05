@@ -104,12 +104,12 @@ constexpr float GATED = -400;           // a level not counted (the FM observabl
 // carrier bursts: up when the power (+-5 kHz, then the signal's width) is
 // UP_DB over the noise for 3 decisions, down under DOWN_DB for 5; a change
 // inside a burst when, over the last NC ticks against the segment's
-// reference, the level moves LEVEL_STEP_DB, the mean frequency FREQ_STEP_HZ
-// or the slow envelope's variance (two carriers beating) MIX_STEP - for
+// reference, the mean frequency moves FREQ_STEP_HZ or the slow envelope's
+// variance (two carriers beating) MIX_STEP - for
 // PERSIST ticks
 constexpr double UP_DB = 2.0, DOWN_DB = 1.0;
 constexpr int NC = 50, PERSIST = 25, SETTLE = 10, REF_N = 75;
-constexpr double LEVEL_STEP_DB = 3, FREQ_STEP_HZ = 15, MIX_STEP = 0.06;
+constexpr double FREQ_STEP_HZ = 15, MIX_STEP = 0.06;
 constexpr int EDGE_TICKS = 24;          // the FM observable counts from this long after carrier-up (and before down)
 constexpr int CUT_NEAR_CARRIER = 12;    // a mark starting this close to carrier-up may have started before it
 constexpr double HELD_S = 2.0;           // a carrier burst this long is held through the marks (not keyed with them)
@@ -1067,7 +1067,7 @@ private:
     double ref_s_ = 0, ref_fw_ = 0, ref_ff_ = 0, ref_e_ = 0, ref_e2_ = 0;
     double ref_l_ = 0, ref_f_ = 0, ref_v_ = 0;
     int exc_run_ = 0;
-    double sl2_ = 0, sf2_ = 0, sv2_ = 0;    // the measures' own spread in this burst (squared)
+    double sf2_ = 0, sv2_ = 0;    // the measures' own spread in this burst (squared)
     int64_t exc_start_ = 0;
     int exc_cause_ = 0;
     std::vector<double> seg_spec_, seg_dspec_;
@@ -2034,7 +2034,7 @@ private:
         segs_.push_back(s);
         while (segs_.size() > 12) segs_.erase(segs_.begin());
         seg_a_ = a;
-        if (cause == SEG_UP || cause == SEG_START) sl2_ = sf2_ = sv2_ = 0;
+        if (cause == SEG_UP || cause == SEG_START) sf2_ = sv2_ = 0;
         ref_n_ = 0;
         ref_s_ = ref_fw_ = ref_ff_ = ref_e_ = ref_e2_ = 0;
         exc_run_ = 0;
@@ -2085,14 +2085,13 @@ private:
         const double l = db(s / NC), f = fw > 0 ? ff / fw : ref_f_, v = env_excess(j, NC);
         // a change: over the step, and over what the signal's own modulation
         // moves the measures (a fox's square-wave tones shift its mean
-        // frequency by some Hz per note; its width against the filter, the level)
+        // frequency by some Hz per note). The level starts no segment (a level
+        // step's segments changed no name and no wrong / mixed packet in any test)
         int cause = 0;
-        if (std::fabs(l - ref_l_) > std::max(LEVEL_STEP_DB, CHANGE_SIGMAS * std::sqrt(sl2_))) cause = SEG_LEVEL;
-        else if (std::fabs(f - ref_f_) > std::max(FREQ_STEP_HZ, CHANGE_SIGMAS * std::sqrt(sf2_))) cause = SEG_FREQ;
+        if (std::fabs(f - ref_f_) > std::max(FREQ_STEP_HZ, CHANGE_SIGMAS * std::sqrt(sf2_))) cause = SEG_FREQ;
         else if (v - ref_v_ > std::max(MIX_STEP, CHANGE_SIGMAS * std::sqrt(sv2_))) cause = SEG_MIX;
         if (!cause) {
             exc_run_ = 0;
-            sl2_ += SIGMA_RATE * ((l - ref_l_) * (l - ref_l_) - sl2_);
             sf2_ += SIGMA_RATE * ((f - ref_f_) * (f - ref_f_) - sf2_);
             sv2_ += SIGMA_RATE * ((v - ref_v_) * (v - ref_v_) - sv2_);
             // slow drift (a crystal warming) followed

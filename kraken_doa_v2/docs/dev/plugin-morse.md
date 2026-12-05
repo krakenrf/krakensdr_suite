@@ -426,10 +426,10 @@ follows, every test number and the sources: `plugins/morse/README.md`.
   at the end 7 -> 8, ever 9 -> 10 (e3 +3 bursts) (kept);
   `LEVEL_STEP_DB` - 20 dB or the level step off: no wrong / mixed packet or
   name changes anywhere (e2 - e7, h2, the regression signals), only ok
-  packets (e4 -19 of 5727 off, e7 +49 at 20 dB): kept, but nothing safety
-  pins it - a stronger transmitter keying on top is also a MIX step; the
-  review expected e6's -10 dB scenes to pin it and they do not (same at
-  5cc37c34). `BAD_WORDS` = 99 changed nothing in either round: deleted. The
+  packets (e4 -19 of 5727 off, e7 +49 at 20 dB) - nothing safety pins it
+  (a stronger transmitter keying on top is also a MIX step; e6's -10 dB
+  scenes don't need it): deleted in round 3 with its code (the segment
+  cause SEG_LEVEL; the level is still measured for each segment). `BAD_WORDS` = 99 changed nothing in either round: deleted. The
   other thresholds each change a kit's result when mutated
   (`out_mut/report.txt`, `out_mut3/report.txt`).
 - Not done: a Pi, MinGW / zig syntax checks (neither on the machine), a
