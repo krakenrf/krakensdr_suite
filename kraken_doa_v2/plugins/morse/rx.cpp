@@ -1407,7 +1407,14 @@ public:
     void note_word(const Word& w) {
         if (w.cut || w.unknown || w.quality < 0.9 || w.text.size() < 3) return;
         lock_t_ = t_;
-        lock_seg_ = !segs_.empty() && segs_.back().open ? segs_.back().id : 0;
+        // its segment: the open one - or the last, closed after the word's
+        // last mark (an ID at the end of a burst comes out after carrier-down:
+        // a 10 WPM fox's tune,id never carried its lock to the next burst)
+        lock_seg_ = 0;
+        if (!segs_.empty()) {
+            const Segment& g = segs_.back();
+            if (g.open || (seg_abs(w.e + G_ - 1) >= g.a_abs && seg_abs(w.e + G_ - 1) <= g.e_abs)) lock_seg_ = g.id;
+        }
         lock_tone_ = tone_;
         if (lock_seg_) {
             lock_freq_ = segs_.back().freq_hz;
