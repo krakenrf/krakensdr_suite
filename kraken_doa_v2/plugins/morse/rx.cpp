@@ -109,6 +109,9 @@ constexpr double HELD_S = 2.0;           // a carrier burst this long is held th
 constexpr double CARRIER_CUT_HZ = 3500;  // the carrier filter: an FM fox's ID and tune; a neighbour 5 kHz away out
 constexpr double COMB_MIN_HZ = 60;       // a sub-tone comb's spacing (CTCSS 67 - 254 Hz)
 constexpr double COMB_MAX_HZ = 260;
+constexpr int AFC_BINS = 2;              // the carrier AFC looks this far (31 Hz): under half the lowest sub-tone (67 Hz), never onto a comb line
+constexpr double DUP_HZ = (AFC_BINS + 0.5) * SBIN_HZ;   // two channels this close track the same line: one carrier
+constexpr int SUBTONE_FRAMES = 8;        // spectrum frames (0.5 s) of carrier up before a carrier's sub-tone counts as measured
 // another note (a tune) in a pitch's gaps: a 64 ms frame wholly in a gap
 // between two marks (each within BUSY_SPAN_S), at least QUIET_FRAMES such
 // frames, with another line within BUSY_DB of the pitch's own marks (the
@@ -883,6 +886,8 @@ public:
     // its carrier tracker saw a carrier at or after input index t
     bool carrier_since(double t) const { return decided_ < 0 || state_ == UNKNOWN || state_ == UP || (last_up_ >= 0 && seg_abs(last_up_) >= t); }
     // the sub-tone its last segments measured (0 = none)
+    // the sub-tone measured (or its absence): SUBTONE_FRAMES frames of carrier up
+    bool subtone_known() const { return up_frames_ >= SUBTONE_FRAMES; }
     double ctcss() const {
         for (auto it = segs_.rbegin(); it != segs_.rend(); ++it)
             if (it->ctcss_hz > 0) return it->ctcss_hz;
@@ -1035,6 +1040,7 @@ private:
     int exc_cause_ = 0;
     std::vector<double> seg_spec_, seg_dspec_;
     int seg_frames_ = 0;
+    int up_frames_ = 0;   // spectrum frames with the carrier up, in the channel's life
 
     // --- tones ---------------------------------------------------------------
     void set_tone_now(double f) {
@@ -2066,6 +2072,7 @@ private:
         if (segs_.empty() || !segs_.back().open || state_ != UP) return;
         Segment& sg = segs_.back();
         seg_frames_++;
+        up_frames_++;
         const double nb = noise_in_ * glp_ * nratio_ * NS * 0.375;   // the noise per bin of the channel's spectrum
         for (int i = 0; i < NS; i++) seg_spec_[static_cast<size_t>(i)] += std::max(0.0, static_cast<double>(P[static_cast<size_t>(i)]) - nb);
         for (int i = 0; i < 40; i++) {
@@ -2156,13 +2163,13 @@ private:
         tmp.reserve(2 * KP + 1);
         for (int k = -KP; k <= KP; k++) tmp.push_back(P(k));
         const float noise = median_f(tmp) + 1e-30f;
-        // carrier AFC: the strongest line within +-150 Hz - not on a comb (FM
-        // with a sub-tone: its sidebands are stronger than its carrier; the
-        // finder steers it to the comb's centre)
+        // carrier AFC: the strongest line within +-AFC_BINS - never a comb's
+        // line (FM with a sub-tone: its sidebands are stronger than its
+        // carrier, 67 - 254 Hz out; the finder steers it to the comb's centre)
         int kc = 0;
-        for (int k = -10; k <= 10; k++)
+        for (int k = -AFC_BINS; k <= AFC_BINS; k++)
             if (P(k) > P(kc)) kc = k;
-        if (t_ >= comb_until_ && P(kc) >= noise * 10 && std::abs(kc) < 10) {
+        if (t_ >= comb_until_ && P(kc) >= noise * 10) {
             const double d = parabolic(db(P(kc - 1)), db(P(kc)), db(P(kc + 1)));
             const double df = (kc + d) * SBIN_HZ;
             if (std::fabs(df) > 2) set_freq(fc_ + 0.25 * df);
@@ -2633,7 +2640,8 @@ void Receiver::finder() {
             bool comb_line = mine && comb_of(l.f) == mine;
             for (int k = 1; k <= 3 && ct > 0; k++)
                 if (std::fabs(d - k * ct) <= 10) comb_line = true;
-            if (d < MIN_SEP_HZ && !near && up && !comb_line) near = &l;
+            // ... and only once its sub-tone is known (until then a comb's lines look like other carriers)
+            if (d < MIN_SEP_HZ && !near && up && !comb_line && (c->src() == SRC_CARRIER || c->subtone_known())) near = &l;
         }
         if (mine) {
             c->set_comb(true);
