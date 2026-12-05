@@ -150,7 +150,6 @@ constexpr double CHANGE_SIGMAS = 4;     // a segment change: also this many time
 constexpr double SIGMA_RATE = 0.01;     // ... learnt over ~100 ticks
 constexpr double LOCK_S = 30;           // a tone that read a clear word stays (no carrier tracked: this long)
 constexpr double SHORT_END_S = 1.0;     // a transmission of a few marks (no speed of its own) is over after this pause, with a known speed
-constexpr int BAD_WORDS = 2;            // a transmission reading this many bad words in a row may change its observable
 // the tone's lock carried to the carrier's next burst: frequency and
 // sub-tone this close; a new pitch then needs marks of two lengths, the
 // longer DASH_MIN .. DASH_MAX x the shorter
@@ -1030,7 +1029,6 @@ private:
     // the tone's own level in its marks (dB, per view) and the ticks a tune played
     double mark_db_[2] = {0, 0};
     int mark_n_ = 0;
-    int bad_run_ = 0;                // words in a row that read badly
     int64_t pend_a_ = -1000000, pend_e_ = -1000000;
     int64_t lock_t_ = -1, lock_seg_ = 0;
     double lock_tone_ = 0, lock_freq_ = 0, lock_ct_ = 0;
@@ -1407,7 +1405,6 @@ private:
 public:
     // a word read (after its cut flag): a clear one locks the tone
     void note_word(const Word& w) {
-        bad_run_ = !w.cut && w.unknown == 0 && w.quality >= 0.85 ? 0 : bad_run_ + 1;
         if (w.cut || w.unknown || w.quality < 0.9 || w.text.size() < 3) return;
         lock_t_ = t_;
         lock_seg_ = !segs_.empty() && segs_.back().open ? segs_.back().id : 0;
@@ -1805,9 +1802,10 @@ private:
             return pick == PICK_AUTO || (pick == PICK_CARRIER && s == SRC_CARRIER) || (pick == PICK_TONE && s != SRC_CARRIER);
         };
         auto score = [&](int s, int v) { return lv_[s][v].dprime * (s == SRC_FM ? 1.25 : 1.0); };
-        // between transmissions, or in one that reads badly (no clean word
-        // yet, or BAD_WORDS bad ones in a row): another observable 1.2 x clearer
-        if (!cur_ok || !ms_.in_tx() || ms_.clean_words() == 0 || bad_run_ >= BAD_WORDS) {
+        // between transmissions, or in one that has read no clean word yet:
+        // another observable 1.2 x clearer (a separate "two bad words in a
+        // row" clause, BAD_WORDS, changed no test in either round - deleted)
+        if (!cur_ok || !ms_.in_tx() || ms_.clean_words() == 0) {
             int bs = -1, bvv = -1;
             for (int s = 0; s < NSRC; s++) {
                 if (!allowed(s)) continue;
