@@ -265,7 +265,7 @@ struct Segment {
     double a_abs = 0, e_abs = 0;     // its samples (e_abs: up to where it is confirmed, or its end)
     bool open = true;                // still on
     bool up_seen = false;            // it began at a carrier-up the channel saw (else: a change, or the channel's start)
-    int cause = 0;                   // what started it: SEG_UP / SEG_LEVEL / SEG_FREQ / SEG_MIX / SEG_START
+    int cause = 0;                   // what started it: SEG_UP / SEG_LEVEL / SEG_FREQ / SEG_MIX / SEG_TONE / SEG_START
     int end_cause = 0;               // what ended it: SEG_DOWN / SEG_LEVEL / SEG_FREQ / SEG_MIX
     double freq_hz = 0;              // its carrier (mean frequency), Hz from the input's 0 Hz
     double level_db = 0;             // its power over the noise, dB
@@ -273,7 +273,7 @@ struct Segment {
     double bw_hz = 0;                // its occupied width (99 % of the power), 0 = not measured
     bool settled = false;            // its reference (level, frequency, envelope) measured
 };
-enum SegCause { SEG_START = 0, SEG_UP = 1, SEG_DOWN = 2, SEG_LEVEL = 3, SEG_FREQ = 4, SEG_MIX = 5 };
+enum SegCause { SEG_START = 0, SEG_UP = 1, SEG_DOWN = 2, SEG_LEVEL = 3, SEG_FREQ = 4, SEG_MIX = 5, SEG_TONE = 6 };
 
 // what a channel reports from one process() call
 struct ChanReport {

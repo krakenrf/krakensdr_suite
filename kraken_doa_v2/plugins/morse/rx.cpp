@@ -119,6 +119,9 @@ constexpr double COMB_MAX_HZ = 260;
 constexpr double BLOCK_LOW_Q = 0.1;      // a finder block's level for its passband: its 10 % quantile (noise between lines)
 constexpr double NOISE_BLOCK_Q = 0.25;   // the noise: the passband's blocks' 25 % quantile (a signal fills fewer than 3 in 4)
 constexpr double TUNE_HI_HZ = 3500;      // a tune's notes are looked for up to here (a PicCon tune: 680 - 3080 Hz)
+constexpr double SUBTONE_SHORT_A = 0.25;  // the sub-tone over the last ~4 spectrum frames (0.26 s)
+constexpr int SUBTONE_CHANGE_FRAMES = 4;   // ... differing from the segment's this many frames in a row: another transmitter (or this one changed)
+constexpr double SUBTONE_SAME_HZ = 8;      // two sub-tone readings this close are one (half a bin)
 constexpr int AFC_BINS = 2;              // the carrier AFC looks this far (31 Hz): under half the lowest sub-tone (67 Hz), never onto a comb line
 constexpr double DUP_HZ = (AFC_BINS + 0.5) * SBIN_HZ;   // two channels this close track the same line: one carrier
 constexpr int SUBTONE_FRAMES = 8;        // spectrum frames (0.5 s) of carrier up before a carrier's sub-tone counts as measured
@@ -1066,6 +1069,9 @@ private:
     int exc_cause_ = 0;
     std::vector<double> seg_spec_, seg_dspec_;
     int seg_frames_ = 0;
+    std::vector<double> dshort_ = std::vector<double>(40, 0.0);   // the discriminator's spectrum, the last frames
+    int tone_diff_n_ = 0;
+    int64_t tone_diff_t_ = 0;
     int up_frames_ = 0;   // spectrum frames with the carrier up, in the channel's life
 
     // --- tones ---------------------------------------------------------------
@@ -2094,6 +2100,23 @@ private:
         seg_close(std::max(seg_a_, exc_start_ - NC), exc_cause_);
         seg_open(j, exc_cause_, false);
     }
+    // a sub-tone in a discriminator spectrum: a line 60 - 260 Hz (Hz, 0 = none)
+    static double subtone_in(const std::vector<double>& d) {
+        int bk = 0;
+        double bv = 0;
+        std::vector<double> t(d.begin() + 4, d.begin() + 40);
+        std::nth_element(t.begin(), t.begin() + static_cast<std::ptrdiff_t>(t.size() / 2), t.end());
+        const double med = t[t.size() / 2] + 1e-30;
+        for (int k = 4; k <= 17; k++) {
+            const double v = d[static_cast<size_t>(k)];
+            if (v > bv && v >= d[static_cast<size_t>(k - 1)] && v >= d[static_cast<size_t>(k + 1)]) {
+                bv = v;
+                bk = k;
+            }
+        }
+        if (bk <= 0 || bv <= 10 * med) return 0;
+        return (bk + parabolic(db(d[static_cast<size_t>(bk - 1)]), db(bv), db(d[static_cast<size_t>(bk + 1)]))) * SBIN_HZ;
+    }
     // a spectrum frame of the open segment: its sub-tone and occupied width
     void seg_frame(const std::vector<float>& P) {
         if (segs_.empty() || !segs_.back().open || state_ != UP) return;
@@ -2105,27 +2128,28 @@ private:
         for (int i = 0; i < 40; i++) {
             const double re = sout_[i][0], im = sout_[i][1];
             seg_dspec_[static_cast<size_t>(i)] += re * re + im * im;
+            dshort_[static_cast<size_t>(i)] += SUBTONE_SHORT_A * (re * re + im * im - dshort_[static_cast<size_t>(i)]);
         }
         if (seg_frames_ < 3) return;
         // the sub-tone: a line 60 - 260 Hz in the discriminator
-        {
-            int bk = 0;
-            double bv = 0;
-            std::vector<double> t(seg_dspec_.begin() + 4, seg_dspec_.begin() + 40);
-            std::nth_element(t.begin(), t.begin() + t.size() / 2, t.end());
-            const double med = t[t.size() / 2] + 1e-30;
-            for (int k = 4; k <= 17; k++) {
-                const double v = seg_dspec_[static_cast<size_t>(k)];
-                if (v > bv && v >= seg_dspec_[static_cast<size_t>(k - 1)] && v >= seg_dspec_[static_cast<size_t>(k + 1)]) {
-                    bv = v;
-                    bk = k;
-                }
+        sg.ctcss_hz = subtone_in(seg_dspec_);
+        // the sub-tone appearing, vanishing or changing against the segment's
+        // (measured): another transmitter on the carrier - or this one changed
+        // - the segment ends where the short window began to differ
+        if (seg_frames_ >= SUBTONE_FRAMES) {
+            const double st = subtone_in(dshort_);
+            const bool differs = (st > 0) != (sg.ctcss_hz > 0) || (st > 0 && std::fabs(st - sg.ctcss_hz) > SUBTONE_SAME_HZ);
+            const int64_t ft = (n2_ - NS) / TICK;   // the frame's first tick
+            if (!differs) {
+                tone_diff_n_ = 0;
+            } else if (tone_diff_n_++ == 0) {
+                tone_diff_t_ = ft - static_cast<int64_t>(2 * NS / TICK);   // the short window's lag
             }
-            if (bk > 0 && bv > 10 * med) {
-                const double d = parabolic(db(seg_dspec_[static_cast<size_t>(bk - 1)]), db(bv), db(seg_dspec_[static_cast<size_t>(bk + 1)]));
-                sg.ctcss_hz = (bk + d) * SBIN_HZ;
-            } else {
-                sg.ctcss_hz = 0;
+            if (tone_diff_n_ >= SUBTONE_CHANGE_FRAMES && tone_diff_t_ > seg_a_) {
+                tone_diff_n_ = 0;
+                seg_close(tone_diff_t_, SEG_TONE);
+                seg_open(tone_diff_t_, SEG_TONE, false);
+                return;
             }
         }
         // the occupied width: 99 % of the power on each side of the carrier, the
