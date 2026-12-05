@@ -169,6 +169,7 @@ struct MorseEvents {
     std::string chars;               // decoded since the last call (' ' after a word)
     std::vector<Word> words;
     bool tx_end = false;
+    bool tx_abort = false;           // ... ended to be read again (a replay: another observable or tone)
     int64_t tx_a = 0, tx_e = 0;      // the ended transmission: first mark .. end of its last
 };
 
@@ -214,6 +215,7 @@ public:
         word_.clear();
         word_code_.clear();
         word_fit_ = word_n_ = word_unknown_ = 0;
+        ev.tx_abort = true;
         end_tx(ev);
     }
 
@@ -229,6 +231,7 @@ private:
     int64_t vis_t_ = -1000000;       // the observable sees from this tick
     int vis_near_ = 0;
     bool cut_next_ = false;          // the next mark decoded is the transmission's first and touched it
+    bool first_cut_ = false;         // the transmission's first mark touched where the observable began (no length of its own)
     int clean_tx_ = 0;
     bool word_cut_ = false;
     bool started_ = false;           // tx_start went out (with the transmission's first real mark)

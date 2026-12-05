@@ -244,6 +244,7 @@ void MorseStream::push(bool key, int64_t t, MorseEvents& ev) {
         word_cut_ = false;
         // its first mark began where the observable began to see: maybe not its start
         cut_next_ = t - vis_t_ <= vis_near_;
+        first_cut_ = cut_next_;
     }
 }
 
@@ -301,6 +302,9 @@ bool MorseStream::estimate() {
     std::vector<double> m, g;
     for (size_t i = from; i < runs_.size(); i++) {
         if (runs_[i].on) {
+            // a first mark the observable may have caught in its middle has no length of its own
+            // ("S" from t = 0: its cut first dot made the real dots dashes)
+            if (first_cut_ && runs_[i].a == tx_a_) continue;
             if (runs_[i].len * TICK_S <= MAX_MARK_S) m.push_back(runs_[i].len);
         } else {
             g.push_back(runs_[i].len);

@@ -404,7 +404,10 @@ private:
             c.partial = sp == std::string::npos ? c.partial + ev.chars : ev.chars.substr(sp + 1);
         }
         if (c.text.size() > 160) c.text.erase(0, c.text.size() - 160);
-        if (ev.tx_end) {
+        // a transmission ended only to be read again from its start (a replay
+        // with another observable) goes on: its transmitter stays on the air
+        // (it went off and came back - two "on the air" for one beacon)
+        if (ev.tx_end && !(ev.tx_abort && ev.tx_start)) {
             if (!c.id.empty() && !whole(c)) id_off(c, c.id_last_e);
             flush_line(c);
             c.tx = false;
