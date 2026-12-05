@@ -106,15 +106,18 @@ of those antennas for 30-60 s (`SUBMIT_MIN_S` / `SUBMIT_MAX_S`):
   then nothing is sent ("stopped early (the VFO's bandwidth changed)").
   - The samples are at the tuner's level: `krakensdr:iq_scale` 8192 counts
     = the tuner's full scale, the VFO's gain divided out and named in
-    `krakensdr:vfo_gain` (*recorder.md*, "Band scale"; SIGMF.md, "VFO band
-    levels"). Each stream's metadata goes as it is, so a band recorded
-    before 2026-12-05 is sent without `vfo_gain`: its samples are 16384 x
-    the VFO's own (x 2.4 MHz / bandwidth the tuner's level) and may be
-    clipped - the submission from 2026-12-04 that found this was a 24 kHz
-    band with 99 % of its samples at +-32767.
+    `krakensdr:vfo_gain`, the width in `krakensdr:bandwidth_hz`
+    (*recorder.md*, "Band scale"; SIGMF.md, "VFO band levels"). Each
+    stream's metadata goes as it is, so a band recorded before 2026-12-05 is
+    sent without `vfo_gain`: its samples are 16384 x the VFO's own (x 2.4
+    MHz / bandwidth the tuner's level) and may be clipped - the submission
+    from 2026-12-04 that found this was a 24 kHz band with 99 % of its
+    samples at +-32767. The receiver's playback divides the gain out of
+    such a file again (its width from the metadata; what clipped stays
+    clipped).
   - A band recording of several antennas: the collection written for the
-    archive keeps `krakensdr:band` (`offset_hz`, `tuner_hz`), the band's
-    place in the spectrum.
+    archive keeps `krakensdr:band` (`offset_hz`, `tuner_hz` and, since
+    2026-12-05, `bandwidth_hz`), the band's place in the spectrum.
 - **The user's settings stay untouched:** it works on a copy with mode,
   length and name set. Location is **off**, so no station, heading or track
   is recorded at all.

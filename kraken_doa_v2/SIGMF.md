@@ -75,7 +75,8 @@ long recordings.
    "spatial:channel_index": 1,
    "krakensdr:format": "full",
    "krakensdr:iq_scale": 8192,                 VFO band only: counts per tuner full scale
-   "krakensdr:vfo_gain": 99.9681               VFO band only: the VFO's gain, divided out (see below)
+   "krakensdr:vfo_gain": 99.9681,              VFO band only: the VFO's gain, divided out (see below)
+   "krakensdr:bandwidth_hz": 24000             VFO band only: the band's width, Hz
  },
  "captures": [ { "core:sample_start": 0, "core:global_index": 0,
                  "core:frequency": 433920000,          tuner centre (full) / the VFO's centre (band), Hz
@@ -112,34 +113,74 @@ outside the band is gone, so the band's level rises). The recorder divides it
 out and writes the exact value it divided by as `krakensdr:vfo_gain`. Nothing
 an 8-bit tuner can deliver clips: no input can drive the decimator past 2.52 x
 full scale in I or Q (20.6k counts of 32767); the worst input built for it
-reaches 2.30 x, a saturated tone 1.27 - 1.84 x. The 16 bits add less noise
-than the tuner's own 8 bits (their quantisation noise alone is 0.37 counts rms
-after a 1 kHz VFO). A band can peak above 8192 counts (a saturated tuner);
-the receiver's playback, an 8-bit stream again, clips such a band at the
+reaches 2.30 x, a saturated tone 1.27 - 1.84 x. The price is the 16 bits'
+rounding in a narrow band: it adds to the tuner's own noise +0.57 dB at 1 kHz
+over an RTL-SDR's quietest floor (0.5 LSB rms; +0.77 dB at 0.25 LSB), +0.3 dB
+at 2 kHz, at most 0.17 dB from 5 kHz and 0.06 dB from 12.5 kHz - a weak
+signal in a 1 kHz band loses up to ~0.6 dB of SNR (12288 counts would halve
+that, but leave no headroom over the 2.52 x bound). A band can peak above
+8192 counts (a saturated tuner); the receiver's playback, an 8-bit stream
+again, clips such a band at the
 tuner's full scale (a saturated tone plays ~1.1 dB under its live level; the
 file itself holds it unclipped).
 
-**Older band recordings** (made before 2026-12-05: no `krakensdr:vfo_gain`,
-`krakensdr:iq_scale` 16384, the krakensdr extension 1.0.0) hold the VFO's
-samples WITH its gain: `sample / 16384` is the tuner's level x 2.4 MHz / B (B:
-`krakensdr:band` `bandwidth_hz` in the collection, or the "band 24.0 kHz" of
-`core:description`). Anything above 2 / gain of the tuner's full scale was
-clipped at +-32767 - at 24 kHz everything above -34 dBFS, and at a high gain
-the noise itself; count the samples at +-32767 before using such a file. They
-cannot be repaired. The receiver plays them the way it always did
-(`sample / iq_scale`), which is 2.4 MHz / B louder than they were received.
+**Older band recordings** (made before 2026-12-05: no `krakensdr:vfo_gain` or
+`krakensdr:bandwidth_hz` key in the stream metadata, `krakensdr:iq_scale`
+16384, the krakensdr extension 1.0.0) hold the VFO's
+samples WITH its gain: `sample / 16384` is the tuner's level x G, G the gain
+of the width B they were recorded at (about 2.4 MHz / B). Anything above 2 /
+G of the tuner's full scale was clipped at +-32767 - at 24 kHz everything
+above -34 dBFS, and at a high gain the noise itself; count the samples at
++-32767 before using such a file. Clipped samples cannot be repaired.
 
-Tell them apart by `krakensdr:vfo_gain` in each stream's metadata, not by the
-extension's version: Send IQ to KrakenRF sends each stream's metadata as it is
-but writes a new collection (version 1.1.0) for an older recording too.
+What an older band recording carries of its width:
+
+- the receiver's own folder (and its download): the collection's
+  `krakensdr:band` `bandwidth_hz` (exact), and "VFO D<n> band <x> kHz" in
+  every `core:description` (0.1 kHz);
+- a Send IQ archive of it: one antenna - no collection, the stream's
+  `core:description` only; several - a collection whose `krakensdr:band`
+  has `offset_hz` and `tuner_hz` but no width (Send IQ adds `bandwidth_hz`
+  since 2026-12-05), with the recording's description.
+
+The receiver's playback divides G out of such a file, so it plays at the level
+it was received at, like a new one. An older band recording is, exactly:
+`krakensdr:format` band, `ci16`, `krakensdr:iq_scale` 16384 and NO
+`krakensdr:vfo_gain` key in the (first) stream's metadata. A file with the key
+is never divided again, even when its value is unusable (not a number, NaN, <
+0.5 or > 2400: the samples are taken as normalised). G is the recorder's own
+gain function of the width, clamped to 1 .. 2400; the width (through the VFO's
+limits, 1 kHz - 2.4 MHz) from the metadata, first found:
+
+| Where | Off by |
+|---|---|
+| the collection's `krakensdr:band` `bandwidth_hz` | exact |
+| the stream's `krakensdr:bandwidth_hz` (new files only - not used for an old one in practice) | exact |
+| "VFO D<n> band <x> kHz" in `core:description` | 0.1 kHz: at most 0.43 dB at 1 - 5 kHz, 0.08 dB from 5 kHz, exact for whole-kHz widths |
+| 2.4 MHz / the sample rate | only when neither is there (a replaced description). Exact for a width that fills its rate (12, 24, 25 kHz ...); a custom one plays loud: +1.25 dB at 13 kHz (15 kS/s), at most +1.6 dB below 25 kHz, +1.9 dB below 100 kHz, +2.5 dB below 600 kHz, +3.5 dB to 1.2 MHz and +6.0 dB above (1.2 - 2.4 MHz, all at 2.4 MS/s) |
+
+A known width is always used as it is, never replaced by the rate's; the VFO
+snapshot (`krakensdr:vfos`) is never used (the VFO may have changed since).
+Nothing is guessed from the samples. What clipped stays clipped: after the
+division a clipped sample sits at 2 / G of the tuner's full scale (-34 dBFS
+at 24 kHz), so a transmission that clipped plays far quieter than it was
+received - the level of anything that did not clip is right. Foreign
+recordings and full-band ones are read as before. The playback's status
+names what it divided (`rec.vfo_gain_divided`, `rec.vfo_gain_from`: band /
+meta / description / rate).
+
+Tell them apart by the `krakensdr:vfo_gain` key in each stream's metadata,
+not by the extension's version: Send IQ to KrakenRF sends each stream's
+metadata as it is but writes a new collection (version 1.1.0) for an older
+recording too.
 
 ```python
 import json, numpy as np
 g = json.load(open('name_ch0.sigmf-meta'))['global']
 d = np.fromfile('name_ch0.sigmf-data', '<i2').astype(np.float32)
 x = (d[0::2] + 1j * d[1::2]) / g['krakensdr:iq_scale']   # the tuner's level (full scale 1.0)
-if 'krakensdr:vfo_gain' not in g:                         # an older band recording
-    x /= 2.4e6 / bandwidth_hz                              # (from the collection's krakensdr:band)
+if g.get('krakensdr:format') == 'band' and 'krakensdr:vfo_gain' not in g and g['krakensdr:iq_scale'] == 16384:
+    x /= 2.4e6 / bandwidth_hz      # an older band: B as above (within 0.4 % of the exact gain: worst -0.39 % at 1920 Hz)
 ```
 
 ## The collection (`<name>.sigmf-collection`)

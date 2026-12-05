@@ -235,8 +235,9 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
     +1.8 dBFS by the clipping of the 8-bit re-quantisation).
   - **The decimator's gain, measured** (job scratch `gain_check.cpp`, the
     real `SharedDecimator`, 19 widths 1 kHz - 1.5 MHz): G = the product of
-    each stage's tap sum (`planStages`) = 2.4 MHz / bw within 0.3 % (13 kHz,
-    a custom width: 185.09 vs 184.62; efficient widths within 0.1 %); a tone
+    each stage's tap sum (`planStages`) = 2.4 MHz / bw within 0.4 % (worst
+    -0.39 % at 1920 Hz over 3538 widths - the review's scan; 13 kHz, a custom
+    width: 185.09 vs 184.62; efficient widths within 0.1 %); a tone
     through the decimator within 0.08 % of G; the passband's peak <= 1.003 G.
     A saturated tone (I, Q = +-full scale) gives 1.27 - 1.30 x full scale up
     to 50 kHz and 1.66 - 1.84 from 100 kHz (harmonics in the band); the bound
@@ -248,30 +249,82 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   - **The fix:** each sample x `BAND_SCALE` / G, G = `vfo_gain_for(width)`
     (the plan's, at the start); `BAND_SCALE` 8192, so the bound is 20.6k
     counts. Metadata per stream: `krakensdr:iq_scale` 8192 (= the tuner's
-    full scale) and `krakensdr:vfo_gain` G - the key that marks the new
-    meaning (the krakensdr extension 1.1.0; `sigmf::Stream::vfo_gain`, 0 =
-    an older file). A custom width changed at the same rate now stops a band
-    recording too (its gain differs).
+    full scale), `krakensdr:vfo_gain` G - the KEY marks the new meaning
+    (`sigmf::Stream::has_vfo_gain`; its value, `Stream::vfo_gain`, is 0 when
+    unusable: not a number, NaN, < 0.5 or > 2400) - and
+    `krakensdr:bandwidth_hz` (the krakensdr extension 1.1.0). The collection
+    keeps `krakensdr:band` `bandwidth_hz`; Send IQ's `prepare()` now writes it
+    into the collection it makes too (a one-antenna archive has none: the
+    stream's key carries the width).
+  - **The block's width:** the session's width, rate and G are the
+    decimator's at the start. `on_band_block` gets each block's own width
+    (`result.decimated_data.bandwidth_hz`, the width the block was filtered
+    to; data_receiver.cpp's one call) and compares it - no `getDecimator()`
+    per block (that took the decimator mutex, a search and a shared_ptr copy
+    each ~7 ms block: cheap, but it compared the LIVE width, so a block
+    decimated before a change could pass). A block of another width or rate
+    stops the recording ("the VFO's bandwidth changed"), the first one too
+    - so every sample of a file is at its G. At the start: a block
+    decimated before a width change just ahead of RECORDER_START can't reach
+    the recorder - the data thread reads `band_vfo()` (-1 until the session
+    is published) before it reads the VFO's width, and both commands run in
+    order on the uWS loop (measured with a test hook holding every band
+    block 60 ms: no such block in 30 starts). A skip of such blocks before
+    the first sample was tried (452556bc) and reverted (961a2614): it
+    guarded nothing, and START + a width change in one burst then skipped
+    every block and ended after 5 s as "no data from the VFO". A file
+    started right after a width change can begin with the decimator's own
+    start-up transient (its filters restart: the first ~7 ms ~1.2 dB low)
+    - the decimator's, not the recorder's.
   - **Why 8192, not 16384:** at 16384 the built worst input clips (37.6k
     counts) - 8192 holds it (18.8k) and the bound (20.6k). Random realistic
     scenes (`rand_check.cpp`, 2500 at 16384 and 800 at 8192: noise 0.5 - 40
     LSB, 0 - 3 tones -80 .. +6 dBFS, hard-limited bands of noise, any width
     and offset, all through the 8 bits' clipping) peaked at 1.94 x full
     scale: 31.8k counts at 16384, 0.3 dB from the cap.
-    What 8192 costs: the 16 bits' own rounding (0.29 counts rms) next to the
-    tuner's noise after the VFO - its 8-bit quantisation alone is 0.37
-    counts rms at 1 kHz. A weak tone's SNR in the band, file vs the 8-bit
-    bytes: <= 0.05 dB with 2 LSB of tuner noise at every width; 0.46 dB at
-    1 kHz and 0.12 at 5 kHz (<= 0.05 from 12.5 kHz) with an unusually quiet
-    0.5 LSB. No dither: the tuner's noise already dithers the 16 bits.
-  - **Old files** (no `vfo_gain`) are read exactly as before - playback,
-    list, Send IQ, hashes (SIGMF.md, "VFO band levels" says how to scale
-    them offline). They play G louder than received, as they always did.
+    What 8192 costs: the 16 bits' rounding next to the tuner's own noise in
+    a narrow band (`round_dump.cpp` + `round_check.py`: analog Gaussian noise
+    of sigma LSB, the 8 bits' quantisation and clipping, the real decimator,
+    the noise power within +-0.4 bw rounded vs not; reproduces the review's
+    `rev_check` to 0.04 dB): +0.57 dB at 1 kHz over 0.5 LSB (an RTL-SDR's
+    quietest floor; +0.77 dB at 0.25 LSB, +0.19 at 1 LSB, +0.05 at 2 LSB),
+    +0.30 dB at 2 kHz, <= 0.17 dB from 5 kHz, <= 0.06 dB from 12.5 kHz - a
+    weak signal at 1 kHz loses up to ~0.6 dB of SNR (an earlier estimate
+    here, 0.46 dB, was too good). 12288 was considered: 2.25 x less rounding
+    noise (+0.27 dB at 1 kHz / 0.5 LSB), but the bound is 2.50 x 12288 =
+    30.7k counts - no margin left for a plan change; rejected. No dither: the
+    tuner's noise already dithers the 16 bits.
+  - **Old files** (2026-12-05, the orchestrator's change of requirement -
+    they had always played G louder than received, +18 .. +66 dB,
+    saturating the 8 bits): an old file is `krakensdr:format` band, ci16,
+    `iq_scale` 16384 and NO `krakensdr:vfo_gain` key in the first stream -
+    not the extension's version (Send IQ writes 1.1.0 into an old file's new
+    collection), not "vfo_gain unusable" (a new file with a malformed value
+    is not divided again). The playback divides G out
+    (`rec::vfo_gain_for`, the recorder's own function, in recorder.hpp;
+    clamped to 1 .. 2400), the width from the metadata by
+    `sigmf::band_width_hz`, each through `clamp_bandwidth_hz`, first found:
+    the collection's `krakensdr:band` `bandwidth_hz` ("band"), the stream's
+    `krakensdr:bandwidth_hz` ("meta"; new files), the recorder's "VFO D<n>
+    band <x> kHz" in `core:description` ("description"; what an old Send IQ
+    archive carries: one antenna has no collection, several one without the
+    width), else 2.4 MHz / rate ("rate"). A known width is never replaced by
+    the rate's, the `krakensdr:vfos` snapshot never used, nothing
+    auto-ranged from the samples. `width_err.cpp`: the description is within
+    0.43 dB below 5 kHz, 0.08 dB above, exact for whole kHz; 2.4 MHz / rate
+    is exact for a width that fills its rate, else plays loud by up to +1.6
+    dB below 25 kHz (+1.25 at 13 kHz), +1.9 below 100 kHz, +2.5 below 600
+    kHz, +3.5 to 1.2 MHz and +6.0 dB at 1.2 - 2.4 MHz (2.4 MS/s). Clipped
+    samples stay clipped, now at 2 / G of full scale. The status carries
+    `vfo_gain_divided` / `vfo_gain_from`. List, Send IQ and hashes are
+    unchanged; foreign and full-band files are read as before.
   - **Who reads or writes band recordings:** the recorder (`on_band_block`,
     `meta_json`; the collection keeps `krakensdr:band`), Send IQ
     (`rec::start_iq_antennas` - the same path - and `prepare()`, which
-    re-serialises each stream's metadata: `iq_scale` / `vfo_gain` go along),
-    playback (`RecSource`, unchanged: `value / iq_scale`), the upload
+    re-serialises each stream's metadata: `iq_scale` / `vfo_gain` /
+    `bandwidth_hz` go along, and writes a new collection with
+    `krakensdr:band` `bandwidth_hz`),
+    playback (`RecSource`: `value / iq_scale`, / G for an old band), the upload
     (`sigmf::open_recording`). The plugin SDK's offline reader and
     `make_testsignal.py` read no SigMF; the AI assistant's `capture_iq`
     (`ai_capture.cpp`) has its own decimator with unity-gain taps and
@@ -339,4 +392,45 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   - Mutants caught: no gain divided (clips, +34 dB), D for G (+1.26 dB at
     13 kHz), `iq_scale` 16384 written over 8192 counts (-6 dB, headroom),
     BAND_SCALE 16384 (headroom: 37.6k counts), the same-rate stop removed.
+  - Old files at playback and the review (same scratch, builds of 452556bc - its playback and metadata are the final ones;
+    `compat2.sh`, `craft.py`, `suite_race.py`, `round_check.py`,
+    `width_err.cpp`): old recordings made by the unmodified build,
+    unclipped (each width's tone at 0.8 / G of full scale), at 1 / 5 /
+    12.5 / 13 / 24 / 100 / 300 kHz / 1.2 MHz play within 0.05 dB of live
+    (peak bin, 3 plays) and the same DoA (60.0), the gain from the
+    collection's width; at 1 kHz (a -69 dBFS tone near the playback's
+    dither floor, plays scattering -75.0 .. -75.8 dBFS) +0.23 / +0.59 dB in
+    two runs. The list items and every SHA-512 identical on both builds.
+    The user's 24 kHz Send IQ archive (a copy): one antenna, no collection,
+    gain 99.97 from its description, plays at -43.5 dBFS peak bin (the
+    unmodified build: -9.5, saturated); what clipped stays clipped. Crafted
+    copies: one antenna of the 13 kHz file as Send IQ packs it (width from
+    the description: fixed = unmodified - 20 log10 G within 0.01 dB; the
+    rate's width would be +1.25 dB), a malformed collection width (-> the
+    description), no width (-> the rate, 24 kHz fills it: exact), new files
+    with `vfo_gain` "x" / 1e30 / the key removed (iq_scale 8192: nothing
+    divided), an old file with `vfo_gain` "x" (the key there: nothing
+    divided). New files (R2 subset, 16) and the recorder suite (51, with the
+    width keys in meta / collection / Send IQ's collection and a same-rate
+    width change sent with RECORDER_START, 6x) unchanged.
+  - Mutants caught (each against the fixed build's plays / its own test):
+    the old file's gain not divided (+40 .. +67 dB), "vfo_gain usable" for
+    "the key present" (the old file with a malformed value divided: -40
+    dB), any `iq_scale` for 16384 (a new file without the key: -40 dB), the
+    description skipped (the rate's width: +1.3 dB), the block's width not
+    compared (a 13 -> 14 kHz change goes on; at the start: 8 s written at
+    the other width's gain, 0.7 - 1.8 dB off).
+  - The start (961a2614; `suite_race.py`, `start_judge.py`): a same-rate
+    width change sent just before RECORDER_START (6x): the file runs to
+    Stop at the new width, every 102-sample block within 0.11 dB but the
+    decimator's own first-block transient; with a test hook holding each
+    band block 60 ms (never committed) 30 starts brought no block of the
+    old width. START then the width at once (4x): stopped at once, "nothing
+    was recorded (the VFO's bandwidth changed)" - the skipping variant
+    (452556bc) instead waited 5 s for "no data from the VFO". The final
+    build: the recorder suite 51 / 51, the R2 subset 16 / 16.
+  - The 1 kHz old file's +0.23 / +0.59 dB is the playback's at that scene
+    (a -69 dBFS tone over 0.5 LSB, near the dither floor), not the old-file
+    rule: a NEW 1 kHz file of the same scene plays +0.14 / +0.72 / +0.52 dB
+    over its live level.
 

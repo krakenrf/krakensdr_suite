@@ -396,7 +396,7 @@ struct RecSource {
     std::vector<std::unique_ptr<FsMappedFile>> maps;   // every data file, mapped
     double scale = 1;                 // the datatype -> the receiver's units (+ the level fix)
     double old_gain = 0;              // an older band recording: the VFO gain divided out (0 = none)
-    std::string old_gain_from;        // where its width came from: "band" | "description" | "rate"
+    std::string old_gain_from;        // where its width came from: "band" | "meta" | "description" | "rate"
     float sigma = 0;                  // dither (output units)
     double shift_hz = 0;              // where the band goes in the 2.4 MHz (VFO-band recordings)
     std::vector<float> hr, gauss;
