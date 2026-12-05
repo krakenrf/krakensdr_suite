@@ -824,6 +824,7 @@ public:
     }
 
     int serial() const { return serial_; }
+    bool read_clear() const { return lock_seg_ > 0 || lock_t_ >= 0; }   // a clear word has locked its tone
     double freq() const { return fc_; }
     double tone() const { return tone_; }
     double tone_any() const { return tone_; }
@@ -2676,6 +2677,20 @@ void Receiver::finder() {
             c->away = 0;
         }
     }
+    // two channels on one carrier (within the AFC's reach, DUP_HZ: it pulls
+    // both onto the same line) are one: the
+    // one with a locked tone, else the older, stays; the other goes once its
+    // transmission is over
+    for (size_t i = 0; i < chans_.size(); i++)
+        for (size_t j = 0; j < chans_.size(); j++) {
+            if (i == j || std::fabs(chans_[i]->freq() - chans_[j]->freq()) >= DUP_HZ) continue;
+            Channel& a = *chans_[i];
+            const Channel& b = *chans_[j];
+            const bool b_better = (b.read_clear() && !a.read_clear()) || (b.read_clear() == a.read_clear() && b.serial() < a.serial());
+            if (!b_better || b.shadow) continue;
+            a.shadow = true;
+            if (!a.in_tx()) a.last_seen_abs = a.last_key_abs = a.created_abs = -1e18;
+        }
     // a channel not heard for a long time goes, and one outside the passband
     chans_.erase(std::remove_if(chans_.begin(), chans_.end(),
                                 [&](const std::unique_ptr<Channel>& c) {
