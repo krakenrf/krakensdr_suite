@@ -600,6 +600,24 @@ private:
         for (const Segment& sg : *segs) {
             const double a = t_of(sg.a_abs), e = sg.open ? 1e300 : t_of(sg.e_abs);
             if (te < a || te > e) continue;
+            if (!sg.open && sg.end_cause == SEG_DOWN && sg.burst <= c.down_burst) {
+                // the carrier went down before the word came out (an ID at the
+                // end, a short tail): the burst's packets (what the host still
+                // keeps), the burst counted, the transmitter off the air
+                txs_[c.id].whole = true;
+                send(c, std::max(c.att_to, a + SEG_EDGE_S), e - SEG_EDGE_S, sg.bw_hz, true);
+                c.named_burst = sg.burst;
+                c.run_n = c.last_id == c.id ? c.run_n + 1 : 1;
+                c.last_id = c.id;
+                c.last_freq = sg.freq_hz;
+                c.last_ctcss = sg.ctcss_hz;
+                c.last_db = sg.level_db;
+                c.last_end = e;
+                c.att_seg = 0;
+                c.presumed = false;
+                id_off(c, e);
+                return;
+            }
             if (c.att_seg != sg.id) {
                 c.att_seg = sg.id;
                 c.att_to = std::max(c.att_to, a + SEG_EDGE_S);
