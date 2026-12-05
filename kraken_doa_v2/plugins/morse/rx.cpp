@@ -2687,6 +2687,19 @@ void Receiver::finder() {
     }
     std::sort(cand_lines.begin(), cand_lines.end(), [](const Line& x, const Line& y) { return x.p > y.p; });
     std::vector<Line> carriers;
+    // a held FM carrier's half occupied width - only while its own carrier is
+    // a line (or a sub-tone comb's centre) here: a channel off the air whose
+    // tracker is held up by another transmitter's carrier next to it (an A2A
+    // sprint's next fox 500 Hz away) measures that one's width and keying
+    auto held_fm_hw = [&](const Channel& c) {
+        const double hw = c.fm_half_width();
+        if (hw <= 0) return 0.0;
+        for (const Line& l : lines)
+            if (std::fabs(l.f - c.freq()) <= 40) return hw;
+        for (const Comb& cb : combs)
+            if (std::fabs(cb.c - c.freq()) <= 40) return hw;
+        return 0.0;
+    };
     for (const Line& l : cand_lines) {
         if (std::fabs(l.f) > search_hz_) continue;   // outside the user's passband
         if (std::fabs(l.f) > passband_hz_ + 100) continue;   // outside the VFO: an image
@@ -2719,7 +2732,7 @@ void Receiver::finder() {
         // products (tone +- sub-tone, the tune's notes), not a transmitter
         for (const auto& c : chans_) {
             if (side) break;
-            const double hw = c->fm_half_width();
+            const double hw = held_fm_hw(*c);
             if (hw > 0 && std::fabs(lc.f - c->freq()) >= MIN_SEP_HZ && std::fabs(lc.f - c->freq()) < hw) side = true;
         }
         if (!side) carriers.push_back(lc);
@@ -2758,7 +2771,7 @@ void Receiver::finder() {
         bool inside = false;
         for (const auto& o : chans_) {
             if (o.get() == c.get() || o->serial() > c->serial()) continue;
-            const double hw = o->fm_half_width(), d = std::fabs(o->freq() - c->freq());
+            const double hw = held_fm_hw(*o), d = std::fabs(o->freq() - c->freq());
             if (hw > 0 && d >= MIN_SEP_HZ && d < hw) inside = true;
         }
         if (inside) {
