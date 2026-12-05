@@ -575,7 +575,9 @@ private:
             const bool same_time = x.word_e > ta && x.word_a < te;
             if (!same_time && (std::fabs(x.freq - c.freq) > CARRIER_TOL_HZ || !same_subtone(x.ctcss, ct))) continue;
             const int n_new = heard_.count(call) ? heard_[call].n : 0, n_old = heard_.count(id) ? heard_[id].n : 0;
-            if (n_new <= n_old) return id;
+            // (both read once: neither is more likely - both provisional until one is read again)
+            if (n_new < n_old || (n_new == n_old && n_old >= 2)) return id;
+            if (n_new == n_old) continue;
             forget(id, call);
             break;
         }
