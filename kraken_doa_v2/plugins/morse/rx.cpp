@@ -129,8 +129,6 @@ constexpr double SUBTONE_SAME_HZ = 8;      // two sub-tone readings this close a
 // - and one appearing that much over the segment's mean at its pitch
 constexpr double SUBTONE_GONE = 0.1;
 constexpr int AFC_BINS = 2;              // the carrier AFC looks this far (31 Hz): under half the lowest sub-tone (67 Hz), never onto a comb line
-constexpr double DUP_HZ = (AFC_BINS + 0.5) * SBIN_HZ;   // two channels this close track the same line: one carrier
-constexpr int SUBTONE_FRAMES = 8;        // spectrum frames (0.5 s) of carrier up before a carrier's sub-tone counts as measured
 // another note (a tune) in a pitch's gaps: a 64 ms frame wholly in a gap
 // between two marks (each within BUSY_SPAN_S), at least QUIET_FRAMES such
 // frames, with another line within BUSY_DB of the pitch's own marks (the
@@ -853,7 +851,6 @@ public:
     }
 
     int serial() const { return serial_; }
-    bool read_clear() const { return lock_seg_ > 0 || lock_t_ >= 0; }   // a clear word has locked its tone
     double freq() const { return fc_; }
     double tone() const { return tone_; }
     double tone_any() const { return tone_; }
@@ -923,8 +920,6 @@ public:
         if (!(fm_seen() || ctcss() > 0 || src_ == SRC_FM)) return 0;
         return segs_.back().bw_hz / 2;
     }
-    // the sub-tone measured (or its absence): SUBTONE_FRAMES frames of carrier up
-    bool subtone_known() const { return up_frames_ >= SUBTONE_FRAMES; }
     double ctcss() const {
         for (auto it = segs_.rbegin(); it != segs_.rend(); ++it)
             if (it->ctcss_hz > 0) return it->ctcss_hz;
@@ -1083,7 +1078,6 @@ private:
     int tone_diff_n_ = 0;
     int64_t tone_diff_t_ = 0;
     double tone_diff_hz_ = 0;        // the short window's sub-tone when it began to differ
-    int up_frames_ = 0;   // spectrum frames with the carrier up, in the channel's life
 
     // --- tones ---------------------------------------------------------------
     void set_tone_now(double f) {
@@ -1287,11 +1281,17 @@ private:
     std::vector<float> frame_bg(int view, int kf) const {
         const int lo = view ? 1 - NDB : 0, kc = kct();
         std::vector<float> bg(static_cast<size_t>(NDB - lo), 0.0f), col;
+        // the channel's spectrum: the frames with the carrier up only - after
+        // a pause the window is the noise's, and a strong carrier's sub-tone
+        // comb past COMB_MAX_HZ (its 3rd - 8th lines at 80 dBHz) became a "tune"
+        // between carrier-up and the ID's first mark (its first letter cut)
+        std::vector<const DFrame*> use;
+        for (const auto& fr : dfr_)
+            if (fr.t0 >= 0 && (!view || carrier_held(fr.t0, fr.t0 + 16))) use.push_back(&fr);
         for (int k = lo; k < NDB; k++) {
             if (frame_skip(k, kf, kc)) continue;
             col.clear();
-            for (const auto& fr : dfr_)
-                if (fr.t0 >= 0) col.push_back(frame_at(fr, view, k));
+            for (const DFrame* fr : use) col.push_back(frame_at(*fr, view, k));
             bg[static_cast<size_t>(k - lo)] = col.empty() ? 0.0f : median_f(col);
         }
         return bg;
@@ -2135,7 +2135,6 @@ private:
         if (segs_.empty() || !segs_.back().open || state_ != UP) return;
         Segment& sg = segs_.back();
         seg_frames_++;
-        up_frames_++;
         const double nb = noise_in_ * glp_ * nratio_ * NS * 0.375;   // the noise per bin of the channel's spectrum
         for (int i = 0; i < NS; i++) seg_spec_[static_cast<size_t>(i)] += std::max(0.0, static_cast<double>(P[static_cast<size_t>(i)]) - nb);
         for (int i = 0; i < 40; i++) {
@@ -2151,7 +2150,7 @@ private:
         // - the segment ends where the short window began to differ
         // (a voice's pitch in 60 - 260 Hz is no sub-tone: an appearing one must
         // stay at one pitch, and a changing one must leave the old pitch empty)
-        if (seg_frames_ >= SUBTONE_FRAMES) {
+        {
             const double st = subtone_in(dshort_);
             const double n = seg_frames_;
             // the power at a pitch (3 bins) in the short window over the segment's mean there
@@ -2743,8 +2742,9 @@ void Receiver::finder() {
             bool comb_line = mine && comb_of(l.f) == mine;
             for (int k = 1; k <= 3 && ct > 0; k++)
                 if (std::fabs(d - k * ct) <= 10) comb_line = true;
-            // ... and only once its sub-tone is known (until then a comb's lines look like other carriers)
-            if (d < MIN_SEP_HZ && !near && up && !comb_line && (c->src() == SRC_CARRIER || c->subtone_known())) near = &l;
+            // (`up` = 1 s of carrier: its sub-tone is measured by then - a sub-tone
+            // guard of its own, 0.5 s, changed nothing in any test and went)
+            if (d < MIN_SEP_HZ && !near && up && !comb_line) near = &l;
         }
         if (mine) {
             c->set_comb(true);
@@ -2793,20 +2793,6 @@ void Receiver::finder() {
             c->away = 0;
         }
     }
-    // two channels on one carrier (within the AFC's reach, DUP_HZ: it pulls
-    // both onto the same line) are one: the
-    // one with a locked tone, else the older, stays; the other goes once its
-    // transmission is over
-    for (size_t i = 0; i < chans_.size(); i++)
-        for (size_t j = 0; j < chans_.size(); j++) {
-            if (i == j || std::fabs(chans_[i]->freq() - chans_[j]->freq()) >= DUP_HZ) continue;
-            Channel& a = *chans_[i];
-            const Channel& b = *chans_[j];
-            const bool b_better = (b.read_clear() && !a.read_clear()) || (b.read_clear() == a.read_clear() && b.serial() < a.serial());
-            if (!b_better || b.shadow) continue;
-            a.shadow = true;
-            if (!a.in_tx()) a.last_seen_abs = a.last_key_abs = a.created_abs = -1e18;
-        }
     // a channel not heard for a long time goes, and one outside the passband
     chans_.erase(std::remove_if(chans_.begin(), chans_.end(),
                                 [&](const std::unique_ptr<Channel>& c) {
