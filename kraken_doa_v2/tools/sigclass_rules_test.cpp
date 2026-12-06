@@ -2102,22 +2102,24 @@ void run_expiry() {
     }
 }
 
-// R10: merge_wide
+// R10: merge_wide - "whatever the grid" (2026-12-06): members, pieces, straddlers
 struct WT {
-    int hop = 0;
+    int hop = 0, tuner = 0, hits = 3;
     int64_t id = 0;
-    std::string cls;
+    std::string cls, name;
     double lo = 0, hi = 0, hz = 0, bw = 0, band_lo = 0, band_hi = 0, seen_real = 0;
     float p = 0, snr = 0;
     double age = 0;
-    bool fill = false, fresh = false;
+    bool fill = false, fresh = false, sent = false;
 };
 constexpr double WSTEP = 1912500.0;
+constexpr double WTOUCH = 2000.0;   // (the test's touch_hz)
 WT wt(int hop, int64_t id, const char* cls, double lo_frac, double hi_frac, bool fill, float p = 0.8f, float snr = 10.0f) {
     WT t;
-    t.hop = hop;
+    t.hop = t.tuner = hop;
     t.id = id;
     t.cls = cls;
+    t.name = std::string(cls) + "#" + std::to_string(id);   // (shows whose class fields a joined track carries)
     t.band_lo = hop * WSTEP;
     t.band_hi = (hop + 1) * WSTEP;
     t.lo = t.band_lo + lo_frac * WSTEP;
@@ -2128,129 +2130,62 @@ WT wt(int hop, int64_t id, const char* cls, double lo_frac, double hi_frac, bool
     t.p = p;
     t.snr = snr;
     t.age = 1.0 * double(id % 5);
+    t.fresh = id % 3 == 0;
     t.seen_real = 100.0 - double(id);
     return t;
 }
 using MergeFn = std::function<void(std::vector<WT>&, double)>;
-void mm_any_class(std::vector<WT>& v, double t) {
-    std::vector<WT> c = v;
-    for (auto& x : c) x.cls = "x";
-    R::merge_wide(c, t);
-    // (restore the lead's class: only the choice is the mutant's)
-    for (auto& x : c)
-        for (const auto& y : v)
-            if (y.id == x.id) x.cls = y.cls;
-    v = c;
-}
-void mm_skip_hop(std::vector<WT>& v, double t) {   // neighbours two hops apart too
-    std::vector<WT> c = v;
-    for (auto& x : c) x.hop = x.hop / 2, x.band_lo = x.hop * WSTEP, x.band_hi = (x.hop + 1) * WSTEP;
-    std::vector<WT> keep = v;
-    R::merge_wide(c, t);
-    for (auto& x : c)
-        for (const auto& y : keep)
-            if (y.id == x.id) x.hop = y.hop, x.band_lo = y.band_lo, x.band_hi = y.band_hi;
-    v = c;
-}
-void mm_no_fill(std::vector<WT>& v, double t) {
-    std::vector<WT> c = v;
-    for (auto& x : c) x.fill = true;
-    R::merge_wide(c, t);
-    for (auto& x : c)
-        for (const auto& y : v)
-            if (y.id == x.id && c.size() == v.size()) x.fill = y.fill;
-    v = c;
-}
-void mm_first_id(std::vector<WT>& v, double t) {   // the merged id: the first member met, not the lowest
-    std::vector<WT> c = v;
-    std::reverse(c.begin(), c.end());
-    for (auto& x : c) x.id = -x.id;   // (the lowest becomes the highest)
-    R::merge_wide(c, t);
-    for (auto& x : c) x.id = -x.id;
-    v = c;
-}
 
-// D1's edge pieces, as the test sees them: no link, its part inside its hop's band < 1/4 of it
-double wt_cover(const WT& s) { return std::min(s.hi, s.band_hi) - std::max(s.lo, s.band_lo); }
-bool wt_sliver(const WT& s) { return !s.fill && wt_cover(s) < 0.25 * (s.band_hi - s.band_lo); }
-// mutants of the edge pieces (wrappers around the real rule: each makes it absorb where it must
-// not, or absorb a piece as a member)
-void mm_abs_non_fill(std::vector<WT>& v, double t) {   // beside a neighbour that is not band-filling too
-    std::vector<WT> c = v;
-    for (auto& x : c)
-        if (!wt_sliver(x)) x.fill = true;
-    R::merge_wide(c, t);
-    v = c;
-}
-void mm_abs_no_edge(std::vector<WT>& v, double t) {   // an edge piece needn't reach the edge (it is stretched to the nearer one)
-    std::vector<WT> c = v;
-    for (auto& x : c)
-        if (wt_sliver(x) && x.lo > x.band_lo + t && x.hi < x.band_hi - t) {
-            if (x.lo - x.band_lo < x.band_hi - x.hi) x.lo = x.band_lo;
-            else x.hi = x.band_hi;
-        }
-    R::merge_wide(c, t);
-    v = c;
-}
-void mm_abs_member(std::vector<WT>& v, double t) {   // absorbed as a member (its p / snr / age count): it takes the class
-    std::vector<WT> c = v;
-    for (auto& x : c) {
-        if (!wt_sliver(x)) continue;
-        for (const auto& y : v)
-            if (y.fill && std::abs(y.hop - x.hop) == 1 && !y.cls.empty()) x.cls = y.cls;
-    }
-    R::merge_wide(c, t);
-    for (auto& x : c)
-        for (const auto& y : v)
-            if (y.id == x.id) x.cls = y.cls;
-    v = c;
-}
-void mm_abs_quarter(std::vector<WT>& v, double t) {   // the quarter ignored (a piece at an edge is shrunk to 1/5 of the band)
-    std::vector<WT> c = v;
-    for (auto& x : c) {
-        if (wt_sliver(x)) continue;
-        const double w = 0.2 * (x.band_hi - x.band_lo);
-        if (x.lo <= x.band_lo + t && x.hi < x.band_hi - t) x.hi = x.band_lo + w;
-        else if (x.hi >= x.band_hi - t && x.lo > x.band_lo + t) x.lo = x.band_hi - w;
-    }
-    R::merge_wide(c, t);
-    v = c;
-}
-
-// the reference: connected components by the link rule, then the edge pieces (brute force)
-std::string check_merge(const MergeFn& f, std::vector<WT> in, std::mt19937_64& rng) {
-    const double touch = 2000.0;
-    std::vector<WT> out = in;
-    f(out, touch);
+// The REFERENCE: R10's three sentences by brute force (label propagation over all pairs), with
+// one switch per sentence for the reference mutants (each changes one sentence; they show that
+// the directed inputs exercise every sentence the real rule is compared on).
+enum RefMut {
+    RM_NONE,
+    RM_P_MIN,            // (1) p = the members' smallest (the rule before "whatever the grid")
+    RM_CLASS_LOWEST,     // (1) the class of the lowest-id member, no vote
+    RM_P_WINNERS,        // (1) p = the sum / the winning class's members only
+    RM_TIE_HIGH,         // (1) a tie of the vote: the highest id's class
+    RM_TIE_EMPTY,        // (1) a tie: "" not put after a class
+    RM_FIELDS_LOWEST,    // (1) the class fields (name ...) from the lowest-id member, not of the winning class
+    RM_PIECE_HIGH,       // (2) of several neighbours: the highest id's group
+    RM_PIECE_UPPER,      // (2) both edges: the upper edge's
+    RM_STRAD_LOWEST,     // (3) the rest from the lowest id, not the wider bracket
+    RM_STRAD_ONE,        // (3) one crossing the edge is enough
+    RM_STRAD_CLASS,      // (3) only of one class
+    RM_STRAD_FIRST,      // (2) / (3) a piece can be a straddler too (straddlers first)
+};
+struct Roles {
+    std::vector<int> grp;     // the group (a root index); -1 for a piece
+    std::vector<int> into;    // a piece: the band-filling track whose group takes it
+    std::vector<uint8_t> member, strad;
+};
+Roles ref_roles(const std::vector<WT>& in, double touch, double S, RefMut mut = RM_NONE) {
     const size_t n = in.size();
-    const auto link = [&](const WT& a, const WT& b) {
-        if (a.cls.empty() || a.cls != b.cls || !(a.fill || b.fill)) return false;
+    Roles r;
+    r.grp.assign(n, 0);
+    r.into.assign(n, -1);
+    r.member.assign(n, 0);
+    r.strad.assign(n, 0);
+    for (size_t i = 0; i < n; i++) r.grp[i] = int(i);
+    const auto mlink = [&](const WT& a, const WT& b) {
+        if (!a.fill || !b.fill) return false;
+        const WT &l = a.hop < b.hop ? a : b, &h = a.hop < b.hop ? b : a;
+        return h.hop == l.hop + 1 && l.hi >= l.band_hi - touch && h.lo <= l.band_hi + touch;
+    };
+    const auto slink = [&](const WT& a, const WT& b) {
+        if (a.fill || b.fill) return false;
+        if (mut == RM_STRAD_CLASS && a.cls != b.cls) return false;
         const WT &l = a.hop < b.hop ? a : b, &h = a.hop < b.hop ? b : a;
         if (h.hop != l.hop + 1) return false;
-        return l.hi >= l.band_hi - touch && h.lo <= l.band_hi + touch;
+        const bool cl = l.hi >= l.band_hi + S, ch = h.lo <= l.band_hi - S;
+        if (mut == RM_STRAD_ONE) return (cl || ch) && l.hi >= l.band_hi - touch && h.lo <= l.band_hi + touch;
+        return cl && ch;
     };
-    std::vector<int> comp(n);
-    std::vector<uint8_t> linked(n, 0);
-    for (size_t i = 0; i < n; i++) comp[i] = int(i);
-    for (size_t i = 0; i < n; i++)
-        for (size_t j = 0; j < n; j++)
-            if (i != j && link(in[i], in[j])) linked[i] = 1;
-    for (bool ch = true; ch;) {
-        ch = false;
-        for (size_t i = 0; i < n; i++)
-            for (size_t j = 0; j < n; j++)
-                if (link(in[i], in[j]) && comp[i] != comp[j]) {
-                    const int m = std::min(comp[i], comp[j]);
-                    comp[i] = comp[j] = m;
-                    ch = true;
-                }
-    }
-    // the edge pieces: no link, < 1/4 of its band, at an edge beside a band-filling neighbour reaching it
-    std::vector<int> into(n, -1);
-    for (size_t i = 0; i < n; i++) {
+    const auto piece_of = [&](size_t i) {
         const WT& s = in[i];
-        if (linked[i] || !wt_sliver(s)) continue;
-        for (int side = 0; side < 2 && into[i] < 0; side++) {
+        if (s.fill) return -1;
+        for (int k = 0; k < 2; k++) {
+            const int side = mut == RM_PIECE_UPPER ? 1 - k : k;
             const double edge = side ? s.band_hi : s.band_lo;
             if (side ? s.hi < edge - touch : s.lo > edge + touch) continue;
             int best = -1;
@@ -2258,102 +2193,345 @@ std::string check_merge(const MergeFn& f, std::vector<WT> in, std::mt19937_64& r
                 const WT& b = in[j];
                 if (j == i || !b.fill || b.hop != s.hop + (side ? 1 : -1)) continue;
                 if (side ? b.lo > edge + touch : b.hi < edge - touch) continue;
-                if (best < 0 || b.id < in[size_t(best)].id) best = int(j);
+                if (best < 0 || (mut == RM_PIECE_HIGH ? b.id > in[size_t(best)].id : b.id < in[size_t(best)].id)) best = int(j);
             }
-            into[i] = best;
+            if (best >= 0) return best;
         }
+        return -1;
+    };
+    for (size_t i = 0; i < n; i++) r.into[i] = piece_of(i);
+    for (size_t i = 0; i < n; i++)
+        for (size_t j = 0; j < n; j++) {
+            if (i == j) continue;
+            if (mlink(in[i], in[j])) r.member[i] = 1;
+            const bool free_i = r.into[i] < 0 || mut == RM_STRAD_FIRST, free_j = r.into[j] < 0 || mut == RM_STRAD_FIRST;
+            if (free_i && free_j && slink(in[i], in[j])) r.strad[i] = 1;
+        }
+    if (mut == RM_STRAD_FIRST)
+        for (size_t i = 0; i < n; i++)
+            if (r.strad[i]) r.into[i] = -1;
+    for (bool ch = true; ch;) {
+        ch = false;
+        for (size_t i = 0; i < n; i++)
+            for (size_t j = 0; j < n; j++) {
+                if (i == j || r.grp[i] == r.grp[j]) continue;
+                const bool fi = r.into[i] < 0, fj = r.into[j] < 0;
+                if (!(fi && fj)) continue;
+                if (mlink(in[i], in[j]) || (r.strad[i] && r.strad[j] && slink(in[i], in[j]))) {
+                    const int m = std::min(r.grp[i], r.grp[j]);
+                    for (size_t k = 0; k < n; k++)
+                        if (r.grp[k] == r.grp[i] || r.grp[k] == r.grp[j]) r.grp[k] = m;
+                    ch = true;
+                }
+            }
     }
+    for (size_t i = 0; i < n; i++)
+        if (r.into[i] >= 0) r.grp[i] = -1;
+    return r;
+}
+std::vector<WT> ref_merge(const std::vector<WT>& in, double touch, double S, RefMut mut = RM_NONE) {
+    const Roles r = ref_roles(in, touch, S, mut);
+    const size_t n = in.size();
     std::map<int, std::vector<size_t>> groups, pieces;
     for (size_t i = 0; i < n; i++) {
-        if (into[i] >= 0) pieces[comp[size_t(into[i])]].push_back(i);
-        else groups[comp[i]].push_back(i);
+        if (r.into[i] >= 0) pieces[r.grp[size_t(r.into[i])]].push_back(i);
+        else groups[r.grp[i]].push_back(i);
     }
-    if (out.size() != groups.size()) return "(c) " + std::to_string(out.size()) + " tracks out, " + std::to_string(groups.size()) + " expected";
-    for (size_t i = 0; i < n; i++)
-        if (into[i] >= 0)
-            for (const WT& x : out)
-                if (x.id == in[i].id) return "an absorbed edge piece is still sent with its own id";
+    std::vector<WT> out;
     for (const auto& [g, mem] : groups) {
-        int64_t id = INT64_MAX;
-        double lo = 1e300, hi = -1e300;
-        float p = 1e9f, snr = -1e9f;
-        double age = 1e300;
-        std::set<int> hops;
-        for (size_t i : mem) {
-            id = std::min(id, in[i].id);
-            lo = std::min(lo, in[i].lo);
-            hi = std::max(hi, in[i].hi);
-            p = std::min(p, in[i].p);
-            snr = std::max(snr, in[i].snr);
-            age = std::min(age, in[i].age);
-            hops.insert(in[i].hop);
-        }
         const auto pit = pieces.find(g);
-        if (pit != pieces.end())
-            for (size_t i : pit->second) {
-                lo = std::min(lo, in[i].lo);
-                hi = std::max(hi, in[i].hi);
-                hops.insert(in[i].hop);
-            }
-        const WT* o = nullptr;
-        for (const WT& x : out)
-            if (x.id == id) o = &x;
-        if (!o) return "(a) the group's lowest id is not the merged id";
         if (mem.size() == 1 && pit == pieces.end()) {
-            const WT& a = in[mem[0]];
-            if (!(o->lo == a.lo && o->hi == a.hi && o->hz == a.hz && o->p == a.p && o->snr == a.snr && o->cls == a.cls && o->hop == a.hop))
-                return "(e) a track with no link and nothing absorbed changed";
+            out.push_back(in[mem[0]]);
             continue;
         }
-        if (o->lo != lo || o->hi != hi || std::abs(o->hz - 0.5 * (lo + hi)) > 1e-6) return "the merged band is not the union";
-        if (o->p != p || o->snr != snr || o->age != age) return "(f) p / snr / age not the members' (an absorbed piece counted)";
-        // (d) the union covers no hop without a member or an absorbed piece
-        for (int h = int(std::floor(lo / WSTEP + 1e-9)); h * WSTEP < hi - 1e-6; h++)
-            if (!hops.count(h)) return "(d) the union covers hop " + std::to_string(h) + " that has no member";
+        size_t low = mem[0];
+        for (size_t i : mem)
+            if (in[i].id < in[low].id) low = i;
+        double lo = 1e300, hi = -1e300;
+        for (size_t i : mem) lo = std::min(lo, in[i].lo), hi = std::max(hi, in[i].hi);
+        if (pit != pieces.end())
+            for (size_t i : pit->second) lo = std::min(lo, in[i].lo), hi = std::max(hi, in[i].hi);
+        WT m;
+        if (mem.size() == 1) {   // one member + pieces: the member, the union
+            m = in[mem[0]];
+        } else if (r.member[mem[0]]) {   // (1)
+            std::map<std::string, double> sum;
+            std::map<std::string, size_t> cnt;
+            for (size_t i : mem) sum[in[i].cls] += double(in[i].p), cnt[in[i].cls]++;
+            // the winner: the largest sum; a tie: a class before "", then the lowest-id member's class
+            std::string win;
+            bool have = false;
+            const auto low_of = [&](const std::string& c) {
+                int64_t b = INT64_MAX;
+                for (size_t i : mem)
+                    if (in[i].cls == c) b = std::min(b, in[i].id);
+                return b;
+            };
+            const auto high_of = [&](const std::string& c) {
+                int64_t b = INT64_MIN;
+                for (size_t i : mem)
+                    if (in[i].cls == c) b = std::max(b, in[i].id);
+                return b;
+            };
+            for (const auto& [c, s] : sum) {
+                if (!have) {
+                    win = c, have = true;
+                    continue;
+                }
+                const double sw = sum[win];
+                bool better = s > sw;
+                if (s == sw) {
+                    if (mut != RM_TIE_EMPTY && c.empty() != win.empty()) better = win.empty();
+                    else better = mut == RM_TIE_HIGH ? high_of(c) > high_of(win) : low_of(c) < low_of(win);
+                }
+                if (better) win = c;
+            }
+            if (mut == RM_CLASS_LOWEST) win = in[low].cls;
+            size_t lead = low;
+            if (mut != RM_FIELDS_LOWEST) {
+                lead = SIZE_MAX;
+                for (size_t i : mem)
+                    if (in[i].cls == win && (lead == SIZE_MAX || in[i].id < in[lead].id)) lead = i;
+            }
+            m = in[lead];
+            m.cls = win;
+            m.p = float(sum[win] / double(mem.size()));
+            if (mut == RM_P_WINNERS) m.p = float(sum[win] / double(cnt[win]));
+            if (mut == RM_P_MIN) {
+                m.p = 1e9f;
+                for (size_t i : mem) m.p = std::min(m.p, in[i].p);
+            }
+            m.snr = -1e9f, m.age = 1e300, m.fresh = false, m.seen_real = -1e300;
+            for (size_t i : mem) {
+                m.snr = std::max(m.snr, in[i].snr);
+                m.age = std::min(m.age, in[i].age);
+                m.fresh = m.fresh || in[i].fresh;
+                m.seen_real = std::max(m.seen_real, in[i].seen_real);
+            }
+        } else {   // (3)
+            size_t lead = mem[0];
+            for (size_t i : mem) {
+                const double wi = in[i].hi - in[i].lo, wl = in[lead].hi - in[lead].lo;
+                if (mut == RM_STRAD_LOWEST ? in[i].id < in[lead].id : (wi > wl || (wi == wl && in[i].id < in[lead].id))) lead = i;
+            }
+            m = in[lead];
+        }
+        m.id = in[low].id;
+        m.lo = lo, m.hi = hi, m.hz = 0.5 * (lo + hi), m.bw = hi - lo;
+        out.push_back(m);
+    }
+    return out;
+}
+
+// the reference mutants and the real rule's own: wrappers around R::merge_wide
+MergeFn ref_mutant(RefMut m) {
+    return [m](std::vector<WT>& v, double t) { v = ref_merge(v, t, R::SWEEP_STRADDLE_HZ, m); };
+}
+void mm_same_class(std::vector<WT>& v, double t) {   // the rule before: members (and pieces) of one class only
+    std::map<std::string, std::vector<WT>> by;
+    for (const WT& x : v) by[x.cls].push_back(x);
+    v.clear();
+    for (auto& [c, s] : by) {
+        R::merge_wide(s, t);
+        v.insert(v.end(), s.begin(), s.end());
+    }
+}
+void mm_skip_hop(std::vector<WT>& v, double t) {   // neighbours two hops apart too
+    std::vector<WT> c = v;
+    for (auto& x : c) x.hop = x.hop / 2, x.band_lo = x.hop * WSTEP, x.band_hi = (x.hop + 1) * WSTEP;
+    R::merge_wide(c, t);
+    for (auto& x : c)
+        for (const auto& y : v)
+            if (y.id == x.id) x.hop = y.hop, x.band_lo = y.band_lo, x.band_hi = y.band_hi;
+    v = c;
+}
+void mm_first_id(std::vector<WT>& v, double t) {   // the joined id: the first member met, not the lowest
+    std::vector<WT> c = v;
+    std::reverse(c.begin(), c.end());
+    for (auto& x : c) x.id = -x.id;
+    R::merge_wide(c, t);
+    for (auto& x : c) x.id = -x.id;
+    v = c;
+}
+void mm_strad_zero(std::vector<WT>& v, double t) { R::merge_wide(v, t, 0.0); }      // (3) any track at the edge straddles
+void mm_no_strad(std::vector<WT>& v, double t) { R::merge_wide(v, t, 1e18); }       // (3) no straddlers
+void mm_piece_member(std::vector<WT>& v, double t) {   // (2) a piece joins as a member (its class and p vote)
+    const Roles r = ref_roles(v, t, R::SWEEP_STRADDLE_HZ);
+    std::vector<WT> c = v;
+    for (size_t i = 0; i < c.size(); i++)
+        if (r.into[i] >= 0) c[i].fill = true;
+    R::merge_wide(c, t);
+    for (auto& x : c)
+        for (const auto& y : v)
+            if (y.id == x.id && c.size() == v.size()) x.fill = y.fill;
+    v = c;
+}
+void mm_piece_quarter(std::vector<WT>& v, double t) {   // (2) the old quarter limit: a piece of 1/4 or more is not one
+    std::vector<WT> c = v;
+    for (auto& x : c) {
+        if (x.fill) continue;
+        const double cov = std::min(x.hi, x.band_hi) - std::max(x.lo, x.band_lo);
+        if (cov < 0.25 * (x.band_hi - x.band_lo)) continue;
+        if (x.lo <= x.band_lo + t) x.lo = x.band_lo + 3 * t;          // (moved off the edge: not a piece)
+        if (x.hi >= x.band_hi - t && x.hi < x.band_hi + R::SWEEP_STRADDLE_HZ) x.hi = x.band_hi - 3 * t;
+    }
+    R::merge_wide(c, t);
+    v = c;
+}
+void mm_piece_no_edge(std::vector<WT>& v, double t) {   // (2) a piece needn't reach the edge (stretched to the nearer one)
+    std::vector<WT> c = v;
+    for (auto& x : c)
+        if (!x.fill && x.lo > x.band_lo + t && x.hi < x.band_hi - t) {
+            if (x.lo - x.band_lo < x.band_hi - x.hi) x.lo = x.band_lo;
+            else x.hi = x.band_hi;
+        }
+    R::merge_wide(c, t);
+    v = c;
+}
+void mm_piece_non_fill(std::vector<WT>& v, double t) {   // (2) a piece beside a neighbour that is not band-filling too
+    std::vector<WT> c = v;
+    for (size_t i = 0; i < c.size(); i++) {
+        if (c[i].fill) continue;
+        for (size_t j = 0; j < c.size(); j++) {   // a non-band-filling neighbour across an edge both reach: made band-filling
+            const WT &a = v[i], &b = v[j];
+            if (b.fill || b.hop != a.hop + 1 || a.hi < a.band_hi - t || b.lo > a.band_hi + t) continue;
+            if (a.hi >= a.band_hi + R::SWEEP_STRADDLE_HZ && b.lo <= a.band_hi - R::SWEEP_STRADDLE_HZ) continue;   // (straddlers)
+            c[j].fill = true;
+        }
+    }
+    R::merge_wide(c, t);
+    v = c;
+}
+
+// the comparison: the real rule (f) against the reference, field by field, plus the invariants
+// that do not lean on the reference: (b) order, (c) who is joined from geometry only, (f) no hop
+// in a union without a contributor, (g) straddlers overlap by >= 2 S
+std::string wt_key(std::vector<WT> v, bool all) {
+    std::sort(v.begin(), v.end(), [](const WT& a, const WT& b) { return a.id < b.id; });
+    std::string s;
+    char b[400];
+    for (const WT& x : v) {
+        if (all)
+            std::snprintf(b, sizeof b, "%lld:%.3f:%.3f:%.3f:%.3f|%s|%s|p%.6f|s%.3f|a%.3f|f%d|r%.3f|h%d|F%d;", (long long)x.id, x.lo, x.hi, x.hz, x.bw,
+                          x.cls.c_str(), x.name.c_str(), x.p, x.snr, x.age, int(x.fresh), x.seen_real, x.hop, int(x.fill));
+        else
+            std::snprintf(b, sizeof b, "%lld:%.3f:%.3f;", (long long)x.id, x.lo, x.hi);
+        s += b;
+    }
+    return s;
+}
+std::string check_merge(const MergeFn& f, const std::vector<WT>& in, std::mt19937_64& rng) {
+    std::vector<WT> out = in;
+    f(out, WTOUCH);
+    const std::vector<WT> ref = ref_merge(in, WTOUCH, R::SWEEP_STRADDLE_HZ);
+    if (out.size() != ref.size()) return std::to_string(out.size()) + " tracks out, " + std::to_string(ref.size()) + " expected";
+    const std::string ko = wt_key(out, true), kr = wt_key(ref, true);
+    if (ko != kr) {
+        // name the first field that differs
+        size_t d = 0;
+        while (d < ko.size() && d < kr.size() && ko[d] == kr[d]) d++;
+        const size_t a = ko.rfind(';', d) == std::string::npos ? 0 : ko.rfind(';', d) + 1;
+        return "differs from the reference: got " + ko.substr(a, 120) + " want " + kr.substr(a, 120);
     }
     // (b) any input order gives the same result
     std::vector<WT> sh = in;
     std::shuffle(sh.begin(), sh.end(), rng);
-    f(sh, touch);
-    const auto key = [](std::vector<WT> v) {
-        std::sort(v.begin(), v.end(), [](const WT& a, const WT& b) { return a.id < b.id; });
-        std::string s;
-        for (const WT& x : v) s += std::to_string(x.id) + ":" + std::to_string(x.lo) + ":" + std::to_string(x.hi) + ";";
-        return s;
-    };
-    if (key(sh) != key(out)) return "(b) the result depends on the order";
+    f(sh, WTOUCH);
+    if (wt_key(sh, true) != ko) return "(b) the result depends on the order";
+    // (c) who is joined does not depend on cls / p / snr / age / fresh
+    std::vector<WT> cc = in;
+    std::uniform_real_distribution<double> U(0.0, 1.0);
+    const char* cls[] = {"a", "b", "c", ""};
+    for (WT& x : cc) {
+        x.cls = cls[int(U(rng) * 4)];
+        x.p = float(U(rng)), x.snr = float(30 * U(rng)), x.age = 10 * U(rng), x.fresh = U(rng) < 0.5;
+    }
+    f(cc, WTOUCH);
+    if (wt_key(cc, false) != wt_key(out, false)) return "(c) who is joined depends on the class / p / snr / age";
+    // (f) the union covers no hop without a contributor (inputs within their bands +- 0.2 band)
+    const Roles r = ref_roles(in, WTOUCH, R::SWEEP_STRADDLE_HZ);
+    for (const WT& o : out) {
+        std::set<int> hops;
+        int g = -1;
+        for (size_t i = 0; i < in.size(); i++)
+            if (r.into[i] < 0 && in[i].id == o.id) g = r.grp[i];
+        for (size_t i = 0; i < in.size(); i++)
+            if ((r.into[i] < 0 && r.grp[i] == g) || (r.into[i] >= 0 && r.grp[size_t(r.into[i])] == g)) hops.insert(in[i].hop);
+        for (int h = int(std::floor(o.lo / WSTEP + 0.2)); h * WSTEP < o.hi - 0.2 * WSTEP; h++)
+            if (!hops.count(h)) return "(f) the union covers hop " + std::to_string(h) + " that has no contributor";
+    }
+    // (g) two straddlers joined overlap by >= 2 S
+    for (size_t i = 0; i < in.size(); i++)
+        for (size_t j = 0; j < in.size(); j++)
+            if (r.strad[i] && r.strad[j] && in[j].hop == in[i].hop + 1 && r.grp[i] == r.grp[j] && in[i].band_hi + R::SWEEP_STRADDLE_HZ <= in[i].hi &&
+                in[j].lo <= in[i].band_hi - R::SWEEP_STRADDLE_HZ && std::min(in[i].hi, in[j].hi) - std::max(in[i].lo, in[j].lo) < 2 * R::SWEEP_STRADDLE_HZ - 1e-6)
+                return "(g) straddlers overlapping by less than 2 S";
     return "";
 }
 
 void run_merge(int rounds, uint64_t seed) {
     const std::vector<std::pair<const char*, MergeFn>> cases = {
-        {"R10 merge_wide (a) - (e)", [](std::vector<WT>& v, double t) { R::merge_wide(v, t); }},
-        {"mutant: R10 any class", mm_any_class},
-        {"mutant: R10 hops two apart", mm_skip_hop},
-        {"mutant: R10 no band-filling needed", mm_no_fill},
-        {"mutant: R10 the first member's id", mm_first_id},
-        {"mutant: R10 an edge piece absorbed beside a non-band-filling one", mm_abs_non_fill},
-        {"mutant: R10 an edge piece needn't reach the edge", mm_abs_no_edge},
-        {"mutant: R10 an edge piece absorbed as a member", mm_abs_member},
-        {"mutant: R10 an edge piece of 1/4 or more absorbed", mm_abs_quarter},
+        {"R10 merge_wide (whatever the grid)", [](std::vector<WT>& v, double t) { R::merge_wide(v, t); }},
+        {"mutant: R10(1) members of one class only (before)", mm_same_class},
+        {"mutant: R10(1) hops two apart", mm_skip_hop},
+        {"mutant: R10(1) the first member's id", mm_first_id},
+        {"mutant: R10(1) p the members' smallest (before)", ref_mutant(RM_P_MIN)},
+        {"mutant: R10(1) the lowest id's class, no vote", ref_mutant(RM_CLASS_LOWEST)},
+        {"mutant: R10(1) p over the winning class only", ref_mutant(RM_P_WINNERS)},
+        {"mutant: R10(1) a tie: the highest id's class", ref_mutant(RM_TIE_HIGH)},
+        {"mutant: R10(1) a tie: \"\" not after a class", ref_mutant(RM_TIE_EMPTY)},
+        {"mutant: R10(1) class fields of the lowest id", ref_mutant(RM_FIELDS_LOWEST)},
+        {"mutant: R10(2) a piece votes as a member", mm_piece_member},
+        {"mutant: R10(2) the quarter limit (before)", mm_piece_quarter},
+        {"mutant: R10(2) a piece needn't reach the edge", mm_piece_no_edge},
+        {"mutant: R10(2) a piece beside a non-band-filling one", mm_piece_non_fill},
+        {"mutant: R10(2) several neighbours: the highest id", ref_mutant(RM_PIECE_HIGH)},
+        {"mutant: R10(2) both edges: the upper one", ref_mutant(RM_PIECE_UPPER)},
+        {"mutant: R10(3) no straddlers", mm_no_strad},
+        {"mutant: R10(3) straddle_hz 0 (touching the edge)", mm_strad_zero},
+        {"mutant: R10(3) one crossing is enough", ref_mutant(RM_STRAD_ONE)},
+        {"mutant: R10(3) straddlers of one class only", ref_mutant(RM_STRAD_CLASS)},
+        {"mutant: R10(3) the rest from the lowest id", ref_mutant(RM_STRAD_LOWEST)},
+        {"mutant: R10(2)/(3) straddlers before pieces", ref_mutant(RM_STRAD_FIRST)},
     };
-    // directed: a DVB-T over hops 3 - 6 (3 and 6 partial), a carrier beside it, another class in hop 8 filling,
-    // a DVB-T piece in hop 10 (a gap at 9), two partial same-class pieces meeting at an edge (no fill)
+    // hop band fractions: 1 / WSTEP = 0.523 per MHz; 50 kHz = 0.0261, 172 kHz = 0.090
     const std::vector<std::vector<WT>> dir = {
-        {wt(3, 7, "dvbt", 0.6, 1.0, false), wt(4, 5, "dvbt", 0.0, 1.0, true), wt(5, 9, "dvbt", 0.0, 1.0, true),
-         wt(6, 3, "dvbt", 0.0, 0.3, false), wt(4, 11, "carrier", 0.2, 0.21, false), wt(8, 12, "lte", 0.0, 1.0, true),
-         wt(10, 2, "dvbt", 0.0, 1.0, true), wt(12, 20, "nfm", 0.9, 1.0, false), wt(13, 21, "nfm", 0.0, 0.1, false)},
-        {wt(0, 4, "dvbt", 0.0, 1.0, true), wt(1, 1, "dvbt", 0.0, 1.0, true), wt(2, 8, "dvbt", 0.0, 1.0, true)},
-        {wt(0, 4, "dvbt", 0.0, 1.0, true), wt(2, 1, "dvbt", 0.0, 1.0, true)},
-        {wt(0, 4, "lte", 0.0, 1.0, true), wt(1, 1, "dvbt", 0.0, 1.0, true), wt(2, 6, "dvbt", 0.0, 0.5, false)},
-        // D1: the rig's OFDM - lte over hops 1 - 4 (1 partial), its top 13 % in hop 5 "unk_psk" (low p, high snr, young)
+        // the orchestrator's run (430 - 464 MHz, hop k = 430 + k x 1.9125): hop 12 a 43 % piece "unk_ofdm" 0.44
+        // reaching up, hops 13 - 15 lte band-filling, hop 16 a 62 % lte 0.28 piece reaching down: ONE, lte, p 0.813
+        {wt(12, 4, "unk_ofdm", 0.655, 1.085, false, 0.44f, 20.0f), wt(13, 6, "lte", 0.0, 1.0, true, 0.76f), wt(14, 2, "lte", 0.0, 1.0, true, 0.78f),
+         wt(15, 9, "lte", 0.0, 1.0, true, 0.9f, 14.0f), wt(16, 5, "lte", -0.083, 0.623, false, 0.28f, 30.0f)},
+        // members of two classes: lte 0.5 + 0.6 against dvbt 0.9 - lte (1.1), p 1.1 / 3, the fields of lte's lowest id (8)
+        {wt(3, 9, "lte", 0.0, 1.0, true, 0.5f), wt(4, 2, "dvbt", 0.0, 1.0, true, 0.9f), wt(5, 8, "lte", 0.0, 1.0, true, 0.6f)},
+        // a tie (0.5 / 0.5): the lowest id's class (b, id 3); a tie with "": the class
+        {wt(3, 7, "a", 0.0, 1.0, true, 0.5f), wt(4, 3, "b", 0.0, 1.0, true, 0.5f)},
+        {wt(3, 1, "", 0.0, 1.0, true, 0.0f), wt(4, 5, "a", 0.0, 1.0, true, 0.0f)},
+        // a DAB over an edge (straddlers): hop 4's 0.34-band piece crossing up by 172 kHz, hop 5's wider one crossing down
+        {wt(4, 2, "unk_psk", 0.75, 1.09, false, 0.3f, 25.0f), wt(5, 8, "dab", -0.09, 0.66, false, 0.9f, 12.0f)},
+        // two narrow signals either side of an edge: crossing by 38 kHz (< 50): two; by 57 kHz: one
+        {wt(4, 2, "nfm", 0.97, 1.02, false), wt(5, 8, "nfm", -0.02, 0.03, false)},
+        {wt(4, 2, "nfm", 0.90, 1.03, false), wt(5, 8, "nfm", -0.03, 0.10, false)},
+        // one crossing by 172 kHz, the other only touching the edge (a signal that ends there): two
+        {wt(4, 2, "a", 0.6, 1.09, false), wt(5, 8, "b", 0.0, 0.4, false)},
+        // a non-band-filling track beside a non-band-filling one at the edge (no crossing): two; one not reaching the
+        // edge beside a band-filling one: two; a 60 % piece at a lower edge: absorbed
+        {wt(3, 3, "x", 0.5, 1.0, false), wt(4, 4, "y", 0.0, 0.5, false)},
+        {wt(3, 3, "x", 0.5, 0.99, false), wt(4, 4, "lte", 0.0, 1.0, true)},
+        {wt(3, 3, "lte", 0.0, 1.0, true), wt(4, 4, "x", 0.0, 0.6, false, 0.95f, 40.0f)},
+        // a piece with band-filling neighbours on both edges (the lower edge's), and with two below it (the lowest id)
+        {wt(3, 3, "a", 0.0, 1.0, true), wt(4, 9, "x", 0.0, 1.0, false), wt(5, 1, "b", 0.0, 1.0, true)},
+        {wt(3, 7, "a", 0.0, 1.0, true), wt(3, 4, "a", 0.0, 1.0, true), wt(4, 9, "x", 0.0, 0.4, false)},
+        // a piece and a straddler at one edge: hop 3's track reaches the band-filling hop 4 (a piece) and crosses by
+        // 96 kHz; hop 4's non-band-filling one crosses down - it is not joined (pieces first)
+        {wt(3, 3, "x", 0.6, 1.05, false), wt(4, 9, "lte", 0.0, 1.0, true), wt(4, 4, "y", -0.05, 0.3, false)},
+        // straddlers in a chain over three hops (the widest bracket's rest)
+        {wt(2, 5, "a", 0.8, 1.1, false), wt(3, 6, "b", -0.1, 1.1, false, 0.2f), wt(4, 2, "c", -0.1, 0.4, false)},
+        // the rig's 7.61 MHz OFDM on worker R's grid (452 - 464): lte over hops 1 - 4 (1 partial), the top 13 % in hop 5
         {wt(1, 6, "lte", 0.18, 1.0, false), wt(2, 3, "lte", 0.0, 1.0, true), wt(3, 4, "lte", 0.0, 1.0, true),
          wt(4, 5, "lte", 0.0, 1.0, true), wt(5, 9, "unk_psk", 0.0, 0.13, false, 0.26f, 40.0f)},
-        // an edge piece at a LOWER edge, one at an upper edge beside a non-band-filling neighbour, one not at an edge,
-        // one of 0.3 of its band, one alone (its neighbour gone: its own label)
-        {wt(3, 7, "x", 0.9, 1.0, false), wt(4, 2, "dvbt", 0.0, 1.0, true), wt(6, 8, "y", 0.9, 1.0, false),
-         wt(7, 1, "dvbt", 0.0, 0.5, false)},
-        {wt(2, 3, "dvbt", 0.0, 1.0, true), wt(3, 5, "z", 0.05, 0.15, false), wt(5, 9, "q", 0.0, 0.3, false), wt(4, 8, "dvbt", 0.0, 1.0, true)},
+        // members with a gap (hop 9 missing): two groups; a carrier inside a member's hop: alone
+        {wt(7, 4, "dvbt", 0.0, 1.0, true), wt(8, 5, "dvbt", 0.0, 1.0, true), wt(10, 2, "dvbt", 0.0, 1.0, true), wt(11, 7, "dvbt", 0.0, 1.0, true),
+         wt(8, 11, "carrier", 0.2, 0.21, false)},
+        // a piece alone (its neighbour not looked at yet / gone): its own label, unchanged
         {wt(5, 9, "unk_psk", 0.0, 0.13, false, 0.26f, 40.0f)},
     };
     std::mt19937_64 drng(7);
@@ -2368,23 +2546,30 @@ void run_merge(int rounds, uint64_t seed) {
         std::uniform_real_distribution<double> U(0.0, 1.0);
         const int nr = rounds / 50;
         const char* cls[] = {"a", "b", ""};
+        const float pq[] = {0.2f, 0.4f, 0.6f, 0.8f};
         for (int i = 0; i < nr; i++) {
             std::vector<WT> v;
             const int n = 1 + int(U(rng) * 14);
+            const bool ties = U(rng) < 0.3;   // (p from 4 values: ties in the vote)
             for (int k = 0; k < n; k++) {
                 const int hop = int(U(rng) * 8);
-                const bool fill = U(rng) < 0.5;
+                const bool fill = U(rng) < 0.45;
                 double a = fill ? 0.0 : U(rng), b = fill ? 1.0 : U(rng);
                 if (a > b) std::swap(a, b);
-                if (!fill && U(rng) < 0.3) {   // an edge piece (or nearly one)
-                    const double w = 0.3 * U(rng);
+                const double u = U(rng);
+                if (!fill && u < 0.25) {   // a piece (or nearly one) at an edge
+                    const double w = 0.7 * U(rng);
                     a = U(rng) < 0.5 ? 0.0 : 1.0 - w;
                     b = a + w;
-                    if (U(rng) < 0.2) a += 0.01, b = std::min(1.0, b + 0.01);
+                    if (U(rng) < 0.2) a += 0.003, b = std::min(1.0, b + 0.003);
+                } else if (!fill && u < 0.5) {   // a straddler (or nearly one): crossing an edge by 0 - 0.1 band
+                    const double x = 0.1 * U(rng), w = 0.05 + 0.6 * U(rng);
+                    if (U(rng) < 0.5) a = 1.0 - w, b = 1.0 + x;
+                    else a = -x, b = w;
                 }
-                if (!fill && U(rng) < 0.3) a = 0.0;
-                if (!fill && U(rng) < 0.3) b = 1.0;
-                v.push_back(wt(hop, 1 + int64_t(U(rng) * 1000) * 16 + k, cls[int(U(rng) * 3)], a, b, fill, float(U(rng)), float(30 * U(rng))));
+                if (fill && U(rng) < 0.1) a = 0.002;   // (a band-filling one not quite at its edge)
+                const float p = ties ? pq[int(U(rng) * 4)] : float(U(rng));
+                v.push_back(wt(hop, 1 + int64_t(U(rng) * 1000) * 16 + k, cls[int(U(rng) * 3)], a, b, fill, p, float(30 * U(rng))));
             }
             const std::string e = check_merge(cases[c].second, v, rng);
             if (!e.empty() && !rb++ && first.empty()) first = e;
@@ -2393,19 +2578,21 @@ void run_merge(int rounds, uint64_t seed) {
     }
 }
 
-// R10 on the tracker's OWN tracks: a wide signal [A, B] of one class under a sweep (hops of
-// WSTEP, the range [start, stop]); per hop LOOKS snapshots of the detector's report as the
-// core makes it - a band-filling detection where [A, B] covers the capture's detection band
-// (+-0.47 fs, the default edge guards), else the part of [A, B] inside it, its 98 %-power
-// edges in by 1 % of the part's width, each edge +-10 kHz a look - into a real
-// sigclass::Tracker per hop (src/sigclass/tracker.cpp), then the list's steps (sweep_hop_bounds,
-// sweep_hop_owns, sweep_hop_band, merge_wide). A piece covering < 1/4 of its hop's band gets
-// a class of its own ("unk": a sliver has none of the signal's - the rig's OFDM edge, D1).
-// Where [A, B] within the range covers >= 92 % of a hop band, the list must hold ONE track,
-// inside the range, from A' to B' (= [A, B] within the range): lo within [A' - 15 kHz, A' +
-// 180 kHz] (the trim, the jitter, and a piece whose centroid falls in the neighbour hop's
-// band while that neighbour's own track stops at the edge - < 172 kHz), hi alike. Directed
-// cases state their own count and a 15 kHz tolerance on both ends.
+// R10 on the tracker's OWN tracks, in the publish order (sigclass_service.cpp sweep_publish): a
+// signal [A, B] under a sweep (hops of WSTEP, the range [start, stop]); per hop LOOKS snapshots of
+// the detector's report as the core makes it - a band-filling detection where [A, B] covers the
+// capture's detection band (+-0.47 fs, the default edge guards), else the part of [A, B] inside
+// it, its 98 %-power edges in by 1 % of the part's width, each edge jittered by up to min(10 kHz,
+// 5 % of the part) a look - into a real sigclass::Tracker per hop (src/sigclass/tracker.cpp),
+// then the list's steps: sweep_hop_bounds, sweep_hop_band, sweep_hop_owns, merge_wide, `sent`
+// marked, drop_overlap_duplicates. Classes are drawn at random (a member 70 % "dvbt", 20 % "lte",
+// 10 % "unk"; a piece under 1/4 of its band "unk", else as a member), p in 0.3 - 1: the joining
+// must not depend on them. Claim: every signal whose part inside the range is >= 100 kHz is ONE
+// track, inside the range, lo within [A' - 15 kHz, A' + 210 kHz] of A' = max(A, start) (the trim,
+// the jitter, and a piece whose centroid falls past its hop's edge - not owned there, while the
+// neighbour's band-filling track stops at the edge: < 172 kHz), hi alike; two signals with a
+// gap of 60 kHz - 1 MHz between them are TWO tracks. Directed cases state their own count and a
+// 25 kHz tolerance on both ends.
 struct PubOps {
     std::function<void(double, double, int, double, double, double&, double&)> bounds = [](double f0, double st, int h, double a, double b,
                                                                                            double& lo, double& hi) {
@@ -2413,15 +2600,21 @@ struct PubOps {
     };
     std::function<bool(double, double, bool, double, double, double, double, double&, double&)> band = R::sweep_hop_band;
     std::function<bool(double, double, double, bool, double, double, double, double)> owns = R::sweep_hop_owns;
-    std::function<void(std::vector<WT>&, double)> merge = [](std::vector<WT>& v, double t) { R::merge_wide(v, t); };
+    // the publish order: merge_wide, then INV-K's dedupe (sent: none - a first publish)
+    std::function<void(std::vector<WT>&, double)> merge = [](std::vector<WT>& v, double t) {
+        R::merge_wide(v, t);
+        R::drop_overlap_duplicates(v);
+    };
 };
 constexpr double CAP_HALF = 0.47 * 2.4e6;
-// expect_n 0: the random rule (one track where a hop is >= 92 % covered, else not counted)
-std::string check_tracker_merge(const PubOps& ops, double start, double stop, double A, double B, std::mt19937_64& rng, bool* counted,
-                                int expect_n = 0) {
+struct Sig {
+    double A, B;
+};
+// the list for the signals sigs under the sweep [start, stop]
+std::vector<WT> sim_publish(const PubOps& ops, double start, double stop, const std::vector<Sig>& sigs, std::mt19937_64& rng) {
     const double f0 = start + 0.5 * WSTEP;
     const int H = std::max(1, int(std::ceil((stop - start) / WSTEP - 1e-9)));
-    std::uniform_real_distribution<double> J(-10e3, 10e3);
+    std::uniform_real_distribution<double> J(-1.0, 1.0), U(0.0, 1.0);
     std::vector<WT> pub;
     const int LOOKS = 3;
     for (int h = 0; h < H; h++) {
@@ -2431,16 +2624,17 @@ std::string check_tracker_merge(const PubOps& ops, double start, double stop, do
         sigclass::Tracker trk(cfg);
         for (int l = 0; l < LOOKS; l++) {
             std::vector<sigclass::Scored> res;
-            const double a = std::max(A, c - CAP_HALF), b = std::min(B, c + CAP_HALF);
-            if (b - a > 1e3) {
+            for (const Sig& s : sigs) {
+                const double a = std::max(s.A, c - CAP_HALF), b = std::min(s.B, c + CAP_HALF);
+                if (!(b - a > 1e3)) continue;
                 sigclass::Scored sc;
-                if (A <= c - CAP_HALF && B >= c + CAP_HALF) {
+                if (s.A <= c - CAP_HALF && s.B >= c + CAP_HALF) {
                     sc.det.fills_band = true;
-                    sc.det.offset_hz = J(rng) * 0.1;
+                    sc.det.offset_hz = J(rng) * 1e3;
                     sc.det.bw_hz = 0.98 * 2.0 * CAP_HALF;
                 } else {
-                    const double trim = 0.01 * (b - a);
-                    const double lo = a + trim + J(rng), hi = b - trim + J(rng);
+                    const double trim = 0.01 * (b - a), jit = std::min(10e3, 0.05 * (b - a));
+                    const double lo = a + trim + jit * J(rng), hi = b - trim + jit * J(rng);
                     sc.det.offset_hz = 0.5 * (lo + hi) - c;
                     sc.det.bw_hz = hi - lo;
                 }
@@ -2458,62 +2652,77 @@ std::string check_tracker_merge(const PubOps& ops, double start, double stop, do
             const bool fill = ops.band(k.lo_hz, k.hi_hz, k.fills_band, start, stop, blo, bhi, qlo, qhi);
             if (!ops.owns(k.centre_hz, k.lo_hz, k.hi_hz, fill, start, stop, blo, bhi)) continue;
             WT q;
-            q.hop = h;
+            q.hop = q.tuner = h;
             q.id = 1000 * h + k.id;
             q.band_lo = blo;
             q.band_hi = bhi;
             q.fill = fill;
             q.lo = qlo;
             q.hi = qhi;
-            q.cls = std::min(qhi, bhi) - std::max(qlo, blo) < 0.25 * (bhi - blo) ? "unk" : "dvbt";
+            const double u = U(rng);
+            q.cls = std::min(qhi, bhi) - std::max(qlo, blo) < 0.25 * (bhi - blo) ? "unk" : u < 0.7 ? "dvbt" : u < 0.9 ? "lte" : "unk";
+            q.name = q.cls;
             q.hz = 0.5 * (q.lo + q.hi);
-            q.p = 0.9f;
+            q.bw = q.hi - q.lo;
+            q.p = float(0.3 + 0.7 * U(rng));
             q.snr = k.snr_db;
+            q.hits = k.hits;
             pub.push_back(q);
         }
     }
     ops.merge(pub, 1000.0);
+    return pub;
+}
+// one signal: its track(s) checked; expect_n 0: the random claim (one track where >= 100 kHz is in the range)
+std::string check_tracker_merge(const PubOps& ops, double start, double stop, double A, double B, std::mt19937_64& rng, bool* counted,
+                                int expect_n = 0, double tol_dir = 25e3) {
+    const std::vector<WT> pub = sim_publish(ops, start, stop, {{A, B}}, rng);
     const double a1 = std::max(A, start), b1 = std::min(B, stop);
-    char buf[200];
-    double tol_in = 180e3;
+    char buf[240];
+    double tol_in = 210e3, tol_out = 15e3;
     if (expect_n > 0) {
-        if (counted) *counted = true;
-        tol_in = 15e3;
-        if (int(pub.size()) != expect_n) {
-            std::snprintf(buf, sizeof buf, "%zu tracks for %.4f - %.4f MHz (range %.4f - %.4f), %d expected", pub.size(), A / 1e6, B / 1e6,
-                          start / 1e6, stop / 1e6, expect_n);
-            return buf;
-        }
-        if (expect_n > 1) return "";
-    } else {
-        bool whole = false;   // [A', B'] covers >= 92 % of a hop band (R10's 90 %, + the trim and the jitter)
-        for (int h = 0; h < H; h++) {
-            double blo = 0, bhi = 0;
-            R::sweep_hop_bounds(f0, WSTEP, h, start, stop, blo, bhi);
-            if (bhi - blo > 0.5 * WSTEP && std::min(bhi, b1) - std::max(blo, a1) >= 0.92 * (bhi - blo)) whole = true;
-        }
-        if (!whole) return "";
-        if (counted) *counted = true;
-        if (pub.size() != 1) {
-            std::snprintf(buf, sizeof buf, "%zu tracks for one signal %.4f - %.4f MHz (range %.4f - %.4f)", pub.size(), A / 1e6, B / 1e6,
-                          start / 1e6, stop / 1e6);
-            return buf;
-        }
+        tol_in = std::max(tol_dir, 25e3);
+        tol_out = 25e3;
+    } else if (b1 - a1 < 100e3) {
+        return "";
     }
+    if (counted) *counted = true;
+    const int want = expect_n > 0 ? expect_n : 1;
+    if (int(pub.size()) != want) {
+        std::snprintf(buf, sizeof buf, "%zu tracks for one signal %.4f - %.4f MHz (range %.4f - %.4f), %d expected", pub.size(), A / 1e6, B / 1e6,
+                      start / 1e6, stop / 1e6, want);
+        return buf;
+    }
+    if (want > 1) return "";
     const WT& m = pub[0];
     if (m.lo < start || m.hi > stop) {
         std::snprintf(buf, sizeof buf, "outside the range: %.4f - %.4f MHz (range %.4f - %.4f)", m.lo / 1e6, m.hi / 1e6, start / 1e6, stop / 1e6);
         return buf;
     }
-    if (m.lo < a1 - 15e3 || m.lo > a1 + tol_in || m.hi > b1 + 15e3 || m.hi < b1 - tol_in) {
-        std::snprintf(buf, sizeof buf, "band %.4f - %.4f MHz for %.4f - %.4f", m.lo / 1e6, m.hi / 1e6, a1 / 1e6, b1 / 1e6);
+    if (m.lo < a1 - tol_out || m.lo > a1 + tol_in || m.hi > b1 + tol_out || m.hi < b1 - tol_in) {
+        std::snprintf(buf, sizeof buf, "band %.4f - %.4f MHz for %.4f - %.4f (range %.4f - %.4f)", m.lo / 1e6, m.hi / 1e6, a1 / 1e6, b1 / 1e6,
+                      start / 1e6, stop / 1e6);
+        return buf;
+    }
+    return "";
+}
+// two signals with a gap: two tracks, each over its own signal
+std::string check_two(const PubOps& ops, double start, double stop, Sig x, Sig y, std::mt19937_64& rng, bool* counted) {
+    const double xa = std::max(x.A, start), xb = std::min(x.B, stop), ya = std::max(y.A, start), yb = std::min(y.B, stop);
+    if (xb - xa < 200e3 || yb - ya < 200e3) return "";
+    if (counted) *counted = true;
+    const std::vector<WT> pub = sim_publish(ops, start, stop, {x, y}, rng);
+    char buf[240];
+    if (pub.size() != 2) {
+        std::snprintf(buf, sizeof buf, "%zu tracks for two signals %.4f - %.4f and %.4f - %.4f MHz (range %.4f - %.4f)", pub.size(), x.A / 1e6,
+                      x.B / 1e6, y.A / 1e6, y.B / 1e6, start / 1e6, stop / 1e6);
         return buf;
     }
     return "";
 }
 
 void run_merge_tracker(int rounds, uint64_t seed) {
-    PubOps real, core_only, no_range, no_clamp, by_centre, all_clamped, no_pieces;
+    PubOps real, core_only, no_range, no_clamp, by_centre, past_fill_only, all_clamped, no_pieces, no_strad, dedupe_first;
     core_only.band = [](double klo, double khi, bool f, double a, double b, double blo, double bhi, double& lo, double& hi) {
         R::sweep_hop_band(klo, khi, false, a, b, blo, bhi, lo, hi);
         return f;
@@ -2527,51 +2736,82 @@ void run_merge_tracker(int rounds, uint64_t seed) {
         return r;
     };
     by_centre.owns = [](double c, double, double, bool, double, double, double blo, double bhi) { return c >= blo && c < bhi; };
+    past_fill_only.owns = [](double c, double lo, double hi, bool f, double a, double b, double blo, double bhi) {   // (before)
+        return (c >= blo && c < bhi) || (f && R::sweep_hop_owns(c, lo, hi, f, a, b, blo, bhi));
+    };
     all_clamped.band = [](double klo, double khi, bool f, double a, double b, double blo, double bhi, double& lo, double& hi) {
         const bool r = R::sweep_hop_band(klo, khi, f, a, b, blo, bhi, lo, hi);
         lo = std::clamp(klo, blo, bhi), hi = std::clamp(khi, blo, bhi);
         return r;
     };
-    no_pieces.merge = [](std::vector<WT>& v, double t) {   // the edge pieces left out of the merge (as before D1)
+    no_pieces.merge = [](std::vector<WT>& v, double t) {   // pieces left out of the merge
         std::vector<WT> sl, rest;
-        for (const WT& x : v) (x.cls == "unk" ? sl : rest).push_back(x);
+        const Roles r = ref_roles(v, t, R::SWEEP_STRADDLE_HZ);
+        for (size_t i = 0; i < v.size(); i++) (r.into[i] >= 0 ? sl : rest).push_back(v[i]);
         R::merge_wide(rest, t);
         rest.insert(rest.end(), sl.begin(), sl.end());
+        R::drop_overlap_duplicates(rest);
         v = rest;
     };
+    no_strad.merge = [](std::vector<WT>& v, double t) {
+        R::merge_wide(v, t, 1e18);
+        R::drop_overlap_duplicates(v);
+    };
+    dedupe_first.merge = [](std::vector<WT>& v, double t) {   // the order before (INV-K's dedupe, then R10)
+        R::drop_overlap_duplicates(v);
+        R::merge_wide(v, t);
+    };
     const std::vector<std::pair<const char*, PubOps>> cases = {
-        {"R10 on the tracker's tracks: one per wide signal", real},
+        {"R10 on the tracker's tracks: one per signal, any grid", real},
         {"mutant: R10 band-filling from the core only", core_only},
         {"mutant: R8 the hop's band not limited to the range", no_range},
         {"mutant: R8 band-filling lo / hi not limited to the hop", no_clamp},
         {"mutant: R8 a track owned by its centre alone", by_centre},
+        {"mutant: R8 past the range only band-filling ones", past_fill_only},
         {"mutant: R10 every track limited to its hop (not D2)", all_clamped},
-        {"mutant: R10 edge pieces not absorbed (not D1)", no_pieces},
+        {"mutant: R10(2) pieces not absorbed", no_pieces},
+        {"mutant: R10(3) no straddlers", no_strad},
+        {"mutant: R10 INV-K's dedupe before the merge", dedupe_first},
     };
-    // directed: the rig's 8 MHz band (442 - 450 MHz in 430 - 452), a band over the range's start, one over
-    // its top (a range not on the hop grid: the last hop's centre past it), a 3.4 MHz band with one hop >= 90 %
-    // covered and no core fill, the rig's 7.61 MHz OFDM (its top 242 kHz in hop 5: an edge piece, D1), the rig's
-    // 1.536 MHz OFDM at 482 MHz (one hop's track, its top past the hop's edge: its whole bracket, D2)
     struct D {
         double start, stop, A, B;
         int n;
+        double tol = 210e3;   // (inward; 25 kHz where no edge can fall on an unowned piece)
     };
-    const std::vector<D> dir = {{430e6, 452e6, 442e6, 450e6, 0},
-                                {430e6, 452e6, 425e6, 436e6, 0},
-                                {430e6, 441e6, 436e6, 446e6, 0},
-                                {430e6, 440e6, 434e6, 446e6, 0},
-                                {430e6, 452e6, 430e6 + 3 * WSTEP + 0.1e6, 430e6 + 3 * WSTEP + 3.5e6, 0},
-                                {452e6, 464e6, 454.195e6, 461.805e6, 1},
-                                {452e6, 490e6, 481.232e6, 482.768e6, 1}};
+    // directed: the rig's 8 MHz band (442 - 450 MHz in 430 - 452), a band over the range's start, one over its
+    // top (a range not on the hop grid), a 3.4 MHz band with one hop >= 90 % covered and no core fill, the rig's
+    // 7.61 MHz OFDM on worker R's grid (452 - 464) and on the orchestrator's (430 - 464), the rig's 1.536 MHz
+    // OFDM at 482 MHz (one hop's track, its top past the hop's edge: D2), a DAB 0.3 MHz above a hop edge (the
+    // straddlers whose views INV-K's same_signal also pairs: E - 0.468 .. E + 1.068 MHz), two narrow signals
+    // either side of an edge (two); then the grid table's signals - 1.536, 5, 7.61 and 10 MHz around 458 MHz -
+    // under sweeps from 430 MHz + k x 239 kHz (k 0 - 7) to 470 MHz: one track each
+    std::vector<D> dir = {{430e6, 452e6, 442e6, 450e6, 1},
+                          {430e6, 452e6, 425e6, 436e6, 1},
+                          {430e6, 441e6, 436e6, 446e6, 1},
+                          {430e6, 441e6, 440.5e6, 446e6, 1},   // (500 kHz in the range, its end hop's piece centred past it)
+                          {430e6, 440e6, 434e6, 446e6, 1},
+                          {430e6, 452e6, 430e6 + 3 * WSTEP + 0.1e6, 430e6 + 3 * WSTEP + 3.5e6, 1},
+                          {452e6, 464e6, 454.195e6, 461.805e6, 1},
+                          {430e6, 464e6, 454.195e6, 461.805e6, 1},
+                          {452e6, 490e6, 481.232e6, 482.768e6, 1, 25e3},
+                          {430e6, 452e6, 430e6 + 5 * WSTEP + 0.3e6 - 0.768e6, 430e6 + 5 * WSTEP + 0.3e6 + 0.768e6, 1, 25e3}};
+    for (int k = 0; k < 8; k++)
+        for (double w : {1.536e6, 5e6, 7.61e6, 10e6}) dir.push_back({430e6 + k * 239e3, 470e6, 458e6 - 0.5 * w, 458e6 + 0.5 * w, 1});
+    const double E = 430e6 + 6 * WSTEP;
     for (size_t c = 0; c < cases.size(); c++) {
-        int db = 0, rb = 0, nr = 0;
+        int db = 0, rb = 0, nr = 0, nd = 0;
         std::string first;
         std::mt19937_64 drng(11);
         for (const D& d : dir) {
             bool cnt = false;
-            const std::string e = check_tracker_merge(cases[c].second, d.start, d.stop, d.A, d.B, drng, &cnt, d.n);
-            if (!cnt && c == 0 && first.empty()) first = "a directed case not counted";
-            if ((!e.empty() || !cnt) && !db++ && first.empty()) first = e;
+            const std::string e = check_tracker_merge(cases[c].second, d.start, d.stop, d.A, d.B, drng, &cnt, d.n, d.tol);
+            nd++;
+            if ((!e.empty() || !cnt) && !db++ && first.empty()) first = e.empty() ? "a directed case not counted" : e;
+        }
+        {   // two narrow signals either side of an edge (80 kHz each, a 40 kHz gap at the edge): two
+            const std::vector<WT> p2 = sim_publish(cases[c].second, 430e6, 452e6, {{E - 100e3, E - 20e3}, {E + 20e3, E + 100e3}}, drng);
+            nd++;
+            if (p2.size() != 2 && !db++ && first.empty()) first = std::to_string(p2.size()) + " tracks for two narrow signals beside an edge";
         }
         std::mt19937_64 rng(seed);
         std::uniform_real_distribution<double> U(0.0, 1.0);
@@ -2579,14 +2819,21 @@ void run_merge_tracker(int rounds, uint64_t seed) {
         for (int i = 0; i < tries; i++) {
             const double start = 100e6 + std::floor(U(rng) * 1e6) * 1e3;
             const double stop = start + 4e6 + U(rng) * 30e6;
-            const double w = 2.0e6 + U(rng) * 14e6;
+            // widths 100 kHz - 16 MHz, log-uniform (as many narrow straddlers as wide groups)
+            const double w = 100e3 * std::pow(160.0, U(rng));
             const double A = start - 6e6 + U(rng) * (stop - start + 6e6);
             bool cnt = false;
             const std::string e = check_tracker_merge(cases[c].second, start, stop, A, A + w, rng, &cnt);
             nr += cnt ? 1 : 0;
             if (!e.empty() && !rb++ && first.empty()) first = e;
+            // two signals, a gap of 60 kHz - 1 MHz
+            const double w2 = 100e3 * std::pow(160.0, U(rng)), gap = 60e3 + U(rng) * 940e3;
+            cnt = false;
+            const std::string e2 = check_two(cases[c].second, start, stop, {A, A + w}, {A + w + gap, A + w + gap + w2}, rng, &cnt);
+            nr += cnt ? 1 : 0;
+            if (!e2.empty() && !rb++ && first.empty()) first = e2;
         }
-        report(cases[c].first, c > 0, db, int(dir.size()), rb, nr, first);
+        report(cases[c].first, c > 0, db, nd, rb, nr, first);
     }
 }
 
@@ -2606,9 +2853,19 @@ void run_cap(int rounds, uint64_t seed) {
                                   const std::vector<size_t>& b, size_t mn, size_t mb) {
         return R::cap_tracks(std::vector<uint8_t>(v.size(), 0), s, hz, b, mn, mb);
     };
+    const CapFn none = [](const std::vector<uint8_t>&, const std::vector<double>&, const std::vector<double>&, const std::vector<size_t>&,
+                          size_t, size_t) { return std::vector<size_t>(); };   // (the review's C7: nothing sent)
+    const CapFn one_short = [](const std::vector<uint8_t>& v, const std::vector<double>& s, const std::vector<double>& hz,
+                               const std::vector<size_t>& b, size_t mn, size_t mb) {   // (C7: stops one track early)
+        std::vector<size_t> out = R::cap_tracks(v, s, hz, b, mn, mb);
+        if (!out.empty()) out.pop_back();
+        return out;
+    };
     const std::vector<std::pair<const char*, CapFn>> cases = {{"R11 cap_tracks", R::cap_tracks},
                                                               {"mutant: R11 a too-big track skipped", skip_big},
-                                                              {"mutant: R11 in view ignored", view_ignored}};
+                                                              {"mutant: R11 in view ignored", view_ignored},
+                                                              {"mutant: R11 nothing sent", none},
+                                                              {"mutant: R11 one track short", one_short}};
     const auto check = [](const CapFn& f, const std::vector<uint8_t>& v, const std::vector<double>& s, const std::vector<double>& hz,
                           const std::vector<size_t>& b, size_t mn, size_t mb) -> std::string {
         const std::vector<size_t> out = f(v, s, hz, b, mn, mb);
@@ -2627,6 +2884,9 @@ void run_cap(int rounds, uint64_t seed) {
         });
         for (size_t k = 0; k < out.size(); k++)
             if (out[k] != ord[k]) return "not a prefix of the order";
+        // the prefix is maximal (C7, 2026-12-06): it stops only at the cap, at the end, or where the next
+        // track in the order would break the byte limit
+        if (out.size() < mn && out.size() < ord.size() && used + b[ord[out.size()]] <= mb) return "stops early (the next track fits)";
         return "";
     };
     for (size_t c = 0; c < cases.size(); c++) {
@@ -2861,7 +3121,176 @@ void run_busy(int rounds, uint64_t seed, FILE* table) {
     }
 }
 
+// R5b: the busy test's pace (busy_pace_due / busy_pace_spent) on a simulated sweep - hops committed
+// in turn by K tuners, a dwell with jitter, test costs that jitter and jump (spikes), a stall (no
+// commit for seconds, the gate open), a reset (the gate closed and opened) - against P1 - P4
+// (sigclass_rules.hpp). Mutants: no credit (the turn alone), no turn (the credit alone), no cap,
+// the cost not spent
+struct PaceScn {
+    int H = 100, K = 5;
+    double d_s = 0.01, c_s = 1e-3, jit = 0.3, dur_s = 60;
+    double stall_at = -1, stall_len = 0, reset_at = -1;
+    int spike_every = 0;
+    double spike_x = 1;
+};
+enum PaceMut { PM_NONE, PM_NO_CREDIT, PM_NO_TURN, PM_NO_CAP, PM_NO_SPEND };
+bool pace_due_mut(R::BusyPace& b, int h, int64_t now, double share, double cap, PaceMut m) {
+    if (m == PM_NONE) return R::busy_pace_due(b, h, now, share, cap);
+    if (h < 0 || size_t(h) >= b.tested_ns.size()) return false;
+    const int64_t none = std::numeric_limits<int64_t>::min();
+    if (b.last_ns != none && now > b.last_ns) {
+        b.credit_s += share * double(now - b.last_ns) * 1e-9;
+        if (m != PM_NO_CAP) b.credit_s = std::min(cap, b.credit_s);
+    }
+    if (b.last_ns == none || now > b.last_ns) b.last_ns = now;
+    if (m != PM_NO_CREDIT && !(b.credit_s > 0.0)) return false;
+    if (m == PM_NO_TURN) return true;
+    const int64_t t = b.tested_ns[size_t(h)];
+    return t == none || double(now - t) * 1e-9 >= R::busy_pace_gap_s(b, share);
+}
+// one scenario: "" or the first violation; *ratio: the longest interval between a hop's tests over (gap + T)
+std::string pace_sim(const PaceScn& s, PaceMut m, uint64_t seed, double* ratio, std::vector<int>* decisions) {
+    const double share = R::SWEEP_BUSY_SHARE, cap = 0.05;
+    std::mt19937_64 rng(seed);
+    std::uniform_real_distribution<double> U(0.0, 1.0);
+    R::BusyPace b;
+    b.reset(s.H);
+    const double T = double(s.H) * s.d_s / s.K * (1 + 0.5 * s.jit);
+    std::vector<double> last(size_t(s.H), -1);
+    double seg0 = 0, gapmax = 0, S = 0, M = -1e300;
+    long tests = 0;
+    bool reset_done = s.reset_at < 0;
+    double t = 0;
+    if (ratio) *ratio = 0;
+    for (long step = 0;; step++) {
+        t += s.d_s / s.K * (1 + s.jit * (U(rng) - 0.5));
+        if (s.stall_at >= 0 && t >= s.stall_at && t < s.stall_at + s.stall_len) t = s.stall_at + s.stall_len;
+        if (t > s.dur_s) break;
+        if (!reset_done && t >= s.reset_at) {
+            reset_done = true;
+            b.reset(s.H);   // (the gate: closed and opened - every hop due, no credit; the cost estimate stays)
+            std::fill(last.begin(), last.end(), -1);
+            seg0 = t;
+            gapmax = R::busy_pace_gap_s(b, share);
+        }
+        const int h = int(step % s.H);
+        const int64_t ns = int64_t(std::llround(t * 1e9));
+        // (P3) the hop's wait since its last test (or the segment's start), a stall between counted
+        const double since = last[size_t(h)] >= 0 ? last[size_t(h)] : seg0;
+        const double stall = s.stall_at >= since && s.stall_at < t ? s.stall_len : 0;
+        if (t - since > 2 * gapmax + 2 * T + stall + 1e-9)
+            return "P3: hop " + std::to_string(h) + " waited " + std::to_string(t - since) + " s (gap " + std::to_string(gapmax) + ", T " +
+                   std::to_string(T) + ")";
+        // (P1) a window may start at ANY commit (not only at a test: then a burst after a stall would be
+        // paid for by the stall's time - the cap is what forbids that)
+        M = std::max(M, share * t - S);
+        const bool due = pace_due_mut(b, h, ns, share, cap, m);
+        if (decisions) decisions->push_back(due);
+        if (!due) continue;
+        const double gap = R::busy_pace_gap_s(b, share);
+        gapmax = std::max(gapmax, gap);
+        // (P2) not twice within the gap
+        if (last[size_t(h)] >= 0 && t - last[size_t(h)] < gap - 1e-9)
+            return "P2: hop " + std::to_string(h) + " tested again after " + std::to_string(t - last[size_t(h)]) + " s, gap " + std::to_string(gap);
+        if (ratio && last[size_t(h)] >= 0) *ratio = std::max(*ratio, (t - last[size_t(h)] - stall) / (gap + T));
+        double cost = s.c_s * std::exp(0.35 * (U(rng) - 0.5) * 2);
+        if (s.spike_every > 0 && ++tests % s.spike_every == 0) cost *= s.spike_x;
+        // (P1) the tests started from any commit up to this one cost at most share x the time + cap + this one's
+        S += cost;
+        // (S_j - S_a) - share (t_j - t_a) = (S_j - share t_j) + (share t_a - S_a), its worst a: M
+        if (S - share * t + M > cap + cost + 1e-9)
+            return "P1: " + std::to_string(S - share * t + M) + " s of tests over share x time (cap " + std::to_string(cap) + ")";
+        last[size_t(h)] = t;
+        if (m == PM_NO_SPEND) {
+            const double c0 = b.credit_s;
+            R::busy_pace_spent(b, h, ns, cost);
+            b.credit_s = c0;
+        } else {
+            R::busy_pace_spent(b, h, ns, cost);
+        }
+    }
+    // (P3) at the end: nobody starved since its last test
+    for (int h = 0; h < s.H; h++) {
+        const double since = last[size_t(h)] >= 0 ? last[size_t(h)] : seg0;
+        const double stall = s.stall_at >= since && s.stall_at < t ? s.stall_len : 0;
+        if (s.dur_s - since > 2 * gapmax + 2 * T + stall + 1e-9) return "P3: hop " + std::to_string(h) + " not tested again by the end";
+    }
+    return "";
+}
+void run_busy_pace(int rounds, uint64_t seed) {
+    std::vector<PaceScn> dir;
+    {   // a stall and a reset; costs steady
+        PaceScn s;
+        s.H = 200, s.K = 5, s.d_s = 0.01, s.c_s = 1e-3, s.dur_s = 240, s.stall_at = 60, s.stall_len = 20, s.reset_at = 150;
+        dir.push_back(s);
+    }
+    {   // a 911-hop plan at 65536 / 30 ms (1.5 ms a test: the review's A/B)
+        PaceScn s;
+        s.H = 911, s.K = 5, s.d_s = 0.03, s.c_s = 1.5e-3, s.dur_s = 400;
+        dir.push_back(s);
+    }
+    {   // a short plan, fast hops, a 10x cost spike every 100th test
+        PaceScn s;
+        s.H = 50, s.K = 1, s.d_s = 0.005, s.c_s = 3e-4, s.dur_s = 60, s.spike_every = 100, s.spike_x = 10;
+        dir.push_back(s);
+    }
+    {   // one tuner, a slow sweep: every hop tested every sweep (T > gap)
+        PaceScn s;
+        s.H = 20, s.K = 1, s.d_s = 0.1, s.c_s = 2e-4, s.dur_s = 60, s.stall_at = 10, s.stall_len = 30;
+        dir.push_back(s);
+    }
+    std::mt19937_64 rng(seed ^ 0x5b5b);
+    std::uniform_real_distribution<double> U(0.0, 1.0);
+    std::vector<PaceScn> rnd;
+    for (int i = 0; i < std::max(2, rounds / 20000); i++) {
+        PaceScn s;
+        s.H = 1 + int(U(rng) * 1000);
+        s.K = 1 + int(U(rng) * 5);
+        s.d_s = 0.002 + U(rng) * 0.05;
+        s.c_s = 1e-4 + U(rng) * 3e-3;
+        s.jit = U(rng) * 0.8;
+        const double gap = R::SWEEP_BUSY_TURN * s.H * s.c_s / R::SWEEP_BUSY_SHARE, T = s.H * s.d_s / s.K;
+        s.dur_s = 4 * gap + 4 * T;
+        if (s.dur_s * s.K / s.d_s > 1e6) s.d_s = s.dur_s * s.K / 1e6;   // (at most ~1M commits)
+        if (U(rng) < 0.5) s.stall_at = U(rng) * s.dur_s, s.stall_len = U(rng) * 30;
+        if (U(rng) < 0.3) s.reset_at = U(rng) * s.dur_s;
+        if (U(rng) < 0.3) s.spike_every = 20 + int(U(rng) * 200), s.spike_x = 2 + U(rng) * 10;
+        rnd.push_back(s);
+    }
+    const std::vector<std::pair<const char*, PaceMut>> cases = {{"R5b busy_pace", PM_NONE},
+                                                                {"mutant: R5b no credit (the turn alone)", PM_NO_CREDIT},
+                                                                {"mutant: R5b no turn (the credit alone)", PM_NO_TURN},
+                                                                {"mutant: R5b no cap on the credit", PM_NO_CAP},
+                                                                {"mutant: R5b the cost not spent", PM_NO_SPEND}};
+    for (const auto& c : cases) {
+        int db = 0, rb = 0;
+        std::string first;
+        double worst = 0;
+        for (size_t k = 0; k < dir.size(); k++) {
+            double r = 0;
+            const std::string e = pace_sim(dir[k], c.second, seed + k, &r, nullptr);
+            worst = std::max(worst, r);
+            if (!e.empty() && !db++) first = "directed " + std::to_string(k) + ": " + e;
+        }
+        if (c.second == PM_NONE) {   // (P4) the same inputs, the same decisions
+            std::vector<int> a, b2;
+            pace_sim(dir[0], PM_NONE, seed, nullptr, &a);
+            pace_sim(dir[0], PM_NONE, seed, nullptr, &b2);
+            if (a != b2 && !db++) first = "P4: the decisions differ on the same inputs";
+        }
+        for (size_t k = 0; k < rnd.size(); k++) {
+            double r = 0;
+            const std::string e = pace_sim(rnd[k], c.second, seed + 100 + k, &r, nullptr);
+            if (c.second == PM_NONE) worst = std::max(worst, r);
+            if (!e.empty() && !rb++ && first.empty()) first = "random " + std::to_string(k) + ": " + e;
+        }
+        report(c.first, c.second != PM_NONE, db, int(dir.size()) + (c.second == PM_NONE), rb, int(rnd.size()), first);
+        if (c.second == PM_NONE) std::printf("     R5b: a hop's longest interval between tests = %.2f x (gap + T) (directed + random)\n", worst);
+    }
+}
+
 void run_sweep(int rounds, uint64_t seed) {
+    run_busy_pace(rounds, seed);
     run_choose(rounds, seed);
     run_sweep_sim(rounds, seed);
     run_expiry();

@@ -3988,13 +3988,15 @@ retuning flag, a header frequency off the hop's centre by more than 1500 Hz
 noise packet ends the look (`CAP_NOISE`, parked); a change of the channel
 count ends it (`CAP_LAYOUT`). Idle cost unchanged (one relaxed load).
 
-**The engine's part** (`sweep.cpp`): R5 at each hop's commit from the
-spectrum it already made (no extra FFT): the hop's RAW bins (scaled by the
+**The engine's part** (`sweep.cpp`): R5 at a hop's commit from the
+spectrum it already made (no extra FFT) - only while R5b's gate is open and
+the hop is due (below, *R5b*): the hop's RAW bins (scaled by the
 engine's noise estimate `p10 + spread_db - median_db`; NOT the shape-corrected
 ones - the shape, 256 points learned from data, carries fine structure of
 its own that the tests took for signals) through `rules::hop_busy`; test (3)
 (the hop's noise over the line) in `store()` against the sweep's reference. The
-thresholds per (frames, bins) are cached in the worker. R7: while a look
+thresholds per (frames, overlap, bins) are built by a thread of their own
+(`sweep-busy`) and cached in the worker. R7: while a look
 stands (`set_look_standing`), a hop is committed once it has
 `hop_samples(dwell)` samples and the rest of the held dwell is skipped
 (`Acc::full`), so a held hop averages as many frames as its neighbours.
@@ -4069,23 +4071,95 @@ those hops; once looked at, a hop holding a track counts as busy (R4).
 **The list** (`sweep_publish`): per hop the tracks whose centre lies in the
 hop's band (centre +- `SWEEP_STEP_HZ` / 2, inside the range -
 `rules::sweep_hop_bounds`, `sweep_hop_owns`, `sweep_hop_band`, shared with
-the rules test; a band-filling piece whose centre lies past the range
-belongs to the end hop it reaches into: the last hop's centre can lie past
-`stop`, H = ceil(span / step), and a band-filling track's centre is its
-capture's). `lo` / `hi` (D2): a band-filling track's (the core's
-`fills_band`, or its part inside the hop's band covers 90 % of it) limited
-to the hop's band, any other's only to what its snapshot saw and the range
-(the rig's 1.536 MHz OFDM: 481.2355 - 482.746 MHz, not cut at the hop edge
-482.6). Then the other modes' filters (hidden classes, a one-hit track
-only when sure); INV-K's overlap rule with the hop for the tuner
-(`drop_overlap_duplicates`, the sent ids remembered); R10's merge
-(`rules::merge_wide`: same class, neighbouring hops, one of the two
-band-filling, the bands touching within 1 kHz; and D1's edge pieces: a
-track with no link, not band-filling, covering < 1/4 of its hop's band,
-reaching an edge beside a band-filling track that reaches the same edge,
-is absorbed whatever its class - the union takes its `lo` / `hi`, nothing
-else; it is sent again on its own once that neighbour is gone, as the
-list is made anew each time).
+the rules test). A track whose centre lies PAST the range belongs to the end
+hop it reaches into when it is band-filling (the last hop's centre can lie
+past `stop`, H = ceil(span / step), and a band-filling track's centre is its
+capture's) or when more than `SWEEP_STRADDLE_HZ` (50 kHz) of it lies in the
+range (R3, 2026-12-06: the random test lost a signal 800.36 - 806.81 MHz in
+a sweep to 801.21 MHz - the end hop saw 800.36 - 802.23, centroid past the
+range, 846 kHz of it inside - whole); a narrow signal just past the range or
+a skirt (50 kHz or less inside) stays out. `lo` / `hi` (D2): a band-filling
+track's (the core's `fills_band`, or its part inside the hop's band covers
+90 % of it) limited to the hop's band, any other's only to what its snapshot
+saw and the range (the rig's 1.536 MHz OFDM: 481.2355 - 482.746 MHz, not cut
+at the hop edge 482.6). Then the other modes' filters (hidden classes, a
+one-hit track only when sure); then R10 (`rules::merge_wide`, below); then
+`sent` (the ids of the previous list) and `wide` (`fills_band` or the joined
+band >= 90 % of the sample rate); then INV-K's overlap rule with the hop for
+the tuner (`drop_overlap_duplicates`).
+
+**R10, whatever the grid** (worker R3, 2026-12-06; `merge_wide`, replacing
+"same class, one of the two band-filling" and D1's quarter limit). Hops h
+and h + 1 share the edge E (h's `band_hi`); a track reaches E when its `hi`
+>= E - 1 kHz (from below) or its `lo` <= E + 1 kHz (from above).
+(1) Members: band-filling tracks of neighbouring hops that both reach their
+shared edge are linked, whatever their classes; a group is a connected
+component. Sent as one track: the lowest id of the members; the class with
+the largest sum of `p`; `p` = that sum / the number of members; `snr` the
+largest, `age` the smallest, fresh if any member is, `seen_real` the latest;
+the class's own fields (name, family, plugin, demod, vbw, min_p, unknown,
+alternatives, hits, hop - so `tuner`) from the lowest-id member OF THE
+WINNING CLASS (else "lte" could carry "Unknown OFDM"); `lo` / `hi` the
+union, `hz` its middle. A tie of the vote: a class before "" (an unclassed
+member, p 0), then the class of the lowest-id member among the tied.
+(2) Pieces: a track that is not band-filling and reaches an edge of its
+hop's band where a band-filling track of the neighbour across it reaches
+the same edge is part of that track's group, whatever its class and width:
+the union takes its `lo` / `hi`, nothing else. Several such neighbours: the
+lowest id's group; both edges: the lower one's (cannot happen in the
+service: a track reaching both edges of a band of 20 kHz or more covers 90 %
+of it - band-filling). A band-filling track alone with pieces is sent as
+itself with the union's band.
+(3) Straddlers: two tracks of neighbouring hops, neither band-filling nor a
+piece, whose brackets both CROSS the shared edge by `SWEEP_STRADDLE_HZ`
+(50 kHz: the lower one's `hi` >= E + 50 kHz, the upper one's `lo` <= E - 50
+kHz) are linked; a component is sent as one track: the union, the lowest
+id, everything else from the widest bracket (a tie: the lower id).
+Pieces come before straddlers: a track that is a piece is not a straddler.
+In the service it cannot be both: a piece at one edge crossing the other by
+50 kHz covers its whole band (band-filling).
+
+Why 50 kHz and what joins: a cut-off piece of a signal that goes on past
+the edge reaches to its capture's end, 0.47 fs - step / 2 = 172 kHz past
+it (minus the detector's 1 % trim); and a hop publishes such a piece only
+when its centroid is on its side of the edge, so the piece reaches more than
+172 kHz into its own hop and the neighbour (which sees down to E - 172 kHz)
+crosses by as much - both cross by ~170 kHz, three times the threshold.
+Straddlers overlap by >= 2 x 50 kHz; a track centred in its own hop with a
+half-width under 50 kHz never straddles, so two narrow signals either side
+of an edge are never joined (two signals with a gap between them never
+overlap: their tracks never straddle). Joining reads only hop, band-filling,
+`lo` / `hi` and the bands - never class, `p`, `snr`, `age` -, so a piece's or
+a member's class or `p` changing from one publish to the next never turns
+one label into two or back.
+
+Why merge before the dedupe (it was the other way round): a straddler pair
+is often `same_signal()` too (a DAB 0.3 MHz above an edge: views of 0.64
+and 1.24 MHz, centres 0.6 MHz apart), and the dedupe dropped one view - the
+union was never made; the rules test's mutant "INV-K's dedupe before the
+merge" fails on that case (439.094 - 439.732 MHz sent for 439.0945 -
+440.6305). What the dedupe still catches in this mode: a signal narrower
+than 2 x 50 kHz on a hop edge that both hops own (its centre estimate on
+either side of the edge).
+
+What the user sees as the list grows (the group is made anew every
+publish): a piece whose neighbour hop has not been looked at yet, or whose
+neighbour track expired (R9), is sent on its own, with its own class and
+`p`, until a band-filling neighbour reaching the edge is there again; a wide
+signal's label then grows hop by hop under one id (the rig, 430 - 464 MHz:
+the 7.61 MHz OFDM one track from its first look at 16.9 s, 454.862 -
+456.775, then 458.688, 460.600, 461.791 as hops were looked at, p 0.90 ->
+0.81 - never two tracks).
+
+**Limits** (as decided 2026-12-06): the filters stay BEFORE the merge, so a
+band-filling hop whose track is a hidden class ("none") or is seen once and
+not sure is not a member and the group breaks there: the user sees TWO
+labels (each side its own group) until that hop's confirming look (R4b)
+gives the track its second hit; a hidden member cannot vote without hiding
+the whole group (the rig's 8 MHz flat band: its edge tracks would go). A
+signal that is noise to the classifier (the rig's flat "band") gives no
+track in the hops it fills, only its edges - two tracks, not merged (no
+rule infers a signal across unlabelled hops).
 
 What "touch" needs from the core: the core's band of a band-filling track
 is the capture centre +- 0.47 fs (+-1.128 MHz: the edge guards), 172 kHz
@@ -4099,15 +4173,8 @@ flat band's edge tracks were 442.017 - 443.3875 (hop 6's top edge
 gave hop 1 454.213 - 455.979 (partial), hops 2 - 4 band-filling lte
 0.77 - 0.94, hop 5 the top 242 kHz (461.394 - 461.800, centroid 461.597 in
 hop 5's band) as "unk_psk" 0.26 / "unk_ofdm" 0.41 - before D1 a second
-track. Limit: a signal that is noise to the classifier (the rig's flat
-"band") gives no track in the hops it fills, only its edges - two tracks,
-not merged (no rule infers a signal across unlabelled hops). R10 on the
-tracker's own tracks is in the rules test (`run_merge_tracker`: a real
-`sigclass::Tracker` per hop fed the detector's reports of a wide signal,
-the list's steps and `merge_wide`; directed: the rig's three wide cases;
-mutants: band-filling from the core only, the range limit, the hop limit
-of band-filling tracks, ownership by the centre alone, every track
-limited to its hop (not D2), edge pieces not absorbed (not D1)).
+track.
+
 `tuner` = the tuner that looked last; R11's cap
 (`rules::cap_tracks`: in view first, then the most recently seen, then by
 frequency; at most 400 and the message within 100 KB, each track's bytes
@@ -4131,14 +4198,49 @@ next look counts as a first look for the budget; cleared on a range change.
   start, analysis within 4 % + the debt cap.
 - R9: a track goes exactly at the third look in a row without it, counted
   after the update (a track re-found in that look stays).
-- R10 `merge_wide`: (a) the lowest id, (b) only the same class, (c) only
-  neighbouring hops and touching bands, (d) only band-filling, (e) a merged
-  track's span is the union; D1's edge pieces (f) absorbed only beside a
-  band-filling neighbour, only at the shared edge, only under 1/4 of the
-  hop's band, and only into `lo` / `hi` (not p / snr / age) - a mutant for
-  each; an absorbed piece is never sent with its own id, one alone is sent
-  unchanged. `run_merge_tracker`: the same on the core tracker's own tracks
-  (above).
+- R10 `merge_wide` (`run_merge`, R3 2026-12-06): compared field by field
+  with a brute-force reference of the three sentences (label propagation
+  over all pairs), and checked without it: (b) the input order changes
+  nothing; (c) who is joined does not change when every class, `p`, `snr`,
+  `age` and freshness is redrawn (no flicker between one label and two);
+  (f) a joined band covers no hop without a member, piece or straddler;
+  (g) joined straddlers overlap by >= 2 x 50 kHz. Directed: the
+  orchestrator's 430 - 464 MHz case (one track, lte, p 0.813), two classes
+  voting, ties (lowest id; a class before ""), a DAB straddler pair, two
+  narrow signals at an edge crossing by 38 kHz (two) and by 57 kHz (one),
+  one crossing and one only touching (two), pieces not at the edge, beside
+  a non-band-filling track, of 60 % at a lower edge, between two
+  band-filling hops, with two neighbours, a piece that would also straddle
+  (pieces first), a three-hop straddler chain, worker R's rig case, a gap
+  in a group, a piece alone. 21 mutants, each caught by the directed inputs:
+  members of one class only (the rule before), hops two apart, the first
+  member's id, `p` the smallest (before), the lowest id's class, `p` over
+  the winning class only, ties by the highest id, "" not after a class, the
+  class fields of the lowest id, a piece voting as a member, the quarter
+  limit (before), a piece not reaching the edge, a piece beside a
+  non-band-filling track, several neighbours by the highest id, both edges
+  the upper one, no straddlers, 50 kHz -> 0, one crossing enough,
+  straddlers of one class only, the rest from the lowest id, straddlers
+  before pieces. Random: 1 - 14 tracks on 8 hops, band-filling, pieces,
+  straddlers (crossing 0 - 0.1 band) and free tracks; p from four values in
+  30 % of the inputs (ties).
+  `run_merge_tracker`: the publish order (ownership, bands, `merge_wide`,
+  INV-K's dedupe) on a real `sigclass::Tracker` per hop fed the detector's
+  reports (a band-filling detection where the signal covers the capture's
+  detection band, else the part in it, 1 % trim, edges jittered by
+  min(10 kHz, 5 %)), classes and `p` drawn at random (a member 70 % dvbt,
+  20 % lte, 10 % unk): every signal with >= 100 kHz in the range is ONE
+  track, lo / hi within 15 kHz outside / 210 kHz inside the truth (172 kHz:
+  an unowned piece beside a band-filling hop clipped at the edge), on random
+  grids, widths 100 kHz - 16 MHz log-uniform; two signals 60 kHz - 1 MHz
+  apart are two tracks; directed: the rig's cases, a band 500 kHz into the
+  range with its end piece centred past it, a DAB 0.3 MHz above an edge
+  (25 kHz), two 80 kHz signals either side of an edge (two), and the grid
+  table's 1.536 / 5 / 7.61 / 10 MHz signals under 8 sweep starts 239 kHz
+  apart. Mutants: band-filling from the core only, the range limit, the hop
+  limit of band-filling tracks, ownership by the centre alone, past the
+  range only band-filling ones (before), every track limited to its hop
+  (not D2), pieces not absorbed, no straddlers, the dedupe before the merge.
 - R11 `cap_tracks`: a prefix of the order (in view, seen, hz), within both
   limits.
 - R5: the busy rates on simulated hops through the engine's steps (Hann,
