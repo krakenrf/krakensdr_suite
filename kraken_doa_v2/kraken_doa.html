@@ -804,6 +804,10 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
    frequency, in the tooltip) */
 @container (max-width:280px) { .bh-idr {grid-template-columns:8px minmax(0,1fr) 30px 40px;gap:4px;padding:2px 4px} .bh-idr .bh-idt, .bh-idr .bh-idn .ic {display:none} .bh-idr .bh-ida {width:40px} }
 @container (max-width:200px) { .bh-idr {grid-template-columns:8px minmax(0,1fr) 40px} .bh-idr .bh-idb {display:none} }
+/* the X list in a narrow pane (the small layout at 1366: ~155 px): the frequency stays readable - its VFO and strip,
+   then its bearing, go first (each row's title says all of it) */
+@container (max-width:280px) { .bh-xr {grid-template-columns:8px minmax(0,1fr) 30px 36px;gap:4px;padding:2px 4px} .bh-xr .u, .bh-xr .bh-ida {display:none} }
+@container (max-width:200px) { .bh-xr {grid-template-columns:8px minmax(0,1fr) 36px} .bh-xr .b {display:none} }
 .bh-idv {display:flex;flex-wrap:wrap;gap:2px 8px;margin-top:2px;min-width:0;max-width:100%}
 .bh-idv > span {display:inline-flex;align-items:center;gap:3px;white-space:nowrap;min-width:0;max-width:100%}
 .bh-idv .n {overflow:hidden;text-overflow:ellipsis;min-width:0;max-width:120px}
@@ -42618,6 +42622,7 @@ function bhOnTracks(m) {
   bhTk.list = m.tracks.filter(e => e && Number.isSafeInteger(e.track) && e.track > 0 && Number.isFinite(+e.mhz))
                       .map(e => ({track: e.track, mhz: +e.mhz, first: +e.first || 0, last: +e.last || 0, vfo: Number.isInteger(e.vfo) ? e.vfo : -1}));
   bhTkWaitMark();
+  bhActEpochCheck();   // (an earlier frequency gone or cut: the overviews asked again)
   bhReconcile();
   bhTkKick();
   if (typeof drRender === 'function') drRender();   // (the Export popover lists the picked one)
@@ -42785,7 +42790,8 @@ function bhReconnect() {
   bhNav.fly = null; bhAct.fly = null;   // (the jumps' and the overview's: asked again when wanted)
   bhAct.asked.clear();   // (perhaps another receiver - another store: every overview asked again after its status, the kept one drawn meanwhile)
   if (bhX.fly) { bhX.fly = null; if (bhX.w) bhX.w.at = -1e9; }    // (where the ID was heard: a question lost asked again after the status - an answer had is kept)
-  if (bhX.trFly) { bhX.trFly = null; bhX.trWant = true; }          // (the X traces: the answer kept, asked again)
+  bhX.trFly = null; bhX.trWant = true;                               // (the X traces: the answer kept, asked again once)
+  if (bhX.tr) bhX.tr.qkey = '';
   if (bhId.okTid) bhId.recheck = bhId.okTid;   // (the pick stays the graph's: checked again after the status)
   bhId.lost = false; bhId.hAsk = null;
   if (bhId.dir && !(bhId.dir.total > 0)) bhId.dir.at = -1e9;   // (a frequency without IDs: probed again - one with them is asked its list and traces by the histogram's question)
@@ -43247,7 +43253,7 @@ let bhNav = {fly: null, req: 0, last: null, sent: 0};
 // question, so a refused or unusable answer is not asked again every second); epoch: what the status says of the
 // store (the earlier frequencies' list, the archives) - when it moves, or a frequency is deleted from this page, or the
 // socket is another, every overview is asked again at once
-let bhAct = {fly: null, req: 0, ans: new Map(), asked: new Map(), sent: 0, img: null, imgKey: '', drag: null, epoch: null, aria: ''};
+let bhAct = {fly: null, req: 0, ans: new Map(), asked: new Map(), sent: 0, img: null, imgKey: '', drag: null, epoch: null, tkSig: null, aria: ''};
 // the track a subject's answers are about NOW: a VFO's (a retune changes it), an earlier frequency's / a picked ID's
 // own, 0 for an ID on every frequency; null: not known
 function bhActTrack(gs) {
@@ -43262,10 +43268,21 @@ function bhActTrack(gs) {
 // the overview's / a jump's key: the subject AND the track (a VFO's number alone outlives a retune)
 function bhActKey(gs) { const t = bhActTrack(gs); return t === null ? null : String(gs) + '@' + t; }
 function bhActDrop() { bhAct.ans.clear(); bhAct.asked.clear(); bhAct.fly = null; bhAct.imgKey = ''; bhAct.img = null; bhDrawSoon(); }
+// What the store held moved under the overviews: the archives (arch.ver), or the earlier frequencies' list lost an
+// entry or one's first second / frequency (a delete, the rotation). NOT tracks_ver itself: it also moves when a VFO
+// goes onto or off a track and with an earlier frequency's last second - with trunk following at every call, and on
+// a receiver's restart when its VFOs take their tracks again (round 2, the real receiver: a reconnect asked the
+// overview twice) - an entry added changes no answer kept. Called with the status and with the list's answer
 function bhActEpochCheck() {
-  const S = bhStatus, e = S ? [S.tracks_ver, S.arch ? S.arch.ver : ''].join('|') : null;
-  if (bhAct.epoch !== null && e !== bhAct.epoch) bhActDrop();
-  bhAct.epoch = e;
+  const S = bhStatus, A = S && S.arch && S.arch.ver !== undefined ? String(S.arch.ver) : null;
+  let drop = A !== null && bhAct.epoch !== null && bhAct.epoch !== A;
+  if (A !== null) bhAct.epoch = A;
+  if (bhTk.ready && !bhTk.held && bhTk.ver !== null) {
+    const now = new Map(bhTk.list.map(e => [e.track, e.first + ':' + e.mhz])), was = bhAct.tkSig;
+    if (was) for (const [t, v] of was) if (now.get(t) !== v) { drop = true; break; }
+    bhAct.tkSig = now;
+  }
+  if (drop) bhActDrop();
 }
 // the subject recorded now: following the present can show more of it (a VFO; an ID on a VFO; an ID on every
 // frequency) - "next" past its newest stretch then ends at Now
