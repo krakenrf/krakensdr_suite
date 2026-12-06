@@ -1856,8 +1856,10 @@ std::string check_choose(const ChooseFn& f, int H, int Kp, int nholds, const std
 }
 
 void run_choose(int rounds, uint64_t seed) {
+    // (R4 alone: the four-argument choose_round - no hop wants a confirming look)
+    int (*const choose4)(const std::vector<R::SweepHop>&, const std::vector<std::vector<int>>&, int64_t, bool&) = R::choose_round;
     const std::vector<std::pair<const char*, ChooseFn>> cases = {
-        {"R4 choose_round (P1 - P4)", R::choose_round},
+        {"R4 choose_round (P1 - P4)", choose4},
         {"mutant: R4 tier 3 in view before the age", m4_view_class},
         {"mutant: R4 no round-robin slot", m4_no_rr},
         {"mutant: R4 round robin takes the lowest round", m4_rr_lowest},
@@ -1896,7 +1898,7 @@ void run_choose(int rounds, uint64_t seed) {
     };
     for (const auto& [name, f] : cases) {
         const bool mutant = f.target<int (*)(const std::vector<R::SweepHop>&, const std::vector<std::vector<int>>&, int64_t, bool&)>() &&
-                            *f.target<int (*)(const std::vector<R::SweepHop>&, const std::vector<std::vector<int>>&, int64_t, bool&)>() != R::choose_round;
+                            *f.target<int (*)(const std::vector<R::SweepHop>&, const std::vector<std::vector<int>>&, int64_t, bool&)>() != choose4;
         int db = 0, rb = 0;
         std::string first;
         for (const D& d : dir) {
@@ -1943,31 +1945,43 @@ void run_choose(int rounds, uint64_t seed) {
 struct SweepSimOpt {
     bool pace_from_ask = false;   // mutant: the pace counted from the ask, not the hold's start
     bool one_look_per_hold = false;   // mutant: a hold's n snapshots spend one budget period
+    bool floor_per_look = false;      // mutant: the other modes' 1 s floor per snapshot in sweep mode too
+    bool const_hold = false;          // mutant: R6 from the snapshot's 519 ms, not the time the hold took
 };
+// (2026-12-06, R6 as amended: the sweep budget - SWEEP_CPU_SHARE 15 %, no floor per snapshot. Checks the
+// share, and that the pace is no slower than R6 / the share demand: a hold starts within max(hold / 0.15,
+// the hold + its snapshots' analysis / 0.15) + a sweep of the one before)
 std::string sweep_sim(uint64_t seed, int H, int Kp, double ana_s, double sweep_s, const SweepSimOpt& o) {
     std::mt19937_64 rng(seed);
     std::uniform_real_distribution<double> U(0.0, 1.0);
     const auto rounds = plan_rounds(H, Kp);
     const int Rn = int(rounds.size());
     const int64_t HOLD = 519;
-    const double share = 0.15;
+    // (R2b: a request asks a dwell's packets more, and is cancelled once its snapshots are full - each hold takes its
+    // own time, 519 ms up to the request's MAXH; R6 paces from the time the one before really took)
+    const int dwells[] = {5, 100, 1000, 5000};
+    const int dwell = dwells[rng() % 4];
+    const int64_t MAXH = R::packets_ms(R::look_request_packets(76, dwell, 733));
+    const double share = 0.15, cpu_share = 0.15;
     R::Budget budget;
-    budget.share = 0.04;
-    budget.min_s = 1.0;
+    budget.share = cpu_share;
+    budget.min_s = o.floor_per_look ? 1.0 : 0.0;
     budget.max_s = 10.0;
     std::vector<R::SweepHop> hop(static_cast<size_t>(H));
     std::vector<int64_t> starts;   // hold starts, ms
-    int64_t now = 0, last_hold = INT64_MIN, last_ask = INT64_MIN, last_look = -1;
+    int64_t now = 0, last_hold = INT64_MIN, last_ask = INT64_MIN, last_look = -1, last_held = HOLD;
+    std::vector<int64_t> helds;   // each hold's time
     double used = 0, ewma = ana_s;
     const double cap = 8.0 * ana_s;
     std::vector<int64_t> round_last(size_t(Rn), -1);
     int64_t holds = 0;
+    int prev_n = 0;
     const int64_t T = 1800 * 1000;
     while (now < T) {
         // the pace (R6) and the budget (the next look's start)
         int64_t ok = now;
         const int64_t pace_ref = o.pace_from_ask ? last_ask : last_hold;
-        if (pace_ref != INT64_MIN) ok = std::max(ok, R::next_hold_ms(pace_ref, HOLD, share));
+        if (pace_ref != INT64_MIN) ok = std::max(ok, R::next_hold_ms(pace_ref, o.const_hold ? HOLD : last_held, share));
         if (last_look >= 0) ok = std::max(ok, last_look + int64_t(std::ceil(budget.planned_s * 1000)));
         now = ok;
         bool rr = false;
@@ -1977,13 +1991,16 @@ std::string sweep_sim(uint64_t seed, int H, int Kp, double ana_s, double sweep_s
         last_ask = now;
         // the sweep comes to round r after a random wait (up to a sweep)
         const int64_t start = now + int64_t(U(rng) * sweep_s * 1000);
+        const int64_t held = HOLD + int64_t(U(rng) * double(MAXH - HOLD));
         starts.push_back(start);
+        helds.push_back(held);
         last_hold = start;
+        last_held = held;
         for (int h : rounds[size_t(r)]) hop[size_t(h)].last_seq = holds;
         round_last[size_t(r)] = holds;
         // its snapshots: one look each (the first at the hold's start), the budget's floor between
         const int n = int(rounds[size_t(r)].size());
-        int64_t t = start + HOLD;
+        int64_t t = start + held;
         for (int i = 0; i < n; i++) {
             const int64_t look_start = i == 0 ? now : std::max(t, last_look + int64_t(std::ceil(budget.planned_s * 1000)));
             if (!(o.one_look_per_hold && i > 0)) {
@@ -2000,17 +2017,25 @@ std::string sweep_sim(uint64_t seed, int H, int Kp, double ana_s, double sweep_s
         // checks
         if (starts.size() >= 2) {
             const int64_t gap = starts.back() - starts[starts.size() - 2];
-            if (gap < int64_t(std::ceil(HOLD / share))) return "two holds " + std::to_string(gap) + " ms apart";
+            const int64_t hp = helds[helds.size() - 2];
+            if (gap < int64_t(std::ceil(double(hp) / share)))
+                return "two holds " + std::to_string(gap) + " ms apart, the first held " + std::to_string(hp) + " ms";
+            // the pace: R6, or the analysis the previous hold's snapshots need at the share - nothing more
+            const double need = std::max(double(hp) / share, double(hp) + double(prev_n) * 1.2 * ana_s * 1000.0 * (1.0 + 1.0 / cpu_share));
+            if (double(gap) > need + sweep_s * 1000.0 + 2.0)
+                return "a hold " + std::to_string(gap) + " ms after the one before (the share and R6 allow " + std::to_string(int64_t(need)) + " + a sweep)";
         }
-        if (used > 0.04 * (double(now) / 1000.0) + cap + 2 * ana_s + 1e-6) return "more analysis than 4 % + the cap";
+        prev_n = n;
+        if (used > cpu_share * (double(now) / 1000.0) + cap + 2 * ana_s + 1e-6) return "more analysis than 15 % + the cap";
         for (int i = 0; i < Rn; i++)
             if (holds >= 4 * Rn && holds - round_last[size_t(i)] > 4 * Rn) return "a round not looked at within 4 R holds";
     }
     // the time held over windows of 30 s
     for (size_t i = 0; i < starts.size(); i++) {
         int64_t held = 0;
-        for (size_t j = i; j < starts.size() && starts[j] < starts[i] + 30000; j++) held += HOLD;
-        if (double(held) > share * 30000 + HOLD) return "held " + std::to_string(held) + " ms of a 30 s window";
+        for (size_t j = i; j < starts.size() && starts[j] < starts[i] + 30000; j++) held += helds[j];
+        if (double(held) > share * 30000 + double(MAXH))
+            return "held " + std::to_string(held) + " ms of a 30 s window (dwell " + std::to_string(dwell) + " ms)";
     }
     return "";
 }
@@ -2018,14 +2043,18 @@ std::string sweep_sim(uint64_t seed, int H, int Kp, double ana_s, double sweep_s
 void run_sweep_sim(int rounds, uint64_t seed) {
     const std::vector<std::pair<const char*, SweepSimOpt>> cases = {
         {"R6 + budget: the sweep loop's model", {}},
-        {"mutant: R6 pace counted from the ask", {true, false}},
-        {"mutant: a hold's snapshots spend one period", {false, true}},
+        {"mutant: R6 pace counted from the ask", {true, false, false, false}},
+        {"mutant: a hold's snapshots spend one period", {false, true, false, false}},
+        {"mutant: R6 the 1 s floor per snapshot in sweep mode", {false, false, true, false}},
+        {"mutant: R6 from 519 ms, not the time the hold took", {false, false, false, true}},
     };
     struct D {
         int H, Kp;
         double ana, sweep;
     };
-    const std::vector<D> dir = {{6, 5, 0.03, 4.0}, {6, 1, 0.03, 4.0}, {471, 5, 0.1, 30.0}, {50, 3, 0.02, 2.0}, {12, 5, 0.1, 0.5}};
+    const std::vector<D> dir = {{6, 5, 0.03, 4.0}, {6, 1, 0.03, 4.0}, {471, 5, 0.1, 30.0}, {50, 3, 0.02, 2.0}, {12, 5, 0.1, 0.5},
+                                {12, 5, 0.3, 0.5},   // (a hold's five snapshots need more than R6's 3.46 s at 15 %)
+                                {471, 5, 0.03, 1.3}};   // (scene_wide on the PC: R6 + the wait rule, not a floor per snapshot)
     for (size_t c = 0; c < cases.size(); c++) {
         int db = 0, rb = 0;
         std::string first;
@@ -2042,6 +2071,449 @@ void run_sweep_sim(int rounds, uint64_t seed) {
             if (!e.empty() && !rb++ && first.empty()) first = e;
         }
         report(cases[c].first, c > 0, db, int(dir.size()), rb, nr, first);
+    }
+}
+
+// --- R4b, the confirming look (2026-12-06) -------------------------------------------------------------
+// choose_round with `confirm`. The harness plays the service: after a hold of round r every hop of r gets
+// last_seq = the hold, confirmed = the hold was a confirming one, one_hit = the look's outcome (a policy:
+// never, at random, or ALWAYS - every ordinary look leaves a one-hit track, the adversary of P3).
+using Choose5 = std::function<int(const std::vector<R::SweepHop>&, const std::vector<std::vector<int>>&, int64_t, bool&, bool&)>;
+int c_real(const std::vector<R::SweepHop>& h, const std::vector<std::vector<int>>& r, int64_t k, bool& rr, bool& c) {
+    return R::choose_round(h, r, k, rr, c);
+}
+// mutants
+int c_rr_slot(const std::vector<R::SweepHop>& h, const std::vector<std::vector<int>>& r, int64_t k, bool& rr, bool& c) {
+    // a confirming look also in the round-robin slot
+    const int x = R::choose_round(h, r, k % 4 == 3 ? 0 : k, rr, c);
+    if (k % 4 == 3 && !c) return R::choose_round(h, r, k, rr, c);
+    return x;
+}
+int c_twice(const std::vector<R::SweepHop>& h, const std::vector<std::vector<int>>& r, int64_t k, bool& rr, bool& c) {
+    // `confirmed` ignored: a hop with a one-hit track in every look is confirmed after every look
+    std::vector<R::SweepHop> h2 = h;
+    for (auto& s : h2) s.confirmed = false;
+    return R::choose_round(h2, r, k, rr, c);
+}
+int c_after_new(const std::vector<R::SweepHop>& h, const std::vector<std::vector<int>>& r, int64_t k, bool& rr, bool& c) {
+    // the confirming look only after the busy hops never looked at (below tiers 1 / 2)
+    bool fresh = false;
+    for (const auto& s : h) fresh = fresh || (s.hot && s.last_seq < 0);
+    if (!fresh) return R::choose_round(h, r, k, rr, c);
+    std::vector<R::SweepHop> h2 = h;
+    for (auto& s : h2) s.one_hit = false;
+    return R::choose_round(h2, r, k, rr, c);
+}
+int c_newest(const std::vector<R::SweepHop>& h, const std::vector<std::vector<int>>& r, int64_t k, bool& rr, bool& c) {
+    // among the rounds that want one, the newest one-hit first
+    std::vector<R::SweepHop> h2 = h;
+    for (auto& s : h2)
+        if (s.last_seq >= 0) s.last_seq = 1000000000 - s.last_seq;
+    return R::choose_round(h2, r, k, rr, c);
+}
+int c_none(const std::vector<R::SweepHop>& h, const std::vector<std::vector<int>>& r, int64_t k, bool& rr, bool& c) {
+    // no confirming look (R4 alone)
+    c = false;
+    return R::choose_round(h, r, k, rr);
+}
+
+// one run: checks P1, P2 (R4b form), P3 (4 B + 2, fixed hot map), P4, P5, P6, never in the round-robin slot.
+// policy: 0 no one-hit, 1 at random (p), 2 every ordinary look. mates_unmarked: the harness marks only the
+// hops that wanted the look as confirmed (the service's mutant: round-mates take turns for ever)
+std::string check_confirm(const Choose5& f, int H, int Kp, int nholds, const std::function<void(int, std::vector<R::SweepHop>&)>& maps,
+                          bool fixed, int policy, double p, uint64_t seed, bool mates_unmarked, int* max_wait_over_b = nullptr) {
+    std::mt19937_64 rng(seed);
+    std::uniform_real_distribution<double> U(0.0, 1.0);
+    const auto rounds = plan_rounds(H, Kp);
+    const int Rn = int(rounds.size());
+    std::vector<R::SweepHop> hop(static_cast<size_t>(H));
+    std::vector<int64_t> round_last(size_t(Rn), -1);
+    std::vector<int64_t> hop_last(size_t(H), -1);
+    std::vector<uint8_t> one(size_t(H), 0), conf(size_t(H), 0);
+    int B = 0;
+    for (int k = 0; k < nholds; k++) {
+        maps(k, hop);
+        for (int h = 0; h < H; h++) {
+            hop[size_t(h)].last_seq = hop_last[size_t(h)];
+            hop[size_t(h)].one_hit = one[size_t(h)] != 0;
+            hop[size_t(h)].confirmed = conf[size_t(h)] != 0;
+            // (the service also counts a hop holding a track as hot; here the hot map is the input, so P3's
+            // "fixed" stays fixed - tier 0 takes a wanting hop whether hot or not)
+        }
+        if (k == 0 || !fixed) {
+            B = 0;
+            for (const auto& r : rounds) {
+                bool hot = false;
+                for (int h : r) hot = hot || hop[size_t(h)].hot;
+                B += hot;
+            }
+        }
+        bool rr = false, c = false;
+        const int r = f(hop, rounds, k, rr, c);
+        {
+            bool rr2 = false, c2 = false;
+            if (f(hop, rounds, k, rr2, c2) != r || rr2 != rr || c2 != c) return "P4: not a function of its arguments";
+            std::vector<R::SweepHop> sh = hop;
+            for (auto& s : sh)
+                if (s.last_seq >= 0) s.last_seq += 777;
+            if (f(sh, rounds, k, rr2, c2) != r || c2 != c) return "P4: depends on the absolute look numbers";
+        }
+        if (r < 0 || r >= Rn) return "no round picked";
+        // which hops want a confirming look now, the earliest-looked of them
+        int64_t oldest_want = INT64_MAX;
+        bool any_want = false;
+        for (int h = 0; h < H; h++)
+            if (R::sweep_wants_confirm(hop[size_t(h)])) {
+                any_want = true;
+                oldest_want = std::min(oldest_want, hop_last[size_t(h)]);
+            }
+        if (c && k % 4 == 3) return "R4b: a confirming look in the round-robin slot";
+        if (k % 4 != 3) {
+            // P5: a wanted confirming look goes first, and a confirming pick holds the earliest-looked wanting hop
+            if (any_want && !c) return "P5: a hop wanted a confirming look, the busy slot went elsewhere";
+            if (c) {
+                bool has = false;
+                for (int h : rounds[size_t(r)]) has = has || (R::sweep_wants_confirm(hop[size_t(h)]) && hop_last[size_t(h)] == oldest_want);
+                if (!has) return "P5: a confirming pick without the earliest-looked hop that wants one";
+            }
+            // P2: a busy pick that is not a confirming look holds a hot hop never looked at, while one exists
+            if (!c) {
+                bool exists = false, has = false;
+                for (int h = 0; h < H; h++) exists = exists || (hop[size_t(h)].hot && hop_last[size_t(h)] < 0);
+                for (int h : rounds[size_t(r)]) has = has || (hop[size_t(h)].hot && hop_last[size_t(h)] < 0);
+                if (exists && !has) return "P2: a hot hop never looked at waited for one looked at before";
+            }
+        }
+        // P6: no hop gets two confirming looks in a row
+        if (c)
+            for (int h : rounds[size_t(r)])
+                if (conf[size_t(h)]) return "P6: a hop got two confirming looks in a row";
+        // the looks: the service's bookkeeping
+        for (int h : rounds[size_t(r)]) {
+            const bool wanted = R::sweep_wants_confirm(hop[size_t(h)]);
+            hop_last[size_t(h)] = k;
+            conf[size_t(h)] = c && (!mates_unmarked || wanted);
+            one[size_t(h)] = policy == 2 ? 1 : policy == 1 ? (U(rng) < p) : 0;
+        }
+        round_last[size_t(r)] = k;
+        for (int i = 0; i < Rn; i++)
+            if (k + 1 >= 4 * Rn && k - round_last[size_t(i)] >= 4 * Rn) return "P1: a round not looked at within 4 R holds";
+        if (fixed)
+            for (int h = 0; h < H; h++)
+                if (hop[size_t(h)].hot) {
+                    const int64_t w = k - hop_last[size_t(h)];
+                    if (max_wait_over_b && B > 0) *max_wait_over_b = std::max<int>(*max_wait_over_b, int(w - 4 * B));
+                    if (w > 4 * B + 2)
+                        return "P3: a hot hop waited " + std::to_string(w) + " holds, B " + std::to_string(B) + " (bound 4 B + 2)";
+                }
+    }
+    return "";
+}
+
+void run_confirm(int rounds, uint64_t seed) {
+    struct C {
+        const char* name;
+        Choose5 f;
+        bool mates_unmarked, mutant;
+    };
+    const std::vector<C> cases = {
+        {"R4b choose_round with confirming looks (P1 - P6)", c_real, false, false},
+        {"mutant: R4b a confirming look in the round-robin slot", c_rr_slot, false, true},
+        {"mutant: R4b confirmed ignored (two in a row)", c_twice, false, true},
+        {"mutant: R4b round-mates not marked confirmed", c_real, true, true},
+        {"mutant: R4b below the busy hops never looked at", c_after_new, false, true},
+        {"mutant: R4b the newest one-hit first", c_newest, false, true},
+        {"mutant: R4b no confirming look", c_none, false, true},
+    };
+    struct D {
+        int H, Kp, n;
+        bool fixed;
+        int policy;
+        double p;
+        std::function<void(int, std::vector<R::SweepHop>&)> m;
+    };
+    const auto hot_set = [](std::vector<int> hs) {
+        return [hs](int, std::vector<R::SweepHop>& h) {
+            for (auto& s : h) s = {};
+            for (int i : hs) h[size_t(i)].hot = true;
+        };
+    };
+    const std::vector<D> dir = {
+        // the adversary: every ordinary look leaves a one-hit track, 6 hot rounds of 15 (1 tuner) - the busy slots go
+        // confirm, confirm, ordinary; P3's bound 4 B + 2
+        {15, 1, 400, true, 2, 0.0, hot_set({1, 3, 5, 7, 9, 11})},
+        // two hops of one round (2 tuners) taking turns with one-hit tracks: the round-mates' mark keeps them from
+        // monopolising the busy slots
+        {20, 2, 400, true, 1, 0.5, hot_set({0, 2, 4, 6, 8, 10, 12})},
+        // a new busy hop appears late while one-hit tracks are being confirmed (P2 in its R4b form, P5)
+        {40, 2, 300, false, 1, 0.4, [](int k, std::vector<R::SweepHop>& h) {
+             for (auto& s : h) s = {};
+             for (int i = 0; i < 6; i++) h[size_t(i)].hot = true;
+             if (k >= 50) h[39].hot = true;
+         }},
+        // one hop making a one-hit track in every look, the others none: it cannot starve them
+        {30, 3, 400, true, 2, 0.0, hot_set({0, 4, 7, 12, 15, 18, 21})},
+        // two rounds want a confirming look at once: the earlier one-hit first (P5)
+        {12, 1, 200, true, 1, 0.7, hot_set({0, 1, 2, 3, 4, 5})},
+    };
+    for (const C& cs : cases) {
+        int db = 0, rb = 0;
+        std::string first;
+        for (size_t i = 0; i < dir.size(); i++) {
+            const D& d = dir[i];
+            const std::string e = check_confirm(cs.f, d.H, d.Kp, d.n, d.m, d.fixed, d.policy, d.p, 1000 + i, cs.mates_unmarked);
+            if (!e.empty() && !db++) first = e;
+        }
+        std::mt19937_64 rng(seed);
+        std::uniform_real_distribution<double> U(0.0, 1.0);
+        const int nr = rounds / 200;
+        int worst = -1000;
+        for (int i = 0; i < nr; i++) {
+            const int H = 1 + int(U(rng) * 120), Kp = 1 + int(U(rng) * std::min(8, H));
+            const bool fixed = U(rng) < 0.5;
+            const int policy = int(U(rng) * 3);
+            const double p = U(rng), p_hot = U(rng) * 0.5, p_view = U(rng);
+            std::vector<uint8_t> hot0(static_cast<size_t>(H)), view0(static_cast<size_t>(H));
+            for (int h = 0; h < H; h++) {
+                hot0[size_t(h)] = U(rng) < p_hot;
+                view0[size_t(h)] = U(rng) < p_view;
+            }
+            std::mt19937_64 r2(rng());
+            const auto m = [&](int, std::vector<R::SweepHop>& hop) {
+                for (int h = 0; h < H; h++) {
+                    hop[size_t(h)] = {};
+                    if (fixed) {
+                        hop[size_t(h)].hot = hot0[size_t(h)];
+                        hop[size_t(h)].in_view = view0[size_t(h)];
+                    } else {
+                        std::uniform_real_distribution<double> u(0.0, 1.0);
+                        hop[size_t(h)].hot = u(r2) < p_hot;
+                        hop[size_t(h)].in_view = u(r2) < p_view;
+                    }
+                }
+            };
+            const std::string e = check_confirm(cs.f, H, Kp, 8 * ((H + Kp - 1) / Kp) + 40, m, fixed, policy, p, rng(), cs.mates_unmarked,
+                                                cs.mutant ? nullptr : &worst);
+            if (!e.empty() && !rb++ && first.empty()) first = e;
+        }
+        if (!cs.mutant) std::printf("  (R4b: the longest wait of a hot hop over the random runs: 4 B %+d holds)\n", worst);
+        report(cs.name, cs.mutant, db, int(dir.size()), rb, nr, first);
+    }
+}
+
+// --- R6's budgets across modes (rules::ModeBudgets): one clock, two debts ---------------------------------
+// A model of the worker's looks over a schedule of stretches: the mode (0 the other modes, 1 sweep mode) or
+// Signal ID off. A look: wait the latest look's planned period unless a first look may skip it; the mode at the
+// start decides (a rest that ends in another mode chooses again); a capture (0.55 s; sweep mode 0 - its
+// snapshots are captured already, or 0.52 s for R3's) then the analysis. Mutants: 1 one shared debt, 2 a
+// first-look skip across a change of mode, 3 the floor per look dropped in every mode.
+struct MBT {
+    int mut = 0;
+    R::ModeBudgets mb;
+    R::Budget plain;      // (mut 4: the old single budget, class ignored - the reference for invariant (a))
+    MBT() {
+        mb.b[0].share = 0.04, mb.b[0].min_s = 1.0, mb.b[0].max_s = 10.0;
+        mb.b[1].share = 0.15, mb.b[1].min_s = 0.0, mb.b[1].max_s = 10.0;
+    }
+    void fix() {
+        if (mut == 3) mb.b[0].min_s = 0.0;
+    }
+    double planned() const { return mut == 4 ? plain.planned_s : mb.planned_s(); }
+    bool may_skip(int m, double e, double a, double c) const {
+        if (mut == 4) return plain.may_skip(e, a, c);
+        if (mut == 2) return mb.b[m].may_skip(e, a, c);
+        return mb.may_skip(m, e, a, c);
+    }
+    void started(int m, double e, double a) {
+        if (mut == 4) return plain.started(e, a);
+        mb.started(m, e, a);
+        if (mut == 1) mb.b[0].debt_s = mb.b[1].debt_s = std::max(mb.b[0].debt_s, mb.b[1].debt_s);   // (one debt)
+    }
+    double plan(int m, double a) { return mut == 4 ? plain.plan(a) : mb.plan(m, a); }
+    double debt(int m) const { return mut == 4 ? plain.debt_s : mb.b[m].debt_s; }
+};
+struct MBLook {
+    int m;
+    double start, a, planned, est;   // est: the analysis time the look's period was planned from
+};
+// sched: (until_s, mode: 0 / 1, or -1 off); first(k): the k-th look is a first look; ana(k)
+std::string mode_budget_sim(MBT& b, const std::vector<std::pair<double, int>>& sched, const std::function<bool(int)>& first,
+                            const std::function<double(int)>& ana, bool r3, std::vector<MBLook>* out) {
+    b.fix();
+    const auto stretch_of = [&](double t) {   // (the stretch holding t; sched.size() past the end)
+        return size_t(std::upper_bound(sched.begin(), sched.end(), t, [](double v, const std::pair<double, int>& s) { return v < s.first; }) -
+                      sched.begin());
+    };
+    const auto mode_at = [&](double t) {
+        const size_t i = stretch_of(t);
+        return i < sched.size() ? sched[i].second : -1;
+    };
+    const double W = sched.empty() ? 0.0 : sched.back().first;
+    double t = 0, last = -1, ewma = 0;
+    double cap_max[2] = {0, 0};
+    std::vector<MBLook> looks;
+    int k = 0;
+    while (t < W) {
+        const int m = mode_at(t);
+        if (m < 0) {   // off: to the next stretch
+            const size_t i = stretch_of(t);
+            if (i >= sched.size()) break;
+            t = sched[i].first;
+            continue;
+        }
+        const double a_est = ewma;
+        const double cap = 8.0 * a_est;
+        cap_max[m] = std::max(cap_max[m], cap);
+        const bool fl = first(k);
+        double start = t;
+        if (last >= 0) {
+            const double el = t - last;
+            const bool skip = fl && b.may_skip(m, el, a_est, cap);
+            if (!skip && el < b.planned()) {
+                t = last + b.planned();   // the rest; then everything again (the mode may have changed)
+                if (mode_at(t) != m) continue;
+                start = t;
+            }
+        }
+        // (c) no look before the latest look's period across a change of mode
+        if (!looks.empty() && looks.back().m != m && start - last < looks.back().planned - 1e-6)
+            return "(c) a look started inside the latest look's period across a change of mode";
+        const double d0 = b.debt(0), d1 = b.debt(1);
+        if (last >= 0) b.started(m, start - last, a_est);
+        if (b.mut != 4 && !looks.empty()) {
+            // (b) each debt run up only by its own mode's looks, paid only by a period its own looks planned
+            for (int c = 0; c < 2; c++) {
+                const double before = c == 0 ? d0 : d1, after = b.debt(c);
+                if (after > before + 1e-12 && m != c) return "(b) a look of the other mode ran up this mode's debt";
+                if (after < before - 1e-12 && looks.back().m != c) return "(b) a period of the other mode paid this mode's debt";
+            }
+        }
+        last = start;
+        const double cap_t = m == 1 ? (r3 ? 0.52 : 0.0) : 0.55;
+        const double a = ana(k);
+        ewma = ewma > 0 ? ewma + 0.3 * (a - ewma) : a;
+        // (the service: the other modes plan from the EWMA - the old rule; sweep mode from max(EWMA, the look's own))
+        const double est = m == 1 && b.mut != 5 ? std::max(ewma, a) : ewma;
+        const double p = b.plan(m, est);
+        looks.push_back({m, start, a, p, est});
+        t = start + cap_t + a;
+        k++;
+    }
+    // (d) per mode: analysis <= share x the time its looks own + its cap + one look + what the estimate read
+    // under the looks' own analysis (the other modes plan from the EWMA - the old rule, kept exactly; sweep mode
+    // from max(EWMA, the look's own), so there it is 0); the total <= 15 % x W + both caps + one look + that
+    // (+ the 10 s ceiling's excess, as the old rule: an estimate over max_s x share - 0.4 s at 4 % - cannot be paid)
+    double used[2] = {0, 0}, own[2] = {0, 0}, under[2] = {0, 0}, ceil_x[2] = {0, 0}, amax = 0;
+    const double sh[2] = {0.04, 0.15};
+    for (size_t i = 0; i < looks.size(); i++) {
+        const double next = i + 1 < looks.size() ? looks[i + 1].start : std::max(W, looks[i].start);
+        const int c = looks[i].m;
+        used[c] += looks[i].a;
+        own[c] += next - looks[i].start;
+        under[c] += std::max(0.0, looks[i].a - looks[i].est);
+        ceil_x[c] += std::max(0.0, looks[i].est - 10.0 * sh[c]);   // (what the 10 s period cannot pay at the share)
+        amax = std::max(amax, looks[i].a);
+    }
+    if (under[1] > 1e-12) return "(d) a sweep-mode look planned from less than its own analysis";
+    for (int c = 0; c < 2; c++)
+        if (used[c] > sh[c] * own[c] + cap_max[c] + under[c] + ceil_x[c] + 2 * amax + 1e-6) {
+            char e[200];
+            std::snprintf(e, sizeof e, "(d) mode %d: %.2f s analysis in %.1f s it owns (share %.2f, cap %.2f, under-read %.2f)", c, used[c], own[c],
+                          sh[c], cap_max[c], under[c]);
+            return e;
+        }
+    if (used[0] + used[1] > 0.15 * W + cap_max[0] + cap_max[1] + under[0] + 2 * amax + 1e-6) return "(d) the total over 15 % x W + both caps";
+    if (out) *out = looks;
+    return "";
+}
+
+void run_mode_budget(int rounds, uint64_t seed) {
+    // directed schedules (s): the mode toggled every 2 / 5 s between sweep and the others, Signal ID toggled,
+    // long stretches; first looks every look in sweep mode (a hold's new hops), every 3rd in the others
+    using S = std::vector<std::pair<double, int>>;
+    std::vector<S> dsched;
+    {
+        S a, b, c, d;
+        for (int i = 1; i <= 300; i++) a.push_back({2.0 * i, i % 2});
+        for (int i = 1; i <= 120; i++) b.push_back({5.0 * i, i % 3 == 0 ? -1 : i % 2});
+        c = {{300, 0}, {600, 1}, {610, -1}, {900, 1}, {1200, 0}};
+        for (int i = 1; i <= 400; i++) d.push_back({1.5 * i, (i % 4 == 1) ? 1 : (i % 4 == 3 ? -1 : 0)});
+        dsched = {a, b, c, d};
+    }
+    const std::vector<double> dana = {0.03, 0.1, 0.3};
+    struct C {
+        const char* name;
+        int mut;
+    };
+    const std::vector<C> cases = {{"R6 budgets across modes (a) - (d)", 0},
+                                  {"mutant: R6 one shared debt", 1},
+                                  {"mutant: R6 a first-look skip across a change of mode", 2},
+                                  {"mutant: R6 no floor per look in every mode", 3},
+                                  {"mutant: R6 sweep mode planned from the EWMA alone", 5}};
+    for (const C& cs : cases) {
+        int db = 0, rb = 0, dn = 0;
+        std::string first;
+        const auto run1 = [&](const S& s, const std::function<bool(int)>& fl, const std::function<double(int)>& an, bool r3) {
+            MBT b;
+            b.mut = cs.mut;
+            std::vector<MBLook> L;
+            std::string e = mode_budget_sim(b, s, fl, an, r3, &L);
+            if (e.empty()) {
+                // (a) without sweep-mode looks the starts are exactly the old single budget's
+                S only0 = s;
+                for (auto& x : only0)
+                    if (x.second == 1) x.second = 0;
+                MBT b1, b2;
+                b1.mut = cs.mut == 3 ? 3 : 0;
+                b2.mut = 4;
+                std::vector<MBLook> L1, L2;
+                mode_budget_sim(b1, only0, fl, an, r3, &L1);
+                mode_budget_sim(b2, only0, fl, an, r3, &L2);
+                if (L1.size() != L2.size()) e = "(a) without sweep mode: another number of looks than the old rule's";
+                else
+                    for (size_t i = 0; i < L1.size() && e.empty(); i++)
+                        if (L1[i].start != L2[i].start || L1[i].planned != L2[i].planned) e = "(a) without sweep mode: a period other than the old rule's";
+            }
+            return e;
+        };
+        for (const S& s : dsched)
+            for (double a : dana)
+                for (int fm = 0; fm < 3; fm++) {
+                    // (fm 2: the sweep paused - R3's captures, none of them a first look: C3, its hop was looked at)
+                    const std::function<bool(int)> fl = fm == 1   ? std::function<bool(int)>([](int) { return true; })
+                                                        : fm == 2 ? std::function<bool(int)>([](int) { return false; })
+                                                                  : std::function<bool(int)>([](int k) { return k % 3 == 0; });
+                    const std::string e = run1(s, fl, [a](int k) { return a * (k % 5 == 4 ? 0.2 : 1.0); }, fm >= 1);
+                    dn++;
+                    if (!e.empty() && std::getenv("MB_DEBUG")) std::printf("  [debug] sched %d a %.2f fm %d: %s\n", int(&s - &dsched[0]), a, fm, e.c_str());
+                    if (!e.empty() && !db++) first = e;
+                }
+        std::mt19937_64 rng(seed);
+        std::uniform_real_distribution<double> U(0.0, 1.0);
+        const int nr = std::max(20, rounds / 2000);
+        for (int i = 0; i < nr; i++) {
+            S s;
+            double t = 0;
+            while (t < 1800) {
+                t += 0.5 + 60 * U(rng) * U(rng) * U(rng);
+                const double u = U(rng);
+                s.push_back({t, u < 0.15 ? -1 : (u < 0.6 ? 1 : 0)});
+            }
+            std::vector<double> as(20000);
+            std::vector<uint8_t> fs(20000);
+            double a = 0.005 + 0.6 * U(rng) * U(rng);
+            const bool paused = U(rng) < 0.2;   // (the sweep paused: R3's captures, no first look - C3)
+            const double pf = paused ? 0.0 : U(rng);
+            for (size_t k = 0; k < as.size(); k++) {
+                if (U(rng) < 0.05) a = 0.005 + 0.6 * U(rng) * U(rng);
+                as[k] = a;
+                fs[k] = U(rng) < pf;
+            }
+            const std::string e = run1(s, [&](int k) { return fs[size_t(k) % fs.size()] != 0; }, [&](int k) { return as[size_t(k) % as.size()]; },
+                                       paused || U(rng) < 0.3);
+            if (!e.empty() && !rb++ && first.empty()) first = e;
+        }
+        report(cs.name, cs.mut != 0, db, dn, rb, nr, first);
     }
 }
 
@@ -3121,6 +3593,542 @@ void run_busy(int rounds, uint64_t seed, FILE* table) {
     }
 }
 
+// --- the look's end and the pace after it (R2b, R12b, R1b; 2026-12-06, worker R4 after the independent review) ---
+// A model of the sweep branch's look against a model heimdall, one step per 8091 packet (16384 samples =
+// 6.83 ms). heimdall: R rounds of K tuners (hop of tuner k in round r: k R + r), each visit `ov` settling
+// packets then hop_packets valid ones (max(P, hop_packets) when a request is attached - attached at the
+// visit's first packet or, arriving inside a running visit of its round, at once; counted from the visit's
+// clear), a request at a time, ended done / by a cancel (the visit ends at once) / dropped by a plan change,
+// a mode change or a restart. One tuner may fail on one round (frequency 0: never on its hop - A1). The
+// receiver: the tap counts a tuner's run of packets on its hop seen after its arming (the pipe's latency Lp),
+// commands reach heimdall after Lc, heimdall's replies and its 2 Hz status come back after Lc, in order. It
+// does what sweep_step does: R4 (choose_round), R6 (next_hold_ms over hold_span), the request's packets
+// (look_request_packets), the wait ended by look_end, look_after's cancel / analysis / count, R12's misses,
+// R3 when paused. Random events: Signal ID off / on, pause / resume, a mode change away and back, a dwell
+// change (a plan change), heimdall restarted (2 s without data or status), a noise packet, a layout change,
+// a refusal.
+// Invariants checked:
+//  I1 heimdall holds no request of ours longer than Lc + 1 packets after the receiver stopped waiting (its
+//     cancel's way), none outside sweep mode, none with Signal ID off;
+//  I2 heimdall's holds (attach to end) start no closer than held / 0.15 apart, less the pipeline's latency the
+//     receiver cannot see ((Lp + Lc + 1) packets: the tap sees a hold's first packet Lp after heimdall attached
+//     it, heimdall sees the cancel Lc after it was sent) - in every state;
+//  I3 with a failing tuner every round is looked at within 4 R holds (R4's P1), and the failing round's
+//     other hops are analysed;
+//  I4 a look counts as a miss only when no waited tuner could deliver (all failing, heimdall down, a
+//     refusal), so the park "no data from the receiver" comes only then;
+//  B1 (R2b) a held look whose tuners all deliver and that nothing disturbs ends with every snapshot full;
+//  C3 a look counts as a first look only when one of its hops had no look since the restart.
+struct LkOpt {
+    bool reask_same = false;        // mutant (A1): a timeout asks for the same round again at once; a look ends only when all are full
+    bool miss_any = false;          // mutant: a miss when ANY tuner's snapshot is missing
+    bool no_cancel_fault = false;   // mutant (C1): noise / layout end the look without a cancel
+    bool const_hold = false;        // mutant: R6 from the snapshot's 519 ms, not the time really held
+    bool unseen_from_ask = false;   // mutant: a hold the tap did not see starts at the ask, held the minimum
+    bool packets_no_dwell = false;  // mutant (B1): P = the snapshot's packets only
+    bool resume_kept = false;       // mutant (C2): a paused capture runs on after the resume
+    bool paused_first = false;      // mutant (C3): every paused capture is a first look
+    bool gone_at_once = false;      // mutant: heimdall's "over" ends the look at once (the last packets still in the pipeline)
+};
+constexpr double LK_TICK_MS = 16384.0 * 1000.0 / 2.4e6;
+constexpr int LK_NEED = 74;   // packets of a snapshot (1.2 M samples)
+int64_t lk_ms(int64_t ticks) { return static_cast<int64_t>(std::llround(double(ticks) * LK_TICK_MS)); }
+int64_t lk_ticks(int64_t ms) { return static_cast<int64_t>(std::ceil(double(ms) / LK_TICK_MS)); }
+
+std::string look_sim(uint64_t seed, int Rn, int K, int hp0, int fail_k, int fail_r, int Lc, int Lp, bool events, int64_t T, const LkOpt& o,
+                     int* n_holds = nullptr) {
+    if (n_holds) *n_holds = 0;
+    std::mt19937_64 rng(seed);
+    std::uniform_real_distribution<double> U(0.0, 1.0);
+    const int H = Rn * K, ov = 1;
+    int hp = hp0;
+    std::vector<std::vector<int>> rounds(static_cast<size_t>(Rn));
+    for (int r = 0; r < Rn; r++)
+        for (int k = 0; k < K; k++) rounds[size_t(r)].push_back(k * Rn + r);
+    // heimdall
+    int cur = 0, vpos = 0, vvalid = 0;
+    bool h_paused = false, h_mode = true;
+    int64_t down_until = -1;
+    struct Req {
+        bool on = false;
+        int round = 0, P = 0;
+        int64_t id = 0;
+    } req;
+    int64_t att = 0, att_t = 0, ids = 0;
+    bool released = false;
+    struct Hold {
+        int64_t s, e;
+    };
+    std::vector<Hold> holds;
+    // the wire: commands to heimdall, lines to the receiver (arrival tick, kind, a, b)
+    struct Msg {
+        int64_t t;
+        int kind, a, b;
+    };
+    std::vector<Msg> to_h, to_r;   // kind to_h: 0 ask (round a, P b), 1 cancel; to_r: 0 taken, 1 refused, 2 status (a = request stands)
+    // the packets on their way to the tap: per tick, tuner k on hop (bit k) and that hop's round
+    struct Pkt {
+        int64_t t;
+        uint32_t on;
+        int round;
+        bool paused, noise;
+    };
+    std::vector<Pkt> pipe;
+    // the receiver
+    bool enabled = true, r_mode = true, r_paused = false;
+    bool waiting = false, r3 = false, paused0 = false;
+    int w_round = 0, w_P = 0;
+    int64_t ask_t = 0, deadline = 0, last_start = INT64_MIN, last_held = 519, last_end = -1000000, sw_holds = 0, seq = 0;
+    int hm = 0;   // 0 none, 1 asked, 2 taken, 3 gone, 4 refused
+    int64_t gone_t = 0;
+    std::vector<int> run(size_t(K), 0), cur_hop(size_t(K), -1);
+    std::vector<uint8_t> full(size_t(K), 0);
+    std::vector<int64_t> run_t(size_t(K), -1);
+    bool layout_ev = false, noise_seen = false, refuse_next = false, plan_ev = false;
+    std::vector<R::SweepHop> hop(static_cast<size_t>(H));
+    std::vector<uint8_t> first_done(size_t(H), 0);
+    for (int h = 0; h < H; h++) hop[size_t(h)].hot = (h * 7 + int(seed % 5)) % 5 == 0;
+    std::vector<int64_t> round_last(size_t(Rn), -1);
+    std::vector<int> analysed(size_t(H), 0);
+    int misses = 0;
+    bool w_could = false, w_down = false, w_disturbed = false, w_first = false, w_first_ok = true;
+    int64_t counted = 0;
+    const auto fails = [&](int k, int r) { return k == fail_k && r == fail_r; };
+    for (int64_t t = 0; t < T; t++) {
+        // --- events
+        if (events) {
+            const double e = U(rng);
+            if (e < 0.0004) {                       // Signal ID off / on
+                enabled = !enabled;
+                if (!enabled && waiting) {           // set_enabled(false): the capture and a request cancelled (in sweep mode)
+                    waiting = false;
+                    if (!r3 && r_mode) to_h.push_back({t + Lc, 1, 0, 0});
+                    last_end = t;
+                    const R::HoldSpan hs = R::hold_span(lk_ms(ask_t), lk_ms(t), -1, lk_ms(w_P), 519);
+                    if (!r3) last_start = hs.start, last_held = hs.held;
+                    if (!r3 && o.const_hold) last_held = 519;
+                }
+                if (enabled) std::fill(first_done.begin(), first_done.end(), 0);
+            } else if (e < 0.0008) {                // pause / resume (SWEEP_RUN: a pause cancels first - on_sweep_run)
+                r_paused = !r_paused;
+                if (r_paused && waiting && !r3) to_h.push_back({t + Lc, 1, 0, 0});
+                to_h.push_back({t + Lc, r_paused ? 2 : 3, 0, 0});
+            } else if (e < 0.0010) {                // a mode change away and back (heimdall drops the request; nothing sent out of the mode)
+                r_mode = !r_mode;
+                if (!r_mode && waiting && !r3) to_h.push_back({t + Lc, 1, 0, 0});   // (before_mode_command: the cancel before the mode command)
+                to_h.push_back({t + Lc, r_mode ? 4 : 5, 0, 0});
+                if (r_mode) std::fill(first_done.begin(), first_done.end(), 0);
+            } else if (e < 0.0012) {                // a dwell change: a plan change (heimdall drops the request; the receiver's
+                hp = 1 + int(U(rng) * 20);          // plan moves first - the wait is abandoned, a cancel anyway)
+                to_h.push_back({t + Lc, 6, hp, 0});
+                plan_ev = true;
+            } else if (e < 0.00125) {               // heimdall restarted: 2 s without data or status, the request gone
+                down_until = t + lk_ticks(2000);
+                req.on = false;
+                if (att) holds.push_back({att_t, t}), att = 0;
+            } else if (e < 0.0014) {
+                noise_seen = true;                   // a noise packet reaches the tap
+            } else if (e < 0.0015) {
+                layout_ev = true;                    // the channel count changes in the stream
+            } else if (e < 0.0017) {
+                refuse_next = true;                  // heimdall refuses the next ask
+            }
+        }
+        const bool up = t >= down_until;
+        if (t == down_until) h_paused = r_paused, h_mode = r_mode;   // (back up: the receiver's settings replayed - run, mode)
+        // --- heimdall: commands
+        for (size_t i = 0; i < to_h.size();) {
+            if (to_h[i].t > t) {
+                i++;
+                continue;
+            }
+            const Msg m = to_h[i];
+            to_h.erase(to_h.begin() + long(i));
+            if (!up) continue;
+            if (m.kind == 0) {
+                if (!h_mode || refuse_next) {
+                    refuse_next = false;
+                    to_r.push_back({t + Lc, 1, 0, 0});
+                    continue;
+                }
+                if (att) holds.push_back({att_t, t}), att = 0, released = true;   // replaced: its dwell ends at once
+                req = {true, m.a, m.b, ++ids};
+                to_r.push_back({t + Lc, 0, 0, 0});
+            } else if (m.kind == 1) {
+                if (!h_mode) continue;                                       // (refused out of the mode: nothing changes)
+                req.on = false;
+                if (att) holds.push_back({att_t, t}), att = 0, released = true, vvalid = 1 << 20;   // the dwell ends at once
+            } else if (m.kind == 2 || m.kind == 3) {
+                h_paused = m.kind == 2;
+                if (h_paused && att) holds.push_back({att_t, t}), att = 0;   // the dwell ends unserved, the request stands
+            } else if (m.kind == 4 || m.kind == 5) {
+                h_mode = m.kind == 4;
+                req.on = false;
+                if (att) holds.push_back({att_t, t}), att = 0;
+                cur = 0, vpos = 0, vvalid = 0;
+                w_down = true;   // (the tuners jumped: a look waiting now got no fair chance - the ground truth of I4)
+            } else if (m.kind == 6) {
+                req.on = false;
+                if (att) holds.push_back({att_t, t}), att = 0;
+                cur = 0, vpos = 0, vvalid = 0;
+                w_down = true;
+            }
+        }
+        // --- heimdall: this packet
+        uint32_t on = 0;
+        if (up && h_mode) {
+            if (!h_paused && vpos == 0) released = false;
+            const bool valid = h_paused || vpos >= ov;
+            // (attached in the dwell - after the retune's settle and the flag's clear, as wait_dwell does)
+            if (!h_paused && valid && req.on && !att && !released && req.round == cur) att = req.id, att_t = t;
+            if (valid)
+                for (int k = 0; k < K; k++)
+                    if (!fails(k, cur)) on |= 1u << k;
+            if (!h_paused) {
+                vpos++;
+                if (valid) vvalid++;
+                const int want = att ? std::max(req.P, hp) : hp;
+                if (vvalid >= want) {
+                    if (att) {
+                        holds.push_back({att_t, t + 1});
+                        if (req.on && req.id == att) req.on = false;   // done
+                        att = 0;
+                    }
+                    cur = (cur + 1) % Rn, vpos = 0, vvalid = 0;
+                }
+            }
+            if (int64_t(t) % 73 == 0) to_r.push_back({t + Lc, 2, req.on ? 1 : 0, 0});
+        }
+        pipe.push_back({t + Lp, up && h_mode ? on : 0u, cur, h_paused, false});
+        // I1: nothing of ours stands at heimdall once the receiver stopped waiting (its cancel's way apart)
+        if (!waiting && (req.on || att) && t > last_end + Lc + 1) {
+            char b[160];
+            std::snprintf(b, sizeof b, "I1: a request stands at heimdall %.0f ms after the receiver stopped waiting", double(lk_ms(t - last_end)));
+            return b;
+        }
+        // --- the receiver: lines from heimdall
+        for (size_t i = 0; i < to_r.size();) {
+            if (to_r[i].t > t) {
+                i++;
+                continue;
+            }
+            const Msg m = to_r[i];
+            to_r.erase(to_r.begin() + long(i));
+            if (m.kind == 0 && hm == 1) hm = 2;
+            else if (m.kind == 1 && hm == 1) hm = 4;
+            else if (m.kind == 2 && hm == 2 && m.a == 0) hm = 3, gone_t = t;
+        }
+        // --- the tap: the packets arriving now
+        while (!pipe.empty() && pipe.front().t <= t) {
+            const Pkt p = pipe.front();
+            pipe.erase(pipe.begin());
+            if (!waiting) continue;
+            // (R3: data made after the ask came for a waited tuner while heimdall stood - or after the receiver resumed -, heimdall
+            // not down nor jumped in the wait)
+            if (r3 && p.on && !w_down && p.t - Lp >= ask_t && (p.paused || !r_paused)) w_could = true;
+            for (int k = 0; k < K; k++) {
+                if (full[size_t(k)]) continue;
+                const int want_hop = r3 ? -1 : k * Rn + w_round;
+                const int at = (p.on >> k) & 1 ? k * Rn + p.round : -1;
+                const bool ok = at >= 0 && (r3 ? true : at == want_hop);
+                if (r3 && ok && at != cur_hop[size_t(k)]) cur_hop[size_t(k)] = at, run[size_t(k)] = 0;
+                if (!ok) {
+                    run[size_t(k)] = 0;
+                    continue;
+                }
+                if (run[size_t(k)] == 0) run_t[size_t(k)] = t;
+                if (++run[size_t(k)] >= LK_NEED) full[size_t(k)] = 1;
+            }
+        }
+        // --- the receiver: the wait
+        if (waiting) {
+            R::LookWait w;
+            const bool resumed = paused0 && !r_paused;
+            w.abandon = !enabled || !r_mode || plan_ev || (!r3 && r_paused) || (resumed && !o.resume_kept);
+            w.noise = noise_seen;
+            w.layout = layout_ev;
+            bool all = true, any = false;
+            for (int k = 0; k < K; k++) all = all && full[size_t(k)], any = any || full[size_t(k)];
+            w.full = all;
+            w.gone = !r3 && hm == 3 && !o.reask_same && (o.gone_at_once || R::look_gone(lk_ms(gone_t), lk_ms(t)));
+            w.refused = !r3 && hm == 4;
+            w.timed_out = t > deadline;
+            if (!up || hm == 4 || w_down) w_could = false, w_down = true;
+            if (w.noise || w.layout || !up || (r3 && resumed)) w_disturbed = true;
+            R::LookEnd end = R::look_end(w);
+            if (end == R::LookEnd::TIMEOUT && o.reask_same && !r3) {   // the old machine: the same round asked again, no pace
+                to_h.push_back({t + Lc, 0, w_round, w_P});
+                hm = 1;
+                deadline = t + lk_ticks(int64_t(2 * Rn * (hp + ov) * LK_TICK_MS) + 2000 + lk_ms(w_P));
+                misses++;
+                end = R::LookEnd::WAIT;
+            }
+            if (end != R::LookEnd::WAIT) {
+                noise_seen = layout_ev = false;
+                waiting = false;
+                R::LookAfter a = R::look_after(end);
+                if (o.no_cancel_fault && (end == R::LookEnd::NOISE || end == R::LookEnd::LAYOUT)) a.cancel = false;
+                if (!r3 && a.cancel && r_mode) to_h.push_back({t + Lc, 1, 0, 0});
+                last_end = t;
+                int nfull = 0;
+                int64_t tap_start = -1;
+                for (int k = 0; k < K; k++)
+                    if (full[size_t(k)]) nfull++, tap_start = std::max(tap_start, lk_ms(run_t[size_t(k)]));
+                if (!r3) {
+                    const R::HoldSpan hs = o.unseen_from_ask && tap_start < 0 ? R::HoldSpan{lk_ms(ask_t), 519}
+                                                                              : R::hold_span(lk_ms(ask_t), lk_ms(t), tap_start, lk_ms(w_P), 519);
+                    last_start = hs.start;
+                    last_held = o.const_hold ? 519 : hs.held;
+                }
+                // B1 (R2b): a held look nothing disturbed, every tuner delivering, ends full
+                bool all_deliver = true;
+                for (int k = 0; k < K; k++) all_deliver = all_deliver && !fails(k, w_round);
+                if (!r3 && all_deliver && !w_disturbed && end != R::LookEnd::FULL && end != R::LookEnd::ABANDON && end != R::LookEnd::REFUSED)
+                    return std::string("B1: an undisturbed hold ended ") + R::look_end_name(end) + " without every snapshot";
+                if (a.counts) {
+                    const bool miss = o.miss_any ? nfull < K : R::look_missed(a, nfull);
+                    if (miss) {   // (the park comes at 3 in a row - so a miss must never be one where data came)
+                        misses++;
+                        if (w_could) {
+                            std::string d;
+                            for (int k = 0; k < K; k++) d += " " + std::to_string(run[size_t(k)]) + "@" + std::to_string(cur_hop[size_t(k)]);
+                            return "I4: a miss (towards the park \"no data\") with a tuner that could deliver (" + std::string(R::look_end_name(end)) +
+                                   (r3 ? ", R3" : "") + "; heimdall paused " + std::to_string(h_paused) + " mode " + std::to_string(h_mode) +
+                                   ", runs" + d + ", waited " + std::to_string(lk_ms(t - ask_t)) + " ms)";
+                        }
+                    } else {
+                        misses = 0;
+                    }
+                    if (!r3) {
+                        sw_holds++;
+                        counted++;
+                        round_last[size_t(w_round)] = counted;
+                        seq++;
+                        for (int h : rounds[size_t(w_round)]) hop[size_t(h)].last_seq = seq;
+                    }
+                    if (a.analyse)
+                        for (int k = 0; k < K; k++)
+                            if (full[size_t(k)]) {
+                                const int h = r3 ? cur_hop[size_t(k)] : k * Rn + w_round;
+                                analysed[size_t(h)]++;
+                                first_done[size_t(h)] = 1;
+                            }
+                    if (w_first && !w_first_ok) return "C3: a first look whose hops had all been looked at since the restart";
+                }
+            }
+        }
+        // --- the receiver: the next look
+        if (!waiting && enabled && r_mode && up) {
+            r3 = r_paused;
+            if (!r3 && last_start != INT64_MIN && lk_ms(t) < R::next_hold_ms(last_start, last_held, 0.15)) continue;
+            if (!r3 && t < last_end + 1) continue;
+            bool rr = false;
+            const int r = r3 ? cur : R::choose_round(hop, rounds, sw_holds, rr);
+            if (r < 0) continue;
+            // C3: the first-look flag as the service computes it
+            w_first = false, w_first_ok = false;
+            for (int k = 0; k < K; k++) {
+                const int h = k * Rn + (r3 ? cur : r);   // (paused: the hop the tuner stands on, from its header)
+                if (!first_done[size_t(h)]) w_first = true, w_first_ok = true;
+            }
+            if (r3 && o.paused_first) w_first = true;
+            waiting = true;
+            paused0 = r3;
+            w_round = r;
+            w_P = o.packets_no_dwell ? 76 : R::look_request_packets(76, int(std::llround(hp * LK_TICK_MS)), 733);
+            ask_t = t;
+            std::fill(run.begin(), run.end(), 0);
+            std::fill(full.begin(), full.end(), 0);
+            std::fill(cur_hop.begin(), cur_hop.end(), -1);
+            noise_seen = layout_ev = false;
+            w_disturbed = false;
+            w_could = false, w_down = false;
+            plan_ev = false;
+            if (!r3)   // (held: a tuner of the round that delivers; R3: data seen by the tap - above)
+                for (int k = 0; k < K; k++) w_could = w_could || !fails(k, r);
+            if (!r3) {
+                to_h.push_back({t + Lc, 0, r, w_P});
+                hm = 1;
+            } else {
+                hm = 0;
+            }
+            const int64_t sweep_ms = int64_t(Rn * (hp + ov) * LK_TICK_MS);
+            deadline = t + lk_ticks(r3 ? 2000 + 519 : 2 * sweep_ms + 2000 + lk_ms(w_P));
+        }
+        // I3: every round within 4 R counted holds
+        for (int r = 0; r < Rn; r++)
+            if (counted >= 4 * Rn && round_last[size_t(r)] >= 0 && counted - round_last[size_t(r)] > 4 * Rn)
+                return "I3: round " + std::to_string(r) + " not looked at within 4 R holds";
+        if (counted >= 4 * Rn && !events)
+            for (int r = 0; r < Rn; r++)
+                if (round_last[size_t(r)] < 0) return "I3: round " + std::to_string(r) + " never looked at";
+    }
+    // I3: the failing round's other hops analysed
+    if (fail_k >= 0 && counted >= 8 * Rn)
+        for (int k = 0; k < K; k++)
+            if (k != fail_k && analysed[size_t(k * Rn + fail_r)] == 0)
+                return "I3: the failing round's hop " + std::to_string(k * Rn + fail_r) + " never analysed";
+    // I2: heimdall's holds, start to start, against held / 0.15 (less the latency the receiver cannot see)
+    std::sort(holds.begin(), holds.end(), [](const Hold& a, const Hold& b) { return a.s < b.s; });
+    if (n_holds) *n_holds = int(holds.size());
+    for (size_t i = 1; i < holds.size(); i++) {
+        const double held = double(lk_ms(holds[i - 1].e - holds[i - 1].s - (Lp + Lc + 1)));
+        const double gap = double(lk_ms(holds[i].s - holds[i - 1].s));
+        if (gap + 1.0 < std::max(held, 0.0) / 0.15 - double(lk_ms(Lp + 1))) {
+            char b[200];
+            std::snprintf(b, sizeof b, "I2: holds %.0f ms apart, the first held %.0f ms (R6 wants %.0f)", gap, double(lk_ms(holds[i - 1].e - holds[i - 1].s)),
+                          std::max(held, 0.0) / 0.15);
+            return b;
+        }
+    }
+    return "";
+}
+
+void run_look_end(int rounds, uint64_t seed) {
+    // the pure functions: look_request_packets leaves a whole snapshot after the arming whatever the dwell (B1),
+    // hold_span's bound, look_end's order, look_after's rules
+    {
+        int bad = 0, n = 0;
+        std::string first;
+        std::mt19937_64 rng(seed);
+        for (int dwell = 5; dwell <= 5000; dwell += (dwell < 200 ? 5 : 50)) {
+            n++;
+            const int64_t hop = (int64_t(dwell) * 2400000 + 16384000 - 1) / 16384000;
+            const int P = R::look_request_packets(76, dwell, 733);
+            // a request landing with hop - 1 of the dwell's packets out: P - (hop - 1) left after the arming
+            const bool ok = P <= 733 && (P - (hop - 1) >= LK_NEED || P == 733) && P >= 76;
+            if (!ok && !bad++) first = "look_request_packets at dwell " + std::to_string(dwell) + ": " + std::to_string(P);
+        }
+        for (int i = 0; i < rounds; i++) {
+            n++;
+            const int64_t ask = int64_t(rng() % 100000), end = ask + int64_t(rng() % 20000), maxh = 500 + int64_t(rng() % 5000), minh = 519;
+            const bool seen = rng() % 2;
+            const int64_t tap = seen ? ask - 50 + int64_t(rng() % uint64_t(end - ask + 100)) : -1;
+            const R::HoldSpan s = R::hold_span(ask, end, tap, maxh, minh);
+            bool ok = s.held >= std::min(minh, maxh) && s.held <= maxh;
+            if (!seen) {
+                ok = ok && s.start >= ask;
+                // every hold heimdall could have made inside [ask, end] is paced at least as long
+                for (int j = 0; j < 20 && ok; j++) {
+                    const int64_t st = ask + int64_t(rng() % uint64_t(end - ask + 1));
+                    const int64_t d = std::min(end - st, maxh);
+                    ok = double(s.start) + double(s.held) / 0.15 + 1e-6 >= double(st) + double(d) / 0.15;
+                }
+            }
+            if (!ok && !bad++) first = "hold_span(" + std::to_string(ask) + ", " + std::to_string(end) + ", " + std::to_string(tap) + ")";
+        }
+        for (int m = 0; m < 256; m++) {
+            n++;
+            R::LookWait w;
+            w.abandon = m & 1, w.noise = m & 2, w.layout = m & 4, w.old_heimdall = m & 8, w.full = m & 16, w.gone = m & 32, w.refused = m & 64,
+            w.timed_out = m & 128;
+            const R::LookEnd e = R::look_end(w);
+            const R::LookAfter a = R::look_after(e);
+            bool ok = (e == R::LookEnd::WAIT) == (m == 0);
+            if (w.abandon) ok = ok && e == R::LookEnd::ABANDON && !a.analyse && !a.counts;
+            if (!w.abandon && (w.noise || w.layout)) ok = ok && !a.analyse && !a.counts && a.cancel;
+            if (e == R::LookEnd::FULL || e == R::LookEnd::TIMEOUT || e == R::LookEnd::REFUSED) ok = ok && a.cancel && a.analyse;
+            if (e == R::LookEnd::GONE) ok = ok && !a.cancel && a.analyse;
+            if (!ok && !bad++) first = "look_end / look_after on flags " + std::to_string(m);
+        }
+        report("R2b / R12b: look_request_packets, hold_span, look_end", false, bad, n, 0, 0, first);
+    }
+    // the model: directed cases (the same for every seed) and random ones
+    struct D {
+        int R, K, hp, fk, fr, Lc, Lp;
+        bool ev;
+    };
+    const std::vector<D> dir = {
+        {3, 5, 1, 1, 0, 1, 2, false},     // A1 (rev1 t2_fail): 430 - 450 MHz, 5 tuners, tuner 1 failing in round 0, dwell 5
+        {3, 5, 15, -1, 0, 1, 2, false},   // B1 (rev1 t1_d100): dwell 100, nothing failing
+        {3, 5, 15, 1, 0, 1, 2, false},    // both: a failing tuner at dwell 100 (the hold ends by heimdall: P packets)
+        {4, 1, 15, 0, 2, 1, 3, false},    // one tuner failing a round of its own (an unseen hold)
+        {6, 2, 3, 0, 1, 1, 2, true},      // events
+        {3, 5, 1, 1, 0, 2, 4, true},
+        {8, 3, 15, 2, 5, 1, 2, true},
+        {5, 2, 7, -1, 0, 0, 1, true},
+        {3, 5, 15, -1, 0, 1, 30, false},  // a slow stream (205 ms from heimdall to the tap): the status "over" before the last packets
+        {4, 3, 2, -1, 0, 0, 20, true},
+    };
+    struct C {
+        const char* name;
+        LkOpt o;
+        bool mutant;
+    };
+    std::vector<C> cases;
+    cases.push_back({"look end + pace: the sweep branch's model (I1-I4, B1, C3)", {}, false});
+    {
+        LkOpt o;
+        o.reask_same = true;
+        cases.push_back({"mutant: A1 the same round again on a timeout", o, true});
+    }
+    {
+        LkOpt o;
+        o.miss_any = true;
+        cases.push_back({"mutant: a miss when any tuner's snapshot is missing", o, true});
+    }
+    {
+        LkOpt o;
+        o.no_cancel_fault = true;
+        cases.push_back({"mutant: C1 no cancel on noise / layout", o, true});
+    }
+    {
+        LkOpt o;
+        o.const_hold = true;
+        cases.push_back({"mutant: R6 from 519 ms, not the time held", o, true});
+    }
+    {
+        LkOpt o;
+        o.unseen_from_ask = true;
+        cases.push_back({"mutant: an unseen hold from the ask, 519 ms", o, true});
+    }
+    {
+        LkOpt o;
+        o.packets_no_dwell = true;
+        cases.push_back({"mutant: B1 P without the dwell's packets", o, true});
+    }
+    {
+        LkOpt o;
+        o.resume_kept = true;
+        cases.push_back({"mutant: C2 a paused capture runs on after the resume", o, true});
+    }
+    {
+        LkOpt o;
+        o.paused_first = true;
+        cases.push_back({"mutant: C3 every paused capture a first look", o, true});
+    }
+    {
+        LkOpt o;
+        o.gone_at_once = true;
+        cases.push_back({"mutant: heimdall's \"over\" ends the look at once", o, true});
+    }
+    const int64_t T = lk_ticks(1200 * 1000);   // 20 minutes of each
+    for (const C& c : cases) {
+        int db = 0, rb = 0, nh = 0, h = 0;
+        std::string first;
+        for (size_t i = 0; i < dir.size(); i++) {
+            const D& d = dir[i];
+            for (uint64_t s = 1; s <= 3; s++) {
+                const std::string e = look_sim(4242 + s * 101 + i, d.R, d.K, d.hp, d.fk, d.fr, d.Lc, d.Lp, d.ev, T, c.o, &h);
+                nh += h;
+                if (!e.empty() && !db++) first = e;
+            }
+        }
+        std::mt19937_64 rng(seed);
+        std::uniform_real_distribution<double> U(0.0, 1.0);
+        const int nr = std::max(6, rounds / 2000);
+        for (int i = 0; i < nr; i++) {
+            const int Rn = 2 + int(U(rng) * 10), K = 1 + int(U(rng) * 5), hp = 1 + int(U(rng) * 30);
+            const int fk = U(rng) < 0.7 ? int(U(rng) * K) : -1, fr = int(U(rng) * Rn);
+            const std::string e = look_sim(rng(), Rn, K, hp, fk, fr, int(U(rng) * 4), int(U(rng) * 6), U(rng) < 0.7, T / 2, c.o, &h);
+            nh += h;
+            if (!e.empty() && !rb++ && first.empty()) first = e;
+        }
+        if (!c.mutant) std::printf("  (the model: %d heimdall holds checked over %d runs of 10 - 20 minutes)\n", nh, int(dir.size()) * 3 + nr);
+        report(c.name, c.mutant, db, int(dir.size()) * 3, rb, nr, first);
+    }
+}
+
 // R5b: the busy test's pace (busy_pace_due / busy_pace_spent) on a simulated sweep - hops committed
 // in turn by K tuners, a dwell with jitter, test costs that jitter and jump (spikes), a stall (no
 // commit for seconds, the gate open), a reset (the gate closed and opened) - against P1 - P4
@@ -3291,9 +4299,13 @@ void run_busy_pace(int rounds, uint64_t seed) {
 }
 
 void run_sweep(int rounds, uint64_t seed) {
+    run_look_end(rounds, seed);
+    if (std::getenv("SIGCLASS_ONLY_LOOK")) return;   // (=1: the look's end and pace only - with SIGCLASS_ONLY_SWEEP)
     run_busy_pace(rounds, seed);
     run_choose(rounds, seed);
     run_sweep_sim(rounds, seed);
+    run_confirm(rounds, seed);
+    run_mode_budget(rounds, seed);
     run_expiry();
     run_merge(rounds, seed);
     run_merge_tracker(rounds, seed);
@@ -3310,13 +4322,15 @@ int main(int argc, char** argv) {
     const uint64_t seed = argc > 2 ? std::strtoull(argv[2], nullptr, 10) : 12345;
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
     std::printf("rounds %d, seed %llu\n", rounds, static_cast<unsigned long long>(seed));
-    run_dedupe(rounds, seed);
-    run_sticky(rounds, seed);
-    run_reps(rounds, seed);
-    run_bands(rounds, seed);
-    run_sched(rounds, seed);
-    run_ids(rounds, seed);
-    run_budget(rounds, seed);
+    if (!std::getenv("SIGCLASS_ONLY_SWEEP")) {   // (=1: the sweep-mode rules only - a quicker loop while working on them)
+        run_dedupe(rounds, seed);
+        run_sticky(rounds, seed);
+        run_reps(rounds, seed);
+        run_bands(rounds, seed);
+        run_sched(rounds, seed);
+        run_ids(rounds, seed);
+        run_budget(rounds, seed);
+    }
     run_sweep(rounds, seed);
     std::printf("%s\n", g_fails ? "FAILED" : "all passed");
     return g_fails ? 1 : 0;

@@ -1514,6 +1514,18 @@ for one snapshot of every tuner of that round. The wire form is in
   worker holds from the header to the count), after the counter step: every
   set it counts carries the new counter. Without looks this only matters for
   K' = H plans, whose visits could show hop_packets - 1; now >= hop_packets.
+- **The time held** (`held` / `held_ms` in the status' `look`, 2026-12-06,
+  job 18dfafea worker R4, after the independent review): Signal ID now asks
+  for the snapshot's packets + one dwell's and CANCELS once its snapshots
+  are full, so most of its holds end cancelled and are counted in neither
+  `done` nor `short`. `look_held` (+ 1 at the attach) and `look_held_ns`
+  (+ attach to detach in `wait_dwell`'s `detach`, whatever ended the dwell:
+  done, short, replaced, cancelled, the plan dropping it) are atomics - two
+  adds on the hop thread per held dwell, nothing new under a lock. A hold
+  under way enters `held_ms` when it ends. So the 15 % hold share (R6) is
+  read where it is paid. Every refusal's message now starts
+  `set_sweep_look: ` (the client counts and logs its own refusals by it; the
+  "round must be ..." texts had no "look" in them and went unseen).
 - **Invariants** (each tested below): (I1) a request is served by exactly
   one dwell, of its round, of >= max(P, hop_packets) valid sets with its
   round's frequencies, flag 0, one 8091 counter, no gap; every other visit

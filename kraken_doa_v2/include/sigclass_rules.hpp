@@ -474,6 +474,44 @@ struct Budget {
     }
 };
 
+// R6's budget across modes (2026-12-06): sweep mode's looks run on their own Budget (share 0.15,
+// no floor per snapshot - min_s 0; the 10 s ceiling), the other modes' on theirs (4 %, 1 .. 10 s).
+// ONE clock: the next look, whichever mode, waits out the period the latest look planned (`last`
+// names the budget that planned it); a first look may skip that rest only when the latest look was
+// of its own mode - never across a change between sweep mode and the others. TWO debts: each
+// Budget's debt is run up only by its own mode's first looks and paid only by the periods its own
+// looks planned (at a change the period waited out is the latest look's, so it pays THAT mode's
+// debt). Invariants (tested, run_mode_budget): (a) a look of the other modes plans exactly the old
+// rule's period from its own debt, and without sweep-mode looks the periods are exactly the old
+// rule's; (b) a sweep-mode look never changes the other modes' debt, nor theirs sweep mode's;
+// (c) no look starts before the latest look's period across a change of mode; (d) each mode's
+// analysis <= its share x the time after its looks (each look owns the time to the next look's
+// start) + its debt cap + one look; the total over any run <= 0.15 x W + both caps + one look.
+// Mode class: 0 the other modes, 1 sweep mode.
+struct ModeBudgets {
+    Budget b[2];
+    int last = -1;   // the class whose look planned the period running now (-1: no look yet)
+    ModeBudgets() {
+        b[1].share = 0.15;
+        b[1].min_s = 0.0;
+    }
+    double planned_s() const { return last < 0 ? 0.0 : b[last].planned_s; }
+    bool may_skip(int m, double elapsed_s, double ana_s, double debt_cap_s) const {
+        if (last >= 0 && last != m) return false;   // (no skip across a change of mode)
+        return b[m].may_skip(elapsed_s, ana_s, debt_cap_s);
+    }
+    // the next look (of class m) starts elapsed_s after the latest one's start
+    void started(int m, double elapsed_s, double ana_s) {
+        if (last < 0) return;
+        b[last].started(elapsed_s, ana_s);   // (across a change: waited out - pays the latest look's own mode)
+        (void)m;
+    }
+    double plan(int m, double ana_s) {
+        last = m;
+        return b[m].plan(ana_s);
+    }
+};
+
 // --- sweep mode: looks on a held round (2026-12-06) ---------------------------------
 // docs/dev/signal-classifier.md, "Sweep mode: looks on a held round" (the contract C2,
 // R1 - R12; the receiver's part). The rules below are pure: no clock, no hidden state.
@@ -488,7 +526,13 @@ struct SweepHop {
     bool hot = false;
     bool in_view = false;
     int64_t last_seq = -1;
+    // R4b: its latest look left a track seen once that the one-hit rule held back (a class, not
+    // hidden, not sure) - one_hit; that latest look was itself a confirming look - confirmed
+    bool one_hit = false;
+    bool confirmed = false;
 };
+// R4b: the hop wants a confirming look - once per ordinary look (never two in a row)
+inline bool sweep_wants_confirm(const SweepHop& s) { return s.one_hit && !s.confirmed && s.last_seq >= 0; }
 // holds: the holds taken so far (the slot counter). Every fourth hold (holds % 4 == 3)
 // goes to the round robin; the other three to the busy queue while it is not empty
 // (else to the round robin as well). rr = which queue the pick came from.
@@ -509,9 +553,29 @@ struct SweepHop {
 // waits more than floor(4 B / 3) + 2 holds for its next look (B = rounds with a hot hop);
 // P4 the choice is a function of its arguments only, unchanged when every last_seq is
 // shifted by a constant (no clock). Returns -1 when no round has a hop.
-inline int choose_round(const std::vector<SweepHop>& hop, const std::vector<std::vector<int>>& rounds, int64_t holds, bool& rr) {
+// R4b, the confirming look (2026-12-06): a round with a hop that wants one
+// (sweep_wants_confirm: its latest look, an ordinary one, left a one-hit track the one-hit rule
+// held back) goes ahead of the busy queue's tiers (1) - (3) in a busy slot (tier 0: the wanting hop
+// looked at longest ago first, then the lower round); never in the round-robin slot. `confirm`
+// says the pick was one: the caller then marks EVERY hop of the round `confirmed` (its look was a
+// confirming one), so no hop gets two confirming looks in a row and a round's confirm wants an
+// ordinary look of it first. With R4b the invariants are (tested, run_choose):
+//  P1 unchanged (the round-robin slot is untouched);
+//  P2 while a hot hop never looked at exists, every busy-slot pick that is NOT a confirming look
+//     holds one;
+//  P3 with the hot map fixed, no hot hop waits more than 4 B + 2 holds - three times the bound
+//     without R4b: a confirming hold needs an ordinary hold of its round since its last one, so of
+//     any 4 holds (1 round robin, 3 busy) at least 1 is an ordinary busy pick; in the worst case
+//     (every ordinary look leaves a one-hit track) the busy slots go confirm, confirm, ordinary.
+//     A hop that makes a new one-hit track in every look therefore cannot starve the others;
+//  P5 when some round wants a confirming look, every busy-slot pick is a confirming one, and a
+//     confirming pick holds a hop that wants one (the earliest-looked such hop first);
+//  P6 no hop gets two confirming looks in a row.
+inline int choose_round(const std::vector<SweepHop>& hop, const std::vector<std::vector<int>>& rounds, int64_t holds, bool& rr,
+                        bool& confirm) {
     const int R = int(rounds.size());
     rr = false;
+    confirm = false;
     struct Key {
         int tier = 4;
         int64_t a = 0, b = 0, c = 0;   // compared in order, smaller first
@@ -528,11 +592,17 @@ inline int choose_round(const std::vector<SweepHop>& hop, const std::vector<std:
         if (rounds[size_t(r)].empty()) continue;
         int n1 = 0, n2 = 0, nhot = 0;
         int64_t oldest_hot = std::numeric_limits<int64_t>::max(), oldest = std::numeric_limits<int64_t>::max();
+        int64_t oldest_confirm = std::numeric_limits<int64_t>::max();
+        bool wants_confirm = false;
         bool view_at_oldest = false;
         int n_at_oldest = 0;
         for (int h : rounds[size_t(r)]) {
             const SweepHop& s = hop[size_t(h)];
             oldest = std::min(oldest, s.last_seq);
+            if (sweep_wants_confirm(s)) {
+                wants_confirm = true;
+                oldest_confirm = std::min(oldest_confirm, s.last_seq);
+            }
             if (!s.hot) continue;
             nhot++;
             if (s.last_seq < 0) {
@@ -556,9 +626,10 @@ inline int choose_round(const std::vector<SweepHop>& hop, const std::vector<std:
             best_rr = r;
             kr = k_rr;
         }
-        if (nhot == 0) continue;
+        if (nhot == 0 && !wants_confirm) continue;
         Key k;
-        if (n1 > 0) k = {1, -n1, r, 0};
+        if (wants_confirm) k = {0, oldest_confirm, r, 0};   // R4b
+        else if (n1 > 0) k = {1, -n1, r, 0};
         else if (n2 > 0) k = {2, -n2, r, 0};
         else k = {3, oldest_hot, view_at_oldest ? 0 : 1, int64_t(-n_at_oldest) * (int64_t(1) << 32) + r};
         if (best_busy < 0 || less(k, kb)) {
@@ -567,9 +638,17 @@ inline int choose_round(const std::vector<SweepHop>& hop, const std::vector<std:
         }
     }
     if (best_rr < 0) return -1;
-    if (holds % 4 != 3 && best_busy >= 0) return best_busy;
+    if (holds % 4 != 3 && best_busy >= 0) {
+        confirm = kb.tier == 0;
+        return best_busy;
+    }
     rr = true;
     return best_rr;
+}
+// (R4 alone: no hop wants a confirming look)
+inline int choose_round(const std::vector<SweepHop>& hop, const std::vector<std::vector<int>>& rounds, int64_t holds, bool& rr) {
+    bool confirm = false;
+    return choose_round(hop, rounds, holds, rr, confirm);
 }
 
 // R6: holds take at most `share` of the time - the next hold is asked for no earlier
@@ -876,6 +955,121 @@ inline std::vector<size_t> cap_tracks(const std::vector<uint8_t>& in_view, const
         out.push_back(i);
     }
     return out;
+}
+
+// --- sweep mode: how a look ends and the pace after it (2026-12-06, after the independent
+// review: R2b, R12b, R1b; docs/dev/signal-classifier.md, *The receiver (sweep mode)*) ----------
+// R2b: the packets a hold asks for. heimdall counts its P packets from the dwell's flag clear,
+// the tap from its arming; a request that reaches heimdall inside a running dwell of its round
+// finds at most hop_packets - 1 of that dwell's packets out already (the dwell would have
+// ended), so P = the snapshot's packets (look_packets, its 2 spare included) + hop_packets
+// leaves the whole snapshot after the arming. hop_packets is heimdall's sweep_hop_packets
+// (ceil(dwell_ms x 2.4e6 / (1000 x 16384)), at least 1); P is limited to heimdall's ceiling
+// (max_packets: then, at dwells over ~4.5 s, a hold that lands late in a dwell can stay short
+// of a snapshot - R12b ends that look with what came).
+inline int look_request_packets(int look_packets, int dwell_ms, int max_packets) {
+    const int64_t num = static_cast<int64_t>(std::max(dwell_ms, 0)) * 2400000, den = int64_t(1000) * 16384;
+    const int64_t hop = std::max<int64_t>(1, (num + den - 1) / den);
+    return static_cast<int>(std::clamp<int64_t>(look_packets + hop, 1, max_packets));
+}
+// The time n packets take at 2.4 MS/s (ms, rounded up)
+inline int64_t packets_ms(int n) { return (static_cast<int64_t>(std::max(n, 0)) * 16384 * 1000 + 2399999) / 2400000; }
+
+// R12b / R1b: what ends the wait for a look, first match wins:
+//  ABANDON  Signal ID off, a stop, a mode change, a plan change (heimdall drops it too), the
+//           sweep paused during a hold, or resumed during a paused (R3) capture - nothing analysed
+//  NOISE    the noise source in a packet (parked as elsewhere) - nothing analysed
+//  LAYOUT   the channel count changed in the stream - nothing analysed (the buffers' channels moved)
+//  OLD      heimdall has no set_sweep_look (its status, or "Unknown command" before its status said)
+//  FULL     every waited snapshot is full
+//  GONE     heimdall's status: our request (which it had taken) stands no more - done, short or
+//           dropped; nothing more will come of it. It counts LOOK_GONE_GRACE_MS after the status
+//           said so: heimdall's status leaves at the hold's last packet, while that packet still
+//           has the stream's pipeline (conversion, 8091, the receiver's queue) ahead of it - a
+//           snapshot that completes in the grace ends the look FULL
+//  REFUSED  heimdall refused it ("set_sweep_look: ...")
+//  TIMEOUT  the timeout (R12: two sweeps + 2 s + the longest hold)
+enum class LookEnd { WAIT, ABANDON, NOISE, LAYOUT, OLD, FULL, GONE, REFUSED, TIMEOUT };
+constexpr int64_t LOOK_GONE_GRACE_MS = 300;
+// GONE once the grace has passed since the status said it (gone_ms: then, < 0 not said)
+inline bool look_gone(int64_t gone_ms, int64_t now_ms) { return gone_ms >= 0 && now_ms - gone_ms >= LOOK_GONE_GRACE_MS; }
+struct LookWait {
+    bool abandon = false, noise = false, layout = false, old_heimdall = false, full = false, gone = false, refused = false,
+         timed_out = false;
+};
+inline LookEnd look_end(const LookWait& w) {
+    if (w.abandon) return LookEnd::ABANDON;
+    if (w.noise) return LookEnd::NOISE;
+    if (w.layout) return LookEnd::LAYOUT;
+    if (w.old_heimdall) return LookEnd::OLD;
+    if (w.full) return LookEnd::FULL;
+    if (w.gone) return LookEnd::GONE;
+    if (w.refused) return LookEnd::REFUSED;
+    if (w.timed_out) return LookEnd::TIMEOUT;
+    return LookEnd::WAIT;
+}
+inline const char* look_end_name(LookEnd e) {
+    switch (e) {
+        case LookEnd::WAIT: return "wait";
+        case LookEnd::ABANDON: return "abandon";
+        case LookEnd::NOISE: return "noise";
+        case LookEnd::LAYOUT: return "layout";
+        case LookEnd::OLD: return "old";
+        case LookEnd::FULL: return "full";
+        case LookEnd::GONE: return "gone";
+        case LookEnd::REFUSED: return "refused";
+        case LookEnd::TIMEOUT: return "timeout";
+    }
+    return "?";
+}
+// What follows an end. cancel: a request of ours may still stand at heimdall, so it is cancelled
+// (R1b: nothing is left standing) - every end but GONE (heimdall said it is over) and OLD
+// (heimdall took nothing); the caller sends it only in sweep mode (R1). analyse: the full
+// snapshots are analysed (R12b: a look ends with what came) - FULL, GONE, REFUSED, TIMEOUT.
+// counts: the round counts as looked at (R4's ages, its slot counter) and, when no snapshot
+// was full, as a miss (R12: 3 in a row park "no data from the receiver"); a hop whose tuner
+// delivered nothing counts as looked at with nothing learned (its tracker's clock - R9 - does
+// not move: no snapshot, nothing seen or missed). An abandoned / noise / layout / old end
+// counts nothing (no look was had, nothing was missed).
+struct LookAfter {
+    bool cancel = false, analyse = false, counts = false;
+};
+inline LookAfter look_after(LookEnd e) {
+    LookAfter a;
+    a.cancel = e != LookEnd::GONE && e != LookEnd::OLD && e != LookEnd::WAIT;
+    a.analyse = e == LookEnd::FULL || e == LookEnd::GONE || e == LookEnd::REFUSED || e == LookEnd::TIMEOUT;
+    a.counts = a.analyse;
+    return a;
+}
+// R12: a look that counts is a miss only when no tuner's snapshot came
+inline bool look_missed(const LookAfter& a, int full_snapshots) { return a.counts && full_snapshots == 0; }
+
+// R6 after ANY ask (every end above, abandons too: no path asks outside R6): where the hold
+// began and how long it held, as the next ask's pace counts it - next_hold_ms(start, held,
+// share). tap_start_ms: when the tap's latest full tuner began its run (< 0: no tuner ran - the
+// hold, if heimdall made one, was not seen). end_ms: when the receiver stopped the hold - its
+// cancel, or when heimdall's status said the request was over (that status trails heimdall's
+// own end, so the time is never under-counted). Seen: start = the tap's start, held = end -
+// start. Not seen: heimdall may have held anywhere between the ask and the end; the start that
+// asks the longest pause - start + held / share with held = end - start up to max_hold - is
+// max(ask, end - max_hold): so the pace is never shorter than any hold heimdall could have made
+// needs. held is then limited to [min_hold, max_hold]: max_hold = the request's packets' time
+// (heimdall's hold cannot run longer, a stall ends it short); min_hold = the snapshot's time, so
+// an ask that ended at once (a refusal, a layout change) still waits min_hold / share before the
+// next - a fault that repeats cannot make the receiver ask more often than R6's 3.46 s.
+// Invariants (tested, run_look_end): start >= the ask when not seen; held within [min_hold,
+// max_hold]; for every hold heimdall could have made inside [ask, end] (start s, length d <=
+// min(end - s, max_hold)), start + held / share >= s + d / share.
+struct HoldSpan {
+    int64_t start = 0, held = 0;
+};
+inline HoldSpan hold_span(int64_t ask_ms, int64_t end_ms, int64_t tap_start_ms, int64_t max_hold_ms, int64_t min_hold_ms) {
+    HoldSpan s;
+    end_ms = std::max(end_ms, ask_ms);
+    if (tap_start_ms >= 0) s.start = std::min(tap_start_ms, end_ms);
+    else s.start = std::max(ask_ms, end_ms - max_hold_ms);
+    s.held = std::clamp(end_ms - s.start, std::min(min_hold_ms, max_hold_ms), max_hold_ms);
+    return s;
 }
 
 // R5: a hop is busy when its measured spectrum holds a level that noise alone gives in fewer

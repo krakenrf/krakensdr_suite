@@ -818,7 +818,9 @@ std::string TcpControlServer::process_command(const std::string& json_str) {
     // error that changes nothing. Before set_sweep_gains / set_sweep (the
     // substring matchers: its name starts with theirs).
     if (json_str.find("\"set_sweep_look\"") != std::string::npos) {
-        auto error = [](const std::string& m) { return "{\"status\":\"error\",\"message\":\"" + m + "\"}"; };
+        // every refusal starts "set_sweep_look: " - a client tells its own refusal from another
+        // command's by it (Signal ID counts and logs it)
+        auto error = [](const std::string& m) { return "{\"status\":\"error\",\"message\":\"set_sweep_look: " + m + "\"}"; };
         // "key": a JSON number (whitespace around the colon allowed):
         // 1 = out, 0 = absent, -1 = not a number
         auto number = [&](const char* key, double& out) -> int {
@@ -837,13 +839,13 @@ std::string TcpControlServer::process_command(const std::string& json_str) {
         };
         double pk = 0, rd = 0;
         const int has_p = number("packets", pk);
-        if (has_p == 0) return error("set_sweep_look needs packets (0 cancels)");
+        if (has_p == 0) return error("needs packets (0 cancels)");
         if (has_p < 0 || pk < 0 || pk != std::floor(pk) || pk > SWEEP_LOOK_PACKETS_MAX)
             return error("packets must be a whole number 0-" + std::to_string(SWEEP_LOOK_PACKETS_MAX));
         int64_t round = -1;
         if (pk > 0) {
             const int has_r = number("round", rd);
-            if (has_r == 0) return error("set_sweep_look needs round (0 - the plan's rounds - 1)");
+            if (has_r == 0) return error("needs round (0 - the plan's rounds - 1)");
             if (has_r < 0 || rd < 0 || rd != std::floor(rd) || rd > 1e9)
                 return error("round must be a whole number (0 - the plan's rounds - 1)");
             round = static_cast<int64_t>(rd);

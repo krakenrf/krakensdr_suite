@@ -550,7 +550,7 @@ void DataReceiver::data_receiver_thread() {
                 // in front of the sweep branch below)
                 if (sigsvc::armed())
                     sigsvc::on_packet(buffer.data() + offset + header_size, channels, samples, ch_freq_hz.data(),
-                                      noise_source != 0, is_retuning, stream_gap);
+                                      noise_source != 0, is_retuning, stream_gap, packet_seq, frequency_change_counter);
                 stream_gap = false;
 
                 // Sync active_num_elements from the wire header BEFORE the

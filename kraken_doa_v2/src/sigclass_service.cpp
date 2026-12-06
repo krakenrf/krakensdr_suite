@@ -130,7 +130,13 @@ Cap g_cap;
 constexpr int LOOK_PACKET_SAMPLES = 16384;   // heimdall's 8091 packets
 constexpr int LOOK_PACKETS = static_cast<int>((sigclass::NOMINAL_SNAPSHOT_SAMPLES + LOOK_PACKET_SAMPLES - 1) / LOOK_PACKET_SAMPLES) + 2;
 constexpr int LOOK_HOLD_MS = static_cast<int>((static_cast<int64_t>(LOOK_PACKETS) * LOOK_PACKET_SAMPLES * 1000 + 1200000) / 2400000);   // 519
+// R2b: heimdall's ceiling on a request's packets (SWEEP_LOOK_PACKETS_MAX, heimdall_v2/config.h: the packets of its
+// 5000 ms longest dwell); a request asks LOOK_PACKETS + one dwell's packets (rules::look_request_packets)
+constexpr int LOOK_PACKETS_MAX = 733;
 constexpr double HOLD_SHARE = 0.15;          // R6: holds take at most this share of the time
+// R6: the analysis share in sweep mode (nothing is demodulated or decoded there; at the other modes' 4 % a
+// Pi would take a hold every 12 s) - with no floor per snapshot (rules::ModeBudgets)
+constexpr double SWEEP_CPU_SHARE = 0.15;
 constexpr double HOP_TOL_HZ = 1500.0;        // the sweep engine's own: a header frequency this close to a hop centre is on it
 struct MChan {
     int ch = 0;                 // the tuner (= its channel in the packet)
@@ -140,6 +146,11 @@ struct MChan {
     size_t have = 0;            // bytes of the current run
     bool done = false;
     int64_t run_ms = 0;         // when the current run began (the hold's start, as the tap sees it)
+    // (tests, I5: the run's first / last packet - the data receiver's whole-packet number - its 8091 counter at
+    // both ends, its header frequency)
+    uint64_t seq0 = 0, seq1 = 0;
+    uint32_t fcc0 = 0, fcc1 = 0;
+    float f = 0.0f;
     std::vector<uint8_t> buf;   // sized once (NOMINAL_SNAPSHOT_SAMPLES x 2), allocated on first use
 };
 struct MCap {
@@ -162,6 +173,11 @@ std::atomic<int> g_cmd_mode{-1};            // the mode the latest OPERATING_MOD
 std::atomic<int> g_look_cap{0};             // heimdall has set_sweep_look: 1 yes, -1 no (an older one), 0 not known
 std::atomic<int64_t> g_look_asked_ms{0};    // when we last asked (the "Unknown command" window)
 std::atomic<uint64_t> g_looks_sent{0}, g_looks_cancelled{0}, g_look_errors{0};
+// R12b: what heimdall made of our latest ask, from its control lines (ingest_control_reply). Its replies and its
+// status broadcasts go out in the order they were made (both under its clients_mutex), so a status line after
+// the reply to our ask shows the state after the ask: one with no look standing means the request is over
+enum HmLook { HM_NONE, HM_ASKED, HM_TAKEN, HM_GONE, HM_REFUSED };
+std::atomic<int> g_hm_look{HM_NONE};
 
 bool sweep_cmd_allowed() {   // (g_cmd_mu held)
     const int m = g_cmd_mode.load();
@@ -184,27 +200,61 @@ const bool g_swlog = [] {
             std::cout << swlog_o.str() << std::endl;                                         \
         }                                                                                    \
     } while (0)
-// ask heimdall to hold round r (false: not in sweep mode any more - nothing sent)
-bool send_look(int round) {
+// KRAKEN_SIGCLASS_SNAP_DUMP=<dir> (tests): each analysed snapshot's bytes (cu8) to <dir>/snap_<n>.cu8 and one line
+// of what it was and what the analysis found to <dir>/snaps.jsonl - at most KRAKEN_SIGCLASS_SNAP_DUMP_MAX (40)
+// snapshots. The worker's thread, after the analysis
+const std::string g_snap_dump = [] {
+    const char* e = std::getenv("KRAKEN_SIGCLASS_SNAP_DUMP");
+    return std::string(e ? e : "");
+}();
+void snap_dump(const uint8_t* buf, const std::string& meta, const std::vector<sigclass::Scored>& res) {
+    static int n = 0;
+    static const int max_n = [] {
+        const char* e = std::getenv("KRAKEN_SIGCLASS_SNAP_DUMP_MAX");
+        return e ? std::max(0, std::atoi(e)) : 40;
+    }();
+    if (g_snap_dump.empty() || n >= max_n) return;
+    const std::string name = "snap_" + std::to_string(n++) + ".cu8";
+    if (FILE* f = std::fopen((g_snap_dump + "/" + name).c_str(), "wb")) {
+        std::fwrite(buf, 1, 2 * sigclass::NOMINAL_SNAPSHOT_SAMPLES, f);
+        std::fclose(f);
+    }
+    std::ostringstream o;
+    o << "{\"file\":\"" << name << "\",\"t_ms\":" << now_ms() << "," << meta << ",\"det\":[";
+    for (size_t i = 0; i < res.size(); i++)
+        o << (i ? "," : "") << "[" << std::fixed << std::setprecision(1) << res[i].det.offset_hz << "," << res[i].det.bw_hz << ","
+          << res[i].det.snr_db << "," << res[i].det.duty << "," << res[i].det.view << "," << res[i].best << "," << std::setprecision(3)
+          << res[i].best_p << "]";
+    o << "]}\n";
+    if (FILE* f = std::fopen((g_snap_dump + "/snaps.jsonl").c_str(), "ab")) {
+        std::fputs(o.str().c_str(), f);
+        std::fclose(f);
+    }
+}
+// ask heimdall to hold round r for `packets` (false: not in sweep mode any more - nothing sent)
+bool send_look(int round, int packets) {
     std::lock_guard<std::mutex> lk(g_cmd_mu);
     if (!sweep_cmd_allowed()) return false;
     sweep::set_look_standing(true);   // (R7: from now on a hop is measured from its plan's packets)
     g_look_standing.store(true);
+    g_hm_look.store(HM_ASKED);
     g_look_asked_ms.store(now_ms());
     g_looks_sent.fetch_add(1);
-    SWLOG("cmd look round " << round);
-    DataReceiver::send_control_command_on(look_cmd(round, LOOK_PACKETS));
+    SWLOG("cmd look round " << round);   // (its packets: the "pace" line before it)
+    DataReceiver::send_control_command_on(look_cmd(round, packets));
     return true;
 }
 // our request is over: done by heimdall (the snapshot came), or dropped by it (a plan change)
 void look_over() {
     std::lock_guard<std::mutex> lk(g_cmd_mu);
     g_look_standing.store(false);
+    g_hm_look.store(HM_NONE);
     sweep::set_look_standing(false);
 }
 // cancel a standing request - only while still in sweep mode (R1)
 void cancel_look() {
     std::lock_guard<std::mutex> lk(g_cmd_mu);
+    g_hm_look.store(HM_NONE);
     if (!g_look_standing.exchange(false)) return;
     sweep::set_look_standing(false);
     if (!sweep_cmd_allowed()) {
@@ -690,9 +740,12 @@ void worker() {
     std::vector<std::unique_ptr<HopTrk>> sw_trk;   // per hop
     std::vector<int64_t> sw_seq;                   // per hop: the hold that last looked at it (-1 never; R4 - kept over restarts)
     std::vector<uint8_t> sw_first;                 // per hop: looked at since the restart (else a look is a first look: the budget)
+    std::vector<uint8_t> sw_onehit;                // per hop (R4b): its latest look left a one-hit track the one-hit rule held back
+    std::vector<uint8_t> sw_confirmed;             // per hop (R4b): its latest look was a confirming look (kept like sw_seq)
     uint64_t sw_range = 0;                         // the range the hops belong to (0: none yet)
     int64_t sw_holds = 0, sw_hold_seq = 0;         // R4's slot counter; the holds numbered
-    int64_t sw_last_hold = std::numeric_limits<int64_t>::min();   // R6: the latest hold's start (ms, as the tap saw it)
+    int64_t sw_last_hold = std::numeric_limits<int64_t>::min();   // R6: the latest hold's start (ms; rules::hold_span)
+    int64_t sw_last_held = LOOK_HOLD_MS;                          // R6 (R2b): that hold's time really held (ms)
     int64_t sw_entered_ms = 0;                     // sweep mode (re)entered / switched on
     int sw_misses = 0;                             // R12: looks in a row that did not come
     std::vector<int64_t> sw_sent_ids;              // INV-K's memory for the sweep's list
@@ -702,6 +755,7 @@ void worker() {
         double centre = 0;
         bool first = false;     // its hop's first look since the restart (the budget may skip its rest)
         bool started = false;   // its look's start is counted (the hold's first: at the capture)
+        bool confirm = false;   // R4b: its hold was a confirming look
     };
     std::vector<Snap> sw_q;     // the latest hold's snapshots not analysed yet
     size_t sw_qi = 0;
@@ -709,6 +763,7 @@ void worker() {
     const auto sw_clear_tracks = [&]() {
         sw_trk.clear();
         sw_sent_ids.clear();
+        std::fill(sw_onehit.begin(), sw_onehit.end(), 0);   // (R4b: no track, nothing to confirm)
     };
     const auto clear_all = [&]() {
         for (TunerTracks& x : tt) {
@@ -746,10 +801,31 @@ void worker() {
     }();
     int64_t settle_until = 0;                        // coherent mode: after a retune
     int64_t last_start_ms = -1;                      // the latest look's start (the budget's clock)
-    rules::Budget budget;
-    budget.share = CPU_SHARE;
-    budget.min_s = MIN_PERIOD_S;
-    budget.max_s = MAX_PERIOD_S;
+    // the CPU budgets (rules::ModeBudgets): [0] the other modes (CPU_SHARE, MIN_PERIOD_S .. MAX_PERIOD_S),
+    // [1] sweep mode (SWEEP_CPU_SHARE, no floor per snapshot - R6's hold / share is the floor per hold);
+    // one clock (last_start_ms and the period the latest look planned), two debts
+    rules::ModeBudgets budgets;
+    budgets.b[0].share = CPU_SHARE;
+    budgets.b[0].min_s = MIN_PERIOD_S;
+    budgets.b[0].max_s = MAX_PERIOD_S;
+    budgets.b[1].share = SWEEP_CPU_SHARE;
+    budgets.b[1].min_s = 0.0;
+    budgets.b[1].max_s = MAX_PERIOD_S;
+    // KRAKEN_SIGCLASS_ANALYSIS_X=<x> (tests only, read once): every analysis counts x times its time for
+    // the budget, and the thread really spends it (sleeps the difference) - a slower machine (a Pi: x 3 - 4)
+    const double ana_x = [] {
+        const char* e = std::getenv("KRAKEN_SIGCLASS_ANALYSIS_X");
+        if (!e || !*e) return 1.0;
+        char* end = nullptr;
+        const double v = std::strtod(e, &end);
+        return end != e && is_finite_value(v) && v >= 1.0 && v <= 20.0 ? v : 1.0;
+    }();
+    if (ana_x != 1.0) std::cout << "Signal ID: analysis time x " << ana_x << " (KRAKEN_SIGCLASS_ANALYSIS_X, a test knob)" << std::endl;
+    const auto stretch = [&](double ms) {   // (the knob: sleep the rest of x times the analysis)
+        if (ana_x == 1.0) return ms;
+        std::this_thread::sleep_for(std::chrono::microseconds(static_cast<int64_t>((ana_x - 1.0) * ms * 1000.0)));
+        return ms * ana_x;
+    };
     bool was_on = false;
     // tuners in turn: each tuner's frequency, settling and looks at its band;
     // reps: the tuner that stands for each one's band (rules::band_reps)
@@ -1149,6 +1225,11 @@ void worker() {
                 for (size_t h = 0; h < bits.size() && h < 600; h++) o << int(bits[h]);
                 SWLOG("busy hops " << b.hops << " busy " << b.busy << " bin " << b.bin << " win " << b.win << " floor " << b.floor
                                    << " ns " << b.ns << " N " << lp.N << " dwell " << lp.dwell << " bits " << o.str());
+                static int64_t last_debug = 0;   // (the command counters, every 10 s - sweep_debug)
+                if (last_log - last_debug >= 10000) {
+                    last_debug = last_log;
+                    SWLOG("debug " << sweep_debug());
+                }
             }
         } else {
             sweep::busy_map(busy);
@@ -1163,6 +1244,8 @@ void worker() {
             sw_clear_tracks();
             sw_seq.assign(size_t(std::max(lp.H, 0)), -1);
             sw_first.assign(size_t(std::max(lp.H, 0)), 0);
+            sw_onehit.assign(size_t(std::max(lp.H, 0)), 0);
+            sw_confirmed.assign(size_t(std::max(lp.H, 0)), 0);
             sw_q.clear();
             sw_qi = 0;
             sweep_publish(lp, busy);
@@ -1178,6 +1261,10 @@ void worker() {
         if (sw_seq.size() != size_t(lp.H)) {
             sw_seq.resize(size_t(lp.H), -1);
             sw_first.resize(size_t(lp.H), 0);
+        }
+        if (sw_onehit.size() != size_t(lp.H)) {
+            sw_onehit.resize(size_t(lp.H), 0);
+            sw_confirmed.resize(size_t(lp.H), 0);
         }
         // the noise source (as elsewhere: the tracks go)
         if (doa_is_calibrating() || now_ms() - g_noise_ms.load() < NOISE_HOLD_MS) {
@@ -1201,12 +1288,12 @@ void worker() {
             if (!sn.started) {
                 const double elapsed = last_start_ms >= 0 ? static_cast<double>(now_ms() - last_start_ms) / 1000.0 : 1e9;
                 const double cap = FIRST_LOOK_DEBT_LOOKS * ewma_ms / 1000.0;
-                const bool skip = sn.first && budget.may_skip(elapsed, ewma_ms / 1000.0, cap);
-                if (!skip && elapsed < budget.planned_s) {
-                    rest(static_cast<int64_t>(std::ceil((budget.planned_s - elapsed) * 1000.0)));
+                const bool skip = sn.first && budgets.may_skip(1, elapsed, ewma_ms / 1000.0, cap);
+                if (!skip && elapsed < budgets.planned_s()) {
+                    rest(static_cast<int64_t>(std::ceil((budgets.planned_s() - elapsed) * 1000.0)));
                     return;   // (everything again: the mode, the range, a disable)
                 }
-                if (last_start_ms >= 0) budget.started(elapsed, ewma_ms / 1000.0);
+                if (last_start_ms >= 0) budgets.started(1, elapsed, ewma_ms / 1000.0);
                 last_start_ms = now_ms();
                 sn.started = true;
             }
@@ -1221,9 +1308,19 @@ void worker() {
             const std::vector<sigclass::Scored> res =
                 analyzer.analyze(g_mcap.c[size_t(sn.k)].buf.data(), sigclass::NOMINAL_SNAPSHOT_SAMPLES, static_cast<double>(SAMPLE_RATE_HZ),
                                  &model, nullptr, sn.centre, nullptr);   // (the buffers are the worker's while not armed)
-            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            if (!g_snap_dump.empty()) {
+                const MChan& c = g_mcap.c[size_t(sn.k)];
+                std::ostringstream m;
+                m << "\"mode\":\"sweep\",\"hop\":" << sn.hop << ",\"tuner\":" << sn.tuner << ",\"centre\":" << std::fixed << std::setprecision(0)
+                  << sn.centre << ",\"f\":" << c.f << ",\"seq\":[" << c.seq0 << "," << c.seq1 << "],\"fcc\":[" << c.fcc0 << "," << c.fcc1
+                  << "],\"run_ms\":" << c.run_ms;
+                snap_dump(c.buf.data(), m.str(), res);
+            }
+            const double ms = stretch(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
             ewma_ms = ewma_ms > 0 ? ewma_ms + 0.3 * (ms - ewma_ms) : ms;
-            const double period_s = budget.plan(ewma_ms / 1000.0);
+            // (planned from max(EWMA, this look's own): a snapshot's analysis varies 20 - 70 ms with its hop, and a
+            // period from the EWMA alone would let a dear look pay less than it used - the share is kept exactly)
+            const double period_s = budgets.plan(1, std::max(ewma_ms, ms) / 1000.0);
             period_now = period_s;
             const double t = now_s();
             x.last_look = t;
@@ -1244,6 +1341,30 @@ void worker() {
             x.seen = std::move(seen);
             rules::follow_ids(x.book, ids, next_pub);
             sw_first[size_t(sn.hop)] = 1;
+            // R4b: a track of this hop's band seen once that the one-hit rule holds back (a class, not hidden,
+            // not sure - sweep_publish's filter) wants a confirming look, unless this look was one
+            bool held_back = false;
+            {
+                double blo = 0, bhi = 0;
+                rules::sweep_hop_bounds(static_cast<double>(lp.f0), static_cast<double>(lp.step), sn.hop, static_cast<double>(lp.start),
+                                        static_cast<double>(lp.stop), blo, bhi);
+                for (const sigclass::Track& k : x.trk.tracks()) {
+                    if (k.hits >= 2 || k.best < 0 || k.best >= static_cast<int>(k.probs.size())) continue;
+                    double klo = 0, khi = 0, qlo = 0, qhi = 0;
+                    track_band(k, klo, khi);
+                    const bool fill = rules::sweep_hop_band(klo, khi, k.fills_band, static_cast<double>(lp.start), static_cast<double>(lp.stop),
+                                                            blo, bhi, qlo, qhi);
+                    if (!rules::sweep_hop_owns(k.centre_hz, klo, khi, fill, static_cast<double>(lp.start), static_cast<double>(lp.stop), blo,
+                                               bhi))
+                        continue;
+                    const ClassMeta* m = table ? table->find(model.class_info(k.view, k.best).id) : nullptr;
+                    if (m && m->hidden) continue;
+                    const double sure = m && is_finite_value(m->min_p) ? m->min_p : (is_finite_value(sure_conf) ? sure_conf : 0.7);
+                    if (!(k.best_p >= sure)) held_back = true;
+                }
+            }
+            sw_onehit[size_t(sn.hop)] = held_back ? 1 : 0;
+            sw_confirmed[size_t(sn.hop)] = sn.confirm ? 1 : 0;
             if (g_swlog) {
                 std::ostringstream tl;   // each track: kHz lo-hi, f = the core's band-filling, its class and p
                 for (const sigclass::Track& k : x.trk.tracks()) {
@@ -1253,7 +1374,7 @@ void worker() {
                        << (k.best >= 0 ? model.class_info(k.view, k.best).id : std::string("-")) << " " << std::setprecision(2) << k.best_p;
                 }
                 SWLOG("look hop " << sn.hop << " tuner " << sn.tuner << " ms " << ms << " tracks " << x.trk.tracks().size() << " gone "
-                                  << gone.size() << " n " << ht.n << tl.str());
+                                  << gone.size() << " n " << ht.n << " onehit " << int(held_back) << " confirm " << int(sn.confirm) << tl.str());
             }
             if (x.trk.tracks().empty()) sw_trk[size_t(sn.hop)].reset();   // (dropped when empty - R8)
             {
@@ -1307,7 +1428,7 @@ void worker() {
                 for (int r = 0; r < lp.R; r++)
                     if (lp.blo[t] + r < lp.bhi[t]) rounds[size_t(r)].push_back(lp.blo[t] + r);
         int round = 0;
-        bool rr = false;
+        bool rr = false, confirm = false;
         if (!r3) {
             sweep::set_busy_gate(true);   // (R5b; "no data from the receiver" keeps it: then nothing commits anyway)
             std::vector<rules::SweepHop> hs(size_t(lp.H));
@@ -1325,8 +1446,10 @@ void worker() {
                         v.first < bhi && v.second > blo)
                         s.in_view = true;
                 s.last_seq = sw_seq[size_t(h)];
+                s.one_hit = sw_onehit[size_t(h)] != 0;
+                s.confirmed = sw_confirmed[size_t(h)] != 0;
             }
-            round = rules::choose_round(hs, rounds, sw_holds, rr);
+            round = rules::choose_round(hs, rounds, sw_holds, rr, confirm);
             if (round < 0) {
                 rest(500);
                 return;
@@ -1351,136 +1474,181 @@ void worker() {
             rest(500);
             return;
         }
+        // a first look (the budget may skip its rest): a hop of the look not looked at since the restart. Paused (any
+        // hop of the block): the hop the tuner stands on now, by its header frequency - not every paused capture (C3
+        // of the review: each counted as a first look)
         bool first = false;
-        for (const LookSpec& ls : spec)
-            if (ls.any || !sw_first[size_t(ls.hop)]) first = true;
+        for (const LookSpec& ls : spec) {
+            int h = ls.hop;
+            if (ls.any) {
+                const double f = static_cast<double>(tuner_frequencies[size_t(ls.ch)].load(std::memory_order_relaxed));
+                h = lp.step > 0 && f > 0 ? static_cast<int>(std::llround((f - static_cast<double>(lp.f0)) / static_cast<double>(lp.step))) : -1;
+                if (h < ls.blo || h >= ls.bhi) h = -1;
+            }
+            if (h >= 0 && h < lp.H && !sw_first[size_t(h)]) first = true;
+        }
         // the pace: the CPU budget (the hold's first look) and R6 (holds at most HOLD_SHARE of the time)
         if (last_start_ms >= 0) {
             const double elapsed = static_cast<double>(now_ms() - last_start_ms) / 1000.0;
             const double cap = FIRST_LOOK_DEBT_LOOKS * ewma_ms / 1000.0;
-            const bool skip = first && budget.may_skip(elapsed, ewma_ms / 1000.0, cap);
-            if (!skip && elapsed < budget.planned_s) {
-                rest(static_cast<int64_t>(std::ceil((budget.planned_s - elapsed) * 1000.0)));
+            const bool skip = first && budgets.may_skip(1, elapsed, ewma_ms / 1000.0, cap);
+            if (!skip && elapsed < budgets.planned_s()) {
+                rest(static_cast<int64_t>(std::ceil((budgets.planned_s() - elapsed) * 1000.0)));
                 return;
             }
         }
+        // R6 (R2b): from the latest hold's start by the time it really held (rules::hold_span - every ask counts, an
+        // abandoned one too: no path asks outside R6)
         if (!r3) {
-            const int64_t next = rules::next_hold_ms(sw_last_hold, LOOK_HOLD_MS, HOLD_SHARE);
+            const int64_t next = rules::next_hold_ms(sw_last_hold, sw_last_held, HOLD_SHARE);
             if (now_ms() < next) {
                 rest(next - now_ms());
                 return;
             }
         }
+        // R2b: the snapshot's packets + one dwell's (a hold that lands on a running dwell of its round)
+        const int packets = rules::look_request_packets(LOOK_PACKETS, lp.dwell, LOOK_PACKETS_MAX);
+        const int64_t max_hold_ms = rules::packets_ms(packets);
+        // (tests: which limit set this ask's time - R6's earliest, the budget's earliest, the latest hold's start)
+        if (g_swlog && !r3)
+            SWLOG("pace r6 " << (sw_last_hold == std::numeric_limits<int64_t>::min() ? 0 : rules::next_hold_ms(sw_last_hold, sw_last_held, HOLD_SHARE))
+                             << " cpu " << (last_start_ms >= 0 ? last_start_ms + static_cast<int64_t>(std::ceil(budgets.planned_s() * 1000.0)) : 0)
+                             << " first " << int(first) << " confirm " << int(confirm) << " packets " << packets << " last_held " << sw_last_held);
         // capture: arm the tap, then ask heimdall to hold the round (R1: the one command)
         const int64_t cycle0 = now_ms();
         const uint32_t gen0 = lp.gen;
         const uint32_t tuners0 = lp.tuners;
         arm_multi(spec, static_cast<double>(lp.f0), static_cast<double>(lp.step));
-        if (!r3 && !send_look(round)) {
+        if (!r3 && !send_look(round, packets)) {
             cancel_capture();
             return;
         }
+        // R3 because the sweep is paused: a resume ends the capture (C2 of the review: it timed out and counted as
+        // a miss - a few toggles parked the service "no data from the receiver")
+        const bool paused0 = !running && lp.R > 1;
         const double sweep_s = lp.last_s > 0 ? lp.last_s : lp.R * (lp.dwell + 10) / 1000.0;
-        const int64_t timeout_ms = r3 ? 2000 + LOOK_HOLD_MS : static_cast<int64_t>(2000.0 * sweep_s) + 2000 + LOOK_HOLD_MS;
-        int64_t deadline = now_ms() + timeout_ms;
+        // R12: two sweeps + 2 s + the longest hold (R2b: the request's packets)
+        const int64_t timeout_ms = r3 ? 2000 + LOOK_HOLD_MS : static_cast<int64_t>(2000.0 * sweep_s) + 2000 + max_hold_ms;
+        const int64_t deadline = now_ms() + timeout_ms;
         const int mode0 = operating_mode_index();
-        Result res = CAP_NONE;
+        // the wait (R12b): it ends at the first of rules::look_end's reasons - never with a second ask
+        rules::LookEnd end = rules::LookEnd::WAIT;
+        int64_t gone_ms = -1;   // when heimdall's status said our request stands no more (GONE after the grace)
         for (;;) {
             std::unique_lock<std::mutex> lk(g_mu);
             const bool got = g_cv.wait_for(lk, std::chrono::milliseconds(100), [] { return g_done || g_wake || g_stop.load(); });
             const bool done = g_done;
             if (!done && got) g_wake = false;
             lk.unlock();
+            Result res = CAP_NONE;
             if (done) {
                 std::lock_guard<std::mutex> lk2(g_cap_mu);
                 res = g_cap.result;
-                break;
             }
             sweep::LookPlan now_lp;
             sweep::look_plan(now_lp);
             const bool plan_moved = now_lp.gen != gen0 || now_lp.range_key != lp.range_key || now_lp.tuners != tuners0 || now_lp.R != lp.R;
-            // abandoned: woken (disable / stop), the mode changed, the plan changed (heimdall drops the
-            // request itself on its own plan's change; a cancel anyway - one line, while still in sweep
-            // mode), or the sweep paused while a hold was asked (R3 from now on: the request is cancelled
-            // first - nothing holding is analysed)
-            const bool paused = !r3 && !sweep::running();
-            if (got || g_stop.load() || !g_enabled.load() || operating_mode_index() != mode0 || plan_moved || paused) {
-                SWLOG("abandoned: woken " << got << " on " << g_enabled.load() << " mode " << operating_mode_index() << " plan "
-                                          << plan_moved << " paused " << paused);
-                cancel_capture();
-                cancel_look();   // (nothing sent out of sweep mode, nor when nothing stands)
-                return;
-            }
-            // an older heimdall answered "Unknown command": nothing more is asked (R12's park, next pass)
-            if (!r3 && g_look_cap.load() < 0) {
-                cancel_capture();
-                look_over();
-                return;
-            }
-            if (now_ms() > deadline) {
-                // R12: a look that does not come is asked again; after 3 in a row "no data from the receiver"
-                SWLOG("timeout (miss " << (sw_misses + 1) << ")");
-                if (++sw_misses >= 3) set_parked("no data from the receiver");
-                if (r3) {
-                    cancel_capture();
-                    return;
-                }
-                if (!send_look(round)) {
-                    cancel_capture();
-                    return;
-                }
-                deadline = now_ms() + timeout_ms;
+            const bool run_now = sweep::running();
+            rules::LookWait w;
+            // abandoned: woken (disable / stop), the mode changed, the plan changed (heimdall drops the request itself
+            // on its own plan's change; a cancel anyway - one line, while still in sweep mode), the sweep paused
+            // while a hold was asked (R3 from now on: nothing holding is analysed - also a snapshot that completed
+            // while the pause came), or resumed during a paused capture
+            w.abandon = (got && !done) || g_stop.load() || !g_enabled.load() || operating_mode_index() != mode0 || plan_moved ||
+                        (!r3 && !run_now) || (paused0 && run_now) || res == CAP_CANCEL;
+            w.noise = res == CAP_NOISE;
+            w.layout = res == CAP_LAYOUT || res == CAP_RETUNE;
+            w.full = res == CAP_OK;
+            w.old_heimdall = !r3 && g_look_cap.load() < 0;
+            if (gone_ms < 0 && !r3 && g_hm_look.load() == HM_GONE) gone_ms = now_ms();
+            w.gone = rules::look_gone(gone_ms, now_ms());
+            w.refused = !r3 && g_hm_look.load() == HM_REFUSED;
+            w.timed_out = now_ms() > deadline;
+            end = rules::look_end(w);
+            if (end != rules::LookEnd::WAIT) {
+                if (end == rules::LookEnd::ABANDON)
+                    SWLOG("abandoned: woken " << (got && !done) << " on " << g_enabled.load() << " mode " << operating_mode_index() << " plan "
+                                              << plan_moved << " paused " << (!r3 && !run_now) << " resumed " << (paused0 && run_now));
+                break;
             }
             flush_pending();
         }
-        if (!r3) look_over();   // (heimdall's request ends by itself after the packets asked)
-        // a pause that came while the round was held: abandoned (what the tap took may straddle the
-        // pause - R3 takes what the tuners stand on from now)
-        if (!r3 && !sweep::running()) {
-            SWLOG("abandoned: paused during the hold");
-            return;
+        // the end (rules::look_after): the tap disarmed (what came stays in the buffers - the worker's from here);
+        // a request of ours that may still stand is cancelled (R1b; only in sweep mode - R1)
+        cancel_capture();
+        const rules::LookAfter after = rules::look_after(end);
+        if (!r3) {
+            if (after.cancel) cancel_look();
+            else look_over();
         }
-        if (res != CAP_OK) SWLOG("capture result " << static_cast<int>(res));
-        if (res == CAP_NOISE) return;   // (parked on the next pass)
-        if (res != CAP_OK) return;      // (the channel count changed: again)
-        sw_misses = 0;
-        set_parked("");
-        // the hold's start (R6): when the latest run began (the tuners of a round run together)
-        int64_t start = 0;
+        const int64_t t_end = now_ms();
+        // the full snapshots (R12b: analysed whatever the others did) and the hold's start as the tap saw it: when
+        // the latest full tuner's run began (the tuners of a round run together)
+        int64_t start = -1;
+        int n_spec = 0;
         std::vector<Snap> q;
+        std::vector<int> round_hops;
         {
             std::lock_guard<std::mutex> lk(g_cap_mu);
+            n_spec = g_mcap.n;
             for (int k = 0; k < g_mcap.n; k++) {
                 const MChan& c = g_mcap.c[size_t(k)];
+                if (!c.any && c.hop >= 0 && c.hop < lp.H) round_hops.push_back(c.hop);
+                if (!c.done || c.hop < 0 || c.hop >= lp.H) continue;
                 start = std::max(start, c.run_ms);
-                if (c.hop < 0 || c.hop >= lp.H) continue;
+                if (!after.analyse) continue;
                 Snap sn;
                 sn.k = k;
                 sn.tuner = c.ch;
                 sn.hop = c.hop;
                 sn.centre = static_cast<double>(lp.f0) + static_cast<double>(c.hop) * static_cast<double>(lp.step);
                 sn.first = !sw_first[size_t(c.hop)];
+                sn.confirm = confirm;   // (R4b: every hop of a confirming hold counts as confirmed)
                 q.push_back(sn);
+                if (g_swlog)   // (tests, I5: each snapshot analysed - its packets, its 8091 counter, its frequency, the plan)
+                    SWLOG("snap hop " << c.hop << " tuner " << c.ch << " seq " << c.seq0 << "-" << c.seq1 << " fcc " << c.fcc0 << "-" << c.fcc1
+                                      << " f " << std::fixed << std::setprecision(0) << c.f << " centre " << sn.centre << " gen " << gen0
+                                      << " range " << lp.range_key);
             }
         }
+        // R6 after every ask - an abandoned one too
         if (!r3) {
-            sw_last_hold = start;
-            sw_holds++;
+            const rules::HoldSpan hs = rules::hold_span(cycle0, t_end, start, max_hold_ms, LOOK_HOLD_MS);
+            sw_last_hold = hs.start;
+            sw_last_held = hs.held;
         }
+        SWLOG("look end " << rules::look_end_name(end) << " r3 " << int(r3) << " round " << round << " full " << q.size() << "/" << n_spec
+                          << " ask " << cycle0 << " start " << start << " end " << t_end << " held " << (r3 ? 0 : sw_last_held) << " pace_start "
+                          << (r3 ? 0 : sw_last_hold));
+        if (!after.counts) return;   // (abandoned, the noise source - parked on the next pass -, a layout change, an older heimdall)
+        // R12: a miss only when no tuner's snapshot came; 3 in a row park "no data from the receiver"
+        if (rules::look_missed(after, static_cast<int>(q.size()))) {
+            ++sw_misses;
+            if (end == rules::LookEnd::TIMEOUT) SWLOG("timeout (miss " << sw_misses << ")");
+            else SWLOG("miss " << sw_misses << " (" << rules::look_end_name(end) << ")");
+            if (sw_misses >= 3) set_parked("no data from the receiver");
+        } else {
+            sw_misses = 0;
+            set_parked("");
+        }
+        if (!r3) sw_holds++;
         if (g_swlog) {
             std::ostringstream hl;
             for (const Snap& sn : q) hl << sn.hop << '/' << sn.tuner << ' ';
             std::ostringstream bl;
             for (size_t h = 0; h < busy.size(); h++)
                 if (busy[h]) bl << h << ',';
-            SWLOG((r3 ? "r3" : "held") << " round " << round << " rr " << rr << " start " << start << " took " << (now_ms() - cycle0)
-                                       << " hops/tuners " << hl.str() << "busy " << bl.str() << " H " << lp.H << " R " << lp.R);
+            SWLOG((r3 ? "r3" : "held") << " round " << round << " rr " << rr << " confirm " << confirm << " start " << start << " end " << t_end
+                                       << " took " << (t_end - cycle0) << " hops/tuners " << hl.str() << "busy " << bl.str() << " H " << lp.H
+                                       << " R " << lp.R << " ended " << rules::look_end_name(end) << " full " << q.size() << "/" << n_spec);
         }
+        // the round's hops count as looked at (R4's ages) - a tuner that delivered nothing too, with nothing learned
         sw_hold_seq++;
+        for (int h : round_hops) sw_seq[size_t(h)] = sw_hold_seq;
         for (const Snap& sn : q) sw_seq[size_t(sn.hop)] = sw_hold_seq;
         if (q.empty()) return;
         // the hold's first look starts at the capture (as a look elsewhere)
-        if (last_start_ms >= 0) budget.started(static_cast<double>(cycle0 - last_start_ms) / 1000.0, ewma_ms / 1000.0);
+        if (last_start_ms >= 0) budgets.started(1, static_cast<double>(cycle0 - last_start_ms) / 1000.0, ewma_ms / 1000.0);
         last_start_ms = cycle0;
         q[0].started = true;
         sw_q = std::move(q);
@@ -1652,9 +1820,9 @@ void worker() {
         if (last_start_ms >= 0) {
             const double elapsed = static_cast<double>(now_ms() - last_start_ms) / 1000.0;
             const double cap = FIRST_LOOK_DEBT_LOOKS * ewma_ms / 1000.0;
-            const bool skip = first_look && budget.may_skip(elapsed, ewma_ms / 1000.0, cap);
-            if (!skip && elapsed < budget.planned_s) {
-                rest(static_cast<int64_t>(std::ceil((budget.planned_s - elapsed) * 1000.0)));
+            const bool skip = first_look && budgets.may_skip(0, elapsed, ewma_ms / 1000.0, cap);
+            if (!skip && elapsed < budgets.planned_s()) {
+                rest(static_cast<int64_t>(std::ceil((budgets.planned_s() - elapsed) * 1000.0)));
                 continue;   // (everything again: parked, retunes, the mode, the band)
             }
         }
@@ -1710,7 +1878,7 @@ void worker() {
         retried = -1;
         // the budget's clock: looks that were analysed (a capture that ended
         // early cost nothing - the next one may follow at once, as before)
-        if (last_start_ms >= 0) budget.started(static_cast<double>(cycle0 - last_start_ms) / 1000.0, ewma_ms / 1000.0);
+        if (last_start_ms >= 0) budgets.started(0, static_cast<double>(cycle0 - last_start_ms) / 1000.0, ewma_ms / 1000.0);
         last_start_ms = cycle0;
         // this band's tracker (coherent: [0]; tuners in turn: its lead's slot -
         // no regroup between the pick and here) and its settled tracks, which
@@ -1723,10 +1891,16 @@ void worker() {
         const std::vector<sigclass::Scored> res =
             analyzer.analyze(g_cap.buf.data(), sigclass::NOMINAL_SNAPSHOT_SAMPLES, static_cast<double>(SAMPLE_RATE_HZ), &model,
                              nullptr, centre, &known);   // (centre: the RF mask of the model)
-        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        if (!g_snap_dump.empty()) {
+            std::ostringstream m;
+            m << "\"mode\":\"" << mode << "\",\"tuner\":" << ch << ",\"centre\":" << std::fixed << std::setprecision(0) << centre
+              << ",\"known\":" << known.size();
+            snap_dump(g_cap.buf.data(), m.str(), res);
+        }
+        const double ms = stretch(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
         ewma_ms = ewma_ms > 0 ? ewma_ms + 0.3 * (ms - ewma_ms) : ms;
         // the next look's period (the budget; a first-look debt lengthens it)
-        const double period_s = budget.plan(ewma_ms / 1000.0);
+        const double period_s = budgets.plan(0, ewma_ms / 1000.0);
         period_now = period_s;
         const double t = now_s();
         // this band's look: its tracker's clock moves on (see TunerTracks)
@@ -1768,7 +1942,7 @@ void worker() {
 
 // --- the tap (data receiver thread) ------------------------------------------
 void on_packet(const uint8_t* iq, uint32_t channels, uint32_t samples, const float* freq_hz, bool noise, bool retuning,
-               bool gap) {
+               bool gap, uint64_t pkt_seq, uint32_t fcc) {
     std::lock_guard<std::mutex> lk(g_cap_mu);
     if (!g_armed.load(std::memory_order_relaxed)) return;
     if (g_mcap.on) {
@@ -1798,9 +1972,11 @@ void on_packet(const uint8_t* iq, uint32_t channels, uint32_t samples, const flo
             if (c.done) continue;
             all = false;
             if (gap) c.have = 0;
+            // (a tuner of the plan the stream does not carry delivers nothing: the look ends with what came -
+            // R12b - instead of ending at once and being asked again on every packet, C1 of the review)
             if (c.ch < 0 || static_cast<uint32_t>(c.ch) >= channels || c.ch >= MAX_CHANNELS) {
-                finish_locked(CAP_LAYOUT);
-                return;
+                c.have = 0;
+                continue;
             }
             const double f = static_cast<double>(freq_hz[c.ch]);
             bool on = !retuning && is_finite_value(f) && f > 0;
@@ -1821,7 +1997,14 @@ void on_packet(const uint8_t* iq, uint32_t channels, uint32_t samples, const flo
                 c.have = 0;
                 continue;
             }
-            if (c.have == 0) c.run_ms = now_ms();
+            if (c.have == 0) {
+                c.run_ms = now_ms();
+                c.seq0 = pkt_seq;
+                c.fcc0 = fcc;
+                c.f = static_cast<float>(f);
+            }
+            c.seq1 = pkt_seq;
+            c.fcc1 = fcc;
             const size_t n = std::min(per, need - c.have);
             std::memcpy(c.buf.data() + c.have, iq + static_cast<size_t>(c.ch) * per, n);
             c.have += n;
@@ -1920,24 +2103,53 @@ void ingest_control_reply(const char* data, size_t n) {
         buf.erase(0, nl + 1);
         const bool reply = line.compare(0, 10, "{\"status\":") == 0;
         if (!reply) {
-            if (line.find("\"sweep\":{") != std::string::npos) {
-                const int cap = line.find("\"look\":{") != std::string::npos ? 1 : -1;
+            const size_t sw = line.find("\"sweep\":{");
+            if (sw != std::string::npos) {
+                const size_t lk = line.find("\"look\":{", sw);
+                const int cap = lk != std::string::npos ? 1 : -1;
                 if (g_look_cap.exchange(cap) != cap)
                     std::cout << "Signal ID: heimdall " << (cap > 0 ? "has" : "does not have") << " set_sweep_look (sweep mode)" << std::endl;
+                // R12b: our request, which heimdall took, stands no more (done, short, dropped)
+                static const std::string none = "\"round\":-1,\"packets\":0,";
+                if (cap > 0 && line.compare(lk + 8, none.size(), none) == 0) {
+                    int taken = HM_TAKEN;
+                    if (g_hm_look.compare_exchange_strong(taken, HM_GONE)) SWLOG("heimdall: the look stands no more");
+                }
+            }
+            continue;
+        }
+        // the reply to our ask: taken (a cancel's reply has packets 0)
+        if (line.find("\"status\":\"success\"") != std::string::npos) {
+            const size_t lk = line.find("\"look\":{");
+            if (lk != std::string::npos && line.find("\"packets\":0}", lk) == std::string::npos) {
+                int asked = HM_ASKED;
+                g_hm_look.compare_exchange_strong(asked, HM_TAKEN);
+            }
+            continue;
+        }
+        // heimdall's refusal of set_sweep_look: every one starts "set_sweep_look: " (C4 of the review: the
+        // "round must be ..." texts had no "look" and went unseen) - counted, logged, and the look ends (R12b)
+        if (line.find("\"set_sweep_look: ") != std::string::npos) {
+            static int64_t told = 0;
+            g_look_errors.fetch_add(1);
+            int asked = HM_ASKED;
+            g_hm_look.compare_exchange_strong(asked, HM_REFUSED);
+            SWLOG("heimdall refused: " << line.substr(0, 160));
+            if (now_ms() - told > 10000) {
+                told = now_ms();
+                std::cerr << "Signal ID: heimdall refused set_sweep_look: " << line.substr(0, 200) << std::endl;
             }
             continue;
         }
         const int64_t asked = g_look_asked_ms.load();
         if (asked == 0 || now_ms() - asked > 2000) continue;
-        if (line.find("\"Unknown command\"") != std::string::npos) {
-            if (g_look_cap.exchange(-1) != -1) std::cout << "Signal ID: heimdall does not know set_sweep_look (an older heimdall)" << std::endl;
-        } else if (line.find("\"status\":\"error\"") != std::string::npos && line.find("look") != std::string::npos) {
-            static int64_t told = 0;
-            g_look_errors.fetch_add(1);
-            if (now_ms() - told > 10000) {
-                told = now_ms();
-                std::cerr << "Signal ID: heimdall refused set_sweep_look: " << line.substr(0, 200) << std::endl;
-            }
+        // "Unknown command" soon after an ask: an older heimdall - but only while its status has not said (any
+        // command of the receiver's can draw that answer; a status that shows "look" wins, and the next status
+        // corrects a wrong guess). heimdall took nothing then, so nothing is left standing (R1b)
+        if (line.find("\"Unknown command\"") != std::string::npos && g_look_cap.load() == 0) {
+            int zero = 0;
+            if (g_look_cap.compare_exchange_strong(zero, -1))
+                std::cout << "Signal ID: heimdall does not know set_sweep_look (an older heimdall)" << std::endl;
         }
     }
 }
