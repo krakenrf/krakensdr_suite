@@ -594,6 +594,37 @@ inline bool sweep_track_gone(double look_now, double last_seen_look) {
     return look_now - last_seen_look >= SWEEP_MISSED_LOOKS - 1e-9;
 }
 
+// R8 / R10: a hop's track as the sweep's list sends it. The hop's band: its centre +-
+// step / 2, inside the sweep's range [start, stop]. The hop's tracker sees its whole
+// capture (the core's detections reach +-0.47 fs, 172 kHz past the hop's band at 2.4 MS/s),
+// so a track belongs to the hop whose band holds its centre (`sweep_hop_owns`), and its
+// band (the core's lo_hz / hi_hz: a band-filling track's is the capture +-0.47 fs) is
+// limited to the hop's band (`sweep_hop_band`) - so a wide signal's pieces in neighbouring
+// hops meet EXACTLY at the edge the two hop bands share. A BAND-FILLING piece (`fills`:
+// sweep_hop_band's result) whose centre lies OUTSIDE the range belongs to the end hop its
+// band reaches into: the last hop's centre can lie past `stop` (H = ceil(span / step)), and
+// so does a band-filling track's centre there (its capture's) - by its centre alone no hop
+// would own that piece and a wide signal over the range's top would lose it. (A narrow
+// track centred past the range stays out, as before.) sweep_hop_band returns R10's band-filling: the
+// core's fills_band, or the limited band covers >= 90 % of the hop's.
+inline void sweep_hop_bounds(double f0, double step, int h, double start, double stop, double& blo, double& bhi) {
+    const double c = f0 + static_cast<double>(h) * step;
+    blo = std::max(start, c - 0.5 * step);
+    bhi = std::min(stop, c + 0.5 * step);
+}
+inline bool sweep_hop_owns(double centre_hz, double lo_hz, double hi_hz, bool fills, double start, double stop, double blo,
+                           double bhi) {
+    if (centre_hz >= blo && centre_hz < bhi) return true;
+    if (!fills || (centre_hz >= start && centre_hz < stop)) return false;   // in the range: another hop's
+    if (std::min(hi_hz, bhi) <= std::max(lo_hz, blo)) return false;     // nothing of it in this hop
+    return centre_hz < start ? blo <= start : bhi >= stop;               // past the range: its end hop's
+}
+inline bool sweep_hop_band(double core_lo, double core_hi, bool core_fills, double blo, double bhi, double& lo, double& hi) {
+    lo = std::clamp(core_lo, blo, bhi);
+    hi = std::clamp(core_hi, blo, bhi);
+    return core_fills || (hi - lo) >= 0.9 * (bhi - blo);
+}
+
 // R10: one label for a wide signal. T has: hop (the hop whose tracker holds it), id, cls,
 // lo, hi, hz, p, snr, age, fill (its band fills its hop's band, or the core's
 // fills_band), seen_real, fresh, and band_lo / band_hi (its hop's band: the hop centre +-

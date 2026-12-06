@@ -1022,11 +1022,17 @@ void worker() {
             if (size_t(h) >= sw_trk.size() || !sw_trk[size_t(h)]) continue;
             const HopTrk& ht = *sw_trk[size_t(h)];
             const TunerTracks& x = ht.x;
-            const double c = static_cast<double>(lp.f0) + static_cast<double>(h) * static_cast<double>(lp.step);
-            const double blo = std::max(static_cast<double>(lp.start), c - 0.5 * static_cast<double>(lp.step));
-            const double bhi = std::min(static_cast<double>(lp.stop), c + 0.5 * static_cast<double>(lp.step));
+            double blo = 0, bhi = 0;
+            rules::sweep_hop_bounds(static_cast<double>(lp.f0), static_cast<double>(lp.step), h, static_cast<double>(lp.start),
+                                    static_cast<double>(lp.stop), blo, bhi);
             for (const sigclass::Track& k : x.trk.tracks()) {
-                if (!(k.centre_hz >= blo && k.centre_hz < bhi)) continue;
+                // R8 / R10: limited to the hop's band; band-filling = the core's, or it covers the hop's band
+                double klo = 0, khi = 0, qlo = 0, qhi = 0;
+                track_band(k, klo, khi);
+                const bool fill = rules::sweep_hop_band(klo, khi, k.fills_band, blo, bhi, qlo, qhi);
+                if (!rules::sweep_hop_owns(k.centre_hz, klo, khi, fill, static_cast<double>(lp.start), static_cast<double>(lp.stop), blo,
+                                           bhi))
+                    continue;
                 const int64_t pid = rules::pub_id(x.book, k.id);
                 if (pid < 0) continue;
                 PubTrack q;
@@ -1037,9 +1043,9 @@ void worker() {
                 q.band_hi = bhi;
                 q.hz = k.centre_hz;
                 q.bw = k.bw_hz;
-                track_band(k, q.lo, q.hi);
-                q.lo = std::clamp(q.lo, blo, bhi);
-                q.hi = std::clamp(q.hi, blo, bhi);
+                q.lo = qlo;
+                q.hi = qhi;
+                q.fill = fill;
                 const double sa = x.seen_at(k.id);
                 q.seen_real = sa >= 0 ? sa : t;
                 q.fresh = k.updated;   // R9: age 0 while its hop's latest look had it
@@ -1075,8 +1081,6 @@ void worker() {
                     }
                 }
                 q.wide = k.fills_band || k.bw_hz >= 0.9 * SAMPLE_RATE_HZ;
-                // R10's band-filling: the core's, or the track covers its hop's band
-                q.fill = k.fills_band || (q.hi - q.lo) >= 0.9 * (bhi - blo);
                 if (k.hits < 2) {
                     const double sure = is_finite_value(q.min_p) ? q.min_p : (is_finite_value(sure_conf) ? sure_conf : 0.7);
                     if (q.cls.empty() || !(q.p >= sure)) continue;

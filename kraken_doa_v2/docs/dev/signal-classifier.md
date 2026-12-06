@@ -3708,6 +3708,37 @@ noise-only hops fired up to 9 % at overlapped frames, the window test 3x its
 share). The simulation gives every hop a tilt of +-1.5 dB and a 0.5 dB
 ripple; the mutant "one noise mean per hop" fails there.
 
+R5 measured on the rig (heimdall on the fake librtlsdr, scene_basic; 2026-12-06,
+`r5_rig3`): the share of noise-only hops flagged (452 - 480 MHz, 15 hops,
+~5000 - 10000 hop measurements a row) and of the hops holding a scene signal
+(430 - 452 MHz):
+
+| FFT size | dwell | frames a hop | noise-only flagged | hops with a narrow signal flagged |
+|---|---|---|---|---|
+| 128 | 5 ms | 128 (no window test) | 0.1 % | 100 % |
+| 128 | 20 ms | 384 | 0.2 % | 100 % |
+| 4096 | 5 ms | 7 (one packet) | 2.8 % | 100 % |
+| 4096 | 20 ms | 23 | 8.0 % | 100 % |
+| 16384 | 5 ms | 1 | 0.3 % | 100 % |
+| 16384 | 20 ms | 5 | 6.8 % | 100 % |
+| 65536 | 25 ms | 1 | 3.8 % | 100 % |
+
+The hops filled by the 8 MHz band (444 - 448 MHz) are mostly NOT flagged:
+tests (1) / (2) see a flat band as the local noise, and test (3)'s margin
+is `t_floor_db` (1 - 13 dB, from the bin threshold); the band's hops are
+reached by the round robin and then hold a track (R4's "holding a track").
+Why the multi-packet dwells sit above the single-packet ones: the
+simulation shows the same step (1 packet 0 - 2.5 %, 3 packets 5 - 7.5 %),
+so it is in the model - at one frame the thresholds sit far out on a heavy
+tail where the Bonferroni split and the averaged estimate error are
+conservative; with more frames the bins are near Gaussian and the three
+tests' union comes close to its 1/20. Why the rig at 20 ms is 1 - 3 points
+over the simulation is NOT known (candidates: ripple shorter than the
+local mean's windows, m_eff for the fake's frame overlap). Measured on the
+rig's noise only: real noise floors carry spurs and tilts, so the number on
+hardware is open. R5 is a hint (R4 reaches every round anyway), so a
+false alarm costs only an earlier look.
+
 **The list** (`sweep_publish`): per hop the tracks whose centre lies in the
 hop's band (centre +- `SWEEP_STEP_HZ` / 2, inside the range; `lo` / `hi`
 limited to it), the other modes' filters (hidden classes, a one-hit track

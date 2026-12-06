@@ -2,7 +2,8 @@
 // not part of kraken_doa). Every rule is also run in deliberately broken
 // versions (mutants) that the checks must catch.
 // Build and run (from kraken_doa_v2):
-//   g++ -std=c++20 -O2 -Wall -Wextra -Iinclude tools/sigclass_rules_test.cpp -o /tmp/sigclass_rules_test
+//   g++ -std=c++20 -O2 -Wall -Wextra -Iinclude tools/sigclass_rules_test.cpp src/sigclass/tracker.cpp
+//     -o /tmp/sigclass_rules_test   (with the core's tracker: R10 on its own tracks)
 //   /tmp/sigclass_rules_test [ROUNDS] [SEED]   (default 200000 12345: ~30 s)
 // Exit 0: every invariant held on every input and every mutant was caught.
 //
@@ -13,6 +14,7 @@
 // (ROUNDS, SEED) add coverage for the real rules; their counts for the
 // mutants are printed for information.
 #include "sigclass_rules.hpp"
+#include "sigclass/sigclass.hpp"
 
 #include <cmath>
 #include <complex>
@@ -2289,6 +2291,166 @@ void run_merge(int rounds, uint64_t seed) {
     }
 }
 
+// R10 on the tracker's OWN tracks: a wide signal [A, B] of one class under a sweep (hops of
+// WSTEP, the range [start, stop]); per hop LOOKS snapshots of the detector's report as the
+// core makes it - a band-filling detection where [A, B] covers the capture's detection band
+// (+-0.47 fs, the default edge guards), else the part of [A, B] inside it, its 98 %-power
+// edges in by 1 % of the part's width, each edge +-10 kHz a look - into a real
+// sigclass::Tracker per hop (src/sigclass/tracker.cpp), then the list's steps (sweep_hop_bounds,
+// sweep_hop_owns, sweep_hop_band, merge_wide). Where [A, B] within the range holds a whole hop
+// band, the list must hold ONE track, inside the range, from A' to B' (= [A, B] within the
+// range): lo within [A' - 15 kHz, A' + 180 kHz] (the trim, the jitter, and a piece whose
+// centroid falls in the next hop's capture margin - < 172 kHz - which no hop owns), hi alike.
+struct PubOps {
+    std::function<void(double, double, int, double, double, double&, double&)> bounds = [](double f0, double st, int h, double a, double b,
+                                                                                           double& lo, double& hi) {
+        R::sweep_hop_bounds(f0, st, h, a, b, lo, hi);
+    };
+    std::function<bool(double, double, bool, double, double, double&, double&)> band = R::sweep_hop_band;
+    std::function<bool(double, double, double, bool, double, double, double, double)> owns = R::sweep_hop_owns;
+};
+constexpr double CAP_HALF = 0.47 * 2.4e6;
+std::string check_tracker_merge(const PubOps& ops, double start, double stop, double A, double B, std::mt19937_64& rng, bool* counted) {
+    const double f0 = start + 0.5 * WSTEP;
+    const int H = std::max(1, int(std::ceil((stop - start) / WSTEP - 1e-9)));
+    std::uniform_real_distribution<double> J(-10e3, 10e3);
+    std::vector<WT> pub;
+    const int LOOKS = 3;
+    for (int h = 0; h < H; h++) {
+        const double c = f0 + h * WSTEP;
+        sigclass::TrackerConfig cfg;
+        cfg.expire_s = 1e9;
+        sigclass::Tracker trk(cfg);
+        for (int l = 0; l < LOOKS; l++) {
+            std::vector<sigclass::Scored> res;
+            const double a = std::max(A, c - CAP_HALF), b = std::min(B, c + CAP_HALF);
+            if (b - a > 1e3) {
+                sigclass::Scored s;
+                if (A <= c - CAP_HALF && B >= c + CAP_HALF) {
+                    s.det.fills_band = true;
+                    s.det.offset_hz = J(rng) * 0.1;
+                    s.det.bw_hz = 0.98 * 2.0 * CAP_HALF;
+                } else {
+                    const double trim = 0.01 * (b - a);
+                    const double lo = a + trim + J(rng), hi = b - trim + J(rng);
+                    s.det.offset_hz = 0.5 * (lo + hi) - c;
+                    s.det.bw_hz = hi - lo;
+                }
+                s.det.snr_db = 12.0f;
+                s.det.duty = 1.0f;
+                s.det.view = 3;
+                res.push_back(s);
+            }
+            trk.update(res, c, double(l));
+        }
+        double blo = 0, bhi = 0;
+        ops.bounds(f0, WSTEP, h, start, stop, blo, bhi);
+        for (const sigclass::Track& k : trk.tracks()) {
+            double qlo = 0, qhi = 0;
+            const bool fill = ops.band(k.lo_hz, k.hi_hz, k.fills_band, blo, bhi, qlo, qhi);
+            if (!ops.owns(k.centre_hz, k.lo_hz, k.hi_hz, fill, start, stop, blo, bhi)) continue;
+            WT q;
+            q.hop = h;
+            q.id = 1000 * h + k.id;
+            q.cls = "dvbt";
+            q.band_lo = blo;
+            q.band_hi = bhi;
+            q.fill = fill;
+            q.lo = qlo;
+            q.hi = qhi;
+            q.hz = 0.5 * (q.lo + q.hi);
+            q.p = 0.9f;
+            q.snr = k.snr_db;
+            pub.push_back(q);
+        }
+    }
+    R::merge_wide(pub, 1000.0);
+    const double a1 = std::max(A, start), b1 = std::min(B, stop);
+    bool whole = false;   // [A', B'] covers >= 92 % of a hop band (R10's 90 %, + the trim and the jitter)
+    for (int h = 0; h < H; h++) {
+        double blo = 0, bhi = 0;
+        R::sweep_hop_bounds(f0, WSTEP, h, start, stop, blo, bhi);
+        if (bhi - blo > 0.5 * WSTEP && std::min(bhi, b1) - std::max(blo, a1) >= 0.92 * (bhi - blo)) whole = true;
+    }
+    if (!whole) return "";
+    if (counted) *counted = true;
+    char buf[200];
+    if (pub.size() != 1) {
+        std::snprintf(buf, sizeof buf, "%zu tracks for one signal %.4f - %.4f MHz (range %.4f - %.4f)", pub.size(), A / 1e6, B / 1e6, start / 1e6, stop / 1e6);
+        return buf;
+    }
+    const WT& m = pub[0];
+    if (m.lo < start || m.hi > stop) {
+        std::snprintf(buf, sizeof buf, "outside the range: %.4f - %.4f MHz (range %.4f - %.4f)", m.lo / 1e6, m.hi / 1e6, start / 1e6, stop / 1e6);
+        return buf;
+    }
+    if (m.lo < a1 - 15e3 || m.lo > a1 + 180e3 || m.hi > b1 + 15e3 || m.hi < b1 - 180e3) {
+        std::snprintf(buf, sizeof buf, "band %.4f - %.4f MHz for %.4f - %.4f", m.lo / 1e6, m.hi / 1e6, a1 / 1e6, b1 / 1e6);
+        return buf;
+    }
+    return "";
+}
+
+void run_merge_tracker(int rounds, uint64_t seed) {
+    PubOps real, core_only, no_range, no_clamp, by_centre;
+    by_centre.owns = [](double c, double, double, bool, double, double, double blo, double bhi) { return c >= blo && c < bhi; };
+    core_only.band = [](double klo, double khi, bool f, double blo, double bhi, double& lo, double& hi) {
+        R::sweep_hop_band(klo, khi, false, blo, bhi, lo, hi);
+        return f;
+    };
+    no_range.bounds = [](double f0, double st, int h, double, double, double& lo, double& hi) {
+        R::sweep_hop_bounds(f0, st, h, -1e300, 1e300, lo, hi);
+    };
+    no_clamp.band = [](double klo, double khi, bool f, double blo, double bhi, double& lo, double& hi) {
+        const bool r = R::sweep_hop_band(klo, khi, f, blo, bhi, lo, hi);
+        lo = klo, hi = khi;
+        return r;
+    };
+    const std::vector<std::pair<const char*, PubOps>> cases = {
+        {"R10 on the tracker's tracks: one per wide signal", real},
+        {"mutant: R10 band-filling from the core only", core_only},
+        {"mutant: R8 the hop's band not limited to the range", no_range},
+        {"mutant: R8 lo / hi not limited to the hop's band", no_clamp},
+        {"mutant: R8 a track owned by its centre alone", by_centre},
+    };
+    // directed: the rig's 8 MHz band (442 - 450 MHz in 430 - 452), a band over the range's start, one over
+    // its top (a range not on the hop grid: the last hop's centre past it), a 3.4 MHz band with one hop >= 90 %
+    // covered and no core fill
+    struct D {
+        double start, stop, A, B;
+    };
+    const std::vector<D> dir = {{430e6, 452e6, 442e6, 450e6},
+                                {430e6, 452e6, 425e6, 436e6},
+                                {430e6, 441e6, 436e6, 446e6},
+                                {430e6, 440e6, 434e6, 446e6},
+                                {430e6, 452e6, 430e6 + 3 * WSTEP + 0.1e6, 430e6 + 3 * WSTEP + 3.5e6}};
+    for (size_t c = 0; c < cases.size(); c++) {
+        int db = 0, rb = 0, nr = 0;
+        std::string first;
+        std::mt19937_64 drng(11);
+        for (const D& d : dir) {
+            bool cnt = false;
+            const std::string e = check_tracker_merge(cases[c].second, d.start, d.stop, d.A, d.B, drng, &cnt);
+            if (!cnt && c == 0 && first.empty()) first = "a directed case not counted";
+            if ((!e.empty() || !cnt) && !db++ && first.empty()) first = e;
+        }
+        std::mt19937_64 rng(seed);
+        std::uniform_real_distribution<double> U(0.0, 1.0);
+        const int tries = std::max(50, rounds / 400);
+        for (int i = 0; i < tries; i++) {
+            const double start = 100e6 + std::floor(U(rng) * 1e6) * 1e3;
+            const double stop = start + 4e6 + U(rng) * 30e6;
+            const double w = 2.0e6 + U(rng) * 14e6;
+            const double A = start - 6e6 + U(rng) * (stop - start + 6e6);
+            bool cnt = false;
+            const std::string e = check_tracker_merge(cases[c].second, start, stop, A, A + w, rng, &cnt);
+            nr += cnt ? 1 : 0;
+            if (!e.empty() && !rb++ && first.empty()) first = e;
+        }
+        report(cases[c].first, c > 0, db, int(dir.size()), rb, nr, first);
+    }
+}
+
 // R11: cap_tracks
 void run_cap(int rounds, uint64_t seed) {
     using CapFn = std::function<std::vector<size_t>(const std::vector<uint8_t>&, const std::vector<double>&, const std::vector<double>&,
@@ -2563,6 +2725,7 @@ void run_sweep(int rounds, uint64_t seed) {
     run_sweep_sim(rounds, seed);
     run_expiry();
     run_merge(rounds, seed);
+    run_merge_tracker(rounds, seed);
     run_cap(rounds, seed);
     FILE* t = std::getenv("SIGCLASS_BUSY_TABLE") ? std::fopen(std::getenv("SIGCLASS_BUSY_TABLE"), "w") : nullptr;
     run_busy(rounds, seed, t);
