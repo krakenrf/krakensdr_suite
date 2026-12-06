@@ -4080,6 +4080,36 @@ rig: tuner 3's hops 7 - 8, inside the 8 MHz band, unflagged; hop 9 of
 tuner 4, which also has a quiet hop, flagged). The round robin reaches
 those hops; once looked at, a hop holding a track counts as busy (R4).
 
+**R5b, the busy test's price** (worker R3, 2026-12-06; the review's A2:
+computed at every hop's commit, R5 doubled the engine's CPU - 15 -> 30 % of
+a core at 16384 / 5 ms, 26 -> 48 % at 65536 / 30 ms with packets dropped -
+with Signal ID off too). The gate (`sweep::set_busy_gate`): the service
+opens it where R4 chooses (sweep mode, more than one round, running, at a
+held look's choice) and leaves it open through a look's end and the "no
+data" park; Signal ID off, the other parks, one round or paused (R3), and
+any other mode close it. Closed, a hop's commit reads one relaxed atomic.
+Open, `rules::busy_pace_due` decides per commit (pure; tested in
+`run_busy_pace`): a CPU credit of `SWEEP_BUSY_SHARE` (2 %) x the time,
+capped at 50 ms (no burst after a stall), a test only while it is
+positive, and hops in turn - a hop is due again `gap` = 1.25 x H x (a
+test's cost, averaged) / 2 % after its last test (25 % spare: at exactly
+the share the demand equals the supply and a hop can starve). An untested
+hop keeps its last bit; the gate's opening or a new grid clears them (R4
+sees "not busy" until the hop's first test). The thresholds (28 - 90 ms
+at N >= 16384) are built on a thread of their own (`sweep-busy`); the
+engine asks with `try_lock` and skips the test until they are there. The
+worst bit age is about gap + T (T: one sweep), at most 2 x gap + 2 T after
+a stall or the gate's opening (every hop due at once).
+Measured on the rig (merged build 99e3499f, scene_basic 430 - 450 MHz, 5
+tuners, 3 alternating runs of 45 s; `wR3/out/ab4_*`): with Signal ID off
+the engine thread is the compiled-out build's within the spread (16384 /
+5 ms 13.5 - 15.8 % against 13.0 - 15.7 %; 65536 / 30 ms 22.8 - 25.2 %
+against 20.9 - 25.7 %); on, the tests take 1.29 - 1.34 % of a core at
+16384 (23 - 42 tests a second, ~0.4 ms each) and 1.45 - 1.47 % at 65536
+(7 - 10 a second, ~1.7 ms each), the engine thread stays inside the off
+spread, 0 packets dropped in every run; the busy map flagged every signal
+hop (hops 0 - 4) 1.3 - 3.5 s after Signal ID's first step.
+
 **The list** (`sweep_publish`): per hop the tracks whose centre lies in the
 hop's band (centre +- `SWEEP_STEP_HZ` / 2, inside the range -
 `rules::sweep_hop_bounds`, `sweep_hop_owns`, `sweep_hop_band`, shared with
