@@ -1090,9 +1090,18 @@ void worker() {
                 pub.push_back(std::move(q));
             }
         }
-        for (PubTrack& q : pub) q.sent = std::binary_search(sw_sent_ids.begin(), sw_sent_ids.end(), q.id);
-        rules::drop_overlap_duplicates(pub);
+        // R10 (members, pieces, straddlers) BEFORE INV-K's dedupe: a straddler pair is often
+        // same_signal() too (a DAB 0.3 MHz over a hop edge: views 0.64 and 1.24 MHz wide), and the
+        // dedupe would drop one view - the union never made. What the dedupe still catches here: a
+        // signal under 2 x SWEEP_STRADDLE_HZ wide on a hop edge that both hops own (centre jitter).
+        // `sent` is marked after the merge (a joined track's id is its lowest member's); `wide`
+        // follows the joined band (fills_band or 90 % of the sample rate, as for a single track).
         rules::merge_wide(pub, 1000.0);
+        for (PubTrack& q : pub) {
+            q.sent = std::binary_search(sw_sent_ids.begin(), sw_sent_ids.end(), q.id);
+            q.wide = q.wide || q.hi - q.lo >= 0.9 * SAMPLE_RATE_HZ;
+        }
+        rules::drop_overlap_duplicates(pub);
         for (PubTrack& q : pub) q.tuner = q.hop >= 0 && size_t(q.hop) < sw_trk.size() && sw_trk[size_t(q.hop)] ? std::max(0, sw_trk[size_t(q.hop)]->tuner) : 0;
         // R11: those in view first, then the most recently seen; at most 400 and the message within 100 KB
         std::vector<uint8_t> inv(pub.size());
