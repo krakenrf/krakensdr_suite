@@ -2849,7 +2849,12 @@ of the span over all of them). Same bounds as an I handle (history / traces <= `
   0 30`).
 - A step's first unit is read whatever it costs (fix round 2, G1): the first minute the reading reaches (a minute
   row, an archive block of minutes, an ID piece or archive ID block), and the first heard minute's seconds - the
-  bound applies between units, never inside the first. Before, a block was refused whole: a step whose first
+  bound applies between units, never inside the first. One layout takes that over the budget (the third review,
+  2026-12-07, not fixed): an X handle's first unit is one archive ID block PER TRACK, up to 64 - with 64 archived
+  tracks of 300 IDs a minute a step counts 13.8 M (2.2 x the bound) and takes 214-286 ms, at every step of the
+  walk (3-5 steps, 425-690 ms in all); the answers stay right. Within budget at 32 tracks x 300 IDs (94-138 ms),
+  64 x 100 (87-108 ms) and for the same tracks still in the store (101-124 ms): the threshold is about tracks x
+  IDs a minute > 6,400, archived. Before, a block was refused whole: a step whose first
   partly heard minute had its seconds in two archive blocks charged over the limit together answered `cut`,
   `found` false - and so did every repeat (the review's beacon heard 60 s of 61 with random lobes, 1.49 MB a
   block); an I / X NEXT on a busy track (300-500 IDs a minute) answered `cut`, `found` false after ~10-14 h of
@@ -2878,8 +2883,9 @@ of the span over all of them). Same bounds as an I handle (history / traces <= `
   run was found complete in a newer one); or a heard minute it read to the second has none of its seconds
   anywhere (minute rows that say heard seconds the store and archives do not hold - a damaged store; fix round 2,
   G4; before, `ok` true and the minute skipped as silent). Such a store's empty queries are charged (520 each), so
-  its search is bounded like any other: `t_nav year 30 1` (a year of minute rows heard 30 s each, no seconds) - 3
-  steps of 128 ms, `ok` false (before: 121-300 ms a step, `found` false with `ok` true - the review); BRG_HIST_ACT
+  its search is bounded like any other: `t_nav year 30 1` (a year of minute rows heard 30 s each, no seconds) -
+  steps of 88-98 ms, `ok` false, the whole year in 6 steps (the third review; `year 20 7`: 4 steps of 78-84 ms;
+  before: 121-300 ms a step, `found` false with `ok` true - the review); BRG_HIST_ACT
   says it with flag 2. `arch`: archives were read.
 - How (VFO / track): its heard minutes from `mins_on`, the open minute and the archives' minute blocks (only the
   blocks' integer columns: `File::block_cols`), merged in reading order; a minute whose seconds are all heard, or
@@ -2937,9 +2943,11 @@ little-endian, 64-byte header then rows x u16:
   walk: its bound decides what the page shows. The page asks `0:0` with the strip's pixels as rows, so a recording
   under ~33 h gets rows under a minute. 33 h x 2000 whole (`t_nav beacon3`, load 3.6): a signal in the store (any:
   a beacon heard 7 s of every 30 s for 10 days, 15.7 ms), a signal archived heard 7 s of every 30 s (69 ms), the
-  steady beacon's 30 days archived, the review's layout 2; NOT whole: a signal archived heard nearly every second
-  of every minute with noisy bearings (58 s of 60, 60 of 61: the 33 h cost 260-280 ms to read here - cut at ~57 %,
-  the newest ~19 h, in 150 ms; 16 h x 1000 whole, 124 ms) and with random (incompressible) lobes (stored by deflate,
+  steady beacon's 30 days archived, the review's layout 2; NOT whole: a signal archived heard most seconds
+  of every minute, but not all, with noisy bearings - the bound holds about 65,000 archived heard seconds at such
+  lobes (~160 units a second), so the cut starts at roughly 55 % duty and depends on the bytes a row (58 s of 60,
+  60 of 61: the 33 h cost 260-280 ms to read here - cut at ~57 %, the newest ~19 h, in 150 ms; 16 h x 1000 whole,
+  124 ms; 40 s of 60: cut at ~82 %, 148 ms - the third review) and with random (incompressible) lobes (stored by deflate,
   ~2.8 ns a byte, charged as noisy ones, 3x their time: the newest 42 % in 47 ms; 16 h x 1000: 88 %). A minute heard
   throughout is taken from its count, so a signal heard EVERY second costs nothing here. (A decoder of a block's
   `t` / `nf` columns alone - they come before the lobes - would make these whole; not done in this round.) Beyond
@@ -2998,7 +3006,7 @@ every 60 s of writing, archives by the rotation):
   | ... heard 58 s of every 60 s, 2 days archived / 60 of 61, random lobes / steady for 30 days | 2 day files 42.8 MB / 62.9 MB / 30 files 1.8 MB | 5 steps, the worst 88-94 ms / 7 steps, 29-36 ms / 8 steps, 88-96 ms | |
   | `BRG_HIST_NEXT` I / X over a busy track (300 IDs a minute for 2 days; 500 for 12 h), from past the ID's last run back and from before its first forward | the store | 2 steps, the worst 89-91 ms / 1 step, 40-41 ms - found (cd13d162: `found` false, `cut` true) | 6.29 / 2.62 M units a step |
   | `BRG_HIST_NEXT` X over the week-long run of 100 IDs a minute (`host 7 100 x`) | `idp` 64 MB | <= 150 ms a step (8 MiB: 163-166 ms) | 6 MiB a step |
-  | `BRG_HIST_NEXT` VFO over a damaged store's year (minute rows heard 30 s each / 20 s every 7th, no seconds) | the store | 3 steps of 94 ms / 3 of 81-82 ms, `ok` false (the review on cd13d162: 121-300 ms a step, `ok` true) | |
+  | `BRG_HIST_NEXT` VFO over a damaged store's year (minute rows heard 30 s each / 20 s every 7th, no seconds) | the store | steps of 94 ms / 81-82 ms, `ok` false - the author's check stops after 3; the whole year is 6 steps (461-494 ms) / 4 steps (256-267 ms), the third review (the review on cd13d162: 121-300 ms a step, `ok` true) | |
   | `BRG_HIST_ACT` VFO, the newest 33 h x 2000 (by the second) | the beacon 7 of 30 s: in the store / archived / half and half; 58 of 60 archived; random lobes; steady 30 days | 15.2 ms / 68 ms / 15.2 ms (the newest 33 h in the store); 145 ms cut at 57.6 % (16 h x 1000 whole, 123 ms); 47 ms cut at 42 % (16 h x 1000: 88 %); 31.8 ms - every whole one exact against the model, a cut one from c0 on | |
 
   Budgets (the work order's; the target is a Pi 4, 3-5 x slower): IDW <= 5 ms - 0.14 ms; X forms <= 1.3 x the sum
@@ -7992,3 +8000,27 @@ a walk stuck inside the run - then the receiver was fixed.
   `to`); `beacon2` with random lobes walks the whole run in 7 steps, 29-36 ms each, its remaining mismatch the
   probe's own: its model holds the writer's last 2 seconds, not yet closed when it asks (`beacon3` closes them and
   matches exactly).
+
+### An ID on every frequency, jumping to activity: the third review and the walk on the real receiver (2026-12-07)
+
+- The third review of the receiver (fix round 2, 7693fd86): accepted - no A, no B. A walk on `to` equals the uncut
+  search in every world of the reviewer (`small` seeds 1-4 at limits 0 .. the real one, every subject kind, both
+  directions; `beacon2` x 10 layouts; `busyid`; an X over 32 / 64 tracks), the old forms identical (1,109 of 1,109
+  answers against 9756f5a6), the hostile sweep clean under ASan + UBSan. Three C findings, said in this file where
+  they belong and NOT fixed: an X handle's forced first unit over many busy archived tracks (214-286 ms a step at
+  64 tracks x 300 IDs a minute), ACT under a minute cut from ~55 % duty for a noisy archived signal (not only
+  "nearly every second"), the damaged year's steps (6 for the whole year, not 3).
+- The page's walk on the REAL receiver (the fake only until here): the ADS-B store (24 h, 3,000 aircraft, ~100 a
+  minute) on a test build whose `NAV_READ_MAX` is 60,000 (1 % of the real 6 MiB; the scratch copy only), real
+  mouse. An aircraft last heard 21 h before the view: 12 questions a press, "Nothing back to <time> - press again
+  to search further" twice, the third press finds it - every further question from the answer's `to`, the next
+  press from where the last stopped; "Searching… back to" while it walks; the stretch then in pieces ("A long
+  stretch: searched as far as"), 53 questions in all = the receiver's own walk on the wire from the page's first
+  question, and = what the real limit finds in ONE question (28 ms). An aircraft 5 h before the view: 7 questions
+  in the first press. 21 of 21.
+- On the tip with main merged (clean TEST build, the orchestrator's sessions, real receiver + headless Chromium):
+  the every-frequency view on a seeded trunked store 38 / 38, jumps / overview / go-to on a 30-day sparse store
+  21 / 21, the IDs session 53 / 53, reconnects 13 / 13, the frequency picker 40 / 40, live P25 through the real
+  decoder 25 / 25 + its page 12 / 12, live P25 on two frequencies 24 / 24 + the every-frequency view on it 18 / 18.
+- Not tested: a Pi, real hardware or a real store, a VFO with its squelch on end to end, trunk following itself,
+  the MinGW / zig syntax checks (tools absent here), more than 64 frequencies of one ID on the real wire.
