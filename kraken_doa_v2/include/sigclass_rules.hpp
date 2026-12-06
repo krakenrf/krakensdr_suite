@@ -676,16 +676,18 @@ inline bool sweep_track_gone(double look_now, double last_seen_look) {
 // R8 / R10: a hop's track as the sweep's list sends it. The hop's band: its centre +-
 // step / 2, inside the sweep's range [start, stop]. The hop's tracker sees its whole
 // capture (the core's detections reach +-0.47 fs, 172 kHz past the hop's band at 2.4 MS/s),
-// so a track belongs to the hop whose band holds its centre (`sweep_hop_owns`), and its
-// band (the core's lo_hz / hi_hz: a band-filling track's is the capture +-0.47 fs) is
-// limited to the hop's band (`sweep_hop_band`) - so a wide signal's pieces in neighbouring
-// hops meet EXACTLY at the edge the two hop bands share. A BAND-FILLING piece (`fills`:
-// sweep_hop_band's result) whose centre lies OUTSIDE the range belongs to the end hop its
-// band reaches into: the last hop's centre can lie past `stop` (H = ceil(span / step)), and
-// so does a band-filling track's centre there (its capture's) - by its centre alone no hop
-// would own that piece and a wide signal over the range's top would lose it. (A narrow
-// track centred past the range stays out, as before.) sweep_hop_band returns R10's band-filling: the
-// core's fills_band, or the limited band covers >= 90 % of the hop's.
+// so a track belongs to the hop whose band holds its centre (`sweep_hop_owns`). Its band
+// (`sweep_hop_band`, the core's lo_hz / hi_hz): a BAND-FILLING track's (the core's
+// fills_band, or the part inside the hop's band covers >= 90 % of it) is limited to the
+// hop's band - so a wide signal's pieces in neighbouring hops meet EXACTLY at the edge the
+// two hop bands share (a band-filling track's core band is the capture +-0.47 fs); any other
+// track's only to what its snapshot saw and to the sweep's range (a 1.5 MHz signal whose top
+// lies past its hop's edge keeps its whole bracket - R10, D2 of 2026-12-06). Returns the
+// band-filling flag. A band-filling piece whose centre lies OUTSIDE the range belongs to the
+// end hop its band reaches into: the last hop's centre can lie past `stop` (H = ceil(span /
+// step)), and so does a band-filling track's centre there (its capture's) - by its centre
+// alone no hop would own that piece and a wide signal over the range's top would lose it.
+// (A narrow track centred past the range stays out, as before.)
 inline void sweep_hop_bounds(double f0, double step, int h, double start, double stop, double& blo, double& bhi) {
     const double c = f0 + static_cast<double>(h) * step;
     blo = std::max(start, c - 0.5 * step);
@@ -698,10 +700,18 @@ inline bool sweep_hop_owns(double centre_hz, double lo_hz, double hi_hz, bool fi
     if (std::min(hi_hz, bhi) <= std::max(lo_hz, blo)) return false;     // nothing of it in this hop
     return centre_hz < start ? blo <= start : bhi >= stop;               // past the range: its end hop's
 }
-inline bool sweep_hop_band(double core_lo, double core_hi, bool core_fills, double blo, double bhi, double& lo, double& hi) {
-    lo = std::clamp(core_lo, blo, bhi);
-    hi = std::clamp(core_hi, blo, bhi);
-    return core_fills || (hi - lo) >= 0.9 * (bhi - blo);
+inline bool sweep_hop_band(double core_lo, double core_hi, bool core_fills, double start, double stop, double blo, double bhi,
+                           double& lo, double& hi) {
+    const double clo = std::clamp(core_lo, blo, bhi), chi = std::clamp(core_hi, blo, bhi);
+    const bool fill = core_fills || (chi - clo) >= 0.9 * (bhi - blo);
+    if (fill) {
+        lo = clo;
+        hi = chi;
+    } else {
+        lo = std::clamp(core_lo, start, stop);
+        hi = std::clamp(core_hi, start, stop);
+    }
+    return fill;
 }
 
 // R10: one label for a wide signal. T has: hop (the hop whose tracker holds it), id, cls,
@@ -714,11 +724,21 @@ inline bool sweep_hop_band(double core_lo, double core_hi, bool core_fills, doub
 // connected group of links is sent as ONE track: the lowest id of its members, lo / hi the
 // union, hz its middle, p the smallest, snr the largest, age the smallest (fresh if any
 // member is, seen_real the latest), the other fields the lowest-id member's; the members
-// leave. Invariants (tested): (a) a member's id equal to the merged id stays the id while
-// that member lives; (b) merging is associative over a run of hops (groups are connected
-// components: the result does not depend on the input order); (c) nothing but band-filling
-// same-class touching neighbours is merged; (d) the union never covers a hop that has no
-// member (links join neighbouring hops only); (e) a track with no link is unchanged.
+// leave.
+// EDGE PIECES (D1 of 2026-12-06): a track with no link that reaches an edge of its hop's band
+// (within touch_hz), is not band-filling, covers less than a quarter of that band (its part inside it), and whose
+// neighbour across THAT edge is a band-filling track reaching the same edge is ABSORBED, whatever
+// its class: it leaves, and the neighbour's group (or the neighbour alone, which then counts as
+// a group) takes its lo / hi into the union - nothing else of it (not its id, p, snr, age,
+// fresh, seen_real). Of several such neighbours, the lowest id's group; reaching both edges
+// beside two such neighbours: the lower edge's.
+// Invariants (tested): (a) a member's id equal to the merged id stays the id while that member
+// lives; (b) the result does not depend on the input order (groups are connected components);
+// (c) nothing but band-filling same-class touching neighbours is merged, and nothing but such
+// edge pieces absorbed; (d) the union covers no hop without a member or an absorbed piece,
+// beyond what a non-band-filling member's own bracket reaches past its hop's edge (< 0.47 fs -
+// step / 2); (e) a track with no link and not absorbed is unchanged; (f) absorbing changes
+// nothing of the group but lo / hi (and hz / bw from them).
 template <class T>
 void merge_wide(std::vector<T>& v, double touch_hz) {
     const size_t n = v.size();
@@ -732,7 +752,7 @@ void merge_wide(std::vector<T>& v, double touch_hz) {
     std::vector<size_t> ord(n);
     for (size_t i = 0; i < n; i++) ord[i] = i;
     std::sort(ord.begin(), ord.end(), [&](size_t a, size_t b) { return v[a].hop != v[b].hop ? v[a].hop < v[b].hop : v[a].id < v[b].id; });
-    bool any = false;
+    std::vector<uint8_t> linked(n, 0);
     for (size_t x = 0; x < n; x++) {
         const T& a = v[ord[x]];
         if (a.cls.empty()) continue;
@@ -742,23 +762,50 @@ void merge_wide(std::vector<T>& v, double touch_hz) {
             if (b.hop != a.hop + 1 || b.cls != a.cls || !(a.fill || b.fill)) continue;
             const double edge = a.band_hi;   // (== b.band_lo: neighbouring hops)
             if (!(a.hi >= edge - touch_hz && b.lo <= edge + touch_hz)) continue;
+            linked[ord[x]] = linked[ord[y]] = 1;
             const size_t ra = find(ord[x]), rb = find(ord[y]);
-            if (ra != rb) {
-                parent[std::max(ra, rb)] = std::min(ra, rb);
-                any = true;
-            }
+            if (ra != rb) parent[std::max(ra, rb)] = std::min(ra, rb);
         }
+    }
+    // edge pieces: absorbed[i] = the band-filling neighbour that takes it (n: none)
+    std::vector<size_t> absorbed(n, n);
+    bool any = false;
+    for (size_t i = 0; i < n; i++) {
+        if (linked[i]) {
+            any = true;
+            continue;
+        }
+        const T& s = v[i];
+        const double bw = s.band_hi - s.band_lo;
+        if (s.fill || !(bw > 0.0) || std::min(s.hi, s.band_hi) - std::max(s.lo, s.band_lo) >= 0.25 * bw) continue;
+        for (int side = 0; side < 2 && absorbed[i] == n; side++) {   // 0: the lower edge, 1: the upper
+            const double edge = side ? s.band_hi : s.band_lo;
+            if (side ? !(s.hi >= edge - touch_hz) : !(s.lo <= edge + touch_hz)) continue;
+            size_t best = n;
+            for (size_t j = 0; j < n; j++) {
+                const T& b = v[j];
+                if (j == i || !b.fill || b.hop != s.hop + (side ? 1 : -1)) continue;
+                if (side ? !(b.lo <= edge + touch_hz) : !(b.hi >= edge - touch_hz)) continue;
+                if (best == n || b.id < v[best].id) best = j;
+            }
+            absorbed[i] = best;
+        }
+        if (absorbed[i] != n) any = true;
     }
     if (!any) return;
     std::vector<T> out;
     out.reserve(n);
     std::vector<int> head(n, -1);   // root -> index in out
     std::vector<size_t> lead(n, std::numeric_limits<size_t>::max());
+    std::vector<uint8_t> grown(n, 0);   // root: a group of 2+ or with an absorbed piece
     for (size_t i = 0; i < n; i++) {
+        if (absorbed[i] != n) continue;
         const size_t r = find(i);
         if (lead[r] == std::numeric_limits<size_t>::max() || v[i].id < v[lead[r]].id) lead[r] = i;
+        if (linked[i]) grown[r] = 1;
     }
     for (size_t i = 0; i < n; i++) {
+        if (absorbed[i] != n) continue;
         const size_t r = find(i);
         if (head[r] < 0) {
             head[r] = int(out.size());
@@ -777,12 +824,17 @@ void merge_wide(std::vector<T>& v, double touch_hz) {
         m.fresh = m.fresh || v[i].fresh;
         m.seen_real = std::max(m.seen_real, v[i].seen_real);
     }
-    for (size_t r = 0; r < n; r++) {
-        if (head[r] < 0) continue;
+    for (size_t i = 0; i < n; i++) {   // the edge pieces: their lo / hi into the union, nothing else
+        if (absorbed[i] == n) continue;
+        const size_t r = find(absorbed[i]);
         T& m = out[size_t(head[r])];
-        bool group = false;
-        for (size_t i = 0; i < n && !group; i++) group = i != lead[r] && find(i) == r;
-        if (!group) continue;
+        m.lo = std::min(m.lo, v[i].lo);
+        m.hi = std::max(m.hi, v[i].hi);
+        grown[r] = 1;
+    }
+    for (size_t r = 0; r < n; r++) {
+        if (head[r] < 0 || !grown[r]) continue;
+        T& m = out[size_t(head[r])];
         m.hz = 0.5 * (m.lo + m.hi);
         m.bw = m.hi - m.lo;
         m.fill = true;

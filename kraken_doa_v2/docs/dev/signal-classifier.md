@@ -2193,7 +2193,8 @@ commit 8b7c707 on the SAME (new) evaluation path and library state.
   "on spectrum" button. We will always display on the spectrum"): with
   Signal ID on, the labels are drawn on every spectrum - the main display
   (zoomed views and the wideband-scan stitch included) and each
-  independent pane. The box's "On spectrum" switch (`sig-spec`,
+  independent pane - and, since 2026-12-06, the sweep's plot (*Sweep mode
+  (2026-12-06)*, below). The box's "On spectrum" switch (`sig-spec`,
   `sigSetSpec`, `sigUi.spec`) is gone; a `spec` key an older page stored in
   `kraken_sigclass` is ignored (the rest of the object - Confidence - still
   read) and dropped at the next save
@@ -2222,7 +2223,9 @@ commit 8b7c707 on the SAME (new) evaluation path and library state.
   track carries one - above 1 = never sure -, else the model's `min_confidence`; 0.7
   from a model without one) with a trailing "?", and the unknown families. A track not seen for 5 s (`age`) fades to 45 % by 40 s. Names over 18
   characters cut. Not drawn on the main spectrum in independent mode (each
-  pane shows the tracks inside its own span); the waterfall gets nothing
+  pane shows the tracks inside its own span) or in sweep mode (hidden there;
+  `sigDrawSpectrum` returns - the sweep's plot has that mode's labels,
+  below); the waterfall gets nothing
 - **Hover** (`sigMarkerHover`, after the AI badges' and the tags' in
   `handleMove`; panes in `paneMove`): the canvas `title` = `sigTip`: name, p,
   family, "Or:" the next two with their p, MHz, bandwidth, SNR, bursts, last
@@ -2261,10 +2264,162 @@ commit 8b7c707 on the SAME (new) evaluation path and library state.
   both per browser), the list
   (`#sig-list`: name, MHz to the kHz, p - sorted by frequency, the same
   filter as the labels, subdued / old rows greyed; a click tunes like a
-  label; rows are patched in place keyed by track id - rebuilding them with
+  label - in sweep mode it zooms like one, below; rows are patched in place keyed by track id - rebuilding them with
   `innerHTML` on every state lost a click whose press and release
   straddled a message), the count in the header, a `?` tip
 - New icon `tag` (*icons.md*)
+
+### Sweep mode (2026-12-06)
+
+The page's part of *Sweep mode: looks on a held round* (C4, P1 - P5). It
+replaces the page sentences of 2026-11-24 that said nothing is drawn in
+sweep mode.
+
+- **Which tracks** (`sigTracks()`): in sweep mode `sweep.tracks`, elsewhere
+  `tracks` - chosen by the PAGE's mode. The labels, the list and the count
+  read only that list, so one mode's tracks never show in the other, also
+  while the page's mode lags the receiver's by a message (the receiver sends
+  `tracks` [] in sweep mode, and no `sweep` key elsewhere). A message from a
+  receiver without sweep looks has no `sweep` key: sweep mode then shows no
+  label, an empty list and the receiver's park ("Paused" / "Sweep mode (the
+  tuners hop)") exactly as before. `sigDy` (each label's row) keeps the ids
+  of both lists: pruned by `tracks` alone, it would have dropped every sweep
+  label's row at each message (`tracks` is empty there) and the labels would
+  have shuffled. The list shows up to 400 rows (the receiver's cap in this
+  mode; elsewhere it sends at most 200).
+- **Where** (`sigDrawSweep`, from `swpDraw` after the trace): on the plot's
+  own canvas `#swp-spec`, not on the overlay `#swp-spec-ov` - the overlay is
+  cleared and redrawn at every pointer move (the hover line and readout), so
+  labels there would have to be laid out again 60 times a second; on the
+  plot they stay put and are laid out once per sweep draw (a frame, a zoom,
+  a pan, a resize, a state message). Inside the plot only: x from `SWP_L` to
+  the right margin, y from under the progress bar (`top` + 2) to the axis
+  (`bot`), the canvas clipped to that rectangle, so a wide track's bracket
+  ends at the plot's edges; nothing on the waterfall or the lane. The
+  "Paused" mark (top right of the plot) is passed to `sigLayout` as a box to
+  avoid. The rules are the main spectrum's - `sigLayout` and `sigDrawLabel`
+  unchanged (the same order, rows, look, fade, `?` guesses, the Confidence
+  setting): `sigLayout` works in MHz, the sweep's trace (`swp.tr`) in Hz, so
+  `sigDrawSweep`'s `xOf` takes MHz and maps with the trace's own `L + (f -
+  w0) / span * W`, and the peak is looked up in Hz (`sigPeak(tr.freqs,
+  tr.mags, lo x 1e6, hi x 1e6)`; its other callers pass MHz, unchanged).
+- **The hover readout** (the box with frequency and level, drawn on the
+  overlay over everything) never hides behind a label. It steps aside from
+  the label boxes where there is room (`swpReadoutAt`): right of the
+  pointer's line at the top as before, else left of it, else a row lower, and
+  so on; with no free place it sits where it always did.
+- **Hover and press**: the tooltip (`sigTip`, its last line "Click to zoom in
+  on it" in this mode - the VFO line and `sigEntry` are left out) is the
+  overlay canvas's `title` (the top element under the pointer), with the
+  hand cursor over a box only (`sigSwpHover`, mouse only; cleared on leaving
+  the plot and when a pan starts). A press on a BOX (`sigSwpHit` in the plot's
+  `pointerdown`, before the pan: so also at 1x, touch included - pointer
+  events) shows the signal and starts no pan; a press beside a label pans as
+  before; a bracket is tooltip only, as on the main spectrum. The waterfall
+  and the lane have their own elements and never see that press.
+- **The zoom** (`sigSwpShow`, from a box and from a row): the window centred
+  on `hz`, its span 8 x the track's band (the bracket's lo..hi) and at least
+  200 kHz (`SIG_SWP_SPAN_MIN`), never wider than the window shown (a click
+  never zooms out; at 1x with a band whose 8 x covers the range nothing
+  changes), up to the zoom's own limit (`swpZoomMax`) - through `swp.zoom`
+  and `swpZoomed()`, so the Zoom slider, the waterfall's rows and
+  `SWEEP_VIEW` follow as after a wheel notch. Nothing is tuned and nothing
+  is sent but the view (`SWEEP_VIEW` / `SWEEP_OVERVIEW`). Outside sweep mode
+  a row and a label tune as before.
+- **The box**: the note the user asked for, `#sig-swp-note` (an `.sb-note`
+  of its own under the state's note, `.sweep-only`, empty - and so hidden -
+  unless the page is in sweep mode and the message has `sweep` with
+  `hold_ms` > 0, whatever the switch says): "Slows the sweep: 0.5 s hold per
+  look" (`hold_ms` / 1000 to one decimal; under 100 ms in ms). `#sig-note`
+  keeps showing the park's reason. "Running" has in its tooltip "· n of H
+  steps looked at" and the busy steps still to come (`looked`, `steps`,
+  `busy`). The `?` tip: "Paused while heimdall calibrates", then a
+  paragraph on sweep mode - one round of the sweep held about half a second
+  per look, the sweep "up to 15 % slower" (`share` from the message, in the
+  span `#sig-share`; "a little" before one came), labels step by step, busy
+  parts first, a click zooms in and tunes nothing. A mode change renders the
+  box again (`applyOpModeUI` calls `sigRender` / `sigRedraw`).
+- **The picture** (PNG, `snapWhat`): the labels are on `#swp-spec`, one of
+  the sweep picture's layers - in the picture as the main spectrum's are
+  (theirs are on `#fo`, a layer of the main picture).
+- **Tests** (2026-12-06, job scratch 18dfafea `wP/`; headless Chromium over
+  DevTools, real mouse / wheel / touch events; a TEST receiver of this tree
+  on 283xx, `ksidC1`; the real heimdall on the fake librtlsdr of the job's
+  rig, `scene_basic`, sweeping 430 - 440 MHz with 5 tuners at 146 Hz bins).
+  Until the receiver's looks were merged the state was injected on the
+  real page in real sweep mode: the page's `sigOnState` wrapped, the
+  receiver's own `sigclass` messages (every few seconds) kept aside while
+  an injected state is set, the injected state applied again at each of
+  them. 15 tracks on the scene's 12 signals plus stress tracks (a 9 MHz
+  track across the window, tracks 500 Hz inside each end, guesses, an
+  unknown kind, ages 20 and 60 s). Every suite was shown to fail by in-page
+  mutants (each one listed failed it):
+  - `t_sweep` (G1 / G3) 57 / 57 desktop 1600 x 900 at device pixel ratio 1
+    and 2 (58 / 58 with the picture check added), 51 / 51 phone 412 x 860
+    (touch) at ratio 1, 52 / 52 at 2: every label's x within 1 px of
+    the trace's pixel for `hz` (measured 0.000), every box above its peak by
+    the main spectrum's rule (a peak at the top: the top row, downward), every
+    box and bracket inside the plot, the 9 MHz track's bracket exactly
+    `SWP_L` .. the right margin, the pixels outside the plot, the lane and
+    the waterfall identical with the labels on and off - at 1x, after 5
+    wheel notches, after a pan, after a resize, at 1x again. Hover: the
+    tooltip ending "Click to zoom in on it" and the hand over a box, a
+    bracket tooltip only, nothing beside; the readout never on a label's
+    box. A press on a box: no pan, the window 200 kHz centred on the signal
+    (13 kHz x 8 < 200 kHz), the Zoom slider following, only `SWEEP_VIEW`
+    sent; zoomed in further by the wheel, a press again: no zoom out, no
+    pan; a drag beside a label pans; a row click zooms (the drawer opened on
+    the phone); the wheel, the Bands strip and the lane as before; the PNG
+    picture (`snapRender`) differs with the labels on and off (3424 pixels
+    of the plot on the desktop). Mutants
+    (all caught): x 3 px off, the peak looked up in MHz, no clip, the press
+    ignored, the press also starting a pan, the press also tuning
+    (`SET_DECIMATOR_*` sent), zooming out, the readout ignoring the labels.
+  - `t_box` (G2 / G4) 55 / 55: all 12 mode changes (coherent, wideband scan,
+    independent, sweep, each way), the state message before and after the
+    mode message: in sweep mode only `sweep.tracks` on the plot, the list
+    and the count, elsewhere only `tracks`; an older receiver's message in
+    sweep mode (no `sweep`): Paused / "Sweep mode (the tuners hop)", no
+    note, no label, an empty list; `tracks` sent in sweep mode never drawn
+    there. The note: "0.5 s" for 519 ms, "40 ms", "1.3 s", none for 0 and in
+    the other three modes, shown with the switch off when the key comes;
+    Running's tooltip with the steps; the `?` tip; the three parks; the
+    note's own line only (the next row down by the note and its 5 px
+    margin, the box's and the sidebar's width unchanged); the Running tip in
+    the page's tooltip by hover and in help mode. Mutants caught: the
+    accessor by `sweep` instead of the mode (33 / 55 and 37 / 55 in two
+    runs), the note without the mode check (47 / 55, 52 / 55), the old `sigDy` prune (by `tracks` alone: 0 of 60
+    rows kept after a message).
+  - `t_coh` (G3, outside sweep mode): coherent mode at 433 MHz, three labels
+    and two rows clicked on this page and on the integration branch's start:
+    the commands sent identical (`SET_DECIMATOR_DEMOD` / `_BW_HZ` /
+    `_FREQ`, `FREQ:433.920` for the ISM label), the VFO reset before each.
+  - `t_old` (G5): the receiver of this tree's C++ (= main's, no sweep looks)
+    with its own messages: sweep mode "Paused" / "Sweep mode (the tuners
+    hop)", no note, no label, no row, on this page and the old one; coherent
+    labels before and after (3 / 3 on both pages). A mutant showing the note
+    without the message's key fails it.
+  - `t_cost` (G6), ms per `swpDraw` (median of 7 x 40 draws; load 6 - 8 on
+    the shared 16-core machine; two runs each): 0 tracks 0.11 / 0.10 ms at
+    1x, 0.13 / 0.11 zoomed 20x (the old page: 0.09 / 0.10 and 0.10 / 0.12);
+    50 tracks (45 labels) 0.36 / 0.35 ms at 1x, 0.11 / 0.12 zoomed; 400
+    tracks (104 - 109 labels placed) 3.1 / 3.2 ms at 1x, 0.20 / 0.20 zoomed
+    (20 labels) - the 1x cost is `sigLayout`'s overlap search over 400
+    candidates; a draw happens at most once a screen refresh.
+  - `t_soak` (G6) 6 / 6: 10 minutes of real sweeping, a state message every
+    second (150 tracks, a third of them new ids each time), the pointer
+    moving over the plot, a wheel notch now and then: `sigDy` 150 - 379
+    entries (the prune at 2 x 150 + 50), 150 rows, 49 - 62 labels, the
+    listeners on the plot constant, the heap's median 5.2 MB in the first
+    half and 5.3 MB in the second, no console error. Without the prune
+    (mutant) `sigDy` reached 6567 in 3 minutes and the suite failed.
+  - `g7`: no emoji, no `.title` read, no native dialog, no `?.` / `??` in
+    the added lines (each rule shown to fail on a bad line);
+    `theme_palette.py --check` OK. The page itself no longer parses in node
+    12 (`??` elsewhere, before this change): parsed by Chromium, no console
+    error in any run.
+- Not run: a real phone (touch in Chromium's emulation only), Safari,
+  Firefox, the KrakenSDR.
 
 ### Bands: a bar naming the worldwide bands in view (2026-11-24)
 
@@ -3782,17 +3937,48 @@ tuner 4, which also has a quiet hop, flagged). The round robin reaches
 those hops; once looked at, a hop holding a track counts as busy (R4).
 
 **The list** (`sweep_publish`): per hop the tracks whose centre lies in the
-hop's band (centre +- `SWEEP_STEP_HZ` / 2, inside the range; `lo` / `hi`
-limited to it - `rules::sweep_hop_bounds`, `sweep_hop_owns`,
-`sweep_hop_band`, shared with the rules test; a band-filling piece whose
-centre lies past the range belongs to the end hop it reaches into: the
-last hop's centre can lie past `stop`, H = ceil(span / step), and a
-band-filling track's centre is its capture's), the other modes' filters (hidden classes, a one-hit track
+hop's band (centre +- `SWEEP_STEP_HZ` / 2, inside the range -
+`rules::sweep_hop_bounds`, `sweep_hop_owns`, `sweep_hop_band`, shared with
+the rules test; a band-filling piece whose centre lies past the range
+belongs to the end hop it reaches into: the last hop's centre can lie past
+`stop`, H = ceil(span / step), and a band-filling track's centre is its
+capture's). `lo` / `hi` (D2): a band-filling track's (the core's
+`fills_band`, or its part inside the hop's band covers 90 % of it) limited
+to the hop's band, any other's only to what its snapshot saw and the range
+(the rig's 1.536 MHz OFDM: 481.2355 - 482.746 MHz, not cut at the hop edge
+482.6). Then the other modes' filters (hidden classes, a one-hit track
 only when sure); INV-K's overlap rule with the hop for the tuner
 (`drop_overlap_duplicates`, the sent ids remembered); R10's merge
-(`rules::merge_wide`: band-filling = the core's `fills_band` or a track
-covering 90 % of its hop's band; same class, neighbouring hops, the bands
-touching within 1 kHz); `tuner` = the tuner that looked last; R11's cap
+(`rules::merge_wide`: same class, neighbouring hops, one of the two
+band-filling, the bands touching within 1 kHz; and D1's edge pieces: a
+track with no link, not band-filling, covering < 1/4 of its hop's band,
+reaching an edge beside a band-filling track that reaches the same edge,
+is absorbed whatever its class - the union takes its `lo` / `hi`, nothing
+else; it is sent again on its own once that neighbour is gone, as the
+list is made anew each time).
+
+What "touch" needs from the core: the core's band of a band-filling track
+is the capture centre +- 0.47 fs (+-1.128 MHz: the edge guards), 172 kHz
+past the hop's band on each side, so limited to the hop's band it ends
+EXACTLY on the hop's edges; a partial piece of a wide signal (the
+detector's 98 %-power bracket of the part in its capture) reaches into the
+capture's margin past the edge too, and is kept that far (D2) - either way
+it reaches the shared edge. Measured on the rig (2026-12-06): the 8 MHz
+flat band's edge tracks were 442.017 - 443.3875 (hop 6's top edge
+443.3875) and 449.125 (hop 10's bottom edge) - 450.076; the 7.61 MHz OFDM
+gave hop 1 454.213 - 455.979 (partial), hops 2 - 4 band-filling lte
+0.77 - 0.94, hop 5 the top 242 kHz (461.394 - 461.800, centroid 461.597 in
+hop 5's band) as "unk_psk" 0.26 / "unk_ofdm" 0.41 - before D1 a second
+track. Limit: a signal that is noise to the classifier (the rig's flat
+"band") gives no track in the hops it fills, only its edges - two tracks,
+not merged (no rule infers a signal across unlabelled hops). R10 on the
+tracker's own tracks is in the rules test (`run_merge_tracker`: a real
+`sigclass::Tracker` per hop fed the detector's reports of a wide signal,
+the list's steps and `merge_wide`; directed: the rig's three wide cases;
+mutants: band-filling from the core only, the range limit, the hop limit
+of band-filling tracks, ownership by the centre alone, every track
+limited to its hop (not D2), edge pieces not absorbed (not D1)).
+`tuner` = the tuner that looked last; R11's cap
 (`rules::cap_tracks`: in view first, then the most recently seen, then by
 frequency; at most 400 and the message within 100 KB, each track's bytes
 counted as rendered + 3, 1500 bytes for the rest of the message); sorted by
@@ -3817,11 +4003,16 @@ next look counts as a first look for the budget; cleared on a range change.
   after the update (a track re-found in that look stays).
 - R10 `merge_wide`: (a) the lowest id, (b) only the same class, (c) only
   neighbouring hops and touching bands, (d) only band-filling, (e) a merged
-  track's span is the union.
+  track's span is the union; D1's edge pieces (f) absorbed only beside a
+  band-filling neighbour, only at the shared edge, only under 1/4 of the
+  hop's band, and only into `lo` / `hi` (not p / snr / age) - a mutant for
+  each; an absorbed piece is never sent with its own id, one alone is sent
+  unchanged. `run_merge_tracker`: the same on the core tracker's own tracks
+  (above).
 - R11 `cap_tracks`: a prefix of the order (in view, seen, hz), within both
   limits.
 - R5: the busy rates on simulated hops through the engine's steps (Hann,
-  overlap, DC bins, the 10th-percentile mean): noise below 1/20 + 3 sd,
+  overlap, DC bins, the local mean, a tilt + ripple): noise below the contract's 10 % (the design rate 1/20; multi-packet dwells simulate 5 - 8.5 %),
   every signal kind above 90 %, per FFT size and dwell (the table under
   *Tests (sweep mode)*).
 
