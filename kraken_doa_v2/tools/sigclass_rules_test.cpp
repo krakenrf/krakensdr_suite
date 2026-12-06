@@ -2362,7 +2362,9 @@ void run_cap(int rounds, uint64_t seed) {
 // R5: the busy tests on simulated hops - complex white noise (and signals) through the sweep
 // engine's own steps: Hann frames (50 % overlap where a hop gives fewer than 16), |X|^2 summed,
 // the DC bins replaced by their neighbours' mean, the hop's centre U = N * 51 / 64 bins, the hop's
-// noise mean from its 10th percentile (the engine's estimate), then hop_busy.
+// noise mean from its 10th percentile (the engine's estimate), then hop_busy. The hop's response
+// is not flat (what the rig showed after the engine's shape correction): a tilt of +-1.5 dB
+// across the hop and a 0.5 dB ripple of three periods at a random phase, on noise and signals.
 void fft_inplace(std::vector<std::complex<double>>& a) {
     const size_t n = a.size();
     for (size_t i = 1, j = 0; i < n; i++) {
@@ -2448,6 +2450,13 @@ int sim_hop(std::mt19937_64& rng, int N, int packets, SigKind sig, const std::fu
     const int c = N / 2;
     if (N >= 8) pw[size_t(c - 1)] = pw[size_t(c)] = pw[size_t(c + 1)] = 0.5 * (pw[size_t(c - 2)] + pw[size_t(c + 2)]);
     const int Uc = N * 51 / 64, k0 = (N - Uc) / 2;
+    {
+        const double ph = U(rng) * 2 * M_PI;
+        for (int i = 0; i < N; i++) {
+            const double u = double(i) / N;
+            pw[size_t(i)] *= std::pow(10.0, 0.1 * (1.5 * (1.0 - 2.0 * u) + 0.5 * std::sin(2 * M_PI * 3.0 * u + ph)));
+        }
+    }
     std::vector<double> lin(static_cast<size_t>(Uc));
     for (int i = 0; i < Uc; i++) lin[size_t(i)] = pw[size_t(k0 + i)] / K;
     std::vector<double> tmp = lin;
@@ -2459,7 +2468,8 @@ int sim_hop(std::mt19937_64& rng, int N, int packets, SigKind sig, const std::fu
     std::vector<float> xs(static_cast<size_t>(Uc));
     for (int i = 0; i < Uc; i++) xs[size_t(i)] = float(lin[size_t(i)] / mean_est);
     const R::BusyThresholds t = thr_for(K, ov, Uc, fs / N);
-    return R::hop_busy(xs.data(), Uc, t, 10.0 * std::log10(mean_est / true_mean));
+    static thread_local R::BusyScratch sc;
+    return R::hop_busy(xs.data(), Uc, t, 10.0 * std::log10(mean_est / true_mean), sc);
 }
 
 void run_busy(int rounds, uint64_t seed, FILE* table) {
@@ -2472,6 +2482,11 @@ void run_busy(int rounds, uint64_t seed, FILE* table) {
     const auto no_window = [](int K, bool ov, int U, double bin) {
         R::BusyThresholds t = R::busy_thresholds(K, ov, U, bin);
         t.w = 0;
+        return t;
+    };
+    const auto one_mean = [](int K, bool ov, int U, double bin) {   // one noise mean for the whole hop
+        R::BusyThresholds t = R::busy_thresholds(K, ov, U, bin);
+        t.wb = U;
         return t;
     };
     const auto no_floor = [](int K, bool ov, int U, double bin) {
@@ -2489,6 +2504,7 @@ void run_busy(int rounds, uint64_t seed, FILE* table) {
         {"mutant: R5 the per-bin rate", per_bin, true},
         {"mutant: R5 no window test", no_window, true},
         {"mutant: R5 no floor test", no_floor, true},
+        {"mutant: R5 one noise mean per hop", one_mean, true},
     };
     const int trials = std::max(60, std::min(400, rounds / 500));
     for (size_t ci = 0; ci < cases.size(); ci++) {
@@ -2512,9 +2528,13 @@ void run_busy(int rounds, uint64_t seed, FILE* table) {
             }
             const double fn = double(n_noise) / tr, fc = double(n_car) / tr, ff = double(n_fm) / tr, fl = double(n_fill) / tr,
                          fs2 = double(n_spr) / tr;
-            // noise: the nominal 1 / 20 within 3 standard deviations of `tr` hops; signals: > 90 %
+            // noise: the nominal 1 / 20 within 3 standard deviations of `tr` hops; signals: > 90 % (the
+            // spread signal - test (2)'s case - where the real thresholds have a window test: at N 128
+            // a 12.5 kHz channel is inside one 18.75 kHz bin, test (1)'s)
             const double noise_max = R::BUSY_FALSE_ALARM + 3.0 * std::sqrt(R::BUSY_FALSE_ALARM * (1.0 - R::BUSY_FALSE_ALARM) / tr);
-            const bool bad = fn >= noise_max || fc <= 0.90 || ff <= 0.90 || fl <= 0.90 || fs2 <= 0.90;
+            const int Kc = c.packets * 16384 / c.N < 16 ? int(2 * c.packets * 16384 / c.N - 1) : c.packets * 16384 / c.N;
+            const bool has_win = real(Kc, c.packets * 16384 / c.N < 16, c.N * 51 / 64, 2.4e6 / c.N).w >= 2;
+            const bool bad = fn >= noise_max || fc <= 0.90 || ff <= 0.90 || fl <= 0.90 || (has_win && fs2 <= 0.90);
             dn++;
             if (bad && !db++) {
                 char b[240];
@@ -2528,10 +2548,10 @@ void run_busy(int rounds, uint64_t seed, FILE* table) {
                 std::fprintf(table,
                              "N %6d packets %d frames %4d m_eff %7.2f U %6d | t_bin %6.2f w %3d windows %5d t_win %5.2f t_floor %5.2f dB | %d hops each: "
                              "noise %.3f (bin/win/floor %d/%d/%d)  carrier+15 %.3f (%d/%d/%d)  fm 12 dB %.3f (%d/%d/%d)  fill +15 %.3f (%d/%d/%d)"
-                             "  spread 12.5k +3 %.3f (%d/%d/%d) | scale %.4f sigma_mean %.4f\n",
+                             "  spread 12.5k +3 %.3f (%d/%d/%d) | wb %d sigma_mean %.4f\n",
                              c.N, c.packets, t.frames, t.m_eff, t.bins, t.t_bin, t.w, t.windows, t.t_win, t.t_floor_db, tr, fn, bits_noise[0],
                              bits_noise[1], bits_noise[2], fc, bits_car[0], bits_car[1], bits_car[2], ff, bits_fm[0], bits_fm[1], bits_fm[2], fl,
-                             bits_fill[0], bits_fill[1], bits_fill[2], fs2, bits_spr[0], bits_spr[1], bits_spr[2], t.scale, t.sigma_mean);
+                             bits_fill[0], bits_fill[1], bits_fill[2], fs2, bits_spr[0], bits_spr[1], bits_spr[2], t.wb, t.sigma_mean);
             }
         }
         report(name, mutant, db, dn, 0, 0, first);

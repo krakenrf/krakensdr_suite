@@ -1225,11 +1225,10 @@ struct Worker {
     uint32_t shape_ver = 0;
     std::vector<std::pair<float, float>> curve;   // heimdall's real gain curve (g_curve, copied when it moves)
     uint32_t curve_ver = 0;
-    // R5 (Signal ID's busy hops): the shape's linear inverse, the hop's bins over its own noise mean, and
-    // the thresholds per frame count (made once per plan and count: a Jacobi + a saddlepoint, < 50 ms)
-    std::vector<float> shape_inv, xs;
-    uint32_t shape_inv_ver = 0;
-    bool shape_inv_ok = false;
+    // R5 (Signal ID's busy hops): the hop's bins, its scratch, and the thresholds per frame count
+    // (made once per plan and count: a Jacobi + a saddlepoint, < 50 ms)
+    std::vector<float> xs;
+    sigsvc::rules::BusyScratch busy_sc;
     std::vector<sigsvc::rules::BusyThresholds> thr;
     // rounds
     bool have_counter = false;
@@ -1279,7 +1278,6 @@ struct Worker {
             tmp.resize(static_cast<size_t>(p.N));
             shape_ver = 0;
             shape.clear();
-            shape_inv_ok = false;
         }
         thr.clear();
         for (Acc& a : acc) {
@@ -1399,20 +1397,16 @@ struct Worker {
                 for (int i = 0; i < p.U; i++) db[static_cast<size_t>(i)] += corr;
             const float phi = p10 + corr + spread_db(fr) - median_db(fr);
             const float dlt = median_db(fr) - NOISE_SHOWN_DB;
-            // R5 (Signal ID: which hops hold something): the hop's bins over its own noise mean - the
-            // engine's own estimate of it, phi without the level shift - and the Gamma thresholds for
-            // the frames it averaged (sigclass_rules.hpp, busy_thresholds / hop_busy). Test (3), the
-            // hop's noise over the sweep's line, is made in store() against its reference
+            // R5 (Signal ID: which hops hold something): the hop's RAW bins (scaled by the engine's own
+            // noise estimate, phi without the level shift; hop_busy takes each over its local noise
+            // mean) and the Gamma thresholds for the frames it averaged (sigclass_rules.hpp,
+            // busy_thresholds / hop_busy). Not the shape-corrected bins: the shape (256 points, learned
+            // from data) carries its own fine structure, which the tests read as signals (the rig:
+            // noise-only hops flagged 36 - 90 % at 20 ms). Test (3), the hop's noise over the sweep's
+            // line, is made in store() against its reference
             int bits = 0;
             float floor_db = 1e9f;
             if (is_finite_value(p10) && p10 > DEAD_DB) {
-                if (!shape_inv_ok || shape_inv_ver != shape_ver || static_cast<int>(shape_inv.size()) != n) {
-                    shape_inv.assign(static_cast<size_t>(n), 1.0f);
-                    if (sh)
-                        for (int k = 0; k < n; k++) shape_inv[static_cast<size_t>(k)] = std::pow(10.0f, -0.1f * shape[static_cast<size_t>(k)]);
-                    shape_inv_ver = shape_ver;
-                    shape_inv_ok = true;
-                }
                 const sigsvc::rules::BusyThresholds* t = nullptr;
                 for (const auto& x : thr)
                     if (x.frames == fr && x.bins == p.U) t = &x;
@@ -1425,9 +1419,9 @@ struct Worker {
                 xs.resize(static_cast<size_t>(p.U));
                 for (int i = 0; i < p.U; i++) {
                     const int k = k0 + i;
-                    xs[static_cast<size_t>(i)] = pw[k] * shape_inv[static_cast<size_t>(k)] * inv_mean;
+                    xs[static_cast<size_t>(i)] = pw[k] * inv_mean;   // (the raw bins: hop_busy takes a local mean)
                 }
-                bits = sigsvc::rules::hop_busy(xs.data(), p.U, *t, -1e9);
+                bits = sigsvc::rules::hop_busy(xs.data(), p.U, *t, -1e9, busy_sc);
                 floor_db = static_cast<float>(t->t_floor_db);
             }
             // a tuner delivering constant samples (a dead dongle: the mean taken off

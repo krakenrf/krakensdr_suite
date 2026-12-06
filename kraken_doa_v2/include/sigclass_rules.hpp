@@ -722,12 +722,16 @@ inline std::vector<size_t> cap_tracks(const std::vector<uint8_t>& in_view, const
 // of exponentials over its covariance's eigenvalues - hann_bin_eigs -, its tail by a saddlepoint
 // approximation). The maximum over U bins / n windows of a correlated set is below that of U
 // independent ones, so the bins' correlation only lowers the false-alarm rate.
-// The noise mean is not known: the engine estimates it from the hop's 10th percentile as if the
-// bins were Gamma(K) (sweep.cpp, spread_db / median_db with the frame count). Two corrections:
-// `scale` takes that estimate to Gamma(m_eff)'s (overlapped frames: a lower 10th percentile for
-// the same mean), and the estimate's own error (the 10th percentile of U correlated bins, relative
-// standard deviation `sigma_mean`) is averaged into each test's false-alarm rate - without them
-// the simulated noise-only hops fired 2 - 3x the nominal rate at overlapped frames.
+// The noise mean is not known, nor flat: what reaches the engine is the hop's spectrum after its
+// shape correction, and on the rig that left a tilt and a ripple of +-1.5 dB across the hop (the
+// first engine version, one mean per hop, flagged 90 - 100 % of noise-only hops: test (1) at
+// N 128 is +1.3 dB over the mean, test (2) at N 4096 / 20 ms +1.1 dB). So the mean is LOCAL: the
+// 10th percentile of windows of `wb` bins (an eighth of the hop, ~240 kHz; at a stride of wb / 2,
+// interpolated between their centres) taken to the mean by Gamma(m_eff)'s 10th percentile
+// (`p10_m`) - a signal narrower than ~0.9 wb leaves a window's 10th percentile on the noise; a
+// wider one is in part taken for noise (busy is a hint; one that fills the hop is test (3)'s).
+// The estimate's own error (the 10th percentile of wb correlated bins: relative standard deviation
+// `sigma_mean`) is averaged into each test's false-alarm rate (7-point Gauss-Hermite).
 // Gamma's regularized upper tail Q(a, x) for real a > 0 (the series below a + 1, Lentz's
 // continued fraction above), and its inverse by bisection.
 inline double gamma_upper(double a, double x) {
@@ -856,8 +860,9 @@ constexpr double BUSY_CHANNEL_HZ = 12500.0;       // test (2)'s window
 struct BusyThresholds {
     int frames = 0, bins = 0, w = 0, windows = 0;
     double m_eff = 0;
-    double scale = 1.0;        // x (in units of the engine's mean estimate) -> units of the m_eff estimate
-    double sigma_mean = 0.0;   // the mean estimate's relative standard deviation
+    int wb = 0;                // the local mean's window, bins
+    double p10_m = 0.0;        // Gamma(m_eff, 1/m_eff)'s 10th percentile (a window's 10th percentile -> its mean)
+    double sigma_mean = 0.0;   // the local mean estimate's relative standard deviation
     double t_bin = 0;     // (1): one bin / the noise mean
     double t_win = 0;     // (2): a window's mean / the noise mean (0: no window test - w < 2)
     double t_floor_db = 0;   // (3): the hop's noise median over the line, dB
@@ -871,15 +876,16 @@ inline BusyThresholds busy_thresholds(int frames, bool overlapped, int bins, dou
     const double K = t.frames;
     t.m_eff = overlapped && K > 1 ? K / (1.0 + 2.0 * (K - 1.0) / (36.0 * K)) : K;
     const double m = t.m_eff;
-    // the 10th percentile of a bin (units of the mean) as the engine assumes it and as it is
-    const double p10_k = gamma_upper_inv(K, 0.9) / K, p10_m = gamma_upper_inv(m, 0.9) / m;
-    t.scale = p10_m / p10_k;
-    // its sample estimate's error: p (1 - p) / (U_eff f^2), U_eff = U / 1.944 (Hann neighbours:
+    // the local mean: windows of an eighth of the hop (at least 8 bins; the whole hop if shorter)
+    t.wb = std::min(t.bins, std::max(8, t.bins / 8));
+    const double p10_m = gamma_upper_inv(m, 0.9) / m;
+    t.p10_m = p10_m;
+    // its sample estimate's error: p (1 - p) / (n_eff f^2), n_eff = wb / 1.944 (Hann neighbours:
     // 1 + 2 (4/9 + 1/36)), f = Gamma(m, 1/m)'s density at the percentile
     {
         const double y = m * p10_m;
         const double f = m * std::exp((m - 1.0) * std::log(y) - y - std::lgamma(m));
-        t.sigma_mean = std::sqrt(0.09 * 1.944 / t.bins) / (f * p10_m);
+        t.sigma_mean = std::sqrt(0.09 * 1.944 / t.wb) / (f * p10_m);
     }
     // a test's false-alarm rate with the estimate's error averaged in (7-point Gauss-Hermite: the
     // estimate (1 + d) x the mean, d ~ N(0, sigma) - a bin over t x (1 + d) of the true mean)
@@ -919,24 +925,65 @@ inline BusyThresholds busy_thresholds(int frames, bool overlapped, int bins, dou
     }
     return t;
 }
+// the local noise mean of every bin (units of x): windows of wb bins at a stride of wb / 2 (the
+// last one ending at n), each its 10th percentile / p10_m, linear between the windows' centres.
+// The scratch of local_mean / hop_busy (grown once, then reused: no allocation per hop)
+struct BusyScratch {
+    std::vector<float> mean, work;
+    std::vector<std::pair<double, double>> pts;   // (a window's centre, its mean)
+};
+inline void local_mean(const float* x, int n, int wb, double p10_m, BusyScratch& sc) {
+    std::vector<float>& out = sc.mean;
+    std::vector<float>& work = sc.work;
+    std::vector<std::pair<double, double>>& pts = sc.pts;
+    out.assign(static_cast<size_t>(std::max(n, 0)), 1.0f);
+    if (n <= 0) return;
+    wb = std::clamp(wb, 1, n);
+    const int stride = std::max(1, wb / 2);
+    pts.clear();
+    if (work.size() < static_cast<size_t>(wb)) work.resize(static_cast<size_t>(wb));
+    for (int a = 0;; a += stride) {
+        const int lo = std::min(a, n - wb);
+        std::copy(x + lo, x + lo + wb, work.begin());
+        const size_t q = std::min(static_cast<size_t>(wb - 1), static_cast<size_t>(0.1 * wb));
+        std::nth_element(work.begin(), work.begin() + static_cast<long>(q), work.begin() + wb);
+        pts.push_back({lo + 0.5 * (wb - 1), std::max(1e-30, static_cast<double>(work[q]) / p10_m)});
+        if (lo + wb >= n) break;
+    }
+    size_t j = 0;
+    for (int i = 0; i < n; i++) {
+        while (j + 1 < pts.size() && pts[j + 1].first <= i) j++;
+        double v;
+        if (i <= pts.front().first) v = pts.front().second;
+        else if (j + 1 >= pts.size()) v = pts.back().second;
+        else {
+            const double f = (i - pts[j].first) / (pts[j + 1].first - pts[j].first);
+            v = pts[j].second + f * (pts[j + 1].second - pts[j].second);
+        }
+        out[static_cast<size_t>(i)] = static_cast<float>(v);
+    }
+}
 // which tests fired (bit 0: one bin, 1: the window, 2: the floor); 0 = not busy.
-// x: the hop's bins in units of its own noise mean; floor_over_db: its noise median over the
-// sweep's noise line (dB). The window sums run over windows at the thresholds' stride
-inline int hop_busy(const float* x, int n, const BusyThresholds& t, double floor_over_db) {
+// x: the hop's bins (any scale: each is taken over its local noise mean); floor_over_db: its noise
+// median over the sweep's noise line (dB). The window sums run over windows at the thresholds'
+// stride. sc: scratch (allocation-free once grown)
+inline int hop_busy(const float* x, int n, const BusyThresholds& t, double floor_over_db, BusyScratch& sc) {
     int bits = 0;
+    local_mean(x, n, t.wb > 0 ? t.wb : n, t.p10_m > 0 ? t.p10_m : 1.0, sc);
+    const std::vector<float>& mean = sc.mean;
     float mx = 0.0f;
-    for (int i = 0; i < n; i++) mx = std::max(mx, x[i]);
-    if (mx * t.scale > t.t_bin) bits |= 1;
+    for (int i = 0; i < n; i++) mx = std::max(mx, x[i] / mean[static_cast<size_t>(i)]);
+    if (mx > t.t_bin) bits |= 1;
     if (t.w >= 2 && n >= t.w) {
         const int stride = std::max(1, t.w / 2);
         double s = 0.0;
-        for (int i = 0; i < t.w; i++) s += x[i];
+        for (int i = 0; i < t.w; i++) s += x[i] / mean[static_cast<size_t>(i)];
         double best = s;
         for (int i = t.w; i < n; i++) {   // (running sum; a window counted at every stride)
-            s += x[i] - x[i - t.w];
+            s += x[i] / mean[static_cast<size_t>(i)] - x[i - t.w] / mean[static_cast<size_t>(i - t.w)];
             if ((i - t.w + 1) % stride == 0) best = std::max(best, s);
         }
-        if (best / t.w * t.scale > t.t_win) bits |= 2;
+        if (best / t.w > t.t_win) bits |= 2;
     }
     if (floor_over_db > t.t_floor_db) bits |= 4;
     return bits;
