@@ -3401,3 +3401,199 @@ both sides changed merged cleanly), then combined.
   `~/.claude` cannot generate debug-playback signals - main's sandbox
   (`ai_sandbox.cpp`, `HOME_SECRETS`) hides that folder from the generator;
   job harnesses start their test receivers with a scratch `HOME`
+
+## Sweep mode: looks on a held round (2026-12-06)
+
+The user, 2026-12-06: "Would it be possible to make the Signal ID
+classifier work in sweep mode too?" and, on the answer (the classifier needs
+0.5 s of one band, a hop delivers 7 ms - so the sweep has to stand still on
+a round for each look): "ok add this, making a note in the classifier menu
+box that it will slow down sweep mode to a minimum hold time (only shown in
+sweep mode)". This replaces *Runtime*, **Sweep mode** (the park) and
+*sweep-mode.md*'s "Decided: Signal ID is parked in sweep mode".
+
+The idea: the sweep's own spectrum says where something is, heimdall holds
+ONE round of the sweep (every sweeping tuner on its hop of that round) for
+one snapshot, the service takes a snapshot from every tuner of the round at
+once and classifies them one after another while the sweep runs on. The
+model, the core and the labels are those of the other modes.
+
+### The contract (fixed before the parts were written)
+
+**C1. heimdall, 8092: `set_sweep_look`** (heimdall's side:
+`heimdall_v2/docs/dev/operating-modes.md`)
+
+`{"command":"set_sweep_look","round":r,"packets":P}`
+
+- Only in sweep mode (an error otherwise). `r`: whole, 0 ... rounds - 1 of
+  the plan in force. `P`: whole, 1 ... `SWEEP_LOOK_PACKETS_MAX` (the packets
+  of `SWEEP_DWELL_MAX_MS`). `"packets":0` (the round then ignored, may be
+  left out) cancels. Anything else: an error, nothing changed.
+- One request stands at a time; a new one replaces it. If the replaced or
+  cancelled one's hold was running, that dwell ends at once as an ordinary
+  one (the plan's `hop_packets` are long out).
+- What it does: ONE dwell on round r - the one running now if the sweep is
+  on r and that dwell has not ended, else the next time the sweep comes to
+  r - goes on until P valid sets have gone out since that hop's flag was
+  cleared (never fewer than the plan's `hop_packets`), with no retune, no
+  flush and no flag in between: every tuner's samples run on without a gap
+  from the hop's first valid packet. Then the sweep goes on as before and
+  the request is gone (`done` + 1). If the flag goes on inside the held
+  dwell (a gain change), the P sets are counted again from where it clears.
+- Accepted while the sweep is paused (`run` false): it stands until the
+  sweep runs. With one round only (K' = H: no tuner ever moves) it is
+  accepted and done after P sets, the stream being continuous anyway.
+- Ends short (`short` + 1, the request gone): the dwell's own stall rules
+  (a silent dongle, the grace). Dropped without a count: a plan or tuner
+  change (the sweep restarts), leaving sweep mode, an element-count change.
+- Reply `{"status":"success","look":{"round":r,"packets":P}}` (packets 0
+  for a cancel) or `{"status":"error","message":"..."}`.
+- Status, in the `sweep` object, always (its presence is how a client knows
+  heimdall has the command; an older heimdall answers "Unknown command"):
+  `"look":{"round":r,"packets":P,"holding":true|false,"done":n,"short":m}` -
+  round -1 and packets 0 while none stands; `done` / `short` count since
+  heimdall started.
+- Not saved. A held round is left out of the `timing` averages and of
+  `round_ms`. Counter, round index, flag and frequencies on 8091 exactly as
+  without it: a held round is one round, its packets are valid packets of
+  its hops.
+
+**C2. The receiver's rules** (the numbers are the first choice; a number
+changed by a measurement is changed here, with the measurement)
+
+- R1 **When**: sweep mode (`operating_mode_index()` 3), Signal ID on, the
+  sweep's plan known, not a playback (sweep mode is refused there anyway).
+  Nothing is sent to heimdall in any other mode: "read-only" (*Runtime*)
+  holds everywhere else, and in sweep mode the ONE command the service sends
+  is `set_sweep_look`. It sends it itself (`DataReceiver::
+  send_control_command_on`, thread-safe; nothing during a playback).
+- R2 **The snapshot**: `LOOK_PACKETS` = the packets that hold
+  `NOMINAL_SNAPSHOT_SAMPLES` + 2 spare (76 of 16384 samples = 519 ms). The
+  tap copies EVERY tuner of the round that has a hop in it (round r, the
+  k-th tuner: hop `blo[k] + r` if below `bhi[k]`), each into its own buffer,
+  while that channel's header frequency is its hop's centre (the sweep
+  engine's own tolerance) and the packet is valid; a flagged packet, another
+  frequency or a stream gap restarts that channel's buffer; the look is
+  complete when every such tuner has its 1.2 M samples in one run. No trail
+  packets (no noise source in this mode; a noise packet still ends the look
+  and parks as elsewhere). Idle cost unchanged: one relaxed atomic load a
+  packet while nothing is armed, and the tap stays in front of the sweep
+  branch.
+- R3 **No hold where none is needed**: with one round (every tuner stays on
+  its hop) or while the sweep is paused (`SWEEP_RUN:0`: the tuners stand),
+  the service captures what the tuners stand on, without the command, at the
+  budget's pace. `hold_ms` is then 0.
+- R4 **Which round** (a pure function in `sigclass_rules.hpp`, with its
+  randomized test and mutants in `tools/sigclass_rules_test.cpp`). Per hop:
+  *busy* (R5) or holding a track; looked at before or not, when; *in view*
+  (its band meets a window some page shows zoomed in; with every page at 1x
+  or no page, no hop is preferred). Three holds of four go to the busy
+  queue while it is not empty, one to the *round robin* over ALL rounds
+  that have a hop. Busy queue, a round's rank: (1) it has a busy hop never
+  looked at, in view; (2) one never looked at; (3) its busy hop looked at
+  longest ago, in view first. More such hops first, then the lower round.
+  Round robin: the round whose hops were looked at longest ago (never =
+  first). Properties to prove: every round with a hop is looked at within
+  4 x R holds whatever the busy map does; a busy hop never looked at waits
+  for no hop that was looked at before, the round-robin slot apart; no busy
+  hop waits more than (4 / 3) x (rounds with a busy hop) + 2 holds for its
+  next look; the choice depends only on the state given (no clock read, no
+  hidden state), so a restart of the service changes nothing.
+- R5 **Busy** is a hint, never a gate (the round robin reaches everything):
+  a hop is busy when the sweep's stored spectrum of its band holds a level
+  that noise alone gives in fewer than 1 hop of 20, the threshold derived
+  from the engine's own statistics for the frames a hop averages (not a
+  constant fitted to a test scene) - a new read-only accessor of the sweep
+  engine. Yields to measure and state: noise-only hops flagged (< 10 %), a
+  carrier 15 dB over the per-bin noise and a 12.5 kHz FM channel at 12 dB
+  SNR flagged (> 90 % of the sweeps).
+- R6 **Pace**: the CPU budget as in the other modes (`rules::Budget`, 4 %,
+  INV-G: a hold with n snapshots is n looks, each with its floor) AND holds
+  take at most `HOLD_SHARE` 15 % of the time: the next hold starts no
+  earlier than hold time / 0.15 after the last one started (3.5 s). The
+  sweep therefore keeps at least 85 % of its speed.
+- R7 **The sweep's picture does not show which rounds were held**: a held
+  hop is measured from the same number of samples as any other hop of the
+  plan (its first ones), so its noise looks like its neighbours'. The sweep
+  time the page shows includes the holds (it is the truth).
+- R8 **Trackers**: one per hop (made on its first look, dropped when empty),
+  its band = the hop's own bins: centre +- `SWEEP_STEP_HZ` / 2, inside the
+  sweep's range (this replaces the edge clip of the other modes; `lo` / `hi`
+  limited to it). Absolute Hz as ever. One label per signal across
+  neighbouring hops (INV-K's rule, "another tuner" read as "another hop").
+  Ids as INV-I. A range change clears them (a change of tuners, dwell or
+  resolution keeps them: the hops are the same); the mode change, a
+  disable and the noise park clear them as elsewhere.
+- R9 **Expiry** (replaces the 45 s / 6 looks / 180 s rules in this mode
+  only; INV-F's ceiling does not apply - a hop's next look can be minutes
+  away): a track goes when `SWEEP_MISSED_LOOKS` (3) looks at its hop in a
+  row did not have it. A hop that holds a track counts as busy (R4), so it
+  is looked at again until its tracks are gone. `age`: 0 while the hop's
+  latest look had the track, else the time since it was seen (the page's
+  fade).
+- R10 **One label for a wide signal**: band-filling tracks of the same
+  class in neighbouring hops whose bands touch are sent as one track (the
+  lowest id of them, `lo` / `hi` the union, `hz` its middle, `p` the
+  smallest, `snr` the largest, `age` the smallest) - a DVB-T multiplex is
+  one label, not four. Its id stays while its lowest-id member lives.
+- R11 **The cap**: at most `SWEEP_MAX_TRACKS_SENT` (400) tracks, those in
+  view first, then as elsewhere; the state message stays under 100 KB.
+- R12 **Parked** in this mode (`parked`, lower case as the others):
+  "waiting for the sweep" (no plan / no valid packet yet), "needs a newer
+  heimdall (sweep mode)" (no `look` in its status, or "Unknown command"),
+  "no data from the receiver", the noise park. A look that does not come
+  (timeout: two sweeps + 2 s) is asked again; after 3 in a row the service
+  parks "no data from the receiver" and goes on trying. Leaving the mode
+  cancels a standing request (`"packets":0`).
+
+**C3. The state message** (additive; *Protocol*)
+
+In sweep mode `tracks` is ALWAYS `[]` (an older page, whose row click would
+tune a VFO, sees none - as before) and the object has one more key:
+
+`"sweep":{"hold_ms":519,"share":0.15,"steps":H,"looked":n,"busy":b,
+"tracks":[...]}` - `hold_ms` the hold one look asks for (0: R3), `share` =
+`HOLD_SHARE`, `steps` the plan's hops, `looked` the hops looked at at least
+once, `busy` the busy hops not looked at yet, `tracks` as `tracks`
+elsewhere (the same keys; `tuner` = the tuner that looked). The key is
+there only in sweep mode and only from a receiver that looks; outside sweep
+mode the message is unchanged. `snapshots`, `analyze_ms`, `period_ms`,
+`duty`, `looks` as before (a hold with n snapshots counts n).
+
+Compatibility, to be tested both ways: an older page with this receiver
+(sweep mode: no labels, no rows, its box says Running - nothing it can send
+disturbs the sweep); this page with an older receiver (sweep mode: "Paused"
+/ "Sweep mode (the tuners hop)", no note); this receiver with an older
+heimdall (R12's park, the sweep untouched).
+
+**C4. The page** (its part is under *Page*, **Sweep mode**)
+
+- P1 Labels on the sweep's plot from `sweep.tracks`, by the rules of the
+  main spectrum (`sigLayout`: the same order, rows, look, fade, `?`
+  guesses, the Confidence setting; the peak from the sweep's trace as
+  drawn), inside the plot's area, redrawn with every sweep draw, zoom and
+  pan; nothing on the waterfall or the lane. Outside sweep mode nothing of
+  `sweep.tracks` is drawn, in sweep mode nothing of `tracks`.
+- P2 Only a label's box takes a press (a bracket is tooltip only); a press
+  on a box does not start a pan. Hover: the tooltip of the other modes, its
+  last line for this mode.
+- P3 A click on a box or on a row of the box's list sends NOTHING (nothing
+  is tuned in this mode): it shows the signal - the sweep's window centred
+  on it, zoomed in to its width x 8 (at least 200 kHz), never zoomed out.
+- P4 The box in sweep mode: the list and the count from `sweep.tracks`; the
+  note the user asked for, shown only in sweep mode and only when the
+  message has `sweep` with `hold_ms` > 0, its figure from the message:
+  "Slows the sweep: 0.5 s hold per look". The `?` tip's sentence on sweep
+  mode says the rest (one round held per look, at most `share` of the
+  time, a click zooms). No other new control.
+- P5 The page rules as everywhere (*sidebar.md*, `kraken_doa_v2/CLAUDE.md`):
+  palette tokens, `tipText`, no optimistic state, drawing state in the
+  globals block.
+
+### The receiver (sweep mode)
+
+(the receiver's worker writes this part)
+
+### Tests (sweep mode)
+
+(the workers and the orchestrator write this part)
