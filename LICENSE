@@ -57,7 +57,8 @@ with other receiver hardware, needs KrakenRF's written approval (section 2A
 of kraken_doa_v2/LICENSE). This does not limit what the GNU General Public
 License lets you do with Heimdall or the GNU Radio module themselves.
 
-The KrakenSDR Source Available Licence is governed by United States law.
+The KrakenSDR Source Available Licence is governed by the laws of the State
+of Wyoming and the federal laws of the United States of America.
 Its current version (1.1) is the one KrakenRF Inc. offers the KrakenSDR DoA
 software under - its earlier releases and the earlier commits in this
 repository's history included, whatever licence file they hold (section 14

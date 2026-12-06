@@ -307,11 +307,11 @@ is a US company (the user), so everything is under US law.
   rights, the licensee may not. The contribution SENTENCE (identical in
   three files) names no successors and was not touched. Contributions made
   before 1.1 were granted to "the Licensor and its successors" only.
-- GOVERNING LAW (section 14): the laws of the United States and of "the
-  U.S. state in which the Licensor is incorporated", state and federal
-  courts there, no CISG, injunctions anywhere. THE STATE IS NOT NAMED - the
-  repository says nowhere which one; put its name in (here and in
-  COMMERCIAL_TERMS.md section 12) before this is published.
+- GOVERNING LAW (section 14): the laws of the State of Wyoming (where
+  KrakenRF Inc. is incorporated - the user) and the federal laws of the
+  United States, the state and federal courts located in Wyoming, no CISG,
+  injunctions anywhere. COMMERCIAL_TERMS.md section 12 names the same when
+  an order names none.
 - SECTION 13, US-specific: the New Zealand CGA s 43 contracting-out and the
   CGA / Australian Consumer Law examples are gone; in their place the usual
   US sentence (some states don't allow the exclusion of implied warranties
@@ -320,8 +320,8 @@ is a US company (the user), so everything is under US law.
   worldwide, and in some countries (Australia) a term that claims to exclude
   such rights is itself unlawful -, business use = not a consumer, and a
   U.S. Government paragraph (commercial computer software, 48 C.F.R. 12.212
-  / 227.7202; government use stays Commercial Use). The paragraph does NOT
-  say "developed at private expense" (the usual wording): not verified.
+  / 227.7202; government use stays Commercial Use; "developed exclusively
+  at private expense" - the user's statement, 2026-12-06).
   COMMERCIAL_TERMS.md section 9 likewise (NZ CGA / FTA and the ACL sentence
   out), section 12: the licence's law and courts when the order names none.
 - VERSIONS (section 14): KrakenRF may publish new versions; a new version

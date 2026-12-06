@@ -133,11 +133,11 @@ excluded, these terms do not exclude it. Where that law allows KrakenRF's
 liability to be limited, it is limited, at KrakenRF's option, to supplying
 the Software again, repairing it, or paying the cost of either.
 
-For a U.S. Government customer the Software is "commercial computer
-software" and its documentation is "commercial computer software
-documentation", as those terms are used in 48 C.F.R. 12.212 and 48 C.F.R.
-227.7202; the Government receives them with only the rights the Commercial
-Licence gives.
+The Software was developed exclusively at private expense. For a U.S.
+Government customer it is "commercial computer software" and its
+documentation is "commercial computer software documentation", as those
+terms are used in 48 C.F.R. 12.212 and 48 C.F.R. 227.7202; the Government
+receives them with only the rights the Commercial Licence gives.
 
 ## 10. The Customer's responsibilities
 
@@ -160,10 +160,10 @@ Sections 4 (for claims made during the Warranty Period), 5, 6, 7, 8, 9 and
 
 The law and courts that govern the Commercial Licence are those it names. If
 it names none, they are those of the Source Available Licence (its section
-14): the laws of the United States of America and of the U.S. state in which
-KrakenRF is incorporated, and the state and federal courts located in that
-state; the United Nations Convention on Contracts for the International Sale
-of Goods does not apply.
+14): the laws of the State of Wyoming and the federal laws of the United
+States of America, and the state and federal courts located in Wyoming; the
+United Nations Convention on Contracts for the International Sale of Goods
+does not apply.
 The Commercial Licence and these terms are the entire agreement between the
 parties about the Software, and replace any earlier agreement or statement
 about it. If a provision is held unenforceable, it is changed only as far as
