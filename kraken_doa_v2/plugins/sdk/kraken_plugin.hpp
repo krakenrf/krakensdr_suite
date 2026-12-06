@@ -40,6 +40,11 @@
 // Map's 📡 DF panel. Host::plot() shows a line plot (e.g. the impulse
 // response) in the decoder's tab.
 //
+// SECRET options (Option::secret): named secrets the user enters on the
+// receiver (a private channel's key) arrive through Decoder::secrets(), and
+// output decoded with them goes inside a kp::PrivateScope - kraken_doa then
+// shows it live and keeps it only where the user allowed it.
+//
 // TRUNKED systems (Info::trunking): a plugin that reads a control channel
 // reports the system, its channels and every grant it hears (Host::
 // trunk_system, trunk_channel, control_channel, grant, grant_end), and on a
@@ -68,6 +73,13 @@ using cf = std::complex<float>;
 // it is set by clicking a table row whose key is one of its run-time choices
 // (dab: a programme's row), a saved setting or DIGITAL_OPT; kraken_doa from
 // before it shows the control as usual.
+// secret: a list of named SECRETS the user enters (a private channel's key):
+// the value never arrives through Decoder::option() but through
+// Decoder::secrets() - the whole list -, kraken_doa keeps it in a store of its
+// own (never in the VFO's settings, a recording or anything a browser or the
+// AI assistant gets back) and the panel shows only the entries' labels. def
+// and choices are ignored. Output decoded with an entry goes inside a
+// PrivateScope (below). plugins/SDK.md "Secret options and private output".
 struct Option {
     const char* key = "";           // [a-z0-9_], <= 32 chars
     const char* label = "";
@@ -75,6 +87,17 @@ struct Option {
     const char* choices = "";
     const char* help = "";
     bool hidden = false;            // (last: existing {key, label, def, choices, help} still compile)
+    bool secret = false;            // (after hidden: {..., help, hidden} still compiles)
+};
+
+// One entry of a secret option (Decoder::secrets): the name the user gave it
+// (1-64 bytes of UTF-8 without control characters - may be shown, e.g. a
+// channel name) and the secret itself (1-1024 bytes of printable ASCII -
+// NEVER print, log, show or send it anywhere: not in a fact, an event, a
+// table, Host::log or an exception's text)
+struct Secret {
+    std::string label;
+    std::string value;
 };
 
 // A position for the web UI's map (Host::map_point). Sending the same id again
@@ -631,6 +654,16 @@ public:
     // talker() / valid() stay as they are (the DoA per radio, the Digital
     // squelch): call() doesn't replace them
     virtual void call(const Call& c) { (void)c; }
+    // --- Private output (secret options) ---
+    // Everything sent from now until the next private_scope() call (events,
+    // table rows and details, map points, talkers, messages, raw frames) was
+    // decoded with these secret entries (their Secret::label). {} ends the
+    // scope. kraken_doa shows such output live, and keeps it (the decoder
+    // log, the AI assistant, array calibration, forwarding) only when the
+    // user turned Keep on for EVERY label's entry. Use PrivateScope (below)
+    // rather than calling it by hand. Facts, valid(), audio and Host::log are
+    // not scoped. An older host ignores it.
+    virtual void private_scope(const std::vector<std::string>& labels) { (void)labels; }
     // Debug output (stderr; shown in the plugin's log tail). Do NOT print to
     // stdout: in live mode it carries the binary protocol (the host redirects
     // printf/std::cout to stderr anyway).
@@ -658,8 +691,28 @@ public:
     virtual void reset() {}
     // An option: "verbose" = "0"|"1", or one of Info::options ("" = default)
     virtual void option(const std::string& key, const std::string& value) { (void)key; (void)value; }
+    // The entries of one of Info::options with secret = true: all of them,
+    // each time the list changes, and once at start (possibly empty). A
+    // secret option's value never arrives through option(). Keep the values
+    // in memory only and never print them (see Secret)
+    virtual void secrets(const std::string& key, const std::vector<Secret>& entries) {
+        (void)key;
+        (void)entries;
+    }
 protected:
     Host& host;
+};
+
+// Host::private_scope for a block: everything sent while it lives is private
+// to these entries' labels. Don't nest them (the inner one's end ends the
+// scope): give one scope every label that contributed
+//   { kp::PrivateScope ps(host, {entry.label}); host.event(...); host.table_row(...); }
+struct PrivateScope {
+    Host& h;
+    PrivateScope(Host& h, const std::vector<std::string>& labels) : h(h) { h.private_scope(labels); }
+    ~PrivateScope() { h.private_scope({}); }
+    PrivateScope(const PrivateScope&) = delete;
+    PrivateScope& operator=(const PrivateScope&) = delete;
 };
 
 }  // namespace kp
@@ -697,6 +750,11 @@ constexpr float MC_SCALE = 8192.0f;
 // float64 rate, float64 t0, then n x m int16 I/Q pairs (sample-major:
 // sample 0 of antenna 0..m-1, sample 1...); value = int16 * scale
 constexpr uint32_t SAMPLES_ARRAY = 9;
+// Decoder::secrets: key '\0' then label '\0' value '\0' per entry - the
+// option's whole list (only the key = none). Entries outside the limits below
+// are dropped (both ends check). Never sent to a plugin the AI assistant
+// changed and the user has not trusted
+constexpr uint32_t SECRETS = 10;
 // plugin -> kraken_doa
 constexpr uint32_t FACT = 16;          // key '\0' value ("" value = remove)
 constexpr uint32_t EVENT = 17;         // float32 dedup_s, text
@@ -787,6 +845,14 @@ constexpr uint32_t GRANT_END = 47;         // CH: Host::grant_end
 // state (0 ENDED, 1 ACTIVE, 2 RELEASED) '\0' target '\0' group (0/1) '\0'
 // source '\0' slot '\0' flags (e encrypted, m emergency)
 constexpr uint32_t CALL = 48;
+// Host::private_scope: the labels joined by '\n' ("" = the scope ends). Every
+// message after it until the next PRIVATE belongs to the scope. Older hosts
+// ignore the type
+constexpr uint32_t PRIVATE = 49;
+// secret entries (Secret, SECRETS; both ends enforce them)
+constexpr size_t SECRET_LABEL_MAX = 64;     // bytes, valid UTF-8 without control characters (clean_text)
+constexpr size_t SECRET_VALUE_MAX = 1024;   // bytes, printable ASCII (0x20..0x7E)
+constexpr size_t SECRETS_MAX = 16;          // entries per secret option
 // limits (both ends enforce them: the plugin side cuts / drops, kraken_doa
 // checks everything again): bytes, cut at a character boundary
 constexpr size_t TRUNK_KEY_MAX = 48;       // TrunkSystem::key ([A-Za-z0-9._-], others -> '_')
@@ -845,5 +911,17 @@ inline std::string clean_text(const std::string& in, size_t max) {
         i += len;
     }
     return s;
+}
+
+// A secret entry within the limits: label 1..SECRET_LABEL_MAX bytes that
+// clean_text leaves as they are, value 1..SECRET_VALUE_MAX printable ASCII
+inline bool secret_label_ok(const std::string& label) {
+    return !label.empty() && label.size() <= SECRET_LABEL_MAX && clean_text(label, SECRET_LABEL_MAX) == label;
+}
+inline bool secret_value_ok(const std::string& value) {
+    if (value.empty() || value.size() > SECRET_VALUE_MAX) return false;
+    for (unsigned char c : value)
+        if (c < 0x20 || c > 0x7E) return false;
+    return true;
 }
 }  // namespace kp::wire

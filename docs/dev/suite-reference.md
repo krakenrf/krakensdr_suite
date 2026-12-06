@@ -506,9 +506,18 @@ decoders `kraken_doa_v2/plugins/`
   convention not verified on a real radio), BW 7.8-500 kHz, CR 4/5-4/8,
   explicit / implicit header (beacons); the radios' coding chain (verified on
   real AU915 gateway downlinks at 927.5 MHz). Meshtastic: the clear 16-byte
-  header, the payload decrypted ONLY with the PUBLISHED default channel key -
-  a private channel shows its header only, keys are never guessed - into the
-  Data protobuf (text, position on the map, nodeinfo, telemetry); LoRaWAN:
+  header, the payload decrypted with the PUBLISHED default channel key and
+  with the keys of private channels the user entered (secret option `keys`:
+  name + base64 / hex key of 1 / 16 / 32 bytes - AES-128 / AES-256 - or a
+  channel URL; tried only on packets whose channel hash is that channel's,
+  accepted only on a strict Data parse - the one rule for every key, the
+  default key's too (a failed check is counted, shown as header only) - the
+  public default key and AES-CCM channels refused as entries, its output
+  private to the entry -
+  live only unless the user turns Keep on; the channel's slot watched) - any
+  other channel shows its header only, direct messages (public-key) are
+  shown as such, keys are never guessed - into the Data protobuf (text,
+  position on the map, nodeinfo, telemetry); LoRaWAN:
   clear MAC header only - DevAddr / FCnt / FPort, join DevEUI - the payload
   is encrypted. ID separation: a DoA per node / DevAddr on its own channel,
   the RELAYING node (`!relay-XX`) when a Meshtastic frame was repeated, a

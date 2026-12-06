@@ -73,7 +73,11 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
 - `decoder --info` (JSON incl. `options` and `options_tsv` - the
   tab-separated copy kraken_doa's flat JSON reader parses: key, label,
   default, choices, help, and a sixth field "1" only for a hidden option,
-  which a reader from before drops; read by
+  which a reader from before drops - a SECRET option (private-channel
+  keys) is written hidden with a seventh field "1", no default or choices;
+  its entries come from the receiver's secret store over wire SECRETS, never
+  as a value, and output in a private scope (wire PRIVATE) is live only
+  unless Kept: *decoder-secrets.md*; read by
   `PluginRegistry::scan()` at startup, on `PLUGINS_RESCAN` (worker thread,
   `scan_async`) and after builds; `generation()` bumps when the list
   changes), `--serve` (live), `--file REC [--offset HZ] [--opt k=v]

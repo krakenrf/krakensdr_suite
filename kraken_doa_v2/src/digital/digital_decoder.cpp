@@ -1,5 +1,7 @@
 #include "digital/digital_decoder.hpp"
 #include "digital/dig_plugin.hpp"
+#include "digital/dig_secrets.hpp"
+#include "ai_sandbox.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -51,7 +53,8 @@ constexpr uint32_t W_SAMPLES = 1, W_OPTION = 2, W_RESET = 3, W_VOICE_WANTED = 4,
                    W_TABLE_KEEP = 32, W_TALKER_FORGET = 33, W_AUDIO_CHANNEL = 34, W_SAMPLES_MC = 8,
                    W_SAMPLES_ARRAY = 9, W_SPATIAL = 35, W_PLOT = 36, W_TUNE = 37, W_TABLE_DETAIL = 38,
                    W_SPATIAL_REMOVE = 39, W_VIDEO = 40, W_PLOT_EX = 41, W_OPTION_CHOICES = 42, W_TRUNK_SYSTEM = 43,
-                   W_TRUNK_CHANNEL = 44, W_CONTROL_CHANNEL = 45, W_GRANT = 46, W_GRANT_END = 47, W_CALL = 48;
+                   W_TRUNK_CHANNEL = 44, W_CONTROL_CHANNEL = 45, W_GRANT = 46, W_GRANT_END = 47, W_CALL = 48,
+                   W_SECRETS = 10, W_PRIVATE = 49;
 // kp::wire::TRUNK_* limits (trunked systems; a plugin is untrusted input:
 // everything is checked again here)
 constexpr size_t TRUNK_KEY_MAX = 48, TRUNK_TEXT_MAX = 64, TRUNK_NAME_MAX = 32, TRUNK_ID_MAX = 32, TRUNK_DEMOD_MAX = 16,
@@ -77,7 +80,15 @@ RecordHandler record_handler;
 // "Allow logging to disk" (set_log_allowed): Log All's raw frames and verbose
 std::atomic<bool> log_allowed_{false};
 std::atomic<bool> video_wanted{false};   // a browser is subscribed to decoder video
-void deliver_record(DigitalDecoder* d, const LogRecord& r) {
+// Everything decoded that leaves the engine for somewhere other than the
+// page's live view - decoder log records, messages (incidents), Voice to
+// Text, the recorder's voice track, trunk reports - goes through one of the
+// deliver_* below with `out`: Engine::may_leave(r), the one place the private
+// scope rule is decided (wire PRIVATE, docs/dev/decoder-secrets.md). false =
+// the item is in a private scope that is not kept: shown live only, so
+// nothing is handed on. The consumers know nothing of the rule
+void deliver_record(DigitalDecoder* d, bool out, const LogRecord& r) {
+    if (!out) return;
     RecordHandler h;
     {
         std::lock_guard<std::mutex> lk(record_mu);
@@ -88,8 +99,9 @@ void deliver_record(DigitalDecoder* d, const LogRecord& r) {
 
 std::mutex voice_tap_mu;
 VoiceTapHandler voice_tap_handler;
-void deliver_voice_tap(DigitalDecoder* d, const float* x, size_t n, const std::string& plugin, const std::string& tid,
-                       const std::string& tlabel, double rf_hz) {
+void deliver_voice_tap(DigitalDecoder* d, bool out, const float* x, size_t n, const std::string& plugin,
+                       const std::string& tid, const std::string& tlabel, double rf_hz) {
+    if (!out) return;
     VoiceTapHandler h;
     {
         std::lock_guard<std::mutex> lk(voice_tap_mu);
@@ -100,7 +112,8 @@ void deliver_voice_tap(DigitalDecoder* d, const float* x, size_t n, const std::s
 
 std::mutex record_voice_mu;
 RecordVoiceHandler record_voice_handler;
-void deliver_record_voice(DigitalDecoder* d, const float* x, size_t n) {
+void deliver_record_voice(DigitalDecoder* d, bool out, const float* x, size_t n) {
+    if (!out) return;
     RecordVoiceHandler h;
     {
         std::lock_guard<std::mutex> lk(record_voice_mu);
@@ -111,8 +124,9 @@ void deliver_record_voice(DigitalDecoder* d, const float* x, size_t n) {
 
 std::mutex message_mu;
 MessageHandler message_handler;
-void deliver_message(DigitalDecoder* d, const std::string& plugin, const std::string& from, const std::string& text,
-                     double rf_hz) {
+void deliver_message(DigitalDecoder* d, bool out, const std::string& plugin, const std::string& from,
+                     const std::string& text, double rf_hz) {
+    if (!out) return;
     MessageHandler h;
     {
         std::lock_guard<std::mutex> lk(message_mu);
@@ -230,7 +244,7 @@ struct Runner {
     std::deque<PosSeg> pos_map;
     uint64_t written = 0;              // samples this process was sent
     // the open talker of each talker channel (kp::Talker::channel, DMR timeslot)
-    struct OpenTalker { std::string id, label; uint64_t start = 0, end = 0; };
+    struct OpenTalker { std::string id, label; uint64_t start = 0, end = 0; bool priv = false; };
     std::map<int, OpenTalker> talkers;
     // the talker channel its audio is from (wire AUDIO_CHANNEL, DMR: the
     // timeslot it plays), -1 = not said - Voice to Text names that radio
@@ -246,6 +260,13 @@ struct Runner {
     // the rate this process gets its samples at
     double prate() const { return info.sample_rate > 0 ? info.sample_rate : vfo_rate; }
     int64_t last_tune_ms = -1000000;   // kp::Host::tune rate limit
+    // secret options (kp::Option::secret, dig_secrets.hpp): the store
+    // generation last sent (0 = none yet); boxed = the process runs sandboxed
+    // (a plugin the AI assistant changed, not trusted): it gets empty lists
+    uint64_t secrets_sent = 0;
+    bool secrets_boxed = false;
+    // the private scope its output is in now (wire PRIVATE; not open = none)
+    secrets::Scope scope;
     uint64_t array_next = ~0ull;       // stream position after the last block sent (gap detection)
     // Host::time() seconds -> VFO stream position (false: not mappable)
     bool vfo_pos(double t, double rate, uint64_t* out) const {
@@ -527,6 +548,7 @@ public:
     struct PluginStatus {
         std::string id, name, version, state, error;
         std::vector<std::string> tail;
+        bool secrets_withheld = false;   // has secret options but runs untrusted: given none
         uint64_t dropped = 0;
         double rate = 0, min_vfo_rate = 0;
         int stream_hz = 0;   // the internal stream it runs on (0 = the VFO's own)
@@ -931,6 +953,7 @@ private:
             p.min_vfo_rate = r->known ? r->info.min_vfo_rate : 12500;
             p.stream_hz = r->stream_w;
             p.map = r->known && r->info.map;
+            p.secrets_withheld = r->proc && r->secrets_boxed && has_secret_options(*r);
             v.push_back(std::move(p));
         }
         std::lock_guard<std::mutex> lk(st_mu_);
@@ -1002,12 +1025,15 @@ private:
         r.audio_channel = -1;
         r.written = 0;
         r.pos_map.clear();
-        if (pi.messages) deliver_message(owner_, r.id, "", "", 0);   // get the street data ready
+        if (pi.messages) deliver_message(owner_, true, r.id, "", "", 0);   // get the street data ready
         r.verbose_sent = r.voice_sent = r.raw_sent = r.video_sent = -1;
         r.station_sent = 0;
         r.rf_sent = -1;
         r.opts_sent.clear();
         r.sync_sent = r.sync_done = r.trunk_fence = 0;
+        r.secrets_sent = 0;
+        r.secrets_boxed = aisandbox::must_sandbox_exe(pi.exe);
+        r.scope = {};
         r.state = "running";
         r.error.clear();
         // a fixed decoder says it started; in Auto detect only restarts are news
@@ -1075,12 +1101,34 @@ private:
             r.proc->send(W_VOICE_WANTED, &b, 1, 0);
             r.voice_sent = voice;
         }
+        // the entries of its secret options (dig_secrets.hpp): the whole list
+        // of each, after a (re)start and on every change of the store; none
+        // to a plugin that runs untrusted (changed by the AI assistant)
+        if (const uint64_t g = secrets::generation(); g != r.secrets_sent) {
+            r.secrets_sent = g;
+            for (const auto& op : r.info.options) {
+                if (!op.secret) continue;
+                std::string m = op.key;
+                m.push_back('\0');
+                if (!r.secrets_boxed)
+                    for (const auto& e : secrets::list(r.id, op.key)) {
+                        m += e.label;
+                        m.push_back('\0');
+                        m += e.value;
+                        m.push_back('\0');
+                    }
+                r.proc->send(W_SECRETS, m.data(), m.size(), 0);
+                std::fill(m.begin(), m.end(), '\0');
+            }
+            publish_status();
+        }
         // the plugin's own options ("<id>.<key>"); a removed one goes back
-        // to the default (value "")
+        // to the default (value ""). Never a secret option (refused by
+        // DIGITAL_OPT; the plugin drops it too)
         const std::string prefix = r.id + ".";
         std::map<std::string, std::string> want;
         for (auto it = opts_.plugin.lower_bound(prefix); it != opts_.plugin.end() && it->first.rfind(prefix, 0) == 0; ++it)
-            want[it->first.substr(prefix.size())] = it->second;
+            if (!is_secret(r, it->first.substr(prefix.size()))) want[it->first.substr(prefix.size())] = it->second;
         for (const auto& kv : want) {
             auto s = r.opts_sent.find(kv.first);
             if (s != r.opts_sent.end() && s->second == kv.second) continue;
@@ -1173,9 +1221,32 @@ private:
         }
     }
 
+    static bool has_secret_options(const Runner& r) {
+        for (const auto& op : r.info.options)
+            if (op.secret) return true;
+        return false;
+    }
+    static bool is_secret(const Runner& r, const std::string& key) {
+        for (const auto& op : r.info.options)
+            if (op.secret && op.key == key) return true;
+        return false;
+    }
+    // output that arrives now is in a private scope whose entries aren't all
+    // Keep (asked per item: a Keep switched on counts for the next one)
+    static bool hide(const Runner& r) { return r.scope.open() && !secrets::kept(r.id, r.scope); }
+    // what the plugin sends now may leave the engine (deliver_*): not in a
+    // private scope that is not kept - the one place that decides
+    static bool may_leave(const Runner& r) { return !hide(r); }
+
     void on_message(size_t idx, uint32_t type, const char* p, size_t len) {
         Runner& r = *runners_[idx];
         switch (type) {
+            case W_PRIVATE: {
+                // kp::Host::private_scope: labels joined by '\n', "" = the scope
+                // ends; anything cut or doubtful is a scope never kept (parse_scope)
+                r.scope = secrets::parse_scope(p, len);
+                break;
+            }
             case W_FACT: {
                 size_t z = std::find(p, p + len, '\0') - p;
                 std::string k(p, z), v = z < len ? std::string(p + z + 1, len - z - 1) : std::string();
@@ -1190,13 +1261,14 @@ private:
                 float d;
                 memcpy(&d, p, 4);
                 std::string text(p + 4, std::min<size_t>(len - 4, 1000));
-                if (report_.event(r.id, text, is_finite_value(d) ? std::clamp<double>(d, 0.0, 3600.0) : 2.0)) {
+                const bool priv = hide(r);   // shown live, never logged
+                if (report_.event(r.id, text, is_finite_value(d) ? std::clamp<double>(d, 0.0, 3600.0) : 2.0, priv)) {
                     LogRecord lr;
                     lr.type = "event";
                     lr.plugin = r.id;
                     lr.text = text;
                     lr.rf_hz = rf_hz_;
-                    deliver_record(owner_, lr);
+                    deliver_record(owner_, !priv, lr);
                 }
                 break;
             }
@@ -1225,9 +1297,12 @@ private:
                             for (const auto& kv : r.talkers)
                                 if (!t || kv.second.start < t->start) t = &kv.second;
                         }
-                        deliver_voice_tap(owner_, a.data(), a.size(), r.id, t ? t->id : "", t ? t->label : "", rf_hz_);
+                        // (a talker whose label came in a private scope not kept: its ID only)
+                        deliver_voice_tap(owner_, may_leave(r), a.data(), a.size(), r.id, t ? t->id : "",
+                                          t && !t->priv ? t->label : "", rf_hz_);
                     }
-                    if (owner_->record_tap()) deliver_record_voice(owner_, a.data(), a.size());
+                    // audio in a private scope not kept: played live only (push_voice)
+                    if (owner_->record_tap()) deliver_record_voice(owner_, may_leave(r), a.data(), a.size());
                 }
                 break;
             case W_AUDIO_CHANNEL:
@@ -1251,7 +1326,7 @@ private:
                 if (len >= 4) memcpy(&r.sync_done, p, 4);
                 break;
             case W_MAP_POINT:
-                on_map_point(r.id, p, len);
+                on_map_point(r.id, p, len, hide(r));
                 break;
             case W_MAP_REMOVE:
                 report_.map_remove(r.id, std::string(p, std::min<size_t>(len, 32)));
@@ -1269,7 +1344,7 @@ private:
                 std::string key = f[0];
                 f.erase(f.begin());
                 for (auto& c : f) c.resize(std::min<size_t>(c.size(), 200));
-                report_.table_row(r.id, key, std::move(f));
+                report_.table_row(r.id, key, std::move(f), hide(r));
                 break;
             }
             case W_RAW: {
@@ -1279,7 +1354,7 @@ private:
                 lr.plugin = r.id;
                 lr.text.assign(p, std::min<size_t>(len, 2000));
                 lr.rf_hz = rf_hz_;
-                deliver_record(owner_, lr);
+                deliver_record(owner_, may_leave(r), lr);
                 break;
             }
             case W_TABLE_REMOVE:
@@ -1300,7 +1375,7 @@ private:
                     f[i + 1].resize(std::min<size_t>(f[i + 1].size(), 400));
                     lines.emplace_back(std::move(f[i]), std::move(f[i + 1]));
                 }
-                report_.table_detail(r.id, f[0], std::move(lines));
+                report_.table_detail(r.id, f[0], std::move(lines), hide(r));
                 break;
             }
             case W_TALKER:
@@ -1374,16 +1449,17 @@ private:
                 break;
             }
             case W_MESSAGE: {
+                // a private message not kept: neither an incident nor a log record
                 auto f = split0(p, len, 2);
                 if (f.size() == 2 && !f[1].empty()) {
-                    deliver_message(owner_, r.id, f[0].substr(0, 64), f[1].substr(0, 2000), rf_hz_);
+                    deliver_message(owner_, may_leave(r), r.id, f[0].substr(0, 64), f[1].substr(0, 2000), rf_hz_);
                     LogRecord lr;
                     lr.type = "message";
                     lr.plugin = r.id;
                     lr.from = f[0].substr(0, 64);
                     lr.text = f[1].substr(0, 2000);
                     lr.rf_hz = rf_hz_;
-                    deliver_record(owner_, lr);
+                    deliver_record(owner_, may_leave(r), lr);
                 }
                 break;
             }
@@ -1452,6 +1528,9 @@ private:
     }
     void on_trunk(Runner& r, uint32_t type, const char* p, size_t len) {
         if (!is_lead(r)) return;   // Auto detect: only the plugin it locked onto
+        // a report in a private scope not kept is not followed: the follower
+        // logs calls, names talkgroups and answers the assistant (may_leave)
+        if (!may_leave(r)) return;
         if (r.sync_done < r.trunk_fence) return;   // from before the last RESET
         trunk::PluginEvent ev;
         auto fl = [](const std::string& flags, char c) { return flags.find(c) != std::string::npos; };
@@ -1586,6 +1665,7 @@ private:
         s.plugin = r.id;
         s.id = f[0].substr(0, 32);
         s.label = f[1].substr(0, 64);
+        s.label_private = hide(r);
         uint64_t a, b;
         const double ta = num_or_nan(f[2]), tb = num_or_nan(f[3]);
         if (!r.vfo_pos(ta, r.array_rate > 0 ? r.array_rate : in_rate_, &a) ||
@@ -1738,7 +1818,9 @@ private:
 
     // kp::wire::MAP_POINT: id, lat, lon, label, kind, heading, altitude_m,
     // speed_kmh, ttl_s, info - '\0'-separated, numbers as text ("" = unknown)
-    void on_map_point(const std::string& plugin, const char* p, size_t len) {
+    // priv: in a private scope not kept - on the page's map, but no log record
+    // and not for the AI assistant (MapPoint::priv)
+    void on_map_point(const std::string& plugin, const char* p, size_t len, bool priv) {
         std::vector<std::string> f = split0(p, len, 10);
         if (f.size() < 3) return;
         f.resize(10);
@@ -1764,12 +1846,13 @@ private:
         double ttl = num(f[8]);
         m.ttl_s = is_finite_value(ttl) ? std::clamp(ttl, 10.0, 86400.0) : 300.0;
         m.info = f[9].substr(0, 1000);
+        m.priv = priv;
         LogRecord lr;
         lr.type = "position";
         lr.plugin = plugin;
         lr.point = &m;
         lr.rf_hz = rf_hz_;
-        deliver_record(owner_, lr);
+        deliver_record(owner_, !priv, lr);
         report_.map_set(std::move(m));
     }
 
@@ -1784,6 +1867,7 @@ private:
         if (f.size() < 4 || f[0].empty()) return;
         const std::string id = f[0].substr(0, 32);
         const int ch = f.size() > 4 ? talker_channel(f[4]) : 0;
+        const bool priv = hide(r);   // the label (and a packet's position) private
         if (f.size() > 5 && f[5].find('p') != std::string::npos) {
             // one packet: exactly these samples, nothing stays open
             uint64_t a, b;
@@ -1795,6 +1879,7 @@ private:
             s.plugin = r.id;
             s.id = id;
             s.label = f[1].substr(0, 64);
+            s.label_private = priv;
             s.start = a;
             s.end = b;
             s.closed = true;
@@ -1812,8 +1897,9 @@ private:
                 if (!is_finite_value(s.bw_hz)) s.bw_hz = 0;
                 if (!is_finite_value(s.avg_s)) s.avg_s = 0;
             }
-            if (f.size() > 11) {
-                // where the talker was (the array calibration from aircraft)
+            if (f.size() > 11 && !priv) {
+                // where the talker was (the array calibration from aircraft;
+                // a private one's position stays out of it)
                 const double la = strtod(f[9].c_str(), nullptr), lo = strtod(f[10].c_str(), nullptr),
                              al = strtod(f[11].c_str(), nullptr);
                 if (is_finite_value(la) && is_finite_value(lo) && is_finite_value(al) && std::fabs(la) <= 90 &&
@@ -1872,6 +1958,7 @@ private:
         if (it == r.talkers.end()) it = r.talkers.emplace(ch, Runner::OpenTalker{id, "", a, a}).first;
         OpenTalker& t = it->second;
         t.label = f[1].substr(0, 64);
+        t.priv = priv;
         t.end = std::max(t.end, b);
         send_talker(r, ch, t, false);
     }
@@ -1881,6 +1968,7 @@ private:
         s.plugin = r.id;
         s.id = t.id;
         s.label = t.label;
+        s.label_private = t.priv;
         s.start = t.start;
         s.end = t.end;
         s.closed = closed;
@@ -2035,7 +2123,8 @@ private:
         if (lead)
             for (const auto& kv : lead->talkers)
                 if (!tk || kv.second.start < tk->start) tk = &kv.second;
-        const std::string tid = tk && tk->id != "?" ? tk->id : "", tl = tk && tk->id != "?" ? tk->label : "";
+        // (Voice to Text keeps the label in its transcripts: not a private one)
+        const std::string tid = tk && tk->id != "?" ? tk->id : "", tl = tk && tk->id != "?" && !tk->priv ? tk->label : "";
         if (tid != lead_tid_sent_ || tl != lead_tlabel_sent_) {
             lead_tid_sent_ = tid;
             lead_tlabel_sent_ = tl;
@@ -2455,7 +2544,7 @@ bool DigitalDecoder::frames_within(int64_t ms) const {
     return t != 0 && now_ms() - t < ms;
 }
 
-std::string DigitalDecoder::status_json(uint64_t events_after, size_t max_events, bool tables) const {
+std::string DigitalDecoder::status_json(uint64_t events_after, size_t max_events, bool tables, bool withhold_private) const {
     Engine::Status s = engine_->status();
     Mode m = mode();
     std::ostringstream o;
@@ -2485,6 +2574,8 @@ std::string DigitalDecoder::status_json(uint64_t events_after, size_t max_events
           << "\",\"error\":\"" << json_escape(p.error) << "\",\"rate\":" << p.rate << ",\"dropped\":" << p.dropped;
         // Auto detect's internal stream it runs on (Hz; absent = the VFO's own)
         if (p.stream_hz > 0) o << ",\"stream_hz\":" << p.stream_hz;
+        // its secret options' entries are withheld: it runs untrusted (changed by the AI assistant)
+        if (p.secrets_withheld) o << ",\"secrets_withheld\":true";
         o << ",\"log\":[";
         for (size_t k = 0; k < p.tail.size(); k++) o << (k ? "," : "") << "\"" << json_escape(p.tail[k]) << "\"";
         o << "]}";
@@ -2510,9 +2601,9 @@ std::string DigitalDecoder::status_json(uint64_t events_after, size_t max_events
     o << ",\"choices\":" << report_.choices_json();
     // always when asked ({} = none): pages keep the last tables between pushes without them
     if (tables) {
-        o << ",\"tables\":" << report_.tables_json() << ",\"plots\":" << report_.plots_json();
+        o << ",\"tables\":" << report_.tables_json(withhold_private) << ",\"plots\":" << report_.plots_json();
     }
-    o << ",\"info\":" << report_.info_json() << ",\"events\":" << report_.events_json(events_after, max_events)
+    o << ",\"info\":" << report_.info_json() << ",\"events\":" << report_.events_json(events_after, max_events, withhold_private)
       << ",\"seq\":" << report_.last_seq() << "}";
     return o.str();
 }

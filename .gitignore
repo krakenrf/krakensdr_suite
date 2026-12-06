@@ -86,3 +86,7 @@ etsi_tetra_codec.zip
 en_30039502*.zip
 osmo-tetra/
 mbelib/
+
+# the decoders' private-channel keys (kraken_doa_v2/docs/dev/decoder-secrets.md)
+kraken_doa_v2/secrets/
+*[Dd]ecoder_[Ss]ecrets*.[Jj][Ss][Oo][Nn]*

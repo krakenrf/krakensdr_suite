@@ -32,6 +32,7 @@
 #include "saved_freqs.hpp"
 #include "voice2text.hpp"
 #include "decoder_log.hpp"
+#include "decoder_secrets.hpp"
 #include "rdf_mapper.hpp"
 #include "bearing_history.hpp"
 #include "vfo_level.hpp"
@@ -333,6 +334,8 @@ int main(int argc, char* argv[]) {
     // Decoder plugins (plugins/<id>/build/decoder) - before the settings
     // replay, which may select one on a VFO - and the AI assistant
     dig::PluginRegistry::instance().scan();
+    // the plugins' secret options' entries (secrets/decoder_secrets.json, owner-only)
+    decsecret::load();
     {
         auto pl = dig::PluginRegistry::instance().list();
         if (!pl.empty()) {
