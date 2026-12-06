@@ -101,6 +101,11 @@ BH_TESTABLE size_t ID_KEEP_MAX = size_t{96} << 20;   // (a trace answer's pieces
 constexpr size_t X_TRACKS_MAX = 64;
 // jumping to activity: a store row of seconds counted as this many bytes read (BRG_HIST_NEXT of a VFO / track)
 constexpr int64_t SEC_ROW_BYTES = 400;
+// (fix round 1, F1) BRG_HIST_NEXT and BRG_HIST_ACT read at most this many bytes (counted as ID_READ_MAX's: before a
+// row / block is read - a byte bound, not a time bound: the same store gives the same answer, cut at the same place,
+// whatever the machine's load; ~100 ms on the dev machine for the worst reading, seconds of a signal heard a few
+// seconds of every minute) - beyond, the answer is what was read, cut there and saying so
+BH_TESTABLE int64_t NAV_READ_MAX = int64_t{2} << 20;
 constexpr size_t QUEUE_MAX = 20000;         // frames waiting for the thread
 constexpr size_t RQUEUE_MAX = 20000;        // legacy rows waiting for the thread
 constexpr int64_t SYNC_MS = 30000;          // a session's file is made durable this often (as the logger did)
@@ -502,12 +507,7 @@ struct Db {
             "CREATE INDEX IF NOT EXISTS idp_k ON idp(k);"
             "CREATE TABLE IF NOT EXISTS ids(track INTEGER NOT NULL, tid TEXT NOT NULL, label TEXT, plugin TEXT, packet INTEGER, first_s INTEGER,"
             " last_s INTEGER, npts INTEGER, PRIMARY KEY(track, tid)) WITHOUT ROWID;"
-            "CREATE INDEX IF NOT EXISTS ids_last ON ids(last_s);"
-            // an ID on every frequency, jumping to activity (2026-12-06; additive, built at the first open): where an
-            // ID text of a plugin was heard (BRG_HIST_IDW, the X handle's tracks), and a track's heard minutes without
-            // reading the minutes' histograms (BRG_HIST_NEXT / BRG_HIST_ACT of a VFO or track)
-            "CREATE INDEX IF NOT EXISTS ids_tp ON ids(tid, plugin);"
-            "CREATE INDEX IF NOT EXISTS mins_on ON mins(track, t, non) WHERE non > 0;";
+            "CREATE INDEX IF NOT EXISTS ids_last ON ids(last_s);";
         const std::string fmt0 = text("SELECT value FROM meta WHERE key='format'");
         char* e = nullptr;
         if (sqlite3_exec(db, schema, nullptr, nullptr, &e) != SQLITE_OK ||
@@ -519,6 +519,18 @@ struct Db {
             sqlite3_close(db);
             db = nullptr;
             return false;
+        }
+        // an ID on every frequency, jumping to activity (2026-12-06; additive, built at the first open): where an ID
+        // text of a plugin was heard (BRG_HIST_IDW, the X handle's tracks), and a track's heard minutes without reading
+        // the minutes' histograms (BRG_HIST_NEXT / BRG_HIST_ACT of a VFO or track). Each on its own: one that cannot be
+        // built (a full disk, an object of its name) is said once and the store opens and records - the questions
+        // that use it answer from the tables, slower
+        for (const char* ix : {"CREATE INDEX IF NOT EXISTS ids_tp ON ids(tid, plugin);", "CREATE INDEX IF NOT EXISTS mins_on ON mins(track, t, non) WHERE non > 0;"}) {
+            char* ie = nullptr;
+            if (sqlite3_exec(db, ix, nullptr, nullptr, &ie) != SQLITE_OK)
+                std::cerr << "Bearing history: an index of " << DB_FILE << " could not be built (" << (ie ? ie : sqlite3_errmsg(db))
+                          << "): the ID / activity questions answer slower" << std::endl;
+            sqlite3_free(ie);
         }
         if (fmt0 == "1")
             std::cout << "Bearing history: " << DB_FILE << " now keeps the DoA rows too (format 1 -> 3): "
@@ -2618,10 +2630,40 @@ struct Worker {
     // read, complete, and nothing older (from: the oldest minute it may hold, lo when nothing was cut)
     int64_t rd_left_ = INT64_MAX, rd_bytes_ = 0;   // (rd_bytes_: what the last question read - its tests)
     bool rd_cut_ = false;
-    void rd_begin() {
-        rd_left_ = ID_READ_MAX;
+    void rd_begin(int64_t limit = ID_READ_MAX) {
+        rd_left_ = limit;
         rd_cut_ = false;
         rd_bytes_ = 0;
+    }
+    // (fix round 1, F1) a question's archive files: each opened once whatever its readers (each_heard_min, sec_mask,
+    // each_piece_x) while a NavFiles of the question lives; without one each reader opens its own
+    struct NavFiles {
+        Worker* w;
+        std::map<std::string, std::unique_ptr<arch::File>> m;
+        std::set<std::string> bad;
+        explicit NavFiles(Worker* w_) : w(w_) { w->nf_ = this; }
+        ~NavFiles() { w->nf_ = nullptr; }
+    };
+    NavFiles* nf_ = nullptr;
+    // fi's file opened (with its skip set): the question's copy, or a new one kept in *own. nullptr: not readable -
+    // said here (once a question)
+    arch::File* qfile(const arch::FileInfo& fi, std::unique_ptr<arch::File>* own) {
+        if (nf_) {
+            if (auto it = nf_->m.find(fi.name); it != nf_->m.end()) return it->second.get();
+            if (nf_->bad.count(fi.name)) return nullptr;
+        }
+        auto af = std::make_unique<arch::File>();
+        std::string oe;
+        if (!af->open(arch::dir_path() + "/" + fi.name, true, &oe)) {
+            read_fail(fi.name, af->last_rc(), oe);
+            if (nf_) nf_->bad.insert(fi.name);
+            return nullptr;
+        }
+        af->set_skip(fi.skip);
+        arch::File* p = af.get();
+        if (nf_) nf_->m[fi.name] = std::move(af);
+        else *own = std::move(af);
+        return p;
     }
     bool rd_end() {
         rd_left_ = INT64_MAX;
@@ -2642,6 +2684,19 @@ struct Worker {
     // (its need() then says so). With a hook a store row's points are read only for the pieces need() names (a
     // point query each, counted then) - a reader that decides from a minute's heads of several tracks
     using MinHook = std::function<void(std::vector<bids::DPiece*>&)>;
+    // (an X handle's reading: an ID is its text AND its plugin - the pieces carry each ID's plugin; while an X question
+    // runs, each_piece_x hides the entries of the text under another plugin from its readers: their tid emptied, so
+    // no reader matches them and their points are not decoded. An I handle stays the text on its track)
+    std::string xpl_;
+    bool xpl_on_ = false;
+    struct XPlugin {
+        Worker* w;
+        XPlugin(Worker* w_, const std::string& p, bool on = true) : w(w_) {
+            w->xpl_ = p;
+            w->xpl_on_ = on;
+        }
+        ~XPlugin() { w->xpl_on_ = false; }
+    };
     template <typename N, typename F>
     bool each_piece(int64_t tr, int64_t lo, int64_t hi, const std::set<std::string>* want, N need, F f, bool keep = false, int64_t* from = nullptr) {
         return each_piece_x(std::vector<int64_t>{tr}, lo, hi, want, need, f, keep, from, false, nullptr);
@@ -2736,6 +2791,10 @@ struct Worker {
                 else if (!group(v, &h)) continue;
                 hs.push_back(std::move(h));
             }
+            if (xpl_on_)
+                for (auto& h : hs)
+                    for (auto& x : h.d.ids)
+                        if (x.plugin != xpl_) x.tid.clear();
             if (hook) {
                 std::vector<bids::DPiece*> ps;
                 for (auto& h : hs) ps.push_back(&h.d);
@@ -2777,60 +2836,85 @@ struct Worker {
         };
         // the archives' blocks of the span (their lists: nothing of their data read yet) - only from the files whose
         // ID blocks' minutes meet it (S2: a question's cost does not grow with the files it does not need); each file
-        // opened once a question, whatever the number of tracks
-        std::vector<arch::FileInfo> files;
-        std::vector<std::unique_ptr<arch::File>> open;
+        // opened once a question, whatever the number of tracks - and only when the reading reaches it (fix round 1,
+        // F2: the files in reading order by the newest minute their ID blocks hold - asc: the oldest -, a file opened
+        // when no source still unread holds a minute before it; a reader that stops opens no file beyond). A file
+        // that cannot be read (listed so, or failing to open) is said - ok false - only when the reading reaches it
+        // (F8: what the answer needed)
+        std::vector<arch::FileInfo> files, miss;
+        std::vector<arch::File*> open;
+        std::vector<std::unique_ptr<arch::File>> own;
         struct FB {
             size_t fi;
             arch::File::Block b;
         };
         std::vector<FB> todo;
-        const std::string dir = arch::dir_path();
+        struct FQ {
+            int64_t key;
+            size_t i;
+            bool miss;
+        };
+        std::vector<FQ> fq;
+        size_t fqi = 0;
         {
             bool complete = true;
-            std::vector<arch::FileInfo> miss;
             const rot::State pst = state_of(seen);
             files = rot::store_files(seen.store, &miss, &complete, nullptr, &pst);
             if (!complete || seen.store.empty()) ok = false;
-            for (const auto& m : miss)
-                if (!(m.t1 < lo || m.t0 - 2 * bids::PIECE_S > hi)) ok = false;
-            open.resize(files.size());
+            for (size_t i = 0; i < miss.size(); i++) {
+                const auto& m = miss[i];
+                if (!(m.t1 < lo || m.t0 - 2 * bids::PIECE_S > hi)) fq.push_back({asc ? std::max(m.t0 - 2 * bids::PIECE_S, lo) : std::min(m.t1, hi), i, true});
+            }
+            open.resize(files.size(), nullptr);
+            own.resize(files.size());
             for (size_t i = 0; i < files.size(); i++) {
                 const auto& fi = files[i];
-                if (!(fi.idblks > 0 && fi.id_t0 <= hi && fi.id_t1 >= lo)) continue;
-                auto af = std::make_unique<arch::File>();
-                std::string oe;
-                if (!af->open(dir + "/" + fi.name, true, &oe)) {
-                    read_fail(fi.name, af->last_rc(), oe);
-                    ok = false;
-                    continue;
-                }
-                af->set_skip(fi.skip);
-                std::vector<arch::File::Block> bl;
-                if (!af->id_blocks(trset.size() == 1 ? *trset.begin() : -1, lo, hi, &bl)) {
-                    read_fail(fi.name, af->last_rc(), rc_why(*af, ""));
-                    ok = false;
-                }
-                bool any = false;
-                for (const auto& b : bl)
-                    if (trset.count(b.track) && seen.ok(fi, b)) {   // (else the store still holds these pieces)
-                        todo.push_back({i, b});
-                        any = true;
-                    }
-                if (any) open[i] = std::move(af);
+                if (fi.idblks > 0 && fi.id_t0 <= hi && fi.id_t1 >= lo) fq.push_back({asc ? std::max(fi.id_t0, lo) : std::min(fi.id_t1, hi), i, false});
             }
+            std::sort(fq.begin(), fq.end(), [&](const FQ& a, const FQ& b) { return a.key != b.key ? first_of(a.key, b.key) : a.miss != b.miss ? a.miss : a.i < b.i; });
         }
         // a block's place in the reading: the newest minute it may hold (asc: the oldest)
         auto bkey = [&](const FB& x) { return asc ? std::max(x.b.t0, lo) : std::min(x.b.t1, hi); };
-        std::sort(todo.begin(), todo.end(), [&](const FB& a, const FB& b) {
+        auto border = [&](const FB& a, const FB& b) {
             const int64_t x = bkey(a), y = bkey(b);
             return x != y ? first_of(x, y) : a.fi != b.fi ? a.fi < b.fi : a.b.id < b.b.id;
-        });
+        };
         // per track its blocks in reading order (a store row is alone in its key only when no block of ITS track left
-        // unread may hold the minute)
+        // unread may hold the minute - a file not opened yet holds none: it is opened before the reading reaches a
+        // minute it may hold)
         std::map<int64_t, std::vector<int64_t>> tkeys;
-        for (const auto& x : todo) tkeys[x.b.track].push_back(bkey(x));
         std::map<int64_t, size_t> tnext;
+        size_t bi = 0;
+        auto open_next = [&]() {
+            const FQ q = fq[fqi++];
+            if (q.miss) {
+                ok = false;
+                return;
+            }
+            const auto& fi = files[q.i];
+            arch::File* af = qfile(fi, &own[q.i]);
+            if (!af) {
+                ok = false;
+                return;
+            }
+            std::vector<arch::File::Block> bl;
+            if (!af->id_blocks(trset.size() == 1 ? *trset.begin() : -1, lo, hi, &bl)) {
+                read_fail(fi.name, af->last_rc(), rc_why(*af, ""));
+                ok = false;
+            }
+            bool any = false;
+            for (const auto& b : bl)
+                if (trset.count(b.track) && seen.ok(fi, b)) {   // (else the store still holds these pieces)
+                    todo.push_back({q.i, b});
+                    any = true;
+                }
+            if (!any) return;
+            open[q.i] = af;
+            std::sort(todo.begin() + static_cast<std::ptrdiff_t>(bi), todo.end(), border);
+            tkeys.clear();
+            tnext.clear();
+            for (size_t j = bi; j < todo.size(); j++) tkeys[todo[j].b.track].push_back(bkey(todo[j]));
+        };
         auto may_hold = [&](int64_t tr, int64_t t) {
             auto it = tkeys.find(tr);
             if (it == tkeys.end()) return false;
@@ -2865,9 +2949,9 @@ struct Worker {
         std::map<int64_t, std::map<int64_t, std::vector<Held>>> buf;   // minute -> track -> its pieces read (not given yet)
         std::string data;
         std::vector<bids::ArchPiece> v;
-        size_t bi = 0;
         int64_t w = NONE_T;   // the first minute (in reading order) a source not read yet may hold
         for (;;) {
+            if (stop) break;
             const int64_t nb = bi < todo.size() ? bkey(todo[bi]) : NONE_T;
             SS* sb = nullptr;
             int64_t ns = NONE_T;
@@ -2880,14 +2964,23 @@ struct Worker {
                     }
                 }
             w = first_of(nb, ns) ? nb : ns;
+            // (a file not opened yet that may hold a minute at w or before it in reading order: opened first - after
+            // the minutes complete before its first: a reader that stops there does not open it)
+            const bool opn = fqi < fq.size() && !first_of(w, fq[fqi].key);
+            const int64_t wk = opn ? fq[fqi].key : w;
             // every minute before that in reading order: complete - to f
             while (!stop && !buf.empty()) {
                 auto it = asc ? buf.begin() : std::prev(buf.end());
-                if (!first_of(it->first, w)) break;
+                if (!first_of(it->first, wk)) break;
                 if (!give(it->first, it->second)) stop = true;
                 buf.erase(it);
             }
-            if (stop || w == NONE_T) break;
+            if (stop) break;
+            if (opn) {
+                open_next();
+                continue;
+            }
+            if (w == NONE_T) break;
             if (sb && !first_of(nb, ns)) {
                 // the store's rows of minute ns of one track: held with the others of the minute (several rows of its
                 // key, or an archive piece read or to read may hold it: its points read now, to be combined)
@@ -2944,7 +3037,7 @@ struct Worker {
                 const FB& x = todo[bi++];
                 tnext[x.b.track]++;
                 const auto& fi = files[x.fi];
-                arch::File* af = open[x.fi].get();
+                arch::File* af = open[x.fi];
                 if (!af) continue;
                 if (!rd_take(x.b.bytes)) {
                     stop = true;
@@ -3618,14 +3711,16 @@ struct Worker {
         return v;
     }
     // the X forms' tracks: the directory's entries whose first..last meets [lo, hi] - at most X_TRACKS_MAX, those
-    // nearest the reading's start first (desc: the newest last clipped to hi; asc: the oldest first clipped to lo),
-    // then by track. *capped: there were more
+    // nearest the reading's start first (desc: the newest last clipped to hi; asc: the oldest first clipped to lo);
+    // among those alike (heard on both sides of the span's end - the directory says no more), the ones with the most
+    // points recorded, then by track. *capped: there were more
     std::vector<int64_t> x_tracks(const std::string& plugin, const std::string& tid, int64_t lo, int64_t hi, bool asc, bool* capped) {
         std::vector<XE> v = x_dir(plugin, tid);
         v.erase(std::remove_if(v.begin(), v.end(), [&](const XE& e) { return e.last < lo || e.first > hi; }), v.end());
         std::sort(v.begin(), v.end(), [&](const XE& a, const XE& b) {
             const int64_t x = asc ? std::max(a.first, lo) : std::min(a.last, hi), y = asc ? std::max(b.first, lo) : std::min(b.last, hi);
-            return x != y ? (asc ? x < y : x > y) : a.track < b.track;
+            if (x != y) return asc ? x < y : x > y;
+            return a.npts != b.npts ? a.npts > b.npts : a.track < b.track;
         });
         *capped = v.size() > X_TRACKS_MAX;
         std::vector<int64_t> trs;
@@ -3643,12 +3738,14 @@ struct Worker {
     // all of them together (the header's track 0; the moment's track / mhz those of its point)
     std::string x_hist(uint32_t req, const std::string& plugin, const std::string& tid, int64_t t0, int64_t t1, int rows, int frame) {
         flush();
+        const XPlugin xp(this, plugin);
         bool capped = false;
         const std::vector<int64_t> trs = db.db ? x_tracks(plugin, tid, t0, t1 - 1, false, &capped) : std::vector<int64_t>{};
         return id_hist_x(req, trs, tid, t0, t1, rows, frame, 0, capped);
     }
     std::string x_at(uint32_t req, const std::string& plugin, const std::string& tid, int64_t t0, int64_t t1, double b, int frame) {
         flush();
+        const XPlugin xp(this, plugin);
         bool capped = false;
         const std::vector<int64_t> trs = db.db ? x_tracks(plugin, tid, t0, t1, false, &capped) : std::vector<int64_t>{};
         return id_at_x(req, trs, tid, t0, t1, b, frame, bids::xhandle(plugin, tid), plugin, capped);
@@ -3685,6 +3782,7 @@ struct Worker {
     std::string ids_traces_x(uint32_t req, const std::string& plugin, const std::string& tid, int64_t t0, int64_t t1, int rows, int frame, int mx) {
         const int64_t st0 = steady_ms();
         flush();
+        const XPlugin xp(this, plugin);
         const double bin = static_cast<double>(t1 - t0) / rows;
         const bool fine = bin < 60;
         const int cap = std::max(1, std::min({mx, 64, static_cast<int>(290000 / (static_cast<int64_t>(rows) * 3 + 96))}));
@@ -3818,36 +3916,43 @@ struct Worker {
         if (from) *from = asc ? hi : lo;
         // the archives' minute blocks of the track (only the files that hold its minutes and meet the span, each opened
         // when the reading reaches it)
-        std::vector<arch::FileInfo> files;
-        std::vector<std::unique_ptr<arch::File>> open;
+        std::vector<arch::FileInfo> files, miss;
+        std::vector<arch::File*> open;
+        std::vector<std::unique_ptr<arch::File>> own;
         struct FB {
             size_t fi;
             arch::File::Block b;
         };
         std::vector<FB> todo;
         // (the files holding the track's minutes and meeting the span, in reading order by the first minute they may
-        // hold - each opened only when the reading reaches it: a search that ends near its start opens one or two)
-        std::vector<size_t> fq;
+        // hold - each opened only when the reading reaches it: a search that ends near its start opens one or two. A
+        // file not readable - listed so - is in that order too: said (false) only when the reading reaches it - fix
+        // round 1, F8: what the answer needed)
+        struct FQ {
+            int64_t key;
+            size_t i;
+            bool miss;
+        };
+        std::vector<FQ> fq;
         size_t fqi = 0;
-        const std::string dir = arch::dir_path();
-        auto fkey = [&](size_t i) { return asc ? std::max(files[i].t0 - 60, lo) : std::min(files[i].t1, hi); };
         {
             bool complete = true;
-            std::vector<arch::FileInfo> miss;
             const rot::State pst = state_of(seen);
             files = rot::store_files(seen.store, &miss, &complete, nullptr, &pst);
             if (!complete || seen.store.empty()) ok = false;
-            for (const auto& m : miss)
-                if (!(m.t1 < lo || m.t0 - 60 > hi)) ok = false;
-            open.resize(files.size());
+            auto key = [&](const arch::FileInfo& f) { return asc ? std::max(f.t0 - 60, lo) : std::min(f.t1, hi); };
+            for (size_t i = 0; i < miss.size(); i++)
+                if (!(miss[i].t1 < lo || miss[i].t0 - 60 > hi)) fq.push_back({key(miss[i]), i, true});
+            open.resize(files.size(), nullptr);
+            own.resize(files.size());
             for (size_t i = 0; i < files.size(); i++) {
                 const auto& fi = files[i];
                 if (fi.t1 < lo || fi.t0 - 60 > hi) continue;
                 bool has = false;
                 for (const auto& t : fi.tracks) has = has || (t.id == tr && t.mins > 0);
-                if (has) fq.push_back(i);
+                if (has) fq.push_back({key(fi), i, false});
             }
-            std::sort(fq.begin(), fq.end(), [&](size_t a, size_t b) { return fkey(a) != fkey(b) ? first_of(fkey(a), fkey(b)) : a < b; });
+            std::sort(fq.begin(), fq.end(), [&](const FQ& a, const FQ& b) { return a.key != b.key ? first_of(a.key, b.key) : a.miss != b.miss ? a.miss : a.i < b.i; });
         }
         auto bkey = [&](const FB& x) { return asc ? std::max(x.b.t0, lo) : std::min(x.b.t1, hi); };
         auto border = [&](const FB& a, const FB& b) {
@@ -3857,16 +3962,18 @@ struct Worker {
         size_t bpos = 0;   // (the next block of todo to read)
         // the next file in reading order: its minute blocks into the blocks still to read (in order)
         auto open_next = [&]() {
-            const size_t i = fq[fqi++];
-            const auto& fi = files[i];
-            auto af = std::make_unique<arch::File>();
-            std::string oe;
-            if (!af->open(dir + "/" + fi.name, true, &oe)) {
-                read_fail(fi.name, af->last_rc(), oe);
+            const FQ q = fq[fqi++];
+            if (q.miss) {
                 ok = false;
                 return;
             }
-            af->set_skip(fi.skip);
+            const size_t i = q.i;
+            const auto& fi = files[i];
+            arch::File* af = qfile(fi, &own[i]);
+            if (!af) {
+                ok = false;
+                return;
+            }
             std::vector<arch::File::Block> bl;
             if (!af->blocks(arch::T_MINS, tr, lo, hi, &bl)) {
                 read_fail(fi.name, af->last_rc(), rc_why(*af, ""));
@@ -3879,7 +3986,7 @@ struct Worker {
                     any = true;
                 }
             if (any) {
-                open[i] = std::move(af);
+                open[i] = af;
                 std::sort(todo.begin() + static_cast<std::ptrdiff_t>(bpos), todo.end(), border);
             }
         };
@@ -3909,18 +4016,22 @@ struct Worker {
             w = nb;
             if (first_of(ns, w)) w = ns;
             if (first_of(no, w)) w = no;
-            // (a file not opened yet that may hold a minute at w or before it in reading order: opened first)
-            if (fqi < fq.size() && !first_of(w, fkey(fq[fqi]))) {
-                open_next();
-                continue;
-            }
+            // (a file not opened yet that may hold a minute at w or before it in reading order: opened first - after
+            // the minutes complete before its first: a reader that stops there does not open it)
+            const bool opn = fqi < fq.size() && !first_of(w, fq[fqi].key);
+            const int64_t wk = opn ? fq[fqi].key : w;
             while (!stop && !buf.empty()) {
                 auto it = asc ? buf.begin() : std::prev(buf.end());
-                if (!first_of(it->first, w)) break;
+                if (!first_of(it->first, wk)) break;
                 if (!f(it->first, it->second.first, it->second.second)) stop = true;
                 buf.erase(it);
             }
-            if (stop || w == NONE_T) break;
+            if (stop) break;
+            if (opn) {
+                open_next();
+                continue;
+            }
+            if (w == NONE_T) break;
             if (w == ns && srow) {
                 if (!rd_take(16)) {
                     stop = true;
@@ -3934,7 +4045,7 @@ struct Worker {
             } else {
                 const FB& x = todo[bpos++];
                 const auto& fi = files[x.fi];
-                arch::File* af = open[x.fi].get();
+                arch::File* af = open[x.fi];
                 if (!af) continue;
                 rowsv.clear();
                 bool good;
@@ -3981,9 +4092,10 @@ struct Worker {
         std::set<int64_t> st_done;            // minutes the store's reading covered
         bool listed = false;
         Seen seen;
-        std::vector<arch::FileInfo> files;
+        std::vector<arch::FileInfo> files, miss;
         std::map<size_t, std::vector<arch::File::Block>> fblocks;   // file -> its blocks of seconds of the track
         std::set<std::pair<size_t, int64_t>> blocks_done;
+        std::map<size_t, std::unique_ptr<arch::File>> own;          // (without the question's NavFiles)
     };
     bool sec_mask(int64_t tr, int64_t m, bool asc, SecMasks& c, uint64_t* out, bool* bad) {
         if (!c.st_done.count(m)) {
@@ -4008,28 +4120,22 @@ struct Worker {
             c.listed = true;
             c.seen = seen_of(db.db);
             bool complete = true;
-            std::vector<arch::FileInfo> miss;
             const rot::State pst = state_of(c.seen);
-            c.files = rot::store_files(c.seen.store, &miss, &complete, nullptr, &pst);
+            c.files = rot::store_files(c.seen.store, &c.miss, &complete, nullptr, &pst);
         }
-        const std::string dir = arch::dir_path();
+        // (a file not readable whose span meets the minute: its seconds may be there)
+        for (const auto& f : c.miss)
+            if (!(f.t1 < m || f.t0 > m + 59)) *bad = true;
         for (size_t i = 0; i < c.files.size(); i++) {
             const auto& fi = c.files[i];
             if (fi.t1 < m || fi.t0 > m + 59) continue;
             bool has = false;
             for (const auto& t : fi.tracks) has = has || (t.id == tr && t.secs > 0);
             if (!has) continue;
-            std::unique_ptr<arch::File> af;
+            arch::File* af = nullptr;
             auto open = [&] {
-                if (af) return true;
-                af = std::make_unique<arch::File>();
-                std::string oe;
-                if (!af->open(dir + "/" + fi.name, true, &oe)) {
-                    read_fail(fi.name, af->last_rc(), oe);
-                    return false;
-                }
-                af->set_skip(fi.skip);
-                return true;
+                if (!af) af = c.own[i] ? c.own[i].get() : qfile(fi, &c.own[i]);
+                return af != nullptr;
             };
             auto fb = c.fblocks.find(i);
             if (fb == c.fblocks.end()) {
@@ -4081,6 +4187,18 @@ struct Worker {
         // its count alone: cur is a heard second of minute pa..pa + 59, read from its seconds only when needed)
         bool exact = true;
         int64_t pa = 0;
+        // (fix round 1, F3: the run as it was before the minutes taken by their count since it was last known to the
+        // second - what is answered when the reading stops before their seconds are read)
+        int64_t ex_cur = 0, ex_n = 0;
+        void keep_exact() {
+            if (exact) ex_cur = cur, ex_n = n;
+        }
+        void back_to_exact() {
+            if (exact) return;
+            cur = ex_cur;
+            n = ex_n;
+            exact = true;
+        }
         // a segment [a, b] with n seconds (in reading order: dir -1 the newest segment first)
         void seg(int64_t a, int64_t b, int64_t k) {
             if (done || k <= 0) return;
@@ -4149,7 +4267,9 @@ struct Worker {
         const int64_t lo = asc ? floor_div(t + 1, 60) * 60 : -BIG, hi = asc ? BIG : floor_div(t - 1, 60) * 60;
         int vfo = s.kind == 0 ? s.vfo : -1;
         int64_t tr = s.kind == 0 ? track_of(s.vfo) : s.kind == 3 ? 0 : s.track;
-        rd_begin();
+        const NavFiles nfq(this);
+        const XPlugin xp(this, s.plugin, s.kind == 3);
+        rd_begin(std::min(ID_READ_MAX, NAV_READ_MAX));
         if (db.db && (s.kind <= 1)) {
             if (tr) {
                 SecMasks c;
@@ -4160,17 +4280,19 @@ struct Worker {
                     if (r.exact) return true;
                     uint64_t x = 0;
                     if (!sec_mask(tr, r.pa, asc, c, &x, &bad)) return false;
-                    // (dir 1: its newest heard second; -1: its oldest. None - its seconds not found, the minute's count
-                    // without them: the part known heard, the minute's near edge)
-                    r.cur = asc ? r.pa : r.pa + 59;
+                    // (dir 1: its newest heard second; -1: its oldest. None - its seconds not found (not readable): the
+                    // run as last known to the second, the minutes taken by their count since not counted)
                     for (int i = 0; i < 60; i++) {
                         const int sc = asc ? 59 - i : i;
                         if (x >> sc & 1) {
                             r.cur = r.pa + sc;
-                            break;
+                            r.exact = true;
+                            r.keep_exact();
+                            return true;
                         }
                     }
-                    r.exact = true;
+                    bad = true;
+                    r.back_to_exact();
                     return true;
                 };
                 ok = each_heard_min(tr, lo, hi, asc, [&](int64_t m, int non, bool ar) {
@@ -4192,10 +4314,12 @@ struct Worker {
                         // (no break inside the minute either: every second heard, or its unheard ones fewer than the gap)
                         const bool whole = !straddle && (non == 60 || gap >= 61 - non);
                         if (whole && worst <= gap) {
+                            r.keep_exact();
                             r.n += non;
                             if (non == 60) {
                                 r.exact = true;
                                 r.cur = asc ? m + 59 : m;
+                                r.keep_exact();
                             } else {
                                 r.exact = false;
                                 r.pa = m;
@@ -4219,17 +4343,18 @@ struct Worker {
                     }
                     return !r.done;
                 }, &from, true);
-                if (r.started && !r.done && !r.exact && !resolve()) lim_m = r.pa;
-                if (!r.exact) {
-                    // (not read to the second: the part known heard - the run's end inside that minute)
-                    r.cur = asc ? r.pa : r.pa + 59;
-                    r.exact = true;
-                }
+                if (r.started && !r.done && !r.exact && lim_m == INT64_MIN && !resolve()) lim_m = r.pa;
+                // (not read to the second - the read limit: the run as last known to the second; the reading goes on
+                // from its far end)
+                const bool dropped = !r.exact;
+                r.back_to_exact();
                 if (bad) ok = false;
                 if (lim_m != INT64_MIN) {
-                    // (the read limit reached while a minute's seconds were read: nothing from that minute on)
+                    // (the read limit reached while a minute's seconds were read: nothing from that minute on - or, the
+                    // minutes taken by their count dropped, nothing beyond the run's far end)
                     rd_cut_ = true;
                     from = asc ? lim_m - 1 : lim_m + 60;
+                    if (dropped) from = asc ? r.cur - 60 : r.cur;
                 }
             }
         } else if (db.db) {
@@ -4316,6 +4441,8 @@ struct Worker {
     // BRG_HIST_ACT: heard seconds per row (BRG_HIST_Q's grid; 0:0 the subject's whole recording) - binary type 12 sub 4
     std::string activity(uint32_t req, const Subj& s, int64_t t0, int64_t t1, int rows) {
         flush();
+        const NavFiles nfq(this);
+        const XPlugin xp(this, s.plugin, s.kind == 3);
         int vfo = s.kind == 0 ? s.vfo : -1;
         int64_t tr = s.kind == 0 ? track_of(s.vfo) : s.kind == 3 ? 0 : s.track;
         uint32_t flags = 0;
@@ -4329,26 +4456,36 @@ struct Worker {
             } else if (s.kind == 2) {
                 trs.push_back(s.track);
             } else {
-                trs = whole ? x_tracks(s.plugin, s.tid, -BIG, BIG, false, &capped) : x_tracks(s.plugin, s.tid, t0, t1 - 1, false, &capped);
+                // (the minutes holding the part counted, whole: a minute or more per row puts a whole minute in the row of
+                // its middle - a track heard only in its seconds before t0 / from t1 on counts there too)
+                trs = whole ? x_tracks(s.plugin, s.tid, -BIG, BIG, false, &capped)
+                            : x_tracks(s.plugin, s.tid, floor_div(std::max(t0, t1 - ID_SPAN_MAX_S), 60) * 60, floor_div(t1 - 1, 60) * 60 + 59, false, &capped);
             }
         }
         if (whole && !trs.empty()) {
             // the span: a VFO / track - its recording (the oldest held, the track's last second); an ID - its directory's
             int64_t a = INT64_MAX, b = INT64_MIN;
             if (s.kind <= 1) {
+                // (fix round 1: F8 - a file of the store not readable now is in the span with its days (said by flag 2,
+                // not covered): its tracks as last known, or - not known - from the track's first second; F5 - the
+                // worker's open minutes too: their closed seconds are counted)
                 int64_t first = 0, last = 0;
                 {
                     std::lock_guard<std::mutex> lk(SH().mu);
                     auto it = SH().tracks.find(tr);
                     if (it != SH().tracks.end()) first = it->second.first_s, last = it->second.last_s;
-                    for (const auto& f : SH().files)
-                        if (f.ok && f.store == SH().store)
-                            for (const auto& x : f.tracks)
-                                if (x.id == tr && x.mins > 0) a = std::min(a, f.t0);
+                    for (const auto& f : SH().files) {
+                        if (f.store != SH().store) continue;
+                        bool has = false;
+                        for (const auto& x : f.tracks) has = has || (x.id == tr && x.mins > 0);
+                        if (has || (!f.ok && f.tracks.empty() && f.t1 >= first)) a = std::min(a, f.t0);
+                    }
                 }
                 const int64_t sm = db.scalar(("SELECT IFNULL(MIN(t), " + std::to_string(INT64_MAX) + ") FROM mins").c_str());
                 a = std::max(first, std::min(a, sm));
                 b = last + 1;
+                for (const auto& [k, m] : mins)
+                    if (k.first == tr && m.non > 0) a = std::min(a, k.second), b = std::max(b, k.second + 60);
                 if (a == INT64_MAX || a >= b) a = b = 0;
             } else {
                 for (const auto& e : s.kind == 2 ? std::vector<XE>{} : x_dir(s.plugin, s.tid))
@@ -4373,37 +4510,52 @@ struct Worker {
             // (the rows' kind whatever is found: per-minute rows; a VFO's / track's rows under a minute coarse)
             const double bin = static_cast<double>(t1 - t0) / rows;
             if (bin >= 60) flags |= 8;
-            else if (s.kind <= 1) flags |= 32;
             if (s.kind >= 2) c0 = static_cast<double>(std::max(t0, t1 - ID_SPAN_MAX_S));
         }
         if (t1 > t0 && !trs.empty()) {
             const double bin = static_cast<double>(t1 - t0) / rows;
             const bool fine = bin < 60;
-            auto row_of = [&](double tc) { return static_cast<int>(std::floor((t1 - tc) / bin)); };
-            rd_begin();
+            // (a second's row - its middle, sec + 0.5 - and a minute's - its middle, m + 30 - in integer arithmetic: a point
+            // on a row's edge goes to the same row on every machine and build; the spans' <= 12 digits keep it in range)
+            const int64_t span2 = 2 * (t1 - t0);
+            auto row_sec = [&](int64_t sec) { return static_cast<int>(std::clamp<int64_t>(floor_div((2 * (t1 - sec) - 1) * rows, span2), -1, rows)); };
+            auto row_min = [&](int64_t m) { return static_cast<int>(std::clamp<int64_t>(floor_div((2 * (t1 - m) - 60) * rows, span2), -1, rows)); };
+            // (rows under a minute of a VFO / track read seconds: BRG_HIST_NEXT's bound)
+            rd_begin(fine && s.kind <= 1 ? std::min(ID_READ_MAX, NAV_READ_MAX) : ID_READ_MAX);
             if (s.kind <= 1) {
-                // (a VFO / track: its heard minutes - rows of a minute or more: the minute in the row of its middle, as
-                // BRG_HIST_Q's per-minute rows; shorter rows: the minute's heard seconds spread over its 60 - coarse)
-                int64_t from = 0;
-                bool ar = false;
+                // (a VFO / track: its heard minutes, the open ones too (their closed seconds, as BRG_HIST_NEXT reads them)
+                // - rows of a minute or more: the minute in the row of its middle; shorter rows (fix round 1, F4): every
+                // heard second in its own row, as BRG_HIST_Q's - a minute heard throughout from its count, the others
+                // from their seconds, within the read bound: beyond, cut - the rows older than c0 not covered)
+                int64_t from = 0, lim_m = INT64_MIN;
+                bool ar = false, bad = false;
+                SecMasks sm;
                 if (!each_heard_min(tr, t0 - 59, t1 - 1, false, [&](int64_t m, int non, bool a) {
                         ar = ar || a;
                         if (!fine) {
-                            const int r = row_of(m + 30.0);
+                            const int r = row_min(m);
                             if (r >= 0 && r < rows) cnt[static_cast<size_t>(r)] += non;
-                        } else {
-                            for (int i = 0; i < 60; i++) {
-                                const int64_t sec = m + i;
-                                if (sec < t0 || sec >= t1) continue;
-                                const int r = row_of(sec + 0.5);
-                                if (r >= 0 && r < rows) cnt[static_cast<size_t>(r)] += non / 60.0;
-                            }
+                            return true;
+                        }
+                        uint64_t x = ~uint64_t{0};
+                        if (non < 60 && !sec_mask(tr, m, false, sm, &x, &bad)) {
+                            lim_m = m;
+                            return false;
+                        }
+                        for (int i = 0; i < 60; i++) {
+                            const int64_t sec = m + i;
+                            if (sec < t0 || sec >= t1 || !(x >> i & 1)) continue;
+                            const int r = row_sec(sec);
+                            if (r >= 0 && r < rows) cnt[static_cast<size_t>(r)] += 1;
                         }
                         return true;
-                    }, &from, false))
+                    }, &from, true))
                     flags |= 2;
+                if (bad) flags |= 2;
                 if (ar) flags |= 1;
-                if (rd_end()) {
+                const bool cut = rd_end();
+                if (lim_m != INT64_MIN) from = lim_m + 60;
+                if (cut || lim_m != INT64_MIN) {
                     flags |= 16;
                     c0 = std::min<double>(c1, std::max<double>(t0, static_cast<double>(floor_div(from + 59, 60) * 60)));
                 }
@@ -4435,12 +4587,12 @@ struct Worker {
                 auto close_min = [&] {
                     if (cm == INT64_MAX) return;
                     if (!fine) {
-                        const int r = row_of(cm + 30.0);
+                        const int r = row_min(cm);
                         if (r >= 0 && r < rows) cnt[static_cast<size_t>(r)] += static_cast<double>(heads + static_cast<int64_t>(secs1.size()));
                     } else {
                         for (int64_t sec : secs1) {
                             if (sec < c0 || sec >= t1) continue;
-                            const int r = row_of(sec + 0.5);
+                            const int r = row_sec(sec);
                             if (r >= 0 && r < rows) cnt[static_cast<size_t>(r)] += 1;
                         }
                     }
@@ -4486,7 +4638,7 @@ struct Worker {
         put<uint32_t>(m, flags);
         put<double>(m, c0);
         put<double>(m, c1);
-        for (int r = 0; r < rows; r++) put<uint16_t>(m, static_cast<uint16_t>(std::clamp<long>(std::lround(cnt[static_cast<size_t>(r)]), 0, 65535)));
+        for (int r = 0; r < rows; r++) put<uint16_t>(m, static_cast<uint16_t>(std::clamp<int64_t>(std::llround(cnt[static_cast<size_t>(r)]), 0, 65535)));
         return m;
     }
 
@@ -7563,6 +7715,11 @@ bool query(const std::string& cmd, Reply reply, uint64_t page) {
     };
     // (the IDs' questions: the subject as digits only - a VFO number or T + digits: no space, no sign)
     auto strict_who = [&](const std::string& v) { return !v.empty() && (v[0] == 'T' ? digits(v.substr(1), false) : digits(v, false)); };
+    // (times: |t| <= 2^53 - beyond it a question is malformed, every form: no arithmetic on them can overflow)
+    auto sane = [](int64_t a, int64_t b) {
+        constexpr int64_t TMAX = int64_t{1} << 53;
+        return a >= -TMAX && a <= TMAX && b >= -TMAX && b <= TMAX;
+    };
     // (an error the page can show: a question of the right form the receiver will not answer)
     auto refuse = [&](uint32_t req, const char* q, const std::string& why) {
         reply("{\"brg_hist_ids_err\":{\"req\":" + std::to_string(req) + ",\"q\":\"" + q + "\",\"err\":\"" + json_escape(why) + "\"}}", false);
@@ -7584,7 +7741,7 @@ bool query(const std::string& cmd, Reply reply, uint64_t page) {
                 const uint32_t req = static_cast<uint32_t>(std::stoul(a[0]));
                 const int64_t t0 = std::stoll(a[2]), t1 = std::stoll(a[3]);
                 const int frame = a.size() > 5 ? std::stoi(a[5]) : 0;
-                if (frame < 0 || frame > 4) return false;
+                if (frame < 0 || frame > 4 || !sane(t0, t1)) return false;
                 if (q) {
                     if (!digits(a[4], false)) return false;
                     const int rows = std::stoi(a[4]);
@@ -7602,7 +7759,7 @@ bool query(const std::string& cmd, Reply reply, uint64_t page) {
             const uint32_t req = static_cast<uint32_t>(std::stoul(a[0]));
             const int64_t t0 = std::stoll(a[2]), t1 = std::stoll(a[3]);
             const int frame = a.size() > 5 ? std::stoi(a[5]) : 0;
-            if (frame < 0 || frame > 4) return false;
+            if (frame < 0 || frame > 4 || !sane(t0, t1)) return false;
             if (q) {
                 if (!digits(a[4], false)) return false;
                 const int rows = std::stoi(a[4]);
@@ -7630,7 +7787,7 @@ bool query(const std::string& cmd, Reply reply, uint64_t page) {
             const int mx = std::stoi(a[4]), frame = std::stoi(a[5]);
             std::string filt;
             if (a.size() > 6 && (a[6].size() > 200 || !bids::unhex(a[6], &filt))) return false;
-            if (mx < 1 || mx > 500 || frame < 0 || frame > 4 || t0 < 0 || (t1 <= t0 && !(t0 == 0 && t1 == 0))) return false;
+            if (mx < 1 || mx > 500 || frame < 0 || frame > 4 || t0 < 0 || !sane(t0, t1) || (t1 <= t0 && !(t0 == 0 && t1 == 0))) return false;
             return post_question(page, 2, track ? Q_VFOS : vfo, [=] { if (g_worker) reply(g_worker->ids_list(req, vfo, track, t0, t1, mx, frame, filt), false); });
         }
         if (cmd.rfind("BRG_HIST_IDT:", 0) == 0) {
@@ -7646,7 +7803,7 @@ bool query(const std::string& cmd, Reply reply, uint64_t page) {
                 if (a.size() != 7 || !bids::parse_xhandle(a[1], &plugin, &tid)) return false;
                 const int64_t t0 = std::stoll(a[2]), t1 = std::stoll(a[3]);
                 const int rows = std::stoi(a[4]), frame = std::stoi(a[5]), mx = std::stoi(a[6]);
-                if (rows < 1 || rows > 2000 || t1 <= t0 || t0 < 0 || frame < 0 || frame > 4 || mx < 1 || mx > 64) return false;
+                if (rows < 1 || rows > 2000 || t1 <= t0 || t0 < 0 || !sane(t0, t1) || frame < 0 || frame > 4 || mx < 1 || mx > 64) return false;
                 if (t1 - t0 > ID_SPAN_MAX_S) return refuse(req, "BRG_HIST_IDT", "ID traces: at most " + std::to_string(ID_SPAN_MAX_S / 86400) + " days a question");
                 return post_question(page, 3, Q_ID, [=] { if (g_worker) reply(g_worker->ids_traces_x(req, plugin, tid, t0, t1, rows, frame, mx), true); });
             }
@@ -7667,7 +7824,7 @@ bool query(const std::string& cmd, Reply reply, uint64_t page) {
                 }
                 if (hs.size() > 64) return false;
             }
-            if (rows < 1 || rows > 2000 || t1 <= t0 || t0 < 0 || frame < 0 || frame > 4 || mx < 1 || mx > 64) return false;
+            if (rows < 1 || rows > 2000 || t1 <= t0 || t0 < 0 || !sane(t0, t1) || frame < 0 || frame > 4 || mx < 1 || mx > 64) return false;
             if (t1 - t0 > ID_SPAN_MAX_S) return refuse(req, "BRG_HIST_IDT", "ID traces: at most " + std::to_string(ID_SPAN_MAX_S / 86400) + " days a question");
             return post_question(page, 3, track ? Q_VFOS : vfo, [=] { if (g_worker) reply(g_worker->ids_traces(req, vfo, track, t0, t1, rows, frame, mx, hs), true); });
         }
@@ -7752,7 +7909,7 @@ bool query(const std::string& cmd, Reply reply, uint64_t page) {
             const size_t c = f[4].find(':');
             const int rows = std::stoi(f[4].substr(0, c));
             const int frame = c == std::string::npos ? 0 : std::stoi(f[4].substr(c + 1));
-            if (rows < 1 || rows > 2000 || t1 <= t0 || t0 < 0 || t1 - t0 > 400LL * 86400 || frame < 0 || frame > 4) return false;
+            if (rows < 1 || rows > 2000 || t1 <= t0 || t0 < 0 || !sane(t0, t1) || t1 - t0 > 400LL * 86400 || frame < 0 || frame > 4) return false;
             return post_question(page, 0, track ? Q_VFOS : vfo, [=] { if (g_worker) reply(g_worker->histogram(req, vfo, t0, t1, rows, frame, track), true); });
         }
         if (cmd.rfind("BRG_HIST_AT:", 0) == 0) {
@@ -7769,7 +7926,7 @@ bool query(const std::string& cmd, Reply reply, uint64_t page) {
             // [:<frame>[:1]] - 1: the IDs of the moment too (IDs in the history; an older receiver's stoi reads the frame and stops)
             const size_t c2 = c == std::string::npos ? std::string::npos : f[4].find(':', c + 1);
             const bool with_ids = c2 != std::string::npos && f[4].substr(c2 + 1) == "1";
-            if (t1 < t0 || t0 < 0 || t1 - t0 > 40LL * 86400 || !is_finite_value(b) || frame < 0 || frame > 4) return false;
+            if (t1 < t0 || t0 < 0 || !sane(t0, t1) || t1 - t0 > 40LL * 86400 || !is_finite_value(b) || frame < 0 || frame > 4) return false;
             // (the moment's IDs: one graph row - at most ID_MOMENT_MAX_S)
             if (with_ids && t1 - t0 > ID_MOMENT_MAX_S) return refuse(req, "BRG_HIST_AT", "a moment's IDs: at most " + std::to_string(ID_MOMENT_MAX_S) + " s a question");
             return post_question(page, 1, track ? Q_VFOS : vfo,
