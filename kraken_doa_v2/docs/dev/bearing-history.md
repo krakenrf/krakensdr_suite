@@ -4854,9 +4854,24 @@ asked twice (`t_fix2b` on the fake with the new keys). An older receiver: no but
   unusable answer is not asked again every second; a 1 s timer checks). The answer is kept only when its header names
   the asked track (offset 16) and, for a VFO, the asked VFO (offset 12) - an answer about another track is not kept;
   the last 8 kept, so going back to a subject draws at once. Every kept overview is dropped and asked again at once
-  after a delete from this page (`bhIdDeleted` -> `bhActDrop`), when the status says the store moved (`tracks_ver`
-  or the archives' `ver`: `bhActEpochCheck`), and after a reconnect (perhaps another receiver: asked again after the
-  new socket's status, the kept one drawn meanwhile). Per row the heard seconds as green density (a heard second in a
+  after a delete from this page (`bhIdDeleted` -> `bhActDrop`), when the store moved (`bhActEpochCheck`: the
+  archives' `ver` changed, or the receiver's track list lost an entry or an entry's first second or MHz changed -
+  round 2: NOT on `tracks_ver` itself, which the real receiver moves whenever a VFO goes onto or off a track, so on
+  every restart's VFO claim, and a reconnect asked every overview twice), and after a reconnect (perhaps another
+  receiver: asked again after the new socket's status, the kept one drawn meanwhile).
+- The receiver's queue (round 2): a newer question of the same kind and slot (VFO 0-15, every track, the IDs) REPLACES
+  one still waiting, so a question may never be answered. No control stays busy for it: an overview unanswered for
+  BH_Q_LOST (20 s) is let go (`bhActLost`: the kept answer stays, else "not known: no answer from the receiver"; the
+  "The whole recording..." text only while it is under that), and a still-waiting overview of another subject is
+  forgotten when a new one is sent (its key's `asked` dropped), so going back to it asks at once; the X traces
+  (`bhXTrPump`) asked again after BH_Q_LOST with the view kept; previous / next let go after BH_Q_LOST as before.
+- What "heard" is (round 2): the buttons' and the strip's titles say what they go by (`bhNavWhat`) - an ID: "<name>
+  was heard on this frequency / on any of its frequencies"; a VFO or an earlier frequency: its squelch was open (the
+  FFT squelch or a decoder's Digital squelch), and with the squelch off every recorded second counts. The strip of a
+  VFO or track adds "Whole minutes are counted: the current one when it ends" (the receiver counts closed minutes and
+  rounds 0:0 out to whole minutes); flag 8 "each strip column counts whole minutes".
+- An empty answer (t0 = t1 = 0: an unknown subject, nothing recorded - the receiver answers so rather than refusing):
+  drawn "Nothing recorded", its title and `aria-valuetext` saying so; no click, drag or key on it. Per row the heard seconds as green density (a heard second in a
   long row still 40 % bright; coarse - flag 32 - paler); outside the answer's covered part (c0..c1 - an ID's answer
   can stop at the receiver's read limit) hatched as unknown, never as silence (R-part); c1 <= c0 (c0 = c1 = 0: nothing
   covered) all of it hatched (F9). A refusal or an answer shorter than its header says is kept as "not known" (F2):
@@ -4920,7 +4935,11 @@ asked twice (`t_fix2b` on the fake with the new keys). An older receiver: no but
   now"), nothing moves; IDW's `vfo` (up to a minute old) is not trusted. The pick is checked by the receiver as after
   a reload; the control leads back to every frequency. The
   head: "<name> · N frequencies", and "n of N listed" (IDW's 64), "traces: n of N" (flag 4 / total), "a part (read
-  limit)" (flag 16), "traces refused".
+  limit)" (flag 16), "traces refused", "history: 64 frequencies" (round 2: the X history's trailer flag 64 - more
+  than 64 tracks, the 64 heard most recently counted; the graph's words, the strip's title, a moment's readout "Of
+  the 64 frequencies heard most recently" from AT's `cut_cap` and a jump's "on the 64 frequencies searched" from
+  NEXT's say it too). Narrow (the list pane under 280 px, the small layout at 1366): the VFO and latest bearing
+  columns go, under 200 px the bearing too - colour, MHz and last heard always shown.
 - A moment (`BRG_HIST_AT` over X, without `:1`; its `track` the point's, so not compared with the subject's): the
   readout "<name> · <colour> 460.1250 MHz · 140.0° · conf 0.78" (`o.xmhz` from the answer's `mhz`); on the DoA
   display and the map as a picked ID's (`bhMomentMarks`). A click keeps it (`bhMomentAlive` takes an X moment while
@@ -4946,6 +4965,8 @@ page makes in a step, with whether a DOM write came before it): none after a wri
 and the X view at 1600 x 1000 maximised and 2560 x 1440 ratio 1 and 2 (the page of c046dd28: 9 of 18 steps at
 1600). Budgets (the fix round's test history): a wheel step of every ID in the big layout 2.6 ms median at 1600
 (6.0 before) and 3.4 at 2560 ratio 1 (8.8 before); at ratio 2 the scaled draw itself remains (`bhDrawHist` 4-6 ms).
+Round 2: a wheel step drew the graph twice - once in the handler, once in the frame's draw (`flushDraw`); the wheel's
+zoom now only marks the draw (`bhDrawSoon`), one draw per step.
 
 ## Storage: what a row costs, what compression gives (the study, 2026-11-25)
 
@@ -7531,6 +7552,58 @@ yet (its half had not handed back).
   draw (`bhDrawHist` 4-6 ms) - a GPU canvas to be measured on the Pi.
 - Not tested: the real receiver (owed), the Pi's budgets, F5 across a reconnect beyond the view staying where it
   was. The ResizeObserver "loop completed with undelivered notifications" message appears on c046dd28 too.
+
+### Bigger graph, jumping to activity, an ID on every frequency: the page on the real receiver (2026-12-06)
+
+The page against the receiver half as built (`worktree-bearing-nav` 690139e1 merged; the wire's eleven differences
+to the contract, the section above), on the strict fake first (`fake_nav.js` now follows the doc: the queue's
+replacement, empty answers for unknown subjects, VFO >= 16 refused, ACT `0:0` rounded out, closed minutes, flags 8 /
+64, the X trailer's flag 64, `cut_cap`), then end to end on a clean build of the merged tree (TEST ports, real
+mouse and keys over the DevTools protocol, the fake heimdall, stores seeded by `seed_ids.py` right before each
+session). Pages 1332af49 and 1b8261d2.
+- The fake: `t_r2` (28 checks, every one of the eleven points, the queue, the empty overview, the titles); the
+  earlier suites unchanged in number (`t_fix3` 30: an added track entry does not ask the overviews again). Seven
+  mutants of round 2 (the replaced overview not asked again, no time-out for an overview or the X traces, flag 4
+  read for the X cap, fixed titles, an empty answer as unusable, the epoch on `tracks_ver`): each killed.
+- Trunk (radio 1220 on 6 voice tracks; `t_trunk.py`, 38 checks): picked on VFO 0's list by a click, "every
+  frequency (6)" offered; the X view - six rows newest first with the receiver's MHz, last heard and latest bearing
+  (= its IDT for the same question), six traces in six colours; a pointed and a kept moment = `BRG_HIST_AT` asked
+  by the test (frequency and bearing; plugin echoed, `cut_cap` false), the kept one on the DoA display; a row press
+  opens that frequency with 1220 picked and the control leads back; Previous x8 = the receiver's runs across
+  frequencies, Next back over them, past the newest Now, Home on the strip then Previous to the first heard; the
+  strip = the receiver's ACT, a click on a tick lands in that call; a reload and a reconnect (receiver stopped and
+  started) keep the view with one question each (counted on the socket); a voice track's whole signal and Every ID
+  (traces = the receiver's answer).
+- Sparse (30 days of 156.8 MHz, a few minutes a day; `t_sparse.py`, 21 checks): Previous over every stretch (103
+  runs) and Next back (102, then "Nothing later") for the whole signal, 17 / 17 for one ID - each answer = the
+  receiver's walk from the page's own first question; the 30 days' overview = the receiver's (flag 8); the ID's
+  part before `c0` (21.9 days after t0) hatched and said; VFO 0's recorded minutes: flag 32, paler; go to day 12,
+  before the first day (the recording's start, said), in the future (an earlier frequency: its end, said; VFO 0:
+  Now) - typed into the fields as a user does (the date ddmmyyyy, a click on the hour, hhmmss, Enter).
+- Older receiver (9756f5a6, built back into the same tree; `t_old.py`, 11 checks): the new controls hidden,
+  maximise and go-to work, an ID picked as before, none of the new forms sent, no error; `kraken_bh` of this page
+  read by the page of 18415180 and the reverse (the frequency, span and end).
+- The IDs rounds' suites on the real receiver (`t_store` 18, `t_rcb` 17, `t_live` 14 - the P25 scene live), in the
+  small layout and the big (maximised). In the big layout `t_rcb`'s reconnect case on D0 failed twice: a view
+  following the present asks a fresh histogram every 5 s (since c90cac8f, with its IDs) and the slower 721-row answer
+  put that refresh inside the test's 6 s window; the copy leaves questions from the first refresh on out, said.
+- Found on the real receiver and fixed: (1) a reconnect asked every overview twice - the receiver moves `tracks_ver`
+  when its VFOs claim their tracks after a start, and the page took that as a moved store; the store's epoch is now
+  the archives' `ver` and the track list (an entry lost, or its first second / MHz changed). (2) A reconnect in the X
+  view asked no traces (the question had died with the socket; its key still said asked). (3) At 1366 x 768 the X
+  list's MHz was cut: the narrow columns drop.
+- Budgets (`pb.py`, real time, medians ms hover / wheel / drag / overview drag, load 5-6):
+  | layout | whole signal | Every ID (64 traces) | the X view |
+  |---|---|---|---|
+  | 1600 big | 0.8 / 1.7 / 1.2 / 0.7 | 0.6 / 1.4 / 1.2 / 0.7 | 0.7 / 2.0 / 1.2 / 0.6 |
+  | 2560 big, ratio 1 | 0.8 / 1.7 / 1.3 / 0.8 | 0.7 / 1.5 / 2.0 / 0.9 | 1.4 / 3.8 / 2.5 / 1.1 |
+  | 2560 big, ratio 2 | 2.2 / 4.2 / 2.4 / 3.7 | 1.4 / 4.1 / 2.1 / 3.8 | 1.9 / 4.3 / 2.5 / 1.6 |
+  One graph draw a wheel step now (the profile: `bhDrawHist` x1.0, was x2.0): the second was the frame's draw after
+  the handler's own. At ratio 2 the scaled draw is 1.7-1.8 ms a step at this load (wheel p90 8 ms) - within a
+  frame, so no cheaper picture during the gesture. The side panel is still written twice a step (the step's own and
+  the moment under the pointer's, `bhHistScrub` -> `bhSetView`; 0.6-1.7 ms together).
+- Not tested: a Pi; a VFO with its squelch on end to end (the titles' words from the doc and the code); trunk
+  following itself; the Windows / macOS builds (no platform code).
 
 ### An ID on every frequency, jumping to activity: the receiver (2026-12-06)
 
