@@ -41,7 +41,7 @@ apps the way `run.sh` does on Linux.
      shows (on this PC: open `kraken_doa_v2\krakensdr-ca.crt` → Install
      Certificate → Current User → **Trusted Root Certification
      Authorities**; other PCs and phones download it from the page's
-     Telemetry sheet → HTTPS certificate). kraken_doa makes and renews it
+     ⚙ Setup Settings → Certificate). kraken_doa makes and renews it
      itself; a new computer name makes a new one, which every device then
      installs again.
 4. **Windows Firewall** asks once per program whether `heimdall.exe` and

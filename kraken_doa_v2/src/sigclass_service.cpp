@@ -160,6 +160,7 @@ struct MCap {
     double f0 = 0, step = 0;
     bool first = true;
     uint32_t channels = 0;
+    bool rounds = false;        // the plan has more than one round: a round change breaks every tuner's run
 };
 MCap g_mcap;   // g_cap_mu; its buffers are the worker's while not armed
 
@@ -643,7 +644,7 @@ struct LookSpec {
     bool any = false;
     int blo = 0, bhi = 0;
 };
-void arm_multi(const std::vector<LookSpec>& spec, double f0, double step) {
+void arm_multi(const std::vector<LookSpec>& spec, double f0, double step, int rounds) {
     std::lock_guard<std::mutex> lk(g_cap_mu);
     MCap& m = g_mcap;
     m.on = true;
@@ -651,6 +652,7 @@ void arm_multi(const std::vector<LookSpec>& spec, double f0, double step) {
     m.channels = 0;
     m.f0 = f0;
     m.step = step;
+    m.rounds = rounds > 1;
     if (m.c.size() < spec.size()) m.c.resize(spec.size());
     m.n = static_cast<int>(spec.size());
     for (size_t k = 0; k < spec.size(); k++) {
@@ -1518,7 +1520,7 @@ void worker() {
         const int64_t cycle0 = now_ms();
         const uint32_t gen0 = lp.gen;
         const uint32_t tuners0 = lp.tuners;
-        arm_multi(spec, static_cast<double>(lp.f0), static_cast<double>(lp.step));
+        arm_multi(spec, static_cast<double>(lp.f0), static_cast<double>(lp.step), lp.R);
         if (!r3 && !send_look(round, packets)) {
             cancel_capture();
             return;
@@ -1972,6 +1974,14 @@ void on_packet(const uint8_t* iq, uint32_t channels, uint32_t samples, const flo
             if (c.done) continue;
             all = false;
             if (gap) c.have = 0;
+            // a round change (the 8091 frequency change counter, + 1 per round) inside the run: heimdall's hop
+            // flushes its queue and gates every dongle's packets from before the settle's end - EVERY channel's
+            // samples, also those of a tuner that stays on its hop (its block shorter than the plan's rounds),
+            // with no flagged packet in between when the hop takes less than a packet. Glued over, the gap was a
+            // phase / modulation step in the snapshot: a strong narrow signal's spectrum spread into a wide
+            // one-look "Carrier" (2026-12-06, the snapshot trace). With one round the counter moves every dwell
+            // but nothing is flushed (no tuner moves): the run goes on
+            if (m.rounds && c.have > 0 && fcc != c.fcc0) c.have = 0;
             // (a tuner of the plan the stream does not carry delivers nothing: the look ends with what came -
             // R12b - instead of ending at once and being asked again on every packet, C1 of the review)
             if (c.ch < 0 || static_cast<uint32_t>(c.ch) >= channels || c.ch >= MAX_CHANNELS) {

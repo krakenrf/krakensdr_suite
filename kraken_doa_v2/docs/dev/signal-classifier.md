@@ -3976,20 +3976,57 @@ changes the answer (one line to stdout each time it changes).
    the pages' zoomed windows, each hop's last hold number and R4b's one-hit /
    confirmed marks; three holds of four to the busy queue - a confirming look
    first -, the fourth to the round robin), the budget's pace and
-   R6 (`rules::next_hold_ms`: the last hold's start + 519 / 0.15 ms = 3.46 s)
-   decide when. The tap is armed for every tuner of the round (`arm_multi`),
-   then `set_sweep_look` goes out (`"packets":76`).
-4. The wait: done when every tuner has 1.2 M samples in one run. Abandoned -
-   the tap disarmed and the request cancelled (only in sweep mode) - when
-   Signal ID goes off, the mode changes, the plan changes (gen, range,
-   tuners, rounds: heimdall drops it too) or the sweep pauses (R3 from then
-   on; a snapshot that completed while the pause came is dropped as well, so
-   nothing that straddles the pause is analysed); an older heimdall's answer
-   ends it without a cancel. Timeout (R12): two sweeps + 2 s + the hold
-   itself, then the request is sent again; after 3 misses in a row "no data
-   from the receiver", trying on.
-5. The hold's start for R6 is when the tap's last tuner began its run (what
-   heimdall really held), not when it was asked.
+   R6 (`rules::next_hold_ms`: the last hold's start + the time it really
+   held / 0.15 - 3.46 s after a 519 ms hold) decide when. The tap is armed
+   for every tuner of the round (`arm_multi`), then `set_sweep_look` goes out
+   with R2b's packets (`rules::look_request_packets`: LOOK_PACKETS 76 + one
+   dwell's packets, at most heimdall's 733 - 77 at dwell 5, 91 at dwell 100).
+   A paused (R3) capture is a first look (the first-look debt) only when the
+   hop its tuner stands on (`tuner_frequencies`) had no look since the
+   restart (C3 of the review).
+4. The wait (R12b, worker R4 after the independent review): it ends at the
+   first of `rules::look_end`'s reasons, checked every 100 ms and at the
+   tap's end - never with a second ask:
+   - ABANDON: Signal ID off, a stop, the mode changes, the plan changes
+     (gen, range, tuners, rounds: heimdall drops the request too), the sweep
+     pauses during a held look (R3 from then on; a snapshot that completed
+     while the pause came is dropped too, so nothing that straddles the
+     pause is analysed), or it resumes during a paused capture (C2);
+   - NOISE (a noise packet: parked as elsewhere), LAYOUT (the stream's
+     channel count changed); a tuner of the plan the stream does not carry
+     delivers nothing instead (C1: it used to end the look on every packet);
+   - OLD: heimdall has no `set_sweep_look`;
+   - FULL: every tuner of the round has its 1.2 M samples in one run;
+   - GONE: heimdall's status shows our request stands no more (done, short,
+     dropped) - counted `rules::LOOK_GONE_GRACE_MS` (300 ms) after the status
+     said it: heimdall's 2 Hz status leaves at the hold's last packet, which
+     still has the conversion, 8091 and the receiver's queue ahead of it (the
+     rules test's model found a snapshot lost that way; 300 ms is 44 packets,
+     the stream's delay on the rig is a few packets - see *Tests*);
+   - REFUSED: heimdall refused it (every refusal starts `set_sweep_look: `,
+     C4; the reply's line is counted and logged, stderr throttled to 10 s);
+   - TIMEOUT: two sweeps + 2 s + the request's longest hold (R12).
+
+   After it (`rules::look_after`): the tap is disarmed and a request of ours
+   that may still stand is cancelled - every end but GONE and OLD, also NOISE
+   and LAYOUT (R1b, C1: nothing left standing). FULL, GONE, REFUSED and
+   TIMEOUT count: the full snapshots are analysed (R12b: a look ends with
+   what came - a tuner that cannot tune its hop no longer stops the rest),
+   the round's hops count as looked at (R4's ages: the next hold is R4's
+   choice again, never the same round asked again at once - A1 of the review:
+   that asked one round every timeout, heimdall held 21 % of the time and
+   the service parked "no data" with data flowing), and a miss only when no
+   tuner's snapshot came (`rules::look_missed`); 3 misses in a row park "no
+   data from the receiver", trying on at R6's pace.
+5. R6's hold (`rules::hold_span`), after every ask, an abandoned one too: when
+   the tap saw the hold, from the latest full tuner's run start to the end
+   of the wait; when it did not, from max(the ask, the end - the request's
+   longest hold) - every hold heimdall could have made in the wait is paced
+   at least as long. The time held is kept within [519 ms, the longest hold].
+   The cancel when FULL ends heimdall's hold at once, so a long dwell's hold
+   costs what the snapshot needs (B1: at long dwells a hold that landed on a
+   running dwell came up short - `"packets":76` counted from the flag's
+   clear, the dwell's own packets inside them).
 
 **The tap** (R2; `on_packet`, the data receiver thread, before the sweep
 branch): in sweep mode the armed capture is the multi-channel one - per
@@ -4399,6 +4436,250 @@ others. The longest wait over the random runs: 4 B - 2 holds.
 ### Tests (sweep mode)
 
 (the workers and the orchestrator write this part)
+
+**Worker R2: the pace and the confirming look (2026-12-06).** The rig:
+heimdall on the fake librtlsdr (`scene_basic`: 430 - 452 MHz; `scene_wide`:
+100 - 1000 MHz, 471 hops, 95 rounds, 18 signals), five tuners, dwell 5 ms,
+`KRAKEN_SIGCLASS_SWEEP_LOG=1`; the test scripts and outputs are the job's
+scratch (`wR2/`), not in the tree. The machine was shared with three other
+workers: load 12 - 30 on 16 threads in every run (each output's first line
+has it), so times are an x86 PC under load, not a Pi.
+
+*The rules test* (`tools/sigclass_rules_test.cpp`, seeds 12345 and 777 at
+200000 rounds, and the review's seed 4242 at 20000: all passed, 68 mutants
+caught each). New: `run_confirm` (R4b's P1 - P6 above; mutants: no
+confirming look, one in the round-robin slot too, `confirmed` ignored,
+round-mates not marked, the newest one-hit first, the tier below the busy
+hops never looked at - each fails); `run_mode_budget`
+(the two budgets over random mode sequences, analysis times drawn per look
+with a lagging EWMA: (a) without sweep mode the old rule's looks exactly,
+(b) a mode's debt run up and paid only by its own looks, (c) no first look
+inside the latest period across a change, (d) each budget's analysis <= its
+share x its own time + its cap + the 10 s ceiling's excess + two looks;
+mutants: one shared debt, a skip across a change, no floor in every mode,
+sweep mode planned from the EWMA alone); `sweep_sim` at 15 % with no floor
+per snapshot, and a liveness check: no hold later than R6 or the
+snapshots' analysis allow + a sweep (the mutant "1 s floor per snapshot"
+fails it). The first random run of `run_mode_budget` failed (seed 12345, 3
+of 100 runs): the other modes' estimates over 0.4 s, whose period the 10 s
+ceiling cuts - the old rule's own excess, missing from the bound (d); the
+bound was corrected, not the rule.
+
+*R3: looks without a hold* (one round, or paused; 60 s each, `scene_basic`):
+
+| case | looks / s | sigclass thread, % of a core |
+|---|---|---|
+| one round (H 6, five tuners) | 1.95 | 12.6 |
+| two rounds, paused | 1.98 | 12.3 |
+| one tuner, one hop | 1.74 | 10.8 |
+
+No hold, so no R6: the capture paces them (1.2 M samples at 2.4 MS/s =
+0.5 s a snapshot, all tuners at once) and the share - a look per
+analysis / 0.15 at the least; never the 100 looks a second a missing floor
+could have allowed.
+
+*A2: labels on the wide scene* (`scene_wide`, 100 - 1000 MHz, all five
+tuners; the reference = the same receiver in independent mode, a tuner 300
+kHz off each signal; a signal counts as labelled when a sweep track lies at
+its frequency, whatever the number of tracks - R10's count is another
+worker's; 3ed06f6d):
+
+| run | reference labels | labelled in sweep mode | all of them after | same class at the end | holds, start to start | pace ruled by R6 / CPU |
+|---|---|---|---|---|---|---|
+| R's run before R2 (300 s, 4 % with the 1 s floor) | 13 | 5 | not all | 5 | ~4.2 s | - |
+| 1 (600 s) | 12 | 12 | 349 s | 9 | 4.26 s | 139 / 2 |
+| 2 (600 s) | 13 | 13 | 296 s | 11 | ~4.2 s | 141 / 1 |
+| analysis x 4 (900 s) | 12 (run 1's) | 12 | 327 s | 9 | 4.74 s | 112 / 79 |
+
+Any label at 16 of 18 scene signals in each run (the two flat "bands" at
+935 / 947 MHz are noise to the classifier in every mode). Every hop was
+looked at by the end (`looked` 471, `busy` 0). Strays: none in run 1 and
+x 4; run 2 ended with one "lte" at 464.33 MHz (p 0.83, no scene signal
+there - not a pace question). The classes that differ from the reference
+are the classifier's (100.3 MHz wfm vs carrier, 446.006 MHz v23 vs carrier,
+one pocsag as carrier): the same snapshot classified twice, not the pace.
+Before R2 the run was ruled by the 1 s floor per snapshot once the first
+looks were spent, and a one-hit track waited for its hop's next round-robin
+visit (~27 min); now a one-hit track gets its confirming look in the next
+busy slot (R4b) and a hold costs 5 x the analysis / 0.15, under R6's 3.46 s
+on this PC.
+
+The pass time (every round reached by the round robin alone: 4 R holds; a
+hold every 3.46 s + the wait for the round - half a sweep on average - or
+the snapshots' analysis / 0.15 if more):
+
+| range | hops / rounds | sweep | hold, PC | round-robin pass, PC | hold, analysis x 4 | pass, x 4 |
+|---|---|---|---|---|---|---|
+| 100 - 1000 MHz (`scene_wide`) | 471 / 95 | 1.8 s (measured) | 4.3 s (measured) | 380 holds, 27 min | ~6.3 s + 0.9 s (first looks skip: 4.7 s measured over 900 s) | ~46 min |
+| 24 - 1765 MHz | 911 / 183 | ~3.5 s (scaled) | 3.46 + 1.75 = 5.2 s | 732 holds, 63 min | 5 x 47 ms x 4 / 0.15 = 6.3 s + 1.75 = 8.0 s | ~98 min |
+
+(analysis per snapshot here 47 ms median at x 1 - 189 ms counted at x 4 -
+so 5 snapshots at x 1 need 1.6 s at 15 %: R6 rules on the PC; at x 4 the
+CPU does.) The busy queue reaches the busy rounds much sooner: three holds
+of four, each busy round within 4/3 B + 2 holds (4 B + 2 with confirming
+looks), which is why every scene signal had a label after 5 - 6 minutes
+although a round-robin pass takes 27.
+
+*A3: the hold's price* (Signal ID off / on in turn inside one rig run, 5
+pairs at x 1, 3 at x 4; 60 s a phase on `scene_basic` 430 - 440 MHz, 90 s
+on `scene_wide`; held share = holds x 0.519 s / the phase, from heimdall's
+`look.done` and from the log - the two agreed in every phase; 3ed06f6d,
+before R4's held time):
+
+| scene | sweeps / min off | on | held share | pace ruled by R6 / CPU | holds start to start (median) | sigclass thread, % of a core |
+|---|---|---|---|---|---|---|
+| basic (H 6, R 2) | 1984 (1754 - 2143) | 1675 (1550 - 1833) | 14.7 - 15.6 % | 69 / 13 | 3.48 s | 5.9 - 8.2 |
+| wide (H 471, R 95) | 34.8 (32.0 - 44.0) | 28.7 (27.3 - 30.0) | 11.5 - 12.1 % | 104 / 0 | 4.33 s | 4.2 - 5.1 |
+| basic, analysis x 4 | 1693 | 1733 | 3.5 - 5.2 % | 3 / 13 | 12.2 s | 2.1 - 2.7 (+ the sleep) |
+| wide, analysis x 4 | 35.5 | 33.1 | 5.8 - 9.2 % | 9 / 29 | 4.9 s | 2.5 - 3.3 (+ the sleep) |
+
+The held share's bound is 15 % of the window + one hold: 18 holds in a
+60 s phase (15.6 %) is the most R6 allows there (0.15 x 60 + 0.519 = 9.5
+s). Sweeps lost: the held share and the wait for the round (wide: 0.84 s
+median from the ask to the hold's start, the round's next visit). The
+analysis per snapshot, wall time: 69 ms median on the basic scene, 56 ms on
+the wide (load 12 - 45); five snapshots at 15 % = 2.3 s, under R6's 3.46 s,
+so R6 rules at x 1; at x 4 the CPU (counted 4 x: 333 ms basic, 189 ms
+wide) rules, and on the wide scene the first looks' debt skips keep the
+gap under the share's 6.3 s. The thread's CPU stays under 15 % in every
+case; at x 4 the counted analysis is 64 looks x 368 ms / 180 s = 13 %
+(basic) and 188 x 208 ms / 270 s = 14.5 % (wide). R7 (held hops measured
+like their neighbours): per hop the zoomed view's noise median in sweeps
+with a hold vs without - equal on the basic scene's hops 3 - 5, within
+0.23 dB (median difference 0.0) over the wide scene's 53 hops. The sweep
+time readout: median unchanged on the basic scene (27 - 34 ms), a sweep
+with a hold up to 0.57 s; on the wide scene the median 1.84 -> 2.08 s.
+
+*A5: the order* (`scene_basic` 430 - 452 MHz, R 12, 240 s + 120 s with a
+zoomed page window): every round reached by hold 19 (P1's bound 4 R = 48);
+the round-robin slot every 4th hold exactly; busy picks: 48 + 25 in R4's
+order by the log's busy list, and 4 picks of round 11, whose hop is not in
+that list but holds tracks (three below the classifier's labels, 451.9 -
+452.9 MHz) - R4's "holding a track", which the log's list does not show;
+with a page window the
+never-looked busy rounds in view went first (holds 0 - 1), then the rest;
+R4b: 16 confirming holds, each right after a one-hit look of the
+earliest-looked wanting hop, after 1 - 2 holds, 0 violations of P5 / P6
+(the check fails on a copy of the log with one confirming hold logged as
+ordinary).
+
+*R2's checks of R's A6 steps* (`a6check.py`: the range change clears the
+tracks and looks again; tuners / dwell / resolution / gain keep them; a
+pause cancels the request and asks nothing while paused (R3, `hold_ms` 0);
+Signal ID off cancels; another client's pause; each mode change cancels on
+the way out, leaves no `sweep` key and no sweep tracks, and the way back
+looks again; heimdall stopped parks "no data from the receiver" and
+recovers; the settings replay holds within 30 s; a dongle losing packets
+still completes holds): 38 checks PASS on R's outputs (`wR/out/a6_*_d12`),
+and FAIL on a copy with two states changed. Not run on an ASan build, and
+the 20-minute soak (A9) not run on 3ed06f6d: the orchestrator runs both on
+the merged tree (R3's busy gate and R4's look state machine change what
+they would test).
+
+Not run: the MinGW and zig syntax checks (not on this machine), hardware,
+a Pi, Windows, macOS.
+
+**The look's end and pace** (worker R4, 2026-12-06, after the independent
+review; job scratch `18dfafea/tmp/wR4/out/`).
+
+*The rules test's model* (`run_look_end`, `look_sim`;
+`SIGCLASS_ONLY_SWEEP=1 SIGCLASS_ONLY_LOOK=1` runs only it). The sweep
+branch's look against a model heimdall, one step per 8091 packet:
+- heimdall: R rounds of K tuners, a settling packet, then the dwell's
+  packets. A request attaches in a dwell's valid part, ends after
+  max(P, the dwell) packets, and a cancel or a replace ends it at once.
+  Its 2 Hz status carries the request's state.
+- the stream: Lp packets from heimdall to the tap; the control line: Lc.
+- events: Signal ID off / on, pause / resume, a mode away and back, a plan
+  change, a heimdall restart (2 s down, the settings replayed), noise
+  packets, a layout change, a refusal, and one tuner failing one round.
+- checks:
+  - I1: nothing stands at heimdall 20 ms after the receiver stopped
+    waiting.
+  - I2: holds at least the time held / 0.15 apart, measured at heimdall,
+    less the stream's delay.
+  - I3: every round held within 4 R counted holds.
+  - I4: no miss while a waited tuner could deliver - held: a tuner of the
+    round that does not fail; R3: data made after the ask, while heimdall
+    stood, not across a restart, a mode or a plan change.
+  - B1: an undisturbed hold ends with every snapshot.
+  - C3: a first look only for a hop with no look since the restart.
+- size: 30 directed runs (A1: the reviewer's `t2_fail`; B1: `t1_d100`; two
+  slow streams of 137 / 205 ms) x 3 seeds, 100 random runs of 10 - 20
+  minutes; about 10 700 heimdall holds per seed.
+- mutants, each caught:
+  - A1, the same round asked again on a timeout;
+  - a miss when any snapshot is missing;
+  - C1, no cancel on noise / layout;
+  - R6 from 519 ms;
+  - an unseen hold paced from the ask;
+  - B1, P without the dwell's packets;
+  - C2, a paused capture kept after the resume;
+  - C3, every paused capture a first look;
+  - heimdall's "over" ending the look at once.
+
+The last mutant is why GONE waits 300 ms: in the model a status sent at the
+hold's last packet overtook up to Lp packets of it.
+
+*The rig* (the real heimdall on the fake librtlsdr, scene_basic, 430 - 450
+MHz, 5 tuners, 120 s each; before = the base d6a0003b, after = the fix):
+
+| Test | Before | After |
+|---|---|---|
+| A1 (tuner 1 fails 434.7 - 434.9 MHz, dwell 5) | 46 asks, 45 timeouts, 0 looks, parked "no data" from 11 s; heimdall held 19.6 % | 35 asks, 0 misses, never parked, 126 looks (every hop but the failing one); heimdall held 14.9 % |
+| B1 (dwell 100, nothing failing) | 35 asks, 28 held, 6 timeouts | 35 asks, 34 held, 0 timeouts (91 packets asked, cancelled when full) |
+
+The same on the merge with R3's work (8121307f): A1 35 asks, 0 misses, 129
+looks, 14.85 %; B1 34 asks, 34 held, 0 timeouts.
+
+**The snapshot trace** (2026-12-06). The question: why does sweep mode
+publish one-look wide "Carrier" duplicates around strong narrow signals (a
+103 kHz wide 430.25 MHz CW in the page worker's capture, 0.1 kHz in
+independent mode)? Method: `KRAKEN_SIGCLASS_SNAP_DUMP` dumped every
+analysed snapshot with its hop, its packet numbers and the 8091 frequency
+change counter at both ends. `snap_check.py` mixed each CW of the scene to
+0 Hz and measured its phase per 8091 packet.
+
+Results:
+- Every snapshot is 74 contiguous packets of its hop's frequency (I5 holds).
+- 12 of 60 had the round counter change inside. All of them belong to tuners
+  0 - 3, whose one-hop blocks keep them on their hop in both rounds.
+  Tuner 4 has two hops: 0 of 15.
+- Those snapshots' first packet stands one packet of time away from the
+  rest. The 430.25 MHz CW (706.25 kHz below hop 0's centre) steps by
+  exactly 2.094 rad at that border: its rotation over 16384 samples. The
+  CWs of hops 1 and 2 turn by whole cycles per packet, so they can't show
+  it.
+- The analysis of those snapshots, and only of those, found an 82 kHz
+  carrier around the 430.25 MHz CW, a 342 kHz one at hop 0's centre and a
+  501 kHz one at 434.62 MHz: the 189 kHz and 441 kHz "Carrier" tracks of
+  the trace.
+
+The cause is heimdall's hop: it flushes its queue and gates every dongle's
+packets from before the settle's end - every channel's samples, also those
+of a tuner that does not move. When the hop takes less than a packet, no
+flagged packet is sent. The tap then glued the two sides together. The tap
+(R2) now starts a tuner's run over when the counter moves, in plans of
+more than one round; with one round the counter moves every dwell but
+nothing is flushed.
+
+The same 120 s, before the fix (8121307f) and after it (09a2e17c):
+
+| | Before | After |
+|---|---|---|
+| Snapshots with the counter moving inside | 12 / 60 | 0 / 60 |
+| CW phase steps over 0.2 rad | 3 | 0 |
+| Wide "Carrier" tracks | 2 (189 kHz, 441 kHz) | 0 |
+| Other one-look wide labels ("radar" 312 kHz, "lte" 2.26 MHz) | 2 | 0 |
+| Ids published | 43 | 35 |
+
+The rig test that fails before and passes after is t_rand.py's I5: the
+counter is the same at both ends of every analysed snapshot.
+
+Not a snapshot defect: the V.23 id churn at 439.4 MHz (tuner 4, which never
+stands). Its FM's tone lines (1.2 kHz apart) are separate narrow tracks
+in the hop's tracker, which stays steady at about 8 tracks over 12 looks.
+The ids churn after it, in the list.
 
 **R10's grid table** (worker R3, 2026-12-06, commit fa1c1d30; the job's
 `wR3/out/grid_table_fa1c1d30.txt`). The rig (heimdall on the fake
