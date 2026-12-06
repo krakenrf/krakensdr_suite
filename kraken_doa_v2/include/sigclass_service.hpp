@@ -72,9 +72,11 @@ extern std::atomic<bool> g_armed;
 inline bool armed() { return g_armed.load(std::memory_order_relaxed); }
 // iq: the packet's channel-major interleaved uint8 I/Q (channels x samples x
 // 2 bytes); freq_hz: each channel's header frequency; gap: bytes were lost
-// before this packet (a resync, a reconnect, a source switch). Never blocks
-// on the worker, never allocates.
+// before this packet (a resync, a reconnect, a source switch); pkt_seq: the
+// data receiver's whole-packet number, fcc: the header's 8091 counter (both
+// only for the sweep test log, KRAKEN_SIGCLASS_SWEEP_LOG). Never blocks on
+// the worker, never allocates.
 void on_packet(const uint8_t* iq, uint32_t channels, uint32_t samples, const float* freq_hz, bool noise,
-               bool retuning, bool gap);
+               bool retuning, bool gap, uint64_t pkt_seq = 0, uint32_t fcc = 0);
 
 }  // namespace sigsvc

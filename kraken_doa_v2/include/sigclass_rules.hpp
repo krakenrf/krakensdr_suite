@@ -869,6 +869,115 @@ inline std::vector<size_t> cap_tracks(const std::vector<uint8_t>& in_view, const
     return out;
 }
 
+// --- sweep mode: how a look ends and the pace after it (2026-12-06, after the independent
+// review: R2b, R12b, R1b; docs/dev/signal-classifier.md, *The receiver (sweep mode)*) ----------
+// R2b: the packets a hold asks for. heimdall counts its P packets from the dwell's flag clear,
+// the tap from its arming; a request that reaches heimdall inside a running dwell of its round
+// finds at most hop_packets - 1 of that dwell's packets out already (the dwell would have
+// ended), so P = the snapshot's packets (look_packets, its 2 spare included) + hop_packets
+// leaves the whole snapshot after the arming. hop_packets is heimdall's sweep_hop_packets
+// (ceil(dwell_ms x 2.4e6 / (1000 x 16384)), at least 1); P is limited to heimdall's ceiling
+// (max_packets: then, at dwells over ~4.5 s, a hold that lands late in a dwell can stay short
+// of a snapshot - R12b ends that look with what came).
+inline int look_request_packets(int look_packets, int dwell_ms, int max_packets) {
+    const int64_t num = static_cast<int64_t>(std::max(dwell_ms, 0)) * 2400000, den = int64_t(1000) * 16384;
+    const int64_t hop = std::max<int64_t>(1, (num + den - 1) / den);
+    return static_cast<int>(std::clamp<int64_t>(look_packets + hop, 1, max_packets));
+}
+// The time n packets take at 2.4 MS/s (ms, rounded up)
+inline int64_t packets_ms(int n) { return (static_cast<int64_t>(std::max(n, 0)) * 16384 * 1000 + 2399999) / 2400000; }
+
+// R12b / R1b: what ends the wait for a look, first match wins:
+//  ABANDON  Signal ID off, a stop, a mode change, a plan change (heimdall drops it too), the
+//           sweep paused during a hold, or resumed during a paused (R3) capture - nothing analysed
+//  NOISE    the noise source in a packet (parked as elsewhere) - nothing analysed
+//  LAYOUT   the channel count changed in the stream - nothing analysed (the buffers' channels moved)
+//  OLD      heimdall has no set_sweep_look (its status, or "Unknown command" before its status said)
+//  FULL     every waited snapshot is full
+//  GONE     heimdall's status: our request (which it had taken) stands no more - done, short or
+//           dropped; nothing more will come of it
+//  REFUSED  heimdall refused it ("set_sweep_look: ...")
+//  TIMEOUT  the timeout (R12: two sweeps + 2 s + the longest hold)
+enum class LookEnd { WAIT, ABANDON, NOISE, LAYOUT, OLD, FULL, GONE, REFUSED, TIMEOUT };
+struct LookWait {
+    bool abandon = false, noise = false, layout = false, old_heimdall = false, full = false, gone = false, refused = false,
+         timed_out = false;
+};
+inline LookEnd look_end(const LookWait& w) {
+    if (w.abandon) return LookEnd::ABANDON;
+    if (w.noise) return LookEnd::NOISE;
+    if (w.layout) return LookEnd::LAYOUT;
+    if (w.old_heimdall) return LookEnd::OLD;
+    if (w.full) return LookEnd::FULL;
+    if (w.gone) return LookEnd::GONE;
+    if (w.refused) return LookEnd::REFUSED;
+    if (w.timed_out) return LookEnd::TIMEOUT;
+    return LookEnd::WAIT;
+}
+inline const char* look_end_name(LookEnd e) {
+    switch (e) {
+        case LookEnd::WAIT: return "wait";
+        case LookEnd::ABANDON: return "abandon";
+        case LookEnd::NOISE: return "noise";
+        case LookEnd::LAYOUT: return "layout";
+        case LookEnd::OLD: return "old";
+        case LookEnd::FULL: return "full";
+        case LookEnd::GONE: return "gone";
+        case LookEnd::REFUSED: return "refused";
+        case LookEnd::TIMEOUT: return "timeout";
+    }
+    return "?";
+}
+// What follows an end. cancel: a request of ours may still stand at heimdall, so it is cancelled
+// (R1b: nothing is left standing) - every end but GONE (heimdall said it is over) and OLD
+// (heimdall took nothing); the caller sends it only in sweep mode (R1). analyse: the full
+// snapshots are analysed (R12b: a look ends with what came) - FULL, GONE, REFUSED, TIMEOUT.
+// counts: the round counts as looked at (R4's ages, its slot counter) and, when no snapshot
+// was full, as a miss (R12: 3 in a row park "no data from the receiver"); a hop whose tuner
+// delivered nothing counts as looked at with nothing learned (its tracker's clock - R9 - does
+// not move: no snapshot, nothing seen or missed). An abandoned / noise / layout / old end
+// counts nothing (no look was had, nothing was missed).
+struct LookAfter {
+    bool cancel = false, analyse = false, counts = false;
+};
+inline LookAfter look_after(LookEnd e) {
+    LookAfter a;
+    a.cancel = e != LookEnd::GONE && e != LookEnd::OLD && e != LookEnd::WAIT;
+    a.analyse = e == LookEnd::FULL || e == LookEnd::GONE || e == LookEnd::REFUSED || e == LookEnd::TIMEOUT;
+    a.counts = a.analyse;
+    return a;
+}
+// R12: a look that counts is a miss only when no tuner's snapshot came
+inline bool look_missed(const LookAfter& a, int full_snapshots) { return a.counts && full_snapshots == 0; }
+
+// R6 after ANY ask (every end above, abandons too: no path asks outside R6): where the hold
+// began and how long it held, as the next ask's pace counts it - next_hold_ms(start, held,
+// share). tap_start_ms: when the tap's latest full tuner began its run (< 0: no tuner ran - the
+// hold, if heimdall made one, was not seen). end_ms: when the receiver stopped the hold - its
+// cancel, or when heimdall's status said the request was over (that status trails heimdall's
+// own end, so the time is never under-counted). Seen: start = the tap's start, held = end -
+// start. Not seen: heimdall may have held anywhere between the ask and the end; the start that
+// asks the longest pause - start + held / share with held = end - start up to max_hold - is
+// max(ask, end - max_hold): so the pace is never shorter than any hold heimdall could have made
+// needs. held is then limited to [min_hold, max_hold]: max_hold = the request's packets' time
+// (heimdall's hold cannot run longer, a stall ends it short); min_hold = the snapshot's time, so
+// an ask that ended at once (a refusal, a layout change) still waits min_hold / share before the
+// next - a fault that repeats cannot make the receiver ask more often than R6's 3.46 s.
+// Invariants (tested, run_look_end): start >= the ask when not seen; held within [min_hold,
+// max_hold]; for every hold heimdall could have made inside [ask, end] (start s, length d <=
+// min(end - s, max_hold)), start + held / share >= s + d / share.
+struct HoldSpan {
+    int64_t start = 0, held = 0;
+};
+inline HoldSpan hold_span(int64_t ask_ms, int64_t end_ms, int64_t tap_start_ms, int64_t max_hold_ms, int64_t min_hold_ms) {
+    HoldSpan s;
+    end_ms = std::max(end_ms, ask_ms);
+    if (tap_start_ms >= 0) s.start = std::min(tap_start_ms, end_ms);
+    else s.start = std::max(ask_ms, end_ms - max_hold_ms);
+    s.held = std::clamp(end_ms - s.start, std::min(min_hold_ms, max_hold_ms), max_hold_ms);
+    return s;
+}
+
 // R5: a hop is busy when its measured spectrum holds a level that noise alone gives in fewer
 // than 1 hop of 20. The noise model is the sweep engine's own (sweep.cpp, spread_db): a bin
 // averaged over m Hann frames, in units of the noise mean, is Gamma(m, 1/m). Three tests, each

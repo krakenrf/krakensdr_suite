@@ -324,7 +324,9 @@ contract"); heimdall's design: `heimdall_v2/docs/dev/operating-modes.md`,
   `kraken_doa_v2/docs/dev/signal-classifier.md`, the design
   `heimdall_v2/docs/dev/operating-modes.md` "Looks on a held round"):
   `{"command":"set_sweep_look","round":r,"packets":P}` - only in sweep mode
-  (`"set_sweep_look works in sweep mode only"` otherwise). `r` whole, 0 ...
+  (`"set_sweep_look: works in sweep mode only"` otherwise; every refusal's
+  message starts `set_sweep_look: `, since 2026-12-06 - a client tells its
+  own refusal from another command's by it). `r` whole, 0 ...
   `rounds` - 1 of the plan in force; `P` whole, 1 ... 733
   (`SWEEP_LOOK_PACKETS_MAX`, the packets of the 5000 ms longest dwell);
   `"packets":0` cancels (`round` then ignored, may be left out). Anything
@@ -345,10 +347,17 @@ contract"); heimdall's design: `heimdall_v2/docs/dev/operating-modes.md`,
   leaving sweep mode (coming back finds none), an element-count change.
   Reply `{"status":"success","look":{"round":r,"packets":P}}` (`round` -1
   and `packets` 0 for a cancel). Not saved. The status' sweep object always
-  carries `"look":{"round":r,"packets":P,"holding":bool,"done":n,"short":m}`
-  (`round` -1 / `packets` 0 while none stands, also outside sweep mode;
-  `done` / `short` since start) - its presence tells a client this heimdall
-  has the command (an older one answers "Unknown command"). A held round is
+  carries `"look":{"round":r,"packets":P,"holding":bool,"done":n,"short":m,
+  "held":h,"held_ms":t}` (`round` -1 / `packets` 0 while none stands, also
+  outside sweep mode; `done` / `short` since start; `held` the dwells that
+  attached a request since start, counted at the attach, and `held_ms` the
+  time those dwells lasted from the attach to their end, however they ended -
+  done, short, replaced, cancelled or dropped; a hold under way enters
+  `held_ms` when it ends; both added 2026-12-06: a client that cancels its
+  hold once it has what it needs is in neither `done` nor `short`) - its
+  presence tells a client this heimdall has the command (an older one
+  answers "Unknown command"; `held` / `held_ms` are not part of that test).
+  A held round is
   left out of `timing` and `round_ms`; on 8091 it is one round like any
   other (counter, round index, flag and frequencies unchanged) with more
   valid packets.

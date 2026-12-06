@@ -286,6 +286,12 @@ Look look;                                  // look_mutex
 uint64_t look_ids = 0;                      // look_mutex
 std::atomic<bool> look_holding{false};      // a dwell has it attached
 std::atomic<uint32_t> look_done{0}, look_short{0};
+// the dwells that attached a request (counted at the attach) and the time they
+// lasted, attach to end, however they ended (done, short, replaced, cancelled,
+// dropped) - the status' held / held_ms: the hold share a client really took
+// (R6 of the contract), read where it is paid. Since the start, never reset
+std::atomic<uint32_t> look_held{0};
+std::atomic<uint64_t> look_held_ns{0};
 
 void look_drop() {
     std::lock_guard<std::mutex> lk(look_mutex);
@@ -332,9 +338,13 @@ int hold_resettle(uint32_t pg, uint32_t& valid_from, int64_t& start_ns) {
 bool wait_dwell(uint32_t plan_gen, uint32_t r, uint32_t R, uint32_t valid_from, int64_t start_ns, bool& held) {
     const int64_t period_ns = static_cast<int64_t>(1e9 * NUM_SAMPLES / SAMPLE_RATE);
     uint64_t att = 0;        // the look attached to this dwell (its id), 0 none
+    int64_t att_ns = 0;      // when it attached (held_ms)
     bool released = false;   // one was attached and is gone: no other attaches
     auto detach = [&]() {
-        if (att) look_holding.store(false);
+        if (att) {
+            look_holding.store(false);
+            look_held_ns.fetch_add(static_cast<uint64_t>(std::max<int64_t>(0, now_ns() - att_ns)));
+        }
         att = 0;
     };
     for (;;) {
@@ -351,8 +361,10 @@ bool wait_dwell(uint32_t plan_gen, uint32_t r, uint32_t R, uint32_t valid_from, 
             if (!att && !released && look.packets && look.round == static_cast<int64_t>(r) &&
                 look.plan_gen == plan_gen && look.rounds == R) {
                 att = look.id;
+                att_ns = now_ns();
                 held = true;
                 look_holding.store(true);
+                look_held.fetch_add(1);
             }
             if (att) want = std::max(want, look.packets);
         }
@@ -802,7 +814,7 @@ std::string apply_sweep_look(int64_t round, uint32_t packets) {
         // settings_mutex: the mode can't change under the check (set_operating_mode
         // stores it under that mutex); sweep_state.mutex: the plan in force
         std::lock_guard<std::mutex> slock(settings_mutex);
-        if (!in_sweep()) return "set_sweep_look works in sweep mode only";
+        if (!in_sweep()) return "works in sweep mode only";
         std::lock_guard<std::mutex> lock(sweep_state.mutex);
         const SweepPlan& p = sweep_state.plan;
         const uint32_t R = sweep_rounds(p.steps, sweep_tuners(p.tuner_mask).size());
@@ -917,7 +929,9 @@ std::string sweep_status_json() {
       // set_sweep_look (C1): the standing request (round -1 / packets 0:
       // none; none outside sweep mode), whether a dwell holds it now, and the
       // looks done / ended short since the start (always sent: its presence
-      // tells a client this heimdall has the command)
+      // tells a client this heimdall has the command); held / held_ms: the
+      // dwells that attached a request and their time, attach to end, however
+      // they ended (a running hold is counted in held_ms when it ends)
       << ",\"look\":" << [] {
              Look l;
              {
@@ -928,7 +942,8 @@ std::string sweep_status_json() {
              std::ostringstream s;
              s << "{\"round\":" << (on ? l.round : -1) << ",\"packets\":" << (on ? l.packets : 0)
                << ",\"holding\":" << (on && look_holding.load() ? "true" : "false") << ",\"done\":" << look_done.load()
-               << ",\"short\":" << look_short.load() << "}";
+               << ",\"short\":" << look_short.load() << ",\"held\":" << look_held.load()
+               << ",\"held_ms\":" << look_held_ns.load() / 1'000'000 << "}";
              return s.str();
          }()
       << "}";
