@@ -22,10 +22,10 @@ and the plugins with a licence of their own:
 
 1. You license your contribution under the licence of the part it changes
    (the table below).
-2. You also grant KrakenRF Inc. and its successors a perpetual, worldwide,
-   non-exclusive, royalty-free, irrevocable licence to use, copy, modify,
-   distribute and sublicense your contribution, and works based on it, under
-   any terms. That includes the commercial licences and products KrakenRF
+2. You also grant KrakenRF Inc. and its successors and assigns a perpetual,
+   worldwide, non-exclusive, royalty-free, irrevocable licence to use, copy,
+   modify, distribute and sublicense your contribution, and works based on
+   it, under any terms. That includes the commercial licences and products KrakenRF
    sells, without payment to you, and open source licences. The same holds
    for any patent you hold that the contribution needs.
 3. You confirm that the contribution is your own original work, or that you
