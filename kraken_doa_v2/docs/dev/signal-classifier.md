@@ -3490,8 +3490,10 @@ changed by a measurement is changed here, with the measurement)
   or no page, no hop is preferred). Three holds of four go to the busy
   queue while it is not empty, one to the *round robin* over ALL rounds
   that have a hop. Busy queue, a round's rank: (1) it has a busy hop never
-  looked at, in view; (2) one never looked at; (3) its busy hop looked at
-  longest ago, in view first. More such hops first, then the lower round.
+  looked at, in view; (2) one never looked at - in both, more such hops first, then
+  the lower round; (3) its busy hop looked at longest ago, "in view" only
+  breaking a tie of that age (as a class of its own it would let two rounds
+  in view take turns for ever and break the bound below).
   Round robin: the round whose hops were looked at longest ago (never =
   first). Properties to prove: every round with a hop is looked at within
   4 x R holds whatever the busy map does; a busy hop never looked at waits
@@ -3536,15 +3538,20 @@ changed by a measurement is changed here, with the measurement)
   lowest id of them, `lo` / `hi` the union, `hz` its middle, `p` the
   smallest, `snr` the largest, `age` the smallest) - a DVB-T multiplex is
   one label, not four. Its id stays while its lowest-id member lives.
-- R11 **The cap**: at most `SWEEP_MAX_TRACKS_SENT` (400) tracks, those in
-  view first, then as elsewhere; the state message stays under 100 KB.
+- R11 **The cap**: at most `SWEEP_MAX_TRACKS_SENT` (400) tracks AND a state message under 100 KB, whichever is reached first
+  (400 tracks of ~330 bytes would be 130 KB); those in view first, then as
+  elsewhere (the most recently seen).
 - R12 **Parked** in this mode (`parked`, lower case as the others):
   "waiting for the sweep" (no plan / no valid packet yet), "needs a newer
   heimdall (sweep mode)" (no `look` in its status, or "Unknown command"),
   "no data from the receiver", the noise park. A look that does not come
   (timeout: two sweeps + 2 s) is asked again; after 3 in a row the service
-  parks "no data from the receiver" and goes on trying. Leaving the mode
-  cancels a standing request (`"packets":0`).
+  parks "no data from the receiver" and goes on trying. A standing request
+  is cancelled (`"packets":0`) when Signal ID is switched off, on
+  `SWEEP_RUN:0`, and on the way out of the mode - there from the
+  `OPERATING_MODE:` path just BEFORE `set_operating_mode` goes out (after
+  it, R1 forbids it; heimdall drops the look itself when its mode changes,
+  C1).
 
 **C3. The state message** (additive; *Protocol*)
 
