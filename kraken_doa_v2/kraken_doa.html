@@ -43487,13 +43487,12 @@ function bhOvShort(A) {
 // what the strip is, said in its title and to a screen reader (set only when it changed)
 function bhOvSay(A, v0, v1) {
   const cv = $id('bh-ov');
-  const ID = A && bhIdIsH(A.gs);
-  let tip = BH_OV_TIP.replace('WHAT', bhNavWhat()) + (A && !A.unknown && !A.empty && !ID ? '. Whole minutes are counted: the current one may show only when it ends' : ''), vt = '', vn = '';
+  let tip = BH_OV_TIP.replace('WHAT', bhNavWhat()), vt = '', vn = '';
   if (A && A.unknown) { tip += `. Not known: ${A.unknown}`; vt = 'Not known'; }
   else if (A && A.empty) {
-    // (an empty answer for a VFO / frequency the status says is recorded: less than a whole minute of it so far - the
-    // overview counts whole minutes; fix round 3, N4)
-    if (bhOvShort(A)) { tip += '. Recorded for less than a minute so far: the overview counts whole minutes - shown when the first one ends'; vt = 'Recorded for less than a minute'; }
+    // (an empty answer for a VFO / frequency the status says is recorded: it has only just started - the receiver
+    // counts the open minute's stored seconds, written every few seconds, and the strip asks again within a minute)
+    if (bhOvShort(A)) { tip += '. Recorded for less than a minute so far: the overview shows it within a minute'; vt = 'Recorded for less than a minute'; }
     else { tip += '. Nothing of it is recorded'; vt = 'Nothing recorded'; }
   }
   else if (A) {

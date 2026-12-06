@@ -4968,15 +4968,17 @@ asked twice (`t_fix2b` on the fake with the new keys). An older receiver: no but
   (`bhXTrPump`) asked again after BH_Q_LOST with the view kept; previous / next let go after BH_Q_LOST as before.
 - What "heard" is (round 2): the buttons' and the strip's titles say what they go by (`bhNavWhat`) - an ID: "<name>
   was heard on this frequency / on any of its frequencies"; a VFO or an earlier frequency: its squelch was open (the
-  FFT squelch or a decoder's Digital squelch), and with the squelch off every recorded second counts. The strip of a
-  VFO or track adds "Whole minutes are counted: the current one may show only when it ends" (the receiver counts
-  closed minutes and rounds 0:0 out to whole minutes - or, after its fix round, counts the open one or leaves it
-  outside c0..c1, unknown); flag 8 "each strip column counts whole minutes".
+  FFT squelch or a decoder's Digital squelch), and with the squelch off every recorded second counts. Flag 8: "each
+  strip column counts whole minutes". (Until the receiver's fix round a VFO's strip also said "Whole minutes are
+  counted: the current one may show only when it ends" - the receiver now counts the open minute's stored seconds,
+  so the sentence went at the integration, 2026-12-07.)
 - An empty answer (t0 = t1 = 0: an unknown subject, nothing recorded - the receiver answers so rather than refusing):
   drawn "Nothing recorded", its title and `aria-valuetext` saying so; no click, drag or key on it. For a subject that
   IS recorded (`bhOvShort`: a VFO the status lists with a first second, an earlier frequency with a VFO on it or
-  listed for under a minute) it means under a whole minute so far: "Under a minute recorded", the title "Recorded for
-  less than a minute so far: the overview counts whole minutes - shown when the first one ends" (fix round 3, N4). No
+  listed for under a minute) it means it has only just started (the receiver counts the open minute's stored
+  seconds, written every few seconds; the strip asks again within a minute): "Under a minute recorded", the title
+  "Recorded for less than a minute so far: the overview shows it within a minute" (fix round 3, N4; the words
+  changed at the integration with the receiver's fix round). No
   view in a known recording, no value: `aria-valuenow` / `-valuemin` / `-valuemax` are removed (the previous
   answer's stayed). Per row the heard seconds as green density (a heard second in a
   long row still 40 % bright; coarse - flag 32 - paler); outside the answer's covered part (c0..c1 - an ID's answer
