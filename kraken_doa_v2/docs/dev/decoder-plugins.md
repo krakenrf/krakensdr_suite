@@ -32,7 +32,8 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   OPTION `stream_kept=S` - a host-only key in `kp::wire::HOST_OPTIONS`;
   withdrawn when the process ends; the grant rule `kp::stream_grant` is
   shared with the offline host, which also drops packets older than its
-  stream; doa-per-talker.md *Late packets*) / trunked systems, for trunk following
+  stream less the receiver's lead (1.75 s) and the channel filter's run-in;
+  a plugin that never asks keeps exactly its old behaviour; doa-per-talker.md *Late packets*) / trunked systems, for trunk following
   (2026-11-20; `Info::trunking`, `--info` "trunking", `list_json`
   "trunking"): trunk_system (`kp::TrunkSystem` key / name / site / control,
   wire TRUNK_SYSTEM 43), trunk_channel / control_channel / grant_end

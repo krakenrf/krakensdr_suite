@@ -325,32 +325,74 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
     min(asked, 30 s, STREAM_KEEP_BYTES 24 MiB / (4 B x rate x antennas)) in
     0.1 s steps - and, in kraken_doa, what is left of KEEP_TOTAL_BYTES 96
     MiB for all VFOs (`keep_total`, reserved at allocation, returned at
-    release and by a deleted VFO's destructor; a VFO granted less than its
-    own cap retries when another returns bytes - `keep_gen` moved): 24 kHz x 5 -> 30 s, 14.4 MB; 48 kHz -> 26.2 s; 100 kHz ->
-    12.5 s; 300 kHz -> 4.1 s. Below 1.5 s left: no grant, the float ring.
-  - *Ring*: raw mode with the samples as 16-bit (`wide_raw_`, x KEEP_SCALE
-    8192 / the decimator's gain - SAMPLE_RATE_HZ / min(bw, rate) - so the
-    tuner's full scale is 8192 counts at every width, headroom 4x over the
-    decimator's ~2.5x) - half the float ring's bytes. Made at the first
-    block after the request (`want_blocks_` set by the request itself: the
-    first burst is kept before any packet), remade empty on a change of the
-    request, rate or antenna count (packets over the old one: 'gap').
+    release and by a deleted VFO's destructor): 24 kHz x 5 -> 30 s, 14.4
+    MB; 48 kHz -> 26.2 s; 100 kHz -> 12.5 s; 300 kHz -> 4.1 s. Below 1.5 s
+    left: no grant, the float ring. A VFO granted less than its own cap
+    retries only when another VFO's bytes came back (`keep_gen`, bumped only
+    when a ring shrinks or goes - its own re-grant is no change), works the
+    new grant out first (`grant_now`: what is free + its own bytes) and
+    remakes only for KEEP_GROW_MIN_S 2 s more, keeping the samples held (same
+    rate and antennas). Round 1 released first and re-granted: two VFOs
+    short of their cap wiped each other's rings at every block (2026-12-06
+    review: 400 wipes in 400 blocks; now 0, and an hour of random churn
+    `t_churn` with every growth >= 2 s, the budget exact).
+  - *Ring*: raw mode with the samples as 16-bit (`wide_raw_`, `raw16_`, x
+    KEEP_SCALE 8192 / the decimator's gain - SAMPLE_RATE_HZ / min(bw, rate) -
+    so the tuner's full scale is 8192 counts at every width, headroom 4x over
+    the decimator's ~2.5x band-edge overshoot bound; rounded, `s16`) - half
+    the float ring's bytes. Up to KEEP_FLOAT_MAX_RATE 12.5 kHz the grant is
+    kept as float (`raw_buf_`): a narrow VFO's noise is about one count
+    there, and truncated 16 bits lost weak signals (a 200 Hz channel at -6
+    dB: 3.4 x the bearing error; rounded 8 %); 30 s x 8 antennas x 8 B x
+    12.5 kHz = 24 MB, the SDK's grant unchanged. Rounded 16-bit against
+    float on the review's q16 scenes: rms within 1-5 % in every row whose
+    error is not one outlier. Made at the first block after the request
+    (`want_blocks_` set by the request itself: the first burst is kept
+    before any packet), remade empty on a change of the rate or antenna
+    count (packets over the old one: 'gap'); a changed request remakes it
+    at most every KEEP_CHANGE_MIN_MS 5 s (a plugin flipping between two
+    lengths), a withdrawal at once.
     Released with the decoder (`reset`) or when the request goes; no
     PACKET_IDLE_MS release while it stands (a fox silent for minutes).
   - *CPU / locks*: `packet_cov` runs on the decoder's worker (deliver_talker
     -> add_span) under `ring_mu_`, which the pipeline's `add_block` also
     takes. With a channel the packet's samples (+ the filter's margins) are
-    copied out and the lock released before the mix + Hamming sinc
-    (`packet_cov_raw`): a 0.24 s packet at 300 kHz through 151 taps is ~50 M
-    multiply-adds and a whole burst of them comes at once. narrow_cov
-    (channels <= 10 kHz: the morse plugin's A1A marks) stays under the lock
-    (~16 x fewer points).
+    copied out and the lock released before the filter (`packet_cov_raw`).
+    A granted packet's channel filter is the Hamming sinc shifted to the
+    channel (complex taps h[t] e^-jwt: no mix pass) and evaluated every
+    rate / bw samples (the filtered signal is bw wide: the covariance from
+    every step-th output is the same estimate); its upper triangle summed
+    in one pass. A full burst's worth of packets on the worker (the
+    review's `t_cpu`, 5 antennas, 12 kHz channel, -O2): 24 kHz 56 ms, 48
+    kHz 87, 100 kHz 70, 300 kHz 70 (was 176 / 268 / 394 / 825 ms - the
+    worker's 1 s queue overflowed); bearings as from every sample (rms
+    within 1.7 %, medians equal; `t_stride`); rate / (2 bw) cost 1.9-4.3 x
+    for no measurable gain. Packets of a non-granted stream keep the old
+    mix + full filter. narrow_cov (channels <= 10 kHz: the morse plugin's
+    A1A marks) stays under the lock (~16 x fewer points).
+  - *Only a granted stream's packets* (`Packet::granted`: cut from a
+    granted ring, not coded) follow the rules below. Every other packet -
+    every plugin that never asked - is handled exactly as before the
+    longer stream: the 64-packet look-back for overlaps, nothing kept once
+    committed (no `done_`, no withdrawal), weight by p.a / p.rate, its
+    times the report's, hist rows at the computation's time (adsb / ais /
+    ism through the test receiver: the same talkers, ok / overlap, CPU).
+  - *Stream time*: a granted packet's ts (`CutInfo`) is seconds on a clock
+    that goes on over rate changes, gaps and positions jumping (a loop
+    wrap): each such event starts a new `epoch_` at the head's time
+    (`new_epoch(pos, head_sec())`), so a talker's clock never runs
+    backwards and positions are compared only within one epoch (`done_`
+    entries of another epoch never match; pruned with it). Round 1 used
+    a / rate: after 24 -> 48 kHz every packet talker froze on its old
+    bearing (new packets weighed e^-120).
   - *Time semantics*: a packet's samples' wall-clock times are t1 = its
     report (stamp) less the lag (how far the stream was past its end), t0 =
     t1 less its length. Committed (after PACKET_HOLD_MS) into its talker's
-    sum by STREAM time ts = a / rate: newer than the talker's newest -> the
-    sum decays exp(-dt / avg_s) as before; older (reported late) -> added
-    with weight exp(-(newest - ts) / avg_s), as if it had come in order.
+    sum by stream time ts: newer than the talker's newest -> the sum decays
+    exp(-dt / avg_s) as before; older (reported late) -> added with weight
+    exp(-(newest - ts) / avg_s), as if it had come in order; older by more
+    than the stream kept + STREAM_MARGIN_S (no packet can be that late) -> a
+    discontinuity: weight 1 and the talker's clock restarts there.
     TalkerInfo `tx_start_ms` = the earliest t0, `tx_end_ms` / `last_ms` =
     the latest t1, `first_ms` = min(commit, t0), `active` = latest t1 within
     ACTIVE_MS 3 s (so a burst reported 20 s late is not shown on the air
@@ -359,12 +401,17 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
     that bearing (`spec_t_ms` / `hist_t_ms`), not the computation's; the
     row clock starts at the talker's first bearing (a whole burst reported
     at once gets its row there, not 10 s later); the
-    page's ages follow. `spec_ms` stays the computation time: rdf_mapper
-    redraws the lobe on it and turns it with the heading AT THAT TIME - for
-    mobile DF a burst reported late is turned with the heading up to ~30 s
-    after its samples (rdf_mapper not changed; the hist rows use the heading
-    at their own time). Talker bearings are not in the DoA recording
-    (bearing history) - only VFO frames are; nothing changes there.
+    page's ages follow. `spec_ms` stays the computation time (the lobe is
+    redrawn on it); `spec_t_ms` (late talkers only) is the newest samples'
+    time behind it, and rdf_mapper turns the packet talker's lobe with the
+    heading at spec_t_ms (it keeps 60 s of fixes; the hist rows use the
+    heading at their own time). A turn DURING a burst is not undone: MUSIC
+    on the summed covariance locks onto the heading that held most of the
+    burst (bimodal, not a smeared mean) - a 90 deg turn inside a 20 s burst
+    gave errors up to the turn angle with any single heading (the review's
+    `t_turn`); mobile DF would need per-piece records or a heading-spread
+    gate over [burst start, end] (not built). Talker bearings are not in
+    the DoA recording (bearing history) - only VFO frames are.
   - *Late-overlap rule* (PACKET_HOLD_MS 200 ms was the only overlap
     window: two packets of different talkers on one channel are dropped
     only if they arrive within 200 ms - with a late packet they don't):
@@ -373,7 +420,8 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
     A packet arriving later that overlaps a committed packet of another
     talker on the same channel is dropped (overlap) AND the committed one is
     withdrawn from its talker's sum (R -= w R_p, w = its weight now, ok-1,
-    overlap+1, its bearing recomputed) - unless that one is `coded` (it
+    overlap+1, its bearing recomputed; a talker with nothing left loses its
+    row) - unless that one is `coded` (it
     holds its own transmitter; the new one is still dropped). Dropped and
     withdrawn packets stay in `done_` too (`gone`): a third packet over
     them is still dropped. Invariant: no

@@ -555,17 +555,27 @@ at most `STREAM_KEEP_MAX_S` (30 s), within `STREAM_KEEP_BYTES` (24 MiB) per
 VFO as 16-bit I/Q of every antenna - 30 s at 24 kHz with 5 antennas = 14.4 MB,
 12.5 s at 100 kHz, 4.1 s at 300 kHz -, nothing on a VFO above 500 kHz (it
 keeps its default stream), and all VFOs together within 96 MiB (a fifth VFO
-asking for its full budget gets less, or nothing). The stream is kept from the
+asking for its full budget gets less, or nothing; it grows when another VFO
+gives bytes back, by 2 s or more, keeping what it holds). The stream is kept from the
 request until the process ends or the decoder goes off - also through minutes
-without packets. Ask only if you report that far back: it costs the memory
-for as long as the decoder runs. Packets reported late are averaged by their
+without packets. Ask once: a changed request takes effect at most every 5 s
+(a withdrawal, keep_stream(0), at once). Ask only if you report that far back: it costs the memory
+for as long as the decoder runs. A plugin that never asks gets exactly the
+behaviour it had before the longer stream existed. Packets reported late are averaged by their
 own stream time (as if they had come in order) and shown with their samples'
 times (doa-per-talker.md *Late packets*); report each sample of a talker once
-- never the same samples twice. An older kraken_doa ignores the request
+- never the same samples twice. Reporting packets of one talker over another
+talker's committed samples on the same channel withdraws both (the
+late-overlap rule): name a transmitter only where you are sure it is the one
+keying. An older kraken_doa ignores the request
 (wire `STREAM_KEEP` 49) and never answers: `stream_reach_s()` stays 1.25 s, so
 the same code gives the last 1.25 s there. The offline test: "(stream) 30.0
 s asked, 30.0 s kept (24000 Hz, 5 antennas)" and "stream kept: 30.0 s
-(granted)" in the summary (antennas: `--channels`, else 5).
+(granted)" in the summary (antennas: `--channels`, else 5). Like kraken_doa,
+the offline host drops a packet whose samples (and the channel filter's run-in
+before them) are older than the grant less the receiver's lead (1.75 s: its
+queue for the plugin and the pipe): a packet within `stream_reach_s()` passes
+in both.
 
 **A packet's own covariance (separation by code).** A `multichannel`
 plugin (every antenna, below) that can isolate ONE transmitter's signal in
