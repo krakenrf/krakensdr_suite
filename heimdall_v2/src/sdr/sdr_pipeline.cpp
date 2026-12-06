@@ -1195,6 +1195,11 @@ void clear_l2_raw_buffer() {
     // "L1 full" check so every packet is dropped.
 }
 
+uint32_t sweep_valid_sets_barrier() {
+    std::lock_guard<std::mutex> flush_lock(l2_flush_mutex);
+    return sweep_state.valid_sets.load();
+}
+
 // Everything downstream of L1: bump the flush epoch, empty L2-raw and L2.
 static void flush_downstream() {
     std::lock_guard<std::mutex> flush_lock(l2_flush_mutex);

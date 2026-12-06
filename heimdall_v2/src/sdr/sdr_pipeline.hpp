@@ -102,6 +102,12 @@ void sweep_gate_reset_diagnostics();
 // every gate ever filed - pending, in flight or stale - so the re-pairing
 // flush after it is the last thing to touch the pairing
 void sweep_gates_quiesce();
+// sweep_state.valid_sets once no set is between its 8091 header and its
+// count (the conversion worker builds the one and makes the other under
+// l2_flush_mutex): a dwell without a retune (no flag, no flush) starts its
+// count from here, after the round's counter step, so every set it counts
+// carries the new counter
+uint32_t sweep_valid_sets_barrier();
 
 // Coherence-loss signalling. Cheap and callable from any thread (including the
 // alloc-free RTL callback): sets the coherence_lost flag exactly once per event,

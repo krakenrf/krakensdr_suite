@@ -1236,7 +1236,11 @@ void sweep_thread() {
         uint32_t valid_from = sweep_state.valid_sets.load();
         bool settled = !retune && !sweep_state.retuning_in_progress.load();
         int64_t t_clear = now_ns();
-        if (settled) {   // nothing to settle: the stream runs on (K' = H)
+        if (settled) {   // nothing to settle: the stream runs on (K' = H, the resume after a pause)
+            // the sets flow on while the counter steps: count from once the
+            // set whose header read the old counter has been counted, so the
+            // dwell's sets all carry the new one (a look's P sets one counter)
+            valid_from = sweep_valid_sets_barrier();
             first_valid_ns.store(0, std::memory_order_relaxed);
             first_valid_mark.store(valid_from + 1, std::memory_order_relaxed);
         }
