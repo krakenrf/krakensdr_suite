@@ -1007,7 +1007,7 @@ private:
     bool raw_ = false, deb_ = false, was_ok_ = false;
     int deb_n_ = 0, G_ = 2;
     int64_t last_d_ = -1;
-    int64_t clean_until_ = -1;       // the end of the last transmission that read: never decided again
+    int64_t clean_until_ = -1;       // the end of the last transmission that read (its last mark): never decided again
     MorseStream ms_;
     // spectra: the channel's (carrier AFC, AM tone) and the discriminator's (FM tone)
     kfft_complex* sbuf_ = nullptr;
@@ -1772,7 +1772,10 @@ private:
             if (w.cut && !c0) ms_.uncount(w);
         }
         if (tuned && ms_.in_tx()) ms_.end_now(ev);
-        if (was && !ms_.in_tx() && clean > 0) clean_until_ = d;
+        // (its last mark's end, not the tick its end was decided - a word gap
+        // or more later: a second fox keying up in that time on another pitch
+        // was replayed from there at its pitch, its first letter lost)
+        if (was && !ms_.in_tx() && clean > 0) clean_until_ = std::min(d, ev.tx_e + G_ - 1);
         last_d_ = d;
     }
     // a word gap: a mark this close to where the observable began to see may have lost its start
