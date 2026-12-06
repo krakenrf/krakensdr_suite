@@ -762,6 +762,9 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .bh-pane-w.ids {flex:1.35 1 0}
 .bh-pane-w.ids canvas {display:none}
 .bh-pane-w.ids.tk canvas {display:block;flex:0 0 140px}
+/* (the small layout, no moment to draw: the plot's placeholder one line - the list under it gets the room; fix round
+   3, N5: 51 px of list under a 140 px "not recorded now / No VFO on it" at 1600 x 1000) */
+.bh-pane-w.ids.tk.tkq canvas {flex:0 0 22px}
 .bh-ids {flex:1 1 auto;min-height:0;display:flex;flex-direction:column;gap:3px;font-size:11.5px;color:var(--t2);container-type:inline-size}
 .bh-ids[hidden] {display:none}
 .bh-idh {display:flex;gap:6px;align-items:baseline;min-width:0;white-space:nowrap}
@@ -811,7 +814,7 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 @container (max-width:200px) { .bh-idr {grid-template-columns:8px minmax(0,1fr) 40px} .bh-idr .bh-idb {display:none} }
 /* the X list in a narrow pane (the small layout at 1366: ~155 px): the frequency stays readable - its VFO and strip,
    then its bearing, go first (each row's title says all of it) */
-@container (max-width:280px) { .bh-xr {grid-template-columns:8px minmax(0,1fr) 30px 36px;gap:4px;padding:2px 4px} .bh-xr .u, .bh-xr .bh-ida {display:none} }
+@container (max-width:280px) { .bh-xr {grid-template-columns:8px minmax(0,1fr) 30px 36px;gap:4px;padding:2px 4px} .bh-xr .u, .bh-xr .bh-ida, .bh-xr .mu {display:none} }
 @container (max-width:200px) { .bh-xr {grid-template-columns:8px minmax(0,1fr) 36px} .bh-xr .b {display:none} }
 .bh-idv {display:flex;flex-wrap:wrap;gap:2px 8px;margin-top:2px;min-width:0;max-width:100%}
 .bh-idv > span {display:inline-flex;align-items:center;gap:3px;white-space:nowrap;min-width:0;max-width:100%}
@@ -43313,7 +43316,8 @@ function bhNavWhat() {
 }
 // the buttons and the strip: shown only with the capability and where the jumps act (bhNavCan)
 function bhNavRender() {
-  const on = bhNavCan() && bhNavShow(), busy = !!bhNav.fly, dis = !bhNavCap(), what = on ? bhNavWhat() : '';
+  // (busy only for a search about the subject shown: another's is let go by the next press - bhNavGo)
+  const on = bhNavCan() && bhNavShow(), busy = !!bhNav.fly && bhNav.fly.key === bhActKey(bhGSubj()), dis = !bhNavCap(), what = on ? bhNavWhat() : '';
   for (const id of ['bh-prevh', 'bh-nexth']) {
     const b = $id(id);
     if (!b) continue;
@@ -43334,9 +43338,12 @@ function bhNavRender() {
 // later - said, nothing asked
 function bhNavGo(dir) {
   if (!bhNavCan() || !bhNavCap() || !(ws && ws.readyState === 1)) return;
+  const gs = bhGSubj(), key = bhActKey(gs);
+  // (a search out about another subject - the one shown before a change - is let go: this subject's is asked; the
+  // receiver's queue replaces the waiting one anyway. One about this subject: the press waits for it)
+  if (bhNav.fly && bhNav.fly.key !== key) bhNav.fly = null;
   if (bhNav.fly && performance.now() - bhNav.fly.at < BH_Q_LOST) return;
   if (dir > 0 && bhLive()) { bhNavSay('Nothing later: the view is at now'); return; }
-  const gs = bhGSubj(), key = bhActKey(gs);
   if (key === null) return;
   const [t0, t1, span] = bhRange(), gap = Math.max(10, Math.round(bhGrid().bin)), L = bhNav.last;
   const cont = !!L && L.key === key && L.dir === dir && Math.abs(t1 - L.end) < 1 && !bhLive();
@@ -43346,7 +43353,13 @@ function bhNavGo(dir) {
   bhNav.sent++;
   send(`BRG_HIST_NEXT:${bhNav.req}:${gs}:${t}:${dir < 0 ? -1 : 1}:${gap}`);
   bhNavRender();
-  setTimeout(() => { if (bhNav.fly && performance.now() - bhNav.fly.at >= BH_Q_LOST) { bhNav.fly = null; bhNavRender(); } }, BH_Q_LOST + 50);
+  // (never answered - the receiver's queue may have replaced it: the buttons free, and said for the subject shown)
+  const fl = bhNav.fly;
+  setTimeout(() => {
+    if (bhNav.fly !== fl) return;
+    bhNav.fly = null; bhNavRender();
+    if (fl.key === bhActKey(bhGSubj())) bhNavSay('No answer from the receiver');
+  }, BH_Q_LOST + 50);
 }
 function bhNavOnNext(m) {
   const f = bhNav.fly;
@@ -43371,12 +43384,16 @@ function bhNavOnNext(m) {
   bhNavEnd(Math.min(end, bhNow()));
   bhNav.last = {key: f.key, dir: f.dir, t0: +m.t0, t1: +m.t1, end: bhRange()[1]};
   bhNavMarkSet(+m.t0, +m.t1);
-  bhNavSay([m.cut ? 'Its far end not read (the receiver\'s read limit)' : '', m.cut_cap === true ? 'Searched on the 64 frequencies heard most recently' : ''].filter(Boolean).join('; '));
+  // (cut with a run: the run as far as the receiver read - a long stretch; the next press goes on from its far end)
+  bhNavSay([m.cut ? 'A long stretch: searched as far as ' + bhTime(f.dir < 0 ? +m.t0 : +m.t1, false, true) + ' (the receiver\'s read limit)' : '', m.cut_cap === true ? 'Searched on the 64 frequencies heard most recently' : ''].filter(Boolean).join('; '));
 }
 // the overview's question: when the graph's subject or its track changes (at once), then at most once a
 // BH_ACT_EVERY for it whatever the answer was; the rest is drawn from the answer kept
 function bhActSync() {
   if (!bhReady || !bhShown() || !bhNavCan() || !bhNavCap() || !(ws && ws.readyState === 1)) return;
+  // (the graph's subject not settled - a remembered pick or an earlier frequency waiting for its check: its overview
+  // asked when it is; else a load asked one for the stand-in subject it would not show - fix round 3, N6)
+  if (bhPending()) return;
   const gs = bhGSubj(), key = bhActKey(gs), now = performance.now();
   if (key === null) return;
   bhActLost(now);
@@ -43458,13 +43475,27 @@ function bhOvLabels(A) {
   return A.lab;
 }
 const BH_OV_TIP = 'The whole recording of what the graph shows, oldest at the left: green where WHAT (brighter: more of the time), hatched where the receiver\'s answer does not reach (not known); the bracket is the graph\'s view. Click: the view there; drag the bracket: move it; keys: Left / Right, Home / End';
+// an empty overview answer that means "under a minute of it": a VFO the status says is recorded, an earlier frequency
+// with a VFO on it now or listed with less than a minute between its first and last second (one listed longer:
+// "Nothing recorded" - the receiver's answer stands)
+function bhOvShort(A) {
+  const gs = A && A.gs;
+  if (typeof gs === 'number') { const v = bhVfoStatus(gs); return !!(v && +v.first > 0); }
+  const e = bhIsTk(gs) && /^T\d+$/.test(gs) ? bhTkEntry(bhTkId(gs)) : null;
+  return !!e && (+e.vfo >= 0 || +e.last - +e.first < 60);
+}
 // what the strip is, said in its title and to a screen reader (set only when it changed)
 function bhOvSay(A, v0, v1) {
   const cv = $id('bh-ov');
   const ID = A && bhIdIsH(A.gs);
-  let tip = BH_OV_TIP.replace('WHAT', bhNavWhat()) + (A && !A.unknown && !A.empty && !ID ? '. Whole minutes are counted: the current one when it ends' : ''), vt = '', vn = '';
+  let tip = BH_OV_TIP.replace('WHAT', bhNavWhat()) + (A && !A.unknown && !A.empty && !ID ? '. Whole minutes are counted: the current one may show only when it ends' : ''), vt = '', vn = '';
   if (A && A.unknown) { tip += `. Not known: ${A.unknown}`; vt = 'Not known'; }
-  else if (A && A.empty) { tip += '. Nothing of it is recorded'; vt = 'Nothing recorded'; }
+  else if (A && A.empty) {
+    // (an empty answer for a VFO / frequency the status says is recorded: less than a whole minute of it so far - the
+    // overview counts whole minutes; fix round 3, N4)
+    if (bhOvShort(A)) { tip += '. Recorded for less than a minute so far: the overview counts whole minutes - shown when the first one ends'; vt = 'Recorded for less than a minute'; }
+    else { tip += '. Nothing of it is recorded'; vt = 'Nothing recorded'; }
+  }
   else if (A) {
     const part = [];
     if (!(A.c1 > A.c0)) part.push('the receiver\'s answer covers none of it: all of it not known');
@@ -43482,8 +43513,10 @@ function bhOvSay(A, v0, v1) {
   if (bhAct.aria === k) return;
   bhAct.aria = k;
   cv.title = tip;
-  if (vt) { cv.setAttribute('aria-valuetext', vt); if (vn) { cv.setAttribute('aria-valuenow', vn); cv.setAttribute('aria-valuemin', String(Math.round(A.t0))); cv.setAttribute('aria-valuemax', String(Math.round(A.t1))); } }
-  else { cv.removeAttribute('aria-valuetext'); cv.removeAttribute('aria-valuenow'); }
+  // (no view within a known recording: no value - the previous answer's now / min / max do not stay; N4)
+  if (vt) cv.setAttribute('aria-valuetext', vt); else cv.removeAttribute('aria-valuetext');
+  if (vn) { cv.setAttribute('aria-valuenow', vn); cv.setAttribute('aria-valuemin', String(Math.round(A.t0))); cv.setAttribute('aria-valuemax', String(Math.round(A.t1))); }
+  else for (const a of ['aria-valuenow', 'aria-valuemin', 'aria-valuemax']) cv.removeAttribute(a);
 }
 // The strip: the subject's whole recording, left (its first second) to right (its end); per row the heard seconds as
 // density (green as the graph's activity strip); outside the answer's covered part (c0..c1) hatched - unknown, never
@@ -43510,7 +43543,7 @@ function bhOvDraw() {
     bhAct.drawn = {xa: 0, xb: 0, x0: G.x0, x1: G.x1, gs: A.gs, key: A.key, empty: true};
     c.fillStyle = '#0b0f14'; c.fillRect(G.x0, 2, sw, h - 4);
     c.fillStyle = '#8d98a6'; c.font = '10px sans-serif'; c.textAlign = 'left'; c.textBaseline = 'middle';
-    c.fillText('Nothing recorded', G.x0 + 4, h / 2);
+    c.fillText(bhOvShort(A) ? 'Under a minute recorded' : 'Nothing recorded', G.x0 + 4, h / 2);
     bhOvSay(A);
     return;
   }
@@ -43616,7 +43649,7 @@ const BH_X_PL = /^[a-z0-9_]{0,32}$/;   // (the receiver's plugin_ok: [a-z0-9_]*,
 // the frequencies' colours: a data palette, the same frequency the same colour while the page is open
 const BH_X_PAL = ['#4e9fe5', '#f0913a', '#5cc77f', '#e8605f', '#b884d6', '#e3c44f', '#62c4bd', '#f59ab4', '#b08a6d', '#a9b4c2'];
 let bhX = {req: 0, fly: null, w: null, sent: 0, tr: null, trFly: null, trWant: false, trErr: '', img: null, builds: 0, cols: new Map(), hl: null,
-           press: null, upAt: 0, endWait: false, rebuilds: 0};
+           press: null, upAt: 0, endWait: false, endAt: null, rebuilds: 0};
 function bhXCap() { return bhIdCap() && !!bhStatus.ids && +bhStatus.ids.across >= 1; }
 function bhXOn() {
   const P = bhUi.id, X = bhUi.idx;
@@ -43684,7 +43717,7 @@ function bhXSet(on) {
   if (on) {
     if (!BH_X_PL.test(P.pl)) return;
     bhUi.idx = {tid: P.tid, pl: P.pl};
-    bhX.endWait = true;
+    bhXArm();
   } else {
     bhUi.idx = null;
     bhX.endWait = false;
@@ -43699,10 +43732,20 @@ function bhXSet(on) {
 // pick's end, bhSetEnd): following the present when the ID was heard within BH_ID_HEARD on ANY frequency (a view
 // not following that shows its last heard second anywhere stays); else ending at that second.
 // Waits for the where-heard answer (bhX.endWait) - the pick's own frequency's last heard is not the ID's
+// Applied once, to the view it was armed on (bhXArm): a view the user moved meanwhile - a pan, the wheel, a drag, a
+// go-to, previous / next, the strip, the span, Now / End - is left alone (fix round 3, N1: a late answer moved it)
+function bhXArm() {
+  const [, t1, span] = bhRange(), live = bhLive();
+  bhX.endWait = true;
+  bhX.endAt = {live, span, t1: live ? 0 : t1};
+}
 function bhXEnd() {
   const W = bhXW();
   if (!W || !W.tracks.length || !bhXOn()) return;
   bhX.endWait = false;
+  const A = bhX.endAt;
+  bhX.endAt = null;
+  if (A) { const [, e1, sp] = bhRange(), lv = bhLive(); if (lv !== A.live || sp !== A.span || (!lv && Math.abs(e1 - A.t1) > 0.5)) return; }
   const L = Math.max(...W.tracks.map(e => +e.last)), [t0, t1] = bhRange(), live = bhLive();
   const now = bhNow(), heard = L >= now - BH_ID_HEARD;
   if (live && heard) return;   // (follows: stays so)
@@ -43899,7 +43942,7 @@ function bhXRender(P, pname) {
                 (b !== null ? `, latest bearing in the span ${Math.round(b)}°` : '') + (sh.length ? `; its colour shared with ${sh.join(', ')} (more frequencies than colours)` : '') +
                 (to ? ` - press: ${pname}'s history on this frequency${here ? ' (the pick\'s own)' : ''}` : '');
     return `<button type="button" class="bh-xr${k === bhX.hl ? ' hl' : ''}" role="listitem" data-k="${k}" title="${digEsc(ttl)}"${to ? '' : ' aria-disabled="true"'}>` +
-           `<i class="bh-idc" style="background:${col}"></i><span class="m">${k} MHz${sh.length ? ' *' : ''}</span><span class="u">${on}</span>` +
+           `<i class="bh-idc" style="background:${col}"></i><span class="m">${k}<span class="mu"> MHz</span>${sh.length ? ' *' : ''}</span><span class="u">${on}</span>` +
            `<span class="b">${b !== null ? Math.round(b) % 360 + '°' : '—'}</span><span class="l">${bhIdLastTxt(+e.last)}</span>` +
            (L ? bhIdStrip({h: e.h, f: e.first, l: e.last}, L, T, col) : '<span class="bh-ida"></span>') + '</button>';
   }).join('');
@@ -45070,6 +45113,12 @@ function bhWfGeom() {
 function bhDrawWf() {
   const cv = $id('bh-wf');
   if (!cv) return;
+  // (an earlier frequency's plot over its list, the window not maximised: one line until a moment of it is kept (a
+  // click) - then its lobe gets the room. Not on a hover: the list under it would jump with the pointer. Set before
+  // the size is read; changes only with the kept moment)
+  const pn = cv.parentElement, tv = bhVfo();
+  const tq = !!pn && pn.classList.contains('tk') && !bhMaxOn() && !(bhPin && bhPin.vfo === tv && !bhPin.gap);
+  if (pn && pn.classList.contains('tkq') !== tq) { pn.classList.toggle('tkq', tq); bhSizeDirty(); }
   const c = bhFit(cv), wg = bhWfGeom(), {w, h, x0, x1, y0, y1} = wg;
   c.clearRect(0, 0, w, h);
   const cap = $id('bh-wf-cap');
@@ -45147,12 +45196,23 @@ function bhDrawWf() {
 // peak line and the graph's bin of the row agree); no VFO's DoA display is its (they show their own frequencies).
 // Short states on the plot; the why in the caption's title
 const BH_WF_CAP_TIP = 'Every MUSIC frame of the VFO, newest at the top. Point at a row: that frame\'s lobe; click: keep it';
-const BH_TK_CAP_TIP = 'No VFO is on this frequency now, so it has no live bearings. Point at the graph or click it: that moment\'s lobe is drawn here. ' +
+const BH_TK_CAP_TIP = 'No VFO is on this frequency now, so it has no live bearings. Point at the graph or click it: that moment\'s lobe is drawn here (over the IDs list, the window not maximised: a click). ' +
                       'Tune a VFO to it to record it again (its history continues)';
 function bhTkLive(c, wg, v) {
   const {x0, x1, y0, y1} = wg, cap = $id('bh-wf-cap');
   if (cap) cap.textContent = 'Live · ' + bhSubjName(v) + ' · not recorded now';   // (its help: bhDrawWf, BH_TK_CAP_TIP)
   const o = bhView && bhView.vfo === v ? bhView : null;
+  const cv = $id('bh-wf');
+  if (cv.parentElement.classList.contains('tkq')) {   // (one line: N5)
+    const sz = bhSize(cv);
+    // (one line - the frequency is in the top line -, cut at its end if the pane is narrower)
+    let t = 'Not recorded now · ' + (o && o.gap ? 'nothing recorded then' : o ? 'click: that moment\'s lobe here' : 'no VFO on it');
+    c.font = '11px sans-serif'; c.fillStyle = '#707883'; c.textAlign = 'center'; c.textBaseline = 'middle';
+    while (t.length > 4 && c.measureText(t).width > sz.w - 6) t = t.slice(0, -2) + '…';
+    c.fillText(t, sz.w / 2, sz.h / 2);
+    bhTkPolarAt = null;
+    return;
+  }
   c.strokeStyle = '#333b46'; c.strokeRect(x0 + 0.5, y0 + 0.5, x1 - x0, y1 - y0);
   if (!o || o.gap) {
     bhCanvasMsg(c, [[bhSubjName(v) + ' · not recorded now', '#707883', 11], [o && o.gap ? 'Nothing recorded then' : 'No VFO on it', '#707883', 11]],
@@ -46770,7 +46830,7 @@ function bhIdPick(e) {
 // only when the receiver's answer says it was heard within BH_ID_HEARD; else ending at its last heard second. A view
 // the user set (t1 > 0) stays
 function bhIdEndOfPick(P, heard) {
-  if (bhUi.idx && bhUi.idx.tid === P.tid && bhUi.idx.pl === P.pl) { bhX.endWait = !(P.t1 > 0); return; }   // (the X view: bhXEnd)
+  if (bhUi.idx && bhUi.idx.tid === P.tid && bhUi.idx.pl === P.pl) { if (P.t1 > 0) bhX.endWait = false; else bhXArm(); return; }   // (the X view: bhXEnd)
   if (P.t1 > 0) return;
   if (!bhIsTk(bhVfo()) && heard && P.last >= bhNow() - BH_ID_HEARD) return;
   P.t1 = P.last > 0 ? P.last + 1 : 0;

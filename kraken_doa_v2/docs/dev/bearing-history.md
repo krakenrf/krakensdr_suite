@@ -1986,7 +1986,12 @@ back to that end, never live). The live plot's place says
 `<MHz> · not recorded now` and `No VFO on it` (`Nothing recorded then` for a
 moment without a stored second; why there are no live bearings is in the
 caption's title) and draws there the moment pointed at or clicked (its lobe,
-a small polar; `bhTkLive`) - no VFO's DoA display shows it. Scrub, click,
+a small polar; `bhTkLive`) - no VFO's DoA display shows it. With its IDs
+list under it and the window not maximised that place is one line ("Not
+recorded now · no VFO on it", `.tkq`, 22 px) until a moment is kept (a
+click): the list gets the room (fix round 3, N5: at 1600 x 1000 2.5 of 6
+rows showed under a 140 px placeholder); a hover does not grow it, so the
+list never jumps with the pointer. Scrub, click,
 zoom, drag, the frame, Replay (`History <MHz> MHz`), Export (`#dr-x-vfo`
 lists it, `<MHz> MHz (earlier)`) and Delete (the Recording popover: "Delete
 433.0500 MHz's history") work on it. The closed select is widened to show
@@ -4839,13 +4844,18 @@ coming and going through a reconnect changed the graph's height, so its grid, an
 asked twice (`t_fix2b` on the fake with the new keys). An older receiver: no buttons, no strip, nothing sent.
 - The buttons (`#bh-prevh` / `#bh-nexth`, a bar with a chevron, beside the pans) ask
   `BRG_HIST_NEXT:<req>:<graph subject>:<t>:<-1|1>:<gap>`: t the view's oldest / newest second, gap = max(10 s, one
-  graph row) - so a stretch is what the graph would draw as one. One question out at a time: a press while one is out
-  does nothing (not queued; `aria-busy` on both); a question unanswered for BH_Q_LOST is let go. The stretch found is
+  graph row) - so a stretch is what the graph would draw as one. One question out at a time for the subject shown: a
+  press while its search is out does nothing (not queued; `aria-busy` on both); a search about another subject (the
+  one shown before a change) is let go by the press, which asks for the subject shown (fix round 3, N2 - the
+  receiver's queue replaces the waiting one anyway; the buttons are not busy with it). A question unanswered for
+  BH_Q_LOST is let go and, for the subject shown, said: "No answer from the receiver" (N3). The stretch found is
   centred with the span kept (longer than the view: its end nearest where the press came from shown, 5 % in) through
   the end's owner (`bhNavEnd`), and marked as the go-to marks. Pressed again in the same direction with the view where
   the jump left it: asked from the found stretch's far edge, never the same stretch twice; any other move, and the
   next press asks from the view again. Not found: "Nothing earlier" / "Nothing later"; `cut`: "None within the part
-  searched (the receiver's read limit)"; found with `cut`: in view, "Its far end not read ...". Next from the newest
+  searched (the receiver's read limit)"; found with `cut` (the receiver's bound on a long search: the run as far as
+  it read): shown and marked like any, said "A long stretch: searched as far as <its far end read> (the receiver's
+  read limit)", and the next press goes on from that end. Next from the newest
   stretch of a subject recorded now (a VFO, an ID on a VFO, an ID on every frequency - not an earlier frequency):
   Now. Next while the view follows the present: "Nothing later: the view is at now", nothing asked (F8b). A refusal
   (`brg_hist_ids_err` with q BRG_HIST_NEXT): "The receiver refused the search (...)".
@@ -4877,10 +4887,16 @@ asked twice (`t_fix2b` on the fake with the new keys). An older receiver: no but
 - What "heard" is (round 2): the buttons' and the strip's titles say what they go by (`bhNavWhat`) - an ID: "<name>
   was heard on this frequency / on any of its frequencies"; a VFO or an earlier frequency: its squelch was open (the
   FFT squelch or a decoder's Digital squelch), and with the squelch off every recorded second counts. The strip of a
-  VFO or track adds "Whole minutes are counted: the current one when it ends" (the receiver counts closed minutes and
-  rounds 0:0 out to whole minutes); flag 8 "each strip column counts whole minutes".
+  VFO or track adds "Whole minutes are counted: the current one may show only when it ends" (the receiver counts
+  closed minutes and rounds 0:0 out to whole minutes - or, after its fix round, counts the open one or leaves it
+  outside c0..c1, unknown); flag 8 "each strip column counts whole minutes".
 - An empty answer (t0 = t1 = 0: an unknown subject, nothing recorded - the receiver answers so rather than refusing):
-  drawn "Nothing recorded", its title and `aria-valuetext` saying so; no click, drag or key on it. Per row the heard seconds as green density (a heard second in a
+  drawn "Nothing recorded", its title and `aria-valuetext` saying so; no click, drag or key on it. For a subject that
+  IS recorded (`bhOvShort`: a VFO the status lists with a first second, an earlier frequency with a VFO on it or
+  listed for under a minute) it means under a whole minute so far: "Under a minute recorded", the title "Recorded for
+  less than a minute so far: the overview counts whole minutes - shown when the first one ends" (fix round 3, N4). No
+  view in a known recording, no value: `aria-valuenow` / `-valuemin` / `-valuemax` are removed (the previous
+  answer's stayed). Per row the heard seconds as green density (a heard second in a
   long row still 40 % bright; coarse - flag 32 - paler); outside the answer's covered part (c0..c1 - an ID's answer
   can stop at the receiver's read limit) hatched as unknown, never as silence (R-part); c1 <= c0 (c0 = c1 = 0: nothing
   covered) all of it hatched (F9). A refusal or an answer shorter than its header says is kept as "not known" (F2):
@@ -4894,6 +4910,9 @@ asked twice (`t_fix2b` on the fake with the new keys). An older receiver: no but
   subject's rows. A click centres the view there; a press on the bracket drags the view along (the graph asked at
   most every 300 ms, once at the end - as the graph's own drag); keys on the focused strip (`role=slider`): Left /
   Right a fiftieth of the strip, Home its start, End Now; neither on a strip not known.
+- The overview waits for a settled subject (fix round 3, N6): nothing is asked while `bhPending()` (a remembered pick
+  or an earlier frequency not checked yet on this connection) - a load asked one for the stand-in VFO it would not
+  show, and by the queue rule such a question can replace a wanted one.
 - Tests: `t_nav` (33 checks) against a strict fake of NAV_WIRE (`fake_nav.js`: malformed forms unanswered, `X` /
   `I` subjects, held answers released in either order, an ID's answer covering only its newest hour, the overview's
   header naming the subject's track, statuses with `now` in whole seconds), `t_fix3` (fix round 1: late answers across
@@ -4918,7 +4937,10 @@ asked twice (`t_fix2b` on the fake with the new keys). An older receiver: no but
   written through `bhSetEnd`): from where the ID was heard ANYWHERE (IDW's newest `last`, waited for -
   `bhX.endWait`; the pick's own frequency's last heard, which the pick's check gives first, is not used for an X
   view: `bhIdEndOfPick` leaves it): heard within BH_ID_HEARD - following the present; else a view that shows that
-  second stays, otherwise it ends there. A reconnect keeps the view as it was. The histogram's header names track 0:
+  second stays, otherwise it ends there. The rule applies once, to the view it was armed on (`bhXArm` keeps that
+  view - following or not, the span, the end): a view the user moved while the answer was out (a pan, the wheel, a
+  drag, a go-to, previous / next, the strip, the span, Now / End) is left alone (fix round 3, N1: a 4 s late answer
+  moved a view put at N-40000 to the ID's last second). A reconnect keeps the view as it was. The histogram's header names track 0:
   an X answer is not dropped as "asked before a retune".
 - Traces: `BRG_HIST_IDT:<req>:X..:<t0>:<t1>:<rows>:<frame>:64` (`bhXTrPump`: one out, a newer view asked when it
   comes; from `bhIdViewMoved`, so at most every 300 ms while dragging), routed by req (one counter with the IDs'
@@ -4934,7 +4956,9 @@ asked twice (`t_fix2b` on the fake with the new keys). An older receiver: no but
   it shares with.
 - The list pane (`#bh-xl`, the IDs list and search hidden): a row (a button, `data-k` its MHz) per frequency, newest
   heard first - colour, MHz, the VFO on it NOW or "earlier" (or "not open"), the ID's latest bearing there in the
-  span (from the traces), last heard, an activity strip (`bhIdStrip`). The rows are written only when their HTML
+  span (from the traces), last heard, an activity strip (`bhIdStrip`). Narrow (container queries on the list): under
+  280 px the VFO, the strip and the word "MHz" go (the list's head says MHz; fix round 3, N7: at 1280 x 800, a
+  130 px list, the number itself was cut "1090.0000 M..."), under 200 px the bearing - the number is never cut. The rows are written only when their HTML
   changed (F3: a status - every 5 s, `now` in whole seconds - rebuilt every row before, and a press across it was
   lost); a press is remembered on pointerdown by the row's frequency and done on release over a row of the same
   frequency (`bhXDown` / `bhXUp` - a rebuild between them loses nothing; released on another row: nothing), Enter /
@@ -7618,6 +7642,19 @@ session). Pages 1332af49, 1b8261d2 and the top line's fix after it.
   the moment under the pointer's, `bhHistScrub` -> `bhSetView`; 0.6-1.7 ms together).
 - Not tested: a Pi; a VFO with its squelch on end to end (the titles' words from the doc and the code); trunk
   following itself; the Windows / macOS builds (no platform code).
+- Fix round 3 (the re-review of 2ac413b1: all fourteen fixed, seven small ones, N1-N7), on the fake only (no build:
+  the disk was full). `t_n` (25 checks) and `t_n6` (3, with a remembered pick and with a remembered X view): 8 of
+  23 and 2 of 3 on 2ac413b1. N1 the X end rule armed on a view (`bhXArm`) - go-to, the span, the wheel, Now and
+  previous while the where-heard answer is 2.5 s late each leave the view (the rule still applies with no move);
+  N2 a press after a subject change asks for the subject shown (the old answer then moves nothing); N3 "No answer
+  from the receiver" after 20 s; N4 "Under a minute recorded" for an empty answer about a recorded VFO (a track
+  recorded for days stays "Nothing recorded"), no stale `aria-valuenow`; N5 the placeholder 22 px (the list 184 of
+  228 px at 1600 x 1000), 140 px again on a click, not on a hover; N6 no overview asked before the pick is checked;
+  N7 the number whole at 130 px. The receiver's coming values: a cut run with `found` said "A long stretch: searched
+  as far as ..." and the next press from its far end (the fake's `cutNext = 'found'`); `"mhz":null` in an X moment
+  that found nothing (the reviewer's `p2_c`). Mutants (`mut_n.sh`) for N1, N2, N3, N4 and N6 (with both loads):
+  each killed. The reviewer's `p2_a` keeps 3 failures that are its own: the ID it picks (heard N-70000..N-69000) is
+  not in the list of IDs in the live hour's span, so nothing is picked.
 
 ### An ID on every frequency, jumping to activity: the receiver (2026-12-06)
 
