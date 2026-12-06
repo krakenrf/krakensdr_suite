@@ -431,6 +431,11 @@ std::vector<std::pair<double, double>> g_views;   // g_views_mu
 // engine's thread (rules::busy_pace_due), its thresholds (a Jacobi + a saddlepoint: 28 - 90 ms at
 // N >= 16384) built by a thread of their own - the engine asks for a key it lacks (try_lock: it
 // never waits) and skips the test until the key is there
+// KRAKEN_DOA_TEST_STORE_DELAY_MS (test builds; the review's C5): look_plan reports no plan for this long after a
+// grid change - the window in which a new range's store is not there yet (an allocation that failed, or the
+// moment between a plan change and its allocation), stretched so the rig can see it
+std::atomic<int64_t> g_grid_ms{0};
+int g_test_store_delay_ms = -1;   // (-1: not read yet, 0: off)
 std::atomic<bool> g_busy_gate{false};
 std::atomic<uint64_t> g_busy_ns{0};   // the tests' time, summed (never reset: a rate is read from it)
 struct BusyKey {
@@ -1066,6 +1071,7 @@ bool apply_plan(bool bump) {
             const bool any = grid || heim || np.res != op.res || np.overlap != op.overlap;
             np.gen = op.gen + ((any || bump) ? 1 : 0);
             np.grid_gen = op.grid_gen + (grid ? 1 : 0);
+            if (grid) g_grid_ms.store(now_ms(), std::memory_order_relaxed);
             // the seams' remembered steps belong to the tuner pairs on the ranks: other
             // tuners, or other hops for them, put other pairs there (a dwell change doesn't)
             if (op.ok && (np.tuners != op.tuners || np.f0 != op.f0 || np.H != op.H)) S.seam_clear();
@@ -2536,6 +2542,11 @@ bool look_plan(LookPlan& o) {
     const Plan& p = S.plan;
     o = LookPlan{};
     o.ok = p.ok && !S.lv.empty() && g_active.load();
+    if (g_test_store_delay_ms < 0) {
+        const char* d = std::getenv("KRAKEN_DOA_TEST_STORE_DELAY_MS");
+        g_test_store_delay_ms = d ? std::max(0, std::atoi(d)) : 0;
+    }
+    if (g_test_store_delay_ms > 0 && now_ms() - g_grid_ms.load(std::memory_order_relaxed) < g_test_store_delay_ms) o.ok = false;
     o.gen = p.gen;
     o.range_key = (static_cast<uint64_t>(p.start) * 1000003ull) ^ static_cast<uint64_t>(p.stop);
     o.start = p.start;
