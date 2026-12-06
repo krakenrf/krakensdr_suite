@@ -1381,6 +1381,7 @@ private:
             // reads the keying (an FM tone: an AM tone's dips make broadband
             // discriminator noise, no note)
             if (v == 0 && (!carrier_held(fr.t0, fr.t0 + 16) || !fm_seen())) continue;
+            if (v == 1 && !frame_centred(fr)) continue;
             const float other = frame_other(fr, v, kf, frame_bg(v, kf), !off);
             if (other <= 0 || db(other) < mark_db_[v] - BUSY_DB[v]) continue;
             // a tune plays on: two such frames in a row (one alone may be a click)
@@ -1400,6 +1401,18 @@ private:
                 std::fprintf(stderr, "TUNE ch%d from %.2f (view %d)\n", serial_, a0 * TICK_S, v);
             return;
         }
+    }
+    // the channel's spectrum is the carrier's sidebands (lines in pairs
+    // around its centre) only once the carrier's frequency is measured - its
+    // segment settled. Before, a new transmitter off the channel's centre
+    // makes pairs that are no notes: in the 0.36 s of bare carrier before a
+    // second fox's ID (120 Hz from the first) a "tune" touched the ID's
+    // first mark (the morse-piccon entry, 2 of 6 noise seeds)
+    bool frame_centred(const DFrame& fr) const {
+        const double s = seg_abs(fr.t0);
+        for (auto it = segs_.rbegin(); it != segs_.rend(); ++it)
+            if (it->a_abs <= s) return it->settled && it->settled_abs <= s;
+        return true;
     }
     void note_tune(int64_t a, int64_t e) {
         for (auto& t : tunes_any_)
@@ -2165,6 +2178,7 @@ private:
                 ref_f_ = ref_fw_ > 0 ? ref_ff_ / ref_fw_ : fc_;
                 ref_v_ = env_excess(j, REF_N);
                 sg.settled = true;
+                sg.settled_abs = seg_abs(j);
                 sg.level_db = ref_l_ - db(N);
                 sg.freq_hz = ref_f_;
             }

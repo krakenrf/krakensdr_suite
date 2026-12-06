@@ -277,6 +277,7 @@ struct Segment {
     double ctcss_hz = 0;             // its sub-tone (0 = none seen)
     double bw_hz = 0;                // its occupied width (99 % of the power), 0 = not measured
     bool settled = false;            // its reference (level, frequency, envelope) measured
+    double settled_abs = 0;          // where it was (input sample index)
 };
 // (3 was a level step: deleted)
 enum SegCause { SEG_START = 0, SEG_UP = 1, SEG_DOWN = 2, SEG_FREQ = 4, SEG_MIX = 5, SEG_TONE = 6 };
