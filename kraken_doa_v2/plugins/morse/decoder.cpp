@@ -26,7 +26,10 @@
 // carrier bursts (carrier-up .. carrier-down) and their segments (a level,
 // frequency or mix step - someone keying up on top - starts a new one). An ID
 // read in a segment attributes it to its transmitter: packets go back to back
-// from as far back as the host keeps samples through to the segment's end.
+// from the segment's start (as far back as the host keeps samples:
+// KEEP_STREAM_S asked for - an ID at the end of a 20 s tune gives the whole
+// tune its bearing; a host that keeps only its default 1.5 s gives the last
+// 1.25 s) through to the segment's end.
 // The transmitter is on the air from carrier-up to carrier-down. With
 // "Whole carrier + next bursts" (opt-in) the next burst is presumed to be the
 // same transmitter when its carrier, level and sub-tone match (see
@@ -70,8 +73,13 @@ constexpr double STRONG_DPRIME = 8;        // levels this clear: one perfect wor
 constexpr double HANDOVER_DB = 6;          // a transmitter moves to a channel this much clearer
 constexpr double CARRIER_TOL_HZ = 25;     // two callsigns' carriers this close (and alike in sub-tone): one transmitter
 constexpr double CALL_DPRIME = 6;          // levels this clear: one perfect sighting names a callsign
-constexpr double PENDING_S = 1.2;          // marks this recent still reach the DoA (the host keeps 1.5 s)
-constexpr double CARRIER_BACK_S = 1.25;    // whole-carrier packets reach this far back (the host keeps 1.5 s)
+// the stream asked of the host for the packets (kp::Host::keep_stream): an FM
+// fox's ID comes at the end of its burst (up to ~20 s of tune before it). How
+// far back a packet may start is Host::stream_reach_s(): ~28 s granted, 1.25 s
+// from a host that keeps only its default 1.5 s - the marks of a word that
+// named its sender (pending) and the whole-carrier packets reach that far
+constexpr double KEEP_STREAM_S = 30;
+constexpr double PENDING_MIN_S = 3;        // unnamed marks kept at least this long for the word that may name them
 constexpr double PACKET_S = 0.24;          // a DoA packet's length (the host takes <= 0.25 s)
 constexpr double SEG_EDGE_S = 0.02;        // a segment's packets keep this far from its edges (the tracker's timing)
 // the next burst presumed the same transmitter (an FM fox sending its ID once
@@ -260,6 +268,7 @@ struct ChanState {
 class MorseDecoder : public kp::Decoder {
 public:
     explicit MorseDecoder(kp::Host& h) : Decoder(h) {
+        host.keep_stream(KEEP_STREAM_S);
         host.table_columns(COLS);
         host.table_keep(keep_s_);
     }
@@ -748,7 +757,7 @@ private:
     // the host keeps: whole PACKET_S pieces, the rest once the segment is over
     void send(ChanState& c, double a, double e, double bw, bool last = false) {
         if (c.id.empty()) return;
-        a = std::max(a, host.time() - CARRIER_BACK_S);
+        a = std::max(a, host.time() - host.stream_reach_s());
         if (!last) e = a + std::floor((e - a) / PACKET_S) * PACKET_S;
         if (e - a < 0.01) {
             if (last) c.att_to = std::max(c.att_to, e);
@@ -801,7 +810,8 @@ private:
                 double ta, te;
                 mark_span(r, c, m, &ta, &te);
                 if (te - ta >= 0.015) c.pending.push_back({ta, te, m.src});
-                while (!c.pending.empty() && c.pending.front().te < te - 3) c.pending.pop_front();
+                const double keep = std::max(PENDING_MIN_S, host.stream_reach_s());
+                while (!c.pending.empty() && c.pending.front().te < te - keep) c.pending.pop_front();
             }
             return;
         }
@@ -838,7 +848,7 @@ private:
     void emit(ChanState& c, double ta, double te, int src) {
         c.id_last_e = std::max(c.id_last_e, te);
         // no older than the host keeps (a channel started from the backlog reads marks seconds old)
-        ta = std::max(ta, host.time() - PENDING_S);
+        ta = std::max(ta, host.time() - host.stream_reach_s());
         if (te - ta < 0.015) return;
         Transmitter& x = txs_[c.id];
         x.last_t = std::max(x.last_t, te);
@@ -877,9 +887,9 @@ private:
     // that are recent enough for the host's DoA (a repeater IDs once: these
     // are all the marks it gets)
     void flush_pending(ChanState& c, double word_start) {
-        const double now = host.time();
+        const double back = host.time() - host.stream_reach_s();
         for (const auto& p : c.pending)
-            if (p.ta >= word_start - 0.05 && p.te >= now - PENDING_S) emit(c, std::max(p.ta, now - PENDING_S), p.te, p.src);
+            if (p.ta >= word_start - 0.05 && p.te >= back) emit(c, std::max(p.ta, back), p.te, p.src);
         c.pending.clear();
     }
 
@@ -1297,9 +1307,9 @@ KRAKEN_PLUGIN(MorseDecoder, {.id = "morse",
                                          {"doa_avg", "DoA per transmitter", "10", "3=3 seconds|10=10 seconds|30=30 seconds|60=1 minute",
                                           "How long each transmitter's marks are averaged for its bearing"},
                                          {"fm_bearing", "FM bearing", "carrier", "carrier=Whole carrier|presume=Whole carrier + next bursts|marks=Marks only",
-                                          "An FM transmitter's bearing: from its whole carrier (from as far back as "
-                                          "the receiver keeps, through its tune, to carrier-down - once its ID named "
-                                          "it); + next bursts: also its next bursts from carrier-up when they match its "
+                                          "An FM transmitter's bearing: from its whole carrier (from carrier-up - up "
+                                          "to ~28 s back, as long as the receiver keeps the stream -, through its "
+                                          "tune, to carrier-down - once its ID named it); + next bursts: also its next bursts from carrier-up when they match its "
                                           "carrier, level and sub-tone (two alike foxes taking turns get mixed up); or "
                                           "only from its Morse marks"},
                                          {"keep_h", "Keep transmitters", "6", "1=1 hour|6=6 hours|24=24 hours",
