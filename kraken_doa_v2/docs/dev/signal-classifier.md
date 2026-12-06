@@ -3767,6 +3767,37 @@ changed by a measurement is changed here, with the measurement)
   `OPERATING_MODE:` path just BEFORE `set_operating_mode` goes out (after
   it, R1 forbids it; heimdall drops the look itself when its mode changes,
   C1).
+- **From the independent review (2026-12-06; its tests in the job's
+  `rev1/out/`)** - four sentences the rules above lacked:
+  - R2b **A hold that lands on a running dwell** (B1: at a 100 ms dwell 5
+    of 25 looks timed out - heimdall counts its P packets from the dwell's
+    start, the tap from its arming): the request asks for `LOOK_PACKETS` +
+    one dwell's packets (so the hold always holds a whole snapshot after
+    the arming), and the receiver cancels (`"packets":0`) as soon as every
+    snapshot it waits for is full - a hold is never longer than the
+    snapshot needs. R6's hold time is the time really held.
+  - R12b **A look ends with what came** (A1: one tuner that could not tune
+    its hop - header frequency 0, e.g. the E4000's gap - stopped Signal ID
+    for good, asked for the same round every 2.6 s, 21 % of the sweep's
+    time, and parked "no data from the receiver" with data flowing): when
+    the hold is over (every waited snapshot full, heimdall's `look` done,
+    or the timeout) the tuners with a full snapshot are analysed, the
+    others' hops count as looked at with nothing learned, and the NEXT
+    request is R4's choice at R6's pace like any other - no path asks
+    heimdall for a hold outside R4 + R6. A look counts as missed (R12's 3
+    in a row) only when no tuner's snapshot came.
+  - R1b **Nothing is left standing**: whenever the receiver stops waiting
+    for a look it asked for (noise, a layout change, a timeout, a refusal
+    it cannot read), it cancels it.
+  - R5b **The busy test's price** (A2: computed at every hop's commit it
+    doubled the sweep engine's CPU - 15 -> 30 % of a core at the default
+    resolution, 26 -> 48 % at 65536 / 30 ms with packets dropped - with
+    Signal ID off too): nothing of R5 runs while Signal ID is off, parked,
+    or takes no holds (one round, paused); while it runs it costs the
+    sweep engine's thread at most `SWEEP_BUSY_SHARE` 2 % of one core (the
+    map is a hint: hops are tested in turn, as many per second as the
+    share buys, and a hop's bit may be seconds old), and the thresholds
+    are never built on that thread.
 
 **C3. The state message** (additive; *Protocol*)
 
