@@ -3917,13 +3917,15 @@ retuning flag, a header frequency off the hop's centre by more than 1500 Hz
 noise packet ends the look (`CAP_NOISE`, parked); a change of the channel
 count ends it (`CAP_LAYOUT`). Idle cost unchanged (one relaxed load).
 
-**The engine's part** (`sweep.cpp`): R5 at each hop's commit from the
-spectrum it already made (no extra FFT): the hop's RAW bins (scaled by the
+**The engine's part** (`sweep.cpp`): R5 at a hop's commit from the
+spectrum it already made (no extra FFT) - only while R5b's gate is open and
+the hop is due (below, *R5b*): the hop's RAW bins (scaled by the
 engine's noise estimate `p10 + spread_db - median_db`; NOT the shape-corrected
 ones - the shape, 256 points learned from data, carries fine structure of
 its own that the tests took for signals) through `rules::hop_busy`; test (3)
 (the hop's noise over the line) in `store()` against the sweep's reference. The
-thresholds per (frames, bins) are cached in the worker. R7: while a look
+thresholds per (frames, overlap, bins) are built by a thread of their own
+(`sweep-busy`) and cached in the worker. R7: while a look
 stands (`set_look_standing`), a hop is committed once it has
 `hop_samples(dwell)` samples and the rest of the held dwell is skipped
 (`Acc::full`), so a held hop averages as many frames as its neighbours.

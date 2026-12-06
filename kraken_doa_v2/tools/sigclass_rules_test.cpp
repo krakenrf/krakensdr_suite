@@ -3121,7 +3121,176 @@ void run_busy(int rounds, uint64_t seed, FILE* table) {
     }
 }
 
+// R5b: the busy test's pace (busy_pace_due / busy_pace_spent) on a simulated sweep - hops committed
+// in turn by K tuners, a dwell with jitter, test costs that jitter and jump (spikes), a stall (no
+// commit for seconds, the gate open), a reset (the gate closed and opened) - against P1 - P4
+// (sigclass_rules.hpp). Mutants: no credit (the turn alone), no turn (the credit alone), no cap,
+// the cost not spent
+struct PaceScn {
+    int H = 100, K = 5;
+    double d_s = 0.01, c_s = 1e-3, jit = 0.3, dur_s = 60;
+    double stall_at = -1, stall_len = 0, reset_at = -1;
+    int spike_every = 0;
+    double spike_x = 1;
+};
+enum PaceMut { PM_NONE, PM_NO_CREDIT, PM_NO_TURN, PM_NO_CAP, PM_NO_SPEND };
+bool pace_due_mut(R::BusyPace& b, int h, int64_t now, double share, double cap, PaceMut m) {
+    if (m == PM_NONE) return R::busy_pace_due(b, h, now, share, cap);
+    if (h < 0 || size_t(h) >= b.tested_ns.size()) return false;
+    const int64_t none = std::numeric_limits<int64_t>::min();
+    if (b.last_ns != none && now > b.last_ns) {
+        b.credit_s += share * double(now - b.last_ns) * 1e-9;
+        if (m != PM_NO_CAP) b.credit_s = std::min(cap, b.credit_s);
+    }
+    if (b.last_ns == none || now > b.last_ns) b.last_ns = now;
+    if (m != PM_NO_CREDIT && !(b.credit_s > 0.0)) return false;
+    if (m == PM_NO_TURN) return true;
+    const int64_t t = b.tested_ns[size_t(h)];
+    return t == none || double(now - t) * 1e-9 >= R::busy_pace_gap_s(b, share);
+}
+// one scenario: "" or the first violation; *ratio: the longest interval between a hop's tests over (gap + T)
+std::string pace_sim(const PaceScn& s, PaceMut m, uint64_t seed, double* ratio, std::vector<int>* decisions) {
+    const double share = R::SWEEP_BUSY_SHARE, cap = 0.05;
+    std::mt19937_64 rng(seed);
+    std::uniform_real_distribution<double> U(0.0, 1.0);
+    R::BusyPace b;
+    b.reset(s.H);
+    const double T = double(s.H) * s.d_s / s.K * (1 + 0.5 * s.jit);
+    std::vector<double> last(size_t(s.H), -1);
+    double seg0 = 0, gapmax = 0, S = 0, M = -1e300;
+    long tests = 0;
+    bool reset_done = s.reset_at < 0;
+    double t = 0;
+    if (ratio) *ratio = 0;
+    for (long step = 0;; step++) {
+        t += s.d_s / s.K * (1 + s.jit * (U(rng) - 0.5));
+        if (s.stall_at >= 0 && t >= s.stall_at && t < s.stall_at + s.stall_len) t = s.stall_at + s.stall_len;
+        if (t > s.dur_s) break;
+        if (!reset_done && t >= s.reset_at) {
+            reset_done = true;
+            b.reset(s.H);   // (the gate: closed and opened - every hop due, no credit; the cost estimate stays)
+            std::fill(last.begin(), last.end(), -1);
+            seg0 = t;
+            gapmax = R::busy_pace_gap_s(b, share);
+        }
+        const int h = int(step % s.H);
+        const int64_t ns = int64_t(std::llround(t * 1e9));
+        // (P3) the hop's wait since its last test (or the segment's start), a stall between counted
+        const double since = last[size_t(h)] >= 0 ? last[size_t(h)] : seg0;
+        const double stall = s.stall_at >= since && s.stall_at < t ? s.stall_len : 0;
+        if (t - since > 2 * gapmax + 2 * T + stall + 1e-9)
+            return "P3: hop " + std::to_string(h) + " waited " + std::to_string(t - since) + " s (gap " + std::to_string(gapmax) + ", T " +
+                   std::to_string(T) + ")";
+        // (P1) a window may start at ANY commit (not only at a test: then a burst after a stall would be
+        // paid for by the stall's time - the cap is what forbids that)
+        M = std::max(M, share * t - S);
+        const bool due = pace_due_mut(b, h, ns, share, cap, m);
+        if (decisions) decisions->push_back(due);
+        if (!due) continue;
+        const double gap = R::busy_pace_gap_s(b, share);
+        gapmax = std::max(gapmax, gap);
+        // (P2) not twice within the gap
+        if (last[size_t(h)] >= 0 && t - last[size_t(h)] < gap - 1e-9)
+            return "P2: hop " + std::to_string(h) + " tested again after " + std::to_string(t - last[size_t(h)]) + " s, gap " + std::to_string(gap);
+        if (ratio && last[size_t(h)] >= 0) *ratio = std::max(*ratio, (t - last[size_t(h)] - stall) / (gap + T));
+        double cost = s.c_s * std::exp(0.35 * (U(rng) - 0.5) * 2);
+        if (s.spike_every > 0 && ++tests % s.spike_every == 0) cost *= s.spike_x;
+        // (P1) the tests started from any commit up to this one cost at most share x the time + cap + this one's
+        S += cost;
+        // (S_j - S_a) - share (t_j - t_a) = (S_j - share t_j) + (share t_a - S_a), its worst a: M
+        if (S - share * t + M > cap + cost + 1e-9)
+            return "P1: " + std::to_string(S - share * t + M) + " s of tests over share x time (cap " + std::to_string(cap) + ")";
+        last[size_t(h)] = t;
+        if (m == PM_NO_SPEND) {
+            const double c0 = b.credit_s;
+            R::busy_pace_spent(b, h, ns, cost);
+            b.credit_s = c0;
+        } else {
+            R::busy_pace_spent(b, h, ns, cost);
+        }
+    }
+    // (P3) at the end: nobody starved since its last test
+    for (int h = 0; h < s.H; h++) {
+        const double since = last[size_t(h)] >= 0 ? last[size_t(h)] : seg0;
+        const double stall = s.stall_at >= since && s.stall_at < t ? s.stall_len : 0;
+        if (s.dur_s - since > 2 * gapmax + 2 * T + stall + 1e-9) return "P3: hop " + std::to_string(h) + " not tested again by the end";
+    }
+    return "";
+}
+void run_busy_pace(int rounds, uint64_t seed) {
+    std::vector<PaceScn> dir;
+    {   // a stall and a reset; costs steady
+        PaceScn s;
+        s.H = 200, s.K = 5, s.d_s = 0.01, s.c_s = 1e-3, s.dur_s = 240, s.stall_at = 60, s.stall_len = 20, s.reset_at = 150;
+        dir.push_back(s);
+    }
+    {   // a 911-hop plan at 65536 / 30 ms (1.5 ms a test: the review's A/B)
+        PaceScn s;
+        s.H = 911, s.K = 5, s.d_s = 0.03, s.c_s = 1.5e-3, s.dur_s = 400;
+        dir.push_back(s);
+    }
+    {   // a short plan, fast hops, a 10x cost spike every 100th test
+        PaceScn s;
+        s.H = 50, s.K = 1, s.d_s = 0.005, s.c_s = 3e-4, s.dur_s = 60, s.spike_every = 100, s.spike_x = 10;
+        dir.push_back(s);
+    }
+    {   // one tuner, a slow sweep: every hop tested every sweep (T > gap)
+        PaceScn s;
+        s.H = 20, s.K = 1, s.d_s = 0.1, s.c_s = 2e-4, s.dur_s = 60, s.stall_at = 10, s.stall_len = 30;
+        dir.push_back(s);
+    }
+    std::mt19937_64 rng(seed ^ 0x5b5b);
+    std::uniform_real_distribution<double> U(0.0, 1.0);
+    std::vector<PaceScn> rnd;
+    for (int i = 0; i < std::max(2, rounds / 20000); i++) {
+        PaceScn s;
+        s.H = 1 + int(U(rng) * 1000);
+        s.K = 1 + int(U(rng) * 5);
+        s.d_s = 0.002 + U(rng) * 0.05;
+        s.c_s = 1e-4 + U(rng) * 3e-3;
+        s.jit = U(rng) * 0.8;
+        const double gap = R::SWEEP_BUSY_TURN * s.H * s.c_s / R::SWEEP_BUSY_SHARE, T = s.H * s.d_s / s.K;
+        s.dur_s = 4 * gap + 4 * T;
+        if (s.dur_s * s.K / s.d_s > 1e6) s.d_s = s.dur_s * s.K / 1e6;   // (at most ~1M commits)
+        if (U(rng) < 0.5) s.stall_at = U(rng) * s.dur_s, s.stall_len = U(rng) * 30;
+        if (U(rng) < 0.3) s.reset_at = U(rng) * s.dur_s;
+        if (U(rng) < 0.3) s.spike_every = 20 + int(U(rng) * 200), s.spike_x = 2 + U(rng) * 10;
+        rnd.push_back(s);
+    }
+    const std::vector<std::pair<const char*, PaceMut>> cases = {{"R5b busy_pace", PM_NONE},
+                                                                {"mutant: R5b no credit (the turn alone)", PM_NO_CREDIT},
+                                                                {"mutant: R5b no turn (the credit alone)", PM_NO_TURN},
+                                                                {"mutant: R5b no cap on the credit", PM_NO_CAP},
+                                                                {"mutant: R5b the cost not spent", PM_NO_SPEND}};
+    for (const auto& c : cases) {
+        int db = 0, rb = 0;
+        std::string first;
+        double worst = 0;
+        for (size_t k = 0; k < dir.size(); k++) {
+            double r = 0;
+            const std::string e = pace_sim(dir[k], c.second, seed + k, &r, nullptr);
+            worst = std::max(worst, r);
+            if (!e.empty() && !db++) first = "directed " + std::to_string(k) + ": " + e;
+        }
+        if (c.second == PM_NONE) {   // (P4) the same inputs, the same decisions
+            std::vector<int> a, b2;
+            pace_sim(dir[0], PM_NONE, seed, nullptr, &a);
+            pace_sim(dir[0], PM_NONE, seed, nullptr, &b2);
+            if (a != b2 && !db++) first = "P4: the decisions differ on the same inputs";
+        }
+        for (size_t k = 0; k < rnd.size(); k++) {
+            double r = 0;
+            const std::string e = pace_sim(rnd[k], c.second, seed + 100 + k, &r, nullptr);
+            if (c.second == PM_NONE) worst = std::max(worst, r);
+            if (!e.empty() && !rb++ && first.empty()) first = "random " + std::to_string(k) + ": " + e;
+        }
+        report(c.first, c.second != PM_NONE, db, int(dir.size()) + (c.second == PM_NONE), rb, int(rnd.size()), first);
+        if (c.second == PM_NONE) std::printf("     R5b: a hop's longest interval between tests = %.2f x (gap + T) (directed + random)\n", worst);
+    }
+}
+
 void run_sweep(int rounds, uint64_t seed) {
+    run_busy_pace(rounds, seed);
     run_choose(rounds, seed);
     run_sweep_sim(rounds, seed);
     run_expiry();

@@ -1148,7 +1148,7 @@ void worker() {
                 std::ostringstream o;
                 for (size_t h = 0; h < bits.size() && h < 600; h++) o << int(bits[h]);
                 SWLOG("busy hops " << b.hops << " busy " << b.busy << " bin " << b.bin << " win " << b.win << " floor " << b.floor
-                                   << " N " << lp.N << " dwell " << lp.dwell << " bits " << o.str());
+                                   << " ns " << b.ns << " N " << lp.N << " dwell " << lp.dwell << " bits " << o.str());
             }
         } else {
             sweep::busy_map(busy);
@@ -1168,6 +1168,7 @@ void worker() {
             sweep_publish(lp, busy);
         }
         if (!lp.ok) {
+            sweep::set_busy_gate(false);   // (R5b: nothing of R5 while parked)
             sw_q.clear();
             set_parked("waiting for the sweep");
             publish(false);
@@ -1180,6 +1181,7 @@ void worker() {
         }
         // the noise source (as elsewhere: the tracks go)
         if (doa_is_calibrating() || now_ms() - g_noise_ms.load() < NOISE_HOLD_MS) {
+            sweep::set_busy_gate(false);
             sw_clear_tracks();
             sw_q.clear();
             sweep_publish(lp, busy);
@@ -1275,7 +1277,11 @@ void worker() {
         // snapshots of what they stand on, without the command, at the budget's pace
         const bool running = sweep::running();
         const bool r3 = lp.R <= 1 || !running;
+        // R5b: the busy map only where R4 chooses (more than one round, running, holds taken) - opened
+        // below, after the parks; one round or paused (R3) takes no holds: closed
+        if (r3) sweep::set_busy_gate(false);
         if (!lp.any && running) {
+            sweep::set_busy_gate(false);
             set_parked("waiting for the sweep");
             sweep_publish(lp, busy);
             rest(300);
@@ -1283,6 +1289,7 @@ void worker() {
         }
         const int cap_state = g_look_cap.load();
         if (!r3 && cap_state < 0) {
+            sweep::set_busy_gate(false);
             set_parked("needs a newer heimdall (sweep mode)");
             sweep_publish(lp, busy);
             rest(1000);
@@ -1302,6 +1309,7 @@ void worker() {
         int round = 0;
         bool rr = false;
         if (!r3) {
+            sweep::set_busy_gate(true);   // (R5b; "no data from the receiver" keeps it: then nothing commits anyway)
             std::vector<rules::SweepHop> hs(size_t(lp.H));
             const std::vector<std::pair<double, double>> views = sweep::page_views();
             for (int h = 0; h < lp.H; h++) {
@@ -1582,6 +1590,7 @@ void worker() {
             sweep_step();
             continue;
         }
+        sweep::set_busy_gate(false);   // (R5b: out of sweep mode - one relaxed store)
         // parked: the noise source (calibration) - the tracks go, a burst of
         // the noise source is no signal; a retune's settling packets
         if (doa_is_calibrating() || now_ms() - g_noise_ms.load() < NOISE_HOLD_MS) {
@@ -1870,6 +1879,7 @@ void set_enabled(bool on) {
     }
     g_cv.notify_all();
     if (!on) {
+        sweep::set_busy_gate(false);   // (R5b: the engine stops testing at its next commit)
         cancel_capture();
         cancel_look();   // (sweep mode: a standing request goes - only while still in sweep mode)
     }

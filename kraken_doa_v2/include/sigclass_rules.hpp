@@ -1160,4 +1160,56 @@ inline int hop_busy(const float* x, int n, const BusyThresholds& t, double floor
     return bits;
 }
 
+// R5b: the busy test's price (2026-12-06, the review's A2: at every hop's commit it doubled the
+// sweep engine's CPU). The engine asks at each hop's commit whether to test that hop
+// (`busy_pace_due`) and, after a test, books what it cost (`busy_pace_spent`). A CPU credit
+// grows by `share` x the wall time between commits, capped at `cap_s` (so a stall - no hop
+// committed - buys no burst), and a test is due only while the credit is positive. Hops go IN
+// TURN: a hop is due again only `gap` after its last test, gap = SWEEP_BUSY_TURN x H x (a test's
+// cost, an average) / share - a turn over all H hops at the share, with 25 % to spare: the share
+// buys more tests than the turn needs, so the credit stays positive and a hop is tested at its
+// first commit after the gap (without the spare the demand equals the supply and a hop can
+// starve). A test spends its measured cost (the credit may go negative by one test). `reset`
+// (the gate off -> on, a new grid): every hop due, no credit. Invariants (run_busy_pace, a
+// simulated sweep with stalls, resets and costs that jump): (P1) the tests started from any
+// commit at t_a up to a test at t_j cost at most share x (t_j - t_a) + cap_s + the last one's
+// cost (a window may start right after a stall: the cap, not the stall's time, bounds it); (P2) no
+// hop is tested twice within the gap in force at its second test; (P3) a hop committed once per
+// sweep (period T) is tested again within 2 x gap + 2 T of its last test (+ any stall between),
+// and within that of a reset; (P4) the decisions are a function of the inputs (no clock read:
+// the engine passes `now`). The worst bit age is therefore ~gap + T - for a 911-hop plan,
+// docs/dev/signal-classifier.md (R5b) has the measured figures. What R4 sees of an untested
+// hop: its last bit (0 after a reset: "not busy" - busy is a hint, the round robin reaches
+// every round).
+constexpr double SWEEP_BUSY_SHARE = 0.02;
+constexpr double SWEEP_BUSY_TURN = 1.25;
+struct BusyPace {
+    double credit_s = 0.0;
+    int64_t last_ns = std::numeric_limits<int64_t>::min();   // the previous commit (min: none)
+    double cost_s = 0.0;                                     // a test's cost, an average (0: none measured)
+    std::vector<int64_t> tested_ns;                          // per hop: its last test (min: never)
+    void reset(int H) {
+        credit_s = 0.0;
+        last_ns = std::numeric_limits<int64_t>::min();
+        tested_ns.assign(size_t(std::max(H, 0)), std::numeric_limits<int64_t>::min());
+    }
+};
+inline double busy_pace_gap_s(const BusyPace& b, double share) {
+    return share > 0.0 ? SWEEP_BUSY_TURN * double(b.tested_ns.size()) * b.cost_s / share : 0.0;
+}
+inline bool busy_pace_due(BusyPace& b, int h, int64_t now_ns, double share, double cap_s) {
+    if (h < 0 || size_t(h) >= b.tested_ns.size()) return false;
+    if (b.last_ns != std::numeric_limits<int64_t>::min() && now_ns > b.last_ns)
+        b.credit_s = std::min(cap_s, b.credit_s + share * double(now_ns - b.last_ns) * 1e-9);
+    if (b.last_ns == std::numeric_limits<int64_t>::min() || now_ns > b.last_ns) b.last_ns = now_ns;
+    if (!(b.credit_s > 0.0)) return false;
+    const int64_t t = b.tested_ns[size_t(h)];
+    return t == std::numeric_limits<int64_t>::min() || double(now_ns - t) * 1e-9 >= busy_pace_gap_s(b, share);
+}
+inline void busy_pace_spent(BusyPace& b, int h, int64_t now_ns, double cost_s) {
+    b.credit_s -= cost_s;
+    if (h >= 0 && size_t(h) < b.tested_ns.size()) b.tested_ns[size_t(h)] = now_ns;
+    b.cost_s = b.cost_s > 0.0 ? b.cost_s + 0.1 * (cost_s - b.cost_s) : cost_s;
+}
+
 }  // namespace sigsvc::rules
