@@ -252,7 +252,7 @@ the job's scratch directory (not committed). The established setup:
 | Range from signal strength (level -> dBm, calibration, the sweep, the posterior); a VFO's level on mouseover | `range.md` |
 | Array calibration from ADS-B (experimental) | `array-calibration.md` |
 | Debug playback | `debug-playback.md` |
-| IQ & audio recorder (also: which antennas an IQ recording holds - all, or e.g. 0 and 4, `RECORDER_ANTENNAS`), SigMF, playback of recordings | `recorder.md` |
+| IQ & audio recorder (also: which antennas an IQ recording holds - all, or e.g. 0 and 4, `RECORDER_ANTENNAS`; a VFO band's sample scale - the decimator's gain divided out, `krakensdr:vfo_gain`, older files corrected at playback), SigMF, playback of recordings | `recorder.md` |
 | Send IQ to KrakenRF (the IQ of the antennas chosen - a new 30-60 s recording or a saved one - to KrakenRF's write-only submission service submit.krakenrf.com; the page-only `SUBMIT_*` commands, `{"submit":...}`, the location-free metadata and collection, the HTTPS client) | `send-iq.md` |
 | Decoder data log | `decoder-log.md` |
 | Voice to Text | `voice-to-text.md` |
