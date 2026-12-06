@@ -2345,6 +2345,72 @@ sweep mode.
 - **The picture** (PNG, `snapWhat`): the labels are on `#swp-spec`, one of
   the sweep picture's layers - in the picture as the main spectrum's are
   (theirs are on `#fo`, a layer of the main picture).
+- **Tests** (2026-12-06, job scratch 18dfafea `wP/`; headless Chromium over
+  DevTools, real mouse / wheel / touch events; a TEST receiver of this tree
+  on 283xx, `ksidC1`; the real heimdall on the fake librtlsdr of the job's
+  rig, `scene_basic`, sweeping 430 - 440 MHz with 5 tuners at 146 Hz bins).
+  Until the receiver's looks were merged the state was injected on the
+  real page in real sweep mode: the page's `sigOnState` wrapped, the
+  receiver's own `sigclass` messages (every few seconds) kept aside while
+  an injected state is set, the injected state applied again at each of
+  them. 15 tracks on the scene's 12 signals plus stress tracks (a 9 MHz
+  track across the window, tracks 500 Hz inside each end, guesses, an
+  unknown kind, ages 20 and 60 s). Every suite was shown to fail by in-page
+  mutants (each one listed failed it):
+  - `t_sweep` (G1 / G3) 57 / 57 desktop 1600 x 900 at device pixel ratio 1
+    and 2, 51 / 51 phone 412 x 860 (touch): every label's x within 1 px of
+    the trace's pixel for `hz` (measured 0.000), every box above its peak by
+    the main spectrum's rule (a peak at the top: the top row, downward), every
+    box and bracket inside the plot, the 9 MHz track's bracket exactly
+    `SWP_L` .. the right margin, the pixels outside the plot, the lane and
+    the waterfall identical with the labels on and off - at 1x, after 5
+    wheel notches, after a pan, after a resize, at 1x again. Hover: the
+    tooltip ending "Click to zoom in on it" and the hand over a box, a
+    bracket tooltip only, nothing beside; the readout never on a label's
+    box. A press on a box: no pan, the window 200 kHz centred on the signal
+    (13 kHz x 8 < 200 kHz), the Zoom slider following, only `SWEEP_VIEW`
+    sent; zoomed in further by the wheel, a press again: no zoom out, no
+    pan; a drag beside a label pans; a row click zooms (the drawer opened on
+    the phone); the wheel, the Bands strip and the lane as before. Mutants
+    (all caught): x 3 px off, the peak looked up in MHz, no clip, the press
+    ignored, the press also starting a pan, the press also tuning
+    (`SET_DECIMATOR_*` sent), zooming out, the readout ignoring the labels.
+  - `t_box` (G2 / G4) 55 / 55: all 12 mode changes (coherent, wideband scan,
+    independent, sweep, each way), the state message before and after the
+    mode message: in sweep mode only `sweep.tracks` on the plot, the list
+    and the count, elsewhere only `tracks`; an older receiver's message in
+    sweep mode (no `sweep`): Paused / "Sweep mode (the tuners hop)", no
+    note, no label, an empty list; `tracks` sent in sweep mode never drawn
+    there. The note: "0.5 s" for 519 ms, "40 ms", "1.3 s", none for 0 and in
+    the other three modes, shown with the switch off when the key comes;
+    Running's tooltip with the steps; the `?` tip; the three parks; the
+    note's own line only (the next row down by the note and its 5 px
+    margin, the box's and the sidebar's width unchanged); the Running tip in
+    the page's tooltip by hover and in help mode. Mutants caught: the
+    accessor by `sweep` instead of the mode (33 / 55), the note without the
+    mode check (47 / 55), the old `sigDy` prune (by `tracks` alone: 0 of 60
+    rows kept after a message).
+  - `t_coh` (G3, outside sweep mode): coherent mode at 433 MHz, three labels
+    and two rows clicked on this page and on the integration branch's start:
+    the commands sent identical (`SET_DECIMATOR_DEMOD` / `_BW_HZ` /
+    `_FREQ`, `FREQ:433.920` for the ISM label), the VFO reset before each.
+  - `t_old` (G5): the receiver of this tree's C++ (= main's, no sweep looks)
+    with its own messages: sweep mode "Paused" / "Sweep mode (the tuners
+    hop)", no note, no label, no row, on this page and the old one; coherent
+    labels before and after (3 / 3 on both pages). A mutant showing the note
+    without the message's key fails it.
+  - `t_cost` (G6), ms per `swpDraw` (median of 7 x 40 draws; load 6 - 8 on
+    the shared 16-core machine; two runs each): 0 tracks 0.11 / 0.10 ms at
+    1x, 0.13 / 0.11 zoomed 20x (the old page: 0.09 / 0.10 and 0.10 / 0.12);
+    50 tracks (45 labels) 0.36 / 0.35 ms at 1x, 0.11 / 0.12 zoomed; 400
+    tracks (104 - 109 labels placed) 3.1 / 3.2 ms at 1x, 0.20 / 0.20 zoomed
+    (20 labels) - the 1x cost is `sigLayout`'s overlap search over 400
+    candidates; a draw happens at most once a screen refresh.
+  - `g7`: no emoji, no `.title` read, no native dialog, no `?.` / `??` in
+    the added lines (each rule shown to fail on a bad line);
+    `theme_palette.py --check` OK. The page itself no longer parses in node
+    12 (`??` elsewhere, before this change): parsed by Chromium, no console
+    error in any run.
 - Not run: a real phone (touch in Chromium's emulation only), Safari,
   Firefox, the KrakenSDR.
 
