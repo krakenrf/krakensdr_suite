@@ -113,7 +113,12 @@ constexpr int64_t ar_min_cost(int64_t bytes) { return bytes; }
 // time). A steady signal's rows pack to under a byte each: by its bytes alone 2 MiB of them held 30 days, 1.4 s (fix
 // round 1) - by its rows too, never under its time
 constexpr int64_t ar_sec_cost(int64_t bytes, int64_t rows) { return rows * 18 + bytes * 17 / 32; }
-BH_TESTABLE int64_t NAV_READ_MAX = int64_t{8} << 20;
+// BRG_HIST_NEXT and BRG_HIST_ACT read at most this much, counted before each unit is read (a bound on the work, not
+// on time: the same store gives the same answer, cut at the same place, whatever the machine's load); a step's first
+// unit is read whatever it costs (rd_take's force) - beyond, the answer is what was read, cut there and saying so,
+// with NEXT's "to" to walk on. NEXT: ~100-125 ms here of the costliest readings (heads of 100 IDs a minute ~20 ns a
+// unit, archived noisy seconds ~16)
+BH_TESTABLE int64_t NAV_READ_MAX = int64_t{6} << 20;
 BH_TESTABLE int64_t ACT_READ_MAX = int64_t{10} << 20;   // (BRG_HIST_ACT of a VFO / track under a minute: ~150 ms here - one question a view)
 constexpr size_t QUEUE_MAX = 20000;         // frames waiting for the thread
 constexpr size_t RQUEUE_MAX = 20000;        // legacy rows waiting for the thread
