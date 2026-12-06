@@ -4327,3 +4327,145 @@ others. The longest wait over the random runs: 4 B - 2 holds.
 ### Tests (sweep mode)
 
 (the workers and the orchestrator write this part)
+
+**Worker R2: the pace and the confirming look (2026-12-06).** The rig:
+heimdall on the fake librtlsdr (`scene_basic`: 430 - 452 MHz; `scene_wide`:
+100 - 1000 MHz, 471 hops, 95 rounds, 18 signals), five tuners, dwell 5 ms,
+`KRAKEN_SIGCLASS_SWEEP_LOG=1`; the test scripts and outputs are the job's
+scratch (`wR2/`), not in the tree. The machine was shared with three other
+workers: load 12 - 30 on 16 threads in every run (each output's first line
+has it), so times are an x86 PC under load, not a Pi.
+
+*The rules test* (`tools/sigclass_rules_test.cpp`, seeds 12345 and 777 at
+200000 rounds, and the review's seed 4242 at 20000: all passed, 68 mutants
+caught each). New: `run_confirm` (R4b's P1 - P6 above; mutants: no
+confirming look, one in the round-robin slot too, `confirmed` ignored,
+round-mates not marked, the newest one-hit first, the tier below the busy
+hops never looked at - each fails); `run_mode_budget`
+(the two budgets over random mode sequences, analysis times drawn per look
+with a lagging EWMA: (a) without sweep mode the old rule's looks exactly,
+(b) a mode's debt run up and paid only by its own looks, (c) no first look
+inside the latest period across a change, (d) each budget's analysis <= its
+share x its own time + its cap + the 10 s ceiling's excess + two looks;
+mutants: one shared debt, a skip across a change, no floor in every mode,
+sweep mode planned from the EWMA alone); `sweep_sim` at 15 % with no floor
+per snapshot, and a liveness check: no hold later than R6 or the
+snapshots' analysis allow + a sweep (the mutant "1 s floor per snapshot"
+fails it). The first random run of `run_mode_budget` failed (seed 12345, 3
+of 100 runs): the other modes' estimates over 0.4 s, whose period the 10 s
+ceiling cuts - the old rule's own excess, missing from the bound (d); the
+bound was corrected, not the rule.
+
+*R3: looks without a hold* (one round, or paused; 60 s each, `scene_basic`):
+
+| case | looks / s | sigclass thread, % of a core |
+|---|---|---|
+| one round (H 6, five tuners) | 1.95 | 12.6 |
+| two rounds, paused | 1.98 | 12.3 |
+| one tuner, one hop | 1.74 | 10.8 |
+
+No hold, so no R6: the capture paces them (1.2 M samples at 2.4 MS/s =
+0.5 s a snapshot, all tuners at once) and the share - a look per
+analysis / 0.15 at the least; never the 100 looks a second a missing floor
+could have allowed.
+
+*A2: labels on the wide scene* (`scene_wide`, 100 - 1000 MHz, all five
+tuners; the reference = the same receiver in independent mode, a tuner 300
+kHz off each signal; a signal counts as labelled when a sweep track lies at
+its frequency, whatever the number of tracks - R10's count is another
+worker's; 3ed06f6d):
+
+| run | reference labels | labelled in sweep mode | all of them after | same class at the end | holds, start to start | pace ruled by R6 / CPU |
+|---|---|---|---|---|---|---|
+| R's run before R2 (300 s, 4 % with the 1 s floor) | 13 | 5 | not all | 5 | ~4.2 s | - |
+| 1 (600 s) | 12 | 12 | 349 s | 9 | 4.26 s | 139 / 2 |
+| 2 (600 s) | 13 | 13 | 296 s | 11 | ~4.2 s | 141 / 1 |
+| analysis x 4 (900 s) | 12 (run 1's) | 12 | 327 s | 9 | 4.74 s | 112 / 79 |
+
+Any label at 16 of 18 scene signals in each run (the two flat "bands" at
+935 / 947 MHz are noise to the classifier in every mode). Every hop was
+looked at by the end (`looked` 471, `busy` 0). Strays: none in run 1 and
+x 4; run 2 ended with one "lte" at 464.33 MHz (p 0.83, no scene signal
+there - not a pace question). The classes that differ from the reference
+are the classifier's (100.3 MHz wfm vs carrier, 446.006 MHz v23 vs carrier,
+one pocsag as carrier): the same snapshot classified twice, not the pace.
+Before R2 the run was ruled by the 1 s floor per snapshot once the first
+looks were spent, and a one-hit track waited for its hop's next round-robin
+visit (~27 min); now a one-hit track gets its confirming look in the next
+busy slot (R4b) and a hold costs 5 x the analysis / 0.15, under R6's 3.46 s
+on this PC.
+
+The pass time (every round reached by the round robin alone: 4 R holds; a
+hold every 3.46 s + the wait for the round - half a sweep on average - or
+the snapshots' analysis / 0.15 if more):
+
+| range | hops / rounds | sweep | hold, PC | round-robin pass, PC | hold, analysis x 4 | pass, x 4 |
+|---|---|---|---|---|---|---|
+| 100 - 1000 MHz (`scene_wide`) | 471 / 95 | 1.8 s (measured) | 4.3 s (measured) | 380 holds, 27 min | ~6.3 s + 0.9 s (first looks skip: 4.7 s measured over 900 s) | ~46 min |
+| 24 - 1765 MHz | 911 / 183 | ~3.5 s (scaled) | 3.46 + 1.75 = 5.2 s | 732 holds, 63 min | 5 x 47 ms x 4 / 0.15 = 6.3 s + 1.75 = 8.0 s | ~98 min |
+
+(analysis per snapshot here 47 ms median at x 1 - 189 ms counted at x 4 -
+so 5 snapshots at x 1 need 1.6 s at 15 %: R6 rules on the PC; at x 4 the
+CPU does.) The busy queue reaches the busy rounds much sooner: three holds
+of four, each busy round within 4/3 B + 2 holds (4 B + 2 with confirming
+looks), which is why every scene signal had a label after 5 - 6 minutes
+although a round-robin pass takes 27.
+
+*A3: the hold's price* (Signal ID off / on in turn inside one rig run, 5
+pairs at x 1, 3 at x 4; 60 s a phase on `scene_basic` 430 - 440 MHz, 90 s
+on `scene_wide`; held share = holds x 0.519 s / the phase, from heimdall's
+`look.done` and from the log - the two agreed in every phase; 3ed06f6d,
+before R4's held time):
+
+| scene | sweeps / min off | on | held share | pace ruled by R6 / CPU | holds start to start (median) | sigclass thread, % of a core |
+|---|---|---|---|---|---|---|
+| basic (H 6, R 2) | 1984 (1754 - 2143) | 1675 (1550 - 1833) | 14.7 - 15.6 % | 69 / 13 | 3.48 s | 5.9 - 8.2 |
+| wide (H 471, R 95) | 34.8 (32.0 - 44.0) | 28.7 (27.3 - 30.0) | 11.5 - 12.1 % | 104 / 0 | 4.33 s | 4.2 - 5.1 |
+| basic, analysis x 4 | 1693 | 1733 | 3.5 - 5.2 % | 3 / 13 | 12.2 s | 2.1 - 2.7 (+ the sleep) |
+| wide, analysis x 4 | 35.5 | 33.1 | 5.8 - 9.2 % | 9 / 29 | 4.9 s | 2.5 - 3.3 (+ the sleep) |
+
+The held share's bound is 15 % of the window + one hold: 18 holds in a
+60 s phase (15.6 %) is the most R6 allows there (0.15 x 60 + 0.519 = 9.5
+s). Sweeps lost: the held share and the wait for the round (wide: 0.84 s
+median from the ask to the hold's start, the round's next visit). The
+analysis per snapshot, wall time: 69 ms median on the basic scene, 56 ms on
+the wide (load 12 - 45); five snapshots at 15 % = 2.3 s, under R6's 3.46 s,
+so R6 rules at x 1; at x 4 the CPU (counted 4 x: 333 ms basic, 189 ms
+wide) rules, and on the wide scene the first looks' debt skips keep the
+gap under the share's 6.3 s. The thread's CPU stays under 15 % in every
+case; at x 4 the counted analysis is 64 looks x 368 ms / 180 s = 13 %
+(basic) and 188 x 208 ms / 270 s = 14.5 % (wide). R7 (held hops measured
+like their neighbours): per hop the zoomed view's noise median in sweeps
+with a hold vs without - equal on the basic scene's hops 3 - 5, within
+0.23 dB (median difference 0.0) over the wide scene's 53 hops. The sweep
+time readout: median unchanged on the basic scene (27 - 34 ms), a sweep
+with a hold up to 0.57 s; on the wide scene the median 1.84 -> 2.08 s.
+
+*A5: the order* (`scene_basic` 430 - 452 MHz, R 12, 240 s + 120 s with a
+zoomed page window): every round reached by hold 19 (P1's bound 4 R = 48);
+the round-robin slot every 4th hold exactly; busy picks: 48 + 25 in R4's
+order by the log's busy list, and 4 picks of round 11, whose hop is not in
+that list but holds tracks (three below the classifier's labels, 451.9 -
+452.9 MHz) - R4's "holding a track", which the log's list does not show;
+with a page window the
+never-looked busy rounds in view went first (holds 0 - 1), then the rest;
+R4b: 16 confirming holds, each right after a one-hit look of the
+earliest-looked wanting hop, after 1 - 2 holds, 0 violations of P5 / P6
+(the check fails on a copy of the log with one confirming hold logged as
+ordinary).
+
+*R2's checks of R's A6 steps* (`a6check.py`: the range change clears the
+tracks and looks again; tuners / dwell / resolution / gain keep them; a
+pause cancels the request and asks nothing while paused (R3, `hold_ms` 0);
+Signal ID off cancels; another client's pause; each mode change cancels on
+the way out, leaves no `sweep` key and no sweep tracks, and the way back
+looks again; heimdall stopped parks "no data from the receiver" and
+recovers; the settings replay holds within 30 s; a dongle losing packets
+still completes holds): 38 checks PASS on R's outputs (`wR/out/a6_*_d12`),
+and FAIL on a copy with two states changed. Not run on an ASan build, and
+the 20-minute soak (A9) not run on 3ed06f6d: the orchestrator runs both on
+the merged tree (R3's busy gate and R4's look state machine change what
+they would test).
+
+Not run: the MinGW and zig syntax checks (not on this machine), hardware,
+a Pi, Windows, macOS.
