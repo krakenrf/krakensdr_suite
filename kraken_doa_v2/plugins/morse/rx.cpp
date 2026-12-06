@@ -1472,13 +1472,14 @@ public:
             lock_ct_ = segs_.back().ctcss_hz;
         }
     }
-    // a word (stream ticks) with a tune's notes (at this tone) inside it -
-    // or within one spectrum frame of them: the tune detector sees frames, so
-    // a note at the tone in the frame next to a span may be the tune's
+    // a word (stream ticks) with a tune's notes (at this tone) inside it (no
+    // margin: a word cut next to a span ends its transmission, and the rest
+    // of the ID a letter gap later came out as a new, clean word - KB4LMN
+    // read B4LMN; a word near a span is the word-gap rule's)
     bool overlaps_tune(int64_t a, int64_t e) const {
         const int64_t off = G_ - 1;    // stream ticks -> level ticks
         for (const auto& t : tune_)
-            if (t.first < e + off + FRAME_TICKS && t.second > a + off - FRAME_TICKS) return true;
+            if (t.first < e + off && t.second > a + off) return true;
         return false;
     }
     // a word's edge a tune may have made: a tune (found at any tone) less

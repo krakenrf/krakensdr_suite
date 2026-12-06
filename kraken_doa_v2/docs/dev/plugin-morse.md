@@ -211,12 +211,14 @@ follows, every test number and the sources: `plugins/morse/README.md`.
   one frame late against the keyed tone; two frames in a row with another
   note make a TUNE span (trimmed of the tone's on-runs at both ends - the
   next ID's first mark). In a span the key is held off and the transmission
-  ends; a word with a span in it, or within one spectrum frame (16 ticks,
-  the detector's resolution) of one, is CUT and ends its transmission
-  (round 3: `TUNE_TOUCH`, 1 unit clamped to 4 - 15 ticks, deleted; with
-  no margin at all h2's turns_3_d0_same lost KB4LMN: the second W2XYZ,
-  touching its tune, was counted at the tune's tone and no new tone was
-  acquired for 20 s). The channel's spectrum (view 1, sideband pairs
+  ends; a word with a span in it is CUT and ends its transmission (round 3:
+  no margin - `TUNE_TOUCH`, 1 unit clamped to 4 - 15 ticks, deleted; the
+  word-gap rule below covers a word near a span. A margin of one spectrum
+  frame was tried and reverted: a word cut next to a span ends its
+  transmission, and the rest of the ID a letter gap later came out as a
+  new, clean word - B4LMN for KB4LMN, D6EFG, TE3FOX: 5 new wrong names in
+  the first 1,004 runs of the reduced matrix. The h2 scene it was for,
+  turns_3_d0_same, names every fox with the replay limit below). The channel's spectrum (view 1, sideband pairs
   around the channel's centre) counts only from where the frame's carrier
   segment settled (`frame_centred`, `Segment::settled_abs`): a second fox
   120 Hz from the first made a +-359 Hz pair 22 dB over its background in
