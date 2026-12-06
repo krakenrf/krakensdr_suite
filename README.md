@@ -660,8 +660,13 @@ ADS-B, DAB and more - right above the signal on the spectrum, and lists them
 in the box. Click a label to tune the selected VFO to that signal with the
 right decoder, demod and bandwidth. It looks at half a second of one tuner
 every few seconds, a few percent of one core, and needs the model file
-`kraken_doa_v2/sigclass.model`. It pauses in Sweep mode, where the tuners
-hop too fast to look at one band.
+`kraken_doa_v2/sigclass.model`. In Sweep mode the tuners hop too fast to
+look at one band, so for each look the sweep waits half a second on one
+step (the box says so; at most 15 % of the sweep's time, busy steps first).
+The labels appear on the sweep's spectrum; a click on one zooms in on the
+signal - nothing is tuned in that mode. This needs heimdall and the
+receiver from the same version; with an older heimdall Signal ID stays
+paused in Sweep mode.
 
 ### Recording and logging
 

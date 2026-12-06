@@ -228,7 +228,7 @@ the job's scratch directory (not committed). The established setup:
 | Spectrum views (FFT message type 7); the Display box's Data rate (the receiver's byte counters, `NET_STATS:`; the page's own count; over whole sweeps in sweep mode); the live waterfall's recolour (and why Auto doesn't); the picture (PNG) of the spectrum and the waterfall | `spectrum-views.md` |
 | Noise floor (the spectrum's 0 dB) | `noise-floor.md` |
 | Bearing spectrum: the spectrum coloured by the DoA of each point (FFT message type 9, `BIN_DOA:`) | `bearing-spectrum.md` |
-| Signal ID: every signal labelled with its type (the classifier core, training, the runtime service, `SIGCLASS:`, the labels and the box); the Bands bar (worldwide ITU bands over the spectrum, the table and its sources) | `signal-classifier.md` |
+| Signal ID: every signal labelled with its type (the classifier core, training, the runtime service, `SIGCLASS:`, the labels and the box; in sweep mode looks on a held round - `set_sweep_look`, the rules R1 - R12, the `sweep` key of its message); the Bands bar (worldwide ITU bands over the spectrum, the table and its sources) | `signal-classifier.md` |
 | VFO audio (mixer, latency control; the USB / LSB / CW demodulators, CW pitch / filter) | `vfo-audio.md` |
 | FFT (pffft); liquid-dsp | `fft-pffft.md`, `liquid-dsp.md` |
 | Digital decoders: engine, AFC, protocol receivers, decoder tabs and tables | `digital-decoders.md` |
