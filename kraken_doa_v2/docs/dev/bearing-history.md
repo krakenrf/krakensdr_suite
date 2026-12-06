@@ -2858,7 +2858,11 @@ every 60 s of writing, archives by the rotation):
 
   Budgets (the work order's; the target is a Pi 4, 3-5 x slower): IDW <= 5 ms - 0.14 ms; X forms <= 1.3 x the sum
   per track - 0.98-1.05 x (checked by `t_nav host 7 100 x`); ACT of a VFO over 200 files <= 150 ms - 36-49 ms; ACT of an
-  ID / X on 7 d x 100 IDs <= 300 ms - 208-240 ms (checked); NEXT within a day <= 30 ms - 1-5 ms, the worst case over 200 files 33 ms (checked by `t_nav
+  ID / X on 7 d x 100 IDs <= 300 ms - 208-240 ms, but 326 ms for X on 2 tracks (I 155 ms) in the final run at load
+  ~11 (every time there ~35 % up, the ratios unchanged: Q X 918 / 885 ms, IDT X 322 / 328 ms): the budget is NOT
+  met under that load. Its cost is the heads: a piece's head holds every ID of its minute (here 100, ~500 bytes),
+  inflated and decoded whole for one ID (`bids::dec_head`) - a decoder that skips the other IDs' entries is the
+  lever, not built (the I forms share it); NEXT within a day <= 30 ms - 1-5 ms, the worst case over 200 files 33 ms (checked by `t_nav
   files`, also that a search opens only the files it reaches). Over ~300 ms: an X's `BRG_HIST_Q` over 7 days of IDs heard every second, as the I handle's own (600-775
   ms in fix round 3's table): it decodes every point (the history's cells need them) and the read limit bounds it
   (64 MiB over all tracks together - here just under it; more and it is cut, flag 16). NEXT of an ID whose run is
