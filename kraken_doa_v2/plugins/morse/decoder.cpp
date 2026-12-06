@@ -195,6 +195,11 @@ std::vector<Token> pattern_of(const std::string& text) {
 
 struct Transmitter {
     std::string id, label, callsign;
+    // its DoA packets sent (host time, in start order): never the same
+    // samples twice - an ID read before the carrier was known as FM gave its
+    // marks and the carrier-down then the whole burst; a channel handing the
+    // transmitter over to a clearer one flushed the same word's marks again
+    std::deque<std::pair<double, double>> sent;
     int fox = -1;                  // ARDF number, -1 = not an ARDF code
     double freq = 0;               // Hz from the input's 0 Hz
     std::string mode;
@@ -256,10 +261,6 @@ struct ChanState {
     bool fm = false;
     int64_t att_seg = 0;           // the segment attributed to id (0 = none)
     double att_to = -1e18;         // packets sent up to (host time)
-    // mark packets sent (emit; host time): the whole carrier's packets leave
-    // these samples out - an ID read before the carrier was known as FM gave
-    // its marks, the carrier-down then the whole burst (never twice)
-    std::deque<std::pair<double, double>> marks_sent;
     bool presumed = false;         // id presumed for this burst, no ID read in it yet
     int64_t seen_burst = 0;        // the burst presumption was decided for
     int64_t named_burst = 0;       // the last burst an ID named
@@ -795,18 +796,10 @@ private:
             t.keep_s = keep_s_;
             host.talker(t);
             x.packets++;
+            mark_sent(x, p0, p1);
         };
-        for (; a < e - 0.01; a += PACKET_S) {
-            // the piece less the samples a mark packet already gave
-            double p0 = a;
-            const double p1 = std::min(e, a + PACKET_S);
-            for (const auto& [m0, m1] : c.marks_sent) {
-                if (m1 <= p0 || m0 >= p1) continue;
-                if (m0 - p0 >= 0.01) one(p0, m0);
-                p0 = std::max(p0, m1);
-            }
-            if (p1 - p0 >= 0.01) one(p0, p1);
-        }
+        for (; a < e - 0.01; a += PACKET_S) unsent(x, a, std::min(e, a + PACKET_S), one);   // less what was sent
+        prune_sent(x);
         c.att_to = std::max(c.att_to, e);
         c.id_last_e = std::max(c.id_last_e, e);
         x.last_t = std::max(x.last_t, e);
@@ -888,12 +881,12 @@ private:
             for (const auto& ci : rx_.channels())
                 if (ci.chan == c.chan && ci.tone_hz > 0) bw = 2 * ci.tone_hz + 400;
         }
-        for (double a = ta; a < te - 0.01; a += 0.24) {
+        auto one = [&](double p0, double p1) {
             kp::Talker t;
             t.id = c.id;
             t.label = x.label;
-            t.start_s = a;
-            t.end_s = std::min(te, a + 0.24);
+            t.start_s = p0;
+            t.end_s = p1;
             t.packet = true;
             t.freq_hz = c.freq;
             t.bw_hz = bw;
@@ -901,10 +894,35 @@ private:
             t.keep_s = keep_s_;
             host.talker(t);
             x.packets++;
-            c.marks_sent.emplace_back(t.start_s, t.end_s);
+            mark_sent(x, p0, p1);
+        };
+        for (double a = ta; a < te - 0.01; a += 0.24) unsent(x, a, std::min(te, a + 0.24), one);
+        prune_sent(x);
+    }
+
+    void mark_sent(Transmitter& x, double p0, double p1) {
+        x.sent.insert(std::lower_bound(x.sent.begin(), x.sent.end(), std::make_pair(p0, p1)), {p0, p1});
+    }
+    void prune_sent(Transmitter& x) {
+        const double old = host.time() - host.stream_reach_s() - 1;   // no packet can start before it
+        while (!x.sent.empty() && x.sent.front().second < old) x.sent.pop_front();
+        while (x.sent.size() > 4096) x.sent.pop_front();
+    }
+
+    // [a, e) less the samples a packet of the transmitter already holds:
+    // fn(p0, p1) for each piece left (>= 10 ms; found first - fn adds to x.sent)
+    template <class F>
+    void unsent(const Transmitter& x, double a, double e, F&& fn) const {
+        std::vector<std::pair<double, double>> left;
+        double p0 = a;
+        for (const auto& [m0, m1] : x.sent) {
+            if (m1 <= p0) continue;
+            if (m0 >= e) break;
+            if (m0 - p0 >= 0.01) left.emplace_back(p0, m0);
+            p0 = std::max(p0, m1);
         }
-        const double old = host.time() - host.stream_reach_s() - 1;
-        while (!c.marks_sent.empty() && c.marks_sent.front().second < old) c.marks_sent.pop_front();
+        if (e - p0 >= 0.01) left.emplace_back(p0, e);
+        for (const auto& [l0, l1] : left) fn(l0, l1);
     }
 
     // the keying's clarity on a channel now (its levels' contrast)
