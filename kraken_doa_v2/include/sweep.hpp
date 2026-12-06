@@ -164,6 +164,43 @@ uint32_t grid_id();   // the current grid's id (0 = none)
 bool pooled_db(double lo_hz, double hi_hz, int points, std::vector<float>& db, double* first_hz,
                double* step_hz, double* bin_hz);
 
+// --- Signal ID in sweep mode (2026-12-06; docs/dev/signal-classifier.md, "Sweep mode: looks on
+// a held round") - read-only snapshots for the service's thread; nothing here is held across an
+// analysis, and the engine's hot path gets no new lock (the busy flags are written with the hop,
+// under the store's own lock) ---------------------------------------------------------------
+struct LookPlan {
+    bool ok = false;           // a plan with a store (in sweep mode)
+    uint32_t gen = 0;          // + 1 on every plan change (range, tuners, dwell, resolution, the tuner count)
+    uint64_t range_key = 0;    // changes with the range only (start, stop): the hops are other hops
+    int64_t start = 0, stop = 0, f0 = 0, step = 0;   // hop h's centre: f0 + h * step (Hz)
+    int H = 0, R = 0, Kp = 0, N = 0, dwell = 0;
+    uint32_t tuners = 0;
+    int blo[8] = {-1, -1, -1, -1, -1, -1, -1, -1}, bhi[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
+    bool any = false;          // a hop stored on this grid (the sweep delivers)
+    uint32_t done = 0;         // sweeps completed on this grid
+    float last_s = 0;          // the last complete sweep's duration (0: none yet)
+};
+bool look_plan(LookPlan& out);
+// per hop of the plan in force: 1 = busy (R5: a level noise alone gives in < 1 hop of 20 - its
+// last measurement; signal_classifier.md), 0 = not, or not measured yet. Empty without a plan.
+// bits (optional): which of the three tests fired (rules::hop_busy) per hop
+void busy_map(std::vector<uint8_t>& out, std::vector<uint8_t>* bits = nullptr);
+// R5's counters since the plan began (the table: measured hops, flagged hops, per test)
+struct BusyStats {
+    uint64_t hops = 0, busy = 0, bin = 0, win = 0, floor = 0;
+};
+BusyStats busy_stats();
+// the windows pages show (SWEEP_VIEW, per connection - websocket_server.cpp, uWS loop): each
+// page's [lo, hi] (Hz; lo >= hi = the whole range). Signal ID prefers the hops in a zoomed one
+void set_page_views(std::vector<std::pair<double, double>> v);
+std::vector<std::pair<double, double>> page_views();
+// R7: while a look stands (the service asked heimdall to hold a round), a hop is measured from
+// the plan's packets per hop - its first ones - and the held rest is not averaged into it
+void set_look_standing(bool on);
+// the plan's hops / rounds (atomics: the state message's figures without the store's lock)
+int plan_hops();
+int plan_rounds();
+
 // The engine's worker thread (main.cpp)
 void start();
 void stop();
