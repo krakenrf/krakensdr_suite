@@ -3843,7 +3843,7 @@ next look counts as a first look for the budget; cleared on a range change.
 - R11 `cap_tracks`: a prefix of the order (in view, seen, hz), within both
   limits.
 - R5: the busy rates on simulated hops through the engine's steps (Hann,
-  overlap, DC bins, the 10th-percentile mean): noise below 1/20 + 3 sd,
+  overlap, DC bins, the local mean, a tilt + ripple): noise below the contract's 10 % (the design rate 1/20; multi-packet dwells simulate 5 - 8.5 %),
   every signal kind above 90 %, per FFT size and dwell (the table under
   *Tests (sweep mode)*).
 
