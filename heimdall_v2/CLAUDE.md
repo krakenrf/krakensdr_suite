@@ -190,7 +190,12 @@ Hardware and replies
   earliest-arrival line - every kept sample is from that instant minus the
   fastest USB delivery or later) and the downstream flush (under
   `settings_mutex`). A silent dongle keeps the flag at 1 (status
-  `stalled_tuners`). No output per hop; its flushes are quiet and never
+  `stalled_tuners`). The guarantee says nothing of contiguity: a hop's
+  flush and gate drop samples of EVERY channel, also of a tuner that does
+  not move, and a hop shorter than a packet sends no flagged packet - a
+  client that needs contiguous samples across packets must also watch the
+  header's `frequency_change_counter` (`docs/dev/operating-modes.md`,
+  *What the guarantee does NOT say*). No output per hop; its flushes are quiet and never
   count as coherence losses. Hops use the fast tune call; the tuners are
   finished (`rtlsdr_finish_tune`) whenever the sweep stops moving them,
   before any calibration. The guarantee covers the header's per-channel

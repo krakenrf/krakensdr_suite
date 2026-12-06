@@ -258,6 +258,25 @@ The reordering of the header's reads is invisible in coherent mode (the
 same values; the discrete scanner's hops are ordered the same way and gain
 the same property).
 
+**What the guarantee does NOT say: contiguity** (a fact clients must
+know, found 2026-12-06 by Signal ID's snapshot trace,
+`kraken_doa_v2/docs/dev/signal-classifier.md`, *Tests (sweep mode)*). A
+hop's downstream flush and its gate drop samples of EVERY channel: also
+those of a tuner that does not move. Examples: a tuner on the only hop of
+its block, or a block shorter than the plan's rounds - in 430 - 440 MHz
+with 5 tuners, tuners 0 - 3 stand in round 1. When the hop takes less
+than a packet (the fast tune + a 2 - 5 ms settle, against 6.8 ms a
+packet), no packet goes out flagged. Such a tuner's stream then shows the
+same frequency, no flag and no TCP gap on both sides of the hop, yet one
+packet (16384 samples) or more is missing between them (measured: a CW
+steps by exactly its rotation over one packet). So **a client that needs
+contiguous samples across packets must also watch the 8091 header's
+`frequency_change_counter`** (+ 1 per round in sweep mode). A move of it
+between two packets means samples may be missing, on every channel.
+With K' = H (one round) the counter still moves every dwell, but nothing
+moves, so nothing is flushed. Signal ID's tap restarts a tuner's run when
+the counter moves in a plan of more than one round.
+
 **Coherent mode** is unchanged except: the header's reads reordered (above),
 the conversion worker's per-set mode load, `for_each_tuner` moved to
 `for_each_tuner.hpp` (the same code), the status JSON / STATE carry a
