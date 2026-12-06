@@ -33,6 +33,9 @@ static_assert(RING_S == kp::STREAM_DEFAULT_S, "the default stream is the SDK's")
 // every VFO's granted longer streams together (KEEP_TOTAL_BYTES)
 std::mutex keep_mu;
 double keep_total = 0;
+// bumped whenever a grant's bytes come back: a VFO that got less than it
+// asked for tries again at its next block
+std::atomic<uint64_t> keep_gen{0};
 
 constexpr size_t MAX_FRAMES = 400;   // waiting frames (a few seconds at the narrowest bandwidths)
 constexpr size_t MAX_SPANS = 200;
@@ -149,11 +152,17 @@ void TalkerDoa::update_want_locked() {
     want_keep_ = w;
 }
 
+TalkerDoa::~TalkerDoa() {
+    std::lock_guard<std::mutex> lk(ring_mu_);
+    release_keep_locked();   // (a VFO deleted: its share of the budget back)
+}
+
 // (ring_mu_ held) its share of KEEP_TOTAL_BYTES back
 void TalkerDoa::release_keep_locked() {
     if (keep_bytes_ > 0) {
         std::lock_guard<std::mutex> g(keep_mu);
         keep_total = std::max(0.0, keep_total - keep_bytes_);
+        keep_gen++;
     }
     keep_bytes_ = 0;
     keep_ = false;
@@ -276,15 +285,20 @@ void TalkerDoa::add_block(const SharedDecimator::MultiChannelDecimated& d) {
         // keep the samples themselves: RING_S as floats, or what a plugin was
         // granted (kp::Host::keep_stream) as 16-bit
         const double want = want_keep_.load(std::memory_order_relaxed);
-        if (!raw_mode_ || wide_ || m != ring_m_ || rate != ring_rate_ || raw_cap_ == 0 || want != keep_want_) {
+        // (less than the VFO's own share because the others had the budget: again when some came back)
+        const bool retry = want > RING_S && keep_gen.load() != keep_gen_seen_ && m == ring_m_ && rate == ring_rate_ &&
+                           keep_s_ + 0.05 < kp::stream_grant(want, rate, m);
+        if (!raw_mode_ || wide_ || m != ring_m_ || rate != ring_rate_ || raw_cap_ == 0 || want != keep_want_ || retry) {
             // (re)made - a new request, rate or antenna count: the samples
             // held so far are dropped (packets over them count as 'gap')
             release_keep_locked();
             double g = 0;
             if (want > RING_S) {
                 std::lock_guard<std::mutex> gl(keep_mu);
-                const double avail = std::max(0.0, KEEP_TOTAL_BYTES - keep_total);
+                // (a sample short: the ring holds ceil(g x rate) + 1)
+                const double avail = std::max(0.0, KEEP_TOTAL_BYTES - keep_total - 8.0 * m * sizeof(std::complex<int16_t>));
                 g = kp::stream_grant(want, rate, m, std::min(kp::STREAM_KEEP_BYTES, avail));
+                keep_gen_seen_ = keep_gen.load();
                 if (g > 0) {
                     keep_bytes_ = (std::ceil(g * rate) + 1) * m * static_cast<double>(sizeof(std::complex<int16_t>));
                     keep_total += keep_bytes_;
@@ -710,16 +724,12 @@ void TalkerDoa::add_packet(const dig::TalkerSpan& s) {
             if (!p.coded) p.bad = true;
         }
     if (low) prune_done_locked(low);
-    bool gone = false;
+    // (one dropped or taken out already still counts: it overlapped this one as well)
     for (auto& d : done_)
-        if (!d.gone && d.a < p.b && p.a < d.b && d.id != p.id && same_channel(d.freq, d.bw, p.freq, p.bw)) {
+        if (d.a < p.b && p.a < d.b && d.id != p.id && same_channel(d.freq, d.bw, p.freq, p.bw)) {
             if (!p.coded) p.bad = true;
-            if (!d.coded) {
-                withdraw_locked(d, t);
-                gone = true;
-            }
+            if (!d.coded && !d.gone) withdraw_locked(d, t);
         }
-    if (gone) std::erase_if(done_, [](const Done& d) { return d.gone; });
     packets_.push_back(std::move(p));
     while (packets_.size() > 20000) packets_.pop_front();
 }
@@ -1026,6 +1036,9 @@ void TalkerDoa::update(MUSICProcessor& mp, std::vector<TalkerFrame>* out) {
                 pstats_.ok++;
             } else {
                 packet_drop_locked(p.id, 'o', p.lag, t);
+                // still there for a later packet over the same samples (in no sum)
+                done_.push_back({p.id, p.a, p.b, p.rate, p.freq, p.bw, 0, {}, p.coded, true});
+                while (done_.size() > KEPT_PACKETS) done_.pop_front();
             }
             packets_.pop_front();
         }
@@ -1169,12 +1182,14 @@ void TalkerDoa::update(MUSICProcessor& mp, std::vector<TalkerFrame>* out) {
         auto it = talkers_.find(j.id);
         if (it == talkers_.end() || it->second.seq != j.seq) continue;   // reset / a newer transmission meanwhile
         TalkerInfo& in = it->second.info;
-        if ((in.packet || in.spatial) && in.doa >= 0 && t - it->second.hist_ms >= PACKET_HIST_MS) {
+        if ((in.packet || in.spatial) && t - it->second.hist_ms >= PACKET_HIST_MS) {
             // an aircraft's bearing track: the previous bearing every PACKET_HIST_MS
             // (a packet talker's row at the time of the newest samples behind
             // that bearing - not when it was computed: the morse plugin's fox
-            // bursts are reported at their end, up to 30 s later)
-            if (it->second.hist_ms) {
+            // bursts are reported at their end, up to 30 s later). The clock
+            // starts at the first bearing: a fox's first burst is a row when
+            // its second comes (it waited for a third)
+            if (it->second.hist_ms && in.doa >= 0) {
                 in.hist.push_back({in.packet && it->second.hist_t_ms ? it->second.hist_t_ms : in.spec_ms, in.doa, in.conf, in.tx_frames});
                 if (in.hist.size() > MAX_HIST) in.hist.erase(in.hist.begin());
             }

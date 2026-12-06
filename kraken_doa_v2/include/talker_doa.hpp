@@ -230,6 +230,10 @@ constexpr size_t DROPS_KEPT = 20;
 
 class TalkerDoa {
 public:
+    TalkerDoa() = default;
+    ~TalkerDoa();
+    TalkerDoa(const TalkerDoa&) = delete;
+    TalkerDoa& operator=(const TalkerDoa&) = delete;
     // on while the VFO's digital decoder is on; off forgets everything
     void set_active(bool on);
     bool active() const { return active_.load(std::memory_order_relaxed); }
@@ -409,6 +413,7 @@ private:
     float keep_scale_ = 1;
     int keep_bw_ = 0;          // the bandwidth keep_scale_ is for
     double keep_bytes_ = 0;    // its share of KEEP_TOTAL_BYTES
+    uint64_t keep_gen_seen_ = 0;   // the budget's generation at the last grant (a smaller one is retried when it moves)
     void release_keep_locked();
     void free_ring();
     // false: not all of [a, b) is held (*why: 'l' late - gone from a full
