@@ -94,6 +94,11 @@ void set_record_voice_handler(RecordVoiceHandler h);
 // can't name (yet) - its samples belong to no talker.
 struct TalkerSpan {
     std::string plugin, id, label;
+    // the label was sent in a plugin's private scope not kept (kp::Host::
+    // private_scope): shown on the page, never stored or given to the AI
+    // assistant (the id - from the clear header - stays). A private packet
+    // also comes without its position (no array calibration sample)
+    bool label_private = false;
     uint64_t start = 0, end = 0;
     bool closed = false;
     float rate = 0;
@@ -124,6 +129,7 @@ using TalkerHandler = std::function<void(const TalkerSpan&)>;
 // measured from the VFO stream samples [start, end) of every antenna
 struct SpatialReport {
     std::string plugin, id, label;
+    bool label_private = false;   // as TalkerSpan's
     uint64_t start = 0, end = 0;
     float rate = 0;
     double delay_us = NAN, power_db = NAN, snr_db = NAN, avg_s = 0;
@@ -312,7 +318,9 @@ public:
     // events: those with seq > events_after (at most max_events)
     // tables: include the plugins' tables (kp::Host::table_*) - large, so
     // the 4 Hz push sends them at most once a second
-    std::string status_json(uint64_t events_after, size_t max_events, bool tables = false) const;
+    // withhold_private: without the private output that isn't kept (events,
+    // table rows - kp::Host::private_scope): the AI assistant's view
+    std::string status_json(uint64_t events_after, size_t max_events, bool tables = false, bool withhold_private = false) const;
     uint64_t last_event_seq() const { return report_.last_seq(); }
     Report& report() { return report_; }
 

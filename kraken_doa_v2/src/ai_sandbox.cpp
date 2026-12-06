@@ -40,7 +40,7 @@ constexpr const char* TURN = "ai/state/turn";   // the running turn's start (ms)
 // would not start with the folder masked.
 const char* const SECRETS[] = {"api_token", "doa_settings.json", "server.key", "krakensdr-ca.key", "*.unreadable-*",
                                "*.retired-*", "*.key.tmp", ".make-cert.*", "ai/ai_config.json", "ai/run", "ai/state",
-                               "noise_floors.json", "rdf_session.bin"};
+                               "noise_floors.json", "rdf_session.bin", "secrets"};
 const char* const HOME_SECRETS[] = {
     ".claude", ".claude.json", ".ssh", ".gnupg", ".netrc", ".git-credentials", ".aws", ".docker", ".pki", ".mozilla",
     ".bash_history", ".python_history", ".lesshst", ".viminfo",

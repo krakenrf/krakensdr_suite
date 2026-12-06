@@ -200,15 +200,107 @@ SX127x header checksum.
 
 **Meshtastic**: the clear 16-byte `PacketHeader` (to, from, packet id, flags =
 hop limit / hop start / want-ack, channel hash, next hop, relay node). The
-payload is decrypted **only with the published default channel key**
+payload is decrypted with the **published default channel key**
 (`d4f1bb3a20290759f0bcffabcf4e6901`, the public "AQ==" / PSK 0x01 key the
 Meshtastic project documents - anything sent with it is readable by anyone)
-with AES-128-CTR (nonce = packet id little-endian + sender node + block
-counter). The `Data` protobuf is parsed for `portnum` and the common ports:
-TEXT_MESSAGE (public channel text), POSITION (map points), NODEINFO (long /
+and with the keys of **private channels the user entered** (below), with
+AES-CTR (nonce = packet id little-endian + sender node + block counter;
+AES-128 or AES-256 by the key). Every key - the default one too - is
+accepted only when the decrypted bytes pass the **strict** `Data` parse
+(below); the `Data` protobuf is then parsed for `portnum` and the common
+ports: TEXT_MESSAGE (channel text), POSITION (map points), NODEINFO (long /
 short name, hardware), TELEMETRY, ROUTING. A packet on any **other** channel
-is **not** decrypted - only its clear header is shown. Private keys are never
-guessed or brute-forced.
+is **not** decrypted - only its clear header is shown (a channel without a
+key is never shown as decoded: 0 of 3 x 10^7 random packets, *Tests*). A
+packet with a default channel's hash whose content fails the check is shown
+header only ("a default channel's hash, but the content check failed") and
+counted in the fact Packets ("N Meshtastic with the default key failed the
+content check"): a parser too strict for new firmware's traffic is SEEN,
+never silently loosened. A
+**direct message** (firmware 2.5+: public-key encrypted, channel hash 0, to
+one node) is shown as such with its clear header. Keys are never guessed,
+derived, recovered or brute-forced.
+
+### Private channels (your keys)
+
+For Meshtastic private channels **you are authorized to use** (your own mesh,
+your group's): option **Private channels** (`keys`, a secret option - SDK.md
+*Secret options and private output*). An entry = a **name** + a **value**:
+
+- name = the channel's name exactly as the Meshtastic app shows it (it is
+  part of the channel hash; a channel without a name: its preset's name,
+  `LongFast` ...), value = the channel's key as the app shows it: base64
+  (standard or URL alphabet, padding optional), or hex `0x...`. A 1-byte PSK
+  (2-255 = the default key with n - 1 added to its last byte, 0 = no
+  encryption), 16 bytes (AES-128) or 32 bytes (AES-256). The public default
+  key itself (`AQ==`, or its 16 bytes, under any name) is refused - "NOT
+  USED - this is the public default key: that traffic is decoded already" -
+  so public traffic never becomes "private";
+- or value = the channel **URL** (`https://meshtastic.org/e/#...`, also
+  `/e/?add=true#...` and `#...?add=true`): every channel in it with its own
+  name and key (a secondary without a key uses the primary's); the entry's
+  name is then only its name. Its LoRa config's preset / region / slot are
+  used for the slot. A channel of the URL with the public default key (a
+  public primary beside a private secondary - a common setup) is listed as
+  "the public default key (decoded already, not as yours)" and its slot
+  watched, its key never used as yours; a URL of public channels only is
+  refused. A URL is refused as a whole, with its reason, when a channel uses
+  **authenticated encryption** (`use_aead`, AES-CCM - "not supported yet"),
+  a channel without a name is on a modem preset the plugin has no name for
+  ("unknown modem preset N: enter the channel by name"), or a number of its
+  LoRa config is out of range (modem preset / region / slot beyond 2^31 - 1,
+  a region code the plugin doesn't know) - never reinterpreted.
+
+The receiver keeps the entries in its key store (kraken_doa: the page's
+control, `secrets/decoder_secrets.json`, receiver-wide, owner-only; a stored key is
+never shown again, saved with a VFO, put into a recording or given to the AI
+assistant). The plugin never prints a key: a bad entry is named by its label
+in the fact "Private channels" ("Ops: NOT USED - the key is 3 bytes ...").
+
+How a key is used (only what the entry is for):
+- tried **only on packets whose header channel hash equals that channel's**
+  (XOR of the name's bytes and the expanded key's; `LongFast` + the default
+  key = 0x08) - never every key on every packet - wherever such a packet is
+  heard; then the default key as before;
+- accepted only on a **strict** `Data` parse (`mesh::data_strict_ok`: every
+  byte used, fields 1-10 in order with their wire types, minimal varints, a
+  portnum 1-511 plus at least one more field, a text's UTF-8 valid). Another
+  channel with the same 1-byte hash (1 in 256) decrypts to random bytes:
+  measured false accepts below (*Tests*, Private channels). A packet of the
+  channel's hash that no key decoded is counted on the channel ("N packets
+  of its hash failed the content check") - a key that doesn't fit, a
+  foreign channel of the same hash, or a parser too strict for new traffic:
+  visible, not silent;
+- the PRIMARY channel's frequency slot (its name's hash, `mesh_freq_hz`; a
+  URL's channel_num) is watched in each region in use, priority after the
+  explicit / learned channels, within the CPU budget (`Watching`: "(private
+  channel)"); the search still finds anything else. A plain `Name=Key` entry
+  can't say whether the channel is a primary: the fact says "if it is the
+  primary channel: LongFast slot ... watched". A private SECONDARY is sent on
+  its primary's slot - with a public primary that is the default channel's
+  slot, watched anyway, and the key decodes the secondary's packets
+  wherever they are heard; a URL carries the real primary / secondary
+  layout.
+
+**Private output**: everything decoded with your key - the event (`💬 [Team]
+!b2000002: ...`), the node's row and details, its talker label / position,
+the map point, its name in later events - is sent inside a `kp::PrivateScope`
+of the entry's label. kraken_doa shows it live; it is written to the decoder
+log (and given to the AI assistant, array calibration, the web mapper) only
+while that entry's **Keep** is on (off by default). Keep belongs to the
+ENTRY: a URL entry's channels share one. A node row that mixes public and
+private fields is private (`Node::priv`: every label that contributed), and
+stays so - with its private fields on the page - until the node expires (an
+hour unheard), also after its entry was removed. A PUBLIC packet's own event
+and map point carry nothing private-derived: a node whose name came from a
+private NODEINFO is named by its `!id` there, unscoped. Header-only output
+(IDs, hops, hash, frequency) and the talker ID / bearing stay public. Facts
+carry counts, names, ciphers, hashes and slots only.
+
+The direct-message label is a heuristic: a packet with channel hash 0, sent
+to one node, that no key decoded, is labelled "direct message (public-key
+encrypted)" - a keyless channel whose hash happens to be 0 is labelled so
+too.
 
 **LoRaWAN**: uplinks, gateway downlinks and class-B beacons - the clear
 MAC header only: MHDR, DevAddr, FCtrl / FCnt / FPort for data frames,
@@ -225,9 +317,10 @@ logged for it.
 **Other LoRa** (private links, proprietary systems): the PHY payload as
 hex in the raw log, length, CRC / parity state, sync word.
 
-Meshtastic vs LoRaWAN is decided by whether the default-key decrypt yields a
-valid `Data` protobuf (or the header is a broadcast with sane hop fields);
-otherwise the frame is read as LoRaWAN, else as raw LoRa.
+Meshtastic vs LoRaWAN is decided by whether a user key (strict) or the
+default key yields a valid `Data` protobuf (or the header is a broadcast with
+sane hop fields, or a direct message: hash 0, unicast, sync 0x2B); otherwise
+the frame is read as LoRaWAN, else as raw LoRa.
 
 ## ID separation (a DoA per transmitter)
 
@@ -461,6 +554,104 @@ packets' own covariances - "[n by code]"):
 - Old plugin + new kraken_doa: works as before (no covariance sent: the
   stream path, 4 / 4 eu868, the busy scene's overlap drops as before).
 
+**Private channel tests** (2026-12-04; TEST keys invented for the scene,
+never a real one):
+- AES: FIPS-197 C.1 (AES-128) and C.3 (AES-256) blocks, SP 800-38A F.5.1
+  (CTR-AES128) and F.5.5 (CTR-AES256) - all equal; the generator's
+  AES-128 / 256-CTR = the `cryptography` library's (an independent
+  implementation) on 400 random keys / nonces / lengths. PSK forms (base64
+  std / URL / unpadded, `base64:`, `0x` hex, 64 hex characters; 3-byte,
+  bad-padding, non-canonical, whitespace values refused), the default key
+  expansion (n = 2 -> last byte 0x02, n = 255), `LongFast` + default = 0x08,
+  a hand-built ChannelSet URL (2 channels, a secondary without a key, LoRa
+  config region ANZ; `?add=true`, no scheme; a foreign host, no `#`, a
+  truncated set refused).
+- **False accepts of the strict parse** (a wrong key = random plaintext):
+  exact, by counting the accepted byte strings per length (scratch
+  `fa_dp.py`): 0 at 2-3 bytes, 3.9e-6 at 4, 3.8e-5 at 7 (portnum + one
+  fixed32: a routing-ACK-like shape), 3.1e-8 at 16-130 bytes, 1.2e-10 above;
+  mean 1.8e-8 over 10-237 bytes. Measured: 0 of 10^7 packets (random header,
+  random ciphertext 10-237 bytes, decrypted with a random AES-128 / AES-256
+  key; the old loose parse accepted 334 of them, 3.3e-5), and the
+  parser alone 144 of 2 x 10^8 random 2-61-byte strings, per length as
+  counted (4: 4.5e-6, 7: 3.4e-5, 8: 6e-7). A packet of another private
+  channel reaches the parse only on the same 1-byte hash (1 / 256): ~1e-10
+  per foreign packet. No real private packets were at hand (the MQTT
+  references of 2026-10-16 were not kept), so the "real packets with wrong
+  keys" part ran on the scene's same-hash wrong-key node only.
+- `tools/scene_mesh_private.json` (ANZ LongFast around 919.875 MHz, 11 s, 5
+  antennas, `decoder --file x.cu8 --channels 5 --uca 0.12 --rf 919.875e6
+  --secret keys:Team=<key> --secret keys:Field=<key>`; the keys are in the
+  scene's comment): Team (AES-128) 6 / 6 packets and Field (AES-256) 7 / 7
+  decoded, every event / row / talker / map point of them inside
+  `[private Team]` / `[private Field]`, 0 private content outside a scope;
+  the unknown-key node (Ridge), the same-hash wrong-key node and the direct
+  message 0 decodes (header only); the default-channel node public as
+  before; all 8 bearings exact (40 / 110 / 200 / 160 / 70 / 250 / 320 / 290).
+  The same with the keys as `0x` hex and unpadded URL-alphabet base64 with
+  spaces around, as one channel URL (either channel primary), with
+  `region=anz`, with one antenna (`--channel 0`). Without keys: 0 decodes,
+  the same header-only output (the search learns the two slots after their
+  first packet; with keys they are watched from the start). Team entered
+  with the same-hash WRONG key: the wrong-key node decodes (it is that key's
+  channel: "Team events 2, same-hash-wrong-key node decoded 6" in that run's
+  line are right), the real Team nodes 0 of 6. Wrong names (`team`, `Feld`): 0. Bad
+  entries (3-byte key, not a key, a broken URL) "NOT USED - <reason>" in the
+  fact, the good entry beside them works. No key value, URL or bad value in
+  any output line (grep of every run). Independent check (scratch
+  `xref.py`, given each run's own keys): the generator's on-air payloads
+  decrypted with `cryptography` + an own protobuf walk = the plugin's
+  decoded content, 8 / 8 sources in every run (the first version of the
+  check always assumed both scene keys, so the wrong-key run showed "3 / 8").
+- Every older scene (11, incl. scene_five's private-channel node) without
+  keys: the generator's file byte-identical, the decoder's frame dump
+  (`LORA_DUMP`) identical, bearings identical (old = before this change).
+- CPU (dev PC x86, shared - load 8-15; user + sys of the offline decode, 3
+  runs interleaved): scene_au915_busy 2.11 s before / 2.18 s after (noise);
+  scene_mesh_private without keys 3.56 / 3.62 s, with the two keys 4.49 s
+  (+26 %: Auto at 919.875 MHz puts their slots on 5 more watched SF11 / 250
+  kHz channels, within the `cpu` budget). The decrypt itself: ~8 us per
+  packet whose hash matches (10^7 trials in 76 s incl. the random data).
+
+**Fix round after the independent review** (2026-12-04, each fix with a test
+that fails on 6f8bb1dc and passes after; scratch `t_fix.sh`, `t_dec.sh`,
+`asan_run.sh`, `fz/run_fz.sh`):
+- A use after free in `run_search` (a dropped search probe's `probe` flag was
+  read after its `erase`; ASan in every scene with a probe): read before the
+  erase. The plugin's other `erase` calls read nothing of the element after.
+- `PbReader` lengths are checked as `len > n - i` before a pointer is formed
+  (`i + len` wrapped for a length near 2^64 - a pointer overflow, then
+  `vector::assign` threw: the offline decoder aborted, from the air, with
+  the default key (Data `080412ffffffffffffffffff0100`) and through a user
+  key (`0804120b12ffffffffffffffffff014801` passes the strict Data parse; its
+  NODEINFO payload threw)). The inner parsers stop at the first bad field.
+  libFuzzer + ASan + UBSan (pointer overflow on, no recovery, any exception a
+  finding) over the Data parse, the inner parsers directly, the reader's
+  primitives and the default-key path: 6 x 10^6 runs, 0 findings. The whole
+  plugin with ASan + UBSan over every scene (the private scene with keys /
+  URL / none, the 11 older ones, the review's hostile / keyless / leak
+  scenes): 0 reports (6f8bb1dc: the use after free, and both hostile
+  scenes abort).
+- ONE acceptance rule: the default key's decode is accepted only on the
+  strict parse too (it took the loose parse: 1526 of 2 x 10^7 random 30-byte
+  packets of a keyless channel "decoded", 7.6e-5). Now 0 of 2 x 10^7 30-byte
+  and 0 of 10^7 2-237-byte random packets through the default path's
+  decrypt + accept. The Meshtastic-vs-LoRaWAN decision uses the same result.
+  The 11 older scenes: frames, events and bearings identical. Its cost: 16 ns
+  per packet for a text Data (the decrypt beside it: 1.3 us).
+- A URL with `use_aead`, the public default key as an entry, numbers out of
+  range in a URL, a default-named channel on an unknown preset: refused with
+  their reasons (above); `#...?add=true` accepted.
+- A public packet of a node whose name came from a private NODEINFO: its
+  text event and map point name the node by `!id`, unscoped (they were
+  scoped under the private name and left the log without Keep).
+- Copies of key bytes: the decoders' buffers are reserved at their final
+  size (no reallocation leaves an unwiped copy), a failed decode wipes its
+  buffer, the PSK value parser reads through views (no `substr` copies),
+  `secrets()` wipes its trimmed copy.
+- The node table and the node names are bounded (4096 each, the least
+  recently heard dropped first) and expire after an hour unheard.
+
 **First-version tests** (still valid for the parts they cover): PHY round
 trip SF7-12 x CR x BW incl. CFO / STO / noise (71 / 72; SF12 to ~-12
 dB/sample); byte-exact check of the whole path (16 / 16); bearings exact.
@@ -503,7 +694,20 @@ SAMPLES_MC cost about what it saves).
 
 - 2.4 GHz LoRa (SX128x, Meshtastic LORA_24) is outside the RTL-SDR's range.
 - Encrypted payloads stay encrypted: Meshtastic only with the published
-  default key, LoRaWAN FRMPayload / join accepts never (keys not public).
+  default key and the keys the user entered for their own channels (never
+  a guessed one), direct messages (public-key) never, LoRaWAN FRMPayload /
+  join accepts never (keys not public).
+- A user channel on a modem preset this plugin has no table entry for (a
+  URL with LITE / NARROW / TINY / MEDIUM_TURBO, VERY_LONG_SLOW, or a custom
+  modem) is decrypted where its packets are received, but its slot is not
+  watched (the search covers it); without a name (its hash would use the
+  preset's display name, unknown here) the entry is refused - enter the
+  channel by name.
+- Channels with authenticated encryption (`use_aead`, AES-CCM with a 12-byte
+  tag, firmware 2.8.1+) are not decoded: such a URL is refused with that
+  reason (docs/dev/plugin-lora.md: what supporting it would take).
+- Per-transmitter state is bounded: the node table and the node names keep
+  4096 each and expire after an hour unheard.
 - Several packets on the SAME channel overlapping in time cannot both be
   decoded (one receiver per channel); collisions are lost.
 - With every antenna, antenna 0 is decoded (as the spectrum's antenna selector defaults to; a
@@ -523,7 +727,11 @@ Protocol knowledge is clean-room from public documentation: the LoRa PHY
 reverse-engineering literature (Knight; Robyns et al.; Tapparel, "Complete
 Reverse Engineering of LoRa PHY", EPFL; Semtech AN1200.22 / SX127x / SX126x
 datasheets), the Meshtastic firmware's region / preset tables and protocol
-documentation (meshtastic.org), the LoRaWAN MAC specification and the LoRa
+documentation (meshtastic.org: encryption, channel configuration; the
+protobuf definitions channel.proto / apponly.proto / mesh.proto /
+config.proto and the firmware's key expansion / channel hash / decrypt
+rules, read 2026-12-04 as documentation of facts only), FIPS-197 (AES) and
+NIST SP 800-38A (CTR), the LoRaWAN MAC specification and the LoRa
 Alliance Regional Parameters RP002-1.0.x, Semtech's LoRaMac-node region
 headers and class-B beacon parser (BSD, facts only). GPL projects (gr-lora,
 gr-lora_sdr, rtl_433, the Meshtastic firmware) and LoRaPHY were read only as

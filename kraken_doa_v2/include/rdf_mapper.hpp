@@ -68,7 +68,9 @@ void request_full();
 // (talkers:[{vfo, tid, label, active, tx, ...}]) - 2 Hz.
 // peek: every talker, without touching the pushes' full / partial cadence
 // (the AI assistant's tools read it - ai_mcp.cpp)
-std::string status_message(bool peek = false);
+// withhold_private: talker labels from a plugin's private scope left out
+// (tdoa::TalkerInfo::label_private) - the AI assistant's view
+std::string status_message(bool peek = false, bool withhold_private = false);
 // {"rdf_grid":{...}} per VFO whose map changed since the last call (at most
 // every 2 s each; every VFO after request_full())
 std::vector<std::string> grid_messages();

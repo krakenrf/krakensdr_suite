@@ -438,7 +438,7 @@ to filter) and shows the one you pick. Any number of VFOs can decode at once.
 | [Inmarsat-C / STD-C](kraken_doa_v2/plugins/inmarsat_c/README.md) (L-band satellite, 1530-1545 MHz) | The NCS common channel and the LES TDM channels: network and station identity, EGC SafetyNET / FleetNET messages (navigational and weather warnings, search and rescue, group calls) put together from their packets, repeats shown once |
 | [Radiosondes](kraken_doa_v2/plugins/radiosonde/README.md) (400-406 MHz) | Weather balloons (RS41, DFM, M10 / M20, iMet, LMS6, MRZ): position, weather data, flight track, a sounding |
 | [ISM devices](kraken_doa_v2/plugins/ism/README.md) (315 / 345 / 433 / 868 / 915 MHz) | About 140 device models: weather stations, tyre pressure sensors, key fobs, alarm sensors, energy meters |
-| [LoRa / Meshtastic / LoRaWAN](kraken_doa_v2/plugins/lora/README.md) | Meshtastic's public default channel (text, node names, positions); the clear headers of everything else |
+| [LoRa / Meshtastic / LoRaWAN](kraken_doa_v2/plugins/lora/README.md) | Meshtastic's public default channel (text, node names, positions) and the private channels you enter a key for; the clear headers of everything else |
 | [Wildlife collars and tags](kraken_doa_v2/plugins/wildlife/README.md) | Each pulsing transmitter by frequency and pulse rate, with mortality and activity changes |
 | [RDS / RBDS + SCA](kraken_doa_v2/plugins/rds/README.md) (FM broadcast) | Station name, RadioText, programme type, alternative frequencies; SCA subcarriers, with audio |
 | [DAB / DAB+](kraken_doa_v2/plugins/dab/README.md) (digital radio, Band III) | The ensemble, its services and their programme types, date and time; one programme's audio and dynamic label (DAB+ audio: see [Digital voice codecs](#digital-voice-codecs)); every transmitter of the single frequency network by its TII code, with a bearing each |
@@ -455,9 +455,21 @@ Things to know:
   band (DAB: to the block, e.g. 12C = 227.360 MHz). Auto detect leaves out ADS-B and any decoder that needs a wider VFO
   than the one it runs on.
 - **Only what is sent in the clear is decoded.** Encrypted calls are shown
-  and muted. No keys are guessed or broken: Meshtastic private channels,
-  LoRaWAN payloads and FLARM packets stay unread, and of LTE / NR only the
+  and muted. No keys are guessed or broken: Meshtastic private channels
+  (unless you enter the key, below), LoRaWAN payloads and FLARM packets stay
+  unread, and of LTE / NR only the
   broadcast system information is read, never anything addressed to a phone.
+- **Your own Meshtastic private channels.** For a private channel you are
+  authorized to use, the LoRa decoder's **Private channels** setting takes
+  the channel's name (a channel without one: its preset's, e.g. LongFast)
+  and its key as the Meshtastic app shows it (base64), or the channel's URL.
+  The key is kept on the receiver only, hidden, and never shown again; it is
+  tried only on that channel's packets. What it decodes is shown live; turn
+  **Keep** on for that entry to also write it to the decoder log (off by
+  default; a URL's channels share one). The public default key is not taken
+  as a private one (its traffic is decoded anyway), and channels with
+  authenticated encryption (AES-CCM) are not supported yet. Direct messages
+  stay unread.
 - **Distress beacons.** If you hear a real 406 MHz beacon, report it to
   your rescue coordination centre with its ID, time, frequency and bearing
   (a 121.5 MHz beacon: its time, frequency and bearing - it sends no ID).

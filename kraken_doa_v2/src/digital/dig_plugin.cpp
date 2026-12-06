@@ -163,6 +163,7 @@ void PluginRegistry::scan() {
                     if (json_find(js, "squelch_hold_s", v)) pi.squelch_hold_s = std::clamp(atof(v.c_str()), 0.0, 10.0);
                     // options: one per line, tab-separated key/label/default/choices/help
                     // [/hidden "1" - kp::Option::hidden; plugins from before have five]
+                    // [/secret "1" - kp::Option::secret, written hidden too]
                     if (json_find(js, "options_tsv", v)) {
                         std::stringstream ls(v);
                         std::string line;
@@ -172,11 +173,13 @@ void PluginRegistry::scan() {
                             std::string x;
                             while (std::getline(fs, x, '\t')) f.push_back(x);
                             const bool hidden = f.size() > 5 && f[5] == "1";
+                            const bool secret = f.size() > 6 && f[6] == "1";
                             f.resize(5);
                             bool ok = !f[0].empty() && f[0].size() <= 32;
                             for (char c : f[0])
                                 ok &= (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
-                            if (ok) pi.options.push_back({f[0], f[1], f[2], f[3], f[4], hidden});
+                            // (a secret option has no default or choices: never a value)
+                            if (ok) pi.options.push_back({f[0], f[1], secret ? "" : f[2], secret ? "" : f[3], f[4], hidden || secret, secret});
                         }
                     }
                     // kp::Info::lock_vfo_opt "key=value": taken only for one of its own
@@ -211,6 +214,22 @@ void PluginRegistry::scan() {
     if (key(found) != key(plugins_)) generation_++;
     plugins_ = std::move(found);
     scanned_ = true;
+}
+
+bool is_secret_option(const std::string& plugin, const std::string& key) {
+    PluginInfo pi;
+    if (!PluginRegistry::instance().get(plugin, &pi)) return false;
+    for (const auto& o : pi.options)
+        if (o.secret && o.key == key) return true;
+    return false;
+}
+
+bool is_plain_option(const std::string& plugin, const std::string& key) {
+    PluginInfo pi;
+    if (!PluginRegistry::instance().get(plugin, &pi)) return false;
+    for (const auto& o : pi.options)
+        if (!o.secret && o.key == key) return true;
+    return false;
 }
 
 bool holds_vfo(const PluginInfo& pi, const std::map<std::string, std::string>* opts) {
@@ -310,6 +329,7 @@ std::string PluginRegistry::list_json() const {
             o << (k ? "," : "") << "{\"key\":\"" << json_escape(op.key) << "\",\"label\":\"" << json_escape(op.label)
               << "\",\"default\":\"" << json_escape(op.def) << "\",\"help\":\"" << json_escape(op.help) << "\""
               << (op.hidden ? ",\"hidden\":true" : "")   // (only then: the others' JSON as before)
+              << (op.secret ? ",\"secret\":true" : "")   // (the page's secret control; an older page: hidden)
               << ",\"choices\":[";
             // "v=Label|v=Label" -> [["v","Label"],...]
             std::stringstream cs(op.choices);
