@@ -4131,6 +4131,47 @@ rig: tuner 3's hops 7 - 8, inside the 8 MHz band, unflagged; hop 9 of
 tuner 4, which also has a quiet hop, flagged). The round robin reaches
 those hops; once looked at, a hop holding a track counts as busy (R4).
 
+**R5b, the busy test's price** (worker R3, 2026-12-06; the review's A2:
+computed at every hop's commit, R5 doubled the engine's CPU - 15 -> 30 % of
+a core at 16384 / 5 ms, 26 -> 48 % at 65536 / 30 ms with packets dropped -
+with Signal ID off too). The gate (`sweep::set_busy_gate`): the service
+opens it where R4 chooses (sweep mode, more than one round, running, at a
+held look's choice) and leaves it open through a look's end and the "no
+data" park; Signal ID off, the other parks, one round or paused (R3), and
+any other mode close it. Closed, a hop's commit reads one relaxed atomic.
+Open, `rules::busy_pace_due` decides per commit (pure; tested in
+`run_busy_pace`): a CPU credit of `SWEEP_BUSY_SHARE` (2 %) x the time,
+capped at 50 ms (no burst after a stall), a test only while it is
+positive, and hops in turn - a hop is due again `gap` = 1.25 x H x (a
+test's cost, averaged) / 2 % after its last test (25 % spare: at exactly
+the share the demand equals the supply and a hop can starve). An untested
+hop keeps its last bit; the gate's opening or a new grid clears them (R4
+sees "not busy" until the hop's first test). The thresholds (28 - 90 ms
+at N >= 16384) are built on a thread of their own (`sweep-busy`); the
+engine asks with `try_lock` and skips the test until they are there. The
+worst bit age is about gap + T (T: one sweep), at most 2 x gap + 2 T after
+a stall or the gate's opening (every hop due at once).
+Measured on the rig (merged build 99e3499f, scene_basic 430 - 450 MHz, 5
+tuners, 3 alternating runs of 45 s; `wR3/out/ab4_*`): with Signal ID off
+the engine thread is the compiled-out build's within the spread (16384 /
+5 ms 13.5 - 15.8 % against 13.0 - 15.7 %; 65536 / 30 ms 22.8 - 25.2 %
+against 20.9 - 25.7 %); on, the tests take 1.29 - 1.34 % of a core at
+16384 (23 - 42 tests a second, ~0.4 ms each) and 1.45 - 1.47 % at 65536
+(7 - 10 a second, ~1.7 ms each), the engine thread stays inside the off
+spread, 0 packets dropped in every run; the busy map flagged every signal
+hop (hops 0 - 4) 1.3 - 3.5 s after Signal ID's first step.
+The bit's age on a 911-hop plan (24 - 1766 MHz, 5 tuners, 120 s each;
+`wR3/out/r5b_911_*`, 0 drops): at the DEFAULT resolution (auto: N 512,
+5 ms) a test costs ~16 us - 220 tests a second, 0.36 % of a core - so the
+gap (0.93 s) is shorter than a sweep and every hop is tested at every
+commit: its bit is one sweep old, ~4.2 s. At 65536 / 30 ms (N 16384) a
+test costs ~0.33 ms - 29.7 a second, 0.99 % of a core - and a hop is
+tested every ~31 s on average (911 / 29.7); the worst, gap + T with T ~9 s
+here, is about 35 s, up to ~70 s (2 gap + 2 T) after a stall or the gate's
+opening. (The share used, 0.99 %, is half the 2 %, more than the 1.25
+turn explains - not examined further; the age above is from the measured
+rate.)
+
 **The list** (`sweep_publish`): per hop the tracks whose centre lies in the
 hop's band (centre +- `SWEEP_STEP_HZ` / 2, inside the range -
 `rules::sweep_hop_bounds`, `sweep_hop_owns`, `sweep_hop_band`, shared with
@@ -4243,6 +4284,28 @@ now:
   Inward up to the 172 kHz margin: a signal's last < 172 kHz in a hop
   whose track is not there (filtered, not seen yet, expired) is missing
   from the union (the 5 MHz signal on k 5: 170 kHz short).
+- An FM carrying a tone comes as several labels whose ids change - the
+  core's, in every mode, not sweep's (worker R3, 2026-12-06, build
+  99e3499f, scene_basic, 120 s each; `wR3/out/churn_*`). In independent
+  mode with the five tuners on sweep 430 - 440's hop centres exactly (the
+  same captures as the sweep's hops) the FM at 439.4 MHz published 12 ids
+  over the run, up to 6 at once (sweep 430 - 440, 5 tuners: 15, up to 6);
+  433.0 MHz 7 (sweep 13), 430.8 MHz 3 (sweep 10); the carriers and FSKs one
+  id each in both. The mechanism: the detector reports 6 - 10 pieces of
+  such a signal a look (the carrier and tone lines 80 Hz wide, a 1 - 3.6
+  kHz body), not the same ones each look; a track's band widens to a
+  detection's edges at once and narrows by 0.2 of the difference a look,
+  so a body seen at two offsets widens over the lines next to it, and
+  merge_overlap folds a line's track into it - when the line is seen again
+  it starts a new track with a new id. The ids themselves follow the
+  tracks (`follow_ids`), so the churn is the tracker's. The same
+  snapshots replayed offline through the analyzer and the tracker along
+  the sweep look path: the sweep's and the independent mode's captures
+  give the same picture (439.4 MHz 5 / 8 published ids over 7 / 8 looks,
+  433.0 MHz 5 / 5, 430.8 MHz 5 / 2), and R9 at 6 missed looks instead of 3
+  changes none of them - the rest of the run-to-run difference is in the
+  detections. A fix belongs in the core's detector or tracker (the band's
+  update, the merge), for every mode.
 
 What "touch" needs from the core: the core's band of a band-filling track
 is the capture centre +- 0.47 fs (+-1.128 MHz: the edge guards), 172 kHz
@@ -4348,9 +4411,19 @@ tracks (nothing left to confirm).
   slow sweep (T > gap). Mutants: no credit (the turn alone), no turn (the
   credit alone), no cap, the cost not spent.
 - R5: the busy rates on simulated hops through the engine's steps (Hann,
-  overlap, DC bins, the local mean, a tilt + ripple): noise below the contract's 10 % (the design rate 1/20; multi-packet dwells simulate 5 - 8.5 %),
+  overlap, DC bins, the local mean, a tilt + ripple): noise below the contract's 10 % (the design rate 1/20),
   every signal kind above 90 %, per FFT size and dwell (the table under
-  *Tests (sweep mode)*).
+  *Tests (sweep mode)*). The rates come from a fixed count of hops per
+  dwell whatever the rounds - 2000 noise, 1000 of each signal; on threads -
+  so the check cannot flake (it did at 60: seed 777, 6 of 60 noise hops,
+  and 27 of 30 carriers at N 65536): measured over 6000 / 3000 hops, noise
+  0.8 - 6.7 % (N 128 / 3 packets the highest), the signals 98.1 - 100 %
+  but the spread one at N 16384 / 1 packet, 95.0 %; at the test's counts
+  the nearest rate is ~6 sd inside its bound, and the test prints each
+  dwell's rates and the nearest margin. Mutant "the thresholds one step
+  lower" (every threshold 0.1 dB lower): N 128 / 3 and N 4096 / 3 go to ~14
+  % of noise hops, ~5 sd over the 10 % (0.05 dB: 9 %, still under; 0.5 dB:
+  99 %).
 
 **The pace and the confirming look** (worker R2, 2026-12-06; R6 as amended
 and R4b of the contract).
