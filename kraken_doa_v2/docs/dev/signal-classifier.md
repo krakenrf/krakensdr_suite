@@ -4923,3 +4923,37 @@ grid (R10 "whatever the grid") came from the first of these runs.
   in the other two runs): timing, not a rule. Not repeated: the new page
   on the OLD receiver (`t_old` needs the base build; it passed before
   main's commit, which does not touch the Signal ID code).
+- Again after the merge of main (66ea018f: the decoder secrets, licence
+  1.1, the compacted CLAUDE files; the tree d5d2ad60, clean rebuilds): the
+  rules test 125 PASS; the first-user session as above (the OFDM one "LTE"
+  0.89 over 454.205 - 461.792); `t_sweep` 58 / 58 and 52 / 52 (phone),
+  `t_box` 55 / 55, `t_coh` 6 / 6, `t_session` 13 / 13, `t_real` 77 / 78 -
+  the miss this time "zoomed on its edge": the bracket's left end 0.507 px
+  from where the test expected it against a limit of 0.5, the track's `lo`
+  having moved by some hundred Hz between the test's reading it and the
+  draw (a 1 MHz window): the test's timing again; a 6 min soak (held
+  11.96 %, the thread 2.80 %, RSS 126.7 -> 126.9 MB, never parked) and a
+  minute in each other mode (4.00 / 4.02 / 3.77 % of a core, no hold).
+- **On the KrakenSDR** (dev bench, x86, 5 tuners, 2026-12-07 02:45 NZDT,
+  the tree d5d2ad60; a test heimdall on the real librtlsdr, moved ports;
+  9 min of dongle time, heimdall's log without a fault):
+
+  | range, gain | first label | held | sweeps a minute off -> on | short / stalled |
+  |---|---|---|---|---|
+  | 410 - 422 MHz (7 steps, 2 rounds), 29.7 dB | 1.1 s | 14.5 % (30 holds in 101 s) | 1464 -> 1262 (13.8 % slower) | 0 / none |
+  | 450 - 503 MHz (28 steps, 6 rounds), 33.8 dB | 2.2 s | 14.5 % (43 holds in 150 s) | 487 -> 415 (14.9 % slower) | 0 / none |
+
+  The known local systems carry their labels: the Tait DMR control channel
+  415.6381 MHz "DMR" 1.00 (also 413.729, 414.888, 418.275, 418.513), MPT1327
+  416.587 / 417.762 / 417.812 MHz "MPT1327" 0.98 - 0.99, the DMR Tier III
+  control channels 455.757 / 456.507 / 457.682 / 457.882 MHz "DMR" 1.00,
+  the P25 control channels 498.764 / 498.926 / 499.188 / 499.764 / 500.589
+  MHz "P25 Phase 1" 1.00, FLEX on 489.592; every step looked at
+  (`looked` = `steps`), back in coherent mode with Signal ID off nothing
+  standing at heimdall. Seen there and NOT sweep mode's own: around the
+  very strong 415.64 MHz carrier (it saturates the band above it) wide
+  low-confidence tracks ("Unknown PSK / QAM" 265 - 340 kHz at 0.29 - 0.35,
+  "DMR" 150 kHz) and second tracks beside strong channels come and go from
+  look to look - the classifier core on an overdriven band, hidden by the
+  50 % limit where the confidence is low; not compared with independent
+  mode on the same band.
