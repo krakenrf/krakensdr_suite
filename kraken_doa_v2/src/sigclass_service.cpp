@@ -131,6 +131,9 @@ constexpr int LOOK_PACKET_SAMPLES = 16384;   // heimdall's 8091 packets
 constexpr int LOOK_PACKETS = static_cast<int>((sigclass::NOMINAL_SNAPSHOT_SAMPLES + LOOK_PACKET_SAMPLES - 1) / LOOK_PACKET_SAMPLES) + 2;
 constexpr int LOOK_HOLD_MS = static_cast<int>((static_cast<int64_t>(LOOK_PACKETS) * LOOK_PACKET_SAMPLES * 1000 + 1200000) / 2400000);   // 519
 constexpr double HOLD_SHARE = 0.15;          // R6: holds take at most this share of the time
+// R6: the analysis share in sweep mode (nothing is demodulated or decoded there; at the other modes' 4 % a
+// Pi would take a hold every 12 s) - with no floor per snapshot (rules::ModeBudgets)
+constexpr double SWEEP_CPU_SHARE = 0.15;
 constexpr double HOP_TOL_HZ = 1500.0;        // the sweep engine's own: a header frequency this close to a hop centre is on it
 struct MChan {
     int ch = 0;                 // the tuner (= its channel in the packet)
@@ -690,6 +693,8 @@ void worker() {
     std::vector<std::unique_ptr<HopTrk>> sw_trk;   // per hop
     std::vector<int64_t> sw_seq;                   // per hop: the hold that last looked at it (-1 never; R4 - kept over restarts)
     std::vector<uint8_t> sw_first;                 // per hop: looked at since the restart (else a look is a first look: the budget)
+    std::vector<uint8_t> sw_onehit;                // per hop (R4b): its latest look left a one-hit track the one-hit rule held back
+    std::vector<uint8_t> sw_confirmed;             // per hop (R4b): its latest look was a confirming look (kept like sw_seq)
     uint64_t sw_range = 0;                         // the range the hops belong to (0: none yet)
     int64_t sw_holds = 0, sw_hold_seq = 0;         // R4's slot counter; the holds numbered
     int64_t sw_last_hold = std::numeric_limits<int64_t>::min();   // R6: the latest hold's start (ms, as the tap saw it)
@@ -702,6 +707,7 @@ void worker() {
         double centre = 0;
         bool first = false;     // its hop's first look since the restart (the budget may skip its rest)
         bool started = false;   // its look's start is counted (the hold's first: at the capture)
+        bool confirm = false;   // R4b: its hold was a confirming look
     };
     std::vector<Snap> sw_q;     // the latest hold's snapshots not analysed yet
     size_t sw_qi = 0;
@@ -709,6 +715,7 @@ void worker() {
     const auto sw_clear_tracks = [&]() {
         sw_trk.clear();
         sw_sent_ids.clear();
+        std::fill(sw_onehit.begin(), sw_onehit.end(), 0);   // (R4b: no track, nothing to confirm)
     };
     const auto clear_all = [&]() {
         for (TunerTracks& x : tt) {
@@ -746,10 +753,31 @@ void worker() {
     }();
     int64_t settle_until = 0;                        // coherent mode: after a retune
     int64_t last_start_ms = -1;                      // the latest look's start (the budget's clock)
-    rules::Budget budget;
-    budget.share = CPU_SHARE;
-    budget.min_s = MIN_PERIOD_S;
-    budget.max_s = MAX_PERIOD_S;
+    // the CPU budgets (rules::ModeBudgets): [0] the other modes (CPU_SHARE, MIN_PERIOD_S .. MAX_PERIOD_S),
+    // [1] sweep mode (SWEEP_CPU_SHARE, no floor per snapshot - R6's hold / share is the floor per hold);
+    // one clock (last_start_ms and the period the latest look planned), two debts
+    rules::ModeBudgets budgets;
+    budgets.b[0].share = CPU_SHARE;
+    budgets.b[0].min_s = MIN_PERIOD_S;
+    budgets.b[0].max_s = MAX_PERIOD_S;
+    budgets.b[1].share = SWEEP_CPU_SHARE;
+    budgets.b[1].min_s = 0.0;
+    budgets.b[1].max_s = MAX_PERIOD_S;
+    // KRAKEN_SIGCLASS_ANALYSIS_X=<x> (tests only, read once): every analysis counts x times its time for
+    // the budget, and the thread really spends it (sleeps the difference) - a slower machine (a Pi: x 3 - 4)
+    const double ana_x = [] {
+        const char* e = std::getenv("KRAKEN_SIGCLASS_ANALYSIS_X");
+        if (!e || !*e) return 1.0;
+        char* end = nullptr;
+        const double v = std::strtod(e, &end);
+        return end != e && is_finite_value(v) && v >= 1.0 && v <= 20.0 ? v : 1.0;
+    }();
+    if (ana_x != 1.0) std::cout << "Signal ID: analysis time x " << ana_x << " (KRAKEN_SIGCLASS_ANALYSIS_X, a test knob)" << std::endl;
+    const auto stretch = [&](double ms) {   // (the knob: sleep the rest of x times the analysis)
+        if (ana_x == 1.0) return ms;
+        std::this_thread::sleep_for(std::chrono::microseconds(static_cast<int64_t>((ana_x - 1.0) * ms * 1000.0)));
+        return ms * ana_x;
+    };
     bool was_on = false;
     // tuners in turn: each tuner's frequency, settling and looks at its band;
     // reps: the tuner that stands for each one's band (rules::band_reps)
@@ -1158,6 +1186,8 @@ void worker() {
             sw_clear_tracks();
             sw_seq.assign(size_t(lp.H), -1);
             sw_first.assign(size_t(lp.H), 0);
+            sw_onehit.assign(size_t(lp.H), 0);
+            sw_confirmed.assign(size_t(lp.H), 0);
             sw_q.clear();
             sw_qi = 0;
             sweep_publish(lp, busy);
@@ -1165,6 +1195,10 @@ void worker() {
         if (sw_seq.size() != size_t(lp.H)) {
             sw_seq.resize(size_t(lp.H), -1);
             sw_first.resize(size_t(lp.H), 0);
+        }
+        if (sw_onehit.size() != size_t(lp.H)) {
+            sw_onehit.resize(size_t(lp.H), 0);
+            sw_confirmed.resize(size_t(lp.H), 0);
         }
         // the noise source (as elsewhere: the tracks go)
         if (doa_is_calibrating() || now_ms() - g_noise_ms.load() < NOISE_HOLD_MS) {
@@ -1187,12 +1221,12 @@ void worker() {
             if (!sn.started) {
                 const double elapsed = last_start_ms >= 0 ? static_cast<double>(now_ms() - last_start_ms) / 1000.0 : 1e9;
                 const double cap = FIRST_LOOK_DEBT_LOOKS * ewma_ms / 1000.0;
-                const bool skip = sn.first && budget.may_skip(elapsed, ewma_ms / 1000.0, cap);
-                if (!skip && elapsed < budget.planned_s) {
-                    rest(static_cast<int64_t>(std::ceil((budget.planned_s - elapsed) * 1000.0)));
+                const bool skip = sn.first && budgets.may_skip(1, elapsed, ewma_ms / 1000.0, cap);
+                if (!skip && elapsed < budgets.planned_s()) {
+                    rest(static_cast<int64_t>(std::ceil((budgets.planned_s() - elapsed) * 1000.0)));
                     return;   // (everything again: the mode, the range, a disable)
                 }
-                if (last_start_ms >= 0) budget.started(elapsed, ewma_ms / 1000.0);
+                if (last_start_ms >= 0) budgets.started(1, elapsed, ewma_ms / 1000.0);
                 last_start_ms = now_ms();
                 sn.started = true;
             }
@@ -1207,9 +1241,11 @@ void worker() {
             const std::vector<sigclass::Scored> res =
                 analyzer.analyze(g_mcap.c[size_t(sn.k)].buf.data(), sigclass::NOMINAL_SNAPSHOT_SAMPLES, static_cast<double>(SAMPLE_RATE_HZ),
                                  &model, nullptr, sn.centre, nullptr);   // (the buffers are the worker's while not armed)
-            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            const double ms = stretch(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
             ewma_ms = ewma_ms > 0 ? ewma_ms + 0.3 * (ms - ewma_ms) : ms;
-            const double period_s = budget.plan(ewma_ms / 1000.0);
+            // (planned from max(EWMA, this look's own): a snapshot's analysis varies 20 - 70 ms with its hop, and a
+            // period from the EWMA alone would let a dear look pay less than it used - the share is kept exactly)
+            const double period_s = budgets.plan(1, std::max(ewma_ms, ms) / 1000.0);
             period_now = period_s;
             const double t = now_s();
             x.last_look = t;
@@ -1230,6 +1266,29 @@ void worker() {
             x.seen = std::move(seen);
             rules::follow_ids(x.book, ids, next_pub);
             sw_first[size_t(sn.hop)] = 1;
+            // R4b: a track of this hop's band seen once that the one-hit rule holds back (a class, not hidden,
+            // not sure - sweep_publish's filter) wants a confirming look, unless this look was one
+            bool held_back = false;
+            {
+                double blo = 0, bhi = 0;
+                rules::sweep_hop_bounds(static_cast<double>(lp.f0), static_cast<double>(lp.step), sn.hop, static_cast<double>(lp.start),
+                                        static_cast<double>(lp.stop), blo, bhi);
+                for (const sigclass::Track& k : x.trk.tracks()) {
+                    if (k.hits >= 2 || k.best < 0 || k.best >= static_cast<int>(k.probs.size())) continue;
+                    double klo = 0, khi = 0, qlo = 0, qhi = 0;
+                    track_band(k, klo, khi);
+                    const bool fill = rules::sweep_hop_band(klo, khi, k.fills_band, blo, bhi, qlo, qhi);
+                    if (!rules::sweep_hop_owns(k.centre_hz, klo, khi, fill, static_cast<double>(lp.start), static_cast<double>(lp.stop), blo,
+                                               bhi))
+                        continue;
+                    const ClassMeta* m = table ? table->find(model.class_info(k.view, k.best).id) : nullptr;
+                    if (m && m->hidden) continue;
+                    const double sure = m && is_finite_value(m->min_p) ? m->min_p : (is_finite_value(sure_conf) ? sure_conf : 0.7);
+                    if (!(k.best_p >= sure)) held_back = true;
+                }
+            }
+            sw_onehit[size_t(sn.hop)] = held_back ? 1 : 0;
+            sw_confirmed[size_t(sn.hop)] = sn.confirm ? 1 : 0;
             if (g_swlog) {
                 std::ostringstream tl;   // each track: kHz lo-hi, f = the core's band-filling, its class and p
                 for (const sigclass::Track& k : x.trk.tracks()) {
@@ -1239,7 +1298,7 @@ void worker() {
                        << (k.best >= 0 ? model.class_info(k.view, k.best).id : std::string("-")) << " " << std::setprecision(2) << k.best_p;
                 }
                 SWLOG("look hop " << sn.hop << " tuner " << sn.tuner << " ms " << ms << " tracks " << x.trk.tracks().size() << " gone "
-                                  << gone.size() << " n " << ht.n << tl.str());
+                                  << gone.size() << " n " << ht.n << " onehit " << int(held_back) << " confirm " << int(sn.confirm) << tl.str());
             }
             if (x.trk.tracks().empty()) sw_trk[size_t(sn.hop)].reset();   // (dropped when empty - R8)
             {
@@ -1288,7 +1347,7 @@ void worker() {
                 for (int r = 0; r < lp.R; r++)
                     if (lp.blo[t] + r < lp.bhi[t]) rounds[size_t(r)].push_back(lp.blo[t] + r);
         int round = 0;
-        bool rr = false;
+        bool rr = false, confirm = false;
         if (!r3) {
             std::vector<rules::SweepHop> hs(size_t(lp.H));
             const std::vector<std::pair<double, double>> views = sweep::page_views();
@@ -1305,8 +1364,10 @@ void worker() {
                         v.first < bhi && v.second > blo)
                         s.in_view = true;
                 s.last_seq = sw_seq[size_t(h)];
+                s.one_hit = sw_onehit[size_t(h)] != 0;
+                s.confirmed = sw_confirmed[size_t(h)] != 0;
             }
-            round = rules::choose_round(hs, rounds, sw_holds, rr);
+            round = rules::choose_round(hs, rounds, sw_holds, rr, confirm);
             if (round < 0) {
                 rest(500);
                 return;
@@ -1338,9 +1399,9 @@ void worker() {
         if (last_start_ms >= 0) {
             const double elapsed = static_cast<double>(now_ms() - last_start_ms) / 1000.0;
             const double cap = FIRST_LOOK_DEBT_LOOKS * ewma_ms / 1000.0;
-            const bool skip = first && budget.may_skip(elapsed, ewma_ms / 1000.0, cap);
-            if (!skip && elapsed < budget.planned_s) {
-                rest(static_cast<int64_t>(std::ceil((budget.planned_s - elapsed) * 1000.0)));
+            const bool skip = first && budgets.may_skip(1, elapsed, ewma_ms / 1000.0, cap);
+            if (!skip && elapsed < budgets.planned_s()) {
+                rest(static_cast<int64_t>(std::ceil((budgets.planned_s() - elapsed) * 1000.0)));
                 return;
             }
         }
@@ -1440,6 +1501,7 @@ void worker() {
                 sn.hop = c.hop;
                 sn.centre = static_cast<double>(lp.f0) + static_cast<double>(c.hop) * static_cast<double>(lp.step);
                 sn.first = !sw_first[size_t(c.hop)];
+                sn.confirm = confirm;   // (R4b: every hop of a confirming hold counts as confirmed)
                 q.push_back(sn);
             }
         }
@@ -1453,14 +1515,14 @@ void worker() {
             std::ostringstream bl;
             for (size_t h = 0; h < busy.size(); h++)
                 if (busy[h]) bl << h << ',';
-            SWLOG((r3 ? "r3" : "held") << " round " << round << " rr " << rr << " start " << start << " took " << (now_ms() - cycle0)
+            SWLOG((r3 ? "r3" : "held") << " round " << round << " rr " << rr << " confirm " << confirm << " start " << start << " took " << (now_ms() - cycle0)
                                        << " hops/tuners " << hl.str() << "busy " << bl.str() << " H " << lp.H << " R " << lp.R);
         }
         sw_hold_seq++;
         for (const Snap& sn : q) sw_seq[size_t(sn.hop)] = sw_hold_seq;
         if (q.empty()) return;
         // the hold's first look starts at the capture (as a look elsewhere)
-        if (last_start_ms >= 0) budget.started(static_cast<double>(cycle0 - last_start_ms) / 1000.0, ewma_ms / 1000.0);
+        if (last_start_ms >= 0) budgets.started(1, static_cast<double>(cycle0 - last_start_ms) / 1000.0, ewma_ms / 1000.0);
         last_start_ms = cycle0;
         q[0].started = true;
         sw_q = std::move(q);
@@ -1631,9 +1693,9 @@ void worker() {
         if (last_start_ms >= 0) {
             const double elapsed = static_cast<double>(now_ms() - last_start_ms) / 1000.0;
             const double cap = FIRST_LOOK_DEBT_LOOKS * ewma_ms / 1000.0;
-            const bool skip = first_look && budget.may_skip(elapsed, ewma_ms / 1000.0, cap);
-            if (!skip && elapsed < budget.planned_s) {
-                rest(static_cast<int64_t>(std::ceil((budget.planned_s - elapsed) * 1000.0)));
+            const bool skip = first_look && budgets.may_skip(0, elapsed, ewma_ms / 1000.0, cap);
+            if (!skip && elapsed < budgets.planned_s()) {
+                rest(static_cast<int64_t>(std::ceil((budgets.planned_s() - elapsed) * 1000.0)));
                 continue;   // (everything again: parked, retunes, the mode, the band)
             }
         }
@@ -1689,7 +1751,7 @@ void worker() {
         retried = -1;
         // the budget's clock: looks that were analysed (a capture that ended
         // early cost nothing - the next one may follow at once, as before)
-        if (last_start_ms >= 0) budget.started(static_cast<double>(cycle0 - last_start_ms) / 1000.0, ewma_ms / 1000.0);
+        if (last_start_ms >= 0) budgets.started(0, static_cast<double>(cycle0 - last_start_ms) / 1000.0, ewma_ms / 1000.0);
         last_start_ms = cycle0;
         // this band's tracker (coherent: [0]; tuners in turn: its lead's slot -
         // no regroup between the pick and here) and its settled tracks, which
@@ -1702,10 +1764,10 @@ void worker() {
         const std::vector<sigclass::Scored> res =
             analyzer.analyze(g_cap.buf.data(), sigclass::NOMINAL_SNAPSHOT_SAMPLES, static_cast<double>(SAMPLE_RATE_HZ), &model,
                              nullptr, centre, &known);   // (centre: the RF mask of the model)
-        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        const double ms = stretch(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
         ewma_ms = ewma_ms > 0 ? ewma_ms + 0.3 * (ms - ewma_ms) : ms;
         // the next look's period (the budget; a first-look debt lengthens it)
-        const double period_s = budget.plan(ewma_ms / 1000.0);
+        const double period_s = budgets.plan(0, ewma_ms / 1000.0);
         period_now = period_s;
         const double t = now_s();
         // this band's look: its tracker's clock moves on (see TunerTracks)

@@ -1856,8 +1856,10 @@ std::string check_choose(const ChooseFn& f, int H, int Kp, int nholds, const std
 }
 
 void run_choose(int rounds, uint64_t seed) {
+    // (R4 alone: the four-argument choose_round - no hop wants a confirming look)
+    int (*const choose4)(const std::vector<R::SweepHop>&, const std::vector<std::vector<int>>&, int64_t, bool&) = R::choose_round;
     const std::vector<std::pair<const char*, ChooseFn>> cases = {
-        {"R4 choose_round (P1 - P4)", R::choose_round},
+        {"R4 choose_round (P1 - P4)", choose4},
         {"mutant: R4 tier 3 in view before the age", m4_view_class},
         {"mutant: R4 no round-robin slot", m4_no_rr},
         {"mutant: R4 round robin takes the lowest round", m4_rr_lowest},
@@ -1896,7 +1898,7 @@ void run_choose(int rounds, uint64_t seed) {
     };
     for (const auto& [name, f] : cases) {
         const bool mutant = f.target<int (*)(const std::vector<R::SweepHop>&, const std::vector<std::vector<int>>&, int64_t, bool&)>() &&
-                            *f.target<int (*)(const std::vector<R::SweepHop>&, const std::vector<std::vector<int>>&, int64_t, bool&)>() != R::choose_round;
+                            *f.target<int (*)(const std::vector<R::SweepHop>&, const std::vector<std::vector<int>>&, int64_t, bool&)>() != choose4;
         int db = 0, rb = 0;
         std::string first;
         for (const D& d : dir) {
@@ -1943,17 +1945,21 @@ void run_choose(int rounds, uint64_t seed) {
 struct SweepSimOpt {
     bool pace_from_ask = false;   // mutant: the pace counted from the ask, not the hold's start
     bool one_look_per_hold = false;   // mutant: a hold's n snapshots spend one budget period
+    bool floor_per_look = false;      // mutant: the other modes' 1 s floor per snapshot in sweep mode too
 };
+// (2026-12-06, R6 as amended: the sweep budget - SWEEP_CPU_SHARE 15 %, no floor per snapshot. Checks the
+// share, and that the pace is no slower than R6 / the share demand: a hold starts within max(hold / 0.15,
+// the hold + its snapshots' analysis / 0.15) + a sweep of the one before)
 std::string sweep_sim(uint64_t seed, int H, int Kp, double ana_s, double sweep_s, const SweepSimOpt& o) {
     std::mt19937_64 rng(seed);
     std::uniform_real_distribution<double> U(0.0, 1.0);
     const auto rounds = plan_rounds(H, Kp);
     const int Rn = int(rounds.size());
     const int64_t HOLD = 519;
-    const double share = 0.15;
+    const double share = 0.15, cpu_share = 0.15;
     R::Budget budget;
-    budget.share = 0.04;
-    budget.min_s = 1.0;
+    budget.share = cpu_share;
+    budget.min_s = o.floor_per_look ? 1.0 : 0.0;
     budget.max_s = 10.0;
     std::vector<R::SweepHop> hop(static_cast<size_t>(H));
     std::vector<int64_t> starts;   // hold starts, ms
@@ -1962,6 +1968,7 @@ std::string sweep_sim(uint64_t seed, int H, int Kp, double ana_s, double sweep_s
     const double cap = 8.0 * ana_s;
     std::vector<int64_t> round_last(size_t(Rn), -1);
     int64_t holds = 0;
+    int prev_n = 0;
     const int64_t T = 1800 * 1000;
     while (now < T) {
         // the pace (R6) and the budget (the next look's start)
@@ -2001,8 +2008,13 @@ std::string sweep_sim(uint64_t seed, int H, int Kp, double ana_s, double sweep_s
         if (starts.size() >= 2) {
             const int64_t gap = starts.back() - starts[starts.size() - 2];
             if (gap < int64_t(std::ceil(HOLD / share))) return "two holds " + std::to_string(gap) + " ms apart";
+            // the pace: R6, or the analysis the previous hold's snapshots need at the share - nothing more
+            const double need = std::max(double(HOLD) / share, double(HOLD) + double(prev_n) * 1.2 * ana_s * 1000.0 * (1.0 + 1.0 / cpu_share));
+            if (double(gap) > need + sweep_s * 1000.0 + 2.0)
+                return "a hold " + std::to_string(gap) + " ms after the one before (the share and R6 allow " + std::to_string(int64_t(need)) + " + a sweep)";
         }
-        if (used > 0.04 * (double(now) / 1000.0) + cap + 2 * ana_s + 1e-6) return "more analysis than 4 % + the cap";
+        prev_n = n;
+        if (used > cpu_share * (double(now) / 1000.0) + cap + 2 * ana_s + 1e-6) return "more analysis than 15 % + the cap";
         for (int i = 0; i < Rn; i++)
             if (holds >= 4 * Rn && holds - round_last[size_t(i)] > 4 * Rn) return "a round not looked at within 4 R holds";
     }
@@ -2018,14 +2030,17 @@ std::string sweep_sim(uint64_t seed, int H, int Kp, double ana_s, double sweep_s
 void run_sweep_sim(int rounds, uint64_t seed) {
     const std::vector<std::pair<const char*, SweepSimOpt>> cases = {
         {"R6 + budget: the sweep loop's model", {}},
-        {"mutant: R6 pace counted from the ask", {true, false}},
-        {"mutant: a hold's snapshots spend one period", {false, true}},
+        {"mutant: R6 pace counted from the ask", {true, false, false}},
+        {"mutant: a hold's snapshots spend one period", {false, true, false}},
+        {"mutant: R6 the 1 s floor per snapshot in sweep mode", {false, false, true}},
     };
     struct D {
         int H, Kp;
         double ana, sweep;
     };
-    const std::vector<D> dir = {{6, 5, 0.03, 4.0}, {6, 1, 0.03, 4.0}, {471, 5, 0.1, 30.0}, {50, 3, 0.02, 2.0}, {12, 5, 0.1, 0.5}};
+    const std::vector<D> dir = {{6, 5, 0.03, 4.0}, {6, 1, 0.03, 4.0}, {471, 5, 0.1, 30.0}, {50, 3, 0.02, 2.0}, {12, 5, 0.1, 0.5},
+                                {12, 5, 0.3, 0.5},   // (a hold's five snapshots need more than R6's 3.46 s at 15 %)
+                                {471, 5, 0.03, 1.3}};   // (scene_wide on the PC: R6 + the wait rule, not a floor per snapshot)
     for (size_t c = 0; c < cases.size(); c++) {
         int db = 0, rb = 0;
         std::string first;
@@ -2042,6 +2057,443 @@ void run_sweep_sim(int rounds, uint64_t seed) {
             if (!e.empty() && !rb++ && first.empty()) first = e;
         }
         report(cases[c].first, c > 0, db, int(dir.size()), rb, nr, first);
+    }
+}
+
+// --- R4b, the confirming look (2026-12-06) -------------------------------------------------------------
+// choose_round with `confirm`. The harness plays the service: after a hold of round r every hop of r gets
+// last_seq = the hold, confirmed = the hold was a confirming one, one_hit = the look's outcome (a policy:
+// never, at random, or ALWAYS - every ordinary look leaves a one-hit track, the adversary of P3).
+using Choose5 = std::function<int(const std::vector<R::SweepHop>&, const std::vector<std::vector<int>>&, int64_t, bool&, bool&)>;
+int c_real(const std::vector<R::SweepHop>& h, const std::vector<std::vector<int>>& r, int64_t k, bool& rr, bool& c) {
+    return R::choose_round(h, r, k, rr, c);
+}
+// mutants
+int c_rr_slot(const std::vector<R::SweepHop>& h, const std::vector<std::vector<int>>& r, int64_t k, bool& rr, bool& c) {
+    // a confirming look also in the round-robin slot
+    const int x = R::choose_round(h, r, k % 4 == 3 ? 0 : k, rr, c);
+    if (k % 4 == 3 && !c) return R::choose_round(h, r, k, rr, c);
+    return x;
+}
+int c_twice(const std::vector<R::SweepHop>& h, const std::vector<std::vector<int>>& r, int64_t k, bool& rr, bool& c) {
+    // `confirmed` ignored: a hop with a one-hit track in every look is confirmed after every look
+    std::vector<R::SweepHop> h2 = h;
+    for (auto& s : h2) s.confirmed = false;
+    return R::choose_round(h2, r, k, rr, c);
+}
+int c_after_new(const std::vector<R::SweepHop>& h, const std::vector<std::vector<int>>& r, int64_t k, bool& rr, bool& c) {
+    // the confirming look only after the busy hops never looked at (below tiers 1 / 2)
+    bool fresh = false;
+    for (const auto& s : h) fresh = fresh || (s.hot && s.last_seq < 0);
+    if (!fresh) return R::choose_round(h, r, k, rr, c);
+    std::vector<R::SweepHop> h2 = h;
+    for (auto& s : h2) s.one_hit = false;
+    return R::choose_round(h2, r, k, rr, c);
+}
+int c_newest(const std::vector<R::SweepHop>& h, const std::vector<std::vector<int>>& r, int64_t k, bool& rr, bool& c) {
+    // among the rounds that want one, the newest one-hit first
+    std::vector<R::SweepHop> h2 = h;
+    for (auto& s : h2)
+        if (s.last_seq >= 0) s.last_seq = 1000000000 - s.last_seq;
+    return R::choose_round(h2, r, k, rr, c);
+}
+int c_none(const std::vector<R::SweepHop>& h, const std::vector<std::vector<int>>& r, int64_t k, bool& rr, bool& c) {
+    // no confirming look (R4 alone)
+    c = false;
+    return R::choose_round(h, r, k, rr);
+}
+
+// one run: checks P1, P2 (R4b form), P3 (4 B + 2, fixed hot map), P4, P5, P6, never in the round-robin slot.
+// policy: 0 no one-hit, 1 at random (p), 2 every ordinary look. mates_unmarked: the harness marks only the
+// hops that wanted the look as confirmed (the service's mutant: round-mates take turns for ever)
+std::string check_confirm(const Choose5& f, int H, int Kp, int nholds, const std::function<void(int, std::vector<R::SweepHop>&)>& maps,
+                          bool fixed, int policy, double p, uint64_t seed, bool mates_unmarked, int* max_wait_over_b = nullptr) {
+    std::mt19937_64 rng(seed);
+    std::uniform_real_distribution<double> U(0.0, 1.0);
+    const auto rounds = plan_rounds(H, Kp);
+    const int Rn = int(rounds.size());
+    std::vector<R::SweepHop> hop(static_cast<size_t>(H));
+    std::vector<int64_t> round_last(size_t(Rn), -1);
+    std::vector<int64_t> hop_last(size_t(H), -1);
+    std::vector<uint8_t> one(size_t(H), 0), conf(size_t(H), 0);
+    int B = 0;
+    for (int k = 0; k < nholds; k++) {
+        maps(k, hop);
+        for (int h = 0; h < H; h++) {
+            hop[size_t(h)].last_seq = hop_last[size_t(h)];
+            hop[size_t(h)].one_hit = one[size_t(h)] != 0;
+            hop[size_t(h)].confirmed = conf[size_t(h)] != 0;
+            // (the service also counts a hop holding a track as hot; here the hot map is the input, so P3's
+            // "fixed" stays fixed - tier 0 takes a wanting hop whether hot or not)
+        }
+        if (k == 0 || !fixed) {
+            B = 0;
+            for (const auto& r : rounds) {
+                bool hot = false;
+                for (int h : r) hot = hot || hop[size_t(h)].hot;
+                B += hot;
+            }
+        }
+        bool rr = false, c = false;
+        const int r = f(hop, rounds, k, rr, c);
+        {
+            bool rr2 = false, c2 = false;
+            if (f(hop, rounds, k, rr2, c2) != r || rr2 != rr || c2 != c) return "P4: not a function of its arguments";
+            std::vector<R::SweepHop> sh = hop;
+            for (auto& s : sh)
+                if (s.last_seq >= 0) s.last_seq += 777;
+            if (f(sh, rounds, k, rr2, c2) != r || c2 != c) return "P4: depends on the absolute look numbers";
+        }
+        if (r < 0 || r >= Rn) return "no round picked";
+        // which hops want a confirming look now, the earliest-looked of them
+        int64_t oldest_want = INT64_MAX;
+        bool any_want = false;
+        for (int h = 0; h < H; h++)
+            if (R::sweep_wants_confirm(hop[size_t(h)])) {
+                any_want = true;
+                oldest_want = std::min(oldest_want, hop_last[size_t(h)]);
+            }
+        if (c && k % 4 == 3) return "R4b: a confirming look in the round-robin slot";
+        if (k % 4 != 3) {
+            // P5: a wanted confirming look goes first, and a confirming pick holds the earliest-looked wanting hop
+            if (any_want && !c) return "P5: a hop wanted a confirming look, the busy slot went elsewhere";
+            if (c) {
+                bool has = false;
+                for (int h : rounds[size_t(r)]) has = has || (R::sweep_wants_confirm(hop[size_t(h)]) && hop_last[size_t(h)] == oldest_want);
+                if (!has) return "P5: a confirming pick without the earliest-looked hop that wants one";
+            }
+            // P2: a busy pick that is not a confirming look holds a hot hop never looked at, while one exists
+            if (!c) {
+                bool exists = false, has = false;
+                for (int h = 0; h < H; h++) exists = exists || (hop[size_t(h)].hot && hop_last[size_t(h)] < 0);
+                for (int h : rounds[size_t(r)]) has = has || (hop[size_t(h)].hot && hop_last[size_t(h)] < 0);
+                if (exists && !has) return "P2: a hot hop never looked at waited for one looked at before";
+            }
+        }
+        // P6: no hop gets two confirming looks in a row
+        if (c)
+            for (int h : rounds[size_t(r)])
+                if (conf[size_t(h)]) return "P6: a hop got two confirming looks in a row";
+        // the looks: the service's bookkeeping
+        for (int h : rounds[size_t(r)]) {
+            const bool wanted = R::sweep_wants_confirm(hop[size_t(h)]);
+            hop_last[size_t(h)] = k;
+            conf[size_t(h)] = c && (!mates_unmarked || wanted);
+            one[size_t(h)] = policy == 2 ? 1 : policy == 1 ? (U(rng) < p) : 0;
+        }
+        round_last[size_t(r)] = k;
+        for (int i = 0; i < Rn; i++)
+            if (k + 1 >= 4 * Rn && k - round_last[size_t(i)] >= 4 * Rn) return "P1: a round not looked at within 4 R holds";
+        if (fixed)
+            for (int h = 0; h < H; h++)
+                if (hop[size_t(h)].hot) {
+                    const int64_t w = k - hop_last[size_t(h)];
+                    if (max_wait_over_b && B > 0) *max_wait_over_b = std::max<int>(*max_wait_over_b, int(w - 4 * B));
+                    if (w > 4 * B + 2)
+                        return "P3: a hot hop waited " + std::to_string(w) + " holds, B " + std::to_string(B) + " (bound 4 B + 2)";
+                }
+    }
+    return "";
+}
+
+void run_confirm(int rounds, uint64_t seed) {
+    struct C {
+        const char* name;
+        Choose5 f;
+        bool mates_unmarked, mutant;
+    };
+    const std::vector<C> cases = {
+        {"R4b choose_round with confirming looks (P1 - P6)", c_real, false, false},
+        {"mutant: R4b a confirming look in the round-robin slot", c_rr_slot, false, true},
+        {"mutant: R4b confirmed ignored (two in a row)", c_twice, false, true},
+        {"mutant: R4b round-mates not marked confirmed", c_real, true, true},
+        {"mutant: R4b below the busy hops never looked at", c_after_new, false, true},
+        {"mutant: R4b the newest one-hit first", c_newest, false, true},
+        {"mutant: R4b no confirming look", c_none, false, true},
+    };
+    struct D {
+        int H, Kp, n;
+        bool fixed;
+        int policy;
+        double p;
+        std::function<void(int, std::vector<R::SweepHop>&)> m;
+    };
+    const auto hot_set = [](std::vector<int> hs) {
+        return [hs](int, std::vector<R::SweepHop>& h) {
+            for (auto& s : h) s = {};
+            for (int i : hs) h[size_t(i)].hot = true;
+        };
+    };
+    const std::vector<D> dir = {
+        // the adversary: every ordinary look leaves a one-hit track, 6 hot rounds of 15 (1 tuner) - the busy slots go
+        // confirm, confirm, ordinary; P3's bound 4 B + 2
+        {15, 1, 400, true, 2, 0.0, hot_set({1, 3, 5, 7, 9, 11})},
+        // two hops of one round (2 tuners) taking turns with one-hit tracks: the round-mates' mark keeps them from
+        // monopolising the busy slots
+        {20, 2, 400, true, 1, 0.5, hot_set({0, 2, 4, 6, 8, 10, 12})},
+        // a new busy hop appears late while one-hit tracks are being confirmed (P2 in its R4b form, P5)
+        {40, 2, 300, false, 1, 0.4, [](int k, std::vector<R::SweepHop>& h) {
+             for (auto& s : h) s = {};
+             for (int i = 0; i < 6; i++) h[size_t(i)].hot = true;
+             if (k >= 50) h[39].hot = true;
+         }},
+        // one hop making a one-hit track in every look, the others none: it cannot starve them
+        {30, 3, 400, true, 2, 0.0, hot_set({0, 4, 7, 12, 15, 18, 21})},
+        // two rounds want a confirming look at once: the earlier one-hit first (P5)
+        {12, 1, 200, true, 1, 0.7, hot_set({0, 1, 2, 3, 4, 5})},
+    };
+    for (const C& cs : cases) {
+        int db = 0, rb = 0;
+        std::string first;
+        for (size_t i = 0; i < dir.size(); i++) {
+            const D& d = dir[i];
+            const std::string e = check_confirm(cs.f, d.H, d.Kp, d.n, d.m, d.fixed, d.policy, d.p, 1000 + i, cs.mates_unmarked);
+            if (!e.empty() && !db++) first = e;
+        }
+        std::mt19937_64 rng(seed);
+        std::uniform_real_distribution<double> U(0.0, 1.0);
+        const int nr = rounds / 200;
+        int worst = -1000;
+        for (int i = 0; i < nr; i++) {
+            const int H = 1 + int(U(rng) * 120), Kp = 1 + int(U(rng) * std::min(8, H));
+            const bool fixed = U(rng) < 0.5;
+            const int policy = int(U(rng) * 3);
+            const double p = U(rng), p_hot = U(rng) * 0.5, p_view = U(rng);
+            std::vector<uint8_t> hot0(static_cast<size_t>(H)), view0(static_cast<size_t>(H));
+            for (int h = 0; h < H; h++) {
+                hot0[size_t(h)] = U(rng) < p_hot;
+                view0[size_t(h)] = U(rng) < p_view;
+            }
+            std::mt19937_64 r2(rng());
+            const auto m = [&](int, std::vector<R::SweepHop>& hop) {
+                for (int h = 0; h < H; h++) {
+                    hop[size_t(h)] = {};
+                    if (fixed) {
+                        hop[size_t(h)].hot = hot0[size_t(h)];
+                        hop[size_t(h)].in_view = view0[size_t(h)];
+                    } else {
+                        std::uniform_real_distribution<double> u(0.0, 1.0);
+                        hop[size_t(h)].hot = u(r2) < p_hot;
+                        hop[size_t(h)].in_view = u(r2) < p_view;
+                    }
+                }
+            };
+            const std::string e = check_confirm(cs.f, H, Kp, 8 * ((H + Kp - 1) / Kp) + 40, m, fixed, policy, p, rng(), cs.mates_unmarked,
+                                                cs.mutant ? nullptr : &worst);
+            if (!e.empty() && !rb++ && first.empty()) first = e;
+        }
+        if (!cs.mutant) std::printf("  (R4b: the longest wait of a hot hop over the random runs: 4 B %+d holds)\n", worst);
+        report(cs.name, cs.mutant, db, int(dir.size()), rb, nr, first);
+    }
+}
+
+// --- R6's budgets across modes (rules::ModeBudgets): one clock, two debts ---------------------------------
+// A model of the worker's looks over a schedule of stretches: the mode (0 the other modes, 1 sweep mode) or
+// Signal ID off. A look: wait the latest look's planned period unless a first look may skip it; the mode at the
+// start decides (a rest that ends in another mode chooses again); a capture (0.55 s; sweep mode 0 - its
+// snapshots are captured already, or 0.52 s for R3's) then the analysis. Mutants: 1 one shared debt, 2 a
+// first-look skip across a change of mode, 3 the floor per look dropped in every mode.
+struct MBT {
+    int mut = 0;
+    R::ModeBudgets mb;
+    R::Budget plain;      // (mut 4: the old single budget, class ignored - the reference for invariant (a))
+    MBT() {
+        mb.b[0].share = 0.04, mb.b[0].min_s = 1.0, mb.b[0].max_s = 10.0;
+        mb.b[1].share = 0.15, mb.b[1].min_s = 0.0, mb.b[1].max_s = 10.0;
+    }
+    void fix() {
+        if (mut == 3) mb.b[0].min_s = 0.0;
+    }
+    double planned() const { return mut == 4 ? plain.planned_s : mb.planned_s(); }
+    bool may_skip(int m, double e, double a, double c) const {
+        if (mut == 4) return plain.may_skip(e, a, c);
+        if (mut == 2) return mb.b[m].may_skip(e, a, c);
+        return mb.may_skip(m, e, a, c);
+    }
+    void started(int m, double e, double a) {
+        if (mut == 4) return plain.started(e, a);
+        mb.started(m, e, a);
+        if (mut == 1) mb.b[0].debt_s = mb.b[1].debt_s = std::max(mb.b[0].debt_s, mb.b[1].debt_s);   // (one debt)
+    }
+    double plan(int m, double a) { return mut == 4 ? plain.plan(a) : mb.plan(m, a); }
+    double debt(int m) const { return mut == 4 ? plain.debt_s : mb.b[m].debt_s; }
+};
+struct MBLook {
+    int m;
+    double start, a, planned, est;   // est: the analysis time the look's period was planned from
+};
+// sched: (until_s, mode: 0 / 1, or -1 off); first(k): the k-th look is a first look; ana(k)
+std::string mode_budget_sim(MBT& b, const std::vector<std::pair<double, int>>& sched, const std::function<bool(int)>& first,
+                            const std::function<double(int)>& ana, bool r3, std::vector<MBLook>* out) {
+    b.fix();
+    const auto stretch_of = [&](double t) {   // (the stretch holding t; sched.size() past the end)
+        return size_t(std::upper_bound(sched.begin(), sched.end(), t, [](double v, const std::pair<double, int>& s) { return v < s.first; }) -
+                      sched.begin());
+    };
+    const auto mode_at = [&](double t) {
+        const size_t i = stretch_of(t);
+        return i < sched.size() ? sched[i].second : -1;
+    };
+    const double W = sched.empty() ? 0.0 : sched.back().first;
+    double t = 0, last = -1, ewma = 0;
+    double cap_max[2] = {0, 0};
+    std::vector<MBLook> looks;
+    int k = 0;
+    while (t < W) {
+        const int m = mode_at(t);
+        if (m < 0) {   // off: to the next stretch
+            const size_t i = stretch_of(t);
+            if (i >= sched.size()) break;
+            t = sched[i].first;
+            continue;
+        }
+        const double a_est = ewma;
+        const double cap = 8.0 * a_est;
+        cap_max[m] = std::max(cap_max[m], cap);
+        const bool fl = first(k);
+        double start = t;
+        if (last >= 0) {
+            const double el = t - last;
+            const bool skip = fl && b.may_skip(m, el, a_est, cap);
+            if (!skip && el < b.planned()) {
+                t = last + b.planned();   // the rest; then everything again (the mode may have changed)
+                if (mode_at(t) != m) continue;
+                start = t;
+            }
+        }
+        // (c) no look before the latest look's period across a change of mode
+        if (!looks.empty() && looks.back().m != m && start - last < looks.back().planned - 1e-6)
+            return "(c) a look started inside the latest look's period across a change of mode";
+        const double d0 = b.debt(0), d1 = b.debt(1);
+        if (last >= 0) b.started(m, start - last, a_est);
+        if (b.mut != 4 && !looks.empty()) {
+            // (b) each debt run up only by its own mode's looks, paid only by a period its own looks planned
+            for (int c = 0; c < 2; c++) {
+                const double before = c == 0 ? d0 : d1, after = b.debt(c);
+                if (after > before + 1e-12 && m != c) return "(b) a look of the other mode ran up this mode's debt";
+                if (after < before - 1e-12 && looks.back().m != c) return "(b) a period of the other mode paid this mode's debt";
+            }
+        }
+        last = start;
+        const double cap_t = m == 1 ? (r3 ? 0.52 : 0.0) : 0.55;
+        const double a = ana(k);
+        ewma = ewma > 0 ? ewma + 0.3 * (a - ewma) : a;
+        // (the service: the other modes plan from the EWMA - the old rule; sweep mode from max(EWMA, the look's own))
+        const double est = m == 1 && b.mut != 5 ? std::max(ewma, a) : ewma;
+        const double p = b.plan(m, est);
+        looks.push_back({m, start, a, p, est});
+        t = start + cap_t + a;
+        k++;
+    }
+    // (d) per mode: analysis <= share x the time its looks own + its cap + one look + what the estimate read
+    // under the looks' own analysis (the other modes plan from the EWMA - the old rule, kept exactly; sweep mode
+    // from max(EWMA, the look's own), so there it is 0); the total <= 15 % x W + both caps + one look + that
+    double used[2] = {0, 0}, own[2] = {0, 0}, under[2] = {0, 0}, amax = 0;
+    for (size_t i = 0; i < looks.size(); i++) {
+        const double next = i + 1 < looks.size() ? looks[i + 1].start : std::max(W, looks[i].start);
+        used[looks[i].m] += looks[i].a;
+        own[looks[i].m] += next - looks[i].start;
+        under[looks[i].m] += std::max(0.0, looks[i].a - looks[i].est);
+        amax = std::max(amax, looks[i].a);
+    }
+    if (under[1] > 1e-12) return "(d) a sweep-mode look planned from less than its own analysis";
+    const double sh[2] = {0.04, 0.15};
+    for (int c = 0; c < 2; c++)
+        if (used[c] > sh[c] * own[c] + cap_max[c] + under[c] + 2 * amax + 1e-6) {
+            char e[200];
+            std::snprintf(e, sizeof e, "(d) mode %d: %.2f s analysis in %.1f s it owns (share %.2f, cap %.2f, under-read %.2f)", c, used[c], own[c],
+                          sh[c], cap_max[c], under[c]);
+            return e;
+        }
+    if (used[0] + used[1] > 0.15 * W + cap_max[0] + cap_max[1] + under[0] + 2 * amax + 1e-6) return "(d) the total over 15 % x W + both caps";
+    if (out) *out = looks;
+    return "";
+}
+
+void run_mode_budget(int rounds, uint64_t seed) {
+    // directed schedules (s): the mode toggled every 2 / 5 s between sweep and the others, Signal ID toggled,
+    // long stretches; first looks every look in sweep mode (a hold's new hops), every 3rd in the others
+    using S = std::vector<std::pair<double, int>>;
+    std::vector<S> dsched;
+    {
+        S a, b, c, d;
+        for (int i = 1; i <= 300; i++) a.push_back({2.0 * i, i % 2});
+        for (int i = 1; i <= 120; i++) b.push_back({5.0 * i, i % 3 == 0 ? -1 : i % 2});
+        c = {{300, 0}, {600, 1}, {610, -1}, {900, 1}, {1200, 0}};
+        for (int i = 1; i <= 400; i++) d.push_back({1.5 * i, (i % 4 == 1) ? 1 : (i % 4 == 3 ? -1 : 0)});
+        dsched = {a, b, c, d};
+    }
+    const std::vector<double> dana = {0.03, 0.1, 0.3};
+    struct C {
+        const char* name;
+        int mut;
+    };
+    const std::vector<C> cases = {{"R6 budgets across modes (a) - (d)", 0},
+                                  {"mutant: R6 one shared debt", 1},
+                                  {"mutant: R6 a first-look skip across a change of mode", 2},
+                                  {"mutant: R6 no floor per look in every mode", 3},
+                                  {"mutant: R6 sweep mode planned from the EWMA alone", 5}};
+    for (const C& cs : cases) {
+        int db = 0, rb = 0, dn = 0;
+        std::string first;
+        const auto run1 = [&](const S& s, const std::function<bool(int)>& fl, const std::function<double(int)>& an, bool r3) {
+            MBT b;
+            b.mut = cs.mut;
+            std::vector<MBLook> L;
+            std::string e = mode_budget_sim(b, s, fl, an, r3, &L);
+            if (e.empty()) {
+                // (a) without sweep-mode looks the starts are exactly the old single budget's
+                S only0 = s;
+                for (auto& x : only0)
+                    if (x.second == 1) x.second = 0;
+                MBT b1, b2;
+                b1.mut = cs.mut == 3 ? 3 : 0;
+                b2.mut = 4;
+                std::vector<MBLook> L1, L2;
+                mode_budget_sim(b1, only0, fl, an, r3, &L1);
+                mode_budget_sim(b2, only0, fl, an, r3, &L2);
+                if (L1.size() != L2.size()) e = "(a) without sweep mode: another number of looks than the old rule's";
+                else
+                    for (size_t i = 0; i < L1.size() && e.empty(); i++)
+                        if (L1[i].start != L2[i].start || L1[i].planned != L2[i].planned) e = "(a) without sweep mode: a period other than the old rule's";
+            }
+            return e;
+        };
+        for (const S& s : dsched)
+            for (double a : dana)
+                for (int fm = 0; fm < 2; fm++) {
+                    const std::function<bool(int)> fl = fm ? std::function<bool(int)>([](int) { return true; })
+                                                           : std::function<bool(int)>([](int k) { return k % 3 == 0; });
+                    const std::string e = run1(s, fl, [a](int k) { return a * (k % 5 == 4 ? 0.2 : 1.0); }, fm == 1);
+                    dn++;
+                    if (!e.empty() && std::getenv("MB_DEBUG")) std::printf("  [debug] sched %d a %.2f fm %d: %s\n", int(&s - &dsched[0]), a, fm, e.c_str());
+                    if (!e.empty() && !db++) first = e;
+                }
+        std::mt19937_64 rng(seed);
+        std::uniform_real_distribution<double> U(0.0, 1.0);
+        const int nr = std::max(20, rounds / 2000);
+        for (int i = 0; i < nr; i++) {
+            S s;
+            double t = 0;
+            while (t < 1800) {
+                t += 0.5 + 60 * U(rng) * U(rng) * U(rng);
+                const double u = U(rng);
+                s.push_back({t, u < 0.15 ? -1 : (u < 0.6 ? 1 : 0)});
+            }
+            std::vector<double> as(20000);
+            std::vector<uint8_t> fs(20000);
+            double a = 0.005 + 0.6 * U(rng) * U(rng);
+            const double pf = U(rng);
+            for (size_t k = 0; k < as.size(); k++) {
+                if (U(rng) < 0.05) a = 0.005 + 0.6 * U(rng) * U(rng);
+                as[k] = a;
+                fs[k] = U(rng) < pf;
+            }
+            const std::string e = run1(s, [&](int k) { return fs[size_t(k) % fs.size()] != 0; }, [&](int k) { return as[size_t(k) % as.size()]; },
+                                       U(rng) < 0.3);
+            if (!e.empty() && !rb++ && first.empty()) first = e;
+        }
+        report(cs.name, cs.mut != 0, db, dn, rb, nr, first);
     }
 }
 
@@ -2723,6 +3175,8 @@ void run_busy(int rounds, uint64_t seed, FILE* table) {
 void run_sweep(int rounds, uint64_t seed) {
     run_choose(rounds, seed);
     run_sweep_sim(rounds, seed);
+    run_confirm(rounds, seed);
+    run_mode_budget(rounds, seed);
     run_expiry();
     run_merge(rounds, seed);
     run_merge_tracker(rounds, seed);
@@ -2739,13 +3193,15 @@ int main(int argc, char** argv) {
     const uint64_t seed = argc > 2 ? std::strtoull(argv[2], nullptr, 10) : 12345;
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
     std::printf("rounds %d, seed %llu\n", rounds, static_cast<unsigned long long>(seed));
-    run_dedupe(rounds, seed);
-    run_sticky(rounds, seed);
-    run_reps(rounds, seed);
-    run_bands(rounds, seed);
-    run_sched(rounds, seed);
-    run_ids(rounds, seed);
-    run_budget(rounds, seed);
+    if (!std::getenv("SIGCLASS_ONLY_SWEEP")) {   // (=1: the sweep-mode rules only - a quicker loop while working on them)
+        run_dedupe(rounds, seed);
+        run_sticky(rounds, seed);
+        run_reps(rounds, seed);
+        run_bands(rounds, seed);
+        run_sched(rounds, seed);
+        run_ids(rounds, seed);
+        run_budget(rounds, seed);
+    }
     run_sweep(rounds, seed);
     std::printf("%s\n", g_fails ? "FAILED" : "all passed");
     return g_fails ? 1 : 0;
