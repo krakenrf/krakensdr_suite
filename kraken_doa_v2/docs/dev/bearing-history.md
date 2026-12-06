@@ -4597,6 +4597,26 @@ maximised (the panel is the pane) - the controls' form as chosen (Less / More).
   interval and "since" in its tip), and the frequency select stays at its narrow width there (`bhHeadFit` widens it
   only where the chip is whole beside it - as before); at 1920 the chip is whole, at 2560 the select wide too.
 
+**Go to a date and time** (no wire; the clock `#bh-gobtn` beside the span select, its popover `#bh-gopop` -
+`bhPopToggle('go')`, the page's own popover with `popDismiss`: Esc / a press outside close it, the focus back on the
+button). A date and a time field (`type=date` / `time`, seconds) in local time as the graph shows times, filled with the
+view's middle when it opens; Enter in either field or Go goes (`bhGoDo`): the fields -> the receiver's clock
+(`bhGoTime`: local -> epoch + `bhClockOff`, the inverse of `bhTime`), then the view centred on it with the span kept,
+for whatever the graph's subject is - the VFO, an earlier frequency, a picked ID (its own end), an ID on every
+frequency. The subject's recorded time (`bhNavBounds`): a VFO's / an earlier frequency's `first` / `last` from the
+status / the list, a picked ID's first / last heard (`bhUi.id.first` - from the row picked or the check's answer;
+the frequency's first while not known). Before it: the view's bottom at its first second and the window says so
+("The recording starts 3 Dec 14:02", an ID: "<name>: first heard ..."); after the end of a subject not recorded now
+(an earlier frequency, an ID not heard within BH_ID_HEARD): its end ("The recording ends ..." / "... last heard
+..."); in the future: Now ("That is in the future: now") - an earlier frequency its End. Not a date: "Not a date and
+time", nothing moves. The words go to the side's status line `#bh-navmsg` (`bhNavSay`, `role=status`, 8 s); the
+moment gone to is marked on the graph for 2.5 s (`bhNavMarkSet` / `bhNavMarkDraw`: a bracket in the gutter, a faint
+band). Every move goes through the end's owner (`bhNavEnd` -> `bhSetEnd`), so the VFO's own view stays as it was under
+a pick or an earlier frequency (`t_go`). Shown only where it acts (`bhNavCan`): Live, coherent mode, the recording's
+graph - not in File mode, not while a replay is the graph (its timeline has the transport's own keys), not outside
+coherent mode. Also on an older receiver (no wire). Decision: not for a replay - its axis is the replay's playing
+time with long pauses cut.
+
 ## Storage: what a row costs, what compression gives (the study, 2026-11-25)
 
 The user (2026-11-25): "Investigate if it's possible to compress our sqlite

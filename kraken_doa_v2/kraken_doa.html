@@ -791,6 +791,12 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .bh-idv > span {display:inline-flex;align-items:center;gap:3px;white-space:nowrap;min-width:0;max-width:100%}
 .bh-idv .n {overflow:hidden;text-overflow:ellipsis;min-width:0;max-width:120px}
 .bh-pop .ctrl-row[hidden] {display:none}
+.bh-gopop {width:auto;max-width:320px}
+.bh-gopop input[type="date"], .bh-gopop input[type="time"] {background:var(--s1);border:1px solid var(--l2);color:var(--t0);border-radius:5px;height:26px;padding:2px 6px;font-size:12px;color-scheme:dark;min-width:0}
+.bh-gopop input:focus {border-color:var(--ac-l);outline:none}
+.bh-navmsg {font-size:11px;color:var(--warn-t2);line-height:1.3}
+.bh-navmsg:empty {display:none}
+.bh-row .btn[hidden] {display:none}
 /* the history's caption: what the graph shows - the recording, or a replay (amber, its icon) */
 .bh-cap.fx {display:flex;align-items:center;gap:4px}
 .bh-cap.fx .t {flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -4646,6 +4652,15 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
             </div>
             <div class="dr-note" id="dr-x-state"></div>
           </div>
+          <!-- go to a date and time (the side's clock; bhGoDo): local time, as the graph shows times -->
+          <div class="view-pop bh-pop bh-gopop" id="bh-gopop" role="dialog" aria-label="Go to a date and time" hidden>
+            <div class="vp-head">Go to</div>
+            <div class="ctrl-row">
+              <input type="date" id="bh-go-d" aria-label="Date" title="The day (local time)" onkeydown="if(event.key==='Enter'){event.preventDefault();bhGoDo()}">
+              <input type="time" id="bh-go-t" step="1" aria-label="Time" title="The time of day (local, as the graph shows times)" onkeydown="if(event.key==='Enter'){event.preventDefault();bhGoDo()}">
+              <button class="btn sm" type="button" id="bh-go-btn" onclick="bhGoDo()" title="The graph centred on this moment (Enter in a field goes too); outside the recording: its nearest end; in the future: Now">Go</button>
+            </div>
+          </div>
           <div class="info-body" id="info-body-dec" style="flex-direction:column">
             <div id="info-dec-top"></div>
             <!-- a plugin's live table (kp::Host::table_*, e.g. ADS-B aircraft) -->
@@ -4740,10 +4755,18 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
             <div class="bh-side">
               <div class="bh-row">
                 <select id="bh-span" onchange="bhSetSpan(+this.value)" aria-label="Span" title="Time the histogram shows (the mouse wheel over it zooms, a drag moves it)"></select>
+                <!-- go to a date and time (bhGoDo): the recording's graph only, not a replay -->
+                <button class="btn sm" type="button" id="bh-gobtn" onclick="bhPopToggle('go')" aria-haspopup="dialog" aria-expanded="false" aria-controls="bh-gopop" aria-label="Go to a date and time" title="Go to a date and time: the graph centred on it (local time, as the graph shows times)" hidden><svg class="ic" aria-hidden="true"><use href="#i-clock"/></svg></button>
+              </div>
+              <!-- earlier / later, and (the receiver's brg_hist.nav) the previous / next stretch heard: bhNavGo -->
+              <div class="bh-row bh-navrow">
+                <button class="btn sm" type="button" id="bh-prevh" onclick="bhNavGo(-1)" aria-label="Previous heard" title="Previous heard: the nearest stretch before the view in which the graph's signal was heard - in view, the span kept (again: the one before it)" hidden><svg class="ic" aria-hidden="true"><use href="#i-heard-l"/></svg></button>
                 <button class="btn sm" type="button" onclick="bhPan(-1)" aria-label="Earlier" title="Earlier (half the span)"><svg class="ic" aria-hidden="true"><use href="#i-chev-l"/></svg></button>
                 <button class="btn sm" type="button" onclick="bhPan(1)" aria-label="Later" title="Later (half the span)"><svg class="ic" aria-hidden="true"><use href="#i-chev-r"/></svg></button>
+                <button class="btn sm" type="button" id="bh-nexth" onclick="bhNavGo(1)" aria-label="Next heard" title="Next heard: the nearest stretch after the view in which the graph's signal was heard - in view, the span kept (again: the one after it; after the newest: Now)" hidden><svg class="ic" aria-hidden="true"><use href="#i-heard-r"/></svg></button>
                 <button class="btn sm" type="button" id="bh-now" onclick="bhGoLive()" title="Follow the present (the histogram is asked again every 5 s)">Now</button>
               </div>
+              <div class="bh-navmsg" id="bh-navmsg" role="status" aria-live="polite"></div>
               <div class="bh-row">
                 <label title="Colour scale of the histogram: the whole span (when the signal was there) or each row on its own (the bearing of weak moments too)">Scale <select id="bh-norm" onchange="bhUi.norm = this.value; bhSave(); bhDraw()"><option value="span">Span</option><option value="row">Per row</option></select></label>
               </div>
@@ -42102,7 +42125,7 @@ const bhUi = (() => {
     // one store's); its own view end (0: following), its last heard second; its names for the control meanwhile)
     const p = s.id;
     if (p && typeof p.tid === 'string' && p.tid.length > 0 && p.tid.length <= 200 && Number.isFinite(p.mhz) && p.mhz > 0)
-      d.id = {mhz: p.mhz, tid: p.tid, t1: okT(p.t1) ? p.t1 : 0, last: okT(p.last) ? p.last : 0,
+      d.id = {mhz: p.mhz, tid: p.tid, t1: okT(p.t1) ? p.t1 : 0, last: okT(p.last) ? p.last : 0, first: okT(p.first) ? p.first : 0,
               label: typeof p.label === 'string' ? p.label.slice(0, 200) : '', pl: typeof p.pl === 'string' ? p.pl.slice(0, 40) : '', pk: !!p.pk};
     // (Every: with its frequency - an older record without it is dropped)
     if (s.idm === '*' && Number.isFinite(s.idmMhz) && s.idmMhz > 0) { d.idm = '*'; d.idmMhz = s.idmMhz; }
@@ -42303,23 +42326,27 @@ function bhHeadFit() {
 try { new ResizeObserver(() => bhHeadFit()).observe($id('bh-head')); } catch (e) {}
 // the top line's popovers: Recording (the recording's settings) and Export
 let bhPopOn = '';
+// (each popover: its element and its button)
+const BH_POPS = {rec: ['bh-recpop', 'bh-recbtn'], x: ['bh-xpop', 'bh-xbtn'], go: ['bh-gopop', 'bh-gobtn']};
 function bhPopToggle(k) {
   if (bhPopOn === k) { bhPopClose(false); return; }
   bhPopClose(false);
   bhPopOn = k;
-  const pop = $id(k === 'rec' ? 'bh-recpop' : 'bh-xpop'), btn = $id(k === 'rec' ? 'bh-recbtn' : 'bh-xbtn');
-  (k === 'rec' ? bhRecDismiss : bhXDismiss).opened();
+  const pop = $id(BH_POPS[k][0]), btn = $id(BH_POPS[k][1]);
+  (k === 'rec' ? bhRecDismiss : k === 'go' ? bhGoDismiss : bhXDismiss).opened();
+  if (k === 'go') bhGoFill();
   btn.setAttribute('aria-expanded', 'true');
   if (typeof drRender === 'function') drRender(true);
   if (typeof bhTkAsk === 'function') bhTkAsk();   // (Export may name the picked earlier frequency)
   pop.hidden = false;
   bhPopPlace();
+  if (k === 'go') { const d = $id('bh-go-d'); if (d) d.focus(); }
 }
 function bhPopClose(focusBtn) {
   if (!bhPopOn) return;
   const k = bhPopOn;
   bhPopOn = '';
-  const pop = $id(k === 'rec' ? 'bh-recpop' : 'bh-xpop'), btn = $id(k === 'rec' ? 'bh-recbtn' : 'bh-xbtn');
+  const pop = $id(BH_POPS[k][0]), btn = $id(BH_POPS[k][1]);
   if (pop) pop.hidden = true;
   if (!btn) return;
   btn.setAttribute('aria-expanded', 'false');
@@ -42327,7 +42354,7 @@ function bhPopClose(focusBtn) {
 }
 function bhPopPlace() {
   if (!bhPopOn) return;
-  const pop = $id(bhPopOn === 'rec' ? 'bh-recpop' : 'bh-xpop'), btn = $id(bhPopOn === 'rec' ? 'bh-recbtn' : 'bh-xbtn');
+  const pop = $id(BH_POPS[bhPopOn][0]), btn = $id(BH_POPS[bhPopOn][1]);
   const r = btn.getBoundingClientRect();
   if (!r.width && !r.height) { bhPopClose(false); return; }
   popPlace(pop, r, {align: 'left', shrink: true});
@@ -42342,6 +42369,7 @@ function bhPopPlace() {
 }
 const bhRecDismiss = popDismiss({pop: () => $id('bh-recpop'), btn: () => bhPopOn === 'rec' ? $id('bh-recbtn') : null, close: bhPopClose, place: bhPopPlace});
 const bhXDismiss = popDismiss({pop: () => $id('bh-xpop'), btn: () => bhPopOn === 'x' ? $id('bh-xbtn') : null, close: bhPopClose, place: bhPopPlace});
+const bhGoDismiss = popDismiss({pop: () => $id('bh-gopop'), btn: () => bhPopOn === 'go' ? $id('bh-gobtn') : null, close: bhPopClose, place: bhPopPlace});
 // --- the window maximised (bearing-history.md, "Bigger graph, jumping to activity, an ID on every frequency") ---------
 // bhUi.max (remembered with the window's state): the Bearings window over the whole spectrum + waterfall pane - in
 // force while the panel shows the Bearings (the panel's other features keep their height; the Bearings come back
@@ -43074,6 +43102,76 @@ function bhGoLive() {
   if (bhRpView()) { bhRvSet(null); return; }
   if (!bhEndHome()) return;
   bhSave(); bhRenderSide(); bhQuery(0); bhDraw();
+}
+// --- go to a date and time; the previous / next heard (bearing-history.md, "Bigger graph, jumping to activity ...") ---
+// the recording's graph of a subject (Live, coherent mode, not a replay): where these controls act
+function bhNavCan() { return bhMode === 'live' && !bhRpView() && opMode === 'coherent' && !!bhStatus && bhVfo() !== null; }
+// the graph's subject's recorded time {first, last, now (recorded now: its end is the present), name} - a VFO's / an
+// earlier frequency's from the status / the list, a picked ID's from its directory entry (first / last heard; the
+// frequency's first while its own is not known). null: not known
+function bhNavBounds() {
+  const v = bhVfo(), o = bhEndOwner(), s = bhSubjStatus(v);
+  if (o === 'id') {
+    const P = bhUi.id, nm = bhIdName({id: P.tid, label: P.label, plugin: P.pl, packet: P.pk});
+    const first = P.first > 0 ? P.first : s ? +s.first : 0, now = !bhTkOn() && !(P.last > 0 && bhNow() - P.last > BH_ID_HEARD);
+    return first > 0 ? {first, last: P.last > 0 ? P.last : bhNow(), now, name: nm, id: true} : null;
+  }
+  if (!s || !(+s.first > 0)) return null;
+  return {first: +s.first, last: +s.last || bhNow(), now: o === 'vfo', name: '', id: false};
+}
+// a short note in the window about what a jump did ("The recording starts 3 Dec 14:02", "Nothing earlier"): the side's
+// status line, gone after 8 s or at the next jump
+let bhNavMsgT = null;
+function bhNavSay(t) {
+  const el = $id('bh-navmsg');
+  if (!el) return;
+  if (el.textContent !== t) el.textContent = t;
+  clearTimeout(bhNavMsgT);
+  if (t) bhNavMsgT = setTimeout(() => { if (el.textContent === t) el.textContent = ''; }, 8000);
+}
+// a stretch found / a moment gone to, marked on the graph for a moment (bhNavMarkDraw)
+let bhNavMark = null;   // {t0, t1, until (performance.now)}
+function bhNavMarkSet(t0, t1) {
+  bhNavMark = {t0, t1, until: performance.now() + 2500};
+  setTimeout(() => { if (bhNavMark && performance.now() >= bhNavMark.until) { bhNavMark = null; bhDrawSoon(); } }, 2600);
+}
+// the view's end through its owner (bhSetEnd) - every jump's one writer; then asked and drawn
+function bhNavEnd(t1) {
+  bhSetEnd(t1);
+  bhSave(); bhRenderSide(); bhQuery(0); bhDraw();
+}
+// the popover's fields: the view's middle in local time
+function bhGoFill() {
+  const d = $id('bh-go-d'), tm = $id('bh-go-t');
+  if (!d || !tm) return;
+  const [t0, t1] = bhRange(), x = new Date(((t0 + t1) / 2 - bhClockOff) * 1000), p2 = n => String(n).padStart(2, '0');
+  d.value = x.getFullYear() + '-' + p2(x.getMonth() + 1) + '-' + p2(x.getDate());
+  tm.value = p2(x.getHours()) + ':' + p2(x.getMinutes()) + ':' + p2(x.getSeconds());
+}
+// the fields as a receiver time (local -> the receiver's clock: the graph's own conversion, bhTime, the other way), or NaN
+function bhGoTime() {
+  const d = ($id('bh-go-d') || {}).value || '', tm = ($id('bh-go-t') || {}).value || '';
+  const a = /^(\d{4})-(\d{2})-(\d{2})$/.exec(d), b = /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(tm || '00:00');
+  if (!a || !b) return NaN;
+  const x = new Date(+a[1], +a[2] - 1, +a[3], +b[1], +b[2], +(b[3] || 0));
+  return Number.isFinite(x.getTime()) ? x.getTime() / 1000 + bhClockOff : NaN;
+}
+// Go: the view centred on the moment (the span kept), for whatever the graph's subject is. Before the subject's
+// recording: its first second at the view's bottom, said; after its end (an earlier frequency, an ID not heard now):
+// its end, said; in the future: Now (a subject recorded now) / its end
+function bhGoDo() {
+  const t = bhGoTime();
+  if (!Number.isFinite(t)) { bhNavSay('Not a date and time'); return; }
+  if (!bhNavCan()) return;
+  bhPopClose(true);
+  const B = bhNavBounds(), span = bhRange()[2], now = bhNow();
+  let end = t + span / 2, say = '';
+  if (B && t < B.first) { end = B.first + span; say = (B.id ? `${B.name}: first heard ` : 'The recording starts ') + bhTime(B.first, false, true); }
+  else if (B && !B.now && t > B.last + 1) { end = B.last + 1; say = (B.id ? `${B.name}: last heard ` : 'The recording ends ') + bhTime(B.last, false, true); }
+  else if (t >= now) { end = now; say = t > now + 1 ? 'That is in the future: now' : ''; }
+  bhNavSay(say);
+  bhNavEnd(Math.min(end, now));
+  if (t >= (B ? B.first : -Infinity) && t <= Math.min(now, B && !B.now ? B.last + 1 : now)) bhNavMarkSet(t, t);
 }
 
 // --- the graph showing a replay (W2 / W3 of the bearings-window job, 2026-11-24) -------------
@@ -43809,6 +43907,7 @@ function bhDrawHist() {
   if (H && H.rows > 0 && bhUi.peak !== false && !(bhIdMode() === '*' && !bhIdOver())) bhDrawPeak(c, g, H, t1, span);
   bhSelDraw(c, g, bhSelYOf(g));
   bhArchMarks(c, g, t1, span);
+  bhNavMarkDraw(c, g, t1, span);
   // the pointer (at once, before the receiver's answer), the pinned moment, the moment shown
   const yOf = ms => g.y0 + (t1 - ms / 1000) / span * mh, inM = y => y >= g.y0 && y <= g.y1;
   if (bhHover && bhHover.src === 'hist' && bhHover.vfo === vfo) {
@@ -43818,6 +43917,19 @@ function bhDrawHist() {
   bhRpHead = null;
   if (bhPin && bhPin !== bhView && bhPin.vfo === vfo && inM(yOf(bhPin.t_ms))) bhMomentLine(c, bhPin, BH_GUT, g.x1, g.x0, mw, yOf(bhPin.t_ms), true);
   if (bhView && bhView.vfo === vfo && inM(yOf(bhView.t_ms))) bhMomentLine(c, bhView, BH_GUT, g.x1, g.x0, mw, yOf(bhView.t_ms), false);
+}
+// a jump's target marked for a moment (bhNavMarkSet): a bracket in the gutter and a faint band across the graph
+function bhNavMarkDraw(c, g, t1, span) {
+  const M = bhNavMark;
+  if (!M || performance.now() >= M.until) return;
+  const mh = g.y1 - g.y0, ya = g.y0 + (t1 - M.t1 - 1) / span * mh, yb = g.y0 + (t1 - M.t0) / span * mh;
+  const a = Math.max(g.y0, Math.min(ya, yb - 2)), b = Math.min(g.y1, Math.max(yb, a + 2));
+  if (b < g.y0 || a > g.y1) return;
+  c.save();
+  c.fillStyle = 'rgba(253,216,158,0.12)'; c.fillRect(g.x0, a, g.x1 - g.x0, b - a);
+  c.strokeStyle = BH_MOMENT_COL; c.lineWidth = 2;
+  c.beginPath(); c.moveTo(BH_GUT - 4, a); c.lineTo(BH_GUT - 1, a); c.lineTo(BH_GUT - 1, b); c.lineTo(BH_GUT - 4, b); c.stroke();
+  c.restore();
 }
 // the recording graph's words: its frame as the receiver applied it, the rows without its heading, the archives
 function bhHistWords(H) {
@@ -44377,6 +44489,9 @@ function bhRenderSide() {
   }
   const sp = $id('bh-span'), now = $id('bh-now');
   const RV = bhRvGet();
+  const gb = $id('bh-gobtn'), gh = !bhNavCan();
+  if (gb && gb.hidden !== gh) { gb.hidden = gh; if (gh && bhPopOn === 'go') bhPopClose(false); }
+  if (typeof bhNavRender === 'function') bhNavRender();
   if (RV) {
     // a replay shown: the span of its timeline (the shorter spans, All = the whole replay); Now is All
     const s = Math.round(RV.span / 1000), all = RV.all;
@@ -45636,6 +45751,7 @@ function bhIdOnIds(m) {
         if (e || !complete) {
           bhId.okTid = f.sk + '|' + P.tid;
           if (e && +e.last > P.last) P.last = +e.last;
+          if (e && +e.first > 0) P.first = +e.first;   // (its first heard second: the go-to's edge)
           if (e && !P.label && e.label) P.label = e.label;
           if (!re) bhIdEndOfPick(P, !!e);
           bhSave(); bhReconcile(); bhTkKick();
@@ -45828,7 +45944,7 @@ function bhIdPick(e) {
   if (bhIdPickOn() && bhUi.id.tid === e.id) { bhIdSetMode(''); return; }
   const [t0, t1] = bhRange(), last = +e.last || +e.l || 0, live = bhLive();
   const end = live && last >= bhNow() - BH_ID_HEARD ? 0 : !live && last >= t0 && last < t1 ? t1 : last + 1;
-  bhUi.id = {mhz: S.mhz, tid: e.id, t1: Math.min(end, bhNow()), last, label: e.label || '', pl: e.plugin || '', pk: !!e.packet};
+  bhUi.id = {mhz: S.mhz, tid: e.id, t1: Math.min(end, bhNow()), last, first: +e.first || 0, label: e.label || '', pl: e.plugin || '', pk: !!e.packet};
   bhUi.idTab = 'ids';
   bhId.okTid = S.sk + '|' + e.id;   // (it came from the receiver's answer: no check needed)
   bhId.gaveUp = false; bhId.lost = false; bhId.hAsk = null;
