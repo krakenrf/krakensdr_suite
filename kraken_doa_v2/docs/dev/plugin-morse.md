@@ -518,3 +518,54 @@ follows, every test number and the sources: `plugins/morse/README.md`.
 - Not done: a Pi, MinGW / zig syntax checks (neither on the machine), a
   browser look at the PicCon entry (E2 played it through a TEST kraken_doa
   and read its API: both foxes named at their bearings, 3 of 3 runs)
+
+**A 30 s stream: the whole ID burst (2026-12-06):**
+
+- Why: a PicCon fox sends a 15 s tune and its callsign at the END; the
+  host kept 1.5 s of samples, so only the ID's last ~1.2 s got a bearing
+  (6.8 % of K1ABC's 20 s burst in the `morse-piccon` entry). The plugin
+  now asks for `KEEP_STREAM_S` 30 s (`host.keep_stream`, *doa-per-talker*
+  "Late packets"; granted 30 s at 24 / 32 kHz with 5 antennas, less on a
+  wide VFO) and reaches back `host.stream_reach_s()` (grant - 2 s; 1.25 s
+  from an older kraken_doa, which never answers - the plugin then works
+  as before). The unnamed marks wait `max(PENDING_MIN_S 3 s, reach)` for
+  the word that may name them; the carrier's packets reach as far.
+- `seg_from`: a named segment's packets start at its start (+`SEG_EDGE_S`)
+  only when it began at a carrier-up the channel saw (`SEG_UP`,
+  `up_seen`) and no other channel's carrier within the clear band
+  (`clear_bw` / 2 + `CLEAR_HZ`) was up since; else at the last
+  `STREAM_DEFAULT_REACH_S` 1.25 s before now, as before. Found by the
+  reviewer sets: e4 (a voice keyed up 10 dB under an FM fox's second ID:
+  the step-begun segment held the voice) and h2's `over_d40_g6` (two foxes
+  40 Hz apart overlapping: the second fox's channel started mid-overlap,
+  SEG_START, and 34 packets over the first fox's carrier, 4.9 deg off) -
+  both pinned: with the whole segment always (cd63b9ae) e4 mixed 157 ->
+  503 packets, e6 2 -> 12, e2 12 -> 16; with only the step rule
+  (7b783d79) h2 34 violations.
+- No samples twice per transmitter: `Transmitter::sent` (sorted [a, b)
+  spans, pruned at reach + 1 s, 4096 at most); every packet (marks, the
+  carrier, a channel handing the transmitter to a clearer one) is cut
+  around them (`unsent`) and recorded (`mark_sent`). Without it the
+  marks went out first and the whole carrier (FM learnt late) again: e3
+  dup 53, e7 230 packets (cd63b9ae); with it 0.
+- Results (offline, reviewer sets, packets; base = 1ab83ecb plugin with
+  the 1.5 s host, new = c4ac1311; `kit/cmp.py`): e1 ok 260 -> 4040, mean
+  coverage 0.059 -> 0.998; e2 14602 -> 21557, wrong 347 = 347, mixed 12 ->
+  14 (one more 0.24 s grid packet at a zero-gap same-frequency handover in
+  two scenes - the same packet base sends), nobody 0, edge 9 = 9, coverage
+  0.354 -> 0.538; e3 28167 -> 35652, dup 3 -> 0, 0.719 -> 0.903; e4 5733 ->
+  7809, mixed 157 -> 155, 0.250 -> 0.355; e6 4381 -> 5053, mixed 2 = 2;
+  e7 6870 -> 12275, dup 39 -> 0, wrong 108 -> 213 packets (24.9 -> 48.8 s):
+  only in the 6 scenes whose ID is misread (the same wrong names as base:
+  the right transmitter's whole burst under a misread name, ID separation
+  unchanged), 0.183 -> 0.323. Everywhere: old 0, long 0, bursts hit and
+  transmitters named unchanged.
+- Through a test kraken_doa (`morse-piccon`, 190 s; base 3 runs, new 3
+  runs at 7b783d79 + 1 at c4ac1311): every named burst K1ABC 6.8 % ->
+  99.9 %, W2XYZ 5 - 85 % -> 99.9 %, both at 60.0 / 200.0 deg, late 0, gap
+  0 - 1, no extra talker; the bearing comes when the ID is read (report lag
+  up to 20 s). A cycle whose ID the decoder did not read gets nothing (no
+  presumption between foxes this alike): 2 bursts of 18 in base, 4 of 24
+  new, on a loaded machine (the offline sets name the same bursts before
+  and after). The new plugin on the older kraken_doa: as base (6.8 / 85 %,
+  ring 1.5 s, no log line).
