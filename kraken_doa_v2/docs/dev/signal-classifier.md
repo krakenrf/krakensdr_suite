@@ -3905,6 +3905,14 @@ heimdall (R12's park, the sweep untouched).
 - P5 The page rules as everywhere (*sidebar.md*, `kraken_doa_v2/CLAUDE.md`):
   palette tokens, `tipText`, no optimistic state, drawing state in the
   globals block.
+- P6, P7 (added from the page's run on the receiver's real messages): a
+  track whose band reaches into the window while its centre lies outside
+  it is labelled over the middle of the visible part of its bracket (zoomed
+  into a DVB-T multiplex away from its centre the label used to vanish);
+  and the height a label stands on is its band's peak HELD per track - up
+  at once, down at most 2 dB a second - because the sweep's trace changes
+  with every sweep and a label that jumps cannot be pressed. Sweep mode
+  only; the other plots draw as before.
 
 ### The receiver (sweep mode)
 
