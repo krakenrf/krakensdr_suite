@@ -60,7 +60,8 @@ void on_sweep_run(bool run);
 // heimdall's control lines (data_receiver.cpp's drain, any thread): its status says whether it has
 // set_sweep_look ("look" in its sweep object; an older heimdall: none, or "Unknown command")
 void ingest_control_reply(const char* data, size_t n);
-// counters for tests and the log: {"looks_sent", "looks_cancelled", "look_errors", "look_cap", ...}
+// counters for tests and the log: {"looks_sent", "looks_cancelled", "look_errors", "look_cap", ...} -
+// written to the sweep log (KRAKEN_SIGCLASS_SWEEP_LOG=1) every 10 s as "debug {...}"
 std::string sweep_debug();
 
 // main(): the worker thread (idle until enabled) / its end (joined)

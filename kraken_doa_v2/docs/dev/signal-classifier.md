@@ -4025,9 +4025,14 @@ branch): in sweep mode the armed capture is the multi-channel one - per
 tuner its hop (or block), its buffer (`NOMINAL_SNAPSHOT_SAMPLES` x 2 bytes,
 allocated on first use and kept: 2.4 MB a tuner), its run. A packet: a
 retuning flag, a header frequency off the hop's centre by more than 1500 Hz
-(the engine's `HOP_TOL_HZ`) or a stream gap restarts that tuner's run; a
-noise packet ends the look (`CAP_NOISE`, parked); a change of the channel
-count ends it (`CAP_LAYOUT`). Idle cost unchanged (one relaxed load).
+(the engine's `HOP_TOL_HZ`) or a stream gap restarts that tuner's run. So
+does a move of the 8091 `frequency_change_counter` in a plan of more than
+one round: heimdall's hop drops samples of every channel, also of a tuner
+that stays on its hop, unflagged when the hop takes less than a packet
+(*Tests (sweep mode)*, the snapshot trace). A noise packet ends the look
+(`CAP_NOISE`, parked); a change of the channel count ends it
+(`CAP_LAYOUT`); a tuner the stream does not carry delivers nothing. Idle
+cost unchanged (one relaxed load).
 
 **The engine's part** (`sweep.cpp`): R5 at a hop's commit from the
 spectrum it already made (no extra FFT) - only while R5b's gate is open and
@@ -4602,7 +4607,28 @@ The same 120 s, before the fix (8121307f) and after it (09a2e17c):
 | Ids published | 43 | 35 |
 
 The rig test that fails before and passes after is t_rand.py's I5: the
-counter is the same at both ends of every analysed snapshot.
+counter is the same at both ends of every analysed snapshot (in plans of
+more than one round).
+
+The other modes' single capture, checked the same way:
+- Independent mode: tuner 0 at 430.956 MHz, tuner 1 retuned 600 <-> 601
+  MHz every 100 - 300 ms (393 times in 90 s), then tuner 1's gain
+  switched 20 <-> 30 dB as often. Results: 0 phase steps in 20 analysed
+  snapshots of tuner 0 (5 more with nothing retuned: 0). No wide
+  detection, the same labels. There is no gap there: `set_independent_tuner`
+  touches only its own dongle - no flush, no flag, no counter - and that
+  tuner's own capture ends at its header frequency's change.
+- Coherent mode: a retune changes every channel's frequency, which ends
+  the capture (RETUNE). A gain change or a calibration flush brings the
+  noise source, which ends it too (NOISE).
+- The discrete scanner (coherent / wideband scan): its hop flushes every
+  channel and bumps the counter. The flag spans the settle (150 ms by
+  default - many packets), so flagged packets go out and end the capture.
+  Not covered, from code reading only: a list whose consecutive groups
+  share one frequency, scanned with a settle shorter than a packet - the
+  same unflagged gap, which the counter would mark.
+- Sweep mode with one round: the counter moves every dwell but nothing
+  moves, so nothing is flushed - the run goes on.
 
 Not a snapshot defect: the V.23 id churn at 439.4 MHz (tuner 4, which never
 stands). Its FM's tone lines (1.2 kHz apart) are separate narrow tracks
