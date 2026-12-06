@@ -2297,9 +2297,24 @@ sweep mode.
   (`bot`), the canvas clipped to that rectangle, so a wide track's bracket
   ends at the plot's edges; nothing on the waterfall or the lane. The
   "Paused" mark (top right of the plot) is passed to `sigLayout` as a box to
-  avoid. The rules are the main spectrum's - `sigLayout` and `sigDrawLabel`
-  unchanged (the same order, rows, look, fade, `?` guesses, the Confidence
-  setting): `sigLayout` works in MHz, the sweep's trace (`swp.tr`) in Hz, so
+  avoid. The rules are the main spectrum's (the same order, rows, look,
+  fade, `?` guesses, the Confidence setting) with one addition, the sweep's
+  only (`sigShown`'s `overlap`, `sigLayout`'s `edge`; the main spectrum and
+  the panes pass neither): a track whose band reaches into the window while
+  its centre lies outside is labelled over the middle of the visible part of
+  its bracket - zoomed into a 7.6 MHz OFDM away from its centre, the plot
+  would otherwise show the signal's raised floor with no name (the
+  main spectrum's 2.4 MHz rarely sits inside one signal; the sweep's zoom
+  goes to one bin a point). And a second: the height a label stands on is
+  the band's peak HELD per track (`sigSwpPk`): it rises at once and falls at
+  most `SIG_SWP_PK_FALL` 2 dB a second, afresh for every window (a zoom or a
+  pan) and on leaving the mode. Zoomed onto the rig's 9600 Bd FSK, a sweep
+  frame's highest point in its band changed by ~5 dB from frame to frame
+  and the label jumped over 22 px (13 px a box) - a press aimed at it
+  missed and panned; held: 8 - 11 px over 3 s, at most one or two steps of
+  5 px or more (3 dB/s: 3; 1 dB/s: 1, but 20 s to come down 20 dB). The
+  main spectrum's labels are unchanged (not measured there).
+  `sigLayout` works in MHz, the sweep's trace (`swp.tr`) in Hz, so
   `sigDrawSweep`'s `xOf` takes MHz and maps with the trace's own `L + (f -
   w0) / span * W`, and the peak is looked up in Hz (`sigPeak(tr.freqs,
   tr.mags, lo x 1e6, hi x 1e6)`; its other callers pass MHz, unchanged).
@@ -2357,7 +2372,8 @@ sweep mode.
   - `t_sweep` (G1 / G3) 57 / 57 desktop 1600 x 900 at device pixel ratio 1
     and 2 (58 / 58 with the picture check added), 51 / 51 phone 412 x 860
     (touch) at ratio 1, 52 / 52 at 2: every label's x within 1 px of
-    the trace's pixel for `hz` (measured 0.000), every box above its peak by
+    the trace's pixel for `hz` (measured 0.000; a track whose centre is
+    outside the window: the middle of its visible bracket), every box above its peak by
     the main spectrum's rule (a peak at the top: the top row, downward), every
     box and bracket inside the plot, the 9 MHz track's bracket exactly
     `SWP_L` .. the right margin, the pixels outside the plot, the lane and
@@ -2413,6 +2429,49 @@ sweep mode.
     listeners on the plot constant, the heap's median 5.2 MB in the first
     half and 5.3 MB in the second, no console error. Without the prune
     (mutant) `sigDy` reached 6567 in 3 minutes and the suite failed.
+  - On the receiver's REAL messages (G8, after the merge of heimdall's
+    `set_sweep_look` and the receiver's looks; nothing injected unless
+    said): `t_real` 78 / 78 - the note from the real `hold_ms` (519 ms:
+    "0.5 s"), none while paused (`hold_ms` 0) and back on Run; 12 mode
+    changes sampled every 0.25 s for 3 s each: only the mode's own tracks
+    drawn and listed, the list by frequency, the count right (the last
+    message before the receiver's first sweep one still carries the
+    coherent `tracks`: ignored); a range change: no label outside the
+    window. The rig's 7.61 MHz OFDM swept at 452 - 464 MHz: ONE track
+    ("LTE", lo / hi 454.21 - 461.80 MHz), its label on 458.0 MHz and its
+    bracket exactly over 454.21 - 461.80 at 1x; zoomed to a 1 MHz window on
+    its centre (both edges outside), inside it away from the centre (454.41
+    - 455.41, the centre outside too) and on its low edge (453.71 - 454.71):
+    the label over the middle of the visible bracket, the bracket clipped to
+    the plot, nothing outside it; a press on that label centres the window on
+    458 MHz without zooming out. Zoomed 40x onto the FSK at 433.92 MHz (the
+    message held, only the trace moving), its label over the last 3 s of 9:
+    0 steps of 5 px or more, the largest 4 px. Mutants: without the edge
+    rule the two off-centre zooms fail (75 / 77); without the hold the
+    label makes 26 steps of 5 px or more, the largest 18 px (77 / 78).
+    `t_sweep` with the receiver's tracks (`REALSIG=1`, its latest message
+    held during the geometry and press checks - ids and brackets change
+    between looks): 57 / 57 desktop ratio 1 and 2, 52 / 52 phone ratio 1
+    and 2 (before the hold, a press zoomed in at ratio 2 landed beside the
+    jumping box and panned). `t_session` 13 / 13,
+    one continuous first-user session by real clicks: coherent, Signal ID
+    on, sweep mode chosen in the top bar, the note at 0.1 - 0.2 s, the first
+    label 0.5 s after entering, every step looked at by 3.7 s (5 - 7
+    labels), a label click zooms (200 kHz, or 750 kHz when the zoom's limit
+    at the resolution then set comes first; only `SWEEP_VIEW` sent), a pan, a range change by the wheel on Stop's digit
+    (labels back at once), pause (labels stay, the note goes), back to
+    coherent (labels on the main spectrum, no note), no console error - a
+    screenshot per step.
+  - What the real messages showed that the injected ones did not (sent to
+    the receiver's workers): one-hit "Carrier" tracks 110 - 120 kHz wide
+    over narrow signals (430.25, 433.0) and 2 - 4 "V.23 telemetry" tracks
+    3 - 8 kHz apart at 439.4, all published (a second label with a wide
+    bracket); ids changing between looks (~1000 in half an hour; the `sigDy`
+    prune keeps up); the first labels of a fresh session calling FM
+    signals "Carrier" for under a minute; `wide` false on the OFDM. The same
+    scene's carrier at 430.25 MHz is a 103 kHz track in sweep mode and a
+    0.1 kHz one in independent mode on hop 0's centre (`raw_sigclass_*.jsonl`
+    in the scratch: every state message with its time).
   - `g7`: no emoji, no `.title` read, no native dialog, no `?.` / `??` in
     the added lines (each rule shown to fail on a bad line);
     `theme_palette.py --check` OK. The page itself no longer parses in node
@@ -3604,7 +3663,11 @@ model, the core and the labels are those of the other modes.
   heimdall has the command; an older heimdall answers "Unknown command"):
   `"look":{"round":r,"packets":P,"holding":true|false,"done":n,"short":m}` -
   round -1 and packets 0 while none stands; `done` / `short` count since
-  heimdall started.
+  heimdall started. Two more keys since the review (R2b: the receiver ends
+  most holds by a cancel, which is neither `done` nor `short`): `"held":n`
+  (the dwells that took a request, counted when they took it) and
+  `"held_ms":t` (the time those dwells lasted, however they ended) - the
+  hold share measured at the side that pays for it.
 - Not saved. A held round is left out of the `timing` averages and of
   `round_ms`. Counter, round index, flag and frequencies on 8091 exactly as
   without it: a held round is one round, its packets are valid packets of
@@ -3842,6 +3905,14 @@ heimdall (R12's park, the sweep untouched).
 - P5 The page rules as everywhere (*sidebar.md*, `kraken_doa_v2/CLAUDE.md`):
   palette tokens, `tipText`, no optimistic state, drawing state in the
   globals block.
+- P6, P7 (added from the page's run on the receiver's real messages): a
+  track whose band reaches into the window while its centre lies outside
+  it is labelled over the middle of the visible part of its bracket (zoomed
+  into a DVB-T multiplex away from its centre the label used to vanish);
+  and the height a label stands on is its band's peak HELD per track - up
+  at once, down at most 2 dB a second - because the sweep's trace changes
+  with every sweep and a label that jumps cannot be pressed. Sweep mode
+  only; the other plots draw as before.
 
 ### The receiver (sweep mode)
 
