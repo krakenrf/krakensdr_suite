@@ -805,6 +805,9 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .bh-pane canvas {flex:1;min-height:0;width:100%;display:block;background:var(--s0);border:1px solid var(--l1);border-radius:5px;touch-action:none;cursor:crosshair}
 .bh-pane canvas:focus {outline:none}
 .bh-pane canvas:focus-visible {border-color:var(--ac-l)}
+.bh-pane canvas.bh-ov {flex:0 0 18px;height:18px;margin-bottom:3px;border:0;border-radius:3px;background:transparent;cursor:pointer}
+.bh-pane canvas.bh-ov[hidden] {display:none}
+.bh-pane canvas.bh-ov:focus-visible {outline:2px solid var(--ac-l);outline-offset:1px}
 /* the window maximised (bhMaxApply): it is the whole spectrum + waterfall pane - the pane's head, its Bands bar and the
    spectrum / waterfall (or the tuners' panes, the sweep) are not shown; the top bar, the sidebar, the rail and the DoA /
    Map pane stay. The graph takes the room; the IDs list keeps every column (its own width) */
@@ -4806,6 +4809,8 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
             </div>
             <div class="bh-pane bh-pane-h">
               <div class="bh-cap fx" id="bh-h-cap" title="Bearing (across) over time (down, newest at the top), weighted by the DoA confidence. Point: that moment; click: keep it; drag (any button): earlier / later; wheel: zoom. Select on, or Ctrl + drag: select timeframes"><span class="t">History</span></div>
+              <!-- the whole recording of the graph's subject (brg_hist.nav; bhOvDraw): heard as density, the view a bracket -->
+              <canvas id="bh-ov" class="bh-ov" tabindex="0" role="slider" aria-label="The whole recording: where the view is" title="The whole recording of what the graph shows, oldest at the left: green where it was heard (brighter: more of the time), hatched where the receiver's answer does not reach (not known); the bracket is the graph's view. Click: the view there; drag the bracket: move it; keys: Left / Right, Home / End" hidden onpointerdown="bhOvDown(event)" onpointermove="bhOvMove(event)" onpointerup="bhOvUp()" onpointercancel="bhOvUp()" onkeydown="bhOvKey(event)"></canvas>
               <canvas id="bh-hist" tabindex="-1" aria-label="Bearing history graph"></canvas>
             </div>
             </div>
@@ -13554,6 +13559,7 @@ function connect() {
           else if(msg.brg_hist_at) { bhOnAt(msg.brg_hist_at); }
           else if(msg.brg_hist_ids) { bhIdOnIds(msg.brg_hist_ids); }
           else if(msg.brg_hist_ids_err) { bhIdOnErr(msg.brg_hist_ids_err); }
+          else if(msg.brg_hist_next) { bhNavOnNext(msg.brg_hist_next); }
           else if(msg.brg_hist_tracks) { bhOnTracks(msg.brg_hist_tracks); }
           else if(msg.brg_arch) { bhArchOnList(msg.brg_arch); }
           else if(msg.decimator_added) {
@@ -42706,6 +42712,7 @@ function bhOnStatus(m) {
   bhReconcile();
   bhTkKick();   // (what waited for the status: a remembered pick on a receiver without the list - the VFO's)
   bhIdPump(); bhAtPump();   // (the IDs' questions and an ID's moment that waited for this connection's status)
+  bhNavRender();            // (the jumps and the overview: this connection's capability)
 }
 // A reconnect (the socket's open, before any of its messages) - perhaps to a receiver that restarted (its frames
 // numbered from 0 again, its exports from 1, nothing of the old connection's questions known): the live frames
@@ -42737,6 +42744,7 @@ function bhReconnect() {
   // (the IDs: their questions out on the old socket are never answered - asked again; a pick checked again and
   // given another chance)
   for (const k of ['q', 't']) { bhId.k[k].fly = null; bhId.k[k].last = -1e9; }
+  bhNav.fly = null; bhAct.fly = null;   // (the jumps' and the overview's: asked again when wanted - the overview's answer kept)
   if (bhId.okTid) bhId.recheck = bhId.okTid;   // (the pick stays the graph's: checked again after the status)
   bhId.lost = false; bhId.hAsk = null;
   if (bhId.dir && !(bhId.dir.total > 0)) bhId.dir.at = -1e9;   // (a frequency without IDs: probed again - one with them is asked its list and traces by the histogram's question)
@@ -43172,6 +43180,212 @@ function bhGoDo() {
   bhNavSay(say);
   bhNavEnd(Math.min(end, now));
   if (t >= (B ? B.first : -Infinity) && t <= Math.min(now, B && !B.now ? B.last + 1 : now)) bhNavMarkSet(t, t);
+}
+
+// Previous / next heard (BRG_HIST_NEXT) and the overview strip (BRG_HIST_ACT): the receiver's brg_hist.nav, of THIS
+// connection (unknown from the socket's close to its first status: nothing is asked or offered meanwhile)
+function bhNavCap() { return bhIdCapKnown() && +bhStatus.nav >= 1; }
+const BH_ACT_EVERY = 60000;   // ms: the overview asked again at most this often for one subject
+const BH_ACT_ROWS = 2000;     // the receiver's cap
+let bhNav = {fly: null, req: 0, last: null, sent: 0};
+let bhAct = {fly: null, req: 0, ans: new Map(), sent: 0, img: null, imgKey: '', drag: null};
+// the subject recorded now: following the present can show more of it (a VFO; an ID on a VFO; an ID on every
+// frequency) - "next" past its newest stretch then ends at Now
+function bhNavRecNow() { const v = bhVfo(); return v !== null && !bhIsTk(v); }
+// the buttons and the strip: shown only with the capability and where the jumps act (bhNavCan)
+function bhNavRender() {
+  const on = bhNavCan() && bhNavCap(), busy = !!bhNav.fly;
+  for (const id of ['bh-prevh', 'bh-nexth']) {
+    const b = $id(id);
+    if (!b) continue;
+    if (b.hidden !== !on) b.hidden = !on;
+    if (b.getAttribute('aria-busy') !== String(busy)) b.setAttribute('aria-busy', String(busy));
+  }
+  const ov = $id('bh-ov');
+  if (ov && ov.hidden !== !on) { ov.hidden = !on; if (on) bhDrawSoon(); }
+  if (on) bhActSync();
+}
+// a press: the nearest heard stretch before / after the view for the graph's subject. One question out at a time - a
+// press while one is out does nothing (it is not queued). Again after a jump (the view where the jump left it): from
+// the stretch found's far edge, so never the same stretch twice
+function bhNavGo(dir) {
+  if (!bhNavCan() || !bhNavCap() || !(ws && ws.readyState === 1)) return;
+  if (bhNav.fly && performance.now() - bhNav.fly.at < BH_Q_LOST) return;
+  const gs = bhGSubj(), [t0, t1] = bhRange(), gap = Math.max(10, Math.round(bhGrid().bin)), L = bhNav.last;
+  const cont = !!L && L.gs === gs && L.dir === dir && Math.abs(t1 - L.end) < 1 && !bhLive();
+  const t = Math.max(0, Math.floor(cont ? (dir < 0 ? L.t0 : L.t1) : (dir < 0 ? t0 : t1)));
+  bhNav.fly = {req: ++bhNav.req, at: performance.now(), gs, dir, t, gap};
+  bhNav.sent++;
+  send(`BRG_HIST_NEXT:${bhNav.req}:${gs}:${t}:${dir < 0 ? -1 : 1}:${gap}`);
+  bhNavRender();
+  setTimeout(() => { if (bhNav.fly && performance.now() - bhNav.fly.at >= BH_Q_LOST) { bhNav.fly = null; bhNavRender(); } }, BH_Q_LOST + 50);
+}
+function bhNavOnNext(m) {
+  const f = bhNav.fly;
+  if (!f || !m || m.req !== f.req) return;   // (not the question out)
+  bhNav.fly = null;
+  bhNavRender();
+  // (what is drawn belongs to what is shown: an answer about another subject than the graph's now changes nothing)
+  if (f.gs !== bhGSubj() || (m.h !== undefined && String(m.h) !== String(f.gs)) || !bhNavCan()) return;
+  if (!m.found) {
+    if (f.dir > 0 && !m.cut && bhNavRecNow()) { bhNavSay(''); if (!bhLive()) bhGoLive(); return; }   // (past the newest: Now)
+    bhNavSay(m.cut ? 'None within the part searched (the receiver\'s read limit)' : f.dir < 0 ? 'Nothing earlier' : 'Nothing later');
+    return;
+  }
+  const a = +m.t0, b = +m.t1 + 1, span = bhRange()[2];
+  if (!Number.isFinite(a) || !Number.isFinite(b) || b < a) return;
+  // (in view with the span kept: centred; a stretch longer than the view - its end nearest where the press came from)
+  const end = b - a <= span * 0.9 ? (a + b) / 2 + span / 2 : f.dir < 0 ? b + span * 0.05 : a + span * 0.95;
+  bhNavEnd(Math.min(end, bhNow()));
+  bhNav.last = {gs: f.gs, dir: f.dir, t0: +m.t0, t1: +m.t1, end: bhRange()[1]};
+  bhNavMarkSet(+m.t0, +m.t1);
+  bhNavSay(m.cut ? 'Its far end not read (the receiver\'s read limit)' : '');
+}
+// the overview's question: when the graph's subject changes, and at most once a BH_ACT_EVERY after for it; the rest
+// is drawn from the answer kept (one per subject, the last 8)
+function bhActSync() {
+  if (!bhReady || !bhShown() || !bhNavCan() || !bhNavCap() || !(ws && ws.readyState === 1)) return;
+  const gs = bhGSubj(), A = bhAct.ans.get(String(gs)), now = performance.now(), f = bhAct.fly;
+  if (A && now - A.at < BH_ACT_EVERY) return;
+  if (f && f.gs === gs && now - f.at < BH_Q_LOST) return;   // (its answer comes; another subject's: replaced)
+  if (f && f.gs !== gs && now - f.at < 1000) return;          // (a subject changing fast: the newest after a second)
+  const ov = $id('bh-ov'), rows = Math.max(50, Math.min(BH_ACT_ROWS, Math.round(ov && ov.clientWidth ? ov.clientWidth : 400)));
+  bhAct.fly = {req: ++bhAct.req, at: now, gs};
+  bhAct.sent++;
+  send(`BRG_HIST_ACT:${bhAct.req}:${gs}:0:0:${rows}`);
+}
+setInterval(() => { if (bhReady && bhShown()) bhActSync(); }, 1000);
+// the answer (binary type 12 sub 4): heard seconds per row, row 0 the newest; c0..c1 the part covered
+function bhActOnBinary(v, buf) {
+  const f = bhAct.fly;
+  if (buf.byteLength < 64 || !f || v.getUint32(8, true) !== f.req) return;
+  bhAct.fly = null;
+  const rows = v.getUint32(40, true);
+  if (buf.byteLength < 64 + 2 * rows) return;
+  const cnt = new Uint16Array(rows);
+  for (let r = 0; r < rows; r++) cnt[r] = v.getUint16(64 + 2 * r, true);
+  const A = {gs: f.gs, at: performance.now(), t0: v.getFloat64(24, true), t1: v.getFloat64(32, true), rows, flags: v.getUint32(44, true),
+             c0: v.getFloat64(48, true), c1: v.getFloat64(56, true), cnt};
+  let hsh = 2166136261;
+  for (let r = 0; r < rows; r++) hsh = Math.imul(hsh ^ cnt[r], 16777619);
+  A.ck = [A.t0, A.t1, rows, A.flags, A.c0, A.c1, hsh >>> 0].join(':');
+  const k = String(f.gs);
+  bhAct.ans.delete(k);
+  bhAct.ans.set(k, A);
+  while (bhAct.ans.size > 8) bhAct.ans.delete(bhAct.ans.keys().next().value);
+  if (f.gs === bhGSubj()) bhDrawSoon();
+  bhActSync();   // (the subject changed meanwhile: its own)
+}
+// the strip's geometry: {x0, x1 (the strip), T0, T1 (its times), A (the answer drawn) | null}
+function bhOvGeom() {
+  const cv = $id('bh-ov');
+  if (!cv || cv.hidden || !cv.clientWidth) return null;
+  const A = bhAct.ans.get(String(bhGSubj())) || null;
+  const w = cv.clientWidth, lw = A ? Math.min(78, Math.ceil(bhOvLabels(A)[2])) : 0;
+  return {cv, w, h: cv.clientHeight, x0: lw + 6, x1: w - (A ? bhOvLabels(A)[3] : 0) - 6, A};
+}
+// its end labels: the first recorded day, "now" (or its last day)
+function bhOvLabels(A) {
+  if (A.lab && A.lab[4] === bhClockOff) return A.lab;
+  const now = bhNavRecNow() && bhNow() - A.t1 < 120, l = bhTime(A.t0, false, true).replace(/ \d\d:\d\d$/, ''), r = now ? 'now' : bhTime(A.t1, false, true).replace(/ \d\d:\d\d$/, '');
+  if (!bhTextCv) bhTextCv = document.createElement('canvas').getContext('2d');
+  bhTextCv.font = '10px sans-serif';
+  A.lab = [l, r, bhTextCv.measureText(l).width, bhTextCv.measureText(r).width, bhClockOff];
+  return A.lab;
+}
+// The strip: the subject's whole recording, left (its first second) to right (its end); per row the heard seconds as
+// density (green as the graph's activity strip); outside the answer's covered part (c0..c1) hatched - unknown, never
+// silence; the view as a bracket. The rows' image made once per answer and width; a draw places it and the bracket
+function bhOvDraw() {
+  const G = bhOvGeom();
+  if (!G) return;
+  const c = bhFit(G.cv), A = G.A, sw = Math.max(1, G.x1 - G.x0), h = G.h;
+  c.clearRect(0, 0, G.w, h);
+  if (!A || !(A.t1 > A.t0)) {
+    bhAct.drawn = null;
+    c.fillStyle = '#707883'; c.font = '10px sans-serif'; c.textAlign = 'left'; c.textBaseline = 'middle';
+    c.fillText(bhAct.fly ? 'The whole recording…' : '', 4, h / 2);
+    return;
+  }
+  const dpr = window.devicePixelRatio || 1, key = A.ck + ':' + Math.round(sw * dpr) + ':' + h;
+  if (bhAct.imgKey !== key) {
+    const W = Math.max(1, Math.round(sw * dpr)), H = Math.max(1, Math.round((h - 4) * dpr)), oc = document.createElement('canvas');
+    oc.width = W; oc.height = H;
+    const o = oc.getContext('2d'), span = A.t1 - A.t0, bin = span / A.rows, X = t => (t - A.t0) / span * W;
+    o.fillStyle = '#0b0f14'; o.fillRect(0, 0, W, H);
+    // (unknown: before c0 / after c1 - hatched as the graph's "not recorded")
+    const hatch = (xa, xb) => { if (xb <= xa) return; o.fillStyle = '#11151b'; o.fillRect(xa, 0, xb - xa, H); o.strokeStyle = '#2a313b'; o.lineWidth = dpr;
+      o.save(); o.beginPath(); o.rect(xa, 0, xb - xa, H); o.clip(); o.beginPath(); for (let x = xa - H; x < xb; x += 4 * dpr) { o.moveTo(x, H); o.lineTo(x + H, 0); } o.stroke(); o.restore(); };
+    const c0 = Number.isFinite(A.c0) && A.c0 > A.t0 ? A.c0 : A.t0, c1 = Number.isFinite(A.c1) && A.c1 > 0 && A.c1 < A.t1 ? A.c1 : A.t1;
+    hatch(0, X(c0)); hatch(X(c1), W);
+    for (let r = 0; r < A.rows; r++) {
+      const n = A.cnt[r];
+      if (!n) continue;
+      const b1 = A.t1 - r * bin, b0 = b1 - bin, d = Math.min(1, n / Math.max(1, bin));
+      // (a heard second in a long row stays visible: at least 40 % bright, the rest by the share heard)
+      o.fillStyle = `rgba(64,190,96,${(0.4 + 0.6 * Math.sqrt(d)).toFixed(3)})`;
+      const xa = Math.floor(X(b0)), xb = Math.max(xa + 1, Math.ceil(X(b1)));
+      o.fillRect(xa, 0, xb - xa, H);
+    }
+    bhAct.img = oc; bhAct.imgKey = key;
+  }
+  c.imageSmoothingEnabled = false;
+  c.drawImage(bhAct.img, G.x0, 2, sw, h - 4);
+  const L = bhOvLabels(A);
+  c.fillStyle = '#8d98a6'; c.font = '10px sans-serif'; c.textBaseline = 'middle';
+  c.textAlign = 'right'; c.fillText(L[0], G.x0 - 3, h / 2);
+  c.textAlign = 'left'; c.fillText(L[1], G.x1 + 3, h / 2);
+  // the view: a bracket (at least 3 px), clipped to the strip
+  const [v0, v1] = bhRange(), X = t => G.x0 + (t - A.t0) / (A.t1 - A.t0) * sw;
+  let xa = X(v0), xb = X(v1);
+  if (xb - xa < 3) { const m = (xa + xb) / 2; xa = m - 1.5; xb = m + 1.5; }
+  xa = Math.max(G.x0 - 1, xa); xb = Math.min(G.x1 + 1, xb);
+  if (xb > xa) {
+    c.strokeStyle = '#cbe4ff'; c.lineWidth = 1.5;
+    c.strokeRect(Math.round(xa) + 0.5, 1, Math.max(2, Math.round(xb - xa) - 1), h - 2);
+  }
+  bhAct.drawn = {xa, xb, x0: G.x0, x1: G.x1, gs: A.gs};   // (tests)
+}
+// the strip's time at x (clamped to the strip)
+function bhOvTAt(G, x) { return G.A.t0 + Math.max(0, Math.min(1, (x - G.x0) / Math.max(1, G.x1 - G.x0))) * (G.A.t1 - G.A.t0); }
+// a press on the bracket drags the view along (the graph's drag: asked at most every 300 ms, once at the end); a press
+// elsewhere centres the view there. Keys: Left / Right move the view a fiftieth of the strip, Home / End to its ends
+function bhOvDown(e) {
+  const G = bhOvGeom();
+  if (!G || !G.A || e.button > 0) return;
+  e.preventDefault();
+  const x = e.clientX - G.cv.getBoundingClientRect().left, d = bhAct.drawn;
+  try { G.cv.setPointerCapture(e.pointerId); } catch (err) {}
+  if (d && x >= d.xa - 3 && x <= d.xb + 3) bhAct.drag = {x, t1: bhRange()[1], k: (G.A.t1 - G.A.t0) / Math.max(1, G.x1 - G.x0)};
+  else { bhAct.drag = null; bhOvCentre(bhOvTAt(G, x)); }
+}
+function bhOvMove(e) {
+  const D = bhAct.drag;
+  if (!D) return;
+  const G = bhOvGeom();
+  if (!G) return;
+  const x = e.clientX - G.cv.getBoundingClientRect().left;
+  bhSetEnd(Math.min(bhNow(), D.t1 + (x - D.x) * D.k));
+  bhDrawSoon();
+  const since = Date.now() - bhLastQ;
+  bhQuery(since >= 300 ? 0 : 300 - since);
+}
+function bhOvUp() {
+  if (!bhAct.drag) return;
+  bhAct.drag = null;
+  const E = bhEndOf();
+  if (!E.live) bhSetEnd(Math.round(E.t1));
+  bhSave(); bhRenderSide(); bhQuery(0);
+}
+function bhOvCentre(t) { bhNavEnd(Math.min(bhNow(), Math.round(t + bhRange()[2] / 2))); }
+function bhOvKey(e) {
+  const G = bhOvGeom();
+  if (!G || !G.A) return;
+  const [v0, v1] = bhRange(), mid = (v0 + v1) / 2, step = (G.A.t1 - G.A.t0) / 50;
+  const t = e.key === 'ArrowLeft' ? mid - step : e.key === 'ArrowRight' ? mid + step : e.key === 'Home' ? G.A.t0 + (v1 - v0) / 2 : e.key === 'End' ? bhNow() : null;
+  if (t === null) return;
+  e.preventDefault();
+  bhOvCentre(t);
 }
 
 // --- the graph showing a replay (W2 / W3 of the bearings-window job, 2026-11-24) -------------
@@ -43655,6 +43869,7 @@ function bhOnBinary(v, buf) {
     return;
   }
   if (sub === 3) { bhIdOnTraces(v, buf); return; }
+  if (sub === 4) { bhActOnBinary(v, buf); return; }
   if (sub === 2) {
     if (buf.byteLength < 64 + 360) return;
     const vfo = v.getInt32(8, true);
@@ -43692,6 +43907,7 @@ function bhFit(cv) {
 function bhDraw() {
   if (!bhReady || !bhShown()) return;
   bhDrawHist();
+  bhOvDraw();   // (the overview: its bracket follows the view whatever the graph draws)
   bhDrawWf();
 }
 function bhDrawSoon() {   // once per frame however often the pointer moves
@@ -45838,6 +46054,12 @@ function bhIdOnErr(m) {
     return;
   }
   if (m.q === 'BRG_HIST_AT' && bhAtFly && bhAtFly.req === m.req) { bhAtFly = null; bhAtPump(); }
+  // (a jump refused - an unknown subject: said; the overview's: none drawn, asked again with the next subject / minute)
+  if (m.q === 'BRG_HIST_NEXT' && bhNav.fly && bhNav.fly.req === m.req) {
+    bhNav.fly = null; bhNavRender();
+    bhNavSay('The receiver refused the search' + (typeof m.err === 'string' && m.err ? ` (${m.err})` : ''));
+  }
+  if (m.q === 'BRG_HIST_ACT' && bhAct.fly && bhAct.fly.req === m.req) bhAct.fly = null;
 }
 // the frequency's recording deleted from this page: what was known of its IDs goes; asked again (the probe - none
 // left: the window without IDs; a pick checked again - gone: the whole signal)

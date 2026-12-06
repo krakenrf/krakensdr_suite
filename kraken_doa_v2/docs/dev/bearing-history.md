@@ -4617,6 +4617,42 @@ graph - not in File mode, not while a replay is the graph (its timeline has the 
 coherent mode. Also on an older receiver (no wire). Decision: not for a replay - its axis is the replay's playing
 time with long pauses cut.
 
+**Previous / next heard and the overview strip** (`bhNavGo` / `bhNavOnNext`, `bhActSync` / `bhActOnBinary` /
+`bhOvDraw`; the wire `BRG_HIST_NEXT` / `BRG_HIST_ACT`, NAV_WIRE section 2). Shown only with this connection's
+`brg_hist.nav` (`bhNavCap` = `bhIdCapKnown() && nav >= 1`: unknown from a socket's close to its first status, so
+nothing is offered or asked meanwhile) and where the go-to acts (`bhNavCan`); an older receiver: no buttons, no strip,
+nothing sent.
+- The buttons (`#bh-prevh` / `#bh-nexth`, a bar with a chevron, beside the pans) ask
+  `BRG_HIST_NEXT:<req>:<graph subject>:<t>:<-1|1>:<gap>`: t the view's oldest / newest second, gap = max(10 s, one
+  graph row) - so a stretch is what the graph would draw as one. One question out at a time: a press while one is out
+  does nothing (not queued; `aria-busy` on both); a question unanswered for BH_Q_LOST is let go. The stretch found is
+  centred with the span kept (longer than the view: its end nearest where the press came from shown, 5 % in) through
+  the end's owner (`bhNavEnd`), and marked as the go-to marks. Pressed again in the same direction with the view where
+  the jump left it: asked from the found stretch's far edge, never the same stretch twice; any other move, and the
+  next press asks from the view again. Not found: "Nothing earlier" / "Nothing later"; `cut`: "None within the part
+  searched (the receiver's read limit)"; found with `cut`: in view, "Its far end not read ...". Next from the newest
+  stretch of a subject recorded now (a VFO, an ID on a VFO, an ID on every frequency - not an earlier frequency):
+  Now. A refusal (`brg_hist_ids_err` with q BRG_HIST_NEXT): "The receiver refused the search (...)".
+- R-shown: an answer is used only when it is the question out (req) AND its subject is still the graph's
+  (`f.gs === bhGSubj()`, and the answer's `h` the same): a late answer after the subject changed moves nothing,
+  says nothing, marks nothing.
+- The strip (`#bh-ov`, a canvas over the graph, 18 px): the subject's whole recording, oldest at the left, its first
+  day and "now" (or its last day) labelled at the ends. `BRG_HIST_ACT:<req>:<subject>:0:0:<rows>` with rows = its
+  CSS width (<= 2000); asked when the graph's subject changes (a subject changing fast: the newest after a second) and
+  at most once a minute for one subject (`BH_ACT_EVERY`; a 1 s timer checks); the answers kept per subject (the last
+  8), so going back to a subject draws at once. Per row the heard seconds as green density (a heard second in a long
+  row still 40 % bright); outside the answer's covered part (c0..c1 - an ID's answer can stop at the receiver's read
+  limit) hatched as unknown, never as silence (R-part). The rows' image is made once per answer and width (an
+  offscreen canvas); a draw places it and the view's bracket (>= 3 px), so a hover / wheel / drag of the graph costs
+  one drawImage. Only the answer to the question out is taken (req), so answers out of order never draw another
+  subject's rows. A click centres the view there; a press on the bracket drags the view along (the graph asked at
+  most every 300 ms, once at the end - as the graph's own drag); keys on the focused strip (`role=slider`): Left /
+  Right a fiftieth of the strip, Home its start, End Now. A reconnect lets go of both questions out (the old socket
+  never answers); the strip's answer is kept.
+- Tests: `t_nav` (33 checks) against a strict fake of NAV_WIRE (`fake_nav.js`: malformed forms unanswered, `X` /
+  `I` subjects, held answers released in either order, an ID's answer covering only its newest hour), and 10
+  mutants of these rules (`mut_nav.sh`), each killed.
+
 ## Storage: what a row costs, what compression gives (the study, 2026-11-25)
 
 The user (2026-11-25): "Investigate if it's possible to compress our sqlite
