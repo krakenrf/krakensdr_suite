@@ -3518,6 +3518,16 @@ changed by a measurement is changed here, with the measurement)
   full range - AND holds take at most `HOLD_SHARE` 15 % of the time: the
   next hold starts no earlier than hold time / 0.15 after the last one
   started (3.5 s). The sweep therefore keeps at least 85 % of its speed.
+  In this mode the budget has NO floor per snapshot (the other modes' 1 s:
+  a hold's five snapshots are captured already, and five floors would make
+  a hold cost 5 s whatever the share - the per-hold floor is the 3.5 s
+  above); its 10 s ceiling stays. Across a mode change: ONE clock (a look
+  always waits out the period the look before it planned, whichever mode
+  planned it; no first-look skip across a change between sweep mode and
+  the others) and TWO debts (sweep mode's and the others'), each run up and
+  paid only by its own mode's looks - so the other modes' periods are
+  exactly their old 4 % rule, and the analysis over any window W is at
+  most 15 % x W + both debt caps.
 - R4b **The confirming look** (2026-12-06, from the first wide run: 6 of 18
   signals labelled in 300 s, most tracks waiting a whole pass for the
   second look that publishes a label that is not yet sure): a hop whose
@@ -3525,6 +3535,10 @@ changed by a measurement is changed here, with the measurement)
   before the busy queue's other rounds - once per ordinary look of that hop
   (a hop that makes a new one-hit track in every look gets no second
   confirming look in a row), and it does not take the round-robin slot.
+  Its price, accepted: where every ordinary look makes a one-hit track the
+  busy slots go confirm, confirm, ordinary, so R4's bound for a busy hop's
+  wait becomes about three times as long (~4 x the rounds with a busy
+  hop) - a confirming look is a look that publishes a label.
 - R7 **The sweep's picture does not show which rounds were held**: a held
   hop is measured from the same number of samples as any other hop of the
   plan (its first ones), so its noise looks like its neighbours'. The sweep
