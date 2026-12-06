@@ -3725,6 +3725,34 @@ changed by a measurement is changed here, with the measurement)
   limited to its hop's band (so neighbours touch); any other track's only
   to what its snapshot saw and the sweep's range (a 1.5 MHz signal whose
   top lies past its hop's edge keeps its whole bracket).
+  **Whatever the grid** (2026-12-06, the orchestrator's run of the merged
+  tree: the same 7.61 MHz OFDM in a sweep of 430 - 464 MHz, whose grid cuts
+  it elsewhere, came out as "LTE" 0.28 over 454.86 - 461.79 - hidden at the
+  default 50 % - plus a second track "Unknown OFDM" 0.44 over its lowest
+  822 kHz: its top piece, 70 % of a hop, was a member and gave the group
+  its own weak `p`, its bottom piece, 43 % of a hop and of another class,
+  was neither a member nor a sliver). A wide signal's label must not depend
+  on where the hops cut it, so the three rules above become:
+  (1) **Members**: band-filling tracks of neighbouring hops whose bands
+  touch are one group whatever their classes (one unbroken occupied band
+  is one signal; a slab of it read as another class is a misreading, not
+  a second signal). The group's class is the one with the largest sum of
+  `p` over the members, its `p` that sum divided by the number of members
+  (all agreeing: their mean; a disagreement lowers it); id the lowest of
+  the members, the rest as before.
+  (2) **Pieces**: a track that is not band-filling and reaches an edge of
+  its hop's band where the neighbour across that edge is a band-filling
+  track reaching it is part of that track's group whatever its class and
+  width (replaces the quarter limit): the union takes its `lo` / `hi`,
+  nothing else of it - not its `p`.
+  (3) **Straddlers** (a 0.5 - 1.9 MHz signal over a hop edge - DAB at most
+  grids: neither hop's snapshot sees it whole, and each sent its own
+  overlapping track): two tracks of neighbouring hops, neither
+  band-filling, whose brackets both cross the shared edge by at least
+  `SWEEP_STRADDLE_HZ` (50 kHz; a cut-off piece reaches ~170 kHz past it,
+  two different narrow signals beside an edge never cross it by that) are
+  one track: `lo` / `hi` the union, the lowest id, everything else from
+  the one whose bracket is wider (it saw more of the signal).
 - R11 **The cap**: at most `SWEEP_MAX_TRACKS_SENT` (400) tracks AND a state message under 100 KB, whichever is reached first
   (400 tracks of ~330 bytes would be 130 KB); those in view first, then as
   elsewhere (the most recently seen).
