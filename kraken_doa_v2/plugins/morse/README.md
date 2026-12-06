@@ -121,8 +121,9 @@ often, the provisional one is forgotten (`host.talker_forget`: its row and
 bearings go, event "X was Y read wrong - forgotten"); a single sighting one
 letter from a name sighted twice names nothing. ARDF codes keep their own
 rules (they are each other's prefixes). The marks of the word that names a
-transmitter count too, as far as the receiver still has their samples (the
-last 1.2 s): a repeater's single ID gets its bearing from its last letters. Its DoA comes from exactly
+transmitter count too, as far as the receiver still has their samples (up
+to ~28 s back; 1.25 s from a receiver that keeps only its default): a
+repeater's single ID gets its bearing from the whole word. Its DoA comes from exactly
 its own key-down samples: each mark becomes `kp::Talker` packets (<= 0.24
 s each, the mark less half the detector's lengthening and a margin at both
 ends) on its carrier's channel - `freq_hz` = the carrier, `bw_hz` 200 Hz for
@@ -150,16 +151,26 @@ dB under the first on the same sub-tone (+0.4 dB of level; 142 of 157
 mixed packets in its 57 overlap scenes). An ID read in a segment
 attributes that segment to its transmitter: `kp::Talker` packets back to
 back (<= 0.24 s, `bw_hz` the carrier's occupied width, kept 1.5 kHz clear
-of any other channel's carrier) from as far back as the receiver keeps
-samples (1.25 s before the packet is sent) to the segment's end, 20 ms clear
-of its edges. The transmitter is on the air from carrier-up (when its ID is
+of any other channel's carrier) from the segment's start to its end, 20 ms
+clear of its edges - the plugin asks the receiver to keep 30 s of the VFO's
+samples for that (`host.keep_stream`; 14.4 MB at 24 kHz with 5 antennas),
+so an ID at the end of a 20 s tune gives the whole tune its bearing. Only a
+segment that began at a carrier-up the channel saw, with no other channel's
+carrier near it since, goes back to its start; any other gets the last
+1.25 s before the ID, as before - one a step began (someone keyed up on
+top, or left) may still hold whoever keyed up, and one the channel's start
+began had the carrier up before it could see. A receiver that keeps less
+(a wide VFO; an older kraken_doa: its default 1.5 s) gives as far back as it
+keeps - 1.25 s on an older one. No samples are sent twice for a transmitter
+(its marks first, then its carrier; a channel handing it to a clearer one). The transmitter is on the air from carrier-up (when its ID is
 in the burst's first segment) to carrier-down. An ID at the very end of a
 burst (its carrier down less than ~0.6 s after it, before the word is
-decoded) still names the closed segment: its packets (as far back as the
-receiver keeps), the burst counted, the transmitter off the air at once. A
+decoded) still names the closed segment: its packets (from its start,
+as above), the burst counted, the transmitter off the air at once. A
 step stops the packets
-until an ID confirms the transmitter again. The tune before an ID gets no
-bearing (only the last 1.25 s before the ID's end) - unless *Whole carrier +
+until an ID confirms the transmitter again. The tune before an ID in the
+same burst gets its bearing once the ID is read (the receiver keeping 30 s);
+a burst WITHOUT an ID gets none - unless *Whole carrier +
 next bursts* is chosen (opt-in) and the burst is **presumed**: the channel's last two bursts
 were both named by that transmitter's own ID, the new one is within 12 Hz,
 6 dB and 1.5 Hz of sub-tone of the last one (a CTCSS sub-tone measured on
@@ -188,7 +199,7 @@ Talkers are listed in the 🗺 Map's 📡 DF panel as *Morse transmitters*
 | Tone (Hz) | empty = found by itself; or the AF tone, 250 - 2700 Hz (a voice or a second tone confusing the search) |
 | Passband | +-12 kHz (default) / 5 / 2 / 1 kHz / 500 / 200 / 100 Hz around the VFO centre: only carriers in it are decoded - narrow it to one transmitter |
 | Signal gate | Auto / 8 / 12 / 16 / 20 / 30 dB: the S/N (the key's on and off levels apart) a signal needs to be decoded at all. 12 dB already keeps voice and fading noise from making text; weak foxes need Auto |
-| FM bearing | Whole carrier (default: from as far back as the receiver keeps, through the tune, to carrier-down - once an ID named it) / Whole carrier + next bursts (also a fox's next bursts from carrier-up when carrier, level and sub-tone match - a lone fox's tune; two alike foxes taking turns get mixed up) / Marks only |
+| FM bearing | Whole carrier (default: from carrier-up - up to ~28 s back, as far as the receiver keeps -, through the tune, to carrier-down - once an ID named it) / Whole carrier + next bursts (also a fox's next bursts from carrier-up when carrier, level and sub-tone match - a lone fox's tune; two alike foxes taking turns get mixed up) / Marks only |
 | DoA per transmitter | 3 / 10 / 30 / 60 s |
 | Keep transmitters | 1 / 6 / 24 h |
 
@@ -441,9 +452,12 @@ the repo). Before = the plugin before this work, after = now:
 | the `morse-piccon` playback entry offline / through the decoder engine (6 noise seeds) | nothing named | both named at 59.9 / 200.0 deg, both named in 6 of 6 |
 
 With "Whole carrier" a fox gets its bearing from the burst its ID is in,
-1.25 s back from the ID (what the host keeps) to carrier-down: with the ID
-at the end of a 20 s burst that is about 7 % of the burst; with the ID at
-the start (the `morse-piccon` entry's W2XYZ) 85 %. "Whole carrier + next
+from carrier-up to carrier-down (up to ~28 s back from the ID, what the
+receiver keeps for the plugin): 99.9 % of a 20 s burst with the ID at the
+end and of W2XYZ's burst with the ID at the start (the `morse-piccon`
+entry through a test kraken_doa; before the longer stream 7 % and 85 %).
+The bearing then appears when the ID is read (~20 s after the burst began
+for an ID at the end), its DF list times are the samples' own. "Whole carrier + next
 bursts" carries the fox into its next bursts (99.9 % of 9 of
 10 bursts from the third cycle in those tests) only when its CTCSS is measured: two foxes alike in frequency,
 level and CTCSS are indistinguishable, and the presumption then gives the

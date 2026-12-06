@@ -614,16 +614,33 @@ private:
     bool whole(const ChanState& c) const { return whole_ && c.fm; }
 
     // where a segment's packets may start once a word in it named its
-    // transmitter: its start when it began at carrier-up (or where the
-    // channel began to see) - one transmitter all through, any step would
-    // have cut it -; a segment a step began (another frequency, a mix, a
-    // sub-tone: someone keyed up on top, or left) only the last
-    // STREAM_DEFAULT_REACH_S before now, as before the longer stream: whoever
-    // keyed up on top may still be in it (a voice at -6 dB under an FM fox's
-    // second ID at its end gave the fox 18 of the voice's packets)
-    double seg_from(const Segment& sg, double a) const {
-        if (sg.cause == SEG_UP || sg.cause == SEG_START) return a + SEG_EDGE_S;
-        return std::max(a + SEG_EDGE_S, host.time() - kp::STREAM_DEFAULT_REACH_S);
+    // transmitter: its start when it began at a carrier-up the channel saw -
+    // one transmitter all through, any step would have cut it - and no other
+    // channel's carrier inside its band was up since; else only the last
+    // STREAM_DEFAULT_REACH_S before now, as before the longer stream. A
+    // segment a step began (another frequency, a mix, a sub-tone: someone
+    // keyed up on top, or left) may still hold whoever keyed up (a voice at
+    // -6 dB under an FM fox's second ID gave the fox 18 of the voice's
+    // packets); one the channel's start began (SEG_START) had the carrier up
+    // before it could see - a fox 40 Hz from another got its own channel
+    // halfway through their overlap and its packets over 8 s of the other's
+    // carrier (4.9 deg off)
+    double seg_from(const ChanState& c, const Segment& sg, double a) const {
+        const double recent = std::max(a + SEG_EDGE_S, host.time() - kp::STREAM_DEFAULT_REACH_S);
+        if (sg.cause != SEG_UP || !sg.up_seen) return recent;
+        double from = a + SEG_EDGE_S;
+        const double half = clear_bw(c, sg.bw_hz > 0 ? sg.bw_hz : 12000) / 2 + CLEAR_HZ;
+        for (const auto& [k, o] : chans_) {
+            if (k == c.chan) continue;
+            const std::vector<Segment>* os = rx_.segments(k);
+            if (!os) continue;
+            for (const Segment& x : *os) {
+                if (std::fabs(x.freq_hz - c.freq) > half) continue;
+                const double xe = x.open ? host.time() : t_of(x.e_abs);
+                if (xe > from) from = std::max(from, std::min(xe + SEG_EDGE_S, host.time()));
+            }
+        }
+        return std::max(std::min(from, recent), a + SEG_EDGE_S);
     }
 
     // c's transmitter confirmed by a word [ta, te]: its marks (A1A / A2A), or
@@ -645,7 +662,7 @@ private:
                 // end, a short tail): the burst's packets (what the host still
                 // keeps), the burst counted, the transmitter off the air
                 txs_[c.id].whole = true;
-                send(c, std::max(c.att_to, seg_from(sg, a)), e - SEG_EDGE_S, sg.bw_hz, true);
+                send(c, std::max(c.att_to, seg_from(c, sg, a)), e - SEG_EDGE_S, sg.bw_hz, true);
                 c.named_burst = sg.burst;
                 c.run_n = c.last_id == c.id ? c.run_n + 1 : 1;
                 c.last_id = c.id;
@@ -660,7 +677,7 @@ private:
             }
             if (c.att_seg != sg.id) {
                 c.att_seg = sg.id;
-                c.att_to = std::max(c.att_to, seg_from(sg, a));
+                c.att_to = std::max(c.att_to, seg_from(c, sg, a));
             }
             c.named_burst = sg.burst;
             txs_[c.id].whole = true;

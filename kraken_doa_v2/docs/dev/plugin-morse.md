@@ -127,7 +127,8 @@ follows, every test number and the sources: `plugins/morse/README.md`.
   confirmed (needed twice) -> once with q >= 0.95, d' >= 6, Morse-like; its
   marks were all past the host's ring by then -> unattributed marks are kept
   per transmission and the confirming word's last 1.2 s become packets
-  (`flush_pending`); Farnsworth 20/5: letter gaps of 27 dots were cut as word
+  (`flush_pending`; since 2026-12-06 the whole word, within
+  `stream_reach_s()`); Farnsworth 20/5: letter gaps of 27 dots were cut as word
   gaps and the 3.7 s word gaps ended the transmission -> one cluster of gaps
   >= 9 dots = letter gaps (cut at 1.8 x their median), every gap of the
   transmission in the estimate (the 3 s cap went), end >= 3.5 letter gaps,
@@ -332,7 +333,8 @@ follows, every test number and the sources: `plugins/morse/README.md`.
   keep mark packets) is "whole carrier" (option `fm_bearing`, default). An
   ID read in a segment attributes the segment: packets back to back
   (`PACKET_S` 0.24 s, `bw_hz` the FM width) from as far back as the host
-  keeps (`CARRIER_BACK_S` 1.25 s) to the segment's end, `SEG_EDGE_S` 20 ms
+  keeps (`CARRIER_BACK_S` 1.25 s; since 2026-12-06 `host.stream_reach_s()`
+  of a 30 s stream: the segment's start, below) to the segment's end, `SEG_EDGE_S` 20 ms
   clear of its edges, the band kept `CLEAR_HZ` 1.5 kHz from every other
   channel's carrier (>= `CLEAR_MIN_HZ` 1 kHz; an A2A beacon 5.5 kHz from an
   FM fox sat inside its 12 kHz and pulled it 1 deg); on the air from
@@ -345,7 +347,8 @@ follows, every test number and the sources: `plugins/morse/README.md`.
   segment's packets, counts the burst and takes the transmitter off the air
   (before: on the air through the gap, the burst never counted). Mark
   packets (`emit`) are clipped to `PENDING_S` like `flush_pending` (a
-  channel started from the backlog sent marks 2.4 - 3.9 s old). A replay
+  channel started from the backlog sent marks 2.4 - 3.9 s old; both now
+  `stream_reach_s()`). A replay
   ends a transmission and starts it again in one report
   (`MorseEvents::tx_abort` + `tx_start`): that end takes nobody off the air
   (a continuous beacon got two "on the air"). A transmission's first mark
@@ -365,7 +368,9 @@ follows, every test number and the sources: `plugins/morse/README.md`.
   presumed); a clean other ID in a presumed burst ends it at once. Two in a
   row, not one: two foxes alike in carrier, sub-tone and level taking turns
   would otherwise hand the first one's bearing to the second until its ID -
-  the price is cycle 2 of a lone fox (only its ID's last 1.2 s and on).
+  the price is cycle 2 of a lone fox (only its ID's last 1.2 s and on;
+  since the 30 s stream its whole ID burst - only the bursts without an ID
+  stay without a bearing).
   The hole no signal feature can close: two foxes alike in all three, one
   sending twice in a row before the other (the pres kit's "none" scene: 83
   packets of the second one's tune at the first one's bearing, 44 deg off) -
