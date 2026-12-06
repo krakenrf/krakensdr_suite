@@ -1123,7 +1123,21 @@ void worker() {
         sweep::LookPlan lp;
         sweep::look_plan(lp);
         std::vector<uint8_t> busy;
-        sweep::busy_map(busy);
+        if (g_swlog) {   // (tests: the busy tests' counts since the plan, each hop's latest bits - every second)
+            static int64_t last_log = 0;
+            std::vector<uint8_t> bits;
+            sweep::busy_map(busy, &bits);
+            if (now_ms() - last_log >= 1000) {
+                last_log = now_ms();
+                const sweep::BusyStats b = sweep::busy_stats();
+                std::ostringstream o;
+                for (size_t h = 0; h < bits.size() && h < 600; h++) o << int(bits[h]);
+                SWLOG("busy hops " << b.hops << " busy " << b.busy << " bin " << b.bin << " win " << b.win << " floor " << b.floor
+                                   << " N " << lp.N << " dwell " << lp.dwell << " bits " << o.str());
+            }
+        } else {
+            sweep::busy_map(busy);
+        }
         // R12: no plan yet (or no store): waiting for the sweep
         if (!lp.ok) {
             sw_q.clear();
