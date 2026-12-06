@@ -320,6 +320,38 @@ contract"); heimdall's design: `heimdall_v2/docs/dev/operating-modes.md`,
   hops: `retune_ms`, `tune_max_ms`, `settle_ms`, `gate_ms`,
   `first_valid_ms`, `dwell_ms`, `round_ms`, `valid_per_hop`, ...).
   `operating_mode` is `"sweep"` and `tuner_frequencies` lists every tuner.
+- A look on a held round (added 2026-12-06; the contract is C1 of
+  `kraken_doa_v2/docs/dev/signal-classifier.md`, the design
+  `heimdall_v2/docs/dev/operating-modes.md` "Looks on a held round"):
+  `{"command":"set_sweep_look","round":r,"packets":P}` - only in sweep mode
+  (`"set_sweep_look works in sweep mode only"` otherwise). `r` whole, 0 ...
+  `rounds` - 1 of the plan in force; `P` whole, 1 ... 733
+  (`SWEEP_LOOK_PACKETS_MAX`, the packets of the 5000 ms longest dwell);
+  `"packets":0` cancels (`round` then ignored, may be left out). Anything
+  else (a fraction, a string, a missing field, out of range) is an error and
+  changes nothing. ONE dwell on round r - the one running now if the sweep
+  is on r and that dwell has not ended, else the next visit of r - lasts
+  until max(P, `hop_packets`) valid sets have gone out since that hop's
+  flag cleared: no retune, flush or flag in between, every tuner's samples
+  without a gap. Then the request is gone (`done` + 1). One request stands
+  at a time: a new one replaces it, and a replaced or cancelled one whose
+  dwell was holding ends that dwell at once as an ordinary one (no count).
+  A gain change inside the hold: the P sets are counted again from where
+  the flag clears. Accepted while paused (it stands; a pause during the
+  hold ends that dwell unserved, the request still standing - the round's
+  next visit after the resume serves it). One round only (K' = H): done
+  after P sets. Ends short (`short` + 1, gone): the dwell's stall rules (a
+  silent dongle, the grace). Dropped without a count: a plan or tuner change,
+  leaving sweep mode (coming back finds none), an element-count change.
+  Reply `{"status":"success","look":{"round":r,"packets":P}}` (`round` -1
+  and `packets` 0 for a cancel). Not saved. The status' sweep object always
+  carries `"look":{"round":r,"packets":P,"holding":bool,"done":n,"short":m}`
+  (`round` -1 / `packets` 0 while none stands, also outside sweep mode;
+  `done` / `short` since start) - its presence tells a client this heimdall
+  has the command (an older one answers "Unknown command"). A held round is
+  left out of `timing` and `round_ms`; on 8091 it is one round like any
+  other (counter, round index, flag and frequencies unchanged) with more
+  valid packets.
 
 ### 2.19 `set_station_identity` (added 2026-11-28, checked FIRST - before `get_status` and `restart`)
 ```json
