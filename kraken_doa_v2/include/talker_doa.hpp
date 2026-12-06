@@ -152,6 +152,9 @@ struct CalPacket {
 // A talker as the UI shows it (snapshot)
 struct TalkerInfo {
     std::string id, label, plugin;
+    // the label came from a plugin's private scope not kept (dig::TalkerSpan::
+    // label_private): the page shows it, the AI assistant gets none
+    bool label_private = false;
     bool active = false;           // transmitting now
     int tx = 0;                    // transmissions heard
     int frames = 0;                // frames used, all transmissions
@@ -310,6 +313,7 @@ private:
         double keep = 0;           // kp::Talker::keep_s
         double lag = NAN;          // how long after its end it was reported (s)
         bool coded = false;        // R = the plugin's own covariance (kp::Talker::cov)
+        bool label_private = false;   // dig::TalkerSpan::label_private
     };
     std::vector<CalPacket> cal_;   // for take_cal
     std::deque<Packet> packets_;

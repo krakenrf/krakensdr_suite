@@ -148,4 +148,10 @@ struct Inspect {
 };
 Inspect inspect(const std::string& dir);
 
+// The whole file, flushed to the disk, owner-only: mode 0600 whatever the
+// umask (Windows: a DACL of this user, SYSTEM and the Administrators) - a
+// file of secrets (secrets/decoder_secrets.json). Write a temp file with it, then
+// fs_replace. false + *err on failure (the path, never the data)
+bool write_private_file(const std::string& path, const std::string& data, std::string* err);
+
 }  // namespace tlscert

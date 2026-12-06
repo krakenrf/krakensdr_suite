@@ -39,6 +39,7 @@
 #include "decimator_manager.hpp"
 #include "decoder_log.hpp"
 #include "decoder_log_names.hpp"
+#include "decoder_secrets.hpp"
 #include "digital/dig_plugin.hpp"
 #include "digital/digital_decoder.hpp"
 #include "doa_logger.hpp"
@@ -332,7 +333,7 @@ struct Brg { double peak = NAN, conf = 0; long frames = 0; };
 std::vector<std::pair<int, Brg>> vfo_bearings(Json* status_out = nullptr) {
     std::vector<std::pair<int, Brg>> out;
     Json j;
-    if (!geo::json_parse(rdfmap::status_message(true), &j)) return out;
+    if (!geo::json_parse(rdfmap::status_message(true, true), &j)) return out;   // (no private talker labels)
     const Json* r = j.get("rdf");
     if (!r) return out;
     if (const Json* vs = r->get("vfos"); vs && vs->type == Json::ARR)
@@ -399,7 +400,8 @@ bool decoder_status(int vfo, size_t events, bool tables, Json* out) {
     if (!inst) return false;
     auto dd = inst->getDigital();
     if (!dd) return false;
-    return geo::json_parse(dd->status_json(0, events, tables), out);
+    // (without the private output the user didn't allow to be kept - kp::Host::private_scope)
+    return geo::json_parse(dd->status_json(0, events, tables, true), out);
 }
 
 // the facts of the plugin that leads (fixed, or what Auto detect found) as
@@ -772,7 +774,7 @@ void t_get_map_points(const Json& a, Reply r) {
         auto dd = inst->getDigital();
         if (!dd) continue;
         std::string items, keys;
-        dd->report().map_json(inst->id, 0, items, keys);
+        dd->report().map_json(inst->id, 0, items, keys, true);   // (no private points)
         Json arr;
         if (items.empty() || !geo::json_parse("[" + items + "]", &arr)) continue;
         for (const auto& p : arr.a) {
@@ -1119,7 +1121,7 @@ void t_wait_for(const Json& a, Reply r) {
                 auto dd = inst ? inst->getDigital() : nullptr;
                 if (!dd || dd->last_event_seq() <= seq) continue;
                 Json st;
-                if (!geo::json_parse(dd->status_json(seq, 50), &st)) continue;
+                if (!geo::json_parse(dd->status_json(seq, 50, false, true), &st)) continue;
                 const Json* ev = st.get("events");
                 if (!ev || ev->type != Json::ARR) continue;
                 for (const auto& e : ev->a) {
@@ -1182,7 +1184,14 @@ std::string readonly_refusal() {
 }
 
 std::string cmd(const std::string& c) {
-    std::cout << "AI assistant: " << c.substr(0, 200) << std::endl;
+    // a decoder's secret entries (private-channel keys): the user's own, entered on
+    // the page only - refused before anything of the command is printed
+    // (decoder_secrets.hpp)
+    if (decsecret::touches_secret(c)) {
+        std::cout << "AI assistant: " << decsecret::log_form(c) << " (refused: a secret option)" << std::endl;
+        return decsecret::AI_REFUSAL;
+    }
+    std::cout << "AI assistant: " << decsecret::ai_log_form(c) << std::endl;
     // ⏻ / ↻ restart, reboot, shut down: the user's buttons only (power.cpp
     // refuses every caller but a page's socket too - this says it to the model)
     if (power::is_command(c))
@@ -1459,6 +1468,10 @@ void t_set_option(const Json& a, Reply r) {
     if (!find_vfo(id, &v)) return r("No VFO D" + std::to_string(id), true);
     std::string key = str_arg(a, "key");
     if (key.empty() || key.find(':') != std::string::npos) return r("key needed (an option of the VFO's decoder)", true);
+    // a secret option (private-channel keys): never through the assistant - and the
+    // reply doesn't repeat the value
+    if (const size_t dot = key.find('.'); dot != std::string::npos && dig::is_secret_option(key.substr(0, dot), key.substr(dot + 1)))
+        return r(decsecret::AI_REFUSAL, true);
     if (key.find('.') == std::string::npos && key != "verbose" && key != "log" && key != "pos_s" && key != "map") {
         std::string p = v.d.digital_plugin;
         if (p.empty()) {
@@ -1466,6 +1479,7 @@ void t_set_option(const Json& a, Reply r) {
             if (decoder_status(id, 0, false, &st)) p = st.str("detected");
         }
         if (p.empty()) return r("The VFO's decoder isn't known yet - give the key as <plugin>.<key>", true);
+        if (dig::is_secret_option(p, key)) return r(decsecret::AI_REFUSAL, true);
         key = p + "." + key;
     }
     const std::string val = str_arg(a, "value");
@@ -1854,7 +1868,9 @@ void handle_rpc(const std::shared_ptr<Pending>& p) {
     if (!args || args->type != Json::OBJ) args = &empty_obj;
     for (const auto& t : tools()) {
         if (name != t.name) continue;
-        std::cout << "AI assistant tool: " << name << " " << dump(*args).substr(0, 200) << std::endl;
+        // (set_decoder_option's value is left out: it may be a key the assistant was asked to enter)
+        std::cout << "AI assistant tool: " << name << " "
+                  << (name == "set_decoder_option" ? decsecret::log_form_args(args->str("key")) : dump(*args).substr(0, 200)) << std::endl;
         Reply reply = [p, id](std::string text, bool error) {
             respond(p, "200 OK", "{\"jsonrpc\":\"2.0\",\"id\":" + id + ",\"result\":{\"content\":[{\"type\":\"text\",\"text\":" +
                                      q(text) + "}],\"isError\":" + (error ? "true" : "false") + "}}");

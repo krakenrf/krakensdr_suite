@@ -107,7 +107,7 @@ DEFAULTS = {
 # them too - uv's Pythons)
 SECRETS = ["api_token", "doa_settings.json", "server.key", "krakensdr-ca.key", "*.unreadable-*", "*.retired-*",
            "*.key.tmp", ".make-cert.*", "ai/ai_config.json", "ai/run", "ai/state", "noise_floors.json",
-           "rdf_session.bin"]
+           "rdf_session.bin", "secrets"]
 HOME_SECRETS = [".claude", ".claude.json", ".ssh", ".gnupg", ".config", ".local/share", ".netrc", ".git-credentials",
                 ".aws", ".docker", ".pki", ".mozilla", ".bash_history", ".python_history", ".lesshst", ".viminfo"]
 if MACOS:
@@ -517,7 +517,8 @@ def claude_settings(sdir, sandbox):
             # a pattern: the names themselves and, for a folder, all in it
             deny += [rule("Read", p, False), rule("Read", p), rule("Edit", p, False), rule("Edit", p)]
             continue
-        deny += [rule("Read", p, os.path.isdir(p) or s in ("ai/run", "ai/state")), rule("Edit", p, os.path.isdir(p))]
+        folder = os.path.isdir(p) or s in ("ai/run", "ai/state", "secrets")
+        deny += [rule("Read", p, folder), rule("Edit", p, folder)]
     for s in PLUGIN_CORE:
         p = os.path.join(PLUGIN_DIR, s)
         deny.append(rule("Edit", p, os.path.isdir(p) or s in ("sdk", "lib")))

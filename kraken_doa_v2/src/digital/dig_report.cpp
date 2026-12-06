@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <sstream>
 
+#include "digital/dig_plugin.hpp"   // is_secret_option
 #include "utils/json_escape.hpp"
 #include "utils/parse_num.hpp"
 
@@ -163,7 +164,9 @@ Options options_from_string(const std::string& s, bool* no_log_key, bool* no_pos
         else if (k == "l") log = parse_log_mode(v);
         else if (k == "ps") { pos = parse_pos_s(v); have_pos = true; }
         else if (k == "m") o.map = v == "1";
-        else if (valid_option_key(k) && v.size() <= 100) o.plugin[k] = v;
+        // (never a secret option's: those are entries of the secret store, not values here)
+        else if (valid_option_key(k) && v.size() <= 100 && !is_secret_option(k.substr(0, k.find('.')), k.substr(k.find('.') + 1)))
+            o.plugin[k] = v;
     }
     // stored before the logging mode (2026-11-19): Log, the "Log all" tick
     // (verbose) kept - what the old version wrote (the caller makes it Log
@@ -250,7 +253,7 @@ void Report::set_label(const std::string& plugin, const std::string& name) {
     labels_[plugin] = name;
 }
 
-bool Report::event(const std::string& plugin, const std::string& text, double dedup_s) {
+bool Report::event(const std::string& plugin, const std::string& text, double dedup_s, bool priv) {
     std::lock_guard<std::mutex> lk(mu_);
     int64_t t = now_ms();
     std::string key = plugin + "|" + text;
@@ -262,7 +265,7 @@ bool Report::event(const std::string& plugin, const std::string& text, double de
         for (auto r = recent_.begin(); r != recent_.end();)
             r = (t - r->second > 60000) ? recent_.erase(r) : std::next(r);
     }
-    events_.push_back({++seq_, t, plugin, text});
+    events_.push_back({++seq_, t, plugin, text, priv});
     while (events_.size() > MAX_EVENTS) events_.pop_front();
     return true;
 }
@@ -289,7 +292,7 @@ std::string Report::info_json() const {
     return o.str();
 }
 
-std::string Report::events_json(uint64_t after, size_t max) const {
+std::string Report::events_json(uint64_t after, size_t max, bool withhold) const {
     std::lock_guard<std::mutex> lk(mu_);
     std::ostringstream o;
     o << "[";
@@ -299,6 +302,7 @@ std::string Report::events_json(uint64_t after, size_t max) const {
     bool first = true;
     for (size_t i = start; i < events_.size(); i++) {
         const auto& e = events_[i];
+        if (withhold && e.priv) continue;
         if (!first) o << ",";
         first = false;
         auto l = labels_.find(e.source);
@@ -360,7 +364,7 @@ void Report::table_columns(const std::string& plugin, std::vector<std::string> c
     tables_[plugin].cols = std::move(cols);
 }
 
-void Report::table_row(const std::string& plugin, const std::string& key, std::vector<std::string> cells) {
+void Report::table_row(const std::string& plugin, const std::string& key, std::vector<std::string> cells, bool priv) {
     std::lock_guard<std::mutex> lk(mu_);
     const int64_t t = now_ms();
     auto& tb = tables_[plugin];
@@ -378,6 +382,7 @@ void Report::table_row(const std::string& plugin, const std::string& key, std::v
     auto& row = rows[key];   // an update keeps the row's details
     row.cells = std::move(cells);
     row.updated_ms = t;
+    row.priv = priv;
 }
 
 void Report::table_remove(const std::string& plugin, const std::string& key) {
@@ -391,12 +396,16 @@ void Report::table_keep(const std::string& plugin, int64_t ms) {
     tables_[plugin].keep_ms = std::clamp<int64_t>(ms, 60000, 7 * 86400000LL);
 }
 
-void Report::table_detail(const std::string& plugin, const std::string& key, std::vector<std::pair<std::string, std::string>> lines) {
+void Report::table_detail(const std::string& plugin, const std::string& key, std::vector<std::pair<std::string, std::string>> lines,
+                          bool priv) {
     std::lock_guard<std::mutex> lk(mu_);
     auto it = tables_.find(plugin);
     if (it == tables_.end()) return;
     auto r = it->second.rows.find(key);
-    if (r != it->second.rows.end()) r->second.detail = std::move(lines);   // no row (yet): dropped
+    if (r != it->second.rows.end()) {   // no row (yet): dropped
+        r->second.detail = std::move(lines);
+        r->second.detail_priv = priv;
+    }
 }
 
 void Report::table_clear() {
@@ -435,7 +444,7 @@ std::string Report::plots_json() const {
     return o + "}";
 }
 
-std::string Report::tables_json() const {
+std::string Report::tables_json(bool withhold) const {
     std::lock_guard<std::mutex> lk(mu_);
     const int64_t t = now_ms();
     std::string o = "{";
@@ -452,6 +461,7 @@ std::string Report::tables_json() const {
         for (const auto& r : kv.second.rows) {
             const int64_t age = t - r.second.updated_ms;
             if (age > kv.second.keep_ms) continue;
+            if (withhold && (r.second.priv || r.second.detail_priv)) continue;
             o += std::string(fr ? "" : ",") + "[\"" + json_escape(r.first) + "\"," + std::to_string(age / 1000);
             fr = false;
             for (const auto& c : r.second.cells) o += ",\"" + json_escape(c) + "\"";
@@ -469,7 +479,7 @@ std::string Report::tables_json() const {
     return o + "}";
 }
 
-uint64_t Report::map_json(int vfo, uint64_t after, std::string& pts, std::string& keys) {
+uint64_t Report::map_json(int vfo, uint64_t after, std::string& pts, std::string& keys, bool withhold) {
     std::lock_guard<std::mutex> lk(mu_);
     const int64_t t = now_ms();
     map_expire(t);
@@ -482,6 +492,7 @@ uint64_t Report::map_json(int vfo, uint64_t after, std::string& pts, std::string
     };
     for (const auto& kv : map_) {
         const MapPoint& p = kv.second;
+        if (withhold && p.priv) continue;
         if (!keys.empty()) keys += ",";
         keys += "\"" + v + "|" + json_escape(kv.first) + "\"";
         if (p.seq <= after) continue;

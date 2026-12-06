@@ -43,6 +43,8 @@
 #include "decimator_manager.hpp"
 #include "scanner_manager.hpp"
 #include "digital/dig_plugin.hpp"
+#include "decoder_secrets.hpp"
+#include "../plugins/sdk/kraken_plugin.hpp"   // kp::wire::secret_label_ok / secret_value_ok
 #include "geo_address.hpp"   // geo::json_parse
 #include "globals.hpp"
 #include "networking/websocket_server.hpp"
@@ -713,7 +715,85 @@ std::string notice_json(const std::string& text) {
     return "{\"playback\":{\"notice\":\"" + json_escape(text) + "\"}}";
 }
 
-// the catalogues as text (the page parses them) + the cache's state
+// a catalogue as JSON text again (for catalogue_for_page): numbers exactly
+void cat_dump(const geo::Json& j, std::string& o) {
+    switch (j.type) {
+        case geo::Json::NUL: o += "null"; break;
+        case geo::Json::BOOL: o += j.b ? "true" : "false"; break;
+        case geo::Json::NUM: {
+            char b[40];
+            snprintf(b, sizeof b, "%.17g", j.n);
+            o += is_finite_value(j.n) ? b : "null";
+            break;
+        }
+        case geo::Json::STR: o += "\"" + json_escape(j.s) + "\""; break;
+        case geo::Json::ARR:
+            o += '[';
+            for (size_t i = 0; i < j.a.size(); i++) {
+                if (i) o += ',';
+                cat_dump(j.a[i], o);
+            }
+            o += ']';
+            break;
+        case geo::Json::OBJ:
+            o += '{';
+            for (size_t i = 0; i < j.o.size(); i++) {
+                if (i) o += ',';
+                o += "\"" + json_escape(j.o[i].first) + "\":";
+                cat_dump(j.o[i].second, o);
+            }
+            o += '}';
+            break;
+    }
+}
+
+// A catalogue as the pages get it: no secret value, ever - an entry's test keys
+// (vfo.secrets {"<key>": {"<label>": "<value>"}}) become their labels only
+// ({"<key>": ["<label>", ...]}), and a DIGITAL_SECRET among its commands (refused
+// anyway) is left out. A catalogue without either goes as it is (its text); one
+// that doesn't parse goes as "" (the page says it doesn't parse).
+std::string catalogue_for_page(const std::string& text) {
+    if (text.find("\"secrets\"") == std::string::npos && text.find("DIGITAL_SECRET") == std::string::npos) return text;
+    geo::Json j;
+    if (!geo::json_parse(text, &j) || j.type != geo::Json::ARR) return "";
+    for (auto& e : j.a) {
+        if (e.type != geo::Json::OBJ) continue;
+        for (auto& [k, v] : e.o) {
+            if (k == "vfo" && v.type == geo::Json::OBJ) {
+                for (auto& [vk, vv] : v.o) {
+                    if (vk != "secrets") continue;
+                    geo::Json labels;
+                    labels.type = geo::Json::OBJ;
+                    if (vv.type == geo::Json::OBJ)
+                        for (const auto& [opt, entries] : vv.o) {
+                            geo::Json l;
+                            l.type = geo::Json::ARR;
+                            if (entries.type == geo::Json::OBJ)
+                                for (const auto& kv : entries.o) {
+                                    geo::Json s;
+                                    s.type = geo::Json::STR;
+                                    s.s = kv.first;
+                                    l.a.push_back(std::move(s));
+                                }
+                            labels.o.push_back({opt, std::move(l)});
+                        }
+                    vv = std::move(labels);
+                }
+            } else if (k == "commands" && v.type == geo::Json::ARR) {
+                std::vector<geo::Json> keep;
+                for (auto& c : v.a)
+                    if (!(c.type == geo::Json::STR && c.s.find("DIGITAL_SECRET") != std::string::npos)) keep.push_back(std::move(c));
+                v.a = std::move(keep);
+            }
+        }
+    }
+    std::string o;
+    cat_dump(j, o);
+    return o;
+}
+
+// the catalogues as text (the page parses them; secret values stripped -
+// catalogue_for_page) + the cache's state
 std::string status_json() {
     std::ostringstream o;
     o << "{\"playback\":{\"active\":" << (g_active.load() ? "true" : "false");
@@ -760,7 +840,7 @@ std::string status_json() {
         for (const auto& n : ids) {
             const std::string text = read_file(pdir + "/" + n + "/tools/testsignals.json", 256 << 10);
             if (text.empty()) continue;
-            o << (first ? "" : ",") << "{\"plugin\":\"" << json_escape(n) << "\",\"text\":\"" << json_escape(text) << "\"}";
+            o << (first ? "" : ",") << "{\"plugin\":\"" << json_escape(n) << "\",\"text\":\"" << json_escape(catalogue_for_page(text)) << "\"}";
             first = false;
         }
     }
@@ -954,6 +1034,32 @@ std::string catalogue_commands(const std::string& decoder, const std::string& id
     return "";
 }
 
+// The entry's test keys for its decoder's secret options (vfo.secrets:
+// {"<option key>": {"<label>": "<value>", ...}}): invented ones, used in memory
+// for this playback only (decoder_secrets.hpp playback_begin). false = none
+bool catalogue_secrets(const std::string& decoder, const std::string& id, dig::secrets::Store* out) {
+    if (!dig::valid_plugin_id(decoder)) return false;
+    const std::string text = read_file(dig::PluginRegistry::dir() + "/" + decoder + "/tools/testsignals.json", 256 << 10);
+    geo::Json j;
+    if (text.empty() || !geo::json_parse(text, &j) || j.type != geo::Json::ARR) return false;
+    for (const auto& e : j.a) {
+        if (e.type != geo::Json::OBJ || e.str("id") != id) continue;
+        const geo::Json* v = e.get("vfo");
+        const geo::Json* s = v && v->type == geo::Json::OBJ ? v->get("secrets") : nullptr;
+        if (!s || s->type != geo::Json::OBJ) return false;
+        for (const auto& [key, entries] : s->o) {
+            if (!dig::is_secret_option(decoder, key) || entries.type != geo::Json::OBJ) continue;
+            auto& list = (*out)[decoder + "." + key];
+            for (const auto& [label, value] : entries.o)
+                if (value.type == geo::Json::STR && kp::wire::secret_label_ok(label) && kp::wire::secret_value_ok(value.s) &&
+                    list.size() < kp::wire::SECRETS_MAX)
+                    list.push_back({label, value.s, false});
+        }
+        return true;
+    }
+    return false;
+}
+
 void apply_session(const std::string& id) {
     double radius_m;
     {
@@ -982,6 +1088,9 @@ void apply_session(const std::string& id) {
     // keep the old ones); the cache's only when the catalogue has no such entry
     std::string cmds = str(side, "commands");
     if (const std::string cat = catalogue_commands(str(side, "decoder"), id); !cat.empty()) cmds = cat == "\n" ? "" : cat;
+    // its test keys (vfo.secrets) in place of the user's for the playback - else the user's
+    if (dig::secrets::Store test; catalogue_secrets(str(side, "decoder"), id, &test)) decsecret::playback_begin(std::move(test));
+    else decsecret::playback_end();
     std::istringstream extra(cmds);
     for (std::string line; std::getline(extra, line);)
         if (!line.empty() && !line.starts_with("PLAYBACK_")) run_internal(line);
@@ -1050,6 +1159,7 @@ std::string start_rec(const std::string& name, bool use_vfos, bool loop_on) {
     src->loop.store(loop_on);
     const bool was = g_active.load();
     if (!was) enter_sandbox();
+    decsecret::playback_end();   // a recording is played with the user's own keys
     for (const auto& d : decimator_manager.getDecimatorInfoList())
         decimator_manager.setDigitalMode(d.id, dig::Mode::OFF, "");
     {
@@ -1125,6 +1235,7 @@ void stop() {
         decimator_manager.setDigitalMode(d.id, dig::Mode::OFF, "");
     SettingsStore::end_sandbox();
     rdfmap::set_sandbox(false);
+    decsecret::playback_end();   // the user's keys back (a test entry's were in memory only)
     std::cout << "Playback stopped - restoring the settings, heimdall reconnects" << std::endl;
     ControlHandler::apply_persisted_settings();
     rdfmap::request_full();
