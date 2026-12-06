@@ -355,7 +355,7 @@ waiting one - a replaced question gets no answer.
 | `BRG_HIST_Q:<req>:X<plugin>.<hex>:<t0>:<t1>:<rows>[:<frame>]` | As an `I` handle's, every track's points together (a second on two tracks: both points); header vfo -1, track 0; `RHT3` trailer flag 64 = more than 64 tracks. |
 | `BRG_HIST_AT:<req>:X<plugin>.<hex>:<t0>:<t1>:<b>[:<frame>]` | As an `I` handle's; `id` = the X handle, `track` / `mhz` those of the point found (none: `track` 0, `mhz` null), `plugin`, `cut_cap`. |
 | `BRG_HIST_IDT:<req>:X<plugin>.<hex>:<t0>:<t1>:<rows>:<frame>:<max 1-64>` | Sub `3`, an entry per TRACK: the handle `I<track>.<hex>`, then the frequency in Hz as text ("460125000"); newest heard first; `total` the tracks with a point in the span; header vfo -1, track 0. |
-| `BRG_HIST_NEXT:<req>:<subject>:<t>:<-1\|1>:<gap 1-86400>` | `{"brg_hist_next":{req, vfo, track, h, t, dir, gap, found, t0, t1, n, arch, ok, cut, ms}}` (+ `cut_cap` for X): the nearest run of heard seconds before (-1) / after (1) `t` (epoch s; a fraction floored), extended while neighbours are <= `gap` s apart; `t0` / `t1` its first / last second, `n` its heard seconds. `cut`: the read limit (2 MiB a question; a block of archived seconds counts at least 100 bytes a row) reached - `found` false = none in what was read; `found` true = the run as far as read (`t0` / `t1` heard seconds, `n` the heard seconds between them: asking again from the far end continues it, nothing twice). `ok` false: a file the search reached could not be read. |
+| `BRG_HIST_NEXT:<req>:<subject>:<t>:<-1\|1>:<gap 1-86400>` | `{"brg_hist_next":{req, vfo, track, h, t, dir, gap, found, t0, t1, n, arch, ok, cut, ms}}` (+ `cut_cap` for X): the nearest run of heard seconds before (-1) / after (1) `t` (epoch s; a fraction floored), extended while neighbours are <= `gap` s apart; `t0` / `t1` its first / last second, `n` its heard seconds. `cut`: the read limit (2 MiB a question; a block of archived seconds counts at least 32 bytes a row) reached - `found` false = none in what was read; `found` true = the run as far as read (`t0` / `t1` heard seconds, `n` the heard seconds between them: asking again from the far end continues it, nothing twice). `ok` false: a file the search reached could not be read. |
 | `BRG_HIST_ACT:<req>:<subject>:<t0>:<t1>:<rows 1-2000>` | Binary type `12` sub `4`: heard seconds per row on the `BRG_HIST_Q` grid (row 0 the newest); `0:0` = the whole recording (whole minutes). |
 
 Sub `4` (after `BRG_HIST_ACT`), 64-byte header: `type` 12, `sub` 4, `req`
@@ -367,7 +367,7 @@ limit, 64 more than 64 tracks; 32 is no longer sent), `c0` f64, `c1` f64
 (the part of the span the counts cover: older rows unknown); then `rows`
 uint16 (saturating). Rows under a minute count every heard second in its
 own row, as `BRG_HIST_Q`'s heard rows (a VFO / track: from its seconds,
-within 2 MiB read - beyond, cut, flag 16). A VFO / track also counts the
+within 4 MiB read - beyond, cut, flag 16). A VFO / track also counts the
 open minute's stored seconds (as `BRG_HIST_NEXT` finds them); `0:0` holds a
 file not readable now (its days uncovered, flag 2). An ID / X at most the
 newest `span_max`. An older receiver answers none of these.

@@ -108,8 +108,10 @@ constexpr int64_t SEC_ROW_BYTES = 400;
 BH_TESTABLE int64_t NAV_READ_MAX = int64_t{2} << 20;
 // an archive block of seconds counts against a read limit as at least this much a row: its rows are decoded one by
 // one, and a steady signal's rows pack to under a byte each - 2 MiB of such blocks held 30 days of a beacon, 1.4 s
-// to read (fix round 1); by the rows, a question's work is bounded whatever the bytes (~1 us a row decoded here)
-constexpr int64_t SEC_DECODE_ROW_BYTES = 100;
+// to read (fix round 1); by the rows, a question's work is bounded whatever the bytes (~0.6 us a row decoded here:
+// 2 MiB = 65,536 rows, ~18 h of a VFO's seconds, ~40-60 ms). BRG_HIST_ACT's rows under a minute (one question a
+// view, not a walk) read twice NAV_READ_MAX: a VFO's 30 h at 2000 rows whole
+constexpr int64_t SEC_DECODE_ROW_BYTES = 32;
 constexpr size_t QUEUE_MAX = 20000;         // frames waiting for the thread
 constexpr size_t RQUEUE_MAX = 20000;        // legacy rows waiting for the thread
 constexpr int64_t SYNC_MS = 30000;          // a session's file is made durable this often (as the logger did)
@@ -4525,7 +4527,7 @@ struct Worker {
             auto row_sec = [&](int64_t sec) { return static_cast<int>(std::clamp<int64_t>(floor_div((2 * (t1 - sec) - 1) * rows, span2), -1, rows)); };
             auto row_min = [&](int64_t m) { return static_cast<int>(std::clamp<int64_t>(floor_div((2 * (t1 - m) - 60) * rows, span2), -1, rows)); };
             // (rows under a minute of a VFO / track read seconds: BRG_HIST_NEXT's bound)
-            rd_begin(fine && s.kind <= 1 ? std::min(ID_READ_MAX, NAV_READ_MAX) : ID_READ_MAX);
+            rd_begin(fine && s.kind <= 1 ? std::min(ID_READ_MAX, 2 * NAV_READ_MAX) : ID_READ_MAX);
             if (s.kind <= 1) {
                 // (a VFO / track: its heard minutes, the open ones too (their closed seconds, as BRG_HIST_NEXT reads them)
                 // - rows of a minute or more: the minute in the row of its middle; shorter rows (fix round 1, F4): every
