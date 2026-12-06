@@ -569,3 +569,77 @@ follows, every test number and the sources: `plugins/morse/README.md`.
   new, on a loaded machine (the offline sets name the same bursts before
   and after). The new plugin on the older kraken_doa: as base (6.8 / 85 %,
   ring 1.5 s, no log line).
+
+**Round 2 of the 30 s stream (review, 2026-12-06): a confirmed name, keyed
+words, the first burst:**
+
+- *Only a confirmed name reaches back over the whole segment* (`confirmed(c,
+  ta, te, sure)`). Sure: a callsign read twice in the transmission, or again
+  within `CALL_MEMORY_S` (30 min), or the reconciled reading of a name sighted
+  more often; an ARDF code read twice; a cut word of a callsign heard before
+  on the channel - and in every case no rival (`rival`: no other name one
+  letter away named on the carrier, no callsign one letter away heard within
+  `CALL_MEMORY_S`). A provisional name (its first sighting) gets the last
+  1.25 s, as before the 30 s stream; what the whole segment would have
+  reached is kept (`Transmitter::prov`, 8 at most) and sent when a sighting
+  confirms the name, as far as the host still keeps it (`send_prov`, cut by
+  `unsent` - nothing twice). Why: a misread callsign (K1ABCE, G4MET, EK1ABC)
+  took the right transmitter's whole burst under the wrong name: e7 wrong
+  108 -> 213 packets in round 1. The rival check: EK1ABC (the tune's last
+  note at the ID's pitch joined in front) is read every cycle, as often as
+  K1ABC, and was confirmed by its own count (e7_085: 48 wrong packets; with
+  the check 6, base's).
+- *The reach stops at keying* (`ChanState::keyed`: words of `KEYED_LETTERS` 2+
+  letters fitting `KEYED_QUALITY` 0.5+, not "DE"): `seg_from` starts after
+  the last such word before the naming word that was not read as this
+  callsign - foxes taking turns in one segment, an earlier ID garbled. A
+  tune's notes read as Morse are single letters (the recording's tune: F, T)
+  and don't stop it; with single letters counted T_s0 lost 8 of its 87 right
+  packets. On its own (every name sure) the stop takes H_d0_g0.1_al1's other
+  carrier inside packets 20.9 -> 14.1 s and T_s0's 87.7 -> 80.8 s (base
+  80.7); V_d0_l+0 (9.5 s) needs the confirmed-name rule. With both rules no
+  scene of the sets below changes when the stop is removed - the reviewer's
+  cases all had a provisional name - so its mutants are measured on the
+  every-name-sure build (`r2/mmut2.py`: 3 of 4 change a result; "a keyed word
+  of this callsign stops too" changes none).
+- Results (offline; base = the 1.5 s host, round 1 = c4ac1311, round 2 =
+  this plugin; packets):
+
+  | set | base ok / wrong | round 1 | round 2 | coverage base / r1 / r2 |
+  |---|---|---|---|---|
+  | e1 | 260 / 0 | 4040 / 0 | 3087 / 0 | 0.059 / 0.998 / 0.761 |
+  | e2 | 14602 / 347 | 21557 / 347 | 20461 / 347 | 0.354 / 0.538 / 0.507 |
+  | e3 | 28167 / 0 | 35652 / 0 | 34470 / 0 | 0.719 / 0.903 / 0.874 |
+  | e4 | 5733 / 0, mixed 157 | 7809, mixed 155 | 7097, mixed 157 | 0.250 / 0.355 / 0.306 |
+  | e6 | 4381 / 0 | 5053 / 0 | 5101 / 0 | 0.440 / 0.509 / 0.509 |
+  | e7 | 6870 / 108 | 12275 / 213 | 10967 / 118 | 0.183 / 0.323 / 0.286 |
+  | review's 37 scenes | 263 / 1226 | 2691 / 1401 | 995 / 1226 | other carrier in packets 294.3 / 337.0 / 294.3 s |
+
+  The real recording keeps its 87 packets (3.58 - 24.34 s). Bursts hit and
+  transmitters named are unchanged everywhere; h2's 5 violations are base's.
+- *The first burst's cost*: a fox heard for the first time gets its whole
+  burst only when it is confirmed while the receiver still keeps it - an ID,
+  tune, ID fox at its second ID (e7 / the `morse-piccon` W2XYZ, offline: "W2XYZ
+  confirmed: its first sighting's segment back to ..."), a tune, ID fox not
+  at all: e1 (one fox, bursts a minute apart) 0.998 -> 0.761 coverage, its
+  first burst of four at the old 1.25 s. Through the test kraken_doa
+  (`morse-piccon`, 3 runs): K1ABC's first burst 6.8 - 7.0 %, every later one
+  read 99.9 % (5 of 6; one cycle unread); W2XYZ's first 85.3 % / unread /
+  99.9 % (85.3 %: named at its first ID, nothing confirmed it in that
+  burst; unread: its first ID read cut at the step from K1ABC's carrier, the
+  second, read once, not clear enough to name alone - base's rule), every later one
+  99.9 %; late 0, gap 0, no extra talker, both at 60.0 / 200.0 deg. At 100
+  kHz (grant 12.5 s): K1ABC 52.8 % of each named burst (the reach 10.5 s of
+  20), the decoder's queue dropped 0.
+- *Unread tune-first IDs* (the 30-min run of round 1: K1ABC unread in 13 of
+  30 cycles, 6.8 % in 2): the text the decoder shows for them is the
+  callsign's tail read clean and its head garbled and flagged cut - "tabc",
+  "mabc", "t1abc", "a1abc", "ke" - K's first dash joined to the tune's last
+  note at the ID's pitch (800 Hz) or lost in it, so the word starts at the
+  tune's end with no word gap before it. A cut word names only what the
+  channel named before, and "tabc" is two letters from K1ABC (no reconcile).
+  The playback loops the same samples, so what differs between cycles is the
+  decoder's state at the tune-to-ID step (where the carrier's level and the
+  tone tracker sit when the last note ends). The same join gives e7_085's
+  EK1ABC. Not chased.
+

@@ -103,6 +103,11 @@ constexpr double FM_HOLD_S = 2.0;          // an FM carrier on this long in one 
 // whole-carrier packets' band clear of another channel's carrier by this
 // much (an A2A tone's sideband up to ~1.2 kHz from it), never under CLEAR_MIN_HZ
 constexpr double CLEAR_HZ = 1500, CLEAR_MIN_HZ = 1000;
+// a word of this many letters (fitting at least KEYED_QUALITY) is keying - an
+// ID read or misread; a tune's notes read as Morse give single letters (the
+// recording's tune: F, T)
+constexpr size_t KEYED_LETTERS = 2;
+constexpr double KEYED_QUALITY = 0.5;
 
 struct ArdfCode {
     const char* code;
@@ -214,6 +219,10 @@ struct Transmitter {
     bool whole = false;            // its DoA from its whole carrier (FM)
     double ctcss = -1;             // its carrier's sub-tone when named (Hz, 0 = none, -1 = not measured)
     double word_a = -1e18, word_e = -1e18;   // the last word that named it (s)
+    // FM: what a provisional name (its first sighting) did not reach back to -
+    // sent when a second sighting confirms it, if the host still keeps it
+    struct Part { double a, e, freq, bw; };
+    std::vector<Part> prov;
 };
 
 // one letter added, lost or changed (anywhere): the same callsign read two ways
@@ -253,6 +262,10 @@ struct ChanState {
     std::string partial;           // the letters of the word in progress
     struct Pending { double ta, te; int src; };
     std::deque<Pending> pending;   // marks not attributed yet (the last 3 s)
+    // keyed words (KEYED_LETTERS+ letters: not a tune's notes) of the last
+    // KEEP_STREAM_S: where a whole-segment reach stops (seg_from)
+    struct Keyed { double ta, te; std::string text; };
+    std::deque<Keyed> keyed;
     Word last;                     // the last word (its timing)
     double fit_line = 0;
     int n_line = 0;
@@ -435,6 +448,10 @@ private:
     void on_word(const ChanReport& r, ChanState& c, const Word& w) {
         const double ta = t_tick(r, w.a), te = t_tick(r, w.e);
         const double wpm = w.unit_ticks > 0 ? 1.2 / (w.unit_ticks * TICK_S) : 0;
+        if (w.text.size() >= KEYED_LETTERS && w.quality >= KEYED_QUALITY && w.text != "DE") {
+            c.keyed.push_back({ta, te, w.text});
+            while (!c.keyed.empty() && c.keyed.front().te < te - KEEP_STREAM_S - 5) c.keyed.pop_front();
+        }
         c.wpm = wpm;
         c.bias_s = w.bias_ticks * TICK_S;
         if (host.raw_wanted())
@@ -469,7 +486,7 @@ private:
             if (c.id != w.text) set_id(c, w.text, false, c.ids_tx == 0 ? c.tx_t0 : ta);
             if (c.id != w.text) return;
             c.calls[w.text] = te;
-            confirmed(c, ta, te);
+            confirmed(c, ta, te, true);   // (heard before on this channel)
             return;
         }
         if (clean && w.text.size() >= 3) c.good_words_tx++;
@@ -524,7 +541,7 @@ private:
                 c.suspended = false;
             }
             if (c.id != w.text) return;  // another channel has it
-            confirmed(c, ta, te);
+            confirmed(c, ta, te, n >= 2);
             c.pos = 0;                   // the next mark starts the code again
             txs_[c.id].wpm = wpm;
             return;
@@ -557,7 +574,13 @@ private:
         const std::string name = reconcile(c, w.text, ta, te);
         if (c.id != name) set_id(c, name, false, c.ids_tx == 0 ? c.tx_t0 : ta);
         if (c.id != name) return;
-        confirmed(c, ta, te);
+        // confirmed: read twice, or again within CALL_MEMORY_S, or another
+        // reading of a name sighted more often; else provisional (one clear
+        // sighting): its whole segment only once a second sighting confirms it.
+        // Not while another name one letter away is on this carrier too (a
+        // misreading that recurs every cycle - EK1ABC: the tune's last note
+        // joined to the ID - is sighted as often as the right one)
+        confirmed(c, ta, te, (n >= 2 || before || name != w.text) && !rival(c, name));
         txs_[c.id].wpm = wpm;
         if (name == w.text) {
             txs_[c.id].word_a = ta;
@@ -597,6 +620,17 @@ private:
         }
         return call;
     }
+    // another name one letter from `name` on c's carrier, or a callsign one
+    // letter from it sighted lately (the same transmitter read two ways)
+    bool rival(const ChanState& c, const std::string& name) const {
+        const double ct = chan_ctcss(c);
+        for (const auto& [id, x] : txs_)
+            if (x.fox < 0 && one_edit(id, name) && std::fabs(x.freq - c.freq) <= CARRIER_TOL_HZ && same_subtone(x.ctcss, ct)) return true;
+        // (or only sighted so far - read clean, not named yet)
+        for (const auto& [call, sg] : heard_)
+            if (one_edit(call, name) && host.time() - sg.e <= CALL_MEMORY_S) return true;
+        return false;
+    }
     // a name that was the wrong reading of another: gone
     void forget(const std::string& id, const std::string& right) {
         auto it = txs_.find(id);
@@ -625,10 +659,18 @@ private:
     // before it could see - a fox 40 Hz from another got its own channel
     // halfway through their overlap and its packets over 8 s of the other's
     // carrier (4.9 deg off)
-    double seg_from(const ChanState& c, const Segment& sg, double a) const {
+    // A confirmed name only (a provisional one - its first sighting - may be a
+    // misreading: K1ABCE for K1ABC took 88 packets): and not past keying in
+    // the segment that was not read as this name (an earlier word unread,
+    // garbled or another's is taken for another transmitter's ID - foxes
+    // taking turns with no gap in one segment: the second one's ID took 6.7 s
+    // of the first one's carrier); an ID, tune, ID fox keeps its whole burst
+    double seg_from(const ChanState& c, const Segment& sg, double a, double word_a, bool sure) const {
         const double recent = std::max(a + SEG_EDGE_S, host.time() - kp::STREAM_DEFAULT_REACH_S);
-        if (sg.cause != SEG_UP || !sg.up_seen) return recent;
+        if (!sure || sg.cause != SEG_UP || !sg.up_seen) return recent;
         double from = a + SEG_EDGE_S;
+        for (const auto& k : c.keyed)
+            if (k.ta < word_a - 1e-6 && k.te > a && k.text != c.id) from = std::max(from, k.te + SEG_EDGE_S);
         const double half = clear_bw(c, sg.bw_hz > 0 ? sg.bw_hz : 12000) / 2 + CLEAR_HZ;
         for (const auto& [k, o] : chans_) {
             if (k == c.chan) continue;
@@ -645,8 +687,9 @@ private:
 
     // c's transmitter confirmed by a word [ta, te]: its marks (A1A / A2A), or
     // the segment of the carrier the word is in (FM)
-    void confirmed(ChanState& c, double ta, double te) {
+    void confirmed(ChanState& c, double ta, double te, bool sure) {
         c.presumed = false;
+        if (sure && whole(c)) send_prov(c.id);
         if (!whole(c)) {
             flush_pending(c, ta);
             return;
@@ -662,7 +705,8 @@ private:
                 // end, a short tail): the burst's packets (what the host still
                 // keeps), the burst counted, the transmitter off the air
                 txs_[c.id].whole = true;
-                send(c, std::max(c.att_to, seg_from(c, sg, a)), e - SEG_EDGE_S, sg.bw_hz, true);
+                if (!sure) keep_prov(c, sg, a, ta, e - SEG_EDGE_S);
+                send(c, std::max(c.att_to, seg_from(c, sg, a, ta, sure)), e - SEG_EDGE_S, sg.bw_hz, true);
                 c.named_burst = sg.burst;
                 c.run_n = c.last_id == c.id ? c.run_n + 1 : 1;
                 c.last_id = c.id;
@@ -677,7 +721,8 @@ private:
             }
             if (c.att_seg != sg.id) {
                 c.att_seg = sg.id;
-                c.att_to = std::max(c.att_to, seg_from(c, sg, a));
+                c.att_to = std::max(c.att_to, seg_from(c, sg, a, ta, sure));
+                if (!sure) keep_prov(c, sg, a, ta, c.att_to);
             }
             c.named_burst = sg.burst;
             txs_[c.id].whole = true;
@@ -786,6 +831,47 @@ private:
         c.presumed = true;
         c.att_seg = sg.id;
         c.att_to = a + SEG_EDGE_S;
+    }
+
+    // a provisional name's segment: what a confirmed one would reach back to
+    // (up to e, where its packets start), for when it is confirmed
+    void keep_prov(const ChanState& c, const Segment& sg, double a, double word_a, double e) {
+        const double from = seg_from(c, sg, a, word_a, true);
+        if (e - from < 0.01) return;
+        auto& v = txs_[c.id].prov;
+        v.push_back({from, e, c.freq, clear_bw(c, sg.bw_hz > 0 ? sg.bw_hz : 12000)});
+        if (v.size() > 8) v.erase(v.begin());
+    }
+    // a name confirmed: its provisional segments' earlier parts the host still keeps
+    void send_prov(const std::string& id) {
+        auto it = txs_.find(id);
+        if (it == txs_.end() || it->second.prov.empty()) return;
+        Transmitter& x = it->second;
+        const double back = host.time() - host.stream_reach_s();
+        for (const auto& pr : x.prov) {
+            const double a0 = std::max(pr.a, back);
+            if (pr.e - a0 < 0.01) continue;
+            if (debug_) host.log(fmt("[%8.3f] ", a0) + id + fmt(" confirmed: its first sighting's segment back to %.3f", a0));
+            host.valid(a0, pr.e);
+            for (double a = a0; a < pr.e - 0.01; a += PACKET_S)
+                unsent(x, a, std::min(pr.e, a + PACKET_S), [&](double p0, double p1) {
+                    kp::Talker t;
+                    t.id = id;
+                    t.label = x.label;
+                    t.start_s = p0;
+                    t.end_s = p1;
+                    t.packet = true;
+                    t.freq_hz = pr.freq;
+                    t.bw_hz = pr.bw;
+                    t.avg_s = avg_s_;
+                    t.keep_s = keep_s_;
+                    host.talker(t);
+                    x.packets++;
+                    mark_sent(x, p0, p1);
+                });
+        }
+        x.prov.clear();
+        prune_sent(x);
     }
 
     // whole-carrier packets [a, e) (host time), back to back, no older than

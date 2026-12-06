@@ -159,7 +159,16 @@ segment that began at a carrier-up the channel saw, with no other channel's
 carrier near it since, goes back to its start; any other gets the last
 1.25 s before the ID, as before - one a step began (someone keyed up on
 top, or left) may still hold whoever keyed up, and one the channel's start
-began had the carrier up before it could see. A receiver that keeps less
+began had the carrier up before it could see. The reach also stops after
+any word keyed in the segment before the ID that was not read as this
+callsign (two or more letters - a tune's notes read as Morse are single
+letters): foxes taking turns in one segment, or an earlier ID garbled, are
+not taken for this one. And only a confirmed callsign reaches back - read
+twice, or again within 30 minutes, and no callsign one letter from it named
+on the carrier or heard in those 30 minutes: a callsign read once may be a misreading (K1ABCE for K1ABC), so
+its first sighting gets the last 1.25 s, and the rest of that burst follows
+when a second sighting confirms the name while the receiver still keeps it
+(an ID, tune, ID fox: at its second ID). A receiver that keeps less
 (a wide VFO; an older kraken_doa: its default 1.5 s) gives as far back as it
 keeps - 1.25 s on an older one. No samples are sent twice for a transmitter
 (its marks first, then its carrier; a channel handing it to a clearer one). The transmitter is on the air from carrier-up (when its ID is
