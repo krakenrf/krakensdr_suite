@@ -3604,7 +3604,11 @@ model, the core and the labels are those of the other modes.
   heimdall has the command; an older heimdall answers "Unknown command"):
   `"look":{"round":r,"packets":P,"holding":true|false,"done":n,"short":m}` -
   round -1 and packets 0 while none stands; `done` / `short` count since
-  heimdall started.
+  heimdall started. Two more keys since the review (R2b: the receiver ends
+  most holds by a cancel, which is neither `done` nor `short`): `"held":n`
+  (the dwells that took a request, counted when they took it) and
+  `"held_ms":t` (the time those dwells lasted, however they ended) - the
+  hold share measured at the side that pays for it.
 - Not saved. A held round is left out of the `timing` averages and of
   `round_ms`. Counter, round index, flag and frequencies on 8091 exactly as
   without it: a held round is one round, its packets are valid packets of
