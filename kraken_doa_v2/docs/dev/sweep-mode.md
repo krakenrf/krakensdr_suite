@@ -477,6 +477,17 @@ back to coherent).
   running; sends `set_sweep` (the plan) and then `set_operating_mode`.
   Sweep -> independent re-sends the saved per-tuner tuning (tuners without
   one start at the coherent frequency, not at a hop).
+- Signal ID (2026-12-06; *signal-classifier.md*, *Sweep mode: looks on a held
+  round*) sends heimdall `{"command":"set_sweep_look","round":r,"packets":76}`
+  in this mode only - heimdall holds round r for one 0.5 s snapshot per
+  tuner, at most 15 % of the time - and `"packets":0` to cancel: on
+  `SIGCLASS:0`, on `SWEEP_RUN:0` (before `set_sweep run:false`) and on
+  `OPERATING_MODE:` away from sweep (before `set_operating_mode`). Nothing
+  with one round or while paused (the tuners stand), nothing to a heimdall
+  without the command (its status has no `look`). The engine adds, for it,
+  the busy map (each hop's three Gamma tests at its commit), the plan and the
+  pages' windows as read-only accessors, and measures a held hop from its
+  plan's packets only (the picture does not show which rounds were held).
 - Refused in sweep mode with a reason (`CommandRejected`): `FREQ:`,
   `TUNER_FREQ:` / `TUNER_GAIN:`, `WIDEBAND_FREQ:`, `WIDEBAND_BASE_FREQ:`,
   `SCANNER_START`, `CONTINUOUS_SCANNER_START` (needs coherent),
@@ -3415,7 +3426,9 @@ empty).
   `paneHidden`; `specOnFrame` builds main's frame with its view `seq`, then
   drops it in sweep mode as before), `CLAUDE.md` and `README.md` (both
   sides' sentences).
-- Decided: **Signal ID is parked in sweep mode** (`sigclass_service.cpp`,
+- Decided (superseded 2026-12-06: Signal ID now looks in sweep mode - heimdall
+  holds one round for a snapshot, `set_sweep_look`; *signal-classifier.md*,
+  *Sweep mode: looks on a held round*): **Signal ID is parked in sweep mode** (`sigclass_service.cpp`,
   mode index 3 - never independent's 2, although heimdall sends 0x2000 with
   0x800): no capture, no look, no tracks, "Paused" / "Sweep mode (the tuners
   hop)" in its box; the mode change clears the labels at once (main's rule)

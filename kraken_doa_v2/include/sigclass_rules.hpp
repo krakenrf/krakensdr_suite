@@ -6,7 +6,9 @@
 // tools/sigclass_rules_test.cpp checks their invariants on random inputs.
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
+#include <limits>
 #include <utility>
 #include <vector>
 
@@ -470,5 +472,604 @@ struct Budget {
         else debt_s = std::max(0.0, debt_s + ana_s - covered);                                               // early: owed
     }
 };
+
+// --- sweep mode: looks on a held round (2026-12-06) ---------------------------------
+// docs/dev/signal-classifier.md, "Sweep mode: looks on a held round" (the contract C2,
+// R1 - R12; the receiver's part). The rules below are pure: no clock, no hidden state.
+
+// R4: which round the next hold takes. Per hop of the plan (index h): hot = busy (R5)
+// or holding a track; in_view = its band meets a window some page shows zoomed in;
+// last_seq = the number of the hold that last looked at it (-1: never - since the
+// range was set; kept over a disable and a mode change, so a restart of the service
+// changes nothing). rounds: per round its hops (round r of the plan: the k-th tuner's
+// hop blo[k] + r where that is below bhi[k]).
+struct SweepHop {
+    bool hot = false;
+    bool in_view = false;
+    int64_t last_seq = -1;
+};
+// holds: the holds taken so far (the slot counter). Every fourth hold (holds % 4 == 3)
+// goes to the round robin; the other three to the busy queue while it is not empty
+// (else to the round robin as well). rr = which queue the pick came from.
+// Busy queue (rounds with a hot hop), best first:
+//  (1) a hot hop never looked at that is in view: more such hops first, then the lower round;
+//  (2) a hot hop never looked at: more such hops first, then the lower round;
+//  (3) the rest by their hot hop looked at longest ago (the oldest last_seq), a tie of
+//      that age broken by in view (a round with a hot hop in view first), then more hot
+//      hops of that age, then the lower round. ("in view" only breaks a tie: as a class of
+//      its own ahead of the age two in-view busy rounds would take every busy slot and a
+//      third busy round would wait for the round robin - 4 R holds, not the bound below.)
+// Round robin (over every round that has a hop): the round whose oldest hop was looked
+// at longest ago (never = -1 first), then the lower round.
+// Invariants (tested, tools/sigclass_rules_test.cpp): P1 every round with a hop is
+// looked at within 4 R holds, whatever the hot map does from hold to hold; P2 while a
+// hot hop never looked at exists, every busy-slot pick holds one (it waits for no hop
+// looked at before, the round-robin slot apart); P3 with the hot map fixed, no hot hop
+// waits more than floor(4 B / 3) + 2 holds for its next look (B = rounds with a hot hop);
+// P4 the choice is a function of its arguments only, unchanged when every last_seq is
+// shifted by a constant (no clock). Returns -1 when no round has a hop.
+inline int choose_round(const std::vector<SweepHop>& hop, const std::vector<std::vector<int>>& rounds, int64_t holds, bool& rr) {
+    const int R = int(rounds.size());
+    rr = false;
+    struct Key {
+        int tier = 4;
+        int64_t a = 0, b = 0, c = 0;   // compared in order, smaller first
+    };
+    const auto less = [](const Key& x, const Key& y) {
+        if (x.tier != y.tier) return x.tier < y.tier;
+        if (x.a != y.a) return x.a < y.a;
+        if (x.b != y.b) return x.b < y.b;
+        return x.c < y.c;
+    };
+    int best_busy = -1, best_rr = -1;
+    Key kb, kr;
+    for (int r = 0; r < R; r++) {
+        if (rounds[size_t(r)].empty()) continue;
+        int n1 = 0, n2 = 0, nhot = 0;
+        int64_t oldest_hot = std::numeric_limits<int64_t>::max(), oldest = std::numeric_limits<int64_t>::max();
+        bool view_at_oldest = false;
+        int n_at_oldest = 0;
+        for (int h : rounds[size_t(r)]) {
+            const SweepHop& s = hop[size_t(h)];
+            oldest = std::min(oldest, s.last_seq);
+            if (!s.hot) continue;
+            nhot++;
+            if (s.last_seq < 0) {
+                n2++;
+                if (s.in_view) n1++;
+            }
+        }
+        for (int h : rounds[size_t(r)]) {
+            const SweepHop& s = hop[size_t(h)];
+            if (s.hot) oldest_hot = std::min(oldest_hot, s.last_seq);
+        }
+        for (int h : rounds[size_t(r)]) {
+            const SweepHop& s = hop[size_t(h)];
+            if (s.hot && s.last_seq == oldest_hot) {
+                n_at_oldest++;
+                view_at_oldest = view_at_oldest || s.in_view;
+            }
+        }
+        const Key k_rr{0, oldest, r, 0};
+        if (best_rr < 0 || less(k_rr, kr)) {
+            best_rr = r;
+            kr = k_rr;
+        }
+        if (nhot == 0) continue;
+        Key k;
+        if (n1 > 0) k = {1, -n1, r, 0};
+        else if (n2 > 0) k = {2, -n2, r, 0};
+        else k = {3, oldest_hot, view_at_oldest ? 0 : 1, int64_t(-n_at_oldest) * (int64_t(1) << 32) + r};
+        if (best_busy < 0 || less(k, kb)) {
+            best_busy = r;
+            kb = k;
+        }
+    }
+    if (best_rr < 0) return -1;
+    if (holds % 4 != 3 && best_busy >= 0) return best_busy;
+    rr = true;
+    return best_rr;
+}
+
+// R6: holds take at most `share` of the time - the next hold is asked for no earlier
+// than hold_ms / share after the latest hold BEGAN (its first packet, as the tap saw it:
+// a hold begins when the sweep comes to its round, which can be a sweep after the ask).
+// Invariants (tested): no two hold starts closer than ceil(hold_ms / share); over any
+// window W the time held is at most share x W + hold_ms (each hold lasting hold_ms).
+inline int64_t next_hold_ms(int64_t last_start_ms, int64_t hold_ms, double share) {
+    if (last_start_ms == std::numeric_limits<int64_t>::min()) return std::numeric_limits<int64_t>::min();
+    return last_start_ms + static_cast<int64_t>(std::ceil(static_cast<double>(hold_ms) / share));
+}
+
+// R9: expiry by looks at the track's hop (sweep mode only; the 45 s / 6 looks / 180 s rules
+// and INV-F's ceiling do not apply - a hop's next look can be minutes away). The hop's tracker
+// runs on a clock that counts ITS looks (look n at n); a track last seen at look `last` goes when
+// SWEEP_MISSED_LOOKS looks in a row did not have it - checked AFTER the look's update, so a
+// track seen in a look never goes in that look. (The core's own expiry, run at the start of an
+// update, is set beyond it: SWEEP_MISSED_LOOKS + 0.5 looks.) Invariants (tested): a track seen
+// in look n stays through looks n + 1 .. n + SWEEP_MISSED_LOOKS - 1 and goes after look n +
+// SWEEP_MISSED_LOOKS if not seen again; a track seen in a look never goes in that look.
+constexpr int SWEEP_MISSED_LOOKS = 3;
+inline bool sweep_track_gone(double look_now, double last_seen_look) {
+    return look_now - last_seen_look >= SWEEP_MISSED_LOOKS - 1e-9;
+}
+
+// R8 / R10: a hop's track as the sweep's list sends it. The hop's band: its centre +-
+// step / 2, inside the sweep's range [start, stop]. The hop's tracker sees its whole
+// capture (the core's detections reach +-0.47 fs, 172 kHz past the hop's band at 2.4 MS/s),
+// so a track belongs to the hop whose band holds its centre (`sweep_hop_owns`). Its band
+// (`sweep_hop_band`, the core's lo_hz / hi_hz): a BAND-FILLING track's (the core's
+// fills_band, or the part inside the hop's band covers >= 90 % of it) is limited to the
+// hop's band - so a wide signal's pieces in neighbouring hops meet EXACTLY at the edge the
+// two hop bands share (a band-filling track's core band is the capture +-0.47 fs); any other
+// track's only to what its snapshot saw and to the sweep's range (a 1.5 MHz signal whose top
+// lies past its hop's edge keeps its whole bracket - R10, D2 of 2026-12-06). Returns the
+// band-filling flag. A band-filling piece whose centre lies OUTSIDE the range belongs to the
+// end hop its band reaches into: the last hop's centre can lie past `stop` (H = ceil(span /
+// step)), and so does a band-filling track's centre there (its capture's) - by its centre
+// alone no hop would own that piece and a wide signal over the range's top would lose it.
+// (A narrow track centred past the range stays out, as before.)
+inline void sweep_hop_bounds(double f0, double step, int h, double start, double stop, double& blo, double& bhi) {
+    const double c = f0 + static_cast<double>(h) * step;
+    blo = std::max(start, c - 0.5 * step);
+    bhi = std::min(stop, c + 0.5 * step);
+}
+inline bool sweep_hop_owns(double centre_hz, double lo_hz, double hi_hz, bool fills, double start, double stop, double blo,
+                           double bhi) {
+    if (centre_hz >= blo && centre_hz < bhi) return true;
+    if (!fills || (centre_hz >= start && centre_hz < stop)) return false;   // in the range: another hop's
+    if (std::min(hi_hz, bhi) <= std::max(lo_hz, blo)) return false;     // nothing of it in this hop
+    return centre_hz < start ? blo <= start : bhi >= stop;               // past the range: its end hop's
+}
+inline bool sweep_hop_band(double core_lo, double core_hi, bool core_fills, double start, double stop, double blo, double bhi,
+                           double& lo, double& hi) {
+    const double clo = std::clamp(core_lo, blo, bhi), chi = std::clamp(core_hi, blo, bhi);
+    const bool fill = core_fills || (chi - clo) >= 0.9 * (bhi - blo);
+    if (fill) {
+        lo = clo;
+        hi = chi;
+    } else {
+        lo = std::clamp(core_lo, start, stop);
+        hi = std::clamp(core_hi, start, stop);
+    }
+    return fill;
+}
+
+// R10: one label for a wide signal. T has: hop (the hop whose tracker holds it), id, cls,
+// lo, hi, hz, p, snr, age, fill (its band fills its hop's band, or the core's
+// fills_band), seen_real, fresh, and band_lo / band_hi (its hop's band: the hop centre +-
+// SWEEP_STEP_HZ / 2 within the sweep's range). Two tracks LINK when they are of the same
+// (non-empty) class, of neighbouring hops (|hop difference| == 1), both reach the edge the
+// two hop bands share (within touch_hz) and at least one of them fills its hop's band (a
+// DVB-T multiplex: the hops inside it filled, the two at its ends reaching into it). Each
+// connected group of links is sent as ONE track: the lowest id of its members, lo / hi the
+// union, hz its middle, p the smallest, snr the largest, age the smallest (fresh if any
+// member is, seen_real the latest), the other fields the lowest-id member's; the members
+// leave.
+// EDGE PIECES (D1 of 2026-12-06): a track with no link that reaches an edge of its hop's band
+// (within touch_hz), is not band-filling, covers less than a quarter of that band (its part inside it), and whose
+// neighbour across THAT edge is a band-filling track reaching the same edge is ABSORBED, whatever
+// its class: it leaves, and the neighbour's group (or the neighbour alone, which then counts as
+// a group) takes its lo / hi into the union - nothing else of it (not its id, p, snr, age,
+// fresh, seen_real). Of several such neighbours, the lowest id's group; reaching both edges
+// beside two such neighbours: the lower edge's.
+// Invariants (tested): (a) a member's id equal to the merged id stays the id while that member
+// lives; (b) the result does not depend on the input order (groups are connected components);
+// (c) nothing but band-filling same-class touching neighbours is merged, and nothing but such
+// edge pieces absorbed; (d) the union covers no hop without a member or an absorbed piece,
+// beyond what a non-band-filling member's own bracket reaches past its hop's edge (< 0.47 fs -
+// step / 2); (e) a track with no link and not absorbed is unchanged; (f) absorbing changes
+// nothing of the group but lo / hi (and hz / bw from them).
+template <class T>
+void merge_wide(std::vector<T>& v, double touch_hz) {
+    const size_t n = v.size();
+    if (n < 2) return;
+    std::vector<size_t> parent(n);
+    for (size_t i = 0; i < n; i++) parent[i] = i;
+    const auto find = [&](size_t x) {
+        while (parent[x] != x) x = parent[x] = parent[parent[x]];
+        return x;
+    };
+    std::vector<size_t> ord(n);
+    for (size_t i = 0; i < n; i++) ord[i] = i;
+    std::sort(ord.begin(), ord.end(), [&](size_t a, size_t b) { return v[a].hop != v[b].hop ? v[a].hop < v[b].hop : v[a].id < v[b].id; });
+    std::vector<uint8_t> linked(n, 0);
+    for (size_t x = 0; x < n; x++) {
+        const T& a = v[ord[x]];
+        if (a.cls.empty()) continue;
+        for (size_t y = x + 1; y < n; y++) {
+            const T& b = v[ord[y]];
+            if (b.hop > a.hop + 1) break;
+            if (b.hop != a.hop + 1 || b.cls != a.cls || !(a.fill || b.fill)) continue;
+            const double edge = a.band_hi;   // (== b.band_lo: neighbouring hops)
+            if (!(a.hi >= edge - touch_hz && b.lo <= edge + touch_hz)) continue;
+            linked[ord[x]] = linked[ord[y]] = 1;
+            const size_t ra = find(ord[x]), rb = find(ord[y]);
+            if (ra != rb) parent[std::max(ra, rb)] = std::min(ra, rb);
+        }
+    }
+    // edge pieces: absorbed[i] = the band-filling neighbour that takes it (n: none)
+    std::vector<size_t> absorbed(n, n);
+    bool any = false;
+    for (size_t i = 0; i < n; i++) {
+        if (linked[i]) {
+            any = true;
+            continue;
+        }
+        const T& s = v[i];
+        const double bw = s.band_hi - s.band_lo;
+        if (s.fill || !(bw > 0.0) || std::min(s.hi, s.band_hi) - std::max(s.lo, s.band_lo) >= 0.25 * bw) continue;
+        for (int side = 0; side < 2 && absorbed[i] == n; side++) {   // 0: the lower edge, 1: the upper
+            const double edge = side ? s.band_hi : s.band_lo;
+            if (side ? !(s.hi >= edge - touch_hz) : !(s.lo <= edge + touch_hz)) continue;
+            size_t best = n;
+            for (size_t j = 0; j < n; j++) {
+                const T& b = v[j];
+                if (j == i || !b.fill || b.hop != s.hop + (side ? 1 : -1)) continue;
+                if (side ? !(b.lo <= edge + touch_hz) : !(b.hi >= edge - touch_hz)) continue;
+                if (best == n || b.id < v[best].id) best = j;
+            }
+            absorbed[i] = best;
+        }
+        if (absorbed[i] != n) any = true;
+    }
+    if (!any) return;
+    std::vector<T> out;
+    out.reserve(n);
+    std::vector<int> head(n, -1);   // root -> index in out
+    std::vector<size_t> lead(n, std::numeric_limits<size_t>::max());
+    std::vector<uint8_t> grown(n, 0);   // root: a group of 2+ or with an absorbed piece
+    for (size_t i = 0; i < n; i++) {
+        if (absorbed[i] != n) continue;
+        const size_t r = find(i);
+        if (lead[r] == std::numeric_limits<size_t>::max() || v[i].id < v[lead[r]].id) lead[r] = i;
+        if (linked[i]) grown[r] = 1;
+    }
+    for (size_t i = 0; i < n; i++) {
+        if (absorbed[i] != n) continue;
+        const size_t r = find(i);
+        if (head[r] < 0) {
+            head[r] = int(out.size());
+            out.push_back(v[lead[r]]);
+            T& m = out.back();
+            m.lo = v[i].lo, m.hi = v[i].hi, m.p = v[i].p, m.snr = v[i].snr, m.age = v[i].age;
+            m.fresh = v[i].fresh, m.seen_real = v[i].seen_real;
+            continue;
+        }
+        T& m = out[size_t(head[r])];
+        m.lo = std::min(m.lo, v[i].lo);
+        m.hi = std::max(m.hi, v[i].hi);
+        m.p = std::min(m.p, v[i].p);
+        m.snr = std::max(m.snr, v[i].snr);
+        m.age = std::min(m.age, v[i].age);
+        m.fresh = m.fresh || v[i].fresh;
+        m.seen_real = std::max(m.seen_real, v[i].seen_real);
+    }
+    for (size_t i = 0; i < n; i++) {   // the edge pieces: their lo / hi into the union, nothing else
+        if (absorbed[i] == n) continue;
+        const size_t r = find(absorbed[i]);
+        T& m = out[size_t(head[r])];
+        m.lo = std::min(m.lo, v[i].lo);
+        m.hi = std::max(m.hi, v[i].hi);
+        grown[r] = 1;
+    }
+    for (size_t r = 0; r < n; r++) {
+        if (head[r] < 0 || !grown[r]) continue;
+        T& m = out[size_t(head[r])];
+        m.hz = 0.5 * (m.lo + m.hi);
+        m.bw = m.hi - m.lo;
+        m.fill = true;
+    }
+    v = std::move(out);
+}
+
+// R11: which tracks are sent - at most max_n, those in view first, then the most recently
+// seen (seen_real), then the lower frequency, and only while the message stays within
+// max_bytes (bytes[i]: track i's JSON with its comma). Returns the chosen indices (in that
+// order; the caller sorts by frequency). Invariants (tested): at most max_n; the bytes
+// within max_bytes; the choice is a prefix of the order (no track sent while one before it
+// in the order is left out).
+inline std::vector<size_t> cap_tracks(const std::vector<uint8_t>& in_view, const std::vector<double>& seen_real,
+                                      const std::vector<double>& hz, const std::vector<size_t>& bytes, size_t max_n, size_t max_bytes) {
+    const size_t n = in_view.size();
+    std::vector<size_t> ord(n);
+    for (size_t i = 0; i < n; i++) ord[i] = i;
+    std::sort(ord.begin(), ord.end(), [&](size_t a, size_t b) {
+        if (in_view[a] != in_view[b]) return in_view[a] > in_view[b];
+        if (seen_real[a] != seen_real[b]) return seen_real[a] > seen_real[b];
+        if (hz[a] != hz[b]) return hz[a] < hz[b];
+        return a < b;
+    });
+    std::vector<size_t> out;
+    size_t used = 0;
+    for (size_t i : ord) {
+        if (out.size() >= max_n || used + bytes[i] > max_bytes) break;
+        used += bytes[i];
+        out.push_back(i);
+    }
+    return out;
+}
+
+// R5: a hop is busy when its measured spectrum holds a level that noise alone gives in fewer
+// than 1 hop of 20. The noise model is the sweep engine's own (sweep.cpp, spread_db): a bin
+// averaged over m Hann frames, in units of the noise mean, is Gamma(m, 1/m). Three tests, each
+// at a third of the false-alarm rate (union <= 1/20):
+//  (1) one bin over the hop's own noise mean (a carrier);
+//  (2) the mean of a window of w bins (about one 12.5 kHz channel) over it, windows at a
+//      stride of w / 2 (a channel whose power is spread below one bin's threshold);
+//  (3) the hop's own noise level over the sweep's noise line by more than test (1)'s
+//      threshold over the noise median (a signal that fills the hop: it has no noise of its
+//      own to stand over).
+// Correlations are counted: 50 %-overlapped Hann frames (their powers correlate 1/36:
+// m_eff = K / (1 + 2 (K - 1) / (36 K))), neighbouring Hann bins (a window's sum is a weighted sum
+// of exponentials over its covariance's eigenvalues - hann_bin_eigs -, its tail by a saddlepoint
+// approximation). The maximum over U bins / n windows of a correlated set is below that of U
+// independent ones, so the bins' correlation only lowers the false-alarm rate.
+// The noise mean is not known, nor flat: what reaches the engine is the hop's spectrum after its
+// shape correction, and on the rig that left a tilt and a ripple of +-1.5 dB across the hop (the
+// first engine version, one mean per hop, flagged 90 - 100 % of noise-only hops: test (1) at
+// N 128 is +1.3 dB over the mean, test (2) at N 4096 / 20 ms +1.1 dB). So the mean is LOCAL: the
+// 10th percentile of windows of `wb` bins (an eighth of the hop, ~240 kHz; at a stride of wb / 2,
+// interpolated between their centres) taken to the mean by Gamma(m_eff)'s 10th percentile
+// (`p10_m`) - a signal narrower than ~0.9 wb leaves a window's 10th percentile on the noise; a
+// wider one is in part taken for noise (busy is a hint; one that fills the hop is test (3)'s).
+// The estimate's own error (the 10th percentile of wb correlated bins: relative standard deviation
+// `sigma_mean`) is averaged into each test's false-alarm rate (7-point Gauss-Hermite).
+// Gamma's regularized upper tail Q(a, x) for real a > 0 (the series below a + 1, Lentz's
+// continued fraction above), and its inverse by bisection.
+inline double gamma_upper(double a, double x) {
+    if (!(x > 0.0)) return 1.0;
+    const double lg = std::lgamma(a);
+    if (x < a + 1.0) {
+        double sum = 1.0 / a, del = sum, ap = a;
+        for (int n = 0; n < 100000; n++) {
+            ap += 1.0;
+            del *= x / ap;
+            sum += del;
+            if (std::fabs(del) < std::fabs(sum) * 1e-15) break;
+        }
+        return std::max(0.0, 1.0 - sum * std::exp(-x + a * std::log(x) - lg));
+    }
+    const double tiny = 1e-300;
+    double b = x + 1.0 - a, c = 1.0 / tiny, d = 1.0 / b, h = d;
+    for (int i = 1; i < 100000; i++) {
+        const double an = -i * (i - a);
+        b += 2.0;
+        d = an * d + b;
+        if (std::fabs(d) < tiny) d = tiny;
+        c = b + an / c;
+        if (std::fabs(c) < tiny) c = tiny;
+        d = 1.0 / d;
+        const double del = d * c;
+        h *= del;
+        if (std::fabs(del - 1.0) < 1e-15) break;
+    }
+    return std::exp(-x + a * std::log(x) - lg) * h;
+}
+// x with Q(a, x) = q (0 < q < 1)
+inline double gamma_upper_inv(double a, double q) {
+    double lo = 0.0, hi = a + 10.0 * std::sqrt(a) + 50.0;
+    while (gamma_upper(a, hi) > q) hi *= 2.0;
+    for (int i = 0; i < 200 && hi - lo > 1e-12 * hi; i++) {
+        const double mid = 0.5 * (lo + hi);
+        (gamma_upper(a, mid) > q ? lo : hi) = mid;
+    }
+    return 0.5 * (lo + hi);
+}
+// Test (2)'s noise model, exactly: the w neighbouring Hann bins' complex values have the
+// covariance toeplitz(1, -2/3, 1/6) (Hann = 0.5 X[k] - 0.25 X[k-1] - 0.25 X[k+1] of independent
+// bins); their power sum is sum_j lambda_j E_j over its eigenvalues (E_j exponential, Gamma(k) after
+// k frames). A Gamma with matched moments has too light a tail out at 1e-5 (lambda_max ~ 2.67: the
+// simulated false alarms came out 2 - 3x the nominal rate), so the tail is the Lugannani-Rice
+// saddlepoint approximation of that weighted sum. Eigenvalues: Jacobi for w <= 160, beyond it the
+// Toeplitz symbol 1 - (4/3) cos t + (1/3) cos 2t at t = pi j / (w + 1) (w > 160: N 65536's 341 bins)
+inline std::vector<double> hann_bin_eigs(int w) {
+    std::vector<double> e;
+    if (w <= 0) return e;
+    if (w > 160) {
+        for (int j = 1; j <= w; j++) {
+            const double t = M_PI * j / (w + 1.0);
+            e.push_back(std::max(0.0, 1.0 - (4.0 / 3.0) * std::cos(t) + (1.0 / 3.0) * std::cos(2.0 * t)));
+        }
+        return e;
+    }
+    const size_t n = size_t(w);
+    std::vector<double> a(n * n, 0.0);
+    for (size_t i = 0; i < n; i++) {
+        a[i * n + i] = 1.0;
+        if (i + 1 < n) a[i * n + i + 1] = a[(i + 1) * n + i] = -2.0 / 3.0;
+        if (i + 2 < n) a[i * n + i + 2] = a[(i + 2) * n + i] = 1.0 / 6.0;
+    }
+    for (int sweep = 0; sweep < 60; sweep++) {   // cyclic Jacobi rotations
+        double off = 0.0;
+        for (size_t p = 0; p < n; p++)
+            for (size_t q = p + 1; q < n; q++) off += a[p * n + q] * a[p * n + q];
+        if (off < 1e-22) break;
+        for (size_t p = 0; p < n; p++)
+            for (size_t q = p + 1; q < n; q++) {
+                const double apq = a[p * n + q];
+                if (std::fabs(apq) < 1e-300) continue;
+                const double th = 0.5 * (a[q * n + q] - a[p * n + p]) / apq;
+                const double t = (th >= 0 ? 1.0 : -1.0) / (std::fabs(th) + std::sqrt(th * th + 1.0));
+                const double c = 1.0 / std::sqrt(t * t + 1.0), s = t * c;
+                for (size_t k = 0; k < n; k++) {
+                    const double akp = a[k * n + p], akq = a[k * n + q];
+                    a[k * n + p] = c * akp - s * akq;
+                    a[k * n + q] = s * akp + c * akq;
+                }
+                for (size_t k = 0; k < n; k++) {
+                    const double apk = a[p * n + k], aqk = a[q * n + k];
+                    a[p * n + k] = c * apk - s * aqk;
+                    a[q * n + k] = s * apk + c * aqk;
+                }
+            }
+    }
+    for (size_t i = 0; i < n; i++) e.push_back(std::max(0.0, a[i * n + i]));
+    return e;
+}
+// P(the mean of the w bins' powers over k frames > m0), in units of the noise mean (Lugannani-Rice)
+inline double window_tail(const std::vector<double>& lam, double k, double m0) {
+    const double w = double(lam.size());
+    double cmax = 0.0;
+    for (double l : lam) cmax = std::max(cmax, l / (w * k));
+    if (!(m0 > 1.0) || cmax <= 0.0) return 1.0;
+    const auto k1 = [&](double t) {   // kappa'(t)
+        double s = 0.0;
+        for (double l : lam) {
+            const double c = l / (w * k);
+            s += k * c / (1.0 - c * t);
+        }
+        return s;
+    };
+    double lo = 0.0, hi = (1.0 - 1e-13) / cmax;
+    for (int i = 0; i < 200; i++) {
+        const double mid = 0.5 * (lo + hi);
+        (k1(mid) < m0 ? lo : hi) = mid;
+    }
+    const double t = 0.5 * (lo + hi);
+    double kap = 0.0, k2 = 0.0;
+    for (double l : lam) {
+        const double c = l / (w * k);
+        kap -= k * std::log1p(-c * t);
+        k2 += k * c * c / ((1.0 - c * t) * (1.0 - c * t));
+    }
+    const double r = std::sqrt(std::max(0.0, 2.0 * (t * m0 - kap))), u = t * std::sqrt(k2);
+    if (!(r > 1e-6) || !(u > 1e-12)) return 0.5;
+    const double phi = std::exp(-0.5 * r * r) / std::sqrt(2.0 * M_PI);
+    return std::clamp(0.5 * std::erfc(r / std::sqrt(2.0)) + phi * (1.0 / u - 1.0 / r), 0.0, 1.0);
+}
+constexpr double BUSY_FALSE_ALARM = 1.0 / 20.0;   // per hop, the three tests together
+constexpr double BUSY_CHANNEL_HZ = 12500.0;       // test (2)'s window
+struct BusyThresholds {
+    int frames = 0, bins = 0, w = 0, windows = 0;
+    double m_eff = 0;
+    int wb = 0;                // the local mean's window, bins
+    double p10_m = 0.0;        // Gamma(m_eff, 1/m_eff)'s 10th percentile (a window's 10th percentile -> its mean)
+    double sigma_mean = 0.0;   // the local mean estimate's relative standard deviation
+    double t_bin = 0;     // (1): one bin / the noise mean
+    double t_win = 0;     // (2): a window's mean / the noise mean (0: no window test - w < 2)
+    double t_floor_db = 0;   // (3): the hop's noise median over the line, dB
+};
+// frames: Hann frames the hop averaged (overlapped: 50 % overlap); bins: the hop's U bins;
+// bin_hz: the FFT's bin width
+inline BusyThresholds busy_thresholds(int frames, bool overlapped, int bins, double bin_hz) {
+    BusyThresholds t;
+    t.frames = std::max(frames, 1);
+    t.bins = std::max(bins, 1);
+    const double K = t.frames;
+    t.m_eff = overlapped && K > 1 ? K / (1.0 + 2.0 * (K - 1.0) / (36.0 * K)) : K;
+    const double m = t.m_eff;
+    // the local mean: windows of an eighth of the hop (at least 8 bins; the whole hop if shorter)
+    t.wb = std::min(t.bins, std::max(8, t.bins / 8));
+    const double p10_m = gamma_upper_inv(m, 0.9) / m;
+    t.p10_m = p10_m;
+    // its sample estimate's error: p (1 - p) / (n_eff f^2), n_eff = wb / 1.944 (Hann neighbours:
+    // 1 + 2 (4/9 + 1/36)), f = Gamma(m, 1/m)'s density at the percentile
+    {
+        const double y = m * p10_m;
+        const double f = m * std::exp((m - 1.0) * std::log(y) - y - std::lgamma(m));
+        t.sigma_mean = std::sqrt(0.09 * 1.944 / t.wb) / (f * p10_m);
+    }
+    // a test's false-alarm rate with the estimate's error averaged in (7-point Gauss-Hermite: the
+    // estimate (1 + d) x the mean, d ~ N(0, sigma) - a bin over t x (1 + d) of the true mean)
+    static const double gh_x[7] = {-3.750439717725742, -2.366759410734541, -1.154405394739968, 0.0,
+                                   1.154405394739968, 2.366759410734541, 3.750439717725742};
+    static const double gh_w[7] = {5.482688559722184e-04, 3.075712396758645e-02, 2.401231786050127e-01, 4.571428571428571e-01,
+                                   2.401231786050127e-01, 3.075712396758645e-02, 5.482688559722184e-04};
+    const auto averaged = [&](const auto& tail1, int n, double thr) {   // P(the max of n > thr)
+        double p = 0.0;
+        for (int i = 0; i < 7; i++) {
+            const double d = std::max(-0.5, t.sigma_mean * gh_x[i]);
+            const double q1 = tail1(thr * (1.0 + d));
+            p += gh_w[i] * -std::expm1(n * std::log1p(-std::min(q1, 1.0 - 1e-16)));
+        }
+        return p;
+    };
+    const auto solve = [&](const auto& tail1, int n, double q, double lo, double hi) {
+        while (averaged(tail1, n, hi) > q && hi < 1e6) hi *= 2.0;
+        for (int i = 0; i < 60; i++) {
+            const double mid = 0.5 * (lo + hi);
+            (averaged(tail1, n, mid) > q ? lo : hi) = mid;
+        }
+        return 0.5 * (lo + hi);
+    };
+    const double q = BUSY_FALSE_ALARM / 3.0;
+    t.t_bin = solve([&](double x) { return gamma_upper(m, m * x); }, t.bins, q, 1.0, 2.0);
+    const double med = gamma_upper_inv(m, 0.5) / m;
+    t.t_floor_db = 10.0 * std::log10(t.t_bin / med);
+    t.w = static_cast<int>(std::lround(BUSY_CHANNEL_HZ / bin_hz));
+    if (t.w >= 2 && t.w * 2 <= t.bins) {
+        const std::vector<double> lam = hann_bin_eigs(t.w);
+        const int stride = std::max(1, t.w / 2);
+        t.windows = (t.bins - t.w) / stride + 1;
+        t.t_win = solve([&](double x) { return window_tail(lam, m, x); }, t.windows, q, 1.0, 2.0);
+    } else {
+        t.w = 0;
+    }
+    return t;
+}
+// the local noise mean of every bin (units of x): windows of wb bins at a stride of wb / 2 (the
+// last one ending at n), each its 10th percentile / p10_m, linear between the windows' centres.
+// The scratch of local_mean / hop_busy (grown once, then reused: no allocation per hop)
+struct BusyScratch {
+    std::vector<float> mean, work;
+    std::vector<std::pair<double, double>> pts;   // (a window's centre, its mean)
+};
+inline void local_mean(const float* x, int n, int wb, double p10_m, BusyScratch& sc) {
+    std::vector<float>& out = sc.mean;
+    std::vector<float>& work = sc.work;
+    std::vector<std::pair<double, double>>& pts = sc.pts;
+    out.assign(static_cast<size_t>(std::max(n, 0)), 1.0f);
+    if (n <= 0) return;
+    wb = std::clamp(wb, 1, n);
+    const int stride = std::max(1, wb / 2);
+    pts.clear();
+    if (work.size() < static_cast<size_t>(wb)) work.resize(static_cast<size_t>(wb));
+    for (int a = 0;; a += stride) {
+        const int lo = std::min(a, n - wb);
+        std::copy(x + lo, x + lo + wb, work.begin());
+        const size_t q = std::min(static_cast<size_t>(wb - 1), static_cast<size_t>(0.1 * wb));
+        std::nth_element(work.begin(), work.begin() + static_cast<long>(q), work.begin() + wb);
+        pts.push_back({lo + 0.5 * (wb - 1), std::max(1e-30, static_cast<double>(work[q]) / p10_m)});
+        if (lo + wb >= n) break;
+    }
+    size_t j = 0;
+    for (int i = 0; i < n; i++) {
+        while (j + 1 < pts.size() && pts[j + 1].first <= i) j++;
+        double v;
+        if (i <= pts.front().first) v = pts.front().second;
+        else if (j + 1 >= pts.size()) v = pts.back().second;
+        else {
+            const double f = (i - pts[j].first) / (pts[j + 1].first - pts[j].first);
+            v = pts[j].second + f * (pts[j + 1].second - pts[j].second);
+        }
+        out[static_cast<size_t>(i)] = static_cast<float>(v);
+    }
+}
+// which tests fired (bit 0: one bin, 1: the window, 2: the floor); 0 = not busy.
+// x: the hop's bins (any scale: each is taken over its local noise mean); floor_over_db: its noise
+// median over the sweep's noise line (dB). The window sums run over windows at the thresholds'
+// stride. sc: scratch (allocation-free once grown)
+inline int hop_busy(const float* x, int n, const BusyThresholds& t, double floor_over_db, BusyScratch& sc) {
+    int bits = 0;
+    local_mean(x, n, t.wb > 0 ? t.wb : n, t.p10_m > 0 ? t.p10_m : 1.0, sc);
+    const std::vector<float>& mean = sc.mean;
+    float mx = 0.0f;
+    for (int i = 0; i < n; i++) mx = std::max(mx, x[i] / mean[static_cast<size_t>(i)]);
+    if (mx > t.t_bin) bits |= 1;
+    if (t.w >= 2 && n >= t.w) {
+        const int stride = std::max(1, t.w / 2);
+        double s = 0.0;
+        for (int i = 0; i < t.w; i++) s += x[i] / mean[static_cast<size_t>(i)];
+        double best = s;
+        for (int i = t.w; i < n; i++) {   // (running sum; a window counted at every stride)
+            s += x[i] / mean[static_cast<size_t>(i)] - x[i - t.w] / mean[static_cast<size_t>(i - t.w)];
+            if ((i - t.w + 1) % stride == 0) best = std::max(best, s);
+        }
+        if (best / t.w > t.t_win) bits |= 2;
+    }
+    if (floor_over_db > t.t_floor_db) bits |= 4;
+    return bits;
+}
 
 }  // namespace sigsvc::rules

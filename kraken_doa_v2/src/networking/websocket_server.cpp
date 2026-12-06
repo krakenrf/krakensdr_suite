@@ -361,6 +361,18 @@ void handle_fft_view(WS* ws, string_view args) {
 
 constexpr unsigned SPEC_MAX_BUFFERED = 256 * 1024;   // a frame skipped past this (types 7 / 9 / 10)
 
+// the windows the sweep pages show, for Signal ID's choice of round (R4: a page's zoomed window first)
+// and its list's order (R11) - sweep::set_page_views (uWS loop only)
+void publish_sweep_views() {
+    std::vector<std::pair<double, double>> v;
+    v.reserve(g_sweep_sockets.size());
+    for (ClientWS* ws : g_sweep_sockets) {
+        const sweep::View& sv = ws->getUserData()->sweep;
+        v.push_back({sv.lo_hz, sv.hi_hz});
+    }
+    sweep::set_page_views(std::move(v));
+}
+
 // SWEEP_VIEW:<seq>:<lo Hz>:<hi Hz>:<points> (sweep mode; transport level,
 // this connection only, like FFT_VIEW): the window the page shows (absolute
 // Hz, lo >= hi = the whole range) at its plot's width. Junk is ignored.
@@ -402,6 +414,7 @@ void handle_sweep_view(WS* ws, string_view args) {
         ud->levels_gen = sweep::levels_gen();
         g_sweep_sockets.insert(ws);
     }
+    publish_sweep_views();
 }
 
 // SWEEP_OVERVIEW:<points> (sweep mode; transport level, this connection only):
@@ -1504,7 +1517,7 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
         .close = [](auto* ws, int code, string_view reason) {
             g_pending_auth.erase(ws);
             g_spec_sockets.erase(ws);
-            g_sweep_sockets.erase(ws);
+            if (g_sweep_sockets.erase(ws)) publish_sweep_views();
             g_net_sockets.erase(ws);
             g_video_sockets.erase(ws);
             g_bh_pages.erase(ws);

@@ -841,6 +841,9 @@ bool ControlHandler::apply_operating_mode_state(int mode) {
                     cout << "DoA processing disabled for " << mode_name(mode) << " mode (restored in coherent mode)" << endl;
                 }
             }
+            // Signal ID: the mode its set_sweep_look may go in (a mode heimdall took on its own: no cancel,
+            // heimdall dropped the request; OPERATING_MODE cancelled it before its mode command)
+            sigsvc::before_mode_command(mode, false);
             wideband_mode_enabled = (mode == 1);
             independent_mode_enabled = (mode == 2);
             sweep_mode_enabled = (mode == 3);
@@ -2853,6 +2856,7 @@ void ControlHandler::handle_message_impl(string_view message) {
                     throw std::invalid_argument("SWEEP_RUN takes 1 or 0");
                 const bool on = parse_bool(val);
                 sweep::set_running(on);
+                if (sweep_mode_enabled.load()) sigsvc::on_sweep_run(on);   // (a pause: Signal ID's hold request goes first)
                 if (sweep_mode_enabled.load())
                     send_control_command(string("{\"command\":\"set_sweep\",\"run\":") + (on ? "true" : "false") + "}");
             }
@@ -2927,6 +2931,9 @@ void ControlHandler::handle_message_impl(string_view message) {
         } else {
             g_sweep_asked_ms.store(0, std::memory_order_relaxed);
         }
+        // Signal ID in sweep mode: a standing set_sweep_look is cancelled while heimdall still sweeps,
+        // and nothing more is asked once the mode command is on its way (R1)
+        sigsvc::before_mode_command(mode);
         ControlHandler::apply_operating_mode_state(mode);   // parks / restores DoA, tells browsers
         send_control_command(string("{\"set_operating_mode\":{\"mode\":\"") + mode_name(mode) + "\"}}");
         if (mode == 3) sweep::take_plan_changed();   // (sent just above)
