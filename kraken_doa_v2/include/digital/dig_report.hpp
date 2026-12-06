@@ -89,6 +89,10 @@ struct MapPoint {
     double ttl_s = 300;
     int64_t updated_ms = 0;
     uint64_t seq = 0;
+    // sent inside a plugin's private scope whose entries aren't all Keep
+    // (kp::Host::private_scope): shown on the page, withheld from the AI
+    // assistant (map_json withhold)
+    bool priv = false;
 };
 
 class Report {
@@ -98,6 +102,7 @@ public:
         int64_t time_ms;       // wall clock (ms since epoch)
         std::string source;    // plugin id, "" = the decoder itself
         std::string text;
+        bool priv = false;     // private, not kept (MapPoint::priv)
     };
 
     // Channel fact of a plugin. Kept in first-seen order; age shown in the UI.
@@ -108,14 +113,16 @@ public:
     // Log an event. A text identical to one logged by the same plugin within
     // dedup_s seconds is dropped (control channels repeat their broadcasts).
     // returns false if it was a repeat (not logged)
-    bool event(const std::string& plugin, const std::string& text, double dedup_s = 2.0);
+    // priv: private output not kept (MapPoint::priv)
+    bool event(const std::string& plugin, const std::string& text, double dedup_s = 2.0, bool priv = false);
     // Display name of a plugin id (events carry it)
     void set_label(const std::string& plugin, const std::string& name);
 
     // JSON fragments for the status message
     std::string info_json() const;                  // {"<id>":[["key","value",age_s],...],...}
-    // Events with seq > after (at most max), oldest first
-    std::string events_json(uint64_t after, size_t max) const;
+    // Events with seq > after (at most max), oldest first; withhold: without
+    // the private ones (the AI assistant's view)
+    std::string events_json(uint64_t after, size_t max, bool withhold = false) const;
     uint64_t last_seq() const;
 
     // --- Map points (🗺 Map) ---
@@ -127,22 +134,27 @@ public:
     // for 0) to pts and the key of every live point ("vfo|plugin|id") to
     // keys, as comma-separated JSON items tagged with the VFO id. Drops
     // expired points first. Returns the newest map seq.
-    uint64_t map_json(int vfo, uint64_t after, std::string& pts, std::string& keys);
+    // withhold: without the private points (the AI assistant's view)
+    uint64_t map_json(int vfo, uint64_t after, std::string& pts, std::string& keys, bool withhold = false);
 
     // --- Tables (kp::Host::table_*: e.g. the aircraft ADS-B hears) ---
     void table_columns(const std::string& plugin, std::vector<std::string> cols);
-    void table_row(const std::string& plugin, const std::string& key, std::vector<std::string> cells);
+    // priv: sent in a private scope not kept (MapPoint::priv) - the row's
+    // latest update decides; private details make the row private
+    void table_row(const std::string& plugin, const std::string& key, std::vector<std::string> cells, bool priv = false);
     void table_remove(const std::string& plugin, const std::string& key);
     // how long a row of the plugin's table stays without an update
     // (kp::Host::table_keep; 60 s .. 7 days, default TABLE_ROW_TTL_MS)
     void table_keep(const std::string& plugin, int64_t ms);
     // a row's details (kp::Host::table_detail): label / value lines; they go with the row
-    void table_detail(const std::string& plugin, const std::string& key, std::vector<std::pair<std::string, std::string>> lines);
+    void table_detail(const std::string& plugin, const std::string& key, std::vector<std::pair<std::string, std::string>> lines,
+                      bool priv = false);
     void table_clear();   // the rows (VFO retuned / decoder switched); the headings stay
     // {"<plugin>":{"cols":[..],"rows":[[key, age_s, cell, ...],...],
     // "det":{"<key>":[[label, value],...]}}} - rows not updated for the
     // table's keep time left out (with their details)
-    std::string tables_json() const;
+    // withhold: without the private rows (the AI assistant's view)
+    std::string tables_json(bool withhold = false) const;
 
     // --- Plots (kp::Host::plot): the latest per plugin and plot id, as JSON ---
     // key: "<plugin>" (the plugin's one plot) or "<plugin>/<id>" (a named one,
@@ -186,6 +198,7 @@ private:
         std::vector<std::string> cells;
         int64_t updated_ms;
         std::vector<std::pair<std::string, std::string>> detail;
+        bool priv = false, detail_priv = false;
     };
     struct Table {
         std::vector<std::string> cols;

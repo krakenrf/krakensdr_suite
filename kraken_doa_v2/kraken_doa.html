@@ -544,6 +544,16 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .info-dec-settings select,.info-dec-settings input[type="text"] {background:var(--s3);border:1px solid var(--l1);color:var(--t0);padding:2px 4px;border-radius:3px;font-size:12px}
 .info-dec-settings .v {color:var(--t3);font-size:11px}
 .dig-vfo-row {padding:3px 0;border-bottom:1px solid var(--s4)}
+/* a decoder's secret option (digSecretsRender): the entries, then the add row */
+#info-dec-secrets {flex-shrink:0}
+.dig-secret-t,.dig-secret-e,.dig-secret-add,.dig-secret-list {display:flex;align-items:center;gap:4px;white-space:nowrap}
+.dig-secret-list {flex-wrap:wrap;gap:4px 10px}
+.dig-secret-e .v0 {color:var(--t1)}
+.info-dec-settings .dig-secret-add input {background:var(--s3);border:1px solid var(--l1);color:var(--t0);padding:2px 4px;border-radius:3px;font-size:12px}
+.dig-secret-add .dig-secret-name {width:90px}
+.dig-secret-add .dig-secret-val {width:150px}
+.dig-secret-add input[aria-invalid="true"] {border-color:var(--warn-m)}
+.dig-secret-add .dig-secret-val.masked {-webkit-text-security:disc}
 /* the decoders' / transcripts' Logging select (digLogCtlHtml, v2tRenderLogSel): greyed while
    logging to disk is not allowed, the button to the setting right after it */
 .dig-log-l.na,.dig-log-l.na select,.v2t-log-l.na select {color:var(--t5)}
@@ -1986,8 +1996,8 @@ body.mode-independent #band-strip-main {display:none}
 .sf-dlg .err:empty {display:none}
 .sf-dlg .b {display:flex;gap:6px;margin-top:10px;flex-wrap:wrap;align-items:center}
 .sf-dlg .b .sp {flex:1}
-/* HTTPS certificate (docs/dev/https-certificate.md): the Telemetry sheet's
-   section (certSectionHtml / certSectionUpdate) and the notice banner over
+/* HTTPS certificate (docs/dev/https-certificate.md): the Certificate tab of
+   ⚙ Setup Settings (#cert-body, certSectionUpdate) and the notice banner over
    the top bar (certBannerRender) */
 .cert-grid {display:grid;grid-template-columns:max-content minmax(0,1fr);gap:5px 12px;align-items:baseline;margin-bottom:8px}
 .cert-grid .k {color:var(--t4);font-size:11px}
@@ -1998,6 +2008,7 @@ body.mode-independent #band-strip-main {display:none}
 .cert-note .ic {vertical-align:-2px}
 #cert-body > .cert-note {margin-bottom:5px}
 #cert-body a.btn {text-decoration:none;display:inline-flex;align-items:center;gap:5px}
+#cert-body .row {flex-wrap:wrap;gap:8px 14px}
 .cert-msg {font-size:11px;color:var(--t3);margin-top:4px}
 .cert-msg:empty {display:none}
 .cert-msg.err {color:var(--bad-t)}
@@ -4331,7 +4342,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
       <!-- ? help mode (helpModeToggle): the next tap / click on a control shows its tooltip instead of working it -->
       <button type="button" class="tb-help hm-btn" id="help-btn" onclick="helpModeToggle()" aria-pressed="false" aria-label="Help mode" title="Help mode: then tap or click a control to see what it does (Esc leaves it). On a touch screen, pressing and holding a button shows its help too."><svg class="ic" aria-hidden="true"><use href="#i-help"/></svg></button>
       <!-- ⚙ Setup Settings (#set-dlg): as tall as the chips' and the telemetry's lines together; the phone layout puts it on the chips' line -->
-      <button type="button" class="tb-cog" id="settings-btn" onclick="setDlgOpen()" title="Setup Settings: the map provider and its key, the decoders, Decoder Logging, Voice to Text, the AI assistant, restart and shut down, software updates" aria-label="Setup Settings"><svg class="ic" aria-hidden="true"><use href="#i-gear"/></svg></button>
+      <button type="button" class="tb-cog" id="settings-btn" onclick="setDlgOpen()" title="Setup Settings: the map provider and its key, the decoders, Decoder Logging, Voice to Text, the AI assistant, the HTTPS certificate, restart and shut down, software updates" aria-label="Setup Settings"><svg class="ic" aria-hidden="true"><use href="#i-gear"/></svg></button>
       </div>
     </div>
 
@@ -4553,6 +4564,8 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
           </div>
           <div class="info-body" id="info-body-dec" style="flex-direction:column">
             <div id="info-dec-top"></div>
+            <!-- the decoder's secret options (private-channel keys): digSecretsRender -->
+            <div id="info-dec-secrets" style="display:none"></div>
             <!-- a plugin's live table (kp::Host::table_*, e.g. ADS-B aircraft) -->
             <div class="dig-table-wrap" id="info-dec-table" style="display:none"></div>
             <!-- plugins' plots (kp::Host::plot, e.g. the SFN delay profile), one per VFO -->
@@ -4890,7 +4903,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
 <!-- ⚙ Setup Settings (see ⚙ SETUP SETTINGS): everything about setting the
      software up, one section each, listed down the left - the map provider, the
      digital decoders (voice codecs, plugins), Decoder Logging, Voice to Text, the
-     AI assistant, System and Update -->
+     AI assistant, the HTTPS certificate, System and Update -->
 <div class="sf-dlg-bg" id="set-dlg-bg" style="display:none" onpointerdown="if(event.target===this)setDlgClose()">
   <div class="sf-dlg set-dlg" id="set-dlg" role="dialog" aria-modal="true" aria-labelledby="set-dlg-title">
     <div class="sf-dlg-h"><span id="set-dlg-title"><svg class="ic" aria-hidden="true"><use href="#i-gear"/></svg><span>Setup Settings</span></span><button type="button" class="hm-btn" onclick="helpModeToggle()" aria-pressed="false" aria-label="Help mode" title="Help mode: then tap or click a control to see what it does"><svg class="ic" aria-hidden="true"><use href="#i-help"/></svg></button><span class="x" onclick="setDlgClose()" title="Close (Esc)"><svg class="ic" aria-hidden="true"><use href="#i-close"/></svg></span></div>
@@ -4900,6 +4913,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
       <button type="button" role="tab" data-t="declog" onclick="setDlgTab('declog')"><svg class="ic" aria-hidden="true"><use href="#i-log"/></svg><span>Decoder Logging</span><span class="n" id="set-tab-declog-n"></span></button>
       <button type="button" role="tab" data-t="v2t" onclick="setDlgTab('v2t')"><svg class="ic" aria-hidden="true"><use href="#i-speech"/></svg><span>Voice to Text</span><span class="n" id="set-tab-v2t-n"></span></button>
       <button type="button" role="tab" data-t="ai" onclick="setDlgTab('ai')"><svg class="ic" aria-hidden="true"><use href="#i-bot"/></svg><span>Assistant</span></button>
+      <button type="button" role="tab" data-t="cert" onclick="setDlgTab('cert')"><svg class="ic" aria-hidden="true"><use href="#i-lock"/></svg><span>Certificate</span><span class="n" id="set-tab-cert-n"></span></button>
       <button type="button" role="tab" data-t="sys" onclick="setDlgTab('sys')"><svg class="ic" aria-hidden="true"><use href="#i-power"/></svg><span>System</span></button>
       <button type="button" role="tab" data-t="upd" onclick="setDlgTab('upd')"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span>Update</span><span class="n" id="set-tab-upd-n"></span></button>
     </div>
@@ -5068,6 +5082,12 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
     <!-- 🤖 Assistant: is it set up on the receiver, and how to (setDlgAi) -->
     <div class="set-pane" data-t="ai" role="tabpanel">
       <div id="set-ai"></div>
+    </div>
+    <!-- Certificate: the web UI's HTTPS certificate - its authority to install on every
+         device, the scope, a new authority (certBodyHtml, the HTTPS CERTIFICATE section) -->
+    <div class="set-pane" data-t="cert" role="tabpanel">
+      <div class="sec">HTTPS certificate</div>
+      <div id="cert-body"></div>
     </div>
     <!-- System: Restart / Shut down from the page - what the receiver offers, and
          for what it doesn't, why and the command (setDlgSys, the ⏻ POWER section) -->
@@ -13426,6 +13446,7 @@ function connect() {
           else if(msg.power) { pwOnState(msg.power); }
           else if(msg.update && typeof msg.update === 'object') { updOnState(msg.update); }   // ⬇ UPDATE
           else if(msg.antenna_bias) { biasOnState(msg.antenna_bias); }
+          else if(msg.decoder_secrets || msg.decoder_secrets_notice) { digSecretsOnState(msg); }   // decoder-secrets.md
           else if(msg.submit) { subOnState(msg.submit); }
           else if(msg.decimator_freq_offset) {
             // Continuous scanner (or server) moved a tuning bar
@@ -20630,7 +20651,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       // an option without a control of its own (kp::Option::hidden - dab's Programme: a click
       // on a programme's row in the table sets it, digRowChoice); a receiver from before the
       // flag sends none, and the control shows as it used to
-      if (op.hidden) continue;
+      // (a secret option - private-channel keys - has a block of its own: digSecretsRender)
+      if (op.hidden || op.secret) continue;
       const key = p.id + '.' + op.key;
       const v = vals[key] !== undefined ? vals[key] : op.default;
       const tip = op.help ? ` title="${digEsc(op.help)}"` : '';
@@ -20721,6 +20743,150 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
             (o.map === true && !mapIsOn() ? `<button class="btn sm" type="button" onclick="mapToggle(true)" title="Open the map in the right-hand pane">Show map</button>` : '')
           : '') +
       `</div>` + warn;
+  }
+
+  // --- Secret options (kp::Option::secret - the lora plugin's private-channel keys;
+  // docs/dev/decoder-secrets.md). The receiver keeps the entries (secrets/decoder_secrets.json) and
+  // tells the pages their names and Keep only ({"decoder_secrets":{...}}): no stored key ever
+  // reaches a page. One block per decoder tab (the store is the receiver's, not a VFO's):
+  // the entries (name, Keep, remove) and an add row (name, a masked key, Add). The add row is
+  // built once per tab and option, so typing survives the 4 Hz redraws; only the list is
+  // redrawn. Commands go on this page's own socket (DIGITAL_SECRET:, page only).
+  let digSecrets = {};            // "<plugin>.<key>" -> [{label, keep}]
+  let digSecretsTest = false;     // a debug playback's test keys are in use
+  let digSecretsUnusable = '';    // the receiver's store can't be used (why): nothing can be changed
+  let digSecretsNote = '', digSecretsNoteT = 0;
+  // the key field: masked on screen without being a password field where the browser can
+  // (-webkit-text-security: Chromium, Safari, Firefox 119+), so no password manager offers
+  // to save a channel key; elsewhere a password field
+  const DIG_SECRET_MASK = !!(window.CSS && CSS.supports && CSS.supports('-webkit-text-security', 'disc'));
+  function digSecretsOnState(msg) {
+    if (msg.decoder_secrets && typeof msg.decoder_secrets === 'object') {
+      digSecrets = msg.decoder_secrets;
+      digSecretsTest = !!msg.decoder_secrets_test;
+      digSecretsUnusable = typeof msg.decoder_secrets_unusable === 'string' ? msg.decoder_secrets_unusable : '';
+    }
+    if (typeof msg.decoder_secrets_notice === 'string') {
+      digSecretsNote = msg.decoder_secrets_notice;
+      clearTimeout(digSecretsNoteT);
+      digSecretsNoteT = setTimeout(() => { digSecretsNote = ''; if (infoOpen('dec')) infoRenderDecoder(); }, 8000);
+    }
+    if (infoOpen('dec')) infoRenderDecoder();
+  }
+  // percent-encoded (any byte as %XX): ':' never splits a name or a key
+  function digSecretPct(s) {
+    return Array.from(new TextEncoder().encode(String(s)), b => '%' + b.toString(16).padStart(2, '0')).join('');
+  }
+  function digSecretSend(key, op, label, arg) {
+    send('DIGITAL_SECRET:' + key + ':' + op + ':' + digSecretPct(label) + (arg === undefined ? '' : ':' + (op === 'set' ? digSecretPct(arg) : arg)));
+  }
+  function digSecretAdd(btn) {
+    const row = btn.closest('.dig-secret'), key = row.dataset.key;
+    const nm = row.querySelector('.dig-secret-name'), val = row.querySelector('.dig-secret-val');
+    const label = nm.value.trim(), v = val.value.trim();
+    // (the receiver counts bytes: 64 at most, a character may take up to 4)
+    if (new TextEncoder().encode(label).length > 64) {
+      nm.setAttribute('aria-invalid', 'true');
+      digSecretsOnState({decoder_secrets_notice: 'The name is at most 64 bytes (fewer characters with accents or symbols)'});
+      nm.focus();
+      return;
+    }
+    nm.setAttribute('aria-invalid', label ? 'false' : 'true');
+    val.setAttribute('aria-invalid', v ? 'false' : 'true');
+    if (!label) { nm.focus(); return; }
+    if (!v) { val.focus(); return; }
+    digSecretSend(key, 'set', label, v);
+    // the key leaves the page: the field is emptied at once (the name too - the list shows it)
+    val.value = '';
+    nm.value = '';
+    btn.focus({preventScroll: true});
+  }
+  function digSecretKeep(btn) {
+    const row = btn.closest('.dig-secret');
+    digSecretSend(row.dataset.key, 'keep', btn.dataset.label, btn.getAttribute('aria-pressed') === 'true' ? '0' : '1');
+  }
+  function digSecretDel(btn) {
+    const key = btn.dataset.key || btn.closest('.dig-secret').dataset.key, label = btn.dataset.label;
+    uiConfirm({title: 'Remove key', icon: 'lock', ok: 'Remove', danger: true,
+               text: ['Remove ', {b: label}, ' from this receiver?']}).then(yes => { if (yes) digSecretSend(key, 'del', label); });
+  }
+  // the block of the tab's decoder ('' = none: it has no secret option, or an older receiver)
+  function digSecretsRender(tab) {
+    const el = $id('info-dec-secrets');
+    if (!el) return;
+    const p = tab ? digPlugin(tab) : null;
+    const ops = p && p.options ? p.options.filter(o => o.secret) : [];
+    const sig = ops.length ? tab + '|' + ops.map(o => o.key).join(',') : '';
+    if (el.dataset.sig !== sig) {
+      el.dataset.sig = sig;
+      el.innerHTML = ops.map(op => {
+        const key = p.id + '.' + op.key;
+        return `<div class="info-dec-settings dig-vfo-row dig-secret" data-key="${digEsc(key)}">` +
+          `<span class="dig-secret-t">${icon('lock', 't')}<span>${digEsc(op.label || op.key)}</span>${op.help ? helpTip(digEsc(op.help), true) : ''}</span>` +
+          `<span class="dig-secret-list"></span>` +
+          `<span class="dig-secret-add">` +
+          `<input type="text" class="dig-secret-name" maxlength="64" placeholder="Name" aria-label="Name" autocomplete="off" spellcheck="false"` +
+          ` onkeydown="if(event.key==='Enter'){event.preventDefault();this.parentNode.querySelector('.dig-secret-val').focus()}">` +
+          (DIG_SECRET_MASK ? `<input type="text" class="dig-secret-val masked" autocomplete="off"`
+                           : `<input type="password" class="dig-secret-val" autocomplete="new-password"`) +
+          ` maxlength="1024" placeholder="Key" aria-label="Key" spellcheck="false" autocapitalize="off" autocorrect="off"` +
+          ` data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other"` +
+          ` onkeydown="if(event.key==='Enter'){event.preventDefault();digSecretAdd(this.parentNode.querySelector('button'))}">` +
+          `<button type="button" class="btn sm" onclick="digSecretAdd(this)">${icon('plus')}<span>Add</span></button>` +
+          `</span><span class="dig-secret-state"></span></div>`;
+      }).join('');
+    }
+    // entries of a decoder that is no longer installed (or an option since renamed): listed
+    // in every decoder tab, so they can be removed
+    const orphans = digSecretsTest || !tab ? [] : Object.keys(digSecrets).filter(k => {
+      const d = k.indexOf('.'), pl = digPlugin(k.slice(0, d));
+      return !(pl && (pl.options || []).some(o => o.secret && o.key === k.slice(d + 1)));
+    });
+    let orow = el.querySelector('.dig-secret-orphans');
+    if (orphans.length) {
+      if (!orow) {
+        orow = document.createElement('div');
+        orow.className = 'info-dec-settings dig-vfo-row dig-secret dig-secret-orphans';
+        orow.innerHTML = `<span class="dig-secret-t">${icon('lock', 't')}<span>Keys of decoders not installed</span></span><span class="dig-secret-list"></span>`;
+        el.appendChild(orow);
+      }
+      const html = orphans.map(k => (digSecrets[k] || []).map(e =>
+        `<span class="dig-secret-e"><span class="v0">${digEsc(e.label)}</span><span class="v">${digEsc(k)}</span>` +
+        `<button type="button" class="btn sm" data-key="${digEsc(k)}" data-label="${digEsc(e.label)}" title="Remove" aria-label="Remove ${digEsc(e.label)} (${digEsc(k)})" onclick="digSecretDel(this)">${icon('trash')}</button></span>`).join('')).join('');
+      const ls = orow.querySelector('.dig-secret-list');
+      if (ls.dataset.html !== html) { ls.dataset.html = html; ls.innerHTML = html; }
+    } else if (orow) orow.remove();
+    el.style.display = ops.length || orphans.length ? '' : 'none';
+    if (!ops.length) return;
+    // a VFO runs this decoder untrusted (changed by the AI assistant): its keys are withheld
+    const withheld = digTabVfos(tab).some(id => ((digStatus[id] || {}).plugins || []).some(x => x.id === tab && x.secrets_withheld));
+    for (const row of el.querySelectorAll('.dig-secret:not(.dig-secret-orphans)')) {
+      const list = digSecrets[row.dataset.key] || [];
+      const html = list.map(e =>
+        `<span class="dig-secret-e"><span class="v0">${digEsc(e.label)}</span>` +
+        `<button type="button" class="btn sm dig-opt-tog${e.keep ? ' primary' : ''}" data-label="${digEsc(e.label)}" aria-pressed="${!!e.keep}"` +
+        ` title="${digEsc(e.keep ? 'Kept: its decoded traffic goes into the decoder log and to the assistant - click to show it live only'
+                                 : 'Live only: its decoded traffic is shown, never logged or given to the assistant - click to keep it')}"` +
+        ` onclick="digSecretKeep(this)">${e.keep ? '●' : '○'} Keep</button>` +
+        `<button type="button" class="btn sm" data-label="${digEsc(e.label)}" title="Remove" aria-label="Remove ${digEsc(e.label)}" onclick="digSecretDel(this)">${icon('trash')}</button></span>`).join('') +
+        (list.length ? '' : '<span class="v">None</span>');
+      const ls = row.querySelector('.dig-secret-list');
+      if (ls.dataset.html !== html) {
+        // (a focused button gets the focus back, the same one by position)
+        const btns = [...ls.querySelectorAll('button')], bi = btns.indexOf(document.activeElement);
+        ls.dataset.html = html;
+        ls.innerHTML = html;
+        if (bi >= 0) { const nb = ls.querySelectorAll('button')[Math.min(bi, ls.querySelectorAll('button').length - 1)]; if (nb) nb.focus({preventScroll: true}); }
+      }
+      const add = row.querySelector('.dig-secret-add');
+      add.querySelectorAll('input,button').forEach(x => { x.disabled = digSecretsTest || !!digSecretsUnusable; });
+      const state = digSecretsUnusable ? `<span class="v dig-bad" title="${digEsc('The receiver can\'t use its key store: ' + digSecretsUnusable + '. Nothing is changed until it is fixed')}">Store unreadable</span>`
+        : withheld ? `<span class="v dig-bad" title="This decoder was changed by the AI assistant and is not trusted yet: it is given none of these keys">Withheld</span>`
+        : digSecretsTest ? `<span class="v" title="A test transmission plays with its own invented keys; yours are back when it ends">Test keys</span>`
+        : digSecretsNote ? `<span class="v dig-bad">${digEsc(digSecretsNote)}</span>` : '';
+      const st = row.querySelector('.dig-secret-state');
+      if (st.dataset.html !== state) { st.dataset.html = state; st.innerHTML = state; }
+    }
   }
 
   // --- Held lists. The tab's tables and event log are rebuilt as data comes (the Seen ages
@@ -20817,6 +20983,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       if ($id('info-dec-top').innerHTML !== t) $id('info-dec-top').innerHTML = t;
       $id('info-dec-cols').style.display = 'none';
       $id('info-dec-table').style.display = 'none';
+      digSecretsRender('');
       videoUpdateSub();
       return;
     }
@@ -20856,6 +21023,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         if (nb) nb.focus({preventScroll: true});
       }
     }
+    digSecretsRender(tab);
     $id('info-dec-status').innerHTML = '';
     // tables (plugin tables of every VFO + incidents)
     const tw = $id('info-dec-table');
@@ -23992,7 +24160,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // and its API key (below), the decoders' voice codecs and plugins
   // (digOnCodecs, aiRenderPlugins), Decoder Logging (dlOnStatus), Voice to
   // Text (v2tRenderBox, in the "🗣 VOICE TO TEXT" section), the assistant's
-  // setup state (setDlgAi),
+  // setup state (setDlgAi), the web UI's HTTPS certificate (certSectionUpdate,
+  // the HTTPS CERTIFICATE section),
   // System: restart / shut down from the page (setDlgSys, ⏻ POWER) and
   // Update: software updates from the page (updRender, ⬇ UPDATE) --
   // The dialog edits a copy of mapProvCfg - with the key of every provider,
@@ -24009,6 +24178,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       if (e.tagName === 'BUTTON') { e.setAttribute('aria-selected', on ? 'true' : 'false'); e.tabIndex = on ? 0 : -1; }
     }
     if (t === 'ai') setDlgAi();
+    if (t === 'cert') certSectionUpdate();
     if (t === 'sys') setDlgSys();
     if (t === 'upd') updRender();
   }
@@ -24113,7 +24283,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     }
     if (el.dataset.html !== h) { el.dataset.html = h; el.innerHTML = h; }
   }
-  // tab: 'map' | 'dec' | 'declog' | 'v2t' | 'ai' | 'sys' | 'upd'; none = the section shown last
+  // tab: 'map' | 'dec' | 'declog' | 'v2t' | 'ai' | 'cert' | 'sys' | 'upd'; none = the section shown last
   function setDlgOpen(tab) {
     setDlgCfg = JSON.parse(JSON.stringify(mapProvCfg));
     if (!mapHas(MAP_PROVIDERS, setDlgCfg.p)) setDlgCfg.p = 'osm';
@@ -39201,9 +39371,10 @@ function updateCalIndicator(phaseState, noiseOn, wideband, cooldownActive) {
   // retired: [{name, sha256, date}], notices, scope_error, scope_seq}.
   // Every device installs the
   // receiver's CA once (/krakensdr-ca.crt); the scope (CERT_SCOPE:, kept in
-  // cert_options) applies at the next start. The section is part of the
-  // Telemetry sheet (wbSheetOpen inserts certSectionHtml()); the notices also
-  // show in #cert-banner on every page. An older receiver sends no cert: its
+  // cert_options) applies at the next start. The section is ⚙ Setup Settings'
+  // Certificate tab (#cert-body; in the Telemetry sheet until 2026-12-06), with
+  // a warning on the tab while there are notices; they also show in
+  // #cert-banner on every page. An older receiver sends no cert: its
   // section offers PR #5's download (/krakensdr.crt) only.
   const CERT_NOTICES = ['name_changed', 'addresses_changed', 'names_not_covered', 'clock_suspect', 'expires_soon',
                         'restart_pending', 'new_ca_pending'];
@@ -39282,16 +39453,17 @@ function updateCalIndicator(phaseState, noiseOn, wideband, cooldownActive) {
     try { localStorage.setItem(CERT_BANNER_KEY, el.dataset.key || ''); } catch (err) { /* private mode */ }
     el.style.display = 'none';
   }
-  // the banner clicked: the Telemetry sheet at the certificate section
-  function certOpenSection() {
-    wbSheetOpen();
-    const sec = $id('wb-cert-sec');
-    if (sec) sec.scrollIntoView({block: 'nearest'});
-  }
-  // the section as the Telemetry sheet inserts it (filled: no call after the insert)
-  function certSectionHtml() {
-    certDrawn = JSON.stringify([certLatest, certMsg, certMsgErr]);
-    return '<div class="sec" id="wb-cert-sec"><h4>HTTPS certificate</h4><div id="cert-body">' + certBodyHtml(certLatest, false) + '</div></div>';
+  // the banner clicked: ⚙ Setup Settings at the Certificate tab
+  function certOpenSection() { setDlgOpen('cert'); }
+  // the tab's warning: notices the user didn't ask for (a scope change or a new
+  // CA on the way shows by its own button)
+  function certTabRender(c) {
+    const tn = $id('set-tab-cert-n');
+    if (!tn) return;
+    const ns = certNotices(c).filter(n => n !== 'restart_pending' && n !== 'new_ca_pending');
+    const h = ns.length ? icon('warn') : '';
+    if (tn.innerHTML !== h) tn.innerHTML = h;
+    tn.title = ns.map(n => certNoticeText(c, n)).join('\n');
   }
   // per-device steps to install (and remove) the CA - a collapsible block
   function certGuideHtml(c, open) {
@@ -39368,7 +39540,8 @@ function updateCalIndicator(phaseState, noiseOn, wideband, cooldownActive) {
       '<div class="row" style="align-items:flex-start">' + dl + certGuideHtml(c, guideOpen) + '</div>' +
       '<div class="cert-msg' + (certMsgErr ? ' err' : '') + '" id="cert-msg">' + e(certMsg) + '</div>';
   }
-  // (re)draws the section when the sheet is open and something changed
+  // (re)draws the Certificate tab's section when something changed (the dialog
+  // may be closed: it is drawn anyway, and is current when it opens)
   function certSectionUpdate(force) {
     const body = $id('cert-body');
     if (!body) return;
@@ -39419,6 +39592,7 @@ function updateCalIndicator(phaseState, noiseOn, wideband, cooldownActive) {
     }
     certLatest = c;
     certBannerRender(c);
+    certTabRender(c);
     certSectionUpdate();
   }
 
@@ -39487,7 +39661,6 @@ function updateCalIndicator(phaseState, noiseOn, wideband, cooldownActive) {
           '<button class="btn" id="wb-csvgz-btn" style="display:none" onclick="wbSheetCsv(true)" title="The same rows gzipped (.csv.gz): several times smaller; zcat or 7-Zip opens it">' + icon('download') + '<span>.csv.gz</span></button></div>' +
           '<div class="info" id="wb-log-info" style="margin-top:4px"></div></div>' +
         '<div class="sec"><h4>Events in this range</h4><div class="wb-ev" id="wb-sheet-ev"></div></div>' +
-        certSectionHtml() +
       '</div>';
     bg.addEventListener('mousedown', e => { if (e.target === bg) wbSheetClose(); });
     document.body.appendChild(bg);
@@ -39868,7 +40041,7 @@ function updateCalIndicator(phaseState, noiseOn, wideband, cooldownActive) {
     sbVersionRender(status.version, status.heimdall_version);
     // the antenna bias tees (BIAS TEE; absent from an older kraken_doa)
     biasOnState(status.antenna_bias);
-    // the HTTPS certificate: the Telemetry sheet's section and the notices (absent from an older kraken_doa)
+    // the HTTPS certificate: Setup Settings' Certificate tab and the notices (absent from an older kraken_doa)
     certOnStatus(status.cert);
     // KerberosSDR manual-calibration warnings (heimdall --kerberos). The
     // server never recalibrates automatically there: warn when uncalibrated

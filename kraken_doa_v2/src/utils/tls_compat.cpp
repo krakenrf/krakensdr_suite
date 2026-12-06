@@ -1844,4 +1844,6 @@ Inspect inspect(const string& dir) {
     return r;
 }
 
+bool write_private_file(const string& path, const string& data, string* err) { return write_file(path, data, true, err); }
+
 }  // namespace tlscert

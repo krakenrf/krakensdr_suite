@@ -7,7 +7,8 @@
 // preamble detect (dechirped, so weak below-noise packets are caught), sync,
 // demod, and the LoRa coding chain (coding.hpp). The PHY payload is then
 // parsed as Meshtastic (clear header + AES-CTR with the PUBLISHED default
-// key only + Data protobuf), LoRaWAN (clear MAC header only - the FRMPayload
+// key, or with a key the user entered for a private channel - only on that
+// channel's packets - + Data protobuf), LoRaWAN (clear MAC header only - the FRMPayload
 // is encrypted with keys we don't have; class-B beacons) or shown as raw
 // LoRa.
 //
@@ -59,6 +60,7 @@
 #include <time.h>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -72,6 +74,11 @@ namespace {
 constexpr double FS = 2.4e6;
 constexpr int MAX_RX = 128;           // hard cap on (channel x SF x IQ) receivers
 constexpr double AC_KEEP_S = 3600;
+// per-transmitter state is bounded (anyone can send packets from new IDs with
+// the public default key): the node table and the node names each keep at
+// most this many (the least recently heard go first), and both expire after
+// AC_KEEP_S
+constexpr size_t MAX_NODES = 4096;
 constexpr double VFO_HALF = 1.05e6;   // usable half-width of the 2.4 MHz
 constexpr double HIST_S = 0.8;        // FFT history kept for the search's probes
 constexpr int MAX_PROBES = 4;         // probes alive at once
@@ -101,7 +108,8 @@ std::string hex8(uint32_t a) {
 }
 
 // receiver priority when the CPU budget can't hold every plan channel
-enum Prio { P_EXPLICIT = 0, P_LEARNED, P_MESH, P_LW_DOWN, P_BEACON, P_MESH_OTHER, P_LW_UP };
+// (P_USER: the frequency slot of a private channel the user entered a key for)
+enum Prio { P_EXPLICIT = 0, P_LEARNED, P_USER, P_MESH, P_LW_DOWN, P_BEACON, P_MESH_OTHER, P_LW_UP };
 
 struct Spec {
     double freq_hz;   // absolute centre (or offset from the VFO centre when the RF is unknown)
@@ -136,6 +144,18 @@ struct Node {
     int sync_word = -1, fec_bad = 0, fec_total = 0;
     bool hdr_clean = true;    // the first 9 bytes' codewords passed their parity
     bool found_by_search = false, decoded = true;
+    // the labels of the user's key entries whose decrypted payloads set any
+    // of its fields (label, names, text, position): its row / talker go out
+    // inside a kp::PrivateScope of them (empty: nothing private)
+    std::set<std::string> priv;
+};
+
+// a kp::PrivateScope only when there are labels (no scope for public output)
+struct MaybePrivate {
+    std::optional<kp::PrivateScope> ps;
+    MaybePrivate(kp::Host& h, const std::set<std::string>& labels) {
+        if (!labels.empty()) ps.emplace(h, std::vector<std::string>(labels.begin(), labels.end()));
+    }
 };
 
 // one resampled channel feeding one or more LoRa receivers (SFs, normal /
@@ -156,6 +176,7 @@ struct Channel {
     std::vector<std::unique_ptr<lora_phy::LoraRx>> rx;
     // plan-free search
     bool probe = false, learned = false;
+    bool user = false;           // the slot of a private channel the user entered a key for
     double probe_end_t = 0;      // a probe waiting for a packet's tail gives up here
     double probe_t0 = 0;
     std::vector<lora_phy::Detect> dets;
@@ -237,6 +258,8 @@ public:
 
     ~LoraDecoder() override {
         if (xtmp_) kfft_free(xtmp_);
+        for (KeyEntry& e : keys_)
+            for (auto& u : e.chans) u.clear_keys();
     }
 
     void reset() override {
@@ -245,6 +268,7 @@ public:
         rf_used_ = NAN;
         nodes_.clear();
         n_mesh_ = n_lw_ = n_lw_dn_ = n_lora_ = n_bcn_ = 0;
+        n_priv_ = n_dm_ = n_def_fail_ = 0;   // (name_priv_ stays with node_names_, which a reset keeps)
         summary_t_ = -1e9;
         built_ = false;
         learned_.clear();
@@ -271,6 +295,56 @@ public:
         else if (k == "search") search_ = v.empty() ? "1" : v;
         else if (k == "cpu") cpu_ = v.empty() ? "normal" : v;
         built_ = false;
+        refresh_hashes();   // an empty channel name hashes as the preset's name
+    }
+
+    // The user's private channels (secret option `keys`, the whole list each
+    // time): every entry parsed now - a key value (label = the channel's
+    // name) or a channel URL (its channels' own names). An entry that doesn't
+    // parse is reported by its label and not used at all. Values are never
+    // printed; the key bytes are wiped when replaced.
+    void secrets(const std::string& k, const std::vector<kp::Secret>& entries) override {
+        if (k != "keys") return;
+        for (KeyEntry& e : keys_)
+            for (auto& u : e.chans) u.clear_keys();
+        keys_.clear();
+        for (const kp::Secret& s : entries) {
+            KeyEntry e;
+            e.label = s.label;
+            // spaces / line breaks around a pasted value are not part of it
+            size_t v0 = 0, v1 = s.value.size();
+            while (v0 < v1 && s.value[v0] == ' ') v0++;
+            while (v1 > v0 && s.value[v1 - 1] == ' ') v1--;
+            std::string v = s.value.substr(v0, v1 - v0);   // a copy of the key: wiped below
+            if (mesh::is_channel_url(v)) {
+                e.url = true;
+                if (!mesh::parse_channel_url(v, e.chans, e.error)) e.chans.clear();
+            } else {
+                mesh::UserChannel u;
+                u.name = s.label;
+                if (!mesh::parse_psk_value(v, u.psk, e.error) || !mesh::expand_psk(u.psk, u.key)) {
+                    if (e.error.empty()) e.error = "not a usable key";
+                } else if (mesh::is_default_key(u.key)) {
+                    // private scope is only for keys that are not public: the
+                    // default path decodes this traffic already, unscoped
+                    e.error = "this is the public default key: that traffic is decoded already";
+                } else {
+                    e.chans.push_back(std::move(u));
+                }
+                u.clear_keys();
+            }
+            mesh::wipe(v);
+            keys_.push_back(std::move(e));
+        }
+        keys_seen_ = keys_seen_ || !keys_.empty();
+        refresh_hashes();
+        // the watched slots change: rebuild (only then - a rebuild drops packets in progress)
+        const std::string sig = slot_sig(host.rf_hz());
+        if (sig != user_sig_) {
+            user_sig_ = sig;
+            built_ = false;
+        }
+        keys_fact();
     }
 
     void process(const kp::cf* x, size_t n, const kp::cf* const* xs, int m) {
@@ -342,6 +416,140 @@ private:
     const char* sdump_ = getenv("LORA_SEARCH_DUMP");
     std::string plan_txt_, watch_txt_;
     int plan_rx_ = 0, plan_rx_dropped_ = 0;
+
+    // ---- the user's private channels (secret option `keys`) ----
+    struct KeyEntry {
+        std::string label;          // the user's name for the entry (never its value)
+        bool url = false;           // a channel URL (its channels carry their own names)
+        std::string error;          // why it is not used ("" = usable); never contains the value
+        std::vector<mesh::UserChannel> chans;
+        uint64_t decoded = 0;       // packets decrypted with it
+    };
+    std::vector<KeyEntry> keys_;
+    bool keys_seen_ = false;
+    std::string user_sig_;          // the user channels' watched slots at the last rebuild
+    uint64_t n_priv_ = 0, n_dm_ = 0;
+    // packets with a default channel's hash whose default-key decrypt failed
+    // the strict content check (shown in Packets: a parser too strict for new
+    // traffic must be SEEN, not fail silently)
+    uint64_t n_def_fail_ = 0;
+    // node names a user-key NODEINFO gave (its labels): such a name in a later
+    // private event / map label is private too (a public packet's own event
+    // and map point name the node by !id); a public NODEINFO erases the entry.
+    // Kept with node_names_ (bounded, expiring).
+    std::map<uint32_t, std::set<std::string>> name_priv_;
+
+    static const Preset* preset_by_key(const std::string& k) {
+        for (auto& p : PRESETS)
+            if (k == p.key) return &p;
+        return nullptr;
+    }
+    // a user channel's modem preset: a URL's, else the plugin's option; nullptr = a custom / unknown modem
+    const Preset* user_preset(const mesh::UserChannel& u) const {
+        if (u.preset == -1) return &preset();
+        if (u.preset < 0) return nullptr;
+        return preset_by_key(mesh::preset_key_of(u.preset));
+    }
+    // the name its hash and slot use: an empty name (a URL's default-named
+    // channel) = the modem preset's display name, "Custom" without a preset
+    std::string hash_name(const mesh::UserChannel& u) const {
+        if (!u.name.empty()) return u.name;
+        if (u.preset == -2) return "Custom";
+        const Preset* p = user_preset(u);
+        return p ? p->name : "";
+    }
+    void refresh_hashes() {
+        for (auto& e : keys_)
+            for (auto& u : e.chans) u.hash = mesh::channel_hash(hash_name(u), u.key);
+    }
+
+    struct UserSlot {
+        size_t e, c;
+        const MeshRegion* r;
+        double f;
+        const Preset* p;
+    };
+    // the frequency slot of every PRIMARY user channel in each Meshtastic
+    // region in use (a URL's region: only that one) - mesh_freq_hz of its name
+    // (or the URL's channel_num)
+    std::vector<UserSlot> user_slots(double rf) const {
+        std::vector<UserSlot> out;
+        for (size_t ei = 0; ei < keys_.size(); ei++)
+            for (size_t ci = 0; ci < keys_[ei].chans.size(); ci++) {
+                const mesh::UserChannel& u = keys_[ei].chans[ci];
+                const Preset* p = user_preset(u);
+                if (!u.primary || !p) continue;
+                const std::string rk = mesh::region_key_of(u.region);
+                for (const MeshRegion* r : mesh_regions(rf)) {
+                    if (!rk.empty() && rk != r->key) continue;
+                    const double f = lora_reg::mesh_freq_hz(*r, p->bw, hash_name(u), u.slot);
+                    if (f > 0) out.push_back({ei, ci, r, f, p});
+                }
+            }
+        return out;
+    }
+    std::string slot_sig(double rf) const {
+        std::string s;
+        for (const UserSlot& us : user_slots(rf)) s += fmt("%.0f/", us.f) + us.p->key + ";";
+        return s;
+    }
+
+    // Fact "Private channels": per entry what was understood (name, cipher,
+    // hash, the slot) or why it is not used - never a key
+    void keys_fact() {
+        if (!keys_seen_) return;
+        if (keys_.empty()) {
+            host.fact("Private channels", "none entered");
+            return;
+        }
+        const std::vector<UserSlot> sl = user_slots(host.rf_hz());
+        std::string t;
+        for (size_t ei = 0; ei < keys_.size(); ei++) {
+            const KeyEntry& e = keys_[ei];
+            t += (t.empty() ? "" : " · ") + mesh::utf8_printable(e.label) + ": ";
+            if (!e.error.empty()) {
+                t += "NOT USED - " + e.error;
+                continue;
+            }
+            std::string cs;
+            for (size_t ci = 0; ci < e.chans.size(); ci++) {
+                const mesh::UserChannel& u = e.chans[ci];
+                std::string one = (e.url ? "\"" + mesh::utf8_printable(hash_name(u)) + "\" " : std::string());
+                if (u.pub) one += "the public default key (decoded already, not as yours)";
+                else one += mesh::cipher_name(u.psk, u.key) + fmt2(", hash 0x%02x", u.hash);
+                if (u.failed) one += fmt(", %.0f ", static_cast<double>(u.failed)) + (u.failed == 1 ? "packet" : "packets") +
+                                     " of its hash failed the content check";
+                if (u.primary) {
+                    // its slot per region in use, one entry per frequency; those outside the VFO counted
+                    std::vector<std::pair<double, std::string>> fr;
+                    for (const UserSlot& us : sl) {
+                        if (us.e != ei || us.c != ci) continue;
+                        auto it = std::find_if(fr.begin(), fr.end(), [&](const auto& x) { return std::fabs(x.first - us.f) < 1; });
+                        if (it == fr.end()) fr.push_back({us.f, us.r->name});
+                        else it->second += std::string(", ") + us.r->name;
+                    }
+                    std::string fs;
+                    int outside = 0;
+                    const Preset* p = user_preset(u);
+                    for (const auto& [f, rs] : fr) {
+                        if (!inside(host.rf_hz(), f, p->bw)) { outside++; continue; }
+                        fs += (fs.empty() ? "" : ", ") + fmt("%.3f MHz", f / 1e6) + " (" + rs + ")";
+                    }
+                    // a plain Name=Key entry may as well be a SECONDARY channel (sent on
+                    // its primary's slot): its own slot is only right for a primary
+                    if (!fs.empty()) one += std::string(e.url ? ", " : ", if it is the primary channel: ") + p->name + " slot " + fs + " watched";
+                    if (outside) one += fmt(fs.empty() ? ", its slot is outside the VFO (%.0f frequencies)" : " (%.0f more outside the VFO)", outside);
+                    if (fr.empty()) one += p ? ", its slot is outside the regions in use"
+                                             : ", a modem without a preset here: its slot is not watched (the search covers it)";
+                } else {
+                    one += ", secondary (on the primary's frequency)";
+                }
+                cs += (cs.empty() ? "" : "; ") + one;
+            }
+            t += cs + fmt(" · %.0f ", static_cast<double>(e.decoded)) + (e.decoded == 1 ? "packet" : "packets") + " decoded";
+        }
+        host.fact("Private channels", t);
+    }
 
     // ---- plan-free search state ----
     lora_search::Stage1 s1_;
@@ -495,6 +703,14 @@ private:
                         out.push_back(b);
                     }
             }
+            // the slots of the user's private channels (priority after explicit / learned)
+            for (const UserSlot& us : user_slots(rf)) {
+                if (!inside(rf, us.f, us.p->bw)) continue;
+                if (keys_[us.e].chans[us.c].preset == -1)
+                    for (int sf : sf_set()) out.push_back({us.f, sf, us.p->bw, 0, false, P_USER});
+                else
+                    out.push_back({us.f, us.p->sf, us.p->bw, 0, false, P_USER});
+            }
             plan_txt_ = (region_ == "auto" ? "Auto · " : "") + std::string("Meshtastic ") + (mtxt.empty() ? "-" : mtxt) +
                         " · LoRaWAN " + (ltxt.empty() ? "-" : ltxt);
             if (!std::isfinite(rf) && (region_ == "auto" || lorawan_ == "auto")) plan_txt_ = "Auto: RF unknown - search only";
@@ -547,6 +763,7 @@ private:
         if (search_ != "all") s1_.bws = {500000, 250000, 125000, 62500};
         else for (int i = lora_reg::N_BANDWIDTHS - 1; i >= 0; i--) s1_.bws.push_back(lora_reg::BANDWIDTHS[i]);
         built_ = true;
+        user_sig_ = slot_sig(rf);
         std::vector<Spec> sp = specs();
         // priority, then nearest the VFO centre first (the edges roll off), then SF
         std::stable_sort(sp.begin(), sp.end(), [&](const Spec& a, const Spec& b) {
@@ -614,6 +831,7 @@ private:
             }
             c->lorawan |= s.lorawan;
             if (s.prio == P_LEARNED) { c->learned = true; c->sync = s.sync; }
+            if (s.prio == P_USER) c->user = true;
             auto r = s.beacon_len > 0
                          ? std::make_unique<lora_phy::LoraRx>(s.sf, s.bw, c->os, &c->ring, false, true, s.beacon_len, 1, false)
                          : std::make_unique<lora_phy::LoraRx>(s.sf, s.bw, c->os, &c->ring, s.iq == 1);
@@ -661,7 +879,8 @@ private:
             const std::string sfs = lo == hi ? std::to_string(lo) : std::to_string(lo) + "-" + std::to_string(hi);
             txt += (txt.empty() ? "" : ", ") + fmt("%.3f", (std::isfinite(rf) ? c->name_hz : c->center_off) / 1e6) +
                    " SF" + sfs + fmt(c->bw < 1e5 ? " BW%.1f" : " BW%.0f", c->bw / 1e3) +
-                   (inv ? (nrm ? " up+down" : " down") : "") + (c->beacon_len ? " beacon" : "") + (c->learned ? " (learned)" : "");
+                   (inv ? (nrm ? " up+down" : " down") : "") + (c->beacon_len ? " beacon" : "") + (c->learned ? " (learned)" : "") +
+                   (c->user ? " (private channel)" : "");
         }
         if (nch > shown) txt += fmt(" ... (%.0f channels)", nch);
         if (plan_rx_dropped_ > 0) txt += fmt(" · %.0f plan receivers over the CPU budget (the search covers them)", plan_rx_dropped_);
@@ -853,8 +1072,11 @@ private:
                 if (!known) drop = true;
             }
             if (drop) {
+                // read what is needed BEFORE the erase frees *c (it read c->probe after: a use after free)
+                const bool was_probe = c->probe;
                 chans_.erase(chans_.begin() + static_cast<long>(i));
-                if (!c->probe) describe();
+                c = nullptr;
+                if (!was_probe) describe();
             } else {
                 i++;
             }
@@ -1254,15 +1476,53 @@ private:
         std::string tid, label, proto;
         bool mdec_ok = false;
         bool is_mesh = false;
+        int uk_e = -1, uk_c = -1;   // the user's channel (entry, channel) whose key decrypted it
+        bool pki_dm = false;
+        bool def_fail = false;      // a default channel's hash, but the default key failed the content check
         // Meshtastic sends normal IQ with its own sync word (0x2B) - never a
         // LoRaWAN downlink (inverted) or a frame with the LoRaWAN public sync
         // word 0x34
         if (fr.payload.size() >= 18 && !fr.inverted && fr.sync_word != 0x34 && fr.sync_word != 0x12) {
             mesh::parse_header(fr.payload.data(), fr.payload.size(), mh);
-            std::vector<uint8_t> dec(fr.payload.begin() + 16, fr.payload.end());
-            mesh::decrypt_default(mh, dec);
-            mdec_ok = mesh::parse_data(dec).ok;
-            is_mesh = plausible_mesh(mh, fr) && (mdec_ok || mh.to == 0xFFFFFFFF);
+            // a key the user entered: ONLY on a packet whose header hash is
+            // that channel's, accepted only on a strict Data parse (R2: never
+            // every key on every packet); then the default key as before
+            bool uk_tried = false;
+            for (size_t ei = 0; ei < keys_.size() && uk_e < 0; ei++)
+                for (size_t ci = 0; ci < keys_[ei].chans.size(); ci++) {
+                    const mesh::UserChannel& u = keys_[ei].chans[ci];
+                    if (u.pub || u.hash != mh.chan_hash) continue;
+                    uk_tried = true;
+                    std::vector<uint8_t> d(fr.payload.begin() + 16, fr.payload.end());
+                    if (mesh::decrypt_with(mh, u.key.data(), u.key.size(), d) && mesh::data_strict_ok(d)) {
+                        uk_e = static_cast<int>(ei);
+                        uk_c = static_cast<int>(ci);
+                        break;
+                    }
+                }
+            // the default key: the same acceptance rule as a user key (the
+            // strict parse) - a channel without a key is never shown as decoded
+            if (uk_e < 0) {
+                std::vector<uint8_t> dec(fr.payload.begin() + 16, fr.payload.end());
+                mesh::decrypt_default(mh, dec);
+                mdec_ok = mesh::data_strict_ok(dec);
+                // a known key that failed the content check: counted, so that
+                // a parser too strict for real traffic is SEEN (never loosened);
+                // Meshtastic's own sync word only (other LoRa traffic isn't ours to count)
+                if (!mdec_ok && fr.sync_word == 0x2B && plausible_mesh(mh, fr)) {
+                    def_fail = default_hash(mh.chan_hash);
+                    n_def_fail_ += def_fail;
+                    if (uk_tried)
+                        for (auto& e : keys_)
+                            for (auto& u : e.chans)
+                                if (!u.pub && u.hash == mh.chan_hash) u.failed++;
+                }
+            }
+            // a direct message since firmware 2.5: public-key encrypted
+            // (AES-CCM, +12 bytes), channel hash 0, unicast - header only
+            pki_dm = uk_e < 0 && !mdec_ok && mh.chan_hash == 0 && mh.to != 0xFFFFFFFF && mh.to != 0 &&
+                     fr.sync_word == 0x2B && fr.payload.size() >= 16 + 12 + 1;
+            is_mesh = plausible_mesh(mh, fr) && (mdec_ok || uk_e >= 0 || mh.to == 0xFFFFFFFF || pki_dm);
         }
         const lorawan::Frame lw = lorawan::parse(fr.payload.data(), fr.payload.size());
 
@@ -1273,7 +1533,7 @@ private:
                              (c.lorawan || fr.sync_word == 0x34 || fr.sync_word < 0);
         if (is_mesh) {
             proto = "Meshtastic";
-            handle_mesh(c, rx, fr, mh, freq, ts, te, tid, label);
+            handle_mesh(c, rx, fr, mh, freq, ts, te, tid, label, uk_e, uk_c, pki_dm, mdec_ok, def_fail);
         } else if (lw_fits) {
             proto = "LoRaWAN";
             handle_lorawan(c, fr, lw, freq, tid, label);
@@ -1325,7 +1585,10 @@ private:
         t.keep_s = 1800;
         if (std::isfinite(nd.lat) && now_ - nd.pos_t < 0.5) { t.lat = nd.lat; t.lon = nd.lon; t.alt_m = nd.alt_m; }
         lora_ds::CovStats cst;
-        if (set_cov(t, fr.ant, fr.sym_y, &cst) && split_talker(t, cst)) host.talker(t);
+        if (set_cov(t, fr.ant, fr.sym_y, &cst) && split_talker(t, cst)) {
+            MaybePrivate ps(host, nd.priv);   // its label / position came from a user-key payload
+            host.talker(t);
+        }
 
         update_row(nd, mh, lw, proto);
         if (host.raw_wanted()) host.raw(proto + " " + fmt("%.3f", freq) + " SF" + std::to_string(fr.sf) + " " + hexstr(fr.payload));
@@ -1340,6 +1603,16 @@ private:
                      " " + hexstr(fr.payload));
     }
 
+    // the hash of a default channel (a preset's name or the `channel` option's
+    // name, with the default key): its packets are the default key's to decode
+    bool default_hash(uint8_t h) const {
+        static const std::vector<uint8_t> DK(mesh::DEFAULT_KEY, mesh::DEFAULT_KEY + 16);
+        if (!chan_name_.empty() && mesh::channel_hash(chan_name_, DK) == h) return true;
+        for (const Preset& p : PRESETS)
+            if (mesh::channel_hash(p.name, DK) == h) return true;
+        return false;
+    }
+
     static bool plausible_mesh(const mesh::Header& mh, const lora_phy::Frame& fr) {
         if (fr.payload.size() < 16 + 2) return false;   // header + a tiny Data
         // broadcast or a unicast with a sane hop configuration
@@ -1349,8 +1622,18 @@ private:
         return true;
     }
 
+    // uk_e / uk_c: the user's channel whose key decrypted it (-1: the default
+    // key or none). Everything its payload gives - the event, the nodes'
+    // names / text / position, the map point - is private to that entry's
+    // label (Node::priv, name_priv_); header-only output is not. A PUBLIC
+    // packet's own event and map point carry nothing private-derived (a node
+    // whose name came from a private NODEINFO is named by its !id there); the
+    // node's row and talker label, which mix sources, stay scoped.
+    // def_ok: the default key passed the strict parse (report()); def_fail: a
+    // default channel's hash whose content check failed.
     void handle_mesh(const Channel&, const lora_phy::LoraRx&, const lora_phy::Frame& fr, const mesh::Header& mh,
-                     double freq, double ts, double te, std::string& tid, std::string& label) {
+                     double freq, double ts, double te, std::string& tid, std::string& label, int uk_e, int uk_c, bool pki_dm,
+                     bool def_ok, bool def_fail) {
         (void)ts;
         (void)te;
         n_mesh_++;
@@ -1364,42 +1647,81 @@ private:
         } else {
             tid = "!" + hex8(mh.from);
         }
-        // decrypt the Data with the default key and parse
-        std::vector<uint8_t> enc(fr.payload.begin() + 16, fr.payload.end());
-        std::vector<uint8_t> dec = enc;
-        mesh::decrypt_default(mh, dec);
-        mesh::Decoded d = mesh::parse_data(dec);
+        // decrypt the Data (the user's channel key, or the default key) and parse
+        std::vector<uint8_t> dec(fr.payload.begin() + 16, fr.payload.end());
+        std::set<std::string> priv;   // the labels this packet's payload is private to
+        std::string via;              // "" or " [<channel name>]" (the user's channel)
+        if (uk_e >= 0) {
+            KeyEntry& e = keys_[static_cast<size_t>(uk_e)];
+            const mesh::UserChannel& u = e.chans[static_cast<size_t>(uk_c)];
+            mesh::decrypt_with(mh, u.key.data(), u.key.size(), dec);
+            priv.insert(e.label);
+            via = " [" + mesh::utf8_printable(hash_name(u)) + "]";
+            e.decoded++;
+            n_priv_++;
+        } else {
+            mesh::decrypt_default(mh, dec);
+        }
+        // only a packet that passed the strict parse in report() is parsed
+        // (one acceptance rule for every key)
+        mesh::Decoded d;
+        if (uk_e >= 0 || def_ok) d = mesh::parse_data(dec);
         Node& nd = nodes_[tid];
         std::string ev;
+        std::set<std::string> ev_priv = priv;
+        auto name_scope = [&](uint32_t from, std::set<std::string>& into) {
+            auto it = name_priv_.find(from);
+            if (it != name_priv_.end()) into.insert(it->second.begin(), it->second.end());
+        };
+        // the node's name for THIS packet's output: a private packet may use a
+        // private name (and is scoped by it too); a public one only a public name
+        auto name_for = [&](uint32_t from, std::set<std::string>& scope) {
+            if (priv.empty() && name_priv_.count(from)) return "!" + hex8(from);
+            name_scope(from, scope);
+            return nd_name(from);
+        };
         if (d.ok) {
             if (d.portnum == mesh::TEXT && !d.text.empty()) {
                 nd.last_text = d.text;
-                ev = "💬 " + ((relayed) ? ("!" + hex8(mh.from)) : nd_name(mh.from)) + ": " + mesh::utf8_printable(d.text);
+                nd.priv.insert(priv.begin(), priv.end());
+                ev = "💬" + via + " " + ((relayed) ? ("!" + hex8(mh.from)) : name_for(mh.from, ev_priv)) + ": " + mesh::utf8_printable(d.text);
                 if (!relayed && label.empty()) label = d.text.substr(0, 24);
             } else if (d.portnum == mesh::NODEINFO) {
-                if (!d.longname.empty()) node_names_[mh.from] = d.longname;
+                if (!d.longname.empty()) set_node_name(mh.from, d.longname, priv);
                 Node& o = nodes_["!" + hex8(mh.from)];
                 o.longname = d.longname;
                 o.shortname = d.shortname;
+                o.priv.insert(priv.begin(), priv.end());
                 if (!relayed) label = d.longname;
-                ev = "👤 NodeInfo !" + hex8(mh.from) + ": " + mesh::utf8_printable(d.longname) + " (" + mesh::utf8_printable(d.shortname) + ")";
+                ev = "👤" + via + " NodeInfo !" + hex8(mh.from) + ": " + mesh::utf8_printable(d.longname) + " (" +
+                     mesh::utf8_printable(d.shortname) + ")";
             } else if (d.portnum == mesh::POSITION && d.has_pos) {
                 Node& o = nodes_["!" + hex8(mh.from)];
                 o.lat = d.lat;
                 o.lon = d.lon;
                 o.alt_m = d.alt_m;
                 o.pos_t = now_;
-                if (!relayed) { nd.lat = d.lat; nd.lon = d.lon; nd.alt_m = d.alt_m; nd.pos_t = now_; }
-                map_point(mh.from, d);
-                ev = fmt2("📍 Position !%s: ", hex8(mh.from).c_str()) + fmt("%.5f", d.lat) + fmt(", %.5f", d.lon);
+                o.priv.insert(priv.begin(), priv.end());
+                if (!relayed) { nd.lat = d.lat; nd.lon = d.lon; nd.alt_m = d.alt_m; nd.pos_t = now_; nd.priv.insert(priv.begin(), priv.end()); }
+                std::set<std::string> mp = priv;
+                const std::string nm = name_for(mh.from, mp);
+                map_point(mh.from, d, nm, mp);
+                ev = fmt2("📍%s", via.c_str()) + fmt2(" Position !%s: ", hex8(mh.from).c_str()) + fmt("%.5f", d.lat) + fmt(", %.5f", d.lon);
             } else {
-                ev = "📦 " + std::string(mesh::port_name(d.portnum)) + " from !" + hex8(mh.from);
+                ev = "📦" + via + " " + std::string(mesh::port_name(d.portnum)) + " from !" + hex8(mh.from);
             }
+        } else if (pki_dm) {
+            n_dm_++;
+            ev = "🔒 Meshtastic direct message (public-key encrypted) !" + hex8(mh.from) + " → !" + hex8(mh.to) + " - header only";
+        } else if (def_fail) {
+            ev = "🔒 Meshtastic from !" + hex8(mh.from) + fmt2(" ch#%02x", mh.chan_hash) +
+                 " - a default channel's hash, but the content check failed: header only";
         } else {
             ev = "🔒 Meshtastic (not the default channel) from !" + hex8(mh.from) +
                  fmt2(" ch#%02x", mh.chan_hash) + " - header only";
         }
         if (!label.empty()) label = mesh::utf8_printable(label);
+        MaybePrivate ps(host, ev_priv);
         host.event(ev + fmt(" · %.3f MHz", freq) + " SF" + std::to_string(fr.sf), 2.0);
     }
 
@@ -1442,19 +1764,37 @@ private:
         }
     }
 
-    std::map<uint32_t, std::string> node_names_;
+    struct NodeName {
+        std::string name;
+        double t;   // when its NODEINFO was last heard
+    };
+    std::map<uint32_t, NodeName> node_names_;   // <= MAX_NODES, expire after AC_KEEP_S (with name_priv_)
     std::string nd_name(uint32_t from) {
         auto it = node_names_.find(from);
-        return it != node_names_.end() ? mesh::utf8_printable(it->second) : ("!" + hex8(from));
+        return it != node_names_.end() ? mesh::utf8_printable(it->second.name) : ("!" + hex8(from));
+    }
+    void set_node_name(uint32_t from, const std::string& name, const std::set<std::string>& priv) {
+        if (!node_names_.count(from) && node_names_.size() >= MAX_NODES) {
+            auto old = std::min_element(node_names_.begin(), node_names_.end(),
+                                        [](const auto& a, const auto& b) { return a.second.t < b.second.t; });
+            name_priv_.erase(old->first);
+            node_names_.erase(old);
+        }
+        node_names_[from] = {name, now_};
+        if (priv.empty()) name_priv_.erase(from);
+        else name_priv_[from] = priv;
     }
 
-    void map_point(uint32_t from, const mesh::Decoded& d) {
+    // name: the node's label for this point; priv: the labels of the user
+    // entries the position / name came from
+    void map_point(uint32_t from, const mesh::Decoded& d, const std::string& name, const std::set<std::string>& priv) {
+        MaybePrivate ps(host, priv);
         kp::MapPoint p;
         p.id = "!" + hex8(from);
         p.lat = d.lat;
         p.lon = d.lon;
         p.kind = "station";
-        p.label = nd_name(from);
+        p.label = name;
         if (d.alt_m) p.altitude_m = d.alt_m;
         p.info = "Node: !" + hex8(from) + "\nType: Meshtastic";
         p.ttl_s = 3600;
@@ -1465,6 +1805,7 @@ private:
     void update_row(Node& nd, const mesh::Header& mh, const lorawan::Frame& lw, const std::string& proto) {
         if (now_ - nd.table_t < 0.5 && nd.packets > 1) return;
         nd.table_t = now_;
+        MaybePrivate ps(host, nd.priv);   // a row with fields from a user-key payload: private
         std::string name = nd.longname.empty() ? nd.label : nd.longname;
         std::string from = "", to = "", hops = "";
         if (proto == "Meshtastic") {
@@ -1553,6 +1894,25 @@ private:
             else nr++;
             ++it;
         }
+        // the node table's bound: the least recently heard go first
+        while (nodes_.size() > MAX_NODES) {
+            auto old = std::min_element(nodes_.begin(), nodes_.end(), [](const auto& a, const auto& b) { return a.second.last < b.second.last; });
+            Node& nd = old->second;
+            if (nd.proto == "Meshtastic") nm--;
+            else if (nd.proto == "LoRaWAN") nl--;
+            else nr--;
+            if (nd.on_map) host.map_remove(nd.id);
+            host.table_remove(nd.id);
+            nodes_.erase(old);
+        }
+        for (auto it = node_names_.begin(); it != node_names_.end();) {
+            if (now_ - it->second.t > AC_KEEP_S) {
+                name_priv_.erase(it->first);
+                it = node_names_.erase(it);
+            } else {
+                ++it;
+            }
+        }
         // learned channels not heard for LEARNED_KEEP_S are dropped (their
         // channel goes in run_search)
         learned_.erase(std::remove_if(learned_.begin(), learned_.end(), [&](const Learned& l) { return now_ - l.last_t > LEARNED_KEEP_S; }),
@@ -1562,7 +1922,11 @@ private:
         host.fact("Nodes", std::to_string(nm) + " Meshtastic, " + std::to_string(nl) + " LoRaWAN, " + std::to_string(nr) + " LoRa");
         host.fact("Packets", std::to_string(n_mesh_) + " Meshtastic, " + std::to_string(n_lw_) + " LoRaWAN (" +
                                  std::to_string(n_lw_dn_) + " downlinks), " + std::to_string(n_bcn_) + " beacons, " +
-                                 std::to_string(n_lora_) + " LoRa");
+                                 std::to_string(n_lora_) + " LoRa" +
+                                 (n_priv_ ? " · " + std::to_string(n_priv_) + " Meshtastic decrypted with your channel keys" : "") +
+                                 (n_dm_ ? " · " + std::to_string(n_dm_) + " Meshtastic direct messages (public-key encrypted)" : "") +
+                                 (n_def_fail_ ? " · " + std::to_string(n_def_fail_) + " Meshtastic with the default key failed the content check" : ""));
+        keys_fact();
         if (raw_.m >= 2 || n_coded_ + n_uncoded_ > 0)
             host.fact("Separation by code",
                       (raw_.m >= 2 ? fmt("%.0f antennas", (double)raw_.m) : std::string("one antenna now")) +
@@ -1624,7 +1988,7 @@ KRAKEN_PLUGIN(LoraDecoder, {.id = "lora",
                             .category = "ISM & IoT",
                             .description = "LoRa chirp-spread-spectrum packets in the 2.4 MHz the tuner receives, in any "
                                            "country: Meshtastic (node table, text / position / nodeinfo on the public default "
-                                           "channel; every firmware region), LoRaWAN uplinks + gateway downlinks + class-B "
+                                           "channel and on private channels you enter the key for; every firmware region), LoRaWAN uplinks + gateway downlinks + class-B "
                                            "beacons (clear MAC headers; every RP002 channel plan), and any other LoRa - a "
                                            "plan-free search finds it at any centre, SF5-12, BW 7.8-500 kHz, normal + inverted "
                                            "IQ. Region Auto (default) = every plan whose band holds the tuned frequency. The "
@@ -1684,7 +2048,16 @@ KRAKEN_PLUGIN(LoraDecoder, {.id = "lora",
                                              "inv = inverted IQ; overrides region / plan)"},
                                         {"tune", "Tune to the band", "1", "1=On|0=Off",
                                          "With a chosen Meshtastic region (not Auto): retune the receiver once to its "
-                                         "preset channel when it is outside the region's band (never inside it)"}},
+                                         "preset channel when it is outside the region's band (never inside it)"},
+                                        {"keys", "Private channels", "", "",
+                                         "Meshtastic private channels you are AUTHORIZED to use: name = the channel's name "
+                                         "(a channel without one: its preset's, e.g. LongFast), key = its key as the "
+                                         "Meshtastic app shows it (base64), or paste the channel URL (it also says which "
+                                         "channel is the primary). Kept on this receiver only and never shown again. Tried "
+                                         "only on packets of that channel, wherever they are heard; keys are never guessed, "
+                                         "recovered or brute-forced. Keep = also write this entry's decoded traffic to the "
+                                         "decoder log (off: shown live only)",
+                                         false, true}},
                             .map = true,
                             .manual_only = true,
                             .talkers = true,

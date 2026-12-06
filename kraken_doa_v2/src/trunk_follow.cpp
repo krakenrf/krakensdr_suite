@@ -1198,7 +1198,8 @@ void apply_voice(Voice& v, Call& c, const Place& p) {
         transcribe = ci->transcribe.load();
     }
     o.plugin.clear();
-    for (const auto& kv : c.options) o.plugin[c.decoder + "." + kv.first] = kv.second;
+    for (const auto& kv : c.options)
+        if (!dig::is_secret_option(c.decoder, kv.first)) o.plugin[c.decoder + "." + kv.first] = kv.second;   // (never a secret one)
     std::vector<std::string> cmds;
     decimator_manager.setDigitalOptions(v.vfo, o);
     const std::string mode = "PLUGIN:" + c.decoder;

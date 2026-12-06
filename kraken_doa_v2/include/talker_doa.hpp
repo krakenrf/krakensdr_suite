@@ -192,6 +192,9 @@ struct CalPacket {
 // A talker as the UI shows it (snapshot)
 struct TalkerInfo {
     std::string id, label, plugin;
+    // the label came from a plugin's private scope not kept (dig::TalkerSpan::
+    // label_private): the page shows it, the AI assistant gets none
+    bool label_private = false;
     bool active = false;           // transmitting now
     int tx = 0;                    // transmissions heard
     int frames = 0;                // frames used, all transmissions
@@ -388,6 +391,7 @@ private:
         double ts = 0;             // granted: its stream time (s, continuous over rate changes: CutInfo)
         double kept = 0;           // granted: the stream kept when it was cut (s)
         uint64_t epoch = 0;        // granted: the ring's epoch (positions comparable within one)
+        bool label_private = false;   // dig::TalkerSpan::label_private
     };
     // committed packets still inside the stream kept: a late packet overlapping
     // one of another talker takes it out of its talker's sum again

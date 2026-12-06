@@ -308,7 +308,7 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
 - **Late packets: a plugin's longer stream** (`kp::Host::keep_stream`,
   2026-12; the morse plugin's FM foxes - a 15 s tune, the callsign at the
   end: before it only the last 1.25 s of each burst got a bearing).
-  - *Contract*: wire STREAM_KEEP 49 (seconds as text, 0 = withdrawn) ->
+  - *Contract*: wire STREAM_KEEP 50 (seconds as text, 0 = withdrawn) ->
     `DigitalDecoder::deliver_keep` -> `TalkerDoa::keep_stream(plugin, s)`
     (the VFO's plugin's request counts; Auto detect: the longest). The
     engine answers OPTION `stream_kept=S` (`send_settings`, every block,

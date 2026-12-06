@@ -206,7 +206,8 @@ that order); pick one of them where it fits - case doesn't matter - or a
 name of your own (listed after those, by name). Without one the plugin is
 listed under `Other`, last.
 
-**Options** (`kp::Option`: key, label, default, choices, help, hidden) are the
+**Options** (`kp::Option`: key, label, default, choices, help, hidden,
+secret - a key the user enters: *Secret options and private output* below) are the
 decoder's own settings. The panel shows them while the plugin is selected (in
 Auto detect: once it has locked onto this plugin) - `choices` = `"value=Label|..."`
 makes a list, `""` a text field; exactly two choices with the values `0`
@@ -391,7 +392,7 @@ Older hosts refuse such a plugin ("bad sample_rate").
 | `host.message(from, text)` | a free-text message the decoder received (a pager text): kraken_doa looks for a street address in it and shows it as an incident (set `.messages = true`) |
 | `host.raw_wanted()` / `host.raw(text)` | one raw frame as text for the decoder data log (only while `raw_wanted()` - the VFO's Logging is "Log All"; written to `decoder_logs/<plugin id>/<plugin id>-YYYY-MM-DD.jsonl`) |
 | `host.talker(t)` / `host.talker_end(at_s, channel)` | who is transmitting (`kp::Talker`: radio ID, label, start / confirmed end in `host.time()`, channel, packet): the DoA is split per radio / aircraft (set `.talkers = true`, below) |
-| `host.keep_stream(seconds)` / `host.stream_reach_s()` | a longer stream for your packets (up to 30 s - a long signal named at its end) / how far before `host.time()` a packet may start now (1.25 s until a grant; see *A longer stream for late packets* below; wire STREAM_KEEP 49 + OPTION `stream_kept`, ignored by older hosts) |
+| `host.keep_stream(seconds)` / `host.stream_reach_s()` | a longer stream for your packets (up to 30 s - a long signal named at its end) / how far before `host.time()` a packet may start now (1.25 s until a grant; see *A longer stream for late packets* below; wire STREAM_KEEP 50 + OPTION `stream_kept`, ignored by older hosts) |
 | `host.talker_forget(id)` | drops a talker now - its bearing, history and row in the 📡 DF list (wire TALKER_FORGET 33; ism: its unknown devices when "Unknown signals" is set to Ignore) |
 | `host.option_choices(key, choices)` | the choices of one of your options known only at run time (`{{value, label}, ...}`; dab: the ensemble's programmes): the panel shows the option as that list; `{}` = none (see Options above; wire OPTION_CHOICES 42, ignored by older hosts) |
 | `host.video_frame(f)` | a reconstructed picture (`kp::VideoFrame`: width, height, format, pixels, label) drawn on a canvas in the decoder's tab - analog TV, screen-leakage (TEMPEST); set `.video = true` (see below) |
@@ -568,7 +569,7 @@ times (doa-per-talker.md *Late packets*); report each sample of a talker once
 talker's committed samples on the same channel withdraws both (the
 late-overlap rule): name a transmitter only where you are sure it is the one
 keying. An older kraken_doa ignores the request
-(wire `STREAM_KEEP` 49) and never answers: `stream_reach_s()` stays 1.25 s, so
+(wire `STREAM_KEEP` 50) and never answers: `stream_reach_s()` stays 1.25 s, so
 the same code gives the last 1.25 s there. The offline test: "(stream) 30.0
 s asked, 30.0 s kept (24000 Hz, 5 antennas)" and "stream kept: 30.0 s
 (granted)" in the summary (antennas: `--channels`, else 5). Like kraken_doa,
@@ -764,6 +765,92 @@ single frequency networks in that format, `plugins/cells/tools/cell_gen.cpp`
 LTE / NR cells, `plugins/dab/tools/dab_gen.cpp` DAB networks (each
 transmitter with its own TII code - packet talkers with their own
 covariances, `t.cov`).
+
+## Secret options and private output
+
+Some signals can be decoded only with a key the user holds - a private
+channel's key they are AUTHORIZED to use (a Meshtastic private channel: the
+`lora` plugin's `keys`). Such a key is a secret: it must never be logged,
+shown again, saved with the VFO, put into a recording or sent to a browser or
+the AI assistant. A plain option can't be that (its value is echoed to every
+page, saved per VFO, copied into recordings' metadata), so the SDK has a
+separate path:
+
+```cpp
+// the 7th field: {key, label, def, choices, help, hidden, secret}
+{"keys", "Private channels", "", "", "<help: what to enter, for AUTHORIZED channels only>", false, true}
+
+void secrets(const std::string& key, const std::vector<kp::Secret>& entries) override {
+    // the option's WHOLE list (label = the user's name for it, value = the secret),
+    // once at start (possibly empty) and again each time it changes
+}
+```
+
+- **The store**: the user enters entries (a name + the secret) in the panel's
+  secret control; kraken_doa keeps them receiver-wide (not per VFO) in
+  `secrets/decoder_secrets.json` (owner-only), never in the VFO settings. The page
+  only ever sees the labels; a stored value is never shown again. Every
+  running instance of the plugin gets the list (wire `SECRETS` 10). A plugin
+  the AI assistant changed and the user has not trusted gets an empty list.
+- **Never** print, log, show or send a value: not in a fact, an event, a
+  table, `Host::log`, an exception's text or an error message - name a bad
+  entry by its label ("Ops: not a valid key"). Keep values in memory only.
+  A secret option's value never arrives through `option()`, and `DIGITAL_OPT`
+  for it is dropped by both ends.
+- **Use**: only on what the entry is for (Meshtastic: packets whose channel
+  hash matches that channel) - never "try every key on every packet", never
+  derive, guess, recover or brute-force a key.
+- **Private output**: everything you derive from a secret's use (events,
+  table rows and details, map points, talker labels and positions, messages,
+  raw frames) goes inside a `kp::PrivateScope` naming the entries' labels:
+
+  ```cpp
+  {
+      kp::PrivateScope ps(host, {entry.label});
+      host.event("Ops: text from !a1b2c3d4: ...");
+      host.table_row(node, cells);
+      host.map_point(pt);
+  }   // the scope ends here
+  ```
+
+  A row or talker that mixes sources is sent with every label that
+  contributed. Don't nest scopes (the inner one's end ends it). Audio sent
+  while a scope is open is scoped too: played live, but not given to Voice
+  to Text or the recorder unless kept; trunk reports sent in a scope that is
+  not kept are not followed. Facts, `valid()`, `Host::log`, plots, video and
+  option choices are not scoped: put nothing decoded with a secret into
+  them. Header-only output (an ID from the clear header, a frequency) needs
+  no scope. A label must be one the user entered as it is: one that
+  `clean_text` would change (control characters, invalid UTF-8) is sent as
+  `?`, and the receiver takes a scope it can't read whole (over 32 labels or
+  4096 bytes, an empty or unclean label) as private and never kept.
+- **What the receiver does with it**: scoped output is shown live on the page
+  like any other, and kept - the decoder log, the AI assistant's tools,
+  array calibration, the web mapper / incidents - only when the user turned
+  **Keep** on for every label's entry (off by default; an unknown label counts
+  as off). The talker's ID and bearing stay either way.
+- **Older hosts**: `decoder --info` writes a secret option as hidden too
+  (`options_tsv` sixth field `1`, seventh `1`; JSON `"hidden":true,
+  "secret":true`), so a kraken_doa from before draws no control for it (nobody
+  types a key into a field that would be saved and echoed); it never sends
+  `SECRETS`, so the plugin decodes as without keys. An older plugin with a new
+  kraken_doa: no secret options, nothing changes.
+- **Offline**: `decoder --file x.cf32 --secret keys:Ops=<value>` (repeatable;
+  the label is everything up to the first `=`; `--opt` refuses a secret key).
+  The value is on the command line - in `/proc/<pid>/cmdline`, `ps` and the
+  shell's history: `--secret` is for TEST keys only, never a real one.
+  Every line printed for output sent inside a scope - and the summary's
+  rows, map points, talkers, packets, spatial transmitters and talker
+  bearings whose label (or last update) was sent in one - starts with
+  `[private <labels joined by ,>] `, so a test can check the scoping;
+  `private scopes opened: N` in the summary. Use invented TEST keys only,
+  never a real one.
+- **Limits** (both ends): label 1-64 bytes of UTF-8 without control
+  characters (`kp::wire::secret_label_ok`), value 1-1024 bytes of printable
+  ASCII (`secret_value_ok`), 16 entries per option.
+- **Wire**: `SECRETS` = key `\0` then label `\0` value `\0` per entry (the
+  whole list); `PRIVATE` (49, plugin -> kraken_doa) = the labels joined by
+  `\n`, `""` = the scope ends; sent only when the scope changes.
 
 ## Trunked systems (grants, calls: trunk following)
 

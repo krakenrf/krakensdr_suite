@@ -14,7 +14,7 @@ The KrakenSDR suite is made of separate programs under different licences:
                                                      (gr-krakensdr_v2/LICENSE)
 
   kraken_doa_v2/     KrakenSDR DoA software,         KrakenSDR Source Available
-                     including its decoder plugins   Licence 1.0
+                     including its decoder plugins   Licence 1.1
                      and their library plugins/lib   (kraken_doa_v2/LICENSE)
                      - except the parts below
 
@@ -41,13 +41,28 @@ The KrakenSDR suite is made of separate programs under different licences:
 
   The documentation in the repository root (README.md, DOCKER.md,
   WINDOWS.md, CONTRIBUTING.md, CLAUDE.md) and in     KrakenSDR Source Available
-  docs/                                              Licence 1.0
+  docs/                                              Licence 1.1
 
 The KrakenSDR DoA software is free for personal and hobbyist use, and
 organisations may evaluate it free of charge for up to 180 days (testing, not
 yet relying on it in their work). Deploying it and other commercial use need
 a licence from KrakenRF Inc. - contact thekraken@krakenrf.com. Commercial
 licences include kraken_doa_v2/COMMERCIAL_TERMS.md.
+
+The KrakenSDR DoA software is licensed for use with the receivers KrakenRF
+Inc. supports (the KrakenSDR and the KerberosSDR, and ordinary RTL-SDRs as
+independent tuners). Only KrakenRF Inc. decides which receivers it may be
+used with: using it with other receiver hardware, or changing it to work
+with other receiver hardware, needs KrakenRF's written approval (section 2A
+of kraken_doa_v2/LICENSE). This does not limit what the GNU General Public
+License lets you do with Heimdall or the GNU Radio module themselves.
+
+The KrakenSDR Source Available Licence is governed by the laws of the State
+of Wyoming and the federal laws of the United States of America.
+Its current version (1.1) is the one KrakenRF Inc. offers the KrakenSDR DoA
+software under - its earlier releases and the earlier commits in this
+repository's history included, whatever licence file they hold (section 14
+of kraken_doa_v2/LICENSE).
 
 The programs communicate with each other over network connections (TCP ports
 8091 / 8092); each one is used and distributed under its own licence. Files

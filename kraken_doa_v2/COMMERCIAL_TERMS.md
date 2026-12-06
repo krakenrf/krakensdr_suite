@@ -1,6 +1,6 @@
 # KrakenSDR Commercial Licence - Standard Terms
 
-Version 1.0 (2026-10-23) - KrakenRF Inc.
+Version 1.1 (2026-12-06) - KrakenRF Inc.
 
 These terms are part of every Commercial Licence that KrakenRF Inc.
 ("KrakenRF") grants for the KrakenSDR DoA software, unless the Commercial
@@ -33,6 +33,12 @@ the term and within the scope of the Commercial Licence, to install, run,
 copy and modify the Software for the Customer's business purposes, including
 Commercial Use. Distributing, reselling, sublicensing or hosting the Software
 for others is permitted only as far as the Commercial Licence says.
+
+The licence covers the Software for use with Supported Hardware only
+(section 2A of the Source Available Licence): the receivers KrakenRF
+supports. Using it with other receiver hardware, or changing it to work with
+other receiver hardware, is permitted only as far as the Commercial Licence
+names that hardware.
 
 ## 3. Fees, support and updates
 
@@ -116,20 +122,22 @@ not change that program's licence.
 KrakenRF does not indemnify the Customer against third-party intellectual
 property claims unless the Commercial Licence says so.
 
-## 9. Business use and consumer law
+## 9. Business use, consumer law and U.S. Government customers
 
-The Customer acquires the Software for the purposes of a business. The
-parties agree that, to the extent permitted by section 43 of the Consumer
-Guarantees Act 1993 (New Zealand), that Act does not apply, and that, to the
-extent permitted by section 5D of the Fair Trading Act 1986 (New Zealand),
-sections 9, 12A, 13 and 14(1) of that Act do not apply, and that it is fair
-and reasonable for the parties to be bound by this section.
+The Customer acquires the Software for the purposes of a business, not as a
+consumer, and the parties agree that, to the extent the law allows, consumer
+protection laws do not apply to the Commercial Licence.
 
-Where the Australian Consumer Law or any other law gives the Customer a
-guarantee, right or remedy that cannot be excluded, these terms do not
-exclude it. Where that law allows KrakenRF's liability to be limited, it is
-limited, at KrakenRF's option, to supplying the Software again, repairing
-it, or paying the cost of either.
+Where a law gives the Customer a warranty, right or remedy that cannot be
+excluded, these terms do not exclude it. Where that law allows KrakenRF's
+liability to be limited, it is limited, at KrakenRF's option, to supplying
+the Software again, repairing it, or paying the cost of either.
+
+The Software was developed exclusively at private expense. For a U.S.
+Government customer it is "commercial computer software" and its
+documentation is "commercial computer software documentation", as those
+terms are used in 48 C.F.R. 12.212 and 48 C.F.R. 227.7202; the Government
+receives them with only the rights the Commercial Licence gives.
 
 ## 10. The Customer's responsibilities
 
@@ -150,7 +158,12 @@ Sections 4 (for claims made during the Warranty Period), 5, 6, 7, 8, 9 and
 
 ## 12. General
 
-The law and courts that govern the Commercial Licence are those it names.
+The law and courts that govern the Commercial Licence are those it names. If
+it names none, they are those of the Source Available Licence (its section
+14): the laws of the State of Wyoming and the federal laws of the United
+States of America, and the state and federal courts located in Wyoming; the
+United Nations Convention on Contracts for the International Sale of Goods
+does not apply.
 The Commercial Licence and these terms are the entire agreement between the
 parties about the Software, and replace any earlier agreement or statement
 about it. If a provision is held unenforceable, it is changed only as far as
