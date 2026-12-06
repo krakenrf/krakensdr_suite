@@ -2853,9 +2853,19 @@ void run_cap(int rounds, uint64_t seed) {
                                   const std::vector<size_t>& b, size_t mn, size_t mb) {
         return R::cap_tracks(std::vector<uint8_t>(v.size(), 0), s, hz, b, mn, mb);
     };
+    const CapFn none = [](const std::vector<uint8_t>&, const std::vector<double>&, const std::vector<double>&, const std::vector<size_t>&,
+                          size_t, size_t) { return std::vector<size_t>(); };   // (the review's C7: nothing sent)
+    const CapFn one_short = [](const std::vector<uint8_t>& v, const std::vector<double>& s, const std::vector<double>& hz,
+                               const std::vector<size_t>& b, size_t mn, size_t mb) {   // (C7: stops one track early)
+        std::vector<size_t> out = R::cap_tracks(v, s, hz, b, mn, mb);
+        if (!out.empty()) out.pop_back();
+        return out;
+    };
     const std::vector<std::pair<const char*, CapFn>> cases = {{"R11 cap_tracks", R::cap_tracks},
                                                               {"mutant: R11 a too-big track skipped", skip_big},
-                                                              {"mutant: R11 in view ignored", view_ignored}};
+                                                              {"mutant: R11 in view ignored", view_ignored},
+                                                              {"mutant: R11 nothing sent", none},
+                                                              {"mutant: R11 one track short", one_short}};
     const auto check = [](const CapFn& f, const std::vector<uint8_t>& v, const std::vector<double>& s, const std::vector<double>& hz,
                           const std::vector<size_t>& b, size_t mn, size_t mb) -> std::string {
         const std::vector<size_t> out = f(v, s, hz, b, mn, mb);
@@ -2874,6 +2884,9 @@ void run_cap(int rounds, uint64_t seed) {
         });
         for (size_t k = 0; k < out.size(); k++)
             if (out[k] != ord[k]) return "not a prefix of the order";
+        // the prefix is maximal (C7, 2026-12-06): it stops only at the cap, at the end, or where the next
+        // track in the order would break the byte limit
+        if (out.size() < mn && out.size() < ord.size() && used + b[ord[out.size()]] <= mb) return "stops early (the next track fits)";
         return "";
     };
     for (size_t c = 0; c < cases.size(); c++) {

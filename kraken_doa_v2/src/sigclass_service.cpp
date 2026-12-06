@@ -1154,23 +1154,25 @@ void worker() {
             sweep::busy_map(busy);
         }
         // R12: no plan yet (or no store): waiting for the sweep
+        // a range change: other hops - the trackers, the hops' looks and a hold's snapshots go (R8); a
+        // change of tuners, dwell or resolution keeps them (the same hops). Checked BEFORE the plan is
+        // ready (the review's C5, 2026-12-06: while the new range's store was still empty - a paused
+        // sweep keeps it empty - the old range's tracks went on being published)
+        if (sw_range != lp.range_key) {
+            sw_range = lp.range_key;
+            sw_clear_tracks();
+            sw_seq.assign(size_t(std::max(lp.H, 0)), -1);
+            sw_first.assign(size_t(std::max(lp.H, 0)), 0);
+            sw_q.clear();
+            sw_qi = 0;
+            sweep_publish(lp, busy);
+        }
         if (!lp.ok) {
             sw_q.clear();
             set_parked("waiting for the sweep");
             publish(false);
             rest(500);
             return;
-        }
-        // a range change: other hops - the trackers, the hops' looks and a hold's snapshots go (R8); a
-        // change of tuners, dwell or resolution keeps them (the same hops)
-        if (sw_range != lp.range_key) {
-            sw_range = lp.range_key;
-            sw_clear_tracks();
-            sw_seq.assign(size_t(lp.H), -1);
-            sw_first.assign(size_t(lp.H), 0);
-            sw_q.clear();
-            sw_qi = 0;
-            sweep_publish(lp, busy);
         }
         if (sw_seq.size() != size_t(lp.H)) {
             sw_seq.resize(size_t(lp.H), -1);
