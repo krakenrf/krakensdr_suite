@@ -2707,7 +2707,14 @@ this is the wire as built - where it differs from that file, the paragraph says 
    `p25`: `BRG_HIST_IDW:..:dmr:..` does not list that track and `Xdmr` does not find the dmr era there (its points
    are stored; the `I` handle of the track - the text under any plugin - shows both eras); `Xp25` reads only the
    p25 points on it. A directory per (track, text, plugin) would lift it - a change of what is stored, outside
-   this work (`t_nav plug` fixes the behaviour).
+   this work (`t_nav plug` fixes the behaviour). The filter itself works per ID per MINUTE piece: a piece (one
+   minute of one track) keeps ONE plugin per text too - the latest non-empty one reported in that minute
+   (`Piece::add`, `bearing_ids.cpp`). So (a) a text reported under two decoders within one minute counts that whole
+   minute under the later one (the review's `plug2`, `out2_plug2.txt`: "1203" of `dmr` 1200..1229 s, of `p25`
+   1230..1259 s - `Xp25` counts 1200..1259, `Xdmr` nothing); (b) points reported with an empty plugin before the
+   decoder named itself count, in the minute it named itself, under that decoder, and in a minute of their own
+   under none that the track's directory entry has ("77" without a plugin 100..199 s, of `p25` 300..399 s on
+   another minute: `Xp25` finds 300..399 only, `X.` nothing); the `I` handle shows every point.
 2. **Jumping to activity.** `BRG_HIST_NEXT` finds the nearest run of heard seconds before / after a time over the
    subject's whole recording; `BRG_HIST_ACT` counts heard seconds per row over a long span (the overview strip).
 
@@ -2725,7 +2732,11 @@ them: a flush of 16 minute rows 0.47-0.57 ms against 0.31-0.34 without (the revi
 is updated per heard minute row). Each is built on its own after the schema (fix round 1, F7): one that cannot
 be built (a full disk, an object of its name in the way) is said in one stderr line and the store opens and
 records as before; the questions that use it still answer, from the tables (IDW / the X tracks a scan of `ids`,
-NEXT / ACT of a VFO the minute rows) - slower, never refused (`t_nav idxfail`).
+NEXT / ACT of a VFO the minute rows) - slower, never refused (`t_nav idxfail`). The scan is NOT charged against
+the read limits (fix round 2, G3 - said, not changed: it is one SQLite step that cannot be cut midway; only the
+rows it returns are charged): the review's `p_nav noidx 500000 4 300000 48` (2,000,000 minute rows, warm cache) -
+NEXT of a track 206-221 ms against 0.1 with the index, ACT of a track whole 256 ms against 24, IDW / NEXT of an X
+113-118 ms against 0.1. Only after a failed build, which stderr says; every open tries to build it again.
 
 **"Heard"** - one meaning per subject, the seconds its `BRG_HIST_Q` rows count as heard (`on`):
 - An ID (`I` / `X`): a second with a point of it (any track of an X handle; a second heard on two tracks is ONE
@@ -2810,7 +2821,7 @@ of the span over all of them). Same bounds as an I handle (history / traces <= `
 `BRG_HIST_NEXT:<req>:<subject>:<t>:<dir>:<gap>` - the nearest run of heard seconds beyond `t`:
 
     {"brg_hist_next":{"req":10,"vfo":-1,"track":0,"h":"<subject as sent>","t":t,"dir":-1,"gap":30,"found":true,
-      "t0":s,"t1":s,"n":k,"arch":false,"ok":true,"cut":false,"cut_cap":false,"ms":1}}
+      "t0":s,"t1":s,"n":k,"to":s,"arch":false,"ok":true,"cut":false,"cut_cap":false,"ms":1}}
 
 - `dir` -1: the newest heard second < t, extended backwards while two neighbouring heard seconds are at most `gap`
   apart; 1: the oldest > t, forwards. `t0` / `t1` the run's first / last heard second (inclusive), `n` its heard
@@ -2818,27 +2829,53 @@ of the span over all of them). Same bounds as an I handle (history / traces <= `
   X. `t`: digits (<= 12) with an optional fraction of 1-9 digits, floored; `dir` exactly `-1` or `1`; `gap` 1-86400
   (digits, <= 5). Anything else: no answer.
 - Searched: the subject's whole recording (store and archives) from `t` away, in reading order, within the read
-  limit: `NAV_READ_MAX`, 2 MiB a question (fix round 1, F1; before, `ID_READ_MAX` 64 MiB). A byte bound, counted
-  as `ID_READ_MAX` is (a store row of seconds 400 bytes, a minute row 16, an archive block its bytes, an ID piece
-  its head / points - each BEFORE it is read), except that an archive block of seconds counts at least
-  `SEC_DECODE_ROW_BYTES` (32) a row: its rows are decoded one by one, and a steady signal's rows pack to under a
-  byte each - by its bytes alone 2 MiB held 30 days of such a beacon and took 1.4 s (found by the final run of fix
-  round 1, `beacon 30 7 30 0 30`). 32 a row = 65,536 rows a question, ~18 h of a VFO's seconds; 100 a row (tried)
-  cut `BRG_HIST_ACT` of a VFO's 30 h at 2000 rows at its newest 6 h (the model's 30 h worlds), 16 a row took
-  52-114 ms a step of the steady beacon. The same store gives the same answer, cut at the same place, whatever the
-  machine's load - a time bound would not, and could not be tested. 2 MiB is ~20 ms of the worst readings on
-  the dev machine (a signal heard a few seconds of every minute, noisy or steady: every minute read to the
-  second; 17-21 ms a step at load 8-11), so well under 150 ms on a Pi 4 if it is ~4x slower (not measured there). `found` false, `cut` false: nothing beyond `t`. `cut` true + `found` false: none
-  within what was read from `t` (the page says so). `cut` true + `found` true: the run is the nearest, AS FAR AS
-  READ: `t0` / `t1` are heard seconds and `n` the heard seconds between them - exactly; a page that asks again
-  from the far end (dir -1: `t` = the answer's `t0`; 1: its `t1`) gets the rest of the run, nothing counted twice,
-  nothing skipped (fix round 1, F3; before, a minute taken by its count put the end on the minute's near edge and
-  its whole count into `n`). A run complete before the limit is never `cut` (its next heard second was seen
-  beyond the gap, or nothing unread can join it). The search never skips: a cut means it stopped at the limit,
-  never a further run reported as the nearest (R-cut).
+  limit `NAV_READ_MAX`: 8 MiB a question (fix round 2, G2; 2 MiB in fix round 1, F1; before, `ID_READ_MAX` 64
+  MiB). A bound on the work, not on time: counted before each unit is read, in a unit of the time of one byte of
+  an ID piece's head (`ID_READ_MAX`'s byte, ~15 ns on the dev machine), each charge the MEASURED cost of what it
+  charges (`t_nav cost`; the table under **Costs**): a store query of ten minutes' seconds 520 + 5 a row it passes
+  + 11 more a heard row (~7.8 us, 75 ns, 165 ns), a store minute row 9 (~140 ns), an archive block of minutes its
+  bytes, an archive block of seconds 18 a row + 17/32 a byte (~270 ns a row decoded, up to ~8 ns a byte inflated),
+  an ID piece its head / points bytes, an archive ID block its bytes. 8 MiB = 100-135 ms of the costliest
+  readings here (load 3.5-4: archived seconds with noisy lobes, a busy track's heads, a damaged store's empty
+  queries). The same store gives the same answer, cut at the same place, whatever the machine's load - a time
+  bound would not, and could not be tested. Before fix round 2 a store row of seconds counted 400 (it takes
+  ~0.2-0.4 us): 2 MiB was 5-9 ms of a store's reading (the review); an archive block of seconds counted its bytes,
+  at least 32 a row (fix round 1: by its bytes alone 2 MiB held 30 days of a steady beacon, 1.4 s - `beacon 30 7 30
+  0 30`).
+- A step's first unit is read whatever it costs (fix round 2, G1): the first minute the reading reaches (a minute
+  row, an archive block of minutes, an ID piece or archive ID block), and the first heard minute's seconds - the
+  bound applies between units, never inside the first. Before, a block was refused whole: a step whose first
+  partly heard minute had its seconds in two archive blocks charged over the limit together answered `cut`,
+  `found` false - and so did every repeat (the review's beacon heard 60 s of 61 with random lobes, 1.49 MB a
+  block); an I / X NEXT on a busy track (300-500 IDs a minute) answered `cut`, `found` false after ~10-14 h of
+  heads with nothing to continue from (`p_nav busyid`).
+- `to` (fix round 2, G1; in every answer): the second the search reached - dir -1: every second in [`to`, `t`) was
+  searched; 1: every second in (`t`, `to`]. `found` true: the run's far end (`t0` for -1, `t1` for 1). `cut` true +
+  `found` false: where to ask again from - never `t`. Neither: the recording's edge searched to (dir -1 its first
+  second, 1 its last; `t` when `t` lies beyond it or there is no recording).
+- `found` false, `cut` false: nothing beyond `t`. `cut` true + `found` false: nothing heard in what was read - from
+  `t` to `to`. `cut` true + `found` true: the run is the nearest, AS FAR AS READ: `t0` / `t1` are heard seconds and
+  `n` the heard seconds between them - exactly (fix round 1, F3; before, a minute taken by its count put the end on
+  the minute's near edge and its whole count into `n`). A run complete before the limit is never `cut` (its next
+  heard second was seen beyond the gap, or nothing unread can join it). The search never skips: a cut means it
+  stopped at the limit, never a further run reported as the nearest (R-cut).
+- **A walk** (what a page does with a cut; `walk_to` in `t_nav` is the model): ask again with `t` = `to` while the
+  answer is `cut`. With nothing found yet, `cut` + `found` false says "nothing back to `to`" (forwards: "nothing
+  up to `to`") and the page asks again from `to` - a press may take a bounded number of steps, then say so and
+  offer more. With a run found (dir -1; 1 mirrored): an answer whose run ends (`t1`) within `gap` of the run's far
+  end continues it - add its `n`, its `t0` is the far end now, nothing counted twice, nothing skipped; an answer
+  with nothing within `gap` of the far end (found false with `to` at least `gap` beyond it, a run further away, or
+  not `cut`) completes it. A walk finds exactly what one unbounded search finds (`t_nav walk`: every subject kind,
+  limits from 0 to the real one, both directions, 3,840-4,800 walks a world; `busy`, `beacon3` - the review's
+  `busyid` / `beacon2` worlds).
 - `ok` false: a file the search REACHED could not be read (an archive file listed unreadable, or failing to open,
   in the part read; fix round 1, F8; before, any such file in the search's direction made it false even when the
-  run was found complete in a newer one). `arch`: archives were read.
+  run was found complete in a newer one); or a heard minute it read to the second has none of its seconds
+  anywhere (minute rows that say heard seconds the store and archives do not hold - a damaged store; fix round 2,
+  G4; before, `ok` true and the minute skipped as silent). Such a store's empty queries are charged (520 each), so
+  its search is bounded like any other: `t_nav year 30 1` (a year of minute rows heard 30 s each, no seconds) - 3
+  steps of 128 ms, `ok` false (before: 121-300 ms a step, `found` false with `ok` true - the review); BRG_HIST_ACT
+  says it with flag 2. `arch`: archives were read.
 - How (VFO / track): its heard minutes from `mins_on`, the open minute and the archives' minute blocks (only the
   blocks' integer columns: `File::block_cols`), merged in reading order; a minute whose seconds are all heard, or
   whose unheard ones are fewer than the gap and which lies within the gap of the run, is taken by its count; the
@@ -2860,7 +2897,9 @@ little-endian, 64-byte header then rows x u16:
     f64 c0, f64 c1, then rows x u16 (heard seconds in the row, saturating at 65535; row 0 the newest)
 
 - The grid is BRG_HIST_Q's: row r = [t1 - (r+1) bin, t1 - r bin), bin = (t1 - t0) / rows. Rows under a minute:
-  every heard second in its own row - row for row BRG_HIST_Q's heard rows. Rows of a minute or more (flag 8):
+  every heard second in its own row - row for row BRG_HIST_Q's heard rows, except a second whose middle lies
+  exactly on a row edge (below: they may differ by a row there - 38 of 120,176 heard rows under a minute in the
+  review's `small`; never when a row is a whole number of seconds). Rows of a minute or more (flag 8):
   each minute's heard seconds in the row of ITS MIDDLE - for every subject, an I / X too. BRG_HIST_Q's rows put
   each point (an I / X) in its own second's row, so where a row boundary cuts a minute the two can differ by a
   row (the review's `out_wire3.txt`: of 210 heard rows 10 only in Q, 13 only in ACT): ACT is the overview, Q the
@@ -2887,8 +2926,19 @@ little-endian, 64-byte header then rows x u16:
   seconds) is no longer sent (fix round 1, F4: a minute heard 10 s was 0 in every row of 2000 rows of 30
   minutes; a page may keep reading it as before - it never comes). A VFO / track counts the open minute's stored
   seconds too (F5). A VFO / track under a minute: a minute heard throughout from its count, every other heard
-  minute from its seconds (`sec_mask`), newest first, within twice `NAV_READ_MAX` (4 MiB, a block of seconds at
-  least 32 bytes a row: one question a view, not a walk - a VFO's 30 h at 2000 rows whole) - beyond, cut (flag 16, c0 the end
+  minute from its seconds (`sec_mask`), newest first, within `ACT_READ_MAX`: 10 MiB counted with NEXT's charges,
+  ~150 ms of the costliest reading here (fix round 2, G2; before, 4 MiB with a store row of seconds at 400 - the
+  newest 12.3 h of 33 h x 2000 of a beacon in the store, 37 %, in 5-9 ms; the review). One question a view, not a
+  walk: its bound decides what the page shows. The page asks `0:0` with the strip's pixels as rows, so a recording
+  under ~33 h gets rows under a minute. 33 h x 2000 whole (`t_nav beacon3`, load 3.6): a signal in the store (any:
+  a beacon heard 7 s of every 30 s for 10 days, 15.7 ms), a signal archived heard 7 s of every 30 s (69 ms), the
+  steady beacon's 30 days archived, the review's layout 2; NOT whole: a signal archived heard nearly every second
+  of every minute with noisy bearings (58 s of 60, 60 of 61: the 33 h cost 260-280 ms to read here - cut at ~57 %,
+  the newest ~19 h, in 150 ms; 16 h x 1000 whole, 124 ms) and with random (incompressible) lobes (stored by deflate,
+  ~2.8 ns a byte, charged as noisy ones, 3x their time: the newest 42 % in 47 ms; 16 h x 1000: 88 %). A minute heard
+  throughout is taken from its count, so a signal heard EVERY second costs nothing here. (A decoder of a block's
+  `t` / `nf` columns alone - they come before the lobes - would make these whole; not done in this round.) Beyond
+  the bound: cut (flag 16, c0 the end
   of the minute where it stopped: every row from c0 on is exact). An ID / X under a minute: the exact seconds with a point (from the points); a
   minute or more: from the heads (points per minute; a minute heard on two overlapping tracks read from its
   points, a second once).
@@ -2925,12 +2975,25 @@ every 60 s of writing, archives by the rotation):
   | **Fix round 1** (load 12-20; `t_nav beacon 10 7 30 1 30`, `t_nav idfiles 200`; the review's numbers at load 21 beside) | | | |
   | `BRG_HIST_NEXT` VFO, gap 30, a beacon heard 7 s of every 30 s for 10 days, noisy bearings (every minute read to the second - the worst reading) | 10 day files, 54.7 MB | 19-21 ms a step at load 8 (cut at 2 MiB, ~8 h); the walk from the far end 29-30 steps; before: 770 ms here, 1740 ms in the review, 50.6 MB, 260 file opens | at most 2 files opened a step (each once) |
   | ... steady bearings for 30 days (rows of under a byte: counted by the rows) | 30 day files, 1.8 MB | 17-21 ms a step at load 11, 42-43 steps; by the bytes alone (the first fix) 1.4 s, the whole 30 days in one answer | at most 2 files a step |
-  | ... gap 1 (the newest burst) / gap 86400 (every minute by its count) | the 10 days | 0.5 / 7.9 ms (load 12) | 0 / 10 files |
+  | ... gap 1 (the newest burst) / gap 86400 (every minute by its count) | the 10 days | 0.5 / 7.9 ms (load 12; the re-review: 0.4 / 14.2 ms at load 11.5) | 0 / 10 files |
   | `BRG_HIST_ACT` VFO 0:0, 2000 rows / the last 6 h, 2000 rows (by the second) / the last 30 h (by the second) | the 10 days | 5.2 ms (load 27) / 13.0 / 40.2 ms (load 8); the 30 h cut at 4 MiB counted, the newest 19 h covered (flag 16); the steady beacon's 30 h whole, 31 ms | 10 / 1 / 1 files |
   | `BRG_HIST_NEXT` VFO / I / X from the end, gap 60 (the newest call) | a VFO heard ~5 min of 25 a day for 200 days with an ID, a second VFO every 3rd day: 200 day files + the store | 6.8 / 2.4 / 2.6 ms; before: 6.5 / 55.5 / 53.8 ms (review: 4.5 / 38.9 / 62 ms) | 1 / 1 / 1 files; before 2 / 200 / 200 |
   | ... from the start forwards / from the middle back / forwards | the same | VFO 7.1 / 7.8 / 6.0, I 2.4 / 2.5 / 2.2, X 2.6 / 2.7 / 2.4 ms; before I / X 28-55 ms | 1 / 2 / 1 (VFO), 1 (I / X); before 100-200 |
   | `BRG_HIST_ACT` VFO / I / X 0:0, 2000 rows | the same | 47 / 4.5 / 4.6 ms (review: VFO 61 ms) | 200 / 7 / 7 files |
   | `BRG_HIST_Q` X the last day, 1440 rows / `BRG_HIST_AT` X the last hour / IDW | the same | 9.6 / 2.4 / 0.2 ms | 2 / 1 / 0 files |
+  | **Fix round 2: the charges** (`t_nav cost`: every question unbounded, best of 5, load 3.6; the time of a kind = the question's time over its count, where it is nearly all the question reads) | | measured | charged (units of ~15 ns) |
+  | a store query of ten minutes' seconds, rows or none | a year of minute rows heard 30 s each, no seconds: 52,560 empty queries + 525,600 minute rows, 485 ms | ~7.8 us | 520 |
+  | a store row of seconds passed / heard | a 2-day beacon in the store heard 7 of every 30 s / 58 of 60: 33 h x 2000 by the second, 118,798 rows, 15.3 / 25.1 ms | ~75 ns / ~165 ns more | 5 / +11 |
+  | a store minute row | a year of minute rows heard throughout (by their counts): 525,600 rows, 67-76 ms | ~140 ns | 9 |
+  | an archive block of seconds: a row / a byte | steady bearings (rows under a byte): 118,195 rows, 31.5 ms; noisy 7 of 30 s: 6.9 MB, 67 ms; noisy 58 of 60 s: 28.6 MB, 258 ms; random lobes: 42.2 MB, 120-142 ms | ~270 ns a row; ~5-8 ns a byte (noisy), ~2.8 (random: stored by deflate) | 18 a row + 17/32 a byte |
+  | a byte of ID heads (store) / of an archive ID block | a track with 500 IDs a minute for 6 h: 1.31 MB of heads, 20.1 ms / archived 1.83 MB, 22.5 ms | 15.4 / 12.2 ns | 1 / 1 |
+  | time over charge, every question measured | the above, 23 questions | 11-16 ns a unit (random lobes 5.8: overcharged) | |
+  | **Fix round 2: the bounds** (NEXT 8 MiB, ACT 10 MiB; `t_nav beacon3` / `busy` / `year`, load 3.5-4; walks from the far end, best of 3) | | | |
+  | `BRG_HIST_NEXT` VFO / track, gap 30, the beacon heard 7 s of every 30 s for 10 days, archived day by day / all in the store / half and half | 10 day files / the store / 5 files + the store | the walk 6 steps, the worst 99-101 ms / 1 step 113-123 ms / 4 steps 110-112 ms (fix round 1: 29-30 steps of ~20 ms) | |
+  | ... heard 58 s of every 60 s, 2 days archived / 60 of 61, random lobes / steady for 30 days | 2 day files 42.8 MB / 62.9 MB / 30 files 1.8 MB | 4 steps, the worst 119-134 ms / 5 steps, 40-49 ms / 6 steps, 115-119 ms | |
+  | `BRG_HIST_NEXT` I / X over a busy track (300 IDs a minute for 2 days; 500 for 12 h), from past the ID's last run back and from before its first forward | the store | 1 step, 106-108 ms / 41-42 ms - found (cd13d162: `found` false, `cut` true) | 7.27 / 2.62 M units |
+  | `BRG_HIST_NEXT` VFO over a damaged store's year (minute rows heard 30 s each / 20 s every 7th, no seconds) | the store | 3 steps of 128 ms / 2 of 105 ms, `ok` false (the review on cd13d162: 121-300 ms a step, `ok` true) | |
+  | `BRG_HIST_ACT` VFO, the newest 33 h x 2000 (by the second) | the beacon 7 of 30 s: in the store / archived / half and half; 58 of 60 archived; random lobes; steady 30 days | 15.7 ms / 69 ms / whole (see the final run) ; 150 ms cut at 57.6 % (16 h x 1000 whole, 124 ms); 47 ms cut at 42 %; 31.6 ms - every whole one exact against the model | |
 
   Budgets (the work order's; the target is a Pi 4, 3-5 x slower): IDW <= 5 ms - 0.14 ms; X forms <= 1.3 x the sum
   per track - 0.98-1.05 x (checked by `t_nav host 7 100 x`); ACT of a VFO over 200 files <= 150 ms - 36-49 ms; ACT of an
@@ -2942,10 +3005,11 @@ every 60 s of writing, archives by the rotation):
   files`, also that a search opens only the files it reaches). Over ~300 ms: an X's `BRG_HIST_Q` over 7 days of IDs heard every second, as the I handle's own (600-775
   ms in fix round 3's table): it decodes every point (the history's cells need them) and the read limit bounds it
   (64 MiB over all tracks together - here just under it; more and it is cut, flag 16). Since fix round 1 every
-  NEXT stops at `NAV_READ_MAX` (2 MiB): a run longer than what 2 MiB holds is answered `cut`, as far as read (the
-  week-long run of 100 IDs above: ~45 ms at ~22 ms a MB of heads, where it was 220 ms), and the page walks on from
-  its far end; the worst VFO readings (a beacon, every minute read to the second) 17-21 ms a step at load 8-11. The
-  "worst case 33 ms" above was not the worst case: the review's beacon took 1740 ms (F1).
+  NEXT stops at `NAV_READ_MAX` (8 MiB counted since fix round 2, ~100-135 ms of the costliest readings here): a
+  run longer than that holds is answered `cut`, as far as read (the week-long run of 100 IDs above: 8 MiB of its
+  10 MB of heads a step, ~125 ms, where it was 220 ms), and the page walks on from `to`. The "worst case 33 ms" above was not
+  the worst case: the review's beacon took 1740 ms (F1). On a Pi 4 (~3-5x slower, not measured) a step is
+  ~0.3-0.6 s: the bound is a count, so it holds the same place there.
   In the e2e test (two P25 VFOs, 130 s): every new form answered in 0.2-1.4 ms over the socket.
 
 **Trunked voice VFOs** (the premise of the X handle; `docs/dev/trunk-following.md`, `trunk_follow.cpp`): a voice
@@ -7456,3 +7520,41 @@ turned into checks) and run on 8827081a, where they failed; then fixed.
   1-10 (4 h / 30 h), `t_fix` 33 modes + seedcmp, `mutants_fix` 41 of 41, `t_ids` 40 seeds x 200, `mutants_ids`
   14 of 15 (m15 survives as in every run since the IDs rounds), `t_inv`, e2e: P25 25 / 25, compat_ids 3 / 3,
   nav 23 / 23, compat with 18415180's page 9 / 9.
+
+### An ID on every frequency, jumping to activity: the receiver's fix round 2 (2026-12-07)
+
+The re-review of cd13d162 (its probe `p_nav` modes `beacon2`, `busyid`, `plug2`, `noidx`, `year`; job c76725df
+`ur/out2_*.txt`) found nine of fix round 1's twelve findings fixed and the old forms identical, and three reachable
+problems that came with the new bound (G1, G2) plus smaller ones (G3-G5, four false doc sentences). The checks
+were written first (`r3/t_nav_f2.inc`, the review's worlds turned into checks) and failed on cd13d162 - `walk`: no
+`to`; `busy 500 720`: I / X NEXT `found` false, `cut` true; `year 30 1`: `ok` true, 252-269 ms a step; `beacon3`:
+a walk stuck inside the run - then the receiver was fixed.
+
+- G1 (a step always gets past its first unit; `to`): `rd_take(n, force)` - the first key of `each_heard_min` /
+  `each_piece_x` (its minute rows, archive minute blocks, ID heads and blocks), the first minute `each_piece_x`
+  gives (its points) and the first heard minute's seconds (`sec_mask`'s store query and blocks) are read whatever
+  they cost. `to` in every NEXT answer (the run's far end; the first unread second's neighbour under a cut; the
+  recording's edge - `subj_span`, ACT `0:0`'s span, now shared). Checked by walks against the model: `walk`
+  (the small worlds of `small`, every subject - VFO, track, I, X -, 40 starts, the limit swept 0, 1, 16, 100, 400,
+  1,000, 3,000, 10,000, 30,000, 100,000, 300,000 and the real one, both directions: 3,840-4,800 walks a world,
+  every step checked - `to` there, on the right side, progress under a cut, nothing heard in the searched part,
+  the far end, the recording's edge -, and the walk's result the model's), `busy` (500 IDs a minute for 12 h, 300
+  for 2 days: "Z" in the first and last 20 s, from both ends and from past a run), `beacon3` (the review's beacon2
+  worlds: walks for gaps 30 / 1 / 86400 on the track and the VFO).
+- G2 (charges by measured cost): `t_nav cost` measures each kind of read where it is nearly all a question reads
+  (per-kind counters `rd_n_`); the charges in the unit of a byte of heads (the table under **Costs**);
+  `NAV_READ_MAX` 8 MiB, `ACT_READ_MAX` 10 MiB (a VFO's / track's rows under a minute; an ID's ACT keeps
+  `ID_READ_MAX`). Every whole ACT in `beacon3` equals the model row for row; a cut one is exact from c0 on.
+- G3: said in **Indexes** (not charged: one SQLite step).
+- G4: `ok` false / flag 2 for a heard minute whose seconds are nowhere; an empty store query charged 520.
+- G5: the per-minute plugin said in the limit paragraph (no code change).
+- Doc: ACT's "30 h whole" sentence replaced by the layouts measured; the walk with `to` and what a page does on
+  `cut` + `found` false; "row for row" qualified at a row edge; the X track choice in NATIVE_APP_API.md; the
+  re-review's gap-86400 row.
+- Mutants (`r3/mutants_f2.py`, built one at a time): 12 of 12 caught - G1 (a) 2 (`sec_mask`'s first minute, `each_heard_min`'s
+  first key not forced), G1 (b) 2 (`each_piece_x`'s first key / first minute's points not forced), G1 2 (`to` = `t` under a
+  cut; `to` = `t` where nothing is found - the second caught only after the walk check was given the model's
+  watched seconds as the recording's edge), G2 3 (a store row of seconds 400; ACT's 4 MiB; an archived seconds block
+  by its bytes only - a 698 ms step of the steady 30-day beacon), G4 3 (`ok` true; the empty query free - 464 ms a
+  step; ACT without flag 2). The four G1 (a) / (b) mutants fail their walks at once ("cut without progress"); the
+  mode then runs into its time limit (every walk at limit 0 creeps a minute a step).

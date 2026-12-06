@@ -99,19 +99,22 @@ BH_TESTABLE size_t ID_KEEP_MAX = size_t{96} << 20;   // (a trace answer's pieces
 // an ID on every frequency (2026-12-06): an X handle's questions read at most this many of its tracks (the directory's
 // entries nearest the span's end; more: said - the trailer's / ACT's flag 64, IDT's flag 4, "cut_cap")
 constexpr size_t X_TRACKS_MAX = 64;
-// jumping to activity: a store row of seconds counted as this many bytes read (BRG_HIST_NEXT of a VFO / track)
-constexpr int64_t SEC_ROW_BYTES = 400;
-// (fix round 1, F1) BRG_HIST_NEXT and BRG_HIST_ACT read at most this many bytes (counted as ID_READ_MAX's: before a
-// row / block is read - a byte bound, not a time bound: the same store gives the same answer, cut at the same place,
-// whatever the machine's load; ~100 ms on the dev machine for the worst reading, seconds of a signal heard a few
-// seconds of every minute) - beyond, the answer is what was read, cut there and saying so
-BH_TESTABLE int64_t NAV_READ_MAX = int64_t{2} << 20;
-// an archive block of seconds counts against a read limit as at least this much a row: its rows are decoded one by
-// one, and a steady signal's rows pack to under a byte each - 2 MiB of such blocks held 30 days of a beacon, 1.4 s
-// to read (fix round 1); by the rows, a question's work is bounded whatever the bytes (~0.6 us a row decoded here:
-// 2 MiB = 65,536 rows, ~18 h of a VFO's seconds, ~40-60 ms). BRG_HIST_ACT's rows under a minute (one question a
-// view, not a walk) read twice NAV_READ_MAX: a VFO's 30 h at 2000 rows whole
-constexpr int64_t SEC_DECODE_ROW_BYTES = 32;
+// jumping to activity (fix round 2, G2): what a question reads is charged by its measured time, in a unit of the
+// time of one byte of an ID piece's head - ID_READ_MAX's byte, ~15 ns on the dev machine (t_nav cost: 15.3 ns a byte
+// of a busy track's heads in the store, 12.1 ns archived; docs/dev/bearing-history.md has the table):
+// a store query of ten minutes' seconds: ~7.8 us however few rows (a damaged store's empty reads too - G4), ~75 ns a
+// row it passes, ~165 ns more a heard one
+constexpr int64_t sec_query_cost(int64_t rows, int64_t heard) { return 520 + rows * 5 + heard * 11; }
+constexpr int64_t MIN_ROW_COST = 9;   // a store row of a minute (~140 ns: a year of them, 76 ms)
+// an archive block of minutes: its bytes read (its integer columns: a few hundred bytes a day - not measurable apart)
+constexpr int64_t ar_min_cost(int64_t bytes) { return bytes; }
+// an archive block of seconds: ~270 ns a row decoded and up to ~8 ns a byte inflated (noisy lobes; smoother ones
+// deflate better, and cost less a row; incompressible ones are stored by deflate, ~2.8 ns a byte: charged 3x their
+// time). A steady signal's rows pack to under a byte each: by its bytes alone 2 MiB of them held 30 days, 1.4 s (fix
+// round 1) - by its rows too, never under its time
+constexpr int64_t ar_sec_cost(int64_t bytes, int64_t rows) { return rows * 18 + bytes * 17 / 32; }
+BH_TESTABLE int64_t NAV_READ_MAX = int64_t{8} << 20;
+BH_TESTABLE int64_t ACT_READ_MAX = int64_t{10} << 20;   // (BRG_HIST_ACT of a VFO / track under a minute: ~150 ms here - one question a view)
 constexpr size_t QUEUE_MAX = 20000;         // frames waiting for the thread
 constexpr size_t RQUEUE_MAX = 20000;        // legacy rows waiting for the thread
 constexpr int64_t SYNC_MS = 30000;          // a session's file is made durable this often (as the logger did)
@@ -2636,10 +2639,14 @@ struct Worker {
     // read, complete, and nothing older (from: the oldest minute it may hold, lo when nothing was cut)
     int64_t rd_left_ = INT64_MAX, rd_bytes_ = 0;   // (rd_bytes_: what the last question read - its tests)
     bool rd_cut_ = false;
+    // (fix round 2, G2) what the last question read, by kind - its tests and the doc's costs
+    enum RdKind { RD_SEC_ROWS, RD_SEC_QUERIES, RD_MIN_ROWS, RD_AR_MIN_BYTES, RD_AR_SEC_BYTES, RD_AR_SEC_ROWS, RD_HEAD_BYTES, RD_PTS_BYTES, RD_AR_ID_BYTES, RD_KINDS };
+    int64_t rd_n_[RD_KINDS] = {};
     void rd_begin(int64_t limit = ID_READ_MAX) {
         rd_left_ = limit;
         rd_cut_ = false;
         rd_bytes_ = 0;
+        for (auto& x : rd_n_) x = 0;
     }
     // (fix round 1, F1) a question's archive files: each opened once whatever its readers (each_heard_min, sec_mask,
     // each_piece_x) while a NavFiles of the question lives; without one each reader opens its own
@@ -2675,9 +2682,11 @@ struct Worker {
         rd_left_ = INT64_MAX;
         return rd_cut_;
     }
-    // n bytes to read: within the limit (counted), or not (the question is cut there)
-    bool rd_take(int64_t n) {
-        if (n > rd_left_) {
+    // n bytes to read: within the limit (counted), or not (the question is cut there). force (fix round 2, G1): read
+    // whatever it costs - a step's first unit (the reading's first key, the first minute given): counted, and the
+    // limit then passed cuts the reading at the next unit - so a step always gets past where it started
+    bool rd_take(int64_t n, bool force = false) {
+        if (n > rd_left_ && !force) {
             rd_cut_ = true;
             return false;
         }
@@ -2787,6 +2796,10 @@ struct Worker {
             return !first;
         };
         int64_t cut_min = NONE_T;   // (a minute whose points passed the read limit when it was given: not given)
+        // (fix round 2, G1: a step's first unit read whatever it costs - every source's rows / blocks of the first key
+        // read, the points of the first minute given: the reading always gets past where it started)
+        int64_t w_first = NONE_T;
+        bool given_any = false;
         // a minute complete (no source left unread may hold it): its pieces to f, track by track
         auto give = [&](int64_t t, std::map<int64_t, std::vector<Held>>& m) {
             std::vector<Held> hs;
@@ -2814,10 +2827,13 @@ struct Worker {
                 nd[i] = need(hs[i].d) ? 1 : 0;
                 if (hs[i].kind == 2 && nd[i]) lazy += hs[i].pn;
             }
-            if (lazy > 0 && !rd_take(lazy)) {
+            const bool first_given = !given_any;
+            given_any = true;
+            if (lazy > 0 && !rd_take(lazy, first_given)) {
                 cut_min = t;
                 return false;
             }
+            rd_n_[RD_PTS_BYTES] += lazy;
             for (size_t i = 0; i < hs.size(); i++) {
                 Held& h = hs[i];
                 if (h.kind == 0) {
@@ -2987,6 +3003,8 @@ struct Worker {
                 continue;
             }
             if (w == NONE_T) break;
+            if (w_first == NONE_T) w_first = w;
+            const bool frc = w == w_first;
             if (sb && !first_of(nb, ns)) {
                 // the store's rows of minute ns of one track: held with the others of the minute (several rows of its
                 // key, or an archive piece read or to read may hold it: its points read now, to be combined)
@@ -2995,10 +3013,12 @@ struct Worker {
                 const bool several = sev.count({tr, t}) || (bt != buf.end() && bt->second.count(tr)) || may_hold(tr, t);
                 while (sb->row && sqlite3_column_int64(sb->st, 0) == t) {
                     const int64_t hb = sqlite3_column_int64(sb->st, 2), pn = sqlite3_column_int64(sb->st, 3);
-                    if (!rd_take(several ? hb + pn : hb)) {
+                    if (!rd_take(several ? hb + pn : hb, frc)) {
                         stop = true;
                         break;
                     }
+                    rd_n_[RD_HEAD_BYTES] += hb;
+                    if (several) rd_n_[RD_PTS_BYTES] += pn;
                     Held h;
                     h.d.track = tr;
                     h.d.t0 = t;
@@ -3016,10 +3036,11 @@ struct Worker {
                             buf[t][tr].push_back(std::move(h));
                         } else {
                             const bool nd = need(h.d);
-                            if ((nd || keep) && !rd_take(pn)) {
+                            if ((nd || keep) && !rd_take(pn, frc)) {
                                 stop = true;
                                 break;
                             }
+                            if (nd || keep) rd_n_[RD_PTS_BYTES] += pn;
                             bool good = true;
                             if (nd) good = bids::dec_pts(sqlite3_column_blob(sb->st, 5), static_cast<size_t>(pn), &h.d, want);
                             else if (keep) {
@@ -3045,10 +3066,11 @@ struct Worker {
                 const auto& fi = files[x.fi];
                 arch::File* af = open[x.fi];
                 if (!af) continue;
-                if (!rd_take(x.b.bytes)) {
+                if (!rd_take(x.b.bytes, frc)) {
                     stop = true;
                     break;
                 }
+                rd_n_[RD_AR_ID_BYTES] += x.b.bytes;
                 if (!af->id_block_data(x.b.id, &data)) {
                     read_fail(fi.name, af->last_rc(), rc_why(*af, ""));
                     ok = false;
@@ -4014,7 +4036,7 @@ struct Worker {
         std::map<int64_t, std::pair<int, bool>> buf;   // minute -> heard seconds, from an archive
         std::string data;
         std::vector<arch::MinRow> rowsv;
-        int64_t w = NONE_T;
+        int64_t w = NONE_T, w_first = NONE_T;   // (fix round 2, G1: the first key's rows / blocks read whatever they cost)
         for (;;) {
             const int64_t nb = bpos < todo.size() ? bkey(todo[bpos]) : NONE_T;
             const int64_t ns = srow ? sqlite3_column_int64(st, 0) : NONE_T;
@@ -4038,11 +4060,14 @@ struct Worker {
                 continue;
             }
             if (w == NONE_T) break;
+            if (w_first == NONE_T) w_first = w;
+            const bool frc = w == w_first;
             if (w == ns && srow) {
-                if (!rd_take(16)) {
+                if (!rd_take(MIN_ROW_COST, frc)) {
                     stop = true;
                     break;
                 }
+                rd_n_[RD_MIN_ROWS]++;
                 buf[ns].first += sqlite3_column_int(st, 1);
                 srow = sqlite3_step(st) == SQLITE_ROW;
             } else if (w == no && oi < om.size()) {
@@ -4057,17 +4082,19 @@ struct Worker {
                 bool good;
                 if (x.b.codec == arch::CODEC_MINS) {
                     good = af->block_cols(x.b.id, &data);
-                    if (good && !rd_take(static_cast<int64_t>(data.size()))) {
+                    if (good && !rd_take(ar_min_cost(static_cast<int64_t>(data.size())), frc)) {
                         stop = true;
                         break;
                     }
+                    if (good) rd_n_[RD_AR_MIN_BYTES] += static_cast<int64_t>(data.size());
                     good = good && arch::decode_mins_cols(data.data(), data.size(), tr, &rowsv);
                 } else {
                     good = af->block_data(x.b.id, &data);
-                    if (good && !rd_take(static_cast<int64_t>(data.size()))) {
+                    if (good && !rd_take(ar_min_cost(static_cast<int64_t>(data.size())), frc)) {
                         stop = true;
                         break;
                     }
+                    if (good) rd_n_[RD_AR_MIN_BYTES] += static_cast<int64_t>(data.size());
                     good = good && arch::decode_mins(data.data(), data.size(), tr, &rowsv, 0);
                 }
                 if (!good) {
@@ -4091,7 +4118,7 @@ struct Worker {
     // read at once, the reading's way) and the archives' blocks of seconds holding the minute (a minute's seconds may
     // be in two chunks - one archived, one still in the store - whatever holds its minute row: every archive file
     // whose span meets the minute and holds seconds of the track; its block list read once a question, a block
-    // decoded once) - every source's seconds together. Counted (a store row SEC_ROW_BYTES, a block its bytes); false:
+    // decoded once) - every source's seconds together. Counted (sec_query_cost, ar_sec_cost); false:
     // the read limit; *bad: something not readable
     struct SecMasks {
         std::map<int64_t, uint64_t> st, ar;   // minute -> mask: read from the store / the archives
@@ -4103,11 +4130,11 @@ struct Worker {
         std::set<std::pair<size_t, int64_t>> blocks_done;
         std::map<size_t, std::unique_ptr<arch::File>> own;          // (without the question's NavFiles)
     };
-    bool sec_mask(int64_t tr, int64_t m, bool asc, SecMasks& c, uint64_t* out, bool* bad) {
+    bool sec_mask(int64_t tr, int64_t m, bool asc, SecMasks& c, uint64_t* out, bool* bad, bool force = false) {
         if (!c.st_done.count(m)) {
             const int64_t a = asc ? m : m - 540, b = asc ? m + 599 : m + 59;
             sqlite3_stmt* q = nullptr;
-            if (sqlite3_prepare_v2(db.db, "SELECT t FROM secs WHERE t>=? AND t<=? AND track=? AND nf>0", -1, &q, nullptr) != SQLITE_OK) {
+            if (sqlite3_prepare_v2(db.db, "SELECT t, nf FROM secs WHERE t>=? AND t<=? AND track=?", -1, &q, nullptr) != SQLITE_OK) {
                 *bad = true;
                 *out = 0;
                 return true;
@@ -4116,9 +4143,16 @@ struct Worker {
             sqlite3_bind_int64(q, 2, b);
             sqlite3_bind_int64(q, 3, tr);
             std::vector<int64_t> ts;
-            while (sqlite3_step(q) == SQLITE_ROW) ts.push_back(sqlite3_column_int64(q, 0));
+            int64_t nrows = 0;   // (every row the query passes - its cost - and the heard ones)
+            while (sqlite3_step(q) == SQLITE_ROW) {
+                nrows++;
+                if (sqlite3_column_int64(q, 1) > 0) ts.push_back(sqlite3_column_int64(q, 0));
+            }
             sqlite3_finalize(q);
-            if (!rd_take(SEC_ROW_BYTES * static_cast<int64_t>(ts.size()))) return false;
+            // (fix round 2, G4: the query counted even when it finds nothing - a damaged store's empty reads are bounded too)
+            if (!rd_take(sec_query_cost(nrows, static_cast<int64_t>(ts.size())), force)) return false;
+            rd_n_[RD_SEC_QUERIES]++;
+            rd_n_[RD_SEC_ROWS] += nrows;
             for (int64_t x = a - (a % 60 + 60) % 60; x <= b; x += 60) c.st_done.insert(x);
             for (int64_t t : ts) c.st[t - (t % 60 + 60) % 60] |= uint64_t{1} << ((t % 60 + 60) % 60);
         }
@@ -4163,7 +4197,9 @@ struct Worker {
                     *bad = true;
                     continue;
                 }
-                if (!rd_take(std::max(static_cast<int64_t>(data.size()), SEC_DECODE_ROW_BYTES * blk.n))) return false;   // (not read: a later call reads it again)
+                if (!rd_take(ar_sec_cost(static_cast<int64_t>(data.size()), blk.n), force)) return false;   // (not read: a later call reads it again)
+                rd_n_[RD_AR_SEC_BYTES] += static_cast<int64_t>(data.size());
+                rd_n_[RD_AR_SEC_ROWS] += blk.n;
                 c.blocks_done.insert({i, blk.id});
                 v.clear();
                 if (!arch::decode_secs(data.data(), data.size(), tr, &v)) {
@@ -4245,13 +4281,13 @@ struct Worker {
         }
     };
     std::string next_json(uint32_t req, const Subj& s, int vfo, int64_t tr, int64_t t, int dir, int64_t gap, const Run& r, bool arch_, bool ok, bool cut,
-                          int64_t st0, bool capped) {
+                          int64_t st0, bool capped, int64_t to) {
         std::ostringstream o;
         const bool found = r.started;
         o << "{\"brg_hist_next\":{\"req\":" << req << ",\"vfo\":" << vfo << ",\"track\":" << tr << ",\"h\":\"" << json_escape(s.text) << "\",\"t\":" << t
           << ",\"dir\":" << dir << ",\"gap\":" << gap << ",\"found\":" << (found ? "true" : "false");
         if (found) o << ",\"t0\":" << r.t0 << ",\"t1\":" << r.t1 << ",\"n\":" << r.n;
-        o << ",\"arch\":" << (arch_ ? "true" : "false") << ",\"ok\":" << (ok ? "true" : "false") << ",\"cut\":" << (cut ? "true" : "false");
+        o << ",\"to\":" << to << ",\"arch\":" << (arch_ ? "true" : "false") << ",\"ok\":" << (ok ? "true" : "false") << ",\"cut\":" << (cut ? "true" : "false");
         if (s.kind == 3) o << ",\"cut_cap\":" << (capped ? "true" : "false");
         o << ",\"ms\":" << steady_ms() - st0 << "}}";
         return o.str();
@@ -4279,7 +4315,7 @@ struct Worker {
         if (db.db && (s.kind <= 1)) {
             if (tr) {
                 SecMasks c;
-                bool bad = false;
+                bool bad = false, first_min = true;
                 int64_t lim_m = INT64_MIN;
                 // (the far end to the second: the seconds of the minute taken by its count. false: the read limit)
                 auto resolve = [&]() {
@@ -4304,6 +4340,9 @@ struct Worker {
                 ok = each_heard_min(tr, lo, hi, asc, [&](int64_t m, int non, bool ar) {
                     arch_ = arch_ || ar;
                     const bool straddle = asc ? m <= t : m + 59 >= t;
+                    // (fix round 2, G1: the first minute given read to the second whatever it costs - a step gets past it)
+                    const bool frc = first_min;
+                    first_min = false;
                     // a minute's heard seconds are in m..m + 59; the run's far end in cur (or in pa..pa + 59): the
                     // distance between them at best / at worst
                     if (r.started) {
@@ -4341,10 +4380,12 @@ struct Worker {
                         r.seg(m, m + 59, 60);
                     } else {
                         uint64_t x = 0;
-                        if (!sec_mask(tr, m, asc, c, &x, &bad)) {
+                        if (!sec_mask(tr, m, asc, c, &x, &bad, frc)) {
                             lim_m = m;
                             return false;
                         }
+                        // (G4: a heard minute whose seconds are nowhere - a damaged store: not readable, said)
+                        if (x == 0) bad = true;
                         r.mask(m, x, t);
                     }
                     return !r.done;
@@ -4426,6 +4467,8 @@ struct Worker {
             if (cm != (asc ? INT64_MIN : INT64_MAX) && !r.done) close_min();
         }
         bool cut = rd_end();
+        // (fix round 2, G1) to: the second the search reached - dir -1: [to, t) searched; 1: (t, to]
+        const int64_t reach = asc ? floor_div(from, 60) * 60 + 59 : floor_div(from + 59, 60) * 60;
         if (!r.done && r.started) {
             // the end of what was read: complete when nothing unread can join (all of it beyond the gap). Under a cut the
             // minutes complete are those past from (a minute key or a bound): unread seconds dir -1 before the minute
@@ -4441,9 +4484,58 @@ struct Worker {
         } else if (r.done) {
             cut = false;
         }
-        return next_json(req, s, vfo, tr, t, dir, gap, r, arch_, ok, cut, st0, capped);
+        int64_t to = t;
+        if (r.started) {
+            to = asc ? r.t1 : r.t0;   // (the run's far end)
+        } else if (cut) {
+            to = reach;               // (where to ask again)
+        } else if (db.db) {
+            // (nothing beyond t: the subject's recording searched to its edge)
+            const auto [ra, rb] = subj_span(s, tr, nullptr);
+            if (rb > ra) to = asc ? std::max(t, rb - 1) : std::min(t, ra);
+        }
+        return next_json(req, s, vfo, tr, t, dir, gap, r, arch_, ok, cut, st0, capped, to);
     }
 
+    // the subject's recording [a, b) (0, 0: none): a VFO / track - its recording (the oldest held, the track's last
+    // second); an ID - its directory's (an X: of the tracks in only, nullptr: every track). BRG_HIST_ACT's 0:0,
+    // BRG_HIST_NEXT's "to" when nothing was found and nothing cut (fix round 2, G1)
+    std::pair<int64_t, int64_t> subj_span(const Subj& s, int64_t tr, const std::vector<int64_t>* only) {
+        int64_t a = INT64_MAX, b = INT64_MIN;
+        if (s.kind <= 1) {
+            if (!tr) return {0, 0};
+            // (fix round 1: F8 - a file of the store not readable now is in the span with its days (said by flag 2,
+            // not covered): its tracks as last known, or - not known - from the track's first second; F5 - the
+            // worker's open minutes too: their closed seconds are counted)
+            int64_t first = 0, last = 0;
+            {
+                std::lock_guard<std::mutex> lk(SH().mu);
+                auto it = SH().tracks.find(tr);
+                if (it != SH().tracks.end()) first = it->second.first_s, last = it->second.last_s;
+                for (const auto& f : SH().files) {
+                    if (f.store != SH().store) continue;
+                    bool has = false;
+                    for (const auto& x : f.tracks) has = has || (x.id == tr && x.mins > 0);
+                    if (has || (!f.ok && f.tracks.empty() && f.t1 >= first)) a = std::min(a, f.t0);
+                }
+            }
+            const int64_t sm = db.scalar(("SELECT IFNULL(MIN(t), " + std::to_string(INT64_MAX) + ") FROM mins").c_str());
+            a = std::max(first, std::min(a, sm));
+            b = last + 1;
+            for (const auto& [k, m] : mins)
+                if (k.first == tr && m.non > 0) a = std::min(a, k.second), b = std::max(b, k.second + 60);
+            if (a == INT64_MAX || a >= b) a = b = 0;
+        } else {
+            for (const auto& e : s.kind == 2 ? std::vector<XE>{} : x_dir(s.plugin, s.tid))
+                if (!only || std::find(only->begin(), only->end(), e.track) != only->end()) a = std::min(a, e.first), b = std::max(b, e.last + 1);
+            if (s.kind == 2) {
+                const DirE d = dir_of(s.track, s.tid);
+                if (d.found) a = d.first, b = d.last + 1;
+            }
+            if (a == INT64_MAX) a = b = 0;
+        }
+        return {a, b};
+    }
     // BRG_HIST_ACT: heard seconds per row (BRG_HIST_Q's grid; 0:0 the subject's whole recording) - binary type 12 sub 4
     std::string activity(uint32_t req, const Subj& s, int64_t t0, int64_t t1, int rows) {
         flush();
@@ -4469,39 +4561,7 @@ struct Worker {
             }
         }
         if (whole && !trs.empty()) {
-            // the span: a VFO / track - its recording (the oldest held, the track's last second); an ID - its directory's
-            int64_t a = INT64_MAX, b = INT64_MIN;
-            if (s.kind <= 1) {
-                // (fix round 1: F8 - a file of the store not readable now is in the span with its days (said by flag 2,
-                // not covered): its tracks as last known, or - not known - from the track's first second; F5 - the
-                // worker's open minutes too: their closed seconds are counted)
-                int64_t first = 0, last = 0;
-                {
-                    std::lock_guard<std::mutex> lk(SH().mu);
-                    auto it = SH().tracks.find(tr);
-                    if (it != SH().tracks.end()) first = it->second.first_s, last = it->second.last_s;
-                    for (const auto& f : SH().files) {
-                        if (f.store != SH().store) continue;
-                        bool has = false;
-                        for (const auto& x : f.tracks) has = has || (x.id == tr && x.mins > 0);
-                        if (has || (!f.ok && f.tracks.empty() && f.t1 >= first)) a = std::min(a, f.t0);
-                    }
-                }
-                const int64_t sm = db.scalar(("SELECT IFNULL(MIN(t), " + std::to_string(INT64_MAX) + ") FROM mins").c_str());
-                a = std::max(first, std::min(a, sm));
-                b = last + 1;
-                for (const auto& [k, m] : mins)
-                    if (k.first == tr && m.non > 0) a = std::min(a, k.second), b = std::max(b, k.second + 60);
-                if (a == INT64_MAX || a >= b) a = b = 0;
-            } else {
-                for (const auto& e : s.kind == 2 ? std::vector<XE>{} : x_dir(s.plugin, s.tid))
-                    if (std::find(trs.begin(), trs.end(), e.track) != trs.end()) a = std::min(a, e.first), b = std::max(b, e.last + 1);
-                if (s.kind == 2) {
-                    const DirE d = dir_of(s.track, s.tid);
-                    if (d.found) a = d.first, b = d.last + 1;
-                }
-                if (a == INT64_MAX) a = b = 0;
-            }
+            auto [a, b] = subj_span(s, tr, &trs);
             // (whole minutes: a minute's row is the one of its middle - the first and the last minute inside the span)
             if (b > a) {
                 a = floor_div(a, 60) * 60;
@@ -4526,8 +4586,9 @@ struct Worker {
             const int64_t span2 = 2 * (t1 - t0);
             auto row_sec = [&](int64_t sec) { return static_cast<int>(std::clamp<int64_t>(floor_div((2 * (t1 - sec) - 1) * rows, span2), -1, rows)); };
             auto row_min = [&](int64_t m) { return static_cast<int>(std::clamp<int64_t>(floor_div((2 * (t1 - m) - 60) * rows, span2), -1, rows)); };
-            // (rows under a minute of a VFO / track read seconds: BRG_HIST_NEXT's bound)
-            rd_begin(fine && s.kind <= 1 ? std::min(ID_READ_MAX, 2 * NAV_READ_MAX) : ID_READ_MAX);
+            // (a VFO's / track's rows under a minute read seconds: ACT_READ_MAX, ~150 ms here - fix round 2, G2; an ID's /
+            // X's read heads within span_max, as Q / IDT do)
+            rd_begin(fine && s.kind <= 1 ? std::min(ID_READ_MAX, ACT_READ_MAX) : ID_READ_MAX);
             if (s.kind <= 1) {
                 // (a VFO / track: its heard minutes, the open ones too (their closed seconds, as BRG_HIST_NEXT reads them)
                 // - rows of a minute or more: the minute in the row of its middle; shorter rows (fix round 1, F4): every
@@ -4548,6 +4609,7 @@ struct Worker {
                             lim_m = m;
                             return false;
                         }
+                        if (x == 0) bad = true;   // (fix round 2, G4: a heard minute whose seconds are nowhere - said, flag 2)
                         for (int i = 0; i < 60; i++) {
                             const int64_t sec = m + i;
                             if (sec < t0 || sec >= t1 || !(x >> i & 1)) continue;

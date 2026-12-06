@@ -334,13 +334,18 @@ activity"). One ID across frequencies = the same ID text AND plugin (a P25
 unit on every voice channel it was granted). Its handle
 `X<plugin>.<the ID text's UTF-8 as lowercase hex>` (`X.<hex>` = no plugin)
 is a subject wherever an `I` handle is, over at most 64 of its tracks (those
-heard in the span, newest first, then those with the most points; more:
-`cut_cap` / flag 4 or 64) with the same bounds and the read limit over all
-of them together; it reads only the points its plugin reported. Limit: the
-directory keeps ONE plugin per text and track - the latest - so a text
-heard on one frequency under two decoders in turn is listed (IDW) and found
-(X) under the later one only; the `I` handle of that track is the text
-under any plugin. "Heard": an ID / X - a second with a point of it (a
+whose directory entry's first..last meets the span - by the newest `last`,
+forwards NEXT by the oldest `first` - and among tracks alike those with the
+most points; more: `cut_cap` / flag 4 or 64) with the same bounds and the
+read limit over all of them together; it reads only the points its plugin
+reported. Limits: the directory keeps ONE plugin per text and track - the
+latest - so a text heard on one frequency under two decoders in turn is
+listed (IDW) and found (X) under the later one only; and the filter works
+per ID per MINUTE (a minute's piece keeps the latest non-empty plugin
+reported in it): a text under two decoders within one minute counts that
+minute under the later one, and points reported with no plugin count under
+the decoder that named itself in the same minute, in a minute of their own
+under none. The `I` handle of that track is the text under any plugin. "Heard": an ID / X - a second with a point of it (a
 second on two tracks once); a VFO / track - a second with a MUSIC frame
 (`nf` > 0, `BRG_HIST_Q`'s heard row). A VFO number 16 or more: refused
 (`brg_hist_ids_err`, "no such VFO: .."). Times beyond 2^53 (every
@@ -355,7 +360,7 @@ waiting one - a replaced question gets no answer.
 | `BRG_HIST_Q:<req>:X<plugin>.<hex>:<t0>:<t1>:<rows>[:<frame>]` | As an `I` handle's, every track's points together (a second on two tracks: both points); header vfo -1, track 0; `RHT3` trailer flag 64 = more than 64 tracks. |
 | `BRG_HIST_AT:<req>:X<plugin>.<hex>:<t0>:<t1>:<b>[:<frame>]` | As an `I` handle's; `id` = the X handle, `track` / `mhz` those of the point found (none: `track` 0, `mhz` null), `plugin`, `cut_cap`. |
 | `BRG_HIST_IDT:<req>:X<plugin>.<hex>:<t0>:<t1>:<rows>:<frame>:<max 1-64>` | Sub `3`, an entry per TRACK: the handle `I<track>.<hex>`, then the frequency in Hz as text ("460125000"); newest heard first; `total` the tracks with a point in the span; header vfo -1, track 0. |
-| `BRG_HIST_NEXT:<req>:<subject>:<t>:<-1\|1>:<gap 1-86400>` | `{"brg_hist_next":{req, vfo, track, h, t, dir, gap, found, t0, t1, n, arch, ok, cut, ms}}` (+ `cut_cap` for X): the nearest run of heard seconds before (-1) / after (1) `t` (epoch s; a fraction floored), extended while neighbours are <= `gap` s apart; `t0` / `t1` its first / last second, `n` its heard seconds. `cut`: the read limit (2 MiB a question; a block of archived seconds counts at least 32 bytes a row) reached - `found` false = none in what was read; `found` true = the run as far as read (`t0` / `t1` heard seconds, `n` the heard seconds between them: asking again from the far end continues it, nothing twice). `ok` false: a file the search reached could not be read. |
+| `BRG_HIST_NEXT:<req>:<subject>:<t>:<-1\|1>:<gap 1-86400>` | `{"brg_hist_next":{req, vfo, track, h, t, dir, gap, found, t0, t1, n, to, arch, ok, cut, ms}}` (+ `cut_cap` for X): the nearest run of heard seconds before (-1) / after (1) `t` (epoch s; a fraction floored), extended while neighbours are <= `gap` s apart; `t0` / `t1` its first / last second, `n` its heard seconds. `to` (2026-12-07): the second the search reached - dir -1: [`to`, `t`) searched, 1: (`t`, `to`]; `found` true: the run's far end; `cut` + `found` false: where to ask again from (never `t`); neither: the recording's edge. `cut`: the read limit reached (8 MiB counted, each thing read charged by its measured time - ~100-135 ms here at worst; a step always gets past its first minute) - `found` false = nothing heard back to (forwards: up to) `to`: ask again from `to`; `found` true = the run as far as read (`t0` / `t1` heard seconds, `n` the heard seconds between them): ask again from `to` - an answer whose run reaches within `gap` of the far end continues it (add `n`, nothing twice), one with nothing within `gap` of it ends it. Asking again with `t` = `to` while `cut` finds exactly what one unbounded search finds. `ok` false: a file the search reached could not be read, or a heard minute it read has none of its seconds (a damaged store). |
 | `BRG_HIST_ACT:<req>:<subject>:<t0>:<t1>:<rows 1-2000>` | Binary type `12` sub `4`: heard seconds per row on the `BRG_HIST_Q` grid (row 0 the newest); `0:0` = the whole recording (whole minutes). |
 
 Sub `4` (after `BRG_HIST_ACT`), 64-byte header: `type` 12, `sub` 4, `req`
@@ -366,8 +371,13 @@ unreadable, 8 per-minute rows - a minute in the row of its middle (where
 limit, 64 more than 64 tracks; 32 is no longer sent), `c0` f64, `c1` f64
 (the part of the span the counts cover: older rows unknown); then `rows`
 uint16 (saturating). Rows under a minute count every heard second in its
-own row, as `BRG_HIST_Q`'s heard rows (a VFO / track: from its seconds,
-within 4 MiB read - beyond, cut, flag 16). A VFO / track also counts the
+own row, as `BRG_HIST_Q`'s heard rows - except a second whose middle lies
+exactly on a row edge, which the two may put a row apart (ACT computes rows
+in integers, Q in floating point; never when a row is a whole number of
+seconds). A VFO / track: from its seconds, within 10 MiB counted (NEXT's
+charges, ~150 ms here) - beyond, cut, flag 16; 33 h x 2000 is whole except
+for a signal archived heard nearly every second of every minute (cut at
+~57 %, the newest ~19 h). A VFO / track also counts the
 open minute's stored seconds (as `BRG_HIST_NEXT` finds them); `0:0` holds a
 file not readable now (its days uncovered, flag 2). An ID / X at most the
 newest `span_max`. An older receiver answers none of these.
