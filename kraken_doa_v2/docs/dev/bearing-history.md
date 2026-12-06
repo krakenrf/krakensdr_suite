@@ -7560,3 +7560,13 @@ a walk stuck inside the run - then the receiver was fixed.
   by its bytes only - a 698 ms step of the steady 30-day beacon), G4 3 (`ok` true; the empty query free - 464 ms a
   step; ACT without flag 2). The four G1 (a) / (b) mutants fail their walks at once ("cut without progress"); the
   mode then runs into its time limit (every walk at limit 0 creeps a minute a step).
+- The final run on 7693fd86 (load 3.1-3.5), one suite at a time: `t_nav` 7 modes (`host 7 100 x` failed on e412b0d1
+  with 8 MiB - an X step of 163-166 ms; hence 6 MiB), fix round 1's 17 modes, fix round 2's 17 (`walk` seeds 1-5:
+  21,120 walks, 0 unlike the uncut search; `busy`, `year`, `beacon3` x 7 worlds, `cost`), the model seeds 1-10
+  (their old "read <= the limit" check replaced by "a cut answer's `to` is past `t`": the first unit is read past
+  the limit by design), e2e nav 24 / 24 (one check new: `to` = the far end; the `0:0` check now against the ID's
+  first / last point, not the recording's start - its first point can fall in the next minute), compat 9 / 9. The
+  review's probe on the tip: `busyid` found (300 IDs: `cut` with `to` 41 h on - the probe does not walk on
+  `to`); `beacon2` with random lobes walks the whole run in 7 steps, 29-36 ms each, its remaining mismatch the
+  probe's own: its model holds the writer's last 2 seconds, not yet closed when it asks (`beacon3` closes them and
+  matches exactly).
