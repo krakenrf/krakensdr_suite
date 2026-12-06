@@ -1412,6 +1412,11 @@ void worker() {
                 return;
             }
         }
+        // (tests: which limit set this ask's time - R6's earliest, the budget's earliest, the latest hold's start)
+        if (g_swlog && !r3)
+            SWLOG("pace r6 " << (sw_last_hold == std::numeric_limits<int64_t>::min() ? 0 : rules::next_hold_ms(sw_last_hold, LOOK_HOLD_MS, HOLD_SHARE))
+                             << " cpu " << (last_start_ms >= 0 ? last_start_ms + static_cast<int64_t>(std::ceil(budgets.planned_s() * 1000.0)) : 0)
+                             << " first " << int(first) << " confirm " << int(confirm));
         // capture: arm the tap, then ask heimdall to hold the round (R1: the one command)
         const int64_t cycle0 = now_ms();
         const uint32_t gen0 = lp.gen;
