@@ -179,6 +179,7 @@ std::atomic<uint64_t> g_looks_sent{0}, g_looks_cancelled{0}, g_look_errors{0};
 // the reply to our ask shows the state after the ask: one with no look standing means the request is over
 enum HmLook { HM_NONE, HM_ASKED, HM_TAKEN, HM_GONE, HM_REFUSED };
 std::atomic<int> g_hm_look{HM_NONE};
+std::atomic<int> g_ask_round{-1}, g_ask_packets{0};   // our latest ask (its reply: rules::look_reply_taken)
 
 bool sweep_cmd_allowed() {   // (g_cmd_mu held)
     const int m = g_cmd_mode.load();
@@ -238,6 +239,8 @@ bool send_look(int round, int packets) {
     if (!sweep_cmd_allowed()) return false;
     sweep::set_look_standing(true);   // (R7: from now on a hop is measured from its plan's packets)
     g_look_standing.store(true);
+    g_ask_round.store(round);
+    g_ask_packets.store(packets);
     g_hm_look.store(HM_ASKED);
     g_look_asked_ms.store(now_ms());
     g_looks_sent.fetch_add(1);
@@ -2130,10 +2133,10 @@ void ingest_control_reply(const char* data, size_t n) {
             }
             continue;
         }
-        // the reply to our ask: taken (a cancel's reply has packets 0)
+        // the reply to our ask: taken - only set_sweep_look's own reply for it (rules::look_reply_taken: a
+        // set_sweep's reply carries a "look" too)
         if (line.find("\"status\":\"success\"") != std::string::npos) {
-            const size_t lk = line.find("\"look\":{");
-            if (lk != std::string::npos && line.find("\"packets\":0}", lk) == std::string::npos) {
+            if (rules::look_reply_taken(line, g_ask_round.load(), g_ask_packets.load())) {
                 int asked = HM_ASKED;
                 g_hm_look.compare_exchange_strong(asked, HM_TAKEN);
             }

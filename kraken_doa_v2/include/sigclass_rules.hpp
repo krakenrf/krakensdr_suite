@@ -993,6 +993,18 @@ enum class LookEnd { WAIT, ABANDON, NOISE, LAYOUT, OLD, FULL, GONE, REFUSED, TIM
 constexpr int64_t LOOK_GONE_GRACE_MS = 300;
 // GONE once the grace has passed since the status said it (gone_ms: then, < 0 not said)
 inline bool look_gone(int64_t gone_ms, int64_t now_ms) { return gone_ms >= 0 && now_ms - gone_ms >= LOOK_GONE_GRACE_MS; }
+// heimdall took OUR ask: its control line is set_sweep_look's own reply for that round and those packets,
+// {"status":"success","look":{"round":r,"packets":P}} (P > 0). Only from then may a status saying "none"
+// mean the request is over: heimdall's status and replies keep their order on the connection, so every
+// status after this reply was made after the request stood. Other replies carry a "look" object too - a
+// set_sweep's reply holds the whole sweep status, "look":{"round":-1,"packets":0,...} - and one that left
+// before our ask was taken would make the next status's "none" (also made before it) end the look while
+// heimdall still holds it (2026-12-06, the random rig run, seed 202: GONE 400 ms after the ask, the hold
+// 414 ms later, never cancelled)
+inline bool look_reply_taken(const std::string& line, int round, int packets) {
+    if (packets <= 0) return false;
+    return line == "{\"status\":\"success\",\"look\":{\"round\":" + std::to_string(round) + ",\"packets\":" + std::to_string(packets) + "}}";
+}
 struct LookWait {
     bool abandon = false, noise = false, layout = false, old_heimdall = false, full = false, gone = false, refused = false,
          timed_out = false;

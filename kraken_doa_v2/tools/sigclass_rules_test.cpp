@@ -3985,6 +3985,45 @@ std::string look_sim(uint64_t seed, int Rn, int K, int hp0, int fail_k, int fail
 }
 
 void run_look_end(int rounds, uint64_t seed) {
+    // which of heimdall's control lines says it took our ask (round 8, 79 packets): only set_sweep_look's own
+    // reply for it. The mutant is the match before 2026-12-06 (any success reply with a "look" whose packets
+    // were not a final 0): a set_sweep's reply - the whole sweep status - counted as taken, and the next
+    // status's "none" (made before our ask) ended the look while heimdall still held it (the rig, seed 202)
+    {
+        const auto old_match = [](const std::string& line, int, int) {
+            if (line.find("\"status\":\"success\"") == std::string::npos) return false;
+            const size_t lk = line.find("\"look\":{");
+            return lk != std::string::npos && line.find("\"packets\":0}", lk) == std::string::npos;
+        };
+        struct Case {
+            const char* line;
+            bool taken;
+        };
+        const std::vector<Case> cases = {
+            {"{\"status\":\"success\",\"look\":{\"round\":8,\"packets\":79}}", true},
+            {"{\"status\":\"success\",\"look\":{\"round\":-1,\"packets\":0}}", false},   // a cancel's reply
+            {"{\"status\":\"success\",\"look\":{\"round\":7,\"packets\":79}}", false},   // another ask's
+            {"{\"status\":\"success\",\"look\":{\"round\":8,\"packets\":77}}", false},
+            {"{\"status\":\"success\",\"sweep\":{\"first_center_hz\":430956250,\"step_hz\":1912500,\"steps\":19,\"tuners\":[1],"
+             "\"dwell_ms\":20,\"settle_ms\":5,\"run\":true,\"round\":3,\"rounds\":19,\"sweeps\":12,\"round_ms\":31,\"retuning\":false,"
+             "\"look\":{\"round\":-1,\"packets\":0,\"holding\":false,\"done\":1,\"short\":0,\"held\":25,\"held_ms\":12900}}}",
+             false},   // a set_sweep's reply
+            {"{\"status\":\"success\",\"sweep\":{\"look\":{\"round\":8,\"packets\":79,\"holding\":true,\"done\":1,\"short\":0,"
+             "\"held\":26,\"held_ms\":13000}}}",
+             false},   // (also one showing our request: the status lines say that, in order)
+            {"{\"status\":\"error\",\"message\":\"set_sweep_look: round must be a whole number 0-2 (the plan's rounds)\"}", false},
+        };
+        for (int mut = 0; mut < 2; mut++) {
+            int bad = 0;
+            std::string first;
+            for (const Case& c : cases) {
+                const bool got = mut ? old_match(c.line, 8, 79) : R::look_reply_taken(c.line, 8, 79);
+                if (got != c.taken && !bad++) first = std::string(got ? "taken: " : "not taken: ") + std::string(c.line).substr(0, 90);
+            }
+            report(mut ? "mutant: R12b taken on any reply with a look" : "R12b taken only on set_sweep_look's reply to our ask", mut,
+                   bad, int(cases.size()), 0, 0, first);
+        }
+    }
     // the pure functions: look_request_packets leaves a whole snapshot after the arming whatever the dwell (B1),
     // hold_span's bound, look_end's order, look_after's rules
     {
