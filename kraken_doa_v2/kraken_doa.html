@@ -4834,7 +4834,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
             <div class="bh-pane bh-pane-h">
               <div class="bh-cap fx" id="bh-h-cap" title="Bearing (across) over time (down, newest at the top), weighted by the DoA confidence. Point: that moment; click: keep it; drag (any button): earlier / later; wheel: zoom. Select on, or Ctrl + drag: select timeframes"><span class="t">History</span></div>
               <!-- the whole recording of the graph's subject (brg_hist.nav; bhOvDraw): heard as density, the view a bracket -->
-              <canvas id="bh-ov" class="bh-ov" tabindex="0" role="slider" aria-label="The whole recording: where the view is" title="The whole recording of what the graph shows, oldest at the left: green where it was heard (brighter: more of the time), hatched where the receiver's answer does not reach (not known); the bracket is the graph's view. Click: the view there; drag the bracket: move it; keys: Left / Right, Home / End" hidden onpointerdown="bhOvDown(event)" onpointermove="bhGestDo(bhOvMove, event)" onpointerup="bhOvUp()" onpointercancel="bhOvUp()" onkeydown="bhGestDo(bhOvKey, event)"></canvas>
+              <canvas id="bh-ov" class="bh-ov" tabindex="0" role="slider" aria-label="The whole recording: where the view is" title="The whole recording of what the graph shows, oldest at the left: green where it was heard (brighter: more of the time), hatched where the receiver's answer does not reach (not known); the bracket is the graph's view. Click: the view there; drag the bracket: move it; keys: Left / Right, Home / End" hidden onpointerdown="bhOvDown(event)" onpointermove="bhOvMove(event)" onpointerup="bhOvUp()" onpointercancel="bhOvUp()" onkeydown="bhOvKey(event)"></canvas>
               <canvas id="bh-hist" tabindex="-1" aria-label="Bearing history graph"></canvas>
             </div>
             </div>
@@ -20443,6 +20443,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     $id('info-body-voice').style.display = infoTab === 'voice' ? 'flex' : 'none';
     $id('info-body-brg').style.display = infoTab === 'brg' ? 'flex' : 'none';
     p.classList.toggle('brg', infoTab === 'brg');   // (a phone: the panel as tall as the bearings need)
+    if (typeof bhSizeDirty === 'function') bhSizeDirty();   // (the Bearings' canvases measured again)
     try { localStorage.setItem('kraken_info_panel', JSON.stringify({open: true, tab: infoTab})); } catch (e) {}
     if (!was) setTimeout(() => window.dispatchEvent(new Event('resize')), 0);
     infoRenderTabs();
@@ -42195,6 +42196,7 @@ function bhLayoutClasses() {
   if (!body || !head) return;
   const file = bhMode === 'file', fileLr = !!(lr && lrModeOf(lr) === 'file'), histLr = !!(lr && lrModeOf(lr) === 'live');
   const reading = !!(lrLoadMsg && lrLoadMsg.busy && (lrLoadMsg.mode || 'file') === 'file');
+  if (body.classList.contains('bh-file') !== file || body.classList.contains('bh-nofile') !== (file && !fileLr && !reading)) bhSizeDirty();
   body.classList.toggle('bh-file', file);
   body.classList.toggle('bh-nofile', file && !fileLr && !reading);
   $id('bh-files').hidden = !(file && !fileLr && !reading);
@@ -42431,6 +42433,7 @@ function bhMaxApply() {
   if (on) bhMaxPhoneH(sp);
   if (on === bhMaxWas) return;
   bhMaxWas = on;
+  bhSizeDirty();
   sp.classList.toggle('bh-max', on);
   specCovered = on;
   if (!on) specUncover();
@@ -43208,7 +43211,9 @@ function bhGoTime() {
   const a = /^(\d{4})-(\d{2})-(\d{2})$/.exec(d), b = /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(tm || '00:00');
   if (!a || !b) return NaN;
   const x = new Date(+a[1], +a[2] - 1, +a[3], +b[1], +b[2], +(b[3] || 0));
-  return Number.isFinite(x.getTime()) ? x.getTime() / 1000 + bhClockOff : NaN;
+  // (the receiver's whole second shown as that local second: bhTime floors t - bhClockOff, and the receiver's "now" is
+  // whole seconds, so the offset has a fraction - the second typed is the one whose display it is, not a second early)
+  return Number.isFinite(x.getTime()) ? Math.ceil(x.getTime() / 1000 + bhClockOff - 1e-6) : NaN;
 }
 // Go: the view centred on the moment (the span kept), for whatever the graph's subject is. Before the subject's
 // recording: its first second at the view's bottom, said; after its end (an earlier frequency, an ID not heard now):
@@ -43276,7 +43281,7 @@ function bhNavRender() {
     if (b.getAttribute('aria-busy') !== String(busy)) b.setAttribute('aria-busy', String(busy));
   }
   const ov = $id('bh-ov');
-  if (ov && ov.hidden !== !on) { ov.hidden = !on; if (on) bhDrawSoon(); }
+  if (ov && ov.hidden !== !on) { ov.hidden = !on; bhSizeDirty(); if (on) bhDrawSoon(); }
   if (on && !dis) bhActSync();
 }
 // a press: the nearest heard stretch before / after the view for the graph's subject. One question out at a time - a
@@ -44341,24 +44346,32 @@ let bhWfDirty = false;
 setInterval(() => { if (bhWfDirty && bhReady && bhShown()) { bhWfDirty = false; bhDrawWf(); } }, 100);
 
 // --- drawing -------------------------------------------------------------------
-// The sizes of the window's canvases (client width / height). A wheel / drag / hover step (bhGestDo) writes the side
-// panel and then draws: a size read there forced a layout of 2-5 ms a step in the big layout (fix round 1, F6) - so a
-// step uses the size measured before it (a gesture changes no layout); everything else measures (a layout switch, a
-// status, a resize: right at once) and keeps it. A ResizeObserver keeps them right for a step right after a resize
+// The sizes of the window's canvases (client width / height), measured once per layout change and kept (fix round
+// 1, F6): a wheel / drag / hover step writes the side panel and then draws, and the draw's size read forced a layout
+// of 2-5 ms a step in the big layout. Measured again after a layout change - the layout switches mark it
+// (bhSizeDirty: maximise / restore, a resize, the strip shown / hidden, Live / File, the IDs' pane and control,
+// the Bearings shown in the panel), and a ResizeObserver keeps every other change right (it also redraws, and asks the
+// graph again when its height changed: its rows follow it)
 const bhSizes = new WeakMap();
-let bhSizeRO = null, bhSizeGest = 0;
-function bhGestDo(f, e) { bhSizeGest++; try { return f(e); } finally { bhSizeGest--; } }
+let bhSizeRO = null, bhSizeGen = 0;
+function bhSizeDirty() { bhSizeGen++; }
+window.addEventListener('resize', bhSizeDirty);
 function bhSize(el) {
   if (!el) return {w: 0, h: 0};
   const s = bhSizes.get(el);
-  if (s && bhSizeGest > 0) return s;
-  const n = {w: el.clientWidth, h: el.clientHeight};
+  if (s && s.g === bhSizeGen) return s;
+  const n = {w: el.clientWidth, h: el.clientHeight, g: bhSizeGen};
   bhSizes.set(el, n);
   if (!s && typeof ResizeObserver === 'function') {
     if (!bhSizeRO) bhSizeRO = new ResizeObserver(es => {
-      let ch = false;
-      for (const e of es) { const t = e.target, o = bhSizes.get(t), m = {w: t.clientWidth, h: t.clientHeight}; if (!o || o.w !== m.w || o.h !== m.h) ch = true; bhSizes.set(t, m); }
+      let ch = false, rows = false;
+      for (const e of es) {
+        const t = e.target, o = bhSizes.get(t), m = {w: t.clientWidth, h: t.clientHeight, g: bhSizeGen};
+        if (!o || o.w !== m.w || o.h !== m.h) { ch = true; if (t.id === 'bh-hist' && (!o || o.h !== m.h)) rows = true; }
+        bhSizes.set(t, m);
+      }
       if (ch) bhDrawSoon();
+      if (rows && bhShown()) bhQuery(150);
     });
     bhSizeRO.observe(el);
   }
@@ -45140,15 +45153,15 @@ function bhTkGroup(v) {
     : '';
   return bhTkGroupHtml;
 }
-// a text's width in an element's font (px). The font read from the element's style - in a wheel / drag / hover step the
-// one read before it (bhGestDo: reading style after the step's writes forced a style recalculation)
+// a text's width in an element's font (px). The font read from the element's style once per layout change (bhSizeDirty:
+// reading style after a wheel step's writes forced a style recalculation)
 let bhTextCv = null;
 const bhFonts = new WeakMap();
 function bhTextW(t, el) {
   if (!bhTextCv) bhTextCv = document.createElement('canvas').getContext('2d');
   let f = bhFonts.get(el);
-  if (!f || !bhSizeGest) { const cs = getComputedStyle(el); f = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`; bhFonts.set(el, f); }
-  bhTextCv.font = f;
+  if (!f || f.g !== bhSizeGen) { const cs = getComputedStyle(el); f = {g: bhSizeGen, f: `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`}; bhFonts.set(el, f); }
+  bhTextCv.font = f.f;
   return bhTextCv.measureText(t).width;
 }
 // --- the side panel: the moment shown, the store -------------------------------
@@ -46847,7 +46860,7 @@ function bhIdRender() {
   const opts = !shown ? '' : '<option value="">Whole signal</option>' + `<option value="*">Every ${digEsc(word)}${cnt}</option>` +
                (P ? `<option value="p">${digEsc(pname)}${XW && XW.total >= 2 ? ' · ' + digEsc(bhSubjName(bhVfo())) : ''}</option>` : '') +
                (P && bhXCap() && (xon || (XW && XW.total >= 2)) ? `<option value="x">${digEsc(pname)} · every frequency${XW ? ' (' + XW.total + ')' : ''}</option>` : '');
-  if (sel.hidden === shown) { sel.hidden = !shown; const hd = $id('bh-head'); if (hd) hd.classList.toggle('ids', shown); }
+  if (sel.hidden === shown) { sel.hidden = !shown; bhSizeDirty(); const hd = $id('bh-head'); if (hd) hd.classList.toggle('ids', shown); }
   if ((sel.dataset.html || '') !== opts && document.activeElement !== sel) { sel.dataset.html = opts; sel.innerHTML = opts; }
   if (shown && document.activeElement !== sel && sel.value !== (xon ? 'x' : mode)) sel.value = xon ? 'x' : mode;
   if (shown) {   // (the closed control as wide as its choice: measured when the choice's text changes)
@@ -46863,10 +46876,10 @@ function bhIdRender() {
     const bl = $id('bh-pt-live'), bi = $id('bh-pt-ids');
     if (bl.getAttribute('aria-pressed') !== String(tab === 'live')) { bl.setAttribute('aria-pressed', String(tab === 'live')); bi.setAttribute('aria-pressed', String(tab === 'ids')); }
   }
-  if (pane && pane.classList.contains('ids') !== (tab === 'ids')) { pane.classList.toggle('ids', tab === 'ids'); bhDrawWf(); setTimeout(bhSync, 0); }
+  if (pane && pane.classList.contains('ids') !== (tab === 'ids')) { bhSizeDirty(); pane.classList.toggle('ids', tab === 'ids'); bhDrawWf(); setTimeout(bhSync, 0); }
   // (an earlier frequency: its moment's polar stays above the list - it has no live plot and no DoA display)
   const tkp = tab === 'ids' && bhIsTk(bhVfo());
-  if (pane && pane.classList.contains('tk') !== tkp) { pane.classList.toggle('tk', tkp); bhDrawWf(); }
+  if (pane && pane.classList.contains('tk') !== tkp) { bhSizeDirty(); pane.classList.toggle('tk', tkp); bhDrawWf(); }
   if (box && box.hidden === (tab === 'ids')) box.hidden = tab !== 'ids';
   if (box && box.classList.contains('x') !== (xon && tab === 'ids')) box.classList.toggle('x', xon && tab === 'ids');
   if (!shown || tab !== 'ids') { bhIdMarkRows([]); return; }
@@ -47100,11 +47113,11 @@ function bhIdDrawTraces(c, g, t1, span) {
   const h = $id('bh-hist'), w = $id('bh-wf');
   if (!h || !w) return;
   h.addEventListener('pointerdown', bhDown);
-  h.addEventListener('pointermove', e => bhGestDo(bhMove, e));
+  h.addEventListener('pointermove', bhMove);
   h.addEventListener('pointerup', bhUp);
   h.addEventListener('pointercancel', bhCancel);
   h.addEventListener('pointerleave', () => { if (!bhPress && !bhGrab) bhHoverEnd(); });
-  h.addEventListener('wheel', e => bhGestDo(bhWheel, e), {passive: false});
+  h.addEventListener('wheel', bhWheel, {passive: false});
   bhSelCursor();   // (the graph's cursor: a grab hand - a drag moves it in time)
   h.addEventListener('pointermove', bhRpCutTip);
   h.addEventListener('pointerdown', bhRpCutTip);   // (a finger: press and hold shows it)
@@ -47116,7 +47129,7 @@ function bhIdDrawTraces(c, g, t1, span) {
     cv.addEventListener('keydown', e => { if (bhRpView()) lrKey(e); });
   }
   w.addEventListener('pointerdown', bhWfDown);
-  w.addEventListener('pointermove', e => bhGestDo(bhWfMove, e));
+  w.addEventListener('pointermove', bhWfMove);
   w.addEventListener('pointerup', bhWfUp);
   w.addEventListener('pointercancel', () => { bhWfPress = null; bhHoverEnd(); });
   w.addEventListener('pointerleave', () => { if (!bhWfPress) bhHoverEnd(); });
