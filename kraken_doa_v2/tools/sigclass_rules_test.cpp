@@ -3351,6 +3351,7 @@ struct LkOpt {
     bool packets_no_dwell = false;  // mutant (B1): P = the snapshot's packets only
     bool resume_kept = false;       // mutant (C2): a paused capture runs on after the resume
     bool paused_first = false;      // mutant (C3): every paused capture is a first look
+    bool gone_at_once = false;      // mutant: heimdall's "over" ends the look at once (the last packets still in the pipeline)
 };
 constexpr double LK_TICK_MS = 16384.0 * 1000.0 / 2.4e6;
 constexpr int LK_NEED = 74;   // packets of a snapshot (1.2 M samples)
@@ -3359,6 +3360,7 @@ int64_t lk_ticks(int64_t ms) { return static_cast<int64_t>(std::ceil(double(ms) 
 
 std::string look_sim(uint64_t seed, int Rn, int K, int hp0, int fail_k, int fail_r, int Lc, int Lp, bool events, int64_t T, const LkOpt& o,
                      int* n_holds = nullptr) {
+    if (n_holds) *n_holds = 0;
     std::mt19937_64 rng(seed);
     std::uniform_real_distribution<double> U(0.0, 1.0);
     const int H = Rn * K, ov = 1;
@@ -3401,6 +3403,7 @@ std::string look_sim(uint64_t seed, int Rn, int K, int hp0, int fail_k, int fail
     int w_round = 0, w_P = 0;
     int64_t ask_t = 0, deadline = 0, last_start = INT64_MIN, last_held = 519, last_end = -1000000, sw_holds = 0, seq = 0;
     int hm = 0;   // 0 none, 1 asked, 2 taken, 3 gone, 4 refused
+    int64_t gone_t = 0;
     std::vector<int> run(size_t(K), 0), cur_hop(size_t(K), -1);
     std::vector<uint8_t> full(size_t(K), 0);
     std::vector<int64_t> run_t(size_t(K), -1);
@@ -3411,7 +3414,7 @@ std::string look_sim(uint64_t seed, int Rn, int K, int hp0, int fail_k, int fail
     std::vector<int64_t> round_last(size_t(Rn), -1);
     std::vector<int> analysed(size_t(H), 0);
     int misses = 0;
-    bool w_could = false, w_disturbed = false, w_first = false, w_first_ok = true;
+    bool w_could = false, w_down = false, w_disturbed = false, w_first = false, w_first_ok = true;
     int64_t counted = 0;
     const auto fails = [&](int k, int r) { return k == fail_k && r == fail_r; };
     for (int64_t t = 0; t < T; t++) {
@@ -3486,18 +3489,21 @@ std::string look_sim(uint64_t seed, int Rn, int K, int hp0, int fail_k, int fail
                 req.on = false;
                 if (att) holds.push_back({att_t, t}), att = 0;
                 cur = 0, vpos = 0, vvalid = 0;
+                w_down = true;   // (the tuners jumped: a look waiting now got no fair chance - the ground truth of I4)
             } else if (m.kind == 6) {
                 req.on = false;
                 if (att) holds.push_back({att_t, t}), att = 0;
                 cur = 0, vpos = 0, vvalid = 0;
+                w_down = true;
             }
         }
         // --- heimdall: this packet
         uint32_t on = 0;
         if (up && h_mode) {
             if (!h_paused && vpos == 0) released = false;
-            if (!h_paused && req.on && !att && !released && req.round == cur) att = req.id, att_t = t;
             const bool valid = h_paused || vpos >= ov;
+            // (attached in the dwell - after the retune's settle and the flag's clear, as wait_dwell does)
+            if (!h_paused && valid && req.on && !att && !released && req.round == cur) att = req.id, att_t = t;
             if (valid)
                 for (int k = 0; k < K; k++)
                     if (!fails(k, cur)) on |= 1u << k;
@@ -3533,14 +3539,16 @@ std::string look_sim(uint64_t seed, int Rn, int K, int hp0, int fail_k, int fail
             to_r.erase(to_r.begin() + long(i));
             if (m.kind == 0 && hm == 1) hm = 2;
             else if (m.kind == 1 && hm == 1) hm = 4;
-            else if (m.kind == 2 && hm == 2 && m.a == 0) hm = 3;
+            else if (m.kind == 2 && hm == 2 && m.a == 0) hm = 3, gone_t = t;
         }
         // --- the tap: the packets arriving now
         while (!pipe.empty() && pipe.front().t <= t) {
             const Pkt p = pipe.front();
             pipe.erase(pipe.begin());
             if (!waiting) continue;
-            if (r3 && p.on) w_could = true;   // (R3: data flows for a waited tuner)
+            // (R3: data made after the ask came for a waited tuner while heimdall stood - or after the receiver resumed -, heimdall
+            // not down nor jumped in the wait)
+            if (r3 && p.on && !w_down && p.t - Lp >= ask_t && (p.paused || !r_paused)) w_could = true;
             for (int k = 0; k < K; k++) {
                 if (full[size_t(k)]) continue;
                 const int want_hop = r3 ? -1 : k * Rn + w_round;
@@ -3565,10 +3573,10 @@ std::string look_sim(uint64_t seed, int Rn, int K, int hp0, int fail_k, int fail
             bool all = true, any = false;
             for (int k = 0; k < K; k++) all = all && full[size_t(k)], any = any || full[size_t(k)];
             w.full = all;
-            w.gone = !r3 && hm == 3 && !o.reask_same;
+            w.gone = !r3 && hm == 3 && !o.reask_same && (o.gone_at_once || R::look_gone(lk_ms(gone_t), lk_ms(t)));
             w.refused = !r3 && hm == 4;
             w.timed_out = t > deadline;
-            if (!up || hm == 4) w_could = false;
+            if (!up || hm == 4 || w_down) w_could = false, w_down = true;
             if (w.noise || w.layout || !up || (r3 && resumed)) w_disturbed = true;
             R::LookEnd end = R::look_end(w);
             if (end == R::LookEnd::TIMEOUT && o.reask_same && !r3) {   // the old machine: the same round asked again, no pace
@@ -3657,7 +3665,7 @@ std::string look_sim(uint64_t seed, int Rn, int K, int hp0, int fail_k, int fail
             std::fill(cur_hop.begin(), cur_hop.end(), -1);
             noise_seen = layout_ev = false;
             w_disturbed = false;
-            w_could = false;
+            w_could = false, w_down = false;
             plan_ev = false;
             if (!r3)   // (held: a tuner of the round that delivers; R3: data seen by the tap - above)
                 for (int k = 0; k < K; k++) w_could = w_could || !fails(k, r);
@@ -3762,6 +3770,8 @@ void run_look_end(int rounds, uint64_t seed) {
         {3, 5, 1, 1, 0, 2, 4, true},
         {8, 3, 15, 2, 5, 1, 2, true},
         {5, 2, 7, -1, 0, 0, 1, true},
+        {3, 5, 15, -1, 0, 1, 30, false},  // a slow stream (205 ms from heimdall to the tap): the status "over" before the last packets
+        {4, 3, 2, -1, 0, 0, 20, true},
     };
     struct C {
         const char* name;
@@ -3810,32 +3820,41 @@ void run_look_end(int rounds, uint64_t seed) {
         o.paused_first = true;
         cases.push_back({"mutant: C3 every paused capture a first look", o, true});
     }
+    {
+        LkOpt o;
+        o.gone_at_once = true;
+        cases.push_back({"mutant: heimdall's \"over\" ends the look at once", o, true});
+    }
     const int64_t T = lk_ticks(1200 * 1000);   // 20 minutes of each
     for (const C& c : cases) {
-        int db = 0, rb = 0;
+        int db = 0, rb = 0, nh = 0, h = 0;
         std::string first;
         for (size_t i = 0; i < dir.size(); i++) {
             const D& d = dir[i];
             for (uint64_t s = 1; s <= 3; s++) {
-                const std::string e = look_sim(4242 + s * 101 + i, d.R, d.K, d.hp, d.fk, d.fr, d.Lc, d.Lp, d.ev, T, c.o);
+                const std::string e = look_sim(4242 + s * 101 + i, d.R, d.K, d.hp, d.fk, d.fr, d.Lc, d.Lp, d.ev, T, c.o, &h);
+                nh += h;
                 if (!e.empty() && !db++) first = e;
             }
         }
         std::mt19937_64 rng(seed);
         std::uniform_real_distribution<double> U(0.0, 1.0);
-        const int nr = std::max(6, rounds / 10000);
+        const int nr = std::max(6, rounds / 2000);
         for (int i = 0; i < nr; i++) {
             const int Rn = 2 + int(U(rng) * 10), K = 1 + int(U(rng) * 5), hp = 1 + int(U(rng) * 30);
             const int fk = U(rng) < 0.7 ? int(U(rng) * K) : -1, fr = int(U(rng) * Rn);
-            const std::string e = look_sim(rng(), Rn, K, hp, fk, fr, int(U(rng) * 4), int(U(rng) * 6), U(rng) < 0.7, T / 2, c.o);
+            const std::string e = look_sim(rng(), Rn, K, hp, fk, fr, int(U(rng) * 4), int(U(rng) * 6), U(rng) < 0.7, T / 2, c.o, &h);
+            nh += h;
             if (!e.empty() && !rb++ && first.empty()) first = e;
         }
+        if (!c.mutant) std::printf("  (the model: %d heimdall holds checked over %d runs of 10 - 20 minutes)\n", nh, int(dir.size()) * 3 + nr);
         report(c.name, c.mutant, db, int(dir.size()) * 3, rb, nr, first);
     }
 }
 
 void run_sweep(int rounds, uint64_t seed) {
     run_look_end(rounds, seed);
+    if (std::getenv("SIGCLASS_ONLY_LOOK")) return;   // (=1: the look's end and pace only - with SIGCLASS_ONLY_SWEEP)
     run_choose(rounds, seed);
     run_sweep_sim(rounds, seed);
     run_confirm(rounds, seed);

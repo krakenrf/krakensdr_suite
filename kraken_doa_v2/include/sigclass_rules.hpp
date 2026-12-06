@@ -895,10 +895,16 @@ inline int64_t packets_ms(int n) { return (static_cast<int64_t>(std::max(n, 0)) 
 //  OLD      heimdall has no set_sweep_look (its status, or "Unknown command" before its status said)
 //  FULL     every waited snapshot is full
 //  GONE     heimdall's status: our request (which it had taken) stands no more - done, short or
-//           dropped; nothing more will come of it
+//           dropped; nothing more will come of it. It counts LOOK_GONE_GRACE_MS after the status
+//           said so: heimdall's status leaves at the hold's last packet, while that packet still
+//           has the stream's pipeline (conversion, 8091, the receiver's queue) ahead of it - a
+//           snapshot that completes in the grace ends the look FULL
 //  REFUSED  heimdall refused it ("set_sweep_look: ...")
 //  TIMEOUT  the timeout (R12: two sweeps + 2 s + the longest hold)
 enum class LookEnd { WAIT, ABANDON, NOISE, LAYOUT, OLD, FULL, GONE, REFUSED, TIMEOUT };
+constexpr int64_t LOOK_GONE_GRACE_MS = 300;
+// GONE once the grace has passed since the status said it (gone_ms: then, < 0 not said)
+inline bool look_gone(int64_t gone_ms, int64_t now_ms) { return gone_ms >= 0 && now_ms - gone_ms >= LOOK_GONE_GRACE_MS; }
 struct LookWait {
     bool abandon = false, noise = false, layout = false, old_heimdall = false, full = false, gone = false, refused = false,
          timed_out = false;

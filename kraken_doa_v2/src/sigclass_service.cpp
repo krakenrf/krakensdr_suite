@@ -1475,6 +1475,7 @@ void worker() {
         const int mode0 = operating_mode_index();
         // the wait (R12b): it ends at the first of rules::look_end's reasons - never with a second ask
         rules::LookEnd end = rules::LookEnd::WAIT;
+        int64_t gone_ms = -1;   // when heimdall's status said our request stands no more (GONE after the grace)
         for (;;) {
             std::unique_lock<std::mutex> lk(g_mu);
             const bool got = g_cv.wait_for(lk, std::chrono::milliseconds(100), [] { return g_done || g_wake || g_stop.load(); });
@@ -1501,7 +1502,8 @@ void worker() {
             w.layout = res == CAP_LAYOUT || res == CAP_RETUNE;
             w.full = res == CAP_OK;
             w.old_heimdall = !r3 && g_look_cap.load() < 0;
-            w.gone = !r3 && g_hm_look.load() == HM_GONE;
+            if (gone_ms < 0 && !r3 && g_hm_look.load() == HM_GONE) gone_ms = now_ms();
+            w.gone = rules::look_gone(gone_ms, now_ms());
             w.refused = !r3 && g_hm_look.load() == HM_REFUSED;
             w.timed_out = now_ms() > deadline;
             end = rules::look_end(w);
