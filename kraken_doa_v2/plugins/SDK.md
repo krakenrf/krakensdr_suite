@@ -553,7 +553,7 @@ of a 30 s grant) - read it when you send, it can change (a new VFO rate or
 antenna count). The rule (`kp::stream_grant`, the same in the offline host):
 at most `STREAM_KEEP_MAX_S` (30 s), within `STREAM_KEEP_BYTES` (24 MiB) per
 VFO as 16-bit I/Q of every antenna - 30 s at 24 kHz with 5 antennas = 14.4 MB,
-~12.6 s at 100 kHz, ~4.2 s at 300 kHz -, nothing on a VFO above 500 kHz (it
+12.5 s at 100 kHz, 4.1 s at 300 kHz -, nothing on a VFO above 500 kHz (it
 keeps its default stream), and all VFOs together within 96 MiB (a fifth VFO
 asking for its full budget gets less, or nothing). The stream is kept from the
 request until the process ends or the decoder goes off - also through minutes

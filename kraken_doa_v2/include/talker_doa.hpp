@@ -150,7 +150,18 @@ constexpr uint64_t WIDE_MAX_PLAIN = 16384;        // samples per piece without a
 // a plugin's longer stream (kp::Host::keep_stream): every VFO's together at
 // most this much (kp::STREAM_KEEP_BYTES each: 4 VFOs at the full budget)
 constexpr double KEEP_TOTAL_BYTES = 96.0 * 1048576;
-constexpr float KEEP_SCALE = 8192.0f;             // 16-bit = value / the decimator's gain x KEEP_SCALE (headroom 4x)
+constexpr float KEEP_SCALE = 8192.0f;             // 16-bit = value / the decimator's gain x KEEP_SCALE (headroom 4x), rounded
+// up to this VFO rate a granted stream is kept as float: a narrow VFO's noise
+// is under 1.4 counts at KEEP_SCALE (the tuner's quietest floor, ~0.3 LSB, at
+// 12 kHz) and 16 bits lose weak signals there (a 200 Hz channel at -6 dB: 8 %
+// more bearing error rounded, 3.4 x truncated); 30 s at 12.5 kHz x 8
+// antennas as float is 24 MB, inside kp::STREAM_KEEP_BYTES - the grant is
+// the SDK's at every rate
+constexpr double KEEP_FLOAT_MAX_RATE = 12500;
+// a grant is retried (another VFO's bytes came back) only for this much more
+constexpr double KEEP_GROW_MIN_S = 2.0;
+// a changed request remakes the ring at most this often (a withdrawal at once)
+constexpr int64_t KEEP_CHANGE_MIN_MS = 5000;
 constexpr size_t KEPT_PACKETS = 4000;              // committed packets kept for late overlaps (and their stream time)
 // Digital squelch (whole signal, confirmed samples only)
 constexpr int64_t DIG_PUBLISH_MS = 200;           // the VFO's DoA from the samples confirmed since, at most this often
@@ -192,6 +203,11 @@ struct TalkerInfo {
     double avg_s = 0;              // packets averaged over (s, 0 = PACKET_TAU_S)
     double keep_s = 0;             // kept after its last packet (s, 0 = packet_ttl_ms's default)
     int64_t spec_ms = 0;           // spec computed (system clock)
+    // a packet talker of a granted longer stream (kp::Host::keep_stream): the
+    // newest samples' time behind spec (a fox's burst named at its end: up to
+    // ~30 s before spec_ms) - rdf_mapper turns its lobe with the heading of
+    // then; 0 = spec_ms is that time (every other talker)
+    int64_t spec_t_ms = 0;
     // the latest transmission that had frames: MUSIC on its summed covariance
     int tx_frames = 0;
     int64_t tx_start_ms = 0, tx_end_ms = 0;   // its first / last frame
@@ -232,6 +248,8 @@ class TalkerDoa {
 public:
     TalkerDoa() = default;
     ~TalkerDoa();
+    // every VFO's granted longer streams together (bytes; KEEP_TOTAL_BYTES at most)
+    static double keep_bytes_total();
     TalkerDoa(const TalkerDoa&) = delete;
     TalkerDoa& operator=(const TalkerDoa&) = delete;
     // on while the VFO's digital decoder is on; off forgets everything
@@ -340,6 +358,7 @@ private:
         uint64_t dur_seq = ~0ull;
         double air_done = 0;
         bool coded = false;        // its latest packet came with its own covariance (MUSIC: one source)
+        bool late = false;         // has packets of a granted stream (their times / hist rows are the samples')
     };
     std::map<std::string, Talker> talkers_;
 
@@ -357,6 +376,13 @@ private:
         double lag = NAN;          // how long after its end it was reported (s)
         bool coded = false;        // R = the plugin's own covariance (kp::Talker::cov)
         int64_t t0_ms = 0, t1_ms = 0;   // its samples' wall-clock times (stamp_ms less the lag)
+        // cut from a granted longer stream (kp::Host::keep_stream): only such
+        // packets are late-packet aware (weighted and timed by their samples,
+        // the late-overlap rule); every other one is handled as before it
+        bool granted = false;
+        double ts = 0;             // granted: its stream time (s, continuous over rate changes: CutInfo)
+        double kept = 0;           // granted: the stream kept when it was cut (s)
+        uint64_t epoch = 0;        // granted: the ring's epoch (positions comparable within one)
     };
     // committed packets still inside the stream kept: a late packet overlapping
     // one of another talker takes it out of its talker's sum again
@@ -369,10 +395,11 @@ private:
         Eigen::MatrixXcd R;        // as summed (weight 1 at ts)
         bool coded;                // the plugin's own covariance: never taken out (it holds its own transmitter)
         bool gone = false;
+        uint64_t epoch = 0;        // the ring's epoch its positions belong to
     };
     std::deque<Done> done_;
     void withdraw_locked(Done& d, int64_t now);
-    void prune_done_locked(uint64_t low);
+    void prune_done_locked(uint64_t low, uint64_t epoch);
     std::vector<CalPacket> cal_;   // for take_cal
     std::deque<Packet> packets_;
     std::atomic<bool> want_blocks_{false};
@@ -408,7 +435,17 @@ private:
     // a granted longer stream (rate <= RAW_MAX_RATE): raw mode with the samples
     // as 16-bit in wide_raw_ (x keep_scale_), raw_cap_ = the grant
     bool keep_ = false;
+    bool raw16_ = false;       // raw mode's samples are in wide_raw_ (16-bit: wide_, or a grant above KEEP_FLOAT_MAX_RATE)
     double keep_want_ = 0;     // the request the ring was made for
+    int64_t keep_changed_ms_ = 0;   // when a changed request last remade the ring (KEEP_CHANGE_MIN_MS)
+    uint64_t ring_made_ = 0;   // rings made (tests: none without a reason)
+    // stream time: sample p of the current epoch is at sec0_ + (p - pos0_) /
+    // ring_rate_ s; a new epoch (rate change, positions jumping) continues
+    // from the head's time, so a talker's stream clock never runs backwards
+    uint64_t epoch_ = 1, pos0_ = 0;
+    double sec0_ = 0;
+    double head_sec() const { return raw_mode_ && ring_rate_ > 0 ? sec0_ + static_cast<double>(raw_hi_ - pos0_) / ring_rate_ : sec0_; }
+    void new_epoch(uint64_t pos, double sec);
     double keep_s_ = 0;        // granted (s)
     float keep_scale_ = 1;
     int keep_bw_ = 0;          // the bandwidth keep_scale_ is for
@@ -420,8 +457,15 @@ private:
     // ring, 'g' a gap - the ring started after a, 'e' early - b not in it
     // yet, 'x' other). freq / bw: the channel to filter out (raw mode only;
     // NAN = the whole VFO). *lag_s: how far the stream is past b
+    // what packet_cov says about the stream it cut from (raw mode)
+    struct CutInfo {
+        bool granted = false;      // a granted longer stream (keep_)
+        double ts = 0;             // the packet's stream time (s): continuous over rate changes and gaps
+        double kept = 0;           // the stream kept (s)
+        uint64_t epoch = 0;        // positions comparable within one epoch (a rate change / jump starts a new one)
+    };
     bool packet_cov(uint64_t a, uint64_t b, double freq, double bw, Eigen::MatrixXcd* R,
-                    char* why = nullptr, double* lag_s = nullptr) const;
+                    char* why = nullptr, double* lag_s = nullptr, CutInfo* cut = nullptr) const;
     // (takes the caller's ring_mu_ lock: with a channel the samples are copied
     // out and the lock released before the filter runs)
     bool packet_cov_raw(std::unique_lock<std::mutex>& lk, uint64_t a, uint64_t b, double freq, double bw,

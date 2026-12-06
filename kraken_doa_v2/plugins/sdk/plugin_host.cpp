@@ -1618,7 +1618,14 @@ public:
     // for the file's rate and the array's antennas: --channels, else a
     // KrakenSDR's 5) and the age check against it: a packet whose start lies
     // further back than that when it is reported - from the end of the block
-    // the plugin is processing - is dropped as kraken_doa drops it ('late')
+    // the plugin is processing - is dropped as kraken_doa drops it ('late').
+    // As live: the channel filter's lead before the packet must be there too,
+    // and a granted stream counts the receiver's lead - the samples kraken_doa
+    // has kept already while they still wait for the plugin (its queue holds
+    // up to 1 s, then the pipe): a packet relying on the whole grant fails
+    // here as it would there; one within stream_reach() (the grant less
+    // STREAM_MARGIN_S) passes
+    static constexpr double GRANT_LEAD_S = 1.75;
     double vfo_rate_ = 0;            // the file's rate (the VFO's)
     int grant_m_ = 5;
     double kept_s_ = 0;              // granted (0 = the default stream)
@@ -1626,6 +1633,19 @@ public:
     uint64_t pk_late_ = 0;
     double default_kept() const { return vfo_rate_ > kp::STREAM_KEEP_MAX_RATE ? 2.5 : kp::STREAM_DEFAULT_S; }
     double kept() const { return kept_s_ > 0 ? kept_s_ : default_kept(); }
+    // the channel filter's samples before a packet (kraken_doa's talker_doa:
+    // a Hamming sinc of 2 ceil(3 rate / bw) + 1 taps, 15 - 401; a narrow
+    // channel decimated by rate / 16 bw first)
+    double filter_lead_s(double freq, double bw) const {
+        const double rate = vfo_rate_;
+        if (!(rate > 0) || !std::isfinite(freq) || !(bw > 0) || bw >= rate) return 0;
+        auto taps = [bw](double r) { return std::clamp(2 * static_cast<int>(std::ceil(3.0 * r / bw)) + 1, 15, 401); };
+        if (bw <= 10e3 && 2 * std::ceil(3.0 * rate / bw) + 1 > 401) {
+            const double D = std::max(1.0, std::floor(rate / (16 * bw)));
+            return (taps(rate / D) / 2) * D / rate;
+        }
+        return (taps(rate) / 2) / rate;
+    }
     void keep_stream(double seconds) override {
         kept_s_ = kp::stream_grant(seconds, vfo_rate_, grant_m_);
         if (verbose_ && !quiet_)   // (with --verbose only: a plain run's lines are as before)
@@ -1638,7 +1658,7 @@ public:
         const double st = std::isfinite(t.start_s) ? t.start_s : time();
         const double en = std::isfinite(t.end_s) ? t.end_s : time();
         if (t.packet) {
-            if (st < block_end_s_ - kept()) {   // its samples are gone (kraken_doa: 'late')
+            if (st - filter_lead_s(t.freq_hz, t.bw_hz) < block_end_s_ + (kept_s_ > 0 ? GRANT_LEAD_S : 0) - kept()) {   // its samples are gone (kraken_doa: 'late')
                 pk_late_++;
                 if (verbose_ && !quiet_)
                     printf("[%9.3f s] (packet older than the ring) %s %.7f .. %.7f s\n", time(), t.id.c_str(), st, en);

@@ -118,6 +118,12 @@ bool narrow_cov(const T* ring, size_t cap, int m, uint64_t lo, uint64_t hi, uint
     return true;
 }
 
+// a sample x scale as 16 bits, rounded (truncation toward zero lost a narrow
+// VFO's noise: 99 % of the samples 0 at 1 kHz)
+inline int16_t s16(float v, float scale) {
+    return static_cast<int16_t>(std::lrint(std::clamp(v * scale, -32767.0f, 32767.0f)));
+}
+
 }  // namespace
 
 void TalkerDoa::set_active(bool on) {
@@ -152,6 +158,11 @@ void TalkerDoa::update_want_locked() {
     want_keep_ = w;
 }
 
+double TalkerDoa::keep_bytes_total() {
+    std::lock_guard<std::mutex> g(keep_mu);
+    return keep_total;
+}
+
 TalkerDoa::~TalkerDoa() {
     std::lock_guard<std::mutex> lk(ring_mu_);
     release_keep_locked();   // (a VFO deleted: its share of the budget back)
@@ -168,6 +179,15 @@ void TalkerDoa::release_keep_locked() {
     keep_ = false;
     keep_s_ = 0;
     keep_want_ = 0;
+    raw16_ = wide_;
+}
+
+// (ring_mu_ held) the stream starts over at position pos, stream time sec
+void TalkerDoa::new_epoch(uint64_t pos, double sec) {
+    epoch_++;
+    pos0_ = pos;
+    sec0_ = sec;
+    raw_lo_ = raw_hi_ = pos;
 }
 
 void TalkerDoa::reset() {
@@ -256,11 +276,14 @@ void TalkerDoa::free_ring() {
     std::vector<std::complex<float>>().swap(raw_);
     std::vector<std::complex<int16_t>>().swap(wide_raw_);
     release_keep_locked();
+    sec0_ = head_sec();   // (the stream clock goes on: a talker's packets after it are not 'older')
+    epoch_++;
     kept_s_ = 0;
     raw_cap_ = 0;
     raw_lo_ = raw_hi_ = 0;
     raw_mode_ = false;
     wide_ = false;
+    raw16_ = false;
     ring_cap_ = 0;
     ring_m_ = ring_tri_ = 0;
     ring_rate_ = 0;
@@ -283,66 +306,111 @@ void TalkerDoa::add_block(const SharedDecimator::MultiChannelDecimated& d) {
     std::lock_guard<std::mutex> lk(ring_mu_);
     if (rate <= RAW_MAX_RATE) {
         // keep the samples themselves: RING_S as floats, or what a plugin was
-        // granted (kp::Host::keep_stream) as 16-bit
+        // granted (kp::Host::keep_stream) - 16-bit above KEEP_FLOAT_MAX_RATE
         const double want = want_keep_.load(std::memory_order_relaxed);
-        // (less than the VFO's own share because the others had the budget: again when some came back)
-        const bool retry = want > RING_S && keep_gen.load() != keep_gen_seen_ && m == ring_m_ && rate == ring_rate_ &&
-                           keep_s_ + 0.05 < kp::stream_grant(want, rate, m);
-        if (!raw_mode_ || wide_ || m != ring_m_ || rate != ring_rate_ || raw_cap_ == 0 || want != keep_want_ || retry) {
-            // (re)made - a new request, rate or antenna count: the samples
-            // held so far are dropped (packets over them count as 'gap')
-            release_keep_locked();
-            double g = 0;
-            if (want > RING_S) {
+        const bool same = raw_mode_ && !wide_ && m == ring_m_ && rate == ring_rate_ && raw_cap_ != 0;
+        bool changed = want != keep_want_;
+        if (changed && same && want > RING_S && now_ms() - keep_changed_ms_ < KEEP_CHANGE_MIN_MS)
+            changed = false;   // a plugin changing its request again and again: at most every KEEP_CHANGE_MIN_MS (a withdrawal at once)
+        const bool flt = rate <= KEEP_FLOAT_MAX_RATE;
+        const double bpe = static_cast<double>(flt ? sizeof(std::complex<float>) : sizeof(std::complex<int16_t>));
+        // the grant possible now, this VFO's own bytes counted as free (keep_mu held)
+        auto grant_now = [&] {
+            const double avail = std::max(0.0, KEEP_TOTAL_BYTES - keep_total + keep_bytes_ - 8.0 * m * bpe);
+            // (kp::stream_grant counts 4 bytes a sample: the float ring's budget halved)
+            return kp::stream_grant(want, rate, m, std::min(kp::STREAM_KEEP_BYTES, avail) * 4.0 / bpe);
+        };
+        // less than the VFO's own cap because the others had the budget: tried
+        // again when bytes came back - only for KEEP_GROW_MIN_S more (a VFO's
+        // own re-grant is no generation change: two short VFOs don't take turns
+        // wiping their rings)
+        bool grow = false;
+        if (same && !changed && want > RING_S && keep_gen.load() != keep_gen_seen_) {
+            std::lock_guard<std::mutex> gl(keep_mu);
+            keep_gen_seen_ = keep_gen.load();
+            if (keep_s_ + KEEP_GROW_MIN_S <= kp::stream_grant(want, rate, m)) grow = grant_now() >= keep_s_ + KEEP_GROW_MIN_S;
+        }
+        if (!same || changed || grow) {
+            if (changed) keep_changed_ms_ = now_ms();
+            const double old_bytes = keep_bytes_;
+            double g = 0, nb = 0;
+            {
                 std::lock_guard<std::mutex> gl(keep_mu);
-                // (a sample short: the ring holds ceil(g x rate) + 1)
-                const double avail = std::max(0.0, KEEP_TOTAL_BYTES - keep_total - 8.0 * m * sizeof(std::complex<int16_t>));
-                g = kp::stream_grant(want, rate, m, std::min(kp::STREAM_KEEP_BYTES, avail));
+                if (want > RING_S) g = grant_now();
+                nb = g > 0 ? (std::ceil(g * rate) + 1) * m * bpe : 0;
+                keep_total = std::max(0.0, keep_total + nb - old_bytes);
+                if (nb < old_bytes) keep_gen++;   // bytes came back: a short VFO may grow
                 keep_gen_seen_ = keep_gen.load();
-                if (g > 0) {
-                    keep_bytes_ = (std::ceil(g * rate) + 1) * m * static_cast<double>(sizeof(std::complex<int16_t>));
-                    keep_total += keep_bytes_;
-                }
             }
-            keep_want_ = want;
+            keep_bytes_ = nb;
+            // the samples held so far stay when only the length changes (same
+            // rate and antennas); else a new epoch (packets over the old: 'gap')
+            std::vector<std::complex<float>> old_f;
+            std::vector<std::complex<int16_t>> old_i;
+            const bool carry = same && raw_hi_ > raw_lo_;
+            const bool old16 = raw16_;
+            const float old_sc = keep_scale_;
+            const size_t old_cap = raw_cap_;
+            const uint64_t old_lo = raw_lo_, old_hi = raw_hi_;
+            const double hs = head_sec();
+            raw_.swap(old_f);
+            wide_raw_.swap(old_i);
             std::vector<std::complex<float>>().swap(ring_);
             std::vector<uint64_t>().swap(ring_tag_);
             ring_cap_ = 0;
             raw_mode_ = true;
             wide_ = false;
             ring_m_ = m;
-            ring_rate_ = rate;
-            if (g > 0) {
-                keep_ = true;
-                keep_s_ = g;
-                keep_bw_ = -1;
-                raw_cap_ = static_cast<size_t>(std::ceil(g * rate)) + 1;
-                std::vector<std::complex<float>>().swap(raw_);
-                wide_raw_.assign(raw_cap_ * static_cast<size_t>(m), {});
-            } else {
-                raw_cap_ = static_cast<size_t>(std::ceil(RING_S * rate)) + 1;
-                std::vector<std::complex<int16_t>>().swap(wide_raw_);
-                raw_.assign(raw_cap_ * static_cast<size_t>(m), {});
-            }
+            keep_want_ = want;
+            keep_ = g > 0;
+            keep_s_ = g;
+            raw16_ = keep_ && !flt;
+            raw_cap_ = static_cast<size_t>(std::ceil((keep_ ? g : RING_S) * rate)) + 1;
+            if (raw16_) wide_raw_.assign(raw_cap_ * static_cast<size_t>(m), {});
+            else raw_.assign(raw_cap_ * static_cast<size_t>(m), {});
+            ring_made_++;
             kept_s_ = keep_ ? keep_s_ : RING_S;
-            raw_lo_ = raw_hi_ = d.stream_pos;
+            const int bwh = d.bandwidth_hz > 0 ? std::min(d.bandwidth_hz, static_cast<int>(rate)) : static_cast<int>(rate);
+            keep_bw_ = bwh;
+            keep_scale_ = KEEP_SCALE * static_cast<float>(bwh) / static_cast<float>(SAMPLE_RATE_HZ);
+            if (carry && (!old16 || !raw16_ || old_sc == keep_scale_)) {
+                const uint64_t lo = std::max(old_lo, old_hi > raw_cap_ ? old_hi - raw_cap_ : 0);
+                for (uint64_t p0 = lo; p0 < old_hi; p0++) {
+                    const size_t so = static_cast<size_t>(p0 % old_cap) * static_cast<size_t>(m);
+                    const size_t sn = static_cast<size_t>(p0 % raw_cap_) * static_cast<size_t>(m);
+                    for (int k = 0; k < m; k++) {
+                        const size_t ko = so + static_cast<size_t>(k);
+                        const std::complex<float> v = old16 ? std::complex<float>(old_i[ko].real(), old_i[ko].imag()) / old_sc : old_f[ko];
+                        if (raw16_) wide_raw_[sn + static_cast<size_t>(k)] = {s16(v.real(), keep_scale_), s16(v.imag(), keep_scale_)};
+                        else raw_[sn + static_cast<size_t>(k)] = v;
+                    }
+                }
+                raw_lo_ = lo;
+                raw_hi_ = old_hi;
+            } else {
+                new_epoch(d.stream_pos, hs);
+            }
+            ring_rate_ = rate;
         }
-        if (d.stream_pos != raw_hi_) raw_lo_ = raw_hi_ = d.stream_pos;   // a gap: start over
-        if (keep_) {
+        if (d.stream_pos != raw_hi_) {   // a gap / positions jumped: start over
+            const double hs = head_sec();
+            new_epoch(d.stream_pos, d.stream_pos > raw_hi_ ? hs + static_cast<double>(d.stream_pos - raw_hi_) / rate : hs);
+        }
+        if (raw16_) {
             // 16-bit: the decimator's passband gain (~2.4 MHz / the width)
             // divided out, so the tuner's full scale is KEEP_SCALE counts at
-            // every width (an 8-bit input can't drive it past ~2.5 x)
+            // every width (an 8-bit input can't drive it past ~2.5 x); rounded
             const int bwh = d.bandwidth_hz > 0 ? std::min(d.bandwidth_hz, static_cast<int>(rate)) : static_cast<int>(rate);
-            if (bwh != keep_bw_) {
+            if (bwh != keep_bw_) {   // another scale: the samples held are of the old one - start over
                 keep_bw_ = bwh;
                 keep_scale_ = KEEP_SCALE * static_cast<float>(bwh) / static_cast<float>(SAMPLE_RATE_HZ);
+                new_epoch(d.stream_pos, head_sec());
             }
             const float sc = keep_scale_;
-            auto s16 = [sc](float v) { return static_cast<int16_t>(std::clamp(v * sc, -32767.0f, 32767.0f)); };
             size_t slot = static_cast<size_t>(d.stream_pos % raw_cap_);
             for (size_t i = 0; i < n; i++) {
                 std::complex<int16_t>* q = wide_raw_.data() + slot * static_cast<size_t>(m);
-                for (int k = 0; k < m; k++) q[k] = {s16(ch[k][i].real()), s16(ch[k][i].imag())};
+                for (int k = 0; k < m; k++) q[k] = {s16(ch[k][i].real(), sc), s16(ch[k][i].imag(), sc)};
                 if (++slot == raw_cap_) slot = 0;
             }
         } else {
@@ -364,23 +432,23 @@ void TalkerDoa::add_block(const SharedDecimator::MultiChannelDecimated& d) {
             std::vector<uint64_t>().swap(ring_tag_);
             std::vector<std::complex<float>>().swap(raw_);
             ring_cap_ = 0;
+            const double hs = head_sec();
             raw_mode_ = true;
             wide_ = true;
+            raw16_ = true;
             ring_m_ = m;
             ring_rate_ = rate;
             raw_cap_ = static_cast<size_t>(std::ceil(WIDE_RING_S * rate)) + 1;
             wide_raw_.assign(raw_cap_ * static_cast<size_t>(m), {});
+            ring_made_++;
             kept_s_ = WIDE_RING_S;
-            raw_lo_ = raw_hi_ = d.stream_pos;
+            new_epoch(d.stream_pos, hs);
         }
-        if (d.stream_pos != raw_hi_) raw_lo_ = raw_hi_ = d.stream_pos;   // a gap: start over
-        auto s16 = [](float v) {
-            return static_cast<int16_t>(std::clamp(v * WIDE_SCALE, -32767.0f, 32767.0f));
-        };
+        if (d.stream_pos != raw_hi_) new_epoch(d.stream_pos, head_sec());   // a gap: start over
         size_t slot = static_cast<size_t>(d.stream_pos % raw_cap_);
         for (size_t i = 0; i < n; i++) {
             std::complex<int16_t>* q = wide_raw_.data() + slot * static_cast<size_t>(m);
-            for (int k = 0; k < m; k++) q[k] = {s16(ch[k][i].real()), s16(ch[k][i].imag())};
+            for (int k = 0; k < m; k++) q[k] = {s16(ch[k][i].real(), WIDE_SCALE), s16(ch[k][i].imag(), WIDE_SCALE)};
             if (++slot == raw_cap_) slot = 0;
         }
         raw_hi_ = d.stream_pos + n;
@@ -389,11 +457,14 @@ void TalkerDoa::add_block(const SharedDecimator::MultiChannelDecimated& d) {
     }
     if (raw_mode_) {
         release_keep_locked();
+        sec0_ = head_sec();
+        epoch_++;
         std::vector<std::complex<float>>().swap(raw_);
         std::vector<std::complex<int16_t>>().swap(wide_raw_);
         raw_cap_ = 0;
         raw_mode_ = false;
         wide_ = false;
+        raw16_ = false;
         ring_cap_ = 0;
     }
     if (m != ring_m_ || rate != ring_rate_ || ring_cap_ == 0) {
@@ -445,13 +516,19 @@ void TalkerDoa::add_block(const SharedDecimator::MultiChannelDecimated& d) {
 }
 
 bool TalkerDoa::packet_cov(uint64_t a, uint64_t b, double freq, double bw, Eigen::MatrixXcd* R, char* why,
-                           double* lag_s) const {
+                           double* lag_s, CutInfo* cut) const {
     std::unique_lock<std::mutex> lk(ring_mu_);
     char w = 'x';
     if (!why) why = &w;
     if (lag_s) {
         const uint64_t head = raw_mode_ ? raw_hi_ : ring_next_ != ~0ull ? ring_next_ : 0;
         *lag_s = head && ring_rate_ > 0 ? (static_cast<double>(head) - static_cast<double>(b)) / ring_rate_ : NAN;
+    }
+    if (cut) {
+        cut->granted = raw_mode_ && keep_;
+        cut->kept = kept_s_.load(std::memory_order_relaxed);
+        cut->epoch = epoch_;
+        cut->ts = raw_mode_ && ring_rate_ > 0 ? sec0_ + (static_cast<double>(a) - static_cast<double>(pos0_)) / ring_rate_ : 0;
     }
     if (raw_mode_) return wide_ ? packet_cov_wide(a, b, freq, bw, R, why) : packet_cov_raw(lk, a, b, freq, bw, R, why);
     if (!ring_cap_) {
@@ -507,8 +584,8 @@ bool TalkerDoa::packet_cov_raw(std::unique_lock<std::mutex>& lk, uint64_t a, uin
     }
     const bool filt = is_finite_value(freq) && bw > 0 && bw < ring_rate_;
     if (filt && narrow_channel(ring_rate_, bw))
-        return keep_ ? narrow_cov(wide_raw_.data(), raw_cap_, m, raw_lo_, raw_hi_, a, b, freq, bw, ring_rate_, R, why)
-                     : narrow_cov(raw_.data(), raw_cap_, m, raw_lo_, raw_hi_, a, b, freq, bw, ring_rate_, R, why);
+        return raw16_ ? narrow_cov(wide_raw_.data(), raw_cap_, m, raw_lo_, raw_hi_, a, b, freq, bw, ring_rate_, R, why)
+                      : narrow_cov(raw_.data(), raw_cap_, m, raw_lo_, raw_hi_, a, b, freq, bw, ring_rate_, R, why);
     int L = 0;
     std::vector<float> h;
     if (filt) {
@@ -537,8 +614,9 @@ bool TalkerDoa::packet_cov_raw(std::unique_lock<std::mutex>& lk, uint64_t a, uin
     const uint64_t s0 = a - half;
     const size_t ns = n + 2 * static_cast<size_t>(half);
     const double rate = ring_rate_;
+    const bool strided = keep_;
     std::vector<std::complex<float>> x(ns * static_cast<size_t>(m));
-    if (keep_) {
+    if (raw16_) {
         for (size_t i = 0; i < ns; i++) {
             const std::complex<int16_t>* q = wide_raw_.data() + ((s0 + i) % raw_cap_) * static_cast<size_t>(m);
             for (int k = 0; k < m; k++)
@@ -551,30 +629,60 @@ bool TalkerDoa::packet_cov_raw(std::unique_lock<std::mutex>& lk, uint64_t a, uin
         }
     }
     if (filt) lk.unlock();
-    // mixed to the channel
-    if (filt) {
-        const double w = -2 * M_PI * freq / rate;
-        for (size_t i = 0; i < ns; i++) {
-            const std::complex<float> rot = std::polar(1.0f, static_cast<float>(std::remainder(w * static_cast<double>(s0 + i), 2 * M_PI)));
-            for (int k = 0; k < m; k++) x[i * static_cast<size_t>(m) + static_cast<size_t>(k)] *= rot;
-        }
-    }
     Eigen::MatrixXcd acc = Eigen::MatrixXcd::Zero(m, m);
     std::vector<std::complex<float>> y(static_cast<size_t>(m));
-    for (size_t i = 0; i < n; i++) {
-        if (filt) {
-            std::fill(y.begin(), y.end(), std::complex<float>{});
-            for (int t = 0; t < L; t++) {
-                const std::complex<float>* q = x.data() + (i + static_cast<size_t>(t)) * static_cast<size_t>(m);
-                const float g = h[static_cast<size_t>(L - 1 - t)];
-                for (int k = 0; k < m; k++) y[static_cast<size_t>(k)] += q[k] * g;
+    if (filt && strided) {
+        // a granted stream (a whole burst comes at once: the decoder's worker
+        // must not stall - it would drop its queue): the low-pass shifted to
+        // the channel (complex taps; the mixing's phase is common to every
+        // antenna, the covariance doesn't see it) evaluated every rate / bw
+        // samples: the channel's own (complex) rate, every independent point
+        // (bearings as from every sample: rms within 1.7 %, medians equal -
+        // every rate / (2 bw) took 1.9 - 4.3 x the time for no measurable gain)
+        const size_t step = std::max<size_t>(1, static_cast<size_t>(rate / bw));
+        const double wv = -2 * M_PI * freq / rate;
+        std::vector<std::complex<float>> g(static_cast<size_t>(L));
+        for (int t = 0; t < L; t++)
+            g[static_cast<size_t>(t)] = std::polar(h[static_cast<size_t>(t)], static_cast<float>(std::remainder(wv * t, 2 * M_PI)));
+        std::complex<double> A[36] = {};   // the upper triangle (m <= 8)
+        for (size_t i = 0; i < n; i += step) {
+            std::complex<float> yk[8] = {};
+            const std::complex<float>* q = x.data() + i * static_cast<size_t>(m);
+            for (int t = 0; t < L; t++, q += m) {
+                const std::complex<float> gt = g[static_cast<size_t>(t)];
+                for (int k = 0; k < m; k++) yk[k] += q[k] * gt;
             }
-        } else {
-            for (int k = 0; k < m; k++) y[static_cast<size_t>(k)] = x[i * static_cast<size_t>(m) + static_cast<size_t>(k)];
+            int idx = 0;
+            for (int r = 0; r < m; r++)
+                for (int c = r; c < m; c++) A[idx++] += std::complex<double>(yk[r] * std::conj(yk[c]));
         }
+        int idx = 0;
         for (int r = 0; r < m; r++)
-            for (int c = r; c < m; c++)
-                acc(r, c) += std::complex<double>(y[static_cast<size_t>(r)] * std::conj(y[static_cast<size_t>(c)]));
+            for (int c = r; c < m; c++) acc(r, c) = A[idx++];
+    } else {
+        // mixed to the channel
+        if (filt) {
+            const double w = -2 * M_PI * freq / rate;
+            for (size_t i = 0; i < ns; i++) {
+                const std::complex<float> rot = std::polar(1.0f, static_cast<float>(std::remainder(w * static_cast<double>(s0 + i), 2 * M_PI)));
+                for (int k = 0; k < m; k++) x[i * static_cast<size_t>(m) + static_cast<size_t>(k)] *= rot;
+            }
+        }
+        for (size_t i = 0; i < n; i++) {
+            if (filt) {
+                std::fill(y.begin(), y.end(), std::complex<float>{});
+                for (int t = 0; t < L; t++) {
+                    const std::complex<float>* q = x.data() + (i + static_cast<size_t>(t)) * static_cast<size_t>(m);
+                    const float gg = h[static_cast<size_t>(L - 1 - t)];
+                    for (int k = 0; k < m; k++) y[static_cast<size_t>(k)] += q[k] * gg;
+                }
+            } else {
+                for (int k = 0; k < m; k++) y[static_cast<size_t>(k)] = x[i * static_cast<size_t>(m) + static_cast<size_t>(k)];
+            }
+            for (int r = 0; r < m; r++)
+                for (int c = r; c < m; c++)
+                    acc(r, c) += std::complex<double>(y[static_cast<size_t>(r)] * std::conj(y[static_cast<size_t>(c)]));
+        }
     }
     double tr = 0;
     for (int r = 0; r < m; r++) {
@@ -659,6 +767,7 @@ void TalkerDoa::add_packet(const dig::TalkerSpan& s) {
     Eigen::MatrixXcd R;
     char why = 'x';
     double lag = NAN;
+    CutInfo cut;
     bool ok = false;
     const bool coded = s.cov_m >= 2 && s.cov.size() == static_cast<size_t>(s.cov_m * s.cov_m);
     if (coded) {
@@ -675,10 +784,10 @@ void TalkerDoa::add_packet(const dig::TalkerSpan& s) {
     } else {
         want_blocks_ = true;   // the stream is kept from now on (this first packet may come too early)
         if (is_finite_value(s.freq_hz) && s.bw_hz > 0 && s.bw_hz <= WIDE_CHAN_MAX_BW) want_wide_ = true;
-        ok = packet_cov(s.start, s.end, s.freq_hz, s.bw_hz, &R, &why, &lag);
+        ok = packet_cov(s.start, s.end, s.freq_hz, s.bw_hz, &R, &why, &lag, &cut);
     }
     uint64_t low = 0;   // the oldest stream position still kept: older committed packets can't overlap a new one
-    {
+    if (cut.granted) {
         std::lock_guard<std::mutex> rl(ring_mu_);
         low = ring_low();
     }
@@ -701,33 +810,53 @@ void TalkerDoa::add_packet(const dig::TalkerSpan& s) {
              s.lat, s.lon, s.alt_m, s.keep_s};
     p.lag = lag;
     p.coded = coded;
-    // its samples' wall-clock times: the report less how far the stream was
-    // past its end (a packet reported 20 s late is a packet of 20 s ago)
-    p.t1_ms = t - (is_finite_value(lag) && lag > 0 ? static_cast<int64_t>(std::llround(lag * 1000)) : 0);
-    p.t0_ms = p.t1_ms - (s.rate > 0 ? static_cast<int64_t>(std::llround(static_cast<double>(s.end - s.start) / s.rate * 1000)) : 0);
+    p.granted = cut.granted && !coded;
     // overlapping another talker's packet on the same channel (both decoded
     // through each other): neither holds one talker's signal alone - unless
     // its covariance came by code (that one holds its own transmitter; the
-    // other, cut from the stream, still holds both). Whenever it is reported:
-    // against the packets waiting PACKET_HOLD_MS and against those committed
-    // already (a packet reported seconds late - the morse plugin's whole
-    // carrier at the end of a burst) - a committed one is taken out of its
-    // talker's sum again
+    // other, cut from the stream, still holds both)
     auto same_channel = [](double f1, double b1, double f2, double b2) {
         if (!is_finite_value(f1) || !is_finite_value(f2)) return true;
         return std::fabs(f1 - f2) < 0.5 * std::max(b1, b2) + 1;
     };
+    if (!p.granted) {
+        // the default stream (every plugin that didn't ask for a longer one):
+        // packets come in stream order, so an overlapping one is among the
+        // latest - nothing is kept once committed
+        int k = 0;
+        for (auto it = packets_.rbegin(); it != packets_.rend() && k < 64; ++it, ++k)
+            if (it->a < p.b && p.a < it->b && it->id != p.id && same_channel(it->freq, it->bw, p.freq, p.bw)) {
+                if (!it->coded) it->bad = true;
+                if (!p.coded) p.bad = true;
+            }
+        packets_.push_back(std::move(p));
+        while (packets_.size() > 20000) packets_.pop_front();
+        return;
+    }
+    // a granted longer stream: its samples' wall-clock times are the report
+    // less how far the stream was past its end (a packet reported 20 s late
+    // is a packet of 20 s ago); its stream time continues over rate changes
+    p.ts = cut.ts;
+    p.kept = cut.kept;
+    p.epoch = cut.epoch;
+    p.t1_ms = t - (is_finite_value(lag) && lag > 0 ? static_cast<int64_t>(std::llround(lag * 1000)) : 0);
+    p.t0_ms = p.t1_ms - (s.rate > 0 ? static_cast<int64_t>(std::llround(static_cast<double>(s.end - s.start) / s.rate * 1000)) : 0);
+    // Overlaps whenever it is reported: against the packets waiting
+    // PACKET_HOLD_MS and against those committed already (a packet reported
+    // seconds late - the morse plugin's whole carrier at the end of a burst) -
+    // a committed one is taken out of its talker's sum again
     int k = 0;
     for (auto it = packets_.rbegin(); it != packets_.rend() && k < 4096; ++it, ++k)
-        if (it->a < p.b && p.a < it->b && it->id != p.id && same_channel(it->freq, it->bw, p.freq, p.bw)) {
+        if (it->a < p.b && p.a < it->b && it->id != p.id && (!it->granted || it->epoch == p.epoch) &&
+            same_channel(it->freq, it->bw, p.freq, p.bw)) {
             if (!it->coded) it->bad = true;
-            if (!p.coded) p.bad = true;
+            p.bad = true;
         }
-    if (low) prune_done_locked(low);
+    if (low) prune_done_locked(low, p.epoch);
     // (one dropped or taken out already still counts: it overlapped this one as well)
     for (auto& d : done_)
-        if (d.a < p.b && p.a < d.b && d.id != p.id && same_channel(d.freq, d.bw, p.freq, p.bw)) {
-            if (!p.coded) p.bad = true;
+        if (d.epoch == p.epoch && d.a < p.b && p.a < d.b && d.id != p.id && same_channel(d.freq, d.bw, p.freq, p.bw)) {
+            p.bad = true;
             if (!d.coded && !d.gone) withdraw_locked(d, t);
         }
     packets_.push_back(std::move(p));
@@ -736,8 +865,8 @@ void TalkerDoa::add_packet(const dig::TalkerSpan& s) {
 
 // the committed packets that lie entirely before the stream kept (no new
 // packet can overlap them any more), and the oldest past KEPT_PACKETS
-void TalkerDoa::prune_done_locked(uint64_t low) {
-    std::erase_if(done_, [low](const Done& d) { return d.b <= low; });
+void TalkerDoa::prune_done_locked(uint64_t low, uint64_t epoch) {
+    std::erase_if(done_, [low, epoch](const Done& d) { return d.epoch != epoch || d.b <= low; });
     while (done_.size() > KEPT_PACKETS) done_.pop_front();
 }
 
@@ -764,6 +893,7 @@ void TalkerDoa::withdraw_locked(Done& d, int64_t now) {
         tk.info.tx_frames = static_cast<int>(std::lround(tk.w));
         tk.dirty = true;
         tk.computed_ms = 0;   // its bearing again at the next update
+        if (tk.info.tx == 0) talkers_.erase(it);   // nothing of it left: no row
     }
     if (pstats_.ok) pstats_.ok--;
     packet_drop_locked(d.id, 'o', NAN, now);
@@ -810,7 +940,7 @@ void TalkerDoa::commit_packet_locked(Packet& p, int64_t now) {
     Talker& tk = talkers_[p.id];
     if (tk.info.id.empty()) {
         tk.info.id = p.id;
-        tk.info.first_ms = std::min(now, p.t0_ms);
+        tk.info.first_ms = p.granted ? std::min(now, p.t0_ms) : now;
     }
     tk.info.packet = true;
     tk.info.avg_s = p.avg > 0 ? p.avg : PACKET_TAU_S;
@@ -818,11 +948,41 @@ void TalkerDoa::commit_packet_locked(Packet& p, int64_t now) {
     tk.info.plugin = p.plugin;
     tk.coded = p.coded;
     if (!p.label.empty()) tk.info.label = p.label;
-    // summed by stream time: the sum decays by exp(-dt / avg_s) as the
-    // talker's newest packet moves on; a packet older than that (reported
-    // late - the morse plugin's whole carrier once the callsign was read)
-    // goes in with the weight it would have now had it come in order
-    const double ts = static_cast<double>(p.a) / p.rate;
+    if (!p.granted) {
+        // the default stream: summed by stream time as it comes
+        const double ts = static_cast<double>(p.a) / p.rate;
+        if (tk.R.rows() != p.R.rows()) {
+            tk.R = Eigen::MatrixXcd::Zero(p.R.rows(), p.R.cols());
+            tk.w = 0;
+            tk.last_s = ts;
+        } else if (ts > tk.last_s) {
+            const double k = std::exp(-(ts - tk.last_s) / tk.info.avg_s);
+            tk.R *= k;
+            tk.w *= k;
+        }
+        tk.R += p.R;
+        tk.w += 1;
+        tk.last_s = std::max(tk.last_s, ts);
+        tk.info.tx++;
+        tk.info.frames++;
+        tk.info.tx_frames = static_cast<int>(std::lround(tk.w));
+        if (!tk.info.tx_start_ms) tk.info.tx_start_ms = p.stamp_ms;
+        tk.info.tx_end_ms = p.stamp_ms;
+        tk.info.last_ms = now;
+        tk.open_ms = now;
+        tk.dirty = true;
+        return;
+    }
+    tk.late = true;
+    // a granted stream: summed by its stream time (CutInfo::ts - continuous
+    // over rate changes): the sum decays by exp(-dt / avg_s) as the talker's
+    // newest packet moves on; a packet older than that (reported late - the
+    // morse plugin's whole carrier once the callsign was read) goes in with
+    // the weight it would have now had it come in order. Older than the
+    // stream kept (+ the queue's lead) it can't be a late packet: the clock
+    // jumped (the stream started over, the talker's earlier packets came from
+    // the default stream) - the decay clock restarts at it
+    const double ts = p.ts;
     double wgt = 1;
     if (tk.R.rows() != p.R.rows()) {
         tk.R = Eigen::MatrixXcd::Zero(p.R.rows(), p.R.cols());
@@ -832,6 +992,8 @@ void TalkerDoa::commit_packet_locked(Packet& p, int64_t now) {
         const double k = std::exp(-(ts - tk.last_s) / tk.info.avg_s);
         tk.R *= k;
         tk.w *= k;
+    } else if (tk.last_s - ts > p.kept + kp::STREAM_MARGIN_S) {
+        tk.last_s = ts;
     } else {
         wgt = std::exp(-(tk.last_s - ts) / tk.info.avg_s);
     }
@@ -849,7 +1011,7 @@ void TalkerDoa::commit_packet_locked(Packet& p, int64_t now) {
     tk.dirty = true;
     // kept while the stream still holds its samples: a late packet of another
     // talker overlapping it takes it out again (withdraw_locked)
-    done_.push_back({p.id, p.a, p.b, p.rate, p.freq, p.bw, ts, p.R, p.coded});
+    done_.push_back({p.id, p.a, p.b, p.rate, p.freq, p.bw, ts, p.R, p.coded, false, p.epoch});
     while (done_.size() > KEPT_PACKETS) done_.pop_front();
 }
 
@@ -1036,9 +1198,10 @@ void TalkerDoa::update(MUSICProcessor& mp, std::vector<TalkerFrame>* out) {
                 pstats_.ok++;
             } else {
                 packet_drop_locked(p.id, 'o', p.lag, t);
-                // still there for a later packet over the same samples (in no sum)
-                done_.push_back({p.id, p.a, p.b, p.rate, p.freq, p.bw, 0, {}, p.coded, true});
-                while (done_.size() > KEPT_PACKETS) done_.pop_front();
+                if (p.granted) {   // still there for a later packet over the same samples (in no sum)
+                    done_.push_back({p.id, p.a, p.b, p.rate, p.freq, p.bw, 0, {}, p.coded, true, p.epoch});
+                    while (done_.size() > KEPT_PACKETS) done_.pop_front();
+                }
             }
             packets_.pop_front();
         }
@@ -1182,21 +1345,24 @@ void TalkerDoa::update(MUSICProcessor& mp, std::vector<TalkerFrame>* out) {
         auto it = talkers_.find(j.id);
         if (it == talkers_.end() || it->second.seq != j.seq) continue;   // reset / a newer transmission meanwhile
         TalkerInfo& in = it->second.info;
-        if ((in.packet || in.spatial) && t - it->second.hist_ms >= PACKET_HIST_MS) {
+        const bool late = it->second.late;
+        if ((in.packet || in.spatial) && (late || in.doa >= 0) && t - it->second.hist_ms >= PACKET_HIST_MS) {
             // an aircraft's bearing track: the previous bearing every PACKET_HIST_MS
             // (a packet talker's row at the time of the newest samples behind
             // that bearing - not when it was computed: the morse plugin's fox
             // bursts are reported at their end, up to 30 s later). The clock
             // starts at the first bearing: a fox's first burst is a row when
             // its second comes (it waited for a third)
+            // (a talker of the default stream: as before - its rows at the computation's time)
             if (it->second.hist_ms && in.doa >= 0) {
-                in.hist.push_back({in.packet && it->second.hist_t_ms ? it->second.hist_t_ms : in.spec_ms, in.doa, in.conf, in.tx_frames});
+                in.hist.push_back({late && it->second.hist_t_ms ? it->second.hist_t_ms : in.spec_ms, in.doa, in.conf, in.tx_frames});
                 if (in.hist.size() > MAX_HIST) in.hist.erase(in.hist.begin());
             }
             it->second.hist_ms = t;
         }
         in.spec_ms = t;
         it->second.hist_t_ms = it->second.spec_t_ms;   // (the time of this bearing for its hist row)
+        in.spec_t_ms = late ? it->second.spec_t_ms : 0;
         if (in.spatial) in.tx_end_ms = t;   // the lobe follows each recomputation (rdf_mapper)
         in.spec = std::move(spec);
         in.res = step;

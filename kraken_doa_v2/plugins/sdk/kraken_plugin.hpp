@@ -72,7 +72,7 @@ using cf = std::complex<float>;
 // always used), a grant less STREAM_MARGIN_S.
 constexpr double STREAM_DEFAULT_S = 1.5;
 constexpr double STREAM_DEFAULT_REACH_S = 1.25;
-constexpr double STREAM_MARGIN_S = 2.0;
+constexpr double STREAM_MARGIN_S = 2.0;   // (the receiver's lead: its queue for the plugin, the pipe, the channel filter)
 // What the host grants (both kraken_doa and the offline host use this rule):
 // at most STREAM_KEEP_MAX_S, within STREAM_KEEP_BYTES per VFO - the stream is
 // kept as 16-bit I/Q, 4 bytes per sample and antenna: 30 s at 24 kHz with 5

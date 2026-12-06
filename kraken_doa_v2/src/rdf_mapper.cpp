@@ -324,7 +324,8 @@ void sampler() {
                 track.push_back(f);
             }
         }
-        while (!track.empty() && t - track.front().t > 20000) track.pop_front();
+        // (60 s: a packet talker's bearing may come from samples ~30 s old - TalkerInfo::spec_t_ms)
+        while (!track.empty() && t - track.front().t > 60000) track.pop_front();
         const bool fix_ok = has && !track.empty() && (fixed || t - track.back().t < 3000);
 
         // why frames are (not) used now
@@ -558,7 +559,8 @@ void sampler() {
                     } else if (lt != L.t || L.lobe.empty()) {
                         Fix f;
                         double yaw;
-                        if (fix_for(lt, &f, &yaw)) {
+                        // (turned with the heading when its samples were taken: a late burst's spec_t_ms)
+                        if (fix_for(ti.packet && ti.spec_t_ms ? ti.spec_t_ms : lt, &f, &yaw)) {
                             L.t = lt;
                             L.lobe = display_lobe(ti.spec, ti.res, f.hdg, &L.peak);
                             L.held = (!f.compass && !f.fixed && f.spd < MIN_SPEED_MPS) || lt < t - 20000;
