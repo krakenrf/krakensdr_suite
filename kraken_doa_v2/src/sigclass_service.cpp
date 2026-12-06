@@ -1621,7 +1621,9 @@ void worker() {
         }
         SWLOG("look end " << rules::look_end_name(end) << " r3 " << int(r3) << " round " << round << " full " << q.size() << "/" << n_spec
                           << " ask " << cycle0 << " start " << start << " end " << t_end << " held " << (r3 ? 0 : sw_last_held) << " pace_start "
-                          << (r3 ? 0 : sw_last_hold));
+                          << (r3 ? 0 : sw_last_hold) << " after_over " << (gone_ms >= 0 ? t_end - gone_ms : -1));
+        // (after_over: how long after heimdall's status said the hold is over the look ended - a full look's
+        // last packets still in the pipeline then: what LOOK_GONE_GRACE_MS must cover; tests)
         if (!after.counts) return;   // (abandoned, the noise source - parked on the next pass -, a layout change, an older heimdall)
         // R12: a miss only when no tuner's snapshot came; 3 in a row park "no data from the receiver"
         if (rules::look_missed(after, static_cast<int>(q.size()))) {
