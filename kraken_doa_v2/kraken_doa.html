@@ -643,6 +643,11 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .bh-head.tighter .bh-rec .dr-state {font-size:0;gap:0}
 .bh-head.tighter .bh-rec .dr-state::before {content:'';width:8px;height:8px;border-radius:50%;background:var(--t5)}
 .bh-head.tighter .bh-rec .dr-state.on::before {background:var(--bad)}
+/* the line still too long with the IDs' control beside the VFO (its widest - "<name> · every frequency (N)" - at 1366
+   in the small layout: Recording and Export ran under the maximise and close buttons): that control on a line of its
+   own under the VFO, as on a phone (bhHeadFit, measured) */
+.bh-head.two .bh-hl {flex-wrap:wrap;row-gap:4px}
+.bh-head.two .bh-hl #bh-idm {order:9;flex:1 1 100%;max-width:none;width:auto !important}
 .bh-rec-t.loss {color:var(--bad-t);font-weight:600}
 .bh-rec-t.wait {color:var(--warn-t)}
 .bh-notice {display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--t1);background:var(--s2);border:1px solid var(--l2);border-radius:5px;padding:3px 6px;margin:2px 0}
@@ -42349,7 +42354,12 @@ function bhHeadFit() {
     t.textContent = '';
     if (over()) head.classList.add('tighter');
   };
+  // (the IDs' control on a line of its own when the line, fitted, still runs past its room - .bh-hl's content wider
+  // than the box the line gives it: its buttons would lie under the maximise button)
+  const lv = head.querySelector('.bh-hl'), idm = $id('bh-idm');
+  head.classList.remove('two');
   fit();
+  if (lv && idm && !idm.hidden && lv.scrollWidth > lv.clientWidth + 1) { head.classList.add('two'); fit(); }
   // (P20: a VFO's select as wide as its frequency only where that cuts nothing beside it - the Recording text whole
   // in the room the wider select leaves; else its width before, the frequency cut. Measured, not tried)
   const vsel = $id('bh-vfo'), W = vsel && vsel.bhWide;
@@ -46929,12 +46939,12 @@ function bhIdRender() {
   const opts = !shown ? '' : '<option value="">Whole signal</option>' + `<option value="*">Every ${digEsc(word)}${cnt}</option>` +
                (P ? `<option value="p">${digEsc(pname)}${XW && XW.total >= 2 ? ' · ' + digEsc(bhSubjName(bhVfo())) : ''}</option>` : '') +
                (P && bhXCap() && (xon || (XW && XW.total >= 2)) ? `<option value="x">${digEsc(pname)} · every frequency${XW ? ' (' + XW.total + ')' : ''}</option>` : '');
-  if (sel.hidden === shown) { sel.hidden = !shown; bhSizeDirty(); const hd = $id('bh-head'); if (hd) hd.classList.toggle('ids', shown); }
+  if (sel.hidden === shown) { sel.hidden = !shown; bhSizeDirty(); const hd = $id('bh-head'); if (hd) hd.classList.toggle('ids', shown); bhHeadFit(); }
   if ((sel.dataset.html || '') !== opts && document.activeElement !== sel) { sel.dataset.html = opts; sel.innerHTML = opts; }
   if (shown && document.activeElement !== sel && sel.value !== (xon ? 'x' : mode)) sel.value = xon ? 'x' : mode;
   if (shown) {   // (the closed control as wide as its choice: measured when the choice's text changes)
     const txt = sel.options[sel.selectedIndex] ? sel.options[sel.selectedIndex].textContent : '';
-    if (bhId.wTxt !== txt) { bhId.wTxt = txt; const w = Math.min(150, Math.ceil(bhTextW(txt, sel)) + 30) + 'px'; if (sel.style.width !== w) sel.style.width = w; }
+    if (bhId.wTxt !== txt) { bhId.wTxt = txt; const w = Math.min(150, Math.ceil(bhTextW(txt, sel)) + 30) + 'px'; if (sel.style.width !== w) { sel.style.width = w; bhHeadFit(); } }   // (the top line refitted: bhHeadFit)
   }
   // the live pane's tabs: Live | IDs
   if (tabs) {

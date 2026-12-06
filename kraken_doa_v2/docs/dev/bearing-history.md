@@ -4800,6 +4800,13 @@ maximised (the panel is the pane) - the controls' form as chosen (Less / More).
   ID on every frequency - the IDs' select at its widest - the dot); 1920 all three parts (two in the X view, none with
   a long archive error); 2560 whole. The frequency select stays at its narrow width at 1600 and 1920 (`bhHeadFit`
   widens it only where the chip is whole beside it): P20 changed with the button, accepted.
+  Round 2 (seen in the real receiver's 1366 screenshot): with the IDs' control shown, the line fitted that way still
+  ran past its room below ~1500 px in the small layout - Recording and Export lay under the maximise and close
+  buttons (1280: every case; 1366: the whole signal by 5 px, the X view by 90). `t_head2` only checked the maximise
+  button. When the line's VFO part is still wider than its box (`.bh-hl`, measured in `bhHeadFit`, also when the IDs'
+  control appears or changes width), the IDs' control goes on a line of its own under the VFO (`.two`, the phone's
+  layout). `t_hx` (every control of the line inside the header, none overlapping another or the close button; whole
+  signal, a pick, the X view, maximised) at 1280 / 1366 / 1600.
 
 **Go to a date and time** (no wire; the clock `#bh-gobtn` beside the span select, its popover `#bh-gopop` -
 `bhPopToggle('go')`, the page's own popover with `popDismiss`: Esc / a press outside close it, the focus back on the
@@ -7560,7 +7567,7 @@ to the contract, the section above), on the strict fake first (`fake_nav.js` now
 replacement, empty answers for unknown subjects, VFO >= 16 refused, ACT `0:0` rounded out, closed minutes, flags 8 /
 64, the X trailer's flag 64, `cut_cap`), then end to end on a clean build of the merged tree (TEST ports, real
 mouse and keys over the DevTools protocol, the fake heimdall, stores seeded by `seed_ids.py` right before each
-session). Pages 1332af49 and 1b8261d2.
+session). Pages 1332af49, 1b8261d2 and the top line's fix after it.
 - The fake: `t_r2` (28 checks, every one of the eleven points, the queue, the empty overview, the titles); the
   earlier suites unchanged in number (`t_fix3` 30: an added track entry does not ask the overviews again). Seven
   mutants of round 2 (the replaced overview not asked again, no time-out for an overview or the X traces, flag 4
@@ -7591,7 +7598,9 @@ session). Pages 1332af49 and 1b8261d2.
   when its VFOs claim their tracks after a start, and the page took that as a moved store; the store's epoch is now
   the archives' `ver` and the track list (an entry lost, or its first second / MHz changed). (2) A reconnect in the X
   view asked no traces (the question had died with the socket; its key still said asked). (3) At 1366 x 768 the X
-  list's MHz was cut: the narrow columns drop.
+  list's MHz was cut: the narrow columns drop. (4) At 1366 the top line's Recording / Export buttons lay under the
+  maximise and close buttons (since the maximise button, c046dd28; 1280 too): the IDs' control on a second line
+  (`t_hx` 8 checks at 1280 / 1366 / 1600; on f4768f80 0 of 8 at 1280, 2 of 8 at 1366).
 - Budgets (`pb.py`, real time, medians ms hover / wheel / drag / overview drag, load 5-6):
   | layout | whole signal | Every ID (64 traces) | the X view |
   |---|---|---|---|
