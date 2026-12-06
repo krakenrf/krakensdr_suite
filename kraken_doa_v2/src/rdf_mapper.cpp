@@ -380,8 +380,10 @@ void sampler() {
         }
         std::string frame_state = state;
         // the vehicle when a frame's samples were taken (false: no usable heading then)
-        auto fix_for = [&](int64_t stamp, Fix* f, double* yaw) {
-            const int64_t tq = stamp - static_cast<int64_t>(FRAME_LAG_S * 1000);
+        // (stamp: a frame's - its samples FRAME_LAG_S before it; samples = true:
+        // stamp is the samples' own time already - a late packet talker's spec_t_ms / hist rows)
+        auto fix_for = [&](int64_t stamp, Fix* f, double* yaw, bool samples = false) {
+            const int64_t tq = samples ? stamp : stamp - static_cast<int64_t>(FRAME_LAG_S * 1000);
             return fix_ok && fix_at(track, tq, f, yaw) && f->hvalid;
         };
         // one MUSIC frame of a VFO or talker: its live lobe + the gate of its heat map
@@ -553,6 +555,7 @@ void sampler() {
                     // (kp::Talker::keep_s: ISM devices, picked in the DF list hours later)
                     const bool kept = ti.keep_s > 0;
                     const int64_t keep_ms = std::max<int64_t>(60000, static_cast<int64_t>(15000 * ti.avg_s));
+                    const bool late = ti.packet && ti.spec_t_ms != 0;   // its times are its samples' (TalkerInfo::spec_t_ms)
                     if (ti.spec.empty() || (ti.packet && !kept && t - ti.last_ms > keep_ms)) {
                         L.t = -1;
                         L.lobe.clear();
@@ -560,7 +563,7 @@ void sampler() {
                         Fix f;
                         double yaw;
                         // (turned with the heading when its samples were taken: a late burst's spec_t_ms)
-                        if (fix_for(ti.packet && ti.spec_t_ms ? ti.spec_t_ms : lt, &f, &yaw)) {
+                        if (late ? fix_for(ti.spec_t_ms, &f, &yaw, true) : fix_for(lt, &f, &yaw)) {
                             L.t = lt;
                             L.lobe = display_lobe(ti.spec, ti.res, f.hdg, &L.peak);
                             L.held = (!f.compass && !f.fixed && f.spd < MIN_SPEED_MPS) || lt < t - 20000;
@@ -580,7 +583,7 @@ void sampler() {
                         } else {
                             Fix f;
                             double yaw;
-                            if (fix_for(h.t_ms, &f, &yaw)) pk = L.hist[h.t_ms] = wrap360(f.hdg - h.doa);
+                            if (fix_for(h.t_ms, &f, &yaw, late)) pk = L.hist[h.t_ms] = wrap360(f.hdg - h.doa);
                         }
                         td_.hist.push_back({h.t_ms, pk, h.doa, h.conf, h.frames});
                     }
