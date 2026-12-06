@@ -810,6 +810,49 @@ std::string TcpControlServer::process_command(const std::string& json_str) {
         return o.str();
     }
 
+    // Sweep mode's look on a held round (C1 of kraken_doa_v2/docs/dev/
+    // signal-classifier.md; docs/dev/operating-modes.md, "Looks on a held round"):
+    // {"command":"set_sweep_look","round":r,"packets":P} - ONE dwell on round
+    // r lasts until P valid sets went out; "packets":0 cancels (the round then
+    // ignored, may be left out). Only in sweep mode; anything else is an
+    // error that changes nothing. Before set_sweep_gains / set_sweep (the
+    // substring matchers: its name starts with theirs).
+    if (json_str.find("\"set_sweep_look\"") != std::string::npos) {
+        auto error = [](const std::string& m) { return "{\"status\":\"error\",\"message\":\"" + m + "\"}"; };
+        // "key": a JSON number (whitespace around the colon allowed):
+        // 1 = out, 0 = absent, -1 = not a number
+        auto number = [&](const char* key, double& out) -> int {
+            const std::string k = std::string("\"") + key + "\"";
+            size_t p = json_str.find(k);
+            if (p == std::string::npos) return 0;
+            p += k.size();
+            while (p < json_str.size() && std::isspace(static_cast<unsigned char>(json_str[p]))) p++;
+            if (p >= json_str.size() || json_str[p] != ':') return -1;
+            p++;
+            while (p < json_str.size() && std::isspace(static_cast<unsigned char>(json_str[p]))) p++;
+            const std::string v = json_str.substr(p, json_str.find_first_of(",}] \t\r\n", p) - p);
+            if (!json_number_text(v)) return -1;
+            try { out = std::stod(v); } catch (...) { return -1; }
+            return std::isfinite(out) ? 1 : -1;
+        };
+        double pk = 0, rd = 0;
+        const int has_p = number("packets", pk);
+        if (has_p == 0) return error("set_sweep_look needs packets (0 cancels)");
+        if (has_p < 0 || pk < 0 || pk != std::floor(pk) || pk > SWEEP_LOOK_PACKETS_MAX)
+            return error("packets must be a whole number 0-" + std::to_string(SWEEP_LOOK_PACKETS_MAX));
+        int64_t round = -1;
+        if (pk > 0) {
+            const int has_r = number("round", rd);
+            if (has_r == 0) return error("set_sweep_look needs round (0 - the plan's rounds - 1)");
+            if (has_r < 0 || rd < 0 || rd != std::floor(rd) || rd > 1e9)
+                return error("round must be a whole number (0 - the plan's rounds - 1)");
+            round = static_cast<int64_t>(rd);
+        }
+        if (std::string e = apply_sweep_look(round, static_cast<uint32_t>(pk)); !e.empty()) return error(e);
+        return "{\"status\":\"success\",\"look\":{\"round\":" + std::to_string(round) + ",\"packets\":" +
+               std::to_string(static_cast<uint32_t>(pk)) + "}}";
+    }
+
     // Sweep mode's gain by region (docs/dev/operating-modes.md, "Gain by region"):
     // {"command":"set_sweep_gains","points_hz":[f1,..,fn],"gains_db":[g0,..,gn]} -
     // n <= 64 points (whole Hz, strictly rising), n + 1 gains (dB, 0-50; not
