@@ -4934,10 +4934,23 @@ asked twice (`t_fix2b` on the fake with the new keys). An older receiver: no but
   centred with the span kept (longer than the view: its end nearest where the press came from shown, 5 % in) through
   the end's owner (`bhNavEnd`), and marked as the go-to marks. Pressed again in the same direction with the view where
   the jump left it: asked from the found stretch's far edge, never the same stretch twice; any other move, and the
-  next press asks from the view again. Not found: "Nothing earlier" / "Nothing later"; `cut`: "None within the part
+  next press asks from the view again. Not found: "Nothing earlier" / "Nothing later"; `cut` without `to` (an older
+  receiver), or with a `to` not beyond t in the press's direction (a faulty one: never a loop): "None within the part
   searched (the receiver's read limit)"; found with `cut` (the receiver's bound on a long search: the run as far as
   it read): shown and marked like any, said "A long stretch: searched as far as <its far end read> (the receiver's
-  read limit)", and the next press goes on from that end. Next from the newest
+  read limit)", and the next press goes on from that end (`to` when the answer has it).
+- The walk (round 4; the receiver bounds every NEXT, so an ID's search on a busy frequency reaches only ~10-14 h a
+  question): `cut` + not `found` with a `to` beyond t - the page asks again from `to` by itself (`bhNavAsk`, same
+  subject, direction and gap), one question at a time, at most `BH_WALK_N` = 12 questions and `BH_WALK_MS` = 2 s a
+  press (`fly.walk`: the questions sent and the press's time). Each answer is held to the press's subject, track and
+  view as any (R-shown): a subject change or a move of the view ends the walk (no further question; its
+  "Searching..." taken back); a new press while a walk's question (the second or later) is out ends it and goes on
+  from where it got (the first question of a press still makes a press wait); a question lost ends it with "No answer
+  from the receiver". Meanwhile the button is busy and `#bh-navmsg` says "Searching… back to <to>" ("on to" for
+  next). Found: the jump as above. The limit reached, still cut: "Nothing back to <to> - press again to search
+  further", and the next press of the SAME button on the same subject and view (`bhNav.resume`) goes on from that `to`;
+  the other button or any move of the view: from the view as always. Not cut, not found: "Nothing earlier" / "Nothing
+  later". The walk is per press - nothing is asked by a hover, the wheel or a drag. Next from the newest
   stretch of a subject recorded now (a VFO, an ID on a VFO, an ID on every frequency - not an earlier frequency):
   Now. Next while the view follows the present: "Nothing later: the view is at now", nothing asked (F8b). A refusal
   (`brg_hist_ids_err` with q BRG_HIST_NEXT): "The receiver refused the search (...)".
@@ -7739,6 +7752,16 @@ session). Pages 1332af49, 1b8261d2 and the top line's fix after it.
   that found nothing (the reviewer's `p2_c`). Mutants (`mut_n.sh`) for N1, N2, N3, N4 and N6 (with both loads):
   each killed. The reviewer's `p2_a` keeps 3 failures that are its own: the ID it picks (heard N-70000..N-69000) is
   not in the list of IDs in the live hour's span, so nothing is picked.
+- Round 4 (2026-12-07, the walk on a cut search), on the fake only: the strict fake answers with `to` (and without,
+  `nextTo`), a bounded search (`nextReach` seconds a question: cut + not found with `to` its window's edge, a run
+  beyond it cut + found) and a faulty `to` = t. `t_walk` (19 checks; 3 of 19 on dd1751cc): cut three times then
+  found (each question from the last `to`, "Searching… back to" while busy), the 12-question limit and its words,
+  the same button going on from that `to` and finding the next stretch, the 2 s limit (answers 400 ms apart: 5
+  questions), the other button and a moved view starting from the view, a long run in part continued from its `to`,
+  no `to` and `to` = t (one question, the old words), a subject change, a move and a new press mid-walk, an answer
+  lost mid-walk (20 s, "No answer from the receiver"), no question from a hover or the wheel. Mutants (`mut_w.sh`:
+  the limit removed, the walk going on after a subject change, the second press from the view): each killed. The
+  strip-title checks of `t_n` / `t_r2` moved with dd1751cc's words.
 
 ### An ID on every frequency, jumping to activity: the receiver (2026-12-06)
 

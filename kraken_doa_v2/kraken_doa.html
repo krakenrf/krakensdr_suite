@@ -43263,7 +43263,10 @@ function bhNavCap() { return bhIdCapKnown() && +bhStatus.nav >= 1; }
 function bhNavShow() { return !!bhStatus && +bhStatus.nav >= 1; }
 const BH_ACT_EVERY = 60000;   // ms: the overview asked at most this often for one subject on one track, whatever the answer
 const BH_ACT_ROWS = 2000;     // the receiver's cap
-let bhNav = {fly: null, req: 0, last: null, sent: 0};
+let bhNav = {fly: null, req: 0, last: null, sent: 0, resume: null};
+// the walk (round 4): a cut search that found nothing and says how far it got ("to") is asked again from there by
+// itself - at most BH_WALK_N questions and BH_WALK_MS a press, one at a time
+const BH_WALK_N = 12, BH_WALK_MS = 2000;
 // ans: the answers kept, by bhActKey (the last 8); asked: when each key was last asked (BH_ACT_EVERY counts from the
 // question, so a refused or unusable answer is not asked again every second); epoch: what the status says of the
 // store (the earlier frequencies' list, the archives) - when it moves, or a frequency is deleted from this page, or the
@@ -43340,41 +43343,79 @@ function bhNavGo(dir) {
   if (!bhNavCan() || !bhNavCap() || !(ws && ws.readyState === 1)) return;
   const gs = bhGSubj(), key = bhActKey(gs);
   // (a search out about another subject - the one shown before a change - is let go: this subject's is asked; the
-  // receiver's queue replaces the waiting one anyway. One about this subject: the press waits for it)
+  // receiver's queue replaces the waiting one anyway. One about this subject: the press waits for it - unless it is
+  // a walk's (round 4: a new press ends the walk; the same button goes on from where it got, as after its limit)
   if (bhNav.fly && bhNav.fly.key !== key) bhNav.fly = null;
+  if (bhNav.fly && bhNav.fly.walk.n > 1 && performance.now() - bhNav.fly.at < BH_Q_LOST) {
+    const f = bhNav.fly;
+    bhNav.fly = null;
+    bhNavResumeSet(f, f.t);
+  }
   if (bhNav.fly && performance.now() - bhNav.fly.at < BH_Q_LOST) return;
-  if (dir > 0 && bhLive()) { bhNavSay('Nothing later: the view is at now'); return; }
+  if (dir > 0 && bhLive()) { bhNav.resume = null; bhNavSay('Nothing later: the view is at now'); return; }
   if (key === null) return;
-  const [t0, t1, span] = bhRange(), gap = Math.max(10, Math.round(bhGrid().bin)), L = bhNav.last;
-  const cont = !!L && L.key === key && L.dir === dir && Math.abs(t1 - L.end) < 1 && !bhLive();
-  const t = Math.max(0, Math.floor(cont ? (dir < 0 ? L.t0 : L.t1) : (dir < 0 ? t0 : t1)));
+  const [t0, t1, span] = bhRange(), gap = Math.max(10, Math.round(bhGrid().bin)), L = bhNav.last, Q = bhNav.resume;
+  bhNav.resume = null;
+  // (from where a walk stopped: the same button, subject and view; else after a jump: from the stretch's far end)
+  const res = !!Q && Q.key === key && Q.dir === dir && Q.live === bhLive() && Q.span === span && (Q.live || Math.abs(t1 - Q.end) < 0.5);
+  const cont = !res && !!L && L.key === key && L.dir === dir && Math.abs(t1 - L.end) < 1 && !bhLive();
+  const t = Math.max(0, Math.floor(res ? Q.to : cont ? L.from : (dir < 0 ? t0 : t1)));
   // (the view the press was made on: an answer coming after the user moved it is dropped)
-  bhNav.fly = {req: ++bhNav.req, at: performance.now(), gs, key, track: bhActTrack(gs), dir, t, gap, end: t1, span, live: bhLive()};
+  bhNavAsk({gs, key, track: bhActTrack(gs), dir, t, gap, end: t1, span, live: bhLive(), walk: {n: 0, at: performance.now()}});
+}
+// one question of a press (its first or a walk's next): the question out, its time-out
+function bhNavAsk(q) {
+  q.walk.n++;
+  bhNav.fly = Object.assign(q, {req: ++bhNav.req, at: performance.now()});
   bhNav.sent++;
-  send(`BRG_HIST_NEXT:${bhNav.req}:${gs}:${t}:${dir < 0 ? -1 : 1}:${gap}`);
+  send(`BRG_HIST_NEXT:${q.req}:${q.gs}:${q.t}:${q.dir < 0 ? -1 : 1}:${q.gap}`);
   bhNavRender();
   // (never answered - the receiver's queue may have replaced it: the buttons free, and said for the subject shown)
-  const fl = bhNav.fly;
   setTimeout(() => {
-    if (bhNav.fly !== fl) return;
+    if (bhNav.fly !== q) return;
     bhNav.fly = null; bhNavRender();
-    if (fl.key === bhActKey(bhGSubj())) bhNavSay('No answer from the receiver');
+    if (q.key === bhActKey(bhGSubj())) bhNavSay('No answer from the receiver');
   }, BH_Q_LOST + 50);
 }
+// where a walk stopped: the next press of the same button on the same subject and view goes on from there
+function bhNavResumeSet(f, to) {
+  bhNav.resume = {key: f.key, dir: f.dir, to, live: f.live, span: f.span, end: f.end};
+}
+function bhNavFar(f, to) { return (f.dir < 0 ? 'back to ' : 'on to ') + bhTime(to, false, true); }
 function bhNavOnNext(m) {
   const f = bhNav.fly;
   if (!f || !m || m.req !== f.req) return;   // (not the question out)
   bhNav.fly = null;
   bhNavRender();
   // (what is drawn belongs to what is shown: an answer about another subject or track than the graph's now, or
-  // about a view the user has left, changes nothing)
-  if (bhActKey(bhGSubj()) !== f.key || (m.h !== undefined && String(m.h) !== String(f.gs)) || !bhNavCan()) return;
-  if (m.track !== undefined && f.track !== 0 && +m.track !== f.track) return;
+  // about a view the user has left, changes nothing - a walk ends there, its "Searching..." taken back)
   const [, e1, sp] = bhRange();
-  if (bhLive() !== f.live || sp !== f.span || (!f.live && Math.abs(e1 - f.end) > 0.5)) return;
+  if (bhActKey(bhGSubj()) !== f.key || (m.h !== undefined && String(m.h) !== String(f.gs)) || !bhNavCan() ||
+      (m.track !== undefined && f.track !== 0 && +m.track !== f.track) ||
+      bhLive() !== f.live || sp !== f.span || (!f.live && Math.abs(e1 - f.end) > 0.5)) {
+    const el = $id('bh-navmsg');
+    if (f.walk.n > 1 && el && /^Searching/.test(el.textContent)) bhNavSay('');
+    return;
+  }
+  // (round 4: "to" - the second the search reached; a cut one beyond t in the press's direction is where to go on from.
+  // One equal to t, behind it or not a number - an older or faulty receiver: no walk, the old words)
+  const to = m.to !== undefined && m.to !== null && Number.isFinite(+m.to) ? +m.to : null;
+  const onTo = to !== null && (f.dir < 0 ? to < f.t : to > f.t);
+  const cap = m.cut_cap === true ? ' on the 64 frequencies searched' : '';
   if (!m.found) {
+    if (m.cut && onTo) {
+      // (the walk: asked again from "to" by itself while within its limit, else said - the same button goes on)
+      if (f.walk.n < BH_WALK_N && performance.now() - f.walk.at < BH_WALK_MS) {
+        bhNavSay('Searching… ' + bhNavFar(f, to));
+        bhNavAsk(Object.assign({}, f, {t: Math.max(0, Math.floor(to))}));
+        return;
+      }
+      bhNavResumeSet(f, Math.max(0, Math.floor(to)));
+      bhNavSay('Nothing ' + bhNavFar(f, to) + cap + ' - press again to search further');
+      return;
+    }
     if (f.dir > 0 && !m.cut && bhNavRecNow()) { bhNavSay(''); bhGoLive(); return; }   // (past the newest: Now)
-    bhNavSay((m.cut ? 'None within the part searched (the receiver\'s read limit)' : f.dir < 0 ? 'Nothing earlier' : 'Nothing later') + (m.cut_cap === true ? ' on the 64 frequencies searched' : ''));
+    bhNavSay((m.cut ? 'None within the part searched (the receiver\'s read limit)' : f.dir < 0 ? 'Nothing earlier' : 'Nothing later') + cap);
     return;
   }
   const a = +m.t0, b = +m.t1 + 1, span = bhRange()[2];
@@ -43382,10 +43423,12 @@ function bhNavOnNext(m) {
   // (in view with the span kept: centred; a stretch longer than the view - its end nearest where the press came from)
   const end = b - a <= span * 0.9 ? (a + b) / 2 + span / 2 : f.dir < 0 ? b + span * 0.05 : a + span * 0.95;
   bhNavEnd(Math.min(end, bhNow()));
-  bhNav.last = {key: f.key, dir: f.dir, t0: +m.t0, t1: +m.t1, end: bhRange()[1]};
+  // (the next press in the same direction goes on from the run's far end - "to" when the receiver says it)
+  const far = onTo ? to : f.dir < 0 ? +m.t0 : +m.t1;
+  bhNav.last = {key: f.key, dir: f.dir, t0: +m.t0, t1: +m.t1, from: far, end: bhRange()[1]};
   bhNavMarkSet(+m.t0, +m.t1);
   // (cut with a run: the run as far as the receiver read - a long stretch; the next press goes on from its far end)
-  bhNavSay([m.cut ? 'A long stretch: searched as far as ' + bhTime(f.dir < 0 ? +m.t0 : +m.t1, false, true) + ' (the receiver\'s read limit)' : '', m.cut_cap === true ? 'Searched on the 64 frequencies heard most recently' : ''].filter(Boolean).join('; '));
+  bhNavSay([m.cut ? 'A long stretch: searched as far as ' + bhTime(far, false, true) + ' (the receiver\'s read limit)' : '', m.cut_cap === true ? 'Searched on the 64 frequencies heard most recently' : ''].filter(Boolean).join('; '));
 }
 // the overview's question: when the graph's subject or its track changes (at once), then at most once a
 // BH_ACT_EVERY for it whatever the answer was; the rest is drawn from the answer kept
