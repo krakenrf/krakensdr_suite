@@ -391,6 +391,7 @@ Older hosts refuse such a plugin ("bad sample_rate").
 | `host.message(from, text)` | a free-text message the decoder received (a pager text): kraken_doa looks for a street address in it and shows it as an incident (set `.messages = true`) |
 | `host.raw_wanted()` / `host.raw(text)` | one raw frame as text for the decoder data log (only while `raw_wanted()` - the VFO's Logging is "Log All"; written to `decoder_logs/<plugin id>/<plugin id>-YYYY-MM-DD.jsonl`) |
 | `host.talker(t)` / `host.talker_end(at_s, channel)` | who is transmitting (`kp::Talker`: radio ID, label, start / confirmed end in `host.time()`, channel, packet): the DoA is split per radio / aircraft (set `.talkers = true`, below) |
+| `host.keep_stream(seconds)` / `host.stream_reach_s()` | a longer stream for your packets (up to 30 s - a long signal named at its end) / how far before `host.time()` a packet may start now (1.25 s until a grant; see *A longer stream for late packets* below; wire STREAM_KEEP 49 + OPTION `stream_kept`, ignored by older hosts) |
 | `host.talker_forget(id)` | drops a talker now - its bearing, history and row in the 📡 DF list (wire TALKER_FORGET 33; ism: its unknown devices when "Unknown signals" is set to Ignore) |
 | `host.option_choices(key, choices)` | the choices of one of your options known only at run time (`{{value, label}, ...}`; dab: the ensemble's programmes): the panel shows the option as that list; `{}` = none (see Options above; wire OPTION_CHOICES 42, ignored by older hosts) |
 | `host.video_frame(f)` | a reconstructed picture (`kp::VideoFrame`: width, height, format, pixels, label) drawn on a canvas in the decoder's tab - analog TV, screen-leakage (TEMPEST); set `.video = true` (see below) |
@@ -514,8 +515,10 @@ arrives is not used. A decoder that knows a frame is good only later (a
 long interleaver, a late Viterbi decision, a burst checked at its end)
 takes its packets and spans from the last ~1.2 s before it reports
 (inmarsat_c: the last second of its 8.64 s frame; inmarsat_aero: the end
-of a burst). The offline `--uca` test does not show this - it has every
-sample. The adsb plugin is the reference (`talker_packet`); its
+of a burst): `host.stream_reach_s()` says how far back from `host.time()`
+a packet may start (1.25 s of the default stream). The offline host drops a
+packet older than its stream as kraken_doa does ("N packets older than the
+ring"; each one with `--verbose`). The adsb plugin is the reference (`talker_packet`); its
 start times are within half a sample of the true ones. Which talker to
 report and how to test it: *ID separation* below. Two optional packet
 fields: `t.freq_hz` / `t.bw_hz` = the packet's channel inside your band
@@ -539,6 +542,30 @@ uses such packets as transmitters at known directions (the adsb plugin
 moves the last position on with the velocity: `packet_position`). Only
 give one that is good to some tens of metres. The offline test counts
 them ("talker packets:", "N with position"; each one with `--verbose`).
+
+**A longer stream for late packets (`host.keep_stream`).** A decoder that
+learns WHO sent a long signal only at its end - the morse plugin's FM foxes:
+a 15 s tune, then the callsign - asks for more: `host.keep_stream(30)` once
+(the constructor is fine). kraken_doa then keeps the VFO's stream that long
+for its packets and answers with what it granted; `host.stream_reach_s()`
+follows it (the grant less 2 s for the samples queued for the plugin: 28 s
+of a 30 s grant) - read it when you send, it can change (a new VFO rate or
+antenna count). The rule (`kp::stream_grant`, the same in the offline host):
+at most `STREAM_KEEP_MAX_S` (30 s), within `STREAM_KEEP_BYTES` (24 MiB) per
+VFO as 16-bit I/Q of every antenna - 30 s at 24 kHz with 5 antennas = 14.4 MB,
+~12.6 s at 100 kHz, ~4.2 s at 300 kHz -, nothing on a VFO above 500 kHz (it
+keeps its default stream), and all VFOs together within 96 MiB (a fifth VFO
+asking for its full budget gets less, or nothing). The stream is kept from the
+request until the process ends or the decoder goes off - also through minutes
+without packets. Ask only if you report that far back: it costs the memory
+for as long as the decoder runs. Packets reported late are averaged by their
+own stream time (as if they had come in order) and shown with their samples'
+times (doa-per-talker.md *Late packets*); report each sample of a talker once
+- never the same samples twice. An older kraken_doa ignores the request
+(wire `STREAM_KEEP` 49) and never answers: `stream_reach_s()` stays 1.25 s, so
+the same code gives the last 1.25 s there. The offline test: "(stream) 30.0
+s asked, 30.0 s kept (24000 Hz, 5 antennas)" and "stream kept: 30.0 s
+(granted)" in the summary (antennas: `--channels`, else 5).
 
 **A packet's own covariance (separation by code).** A `multichannel`
 plugin (every antenna, below) that can isolate ONE transmitter's signal in
@@ -927,7 +954,9 @@ mixed from all of them. Every new decoder of such a signal does this.
   index / rate; correct for your filters' delays). kraken_doa takes packets
   up to 0.25 s: report <= 0.24 s of a longer frame - the part that is surely
   the transmitter's (from the sync on: radiosonde; back from the decoded end:
-  APRS). Lib plugins (`plugins/lib`): `RxContext::packet` with receiver
+  APRS). A long transmission named only at its end: `host.keep_stream`
+  (above), then packets back to back over the part that is surely its
+  sender's (morse: the carrier segment its ID was read in). Lib plugins (`plugins/lib`): `RxContext::packet` with receiver
   sample indexes (`dig::Bridge::clock(rate)` maps them; tetra, mpt1327).
 - **Transmissions** (`host.talker` / `talker_end`) for voice calls: the
   frame boundaries of the call, a new id ending the previous one. Also for

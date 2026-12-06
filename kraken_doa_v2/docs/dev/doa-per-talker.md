@@ -269,7 +269,8 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   check on a synthetic feed: start within 0.5 sample of the truth, sd
   0.16). Engine: packet -> one closed TalkerSpan {packet} (vfo_pos rounds;
   <= 50 ms). TalkerDoa: while packets come (`want_blocks_`, off after
-  PACKET_IDLE_MS 30 s without, ring freed) the pipeline calls
+  PACKET_IDLE_MS 5 min without, ring freed - not while a plugin's longer
+  stream stands, below) the pipeline calls
   `add_block()` for every block except while heimdall calibrates / the
   retune hold runs (a gap: packets across it are dropped) - NOT gated by the
   FFT squelch (the decoder confirms each packet itself; until 2026-10-13 it
@@ -304,6 +305,86 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   (`rdfPkLine`, the drops in its tooltip). Added 2026-10-13: ISM devices
   decoded at once that never reached the DF list could not be told apart
   (every drop was silent).
+- **Late packets: a plugin's longer stream** (`kp::Host::keep_stream`,
+  2026-12; the morse plugin's FM foxes - a 15 s tune, the callsign at the
+  end: before it only the last 1.25 s of each burst got a bearing).
+  - *Contract*: wire STREAM_KEEP 49 (seconds as text, 0 = withdrawn) ->
+    `DigitalDecoder::deliver_keep` -> `TalkerDoa::keep_stream(plugin, s)`
+    (the VFO's plugin's request counts; Auto detect: the longest). The
+    engine answers OPTION `stream_kept=S` (`send_settings`, every block,
+    resent when it changes) -> `Host::stream_reach_s()` =
+    `kp::stream_reach(S)` = S - 2 s (STREAM_MARGIN_S: the host's queue
+    QUEUE_MAX_SECONDS 1 s + the pipe backlog ~1 s, by which the plugin's
+    `host.time()` trails the newest sample kept), at least 1.25. A process
+    end (stop, crash, rebuilt, new rate: `withdraw_keep` at every site)
+    withdraws it; a new process asks again. Old host + new plugin: no
+    answer, reach stays 1.25 (the plugin works as before). New host + old
+    plugin: never asks, nothing changes.
+  - *Grant* (`kp::stream_grant`, shared with the offline host): 0 unless
+    asked > 1.5 s and the VFO rate <= STREAM_KEEP_MAX_RATE 500 kHz; else
+    min(asked, 30 s, STREAM_KEEP_BYTES 24 MiB / (4 B x rate x antennas)) in
+    0.1 s steps - and, in kraken_doa, what is left of KEEP_TOTAL_BYTES 96
+    MiB for all VFOs (`keep_total`, reserved at allocation, returned at
+    release and by a deleted VFO's destructor; a VFO granted less than its
+    own cap retries when another returns bytes - `keep_gen` moved): 24 kHz x 5 -> 30 s, 14.4 MB; 48 kHz -> 26.2 s; 100 kHz ->
+    12.5 s; 300 kHz -> 4.1 s. Below 1.5 s left: no grant, the float ring.
+  - *Ring*: raw mode with the samples as 16-bit (`wide_raw_`, x KEEP_SCALE
+    8192 / the decimator's gain - SAMPLE_RATE_HZ / min(bw, rate) - so the
+    tuner's full scale is 8192 counts at every width, headroom 4x over the
+    decimator's ~2.5x) - half the float ring's bytes. Made at the first
+    block after the request (`want_blocks_` set by the request itself: the
+    first burst is kept before any packet), remade empty on a change of the
+    request, rate or antenna count (packets over the old one: 'gap').
+    Released with the decoder (`reset`) or when the request goes; no
+    PACKET_IDLE_MS release while it stands (a fox silent for minutes).
+  - *CPU / locks*: `packet_cov` runs on the decoder's worker (deliver_talker
+    -> add_span) under `ring_mu_`, which the pipeline's `add_block` also
+    takes. With a channel the packet's samples (+ the filter's margins) are
+    copied out and the lock released before the mix + Hamming sinc
+    (`packet_cov_raw`): a 0.24 s packet at 300 kHz through 151 taps is ~50 M
+    multiply-adds and a whole burst of them comes at once. narrow_cov
+    (channels <= 10 kHz: the morse plugin's A1A marks) stays under the lock
+    (~16 x fewer points).
+  - *Time semantics*: a packet's samples' wall-clock times are t1 = its
+    report (stamp) less the lag (how far the stream was past its end), t0 =
+    t1 less its length. Committed (after PACKET_HOLD_MS) into its talker's
+    sum by STREAM time ts = a / rate: newer than the talker's newest -> the
+    sum decays exp(-dt / avg_s) as before; older (reported late) -> added
+    with weight exp(-(newest - ts) / avg_s), as if it had come in order.
+    TalkerInfo `tx_start_ms` = the earliest t0, `tx_end_ms` / `last_ms` =
+    the latest t1, `first_ms` = min(commit, t0), `active` = latest t1 within
+    ACTIVE_MS 3 s (so a burst reported 20 s late is not shown on the air
+    now; its last packets, ~1-2 s old, are for a second or two). `hist` rows
+    (every PACKET_HIST_MS 10 s) carry the time of the newest samples behind
+    that bearing (`spec_t_ms` / `hist_t_ms`), not the computation's; the
+    row clock starts at the talker's first bearing (a whole burst reported
+    at once gets its row there, not 10 s later); the
+    page's ages follow. `spec_ms` stays the computation time: rdf_mapper
+    redraws the lobe on it and turns it with the heading AT THAT TIME - for
+    mobile DF a burst reported late is turned with the heading up to ~30 s
+    after its samples (rdf_mapper not changed; the hist rows use the heading
+    at their own time). Talker bearings are not in the DoA recording
+    (bearing history) - only VFO frames are; nothing changes there.
+  - *Late-overlap rule* (PACKET_HOLD_MS 200 ms was the only overlap
+    window: two packets of different talkers on one channel are dropped
+    only if they arrive within 200 ms - with a late packet they don't):
+    every committed packet stays in `done_` (its R, ts, coded) while the
+    stream still holds its samples (`ring_low`, KEPT_PACKETS 4000 at most).
+    A packet arriving later that overlaps a committed packet of another
+    talker on the same channel is dropped (overlap) AND the committed one is
+    withdrawn from its talker's sum (R -= w R_p, w = its weight now, ok-1,
+    overlap+1, its bearing recomputed) - unless that one is `coded` (it
+    holds its own transmitter; the new one is still dropped). Dropped and
+    withdrawn packets stay in `done_` too (`gone`): a third packet over
+    them is still dropped. Invariant: no
+    talker's sum holds a packet that overlaps another talker's packet on its
+    channel among the packets reported while both were in the stream. Same
+    talker overlapping itself is not checked: the plugin reports each sample
+    once (morse: a sent list per transmitter, `Transmitter::sent`).
+  - *Retune*: the plugin gets RESET (Engine::check_rf) and reports nothing
+    from before it; the ring still holds the old frequency's samples until
+    overwritten - a plugin must not report packets from before its RESET
+    (the SDK's RESET = start over).
 - Channel filtering (AIS): `kp::Talker::freq_hz` / `bw_hz` (packet's
   centre in the plugin's band - the engine maps it to the VFO's: + afc_hz_),
   `avg_s` (averaging; also TTL = max(2 min, 30

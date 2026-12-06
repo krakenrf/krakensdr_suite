@@ -1628,7 +1628,7 @@ public:
     double kept() const { return kept_s_ > 0 ? kept_s_ : default_kept(); }
     void keep_stream(double seconds) override {
         kept_s_ = kp::stream_grant(seconds, vfo_rate_, grant_m_);
-        if (!quiet_)
+        if (verbose_ && !quiet_)   // (with --verbose only: a plain run's lines are as before)
             printf("[%9.3f s] (stream) %.1f s asked, %.1f s kept (%.0f Hz, %d antennas)\n", time(), seconds, kept(),
                    vfo_rate_, grant_m_);
     }
