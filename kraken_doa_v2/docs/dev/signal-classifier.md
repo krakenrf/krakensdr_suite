@@ -1935,7 +1935,9 @@ commit 8b7c707 on the SAME (new) evaluation path and library state.
   2026-12-06 heimdall holds one round of the sweep for one snapshot per
   tuner of it, and the labels go in the state's `sweep` key (`tracks` []) -
   *Sweep mode: looks on a held round* (the contract) and its *The receiver
-  (sweep mode)*. Superseded (2026-12-06): the park "sweep mode (the tuners
+  (sweep mode)*. Its CPU budget is its own (15 %, no floor per snapshot, its
+  own debt; one clock with the other modes, whose 4 % rule above is
+  unchanged - *The pace and the confirming look*). Superseded (2026-12-06): the park "sweep mode (the tuners
   hop)" of 2026-11-24 (no capture, no look, no tracks until the mode was
   left). What still holds: entering and leaving the mode is a mode change
   like any (the tracks cleared and the empty list sent at once; leaving
@@ -3821,9 +3823,10 @@ changes the answer (one line to stdout each time it changes).
    snapshots not analysed yet go (R8); tuners, dwell and resolution keep
    them. The noise source: tracks cleared, the noise park, as elsewhere.
 2. A held round's snapshots are analysed one look at a time, the budget's
-   rest before each (INV-G: a hold with n snapshots is n looks, each with its
-   floor; a hop's first look since the restart may take the first-look debt
-   as elsewhere). Each updates its hop's tracker (made on its first look,
+   rest before each (INV-G: a hold with n snapshots is n looks, each paying
+   its own analysis at sweep mode's 15 % - no floor per snapshot since worker
+   R2, *The pace and the confirming look* below; a hop's first look since the
+   restart may take the first-look debt as elsewhere). Each updates its hop's tracker (made on its first look,
    dropped when empty); the tracker's clock is the hop's look count, R9's
    expiry runs right after the update (`rules::sweep_track_gone`: three
    looks in a row without it), the core's own expiry set beyond it (3.5
@@ -3832,8 +3835,9 @@ changes the answer (one line to stdout each time it changes).
    tuner where it stands, without the command (paused: any hop of the
    tuner's block - a tuner that moves to another hop restarts its buffer);
    else R4 (`rules::choose_round` on the busy map, the hops holding a track,
-   the pages' zoomed windows, each hop's last hold number; three holds of four
-   to the busy queue, the fourth to the round robin), the budget's pace and
+   the pages' zoomed windows, each hop's last hold number and R4b's one-hit /
+   confirmed marks; three holds of four to the busy queue - a confirming look
+   first -, the fourth to the round robin), the budget's pace and
    R6 (`rules::next_hold_ms`: the last hold's start + 519 / 0.15 ms = 3.46 s)
    decide when. The tap is armed for every tuner of the round (`arm_multi`),
    then `set_sweep_look` goes out (`"packets":76`).
@@ -3988,17 +3992,24 @@ frequency. `looked` = hops looked at at least once since the range was set,
 always [], and `hold_ms` is 0 under R3 and for an older heimdall.
 
 **Kept over a restart** (a disable, a mode change): each hop's last hold
-number (R4's ages - the choice depends only on that state) - every hop's
-next look counts as a first look for the budget; cleared on a range change.
+number (R4's ages - the choice depends only on that state) and its
+`confirmed` mark (R4b) - every hop's next look counts as a first look for
+the budget; cleared on a range change. The one-hit marks go with the
+tracks (nothing left to confirm).
 
 **Invariants proved by the rules test** (`tools/sigclass_rules_test.cpp`,
 `run_sweep`; each with mutants that must fail):
 - R4 `choose_round`: P1 every round with a hop within 4 R holds, P2 a busy
   hop never looked at waits for none looked at before (the round-robin slot
-  apart), P3 no busy hop waits more than 4/3 B + 2 holds, P4 deterministic.
+  apart), P3 no busy hop waits more than 4/3 B + 2 holds, P4 deterministic
+  (`run_choose`, no hop wanting a confirming look). With R4b (`run_confirm`):
+  see *The pace and the confirming look*.
 - R6 + the budget: the sweep loop's model (holds, n looks a hold, the
   first-look debt): holds never closer than 519 / 0.15 ms from start to
-  start, analysis within 4 % + the debt cap.
+  start, analysis within 15 % + the debt cap, and (since worker R2) no hold
+  later than R6 or the snapshots' analysis at 15 % allow + a sweep (the
+  mutant "1 s floor per snapshot" fails it). The budgets across modes:
+  `run_mode_budget` (below).
 - R9: a track goes exactly at the third look in a row without it, counted
   after the update (a track re-found in that look stays).
 - R10 `merge_wide`: (a) the lowest id, (b) only the same class, (c) only
@@ -4015,6 +4026,71 @@ next look counts as a first look for the budget; cleared on a range change.
   overlap, DC bins, the local mean, a tilt + ripple): noise below the contract's 10 % (the design rate 1/20; multi-packet dwells simulate 5 - 8.5 %),
   every signal kind above 90 %, per FFT size and dwell (the table under
   *Tests (sweep mode)*).
+
+**The pace and the confirming look** (worker R2, 2026-12-06; R6 as amended
+and R4b of the contract).
+
+*Why.* R's first wide run (`scene_wide`, 471 hops, 95 rounds, 5 tuners, 300
+s): 72 holds, start to start ~4.2 s = R6's 3.46 s + the wait for the round
+(heimdall serves a request at the round's next visit: 0.7 - 1.3 s; the
+"took" of the log, ask to snapshot, 1.2 - 1.8 s). The CPU did not rule there
+only because nearly every hop was a first look (the debt's skip): with the
+other modes' 1 s floor per snapshot a five-snapshot hold costs 5 s of looks
+once its hops have been seen, whatever the share. And only 6 of 18 signals
+were labelled: a track seen once and not sure waits for its hop's next look
+- a pass of the round robin, 95 x 4 holds x 4.2 s, about 27 minutes.
+
+*The budgets* (`rules::ModeBudgets`, `SWEEP_CPU_SHARE` 0.15): two
+`rules::Budget`s - the other modes' (4 %, 1 .. 10 s, exactly as before) and
+sweep mode's (15 %, `min_s` 0, the 10 s ceiling). ONE clock: `last_start_ms`
+and the period the latest look planned (`last` names the budget that
+planned it); the next look, whichever mode, waits that period out. A first
+look may skip it only when the latest look was of its own mode: never
+across a change between sweep mode and the others. TWO debts: each budget's
+debt is run up only by its own mode's first looks and paid only by the
+periods its own looks planned (at a change the period waited out is the
+latest look's, so it pays that look's mode). So the other modes' periods
+are their old rule exactly, from their own debt; what sweep mode spent is
+neither owed by nor credited to them; and the analysis over any window W is
+at most 0.15 W + both debt caps + one look. A sweep look's period is planned
+from max(EWMA, its own analysis): the snapshots' analysis varies 20 - 110
+ms with the hop (the log), and the EWMA alone let a dear look pay less than
+it used (the model's directed case: 15.0 s of sweep analysis in 85.7 s at
+15 % + the cap = 13.9 s). The other modes keep the EWMA (their old rule; the
+model states their slack: the EWMA's under-reads). The per-hold floor is
+R6's hold / 0.15 = 3.46 s; R3's looks (one round, or paused: nothing held,
+so no R6) are paced by the capture itself (0.52 s) and the share (the
+measurement under *Tests (sweep mode)*). `KRAKEN_SIGCLASS_ANALYSIS_X=<x>`
+(a test knob, read once at the worker's start, 1 - 20): each analysis is
+counted x times its time by the budget and the thread sleeps the rest - a
+slower machine (a Pi: x 3 - 4).
+
+*The confirming look* (R4b, `rules::choose_round` with `confirm`). Per hop
+two marks, set after each of its looks: `one_hit` - the look left a track
+of the hop's band (`sweep_hop_owns`) with one hit that the one-hit rule
+held back (a class, not hidden, p under its class's sure level - the
+list's filter); `confirmed` - the look was part of a confirming hold. A hop
+wants a confirming look when it has `one_hit` and not `confirmed`
+(`sweep_wants_confirm`). In a busy slot a round with such a hop goes first
+(tier 0, ahead of R4's tiers 1 - 3: the wanting hop looked at longest ago
+first, then the lower round); never in the round-robin slot. EVERY hop of a
+confirming hold is marked `confirmed` - with only the wanting hop marked,
+two hops of one round making one-hit tracks in turn would take every busy
+slot (the mutant "round-mates not marked confirmed" in the test). Bounds
+(`run_confirm`; the harness plays the service's marks, with one-hit
+outcomes never / at random / after EVERY ordinary look): P1 unchanged
+(every round within 4 R holds); P2 in its R4b form (a busy pick that is not
+a confirming look holds a busy hop never looked at while one exists); P3 a
+hot hop waits at most 4 B + 2 holds with the hot map fixed (B = rounds with
+a busy hop) - a confirming hold needs an ordinary hold of its round since
+its last one, so of 4 holds (1 round robin, 3 busy) at least one is an
+ordinary busy pick; the adversary makes the busy slots confirm, confirm,
+ordinary, three times R4's 4/3 B + 2 (the contract accepts it: a confirming
+look is a look that publishes a label); P4 a function of its arguments
+only; P5 a wanted confirming look takes the busy slot, holding the
+earliest-looked wanting hop; P6 no hop gets two confirming looks in a row.
+So a hop that makes a new one-hit track in every look cannot starve the
+others. The longest wait over the random runs: 4 B - 2 holds.
 
 ### Tests (sweep mode)
 
