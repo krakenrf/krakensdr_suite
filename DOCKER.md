@@ -194,7 +194,7 @@ announces: if two receivers on the network are both called `krakensdr`,
 rename one of them (or put `KRAKEN_CERT_HOST=krakensdr-2` in `.env`). A
 changed name makes a new certificate authority, which every device must
 install again (the log warns). A new certificate authority on purpose: the
-page's Telemetry sheet → HTTPS certificate → **New certificate authority**,
+page's ⚙ Setup Settings → Certificate → **New certificate authority**,
 or
 
 ```bash

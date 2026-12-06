@@ -162,7 +162,7 @@ ensure_cert() {
     # the certificate (fine rule 18); a key or certificate kept aside (12, 15)
     local nc moved
     nc=$(printf '%s\n' "$out" | sed -n 's/^not-covered: *//p' | tail -n 1)
-    [[ -z $nc ]] || log "WARNING: web UI certificate: $nc not in it (outside this receiver's CA) - a new certificate authority takes them in (KrakenSDR DOA page: Telemetry sheet -> HTTPS certificate -> New certificate authority, or docker exec <container> $APP/scripts/make-cert.sh $DATA/kraken_doa --new-ca), then every device installs it"
+    [[ -z $nc ]] || log "WARNING: web UI certificate: $nc not in it (outside this receiver's CA) - a new certificate authority takes them in (KrakenSDR DOA page: Setup Settings -> Certificate -> New certificate authority, or docker exec <container> $APP/scripts/make-cert.sh $DATA/kraken_doa --new-ca), then every device installs it"
     moved=$(printf '%s\n' "$out" | sed -n -e 's/^moved: //p' -e 's/^saved: //p' | tr '\n' ' ')
     [[ -z $moved ]] || log "WARNING: web UI certificate: kept aside in $DATA/kraken_doa: ${moved% }"
     case $state in
@@ -170,9 +170,9 @@ ensure_cert() {
         log "web UI certificate re-issued ($reason) - devices that installed this receiver's certificate need nothing new" ;;
     ca-created)
         if [[ $reason == "first certificate" ]]; then
-            log "WARNING: web UI: install this receiver's certificate once on every device that opens the page (KrakenSDR DOA page: Telemetry sheet -> HTTPS certificate)"
+            log "WARNING: web UI: install this receiver's certificate once on every device that opens the page (KrakenSDR DOA page: Setup Settings -> Certificate)"
         else
-            log "WARNING: NEW web UI certificate for this receiver ($reason) - every device must install the new certificate and remove the old one (KrakenSDR DOA page: Telemetry sheet -> HTTPS certificate)"
+            log "WARNING: NEW web UI certificate for this receiver ($reason) - every device must install the new certificate and remove the old one (KrakenSDR DOA page: Setup Settings -> Certificate)"
         fi ;;
     not-managed)
         log "web UI certificate: server.crt is your own - left as it is" ;;

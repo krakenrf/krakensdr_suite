@@ -357,7 +357,7 @@ install_kraken_certs() {
     # the certificate (fine rule 18); a key or certificate kept aside (12, 15)
     local nc moved
     nc="$(printf '%s\n' "$out" | sed -n 's/^not-covered: *//p' | tail -n 1)"
-    [[ -z "$nc" ]] || warn "Web UI certificate: ${nc} not in it (outside this receiver's CA) - a new certificate authority takes them in (KrakenSDR DOA page: Telemetry sheet -> HTTPS certificate -> New certificate authority, or scripts/make-cert.sh kraken_doa_v2 --new-ca), then every device installs it."
+    [[ -z "$nc" ]] || warn "Web UI certificate: ${nc} not in it (outside this receiver's CA) - a new certificate authority takes them in (KrakenSDR DOA page: Setup Settings -> Certificate -> New certificate authority, or scripts/make-cert.sh kraken_doa_v2 --new-ca), then every device installs it."
     moved="$(printf '%s\n' "$out" | sed -n -e 's/^moved: //p' -e 's/^saved: //p' | tr '\n' ' ')"
     [[ -z "$moved" ]] || warn "Web UI certificate: kept aside in kraken_doa_v2: ${moved% }"
     case "$state" in
@@ -365,9 +365,9 @@ install_kraken_certs() {
         ok "Web UI certificate re-issued (${reason}) - devices that installed this receiver's certificate need nothing new." ;;
     ca-created)
         if [[ "$reason" == "first certificate" ]]; then
-            warn "Web UI: install this receiver's certificate once on every device that opens the page (KrakenSDR DOA page: Telemetry sheet -> HTTPS certificate)."
+            warn "Web UI: install this receiver's certificate once on every device that opens the page (KrakenSDR DOA page: Setup Settings -> Certificate)."
         else
-            warn "Web UI: NEW certificate for this receiver (${reason}) - every device must install the new certificate and remove the old one (KrakenSDR DOA page: Telemetry sheet -> HTTPS certificate)."
+            warn "Web UI: NEW certificate for this receiver (${reason}) - every device must install the new certificate and remove the old one (KrakenSDR DOA page: Setup Settings -> Certificate)."
         fi ;;
     not-managed)
         ok "Web UI certificate: kraken_doa_v2/server.crt is your own - left as it is." ;;

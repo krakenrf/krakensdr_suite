@@ -1986,8 +1986,8 @@ body.mode-independent #band-strip-main {display:none}
 .sf-dlg .err:empty {display:none}
 .sf-dlg .b {display:flex;gap:6px;margin-top:10px;flex-wrap:wrap;align-items:center}
 .sf-dlg .b .sp {flex:1}
-/* HTTPS certificate (docs/dev/https-certificate.md): the Telemetry sheet's
-   section (certSectionHtml / certSectionUpdate) and the notice banner over
+/* HTTPS certificate (docs/dev/https-certificate.md): the Certificate tab of
+   ⚙ Setup Settings (#cert-body, certSectionUpdate) and the notice banner over
    the top bar (certBannerRender) */
 .cert-grid {display:grid;grid-template-columns:max-content minmax(0,1fr);gap:5px 12px;align-items:baseline;margin-bottom:8px}
 .cert-grid .k {color:var(--t4);font-size:11px}
@@ -1998,6 +1998,7 @@ body.mode-independent #band-strip-main {display:none}
 .cert-note .ic {vertical-align:-2px}
 #cert-body > .cert-note {margin-bottom:5px}
 #cert-body a.btn {text-decoration:none;display:inline-flex;align-items:center;gap:5px}
+#cert-body .row {flex-wrap:wrap;gap:8px 14px}
 .cert-msg {font-size:11px;color:var(--t3);margin-top:4px}
 .cert-msg:empty {display:none}
 .cert-msg.err {color:var(--bad-t)}
@@ -4331,7 +4332,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
       <!-- ? help mode (helpModeToggle): the next tap / click on a control shows its tooltip instead of working it -->
       <button type="button" class="tb-help hm-btn" id="help-btn" onclick="helpModeToggle()" aria-pressed="false" aria-label="Help mode" title="Help mode: then tap or click a control to see what it does (Esc leaves it). On a touch screen, pressing and holding a button shows its help too."><svg class="ic" aria-hidden="true"><use href="#i-help"/></svg></button>
       <!-- ⚙ Setup Settings (#set-dlg): as tall as the chips' and the telemetry's lines together; the phone layout puts it on the chips' line -->
-      <button type="button" class="tb-cog" id="settings-btn" onclick="setDlgOpen()" title="Setup Settings: the map provider and its key, the decoders, Decoder Logging, Voice to Text, the AI assistant, restart and shut down, software updates" aria-label="Setup Settings"><svg class="ic" aria-hidden="true"><use href="#i-gear"/></svg></button>
+      <button type="button" class="tb-cog" id="settings-btn" onclick="setDlgOpen()" title="Setup Settings: the map provider and its key, the decoders, Decoder Logging, Voice to Text, the AI assistant, the HTTPS certificate, restart and shut down, software updates" aria-label="Setup Settings"><svg class="ic" aria-hidden="true"><use href="#i-gear"/></svg></button>
       </div>
     </div>
 
@@ -4890,7 +4891,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
 <!-- ⚙ Setup Settings (see ⚙ SETUP SETTINGS): everything about setting the
      software up, one section each, listed down the left - the map provider, the
      digital decoders (voice codecs, plugins), Decoder Logging, Voice to Text, the
-     AI assistant, System and Update -->
+     AI assistant, the HTTPS certificate, System and Update -->
 <div class="sf-dlg-bg" id="set-dlg-bg" style="display:none" onpointerdown="if(event.target===this)setDlgClose()">
   <div class="sf-dlg set-dlg" id="set-dlg" role="dialog" aria-modal="true" aria-labelledby="set-dlg-title">
     <div class="sf-dlg-h"><span id="set-dlg-title"><svg class="ic" aria-hidden="true"><use href="#i-gear"/></svg><span>Setup Settings</span></span><button type="button" class="hm-btn" onclick="helpModeToggle()" aria-pressed="false" aria-label="Help mode" title="Help mode: then tap or click a control to see what it does"><svg class="ic" aria-hidden="true"><use href="#i-help"/></svg></button><span class="x" onclick="setDlgClose()" title="Close (Esc)"><svg class="ic" aria-hidden="true"><use href="#i-close"/></svg></span></div>
@@ -4900,6 +4901,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
       <button type="button" role="tab" data-t="declog" onclick="setDlgTab('declog')"><svg class="ic" aria-hidden="true"><use href="#i-log"/></svg><span>Decoder Logging</span><span class="n" id="set-tab-declog-n"></span></button>
       <button type="button" role="tab" data-t="v2t" onclick="setDlgTab('v2t')"><svg class="ic" aria-hidden="true"><use href="#i-speech"/></svg><span>Voice to Text</span><span class="n" id="set-tab-v2t-n"></span></button>
       <button type="button" role="tab" data-t="ai" onclick="setDlgTab('ai')"><svg class="ic" aria-hidden="true"><use href="#i-bot"/></svg><span>Assistant</span></button>
+      <button type="button" role="tab" data-t="cert" onclick="setDlgTab('cert')"><svg class="ic" aria-hidden="true"><use href="#i-lock"/></svg><span>Certificate</span><span class="n" id="set-tab-cert-n"></span></button>
       <button type="button" role="tab" data-t="sys" onclick="setDlgTab('sys')"><svg class="ic" aria-hidden="true"><use href="#i-power"/></svg><span>System</span></button>
       <button type="button" role="tab" data-t="upd" onclick="setDlgTab('upd')"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span>Update</span><span class="n" id="set-tab-upd-n"></span></button>
     </div>
@@ -5068,6 +5070,12 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
     <!-- 🤖 Assistant: is it set up on the receiver, and how to (setDlgAi) -->
     <div class="set-pane" data-t="ai" role="tabpanel">
       <div id="set-ai"></div>
+    </div>
+    <!-- Certificate: the web UI's HTTPS certificate - its authority to install on every
+         device, the scope, a new authority (certBodyHtml, the HTTPS CERTIFICATE section) -->
+    <div class="set-pane" data-t="cert" role="tabpanel">
+      <div class="sec">HTTPS certificate</div>
+      <div id="cert-body"></div>
     </div>
     <!-- System: Restart / Shut down from the page - what the receiver offers, and
          for what it doesn't, why and the command (setDlgSys, the ⏻ POWER section) -->
@@ -23992,7 +24000,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // and its API key (below), the decoders' voice codecs and plugins
   // (digOnCodecs, aiRenderPlugins), Decoder Logging (dlOnStatus), Voice to
   // Text (v2tRenderBox, in the "🗣 VOICE TO TEXT" section), the assistant's
-  // setup state (setDlgAi),
+  // setup state (setDlgAi), the web UI's HTTPS certificate (certSectionUpdate,
+  // the HTTPS CERTIFICATE section),
   // System: restart / shut down from the page (setDlgSys, ⏻ POWER) and
   // Update: software updates from the page (updRender, ⬇ UPDATE) --
   // The dialog edits a copy of mapProvCfg - with the key of every provider,
@@ -24009,6 +24018,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       if (e.tagName === 'BUTTON') { e.setAttribute('aria-selected', on ? 'true' : 'false'); e.tabIndex = on ? 0 : -1; }
     }
     if (t === 'ai') setDlgAi();
+    if (t === 'cert') certSectionUpdate();
     if (t === 'sys') setDlgSys();
     if (t === 'upd') updRender();
   }
@@ -24113,7 +24123,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     }
     if (el.dataset.html !== h) { el.dataset.html = h; el.innerHTML = h; }
   }
-  // tab: 'map' | 'dec' | 'declog' | 'v2t' | 'ai' | 'sys' | 'upd'; none = the section shown last
+  // tab: 'map' | 'dec' | 'declog' | 'v2t' | 'ai' | 'cert' | 'sys' | 'upd'; none = the section shown last
   function setDlgOpen(tab) {
     setDlgCfg = JSON.parse(JSON.stringify(mapProvCfg));
     if (!mapHas(MAP_PROVIDERS, setDlgCfg.p)) setDlgCfg.p = 'osm';
@@ -39201,9 +39211,10 @@ function updateCalIndicator(phaseState, noiseOn, wideband, cooldownActive) {
   // retired: [{name, sha256, date}], notices, scope_error, scope_seq}.
   // Every device installs the
   // receiver's CA once (/krakensdr-ca.crt); the scope (CERT_SCOPE:, kept in
-  // cert_options) applies at the next start. The section is part of the
-  // Telemetry sheet (wbSheetOpen inserts certSectionHtml()); the notices also
-  // show in #cert-banner on every page. An older receiver sends no cert: its
+  // cert_options) applies at the next start. The section is ⚙ Setup Settings'
+  // Certificate tab (#cert-body; in the Telemetry sheet until 2026-12-06), with
+  // a warning on the tab while there are notices; they also show in
+  // #cert-banner on every page. An older receiver sends no cert: its
   // section offers PR #5's download (/krakensdr.crt) only.
   const CERT_NOTICES = ['name_changed', 'addresses_changed', 'names_not_covered', 'clock_suspect', 'expires_soon',
                         'restart_pending', 'new_ca_pending'];
@@ -39282,16 +39293,17 @@ function updateCalIndicator(phaseState, noiseOn, wideband, cooldownActive) {
     try { localStorage.setItem(CERT_BANNER_KEY, el.dataset.key || ''); } catch (err) { /* private mode */ }
     el.style.display = 'none';
   }
-  // the banner clicked: the Telemetry sheet at the certificate section
-  function certOpenSection() {
-    wbSheetOpen();
-    const sec = $id('wb-cert-sec');
-    if (sec) sec.scrollIntoView({block: 'nearest'});
-  }
-  // the section as the Telemetry sheet inserts it (filled: no call after the insert)
-  function certSectionHtml() {
-    certDrawn = JSON.stringify([certLatest, certMsg, certMsgErr]);
-    return '<div class="sec" id="wb-cert-sec"><h4>HTTPS certificate</h4><div id="cert-body">' + certBodyHtml(certLatest, false) + '</div></div>';
+  // the banner clicked: ⚙ Setup Settings at the Certificate tab
+  function certOpenSection() { setDlgOpen('cert'); }
+  // the tab's warning: notices the user didn't ask for (a scope change or a new
+  // CA on the way shows by its own button)
+  function certTabRender(c) {
+    const tn = $id('set-tab-cert-n');
+    if (!tn) return;
+    const ns = certNotices(c).filter(n => n !== 'restart_pending' && n !== 'new_ca_pending');
+    const h = ns.length ? icon('warn') : '';
+    if (tn.innerHTML !== h) tn.innerHTML = h;
+    tn.title = ns.map(n => certNoticeText(c, n)).join('\n');
   }
   // per-device steps to install (and remove) the CA - a collapsible block
   function certGuideHtml(c, open) {
@@ -39368,7 +39380,8 @@ function updateCalIndicator(phaseState, noiseOn, wideband, cooldownActive) {
       '<div class="row" style="align-items:flex-start">' + dl + certGuideHtml(c, guideOpen) + '</div>' +
       '<div class="cert-msg' + (certMsgErr ? ' err' : '') + '" id="cert-msg">' + e(certMsg) + '</div>';
   }
-  // (re)draws the section when the sheet is open and something changed
+  // (re)draws the Certificate tab's section when something changed (the dialog
+  // may be closed: it is drawn anyway, and is current when it opens)
   function certSectionUpdate(force) {
     const body = $id('cert-body');
     if (!body) return;
@@ -39419,6 +39432,7 @@ function updateCalIndicator(phaseState, noiseOn, wideband, cooldownActive) {
     }
     certLatest = c;
     certBannerRender(c);
+    certTabRender(c);
     certSectionUpdate();
   }
 
@@ -39487,7 +39501,6 @@ function updateCalIndicator(phaseState, noiseOn, wideband, cooldownActive) {
           '<button class="btn" id="wb-csvgz-btn" style="display:none" onclick="wbSheetCsv(true)" title="The same rows gzipped (.csv.gz): several times smaller; zcat or 7-Zip opens it">' + icon('download') + '<span>.csv.gz</span></button></div>' +
           '<div class="info" id="wb-log-info" style="margin-top:4px"></div></div>' +
         '<div class="sec"><h4>Events in this range</h4><div class="wb-ev" id="wb-sheet-ev"></div></div>' +
-        certSectionHtml() +
       '</div>';
     bg.addEventListener('mousedown', e => { if (e.target === bg) wbSheetClose(); });
     document.body.appendChild(bg);
@@ -39868,7 +39881,7 @@ function updateCalIndicator(phaseState, noiseOn, wideband, cooldownActive) {
     sbVersionRender(status.version, status.heimdall_version);
     // the antenna bias tees (BIAS TEE; absent from an older kraken_doa)
     biasOnState(status.antenna_bias);
-    // the HTTPS certificate: the Telemetry sheet's section and the notices (absent from an older kraken_doa)
+    // the HTTPS certificate: Setup Settings' Certificate tab and the notices (absent from an older kraken_doa)
     certOnStatus(status.cert);
     // KerberosSDR manual-calibration warnings (heimdall --kerberos). The
     // server never recalibrates automatically there: warn when uncalibrated

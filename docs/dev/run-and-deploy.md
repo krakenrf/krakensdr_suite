@@ -385,8 +385,8 @@ Callers - the same messages in all three, by the script's last output line:
 nothing for `kept`; an info line for `issued` (with the reason) and
 `not-managed`; a warning for `ca-created` (`reason: first certificate`:
 install it once on every device; otherwise: every device must install the
-new certificate and remove the old one - KrakenSDR DOA page, Telemetry
-sheet -> HTTPS certificate); on exit 1 a warning with the reason, and the
+new certificate and remove the old one - KrakenSDR DOA page, Setup
+Settings -> Certificate); on exit 1 a warning with the reason, and the
 start goes on (kraken_doa then tries itself).
 - `run.sh`: `cert_check` (defined above the supervisor), on every start,
   after the build check and before the old stack is stopped (the running
