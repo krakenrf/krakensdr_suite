@@ -4006,7 +4006,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
     <!-- Signal ID: every signal in the band labelled with its type (see SIGNAL ID) -->
     <div class="sb-section" data-sb="signal-id" id="sig-section">
       <div class="sb-header" onclick="toggleSection(this)">
-        <h3><span class="sb-title"><svg class="ic" aria-hidden="true"><use href="#i-tag"/></svg><span>Signal ID</span></span><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Labels every signal the receiver finds in the band with its type - DMR, POCSAG, NFM voice, LoRa, ADS-B, DAB and some 50 more - on the spectrum and in the list here. <b>Click a label</b> (or a row) to tune the selected VFO to that signal with its decoder, demod and bandwidth. A label with a <b>?</b> is a less certain guess; a grey one is a signal of an unknown kind or one not seen for a while (bursts keep their label between transmissions). Hover a label for the next likely types, the bandwidth and the SNR.<br><br>The receiver looks at half a second of one tuner's samples at a time (coherent mode: the selected antenna; independent and wideband scan modes: each band in turn - tuners on the same frequency share a look, and a band just tuned gets its first look ahead of the others, once a round), every one to ten seconds - a few percent of one core. It never retunes anything. Paused while heimdall calibrates, and in sweep mode (the tuners hop). Needs the model file sigclass.model on the receiver.<br><br><b>Bands</b> draws a thin bar over every spectrum naming the radio bands in view - only bands the ITU Radio Regulations agree for the whole world (all three Regions): broadcasting, aeronautical, maritime, amateur, satellite, navigation and radar, ISM, science. The one exception: the two ISM bands the Regulations give a single Region, marked with it - 433.92 MHz (R1) and 915 MHz (R2). National and regional plans (868 MHz devices, PMR446, cellular bands) are left out: a gap in the bar means no worldwide band there. Hover a band for its full name, range and the services that share it. It works with Signal ID off. <b>Confidence</b> (the least certainty shown) and <b>Bands</b> are for this browser only.</span></span></h3>
+        <h3><span class="sb-title"><svg class="ic" aria-hidden="true"><use href="#i-tag"/></svg><span>Signal ID</span></span><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Labels every signal the receiver finds in the band with its type - DMR, POCSAG, NFM voice, LoRa, ADS-B, DAB and some 50 more - on the spectrum and in the list here. <b>Click a label</b> (or a row) to tune the selected VFO to that signal with its decoder, demod and bandwidth. A label with a <b>?</b> is a less certain guess; a grey one is a signal of an unknown kind or one not seen for a while (bursts keep their label between transmissions). Hover a label for the next likely types, the bandwidth and the SNR.<br><br>The receiver looks at half a second of one tuner's samples at a time (coherent mode: the selected antenna; independent and wideband scan modes: each band in turn - tuners on the same frequency share a look, and a band just tuned gets its first look ahead of the others, once a round), every one to ten seconds - a few percent of one core. It never retunes anything. Paused while heimdall calibrates.<br><br>In <b>sweep mode</b> a look needs the tuners to stand still: the receiver holds one round of the sweep for about half a second per look, so the sweep runs <span id="sig-share">a little</span> slower. Labels appear on the sweep's plot step by step, the busy parts of the range first, and a click on a label or a row zooms the plot in on the signal - nothing is tuned. Needs the model file sigclass.model on the receiver.<br><br><b>Bands</b> draws a thin bar over every spectrum naming the radio bands in view - only bands the ITU Radio Regulations agree for the whole world (all three Regions): broadcasting, aeronautical, maritime, amateur, satellite, navigation and radar, ISM, science. The one exception: the two ISM bands the Regulations give a single Region, marked with it - 433.92 MHz (R1) and 915 MHz (R2). National and regional plans (868 MHz devices, PMR446, cellular bands) are left out: a gap in the bar means no worldwide band there. Hover a band for its full name, range and the services that share it. It works with Signal ID off. <b>Confidence</b> (the least certainty shown) and <b>Bands</b> are for this browser only.</span></span></h3>
         <span class="sf-count" id="sig-count"></span>
         <span class="sb-toggle"></span>
       </div>
@@ -4017,6 +4017,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
           <span class="cv" id="sig-state"></span>
         </div>
         <div class="sb-note" id="sig-note"></div>
+        <div class="sb-note sweep-only" id="sig-swp-note"></div>
         <div class="ctrl-row">
           <label for="sig-min">Confidence</label>
           <select id="sig-min" onchange="sigSetMin(this.value)" title="The least certainty a label needs to be shown (this browser); Auto = the model's own level">
@@ -5581,9 +5582,11 @@ let binDoaOn = false, binDoaFrame = null, binDoaState = null;
 // Up here: drawBox and the panes read them
 let sigSt = null, sigStAt = 0, sigHelloOk = false, sigHelloTimer = null, sigRects = [], sigConsumed = false;
 let sigNoRx = false;             // no state 8 s after the socket opened: an older receiver
+let sigSwpRects = [];            // sweep mode: the labels on the sweep's plot (swpDraw -> sigDrawSweep), its press / tooltip targets
 const sigDy = new Map();         // track id -> the row its label took last (sigLayout)
 const SIG_FADE_S = [5, 40];      // not seen for: from the first, fading to SIG_FADE_MIN at the second
 const SIG_FADE_MIN = 0.45;
+const SIG_SWP_SPAN_MIN = 200000; // sweep mode: a click on a label zooms to no less than this (Hz; sigSwpShow)
 // (the labels are always on the spectrum: a 'spec' key an older page stored
 // is ignored, and dropped at the next save)
 const sigUi = (() => {
@@ -14043,6 +14046,7 @@ function applyOpModeUI(m) {
   viewBtnTitle();
   if (m === 'independent') panesBuild(); else panesTeardown();
   if (m === 'sweep') swpEnter(); else if (prev === 'sweep') swpLeave();
+  sigRender(); sigRedraw();   // (Signal ID: the list, the count, the note and the labels follow the mode - sigTracks)
   if (typeof rpApply === 'function') rpApply();   // the right-hand pane: its tabs in coherent mode, the map alone outside
   zoomSyncSlider();
   updatePlotTitle();
@@ -16135,6 +16139,7 @@ function swpLeave() {
   swp.view = null;
   clearTimeout(swp.wfTimer); swp.wfPend = null;
   swp.hover = null; swp.drag = null; swp.readout = '';
+  sigSwpRects = []; sigSwpHover(null);   // (Signal ID's labels on the plot: no targets, no tooltip left)
   swp.reg.drag = null; swp.reg.press = null;
   swpRegRender();   // (the Gain bar back to the common gain's range and tip)
   swpFullDrop();   // (the full sets' memory given back; the rows keep their window / overview levels)
@@ -16256,17 +16261,23 @@ function swpPtrInit() {
     const el = $id(id);
     if (!el) continue;
     const xOf = e => e.clientX - el.getBoundingClientRect().left;
+    const yOf = e => e.clientY - el.getBoundingClientRect().top;
+    const spec = id === 'swp-spec-box';   // (Signal ID's labels are on the spectrum only)
     el.addEventListener('wheel', e => {
       if (opMode !== 'sweep') return;
       e.preventDefault();
       if (!e.deltaY) return;
       const f = swpFreqAt(xOf(e));
-      if (Number.isFinite(f) && swpZoomWheel(e.deltaY < 0, f)) { swp.hover = {x: xOf(e), box: id}; swpZoomed(); }
+      if (Number.isFinite(f) && swpZoomWheel(e.deltaY < 0, f)) { swp.hover = {x: xOf(e), box: id}; swpZoomed(); if (spec) sigSwpHover(xOf(e), yOf(e)); }
     }, {passive: false});
     el.addEventListener('pointerdown', e => {
-      if (opMode !== 'sweep' || e.button !== 0 || swp.zoom.level <= 1) return;
+      if (opMode !== 'sweep' || e.button !== 0) return;
+      // a label's box: the signal shown (zoomed in on it), and no pan
+      if (spec && sigSwpHit(xOf(e), yOf(e))) { e.preventDefault(); return; }
+      if (swp.zoom.level <= 1) return;
       const win = swpWindow();
       if (!win) return;
+      if (spec) sigSwpHover(null);   // (no label's hand or tooltip while panning)
       swp.drag = {x0: e.clientX, off0: swp.zoom.off, span: win[1] - win[0], id: e.pointerId, el};
       try { el.setPointerCapture(e.pointerId); } catch (err) {}
       document.body.classList.add('swp-panning');
@@ -16283,13 +16294,14 @@ function swpPtrInit() {
       }
       swp.hover = {x: xOf(e), box: id};
       swpDrawOverlay();
+      if (spec && e.pointerType === 'mouse') sigSwpHover(xOf(e), yOf(e));
     });
     const end = e => {
       if (swp.drag && swp.drag.id === e.pointerId) { swp.drag = null; document.body.classList.remove('swp-panning'); }
     };
     el.addEventListener('pointerup', end);
     el.addEventListener('pointercancel', end);
-    el.addEventListener('pointerleave', () => { if (!swp.drag) { swp.hover = null; swpDrawOverlay(); } });
+    el.addEventListener('pointerleave', () => { if (!swp.drag) { swp.hover = null; swpDrawOverlay(); } if (spec) sigSwpHover(null); });
   }
 }
 
@@ -16856,9 +16868,12 @@ function swpDraw() {
   }
   bandStripSweep(win);   // the Bands bar over the plot (BANDS: only when the window changed)
   const tr = swp.tr;
+  const paused = swpPaused();
+  const msg = !swp.st && !fr ? 'Waiting for the receiver' : !fr || (fr.flags & 8) ? 'No data yet' : paused ? 'Paused' : '';
+  const yOf = v => bot - Math.max(0, Math.min(1, v / ymax)) * (bot - top);
   if (tr && tr.freqs.length > 1 && tr.w1 > tr.w0) {
     const n = tr.freqs.length, sp = tr.w1 - tr.w0;
-    const xOf = f => L + (f - tr.w0) / sp * W, yOf = v => bot - Math.max(0, Math.min(1, v / ymax)) * (bot - top);
+    const xOf = f => L + (f - tr.w0) / sp * W;
     ctx.save();
     ctx.beginPath(); ctx.rect(L, top - 1, W, bot - top + 1); ctx.clip();
     ctx.beginPath();
@@ -16874,10 +16889,12 @@ function swpDraw() {
     ctx.stroke();
     ctx.restore();
   }
+  // Signal ID's labels on the trace (SIGNAL ID, sigDrawSweep): inside the plot, clear of the "Paused" mark
+  let avoid = null;
+  if (msg && fr && !(fr.flags & 8)) { ctx.font = '12px sans-serif'; const mw = ctx.measureText(msg).width; avoid = [{x0: R - 6 - mw, x1: R - 6, y0: top + 4, y1: top + 18}]; }
+  sigDrawSweep(ctx, tr, L, R, top, bot, yOf, avoid);
   // the sweep under way: a bar along the top of the plot (amber while paused)
-  const paused = swpPaused();
   if (fr && !(fr.flags & 8)) { ctx.fillStyle = paused ? '#e3a842' : '#48a0f4'; ctx.fillRect(L, 1, W * fr.prog, 3); }
-  const msg = !swp.st && !fr ? 'Waiting for the receiver' : !fr || (fr.flags & 8) ? 'No data yet' : paused ? 'Paused' : '';
   if (msg) {
     ctx.font = '12px sans-serif';
     ctx.textBaseline = 'top';
@@ -16919,16 +16936,24 @@ function swpDrawOverlay() {
   swp.readout = t;
   ctx.font = '12px sans-serif';
   const tw = Math.ceil(ctx.measureText(t).width) + 12, th = 20;
-  let bx = x + 8;
-  if (bx + tw > R) bx = x - 8 - tw;
-  bx = Math.max(L, bx);
+  const [bx, by] = swpReadoutAt(x, tw, th, L, R, swp.sh - 16);
   ctx.fillStyle = 'rgba(11,15,20,0.85)';
-  ctx.fillRect(bx, 10, tw, th);
+  ctx.fillRect(bx, by, tw, th);
   ctx.strokeStyle = '#4f5a69';
-  ctx.strokeRect(bx + 0.5, 10.5, tw - 1, th - 1);
+  ctx.strokeRect(bx + 0.5, by + 0.5, tw - 1, th - 1);
   ctx.fillStyle = '#dde4ec';
   ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-  ctx.fillText(t, bx + 6, 10 + th / 2);
+  ctx.fillText(t, bx + 6, by + th / 2);
+}
+// where the readout box goes: beside the pointer's line at the top (right of it, left where it
+// doesn't fit); where that would cover one of Signal ID's labels (sigSwpRects) the other side,
+// then lower, a row at a time - the first place free of them; none free: the first place
+function swpReadoutAt(x, tw, th, L, R, bot) {
+  const side = [x + 8 + tw <= R ? x + 8 : x - 8 - tw, x + 8 + tw <= R ? x - 8 - tw : x + 8].map(v => Math.max(L, Math.min(R - tw, v)));
+  if (!sigSwpRects.length) return [side[0], 10];
+  const free = (bx, by) => !sigSwpRects.some(g => g.hit && bx < g.hit.x1 + 2 && bx + tw > g.hit.x0 - 2 && by < g.hit.y1 + 2 && by + th > g.hit.y0 - 2);
+  for (let by = 10; by + th <= bot; by += th + 2) for (const bx of side) if (free(bx, by)) return [bx, by];
+  return [side[0], 10];
 }
 swpRangeInit();
 swpResRender();
@@ -17602,6 +17627,14 @@ stnRender();
 // width), so lock_vfo decoders and independent mode behave as for a saved
 // frequency; the bracket only gives the tooltip. The state's drawing
 // variables are in the globals block.
+// Sweep mode (2026-12-06): the receiver holds one round of the sweep per look
+// and sends that mode's tracks as sweep.tracks ({..., sweep:{hold_ms, share,
+// steps, looked, busy, tracks}}; `tracks` is [] there). sigTracks() picks the
+// list by the page's mode - the labels, the list and the count read only it,
+// so one mode's tracks never show in another. The labels go on the sweep's
+// plot (sigDrawSweep from swpDraw), and a press on a box or a row zooms the
+// plot in on the signal (sigSwpShow) - nothing is tuned, nothing sent but the
+// view. The box's note says what a look costs the sweep (#sig-swp-note).
 // ============================================================================
 function sigSave() { try { localStorage.setItem('kraken_sigclass', JSON.stringify(sigUi)); } catch (e) {} }
 // the user's switch: the receiver's setting - its state broadcast moves the
@@ -17626,8 +17659,18 @@ function sigSure(t) {
 // the least confidence a label needs (the box's Confidence; Auto = the model's)
 function sigMin() { return sigUi.min === 'auto' ? sigSure() : +sigUi.min || 0; }
 function sigRedraw() {
+  if (opMode === 'sweep') { swpDrawSoon(); return; }   // (the main display and the panes are hidden there)
   if (fftPlot) drawBox();
   if (opMode === 'independent') paneDrawAllOverlays();
+}
+// the tracks this page's mode shows: sweep mode's own list there (none from a
+// receiver without sweep looks), the other modes' list elsewhere - by the
+// PAGE's mode, so also while it lags the receiver's by a message nothing of
+// one mode is drawn in the other (the receiver sends `tracks` [] in sweep mode)
+function sigTracks() {
+  if (!sigSt) return [];
+  if (opMode === 'sweep') return sigSt.sweep && Array.isArray(sigSt.sweep.tracks) ? sigSt.sweep.tracks : [];
+  return Array.isArray(sigSt.tracks) ? sigSt.tracks : [];
 }
 // once per connection: a receiver with Signal ID sends its state with the
 // connect sync; none within 8 s of an open socket = an older receiver
@@ -17651,8 +17694,10 @@ function sigOnState(s) {
   sigSt = s;
   sigStAt = Date.now();
   if (!Array.isArray(s.tracks)) s.tracks = [];
-  if (sigDy.size > 2 * s.tracks.length + 50) {   // (gone tracks' rows)
-    const ids = new Set(s.tracks.map(t => t.id));
+  if (s.sweep && (typeof s.sweep !== 'object' || !Array.isArray(s.sweep.tracks))) s.sweep = typeof s.sweep === 'object' ? Object.assign({}, s.sweep, {tracks: []}) : null;
+  const swt = s.sweep ? s.sweep.tracks : [];
+  if (sigDy.size > 2 * (s.tracks.length + swt.length) + 50) {   // (gone tracks' rows; both lists' ids kept)
+    const ids = new Set(s.tracks.concat(swt).map(t => t.id));
     for (const id of [...sigDy.keys()]) if (!ids.has(id)) sigDy.delete(id);
   }
   sigRender();
@@ -17661,11 +17706,11 @@ function sigOnState(s) {
 // seconds since the track was last seen (the state's age + its own age here;
 // a track its tuner's latest snapshot had stays at 0)
 function sigAge(t) { return +t.age > 0 ? +t.age + (Date.now() - sigStAt) / 1000 : 0; }
-// the tracks to label / list: a class (not a hidden one), certain enough, in lo..hi MHz
+// the tracks to label / list (of this mode: sigTracks): a class (not a hidden one), certain enough, in lo..hi MHz
 function sigShown(lo, hi) {
-  if (!sigSt || !sigSt.enabled || !sigSt.tracks) return [];
+  if (!sigSt || !sigSt.enabled) return [];
   const mn = sigMin();
-  return sigSt.tracks.filter(t => t.cls && t.name && !t.hidden && (+t.p || 0) >= mn && Number.isFinite(t.hz) &&
+  return sigTracks().filter(t => t.cls && t.name && !t.hidden && (+t.p || 0) >= mn && Number.isFinite(t.hz) &&
                                   (lo === undefined || (t.hz / 1e6 >= lo && t.hz / 1e6 <= hi)));
 }
 function sigSub(t) { return !!t.unknown || (+t.p || 0) < sigSure(t); }
@@ -17776,10 +17821,11 @@ function sigDrawLabel(ctx, g) {
   g.hitB = {x0: g.xl, x1: g.xr, y0: g.yb - 2, y1: g.yb + 4};         // the bracket (tooltip only)
 }
 // the main spectrum (drawBoxTags, after the saved-frequency tags): not in
-// independent mode (the panes have their own)
+// independent mode (the panes have their own), not in sweep mode (hidden
+// there; its labels are on the sweep's plot)
 function sigDrawSpectrum(ctx, w, h) {
   sigRects = [];
-  if (!sigSt || !sigSt.enabled || opMode === 'independent' || !fftPlot || !currentFrequencies.length) return;
+  if (!sigSt || !sigSt.enabled || opMode === 'independent' || opMode === 'sweep' || !fftPlot || !currentFrequencies.length) return;
   const items = sigShown(currentFrequencies[0], currentFrequencies[currentFrequencies.length - 1]);
   if (!items.length) return;
   // below the VFO labels and AI badges (y < 20) and the saved-frequency tags
@@ -17814,6 +17860,30 @@ function sigPaneTags(ctx, p, span) {
   for (const g of placed) sigDrawLabel(ctx, g);
   ctx.restore();
   return placed;
+}
+// sweep mode (swpDraw, after the trace; on the plot's own canvas, so a label
+// stays put while the pointer moves - the hover readout is drawn over it on
+// #swp-spec-ov and steps aside, swpReadoutAt): the tracks inside the window
+// shown, between the plot's margins (L..R) and from under the progress bar
+// (top) to the axis (bot), clipped there; the peak from the trace as drawn.
+// tr.freqs are Hz - sigBand / sigLayout work in MHz, so the peak is looked up
+// in Hz here. avoid: the plot's own text (the "Paused" mark)
+function sigDrawSweep(ctx, tr, L, R, top, bot, yOf, avoid) {
+  sigSwpRects = [];
+  if (!sigSt || !sigSt.enabled || opMode !== 'sweep' || !tr || tr.freqs.length < 2 || !(tr.w1 > tr.w0) || !(R > L)) return;
+  const items = sigShown(tr.w0 / 1e6, tr.w1 / 1e6);
+  if (!items.length) return;
+  const sp = tr.w1 - tr.w0, W = R - L;
+  ctx.save();
+  ctx.beginPath(); ctx.rect(L, top, W, bot - top); ctx.clip();
+  ctx.font = '10px sans-serif';
+  const placed = sigLayout(ctx, items, f => L + (f * 1e6 - tr.w0) / sp * W, t => {
+    const [lo, hi] = sigBand(t), pk = sigPeak(tr.freqs, tr.mags, lo * 1e6, hi * 1e6);
+    return pk == null ? null : yOf(pk);
+  }, L, R, top + 2, bot, 13, avoid);
+  for (const g of placed) sigDrawLabel(ctx, g);
+  ctx.restore();
+  sigSwpRects = placed;
 }
 // the label under (x, y): its box; for the tooltip (not press) also the
 // narrowest bracket there (a wide signal's bracket spans the narrow ones' -
@@ -17853,18 +17923,26 @@ function sigEntry(t) {
   return {id: '', name: t.name || 'Signal', hz: Math.round(t.hz), dec, mode: ['NBFM', 'WBFM', 'AM', 'USB', 'LSB', 'CW', 'DIGITAL'].includes(t.demod) ? t.demod : '', bw};
 }
 function sigTune(t, opts) { if (t) sfTune(sigEntry(t), opts || {}); }
-function sigTuneId(id) { const t = sigSt && sigSt.tracks.find(k => k.id === id); if (t) sigTune(t); }
+// a row of the list: tunes - in sweep mode it shows the signal on the sweep's plot instead
+function sigTuneId(id) {
+  const t = sigTracks().find(k => k.id === id);
+  if (!t) return;
+  if (opMode === 'sweep') sigSwpShow(t); else sigTune(t);
+}
 function sigFmtAge(s) { return s < 90 ? Math.round(s) + ' s' : Math.round(s / 60) + ' min'; }
 function sigTip(t, noAge) {
   const pc = v => Math.round((+v || 0) * 100) + ' %';
   const alt = (t.alt || []).filter(a => Array.isArray(a) && a.length >= 2).map(a => (a[2] || a[0]) + ' ' + pc(a[1]));
-  const e = sigEntry(t), how = [e.dec && e.dec !== 'OFF' && sfDecName(e.dec), e.mode && (SF_MODES[e.mode] || e.mode), e.bw > 0 && sfFmtBw(e.bw)].filter(Boolean);
   const age = sigAge(t);
+  let last = '\nClick to zoom in on it';   // (sweep mode: nothing is tuned)
+  if (opMode !== 'sweep') {
+    const e = sigEntry(t), how = [e.dec && e.dec !== 'OFF' && sfDecName(e.dec), e.mode && (SF_MODES[e.mode] || e.mode), e.bw > 0 && sfFmtBw(e.bw)].filter(Boolean);
+    last = `\nClick the label to tune the selected VFO` + (how.length ? ` (${how.join(', ')})` : '');
+  }
   return `${t.name} - ${pc(t.p)}` + (t.family ? ` (${t.family})` : '') +
          (alt.length ? `\nOr: ${alt.join(', ')}` : '') +
          `\n${mkFmtMhz(t.hz)} MHz · ${sfFmtBw(+t.bw || 0)} wide · SNR ${(+t.snr || 0).toFixed(0)} dB` +
-         (t.burst ? ' · bursts' : '') + (!noAge && age >= 3 ? ` · last seen ${sigFmtAge(age)} ago` : '') +
-         `\nClick the label to tune the selected VFO` + (how.length ? ` (${how.join(', ')})` : '');
+         (t.burst ? ' · bursts' : '') + (!noAge && age >= 3 ? ` · last seen ${sigFmtAge(age)} ago` : '') + last;
 }
 function sigMarkerHover(e) {
   const c = $id('fo');
@@ -17888,6 +17966,47 @@ function sigMarkerHit(e) {
   sigConsumed = true;
   setTimeout(() => { sigConsumed = false; }, 400);
   sigTune(g.t);
+  return true;
+}
+// sweep mode, a label's box or a row: shows the signal - the sweep's window
+// centred on it, zoomed in to 8 x its width (the bracket's, lo..hi), at least
+// SIG_SWP_SPAN_MIN, never wider than the window shown now (never zooms out),
+// up to the zoom's own limit; through the sweep's zoom state (swpZoomed: the
+// slider, the waterfall and SWEEP_VIEW follow as for a wheel notch). Nothing
+// is tuned and nothing else is sent
+function sigSwpShow(t) {
+  if (!t || opMode !== 'sweep' || !Number.isFinite(+t.hz)) return false;
+  const s = swpSpan(), win = swpWindow();
+  if (!s || !win) return false;
+  const [lo, hi] = sigBand(t);
+  const span = Math.min(win[1] - win[0], Math.max(8 * (hi - lo) * 1e6, SIG_SWP_SPAN_MIN));
+  const z = swp.zoom;
+  if (!(span > 0)) return false;
+  z.level = Math.max(z.level, Math.min(swpZoomMax(), (s[1] - s[0]) / span));
+  z.off = +t.hz - (s[0] + s[1]) / 2;   // (swpWindow keeps the window inside the range)
+  swpZoomed();
+  return true;
+}
+// sweep mode, the pointer over the sweep's plot (swpPtrInit; x, y in CSS px of
+// the plot, x null = gone): the label's tooltip on the top canvas
+// (#swp-spec-ov), the hand over a box only (the box takes the press)
+function sigSwpHover(x, y) {
+  const c = $id('swp-spec-ov');
+  if (!c) return false;
+  const g = x != null && sigSwpRects.length ? sigAt(sigSwpRects, x, y, 2) : null;
+  const tip = g ? sigTip(g.t) : '';
+  if (tipText(c) !== tip) c.title = tip;
+  const cur = g && sigAt(sigSwpRects, x, y, 2, true) ? 'pointer' : '';
+  if (c.style.cursor !== cur) c.style.cursor = cur;
+  return !!g;
+}
+// sweep mode, a press on the sweep's plot: on a label's box it shows the
+// signal and the press is taken (no pan starts); true = taken
+function sigSwpHit(x, y) {
+  const g = sigSwpRects.length ? sigAt(sigSwpRects, x, y, 2, true) : null;
+  if (!g) return false;
+  sigSwpShow(g.t);
+  sigSwpHover(x, y);   // (the label under the pointer after the zoom, if any)
   return true;
 }
 // the box: the switch (from the state), the state and its reason, the list
@@ -17916,6 +18035,8 @@ function sigRender() {
     text = 'Running';
     tip = `${(+s.analyze_ms || 0).toFixed(0)} ms per snapshot, one every ${((+s.period_ms || 0) / 1000).toFixed(1)} s` +
           ` (${((+s.duty || 0) * 100).toFixed(1)} % of a core) · ${s.snapshots} snapshots`;
+    const sw = opMode === 'sweep' && s.sweep;
+    if (sw && +sw.steps > 0) tip += ` · ${+sw.looked || 0} of ${+sw.steps} steps looked at` + (+sw.busy > 0 ? `, ${+sw.busy} busy ones still to come` : '');
   }
   cb.disabled = !s;
   if (cb.checked !== !!(s && s.enabled)) cb.checked = !!(s && s.enabled);
@@ -17923,7 +18044,16 @@ function sigRender() {
   if (tipText(st) !== tip) st.title = tip;
   const w = why ? why.charAt(0).toUpperCase() + why.slice(1) : '';
   if (note.textContent !== w) note.textContent = w;   // (.sb-note: hidden while empty)
-  const rows = sigShown().sort((a, b) => a.hz - b.hz).slice(0, 200);
+  // sweep mode: what a look costs the sweep (the user's wish: shown only in this mode) - only from a
+  // receiver that looks there (`sweep`) and only when a look holds the sweep (hold_ms 0: the tuners stand);
+  // whatever the switch says - the receiver decides when it sends the key (C3)
+  const swn = $id('sig-swp-note'), hold = s && s.sweep && opMode === 'sweep' ? +s.sweep.hold_ms : 0;
+  const swt = hold > 0 ? 'Slows the sweep: ' + (hold < 100 ? Math.round(hold) + ' ms' : hold < 9950 ? (hold / 1000).toFixed(1) + ' s' : Math.round(hold / 1000) + ' s') + ' hold per look' : '';
+  if (swn && swn.textContent !== swt) swn.textContent = swt;
+  const shr = $id('sig-share'), sh = s && s.sweep ? +s.sweep.share : 0;
+  const sht = sh > 0 && sh < 1 ? 'up to ' + Math.round(sh * 100) + ' %' : 'a little';
+  if (shr && shr.textContent !== sht) shr.textContent = sht;
+  const rows = sigShown().sort((a, b) => a.hz - b.hz).slice(0, 400);   // (the receiver's caps: 200, sweep mode 400)
   const n = rows.length ? String(rows.length) : '';
   if (cnt.textContent !== n) cnt.textContent = n;
   // the rows patched in place, keyed by track id (a row rebuilt between a
