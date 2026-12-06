@@ -859,6 +859,19 @@ public:
     void talker_forget(const std::string& id) override {
         send(kp::wire::TALKER_FORGET, id.data(), std::min<size_t>(id.size(), 32));
     }
+    // a longer stream for the packets (kraken_doa answers OPTION stream_kept)
+    void keep_stream(double seconds) override {
+        if (!std::isfinite(seconds) || seconds < 0) seconds = 0;
+        char b[40];
+        snprintf(b, sizeof b, "%.3f", std::min(seconds, 3600.0));
+        send(kp::wire::STREAM_KEEP, b, strlen(b));
+    }
+    double stream_reach_s() const override { return kp::stream_reach(kept_s_); }
+    // kraken_doa's OPTION stream_kept=S (seconds; 0 = the default stream)
+    void set_kept(const std::string& v) {
+        const double s = strtod(v.c_str(), nullptr);
+        kept_s_ = std::isfinite(s) && s > 0 ? std::min(s, 3600.0) : 0;
+    }
     bool station(double* lat, double* lon) const override {
         if (!have_station_) return false;
         *lat = st_lat_;
@@ -868,6 +881,7 @@ public:
     double rf_hz() const override { return rf_hz_; }
 
     bool verbose_ = false, voice_wanted_ = false, raw_wanted_ = false;
+    double kept_s_ = 0;        // the stream kraken_doa keeps for the packets (OPTION stream_kept; 0 = the default)
     int audio_channel_ = -1;   // last AUDIO_CHANNEL sent
     bool have_station_ = false;
     double st_lat_ = 0, st_lon_ = 0;
@@ -1047,6 +1061,7 @@ int serve(int argc, char** argv) {
                     if (k == "verbose") host.verbose_ = v == "1";
                     if (k == "log_raw") { host.raw_wanted_ = v == "1"; break; }   // host-side only
                     if (k == "video_wanted") { host.set_video_wanted(v == "1"); break; }   // host-side only
+                    if (k == "stream_kept") { host.set_kept(v); break; }   // host-side only (Host::stream_reach_s)
                     // "" = back to the declared default
                     if (v.empty())
                         for (const auto& o : info.options)
@@ -1599,11 +1614,36 @@ public:
     };
     std::vector<PkRec> pk_recs_;
     bool keep_pk_ = false;
+    // the stream the receiver would keep for the packets (kp::stream_grant
+    // for the file's rate and the array's antennas: --channels, else a
+    // KrakenSDR's 5) and the age check against it: a packet whose start lies
+    // further back than that when it is reported - from the end of the block
+    // the plugin is processing - is dropped as kraken_doa drops it ('late')
+    double vfo_rate_ = 0;            // the file's rate (the VFO's)
+    int grant_m_ = 5;
+    double kept_s_ = 0;              // granted (0 = the default stream)
+    double block_end_s_ = 0;         // Host::time() at the end of the block being processed
+    uint64_t pk_late_ = 0;
+    double default_kept() const { return vfo_rate_ > kp::STREAM_KEEP_MAX_RATE ? 2.5 : kp::STREAM_DEFAULT_S; }
+    double kept() const { return kept_s_ > 0 ? kept_s_ : default_kept(); }
+    void keep_stream(double seconds) override {
+        kept_s_ = kp::stream_grant(seconds, vfo_rate_, grant_m_);
+        if (!quiet_)
+            printf("[%9.3f s] (stream) %.1f s asked, %.1f s kept (%.0f Hz, %d antennas)\n", time(), seconds, kept(),
+                   vfo_rate_, grant_m_);
+    }
+    double stream_reach_s() const override { return kp::stream_reach(kept_s_); }
     void talker(const kp::Talker& t) override {
         if (t.id.empty()) return;
         const double st = std::isfinite(t.start_s) ? t.start_s : time();
         const double en = std::isfinite(t.end_s) ? t.end_s : time();
         if (t.packet) {
+            if (st < block_end_s_ - kept()) {   // its samples are gone (kraken_doa: 'late')
+                pk_late_++;
+                if (verbose_ && !quiet_)
+                    printf("[%9.3f s] (packet older than the ring) %s %.7f .. %.7f s\n", time(), t.id.c_str(), st, en);
+                return;
+            }
             if (keep_pk_) {
                 pk_recs_.push_back({t.id, st, en, t.freq_hz, t.bw_hz});
                 if (t.m >= 2 && t.cov.size() == static_cast<size_t>(t.m * t.m)) {
@@ -1628,8 +1668,9 @@ public:
             if (verbose_ && !quiet_) {
                 char where[96] = "";
                 if (pos) snprintf(where, sizeof where, " at %.5f, %.5f, %.0f m", t.lat, t.lon, t.alt_m);
-                printf("[%9.3f s] (packet) %s %.7f .. %.7f s%s%s\n", time(), t.id.c_str(), st, en,
+                printf("[%9.3f s] (packet) %s %.7f .. %.7f s%s%s%s\n", time(), t.id.c_str(), st, en,
                        std::isfinite(t.freq_hz) ? (" at " + std::to_string(static_cast<long long>(std::llround(t.freq_hz))) + " Hz").c_str() : "",
+                       t.bw_hz > 0 ? (" bw " + std::to_string(static_cast<long long>(std::llround(t.bw_hz)))).c_str() : "",
                        where);
             }
             return;
@@ -2257,6 +2298,7 @@ int test_array(const std::string& path, std::string fmt, double rate, int channe
         gap = false;
         for (int k = 0; k < m; k++) b.ch[k] = ch[static_cast<size_t>(k)].data();
         host.array_t_ = t;
+        host.block_end_s_ = t + static_cast<double>(n) / rate;
         dec.process_array(b);
     }
     host.array_t_ = static_cast<double>(s1) / rate;
@@ -2359,6 +2401,8 @@ int test_file(int argc, char** argv) {
         double ch = channels;
         if (ch <= 0 && !read_sidecar(path, "channels", &ch)) ch = 1;
         TestHost host(rate > 0 ? rate : 1, quiet);
+        host.vfo_rate_ = rate;
+        host.grant_m_ = static_cast<int>(std::clamp(ch, 1.0, 8.0));
         host.verbose_ = verbose;
         host.have_station_ = have_station;
         host.st_lat_ = st_lat;
@@ -2461,6 +2505,8 @@ int test_file(int argc, char** argv) {
     if (!std::isfinite(rf) && !read_sidecar_centre(path, &rf)) rf = NAN;
     if (std::isfinite(rf) && rf > 0) host.rf_hz_ = rf + offset;
     host.keep_pk_ = uca_r > 0 && channels > 1;
+    host.vfo_rate_ = rate;
+    host.grant_m_ = channels > 1 ? channels : 5;
     auto dec = kp_plugin_create(host);
     for (const auto& o : info.options) dec->option(o.key, o.def);
     if (verbose) dec->option("verbose", "1");
@@ -2512,6 +2558,7 @@ int test_file(int argc, char** argv) {
         size_t done = 0;
         for (size_t got; done < want && (got = mcr.read(std::min(blk, want - done), b)) > 0; done += got) {
             for (int k = 0; k < channels; k++) ptrs[static_cast<size_t>(k)] = b[static_cast<size_t>(k)].data();
+            host.block_end_s_ = (host.samples_ + static_cast<double>(got)) / prate;
             dec->process_multi(ptrs.data(), channels, got);
             host.samples_ += got;
         }
@@ -2530,6 +2577,7 @@ int test_file(int argc, char** argv) {
             msresamp_crcf_execute(rs, in.data(), static_cast<unsigned int>(n), outb.data(), &ny);
         }
         if (ny) {
+            host.block_end_s_ = (host.samples_ + ny) / prate;
             dec->process(outb.data(), ny);
             host.samples_ += ny;
         }
@@ -2559,6 +2607,10 @@ int test_file(int argc, char** argv) {
             printf("  %-10s %-32s %8.3f .. %8.3f s%s%s\n", s.id.c_str(), s.label.c_str(), s.start, s.end,
                    s.channel ? (" ch " + std::to_string(s.channel)).c_str() : "", s.open ? " (open)" : "");
     }
+    if (host.kept_s_ > 0) printf("stream kept: %.1f s (granted)\n", host.kept_s_);
+    if (host.pk_late_)
+        printf("%llu packets older than the ring (%.1f s kept) dropped, as kraken_doa drops them\n",
+               static_cast<unsigned long long>(host.pk_late_), host.kept());
     if (!host.packets_.empty()) {
         printf("talker packets: %llu from %zu talkers\n", static_cast<unsigned long long>(host.packets_total_),
                host.packets_.size());
