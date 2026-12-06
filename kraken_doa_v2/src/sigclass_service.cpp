@@ -200,6 +200,37 @@ const bool g_swlog = [] {
             std::cout << swlog_o.str() << std::endl;                                         \
         }                                                                                    \
     } while (0)
+// KRAKEN_SIGCLASS_SNAP_DUMP=<dir> (tests): each analysed snapshot's bytes (cu8) to <dir>/snap_<n>.cu8 and one line
+// of what it was and what the analysis found to <dir>/snaps.jsonl - at most KRAKEN_SIGCLASS_SNAP_DUMP_MAX (40)
+// snapshots. The worker's thread, after the analysis
+const std::string g_snap_dump = [] {
+    const char* e = std::getenv("KRAKEN_SIGCLASS_SNAP_DUMP");
+    return std::string(e ? e : "");
+}();
+void snap_dump(const uint8_t* buf, const std::string& meta, const std::vector<sigclass::Scored>& res) {
+    static int n = 0;
+    static const int max_n = [] {
+        const char* e = std::getenv("KRAKEN_SIGCLASS_SNAP_DUMP_MAX");
+        return e ? std::max(0, std::atoi(e)) : 40;
+    }();
+    if (g_snap_dump.empty() || n >= max_n) return;
+    const std::string name = "snap_" + std::to_string(n++) + ".cu8";
+    if (FILE* f = std::fopen((g_snap_dump + "/" + name).c_str(), "wb")) {
+        std::fwrite(buf, 1, 2 * sigclass::NOMINAL_SNAPSHOT_SAMPLES, f);
+        std::fclose(f);
+    }
+    std::ostringstream o;
+    o << "{\"file\":\"" << name << "\",\"t_ms\":" << now_ms() << "," << meta << ",\"det\":[";
+    for (size_t i = 0; i < res.size(); i++)
+        o << (i ? "," : "") << "[" << std::fixed << std::setprecision(1) << res[i].det.offset_hz << "," << res[i].det.bw_hz << ","
+          << res[i].det.snr_db << "," << res[i].det.duty << "," << res[i].det.view << "," << res[i].best << "," << std::setprecision(3)
+          << res[i].best_p << "]";
+    o << "]}\n";
+    if (FILE* f = std::fopen((g_snap_dump + "/snaps.jsonl").c_str(), "ab")) {
+        std::fputs(o.str().c_str(), f);
+        std::fclose(f);
+    }
+}
 // ask heimdall to hold round r for `packets` (false: not in sweep mode any more - nothing sent)
 bool send_look(int round, int packets) {
     std::lock_guard<std::mutex> lk(g_cmd_mu);
@@ -1264,6 +1295,14 @@ void worker() {
             const std::vector<sigclass::Scored> res =
                 analyzer.analyze(g_mcap.c[size_t(sn.k)].buf.data(), sigclass::NOMINAL_SNAPSHOT_SAMPLES, static_cast<double>(SAMPLE_RATE_HZ),
                                  &model, nullptr, sn.centre, nullptr);   // (the buffers are the worker's while not armed)
+            if (!g_snap_dump.empty()) {
+                const MChan& c = g_mcap.c[size_t(sn.k)];
+                std::ostringstream m;
+                m << "\"mode\":\"sweep\",\"hop\":" << sn.hop << ",\"tuner\":" << sn.tuner << ",\"centre\":" << std::fixed << std::setprecision(0)
+                  << sn.centre << ",\"f\":" << c.f << ",\"seq\":[" << c.seq0 << "," << c.seq1 << "],\"fcc\":[" << c.fcc0 << "," << c.fcc1
+                  << "],\"run_ms\":" << c.run_ms;
+                snap_dump(c.buf.data(), m.str(), res);
+            }
             const double ms = stretch(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
             ewma_ms = ewma_ms > 0 ? ewma_ms + 0.3 * (ms - ewma_ms) : ms;
             // (planned from max(EWMA, this look's own): a snapshot's analysis varies 20 - 70 ms with its hop, and a
@@ -1832,6 +1871,12 @@ void worker() {
         const std::vector<sigclass::Scored> res =
             analyzer.analyze(g_cap.buf.data(), sigclass::NOMINAL_SNAPSHOT_SAMPLES, static_cast<double>(SAMPLE_RATE_HZ), &model,
                              nullptr, centre, &known);   // (centre: the RF mask of the model)
+        if (!g_snap_dump.empty()) {
+            std::ostringstream m;
+            m << "\"mode\":\"" << mode << "\",\"tuner\":" << ch << ",\"centre\":" << std::fixed << std::setprecision(0) << centre
+              << ",\"known\":" << known.size();
+            snap_dump(g_cap.buf.data(), m.str(), res);
+        }
         const double ms = stretch(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
         ewma_ms = ewma_ms > 0 ? ewma_ms + 0.3 * (ms - ewma_ms) : ms;
         // the next look's period (the budget; a first-look debt lengthens it)
