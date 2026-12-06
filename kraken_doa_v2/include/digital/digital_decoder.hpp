@@ -156,6 +156,13 @@ using VideoHandler = std::function<void(const VideoFrameReport&)>;
 // the decoder's worker thread.
 using TuneHandler = std::function<std::string(double rf_hz)>;
 
+// A plugin's request for a longer stream for its packets (kp::Host::
+// keep_stream: seconds; 0 = withdrawn - also when its process ends), and the
+// question what the VFO keeps now (want_s < 0). Returns the seconds of stream
+// kept for the VFO's packets (0 = none yet) - the answer the plugin gets
+// (OPTION stream_kept). Called on the decoder's worker thread.
+using KeepHandler = std::function<double(const std::string& plugin, double want_s)>;
+
 // What a plugin reports about a trunked system (kp::Host::trunk_system ...
 // call, checked against the kp::wire::TRUNK_* limits), and the engine's own
 // RESET when that state goes stale - trunk_event.hpp. plugin = the plugin
@@ -302,6 +309,9 @@ public:
     // Retune requests of plugins that declare kp::Info::tunes (DecimatorManager)
     void set_tune_handler(TuneHandler h);
     std::string deliver_tune(double rf_hz);
+    // A plugin's request for a longer packet stream (KeepHandler: the VFO's TalkerDoa)
+    void set_keep_handler(KeepHandler h);
+    double deliver_keep(const std::string& plugin, double want_s);
     // Trunked-system reports (TrunkHandler)
     void set_trunk_handler(TrunkHandler h);
     void deliver_trunk(const std::string& plugin, trunk::PluginEvent&& ev);
@@ -366,6 +376,7 @@ private:
     SpatialHandler spatial_handler_;
     VideoHandler video_handler_;
     TuneHandler tune_handler_;
+    KeepHandler keep_handler_;
     TrunkHandler trunk_handler_;
     std::atomic<bool> want_array_{false};
     std::atomic<bool> array_only_{false};   // nothing but array plugins: push() only ticks
