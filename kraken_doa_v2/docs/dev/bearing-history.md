@@ -2820,10 +2820,13 @@ of the span over all of them). Same bounds as an I handle (history / traces <= `
 - Searched: the subject's whole recording (store and archives) from `t` away, in reading order, within the read
   limit: `NAV_READ_MAX`, 2 MiB a question (fix round 1, F1; before, `ID_READ_MAX` 64 MiB). A byte bound, counted
   as `ID_READ_MAX` is (a store row of seconds 400 bytes, a minute row 16, an archive block its bytes, an ID piece
-  its head / points - each BEFORE it is read): the same store gives the same answer, cut at the same place,
-  whatever the machine's load - a time bound would not, and could not be tested. 2 MiB is ~30 ms of the worst
-  reading on the dev machine (a signal heard a few seconds of every minute: every minute read to the second),
-  so ~100-150 ms on a Pi 4. `found` false, `cut` false: nothing beyond `t`. `cut` true + `found` false: none
+  its head / points - each BEFORE it is read), except that an archive block of seconds counts at least
+  `SEC_DECODE_ROW_BYTES` (100) a row: its rows are decoded one by one, and a steady signal's rows pack to under a
+  byte each - by its bytes alone 2 MiB held 30 days of such a beacon and took 1.4 s (found by the final run of fix
+  round 1, `beacon 30 7 30 0 30`). The same store gives the same answer, cut at the same place, whatever the
+  machine's load - a time bound would not, and could not be tested. 2 MiB is ~10-20 ms of the worst readings on
+  the dev machine (a signal heard a few seconds of every minute, noisy or steady: every minute read to the
+  second; measured at load ~500), so well under 150 ms on a Pi 4 (not measured there). `found` false, `cut` false: nothing beyond `t`. `cut` true + `found` false: none
   within what was read from `t` (the page says so). `cut` true + `found` true: the run is the nearest, AS FAR AS
   READ: `t0` / `t1` are heard seconds and `n` the heard seconds between them - exactly; a page that asks again
   from the far end (dir -1: `t` = the answer's `t0`; 1: its `t1`) gets the rest of the run, nothing counted twice,
@@ -2917,9 +2920,10 @@ every 60 s of writing, archives by the rotation):
   | `BRG_HIST_AT` X 3600 s / the sum per track | the same | 3.9 / 1.3 + 2.4 = 3.7 ms (1.05 x) | 386 kB |
   | `BRG_HIST_IDW` (2 tracks) | the same | 0.0 ms | |
   | **Fix round 1** (load 12-20; `t_nav beacon 10 7 30 1 30`, `t_nav idfiles 200`; the review's numbers at load 21 beside) | | | |
-  | `BRG_HIST_NEXT` VFO, gap 30, a beacon heard 7 s of every 30 s for 10 days (every minute read to the second - the worst reading) | 10 day files, 54.7 MB | 23-31 ms a step, cut at 2 MiB (~1 day); the walk from the far end 29-30 steps, at most 49 ms a step; before: 770 ms here, 1740 ms in the review, 50.6 MB, 260 file opens | 1 file opened a step (each once), 1.9 MB |
-  | ... gap 1 (the newest burst) / gap 86400 (every minute by its count) | the same | 0.5 / 7.9 ms | 0 / 10 files |
-  | `BRG_HIST_ACT` VFO 0:0, 2000 rows / the last 6 h, 2000 rows (by the second) / the last 30 h (by the second: cut at 2 MiB, 9 h covered) | the same | 4.6 / 17.4 / 24.2 ms | 10 / 1 / 1 files, 1.5 kB / 1.3 MB / 1.9 MB |
+  | `BRG_HIST_NEXT` VFO, gap 30, a beacon heard 7 s of every 30 s for 10 days, noisy bearings (every minute read to the second - the worst reading) | 10 day files, 54.7 MB | 13-15 ms a step at load ~500 (cut at 2 MiB counted, ~4 h); the walk from the far end 57-60 steps; before: 770 ms here, 1740 ms in the review, 50.6 MB, 260 file opens | at most 2 files opened a step (each once) |
+  | ... steady bearings for 30 days (rows of under a byte: counted by the rows) | 30 day files, 1.8 MB | 8-18 ms a step at load ~500, 173-180 steps; by the bytes alone (the first fix) 1.4 s, the whole 30 days in one answer | at most 2 files a step |
+  | ... gap 1 (the newest burst) / gap 86400 (every minute by its count) | the 10 days | 0.5 / 7.9 ms (load 12) | 0 / 10 files |
+  | `BRG_HIST_ACT` VFO 0:0, 2000 rows / the last 6 h, 2000 rows (by the second) / the last 30 h (by the second: cut at 2 MiB, ~5 h covered) | the 10 days | 4.6 / 17.4 ms (load 12) / 13.9 ms (load ~500) | 10 / 1 / 1 files |
   | `BRG_HIST_NEXT` VFO / I / X from the end, gap 60 (the newest call) | a VFO heard ~5 min of 25 a day for 200 days with an ID, a second VFO every 3rd day: 200 day files + the store | 6.8 / 2.4 / 2.6 ms; before: 6.5 / 55.5 / 53.8 ms (review: 4.5 / 38.9 / 62 ms) | 1 / 1 / 1 files; before 2 / 200 / 200 |
   | ... from the start forwards / from the middle back / forwards | the same | VFO 7.1 / 7.8 / 6.0, I 2.4 / 2.5 / 2.2, X 2.6 / 2.7 / 2.4 ms; before I / X 28-55 ms | 1 / 2 / 1 (VFO), 1 (I / X); before 100-200 |
   | `BRG_HIST_ACT` VFO / I / X 0:0, 2000 rows | the same | 47 / 4.5 / 4.6 ms (review: VFO 61 ms) | 200 / 7 / 7 files |
@@ -2937,7 +2941,7 @@ every 60 s of writing, archives by the rotation):
   (64 MiB over all tracks together - here just under it; more and it is cut, flag 16). Since fix round 1 every
   NEXT stops at `NAV_READ_MAX` (2 MiB): a run longer than what 2 MiB holds is answered `cut`, as far as read (the
   week-long run of 100 IDs above: ~45 ms at ~22 ms a MB of heads, where it was 220 ms), and the page walks on from
-  its far end; the worst VFO reading (a beacon, every minute read to the second) 23-31 ms a step at load 12. The
+  its far end; the worst VFO readings (a beacon, every minute read to the second) 8-18 ms a step at load ~500. The
   "worst case 33 ms" above was not the worst case: the review's beacon took 1740 ms (F1).
   In the e2e test (two P25 VFOs, 130 s): every new form answered in 0.2-1.4 ms over the socket.
 
@@ -7410,10 +7414,12 @@ turned into checks) and run on 8827081a, where they failed; then fixed.
   tracks left out), `hostile` (191 forms with a time beyond 2^53 taken), `small 1 20 open` (cut answers: 21 ends
   not heard seconds, 87 `n` wrong), `beacon 10 7 30 1 30` (770 ms at load 24, 50.6 MB, 260 file opens - each file
   26 times), `idfiles 200` (I / X: 200 files opened for the newest call, 55 ms).
-- F1: `NAV_READ_MAX` 2 MiB for NEXT (and ACT's rows under a minute of a VFO / track); `NavFiles`, each archive file
-  opened once a question. Checked: the beacon's NEXT <= 150 ms best of 3 (23-31 ms), read <= the bound, <= 2 file
-  opens a step, walked from the far end both ways to the whole run (201,600 heard seconds, nothing twice); week-long
-  runs in `host` <= 150 ms.
+- F1: `NAV_READ_MAX` 2 MiB for NEXT (and ACT's rows under a minute of a VFO / track), an archive block of seconds
+  counted at least 100 bytes a row; `NavFiles`, each archive file opened once a question. Checked: the beacons'
+  NEXT <= 150 ms best of 3 (8-18 ms at load ~500), read <= the bound, file opens <= the day files the answer meets
+  + 1, walked from the far end both ways to the whole run (201,600 / 604,800 heard seconds, nothing twice);
+  week-long runs in `host` <= 150 ms. The first fix counted blocks by their bytes only: the final run's steady
+  30-day beacon (rows of under a byte) took 1.4 s in one answer - hence the rows.
 - F2: `each_piece_x` opens its files lazily in reading order (as `each_heard_min` did). `idfiles 200`: the newest
   / oldest call of VFO / I / X: 1 file, <= 30 ms; from the middle 1-2 files.
 - F3: the run as last known to the second (`Run::keep_exact` / `back_to_exact`) under a cut; a dropped counted

@@ -106,6 +106,10 @@ constexpr int64_t SEC_ROW_BYTES = 400;
 // whatever the machine's load; ~100 ms on the dev machine for the worst reading, seconds of a signal heard a few
 // seconds of every minute) - beyond, the answer is what was read, cut there and saying so
 BH_TESTABLE int64_t NAV_READ_MAX = int64_t{2} << 20;
+// an archive block of seconds counts against a read limit as at least this much a row: its rows are decoded one by
+// one, and a steady signal's rows pack to under a byte each - 2 MiB of such blocks held 30 days of a beacon, 1.4 s
+// to read (fix round 1); by the rows, a question's work is bounded whatever the bytes (~1 us a row decoded here)
+constexpr int64_t SEC_DECODE_ROW_BYTES = 100;
 constexpr size_t QUEUE_MAX = 20000;         // frames waiting for the thread
 constexpr size_t RQUEUE_MAX = 20000;        // legacy rows waiting for the thread
 constexpr int64_t SYNC_MS = 30000;          // a session's file is made durable this often (as the logger did)
@@ -4157,7 +4161,7 @@ struct Worker {
                     *bad = true;
                     continue;
                 }
-                if (!rd_take(static_cast<int64_t>(data.size()))) return false;   // (not read: a later call reads it again)
+                if (!rd_take(std::max(static_cast<int64_t>(data.size()), SEC_DECODE_ROW_BYTES * blk.n))) return false;   // (not read: a later call reads it again)
                 c.blocks_done.insert({i, blk.id});
                 v.clear();
                 if (!arch::decode_secs(data.data(), data.size(), tr, &v)) {
