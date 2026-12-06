@@ -3948,10 +3948,18 @@ changes the answer (one line to stdout each time it changes).
 **One pass of the branch** (`sweep_step`, the worker's loop body in mode 3):
 1. The plan (`sweep::look_plan`: range, H, R, K', each tuner's hop block,
    whether a hop has been measured, the last sweep's duration) and the busy
-   map (`sweep::busy_map`). No plan: "waiting for the sweep". A new range
-   (`range_key`): the trackers, the hops' look history and a held round's
-   snapshots not analysed yet go (R8); tuners, dwell and resolution keep
-   them. The noise source: tracks cleared, the noise park, as elsewhere.
+   map (`sweep::busy_map`). A new range (`range_key`): the trackers, the
+   hops' look history and a held round's snapshots not analysed yet go
+   (R8), and the emptied list is published - checked BEFORE "no plan", so
+   it holds while the new range's store is not there yet (the review's C5:
+   the old range's tracks stayed on the page through that window). The
+   window is short on a working machine - `apply_plan` allocates the new
+   store in the same call, paused or not - and long only when the
+   allocation fails (out of memory); a test build stretches it with
+   `KRAKEN_DOA_TEST_STORE_DELAY_MS` (no plan for that long after a grid
+   change) for `c5.py` on the rig. Tuners, dwell and resolution keep the
+   tracks. No plan: "waiting for the sweep". The noise source: tracks
+   cleared, the noise park, as elsewhere.
 2. A held round's snapshots are analysed one look at a time, the budget's
    rest before each (INV-G: a hold with n snapshots is n looks, each paying
    its own analysis at sweep mode's 15 % - no floor per snapshot since worker
@@ -4215,6 +4223,26 @@ the whole group (the rig's 8 MHz flat band: its edge tracks would go). A
 signal that is noise to the classifier (the rig's flat "band") gives no
 track in the hops it fills, only its edges - two tracks, not merged (no
 rule infers a signal across unlabelled hops).
+Measured in the grid table (*Tests (sweep mode)*), no rule change for them
+now:
+- A signal joined only as straddlers takes `p` from the wider of its
+  partial views, not from a whole look: the 3 MHz OFDM on the grids where
+  no hop is band-filling got lte 0.49 and 0.38 (5 tuners, k 1 and 2) and
+  0.42 (1 tuner, k 2), against 0.73 - 0.97 on the other grids and 0.89 in
+  the independent-mode reference. Under the default 50 % it is HIDDEN on
+  those three runs (the list has it; the page shows no label).
+- A DAB-width signal (1.536 MHz, inside one hop or across one edge) is
+  under 50 % on most grids: lte / unk_ofdm 0.34 - 0.52 on k 0 - 6 with 5
+  tuners (5 of 8 grids below 0.5) and 0.40 - 0.57 with 1 tuner (6 of 8
+  below 0.5); 0.77 / 0.87 on k 7; the independent-mode reference gives
+  unk_ofdm 0.31 - the classifier's own confidence for this signal, not
+  R10's.
+- Outward edge error up to 10 % of a hop: a hop >= 90 % covered is
+  band-filling and limited to its hop's band, so its edge is the hop's
+  edge (the 7.61 MHz signal on k 0 / 1: 158 / 122 kHz past the truth).
+  Inward up to the 172 kHz margin: a signal's last < 172 kHz in a hop
+  whose track is not there (filtered, not seen yet, expired) is missing
+  from the union (the 5 MHz signal on k 5: 170 kHz short).
 
 What "touch" needs from the core: the core's band of a band-filling track
 is the capture centre +- 0.47 fs (+-1.128 MHz: the edge guards), 172 kHz
@@ -4304,7 +4332,21 @@ tracks (nothing left to confirm).
   range only band-filling ones (before), every track limited to its hop
   (not D2), pieces not absorbed, no straddlers, the dedupe before the merge.
 - R11 `cap_tracks`: a prefix of the order (in view, seen, hz), within both
-  limits.
+  limits, and maximal - it stops only at the cap, at the end, or where the
+  next track would break the byte limit (the review's C7; mutants "nothing
+  sent" and "one track short").
+- R5b `busy_pace_due` / `busy_pace_spent` (`run_busy_pace`): simulated
+  sweeps (1 - 1000 hops, 1 - 5 tuners, dwells 2 - 52 ms with jitter, test
+  costs 0.1 - 3.1 ms with jitter and 2 - 12x spikes, a stall of up to 30 s
+  with the gate open, a reset) against P1 the tests started from any commit
+  up to a test cost at most 2 % of the time + 50 ms + that test, P2 no hop
+  twice within the gap, P3 no hop waits more than 2 x gap + 2 T (+ a
+  stall) after its last test or a reset - the longest measured: 1.8 - 2.0 x
+  (gap + T), right after a stall or a reset when every hop is due at once -,
+  P4 the same inputs give the same decisions. Directed: a stall and a
+  reset, a 911-hop plan at 1.5 ms a test, a short plan with 10x spikes, a
+  slow sweep (T > gap). Mutants: no credit (the turn alone), no turn (the
+  credit alone), no cap, the cost not spent.
 - R5: the busy rates on simulated hops through the engine's steps (Hann,
   overlap, DC bins, the local mean, a tilt + ripple): noise below the contract's 10 % (the design rate 1/20; multi-packet dwells simulate 5 - 8.5 %),
   every signal kind above 90 %, per FFT size and dwell (the table under
@@ -4723,3 +4765,44 @@ Not a snapshot defect: the V.23 id churn at 439.4 MHz (tuner 4, which never
 stands). Its FM's tone lines (1.2 kHz apart) are separate narrow tracks
 in the hop's tracker, which stays steady at about 8 tracks over 12 looks.
 The ids churn after it, in the list.
+
+**R10's grid table** (worker R3, 2026-12-06, commit fa1c1d30; the job's
+`wR3/out/grid_table_fa1c1d30.txt`). The rig (heimdall on the fake
+librtlsdr) with five OFDM signals - 1.536 MHz at 431.5, 3 at 436, 5 at
+443, 7.61 at 453 and 10 MHz at 466 MHz, -32 to -24 dBFS -, swept from 428 +
+k x 0.239 MHz (k 0 - 7: every signal edge at another place in its hop) to
+474 MHz, 5 tuners for 90 s and 1 tuner for 200 s, Signal ID on; a fresh
+heimdall and receiver per run. "One label" = ONE track over the signal,
+`p` >= 0.5, covering >= 80 % of it; the time from Signal ID on.
+
+| tuners | signal | one track at the end | worst edge error (kHz, lo / hi) | class, `p` over the 8 grids | one label after (s, k 0 - 7) | most tracks at once |
+|---|---|---|---|---|---|---|
+| 5 | 1.536 MHz | 8 of 8 | +15 / -15 | lte / unk_ofdm 0.34 - 0.77 | 61, 62, 53 (k 2, 5, 7); else p < 0.5 | 1 |
+| 5 | 3 MHz | 8 of 8 | -46 / +62 | lte 0.38 - 0.97 | 30 - 55 (k 1, 2: p < 0.5) | 1 |
+| 5 | 5 MHz | 8 of 8 | +170 / -48 | lte 0.91 - 0.96 | 47 - 78 | 1 |
+| 5 | 7.61 MHz | 8 of 8 | -158 / +122 | lte 0.90 - 0.95 | 22 - 68 | 2 |
+| 5 | 10 MHz | 8 of 8 | +19 / +31 | lte 0.88 - 0.93 | 17 - 43 | 3 |
+| 1 | 1.536 MHz | 8 of 8 | +15 / -16 | lte / unk_ofdm 0.40 - 0.87 | 88, 85 (k 4, 7); else p < 0.5 | 1 |
+| 1 | 3 MHz | 8 of 8 | -46 / +62 | lte 0.42 - 0.97 | 88 - 104 (k 2: p < 0.5) | 1 |
+| 1 | 5 MHz | 8 of 8 | +170 / -48 | lte 0.91 - 0.95 | 102 - 117 | 1 |
+| 1 | 7.61 MHz | 8 of 8 | -158 / +122 | lte 0.92 - 0.95 | 52 - 137 | 1 |
+| 1 | 10 MHz | 8 of 8 | +19 / +31 | lte 0.86 - 0.94 | 74 - 150 | 1 |
+
+The independent-mode reference (a tuner on each signal's centre): unk_ofdm
+0.31, lte 0.89, 0.95, 0.97, 0.97. Edge errors are within +-20 kHz except
+the three cases under *Limits* (R10): a hop >= 90 % covered limited to
+its hop edge (outward), a last piece under 172 kHz missing (inward), and
+the 3 MHz signal's straddler bracket. How a 7.61 MHz signal becomes one
+label (5 tuners, k 0): 1.1 s one hop (450.950 - 452.862, lte 0.95), 4.7 s
+449.038 - 452.862, 10.2 s to 454.775, 22.0 s to 456.688 (the whole
+signal, one label, lte 0.92) - one track throughout; k 1: 1.1 s one hop,
+11.3 s TWO tracks (451.189 - 453.102 and 455.014 - 456.926: hop 453.1 -
+455.0 not looked at yet), 16.9 s still two, 29.5 s one (449.276 -
+456.926). The count only ever went down: two or three labels appear only
+while a hop between them has not been looked at (5 tuners, up to 29 s),
+never after; with 1 tuner the list never held two. Every run's sequence
+of list states is in the file. Shown to fail on the build before R3's
+rule (fefbd926, k 1, 5 tuners): `wR3/out/gridfail_F0_k1.txt`.
+Also on the rig: scene_basic 430 - 464 MHz, 60 s, 5 tuners - the 7.61
+MHz OFDM one track (lte 0.81, 454.2028 - 461.7908 for 454.195 - 461.805)
+from its first look at 16.9 s, grown hop by hop under one id, never two.
