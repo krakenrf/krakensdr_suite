@@ -637,6 +637,12 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .bh-rec .dr-sw {flex:none}
 .bh-head.tight .bh-xl {display:none}
 .bh-rec-t {overflow:hidden;text-overflow:ellipsis;min-width:0}
+/* the line too short even for the state's word whole (bhHeadFit): its dot only, as on a phone - never cut mid-word;
+   the switch and the dot keep their room (the selects give way) */
+.bh-head.tighter .bh-rec {flex:none;overflow:visible}
+.bh-head.tighter .bh-rec .dr-state {font-size:0;gap:0}
+.bh-head.tighter .bh-rec .dr-state::before {content:'';width:8px;height:8px;border-radius:50%;background:var(--t5)}
+.bh-head.tighter .bh-rec .dr-state.on::before {background:var(--bad)}
 .bh-rec-t.loss {color:var(--bad-t);font-weight:600}
 .bh-rec-t.wait {color:var(--warn-t)}
 .bh-notice {display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--t1);background:var(--s2);border:1px solid var(--l2);border-radius:5px;padding:3px 6px;margin:2px 0}
@@ -764,6 +770,17 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .bh-idr {display:grid;grid-template-columns:8px minmax(0,1fr) 34px 36px 48px;align-items:center;gap:5px;padding:2px 5px;cursor:pointer;border-bottom:1px solid var(--l1);min-width:0;
   content-visibility:auto;contain-intrinsic-size:auto 26px}   /* (rows out of sight not laid out: a 300 rows' rebuild) */
 .bh-idr:hover {background:var(--l2)}
+.bh-xl {display:none;flex:1 1 auto;min-height:40px;overflow-y:auto;overflow-x:hidden;border:1px solid var(--l1);border-radius:5px;background:var(--s0);scrollbar-width:thin;scrollbar-color:var(--l2) var(--s2)}
+.bh-ids.x .bh-xl {display:block}
+.bh-ids.x .bh-idl, .bh-ids.x .bh-idf, .bh-ids.x .bh-idq {display:none}
+.bh-xr {display:grid;grid-template-columns:8px minmax(0,1fr) auto 34px 36px 48px;align-items:center;gap:5px;padding:2px 5px;width:100%;min-width:0;
+  border:0;border-bottom:1px solid var(--l1);background:none;color:var(--t2);font:inherit;font-size:11px;text-align:left;cursor:pointer}
+.bh-xr:hover, .bh-xr.hl {background:var(--l2)}
+.bh-xr:focus {outline:none}
+.bh-xr:focus-visible {outline:2px solid var(--ac-l);outline-offset:-2px}
+.bh-xr .m {color:var(--t1);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bh-xr .u {color:var(--t4);white-space:nowrap}
+.bh-xr .b, .bh-xr .l {text-align:right;white-space:nowrap}
 .bh-idr:focus {outline:none}
 .bh-idr:focus-visible {outline:2px solid var(--ac-l);outline-offset:-2px}
 .bh-idr.sel {background:var(--ac-d);color:var(--t0)}
@@ -791,6 +808,12 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .bh-idv > span {display:inline-flex;align-items:center;gap:3px;white-space:nowrap;min-width:0;max-width:100%}
 .bh-idv .n {overflow:hidden;text-overflow:ellipsis;min-width:0;max-width:120px}
 .bh-pop .ctrl-row[hidden] {display:none}
+.bh-gopop {width:auto;max-width:320px}
+.bh-gopop input[type="date"], .bh-gopop input[type="time"] {background:var(--s1);border:1px solid var(--l2);color:var(--t0);border-radius:5px;height:26px;padding:2px 6px;font-size:12px;color-scheme:dark;min-width:0}
+.bh-gopop input:focus {border-color:var(--ac-l);outline:none}
+.bh-navmsg {font-size:11px;color:var(--warn-t2);line-height:1.3}
+.bh-navmsg:empty {display:none}
+.bh-row .btn[hidden] {display:none}
 /* the history's caption: what the graph shows - the recording, or a replay (amber, its icon) */
 .bh-cap.fx {display:flex;align-items:center;gap:4px}
 .bh-cap.fx .t {flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -799,6 +822,25 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .bh-pane canvas {flex:1;min-height:0;width:100%;display:block;background:var(--s0);border:1px solid var(--l1);border-radius:5px;touch-action:none;cursor:crosshair}
 .bh-pane canvas:focus {outline:none}
 .bh-pane canvas:focus-visible {border-color:var(--ac-l)}
+.bh-pane canvas.bh-ov {flex:0 0 18px;height:18px;margin-bottom:3px;border:0;border-radius:3px;background:transparent;cursor:pointer}
+.bh-pane canvas.bh-ov[hidden] {display:none}
+.bh-pane canvas.bh-ov:focus-visible {outline:2px solid var(--ac-l);outline-offset:1px}
+/* the window maximised (bhMaxApply): it is the whole spectrum + waterfall pane - the pane's head, its Bands bar and the
+   spectrum / waterfall (or the tuners' panes, the sweep) are not shown; the top bar, the sidebar, the rail and the DoA /
+   Map pane stay. The graph takes the room; the IDs list keeps every column (its own width) */
+.spectrum-panel.bh-max > :not(#info-panel) {display:none !important}
+.spectrum-panel.bh-max > #info-panel {flex:1 1 auto;height:auto !important;min-height:0;border-top:0}
+.spectrum-panel.bh-max .info-resize {display:none}
+/* (the big layout: the controls and under them the live plot / the IDs list in one column - the list wide enough for
+   every column -, the graph the whole height and the rest of the width) */
+@media (min-width:769px) {
+  .spectrum-panel.bh-max .bh-top {display:grid;grid-template-columns:clamp(292px, 28%, 340px) minmax(0, 1fr);grid-template-rows:auto minmax(0, 1fr)}
+  .spectrum-panel.bh-max .bh-side {grid-column:1;grid-row:1;width:auto;max-height:46vh}
+  .spectrum-panel.bh-max .bh-pane-w {grid-column:1;grid-row:2;min-width:0}
+  .spectrum-panel.bh-max .bh-pane-h {grid-column:2;grid-row:1 / 3;min-width:0}
+  .spectrum-panel.bh-max #info-body-brg.bh-file .bh-pane-h {grid-column:1 / 3}
+}
+.bh-head .bh-maxb {margin-left:auto}
 /* the DoA recording's controls (the Bearings window's top line and its Recording / Export popovers since 2026-11-25;
    until then the sidebar's DoA Recording box; script "DoA Recording controls"): its state,
    notes, the export's progress */
@@ -974,6 +1016,16 @@ body.ai-dk-off .ai-dk-hist,body.ai-dk-off .ai-dk-head .ai-on {display:none !impo
   .bh-head.ids .bh-hl {flex-wrap:wrap;row-gap:4px}
   .bh-head.ids .bh-hl #bh-vfo {flex:1 1 0}
   .bh-head.ids .bh-hl #bh-idm {order:9;flex:1 1 100%;max-width:none;width:auto !important}
+  /* (maximised on a phone: the window at least as tall as the content area under the top bar - --bh-max-h,
+     bhMaxApply - and the graph itself nearly that tall: scrolled to, it fills the screen; the page scrolls as before) */
+  .spectrum-panel.bh-max > #info-panel.brg {height:auto !important;min-height:var(--bh-max-h, 100vh)}
+  .spectrum-panel.bh-max .bh-pane.bh-pane-h {flex:none;height:calc(var(--bh-max-h, 100vh) - 40px)}
+  .spectrum-panel.bh-max .bh-pane.bh-pane-w.ids {flex:none;height:min(420px, calc(var(--bh-max-h, 100vh) - 80px));min-width:0}
+  /* (and the moment's note over the screen's foot, not in the column: no empty room for it above the IDs list, and
+     still nothing under a finger moves when it appears - fix round 1, F12) */
+  .spectrum-panel.bh-max #bh-view {position:fixed;left:8px;right:8px;bottom:calc(8px + env(safe-area-inset-bottom, 0px));z-index:40;
+    min-height:0;max-height:35vh;overflow-y:auto;box-shadow:0 2px 10px rgba(0,0,0,.6)}
+  .spectrum-panel.bh-max #bh-view:empty {display:none}
 }
 .slider {flex:1;height:5px;-webkit-appearance:none;background:var(--l1);outline:none;border-radius:2px;max-width:120px}
 .slider::-webkit-slider-thumb {-webkit-appearance:none;width:14px;height:14px;background:var(--ac);cursor:pointer;border-radius:50%}
@@ -3216,6 +3268,10 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
 <symbol id="i-eye" viewBox="0 0 16 16"><path d="M1.4 8S3.9 3.4 8 3.4 14.6 8 14.6 8 12.1 12.6 8 12.6 1.4 8 1.4 8z"/><circle cx="8" cy="8" r="2.1"/></symbol>
 <symbol id="i-lock" viewBox="0 0 16 16"><rect x="3.2" y="7" width="9.6" height="6.8" rx="1.2"/><path d="M5.4 7V5.1a2.6 2.6 0 0 1 5.2 0V7"/></symbol>
 <symbol id="i-pin" viewBox="0 0 16 16"><path d="M8 14.5S3.4 9.9 3.4 6.2a4.6 4.6 0 0 1 9.2 0c0 3.7-4.6 8.3-4.6 8.3z"/><circle cx="8" cy="6.2" r="1.7"/></symbol>
+<symbol id="i-max" viewBox="0 0 16 16"><path d="M2.5 6.2V2.5h3.7M9.8 2.5h3.7v3.7M13.5 9.8v3.7H9.8M6.2 13.5H2.5V9.8"/></symbol>
+<symbol id="i-unmax" viewBox="0 0 16 16"><path d="M2.5 6.2h3.7V2.5M9.8 2.5v3.7h3.7M13.5 9.8H9.8v3.7M6.2 13.5V9.8H2.5"/></symbol>
+<symbol id="i-heard-l" viewBox="0 0 16 16"><path d="M2.2 4.2h2.4v7.6H2.2z" fill="currentColor"/><path d="M12.6 4.5L8.4 8l4.2 3.5"/></symbol>
+<symbol id="i-heard-r" viewBox="0 0 16 16"><path d="M11.4 4.2h2.4v7.6h-2.4z" fill="currentColor"/><path d="M3.4 4.5L7.6 8l-4.2 3.5"/></symbol>
 <symbol id="i-clock" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.2"/><path d="M8 4.6V8l2.4 1.7"/></symbol>
 <symbol id="i-timer" viewBox="0 0 16 16"><circle cx="8" cy="9.2" r="5.3"/><path d="M8 9.2V6.4M6.3 1.8h3.4M12.2 4.6l1-1"/></symbol>
 <symbol id="i-folder" viewBox="0 0 16 16"><path d="M1.8 4.2a1 1 0 0 1 1-1h3.4l1.6 1.7h5.4a1 1 0 0 1 1 1v6.9a1 1 0 0 1-1 1H2.8a1 1 0 0 1-1-1z"/></symbol>
@@ -4507,6 +4563,8 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
               <span class="bh-hf">
                 <button class="btn sm" type="button" id="bh-open" onclick="lrOpenDialog()" aria-label="Open a DoA log" title="Open a DoA log file from this computer and analyse it here and on the map: the KrakenSDR Android app's (.csv, or .sqlite / .db - pick its -wal file too if there is one) or a file of this receiver's DoA Recording. It is read in this browser - nothing is uploaded. Or drop the file on this window or on the map"><svg class="ic" aria-hidden="true"><use href="#i-folder"/></svg><span>Open</span></button>
               </span>
+              <!-- the window over the whole spectrum + waterfall pane and back (bhMaxSet; remembered with the window's state) -->
+              <button type="button" class="btn sm bh-maxb" id="bh-maxbtn" onclick="bhMaxSet(!bhUi.max)" aria-pressed="false" aria-label="Maximise" title="Maximise: the Bearings window over the spectrum and the waterfall - a bigger graph, the IDs list beside it (Esc in the window: back)"><svg class="ic" aria-hidden="true"><use href="#i-max"/></svg></button>
             </span>
             <!-- every installed decoder, filterable (decAllOpen); the tabs are only those in use -->
             <button type="button" class="info-all" id="dec-all-btn" aria-haspopup="dialog" aria-expanded="false" aria-controls="dec-all-pop"
@@ -4619,6 +4677,15 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
             </div>
             <div class="dr-note" id="dr-x-state"></div>
           </div>
+          <!-- go to a date and time (the side's clock; bhGoDo): local time, as the graph shows times -->
+          <div class="view-pop bh-pop bh-gopop" id="bh-gopop" role="dialog" aria-label="Go to a date and time" hidden>
+            <div class="vp-head">Go to</div>
+            <div class="ctrl-row">
+              <input type="date" id="bh-go-d" aria-label="Date" title="The day (local time)" onkeydown="if(event.key==='Enter'){event.preventDefault();bhGoDo()}">
+              <input type="time" id="bh-go-t" step="1" aria-label="Time" title="The time of day (local, as the graph shows times)" onkeydown="if(event.key==='Enter'){event.preventDefault();bhGoDo()}">
+              <button class="btn sm" type="button" id="bh-go-btn" onclick="bhGoDo()" title="The graph centred on this moment (Enter in a field goes too); outside the recording: its nearest end; in the future: Now">Go</button>
+            </div>
+          </div>
           <div class="info-body" id="info-body-dec" style="flex-direction:column">
             <div id="info-dec-top"></div>
             <!-- a plugin's live table (kp::Host::table_*, e.g. ADS-B aircraft) -->
@@ -4713,10 +4780,18 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
             <div class="bh-side">
               <div class="bh-row">
                 <select id="bh-span" onchange="bhSetSpan(+this.value)" aria-label="Span" title="Time the histogram shows (the mouse wheel over it zooms, a drag moves it)"></select>
+                <!-- go to a date and time (bhGoDo): the recording's graph only, not a replay -->
+                <button class="btn sm" type="button" id="bh-gobtn" onclick="bhPopToggle('go')" aria-haspopup="dialog" aria-expanded="false" aria-controls="bh-gopop" aria-label="Go to a date and time" title="Go to a date and time: the graph centred on it (local time, as the graph shows times)" hidden><svg class="ic" aria-hidden="true"><use href="#i-clock"/></svg></button>
+              </div>
+              <!-- earlier / later, and (the receiver's brg_hist.nav) the previous / next stretch heard: bhNavGo -->
+              <div class="bh-row bh-navrow">
+                <button class="btn sm" type="button" id="bh-prevh" onclick="bhNavGo(-1)" aria-label="Previous heard" title="Previous heard: the nearest stretch before the view in which the graph's signal was heard - in view, the span kept (again: the one before it)" hidden><svg class="ic" aria-hidden="true"><use href="#i-heard-l"/></svg></button>
                 <button class="btn sm" type="button" onclick="bhPan(-1)" aria-label="Earlier" title="Earlier (half the span)"><svg class="ic" aria-hidden="true"><use href="#i-chev-l"/></svg></button>
                 <button class="btn sm" type="button" onclick="bhPan(1)" aria-label="Later" title="Later (half the span)"><svg class="ic" aria-hidden="true"><use href="#i-chev-r"/></svg></button>
+                <button class="btn sm" type="button" id="bh-nexth" onclick="bhNavGo(1)" aria-label="Next heard" title="Next heard: the nearest stretch after the view in which the graph's signal was heard - in view, the span kept (again: the one after it; after the newest: Now)" hidden><svg class="ic" aria-hidden="true"><use href="#i-heard-r"/></svg></button>
                 <button class="btn sm" type="button" id="bh-now" onclick="bhGoLive()" title="Follow the present (the histogram is asked again every 5 s)">Now</button>
               </div>
+              <div class="bh-navmsg" id="bh-navmsg" role="status" aria-live="polite"></div>
               <div class="bh-row">
                 <label title="Colour scale of the histogram: the whole span (when the signal was there) or each row on its own (the bearing of weak moments too)">Scale <select id="bh-norm" onchange="bhUi.norm = this.value; bhSave(); bhDraw()"><option value="span">Span</option><option value="row">Per row</option></select></label>
               </div>
@@ -4749,6 +4824,8 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
               <canvas id="bh-wf" tabindex="-1" aria-label="Live bearing waterfall"></canvas>
               <div class="bh-ids" id="bh-ids" hidden>
                 <div class="bh-idh"><span id="bh-idk"></span><span class="u" id="bh-idnm"></span></div>
+                <!-- the picked ID on every frequency (brg_hist.ids.across): its frequencies, a press goes to one (bhXRender) -->
+                <div class="bh-xl" id="bh-xl" role="list" aria-label="The frequencies the ID was heard on: a press shows its history there" onpointerdown="bhXDown(event)" onpointerup="bhXUp(event)" onpointercancel="bhX.press = null" onclick="bhXClick(event)" onpointerover="const r = event.target.closest('.bh-xr'); bhXHl(r ? r.dataset.k : null)" onpointerleave="bhXHl(null)" onfocusin="const r = event.target.closest('.bh-xr'); bhXHl(r ? r.dataset.k : null)" onfocusout="bhXHl(null)"></div>
                 <label class="bh-idq" title="Filter the list by ID or name (part of it); the whole recording of this frequency is searched too - its results under the list"><svg class="ic" aria-hidden="true"><use href="#i-search"/></svg><input type="search" id="bh-idq" placeholder="Find an ID…" autocomplete="off" spellcheck="false" maxlength="100" aria-label="Find an ID" oninput="bhIdSetQ(this.value)"></label>
                 <div class="bh-idl" id="bh-idl" role="listbox" aria-label="IDs in the span: Enter picks one (its history on the graph), again: the whole signal" onpointerdown="bhIdTlDown(event)" onpointerup="bhIdTlUp(event)" onpointercancel="bhIdPress = null" onpointerenter="bhIdListOver(true)" onpointerleave="bhIdListOver(false)" onpointermove="bhIdListMove(event)" onkeydown="bhIdKey(event)" onfocusin="bhIdFocusIn(event)" onfocusout="bhIdFocusOut(event)"></div>
                 <div class="bh-idf" id="bh-idf" onpointerdown="bhIdTlDown(event)" onpointerup="bhIdTlUp(event)" onpointercancel="bhIdPress = null" onkeydown="bhIdKey(event)"></div>
@@ -4756,6 +4833,8 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
             </div>
             <div class="bh-pane bh-pane-h">
               <div class="bh-cap fx" id="bh-h-cap" title="Bearing (across) over time (down, newest at the top), weighted by the DoA confidence. Point: that moment; click: keep it; drag (any button): earlier / later; wheel: zoom. Select on, or Ctrl + drag: select timeframes"><span class="t">History</span></div>
+              <!-- the whole recording of the graph's subject (brg_hist.nav; bhOvDraw): heard as density, the view a bracket -->
+              <canvas id="bh-ov" class="bh-ov" tabindex="0" role="slider" aria-label="The whole recording: where the view is" title="The whole recording of what the graph shows, oldest at the left: green where it was heard (brighter: more of the time), hatched where the receiver's answer does not reach (not known); the bracket is the graph's view. Click: the view there; drag the bracket: move it; keys: Left / Right, Home / End" hidden onpointerdown="bhOvDown(event)" onpointermove="bhOvMove(event)" onpointerup="bhOvUp()" onpointercancel="bhOvUp()" onkeydown="bhOvKey(event)"></canvas>
               <canvas id="bh-hist" tabindex="-1" aria-label="Bearing history graph"></canvas>
             </div>
             </div>
@@ -5805,6 +5884,10 @@ let decListMode = null;      // opMode the VFO cards were built for
 // DoA display and on the map (null = live), the section evaluated; the moment's
 // colour (--warn-t2, the log replay's: a moment that is not live)
 let bhView = null, bhReady = false;
+// the Bearings window maximised over the spectrum + waterfall pane (bhMaxApply): the spectrum's trace, tuning bars
+// and the waterfall's copy to the screen are not drawn meanwhile (specShowMain, WaterfallDisplay.addLine - its lines
+// are kept, so it is whole when shown again: specUncover)
+let specCovered = false, specCoveredSkips = 0;
 const BH_MOMENT_COL = '#fdd89e';
 // every popover's popDismiss (BEARING HISTORY: Esc is Bearings' only when none is open)
 const popDismissAll = [];
@@ -7102,8 +7185,8 @@ class WaterfallDisplay {
       if (hue) hue.copyWithin(line * w, 0, w);
     }
 
-    // Render the updated image data
-    this.ctx.putImageData(this.imageData, 0, 0);
+    // Render the updated image data (not while the pane is covered: specCovered - put there when shown again)
+    if (!(specCovered && this === waterfall)) this.ctx.putImageData(this.imageData, 0, 0);
   }
 
   // VFOs locked by a fixed-frequency decoder (ADS-B): one line each
@@ -12175,6 +12258,12 @@ function applyClip(newFrame = false) {
 
 // the main display from currentFrequencies / currentMagnitudes
 function specShowMain(newFrame) {
+  // (covered by the maximised Bearings window: the waterfall keeps its line in memory, nothing is drawn - specUncover)
+  if (specCovered) {
+    if (newFrame && waterfall && waterfall.initialized && currentFrequencies.length > 0) waterfall.addLine(currentFrequencies, currentMagnitudes, noiseLive);
+    specCoveredSkips++;
+    return;
+  }
   if(currentFrequencies.length>0&&currentMagnitudes.length>0) {
     // batch() commits the new x-scale synchronously. A bare setData only
     // schedules the commit (microtask), so drawBox() below would map the
@@ -13494,6 +13583,8 @@ function connect() {
           else if(msg.brg_hist_at) { bhOnAt(msg.brg_hist_at); }
           else if(msg.brg_hist_ids) { bhIdOnIds(msg.brg_hist_ids); }
           else if(msg.brg_hist_ids_err) { bhIdOnErr(msg.brg_hist_ids_err); }
+          else if(msg.brg_hist_next) { bhNavOnNext(msg.brg_hist_next); }
+          else if(msg.brg_hist_idw) { bhXOnIdw(msg.brg_hist_idw); }
           else if(msg.brg_hist_tracks) { bhOnTracks(msg.brg_hist_tracks); }
           else if(msg.brg_arch) { bhArchOnList(msg.brg_arch); }
           else if(msg.decimator_added) {
@@ -20352,12 +20443,14 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     $id('info-body-voice').style.display = infoTab === 'voice' ? 'flex' : 'none';
     $id('info-body-brg').style.display = infoTab === 'brg' ? 'flex' : 'none';
     p.classList.toggle('brg', infoTab === 'brg');   // (a phone: the panel as tall as the bearings need)
+    if (typeof bhSizeDirty === 'function') bhSizeDirty();   // (the Bearings' canvases measured again)
     try { localStorage.setItem('kraken_info_panel', JSON.stringify({open: true, tab: infoTab})); } catch (e) {}
     if (!was) setTimeout(() => window.dispatchEvent(new Event('resize')), 0);
     infoRenderTabs();
     infoRenderDecoder(true);
     v2tRenderTab(true);
     bhReconcile();
+    if (typeof bhMaxApply === 'function') bhMaxApply();   // (the Bearings maximised: the panel is the pane - another feature: its height)
     if (lrReady) lrRender();   // (a replay's controls: shown with the bearings, the panel's height for them)
   }
 
@@ -20369,6 +20462,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     try { localStorage.setItem('kraken_info_panel', JSON.stringify({open: false, tab: infoTab})); } catch (e) {}
     videoUpdateSub();   // the panel is gone: drop the VIDEO subscription
     bhReconcile();      // ... and the bearing waterfall's (and the pointer's moment)
+    if (typeof bhMaxApply === 'function') bhMaxApply();   // (the spectrum pane is its own again)
     if (lrReady) lrRender();   // (a replay stays loaded: the rail's Bearings shows its mark)
     setTimeout(() => window.dispatchEvent(new Event('resize')), 0);
     railSync();
@@ -38762,9 +38856,12 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const cur = p.getBoundingClientRect().height, base = (p.style.height ? parseFloat(p.style.height) : cur || 280) - infoLrExtra;
     let extra = 0, compact = !!lr && lrCtlSess !== 'full' && lrUi.ctl === 'compact';
     infoLrMinH = 0;
+    // (the window maximised: the panel is the whole pane - nothing to grow into, the controls as chosen)
+    const big = typeof bhMaxWas !== 'undefined' && bhMaxWas;
+    if (big) lrFitRoom = true;
     // (File mode's lists in place of the plots: no graph to keep - no growth)
     const lists = !!($id('info-body-brg') && $id('info-body-brg').classList.contains('bh-nofile'));
-    if (shown && !phone && bhReady && !lists) {
+    if (shown && !phone && bhReady && !lists && !big) {
       const sc = $id('fp') && $id('fp').parentElement, fp = $id('fp'), sp = $id('fp-split');
       const scH = sc ? sc.clientHeight + infoLrExtra : 0;   // (the card's room with no growth)
       // (what the user sees of the receiver above the window stays: the waterfall shown - coherent /
@@ -38805,7 +38902,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     // File mode with no file (the lists are the window): the panel asks for what four rows of each list need,
     // as far as the room above gives it - the rule a loaded replay follows (W10: nothing covered - the
     // waterfall gives down to 100 px, the rest of the card nothing); narrow: the lists one under the other
-    if (lists && !phone && bhReady && p.style.display !== 'none') {
+    if (lists && !phone && bhReady && p.style.display !== 'none' && !big) {
       const F = $id('bh-files'), sc = $id('fp') && $id('fp').parentElement;
       const scH = sc ? sc.clientHeight + infoLrExtra : 0;
       const wfEl = [$id('wf-container'), $id('swp-wf-box')].find(e => e && e.offsetParent);
@@ -38835,7 +38932,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       el.classList.toggle('compact', compact);
       if (lr) { lr.tlKey = ''; lrRenderDyn(true); }
     }
-    if (extra === infoLrExtra && (p.style.height || !extra)) return;
+    if (big || (extra === infoLrExtra && (p.style.height || !extra))) return;
     const h = base + extra;
     infoLrExtra = extra;
     p.style.height = Math.round(h) + 'px';
@@ -42037,7 +42134,7 @@ const BH_ACT = 12, BH_MARG = 22, BH_AX = 13;
 // per browser (localStorage kraken_bh), each field checked on load: a damaged or
 // hand-edited value is dropped, never used (it went into the span select's HTML)
 const bhUi = (() => {
-  const d = {vfo: null, tk: null, span: 3600, live: true, t1: 0, norm: 'span', peak: true, frame: 'rec', id: null, idm: '', idmMhz: 0, idTab: 'ids'};
+  const d = {vfo: null, tk: null, span: 3600, live: true, t1: 0, norm: 'span', peak: true, frame: 'rec', id: null, idm: '', idmMhz: 0, idTab: 'ids', max: false, idx: null};
   try {
     const s = JSON.parse(localStorage.getItem('kraken_bh') || '{}') || {};
     if (Number.isInteger(s.vfo) && s.vfo >= 0 && s.vfo < 64) d.vfo = s.vfo;
@@ -42060,11 +42157,15 @@ const bhUi = (() => {
     // one store's); its own view end (0: following), its last heard second; its names for the control meanwhile)
     const p = s.id;
     if (p && typeof p.tid === 'string' && p.tid.length > 0 && p.tid.length <= 200 && Number.isFinite(p.mhz) && p.mhz > 0)
-      d.id = {mhz: p.mhz, tid: p.tid, t1: okT(p.t1) ? p.t1 : 0, last: okT(p.last) ? p.last : 0,
+      d.id = {mhz: p.mhz, tid: p.tid, t1: okT(p.t1) ? p.t1 : 0, last: okT(p.last) ? p.last : 0, first: okT(p.first) ? p.first : 0,
               label: typeof p.label === 'string' ? p.label.slice(0, 200) : '', pl: typeof p.pl === 'string' ? p.pl.slice(0, 40) : '', pk: !!p.pk};
     // (Every: with its frequency - an older record without it is dropped)
     if (s.idm === '*' && Number.isFinite(s.idmMhz) && s.idmMhz > 0) { d.idm = '*'; d.idmMhz = s.idmMhz; }
     if (s.idTab === 'live') d.idTab = 'live';
+    if (s.max === true) d.max = true;   // (the window maximised)
+    // (the pick's ID on every frequency: its ID text and plugin - the pick's own, else dropped)
+    const x = s.idx;
+    if (d.id && x && x.tid === d.id.tid && x.pl === d.id.pl) d.idx = {tid: d.id.tid, pl: d.id.pl};
   } catch (e) {}
   return d;
 })();
@@ -42095,6 +42196,7 @@ function bhLayoutClasses() {
   if (!body || !head) return;
   const file = bhMode === 'file', fileLr = !!(lr && lrModeOf(lr) === 'file'), histLr = !!(lr && lrModeOf(lr) === 'live');
   const reading = !!(lrLoadMsg && lrLoadMsg.busy && (lrLoadMsg.mode || 'file') === 'file');
+  if (body.classList.contains('bh-file') !== file || body.classList.contains('bh-nofile') !== (file && !fileLr && !reading)) bhSizeDirty();
   body.classList.toggle('bh-file', file);
   body.classList.toggle('bh-nofile', file && !fileLr && !reading);
   $id('bh-files').hidden = !(file && !fileLr && !reading);
@@ -42225,11 +42327,12 @@ function bhArchBad() {
   return B.slice().sort((x, y) => rank(y) - rank(x));
 }
 function bhHeadFit() {
-  const t = $id('bh-rec-t'), head = $id('bh-head');
+  const t = $id('bh-rec-t'), head = $id('bh-head'), rec = $id('bh-rec');
   if (!t || !head || head.hidden || !head.offsetParent) return;
-  const over = () => t.scrollWidth > t.clientWidth + 1;
+  // (cut: the text's own box, or the chip's - the switch and the state's word, flex:none, clipped by it)
+  const over = () => t.scrollWidth > t.clientWidth + 1 || (!!rec && rec.scrollWidth > rec.clientWidth + 1);
   const fit = () => {
-    head.classList.remove('tight');
+    head.classList.remove('tight', 'tighter');
     for (const tight of [false, true]) {
       head.classList.toggle('tight', tight);
       for (let k = bhHeadParts.length; k >= 1; k--) {
@@ -42237,20 +42340,24 @@ function bhHeadFit() {
         if (!over()) return;
       }
     }
+    // (not even the first part whole: dropped, never cut mid-word; the state's word too when the switch's room is
+    // short - its dot, the word in the chip's tip)
+    t.textContent = '';
+    if (over()) head.classList.add('tighter');
   };
   fit();
   // (P20: a VFO's select as wide as its frequency only where that cuts nothing beside it - the Recording text whole
   // in the room the wider select leaves; else its width before, the frequency cut. Measured, not tried)
   const vsel = $id('bh-vfo'), W = vsel && vsel.bhWide;
   if (!W || W.tk) return;
-  const whole = () => !head.classList.contains('tight') && t.textContent === bhHeadParts.join(' · ');
+  const whole = () => !head.classList.contains('tight') && !head.classList.contains('tighter') && t.textContent === bhHeadParts.join(' · ');
   if (vsel.style.width) {
     if (vsel.style.width !== W.w || !whole()) { vsel.style.width = ''; fit(); }
     else return;
   }
   if (!W.w || !whole()) return;
   // (the room: the line's free end - its last part's right edge to the line's - and what the text box has spare)
-  const hl = vsel.parentElement, hr = head.getBoundingClientRect().right - (parseFloat(getComputedStyle(head).paddingRight) || 0);
+  const mxb = $id('bh-maxbtn'), hl = vsel.parentElement, hr = mxb && mxb.offsetParent ? mxb.getBoundingClientRect().left - 5 : head.getBoundingClientRect().right - (parseFloat(getComputedStyle(head).paddingRight) || 0);
   let r = -Infinity;
   for (const el of hl.children) if (el.offsetParent) r = Math.max(r, el.getBoundingClientRect().right);
   const room = Math.max(0, hr - r) + Math.max(0, t.clientWidth - t.scrollWidth);
@@ -42260,23 +42367,27 @@ function bhHeadFit() {
 try { new ResizeObserver(() => bhHeadFit()).observe($id('bh-head')); } catch (e) {}
 // the top line's popovers: Recording (the recording's settings) and Export
 let bhPopOn = '';
+// (each popover: its element and its button)
+const BH_POPS = {rec: ['bh-recpop', 'bh-recbtn'], x: ['bh-xpop', 'bh-xbtn'], go: ['bh-gopop', 'bh-gobtn']};
 function bhPopToggle(k) {
   if (bhPopOn === k) { bhPopClose(false); return; }
   bhPopClose(false);
   bhPopOn = k;
-  const pop = $id(k === 'rec' ? 'bh-recpop' : 'bh-xpop'), btn = $id(k === 'rec' ? 'bh-recbtn' : 'bh-xbtn');
-  (k === 'rec' ? bhRecDismiss : bhXDismiss).opened();
+  const pop = $id(BH_POPS[k][0]), btn = $id(BH_POPS[k][1]);
+  (k === 'rec' ? bhRecDismiss : k === 'go' ? bhGoDismiss : bhXDismiss).opened();
+  if (k === 'go') bhGoFill();
   btn.setAttribute('aria-expanded', 'true');
   if (typeof drRender === 'function') drRender(true);
   if (typeof bhTkAsk === 'function') bhTkAsk();   // (Export may name the picked earlier frequency)
   pop.hidden = false;
   bhPopPlace();
+  if (k === 'go') { const d = $id('bh-go-d'); if (d) d.focus(); }
 }
 function bhPopClose(focusBtn) {
   if (!bhPopOn) return;
   const k = bhPopOn;
   bhPopOn = '';
-  const pop = $id(k === 'rec' ? 'bh-recpop' : 'bh-xpop'), btn = $id(k === 'rec' ? 'bh-recbtn' : 'bh-xbtn');
+  const pop = $id(BH_POPS[k][0]), btn = $id(BH_POPS[k][1]);
   if (pop) pop.hidden = true;
   if (!btn) return;
   btn.setAttribute('aria-expanded', 'false');
@@ -42284,7 +42395,7 @@ function bhPopClose(focusBtn) {
 }
 function bhPopPlace() {
   if (!bhPopOn) return;
-  const pop = $id(bhPopOn === 'rec' ? 'bh-recpop' : 'bh-xpop'), btn = $id(bhPopOn === 'rec' ? 'bh-recbtn' : 'bh-xbtn');
+  const pop = $id(BH_POPS[bhPopOn][0]), btn = $id(BH_POPS[bhPopOn][1]);
   const r = btn.getBoundingClientRect();
   if (!r.width && !r.height) { bhPopClose(false); return; }
   popPlace(pop, r, {align: 'left', shrink: true});
@@ -42299,6 +42410,50 @@ function bhPopPlace() {
 }
 const bhRecDismiss = popDismiss({pop: () => $id('bh-recpop'), btn: () => bhPopOn === 'rec' ? $id('bh-recbtn') : null, close: bhPopClose, place: bhPopPlace});
 const bhXDismiss = popDismiss({pop: () => $id('bh-xpop'), btn: () => bhPopOn === 'x' ? $id('bh-xbtn') : null, close: bhPopClose, place: bhPopPlace});
+const bhGoDismiss = popDismiss({pop: () => $id('bh-gopop'), btn: () => bhPopOn === 'go' ? $id('bh-gobtn') : null, close: bhPopClose, place: bhPopPlace});
+// --- the window maximised (bearing-history.md, "Bigger graph, jumping to activity, an ID on every frequency") ---------
+// bhUi.max (remembered with the window's state): the Bearings window over the whole spectrum + waterfall pane - in
+// force while the panel shows the Bearings (the panel's other features keep their height; the Bearings come back
+// maximised). The pane under it is not drawn meanwhile (specCovered: its frames still come and are kept)
+function bhMaxOn() { return !!bhUi.max && infoOpen('brg'); }
+function bhMaxSet(on) { bhUi.max = !!on; bhSave(); bhMaxApply(); }
+let bhMaxWas = false;   // (the layout in force: .bh-max on the spectrum pane)
+function bhMaxApply() {
+  const p = $id('info-panel'), sp = p && p.closest('.spectrum-panel'), b = $id('bh-maxbtn');
+  if (!sp) return;
+  const on = bhMaxOn();
+  if (b) {
+    const t = on ? 'Restore: the Bearings window back under the spectrum and the waterfall (Esc in the window)'
+                 : 'Maximise: the Bearings window over the spectrum and the waterfall - a bigger graph, the IDs list beside it (Esc in the window: back)';
+    if (tipText(b) !== t) b.title = t;
+    if (b.getAttribute('aria-pressed') !== String(on)) b.setAttribute('aria-pressed', String(on));
+    const ic = on ? 'unmax' : 'max';
+    if (b.dataset.ic !== ic) { b.dataset.ic = ic; b.innerHTML = icon(ic); }
+  }
+  if (on) bhMaxPhoneH(sp);
+  if (on === bhMaxWas) return;
+  bhMaxWas = on;
+  bhSizeDirty();
+  sp.classList.toggle('bh-max', on);
+  specCovered = on;
+  if (!on) specUncover();
+  if (typeof lrPanelFit === 'function') lrPanelFit();
+  setTimeout(() => window.dispatchEvent(new Event('resize')), 0);
+}
+// (a phone: the window as tall as the content area under the top bar - the page scrolls there, the panel is as tall as
+// its content otherwise)
+function bhMaxPhoneH(sp) {
+  const tb = document.querySelector('.top-bar'), h = Math.max(320, Math.round(window.innerHeight - (tb && tb.offsetParent ? tb.offsetHeight : 0))) + 'px';
+  if (sp.style.getPropertyValue('--bh-max-h') !== h) sp.style.setProperty('--bh-max-h', h);
+}
+window.addEventListener('resize', () => { if (bhMaxWas) bhMaxPhoneH($id('info-panel').closest('.spectrum-panel')); });
+// the pane shown again: the last frame drawn, the waterfall's kept lines put on the screen
+function specUncover() {
+  if (typeof waterfall !== 'undefined' && waterfall && waterfall.initialized && waterfall.imageData) waterfall.ctx.putImageData(waterfall.imageData, 0, 0);
+  if (typeof applyClip === 'function' && fftPlot) applyClip(false);
+}
+// Esc in the window (no moment to let go, no popover / select open: bhEscKey) - the focus inside the panel
+function bhMaxFocusIn() { const a = document.activeElement, p = $id('info-panel'); return !!(a && p && a !== document.body && p.contains(a)); }
 // dark blue -> cyan -> yellow -> red: the waterfall's and the histogram's colours
 const BH_LUT = (() => {
   const st = [[0, 8, 10, 30], [0.2, 20, 40, 140], [0.45, 0, 170, 210], [0.7, 240, 230, 40], [0.88, 255, 120, 20], [1, 255, 30, 30]];
@@ -42515,7 +42670,7 @@ function bhIdTkEnd() { return Math.max(bhTkEnd(), bhUi.id && bhUi.id.last > 0 ? 
 function bhEndOf() {
   const o = bhEndOwner();
   if (o === 'id') {
-    if (bhTkOn()) return {live: false, t1: bhUi.id.t1 > 0 ? Math.min(bhUi.id.t1, bhIdTkEnd()) : bhUi.id.last > 0 ? bhUi.id.last + 1 : bhIdTkEnd()};
+    if (bhTkOn() && !bhXOn()) return {live: false, t1: bhUi.id.t1 > 0 ? Math.min(bhUi.id.t1, bhIdTkEnd()) : bhUi.id.last > 0 ? bhUi.id.last + 1 : bhIdTkEnd()};
     return bhUi.id.t1 > 0 ? {live: false, t1: bhUi.id.t1} : {live: true, t1: 0};
   }
   if (o === 'tk') return {live: false, t1: bhUi.tk.t1 > 0 ? Math.min(bhUi.tk.t1, bhTkEnd()) : bhTkEnd()};
@@ -42536,7 +42691,7 @@ function bhSetEnd(t1) {
   // (an end within BH_END_NOW of the present - a pan forward of a whole-second span, a drag to the top - is the
   // present: it follows it)
   const atNow = t1 >= now - Math.max(BH_END_NOW, bhUi.span / 500);
-  if (o === 'id') bhUi.id.t1 = bhTkOn() ? Math.min(t1, bhIdTkEnd()) : atNow ? 0 : Math.min(t1, now);
+  if (o === 'id') bhUi.id.t1 = bhTkOn() && !bhXOn() ? Math.min(t1, bhIdTkEnd()) : atNow ? 0 : Math.min(t1, now);
   else if (o === 'tk') bhUi.tk.t1 = Math.min(t1, bhTkEnd());
   else bhVfoEndSet(atNow, t1);
   if (was !== bhLive()) bhRenderSide();
@@ -42546,7 +42701,7 @@ function bhSetEnd(t1) {
 const BH_END_NOW = 1.5;   // s
 function bhEndHome() {
   const o = bhEndOwner();
-  if (o === 'id') { bhUi.id.t1 = bhTkOn() ? (bhUi.id.last > 0 ? bhUi.id.last + 1 : bhIdTkEnd()) : 0; return true; }
+  if (o === 'id') { bhUi.id.t1 = bhTkOn() && !bhXOn() ? (bhUi.id.last > 0 ? bhUi.id.last + 1 : bhIdTkEnd()) : 0; return true; }
   if (o === 'tk') { if (!bhTkEntry(bhUi.tk.id)) return false; bhUi.tk.t1 = bhTkEnd(); return true; }
   bhVfoEndSet(true, 0);
   return true;
@@ -42593,6 +42748,9 @@ function bhOnStatus(m) {
   bhReconcile();
   bhTkKick();   // (what waited for the status: a remembered pick on a receiver without the list - the VFO's)
   bhIdPump(); bhAtPump();   // (the IDs' questions and an ID's moment that waited for this connection's status)
+  bhActEpochCheck();        // (the earlier frequencies / archives changed: every overview asked again)
+  bhNavRender();            // (the jumps and the overview: this connection's capability)
+  bhXSync(); bhXTrPump();   // (the ID on every frequency: where it was heard, its traces)
 }
 // A reconnect (the socket's open, before any of its messages) - perhaps to a receiver that restarted (its frames
 // numbered from 0 again, its exports from 1, nothing of the old connection's questions known): the live frames
@@ -42624,6 +42782,10 @@ function bhReconnect() {
   // (the IDs: their questions out on the old socket are never answered - asked again; a pick checked again and
   // given another chance)
   for (const k of ['q', 't']) { bhId.k[k].fly = null; bhId.k[k].last = -1e9; }
+  bhNav.fly = null; bhAct.fly = null;   // (the jumps' and the overview's: asked again when wanted)
+  bhAct.asked.clear();   // (perhaps another receiver - another store: every overview asked again after its status, the kept one drawn meanwhile)
+  if (bhX.fly) { bhX.fly = null; if (bhX.w) bhX.w.at = -1e9; }    // (where the ID was heard: a question lost asked again after the status - an answer had is kept)
+  if (bhX.trFly) { bhX.trFly = null; bhX.trWant = true; }          // (the X traces: the answer kept, asked again)
   if (bhId.okTid) bhId.recheck = bhId.okTid;   // (the pick stays the graph's: checked again after the status)
   bhId.lost = false; bhId.hAsk = null;
   if (bhId.dir && !(bhId.dir.total > 0)) bhId.dir.at = -1e9;   // (a frequency without IDs: probed again - one with them is asked its list and traces by the histogram's question)
@@ -42689,6 +42851,9 @@ function bhReconcile() {
 function bhMomentAlive(o) {
   // (a moment of the graph - the frequency's or a picked ID's - while the graph shows that subject)
   if (o && o.src === 'hist' && o.gs !== undefined && o.gs !== bhGSubj()) return false;
+  // (an ID on every frequency: its point's track is the frequency it was heard on, not the VFO's - alive while the
+  // graph shows that ID on every frequency)
+  if (o && o.src === 'hist' && typeof o.gs === 'string' && o.gs[0] === 'X') return opMode === 'coherent';
   // (an earlier frequency's moment: while the window works on that frequency)
   if (o && bhIsTk(o.vfo)) return opMode === 'coherent' && bhVfo() === o.vfo;
   if (!o || opMode !== 'coherent' || !(decimatorInfo || []).some(d => d.id === o.vfo)) return false;
@@ -42989,6 +43154,686 @@ function bhGoLive() {
   if (bhRpView()) { bhRvSet(null); return; }
   if (!bhEndHome()) return;
   bhSave(); bhRenderSide(); bhQuery(0); bhDraw();
+}
+// --- go to a date and time; the previous / next heard (bearing-history.md, "Bigger graph, jumping to activity ...") ---
+// the recording's graph of a subject (Live, coherent mode, not a replay): where these controls act
+function bhNavCan() { return bhMode === 'live' && !bhRpView() && opMode === 'coherent' && !!bhStatus && bhVfo() !== null; }
+// the graph's subject's recorded time {first, last, now (recorded now: its end is the present), name} - a VFO's / an
+// earlier frequency's from the status / the list, a picked ID's from its directory entry (first / last heard; the
+// frequency's first while its own is not known). null: not known
+function bhNavBounds() {
+  const v = bhVfo(), o = bhEndOwner(), s = bhSubjStatus(v);
+  if (o === 'id') {
+    const P = bhUi.id, nm = bhIdName({id: P.tid, label: P.label, plugin: P.pl, packet: P.pk});
+    const W = bhXOn() ? bhXW() : null;
+    if (W && W.tracks.length) {   // (on every frequency: its first to last heard anywhere - the frequencies listed)
+      const f = Math.min(...W.tracks.map(e => +e.first)), l = Math.max(...W.tracks.map(e => +e.last));
+      return {first: f, last: l, now: bhNow() - l <= BH_ID_HEARD, name: nm, id: true};
+    }
+    const first = P.first > 0 ? P.first : s ? +s.first : 0, now = !bhTkOn() && !(P.last > 0 && bhNow() - P.last > BH_ID_HEARD);
+    return first > 0 ? {first, last: P.last > 0 ? P.last : bhNow(), now, name: nm, id: true} : null;
+  }
+  if (!s || !(+s.first > 0)) return null;
+  return {first: +s.first, last: +s.last || bhNow(), now: o === 'vfo', name: '', id: false};
+}
+// a short note in the window about what a jump did ("The recording starts 3 Dec 14:02", "Nothing earlier"): the side's
+// status line, gone after 8 s or at the next jump
+let bhNavMsgT = null;
+function bhNavSay(t) {
+  const el = $id('bh-navmsg');
+  if (!el) return;
+  if (el.textContent !== t) el.textContent = t;
+  clearTimeout(bhNavMsgT);
+  if (t) bhNavMsgT = setTimeout(() => { if (el.textContent === t) el.textContent = ''; }, 8000);
+}
+// a stretch found / a moment gone to, marked on the graph for a moment (bhNavMarkDraw)
+let bhNavMark = null;   // {t0, t1, until (performance.now)}
+function bhNavMarkSet(t0, t1) {
+  bhNavMark = {t0, t1, until: performance.now() + 2500};
+  setTimeout(() => { if (bhNavMark && performance.now() >= bhNavMark.until) { bhNavMark = null; bhDrawSoon(); } }, 2600);
+}
+// the view's end through its owner (bhSetEnd) - every jump's one writer; then asked and drawn
+function bhNavEnd(t1) {
+  bhSetEnd(t1);
+  bhSave(); bhRenderSide(); bhQuery(0); bhDraw();
+}
+// the popover's fields: the view's middle in local time
+function bhGoFill() {
+  const d = $id('bh-go-d'), tm = $id('bh-go-t');
+  if (!d || !tm) return;
+  const [t0, t1] = bhRange(), x = new Date(((t0 + t1) / 2 - bhClockOff) * 1000), p2 = n => String(n).padStart(2, '0');
+  d.value = x.getFullYear() + '-' + p2(x.getMonth() + 1) + '-' + p2(x.getDate());
+  tm.value = p2(x.getHours()) + ':' + p2(x.getMinutes()) + ':' + p2(x.getSeconds());
+}
+// the fields as a receiver time (local -> the receiver's clock: the graph's own conversion, bhTime, the other way), or NaN
+function bhGoTime() {
+  const d = ($id('bh-go-d') || {}).value || '', tm = ($id('bh-go-t') || {}).value || '';
+  const a = /^(\d{4})-(\d{2})-(\d{2})$/.exec(d), b = /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(tm || '00:00');
+  if (!a || !b) return NaN;
+  const x = new Date(+a[1], +a[2] - 1, +a[3], +b[1], +b[2], +(b[3] || 0));
+  // (the receiver's whole second shown as that local second: bhTime floors t - bhClockOff, and the receiver's "now" is
+  // whole seconds, so the offset has a fraction - the second typed is the one whose display it is, not a second early)
+  return Number.isFinite(x.getTime()) ? Math.ceil(x.getTime() / 1000 + bhClockOff - 1e-6) : NaN;
+}
+// Go: the view centred on the moment (the span kept), for whatever the graph's subject is. Before the subject's
+// recording: its first second at the view's bottom, said; after its end (an earlier frequency, an ID not heard now):
+// its end, said; in the future: Now (a subject recorded now) / its end
+function bhGoDo() {
+  const t = bhGoTime();
+  if (!Number.isFinite(t)) { bhNavSay('Not a date and time'); return; }
+  if (!bhNavCan()) return;
+  bhPopClose(true);
+  const B = bhNavBounds(), span = bhRange()[2], now = bhNow();
+  let end = t + span / 2, say = '';
+  if (B && t < B.first) { end = B.first + span; say = (B.id ? `${B.name}: first heard ` : 'The recording starts ') + bhTime(B.first, false, true); }
+  else if (B && !B.now && t > B.last + 1) { end = B.last + 1; say = (B.id ? `${B.name}: last heard ` : 'The recording ends ') + bhTime(B.last, false, true); }
+  else if (t >= now) { end = now; say = t > now + 1 ? 'That is in the future: now' : ''; }
+  bhNavSay(say);
+  bhNavEnd(Math.min(end, now));
+  if (t >= (B ? B.first : -Infinity) && t <= Math.min(now, B && !B.now ? B.last + 1 : now)) bhNavMarkSet(t, t);
+}
+
+// Previous / next heard (BRG_HIST_NEXT) and the overview strip (BRG_HIST_ACT): the receiver's brg_hist.nav, of THIS
+// connection (unknown from the socket's close to its first status: nothing is asked or offered meanwhile)
+function bhNavCap() { return bhIdCapKnown() && +bhStatus.nav >= 1; }
+// (what is SHOWN follows the last status - through a reconnect the old receiver's, as the IDs' controls: the strip
+// coming and going would change the graph's height, so its grid, and ask the list and traces twice; while unknown
+// the buttons are disabled and nothing is asked)
+function bhNavShow() { return !!bhStatus && +bhStatus.nav >= 1; }
+const BH_ACT_EVERY = 60000;   // ms: the overview asked at most this often for one subject on one track, whatever the answer
+const BH_ACT_ROWS = 2000;     // the receiver's cap
+let bhNav = {fly: null, req: 0, last: null, sent: 0};
+// ans: the answers kept, by bhActKey (the last 8); asked: when each key was last asked (BH_ACT_EVERY counts from the
+// question, so a refused or unusable answer is not asked again every second); epoch: what the status says of the
+// store (the earlier frequencies' list, the archives) - when it moves, or a frequency is deleted from this page, or the
+// socket is another, every overview is asked again at once
+let bhAct = {fly: null, req: 0, ans: new Map(), asked: new Map(), sent: 0, img: null, imgKey: '', drag: null, epoch: null, aria: ''};
+// the track a subject's answers are about NOW: a VFO's (a retune changes it), an earlier frequency's / a picked ID's
+// own, 0 for an ID on every frequency; null: not known
+function bhActTrack(gs) {
+  if (typeof gs === 'string') {
+    if (gs[0] === 'X') return 0;
+    if (gs[0] === 'T') return +gs.slice(1) || null;
+    if (gs[0] === 'I') return +gs.slice(1, gs.indexOf('.')) || null;
+  }
+  const s = gs === null ? null : bhSubjStatus(gs);
+  return s && +s.track > 0 ? +s.track : null;
+}
+// the overview's / a jump's key: the subject AND the track (a VFO's number alone outlives a retune)
+function bhActKey(gs) { const t = bhActTrack(gs); return t === null ? null : String(gs) + '@' + t; }
+function bhActDrop() { bhAct.ans.clear(); bhAct.asked.clear(); bhAct.fly = null; bhAct.imgKey = ''; bhAct.img = null; bhDrawSoon(); }
+function bhActEpochCheck() {
+  const S = bhStatus, e = S ? [S.tracks_ver, S.arch ? S.arch.ver : ''].join('|') : null;
+  if (bhAct.epoch !== null && e !== bhAct.epoch) bhActDrop();
+  bhAct.epoch = e;
+}
+// the subject recorded now: following the present can show more of it (a VFO; an ID on a VFO; an ID on every
+// frequency) - "next" past its newest stretch then ends at Now
+function bhNavRecNow() { const v = bhVfo(); return bhXOn() || (v !== null && !bhIsTk(v)); }
+// the buttons and the strip: shown only with the capability and where the jumps act (bhNavCan)
+function bhNavRender() {
+  const on = bhNavCan() && bhNavShow(), busy = !!bhNav.fly, dis = !bhNavCap();
+  for (const id of ['bh-prevh', 'bh-nexth']) {
+    const b = $id(id);
+    if (!b) continue;
+    if (b.hidden !== !on) b.hidden = !on;
+    if (b.disabled !== dis) b.disabled = dis;
+    if (b.getAttribute('aria-busy') !== String(busy)) b.setAttribute('aria-busy', String(busy));
+  }
+  const ov = $id('bh-ov');
+  if (ov && ov.hidden !== !on) { ov.hidden = !on; bhSizeDirty(); if (on) bhDrawSoon(); }
+  if (on && !dis) bhActSync();
+}
+// a press: the nearest heard stretch before / after the view for the graph's subject. One question out at a time - a
+// press while one is out does nothing (it is not queued). Again after a jump (the view where the jump left it): from
+// the stretch found's far edge, so never the same stretch twice. Next while following the present: nothing can be
+// later - said, nothing asked
+function bhNavGo(dir) {
+  if (!bhNavCan() || !bhNavCap() || !(ws && ws.readyState === 1)) return;
+  if (bhNav.fly && performance.now() - bhNav.fly.at < BH_Q_LOST) return;
+  if (dir > 0 && bhLive()) { bhNavSay('Nothing later: the view is at now'); return; }
+  const gs = bhGSubj(), key = bhActKey(gs);
+  if (key === null) return;
+  const [t0, t1, span] = bhRange(), gap = Math.max(10, Math.round(bhGrid().bin)), L = bhNav.last;
+  const cont = !!L && L.key === key && L.dir === dir && Math.abs(t1 - L.end) < 1 && !bhLive();
+  const t = Math.max(0, Math.floor(cont ? (dir < 0 ? L.t0 : L.t1) : (dir < 0 ? t0 : t1)));
+  // (the view the press was made on: an answer coming after the user moved it is dropped)
+  bhNav.fly = {req: ++bhNav.req, at: performance.now(), gs, key, track: bhActTrack(gs), dir, t, gap, end: t1, span, live: bhLive()};
+  bhNav.sent++;
+  send(`BRG_HIST_NEXT:${bhNav.req}:${gs}:${t}:${dir < 0 ? -1 : 1}:${gap}`);
+  bhNavRender();
+  setTimeout(() => { if (bhNav.fly && performance.now() - bhNav.fly.at >= BH_Q_LOST) { bhNav.fly = null; bhNavRender(); } }, BH_Q_LOST + 50);
+}
+function bhNavOnNext(m) {
+  const f = bhNav.fly;
+  if (!f || !m || m.req !== f.req) return;   // (not the question out)
+  bhNav.fly = null;
+  bhNavRender();
+  // (what is drawn belongs to what is shown: an answer about another subject or track than the graph's now, or
+  // about a view the user has left, changes nothing)
+  if (bhActKey(bhGSubj()) !== f.key || (m.h !== undefined && String(m.h) !== String(f.gs)) || !bhNavCan()) return;
+  if (m.track !== undefined && f.track !== 0 && +m.track !== f.track) return;
+  const [, e1, sp] = bhRange();
+  if (bhLive() !== f.live || sp !== f.span || (!f.live && Math.abs(e1 - f.end) > 0.5)) return;
+  if (!m.found) {
+    if (f.dir > 0 && !m.cut && bhNavRecNow()) { bhNavSay(''); bhGoLive(); return; }   // (past the newest: Now)
+    bhNavSay(m.cut ? 'None within the part searched (the receiver\'s read limit)' : f.dir < 0 ? 'Nothing earlier' : 'Nothing later');
+    return;
+  }
+  const a = +m.t0, b = +m.t1 + 1, span = bhRange()[2];
+  if (!Number.isFinite(a) || !Number.isFinite(b) || b < a) return;
+  // (in view with the span kept: centred; a stretch longer than the view - its end nearest where the press came from)
+  const end = b - a <= span * 0.9 ? (a + b) / 2 + span / 2 : f.dir < 0 ? b + span * 0.05 : a + span * 0.95;
+  bhNavEnd(Math.min(end, bhNow()));
+  bhNav.last = {key: f.key, dir: f.dir, t0: +m.t0, t1: +m.t1, end: bhRange()[1]};
+  bhNavMarkSet(+m.t0, +m.t1);
+  bhNavSay(m.cut ? 'Its far end not read (the receiver\'s read limit)' : '');
+}
+// the overview's question: when the graph's subject or its track changes (at once), then at most once a
+// BH_ACT_EVERY for it whatever the answer was; the rest is drawn from the answer kept
+function bhActSync() {
+  if (!bhReady || !bhShown() || !bhNavCan() || !bhNavCap() || !(ws && ws.readyState === 1)) return;
+  const gs = bhGSubj(), key = bhActKey(gs), now = performance.now(), f = bhAct.fly;
+  if (key === null) return;
+  const t = bhAct.asked.get(key);
+  if (t !== undefined && now - t < BH_ACT_EVERY) return;
+  if (f && f.key === key && now - f.at < BH_Q_LOST) return;   // (its answer comes; another subject's: replaced)
+  if (f && f.key !== key && now - f.at < 1000) return;         // (a subject changing fast: the newest after a second)
+  const sz = bhSize($id('bh-ov')), rows = Math.max(50, Math.min(BH_ACT_ROWS, Math.round(sz.w || 400)));
+  bhAct.fly = {req: ++bhAct.req, at: now, gs, key, track: bhActTrack(gs), vfo: typeof gs === 'number' ? gs : -1};
+  bhAct.asked.set(key, now);
+  bhAct.sent++;
+  send(`BRG_HIST_ACT:${bhAct.req}:${gs}:0:0:${rows}`);
+}
+setInterval(() => { if (bhReady && bhShown()) bhActSync(); }, 1000);
+// an overview that cannot be drawn (refused; an answer shorter than its header): kept as unknown - drawn hatched and
+// said in the strip's title, not asked again before BH_ACT_EVERY
+function bhActUnknown(f, why) {
+  bhAct.ans.delete(f.key);
+  bhAct.ans.set(f.key, {key: f.key, gs: f.gs, at: performance.now(), unknown: why, ck: 'unknown:' + why});
+  while (bhAct.ans.size > 8) bhAct.ans.delete(bhAct.ans.keys().next().value);
+  if (f.key === bhActKey(bhGSubj())) bhDrawSoon();
+}
+// the answer (binary type 12 sub 4): heard seconds per row, row 0 the newest; c0..c1 the part covered. Kept only when
+// its header names the track (and VFO) it was asked about
+function bhActOnBinary(v, buf) {
+  const f = bhAct.fly;
+  if (buf.byteLength < 12 || !f || v.getUint32(8, true) !== f.req) return;
+  bhAct.fly = null;
+  if (buf.byteLength < 64) { bhActUnknown(f, 'the receiver\'s answer was unusable'); bhActSync(); return; }
+  const rows = v.getUint32(40, true), vfo = v.getInt32(12, true), track = Number(v.getBigInt64(16, true));
+  if (track !== f.track || (f.vfo >= 0 && vfo !== f.vfo)) { bhActSync(); return; }   // (about another track: not this one's)
+  if (!(rows > 0) || buf.byteLength < 64 + 2 * rows) { bhActUnknown(f, 'the receiver\'s answer was unusable'); bhActSync(); return; }
+  const cnt = new Uint16Array(rows);
+  for (let r = 0; r < rows; r++) cnt[r] = v.getUint16(64 + 2 * r, true);
+  const A = {key: f.key, gs: f.gs, at: performance.now(), t0: v.getFloat64(24, true), t1: v.getFloat64(32, true), rows, flags: v.getUint32(44, true),
+             c0: v.getFloat64(48, true), c1: v.getFloat64(56, true), cnt};
+  if (!(A.t1 > A.t0)) { bhActUnknown(f, 'the receiver\'s answer was unusable'); bhActSync(); return; }
+  let hsh = 2166136261;
+  for (let r = 0; r < rows; r++) hsh = Math.imul(hsh ^ cnt[r], 16777619);
+  A.ck = [A.t0, A.t1, rows, A.flags, A.c0, A.c1, hsh >>> 0].join(':');
+  bhAct.ans.delete(f.key);
+  bhAct.ans.set(f.key, A);
+  while (bhAct.ans.size > 8) bhAct.ans.delete(bhAct.ans.keys().next().value);
+  if (f.key === bhActKey(bhGSubj())) bhDrawSoon();
+  bhActSync();   // (the subject changed meanwhile: its own)
+}
+// the strip's geometry: {x0, x1 (the strip), w, h, A (the answer drawn) | null} - sizes from the layout cache (bhSize:
+// no layout read during a gesture)
+function bhOvGeom() {
+  const cv = $id('bh-ov');
+  if (!cv || cv.hidden) return null;
+  const sz = bhSize(cv);
+  if (!sz.w) return null;
+  const k = bhActKey(bhGSubj()), A = (k !== null && bhAct.ans.get(k)) || null, lab = A && !A.unknown;
+  const lw = lab ? Math.min(78, Math.ceil(bhOvLabels(A)[2])) : 0;
+  return {cv, w: sz.w, h: sz.h, x0: lw + 6, x1: sz.w - (lab ? bhOvLabels(A)[3] : 0) - 6, A};
+}
+// its end labels: the first recorded day, "now" (or its last day)
+function bhOvLabels(A) {
+  if (A.lab && A.lab[4] === bhClockOff) return A.lab;
+  const now = bhNavRecNow() && bhNow() - A.t1 < 120, l = bhTime(A.t0, false, true).replace(/ \d\d:\d\d$/, ''), r = now ? 'now' : bhTime(A.t1, false, true).replace(/ \d\d:\d\d$/, '');
+  if (!bhTextCv) bhTextCv = document.createElement('canvas').getContext('2d');
+  bhTextCv.font = '10px sans-serif';
+  A.lab = [l, r, bhTextCv.measureText(l).width, bhTextCv.measureText(r).width, bhClockOff];
+  return A.lab;
+}
+const BH_OV_TIP = 'The whole recording of what the graph shows, oldest at the left: green where it was heard (brighter: more of the time), hatched where the receiver\'s answer does not reach (not known); the bracket is the graph\'s view. Click: the view there; drag the bracket: move it; keys: Left / Right, Home / End';
+// what the strip is, said in its title and to a screen reader (set only when it changed)
+function bhOvSay(A, v0, v1) {
+  const cv = $id('bh-ov');
+  let tip = BH_OV_TIP, vt = '', vn = '';
+  if (A && A.unknown) { tip += `. Not known: ${A.unknown}`; vt = 'Not known'; }
+  else if (A) {
+    const part = [];
+    if (!(A.c1 > A.c0)) part.push('the receiver\'s answer covers none of it: all of it not known');
+    else if (A.c0 > A.t0 + 1 || A.c1 < A.t1 - 1) part.push(`the receiver's answer covers ${bhTime(A.c0, false, true)} – ${bhTime(A.c1, false, true)} only (the rest not known)`);
+    if (A.flags & 2) part.push('something could not be read');
+    if (A.flags & 32) part.push('coarse: counts estimated from per-minute data');
+    if (A.flags & 16) part.push('cut by the receiver\'s read limit');
+    if (part.length) tip += '. ' + part.join('; ');
+    vn = String(Math.round((v0 + v1) / 2));
+    vt = `View ${bhTime(v0, false, true)} – ${bhTime(v1, false, true)} of ${bhOvLabels(A)[0]} – ${bhOvLabels(A)[1]}` + (part.length ? ' (' + part.join('; ') + ')' : '');
+  }
+  const k = tip + '|' + vt;
+  if (bhAct.aria === k) return;
+  bhAct.aria = k;
+  cv.title = tip;
+  if (vt) { cv.setAttribute('aria-valuetext', vt); if (vn) { cv.setAttribute('aria-valuenow', vn); cv.setAttribute('aria-valuemin', String(Math.round(A.t0))); cv.setAttribute('aria-valuemax', String(Math.round(A.t1))); } }
+  else { cv.removeAttribute('aria-valuetext'); cv.removeAttribute('aria-valuenow'); }
+}
+// The strip: the subject's whole recording, left (its first second) to right (its end); per row the heard seconds as
+// density (green as the graph's activity strip); outside the answer's covered part (c0..c1) hatched - unknown, never
+// silence (a covered part of nothing: all of it); the view as a bracket. The rows' image made once per answer and
+// width; a draw places it and the bracket
+function bhOvHatch(o, xa, xb, H, dpr) {
+  if (xb <= xa) return;
+  o.fillStyle = '#11151b'; o.fillRect(xa, 0, xb - xa, H); o.strokeStyle = '#2a313b'; o.lineWidth = dpr;
+  o.save(); o.beginPath(); o.rect(xa, 0, xb - xa, H); o.clip(); o.beginPath(); for (let x = xa - H; x < xb; x += 4 * dpr) { o.moveTo(x, H); o.lineTo(x + H, 0); } o.stroke(); o.restore();
+}
+function bhOvDraw() {
+  const G = bhOvGeom();
+  if (!G) return;
+  const c = bhFit(G.cv), A = G.A, sw = Math.max(1, G.x1 - G.x0), h = G.h, dpr = window.devicePixelRatio || 1;
+  c.clearRect(0, 0, G.w, h);
+  if (!A) {
+    bhAct.drawn = null;
+    c.fillStyle = '#707883'; c.font = '10px sans-serif'; c.textAlign = 'left'; c.textBaseline = 'middle';
+    c.fillText(bhAct.fly ? 'The whole recording…' : '', 4, h / 2);
+    bhOvSay(null);
+    return;
+  }
+  if (A.unknown) {   // (refused / unusable: not known - hatched, said)
+    bhAct.drawn = {xa: 0, xb: 0, x0: G.x0, x1: G.x1, gs: A.gs, key: A.key, unknown: true};
+    c.save(); c.scale(1 / dpr, 1 / dpr); bhOvHatch(c, G.x0 * dpr, G.x1 * dpr, h * dpr, dpr); c.restore();
+    c.fillStyle = '#8d98a6'; c.font = '10px sans-serif'; c.textAlign = 'left'; c.textBaseline = 'middle';
+    c.fillText('Not known', G.x0 + 4, h / 2);
+    bhOvSay(A);
+    return;
+  }
+  const key = A.ck + ':' + Math.round(sw * dpr) + ':' + h;
+  if (bhAct.imgKey !== key) {
+    const W = Math.max(1, Math.round(sw * dpr)), H = Math.max(1, Math.round((h - 4) * dpr)), oc = document.createElement('canvas');
+    oc.width = W; oc.height = H;
+    const o = oc.getContext('2d'), span = A.t1 - A.t0, bin = span / A.rows, X = t => (t - A.t0) / span * W;
+    o.fillStyle = '#0b0f14'; o.fillRect(0, 0, W, H);
+    // (unknown: before c0 / after c1 - hatched as the graph's "not recorded"; c1 <= c0: nothing covered)
+    if (!(Number.isFinite(A.c0) && Number.isFinite(A.c1) && A.c1 > A.c0)) bhOvHatch(o, 0, W, H, dpr);
+    else {
+      const c0 = Math.max(A.t0, A.c0), c1 = Math.min(A.t1, A.c1);
+      bhOvHatch(o, 0, X(c0), H, dpr); bhOvHatch(o, X(c1), W, H, dpr);
+      for (let r = 0; r < A.rows; r++) {
+        const n = A.cnt[r];
+        if (!n) continue;
+        const b1 = A.t1 - r * bin, b0 = b1 - bin, d = Math.min(1, n / Math.max(1, bin));
+        // (a heard second in a long row stays visible: at least 40 % bright, the rest by the share heard; coarse: paler)
+        o.fillStyle = A.flags & 32 ? `rgba(120,170,130,${(0.35 + 0.5 * Math.sqrt(d)).toFixed(3)})` : `rgba(64,190,96,${(0.4 + 0.6 * Math.sqrt(d)).toFixed(3)})`;
+        const xa = Math.floor(X(b0)), xb = Math.max(xa + 1, Math.ceil(X(b1)));
+        o.fillRect(xa, 0, xb - xa, H);
+      }
+    }
+    // (something unreadable: a warning line along the bottom)
+    if (A.flags & 2) { o.fillStyle = '#d29922'; o.fillRect(0, H - Math.max(1, Math.round(dpr)), W, Math.max(1, Math.round(dpr))); }
+    bhAct.img = oc; bhAct.imgKey = key;
+  }
+  c.imageSmoothingEnabled = false;
+  c.drawImage(bhAct.img, G.x0, 2, sw, h - 4);
+  const L = bhOvLabels(A);
+  c.fillStyle = '#8d98a6'; c.font = '10px sans-serif'; c.textBaseline = 'middle';
+  c.textAlign = 'right'; c.fillText(L[0], G.x0 - 3, h / 2);
+  c.textAlign = 'left'; c.fillText(L[1], G.x1 + 3, h / 2);
+  // the view: a bracket (at least 3 px), clipped to the strip
+  const [v0, v1] = bhRange(), X = t => G.x0 + (t - A.t0) / (A.t1 - A.t0) * sw;
+  let xa = X(v0), xb = X(v1);
+  if (xb - xa < 3) { const m = (xa + xb) / 2; xa = m - 1.5; xb = m + 1.5; }
+  xa = Math.max(G.x0 - 1, xa); xb = Math.min(G.x1 + 1, xb);
+  if (xb > xa) {
+    c.strokeStyle = '#cbe4ff'; c.lineWidth = 1.5;
+    c.strokeRect(Math.round(xa) + 0.5, 1, Math.max(2, Math.round(xb - xa) - 1), h - 2);
+  }
+  bhAct.drawn = {xa, xb, x0: G.x0, x1: G.x1, gs: A.gs, key: A.key};   // (tests)
+  bhOvSay(A, v0, v1);
+}
+// the strip's time at x (clamped to the strip)
+function bhOvTAt(G, x) { return G.A.t0 + Math.max(0, Math.min(1, (x - G.x0) / Math.max(1, G.x1 - G.x0))) * (G.A.t1 - G.A.t0); }
+// a press on the bracket drags the view along (the graph's drag: asked at most every 300 ms, once at the end); a press
+// elsewhere centres the view there. Keys: Left / Right move the view a fiftieth of the strip, Home / End to its ends
+function bhOvDown(e) {
+  const G = bhOvGeom();
+  if (!G || !G.A || G.A.unknown || e.button > 0) return;
+  e.preventDefault();
+  const x = e.clientX - G.cv.getBoundingClientRect().left, d = bhAct.drawn;
+  try { G.cv.setPointerCapture(e.pointerId); } catch (err) {}
+  if (d && x >= d.xa - 3 && x <= d.xb + 3) bhAct.drag = {x, t1: bhRange()[1], k: (G.A.t1 - G.A.t0) / Math.max(1, G.x1 - G.x0)};
+  else { bhAct.drag = null; bhOvCentre(bhOvTAt(G, x)); }
+}
+function bhOvMove(e) {
+  const D = bhAct.drag;
+  if (!D) return;
+  const G = bhOvGeom();
+  if (!G) return;
+  const x = e.clientX - G.cv.getBoundingClientRect().left;
+  bhSetEnd(Math.min(bhNow(), D.t1 + (x - D.x) * D.k));
+  bhDrawSoon();
+  const since = Date.now() - bhLastQ;
+  bhQuery(since >= 300 ? 0 : 300 - since);
+}
+function bhOvUp() {
+  if (!bhAct.drag) return;
+  bhAct.drag = null;
+  const E = bhEndOf();
+  if (!E.live) bhSetEnd(Math.round(E.t1));
+  bhSave(); bhRenderSide(); bhQuery(0);
+}
+function bhOvCentre(t) { bhNavEnd(Math.min(bhNow(), Math.round(t + bhRange()[2] / 2))); }
+function bhOvKey(e) {
+  const G = bhOvGeom();
+  if (!G || !G.A || G.A.unknown) return;
+  const [v0, v1] = bhRange(), mid = (v0 + v1) / 2, step = (G.A.t1 - G.A.t0) / 50;
+  const t = e.key === 'ArrowLeft' ? mid - step : e.key === 'ArrowRight' ? mid + step : e.key === 'Home' ? G.A.t0 + (v1 - v0) / 2 : e.key === 'End' ? bhNow() : null;
+  if (t === null) return;
+  e.preventDefault();
+  bhOvCentre(t);
+}
+
+// --- an ID on every frequency (brg_hist.ids.across; NAV_WIRE section 1) --------------------------------------------
+// The picked ID's history over every frequency it was heard on: the subject X<plugin>.<hex> (bhGSubj), the pick's
+// own view end (the 'id' owner: bhUi.id.t1 - following the present while it is heard anywhere, else ending at its
+// last heard second), one trace per frequency in that frequency's colour, the list pane its frequencies. On only
+// while the pick is the graph's (bhIdPickOn) and the receiver has the forms; bhUi.idx {tid, pl} remembers it
+const BH_X_PL = /^[a-z0-9_]{0,40}$/;
+// the frequencies' colours: a data palette, the same frequency the same colour while the page is open
+const BH_X_PAL = ['#4e9fe5', '#f0913a', '#5cc77f', '#e8605f', '#b884d6', '#e3c44f', '#62c4bd', '#f59ab4', '#b08a6d', '#a9b4c2'];
+let bhX = {req: 0, fly: null, w: null, sent: 0, tr: null, trFly: null, trWant: false, trErr: '', img: null, builds: 0, cols: new Map(), hl: null,
+           press: null, upAt: 0, endWait: false, rebuilds: 0};
+function bhXCap() { return bhIdCap() && !!bhStatus.ids && +bhStatus.ids.across >= 1; }
+function bhXOn() {
+  const P = bhUi.id, X = bhUi.idx;
+  return !!X && !!P && X.tid === P.tid && X.pl === P.pl && BH_X_PL.test(P.pl) && bhXCap() && bhIdPickOn();
+}
+function bhXHandle() { return 'X' + bhUi.id.pl + '.' + bhIdHex(bhUi.id.tid); }
+function bhXCol(mhz) {
+  const k = (+mhz).toFixed(4);
+  let c = bhX.cols.get(k);
+  if (!c) { c = BH_X_PAL[bhX.cols.size % BH_X_PAL.length]; bhX.cols.set(k, c); }
+  return c;
+}
+// the colours of one X view's frequencies: no two alike while there are no more of them than colours (a frequency
+// keeps its colour from earlier views where that holds); beyond the palette a colour is shared - the row says so
+function bhXColsFor(W) {
+  const fit = W.tracks.length <= BH_X_PAL.length, use = new Map(), mine = [];   // (colour -> how many frequencies)
+  for (const e of W.tracks) { const k = (+e.mhz).toFixed(4), c = bhX.cols.get(k); if (fit && c && !use.has(c)) use.set(c, 1); else mine.push(k); }
+  for (const k of mine) {
+    // (a colour not used yet; beyond the palette the least used - shared by as few as can be)
+    const c = BH_X_PAL.find(x => !use.has(x)) || BH_X_PAL.reduce((a, x) => use.get(x) < use.get(a) ? x : a);
+    use.set(c, (use.get(c) || 0) + 1);
+    bhX.cols.set(k, c);
+  }
+}
+// the other frequencies of the X view sharing a frequency's colour (more frequencies than colours)
+function bhXColShared(W, mhz) {
+  const k = (+mhz).toFixed(4), c = bhXCol(mhz);
+  return W.tracks.filter(e => (+e.mhz).toFixed(4) !== k && bhXCol(+e.mhz) === c).map(e => (+e.mhz).toFixed(4) + ' MHz');
+}
+// where the picked ID was heard (the last IDW answer) - only for the pick's ID and plugin (R-shown)
+function bhXW() { const W = bhX.w, P = bhUi.id; return W && P && W.tid === P.tid && W.pl === P.pl ? W : null; }
+// asked once per pick, again when the list of frequencies changed (tracks_ver) and at most once a minute while shown
+function bhXSync() {
+  if (!bhIdCapKnown() || !bhXCap() || !bhIdNeed() || !bhIdPickOn() || !(ws && ws.readyState === 1)) return;
+  const P = bhUi.id;
+  if (!BH_X_PL.test(P.pl)) return;
+  const key = P.pl + '\u0001' + P.tid + '|' + (bhStatus.tracks_ver || 0), W = bhX.w, now = performance.now();
+  if (W && W.key === key && now - W.at < 60000) return;
+  if (bhX.fly && now - bhX.fly.at < BH_Q_LOST && bhX.fly.key === key) return;
+  bhX.fly = {req: ++bhId.req, at: now, key, tid: P.tid, pl: P.pl};
+  bhX.sent++;
+  send(`BRG_HIST_IDW:${bhX.fly.req}:${P.pl}:${bhIdHex(P.tid)}`);
+}
+setInterval(() => { if (bhReady && bhShown()) bhXSync(); }, 1000);
+function bhXOnIdw(m) {
+  const f = bhX.fly;
+  if (!f || !m || m.req !== f.req) return;
+  bhX.fly = null;
+  if (m.id === f.tid && (m.plugin === undefined || m.plugin === f.pl)) {
+    const tr = Array.isArray(m.tracks) ? m.tracks.filter(e => e && Number.isSafeInteger(+e.track) && +e.mhz > 0 && typeof e.h === 'string' && +e.last > 0) : [];
+    bhX.w = {key: f.key, at: performance.now(), tid: f.tid, pl: f.pl, total: Number.isFinite(+m.total) ? +m.total : tr.length, n: tr.length, tracks: tr};
+    bhXColsFor(bhX.w);
+    bhX.img = null;
+    if (bhX.endWait && bhXOn()) bhXEnd();   // (loaded / turned on before it was known where it was heard)
+    bhRenderSide(); bhDrawSoon();
+  }
+  bhXSync();   // (the pick changed meanwhile: its own)
+}
+// on / off (the control's "every frequency" / the pick on its frequency). On: the view as a pick's - following the
+// present while the ID was heard within BH_ID_HEARD anywhere and the view is at Now, else at its last heard second
+// (a view already showing it stays)
+function bhXSet(on) {
+  const P = bhUi.id;
+  if (!P) return;
+  if (on) {
+    if (!BH_X_PL.test(P.pl)) return;
+    bhUi.idx = {tid: P.tid, pl: P.pl};
+    bhX.endWait = true;
+  } else {
+    bhUi.idx = null;
+    bhX.endWait = false;
+  }
+  bhX.tr = null; bhX.img = null; bhX.trErr = '';
+  if (on && bhXOn()) bhXEnd();   // (where it was heard not known yet: when its answer comes - bhXOnIdw)
+  bhSave();
+  bhReconcile();   // (the view's questions: the X traces through bhIdViewMoved - asked once)
+  if (!on) bhIdViewMoved();   // (the frequency's IDs list and traces again: not fetched while hidden)
+}
+// The X view's end - ONE rule wherever it is set (turned on, loaded, reconnected), written through the owner (the
+// pick's end, bhSetEnd): following the present when the ID was heard within BH_ID_HEARD on ANY frequency (a view
+// not following that shows its last heard second anywhere stays); else ending at that second.
+// Waits for the where-heard answer (bhX.endWait) - the pick's own frequency's last heard is not the ID's
+function bhXEnd() {
+  const W = bhXW();
+  if (!W || !W.tracks.length || !bhXOn()) return;
+  bhX.endWait = false;
+  const L = Math.max(...W.tracks.map(e => +e.last)), [t0, t1] = bhRange(), live = bhLive();
+  const now = bhNow(), heard = L >= now - BH_ID_HEARD;
+  if (live && heard) return;   // (follows: stays so)
+  if (!live && L >= t0 && L < t1) return;   // (a view that shows its newest heard second: stays)
+  bhSetEnd(heard ? now : Math.min(L + 1, now));   // (heard lately anywhere: follows the present - the pick's rule)
+  bhSave();
+}
+// a frequency of the list pressed: its history with the ID picked there (the frequency's own pick, checked by the
+// receiver as after a reload); the control leads back
+// where a frequency can be opened NOW (the status' VFOs and the earlier frequencies' list - never the where-heard
+// answer's vfo, which can be a minute old): {v: '3' | 'T<track>'} or null
+function bhXWhere(e) {
+  const mhz = +e.mhz, ids = bhVfoIds();
+  const V = (bhStatus && bhStatus.vfos || []).find(x => bhIdSameMhz(+x.mhz, mhz) && ids.includes(+x.vfo));
+  if (V) return {v: String(+V.vfo), vfo: +V.vfo};
+  const T = bhTkEntry(+e.track);
+  if (T && bhIdSameMhz(+T.mhz, mhz)) return {v: 'T' + T.track, vfo: -1};
+  return null;
+}
+function bhXGoK(k) {
+  const W = bhXW(), e = W && W.tracks.find(x => (+x.mhz).toFixed(4) === k), P = bhUi.id;
+  if (!e || !P) return;
+  const to = bhXWhere(e);
+  if (!to) { bhNavSay(`${(+e.mhz).toFixed(4)} MHz cannot be opened now: no VFO is on it and the receiver does not list it as an earlier frequency`); return; }
+  const keep = Object.assign({}, P);
+  bhSetVfo(to.v);   // (forgets the pick: another frequency)
+  bhUi.idx = null;
+  bhUi.id = {mhz: Math.round(+e.mhz * 1e4) / 1e4, tid: keep.tid, t1: keep.t1 > 0 ? keep.t1 : 0, last: +e.last, first: +e.first, label: typeof e.label === 'string' ? e.label : keep.label, pl: keep.pl, pk: keep.pk};
+  if (to.v[0] === 'T' && !(bhUi.id.t1 > 0)) bhUi.id.t1 = +e.last + 1;
+  bhUi.idTab = 'ids';
+  bhId.gaveUp = false; bhId.lost = false; bhId.hAsk = null;
+  bhSave();
+  bhReconcile();
+}
+// the list's presses as the IDs list's (P14 / C3): remembered on pointerdown by the row's frequency, done on release
+// over a row of that frequency - a rebuild between them (a status) loses nothing; Enter / Space on a row (a keyboard
+// click, detail 0) does it too
+function bhXDown(e) {
+  const r = e.target.closest && e.target.closest('.bh-xr');
+  bhX.press = r && e.button === 0 ? {k: r.dataset.k, id: e.pointerId} : null;
+}
+function bhXUp(e) {
+  const P = bhX.press;
+  bhX.press = null;
+  if (!P || P.id !== e.pointerId) return;
+  const el = document.elementFromPoint(e.clientX, e.clientY), r = el && el.closest && el.closest('.bh-xr');
+  bhX.upAt = performance.now();
+  if (r && r.dataset.k === P.k) bhXGoK(P.k);
+}
+function bhXClick(e) {
+  if (e.detail !== 0) return;   // (a mouse click: done on its release)
+  const r = e.target.closest && e.target.closest('.bh-xr');
+  if (r) bhXGoK(r.dataset.k);
+}
+function bhXHl(k) {
+  if (bhX.hl === k) return;
+  bhX.hl = k;
+  const xl = $id('bh-xl');
+  if (xl) for (const r of xl.children) r.classList.toggle('hl', r.dataset.k === k);
+  bhDrawSoon();
+}
+// the traces: one question out; another wanted meanwhile is asked when its answer comes (no question per drag step:
+// bhIdViewMoved comes from bhQuery, at most every 300 ms while dragging)
+function bhXTrAsk() { bhX.trWant = true; bhXTrPump(); }
+function bhXTrPump() {
+  if (!bhX.trWant || !bhXOn() || bhIdOver() || !bhIdCapKnown() || !bhIdNeed() || !(ws && ws.readyState === 1)) return;
+  const G = bhGrid();
+  if (bhX.trFly && performance.now() - bhX.trFly.at < BH_Q_LOST) {
+    // (one out: a newer view's asked when it comes; this view's is the one out - nothing more)
+    if (bhX.trFly.key === [bhXHandle(), G.t0, G.t1, G.rows, BH_FRAME_CODE[bhLiveFrame()] || 0].join(':')) bhX.trWant = false;
+    return;
+  }
+  if (!(G.t1 > G.t0) || G.t0 < 0 || G.t1 - G.t0 > bhIdSpanMax()) return;
+  const gs = bhXHandle(), fc = BH_FRAME_CODE[bhLiveFrame()] || 0, key = [gs, G.t0, G.t1, G.rows, fc].join(':');
+  bhX.trWant = false;
+  if ((bhX.trFly && bhX.trFly.key === key) || (bhX.tr && bhX.tr.qkey === key)) return;   // (this view's: asked / here)
+  bhX.trFly = {req: ++bhId.req, at: performance.now(), gs, frame: fc, key};
+  bhX.sent++;
+  send(`BRG_HIST_IDT:${bhX.trFly.req}:${gs}:${G.t0}:${G.t1}:${G.rows}:${fc}:64`);
+}
+function bhXOnTraces(v, buf) {
+  const f = bhX.trFly;
+  bhX.trFly = null;
+  if (buf.byteLength >= 64 && f.gs === bhGSubj()) {
+    const rows = v.getUint32(40, true), n = v.getUint32(48, true), dec = new TextDecoder();
+    const T = {gs: f.gs, t0: v.getFloat64(24, true), t1: v.getFloat64(32, true), rows, frame: v.getUint32(44, true), total: v.getUint32(52, true),
+               flags: v.getUint32(56, true), ids: [], byH: new Map(), ok: true};
+    let o = 64;
+    for (let i = 0; i < n; i++) {
+      if (o + 2 > buf.byteLength) { T.ok = false; break; }
+      const hl = v.getUint16(o, true); o += 2;
+      const h = dec.decode(new Uint8Array(buf, o, Math.min(hl, buf.byteLength - o))); o += hl;
+      if (o + 2 > buf.byteLength) { T.ok = false; break; }
+      const il = v.getUint16(o, true); o += 2;
+      const hz = dec.decode(new Uint8Array(buf, o, Math.min(il, buf.byteLength - o))); o += il;
+      if (o + 3 * rows > buf.byteLength) { T.ok = false; break; }
+      const brg = new Uint16Array(rows);
+      for (let r = 0; r < rows; r++) brg[r] = v.getUint16(o + 2 * r, true);
+      o += 2 * rows;
+      const w = new Uint8Array(buf.slice(o, o + rows)); o += rows;
+      const mhz = +hz / 1e6;
+      if (!(mhz > 0)) continue;
+      const x = {h, id: hz, mhz, col: bhXCol(mhz), brg, w};
+      T.ids.push(x); T.byH.set(h, x);
+    }
+    let hsh = 2166136261;
+    for (const x of T.ids) { for (let i = 0; i < x.h.length; i++) hsh = Math.imul(hsh ^ x.h.charCodeAt(i), 16777619); for (let r = 0; r < rows; r++) hsh = Math.imul(hsh ^ (x.brg[r] * 256 + x.w[r]), 16777619); }
+    T.ck = [T.gs, T.t0, T.t1, rows, T.frame, T.total, T.flags, hsh >>> 0].join(':');
+    T.qkey = f.key;
+    bhX.trErr = '';
+    if (!(bhX.tr && bhX.tr.ck === T.ck)) { bhX.tr = T; bhX.img = null; bhRenderSide(); bhDrawSoon(); } else bhX.tr.qkey = f.key;
+  }
+  bhXTrPump();
+}
+// the traces of what is shown: the subject's, the graph's frame
+function bhXTrCur() {
+  const T = bhX.tr;
+  return T && T.gs === bhGSubj() && T.frame === (BH_FRAME_CODE[bhLiveFrame()] || 0) && !bhIdOver() ? T : null;
+}
+// one image per answer and graph size (as Every ID's traces); the row hovered in the list: its trace over the others
+function bhXDrawTraces(c, g, t1, span) {
+  const T = bhXTrCur();
+  if (!T || !T.rows || !T.ids.length) return;
+  const mw = g.x1 - g.x0, mh = g.y1 - g.y0, dpr = window.devicePixelRatio || 1, W = Math.max(1, Math.round(mw * dpr));
+  c.save();
+  c.beginPath(); c.rect(g.x0, g.y0, mw, mh); c.clip();
+  c.fillStyle = BH_ID_DIM; c.fillRect(g.x0, g.y0, mw, mh);   // (the ID's heat under its frequencies' lines, dimmed - as Every ID's)
+  const key = [T.ck, W, Math.round(mh * dpr)].join(':');
+  if (!bhX.img || bhX.img.key !== key) {
+    const a = Math.max(T.t0, t1 - span), b = Math.min(T.t1, t1);
+    if (!(b > a)) { c.restore(); return; }
+    bhX.builds++;
+    const hh = (b - a) / span * mh, H = Math.max(1, Math.round(hh * dpr)), off = document.createElement('canvas');
+    off.width = W; off.height = H;
+    const oc = off.getContext('2d');
+    oc.scale(W / mw, H / hh);
+    oc.lineCap = 'round'; oc.lineJoin = 'round';
+    for (const x of T.ids) {
+      const p2 = bhIdTracePath(x, T, mw, hh, a, b);
+      oc.strokeStyle = 'rgba(0,0,0,0.65)'; oc.lineWidth = 2.8; oc.stroke(p2);
+      oc.strokeStyle = x.col; oc.lineWidth = 1.4; oc.stroke(p2);
+    }
+    bhX.img = {key, cv: off, a, b};
+  }
+  const I = bhX.img, va = Math.max(I.a, t1 - span), vb = Math.min(I.b, t1), ih = I.cv.height;
+  if (vb > va) {
+    const sy = (I.b - vb) / (I.b - I.a) * ih, sh = Math.max(1e-3, (vb - va) / (I.b - I.a) * ih);
+    c.imageSmoothingEnabled = false;
+    c.drawImage(I.cv, 0, sy, I.cv.width, Math.min(sh, ih - sy), g.x0, g.y0 + (t1 - vb) / span * mh, mw, (vb - va) / span * mh);
+  }
+  const Wl = bhXW(), he = Wl && bhX.hl && Wl.tracks.find(x => (+x.mhz).toFixed(4) === bhX.hl), hx = he && T.byH.get(he.h);
+  if (hx) {
+    const a = Math.max(T.t0, t1 - span), b = Math.min(T.t1, t1);
+    if (b > a) {
+      const hh = (b - a) / span * mh, p2 = bhIdTracePath(hx, T, mw, hh, a, b);
+      c.translate(g.x0, g.y0 + (t1 - b) / span * mh);
+      c.lineCap = 'round'; c.lineJoin = 'round';
+      c.strokeStyle = 'rgba(0,0,0,0.75)'; c.lineWidth = 4.4; c.stroke(p2);
+      c.strokeStyle = hx.col; c.lineWidth = 2.6; c.stroke(p2);
+    }
+  }
+  c.restore();
+}
+// the list pane in the X view: the head (the name, on how many; "N of M" under a cap or a cut), a row per frequency
+// (its colour, MHz, its VFO or "earlier", the ID's latest bearing there in the span, last heard, an activity strip)
+function bhXRender(P, pname) {
+  const W = bhXW(), T = bhXTrCur(), k = $id('bh-idk'), nm = $id('bh-idnm'), xl = $id('bh-xl');
+  const kt = W ? `${pname} · ${W.total} frequenc${W.total === 1 ? 'y' : 'ies'}` : `${pname} · every frequency…`;
+  if (k.textContent !== kt) k.textContent = kt;
+  const parts = [];
+  if (W && W.n < W.total) parts.push(`${W.n} of ${W.total} listed`);
+  if (T && T.ids.length < T.total) parts.push(`traces: ${T.ids.length} of ${T.total}`);
+  if (T && (T.flags & 16)) parts.push('a part (read limit)');
+  if (bhIdOver()) parts.push(`no traces over ${bhSpanName(bhIdSpanMax())}`);
+  if (bhX.trErr) parts.push('traces refused');
+  const nt = parts.join(' · ');
+  if (nm.textContent !== nt) nm.textContent = nt;
+  const tip = (W && W.n < W.total ? `The receiver lists the ${W.n} frequencies the ID was heard on most recently. ` : '') +
+              (T && T.ids.length < T.total ? `Traces are drawn for the ${T.ids.length} frequencies heard most recently in the span; the history counts all of them up to the receiver's cap. ` : '') +
+              (T && (T.flags & 16) ? 'The receiver reached its read limit: the traces are of the newest part of the span. ' : '');
+  if (tipText(nm) !== tip) nm.title = tip;
+  const sub = bhSubjStatus(bhVfo()), cur = sub ? Math.round(+sub.mhz * 1e4) / 1e4 : 0;
+  const L = T ? {t0: T.t0, t1: T.t1} : null;
+  const html = !W ? '' : W.tracks.map(e => {
+    const k = (+e.mhz).toFixed(4), col = bhXCol(+e.mhz), tr = T && T.byH.get(e.h), to = bhXWhere(e), sh = bhXColShared(W, +e.mhz);
+    let b = null;
+    if (tr) for (let r = 0; r < T.rows; r++) if (tr.w[r] && tr.brg[r] !== 0xFFFF) { b = tr.brg[r] / 10; break; }
+    const on = !to ? 'not open' : to.vfo >= 0 ? 'D' + to.vfo : 'earlier', here = bhIdSameMhz(+e.mhz, cur);
+    const ttl = `${k} MHz (${!to ? 'no VFO on it and not in the earlier frequencies: cannot be opened now' : to.vfo >= 0 ? 'VFO ' + to.vfo + ' is on it' : 'no VFO on it now'}): first heard ${bhTime(+e.first, false, true)}, last ${bhTime(+e.last, false, true)}` +
+                (b !== null ? `, latest bearing in the span ${Math.round(b)}°` : '') + (sh.length ? `; its colour shared with ${sh.join(', ')} (more frequencies than colours)` : '') +
+                (to ? ` - press: ${pname}'s history on this frequency${here ? ' (the pick\'s own)' : ''}` : '');
+    return `<button type="button" class="bh-xr${k === bhX.hl ? ' hl' : ''}" role="listitem" data-k="${k}" title="${digEsc(ttl)}"${to ? '' : ' aria-disabled="true"'}>` +
+           `<i class="bh-idc" style="background:${col}"></i><span class="m">${k} MHz${sh.length ? ' *' : ''}</span><span class="u">${on}</span>` +
+           `<span class="b">${b !== null ? Math.round(b) % 360 + '°' : '—'}</span><span class="l">${bhIdLastTxt(+e.last)}</span>` +
+           (L ? bhIdStrip({h: e.h, f: e.first, l: e.last}, L, T, col) : '<span class="bh-ida"></span>') + '</button>';
+  }).join('');
+  if (xl.dataset.html === html) return;
+  xl.dataset.html = html;
+  bhX.rebuilds++;
+  const ae = document.activeElement, fk = ae && xl.contains(ae) ? ae.dataset.k : null;
+  xl.innerHTML = html;
+  if (fk !== null) { const r = xl.querySelector(`[data-k="${fk}"]`); if (r) r.focus({preventScroll: true}); }
 }
 
 // --- the graph showing a replay (W2 / W3 of the bearings-window job, 2026-11-24) -------------
@@ -43357,8 +44202,8 @@ function bhLocT(ms, withS, withDay) {   // a replay's time (its own clock: shown
 
 // --- the histogram: asked for the span shown, one row per pixel row at most --
 function bhGeom() {
-  const cv = $id('bh-hist');
-  const w = cv.clientWidth, h = cv.clientHeight;
+  const cv = $id('bh-hist'), sz = bhSize(cv);
+  const w = sz.w, h = sz.h;
   return {cv, w, h, x0: BH_GUT + BH_ACT + 2, x1: w - 4, y0: 2, y1: h - BH_MARG - BH_AX - 2, my0: h - BH_MARG - BH_AX, my1: h - BH_AX - 2};
 }
 // The rows asked for: each a whole number of the store's rows (seconds;
@@ -43436,7 +44281,8 @@ function bhOnBinary(v, buf) {
     // (an ID's history: its handle is its subject - the answer says vfo -1 and the track)
     const H = {vfo: bhIdIsH(gs) ? gs : vfo < 0 ? 'T' + track : vfo, track, t0: v.getFloat64(24, true), t1: v.getFloat64(32, true), rows, cols,
                vmax: v.getFloat32(48, true), src_s: v.getUint32(52, true), north: v.getUint32(56, true) === 1};
-    if (bhTrack !== null && H.track !== bhTrack) return;   // asked before a retune
+    // (asked before a retune; an ID on every frequency: track 0 - its subject names no track)
+    if (bhTrack !== null && H.track !== bhTrack && !(typeof gs === 'string' && gs[0] === 'X')) return;
     bhHistReq = req;
     H.cells = new Uint8Array(buf, o, rows * cols); o += rows * cols;
     H.mon = new Uint8Array(buf, o, rows); o += rows;
@@ -43472,6 +44318,7 @@ function bhOnBinary(v, buf) {
     return;
   }
   if (sub === 3) { bhIdOnTraces(v, buf); return; }
+  if (sub === 4) { bhActOnBinary(v, buf); return; }
   if (sub === 2) {
     if (buf.byteLength < 64 + 360) return;
     const vfo = v.getInt32(8, true);
@@ -43499,8 +44346,39 @@ let bhWfDirty = false;
 setInterval(() => { if (bhWfDirty && bhReady && bhShown()) { bhWfDirty = false; bhDrawWf(); } }, 100);
 
 // --- drawing -------------------------------------------------------------------
+// The sizes of the window's canvases (client width / height), measured once per layout change and kept (fix round
+// 1, F6): a wheel / drag / hover step writes the side panel and then draws, and the draw's size read forced a layout
+// of 2-5 ms a step in the big layout. Measured again after a layout change - the layout switches mark it
+// (bhSizeDirty: maximise / restore, a resize, the strip shown / hidden, Live / File, the IDs' pane and control,
+// the Bearings shown in the panel), and a ResizeObserver keeps every other change right (it also redraws, and asks the
+// graph again when its height changed: its rows follow it)
+const bhSizes = new WeakMap();
+let bhSizeRO = null, bhSizeGen = 0;
+function bhSizeDirty() { bhSizeGen++; }
+window.addEventListener('resize', bhSizeDirty);
+function bhSize(el) {
+  if (!el) return {w: 0, h: 0};
+  const s = bhSizes.get(el);
+  if (s && s.g === bhSizeGen) return s;
+  const n = {w: el.clientWidth, h: el.clientHeight, g: bhSizeGen};
+  bhSizes.set(el, n);
+  if (!s && typeof ResizeObserver === 'function') {
+    if (!bhSizeRO) bhSizeRO = new ResizeObserver(es => {
+      let ch = false, rows = false;
+      for (const e of es) {
+        const t = e.target, o = bhSizes.get(t), m = {w: t.clientWidth, h: t.clientHeight, g: bhSizeGen};
+        if (!o || o.w !== m.w || o.h !== m.h) { ch = true; if (t.id === 'bh-hist' && (!o || o.h !== m.h)) rows = true; }
+        bhSizes.set(t, m);
+      }
+      if (ch) bhDrawSoon();
+      if (rows && bhShown()) bhQuery(150);
+    });
+    bhSizeRO.observe(el);
+  }
+  return n;
+}
 function bhFit(cv) {
-  const dpr = window.devicePixelRatio || 1, w = Math.max(1, Math.round(cv.clientWidth * dpr)), h = Math.max(1, Math.round(cv.clientHeight * dpr));
+  const sz = bhSize(cv), dpr = window.devicePixelRatio || 1, w = Math.max(1, Math.round(sz.w * dpr)), h = Math.max(1, Math.round(sz.h * dpr));
   if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
   const c = cv.getContext('2d');
   c.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -43509,6 +44387,7 @@ function bhFit(cv) {
 function bhDraw() {
   if (!bhReady || !bhShown()) return;
   bhDrawHist();
+  bhOvDraw();   // (the overview: its bracket follows the view whatever the graph draws)
   bhDrawWf();
 }
 function bhDrawSoon() {   // once per frame however often the pointer moves
@@ -43625,9 +44504,10 @@ function bhDrawHist() {
     // (an ID picked: its name first - the graph is its history; over span_max the frequency's, said so)
     const P = im === 'p' ? bhUi.id : null, pn = P ? bhIdName(bhIdEntry(bhIdHandle(bhIdSubj().track, P.tid)) || {id: P.tid, label: P.label, plugin: P.pl, packet: P.pk}) : '';
     const idw = P ? (bhIdIsH(gs) ? `${escapeHtml(pn)} on ` : '') : im === '*' ? 'Every ID · ' : '';
+    const xc = typeof gs === 'string' && gs[0] === 'X';
     const over = P && !bhIdIsH(gs) ? ` <span class="w" title="The receiver gives an ID's own history for spans up to ${bhSpanName(bhIdSpanMax())}: zoom in for ${escapeHtml(pn)}'s">${escapeHtml(pn)}: zoom in</span>`
                : im === '*' && bhIdOver() ? ` <span class="w" title="The receiver gives traces for spans up to ${bhSpanName(bhIdSpanMax())}: zoom in for them">no traces: zoom in</span>` : '';
-    bhCap(`<span class="t">History · ${idw}${escapeHtml(bhSubjName(vfo))} ${H ? '· ' + bhHistWords(H) : ''} · ${bhTime(t0, span < 3600, span >= 86400)} – ${bhLive() ? 'now' : bhTime(t1, span < 3600, span >= 86400)}` +
+    bhCap(`<span class="t">History · ${idw}${xc ? 'every frequency' : escapeHtml(bhSubjName(vfo))} ${H ? '· ' + bhHistWords(H) : ''} · ${bhTime(t0, span < 3600, span >= 86400)} – ${bhLive() ? 'now' : bhTime(t1, span < 3600, span >= 86400)}` +
           (H && H.src_s === 60 ? ' · per minute' : '') + '</span>' +
           (bhIsTk(vfo) ? ' <span class="w" title="No VFO is on this frequency: nothing is recorded for it now. Tune a VFO to it to record it again (its history continues)">not recorded now</span>' : '') + over,
           false, bhIdIsH(gs) ? BH_CAP_TIP_ID : im === '*' ? BH_CAP_TIP_EVERY : null);
@@ -43657,6 +44537,7 @@ function bhDrawHist() {
     c.restore();
     // every ID: their traces over the whole signal (dimmed)
     if (!rp && bhIdMode() === '*' && !bhIdOver()) bhIdDrawTraces(c, g, t1, span);
+    if (!rp && bhXOn() && !bhIdOver()) bhXDrawTraces(c, g, t1, span);
     // activity: green = the signal there (frames), dark = watched without, hatched = not recorded
     for (let r = 0; r < H.rows; r++) {
       const y = g.y0 + (t1 - H.t1 + r * (H.t1 - H.t0) / H.rows) / span * mh, hh = Math.max(1, (H.t1 - H.t0) / H.rows / span * mh);
@@ -43721,9 +44602,10 @@ function bhDrawHist() {
   }
   // the strongest bearing of each row + of the span (under the moment; not over the IDs' traces - their lines)
   bhPeakPts = [];
-  if (H && H.rows > 0 && bhUi.peak !== false && !(bhIdMode() === '*' && !bhIdOver())) bhDrawPeak(c, g, H, t1, span);
+  if (H && H.rows > 0 && bhUi.peak !== false && !(bhIdMode() === '*' && !bhIdOver()) && !(bhXOn() && bhXTrCur())) bhDrawPeak(c, g, H, t1, span);
   bhSelDraw(c, g, bhSelYOf(g));
   bhArchMarks(c, g, t1, span);
+  bhNavMarkDraw(c, g, t1, span);
   // the pointer (at once, before the receiver's answer), the pinned moment, the moment shown
   const yOf = ms => g.y0 + (t1 - ms / 1000) / span * mh, inM = y => y >= g.y0 && y <= g.y1;
   if (bhHover && bhHover.src === 'hist' && bhHover.vfo === vfo) {
@@ -43733,6 +44615,19 @@ function bhDrawHist() {
   bhRpHead = null;
   if (bhPin && bhPin !== bhView && bhPin.vfo === vfo && inM(yOf(bhPin.t_ms))) bhMomentLine(c, bhPin, BH_GUT, g.x1, g.x0, mw, yOf(bhPin.t_ms), true);
   if (bhView && bhView.vfo === vfo && inM(yOf(bhView.t_ms))) bhMomentLine(c, bhView, BH_GUT, g.x1, g.x0, mw, yOf(bhView.t_ms), false);
+}
+// a jump's target marked for a moment (bhNavMarkSet): a bracket in the gutter and a faint band across the graph
+function bhNavMarkDraw(c, g, t1, span) {
+  const M = bhNavMark;
+  if (!M || performance.now() >= M.until) return;
+  const mh = g.y1 - g.y0, ya = g.y0 + (t1 - M.t1 - 1) / span * mh, yb = g.y0 + (t1 - M.t0) / span * mh;
+  const a = Math.max(g.y0, Math.min(ya, yb - 2)), b = Math.min(g.y1, Math.max(yb, a + 2));
+  if (b < g.y0 || a > g.y1) return;
+  c.save();
+  c.fillStyle = 'rgba(253,216,158,0.12)'; c.fillRect(g.x0, a, g.x1 - g.x0, b - a);
+  c.strokeStyle = BH_MOMENT_COL; c.lineWidth = 2;
+  c.beginPath(); c.moveTo(BH_GUT - 4, a); c.lineTo(BH_GUT - 1, a); c.lineTo(BH_GUT - 1, b); c.lineTo(BH_GUT - 4, b); c.stroke();
+  c.restore();
 }
 // the recording graph's words: its frame as the receiver applied it, the rows without its heading, the archives
 function bhHistWords(H) {
@@ -44091,7 +44986,7 @@ function bhWfImage(rows, cap, iw) {
   return W;
 }
 function bhWfGeom() {
-  const cv = $id('bh-wf'), w = cv.clientWidth, h = cv.clientHeight;
+  const cv = $id('bh-wf'), sz = bhSize(cv), w = sz.w, h = sz.h;
   return {cv, w, h, x0: 40, x1: w - 4, y0: 2, y1: h - BH_AX - 2};
 }
 function bhDrawWf() {
@@ -44258,12 +45153,15 @@ function bhTkGroup(v) {
     : '';
   return bhTkGroupHtml;
 }
-// a text's width in an element's font (px)
+// a text's width in an element's font (px). The font read from the element's style once per layout change (bhSizeDirty:
+// reading style after a wheel step's writes forced a style recalculation)
 let bhTextCv = null;
+const bhFonts = new WeakMap();
 function bhTextW(t, el) {
   if (!bhTextCv) bhTextCv = document.createElement('canvas').getContext('2d');
-  const cs = getComputedStyle(el);
-  bhTextCv.font = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+  let f = bhFonts.get(el);
+  if (!f || f.g !== bhSizeGen) { const cs = getComputedStyle(el); f = {g: bhSizeGen, f: `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`}; bhFonts.set(el, f); }
+  bhTextCv.font = f.f;
   return bhTextCv.measureText(t).width;
 }
 // --- the side panel: the moment shown, the store -------------------------------
@@ -44292,6 +45190,9 @@ function bhRenderSide() {
   }
   const sp = $id('bh-span'), now = $id('bh-now');
   const RV = bhRvGet();
+  const gb = $id('bh-gobtn'), gh = !bhNavCan();
+  if (gb && gb.hidden !== gh) { gb.hidden = gh; if (gh && bhPopOn === 'go') bhPopClose(false); }
+  if (typeof bhNavRender === 'function') bhNavRender();
   if (RV) {
     // a replay shown: the span of its timeline (the shorter spans, All = the whole replay); Now is All
     const s = Math.round(RV.span / 1000), all = RV.all;
@@ -44342,8 +45243,11 @@ function bhRenderSide() {
         `<button type="button" class="bh-x" onclick="bhCloseMoment()" title="${rp ? 'The live DoA again (Esc) - the replay stays loaded: Play or pointing at the graph shows it here again; its Close under the graph closes it' : 'Back to the live DoA (Esc)'}">${icon('close')}<span>Live</span></button></div>` +
         (o.gap ? `${escapeHtml(bhSubjName(o.vfo, o.mhz))} · <span class="w">${rp ? 'No row of the replay here' : o.idh ? (o.cut ? 'Not heard in what was read (the receiver\'s read limit)' : o.part ? bhIdPartGap(o) : 'Not heard there') : 'Nothing recorded'}</span>` :
         // (a picked ID's moment: its name, its bearing and confidence - its own)
+        // (an ID on every frequency: its name, then the frequency of the point - "1203 · 460.1250 MHz · 140.0°")
+        (o.idh && o.idh[0] === 'X' ? `<i class="bh-idc" style="background:${rdfTidColor(bhIdOfMoment(o).id)}"></i> ${digEsc(bhIdName(bhIdOfMoment(o)))} · ` +
+           (o.xmhz ? `<i class="bh-idc" style="background:${bhXCol(o.xmhz)}"></i> ${(+o.xmhz).toFixed(4)} MHz` : 'every frequency') :
         `${bhIsTk(o.vfo) ? escapeHtml(bhSubjName(o.vfo, o.mhz)) : 'D' + o.vfo + (o.mhz ? ' ' + (+o.mhz).toFixed(4) + ' MHz' : '')}` +
-        (o.idh ? ` · <i class="bh-idc" style="background:${rdfTidColor(bhIdOfMoment(o).id)}"></i> ${digEsc(bhIdName(bhIdOfMoment(o)))}` : '') +
+        (o.idh ? ` · <i class="bh-idc" style="background:${rdfTidColor(bhIdOfMoment(o).id)}"></i> ${digEsc(bhIdName(bhIdOfMoment(o)))}` : '')) +
         ` · ${!Number.isFinite(o.peak) ? 'no bearing' : o.north ? bhDeg(o.peak) : bhDeg(o.peak) + ' (relative)'}` +
         (Number.isFinite(+o.conf) ? ` · conf ${(+o.conf).toFixed(2)}` : '') + (o.snr !== null && o.snr !== undefined ? ` · ${o.snr} dB` : '') +
         (rp ? '' : o.lat === null || o.lat === undefined ? `<br><span class="w" title="${o.idh ? 'The recording has no position of the station for that second (none then, or recorded by an older receiver): the ID\'s bearing is not drawn on the map' : 'The station had no position at that moment: the lobe is not drawn on the map'}">Not on the map: no position</span>`
@@ -44480,12 +45384,12 @@ function bhDelete() {
 // --- the pointer on the history ----------------------------------------------
 // zone: 'm' the matrix, 'act' the activity strip and the time labels (a
 // row's moment at any bearing), 'marg' the bearings strip below (no time)
-function bhPos(e) {
-  const g = bhGeom(), r = g.cv.getBoundingClientRect();
+function bhPos(e, rect) {
+  const g = bhGeom(), r = rect || g.cv.getBoundingClientRect();
   const x = e.clientX - r.left, y = e.clientY - r.top;
   const zone = y >= g.my0 - 1 ? (x >= g.x0 ? 'marg' : null) : y <= g.y1 ? (x < g.x0 ? 'act' : 'm') : null;
   const V = bhGV(), t1 = V.t1, span = V.span;   // (t: a replay's timeline in s while the graph shows one - p.rp)
-  return {x, y, zone, g, rp: V.rp, t: t1 - (Math.min(Math.max(y, g.y0), g.y1) - g.y0) / (g.y1 - g.y0) * span,
+  return {x, y, zone, g, r, rp: V.rp, t: t1 - (Math.min(Math.max(y, g.y0), g.y1) - g.y0) / (g.y1 - g.y0) * span,
           b: Math.min(359.99, Math.max(0, (x - g.x0) / (g.x1 - g.x0) * 360))};
 }
 function bhInside(cv, e) { const r = cv.getBoundingClientRect(); return e.clientX >= r.left && e.clientX < r.right && e.clientY >= r.top && e.clientY < r.bottom; }
@@ -44521,7 +45425,7 @@ function bhAtOf(p, withIds) {
     a = Math.max(a, m - BH_AT_ID_MAX / 2); b = Math.min(b, a + BH_AT_ID_MAX); a = b - BH_AT_ID_MAX;
     part = true;
   } else if (ids && b - a > BH_AT_ID_MAX) { ids = false; idsAfter = true; }
-  return {vfo: v, gs, idh, ids, idsAfter, track: bhTrack, t0: a, t1: b, b: brg, frame: fr, part, row, key: `${gs}:${a}:${b}:${brg}:${fr}` + (ids ? ':i' : '')};
+  return {vfo: v, gs, idh, ids, idsAfter, track: idh && idh[0] === 'X' ? null : bhTrack, t0: a, t1: b, b: brg, frame: fr, part, row, key: `${gs}:${a}:${b}:${brg}:${fr}` + (ids ? ':i' : '')};
 }
 // an ID's moment not found in the hour asked of a longer row (the receiver answers an ID's moment over an hour at most)
 function bhIdPartGap(o) { return `Not heard ${bhTime(o.part[0], true)} – ${bhTime(o.part[1], true)}: the hour asked of the ${bhDurShort(o.part[2] * 1000)} row (an ID's moment: an hour a question) - point nearer its seconds or zoom in`; }
@@ -44588,7 +45492,8 @@ function bhOnAt(m) {
     const num = x => typeof x === 'number' && Number.isFinite(x) ? x : null;
     o = m.found ? {vfo: q.vfo, idh: q.idh, tid: typeof m.tid === 'string' ? m.tid : '', t_ms: (+m.t + 0.5) * 1000, src: 'hist',
                    peak: num(m.brg) !== null ? ((m.brg % 360) + 360) % 360 : NaN, conf: num(m.conf) !== null ? m.conf : NaN, north: !!m.north,
-                   hdg: m.hdg, lat: num(m.lat), lon: num(m.lon), arch: !!m.arch, cut: !!m.cut}
+                   hdg: m.hdg, lat: num(m.lat), lon: num(m.lon), arch: !!m.arch, cut: !!m.cut,
+                   xmhz: q.idh[0] === 'X' && num(m.mhz) !== null && m.mhz > 0 ? m.mhz : null}
                 : {vfo: q.vfo, idh: q.idh, t_ms: 500 * (q.t0 + q.t1 + 1), src: 'hist', gap: true, cut: !!m.cut, part: q.part ? [q.t0, q.t1, q.row] : null};
     if (o.lat === null || o.lon === null) { o.lat = null; o.lon = null; }
     // (its frame's north and heading - the frame's own, as a lobe would be turned: bhTurnLobe - for the polar plot)
@@ -44741,7 +45646,10 @@ function bhEscKey(e) {
   if (e.key !== 'Escape' || !bhReady || e.defaultPrevented) return;
   const t = e.target;
   if (t && t.closest && t.closest('input,textarea,select,[contenteditable]')) return;   // (a field's own Esc)
-  if (!bhEscOther()) bhCloseMoment();
+  if (bhEscOther()) return;
+  // (one press, one effect: a moment shown is let go first; then a maximised window with the focus in it is restored)
+  if (!(bhPin || bhView || bhPinKey || (bhRpOpen() && bhRpHold) || bhRpAnchor) && bhMaxWas && bhMaxFocusIn()) { bhMaxSet(false); return; }
+  bhCloseMoment();
 }
 
 // --- the replay of the span shown (⏯ LOG REPLAY's second source) -----------------
@@ -45197,7 +46105,7 @@ function bhWheel(e) {
   bhRenderSide();
   bhDraw();
   bhQuery(150);
-  if (bhHover) bhHistScrub(bhPos(e));   // (the moment under the pointer of the new span)
+  if (bhHover) bhHistScrub(bhPos(e, p.r));   // (the moment under the pointer of the new span - the place read at the step's start)
 }
 // the live waterfall: a frame a row, already in the page - shown at once
 function bhWfRowAt(e) {
@@ -45298,7 +46206,7 @@ function bhIdSpanMax() { return bhIdCap() && +bhStatus.ids.span_max > 0 ? +bhSta
 function bhIdHex(s) { let h = ''; for (const b of new TextEncoder().encode(s)) h += (b < 16 ? '0' : '') + b.toString(16); return h; }
 // (a filter is at most 100 bytes: cut at a character's boundary)
 function bhIdHexCut(s) { let h = ''; for (const ch of s) { const x = bhIdHex(ch); if ((h.length + x.length) / 2 > 100) break; h += x; } return h; }
-function bhIdIsH(s) { return typeof s === 'string' && s[0] === 'I'; }
+function bhIdIsH(s) { return typeof s === 'string' && (s[0] === 'I' || s[0] === 'X'); }   // (an ID's history: on one frequency, or on every one)
 // The frequency whose IDs are asked about: {v (the VFO number or T<track>), track, mhz, sk}, or null - outside
 // coherent mode, without the capability, while the subject is pending or not listed by the receiver
 function bhIdSubj() {
@@ -45357,12 +46265,17 @@ function bhIdTidOf(h) {
   try { return new TextDecoder().decode(Uint8Array.from(x.match(/../g) || [], b => parseInt(b, 16))); } catch (e) { return ''; }
 }
 // the entry (the list's, the search's) of a moment's ID, else one made of what the moment knows
-function bhIdOfMoment(o) { return bhIdEntry(o.idh) || {id: o.tid || bhIdTidOf(o.idh) || '?'}; }
+function bhIdOfMoment(o) {
+  const P = bhUi.id;   // (an ID on every frequency: the pick's names - no list entry has its X handle)
+  if (typeof o.idh === 'string' && o.idh[0] === 'X' && P && P.tid === (o.tid || bhIdTidOf(o.idh))) return {id: P.tid, label: P.label, plugin: P.pl, packet: P.pk};
+  return bhIdEntry(o.idh) || {id: o.tid || bhIdTidOf(o.idh) || '?'};
+}
 // the graph's subject: the picked ID's handle, else the frequency (bhVfo)
 // (over span_max the receiver has no ID's history: the frequency's graph then - its caption says why)
 function bhGSubj() {
   const v = bhVfo();
   if (v === null || !bhIdPickOn() || bhIdOver()) return v;
+  if (bhXOn()) return bhXHandle();
   return bhIdHandle(bhIdSubj().track, bhUi.id.tid);
 }
 // the span shown is longer than the receiver gives traces and an ID's history for (status ids.span_max)
@@ -45457,6 +46370,7 @@ function bhIdCmd(what, S) {
 }
 // the view moved / a histogram was asked: the list and the traces for the same view (bhQuery)
 function bhIdViewMoved() {
+  if (bhXOn()) { bhXTrAsk(); return; }   // (the frequency's IDs list and traces: hidden in the X view - not fetched)
   if (!bhIdNeed() || !(bhId.dir && bhId.dir.total > 0)) return;
   bhIdWant('q', 'list');
   if (!bhIdOver()) bhIdWant('t', 't');
@@ -45499,7 +46413,7 @@ function bhIdSync() {
   const re = bhId.recheck && bhIdPickOn() && bhId.recheck === bhId.okTid;
   if ((bhIdPickWaits() || re) && !(out('check') && bhId.k.q.fly.tid === bhUi.id.tid)) bhIdWant('q', 'check');
   if (!bhId.dir) { if (!out('probe')) bhIdWant('q', 'probe'); }
-  else if (bhId.dir.total > 0) {
+  else if (bhId.dir.total > 0 && !bhXOn()) {   // (the X view hides the list: not fetched)
     if (!bhId.list && !out('list')) bhIdWant('q', 'list');
     // (the traces of the filter and frame shown - none, or another's: asked; a lost answer is asked again)
     if (!bhIdTrCur() && !bhIdOver() && !out('t')) bhIdWant('t', 't');
@@ -45548,6 +46462,7 @@ function bhIdOnIds(m) {
         if (e || !complete) {
           bhId.okTid = f.sk + '|' + P.tid;
           if (e && +e.last > P.last) P.last = +e.last;
+          if (e && +e.first > 0) P.first = +e.first;   // (its first heard second: the go-to's edge)
           if (e && !P.label && e.label) P.label = e.label;
           if (!re) bhIdEndOfPick(P, !!e);
           bhSave(); bhReconcile(); bhTkKick();
@@ -45579,6 +46494,7 @@ function bhIdOnIds(m) {
 }
 // the traces (binary type 12 sub 3): per ID the bearing per row (0.1 deg; 0xFFFF none) and its points per row
 function bhIdOnTraces(v, buf) {
+  if (buf.byteLength >= 12 && bhX.trFly && v.getUint32(8, true) === bhX.trFly.req) { bhXOnTraces(v, buf); return; }
   const K = bhId.k.t, f = K.fly;
   if (buf.byteLength < 64 || !f || v.getUint32(8, true) !== f.req) return;
   K.fly = null;
@@ -45621,10 +46537,19 @@ function bhIdOnTraces(v, buf) {
 // status said, or a race): the question ends; an ID's history / moment refused falls back to the whole signal
 function bhIdOnErr(m) {
   if (!m) return;
-  if (m.q === 'BRG_HIST_IDT') { const K = bhId.k.t; if (K.fly && K.fly.req === m.req) { K.fly = null; bhIdPump(); } return; }
+  if (m.q === 'BRG_HIST_IDT') {
+    if (bhX.trFly && bhX.trFly.req === m.req) { bhX.trFly = null; bhX.trErr = typeof m.err === 'string' ? m.err : 'refused'; bhRenderSide(); return; }
+    const K = bhId.k.t; if (K.fly && K.fly.req === m.req) { K.fly = null; bhIdPump(); } return;
+  }
+  if (m.q === 'BRG_HIST_IDW' && bhX.fly && bhX.fly.req === m.req) { bhX.fly = null; return; }
   if (m.q === 'BRG_HIST_Q' && bhQFly && m.req >= bhQFly.req) {
     bhQFly = null;
-    if (bhIdIsH(bhQSubjOf(m.req))) {
+    const xs = bhQSubjOf(m.req);
+    if (typeof xs === 'string' && xs[0] === 'X' && bhUi.idx) {
+      // (the ID on every frequency refused: said; back to its frequency's pick - not the whole signal)
+      bhToast(`The receiver refused the ID's history on every frequency` + (typeof m.err === 'string' && m.err ? ` (${m.err})` : '') + ': its history on this frequency is shown');
+      bhUi.idx = null; bhSave(); bhReconcile();
+    } else if (bhIdIsH(xs)) {
       // (said: the graph goes back to the whole signal - not silently)
       const P = bhUi.id, nm = P ? bhIdName({id: P.tid, label: P.label, plugin: P.pl, packet: P.pk}) : 'the ID';
       bhToast(`The receiver refused ${nm}'s history for this span` + (typeof m.err === 'string' && m.err ? ` (${m.err})` : '') + ': the whole signal is shown');
@@ -45634,10 +46559,21 @@ function bhIdOnErr(m) {
     return;
   }
   if (m.q === 'BRG_HIST_AT' && bhAtFly && bhAtFly.req === m.req) { bhAtFly = null; bhAtPump(); }
+  // (a jump refused - an unknown subject: said; the overview's: none drawn, asked again with the next subject / minute)
+  if (m.q === 'BRG_HIST_NEXT' && bhNav.fly && bhNav.fly.req === m.req) {
+    bhNav.fly = null; bhNavRender();
+    bhNavSay('The receiver refused the search' + (typeof m.err === 'string' && m.err ? ` (${m.err})` : ''));
+  }
+  if (m.q === 'BRG_HIST_ACT' && bhAct.fly && bhAct.fly.req === m.req) {
+    const f = bhAct.fly;
+    bhAct.fly = null;
+    bhActUnknown(f, 'the receiver refused it' + (typeof m.err === 'string' && m.err ? ` (${m.err})` : ''));
+  }
 }
 // the frequency's recording deleted from this page: what was known of its IDs goes; asked again (the probe - none
 // left: the window without IDs; a pick checked again - gone: the whole signal)
 function bhIdDeleted() {
+  bhActDrop();   // (the overviews: the store changed)
   bhId.dir = null; bhId.list = null; bhId.tr = null; bhId.found = null; bhId.okTid = ''; bhId.recheck = ''; bhIdTrImg = null;
   for (const k of ['q', 't']) { bhId.k[k].fly = null; bhId.k[k].want = {}; }
   bhReconcile();
@@ -45722,7 +46658,9 @@ function bhMomentMarks(o) {
 // --- choosing ---------------------------------------------------------------------------------------------------
 // the control next to the frequency: '' the whole signal, '*' every ID, 'p' the pick (as it is)
 function bhIdSetMode(val) {
-  if (val === 'p') return;
+  if (val === 'p') { if (bhUi.idx) bhXSet(false); return; }
+  if (val === 'x') { bhXSet(true); return; }
+  bhUi.idx = null;
   const S = bhIdSubj();
   bhUi.id = null;
   bhUi.idm = val === '*' && S ? '*' : '';
@@ -45740,7 +46678,7 @@ function bhIdPick(e) {
   if (bhIdPickOn() && bhUi.id.tid === e.id) { bhIdSetMode(''); return; }
   const [t0, t1] = bhRange(), last = +e.last || +e.l || 0, live = bhLive();
   const end = live && last >= bhNow() - BH_ID_HEARD ? 0 : !live && last >= t0 && last < t1 ? t1 : last + 1;
-  bhUi.id = {mhz: S.mhz, tid: e.id, t1: Math.min(end, bhNow()), last, label: e.label || '', pl: e.plugin || '', pk: !!e.packet};
+  bhUi.id = {mhz: S.mhz, tid: e.id, t1: Math.min(end, bhNow()), last, first: +e.first || 0, label: e.label || '', pl: e.plugin || '', pk: !!e.packet};
   bhUi.idTab = 'ids';
   bhId.okTid = S.sk + '|' + e.id;   // (it came from the receiver's answer: no check needed)
   bhId.gaveUp = false; bhId.lost = false; bhId.hAsk = null;
@@ -45751,6 +46689,7 @@ function bhIdPick(e) {
 // only when the receiver's answer says it was heard within BH_ID_HEARD; else ending at its last heard second. A view
 // the user set (t1 > 0) stays
 function bhIdEndOfPick(P, heard) {
+  if (bhUi.idx && bhUi.idx.tid === P.tid && bhUi.idx.pl === P.pl) { bhX.endWait = !(P.t1 > 0); return; }   // (the X view: bhXEnd)
   if (P.t1 > 0) return;
   if (!bhIsTk(bhVfo()) && heard && P.last >= bhNow() - BH_ID_HEARD) return;
   P.t1 = P.last > 0 ? P.last + 1 : 0;
@@ -45904,6 +46843,7 @@ function bhIdRowHtml(e, L, T, sel) {
 // The ID parts of the window, built only when their inputs change (compared by content); the moment's marks on the
 // rows toggled for the rows that change (bhIdMarkRows). Nothing is touched while the IDs are not shown and were not
 function bhIdRender() {
+  bhXSync();
   const shown = bhIdShown(), sel = $id('bh-idm');
   if (!sel) return;
   const pane = $id('bh-wf') && $id('bh-wf').parentElement, tabs = $id('bh-ptabs'), box = $id('bh-ids');
@@ -45916,11 +46856,13 @@ function bhIdRender() {
   // (the count: of an answer to the filter typed only - "found" with a filter)
   // (cut by the receiver's read limit: at least that many - "+")
   const cnt = !Lc ? '' : ` (${Lc.total.toLocaleString()}${Lc.cut ? '+' : ''}${bhId.q ? ' found' : ''})`;
+  const XW = P ? bhXW() : null, xon = bhXOn();
   const opts = !shown ? '' : '<option value="">Whole signal</option>' + `<option value="*">Every ${digEsc(word)}${cnt}</option>` +
-               (P ? `<option value="p">${digEsc(pname)}</option>` : '');
-  if (sel.hidden === shown) { sel.hidden = !shown; const hd = $id('bh-head'); if (hd) hd.classList.toggle('ids', shown); }
+               (P ? `<option value="p">${digEsc(pname)}${XW && XW.total >= 2 ? ' · ' + digEsc(bhSubjName(bhVfo())) : ''}</option>` : '') +
+               (P && bhXCap() && (xon || (XW && XW.total >= 2)) ? `<option value="x">${digEsc(pname)} · every frequency${XW ? ' (' + XW.total + ')' : ''}</option>` : '');
+  if (sel.hidden === shown) { sel.hidden = !shown; bhSizeDirty(); const hd = $id('bh-head'); if (hd) hd.classList.toggle('ids', shown); }
   if ((sel.dataset.html || '') !== opts && document.activeElement !== sel) { sel.dataset.html = opts; sel.innerHTML = opts; }
-  if (shown && document.activeElement !== sel && sel.value !== mode) sel.value = mode;
+  if (shown && document.activeElement !== sel && sel.value !== (xon ? 'x' : mode)) sel.value = xon ? 'x' : mode;
   if (shown) {   // (the closed control as wide as its choice: measured when the choice's text changes)
     const txt = sel.options[sel.selectedIndex] ? sel.options[sel.selectedIndex].textContent : '';
     if (bhId.wTxt !== txt) { bhId.wTxt = txt; const w = Math.min(150, Math.ceil(bhTextW(txt, sel)) + 30) + 'px'; if (sel.style.width !== w) sel.style.width = w; }
@@ -45934,12 +46876,14 @@ function bhIdRender() {
     const bl = $id('bh-pt-live'), bi = $id('bh-pt-ids');
     if (bl.getAttribute('aria-pressed') !== String(tab === 'live')) { bl.setAttribute('aria-pressed', String(tab === 'live')); bi.setAttribute('aria-pressed', String(tab === 'ids')); }
   }
-  if (pane && pane.classList.contains('ids') !== (tab === 'ids')) { pane.classList.toggle('ids', tab === 'ids'); bhDrawWf(); setTimeout(bhSync, 0); }
+  if (pane && pane.classList.contains('ids') !== (tab === 'ids')) { bhSizeDirty(); pane.classList.toggle('ids', tab === 'ids'); bhDrawWf(); setTimeout(bhSync, 0); }
   // (an earlier frequency: its moment's polar stays above the list - it has no live plot and no DoA display)
   const tkp = tab === 'ids' && bhIsTk(bhVfo());
-  if (pane && pane.classList.contains('tk') !== tkp) { pane.classList.toggle('tk', tkp); bhDrawWf(); }
+  if (pane && pane.classList.contains('tk') !== tkp) { bhSizeDirty(); pane.classList.toggle('tk', tkp); bhDrawWf(); }
   if (box && box.hidden === (tab === 'ids')) box.hidden = tab !== 'ids';
+  if (box && box.classList.contains('x') !== (xon && tab === 'ids')) box.classList.toggle('x', xon && tab === 'ids');
   if (!shown || tab !== 'ids') { bhIdMarkRows([]); return; }
+  if (xon) { bhXRender(P, pname); return; }
   const Tok = bhIdTrCur();
   // the header (its text set only when it changed)
   const k = $id('bh-idk'), nm = $id('bh-idnm');
@@ -45956,7 +46900,8 @@ function bhIdRender() {
   const lim = Lc && Lc.cut ? 'list: a part (read limit)' : '';
   // (over span_max the receiver lists the whole recording's IDs, not the span's: said)
   const dirt = Lc && Lc.mode === 'dir' ? `over ${bhSpanName(bhIdSpanMax())}: the whole recording's` : '';
-  const nt = [dirt, cut, lim, tcut || ovt].filter(Boolean).join(' · ');
+  const xt = P && XW && XW.total >= 2 && bhXCap() ? `${pname} heard on ${XW.total} frequencies` : '';
+  const nt = [xt, dirt, cut, lim, tcut || ovt].filter(Boolean).join(' · ');
   if (nm.textContent !== nt) nm.textContent = nt;
   const ntip = (dirt ? `The receiver lists the IDs of a span up to ${bhSpanName(bhIdSpanMax())}; over it, every ID of the frequency's recording (heard: in the whole recording) - zoom in for the span's. ` : '') +
                (cut ? `The receiver lists at most ${Lc.n.toLocaleString()} IDs a question: the most heard. The filter finds the others. ` : '') +
