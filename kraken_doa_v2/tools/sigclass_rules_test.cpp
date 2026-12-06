@@ -15,6 +15,8 @@
 #include "sigclass_rules.hpp"
 
 #include <cmath>
+#include <complex>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
@@ -1717,6 +1719,809 @@ void run_budget(int rounds, uint64_t seed) {
     }
 }
 
+
+// --- sweep mode (2026-12-06): R4 choose_round, R6 next_hold_ms, R9 sweep_track_gone, R10 merge_wide,
+// R11 cap_tracks, R5 busy_thresholds / hop_busy, and the worker loop's sweep variant ----------------
+
+// the plan's rounds as the contract makes them: H hops, Kp tuners, the k-th tuner's block
+// [floor(k H / Kp), floor((k + 1) H / Kp)), round r = every block's hop blo + r below its bhi
+std::vector<std::vector<int>> plan_rounds(int H, int Kp) {
+    const int R = (H + Kp - 1) / Kp;
+    std::vector<std::vector<int>> rounds(static_cast<size_t>(R));
+    for (int k = 0; k < Kp; k++) {
+        const int lo = int(int64_t(k) * H / Kp), hi = int(int64_t(k + 1) * H / Kp);
+        for (int r = 0; r < R; r++)
+            if (lo + r < hi) rounds[size_t(r)].push_back(lo + r);
+    }
+    return rounds;
+}
+
+using ChooseFn = std::function<int(const std::vector<R::SweepHop>&, const std::vector<std::vector<int>>&, int64_t, bool&)>;
+
+// mutants of R4
+int m4_view_class(const std::vector<R::SweepHop>& hop, const std::vector<std::vector<int>>& rounds, int64_t holds, bool& rr) {
+    // tier 3 by "in view" first, then the age (the reading the contract had before: breaks P3)
+    const int real = R::choose_round(hop, rounds, holds, rr);
+    if (rr) return real;
+    int best = -1;
+    int64_t best_age = 0;
+    bool best_view = false;
+    bool tier12 = false;
+    for (size_t r = 0; r < rounds.size(); r++)
+        for (int h : rounds[r])
+            if (hop[size_t(h)].hot && hop[size_t(h)].last_seq < 0) tier12 = true;
+    if (tier12) return real;
+    for (size_t r = 0; r < rounds.size(); r++) {
+        int64_t age = INT64_MAX;
+        bool view = false, hot = false;
+        for (int h : rounds[r])
+            if (hop[size_t(h)].hot) {
+                hot = true;
+                age = std::min(age, hop[size_t(h)].last_seq);
+                view = view || hop[size_t(h)].in_view;
+            }
+        if (!hot) continue;
+        if (best < 0 || (view && !best_view) || (view == best_view && age < best_age)) {
+            best = int(r);
+            best_age = age;
+            best_view = view;
+        }
+    }
+    return best;
+}
+int m4_no_rr(const std::vector<R::SweepHop>& hop, const std::vector<std::vector<int>>& rounds, int64_t holds, bool& rr) {
+    // no round-robin slot while the busy queue has rounds (breaks P1)
+    int r = R::choose_round(hop, rounds, 0, rr);
+    (void)holds;
+    return r;
+}
+int m4_rr_lowest(const std::vector<R::SweepHop>& hop, const std::vector<std::vector<int>>& rounds, int64_t holds, bool& rr) {
+    // the round robin takes the lowest round (not the oldest): breaks P1
+    const int r = R::choose_round(hop, rounds, holds, rr);
+    if (!rr) return r;
+    for (size_t i = 0; i < rounds.size(); i++)
+        if (!rounds[i].empty()) return int(i);
+    return r;
+}
+int m4_newest(const std::vector<R::SweepHop>& hop, const std::vector<std::vector<int>>& rounds, int64_t holds, bool& rr) {
+    // tier 3 newest first: breaks P3
+    std::vector<R::SweepHop> h2 = hop;
+    for (auto& s : h2)
+        if (s.last_seq >= 0) s.last_seq = 1000000000 - s.last_seq;
+    return R::choose_round(h2, rounds, holds, rr);
+}
+int m4_no_tiers(const std::vector<R::SweepHop>& hop, const std::vector<std::vector<int>>& rounds, int64_t holds, bool& rr) {
+    // the busy queue by the lower round only: breaks P2 and P3
+    const int r = R::choose_round(hop, rounds, holds, rr);
+    if (rr) return r;
+    for (size_t i = 0; i < rounds.size(); i++)
+        for (int h : rounds[i])
+            if (hop[size_t(h)].hot) return int(i);
+    return r;
+}
+
+// one run of holds: the hot / view maps from `maps(hold)`; checks P1 - P4
+std::string check_choose(const ChooseFn& f, int H, int Kp, int nholds, const std::function<void(int, std::vector<R::SweepHop>&)>& maps,
+                         bool fixed) {
+    const auto rounds = plan_rounds(H, Kp);
+    const int Rn = int(rounds.size());
+    std::vector<R::SweepHop> hop(static_cast<size_t>(H));
+    std::vector<int64_t> round_last(size_t(Rn), -1);
+    std::vector<int64_t> hop_last(size_t(H), -1);
+    int B = 0;
+    for (int k = 0; k < nholds; k++) {
+        maps(k, hop);
+        for (int h = 0; h < H; h++) hop[size_t(h)].last_seq = hop_last[size_t(h)];
+        if (k == 0 || !fixed) {
+            B = 0;
+            for (const auto& r : rounds) {
+                bool hot = false;
+                for (int h : r) hot = hot || hop[size_t(h)].hot;
+                B += hot;
+            }
+        }
+        bool rr = false;
+        const int r = f(hop, rounds, k, rr);
+        bool rr2 = false;
+        if (f(hop, rounds, k, rr2) != r || rr2 != rr) return "P4: not a function of its arguments";
+        {   // P4: shifting every look number by a constant changes nothing
+            std::vector<R::SweepHop> sh = hop;
+            for (auto& s : sh)
+                if (s.last_seq >= 0) s.last_seq += 777;
+            bool rr3 = false;
+            if (f(sh, rounds, k, rr3) != r) return "P4: depends on the absolute look numbers";
+        }
+        if (r < 0 || r >= Rn) return "no round picked";
+        // P2: a busy-slot pick while a hot never-looked hop exists holds one
+        if (k % 4 != 3) {
+            bool exists = false, has = false;
+            for (int h = 0; h < H; h++) exists = exists || (hop[size_t(h)].hot && hop_last[size_t(h)] < 0);
+            for (int h : rounds[size_t(r)]) has = has || (hop[size_t(h)].hot && hop_last[size_t(h)] < 0);
+            if (exists && !has) return "P2: a hot hop never looked at waited for one looked at before";
+        }
+        for (int h : rounds[size_t(r)]) hop_last[size_t(h)] = k;
+        round_last[size_t(r)] = k;
+        // P1: every round looked at within 4 R holds
+        for (int i = 0; i < Rn; i++)
+            if (k + 1 >= 4 * Rn && k - round_last[size_t(i)] >= 4 * Rn) return "P1: a round not looked at within 4 R holds";
+        // P3 (fixed map): no hot hop waits more than floor(4 B / 3) + 2 holds
+        if (fixed)
+            for (int h = 0; h < H; h++)
+                if (hop[size_t(h)].hot && k - hop_last[size_t(h)] > (4 * B) / 3 + 2)
+                    return "P3: a hot hop waited " + std::to_string(k - hop_last[size_t(h)]) + " holds, B " + std::to_string(B);
+    }
+    return "";
+}
+
+void run_choose(int rounds, uint64_t seed) {
+    const std::vector<std::pair<const char*, ChooseFn>> cases = {
+        {"R4 choose_round (P1 - P4)", R::choose_round},
+        {"mutant: R4 tier 3 in view before the age", m4_view_class},
+        {"mutant: R4 no round-robin slot", m4_no_rr},
+        {"mutant: R4 round robin takes the lowest round", m4_rr_lowest},
+        {"mutant: R4 tier 3 newest first", m4_newest},
+        {"mutant: R4 busy queue by the lower round", m4_no_tiers},
+    };
+    // directed scenes (the same for every seed)
+    struct D {
+        int H, Kp, n;
+        bool fixed;
+        std::function<void(int, std::vector<R::SweepHop>&)> m;
+    };
+    const std::vector<D> dir = {
+        // 3 hot rounds of 12 (H 12, 1 tuner): 2 in view, 1 not - the view-class mutant starves the third
+        {12, 1, 200, true, [](int, std::vector<R::SweepHop>& h) {
+             for (auto& s : h) s = {};
+             h[2].hot = h[5].hot = h[9].hot = true;
+             h[2].in_view = h[5].in_view = true;
+         }},
+        // every hop hot: the round robin is the only thing that reaches... and P1 with the busy queue full
+        {30, 1, 400, true, [](int, std::vector<R::SweepHop>& h) {
+             for (auto& s : h) s = {};
+             h[0].hot = h[1].hot = true;
+         }},
+        // a hot hop appears late in a high round while lower rounds keep being hot (P2)
+        {40, 2, 300, false, [](int k, std::vector<R::SweepHop>& h) {
+             for (auto& s : h) s = {};
+             for (int i = 0; i < 6; i++) h[size_t(i)].hot = true;
+             if (k >= 50) h[39].hot = true;
+         }},
+        // 6 hot rounds, 4 tuners
+        {60, 4, 400, true, [](int, std::vector<R::SweepHop>& h) {
+             for (auto& s : h) s = {};
+             for (int i : {1, 3, 7, 8, 11, 14}) h[size_t(i)].hot = true;
+         }},
+    };
+    for (const auto& [name, f] : cases) {
+        const bool mutant = f.target<int (*)(const std::vector<R::SweepHop>&, const std::vector<std::vector<int>>&, int64_t, bool&)>() &&
+                            *f.target<int (*)(const std::vector<R::SweepHop>&, const std::vector<std::vector<int>>&, int64_t, bool&)>() != R::choose_round;
+        int db = 0, rb = 0;
+        std::string first;
+        for (const D& d : dir) {
+            const std::string e = check_choose(f, d.H, d.Kp, d.n, d.m, d.fixed);
+            if (!e.empty() && !db++) first = e;
+        }
+        std::mt19937_64 rng(seed);
+        std::uniform_real_distribution<double> U(0.0, 1.0);
+        const int nr = rounds / 200;
+        for (int i = 0; i < nr; i++) {
+            const int H = 1 + int(U(rng) * 120), Kp = 1 + int(U(rng) * std::min(8, H));
+            const bool fixed = U(rng) < 0.5;
+            const double p_hot = U(rng) * 0.5, p_view = U(rng);
+            std::vector<uint8_t> hot0(static_cast<size_t>(H)), view0(static_cast<size_t>(H));
+            for (int h = 0; h < H; h++) {
+                hot0[size_t(h)] = U(rng) < p_hot;
+                view0[size_t(h)] = U(rng) < p_view;
+            }
+            std::mt19937_64 r2(rng());
+            const auto m = [&](int, std::vector<R::SweepHop>& hop) {
+                for (int h = 0; h < H; h++) {
+                    if (fixed) {
+                        hop[size_t(h)].hot = hot0[size_t(h)];
+                        hop[size_t(h)].in_view = view0[size_t(h)];
+                    } else {
+                        std::uniform_real_distribution<double> u(0.0, 1.0);
+                        hop[size_t(h)].hot = u(r2) < p_hot;
+                        hop[size_t(h)].in_view = u(r2) < p_view;
+                    }
+                }
+            };
+            const std::string e = check_choose(f, H, Kp, 8 * ((H + Kp - 1) / Kp) + 40, m, fixed);
+            if (!e.empty() && !rb++ && first.empty()) first = e;
+        }
+        report(name, mutant, db, int(dir.size()), rb, nr, first);
+    }
+}
+
+// R6 + the budget in a model of the sweep loop: holds asked when the pace and the CPU budget allow,
+// each held when the sweep next comes to its round (a random wait up to a sweep), its n snapshots
+// analysed one look at a time with the budget's floor. Checks: hold starts >= hold / share apart; the
+// time held over any window <= share x W + hold; the analysis <= 4 % x the time + the debt's cap
+// (INV-G: a hold with n snapshots is n looks); every round looked at (R4's round robin).
+struct SweepSimOpt {
+    bool pace_from_ask = false;   // mutant: the pace counted from the ask, not the hold's start
+    bool one_look_per_hold = false;   // mutant: a hold's n snapshots spend one budget period
+};
+std::string sweep_sim(uint64_t seed, int H, int Kp, double ana_s, double sweep_s, const SweepSimOpt& o) {
+    std::mt19937_64 rng(seed);
+    std::uniform_real_distribution<double> U(0.0, 1.0);
+    const auto rounds = plan_rounds(H, Kp);
+    const int Rn = int(rounds.size());
+    const int64_t HOLD = 519;
+    const double share = 0.15;
+    R::Budget budget;
+    budget.share = 0.04;
+    budget.min_s = 1.0;
+    budget.max_s = 10.0;
+    std::vector<R::SweepHop> hop(static_cast<size_t>(H));
+    std::vector<int64_t> starts;   // hold starts, ms
+    int64_t now = 0, last_hold = INT64_MIN, last_ask = INT64_MIN, last_look = -1;
+    double used = 0, ewma = ana_s;
+    const double cap = 8.0 * ana_s;
+    std::vector<int64_t> round_last(size_t(Rn), -1);
+    int64_t holds = 0;
+    const int64_t T = 1800 * 1000;
+    while (now < T) {
+        // the pace (R6) and the budget (the next look's start)
+        int64_t ok = now;
+        const int64_t pace_ref = o.pace_from_ask ? last_ask : last_hold;
+        if (pace_ref != INT64_MIN) ok = std::max(ok, R::next_hold_ms(pace_ref, HOLD, share));
+        if (last_look >= 0) ok = std::max(ok, last_look + int64_t(std::ceil(budget.planned_s * 1000)));
+        now = ok;
+        bool rr = false;
+        for (int h = 0; h < H; h++) hop[size_t(h)].hot = (h % 7) == 0;
+        const int r = R::choose_round(hop, rounds, holds, rr);
+        holds++;
+        last_ask = now;
+        // the sweep comes to round r after a random wait (up to a sweep)
+        const int64_t start = now + int64_t(U(rng) * sweep_s * 1000);
+        starts.push_back(start);
+        last_hold = start;
+        for (int h : rounds[size_t(r)]) hop[size_t(h)].last_seq = holds;
+        round_last[size_t(r)] = holds;
+        // its snapshots: one look each (the first at the hold's start), the budget's floor between
+        const int n = int(rounds[size_t(r)].size());
+        int64_t t = start + HOLD;
+        for (int i = 0; i < n; i++) {
+            const int64_t look_start = i == 0 ? now : std::max(t, last_look + int64_t(std::ceil(budget.planned_s * 1000)));
+            if (!(o.one_look_per_hold && i > 0)) {
+                if (last_look >= 0) budget.started(double(look_start - last_look) / 1000.0, ewma);
+                last_look = look_start;
+            }
+            const double a = ana_s * (0.8 + 0.4 * U(rng));
+            used += a;
+            ewma = a;
+            budget.plan(a);
+            t = std::max(t, look_start) + int64_t(a * 1000);
+        }
+        now = t;
+        // checks
+        if (starts.size() >= 2) {
+            const int64_t gap = starts.back() - starts[starts.size() - 2];
+            if (gap < int64_t(std::ceil(HOLD / share))) return "two holds " + std::to_string(gap) + " ms apart";
+        }
+        if (used > 0.04 * (double(now) / 1000.0) + cap + 2 * ana_s + 1e-6) return "more analysis than 4 % + the cap";
+        for (int i = 0; i < Rn; i++)
+            if (holds >= 4 * Rn && holds - round_last[size_t(i)] > 4 * Rn) return "a round not looked at within 4 R holds";
+    }
+    // the time held over windows of 30 s
+    for (size_t i = 0; i < starts.size(); i++) {
+        int64_t held = 0;
+        for (size_t j = i; j < starts.size() && starts[j] < starts[i] + 30000; j++) held += HOLD;
+        if (double(held) > share * 30000 + HOLD) return "held " + std::to_string(held) + " ms of a 30 s window";
+    }
+    return "";
+}
+
+void run_sweep_sim(int rounds, uint64_t seed) {
+    const std::vector<std::pair<const char*, SweepSimOpt>> cases = {
+        {"R6 + budget: the sweep loop's model", {}},
+        {"mutant: R6 pace counted from the ask", {true, false}},
+        {"mutant: a hold's snapshots spend one period", {false, true}},
+    };
+    struct D {
+        int H, Kp;
+        double ana, sweep;
+    };
+    const std::vector<D> dir = {{6, 5, 0.03, 4.0}, {6, 1, 0.03, 4.0}, {471, 5, 0.1, 30.0}, {50, 3, 0.02, 2.0}, {12, 5, 0.1, 0.5}};
+    for (size_t c = 0; c < cases.size(); c++) {
+        int db = 0, rb = 0;
+        std::string first;
+        for (const D& d : dir) {
+            const std::string e = sweep_sim(4242, d.H, d.Kp, d.ana, d.sweep, cases[c].second);
+            if (!e.empty() && !db++) first = e;
+        }
+        std::mt19937_64 rng(seed);
+        std::uniform_real_distribution<double> U(0.0, 1.0);
+        const int nr = std::max(4, rounds / 20000);
+        for (int i = 0; i < nr; i++) {
+            const int H = 1 + int(U(rng) * 300), Kp = 1 + int(U(rng) * std::min(8, H));
+            const std::string e = sweep_sim(rng(), H, Kp, 0.01 + 0.4 * U(rng), 0.2 + 20 * U(rng), cases[c].second);
+            if (!e.empty() && !rb++ && first.empty()) first = e;
+        }
+        report(cases[c].first, c > 0, db, int(dir.size()), rb, nr, first);
+    }
+}
+
+// R9: a tracker's tracks over looks; seen[look] = the ids its detections hit
+std::string check_expiry(const std::function<bool(double, double)>& gone, bool expire_before_update) {
+    struct K {
+        int sig, id;
+        double last;
+    };
+    std::vector<K> tr;
+    int next_id = 1;
+    // directed: signal 1 seen at looks 0, 3 (2 missed - kept), then never: its track must go after
+    // look 6 exactly; signal 2 seen at 0, 3, 6, 8: goes after look 11. A track that went and comes back is a
+    // new track (a new id, no evidence) - the core's tracker numbers them
+    const std::vector<std::vector<int>> seen = {{1, 2}, {}, {}, {1, 2}, {}, {}, {2}, {}, {2}, {}, {}, {}};
+    int id1 = -1, id2 = -1;
+    for (int look = 0; look < int(seen.size()); look++) {
+        if (expire_before_update)
+            tr.erase(std::remove_if(tr.begin(), tr.end(), [&](const K& k) { return gone(look, k.last); }), tr.end());
+        for (int sg : seen[size_t(look)]) {
+            bool had = false;
+            for (K& k : tr)
+                if (k.sig == sg) k.last = look, had = true;
+            if (!had) tr.push_back({sg, next_id++, double(look)});
+        }
+        if (!expire_before_update)
+            tr.erase(std::remove_if(tr.begin(), tr.end(), [&](const K& k) { return gone(look, k.last); }), tr.end());
+        for (int sg : seen[size_t(look)]) {
+            bool have = false;
+            for (const K& k : tr) have = have || k.sig == sg;
+            if (!have) return "a track seen in a look went in that look";
+        }
+        int i1 = -1, i2 = -1;
+        for (const K& k : tr) {
+            if (k.sig == 1) i1 = k.id;
+            if (k.sig == 2) i2 = k.id;
+        }
+        if (look == 0) id1 = i1, id2 = i2;
+        if (look <= 5 && i1 != id1) return "signal 1's track went before 3 missed looks (a new id)";
+        if (look >= 6 && i1 >= 0) return "signal 1's track kept after 3 missed looks";
+        if (look <= 10 && i2 != id2) return "signal 2's track went though it was never missed 3 times";
+        if (look >= 11 && i2 >= 0) return "signal 2's track kept after 3 missed looks";
+    }
+    return "";
+}
+
+void run_expiry() {
+    const auto pre_update = [](double now, double last) { return now - last > 2.5; };   // (a track seen now is gone before it is matched)
+    const auto four = [](double now, double last) { return now - last >= 4; };
+    const std::vector<std::tuple<const char*, std::function<bool(double, double)>, bool, bool>> cases = {
+        {"R9 sweep_track_gone (after the update)", R::sweep_track_gone, false, false},
+        {"mutant: R9 expiry before the update", pre_update, true, true},
+        {"mutant: R9 4 missed looks", four, false, true},
+    };
+    for (const auto& [name, f, before, mutant] : cases) {
+        const std::string e = check_expiry(f, before);
+        report(name, mutant, e.empty() ? 0 : 1, 1, 0, 0, e);
+    }
+}
+
+// R10: merge_wide
+struct WT {
+    int hop = 0;
+    int64_t id = 0;
+    std::string cls;
+    double lo = 0, hi = 0, hz = 0, bw = 0, band_lo = 0, band_hi = 0, seen_real = 0;
+    float p = 0, snr = 0;
+    double age = 0;
+    bool fill = false, fresh = false;
+};
+constexpr double WSTEP = 1912500.0;
+WT wt(int hop, int64_t id, const char* cls, double lo_frac, double hi_frac, bool fill, float p = 0.8f, float snr = 10.0f) {
+    WT t;
+    t.hop = hop;
+    t.id = id;
+    t.cls = cls;
+    t.band_lo = hop * WSTEP;
+    t.band_hi = (hop + 1) * WSTEP;
+    t.lo = t.band_lo + lo_frac * WSTEP;
+    t.hi = t.band_lo + hi_frac * WSTEP;
+    t.hz = 0.5 * (t.lo + t.hi);
+    t.bw = t.hi - t.lo;
+    t.fill = fill;
+    t.p = p;
+    t.snr = snr;
+    t.age = 1.0 * double(id % 5);
+    t.seen_real = 100.0 - double(id);
+    return t;
+}
+using MergeFn = std::function<void(std::vector<WT>&, double)>;
+void mm_any_class(std::vector<WT>& v, double t) {
+    std::vector<WT> c = v;
+    for (auto& x : c) x.cls = "x";
+    R::merge_wide(c, t);
+    // (restore the lead's class: only the choice is the mutant's)
+    for (auto& x : c)
+        for (const auto& y : v)
+            if (y.id == x.id) x.cls = y.cls;
+    v = c;
+}
+void mm_skip_hop(std::vector<WT>& v, double t) {   // neighbours two hops apart too
+    std::vector<WT> c = v;
+    for (auto& x : c) x.hop = x.hop / 2, x.band_lo = x.hop * WSTEP, x.band_hi = (x.hop + 1) * WSTEP;
+    std::vector<WT> keep = v;
+    R::merge_wide(c, t);
+    for (auto& x : c)
+        for (const auto& y : keep)
+            if (y.id == x.id) x.hop = y.hop, x.band_lo = y.band_lo, x.band_hi = y.band_hi;
+    v = c;
+}
+void mm_no_fill(std::vector<WT>& v, double t) {
+    std::vector<WT> c = v;
+    for (auto& x : c) x.fill = true;
+    R::merge_wide(c, t);
+    for (auto& x : c)
+        for (const auto& y : v)
+            if (y.id == x.id && c.size() == v.size()) x.fill = y.fill;
+    v = c;
+}
+void mm_first_id(std::vector<WT>& v, double t) {   // the merged id: the first member met, not the lowest
+    std::vector<WT> c = v;
+    std::reverse(c.begin(), c.end());
+    for (auto& x : c) x.id = -x.id;   // (the lowest becomes the highest)
+    R::merge_wide(c, t);
+    for (auto& x : c) x.id = -x.id;
+    v = c;
+}
+
+// the reference: connected components by the link rule (brute force)
+std::string check_merge(const MergeFn& f, std::vector<WT> in, std::mt19937_64& rng) {
+    const double touch = 2000.0;
+    std::vector<WT> out = in;
+    f(out, touch);
+    const size_t n = in.size();
+    const auto link = [&](const WT& a, const WT& b) {
+        if (a.cls.empty() || a.cls != b.cls || !(a.fill || b.fill)) return false;
+        const WT &l = a.hop < b.hop ? a : b, &h = a.hop < b.hop ? b : a;
+        if (h.hop != l.hop + 1) return false;
+        return l.hi >= l.band_hi - touch && h.lo <= l.band_hi + touch;
+    };
+    std::vector<int> comp(n);
+    for (size_t i = 0; i < n; i++) comp[i] = int(i);
+    for (bool ch = true; ch;) {
+        ch = false;
+        for (size_t i = 0; i < n; i++)
+            for (size_t j = 0; j < n; j++)
+                if (link(in[i], in[j]) && comp[i] != comp[j]) {
+                    const int m = std::min(comp[i], comp[j]);
+                    comp[i] = comp[j] = m;
+                    ch = true;
+                }
+    }
+    std::map<int, std::vector<size_t>> groups;
+    for (size_t i = 0; i < n; i++) groups[comp[i]].push_back(i);
+    if (out.size() != groups.size()) return "(c) " + std::to_string(out.size()) + " tracks out, " + std::to_string(groups.size()) + " groups";
+    for (const auto& [g, mem] : groups) {
+        int64_t id = INT64_MAX;
+        double lo = 1e300, hi = -1e300;
+        float p = 1e9f, snr = -1e9f;
+        double age = 1e300;
+        std::set<int> hops;
+        for (size_t i : mem) {
+            id = std::min(id, in[i].id);
+            lo = std::min(lo, in[i].lo);
+            hi = std::max(hi, in[i].hi);
+            p = std::min(p, in[i].p);
+            snr = std::max(snr, in[i].snr);
+            age = std::min(age, in[i].age);
+            hops.insert(in[i].hop);
+        }
+        const WT* o = nullptr;
+        for (const WT& x : out)
+            if (x.id == id) o = &x;
+        if (!o) return "(a) the group's lowest id is not the merged id";
+        if (mem.size() == 1) {
+            const WT& a = in[mem[0]];
+            if (!(o->lo == a.lo && o->hi == a.hi && o->hz == a.hz && o->p == a.p && o->snr == a.snr && o->cls == a.cls && o->hop == a.hop))
+                return "(e) a track with no link changed";
+            continue;
+        }
+        if (o->lo != lo || o->hi != hi || o->p != p || o->snr != snr || o->age != age || std::abs(o->hz - 0.5 * (lo + hi)) > 1e-6)
+            return "the merged values are not the union / min / max";
+        // (d) the union covers no hop without a member
+        for (int h = int(std::floor(lo / WSTEP + 1e-9)); h * WSTEP < hi - 1e-6; h++)
+            if (!hops.count(h)) return "(d) the union covers hop " + std::to_string(h) + " that has no member";
+    }
+    // (b) associative: any input order gives the same result
+    std::vector<WT> sh = in;
+    std::shuffle(sh.begin(), sh.end(), rng);
+    f(sh, touch);
+    const auto key = [](std::vector<WT> v) {
+        std::sort(v.begin(), v.end(), [](const WT& a, const WT& b) { return a.id < b.id; });
+        std::string s;
+        for (const WT& x : v) s += std::to_string(x.id) + ":" + std::to_string(x.lo) + ":" + std::to_string(x.hi) + ";";
+        return s;
+    };
+    if (key(sh) != key(out)) return "(b) the result depends on the order";
+    return "";
+}
+
+void run_merge(int rounds, uint64_t seed) {
+    const std::vector<std::pair<const char*, MergeFn>> cases = {
+        {"R10 merge_wide (a) - (e)", [](std::vector<WT>& v, double t) { R::merge_wide(v, t); }},
+        {"mutant: R10 any class", mm_any_class},
+        {"mutant: R10 hops two apart", mm_skip_hop},
+        {"mutant: R10 no band-filling needed", mm_no_fill},
+        {"mutant: R10 the first member's id", mm_first_id},
+    };
+    // directed: a DVB-T over hops 3 - 6 (3 and 6 partial), a carrier beside it, another class in hop 8 filling,
+    // a DVB-T piece in hop 10 (a gap at 9), two partial same-class pieces meeting at an edge (no fill)
+    const std::vector<std::vector<WT>> dir = {
+        {wt(3, 7, "dvbt", 0.6, 1.0, false), wt(4, 5, "dvbt", 0.0, 1.0, true), wt(5, 9, "dvbt", 0.0, 1.0, true),
+         wt(6, 3, "dvbt", 0.0, 0.3, false), wt(4, 11, "carrier", 0.2, 0.21, false), wt(8, 12, "lte", 0.0, 1.0, true),
+         wt(10, 2, "dvbt", 0.0, 1.0, true), wt(12, 20, "nfm", 0.9, 1.0, false), wt(13, 21, "nfm", 0.0, 0.1, false)},
+        {wt(0, 4, "dvbt", 0.0, 1.0, true), wt(1, 1, "dvbt", 0.0, 1.0, true), wt(2, 8, "dvbt", 0.0, 1.0, true)},
+        {wt(0, 4, "dvbt", 0.0, 1.0, true), wt(2, 1, "dvbt", 0.0, 1.0, true)},
+        {wt(0, 4, "lte", 0.0, 1.0, true), wt(1, 1, "dvbt", 0.0, 1.0, true), wt(2, 6, "dvbt", 0.0, 0.5, false)},
+    };
+    std::mt19937_64 drng(7);
+    for (size_t c = 0; c < cases.size(); c++) {
+        int db = 0, rb = 0;
+        std::string first;
+        for (const auto& d : dir) {
+            const std::string e = check_merge(cases[c].second, d, drng);
+            if (!e.empty() && !db++) first = e;
+        }
+        std::mt19937_64 rng(seed);
+        std::uniform_real_distribution<double> U(0.0, 1.0);
+        const int nr = rounds / 50;
+        const char* cls[] = {"a", "b", ""};
+        for (int i = 0; i < nr; i++) {
+            std::vector<WT> v;
+            const int n = 1 + int(U(rng) * 14);
+            for (int k = 0; k < n; k++) {
+                const int hop = int(U(rng) * 8);
+                const bool fill = U(rng) < 0.5;
+                double a = fill ? 0.0 : U(rng), b = fill ? 1.0 : U(rng);
+                if (a > b) std::swap(a, b);
+                if (!fill && U(rng) < 0.3) a = 0.0;
+                if (!fill && U(rng) < 0.3) b = 1.0;
+                v.push_back(wt(hop, 1 + int64_t(U(rng) * 1000) * 16 + k, cls[int(U(rng) * 3)], a, b, fill, float(U(rng)), float(30 * U(rng))));
+            }
+            const std::string e = check_merge(cases[c].second, v, rng);
+            if (!e.empty() && !rb++ && first.empty()) first = e;
+        }
+        report(cases[c].first, c > 0, db, int(dir.size()), rb, nr, first);
+    }
+}
+
+// R11: cap_tracks
+void run_cap(int rounds, uint64_t seed) {
+    using CapFn = std::function<std::vector<size_t>(const std::vector<uint8_t>&, const std::vector<double>&, const std::vector<double>&,
+                                                    const std::vector<size_t>&, size_t, size_t)>;
+    const CapFn skip_big = [](const std::vector<uint8_t>& v, const std::vector<double>& s, const std::vector<double>& hz,
+                              const std::vector<size_t>& b, size_t mn, size_t mb) {   // a track too big is skipped, the next taken
+        std::vector<size_t> all = R::cap_tracks(v, s, hz, b, v.size(), SIZE_MAX), out;
+        size_t used = 0;
+        for (size_t i : all)
+            if (out.size() < mn && used + b[i] <= mb) used += b[i], out.push_back(i);
+        return out;
+    };
+    const CapFn view_ignored = [](const std::vector<uint8_t>& v, const std::vector<double>& s, const std::vector<double>& hz,
+                                  const std::vector<size_t>& b, size_t mn, size_t mb) {
+        return R::cap_tracks(std::vector<uint8_t>(v.size(), 0), s, hz, b, mn, mb);
+    };
+    const std::vector<std::pair<const char*, CapFn>> cases = {{"R11 cap_tracks", R::cap_tracks},
+                                                              {"mutant: R11 a too-big track skipped", skip_big},
+                                                              {"mutant: R11 in view ignored", view_ignored}};
+    const auto check = [](const CapFn& f, const std::vector<uint8_t>& v, const std::vector<double>& s, const std::vector<double>& hz,
+                          const std::vector<size_t>& b, size_t mn, size_t mb) -> std::string {
+        const std::vector<size_t> out = f(v, s, hz, b, mn, mb);
+        if (out.size() > mn) return "more than the cap";
+        size_t used = 0;
+        for (size_t i : out) used += b[i];
+        if (used > mb) return "over the byte limit";
+        // the order: in view, the most recent, the lower frequency; out = a prefix of it
+        std::vector<size_t> ord(v.size());
+        for (size_t i = 0; i < ord.size(); i++) ord[i] = i;
+        std::sort(ord.begin(), ord.end(), [&](size_t a, size_t c) {
+            if (v[a] != v[c]) return v[a] > v[c];
+            if (s[a] != s[c]) return s[a] > s[c];
+            if (hz[a] != hz[c]) return hz[a] < hz[c];
+            return a < c;
+        });
+        for (size_t k = 0; k < out.size(); k++)
+            if (out[k] != ord[k]) return "not a prefix of the order";
+        return "";
+    };
+    for (size_t c = 0; c < cases.size(); c++) {
+        int db = 0, rb = 0;
+        std::string first;
+        {   // directed: 3 in view (old), 5 out of view (new); byte limit hit by a big track at place 4
+            const std::vector<uint8_t> v = {0, 1, 0, 1, 0, 1, 0, 0};
+            const std::vector<double> s = {9, 1, 8, 2, 7, 3, 6, 5}, hz = {1, 2, 3, 4, 5, 6, 7, 8};
+            const std::vector<size_t> b = {300, 300, 300, 300, 900, 300, 300, 300};
+            const std::string e = check(cases[c].second, v, s, hz, b, 7, 1800);
+            if (!e.empty() && !db++) first = e;
+        }
+        std::mt19937_64 rng(seed);
+        std::uniform_real_distribution<double> U(0.0, 1.0);
+        const int nr = rounds / 50;
+        for (int i = 0; i < nr; i++) {
+            const size_t n = size_t(U(rng) * 30);
+            std::vector<uint8_t> v(n);
+            std::vector<double> s(n), hz(n);
+            std::vector<size_t> b(n);
+            for (size_t k = 0; k < n; k++) {
+                v[k] = U(rng) < 0.3;
+                s[k] = std::floor(U(rng) * 10);
+                hz[k] = std::floor(U(rng) * 5);
+                b[k] = 200 + size_t(U(rng) * 400);
+            }
+            const std::string e = check(cases[c].second, v, s, hz, b, size_t(U(rng) * 20), size_t(U(rng) * 6000));
+            if (!e.empty() && !rb++ && first.empty()) first = e;
+        }
+        report(cases[c].first, c > 0, db, 1, rb, nr, first);
+    }
+}
+
+// R5: the busy tests on simulated hops - complex white noise (and signals) through the sweep
+// engine's own steps: Hann frames (50 % overlap where a hop gives fewer than 16), |X|^2 summed,
+// the DC bins replaced by their neighbours' mean, the hop's centre U = N * 51 / 64 bins, the hop's
+// noise mean from its 10th percentile (the engine's estimate), then hop_busy.
+void fft_inplace(std::vector<std::complex<double>>& a) {
+    const size_t n = a.size();
+    for (size_t i = 1, j = 0; i < n; i++) {
+        size_t bit = n >> 1;
+        for (; j & bit; bit >>= 1) j ^= bit;
+        j ^= bit;
+        if (i < j) std::swap(a[i], a[j]);
+    }
+    for (size_t len = 2; len <= n; len <<= 1) {
+        const double ang = -2 * M_PI / double(len);
+        const std::complex<double> wl(std::cos(ang), std::sin(ang));
+        for (size_t i = 0; i < n; i += len) {
+            std::complex<double> w(1);
+            for (size_t j = 0; j < len / 2; j++) {
+                const std::complex<double> u = a[i + j], v = a[i + j + len / 2] * w;
+                a[i + j] = u + v;
+                a[i + j + len / 2] = u - v;
+                w *= wl;
+            }
+        }
+    }
+}
+enum SigKind { SIG_NONE, SIG_CARRIER15, SIG_FM12, SIG_FILL };
+// one hop: returns hop_busy's bits; thr made by `thr_for`
+int sim_hop(std::mt19937_64& rng, int N, int packets, SigKind sig, const std::function<R::BusyThresholds(int, bool, int, double)>& thr_for) {
+    const int64_t S = int64_t(packets) * 16384;
+    const bool ov = S / N < 16;
+    const int K = ov ? int(2 * S / N - 1) : int(S / N);
+    std::normal_distribution<double> g(0.0, std::sqrt(0.5));
+    std::uniform_real_distribution<double> U(0.0, 1.0);
+    std::vector<std::complex<double>> x(static_cast<size_t>(S));
+    for (auto& v : x) v = {g(rng), g(rng)};   // unit power per sample
+    const double fs = 2.4e6;
+    if (sig == SIG_CARRIER15) {   // 15 dB over the per-bin noise (bin noise = 3N/8 of a Hann frame; a tone A gives (A N / 2)^2)
+        const double A = std::sqrt(std::pow(10.0, 1.5) * 3.0 / (2.0 * N));
+        const double f = (U(rng) - 0.5) * 0.6 * fs, ph = U(rng) * 2 * M_PI;
+        for (int64_t i = 0; i < S; i++) x[size_t(i)] += std::polar(A, ph + 2 * M_PI * f * double(i) / fs);
+    } else if (sig == SIG_FM12) {   // FM, 12.5 kHz channel, 12 dB over the noise in 12.5 kHz; random audio (3 kHz), 2.5 kHz peak-ish deviation
+        const double P = std::pow(10.0, 1.2) * 12500.0 / fs, A = std::sqrt(P);
+        const double fc = (U(rng) - 0.5) * 0.6 * fs;
+        double ph = 0, a1 = 0, a2 = 0;
+        const double k = 2 * M_PI * 3000.0 / fs;
+        for (int64_t i = 0; i < S; i++) {
+            a1 += k * (g(rng) * 3.0 - a1);
+            a2 += k * (a1 - a2);
+            const double dev = std::clamp(a2 * 15000.0, -2500.0, 2500.0);
+            ph += 2 * M_PI * (fc + dev) / fs;
+            x[size_t(i)] += std::polar(A, ph);
+        }
+    } else if (sig == SIG_FILL) {   // noise 15 dB over the floor filling the band (a DVB-T in the hop)
+        const double a = std::sqrt(std::pow(10.0, 1.5));
+        for (auto& v : x) v += std::complex<double>(g(rng) * a, g(rng) * a);
+    }
+    std::vector<double> pw(size_t(N), 0.0), win(static_cast<size_t>(N));
+    for (int i = 0; i < N; i++) win[size_t(i)] = 0.5 - 0.5 * std::cos(2 * M_PI * i / N);
+    std::vector<std::complex<double>> fr(static_cast<size_t>(N));
+    const int64_t hopn = ov ? N / 2 : N;
+    for (int f = 0; f < K; f++) {
+        for (int i = 0; i < N; i++) fr[size_t(i)] = x[size_t(f * hopn + i)] * win[size_t(i)];
+        fft_inplace(fr);
+        for (int j = 0; j < N; j++) pw[size_t((j + N / 2) % N)] += std::norm(fr[size_t(j)]);
+    }
+    const int c = N / 2;
+    if (N >= 8) pw[size_t(c - 1)] = pw[size_t(c)] = pw[size_t(c + 1)] = 0.5 * (pw[size_t(c - 2)] + pw[size_t(c + 2)]);
+    const int Uc = N * 51 / 64, k0 = (N - Uc) / 2;
+    std::vector<double> lin(static_cast<size_t>(Uc));
+    for (int i = 0; i < Uc; i++) lin[size_t(i)] = pw[size_t(k0 + i)] / K;
+    std::vector<double> tmp = lin;
+    const size_t q = std::min(size_t(Uc - 1), size_t(0.1 * Uc));
+    std::nth_element(tmp.begin(), tmp.begin() + long(q), tmp.end());
+    const double p10 = tmp[q];
+    const double mean_est = p10 * K / R::gamma_upper_inv(K, 0.9);
+    const double true_mean = 3.0 * N / 8.0;   // the noise's per-bin mean (unit noise, Hann)
+    std::vector<float> xs(static_cast<size_t>(Uc));
+    for (int i = 0; i < Uc; i++) xs[size_t(i)] = float(lin[size_t(i)] / mean_est);
+    const R::BusyThresholds t = thr_for(K, ov, Uc, fs / N);
+    return R::hop_busy(xs.data(), Uc, t, 10.0 * std::log10(mean_est / true_mean));
+}
+
+void run_busy(int rounds, uint64_t seed, FILE* table) {
+    const auto real = [](int K, bool ov, int U, double bin) { return R::busy_thresholds(K, ov, U, bin); };
+    const auto per_bin = [](int K, bool ov, int U, double bin) {   // the per-bin rate, not the hop's maximum
+        R::BusyThresholds t = R::busy_thresholds(K, ov, 1, bin);
+        t.bins = U;
+        return t;
+    };
+    const auto no_window = [](int K, bool ov, int U, double bin) {
+        R::BusyThresholds t = R::busy_thresholds(K, ov, U, bin);
+        t.w = 0;
+        return t;
+    };
+    const auto no_floor = [](int K, bool ov, int U, double bin) {
+        R::BusyThresholds t = R::busy_thresholds(K, ov, U, bin);
+        t.t_floor_db = 1e9;
+        return t;
+    };
+    struct Cfg {
+        int N, packets;
+    };
+    // N 128 / 4096 / 16384 at 5 ms (1 packet) and 20 ms (3 packets); 65536 needs >= 21 ms (4 packets)
+    const std::vector<Cfg> cfg = {{128, 1}, {128, 3}, {4096, 1}, {4096, 3}, {16384, 1}, {16384, 3}, {65536, 4}};
+    const std::vector<std::tuple<const char*, std::function<R::BusyThresholds(int, bool, int, double)>, bool>> cases = {
+        {"R5 busy: noise < 10 %, signals > 90 %", real, false},
+        {"mutant: R5 the per-bin rate", per_bin, true},
+        {"mutant: R5 no window test", no_window, true},
+        {"mutant: R5 no floor test", no_floor, true},
+    };
+    const int trials = std::max(60, std::min(400, rounds / 500));
+    for (size_t ci = 0; ci < cases.size(); ci++) {
+        const auto& [name, thr, mutant] = cases[ci];
+        int db = 0, dn = 0;
+        std::string first;
+        for (const Cfg& c : cfg) {
+            std::mt19937_64 rng(seed + uint64_t(c.N) * 7 + uint64_t(c.packets));
+            int n_noise = 0, n_car = 0, n_fm = 0, n_fill = 0, bits_noise[3] = {0, 0, 0}, bits_fm[3] = {0, 0, 0}, bits_car[3] = {0, 0, 0},
+                bits_fill[3] = {0, 0, 0};
+            const int tr = c.N >= 16384 ? trials / 2 : trials;
+            for (int i = 0; i < tr; i++) {
+                const int bn = sim_hop(rng, c.N, c.packets, SIG_NONE, thr), bc = sim_hop(rng, c.N, c.packets, SIG_CARRIER15, thr),
+                          bf = sim_hop(rng, c.N, c.packets, SIG_FM12, thr), bl = sim_hop(rng, c.N, c.packets, SIG_FILL, thr);
+                n_noise += bn != 0, n_car += bc != 0, n_fm += bf != 0, n_fill += bl != 0;
+                for (int b = 0; b < 3; b++) {
+                    bits_noise[b] += (bn >> b) & 1, bits_car[b] += (bc >> b) & 1, bits_fm[b] += (bf >> b) & 1, bits_fill[b] += (bl >> b) & 1;
+                }
+            }
+            const double fn = double(n_noise) / tr, fc = double(n_car) / tr, ff = double(n_fm) / tr, fl = double(n_fill) / tr;
+            const bool bad = fn >= 0.10 || fc <= 0.90 || ff <= 0.90 || fl <= 0.90;
+            dn++;
+            if (bad && !db++) {
+                char b[200];
+                std::snprintf(b, sizeof b, "N %d, %d packets: noise %.3f carrier %.3f fm %.3f fill %.3f", c.N, c.packets, fn, fc, ff, fl);
+                first = b;
+            }
+            if (table && ci == 0) {
+                const R::BusyThresholds t = real(c.packets * 16384 / c.N < 16 ? int(2 * c.packets * 16384 / c.N - 1) : c.packets * 16384 / c.N,
+                                                 c.packets * 16384 / c.N < 16, c.N * 51 / 64, 2.4e6 / c.N);
+                std::fprintf(table,
+                             "N %6d packets %d frames %4d m_eff %7.2f U %6d | t_bin %6.2f w %3d windows %5d t_win %5.2f t_floor %5.2f dB | %d hops each: "
+                             "noise %.3f (bin/win/floor %d/%d/%d)  carrier+15 %.3f (%d/%d/%d)  fm 12 dB %.3f (%d/%d/%d)  fill +15 %.3f (%d/%d/%d)\n",
+                             c.N, c.packets, t.frames, t.m_eff, t.bins, t.t_bin, t.w, t.windows, t.t_win, t.t_floor_db, tr, fn, bits_noise[0],
+                             bits_noise[1], bits_noise[2], fc, bits_car[0], bits_car[1], bits_car[2], ff, bits_fm[0], bits_fm[1], bits_fm[2], fl,
+                             bits_fill[0], bits_fill[1], bits_fill[2]);
+            }
+        }
+        report(name, mutant, db, dn, 0, 0, first);
+    }
+}
+
+void run_sweep(int rounds, uint64_t seed) {
+    run_choose(rounds, seed);
+    run_sweep_sim(rounds, seed);
+    run_expiry();
+    run_merge(rounds, seed);
+    run_cap(rounds, seed);
+    FILE* t = std::getenv("SIGCLASS_BUSY_TABLE") ? std::fopen(std::getenv("SIGCLASS_BUSY_TABLE"), "w") : nullptr;
+    run_busy(rounds, seed, t);
+    if (t) std::fclose(t);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1731,6 +2536,7 @@ int main(int argc, char** argv) {
     run_sched(rounds, seed);
     run_ids(rounds, seed);
     run_budget(rounds, seed);
+    run_sweep(rounds, seed);
     std::printf("%s\n", g_fails ? "FAILED" : "all passed");
     return g_fails ? 1 : 0;
 }
