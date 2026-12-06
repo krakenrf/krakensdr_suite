@@ -418,7 +418,10 @@ follows, every test number and the sources: `plugins/morse/README.md`.
   `run_mut.py` / `run_mut2.py`, `mut3.py` (round 2), `out_mut*/report.txt`;
   `rev/` the independent reviewer's scenes e1 - e7 and its ev.py (truth
   per packet: ok / wrong / mixed / nobody / old / long), with revset.py,
-  revtab.py, reg2.py, regs2.py, segcount.py, chcount.py; `out_*/` the
+  revtab.py, reg2.py, regs2.py, segcount.py, chcount.py; round 3:
+  h1y2.py `--orders / --wpms / --pauses / --sample`, redcmp.py,
+  h1kinds.py, cycles.py, mutcmp_r3.py, repro.py (one run by its key),
+  run_kits_r3.sh, revwrong.py; `out_*/` the
   saved outputs, the commit in line 1). Numbers in the plugin README. The
   user's recording and its rebuilds (`recon_C_sN`, the recording's
   parameters measured, re-synthesised at C/N0 60 / 50 / 45 / 40 dBHz) are
@@ -449,6 +452,64 @@ follows, every test number and the sources: `plugins/morse/README.md`.
   cause SEG_LEVEL; the level is still measured for each segment). `BAD_WORDS` = 99 changed nothing in either round: deleted. The
   other thresholds each change a kit's result when mutated
   (`out_mut/report.txt`, `out_mut3/report.txt`).
+- Round 3, the tune / ID boundary (`out_r3/`). CAUSE: the key
+  observable is pitch-selective (+-125 Hz around the tone), but nothing
+  made the tone the ID's pitch when the ID began. 409 wrong first
+  namings re-run with debug: 265 came before the receiver was at the
+  ID's pitch - 152 in cycle 1 (no lock), 96 later, where the lock did
+  not carry because the locking word came out after carrier-down
+  (`lock_seg_` 0, so no `soft_locked`) - the pitch was acquired 1 - 2 s
+  into the ID, the ID read again from the kept samples, and the tune
+  spans found again only over the kept frames and only after two mark
+  frames (the tune right before the first mark was no tune there): a
+  note within +-125 Hz of the pitch keyed as a mark (960 Hz before a
+  1000 Hz ID: the T in front). 144 came at the right pitch (a note at
+  it). FIXES: the lock is carried when the word comes out after
+  carrier-down (the burst's segment by the word's end); the word-gap
+  rule (`edge_uncertain`: a tune - `tunes_any_`, found at any tone -
+  less than `WORD_UNITS` 7 dots at the word's own speed before its first
+  mark or after its last: the word is cut, `Word::edge`, names nothing
+  new, may confirm a known ID (D1); the pitch settles it when the
+  transmission began at the established pitch (`pitch_established`,
+  `Word::pitch_known`) unless the tune is within a frame of the word
+  (`FRAME_TICKS`); a word cut only for its edge still locks); at a new
+  tone the kept frames are judged twice (the first pass learns the mark
+  level, so the second finds the tune before the first mark) and the
+  spans from before the kept frames are kept (carving the new tone's
+  marks out of them left frame-long pieces in the letter gaps: h2 lost
+  W2XYZ); the channel view after settle; the replay limit at a clean
+  transmission's last mark. Tried and reverted: a frame margin on the
+  in-span cut (above); "a mark is audio at the pitch" as its own test
+  (a mark whose discriminator line peaks off the pitch is none): more
+  IDs named, but 800 Hz IDs' own marks judged off-pitch - 3 new wrong
+  names in the 10 % sample. (c) "the span ends with the last tune note"
+  was not changed (the span is already trimmed of the tone's runs at
+  both ends). DELETED: `TUNE_TOUCH`, `LEVEL_STEP_DB` (with SEG_LEVEL);
+  NEW: `WORD_UNITS` 7 (Morse's definition), `FRAME_TICKS` (NS / TICK)
+- Round 3 results (reduced matrix, 8,640 runs: tune,id + id,tune,id x
+  CTCSS x 4 tones x 10 / 15 / 21 / 25 WPM x 3 deviations x 70 / 55 / 50
+  dBHz x 10 seeds; `kit/redcmp.py`, `h1kinds.py`, `cycles.py`): wrong
+  IDs published 195 -> 87 runs, still listed at the end 166 -> 66;
+  "a letter in front" 68 -> 7; tune,id at 10 WPM named in cycle 1
+  50.1 -> 26.3 %, at all 69.7 -> 64.5 % (the cost of the word-gap rule);
+  pause 0.2 / 0.45 / 0.85 / 1.5 s (10 %): at the end 21 / 15 / 11 / 11 ->
+  11 / 8 / 4 / 9. NOT MET: 0 at the end, <= 0.2 % published; e7 <= 2
+  wrong-name scenes (6 / 4). What is left is in the README
+- Round 3 mutants (`out_r3/mut9/report.txt`, 450 keys: the 10 % sample at
+  10 / 15 WPM; r3k = the build, wrong IDs ever / at the end, runs named,
+  tune,id named in cycle 1): r3k 9 / 8, 81.1 %, 32.3 %. Pinned:
+  `edge_uncertain` off 27 / 25; the touch exception off (pitch settles
+  even a touching tune) 23 / 22; one pass at a new tone 16 / 14. Yield,
+  not safety: without the pitch exception 4 / 4 but 71.1 % named; a word
+  cut for its edge not locking 7 / 6, 70.4 %; no lock after carrier-down
+  6 / 6, 74.9 %; spans not truncated (none kept from before) 7 / 7, 75.6 %,
+  10.6 %. NOT PINNED on this sample: `WORD_UNITS` 3 - 9 / 7, 82.7 %, 56.7 %
+  (the same safety, more IDs in cycle 1 - Morse's 7 kept as the
+  definition, not tuned); the edge looked up in `tune_` (this tone's
+  spans only) 9 / 8, 36.4 %; `frame_centred` and the replay limit change
+  nothing here (single foxes) - they are pinned by the engine run of the
+  morse-piccon entry (W2XYZ missed in 2 of 6 seeds) and h2's
+  turns_2_d0_diff (the second W2XYZ unnamed)
 - Not done: a Pi, MinGW / zig syntax checks (neither on the machine), a
   browser look at the PicCon entry (E2 played it through a TEST kraken_doa
   and read its API: both foxes named at their bearings, 3 of 3 runs)

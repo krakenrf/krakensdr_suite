@@ -66,8 +66,9 @@ tune does not touch the word): it is "cut", and so is a word the tune's
 start broke off (its last letters may be missing). A cut word, or one
 that is the start or end of a known callsign, never names a transmitter.
 The cost: a fox that sends its ID less than a word gap after its tune
-(10 - 15 WPM, a 0.45 s pause) is named from its second burst on, once its
-pitch is locked.
+(10 - 15 WPM, a 0.45 s pause) is named mostly from its second burst on,
+once its pitch is locked (10 WPM: 26 % in the first cycle, 52 % by the
+second; before 50 / 63 %).
 
 ## ARDF
 
@@ -300,6 +301,52 @@ Debug playback (`tools/testsignals.json`): `morse-ardf-sprint` (five foxes
 in turn a few hundred Hz apart + a CW beacon, 60 s) and
 `morse-mixed-emissions` (an A1A beacon, an FM fox and an A2A finish beacon
 keying at once, 30 s).
+
+### Results: the tune / ID boundary (2026-12-06, round 3)
+
+The reduced PicCon matrix: orders tune,id and id,tune,id x CTCSS 0 / 100 /
+162.2 Hz x tones 500 / 800 / 1000 / 1500 Hz x 10 / 15 / 21 / 25 WPM x
+deviation 0.5 / 0.85 / 3 kHz x 70 / 55 / 50 dBHz, 10 seeds, 3 cycles each
+(8,640 runs; a 0.45 s pause between the tune and the ID). Before = round
+2, after = now:
+
+| | Before | After |
+|---|---|---|
+| runs that published an ID not sent / still list it at the end | 195 (2.26 %) / 166 (1.92 %) | 87 (1.01 %) / 66 (0.76 %) |
+| ... ID after the tune (tune,id) | 143 / 120 | 55 / 40 |
+| ... 10 / 15 / 21 / 25 WPM (published) | 92 / 61 / 19 / 23 | 31 / 31 / 5 / 20 |
+| a letter in front (T, E) / first letter lost / first changed | 68 / 47 / 29 | 7 / 24 / 19 |
+| IDs read / runs that named the ID | 75.4 % / 84.8 % | 76.5 % / 83.8 % |
+| tune,id at 10 WPM: named in cycle 1 / by cycle 2 / at all | 50.1 / 62.8 / 69.7 % | 26.3 / 51.9 / 64.5 % |
+| tune,id at 15 WPM: named in cycle 1 / at all | 55.1 / 79.2 % | 39.5 / 78.5 % |
+
+21 and 25 WPM and id,tune,id name as before (+-1 %). The pause after the
+tune at 0.2 / 0.45 / 0.85 / 1.5 s (a 10 % sample, 3,434 runs): wrong IDs
+still listed at the end 21 / 15 / 11 / 11 before, 11 / 8 / 4 / 9 now;
+runs named 85.5 / 83.4 / 87.7 / 88.3 % before, 81.1 / 83.2 / 87.2 / 88.2 %
+now (at 0.2 s the rule holds the most IDs back: tune,id 76.7 -> 67.7 %).
+The reviewer's sets: e1 48/48 bursts (44 before), no wrong packet; e3
+349/378, no wrong packet or name; e7 wrong names in 6 / 4 scenes of 160
+(ever / at the end; 9 / 7 before), 238 bursts named (241). The real
+recording and its rebuilds, the two- and three-fox scenes, the false
+alarms and the playback entries: as before or better (every fox in the
+turn-taking scenes named, none of the 4 packets that came while no fox was
+on, the morse-piccon entry through the decoder engine 6 of 6 seeds).
+
+Not reached: no wrong ID at the end and <= 0.2 % published. Of the 66
+runs still listing one, 51 listed one before too (49 the same reading):
+a tune note close to the ID's pitch (inside the key observable's +-125
+Hz) right before an ID whose pitch is already locked - a T or E in front,
+the first letter changed -, and misreadings at 50 - 55 dBHz with no right
+reading one letter away to set them right (44 of the 51 at 50 / 55 dBHz).
+15 are new (12 tune,id; 4 at 25 WPM losing a last letter). e7's are
+tunes at the ID's own pitch more than a word gap before it and single
+garbled readings (SL1XX, S4ZZZ, EK1ABC).
+
+Two foxes keying at once, 40 Hz apart, the second 6 dB under the first
+(h2's over_d40_g-6): the first is named, its bearing 2.3 deg off, 6 of its
+25 packets come while the other is on - one carrier to the tracker, with
+no step to split it. Not handled.
 
 ### Results: after an independent review (2026-12-06)
 
