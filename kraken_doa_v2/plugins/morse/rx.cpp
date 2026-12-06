@@ -1459,11 +1459,13 @@ public:
             lock_ct_ = segs_.back().ctcss_hz;
         }
     }
-    // a word (stream ticks) with a tune's notes (at this tone) inside it
+    // a word (stream ticks) with a tune's notes (at this tone) inside it -
+    // or within one spectrum frame of them: the tune detector sees frames, so
+    // a note at the tone in the frame next to a span may be the tune's
     bool overlaps_tune(int64_t a, int64_t e) const {
         const int64_t off = G_ - 1;    // stream ticks -> level ticks
         for (const auto& t : tune_)
-            if (t.first < e + off && t.second > a + off) return true;
+            if (t.first < e + off + FRAME_TICKS && t.second > a + off - FRAME_TICKS) return true;
         return false;
     }
     // a word's edge a tune may have made: a tune (found at any tone) less
