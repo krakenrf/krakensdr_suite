@@ -2358,7 +2358,8 @@ sweep mode.
   unknown kind, ages 20 and 60 s). Every suite was shown to fail by in-page
   mutants (each one listed failed it):
   - `t_sweep` (G1 / G3) 57 / 57 desktop 1600 x 900 at device pixel ratio 1
-    and 2, 51 / 51 phone 412 x 860 (touch): every label's x within 1 px of
+    and 2 (58 / 58 with the picture check added), 51 / 51 phone 412 x 860
+    (touch) at ratio 1, 52 / 52 at 2: every label's x within 1 px of
     the trace's pixel for `hz` (measured 0.000), every box above its peak by
     the main spectrum's rule (a peak at the top: the top row, downward), every
     box and bracket inside the plot, the 9 MHz track's bracket exactly
@@ -2371,7 +2372,9 @@ sweep mode.
     (13 kHz x 8 < 200 kHz), the Zoom slider following, only `SWEEP_VIEW`
     sent; zoomed in further by the wheel, a press again: no zoom out, no
     pan; a drag beside a label pans; a row click zooms (the drawer opened on
-    the phone); the wheel, the Bands strip and the lane as before. Mutants
+    the phone); the wheel, the Bands strip and the lane as before; the PNG
+    picture (`snapRender`) differs with the labels on and off (3424 pixels
+    of the plot on the desktop). Mutants
     (all caught): x 3 px off, the peak looked up in MHz, no clip, the press
     ignored, the press also starting a pan, the press also tuning
     (`SET_DECIMATOR_*` sent), zooming out, the readout ignoring the labels.
@@ -2387,8 +2390,8 @@ sweep mode.
     note's own line only (the next row down by the note and its 5 px
     margin, the box's and the sidebar's width unchanged); the Running tip in
     the page's tooltip by hover and in help mode. Mutants caught: the
-    accessor by `sweep` instead of the mode (33 / 55), the note without the
-    mode check (47 / 55), the old `sigDy` prune (by `tracks` alone: 0 of 60
+    accessor by `sweep` instead of the mode (33 / 55 and 37 / 55 in two
+    runs), the note without the mode check (47 / 55, 52 / 55), the old `sigDy` prune (by `tracks` alone: 0 of 60
     rows kept after a message).
   - `t_coh` (G3, outside sweep mode): coherent mode at 433 MHz, three labels
     and two rows clicked on this page and on the integration branch's start:
@@ -2406,6 +2409,13 @@ sweep mode.
     tracks (104 - 109 labels placed) 3.1 / 3.2 ms at 1x, 0.20 / 0.20 zoomed
     (20 labels) - the 1x cost is `sigLayout`'s overlap search over 400
     candidates; a draw happens at most once a screen refresh.
+  - `t_soak` (G6) 6 / 6: 10 minutes of real sweeping, a state message every
+    second (150 tracks, a third of them new ids each time), the pointer
+    moving over the plot, a wheel notch now and then: `sigDy` 150 - 379
+    entries (the prune at 2 x 150 + 50), 150 rows, 49 - 62 labels, the
+    listeners on the plot constant, the heap's median 5.2 MB in the first
+    half and 5.3 MB in the second, no console error. Without the prune
+    (mutant) `sigDy` reached 6567 in 3 minutes and the suite failed.
   - `g7`: no emoji, no `.title` read, no native dialog, no `?.` / `??` in
     the added lines (each rule shown to fail on a bad line);
     `theme_palette.py --check` OK. The page itself no longer parses in node
