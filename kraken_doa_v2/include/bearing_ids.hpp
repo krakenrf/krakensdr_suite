@@ -97,6 +97,7 @@ struct DPiece {
     std::vector<DId> ids;
     std::array<Hd, PIECE_S> hd{};
     std::string blob;                // the points' blob, undecoded (each_piece's keep: decoded later for some IDs)
+    bool want_pts = false;           // (each_piece's minute hook: a reader that decides per minute wants its points)
 };
 
 // "how results become one bearing" - the one rule every writer and reader uses: a set of unit vectors (each x its
@@ -143,6 +144,13 @@ std::string handle(int64_t track, const std::string& tid);
 bool parse_handle(const std::string& h, int64_t* track, std::string* tid);
 std::string hex_of(const std::string& s);
 bool unhex(const std::string& h, std::string* out);
+// (an ID on every frequency, 2026-12-06) strict forms: lowercase hex pairs only; a plugin name [a-z0-9_]{0,32}
+bool unhex_lc(const std::string& h, std::string* out);
+bool plugin_ok(const std::string& p);
+// the cross-frequency handle X<plugin>.<hex>: the ID text under that plugin on every track (the first '.' ends the
+// plugin; "X.<hex>" = the empty plugin), <= 600 characters
+std::string xhandle(const std::string& plugin, const std::string& tid);
+bool parse_xhandle(const std::string& h, std::string* plugin, std::string* tid);
 
 // the bytes an archive block of ID pieces holds: codec 1, then per piece t0, k, its two blobs
 struct ArchPiece {

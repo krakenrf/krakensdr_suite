@@ -100,6 +100,10 @@ bool decode_secs(const void* data, size_t len, int64_t track, std::vector<SecRow
 bool decode_recs(const void* data, size_t len, int64_t track, std::vector<RecRow>* out);
 // frames: which histograms to decode (bits: 1 hist, 2 hraw, 4 hgps, 8 hcmp, 16 hfix; the others stay empty)
 bool decode_mins(const void* data, size_t len, int64_t track, std::vector<MinRow>* out, unsigned frames = 31);
+// (jumping to activity, 2026-12-06) a codec-2 minutes block's integer columns only (t, nsec, non, nfr, snr, ngps,
+// ncmp, nfix; no histogram): data = the block's first bytes up to the end of its part 0 (File::block_cols) - the
+// rest of the block is neither needed nor checked. false: damaged / not codec 2
+bool decode_mins_cols(const void* data, size_t len, int64_t track, std::vector<MinRow>* out);
 constexpr int BLOCK_ROWS_MAX = 8192;        // a block a reader accepts holds at most this many rows (the writer: 4096)
 constexpr int CODEC = 1;                    // columns v1, deflated (the doc's "Archive format")
 constexpr int CODEC_MINS = 2;               // the minutes: the columns and each frame's histograms deflated on their own
@@ -286,6 +290,9 @@ public:
     };
     bool blocks(int tbl, int64_t track, int64_t lo, int64_t hi, std::vector<Block>* out);
     bool block_data(int64_t id, std::string* data);
+    // (2026-12-06) a codec-2 minutes block's first bytes up to the end of its part 0 (the integer columns) - read with
+    // SQLite's incremental blob I/O, so the histograms' pages are not read. false: not readable / not that layout
+    bool block_cols(int64_t id, std::string* data);
     // IDs in the history (bearing_ids.hpp): their pieces in a table of their own, idblk (an older program reads,
     // copies and deletes files without looking at it). A block = pieces of one track (bids::enc_block); read only
     // with a committed segment of its file and its track in the file's tracks (an older program's drop of the
