@@ -4578,7 +4578,10 @@ whole height and the rest of the width; File mode's graph both columns. The grap
 1000: 256 x 212 px small, 402 x 799 big (721 rows of 1 h); 1366 x 768: 183 x 212 / 266 x 567; 1920 x 1080: 357 x 212
 / 588 x 937; 2560 x 1440: 558 x 212 / 911 x 1297 (`t_max`). A phone (under 769 px): the panel at least as tall as the content area under the
 top bar (`--bh-max-h`, set by `bhMaxPhoneH` on every resize), the graph nearly that tall (scrolled to, it fills the
-screen), the IDs list at most 420 px; the page scrolls as before. A replay's controls: `lrPanelFit` grows nothing while
+screen), the IDs list at most 420 px; the page scrolls as before. The moment's note (`#bh-view`) floats over the
+screen's foot there (`position: fixed`, at most 35 % of the height, none while empty) instead of keeping 64 px in the
+column: no empty height above the IDs list (F12), and still nothing under a finger moves when it appears (the reason
+the phone keeps its room; not maximised it still does - `t_f12`). A replay's controls: `lrPanelFit` grows nothing while
 maximised (the panel is the pane) - the controls' form as chosen (Less / More).
 - What the covered pane does (`specCovered`): the receiver's frames still come and are processed (levels, the noise
   floor, the scanners, Signal ID need them; the FFT stream is not stopped); `specShowMain` draws nothing - no
@@ -4593,9 +4596,14 @@ maximised (the panel is the pane) - the controls' form as chosen (Less / More).
   with none, a maximised window whose focus is inside the panel is restored. Not while a popover, a dialog or a
   select's list is open (`bhEscOther`), not in a field (its own Esc), not with the focus elsewhere on the page.
 - Drive mode (its map fixed over everything) leaves the window as it was: maximised before, maximised after.
-- The button costs the top line ~36 px: at 1600 x 1000 the Recording chip shows one part fewer ("0.0/500 MB"; the
-  interval and "since" in its tip), and the frequency select stays at its narrow width there (`bhHeadFit` widens it
-  only where the chip is whole beside it - as before); at 1920 the chip is whole, at 2560 the select wide too.
+- The button costs the top line ~36 px. The Recording chip is never cut mid-word (fix round 1, F11): `bhHeadFit`
+  drops its parts whole, from the last, and where not even the first fits whole it shows none; where even the
+  switch's word ("Recording") would be clipped, the line gets `.tighter` - the state as its dot, as on a phone (the
+  word in the chip's tip, still read by a screen reader), the switch and dot keeping their room (`flex: none`; the
+  selects give way). Measured (`t_head2`, normal and maximised): 1280 the dot; 1600 the word, none of the figures (an
+  ID on every frequency - the IDs' select at its widest - the dot); 1920 all three parts (two in the X view, none with
+  a long archive error); 2560 whole. The frequency select stays at its narrow width at 1600 and 1920 (`bhHeadFit`
+  widens it only where the chip is whole beside it): P20 changed with the button, accepted.
 
 **Go to a date and time** (no wire; the clock `#bh-gobtn` beside the span select, its popover `#bh-gopop` -
 `bhPopToggle('go')`, the page's own popover with `popDismiss`: Esc / a press outside close it, the focus back on the
@@ -4634,26 +4642,43 @@ asked twice (`t_fix2b` on the fake with the new keys). An older receiver: no but
   next press asks from the view again. Not found: "Nothing earlier" / "Nothing later"; `cut`: "None within the part
   searched (the receiver's read limit)"; found with `cut`: in view, "Its far end not read ...". Next from the newest
   stretch of a subject recorded now (a VFO, an ID on a VFO, an ID on every frequency - not an earlier frequency):
-  Now. A refusal (`brg_hist_ids_err` with q BRG_HIST_NEXT): "The receiver refused the search (...)".
-- R-shown: an answer is used only when it is the question out (req) AND its subject is still the graph's
-  (`f.gs === bhGSubj()`, and the answer's `h` the same): a late answer after the subject changed moves nothing,
-  says nothing, marks nothing.
+  Now. Next while the view follows the present: "Nothing later: the view is at now", nothing asked (F8b). A refusal
+  (`brg_hist_ids_err` with q BRG_HIST_NEXT): "The receiver refused the search (...)".
+- R-shown (fix round 1, F1 / F8a): an answer belongs to the subject AND the track it was asked about, and to the view
+  the press was made on. Used only when it is the question out (req), the graph's subject and its track now are the
+  asked ones (`bhActKey`: `<subject>@<track>` - a VFO's number outlives a retune, its track does not; an earlier
+  frequency's / a pick's track is in its handle, X is 0), the answer's `h` and `track` are the asked ones, and the
+  view is where the press left it (following the present or not, the span, the end within 0.5 s): an answer after a
+  retune, another subject or a move of the user's moves nothing, says nothing, marks nothing.
 - The strip (`#bh-ov`, a canvas over the graph, 18 px): the subject's whole recording, oldest at the left, its first
   day and "now" (or its last day) labelled at the ends. `BRG_HIST_ACT:<req>:<subject>:0:0:<rows>` with rows = its
-  CSS width (<= 2000); asked when the graph's subject changes (a subject changing fast: the newest after a second) and
-  at most once a minute for one subject (`BH_ACT_EVERY`; a 1 s timer checks); the answers kept per subject (the last
-  8), so going back to a subject draws at once. Per row the heard seconds as green density (a heard second in a long
-  row still 40 % bright); outside the answer's covered part (c0..c1 - an ID's answer can stop at the receiver's read
-  limit) hatched as unknown, never as silence (R-part). The rows' image is made once per answer and width (an
+  CSS width (<= 2000). Keyed by subject AND track (`bhActKey`, fix round 1 F1): asked at once when either changes (a
+  retune under the same VFO number is another key; a subject changing fast: the newest after a second), then at most
+  once a minute per key WHATEVER the answer was (F2: `bhAct.asked` holds when each key was asked - a refused or
+  unusable answer is not asked again every second; a 1 s timer checks). The answer is kept only when its header names
+  the asked track (offset 16) and, for a VFO, the asked VFO (offset 12) - an answer about another track is not kept;
+  the last 8 kept, so going back to a subject draws at once. Every kept overview is dropped and asked again at once
+  after a delete from this page (`bhIdDeleted` -> `bhActDrop`), when the status says the store moved (`tracks_ver`
+  or the archives' `ver`: `bhActEpochCheck`), and after a reconnect (perhaps another receiver: asked again after the
+  new socket's status, the kept one drawn meanwhile). Per row the heard seconds as green density (a heard second in a
+  long row still 40 % bright; coarse - flag 32 - paler); outside the answer's covered part (c0..c1 - an ID's answer
+  can stop at the receiver's read limit) hatched as unknown, never as silence (R-part); c1 <= c0 (c0 = c1 = 0: nothing
+  covered) all of it hatched (F9). A refusal or an answer shorter than its header says is kept as "not known" (F2):
+  the strip hatched with the words, not asked again within the minute. What the strip is goes into its title and its
+  `aria-valuetext` (`bhOvSay`, set only when it changed): the covered part when not all, flag 2 ("something could not
+  be read"; also an amber line along its foot), flag 32 ("coarse: counts estimated from per-minute data"), flag 16,
+  "Not known: the receiver refused it (...)"; `aria-valuenow` / `-valuemin` / `-valuemax` the view's middle and the
+  recording's ends in epoch seconds (`t_fix3`, `p_act`). The rows' image is made once per answer and width (an
   offscreen canvas); a draw places it and the view's bracket (>= 3 px), so a hover / wheel / drag of the graph costs
   one drawImage. Only the answer to the question out is taken (req), so answers out of order never draw another
   subject's rows. A click centres the view there; a press on the bracket drags the view along (the graph asked at
   most every 300 ms, once at the end - as the graph's own drag); keys on the focused strip (`role=slider`): Left /
-  Right a fiftieth of the strip, Home its start, End Now. A reconnect lets go of both questions out (the old socket
-  never answers); the strip's answer is kept.
+  Right a fiftieth of the strip, Home its start, End Now; neither on a strip not known.
 - Tests: `t_nav` (33 checks) against a strict fake of NAV_WIRE (`fake_nav.js`: malformed forms unanswered, `X` /
-  `I` subjects, held answers released in either order, an ID's answer covering only its newest hour), and 10
-  mutants of these rules (`mut_nav.sh`), each killed.
+  `I` subjects, held answers released in either order, an ID's answer covering only its newest hour, the overview's
+  header naming the subject's track, statuses with `now` in whole seconds), `t_fix3` (fix round 1: late answers across
+  a retune for a VFO, an earlier frequency, a pick and the X view; a delete; a moved store; a refusal; a short frame;
+  flags; a jump after the user moved), and 10 mutants of these rules (`mut_nav.sh`), each killed.
 
 **An ID on every frequency** (`bhX*`; the wire `BRG_HIST_IDW` and the `X<plugin>.<hex>` subject, NAV_WIRE section
 1; hidden without `brg_hist.ids.across` - `bhXCap`, the last status's; asked only with this connection's).
@@ -4669,30 +4694,62 @@ asked twice (`t_fix2b` on the fake with the new keys). An older receiver: no but
   caption "<name> on every frequency", previous / next and the overview). Its end is the pick's (the 'id' owner,
   `bhUi.id.t1`) - decision: a mode of the pick, not a fourth owner; unlike a pick on an earlier frequency it may
   follow the present (heard now on another frequency: `bhEndOf` / `bhSetEnd` / `bhEndHome` test `!bhXOn()` beside
-  `bhTkOn()`). Turned on: following the present when heard within BH_ID_HEARD anywhere (IDW's newest `last`) and the
-  view is at Now, else its last heard second (a view already showing it stays) - a pick's rule. The histogram's
-  header names track 0: an X answer is not dropped as "asked before a retune".
+  `bhTkOn()`). ONE rule for its end wherever it is set - turned on, loaded with the page (fix round 1, F5: `bhXEnd`,
+  written through `bhSetEnd`): from where the ID was heard ANYWHERE (IDW's newest `last`, waited for -
+  `bhX.endWait`; the pick's own frequency's last heard, which the pick's check gives first, is not used for an X
+  view: `bhIdEndOfPick` leaves it): heard within BH_ID_HEARD - following the present; else a view that shows that
+  second stays, otherwise it ends there. A reconnect keeps the view as it was. The histogram's header names track 0:
+  an X answer is not dropped as "asked before a retune".
 - Traces: `BRG_HIST_IDT:<req>:X..:<t0>:<t1>:<rows>:<frame>:64` (`bhXTrPump`: one out, a newer view asked when it
   comes; from `bhIdViewMoved`, so at most every 300 ms while dragging), routed by req (one counter with the IDs'
-  questions: never mistaken for Every ID's). One trace per frequency (the entry's second string, Hz) in its colour
-  (`bhXCol`: a 10-colour data palette, the same frequency the same colour while the page is open), drawn into one
-  image per answer and graph size as Every ID's; the heat dimmed and the peak line left out under them; the list's
-  hovered / focused frequency drawn over the others.
-- The list pane (`#bh-xl`, the IDs list and search hidden): a row (a button) per frequency, newest heard first -
-  colour, MHz, its VFO or "earlier", the ID's latest bearing there in the span (from the traces), last heard, an
-  activity strip (`bhIdStrip`). A press (`bhXGo`) goes to that frequency (its VFO, else the earlier frequency) with
-  the ID picked there - checked by the receiver as after a reload; the control leads back to every frequency. The
+  questions: never mistaken for Every ID's). One question per view (F7): a view whose question is out or answered is
+  not asked again (turning X on asked it twice - `bhXSet`'s own ask after `bhReconcile`); and nothing is fetched for
+  what the X view hides - the frequency's IDs list (IDQ) and its 64 traces are not asked while X is on
+  (`bhIdViewMoved` / `bhIdSync`), and asked when it is turned off. One trace per frequency (the entry's second
+  string, Hz) in its colour, drawn into one image per answer and graph size as Every ID's; the heat dimmed and the
+  peak line left out under them; the list's hovered / focused frequency drawn over the others. Colours
+  (`bhXColsFor`, F10): within one X view no two frequencies share one while there are no more frequencies than the
+  palette's 10 (a frequency keeps its colour from an earlier view where that holds - before, the colours went round
+  over the page's life); beyond 10 the least used is shared, the row marked "*" and its title naming the frequencies
+  it shares with.
+- The list pane (`#bh-xl`, the IDs list and search hidden): a row (a button, `data-k` its MHz) per frequency, newest
+  heard first - colour, MHz, the VFO on it NOW or "earlier" (or "not open"), the ID's latest bearing there in the
+  span (from the traces), last heard, an activity strip (`bhIdStrip`). The rows are written only when their HTML
+  changed (F3: a status - every 5 s, `now` in whole seconds - rebuilt every row before, and a press across it was
+  lost); a press is remembered on pointerdown by the row's frequency and done on release over a row of the same
+  frequency (`bhXDown` / `bhXUp` - a rebuild between them loses nothing; released on another row: nothing), Enter /
+  Space on a focused row as a click (`bhXClick`, detail 0) - as the IDs list (P14 / C3). The frequency opened is the
+  row's (F4, `bhXWhere`): checked against the status' VFOs NOW - a VFO on it: that VFO with the ID picked; none: the
+  earlier frequency (the receiver's list, the same MHz) with the ID picked; neither: said ("... cannot be opened
+  now"), nothing moves; IDW's `vfo` (up to a minute old) is not trusted. The pick is checked by the receiver as after
+  a reload; the control leads back to every frequency. The
   head: "<name> · N frequencies", and "n of N listed" (IDW's 64), "traces: n of N" (flag 4 / total), "a part (read
   limit)" (flag 16), "traces refused".
 - A moment (`BRG_HIST_AT` over X, without `:1`; its `track` the point's, so not compared with the subject's): the
   readout "<name> · <colour> 460.1250 MHz · 140.0° · conf 0.78" (`o.xmhz` from the answer's `mhz`); on the DoA
-  display and the map as a picked ID's (`bhMomentMarks`).
+  display and the map as a picked ID's (`bhMomentMarks`). A click keeps it (`bhMomentAlive` takes an X moment while
+  the graph shows that X subject - before, it compared the point's track with the VFO's and a click kept nothing).
 - A refused X history (`brg_hist_ids_err` for its `BRG_HIST_Q`): said, and back to the pick on its frequency (not
   the whole signal).
 - Remembered: `bhUi.idx` {tid, pl} beside `bhUi.id` in `kraken_bh` (dropped on load unless it is the pick's); an
   older page ignores the field.
 - Tests: `t_x` (34 checks; the strict fake's X world: one ID on four tracks plus the same text under another
-  plugin) and 10 mutants (`mut_x.sh`), each killed.
+  plugin), `t_fix3`'s F4 / F7 / F10 parts, `px_f3.py` (F3 with a REAL mouse and keys over DevTools) and 10 mutants
+  (`mut_x.sh`), each killed.
+
+**A gesture reads no layout after its writes** (fix round 1, F6). A wheel / drag / hover step on the graph, the live
+plot or the strip writes the side panel (`bhRenderSide`) and then draws (at once, or in the frame's draw after it);
+the draw's first size read (`clientWidth` of a canvas; the font's `getComputedStyle` for a text's width) forced a
+layout / style recalculation of the whole page there - 2-5 ms a step in the big layout. The canvases' sizes
+(`bhSize`) and the select's font (`bhTextW`) are measured once per layout change and kept: the layout switches mark
+them stale (`bhSizeDirty`: maximise / restore, a window resize, the Bearings shown in the panel, the strip shown /
+hidden, Live / File, the IDs' pane and control), and a ResizeObserver keeps every other change right (it redraws,
+and asks the graph again when its height changed - its rows follow it). The wheel's last pointer position reuses the
+step's first rectangle (read before any write). Checked, not only timed (`lay.py`: every layout / style read the
+page makes in a step, with whether a DOM write came before it): none after a write, for the whole signal, every ID
+and the X view at 1600 x 1000 maximised and 2560 x 1440 ratio 1 and 2 (the page of c046dd28: 9 of 18 steps at
+1600). Budgets (the fix round's test history): a wheel step of every ID in the big layout 2.6 ms median at 1600
+(6.0 before) and 3.4 at 2560 ratio 1 (8.8 before); at ratio 2 the scaled draw itself remains (`bhDrawHist` 4-6 ms).
 
 ## Storage: what a row costs, what compression gives (the study, 2026-11-25)
 
@@ -7243,3 +7300,38 @@ not yet (its half was not ready when this was written). Headless Chromium from f
 - Not tested: the real receiver (NAV_WIRE's half not ready), real mouse input over the DevTools protocol for P2-P4
   (DOM events only), the Pi's budgets, an IDW answer with more than 64 frequencies on the real wire (the fake's cap
   knob only for the traces).
+
+### Bigger graph, jumping to activity, an ID on every frequency: the page's fix round 1 (2026-12-06)
+
+The independent review of c046dd28 (P1 / P2 sound under real mouse and keys; one serious and seven reachable
+problems in P3 / P4, F1-F12) fixed in bba06fb3 and 641e5c39, test first, on the same strict fake (`fake_nav.js`
+now sends the real track in the ACT header and a whole-second `now`, as the receiver does). The real receiver not
+yet (its half had not handed back).
+- Suites, all passing on 641e5c39 (one at a time, the commit on each output's first line): `t_fix` 33, `t_fix2` 23,
+  `t_fix2b` 21 (also with the new keys), `t_wire` 25, `t_max` 18, `t_go` 16, `t_nav` 33, `t_x` 34, the new
+  `t_fix3` 29 (F1, F2, F4, F7, F8, F9, F10), `t_head2` 18 at 1280 / 1600 / 1920 / 2560 (F11; replaces `t_head` P20,
+  whose expectation the maximise button changed), `t_f12` 5 at 390 x 844 (F12), `px_f3.py` 7 (F3, real mouse over
+  the DevTools protocol: press, hold across statuses, release), `lay.py` 18 at 1600 maximised and 2560 ratio 1 / 2
+  (F6: no layout / style read after a DOM write in any step), `theme_palette` OK.
+- Mutants (c046dd28's code for the item): F1 killed (6 checks), F2 (3), F3 (3, real mouse), F4 (1), F5 (the
+  reviewer's `p_xload`: 2 of 3), F7 (3); the page of c046dd28: F6 9 of 18 steps read layout after a write, F11 8
+  checks, F12 1, `t_fix3` 21 of 29. The P3 / P4 mutants again 10 / 10 each.
+- The reviewer's probes: `p_xload` 3 / 3, `px_click` 0 of 6 statuses rebuild the rows; `p_act` and `p_x` read the
+  page's internals by the old key / caught the page's own pin mark as an unescaped tag - adapted copies `p_act_k`
+  9 / 9 and `p_x_k` 12 / 12 (`p_x` also found that an X moment could not be kept: fixed). `p_nav2` 7 / 10: its
+  "GO mid" (off by a second - the clock offset has a fraction since `now` is whole seconds; the go-to now rounds
+  up) fixed; three expectations the brief did not ask for remain as on c046dd28 (five previous presses,
+  empty fields, a go-to before an ID's first heard).
+- Budgets (`pb.py`, real time, the receiver's answers held, medians ms hover / wheel / drag / overview drag; load
+  8-14, rising to 21 in the last run):
+  | layout | whole signal | Every ID (64 traces) | the X view |
+  |---|---|---|---|
+  | 1600 big (340 x 739) | 1.1 / 2.8 / 1.5 / 0.8 | 0.8 / 2.6 / 1.5 / 0.8 | 1.2 / 3.0 / 1.8 / 0.9 |
+  | 2560 big, ratio 1 (849 x 1237) | 1.7 / 4.8 / 2.9 / 1.1 | 1.4 / 3.4 / 2.0 / 1.2 | 2.3 / 6.2 / 2.8 / 1.2 |
+  | 2560 big, ratio 2 | 1.9 / 9.7 / 2.8 / 6.0 | 1.6 / 10.2 / 2.4 / 7.3 | 2.1 / 5.9 / 2.2 / 1.5 |
+  Before (c046dd28, load 9, Every ID): 0.7 / 6.0 / 3.3 at 1600, 1.2 / 8.8 / 5.4 at ratio 1, 0.9 / 7.5 / 4.9 at
+  ratio 2. The profile counts two graph draws a wheel step (also before); cancelling a pending frame in `bhDraw`
+  did not change that count, so it was left as it was - not explained. At ratio 2 a step still costs the scaled
+  draw (`bhDrawHist` 4-6 ms) - a GPU canvas to be measured on the Pi.
+- Not tested: the real receiver (owed), the Pi's budgets, F5 across a reconnect beyond the view staying where it
+  was. The ResizeObserver "loop completed with undelivered notifications" message appears on c046dd28 too.
