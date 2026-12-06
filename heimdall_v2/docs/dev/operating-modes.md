@@ -1457,3 +1457,198 @@ region"; the client side: kraken_doa_v2/docs/dev/sweep-mode.md):
   border and at the wrap to its block's first hop), one on a block start.
 - Not tested: the KrakenSDR (the orchestrator's), Windows (a write's ~8
   transfers at 3-4 ms each without the fast call), the Pi.
+
+**Looks on a held round** (`set_sweep_look`, 2026-12-06; job 18dfafea,
+worker H). The contract is C1 of `kraken_doa_v2/docs/dev/signal-classifier.md`
+("Sweep mode: looks on a held round"): Signal ID needs ~0.5 s of one band, a
+hop gives 7 ms, so the client asks heimdall to hold ONE round of the sweep
+for one snapshot of every tuner of that round. The wire form is in
+`gr-krakensdr_v2/docs/heimdall_v2_control_protocol.md` (2.18).
+
+- **Where it lives.** sweep.cpp, "Looks on a held round": one request
+  (`Look`: round, packets, an id per accepted request, the plan generation
+  and its rounds when accepted) under `look_mutex` - a leaf lock, taken alone
+  or under settings_mutex / sweep_state.mutex, never the other way round.
+  `apply_sweep_look` (8092, tcp_control_server.cpp parses the two whole
+  numbers) checks the mode under settings_mutex and the round against the
+  plan in force under sweep_state.mutex, then replaces the request and wakes
+  the hop thread. `SWEEP_LOOK_PACKETS_MAX` (config.h, 733) is
+  `static_assert`ed equal to `sweep_hop_packets(SWEEP_DWELL_MAX_MS)`.
+- **In the hop loop** nothing changes but the dwell's length. `wait_dwell`
+  (the dwell after the flag clear) looks at the request on every pass: a
+  request for this round of this plan (generation and rounds as accepted)
+  is attached - at the dwell's first pass or any later one until the dwell
+  ends, so a request made while its round's dwell runs extends that dwell
+  - and the dwell then waits for max(P, hop_packets) valid sets from the
+  same `valid_from` (the hop's clear). No other step of the hop runs: no
+  retune, flush or flag, so the samples run on without a gap. A dwell
+  attaches at most one request (`released`): a request replaced or
+  cancelled while attached ends the dwell at once as an ordinary one (its
+  hop_packets are long out) and is not counted; a new request for the same
+  round then waits for the round's next visit. Done: `look_end(id, true)`
+  (done + 1, the request gone - only if it is still the one attached). The
+  dwell's grace (start + want periods + `SWEEP_DWELL_GRACE_MS`) and stall
+  rule (no valid set for 100 ms + a period) end it short (short + 1). While
+  attached the dwell wakes every 2 ms (20 ms otherwise) to see a gain
+  change's flag at once: `hold_resettle` then runs the hop's settle, gate
+  and clear without a retune (up to 8 passes, as the hop) and moves
+  `valid_from` / the grace's start to the new clear - the P sets are counted
+  again from there; a gate that never passes ends the look short. A held
+  round is left out of `timing_record` and `round_ms`.
+- **Dropped without a count:** `apply_sweep_request`'s restart (a plan or
+  tuner change), the hop thread's idle branch when the mode is left,
+  `sweep_prepare_entry` (the mode entered). An element-count change can't
+  meet one: `set_num_elements` is refused in sweep mode, and outside it no
+  request stands (left: dropped; the status shows none). A pause (`run` false) keeps the request: a dwell holding
+  it ends unserved (still_hopping false), and the round's next dwell after
+  the resume serves it (the sweep resumes on the round it stood on, with no
+  retune).
+- **The settled path's counter** (fixed with this work, f90790c8): a dwell
+  without a retune (K' = H, the resume after a pause) has no flag and no
+  flush, so sets flow while the round's 8091 counter steps; a set whose
+  header read the old counter could be counted for the new dwell (the
+  conversion worker builds the header, then counts the set). Such a visit
+  showed P - 1 sets under its counter (seen once: 299 of 300 after a
+  resume). The dwell now starts its count from `sweep_valid_sets_barrier()`
+  (sdr_pipeline.cpp: `valid_sets` read under l2_flush_mutex, which the
+  worker holds from the header to the count), after the counter step: every
+  set it counts carries the new counter. Without looks this only matters for
+  K' = H plans, whose visits could show hop_packets - 1; now >= hop_packets.
+- **Invariants** (each tested below): (I1) a request is served by exactly
+  one dwell, of its round, of >= max(P, hop_packets) valid sets with its
+  round's frequencies, flag 0, one 8091 counter, no gap; every other visit
+  is ordinary (hop_packets). (I2) a request whose round's dwell is running
+  when it arrives extends that dwell. (I3) a replaced / cancelled request is
+  never counted and its dwell ends at once. (I4) done + short + replaced +
+  cancelled + dropped = accepted. (I5) a held round never enters `timing`
+  / `round_ms`. (I6) nothing on 8091 differs from a sweep without looks but
+  the held visit's packet count.
+
+- **Tests** (2026-12-06, all on the fake: the real heimdall linked against
+  a fake librtlsdr that streams a scene of signals in real time - 5
+  devices, lag 0, CONVERGED in ~3 s; the rig, its scripts and every output
+  in the job's scratch, `/home/carl/.cache/kraken_sigclass/
+  sweep_sigid_2026-12-06/rig/` and `.claude/jobs/18dfafea/tmp/wH/out/`.
+  The scene: a CW in every hop, at 250 kHz + h kHz from hop h's centre,
+  phase-continuous in the global sample index while a tuner stays put; the
+  test demodulates each valid packet in 16 segments and checks the phase
+  runs on across the whole held visit (packet j corrected by its expected
+  advance). The machine carried a load of 7-24 from other jobs throughout.)
+  - One hold, exactly (`t_look.py`; I1, I2): plans 5 tuners / 40 hops (R
+    8), 1 / 6 (R 6), 2 / 5 (R 3, the uneven blocks) and 5 / 5 (R 1, K' = H)
+    at dwell 5 and 20 (hop_packets 1 / 3), P = 76, 26 looks per case at
+    random rounds - half at random moments, half sent right after the first
+    valid packet of a visit of their round: 208 of 208 looks served by
+    exactly one visit of their round with exactly 76 valid packets (the
+    k-th held visit of the stream is the k-th look's), at the round's
+    frequencies, no flagged packet or other counter inside, done + 1, short
+    0, the request gone from the status; every one of 2634 other visits
+    hop_packets. Requests made inside a running dwell of their round
+    extended it 13 / 13, 13 / 13, 13 / 13, 9 / 13 times at dwell 20 (the
+    rest arrived after the dwell's last packet: their next visit served
+    them, as C1 says) and 0-1 / 13 at dwell 5 (one packet - the dwell is
+    over before the request arrives). No unheld visit of the asked round
+    ended after the request was sent (the mutant below: 22, 11.7-12.8 ms
+    after the reply). An earlier run (eaee0a96, 204 looks, plans a-c) the
+    same.
+  - Contiguity (H2): the largest segment phase deviation in a held visit
+    0.56 deg median, 0.73 p99, 0.81 max (663 channel-visits; ordinary
+    visits 0.36 / max 0.75); the limit is 10 deg. Shown to fail: a mutant
+    that runs a gate (L1 drop + downstream flush) 10 packets into the hold
+    (39 failures, jumps 47-178 deg), the fake losing every 40th packet of
+    one dongle (12 / 12 looks caught, 13-177 deg). Blind spots of this
+    check: a single lost packet on hop 4, 21 or 27 jumps by under 10 deg
+    (2 pi * offset * 16384 / fs nearly whole) - caught there only by the
+    round's other tuners. A mutant that never extends a running dwell
+    fails the "no unheld visit" check (22 failures).
+  - The settled path's counter: `t_resume.py` (pause, a look for the round
+    the sweep stands on, resume; the visit after the resume must hold P =
+    100 under one counter): 40 / 40 with the barrier; with a mutant that
+    widens the header-to-count window to 3 ms, 40 / 40 with the barrier
+    and 23 / 40 at 99 without it.
+  - The edges (`t_edges.py`, 51 checks, all pass, each printing the status
+    object): replace pending (the new one served, the old never) and
+    holding (the old dwell ended within 0 ms of the reply at 60 of 600
+    packets, not counted, the new one served); cancel pending and holding
+    (the same, `{"round":-1,"packets":0}`); accepted while paused, served
+    after the resume (76, contiguous); a pause inside a hold (the dwell
+    ends unserved, the request stands, the round's visit after the resume
+    holds the full 300, done + 1); a plan change and a tuner change, each
+    with the request pending and holding (gone at once, no hold after, no
+    count); leaving for independent and for coherent with a hold running,
+    and with one pending (gone, refused outside the mode, none after coming
+    back); a gain change inside a hold of 200 (59 packets at the old gain,
+    one flagged packet, then 200 at the new gain contiguous from the clear,
+    done + 1); one round (5 / 5 and 1 / 1: done after 76; round 1
+    refused); P = 1 at hop_packets 3 (every visit 3); P = 733 (one visit of
+    733, contiguous); a silent dongle inside a hold (`FAKE_STALL_FILE`:
+    short + 1, the request gone, the sweep runs on after); 13 malformed
+    requests (round 8 of 8, -1, 1.5, "1"; packets 734, -1, 7.5, "76",
+    1e400, true; a field missing; both missing) all errors with the standing
+    request unchanged; set and cancel outside sweep mode errors.
+  - Pace without looks (H4, `t_h4.py`, old = 92666d46 and new = f90790c8
+    alternating, 5 runs of 30 s each, 5 tuners / 40 hops at dwell 5 and 2 /
+    5 at dwell 20): sweeps per minute 433 +- 34 old / 453 +- 63 new and 675
+    +- 28 / 666 +- 38; round_ms 17.4 +- 1.4 / 16.8 +- 2.3 and 29.6 +- 1.1 /
+    30.1 +- 1.7; valid per hop 1.00 / 3.00 in both; every visit hop_packets
+    except 6 / 4 visits of 2 at hop_packets 1 in ~9000 (both builds: a set
+    that went out between the dwell's last count and the next hop's flag).
+    The spread is the machine's load (9.6 - 23.9 during the runs); each
+    run's sweeps per minute agrees with 60 s / (R * its own round_ms) within
+    0.5 %, in both builds.
+  - Pace with looks: a look every 3.5 s (P 76, random rounds; 17 a minute,
+    each +75 packets = +512 ms), three 60 s runs: sweeps per minute against
+    (60 s - 17 * 0.512 s) / (R * the run's ordinary round_ms): +0.6, +0.6,
+    +0.2 %. `timing` and `round_ms` showed no held round: the largest
+    `round_ms` sampled at 20 Hz 28 ms, `timing.round_max_ms` 29.6 ms,
+    `valid_max` 1 (a held round would be ~530 ms and 76).
+
+  - Each rule shown to fail with its mutant (`make_mutant.py`, one build,
+    the mutant chosen by an environment variable; the same tests pass on
+    that build without one): a replaced holding request that keeps holding
+    (replace_holding fails), P alone instead of max(P, hop_packets) (P = 1
+    fails), a plan change that keeps the request (both plan-change checks),
+    no re-settle after a gain change in the hold (both gain checks: the
+    flag stays on, the hold ends short), a request never ended when done
+    (4 failures), held rounds in the timing (`round_ms` 525, `round_max_ms`
+    525.8, `valid_max` 76 against 20 / 20.9 / 1), no extension of a running
+    dwell, a flush in the hold (above).
+  - Soak (H5, `t_soak.py`, 603 s, 5 tuners / 40 hops at dwell 5): a look
+    every 2 s (random round, P 1-200), a gain change every 12-18 s (40), a
+    pause of 0.3-1 s every 20-30 s (25). 299 looks: 292 done, 0 short, 7
+    replaced by the next look before they were served - each of the 7 had
+    P >= 147 and a gain change (its count starts again) or a pause (its
+    dwell ends unserved) in its 2 s. 3307 sweeps, 0 failed retunes, 0
+    coherence events, 0 stalls, 0 failed / late gates; 59953 valid packets,
+    every frequency on the plan's grid (within the header's float32 32 Hz
+    step), 1847 flagged; SIGTERM during a hold of 733: exited in 1.0 s,
+    "Heimdall shutdown complete." RSS: 51 MB at the start, steps to 89 /
+    90 / 97 / 104 MB by 120 s, then flat for 480 s (104.25-104.26 MB). The
+    old build in the same soak without looks: steps to 78.7 MB by 220 s,
+    then flat. Most likely buffer pools reaching a high-water mark rather
+    than a leak (steps, then 480 s flat): a held dwell or a pause is a long
+    stretch without the per-hop flush, so L2 can run deeper than in an
+    ordinary sweep, and its pool is bounded by `BUFFER_SIZE` (100 sets,
+    ~65 MB at 5 channels; coherent mode normally runs it ~100 deep). That
+    is a reading of the code, not a measurement: a soak of an hour would
+    settle it. An earlier soak run's
+    off-grid count of 257260 was the test's own fault (exact Hz against the
+    header's float32), the second's 545 the start-up plan's packets before
+    the test's own plan; the run above counts from the test's plan on.
+  - An old client (H6, `t_h6.py`, old and new build, no look sent): sweep,
+    leave for coherent, back to sweep, leave for independent, back. The
+    same in both: the replies, 9.0 sweeps a second with every visit 1
+    packet (8.75 in one window of the new build), the 8091 flags (0x2800 in
+    sweep mode, 0x801 independent, state 4 = CONVERGED 0.8 s / 0.7 s after
+    the switch to coherent with every tuner back on the coherent frequency),
+    the status' sweep object (the new build adds only `look`). "As before"
+    on the fake means: the same commands, replies, header fields, flags,
+    visit lengths and pace; the fake cannot show the real tuners'
+    behaviour (USB timing, the real calibration, phase on a retune).
+- **Not run:** the KrakenSDR or any real dongle (the live receiver was off
+  limits), the Pi, Windows / macOS builds and the MinGW / zig syntax checks
+  (neither is on the dev machine), the client side (the receiver's worker
+  owns it). heimdall's CLAUDE.md is unchanged: no invariant of the hop loop
+  changed (a held dwell is a longer dwell; the flag, flush and counter rules
+  hold as they were).
+
