@@ -7447,4 +7447,12 @@ turned into checks) and run on 8827081a, where they failed; then fixed.
   track heard in the first / last minute only outside `t0..t1` (its tracks are now chosen over the whole minutes);
   a second exactly on a row's edge went to either row by the compiler's rounding (`-ffast-math`) - ACT's rows are
   now integer arithmetic.
-- Mutants (`r3/mutants_f1.py`, 18, built one at a time): see the final run.
+- Mutants (`r3/mutants_f1.py`, built one at a time): 19 of 19 caught (F1 3 - no bound of its own, files opened per
+  reader, seconds blocks by their bytes only; F2 1; F3 3; F4 2; F5 2; F6 2; F7 1; F8 4; F10 1). This work's earlier
+  23 (`mutants_nav.py`): 22 caught; m5 (a minute taken whole by its count with gap >= 60 - non) is equivalent - it
+  acts only with `worst <= gap`, and worst >= 60 makes gap >= 61 - non for any heard minute (a probe of holes of
+  1-40 s at three places, gap h and h + 1, both ways: 72 answers alike).
+- The final run on 72c304c8, one suite at a time: `t_nav` (7 modes), the fix round's 17 modes, the model seeds
+  1-10 (4 h / 30 h), `t_fix` 33 modes + seedcmp, `mutants_fix` 41 of 41, `t_ids` 40 seeds x 200, `mutants_ids`
+  14 of 15 (m15 survives as in every run since the IDs rounds), `t_inv`, e2e: P25 25 / 25, compat_ids 3 / 3,
+  nav 23 / 23, compat with 18415180's page 9 / 9.
