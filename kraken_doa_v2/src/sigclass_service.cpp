@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <iomanip>
 #include <iostream>
 #include <memory>
 #include <mutex>
@@ -1229,8 +1230,17 @@ void worker() {
             x.seen = std::move(seen);
             rules::follow_ids(x.book, ids, next_pub);
             sw_first[size_t(sn.hop)] = 1;
-            SWLOG("look hop " << sn.hop << " tuner " << sn.tuner << " ms " << ms << " tracks " << x.trk.tracks().size() << " gone "
-                              << gone.size() << " n " << ht.n);
+            if (g_swlog) {
+                std::ostringstream tl;   // each track: kHz lo-hi, f = the core's band-filling, its class and p
+                for (const sigclass::Track& k : x.trk.tracks()) {
+                    double klo = 0, khi = 0;
+                    track_band(k, klo, khi);
+                    tl << " | " << std::llround(klo / 1e3) << "-" << std::llround(khi / 1e3) << (k.fills_band ? " f " : " ")
+                       << (k.best >= 0 ? model.class_info(k.view, k.best).id : std::string("-")) << " " << std::setprecision(2) << k.best_p;
+                }
+                SWLOG("look hop " << sn.hop << " tuner " << sn.tuner << " ms " << ms << " tracks " << x.trk.tracks().size() << " gone "
+                                  << gone.size() << " n " << ht.n << tl.str());
+            }
             if (x.trk.tracks().empty()) sw_trk[size_t(sn.hop)].reset();   // (dropped when empty - R8)
             {
                 std::lock_guard<std::mutex> lk(g_st_mu);

@@ -3739,9 +3739,20 @@ rig's noise only: real noise floors carry spurs and tilts, so the number on
 hardware is open. R5 is a hint (R4 reaches every round anyway), so a
 false alarm costs only an earlier look.
 
+Limit of test (3): the sweep's line carries a per-tuner offset learned from
+that tuner's own hops, so a tuner whose whole block lies inside a band
+learns the band as its offset and test (3) does not flag those hops (the
+rig: tuner 3's hops 7 - 8, inside the 8 MHz band, unflagged; hop 9 of
+tuner 4, which also has a quiet hop, flagged). The round robin reaches
+those hops; once looked at, a hop holding a track counts as busy (R4).
+
 **The list** (`sweep_publish`): per hop the tracks whose centre lies in the
 hop's band (centre +- `SWEEP_STEP_HZ` / 2, inside the range; `lo` / `hi`
-limited to it), the other modes' filters (hidden classes, a one-hit track
+limited to it - `rules::sweep_hop_bounds`, `sweep_hop_owns`,
+`sweep_hop_band`, shared with the rules test; a band-filling piece whose
+centre lies past the range belongs to the end hop it reaches into: the
+last hop's centre can lie past `stop`, H = ceil(span / step), and a
+band-filling track's centre is its capture's), the other modes' filters (hidden classes, a one-hit track
 only when sure); INV-K's overlap rule with the hop for the tuner
 (`drop_overlap_duplicates`, the sent ids remembered); R10's merge
 (`rules::merge_wide`: band-filling = the core's `fills_band` or a track
