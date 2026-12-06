@@ -187,10 +187,10 @@ device trusts that authority, its browser warns about the page. **Install
 the receiver's certificate once on each device** and the warning is gone,
 also after the receiver renews its certificate or gets a new address.
 
-Get the file on the device itself: on the DOA page, click the **Host**
-telemetry at the top right (the Telemetry sheet) → **HTTPS certificate** →
-Download, or open `https://krakensdr.local:8080/krakensdr-ca.crt` (your
-receiver's name; click through the warning this once). On the receiver it
+Get the file on the device itself: on the DOA page, click the **⚙** at the
+top right (Setup Settings) → **Certificate** → Download CA certificate, or
+open `https://krakensdr.local:8080/krakensdr-ca.crt` (your receiver's name;
+click through the warning this once). On the receiver it
 is `kraken_doa_v2/krakensdr-ca.crt` (`docker-data/kraken_doa/` in Docker).
 **Before trusting it, compare its SHA-256 fingerprint** (the device shows it
 while installing, or in the certificate's details) with the one the
@@ -244,17 +244,17 @@ the next start.
 
 **When devices must install it again**: only when the receiver makes a new
 certificate authority - after a new host name, a switch between narrow and
-wide, after about nine years, or when you ask for one (Telemetry sheet →
-HTTPS certificate → **New certificate authority**, or `scripts/make-cert.sh
+wide, after about nine years, or when you ask for one (⚙ Setup Settings →
+Certificate → **New certificate authority**, or `scripts/make-cert.sh
 kraken_doa_v2 --new-ca`). `run.sh` then prints a warning, and the
-Telemetry sheet names the old certificate to remove (in the same place it
+Certificate tab names the old certificate to remove (in the same place it
 was installed). A new IP address, another network or a renewal needs
 nothing: a name the authority doesn't cover is left out of the certificate
-and named in the Telemetry sheet. That is also what happens when two
+and named in the Certificate tab. That is also what happens when two
 receivers on a network are both called `krakensdr` and mDNS announces the
 second as `krakensdr-2`: rename one of them. A receiver whose clock is far
 behind (a Pi without a clock and no network yet) keeps its certificate
-authority and says so in the Telemetry sheet.
+authority and says so in the Certificate tab.
 
 **Your own certificate**: a `kraken_doa_v2/server.crt` (followed by its
 chain) + `server.key` the receiver didn't make, or a symlink, is never

@@ -947,7 +947,7 @@ void WebSocketServer::verify_ssl_certificates() {
         } else if (state == tlscert::State::CaCreated) {
             // every device that trusted the old CA must install this one
             cerr << "WARNING: HTTPS certificate: a new certificate authority was created (" << tlscert::CA_CRT
-                 << ") - every device must install it and remove the old one (Telemetry sheet -> HTTPS certificate)"
+                 << ") - every device must install it and remove the old one (KrakenSDR DOA page: Setup Settings -> Certificate)"
                  << endl;
         } else {
             cout << "HTTPS certificate: " << tlscert::state_name(state) << endl;

@@ -773,8 +773,10 @@ to be in it, under that name ("Settings" before; the cog's tooltip and
 aria-label say "Setup Settings" too). It has sections (`.set-tabs` buttons
 and `.set-pane`s with the same `data-t`, ARIA tabs; `setDlgTab(t)`; the
 section shown last is kept while the page is open, `setDlgTabId`), in this
-order: Map, Decoders, Decoder Logging, Voice to Text, Assistant, System.
-The dialog has a fixed size so the sections stay put, and each pane scrolls
+order: Map, Decoders, Decoder Logging, Voice to Text, Assistant,
+Certificate, System, Update. Certificate (2026-12-06) is the web UI's HTTPS
+certificate (`https-certificate.md`), moved there from the Telemetry sheet
+at the user's request; the certificate banner opens it. The dialog has a fixed size so the sections stay put, and each pane scrolls
 by itself.
 
 **The navigation is a list down the left side (2026-11-19).** Until then
@@ -792,7 +794,7 @@ downwards without a limit worth worrying about, a strip does not. So:
   background, `--s2`, a line on its right) and the shown pane to its right.
   A row is 34 px: the icon, then the name (cut with an ellipsis if a name
   ever gets too long), the warning marker (`#set-tab-dec-n`,
-  `#set-tab-declog-n`, `#set-tab-v2t-n`) at its right end. The selected row
+  `#set-tab-declog-n`, `#set-tab-v2t-n`, `#set-tab-cert-n`) at its right end. The selected row
   has the accent bar on its left edge (`--ac`), the lit text the strip had
   (`--ac-t`) and a lighter background (`--s4`); a hovered row `--s3`. The
   panes lost 168 px of width, not height; the Map pane's Test / Cancel /
