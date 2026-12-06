@@ -53,14 +53,21 @@ results below.
 **FM foxes with a tune** (a PicCon-style controller keying a handheld FM
 radio: carrier up, a melody, the callsign once at ~20 WPM on an AF tone, a
 CTCSS sub-tone under all of it; ID - tune - ID, tune - ID, ID - tune or ID
-alone): the ID is read in any order, from the first cycle, with or without
+alone): the ID is read in any order, from the first cycle (a slow ID right
+after the tune: see below), with or without
 CTCSS. The tone is taken only on keying evidence - a pitch whose marks have
 Morse's lengths and whose gaps are quiet - so a tune's notes are never the
 tone, and the tone that read a clear word stays over the tune and the next
-bursts. The tune ends a transmission (no Morse is read in it) and a word
-touching it is "cut", and so is a word the tune's start broke off (its
-last letters may be missing): a cut word, or one that is the start or end
-of a known callsign, never names a transmitter.
+bursts. The tune ends a transmission (no Morse is read in it). A word
+less than a word gap (7 dots at its own speed) from a tune has an
+uncertain edge - the tune's last note may be its first letter - unless
+its pitch settles it (the transmission began at the locked pitch and the
+tune does not touch the word): it is "cut", and so is a word the tune's
+start broke off (its last letters may be missing). A cut word, or one
+that is the start or end of a known callsign, never names a transmitter.
+The cost: a fox that sends its ID less than a word gap after its tune
+(10 - 15 WPM, a 0.45 s pause) is named from its second burst on, once its
+pitch is locked.
 
 ## ARDF
 
@@ -245,7 +252,10 @@ its carrier's burst, and over the next bursts of the same carrier unless a
 pitch keys with Morse's two mark lengths. A tune is seen live, 64 ms
 spectrum frames one frame late: another note in a gap of the tone (the
 discriminator's spectrum while the discriminator reads the keying and the
-carrier is up; the channel's in a whole gap) for two frames in a row. A
+carrier is up; the channel's in a whole gap, once the carrier's frequency
+is measured) for two frames in a row. Where a tune played is kept across
+tones (at a new tone found again over the kept frames) for the word-gap
+rule above. A
 carrier tracker per channel (+-3.5 kHz) gives the bursts and segments the
 whole-carrier bearing uses, and the sub-tone (a discriminator line 60 -
 260 Hz). Its AFC looks only +-31 Hz (half the lowest sub-tone: a sub-tone's

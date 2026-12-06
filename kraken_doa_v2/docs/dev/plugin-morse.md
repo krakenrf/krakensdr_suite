@@ -211,7 +211,17 @@ follows, every test number and the sources: `plugins/morse/README.md`.
   one frame late against the keyed tone; two frames in a row with another
   note make a TUNE span (trimmed of the tone's on-runs at both ends - the
   next ID's first mark). In a span the key is held off and the transmission
-  ends; a word within `TUNE_TOUCH` units of a span is CUT. The
+  ends; a word with a span in it, or within one spectrum frame (16 ticks,
+  the detector's resolution) of one, is CUT and ends its transmission
+  (round 3: `TUNE_TOUCH`, 1 unit clamped to 4 - 15 ticks, deleted; with
+  no margin at all h2's turns_3_d0_same lost KB4LMN: the second W2XYZ,
+  touching its tune, was counted at the tune's tone and no new tone was
+  acquired for 20 s). The channel's spectrum (view 1, sideband pairs
+  around the channel's centre) counts only from where the frame's carrier
+  segment settled (`frame_centred`, `Segment::settled_abs`): a second fox
+  120 Hz from the first made a +-359 Hz pair 22 dB over its background in
+  its 0.36 s of bare carrier - a two-frame "tune" touching its ID (the
+  morse-piccon entry through the engine lost W2XYZ in 2 of 6 seeds). The
   discriminator's frames count only while the carrier is up
   (`carrier_held`: an FM fox keyed with its carrier read MM for MOE) and
   only in an FM carrier (`fm_seen`: an A2A fox's tone dips make broadband
@@ -233,10 +243,15 @@ follows, every test number and the sources: `plugins/morse/README.md`.
   6 s of levels reach; the words it gave already are read again but not
   given twice (`mute_until`, `MUTE_SLACK` 40 ms). The 3 s replay started
   inside a lone fox's ID's first dash ("U1ABC" for K1ABC) and, starting
-  after a Farnsworth sender's word gaps, split DE
+  after a Farnsworth sender's word gaps, split DE. A replay never goes back
+  into a transmission that read a clean word (`clean_until_`): since round
+  3 that limit is the end of its last mark - it was the tick its end was
+  decided, a word gap or more later, and a second fox keying up in that
+  time on another pitch lost its first letter to it (h2's turns_2_d0_diff:
+  "T2XYZ", the burst unnamed)
 - Carrier tracker per channel (+-3.5 kHz filter): up / down with
   hysteresis against the noise the finder measures; inside a burst
-  SEGMENTS that end at a level, frequency or envelope-mix step (thresholds
+  SEGMENTS that end at a frequency or envelope-mix step (thresholds
   the larger of the fixed step and `CHANGE_SIGMAS` x the measure's own
   spread - an FM tone moves the mean frequency) or at a sub-tone change
   (`SEG_TONE`: the discriminator over the last ~4 frames, `SUBTONE_SHORT_A`,
