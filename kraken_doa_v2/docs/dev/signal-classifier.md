@@ -2196,7 +2196,8 @@ commit 8b7c707 on the SAME (new) evaluation path and library state.
   "on spectrum" button. We will always display on the spectrum"): with
   Signal ID on, the labels are drawn on every spectrum - the main display
   (zoomed views and the wideband-scan stitch included) and each
-  independent pane. The box's "On spectrum" switch (`sig-spec`,
+  independent pane - and, since 2026-12-06, the sweep's plot (*Sweep mode
+  (2026-12-06)*, below). The box's "On spectrum" switch (`sig-spec`,
   `sigSetSpec`, `sigUi.spec`) is gone; a `spec` key an older page stored in
   `kraken_sigclass` is ignored (the rest of the object - Confidence - still
   read) and dropped at the next save
@@ -2225,7 +2226,9 @@ commit 8b7c707 on the SAME (new) evaluation path and library state.
   track carries one - above 1 = never sure -, else the model's `min_confidence`; 0.7
   from a model without one) with a trailing "?", and the unknown families. A track not seen for 5 s (`age`) fades to 45 % by 40 s. Names over 18
   characters cut. Not drawn on the main spectrum in independent mode (each
-  pane shows the tracks inside its own span); the waterfall gets nothing
+  pane shows the tracks inside its own span) or in sweep mode (hidden there;
+  `sigDrawSpectrum` returns - the sweep's plot has that mode's labels,
+  below); the waterfall gets nothing
 - **Hover** (`sigMarkerHover`, after the AI badges' and the tags' in
   `handleMove`; panes in `paneMove`): the canvas `title` = `sigTip`: name, p,
   family, "Or:" the next two with their p, MHz, bandwidth, SNR, bursts, last
@@ -2264,10 +2267,86 @@ commit 8b7c707 on the SAME (new) evaluation path and library state.
   both per browser), the list
   (`#sig-list`: name, MHz to the kHz, p - sorted by frequency, the same
   filter as the labels, subdued / old rows greyed; a click tunes like a
-  label; rows are patched in place keyed by track id - rebuilding them with
+  label - in sweep mode it zooms like one, below; rows are patched in place keyed by track id - rebuilding them with
   `innerHTML` on every state lost a click whose press and release
   straddled a message), the count in the header, a `?` tip
 - New icon `tag` (*icons.md*)
+
+### Sweep mode (2026-12-06)
+
+The page's part of *Sweep mode: looks on a held round* (C4, P1 - P5). It
+replaces the page sentences of 2026-11-24 that said nothing is drawn in
+sweep mode.
+
+- **Which tracks** (`sigTracks()`): in sweep mode `sweep.tracks`, elsewhere
+  `tracks` - chosen by the PAGE's mode. The labels, the list and the count
+  read only that list, so one mode's tracks never show in the other, also
+  while the page's mode lags the receiver's by a message (the receiver sends
+  `tracks` [] in sweep mode, and no `sweep` key elsewhere). A message from a
+  receiver without sweep looks has no `sweep` key: sweep mode then shows no
+  label, an empty list and the receiver's park ("Paused" / "Sweep mode (the
+  tuners hop)") exactly as before. `sigDy` (each label's row) keeps the ids
+  of both lists: pruned by `tracks` alone, it would have dropped every sweep
+  label's row at each message (`tracks` is empty there) and the labels would
+  have shuffled. The list shows up to 400 rows (the receiver's cap in this
+  mode; elsewhere it sends at most 200).
+- **Where** (`sigDrawSweep`, from `swpDraw` after the trace): on the plot's
+  own canvas `#swp-spec`, not on the overlay `#swp-spec-ov` - the overlay is
+  cleared and redrawn at every pointer move (the hover line and readout), so
+  labels there would have to be laid out again 60 times a second; on the
+  plot they stay put and are laid out once per sweep draw (a frame, a zoom,
+  a pan, a resize, a state message). Inside the plot only: x from `SWP_L` to
+  the right margin, y from under the progress bar (`top` + 2) to the axis
+  (`bot`), the canvas clipped to that rectangle, so a wide track's bracket
+  ends at the plot's edges; nothing on the waterfall or the lane. The
+  "Paused" mark (top right of the plot) is passed to `sigLayout` as a box to
+  avoid. The rules are the main spectrum's - `sigLayout` and `sigDrawLabel`
+  unchanged (the same order, rows, look, fade, `?` guesses, the Confidence
+  setting): `sigLayout` works in MHz, the sweep's trace (`swp.tr`) in Hz, so
+  `sigDrawSweep`'s `xOf` takes MHz and maps with the trace's own `L + (f -
+  w0) / span * W`, and the peak is looked up in Hz (`sigPeak(tr.freqs,
+  tr.mags, lo x 1e6, hi x 1e6)`; its other callers pass MHz, unchanged).
+- **The hover readout** (the box with frequency and level, drawn on the
+  overlay over everything) never hides behind a label. It steps aside from
+  the label boxes where there is room (`swpReadoutAt`): right of the
+  pointer's line at the top as before, else left of it, else a row lower, and
+  so on; with no free place it sits where it always did.
+- **Hover and press**: the tooltip (`sigTip`, its last line "Click to zoom in
+  on it" in this mode - the VFO line and `sigEntry` are left out) is the
+  overlay canvas's `title` (the top element under the pointer), with the
+  hand cursor over a box only (`sigSwpHover`, mouse only; cleared on leaving
+  the plot and when a pan starts). A press on a BOX (`sigSwpHit` in the plot's
+  `pointerdown`, before the pan: so also at 1x, touch included - pointer
+  events) shows the signal and starts no pan; a press beside a label pans as
+  before; a bracket is tooltip only, as on the main spectrum. The waterfall
+  and the lane have their own elements and never see that press.
+- **The zoom** (`sigSwpShow`, from a box and from a row): the window centred
+  on `hz`, its span 8 x the track's band (the bracket's lo..hi) and at least
+  200 kHz (`SIG_SWP_SPAN_MIN`), never wider than the window shown (a click
+  never zooms out; at 1x with a band whose 8 x covers the range nothing
+  changes), up to the zoom's own limit (`swpZoomMax`) - through `swp.zoom`
+  and `swpZoomed()`, so the Zoom slider, the waterfall's rows and
+  `SWEEP_VIEW` follow as after a wheel notch. Nothing is tuned and nothing
+  is sent but the view (`SWEEP_VIEW` / `SWEEP_OVERVIEW`). Outside sweep mode
+  a row and a label tune as before.
+- **The box**: the note the user asked for, `#sig-swp-note` (an `.sb-note`
+  of its own under the state's note, `.sweep-only`, empty - and so hidden -
+  unless the page is in sweep mode and the message has `sweep` with
+  `hold_ms` > 0, whatever the switch says): "Slows the sweep: 0.5 s hold per
+  look" (`hold_ms` / 1000 to one decimal; under 100 ms in ms). `#sig-note`
+  keeps showing the park's reason. "Running" has in its tooltip "· n of H
+  steps looked at" and the busy steps still to come (`looked`, `steps`,
+  `busy`). The `?` tip: "Paused while heimdall calibrates", then a
+  paragraph on sweep mode - one round of the sweep held about half a second
+  per look, the sweep "up to 15 % slower" (`share` from the message, in the
+  span `#sig-share`; "a little" before one came), labels step by step, busy
+  parts first, a click zooms in and tunes nothing. A mode change renders the
+  box again (`applyOpModeUI` calls `sigRender` / `sigRedraw`).
+- **The picture** (PNG, `snapWhat`): the labels are on `#swp-spec`, one of
+  the sweep picture's layers - in the picture as the main spectrum's are
+  (theirs are on `#fo`, a layer of the main picture).
+- Not run: a real phone (touch in Chromium's emulation only), Safari,
+  Firefox, the KrakenSDR.
 
 ### Bands: a bar naming the worldwide bands in view (2026-11-24)
 
