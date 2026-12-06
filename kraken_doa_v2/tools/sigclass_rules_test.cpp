@@ -2,8 +2,8 @@
 // not part of kraken_doa). Every rule is also run in deliberately broken
 // versions (mutants) that the checks must catch.
 // Build and run (from kraken_doa_v2):
-//   g++ -std=c++20 -O2 -Wall -Wextra -Iinclude tools/sigclass_rules_test.cpp src/sigclass/tracker.cpp
-//     -o /tmp/sigclass_rules_test   (with the core's tracker: R10 on its own tracks)
+//   g++ -std=c++20 -O2 -Wall -Wextra -pthread -Iinclude tools/sigclass_rules_test.cpp src/sigclass/tracker.cpp
+//     -o /tmp/sigclass_rules_test   (with the core's tracker: R10 on its own tracks; R5's hops run on threads)
 //   /tmp/sigclass_rules_test [ROUNDS] [SEED]   (default 200000 12345: ~30 s)
 // Exit 0: every invariant held on every input and every mutant was caught.
 //
@@ -16,6 +16,7 @@
 #include "sigclass_rules.hpp"
 #include "sigclass/sigclass.hpp"
 
+#include <atomic>
 #include <cmath>
 #include <complex>
 #include <cstdint>
@@ -27,6 +28,7 @@
 #include <random>
 #include <set>
 #include <string>
+#include <thread>
 #include <tuple>
 #include <vector>
 
@@ -3421,6 +3423,27 @@ void fft_inplace(std::vector<std::complex<double>>& a) {
     }
 }
 enum SigKind { SIG_NONE, SIG_CARRIER15, SIG_FM12, SIG_FILL, SIG_SPREAD };
+// R5's rates: hops per dwell, whatever the rounds, and the mutant's step. Measured (seed 12345, 6000 noise /
+// 3000 signal hops a dwell; worker R3 2026-12-06): noise 0.8 - 6.7 % (the highest N 128 / 3 packets), every
+// signal 98.1 - 100 % but the spread one at N 16384 / 1 packet, 95.0 %. At 2000 / 1000 hops the nearest
+// rate is ~6 sd inside its bound (noise 6.7 +- 0.56 % against 10 %, spread 95.0 +- 0.69 % against 90 %),
+// a chance under 1e-8 a dwell, and every threshold 0.1 dB lower takes N 128 / 3 and N 4096 / 3 to ~14 % of noise
+// hops, ~5 sd over the 10 % (the mutant). (-D..._SET: the probes' builds)
+#ifndef BUSY_NOISE_HOPS_SET
+constexpr int BUSY_NOISE_HOPS = 2000;
+#else
+constexpr int BUSY_NOISE_HOPS = BUSY_NOISE_HOPS_SET;
+#endif
+#ifndef BUSY_SIGNAL_HOPS_SET
+constexpr int BUSY_SIGNAL_HOPS = 1000;
+#else
+constexpr int BUSY_SIGNAL_HOPS = BUSY_SIGNAL_HOPS_SET;
+#endif
+#ifndef BUSY_LOWER_DB_SET
+constexpr double BUSY_LOWER_DB = 0.1;
+#else
+constexpr double BUSY_LOWER_DB = BUSY_LOWER_DB_SET;
+#endif
 // one hop: returns hop_busy's bits; thr made by `thr_for`
 int sim_hop(std::mt19937_64& rng, int N, int packets, SigKind sig, const std::function<R::BusyThresholds(int, bool, int, double)>& thr_for) {
     const int64_t S = int64_t(packets) * 16384;
@@ -3527,54 +3550,136 @@ void run_busy(int rounds, uint64_t seed, FILE* table) {
         t.t_floor_db = 1e9;
         return t;
     };
+    const auto lower = [](int K, bool ov, int U, double bin) {   // every threshold one step (BUSY_LOWER_DB) lower
+        R::BusyThresholds t = R::busy_thresholds(K, ov, U, bin);
+        const double s = std::pow(10.0, -BUSY_LOWER_DB / 10.0);
+        t.t_bin *= s;
+        t.t_win *= s;
+        t.t_floor_db -= BUSY_LOWER_DB;
+        return t;
+    };
     struct Cfg {
         int N, packets;
     };
     // N 128 / 4096 / 16384 at 5 ms (1 packet) and 20 ms (3 packets); 65536 needs >= 21 ms (4 packets)
     const std::vector<Cfg> cfg = {{128, 1}, {128, 3}, {4096, 1}, {4096, 3}, {16384, 1}, {16384, 3}, {65536, 4}};
-    const std::vector<std::tuple<const char*, std::function<R::BusyThresholds(int, bool, int, double)>, bool>> cases = {
-        {"R5 busy: noise < 10 %, signals > 90 %", real, false},
-        {"mutant: R5 the per-bin rate", per_bin, true},
-        {"mutant: R5 no window test", no_window, true},
-        {"mutant: R5 no floor test", no_floor, true},
-        {"mutant: R5 one noise mean per hop", one_mean, true},
+    // (the last field: the noise check over BUSY_NOISE_HOPS hops - the real thresholds and the mutant that must
+    // fail by it alone; the other mutants fail by far on `trials`)
+    const std::vector<std::tuple<const char*, std::function<R::BusyThresholds(int, bool, int, double)>, bool, bool>> cases = {
+        {"R5 busy: noise < 10 %, signals > 90 %", real, false, true},
+        {"mutant: R5 the per-bin rate", per_bin, true, false},
+        {"mutant: R5 no window test", no_window, true, false},
+        {"mutant: R5 no floor test", no_floor, true, false},
+        {"mutant: R5 one noise mean per hop", one_mean, true, false},
+        {"mutant: R5 the thresholds one step lower", lower, true, true},
     };
     const int trials = std::max(60, std::min(400, rounds / 500));
     for (size_t ci = 0; ci < cases.size(); ci++) {
-        const auto& [name, thr, mutant] = cases[ci];
+        const auto& [name, thr, mutant, noise_full] = cases[ci];
         int db = 0, dn = 0;
-        std::string first;
-        for (const Cfg& c : cfg) {
-            std::mt19937_64 rng(seed + uint64_t(c.N) * 7 + uint64_t(c.packets));
-            int n_noise = 0, n_car = 0, n_fm = 0, n_fill = 0, n_spr = 0, bits_noise[3] = {0, 0, 0}, bits_fm[3] = {0, 0, 0},
-                bits_car[3] = {0, 0, 0}, bits_fill[3] = {0, 0, 0}, bits_spr[3] = {0, 0, 0};
-            const int tr = c.N >= 16384 ? trials / 2 : trials;
-            for (int i = 0; i < tr; i++) {
-                const int bn = sim_hop(rng, c.N, c.packets, SIG_NONE, thr), bc = sim_hop(rng, c.N, c.packets, SIG_CARRIER15, thr),
-                          bf = sim_hop(rng, c.N, c.packets, SIG_FM12, thr), bl = sim_hop(rng, c.N, c.packets, SIG_FILL, thr),
-                          bs = sim_hop(rng, c.N, c.packets, SIG_SPREAD, thr);
-                n_noise += bn != 0, n_car += bc != 0, n_fm += bf != 0, n_fill += bl != 0, n_spr += bs != 0;
-                for (int b = 0; b < 3; b++) {
-                    bits_noise[b] += (bn >> b) & 1, bits_car[b] += (bc >> b) & 1, bits_fm[b] += (bf >> b) & 1, bits_fill[b] += (bl >> b) & 1;
-                    bits_spr[b] += (bs >> b) & 1;
-                }
+        std::string first, worst_line, per_dwell;
+        double worst_z = 1e9;
+        // the hops, in parallel: per dwell and kind in chunks of BUSY_CHUNK hops, each with its own generator
+        // (seeded by the seed, the dwell, the kind and the chunk: the counts do not depend on the threads). The
+        // full cases' counts are fixed, whatever `rounds` is (BUSY_NOISE_HOPS, BUSY_SIGNAL_HOPS) - 60 hops flaked:
+        // 6 of 60 noise hops at a true rate of ~7 % is 1 in 5, 27 of 30 carriers at N 65536 likewise
+        struct Cnt {
+            int hops = 0, n = 0, bits[3] = {0, 0, 0};
+        };
+        const auto run_hops = [&thr](uint64_t s, int N, int packets, SigKind k, int hops) {
+            std::mt19937_64 rng(s);
+            Cnt r;
+            r.hops = hops;
+            for (int i = 0; i < hops; i++) {
+                const int b = sim_hop(rng, N, packets, k, thr);
+                r.n += b != 0;
+                for (int j = 0; j < 3; j++) r.bits[j] += (b >> j) & 1;
             }
-            const double fn = double(n_noise) / tr, fc = double(n_car) / tr, ff = double(n_fm) / tr, fl = double(n_fill) / tr,
+            return r;
+        };
+        constexpr int BUSY_CHUNK = 125;
+        struct Task {
+            size_t ic;
+            int k;
+            uint64_t s;
+            int hops;
+            Cnt r;
+        };
+        std::vector<Task> tasks;
+        for (size_t ic = 0; ic < cfg.size(); ic++) {
+            const Cfg c = cfg[ic];
+            const int tr = c.N >= 16384 ? trials / 2 : trials;
+            const uint64_t base = seed + uint64_t(c.N) * 7 + uint64_t(c.packets);
+            for (int k = SIG_NONE; k <= SIG_SPREAD; k++) {
+                const int hops = !noise_full ? tr : k == SIG_NONE ? BUSY_NOISE_HOPS : BUSY_SIGNAL_HOPS;
+                for (int done = 0, j = 0; done < hops; done += BUSY_CHUNK, j++)
+                    tasks.push_back({ic, k, (base * 131 + uint64_t(k)) * 4099 + uint64_t(j), std::min(BUSY_CHUNK, hops - done), {}});
+            }
+        }
+        {   // a pool of the machine's threads takes the tasks in turn
+            std::atomic<size_t> next{0};
+            const unsigned nt = std::max(1u, std::min(std::thread::hardware_concurrency(), unsigned(tasks.size())));
+            std::vector<std::thread> pool;
+            for (unsigned i = 0; i < nt; i++)
+                pool.emplace_back([&] {
+                    for (size_t t; (t = next.fetch_add(1)) < tasks.size();)
+                        tasks[t].r = run_hops(tasks[t].s, cfg[tasks[t].ic].N, cfg[tasks[t].ic].packets, SigKind(tasks[t].k), tasks[t].hops);
+                });
+            for (std::thread& th : pool) th.join();
+        }
+        for (size_t ic = 0; ic < cfg.size(); ic++) {
+            const Cfg c = cfg[ic];
+            Cnt cnt[5];   // by SigKind
+            for (const Task& tk : tasks) {
+                if (tk.ic != ic) continue;
+                const Cnt& r = tk.r;
+                Cnt& to = cnt[tk.k];
+                to.hops += r.hops;
+                to.n += r.n;
+                for (int b = 0; b < 3; b++) to.bits[b] += r.bits[b];
+            }
+            const Cnt &noise = cnt[SIG_NONE], *sig = cnt + 1;
+            const int tr = sig[0].hops, nn = noise.hops, n_noise = noise.n, n_car = sig[0].n, n_fm = sig[1].n, n_fill = sig[2].n,
+                      n_spr = sig[3].n;
+            const int *bits_noise = noise.bits, *bits_car = sig[0].bits, *bits_fm = sig[1].bits, *bits_fill = sig[2].bits,
+                      *bits_spr = sig[3].bits;
+            const double fn = double(n_noise) / nn, fc = double(n_car) / tr, ff = double(n_fm) / tr, fl = double(n_fill) / tr,
                          fs2 = double(n_spr) / tr;
-            // noise: the contract's < 10 % (the thresholds aim at 1 / 20; with the local mean the
-            // multi-packet dwells measure 5 - 8.5 % over 120 hops - seed 12345 once gave 8.5 % at
-            // N 4096 / 3 packets, over 1 / 20 + 3 sd); signals: > 90 % (the spread signal - test
-            // (2)'s case - where the real thresholds have a window test: at N 128 a 12.5 kHz channel
-            // is inside one 18.75 kHz bin, test (1)'s)
+            // noise: the contract's < 10 % over BUSY_NOISE_HOPS hops (the thresholds aim at 1 / 20; the margin
+            // in the measured rate's standard deviations is printed); signals: > 90 % (the spread signal - test
+            // (2)'s case - where the real thresholds have a window test: at N 128 a 12.5 kHz channel is inside
+            // one 18.75 kHz bin, test (1)'s)
             const double noise_max = 0.10;
             const int Kc = c.packets * 16384 / c.N < 16 ? int(2 * c.packets * 16384 / c.N - 1) : c.packets * 16384 / c.N;
             const bool has_win = real(Kc, c.packets * 16384 / c.N < 16, c.N * 51 / 64, 2.4e6 / c.N).w >= 2;
+            if (noise_full) {
+                char b[160];
+                std::snprintf(b, sizeof b, "\n       %5d/%d noise %5.2f (b/w/f %d/%d/%d) carrier %6.2f fm %6.2f fill %6.2f spread %6.2f%s", c.N,
+                              c.packets, 100.0 * fn, bits_noise[0], bits_noise[1], bits_noise[2], 100.0 * fc, 100.0 * ff, 100.0 * fl, 100.0 * fs2,
+                              has_win ? "" : " (spread not checked)");
+                per_dwell += b;
+                // the margins in the measured rates' standard deviations: noise under 10 %, each signal over 90 %
+                const auto margin = [&](const char* what, double f, int n, double bound, bool under) {
+                    const double sd = std::sqrt(std::max(f * (1.0 - f), 1e-12) / n), z = (under ? bound - f : f - bound) / sd;
+                    if (z >= worst_z) return;
+                    worst_z = z;
+                    char w[200];
+                    std::snprintf(w, sizeof w, "N %d / %d packets %s: %.2f %% +- %.2f %% of %d hops, the bound %.0f %% %.1f sd %s", c.N, c.packets,
+                                  what, 100.0 * f, 100.0 * sd, n, 100.0 * bound, std::fabs(z), z > 0 ? "away (inside)" : "OUTSIDE");
+                    worst_line = w;
+                };
+                margin("noise", fn, nn, noise_max, true);
+                margin("carrier", fc, tr, 0.90, false);
+                margin("fm", ff, tr, 0.90, false);
+                margin("fill", fl, tr, 0.90, false);
+                if (has_win) margin("spread", fs2, tr, 0.90, false);
+            }
             const bool bad = fn >= noise_max || fc <= 0.90 || ff <= 0.90 || fl <= 0.90 || (has_win && fs2 <= 0.90);
             dn++;
             if (bad && !db++) {
                 char b[240];
-                std::snprintf(b, sizeof b, "N %d, %d packets: noise %.3f (max %.3f) carrier %.3f fm %.3f fill %.3f spread %.3f", c.N, c.packets,
-                              fn, noise_max, fc, ff, fl, fs2);
+                std::snprintf(b, sizeof b, "N %d, %d packets: noise %.3f (max %.3f, %d hops) carrier %.3f fm %.3f fill %.3f spread %.3f", c.N,
+                              c.packets, fn, noise_max, nn, fc, ff, fl, fs2);
                 first = b;
             }
             if (table && ci == 0) {
@@ -3583,13 +3688,16 @@ void run_busy(int rounds, uint64_t seed, FILE* table) {
                 std::fprintf(table,
                              "N %6d packets %d frames %4d m_eff %7.2f U %6d | t_bin %6.2f w %3d windows %5d t_win %5.2f t_floor %5.2f dB | %d hops each: "
                              "noise %.3f (bin/win/floor %d/%d/%d)  carrier+15 %.3f (%d/%d/%d)  fm 12 dB %.3f (%d/%d/%d)  fill +15 %.3f (%d/%d/%d)"
-                             "  spread 12.5k +3 %.3f (%d/%d/%d) | wb %d sigma_mean %.4f\n",
+                             "  spread 12.5k +3 %.3f (%d/%d/%d) | wb %d sigma_mean %.4f | noise over %d hops\n",
                              c.N, c.packets, t.frames, t.m_eff, t.bins, t.t_bin, t.w, t.windows, t.t_win, t.t_floor_db, tr, fn, bits_noise[0],
                              bits_noise[1], bits_noise[2], fc, bits_car[0], bits_car[1], bits_car[2], ff, bits_fm[0], bits_fm[1], bits_fm[2], fl,
-                             bits_fill[0], bits_fill[1], bits_fill[2], fs2, bits_spr[0], bits_spr[1], bits_spr[2], t.wb, t.sigma_mean);
+                             bits_fill[0], bits_fill[1], bits_fill[2], fs2, bits_spr[0], bits_spr[1], bits_spr[2], t.wb, t.sigma_mean, nn);
             }
         }
         report(name, mutant, db, dn, 0, 0, first);
+        if (noise_full)
+            std::printf("     R5 %% flagged per dwell (N/packets; noise flagged by bin / window / floor):%s\n     R5 the rate nearest its bound: %s\n",
+                        per_dwell.c_str(), worst_line.c_str());
     }
 }
 
@@ -4299,6 +4407,12 @@ void run_busy_pace(int rounds, uint64_t seed) {
 }
 
 void run_sweep(int rounds, uint64_t seed) {
+    FILE* t = std::getenv("SIGCLASS_BUSY_TABLE") ? std::fopen(std::getenv("SIGCLASS_BUSY_TABLE"), "w") : nullptr;
+    if (std::getenv("SIGCLASS_ONLY_BUSY")) {   // (=1: R5's busy test only - with SIGCLASS_ONLY_SWEEP)
+        run_busy(rounds, seed, t);
+        if (t) std::fclose(t);
+        return;
+    }
     run_look_end(rounds, seed);
     if (std::getenv("SIGCLASS_ONLY_LOOK")) return;   // (=1: the look's end and pace only - with SIGCLASS_ONLY_SWEEP)
     run_busy_pace(rounds, seed);
@@ -4310,7 +4424,6 @@ void run_sweep(int rounds, uint64_t seed) {
     run_merge(rounds, seed);
     run_merge_tracker(rounds, seed);
     run_cap(rounds, seed);
-    FILE* t = std::getenv("SIGCLASS_BUSY_TABLE") ? std::fopen(std::getenv("SIGCLASS_BUSY_TABLE"), "w") : nullptr;
     run_busy(rounds, seed, t);
     if (t) std::fclose(t);
 }
