@@ -256,22 +256,132 @@ std::atomic<int64_t> last_valid_ns{0};      // the last set counted valid (sweep
 // dongle's L1 filling); the next hop's gate finds the stall and keeps every
 // L1 empty (gate_hold)
 constexpr int64_t DWELL_STALL_NS = 100'000'000;
-bool wait_dwell(uint32_t plan_gen, uint32_t valid_from, int64_t start_ns) {
+
+// ---- Looks on a held round (8092 set_sweep_look; C1 of
+// kraken_doa_v2/docs/dev/signal-classifier.md, docs/dev/operating-modes.md
+// "Looks on a held round") ----
+//
+// One request stands at a time. The dwell on its round (the one running if
+// the sweep is on that round and its dwell has not ended, else the next
+// visit) "attaches" it and waits for max(packets, hop_packets) valid sets
+// from the hop's flag clear instead of hop_packets - nothing else of the hop
+// changes (no retune, no flush, no flag of its own). A dwell attaches at most
+// one request: one that is replaced or cancelled while attached ends that
+// dwell at once as an ordinary one. Done (done + 1) or ended by the dwell's
+// stall rules (short + 1): the request is gone. Dropped without a count: a
+// plan or tuner change (apply_sweep_request), leaving the mode (the hop
+// thread; the status shows none outside the mode), entering it. A pause
+// keeps it standing (an attached dwell ends unserved; the round is visited
+// again when the sweep runs). look_mutex is a leaf: taken alone or under
+// settings_mutex / sweep_state.mutex, never the other way round.
+struct Look {
+    int64_t round = -1;
+    uint32_t packets = 0;    // 0 = none stands
+    uint64_t id = 0;         // + 1 per accepted request (a dwell's attachment)
+    uint32_t plan_gen = 0;   // the plan it was accepted for ...
+    uint32_t rounds = 0;     // ... and its rounds then
+};
+std::mutex look_mutex;
+Look look;                                  // look_mutex
+uint64_t look_ids = 0;                      // look_mutex
+std::atomic<bool> look_holding{false};      // a dwell has it attached
+std::atomic<uint32_t> look_done{0}, look_short{0};
+
+void look_drop() {
+    std::lock_guard<std::mutex> lk(look_mutex);
+    look = Look{};
+}
+
+// The request attached as `id` ends: `done` / short. false if it was replaced
+// or cancelled meanwhile (nothing counted)
+void look_end(uint64_t id, bool done) {
+    std::lock_guard<std::mutex> lk(look_mutex);
+    if (look.id != id || look.packets == 0) return;
+    look = Look{};
+    (done ? look_done : look_short).fetch_add(1);
+}
+
+// The flag went on inside a held dwell (a gain change): the settle, the gate
+// and the clear as a hop makes them, without a retune - the held packets are
+// then counted again from the clear. 1 cleared (valid_from / start_ns from
+// it), 0 not cleared (a dongle stalls: the hold ends short), -1 this plan
+// stopped hopping
+int hold_resettle(uint32_t pg, uint32_t& valid_from, int64_t& start_ns) {
+    for (int pass = 0; pass < 8; pass++) {
+        if (!wait_settle(pg)) return -1;
+        const int64_t settled_from = sweep_state.last_retune_ns.load();
+        const int64_t from_ns = settled_from + static_cast<int64_t>(sweep_state.get_plan().settle_ms) * 1'000'000;
+        const int g = sweep_gate(from_ns);
+        if (g < 0) return -1;
+        if (g == 0) continue;
+        std::lock_guard<std::mutex> lock(settings_mutex);
+        if (in_sweep() && sweep_state.plan_generation.load() == pg &&
+            sweep_state.last_retune_ns.load() == settled_from) {
+            valid_from = sweep_state.valid_sets.load();
+            start_ns = now_ns();
+            sweep_state.retuning_in_progress.store(false);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+// The dwell of round r (of R) of plan plan_gen; `held` = a look was attached
+// (the hop is then left out of the timing). valid_from / start_ns move when a
+// held dwell settles again after a gain change.
+bool wait_dwell(uint32_t plan_gen, uint32_t r, uint32_t R, uint32_t valid_from, int64_t start_ns, bool& held) {
     const int64_t period_ns = static_cast<int64_t>(1e9 * NUM_SAMPLES / SAMPLE_RATE);
+    uint64_t att = 0;        // the look attached to this dwell (its id), 0 none
+    bool released = false;   // one was attached and is gone: no other attaches
+    auto detach = [&]() {
+        if (att) look_holding.store(false);
+        att = 0;
+    };
     for (;;) {
         const uint32_t seq = sweep_state.change_seq.load();
         SweepPlan p;
-        if (!still_hopping(plan_gen, p)) { valid_target.store(~0u); return false; }
-        const uint32_t want = sweep_hop_packets(p.dwell_ms);
+        if (!still_hopping(plan_gen, p)) { valid_target.store(~0u); detach(); return false; }
+        uint32_t want = sweep_hop_packets(p.dwell_ms);
+        {
+            std::lock_guard<std::mutex> lk(look_mutex);
+            if (att && look.id != att) {   // replaced or cancelled: an ordinary dwell from here
+                detach();
+                released = true;
+            }
+            if (!att && !released && look.packets && look.round == static_cast<int64_t>(r) &&
+                look.plan_gen == plan_gen && look.rounds == R) {
+                att = look.id;
+                held = true;
+                look_holding.store(true);
+            }
+            if (att) want = std::max(want, look.packets);
+        }
+        if (att && sweep_state.retuning_in_progress.load()) {
+            valid_target.store(~0u);
+            const int rc = hold_resettle(plan_gen, valid_from, start_ns);
+            if (rc < 0) { detach(); return false; }
+            if (rc == 0) { look_end(att, false); detach(); return true; }
+            continue;
+        }
         valid_target.store(valid_from + want);
-        if (sweep_state.valid_sets.load() - valid_from >= want) { valid_target.store(~0u); return true; }
+        if (sweep_state.valid_sets.load() - valid_from >= want) {
+            valid_target.store(~0u);
+            if (att) look_end(att, true);
+            detach();
+            return true;
+        }
         const int64_t left = start_ns + want * period_ns + static_cast<int64_t>(SWEEP_DWELL_GRACE_MS) * 1'000'000 -
                              now_ns();
-        if (left <= 0) { valid_target.store(~0u); return true; }
         const int64_t quiet = now_ns() - std::max(last_valid_ns.load(), start_ns);
-        if (quiet > DWELL_STALL_NS + period_ns) { valid_target.store(~0u); return true; }
+        if (left <= 0 || quiet > DWELL_STALL_NS + period_ns) {
+            valid_target.store(~0u);
+            if (att) look_end(att, false);
+            detach();
+            return true;
+        }
+        // (a held dwell wakes every 2 ms: a gain change's flag is seen at once)
         std::unique_lock<std::mutex> lk(wake_mutex);
-        wake_cv.wait_for(lk, std::chrono::nanoseconds(std::min<int64_t>(left, 20'000'000)), [&]() {
+        wake_cv.wait_for(lk, std::chrono::nanoseconds(std::min<int64_t>(left, att ? 2'000'000 : 20'000'000)), [&]() {
             return sweep_state.change_seq.load() != seq || sweep_state.valid_sets.load() - valid_from >= want;
         });
     }
@@ -677,10 +787,38 @@ std::string apply_sweep_request(const SweepRequest& req) {
             sweep_state.round.store(0);
             sweep_state.sweeps.store(0);
             persist = true;
+            look_drop();   // (a look belongs to its plan: dropped without a count)
         }
     }
     sweep_notify();
     if (persist) settings::note_sweep();   // only what the file holds
+    return "";
+}
+
+std::string apply_sweep_look(int64_t round, uint32_t packets) {
+    if (packets > SWEEP_LOOK_PACKETS_MAX)
+        return "packets must be a whole number 0-" + std::to_string(SWEEP_LOOK_PACKETS_MAX);
+    {
+        // settings_mutex: the mode can't change under the check (set_operating_mode
+        // stores it under that mutex); sweep_state.mutex: the plan in force
+        std::lock_guard<std::mutex> slock(settings_mutex);
+        if (!in_sweep()) return "set_sweep_look works in sweep mode only";
+        std::lock_guard<std::mutex> lock(sweep_state.mutex);
+        const SweepPlan& p = sweep_state.plan;
+        const uint32_t R = sweep_rounds(p.steps, sweep_tuners(p.tuner_mask).size());
+        if (packets > 0 && (round < 0 || round >= static_cast<int64_t>(R)))
+            return "round must be a whole number 0-" + std::to_string(R == 0 ? 0 : R - 1) + " (the plan's rounds)";
+        std::lock_guard<std::mutex> lk(look_mutex);
+        look = Look{};
+        if (packets > 0) {
+            look.round = round;
+            look.packets = packets;
+            look.id = ++look_ids;
+            look.plan_gen = sweep_state.plan_generation.load();
+            look.rounds = R;
+        }
+    }
+    sweep_notify();   // a dwell on that round attaches it now; a replaced hold ends now
     return "";
 }
 
@@ -775,7 +913,25 @@ std::string sweep_status_json() {
              const std::string c = real_gain_json();
              return c.empty() ? std::string() : ",\"gain_real_db\":" + c;
          }()
-      << ",\"timing\":" << timing_json() << "}";
+      << ",\"timing\":" << timing_json()
+      // set_sweep_look (C1): the standing request (round -1 / packets 0:
+      // none; none outside sweep mode), whether a dwell holds it now, and the
+      // looks done / ended short since the start (always sent: its presence
+      // tells a client this heimdall has the command)
+      << ",\"look\":" << [] {
+             Look l;
+             {
+                 std::lock_guard<std::mutex> lk(look_mutex);
+                 l = look;
+             }
+             const bool on = in_sweep() && l.packets > 0;
+             std::ostringstream s;
+             s << "{\"round\":" << (on ? l.round : -1) << ",\"packets\":" << (on ? l.packets : 0)
+               << ",\"holding\":" << (on && look_holding.load() ? "true" : "false") << ",\"done\":" << look_done.load()
+               << ",\"short\":" << look_short.load() << "}";
+             return s.str();
+         }()
+      << "}";
     return o.str();
 }
 
@@ -810,6 +966,7 @@ void sweep_prepare_entry() {
         sweep_state.sweeps.store(0);
         sweep_state.round_ms.store(0);
         sweep_state.plan_generation.fetch_add(1);
+        look_drop();   // (no look of an earlier visit)
     }
     sweep_state.last_retune_ns.store(now_ns());
     sweep_state.retuning_in_progress.store(true);
@@ -868,6 +1025,7 @@ void sweep_thread() {
         }
         if (!in_sweep() || !p.run || !pipeline_running.load(std::memory_order_acquire)) {
             round_open = false;
+            if (!in_sweep()) look_drop();   // (leaving the mode drops a look; a pause keeps it)
             // the sweep stopped moving tuners: their fast tunes end (also
             // when the mode was left for independent / wideband; on the way
             // to coherent sweep_quiesce_flushes did it already)
@@ -1078,7 +1236,11 @@ void sweep_thread() {
         uint32_t valid_from = sweep_state.valid_sets.load();
         bool settled = !retune && !sweep_state.retuning_in_progress.load();
         int64_t t_clear = now_ns();
-        if (settled) {   // nothing to settle: the stream runs on (K' = H)
+        if (settled) {   // nothing to settle: the stream runs on (K' = H, the resume after a pause)
+            // the sets flow on while the counter steps: count from once the
+            // set whose header read the old counter has been counted, so the
+            // dwell's sets all carry the new one (a look's P sets one counter)
+            valid_from = sweep_valid_sets_barrier();
             first_valid_ns.store(0, std::memory_order_relaxed);
             first_valid_mark.store(valid_from + 1, std::memory_order_relaxed);
         }
@@ -1109,16 +1271,19 @@ void sweep_thread() {
             }
         }
         if (!settled) continue;
-        if (!wait_dwell(pg, valid_from, t_clear)) continue;
+        bool held = false;   // a look held this round: not in the timeline / round_ms
+        if (!wait_dwell(pg, r, R, valid_from, t_clear, held)) continue;
 
-        const int64_t t_end = now_ns();
-        tm.dwell = ms_between(t_clear, t_end);
-        tm.round = ms_between(t0, t_end);
-        tm.valid = sweep_state.valid_sets.load() - valid_from;
-        if (const int64_t fv = first_valid_ns.load(std::memory_order_relaxed); fv && tm.valid)
-            tm.first_valid = ms_between(t_clear, fv);
-        timing_record(tm);
-        sweep_state.round_ms.store(static_cast<uint32_t>((t_end - t0) / 1'000'000));
+        if (!held) {
+            const int64_t t_end = now_ns();
+            tm.dwell = ms_between(t_clear, t_end);
+            tm.round = ms_between(t0, t_end);
+            tm.valid = sweep_state.valid_sets.load() - valid_from;
+            if (const int64_t fv = first_valid_ns.load(std::memory_order_relaxed); fv && tm.valid)
+                tm.first_valid = ms_between(t_clear, fv);
+            timing_record(tm);
+            sweep_state.round_ms.store(static_cast<uint32_t>((t_end - t0) / 1'000'000));
+        }
         round_open = false;
         if (++r >= R) {
             r = 0;

@@ -91,6 +91,10 @@
 // A hop waits for its packets at most this much longer than they take (a
 // stalled stream must not stop the sweep)
 #define SWEEP_DWELL_GRACE_MS     250
+// set_sweep_look (a client's look at one held round, kraken_doa's Signal ID):
+// at most the packets of SWEEP_DWELL_MAX_MS (sweep_hop_packets(5000), checked
+// in sweep.hpp)
+#define SWEEP_LOOK_PACKETS_MAX   733u
 // Gain by region (set_sweep_gains): at most this many points (borders) in the table
 #define SWEEP_GAIN_POINTS_MAX    64u
 // The conversion worker's wait slice in sweep mode (sdr_pipeline.cpp): it
