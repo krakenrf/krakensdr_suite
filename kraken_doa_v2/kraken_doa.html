@@ -42359,7 +42359,9 @@ function bhHeadFit() {
   const lv = head.querySelector('.bh-hl'), idm = $id('bh-idm');
   head.classList.remove('two');
   fit();
-  if (lv && idm && !idm.hidden && lv.scrollWidth > lv.clientWidth + 1) { head.classList.add('two'); fit(); }
+  // (the chip as fitted on one line: fitted again on a line that may wrap, its text took the room and pushed the
+  // switch, Recording and Export onto lines of their own - four lines in all at 1366)
+  if (lv && idm && !idm.hidden && lv.scrollWidth > lv.clientWidth + 1) head.classList.add('two');
   // (P20: a VFO's select as wide as its frequency only where that cuts nothing beside it - the Recording text whole
   // in the room the wider select leaves; else its width before, the frequency cut. Measured, not tried)
   const vsel = $id('bh-vfo'), W = vsel && vsel.bhWide;
