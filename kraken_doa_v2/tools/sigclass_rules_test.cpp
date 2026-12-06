@@ -3148,7 +3148,8 @@ bool pace_due_mut(R::BusyPace& b, int h, int64_t now, double share, double cap, 
     const int64_t t = b.tested_ns[size_t(h)];
     return t == none || double(now - t) * 1e-9 >= R::busy_pace_gap_s(b, share);
 }
-// one scenario: "" or the first violation; *ratio: the longest interval between a hop's tests over (gap + T)
+// one scenario: "" or the first violation; *ratio: the longest interval between a hop's tests (less a stall) over
+// (gap + T), gap = the largest of its segment (P3's)
 std::string pace_sim(const PaceScn& s, PaceMut m, uint64_t seed, double* ratio, std::vector<int>* decisions) {
     const double share = R::SWEEP_BUSY_SHARE, cap = 0.05;
     std::mt19937_64 rng(seed);
@@ -3192,7 +3193,7 @@ std::string pace_sim(const PaceScn& s, PaceMut m, uint64_t seed, double* ratio, 
         // (P2) not twice within the gap
         if (last[size_t(h)] >= 0 && t - last[size_t(h)] < gap - 1e-9)
             return "P2: hop " + std::to_string(h) + " tested again after " + std::to_string(t - last[size_t(h)]) + " s, gap " + std::to_string(gap);
-        if (ratio && last[size_t(h)] >= 0) *ratio = std::max(*ratio, (t - last[size_t(h)] - stall) / (gap + T));
+        if (ratio && last[size_t(h)] >= 0) *ratio = std::max(*ratio, (t - last[size_t(h)] - stall) / (gapmax + T));   // (P3's own gap)
         double cost = s.c_s * std::exp(0.35 * (U(rng) - 0.5) * 2);
         if (s.spike_every > 0 && ++tests % s.spike_every == 0) cost *= s.spike_x;
         // (P1) the tests started from any commit up to this one cost at most share x the time + cap + this one's

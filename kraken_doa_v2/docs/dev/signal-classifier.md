@@ -3875,10 +3875,14 @@ changes the answer (one line to stdout each time it changes).
 **One pass of the branch** (`sweep_step`, the worker's loop body in mode 3):
 1. The plan (`sweep::look_plan`: range, H, R, K', each tuner's hop block,
    whether a hop has been measured, the last sweep's duration) and the busy
-   map (`sweep::busy_map`). No plan: "waiting for the sweep". A new range
-   (`range_key`): the trackers, the hops' look history and a held round's
-   snapshots not analysed yet go (R8); tuners, dwell and resolution keep
-   them. The noise source: tracks cleared, the noise park, as elsewhere.
+   map (`sweep::busy_map`). A new range (`range_key`): the trackers, the
+   hops' look history and a held round's snapshots not analysed yet go
+   (R8), and the emptied list is published - checked BEFORE "no plan", so
+   it holds while the new range's store is still empty (the review's C5: a
+   range changed while the sweep is paused left the old range's tracks on
+   the page; `c5.py` on the rig, FAIL before, PASS after); tuners, dwell
+   and resolution keep them. No plan: "waiting for the sweep". The noise
+   source: tracks cleared, the noise park, as elsewhere.
 2. A held round's snapshots are analysed one look at a time, the budget's
    rest before each (INV-G: a hold with n snapshots is n looks, each with its
    floor; a hop's first look since the restart may take the first-look debt
@@ -4171,7 +4175,21 @@ next look counts as a first look for the budget; cleared on a range change.
   range only band-filling ones (before), every track limited to its hop
   (not D2), pieces not absorbed, no straddlers, the dedupe before the merge.
 - R11 `cap_tracks`: a prefix of the order (in view, seen, hz), within both
-  limits.
+  limits, and maximal - it stops only at the cap, at the end, or where the
+  next track would break the byte limit (the review's C7; mutants "nothing
+  sent" and "one track short").
+- R5b `busy_pace_due` / `busy_pace_spent` (`run_busy_pace`): simulated
+  sweeps (1 - 1000 hops, 1 - 5 tuners, dwells 2 - 52 ms with jitter, test
+  costs 0.1 - 3.1 ms with jitter and 2 - 12x spikes, a stall of up to 30 s
+  with the gate open, a reset) against P1 the tests started from any commit
+  up to a test cost at most 2 % of the time + 50 ms + that test, P2 no hop
+  twice within the gap, P3 no hop waits more than 2 x gap + 2 T (+ a
+  stall) after its last test or a reset - the longest measured: 1.8 - 2.0 x
+  (gap + T), right after a stall or a reset when every hop is due at once -,
+  P4 the same inputs give the same decisions. Directed: a stall and a
+  reset, a 911-hop plan at 1.5 ms a test, a short plan with 10x spikes, a
+  slow sweep (T > gap). Mutants: no credit (the turn alone), no turn (the
+  credit alone), no cap, the cost not spent.
 - R5: the busy rates on simulated hops through the engine's steps (Hann,
   overlap, DC bins, the local mean, a tilt + ripple): noise below the contract's 10 % (the design rate 1/20; multi-packet dwells simulate 5 - 8.5 %),
   every signal kind above 90 %, per FFT size and dwell (the table under
