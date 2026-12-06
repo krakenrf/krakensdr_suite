@@ -1278,7 +1278,8 @@ void worker() {
                     if (k.hits >= 2 || k.best < 0 || k.best >= static_cast<int>(k.probs.size())) continue;
                     double klo = 0, khi = 0, qlo = 0, qhi = 0;
                     track_band(k, klo, khi);
-                    const bool fill = rules::sweep_hop_band(klo, khi, k.fills_band, blo, bhi, qlo, qhi);
+                    const bool fill = rules::sweep_hop_band(klo, khi, k.fills_band, static_cast<double>(lp.start), static_cast<double>(lp.stop),
+                                                            blo, bhi, qlo, qhi);
                     if (!rules::sweep_hop_owns(k.centre_hz, klo, khi, fill, static_cast<double>(lp.start), static_cast<double>(lp.stop), blo,
                                                bhi))
                         continue;
