@@ -352,6 +352,17 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
     count (packets over the old one: 'gap'); a changed request remakes it
     at most every KEEP_CHANGE_MIN_MS 5 s (a plugin flipping between two
     lengths), a withdrawal at once.
+    A remake that keeps the samples held (a grow; the default float ring
+    becoming a grant at the same rate) copies them in at most three pieces
+    contiguous in both rings: the same storage as block copies, float <->
+    16-bit at one rate converted (at most the default ring's 1.5 s). The
+    review's 21.2 s x 5 antennas x 48 kHz grow: the pipeline thread's
+    add_block 58 -> 14 ms on the dev machine (round 2 converted every sample
+    with a modulo). Old and new ring exist together while it copies, so
+    one VFO at a time does it (`carry_busy_`; another waits for a later
+    block: its grow is retried, its request applied then): the transient
+    beyond KEEP_TOTAL_BYTES is one VFO's old ring, at most STREAM_KEEP_BYTES
+    24 MiB. A remake that keeps nothing frees the old ring first.
     Released with the decoder (`reset`) or when the request goes; no
     PACKET_IDLE_MS release while it stands (a fox silent for minutes).
   - *CPU / locks*: `packet_cov` runs on the decoder's worker (deliver_talker
@@ -384,7 +395,20 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
     backwards and positions are compared only within one epoch (`done_`
     entries of another epoch never match; pruned with it). Round 1 used
     a / rate: after 24 -> 48 kHz every packet talker froze on its old
-    bearing (new packets weighed e^-120).
+    bearing (new packets weighed e^-120). The clock follows wall time where
+    no blocks came: a ring freed (the decoder idle) and made again, or
+    positions going back, starts its epoch at the head's time plus the
+    wall time since the last block (`resume_sec`; never less than the
+    head + the positions' gap) - a talker granted before an idle spell is
+    decayed by the spell, not continued at full weight.
+  - *A talker moving between streams* (a grant arrives or is withdrawn:
+    its packets go from the default clock, position / rate, to the granted
+    one or back; `Talker::clk`): a discontinuity - the old sum decays by
+    the wall time between its newest samples (`wall_ms`: t1 of a granted
+    packet, the report time of a default one) and this packet's, and the
+    talker's clock restarts at this packet with weight 1. Round 2 kept the
+    old sum at full weight at a grant (the stream clock behind position /
+    rate) and wiped it at a withdrawal (position / rate far ahead).
   - *Time semantics*: a packet's samples' wall-clock times are t1 = its
     report (stamp) less the lag (how far the stream was past its end), t0 =
     t1 less its length. Committed (after PACKET_HOLD_MS) into its talker's
@@ -392,7 +416,8 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
     exp(-dt / avg_s) as before; older (reported late) -> added with weight
     exp(-(newest - ts) / avg_s), as if it had come in order; older by more
     than the stream kept + STREAM_MARGIN_S (no packet can be that late) -> a
-    discontinuity: weight 1 and the talker's clock restarts there.
+    discontinuity: weight 1, the old sum decayed by the wall time between
+    (as above), and the talker's clock restarts there.
     TalkerInfo `tx_start_ms` = the earliest t0, `tx_end_ms` / `last_ms` =
     the latest t1, `first_ms` = min(commit, t0), `active` = latest t1 within
     ACTIVE_MS 3 s (so a burst reported 20 s late is not shown on the air
@@ -405,7 +430,9 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
     redrawn on it); `spec_t_ms` (late talkers only) is the newest samples'
     time behind it, and rdf_mapper turns the packet talker's lobe with the
     heading at spec_t_ms (it keeps 60 s of fixes; the hist rows use the
-    heading at their own time). A turn DURING a burst is not undone: MUSIC
+    heading at their own time). Both are the samples' times already: no
+    FRAME_LAG_S (a MUSIC frame's lag behind its stamp) is taken off them;
+    round 2 took it off, 0.3 s early. A turn DURING a burst is not undone: MUSIC
     on the summed covariance locks onto the heading that held most of the
     burst (bimodal, not a smeared mean) - a 90 deg turn inside a 20 s burst
     gave errors up to the turn angle with any single heading (the review's
