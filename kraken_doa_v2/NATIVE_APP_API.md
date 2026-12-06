@@ -326,6 +326,39 @@ per-ID delete). An older receiver gives no answer to `BRG_HIST_IDQ`,
 `BRG_HIST_IDT` and the `I...` forms and answers `BRG_HIST_AT ...:1` as
 without it.
 
+An ID on every frequency, jumping to activity (2026-12-06; the status'
+`brg_hist.ids.across` = 1 has the X handle and `BRG_HIST_IDW`, `brg_hist.nav`
+= 1 has `BRG_HIST_NEXT` / `BRG_HIST_ACT`; full contract:
+`docs/dev/bearing-history.md`, "An ID on every frequency, jumping to
+activity"). One ID across frequencies = the same ID text AND plugin (a P25
+unit on every voice channel it was granted). Its handle
+`X<plugin>.<the ID text's UTF-8 as lowercase hex>` (`X.<hex>` = no plugin)
+is a subject wherever an `I` handle is, over at most 64 of its tracks (those
+heard in the span, newest first; more: `cut_cap` / flag 4 or 64) with the
+same bounds and the read limit over all of them together. "Heard": an ID /
+X - a second with a point of it (a second on two tracks once); a VFO /
+track - a second with a MUSIC frame (`nf` > 0, `BRG_HIST_Q`'s heard row).
+A VFO number 16 or more: refused (`brg_hist_ids_err`, "no such VFO: ..").
+
+| Command | Meaning |
+|---|---|
+| `BRG_HIST_IDW:<req>:<plugin [a-z0-9_]*>:<hex>` | `{"brg_hist_idw":{req, id, plugin, total, n, tracks:[{track, mhz, vfo, h, label, packet, first, last, recorded}], ms}}`: every track the ID (text + plugin) was heard on - the directory, the whole recording; newest `last` first, at most 64 (`n`; `total` all); `vfo` the VFO on it now (-1 none); `h` its `I` handle. |
+| `BRG_HIST_Q:<req>:X<plugin>.<hex>:<t0>:<t1>:<rows>[:<frame>]` | As an `I` handle's, every track's points together (a second on two tracks: both points); header vfo -1, track 0; `RHT3` trailer flag 64 = more than 64 tracks. |
+| `BRG_HIST_AT:<req>:X<plugin>.<hex>:<t0>:<t1>:<b>[:<frame>]` | As an `I` handle's; `id` = the X handle, `track` / `mhz` those of the point found (0 / 0 none), `plugin`, `cut_cap`. |
+| `BRG_HIST_IDT:<req>:X<plugin>.<hex>:<t0>:<t1>:<rows>:<frame>:<max 1-64>` | Sub `3`, an entry per TRACK: the handle `I<track>.<hex>`, then the frequency in Hz as text ("460125000"); newest heard first; `total` the tracks with a point in the span; header vfo -1, track 0. |
+| `BRG_HIST_NEXT:<req>:<subject>:<t>:<-1\|1>:<gap 1-86400>` | `{"brg_hist_next":{req, vfo, track, h, t, dir, gap, found, t0, t1, n, arch, ok, cut, ms}}` (+ `cut_cap` for X): the nearest run of heard seconds before (-1) / after (1) `t` (epoch s; a fraction floored), extended while neighbours are <= `gap` s apart; `t0` / `t1` its first / last second, `n` its heard seconds. `cut`: the read limit (64 MiB) reached - `found` false = none in what was read; `found` true = the run as far as read. |
+| `BRG_HIST_ACT:<req>:<subject>:<t0>:<t1>:<rows 1-2000>` | Binary type `12` sub `4`: heard seconds per row on the `BRG_HIST_Q` grid (row 0 the newest); `0:0` = the whole recording (whole minutes). |
+
+Sub `4` (after `BRG_HIST_ACT`), 64-byte header: `type` 12, `sub` 4, `req`
+uint32, `vfo` int32 (-1 none), `track` int64 (0 for X), `t0` f64, `t1` f64,
+`rows` uint32, `flags` uint32 (1 archives, 2 unreadable, 8 per-minute rows
+- a minute in the row of its middle, 16 cut by the read limit, 32 coarse: a
+VFO's / track's rows under a minute, a minute's count spread over its
+seconds, 64 more than 64 tracks), `c0` f64, `c1` f64 (the part of the span
+the counts cover: older rows unknown); then `rows` uint16 (saturating). A
+VFO / track counts closed minutes (as its `BRG_HIST_Q`); an ID / X at most
+the newest `span_max`. An older receiver answers none of these.
+
 **Protocol 3 (`brg_hist.v` = 3, 2026-11-25): archives and the bearing frames.**
 The full contract with examples is `docs/dev/bearing-history.md`, "Protocol 3".
 When the store reaches `BRG_HIST_MB` its oldest data moves into compressed
