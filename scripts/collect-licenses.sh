@@ -187,7 +187,9 @@ If you cannot get it there, ask KrakenRF Inc.: thekraken@krakenrf.com.
 The rest of the KrakenSDR DoA software (kraken_doa_v2/) is not under the GPL:
 see kraken_doa_v2/LICENSE (free for personal and hobbyist use and for a 180-day
 evaluation; deployment and other commercial use need a licence from KrakenRF
-Inc., with kraken_doa_v2/COMMERCIAL_TERMS.md).
+Inc., with kraken_doa_v2/COMMERCIAL_TERMS.md; for use with the receivers
+KrakenRF supports only - other receiver hardware needs KrakenRF's written
+approval).
 EOF
 
 echo "Licences collected in $DEST"

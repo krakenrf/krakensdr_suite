@@ -275,7 +275,12 @@ free for personal and hobbyist use - you may use, study, change and share it
 for that. Organisations may evaluate it free for up to 180 days (testing it,
 not yet relying on it in their work). Deploying it, and any other commercial
 use, requires a licence from KrakenRF Inc. (standard terms:
-`COMMERCIAL_TERMS.md`); contact thekraken@krakenrf.com for details.
+`COMMERCIAL_TERMS.md`); contact thekraken@krakenrf.com for details. It is
+licensed for the receivers KrakenRF supports (KrakenSDR, KerberosSDR, and
+ordinary RTL-SDRs as independent tuners): only KrakenRF decides which
+receivers it may be used with, and using it with other receiver hardware, or
+changing it to work with that, needs KrakenRF's written approval (section 2A
+of the licence).
 Third-party components keep their own licences: `THIRD_PARTY_NOTICES.md`.
 Contributions are made under section 5 of the licence (KrakenRF may use and
 license them under any terms, including commercially); a pull request

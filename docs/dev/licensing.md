@@ -13,7 +13,8 @@ Set up 2026-10-21 (the user's request): the root `LICENSE` maps the parts.
 - `heimdall_v2/`, `gr-krakensdr_v2/`: GPL-3.0-or-later (`LICENSE` = the GPL
   text; GPL-2.0-only is impossible - uWebSockets is Apache-2.0)
 - `kraken_doa_v2/` incl. its plugins and `plugins/lib`: the
-  KrakenSDR Source Available Licence 1.0 (`kraken_doa_v2/LICENSE`): free for
+  KrakenSDR Source Available Licence 1.1 (`kraken_doa_v2/LICENSE`; 1.0 until
+  2026-12-06, see *Supported hardware* below): free for
   personal / hobbyist use and EVALUATION (2026-10-23, the user's request:
   an organisation may test it free for 180 days - the user's call, it was
   90 - trials, test / known transmitters, side-by-side comparisons - as long
@@ -228,6 +229,56 @@ Set up 2026-10-21 (the user's request): the root `LICENSE` maps the parts.
   checked against the spec's own test vectors, a second encoder written
   independently from the spec, and one public receiver-audio sample
   (`kraken_doa_v2/docs/dev/plugin-m17.md`). THIRD_PARTY_NOTICES section 3
+
+## Supported hardware (kraken_doa_v2/LICENSE section 2A)
+
+Added 2026-12-06 (the user's request: only KrakenRF determines which SDRs
+work with this software). Licence version 1.0 -> 1.1, commercial terms
+1.0 -> 1.1.
+
+- WHY: version 1.0 had no hardware tie. A hobbyist could port kraken_doa to
+  another coherent SDR and share the fork, and - the bigger gap - nobody
+  needed a fork at all: the hardware layer is heimdall (GPL), kraken_doa
+  only follows the 8091 stream, so a changed heimdall or any server speaking
+  8091 / 8092 put unmodified kraken_doa on another receiver.
+- WHAT: section 1 defines "Receiver Hardware" (the tuners + ADCs whose
+  samples the Software processes; antennas, amplifiers, filters, switches,
+  frequency converters and the computer are NOT it) and "Supported
+  Hardware": (a) KrakenSDR and KerberosSDR, genuine ones - unauthorised
+  copies are out; (b) other RTL-SDRs as independent tuners, not as a
+  coherent array (= generic RTL-SDR mode); (c) whatever KrakenRF names in a
+  later licence version, in the documentation in its own repository, or
+  approves in writing. Section 2A: every licence in the file (and a
+  Commercial Licence unless it names other hardware) covers use with
+  Supported Hardware only; without written approval nobody may (a) use it
+  on samples from other hardware, however they reach it (heimdall, a
+  changed heimdall, any other program), (b) change or distribute it so that
+  it works with other hardware, (c) distribute it with / installed on / as
+  an offer for other hardware. Only the Licensor can add hardware - editing
+  the list in a fork does not.
+- THE GPL PROGRAMS are untouched and the section says so: anyone may still
+  port heimdall or gr-krakensdr to any receiver. 2A restricts only what
+  kraken_doa may be used with. heimdall could not carry such a clause anyway
+  (GPL, and it links the GPL librtlsdr).
+- RECORDINGS and generated test signals of any origin stay allowed for
+  study, tests and decoder development (the debug playback catalogues, the
+  IQ library, `decoder --file`), unless they are a way of operating the
+  software with other hardware.
+- TO ADD HARDWARE later: (c) lets KrakenRF do it without a new licence
+  version by naming it as supported in the documentation (README) of its
+  own repository; keep the licence's summary, root `LICENSE`, both READMEs
+  and `scripts/collect-licenses.sh`'s SOURCE.txt sentence alike.
+- SECTION NUMBER 2A, not a renumbering: sections 4, 5 and 6 are cited by
+  number in many files (section 5 by the contribution sentence in three).
+- Copies someone took under 1.0 stay under 1.0: the clause binds copies
+  received from 1.1 on.
+- Open points for a lawyer, not checked by one: whether a use restriction
+  tied to hardware holds everywhere (competition / consumer law; a field-of-
+  use limit in a copyright licence is usual, enforceability varies);
+  "copy or imitation ... without authorisation" for clones; "their original
+  makers" for the KerberosSDR; whether (b) should allow a home-built
+  coherent RTL-SDR array (now it does not: `--serials` with one's own
+  dongles in coherent mode is outside the licence).
 
 ## Contributions (CONTRIBUTING.md, .github/)
 

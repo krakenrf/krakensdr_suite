@@ -1078,8 +1078,12 @@ The suite is made of separate programs under different licences (details:
   days**: test it and compare it with their equipment, but not yet rely on
   it in their work. **Deploying it, and any other commercial use, requires
   a licence** from KrakenRF Inc.
-  ([standard terms](kraken_doa_v2/COMMERCIAL_TERMS.md)). Contact
-  thekraken@krakenrf.com.
+  ([standard terms](kraken_doa_v2/COMMERCIAL_TERMS.md)). **It is licensed
+  for the receivers KrakenRF supports** (KrakenSDR, KerberosSDR, and
+  ordinary RTL-SDRs as independent tuners): only KrakenRF decides which
+  receivers it may be used with, so using it with other receiver hardware,
+  or changing it to work with that, needs KrakenRF's written approval.
+  Contact thekraken@krakenrf.com.
 - **Heimdall** (`heimdall_v2/`) and the **GNU Radio module**
   (`gr-krakensdr_v2/`): the
   [GNU General Public License v3 or later](heimdall_v2/LICENSE).

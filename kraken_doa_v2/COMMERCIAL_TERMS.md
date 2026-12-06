@@ -1,6 +1,6 @@
 # KrakenSDR Commercial Licence - Standard Terms
 
-Version 1.0 (2026-10-23) - KrakenRF Inc.
+Version 1.1 (2026-12-06) - KrakenRF Inc.
 
 These terms are part of every Commercial Licence that KrakenRF Inc.
 ("KrakenRF") grants for the KrakenSDR DoA software, unless the Commercial
@@ -33,6 +33,12 @@ the term and within the scope of the Commercial Licence, to install, run,
 copy and modify the Software for the Customer's business purposes, including
 Commercial Use. Distributing, reselling, sublicensing or hosting the Software
 for others is permitted only as far as the Commercial Licence says.
+
+The licence covers the Software for use with Supported Hardware only
+(section 2A of the Source Available Licence): the receivers KrakenRF
+supports. Using it with other receiver hardware, or changing it to work with
+other receiver hardware, is permitted only as far as the Commercial Licence
+names that hardware.
 
 ## 3. Fees, support and updates
 

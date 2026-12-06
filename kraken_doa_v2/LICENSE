@@ -1,5 +1,5 @@
 KrakenSDR Source Available Licence
-Version 1.0
+Version 1.1
 
 Copyright (c) 2026 KrakenRF Inc. All rights not expressly granted in this
 Licence are reserved.
@@ -20,8 +20,12 @@ days, to find out whether it meets its needs: it may test it, but not yet
 rely on it for its real work. Deploying the Software - using it in
 operations, relying on or acting on its results in your work, or using it to
 provide a product or service - and any other commercial use needs a
-separate licence from KrakenRF Inc. Contact thekraken@krakenrf.com for
-details.
+separate licence from KrakenRF Inc. The Software is licensed for use with
+the receivers KrakenRF Inc. supports - the KrakenSDR and the KerberosSDR,
+and ordinary RTL-SDRs as independent tuners. Only KrakenRF Inc. decides
+which receivers the Software may be used with: using it with other receiver
+hardware, or changing it to work with other receiver hardware, needs
+KrakenRF's written approval. Contact thekraken@krakenrf.com for details.
 
 
 1. Definitions
@@ -103,6 +107,29 @@ includes, for example:
 Use that meets every condition of Evaluation Use is not Commercial Use, even
 where one of the examples above would otherwise describe it.
 
+"Receiver Hardware" means the radio receiver whose samples the Software
+processes: the tuners and analogue-to-digital converters (for example a
+software-defined radio, or several of them) that turn radio signals into
+those samples. Antennas, cables, amplifiers, filters, antenna switches,
+frequency converters and the computer the Software runs on are not Receiver
+Hardware.
+
+"Supported Hardware" means the Receiver Hardware that the Licensor has
+decided the Software may be used with (see section 2A):
+
+  (a) the KrakenSDR and the KerberosSDR, as made by or with the
+      authorisation of the Licensor or their original makers, also when
+      used with accessories such as the KrakenSDR Wideband downconverter. A
+      copy or imitation of them made without that authorisation is not
+      Supported Hardware;
+  (b) RTL-SDR receivers other than those in (a), one or more, each used as
+      a separate tuner that is independent of the others - not as a
+      coherent (phase-synchronised) array; and
+  (c) any other Receiver Hardware that the Licensor names as supported in a
+      later version of this Licence or in the documentation it publishes
+      with the Software in its own repository, or that the Licensor
+      approves in writing - within the limits the Licensor states.
+
 "Third-Party Components" means software, data and other material in or used
 by the Software that the Licensor does not own and that is licensed under its
 own terms, as listed in THIRD_PARTY_NOTICES.md.
@@ -112,7 +139,7 @@ own terms, as listed in THIRD_PARTY_NOTICES.md.
 
 Subject to the terms of this Licence, the Licensor grants You a worldwide,
 royalty-free, non-exclusive, non-transferable licence, for Permitted Use
-only, to:
+only and for use with Supported Hardware only (section 2A), to:
 
   (a) run and use the Software;
   (b) read, study and copy its source code;
@@ -121,6 +148,45 @@ only, to:
       code or object code form, as set out in section 3.
 
 You may not sublicense the Software except as section 3 allows.
+
+
+2A. Supported hardware
+
+Only the Licensor decides which Receiver Hardware the Software may be used
+with. Every licence granted in this Licence covers the Software only for use
+with Supported Hardware, and so does a Commercial Licence unless it names
+other Receiver Hardware. Without the Licensor's written approval You may
+not:
+
+  (a) use the Software or a Modified Version to process signals received
+      with Receiver Hardware that is not Supported Hardware, however the
+      samples reach it - through Heimdall, a changed Heimdall or any other
+      program or device;
+  (b) change the Software, or make or distribute a Modified Version or any
+      other work based on the Software, so that it works with Receiver
+      Hardware that is not Supported Hardware; or
+  (c) distribute the Software or a Modified Version together with,
+      installed on, or as an offer for use with Receiver Hardware that is
+      not Supported Hardware.
+
+Nobody but the Licensor can make Receiver Hardware Supported Hardware:
+changing the list in section 1, the Software or its documentation in a
+Modified Version does not.
+
+This section limits only what You may do with the Software. It does not
+limit the rights that the licences of other programs give You in those
+programs (section 6) - for example to change Heimdall under the GNU General
+Public License so that it works with another receiver. The Software,
+however, may not be used with what such a program delivers from Receiver
+Hardware that is not Supported Hardware.
+
+Recordings and generated test signals, whatever made them, may be played
+through the Software to study, test and develop it and its decoder plugins,
+as long as that is not a way of operating the Software with Receiver
+Hardware that is not Supported Hardware.
+
+To ask for the approval of other Receiver Hardware, contact
+thekraken@krakenrf.com.
 
 
 3. Distribution
@@ -151,6 +217,8 @@ ends. For details, contact:
 
 A Commercial Licence includes the Licensor's standard commercial terms
 (COMMERCIAL_TERMS.md in the kraken_doa_v2 folder) unless it says otherwise.
+It covers use with Supported Hardware only, unless it names other Receiver
+Hardware (section 2A).
 A separate licence agreed in writing with the Licensor takes precedence over
 this Licence for the licensee who agreed to it.
 
@@ -210,11 +278,12 @@ obtain and use it.
 
 7. Patents
 
-The Licensor grants You a licence, for Permitted Use only, under any patent
-claims the Licensor can license that would be infringed by the Software as
-the Licensor provides it. If You, or anyone acting for You, start a legal
-claim alleging that the Software infringes a patent, every licence You have
-under this Licence ends immediately.
+The Licensor grants You a licence, for Permitted Use only and within the
+limits of section 2A, under any patent claims the Licensor can license that
+would be infringed by the Software as the Licensor provides it. If You, or
+anyone acting for You, start a legal claim alleging that the Software
+infringes a patent, every licence You have under this Licence ends
+immediately.
 
 
 8. Names and trademarks
