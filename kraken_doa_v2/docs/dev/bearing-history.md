@@ -7225,11 +7225,14 @@ not yet (its half was not ready when this was written). Headless Chromium from f
   | 1600 big (340 x 739) | 1.3 / 14.7 / 8.1 | 1.9 / 6.0 / 3.7 |
   | 2560 x 1440 big, ratio 1 (849 x 1237) | 3.1 / 20.2 / 8.4 | 1.6 / 5.8 / 4.3 |
   | 2560 x 1440 big, ratio 2 | 1.5 / 21.7 / 6.4 | 2.1 / 6.5 / 2.9 |
+  Again at load 9 (the final run, `final/budgets.txt`): 1600 small 0.7 / 2.1 / 1.2 and 0.7 / 2.4 / 1.4; 1600 big
+  0.7 / 6.0 / 3.3 and 0.9 / 2.5 / 1.7; 2560 big ratio 1 1.2 / 8.8 / 5.4 and 1.6 / 3.6 / 2.2; ratio 2 0.9 / 7.5 / 4.9
+  and 1.3 / 3.6 / 1.9 (Every ID and the X view).
   The new parts alone: the strip's draw 0.02-0.07 ms (its image made once per answer and width), the X traces'
   0.02-0.05 ms from their image; an answer's image 3-34 ms (X) / 12-90 ms (Every ID, 64 traces at the big graph's
   size) - once per answer, not per step. A/B against the page before (9756f5a6, the small layout, alternated three
   times): the same within the noise (Every ID wheel 4.3-5.2 before, 3.9-6.0 after). NOT met: a wheel step of Every
-  ID in the big layout, 15-22 ms - the whole signal's heat and the traces' image drawn scaled at a graph of up to
+  ID in the big layout, 6-9 ms at load 9 (15-22 at load 20) - the whole signal's heat and the traces' image drawn scaled at a graph of up to
   1 M pixels in software raster plus the forced layout the step's side panel writes cost (`bhDrawHist` 4.6-9 ms,
   the first layout read 2.7-3 ms); the strip only moves that layout read, it adds none (measured with the strip's
   draw before / after the graph's / left out). A GPU canvas (any real browser) scales images for nearly nothing;
