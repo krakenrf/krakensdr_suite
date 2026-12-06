@@ -799,6 +799,22 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .bh-pane canvas {flex:1;min-height:0;width:100%;display:block;background:var(--s0);border:1px solid var(--l1);border-radius:5px;touch-action:none;cursor:crosshair}
 .bh-pane canvas:focus {outline:none}
 .bh-pane canvas:focus-visible {border-color:var(--ac-l)}
+/* the window maximised (bhMaxApply): it is the whole spectrum + waterfall pane - the pane's head, its Bands bar and the
+   spectrum / waterfall (or the tuners' panes, the sweep) are not shown; the top bar, the sidebar, the rail and the DoA /
+   Map pane stay. The graph takes the room; the IDs list keeps every column (its own width) */
+.spectrum-panel.bh-max > :not(#info-panel) {display:none !important}
+.spectrum-panel.bh-max > #info-panel {flex:1 1 auto;height:auto !important;min-height:0;border-top:0}
+.spectrum-panel.bh-max .info-resize {display:none}
+/* (the big layout: the controls and under them the live plot / the IDs list in one column - the list wide enough for
+   every column -, the graph the whole height and the rest of the width) */
+@media (min-width:769px) {
+  .spectrum-panel.bh-max .bh-top {display:grid;grid-template-columns:clamp(292px, 28%, 340px) minmax(0, 1fr);grid-template-rows:auto minmax(0, 1fr)}
+  .spectrum-panel.bh-max .bh-side {grid-column:1;grid-row:1;width:auto;max-height:46vh}
+  .spectrum-panel.bh-max .bh-pane-w {grid-column:1;grid-row:2;min-width:0}
+  .spectrum-panel.bh-max .bh-pane-h {grid-column:2;grid-row:1 / 3;min-width:0}
+  .spectrum-panel.bh-max #info-body-brg.bh-file .bh-pane-h {grid-column:1 / 3}
+}
+.bh-head .bh-maxb {margin-left:auto}
 /* the DoA recording's controls (the Bearings window's top line and its Recording / Export popovers since 2026-11-25;
    until then the sidebar's DoA Recording box; script "DoA Recording controls"): its state,
    notes, the export's progress */
@@ -974,6 +990,11 @@ body.ai-dk-off .ai-dk-hist,body.ai-dk-off .ai-dk-head .ai-on {display:none !impo
   .bh-head.ids .bh-hl {flex-wrap:wrap;row-gap:4px}
   .bh-head.ids .bh-hl #bh-vfo {flex:1 1 0}
   .bh-head.ids .bh-hl #bh-idm {order:9;flex:1 1 100%;max-width:none;width:auto !important}
+  /* (maximised on a phone: the window at least as tall as the content area under the top bar - --bh-max-h,
+     bhMaxApply - and the graph itself nearly that tall: scrolled to, it fills the screen; the page scrolls as before) */
+  .spectrum-panel.bh-max > #info-panel.brg {height:auto !important;min-height:var(--bh-max-h, 100vh)}
+  .spectrum-panel.bh-max .bh-pane.bh-pane-h {flex:none;height:calc(var(--bh-max-h, 100vh) - 40px)}
+  .spectrum-panel.bh-max .bh-pane.bh-pane-w.ids {flex:none;height:min(420px, calc(var(--bh-max-h, 100vh) - 80px));min-width:0}
 }
 .slider {flex:1;height:5px;-webkit-appearance:none;background:var(--l1);outline:none;border-radius:2px;max-width:120px}
 .slider::-webkit-slider-thumb {-webkit-appearance:none;width:14px;height:14px;background:var(--ac);cursor:pointer;border-radius:50%}
@@ -3216,6 +3237,10 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
 <symbol id="i-eye" viewBox="0 0 16 16"><path d="M1.4 8S3.9 3.4 8 3.4 14.6 8 14.6 8 12.1 12.6 8 12.6 1.4 8 1.4 8z"/><circle cx="8" cy="8" r="2.1"/></symbol>
 <symbol id="i-lock" viewBox="0 0 16 16"><rect x="3.2" y="7" width="9.6" height="6.8" rx="1.2"/><path d="M5.4 7V5.1a2.6 2.6 0 0 1 5.2 0V7"/></symbol>
 <symbol id="i-pin" viewBox="0 0 16 16"><path d="M8 14.5S3.4 9.9 3.4 6.2a4.6 4.6 0 0 1 9.2 0c0 3.7-4.6 8.3-4.6 8.3z"/><circle cx="8" cy="6.2" r="1.7"/></symbol>
+<symbol id="i-max" viewBox="0 0 16 16"><path d="M2.5 6.2V2.5h3.7M9.8 2.5h3.7v3.7M13.5 9.8v3.7H9.8M6.2 13.5H2.5V9.8"/></symbol>
+<symbol id="i-unmax" viewBox="0 0 16 16"><path d="M2.5 6.2h3.7V2.5M9.8 2.5v3.7h3.7M13.5 9.8H9.8v3.7M6.2 13.5V9.8H2.5"/></symbol>
+<symbol id="i-heard-l" viewBox="0 0 16 16"><path d="M2.2 4.2h2.4v7.6H2.2z" fill="currentColor"/><path d="M12.6 4.5L8.4 8l4.2 3.5"/></symbol>
+<symbol id="i-heard-r" viewBox="0 0 16 16"><path d="M11.4 4.2h2.4v7.6h-2.4z" fill="currentColor"/><path d="M3.4 4.5L7.6 8l-4.2 3.5"/></symbol>
 <symbol id="i-clock" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.2"/><path d="M8 4.6V8l2.4 1.7"/></symbol>
 <symbol id="i-timer" viewBox="0 0 16 16"><circle cx="8" cy="9.2" r="5.3"/><path d="M8 9.2V6.4M6.3 1.8h3.4M12.2 4.6l1-1"/></symbol>
 <symbol id="i-folder" viewBox="0 0 16 16"><path d="M1.8 4.2a1 1 0 0 1 1-1h3.4l1.6 1.7h5.4a1 1 0 0 1 1 1v6.9a1 1 0 0 1-1 1H2.8a1 1 0 0 1-1-1z"/></symbol>
@@ -4507,6 +4532,8 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
               <span class="bh-hf">
                 <button class="btn sm" type="button" id="bh-open" onclick="lrOpenDialog()" aria-label="Open a DoA log" title="Open a DoA log file from this computer and analyse it here and on the map: the KrakenSDR Android app's (.csv, or .sqlite / .db - pick its -wal file too if there is one) or a file of this receiver's DoA Recording. It is read in this browser - nothing is uploaded. Or drop the file on this window or on the map"><svg class="ic" aria-hidden="true"><use href="#i-folder"/></svg><span>Open</span></button>
               </span>
+              <!-- the window over the whole spectrum + waterfall pane and back (bhMaxSet; remembered with the window's state) -->
+              <button type="button" class="btn sm bh-maxb" id="bh-maxbtn" onclick="bhMaxSet(!bhUi.max)" aria-pressed="false" aria-label="Maximise" title="Maximise: the Bearings window over the spectrum and the waterfall - a bigger graph, the IDs list beside it (Esc in the window: back)"><svg class="ic" aria-hidden="true"><use href="#i-max"/></svg></button>
             </span>
             <!-- every installed decoder, filterable (decAllOpen); the tabs are only those in use -->
             <button type="button" class="info-all" id="dec-all-btn" aria-haspopup="dialog" aria-expanded="false" aria-controls="dec-all-pop"
@@ -5805,6 +5832,10 @@ let decListMode = null;      // opMode the VFO cards were built for
 // DoA display and on the map (null = live), the section evaluated; the moment's
 // colour (--warn-t2, the log replay's: a moment that is not live)
 let bhView = null, bhReady = false;
+// the Bearings window maximised over the spectrum + waterfall pane (bhMaxApply): the spectrum's trace, tuning bars
+// and the waterfall's copy to the screen are not drawn meanwhile (specShowMain, WaterfallDisplay.addLine - its lines
+// are kept, so it is whole when shown again: specUncover)
+let specCovered = false, specCoveredSkips = 0;
 const BH_MOMENT_COL = '#fdd89e';
 // every popover's popDismiss (BEARING HISTORY: Esc is Bearings' only when none is open)
 const popDismissAll = [];
@@ -7102,8 +7133,8 @@ class WaterfallDisplay {
       if (hue) hue.copyWithin(line * w, 0, w);
     }
 
-    // Render the updated image data
-    this.ctx.putImageData(this.imageData, 0, 0);
+    // Render the updated image data (not while the pane is covered: specCovered - put there when shown again)
+    if (!(specCovered && this === waterfall)) this.ctx.putImageData(this.imageData, 0, 0);
   }
 
   // VFOs locked by a fixed-frequency decoder (ADS-B): one line each
@@ -12175,6 +12206,12 @@ function applyClip(newFrame = false) {
 
 // the main display from currentFrequencies / currentMagnitudes
 function specShowMain(newFrame) {
+  // (covered by the maximised Bearings window: the waterfall keeps its line in memory, nothing is drawn - specUncover)
+  if (specCovered) {
+    if (newFrame && waterfall && waterfall.initialized && currentFrequencies.length > 0) waterfall.addLine(currentFrequencies, currentMagnitudes, noiseLive);
+    specCoveredSkips++;
+    return;
+  }
   if(currentFrequencies.length>0&&currentMagnitudes.length>0) {
     // batch() commits the new x-scale synchronously. A bare setData only
     // schedules the commit (microtask), so drawBox() below would map the
@@ -20358,6 +20395,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     infoRenderDecoder(true);
     v2tRenderTab(true);
     bhReconcile();
+    if (typeof bhMaxApply === 'function') bhMaxApply();   // (the Bearings maximised: the panel is the pane - another feature: its height)
     if (lrReady) lrRender();   // (a replay's controls: shown with the bearings, the panel's height for them)
   }
 
@@ -20369,6 +20407,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     try { localStorage.setItem('kraken_info_panel', JSON.stringify({open: false, tab: infoTab})); } catch (e) {}
     videoUpdateSub();   // the panel is gone: drop the VIDEO subscription
     bhReconcile();      // ... and the bearing waterfall's (and the pointer's moment)
+    if (typeof bhMaxApply === 'function') bhMaxApply();   // (the spectrum pane is its own again)
     if (lrReady) lrRender();   // (a replay stays loaded: the rail's Bearings shows its mark)
     setTimeout(() => window.dispatchEvent(new Event('resize')), 0);
     railSync();
@@ -38762,9 +38801,12 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const cur = p.getBoundingClientRect().height, base = (p.style.height ? parseFloat(p.style.height) : cur || 280) - infoLrExtra;
     let extra = 0, compact = !!lr && lrCtlSess !== 'full' && lrUi.ctl === 'compact';
     infoLrMinH = 0;
+    // (the window maximised: the panel is the whole pane - nothing to grow into, the controls as chosen)
+    const big = typeof bhMaxWas !== 'undefined' && bhMaxWas;
+    if (big) lrFitRoom = true;
     // (File mode's lists in place of the plots: no graph to keep - no growth)
     const lists = !!($id('info-body-brg') && $id('info-body-brg').classList.contains('bh-nofile'));
-    if (shown && !phone && bhReady && !lists) {
+    if (shown && !phone && bhReady && !lists && !big) {
       const sc = $id('fp') && $id('fp').parentElement, fp = $id('fp'), sp = $id('fp-split');
       const scH = sc ? sc.clientHeight + infoLrExtra : 0;   // (the card's room with no growth)
       // (what the user sees of the receiver above the window stays: the waterfall shown - coherent /
@@ -38805,7 +38847,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     // File mode with no file (the lists are the window): the panel asks for what four rows of each list need,
     // as far as the room above gives it - the rule a loaded replay follows (W10: nothing covered - the
     // waterfall gives down to 100 px, the rest of the card nothing); narrow: the lists one under the other
-    if (lists && !phone && bhReady && p.style.display !== 'none') {
+    if (lists && !phone && bhReady && p.style.display !== 'none' && !big) {
       const F = $id('bh-files'), sc = $id('fp') && $id('fp').parentElement;
       const scH = sc ? sc.clientHeight + infoLrExtra : 0;
       const wfEl = [$id('wf-container'), $id('swp-wf-box')].find(e => e && e.offsetParent);
@@ -38835,7 +38877,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       el.classList.toggle('compact', compact);
       if (lr) { lr.tlKey = ''; lrRenderDyn(true); }
     }
-    if (extra === infoLrExtra && (p.style.height || !extra)) return;
+    if (big || (extra === infoLrExtra && (p.style.height || !extra))) return;
     const h = base + extra;
     infoLrExtra = extra;
     p.style.height = Math.round(h) + 'px';
@@ -42037,7 +42079,7 @@ const BH_ACT = 12, BH_MARG = 22, BH_AX = 13;
 // per browser (localStorage kraken_bh), each field checked on load: a damaged or
 // hand-edited value is dropped, never used (it went into the span select's HTML)
 const bhUi = (() => {
-  const d = {vfo: null, tk: null, span: 3600, live: true, t1: 0, norm: 'span', peak: true, frame: 'rec', id: null, idm: '', idmMhz: 0, idTab: 'ids'};
+  const d = {vfo: null, tk: null, span: 3600, live: true, t1: 0, norm: 'span', peak: true, frame: 'rec', id: null, idm: '', idmMhz: 0, idTab: 'ids', max: false};
   try {
     const s = JSON.parse(localStorage.getItem('kraken_bh') || '{}') || {};
     if (Number.isInteger(s.vfo) && s.vfo >= 0 && s.vfo < 64) d.vfo = s.vfo;
@@ -42065,6 +42107,7 @@ const bhUi = (() => {
     // (Every: with its frequency - an older record without it is dropped)
     if (s.idm === '*' && Number.isFinite(s.idmMhz) && s.idmMhz > 0) { d.idm = '*'; d.idmMhz = s.idmMhz; }
     if (s.idTab === 'live') d.idTab = 'live';
+    if (s.max === true) d.max = true;   // (the window maximised)
   } catch (e) {}
   return d;
 })();
@@ -42250,7 +42293,7 @@ function bhHeadFit() {
   }
   if (!W.w || !whole()) return;
   // (the room: the line's free end - its last part's right edge to the line's - and what the text box has spare)
-  const hl = vsel.parentElement, hr = head.getBoundingClientRect().right - (parseFloat(getComputedStyle(head).paddingRight) || 0);
+  const mxb = $id('bh-maxbtn'), hl = vsel.parentElement, hr = mxb && mxb.offsetParent ? mxb.getBoundingClientRect().left - 5 : head.getBoundingClientRect().right - (parseFloat(getComputedStyle(head).paddingRight) || 0);
   let r = -Infinity;
   for (const el of hl.children) if (el.offsetParent) r = Math.max(r, el.getBoundingClientRect().right);
   const room = Math.max(0, hr - r) + Math.max(0, t.clientWidth - t.scrollWidth);
@@ -42299,6 +42342,48 @@ function bhPopPlace() {
 }
 const bhRecDismiss = popDismiss({pop: () => $id('bh-recpop'), btn: () => bhPopOn === 'rec' ? $id('bh-recbtn') : null, close: bhPopClose, place: bhPopPlace});
 const bhXDismiss = popDismiss({pop: () => $id('bh-xpop'), btn: () => bhPopOn === 'x' ? $id('bh-xbtn') : null, close: bhPopClose, place: bhPopPlace});
+// --- the window maximised (bearing-history.md, "Bigger graph, jumping to activity, an ID on every frequency") ---------
+// bhUi.max (remembered with the window's state): the Bearings window over the whole spectrum + waterfall pane - in
+// force while the panel shows the Bearings (the panel's other features keep their height; the Bearings come back
+// maximised). The pane under it is not drawn meanwhile (specCovered: its frames still come and are kept)
+function bhMaxOn() { return !!bhUi.max && infoOpen('brg'); }
+function bhMaxSet(on) { bhUi.max = !!on; bhSave(); bhMaxApply(); }
+let bhMaxWas = false;   // (the layout in force: .bh-max on the spectrum pane)
+function bhMaxApply() {
+  const p = $id('info-panel'), sp = p && p.closest('.spectrum-panel'), b = $id('bh-maxbtn');
+  if (!sp) return;
+  const on = bhMaxOn();
+  if (b) {
+    const t = on ? 'Restore: the Bearings window back under the spectrum and the waterfall (Esc in the window)'
+                 : 'Maximise: the Bearings window over the spectrum and the waterfall - a bigger graph, the IDs list beside it (Esc in the window: back)';
+    if (tipText(b) !== t) b.title = t;
+    if (b.getAttribute('aria-pressed') !== String(on)) b.setAttribute('aria-pressed', String(on));
+    const ic = on ? 'unmax' : 'max';
+    if (b.dataset.ic !== ic) { b.dataset.ic = ic; b.innerHTML = icon(ic); }
+  }
+  if (on) bhMaxPhoneH(sp);
+  if (on === bhMaxWas) return;
+  bhMaxWas = on;
+  sp.classList.toggle('bh-max', on);
+  specCovered = on;
+  if (!on) specUncover();
+  if (typeof lrPanelFit === 'function') lrPanelFit();
+  setTimeout(() => window.dispatchEvent(new Event('resize')), 0);
+}
+// (a phone: the window as tall as the content area under the top bar - the page scrolls there, the panel is as tall as
+// its content otherwise)
+function bhMaxPhoneH(sp) {
+  const tb = document.querySelector('.top-bar'), h = Math.max(320, Math.round(window.innerHeight - (tb && tb.offsetParent ? tb.offsetHeight : 0))) + 'px';
+  if (sp.style.getPropertyValue('--bh-max-h') !== h) sp.style.setProperty('--bh-max-h', h);
+}
+window.addEventListener('resize', () => { if (bhMaxWas) bhMaxPhoneH($id('info-panel').closest('.spectrum-panel')); });
+// the pane shown again: the last frame drawn, the waterfall's kept lines put on the screen
+function specUncover() {
+  if (typeof waterfall !== 'undefined' && waterfall && waterfall.initialized && waterfall.imageData) waterfall.ctx.putImageData(waterfall.imageData, 0, 0);
+  if (typeof applyClip === 'function' && fftPlot) applyClip(false);
+}
+// Esc in the window (no moment to let go, no popover / select open: bhEscKey) - the focus inside the panel
+function bhMaxFocusIn() { const a = document.activeElement, p = $id('info-panel'); return !!(a && p && a !== document.body && p.contains(a)); }
 // dark blue -> cyan -> yellow -> red: the waterfall's and the histogram's colours
 const BH_LUT = (() => {
   const st = [[0, 8, 10, 30], [0.2, 20, 40, 140], [0.45, 0, 170, 210], [0.7, 240, 230, 40], [0.88, 255, 120, 20], [1, 255, 30, 30]];
@@ -44741,7 +44826,10 @@ function bhEscKey(e) {
   if (e.key !== 'Escape' || !bhReady || e.defaultPrevented) return;
   const t = e.target;
   if (t && t.closest && t.closest('input,textarea,select,[contenteditable]')) return;   // (a field's own Esc)
-  if (!bhEscOther()) bhCloseMoment();
+  if (bhEscOther()) return;
+  // (one press, one effect: a moment shown is let go first; then a maximised window with the focus in it is restored)
+  if (!(bhPin || bhView || bhPinKey || (bhRpOpen() && bhRpHold) || bhRpAnchor) && bhMaxWas && bhMaxFocusIn()) { bhMaxSet(false); return; }
+  bhCloseMoment();
 }
 
 // --- the replay of the span shown (⏯ LOG REPLAY's second source) -----------------

@@ -4558,6 +4558,45 @@ windows, turn check, out-and-back cut, `goesOn()` and end trims are gone).
   clicking Open and left the synthetic pointer there (`t_tip.py`: no tip at
   once, the tip after 2 s at rest, gone when the pointer moves off).
 
+### Bigger graph, jumping to activity, an ID on every frequency (2026-12-06)
+
+Carl's three wishes after the IDs (the history graph ~200 px wide at 1600 px; a signal heard a few minutes a day had
+to be scrubbed for; a trunked radio's history scattered over its voice channels). The page's half; the wire is the
+receiver's section (sections "Jumping to activity" and "An ID on every frequency" of the store's part).
+
+**Maximise** (`#bh-maxbtn` at the end of the window's top line, icons `max` / `unmax`; `bhMaxSet`, `bhMaxApply`;
+`bhUi.max`, remembered in `kraken_bh` with the window's other state - an older page ignores the field and drops it
+when it saves). In force while the panel shows the Bearings (`bhMaxOn`): another feature of the panel (Decoders,
+Transcription) keeps its own height, and the Bearings come back maximised. Maximised, the window is the whole
+spectrum + waterfall pane (`.spectrum-panel.bh-max`: the pane's head, its Bands bar and its content - the spectrum
+and waterfall, the tuners' panes, the sweep - are `display: none`; the panel's drag edge too); the top bar, the
+sidebar, the rail and the DoA / Map pane stay, so a moment is shown there. The big layout (over 768 px): a grid - the
+controls and under them the live plot or the IDs list in one column (`clamp(292px, 28%, 340px)`: the list keeps all
+its columns - name, bearing, last heard, strip - its container query drops them only under 280 px), the graph the
+whole height and the rest of the width; File mode's graph both columns. The graph's rows follow its height as always
+(`bhGrid`: at most 999 with the IDs capability, 1000 without - the row caps hold); the graph's canvas measured at 1600 x
+1000: 256 x 212 px small, 402 x 799 big (721 rows of 1 h); 1366 x 768: 183 x 212 / 266 x 567; 1920 x 1080: 357 x 212
+/ 588 x 937; 2560 x 1440: 558 x 212 / 911 x 1297 (`t_max`). A phone (under 769 px): the panel at least as tall as the content area under the
+top bar (`--bh-max-h`, set by `bhMaxPhoneH` on every resize), the graph nearly that tall (scrolled to, it fills the
+screen), the IDs list at most 420 px; the page scrolls as before. A replay's controls: `lrPanelFit` grows nothing while
+maximised (the panel is the pane) - the controls' form as chosen (Less / More).
+- What the covered pane does (`specCovered`): the receiver's frames still come and are processed (levels, the noise
+  floor, the scanners, Signal ID need them; the FFT stream is not stopped); `specShowMain` draws nothing - no
+  spectrum trace (`fftPlot.setData`), no tuning bars, no VFO overlay - and the waterfall keeps each new line in its
+  image in memory without putting it on the screen (`addLine` without `putImageData`): restored (`specUncover`), the
+  last frame is drawn once and the waterfall is whole, its lines of the covered time included. Independent mode's
+  panes and sweep mode's spectrum have draw paths of their own: they go on drawing into their hidden canvases (the
+  Bearings graph is coherent mode's; not stopped - more code than it saves there). The pane's canvases keep their
+  size while hidden (`syncWaterfallSize` ignores a container under 50 px; the window's resize handler gives uPlot the
+  CSS fallback height).
+- Esc (`bhEscKey`): one press, one effect - a moment shown (kept, pointed, a held replay) is let go first, as before;
+  with none, a maximised window whose focus is inside the panel is restored. Not while a popover, a dialog or a
+  select's list is open (`bhEscOther`), not in a field (its own Esc), not with the focus elsewhere on the page.
+- Drive mode (its map fixed over everything) leaves the window as it was: maximised before, maximised after.
+- The button costs the top line ~36 px: at 1600 x 1000 the Recording chip shows one part fewer ("0.0/500 MB"; the
+  interval and "since" in its tip), and the frequency select stays at its narrow width there (`bhHeadFit` widens it
+  only where the chip is whole beside it - as before); at 1920 the chip is whole, at 2560 the select wide too.
+
 ## Storage: what a row costs, what compression gives (the study, 2026-11-25)
 
 The user (2026-11-25): "Investigate if it's possible to compress our sqlite

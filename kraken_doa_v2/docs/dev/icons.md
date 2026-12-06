@@ -85,7 +85,9 @@ the pane tab and the "Pick on map" button is the same symbol).
 | `eye` | viewshed / line of sight, show or hide (marks, a key) |
 | `lock` | a locked signal; an encrypted call (trunk following's call rows) |
 | `pin` | a marker, From GPS, incidents |
-| `clock` | time (auto-name, earlier conversations) |
+| `clock` | time (auto-name, earlier conversations; the Bearings window's go to a date and time) |
+| `max` `unmax` | maximise a window over its pane, restore it (the Bearings window, 2026-12-06) |
+| `heard-l` `heard-r` | the previous / next stretch in which the signal was heard (the Bearings window: a bar - the burst - and a chevron towards it) |
 | `timer` | the drive's write-speed test |
 | `folder` | open a file |
 | `hourglass` | working, calibrating |
