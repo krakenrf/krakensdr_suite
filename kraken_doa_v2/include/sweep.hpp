@@ -188,6 +188,7 @@ void busy_map(std::vector<uint8_t>& out, std::vector<uint8_t>* bits = nullptr);
 // R5's counters since the plan began (the table: measured hops, flagged hops, per test)
 struct BusyStats {
     uint64_t hops = 0, busy = 0, bin = 0, win = 0, floor = 0;
+    uint64_t ns = 0;   // R5b: the tests' time on the engine's thread, summed (ns; since the start)
 };
 BusyStats busy_stats();
 // the windows pages show (SWEEP_VIEW, per connection - websocket_server.cpp, uWS loop): each
@@ -197,6 +198,11 @@ std::vector<std::pair<double, double>> page_views();
 // R7: while a look stands (the service asked heimdall to hold a round), a hop is measured from
 // the plan's packets per hop - its first ones - and the held rest is not averaged into it
 void set_look_standing(bool on);
+// R5b (the review's A2): the busy test runs only while Signal ID wants it - on, not parked (the
+// service sets this; the engine adds "a plan of more than one round, running") - and then at
+// most SWEEP_BUSY_SHARE of one core on the engine's thread (rules::busy_pace_due); its
+// thresholds are built on a thread of their own. Off: one relaxed atomic load per hop commit.
+void set_busy_gate(bool on);
 // the plan's hops / rounds (atomics: the state message's figures without the store's lock)
 int plan_hops();
 int plan_rounds();

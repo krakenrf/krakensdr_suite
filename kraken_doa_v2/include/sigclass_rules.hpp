@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -686,8 +687,13 @@ inline bool sweep_track_gone(double look_now, double last_seen_look) {
 // band-filling flag. A band-filling piece whose centre lies OUTSIDE the range belongs to the
 // end hop its band reaches into: the last hop's centre can lie past `stop` (H = ceil(span /
 // step)), and so does a band-filling track's centre there (its capture's) - by its centre
-// alone no hop would own that piece and a wide signal over the range's top would lose it.
-// (A narrow track centred past the range stays out, as before.)
+// alone no hop would own that piece and a wide signal over the range's top would lose it. The
+// same holds for a track that is NOT band-filling once more than SWEEP_STRADDLE_HZ of it lies
+// inside the range (2026-12-06, R3's random test: a signal 800.36 - 806.81 MHz in a sweep to
+// 801.21 - the end hop's capture saw 800.36 - 802.23, centroid past the range - was lost
+// whole although 846 kHz of it is in the range); a track with SWEEP_STRADDLE_HZ or less inside
+// the range (a narrow signal just past it, a skirt) stays out.
+constexpr double SWEEP_STRADDLE_HZ = 50e3;   // (R10 (3) too)
 inline void sweep_hop_bounds(double f0, double step, int h, double start, double stop, double& blo, double& bhi) {
     const double c = f0 + static_cast<double>(h) * step;
     blo = std::max(start, c - 0.5 * step);
@@ -696,8 +702,9 @@ inline void sweep_hop_bounds(double f0, double step, int h, double start, double
 inline bool sweep_hop_owns(double centre_hz, double lo_hz, double hi_hz, bool fills, double start, double stop, double blo,
                            double bhi) {
     if (centre_hz >= blo && centre_hz < bhi) return true;
-    if (!fills || (centre_hz >= start && centre_hz < stop)) return false;   // in the range: another hop's
-    if (std::min(hi_hz, bhi) <= std::max(lo_hz, blo)) return false;     // nothing of it in this hop
+    if (centre_hz >= start && centre_hz < stop) return false;                                          // in the range: another hop's
+    if (!fills && !(std::min(hi_hz, stop) - std::max(lo_hz, start) > SWEEP_STRADDLE_HZ)) return false;   // past it, little inside
+    if (std::min(hi_hz, bhi) <= std::max(lo_hz, blo)) return false;                                    // nothing of it in this hop
     return centre_hz < start ? blo <= start : bhi >= stop;               // past the range: its end hop's
 }
 inline bool sweep_hop_band(double core_lo, double core_hi, bool core_fills, double start, double stop, double blo, double bhi,
@@ -714,130 +721,211 @@ inline bool sweep_hop_band(double core_lo, double core_hi, bool core_fills, doub
     return fill;
 }
 
-// R10: one label for a wide signal. T has: hop (the hop whose tracker holds it), id, cls,
-// lo, hi, hz, p, snr, age, fill (its band fills its hop's band, or the core's
-// fills_band), seen_real, fresh, and band_lo / band_hi (its hop's band: the hop centre +-
-// SWEEP_STEP_HZ / 2 within the sweep's range). Two tracks LINK when they are of the same
-// (non-empty) class, of neighbouring hops (|hop difference| == 1), both reach the edge the
-// two hop bands share (within touch_hz) and at least one of them fills its hop's band (a
-// DVB-T multiplex: the hops inside it filled, the two at its ends reaching into it). Each
-// connected group of links is sent as ONE track: the lowest id of its members, lo / hi the
-// union, hz its middle, p the smallest, snr the largest, age the smallest (fresh if any
-// member is, seen_real the latest), the other fields the lowest-id member's; the members
-// leave.
-// EDGE PIECES (D1 of 2026-12-06): a track with no link that reaches an edge of its hop's band
-// (within touch_hz), is not band-filling, covers less than a quarter of that band (its part inside it), and whose
-// neighbour across THAT edge is a band-filling track reaching the same edge is ABSORBED, whatever
-// its class: it leaves, and the neighbour's group (or the neighbour alone, which then counts as
-// a group) takes its lo / hi into the union - nothing else of it (not its id, p, snr, age,
-// fresh, seen_real). Of several such neighbours, the lowest id's group; reaching both edges
-// beside two such neighbours: the lower edge's.
-// Invariants (tested): (a) a member's id equal to the merged id stays the id while that member
-// lives; (b) the result does not depend on the input order (groups are connected components);
-// (c) nothing but band-filling same-class touching neighbours is merged, and nothing but such
-// edge pieces absorbed; (d) the union covers no hop without a member or an absorbed piece,
-// beyond what a non-band-filling member's own bracket reaches past its hop's edge (< 0.47 fs -
-// step / 2); (e) a track with no link and not absorbed is unchanged; (f) absorbing changes
-// nothing of the group but lo / hi (and hz / bw from them).
+// R10: one label for a wide signal, whatever the grid (2026-12-06). T has: hop (the hop whose
+// tracker holds it), id, cls, lo, hi, hz, bw, p, snr, age, fill (its band fills its hop's band,
+// or the core's fills_band), seen_real, fresh, and band_lo / band_hi (its hop's band: the hop
+// centre +- SWEEP_STEP_HZ / 2 within the sweep's range). Neighbouring hops: |hop difference| ==
+// 1, their shared edge E = the lower one's band_hi. "Reaches E": lo <= E + touch_hz (from
+// above) / hi >= E - touch_hz (from below). Three sentences:
+// (1) MEMBERS: band-filling tracks of neighbouring hops that both reach their shared edge are
+//     linked whatever their classes; a GROUP is a connected component of links (a band-filling
+//     track with no link is a group of one). A group of 2+ members is sent as ONE track: id the
+//     lowest of its members; class the one with the largest sum of p over the members (a tie: a
+//     non-empty class before "", then the class of the lowest-id member among the tied); p that
+//     sum / the number of members; snr the largest, age the smallest, fresh if any member is,
+//     seen_real the latest; every other field (the class's name, family ..., hop, band, hits)
+//     from the lowest-id member OF THAT CLASS; lo / hi the union (with the pieces'), hz its
+//     middle, bw its width, fill true.
+// (2) PIECES: a track that is not band-filling and reaches an edge of its hop's band where a
+//     band-filling track of the neighbour across that edge reaches the same edge belongs to that
+//     track's group whatever its class and width: it leaves, the union takes its lo / hi, nothing
+//     else of it (not its id, class, p, snr, age, fresh, seen_real). Several such neighbours:
+//     the lowest id's group; both edges: the lower edge's. (In the service a track reaching both
+//     edges of a band of 20 kHz or more is band-filling - sweep_hop_band - so the last case
+//     does not arise there.) A group of one member with pieces is sent as that member with the
+//     union's lo / hi (hz, bw, fill true) - nothing else changes.
+// (3) STRADDLERS: two tracks of neighbouring hops, neither band-filling nor a piece, whose
+//     brackets both CROSS the shared edge by at least straddle_hz (the lower one's hi >= E +
+//     straddle_hz, the upper one's lo <= E - straddle_hz) are linked; each connected component
+//     is sent as ONE track: lo / hi the union (hz, bw from it), the lowest id, everything else
+//     from the member whose bracket (hi - lo) is the widest (a tie: the lowest id).
+// A track in none of these is sent unchanged.
+// Invariants (tested, tools/sigclass_rules_test.cpp run_merge / run_merge_tracker):
+// (a) a group's id is the lowest id of its members (pieces excluded), so it stays while that
+//     member lives; (b) the result does not depend on the input order; (c) WHO is joined depends
+//     only on hop, fill, lo / hi and the bands - never on cls, p, snr, age, fresh (so a piece's
+//     or a member's class or p changing between publishes never turns one label into two or
+//     back); (d) a piece gives its group nothing but lo / hi; (e) a track joined with none is
+//     unchanged; (f) the union covers no hop without a member, piece or straddler, beyond what a
+//     non-band-filling one's own bracket reaches past its hop's edge (< 0.47 fs - step / 2);
+//     (g) two straddlers' brackets overlap by >= 2 straddle_hz, so two signals whose brackets
+//     overlap by less are never joined as straddlers, and a track whose centre lies in its own
+//     hop's band and whose half-width is under straddle_hz never straddles (two narrow signals
+//     either side of an edge: never joined); (h) a piece's neighbour not looked at yet, or gone
+//     (its tracker expired the track): the piece is sent on its own, with its own class and p,
+//     until a band-filling neighbour reaching the edge is there again (the list is made anew
+//     every publish).
+// Precondition: ids are unique (the service's pub ids are). (SWEEP_STRADDLE_HZ: above, 50 kHz.)
 template <class T>
-void merge_wide(std::vector<T>& v, double touch_hz) {
+void merge_wide(std::vector<T>& v, double touch_hz, double straddle_hz = SWEEP_STRADDLE_HZ) {
     const size_t n = v.size();
     if (n < 2) return;
+    constexpr size_t NONE = std::numeric_limits<size_t>::max();
     std::vector<size_t> parent(n);
     for (size_t i = 0; i < n; i++) parent[i] = i;
     const auto find = [&](size_t x) {
         while (parent[x] != x) x = parent[x] = parent[parent[x]];
         return x;
     };
+    const auto unite = [&](size_t a, size_t b) {
+        const size_t ra = find(a), rb = find(b);
+        if (ra != rb) parent[std::max(ra, rb)] = std::min(ra, rb);
+    };
+    // (the hop of i reaches the edge it shares with hop h +- 1)
+    const auto reach_up = [&](const T& a) { return a.hi >= a.band_hi - touch_hz; };
+    const auto reach_down = [&](const T& a) { return a.lo <= a.band_lo + touch_hz; };
     std::vector<size_t> ord(n);
     for (size_t i = 0; i < n; i++) ord[i] = i;
     std::sort(ord.begin(), ord.end(), [&](size_t a, size_t b) { return v[a].hop != v[b].hop ? v[a].hop < v[b].hop : v[a].id < v[b].id; });
+    // (1) members
     std::vector<uint8_t> linked(n, 0);
+    bool any = false;
     for (size_t x = 0; x < n; x++) {
         const T& a = v[ord[x]];
-        if (a.cls.empty()) continue;
-        for (size_t y = x + 1; y < n; y++) {
+        if (!a.fill || !reach_up(a)) continue;
+        for (size_t y = x + 1; y < n && v[ord[y]].hop <= a.hop + 1; y++) {
             const T& b = v[ord[y]];
-            if (b.hop > a.hop + 1) break;
-            if (b.hop != a.hop + 1 || b.cls != a.cls || !(a.fill || b.fill)) continue;
-            const double edge = a.band_hi;   // (== b.band_lo: neighbouring hops)
-            if (!(a.hi >= edge - touch_hz && b.lo <= edge + touch_hz)) continue;
+            if (b.hop != a.hop + 1 || !b.fill || !(b.lo <= a.band_hi + touch_hz)) continue;
             linked[ord[x]] = linked[ord[y]] = 1;
-            const size_t ra = find(ord[x]), rb = find(ord[y]);
-            if (ra != rb) parent[std::max(ra, rb)] = std::min(ra, rb);
+            unite(ord[x], ord[y]);
+            any = true;
         }
     }
-    // edge pieces: absorbed[i] = the band-filling neighbour that takes it (n: none)
-    std::vector<size_t> absorbed(n, n);
-    bool any = false;
+    // (2) pieces: absorbed[i] = the band-filling neighbour whose group takes it
+    std::vector<size_t> absorbed(n, NONE);
     for (size_t i = 0; i < n; i++) {
-        if (linked[i]) {
-            any = true;
-            continue;
-        }
         const T& s = v[i];
-        const double bw = s.band_hi - s.band_lo;
-        if (s.fill || !(bw > 0.0) || std::min(s.hi, s.band_hi) - std::max(s.lo, s.band_lo) >= 0.25 * bw) continue;
-        for (int side = 0; side < 2 && absorbed[i] == n; side++) {   // 0: the lower edge, 1: the upper
+        if (s.fill) continue;
+        for (int side = 0; side < 2 && absorbed[i] == NONE; side++) {   // 0: the lower edge, 1: the upper
             const double edge = side ? s.band_hi : s.band_lo;
-            if (side ? !(s.hi >= edge - touch_hz) : !(s.lo <= edge + touch_hz)) continue;
-            size_t best = n;
+            if (side ? !reach_up(s) : !reach_down(s)) continue;
+            size_t best = NONE;
             for (size_t j = 0; j < n; j++) {
                 const T& b = v[j];
                 if (j == i || !b.fill || b.hop != s.hop + (side ? 1 : -1)) continue;
                 if (side ? !(b.lo <= edge + touch_hz) : !(b.hi >= edge - touch_hz)) continue;
-                if (best == n || b.id < v[best].id) best = j;
+                if (best == NONE || b.id < v[best].id) best = j;
             }
             absorbed[i] = best;
         }
-        if (absorbed[i] != n) any = true;
+        if (absorbed[i] != NONE) any = true;
+    }
+    // (3) straddlers: neither band-filling nor a piece, neighbouring hops, both crossing the edge
+    std::vector<uint8_t> strad(n, 0);
+    for (size_t x = 0; x < n; x++) {
+        const size_t i = ord[x];
+        const T& a = v[i];
+        if (a.fill || absorbed[i] != NONE || !(a.hi >= a.band_hi + straddle_hz)) continue;
+        for (size_t y = x + 1; y < n && v[ord[y]].hop <= a.hop + 1; y++) {
+            const size_t j = ord[y];
+            const T& b = v[j];
+            if (b.hop != a.hop + 1 || b.fill || absorbed[j] != NONE || !(b.lo <= a.band_hi - straddle_hz)) continue;
+            strad[i] = strad[j] = 1;
+            unite(i, j);
+            any = true;
+        }
     }
     if (!any) return;
-    std::vector<T> out;
-    out.reserve(n);
-    std::vector<int> head(n, -1);   // root -> index in out
-    std::vector<size_t> lead(n, std::numeric_limits<size_t>::max());
-    std::vector<uint8_t> grown(n, 0);   // root: a group of 2+ or with an absorbed piece
+    // one output per root (pieces aside). low: the lowest id; lead: whose fields the output carries
+    // - (1) the lowest-id member of the winning class, (3) the widest bracket, else the track itself
+    std::vector<size_t> lead(n, NONE), low(n, NONE), cnt(n, 0);
+    std::vector<float> gp(n, 0.0f);   // (1) a member group's p
     for (size_t i = 0; i < n; i++) {
-        if (absorbed[i] != n) continue;
+        if (absorbed[i] != NONE) continue;
         const size_t r = find(i);
-        if (lead[r] == std::numeric_limits<size_t>::max() || v[i].id < v[lead[r]].id) lead[r] = i;
-        if (linked[i]) grown[r] = 1;
+        cnt[r]++;
+        if (low[r] == NONE || v[i].id < v[low[r]].id) low[r] = i;
     }
-    for (size_t i = 0; i < n; i++) {
-        if (absorbed[i] != n) continue;
+    for (size_t i = 0; i < n; i++) {   // (1) the class vote of each member group: the sum of p per class
         const size_t r = find(i);
-        if (head[r] < 0) {
-            head[r] = int(out.size());
-            out.push_back(v[lead[r]]);
-            T& m = out.back();
-            m.lo = v[i].lo, m.hi = v[i].hi, m.p = v[i].p, m.snr = v[i].snr, m.age = v[i].age;
-            m.fresh = v[i].fresh, m.seen_real = v[i].seen_real;
+        if (!linked[i] || lead[r] != NONE) continue;
+        std::vector<std::pair<std::string, double>> sums;   // (class, sum of p)
+        std::vector<size_t> first;                          // the class's lowest-id member
+        for (size_t j = 0; j < n; j++) {
+            if (!linked[j] || find(j) != r) continue;
+            size_t k = 0;
+            while (k < sums.size() && sums[k].first != v[j].cls) k++;
+            if (k == sums.size()) {
+                sums.push_back({std::string(v[j].cls), 0.0});
+                first.push_back(j);
+            }
+            sums[k].second += double(v[j].p);
+            if (v[j].id < v[first[k]].id) first[k] = j;
+        }
+        size_t w = 0;
+        for (size_t k = 1; k < sums.size(); k++) {
+            const bool ke = sums[k].first.empty(), we = sums[w].first.empty();
+            if (sums[k].second > sums[w].second || (sums[k].second == sums[w].second && (we != ke ? we : v[first[k]].id < v[first[w]].id)))
+                w = k;
+        }
+        lead[r] = first[w];
+        gp[r] = float(sums[w].second / double(cnt[r]));
+    }
+    for (size_t i = 0; i < n; i++) {   // (3) the widest bracket
+        if (!strad[i]) continue;
+        const size_t r = find(i);
+        const double wi = v[i].hi - v[i].lo;
+        if (lead[r] == NONE) {
+            lead[r] = i;
             continue;
         }
-        T& m = out[size_t(head[r])];
+        const double wl = v[lead[r]].hi - v[lead[r]].lo;
+        if (wi > wl || (wi == wl && v[i].id < v[lead[r]].id)) lead[r] = i;
+    }
+    std::vector<T> out;
+    out.reserve(n);
+    std::vector<size_t> head(n, NONE);   // root -> index in out
+    std::vector<uint8_t> grown(n, 0);    // root: joined with something (its hz / bw from the union)
+    for (size_t i = 0; i < n; i++) {
+        if (absorbed[i] != NONE) continue;
+        const size_t r = find(i);
+        if (head[r] == NONE) {
+            head[r] = out.size();
+            out.push_back(v[lead[r] != NONE ? lead[r] : i]);
+            T& m = out.back();
+            m.id = v[low[r]].id;
+            m.lo = v[i].lo;
+            m.hi = v[i].hi;
+            if (linked[i]) {   // (1): the members' p, snr, age, freshness
+                m.p = gp[r];
+                m.snr = v[i].snr, m.age = v[i].age, m.fresh = v[i].fresh, m.seen_real = v[i].seen_real;
+            }
+            grown[r] = linked[i] || strad[i];
+            continue;
+        }
+        T& m = out[head[r]];
         m.lo = std::min(m.lo, v[i].lo);
         m.hi = std::max(m.hi, v[i].hi);
-        m.p = std::min(m.p, v[i].p);
-        m.snr = std::max(m.snr, v[i].snr);
-        m.age = std::min(m.age, v[i].age);
-        m.fresh = m.fresh || v[i].fresh;
-        m.seen_real = std::max(m.seen_real, v[i].seen_real);
+        if (linked[i]) {
+            m.snr = std::max(m.snr, v[i].snr);
+            m.age = std::min(m.age, v[i].age);
+            m.fresh = m.fresh || v[i].fresh;
+            m.seen_real = std::max(m.seen_real, v[i].seen_real);
+        }
     }
-    for (size_t i = 0; i < n; i++) {   // the edge pieces: their lo / hi into the union, nothing else
-        if (absorbed[i] == n) continue;
+    for (size_t i = 0; i < n; i++) {   // (2) the pieces: their lo / hi into the union, nothing else
+        if (absorbed[i] == NONE) continue;
         const size_t r = find(absorbed[i]);
-        T& m = out[size_t(head[r])];
+        T& m = out[head[r]];
         m.lo = std::min(m.lo, v[i].lo);
         m.hi = std::max(m.hi, v[i].hi);
         grown[r] = 1;
     }
     for (size_t r = 0; r < n; r++) {
-        if (head[r] < 0 || !grown[r]) continue;
-        T& m = out[size_t(head[r])];
+        if (head[r] == NONE || !grown[r]) continue;
+        T& m = out[head[r]];
         m.hz = 0.5 * (m.lo + m.hi);
         m.bw = m.hi - m.lo;
-        m.fill = true;
     }
     v = std::move(out);
 }
@@ -1264,6 +1352,58 @@ inline int hop_busy(const float* x, int n, const BusyThresholds& t, double floor
     }
     if (floor_over_db > t.t_floor_db) bits |= 4;
     return bits;
+}
+
+// R5b: the busy test's price (2026-12-06, the review's A2: at every hop's commit it doubled the
+// sweep engine's CPU). The engine asks at each hop's commit whether to test that hop
+// (`busy_pace_due`) and, after a test, books what it cost (`busy_pace_spent`). A CPU credit
+// grows by `share` x the wall time between commits, capped at `cap_s` (so a stall - no hop
+// committed - buys no burst), and a test is due only while the credit is positive. Hops go IN
+// TURN: a hop is due again only `gap` after its last test, gap = SWEEP_BUSY_TURN x H x (a test's
+// cost, an average) / share - a turn over all H hops at the share, with 25 % to spare: the share
+// buys more tests than the turn needs, so the credit stays positive and a hop is tested at its
+// first commit after the gap (without the spare the demand equals the supply and a hop can
+// starve). A test spends its measured cost (the credit may go negative by one test). `reset`
+// (the gate off -> on, a new grid): every hop due, no credit. Invariants (run_busy_pace, a
+// simulated sweep with stalls, resets and costs that jump): (P1) the tests started from any
+// commit at t_a up to a test at t_j cost at most share x (t_j - t_a) + cap_s + the last one's
+// cost (a window may start right after a stall: the cap, not the stall's time, bounds it); (P2) no
+// hop is tested twice within the gap in force at its second test; (P3) a hop committed once per
+// sweep (period T) is tested again within 2 x gap + 2 T of its last test (+ any stall between),
+// and within that of a reset; (P4) the decisions are a function of the inputs (no clock read:
+// the engine passes `now`). The worst bit age is therefore ~gap + T - for a 911-hop plan,
+// docs/dev/signal-classifier.md (R5b) has the measured figures. What R4 sees of an untested
+// hop: its last bit (0 after a reset: "not busy" - busy is a hint, the round robin reaches
+// every round).
+constexpr double SWEEP_BUSY_SHARE = 0.02;
+constexpr double SWEEP_BUSY_TURN = 1.25;
+struct BusyPace {
+    double credit_s = 0.0;
+    int64_t last_ns = std::numeric_limits<int64_t>::min();   // the previous commit (min: none)
+    double cost_s = 0.0;                                     // a test's cost, an average (0: none measured)
+    std::vector<int64_t> tested_ns;                          // per hop: its last test (min: never)
+    void reset(int H) {
+        credit_s = 0.0;
+        last_ns = std::numeric_limits<int64_t>::min();
+        tested_ns.assign(size_t(std::max(H, 0)), std::numeric_limits<int64_t>::min());
+    }
+};
+inline double busy_pace_gap_s(const BusyPace& b, double share) {
+    return share > 0.0 ? SWEEP_BUSY_TURN * double(b.tested_ns.size()) * b.cost_s / share : 0.0;
+}
+inline bool busy_pace_due(BusyPace& b, int h, int64_t now_ns, double share, double cap_s) {
+    if (h < 0 || size_t(h) >= b.tested_ns.size()) return false;
+    if (b.last_ns != std::numeric_limits<int64_t>::min() && now_ns > b.last_ns)
+        b.credit_s = std::min(cap_s, b.credit_s + share * double(now_ns - b.last_ns) * 1e-9);
+    if (b.last_ns == std::numeric_limits<int64_t>::min() || now_ns > b.last_ns) b.last_ns = now_ns;
+    if (!(b.credit_s > 0.0)) return false;
+    const int64_t t = b.tested_ns[size_t(h)];
+    return t == std::numeric_limits<int64_t>::min() || double(now_ns - t) * 1e-9 >= busy_pace_gap_s(b, share);
+}
+inline void busy_pace_spent(BusyPace& b, int h, int64_t now_ns, double cost_s) {
+    b.credit_s -= cost_s;
+    if (h >= 0 && size_t(h) < b.tested_ns.size()) b.tested_ns[size_t(h)] = now_ns;
+    b.cost_s = b.cost_s > 0.0 ? b.cost_s + 0.1 * (cost_s - b.cost_s) : cost_s;
 }
 
 }  // namespace sigsvc::rules

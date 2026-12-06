@@ -30,6 +30,9 @@
 #include <stdexcept>
 #include <thread>
 #include <zlib.h>
+#if defined(__linux__)
+#include <pthread.h>   // (thread names: top -H, the CPU measurements)
+#endif
 
 namespace sweep {
 namespace {
@@ -59,6 +62,8 @@ constexpr int64_t EVAL_MS = 1000;
 constexpr int SLOTS = 8;
 // a hop's 10th percentile below this (dB, the FFT's units) is a tuner that delivers constant samples
 constexpr float DEAD_DB = -100.0f;
+// R5b: the busy test's CPU credit at most this (s): 2.5 s of SWEEP_BUSY_SHARE - no burst after a lull
+constexpr double BUSY_CREDIT_CAP_S = 0.05;
 // a hop that never ends (another control client paused heimdall, this
 // client didn't): committed every this many samples and measured again
 constexpr int64_t HOP_MAX_SAMPLES = 2400000;                  // packets queued for the worker (~55 ms at 16384 samples)
@@ -421,6 +426,44 @@ std::atomic<uint64_t> g_busy_hops{0}, g_busy_busy{0}, g_busy_bin{0}, g_busy_win{
 std::atomic<bool> g_look_cap{false};
 std::mutex g_views_mu;
 std::vector<std::pair<double, double>> g_views;   // g_views_mu
+
+// R5b (the review's A2): the busy test only while Signal ID wants it (g_busy_gate), paced on the
+// engine's thread (rules::busy_pace_due), its thresholds (a Jacobi + a saddlepoint: 28 - 90 ms at
+// N >= 16384) built by a thread of their own - the engine asks for a key it lacks (try_lock: it
+// never waits) and skips the test until the key is there
+std::atomic<bool> g_busy_gate{false};
+std::atomic<uint64_t> g_busy_ns{0};   // the tests' time, summed (never reset: a rate is read from it)
+struct BusyKey {
+    int frames = 0, bins = 0;
+    bool overlap = false;
+    double bin_hz = 0;
+    sigsvc::rules::BusyThresholds t;   // (results only)
+    bool same(int f, bool o, int b) const { return frames == f && overlap == o && bins == b; }
+};
+std::mutex g_bmu;
+std::condition_variable g_bcv;
+std::vector<BusyKey> g_bwant, g_bres;   // g_bmu: asked for / built
+bool g_bstop = false;
+std::thread g_bthread;
+void b_main() {
+#if defined(__linux__)
+    pthread_setname_np(pthread_self(), "sweep-busy");
+#endif
+    for (;;) {
+        BusyKey k;
+        {
+            std::unique_lock<std::mutex> lk(g_bmu);
+            g_bcv.wait(lk, [] { return g_bstop || !g_bwant.empty(); });
+            if (g_bstop) return;
+            k = g_bwant.front();
+        }
+        k.t = sigsvc::rules::busy_thresholds(k.frames, k.overlap, k.bins, k.bin_hz);
+        std::lock_guard<std::mutex> lk(g_bmu);
+        if (g_bres.size() > 16) g_bres.clear();
+        g_bres.push_back(k);
+        g_bwant.erase(g_bwant.begin());
+    }
+}
 
 // Gain by region (SWEEP_GAINS; docs/dev/sweep-mode.md, "Gain by region"): points (Hz, strictly
 // rising) cut the frequency axis into segments, each with its own gain (dB, 0.1); no points and
@@ -1225,11 +1268,36 @@ struct Worker {
     uint32_t shape_ver = 0;
     std::vector<std::pair<float, float>> curve;   // heimdall's real gain curve (g_curve, copied when it moves)
     uint32_t curve_ver = 0;
-    // R5 (Signal ID's busy hops): the hop's bins, its scratch, and the thresholds per frame count
-    // (made once per plan and count: a Jacobi + a saddlepoint, < 50 ms)
+    // R5 (Signal ID's busy hops): the hop's bins, its scratch, the thresholds per frame count (built
+    // by b_main, copied here once there), and R5b's pace (reset when the gate opens or the grid moves)
     std::vector<float> xs;
     sigsvc::rules::BusyScratch busy_sc;
-    std::vector<sigsvc::rules::BusyThresholds> thr;
+    std::vector<BusyKey> thr;
+    sigsvc::rules::BusyPace pace;
+    bool gate_was = false;
+    uint32_t pace_grid = 0;
+
+    // the thresholds for (frames, overlap, bins), or null (asked for: the test waits - never built here)
+    const sigsvc::rules::BusyThresholds* busy_thr(int fr, bool ov, int U, double bin_hz) {
+        for (const BusyKey& x : thr)
+            if (x.same(fr, ov, U)) return &x.t;
+        std::unique_lock<std::mutex> lk(g_bmu, std::try_to_lock);
+        if (!lk.owns_lock()) return nullptr;
+        for (const BusyKey& x : g_bres)
+            if (x.same(fr, ov, U)) {
+                if (thr.size() > 8) thr.clear();
+                thr.push_back(x);
+                return &thr.back().t;
+            }
+        for (const BusyKey& x : g_bwant)
+            if (x.same(fr, ov, U)) return nullptr;
+        BusyKey k;
+        k.frames = fr, k.overlap = ov, k.bins = U, k.bin_hz = bin_hz;
+        g_bwant.push_back(k);
+        if (!g_bthread.joinable() && !g_bstop) g_bthread = std::thread(b_main);
+        g_bcv.notify_one();
+        return nullptr;
+    }
     // rounds
     bool have_counter = false;
     uint32_t counter = 0;
@@ -1404,31 +1472,48 @@ struct Worker {
             // from data) carries its own fine structure, which the tests read as signals (the rig:
             // noise-only hops flagged 36 - 90 % at 20 ms). Test (3), the hop's noise over the sweep's
             // line, is made in store() against its reference
+            // R5b: only while Signal ID wants it (the gate - with it off this is the one atomic load of a
+            // commit), a plan of more than one round and the sweep running; hops in turn at SWEEP_BUSY_SHARE
             int bits = 0;
             float floor_db = 1e9f;
-            if (is_finite_value(p10) && p10 > DEAD_DB) {
-                const sigsvc::rules::BusyThresholds* t = nullptr;
-                for (const auto& x : thr)
-                    if (x.frames == fr && x.bins == p.U) t = &x;
-                if (!t) {
-                    if (thr.size() > 8) thr.clear();
-                    thr.push_back(sigsvc::rules::busy_thresholds(fr, p.overlap, p.U, p.bin_hz));
-                    t = &thr.back();
+            bool tested = false;
+            if (g_busy_gate.load(std::memory_order_relaxed) && p.R > 1 && g_run.load(std::memory_order_relaxed)) {
+                if (!gate_was || pace_grid != p.grid_gen || pace.tested_ns.size() != static_cast<size_t>(p.H)) {
+                    gate_was = true;   // (opened, or a new grid: every hop due, no credit, the old bits gone)
+                    pace_grid = p.grid_gen;
+                    pace.reset(p.H);
+                    std::lock_guard<std::mutex> lk(g_mu);
+                    if (S.plan.ok && S.plan.grid_gen == p.grid_gen) std::fill(S.busy.begin(), S.busy.end(), uint8_t(0));
                 }
-                const float inv_mean = 1.0f / (static_cast<float>(fr) * std::pow(10.0f, 0.1f * (p10 + spread_db(fr) - median_db(fr))));
-                xs.resize(static_cast<size_t>(p.U));
-                for (int i = 0; i < p.U; i++) {
-                    const int k = k0 + i;
-                    xs[static_cast<size_t>(i)] = pw[k] * inv_mean;   // (the raw bins: hop_busy takes a local mean)
+                const auto ns = [] {
+                    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+                };
+                const int64_t t0 = ns();
+                if (is_finite_value(p10) && p10 > DEAD_DB &&
+                    sigsvc::rules::busy_pace_due(pace, h, t0, sigsvc::rules::SWEEP_BUSY_SHARE, BUSY_CREDIT_CAP_S)) {
+                    if (const sigsvc::rules::BusyThresholds* t = busy_thr(fr, p.overlap, p.U, p.bin_hz)) {
+                        const float inv_mean = 1.0f / (static_cast<float>(fr) * std::pow(10.0f, 0.1f * (p10 + spread_db(fr) - median_db(fr))));
+                        xs.resize(static_cast<size_t>(p.U));
+                        for (int i = 0; i < p.U; i++) {
+                            const int k = k0 + i;
+                            xs[static_cast<size_t>(i)] = pw[k] * inv_mean;   // (the raw bins: hop_busy takes a local mean)
+                        }
+                        bits = sigsvc::rules::hop_busy(xs.data(), p.U, *t, -1e9, busy_sc);
+                        floor_db = static_cast<float>(t->t_floor_db);
+                        tested = true;
+                        const int64_t spent = ns() - t0;
+                        g_busy_ns.fetch_add(static_cast<uint64_t>(std::max<int64_t>(spent, 0)), std::memory_order_relaxed);
+                        sigsvc::rules::busy_pace_spent(pace, h, t0, static_cast<double>(spent) * 1e-9);
+                    }
                 }
-                bits = sigsvc::rules::hop_busy(xs.data(), p.U, *t, -1e9, busy_sc);
-                floor_db = static_cast<float>(t->t_floor_db);
+            } else {
+                gate_was = false;
             }
             // a tuner delivering constant samples (a dead dongle: the mean taken off
             // leaves nothing, ~-200 dB) is no measurement - it would drag the reference
             // down for every hop; uint8 noise of even 1 count stands ~60 dB over it
             if (is_finite_value(phi) && p10 > DEAD_DB) {
-                store(h, t, phi, dlt, hg, corr, bits, floor_db);
+                store(h, t, phi, dlt, hg, corr, tested ? bits : -1, floor_db);   // (-1: not tested, the old bit stays)
             } else if (p10 <= DEAD_DB) {
                 // and what it measured before goes out of the reference too: the hop
                 // measured as the dongle died held part live, part constant samples
@@ -1477,13 +1562,16 @@ struct Worker {
         S.applied[static_cast<size_t>(h)] = r;
         // R5's test (3): the hop's noise median over the sweep's noise line (= its floor over its
         // reference: phi + median_db - r - NOISE_SHOWN_DB = phi - base - ofs)
-        if (phi - base - ofs > floor_db) bits |= 4;
-        if (static_cast<size_t>(h) < S.busy.size()) S.busy[static_cast<size_t>(h)] = static_cast<uint8_t>(bits);
-        g_busy_hops.fetch_add(1, std::memory_order_relaxed);
-        if (bits) g_busy_busy.fetch_add(1, std::memory_order_relaxed);
-        if (bits & 1) g_busy_bin.fetch_add(1, std::memory_order_relaxed);
-        if (bits & 2) g_busy_win.fetch_add(1, std::memory_order_relaxed);
-        if (bits & 4) g_busy_floor.fetch_add(1, std::memory_order_relaxed);
+        // (bits -1: R5b did not test this hop at this commit - its last bit stays, nothing counted)
+        if (bits >= 0) {
+            if (phi - base - ofs > floor_db) bits |= 4;
+            if (static_cast<size_t>(h) < S.busy.size()) S.busy[static_cast<size_t>(h)] = static_cast<uint8_t>(bits);
+            g_busy_hops.fetch_add(1, std::memory_order_relaxed);
+            if (bits) g_busy_busy.fetch_add(1, std::memory_order_relaxed);
+            if (bits & 1) g_busy_bin.fetch_add(1, std::memory_order_relaxed);
+            if (bits & 2) g_busy_win.fetch_add(1, std::memory_order_relaxed);
+            if (bits & 4) g_busy_floor.fetch_add(1, std::memory_order_relaxed);
+        }
         const int64_t a = static_cast<int64_t>(h) * sp.U, b = std::min<int64_t>(a + sp.U, sp.bins);
         Level& v = S.lv[0];
         for (int64_t i = a; i < b; i++) v[static_cast<size_t>(i)] = q16(db[static_cast<size_t>(i - a)] - r);
@@ -1589,6 +1677,9 @@ struct Worker {
 };
 
 void worker_main() {
+#if defined(__linux__)
+    pthread_setname_np(pthread_self(), "sweep-engine");   // (top -H, the CPU measurements: R5b)
+#endif
     Worker w;
     uint64_t drops_told = 0;
     int64_t told_ms = 0;
@@ -2481,6 +2572,7 @@ BusyStats busy_stats() {
     b.bin = g_busy_bin.load();
     b.win = g_busy_win.load();
     b.floor = g_busy_floor.load();
+    b.ns = g_busy_ns.load();
     return b;
 }
 
@@ -2493,6 +2585,7 @@ std::vector<std::pair<double, double>> page_views() {
     return g_views;
 }
 void set_look_standing(bool on) { g_look_cap.store(on, std::memory_order_relaxed); }
+void set_busy_gate(bool on) { g_busy_gate.store(on, std::memory_order_relaxed); }
 int plan_hops() { return g_plan_H.load(std::memory_order_relaxed); }
 int plan_rounds() { return g_plan_R.load(std::memory_order_relaxed); }
 
@@ -2513,6 +2606,13 @@ void stop() {
     }
     g_zcv.notify_all();
     if (g_zthread.joinable()) g_zthread.join();
+    {
+        std::lock_guard<std::mutex> lk(g_bmu);
+        g_bstop = true;
+        g_bwant.clear();
+    }
+    g_bcv.notify_all();
+    if (g_bthread.joinable()) g_bthread.join();
 }
 
 }  // namespace sweep

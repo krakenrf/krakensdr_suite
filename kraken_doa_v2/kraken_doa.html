@@ -5587,6 +5587,9 @@ const sigDy = new Map();         // track id -> the row its label took last (sig
 const SIG_FADE_S = [5, 40];      // not seen for: from the first, fading to SIG_FADE_MIN at the second
 const SIG_FADE_MIN = 0.45;
 const SIG_SWP_SPAN_MIN = 200000; // sweep mode: a click on a label zooms to no less than this (Hz; sigSwpShow)
+let sigSwpPk = new Map();        // sweep mode: track id -> {db, t} the peak its label stands on, held (sigDrawSweep)
+let sigSwpPkWin = '';            // ... for this window (w0:w1); another window starts afresh
+const SIG_SWP_PK_FALL = 2;   // ... falling at most this many dB a second (rising at once)
 // (the labels are always on the spectrum: a 'spec' key an older page stored
 // is ignored, and dropped at the next save)
 const sigUi = (() => {
@@ -16140,6 +16143,7 @@ function swpLeave() {
   clearTimeout(swp.wfTimer); swp.wfPend = null;
   swp.hover = null; swp.drag = null; swp.readout = '';
   sigSwpRects = []; sigSwpHover(null);   // (Signal ID's labels on the plot: no targets, no tooltip left)
+  sigSwpPk = new Map(); sigSwpPkWin = '';
   swp.reg.drag = null; swp.reg.press = null;
   swpRegRender();   // (the Gain bar back to the common gain's range and tip)
   swpFullDrop();   // (the full sets' memory given back; the rows keep their window / overview levels)
@@ -17707,11 +17711,14 @@ function sigOnState(s) {
 // a track its tuner's latest snapshot had stays at 0)
 function sigAge(t) { return +t.age > 0 ? +t.age + (Date.now() - sigStAt) / 1000 : 0; }
 // the tracks to label / list (of this mode: sigTracks): a class (not a hidden one), certain enough, in lo..hi MHz
-function sigShown(lo, hi) {
+// (lo..hi MHz: the centre inside; overlap: the band reaching into it - the
+// sweep's plot, where a zoom can sit inside a wide signal away from its centre)
+function sigShown(lo, hi, overlap) {
   if (!sigSt || !sigSt.enabled) return [];
   const mn = sigMin();
+  const inside = t => { if (t.hz / 1e6 >= lo && t.hz / 1e6 <= hi) return true; if (!overlap) return false; const [a, b] = sigBand(t); return a < hi && b > lo; };
   return sigTracks().filter(t => t.cls && t.name && !t.hidden && (+t.p || 0) >= mn && Number.isFinite(t.hz) &&
-                                  (lo === undefined || (t.hz / 1e6 >= lo && t.hz / 1e6 <= hi)));
+                                  (lo === undefined || inside(t)));
 }
 function sigSub(t) { return !!t.unknown || (+t.p || 0) < sigSure(t); }
 function sigLabelText(t) {
@@ -17753,7 +17760,9 @@ function sigPeak(freqs, mags, lo, hi) {
 // moves up a row, at most 3 (down only when it is at ytop already: a peak at
 // the top) - the row it had last time first (sigDy) - else it is left out.
 // Returns [{t, label, x0, x1, y0, y1, xc, xl, xr, yb, sub}]
-function sigLayout(ctx, items, xOf, yPeak, xmin, xmax, ytop, ybot, th, avoid) {
+// (edge: a band reaching into xmin..xmax with its centre outside is labelled
+// over the visible part of its bracket - the sweep's plot only)
+function sigLayout(ctx, items, xOf, yPeak, xmin, xmax, ytop, ybot, th, avoid, edge) {
   const q = t => Math.floor((+t.p || 0) * 10);
   const order = items.slice().sort((a, b) => (q(b) - q(a)) || (a.id - b.id));
   const placed = [];
@@ -17761,10 +17770,12 @@ function sigLayout(ctx, items, xOf, yPeak, xmin, xmax, ytop, ybot, th, avoid) {
   const hit = (g, x0, x1, y0, y1) => x0 < g.x1 + 2 && x1 > g.x0 - 2 && y0 < g.y1 + 2 && y1 > g.y0 - 2;
   const free = (x0, x1, y0, y1) => !placed.some(g => hit(g, x0, x1, y0, y1)) && !(avoid || []).some(g => g && hit(g, x0, x1, y0, y1));
   for (const t of order) {
-    const xc = xOf(t.hz / 1e6);
-    if (xc == null || !Number.isFinite(xc) || xc < xmin - 2 || xc > xmax + 2) continue;
+    let xc = xOf(t.hz / 1e6);
     const [blo, bhi] = sigBand(t);
     let xl = xOf(blo), xr = xOf(bhi);
+    if (edge && Number.isFinite(xc) && (xc < xmin - 2 || xc > xmax + 2) && xl < xmax && xr > xmin)
+      xc = (Math.max(xmin, xl) + Math.min(xmax, xr)) / 2;
+    if (xc == null || !Number.isFinite(xc) || xc < xmin - 2 || xc > xmax + 2) continue;
     if (!(xr - xl >= 6)) { xl = xc - 3; xr = xc + 3; }
     xl = Math.max(xmin, xl); xr = Math.min(xmax, xr);
     const label = sigLabelText(t);
@@ -17871,16 +17882,26 @@ function sigPaneTags(ctx, p, span) {
 function sigDrawSweep(ctx, tr, L, R, top, bot, yOf, avoid) {
   sigSwpRects = [];
   if (!sigSt || !sigSt.enabled || opMode !== 'sweep' || !tr || tr.freqs.length < 2 || !(tr.w1 > tr.w0) || !(R > L)) return;
-  const items = sigShown(tr.w0 / 1e6, tr.w1 / 1e6);
+  const items = sigShown(tr.w0 / 1e6, tr.w1 / 1e6, true);
   if (!items.length) return;
   const sp = tr.w1 - tr.w0, W = R - L;
   ctx.save();
   ctx.beginPath(); ctx.rect(L, top, W, bot - top); ctx.clip();
   ctx.font = '10px sans-serif';
+  // the peak held per label: zoomed in, a frame's highest point of an FSK or
+  // a wide signal changes by 5 dB and more from sweep to sweep, and a label on
+  // it would jump 20 px at each frame (hard to read, hard to press)
+  const now = performance.now(), win = tr.w0 + ':' + tr.w1, same = win === sigSwpPkWin, next = new Map();
   const placed = sigLayout(ctx, items, f => L + (f * 1e6 - tr.w0) / sp * W, t => {
-    const [lo, hi] = sigBand(t), pk = sigPeak(tr.freqs, tr.mags, lo * 1e6, hi * 1e6);
-    return pk == null ? null : yOf(pk);
-  }, L, R, top + 2, bot, 13, avoid);
+    const [lo, hi] = sigBand(t);
+    let pk = sigPeak(tr.freqs, tr.mags, lo * 1e6, hi * 1e6);
+    if (pk == null) return null;
+    const o = same ? sigSwpPk.get(t.id) : null;
+    if (o) pk = Math.max(pk, o.db - SIG_SWP_PK_FALL * Math.max(0, now - o.t) / 1000);
+    next.set(t.id, {db: pk, t: now});
+    return yOf(pk);
+  }, L, R, top + 2, bot, 13, avoid, true);
+  sigSwpPk = next; sigSwpPkWin = win;
   for (const g of placed) sigDrawLabel(ctx, g);
   ctx.restore();
   sigSwpRects = placed;

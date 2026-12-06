@@ -1166,9 +1166,18 @@ void worker() {
                 pub.push_back(std::move(q));
             }
         }
-        for (PubTrack& q : pub) q.sent = std::binary_search(sw_sent_ids.begin(), sw_sent_ids.end(), q.id);
-        rules::drop_overlap_duplicates(pub);
+        // R10 (members, pieces, straddlers) BEFORE INV-K's dedupe: a straddler pair is often
+        // same_signal() too (a DAB 0.3 MHz over a hop edge: views 0.64 and 1.24 MHz wide), and the
+        // dedupe would drop one view - the union never made. What the dedupe still catches here: a
+        // signal under 2 x SWEEP_STRADDLE_HZ wide on a hop edge that both hops own (centre jitter).
+        // `sent` is marked after the merge (a joined track's id is its lowest member's); `wide`
+        // follows the joined band (fills_band or 90 % of the sample rate, as for a single track).
         rules::merge_wide(pub, 1000.0);
+        for (PubTrack& q : pub) {
+            q.sent = std::binary_search(sw_sent_ids.begin(), sw_sent_ids.end(), q.id);
+            q.wide = q.wide || q.hi - q.lo >= 0.9 * SAMPLE_RATE_HZ;
+        }
+        rules::drop_overlap_duplicates(pub);
         for (PubTrack& q : pub) q.tuner = q.hop >= 0 && size_t(q.hop) < sw_trk.size() && sw_trk[size_t(q.hop)] ? std::max(0, sw_trk[size_t(q.hop)]->tuner) : 0;
         // R11: those in view first, then the most recently seen; at most 400 and the message within 100 KB
         std::vector<uint8_t> inv(pub.size());
@@ -1215,7 +1224,7 @@ void worker() {
                 std::ostringstream o;
                 for (size_t h = 0; h < bits.size() && h < 600; h++) o << int(bits[h]);
                 SWLOG("busy hops " << b.hops << " busy " << b.busy << " bin " << b.bin << " win " << b.win << " floor " << b.floor
-                                   << " N " << lp.N << " dwell " << lp.dwell << " bits " << o.str());
+                                   << " ns " << b.ns << " N " << lp.N << " dwell " << lp.dwell << " bits " << o.str());
                 static int64_t last_debug = 0;   // (the command counters, every 10 s - sweep_debug)
                 if (last_log - last_debug >= 10000) {
                     last_debug = last_log;
@@ -1226,25 +1235,28 @@ void worker() {
             sweep::busy_map(busy);
         }
         // R12: no plan yet (or no store): waiting for the sweep
+        // a range change: other hops - the trackers, the hops' looks and a hold's snapshots go (R8); a
+        // change of tuners, dwell or resolution keeps them (the same hops). Checked BEFORE the plan is
+        // ready (the review's C5, 2026-12-06: while the new range's store was still empty - a paused
+        // sweep keeps it empty - the old range's tracks went on being published)
+        if (sw_range != lp.range_key) {
+            sw_range = lp.range_key;
+            sw_clear_tracks();
+            sw_seq.assign(size_t(std::max(lp.H, 0)), -1);
+            sw_first.assign(size_t(std::max(lp.H, 0)), 0);
+            sw_onehit.assign(size_t(std::max(lp.H, 0)), 0);
+            sw_confirmed.assign(size_t(std::max(lp.H, 0)), 0);
+            sw_q.clear();
+            sw_qi = 0;
+            sweep_publish(lp, busy);
+        }
         if (!lp.ok) {
+            sweep::set_busy_gate(false);   // (R5b: nothing of R5 while parked)
             sw_q.clear();
             set_parked("waiting for the sweep");
             publish(false);
             rest(500);
             return;
-        }
-        // a range change: other hops - the trackers, the hops' looks and a hold's snapshots go (R8); a
-        // change of tuners, dwell or resolution keeps them (the same hops)
-        if (sw_range != lp.range_key) {
-            sw_range = lp.range_key;
-            sw_clear_tracks();
-            sw_seq.assign(size_t(lp.H), -1);
-            sw_first.assign(size_t(lp.H), 0);
-            sw_onehit.assign(size_t(lp.H), 0);
-            sw_confirmed.assign(size_t(lp.H), 0);
-            sw_q.clear();
-            sw_qi = 0;
-            sweep_publish(lp, busy);
         }
         if (sw_seq.size() != size_t(lp.H)) {
             sw_seq.resize(size_t(lp.H), -1);
@@ -1256,6 +1268,7 @@ void worker() {
         }
         // the noise source (as elsewhere: the tracks go)
         if (doa_is_calibrating() || now_ms() - g_noise_ms.load() < NOISE_HOLD_MS) {
+            sweep::set_busy_gate(false);
             sw_clear_tracks();
             sw_q.clear();
             sweep_publish(lp, busy);
@@ -1385,7 +1398,11 @@ void worker() {
         // snapshots of what they stand on, without the command, at the budget's pace
         const bool running = sweep::running();
         const bool r3 = lp.R <= 1 || !running;
+        // R5b: the busy map only where R4 chooses (more than one round, running, holds taken) - opened
+        // below, after the parks; one round or paused (R3) takes no holds: closed
+        if (r3) sweep::set_busy_gate(false);
         if (!lp.any && running) {
+            sweep::set_busy_gate(false);
             set_parked("waiting for the sweep");
             sweep_publish(lp, busy);
             rest(300);
@@ -1393,6 +1410,7 @@ void worker() {
         }
         const int cap_state = g_look_cap.load();
         if (!r3 && cap_state < 0) {
+            sweep::set_busy_gate(false);
             set_parked("needs a newer heimdall (sweep mode)");
             sweep_publish(lp, busy);
             rest(1000);
@@ -1412,6 +1430,7 @@ void worker() {
         int round = 0;
         bool rr = false, confirm = false;
         if (!r3) {
+            sweep::set_busy_gate(true);   // (R5b; "no data from the receiver" keeps it: then nothing commits anyway)
             std::vector<rules::SweepHop> hs(size_t(lp.H));
             const std::vector<std::pair<double, double>> views = sweep::page_views();
             for (int h = 0; h < lp.H; h++) {
@@ -1739,6 +1758,7 @@ void worker() {
             sweep_step();
             continue;
         }
+        sweep::set_busy_gate(false);   // (R5b: out of sweep mode - one relaxed store)
         // parked: the noise source (calibration) - the tracks go, a burst of
         // the noise source is no signal; a retune's settling packets
         if (doa_is_calibrating() || now_ms() - g_noise_ms.load() < NOISE_HOLD_MS) {
@@ -2042,6 +2062,7 @@ void set_enabled(bool on) {
     }
     g_cv.notify_all();
     if (!on) {
+        sweep::set_busy_gate(false);   // (R5b: the engine stops testing at its next commit)
         cancel_capture();
         cancel_look();   // (sweep mode: a standing request goes - only while still in sweep mode)
     }
