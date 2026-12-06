@@ -1027,10 +1027,11 @@ void worker() {
             rules::sweep_hop_bounds(static_cast<double>(lp.f0), static_cast<double>(lp.step), h, static_cast<double>(lp.start),
                                     static_cast<double>(lp.stop), blo, bhi);
             for (const sigclass::Track& k : x.trk.tracks()) {
-                // R8 / R10: limited to the hop's band; band-filling = the core's, or it covers the hop's band
+                // R8 / R10 (D2): a band-filling track limited to the hop's band, any other to what it saw and the range
                 double klo = 0, khi = 0, qlo = 0, qhi = 0;
                 track_band(k, klo, khi);
-                const bool fill = rules::sweep_hop_band(klo, khi, k.fills_band, blo, bhi, qlo, qhi);
+                const bool fill = rules::sweep_hop_band(klo, khi, k.fills_band, static_cast<double>(lp.start), static_cast<double>(lp.stop),
+                                                        blo, bhi, qlo, qhi);
                 if (!rules::sweep_hop_owns(k.centre_hz, klo, khi, fill, static_cast<double>(lp.start), static_cast<double>(lp.stop), blo,
                                            bhi))
                     continue;
