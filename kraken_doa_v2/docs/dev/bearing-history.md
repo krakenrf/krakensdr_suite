@@ -7198,3 +7198,45 @@ wire field changed; `ok` false / flag 2 now also say a store row did not decode 
 - The worst-case table measured again on the worker's layout and one row a minute (the table under "Wire"); the
   reviewer's recipe on this code (`p_ans make2 ... drift`, copied from the review): IDQ 7 d 333 ms whole (fbf6ba81
   3355 ms cut), IDT 7 d 661 ms whole (6917 cut), IDT 24 h 65 ms (1062).
+
+### Bigger graph, jumping to activity, an ID on every frequency: the page (2026-12-06)
+
+The page half (P1 9c7392c3, P2 b4422109, P3 526d7f3a, P4 7534cc8a) against a STRICT fake of the wire contract
+(NAV_WIRE.md: `fake_nav.js` on top of the IDs job's `fake_rx2.js` - malformed forms unanswered, refusals as
+`brg_hist_ids_err`, answers held and released in either order, `I` / `X` subjects, an ID's overview covering only
+its newest hour, the X world of one ID on four tracks plus the same text under another plugin); the real receiver
+not yet (its half was not ready when this was written). Headless Chromium from file://, input as DOM events
+(pointer, wheel, keys) - except the budgets, in real time (below).
+- `t_max` 18 (P1, at 1366 / 1600 / 1920 / 2560), `t_go` 16 (P2: every kind of subject, the edges, the future, Esc,
+  File mode, independent mode), `t_nav` 33 (P3), `t_x` 34 (P4); the IDs job's suites unchanged and passing:
+  `t_fix` 33, `t_fix2` 23, `t_fix2b` 21, `t_wire` 25 - also on the fake WITH the new keys (`t_fix2b` there found
+  the strip's height changing through a reconnect: the IDs' list and traces asked twice; fixed - shown by the last
+  status). Mutants: P3 10 / 10 killed (R-shown, R-cap, R-old, one question out, the far edge, R-part, once a minute,
+  the overview's order, next to Now, R-end), P4 10 / 10 (R-shown of IDW, R-cap of IDW, R-old, once per pick, the
+  plugin's identity, the X histogram's track 0, R-end, the moment's MHz, the X refusal, a frequency pressed).
+- `t_head` P20 ("the Recording chip whole at 1600 and 1920") fails since P1: the maximise button takes ~36 px of
+  the top line (said under "Bigger graph"); the page before passes it.
+- Budgets (R-budget; a step = the input event's handler + the graph's draw, the receiver's answers held back during
+  the steps; real time over the DevTools pipe, `runrt.py`, the machine's load 20-23 from other jobs, so maxima are
+  noise; medians ms hover / wheel / drag):
+  | layout | Every ID (64 traces) | the X view (7 traces) |
+  |---|---|---|
+  | 1600 small (graph 194 x 152) | 1.0 / 4.3 / 1.7 | 0.9 / 3.7 / 2.8 |
+  | 1600 big (340 x 739) | 1.3 / 14.7 / 8.1 | 1.9 / 6.0 / 3.7 |
+  | 2560 x 1440 big, ratio 1 (849 x 1237) | 3.1 / 20.2 / 8.4 | 1.6 / 5.8 / 4.3 |
+  | 2560 x 1440 big, ratio 2 | 1.5 / 21.7 / 6.4 | 2.1 / 6.5 / 2.9 |
+  The new parts alone: the strip's draw 0.02-0.07 ms (its image made once per answer and width), the X traces'
+  0.02-0.05 ms from their image; an answer's image 3-34 ms (X) / 12-90 ms (Every ID, 64 traces at the big graph's
+  size) - once per answer, not per step. A/B against the page before (9756f5a6, the small layout, alternated three
+  times): the same within the noise (Every ID wheel 4.3-5.2 before, 3.9-6.0 after). NOT met: a wheel step of Every
+  ID in the big layout, 15-22 ms - the whole signal's heat and the traces' image drawn scaled at a graph of up to
+  1 M pixels in software raster plus the forced layout the step's side panel writes cost (`bhDrawHist` 4.6-9 ms,
+  the first layout read 2.7-3 ms); the strip only moves that layout read, it adds none (measured with the strip's
+  draw before / after the graph's / left out). A GPU canvas (any real browser) scales images for nearly nothing;
+  to be measured on the Pi.
+- Screenshots looked at (scratch `ub/shots/`): 1600 small and big with the go-to open, the jump's mark, the strip;
+  1366 small (the nav row fits, the strip over the graph), 2560 big, 1920 big in the X view, 390 x 844 touch (the
+  X list legible; the IDs list starts below the side column's empty height - P1's phone layout).
+- Not tested: the real receiver (NAV_WIRE's half not ready), real mouse input over the DevTools protocol for P2-P4
+  (DOM events only), the Pi's budgets, an IDW answer with more than 64 frequencies on the real wire (the fake's cap
+  knob only for the traces).
