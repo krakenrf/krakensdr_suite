@@ -718,11 +718,16 @@ inline std::vector<size_t> cap_tracks(const std::vector<uint8_t>& in_view, const
 //      threshold over the noise median (a signal that fills the hop: it has no noise of its
 //      own to stand over).
 // Correlations are counted: 50 %-overlapped Hann frames (their powers correlate 1/36:
-// m_eff = K / (1 + 2 (K - 1) / (36 K))), neighbouring Hann bins (their powers correlate 4/9 at
-// one bin, 1/36 at two: a window's sum has the variance of w / c(w) independent bins, c(w) =
-// 1 + (8/9)(w - 1)/w + (1/18)(w - 2)/w), the window mean modelled as the Gamma of that many
-// degrees (moment-matched). The maximum over U bins / n windows of a correlated set is below
-// that of U independent ones, so the bins' correlation only lowers the false-alarm rate.
+// m_eff = K / (1 + 2 (K - 1) / (36 K))), neighbouring Hann bins (a window's sum is a weighted sum
+// of exponentials over its covariance's eigenvalues - hann_bin_eigs -, its tail by a saddlepoint
+// approximation). The maximum over U bins / n windows of a correlated set is below that of U
+// independent ones, so the bins' correlation only lowers the false-alarm rate.
+// The noise mean is not known: the engine estimates it from the hop's 10th percentile as if the
+// bins were Gamma(K) (sweep.cpp, spread_db / median_db with the frame count). Two corrections:
+// `scale` takes that estimate to Gamma(m_eff)'s (overlapped frames: a lower 10th percentile for
+// the same mean), and the estimate's own error (the 10th percentile of U correlated bins, relative
+// standard deviation `sigma_mean`) is averaged into each test's false-alarm rate - without them
+// the simulated noise-only hops fired 2 - 3x the nominal rate at overlapped frames.
 // Gamma's regularized upper tail Q(a, x) for real a > 0 (the series below a + 1, Lentz's
 // continued fraction above), and its inverse by bisection.
 inline double gamma_upper(double a, double x) {
@@ -851,6 +856,8 @@ constexpr double BUSY_CHANNEL_HZ = 12500.0;       // test (2)'s window
 struct BusyThresholds {
     int frames = 0, bins = 0, w = 0, windows = 0;
     double m_eff = 0;
+    double scale = 1.0;        // x (in units of the engine's mean estimate) -> units of the m_eff estimate
+    double sigma_mean = 0.0;   // the mean estimate's relative standard deviation
     double t_bin = 0;     // (1): one bin / the noise mean
     double t_win = 0;     // (2): a window's mean / the noise mean (0: no window test - w < 2)
     double t_floor_db = 0;   // (3): the hop's noise median over the line, dB
@@ -863,24 +870,50 @@ inline BusyThresholds busy_thresholds(int frames, bool overlapped, int bins, dou
     t.bins = std::max(bins, 1);
     const double K = t.frames;
     t.m_eff = overlapped && K > 1 ? K / (1.0 + 2.0 * (K - 1.0) / (36.0 * K)) : K;
+    const double m = t.m_eff;
+    // the 10th percentile of a bin (units of the mean) as the engine assumes it and as it is
+    const double p10_k = gamma_upper_inv(K, 0.9) / K, p10_m = gamma_upper_inv(m, 0.9) / m;
+    t.scale = p10_m / p10_k;
+    // its sample estimate's error: p (1 - p) / (U_eff f^2), U_eff = U / 1.944 (Hann neighbours:
+    // 1 + 2 (4/9 + 1/36)), f = Gamma(m, 1/m)'s density at the percentile
+    {
+        const double y = m * p10_m;
+        const double f = m * std::exp((m - 1.0) * std::log(y) - y - std::lgamma(m));
+        t.sigma_mean = std::sqrt(0.09 * 1.944 / t.bins) / (f * p10_m);
+    }
+    // a test's false-alarm rate with the estimate's error averaged in (7-point Gauss-Hermite: the
+    // estimate (1 + d) x the mean, d ~ N(0, sigma) - a bin over t x (1 + d) of the true mean)
+    static const double gh_x[7] = {-3.750439717725742, -2.366759410734541, -1.154405394739968, 0.0,
+                                   1.154405394739968, 2.366759410734541, 3.750439717725742};
+    static const double gh_w[7] = {5.482688559722184e-04, 3.075712396758645e-02, 2.401231786050127e-01, 4.571428571428571e-01,
+                                   2.401231786050127e-01, 3.075712396758645e-02, 5.482688559722184e-04};
+    const auto averaged = [&](const auto& tail1, int n, double thr) {   // P(the max of n > thr)
+        double p = 0.0;
+        for (int i = 0; i < 7; i++) {
+            const double d = std::max(-0.5, t.sigma_mean * gh_x[i]);
+            const double q1 = tail1(thr * (1.0 + d));
+            p += gh_w[i] * -std::expm1(n * std::log1p(-std::min(q1, 1.0 - 1e-16)));
+        }
+        return p;
+    };
+    const auto solve = [&](const auto& tail1, int n, double q, double lo, double hi) {
+        while (averaged(tail1, n, hi) > q && hi < 1e6) hi *= 2.0;
+        for (int i = 0; i < 60; i++) {
+            const double mid = 0.5 * (lo + hi);
+            (averaged(tail1, n, mid) > q ? lo : hi) = mid;
+        }
+        return 0.5 * (lo + hi);
+    };
     const double q = BUSY_FALSE_ALARM / 3.0;
-    const double q_bin = -std::expm1(std::log1p(-q) / t.bins);   // per bin: 1 - (1 - q)^(1/U)
-    t.t_bin = gamma_upper_inv(t.m_eff, q_bin) / t.m_eff;
-    const double med = gamma_upper_inv(t.m_eff, 0.5) / t.m_eff;
+    t.t_bin = solve([&](double x) { return gamma_upper(m, m * x); }, t.bins, q, 1.0, 2.0);
+    const double med = gamma_upper_inv(m, 0.5) / m;
     t.t_floor_db = 10.0 * std::log10(t.t_bin / med);
     t.w = static_cast<int>(std::lround(BUSY_CHANNEL_HZ / bin_hz));
     if (t.w >= 2 && t.w * 2 <= t.bins) {
         const std::vector<double> lam = hann_bin_eigs(t.w);
         const int stride = std::max(1, t.w / 2);
         t.windows = (t.bins - t.w) / stride + 1;
-        const double q_win = -std::expm1(std::log1p(-q) / t.windows);
-        double lo = 1.0, hi = 2.0;
-        while (window_tail(lam, t.m_eff, hi) > q_win && hi < 1e6) hi *= 2.0;
-        for (int i = 0; i < 100; i++) {
-            const double mid = 0.5 * (lo + hi);
-            (window_tail(lam, t.m_eff, mid) > q_win ? lo : hi) = mid;
-        }
-        t.t_win = 0.5 * (lo + hi);
+        t.t_win = solve([&](double x) { return window_tail(lam, m, x); }, t.windows, q, 1.0, 2.0);
     } else {
         t.w = 0;
     }
@@ -893,7 +926,7 @@ inline int hop_busy(const float* x, int n, const BusyThresholds& t, double floor
     int bits = 0;
     float mx = 0.0f;
     for (int i = 0; i < n; i++) mx = std::max(mx, x[i]);
-    if (mx > t.t_bin) bits |= 1;
+    if (mx * t.scale > t.t_bin) bits |= 1;
     if (t.w >= 2 && n >= t.w) {
         const int stride = std::max(1, t.w / 2);
         double s = 0.0;
@@ -903,7 +936,7 @@ inline int hop_busy(const float* x, int n, const BusyThresholds& t, double floor
             s += x[i] - x[i - t.w];
             if ((i - t.w + 1) % stride == 0) best = std::max(best, s);
         }
-        if (best / t.w > t.t_win) bits |= 2;
+        if (best / t.w * t.scale > t.t_win) bits |= 2;
     }
     if (floor_over_db > t.t_floor_db) bits |= 4;
     return bits;

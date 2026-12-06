@@ -2385,7 +2385,7 @@ void fft_inplace(std::vector<std::complex<double>>& a) {
         }
     }
 }
-enum SigKind { SIG_NONE, SIG_CARRIER15, SIG_FM12, SIG_FILL };
+enum SigKind { SIG_NONE, SIG_CARRIER15, SIG_FM12, SIG_FILL, SIG_SPREAD };
 // one hop: returns hop_busy's bits; thr made by `thr_for`
 int sim_hop(std::mt19937_64& rng, int N, int packets, SigKind sig, const std::function<R::BusyThresholds(int, bool, int, double)>& thr_for) {
     const int64_t S = int64_t(packets) * 16384;
@@ -2415,6 +2415,26 @@ int sim_hop(std::mt19937_64& rng, int N, int packets, SigKind sig, const std::fu
     } else if (sig == SIG_FILL) {   // noise 15 dB over the floor filling the band (a DVB-T in the hop)
         const double a = std::sqrt(std::pow(10.0, 1.5));
         for (auto& v : x) v += std::complex<double>(g(rng) * a, g(rng) * a);
+    } else if (sig == SIG_SPREAD) {
+        // flat noise 12.5 kHz wide, its density 3 dB over the noise's (a digital channel): below test
+        // (1)'s threshold in most bins at a few frames, what test (2) is for. Made in the frequency
+        // domain over the next power of two (periodic there; the first S samples taken)
+        size_t P2 = 1;
+        while (P2 < size_t(S)) P2 <<= 1;
+        const double nb_f = 12500.0 / (fs / double(P2));
+        const int nb = std::max(1, int(std::lround(nb_f)));
+        const double fc = (U(rng) - 0.5) * 0.6 * fs;
+        const long kc = std::lround(fc / (fs / double(P2)));
+        const double sig2 = std::pow(10.0, 0.3) * 12500.0 / fs / nb;   // per frequency line (sum = the band's power)
+        std::normal_distribution<double> gs(0.0, std::sqrt(0.5 * sig2));
+        std::vector<std::complex<double>> X(P2, 0.0);
+        for (int k = 0; k < nb; k++) {
+            const long b = kc - nb / 2 + k;
+            X[size_t((b % long(P2) + long(P2)) % long(P2))] = {gs(rng), gs(rng)};
+        }
+        for (auto& v : X) v = std::conj(v);   // (the inverse transform by the forward one: conj, fft, conj)
+        fft_inplace(X);
+        for (int64_t i = 0; i < S; i++) x[size_t(i)] += std::conj(X[size_t(i)]);
     }
     std::vector<double> pw(size_t(N), 0.0), win(static_cast<size_t>(N));
     for (int i = 0; i < N; i++) win[size_t(i)] = 0.5 - 0.5 * std::cos(2 * M_PI * i / N);
@@ -2465,7 +2485,7 @@ void run_busy(int rounds, uint64_t seed, FILE* table) {
     // N 128 / 4096 / 16384 at 5 ms (1 packet) and 20 ms (3 packets); 65536 needs >= 21 ms (4 packets)
     const std::vector<Cfg> cfg = {{128, 1}, {128, 3}, {4096, 1}, {4096, 3}, {16384, 1}, {16384, 3}, {65536, 4}};
     const std::vector<std::tuple<const char*, std::function<R::BusyThresholds(int, bool, int, double)>, bool>> cases = {
-        {"R5 busy: noise < 10 %, signals > 90 %", real, false},
+        {"R5 busy: noise < 1/20 + 3 sd, signals > 90 %", real, false},
         {"mutant: R5 the per-bin rate", per_bin, true},
         {"mutant: R5 no window test", no_window, true},
         {"mutant: R5 no floor test", no_floor, true},
@@ -2477,23 +2497,29 @@ void run_busy(int rounds, uint64_t seed, FILE* table) {
         std::string first;
         for (const Cfg& c : cfg) {
             std::mt19937_64 rng(seed + uint64_t(c.N) * 7 + uint64_t(c.packets));
-            int n_noise = 0, n_car = 0, n_fm = 0, n_fill = 0, bits_noise[3] = {0, 0, 0}, bits_fm[3] = {0, 0, 0}, bits_car[3] = {0, 0, 0},
-                bits_fill[3] = {0, 0, 0};
+            int n_noise = 0, n_car = 0, n_fm = 0, n_fill = 0, n_spr = 0, bits_noise[3] = {0, 0, 0}, bits_fm[3] = {0, 0, 0},
+                bits_car[3] = {0, 0, 0}, bits_fill[3] = {0, 0, 0}, bits_spr[3] = {0, 0, 0};
             const int tr = c.N >= 16384 ? trials / 2 : trials;
             for (int i = 0; i < tr; i++) {
                 const int bn = sim_hop(rng, c.N, c.packets, SIG_NONE, thr), bc = sim_hop(rng, c.N, c.packets, SIG_CARRIER15, thr),
-                          bf = sim_hop(rng, c.N, c.packets, SIG_FM12, thr), bl = sim_hop(rng, c.N, c.packets, SIG_FILL, thr);
-                n_noise += bn != 0, n_car += bc != 0, n_fm += bf != 0, n_fill += bl != 0;
+                          bf = sim_hop(rng, c.N, c.packets, SIG_FM12, thr), bl = sim_hop(rng, c.N, c.packets, SIG_FILL, thr),
+                          bs = sim_hop(rng, c.N, c.packets, SIG_SPREAD, thr);
+                n_noise += bn != 0, n_car += bc != 0, n_fm += bf != 0, n_fill += bl != 0, n_spr += bs != 0;
                 for (int b = 0; b < 3; b++) {
                     bits_noise[b] += (bn >> b) & 1, bits_car[b] += (bc >> b) & 1, bits_fm[b] += (bf >> b) & 1, bits_fill[b] += (bl >> b) & 1;
+                    bits_spr[b] += (bs >> b) & 1;
                 }
             }
-            const double fn = double(n_noise) / tr, fc = double(n_car) / tr, ff = double(n_fm) / tr, fl = double(n_fill) / tr;
-            const bool bad = fn >= 0.10 || fc <= 0.90 || ff <= 0.90 || fl <= 0.90;
+            const double fn = double(n_noise) / tr, fc = double(n_car) / tr, ff = double(n_fm) / tr, fl = double(n_fill) / tr,
+                         fs2 = double(n_spr) / tr;
+            // noise: the nominal 1 / 20 within 3 standard deviations of `tr` hops; signals: > 90 %
+            const double noise_max = R::BUSY_FALSE_ALARM + 3.0 * std::sqrt(R::BUSY_FALSE_ALARM * (1.0 - R::BUSY_FALSE_ALARM) / tr);
+            const bool bad = fn >= noise_max || fc <= 0.90 || ff <= 0.90 || fl <= 0.90 || fs2 <= 0.90;
             dn++;
             if (bad && !db++) {
-                char b[200];
-                std::snprintf(b, sizeof b, "N %d, %d packets: noise %.3f carrier %.3f fm %.3f fill %.3f", c.N, c.packets, fn, fc, ff, fl);
+                char b[240];
+                std::snprintf(b, sizeof b, "N %d, %d packets: noise %.3f (max %.3f) carrier %.3f fm %.3f fill %.3f spread %.3f", c.N, c.packets,
+                              fn, noise_max, fc, ff, fl, fs2);
                 first = b;
             }
             if (table && ci == 0) {
@@ -2501,10 +2527,11 @@ void run_busy(int rounds, uint64_t seed, FILE* table) {
                                                  c.packets * 16384 / c.N < 16, c.N * 51 / 64, 2.4e6 / c.N);
                 std::fprintf(table,
                              "N %6d packets %d frames %4d m_eff %7.2f U %6d | t_bin %6.2f w %3d windows %5d t_win %5.2f t_floor %5.2f dB | %d hops each: "
-                             "noise %.3f (bin/win/floor %d/%d/%d)  carrier+15 %.3f (%d/%d/%d)  fm 12 dB %.3f (%d/%d/%d)  fill +15 %.3f (%d/%d/%d)\n",
+                             "noise %.3f (bin/win/floor %d/%d/%d)  carrier+15 %.3f (%d/%d/%d)  fm 12 dB %.3f (%d/%d/%d)  fill +15 %.3f (%d/%d/%d)"
+                             "  spread 12.5k +3 %.3f (%d/%d/%d) | scale %.4f sigma_mean %.4f\n",
                              c.N, c.packets, t.frames, t.m_eff, t.bins, t.t_bin, t.w, t.windows, t.t_win, t.t_floor_db, tr, fn, bits_noise[0],
                              bits_noise[1], bits_noise[2], fc, bits_car[0], bits_car[1], bits_car[2], ff, bits_fm[0], bits_fm[1], bits_fm[2], fl,
-                             bits_fill[0], bits_fill[1], bits_fill[2]);
+                             bits_fill[0], bits_fill[1], bits_fill[2], fs2, bits_spr[0], bits_spr[1], bits_spr[2], t.scale, t.sigma_mean);
             }
         }
         report(name, mutant, db, dn, 0, 0, first);
