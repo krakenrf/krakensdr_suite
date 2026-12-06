@@ -4618,10 +4618,12 @@ coherent mode. Also on an older receiver (no wire). Decision: not for a replay -
 time with long pauses cut.
 
 **Previous / next heard and the overview strip** (`bhNavGo` / `bhNavOnNext`, `bhActSync` / `bhActOnBinary` /
-`bhOvDraw`; the wire `BRG_HIST_NEXT` / `BRG_HIST_ACT`, NAV_WIRE section 2). Shown only with this connection's
-`brg_hist.nav` (`bhNavCap` = `bhIdCapKnown() && nav >= 1`: unknown from a socket's close to its first status, so
-nothing is offered or asked meanwhile) and where the go-to acts (`bhNavCan`); an older receiver: no buttons, no strip,
-nothing sent.
+`bhOvDraw`; the wire `BRG_HIST_NEXT` / `BRG_HIST_ACT`, NAV_WIRE section 2). Shown with the last status's
+`brg_hist.nav` (`bhNavShow`) where the go-to acts (`bhNavCan`); asked only with this connection's (`bhNavCap` =
+`bhIdCapKnown() && nav >= 1`: unknown from a socket's close to its first status - the buttons stay, disabled, the
+strip keeps its answer, nothing is asked). Decision: shown by the last status as the IDs' controls are - the strip
+coming and going through a reconnect changed the graph's height, so its grid, and the IDs' list and traces were
+asked twice (`t_fix2b` on the fake with the new keys). An older receiver: no buttons, no strip, nothing sent.
 - The buttons (`#bh-prevh` / `#bh-nexth`, a bar with a chevron, beside the pans) ask
   `BRG_HIST_NEXT:<req>:<graph subject>:<t>:<-1|1>:<gap>`: t the view's oldest / newest second, gap = max(10 s, one
   graph row) - so a stretch is what the graph would draw as one. One question out at a time: a press while one is out
@@ -4652,6 +4654,45 @@ nothing sent.
 - Tests: `t_nav` (33 checks) against a strict fake of NAV_WIRE (`fake_nav.js`: malformed forms unanswered, `X` /
   `I` subjects, held answers released in either order, an ID's answer covering only its newest hour), and 10
   mutants of these rules (`mut_nav.sh`), each killed.
+
+**An ID on every frequency** (`bhX*`; the wire `BRG_HIST_IDW` and the `X<plugin>.<hex>` subject, NAV_WIRE section
+1; hidden without `brg_hist.ids.across` - `bhXCap`, the last status's; asked only with this connection's).
+- Where it was heard: `BRG_HIST_IDW:<req>:<plugin>:<hex>` for the picked ID (`bhXSync`, from the list's render and a
+  1 s tick, never per draw): once per pick, again when the status's `tracks_ver` changed and at most once a minute
+  (`bhX.w`). Used only as the answer to the question out (req) and for the ID text AND plugin asked (an answer of
+  another plugin is not the pick's: identity is text + plugin); `bhXW()` gives it only for the pick's ID and plugin,
+  so a new pick never shows the old one's count. A plugin outside `[a-z0-9_]` cannot be named in the forms: no X.
+- With two or more frequencies the control `#bh-idm` offers "<name> · every frequency (N)" (the pick's own option
+  then names its frequency), and the list's head says "<name> heard on N frequencies".
+- The X view (`bhXOn`: `bhUi.idx` {tid, pl} = the pick's, the pick the graph's, the capability): the graph's subject
+  `X<plugin>.<hex>` (`bhGSubj`; `bhIdIsH` takes `I` and `X` - every ID-history path: its histogram, its moment, the
+  caption "<name> on every frequency", previous / next and the overview). Its end is the pick's (the 'id' owner,
+  `bhUi.id.t1`) - decision: a mode of the pick, not a fourth owner; unlike a pick on an earlier frequency it may
+  follow the present (heard now on another frequency: `bhEndOf` / `bhSetEnd` / `bhEndHome` test `!bhXOn()` beside
+  `bhTkOn()`). Turned on: following the present when heard within BH_ID_HEARD anywhere (IDW's newest `last`) and the
+  view is at Now, else its last heard second (a view already showing it stays) - a pick's rule. The histogram's
+  header names track 0: an X answer is not dropped as "asked before a retune".
+- Traces: `BRG_HIST_IDT:<req>:X..:<t0>:<t1>:<rows>:<frame>:64` (`bhXTrPump`: one out, a newer view asked when it
+  comes; from `bhIdViewMoved`, so at most every 300 ms while dragging), routed by req (one counter with the IDs'
+  questions: never mistaken for Every ID's). One trace per frequency (the entry's second string, Hz) in its colour
+  (`bhXCol`: a 10-colour data palette, the same frequency the same colour while the page is open), drawn into one
+  image per answer and graph size as Every ID's; the heat dimmed and the peak line left out under them; the list's
+  hovered / focused frequency drawn over the others.
+- The list pane (`#bh-xl`, the IDs list and search hidden): a row (a button) per frequency, newest heard first -
+  colour, MHz, its VFO or "earlier", the ID's latest bearing there in the span (from the traces), last heard, an
+  activity strip (`bhIdStrip`). A press (`bhXGo`) goes to that frequency (its VFO, else the earlier frequency) with
+  the ID picked there - checked by the receiver as after a reload; the control leads back to every frequency. The
+  head: "<name> · N frequencies", and "n of N listed" (IDW's 64), "traces: n of N" (flag 4 / total), "a part (read
+  limit)" (flag 16), "traces refused".
+- A moment (`BRG_HIST_AT` over X, without `:1`; its `track` the point's, so not compared with the subject's): the
+  readout "<name> · <colour> 460.1250 MHz · 140.0° · conf 0.78" (`o.xmhz` from the answer's `mhz`); on the DoA
+  display and the map as a picked ID's (`bhMomentMarks`).
+- A refused X history (`brg_hist_ids_err` for its `BRG_HIST_Q`): said, and back to the pick on its frequency (not
+  the whole signal).
+- Remembered: `bhUi.idx` {tid, pl} beside `bhUi.id` in `kraken_bh` (dropped on load unless it is the pick's); an
+  older page ignores the field.
+- Tests: `t_x` (34 checks; the strict fake's X world: one ID on four tracks plus the same text under another
+  plugin) and 10 mutants (`mut_x.sh`), each killed.
 
 ## Storage: what a row costs, what compression gives (the study, 2026-11-25)
 
