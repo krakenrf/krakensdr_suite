@@ -1946,6 +1946,7 @@ struct SweepSimOpt {
     bool pace_from_ask = false;   // mutant: the pace counted from the ask, not the hold's start
     bool one_look_per_hold = false;   // mutant: a hold's n snapshots spend one budget period
     bool floor_per_look = false;      // mutant: the other modes' 1 s floor per snapshot in sweep mode too
+    bool const_hold = false;          // mutant: R6 from the snapshot's 519 ms, not the time the hold took
 };
 // (2026-12-06, R6 as amended: the sweep budget - SWEEP_CPU_SHARE 15 %, no floor per snapshot. Checks the
 // share, and that the pace is no slower than R6 / the share demand: a hold starts within max(hold / 0.15,
@@ -1956,6 +1957,11 @@ std::string sweep_sim(uint64_t seed, int H, int Kp, double ana_s, double sweep_s
     const auto rounds = plan_rounds(H, Kp);
     const int Rn = int(rounds.size());
     const int64_t HOLD = 519;
+    // (R2b: a request asks a dwell's packets more, and is cancelled once its snapshots are full - each hold takes its
+    // own time, 519 ms up to the request's MAXH; R6 paces from the time the one before really took)
+    const int dwells[] = {5, 100, 1000, 5000};
+    const int dwell = dwells[rng() % 4];
+    const int64_t MAXH = R::packets_ms(R::look_request_packets(76, dwell, 733));
     const double share = 0.15, cpu_share = 0.15;
     R::Budget budget;
     budget.share = cpu_share;
@@ -1963,7 +1969,8 @@ std::string sweep_sim(uint64_t seed, int H, int Kp, double ana_s, double sweep_s
     budget.max_s = 10.0;
     std::vector<R::SweepHop> hop(static_cast<size_t>(H));
     std::vector<int64_t> starts;   // hold starts, ms
-    int64_t now = 0, last_hold = INT64_MIN, last_ask = INT64_MIN, last_look = -1;
+    int64_t now = 0, last_hold = INT64_MIN, last_ask = INT64_MIN, last_look = -1, last_held = HOLD;
+    std::vector<int64_t> helds;   // each hold's time
     double used = 0, ewma = ana_s;
     const double cap = 8.0 * ana_s;
     std::vector<int64_t> round_last(size_t(Rn), -1);
@@ -1974,7 +1981,7 @@ std::string sweep_sim(uint64_t seed, int H, int Kp, double ana_s, double sweep_s
         // the pace (R6) and the budget (the next look's start)
         int64_t ok = now;
         const int64_t pace_ref = o.pace_from_ask ? last_ask : last_hold;
-        if (pace_ref != INT64_MIN) ok = std::max(ok, R::next_hold_ms(pace_ref, HOLD, share));
+        if (pace_ref != INT64_MIN) ok = std::max(ok, R::next_hold_ms(pace_ref, o.const_hold ? HOLD : last_held, share));
         if (last_look >= 0) ok = std::max(ok, last_look + int64_t(std::ceil(budget.planned_s * 1000)));
         now = ok;
         bool rr = false;
@@ -1984,13 +1991,16 @@ std::string sweep_sim(uint64_t seed, int H, int Kp, double ana_s, double sweep_s
         last_ask = now;
         // the sweep comes to round r after a random wait (up to a sweep)
         const int64_t start = now + int64_t(U(rng) * sweep_s * 1000);
+        const int64_t held = HOLD + int64_t(U(rng) * double(MAXH - HOLD));
         starts.push_back(start);
+        helds.push_back(held);
         last_hold = start;
+        last_held = held;
         for (int h : rounds[size_t(r)]) hop[size_t(h)].last_seq = holds;
         round_last[size_t(r)] = holds;
         // its snapshots: one look each (the first at the hold's start), the budget's floor between
         const int n = int(rounds[size_t(r)].size());
-        int64_t t = start + HOLD;
+        int64_t t = start + held;
         for (int i = 0; i < n; i++) {
             const int64_t look_start = i == 0 ? now : std::max(t, last_look + int64_t(std::ceil(budget.planned_s * 1000)));
             if (!(o.one_look_per_hold && i > 0)) {
@@ -2007,9 +2017,11 @@ std::string sweep_sim(uint64_t seed, int H, int Kp, double ana_s, double sweep_s
         // checks
         if (starts.size() >= 2) {
             const int64_t gap = starts.back() - starts[starts.size() - 2];
-            if (gap < int64_t(std::ceil(HOLD / share))) return "two holds " + std::to_string(gap) + " ms apart";
+            const int64_t hp = helds[helds.size() - 2];
+            if (gap < int64_t(std::ceil(double(hp) / share)))
+                return "two holds " + std::to_string(gap) + " ms apart, the first held " + std::to_string(hp) + " ms";
             // the pace: R6, or the analysis the previous hold's snapshots need at the share - nothing more
-            const double need = std::max(double(HOLD) / share, double(HOLD) + double(prev_n) * 1.2 * ana_s * 1000.0 * (1.0 + 1.0 / cpu_share));
+            const double need = std::max(double(hp) / share, double(hp) + double(prev_n) * 1.2 * ana_s * 1000.0 * (1.0 + 1.0 / cpu_share));
             if (double(gap) > need + sweep_s * 1000.0 + 2.0)
                 return "a hold " + std::to_string(gap) + " ms after the one before (the share and R6 allow " + std::to_string(int64_t(need)) + " + a sweep)";
         }
@@ -2021,8 +2033,9 @@ std::string sweep_sim(uint64_t seed, int H, int Kp, double ana_s, double sweep_s
     // the time held over windows of 30 s
     for (size_t i = 0; i < starts.size(); i++) {
         int64_t held = 0;
-        for (size_t j = i; j < starts.size() && starts[j] < starts[i] + 30000; j++) held += HOLD;
-        if (double(held) > share * 30000 + HOLD) return "held " + std::to_string(held) + " ms of a 30 s window";
+        for (size_t j = i; j < starts.size() && starts[j] < starts[i] + 30000; j++) held += helds[j];
+        if (double(held) > share * 30000 + double(MAXH))
+            return "held " + std::to_string(held) + " ms of a 30 s window (dwell " + std::to_string(dwell) + " ms)";
     }
     return "";
 }
@@ -2030,9 +2043,10 @@ std::string sweep_sim(uint64_t seed, int H, int Kp, double ana_s, double sweep_s
 void run_sweep_sim(int rounds, uint64_t seed) {
     const std::vector<std::pair<const char*, SweepSimOpt>> cases = {
         {"R6 + budget: the sweep loop's model", {}},
-        {"mutant: R6 pace counted from the ask", {true, false, false}},
-        {"mutant: a hold's snapshots spend one period", {false, true, false}},
-        {"mutant: R6 the 1 s floor per snapshot in sweep mode", {false, false, true}},
+        {"mutant: R6 pace counted from the ask", {true, false, false, false}},
+        {"mutant: a hold's snapshots spend one period", {false, true, false, false}},
+        {"mutant: R6 the 1 s floor per snapshot in sweep mode", {false, false, true, false}},
+        {"mutant: R6 from 519 ms, not the time the hold took", {false, false, false, true}},
     };
     struct D {
         int H, Kp;
@@ -2464,10 +2478,12 @@ void run_mode_budget(int rounds, uint64_t seed) {
         };
         for (const S& s : dsched)
             for (double a : dana)
-                for (int fm = 0; fm < 2; fm++) {
-                    const std::function<bool(int)> fl = fm ? std::function<bool(int)>([](int) { return true; })
-                                                           : std::function<bool(int)>([](int k) { return k % 3 == 0; });
-                    const std::string e = run1(s, fl, [a](int k) { return a * (k % 5 == 4 ? 0.2 : 1.0); }, fm == 1);
+                for (int fm = 0; fm < 3; fm++) {
+                    // (fm 2: the sweep paused - R3's captures, none of them a first look: C3, its hop was looked at)
+                    const std::function<bool(int)> fl = fm == 1   ? std::function<bool(int)>([](int) { return true; })
+                                                        : fm == 2 ? std::function<bool(int)>([](int) { return false; })
+                                                                  : std::function<bool(int)>([](int k) { return k % 3 == 0; });
+                    const std::string e = run1(s, fl, [a](int k) { return a * (k % 5 == 4 ? 0.2 : 1.0); }, fm >= 1);
                     dn++;
                     if (!e.empty() && std::getenv("MB_DEBUG")) std::printf("  [debug] sched %d a %.2f fm %d: %s\n", int(&s - &dsched[0]), a, fm, e.c_str());
                     if (!e.empty() && !db++) first = e;
@@ -2486,14 +2502,15 @@ void run_mode_budget(int rounds, uint64_t seed) {
             std::vector<double> as(20000);
             std::vector<uint8_t> fs(20000);
             double a = 0.005 + 0.6 * U(rng) * U(rng);
-            const double pf = U(rng);
+            const bool paused = U(rng) < 0.2;   // (the sweep paused: R3's captures, no first look - C3)
+            const double pf = paused ? 0.0 : U(rng);
             for (size_t k = 0; k < as.size(); k++) {
                 if (U(rng) < 0.05) a = 0.005 + 0.6 * U(rng) * U(rng);
                 as[k] = a;
                 fs[k] = U(rng) < pf;
             }
             const std::string e = run1(s, [&](int k) { return fs[size_t(k) % fs.size()] != 0; }, [&](int k) { return as[size_t(k) % as.size()]; },
-                                       U(rng) < 0.3);
+                                       paused || U(rng) < 0.3);
             if (!e.empty() && !rb++ && first.empty()) first = e;
         }
         report(cs.name, cs.mut != 0, db, dn, rb, nr, first);
