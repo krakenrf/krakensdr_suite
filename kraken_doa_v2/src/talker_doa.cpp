@@ -36,6 +36,14 @@ double keep_total = 0;
 // bumped whenever a grant's bytes come back: a VFO that got less than it
 // asked for tries again at its next block
 std::atomic<uint64_t> keep_gen{0};
+// TalkerDoa::carry_busy_ held for one add_block
+struct CarryToken {
+    std::atomic<bool>& busy;
+    bool held = false;
+    ~CarryToken() {
+        if (held) busy.store(false);
+    }
+};
 
 constexpr size_t MAX_FRAMES = 400;   // waiting frames (a few seconds at the narrowest bandwidths)
 constexpr size_t MAX_SPANS = 200;
@@ -182,6 +190,16 @@ void TalkerDoa::release_keep_locked() {
     raw16_ = wide_;
 }
 
+// (ring_mu_ held) the stream time of a block of n samples arriving now after
+// the head: the head's time plus the wall time between them - the clock goes on
+// over a freed ring (no blocks while a decoder idled) and positions going back
+// (a restart, a loop wrap: then ~0), never backwards
+double TalkerDoa::resume_sec(size_t n, double rate) const {
+    if (head_wall_ms_ == 0) return head_sec();
+    const double idle = static_cast<double>(now_ms() - head_wall_ms_) / 1000.0 - (rate > 0 ? static_cast<double>(n) / rate : 0);
+    return head_sec() + std::max(0.0, idle);
+}
+
 // (ring_mu_ held) the stream starts over at position pos, stream time sec
 void TalkerDoa::new_epoch(uint64_t pos, double sec) {
     epoch_++;
@@ -268,6 +286,11 @@ void TalkerDoa::dig_confirm(uint64_t a, uint64_t b) {
     dig_add_locked(R, static_cast<double>(b - a));
 }
 
+// one VFO at a time remakes a granted ring keeping its samples (old and new
+// ring exist together while they are copied): the transient beyond
+// KEEP_TOTAL_BYTES is one VFO's old ring at most (STREAM_KEEP_BYTES)
+std::atomic<bool> TalkerDoa::carry_busy_{false};
+
 // --- packets (kp::Talker::packet) -----------------------------------------------
 void TalkerDoa::free_ring() {
     std::lock_guard<std::mutex> lk(ring_mu_);
@@ -325,10 +348,23 @@ void TalkerDoa::add_block(const SharedDecimator::MultiChannelDecimated& d) {
         // own re-grant is no generation change: two short VFOs don't take turns
         // wiping their rings)
         bool grow = false;
+        const uint64_t gen_seen = keep_gen_seen_;
         if (same && !changed && want > RING_S && keep_gen.load() != keep_gen_seen_) {
             std::lock_guard<std::mutex> gl(keep_mu);
             keep_gen_seen_ = keep_gen.load();
             if (keep_s_ + KEEP_GROW_MIN_S <= kp::stream_grant(want, rate, m)) grow = grant_now() >= keep_s_ + KEEP_GROW_MIN_S;
+        }
+        // a granted ring made keeping the samples held: one VFO at a time (the
+        // others at a later block - a grow tried again, a request applied then)
+        CarryToken carrying{carry_busy_};
+        if ((grow || (same && changed)) && want > RING_S && raw_hi_ > raw_lo_) {
+            bool f = false;
+            carrying.held = carry_busy_.compare_exchange_strong(f, true);
+            if (!carrying.held) {
+                if (grow) keep_gen_seen_ = gen_seen;
+                grow = false;
+                changed = false;
+            }
         }
         if (!same || changed || grow) {
             if (changed) keep_changed_ms_ = now_ms();
@@ -355,6 +391,10 @@ void TalkerDoa::add_block(const SharedDecimator::MultiChannelDecimated& d) {
             const double hs = head_sec();
             raw_.swap(old_f);
             wide_raw_.swap(old_i);
+            if (!carry) {   // nothing to keep: the old ring goes before the new one is made
+                std::vector<std::complex<float>>().swap(old_f);
+                std::vector<std::complex<int16_t>>().swap(old_i);
+            }
             std::vector<std::complex<float>>().swap(ring_);
             std::vector<uint64_t>().swap(ring_tag_);
             ring_cap_ = 0;
@@ -374,28 +414,42 @@ void TalkerDoa::add_block(const SharedDecimator::MultiChannelDecimated& d) {
             keep_bw_ = bwh;
             keep_scale_ = KEEP_SCALE * static_cast<float>(bwh) / static_cast<float>(SAMPLE_RATE_HZ);
             if (carry && (!old16 || !raw16_ || old_sc == keep_scale_)) {
+                // in pieces contiguous in both rings (at most 3): the same
+                // storage (a grow, a shorter grant) is copied as it is; a
+                // format change (the default float ring <-> a 16-bit grant at
+                // one rate) converts - at most the default ring's RING_S
                 const uint64_t lo = std::max(old_lo, old_hi > raw_cap_ ? old_hi - raw_cap_ : 0);
-                for (uint64_t p0 = lo; p0 < old_hi; p0++) {
-                    const size_t so = static_cast<size_t>(p0 % old_cap) * static_cast<size_t>(m);
-                    const size_t sn = static_cast<size_t>(p0 % raw_cap_) * static_cast<size_t>(m);
-                    for (int k = 0; k < m; k++) {
-                        const size_t ko = so + static_cast<size_t>(k);
-                        const std::complex<float> v = old16 ? std::complex<float>(old_i[ko].real(), old_i[ko].imag()) / old_sc : old_f[ko];
-                        if (raw16_) wide_raw_[sn + static_cast<size_t>(k)] = {s16(v.real(), keep_scale_), s16(v.imag(), keep_scale_)};
-                        else raw_[sn + static_cast<size_t>(k)] = v;
+                const size_t mm = static_cast<size_t>(m);
+                for (uint64_t p0 = lo; p0 < old_hi;) {
+                    const size_t io = static_cast<size_t>(p0 % old_cap), in = static_cast<size_t>(p0 % raw_cap_);
+                    const size_t len = static_cast<size_t>(std::min<uint64_t>(old_hi - p0, std::min(old_cap - io, raw_cap_ - in))) * mm;
+                    if (old16 && raw16_) {
+                        std::copy_n(old_i.data() + io * mm, len, wide_raw_.data() + in * mm);
+                    } else if (!old16 && !raw16_) {
+                        std::copy_n(old_f.data() + io * mm, len, raw_.data() + in * mm);
+                    } else if (old16) {
+                        const float inv = 1.0f / old_sc;
+                        for (size_t j = 0; j < len; j++)
+                            raw_[in * mm + j] = std::complex<float>(old_i[io * mm + j].real(), old_i[io * mm + j].imag()) * inv;
+                    } else {
+                        for (size_t j = 0; j < len; j++)
+                            wide_raw_[in * mm + j] = {s16(old_f[io * mm + j].real(), keep_scale_), s16(old_f[io * mm + j].imag(), keep_scale_)};
                     }
+                    p0 += len / mm;
                 }
                 raw_lo_ = lo;
                 raw_hi_ = old_hi;
             } else {
-                new_epoch(d.stream_pos, hs);
+                new_epoch(d.stream_pos, std::max(hs, resume_sec(n, rate)));
             }
             ring_rate_ = rate;
         }
         if (d.stream_pos != raw_hi_) {   // a gap / positions jumped: start over
             const double hs = head_sec();
-            new_epoch(d.stream_pos, d.stream_pos > raw_hi_ ? hs + static_cast<double>(d.stream_pos - raw_hi_) / rate : hs);
+            const double gap = d.stream_pos > raw_hi_ ? static_cast<double>(d.stream_pos - raw_hi_) / rate : 0;
+            new_epoch(d.stream_pos, std::max(hs + gap, resume_sec(n, rate)));
         }
+        head_wall_ms_ = now_ms();
         if (raw16_) {
             // 16-bit: the decimator's passband gain (~2.4 MHz / the width)
             // divided out, so the tuner's full scale is KEEP_SCALE counts at
@@ -641,9 +695,11 @@ bool TalkerDoa::packet_cov_raw(std::unique_lock<std::mutex>& lk, uint64_t a, uin
         // every rate / (2 bw) took 1.9 - 4.3 x the time for no measurable gain)
         const size_t step = std::max<size_t>(1, static_cast<size_t>(rate / bw));
         const double wv = -2 * M_PI * freq / rate;
+        // (h x a unit phasor, not std::polar(h, .): the sinc has negative taps
+        // and libc++'s polar gives NaN for a negative magnitude - macOS)
         std::vector<std::complex<float>> g(static_cast<size_t>(L));
         for (int t = 0; t < L; t++)
-            g[static_cast<size_t>(t)] = std::polar(h[static_cast<size_t>(t)], static_cast<float>(std::remainder(wv * t, 2 * M_PI)));
+            g[static_cast<size_t>(t)] = h[static_cast<size_t>(t)] * std::polar(1.0f, static_cast<float>(std::remainder(wv * t, 2 * M_PI)));
         std::complex<double> A[36] = {};   // the upper triangle (m <= 8)
         for (size_t i = 0; i < n; i += step) {
             std::complex<float> yk[8] = {};
@@ -725,8 +781,8 @@ bool TalkerDoa::packet_cov_wide(uint64_t a, uint64_t b, double freq, double bw, 
         }
         g.resize(static_cast<size_t>(L));
         for (int i = 0; i < L; i++)
-            g[static_cast<size_t>(i)] = std::polar(static_cast<float>(h[static_cast<size_t>(i)] / sum),
-                                                   static_cast<float>(std::remainder(w * i, 2 * M_PI)));
+            g[static_cast<size_t>(i)] = static_cast<float>(h[static_cast<size_t>(i)] / sum) *
+                                        std::polar(1.0f, static_cast<float>(std::remainder(w * i, 2 * M_PI)));
     }
     const int L = static_cast<int>(g.size());
     const uint64_t half = static_cast<uint64_t>(L / 2);
@@ -948,6 +1004,22 @@ void TalkerDoa::commit_packet_locked(Packet& p, int64_t now) {
     tk.info.plugin = p.plugin;
     tk.coded = p.coded;
     if (!p.label.empty()) tk.info.label = p.label;
+    // a talker moving between the default and a granted stream (a grant comes
+    // or goes): their clocks don't compare - the old sum decays by the wall
+    // time between its newest samples and this packet's, the clock restarts
+    // at this packet (weight 1)
+    const int clk = p.granted ? 1 : 0;
+    const int64_t pw = p.granted ? p.t1_ms : p.stamp_ms;
+    const int64_t wall_before = tk.wall_ms;
+    const bool other_clock = tk.clk >= 0 && tk.clk != clk && tk.R.rows() == p.R.rows();
+    if (other_clock) {
+        const double k = std::exp(-static_cast<double>(std::max<int64_t>(0, pw - tk.wall_ms)) / 1000.0 / tk.info.avg_s);
+        tk.R *= k;
+        tk.w *= k;
+        tk.last_s = p.granted ? p.ts : static_cast<double>(p.a) / p.rate;
+    }
+    tk.clk = clk;
+    tk.wall_ms = std::max(tk.wall_ms, pw);
     if (!p.granted) {
         // the default stream: summed by stream time as it comes
         const double ts = static_cast<double>(p.a) / p.rate;
@@ -993,6 +1065,10 @@ void TalkerDoa::commit_packet_locked(Packet& p, int64_t now) {
         tk.R *= k;
         tk.w *= k;
     } else if (tk.last_s - ts > p.kept + kp::STREAM_MARGIN_S) {
+        // (no late packet is that late: decayed by the wall time instead)
+        const double k = std::exp(-static_cast<double>(std::max<int64_t>(0, pw - wall_before)) / 1000.0 / tk.info.avg_s);
+        tk.R *= k;
+        tk.w *= k;
         tk.last_s = ts;
     } else {
         wgt = std::exp(-(tk.last_s - ts) / tk.info.avg_s);

@@ -359,6 +359,11 @@ private:
         double air_done = 0;
         bool coded = false;        // its latest packet came with its own covariance (MUSIC: one source)
         bool late = false;         // has packets of a granted stream (their times / hist rows are the samples')
+        // the clock last_s is on: -1 none yet, 0 the default stream's (position /
+        // rate), 1 a granted stream's (CutInfo::ts); a packet on the other one
+        // is a discontinuity (bridged by wall time: wall_ms)
+        int clk = -1;
+        int64_t wall_ms = 0;       // the newest samples summed (wall clock; the report time on the default stream)
     };
     std::map<std::string, Talker> talkers_;
 
@@ -443,6 +448,12 @@ private:
     // ring_rate_ s; a new epoch (rate change, positions jumping) continues
     // from the head's time, so a talker's stream clock never runs backwards
     uint64_t epoch_ = 1, pos0_ = 0;
+    // when the last block came (wall clock): the stream clock follows wall time
+    // across a freed ring or positions going back (resume_sec)
+    int64_t head_wall_ms_ = 0;
+    // a granted ring being remade keeping its samples, by some VFO (one at a time)
+    static std::atomic<bool> carry_busy_;
+    double resume_sec(size_t n, double rate) const;
     double sec0_ = 0;
     double head_sec() const { return raw_mode_ && ring_rate_ > 0 ? sec0_ + static_cast<double>(raw_hi_ - pos0_) / ring_rate_ : sec0_; }
     void new_epoch(uint64_t pos, double sec);
