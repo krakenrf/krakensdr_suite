@@ -362,6 +362,10 @@ back with `x509 -text`, not `x509 -ext`.
   only, refused during a playback and for a certificate of the user's own;
   the page shows the choice, the risk (help tip) and "applies at the next
   start; every device then installs the new certificate".
+- The page: ⚙ Setup Settings → Certificate (`#cert-body`; a warning on the
+  tab while a notice other than `restart_pending` / `new_ca_pending` is up)
+  and `#cert-banner` over the top bar, whose click opens that tab. Until
+  2026-12-06 the section was part of the Telemetry sheet.
 - The Host allow-list gets the served certificate's names that are the
   host's own, `KRAKEN_CERT_NAMES`' and `<host>` + a trusted suffix (rule 20),
   and avahi's other name and its `.local` directly (rule 24).
@@ -702,7 +706,7 @@ and its Fine rules leave open. Each finds the other's files `kept`
   `ip`). Nothing for `kept`; an info line for `issued` / `not-managed`; a
   warning for `ca-created` (fresh: install it once on every device; else:
   every device must install the new certificate and remove the old one -
-  Telemetry sheet, HTTPS certificate; before a supervised start it stays 5 s
+  Setup Settings, Certificate; before a supervised start it stays 5 s
   on screen before kraken_doa's dashboard takes the pane); all three also
   warn for `not-covered:` names (pointing at the page's New certificate
   authority, and `--new-ca` / its `docker compose exec` form) and for files
@@ -1030,7 +1034,8 @@ download, the allow-list), `verify_ssl_certificates()` in
 `websocket_server.cpp` (then Windows: the generator on every start; Linux /
 macOS: only when `server.crt` / `server.key` were missing - since rule 28
 on every start, every platform), the page's
-`cert*` functions (section in the Telemetry sheet, `#cert-banner`). Beyond
+`cert*` functions (section in ⚙ Setup Settings' Certificate tab -
+the Telemetry sheet until 2026-12-06 -, `#cert-banner`). Beyond
 the contract's fields the status also carries `host`, `host_ok`, `ca.sha1`
 (Windows shows the SHA-1 as the Thumbprint), `server.name` / `org`,
 `ips_now`, `names_not_covered`, `retired` (newest 3) and `scope_error` /
