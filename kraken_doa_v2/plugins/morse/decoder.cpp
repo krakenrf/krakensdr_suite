@@ -256,6 +256,10 @@ struct ChanState {
     bool fm = false;
     int64_t att_seg = 0;           // the segment attributed to id (0 = none)
     double att_to = -1e18;         // packets sent up to (host time)
+    // mark packets sent (emit; host time): the whole carrier's packets leave
+    // these samples out - an ID read before the carrier was known as FM gave
+    // its marks, the carrier-down then the whole burst (never twice)
+    std::deque<std::pair<double, double>> marks_sent;
     bool presumed = false;         // id presumed for this burst, no ID read in it yet
     int64_t seen_burst = 0;        // the burst presumption was decided for
     int64_t named_burst = 0;       // the last burst an ID named
@@ -608,6 +612,19 @@ private:
     // an FM channel with its bearing from the whole carrier
     bool whole(const ChanState& c) const { return whole_ && c.fm; }
 
+    // where a segment's packets may start once a word in it named its
+    // transmitter: its start when it began at carrier-up (or where the
+    // channel began to see) - one transmitter all through, any step would
+    // have cut it -; a segment a step began (another frequency, a mix, a
+    // sub-tone: someone keyed up on top, or left) only the last
+    // STREAM_DEFAULT_REACH_S before now, as before the longer stream: whoever
+    // keyed up on top may still be in it (a voice at -6 dB under an FM fox's
+    // second ID at its end gave the fox 18 of the voice's packets)
+    double seg_from(const Segment& sg, double a) const {
+        if (sg.cause == SEG_UP || sg.cause == SEG_START) return a + SEG_EDGE_S;
+        return std::max(a + SEG_EDGE_S, host.time() - kp::STREAM_DEFAULT_REACH_S);
+    }
+
     // c's transmitter confirmed by a word [ta, te]: its marks (A1A / A2A), or
     // the segment of the carrier the word is in (FM)
     void confirmed(ChanState& c, double ta, double te) {
@@ -627,7 +644,7 @@ private:
                 // end, a short tail): the burst's packets (what the host still
                 // keeps), the burst counted, the transmitter off the air
                 txs_[c.id].whole = true;
-                send(c, std::max(c.att_to, a + SEG_EDGE_S), e - SEG_EDGE_S, sg.bw_hz, true);
+                send(c, std::max(c.att_to, seg_from(sg, a)), e - SEG_EDGE_S, sg.bw_hz, true);
                 c.named_burst = sg.burst;
                 c.run_n = c.last_id == c.id ? c.run_n + 1 : 1;
                 c.last_id = c.id;
@@ -642,7 +659,7 @@ private:
             }
             if (c.att_seg != sg.id) {
                 c.att_seg = sg.id;
-                c.att_to = std::max(c.att_to, a + SEG_EDGE_S);
+                c.att_to = std::max(c.att_to, seg_from(sg, a));
             }
             c.named_burst = sg.burst;
             txs_[c.id].whole = true;
@@ -765,12 +782,12 @@ private:
         }
         Transmitter& x = txs_[c.id];
         host.valid(a, e);
-        for (; a < e - 0.01; a += PACKET_S) {
+        auto one = [&](double p0, double p1) {
             kp::Talker t;
             t.id = c.id;
             t.label = x.label;
-            t.start_s = a;
-            t.end_s = std::min(e, a + PACKET_S);
+            t.start_s = p0;
+            t.end_s = p1;
             t.packet = true;
             t.freq_hz = c.freq;
             t.bw_hz = clear_bw(c, bw > 0 ? bw : 12000);
@@ -778,6 +795,17 @@ private:
             t.keep_s = keep_s_;
             host.talker(t);
             x.packets++;
+        };
+        for (; a < e - 0.01; a += PACKET_S) {
+            // the piece less the samples a mark packet already gave
+            double p0 = a;
+            const double p1 = std::min(e, a + PACKET_S);
+            for (const auto& [m0, m1] : c.marks_sent) {
+                if (m1 <= p0 || m0 >= p1) continue;
+                if (m0 - p0 >= 0.01) one(p0, m0);
+                p0 = std::max(p0, m1);
+            }
+            if (p1 - p0 >= 0.01) one(p0, p1);
         }
         c.att_to = std::max(c.att_to, e);
         c.id_last_e = std::max(c.id_last_e, e);
@@ -873,7 +901,10 @@ private:
             t.keep_s = keep_s_;
             host.talker(t);
             x.packets++;
+            c.marks_sent.emplace_back(t.start_s, t.end_s);
         }
+        const double old = host.time() - host.stream_reach_s() - 1;
+        while (!c.marks_sent.empty() && c.marks_sent.front().second < old) c.marks_sent.pop_front();
     }
 
     // the keying's clarity on a channel now (its levels' contrast)
