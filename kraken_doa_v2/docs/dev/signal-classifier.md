@@ -3509,11 +3509,22 @@ changed by a measurement is changed here, with the measurement)
   engine. Yields to measure and state: noise-only hops flagged (< 10 %), a
   carrier 15 dB over the per-bin noise and a 12.5 kHz FM channel at 12 dB
   SNR flagged (> 90 % of the sweeps).
-- R6 **Pace**: the CPU budget as in the other modes (`rules::Budget`, 4 %,
-  INV-G: a hold with n snapshots is n looks, each with its floor) AND holds
-  take at most `HOLD_SHARE` 15 % of the time: the next hold starts no
-  earlier than hold time / 0.15 after the last one started (3.5 s). The
-  sweep therefore keeps at least 85 % of its speed.
+- R6 **Pace**: the CPU budget (`rules::Budget`; INV-G's form: toggling and
+  mode changes buy no analysis beyond the share + the debt cap, and what
+  was spent in this mode is not owed by, nor credited to, the other modes'
+  4 %) with `SWEEP_CPU_SHARE` 15 % of one core in this mode - nothing is
+  demodulated or decoded here, and at 4 % a slower machine (a Pi 5: 3 - 4 x
+  the analysis time) would take a hold every 12 s and half an hour for a
+  full range - AND holds take at most `HOLD_SHARE` 15 % of the time: the
+  next hold starts no earlier than hold time / 0.15 after the last one
+  started (3.5 s). The sweep therefore keeps at least 85 % of its speed.
+- R4b **The confirming look** (2026-12-06, from the first wide run: 6 of 18
+  signals labelled in 300 s, most tracks waiting a whole pass for the
+  second look that publishes a label that is not yet sure): a hop whose
+  latest look left a track seen once and not published is looked at again
+  before the busy queue's other rounds - once per ordinary look of that hop
+  (a hop that makes a new one-hit track in every look gets no second
+  confirming look in a row), and it does not take the round-robin slot.
 - R7 **The sweep's picture does not show which rounds were held**: a held
   hop is measured from the same number of samples as any other hop of the
   plan (its first ones), so its noise looks like its neighbours'. The sweep
@@ -3538,6 +3549,16 @@ changed by a measurement is changed here, with the measurement)
   lowest id of them, `lo` / `hi` the union, `hz` its middle, `p` the
   smallest, `snr` the largest, `age` the smallest) - a DVB-T multiplex is
   one label, not four. Its id stays while its lowest-id member lives.
+  **Its edge pieces** (2026-12-06, the rig's 7.61 MHz OFDM: hops 1 - 4 one
+  "lte" track, the top 242 kHz in hop 5 a second track "unk_psk" 0.26): a
+  track that reaches its hop's edge, covers less than a quarter of the
+  hop's band, and whose neighbour across that edge is a band-filling track
+  reaching the same edge is part of that track whatever its class (a
+  sliver of a wide signal has no class of its own): the union takes its
+  `lo` / `hi`, nothing else of it. A band-filling track's `lo` / `hi` are
+  limited to its hop's band (so neighbours touch); any other track's only
+  to what its snapshot saw and the sweep's range (a 1.5 MHz signal whose
+  top lies past its hop's edge keeps its whole bracket).
 - R11 **The cap**: at most `SWEEP_MAX_TRACKS_SENT` (400) tracks AND a state message under 100 KB, whichever is reached first
   (400 tracks of ~330 bytes would be 130 KB); those in view first, then as
   elsewhere (the most recently seen).
