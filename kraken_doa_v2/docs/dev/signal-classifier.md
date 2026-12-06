@@ -3993,8 +3993,17 @@ changes the answer (one line to stdout each time it changes).
      dropped) - counted `rules::LOOK_GONE_GRACE_MS` (300 ms) after the status
      said it: heimdall's 2 Hz status leaves at the hold's last packet, which
      still has the conversion, 8091 and the receiver's queue ahead of it (the
-     rules test's model found a snapshot lost that way; 300 ms is 44 packets,
-     the stream's delay on the rig is a few packets - see *Tests*);
+     rules test's model found a snapshot lost that way). 300 ms is 44
+     packets. On the rig the stream's worst delay was under 60 ms: the tap
+     had a held round's first packet at most 8 ms after the 20 Hz poll saw
+     heimdall attach the request, and the poll is at most 50 ms late (222
+     holds, the box at load 20 - 640 from other jobs). Of 207 full looks, none came after
+     heimdall's "over" (*Tests*). Only a status after heimdall's reply
+     to our ask counts. That reply is `{"status":"success","look":{"round":r,
+     "packets":P}}` for our round and packets (`rules::look_reply_taken`).
+     A set_sweep's reply carries the sweep status, `"look":{"round":-1,...}`
+     included. When it counted as taken, the next status's "none" ended the
+     look while heimdall still held it;
    - REFUSED: heimdall refused it (every refusal starts `set_sweep_look: `,
      C4; the reply's line is counted and logged, stderr throttled to 10 s);
    - TIMEOUT: two sweeps + 2 s + the request's longest hold (R12).
@@ -4565,6 +4574,74 @@ MHz, 5 tuners, 120 s each; before = the base d6a0003b, after = the fix):
 The same on the merge with R3's work (8121307f): A1 35 asks, 0 misses, 129
 looks, 14.85 %; B1 34 asks, 34 held, 0 timeouts.
 
+C4 (heimdall alone, bad `set_sweep_look` commands on its control port,
+`t_c4.py`): base d6a0003b - 8 refusals, none with the prefix; fix - 6
+refusals, all starting `set_sweep_look: `, a good ask and a cancel
+answered.
+
+*The random rig runs* (`t_rand.py`; the real heimdall on the fake
+librtlsdr, scene_basic, tuner 1 failing at 434.7 - 434.9 MHz, 630 s each).
+Events every 4 - 25 s, drawn from the seed:
+- Signal ID off / on;
+- pause / resume;
+- the dwell (5 - 1000 ms);
+- the range (3 - 35 MHz, plans of 1 - 19 rounds);
+- the tuners (all, three, one);
+- a mode away and back;
+- a heimdall restart (at most every 150 s).
+
+A 20 Hz poll of heimdall's status runs beside it. The checks, from that
+poll and the receiver's SWLOG:
+- I1: no request stands at heimdall outside a wait of the receiver (+-400
+  ms), and none after Signal ID goes off at the end.
+- I2: heimdall's holds at least their time / 0.15 apart (- 300 ms).
+- I3: every round of a plan that stood long enough held.
+- I4: no miss while a waited tuner delivered.
+- I5: every analysed snapshot is 74 packets of its hop's frequency, and in
+  plans of more than one round the 8091 counter is the same at both ends.
+- The poll's held / held_ms against its own holding intervals.
+
+Final runs, bdd489bc:
+
+| Seed | Asks | Holds (counter / poll) | held_ms (counter / poll) | Hold share | Snapshots (R = 1) | Misses | heimdall restarts | I1 - I5 |
+|---|---|---|---|---|---|---|---|---|
+| 202 | 113 | 111 / 111 | 56 497 / 56 553 | 8.9 % | 518 (260) | 7 | 3 | 0 |
+| 101 | 128 | 127 / 127 | 63 475 / 63 388 | 10.0 % | 408 (126) | 6 | 2 | 0 |
+
+The misses are the failing tuner's looks (GONE, nothing came) and the
+holds a restart dropped.
+
+The runs found:
+- A receiver defect, fixed in bdd489bc. Any success reply with a "look"
+  object counted as heimdall taking our ask - a set_sweep's reply too
+  (`"look":{"round":-1,"packets":0,...}`). The next status's "none" then
+  ended the look GONE, and GONE cancels nothing. Heimdall held the request
+  414 ms later for 553 ms, and the receiver had paced from the ask. Seed
+  202 before the fix: I2 3266 ms apart (R6 3687), I1 round 8 standing 400
+  ms after the wait ended. `rules::look_reply_taken` now takes only
+  set_sweep_look's own reply for our round and packets, with the old match
+  as a mutant.
+- Two defects of the tool:
+  - I1 matched asks to ends by the exact ms (the end line's "ask" is the
+    pass's start, a few ms earlier), so one open ask blinded it for the
+    whole run.
+  - The poll thread died on a reset when heimdall restarted under it.
+  t_rand now fails a run whose poll does not cover it.
+
+The pipeline's delay, from the final runs' poll (222 holds, the box at
+load 20 - 640 from other jobs' builds):
+- The tap had the held round's first packet at most 8 ms after the poll
+  saw heimdall attach the request. The median was 12 - 20 ms before it,
+  because the poll is up to 50 ms late. So the delay is under 60 ms.
+- Of 207 full looks none ended after heimdall's "over" (SWLOG
+  `after_over`).
+- The grace of 300 ms is five times that.
+
+The rules test, final (bdd489bc; 20 000 rounds): seeds 12345 and 4242,
+plain -O2 and ASan + UBSan, each 124 PASS, 101 mutants caught, no
+sanitizer report. Seed 777 fails R3's "R5 busy" case: 6 of 60 noise hops,
+against a bound of < 10 % - a binomial flake of 60 trials. R3 owns it.
+
 **The snapshot trace** (2026-12-06). The question: why does sweep mode
 publish one-look wide "Carrier" duplicates around strong narrow signals (a
 103 kHz wide 430.25 MHz CW in the page worker's capture, 0.1 kHz in
@@ -4629,6 +4706,18 @@ The other modes' single capture, checked the same way:
   same unflagged gap, which the counter would mark.
 - Sweep mode with one round: the counter moves every dwell but nothing
   moves, so nothing is flushed - the run goes on.
+
+The other modes unchanged: since the base (d6a0003b) their path differs
+only by `sweep::set_busy_gate(false)` (R3) and the snapshot dump, which is
+off unless `KRAKEN_SIGCLASS_SNAP_DUMP` is set. `on_packet` also gained two
+arguments, which only the sweep capture reads. Coherent mode on the rig
+(430.956 MHz, 90 s, two pairs; base receiver + heimdall against bdd489bc
++ its heimdall) gave:
+- Snapshots: 54 / 41 against 42 / 44. The period follows the analysis
+  time, 85 / 78 ms at a 4 % duty.
+- The same signals: the 430.25 MHz carrier, the 430.80 MHz FM's tone
+  lines and V.23, and the 431.3 MHz FSK. Its label varies between POCSAG
+  and unk_fsk in both.
 
 Not a snapshot defect: the V.23 id churn at 439.4 MHz (tuner 4, which never
 stands). Its FM's tone lines (1.2 kHz apart) are separate narrow tracks
