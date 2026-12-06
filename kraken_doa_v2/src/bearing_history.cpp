@@ -45,6 +45,7 @@
 #include <set>
 #include <sstream>
 #include <thread>
+#include <unordered_set>
 #ifdef __linux__
 #include <pthread.h>
 #endif
@@ -95,6 +96,11 @@ BH_TESTABLE int64_t ID_SPAN_MAX_S = 7 * 86400;
 BH_TESTABLE int64_t ID_MOMENT_MAX_S = 3600;
 BH_TESTABLE int64_t ID_READ_MAX = int64_t{64} << 20;
 BH_TESTABLE size_t ID_KEEP_MAX = size_t{96} << 20;   // (a trace answer's pieces kept between its two passes)
+// an ID on every frequency (2026-12-06): an X handle's questions read at most this many of its tracks (the directory's
+// entries nearest the span's end; more: said - the trailer's / ACT's flag 64, IDT's flag 4, "cut_cap")
+constexpr size_t X_TRACKS_MAX = 64;
+// jumping to activity: a store row of seconds counted as this many bytes read (BRG_HIST_NEXT of a VFO / track)
+constexpr int64_t SEC_ROW_BYTES = 400;
 constexpr size_t QUEUE_MAX = 20000;         // frames waiting for the thread
 constexpr size_t RQUEUE_MAX = 20000;        // legacy rows waiting for the thread
 constexpr int64_t SYNC_MS = 30000;          // a session's file is made durable this often (as the logger did)
@@ -496,7 +502,12 @@ struct Db {
             "CREATE INDEX IF NOT EXISTS idp_k ON idp(k);"
             "CREATE TABLE IF NOT EXISTS ids(track INTEGER NOT NULL, tid TEXT NOT NULL, label TEXT, plugin TEXT, packet INTEGER, first_s INTEGER,"
             " last_s INTEGER, npts INTEGER, PRIMARY KEY(track, tid)) WITHOUT ROWID;"
-            "CREATE INDEX IF NOT EXISTS ids_last ON ids(last_s);";
+            "CREATE INDEX IF NOT EXISTS ids_last ON ids(last_s);"
+            // an ID on every frequency, jumping to activity (2026-12-06; additive, built at the first open): where an
+            // ID text of a plugin was heard (BRG_HIST_IDW, the X handle's tracks), and a track's heard minutes without
+            // reading the minutes' histograms (BRG_HIST_NEXT / BRG_HIST_ACT of a VFO or track)
+            "CREATE INDEX IF NOT EXISTS ids_tp ON ids(tid, plugin);"
+            "CREATE INDEX IF NOT EXISTS mins_on ON mins(track, t, non) WHERE non > 0;";
         const std::string fmt0 = text("SELECT value FROM meta WHERE key='format'");
         char* e = nullptr;
         if (sqlite3_exec(db, schema, nullptr, nullptr, &e) != SQLITE_OK ||
@@ -2626,44 +2637,76 @@ struct Worker {
         rd_bytes_ += n;
         return true;
     }
+    // (an ID on every frequency, 2026-12-06) the minute hook: every piece of one minute - of all the tracks read -
+    // before any of them goes to f, heads decoded; it may set want_pts on the pieces whose points the reader wants
+    // (its need() then says so). With a hook a store row's points are read only for the pieces need() names (a
+    // point query each, counted then) - a reader that decides from a minute's heads of several tracks
+    using MinHook = std::function<void(std::vector<bids::DPiece*>&)>;
     template <typename N, typename F>
     bool each_piece(int64_t tr, int64_t lo, int64_t hi, const std::set<std::string>* want, N need, F f, bool keep = false, int64_t* from = nullptr) {
+        return each_piece_x(std::vector<int64_t>{tr}, lo, hi, want, need, f, keep, from, false, nullptr);
+    }
+    // each_piece of several tracks at once (the X handle: an ID on every frequency) and in either direction: the
+    // pieces of the tracks trs with their minute in [lo, hi], a minute at a time - every track's piece of a minute
+    // before any of the next - the newest minute first, or (asc) the oldest first. The read limit counts what all the
+    // tracks read together; under it the answer is the part of the span from its start in reading order (the newest
+    // end, or with asc the oldest) up to the stop, complete, nothing beyond: from = the last minute it may hold (desc:
+    // the oldest - lo when nothing was cut; asc: the newest - hi). One track, desc, no hook: each_piece as before
+    template <typename N, typename F>
+    bool each_piece_x(const std::vector<int64_t>& trs, int64_t lo, int64_t hi, const std::set<std::string>* want, N need, F f, bool keep, int64_t* from, bool asc,
+                      const MinHook* hook) {
         const Seen seen = seen_of(db.db);
         bool ok = true, stop = false;
-        if (from) *from = lo;
-        // the store's keys in the span and their rows
-        std::map<int64_t, int> srows;
+        const int64_t NONE_T = asc ? INT64_MAX : INT64_MIN;
+        auto first_of = [asc](int64_t a, int64_t b) { return asc ? a < b : a > b; };   // a is read before b
+        if (from) *from = asc ? hi : lo;
+        if (trs.empty()) return true;
+        const std::set<int64_t> trset(trs.begin(), trs.end());
+        // the store's keys (track, minute) with several rows
+        std::set<std::pair<int64_t, int64_t>> sev;
         {
             sqlite3_stmt* q = nullptr;
-            if (sqlite3_prepare_v2(db.db, "SELECT t, COUNT(*) FROM idp WHERE track=? AND t>=? AND t<=? GROUP BY t", -1, &q, nullptr) != SQLITE_OK) return false;
-            sqlite3_bind_int64(q, 1, tr);
-            sqlite3_bind_int64(q, 2, lo);
-            sqlite3_bind_int64(q, 3, hi);
-            while (sqlite3_step(q) == SQLITE_ROW) srows.emplace_hint(srows.end(), sqlite3_column_int64(q, 0), sqlite3_column_int(q, 1));
+            if (sqlite3_prepare_v2(db.db, "SELECT t FROM idp WHERE track=? AND t>=? AND t<=? GROUP BY t HAVING COUNT(*) > 1", -1, &q, nullptr) != SQLITE_OK) return false;
+            for (int64_t tr : trset) {
+                sqlite3_bind_int64(q, 1, tr);
+                sqlite3_bind_int64(q, 2, lo);
+                sqlite3_bind_int64(q, 3, hi);
+                while (sqlite3_step(q) == SQLITE_ROW) sev.insert({tr, sqlite3_column_int64(q, 0)});
+                sqlite3_reset(q);
+            }
             sqlite3_finalize(q);
         }
         struct Held {
             bids::DPiece d;
             std::string pts;
+            int kind = 0;       // 0: its points' blob in pts (an archive piece, a store row of several); 1: final (a store row
+                                // read as need() / keep asked); 2: a store row whose points are not read yet (a hook)
+            int64_t pn = 0;     // (kind 2: its points' bytes)
         };
-        // one piece to f: its points as need() / keep ask
-        auto one = [&](Held& h) {
-            if (need(h.d)) {
-                if (!bids::dec_pts(h.pts.data(), h.pts.size(), &h.d, want)) {
-                    ok = false;
-                    return true;
-                }
-            } else if (keep) {
-                h.d.blob = std::move(h.pts);
+        // a store row's points (kind 2, and the rows of several with a hook)
+        sqlite3_stmt* getp = nullptr;
+        auto get_pts = [&](const Held& h, std::string* out) {
+            if (!getp && sqlite3_prepare_v2(db.db, "SELECT pts FROM idp WHERE t=? AND track=? AND k=?", -1, &getp, nullptr) != SQLITE_OK) return false;
+            sqlite3_bind_int64(getp, 1, h.d.t0);
+            sqlite3_bind_int64(getp, 2, h.d.track);
+            sqlite3_bind_int64(getp, 3, h.d.k);
+            bool got = false;
+            if (sqlite3_step(getp) == SQLITE_ROW) {
+                const void* pb = sqlite3_column_blob(getp, 0);
+                out->assign(pb ? static_cast<const char*>(pb) : "", pb ? static_cast<size_t>(sqlite3_column_bytes(getp, 0)) : 0);
+                got = true;
             }
-            return f(h.d);
+            sqlite3_reset(getp);
+            return got;
         };
-        // a key's pieces to f as one
-        auto group = [&](std::vector<Held>& v) {
-            if (v.empty()) return true;
-            if (v.size() == 1) return one(v[0]);
+        // a key's held pieces (kind 0) as one: its only one as need() / keep ask, or several combined (every ID's
+        // points: bids::combine) - into out (false: nothing readable)
+        auto group = [&](std::vector<Held>& v, Held* out) {
+            if (v.size() == 1) {
+                *out = std::move(v[0]);
+                return true;
+            }
             std::sort(v.begin(), v.end(), [](const Held& a, const Held& b) { return a.d.k < b.d.k; });
-            bids::DPiece c;
             bool first = true;
             for (auto& h : v) {
                 if (!bids::dec_pts(h.pts.data(), h.pts.size(), &h.d, nullptr)) {
@@ -2671,20 +2714,72 @@ struct Worker {
                     continue;
                 }
                 if (first) {
-                    c = std::move(h.d);
+                    out->d = std::move(h.d);
                     first = false;
                 } else {
-                    c.arch = c.arch || h.d.arch;
-                    c.k = h.d.k;
-                    bids::combine(&c, h.d);
+                    out->d.arch = out->d.arch || h.d.arch;
+                    out->d.k = h.d.k;
+                    bids::combine(&out->d, h.d);
                 }
             }
-            return first || f(c);
+            out->kind = 1;
+            return !first;
+        };
+        int64_t cut_min = NONE_T;   // (a minute whose points passed the read limit when it was given: not given)
+        // a minute complete (no source left unread may hold it): its pieces to f, track by track
+        auto give = [&](int64_t t, std::map<int64_t, std::vector<Held>>& m) {
+            std::vector<Held> hs;
+            hs.reserve(m.size());
+            for (auto& [tr, v] : m) {
+                Held h;
+                if (v.size() == 1 && v[0].kind != 0) h = std::move(v[0]);
+                else if (!group(v, &h)) continue;
+                hs.push_back(std::move(h));
+            }
+            if (hook) {
+                std::vector<bids::DPiece*> ps;
+                for (auto& h : hs) ps.push_back(&h.d);
+                (*hook)(ps);
+            }
+            // (the points the hook's need() names: counted together before any is read - the minute whole, or not at all)
+            int64_t lazy = 0;
+            std::vector<char> nd(hs.size(), 0);
+            for (size_t i = 0; i < hs.size(); i++) {
+                if (hs[i].kind == 1) continue;
+                nd[i] = need(hs[i].d) ? 1 : 0;
+                if (hs[i].kind == 2 && nd[i]) lazy += hs[i].pn;
+            }
+            if (lazy > 0 && !rd_take(lazy)) {
+                cut_min = t;
+                return false;
+            }
+            for (size_t i = 0; i < hs.size(); i++) {
+                Held& h = hs[i];
+                if (h.kind == 0) {
+                    if (nd[i]) {
+                        if (!bids::dec_pts(h.pts.data(), h.pts.size(), &h.d, want)) {
+                            ok = false;
+                            continue;
+                        }
+                    } else if (keep) {
+                        h.d.blob = std::move(h.pts);
+                    }
+                } else if (h.kind == 2 && nd[i]) {
+                    std::string p;
+                    if (!get_pts(h, &p) || !bids::dec_pts(p.data(), p.size(), &h.d, want)) {
+                        ok = false;   // (T4: a row that does not decode is said)
+                        continue;
+                    }
+                }
+                if (!f(h.d)) return false;
+            }
+            return true;
         };
         // the archives' blocks of the span (their lists: nothing of their data read yet) - only from the files whose
-        // ID blocks' minutes meet it (S2: a question's cost does not grow with the files it does not need)
+        // ID blocks' minutes meet it (S2: a question's cost does not grow with the files it does not need); each file
+        // opened once a question, whatever the number of tracks
         std::vector<arch::FileInfo> files;
-        std::vector<std::unique_ptr<arch::File>> open;   // (each file opened once a question)
+        std::vector<std::unique_ptr<arch::File>> open;
         struct FB {
             size_t fi;
             arch::File::Block b;
@@ -2712,49 +2807,95 @@ struct Worker {
                 }
                 af->set_skip(fi.skip);
                 std::vector<arch::File::Block> bl;
-                if (!af->id_blocks(tr, lo, hi, &bl)) {
+                if (!af->id_blocks(trset.size() == 1 ? *trset.begin() : -1, lo, hi, &bl)) {
                     read_fail(fi.name, af->last_rc(), rc_why(*af, ""));
                     ok = false;
                 }
+                bool any = false;
                 for (const auto& b : bl)
-                    if (seen.ok(fi, b)) todo.push_back({i, b});   // (else the store still holds these pieces)
-                if (!bl.empty()) open[i] = std::move(af);
+                    if (trset.count(b.track) && seen.ok(fi, b)) {   // (else the store still holds these pieces)
+                        todo.push_back({i, b});
+                        any = true;
+                    }
+                if (any) open[i] = std::move(af);
             }
-            std::sort(todo.begin(), todo.end(), [&](const FB& a, const FB& b) {
-                const int64_t x = std::min(a.b.t1, hi), y = std::min(b.b.t1, hi);
-                return x != y ? x > y : a.fi != b.fi ? a.fi < b.fi : a.b.id < b.b.id;
-            });
         }
-        sqlite3_stmt* st = nullptr;
-        if (sqlite3_prepare_v2(db.db, "SELECT t, k, LENGTH(hd), LENGTH(pts), hd, pts FROM idp WHERE track=? AND t>=? AND t<=? ORDER BY t DESC", -1, &st, nullptr) != SQLITE_OK) return false;
-        sqlite3_bind_int64(st, 1, tr);
-        sqlite3_bind_int64(st, 2, lo);
-        sqlite3_bind_int64(st, 3, hi);
-        bool srow = sqlite3_step(st) == SQLITE_ROW;
-        std::map<int64_t, std::vector<Held>> pend;   // (minutes read that a source not read yet may still hold)
+        // a block's place in the reading: the newest minute it may hold (asc: the oldest)
+        auto bkey = [&](const FB& x) { return asc ? std::max(x.b.t0, lo) : std::min(x.b.t1, hi); };
+        std::sort(todo.begin(), todo.end(), [&](const FB& a, const FB& b) {
+            const int64_t x = bkey(a), y = bkey(b);
+            return x != y ? first_of(x, y) : a.fi != b.fi ? a.fi < b.fi : a.b.id < b.b.id;
+        });
+        // per track its blocks in reading order (a store row is alone in its key only when no block of ITS track left
+        // unread may hold the minute)
+        std::map<int64_t, std::vector<int64_t>> tkeys;
+        for (const auto& x : todo) tkeys[x.b.track].push_back(bkey(x));
+        std::map<int64_t, size_t> tnext;
+        auto may_hold = [&](int64_t tr, int64_t t) {
+            auto it = tkeys.find(tr);
+            if (it == tkeys.end()) return false;
+            const size_t i = tnext[tr];
+            return i < it->second.size() && (asc ? it->second[i] <= t : it->second[i] >= t);
+        };
+        // the store: a statement per track, newest (asc: oldest) first; with a hook the points are not selected
+        struct SS {
+            int64_t tr = 0;
+            sqlite3_stmt* st = nullptr;
+            bool row = false;
+        };
+        std::vector<SS> ss;
+        {
+            const std::string sql = std::string("SELECT t, k, LENGTH(hd), LENGTH(pts), hd") + (hook ? "" : ", pts") +
+                                    " FROM idp WHERE track=? AND t>=? AND t<=? ORDER BY t " + (asc ? "ASC" : "DESC");
+            for (int64_t tr : trset) {
+                SS s;
+                s.tr = tr;
+                if (sqlite3_prepare_v2(db.db, sql.c_str(), -1, &s.st, nullptr) != SQLITE_OK) {
+                    for (auto& x : ss) sqlite3_finalize(x.st);
+                    if (getp) sqlite3_finalize(getp);
+                    return false;
+                }
+                sqlite3_bind_int64(s.st, 1, tr);
+                sqlite3_bind_int64(s.st, 2, lo);
+                sqlite3_bind_int64(s.st, 3, hi);
+                s.row = sqlite3_step(s.st) == SQLITE_ROW;
+                ss.push_back(s);
+            }
+        }
+        std::map<int64_t, std::map<int64_t, std::vector<Held>>> buf;   // minute -> track -> its pieces read (not given yet)
         std::string data;
         std::vector<bids::ArchPiece> v;
         size_t bi = 0;
-        int64_t w = INT64_MIN;   // the newest minute a source not read yet may hold
+        int64_t w = NONE_T;   // the first minute (in reading order) a source not read yet may hold
         for (;;) {
-            const int64_t nb = bi < todo.size() ? std::min(todo[bi].b.t1, hi) : INT64_MIN;
-            const int64_t ns = srow ? sqlite3_column_int64(st, 0) : INT64_MIN;
-            w = std::max(nb, ns);
-            // every minute newer than that: complete - to f, the newest first
-            while (!stop && !pend.empty() && pend.rbegin()->first > w) {
-                auto it = std::prev(pend.end());
-                if (!group(it->second)) stop = true;
-                pend.erase(it);
+            const int64_t nb = bi < todo.size() ? bkey(todo[bi]) : NONE_T;
+            SS* sb = nullptr;
+            int64_t ns = NONE_T;
+            for (auto& s : ss)
+                if (s.row) {
+                    const int64_t t = sqlite3_column_int64(s.st, 0);
+                    if (!sb || first_of(t, ns)) {
+                        sb = &s;
+                        ns = t;
+                    }
+                }
+            w = first_of(nb, ns) ? nb : ns;
+            // every minute before that in reading order: complete - to f
+            while (!stop && !buf.empty()) {
+                auto it = asc ? buf.begin() : std::prev(buf.end());
+                if (!first_of(it->first, w)) break;
+                if (!give(it->first, it->second)) stop = true;
+                buf.erase(it);
             }
-            if (stop || w == INT64_MIN) break;
-            if (ns >= nb) {
-                // the store's rows of minute ns: alone (its only row, no archive piece read or to read may hold it)
-                // straight to f; else held with the others of its key
-                const int64_t t = ns;
-                const auto sr = srows.find(t);
-                const bool several = (sr != srows.end() && sr->second > 1) || pend.count(t) || nb >= t;
-                while (srow && sqlite3_column_int64(st, 0) == t) {
-                    const int64_t hb = sqlite3_column_int64(st, 2), pn = sqlite3_column_int64(st, 3);
+            if (stop || w == NONE_T) break;
+            if (sb && !first_of(nb, ns)) {
+                // the store's rows of minute ns of one track: held with the others of the minute (several rows of its
+                // key, or an archive piece read or to read may hold it: its points read now, to be combined)
+                const int64_t t = ns, tr = sb->tr;
+                auto bt = buf.find(t);
+                const bool several = sev.count({tr, t}) || (bt != buf.end() && bt->second.count(tr)) || may_hold(tr, t);
+                while (sb->row && sqlite3_column_int64(sb->st, 0) == t) {
+                    const int64_t hb = sqlite3_column_int64(sb->st, 2), pn = sqlite3_column_int64(sb->st, 3);
                     if (!rd_take(several ? hb + pn : hb)) {
                         stop = true;
                         break;
@@ -2762,37 +2903,46 @@ struct Worker {
                     Held h;
                     h.d.track = tr;
                     h.d.t0 = t;
-                    h.d.k = sqlite3_column_int64(st, 1);
-                    if (bids::dec_head(sqlite3_column_blob(st, 4), static_cast<size_t>(hb), &h.d)) {
+                    h.d.k = sqlite3_column_int64(sb->st, 1);
+                    if (bids::dec_head(sqlite3_column_blob(sb->st, 4), static_cast<size_t>(hb), &h.d)) {
                         if (several) {
-                            const void* pb = sqlite3_column_blob(st, 5);
-                            if (pb) h.pts.assign(static_cast<const char*>(pb), static_cast<size_t>(pn));
-                            pend[t].push_back(std::move(h));
+                            bool got = true;
+                            if (hook) got = get_pts(h, &h.pts);
+                            else if (const void* pb = sqlite3_column_blob(sb->st, 5)) h.pts.assign(static_cast<const char*>(pb), static_cast<size_t>(pn));
+                            if (got) buf[t][tr].push_back(std::move(h));
+                            else ok = false;
+                        } else if (hook) {
+                            h.kind = 2;
+                            h.pn = pn;
+                            buf[t][tr].push_back(std::move(h));
                         } else {
                             const bool nd = need(h.d);
                             if ((nd || keep) && !rd_take(pn)) {
                                 stop = true;
                                 break;
                             }
-                            bool give = true;
-                            if (nd) give = bids::dec_pts(sqlite3_column_blob(st, 5), static_cast<size_t>(pn), &h.d, want);
+                            bool good = true;
+                            if (nd) good = bids::dec_pts(sqlite3_column_blob(sb->st, 5), static_cast<size_t>(pn), &h.d, want);
                             else if (keep) {
-                                const void* pb = sqlite3_column_blob(st, 5);
+                                const void* pb = sqlite3_column_blob(sb->st, 5);
                                 if (pb) h.d.blob.assign(static_cast<const char*>(pb), static_cast<size_t>(pn));
                             }
-                            if (!give) ok = false;   // (T4: a row that does not decode is said - as an archive's)
-                            else if (!f(h.d)) stop = true;
+                            if (!good) ok = false;   // (T4: a row that does not decode is said - as an archive's)
+                            else {
+                                h.kind = 1;
+                                buf[t][tr].push_back(std::move(h));
+                            }
                         }
                     } else {
                         ok = false;   // (T4: a head this program cannot read - a later version, damage: said, as an archive's)
                     }
-                    srow = sqlite3_step(st) == SQLITE_ROW;
-                    if (stop) break;
+                    sb->row = sqlite3_step(sb->st) == SQLITE_ROW;
                 }
                 if (stop) break;
             } else {
-                // the next block (the newest one left): its pieces held until no source left may hold their minutes
+                // the next block: its pieces held until no source left may hold their minutes
                 const FB& x = todo[bi++];
+                tnext[x.b.track]++;
                 const auto& fi = files[x.fi];
                 arch::File* af = open[x.fi].get();
                 if (!af) continue;
@@ -2805,6 +2955,7 @@ struct Worker {
                     ok = false;
                     continue;
                 }
+                v.clear();
                 if (!bids::dec_block(data.data(), data.size(), &v)) {
                     ok = false;
                     continue;
@@ -2821,13 +2972,17 @@ struct Worker {
                         continue;
                     }
                     h.pts = std::move(a.pts);
-                    pend[a.t0].push_back(std::move(h));
+                    buf[a.t0][x.b.track].push_back(std::move(h));
                 }
             }
         }
-        sqlite3_finalize(st);
-        // (cut: the minutes a source not read may still hold are not answered - the answer is the newest part, whole)
-        if (stop && from) *from = w == INT64_MIN ? lo : std::max(lo, w + 1);
+        for (auto& s : ss) sqlite3_finalize(s.st);
+        if (getp) sqlite3_finalize(getp);
+        // (cut: the minutes a source not read may still hold are not answered - the answer is the first part, whole)
+        if (stop && from) {
+            const int64_t e = cut_min != NONE_T ? cut_min : w;
+            *from = e == NONE_T ? (asc ? hi : lo) : asc ? std::min(hi, e - 1) : std::max(lo, e + 1);
+        }
         return ok;
     }
     // the directory's entry of an ID (found false: none - it was pruned, or the store lost)
@@ -2986,6 +3141,17 @@ struct Worker {
     // BRG_HIST_IDT: per ID and row of BRG_HIST_Q's grid the circular mean of its bearings in the frame (rows of less
     // than a minute: of its points; else of each piece's mean at the minute's middle) and how many points (binary
     // type 12 sub 3). hs: the handles asked for (else the IDs with the most points in the span)
+    static const std::vector<float>& cs_table() {   // cos, sin per centidegree (the traces' rows)
+        static const std::vector<float> v = [] {
+            std::vector<float> t(72000);
+            for (int i = 0; i < 36000; i++) {
+                t[2 * i] = static_cast<float>(std::cos(i * M_PI / 18000.0));
+                t[2 * i + 1] = static_cast<float>(std::sin(i * M_PI / 18000.0));
+            }
+            return t;
+        }();
+        return v;
+    }
     std::string ids_traces(uint32_t req, int vfo, int64_t track_q, int64_t t0, int64_t t1, int rows, int frame, int mx, const std::vector<std::string>& hs) {
         const int64_t st0 = steady_ms();
         flush();
@@ -3078,14 +3244,7 @@ struct Worker {
         for (size_t i = 0; i < ids.size(); i++) at[ids[i]] = i;
         std::vector<double> C(ids.size() * static_cast<size_t>(rows), 0.0), S(C.size(), 0.0);
         std::vector<int> W(C.size(), 0);
-        static const std::vector<float> cs = [] {   // cos, sin per centidegree
-            std::vector<float> v(72000);
-            for (int i = 0; i < 36000; i++) {
-                v[2 * i] = static_cast<float>(std::cos(i * M_PI / 18000.0));
-                v[2 * i + 1] = static_cast<float>(std::sin(i * M_PI / 18000.0));
-            }
-            return v;
-        }();
+        const std::vector<float>& cs = cs_table();
         // a piece into the rows: rows < 60 s its points, else its mean at the minute's middle (by its points)
         auto acc = [&](const bids::DPiece& p) {
             if (p.arch) flags |= 1;
@@ -3191,7 +3350,16 @@ struct Worker {
     // Gaussian of ID_SIGMA_DEG around its bearing in the frame weighted (conf + 1) / 256 (a point ~ 1 in the row's
     // sum over the bearings)
     std::string id_hist(uint32_t req, int64_t tr, const std::string& tid, int64_t t0, int64_t t1, int rows, int frame) {
+        return id_hist_x(req, std::vector<int64_t>{tr}, tid, t0, t1, rows, frame, tr, false);
+    }
+    // (an ID on every frequency: the tracks trs together - the header's track htr (0 for an X handle); capped: the
+    // directory had more tracks than X_TRACKS_MAX - the trailer's flag 64. Watched: per-second rows the seconds any
+    // of the tracks was watched (each once), per-minute rows the sum of the tracks' (at most the row); heard: every
+    // point - a second heard on two tracks counts both; snr the highest of the tracks')
+    std::string id_hist_x(uint32_t req, const std::vector<int64_t>& trs, const std::string& tid, int64_t t0, int64_t t1, int rows, int frame, int64_t htr,
+                          bool capped) {
         flush();
+        const int64_t tr = htr;
         const double bin = static_cast<double>(t1 - t0) / rows;
         std::vector<float> cell(static_cast<size_t>(rows) * BINS, 0.f), marg(BINS, 0.f);
         std::vector<uint8_t> keep(cell.size(), 0);   // (each point's own cell: never drawn empty)
@@ -3208,31 +3376,35 @@ struct Worker {
             for (int d = -6; d <= 6; d++) ks += std::exp(-0.5 * d * d / (SIG * SIG));
             for (int d = -6; d <= 6; d++) K[d + 6] = static_cast<float>(std::exp(-0.5 * d * d / (SIG * SIG)) / ks);
         }
-        if (tr && db.db) {
-            if (from_secs) {
-                if (!each_sec(tr, t0, t1 - 1, false, [&](const arch::SecRow& x) {
-                        if (x.arch) hflags |= 1;
-                        const int r = row_of(x.t + 0.5);
-                        if (r < 0 || r >= rows) return true;
-                        snr[r] = std::max(snr[r], x.snr == arch::NONE ? -128 : x.snr);
-                        mon[r] += 1;
-                        return true;
-                    }))
-                    hflags |= 2;
-            } else {
-                if (!each_min(tr, t0 - 59, t1 - 1, [&](const arch::MinRow& x) {
-                        if (x.arch) hflags |= 1;
-                        const int r = row_of(x.t + 30.0);
-                        if (r < 0 || r >= rows) return true;
-                        snr[r] = std::max(snr[r], x.snr == arch::NONE ? -128 : x.snr);
-                        mon[r] += x.nsec;
-                        return true;
-                    }, 0u))
-                    hflags |= 2;
+        if (!trs.empty() && db.db) {
+            const bool many = trs.size() > 1;
+            std::unordered_set<int64_t> wsec;   // (several tracks, per-second rows: a second watched on two counts once)
+            for (const int64_t xt : trs) {
+                if (from_secs) {
+                    if (!each_sec(xt, t0, t1 - 1, false, [&](const arch::SecRow& x) {
+                            if (x.arch) hflags |= 1;
+                            const int r = row_of(x.t + 0.5);
+                            if (r < 0 || r >= rows) return true;
+                            snr[r] = std::max(snr[r], x.snr == arch::NONE ? -128 : x.snr);
+                            if (!many || wsec.insert(x.t).second) mon[r] += 1;
+                            return true;
+                        }))
+                        hflags |= 2;
+                } else {
+                    if (!each_min(xt, t0 - 59, t1 - 1, [&](const arch::MinRow& x) {
+                            if (x.arch) hflags |= 1;
+                            const int r = row_of(x.t + 30.0);
+                            if (r < 0 || r >= rows) return true;
+                            snr[r] = std::max(snr[r], x.snr == arch::NONE ? -128 : x.snr);
+                            mon[r] += x.nsec;
+                            return true;
+                        }, 0u))
+                        hflags |= 2;
+                }
             }
             const std::set<std::string> want{tid};
             rd_begin();
-            if (!each_piece(tr, t0 - (bids::PIECE_S - 1), t1 - 1, &want, [&](const bids::DPiece& p) {
+            if (!each_piece_x(trs, t0 - (bids::PIECE_S - 1), t1 - 1, &want, [&](const bids::DPiece& p) {
                     for (const auto& x : p.ids)
                         if (x.tid == tid) return true;
                     return false;
@@ -3260,35 +3432,40 @@ struct Worker {
                         }
                     }
                     return true;
-                }))
+                }, false, nullptr, false, nullptr))
                 hflags |= 2;
             if (rd_end()) hflags |= 16;
         }
+        if (capped) hflags |= 64;
         const double bs = from_secs ? bin : std::max(bin, 60.0);
         for (int r = 0; r < rows; r++) {
+            if (trs.size() > 1 && mon[r] > bs) mon[r] = bs;   // (several tracks' minutes: at most the row)
             // (heard while the frequency was not counted watched - a late point at a row's edge: as watched then)
             if (heard[r] > mon[r]) mon[r] = std::min(bs, heard[r]);
             onn[r] = heard[r];
         }
         return hist_msg(req, -1, tr, t0, t1, rows, frame, from_secs, bin, north, arr, hflags, cell, marg, mon, onn, snr, covn, covd, &keep);
     }
-
     // BRG_HIST_AT for an ID: its point in [t0, t1] nearest the bearing b in the frame (b < 0: the one nearest the
     // middle) - its bearing, confidence and the headings of its second (no lobe: the page draws a line)
     std::string id_at(uint32_t req, int64_t tr, const std::string& tid, int64_t t0, int64_t t1, double b, int frame) {
+        return id_at_x(req, std::vector<int64_t>{tr}, tid, t0, t1, b, frame, "", "", false);
+    }
+    // (an ID on every frequency: xh the X handle asked - "" for an I handle -, the ID's point among the tracks trs;
+    // "track" / "mhz" the point's (no point: track 0), "plugin" echoed, "cut_cap" the directory had more tracks)
+    std::string id_at_x(uint32_t req, const std::vector<int64_t>& trs, const std::string& tid, int64_t t0, int64_t t1, double b, int frame, const std::string& xh,
+                        const std::string& plugin, bool capped) {
         flush();
-        std::ostringstream o;
-        o << "{\"brg_hist_at\":{\"req\":" << req << ",\"vfo\":-1,\"track\":" << tr << ",\"id\":\"" << bids::handle(tr, tid) << "\",\"tid\":\"" << json_escape(tid) << "\"";
         const double mid = 0.5 * (t0 + t1);
         double best = -1e18;
         bool found = false, arch_ = false;
         bids::DPt bp;
         bids::Hd bh;
-        int64_t bt = 0;
+        int64_t bt = 0, btr = 0;
         const std::set<std::string> want{tid};
         rd_begin();
-        if (db.db)
-            each_piece(tr, t0 - (bids::PIECE_S - 1), t1, &want, [&](const bids::DPiece& p) {
+        if (db.db && !trs.empty())
+            each_piece_x(trs, t0 - (bids::PIECE_S - 1), t1, &want, [&](const bids::DPiece& p) {
                 for (const auto& x : p.ids)
                     if (x.tid == tid) return true;
                 return false;
@@ -3307,17 +3484,31 @@ struct Worker {
                         } else {
                             score = -std::fabs(t - mid);
                         }
-                        if (score < best || (score == best && t > bt)) continue;   // (a tie: the older - read newest first)
+                        if (score < best || (score == best && t >= bt)) continue;   // (a tie: the older - read newest first; the same second on two tracks: the first track)
                         best = score;
                         found = true;
                         bp = q;
                         bh = p.hd[q.sec];
                         bt = t;
+                        btr = p.track;
                         arch_ = p.arch;
                     }
                 }
                 return true;
-            });
+            }, false, nullptr, false, nullptr);
+        const int64_t otr = xh.empty() ? trs.front() : found ? btr : 0;
+        std::ostringstream o;
+        o << "{\"brg_hist_at\":{\"req\":" << req << ",\"vfo\":-1,\"track\":" << otr << ",\"id\":\"" << (xh.empty() ? bids::handle(otr, tid) : xh) << "\",\"tid\":\""
+          << json_escape(tid) << "\"";
+        if (!xh.empty()) {
+            double mhz = 0;
+            if (found) {
+                std::lock_guard<std::mutex> lk(SH().mu);
+                auto it = SH().tracks.find(btr);
+                if (it != SH().tracks.end()) mhz = it->second.freq / 1e6;
+            }
+            o << ",\"plugin\":\"" << plugin << "\",\"mhz\":" << (found ? num(mhz, 6) : std::string("null")) << ",\"cut_cap\":" << (capped ? "true" : "false");
+        }
         if (found) {
             o << ",\"found\":true,\"t\":" << bt << ",\"brg\":" << jnum(bids::frame_brg(bp.brg / 10.0, bh, frame), 1) << ",\"rec\":" << num(bp.brg / 10.0, 1)
               << ",\"conf\":" << num(bp.conf / 255.0, 2) << ",\"n\":" << bp.n << ",\"north\":" << ((bh.flags & bids::FL_NORTH) ? "true" : "false")
@@ -3387,6 +3578,916 @@ struct Worker {
         }
         o << "],\"ids_total\":" << total << ",\"ids_ok\":" << (ok ? "true" : "false") << ",\"ids_cut\":" << (cut ? "true" : "false");
         return o.str();
+    }
+
+    // ---- an ID on every frequency, jumping to activity (2026-12-06; docs "An ID on every frequency, jumping to
+    // activity") ----------------------------------------------------------------------------------------------
+    // a question's subject: a VFO, a track, one ID on one track (I handle) or one ID on every track (X handle)
+    struct Subj {
+        int kind = 0;   // 0 VFO, 1 track, 2 I<track>.<hex>, 3 X<plugin>.<hex>
+        int vfo = -1;
+        int64_t track = 0;
+        std::string tid, plugin, text;   // (text: as sent)
+    };
+    // the directory's entries of an ID text under a plugin: every track it was heard on (the index ids_tp; an empty
+    // plugin matches only entries without one)
+    struct XE {
+        int64_t track = 0;
+        std::string label;
+        bool packet = false;
+        int64_t first = 0, last = 0, npts = 0;
+    };
+    std::vector<XE> x_dir(const std::string& plugin, const std::string& tid) {
+        std::vector<XE> v;
+        sqlite3_stmt* q = nullptr;
+        if (!db.db || sqlite3_prepare_v2(db.db, "SELECT track, label, packet, first_s, last_s, npts FROM ids WHERE tid=?1 AND IFNULL(plugin, '')=?2", -1, &q, nullptr) != SQLITE_OK)
+            return v;
+        sqlite3_bind_text(q, 1, tid.data(), static_cast<int>(tid.size()), SQLITE_TRANSIENT);
+        sqlite3_bind_text(q, 2, plugin.data(), static_cast<int>(plugin.size()), SQLITE_TRANSIENT);
+        while (sqlite3_step(q) == SQLITE_ROW) {
+            XE e;
+            e.track = sqlite3_column_int64(q, 0);
+            e.label = col_bytes(q, 1);
+            e.packet = sqlite3_column_int(q, 2) != 0;
+            e.first = sqlite3_column_int64(q, 3);
+            e.last = sqlite3_column_int64(q, 4);
+            e.npts = sqlite3_column_int64(q, 5);
+            v.push_back(std::move(e));
+        }
+        sqlite3_finalize(q);
+        return v;
+    }
+    // the X forms' tracks: the directory's entries whose first..last meets [lo, hi] - at most X_TRACKS_MAX, those
+    // nearest the reading's start first (desc: the newest last clipped to hi; asc: the oldest first clipped to lo),
+    // then by track. *capped: there were more
+    std::vector<int64_t> x_tracks(const std::string& plugin, const std::string& tid, int64_t lo, int64_t hi, bool asc, bool* capped) {
+        std::vector<XE> v = x_dir(plugin, tid);
+        v.erase(std::remove_if(v.begin(), v.end(), [&](const XE& e) { return e.last < lo || e.first > hi; }), v.end());
+        std::sort(v.begin(), v.end(), [&](const XE& a, const XE& b) {
+            const int64_t x = asc ? std::max(a.first, lo) : std::min(a.last, hi), y = asc ? std::max(b.first, lo) : std::min(b.last, hi);
+            return x != y ? (asc ? x < y : x > y) : a.track < b.track;
+        });
+        *capped = v.size() > X_TRACKS_MAX;
+        std::vector<int64_t> trs;
+        for (size_t i = 0; i < v.size() && i < X_TRACKS_MAX; i++) trs.push_back(v[i].track);
+        return trs;
+    }
+    double track_mhz(int64_t tr, int* vfo = nullptr) {
+        std::lock_guard<std::mutex> lk(SH().mu);
+        auto it = SH().tracks.find(tr);
+        if (vfo) *vfo = it == SH().tracks.end() ? -1 : it->second.vfo;
+        return it == SH().tracks.end() ? 0.0 : it->second.freq / 1e6;
+    }
+
+    // BRG_HIST_Q / BRG_HIST_AT of an X handle: its tracks in the span (the directory), then an I handle's answer over
+    // all of them together (the header's track 0; the moment's track / mhz those of its point)
+    std::string x_hist(uint32_t req, const std::string& plugin, const std::string& tid, int64_t t0, int64_t t1, int rows, int frame) {
+        flush();
+        bool capped = false;
+        const std::vector<int64_t> trs = db.db ? x_tracks(plugin, tid, t0, t1 - 1, false, &capped) : std::vector<int64_t>{};
+        return id_hist_x(req, trs, tid, t0, t1, rows, frame, 0, capped);
+    }
+    std::string x_at(uint32_t req, const std::string& plugin, const std::string& tid, int64_t t0, int64_t t1, double b, int frame) {
+        flush();
+        bool capped = false;
+        const std::vector<int64_t> trs = db.db ? x_tracks(plugin, tid, t0, t1, false, &capped) : std::vector<int64_t>{};
+        return id_at_x(req, trs, tid, t0, t1, b, frame, bids::xhandle(plugin, tid), plugin, capped);
+    }
+    // BRG_HIST_IDW: where an ID (text + plugin) was heard - the directory only, the whole recording: per track its
+    // frequency, the VFO on it now, the handle, the latest label, first / last heard, the points recorded. Newest
+    // last first (then the track), at most 64
+    std::string ids_where(uint32_t req, const std::string& plugin, const std::string& tid) {
+        const int64_t st0 = steady_ms();
+        flush();
+        std::vector<XE> v = x_dir(plugin, tid);
+        std::sort(v.begin(), v.end(), [](const XE& a, const XE& b) { return a.last != b.last ? a.last > b.last : a.track < b.track; });
+        const size_t total = v.size();
+        if (v.size() > X_TRACKS_MAX) v.resize(X_TRACKS_MAX);
+        std::ostringstream o;
+        o << "{\"brg_hist_idw\":{\"req\":" << req << ",\"id\":\"" << json_escape(tid) << "\",\"plugin\":\"" << plugin << "\",\"total\":" << total << ",\"n\":" << v.size()
+          << ",\"tracks\":[";
+        bool first = true;
+        for (const auto& e : v) {
+            int vfo = -1;
+            const double mhz = track_mhz(e.track, &vfo);
+            o << (first ? "" : ",") << "{\"track\":" << e.track << ",\"mhz\":" << num(mhz, 6) << ",\"vfo\":" << vfo << ",\"h\":\"" << bids::handle(e.track, tid)
+              << "\",\"label\":\"" << json_escape(e.label) << "\",\"packet\":" << (e.packet ? "true" : "false") << ",\"first\":" << e.first << ",\"last\":" << e.last
+              << ",\"recorded\":" << e.npts << "}";
+            first = false;
+        }
+        o << "],\"ms\":" << steady_ms() - st0 << "}}";
+        return o.str();
+    }
+
+    // BRG_HIST_IDT of an X handle: per TRACK of the ID its trace on BRG_HIST_Q's grid (ids_traces' rows: the circular
+    // mean of its points in the frame per row - rows of a minute or more from the heads' frame sums), the newest
+    // heard in the span first; total = its tracks with a point in the span (of what was read)
+    std::string ids_traces_x(uint32_t req, const std::string& plugin, const std::string& tid, int64_t t0, int64_t t1, int rows, int frame, int mx) {
+        const int64_t st0 = steady_ms();
+        flush();
+        const double bin = static_cast<double>(t1 - t0) / rows;
+        const bool fine = bin < 60;
+        const int cap = std::max(1, std::min({mx, 64, static_cast<int>(290000 / (static_cast<int64_t>(rows) * 3 + 96))}));
+        bool capped = false;
+        const std::vector<int64_t> trs = db.db ? x_tracks(plugin, tid, t0, t1 - 1, false, &capped) : std::vector<int64_t>{};
+        uint32_t flags = capped ? 4u : 0u;
+        std::map<int64_t, size_t> at;
+        for (size_t i = 0; i < trs.size(); i++) at[trs[i]] = i;
+        std::vector<double> C(trs.size() * static_cast<size_t>(rows), 0.0), S(C.size(), 0.0);
+        std::vector<int> W(C.size(), 0);
+        std::vector<int64_t> last(trs.size(), INT64_MIN);
+        const std::vector<float>& cs = cs_table();
+        auto row_of = [&](double tc) { return static_cast<int>(std::floor((t1 - tc) / bin)); };
+        const std::set<std::string> want{tid};
+        rd_begin();
+        if (!trs.empty() &&
+            !each_piece_x(trs, t0 - (bids::PIECE_S - 1), t1 - 1, &want, [&](const bids::DPiece& p) {
+                for (const auto& x : p.ids)
+                    if (x.tid == tid) return fine || p.t0 < t0 || p.t0 + bids::PIECE_S > t1 || !x.fsum;
+                return false;
+            }, [&](const bids::DPiece& p) {
+                auto it = at.find(p.track);
+                if (it == at.end()) return true;
+                if (p.arch) flags |= 1;
+                for (const auto& x : p.ids) {
+                    if (x.tid != tid) continue;
+                    const size_t base = it->second * static_cast<size_t>(rows);
+                    if (x.have_pts) {
+                        for (const auto& q : x.pts) {
+                            const int64_t t = p.t0 + q.sec;
+                            if (t < t0 || t >= t1) continue;
+                            last[it->second] = std::max(last[it->second], t);
+                        }
+                    } else {
+                        last[it->second] = std::max(last[it->second], p.t0 + x.l);
+                    }
+                    if (fine) {
+                        if (!x.have_pts) continue;
+                        for (const auto& q : x.pts) {
+                            const int64_t t = p.t0 + q.sec;
+                            if (t < t0 || t >= t1) continue;
+                            const int cd = bids::frame_cd(q.brg, p.hd[q.sec], frame);
+                            const int r = row_of(t + 0.5);
+                            if (cd < 0 || r < 0 || r >= rows) continue;
+                            C[base + static_cast<size_t>(r)] += cs[2 * cd];
+                            S[base + static_cast<size_t>(r)] += cs[2 * cd + 1];
+                            W[base + static_cast<size_t>(r)]++;
+                        }
+                    } else {
+                        // (ids_traces' per-minute rule: the minute in the row of its middle, its frame sums; the same
+                        // table - each track's rows are its own trace's)
+                        const int r = row_of(p.t0 + 30.0);
+                        if (r < 0 || r >= rows) continue;
+                        const size_t i = base + static_cast<size_t>(r);
+                        if (x.fsum) {
+                            const int c = x.fc[static_cast<size_t>(frame)];
+                            if (c <= 0) continue;
+                            W[i] += c;
+                            const int mn = x.fmn[static_cast<size_t>(frame)];
+                            if (mn < 0) continue;
+                            const double m = c * x.fr[static_cast<size_t>(frame)] / 255.0;
+                            C[i] += m * cs[2 * static_cast<size_t>(mn) * 10];
+                            S[i] += m * cs[2 * static_cast<size_t>(mn) * 10 + 1];
+                        } else if (x.have_pts) {
+                            for (const auto& q : x.pts) {
+                                const int cd = bids::frame_cd(q.brg, p.hd[q.sec], frame);
+                                if (cd < 0) continue;
+                                C[i] += cs[2 * cd];
+                                S[i] += cs[2 * cd + 1];
+                                W[i]++;
+                            }
+                        }
+                    }
+                }
+                return true;
+            }, false, nullptr, false, nullptr))
+            flags |= 2;
+        if (rd_end()) flags |= 16;
+        std::vector<size_t> ord;
+        for (size_t i = 0; i < trs.size(); i++)
+            if (last[i] != INT64_MIN) ord.push_back(i);
+        std::sort(ord.begin(), ord.end(), [&](size_t a, size_t b) { return last[a] != last[b] ? last[a] > last[b] : trs[a] < trs[b]; });
+        const size_t total = ord.size();
+        if (ord.size() > static_cast<size_t>(cap)) {
+            ord.resize(static_cast<size_t>(cap));
+            flags |= 4;
+        }
+        std::string m;
+        put<uint32_t>(m, BRG_HIST_BIN_TYPE);
+        put<uint32_t>(m, 3);
+        put<uint32_t>(m, req);
+        put<int32_t>(m, -1);
+        put<int64_t>(m, 0);
+        put<double>(m, static_cast<double>(t0));
+        put<double>(m, static_cast<double>(t1));
+        put<uint32_t>(m, static_cast<uint32_t>(rows));
+        put<uint32_t>(m, static_cast<uint32_t>(frame));
+        put<uint32_t>(m, static_cast<uint32_t>(ord.size()));
+        put<uint32_t>(m, static_cast<uint32_t>(total));
+        put<uint32_t>(m, flags | (fine ? 0u : 8u));
+        put<uint32_t>(m, static_cast<uint32_t>(std::min<int64_t>(steady_ms() - st0, 0xffffffff)));
+        for (size_t i : ord) {
+            const std::string h = bids::handle(trs[i], tid), hz = std::to_string(std::llround(track_mhz(trs[i]) * 1e6));
+            put<uint16_t>(m, static_cast<uint16_t>(h.size()));
+            m += h;
+            put<uint16_t>(m, static_cast<uint16_t>(hz.size()));
+            m += hz;
+            for (int r = 0; r < rows; r++) {
+                const size_t j = i * static_cast<size_t>(rows) + static_cast<size_t>(r);
+                const double b = W[j] > 0 ? bids::mean_deg(C[j], S[j], W[j]) : NAN;
+                put<uint16_t>(m, is_finite_value(b) ? static_cast<uint16_t>(static_cast<int>(std::lround(b * 10)) % 3600) : uint16_t{0xffff});
+            }
+            for (int r = 0; r < rows; r++) m += static_cast<char>(std::min(W[i * static_cast<size_t>(rows) + static_cast<size_t>(r)], 255));
+        }
+        return m;
+    }
+
+    // ---- a track's heard minutes: the seconds with a MUSIC frame (nf > 0 - BRG_HIST_Q's "on") per minute, from the
+    // store's minutes (the partial index mins_on: no histogram read), the worker's open minute and the archives'
+    // minute blocks (their integer columns only: File::block_cols). f(minute, heard seconds, arch) - one call a
+    // minute, its rows summed - in reading order (desc: the newest first; asc: the oldest), minutes in [lo, hi]; false
+    // from f: stop. Counted against the read limit (a store row 16 bytes, an archive block what is read of it); under
+    // it the first part in reading order, whole: *from = the last minute it may hold (as each_piece_x). false: an
+    // archive could not be read. open_too: also the worker's open minutes (BRG_HIST_NEXT - their closed seconds are in
+    // the store; BRG_HIST_Q's minute rows, and so BRG_HIST_ACT's, have only closed minutes)
+    template <typename F> bool each_heard_min(int64_t tr, int64_t lo, int64_t hi, bool asc, F f, int64_t* from, bool open_too) {
+        const Seen seen = seen_of(db.db);
+        bool ok = true, stop = false;
+        const int64_t NONE_T = asc ? INT64_MAX : INT64_MIN;
+        auto first_of = [asc](int64_t a, int64_t b) { return asc ? a < b : a > b; };
+        if (from) *from = asc ? hi : lo;
+        // the archives' minute blocks of the track (only the files that hold its minutes and meet the span, each opened
+        // when the reading reaches it)
+        std::vector<arch::FileInfo> files;
+        std::vector<std::unique_ptr<arch::File>> open;
+        struct FB {
+            size_t fi;
+            arch::File::Block b;
+        };
+        std::vector<FB> todo;
+        // (the files holding the track's minutes and meeting the span, in reading order by the first minute they may
+        // hold - each opened only when the reading reaches it: a search that ends near its start opens one or two)
+        std::vector<size_t> fq;
+        size_t fqi = 0;
+        const std::string dir = arch::dir_path();
+        auto fkey = [&](size_t i) { return asc ? std::max(files[i].t0 - 60, lo) : std::min(files[i].t1, hi); };
+        {
+            bool complete = true;
+            std::vector<arch::FileInfo> miss;
+            const rot::State pst = state_of(seen);
+            files = rot::store_files(seen.store, &miss, &complete, nullptr, &pst);
+            if (!complete || seen.store.empty()) ok = false;
+            for (const auto& m : miss)
+                if (!(m.t1 < lo || m.t0 - 60 > hi)) ok = false;
+            open.resize(files.size());
+            for (size_t i = 0; i < files.size(); i++) {
+                const auto& fi = files[i];
+                if (fi.t1 < lo || fi.t0 - 60 > hi) continue;
+                bool has = false;
+                for (const auto& t : fi.tracks) has = has || (t.id == tr && t.mins > 0);
+                if (has) fq.push_back(i);
+            }
+            std::sort(fq.begin(), fq.end(), [&](size_t a, size_t b) { return fkey(a) != fkey(b) ? first_of(fkey(a), fkey(b)) : a < b; });
+        }
+        auto bkey = [&](const FB& x) { return asc ? std::max(x.b.t0, lo) : std::min(x.b.t1, hi); };
+        auto border = [&](const FB& a, const FB& b) {
+            const int64_t x = bkey(a), y = bkey(b);
+            return x != y ? first_of(x, y) : a.fi != b.fi ? a.fi < b.fi : a.b.id < b.b.id;
+        };
+        size_t bpos = 0;   // (the next block of todo to read)
+        // the next file in reading order: its minute blocks into the blocks still to read (in order)
+        auto open_next = [&]() {
+            const size_t i = fq[fqi++];
+            const auto& fi = files[i];
+            auto af = std::make_unique<arch::File>();
+            std::string oe;
+            if (!af->open(dir + "/" + fi.name, true, &oe)) {
+                read_fail(fi.name, af->last_rc(), oe);
+                ok = false;
+                return;
+            }
+            af->set_skip(fi.skip);
+            std::vector<arch::File::Block> bl;
+            if (!af->blocks(arch::T_MINS, tr, lo, hi, &bl)) {
+                read_fail(fi.name, af->last_rc(), rc_why(*af, ""));
+                ok = false;
+            }
+            bool any = false;
+            for (const auto& b : bl)
+                if (seen.ok(fi, b)) {
+                    todo.push_back({i, b});
+                    any = true;
+                }
+            if (any) {
+                open[i] = std::move(af);
+                std::sort(todo.begin() + static_cast<std::ptrdiff_t>(bpos), todo.end(), border);
+            }
+        };
+        // the open minutes of the worker (their closed seconds are in the store's seconds already)
+        std::vector<std::pair<int64_t, int>> om;
+        for (const auto& [k, m] : mins)
+            if (open_too && k.first == tr && m.non > 0 && k.second >= lo && k.second <= hi) om.push_back({k.second, m.non});
+        if (!asc) std::reverse(om.begin(), om.end());
+        size_t oi = 0;
+        sqlite3_stmt* st = nullptr;
+        if (sqlite3_prepare_v2(db.db, asc ? "SELECT t, non FROM mins WHERE track=? AND non>0 AND t>=? AND t<=? ORDER BY t ASC"
+                                          : "SELECT t, non FROM mins WHERE track=? AND non>0 AND t>=? AND t<=? ORDER BY t DESC",
+                               -1, &st, nullptr) != SQLITE_OK)
+            return false;
+        sqlite3_bind_int64(st, 1, tr);
+        sqlite3_bind_int64(st, 2, lo);
+        sqlite3_bind_int64(st, 3, hi);
+        bool srow = sqlite3_step(st) == SQLITE_ROW;
+        std::map<int64_t, std::pair<int, bool>> buf;   // minute -> heard seconds, from an archive
+        std::string data;
+        std::vector<arch::MinRow> rowsv;
+        int64_t w = NONE_T;
+        for (;;) {
+            const int64_t nb = bpos < todo.size() ? bkey(todo[bpos]) : NONE_T;
+            const int64_t ns = srow ? sqlite3_column_int64(st, 0) : NONE_T;
+            const int64_t no = oi < om.size() ? om[oi].first : NONE_T;
+            w = nb;
+            if (first_of(ns, w)) w = ns;
+            if (first_of(no, w)) w = no;
+            // (a file not opened yet that may hold a minute at w or before it in reading order: opened first)
+            if (fqi < fq.size() && !first_of(w, fkey(fq[fqi]))) {
+                open_next();
+                continue;
+            }
+            while (!stop && !buf.empty()) {
+                auto it = asc ? buf.begin() : std::prev(buf.end());
+                if (!first_of(it->first, w)) break;
+                if (!f(it->first, it->second.first, it->second.second)) stop = true;
+                buf.erase(it);
+            }
+            if (stop || w == NONE_T) break;
+            if (w == ns && srow) {
+                if (!rd_take(16)) {
+                    stop = true;
+                    break;
+                }
+                buf[ns].first += sqlite3_column_int(st, 1);
+                srow = sqlite3_step(st) == SQLITE_ROW;
+            } else if (w == no && oi < om.size()) {
+                buf[no].first += om[oi].second;
+                oi++;
+            } else {
+                const FB& x = todo[bpos++];
+                const auto& fi = files[x.fi];
+                arch::File* af = open[x.fi].get();
+                if (!af) continue;
+                rowsv.clear();
+                bool good;
+                if (x.b.codec == arch::CODEC_MINS) {
+                    good = af->block_cols(x.b.id, &data);
+                    if (good && !rd_take(static_cast<int64_t>(data.size()))) {
+                        stop = true;
+                        break;
+                    }
+                    good = good && arch::decode_mins_cols(data.data(), data.size(), tr, &rowsv);
+                } else {
+                    good = af->block_data(x.b.id, &data);
+                    if (good && !rd_take(static_cast<int64_t>(data.size()))) {
+                        stop = true;
+                        break;
+                    }
+                    good = good && arch::decode_mins(data.data(), data.size(), tr, &rowsv, 0);
+                }
+                if (!good) {
+                    read_fail_block(fi.name, x.b.id);
+                    ok = false;
+                    continue;
+                }
+                for (const auto& r : rowsv)
+                    if (r.non > 0 && r.t >= lo && r.t <= hi) {
+                        auto& e = buf[r.t];
+                        e.first += r.non;
+                        e.second = true;
+                    }
+            }
+        }
+        sqlite3_finalize(st);
+        if (stop && from) *from = w == NONE_T ? (asc ? hi : lo) : asc ? std::min(hi, w - 1) : std::max(lo, w + 1);
+        return ok;
+    }
+    // the heard seconds (nf > 0) of minute m of track tr as a 60-bit mask: from the store's seconds (ten minutes
+    // read at once, the reading's way) and the archives' blocks of seconds holding the minute (a minute's seconds may
+    // be in two chunks - one archived, one still in the store - whatever holds its minute row: every archive file
+    // whose span meets the minute and holds seconds of the track; its block list read once a question, a block
+    // decoded once) - every source's seconds together. Counted (a store row SEC_ROW_BYTES, a block its bytes); false:
+    // the read limit; *bad: something not readable
+    struct SecMasks {
+        std::map<int64_t, uint64_t> st, ar;   // minute -> mask: read from the store / the archives
+        std::set<int64_t> st_done;            // minutes the store's reading covered
+        bool listed = false;
+        Seen seen;
+        std::vector<arch::FileInfo> files;
+        std::map<size_t, std::vector<arch::File::Block>> fblocks;   // file -> its blocks of seconds of the track
+        std::set<std::pair<size_t, int64_t>> blocks_done;
+    };
+    bool sec_mask(int64_t tr, int64_t m, bool asc, SecMasks& c, uint64_t* out, bool* bad) {
+        if (!c.st_done.count(m)) {
+            const int64_t a = asc ? m : m - 540, b = asc ? m + 599 : m + 59;
+            sqlite3_stmt* q = nullptr;
+            if (sqlite3_prepare_v2(db.db, "SELECT t FROM secs WHERE t>=? AND t<=? AND track=? AND nf>0", -1, &q, nullptr) != SQLITE_OK) {
+                *bad = true;
+                *out = 0;
+                return true;
+            }
+            sqlite3_bind_int64(q, 1, a);
+            sqlite3_bind_int64(q, 2, b);
+            sqlite3_bind_int64(q, 3, tr);
+            std::vector<int64_t> ts;
+            while (sqlite3_step(q) == SQLITE_ROW) ts.push_back(sqlite3_column_int64(q, 0));
+            sqlite3_finalize(q);
+            if (!rd_take(SEC_ROW_BYTES * static_cast<int64_t>(ts.size()))) return false;
+            for (int64_t x = a - (a % 60 + 60) % 60; x <= b; x += 60) c.st_done.insert(x);
+            for (int64_t t : ts) c.st[t - (t % 60 + 60) % 60] |= uint64_t{1} << ((t % 60 + 60) % 60);
+        }
+        if (!c.listed) {
+            c.listed = true;
+            c.seen = seen_of(db.db);
+            bool complete = true;
+            std::vector<arch::FileInfo> miss;
+            const rot::State pst = state_of(c.seen);
+            c.files = rot::store_files(c.seen.store, &miss, &complete, nullptr, &pst);
+        }
+        const std::string dir = arch::dir_path();
+        for (size_t i = 0; i < c.files.size(); i++) {
+            const auto& fi = c.files[i];
+            if (fi.t1 < m || fi.t0 > m + 59) continue;
+            bool has = false;
+            for (const auto& t : fi.tracks) has = has || (t.id == tr && t.secs > 0);
+            if (!has) continue;
+            std::unique_ptr<arch::File> af;
+            auto open = [&] {
+                if (af) return true;
+                af = std::make_unique<arch::File>();
+                std::string oe;
+                if (!af->open(dir + "/" + fi.name, true, &oe)) {
+                    read_fail(fi.name, af->last_rc(), oe);
+                    return false;
+                }
+                af->set_skip(fi.skip);
+                return true;
+            };
+            auto fb = c.fblocks.find(i);
+            if (fb == c.fblocks.end()) {
+                std::vector<arch::File::Block> bl;
+                if (!open()) {
+                    *bad = true;
+                    c.fblocks[i] = {};
+                    continue;
+                }
+                if (!af->blocks(arch::T_SECS, tr, INT64_MIN / 4, INT64_MAX / 4, &bl)) *bad = true;
+                fb = c.fblocks.emplace(i, std::move(bl)).first;
+            }
+            std::string data;
+            std::vector<arch::SecRow> v;
+            for (const auto& blk : fb->second) {
+                if (blk.t1 < m || blk.t0 > m + 59 || !c.seen.ok(fi, blk) || c.blocks_done.count({i, blk.id})) continue;
+                if (!open() || !af->block_data(blk.id, &data)) {
+                    c.blocks_done.insert({i, blk.id});
+                    *bad = true;
+                    continue;
+                }
+                if (!rd_take(static_cast<int64_t>(data.size()))) return false;   // (not read: a later call reads it again)
+                c.blocks_done.insert({i, blk.id});
+                v.clear();
+                if (!arch::decode_secs(data.data(), data.size(), tr, &v)) {
+                    read_fail_block(fi.name, blk.id);
+                    *bad = true;
+                    continue;
+                }
+                for (const auto& r : v)
+                    if (r.nf > 0) c.ar[r.t - (r.t % 60 + 60) % 60] |= uint64_t{1} << ((r.t % 60 + 60) % 60);
+            }
+        }
+        uint64_t x = 0;
+        if (auto it = c.st.find(m); it != c.st.end()) x |= it->second;
+        if (auto it = c.ar.find(m); it != c.ar.end()) x |= it->second;
+        *out = x;
+        return true;
+    }
+    // ---- the run search: heard seconds offered in reading order as segments (a..b, n seconds heard, none of them
+    // more than the gap apart: a second alone, or a part of a minute known contiguous enough); the run grows while
+    // the next segment is within the gap of the run's far end
+    struct Run {
+        int dir = -1;
+        int64_t gap = 1;
+        bool started = false, done = false;
+        int64_t t0 = 0, t1 = 0, n = 0, cur = 0;   // cur: the run's far end (dir -1: its oldest second; 1: its newest)
+        // (a VFO / track: the far end not known to the second - exact false - while the last minute taken was taken by
+        // its count alone: cur is a heard second of minute pa..pa + 59, read from its seconds only when needed)
+        bool exact = true;
+        int64_t pa = 0;
+        // a segment [a, b] with n seconds (in reading order: dir -1 the newest segment first)
+        void seg(int64_t a, int64_t b, int64_t k) {
+            if (done || k <= 0) return;
+            if (!started) {
+                started = true;
+                if (dir < 0) t1 = b, cur = a;
+                else t0 = a, cur = b;
+                n = k;
+                return;
+            }
+            if (dir < 0 ? cur - b > gap : a - cur > gap) {
+                finish();
+                return;
+            }
+            n += k;
+            cur = dir < 0 ? a : b;
+        }
+        // nothing heard before second x (in reading order: dir -1 nothing newer than x is left... x the newest second
+        // still to come): the run ends when x is beyond the gap
+        void until(int64_t x) {
+            if (started && !done && (dir < 0 ? cur - x > gap : x - cur > gap)) finish();
+        }
+        void finish() {
+            if (done) return;
+            done = true;
+            if (dir < 0) t0 = cur;
+            else t1 = cur;
+        }
+        // the seconds of a 60-bit mask of minute m as segments, in reading order, only those beyond t
+        void mask(int64_t m, uint64_t x, int64_t t) {
+            for (int i = 0; i < 60 && !done; i++) {
+                const int s = dir < 0 ? 59 - i : i;
+                if (!(x >> s & 1)) continue;
+                const int64_t sec = m + s;
+                if (dir < 0 ? sec >= t : sec <= t) continue;
+                seg(sec, sec, 1);
+            }
+        }
+    };
+    std::string next_json(uint32_t req, const Subj& s, int vfo, int64_t tr, int64_t t, int dir, int64_t gap, const Run& r, bool arch_, bool ok, bool cut,
+                          int64_t st0, bool capped) {
+        std::ostringstream o;
+        const bool found = r.started;
+        o << "{\"brg_hist_next\":{\"req\":" << req << ",\"vfo\":" << vfo << ",\"track\":" << tr << ",\"h\":\"" << json_escape(s.text) << "\",\"t\":" << t
+          << ",\"dir\":" << dir << ",\"gap\":" << gap << ",\"found\":" << (found ? "true" : "false");
+        if (found) o << ",\"t0\":" << r.t0 << ",\"t1\":" << r.t1 << ",\"n\":" << r.n;
+        o << ",\"arch\":" << (arch_ ? "true" : "false") << ",\"ok\":" << (ok ? "true" : "false") << ",\"cut\":" << (cut ? "true" : "false");
+        if (s.kind == 3) o << ",\"cut_cap\":" << (capped ? "true" : "false");
+        o << ",\"ms\":" << steady_ms() - st0 << "}}";
+        return o.str();
+    }
+    // BRG_HIST_NEXT: the nearest run of heard seconds beyond t (dir -1: the newest heard second before t and the
+    // seconds before it while two neighbours are at most gap apart; 1: the oldest after t, forwards) - searched over the
+    // subject's whole recording away from t, within the read limit
+    std::string next_run(uint32_t req, const Subj& s, int64_t t, int dir, int64_t gap) {
+        const int64_t st0 = steady_ms();
+        flush();
+        const bool asc = dir > 0;
+        Run r;
+        r.dir = dir;
+        r.gap = gap;
+        bool ok = true, arch_ = false, capped = false;
+        int64_t from = 0;
+        const int64_t BIG = int64_t{1} << 40;
+        // the minutes searched: dir -1 up to the one holding t - 1, dir 1 from the one holding t + 1
+        const int64_t lo = asc ? floor_div(t + 1, 60) * 60 : -BIG, hi = asc ? BIG : floor_div(t - 1, 60) * 60;
+        int vfo = s.kind == 0 ? s.vfo : -1;
+        int64_t tr = s.kind == 0 ? track_of(s.vfo) : s.kind == 3 ? 0 : s.track;
+        rd_begin();
+        if (db.db && (s.kind <= 1)) {
+            if (tr) {
+                SecMasks c;
+                bool bad = false;
+                int64_t lim_m = INT64_MIN;
+                // (the far end to the second: the seconds of the minute taken by its count. false: the read limit)
+                auto resolve = [&]() {
+                    if (r.exact) return true;
+                    uint64_t x = 0;
+                    if (!sec_mask(tr, r.pa, asc, c, &x, &bad)) return false;
+                    // (dir 1: its newest heard second; -1: its oldest. None - its seconds not found, the minute's count
+                    // without them: the part known heard, the minute's near edge)
+                    r.cur = asc ? r.pa : r.pa + 59;
+                    for (int i = 0; i < 60; i++) {
+                        const int sc = asc ? 59 - i : i;
+                        if (x >> sc & 1) {
+                            r.cur = r.pa + sc;
+                            break;
+                        }
+                    }
+                    r.exact = true;
+                    return true;
+                };
+                ok = each_heard_min(tr, lo, hi, asc, [&](int64_t m, int non, bool ar) {
+                    arch_ = arch_ || ar;
+                    const bool straddle = asc ? m <= t : m + 59 >= t;
+                    // a minute's heard seconds are in m..m + 59; the run's far end in cur (or in pa..pa + 59): the
+                    // distance between them at best / at worst
+                    if (r.started) {
+                        const int64_t clo = r.exact ? r.cur : r.pa, chi = r.exact ? r.cur : r.pa + 59;
+                        const int64_t best = asc ? m - chi : clo - (m + 59), worst = asc ? (m + 59) - clo : chi - m;
+                        if (best > gap) {
+                            if (!resolve()) {
+                                lim_m = r.pa;
+                                return false;
+                            }
+                            r.finish();
+                            return false;
+                        }
+                        // (no break inside the minute either: every second heard, or its unheard ones fewer than the gap)
+                        const bool whole = !straddle && (non == 60 || gap >= 61 - non);
+                        if (whole && worst <= gap) {
+                            r.n += non;
+                            if (non == 60) {
+                                r.exact = true;
+                                r.cur = asc ? m + 59 : m;
+                            } else {
+                                r.exact = false;
+                                r.pa = m;
+                            }
+                            return true;
+                        }
+                        if (!resolve()) {
+                            lim_m = r.pa;
+                            return false;
+                        }
+                    }
+                    if (non == 60 && !straddle) {
+                        r.seg(m, m + 59, 60);
+                    } else {
+                        uint64_t x = 0;
+                        if (!sec_mask(tr, m, asc, c, &x, &bad)) {
+                            lim_m = m;
+                            return false;
+                        }
+                        r.mask(m, x, t);
+                    }
+                    return !r.done;
+                }, &from, true);
+                if (r.started && !r.done && !r.exact && !resolve()) lim_m = r.pa;
+                if (!r.exact) {
+                    // (not read to the second: the part known heard - the run's end inside that minute)
+                    r.cur = asc ? r.pa : r.pa + 59;
+                    r.exact = true;
+                }
+                if (bad) ok = false;
+                if (lim_m != INT64_MIN) {
+                    // (the read limit reached while a minute's seconds were read: nothing from that minute on)
+                    rd_cut_ = true;
+                    from = asc ? lim_m - 1 : lim_m + 60;
+                }
+            }
+        } else if (db.db) {
+            std::vector<int64_t> trs;
+            if (s.kind == 2) trs.push_back(s.track);
+            else trs = x_tracks(s.plugin, s.tid, asc ? t + 1 : -BIG, asc ? BIG : t - 1, asc, &capped);
+            const std::set<std::string> want{s.tid};
+            // per minute: which pieces' points are needed - the minute holding t (its seconds on both sides), two tracks
+            // whose first..last overlap (a second heard on both is one second), a piece whose seconds may be more than
+            // the gap apart inside it (l - f > gap and not every second between heard)
+            const MinHook hook = [&](std::vector<bids::DPiece*>& ps) {
+                std::vector<std::pair<bids::DPiece*, const bids::DId*>> hit;
+                for (auto* p : ps)
+                    for (const auto& x : p->ids)
+                        if (x.tid == s.tid) hit.push_back({p, &x});
+                for (auto& [p, x] : hit) {
+                    if (x->have_pts) continue;
+                    const int64_t f = p->t0 + x->f, l = p->t0 + x->l;
+                    bool w = asc ? (f <= t && l > t) : (f < t && l >= t);
+                    w = w || (x->l - x->f > gap && x->npts < x->l - x->f + 1);
+                    for (auto& [p2, x2] : hit)
+                        if (p2 != p && !(p2->t0 + x2->l < f || p2->t0 + x2->f > l)) w = true;
+                    p->want_pts = p->want_pts || w;
+                }
+            };
+            int64_t cm = asc ? INT64_MIN : INT64_MAX;   // the minute being gathered
+            struct Sg {
+                int64_t a, b, n;
+            };
+            std::vector<Sg> sgs;
+            std::set<int64_t> secs1;   // (its seconds known one by one: a second on two tracks once)
+            auto close_min = [&] {
+                for (int64_t x : secs1) sgs.push_back({x, x, 1});
+                secs1.clear();
+                std::sort(sgs.begin(), sgs.end(), [&](const Sg& a, const Sg& b) { return asc ? a.a < b.a : a.b > b.b; });
+                for (const auto& g : sgs) r.seg(g.a, g.b, g.n);
+                sgs.clear();
+            };
+            if (!trs.empty())
+                ok = each_piece_x(trs, lo, hi, &want, [&](const bids::DPiece& p) { return p.want_pts; }, [&](const bids::DPiece& p) {
+                    if (p.t0 != cm) {
+                        if (cm != (asc ? INT64_MIN : INT64_MAX)) close_min();
+                        cm = p.t0;
+                        r.until(asc ? cm : cm + 59);
+                        if (r.done) return false;
+                    }
+                    if (p.arch) arch_ = true;
+                    for (const auto& x : p.ids) {
+                        if (x.tid != s.tid) continue;
+                        if (x.have_pts) {
+                            for (const auto& q : x.pts) {
+                                const int64_t sec = p.t0 + q.sec;
+                                if (asc ? sec > t : sec < t) secs1.insert(sec);
+                            }
+                        } else {
+                            // (the head: no second beyond t's side lost - hook - and no gap inside)
+                            const int64_t f = p.t0 + x.f, l = p.t0 + x.l;
+                            if (asc ? f > t : l < t) sgs.push_back({f, l, x.npts});
+                        }
+                    }
+                    return true;
+                }, false, &from, asc, &hook);
+            if (cm != (asc ? INT64_MIN : INT64_MAX) && !r.done) close_min();
+        }
+        bool cut = rd_end();
+        if (!r.done && r.started) {
+            // the end of what was read: complete when nothing unread can join (all of it beyond the gap). Under a cut the
+            // minutes complete are those past from (a minute key or a bound): unread seconds dir -1 before the minute
+            // at or after from, dir 1 from the minute after the one holding from
+            const int64_t edge = asc ? floor_div(from, 60) * 60 + 60 : floor_div(from + 59, 60) * 60 - 1;
+            if (!cut) r.finish();
+            else if (asc ? edge - r.cur > gap : r.cur - edge > gap) {
+                r.finish();
+                cut = false;
+            } else {
+                r.finish();
+            }
+        } else if (r.done) {
+            cut = false;
+        }
+        return next_json(req, s, vfo, tr, t, dir, gap, r, arch_, ok, cut, st0, capped);
+    }
+
+    // BRG_HIST_ACT: heard seconds per row (BRG_HIST_Q's grid; 0:0 the subject's whole recording) - binary type 12 sub 4
+    std::string activity(uint32_t req, const Subj& s, int64_t t0, int64_t t1, int rows) {
+        flush();
+        int vfo = s.kind == 0 ? s.vfo : -1;
+        int64_t tr = s.kind == 0 ? track_of(s.vfo) : s.kind == 3 ? 0 : s.track;
+        uint32_t flags = 0;
+        const bool whole = t0 == 0 && t1 == 0;
+        std::vector<int64_t> trs;
+        bool capped = false;
+        const int64_t BIG = int64_t{1} << 40;
+        if (db.db) {
+            if (s.kind <= 1) {
+                if (tr) trs.push_back(tr);
+            } else if (s.kind == 2) {
+                trs.push_back(s.track);
+            } else {
+                trs = whole ? x_tracks(s.plugin, s.tid, -BIG, BIG, false, &capped) : x_tracks(s.plugin, s.tid, t0, t1 - 1, false, &capped);
+            }
+        }
+        if (whole && !trs.empty()) {
+            // the span: a VFO / track - its recording (the oldest held, the track's last second); an ID - its directory's
+            int64_t a = INT64_MAX, b = INT64_MIN;
+            if (s.kind <= 1) {
+                int64_t first = 0, last = 0;
+                {
+                    std::lock_guard<std::mutex> lk(SH().mu);
+                    auto it = SH().tracks.find(tr);
+                    if (it != SH().tracks.end()) first = it->second.first_s, last = it->second.last_s;
+                    for (const auto& f : SH().files)
+                        if (f.ok && f.store == SH().store)
+                            for (const auto& x : f.tracks)
+                                if (x.id == tr && x.mins > 0) a = std::min(a, f.t0);
+                }
+                const int64_t sm = db.scalar(("SELECT IFNULL(MIN(t), " + std::to_string(INT64_MAX) + ") FROM mins").c_str());
+                a = std::max(first, std::min(a, sm));
+                b = last + 1;
+                if (a == INT64_MAX || a >= b) a = b = 0;
+            } else {
+                for (const auto& e : s.kind == 2 ? std::vector<XE>{} : x_dir(s.plugin, s.tid))
+                    if (std::find(trs.begin(), trs.end(), e.track) != trs.end()) a = std::min(a, e.first), b = std::max(b, e.last + 1);
+                if (s.kind == 2) {
+                    const DirE d = dir_of(s.track, s.tid);
+                    if (d.found) a = d.first, b = d.last + 1;
+                }
+                if (a == INT64_MAX) a = b = 0;
+            }
+            // (whole minutes: a minute's row is the one of its middle - the first and the last minute inside the span)
+            if (b > a) {
+                a = floor_div(a, 60) * 60;
+                b = floor_div(b - 1, 60) * 60 + 60;
+            }
+            t0 = a;
+            t1 = b;
+        }
+        std::vector<double> cnt(static_cast<size_t>(rows), 0.0);
+        double c0 = t0, c1 = t1;
+        if (t1 > t0) {
+            // (the rows' kind whatever is found: per-minute rows; a VFO's / track's rows under a minute coarse)
+            const double bin = static_cast<double>(t1 - t0) / rows;
+            if (bin >= 60) flags |= 8;
+            else if (s.kind <= 1) flags |= 32;
+            if (s.kind >= 2) c0 = static_cast<double>(std::max(t0, t1 - ID_SPAN_MAX_S));
+        }
+        if (t1 > t0 && !trs.empty()) {
+            const double bin = static_cast<double>(t1 - t0) / rows;
+            const bool fine = bin < 60;
+            auto row_of = [&](double tc) { return static_cast<int>(std::floor((t1 - tc) / bin)); };
+            rd_begin();
+            if (s.kind <= 1) {
+                // (a VFO / track: its heard minutes - rows of a minute or more: the minute in the row of its middle, as
+                // BRG_HIST_Q's per-minute rows; shorter rows: the minute's heard seconds spread over its 60 - coarse)
+                int64_t from = 0;
+                bool ar = false;
+                if (!each_heard_min(tr, t0 - 59, t1 - 1, false, [&](int64_t m, int non, bool a) {
+                        ar = ar || a;
+                        if (!fine) {
+                            const int r = row_of(m + 30.0);
+                            if (r >= 0 && r < rows) cnt[static_cast<size_t>(r)] += non;
+                        } else {
+                            for (int i = 0; i < 60; i++) {
+                                const int64_t sec = m + i;
+                                if (sec < t0 || sec >= t1) continue;
+                                const int r = row_of(sec + 0.5);
+                                if (r >= 0 && r < rows) cnt[static_cast<size_t>(r)] += non / 60.0;
+                            }
+                        }
+                        return true;
+                    }, &from, false))
+                    flags |= 2;
+                if (ar) flags |= 1;
+                if (rd_end()) {
+                    flags |= 16;
+                    c0 = std::min<double>(c1, std::max<double>(t0, static_cast<double>(floor_div(from + 59, 60) * 60)));
+                }
+            } else {
+                // (an ID / X: its points, covering at most the newest span_max - rows of a minute or more from the pieces'
+                // heads (a minute in the row of its middle; a minute heard on two tracks whose first..last overlap: their
+                // points, a second on both once), shorter rows from the points)
+                const int64_t cs = std::max(t0, t1 - ID_SPAN_MAX_S);
+                const int64_t lo = floor_div(cs, 60) * 60;   // (the minute holding the span's start: its seconds before cs not counted in rows under a minute)
+                c0 = static_cast<double>(cs);
+                const std::set<std::string> want{s.tid};
+                const MinHook hook = [&](std::vector<bids::DPiece*>& ps) {
+                    std::vector<std::pair<bids::DPiece*, const bids::DId*>> hit;
+                    for (auto* p : ps)
+                        for (const auto& x : p->ids)
+                            if (x.tid == s.tid) hit.push_back({p, &x});
+                    for (auto& [p, x] : hit) {
+                        if (fine) {
+                            p->want_pts = true;
+                            continue;
+                        }
+                        for (auto& [p2, x2] : hit)
+                            if (p2 != p && !(x2->l < x->f || x2->f > x->l)) p->want_pts = true;
+                    }
+                };
+                int64_t cm = INT64_MAX, from = lo;
+                std::set<int64_t> secs1;
+                int64_t heads = 0;
+                auto close_min = [&] {
+                    if (cm == INT64_MAX) return;
+                    if (!fine) {
+                        const int r = row_of(cm + 30.0);
+                        if (r >= 0 && r < rows) cnt[static_cast<size_t>(r)] += static_cast<double>(heads + static_cast<int64_t>(secs1.size()));
+                    } else {
+                        for (int64_t sec : secs1) {
+                            if (sec < c0 || sec >= t1) continue;
+                            const int r = row_of(sec + 0.5);
+                            if (r >= 0 && r < rows) cnt[static_cast<size_t>(r)] += 1;
+                        }
+                    }
+                    secs1.clear();
+                    heads = 0;
+                };
+                if (!each_piece_x(trs, lo, t1 - 1, &want, [&](const bids::DPiece& p) { return p.want_pts; }, [&](const bids::DPiece& p) {
+                        if (p.t0 != cm) {
+                            close_min();
+                            cm = p.t0;
+                        }
+                        if (p.arch) flags |= 1;
+                        for (const auto& x : p.ids) {
+                            if (x.tid != s.tid) continue;
+                            if (x.have_pts)
+                                for (const auto& q : x.pts) secs1.insert(p.t0 + q.sec);
+                            else
+                                heads += x.npts;
+                        }
+                        return true;
+                    }, false, &from, false, &hook))
+                    flags |= 2;
+                close_min();
+                if (rd_end()) {
+                    flags |= 16;
+                    c0 = std::min<double>(c1, std::max<double>(c0, static_cast<double>(floor_div(from + 59, 60) * 60)));
+                }
+            }
+        } else if (!(t1 > t0)) {
+            c0 = c1 = 0;
+        }
+        if (capped) flags |= 64;
+        // (rows older than the part covered: unknown - 0)
+        std::string m;
+        put<uint32_t>(m, BRG_HIST_BIN_TYPE);
+        put<uint32_t>(m, 4);
+        put<uint32_t>(m, req);
+        put<int32_t>(m, vfo);
+        put<int64_t>(m, s.kind == 3 ? 0 : tr);
+        put<double>(m, static_cast<double>(t0));
+        put<double>(m, static_cast<double>(t1));
+        put<uint32_t>(m, static_cast<uint32_t>(rows));
+        put<uint32_t>(m, flags);
+        put<double>(m, c0);
+        put<double>(m, c1);
+        for (int r = 0; r < rows; r++) put<uint16_t>(m, static_cast<uint16_t>(std::clamp<long>(std::lround(cnt[static_cast<size_t>(r)]), 0, 65535)));
+        return m;
     }
 
     // every stored second of a track with t in [lo, hi] - the archives' (older)
@@ -6352,7 +7453,10 @@ std::string status_message() {
         o << ",\"hdg\":" << hdg_now_json();
     }
     // IDs in the history: the capability (v: the questions of "IDs in the history (2026-12-05)") and the switch
-    o << ",\"ids\":{\"v\":1,\"on\":" << (g_ids_on.load() ? "true" : "false") << ",\"span_max\":" << ID_SPAN_MAX_S << ",\"dropped\":" << g_qi_lost.load() << "}";
+    // (2026-12-06: across 1 - BRG_HIST_IDW and the X handle; nav 1 - BRG_HIST_NEXT / BRG_HIST_ACT)
+    o << ",\"ids\":{\"v\":1,\"on\":" << (g_ids_on.load() ? "true" : "false") << ",\"span_max\":" << ID_SPAN_MAX_S << ",\"dropped\":" << g_qi_lost.load()
+      << ",\"across\":1}";
+    o << ",\"nav\":1";
     // the earlier frequencies' list: its version (BRG_HIST_TRACKS answers the list; a page asks again when this moves)
     tk_refresh_locked();
     o << ",\"tracks_ver\":" << S.tk_ver;
@@ -6376,13 +7480,14 @@ std::string status_message() {
 // worker's queue (the page's flushes and the rotation's deletes wait behind it)
 std::mutex pq_mu;
 std::map<std::tuple<uint64_t, int, int>, std::function<void()>> pq;
-constexpr int Q_VFOS = 16;   // VFO numbers a question may name: 0 .. 15 (the receiver's VFOs); per page <= 4 x 18 queued
+constexpr int Q_VFOS = 16;   // VFO numbers a question may name: 0 .. 15 (the receiver's VFOs); per page <= 7 x 18 queued
 constexpr int Q_ID = Q_VFOS + 1;   // the slot of a question about an ID (its handle)
-// kind: 0 BRG_HIST_Q, 1 BRG_HIST_AT, 2 BRG_HIST_IDQ, 3 BRG_HIST_IDT
+// kind: 0 BRG_HIST_Q, 1 BRG_HIST_AT, 2 BRG_HIST_IDQ, 3 BRG_HIST_IDT, 4 BRG_HIST_IDW, 5 BRG_HIST_NEXT, 6 BRG_HIST_ACT
 // slot: the VFO, or Q_VFOS for a question by track (an earlier frequency: one queued per page and kind, whatever track),
-// Q_ID for one by an ID's handle
+// Q_ID for one by an ID's handle (I or X) and BRG_HIST_IDW
+constexpr int Q_KINDS = 7;
 bool post_question(uint64_t page, int kind, int slot, std::function<void()> f) {
-    if (slot < 0 || slot > Q_ID || kind < 0 || kind > 3) return false;   // (no such VFO: refused - the bound per page holds whatever the numbers)
+    if (slot < 0 || slot > Q_ID || kind < 0 || kind >= Q_KINDS) return false;   // (no such VFO: refused - the bound per page holds whatever the numbers)
     if (!page) {
         post(std::move(f));
         return true;
@@ -6465,14 +7570,35 @@ bool query(const std::string& cmd, Reply reply, uint64_t page) {
     };
     try {
         // IDs in the history: a question about one ID (BRG_HIST_Q / BRG_HIST_AT with its handle I<track>.<hex>)
-        if ((cmd.rfind("BRG_HIST_Q:", 0) == 0 || cmd.rfind("BRG_HIST_AT:", 0) == 0) && cmd.find(":I") != std::string::npos) {
+        // (an ID on every frequency: the handle X<plugin>.<hex> - the ID on every track it was heard on)
+        if ((cmd.rfind("BRG_HIST_Q:", 0) == 0 || cmd.rfind("BRG_HIST_AT:", 0) == 0) && (cmd.find(":I") != std::string::npos || cmd.find(":X") != std::string::npos)) {
             const bool q = cmd[9] == 'Q';
             const std::vector<std::string> a = split(q ? 11 : 12);
             int64_t tr = 0;
-            std::string tid;
-            if (a.size() < 5 || a.size() > 6 || !digits(a[0], false) || !bids::parse_handle(a[1], &tr, &tid) || !digits(a[2], true) || !digits(a[3], true) ||
-                (a.size() > 5 && !digits(a[5], false)))
+            std::string tid, plugin;
+            const bool x = a.size() > 1 && !a[1].empty() && a[1][0] == 'X';
+            if (a.size() < 5 || a.size() > 6 || !digits(a[0], false) || !(x ? bids::parse_xhandle(a[1], &plugin, &tid) : bids::parse_handle(a[1], &tr, &tid)) ||
+                !digits(a[2], true) || !digits(a[3], true) || (a.size() > 5 && !digits(a[5], false)))
                 return false;
+            if (x) {
+                const uint32_t req = static_cast<uint32_t>(std::stoul(a[0]));
+                const int64_t t0 = std::stoll(a[2]), t1 = std::stoll(a[3]);
+                const int frame = a.size() > 5 ? std::stoi(a[5]) : 0;
+                if (frame < 0 || frame > 4) return false;
+                if (q) {
+                    if (!digits(a[4], false)) return false;
+                    const int rows = std::stoi(a[4]);
+                    if (rows < 1 || rows > 2000 || t1 <= t0 || t0 < 0) return false;
+                    if (t1 - t0 > ID_SPAN_MAX_S) return refuse(req, "BRG_HIST_Q", "an ID's history: at most " + std::to_string(ID_SPAN_MAX_S / 86400) + " days a question");
+                    return post_question(page, 0, Q_ID, [=] { if (g_worker) reply(g_worker->x_hist(req, plugin, tid, t0, t1, rows, frame), true); });
+                }
+                if (a[4].empty() || a[4].size() > 24 || a[4].find_first_not_of("0123456789.-+eE") != std::string::npos) return false;
+                size_t bn = 0;
+                const double b = std::stod(a[4], &bn);
+                if (bn != a[4].size() || t1 < t0 || t0 < 0 || !is_finite_value(b)) return false;
+                if (t1 - t0 > ID_MOMENT_MAX_S) return refuse(req, "BRG_HIST_AT", "an ID's moment: at most " + std::to_string(ID_MOMENT_MAX_S) + " s a question");
+                return post_question(page, 1, Q_ID, [=] { if (g_worker) reply(g_worker->x_at(req, plugin, tid, t0, t1, b < 0 ? -1.0 : wrap360(b), frame), false); });
+            }
             const uint32_t req = static_cast<uint32_t>(std::stoul(a[0]));
             const int64_t t0 = std::stoll(a[2]), t1 = std::stoll(a[3]);
             const int frame = a.size() > 5 ? std::stoi(a[5]) : 0;
@@ -6514,6 +7640,16 @@ bool query(const std::string& cmd, Reply reply, uint64_t page) {
                 !digits(a[6], false))
                 return false;
             const uint32_t req = static_cast<uint32_t>(std::stoul(a[0]));
+            if (!a[1].empty() && a[1][0] == 'X') {
+                // BRG_HIST_IDT:<req>:X<plugin>.<hex>:<t0 s>:<t1 s>:<rows>:<frame>:<max> - an entry per track of the ID
+                std::string plugin, tid;
+                if (a.size() != 7 || !bids::parse_xhandle(a[1], &plugin, &tid)) return false;
+                const int64_t t0 = std::stoll(a[2]), t1 = std::stoll(a[3]);
+                const int rows = std::stoi(a[4]), frame = std::stoi(a[5]), mx = std::stoi(a[6]);
+                if (rows < 1 || rows > 2000 || t1 <= t0 || t0 < 0 || frame < 0 || frame > 4 || mx < 1 || mx > 64) return false;
+                if (t1 - t0 > ID_SPAN_MAX_S) return refuse(req, "BRG_HIST_IDT", "ID traces: at most " + std::to_string(ID_SPAN_MAX_S / 86400) + " days a question");
+                return post_question(page, 3, Q_ID, [=] { if (g_worker) reply(g_worker->ids_traces_x(req, plugin, tid, t0, t1, rows, frame, mx), true); });
+            }
             int vfo;
             int64_t track;
             if (!strict_who(a[1]) || !who(a[1], &vfo, &track) || (!track && (vfo < 0 || vfo >= Q_VFOS))) return false;
@@ -6534,6 +7670,75 @@ bool query(const std::string& cmd, Reply reply, uint64_t page) {
             if (rows < 1 || rows > 2000 || t1 <= t0 || t0 < 0 || frame < 0 || frame > 4 || mx < 1 || mx > 64) return false;
             if (t1 - t0 > ID_SPAN_MAX_S) return refuse(req, "BRG_HIST_IDT", "ID traces: at most " + std::to_string(ID_SPAN_MAX_S / 86400) + " days a question");
             return post_question(page, 3, track ? Q_VFOS : vfo, [=] { if (g_worker) reply(g_worker->ids_traces(req, vfo, track, t0, t1, rows, frame, mx, hs), true); });
+        }
+        // ---- an ID on every frequency, jumping to activity (2026-12-06)
+        // a subject: a VFO (0..15), T<track>, I<track>.<hex>, X<plugin>.<hex> - 0 malformed (no answer), 1 right, 2 a
+        // VFO number the receiver has no question slot for (refused: an unknown subject)
+        auto subject = [&](const std::string& v, Worker::Subj* s) {
+            s->text = v;
+            if (v.empty()) return 0;
+            if (v[0] == 'I') {
+                // (as the receiver writes it: lowercase hex, an ID text, the track's digits without a leading 0)
+                s->kind = 2;
+                return bids::parse_handle(v, &s->track, &s->tid) && !s->tid.empty() && bids::handle(s->track, s->tid) == v ? 1 : 0;
+            }
+            if (v[0] == 'X') {
+                s->kind = 3;
+                return bids::parse_xhandle(v, &s->plugin, &s->tid) ? 1 : 0;
+            }
+            if (!strict_who(v) || !who(v, &s->vfo, &s->track)) return 0;
+            if (v[0] == 'T') {
+                s->kind = 1;
+                return 1;
+            }
+            s->kind = 0;
+            return s->vfo >= 0 && s->vfo < Q_VFOS ? 1 : 2;
+        };
+        auto slot_of = [](const Worker::Subj& s) { return s.kind == 0 ? s.vfo : s.kind == 1 ? Q_VFOS : Q_ID; };
+        if (cmd.rfind("BRG_HIST_IDW:", 0) == 0) {
+            // BRG_HIST_IDW:<req>:<plugin>:<hex of the ID text> - where the ID was heard (the directory)
+            const std::vector<std::string> a = split(13);
+            std::string tid;
+            if (a.size() != 3 || !digits(a[0], false) || !bids::plugin_ok(a[1]) || a[2].empty() || a[2].size() > 600 || !bids::unhex_lc(a[2], &tid)) return false;
+            const uint32_t req = static_cast<uint32_t>(std::stoul(a[0]));
+            const std::string plugin = a[1];
+            return post_question(page, 4, Q_ID, [=] { if (g_worker) reply(g_worker->ids_where(req, plugin, tid), false); });
+        }
+        if (cmd.rfind("BRG_HIST_NEXT:", 0) == 0) {
+            // BRG_HIST_NEXT:<req>:<subject>:<t>:<dir -1 | 1>:<gap 1..86400> - the nearest run of heard seconds beyond t
+            const std::vector<std::string> a = split(14);
+            if (a.size() != 5 || !digits(a[0], false)) return false;
+            const uint32_t req = static_cast<uint32_t>(std::stoul(a[0]));
+            Worker::Subj s;
+            const int sk = subject(a[1], &s);
+            // (t: epoch seconds, digits with an optional fraction - floored)
+            const std::string& ts = a[2];
+            const size_t dot = ts.find('.');
+            const std::string ti = ts.substr(0, dot);
+            if (!digits(ti, false) || ti.size() > 12 || (dot != std::string::npos && (dot + 1 >= ts.size() || ts.size() - dot - 1 > 9 ||
+                                                                                     ts.find_first_not_of("0123456789", dot + 1) != std::string::npos)))
+                return false;
+            if ((a[3] != "-1" && a[3] != "1") || !digits(a[4], false) || a[4].size() > 5) return false;
+            const int64_t t = std::stoll(ti), gap = std::stoll(a[4]);
+            const int dir = a[3] == "1" ? 1 : -1;
+            if (gap < 1 || gap > 86400 || sk == 0) return false;
+            if (sk == 2) return refuse(req, "BRG_HIST_NEXT", "no such VFO: " + a[1]);
+            return post_question(page, 5, slot_of(s), [=] { if (g_worker) reply(g_worker->next_run(req, s, t, dir, gap), false); });
+        }
+        if (cmd.rfind("BRG_HIST_ACT:", 0) == 0) {
+            // BRG_HIST_ACT:<req>:<subject>:<t0 s>:<t1 s>:<rows 1..2000> - heard seconds per row (0:0 the whole recording)
+            const std::vector<std::string> a = split(13);
+            if (a.size() != 5 || !digits(a[0], false) || !digits(a[2], false) || !digits(a[3], false) || !digits(a[4], false) || a[2].size() > 12 ||
+                a[3].size() > 12 || a[4].size() > 4)
+                return false;
+            const uint32_t req = static_cast<uint32_t>(std::stoul(a[0]));
+            Worker::Subj s;
+            const int sk = subject(a[1], &s);
+            const int64_t t0 = std::stoll(a[2]), t1 = std::stoll(a[3]);
+            const int rows = std::stoi(a[4]);
+            if (sk == 0 || rows < 1 || rows > 2000 || (t1 <= t0 && !(t0 == 0 && t1 == 0))) return false;
+            if (sk == 2) return refuse(req, "BRG_HIST_ACT", "no such VFO: " + a[1]);
+            return post_question(page, 6, slot_of(s), [=] { if (g_worker) reply(g_worker->activity(req, s, t0, t1, rows), true); });
         }
         if (cmd.rfind("BRG_HIST_Q:", 0) == 0) {
             // BRG_HIST_Q:<req>:<vfo | T<track>>:<t0 s>:<t1 s>:<rows>

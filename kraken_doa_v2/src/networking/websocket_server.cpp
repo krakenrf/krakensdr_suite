@@ -1487,7 +1487,9 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
             // a histogram, the lobe at a time, a VFO's live waterfall
             if (message.starts_with("BRG_HIST_Q:") || message.starts_with("BRG_HIST_AT:") ||
                 message.starts_with("BRG_HIST_LIVE:") || message.starts_with("BRG_HIST_TRACKS:") ||
-                message.starts_with("BRG_HIST_IDQ:") || message.starts_with("BRG_HIST_IDT:")) {
+                message.starts_with("BRG_HIST_IDQ:") || message.starts_with("BRG_HIST_IDT:") ||
+                message.starts_with("BRG_HIST_IDW:") || message.starts_with("BRG_HIST_NEXT:") ||
+                message.starts_with("BRG_HIST_ACT:")) {
                 bh_page_command(ws, message);
                 return;
             }

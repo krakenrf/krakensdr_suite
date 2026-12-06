@@ -576,6 +576,36 @@ bool decode_mins2(const void* data, size_t len, int64_t track, std::vector<MinRo
     }
     return h.p == h.e;
 }
+bool decode_mins_cols_(const void* data, size_t len, int64_t track, std::vector<MinRow>* out) {
+    R h{static_cast<const uint8_t*>(data), static_cast<const uint8_t*>(data) + len};
+    if (h.u8() != T_MINS || h.u8() != CODEC_MINS) return false;
+    const uint64_t n = h.uv(), parts = h.uv();
+    if (!h.ok || n > static_cast<uint64_t>(BLOCK_ROWS_MAX) || parts != 6) return false;
+    std::string body;
+    if (!part(h, n * 100 + 5 * ((n + 7) / 8) + 64, true, &body)) return false;
+    R r{reinterpret_cast<const uint8_t*>(body.data()), reinterpret_cast<const uint8_t*>(body.data()) + body.size()};
+    std::vector<int64_t> c[8];
+    for (int i = 0; i < 8; i++)
+        if (!get_ints(r, n, i == 0, &c[i])) return false;
+    if (static_cast<uint64_t>(r.e - r.p) != 5 * ((n + 7) / 8)) return false;   // (the five presence bitmaps end the part)
+    const size_t base = out->size();
+    out->resize(base + n);
+    for (size_t i = 0; i < n; i++) {
+        MinRow& x = (*out)[base + i];
+        if (c[0][i] == NONE) return false;
+        x.t = c[0][i];
+        x.track = track;
+        x.nsec = c[1][i] == NONE ? 0 : to_int(c[1][i]);
+        x.non = c[2][i] == NONE ? 0 : to_int(c[2][i]);
+        x.nfr = c[3][i] == NONE ? 0 : to_int(c[3][i]);
+        x.snr = to_int(c[4][i]);
+        x.ngps = to_int(c[5][i]);
+        x.ncmp = to_int(c[6][i]);
+        x.nfix = to_int(c[7][i]);
+        x.arch = true;
+    }
+    return true;
+}
 bool decode_mins_(const void* data, size_t len, int64_t track, std::vector<MinRow>* out, unsigned frames) {
     if (len >= 2 && static_cast<const uint8_t*>(data)[1] == CODEC_MINS) return decode_mins2(data, len, track, out, frames);
     std::string body;
@@ -618,6 +648,12 @@ bool decode_mins_(const void* data, size_t len, int64_t track, std::vector<MinRo
 bool decode_mins(const void* data, size_t len, int64_t track, std::vector<MinRow>* out, unsigned frames) {
     const size_t n0 = out->size();
     if (decode_mins_(data, len, track, out, frames)) return true;
+    out->resize(n0);
+    return false;
+}
+bool decode_mins_cols(const void* data, size_t len, int64_t track, std::vector<MinRow>* out) {
+    const size_t n0 = out->size();
+    if (decode_mins_cols_(data, len, track, out)) return true;
     out->resize(n0);
     return false;
 }
@@ -1100,6 +1136,41 @@ bool File::block_data(int64_t id, std::string* data) {
         rc_ = rc == SQLITE_DONE ? 0 : sqlite3_extended_errcode(db_);   // (0: the block is not there - the file changed)
     }
     sqlite3_finalize(st);
+    return ok;
+}
+
+bool File::block_cols(int64_t id, std::string* data) {
+    sqlite3_blob* b = nullptr;
+    if (!db_ || sqlite3_blob_open(db_, "main", "blocks", "data", id, 0, &b) != SQLITE_OK) {
+        rc_ = db_ ? sqlite3_extended_errcode(db_) : SQLITE_CANTOPEN;
+        if (b) sqlite3_blob_close(b);
+        return false;
+    }
+    const int total = sqlite3_blob_bytes(b);
+    // the header (u8 table, u8 codec, uv rows, uv parts, uv raw, uv deflated): at most 2 + 4 x 10 bytes
+    int n = std::min(total, 42);
+    data->assign(static_cast<size_t>(std::max(n, 0)), '\0');
+    bool ok = n > 0 && sqlite3_blob_read(b, data->data(), n, 0) == SQLITE_OK;
+    if (ok) {
+        R h{reinterpret_cast<const uint8_t*>(data->data()), reinterpret_cast<const uint8_t*>(data->data()) + data->size()};
+        ok = h.u8() == T_MINS && h.u8() == CODEC_MINS;
+        h.uv();
+        h.uv();
+        h.uv();
+        const uint64_t zl = h.uv();
+        const uint64_t end = static_cast<uint64_t>(h.p - reinterpret_cast<const uint8_t*>(data->data())) + zl;
+        ok = ok && h.ok && end <= static_cast<uint64_t>(total);
+        if (ok && end > static_cast<uint64_t>(n)) {
+            data->resize(static_cast<size_t>(end));
+            ok = sqlite3_blob_read(b, data->data() + n, static_cast<int>(end) - n, n) == SQLITE_OK;
+        } else if (ok) {
+            data->resize(static_cast<size_t>(end));
+        }
+        if (!ok) rc_ = RC_DECODE;
+    } else {
+        rc_ = sqlite3_extended_errcode(db_);
+    }
+    sqlite3_blob_close(b);
     return ok;
 }
 

@@ -2688,6 +2688,202 @@ page change plus `BRG_HIST_AT` per second, which exists), a per-ID delete (needs
 moderate), IDs in `BRG_HIST_LIVE` (moderate: the open pieces are in the worker), the AI assistant (an MCP tool over
 `ids_list` / `id_at`: cheap).
 
+### An ID on every frequency, jumping to activity (2026-12-06)
+
+Two additions for the page, reading only - nothing is stored differently (`bearing_history.cpp` "an ID on every
+frequency, jumping to activity": `x_dir` / `x_tracks`, `ids_where`, `x_hist`, `x_at`, `ids_traces_x`,
+`each_heard_min`, `sec_mask`, `next_run`, `activity`; `bearing_ids.cpp` `xhandle` / `parse_xhandle`,
+`plugin_ok`, `unhex_lc`). The contract both authors worked from was the orchestrator's NAV_WIRE (job c76725df);
+this is the wire as built - where it differs from that file, the paragraph says so ("deviation").
+
+1. **One ID across frequencies.** The history is keyed by track (a frequency) + ID text, so a trunked radio that
+   talks on another voice channel at every call has its history on several tracks. One radio = the same ID text
+   AND the same plugin (the directory `ids` holds both; "1203" of `p25` on two channels is one radio, "1203" of
+   `ism` something else; an empty plugin matches only entries without one). `BRG_HIST_IDW` lists its tracks; the
+   handle `X<plugin>.<hex>` asks the existing forms over all of them.
+2. **Jumping to activity.** `BRG_HIST_NEXT` finds the nearest run of heard seconds before / after a time over the
+   subject's whole recording; `BRG_HIST_ACT` counts heard seconds per row over a long span (the overview strip).
+
+**Indexes** (additive, built at the store's open - `CREATE INDEX IF NOT EXISTS`, an older program ignores them):
+- `ids_tp ON ids(tid, plugin)`: the directory's entries of an ID text without a scan (IDW, the X handle's
+  tracks). The directory is keyed (track, tid): without it IDW scans every entry.
+- `mins_on ON mins(track, t, non) WHERE non > 0`: a track's heard minutes in time order without reading the
+  minute rows (their histograms are inline in the row: a scan of `mins` reads them). Partial: only heard minutes,
+  so a long silence costs nothing to skip.
+Built on a store of 300,200 directory entries + 80,640 minute rows: 162 ms once (the first open after the
+update); query plans checked (`t_nav idw`: `SEARCH ids USING INDEX ids_tp (tid=?)`, `SEARCH mins USING COVERING
+INDEX mins_on (track=? AND t>? AND t<?)`).
+
+**"Heard"** - one meaning per subject, the seconds its `BRG_HIST_Q` rows count as heard (`on`):
+- An ID (`I` / `X`): a second with a point of it (any track of an X handle; a second heard on two tracks is ONE
+  heard second in NEXT / ACT, and both points count in the X history).
+- A VFO / track: a watched second with a MUSIC frame (`secs.nf` > 0; per minute `mins.non`, the seconds of the
+  minute with frames). A watched second WITHOUT a frame is one whose MUSIC did not run: the VFO's squelch was
+  closed (the FFT squelch, or the Digital squelch of a decoder, which publishes the VFO's DoA only while it has
+  the signal - `publishFromCovariance`). So with the squelch OFF every watched second is heard (the e2e test's
+  P25 VFOs: one run over the whole 130 s, `t_nav_e2e`), and NEXT / ACT of a VFO tell "the VFO was on that
+  frequency with DoA", not "a signal was there"; with a squelch on (the trunk following's voice VFOs always use
+  the Digital squelch) they find the transmissions. The page should say what it jumps to for a VFO.
+- A VFO's ACT counts closed minutes only (the minute rows, as BRG_HIST_Q's per-minute rows): the current minute
+  appears when it closes. NEXT also reads the worker's open minute (its closed seconds are in the store), so a run
+  that ended a few seconds ago is found.
+
+**Wire** (on the transport list: `BRG_HIST_IDW:`, `BRG_HIST_NEXT:`, `BRG_HIST_ACT:`; the X handle rides on the
+`BRG_HIST_Q:` / `BRG_HIST_AT:` / `BRG_HIST_IDT:` entries). Every question runs on the worker thread in the
+per-page queue (`post_question` kinds 4 IDW, 5 NEXT, 6 ACT; slot = the VFO, `Q_VFOS` for a track, `Q_ID` for an I
+/ X handle and IDW: a newer question of the same kind and slot replaces a waiting one).
+
+- Status (`brg_hist`): `"ids":{"v":1,"on",...,"across":1}` and `"nav":1`. A page shows the controls only when the
+  key is in a status received on the current socket.
+- Subjects: `<vfo 0..15>`, `T<track>`, `I<track>.<hex>`, `X<plugin>.<hex>`. `<hex>` = the ID text's UTF-8 as
+  lowercase hex pairs, not empty, <= 600 characters; `<plugin>` `[a-z0-9_]*` (<= 32), `X.<hex>` = the empty
+  plugin; the first `.` separates (a plugin has none). In the new forms an `I` handle must be written as the
+  receiver writes it (lowercase, the track's digits without a leading 0): else no answer. A VFO number 16 or more
+  (the receiver's question slots: 0..15): refused, `{"brg_hist_ids_err":{"req","q":"BRG_HIST_NEXT"|"BRG_HIST_ACT",
+  "err":"no such VFO: <n>"}}` (deviation: the contract's "unknown subject" refusal, made concrete - a VFO 0..15
+  that does not exist answers `found` false / zero rows, as Q does). An unknown track or ID: an answer with
+  nothing in it (as the ID forms). IDs off (`BRG_HIST_IDS:0`) refuses nothing: the stored ones answer.
+
+`BRG_HIST_IDW:<req>:<plugin>:<hex>` - where the ID was heard (the directory only, the whole recording):
+
+    {"brg_hist_idw":{"req":3,"id":"1201","plugin":"p25","total":2,"n":2,"tracks":[
+      {"track":4,"mhz":460.125,"vfo":1,"h":"I4.31323031","label":"Unit 1201","packet":false,"first":s,"last":s,
+       "recorded":k}, ...],"ms":0}}
+
+`tracks`: newest `last` first (then the track), at most 64 (`n`; `total` = all); `vfo` the VFO on the track now,
+-1 none; `mhz` the track's frequency (6 decimals); `h` its I handle; `label` the latest; `recorded` = the
+directory's `npts`. Nowhere: `total` 0, `tracks` []. Malformed (no answer): not 3 fields, a plugin outside
+`[a-z0-9_]*`, the hex empty / odd / uppercase / over 600.
+
+**The X handle** - over the tracks of the ID whose directory first..last meets the span (the reading's start
+first: newest `last` first for the backward forms, oldest `first` first for NEXT forwards), at most 64
+(`X_TRACKS_MAX`); more: the cap is said (below). The read limit (64 MiB, `ID_READ_MAX`) holds over all its tracks
+together (`each_piece_x`: one reading of every track's pieces and blocks, newest first - a cut is the newest part
+of the span over all of them). Same bounds as an I handle (history / traces <= `span_max`, moments <= 3600 s).
+- `BRG_HIST_Q:<req>:X<plugin>.<hex>:<t0>:<t1>:<rows>[:<frame>]` -> type 12 sub 1 as an I handle's, header vfo -1,
+  track 0: the points of all its tracks in one histogram (a second heard on two tracks: both points count -
+  the row's heard share is capped at 1 - 255 - as before); watched = the
+  union of its tracks' watched seconds (rows under a minute: a second watched on two tracks once; per-minute rows:
+  the minutes' sum, at most the row's length). `RHT3` trailer flag 64 = more than 64 tracks in the span
+  (deviation: the contract named "flag 4 / `cut_cap`", but the trailer's 4 is taken; 64 is new).
+- `BRG_HIST_AT:<req>:X<plugin>.<hex>:<t0>:<t1>:<b>[:<frame>]` -> an I handle's moment answer with `"id"` = the X
+  handle, `"track"` / `"mhz"` those of the point found (0 / 0 when none), `"plugin"` echoed, `"cut_cap"` (more than
+  64 tracks). The point nearest `b` over every track (b < 0: nearest the middle).
+- `BRG_HIST_IDT:<req>:X<plugin>.<hex>:<t0>:<t1>:<rows>:<frame>:<max 1-64>` (exactly these 7 fields; no handle
+  list) -> type 12 sub 3, header vfo -1 track 0; each entry one TRACK: first string `I<track>.<hex>`, second the
+  track's frequency in Hz as decimal text ("460125000"); rows = that track's trace of the ID, on the grid and with
+  the rules of `ids_traces` (the same float table: an entry equals that track's `BRG_HIST_IDT` trace of the I
+  handle - tested); entries newest heard (in the span) first; `total` = tracks with a point in the span; flag 4 =
+  more tracks than listed (the cap min(max, 64, 290000 / (3 rows + 96)) or more than 64 in the directory), 8
+  per-minute rows, 16 the read limit, 1 / 2 as before.
+
+`BRG_HIST_NEXT:<req>:<subject>:<t>:<dir>:<gap>` - the nearest run of heard seconds beyond `t`:
+
+    {"brg_hist_next":{"req":10,"vfo":-1,"track":0,"h":"<subject as sent>","t":t,"dir":-1,"gap":30,"found":true,
+      "t0":s,"t1":s,"n":k,"arch":false,"ok":true,"cut":false,"cut_cap":false,"ms":1}}
+
+- `dir` -1: the newest heard second < t, extended backwards while two neighbouring heard seconds are at most `gap`
+  apart; 1: the oldest > t, forwards. `t0` / `t1` the run's first / last heard second (inclusive), `n` its heard
+  seconds. `vfo` the VFO asked or -1; `track` the VFO's / track's / I handle's track, 0 for X; `cut_cap` only for
+  X. `t`: digits (<= 12) with an optional fraction of 1-9 digits, floored; `dir` exactly `-1` or `1`; `gap` 1-86400
+  (digits, <= 5). Anything else: no answer.
+- Searched: the subject's whole recording (store and archives) from `t` away, in reading order, within the read
+  limit. `found` false, `cut` false: nothing beyond `t`. `cut` true + `found` false: none within what was read
+  from `t` (the page says so). `cut` true + `found` true: the run is the nearest, its far end as far as read (more
+  of it may lie beyond). A run complete before the limit is never `cut` (its next heard second was seen beyond
+  the gap, or nothing unread can join it). The search never skips: a cut means it stopped at the limit, never a
+  further run reported as the nearest (R-cut).
+- How (VFO / track): its heard minutes from `mins_on`, the open minute and the archives' minute blocks (only the
+  blocks' integer columns: `File::block_cols`), merged in reading order; a minute whose seconds are all heard, or
+  whose unheard ones are fewer than the gap and which lies within the gap of the run, is taken by its count; the
+  run's ends and any minute that may break it are read to the second (`sec_mask`: the store's seconds, ten
+  minutes at once, and the archives' blocks of seconds of every file meeting that minute - a minute's seconds can
+  be in two chunks, one archived). Archive files are opened only when the reading reaches them. (An ID / X: the
+  pieces' heads give first / last / points per minute; the points are decoded only where the head cannot answer:
+  the minute holding `t`, a minute heard on two tracks whose first..last overlap, a minute whose points may hold a
+  gap wider than `gap` inside.)
+
+`BRG_HIST_ACT:<req>:<subject>:<t0>:<t1>:<rows 1-2000>` - heard seconds per row, binary type 12 sub 4,
+little-endian, 64-byte header then rows x u16:
+
+    u32 12, u32 4, u32 req, i32 vfo (-1 none), i64 track (0 for X), f64 t0, f64 t1, u32 rows, u32 flags,
+    f64 c0, f64 c1, then rows x u16 (heard seconds in the row, saturating at 65535; row 0 the newest)
+
+- The grid is BRG_HIST_Q's: row r = [t1 - (r+1) bin, t1 - r bin), bin = (t1 - t0) / rows; rows of a minute or
+  more: each minute in the row of its middle (flag 8), as BRG_HIST_Q's per-minute rows. `t0`, `t1`, `rows` are
+  answered as asked except `0:0`.
+- `0:0` = the subject's whole recording; the header's t0 / t1 say which span, rounded out to whole minutes (so a
+  minute's row is the one of its middle; deviation: the contract left the rounding open). A VFO / track: from its
+  oldest minute held (the archive files' and the store's, not before the track's first second) to its last
+  second; an I handle: its directory entry's first..last; X: the union of its tracks' entries. Nothing: t0 = t1 = 0,
+  c0 = c1 = 0, rows of 0. `t0`, `t1` <= 12 digits, rows <= 4 digits; t1 > t0 or 0:0, else no answer.
+- `c0..c1` the part the counts cover (rows older than c0: unknown, not silent). A VFO / track: its whole span
+  (c0 = t0) unless cut; an ID / X: at most the newest `span_max` (c0 >= t1 - 604800), less under a cut.
+- Flags: 1 archives used, 2 something unreadable, 8 per-minute rows (a minute in the row of its middle - always
+  with a bin >= 60 s; the counts exact), 16 cut by the read limit (c0 says from where; older rows 0), 32 coarse
+  (a VFO's / track's rows under a minute: each heard minute's count spread evenly over its 60 seconds - the minute
+  rows are read, never its seconds), 64 more than 64 tracks (X; deviation: an additive flag the contract did not
+  name). A VFO / track counts closed minutes (as its Q). An ID / X under a minute: the exact seconds with a point
+  (from the points); a minute or more: from the heads (points per minute; a minute heard on two overlapping tracks
+  read from its points, a second once).
+- Cost (VFO / track): the heard minutes' index and the archives' minute-block columns - no block of seconds, no
+  histogram is decoded; the budget asked for no archive block decoded "unless measured cheap": the minute blocks'
+  integer columns (part 0 of a CODEC_MINS block, ~115 bytes a file-day for one VFO) are read - 200 day files in
+  36-49 ms, 23 kB read (`t_nav files`), so they were kept rather than a file-range estimate.
+
+**Costs** (the worker itself, x86 dev machine under load ~4-10, best of 3; `t_nav idw`, `t_nav files 200`, `t_nav
+host 7 100 [x]` - the stores built by the real writer in the worker's loop order: a write every 5.0-5.2 s, a chunk
+every 60 s of writing, archives by the rotation):
+
+  | question | store | time | read |
+  |---|---|---|---|
+  | `BRG_HIST_IDW`, a text on 200 tracks (64 listed) / an ordinary one / one nowhere | 300,200 directory entries over 200 tracks | 0.14 / 0.03 / 0.01 ms | the index |
+  | `BRG_HIST_ACT` VFO `0:0`, 2000 rows (its whole recording) | a VFO heard ~13 min a day for 200 days: 200 archive day files + the store | 36-49 ms (two runs) | 200 files opened, 23 kB |
+  | ... the last 30 days, 720 rows / the last day, 1440 rows / the last hour, 3600 rows (coarse) | the same | 8.7 / 1.9 / 1.9 ms | 30 / 1 / 1 files |
+  | `BRG_HIST_NEXT` VFO from the end, gap 60 (the newest call) | the same | 3.8 ms (before the lazy opening: 52 ms, every file opened) | 2 files, 107 kB (the store's seconds of the run's ends) |
+  | ... from the middle back, gap 60 / forward, gap 1 / from before the start | the same | 4.7 / 4.5 / 4.7 ms | 4 / 2 / 2 files |
+  | ... the worst case: a second VFO watched as long, heard only on the first day - from the end back, every file's minute columns read | the same | 33 ms | 200 files opened, 16 kB |
+  | `BRG_HIST_ACT` X / I `0:0`, 2000 rows (heads, the newest `span_max`) | 7 d x 100 IDs every second, one track (`idp` 64 MB, heads 10 MB) | 208 / 210 ms | 10 MB of heads, 0 points |
+  | `BRG_HIST_ACT` I, the last hour, 3600 rows (points) | the same | 4.4 ms | 386 kB, 61 ID sections |
+  | `BRG_HIST_ACT` VFO `0:0`, 2000 rows | the same | 1.7 ms | 161 kB |
+  | `BRG_HIST_NEXT` X / I from the end, gap 1 - ONE run over the whole week (the worst case within `span_max`) | the same | 227 / 210 ms | 10 MB of heads |
+  | `BRG_HIST_NEXT` X from the middle, back (half the week) | the same | 108 ms | 5 MB |
+  | `BRG_HIST_NEXT` VFO from the end, gap 1 (the whole week one run) | the same | 1.8 ms | 422 kB (minute index) |
+  | `BRG_HIST_ACT` X `0:0` / I (one of its tracks) | 7 d x 100 IDs every second, on 2 tracks 20 min each in turn | 240 / 117 ms | 10 / 5 MB |
+  | `BRG_HIST_NEXT` X, the whole week one run (back / forward) / I (its last 20-min run) | the same | 220 / 233 / 1.1 ms | 10 MB / 21 kB |
+  | `BRG_HIST_Q` X 7 days, 1000 rows / the sum of the two I handles' | the same | 669 / 324 + 359 = 683 ms (0.98 x) | 63.7 MB (the limit: 64 MiB) |
+  | `BRG_HIST_IDT` X 7 days, 2000 rows / the sum per track | the same | 253 / 128 + 120 = 248 ms (1.02 x) | 10 MB of heads |
+  | `BRG_HIST_AT` X 3600 s / the sum per track | the same | 3.9 / 1.3 + 2.4 = 3.7 ms (1.05 x) | 386 kB |
+  | `BRG_HIST_IDW` (2 tracks) | the same | 0.0 ms | |
+
+  Budgets (the work order's; the target is a Pi 4, 3-5 x slower): IDW <= 5 ms - 0.14 ms; X forms <= 1.3 x the sum
+  per track - 0.98-1.05 x (checked by `t_nav host 7 100 x`); ACT of a VFO over 200 files <= 150 ms - 36-49 ms; ACT of an
+  ID / X on 7 d x 100 IDs <= 300 ms - 208-240 ms (checked); NEXT within a day <= 30 ms - 1-5 ms, the worst case over 200 files 33 ms (checked by `t_nav
+  files`, also that a search opens only the files it reaches). Over ~300 ms: an X's `BRG_HIST_Q` over 7 days of IDs heard every second, as the I handle's own (600-775
+  ms in fix round 3's table): it decodes every point (the history's cells need them) and the read limit bounds it
+  (64 MiB over all tracks together - here just under it; more and it is cut, flag 16). NEXT of an ID whose run is
+  longer than `span_max` reads heads past the week, up to the read limit: ~22 ms a MB of heads here, so ~1.4 s at
+  the limit (estimated, a run of ~45 days of 100 IDs heard every second - not a realistic store), then `cut`.
+  In the e2e test (two P25 VFOs, 130 s): every new form answered in 0.2-1.4 ms over the socket.
+
+**Trunked voice VFOs** (the premise of the X handle; `docs/dev/trunk-following.md`, `trunk_follow.cpp`): a voice
+VFO is an ordinary decimator (`DecimatorManager::addDecimator`) set up with the same commands a page sends, so
+its frames reach the history like any VFO's, and its frequency picks its track like any VFO's (`track_for`: the
+VFO's track while it stays within RETUNE_HZ 10 kHz; beyond, a free track within CLAIM_HZ 5 kHz of the new
+frequency, else a new one). So each voice channel of a 12.5 / 25 kHz system has its own track and the radio's
+history is spread over them - what the X handle joins. Found on the way, not changed (storage is not in this
+work's scope):
+- Channels closer than 10 kHz (6.25 kHz systems - NXDN48, dPMR): a voice VFO moved to the neighbouring channel
+  stays on its track (the move is under RETUNE_HZ), whose frequency stays the first channel's: two channels'
+  history on one track, `mhz` the first's. The X handle still finds every point; per-channel separation is lost.
+- Parked between calls the voice VFO is not decimated (`inst->enabled` false) but its MUSIC stays enabled, so it
+  stays WATCHED on the last call's track (rows with nf 0 - not heard). Its track's watched time is not the
+  channel's air time; heard seconds are the calls (the Digital squelch).
+- The retune hold drops the first ~1 s of a call's points (`id_vfo_hold`, the ID rules above); talkers of P25
+  come from its voice LC, so a call's ID points start with the first decoded LC.
+
+**Tests** ("Test history": "An ID on every frequency, jumping to activity").
+
 ## The page ("Bearings" in the panel under the waterfall, every mode)
 
 - Where it lives (since the merge with main's redesign, 2026-11-22): the
@@ -7335,3 +7531,65 @@ yet (its half had not handed back).
   draw (`bhDrawHist` 4-6 ms) - a GPU canvas to be measured on the Pi.
 - Not tested: the real receiver (owed), the Pi's budgets, F5 across a reconnect beyond the view staying where it
   was. The ResizeObserver "loop completed with undelivered notifications" message appears on c046dd28 too.
+
+### An ID on every frequency, jumping to activity: the receiver (2026-12-06)
+
+The receiver half (branch `nav-rx`, the section "An ID on every frequency, jumping to activity" above). Tests in
+the job's scratch (`ua/`), built against the TEST tree's objects (`t/build_t.sh`); every store laid out by the
+real writer in the worker's loop order (a write every 5.0-5.2 s, a chunk every 60 s of writing, the rotation's
+archives) or by `seed_ids.py`'s worker layout.
+
+- `t_nav model <seed> [hours]` - the plain model: 3 VFOs over 4 h (30 h for the long seeds) through a midnight,
+  hourly archives (the model snapshotted from the tables before each archive pass), calls of 3 s - 30 min with
+  four kinds of dropouts, the talkers "1201".."1205" of p25, "1203" also of dmr (VFO 2 before it moves - its own
+  track), "77 x" of dmr; VFO 1 hears VFO 0's calls at the same seconds in some 15-minute blocks (a second on two
+  tracks); VFO 2 retunes at the half (a new track). Checks: the store's own consistency (a minute's `non` = its
+  seconds with frames); IDW = the directory (exact JSON); NEXT at random times (heard seconds, their neighbours,
+  minute edges, both ways, gaps 1-300) and walks over every run both ways against the model's heard seconds;
+  ACT spans incl. `0:0` against the model's counts (per second, per minute; coarse rows within the rounding);
+  X: Q's marginals and heard rows = the per-track sum (one track: the I answer itself), IDT entries = the
+  per-track I traces (equal bytes), AT = the best per-track point; cuts walked over 10 read limits: NEXT never
+  further than the uncut nearest, `cut` only where unread data could join; ACT rows inside `c0..c1` = the uncut
+  answer, older rows 0; X Q a prefix of the uncut rows (the `on` bytes), older rows empty. 25,000-42,000 checks a
+  seed; seeds 1-8 (4 h) and 9-10 (30 h): 0 failures.
+- `t_nav parse` (71 checks): every form's right / malformed / refused cases, the status keys, the queue (a newer
+  NEXT of a page replaces its waiting one; other kinds do not). `t_nav open` (9): the worker's open minute - ACT
+  counts closed minutes only, NEXT reaches its stored seconds. `t_nav xcap` (6): one ID on 70 tracks - every X form
+  takes the 64 newest and says it. `t_nav idw` / `files 200` / `host 7 100 [x]`: the costs (the table above) with
+  their budgets as checks, and that a search opens only the archive files it reaches.
+- Found and fixed on the way: (1) NEXT's `n` one short in seeds 4-6 - a minute's seconds can lie in two chunks
+  (one archived, one in the store) while the per-second reading took the archives only for a minute whose ROW came
+  from an archive: `sec_mask` now reads every archive file that meets the minute and holds seconds of the track;
+  (2) under a cut a block was marked read before the read limit allowed it, and the retry got an empty mask (a
+  short run without `cut`); (3) NEXT opened every archive file up front - 52 ms from the end of a 200-file VFO,
+  3.8 ms with the files opened as the reading reaches them; (4) parse: an `I` handle in uppercase hex and `Xp25.`
+  (no hex) were answered; (5) ACT `0:0` lost the edge minutes' counts (now whole minutes); ACT without any X
+  track in the span had no flags.
+- Mutants (`r3/mutants_nav.py`, 23; each built and run on parse, open, xcap, files 60 - its timing checks not
+  counted - and model seeds 1-3; `r3/run_mutants_nav.sh`): every one caught but one equivalent - "a minute taken
+  whole by its count with gap >= 60 - non" (instead of 61 - non): a minute is taken whole only when its far edge is
+  within the gap of the run (worst <= gap), and that alone makes gap >= 60 >= 61 - non for any heard minute, so the
+  count rule never decides (kept as written: it states the reason). The first round's survivors and what caught
+  them: the worker's open minute counted by ACT (the `open` mode was written for it), the archive files opened in
+  the wrong order (equivalent in its answers - archives are older than the store - but it opened every file: the
+  files a search opens are now checked).
+- End to end (`e2e/t_nav_e2e.py`, the real p25 plugin, `mk_nav.sh`: units 1201 / 1202 each calling on two channels
+  50 kHz apart, two VFOs at 460.075 / 460.125 MHz, 130 s): IDW two tracks, newest first, I handles, mhz, vfo; X IDT
+  two entries (I handle + Hz text), every point within 2 deg, each = that VFO's own IDT trace; X Q heard rows = the
+  union of the two I histories; X AT names the point's track and frequency; NEXT X walked back 8 runs = the runs of
+  the IDT points, each one call, forward again; ACT X per second = the points' seconds, `0:0` whole minutes; a VFO
+  16 refused; malformed forms unanswered. The first run's one failure was the test's ("forward from a run's START"
+  finds the rest of that run - right by the contract; the test now goes forward from its end).
+- Compatibility: the page of 18415180 on this receiver (`e2e/t_compat_nav.py`, headless Chromium, the nav scene):
+  the status' new keys beside `ids.v`, its ID session as before - the IDs tab with both units, a pick drawn as the
+  unit's own history (its I handle), picked again the whole signal -, none of the new forms sent, no console error.
+  The suite of the IDs rounds (`t_fix` modes, `t_ids` seeds, `t_inv`, their mutants, `t_p25`) on this code: the
+  final run's files.
+- `seed_ids.py` `trunk` / `sparse` into a store the TEST receiver made, then `nav_demo.py` and `sparse_check.py`
+  against the receiver on it, from `env -i`: the trunk store's radio 1220 on 6 voice tracks - IDW 6, the X history,
+  IDT 6 entries, NEXT walked back in 1-2 ms a step, ACT `0:0` 11 ms; the sparse track (30 days, 4 h a day watched,
+  2-5 sessions a day) walked back over all 103 runs (<= 1 ms each), ACT `0:0` 0.5 ms; its IDs' ACT the newest 7 days.
+- Not tested: a Pi (all times on the x86 dev machine); a VFO with its squelch on end to end (what "heard" is for a
+  VFO is from the code and the store's definition; the e2e VFOs ran without squelch, every second heard); trunk
+  following itself (its voice VFOs from the code and `trunk-following.md` only); 6.25 kHz channels (code only);
+  the Windows / macOS builds (no platform code changed; not compiled with MinGW / zig here).

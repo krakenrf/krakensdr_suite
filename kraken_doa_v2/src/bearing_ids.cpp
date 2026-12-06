@@ -561,6 +561,27 @@ bool unhex(const std::string& h, std::string* out) {
     }
     return true;
 }
+bool unhex_lc(const std::string& h, std::string* out) {
+    for (char c : h)
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+    return unhex(h, out);
+}
+bool plugin_ok(const std::string& p) {
+    if (p.size() > 32) return false;
+    for (char c : p)
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) return false;
+    return true;
+}
+std::string xhandle(const std::string& plugin, const std::string& tid) { return "X" + plugin + "." + hex_of(tid); }
+bool parse_xhandle(const std::string& h, std::string* plugin, std::string* tid) {
+    if (h.size() < 2 || h[0] != 'X' || h.size() > 600) return false;
+    const size_t dot = h.find('.');
+    if (dot == std::string::npos) return false;
+    const std::string p = h.substr(1, dot - 1);
+    if (dot + 1 >= h.size() || !plugin_ok(p) || !unhex_lc(h.substr(dot + 1), tid)) return false;   // (an ID text: never empty)
+    *plugin = p;
+    return true;
+}
 std::string handle(int64_t track, const std::string& tid) { return "I" + std::to_string(track) + "." + hex_of(tid); }
 bool parse_handle(const std::string& h, int64_t* track, std::string* tid) {
     if (h.size() < 3 || h[0] != 'I' || h.size() > 600) return false;
