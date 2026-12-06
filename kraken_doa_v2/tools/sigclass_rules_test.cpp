@@ -2388,18 +2388,21 @@ std::string mode_budget_sim(MBT& b, const std::vector<std::pair<double, int>>& s
     // (d) per mode: analysis <= share x the time its looks own + its cap + one look + what the estimate read
     // under the looks' own analysis (the other modes plan from the EWMA - the old rule, kept exactly; sweep mode
     // from max(EWMA, the look's own), so there it is 0); the total <= 15 % x W + both caps + one look + that
-    double used[2] = {0, 0}, own[2] = {0, 0}, under[2] = {0, 0}, amax = 0;
+    // (+ the 10 s ceiling's excess, as the old rule: an estimate over max_s x share - 0.4 s at 4 % - cannot be paid)
+    double used[2] = {0, 0}, own[2] = {0, 0}, under[2] = {0, 0}, ceil_x[2] = {0, 0}, amax = 0;
+    const double sh[2] = {0.04, 0.15};
     for (size_t i = 0; i < looks.size(); i++) {
         const double next = i + 1 < looks.size() ? looks[i + 1].start : std::max(W, looks[i].start);
-        used[looks[i].m] += looks[i].a;
-        own[looks[i].m] += next - looks[i].start;
-        under[looks[i].m] += std::max(0.0, looks[i].a - looks[i].est);
+        const int c = looks[i].m;
+        used[c] += looks[i].a;
+        own[c] += next - looks[i].start;
+        under[c] += std::max(0.0, looks[i].a - looks[i].est);
+        ceil_x[c] += std::max(0.0, looks[i].est - 10.0 * sh[c]);   // (what the 10 s period cannot pay at the share)
         amax = std::max(amax, looks[i].a);
     }
     if (under[1] > 1e-12) return "(d) a sweep-mode look planned from less than its own analysis";
-    const double sh[2] = {0.04, 0.15};
     for (int c = 0; c < 2; c++)
-        if (used[c] > sh[c] * own[c] + cap_max[c] + under[c] + 2 * amax + 1e-6) {
+        if (used[c] > sh[c] * own[c] + cap_max[c] + under[c] + ceil_x[c] + 2 * amax + 1e-6) {
             char e[200];
             std::snprintf(e, sizeof e, "(d) mode %d: %.2f s analysis in %.1f s it owns (share %.2f, cap %.2f, under-read %.2f)", c, used[c], own[c],
                           sh[c], cap_max[c], under[c]);
