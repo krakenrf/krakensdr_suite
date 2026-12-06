@@ -4879,3 +4879,47 @@ rule (fefbd926, k 1, 5 tuners): `wR3/out/gridfail_F0_k1.txt`.
 Also on the rig: scene_basic 430 - 464 MHz, 60 s, 5 tuners - the 7.61
 MHz OFDM one track (lte 0.81, 454.2028 - 461.7908 for 454.195 - 461.805)
 from its first look at 16.9 s, grown hop by hop under one id, never two.
+
+**The orchestrator's own checks of the merged tree** (2026-12-07, commit
+5d287198 = heimdall's command + the receiver of four workers + the page +
+main's b3c00fd2; clean copies on moved ports, the rig's heimdall on the
+fake librtlsdr; no hardware - the KrakenSDR was in use). What they found
+on the way is in the contract above: the wide signal that depended on the
+grid (R10 "whatever the grid") came from the first of these runs.
+- The rules test, 20000 rounds: seeds 12345 and 777, 125 PASS, 0 FAIL each.
+- A first user's session through the real page (headless Chromium;
+  scene_basic, 430 - 464 MHz, 5 tuners): the first label 1.1 - 2.4 s after
+  the mode command, every narrow signal labelled, the 7.61 MHz OFDM ONE
+  "LTE" 0.81 - 0.85 over 454.203 - 461.791 (true 454.195 - 461.805); the
+  box's note "Slows the sweep: 0.5 s hold per look" shown; paused:
+  `hold_ms` 0, heimdall asked for nothing, the note gone, looks go on
+  without a hold; a one-round range (430 - 439.5): the same; coherent:
+  no `sweep` key, no hold, the note gone; sweep again: the looks resume.
+- The hold's price, counted at heimdall (`sweeps`, `look.held_ms`), four
+  off / on pairs of 100 s, load 4 - 9:
+
+  | range | sweeps a minute off -> on | slower | held |
+  |---|---|---|---|
+  | 100 - 1000 MHz (471 steps, 95 rounds) | 46.2 -> 40.5 | 12.4 % | 12.2 % |
+  | 430 - 440 MHz (6 steps, 2 rounds) | 2186 -> 1873 | 14.3 % | 14.5 % |
+
+  The sweep loses the time held and nothing beside it (40.5 and 1870 a
+  minute expected from the holds alone). Worker R2's 16 - 18 % above was
+  measured at load 12 - 45.
+- A soak: 20.5 min of sweep mode on scene_wide (100 - 1000 MHz) with a
+  zoomed view now and then: held 12.15 % (295 holds), the `sigclass` thread
+  3.37 % of a core, RSS 126.8 -> 128.0 (half) -> 128.3 MB, never parked,
+  every one of the 471 steps looked at after 553 s, 20 tracks, the largest
+  message 7.3 KB. Then 3 min in each other mode: the thread 3.96 %
+  (coherent), 3.96 % (independent), 3.84 % (wideband scan), no hold and no
+  `sweep` key there; Signal ID off: nothing standing at heimdall; a clean
+  exit of both.
+- The page worker's suites again on this tree (main's page commit came
+  after its runs): `t_sweep` 58 / 58 (desktop), 52 / 52 (phone, DPR 2),
+  57 / 57 on real messages; `t_box` 55 / 55 and its `note` mutant caught;
+  `t_coh` 6 / 6; `t_session` 13 / 13; `t_real` 77 / 78, 78 / 78, 78 / 78 -
+  the one miss "its label stands still" (5 steps of 5 - 8 px in the 3 s
+  after the zoom, where the held peak is still finding its level; 0 and 1
+  in the other two runs): timing, not a rule. Not repeated: the new page
+  on the OLD receiver (`t_old` needs the base build; it passed before
+  main's commit, which does not touch the Signal ID code).
