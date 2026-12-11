@@ -39781,7 +39781,10 @@ function updateCalIndicator(phaseState, noiseOn, wideband, cooldownActive) {
       $id('wb-env').textContent = '–';
       $id('wb-hw').textContent = '–';
       if (chip) chip.style.display = 'none';
-      if (banner) {
+      // the top banner is a firmware-update call: only when the firmware is the reason (fw.telemetry_ok
+      // false, or absent from an older heimdall) - not for a board variant without sensors (--wideband_2G4)
+      if (banner && fw.telemetry_ok === true) banner.style.display = 'none';
+      else if (banner) {
         banner.innerHTML = icon('warn', 't') + '<span>Wideband board firmware too old - telemetry disabled. Update the board to fw20261110.3 (USB bootloader).</span>';
         banner.style.background = '#3a2a10';
         banner.style.color = '#fdd89e';
