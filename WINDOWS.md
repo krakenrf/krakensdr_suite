@@ -259,6 +259,14 @@ librtlsdr fork and its tools, libusb). Pass the folder on with the package
 
 ## Troubleshooting
 
+- **"Build FAILED"**: the build runs one job per CPU thread, and a failing
+  job's error can scroll up above the jobs still running (the decoder
+  plugins). `build_windows.bat` then builds the failed part again one job at
+  a time, so its error is the last thing above "ABORTED". If the error says
+  out of memory, or the build succeeds only one job at a time, use fewer
+  jobs: `set JOBS=2` before `build_windows.bat`. An MSYS2 installed some time
+  ago keeps its old compiler; update it in the "MSYS2 UCRT64" shell with
+  `pacman -Syu` (twice, if it closes the first time), then build again.
 - **"No RTL-SDR devices found" / "no WinUSB driver"**: install WinUSB with Zadig
   (step 1). A dongle opened by another program (SDR#, a second heimdall) is busy:
   WinUSB lets only one program open a device.
