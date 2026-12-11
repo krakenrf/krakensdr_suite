@@ -949,7 +949,7 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
         let biasTeeMask = 0, biasTeeHoldUntil = 0;  // antenna bias tees (bit N = channel N)
         let extNoise = false;  // --ext_noise: CH0's bias tee powers the external noise source
         let currentFreq = 100.0, currentGain = 49.6;
-        let lastServerGain = 49.6;  // Track last known server gain to avoid unnecessary updates
+        let lastServerGain = 49.6; let lastServerFreq = -1;  // Track last known server gain to avoid unnecessary updates
         let initialStateReceived = false;  // Track if we've received initial state from server
         let currentRtlTcpChannel = 0;  // Track current RTL-TCP channel
         let activeElements = ND;  // Runtime: synced from server (may be less than ND)
@@ -1858,6 +1858,10 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
         const applyWidebandState = st => {
             const dc = st.downconverter, on = !!(dc && dc.enabled);
             $('wb-badge').style.display = on ? '' : 'none';
+            if (on && dc.variant === 'wideband_2G4') {   // Array-2400 profile: say so, not just "Wideband"
+                $('wb-badge').textContent = 'Wideband 2G4';
+                $('wb-badge').title = 'Array-2400 2.4 GHz downconverter (--wideband_2G4)';
+            }
             $('wb-card').style.display = on ? '' : 'none';
             $('biastee-control-group').style.display = on ? 'none' : '';   // GPIO1-6 drive the RF switches there
             if (!on) return;
@@ -1875,7 +1879,7 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
                 parts.push(`${t.vin_v.toFixed(2)} V · ${t.iin_a.toFixed(2)} A · ${(t.vin_v * t.iin_a).toFixed(1)} W`);
             if (Number.isFinite(t.temp_c)) parts.push(`${t.temp_c.toFixed(1)} °C`);
             if (Number.isFinite(t.rh_pct)) parts.push(`${t.rh_pct.toFixed(0)} %RH`);
-            if (!t.enabled) parts.push('no telemetry (firmware too old)');
+            if (!t.enabled) parts.push('no telemetry (' + (t.reason || 'firmware too old') + ')');
             $('wb-board').textContent = parts.join(' · ');
             const bad = Object.entries(t.alarms || {}).filter(([, v]) => v !== 'ok').map(([k, v]) => `${k}: ${v}`);
             if (t.stale) bad.push('telemetry stale');
@@ -2011,6 +2015,11 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
             if (freqMhz > 0) {
                 currentFreq = freqMhz;
                 $('current-freq').textContent = `${freqMhz.toFixed(1)} MHz`;
+                // the input starts at a placeholder (100 MHz): follow the server's frequency whenever it
+                // changes and the user is not typing, so it never shows a frequency nothing is tuned to
+                const fin = $('freq-input');
+                if (Math.abs(freqMhz - lastServerFreq) > 1e-4 && document.activeElement !== fin) fin.value = +freqMhz.toFixed(3);
+                lastServerFreq = freqMhz;
             }
 
             // Handle gain updates - only update dropdown if server value changed
