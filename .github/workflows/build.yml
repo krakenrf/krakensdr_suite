@@ -4,7 +4,7 @@
 # plugin) the way users do, on every platform, with the newest packages each
 # system offers that day. It catches two kinds of breakage before a user does:
 #  - a package update that breaks the build (e.g. MSYS2 moving to OpenSSL 4,
-#    2026-12): the nightly run starts from a fresh system every time;
+#    2026-12): the weekly run starts from a fresh system every time;
 #  - a change that builds on one platform but not another (a Windows change
 #    that breaks Linux, the main risk in CLAUDE.md): every push to main.
 #
@@ -33,7 +33,7 @@ name: Build
 
 on:
   schedule:
-    - cron: "17 3 * * *"         # daily, 03:17 UTC
+    - cron: "17 3 * * 1"         # weekly, Monday 03:17 UTC
   push:
     branches: [main]
     paths-ignore: ["**.md", "docs/**", "**/docs/**", "LICENSE*", "**/LICENSE*"]
