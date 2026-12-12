@@ -719,6 +719,23 @@ and its Fine rules leave open. Each finds the other's files `kept`
 
 ## Tested
 
+### OpenSSL 4 (2026-12-12, Windows / MSYS2; no hardware)
+
+MSYS2 moved to OpenSSL 4.1, so a new MSYS2 install failed to build
+kraken_doa ("invalid conversion from 'const X509_NAME*' to 'X509_NAME*'",
+10 errors in `tls_compat.cpp`): OpenSSL 4 returns `X509_get_subject_name` /
+`X509_get_issuer_name` const. The readers (`name_entry`, `any_entry`,
+`old_managed_subject`) take `const X509_NAME*` (a `const_cast` only for
+1.1.1's non-const `X509_NAME_get_index_by_NID`); the makers build the
+subject apart (`X509_NAME_new`) and set it with `X509_set_subject_name` /
+`X509_set_issuer_name` - one way for 1.1.1, 3.x and 4.x. A driver
+(`tlscert::ensure` fresh, again, `force`; then `inspect`) built against
+3.6.5 and 4.1.1: `ca-created`, `kept`, `issued`, managed with the CA; each
+build reads the other's pair as `kept`; `openssl verify` OK; the names
+encoded as before (CN then O, UTF8String). kraken_doa.exe builds and links
+against 4.1.1 (deprecation warnings only: `ASN1_STRING_length`,
+`X509_cmp_time`, `X509_STORE_get0_objects`). 1.1.1 not rebuilt.
+
 ### The final review's items (2026-11-23, polish; x86_64 dev box, no hardware)
 
 Rules 21, 23, 24 and 32 as amended at 1980d55 and the new 35, both makers

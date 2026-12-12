@@ -290,8 +290,12 @@ struct X509Del {
 struct PkeyDel {
     void operator()(EVP_PKEY* k) const { EVP_PKEY_free(k); }
 };
+struct NameDel {
+    void operator()(X509_NAME* n) const { X509_NAME_free(n); }
+};
 using X509Ptr = std::unique_ptr<X509, X509Del>;
 using PkeyPtr = std::unique_ptr<EVP_PKEY, PkeyDel>;
+using NamePtr = std::unique_ptr<X509_NAME, NameDel>;
 
 string join(const string& dir, const string& name) {
     if (dir.empty() || dir == ".") return name;
@@ -431,9 +435,12 @@ string cert_pem(X509* x) {
     return s;
 }
 
-// the first entry of that kind in a name (UTF-8), "" if none
-string name_entry(X509_NAME* n, int nid) {   // (not const: OpenSSL 1.1.1)
-    const int i = n ? X509_NAME_get_index_by_NID(n, nid, -1) : -1;
+// the first entry of that kind in a name (UTF-8), "" if none. The names are
+// const (OpenSSL 4's X509_get_subject_name / _issuer_name return them so);
+// the const_cast for OpenSSL 1.1.1, whose X509_NAME_get_index_by_NID takes
+// the name non-const (it only reads it)
+string name_entry(const X509_NAME* n, int nid) {
+    const int i = n ? X509_NAME_get_index_by_NID(const_cast<X509_NAME*>(n), nid, -1) : -1;
     if (i < 0) return {};
     unsigned char* u = nullptr;
     const int len = ASN1_STRING_to_UTF8(&u, X509_NAME_ENTRY_get_data(X509_NAME_get_entry(n, i)));
@@ -580,7 +587,7 @@ bool verifies(X509* leaf, X509* ca, string* why = nullptr, bool check_time = tru
 // PR #5's self-signed one (O=KrakenSDR receiver) or the one before it
 // (exactly CN=krakensdr) - managed only when self_signed() too (fine rule 15)
 bool old_managed_subject(X509* x) {
-    X509_NAME* n = X509_get_subject_name(x);
+    const X509_NAME* n = X509_get_subject_name(x);
     if (name_entry(n, NID_organizationName) == tlscert::ORG) return true;
     return X509_NAME_entry_count(n) == 1 && name_entry(n, NID_commonName) == "krakensdr";
 }
@@ -1133,11 +1140,13 @@ string today(const char* fmt) {
 X509Ptr make_ca(EVP_PKEY* key, const string& host, const vector<string>& names, bool wide, std::time_t start) {
     X509Ptr x(X509_new());
     if (!x || !cert_basics(x.get(), start, tlscert::CA_DAYS) || X509_set_pubkey(x.get(), key) != 1) return nullptr;
-    X509_NAME* n = X509_get_subject_name(x.get());
+    // the name made apart and set (copied) as subject and issuer: OpenSSL 4
+    // gives a certificate's own name const only
+    NamePtr n(X509_NAME_new());
     // the host part at most 40 characters: a CN is 64 at most (fine rule 17)
-    if (!add_name(n, "CN", "KrakenSDR " + host.substr(0, 40) + " CA " + today("%Y-%m-%d")) ||
-        !add_name(n, "O", tlscert::ORG) ||
-        X509_set_issuer_name(x.get(), n) != 1)
+    if (!n || !add_name(n.get(), "CN", "KrakenSDR " + host.substr(0, 40) + " CA " + today("%Y-%m-%d")) ||
+        !add_name(n.get(), "O", tlscert::ORG) || X509_set_subject_name(x.get(), n.get()) != 1 ||
+        X509_set_issuer_name(x.get(), n.get()) != 1)
         return nullptr;
     string nc = "critical";
     for (const string& d : names) nc += ",permitted;DNS:" + d;
@@ -1164,8 +1173,9 @@ X509Ptr make_server(EVP_PKEY* key, X509* ca, EVP_PKEY* ca_key, const string& hos
                     const vector<string>& ips, std::time_t start) {
     X509Ptr x(X509_new());
     if (!x || !cert_basics(x.get(), start, tlscert::SERVER_DAYS) || X509_set_pubkey(x.get(), key) != 1) return nullptr;
-    X509_NAME* n = X509_get_subject_name(x.get());
-    if (!add_name(n, "CN", host) || !add_name(n, "O", tlscert::ORG) ||
+    NamePtr n(X509_NAME_new());   // (as make_ca's)
+    if (!n || !add_name(n.get(), "CN", host) || !add_name(n.get(), "O", tlscert::ORG) ||
+        X509_set_subject_name(x.get(), n.get()) != 1 ||
         X509_set_issuer_name(x.get(), X509_get_subject_name(ca)) != 1)
         return nullptr;
     string san;
@@ -1267,8 +1277,10 @@ bool retired_name(const string& name) {
 }
 
 // any entry of that kind in the name for which f(its UTF-8 value) holds
+// (const and the const_cast: name_entry)
 template <typename F>
-bool any_entry(X509_NAME* n, int nid, F f) {
+bool any_entry(const X509_NAME* cn, int nid, F f) {
+    X509_NAME* n = const_cast<X509_NAME*>(cn);
     for (int i = n ? X509_NAME_get_index_by_NID(n, nid, -1) : -1; i >= 0; i = X509_NAME_get_index_by_NID(n, nid, i)) {
         unsigned char* u = nullptr;
         const int len = ASN1_STRING_to_UTF8(&u, X509_NAME_ENTRY_get_data(X509_NAME_get_entry(n, i)));
