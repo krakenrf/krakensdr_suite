@@ -1217,6 +1217,13 @@ body.mode-sweep.swp-panning #swp-spec-box, body.mode-sweep.swp-panning #swp-wf-b
 #wf-container {width:100%;flex:1 1 auto;min-height:100px;position:relative;background:#000;border-top:1px solid var(--l1)}
 #wf-canvas {position:absolute;left:0;top:0}
 #wf-overlay {position:absolute;left:0;top:0;pointer-events:auto;z-index:10}
+/* Browser-only waterfall visibility: keep spectrum and overlays live in every mode. */
+body.waterfall-off #wf-container, body.waterfall-off #swp-wf-box,
+body.waterfall-off #fp-split, body.waterfall-off .tpane-wf,
+body.waterfall-off .tpane-split {display:none !important}
+body.waterfall-off #fp, body.waterfall-off #swp-spec-box,
+body.waterfall-off .tpane-spec {flex:1 1 0; height:0 !important; min-height:0}
+#wf-toggle {padding:0 7px;white-space:nowrap}
 /* the "View" button (spectrum header, each tuner pane's header) and its popover: the display
    settings of the spectrum and the waterfall (viewPopOpen; the popover is moved next to the
    button it belongs to, so Tab goes from the button into it) */
@@ -4371,6 +4378,8 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
                button that opened it. Its home is right after this button. -->
           <button type="button" class="view-btn" id="view-btn-main" aria-haspopup="dialog" aria-expanded="false" aria-controls="view-pop"
                   title="View: scale, zoom, waterfall" onclick="viewPopToggle(this, 'main')"><svg class="ic" aria-hidden="true"><use href="#i-sliders"/></svg><span>View</span></button>
+          <button type="button" class="view-btn on" id="wf-toggle" aria-pressed="true"
+                  title="Show or hide waterfall history. The spectrum and receiver remain active." onclick="waterfallSetShown(!waterfallShown)">Waterfall</button>
           <div class="view-pop" id="view-pop" role="dialog" aria-label="View" title="" hidden>
             <div class="vp-head" id="view-pop-title">View</div>
             <div class="vp-body" id="wf-controls-bar">
@@ -6942,6 +6951,7 @@ class WaterfallDisplay {
   // noiseOn: the noise source is on (calibration burst) - the row gets an
   // orange marker in the left margin
   addLine(frequencies, magnitudes, noiseOn) {
+    if (!waterfallShown) return;
     if (!this.initialized || !this.imageData || frequencies.length < 2) return;
 
     this.lastFrequencies = frequencies;
@@ -7054,6 +7064,7 @@ class WaterfallDisplay {
 
   // Draw tuning bar overlay on waterfall (matches FFT spectrum tuning bars)
   drawOverlay(decimatorInfo, centerFreq, activeDecimatorId) {
+    if (!waterfallShown) return;
     if (!this.initialized || !this.overlayCtx || !this.lastFrequencies.length) return;
 
     const ctx = this.overlayCtx;
@@ -7273,6 +7284,31 @@ class WaterfallDisplay {
 
 // Global waterfall instance
 let waterfall = null;
+// Display preference belongs to this browser/origin, not the receiver or its FFT.
+const WF_SHOWN_KEY = 'kraken_waterfall_shown';
+let waterfallShown = true;
+try { waterfallShown = localStorage.getItem(WF_SHOWN_KEY) !== '0'; } catch (e) {}
+function waterfallSyncShown() {
+  document.body.classList.toggle('waterfall-off', !waterfallShown);
+  const b = $id('wf-toggle');
+  if (b) { b.classList.toggle('on', waterfallShown); b.setAttribute('aria-pressed', String(waterfallShown)); }
+}
+function waterfallSetShown(shown) {
+  shown = !!shown;
+  if (shown === waterfallShown) return;
+  // Retire the old history: otherwise a gap while disabled would look continuous.
+  [waterfall, swp.wf, ...panes.map(p => p.wf)].forEach(wf => { if (wf) wf.clear(); });
+  clearTimeout(swp.wfTimer);
+  swp.wfTimer = null; swp.wfPend = null; swp.ovPend = null;
+  swp.rows = []; swp.wfAt = 0; swpFullTrim();
+  waterfallShown = shown;
+  try { localStorage.setItem(WF_SHOWN_KEY, shown ? '1' : '0'); } catch (e) {}
+  waterfallSyncShown();
+  window.dispatchEvent(new Event('resize'));
+  if (opMode === 'independent') panesResizeNow();
+  snapBtnTitle();
+}
+waterfallSyncShown();
 
 // ============================================================================
 // VIEW POPOVER: the display settings of the spectrum and the waterfall
@@ -7883,7 +7919,7 @@ function snapSave(target) {
 // the spectrum header's button: in independent mode it takes the selected tuner
 function snapBtnTitle() {
   const b = $id('snap-btn-main');
-  if (b) b.title = 'Save a picture (PNG) of the spectrum and the waterfall' + (opMode === 'independent' ? ' - the selected tuner' : '');
+  if (b) b.title = 'Save a picture (PNG) of the spectrum' + (waterfallShown ? ' and the waterfall' : '') + (opMode === 'independent' ? ' - the selected tuner' : '');
 }
 
 // BIAS TEE: the antenna bias tees (docs/dev/bias-tees.md). The top bar's Bias tee button (right of
@@ -13033,7 +13069,7 @@ function initWaterfall(plot) {
 
 // Sync waterfall size with uPlot dimensions
 function syncWaterfallSize(plot) {
-  if (!waterfall || !plot) return;
+  if (!waterfallShown || !waterfall || !plot) return;
 
   const container = $id('wf-container');
   if (!container) return;
@@ -16383,6 +16419,7 @@ function swpTrace() {
 // the whole range for that sweep just before (an overview, flag 16 - swpOnFrame keeps it in
 // swp.ovPend): the line takes it along when it belongs to the same sweep (`sweeps`) and grid.
 function swpWfLine() {
+  if (!waterfallShown) { swp.ovPend = null; return; }
   const fr = swp.fr, ov = swp.ovPend;
   if (!swp.wf || !fr || fr.mags.length < 2) return;
   // the row's window levels are exactly what the receiver sent for this sweep (the completing frame's own
@@ -16422,6 +16459,7 @@ function swpWfLine() {
 // Bounded: only the rows that fit the waterfall's height, each <= 2 x 4096 bytes (SPECTRUM_VIEW_MAX_POINTS
 // per part); a repaint once per screen refresh.
 function swpWfAdd(l) {
+  if (!waterfallShown) return;
   const wf = swp.wf, win = swpWindow();
   if (!wf || !wf.imageData || !win) return;
   const row = {w: l.w, o: l.o ? {f0: l.o.f0, st: l.o.st, d: l.o.d} : null, h: Math.max(1, wf.speed | 0), s: l.s, g: l.g,   // (s / g: its sweep count, grid)
@@ -16488,6 +16526,7 @@ function swpWfRow(row, y0, win, t) {
 // every row again for the window shown and the colours set: now (swpWfPaintAll), or once per screen
 // refresh (swpWfRepaint: a zoom, a pan, a new size, a colour change - also while a slider is dragged)
 function swpWfPaintAll() {
+  if (!waterfallShown) return false;
   const wf = swp.wf, win = swpWindow();
   if (!wf || !wf.imageData || !win || opMode !== 'sweep') return false;
   const data = wf.imageData.data;
@@ -16501,7 +16540,7 @@ function swpWfPaintAll() {
 }
 let swpWfRaf = 0;
 function swpWfRepaint() {
-  if (swpWfRaf) return;
+  if (!waterfallShown || swpWfRaf) return;
   swpWfRaf = requestAnimationFrame(() => { swpWfRaf = 0; swpWfPaintAll(); });
 }
 // the colours the rows were painted with: a change of the map or of the contrast (Min / Max - the
@@ -16915,7 +16954,7 @@ function swpDrawOverlay() {
   const ctx = c.getContext('2d');
   ctx.setTransform(swp.dpr, 0, 0, swp.dpr, 0, 0);
   ctx.clearRect(0, 0, swp.sw, swp.sh);
-  const wf = swp.wf, wctx = wf && wf.overlayCtx;
+  const wf = swp.wf, wctx = waterfallShown && wf && wf.overlayCtx;
   if (wctx) wctx.clearRect(0, 0, wf.width, wf.height);
   const hv = swp.hover, L = SWP_L, R = swp.sw - SWP_R, W = R - L, win = swpWindow();
   swp.readout = '';
