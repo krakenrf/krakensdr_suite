@@ -1,0 +1,143 @@
+# SPDX-License-Identifier: MIT
+#
+# Build check: builds the whole suite (heimdall, kraken_doa, every decoder
+# plugin) the way users do, on every platform, with the newest packages each
+# system offers that day. It catches two kinds of breakage before a user does:
+#  - a package update that breaks the build (e.g. MSYS2 moving to OpenSSL 4,
+#    2026-12): the nightly run starts from a fresh system every time;
+#  - a change that builds on one platform but not another (a Windows change
+#    that breaks Linux, the main risk in CLAUDE.md): every push to main.
+#
+# Jobs (each a fresh machine, nothing cached between runs):
+#   Linux x86_64      ubuntu-latest       ./install.sh (apt), as on a PC
+#   Linux arm64       debian:stable       ./install.sh (apt): Raspberry Pi OS is
+#                                         Debian stable, so this is the Pi build
+#   Linux rolling     archlinux:latest    newest compilers / libraries first:
+#                                         an early warning for what reaches
+#                                         Debian and Ubuntu months later
+#   macOS arm64       macos-latest        ./install.sh (Homebrew)
+#   Windows x86_64    windows-latest      a new MSYS2 UCRT64, fully updated,
+#                                         then windows/build.sh - what
+#                                         build_windows.bat does on a new PC
+#
+# A decoder plugin that fails to compile only warns in the normal build (the
+# others still build); here the last step fails the job for it
+# (scripts/check-plugins-built.sh).
+#
+# Builds only - nothing is run, uploaded or published, and no secret is used.
+# Pull requests run the contributor's code on GitHub's throwaway machines
+# with a read-only token (GitHub asks before running a first-time
+# contributor's); that is the pull_request event, NOT pull_request_target.
+
+name: Build
+
+on:
+  schedule:
+    - cron: "17 3 * * *"         # daily, 03:17 UTC
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "docs/**", "**/docs/**", "LICENSE*", "**/LICENSE*"]
+  pull_request:
+    paths-ignore: ["**.md", "docs/**", "**/docs/**", "LICENSE*", "**/LICENSE*"]
+  workflow_dispatch:             # "Run workflow" button on the Actions tab
+
+permissions:
+  contents: read
+
+concurrency:                     # a newer push to the same branch replaces a running check
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux-x86_64:
+    name: Linux x86_64 (Ubuntu)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      JOBS: 4
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0         # the version stamp counts commits (scripts/version.sh)
+      - name: install.sh
+        run: ./install.sh
+      - name: Every decoder plugin built
+        run: bash scripts/check-plugins-built.sh
+
+  linux-arm64:
+    name: Linux arm64 (Debian stable, as Raspberry Pi OS)
+    runs-on: ubuntu-24.04-arm
+    container: debian:stable
+    timeout-minutes: 150
+    env:
+      JOBS: 4
+      USER: root                 # install.sh reads it; a container doesn't set it
+    steps:
+      - name: What a Raspberry Pi OS install already has
+        run: |
+          echo 'debconf debconf/frontend select Noninteractive' | debconf-set-selections
+          apt-get update
+          apt-get install -y --no-install-recommends git sudo ca-certificates
+          mkdir -p /etc/modprobe.d   # install.sh writes the DVB blacklist there
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: install.sh
+        run: ./install.sh
+      - name: Every decoder plugin built
+        run: bash scripts/check-plugins-built.sh
+
+  linux-rolling:
+    name: Linux x86_64 (Arch, rolling)
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    timeout-minutes: 120
+    env:
+      JOBS: 4
+      USER: root
+    steps:
+      - name: Packages (install.sh installs with apt only)
+        run: |
+          pacman -Syu --noconfirm --needed base-devel git sudo cmake pkgconf libusb eigen openssl opus libjpeg-turbo zlib sqlite
+          mkdir -p /etc/modprobe.d
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: install.sh
+        run: SKIP_DEPS=1 ./install.sh
+      - name: Every decoder plugin built
+        run: bash scripts/check-plugins-built.sh
+
+  macos:
+    name: macOS arm64
+    runs-on: macos-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: install.sh
+        run: ./install.sh
+      - name: Every decoder plugin built
+        run: bash scripts/check-plugins-built.sh
+
+  windows:
+    name: Windows x86_64 (MSYS2 UCRT64)
+    runs-on: windows-latest
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          release: true          # a new MSYS2, not the one in the runner image
+          update: true           # pacman -Syu: today's packages
+      - name: windows/build.sh   # installs its own packages, as for users
+        run: windows/build.sh
+      - name: Every decoder plugin built
+        run: bash scripts/check-plugins-built.sh
