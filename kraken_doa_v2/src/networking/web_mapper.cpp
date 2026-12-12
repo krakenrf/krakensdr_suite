@@ -265,7 +265,7 @@ public:
             SSL_set_tlsext_host_name(ssl_, host.c_str());
             if (!insecure) {
                 X509_VERIFY_PARAM_set_hostflags(vp, X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS);
-                if (SSL_set1_host(ssl_, host.c_str()) != 1) {
+                if (X509_VERIFY_PARAM_set1_host(vp, host.c_str(), 0) != 1) {
                     cleanupSsl(); sock_close(fd); err = "bad host name " + host; return false;
                 }
             }

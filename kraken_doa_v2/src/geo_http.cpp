@@ -85,7 +85,7 @@ bool https_get(const std::string& host, const std::string& path_query, const std
     if (!ssl) { *err = "TLS setup failed"; return done(false); }
     SSL_set_fd(ssl, fd);
     SSL_set_tlsext_host_name(ssl, host.c_str());
-    SSL_set1_host(ssl, host.c_str());
+    if (tls_set_peer_name(ssl, host.c_str()) != 1) { *err = "bad host name " + host; return done(false); }
     if (SSL_connect(ssl) != 1) {
         const long vr = SSL_get_verify_result(ssl);
         *err = vr != X509_V_OK ? "certificate of " + host + " rejected: " + X509_verify_cert_error_string(vr)

@@ -733,8 +733,25 @@ subject apart (`X509_NAME_new`) and set it with `X509_set_subject_name` /
 3.6.5 and 4.1.1: `ca-created`, `kept`, `issued`, managed with the CA; each
 build reads the other's pair as `kept`; `openssl verify` OK; the names
 encoded as before (CN then O, UTF8String). kraken_doa.exe builds and links
-against 4.1.1 (deprecation warnings only: `ASN1_STRING_length`,
-`X509_cmp_time`, `X509_STORE_get0_objects`). 1.1.1 not rebuilt.
+against 4.1.1. 1.1.1 not rebuilt.
+
+The same day, the calls 4.x deprecates (removal candidates) were replaced,
+each with one that works from 1.1.1 to 4.x: `X509_cmp_time` ->
+`cmp_time` (`ASN1_TIME_cmp_time_t`, mapped to `X509_cmp_time`'s -1 / 1 / 0
+contract; 68 times compared against `X509_cmp_time` on 3.6.5 and 4.1.1, no
+difference), `ASN1_STRING_length` -> `asn1_len` (`ASN1_STRING_get_length`
+from 4.1), `X509_STORE_get0_objects` -> `get1` from 3.3, and in
+`geo_http.cpp` / `https_client.cpp` / `web_mapper.cpp` `SSL_set1_host` ->
+`tls_set_peer_name` (`tls_compat.hpp`: an IP literal checked against the IP
+entries, else the DNS names - OpenSSL 3's `SSL_set1_host`). Its verdicts,
+through `SSL_connect`'s verify path on the driver's certificates, equal
+`SSL_set1_host`'s on 3.6.5 and are the same on 4.1.1 (names, case, `.local`,
+`127.0.0.1`, `::1`, mismatching name / IP) - except an empty host:
+`SSL_set1_host` accepted it and checked no name at all; now the connection
+is refused. The driver rounds above pass again with both builds and across
+them; a clean kraken_doa.exe build against 4.1.1 has no deprecation
+warning left in kraken_doa's code (uSockets' `PEM_read_DHparams` / `DH_free`
+remain: the pinned library's).
 
 ### The final review's items (2026-11-23, polish; x86_64 dev box, no hardware)
 
