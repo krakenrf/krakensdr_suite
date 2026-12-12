@@ -71,19 +71,27 @@ jobs:
     timeout-minutes: 150
     env:
       JOBS: 4
-      USER: root                 # install.sh reads it; a container doesn't set it
     steps:
-      - name: What a Raspberry Pi OS install already has
+      # A container starts as root; install.sh is run by a user with sudo (on
+      # a Pi: pi). As root, git refuses the checkout (owned by another user:
+      # "not in a git directory"), and once install.sh has given root an
+      # rtprio limit every later sudo fails ("pam_open_session: Permission
+      # denied": a container may not raise a limit). So: a user "builder".
+      - name: What a Raspberry Pi OS install already has (a user with sudo)
         run: |
           echo 'debconf debconf/frontend select Noninteractive' | debconf-set-selections
           apt-get update
           apt-get install -y --no-install-recommends git sudo ca-certificates
           mkdir -p /etc/modprobe.d   # install.sh writes the DVB blacklist there
+          useradd -m builder
+          echo 'builder ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/builder
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
       - name: install.sh
-        run: ./install.sh
+        run: |
+          chown -R builder: .
+          sudo -H -u builder env JOBS="$JOBS" ./install.sh
       - name: Every decoder plugin built
         run: bash scripts/check-plugins-built.sh
 
@@ -94,17 +102,20 @@ jobs:
     timeout-minutes: 120
     env:
       JOBS: 4
-      USER: root
     steps:
-      - name: Packages (install.sh installs with apt only)
+      - name: Packages (install.sh installs with apt only), a user with sudo (see linux-arm64)
         run: |
           pacman -Syu --noconfirm --needed base-devel git sudo cmake pkgconf libusb eigen openssl opus libjpeg-turbo zlib sqlite
           mkdir -p /etc/modprobe.d
+          useradd -m builder
+          echo 'builder ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/builder
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
       - name: install.sh
-        run: SKIP_DEPS=1 ./install.sh
+        run: |
+          chown -R builder: .
+          sudo -H -u builder env JOBS="$JOBS" SKIP_DEPS=1 ./install.sh
       - name: Every decoder plugin built
         run: bash scripts/check-plugins-built.sh
 
