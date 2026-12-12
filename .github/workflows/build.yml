@@ -91,7 +91,9 @@ jobs:
       - name: install.sh
         run: |
           chown -R builder: .
-          sudo -H -u builder env JOBS="$JOBS" ./install.sh
+          # without sudo's SUDO_USER (= root): run by the user themselves,
+          # install.sh has none, and it gives SUDO_USER the rtprio limit
+          sudo -H -u builder env -u SUDO_USER JOBS="$JOBS" ./install.sh
       - name: Every decoder plugin built
         run: bash scripts/check-plugins-built.sh
 
@@ -115,7 +117,7 @@ jobs:
       - name: install.sh
         run: |
           chown -R builder: .
-          sudo -H -u builder env JOBS="$JOBS" SKIP_DEPS=1 ./install.sh
+          sudo -H -u builder env -u SUDO_USER JOBS="$JOBS" SKIP_DEPS=1 ./install.sh   # (see linux-arm64)
       - name: Every decoder plugin built
         run: bash scripts/check-plugins-built.sh
 
