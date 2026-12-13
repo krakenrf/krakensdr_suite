@@ -331,17 +331,20 @@ input[type="checkbox"].sw:disabled {opacity:.45;cursor:default}
 .tee {display:flex;align-items:center;gap:7px;font-size:12.5px;color:var(--t1);cursor:pointer;min-height:26px}
 .tee.res {color:var(--t5);cursor:default}
 
-/* help: "?" with its text in a popup (placed by tipPlace) */
+/* help: "?" with its text in a popup (placed by tipPlace). The text (.tip) sits in its "?"
+   and moves into #tip-layer while it shows: one layer over the whole page, dialogs too, so
+   no card, row (a disabled row's opacity) or dialog can paint over it, fade it or clip it. */
 .help {position:relative;display:inline-flex;align-items:center;justify-content:center;flex:none;width:15px;height:15px;min-width:15px;margin-left:5px;
   border-radius:50%;border:1px solid var(--t6);color:var(--ac-t);font-size:10px;font-weight:bold;line-height:1;cursor:help;user-select:none;-webkit-user-select:none}
 .help:hover,.help.tip-open {background:var(--ac);border-color:var(--ac);color:var(--on-fill)}
 .help:focus-visible {outline:2px solid var(--ac-l);outline-offset:1px}
-.help .tip {display:none;position:fixed;left:0;top:0;z-index:100;width:max-content;max-width:min(280px,calc(100vw - 16px));padding:8px 10px;
+.help .tip {display:none}
+.tip-layer {position:fixed;left:0;top:0;width:0;height:0;z-index:1000;pointer-events:none}
+.tip {position:fixed;left:0;top:0;width:max-content;max-width:min(280px,calc(100vw - 16px));padding:8px 10px;
   background:var(--l2);border:1px solid var(--ac-d);border-radius:5px;color:var(--t0);font-size:12px;font-weight:normal;letter-spacing:0;line-height:1.5;
   text-align:left;white-space:normal;box-shadow:0 6px 20px color-mix(in srgb,var(--shadow) 55%,transparent);pointer-events:none;cursor:auto}
-.help.wide .tip {max-width:min(400px,calc(100vw - 16px))}
-.help.tip-open .tip {display:block}
-.help .tip code {color:var(--ac-t3)}
+.tip.wide {max-width:min(400px,calc(100vw - 16px))}
+.tip code {color:var(--ac-t3)}
 
 /* the channel table */
 .tbl-wrap {overflow-x:auto;border:1px solid var(--l1);border-radius:6px;background:var(--s2)}
@@ -393,8 +396,7 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
 
 /* ===== The page's own dialog (uiConfirm / uiAlert; never the browser's confirm / alert) =====
    A backdrop over everything and a card like the page's: an icon and a title,
-   the text, the buttons at the right. No transform on it: the help tips
-   inside it are position:fixed. */
+   the text, the buttons at the right. Its help tip shows in #tip-layer, over it. */
 .dlg-bd {position:fixed;inset:0;z-index:300;display:flex;align-items:center;justify-content:center;padding:16px;
   background:color-mix(in srgb,var(--shadow) 55%,transparent)}
 .dlg-bd[hidden] {display:none}
@@ -707,32 +709,115 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
         const ico = name => '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + ICONS[name] + '</svg>';
         document.querySelectorAll('[data-ico]').forEach(e => { e.innerHTML = ico(e.dataset.ico); });
 
-        // "?" help: the text pops up next to the "?" on hover, focus or a tap,
-        // kept inside the window (position:fixed, so no card clips it)
-        const tipPlace = h => {
-            const t = h.querySelector('.tip');
-            if (!t) return;
-            h.classList.add('tip-open');
-            const r = h.getBoundingClientRect(), tw = t.offsetWidth, th = t.offsetHeight;
-            const x = Math.max(8, Math.min(r.left + r.width / 2 - tw / 2, innerWidth - tw - 8));
-            let y = r.bottom + 6;
-            if (y + th > innerHeight - 8) y = Math.max(8, r.top - th - 6);
-            t.style.left = x + 'px';
-            t.style.top = y + 'px';
+        // "?" help: the text pops up by the "?" on hover, focus or a tap.
+        // Where (tipPos, pure): ABOVE the "?", centred on it and kept inside the
+        // window (without its scroll bars); below only without room above; beside
+        // it when neither has room. It leaves the "?" and the pointer free: the
+        // cursor box is the arrow / help cursor's image (hotspot at the top left,
+        // 16 x 24 px) anywhere the pointer can still go on the "?" (pad: its
+        // touch area), or a finger round a tap (32 x 64 px, mostly below the
+        // touch point). Without room for that it leaves the pointer where it is
+        // and the "?" free, then only the "?"; with no room at all it goes over
+        // them, inside the window. a: the "?"'s client rect; w x h the tip;
+        // vw x vh the window; ptr {x, y, touch} or null (keyboard focus).
+        const TIP_M = 8, TIP_GAP = 6;
+        const tipPos = (a, pad, w, h, vw, vh, ptr) => {
+            const join = (p, q) => ({ left: Math.min(p.left, q.left), top: Math.min(p.top, q.top), right: Math.max(p.right, q.right), bottom: Math.max(p.bottom, q.bottom) });
+            const clamp = (v, lo, hi) => Math.max(lo, Math.min(v, hi));
+            const here = !ptr ? a : ptr.touch ? { left: ptr.x - 16, top: ptr.y - 16, right: ptr.x + 16, bottom: ptr.y + 48 }
+                : { left: ptr.x, top: ptr.y, right: ptr.x + 16, bottom: ptr.y + 24 };
+            const sweep = ptr && !ptr.touch ? { left: a.left - pad, top: a.top - pad, right: a.right + pad + 16, bottom: a.bottom + pad + 24 } : a;
+            const x = clamp((a.left + a.right) / 2 - w / 2, TIP_M, vw - TIP_M - w);
+            const yMid = clamp((a.top + a.bottom) / 2 - h / 2, TIP_M, vh - TIP_M - h);
+            // (min / max: a "?" partly out of the window still has its tip inside)
+            for (const av of [join(join(a, here), sweep), join(a, here), a]) {
+                if (av.top - TIP_GAP - h >= TIP_M) return { x: x, y: Math.min(av.top - TIP_GAP, vh - TIP_M) - h, side: 'above' };
+                if (av.bottom + TIP_GAP + h <= vh - TIP_M) return { x: x, y: Math.max(av.bottom + TIP_GAP, TIP_M), side: 'below' };
+                if (av.right + TIP_GAP + w <= vw - TIP_M) return { x: Math.max(av.right + TIP_GAP, TIP_M), y: yMid, side: 'right' };
+                if (av.left - TIP_GAP - w >= TIP_M) return { x: Math.min(av.left - TIP_GAP, vw - TIP_M) - w, y: yMid, side: 'left' };
+            }
+            // no room anywhere: inside the window, at the end with more room
+            const y = a.top >= vh - a.bottom ? TIP_M : vh - TIP_M - h;
+            return { x: x, y: Math.max(TIP_M, y), side: 'over' };
         };
-        const tipClose = (except) => document.querySelectorAll('.help.tip-open').forEach(h => {
-            if (h !== except) { h.classList.remove('tip-open'); h.tipPinned = false; }
-        });
+        // the one layer every tip shows in (over the dialogs too)
+        const tipLayer = document.createElement('div');
+        tipLayer.className = 'tip-layer';
+        tipLayer.id = 'tip-layer';
+        document.body.appendChild(tipLayer);
+        const tipOf = h => h.tipEl || (h.tipEl = h.querySelector('.tip'));
+        let tipPtrType = 'mouse';
+        document.addEventListener('pointerover', e => { tipPtrType = e.pointerType; }, true);
+        document.addEventListener('pointerdown', e => { tipPtrType = e.pointerType; }, true);
+        // the pointer that opened a tip, kept relative to its "?" (a scroll moves both)
+        const tipPtrSet = (h, e) => {
+            const r = h.getBoundingClientRect();
+            h.tipPtr = { dx: e.clientX - r.left, dy: e.clientY - r.top, touch: tipPtrType === 'touch' };
+        };
+        // A tip is in the layer only while its "?" is rendered: every child of
+        // #tip-layer has an owner that is connected and has a box. While a tip
+        // is open a frame loop enforces that - a "?" hidden, removed or rebuilt
+        // (a STATE update) takes its tip back within a frame, pinned or focused
+        // alike - and follows the "?" when it moves (a banner or card appearing
+        // above it), when the tip's text changes its size or the window its
+        // size; a "?" moved out of the window closes it, as a scroll does. The
+        // idle page runs no loop.
+        let tipWatch = 0;
+        const tipShown = h => !!h && h.isConnected && h.getClientRects().length > 0;
+        const tipWatchStep = () => {
+            tipWatch = 0;
+            const de = document.documentElement;
+            Array.from(tipLayer.children).forEach(t => {
+                const h = t.tipOwner, a = h.tipAt;
+                if (!tipShown(h)) { tipHide(h); h.tipPinned = false; return; }
+                const r = h.getBoundingClientRect();
+                if (r.bottom < 0 || r.top > innerHeight) { tipHide(h); h.tipPinned = false; }
+                else if (!a || r.left !== a[0] || r.top !== a[1] || t.offsetWidth !== a[2] || t.offsetHeight !== a[3] ||
+                         de.clientWidth !== a[4] || de.clientHeight !== a[5]) tipPlace(h);
+            });
+            if (tipLayer.children.length) tipWatch = requestAnimationFrame(tipWatchStep);
+        };
+        const tipPlace = h => {
+            const t = tipOf(h);
+            if (!t) return;
+            if (!tipShown(h)) { tipHide(h); h.tipPinned = false; return; }
+            h.classList.add('tip-open');
+            if (t.parentNode !== tipLayer) {
+                t.tipOwner = h;
+                t.classList.toggle('wide', h.classList.contains('wide'));
+                tipLayer.appendChild(t);
+            }
+            const r = h.getBoundingClientRect(), de = document.documentElement, p = h.tipPtr;
+            const pad = Math.max(0, -parseFloat(getComputedStyle(h, '::after').top) || 0);
+            const pos = tipPos(r, pad, t.offsetWidth, t.offsetHeight, de.clientWidth, de.clientHeight,
+                p ? { x: r.left + p.dx, y: r.top + p.dy, touch: p.touch } : null);
+            t.style.left = pos.x + 'px';
+            t.style.top = pos.y + 'px';
+            h.tipAt = [r.left, r.top, t.offsetWidth, t.offsetHeight, de.clientWidth, de.clientHeight];
+            if (!tipWatch) tipWatch = requestAnimationFrame(tipWatchStep);
+        };
+        // the tip goes back into its "?"
+        const tipHide = h => {
+            h.classList.remove('tip-open');
+            h.tipPtr = null;
+            const t = h.tipEl;
+            if (t && t.parentNode === tipLayer) { t.classList.remove('wide'); h.appendChild(t); }
+        };
+        const tipClose = (except) => {
+            const open = new Set(document.querySelectorAll('.help.tip-open'));
+            Array.from(tipLayer.children).forEach(t => { if (t.tipOwner) open.add(t.tipOwner); });
+            open.forEach(h => { if (h !== except) { tipHide(h); h.tipPinned = false; } });
+        };
         document.addEventListener('mouseover', e => {
             const h = e.target.closest && e.target.closest('.help');
-            if (h && !h.classList.contains('tip-open')) { tipClose(h); tipPlace(h); }
+            if (h && !h.classList.contains('tip-open')) { tipClose(h); tipPtrSet(h, e); tipPlace(h); }
         });
         document.addEventListener('mouseout', e => {
             const h = e.target.closest && e.target.closest('.help');
-            if (h && !h.tipPinned && !h.contains(e.relatedTarget) && document.activeElement !== h) h.classList.remove('tip-open');
+            if (h && !h.tipPinned && !h.contains(e.relatedTarget) && document.activeElement !== h) tipHide(h);
         });
         document.addEventListener('focusin', e => { if (e.target.classList?.contains('help')) { tipClose(e.target); tipPlace(e.target); } });
-        document.addEventListener('focusout', e => { if (e.target.classList?.contains('help') && !e.target.tipPinned) e.target.classList.remove('tip-open'); });
+        document.addEventListener('focusout', e => { if (e.target.classList?.contains('help') && !e.target.tipPinned) tipHide(e.target); });
         document.addEventListener('click', e => {
             const h = e.target.closest && e.target.closest('.help');
             if (h) {
@@ -740,7 +825,8 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
                 e.stopPropagation();
                 h.tipPinned = !h.tipPinned || !h.classList.contains('tip-open');
                 tipClose(h);
-                if (h.tipPinned) tipPlace(h); else h.classList.remove('tip-open');
+                if (e.detail) tipPtrSet(h, e);
+                if (h.tipPinned) tipPlace(h); else tipHide(h);
             } else tipClose(null);
         }, true);
         document.addEventListener('keydown', e => {
@@ -752,7 +838,7 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
         // view); one whose "?" left the window closes
         addEventListener('scroll', () => document.querySelectorAll('.help.tip-open').forEach(h => {
             const r = h.getBoundingClientRect();
-            if (r.bottom < 0 || r.top > innerHeight) { h.classList.remove('tip-open'); h.tipPinned = false; }
+            if (r.bottom < 0 || r.top > innerHeight) { tipHide(h); h.tipPinned = false; }
             else tipPlace(h);
         }), { passive: true });
 
@@ -807,7 +893,7 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
             const seq = ++dlgSeq;
             bd.opener = opener;
             // the rest of the page is out of reach while it is open
-            const others = Array.from(document.body.children).filter(e => e !== bd && e.tagName !== 'SCRIPT' && !e.inert);
+            const others = Array.from(document.body.children).filter(e => e !== bd && e !== tipLayer && e.tagName !== 'SCRIPT' && !e.inert);
             const focusables = () => Array.from(box.querySelectorAll('button,.help')).filter(e => e.offsetParent);
             const onKey = e => {
                 if (e.key === 'Escape') {

@@ -260,5 +260,66 @@
    }
   ],
   "tol_deg": 5
+ },
+ {
+  "id": "lora-mesh-private",
+  "title": "Meshtastic private channels with TEST keys: AES-128 + AES-256 decoded, the rest header only",
+  "description": "ANZ LongFast around 919.875 MHz with two private channels whose TEST keys (invented for this scene - never real ones) this entry enters for the playback only (vfo.secrets; the receiver's own key store is not touched): Team (AES-128, its slot 919.125 MHz) - text 'team check one' from !b2000002 (110 deg) and a POSITION from !b2000003 (200 deg, a map point) - and Field (AES-256, slot 920.375 MHz) - NODEINFO 'Field Base' !c3000003 (160 deg) and a text from !c3000004 (70 deg). Their events, rows, labels and the map point are PRIVATE output (live only while Keep is off: not in the decoder log or the AI tools). Not decoded (header only, every packet): a channel Ridge whose key is not entered (!d4000004, 250 deg), a node on a channel also named Team with another key of the SAME channel hash (!e5000005, 320 deg), and a public-key direct message !f6000006 -> !a1000001 (290 deg). A default-channel node !a1000001 (40 deg) is public as before. Expect all eight talkers at their bearings.",
+  "rf_hz": 919875000.0,
+  "tuner_offset_hz": 0,
+  "seconds": 11,
+  "vfo": {
+   "bw_khz": 2400,
+   "opts": {},
+   "secrets": {
+    "keys": {
+     "Team": "nVnTyzDQmTFT3mkr1ZA7AQ==",
+     "Field": "x2oZBa8x7Eoby6o1EUhSq/z/XEF06skYMuPmZeU+llE="
+    }
+   }
+  },
+  "steps": [
+   [
+    "{tools}/lora_gen.py",
+    "{tools}/scene_mesh_private.json",
+    "out.cu8"
+   ]
+  ],
+  "output": "out.cu8",
+  "expect": [
+   {
+    "tid": "!b2000002",
+    "bearing": 110
+   },
+   {
+    "tid": "!b2000003",
+    "bearing": 200
+   },
+   {
+    "tid": "!c3000003",
+    "bearing": 160
+   },
+   {
+    "tid": "!c3000004",
+    "bearing": 70
+   },
+   {
+    "tid": "!a1000001",
+    "bearing": 40
+   },
+   {
+    "tid": "!d4000004",
+    "bearing": 250
+   },
+   {
+    "tid": "!e5000005",
+    "bearing": 320
+   },
+   {
+    "tid": "!f6000006",
+    "bearing": 290
+   }
+  ],
+  "tol_deg": 5
  }
 ]

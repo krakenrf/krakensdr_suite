@@ -138,7 +138,15 @@ void build_roots() {
         CertCloseStore(h, 0);
     }
     ERR_clear_error();   // missing default files, duplicates
+    // X509_STORE_get0_objects is deprecated in OpenSSL 4.0; get1 (a copy,
+    // freed here) is new in 3.3
+#if OPENSSL_VERSION_NUMBER >= 0x30300000L
+    STACK_OF(X509_OBJECT)* objs = X509_STORE_get1_objects(st);
+    g_root_count = objs ? sk_X509_OBJECT_num(objs) : 0;
+    sk_X509_OBJECT_pop_free(objs, X509_OBJECT_free);
+#else
     g_root_count = sk_X509_OBJECT_num(X509_STORE_get0_objects(st));
+#endif
     g_roots = st;
 }
 
@@ -277,6 +285,13 @@ int tls_load_system_roots(SSL_CTX* ctx) { return SSL_CTX_set_default_verify_path
 
 #endif
 
+int tls_set_peer_name(SSL* ssl, const char* host) {
+    X509_VERIFY_PARAM* vp = ssl ? SSL_get0_param(ssl) : nullptr;
+    if (!vp || !host || !*host) return 0;
+    if (X509_VERIFY_PARAM_set1_ip_asc(vp, host) == 1) return 1;
+    return X509_VERIFY_PARAM_set1_host(vp, host, 0);
+}
+
 // --- the web UI's certificate (docs/dev/https-certificate.md) ------------------------
 
 namespace {
@@ -290,8 +305,12 @@ struct X509Del {
 struct PkeyDel {
     void operator()(EVP_PKEY* k) const { EVP_PKEY_free(k); }
 };
+struct NameDel {
+    void operator()(X509_NAME* n) const { X509_NAME_free(n); }
+};
 using X509Ptr = std::unique_ptr<X509, X509Del>;
 using PkeyPtr = std::unique_ptr<EVP_PKEY, PkeyDel>;
+using NamePtr = std::unique_ptr<X509_NAME, NameDel>;
 
 string join(const string& dir, const string& name) {
     if (dir.empty() || dir == ".") return name;
@@ -431,9 +450,12 @@ string cert_pem(X509* x) {
     return s;
 }
 
-// the first entry of that kind in a name (UTF-8), "" if none
-string name_entry(X509_NAME* n, int nid) {   // (not const: OpenSSL 1.1.1)
-    const int i = n ? X509_NAME_get_index_by_NID(n, nid, -1) : -1;
+// the first entry of that kind in a name (UTF-8), "" if none. The names are
+// const (OpenSSL 4's X509_get_subject_name / _issuer_name return them so);
+// the const_cast for OpenSSL 1.1.1, whose X509_NAME_get_index_by_NID takes
+// the name non-const (it only reads it)
+string name_entry(const X509_NAME* n, int nid) {
+    const int i = n ? X509_NAME_get_index_by_NID(const_cast<X509_NAME*>(n), nid, -1) : -1;
     if (i < 0) return {};
     unsigned char* u = nullptr;
     const int len = ASN1_STRING_to_UTF8(&u, X509_NAME_ENTRY_get_data(X509_NAME_get_entry(n, i)));
@@ -441,6 +463,22 @@ string name_entry(X509_NAME* n, int nid) {   // (not const: OpenSSL 1.1.1)
     string s(reinterpret_cast<char*>(u), static_cast<size_t>(len));
     OPENSSL_free(u);
     return s;
+}
+
+// An ASN1_STRING's length: ASN1_STRING_length is deprecated in OpenSSL 4.1,
+// whose ASN1_STRING_get_length (size_t) is new there
+size_t asn1_len(const ASN1_STRING* s) {
+#if OPENSSL_VERSION_NUMBER >= 0x40100000L
+    return ASN1_STRING_get_length(s);
+#else
+    const int n = ASN1_STRING_length(s);
+    return n > 0 ? static_cast<size_t>(n) : 0;
+#endif
+}
+
+// its bytes as they are (a DNS name, an address's bytes)
+string asn1_bytes(const ASN1_STRING* s) {
+    return string(reinterpret_cast<const char*>(ASN1_STRING_get0_data(s)), asn1_len(s));
 }
 
 string ip_text(const unsigned char* p, int len) {
@@ -467,12 +505,10 @@ void san_of(X509* x, vector<string>* dns, vector<string>* ips, bool* other = nul
     for (int i = 0; i < sk_GENERAL_NAME_num(g); i++) {
         const GENERAL_NAME* n = sk_GENERAL_NAME_value(g, i);
         if (n->type == GEN_DNS) {
-            const ASN1_STRING* s = n->d.dNSName;
-            dns->push_back(lower(string(reinterpret_cast<const char*>(ASN1_STRING_get0_data(s)),
-                                        static_cast<size_t>(ASN1_STRING_length(s)))));
+            dns->push_back(lower(asn1_bytes(n->d.dNSName)));
         } else if (n->type == GEN_IPADD) {
             const ASN1_OCTET_STRING* s = n->d.iPAddress;
-            const string t = ip_text(ASN1_STRING_get0_data(s), ASN1_STRING_length(s));
+            const string t = ip_text(ASN1_STRING_get0_data(s), static_cast<int>(asn1_len(s)));
             if (!t.empty()) ips->push_back(t);
             else if (other) *other = true;
         } else if (other) {
@@ -519,11 +555,9 @@ Constraints constraints_of(X509* ca) {
     for (int i = 0; st && i < sk_GENERAL_SUBTREE_num(st); i++) {
         const GENERAL_NAME* b = sk_GENERAL_SUBTREE_value(st, i)->base;
         if (b->type == GEN_DNS)
-            c.dns.push_back(lower(string(reinterpret_cast<const char*>(ASN1_STRING_get0_data(b->d.dNSName)),
-                                         static_cast<size_t>(ASN1_STRING_length(b->d.dNSName)))));
+            c.dns.push_back(lower(asn1_bytes(b->d.dNSName)));
         else if (b->type == GEN_IPADD)
-            c.ip.push_back(string(reinterpret_cast<const char*>(ASN1_STRING_get0_data(b->d.iPAddress)),
-                                  static_cast<size_t>(ASN1_STRING_length(b->d.iPAddress))));
+            c.ip.push_back(asn1_bytes(b->d.iPAddress));
     }
     NAME_CONSTRAINTS_free(nc);
     return c;
@@ -580,7 +614,7 @@ bool verifies(X509* leaf, X509* ca, string* why = nullptr, bool check_time = tru
 // PR #5's self-signed one (O=KrakenSDR receiver) or the one before it
 // (exactly CN=krakensdr) - managed only when self_signed() too (fine rule 15)
 bool old_managed_subject(X509* x) {
-    X509_NAME* n = X509_get_subject_name(x);
+    const X509_NAME* n = X509_get_subject_name(x);
     if (name_entry(n, NID_organizationName) == tlscert::ORG) return true;
     return X509_NAME_entry_count(n) == 1 && name_entry(n, NID_commonName) == "krakensdr";
 }
@@ -982,17 +1016,25 @@ bool cert_basics(X509* x, std::time_t start, int days) {
            ASN1_TIME_set(X509_getm_notAfter(x), start + static_cast<std::time_t>(days) * 86400) != nullptr;
 }
 
+// X509_cmp_time's contract (deprecated in OpenSSL 4.0): -1 = `a` at or
+// before `t`, 1 = after, 0 = unreadable; ASN1_TIME_cmp_time_t (1.1.1+) gives
+// -1 / 0 / 1 and -2 for unreadable
+int cmp_time(const ASN1_TIME* a, std::time_t t) {
+    const int c = ASN1_TIME_cmp_time_t(a, t);
+    return c == -2 ? 0 : (c <= 0 ? -1 : 1);
+}
+
 // Expires within `days` days (or has expired) - exactly `openssl x509
 // -checkend`'s test, which make-cert.sh uses (fine rule 9)
 bool expires_within(X509* x, int days) {
-    std::time_t t = std::time(nullptr) + static_cast<std::time_t>(days) * 86400;
-    return X509_cmp_time(X509_get0_notAfter(x), &t) < 0;
+    const std::time_t t = std::time(nullptr) + static_cast<std::time_t>(days) * 86400;
+    return cmp_time(X509_get0_notAfter(x), t) < 0;
 }
 
 // notBefore more than `secs` after the clock (fine rule 23)
 bool starts_after(X509* x, long secs) {
-    std::time_t t = std::time(nullptr) + secs;
-    return X509_cmp_time(X509_get0_notBefore(x), &t) > 0;
+    const std::time_t t = std::time(nullptr) + secs;
+    return cmp_time(X509_get0_notBefore(x), t) > 0;
 }
 
 // a name taken by anything (also a dangling symlink): the retired / moved-aside names
@@ -1133,11 +1175,13 @@ string today(const char* fmt) {
 X509Ptr make_ca(EVP_PKEY* key, const string& host, const vector<string>& names, bool wide, std::time_t start) {
     X509Ptr x(X509_new());
     if (!x || !cert_basics(x.get(), start, tlscert::CA_DAYS) || X509_set_pubkey(x.get(), key) != 1) return nullptr;
-    X509_NAME* n = X509_get_subject_name(x.get());
+    // the name made apart and set (copied) as subject and issuer: OpenSSL 4
+    // gives a certificate's own name const only
+    NamePtr n(X509_NAME_new());
     // the host part at most 40 characters: a CN is 64 at most (fine rule 17)
-    if (!add_name(n, "CN", "KrakenSDR " + host.substr(0, 40) + " CA " + today("%Y-%m-%d")) ||
-        !add_name(n, "O", tlscert::ORG) ||
-        X509_set_issuer_name(x.get(), n) != 1)
+    if (!n || !add_name(n.get(), "CN", "KrakenSDR " + host.substr(0, 40) + " CA " + today("%Y-%m-%d")) ||
+        !add_name(n.get(), "O", tlscert::ORG) || X509_set_subject_name(x.get(), n.get()) != 1 ||
+        X509_set_issuer_name(x.get(), n.get()) != 1)
         return nullptr;
     string nc = "critical";
     for (const string& d : names) nc += ",permitted;DNS:" + d;
@@ -1164,8 +1208,9 @@ X509Ptr make_server(EVP_PKEY* key, X509* ca, EVP_PKEY* ca_key, const string& hos
                     const vector<string>& ips, std::time_t start) {
     X509Ptr x(X509_new());
     if (!x || !cert_basics(x.get(), start, tlscert::SERVER_DAYS) || X509_set_pubkey(x.get(), key) != 1) return nullptr;
-    X509_NAME* n = X509_get_subject_name(x.get());
-    if (!add_name(n, "CN", host) || !add_name(n, "O", tlscert::ORG) ||
+    NamePtr n(X509_NAME_new());   // (as make_ca's)
+    if (!n || !add_name(n.get(), "CN", host) || !add_name(n.get(), "O", tlscert::ORG) ||
+        X509_set_subject_name(x.get(), n.get()) != 1 ||
         X509_set_issuer_name(x.get(), X509_get_subject_name(ca)) != 1)
         return nullptr;
     string san;
@@ -1267,8 +1312,10 @@ bool retired_name(const string& name) {
 }
 
 // any entry of that kind in the name for which f(its UTF-8 value) holds
+// (const and the const_cast: name_entry)
 template <typename F>
-bool any_entry(X509_NAME* n, int nid, F f) {
+bool any_entry(const X509_NAME* cn, int nid, F f) {
+    X509_NAME* n = const_cast<X509_NAME*>(cn);
     for (int i = n ? X509_NAME_get_index_by_NID(n, nid, -1) : -1; i >= 0; i = X509_NAME_get_index_by_NID(n, nid, i)) {
         unsigned char* u = nullptr;
         const int len = ASN1_STRING_to_UTF8(&u, X509_NAME_ENTRY_get_data(X509_NAME_get_entry(n, i)));
@@ -1843,5 +1890,7 @@ Inspect inspect(const string& dir) {
     });
     return r;
 }
+
+bool write_private_file(const string& path, const string& data, string* err) { return write_file(path, data, true, err); }
 
 }  // namespace tlscert

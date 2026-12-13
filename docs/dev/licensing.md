@@ -13,7 +13,8 @@ Set up 2026-10-21 (the user's request): the root `LICENSE` maps the parts.
 - `heimdall_v2/`, `gr-krakensdr_v2/`: GPL-3.0-or-later (`LICENSE` = the GPL
   text; GPL-2.0-only is impossible - uWebSockets is Apache-2.0)
 - `kraken_doa_v2/` incl. its plugins and `plugins/lib`: the
-  KrakenSDR Source Available Licence 1.0 (`kraken_doa_v2/LICENSE`): free for
+  KrakenSDR Source Available Licence 1.1 (`kraken_doa_v2/LICENSE`; 1.0 until
+  2026-12-06, see *Supported hardware* below): free for
   personal / hobbyist use and EVALUATION (2026-10-23, the user's request:
   an organisation may test it free for 180 days - the user's call, it was
   90 - trials, test / known transmitters, side-by-side comparisons - as long
@@ -23,11 +24,12 @@ Set up 2026-10-21 (the user's request): the root `LICENSE` maps the parts.
   needs a licence from KrakenRF (thekraken@krakenrf.com) that includes
   `kraken_doa_v2/COMMERCIAL_TERMS.md` (the B2B terms: 90-day limited
   warranty - fix / replace / refund -, as-is otherwise, no safety-critical
-  use, liability capped at 12 months' fees + no consequential loss, CGA s 43
-  / FTA s 5D contracting out, ACL limit, GPL parts' rights kept, no IP
-  indemnity unless agreed; law + courts as the order names - KrakenRF to
-  decide). The licence's section 13 keeps non-excludable consumer law and
-  contracts business use out of the CGA; contributions grant KrakenRF relicensing rights
+  use, liability capped at 12 months' fees + no consequential loss, business
+  use = no consumer law as far as the law allows, GPL parts' rights kept, no
+  IP indemnity unless agreed; law + courts as the order names, else the
+  licence's - US law since 2026-12-06, *Licence 1.1* below). The licence's
+  section 13 keeps non-excludable consumer law and takes business use out of
+  consumer law; contributions grant KrakenRF relicensing rights
   (its section 5, for every part - root LICENSE). Root docs: the same
   licence. Root build / run / packaging scripts, `docker/`, `windows/`,
   `scripts/`, `.githooks/`: MIT (they are part of heimdall's GPL
@@ -205,6 +207,152 @@ Set up 2026-10-21 (the user's request): the root `LICENSE` maps the parts.
   InmarScope README + TESTING.md; at most 80 matching lines were shown, none
   of their source). NO similarity audit against the GPL decoders' own code
   (SatDump, Scytale-C, DecAero ...) was run
+- M17 / CODEC 2 (decided 2026-12-04 by Carl; `plugins/m17`): Codec 2 is
+  LGPL-2.1, so it is never vendored, statically linked, compiled against or
+  copied into the repo (not even its header: `Codec2Lib` in
+  `plugins/lib/dig_vocoder.cpp` declares the few functions itself and finds
+  them with dlsym) - the "LGPL only as a dynamic system library" case of the
+  RULE above. `install.sh` installs the distro's runtime package
+  (`libcodec2-<version>`, the first of 1.2 / 1.1 / 1.0 / 0.9 apt has;
+  Homebrew `codec2`), never `-dev`; none = M17 without voice, one line, no
+  abort. The Docker image installs Debian's unmodified package the same way
+  (its copyright file stays in `/usr/share/doc/libcodec2-*/`, the Debian
+  slim image keeps `/usr/share/doc/*/copyright`; its source is Debian's - no
+  collect-licenses.sh entry, like the image's other Debian runtime
+  libraries). Windows: user-installed from MSYS2
+  (`mingw-w64-ucrt-x86_64-codec2`: `libcodec2.dll` + the `libgcc_s_seh-1.dll`
+  and `libwinpthread-1.dll` it imports), never built, fetched or bundled by
+  `windows/build.sh` / `package.sh`. M17 itself is written from the M17
+  specification (GPL-2.0 text: its FACTS - constants, polynomials, bit
+  layouts - not its prose or code listings); the GPL implementations
+  (libm17, M17_Implementations, m17-cxx-demod, OpenRTX, SDR++, dsd-fme) were
+  not used at all: none was downloaded, built, run or read. The decoder was
+  checked against the spec's own test vectors, a second encoder written
+  independently from the spec, and one public receiver-audio sample
+  (`kraken_doa_v2/docs/dev/plugin-m17.md`). THIRD_PARTY_NOTICES section 3
+
+## Supported hardware (kraken_doa_v2/LICENSE section 2A)
+
+Added 2026-12-06 (the user's request: only KrakenRF determines which SDRs
+work with this software). Licence version 1.0 -> 1.1, commercial terms
+1.0 -> 1.1.
+
+- WHY: version 1.0 had no hardware tie. A hobbyist could port kraken_doa to
+  another coherent SDR and share the fork, and - the bigger gap - nobody
+  needed a fork at all: the hardware layer is heimdall (GPL), kraken_doa
+  only follows the 8091 stream, so a changed heimdall or any server speaking
+  8091 / 8092 put unmodified kraken_doa on another receiver.
+- WHAT: section 1 defines "Receiver Hardware" (the tuners + ADCs whose
+  samples the Software processes; antennas, amplifiers, filters, switches,
+  frequency converters and the computer are NOT it) and "Supported
+  Hardware": (a) KrakenSDR and KerberosSDR, genuine ones - unauthorised
+  copies are out; (b) other RTL-SDRs as independent tuners, not as a
+  coherent array (= generic RTL-SDR mode); (c) whatever KrakenRF names in a
+  later licence version, in the documentation in its own repository, or
+  approves in writing. Section 2A: every licence in the file (and a
+  Commercial Licence unless it names other hardware) covers use with
+  Supported Hardware only; without written approval nobody may (a) use it
+  on samples from other hardware, however they reach it (heimdall, a
+  changed heimdall, any other program), (b) change or distribute it so that
+  it works with other hardware, (c) distribute it with / installed on / as
+  an offer for other hardware. Only the Licensor can add hardware - editing
+  the list in a fork does not.
+- THE GPL PROGRAMS are untouched and the section says so: anyone may still
+  port heimdall or gr-krakensdr to any receiver. 2A restricts only what
+  kraken_doa may be used with. heimdall could not carry such a clause anyway
+  (GPL, and it links the GPL librtlsdr).
+- RECORDINGS and generated test signals of any origin stay allowed for
+  study, tests and decoder development (the debug playback catalogues, the
+  IQ library, `decoder --file`), unless they are a way of operating the
+  software with other hardware.
+- TO ADD HARDWARE later: (c) lets KrakenRF do it without a new licence
+  version by naming it as supported in the documentation (README) of its
+  own repository; keep the licence's summary, root `LICENSE`, both READMEs
+  and `scripts/collect-licenses.sh`'s SOURCE.txt sentence alike.
+- SECTION NUMBER 2A, not a renumbering: sections 4, 5 and 6 are cited by
+  number in many files (section 5 by the contribution sentence in three).
+- Copies someone took under 1.0 stay under 1.0: the clause binds copies
+  received from 1.1 on (what 1.1 does about the old commits: *Licence 1.1*
+  below).
+- Open points for a lawyer, not checked by one: whether a use restriction
+  tied to hardware holds everywhere (competition / consumer law; a field-of-
+  use limit in a copyright licence is usual, enforceability varies);
+  "copy or imitation ... without authorisation" for clones; "their original
+  makers" for the KerberosSDR; whether (b) should allow a home-built
+  coherent RTL-SDR array (now it does not: `--serials` with one's own
+  dongles in coherent mode is outside the licence).
+
+## Licence 1.1: the other additions, US law, older versions
+
+Added 2026-12-06 with section 2A (the user's choice from a list of gaps;
+a grant-back on distributed forks was offered and NOT taken). KrakenRF Inc.
+is a US company (the user), so everything is under US law.
+
+- ACCEPTANCE (section 2, now "Acceptance and licence grant"): installing,
+  running, copying, modifying or distributing = accepting. Why: merely
+  running lawfully obtained software is not always an act copyright can
+  stop, so the use limits (commercial use, section 2A) need a contract.
+- AFFILIATES (section 1): the 180-day Evaluation Period counts from the
+  first use by the organisation or any Affiliate (control / common control)
+  and does not restart for one.
+- FORK NAMING (section 3(e), pointer in 8): a Modified Version is
+  distributed under a clearly different name without "Kraken", "KrakenSDR",
+  "KrakenRF"; "based on the KrakenSDR DoA software" is allowed, and file /
+  program / identifier names inside may stay (a fork need not rename
+  `kraken_doa`).
+- TERMINATION (section 10): once the licence has ended and is not
+  reinstated - stop, delete the copies; other remedies kept.
+- ASSIGNMENT (section 14; "successors and assigns" in section 5 and in
+  CONTRIBUTING.md's summary): KrakenRF may assign the licence and its
+  rights, the licensee may not. The contribution SENTENCE (identical in
+  three files) names no successors and was not touched. Contributions made
+  before 1.1 were granted to "the Licensor and its successors" only.
+- GOVERNING LAW (section 14): the laws of the State of Wyoming (where
+  KrakenRF Inc. is incorporated - the user) and the federal laws of the
+  United States, the state and federal courts located in Wyoming, no CISG,
+  injunctions anywhere. COMMERCIAL_TERMS.md section 12 names the same when
+  an order names none.
+- SECTION 13, US-specific: the New Zealand CGA s 43 contracting-out and the
+  CGA / Australian Consumer Law examples are gone; in their place the usual
+  US sentence (some states don't allow the exclusion of implied warranties
+  or of incidental / consequential damages), a jurisdiction-neutral saving
+  of consumer rights that cannot be excluded - KEPT on purpose: users are
+  worldwide, and in some countries (Australia) a term that claims to exclude
+  such rights is itself unlawful -, business use = not a consumer, and a
+  U.S. Government paragraph (commercial computer software, 48 C.F.R. 12.212
+  / 227.7202; government use stays Commercial Use; "developed exclusively
+  at private expense" - the user's statement, 2026-12-06).
+  COMMERCIAL_TERMS.md section 9 likewise (NZ CGA / FTA and the ACL sentence
+  out), section 12: the licence's law and courts when the order names none.
+- VERSIONS (section 14): KrakenRF may publish new versions; a new version
+  applies to everything KrakenRF publishes or makes available from that day
+  - the earlier releases and the earlier COMMITS in the repository's history
+  too, whatever licence file they hold - and the older version is no longer
+  offered. Rights someone holds under an older version cover only the copy
+  they obtained while it was current, as it then was; later code may not be
+  combined with it except under the later version.
+- OLDER VERSIONS, the honest state (the user asked whether a fork for
+  another coherent SDR can still start from a pre-1.1 commit): YES for
+  whoever obtained a copy before 1.1 was published - a licence already
+  given cannot be rewritten by a later text. What limits such a fork: 1.0's
+  own terms (personal / hobbyist only, free of charge, same licence, so no
+  vendor may make, bundle or support it), and it is frozen - nothing
+  written after 1.1 may be merged into it. For someone who first obtains an
+  old commit AFTER 1.1 is published, the versions clause says 1.1 applies;
+  whether that holds against a person who only saw the 1.0 file in that
+  commit is uncertain (notice). NOT done, each for a lawyer or the user:
+  (1) a notice ending 1.0 licences for the future - 1.0 names no term and
+  is not called irrevocable, and under US law a licence given without
+  consideration may be revocable, but reliance by people who already forked
+  argues against, and nothing was drafted; (2) rewriting the public git
+  history so that no commit holds the 1.0 file - it would change every
+  commit hash, break every clone and the page's Update (fetch +
+  fast-forward) on deployed receivers, and existing forks keep the old
+  history anyway: not recommended. The number of public forks was not
+  checked (no `gh` on the dev machine).
+- Not reviewed by a lawyer. Besides the points above: the forum clause
+  against consumers abroad, and whether "whatever licence file they hold"
+  survives.
 
 ## Contributions (CONTRIBUTING.md, .github/)
 
@@ -224,10 +372,10 @@ the right to use the code in paid commercial software).
   contributed to (GPL programs, MIT parts, own-licence plugins), and it
   spells out the commercial use ("the commercial licences and products
   KrakenRF sells, without payment to you"; the contributor keeps the
-  copyright). Open points for a lawyer, deliberately left alone: section 5
-  names "successors" but not assigns, lists no "communicate to the public"
-  right next to "distribute", and states no consideration for the
-  irrevocable grant.
+  copyright). Licence 1.1 (2026-12-06) added "and assigns" to section 5.
+  Open points for a lawyer, deliberately left alone: section 5 lists no
+  "communicate to the public" right next to "distribute", and states no
+  consideration for the irrevocable grant.
 - WHAT WAS MISSING was the contributor's agreement on record: nothing
   showed a pull request's author the terms, and GitHub's own rule
   (a contribution is under the repository's licence) gives KrakenRF only

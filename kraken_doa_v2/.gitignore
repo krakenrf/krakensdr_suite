@@ -18,6 +18,9 @@ fingerprints.db
 fftw_wisdom*
 doa_settings.json
 doa_settings.json.tmp
+# the decoders' secret options' entries (private-channel keys; docs/dev/decoder-secrets.md)
+secrets/
+*[Dd]ecoder_[Ss]ecrets*.[Jj][Ss][Oo][Nn]*
 *.pem
 *.key
 *.crt
@@ -69,6 +72,8 @@ api_token
 plugins/*/build/
 # prebuilt test-signal generators (Windows: plugins/Makefile)
 plugins/*/tools/build/
+# a plugin's own test programs (plugins/m17/tests/run_unit.sh)
+plugins/*/tests/build/
 plugins/sdk/build/
 # AI Signal Lab: per-receiver config and session data (captures, analyses)
 ai/ai_config.json

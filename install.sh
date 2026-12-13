@@ -119,6 +119,36 @@ PACKAGES=(
     python3 python3-numpy python3-scipy      # Debug Playback: generating the test transmissions
 )
 
+# Codec 2 (LGPL-2.1): M17's voice codec. The m17 decoder plugin loads the
+# runtime library when it starts (dlopen; KRAKEN_CODEC2_LIB overrides) -
+# nothing compiles against it, so no libcodec2-dev. The package name carries
+# the library version: libcodec2-1.2 (Debian trixie, Ubuntu 24.04), -1.0
+# (bookworm, Ubuntu 22.04 universe), -0.9 (bullseye). The first one apt has
+# is installed; with none, M17 decodes without voice - one line, no abort.
+# Keep the list in step with the names the loader tries
+# (kraken_doa_v2/plugins/lib/dig_vocoder.cpp, Codec2Lib)
+CODEC2_PACKAGES=(libcodec2-1.2 libcodec2-1.1 libcodec2-1.0 libcodec2-0.9)
+codec2_apt_package() {   # prints the first of CODEC2_PACKAGES that apt can install
+    local p out
+    command -v apt-cache >/dev/null 2>&1 || return 1
+    for p in "${CODEC2_PACKAGES[@]}"; do
+        # no pipe into grep -q: with pipefail an early grep exit fails the test
+        out="$(LC_ALL=C apt-cache policy "$p" 2>/dev/null)" || continue
+        if grep -q '^ *Candidate: [^( ]' <<<"$out"; then echo "$p"; return 0; fi
+    done
+    return 1
+}
+install_codec2() {
+    local p
+    if [[ "$MACOS" == "1" ]]; then
+        brew list --formula codec2 >/dev/null 2>&1 && { ok "Codec 2 (M17 voice) already installed"; return 0; }
+        if brew install codec2; then ok "Codec 2 installed (M17 voice)"; return 0; fi
+    elif p="$(codec2_apt_package)"; then
+        if sudo apt-get install -y "$p"; then ok "Codec 2 installed: $p (M17 voice)"; return 0; fi
+    fi
+    warn "Codec 2 (libcodec2) not installed: M17 decodes without voice (README: Digital voice codecs)"
+}
+
 # macOS (Homebrew): the same, by Homebrew's names. Not included: gpsd (not
 # needed unless a GPS is attached - `brew install gpsd`) and the AI
 # assistant's sandboxes (macOS has its own: sandbox-exec). openssl@3 also
@@ -140,15 +170,18 @@ elif [[ "$MACOS" == "1" ]]; then
         brew install "${missing[@]}"
     fi
     ok "Dependencies installed"
+    install_codec2
 elif command -v apt-get >/dev/null 2>&1; then
     say "Installing system dependencies (apt)"
     sudo apt-get update
     sudo apt-get install -y "${PACKAGES[@]}"
     ok "Dependencies installed"
+    install_codec2
 else
     warn "apt-get not found - this system is not Debian/Ubuntu."
     warn "Install the equivalents of these packages manually, then re-run with SKIP_DEPS=1:"
     warn "  ${PACKAGES[*]}"
+    warn "  (optional, M17 voice: the Codec 2 runtime library, libcodec2)"
     die "Cannot auto-install dependencies on a non-apt system."
 fi
 
@@ -324,7 +357,7 @@ install_kraken_certs() {
     # the certificate (fine rule 18); a key or certificate kept aside (12, 15)
     local nc moved
     nc="$(printf '%s\n' "$out" | sed -n 's/^not-covered: *//p' | tail -n 1)"
-    [[ -z "$nc" ]] || warn "Web UI certificate: ${nc} not in it (outside this receiver's CA) - a new certificate authority takes them in (KrakenSDR DOA page: Telemetry sheet -> HTTPS certificate -> New certificate authority, or scripts/make-cert.sh kraken_doa_v2 --new-ca), then every device installs it."
+    [[ -z "$nc" ]] || warn "Web UI certificate: ${nc} not in it (outside this receiver's CA) - a new certificate authority takes them in (KrakenSDR DOA page: Setup Settings -> Certificate -> New certificate authority, or scripts/make-cert.sh kraken_doa_v2 --new-ca), then every device installs it."
     moved="$(printf '%s\n' "$out" | sed -n -e 's/^moved: //p' -e 's/^saved: //p' | tr '\n' ' ')"
     [[ -z "$moved" ]] || warn "Web UI certificate: kept aside in kraken_doa_v2: ${moved% }"
     case "$state" in
@@ -332,9 +365,9 @@ install_kraken_certs() {
         ok "Web UI certificate re-issued (${reason}) - devices that installed this receiver's certificate need nothing new." ;;
     ca-created)
         if [[ "$reason" == "first certificate" ]]; then
-            warn "Web UI: install this receiver's certificate once on every device that opens the page (KrakenSDR DOA page: Telemetry sheet -> HTTPS certificate)."
+            warn "Web UI: install this receiver's certificate once on every device that opens the page (KrakenSDR DOA page: Setup Settings -> Certificate)."
         else
-            warn "Web UI: NEW certificate for this receiver (${reason}) - every device must install the new certificate and remove the old one (KrakenSDR DOA page: Telemetry sheet -> HTTPS certificate)."
+            warn "Web UI: NEW certificate for this receiver (${reason}) - every device must install the new certificate and remove the old one (KrakenSDR DOA page: Setup Settings -> Certificate)."
         fi ;;
     not-managed)
         ok "Web UI certificate: kraken_doa_v2/server.crt is your own - left as it is." ;;

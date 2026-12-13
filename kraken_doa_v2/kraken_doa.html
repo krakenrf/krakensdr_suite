@@ -544,6 +544,16 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .info-dec-settings select,.info-dec-settings input[type="text"] {background:var(--s3);border:1px solid var(--l1);color:var(--t0);padding:2px 4px;border-radius:3px;font-size:12px}
 .info-dec-settings .v {color:var(--t3);font-size:11px}
 .dig-vfo-row {padding:3px 0;border-bottom:1px solid var(--s4)}
+/* a decoder's secret option (digSecretsRender): the entries, then the add row */
+#info-dec-secrets {flex-shrink:0}
+.dig-secret-t,.dig-secret-e,.dig-secret-add,.dig-secret-list {display:flex;align-items:center;gap:4px;white-space:nowrap}
+.dig-secret-list {flex-wrap:wrap;gap:4px 10px}
+.dig-secret-e .v0 {color:var(--t1)}
+.info-dec-settings .dig-secret-add input {background:var(--s3);border:1px solid var(--l1);color:var(--t0);padding:2px 4px;border-radius:3px;font-size:12px}
+.dig-secret-add .dig-secret-name {width:90px}
+.dig-secret-add .dig-secret-val {width:150px}
+.dig-secret-add input[aria-invalid="true"] {border-color:var(--warn-m)}
+.dig-secret-add .dig-secret-val.masked {-webkit-text-security:disc}
 /* the decoders' / transcripts' Logging select (digLogCtlHtml, v2tRenderLogSel): greyed while
    logging to disk is not allowed, the button to the setting right after it */
 .dig-log-l.na,.dig-log-l.na select,.v2t-log-l.na select {color:var(--t5)}
@@ -935,14 +945,23 @@ body.ai-dk-off .ai-dk-hist,body.ai-dk-off .ai-dk-head .ai-on {display:none !impo
 /* Inline help "?" icon + hover/tap popup (replaces the old light-blue info boxes) */
 .help{display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;min-width:16px;border-radius:50%;background:var(--l2);border:1px solid #0068bb;color:var(--ac-t);font-size:11px;font-weight:bold;line-height:1;cursor:help;user-select:none;vertical-align:middle;margin-left:4px;flex:none}
 .help:hover,.help.tip-open{background:#0068bb;color:#fff}
-.help .tip{display:none;position:fixed;left:0;top:0;z-index:2000;width:max-content;max-width:240px;background:var(--l2);border:1px solid #0068bb;color:var(--t0);padding:8px 10px;border-radius:5px;font-size:12px;font-weight:normal;line-height:1.5;text-align:left;box-shadow:0 6px 20px rgba(0,0,0,0.55);white-space:normal;pointer-events:none}
-.help.tip-open .tip{display:block}
-.help.wide .tip{max-width:400px}
+/* Every tooltip-like bubble (the "?" tips, #page-tip, the VFO level, the bandwidth while dragging)
+   lives in ONE layer above everything: the browser's top layer (popover="manual", tipLayer) - out
+   of every ancestor's stacking context, overflow and transform; a browser without popovers gets
+   them at the end of <body> with the highest z-index (a "?" tip as a live copy, .tip-fb). Placed
+   by tipPos: above the control, clear of the pointer (the user's report 2026-12-03) */
+.help .tip,.tip-fb{display:none;position:fixed;left:0;top:0;z-index:2147483647;width:max-content;max-width:min(240px,calc(100vw - 16px));background:var(--l2);border:1px solid #0068bb;color:var(--t0);padding:8px 10px;border-radius:5px;font-size:12px;font-weight:normal;line-height:1.5;text-align:left;box-shadow:0 6px 20px rgba(0,0,0,0.55);white-space:normal;pointer-events:none}
+.help.tip-open .tip,.tip-fb.on{display:block}
+.help.wide .tip,.tip-fb.wide{max-width:min(400px,calc(100vw - 16px))}
+.help.tip-open .tip[popover]:not(:popover-open){display:none}   /* (a copy of an open "?" - its parent's innerHTML rebuilt - stays shut) */
+.help .tip.tip-src{opacity:0}   /* (no popovers: the copy shows, the original stays for screen readers) */
+/* (the popover's own UA box: no inset / margin / scroll of its own) */
+.help .tip[popover],.page-tip[popover],.vfo-lvl-tip[popover],.bw-tip[popover]{right:auto;bottom:auto;margin:0;overflow:visible}
 /* The page's one tooltip (#page-tip, initHelpTips): the text of a `title` / data-tip, in the "?"
    tips' look - on hover, keyboard focus, in help mode and on a press and hold. Plain text (line
    breaks kept). On top of everything, dialogs and popovers included: it only ever shows for the
    element under the pointer or the finger */
-.page-tip{display:none;position:fixed;left:0;top:0;z-index:10100;width:max-content;max-width:min(320px,calc(100vw - 16px));box-sizing:border-box;background:var(--l2);border:1px solid #0068bb;color:var(--t0);padding:7px 10px;border-radius:5px;font-size:12px;font-weight:normal;line-height:1.45;text-align:left;box-shadow:0 6px 20px rgba(0,0,0,0.55);white-space:pre-line;overflow-wrap:anywhere;pointer-events:none}
+.page-tip{display:none;position:fixed;left:0;top:0;z-index:2147483647;width:max-content;max-width:min(320px,calc(100vw - 16px));box-sizing:border-box;background:var(--l2);border:1px solid #0068bb;color:var(--t0);padding:7px 10px;border-radius:5px;font-size:12px;font-weight:normal;line-height:1.45;text-align:left;box-shadow:0 6px 20px rgba(0,0,0,0.55);white-space:pre-line;overflow-wrap:anywhere;pointer-events:none}
 .page-tip.on{display:block}
 /* help mode (the top bar's ? button, helpModeSet): the next tap / click on a control shows its
    help instead of working it; the banner says so */
@@ -1429,7 +1448,7 @@ body.rp-both .rp-vsplit:hover, body.rp-both .rp-vsplit.dragging {background:var(
 .pl-lk .nm {font-weight:bold;color:#fff;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:200px}
 .pl-lk .map-btn {height:20px;padding:0 5px;font-size:11px;margin-left:auto}
 /* 📏 a VFO's level next to the mouse over its bar (vfoLvlRender) */
-.vfo-lvl-tip {position:fixed;z-index:10000;pointer-events:none;display:none;background:rgba(17,21,27,.95);border:1px solid var(--l4);border-radius:4px;padding:4px 8px;font:11px sans-serif;color:var(--t0);line-height:1.45;white-space:nowrap;box-shadow:0 2px 8px rgba(0,0,0,.5)}
+.vfo-lvl-tip {position:fixed;left:0;top:0;z-index:2147483647;pointer-events:none;display:none;background:rgba(17,21,27,.95);border:1px solid var(--l4);border-radius:4px;padding:4px 8px;font:11px sans-serif;color:var(--t0);line-height:1.45;white-space:nowrap;box-shadow:0 2px 8px rgba(0,0,0,.5)}
 /* 📏 range from signal strength (📏 RANGE) - the viewshed / path loss panels' look */
 .map-rg {flex:0 1 auto}
 .map-rg .rg-src {margin-top:4px;line-height:1.45}
@@ -1977,8 +1996,8 @@ body.mode-independent #band-strip-main {display:none}
 .sf-dlg .err:empty {display:none}
 .sf-dlg .b {display:flex;gap:6px;margin-top:10px;flex-wrap:wrap;align-items:center}
 .sf-dlg .b .sp {flex:1}
-/* HTTPS certificate (docs/dev/https-certificate.md): the Telemetry sheet's
-   section (certSectionHtml / certSectionUpdate) and the notice banner over
+/* HTTPS certificate (docs/dev/https-certificate.md): the Certificate tab of
+   ⚙ Setup Settings (#cert-body, certSectionUpdate) and the notice banner over
    the top bar (certBannerRender) */
 .cert-grid {display:grid;grid-template-columns:max-content minmax(0,1fr);gap:5px 12px;align-items:baseline;margin-bottom:8px}
 .cert-grid .k {color:var(--t4);font-size:11px}
@@ -1989,6 +2008,7 @@ body.mode-independent #band-strip-main {display:none}
 .cert-note .ic {vertical-align:-2px}
 #cert-body > .cert-note {margin-bottom:5px}
 #cert-body a.btn {text-decoration:none;display:inline-flex;align-items:center;gap:5px}
+#cert-body .row {flex-wrap:wrap;gap:8px 14px}
 .cert-msg {font-size:11px;color:var(--t3);margin-top:4px}
 .cert-msg:empty {display:none}
 .cert-msg.err {color:var(--bad-t)}
@@ -4323,7 +4343,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
       <!-- ? help mode (helpModeToggle): the next tap / click on a control shows its tooltip instead of working it -->
       <button type="button" class="tb-help hm-btn" id="help-btn" onclick="helpModeToggle()" aria-pressed="false" aria-label="Help mode" title="Help mode: then tap or click a control to see what it does (Esc leaves it). On a touch screen, pressing and holding a button shows its help too."><svg class="ic" aria-hidden="true"><use href="#i-help"/></svg></button>
       <!-- ⚙ Setup Settings (#set-dlg): as tall as the chips' and the telemetry's lines together; the phone layout puts it on the chips' line -->
-      <button type="button" class="tb-cog" id="settings-btn" onclick="setDlgOpen()" title="Setup Settings: the map provider and its key, the decoders, Decoder Logging, Voice to Text, the AI assistant, restart and shut down, software updates" aria-label="Setup Settings"><svg class="ic" aria-hidden="true"><use href="#i-gear"/></svg></button>
+      <button type="button" class="tb-cog" id="settings-btn" onclick="setDlgOpen()" title="Setup Settings: the map provider and its key, the decoders, Decoder Logging, Voice to Text, the AI assistant, the HTTPS certificate, restart and shut down, software updates" aria-label="Setup Settings"><svg class="ic" aria-hidden="true"><use href="#i-gear"/></svg></button>
       </div>
     </div>
 
@@ -4545,6 +4565,8 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
           </div>
           <div class="info-body" id="info-body-dec" style="flex-direction:column">
             <div id="info-dec-top"></div>
+            <!-- the decoder's secret options (private-channel keys): digSecretsRender -->
+            <div id="info-dec-secrets" style="display:none"></div>
             <!-- a plugin's live table (kp::Host::table_*, e.g. ADS-B aircraft) -->
             <div class="dig-table-wrap" id="info-dec-table" style="display:none"></div>
             <!-- plugins' plots (kp::Host::plot, e.g. the SFN delay profile), one per VFO -->
@@ -4882,7 +4904,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
 <!-- ⚙ Setup Settings (see ⚙ SETUP SETTINGS): everything about setting the
      software up, one section each, listed down the left - the map provider, the
      digital decoders (voice codecs, plugins), Decoder Logging, Voice to Text, the
-     AI assistant, System and Update -->
+     AI assistant, the HTTPS certificate, System and Update -->
 <div class="sf-dlg-bg" id="set-dlg-bg" style="display:none" onpointerdown="if(event.target===this)setDlgClose()">
   <div class="sf-dlg set-dlg" id="set-dlg" role="dialog" aria-modal="true" aria-labelledby="set-dlg-title">
     <div class="sf-dlg-h"><span id="set-dlg-title"><svg class="ic" aria-hidden="true"><use href="#i-gear"/></svg><span>Setup Settings</span></span><button type="button" class="hm-btn" onclick="helpModeToggle()" aria-pressed="false" aria-label="Help mode" title="Help mode: then tap or click a control to see what it does"><svg class="ic" aria-hidden="true"><use href="#i-help"/></svg></button><span class="x" onclick="setDlgClose()" title="Close (Esc)"><svg class="ic" aria-hidden="true"><use href="#i-close"/></svg></span></div>
@@ -4892,6 +4914,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
       <button type="button" role="tab" data-t="declog" onclick="setDlgTab('declog')"><svg class="ic" aria-hidden="true"><use href="#i-log"/></svg><span>Decoder Logging</span><span class="n" id="set-tab-declog-n"></span></button>
       <button type="button" role="tab" data-t="v2t" onclick="setDlgTab('v2t')"><svg class="ic" aria-hidden="true"><use href="#i-speech"/></svg><span>Voice to Text</span><span class="n" id="set-tab-v2t-n"></span></button>
       <button type="button" role="tab" data-t="ai" onclick="setDlgTab('ai')"><svg class="ic" aria-hidden="true"><use href="#i-bot"/></svg><span>Assistant</span></button>
+      <button type="button" role="tab" data-t="cert" onclick="setDlgTab('cert')"><svg class="ic" aria-hidden="true"><use href="#i-lock"/></svg><span>Certificate</span><span class="n" id="set-tab-cert-n"></span></button>
       <button type="button" role="tab" data-t="sys" onclick="setDlgTab('sys')"><svg class="ic" aria-hidden="true"><use href="#i-power"/></svg><span>System</span></button>
       <button type="button" role="tab" data-t="upd" onclick="setDlgTab('upd')"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span>Update</span><span class="n" id="set-tab-upd-n"></span></button>
     </div>
@@ -4926,7 +4949,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
     </div>
     <!-- Decoders: the voice codecs (digOnCodecs) and the decoder plugins (aiRenderPlugins) -->
     <div class="set-pane" data-t="dec" role="tabpanel">
-      <div class="sec"><span>Voice codecs<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">The voice codecs the digital decoders can use. The AMBE and TETRA codecs are not shipped (licensing): you build them yourself, for personal use - whether that is allowed where you live is your responsibility.</span></span></span>
+      <div class="sec"><span>Voice codecs<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">The voice codecs the digital decoders can use. The AMBE and TETRA codecs are not shipped (licensing): you build them yourself, for personal use - whether that is allowed where you live is your responsibility. Codec 2 (M17) is free software that install.sh installs with the system's packages; on Windows you add its DLL yourself.</span></span></span>
         <button class="btn sm" type="button" onclick="send('PLUGIN_CODECS')" title="Look for the voice codecs again after installing one - then switch the decoder off and on"><svg class="ic" aria-hidden="true"><use href="#i-refresh"/></svg><span>Check</span></button></div>
       <div id="dig-codecs-box"><div class="dig-help">Checking the voice codecs…</div></div>
       <div class="sec"><span>Decoder plugins <span id="dig-plug-count"></span><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip"><b>Auto detect</b> on a plugin = it runs when a VFO's decoder is on Auto detect (untick the ones you never need: each costs CPU). Plugins are plain source folders (plugins/&lt;id&gt;/): to add one, <span class="os-win os-win-pkg">build it in the KrakenSDR source folder (build_windows.bat - this package has no sources or compiler), copy its kraken_doa_v2\plugins\&lt;id&gt;\build\decoder.exe into the same place in this folder</span><span class="os-win-src">copy its folder into kraken_doa_v2/plugins/, run </span><span class="os-lin">make in kraken_doa_v2</span><span class="os-win os-win-src">build_windows.bat (or make in kraken_doa_v2 in the MSYS2 UCRT64 shell)</span> and press <b>Rescan</b>. To decode a VFO, tick <b>Digital decoder</b> on it in the Decimators box and pick <b>Auto detect</b> or a decoder; any number of VFOs can decode at once, each with its own tab in the panel under the waterfall. Voice plays with Demod "Digital" (or Listen in the VFO's tab).</span></span></span>
@@ -5060,6 +5083,12 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
     <!-- 🤖 Assistant: is it set up on the receiver, and how to (setDlgAi) -->
     <div class="set-pane" data-t="ai" role="tabpanel">
       <div id="set-ai"></div>
+    </div>
+    <!-- Certificate: the web UI's HTTPS certificate - its authority to install on every
+         device, the scope, a new authority (certBodyHtml, the HTTPS CERTIFICATE section) -->
+    <div class="set-pane" data-t="cert" role="tabpanel">
+      <div class="sec">HTTPS certificate</div>
+      <div id="cert-body"></div>
     </div>
     <!-- System: Restart / Shut down from the page - what the receiver offers, and
          for what it doesn't, why and the command (setDlgSys, the ⏻ POWER section) -->
@@ -6469,12 +6498,14 @@ function finishScrollSync() {
   drawBox();
 }
 
-// Bandwidth tooltip shown next to the mouse while resizing a tuning bar
+// Bandwidth tooltip shown next to the mouse while resizing a tuning bar (above the pointer, in the
+// tooltips' layer: tipAtPointer)
 let bwTooltipEl = null;
 function showBwTooltip(e, bwMhz) {
   if (!bwTooltipEl) {
     bwTooltipEl = document.createElement('div');
-    bwTooltipEl.style.cssText = 'position:fixed;z-index:10000;pointer-events:none;' +
+    bwTooltipEl.className = 'bw-tip';
+    bwTooltipEl.style.cssText = 'position:fixed;left:0;top:0;z-index:2147483647;pointer-events:none;' +
       'background:rgba(17,21,27,0.92);color:#a3cffd;border:1px solid #386ea5;' +
       'border-radius:4px;padding:3px 8px;font:12px monospace;white-space:nowrap;display:none';
     document.body.appendChild(bwTooltipEl);
@@ -6482,12 +6513,11 @@ function showBwTooltip(e, bwMhz) {
   // the width, + the rate it runs at when that's wider (not an efficient size)
   const hz = Math.round(bwMhz * 1e6), rate = bwRateHz(hz);
   bwTooltipEl.textContent = bwLabel(hz) + (rate !== hz ? '  (runs at ' + bwLabel(rate).replace('Hz', 'S/s') + ')' : '');
-  bwTooltipEl.style.left = (e.clientX + 14) + 'px';
-  bwTooltipEl.style.top = (e.clientY - 28) + 'px';
   bwTooltipEl.style.display = 'block';
+  tipAtPointer(bwTooltipEl, e.clientX, e.clientY, e.pointerType === 'touch' || (e.touches && e.touches.length) ? 'touch' : tipCursorKind(e.target));
 }
 function hideBwTooltip() {
-  if (bwTooltipEl) bwTooltipEl.style.display = 'none';
+  if (bwTooltipEl) { tipLayer(bwTooltipEl, false); bwTooltipEl.style.display = 'none'; }
 }
 
 // 📏 Each VFO's received level (system_status decimator_squelch[].lvl -
@@ -6549,15 +6579,13 @@ function vfoLvlRender() {
   const h = vfoLvlHtml(vfoLvlTip.id);
   if (vfoLvlTipEl.dataset.html !== h) { vfoLvlTipEl.dataset.html = h; vfoLvlTipEl.innerHTML = h; }
   vfoLvlTipEl.style.display = 'block';
-  // beside the pointer, kept on the screen
-  const w = vfoLvlTipEl.offsetWidth, ht = vfoLvlTipEl.offsetHeight;
-  vfoLvlTipEl.style.left = Math.max(4, Math.min(window.innerWidth - w - 4, vfoLvlTip.cx + 16)) + 'px';
-  vfoLvlTipEl.style.top = Math.max(4, Math.min(window.innerHeight - ht - 4, vfoLvlTip.cy + 18)) + 'px';
+  // by the pointer (above it, clear of the cursor), inside the window, in the tooltips' layer
+  tipAtPointer(vfoLvlTipEl, vfoLvlTip.cx, vfoLvlTip.cy, vfoLvlTip.k);
 }
-function vfoLvlShow(id, e) { vfoLvlTip = {id, cx: e.clientX, cy: e.clientY}; vfoLvlRender(); }
+function vfoLvlShow(id, e) { vfoLvlTip = {id, cx: e.clientX, cy: e.clientY, k: tipCursorKind(e.target)}; vfoLvlRender(); }
 function vfoLvlHide() {
   vfoLvlTip = null;
-  if (vfoLvlTipEl) vfoLvlTipEl.style.display = 'none';
+  if (vfoLvlTipEl) { tipLayer(vfoLvlTipEl, false); vfoLvlTipEl.style.display = 'none'; }
 }
 // over a bar of c (the spectrum's / waterfall's overlay: c.boxes) - not while
 // dragging, nor over a marker with a tip of its own
@@ -13419,6 +13447,7 @@ function connect() {
           else if(msg.power) { pwOnState(msg.power); }
           else if(msg.update && typeof msg.update === 'object') { updOnState(msg.update); }   // ⬇ UPDATE
           else if(msg.antenna_bias) { biasOnState(msg.antenna_bias); }
+          else if(msg.decoder_secrets || msg.decoder_secrets_notice) { digSecretsOnState(msg); }   // decoder-secrets.md
           else if(msg.submit) { subOnState(msg.submit); }
           else if(msg.decimator_freq_offset) {
             // Continuous scanner (or server) moved a tuning bar
@@ -19455,6 +19484,23 @@ explorer .                      # the folder with cdecoder.exe and sdecoder.exe`
 pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
      win_note: 'Then copy <code>C:\\msys64\\ucrt64\\bin\\libfdk-aac-2.dll</code> into the kraken_doa_v2 folder, next to kraken_doa.exe (or set ' +
        'KRAKEN_AAC_LIB to its full path and restart the software), and '},
+    // M17 voice: Codec 2 (LGPL-2.1), the system's library loaded by the
+    // plugins at run time (lib/dig_vocoder.cpp Codec2Lib, KRAKEN_CODEC2_LIB).
+    // Linux / macOS: install.sh installs the distro package (its name carries
+    // the version). Windows: user-installed from MSYS2 - MSYS2's libcodec2.dll
+    // imports libgcc_s_seh-1.dll, which imports libwinpthread-1.dll: all three
+    // go next to kraken_doa.exe (a full path in KRAKEN_CODEC2_LIB finds the two
+    // beside it: dlfcn-win32 loads with LOAD_WITH_ALTERED_SEARCH_PATH)
+    {key: 'codec2', name: 'Codec 2 (libcodec2)', used: 'M17',
+     install: `# install.sh normally does this. The name has the version:
+apt-cache search --names-only '^libcodec2-[0-9.]+$'
+sudo apt-get install -y libcodec2-1.2   # or the name shown above
+# macOS: brew install codec2`,
+     install_win: `# in the MSYS2 UCRT64 shell (C:\\msys64\\ucrt64.exe)
+pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
+     win_note: 'Then copy <code>libcodec2.dll</code>, <code>libgcc_s_seh-1.dll</code> and <code>libwinpthread-1.dll</code> from ' +
+       '<code>C:\\msys64\\ucrt64\\bin</code> into the kraken_doa_v2 folder, next to kraken_doa.exe - all three: the first needs the other two ' +
+       '(or set KRAKEN_CODEC2_LIB to <code>C:\\msys64\\ucrt64\\bin\\libcodec2.dll</code> and restart the software), and '},
   ];
   let digCodecsLast = null;   // the last {"codecs"}: drawn again when the receiver's OS becomes known
   function digOnCodecs(c) {
@@ -19471,13 +19517,17 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
         const ok = !!c[k.key + '_ok'];
         // "not installed (libfdk-aac2)": the hint stays, "not installed" once
         const st = String(c[k.key] || '').replace(/\s*\(see README[^)]*\)/, '').replace(/^not installed(?= \()/, '');
+        // a library that is there but can't be used ("<file> lacks the ... functions",
+        // "libcodec2.dll found, but it lacks the DLLs it needs ...", an AAC decoder "not used")
+        // reads "Not usable", not "Not installed"
+        const lead = !ok && /\blacks\b|\bnot loadable\b|\bnot used\)/.test(st) ? 'Not usable' : 'Not installed';
         // a package (windows/package.sh) has no MSYS2: build it on any PC that has
         let inst = serverWin ? k.install_win : k.install;
         if (serverPkg && inst)
           inst = '# needs MSYS2 (https://www.msys2.org - not part of this package; any PC with it will do)\n' + inst;
         return `<div class="dig-codec ${ok ? 'ok' : 'missing'}">` +
           `<div class="h"><span class="i">${icon(ok ? 'ok' : 'no')}</span><b>${digEsc(k.name)}</b><span class="u">${digEsc(k.used)}</span></div>` +
-          `<div class="s">${ok ? digEsc(st) : 'Not installed' + (st && st !== 'not installed' ? (st.startsWith(' (') ? '' : ' — ') + digEsc(st) : '')}</div>` +
+          `<div class="s">${ok ? digEsc(st) : lead + (st && st !== 'not installed' ? (st.startsWith(' (') ? '' : ' — ') + digEsc(st) : '')}</div>` +
           (!ok && inst ? `<details><summary>How to install</summary><pre>${digEsc(inst)}</pre>` +
             (serverWin ? '<div class="dig-help">' + (k.win_note || 'Then ') + 'switch the decoders off and on, or restart the KrakenSDR software.</div></details>'
               : '<div class="dig-help">Then switch the decoders off and on, or restart the KrakenSDR software. Docker: README, "Digital voice codecs".</div></details>') : '') +
@@ -20602,7 +20652,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
       // an option without a control of its own (kp::Option::hidden - dab's Programme: a click
       // on a programme's row in the table sets it, digRowChoice); a receiver from before the
       // flag sends none, and the control shows as it used to
-      if (op.hidden) continue;
+      // (a secret option - private-channel keys - has a block of its own: digSecretsRender)
+      if (op.hidden || op.secret) continue;
       const key = p.id + '.' + op.key;
       const v = vals[key] !== undefined ? vals[key] : op.default;
       const tip = op.help ? ` title="${digEsc(op.help)}"` : '';
@@ -20693,6 +20744,150 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
             (o.map === true && !mapIsOn() ? `<button class="btn sm" type="button" onclick="mapToggle(true)" title="Open the map in the right-hand pane">Show map</button>` : '')
           : '') +
       `</div>` + warn;
+  }
+
+  // --- Secret options (kp::Option::secret - the lora plugin's private-channel keys;
+  // docs/dev/decoder-secrets.md). The receiver keeps the entries (secrets/decoder_secrets.json) and
+  // tells the pages their names and Keep only ({"decoder_secrets":{...}}): no stored key ever
+  // reaches a page. One block per decoder tab (the store is the receiver's, not a VFO's):
+  // the entries (name, Keep, remove) and an add row (name, a masked key, Add). The add row is
+  // built once per tab and option, so typing survives the 4 Hz redraws; only the list is
+  // redrawn. Commands go on this page's own socket (DIGITAL_SECRET:, page only).
+  let digSecrets = {};            // "<plugin>.<key>" -> [{label, keep}]
+  let digSecretsTest = false;     // a debug playback's test keys are in use
+  let digSecretsUnusable = '';    // the receiver's store can't be used (why): nothing can be changed
+  let digSecretsNote = '', digSecretsNoteT = 0;
+  // the key field: masked on screen without being a password field where the browser can
+  // (-webkit-text-security: Chromium, Safari, Firefox 119+), so no password manager offers
+  // to save a channel key; elsewhere a password field
+  const DIG_SECRET_MASK = !!(window.CSS && CSS.supports && CSS.supports('-webkit-text-security', 'disc'));
+  function digSecretsOnState(msg) {
+    if (msg.decoder_secrets && typeof msg.decoder_secrets === 'object') {
+      digSecrets = msg.decoder_secrets;
+      digSecretsTest = !!msg.decoder_secrets_test;
+      digSecretsUnusable = typeof msg.decoder_secrets_unusable === 'string' ? msg.decoder_secrets_unusable : '';
+    }
+    if (typeof msg.decoder_secrets_notice === 'string') {
+      digSecretsNote = msg.decoder_secrets_notice;
+      clearTimeout(digSecretsNoteT);
+      digSecretsNoteT = setTimeout(() => { digSecretsNote = ''; if (infoOpen('dec')) infoRenderDecoder(); }, 8000);
+    }
+    if (infoOpen('dec')) infoRenderDecoder();
+  }
+  // percent-encoded (any byte as %XX): ':' never splits a name or a key
+  function digSecretPct(s) {
+    return Array.from(new TextEncoder().encode(String(s)), b => '%' + b.toString(16).padStart(2, '0')).join('');
+  }
+  function digSecretSend(key, op, label, arg) {
+    send('DIGITAL_SECRET:' + key + ':' + op + ':' + digSecretPct(label) + (arg === undefined ? '' : ':' + (op === 'set' ? digSecretPct(arg) : arg)));
+  }
+  function digSecretAdd(btn) {
+    const row = btn.closest('.dig-secret'), key = row.dataset.key;
+    const nm = row.querySelector('.dig-secret-name'), val = row.querySelector('.dig-secret-val');
+    const label = nm.value.trim(), v = val.value.trim();
+    // (the receiver counts bytes: 64 at most, a character may take up to 4)
+    if (new TextEncoder().encode(label).length > 64) {
+      nm.setAttribute('aria-invalid', 'true');
+      digSecretsOnState({decoder_secrets_notice: 'The name is at most 64 bytes (fewer characters with accents or symbols)'});
+      nm.focus();
+      return;
+    }
+    nm.setAttribute('aria-invalid', label ? 'false' : 'true');
+    val.setAttribute('aria-invalid', v ? 'false' : 'true');
+    if (!label) { nm.focus(); return; }
+    if (!v) { val.focus(); return; }
+    digSecretSend(key, 'set', label, v);
+    // the key leaves the page: the field is emptied at once (the name too - the list shows it)
+    val.value = '';
+    nm.value = '';
+    btn.focus({preventScroll: true});
+  }
+  function digSecretKeep(btn) {
+    const row = btn.closest('.dig-secret');
+    digSecretSend(row.dataset.key, 'keep', btn.dataset.label, btn.getAttribute('aria-pressed') === 'true' ? '0' : '1');
+  }
+  function digSecretDel(btn) {
+    const key = btn.dataset.key || btn.closest('.dig-secret').dataset.key, label = btn.dataset.label;
+    uiConfirm({title: 'Remove key', icon: 'lock', ok: 'Remove', danger: true,
+               text: ['Remove ', {b: label}, ' from this receiver?']}).then(yes => { if (yes) digSecretSend(key, 'del', label); });
+  }
+  // the block of the tab's decoder ('' = none: it has no secret option, or an older receiver)
+  function digSecretsRender(tab) {
+    const el = $id('info-dec-secrets');
+    if (!el) return;
+    const p = tab ? digPlugin(tab) : null;
+    const ops = p && p.options ? p.options.filter(o => o.secret) : [];
+    const sig = ops.length ? tab + '|' + ops.map(o => o.key).join(',') : '';
+    if (el.dataset.sig !== sig) {
+      el.dataset.sig = sig;
+      el.innerHTML = ops.map(op => {
+        const key = p.id + '.' + op.key;
+        return `<div class="info-dec-settings dig-vfo-row dig-secret" data-key="${digEsc(key)}">` +
+          `<span class="dig-secret-t">${icon('lock', 't')}<span>${digEsc(op.label || op.key)}</span>${op.help ? helpTip(digEsc(op.help), true) : ''}</span>` +
+          `<span class="dig-secret-list"></span>` +
+          `<span class="dig-secret-add">` +
+          `<input type="text" class="dig-secret-name" maxlength="64" placeholder="Name" aria-label="Name" autocomplete="off" spellcheck="false"` +
+          ` onkeydown="if(event.key==='Enter'){event.preventDefault();this.parentNode.querySelector('.dig-secret-val').focus()}">` +
+          (DIG_SECRET_MASK ? `<input type="text" class="dig-secret-val masked" autocomplete="off"`
+                           : `<input type="password" class="dig-secret-val" autocomplete="new-password"`) +
+          ` maxlength="1024" placeholder="Key" aria-label="Key" spellcheck="false" autocapitalize="off" autocorrect="off"` +
+          ` data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other"` +
+          ` onkeydown="if(event.key==='Enter'){event.preventDefault();digSecretAdd(this.parentNode.querySelector('button'))}">` +
+          `<button type="button" class="btn sm" onclick="digSecretAdd(this)">${icon('plus')}<span>Add</span></button>` +
+          `</span><span class="dig-secret-state"></span></div>`;
+      }).join('');
+    }
+    // entries of a decoder that is no longer installed (or an option since renamed): listed
+    // in every decoder tab, so they can be removed
+    const orphans = digSecretsTest || !tab ? [] : Object.keys(digSecrets).filter(k => {
+      const d = k.indexOf('.'), pl = digPlugin(k.slice(0, d));
+      return !(pl && (pl.options || []).some(o => o.secret && o.key === k.slice(d + 1)));
+    });
+    let orow = el.querySelector('.dig-secret-orphans');
+    if (orphans.length) {
+      if (!orow) {
+        orow = document.createElement('div');
+        orow.className = 'info-dec-settings dig-vfo-row dig-secret dig-secret-orphans';
+        orow.innerHTML = `<span class="dig-secret-t">${icon('lock', 't')}<span>Keys of decoders not installed</span></span><span class="dig-secret-list"></span>`;
+        el.appendChild(orow);
+      }
+      const html = orphans.map(k => (digSecrets[k] || []).map(e =>
+        `<span class="dig-secret-e"><span class="v0">${digEsc(e.label)}</span><span class="v">${digEsc(k)}</span>` +
+        `<button type="button" class="btn sm" data-key="${digEsc(k)}" data-label="${digEsc(e.label)}" title="Remove" aria-label="Remove ${digEsc(e.label)} (${digEsc(k)})" onclick="digSecretDel(this)">${icon('trash')}</button></span>`).join('')).join('');
+      const ls = orow.querySelector('.dig-secret-list');
+      if (ls.dataset.html !== html) { ls.dataset.html = html; ls.innerHTML = html; }
+    } else if (orow) orow.remove();
+    el.style.display = ops.length || orphans.length ? '' : 'none';
+    if (!ops.length) return;
+    // a VFO runs this decoder untrusted (changed by the AI assistant): its keys are withheld
+    const withheld = digTabVfos(tab).some(id => ((digStatus[id] || {}).plugins || []).some(x => x.id === tab && x.secrets_withheld));
+    for (const row of el.querySelectorAll('.dig-secret:not(.dig-secret-orphans)')) {
+      const list = digSecrets[row.dataset.key] || [];
+      const html = list.map(e =>
+        `<span class="dig-secret-e"><span class="v0">${digEsc(e.label)}</span>` +
+        `<button type="button" class="btn sm dig-opt-tog${e.keep ? ' primary' : ''}" data-label="${digEsc(e.label)}" aria-pressed="${!!e.keep}"` +
+        ` title="${digEsc(e.keep ? 'Kept: its decoded traffic goes into the decoder log and to the assistant - click to show it live only'
+                                 : 'Live only: its decoded traffic is shown, never logged or given to the assistant - click to keep it')}"` +
+        ` onclick="digSecretKeep(this)">${e.keep ? '●' : '○'} Keep</button>` +
+        `<button type="button" class="btn sm" data-label="${digEsc(e.label)}" title="Remove" aria-label="Remove ${digEsc(e.label)}" onclick="digSecretDel(this)">${icon('trash')}</button></span>`).join('') +
+        (list.length ? '' : '<span class="v">None</span>');
+      const ls = row.querySelector('.dig-secret-list');
+      if (ls.dataset.html !== html) {
+        // (a focused button gets the focus back, the same one by position)
+        const btns = [...ls.querySelectorAll('button')], bi = btns.indexOf(document.activeElement);
+        ls.dataset.html = html;
+        ls.innerHTML = html;
+        if (bi >= 0) { const nb = ls.querySelectorAll('button')[Math.min(bi, ls.querySelectorAll('button').length - 1)]; if (nb) nb.focus({preventScroll: true}); }
+      }
+      const add = row.querySelector('.dig-secret-add');
+      add.querySelectorAll('input,button').forEach(x => { x.disabled = digSecretsTest || !!digSecretsUnusable; });
+      const state = digSecretsUnusable ? `<span class="v dig-bad" title="${digEsc('The receiver can\'t use its key store: ' + digSecretsUnusable + '. Nothing is changed until it is fixed')}">Store unreadable</span>`
+        : withheld ? `<span class="v dig-bad" title="This decoder was changed by the AI assistant and is not trusted yet: it is given none of these keys">Withheld</span>`
+        : digSecretsTest ? `<span class="v" title="A test transmission plays with its own invented keys; yours are back when it ends">Test keys</span>`
+        : digSecretsNote ? `<span class="v dig-bad">${digEsc(digSecretsNote)}</span>` : '';
+      const st = row.querySelector('.dig-secret-state');
+      if (st.dataset.html !== state) { st.dataset.html = state; st.innerHTML = state; }
+    }
   }
 
   // --- Held lists. The tab's tables and event log are rebuilt as data comes (the Seen ages
@@ -20789,6 +20984,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
       if ($id('info-dec-top').innerHTML !== t) $id('info-dec-top').innerHTML = t;
       $id('info-dec-cols').style.display = 'none';
       $id('info-dec-table').style.display = 'none';
+      digSecretsRender('');
       videoUpdateSub();
       return;
     }
@@ -20828,6 +21024,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
         if (nb) nb.focus({preventScroll: true});
       }
     }
+    digSecretsRender(tab);
     $id('info-dec-status').innerHTML = '';
     // tables (plugin tables of every VFO + incidents)
     const tw = $id('info-dec-table');
@@ -23971,7 +24168,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
   // and its API key (below), the decoders' voice codecs and plugins
   // (digOnCodecs, aiRenderPlugins), Decoder Logging (dlOnStatus), Voice to
   // Text (v2tRenderBox, in the "🗣 VOICE TO TEXT" section), the assistant's
-  // setup state (setDlgAi),
+  // setup state (setDlgAi), the web UI's HTTPS certificate (certSectionUpdate,
+  // the HTTPS CERTIFICATE section),
   // System: restart / shut down from the page (setDlgSys, ⏻ POWER) and
   // Update: software updates from the page (updRender, ⬇ UPDATE) --
   // The dialog edits a copy of mapProvCfg - with the key of every provider,
@@ -23988,6 +24186,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
       if (e.tagName === 'BUTTON') { e.setAttribute('aria-selected', on ? 'true' : 'false'); e.tabIndex = on ? 0 : -1; }
     }
     if (t === 'ai') setDlgAi();
+    if (t === 'cert') certSectionUpdate();
     if (t === 'sys') setDlgSys();
     if (t === 'upd') updRender();
   }
@@ -24092,7 +24291,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac`,
     }
     if (el.dataset.html !== h) { el.dataset.html = h; el.innerHTML = h; }
   }
-  // tab: 'map' | 'dec' | 'declog' | 'v2t' | 'ai' | 'sys' | 'upd'; none = the section shown last
+  // tab: 'map' | 'dec' | 'declog' | 'v2t' | 'ai' | 'cert' | 'sys' | 'upd'; none = the section shown last
   function setDlgOpen(tab) {
     setDlgCfg = JSON.parse(JSON.stringify(mapProvCfg));
     if (!mapHas(MAP_PROVIDERS, setDlgCfg.p)) setDlgCfg.p = 'osm';
@@ -39253,9 +39452,10 @@ function updateCalIndicator(phaseState, noiseOn, wideband, cooldownActive) {
   // retired: [{name, sha256, date}], notices, scope_error, scope_seq}.
   // Every device installs the
   // receiver's CA once (/krakensdr-ca.crt); the scope (CERT_SCOPE:, kept in
-  // cert_options) applies at the next start. The section is part of the
-  // Telemetry sheet (wbSheetOpen inserts certSectionHtml()); the notices also
-  // show in #cert-banner on every page. An older receiver sends no cert: its
+  // cert_options) applies at the next start. The section is ⚙ Setup Settings'
+  // Certificate tab (#cert-body; in the Telemetry sheet until 2026-12-06), with
+  // a warning on the tab while there are notices; they also show in
+  // #cert-banner on every page. An older receiver sends no cert: its
   // section offers PR #5's download (/krakensdr.crt) only.
   const CERT_NOTICES = ['name_changed', 'addresses_changed', 'names_not_covered', 'clock_suspect', 'expires_soon',
                         'restart_pending', 'new_ca_pending'];
@@ -39334,16 +39534,17 @@ function updateCalIndicator(phaseState, noiseOn, wideband, cooldownActive) {
     try { localStorage.setItem(CERT_BANNER_KEY, el.dataset.key || ''); } catch (err) { /* private mode */ }
     el.style.display = 'none';
   }
-  // the banner clicked: the Telemetry sheet at the certificate section
-  function certOpenSection() {
-    wbSheetOpen();
-    const sec = $id('wb-cert-sec');
-    if (sec) sec.scrollIntoView({block: 'nearest'});
-  }
-  // the section as the Telemetry sheet inserts it (filled: no call after the insert)
-  function certSectionHtml() {
-    certDrawn = JSON.stringify([certLatest, certMsg, certMsgErr]);
-    return '<div class="sec" id="wb-cert-sec"><h4>HTTPS certificate</h4><div id="cert-body">' + certBodyHtml(certLatest, false) + '</div></div>';
+  // the banner clicked: ⚙ Setup Settings at the Certificate tab
+  function certOpenSection() { setDlgOpen('cert'); }
+  // the tab's warning: notices the user didn't ask for (a scope change or a new
+  // CA on the way shows by its own button)
+  function certTabRender(c) {
+    const tn = $id('set-tab-cert-n');
+    if (!tn) return;
+    const ns = certNotices(c).filter(n => n !== 'restart_pending' && n !== 'new_ca_pending');
+    const h = ns.length ? icon('warn') : '';
+    if (tn.innerHTML !== h) tn.innerHTML = h;
+    tn.title = ns.map(n => certNoticeText(c, n)).join('\n');
   }
   // per-device steps to install (and remove) the CA - a collapsible block
   function certGuideHtml(c, open) {
@@ -39420,7 +39621,8 @@ function updateCalIndicator(phaseState, noiseOn, wideband, cooldownActive) {
       '<div class="row" style="align-items:flex-start">' + dl + certGuideHtml(c, guideOpen) + '</div>' +
       '<div class="cert-msg' + (certMsgErr ? ' err' : '') + '" id="cert-msg">' + e(certMsg) + '</div>';
   }
-  // (re)draws the section when the sheet is open and something changed
+  // (re)draws the Certificate tab's section when something changed (the dialog
+  // may be closed: it is drawn anyway, and is current when it opens)
   function certSectionUpdate(force) {
     const body = $id('cert-body');
     if (!body) return;
@@ -39471,6 +39673,7 @@ function updateCalIndicator(phaseState, noiseOn, wideband, cooldownActive) {
     }
     certLatest = c;
     certBannerRender(c);
+    certTabRender(c);
     certSectionUpdate();
   }
 
@@ -39539,7 +39742,6 @@ function updateCalIndicator(phaseState, noiseOn, wideband, cooldownActive) {
           '<button class="btn" id="wb-csvgz-btn" style="display:none" onclick="wbSheetCsv(true)" title="The same rows gzipped (.csv.gz): several times smaller; zcat or 7-Zip opens it">' + icon('download') + '<span>.csv.gz</span></button></div>' +
           '<div class="info" id="wb-log-info" style="margin-top:4px"></div></div>' +
         '<div class="sec"><h4>Events in this range</h4><div class="wb-ev" id="wb-sheet-ev"></div></div>' +
-        certSectionHtml() +
       '</div>';
     bg.addEventListener('mousedown', e => { if (e.target === bg) wbSheetClose(); });
     document.body.appendChild(bg);
@@ -39920,7 +40122,7 @@ function updateCalIndicator(phaseState, noiseOn, wideband, cooldownActive) {
     sbVersionRender(status.version, status.heimdall_version);
     // the antenna bias tees (BIAS TEE; absent from an older kraken_doa)
     biasOnState(status.antenna_bias);
-    // the HTTPS certificate: the Telemetry sheet's section and the notices (absent from an older kraken_doa)
+    // the HTTPS certificate: Setup Settings' Certificate tab and the notices (absent from an older kraken_doa)
     certOnStatus(status.cert);
     // KerberosSDR manual-calibration warnings (heimdall --kerberos). The
     // server never recalibrates automatically there: warn when uncalibrated
@@ -40770,37 +40972,294 @@ function updRender() {
 //   accessible name or description is set from it. Code that sets `.title`
 //   later still works (a title present wins over data-tip); code that READS
 //   help text uses tipText(el).
-// Both tips are position:fixed and placed by tipPlace() so they escape the
-// sidebar's overflow clipping and never run off-screen. Event delegation (one
-// set of listeners on window / document, nothing per element) also covers
-// anything added later.
+// Both kinds - and the readouts that go by the pointer (the VFO level, the bandwidth
+// while dragging a bar's edge) - live in ONE layer above everything (tipLayer: the
+// browser's top layer) and are placed by tipPos() (the user's report 2026-12-03:
+// "the tool tips show UNDER the mouse and other elements"): above the control,
+// clear of the pointer's cursor image (or finger), inside the window. Event
+// delegation (one set of listeners on window / document, nothing per element)
+// also covers anything added later.
 // ============================================================================
 // A "?" icon with its popup, for text built in JS: helpTip(html) - `wide` for long texts
 function helpTip(html, wide) {
   return '<span class="help' + (wide ? ' wide' : '') + '" tabindex="0" role="button" aria-label="Help">?<span class="tip">' + html + '</span></span>';
 }
-// Put a fixed tip under the anchor's rect r (screen px), above it when there is no room below,
-// inside the window. Inside the zoomed sidebar a fixed tip's left / top are zoomed too.
-function tipPlace(tip, r) {
-  const tr = tip.getBoundingClientRect(), m = 8, vw = window.innerWidth, vh = window.innerHeight;
-  let left = r.left, top = r.bottom + 6;
-  if (left + tr.width > vw - m) left = vw - m - tr.width;
-  if (left < m) left = m;
-  if (top + tr.height > vh - m) top = r.top - tr.height - 6;   // flip above if no room below
-  if (top < m) top = m;
-  const sb = tip.closest('.sidebar'), z = sb ? (parseFloat(getComputedStyle(sb).zoom) || 1) : 1;
-  tip.style.left = (left / z) + 'px'; tip.style.top = (top / z) + 'px';
+
+// --- the layer: the browser's top layer (popover="manual"), above every stacking context,
+// overflow and transform on the page, wherever the element sits in the DOM (a "?" tip stays
+// inside its icon: its id, its .help, its styles, the sidebar's zoom and the accessibility tree
+// are as before). Without popovers (Chrome < 114, Firefox < 125, Safari < 17): the readouts and
+// #page-tip are children of <body> with the highest z-index already, and a "?" tip shows as a live
+// copy there (tipFbShow) ---
+const TIP_TOP = typeof HTMLElement === 'function' && typeof HTMLElement.prototype.showPopover === 'function';
+function tipLayer(el, on) {
+  if (!TIP_TOP || !el) return;
+  try {
+    if (on) {
+      if (!el.hasAttribute('popover')) el.setAttribute('popover', 'manual');
+      if (!el.matches(':popover-open')) el.showPopover();
+    } else if (el.hasAttribute('popover') && el.matches(':popover-open')) el.hidePopover();
+  } catch (_) {}
 }
+let tipFb = null, tipFbMo = null;
+function tipFbCopy() {
+  tipFb.innerHTML = tipFb.__src.innerHTML;
+  tipFb.querySelectorAll('[id]').forEach(e => e.removeAttribute('id'));
+}
+function tipFbShow(tip, h) {
+  if (!tipFb) {
+    tipFb = document.createElement('div');
+    tipFb.className = 'tip-fb';
+    tipFb.setAttribute('aria-hidden', 'true');   // (screen readers keep the original, see .tip-src)
+    document.body.appendChild(tipFb);
+    // code updates a tip while it is open: the copy follows
+    tipFbMo = new MutationObserver(() => { if (tipFb.__src) { tipFbCopy(); tipReplaceSoon(); } });
+  }
+  if (tipFb.__src && tipFb.__src !== tip) tipFb.__src.classList.remove('tip-src');
+  tipFb.__src = tip;
+  tip.classList.add('tip-src');
+  tipFb.classList.toggle('wide', h.classList.contains('wide'));
+  const sb = h.closest('.sidebar');
+  tipFb.style.zoom = sb ? getComputedStyle(sb).zoom : '';
+  tipFbCopy();
+  tipFb.classList.add('on');
+  tipFbMo.disconnect();
+  tipFbMo.observe(tip, {childList: true, subtree: true, characterData: true, attributes: true});
+  return tipFb;
+}
+function tipFbHide(tip) {
+  if (!tipFb || (tip && tipFb.__src !== tip)) return;
+  tipFbMo.disconnect();
+  if (tipFb.__src) tipFb.__src.classList.remove('tip-src');
+  tipFb.__src = null;
+  tipFb.classList.remove('on');
+}
+
+// --- the place ---
+// The cursor image (or finger) at (x, y) as [left, top, right, bottom], window px, by kind:
+// 'arrow' (arrow, hand, help: the hotspot at the top left, the image ~16 x 24 px right and down),
+// 'mid' (crosshair, I-beam, resize, move, grab: centred), 'auto' (either: the I-beam over text),
+// 'touch' (the finger: the touch point and what the finger hides below it), 'none'. A few px
+// to spare round each.
+function tipCursorBox(x, y, k) {
+  if (k === 'touch') return [x - 24, y - 24, x + 24, y + 64];
+  if (k === 'none') return [x - 2, y - 2, x + 2, y + 2];
+  if (k === 'mid') return [x - 14, y - 14, x + 14, y + 14];
+  if (k === 'auto') return [x - 14, y - 14, x + 20, y + 28];
+  return [x - 4, y - 4, x + 20, y + 28];
+}
+// the kind of cursor an element shows (its CSS cursor, or the element)
+function tipCursorKind(c) {
+  if (c && c.nodeType === 1) { try { c = getComputedStyle(c).cursor; } catch (_) { c = 'auto'; } }
+  c = String(c || 'auto');
+  if (c === 'none') return 'none';
+  if (/url\(/.test(c)) return 'auto';
+  if (/crosshair|text|resize|move|grab|cell|scroll|zoom/.test(c)) return 'mid';
+  return c === 'auto' ? 'auto' : 'arrow';
+}
+// Where a tooltip goes - every placement rule in this one pure function (no DOM).
+// o: {a: the control [l, t, r, b]; p: the pointer {x, y, k: tipCursorBox's kind} or null (keyboard
+// focus); w, h: the bubble's size; vw, vh: the window - all in window px; z: the zoom the bubble's
+// left / top are in (inside the zoomed sidebar)} -> {left, top: the bubble's CSS left / top (/ z);
+// x, y: its top left in window px; side: 'above' | 'below' | 'right' | 'left' | 'over'}.
+// - What it explains: the control; a big one (taller than 48 px - a canvas, a panel, a rail
+//   button -, or wider than 160 px and the bubble - a long row) by the pointer instead: the bubble
+//   goes by the pointer, not to the far edge of the control.
+// - It keeps clear of that and of the cursor box: ABOVE (centred on it, or on its left edge when the
+//   bubble is the narrower; inside the window), else below, else right, else left - the first with
+//   room; the 6 px gap shrinks to what the window leaves.
+// - An ordinary (not big) control: clear of the cursor box SWEPT over the whole control (wherever
+//   the pointer goes on it), so the place does not depend on where the pointer is and the bubble
+//   never has to move while it is read (tipMustMove). No room for that: by the pointer, as below.
+// - No room round both: clear of the cursor box alone (then it covers part of the control); no
+//   room even for that: the window's edge away from the pointer. Never clamped onto the pointer
+//   when somewhere else has room.
+function tipPos(o) {
+  const M = 8, G = 6, BIG_H = 48, WIDE = 160;
+  const w = o.w, h = o.h, vw = o.vw, vh = o.vh, a = o.a, p = o.p, z = o.z || 1;
+  const cb = p ? tipCursorBox(p.x, p.y, p.k) : null;
+  const tall = !!p && a[3] - a[1] > BIG_H, wide = !!p && a[2] - a[0] > Math.max(WIDE, w);
+  const ref = [wide ? p.x : a[0], tall ? p.y : a[1], wide ? p.x : a[2], tall ? p.y : a[3]];
+  const U = cb ? [Math.min(ref[0], cb[0]), Math.min(ref[1], cb[1]), Math.max(ref[2], cb[2]), Math.max(ref[3], cb[3])] : ref;
+  const d = p && !tall && !wide ? tipCursorBox(0, 0, p.k) : null;
+  const S = d ? [a[0] + d[0], a[1] + d[1], a[2] + d[2], a[3] + d[3]] : null;   // (the swept box holds the control)
+  const inX = x => Math.max(M, Math.min(vw - M - w, x)), inY = y => Math.max(M, Math.min(vh - M - h, y));
+  const x0 = inX(w < ref[2] - ref[0] ? ref[0] : (ref[0] + ref[2]) / 2 - w / 2);
+  // (a side of R partly out of the window: the bubble stays in it - inX / inY - and still clear of R)
+  const around = R => {
+    if (R[1] - M >= h) return {x: x0, y: inY(R[1] - Math.min(G, R[1] - M - h) - h), side: 'above'};
+    if (vh - M - R[3] >= h) return {x: x0, y: inY(R[3] + Math.min(G, vh - M - R[3] - h)), side: 'below'};
+    const y = inY((R[1] + R[3]) / 2 - h / 2);
+    if (vw - M - R[2] >= w) return {x: inX(R[2] + Math.min(G, vw - M - R[2] - w)), y, side: 'right'};
+    if (R[0] - M >= w) return {x: inX(R[0] - Math.min(G, R[0] - M - w) - w), y, side: 'left'};
+    return null;
+  };
+  const qs = S && around(S);
+  const q = qs || around(U) || (cb && around(cb)) ||
+            {x: x0, y: p ? (p.y > vh / 2 ? M : inY(vh - M - h)) : inY(U[1] - G - h), side: 'over'};
+  return {left: q.x / z, top: q.y / z, x: q.x, y: q.y, side: q.side, swept: !!qs};
+}
+// Must an open bubble move? (pure, like tipPos) - while its text, its size, its control's place
+// and the window are unchanged it stays where it is, wherever the pointer goes, unless the cursor
+// box at the pointer would touch it. o: {b: the bubble [l, t, r, b]; p: the pointer on its control
+// {x, y, k} or null; text, size, ctl, win: changed since it was placed (ctl: the control moved)}
+function tipMustMove(o) {
+  if (o.text || o.size || o.ctl || o.win) return true;
+  if (!o.p) return false;
+  const c = tipCursorBox(o.p.x, o.p.y, o.p.k), b = o.b;
+  return c[0] < b[2] && c[2] > b[0] && c[1] < b[3] && c[3] > b[1];
+}
+// the last pointer (mouse, finger, pen) on the page: {x, y, touch}
+let tipPtr = null;
+// the pointer for a tip of el: where it is, when it is on el (else none: keyboard focus)
+function tipPtrFor(el) {
+  if (!tipPtr || !el) return null;
+  const r = el.getBoundingClientRect(), x = tipPtr.x, y = tipPtr.y;
+  if (x < r.left - 2 || x > r.right + 2 || y < r.top - 2 || y > r.bottom + 2) return null;
+  if (tipPtr.touch) return {x, y, k: 'touch'};
+  return {x, y, k: tipCursorKind(document.elementFromPoint(x, y))};
+}
+// Put a fixed tip by the anchor's rect r (window px) and the pointer p (tipPtrFor). Inside the
+// zoomed sidebar a fixed tip's left / top are zoomed too.
+function tipPlace(tip, r, p) {
+  tip.style.left = '0px'; tip.style.top = '0px';   // (measured where nothing squeezes it)
+  const tr = tip.getBoundingClientRect();
+  const sb = tip.closest('.sidebar');
+  const z = (sb ? parseFloat(getComputedStyle(sb).zoom) || 1 : 1) * (parseFloat(tip.style.zoom) || 1);
+  const q = tipPos({a: [r.left, r.top, r.right, r.bottom], p, w: tr.width, h: tr.height, vw: window.innerWidth, vh: window.innerHeight, z});
+  tip.style.left = q.left + 'px'; tip.style.top = q.top + 'px';
+}
+// a readout that goes by the pointer at (x, y) (k: the cursor's kind): in the layer, above it
+function tipAtPointer(el, x, y, k) {
+  tipLayer(el, true);
+  el.style.left = '0px'; el.style.top = '0px';
+  const r = el.getBoundingClientRect();
+  const q = tipPos({a: [x, y, x, y], p: {x, y, k}, w: r.width, h: r.height, vw: window.innerWidth, vh: window.innerHeight});
+  el.style.left = q.left + 'px'; el.style.top = q.top + 'px';
+}
+// What is up: help: the "?" icon's tip, page: #page-tip - {bub, own: its control, ptr: the pointer
+// it was placed by, close: how it goes, adopt: how it passes to a successor, and what it was placed
+// with: text, w, h, ar (the control's rect), vw, vh}.
+// It stays put while it is read (tipMustMove): checked when the pointer moves, its size changes
+// (ResizeObserver: code updates the text) or the window does. A bubble exists only while its
+// control is rendered (connected, with a box): an IntersectionObserver on the control - only
+// while a bubble is up - closes it within a frame when the control goes (display:none on it or
+// an ancestor, removed, its parent rebuilt without it). A control that code rebuilds in place
+// (a list re-rendered every second: the map popup, the decoder's facts, the trunk rows) is the same
+// control again: the bubble passes to the new element (tipSuccessor) and does not blink.
+const tipLive = {help: null, page: null};
+let tipRaf = 0, tipRO = null, tipIO = null, tipPoll = 0;
+function tipRendered(el) { return !!el && el.isConnected && el.getClientRects().length > 0; }
+function tipPlaceLive(t, p) {
+  t.ptr = p;
+  const a = t.own.getBoundingClientRect();
+  tipPlace(t.bub, a, p);
+  const r = t.bub.getBoundingClientRect();
+  t.text = t.bub.textContent; t.w = r.width; t.h = r.height; t.vw = window.innerWidth; t.vh = window.innerHeight;
+  t.ar = [a.left, a.top, a.right, a.bottom];
+}
+// the same control rebuilt where it was: the element now at the middle of its last place, of the
+// same tag, id and classes, with help of its own, at the same place (+-2 px)
+function tipSuccessor(t) {
+  const r = t.ar;
+  if (!r) return null;
+  const x = (r[0] + r[2]) / 2, y = (r[1] + r[3]) / 2;
+  if (!(x >= 0 && y >= 0 && x < window.innerWidth && y < window.innerHeight)) return null;
+  let e = document.elementFromPoint(x, y);
+  if (!e) return null;
+  if (t.bub.id === 'page-tip') { tipAdoptUp(e); e = tipOwner(e); } else e = e.closest('.help');
+  const cls = el => String(el.className).replace(/\btip-open\b/g, '').trim();
+  if (!e || e === t.own || e.tagName !== t.own.tagName || e.id !== t.own.id || cls(e) !== cls(t.own) || !tipRendered(e)) return null;
+  const n = e.getBoundingClientRect();
+  return Math.abs(n.left - r[0]) < 2 && Math.abs(n.top - r[1]) < 2 && Math.abs(n.right - r[2]) < 2 && Math.abs(n.bottom - r[3]) < 2 ? e : null;
+}
+function tipGoneCheck() {
+  for (const k in tipLive) {
+    const t = tipLive[k];
+    if (!t || tipRendered(t.own)) continue;
+    const n = tipSuccessor(t);
+    if (n) t.adopt(n); else t.close();
+  }
+}
+function tipReplace() {
+  tipRaf = 0;
+  tipGoneCheck();
+  for (const k in tipLive) {
+    const t = tipLive[k];
+    if (!t) continue;
+    const p = tipPtrFor(t.own), b = t.bub.getBoundingClientRect(), a = t.own.getBoundingClientRect();
+    if (tipMustMove({b: [b.left, b.top, b.right, b.bottom], p, text: t.bub.textContent !== t.text,
+                     size: Math.abs(b.width - t.w) > 0.5 || Math.abs(b.height - t.h) > 0.5,
+                     ctl: Math.abs(a.left - t.ar[0]) > 0.5 || Math.abs(a.top - t.ar[1]) > 0.5 || Math.abs(a.right - t.ar[2]) > 0.5 || Math.abs(a.bottom - t.ar[3]) > 0.5,
+                     win: window.innerWidth !== t.vw || window.innerHeight !== t.vh}))
+      tipPlaceLive(t, p || t.ptr);
+  }
+}
+function tipReplaceSoon() { if (!tipRaf) tipRaf = requestAnimationFrame(tipReplace); }
+// the controls of the open bubbles watched (nothing watched with no bubble up)
+function tipWatch() {
+  const own = [];
+  for (const k in tipLive) if (tipLive[k]) own.push(tipLive[k].own);
+  if (tipIO) { tipIO.disconnect(); tipIO = null; }
+  if (tipPoll) { cancelAnimationFrame(tipPoll); tipPoll = 0; }
+  if (!own.length) { if (tipRaf) { cancelAnimationFrame(tipRaf); tipRaf = 0; } return; }
+  if (typeof IntersectionObserver === 'function') {
+    tipIO = new IntersectionObserver(tipGoneCheck);
+    own.forEach(e => tipIO.observe(e));
+  } else {
+    const poll = () => { tipPoll = 0; tipGoneCheck(); if (tipLive.help || tipLive.page) tipPoll = requestAnimationFrame(poll); };
+    tipPoll = requestAnimationFrame(poll);
+  }
+}
+function tipLiveSet(k, bub, own, close, adopt) {
+  const old = tipLive[k];
+  if (tipRO && old && old.bub !== bub) tipRO.unobserve(old.bub);
+  if (!bub) { tipLive[k] = null; tipWatch(); return; }
+  const t = tipLive[k] = {bub, own, close, adopt};
+  tipPlaceLive(t, tipPtrFor(own));
+  if (!tipRO && typeof ResizeObserver === 'function') tipRO = new ResizeObserver(tipReplaceSoon);
+  if (tipRO && (!old || old.bub !== bub)) tipRO.observe(bub);
+  if (!old || old.own !== own) tipWatch();
+}
+
 function initHelpTips(){
   let shown=null, pinned=null;
   const tipOf=(h)=>h.querySelector('.tip');
-  function place(h){ const tip=tipOf(h); if(tip) tipPlace(tip, h.getBoundingClientRect()); }
-  function show(h){ if(shown&&shown!==h) hide(shown); h.classList.add('tip-open'); place(h); shown=h; }
-  function hide(h){ if(!h) return; h.classList.remove('tip-open'); if(shown===h) shown=null; }
+  // where the pointer is (ahead of every other handler: help mode eats the press)
+  const ptrAt = e => { tipPtr = {x: e.clientX, y: e.clientY, touch: e.pointerType === 'touch' || e.pointerType === 'pen'}; };
+  for (const t of ['pointerdown', 'pointerover']) window.addEventListener(t, ptrAt, {capture: true, passive: true});
+  window.addEventListener('pointermove', e => { ptrAt(e); if (e.pointerType === 'mouse' && (tipLive.help || tipLive.page)) tipReplaceSoon(); }, {capture: true, passive: true});
+  window.addEventListener('resize', () => { if (tipLive.help || tipLive.page) tipReplaceSoon(); });
+  function place(h){
+    const tip=tipOf(h);
+    if(!tip) return;
+    const bub = TIP_TOP ? tip : tipFbShow(tip, h);
+    tipLayer(bub, true);
+    tipLiveSet('help', bub, h, () => { if (pinned === h) pinned = null; hide(h); },
+               n => {   // (rebuilt in place: its copy, the bubble where it was - placed by the same pointer)
+                 const pin = pinned === h, ptr = tipLive.help && tipLive.help.ptr;
+                 hide(h); if (pin) pinned = n; show(n);
+                 const t = tipLive.help;
+                 if (t && t.own === n && ptr && !tipPtrFor(n)) tipPlaceLive(t, ptr);
+               });
+  }
+  function show(h){
+    if(shown===h && h.classList.contains('tip-open')) return;   // (up already: it stays where it is)
+    if(shown&&shown!==h) hide(shown);
+    if(!tipRendered(h)) return;
+    h.classList.add('tip-open'); shown=h; place(h);
+  }
+  function hide(h){
+    if(!h) return;
+    h.classList.remove('tip-open');
+    const tip=tipOf(h);
+    if(tip){ tipLayer(tip, false); tipFbHide(tip); }
+    if(shown===h){ shown=null; tipLiveSet('help', null); }
+  }
   function closePinned(){ if(pinned){ hide(pinned); pinned=null; } }
 
   // Hover (mouse only - touch uses tap below)
-  document.addEventListener('pointerover',(e)=>{ const h=e.target.closest('.help'); if(h && e.pointerType==='mouse') show(h); });
+  document.addEventListener('pointerover',(e)=>{ const h=e.target.closest('.help'); if(h && e.pointerType==='mouse' && shown!==h) show(h); });
   document.addEventListener('pointerout',(e)=>{ const h=e.target.closest('.help'); if(h && e.pointerType==='mouse' && pinned!==h) hide(h); });
   // Keyboard focus
   document.addEventListener('focusin',(e)=>{ const h=e.target.closest('.help'); if(h) show(h); });
@@ -40891,19 +41350,31 @@ function tipBubble() {
 function tipShow(owner, how) {
   clearTimeout(tipTimer); tipTimer = 0; tipPend = null;
   const text = tipText(owner).trim();
-  if (!text || !owner.isConnected) return false;
+  if (!text || !tipRendered(owner)) return false;
   const tip = tipBubble();
-  tip.textContent = text;
+  const up = tipFor === owner && tipLive.page && tipLive.page.own === owner;
+  if (tip.textContent !== text) tip.textContent = text;
   tip.classList.add('on');
-  tipPlace(tip, owner.getBoundingClientRect());
+  tipLayer(tip, true);
   tipFor = owner; tipHow = how;
+  // up already: it stays where it is (a new text: placed again, by the pointer - tipReplace)
+  if (up) tipReplaceSoon(); else tipLiveSet('page', tip, owner, tipHide, tipAdoptBy);
   return true;
+}
+// the control rebuilt in place (tipSuccessor): the bubble passes to it, where it is
+function tipAdoptBy(n) {
+  const t = tipLive.page;
+  if (!t) return;
+  t.own = n; tipFor = n;
+  tipWatch();
+  if (!tipShow(n, tipHow)) tipHide();
 }
 function tipHide() {
   clearTimeout(tipTimer); tipTimer = 0; tipPend = null;
   tipFor = null; tipHow = '';
   const tip = $id('page-tip');
-  if (tip) tip.classList.remove('on');
+  if (tip) { tip.classList.remove('on'); tipLayer(tip, false); }
+  tipLiveSet('page', null);
 }
 
 // Help mode: the ? buttons (.hm-btn: the top bar's; the phone drawer's and the dialogs' headers',
@@ -40952,6 +41423,7 @@ function pageTipInit() {
 
   // --- mouse: hover (after a pause), the title moved out of the browser's way at once ---
   const hoverAt = t => {
+    if (tipFor && !tipRendered(tipFor)) tipGoneCheck();   // (its control rebuilt under the pointer: the bubble passes to it first)
     if (tipHow === 'pin') return;
     const own = tipOwner(t);
     if (own && own === tipFor) { if (tipHow === 'hover') tipShow(own, 'hover'); return; }   // (its text may have changed)

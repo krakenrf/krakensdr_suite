@@ -362,6 +362,10 @@ back with `x509 -text`, not `x509 -ext`.
   only, refused during a playback and for a certificate of the user's own;
   the page shows the choice, the risk (help tip) and "applies at the next
   start; every device then installs the new certificate".
+- The page: ⚙ Setup Settings → Certificate (`#cert-body`; a warning on the
+  tab while a notice other than `restart_pending` / `new_ca_pending` is up)
+  and `#cert-banner` over the top bar, whose click opens that tab. Until
+  2026-12-06 the section was part of the Telemetry sheet.
 - The Host allow-list gets the served certificate's names that are the
   host's own, `KRAKEN_CERT_NAMES`' and `<host>` + a trusted suffix (rule 20),
   and avahi's other name and its `.local` directly (rule 24).
@@ -702,7 +706,7 @@ and its Fine rules leave open. Each finds the other's files `kept`
   `ip`). Nothing for `kept`; an info line for `issued` / `not-managed`; a
   warning for `ca-created` (fresh: install it once on every device; else:
   every device must install the new certificate and remove the old one -
-  Telemetry sheet, HTTPS certificate; before a supervised start it stays 5 s
+  Setup Settings, Certificate; before a supervised start it stays 5 s
   on screen before kraken_doa's dashboard takes the pane); all three also
   warn for `not-covered:` names (pointing at the page's New certificate
   authority, and `--new-ca` / its `docker compose exec` form) and for files
@@ -714,6 +718,40 @@ and its Fine rules leave open. Each finds the other's files `kept`
   `krakensdr-ca.key` already there (icacls).
 
 ## Tested
+
+### OpenSSL 4 (2026-12-12, Windows / MSYS2; no hardware)
+
+MSYS2 moved to OpenSSL 4.1, so a new MSYS2 install failed to build
+kraken_doa ("invalid conversion from 'const X509_NAME*' to 'X509_NAME*'",
+10 errors in `tls_compat.cpp`): OpenSSL 4 returns `X509_get_subject_name` /
+`X509_get_issuer_name` const. The readers (`name_entry`, `any_entry`,
+`old_managed_subject`) take `const X509_NAME*` (a `const_cast` only for
+1.1.1's non-const `X509_NAME_get_index_by_NID`); the makers build the
+subject apart (`X509_NAME_new`) and set it with `X509_set_subject_name` /
+`X509_set_issuer_name` - one way for 1.1.1, 3.x and 4.x. A driver
+(`tlscert::ensure` fresh, again, `force`; then `inspect`) built against
+3.6.5 and 4.1.1: `ca-created`, `kept`, `issued`, managed with the CA; each
+build reads the other's pair as `kept`; `openssl verify` OK; the names
+encoded as before (CN then O, UTF8String). kraken_doa.exe builds and links
+against 4.1.1. 1.1.1 not rebuilt.
+
+The same day, the calls 4.x deprecates (removal candidates) were replaced,
+each with one that works from 1.1.1 to 4.x: `X509_cmp_time` ->
+`cmp_time` (`ASN1_TIME_cmp_time_t`, mapped to `X509_cmp_time`'s -1 / 1 / 0
+contract; 68 times compared against `X509_cmp_time` on 3.6.5 and 4.1.1, no
+difference), `ASN1_STRING_length` -> `asn1_len` (`ASN1_STRING_get_length`
+from 4.1), `X509_STORE_get0_objects` -> `get1` from 3.3, and in
+`geo_http.cpp` / `https_client.cpp` / `web_mapper.cpp` `SSL_set1_host` ->
+`tls_set_peer_name` (`tls_compat.hpp`: an IP literal checked against the IP
+entries, else the DNS names - OpenSSL 3's `SSL_set1_host`). Its verdicts,
+through `SSL_connect`'s verify path on the driver's certificates, equal
+`SSL_set1_host`'s on 3.6.5 and are the same on 4.1.1 (names, case, `.local`,
+`127.0.0.1`, `::1`, mismatching name / IP) - except an empty host:
+`SSL_set1_host` accepted it and checked no name at all; now the connection
+is refused. The driver rounds above pass again with both builds and across
+them; a clean kraken_doa.exe build against 4.1.1 has no deprecation
+warning left in kraken_doa's code (uSockets' `PEM_read_DHparams` / `DH_free`
+remain: the pinned library's).
 
 ### The final review's items (2026-11-23, polish; x86_64 dev box, no hardware)
 
@@ -1030,7 +1068,8 @@ download, the allow-list), `verify_ssl_certificates()` in
 `websocket_server.cpp` (then Windows: the generator on every start; Linux /
 macOS: only when `server.crt` / `server.key` were missing - since rule 28
 on every start, every platform), the page's
-`cert*` functions (section in the Telemetry sheet, `#cert-banner`). Beyond
+`cert*` functions (section in ⚙ Setup Settings' Certificate tab -
+the Telemetry sheet until 2026-12-06 -, `#cert-banner`). Beyond
 the contract's fields the status also carries `host`, `host_ok`, `ca.sha1`
 (Windows shows the SHA-1 as the Thumbprint), `server.name` / `org`,
 `ips_now`, `names_not_covered`, `retired` (newest 3) and `scope_error` /

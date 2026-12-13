@@ -10,6 +10,8 @@
 //    mbelib the USER installed (README "Digital voice codecs"). Loaded at run
 //    time with dlopen, so kraken_doa neither ships nor links any AMBE code
 //    (Windows: libmbe.dll through dlfcn-win32).
+//  - Codec2Lib / Codec2Stream: Codec 2 (M17) through the system's shared
+//    libcodec2 (LGPL), loaded at run time.
 //  - TetraCodec: TETRA ACELP through the ETSI reference codec programs
 //    (cdecoder / sdecoder) the user built (README), run as child processes
 //    (Linux: chained through /dev/stdin and /dev/stdout; Windows: a named
@@ -130,6 +132,66 @@ private:
     bool dstar_;
     std::vector<uint8_t> state_;
     VoiceLimiter lim_;
+};
+
+// Codec 2 (M17 voice: 3200 bit/s, and 1600 bit/s + data) through the
+// system's shared libcodec2 (LGPL-2.1), loaded at run time like mbelib:
+// nothing of Codec 2 is vendored, linked or copied - not even its header;
+// the few functions used are declared here and found with dlsym. Their
+// mode numbers are checked by behaviour when the library loads (a 3200
+// frame: 64 bits -> 160 samples, a 1600 frame: 64 bits -> 320 samples).
+//   KRAKEN_CODEC2_LIB = a full path to the library; "none" / "off" = off.
+//   Without it: Linux libcodec2.so.1.2, .so.1.1, .so.1.0, .so.0.9,
+//   libcodec2.so; macOS libcodec2.dylib (and Homebrew's); Windows
+//   libcodec2.dll (the kraken_doa_v2 folder, the system folders, PATH).
+class Codec2Lib {
+public:
+    static Codec2Lib& instance();
+    bool available() const { return ok_; }
+    // the library's file name; "not installed (libcodec2)"; "disabled
+    // (KRAKEN_CODEC2_LIB=none)"; "<file> lacks the Codec 2 functions" ...
+    const std::string& status() const { return status_; }
+    // rate 3200 or 1600 (bit/s) -> a decoder state (nullptr: unavailable)
+    void* create(int rate) const;
+    void destroy(void* st) const;
+    // one frame: 8 bytes (64 bits, first bit = MSB of byte 0) -> samples()
+    // 16-bit samples at 8 kHz
+    void decode(void* st, int16_t* out, const uint8_t* bytes8) const;
+private:
+    Codec2Lib();
+    bool ok_ = false;
+    std::string status_;
+    int mode3200_ = -1, mode1600_ = -1;
+    void* (*create_)(int) = nullptr;
+    void (*destroy_)(void*) = nullptr;
+    void (*decode_)(void*, short*, const unsigned char*) = nullptr;
+    int (*samples_)(void*) = nullptr;
+    int (*bits_)(void*) = nullptr;
+};
+
+// One Codec 2 voice stream (an M17 transmission) at 3200 or 1600 bit/s:
+// 8-byte frames -> 160 (3200) / 320 (1600) samples at 8 kHz, float within
+// +-1 through a VoiceLimiter (like AmbeStream). Without the library
+// ok() is false and decode() writes silence.
+class Codec2Stream {
+public:
+    explicit Codec2Stream(int rate);
+    ~Codec2Stream();
+    Codec2Stream(const Codec2Stream&) = delete;
+    Codec2Stream& operator=(const Codec2Stream&) = delete;
+    bool ok() const { return st_ != nullptr; }
+    int rate() const { return rate_; }
+    int samples() const { return rate_ == 1600 ? 320 : 160; }
+    // the codec's state back to a fresh stream's (a new transmission)
+    void reset();
+    // one 8-byte frame -> samples() floats; returns samples(), or -1 without
+    // the library (out filled with silence)
+    int decode(const uint8_t* bytes8, float* out);
+private:
+    int rate_;
+    void* st_ = nullptr;
+    VoiceLimiter lim_;
+    std::vector<int16_t> pcm_;
 };
 
 // TETRA ACELP through the user-built ETSI codec (cdecoder | sdecoder).

@@ -1,0 +1,87 @@
+[
+{
+ "id": "m17-three-stations",
+ "title": "M17: three stations taking turns on one 70 cm channel",
+ "description": "M17 streams on 438.8 MHz (preamble, link setup frame, stream frames with LICH, end of transmission; Codec 2 voice from a synthetic voice when the generator finds libcodec2, else random voice bits): ZL1AAA (40 deg) calls M17-M17 with META text 'Testing M17 from Auckland' in Codec 2 3200 and again at the end, ZL2BBB (160 deg) in Codec 2 1600 + data, ZL3CCC (280 deg) with a GNSS position in META (a map point at -41.29, 174.78). Each at its own carrier offset and level. Expect talkers ZL1AAA, ZL2BBB and ZL3CCC at those bearings, the text and the position.",
+ "rf_hz": 438800000.0,
+ "tuner_offset_hz": 300000,
+ "seconds": 13,
+ "vfo": {"bw_khz": 12.5},
+ "steps": [
+  ["{tools}/m17_gen.py", "zl1aaa.cf32", "--seed", "21",
+   "--at", "0.4", "--dur", "2.6", "--src", "ZL1AAA", "--dst", "M17-M17", "--text", "Testing M17 from Auckland",
+   "--at", "9.9", "--dur", "2.2", "--src", "ZL1AAA", "--dst", "M17-M17", "--text", "Testing M17 from Auckland"],
+  ["{tools}/m17_gen.py", "zl2bbb.cf32", "--seed", "22",
+   "--at", "3.5", "--dur", "2.6", "--src", "ZL2BBB", "--mode", "voice1600", "--data", "ZL2BBB 1600 data "],
+  ["{tools}/m17_gen.py", "zl3ccc.cf32", "--seed", "23",
+   "--at", "6.7", "--dur", "2.6", "--src", "ZL3CCC", "--gps", "-41.29,174.78,30,0,90"]
+ ],
+ "scene": {"rate": 48000, "snr_db": 20, "seed": 41, "sources": [
+  {"name": "ZL1AAA", "file": "zl1aaa.cf32", "rate": 48000, "at": 0, "bearing": 40, "gain_db": -1, "shift_hz": 180},
+  {"name": "ZL2BBB", "file": "zl2bbb.cf32", "rate": 48000, "at": 0, "bearing": 160, "gain_db": 1, "shift_hz": -250},
+  {"name": "ZL3CCC", "file": "zl3ccc.cf32", "rate": 48000, "at": 0, "bearing": 280, "gain_db": -3, "shift_hz": 90}
+ ]},
+ "expect": [
+  {"tid": "ZL1AAA", "bearing": 40},
+  {"tid": "ZL2BBB", "bearing": 160},
+  {"tid": "ZL3CCC", "bearing": 280},
+  {"event": "Text from ZL1AAA: Testing M17 from Auckland"},
+  {"event": "Position from ZL3CCC"}
+ ]
+},
+{
+ "id": "m17-late-encrypted-packet",
+ "title": "M17: a late join, an encrypted call and an SMS packet",
+ "description": "M17 on 438.8 MHz: ZL4DDD (60 deg) is joined late - no preamble and link setup frame, the first 9 stream frames missing: the decoder reads the callsigns from the LICH chunks of the stream frames (about 0.3 s) and then plays the voice; ZL5EEE (200 deg) talks AES-256 encrypted (CAN 3): shown as encrypted, not played; ZL6FFF (320 deg) sends an SMS packet to ZL4DDD (link setup frame + packet frames). Expect talkers ZL4DDD, ZL5EEE and ZL6FFF at those bearings and the SMS text.",
+ "rf_hz": 438800000.0,
+ "tuner_offset_hz": 300000,
+ "seconds": 12,
+ "vfo": {"bw_khz": 12.5},
+ "steps": [
+  ["{tools}/m17_gen.py", "zl4ddd.cf32", "--seed", "24",
+   "--at", "0.4", "--dur", "3.4", "--src", "ZL4DDD", "--late", "9", "--text", "late join"],
+  ["{tools}/m17_gen.py", "zl5eee.cf32", "--seed", "25",
+   "--at", "4.3", "--dur", "3.0", "--src", "ZL5EEE", "--enc", "aes256", "--can", "3"],
+  ["{tools}/m17_gen.py", "zl6fff.cf32", "--seed", "26",
+   "--at", "8.0", "--src", "ZL6FFF", "--dst", "ZL4DDD", "--mode", "packet",
+   "--sms", "Hello ZL4DDD, this is an M17 SMS packet over several frames.",
+   "--at", "9.6", "--dur", "1.8", "--src", "ZL6FFF", "--dst", "ZL4DDD"]
+ ],
+ "scene": {"rate": 48000, "snr_db": 20, "seed": 42, "sources": [
+  {"name": "ZL4DDD", "file": "zl4ddd.cf32", "rate": 48000, "at": 0, "bearing": 60, "gain_db": 0, "shift_hz": -120},
+  {"name": "ZL5EEE", "file": "zl5eee.cf32", "rate": 48000, "at": 0, "bearing": 200, "gain_db": -2, "shift_hz": 220},
+  {"name": "ZL6FFF", "file": "zl6fff.cf32", "rate": 48000, "at": 0, "bearing": 320, "gain_db": 1, "shift_hz": 0}
+ ]},
+ "expect": [
+  {"tid": "ZL4DDD", "bearing": 60},
+  {"tid": "ZL5EEE", "bearing": 200},
+  {"tid": "ZL6FFF", "bearing": 320},
+  {"event": "SMS \"Hello ZL4DDD, this is an M17 SMS packet over several frames.\""}
+ ]
+},
+{
+ "id": "m17-takeover",
+ "title": "M17: an encrypted station takes over without a link setup frame",
+ "description": "M17 on 438.8 MHz: ZL7AAA (100 deg) talks in the clear with META text 'Grüße 73 € - taken over' (UTF-8) and stops without end-of-stream bit or End of Transmission; 60 ms later ZL7ENC (250 deg) transmits AES-128 encrypted, its preamble, link setup frame and first 2 stream frames lost (as in a fade or a collision). Its frame numbers, LICH counter and timing don't continue ZL7AAA's, so the decoder ends ZL7AAA's call at its last frame and treats ZL7ENC as a new transmission joined late: nothing of it is played or credited to ZL7AAA, and once its LICH gives its link setup it is shown as encrypted. Expect talkers ZL7AAA and ZL7ENC at those bearings, the text with its umlauts and euro sign intact, and silence over ZL7ENC.",
+ "rf_hz": 438800000.0,
+ "tuner_offset_hz": 300000,
+ "seconds": 8,
+ "vfo": {"bw_khz": 12.5},
+ "steps": [
+  ["{tools}/m17_gen.py", "zl7aaa.cf32", "--seed", "27",
+   "--at", "0.4", "--dur", "2.4", "--src", "ZL7AAA", "--dst", "M17-M17", "--text", "Grüße 73 € - taken over", "--eot", "0", "--eos", "0"],
+  ["{tools}/m17_gen.py", "zl7enc.cf32", "--seed", "28",
+   "--at", "2.95", "--dur", "3.0", "--src", "ZL7ENC", "--dst", "M17-M17", "--late", "2", "--enc", "aes128"]
+ ],
+ "scene": {"rate": 48000, "snr_db": 20, "seed": 43, "sources": [
+  {"name": "ZL7AAA", "file": "zl7aaa.cf32", "rate": 48000, "at": 0, "bearing": 100, "gain_db": 0, "shift_hz": 150},
+  {"name": "ZL7ENC", "file": "zl7enc.cf32", "rate": 48000, "at": 0, "bearing": 250, "gain_db": -1, "shift_hz": -200}
+ ]},
+ "expect": [
+  {"tid": "ZL7AAA", "bearing": 100},
+  {"tid": "ZL7ENC", "bearing": 250},
+  {"event": "Text from ZL7AAA: Grüße 73 € - taken over"},
+  {"event": "Call: ZL7ENC → M17-M17, voice (Codec 2 3200), encrypted (AES-128)"}
+ ]
+}
+]

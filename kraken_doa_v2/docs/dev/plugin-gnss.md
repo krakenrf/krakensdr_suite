@@ -96,7 +96,8 @@ to the other files in this folder (index: `README.md` here, or the table in
   GLONASS or the trusted PC clock; the leap seconds from GPS page 18 at once,
   another system's once two satellites agree ("leap seconds assumed" before)
 - Calibration noise: `kp::Host::calibrating()` (kraken_plugin.hpp, wire CAL
-  10, a byte before the samples when it changes; `WireHost::cal_`).
+  11 - 10 until main took 10 for SECRETS on 2026-12-14 -, a byte before the
+  samples when it changes; `WireHost::cal_`).
   kraken_doa: `DigitalDecoder::push(.., cal)` (Block::cal) -> Engine `cal_` ->
   `send_settings` sends W_CAL per runner (`cal_sent`); the data receiver
   passes `doa_is_calibrating() || doa_retune_hold_active()`. The receiver

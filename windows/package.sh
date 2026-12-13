@@ -40,7 +40,11 @@ cp "$ROOT/heimdall_v2/heimdall.exe" "$ROOT/heimdall_v2/index.html" "$OUT/heimdal
 sh "$ROOT/scripts/version.sh" > "$OUT/heimdall_v2/VERSION" || : > "$OUT/heimdall_v2/VERSION"
 cp "$OUT/heimdall_v2/VERSION" "$OUT/kraken_doa_v2/VERSION"
 
-# kraken_doa: the exe + the files it serves (Dockerfile COPY list)
+# kraken_doa: the exe + the files it serves (Dockerfile COPY list). Only the
+# files named here go in - never a glob of the folder: the voice codecs a user
+# put there (libmbe.dll, tetra-*.exe, libfdk-aac-2.dll, libcodec2.dll and the
+# libgcc_s_seh-1.dll / libwinpthread-1.dll it needs) are never packaged
+# (WINDOWS.md: each user installs them)
 cp "$K/kraken_doa.exe" "$K/kraken_doa.html" "$K/array_calculator.html" \
    "$K/opus-decoder.min.js" "$OUT/kraken_doa_v2/"
 # Signal ID's model (without it the feature says it is unavailable)

@@ -12,7 +12,7 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   8091 packets - spectrum, waterfall, VFO, decoder, DoA, the 📡 DF panel.
   Catalogue IN THE PLUGINS: `plugins/<id>/tools/testsignals.json` (a list;
   format + how to add one: plugins/SDK.md *Test transmissions for the debug
-  playback*). 87 entries in 37 catalogues (2026-12-04, `make_testsignal.py
+  playback*). 91 entries in 38 catalogues (2026-12-14, `make_testsignal.py
   --check --plugins plugins`; gnss 22 of them, inmarsat_aero 5,
   inmarsat_c 2; the five trunk scenes - p25, dmr, nxdn, tetra,
   mpt1327 `*-trunk-*` - since 2026-11-20) - EVERY decoder:
@@ -27,8 +27,10 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   `dab-single-offset` - the generator writes the 5-antenna cu8 itself;
   talkers + `{"event"}` rows - *DAB / DAB+*), ysf (2026-11-16), analogtv,
   tempest (four), beacon121 (two, 2026-11-21), morse (two, 2026-11-27:
-  `morse-ardf-sprint`, `morse-mixed-emissions`), gnss (22: an open sky and a
-  spoofer per system, CW / chirp jammers, the OSNMA forgery - *GNSS*)
+  `morse-ardf-sprint`, `morse-mixed-emissions`), m17 (three, 2026-12-04:
+  `m17-three-stations`, `m17-late-encrypted-packet`, `m17-takeover`; 68
+  entries in 37 catalogues that day), gnss (22: an open sky and a spoofer
+  per system, CW / chirp jammers, the OSNMA forgery - *GNSS*)
 - The entry's commands (its `vfo.opts` as `DIGITAL_OPT:0:<decoder>.<key>:<value>`,
   then `commands`) are taken from the CATALOGUE as it is when the playback
   starts (`catalogue_commands` in playback.cpp), the cache sidecar's copy

@@ -506,9 +506,18 @@ decoders `kraken_doa_v2/plugins/`
   convention not verified on a real radio), BW 7.8-500 kHz, CR 4/5-4/8,
   explicit / implicit header (beacons); the radios' coding chain (verified on
   real AU915 gateway downlinks at 927.5 MHz). Meshtastic: the clear 16-byte
-  header, the payload decrypted ONLY with the PUBLISHED default channel key -
-  a private channel shows its header only, keys are never guessed - into the
-  Data protobuf (text, position on the map, nodeinfo, telemetry); LoRaWAN:
+  header, the payload decrypted with the PUBLISHED default channel key and
+  with the keys of private channels the user entered (secret option `keys`:
+  name + base64 / hex key of 1 / 16 / 32 bytes - AES-128 / AES-256 - or a
+  channel URL; tried only on packets whose channel hash is that channel's,
+  accepted only on a strict Data parse - the one rule for every key, the
+  default key's too (a failed check is counted, shown as header only) - the
+  public default key and AES-CCM channels refused as entries, its output
+  private to the entry -
+  live only unless the user turns Keep on; the channel's slot watched) - any
+  other channel shows its header only, direct messages (public-key) are
+  shown as such, keys are never guessed - into the Data protobuf (text,
+  position on the map, nodeinfo, telemetry); LoRaWAN:
   clear MAC header only - DevAddr / FCnt / FPort, join DevEUI - the payload
   is encrypted. ID separation: a DoA per node / DevAddr on its own channel,
   the RELAYING node (`!relay-XX`) when a Meshtastic frame was repeated, a
@@ -1333,7 +1342,7 @@ while the others still give one. OSNMA trusts only the compiled-in
 operational Merkle root + `osnma_root` (a public key through its Merkle
 proof, the DSM-KROOT by that key, tags through the KROOT), its coarse time
 from the PC clock or an authenticated fix (`osnma_cold_start`: its own GNSS
-time - recordings). NEW host API: `kp::Host::calibrating()` (wire CAL 10:
+time - recordings). NEW host API: `kp::Host::calibrating()` (wire CAL 11:
 heimdall's noise-source bursts / the retune hold - the data receiver passes
 `doa_is_calibrating() || doa_retune_hold_active()` with each block); the
 monitor skips them, the loops coast. UI kinds `gnss` (icon `satellite`; sorted by system,
@@ -1364,8 +1373,8 @@ user's settings back; doa_settings.json / heimdall_settings.conf
 untouched), web mapper / decoder log / Voice to Text / incidents / DoA
 recording paused, a red "DEBUG PLAYBACK - not live" banner + spectrum
 overlay. A playback never outruns the pipeline (a busy machine plays it
-slower than real time instead of dropping packets). 87 entries in 37
-catalogues (2026-12-04, gnss's 22 among them) - every decoder has its own (p25, dmr, radiosonde,
+slower than real time instead of dropping packets). 91 entries in 38
+catalogues (2026-12-14, gnss's 22 among them) - every decoder has its own (p25, dmr, radiosonde,
 then rds, then analog_id's `analog-ids-six`, then pagers'
 `flex-four-speeds`; dab's two, ysf, analogtv and tempest's four since
 2026-11-16; p25's two Phase 2 entries 2026-11-18)

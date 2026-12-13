@@ -187,10 +187,10 @@ device trusts that authority, its browser warns about the page. **Install
 the receiver's certificate once on each device** and the warning is gone,
 also after the receiver renews its certificate or gets a new address.
 
-Get the file on the device itself: on the DOA page, click the **Host**
-telemetry at the top right (the Telemetry sheet) → **HTTPS certificate** →
-Download, or open `https://krakensdr.local:8080/krakensdr-ca.crt` (your
-receiver's name; click through the warning this once). On the receiver it
+Get the file on the device itself: on the DOA page, click the **⚙** at the
+top right (Setup Settings) → **Certificate** → Download CA certificate, or
+open `https://krakensdr.local:8080/krakensdr-ca.crt` (your receiver's name;
+click through the warning this once). On the receiver it
 is `kraken_doa_v2/krakensdr-ca.crt` (`docker-data/kraken_doa/` in Docker).
 **Before trusting it, compare its SHA-256 fingerprint** (the device shows it
 while installing, or in the certificate's details) with the one the
@@ -244,17 +244,17 @@ the next start.
 
 **When devices must install it again**: only when the receiver makes a new
 certificate authority - after a new host name, a switch between narrow and
-wide, after about nine years, or when you ask for one (Telemetry sheet →
-HTTPS certificate → **New certificate authority**, or `scripts/make-cert.sh
+wide, after about nine years, or when you ask for one (⚙ Setup Settings →
+Certificate → **New certificate authority**, or `scripts/make-cert.sh
 kraken_doa_v2 --new-ca`). `run.sh` then prints a warning, and the
-Telemetry sheet names the old certificate to remove (in the same place it
+Certificate tab names the old certificate to remove (in the same place it
 was installed). A new IP address, another network or a renewal needs
 nothing: a name the authority doesn't cover is left out of the certificate
-and named in the Telemetry sheet. That is also what happens when two
+and named in the Certificate tab. That is also what happens when two
 receivers on a network are both called `krakensdr` and mDNS announces the
 second as `krakensdr-2`: rename one of them. A receiver whose clock is far
 behind (a Pi without a clock and no network yet) keeps its certificate
-authority and says so in the Telemetry sheet.
+authority and says so in the Certificate tab.
 
 **Your own certificate**: a `kraken_doa_v2/server.crt` (followed by its
 chain) + `server.key` the receiver didn't make, or a symlink, is never
@@ -418,6 +418,7 @@ to filter) and shows the one you pick. Any number of VFOs can decode at once.
 | Decoder | What you get |
 |---|---|
 | [P25 Phase 1 and Phase 2](kraken_doa_v2/plugins/p25/README.md), [DMR](kraken_doa_v2/plugins/dmr/README.md), [D-STAR](kraken_doa_v2/plugins/dstar/README.md), [NXDN](kraken_doa_v2/plugins/nxdn/README.md), [Yaesu System Fusion](kraken_doa_v2/plugins/ysf/README.md), [TETRA](kraken_doa_v2/plugins/tetra/README.md) | Networks, talkgroups, radio IDs, callsigns, call activity, GPS positions (DMR, D-STAR), and the voice (see [Digital voice codecs](#digital-voice-codecs)) |
+| [M17](kraken_doa_v2/plugins/m17/README.md) (amateur radio digital voice) | Callsigns of each transmission and the voice (Codec 2: see [Digital voice codecs](#digital-voice-codecs)) |
 | [MPT1327](kraken_doa_v2/plugins/mpt1327/README.md) | Analogue trunking control channels |
 | [Analog FM IDs](kraken_doa_v2/plugins/analog_id/README.md) | CTCSS / DCS tones, MDC1200, FleetSync, 5-tone selcall, DTMF, 1750 Hz tone bursts |
 | [Pagers](kraken_doa_v2/plugins/pagers/README.md) | POCSAG and FLEX at every speed. Street addresses in the pages become incidents on the map |
@@ -438,7 +439,7 @@ to filter) and shows the one you pick. Any number of VFOs can decode at once.
 | [GNSS](kraken_doa_v2/plugins/gnss/README.md) (L1 1575.42 MHz; BeiDou B1I, GLONASS G1 or NavIC L5 by its Band option) | GPS, Galileo, BeiDou, GLONASS, QZSS, SBAS and NavIC satellites: navigation data, a position and time fix, a bearing per satellite; jammers (kind, strength, bearing) and spoofing checks, Galileo OSNMA authentication too. Needs active GNSS antennas on the bias tees |
 | [Radiosondes](kraken_doa_v2/plugins/radiosonde/README.md) (400-406 MHz) | Weather balloons (RS41, DFM, M10 / M20, iMet, LMS6, MRZ): position, weather data, flight track, a sounding |
 | [ISM devices](kraken_doa_v2/plugins/ism/README.md) (315 / 345 / 433 / 868 / 915 MHz) | About 140 device models: weather stations, tyre pressure sensors, key fobs, alarm sensors, energy meters |
-| [LoRa / Meshtastic / LoRaWAN](kraken_doa_v2/plugins/lora/README.md) | Meshtastic's public default channel (text, node names, positions); the clear headers of everything else |
+| [LoRa / Meshtastic / LoRaWAN](kraken_doa_v2/plugins/lora/README.md) | Meshtastic's public default channel (text, node names, positions) and the private channels you enter a key for; the clear headers of everything else |
 | [Wildlife collars and tags](kraken_doa_v2/plugins/wildlife/README.md) | Each pulsing transmitter by frequency and pulse rate, with mortality and activity changes |
 | [RDS / RBDS + SCA](kraken_doa_v2/plugins/rds/README.md) (FM broadcast) | Station name, RadioText, programme type, alternative frequencies; SCA subcarriers, with audio |
 | [DAB / DAB+](kraken_doa_v2/plugins/dab/README.md) (digital radio, Band III) | The ensemble, its services and their programme types, date and time; one programme's audio and dynamic label (DAB+ audio: see [Digital voice codecs](#digital-voice-codecs)); every transmitter of the single frequency network by its TII code, with a bearing each |
@@ -455,9 +456,21 @@ Things to know:
   band (DAB: to the block, e.g. 12C = 227.360 MHz). Auto detect leaves out ADS-B and any decoder that needs a wider VFO
   than the one it runs on.
 - **Only what is sent in the clear is decoded.** Encrypted calls are shown
-  and muted. No keys are guessed or broken: Meshtastic private channels,
-  LoRaWAN payloads and FLARM packets stay unread, and of LTE / NR only the
+  and muted. No keys are guessed or broken: Meshtastic private channels
+  (unless you enter the key, below), LoRaWAN payloads and FLARM packets stay
+  unread, and of LTE / NR only the
   broadcast system information is read, never anything addressed to a phone.
+- **Your own Meshtastic private channels.** For a private channel you are
+  authorized to use, the LoRa decoder's **Private channels** setting takes
+  the channel's name (a channel without one: its preset's, e.g. LongFast)
+  and its key as the Meshtastic app shows it (base64), or the channel's URL.
+  The key is kept on the receiver only, hidden, and never shown again; it is
+  tried only on that channel's packets. What it decodes is shown live; turn
+  **Keep** on for that entry to also write it to the decoder log (off by
+  default; a URL's channels share one). The public default key is not taken
+  as a private one (its traffic is decoded anyway), and channels with
+  authenticated encryption (AES-CCM) are not supported yet. Direct messages
+  stay unread.
 - **Distress beacons.** If you hear a real 406 MHz beacon, report it to
   your rescue coordination centre with its ID, time, frequency and bearing
   (a 121.5 MHz beacon: its time, frequency and bearing - it sends no ID).
@@ -732,6 +745,7 @@ set the VFO's demod to **Digital**. Encrypted calls can't be decoded.
 | Yaesu System Fusion (C4FM) | DN and V/D mode 1: AMBE+2; VW: IMBE | DN / V/D mode 1: mbelib, installed by you; VW: nothing - built in |
 | TETRA | ACELP | the ETSI reference codec, built by you |
 | Inmarsat Classic Aero (C channel) | AMBE 4.8 kbit/s | libaeroambe's mbelib, built by you |
+| M17 | Codec 2 3200 / 1600 | libcodec2, installed by install.sh and in the Docker image; on Windows by you |
 | MPT1327 | analogue FM | nothing - listen to the traffic channel with NBFM |
 | DAB | MPEG Layer II | nothing - built in |
 | DAB+ | HE-AAC v2 | libfdk-aac, installed by you |
@@ -740,7 +754,10 @@ The AMBE and TETRA codecs are not shipped with this software: AMBE+2 is
 commercially licensed (DVSI), and the ETSI codec may not be redistributed.
 You can build them yourself for personal use; whether that is allowed where
 you live is your responsibility. Nor is the AAC decoder for DAB+ (Fraunhofer
-FDK AAC, libfdk-aac): install it from your system's packages. **Setup
+FDK AAC, libfdk-aac): install it from your system's packages. Codec 2 for
+M17 is free software (LGPL) and comes from your system's packages too, but
+install.sh installs it for you and the Docker image has Debian's; on
+Windows you add its DLL yourself. **Setup
 Settings → Decoders** (the cog at the right of the top bar) shows which
 codecs are installed.
 
@@ -840,12 +857,32 @@ which works too. macOS: `brew install fdk-aac`. Set
 turns it off). Without it the DAB decoder still shows everything of a DAB+
 service except its audio.
 
+**M17: Codec 2 (libcodec2)**
+
+install.sh installs it. By hand:
+
+```
+apt-cache search --names-only '^libcodec2-[0-9.]+$'   # the name your system has
+sudo apt-get install -y libcodec2-1.2
+```
+
+The package name carries the library's version: `libcodec2-1.2` on Debian 13
+(trixie) and Ubuntu 24.04 or later, `libcodec2-1.0` on Debian 12 (bookworm)
+and Ubuntu 22.04, `libcodec2-0.9` on Debian 11. Raspberry Pi OS uses the
+name of the Debian release it is built on; Ubuntu has them in `universe`.
+Only the runtime library is needed, not `libcodec2-dev`. macOS:
+`brew install codec2`. Set `KRAKEN_CODEC2_LIB=/path/to/libcodec2.so.1.2` to
+use one elsewhere (`none` turns it off; a path that doesn't load falls back
+to the system's). Without it the M17 decoder still shows everything of a
+transmission except its voice.
+
 After installing a codec, restart the KrakenSDR software (`./run.sh`, or
 reboot when it runs as a service).
 
-**Docker.** Build the codecs on the host as above (the `sudo make install` /
-`install` steps can be skipped), copy the ones you built into the
-container's data folder and restart the client:
+**Docker.** The image already contains Codec 2 (M17). Build the other
+codecs on the host as above (the `sudo make install` / `install` steps can
+be skipped), copy the ones you built into the container's data folder and
+restart the client:
 
 ```
 sudo mkdir -p docker-data/codecs
@@ -855,7 +892,8 @@ sudo cp -L /usr/lib/$(uname -m)-linux-gnu/libfdk-aac.so.2 docker-data/codecs/   
 docker compose restart kraken_doa
 ```
 
-**Windows.** The same codecs, built in MSYS2: see [WINDOWS.md](WINDOWS.md).
+**Windows.** The same codecs, built or installed in MSYS2 (Codec 2: its DLL
+and the two it needs): see [WINDOWS.md](WINDOWS.md).
 
 ### Voice to Text
 
@@ -1053,8 +1091,12 @@ The suite is made of separate programs under different licences (details:
   days**: test it and compare it with their equipment, but not yet rely on
   it in their work. **Deploying it, and any other commercial use, requires
   a licence** from KrakenRF Inc.
-  ([standard terms](kraken_doa_v2/COMMERCIAL_TERMS.md)). Contact
-  thekraken@krakenrf.com.
+  ([standard terms](kraken_doa_v2/COMMERCIAL_TERMS.md)). **It is licensed
+  for the receivers KrakenRF supports** (KrakenSDR, KerberosSDR, and
+  ordinary RTL-SDRs as independent tuners): only KrakenRF decides which
+  receivers it may be used with, so using it with other receiver hardware,
+  or changing it to work with that, needs KrakenRF's written approval.
+  Contact thekraken@krakenrf.com.
 - **Heimdall** (`heimdall_v2/`) and the **GNU Radio module**
   (`gr-krakensdr_v2/`): the
   [GNU General Public License v3 or later](heimdall_v2/LICENSE).

@@ -99,7 +99,13 @@ the internet and writes / changes decoder plugins):
     mode tool; an `OPERATING_MODE:coherent` would be refused the same way. All through
     `ControlHandler::apply_command` = the WebSocket path (validation,
     playback refusals, persistence, echo to every page), which returns the
-    refusal text instead of sending it to a socket
+    refusal text instead of sending it to a socket. A decoder's SECRET
+    option (private-channel keys) is refused: `set_decoder_option` and any
+    `DIGITAL_SECRET:` / `DIGITAL_OPT:` on it, before the command is
+    printed (the tool log shows the key, the value `<withheld>`); private
+    output the user didn't Keep is left out of `get_decoder`, `wait_for`,
+    `get_map_points` and `get_bearings`' talker labels
+    (*decoder-secrets.md*)
   - the DoA convention in every result: `array_deg` (MUSIC),
     `clockwise_from_front_deg` (= what the polar plot shows, 360 - array),
     `compass_deg` (heading + clockwise) - the model mixed them up before

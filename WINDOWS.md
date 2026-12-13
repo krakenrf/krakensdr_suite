@@ -41,7 +41,7 @@ apps the way `run.sh` does on Linux.
      shows (on this PC: open `kraken_doa_v2\krakensdr-ca.crt` → Install
      Certificate → Current User → **Trusted Root Certification
      Authorities**; other PCs and phones download it from the page's
-     Telemetry sheet → HTTPS certificate). kraken_doa makes and renews it
+     ⚙ Setup Settings → Certificate). kraken_doa makes and renews it
      itself; a new computer name makes a new one, which every device then
      installs again.
 4. **Windows Firewall** asks once per program whether `heimdall.exe` and
@@ -181,8 +181,10 @@ librtlsdr fork and its tools, libusb). Pass the folder on with the package
   `build_windows.bat` (or `make -C kraken_doa_v2 whisper` in an MSYS2 UCRT64
   shell) builds whisper.cpp and fetches the base.en model.
 - **Digital voice codecs** (not shipped - licensing, see the README's
-  "Digital voice codecs"; the web UI's ⚙ Setup Settings → 🔐 Decoders shows the
-  steps below for a missing one). Build them in the MSYS2 UCRT64 shell
+  "Digital voice codecs"; Codec 2 is free software but not bundled either -
+  on Linux it comes from the system's packages; the web UI's ⚙ Setup
+  Settings → 🔐 Decoders shows the steps below for a missing one). Build or
+  install them in the MSYS2 UCRT64 shell
   (`C:\msys64\ucrt64.exe`) and put the results in the `kraken_doa_v2` folder,
   next to `kraken_doa.exe`:
   - P25 Phase 2 / DMR / D-STAR / NXDN / Yaesu Fusion DN (AMBE, mbelib): `libmbe.dll` (or
@@ -229,6 +231,19 @@ librtlsdr fork and its tools, libusb). Pass the folder on with the package
     ```
     pacman -S --needed mingw-w64-ucrt-x86_64-fdk-aac
     ```
+  - M17 (Codec 2, LGPL): MSYS2's package, then copy THREE files from
+    `C:\msys64\ucrt64\bin` into the `kraken_doa_v2` folder:
+    `libcodec2.dll`, `libgcc_s_seh-1.dll` and `libwinpthread-1.dll` -
+    MSYS2's `libcodec2.dll` needs the GCC runtime DLL, which needs the
+    threads DLL; neither is on the PATH, and a PC with only the portable
+    package has none of them (the codec list then says "libcodec2.dll found,
+    but it lacks the DLLs it needs beside it"). Or set
+    `KRAKEN_CODEC2_LIB=C:\msys64\ucrt64\bin\libcodec2.dll`: the other two
+    are then found beside it. `libfdk-aac-2.dll` needs no such companions.
+
+    ```
+    pacman -S --needed mingw-w64-ucrt-x86_64-codec2
+    ```
 
   Then switch the decoders off and on (or restart the stack); the box shows
   the codec as installed.
@@ -244,6 +259,14 @@ librtlsdr fork and its tools, libusb). Pass the folder on with the package
 
 ## Troubleshooting
 
+- **"Build FAILED"**: the build runs one job per CPU thread, and a failing
+  job's error can scroll up above the jobs still running (the decoder
+  plugins). `build_windows.bat` then builds the failed part again one job at
+  a time, so its error is the last thing above "ABORTED". If the error says
+  out of memory, or the build succeeds only one job at a time, use fewer
+  jobs: `set JOBS=2` before `build_windows.bat`. An MSYS2 installed some time
+  ago keeps its old compiler; update it in the "MSYS2 UCRT64" shell with
+  `pacman -Syu` (twice, if it closes the first time), then build again.
 - **"No RTL-SDR devices found" / "no WinUSB driver"**: install WinUSB with Zadig
   (step 1). A dongle opened by another program (SDR#, a second heimdall) is busy:
   WinUSB lets only one program open a device.

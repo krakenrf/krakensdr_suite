@@ -15,8 +15,15 @@ The LoRa PHY coding chain here MIRRORS plugins/lora/coding.hpp exactly
 the CSS modulation mirrors lora_phy - decoder and generator are a verified
 round trip. Clean-room from the public LoRa reverse-engineering literature.
 Meshtastic packets are encrypted AES-128-CTR with the published default key
-(d4f1bb3a20290759f0bcffabcf4e6901); a "private" channel uses a random key
-(the plugin then shows only the clear header - as it must).
+(d4f1bb3a20290759f0bcffabcf4e6901); "key": "private" uses a random key (the
+plugin then shows only the clear header - as it must). A source with "psk"
+(a channel PSK in base64: 1 byte 0x00 = no encryption, 0x01 = the default
+key, 2..255 = default-derived, 16 bytes = AES-128, 32 bytes = AES-256) and
+"channel" (the channel's name) is encrypted with that key, its header
+carrying the channel hash (XOR of the name's bytes and the expanded key's) -
+for the private-channel tests (the plugin's `keys` secret, `decoder --secret
+keys:<name>=<psk>`); TEST keys only, invented for a scene. "bitfield": Data
+field 9 appended to the plaintext.
 
 SCENE (JSON):
 {
@@ -55,6 +62,7 @@ kraken_doa's UCA - ANT0 on +x, the others CLOCKWISE (as uca_scene.py).
 
 Test:  plugins/lora/build/decoder --file OUT.cu8 --channels 5 --uca 0.12 --rf 921.8e6
 """
+import base64
 import json
 import math
 import os
@@ -218,21 +226,24 @@ def lora_waveform(payload, sf, bw, cr, has_crc, sync_word, fs=FS, preamble=8, in
 
 
 
-# ---------------------------------------------------------------- AES-128-CTR
+# ---------------------------------------------------------------- AES-128 / AES-256-CTR (FIPS-197)
 def _aes_expand(key):
+    """round keys of a 16-byte (AES-128, 10 rounds) or 32-byte (AES-256, 14
+    rounds) key"""
     sbox = _SBOX
+    nk = len(key) // 4
+    assert len(key) in (16, 32)
+    nr = nk + 6
     rk = bytearray(key)
     rcon = [1, 2, 4, 8, 16, 32, 64, 128, 0x1b, 0x36]
-    r = 0
-    i = 16
-    while i < 176:
-        t = bytearray(rk[i - 4:i])
-        if i % 16 == 0:
-            t = bytearray([sbox[t[1]] ^ rcon[r], sbox[t[2]], sbox[t[3]], sbox[t[0]]])
-            r += 1
+    for w in range(nk, 4 * (nr + 1)):
+        t = bytearray(rk[4 * (w - 1):4 * w])
+        if w % nk == 0:
+            t = bytearray([sbox[t[1]] ^ rcon[w // nk - 1], sbox[t[2]], sbox[t[3]], sbox[t[0]]])
+        elif nk > 6 and w % nk == 4:
+            t = bytearray(sbox[b] for b in t)
         for j in range(4):
-            rk.append(rk[i - 16 + j] ^ t[j])
-        i += 4
+            rk.append(rk[4 * (w - nk) + j] ^ t[j])
     return rk
 
 
@@ -243,15 +254,16 @@ def _xtime(x):
 def _aes_enc_block(rk, s):
     s = bytearray(s)
     sbox = _SBOX
+    nr = len(rk) // 16 - 1
     for i in range(16):
         s[i] ^= rk[i]
-    for rnd in range(1, 11):
+    for rnd in range(1, nr + 1):
         for i in range(16):
             s[i] = sbox[s[i]]
         s[1], s[5], s[9], s[13] = s[5], s[9], s[13], s[1]
         s[2], s[6], s[10], s[14] = s[10], s[14], s[2], s[6]
         s[3], s[7], s[11], s[15] = s[15], s[3], s[7], s[11]
-        if rnd < 10:
+        if rnd < nr:
             for c in range(0, 16, 4):
                 a0, a1, a2, a3 = s[c], s[c + 1], s[c + 2], s[c + 3]
                 x = a0 ^ a1 ^ a2 ^ a3
@@ -349,6 +361,47 @@ def rbytes(n):
 PORTS = {"text": 1, "position": 3, "nodeinfo": 4, "routing": 5, "telemetry": 67}
 
 
+def expand_psk(psk):
+    """a channel PSK as Meshtastic expands it: 1 byte 0 = no encryption (b""),
+    1 = the default key, n = 2..255 the default key with n - 1 added to its last
+    byte; 16 / 32 bytes as they are (AES-128 / AES-256)"""
+    if len(psk) == 1:
+        if psk[0] == 0:
+            return b""
+        return DEFAULT_KEY[:15] + bytes([(DEFAULT_KEY[15] + psk[0] - 1) & 0xFF])
+    if len(psk) in (16, 32):
+        return bytes(psk)
+    raise SystemExit("psk: 1, 16 or 32 bytes (base64)")
+
+
+def channel_hash(name, key):
+    """the header's channel hash: XOR of the name's bytes XOR the expanded key's"""
+    h = 0
+    for b in name.encode() + key:
+        h ^= b
+    return h
+
+
+def source_key(s):
+    """the source's channel key (expanded) and its header hash: "psk" (base64,
+    std or URL alphabet) + "channel" (its name) - or the default key /
+    "key": "private" (random bytes, hash from "channel_hash") as before"""
+    if s.get("psk") is not None:
+        p = s["psk"].replace("-", "+").replace("_", "/")
+        key = expand_psk(base64.b64decode(p + "=" * (-len(p) % 4)))
+        h = channel_hash(s.get("channel", "LongFast"), key)
+        return key, num(s.get("channel_hash"), h) & 0xFF
+    key = DEFAULT_KEY if s.get("key", "default") == "default" else rbytes(16)
+    return key, num(s.get("channel_hash"), 0x08) & 0xFF
+
+
+def mesh_encrypt(key, pid, frm, data):
+    if not key:
+        return bytes(data)   # PSK 0x00: a channel without encryption
+    nonce = pid.to_bytes(8, "little") + frm.to_bytes(4, "little") + b"\x00\x00\x00\x00"
+    return aes_ctr(key, nonce, data)
+
+
 def build_meshtastic(s):
     frm = num(s.get("from"), 0xABCDEF12) & 0xFFFFFFFF
     to = num(s.get("to"), 0xFFFFFFFF) & 0xFFFFFFFF
@@ -356,7 +409,10 @@ def build_meshtastic(s):
     hop_limit = int(s.get("hop_limit", 3))
     hop_start = int(s.get("hop_start", 3))
     want_ack = 1 if s.get("want_ack") else 0
+    has_psk = s.get("psk") is not None
     chan_hash = num(s.get("channel_hash"), 0x08) & 0xFF
+    if has_psk:
+        key, chan_hash = source_key(s)
     next_hop = int(s.get("next_hop", 0)) & 0xFF
     relay_node = int(s.get("relay_node_last", 0)) & 0xFF
     flags = (hop_limit & 0x7) | (want_ack << 3) | ((hop_start & 0x7) << 5)
@@ -370,9 +426,9 @@ def build_meshtastic(s):
     if s.get("data_hex"):
         # a ready Data protobuf (plaintext), encrypted here
         data = bytes.fromhex(s["data_hex"])
-        key = DEFAULT_KEY if s.get("key", "default") == "default" else rbytes(16)
-        nonce = pid.to_bytes(8, "little") + frm.to_bytes(4, "little") + b"\x00\x00\x00\x00"
-        return hdr + aes_ctr(key, nonce, data)
+        if not has_psk:
+            key = DEFAULT_KEY if s.get("key", "default") == "default" else rbytes(16)
+        return hdr + mesh_encrypt(key, pid, frm, data)
     if port == "position":
         inner = mesh_position(s["lat"], s["lon"], s.get("alt"))
     elif port == "nodeinfo":
@@ -381,10 +437,11 @@ def build_meshtastic(s):
     else:
         inner = s.get("text", "hi").encode()
     data = mesh_data(PORTS.get(port, 1), inner)
-    key = DEFAULT_KEY if s.get("key", "default") == "default" else rbytes(16)
-    nonce = pid.to_bytes(8, "little") + frm.to_bytes(4, "little") + b"\x00\x00\x00\x00"
-    enc = aes_ctr(key, nonce, data)
-    return hdr + enc
+    if s.get("bitfield") is not None:   # Data field 9 (current firmware sets it)
+        data += pb_field(9, 0, pb_varint(int(s["bitfield"])))
+    if not has_psk:
+        key = DEFAULT_KEY if s.get("key", "default") == "default" else rbytes(16)
+    return hdr + mesh_encrypt(key, pid, frm, data)
 
 
 def build_lorawan(s):
