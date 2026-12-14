@@ -919,11 +919,6 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .dr-bar {flex:1;height:5px;background:var(--s4);border-radius:3px;overflow:hidden}
 .dr-bar > i {display:block;height:100%;background:var(--ac-l)}
 /* a past moment in a VFO's DoA display: the log replay's amber (not live) */
-.bh-doa-tag {display:flex;align-items:center;justify-content:center;background:var(--warn-d);border:1px solid var(--warn-m);color:var(--warn-t2);border-radius:5px;padding:2px 6px;margin:3px 0;font-size:11px;cursor:pointer}
-.bh-doa-tag .ic {font-size:11px}
-.bh-doa-tag .ic + span {margin-left:4px}
-.bh-doa-tag span + .ic {margin-left:9px}
-.bh-doa-tag:hover {border-color:var(--warn)}
 .v2t-list {flex:1;overflow-y:auto;min-height:0;scrollbar-color:var(--l2) var(--s2);scrollbar-width:thin}
 .v2t-row {padding:4px 6px;border-bottom:1px solid var(--s4)}
 .v2t-row:hover {background:var(--s3)}
@@ -8742,9 +8737,6 @@ class PolarPlot {
   draw() {
     this.drawBg();
     const ctx=this.ctx,cx=this.cx,cy=this.cy,r=this.r,range=this.max-this.min;
-    // (a Bearings moment's marks - the IDs heard then, or a picked ID's own bearing without a lobe: bhApplyPolar)
-    const mk=this.marks||null;
-    if(mk&&mk.noLobe){ bhMarksDraw(ctx,mk.pos,r,mk.list); return; }
 
     ctx.strokeStyle='#c55553';
     ctx.lineWidth=2;
@@ -8787,7 +8779,6 @@ class PolarPlot {
       ctx.arc(x,y,6,0,2*Math.PI);
       ctx.fill();
     }
-    if(mk) bhMarksDraw(ctx,mk.pos,r,mk.list);
   }
 }
 
@@ -14157,8 +14148,7 @@ function connect() {
           if(spectrum.length===numAngles && numAngles>0) {
             // Update DoA display for this decimator
             const plot=doaPlots[decimatorId];
-            if (bhHolds(decimatorId)) { const fo = $id(`fo-${decimatorId}`); if (fo) fo.textContent = freqOffsetKhz.toFixed(1); }   // (the VFO's offset is live)
-            if(plot && !bhHolds(decimatorId)) {   // (not while it shows a past moment: bearing history)
+            if(plot) {
               plot.updateData(spectrum,resolution);
               const peakEl=$id(`dpk-${decimatorId}`);
               const offsetEl=$id(`fo-${decimatorId}`);
@@ -43982,11 +43972,10 @@ function bhReconcile() {
   else if (opMode !== 'coherent' && !rpHover) { bhHover = null; bhHoverView = null; }
   bhSync();
   if (bhShown() && !bhLn.t && !bhLn.fly && bhLnCapKnown() && bhLnStale()) bhLnWant(0);   // (the lanes of the view: shown again, a new mode)
-  if (bhPin && (!bhMomentAlive(bhPin) || (bhPin.gs !== undefined && bhPin.src !== 'replay' && bhPin.gs !== bhGSubj()))) bhPin = null;
+  if (bhPin && (!bhMomentAlive(bhPin) || (bhPin.gs !== undefined && bhPin.gs !== bhGSubj()))) bhPin = null;
   if (bhHoverView && !bhMomentAlive(bhHoverView)) bhHoverView = null;
   if (!bhClk.live && !bhPin && !bhPinKey && bhShown()) bhClkAsk();
   bhApplyView();
-  if (bhView && !$id('bh-doa-tag-' + bhView.vfo)) bhApplyPolar();   // its DoA display was built again
   bhRenderSide();
   bhDraw();
 }
@@ -44227,11 +44216,8 @@ function bhWantView() {
 function bhApplyView(force) {
   if (!bhReady) return;
   const o = bhWantView();
-  // (a replay's moment is made again at every tick: the same row = the same moment; any
-  // other moment is the object itself - a pin taken from the same row is shown as the pin)
-  const same = o === bhView || (o && bhView && o.src === 'replay' && bhView.src === 'replay' && o.key === bhView.key);
-  if (!same) { bhSetView(o); return; }
-  if (force && bhView) { bhApplyPolar(); bhRenderSide(); bhDrawSoon(); }
+  if (o !== bhView) { bhSetView(o); return; }
+  if (force && bhView) { bhRenderSide(); bhDrawSoon(); }
 }
 // the Replay's fetch stopped (the strip closed, another log opened, a newer Replay)
 function bhRpCancel() {
@@ -45230,7 +45216,7 @@ function bhSetFrame(f) {
     for (const r of bhRows) if (r.lobe0) bhLiveTurn(r);
     bhRows = bhRows.slice();   // (the waterfall's image made whole again)
     bhAtCache.clear();
-    if (bhPin && bhPin.src !== 'replay') { bhPin = null; bhClkAsk(); }   // (the playhead's moment in the new frame)
+    if (bhPin) { bhPin = null; bhClkAsk(); }   // (the playhead's moment in the new frame)
     bhHoverView = null;
     bhApplyView();
     if (!bhRpView()) { bhHist = null; bhQuery(0); }
@@ -45565,9 +45551,19 @@ function bhOnBinary(v, buf) {
     H.miss = 0; H.missAll = 0;
     if (H.cov && H.frame) for (let r = 0; r < rows; r++) if (H.on[r] && H.cov[r] < 255) { H.miss++; if (!H.cov[r]) H.missAll++; }
     // cut by the read limit (flag 16: rows from the newest read, the stop's row partly, the older ones empty): from
-    // where on it is not known (H.cutT - the stop row's older edge; drawn as not known, never as silence: bhDrawHist)
-    H.cutT = null;
-    if (H.aflags & 16) { let k = -1; for (let r = 0; r < rows; r++) if (H.mon[r]) k = r; H.cutT = H.t1 - (k + 1) * (H.t1 - H.t0) / rows; }
+    // where on it is not known (H.cutT; drawn as not known, never as silence: bhDrawHist). A lane's answer says where
+    // reading stopped (TL_WIRE point 21: "RLF1" + float64 `from` after the trailer's cov bytes) - then exactly there,
+    // silent rows newer than it known as silent; without it (a receiver before that) the oldest row with anything in
+    // it, its older edge
+    H.cutT = null; H.from = null;
+    if (H.cov && bhIsLn(gs) && buf.byteLength >= o + 28 + rows + 12 && v.getUint32(o + 28 + rows, true) === 0x31464C52) {
+      const f = v.getFloat64(o + 28 + rows + 4, true);
+      if (Number.isFinite(f)) H.from = f;
+    }
+    if (H.aflags & 16) {
+      if (H.from !== null) H.cutT = Math.min(H.t1, Math.max(H.t0, H.from));
+      else { let k = -1; for (let r = 0; r < rows; r++) if (H.mon[r]) k = r; H.cutT = H.t1 - (k + 1) * (H.t1 - H.t0) / rows; }
+    }
     H.ms = Math.round(performance.now() - bhQAt);
     // each row's strongest bearing (the peak line): the argmax of its cells, -1 = none
     H.pk = new Int16Array(rows).fill(-1);
@@ -46353,12 +46349,12 @@ function bhDrawWf() {
   if (cap && tipText(cap) !== tip) cap.title = tip;
   const setCap = t => { if (cap && cap.textContent !== t) cap.textContent = t; };
   // the moment shown (of the window's subject), else the newest live frame
-  const o = bhView && (bhView.src === 'replay' || bhView.vfo === sv || bhView.src === 'live') ? bhView : null;
+  const o = bhView && (bhView.vfo === sv || bhView.src === 'live') ? bhView : null;
   const rows = bhRows, last = rows.length ? rows[rows.length - 1] : null;
   const lf = bhLiveFrame();
   let m = o, col = BH_MOMENT_COL, words = '';
   if (o) {
-    words = (o.src === 'replay' ? 'Replay · ' : bhClk.live || o !== bhPin ? 'Moment · ' : 'Past · ') + bhTime(o.t_ms / 1000, true, !bhSameDay(o.t_ms / 1000, bhNow()));
+    words = (bhClk.live || o !== bhPin ? 'Moment · ' : 'Past · ') + bhTime(o.t_ms / 1000, true, !bhSameDay(o.t_ms / 1000, bhNow()));
     if (o === bhPin && bhClkW && performance.now() - bhClkW.at > 300) words += ' · waiting…';
   } else if (!tk && last && !bhClkPastShown()) {
     m = bhWfMoment(last); col = BH_LIVE_COL;
@@ -46439,16 +46435,9 @@ function bhDrawWf() {
 // taken for the past)
 function bhClkPastShown() { return !bhClk.live; }
 // A moment's lobe in the graph's frame - the frame its peak is in: L(b) for the bearing b (0..359), 0..255; null
-// without one. A stored second's lobe (BRG_HIST_AT, turned to the chosen frame by bhOnAt): bin b = bearing b. A
-// replay row's spectrum (the log's: index j counter-clockwise from the array's front) placed as the graph places it
-// (bhRpAdd): bearing = rot - j, rot the heading the graph turns that row by (bhRpHvOf: 0 relative; none - NaN - in
-// a frame whose heading the row lacks: not drawn, as the graph leaves it out)
+// without one. A stored second's lobe (BRG_HIST_AT, turned to the chosen frame by bhOnAt): bin b = bearing b (a file's
+// playhead is the replay engine's own - lrDraw: no moment of the window)
 function bhMomentLobe(o) {
-  if (o.arr) {
-    if (!Number.isFinite(o.rot)) return null;
-    const R = Math.round(o.rot), A = o.arr;
-    return b => A[(((R - b) % 360) + 360) % 360];
-  }
   return o.lobe ? b => o.lobe[b] : null;
 }
 let bhTkPolarAt = null;   // (tests: where the earlier frequency's moment was drawn)
@@ -46486,12 +46475,10 @@ function bhRenderSide() {
   const vw = $id('bh-view');
   let h = '';
   if (bhView) {
-    const o = bhView, pin = o === bhPin, rp = o.src === 'replay';
-    const lead = rp ? `<b title="The replay's playhead: the replay and the DoA display show this row (Live or Esc: the DoA display live again - the replay stays loaded; its Close under the graph closes it)">${icon('replay')} ${bhTime(o.t_ms / 1000, true, true)}</b>`
-                    : `<b title="${pin && !bhClk.live ? 'The moment at the playhead (PAST): the lobe plot shows it' : 'The moment pointed at'}">${bhTime(o.t_ms / 1000, true, true)}</b>`;
-    h = `<div class="bh-reg">${lead}` +
-        (rp ? `<button type="button" class="bh-x" onclick="bhCloseMoment()" title="${rp ? 'The live DoA again (Esc) - the replay stays loaded: Play or pointing at the graph shows it here again; its Close under the graph closes it' : 'Back to the live DoA (Esc)'}">${icon('close')}<span>Live</span></button></div>` : '</div>') +
-        (o.gap ? `${escapeHtml(bhSubjName(o.vfo, o.mhz))} · <span class="w">${rp ? 'No row of the replay here' : o.idh ? (o.nok ? 'Not known: the receiver could not read the ID\'s points there' : o.cut ? 'Not heard in what was read (the receiver\'s read limit)' : o.part ? bhIdPartGap(o) : 'Not heard there') : o.cut ? 'Not heard in what was read (the receiver\'s read limit) - zoom in' : o.nok ? 'Not known: the receiver has not read this part yet' : 'Nothing heard then'}</span>` :
+    const o = bhView, pin = o === bhPin;
+    const lead = `<b title="${pin && !bhClk.live ? 'The moment at the playhead (PAST): the lobe plot shows it' : 'The moment pointed at'}">${bhTime(o.t_ms / 1000, true, true)}</b>`;
+    h = `<div class="bh-reg">${lead}</div>` +
+        (o.gap ? `${escapeHtml(bhSubjName(o.vfo, o.mhz))} · <span class="w">${o.idh ? (o.nok ? 'Not known: the receiver could not read the ID\'s points there' : o.cut ? 'Not heard in what was read (the receiver\'s read limit)' : o.part ? bhIdPartGap(o) : 'Not heard there') : o.cut ? 'Not heard in what was read (the receiver\'s read limit) - zoom in' : o.nok ? 'Not known: the receiver has not read this part yet' : 'Nothing heard then'}</span>` :
         (o.old ? `<span class="lr-dim" title="${BA_OLD_TIP}">${baAgeTxt(o.old)} earlier:</span> <span class="lr-old">` : '') +
         // (a picked ID's moment: its name, its bearing and confidence - its own)
         // (an ID on every frequency: its name, then the frequency of the point - "1203 · 460.1250 MHz · 140.0°")
@@ -46933,11 +46920,8 @@ function bhScrubTo(p) {
 // bhSetView: what the DoA display, the map and the plots show (null: live)
 function bhSetView(o) {
   if (bhView === o) return;
-  const old = bhView;
-  if (old && (!o || old.vfo !== o.vfo)) bhUnfreeze(old.vfo);
   if (o && !o.gap && o.lobe && !o.b64) o.b64 = (() => { let s = ''; for (let i = 0; i < o.lobe.length; i++) s += String.fromCharCode(o.lobe[i]); return btoa(s); })();
   bhView = o;
-  if (o) bhApplyPolar();
   bhRenderSide();
   bhDrawSoon();
   if (mapCv && document.body.classList.contains('rp-map')) mapDraw();
@@ -47030,10 +47014,14 @@ function bhEscKey(e) {
 // map on the map", drawn with the station's track and the estimate; a trail made of whatever the clock happened to ask
 // would look different scrubbing and playing). Nothing is asked for a moment nobody sees (bhClkSeen: the window shown or
 // the map shown); the map shown again asks the playhead's second (bhMapPast).
-// the pick's subject (its handle) or null - the ONE place the map asks for the pick (the IDs' code answers it)
+// the pick's subject (its handle) or null - the ONE place the map asks for the pick, and the IDs' own answer: the graph's
+// subject is this when it is not null (bhGSubj). The X handle (on every frequency and decimator), or on an older
+// receiver the I handle of the selected lane's frequency; null: nothing picked, the pick not checked on this connection
+// yet, or the view over span_max (the receiver has no ID's history there: the lane's graph, the lane's bearing on the map)
 function bhPickSubj() {
   if (!bhIdPickOn() || bhIdOver()) return null;
-  return bhXOn() ? bhXHandle() : bhIdHandle(bhIdSubj().track, bhUi.id.tid);
+  if (bhXOn()) return bhXHandle();
+  return bhVfo() === null ? null : bhIdHandle(bhIdSubj().track, bhUi.id.tid);
 }
 // the map's subject: the pick's, else the graph's (the selected lane, an earlier frequency, the filter's)
 function bhMapSubj() { const p = bhPickSubj(); return p !== null ? p : bhGSubj(); }
@@ -47192,7 +47180,10 @@ function bhRangeSubj() {
   if (bhIsLn(g)) { const L = bhLnSel(); return {vfo: v, track: g, mhz: vs ? +vs.mhz : NaN, label: (L ? L.name.split(' ')[0] : 'D' + v) + ' (its lane: every frequency)', short: L ? L.name.split(' ')[0] : 'D' + v}; }
   if (typeof g === 'string' && (g[0] === 'I' || g[0] === 'X')) {
     const S = bhIdSubj(), nm = bhIdName({id: bhUi.id.tid, label: bhUi.id.label, plugin: bhUi.id.pl, packet: bhUi.id.pk});
-    return S ? {vfo: v, track: +S.track, mhz: +S.mhz, label: `${(+S.mhz).toFixed(4)} MHz - every ID on it (the pick ${nm}: a heat map keeps no single ID)`, short: (+S.mhz).toFixed(4) + ' MHz'} : null;
+    if (!S) return null;
+    // (an X pick on the lanes' wire: the selected lane - the one the pick's run was found on -, every frequency it recorded)
+    if (S.lane) { const L = bhLnSel(), d = L ? L.name.split(' ')[0] : 'D' + v; return {vfo: v, track: S.v, mhz: vs ? +vs.mhz : NaN, label: `${d} (its lane: every frequency) - every ID on it (the pick ${nm}: a heat map keeps no single ID)`, short: d}; }
+    return {vfo: v, track: +S.track, mhz: +S.mhz, label: `${(+S.mhz).toFixed(4)} MHz - every ID on it (the pick ${nm}: a heat map keeps no single ID)`, short: (+S.mhz).toFixed(4) + ' MHz'};
   }
   if (!vs) return null;
   return {vfo: v, track: +vs.track, mhz: +vs.mhz, label: bhSubjName(v, vs.mhz), short: bhSubjName(v, vs.mhz)};
@@ -47418,54 +47409,6 @@ function bhRpLeave() {
   try { lrSeekAxis(anc.a, true); } finally { bhRvNoFollow = false; }
   if (anc.playing) lrPlay(true);
 }
-function bhUnfreeze(v) {
-  const tag = $id('bh-doa-tag-' + v);
-  if (tag) tag.remove();
-  const plot = doaPlots[v];
-  if (plot && plot.marks) { plot.marks = null; plot.draw(); }   // (the moment's ID marks go with it)
-}
-// the VFO's DoA display shows the moment (the array frame: the stored heading turns it back)
-function bhApplyPolar() {
-  const o = bhView;
-  if (!o || o.src !== 'replay') return;   // (a moment of the recording: the window's lobe plot only - TL_SPEC 1.3, R-live)
-  const plot = doaPlots[o.vfo];
-  if (!plot) return;
-  const H = o.north && Number.isFinite(o.hdg) ? o.hdg : 0, spec = new Array(360);
-  // (the IDs: marks over the lobe - a bearing b of the graph's frame at the lobe's azimuth H - b; a picked ID's
-  // moment: its bearing line alone, it has no lobe)
-  const M = o.gap ? null : bhMomentMarks(o);
-  const marks = M ? {noLobe: !!M.noLobe, list: M.list, pos: (b, r) => plot.azPos((((H - b) % 360) + 360) % 360, r)} : null;
-  // (no lobe: a replay's row without one, a picked ID's moment - with no bearing it has no mark either: flat)
-  const flat = o.gap || (o.src === 'replay' && !o.arr) || !!(marks && marks.noLobe) || (!o.lobe && !o.arr);
-  if (marks || plot.marks) { plot.marks = marks; if (marks && marks.noLobe) plot.draw(); }
-  if (!(marks && marks.noLobe)) {
-    for (let az = 0; az < 360; az++)
-      spec[az] = flat ? 0.002 : o.arr ? o.arr[az] / 255 + 0.002 : o.lobe[(((Math.round(H - az)) % 360) + 360) % 360] / 255 + 0.002;
-    plot.updateData(spec, 1.0);
-  }
-  const pk = $id('dpk-' + o.vfo);
-  if (pk) pk.textContent = o.gap || !Number.isFinite(o.peak) ? '—' : flat ? bhDeg(o.peak) : plot.getFormattedPeakAngle();
-  const box = $id('doa-container-' + o.vfo);
-  if (box) {
-    let tag = $id('bh-doa-tag-' + o.vfo);
-    if (!tag) {
-      tag = document.createElement('div');
-      tag.id = 'bh-doa-tag-' + o.vfo;
-      tag.className = 'bh-doa-tag';
-      tag.title = 'A replay\'s playhead: click for the live DoA again (Esc) - the replay stays on the map';
-      tag.onclick = bhCloseMoment;
-      const h4 = box.querySelector('h4');
-      if (h4) h4.after(tag); else box.prepend(tag);
-    }
-    const html = icon(o.src === 'replay' ? 'replay' : o === bhPin ? 'pin' : 'clock') + '<span>' + bhTime(o.t_ms / 1000, true, true) +
-                 (o.gap ? (o.src === 'replay' ? ' · no row' : ' · nothing recorded') : o.old ? ' · ' + baAgeTxt(o.old) + ' earlier' : '') +
-                 (o.idh ? ' · ' + digEsc(rdfShortName(bhIdTk(bhIdOfMoment(o)))) : '') + '</span>' +
-                 icon('close') + '<span>Live</span>';
-    if (tag.dataset.html !== html) { tag.dataset.html = html; tag.innerHTML = html; }
-  }
-}
-// hoisted for the DoA handler and mapDrawNow (they can run before this section): globals only
-function bhHolds(id) { return !!(bhView && bhView.vfo === id && bhView.src === 'replay'); }
 // --- pointer events --------------------------------------------------------------
 // History: the pointer scrubs (a mouse by hovering); a left click (a tap) pins the
 // moment there. A drag - the left button (2026-11-29, the user: with Select off
@@ -47883,16 +47826,16 @@ function bhIdOfMoment(o) {
   if (typeof o.idh === 'string' && o.idh[0] === 'X' && P && P.tid === (o.tid || bhIdTidOf(o.idh))) return {id: P.tid, label: P.label, plugin: P.pl, packet: P.pk};
   return bhIdEntry(o.idh) || {id: o.tid || bhIdTidOf(o.idh) || '?'};
 }
-// the graph's subject: the picked ID's handle (X: on every frequency; I: on its frequency - an older receiver), else
-// the lane (bhVfo)
+// the graph's subject: the picked ID's handle (bhPickSubj - X: on every frequency; I: on its frequency, an older
+// receiver), else the lane (bhVfo)
 // (over span_max the receiver has no ID's history: the lane's graph then - its caption says why)
 // (the lanes' wire - brg_hist.lanes of the last status: a decimator's lane, L<vfo>, every frequency it recorded; without
 // it the VFO's current frequency as before)
 function bhGSubj() {
-  const v = bhVfo(), base = typeof v === 'number' && bhLnOn() ? 'L' + v : v;
-  if (!bhIdPickOn() || bhIdOver()) return base;
-  if (bhXOn()) return bhXHandle();
-  return v === null ? base : bhIdHandle(bhIdSubj().track, bhUi.id.tid);
+  const p = bhPickSubj();
+  if (p !== null) return p;
+  const v = bhVfo();
+  return typeof v === 'number' && bhLnOn() ? 'L' + v : v;
 }
 // the span shown is longer than the receiver gives traces and an ID's history for (status ids.span_max)
 function bhIdOver() { return bhRange()[2] > bhIdSpanMax(); }
@@ -48257,7 +48200,7 @@ function bhMarksDraw(c, pos, R, marks, font) {
   }
   c.restore();
 }
-// the marks of the moment o for a polar plot (bhApplyPolar, bhTkLive): an ID's own moment - its bearing line, its
+// the marks of the moment o for the lobe plot (bhRenderSide): an ID's own moment - its bearing line, its
 // name and confidence (no lobe of its own); a moment of the frequency - the IDs heard then
 function bhMomentMarks(o) {
   if (!o) return null;
