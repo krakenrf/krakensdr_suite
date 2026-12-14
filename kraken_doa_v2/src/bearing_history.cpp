@@ -2545,12 +2545,21 @@ struct Worker {
             else o.push_back(x);
         rb_gaps_.swap(o);
     }
+    // where the rebuild's part not done yet starts: an hour before its position, or the oldest stretch still open (fix
+    // round 2, B1: a decimator recording without a break keeps its stretch open - no run written for it yet - from
+    // the stretch's first minute on)
+    int64_t rb_unknown_lo() const {
+        int64_t lo = floor_div(rb_at_, 3600) * 3600 - 3600;
+        for (const auto& [tr, v] : rb_open_)
+            if (!v.empty()) lo = std::min(lo, v.front().m);
+        return std::max(rb_lo_, lo);
+    }
     // [a, b) meets a span whose lanes are not known: a gap, or the rebuild's part not done yet
     bool lane_unknown(int64_t a, int64_t b) const {
         for (const auto& [x, y] : rb_gaps_)
             if (x < b && a < y) return true;
         if (rb_on_ && rb_at_ < rb_hi_) {
-            const int64_t lo = std::max(rb_lo_, floor_div(rb_at_, 3600) * 3600 - 3600);   // (the stretches still open: back an hour)
+            const int64_t lo = rb_unknown_lo();
             if (lo < b && a < rb_hi_) return true;
         }
         return false;
@@ -2560,7 +2569,7 @@ struct Worker {
         for (const auto& [x, y] : rb_gaps_)
             if (x < b && a < y) f(std::max(a, x), std::min(b, y));
         if (rb_on_ && rb_at_ < rb_hi_) {
-            const int64_t lo = std::max(rb_lo_, floor_div(rb_at_, 3600) * 3600 - 3600);
+            const int64_t lo = rb_unknown_lo();
             if (lo < b && a < rb_hi_) f(std::max(a, lo), std::min(b, rb_hi_));
         }
     }
