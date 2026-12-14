@@ -8156,7 +8156,8 @@ seeded with `seed_ids.py p25`: 2 h of a P25 frequency ending a minute before, an
   a second), previous heard (the receiver's walk), playing to the end of the recording, LIVE, Space / L.
 - Budgets (`t_budget_tl`, TL_SPEC 6: the page's work per input event incl. the draws until the next event), 1600 x 1000
   and 2560 x 1440 maximised, pixel ratio 1 and 2, 60 IDs' traces: a pointer move while scrubbing median 1.0-1.4 ms,
-  p95 3.8-4.7 ms; a wheel step median 1.3-1.5, p95 1.8-2.8; a ruler drag step median 0.7-1.0, p95 0.9-2.3. An event in
+  p95 1.7-6.3 ms (two runs: in the second one event of 20 took 5.6 ms at 1600 ratio 1 and 6.3 ms at 2560 ratio 1 -
+  over the 5 ms budget; the first run's p95 3.8-4.7); a wheel step median 1.3-1.5, p95 1.8-2.8; a ruler drag step median 0.7-1.0, p95 0.9-2.3. An event in
   whose interval an answer arrived (a histogram while dragging - at most one per 300 ms - or a moment) costs that
   answer's work too: p95 8-19 ms, the graph's image built anew for the new histogram (measured apart, not the
   event's; the most at 2560 x 1440). Moment questions: <= 10 a second (`BH_AT_GAP` 100 ms, one out at a time).
