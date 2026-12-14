@@ -45877,28 +45877,40 @@ setInterval(() => { if (bhWfDirty && bhReady && bhShown()) { bhWfDirty = false; 
 // (bhSizeDirty: maximise / restore, a resize, the strip shown / hidden, Live / File, the IDs' pane and control,
 // the Bearings shown in the panel), and a ResizeObserver keeps every other change right (it also redraws, and asks the
 // graph again when its width changed: its rows - columns since it was turned - follow it)
-const bhSizes = new WeakMap();
-let bhSizeRO = null, bhSizeGen = 0;
-function bhSizeDirty() { bhSizeGen++; }
+// A size measured right after a layout switch can be the middle of that switch (a file opened from the lists: the
+// graph measured 115 px high while the timeline came back, 148 px once the file's line was in - the same as before the
+// lists, so the ResizeObserver saw no change and the graph stayed a stretched 115-px bitmap): every measured canvas
+// is measured again in the frame after a switch (bhSizeDirty), and redrawn when it differs.
+const bhSizes = new WeakMap(), bhSizeEls = new Set();
+let bhSizeRO = null, bhSizeGen = 0, bhSizeChk = 0;
+function bhSizeDirty() {
+  bhSizeGen++;
+  if (!bhSizeChk && typeof requestAnimationFrame === 'function') bhSizeChk = requestAnimationFrame(() => { bhSizeChk = 0; bhSizeSeen(bhSizeEls); });
+}
 window.addEventListener('resize', bhSizeDirty);
+// (the canvases measured again: the cache set to what they are now; a change redraws, a new graph width asks again)
+function bhSizeSeen(els) {
+  let ch = false, rows = false;
+  for (const t of els) {
+    const o = bhSizes.get(t), m = {w: t.clientWidth, h: t.clientHeight, g: bhSizeGen};
+    if (!o || o.w !== m.w || o.h !== m.h) { ch = true; if (t.id === 'bh-hist' && (!o || o.w !== m.w)) rows = true; }
+    bhSizes.set(t, m);
+  }
+  if (ch) bhDrawSoon();
+  if (rows && bhShown()) bhQuery(150);
+}
 function bhSize(el) {
   if (!el) return {w: 0, h: 0};
   const s = bhSizes.get(el);
   if (s && s.g === bhSizeGen) return s;
   const n = {w: el.clientWidth, h: el.clientHeight, g: bhSizeGen};
   bhSizes.set(el, n);
-  if (!s && typeof ResizeObserver === 'function') {
-    if (!bhSizeRO) bhSizeRO = new ResizeObserver(es => {
-      let ch = false, rows = false;
-      for (const e of es) {
-        const t = e.target, o = bhSizes.get(t), m = {w: t.clientWidth, h: t.clientHeight, g: bhSizeGen};
-        if (!o || o.w !== m.w || o.h !== m.h) { ch = true; if (t.id === 'bh-hist' && (!o || o.w !== m.w)) rows = true; }
-        bhSizes.set(t, m);
-      }
-      if (ch) bhDrawSoon();
-      if (rows && bhShown()) bhQuery(150);
-    });
-    bhSizeRO.observe(el);
+  if (!s) {
+    bhSizeEls.add(el);
+    if (typeof ResizeObserver === 'function') {
+      if (!bhSizeRO) bhSizeRO = new ResizeObserver(es => bhSizeSeen(es.map(e => e.target)));
+      bhSizeRO.observe(el);
+    }
   }
   return n;
 }

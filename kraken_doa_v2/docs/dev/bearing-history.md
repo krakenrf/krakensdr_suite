@@ -5522,7 +5522,12 @@ layout / style recalculation of the whole page there - 2-5 ms a step in the big 
 (`bhSize`) and the select's font (`bhTextW`) are measured once per layout change and kept: the layout switches mark
 them stale (`bhSizeDirty`: maximise / restore, a window resize, the Bearings shown in the panel, the strip shown /
 hidden, Live / File, the IDs' pane and control), and a ResizeObserver keeps every other change right (it redraws,
-and asks the graph again when its height changed - its rows follow it). The wheel's last pointer position reuses the
+and asks the graph again when its height changed - its rows follow it). A size read in the middle of a switch is
+checked in the frame after it (a frame callback in `bhSizeDirty`: every measured canvas read again, redrawn when it
+differs): a file opened from the lists left the graph measured 115 px high while the timeline came back, 148 px once
+the file's line was in - the same as before the lists, so the ResizeObserver saw no change and the graph stayed a
+stretched 115-px bitmap at 1366 x 768 (`t_m5_canvas.py`: every Bearings canvas's bitmap = its box x dpr within 1 px,
+a file from the lists / dropped on the map / closed, 1366, 1600, the phone). The wheel's last pointer position reuses the
 step's first rectangle (read before any write). Checked, not only timed (`lay.py`: every layout / style read the
 page makes in a step, with whether a DOM write came before it): none after a write, for the whole signal, every ID
 and the X view at 1600 x 1000 maximised and 2560 x 1440 ratio 1 and 2 (the page of c046dd28: 9 of 18 steps at
