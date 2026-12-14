@@ -76,7 +76,8 @@ build_windows.bat                      # installs MSYS2 (the compiler) if needed
 run.bat                                # starts both programs (run.bat stop stops them)
 ```
 
-Each tuner needs the WinUSB driver once (Zadig). The driver step, options
+The tuners need the WinUSB driver, installed once with Zadig (one tuner is
+enough: Windows applies it to all with the same USB ID). The driver step, options
 and troubleshooting are in [WINDOWS.md](WINDOWS.md).
 
 ### macOS

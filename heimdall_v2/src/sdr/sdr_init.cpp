@@ -185,7 +185,8 @@ static std::string usb_open_hint(int libusb_rc) {
     switch (libusb_rc) {
         case -12:  // LIBUSB_ERROR_NOT_SUPPORTED
             return "no WinUSB driver - install it with Zadig (https://zadig.akeo.ie: Options > List All "
-                   "Devices, then 'Bulk-In, Interface (Interface 0)' of each RTL2832U, USB ID 0BDA 2838)";
+                   "Devices, then 'Bulk-In, Interface (Interface 0)' of one RTL2832U, USB ID 0BDA 2838 - "
+                   "once covers them all)";
         case -3:   // LIBUSB_ERROR_ACCESS
             return "busy - opened by another program (SDR#, rtl_tcp, another heimdall)";
         case -4:   // LIBUSB_ERROR_NO_DEVICE
@@ -293,8 +294,8 @@ static bool init_generic_rtlsdr_devices(std::vector<std::unique_ptr<SDRDevice>>&
                   << " RTL-SDR(s) on USB could be opened. Cannot proceed." << std::endl;
 #ifdef _WIN32
         std::cerr << "On Windows every dongle needs the WinUSB driver (Zadig, https://zadig.akeo.ie - "
-                     "'Bulk-In, Interface (Interface 0)' of each RTL2832U, USB ID 0BDA 2838; a KrakenSDR's "
-                     "dongles too) and must not be open in another program." << std::endl;
+                     "'Bulk-In, Interface (Interface 0)' of one RTL2832U, USB ID 0BDA 2838 - once covers all with that ID, "
+                     "a KrakenSDR's dongles too) and must not be open in another program." << std::endl;
 #endif
         return false;
     }
@@ -588,8 +589,8 @@ bool open_active_devices(std::vector<std::unique_ptr<SDRDevice>>& devices) {
         // Windows: a dongle without the WinUSB driver, or held by another
         // program, is listed without its serial (the "Device N" lines above)
         std::cerr << "On Windows every dongle of the array needs the WinUSB driver (Zadig, "
-                     "https://zadig.akeo.ie - 'Bulk-In, Interface (Interface 0)' of each RTL2832U, "
-                     "USB ID 0BDA 2838) and must not be open in another program." << std::endl;
+                     "https://zadig.akeo.ie - 'Bulk-In, Interface (Interface 0)' of one RTL2832U, "
+                     "USB ID 0BDA 2838: once covers them all) and must not be open in another program." << std::endl;
 #endif
         return false;
     }

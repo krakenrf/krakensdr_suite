@@ -8,15 +8,18 @@ apps the way `run.sh` does on Linux.
 
 ## Quick start
 
-1. **USB driver (once per dongle).** Windows needs the WinUSB driver for the
+1. **USB driver (once).** Windows needs the WinUSB driver for the
    KrakenSDR's five RTL2832U tuners. Download [Zadig](https://zadig.akeo.ie),
    plug in the KrakenSDR, then in Zadig: *Options > List All Devices*, pick
    **Bulk-In, Interface (Interface 0)** (USB ID `0BDA 2838`), driver **WinUSB**,
-   *Replace Driver* (or *Install Driver*). Repeat for each of the five entries
-   (the list shows one per tuner). Do NOT replace the driver of interface 1, and
-   on the KrakenSDR Wideband variant leave the moRFeus LO (`10C4 EAC9`) on
-   Windows' own HID driver. Ordinary RTL-SDR dongles (no KrakenSDR, see
-   *Ordinary RTL-SDR dongles* in README.md) need the same driver, once each.
+   *Replace Driver* (or *Install Driver*). Doing this for one tuner is enough:
+   the list shows one entry per tuner, but Windows installs the driver for the
+   USB ID, so the other tuners (and dongles plugged in later with the same ID)
+   get it too. Do NOT replace the driver of interface 1, and on the KrakenSDR
+   Wideband variant leave the moRFeus LO (`10C4 EAC9`) on Windows' own HID
+   driver. Ordinary RTL-SDR dongles (no KrakenSDR, see *Ordinary RTL-SDR
+   dongles* in README.md) need the same driver; most have the same USB ID and
+   are covered already, one with another ID needs its own Zadig run.
 2. **Build.** Double-click `build_windows.bat` (or run it in a terminal). The
    first run installs [MSYS2](https://www.msys2.org) into `C:\msys64` if it is
    not there (no administrator rights needed; ~1 GB with the compilers), then

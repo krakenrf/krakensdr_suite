@@ -162,7 +162,7 @@ echo
 say "${GRN}Build complete.${RST}"
 echo "   Start everything with:  ${BOLD}run.bat${RST}  (or krakensdr.exe; krakensdr.exe stop stops it)"
 echo
-warn "Each KrakenSDR tuner needs the WinUSB driver once (Zadig, https://zadig.akeo.ie):"
-echo "     Options > List All Devices, pick each 'Bulk-In, Interface (Interface 0)' with USB ID"
-echo "     0BDA 2838, driver WinUSB, Replace Driver (5 times for a KrakenSDR). See WINDOWS.md."
+warn "The KrakenSDR tuners need the WinUSB driver once (Zadig, https://zadig.akeo.ie):"
+echo "     Options > List All Devices, pick one 'Bulk-In, Interface (Interface 0)' with USB ID"
+echo "     0BDA 2838, driver WinUSB, Replace Driver - once covers all tuners. See WINDOWS.md."
 echo "     Check with: librtlsdr\\build\\src\\rtl_test.exe -t"
