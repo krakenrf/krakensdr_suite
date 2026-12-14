@@ -5545,7 +5545,9 @@ audio line under it, then the time ruler. The drawing code keeps its own frame: 
 (x = bearing, y = time back from the view's end, as before the turn) plus the real rectangles in `g.R`; `bhPlotT`
 sets the canvas transform (a clockwise quarter turn), `bhRealT` restores it; text is always drawn in the real frame
 (`bhRealOf`). `bhPos` gives both frames and the zone ('m' the plot, 'act' the lane row and audio line, 'ruler',
-'marg'). The live waterfall is gone: `#bh-wf` is the lobe plot (`bhDrawWf`) - in LIVE the VFO's newest MUSIC frame in
+'marg'). The live bearing waterfall (every MUSIC frame of the VFO, scrolling in the left pane) is gone - decided,
+not to be rebuilt: the LOBE AT THE PLAYHEAD replaced it (in LIVE the newest frame, the history graph beside it holds
+the time): `#bh-wf` is the lobe plot (`bhDrawWf`) - in LIVE the VFO's newest MUSIC frame in
 blue (`BH_LIVE_COL`), else the moment shown in amber (`BH_MOMENT_COL`); its caption "Live ·" / "Past ·" / "Moment ·"
 (pointing) / "Replay ·".
 
@@ -5605,7 +5607,11 @@ heard (`#bh-nexth`), the speed (`#bh-speed`), the playhead's time (`#bh-clk`: "L
 "(12 min ago)", `bhAgoTxt`; a press opens the go-to popover `#bh-gopop`), the status line `#bh-navmsg`, and LIVE at
 the right end (`#bh-live`, `bhGoLive`: the clock to LIVE and the view following, the zoom kept; lit in LIVE). Gone:
 the span select, the go-to button, Now / End, the Earlier / Later buttons, the Replay button and its estimate
-(`bhRpBtn`, `bhRpEstimate`). **Previous / next heard** (since the fix round after the reviews, F2 / G3: before, they
+(`bhRpBtn`, `bhRpEstimate`). What replaced each (decided - not to be rebuilt): the span select -> the zoom button
+`#bh-zoombtn` (presets) and the wheel / pinch; the go-to button -> the playhead's time `#bh-clk` (a press opens
+go-to); Now / End -> LIVE; Earlier / Later (half a span each) -> the time ruler's drag, Shift + wheel, the
+overview strip `#bh-ov` (a click centres the view there, its keys) and two-finger drag; the Replay of a span -> the
+playhead over the recording itself (play / scrub) and a range's Heat map on the map. **Previous / next heard** (since the fix round after the reviews, F2 / G3: before, they
 searched from the VIEW's edges - in LIVE a run 6 min ago inside a 1 h view was "Nothing earlier", and a pick's walk
 skipped runs) search from the PLAYHEAD - in LIVE from the present -, ONE rule for a lane, the filter, a pick, any
 zoom: previous = the latest heard stretch that ENDS before the playhead, next = the earliest that STARTS after it;

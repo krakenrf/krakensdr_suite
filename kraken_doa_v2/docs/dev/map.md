@@ -126,7 +126,9 @@ nothing and the menu does not open. Its Layers are `mapLayHtml(['base',
   window"): its controls are in the Bearings window, so its switch is "the
   replay's drawings on the map" - on: drawn, and the Bearings window opens on
   the replay's controls (with nothing loaded they offer to open a log; since
-  round 3 the window is then in File mode, its lists); off:
+  round 3 the window is then in File mode, its lists - since the timeline,
+  2026-12-15, there are no modes: the window shows the lists of files to
+  open, and a file opens in its timeline); off:
   nothing of it on the map, the replay stays loaded in the window; its title
   says so. Each row's other
   `title` is the text of the button it replaced. A row is a `<label>`: a
@@ -151,7 +153,8 @@ nothing and the menu does not open. Its Layers are `mapLayHtml(['base',
   runs from `mapUpdateControls`, `rdfRenderPanel` and `rgRender`, which
   every path that changes these states already calls: the assistant's map
   tools, the map's right-click menu (viewshed sites), a talker picked in the
-  DF panel (lobes on), a recording's Replay or a dropped log, the panels'
+  DF panel (lobes on), a range's heat map (the recording's Replay before the
+  timeline) or a dropped log, the panels'
   own closes. `mapLayOn` / `mapLayRO` are in the globals block, the rows'
   table inside `mapLayHtml` (`mapUpdateControls` can run before the
   section is evaluated).
@@ -176,7 +179,8 @@ nothing and the menu does not open. Its Layers are `mapLayHtml(['base',
   Replay strip already had one (`lrClose`; since 2026-11-24 the replay's
   Close in the Bearings window). The switches follow all three.
 - The replay's drawings (since round 3, 2026-11-25, *bearing-history.md*
-  "The window's two modes"): with selected timeframes the heat map is made
+  "The window's two modes" - the modes are gone since the timeline; the
+  timeframes are the window's ranges): with selected timeframes the heat map is made
   from their rows only, and the rows taken standing still give one record
   per place (the stay-point rule, *bearing-history.md* "FINDINGS6 and the
   place rule as safety and yield"): drawn from the place as a fan - the rows'

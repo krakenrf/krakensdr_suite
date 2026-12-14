@@ -254,39 +254,33 @@ browser dialogs, shared state only from the receiver's broadcasts).
 - **Listening with the window's clock** (since 2026-12-15; section 8, *The
   window's clock as the driver*): playing the Bearings window's playhead in
   the past at 1x plays the recorded audio of the subject's track at the
-  playhead, in step, with the same rules as a replay with Audio on below
-  (the live audio silent in this browser meanwhile, Skip silence, the
-  faults on the control). Its controls sit in the window's transport,
-  beside the speed. A loaded replay keeps its own listening while the
-  window shows it - never both at once.
-- **Listening in a loaded replay**: the replay's controls get an Audio toggle (remembered per
-  browser). It is offered when the replay shows this receiver's own
-  recording (a span of the recording; `src.kind === 'hist'`) and the status
-  has `audio`. While it is on:
-  - the replay runs at 1x (the speed control shows 1x and is disabled; the
-    chosen speed returns when the toggle goes off);
-  - the audio of the replay's track is heard in step with the playhead -
-    only where the replay has rows: in a pause the replay's timeline
-    shortens (a pause over 60 s takes 4 s; the stretches between selected
-    timeframes) nothing sounds and the replay's own clock runs, so what was
-    left out of a replay is never heard in it;
-  - a voice is never shown with another transmission's bearing: while a run
-    sounds, a bearing row from before that run's start (the replay holds
-    the last row for up to 30 s) is shown as an earlier one - dimmed, with
-    its age - in the replay's readout and at the playhead's bearing mark,
-    until the run's own first row (measured on real calls: the first row
-    comes half a second after the audio starts, median; the previous
-    call's row would otherwise stand as this voice's bearing);
-  - **Skip silence** (a second toggle, on by default): when the playhead
-    has no audio for the next 2 s it jumps to 0.5 s before the next audio in
-    the replay (no jump when there is none);
+  playhead (a lane: the track of each second; a picked ID: the frequency it
+  is heard on), in step. Its controls sit in the window's transport after
+  the speed: the speaker (`#bh-aud-on`, remembered per browser), Skip
+  silence (`#bh-skip`) and Mark (`#bh-mark`). The clock is the ONE player:
+  a file opened in the window has no audio (the three are hidden while it
+  is shown), a range's heat map plays nothing. While it is heard:
+  - the audio of the track is heard in step with the playhead, only where
+    audio is stored (the violet line under the selected lane; nothing for
+    a time without it);
+  - a voice is never shown with another transmission's bearing: the moment
+    at the playhead is that second's own (`BRG_HIST_AT` / `_ATS`, nothing
+    held for 30 s), so a call's first half second shows "nothing heard
+    then", not the previous call's row (principle 11);
+  - **Skip silence** (on by default): when the playhead has no audio for the
+    next 2 s it jumps to 0.5 s before the next audio (no jump when there is
+    none);
   - the page's live audio is silent in this browser (nothing is sent to the
-    receiver) and returns when the replay pauses, ends, closes or the toggle
-    goes off - and whenever no control of the replay is on screen (drive
-    mode, the window closed): then the listening ends too;
+    receiver) and returns when playing pauses, goes faster than 1x, reaches
+    LIVE, or the window closes / is hidden;
   - the page's volume control and its audio switch apply;
-  - moving the pointer over the graph does not scrub while the audio is
-    heard (a click or a drag still seeks).
+  - a pointer scrubbing the playhead silences it until it is let go.
+- **Listening in a loaded replay** (2026-12-04 until the merge with the
+  timeline, 2026-12-15): REMOVED. A replay of a span of the recording had
+  its own Audio toggle, ran at 1x with it, shortened pauses and held the
+  last row 30 s (hence "An earlier row", section 8). The timeline replaced
+  the replay of a span by the window's own playhead over the recording, so
+  the clock above is the one way to listen; its rules are the replay's.
 - **Select by ear**: a Mark button (and a key) next to the Audio toggle -
   not a second "Select": the window's Select is the drag mode - adds the
   transmission heard to the selected timeframes, through the existing
@@ -308,12 +302,13 @@ browser dialogs, shared state only from the receiver's broadcasts).
   - Pressed on a run it marked before, it removes that mark. A run inside a
     larger timeframe made by hand is already selected: the press changes
     nothing (it never removes or cuts a hand-made timeframe).
-  - It works whenever the replay's runs are known (Audio on or off) - with
-    the clock: whenever the runs around the playhead are known, the
-    recorded audio on or off, playing or paused; in LIVE it does nothing
-    (its tip says it works in the past).
-- **Download** (the Export popover): the audio of the graph's span as a file
-  (`fmt=ogg`).
+  - It works whenever the runs around the playhead are known, the recorded
+    audio on or off, playing or paused; in LIVE it does nothing (its tip
+    says it works in the past); in a file it is hidden (a file has no
+    audio).
+- **Download** (the Export popover, or a lane's menu): the audio of the
+  span or range as a file (`fmt=ogg`) - of one track: the popover says which
+  frequency the file holds.
 
 Sync invariants (the page's part of "the audio lines up"; written for a
 replay - with the window's clock as the driver they hold with `bhClk.t` for
@@ -1292,33 +1287,38 @@ the bearing history; its state `baUi` / `baLane` in the globals block).
   fault (`err`, escaped) as notes. The switch is also in the popover's
   top line, beside the recording's own, where it fits whole (principle 9;
   never on a narrow screen, where the Audio row holds it).
-- **The replay's strip** (`baStripHtml`, beside the replay's speed): Audio
-  (speaker / mute; the `warn` icon and a tip saying why while it cannot
-  sound, and that a press tries again - principle 7), Skip silence (its own
-  pictogram `skipsil`) and Mark (`mark`, a flag; principle 8). With Audio on
-  the speed is 1x and its control disabled, its tip saying why. Audio and
-  Skip are remembered per browser (localStorage `kraken_ba`). The live
-  audio is silent while a session sounds. How many of the three each form
-  shows: principle 9.
-- **Skip silence** (`baSkip`): when nothing is sounding and the next 2 s of
-  the playhead hold no heard audio (principle 5), jump to 0.5 s before the
-  next - a seek, so a new session.
+- **The transport's audio group** (`#bh-aud`, `baClkRender`, after the
+  speed; since the timeline - the replay's strip `baStripHtml` that held
+  them before was removed): Audio (`#bh-aud-on`, speaker / mute; the `warn`
+  icon and a tip saying why while it cannot sound, and that a press tries
+  again - principle 7), Skip silence (`#bh-skip`, its own pictogram
+  `skipsil`) and Mark (`#bh-mark`, a flag; principle 8). Audio is heard at
+  1x only (faster plays silently, the live audio on). Audio and Skip are
+  remembered per browser (localStorage `kraken_ba`). Hidden while a file is
+  shown (it has no audio). In the transport's one fit (`bhTrFit`) they are
+  icons that are never hidden.
+- **Skip silence** (`baClkSkip`): when nothing is sounding and the next 2 s
+  of the playhead hold no heard audio (principle 5), jump to 0.5 s before
+  the next.
 - **Mark** (M, `baMark`; principles 8, 12). Its tip says what a press would do
-  (mark, take out, nothing: inside a hand-made timeframe, or a run without a
+  (mark, take out, nothing: inside a hand-made range, or a run without a
   bearing row of its own).
-- **An earlier row** (principle 11): while a run sounds, a row from before
-  it is drawn dimmed with its age - the replay's line, the playhead's ring,
-  the map, the DoA display's moment.
+- **An earlier row** (principle 11) - REMOVED with the replay's listening:
+  the replay held its last row up to 30 s, so a row from before a run was
+  drawn dimmed with its age. The clock's moment is the playhead's own second
+  (nothing held), so there is no earlier row to dim: a run's first second
+  without a row shows "nothing heard then".
 - **Download** (the Export popover, `baDownload`): the graph's span (a
   replay: the part the graph shows) of the chosen VFO as one Ogg Opus file
   (`fmt=ogg`); 404 says no audio, 413 more than 6 hours (zoom in).
 - **The lane**: a 4 px band left of the plot, right of the activity strip
   (the plot starts 5 px further right), the runs in the palette's `--spec`
   on a `--s0` well; a run cut by a gap of the graph is drawn on both sides
-  of the cut; in a replay the run Mark would take lit in amber (`--warn-t`). The
+  of the cut; the run Mark would take lit in amber (`--warn-t`; dim when it
+  cannot be marked). The
   Bearings window's help explains it (a canvas has no tip of its own).
 - A receiver without `audio` in its status: none of it - no control, no
-  `BRG_AUD_Q`, no fetch; the replay is as before.
+  `BRG_AUD_Q`, no fetch; the timeline is as before.
 
 ### The window's clock as the driver (2026-12-15)
 

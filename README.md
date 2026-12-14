@@ -589,24 +589,49 @@ Direction finding needs Coherent mode.
   your estimate of the transmitter's power, the map shows how far away the
   transmitter probably is, using the terrain. It is only as good as the
   power estimate and the receiver's level calibration.
-- **Replay.** The **Bearings** window plays back a drive logged by the
-  KrakenSDR Android app (CSV or SQLite) or a file of this receiver's **DoA
-  Recording** (**Open**, or drop the file on the window or the map; the file
-  is read in your browser and not uploaded), or - its **Replay** - the span
-  its graph shows straight from the receiver's recording (which goes on
-  meanwhile). The graph then shows the replay's bearings over its time and is
-  its timeline: point at it, click or drag to go there; the replay's
-  controls are under the graph, its track, bearings and heat map on the map
-  (the map's **Layers** → **Replay** switches those drawings). The window
-  has two modes at its top: **Live** (this receiver's recording - its
-  switch, what it holds, its settings under the gear, **Export**) and
-  **File** (a log to analyse: this receiver's files or one from your
-  computer). **Ctrl + drag** (Cmd on a Mac; **Select** on a touch screen)
-  on the graph or the replay's timeline selects timeframes: only they feed
-  the heat map - at a fixed station they give the **combined bearing** of
-  those moments, drawn on the map. The graph can show the **relative
-  bearing** (from the array's front) or the **bearing from north** by the
-  heading recorded, the GPS course, the compass or a fixed heading.
+- **Bearings.** The **Bearings** button on the rail opens one timeline of
+  every VFO's bearings - live, and as far back as the receiver's **DoA
+  Recording** keeps (hours to days). The graph shows the bearing (down)
+  over time (across); the lobe beside it is the moment at the playhead. In
+  **LIVE** it follows the present; click or drag on the graph and the
+  playhead goes into the past - the map then draws that moment's bearing
+  from where the station was, and **LIVE** brings it back. The transport
+  under the graph: **previous / next heard** (from the playhead), play /
+  pause, the speed, the playhead's time (press it to type a date and time)
+  and **LIVE**. Keys in the window: Space play / pause, Left / Right one
+  column, Shift + Left / Right previous / next heard, End or L LIVE. The
+  wheel zooms, Shift + wheel or a drag on the time ruler moves the view;
+  touch: pinch and two-finger drag.
+  - **Lanes**: one per decimator under the graph, a block per frequency it
+    was on; press a lane to show it, a block's frequency to follow that
+    frequency on every lane (**Frequencies** lists them all; the
+    frequencies no VFO is on now are under **Earlier**).
+  - **IDs**: where a decoder reports IDs (aircraft, radios ...), thin rows
+    under the selected lane, chips beside the lobe and the **IDs** list.
+    Pick one and the graph, the lobe, the map and previous / next heard
+    follow that ID on every frequency.
+  - **Ranges**: Shift + drag (Ctrl / Cmd + drag; on a touch screen the
+    range button, then drag) selects a range of time; the bar above the
+    graph then offers **Heat map on the map** (the station's track, the
+    bearings and where the transmitter probably is - at a fixed station the
+    **combined bearing** of those moments), **Export…** (CSV or SQLite),
+    **Zoom to it** and **Clear**.
+  - **Recorded audio**: when the receiver records audio with the bearings
+    (the speaker beside **Record**), playing the past at 1x plays it in step
+    with the playhead (the speaker beside the speed turns it on / off, the
+    next button skips silence). **Mark** (or M) adds the transmission you
+    just heard to the ranges - select by ear; pressed again it takes it out.
+  - **A file**: **…** → **Open a recording file…** lists this receiver's
+    exports and archived days, or opens a file from your computer - a drive
+    logged by the KrakenSDR Android app (CSV or SQLite) or a DoA Recording
+    file (also by dropping it on the window or the map; it is read in your
+    browser, not uploaded). It opens in the same timeline with its own
+    speeds (0.5x - 500x), Left / Right step it row by row, its track,
+    bearings and heat map are drawn on the map (the map's **Layers** →
+    **Replay** switches those drawings); **Back to live** closes it.
+  - The graph can show the **relative bearing** (from the array's front) or
+    the **bearing from north** by the heading recorded, the GPS course, the
+    compass or a fixed heading (**View**).
 - **Array calibration from aircraft** (experimental). ADS-B aircraft report
   where they are, so they can calibrate the cable lengths, antenna positions
   and rotation of the array: sidebar → **Experimental**.
@@ -619,7 +644,7 @@ or hides the right-hand pane; its **Map** tab is a street or satellite map
 The map's **Layers** button (top left) picks the base map and turns on or off
 what is drawn on it - tracks, masts, the DoA lobes, bearing lines and heat
 map - and the tools: Viewshed and Range (a panel of their own) and Replay
-(its drawings; its controls are in the Bearings window).
+(the drawings of a file or a range opened in the Bearings window).
 
 - **Decoded positions**: aircraft, ships, APRS stations, radios sending
   GPS, sondes and more, with their tracks. Click a marker for its details.
@@ -703,8 +728,9 @@ hop too fast to look at one band.
   How often an aircraft's or a ship's position is written is the decoder's
   **Positions every** (in its tab, beside Logging).
 - **DoA Recording**: every VFO's bearings, kept all the time up to a size
-  limit (the Bearings panel's history; its controls at the top of the
-  Bearings window, Live); any span exported to CSV or SQLite.
+  limit (the Bearings window's timeline; **Record** and its settings under
+  the gear at the top of the window); any span or range exported to CSV or
+  SQLite (**Export**).
 - **Voice to Text**: tick **Transcribe** on a VFO and what is said there
   is written down by a speech-to-text model running on the receiver. No
   account, nothing sent anywhere. It works on analog voice and on decoded

@@ -4647,16 +4647,16 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
                   <span class="bh-rec-t" id="bh-rec-t"></span>
                 </span>
                 <button type="button" class="btn sm" id="bh-recbtn" onclick="bhPopToggle('rec')" aria-haspopup="dialog" aria-expanded="false" aria-controls="bh-recpop" aria-label="Recording settings" title="Recording settings: since when, the size limit, how often a row is kept, a script's session; delete a frequency's history"><svg class="ic" aria-hidden="true"><use href="#i-gear"/></svg></button>
-                <button type="button" class="btn sm" id="bh-xbtn" onclick="bhPopToggle('x')" aria-haspopup="dialog" aria-expanded="false" aria-controls="bh-xpop" aria-label="Export" title="Export a span of the recording to a file (File mode lists the files)"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span class="bh-xl">Export</span><span class="bh-xpct" id="bh-xpct"></span></button>
+                <button type="button" class="btn sm" id="bh-xbtn" onclick="bhPopToggle('x')" aria-haspopup="dialog" aria-expanded="false" aria-controls="bh-xpop" aria-label="Export" title="Export a span of the recording to a file (More → Open a recording file… lists the files on this receiver)"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span class="bh-xl">Export</span><span class="bh-xpct" id="bh-xpct"></span></button>
                 <!-- the window's "..." menu (bhPopToggle('more')): what the window does beyond the timeline -->
                 <button type="button" class="btn sm bh-viewb" id="bh-viewbtn" onclick="bhPopToggle('view')" aria-haspopup="dialog" aria-expanded="false" aria-controls="bh-viewpop" title="View: the histogram's colour scale, the peak line, the bearing frame the graph is drawn in (remembered)"><svg class="ic" aria-hidden="true"><use href="#i-sliders"/></svg><span>View</span></button>
-                <button type="button" class="btn sm" id="bh-morebtn" onclick="bhPopToggle('more')" aria-haspopup="dialog" aria-expanded="false" aria-controls="bh-morepop" aria-label="More" title="More: the heat map of the view on the map"><svg class="ic" aria-hidden="true"><use href="#i-more"/></svg></button>
+                <button type="button" class="btn sm" id="bh-morebtn" onclick="bhPopToggle('more')" aria-haspopup="dialog" aria-expanded="false" aria-controls="bh-morepop" aria-label="More" title="More: the heat map of the view on the map; open a recording file"><svg class="ic" aria-hidden="true"><use href="#i-more"/></svg></button>
               </span>
               <span class="bh-hf">
                 <button class="btn sm" type="button" id="bh-open" onclick="lrOpenDialog()" aria-label="Open a DoA log" title="Open a DoA log file from this computer and analyse it here and on the map: the KrakenSDR Android app's (.csv, or .sqlite / .db - pick its -wal file too if there is one) or a file of this receiver's DoA Recording. It is read in this browser - nothing is uploaded. Or drop the file on this window or on the map"><svg class="ic" aria-hidden="true"><use href="#i-folder"/></svg><span>Open</span></button>
               </span>
               <!-- the window over the whole spectrum + waterfall pane and back (bhMaxSet; remembered with the window's state) -->
-              <button type="button" class="btn sm bh-maxb" id="bh-maxbtn" onclick="bhMaxSet(!bhUi.max)" aria-pressed="false" aria-label="Maximise" title="Maximise: the Bearings window over the spectrum and the waterfall - a bigger graph, the IDs list beside it (Esc in the window: back)"><svg class="ic" aria-hidden="true"><use href="#i-max"/></svg></button>
+              <button type="button" class="btn sm bh-maxb" id="bh-maxbtn" onclick="bhMaxSet(!bhUi.max)" aria-pressed="false" aria-label="Maximise" title="Maximise: the Bearings window over the spectrum and the waterfall - a bigger graph and lobe plot (Esc in the window: back)"><svg class="ic" aria-hidden="true"><use href="#i-max"/></svg></button>
             </span>
             <!-- every installed decoder, filterable (decAllOpen); the tabs are only those in use -->
             <button type="button" class="info-all" id="dec-all-btn" aria-haspopup="dialog" aria-expanded="false" aria-controls="dec-all-pop"
@@ -4897,7 +4897,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
             <div class="scroll v2t-list" id="v2t-list"><div id="v2t-live-rows"></div><div id="v2t-rows"></div></div>
           </div>
           <!-- Bearing history (bearing_history.cpp; script block "BEARING HISTORY"; the rail's
-               Bearings): the live bearing waterfall + the long-term bearing histogram -->
+               Bearings): the lobe at the playhead (in place of the old live bearing waterfall) + the long-term bearing histogram -->
           <div class="info-body" id="info-body-brg" style="display:none">
             <!-- the receiver's notice (arch.notice, round 5: an older copy of the recording was found ...), once, until dismissed -->
             <div class="bh-notice" id="bh-notice" role="status" hidden></div>
@@ -5158,7 +5158,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
       <button type="button" class="rail-btn" id="map-btn" onclick="mapToggle()" title="The right-hand pane: MUSIC DoA and the street / satellite map (positions the decoders report, e.g. ADS-B aircraft)"><span class="i"><svg class="ic" aria-hidden="true"><use href="#i-map"/></svg></span><span class="v"><span class="coh-only">DoA &amp; </span>Map</span></button>
       <button type="button" class="rail-btn" id="rail-dec" onclick="railPanel('dec')" title="Digital decoders: one tab per decoder, in the panel under the waterfall"><span class="i"><svg class="ic" aria-hidden="true"><use href="#i-decoder"/></svg></span><span class="v">Decoders</span></button>
       <button type="button" class="rail-btn" id="rail-voice" onclick="railPanel('voice')" title="Transcription (Voice to Text): what was said on the VFOs with Transcribe ticked"><span class="i"><svg class="ic" aria-hidden="true"><use href="#i-speech"/></svg></span><span class="v">Transcription</span><span class="n" id="rail-voice-n"></span></button>
-      <button type="button" class="rail-btn" id="rail-brg" onclick="railPanel('brg')" title="Bearings: each VFO's bearings live and over hours to days (kept on the receiver) - when an intermittent signal was there and from where - and the replay of a DoA log or of a span of the recording, in the panel under the waterfall"><span class="i"><svg class="ic" aria-hidden="true"><use href="#i-bhist"/></svg></span><span class="v">Bearings</span><span class="n lr-n" id="rail-brg-n"></span></button>
+      <button type="button" class="rail-btn" id="rail-brg" onclick="railPanel('brg')" title="Bearings: each VFO's bearings live and over hours to days (kept on the receiver) - when an intermittent signal was there and from where: one timeline to scrub and play (LIVE or the past), lanes per VFO, IDs, ranges with their heat map on the map, and a DoA log file opened in the same timeline, in the panel under the waterfall"><span class="i"><svg class="ic" aria-hidden="true"><use href="#i-bhist"/></svg></span><span class="v">Bearings</span><span class="n lr-n" id="rail-brg-n"></span></button>
     </span>
     <button type="button" class="rail-btn rail-ai" id="rail-ai" onclick="aiDockToggle()" title="AI assistant"><span class="i"><svg class="ic" aria-hidden="true"><use href="#i-bot"/></svg></span><span class="ai-dot" id="ai-strip-dot">&#9679;</span><span class="v">Assistant</span></button>
     <!-- 🚗 Drive mode (🚗 DRIVE MODE): at the rail's foot - a face of the page, not a panel; in the
@@ -22817,7 +22817,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const sum = $id('bh-r-sum');
     if (sum) sum.textContent = recFiles.length ? `${recFiles.length} · ${formatBytes(recFiles.reduce((x, f) => x + (f.size || 0), 0))}` : '';
     if (!recFiles.length) {
-      list.innerHTML = '<div class="bh-fnote" style="padding:8px">No files yet - Export (Live), a CSV of an archived day or a Start / Stop session puts them here</div>';
+      list.innerHTML = '<div class="bh-fnote" style="padding:8px">No files yet - an Export, a CSV of an archived day or a Start / Stop session puts them here</div>';
       return;
     }
     let html = '';
@@ -24323,7 +24323,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
            ['rdfLines', 'Lines', 'Bearing lines: from each lobe\'s peak to the edge of the map (one radio / aircraft: also its earlier bearings), and the bearings taken while driving'],
            ['rdfHeat', 'Heat', 'Where the transmitter probably is (one VFO at a time)']],
       tools: [['vs', 'Viewshed', 'Viewshed: the ground in line of sight of an antenna at the station or any place you pick (right-click the map, a marker or a mast), over the terrain, anywhere in the world (terrain loaded online) - or, in its Signal mode, how reliably the signal gets there, also without line of sight (path loss over the terrain, link budget, clutter, fading)'],
-              ['lr', 'Replay', 'The replay on the map: a DoA log of a drive - the KrakenSDR Android app\'s (.csv / .sqlite) or a file of this receiver\'s DoA Recording - or a span of the recording (the Bearings window\'s Replay): its track, bearings, lobes and the heat map of where the transmitter is. On: drawn on the map, and the Bearings window opens with the replay\'s controls and timeline (with nothing loaded: open a log there, or drop it on the map). Off: nothing of it on the map - it stays loaded in the Bearings window'],
+              ['lr', 'Replay', 'The replay on the map: a DoA log of a drive - the KrakenSDR Android app\'s (.csv / .sqlite) or a file of this receiver\'s DoA Recording - or a range of the recording (the Bearings window\'s Heat map on the map): its track, bearings, lobes and the heat map of where the transmitter is. On: drawn on the map, and a file opens in the Bearings window\'s timeline (with nothing loaded: the window lists the files to open - or drop one on the map). Off: nothing of it on the map - it stays loaded'],
               ['rg', 'Range', 'Range from signal strength: where the transmitter of the selected lobe probably is - its measured level against the path loss over the terrain (ITU-R P.1812) and your estimate of its EIRP', 'coh-only']]
     };
     groups = groups || ['base', 'show', 'df', 'tools'];
@@ -31244,7 +31244,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (!L.length) {
       const other = opMode === 'coherent' && Object.values(rdfGrids).some(G => G && G.m && G.m.est);
       mapStatusFlash(other ? 'No transmitter estimate for what the DF panel shows - pick the VFO / radio there that has one'
-                           : 'No transmitter estimate yet: collect bearings while driving (DF panel, coherent mode + GPS), or replay a drive (Replay)');
+                           : 'No transmitter estimate yet: collect bearings while driving (DF panel, coherent mode + GPS), or open a drive\'s DoA log (Bearings → More → Open a recording file…)');
       return;
     }
     // pressed again with the view where it left it: the next estimate
@@ -39524,7 +39524,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         hh += ` · TX <b>±${rdfDist(e.r95)}</b>${e.edge ? ' <span class="w">at the grid\'s edge</span>' : ''}` +
               (Number.isFinite(d) ? ` · ${rdfDist(d)} from the vehicle at ${Math.round(mapBearing(p.lat, p.lon, e.lat, e.lon))}°` : '') +
               (e.mass < 0.5 ? ' <span class="w">· ambiguous</span>' : '');
-      } else if (H.done && !H.recs) hh += ` · <span class="w">none: ${w.used ? 'the log never moved 15 m at driving speed with this signal' : 'no row could be used (' + (skipped.join(', ') || 'no spectrum or bearing') + ')'}${!H.sel && w.slow ? ' - a fixed station: select timeframes for its combined bearing' : ''}</span>`;
+      } else if (H.done && !H.recs) hh += ` · <span class="w">none: ${w.used ? 'the log never moved 15 m at driving speed with this signal' : 'no row could be used (' + (skipped.join(', ') || 'no spectrum or bearing') + ')'}${!H.sel && w.slow ? ' - a fixed station: select ranges for its combined bearing' : ''}</span>`;
       else if (H.recs && !e && lrUi.heat) hh += ' · <span class="lr-dim">no estimate yet at this moment</span>';
       const si = lrSnapAt(lr.t), off = si >= 0 && H.snaps[si].est ? H.snaps[si].est : null;
       if (off && Math.abs(off.off) >= 2 && Math.abs(off.off) > 2 * off.off_sd && H.recs >= 20)
@@ -42934,7 +42934,7 @@ function bhMaxApply() {
   const on = bhMaxOn();
   if (b) {
     const t = on ? 'Restore: the Bearings window back under the spectrum and the waterfall (Esc in the window)'
-                 : 'Maximise: the Bearings window over the spectrum and the waterfall - a bigger graph, the IDs list beside it (Esc in the window: back)';
+                 : 'Maximise: the Bearings window over the spectrum and the waterfall - a bigger graph and lobe plot (Esc in the window: back)';
     if (tipText(b) !== t) b.title = t;
     if (b.getAttribute('aria-pressed') !== String(on)) b.setAttribute('aria-pressed', String(on));
     const ic = on ? 'unmax' : 'max';
@@ -44242,8 +44242,8 @@ function bhSelRender() {
   bhRangeSpanOpt();
   let h, tip;
   if (!S.length) {
-    h = '<span class="lr-dim">All rows</span>';
-    tip = 'No timeframe selected: every row feeds the heat map';
+    h = '';   // (no range: the bar is hidden)
+    tip = 'No range selected';
   } else {
     let ms = 0, rows = 0;
     for (const q of S) ms += q.t1 - q.t0;
@@ -45457,7 +45457,7 @@ function bhFrameRender() {
   sel.disabled = av.length < 2;
   const tip = 'The bearing the graph shows: relative - from the array\'s front, as the antennas measured it -, or from north - the relative bearing turned by a heading: ' +
               'as recorded (each row\'s own: the heading the receiver or the app used then), the GPS course (true north), the compass sensor (magnetic north, as the device reports it), the station\'s fixed heading. ' +
-              (av.length < 2 ? (bhRpView() ? 'This log\'s rows carry no other heading.' : 'This receiver keeps one heading a second - the one in force (an older kraken_doa, before protocol 3): as recorded only - a Replay of a span offers the others.')
+              (av.length < 2 ? (bhRpView() ? 'This log\'s rows carry no other heading.' : 'This receiver keeps one heading a second - the one in force (an older kraken_doa, before protocol 3): as recorded only - a range\'s heat map on the map offers the others.')
                              : 'Rows without the chosen heading are left out (the graph\'s title says how many)' + (!bhRpView() ? ' - what was recorded before protocol 3 kept only the heading in force' : '') + '.') +
               ' The heat map and the map keep each row\'s own heading.';
   if (tipText(sel) !== tip) sel.title = tip;
@@ -46750,7 +46750,7 @@ function bhDurShort(ms) {
   if (s < 365.25 * 86400) return (s / 86400).toFixed(s < 10 * 86400 ? 1 : 0) + ' d';
   return (s / 365.25 / 86400).toFixed(1) + ' y';
 }
-function bhSpanName(s) { return s >= 86400 ? (s / 86400).toFixed(s % 86400 ? 1 : 0) + ' days' : s >= 3600 ? (s / 3600).toFixed(s % 3600 ? 1 : 0) + ' h' : Math.round(s / 60) + ' min'; }
+function bhSpanName(s) { return s >= 86400 ? (s / 86400).toFixed(s % 86400 ? 1 : 0) + (s === 86400 ? ' day' : ' days') : s >= 3600 ? (s / 3600).toFixed(s % 3600 ? 1 : 0) + ' h' : Math.round(s / 60) + ' min'; }
 // (the page's own dialog: asked about this VFO's track, sent only if the VFO
 // still watches that track when the answer comes)
 function bhDelete() {
@@ -47533,7 +47533,7 @@ let bhRpBusy = false;
 async function bhReplay(rng) {
   const v = rng && rng.subj ? rng.subj.vfo : bhVfo(), vs = rng && rng.subj ? {track: rng.subj.track, mhz: rng.subj.mhz} : bhSubjStatus(v);
   if (v === null || !vs || !bhStatus || bhStatus.interval_ms === undefined) {
-    uiAlert({title: 'Replay', icon: 'replay', text: !bhStatus || bhStatus.interval_ms === undefined
+    uiAlert({title: 'Heat map', icon: 'replay', text: !bhStatus || bhStatus.interval_ms === undefined
       ? 'This receiver keeps no DoA rows to replay (an older kraken_doa): record with Start / Stop (Recording, at the top of this window) and open the file (… → Open a recording file).'
       : bhIsTk(v) ? 'This frequency\'s history is not known (yet): pick it again.' : 'This VFO has no recorded history yet.'});
     return;

@@ -204,8 +204,8 @@ No automated suite in the repo; write tests in the job's scratch directory
 | Trunk following (grants -> voice VFOs, control-channel search, `TRUNK_*`) | `trunk-following.md` |
 | OSM masts; viewshed; path loss | `osm-masts.md`, `viewshed.md`, `path-loss.md` |
 | Incident map; mobile DF; log replay; drive mode | `incident-map.md`, `mobile-df.md`, `log-replay.md`, `drive-mode.md` |
-| Bearing history = DoA recording (bearing waterfall, histogram timeline, `LOG_*`, archives, bearing frames; the Bearings window as every replay's home; a VFO's earlier frequencies; per-ID bearings `BRG_HIST_ID*`, an ID on every frequency `BRG_HIST_IDW` / the `X` handle; jumping to activity `BRG_HIST_NEXT` / `BRG_HIST_ACT`) | `bearing-history.md` |
-| Bearing audio = the audio recorded with the bearing history (off by default, `BRG_AUD*`; per VFO, paired with its bearing rows, heard in a replay) | `bearing-audio.md` |
+| Bearing history = DoA recording (the Bearings window as ONE timeline: LIVE / the past, the clock, lanes, ranges, a file opened in it; `LOG_*`, archives, bearing frames; a VFO's earlier frequencies; per-ID bearings `BRG_HIST_ID*`, an ID on every frequency `BRG_HIST_IDW` / the `X` handle; jumping to activity `BRG_HIST_NEXT` / `BRG_HIST_ACT`) | `bearing-history.md` |
+| Bearing audio = the audio recorded with the bearing history (off by default, `BRG_AUD*`; per VFO, paired with its bearing rows, heard with the window's clock; Mark) | `bearing-audio.md` |
 | Range from signal strength; a VFO's level on mouseover | `range.md` |
 | Array calibration from ADS-B (experimental) | `array-calibration.md` |
 | Debug playback; recorder, SigMF, recorded antennas, the VFO band scale (`krakensdr:vfo_gain`) | `debug-playback.md`, `recorder.md` |

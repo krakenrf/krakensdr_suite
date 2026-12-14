@@ -7,6 +7,18 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
 "above" / "below" meant elsewhere in the old file.
 
 **⏯ Log replay (its controls in the Bearings window, its drawings on the 🗺 Map; UI only, every mode; kraken_doa.html "⏯ LOG REPLAY"):**
+- **Since the timeline (2026-12-15; *bearing-history.md*, "The window as a
+  timeline")** - read this first, the history below is kept as it was: there
+  is no Live / File switch and no Replay button. A FILE opens in the window's
+  one timeline (**…** -> **Open a recording file…** lists this receiver's
+  files and archived days, or a file from this computer; or a drop on the
+  window / the map): the window's transport drives it (`bhTrFile`; its own
+  speeds 0.5x - 500x, Left / Right a row, **Back to live** closes it), the
+  strip's own transport is hidden. A span of the RECORDING is no longer
+  replayed: the playhead is the window's clock over the recording itself,
+  and a RANGE's **Heat map on the map** loads that range through `bhReplay`
+  (the "second source" below) at its end - it never plays. A file has no
+  audio.
 - Since 2026-11-24 (the bearings-window job; *bearing-history.md*, "The replay
   in the window"): the replay's controls - what was the strip at the bottom of
   the map, `#map-lr` - are `#lr-strip` in the Bearings window, across it under
@@ -79,7 +91,9 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   receiver, no command, no route, no library (sql.js etc. would need a CDN
   or a vendored file + route: the page parses everything itself)
 - The second source (2026-11-22, the bearing-timeline job; D5 / D6 in
-  *bearing-history.md*): the Bearings panel's **Replay** (`bhReplay`) fetches
+  *bearing-history.md*; since the timeline it is reached only from a range's
+  / the view's **Heat map on the map**, the Replay button is gone): the
+  Bearings panel's **Replay** (`bhReplay`) fetches
   the span its history graph shows, of the panel's VFO's frequency (its
   track), from `GET bearing_history/export?...&fmt=sqlite&max=120000` (the
   request header `X-Kraken-Export: 1` - `bhExportHeaders()`, the one place -

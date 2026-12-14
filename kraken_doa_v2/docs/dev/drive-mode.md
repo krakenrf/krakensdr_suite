@@ -237,7 +237,9 @@ does the same with or without drive mode), DoA Recording (always on since
 2026-11-22, *bearing-history.md*: it records the drive whether or not drive
 mode is on; the drive is replayed afterwards in the Bearings window -
 Live's Replay, or an exported file in File mode; since round 3 the
-selected timeframes of a drive feed its heat map),
+selected timeframes of a drive feed its heat map; since the timeline,
+2026-12-15: the playhead over the recording and a range's heat map on the
+map, or an exported file opened in the timeline),
 the rest of the page's colours. No route recording.
 
 ## Not verified
