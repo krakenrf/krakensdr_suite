@@ -3262,7 +3262,9 @@ struct Worker {
                 if (!ok) *bad = true;
                 if (lim) break;
             }
-            if (lim) return std::max(t0, hi);
+            // (fix round 3, C3: a minute is in the row of its middle - a minute started in [hi - 30, hi), not read,
+            // lies in rows newer than hi: from = hi + 30)
+            if (lim) return std::min(t1, std::max(t0, hi + 30));
             commit();
             first = false;
         }
