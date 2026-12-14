@@ -5251,9 +5251,19 @@ no longer lets the playhead's moment go (the clock is not Esc's; LIVE does). The
 `#bh-morepop`) keeps what Replay did: "Heat map of the view on the map" (`bhReplay()`, the loader unchanged - the
 graph is then that replay's timeline, the strip under it closes it).
 
-**The audio** (P4 of the work order) is NOT driven by the clock yet: the recorded audio is still heard only with a
-loaded replay of the recording (now opened from the "..." menu), as in bearing-audio.md; PAST playing is silent,
-LIVE audio is today's.
+#### The audio with the clock (P4, 2026-12-15)
+
+Playing PAST at 1x plays the recorded audio of the subject's track at the playhead (`bhAudTrackAt(t)`: the VFO's,
+an earlier frequency's own, an ID on every frequency: the track it was heard on at t), in step with the playhead: while
+it is heard the play tick takes the playhead from the speaker clock (`baClkT`, written through `bhClockSet` - the
+clock keeps one writer), where nothing was recorded the tick moves it on its own and the audio joins at the next
+stored run without a jump. The live audio is silent in this browser meanwhile (the rule of a replay with Audio on);
+paused, 2x - 8x, LIVE, the window closed, the socket closed, a scrub held, the recorded audio switched off
+(`#bh-aud-on`, the speaker beside the speed): no recorded audio, the live audio as always. Skip silence (`#bh-skip`)
+jumps over silences through `bhClockSet`, into the present (LIVE) when nothing is heard up to it. The hooks:
+`bhClockSet` -> `bhClockAudio(was)`, `bhPlayTick` -> `baClkT()`, `bhReconcile` -> `baSync()`. A loaded replay (the
+heat map, a file) still plays its own audio while the window shows it - never together with the clock's. Details,
+the states and the measured step: bearing-audio.md, "The window's clock as the driver".
 
 **Budgets** (TL_SPEC 6; measured on the dev machine, headless Chromium, the strict fake receiver): see the test
 history, "The window as a timeline".
