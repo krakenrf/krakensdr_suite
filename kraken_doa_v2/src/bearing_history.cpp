@@ -5759,8 +5759,17 @@ struct Worker {
             if (v < 0) continue;   // (the earlier lane: one block per track and stretch)
             // neighbouring blocks each narrower than a column: one block, track 0, k of them
             std::vector<B> o;
+            // (fix round 1, C6: blocks of one lane that overlap - rebuilt runs, at minute resolution, of a decimator that
+            // changed frequency within a minute; a clock step - are one block too: a lane is one frequency at a time,
+            // never two blocks over the same second)
             for (const auto& x : out) {
                 const bool nar = static_cast<double>(x.b - x.a) < w;
+                if (!o.empty() && x.a < o.back().b) {
+                    o.back().b = std::max(o.back().b, x.b);
+                    o.back().k += x.k;
+                    o.back().narrow = o.back().narrow && nar;
+                    continue;
+                }
                 if (nar && !o.empty() && o.back().narrow && static_cast<double>(x.a - o.back().b) < w) {
                     o.back().b = std::max(o.back().b, x.b);
                     o.back().k += 1;
@@ -5970,8 +5979,11 @@ struct Worker {
         return m;
     }
     // BRG_HIST_NEXT of a lane (L<vfo>): the nearest run of heard seconds beyond t on the tracks the decimator was on
-    // then - its runs walked away from t, each one's heard minutes / seconds (as BRG_HIST_NEXT's) inside the run; the
-    // runs' breaks are breaks of the heard seconds. Within NAV_READ_MAX as BRG_HIST_NEXT; "to" as its
+    // then. (fix round 1, C7) Walked away from t in slabs of an hour: in each, every track of the lane read ONCE over
+    // the slab (its heard minutes, the seconds of those its runs cover only in part), the lane's heard seconds of the
+    // slab put together per minute and offered in reading order; stretches without a run skipped. Within NAV_READ_MAX
+    // as BRG_HIST_NEXT (the first slab read whatever it costs; a slab not read whole is not used: "to" = the edge of
+    // the last one read). "to" as BRG_HIST_NEXT's
     std::string lane_next(uint32_t req, const Subj& s, int64_t t, int dir, int64_t gap) {
         const int64_t st0 = steady_ms();
         flush();
@@ -5984,63 +5996,83 @@ struct Worker {
         rd_begin(std::min(ID_READ_MAX, NAV_READ_MAX));
         int64_t reached = t;   // (the search's far edge: dir 1 every second in (t, reached] searched, -1 [reached, t))
         int64_t edge = t;      // (the lane's last / first second that way)
-        bool first = true;
         std::map<int64_t, SecMasks> sms;
+        constexpr int64_t SL = 3600;
         if (db.db && db.lanes_ok) {
-            sqlite3_stmt* q = nullptr;
-            const char* sql = asc ? "SELECT track, t0, t1 FROM lanes WHERE vfo=? AND t0>=? AND t1>? ORDER BY t0, id"
-                                  : "SELECT track, t0, t1 FROM lanes WHERE vfo=? AND t0<? ORDER BY t0 DESC, id DESC";
-            if (sqlite3_prepare_v2(db.db, sql, -1, &q, nullptr) == SQLITE_OK) {
-                sqlite3_bind_int(q, 1, s.vfo);
-                if (asc) {
-                    sqlite3_bind_int64(q, 2, t + 1 - RUN_MAX_S);
-                    sqlite3_bind_int64(q, 3, t + 1);
-                } else {
-                    sqlite3_bind_int64(q, 2, t);
+            snprintf(sql_, sizeof sql_, asc ? "SELECT IFNULL(MAX(t1), 0) FROM lanes WHERE vfo=%d" : "SELECT IFNULL(MIN(t0), 0) FROM lanes WHERE vfo=%d", s.vfo);
+            const int64_t ext = db.scalar(sql_);   // (asc: the lane's end; desc: its start - 0: no run)
+            if (ext != 0) edge = asc ? std::max(t, ext - 1) : std::min(t, ext);
+            int64_t cur = t;       // (the slabs: asc (cur, cur + SL], desc [cur - SL, cur))
+            bool first = true;
+            while (ext != 0 && !r.done && !lim) {
+                int64_t lo = asc ? cur + 1 : cur - SL, hi = asc ? cur + 1 + SL : cur;
+                if (asc ? lo >= ext : hi <= ext) break;
+                std::vector<LaneIv> rs = lane_runs(s.vfo, lo, hi);
+                if (rs.empty()) {
+                    // (no run here: to the next one that way)
+                    snprintf(sql_, sizeof sql_,
+                             asc ? "SELECT IFNULL(MIN(t0), 0) FROM lanes WHERE vfo=%d AND t1>%lld" : "SELECT IFNULL(MAX(t1), 0) FROM lanes WHERE vfo=%d AND t0<%lld", s.vfo,
+                             static_cast<long long>(asc ? hi : lo));
+                    const int64_t nx = db.scalar(sql_);
+                    if (nx == 0) {
+                        reached = asc ? std::max(reached, hi - 1) : std::min(reached, lo);
+                        break;
+                    }
+                    cur = asc ? std::max(hi - 1, nx - 1) : std::min(lo, nx);
+                    reached = asc ? std::max(reached, cur) : std::min(reached, cur);
+                    r.until(asc ? cur + 1 : cur - 1);
+                    continue;
                 }
-                while (!r.done && !lim && sqlite3_step(q) == SQLITE_ROW) {
-                    const int64_t tr = sqlite3_column_int64(q, 0);
-                    // (the part of the run beyond t)
-                    const int64_t a = asc ? std::max<int64_t>(sqlite3_column_int64(q, 1), t + 1) : sqlite3_column_int64(q, 1);
-                    const int64_t b = asc ? sqlite3_column_int64(q, 2) : std::min<int64_t>(sqlite3_column_int64(q, 2), t);
-                    if (b <= a) continue;
-                    edge = asc ? std::max(edge, b - 1) : (edge == t ? a : std::min(edge, a));
-                    // (nothing heard between the run so far and this run's near edge)
-                    r.until(asc ? a : b - 1);
-                    if (r.done) break;
+                const TrackIvs bt = lane_by_track(rs, lo, hi);
+                std::map<int64_t, uint64_t> mk;   // minute -> the lane's heard seconds of the slab
+                bool slab_lim = false;
+                // (the first slab read whatever it costs - counted: a question always gets past an hour of the lane)
+                const int64_t left0 = rd_left_, read0 = rd_bytes_;
+                if (first) rd_left_ = INT64_MAX;
+                for (const auto& [tr, iv] : bt) {
+                    const int64_t a = iv.front().first, b = iv.back().second;
                     int64_t from = 0;
-                    const bool okr = each_heard_min(tr, floor_div(a, 60) * 60, floor_div(b - 1, 60) * 60, asc, [&](int64_t m, int non, bool ar) {
+                    const bool okr = each_heard_min(tr, floor_div(a, 60) * 60, floor_div(b - 1, 60) * 60, asc, [&, trk = tr, ivp = &iv](int64_t m, int non, bool ar) {
                         arch_ = arch_ || ar;
-                        const int64_t sa = std::max(m, a), sb = std::min(m + 60, b);
+                        const int64_t sa = std::max(m, lo), sb = std::min(m + 60, hi);
+                        if (sb <= sa || !meets_ivs(*ivp, sa, sb)) return true;
                         uint64_t x = ~uint64_t{0};
-                        if (non == 60 && sa == m && sb == m + 60 && (asc ? m > t : m + 59 < t)) {
-                            r.seg(m, m + 59, 60);
-                        } else {
-                            const bool frc = first;
-                            first = false;
-                            if (!sec_mask(tr, m, asc, sms[tr], &x, &bad, frc)) {
-                                lim = true;
+                        if (!(non == 60 && iv_cover(*ivp, sa, sb))) {
+                            if (!sec_mask(trk, m, asc, sms[trk], &x, &bad, first)) {
+                                slab_lim = true;
                                 return false;
                             }
                             if (x == 0) bad = true;
-                            // (only the run's seconds of the minute)
-                            uint64_t keep = 0;
-                            for (int i = 0; i < 60; i++)
-                                if (m + i >= sa && m + i < sb) keep |= uint64_t{1} << i;
-                            r.mask(m, x & keep, t);
                         }
-                        first = false;
-                        reached = asc ? std::max(reached, sb - 1) : std::min(reached, sa);
-                        return !r.done;
+                        uint64_t keep = 0;
+                        for (int k = 0; k < 60; k++)
+                            if (m + k >= sa && m + k < sb && in_ivs(*ivp, m + k)) keep |= uint64_t{1} << k;
+                        mk[m] |= x & keep;
+                        return true;
                     }, &from, true);
                     if (!okr) ok = false;
-                    if (rd_cut_) lim = true;
-                    if (!lim && !r.done) reached = asc ? std::max(reached, b - 1) : std::min(reached, a);
+                    if (slab_lim || rd_cut_) {
+                        slab_lim = true;
+                        break;
+                    }
                 }
-            } else {
-                ok = false;
+                if (first) {
+                    rd_left_ = std::max<int64_t>(0, left0 - (rd_bytes_ - read0));
+                    rd_cut_ = false;
+                }
+                if (slab_lim) {
+                    lim = true;
+                    break;
+                }
+                first = false;
+                if (asc)
+                    for (auto it = mk.begin(); it != mk.end() && !r.done; ++it) r.mask(it->first, it->second, t);
+                else
+                    for (auto it = mk.rbegin(); it != mk.rend() && !r.done; ++it) r.mask(it->first, it->second, t);
+                r.until(asc ? hi : lo - 1);
+                reached = asc ? std::max(reached, hi - 1) : std::min(reached, lo);
+                cur = asc ? hi - 1 : lo;
             }
-            if (q) sqlite3_finalize(q);
         }
         const bool cut = lim || rd_end();
         if (bad) ok = false;
@@ -6048,8 +6080,7 @@ struct Worker {
         // (fix round 1, A3: the part searched meets a span whose lanes are not known)
         if (lane_unknown(asc ? t + 1 : std::min(reached, edge), asc ? std::max(reached, edge) + 1 : t)) ok = false;
         int64_t to;
-        if (r.started && !cut) to = asc ? r.t1 : r.t0;
-        else if (r.started) to = asc ? r.t1 : r.t0;
+        if (r.started) to = asc ? r.t1 : r.t0;
         else if (cut) to = reached != t ? reached : (asc ? t + 1 : t - 1);
         else to = edge;
         if (!r.started && !cut && (asc ? to < t : to > t)) to = t;
