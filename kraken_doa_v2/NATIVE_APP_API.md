@@ -407,7 +407,7 @@ also carries `ok` (false: the points' archive could not be read).
 
 | Command | Answer |
 |---|---|
-| `BRG_HIST_LANES:<req>:<t0>:<t1>:<cols 16-2000>` | `{"brg_hist_lanes":{req, t0, t1, cols, from, lanes:[{vfo, now, track?, mhz?, blocks:[{t0, t1, track, mhz[, k]}], act, aud?}], earlier?:{blocks, act, aud?}, blocks, cut, ok, ms}}`: per decimator (those existing now first) the blocks of time it fed one frequency (`t1` exclusive; neighbouring blocks narrower than a column merged: `track` 0, `mhz` null, `k` how many; at most 4000 over all lanes, the newest kept, `from` = where the answer is complete), `act` / `aud` = per column (oldest first, `[t0 + i*w, t0 + (i+1)*w)`) the share of its seconds heard / with stored audio, 2 hex digits (`ff` all), `--` = not known (before `from`, a part that could not be read, lanes not known - `ok` false; `aud` also `--` where `act` is, and where the audio store could not be read). Blocks of one lane never overlap (where runs overlap by 10 s or more, only the overlap is a block with `track` 0, `mhz` null, `k` 2; a shorter overlap - a live retune - starts the newer block where the older ends). `track` / `mhz` only while the decimator records now. `aud` absent when there is no audio store; all `--` when the audio recording is on and its store could not be opened; a newer LANES question of the page supersedes one still waiting for its audio columns (that one gets no answer). Over 400 days: `brg_hist_ids_err`. |
+| `BRG_HIST_LANES:<req>:<t0>:<t1>:<cols 16-2000>` | `{"brg_hist_lanes":{req, t0, t1, cols, from, lanes:[{vfo, now, track?, mhz?, blocks:[{t0, t1, track, mhz[, k]}], act, aud?}], earlier?:{blocks, act, aud?}, blocks, cut, ok, ms}}`: per decimator (those existing now first) the blocks of time it fed one frequency (`t1` exclusive; neighbouring blocks narrower than a column merged: `track` 0, `mhz` null, `k` how many; at most 4000 over all lanes, the newest kept, `from` = where the answer is complete), `act` / `aud` = per column (oldest first, `[t0 + i*w, t0 + (i+1)*w)`) the share of its seconds heard / with stored audio, 2 hex digits (`ff` all), `--` = not known (before `from`, a part that could not be read, lanes not known - `ok` false; `aud` also `--` where `act` is, and where the audio store could not be read). Blocks of one lane never overlap (where runs overlap by 10 s or more, only the overlap is a block with `track` 0, `mhz` null, `k` 2; a shorter overlap - a live retune - starts the newer block where the older ends). `track` / `mhz` only while the decimator records now. `aud` absent when there is no audio store; all `--` when an audio store exists and could not be opened (the recording on or off); a newer LANES question of the page supersedes one still waiting for its audio columns (that one gets no answer). Over 400 days: `brg_hist_ids_err`. |
 | `BRG_HIST_ATS:<req>:<subject>:<t0>:<t1>[:<frame>]` | `{"brg_hist_ats":{req, h, t0, t1, at:[...], n, cut, ok, ms}}`: at most 120 s (else `brg_hist_ids_err`); `at` = for every stored second with a lobe (VFO / T / L) or a point (I / X), oldest first, exactly what `BRG_HIST_AT` answers for that second with bearing -1, without `req`. |
 
 Every found moment answer (`BRG_HIST_AT` of a VFO / T / L / I / X, `BRG_HIST_ATS`)
@@ -700,9 +700,14 @@ unaffected): `magic` uint32 0x33544852, `frame` uint32 (as applied: 0 as
 recorded, 1 relative, 2 GPS course, 3 compass, 4 fixed), `flags` uint32 (1
 some rows came from archives, 2 an archive of the span could not be read - for
 an ID's own history also a stored row this receiver cannot decode -, 4
-some rows lack the frame's heading), `arch_t1` f64 (the newest archived
-second, 0 none), `trimmed` f64, then `rows` u8 coverage (the share of the
-row's seconds with frames that had the frame's heading, 255 = all).
+some rows lack the frame's heading, 16 a lane's answer cut by its read
+limit), `arch_t1` f64 (the newest archived second, 0 none), `trimmed` f64,
+then `rows` u8 coverage (the share of the row's seconds with frames that had
+the frame's heading, 255 = all). A lane's answer (`L<vfo>`, section 4) then
+carries `magic` uint32 0x31464C52 ("RLF1") and `from` f64 (epoch s, where
+reading stopped; `t0` when not cut): rows newer than `from` whole, the row
+holding it partial, older rows empty - draw them as unknown. Check the
+length (`>=`) before reading it: other answers end at the coverage bytes.
 
 Sub `2`, a live frame: `vfo` int32, `seq` uint32, `t_ms` f64, `freq_hz` f64,
 `peak` f32 (deg), `conf` f32, `hdg` f32 (NaN = none), `flags` uint32 (1

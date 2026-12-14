@@ -2509,6 +2509,22 @@ struct Worker {
     std::vector<std::pair<int64_t, int64_t>> rb_gaps_;
     bool rb_retry_ = false;          // (the rebuild running is a gaps' retry: the status' lanes stays)
     int64_t rb_try_ms_ = 0;
+    // (fix round 3, C5) a retry that fails again waits twice as long, up to a day; the files' listing changed: from
+    // RB_RETRY_MS again. Logged once per change of state (rb_quiet_: a failure already said)
+    int64_t rb_wait_ms_ = 600000;
+    uint64_t rb_sig_ = 0;
+    bool rb_quiet_ = false;
+    uint64_t rb_files_sig() {
+        uint64_t h = 1469598103934665603ull;
+        std::lock_guard<std::mutex> lk(SH().mu);
+        for (const auto& f : SH().files) {
+            if (f.store != SH().store) continue;
+            for (const char c : f.name) h = (h ^ static_cast<uint8_t>(c)) * 1099511628211ull;
+            h = (h ^ static_cast<uint64_t>((f.ok ? 1 : 0) | (f.missing ? 2 : 0))) * 1099511628211ull;
+            h = (h ^ static_cast<uint64_t>(f.bytes)) * 1099511628211ull;   // (a file replaced)
+        }
+        return h;
+    }
     static constexpr int64_t RB_RETRY_MS = 600000;
     void rb_gaps_save() {
         std::string g;
@@ -2536,6 +2552,16 @@ struct Worker {
             p = q + 1;
         }
         std::sort(rb_gaps_.begin(), rb_gaps_.end());
+        // (fix round 3, C4) where the live writer recorded runs the lanes are known: a gap ends at its first live run
+        // (none left: dropped) - such a span is never rebuilt or answered unknown
+        std::vector<std::pair<int64_t, int64_t>> o;
+        for (const auto& [a, b] : rb_gaps_) {
+            snprintf(sql_, sizeof sql_, "SELECT MIN(t0) FROM lanes WHERE src=0 AND t0<%lld AND t1>%lld", static_cast<long long>(b), static_cast<long long>(a));
+            const std::string m = db.text(sql_);
+            const int64_t e = m.empty() ? b : std::min<int64_t>(b, std::strtoll(m.c_str(), nullptr, 10));
+            if (e > a) o.push_back({a, e});
+        }
+        rb_gaps_.swap(o);
     }
     void rb_gap_add(int64_t a, int64_t b) {
         rb_gaps_.push_back({a, b});
@@ -2548,7 +2574,13 @@ struct Worker {
     }
     // the gaps tried again while running: at most every RB_RETRY_MS, once every file of this store reads (the run loop)
     void rb_retry_tick() {
-        if (!rb_on_ && !rb_gaps_.empty() && db.db && steady_ms() - rb_try_ms_ >= RB_RETRY_MS) {
+        if (rb_on_ || rb_gaps_.empty() || !db.db) return;
+        if (const uint64_t sig = rb_files_sig(); sig != rb_sig_) {
+            rb_sig_ = sig;
+            rb_wait_ms_ = RB_RETRY_MS;
+            rb_quiet_ = false;
+        }
+        if (steady_ms() - rb_try_ms_ >= rb_wait_ms_) {
             rb_try_ms_ = steady_ms();
             rb_plan_gaps(true);
         }
@@ -2566,7 +2598,7 @@ struct Worker {
     bool lane_unknown(int64_t a, int64_t b) const {
         for (const auto& [x, y] : rb_gaps_)
             if (x < b && a < y) return true;
-        if (rb_on_ && rb_at_ < rb_hi_) {
+        if (rb_on_ && (rb_at_ < rb_hi_ || !rb_open_.empty())) {   // (fix round 3, B2: also after the last data step)
             const int64_t lo = rb_unknown_lo();
             if (lo < b && a < rb_hi_) return true;
         }
@@ -2576,7 +2608,7 @@ struct Worker {
     template <typename F> void lane_unknown_each(int64_t a, int64_t b, F f) const {
         for (const auto& [x, y] : rb_gaps_)
             if (x < b && a < y) f(std::max(a, x), std::min(b, y));
-        if (rb_on_ && rb_at_ < rb_hi_) {
+        if (rb_on_ && (rb_at_ < rb_hi_ || !rb_open_.empty())) {   // (fix round 3, B2: also after the last data step)
             const int64_t lo = rb_unknown_lo();
             if (lo < b && a < rb_hi_) f(std::max(a, lo), std::min(b, rb_hi_));
         }
@@ -2589,11 +2621,14 @@ struct Worker {
             for (const auto& f : SH().files)
                 if (f.store == SH().store && (!f.ok || f.missing)) return false;
         }
+        // (fix round 3, C4: each gap on its own, the oldest first - a hull over two would rebuild the live runs
+        // between them)
         rb_lo_ = rb_gaps_.front().first;
-        rb_hi_ = rb_gaps_.back().second;
+        rb_hi_ = rb_gaps_.front().second;
         rb_k_ = lanes_k_;
         rb_at_ = floor_div(rb_lo_, 3600) * 3600;
-        rb_gaps_.clear();   // (what fails again comes back)
+        rb_gaps_.erase(rb_gaps_.begin());   // (what fails again comes back)
+        rb_sig_ = rb_files_sig();
         snprintf(sql_, sizeof sql_, "DELETE FROM lanes WHERE src=1 AND t0>=%lld AND t0<%lld", static_cast<long long>(rb_lo_), static_cast<long long>(rb_hi_));
         db.exec("BEGIN");
         db.exec(sql_);
@@ -2607,7 +2642,7 @@ struct Worker {
         rb_on_ = true;
         rb_retry_ = true;
         rb_try_ms_ = steady_ms();
-        std::cout << "Bearing history: lanes by decimator - rebuilding the part not readable before" << std::endl;
+        if (!rb_quiet_) std::cout << "Bearing history: lanes by decimator - rebuilding the part not readable before" << std::endl;
         return true;
     }
     void rb_plan() {
@@ -2753,10 +2788,25 @@ struct Worker {
             db.exec("COMMIT");
             lanes_k_ = std::max(rb_k_, lanes_k_);
             rb_on_ = false;
-            rb_retry_ = false;
             g_lanes_ready = true;
-            std::cout << "Bearing history: lanes by decimator rebuilt (" << rb_n_ << " runs" << (rb_gaps_.empty() ? "" : "; a part not readable: tried again later")
-                      << ")" << std::endl;
+            bool say = true;
+            if (rb_retry_) {
+                bool failed = false;
+                for (const auto& [a, b] : rb_gaps_) failed = failed || (a < rb_hi_ && rb_lo_ < b);
+                say = !(failed && rb_quiet_);
+                if (failed) {
+                    rb_wait_ms_ = std::min<int64_t>(2 * rb_wait_ms_, 86400000);
+                    rb_quiet_ = true;
+                } else {
+                    rb_try_ms_ = steady_ms() - rb_wait_ms_;   // (the next gap at the next turn)
+                    rb_wait_ms_ = RB_RETRY_MS;
+                    rb_quiet_ = false;
+                }
+            }
+            rb_retry_ = false;
+            if (say)
+                std::cout << "Bearing history: lanes by decimator rebuilt (" << rb_n_ << " runs" << (rb_gaps_.empty() ? "" : "; a part not readable: tried again later")
+                          << ")" << std::endl;
             {
                 std::lock_guard<std::mutex> lk(SH().mu);
                 mark_changed();
@@ -3262,7 +3312,9 @@ struct Worker {
                 if (!ok) *bad = true;
                 if (lim) break;
             }
-            if (lim) return std::max(t0, hi);
+            // (fix round 3, C3: a minute is in the row of its middle - a minute started in [hi - 30, hi), not read,
+            // lies in rows newer than hi: from = hi + 30)
+            if (lim) return std::min(t1, std::max(t0, hi + 30));
             commit();
             first = false;
         }
@@ -6127,7 +6179,10 @@ struct Worker {
         // (fix round 1, A3: the part searched meets a span whose lanes are not known - round 2, C1: only the part
         // searched, up to the run found; nothing found: to where the search stopped, or the lane's far end)
         {
-            const int64_t far = r.started ? (asc ? r.t1 : r.t0) : cut ? reached : edge;
+            // (fix round 3, B1: a run's far end is known only with gap + 1 seconds beyond it read - where the lanes
+            // beyond are not known the lane's edge is not its end; nothing found and nothing cut: everything beyond t)
+            constexpr int64_t BEYOND_S = int64_t{1} << 50;
+            const int64_t far = r.started ? (asc ? r.t1 + gap + 1 : r.t0 - gap - 1) : cut ? reached : (asc ? BEYOND_S : -BEYOND_S);
             if (asc ? lane_unknown(t + 1, std::max(t + 1, far) + 1) : lane_unknown(std::min(far, t), t)) ok = false;
         }
         int64_t to;
