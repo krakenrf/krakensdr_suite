@@ -5594,7 +5594,18 @@ heard (`#bh-nexth`), the speed (`#bh-speed`), the playhead's time (`#bh-clk`: "L
 "(12 min ago)", `bhAgoTxt`; a press opens the go-to popover `#bh-gopop`), the status line `#bh-navmsg`, and LIVE at
 the right end (`#bh-live`, `bhGoLive`: the clock to LIVE and the view following, the zoom kept; lit in LIVE). Gone:
 the span select, the go-to button, Now / End, the Earlier / Later buttons, the Replay button and its estimate
-(`bhRpBtn`, `bhRpEstimate`). Previous / next heard walk as before and move the playhead to the run found (its start);
+(`bhRpBtn`, `bhRpEstimate`). **Previous / next heard** (since the fix round after the reviews, F2 / G3: before, they
+searched from the VIEW's edges - in LIVE a run 6 min ago inside a 1 h view was "Nothing earlier", and a pick's walk
+skipped runs) search from the PLAYHEAD - in LIVE from the present -, ONE rule for a lane, the filter, a pick, any
+zoom: previous = the latest heard stretch that ENDS before the playhead, next = the earliest that STARTS after it;
+the playhead goes to its start, the view moves only when the stretch is not in it (the zoom kept). A stretch is the
+receiver's run (heard seconds at most `gap` apart, `gap` = max(10 s, a column)). With the playhead on the start of
+the stretch found last (`bhNav.last`) the question starts at that stretch's far edge; otherwise a stretch found
+within `gap` of the playhead is checked with one question the other way (`chk`: does it go on through the
+playhead?) and skipped if it does. So previous then next comes back to the same stretch, and N previous then N next
+visit the same stretches in reverse. Next at the newest stretch says "Nothing later: this is the newest heard - LIVE
+goes to the present" (it no longer jumps to LIVE by itself); next in LIVE: "Nothing later: LIVE is now". The walk
+under a cut (`to`) as before;
 Go moves the playhead to the moment typed (outside the recording: its nearest edge, said; in the future: LIVE).
 Keys with the focus in the window (`bhClockKey` on `#info-body-brg`; not in a field or a list; Space not on a
 button): Space play / pause, Left / Right one graph column, Shift + Left / Right previous / next heard, Home the
