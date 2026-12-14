@@ -10,7 +10,8 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
 - Every pulsed radar in the 2.4 MHz the tuner receives (L-band ATC /
   en-route surveillance 1215-1400 MHz, wind profilers ...): `sample_rate`
   = `min_vfo_rate` = 2.4 MHz, `lock_vfo`, manual only, talkers. No protocol:
-  ELINT-style measurements of each radar's pulses, PRIs and antenna
+  spectrum-management / interference-hunting measurements of each radar's
+  pulses, PRIs and antenna
 - `pulse.cpp` `Detector`: per sample |x|^2 + a 3- and a 24-sample sum (10
   us: weak long chirps that fade across their sweep) against the noise
   (median of 64-sample means), the long threshold 6 dB under the short

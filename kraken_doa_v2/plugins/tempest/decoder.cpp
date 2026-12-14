@@ -1,13 +1,13 @@
-// TEMPEST screen reconstruction (Van Eck phreaking) - rebuilds the picture on
+// TEMPEST screen reconstruction (Van Eck radiation) - rebuilds the picture on
 // a nearby monitor/TV from its UNINTENDED video emanations, for emissions-
-// security (EMSEC) research. A digital display driven at pixel clock f_p
+// security (EMSEC) testing. A digital display driven at pixel clock f_p
 // radiates harmonics of f_p; the user tunes the KrakenSDR to one harmonic. The
 // signal carries no sync pulses - after AM-magnitude detection the recovered
 // intensity tracks the high-frequency/edge content of the raster being drawn.
 //
 // There is nothing to "demodulate": the whole job is to recover the display's
 // TIMING with no sync to lock to, then average many aligned frames (the screen
-// is near-static, which is exactly what makes the attack work) into a readable
+// is near-static, which is exactly what makes the reconstruction work) into a readable
 // picture. Timing comes from two robust autocorrelation observables of the
 // envelope - the FRAME period and the LINE period - and the identity
 //     pixel_clock = htotal * vtotal * frame_rate
@@ -1762,8 +1762,8 @@ KRAKEN_PLUGIN(Tempest,
               {.id = "tempest",
                .name = "TEMPEST screen",
                .category = "EMSEC",
-               .description = "Reconstructs the picture on a nearby monitor/TV from its unintended video emanations "
-                              "(Van Eck / TEMPEST): auto-detects the display mode and timing, averages many frames into "
+               .description = "EMSEC testing: reconstructs the picture on a nearby monitor/TV from its unintended video "
+                              "emanations (Van Eck / TEMPEST) to show how much a display leaks: auto-detects the display mode and timing, averages many frames into "
                               "a live picture, and with the array gives a bearing to the leaking device",
                .version = "1.0",
                .sample_rate = 0,            // the VFO's own (native 2.4 MHz) rate: no resampling

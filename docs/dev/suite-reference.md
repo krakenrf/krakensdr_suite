@@ -447,10 +447,12 @@ decoders `kraken_doa_v2/plugins/`
   antenna - `process_multi`, wire SAMPLES_MC - and combines each burst from
   all of them with its own covariance's main eigenvector: >= 6 dB more
   sensitive with 5 antennas; one channel as before in independent mode),
-  radar (pulsed radars in the 2.4 MHz - L-band ATC / en-route surveillance
-  1215-1400 MHz, wind profilers: pulses, chirp, PRI pattern, scan, beam
+  radar (spectrum management / interference hunting for pulsed radars in
+  the 2.4 MHz - L-band ATC / en-route surveillance 1215-1400 MHz, wind
+  profilers: pulses, chirp, PRI pattern, scan, beam
   width; a DoA per radar from its main beam; manual only, `lock_vfo`),
-  ssr1030 (the 1030 MHz uplink: SSR / Mode S / TCAS interrogations, Mode S
+  ssr1030 (spectrum management / interference hunting on the 1030 MHz
+  uplink: SSR / Mode S / TCAS interrogations, Mode S
   bits read at 2.4 MHz, a DoA per interrogator; manual only, fixed 1030 MHz),
   uat (the US 978 MHz ADS-B link: aircraft, TIS-B / ADS-R traffic, ground
   station uplinks with their FIS-B products / DLAC text; RS GF(256); a DoA
@@ -1249,7 +1251,8 @@ directly). Live: band-8 cells on 954.8 MHz (10 MHz carrier) - MIB, SIB1
 **📡 Pulse radar plugin** (details: `kraken_doa_v2/plugins/radar/README.md`,
 `kraken_doa_v2/CLAUDE.md` *Pulse radar*): the plugin `radar` ("Pulse radar
 (L-band ATC / surveillance)", 2.4 MHz, `lock_vfo`, manual only) measures
-every pulsed radar in the band like an ELINT receiver: pulses (width,
+every pulsed radar in the band for spectrum management and interference
+hunting: pulses (width,
 frequency, linear FM chirp, level, ADC clipping; a radar's pulse group -
 frequency diversity, fill pulse + chirp - linked by its fixed delay), PRF
 and PRI pattern (constant / stagger / blocks / jitter, the PRI sets it

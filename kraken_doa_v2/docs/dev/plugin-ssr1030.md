@@ -7,7 +7,8 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
 "above" / "below" meant elsewhere in the old file.
 
 **1030 MHz interrogations (`plugins/ssr1030/`, README.md there):**
-- SSR / Mode S / ACAS interrogations, the uplink of the 1090 MHz replies:
+- SSR / Mode S / ACAS interrogations, the uplink of the 1090 MHz replies
+  (spectrum management / interference hunting):
   `sample_rate` = `min_vfo_rate` = 2.4 MHz, `fixed_freq_hz` 1030 MHz (like
   adsb: picking it tunes the VFO + tuner), manual only, talkers
 - `front.cpp`: raw power per sample (0.8 us pulses are 2 samples, P1 -> P2

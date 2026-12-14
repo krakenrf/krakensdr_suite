@@ -48,9 +48,11 @@ plugins/
 ├── ism/                  ISM band devices (433 MHz etc.) in the whole 2.4 MHz: a burst detector,
 │                         each burst decimated to 240 kHz, OOK / FSK demodulator, slicers and 69
 │                         small protocol decoders; a talker packet per device; .lock_vfo
-├── radar/                pulse radars in the whole 2.4 MHz: a cheap pulse detector, PRI / scan
+├── radar/                pulse radars in the whole 2.4 MHz (spectrum management / interference
+│                         hunting): a cheap pulse detector, PRI / scan
 │                         analysis, ID separation by signature (main-beam pulses as packets)
-├── ssr1030/              1030 MHz interrogations (SSR / Mode S / TCAS): Mode S DPSK at 0.6
+├── ssr1030/              1030 MHz interrogations (SSR / Mode S / TCAS; spectrum management /
+│                         interference hunting): Mode S DPSK at 0.6
 │                         samples per chip by a sequence estimator against the receiver's
 │                         measured response; interrogators told apart by train / level / code
 ├── acars/                VHF ACARS (ARINC 618): 2400 bit/s MSK on AM, NRZI detected coherently against a
@@ -126,7 +128,8 @@ plugins/
 │                         envelope, broadcast H/V sync recovery, interlaced raster -> a grayscale luma
 │                         PICTURE on the decoder tab's video canvas (host.video_frame; lock_vfo, the
 │                         2.4 MHz slice gives a soft ~150 px/line image). Shares plugins/lib/video_raster
-├── tempest/              screen-leakage (TEMPEST / Van Eck) reconstruction: full-band AM-magnitude,
+├── tempest/              screen-leakage (TEMPEST / Van Eck) reconstruction for EMSEC testing: full-band
+│                         AM-magnitude,
 │                         autocorrelation auto-detection of frame rate + line count snapped to VESA/CVT
 │                         modes (pixel_clock = htotal x vtotal x fps), manual overrides, heavy frame
 │                         averaging -> a PICTURE (host.video_frame); multichannel -> the source's bearing

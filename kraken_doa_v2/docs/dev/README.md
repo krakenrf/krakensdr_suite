@@ -60,7 +60,7 @@ every session needs and points here.
 | `plugin-radiosonde.md` | Radiosonde plugin |
 | `plugin-rds.md` | RDS / RBDS + SCA plugin |
 | `plugin-ssr1030.md` | 1030 MHz interrogations plugin |
-| `plugin-tempest.md` | TEMPEST screen-reconstruction plugin |
+| `plugin-tempest.md` | TEMPEST screen-reconstruction plugin (EMSEC testing) |
 | `plugin-uat.md` | UAT plugin |
 | `plugin-vdl2.md` | VDL Mode 2 plugin |
 | `plugin-wildlife.md` | Wildlife collars plugin |
