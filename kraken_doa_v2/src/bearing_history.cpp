@@ -4448,7 +4448,8 @@ struct Worker {
     // (a moments window, BRG_HIST_ATS: per_sec - every second in [t0, t1] with a point of the ID: what this answers for
     // that second alone (b -1), without its "req" - the object's members after it; *cut: the read limit)
     std::string id_at_x(uint32_t req, const std::vector<int64_t>& trs, const std::string& tid, int64_t t0, int64_t t1, double b, int frame, const std::string& xh,
-                        const std::string& plugin, bool capped, std::map<int64_t, std::string>* per_sec = nullptr, bool* cut_out = nullptr) {
+                        const std::string& plugin, bool capped, std::map<int64_t, std::string>* per_sec = nullptr, bool* cut_out = nullptr,
+                        bool* ok_out = nullptr) {
         flush();
         const double mid = 0.5 * (t0 + t1);
         double best = -1e18;
@@ -4465,8 +4466,9 @@ struct Worker {
         std::map<int64_t, Pick> picks;   // (per_sec: second -> the first point read - BRG_HIST_AT's tie rule for one second)
         const std::set<std::string> want{tid};
         rd_begin();
+        bool rok = true;   // (fix round 1, B4: an archive of the points not readable - "ok" false)
         if (db.db && !trs.empty())
-            each_piece_x(trs, t0 - (bids::PIECE_S - 1), t1, &want, [&](const bids::DPiece& p) {
+            rok = each_piece_x(trs, t0 - (bids::PIECE_S - 1), t1, &want, [&](const bids::DPiece& p) {
                 for (const auto& x : p.ids)
                     if (x.tid == tid) return true;
                 return false;
@@ -4530,6 +4532,7 @@ struct Worker {
         };
         const bool cut = rd_end();
         if (cut_out) *cut_out = cut;
+        if (ok_out) *ok_out = rok;
         if (per_sec) {
             for (const auto& [t, pk] : picks) {
                 std::ostringstream e;
@@ -4542,7 +4545,7 @@ struct Worker {
         std::ostringstream o;
         o << "{\"brg_hist_at\":{\"req\":" << req << ",";
         members(o, found, bp, bh, bt, btr, arch_);
-        o << ",\"cut\":" << (cut ? "true" : "false") << "}}";
+        o << ",\"cut\":" << (cut ? "true" : "false") << ",\"ok\":" << (rok ? "true" : "false") << "}}";
         return o.str();
     }
 
@@ -5715,7 +5718,14 @@ struct Worker {
         std::map<int64_t, double> mhz;
         {
             std::lock_guard<std::mutex> lk(SH().mu);
+            // (fix round 1, B5: only while it records - the recording on, not a playback, the decimator seen within
+            // GONE_MS: the tracks are let go only in watch(), which does not run while the recording is off)
+            const int64_t ts = steady_ms();
+            const bool rec = g_on.load(std::memory_order_relaxed) && !SH().sandbox;
             for (const auto& [v, tr] : SH().vfo_track) {
+                if (!rec) break;
+                auto sn = SH().vfo_seen_ms.find(v);
+                if (sn == SH().vfo_seen_ms.end() || ts - sn->second > GONE_MS) continue;
                 auto it = SH().tracks.find(tr);
                 if (it != SH().tracks.end() && it->second.vfo == v) feeds[v] = tr;
             }
@@ -6266,12 +6276,12 @@ struct Worker {
         } else if (db.db) {
             std::map<int64_t, std::string> ps;
             if (s.kind == 2) {
-                id_at_x(req, std::vector<int64_t>{s.track}, s.tid, t0, t1 - 1, -1.0, frame, "", "", false, &ps, &cut);
+                id_at_x(req, std::vector<int64_t>{s.track}, s.tid, t0, t1 - 1, -1.0, frame, "", "", false, &ps, &cut, &ok);
             } else {
                 const XPlugin xp(this, s.plugin);
                 bool capped = false;
                 const std::vector<int64_t> trs = x_tracks(s.plugin, s.tid, t0, t1 - 1, false, &capped);
-                id_at_x(req, trs, s.tid, t0, t1 - 1, -1.0, frame, bids::xhandle(s.plugin, s.tid), s.plugin, capped, &ps, &cut);
+                id_at_x(req, trs, s.tid, t0, t1 - 1, -1.0, frame, bids::xhandle(s.plugin, s.tid), s.plugin, capped, &ps, &cut, &ok);
             }
             for (auto& [t, m] : ps) at[t] = "{" + m + "}";
         }
