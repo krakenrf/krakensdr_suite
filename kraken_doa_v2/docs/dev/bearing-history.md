@@ -9636,4 +9636,9 @@ question twice. t_ids_rx: next heard landed on a moment of 460.125 newer than th
 only after the next lanes answer: the follow pending over 3 s (twice, the same presses; `bhLnFollowTrack` waits for
 lanes covering the moment, asked by the 5 s tick when the view's lanes are stale). Fixed in the close-out: a follow
 stored for a moment the answer does not reach asks the lanes at once (`bhLnWant`, debounced 350 ms; once per follow) -
-`t_m4_follow.py` 3/5 before, 5/5 after.
+`t_m4_follow.py` 3/5 before, 5/5 after. On the tip (ec64b382): t_ids_rx 15/15 on the real build (every next-heard
+press with no follow left pending); the fake's t_ln 33/33, t_ids 34/34, t_follow_fb 9/9, t_play_pick 5/5, t_file
+19/19; the tester's ids (filter) at 1366 x 768 and on the phone on a fresh store 8/8 each, its lanes alone on a fresh
+store 14/14 each. The ids and lanes run in one session fail the lanes' "Frequencies lists 154.6300": the
+ids group leaves the frequency filter on 154.43 (its seeded p25 track), and the lanes group starts under it - the
+test's order, not the page.
