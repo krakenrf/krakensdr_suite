@@ -2883,6 +2883,60 @@ bool parse_fetch(const std::string& track, const std::string& t0, const std::str
     return true;
 }
 
+bool lane_audio(int64_t t0, int64_t t1, int cols, int64_t from, std::vector<std::vector<LanePiece>> groups, LaneAudioDone done) {
+    if (cols < 1 || t1 <= t0) return false;
+    {
+        // (not bounded by READ_Q_MAX: one LANES question a page is queued at most - bearing_history's post_question)
+        std::lock_guard<std::mutex> lk(rd_mu);
+        if (!g_running.load()) return false;
+        rd_fetches.push_back([t0, t1, cols, from, groups = std::move(groups), done = std::move(done)](sqlite3* db) {
+            if (!db) return done(false, {});
+            // (column i: [t0 + i w, t0 + (i + 1) w) s; a chunk's ms clipped to its piece, spread over the columns it meets)
+            const double W = 1000.0 * static_cast<double>(t1 - t0) / cols, T0 = 1000.0 * static_cast<double>(t0);
+            std::vector<std::string> out;
+            sqlite3_stmt* q = nullptr;
+            const bool ok = sqlite3_prepare_v2(db, "SELECT t, t_end FROM chunks WHERE track=? AND t>? AND t<? ORDER BY t", -1, &q, nullptr) == SQLITE_OK;
+            for (const auto& g : groups) {
+                std::vector<double> cov(static_cast<size_t>(cols), 0.0);
+                for (const auto& pc : g) {
+                    if (!ok) break;
+                    const int64_t a = pc[1] * 1000, b = pc[2] * 1000;
+                    sqlite3_bind_int64(q, 1, pc[0]);
+                    sqlite3_bind_int64(q, 2, a - FRAME_MS * CHUNK_PACKETS);
+                    sqlite3_bind_int64(q, 3, b);
+                    while (sqlite3_step(q) == SQLITE_ROW) {
+                        const double x = static_cast<double>(std::max<int64_t>(sqlite3_column_int64(q, 0), a)), y = static_cast<double>(std::min<int64_t>(sqlite3_column_int64(q, 1), b));
+                        if (!(y > x)) continue;
+                        const int i0 = std::max(0, static_cast<int>(std::floor((x - T0) / W))), i1 = std::min(cols - 1, static_cast<int>(std::floor((y - T0) / W)));
+                        for (int i = i0; i <= i1; i++) {
+                            const double ov = std::min(y, T0 + (i + 1) * W) - std::max(x, T0 + i * W);
+                            if (ov > 0) cov[static_cast<size_t>(i)] += ov;
+                        }
+                    }
+                    sqlite3_reset(q);
+                }
+                std::string h;
+                h.reserve(static_cast<size_t>(cols) * 2);
+                static const char* X = "0123456789abcdef";
+                for (int i = 0; i < cols; i++) {
+                    if (!ok || T0 + i * W < 1000.0 * static_cast<double>(from)) {
+                        h += "--";
+                        continue;
+                    }
+                    const int v = static_cast<int>(std::lround(255.0 * std::clamp(cov[static_cast<size_t>(i)] / W, 0.0, 1.0)));
+                    h += X[v >> 4];
+                    h += X[v & 15];
+                }
+                out.push_back(std::move(h));
+            }
+            if (q) sqlite3_finalize(q);
+            done(true, std::move(out));
+        });
+    }
+    rd_cv.notify_one();
+    return true;
+}
+
 bool fetch(const Fetch& f, FetchDone done) {
     if (f.ogg) return false;   // (ogg_open)
     {

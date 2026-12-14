@@ -383,6 +383,27 @@ open minute's stored seconds (as `BRG_HIST_NEXT` finds them); `0:0` holds a
 file not readable now (its days uncovered, flag 2). An ID / X at most the
 newest `span_max`. An older receiver answers none of these.
 
+Lanes by decimator, a moments window (2026-12-15; the status' `brg_hist.lanes`
+= 1 has `BRG_HIST_LANES` and the `L<vfo>` subject - it appears once an older
+store's rebuild has finished -, `brg_hist.play` = 1 has `BRG_HIST_ATS` and
+`pos`; full contract: `docs/dev/bearing-history.md`, "Lanes by decimator, a
+moments window"). The store keeps which decimator recorded which frequency
+when (runs, kept with the recording; a store from before is rebuilt from its
+rows, what stays unknown is the `earlier` lane). `L<vfo>` (0-15) is a subject
+of `BRG_HIST_Q` / `_AT` / `_NEXT` / `_ACT` / `_IDQ` (span mode only) / `_IDT`
+and of the export (`track=L<vfo>`, that decimator's DoA rows): the decimator
+across its retunes. Binary answers carry vfo -1 / track 0; JSON ones `"vfo":-1,
+"h":"L<v>"` with the track of the second found. Plain `<vfo>` is unchanged.
+
+| Command | Answer |
+|---|---|
+| `BRG_HIST_LANES:<req>:<t0>:<t1>:<cols 16-2000>` | `{"brg_hist_lanes":{req, t0, t1, cols, from, lanes:[{vfo, now, track?, mhz?, blocks:[{t0, t1, track, mhz[, k]}], act, aud?}], earlier?:{blocks, act, aud?}, blocks, cut, ok, ms}}`: per decimator (those existing now first) the blocks of time it fed one frequency (`t1` exclusive; neighbouring blocks narrower than a column merged: `track` 0, `mhz` null, `k` how many; at most 4000 over all lanes, the newest kept, `from` = where the answer is complete), `act` / `aud` = per column (oldest first, `[t0 + i*w, t0 + (i+1)*w)`) the share of its seconds heard / with stored audio, 2 hex digits (`ff` all), `--` = not known (before `from`, or a part that could not be read - `ok` false). `aud` absent while the audio store is not open. Over 400 days: `brg_hist_ids_err`. |
+| `BRG_HIST_ATS:<req>:<subject>:<t0>:<t1>[:<frame>]` | `{"brg_hist_ats":{req, h, t0, t1, at:[...], n, cut, ok, ms}}`: at most 120 s (else `brg_hist_ids_err`); `at` = for every stored second with a lobe (VFO / T / L) or a point (I / X), oldest first, exactly what `BRG_HIST_AT` answers for that second with bearing -1, without `req`. |
+
+Every found moment answer (`BRG_HIST_AT` of a VFO / T / L / I / X, `BRG_HIST_ATS`)
+also carries `"pos":{"lat","lon"}` (the station's place then) or null. An
+older receiver answers none of these and has no `lanes` / `play` key.
+
 **Protocol 3 (`brg_hist.v` = 3, 2026-11-25): archives and the bearing frames.**
 The full contract with examples is `docs/dev/bearing-history.md`, "Protocol 3".
 When the store reaches `BRG_HIST_MB` its oldest data moves into compressed
