@@ -5952,6 +5952,22 @@ chip render on the merged page; now `bhModeNow()`.
   (`bhSizeGen`, the window's width, the texts' lengths) - not per pointer move. The phone wraps as before; the same
   steps keep it to its two lines. The range bar under 480 px hides the heat map's name too (`.nar2`): one line over
   the graph's top, not two over its plot.
+- A NEXT answered `ok: false` (the receiver's fix round 3, TL_WIRE point 29: beyond `t` in that direction, or next
+  to the run found, the lanes are not known): not found - "Not known later / earlier", the clock stays, never LIVE
+  and never "Nothing ..."; found - gone there as before, "Next to it the recording is not known" said
+  (`bhNavOnNext`).
+- **The lanes of a view brought to now** (`bhLnStale`, the lanes' code, found by `t_ids_rx`): a view following the
+  present counted as fresh for `BH_LN_EVERY` (60 s) whatever its end - next heard reaching now from the past with
+  the same span kept the past's lanes up to a minute, and a picked ID's lane follow waited on them (the lane stayed
+  the one before). A live view is stale now also when the end ASKED (`ans.q1`; the receiver rounds the answer's to a
+  column) is farther from the view's end than the answer's age.
+
+**Left open** (found at the merge, not fixed): playing with a pick, a lane follow at the first second (the playhead's
+moment on the other lane: `bhLnSelect` -> `bhReconcile`) freezes the playhead's moment - `bhPin` stays at that second
+while the clock plays on, although the one ATS window asked holds every second (`t_ids_rx` "playing with the pick",
+reproduced with the receiver's window answer correct: 1201 on 460.125 at +2..+5 s, on 460.075 at +12..+15 s). Before
+the `bhLnStale` fix that check passed only because next heard had left the lane on D1, so no follow happened at the
+start of the play.
 
 ## Storage: what a row costs, what compression gives (the study, 2026-11-25)
 
@@ -9232,3 +9248,43 @@ found seven edge points. Outputs are in `ta/out_fix3_*.txt`, with the commit on 
   - the back-off's reset when the archive files change (names, readable / missing, sizes);
   - a gap only partly over live runs, which keeps its part before the first live run;
   - the next gap starting at the next turn after one succeeds.
+
+### The window as a timeline, round 2: the merge of the IDs and the map (2026-12-15)
+
+`tl-merge`: `tl-ids-s3` 250187f3 + `tl-map-s4` 7879d81d, then `tl-rx` (round 2's docs, then round 3: 60ddb574).
+What was resolved how: "The parts merged" above. The authors' suites were copied and run one at a time with the
+copies' paths, ports (295xx), test exe (`kdtl_g`) and commit moved; a check whose control is gone was ported, never
+deleted.
+
+Fake receiver (headless Chromium, real input), at d1df897b unless said:
+- the map author's: `t_p1` 14 / 14, `t_p2` 19 / 19, `t_p3` 31 / 31, `t_ln` 33 / 33, `t_map` 23 / 23, `t_rng` 23 / 23,
+  `t_file` 19 / 19 (its old-page check on 00a14c61; `rx_drive.sqlite` from `t_map_rx`);
+- the IDs author's `t_ids` 34 / 34; the merge's own `t_from` 8 / 8 (wire point 21), `t_nok` 9 / 9 (NEXT `ok`
+  false; the lanes of a view brought to now; no over-asking on a live 24 h view - 4 of 7 on the page before),
+  `s_tr` 50 / 50 (the transport at 1366 x 768 small, 1600 x 1000 small and maximised, 2560 x 1440 maximised and the
+  phone, with a pick, a range and the filter on: one line where it was one, nothing cut, nothing overlapping),
+  `s_lay` 15 / 15 (low, phone and maximised with sub-lanes, a range and the map in PAST);
+- mutants at 7a6f8187: `mut_map` + `mut_map_more` 10 / 10 killed; `mut_ln` 4 / 4 (after the port below);
+  `mut_ids` 6 / 10 - the four that survive (a lane probed with the 0:0 form, a lane asked over span_max, an ID
+  question per pointer move, the pick not its X handle) survive on the IDs author's own page 250187f3 as well:
+  gaps of `t_ids`, not of the merge (the first is an equivalent mutant: no caller wants a lane's probe);
+- budgets at 7a6f8187 (`t_budget_ln`, `t_budget_map`, `t_budget_ids` with 4 lanes, up to 9 sub-lanes and a pick):
+  every scrub / wheel / ruler-drag p95 under 5 ms (at most 3.5 ms).
+
+Ports: `t_p3`'s R-live check (`bhHolds` is gone: no tag, nothing held, no moment marks, the plot not fed);
+`t_budget_ln` / `t_budget_map` (the IDs select `bhIdSetMode` is gone: guarded); the IDs suites' setup (`bhFilesSet`
+for the removed `bhSetMode`); `t_ln`'s lit / dim check (the brightest column over 4 min around each time - one
+column could fall in the fake's silent 40 s of each 120: failed by the time of the run), its closed-D2 playhead (a
+heard second; `.get` - a key left undefined is a FAIL, not a KeyError) and its R-shown check (read in the same task
+as the release: 0.3 s later the page had asked again and mended a wrong answer, so the R-shown mutant survived);
+`t_ids_rx`'s adsb check (polled until the list's head and the sub-lanes' note say the list's own "N of M listed",
+and failed rather than skipped when 1090 is missing). `t_ln` passed 5 runs of 5 after the ports.
+
+The real TEST receiver (`kdtl_g` of the tip's C++, fake heimdall): `t_map_rx` 24 / 24, `t_ln_rx` 9 / 9,
+`t_tl_rx2 ats` 15 / 15 (each at 7a6f8187 and again at d1df897b with 60ddb574's receiver); `t_ids_rx` 14 / 15 -
+first its next heard (the lane follow at a moment near now: the `bhLnStale` fix above), with the fix its playing
+with the pick (left open above).
+
+Not run: the older suites (`idb/`, `t_rc`, `t_walk*`, `t_sparse`, `t_trunk`, `t_compat*`), a receiver of 804a3c4a,
+the bearing audio's suites (its branch is not merged here).
+

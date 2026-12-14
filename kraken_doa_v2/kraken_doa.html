@@ -43340,7 +43340,10 @@ function bhLnStale() {
   if (!A) return true;
   const [, t1, span] = bhRange();
   if (Math.abs((A.t1 - A.t0) - Math.ceil(span)) > 2 || A.cols !== bhLnColsOf()) return true;
-  if (bhLive()) return performance.now() - A.got >= BH_LN_EVERY;
+  // (following the present: asked again each BH_LN_EVERY - and at once when its end is not where the present has
+  // moved it since (the end asked - the receiver may round the answer's to a column): a view brought to now from the past, same span - next heard reaching now - kept the past's lanes
+  // up to a minute, a lane follow waiting on them)
+  if (bhLive()) { const age = performance.now() - A.got; return age >= BH_LN_EVERY || Math.abs((A.q1 !== undefined ? A.q1 : A.t1) - Math.ceil(t1)) > age / 1000 + 2; }
   return Math.abs(A.t1 - Math.ceil(t1)) > 1;
 }
 // asked after BH_LN_DEB of calm (force: the view changed - bhViewSet)
@@ -43389,7 +43392,7 @@ function bhOnLanes(m) {
     .map(l => ({vfo: l.vfo, now: !!l.now, track: Number.isSafeInteger(l.track) && l.track > 0 ? l.track : 0, mhz: l.mhz !== null && Number.isFinite(+l.mhz) ? +l.mhz : null,
                 blocks: bhLnBlocks(l.blocks), act: bhLnCols(l.act, cols), aud: typeof l.aud === 'string' ? bhLnCols(l.aud, cols) : null}));
   const E = m.earlier && typeof m.earlier === 'object' ? {blocks: bhLnBlocks(m.earlier.blocks), act: bhLnCols(m.earlier.act, cols), aud: typeof m.earlier.aud === 'string' ? bhLnCols(m.earlier.aud, cols) : null} : null;
-  bhLn.ans = {req: m.req, t0, t1, cols, from: Number.isFinite(+m.from) ? +m.from : t0, cut: !!m.cut, ok: m.ok !== false, lanes, earlier: E, got: performance.now(), now: bhNow()};
+  bhLn.ans = {req: m.req, t0, t1, q1: f.t1, cols, from: Number.isFinite(+m.from) ? +m.from : t0, cut: !!m.cut, ok: m.ok !== false, lanes, earlier: E, got: performance.now(), now: bhNow()};
   for (const l of lanes) if (!l.now) bhLn.seen.add(l.vfo);
   bhLn.err = '';
   bhLn.img.clear();
