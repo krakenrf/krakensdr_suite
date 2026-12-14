@@ -73,6 +73,7 @@ constexpr int64_t BOUND_MS = 60000;         // the size limit is checked this of
 int64_t floor_div(int64_t a, int64_t b) { return a >= 0 ? a / b : -((-a + b - 1) / b); }
 constexpr int64_t CLOSE_LAG_MS = 1500;      // a second is closed this long after its end (frames come late)
 constexpr int64_t RETUNE_GRACE_MS = 6000;   // after a VFO moved: not watched while its DoA is stale
+constexpr int64_t LANE_CLIP_S = 10;         // (BRG_HIST_LANES) blocks of a lane overlapping less: the newer one starts where the older ends
 constexpr int64_t GONE_MS = 3000;           // a VFO not seen this long lets go of its track
 // IDs (bearing_ids.hpp): an open piece leaves memory this long after its minute's end once written (its late results
 // - a frame waits FRAME_WAIT_S 6 s for its talker, a packet is reported 1-2 s after the air - come before; a later one
@@ -945,6 +946,7 @@ using SK = std::pair<int64_t, int64_t>;   // (track, epoch s / minute start s)
 
 // ---- the archives as the readers see them --------------------------------------
 constexpr uint32_t TRAILER_MAGIC = 0x33544852;   // the protocol-3 trailer of a histogram ("RHT3")
+constexpr uint32_t LANE_FROM_MAGIC = 0x31464c52;  // after it, a lane's BRG_HIST_Q: where reading stopped ("RLF1" + double)
 
 bool day_files_now(const std::string& day, const std::string& store, std::vector<arch::FileInfo>* out, int* code, std::string* err,
                    std::vector<std::string>* missing = nullptr);
@@ -2544,12 +2546,28 @@ struct Worker {
             else o.push_back(x);
         rb_gaps_.swap(o);
     }
+    // the gaps tried again while running: at most every RB_RETRY_MS, once every file of this store reads (the run loop)
+    void rb_retry_tick() {
+        if (!rb_on_ && !rb_gaps_.empty() && db.db && steady_ms() - rb_try_ms_ >= RB_RETRY_MS) {
+            rb_try_ms_ = steady_ms();
+            rb_plan_gaps(true);
+        }
+    }
+    // where the rebuild's part not done yet starts: an hour before its position, or the oldest stretch still open (fix
+    // round 2, B1: a decimator recording without a break keeps its stretch open - no run written for it yet - from
+    // the stretch's first minute on)
+    int64_t rb_unknown_lo() const {
+        int64_t lo = floor_div(rb_at_, 3600) * 3600 - 3600;
+        for (const auto& [tr, v] : rb_open_)
+            if (!v.empty()) lo = std::min(lo, v.front().m);
+        return std::max(rb_lo_, lo);
+    }
     // [a, b) meets a span whose lanes are not known: a gap, or the rebuild's part not done yet
     bool lane_unknown(int64_t a, int64_t b) const {
         for (const auto& [x, y] : rb_gaps_)
             if (x < b && a < y) return true;
         if (rb_on_ && rb_at_ < rb_hi_) {
-            const int64_t lo = std::max(rb_lo_, floor_div(rb_at_, 3600) * 3600 - 3600);   // (the stretches still open: back an hour)
+            const int64_t lo = rb_unknown_lo();
             if (lo < b && a < rb_hi_) return true;
         }
         return false;
@@ -2559,7 +2577,7 @@ struct Worker {
         for (const auto& [x, y] : rb_gaps_)
             if (x < b && a < y) f(std::max(a, x), std::min(b, y));
         if (rb_on_ && rb_at_ < rb_hi_) {
-            const int64_t lo = std::max(rb_lo_, floor_div(rb_at_, 3600) * 3600 - 3600);
+            const int64_t lo = rb_unknown_lo();
             if (lo < b && a < rb_hi_) f(std::max(a, lo), std::min(b, rb_hi_));
         }
     }
@@ -2579,7 +2597,8 @@ struct Worker {
         snprintf(sql_, sizeof sql_, "DELETE FROM lanes WHERE src=1 AND t0>=%lld AND t0<%lld", static_cast<long long>(rb_lo_), static_cast<long long>(rb_hi_));
         db.exec("BEGIN");
         db.exec(sql_);
-        snprintf(sql_, sizeof sql_, "INSERT OR REPLACE INTO meta(key, value) VALUES('lanes_rb', '%lld %lld %lld')", static_cast<long long>(rb_lo_),
+        // (" g": a gaps' retry - one cut short by a stop is resumed with the status' lanes kept: fix round 2, C6)
+        snprintf(sql_, sizeof sql_, "INSERT OR REPLACE INTO meta(key, value) VALUES('lanes_rb', '%lld %lld %lld g')", static_cast<long long>(rb_lo_),
                  static_cast<long long>(rb_hi_), static_cast<long long>(rb_k_));
         db.exec(sql_);
         db.exec("COMMIT");
@@ -2604,8 +2623,11 @@ struct Worker {
         for (const auto& [seq, f] : rec.files)
             for (const auto& sg : f.segs) maxk = std::max(maxk, sg.k1);
         long long lo = 0, hi = 0, k = 0;
+        bool retry = false;
         if (!rb.empty() && std::sscanf(rb.c_str(), "%lld %lld %lld", &lo, &hi, &k) == 3) {
-            // (a rebuild cut short by a stop: done again)
+            // (a rebuild cut short by a stop: done again - a gaps' retry as a retry: the lanes stay shown, the part
+            // not done yet unknown in the answers)
+            retry = rb.back() == 'g';
         } else if (lk.empty()) {
             lo = 0;
             hi = now_ms() / 1000;
@@ -2657,12 +2679,16 @@ struct Worker {
         snprintf(sql_, sizeof sql_, "DELETE FROM lanes WHERE src=1 AND t0>=%lld AND t0<%lld", lo, hi);
         db.exec("BEGIN");
         db.exec(sql_);
-        snprintf(sql_, sizeof sql_, "INSERT OR REPLACE INTO meta(key, value) VALUES('lanes_rb', '%lld %lld %lld')", lo, hi, k);
+        snprintf(sql_, sizeof sql_, "INSERT OR REPLACE INTO meta(key, value) VALUES('lanes_rb', '%lld %lld %lld%s')", lo, hi, k, retry ? " g" : "");
         db.exec(sql_);
         db.exec("COMMIT");
         rb_open_.clear();
         rb_n_ = 0;
         rb_on_ = true;
+        if (retry) {
+            rb_retry_ = true;
+            g_lanes_ready = true;
+        }
         if (oldest != INT64_MAX && rb_at_ < rb_hi_) std::cout << "Bearing history: rebuilding which decimator recorded what (lanes) from the stored rows" << std::endl;
     }
     // a stretch's runs (attr filled) into out
@@ -2984,10 +3010,7 @@ struct Worker {
                 bounded_ms = ts;
             }
             // (lanes by decimator: the rebuild - steps of an hour of the span, ~100 ms of them a turn; not in a playback)
-            if (!rb_on_ && !rb_gaps_.empty() && !sandbox && db.db && steady_ms() - rb_try_ms_ >= RB_RETRY_MS) {
-                rb_try_ms_ = steady_ms();
-                rb_plan_gaps(true);
-            }
+            if (!sandbox) rb_retry_tick();
             if (rb_on_ && !sandbox && db.db) {
                 const int64_t s0 = steady_ms();
                 while (rb_on_ && steady_ms() - s0 < 100) rb_step();
@@ -3010,7 +3033,7 @@ struct Worker {
     std::string hist_msg(uint32_t req, int vfo, int64_t tr, int64_t t0, int64_t t1, int rows, int frame, bool from_secs, double bin, int north, int arr,
                          uint32_t hflags, std::vector<float>& cell, std::vector<float>& marg, const std::vector<double>& mon, const std::vector<double>& onn,
                          const std::vector<int>& snr, const std::vector<double>& covn, const std::vector<double>& covd,
-                         const std::vector<uint8_t>* keep = nullptr) {
+                         const std::vector<uint8_t>* keep = nullptr, const int64_t* lane_from = nullptr) {
         float vmax = 0;
         for (int r = 0; r < rows; r++)
             for (int k = 0; k < BINS; k++) {
@@ -3063,6 +3086,12 @@ struct Worker {
         put<double>(m, static_cast<double>(at1));
         put<double>(m, static_cast<double>(trimmed));
         for (int r = 0; r < rows; r++) m += static_cast<char>(covd[r] > 0 ? std::lround(255.0 * std::clamp(covn[r] / covd[r], 0.0, 1.0)) : 0);
+        // (a lane's: where reading stopped - fix round 2, C3; after the trailer, which a page reads from the start
+        // and checks with >=: an older page never sees it)
+        if (lane_from) {
+            put<uint32_t>(m, LANE_FROM_MAGIC);
+            put<double>(m, static_cast<double>(*lane_from));
+        }
         return m;
     }
 
@@ -3212,8 +3241,10 @@ struct Worker {
     int64_t lane_rows_mins(const TrackIvs& bt, int64_t t0, int64_t t1, unsigned frames, int64_t slab, FR f, FC commit, bool* bad) {
         bool first = true;
         const int64_t m0 = t0 - 59;
-        for (int64_t hi = t1; hi > m0; hi -= slab) {
-            const int64_t lo = std::max(m0, hi - slab);
+        // (fix round 2, C2: the first slab - read whatever it costs - at most a day; the others slab long)
+        for (int64_t hi = t1, lo = 0; hi > m0; hi = lo) {
+            lo = std::max(m0, hi - (first ? std::min<int64_t>(slab, 86400) : slab));
+            if (lo - m0 < 60) lo = m0;   // (the minutes started before t0 with the slab before them: the oldest row whole)
             bool lim = false;
             for (const auto& [tr, iv] : bt) {
                 if (!meets_ivs(iv, lo, hi + 60)) continue;
@@ -3347,7 +3378,7 @@ struct Worker {
             // (rows older than `from` empty: what a cut slab left is not used - the commit never ran for it)
         }
         if (bad || lane_unknown(t0, t1)) hflags |= 2;
-        return hist_msg(req, -1, 0, t0, t1, rows, frame, from_secs, bin, north, arr, hflags, cell, marg, mon, onn, snr, covn, covd);
+        return hist_msg(req, -1, 0, t0, t1, rows, frame, from_secs, bin, north, arr, hflags, cell, marg, mon, onn, snr, covn, covd, nullptr, &from);
     }
     // BRG_HIST_AT of a lane: the second whose lobe is strongest at b (b < 0: the one nearest the middle) among the lane's
     // seconds in [t0, t1], read newest slab first within LANE_READ_MAX (and 50,000 seconds looked at): "cut" true =
@@ -5759,20 +5790,36 @@ struct Worker {
             if (v < 0) continue;   // (the earlier lane: one block per track and stretch)
             // neighbouring blocks each narrower than a column: one block, track 0, k of them
             std::vector<B> o;
-            // (fix round 1, C6: blocks of one lane that overlap - rebuilt runs, at minute resolution, of a decimator that
-            // changed frequency within a minute; a clock step - are one block too: a lane is one frequency at a time,
-            // never two blocks over the same second)
-            for (const auto& x : out) {
-                const bool nar = static_cast<double>(x.b - x.a) < w;
-                if (!o.empty() && x.a < o.back().b) {
-                    o.back().b = std::max(o.back().b, x.b);
-                    o.back().k += x.k;
-                    o.back().narrow = o.back().narrow && nar;
+            // (fix round 1, C6; round 2, B2) blocks of one lane never overlap - a lane is one frequency at a time. A live
+            // retune overlaps by a few seconds (the old frequency's frames still on their way): under LANE_CLIP_S the
+            // newer block starts where the older ends - the divider at the old frequency's last second -, both keep
+            // their tracks. A longer overlap (rebuilt runs, at minute resolution, of a decimator that changed frequency
+            // within a minute; a clock step back) is not known in its order: ONLY the overlap is a block of track 0,
+            // k 2; before and after it each block keeps its track
+            std::vector<B> nv;
+            for (B x : out) {
+                if (!nv.empty() && x.a < nv.back().b && nv.back().b - x.a < LANE_CLIP_S && x.b > nv.back().b) x.a = nv.back().b;
+                if (nv.empty() || x.a >= nv.back().b) {
+                    nv.push_back(x);
                     continue;
                 }
+                // (three at once: the part of x over the pieces before the last is in an overlap block already)
+                if (x.a < nv.back().a) x.a = nv.back().a;
+                if (x.b <= x.a) continue;
+                B A = nv.back();   // (x.a < A.b, A.a <= x.a)
+                nv.pop_back();
+                if (x.a > A.a) nv.push_back({A.a, x.a, A.track, A.k, false});
+                const int64_t e = std::min(A.b, x.b);
+                nv.push_back({x.a, e, 0, std::max(2, A.k + x.k), false});
+                if (x.b > e) nv.push_back({e, x.b, x.track, x.k, false});
+                else if (A.b > e) nv.push_back({e, A.b, A.track, A.k, false});
+            }
+            // neighbouring blocks each narrower than a column: one block, track 0, k of them
+            for (const auto& x : nv) {
+                const bool nar = static_cast<double>(x.b - x.a) < w;
                 if (nar && !o.empty() && o.back().narrow && static_cast<double>(x.a - o.back().b) < w) {
                     o.back().b = std::max(o.back().b, x.b);
-                    o.back().k += 1;
+                    o.back().k += x.k;
                     continue;
                 }
                 o.push_back(x);
@@ -6077,8 +6124,12 @@ struct Worker {
         const bool cut = lim || rd_end();
         if (bad) ok = false;
         if (r.started && !r.done) r.finish();
-        // (fix round 1, A3: the part searched meets a span whose lanes are not known)
-        if (lane_unknown(asc ? t + 1 : std::min(reached, edge), asc ? std::max(reached, edge) + 1 : t)) ok = false;
+        // (fix round 1, A3: the part searched meets a span whose lanes are not known - round 2, C1: only the part
+        // searched, up to the run found; nothing found: to where the search stopped, or the lane's far end)
+        {
+            const int64_t far = r.started ? (asc ? r.t1 : r.t0) : cut ? reached : edge;
+            if (asc ? lane_unknown(t + 1, std::max(t + 1, far) + 1) : lane_unknown(std::min(far, t), t)) ok = false;
+        }
         int64_t to;
         if (r.started) to = asc ? r.t1 : r.t0;
         else if (cut) to = reached != t ? reached : (asc ? t + 1 : t - 1);

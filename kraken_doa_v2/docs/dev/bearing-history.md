@@ -3130,8 +3130,19 @@ rebuilt; `vfo` -1 means the decimator is not known (rebuilt only).
     - frames of several decimators, or no frames on one side: not known, so `vfo` -1. This is the
       "earlier" lane, never guessed.
   - Rebuilt runs have minute resolution.
+  - Rebuilt runs take their ids from the live writer's counter (`lane_next_`), never SQLite's own. Before
+    fix round 1 (A1) the live writer's next run could take a rebuilt run's id and replace it
+    (`INSERT OR REPLACE`), so the old part lost its lanes in the same session.
   - A stop cuts the rebuild short: meta `lanes_rb` stays, and the next start deletes its `src 1` runs and
     does it again.
+  - **A part it could not read** (an archive not readable then, a record incomplete; fix round 1, A3): the
+    hour's stretches are closed, and the hour is kept in meta `lanes_gap` ("lo hi;lo hi", merged). The rebuild
+    then finishes and `lanes: 1` appears, but the gap's lanes are **not known**. They are rebuilt (`rb_plan_gaps`:
+    the gap's `src 1` runs deleted, rebuilt as above) at the next start, and every `RB_RETRY_MS` (10 min)
+    while running once every file of this store reads again. Pruning drops the gap's part below the recording.
+  - **Lanes not known** (`lane_unknown`): a gap, and while a rebuild runs, the part it has not reached (from
+    an hour before its position to its end). Every lane answer marks such a span (below); none draws it as
+    silence.
   - Measured: 99.2 % of the watched seconds were attributed, 0.8 % were "earlier", 0 to a wrong decimator.
 
 **`BRG_HIST_LANES:<req>:<t0>:<t1>:<cols>`** → `{"brg_hist_lanes":{req, t0, t1, cols, from, lanes:[...],
@@ -3140,18 +3151,28 @@ reader (`baud::lane_audio`).
 - **Arguments.** `t0` < `t1` are epoch seconds (a fraction is floored); `cols` is 16-2000. A span over 400
   days is refused (`brg_hist_ids_err`, q `BRG_HIST_LANES`). Malformed forms get no answer.
 - **Columns run oldest first.** Column i is `[t0 + i·w, t0 + (i+1)·w)`, with `w = (t1 - t0) / cols`.
-- **Which lanes.** `lanes` lists every decimator that exists now (`now` true; `track` / `mhz` only while it
-  records now - its track's live VFO), then every other one with a run in the span, by index. A lane
-  without a run in the span has `blocks` [].
+- **Which lanes.** `lanes` lists every decimator that exists now (`now` true), then every other one with a
+  run in the span, by index. A lane without a run in the span has `blocks` [].
+- **`track` / `mhz`** only while the decimator records now: the recording on, not a debug playback, its
+  track's live VFO, and the decimator seen within `GONE_MS` (3 s). Absent otherwise (fix round 1, B5: before,
+  they stayed while the recording was off).
 - **Blocks** (`{t0, t1, track, mhz}`, `t1` exclusive):
   - in time order, clipped to the span;
   - one decimator's runs on one track that touch are one block;
   - a block still being recorded (its decimator feeds that track now, its end within 30 s of now) ends at
     the receiver's present;
   - neighbouring blocks that are each narrower than a column (and less than a column apart) are merged into
-    `{t0, t1, "track":0, "mhz":null, "k":n}`; a single narrow block keeps its track.
+    `{t0, t1, "track":0, "mhz":null, "k":n}`; a single narrow block keeps its track;
+  - **blocks of one lane never overlap** (fix round 1, C6). Rebuilt runs have minute resolution, so a
+    decimator that changed frequency inside a minute has two runs over that minute, and a clock step back
+    can overlap two live runs. Overlapping blocks are one block `{t0, t1, "track":0, "mhz":null, "k":n}`:
+    within that stretch the order of the frequencies is not known. The `L<v>` forms over such a stretch
+    answer from every track of it (each run counts on its own track). A live retune overlaps by a few
+    seconds (the old frequency's frames still on their way): an overlap under `LANE_CLIP_S` (10 s) ends the
+    older block where the newer starts, and both keep their tracks. Rebuilt runs overlap by whole minutes.
 - **`earlier`** (absent when there are none): `{blocks, act, aud?}` with no `vfo` / `now`. It has one block
-  per track and stretch, and its blocks are not merged.
+  per track and stretch, and its blocks are not merged. It is also present, possibly with `blocks` [], when
+  the span meets lanes not known (above), so that a span without any lanes still shows `--` there.
 - **The block cap.** At most 4000 blocks over all lanes. Beyond that, `cut` is true, the newest blocks are
   kept, `from` is the end of the newest block dropped, and the blocks are clipped to it. Otherwise `from` is
   `t0`.
@@ -3167,15 +3188,24 @@ reader (`baud::lane_audio`).
   a part that could not be read:
   - an archive of a track that failed: the lane's runs on that track in that slab;
   - a heard minute whose seconds are nowhere: that minute;
-  - the runs themselves not read: every column.
+  - the runs themselves not read: every column;
+  - lanes not known (the rebuild's gap, or its part not reached yet): those columns in EVERY lane and in
+    `earlier` (fix round 1, A3).
 
   `ok` is false in each of these cases. The reader knows these parts, so it never draws them as silence.
+  A column that is `--` in a lane's `act` is `--` in its `aud` too.
 - **`aud`**: the same per column for the seconds with stored audio (the audio store's `chunks` by track,
   `t` .. `t_end` ms, clipped to the lane's runs).
   - The key is absent while the audio store is not open: audio never switched on since the start, or no
     store. With audio off but a store, it is present.
   - The audio read is not bounded by the read limit: a track's chunks in the lane's runs, by the index
     `chunks_track`. The audio store's own size limit bounds it to ~70 h of audio at 500 MB.
+  - It waits on the audio reader behind every `GET /bearing_audio` and `BRG_AUD_Q` (they never wait for a
+    lane), one per page: a newer LANES question of the page replaces the one waiting, which then gets no
+    answer (its question was superseded at the history's queue too). Fix round 1, C8: before, every one was
+    queued with the fetches, without a bound.
+  - A run's chunks that the audio store could not read (a damaged file, an I/O error, the store locked past
+    the reader's 2 s) make that run's columns `--` (C9). The audio store not opening at all: every column `--`.
 
 **`L<vfo>`, a lane as a subject** (`vfo` 0-15; 16+ is refused as an unknown VFO where the form refuses, else
 malformed). It means the union over the decimator's runs of (that run's track, that run's time). Plain
@@ -3184,14 +3214,32 @@ slot per page (`Q_LANE`), shared with BRG_HIST_LANES, so a page asking `0` and `
 with the other.
 - **`BRG_HIST_Q:<req>:L<v>:...`**: one histogram across the retunes. The header has `vfo` -1 and `track` 0.
   Per-second rows take each second from the track the decimator was on then. Minute rows take every minute
-  meeting a run of the lane on its track (the minute rule above). The north vote looks at the runs' seconds.
-- **`BRG_HIST_AT:<req>:L<v>:...`**: `{"brg_hist_at":{req, "vfo":-1, "h":"L<v>", track, ...}}`. `track` and
-  `mhz` are those of the second found; `track` is 0 when nothing is found. `:1` (IDs) asks about the found
-  second's track.
-- **`BRG_HIST_NEXT`**: `vfo` -1, `track` 0, `h` "L<v>". It walks the runs away from `t` (`lanes_vt`), and
-  each run's heard minutes and seconds inside the run (as for a track). A break between runs is a break of
-  heard seconds. It reads within `NAV_READ_MAX`; `to` / `cut` mean what they mean for a track. When nothing
-  is found and nothing is cut, `to` is the lane's last (forwards) or first (backwards) second.
+  meeting a run of the lane on its track (the minute rule above). The north vote looks at the runs' newest
+  seconds in the store.
+  - **Read once per track and bounded** (`lane_histogram`, fix round 1, A2): newest first in slabs (1 h for
+    second rows; for minute rows a day or an eighth of the span). In a slab every track of the lane is read
+    ONCE over the slab and its rows kept where a run covers them. Before, every run was read on its own,
+    which re-read the same archive blocks hundreds of times for a hopping decimator (the reviewer's 34 s).
+  - Within `LANE_READ_MAX` (12 MiB, charged per row read); the first slab is read whatever it costs. A
+    slab not read whole is not used: trailer flag **16** (cut), the rows from row 0 (newest) to the oldest
+    slab read are whole, the older rows are empty. **A page draws the empty older rows as unknown**, never
+    as silence. Trailer flag 2: an archive not readable, or the span meets lanes not known.
+- **`BRG_HIST_AT:<req>:L<v>:...`**: `{"brg_hist_at":{req, "vfo":-1, "h":"L<v>", track, ..., cut, ok}}`.
+  `track` and `mhz` are those of the second found; `track` is 0 when nothing is found. `:1` (IDs) asks about
+  the found second's track.
+  - Read as BRG_HIST_Q of a lane (`lane_at`): newest slabs first, each track once per slab, within
+    `LANE_READ_MAX` and at most 50,000 seconds looked at. `cut` true: the moment is the best of the newest
+    part read. `ok` false: an archive not readable, or the span meets lanes not known.
+  - A tie goes to the older second, as for a track.
+- **`BRG_HIST_NEXT`**: `vfo` -1, `track` 0, `h` "L<v>". It walks away from `t` in slabs of an hour
+  (`lane_next`, fix round 1, C7): in a slab every track of the lane is read once (its heard minutes; the
+  seconds of a minute only when a run covers it in part or it is not wholly heard), the lane's heard seconds
+  of the slab put together and offered in reading order. Stretches without a run are skipped (the next run
+  by the `lanes` index). A break between runs is a break of heard seconds. It reads within `NAV_READ_MAX`,
+  the first slab whole; a slab not read whole is not used. `to` / `cut` mean what they mean for a track. When
+  nothing is found and nothing is cut, `to` is the lane's last (forwards) or first (backwards) second. `ok`
+  false: an archive not readable, or the part searched meets lanes not known. Before, each run was read
+  on its own (`each_heard_min` once per run: 1.06 s, 6.3 MB on the reviewer's hop store).
 - **`BRG_HIST_ACT`**: binary type 12 sub 4 with `vfo` -1 and `track` 0, with the heard counts as LANES `act`
   on the ACT grid (rows newest first). `0:0` means the lane's runs' whole span, in whole minutes.
 - **`BRG_HIST_IDQ`**:
@@ -3202,16 +3250,20 @@ with the other.
     follows it everywhere); `hs` lists its I handles on the lane's tracks.
   - `first` / `last` / `recorded` / `label` come from the directory entries of those tracks.
   - Every point of the span's pieces is read (a minute can straddle a run's edge), newest minute first,
-    within `ID_READ_MAX` (`cut`: the newest part).
+    within `ID_READ_MAX` (`cut`: the newest part). `ok` false also when the span meets lanes not known.
 - **`BRG_HIST_IDT`**: binary type 12 sub 3 with `vfo` -1 and `track` 0. Each trace's handle field is the X
   handle, followed by the ID text, with means from the points inside the runs. The optional handle list
-  takes X handles; I handles are ignored. Cap and flags are as for a track.
+  takes X handles; I handles are ignored. Cap and flags are as for a track (flag 2 also over lanes not
+  known). Rows run newest first, as BRG_HIST_Q's.
 - **The export.** The route `track=L<v>` and `BRG_HIST_EXPORT:<t0>:<t1>:L<v>:<fmt>:<name>` give the legacy
   rows of that decimator in the span (`recs.vfo`). The count is exact: store rows by `vfo`, archive blocks
   decoded and counted by `vfo`. So the progress reaches 100 %, and a lane with no rows answers 404 "no DoA
   rows in this span", as a track does. Rows rebuilt from seconds (spans from before the DoA rows were kept)
   name no decimator, so a lane's export neither counts nor writes them. A step reads at most 8 chunks' worth
-  of rows, passing over the other decimators'.
+  of rows, passing over the other decimators'. It reads `recs.vfo`, not the lanes, so lanes not known do not
+  change it. An archive of this store that cannot be read is 500 "read error: the archive <name> could not be
+  read now ...: try again", never 404 (tested: the span inside the file, a span before any recording, and a
+  decimator with no rows - an unreadable file's span is not known, so it meets every span).
 - The audio forms take a track: a block names its track.
 
 **`BRG_HIST_ATS:<req>:<subject>:<t0>:<t1>[:<frame>]`** → `{"brg_hist_ats":{req, h, t0, t1, at:[...], n,
@@ -3224,6 +3276,8 @@ cut, ok, ms}}`, for every subject kind.
   - `L`: `{"vfo":-1,"h":"L<v>","track":...}`;
   - each followed by AT's members from `found` on, including `pos`.
   - `I` / `X`: id_at's / x_at's object for that second, including its own `"cut":false`.
+- `ok` is false when a part could not be read; for `I` / `X` that is the points' archive (fix round 1, B4:
+  before, `ok` stayed true). BRG_HIST_AT of `I` / `X` now carries `"ok"` too, false in the same case.
 - A VFO / track / lane has an entry only for seconds with a lobe (frames). A watched but silent second, for
   which AT answers `found:false`, has none. An ID has an entry for each second with a point of it.
 - It is one reading of the window (`each_sec` per track part, or one `each_piece_x` pass with the first
@@ -3249,28 +3303,50 @@ daily, 63 MB of store and archives; the best of 3; `t_lanes cost 7 50`):
 | LANES, 500 columns | 1 day (coarse: 173 s) | 2 | 5 KB |
 | LANES, 2000 columns | 1 hour | 12 | 0.3 MB |
 | LANES, 2000 columns, a trunk follower's hour (~400 blocks) | 1 hour | 19-20 | - |
-| BRG_HIST_Q `L3` (336 runs), 500 rows | 7 days | 192 | (unbounded, as a track) |
+| BRG_HIST_Q `L3` (336 runs), 500 rows | 7 days | 29 (was 192) | 4.2 MB (LANE_READ_MAX 12 MiB) |
 | BRG_HIST_Q `T<track>` (as before), 500 rows | 7 days | 21 | |
 | BRG_HIST_ACT `L3`, 2000 rows | 7 days / 1 day (fine) | 6 / 57 | 14 KB / 1.7 MB |
-| BRG_HIST_NEXT `L3` backwards from the end, gap 5 | - | 0.3 | 6 KB |
-| BRG_HIST_NEXT `L3` forwards from the start, gap 600 (one run of 7 days) | - | 224 (cut, asked again) | 6.2 MB |
+| BRG_HIST_NEXT `L3` backwards from the end, gap 5 | - | 4.6 (was 0.3: a whole hour's slab now) | 130 KB |
+| BRG_HIST_NEXT `L3` forwards from the start, gap 600 (one run of 7 days) | - | 237 (cut, asked again) | 6.3 MB |
 | BRG_HIST_AT `T1` / `L3`, one second | - | 0.1 / 0.1 | |
 | BRG_HIST_ATS `T1` / `L3` across a retune, 120 s | - | 0.4 / 4.4 | |
 | BRG_HIST_ATS `L3`, 120 s 3 days back (archived) | - | 5.3 | |
 
+The 7-day rows were measured again after fix round 1 (`ta/out_fix1_cost7.txt`); the others did not change.
+**A hopping decimator** (the reviewer's store, fix round 1: VFO 0 a trunk follower hopping every 2-5 s over
+40 frequencies, 20,229 runs a day, archived every 6 h / daily; `t_rev hop <h> <arch h>`, load 4-7):
+
+| Answer | 24 h / 6 h | 72 h / 24 h | 168 h / 24 h | Before (24 h) |
+|---|---|---|---|---|
+| BRG_HIST_Q `L0` whole span, 500 rows (minutes) | 42 ms | 118 ms (cut) | 143 ms (cut) | 9.8 s |
+| BRG_HIST_Q `L0` last 24 h, 2000 rows (seconds) | 230 ms (cut, 12.6 MB) | 159 ms (cut) | 163 ms (cut) | 34.2 s |
+| BRG_HIST_AT `L0` whole span, b -1 / 90 | 208 / 217 ms (cut) | 134 / 141 ms | 159 / 169 ms | 30-33 s |
+| BRG_HIST_AT `T<track>` whole span (as before) | 70 ms | 66 ms | 70 ms | |
+| BRG_HIST_NEXT `L0` from the start, gap 600 | 137 ms, 2.2 MB | - | - | 1,058 ms, 6.3 MB |
+| BRG_HIST_ACT `L0` whole span, 2000 rows | 121 ms | 23 ms | 67 ms | |
+| BRG_HIST_ATS `L0`, 120 s | 1.3 ms | 1.5 ms | 1.8 ms | 46.8 ms |
+
+(NEXT after C7 on the 24 h store only; the 72 / 168 h runs predate it: 520 / 668 ms.)
+
 Under the read limit an answer takes a bounded time whatever the store. A page asks for LANES when its view
 changes (debounced) and at most once a minute otherwise, so the costliest answer, a view of 1-1.5 days at 2000
 columns (per-second columns), takes about a quarter-second of the worker at worst, once per view. A lane's
-BRG_HIST_Q reads each run as a part (a frequently retuned decimator is ~10x a track over 7 days); it has no read
-limit, like a track's. Longer
+BRG_HIST_Q and BRG_HIST_AT read each track once per slab within `LANE_READ_MAX` (fix round 1, A2), so no lane
+question holds the worker longer than ~0.25 s at load ~5 on this machine (the bound reached: 12 MiB counted,
+the reviewer's hop store below) - about one X handle's step. Longer
 spans read minute counts (the `mins_on` index and archived minute columns) and cost a few ms; what they
 lose is the minute rule above. An ATS window of 120 s costs about as much as 5-50 BRG_HIST_AT questions of
 one second (one reading of the window instead of 120).
 
 **Not done / limits.**
-- The minute-resolution rule of the rebuild.
+- The minute-resolution rule of the rebuild (overlaps shown as one block of unknown order).
 - A hand-deleted middle archive leaves its runs.
-- The `aud` read has no read limit (bounded by the audio store's size).
+- The `aud` read has no read limit (bounded by the audio store's size); it waits behind the audio fetches,
+  one per page.
+- A lane's BRG_HIST_Q / AT over a long span of a hopping decimator is cut (flag 16 / `cut`): the page draws
+  the rest unknown and asks a shorter span.
+- The gap retry while running (every 10 min once every file reads) is by code only; the retry at a start is
+  tested.
 - A lane's IDs are read from points, never from heads, so they cost more than a track's.
 - I handles in a lane's IDT handle list are ignored.
 
@@ -8815,3 +8891,62 @@ Not tested: a real touch screen (the toggle by emulated touch only); a real drag
 `DragEvent` with a `DataTransfer` built in the page); an Android app's DoA log in the new flow (the replay engine's
 reading of it is unchanged); a pick's heat map on a frequency several IDs share (the export has no ID filter: the line
 says it is the frequency's); a range's heat map on an archived day.
+
+### Lanes by decimator, a moments window: the receiver's fix round 1 (2026-12-15)
+
+The review (tl-rev-rx) found nine things, each with its own reproduction; the reviewer's probe is kept as
+`t_rev` (modes `hop`, `rbcollide`, `rbdamage`, `damage`). Outputs in the job's `ta/out_fix1_*.txt`, the
+commit on line 1.
+- **A1, rebuilt lanes lost in the same session** (`rb_write`): the rebuild wrote its runs with SQLite's ids,
+  and the live writer's `INSERT OR REPLACE` with its own counter replaced them. `t_rev rbcollide`: before,
+  after an hour more of recording 0 rebuilt runs were left and 20,637 watched seconds of the old part were in
+  no run; now 283 of 283 are left, 0 seconds in no run, LANES of the old part ok with its blocks.
+- **A2, a lane's Q / AT read an archive once per run** (`lane_histogram`, `lane_at`, `lane_rows_secs` /
+  `_mins`): each track is read once per slab, within `LANE_READ_MAX`. The reviewer's hop store: Q L0 24 h /
+  2000 rows 34.2 s -> 230 ms (cut at 12.6 MB), AT L0 whole span 30-33 s -> 208-217 ms; the 72 h and 168 h
+  stores in the costs table. `t_lanes model`: Q rows and AT moments equal the model's (an AT tie now goes to
+  the older second, as a track's: 4 ties differed before that).
+- **A3, a rebuild over an unreadable archive** (`rb_step`, `rb_gap_add`, `rb_plan_gaps`, `lane_unknown`):
+  `t_rev rbdamage` - the archive unreadable at the upgrade: "rebuilt (0 runs; a part not readable: tried again
+  later)", and while unreadable LANES `ok` false with 120 of 120 act columns `--`, Q L0 flag 2, AT / NEXT /
+  ATS L0 `ok` false (before: ok true, empty lanes drawn as silence, never retried). After a restart with the
+  file readable: "rebuilding the part not readable before", 369 runs, 13,730 of 13,730 watched seconds in a
+  run, LANES ok. The retry while running is by code only.
+- **B4, I / X over an unreadable archive** (`id_at_x` `ok_out`): `t_rev damage` - ATS I / X and AT I / X
+  `ok` false while the archive is unreadable, true when readable (before: ATS true).
+- **B5, LANES `track` / `mhz` while recording is off** (`lanes_q`): `t_live` - 10 s after BRG_HIST:0 no lane
+  has `track` / `mhz`; with the recording on again both lanes have them (0 -> track 3 100.1 MHz, 1 -> track 4
+  99.8 MHz).
+- **C6, overlapping blocks** (`lanes_q`'s block merge): `t_rev rbcollide` (a rebuilt trunk follower) -
+  LANES at 180 / 2000 / 200 columns: 0 blocks overlapping another of their lane, the overlap one block with
+  track 0. The first version merged every overlap, and `t_live` caught it: a live retune overlaps by a few
+  seconds, so lane 0's three blocks (+100 / +300 / +100) became one block with track 0 (a 1 s clip still
+  merged the +300 / +100 pair). An overlap under 10 s now ends the older block instead: `t_live` lane 0 three
+  blocks, lane 1 its blocks with the re-added decimator's 1 s default-frequency block apart.
+- **C7, a lane's NEXT read each run on its own** (`lane_next`): the hop store's NEXT L0 from the start 1,058
+  ms / 6.3 MB -> 137 ms / 2.2 MB; `t_lanes model` asks NEXT 10 more times per lane under a 2 KB limit, asking
+  again from `to` while cut: the model's run each time (16-21 cut answers on the way, never stuck).
+- **C8, the lane audio queue** (`baud::lane_audio`, `read_main`): `t_laud` - with the reader held by one long
+  lane question, 50 LANES of page 1, 50 of page 2, a BRG_AUD_Q and a GET queued: answered in the order GET,
+  BRG_AUD_Q, page 1's newest, page 2's newest - 5 answers, not 102.
+- **C9, `aud` over unreadable audio** (`lane_audio`'s `rc`): `t_laud` - the store locked by another
+  connection past the reader's 2 s: the run's columns `--` (before: `00`, silence).
+- **Also, the lane export with an unreadable archive**: `t_rev damage` - L0 over the archived span, L9 (no
+  such decimator) and L0 an hour before the recording: 404 "no DoA rows" while readable (that scene has no
+  DoA rows), 500 "read error: the archive ... could not be read now" while not, never 404.
+- **Also, BRG_HIST_IDT of L against the truth** (`t_lanes model`): per ID and 30 s row the circular mean of
+  the bearings given on the lane's seconds and their count - 960 rows over 2 lanes x 4 IDs, 0 off (rows newest
+  first).
+- **Also, a busy ADS-B scene after R5's packet fix** (`t_adsb_busy`): the real TalkerDoa gives a packet
+  talker's history frame once a second whatever its packet rate (`PACKET_RECOMPUTE_MS`): 300 aircraft x 4
+  packets/s and 500 x 6 -> 1.00 frame a talker a second, `update()` 3-5 ms a second. `MAX_TALKERS` (500)
+  bounds the IDs a second. The history at 500 IDs with a point every second, 10 min: 30,000 points a minute,
+  idp 44 kB a minute (91 B an ID-minute, bearings moving with 1-2 deg of noise), the worker 1.3 ms a second
+  (take, retire, writes every 5 s), the worst second 28 ms, 0 dropped. That is under the IDs section's caps
+  (nothing given up below ~1,700 IDs every second; points held ~67 x N = 33,500 of 120,000): they hold. The
+  directory grows by the distinct aircraft, as in that section's 3,000-a-day table.
+- **Regression**: `t_lanes model 2 4` 35 / 35 (all forms off 0, IDT and the NEXT re-ask included);
+  the old forms (`run_rg.sh`, base 804a3c4a against the tip on copies of a seeded store): 1,110 of 1,110
+  answered by both, 1,109 byte-identical once the I AT's added `"ok":true` is left out (checked true), the
+  other `BRG_HIST_TRACKS`' random `ver`; then `lanes` on the old store and LANES over 30 days in 2 ms. The live
+  end to end (`t_live`, 40 s stages, with the B5 checks): 21 / 21 on the final build.
