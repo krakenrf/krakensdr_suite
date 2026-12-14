@@ -887,12 +887,13 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .bh-tr.f5 .bh-clk .u {display:none}
 .bh-tr.f6 {flex-wrap:wrap;row-gap:4px}
 @media (max-width:768px) { .bh-tr {flex-wrap:wrap;row-gap:4px} .bh-tr .bh-navmsg {flex:1 1 100%;order:9;white-space:normal} }
-/* the recorded audio with the clock (🔊 BEARING AUDIO): Audio, Skip silence */
+/* the recorded audio with the clock (🔊 BEARING AUDIO): Audio, Skip silence, Mark */
 .bh-tr .bh-aud {display:inline-flex;gap:2px;flex:none}
 .bh-tr .bh-aud[hidden] {display:none}
 .bh-tr .bh-aud .btn {padding:0 5px}
 .bh-tr .bh-aud .btn.w {color:var(--warn-t2);border-color:var(--warn-m)}
 .bh-tr .bh-aud .btn[aria-disabled="true"] {opacity:.55}
+.bh-tr .bh-aud #bh-mark.on {color:var(--warn-t)}
 /* (their room: the transport's one fit, bhTrFit - never hidden; a second line before anything is cut) */
 .bh-navmsg {font-size:11px;color:var(--warn-t2);line-height:1.3}
 .bh-navmsg:empty {display:none}
@@ -4979,8 +4980,8 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
               <button class="btn sm" type="button" id="bh-play" onclick="bhPlayToggle()" aria-label="Play" title="Play from the playhead (Space)"><svg class="ic" aria-hidden="true"><use href="#i-play"/></svg></button>
               <button class="btn sm" type="button" id="bh-nexth" onclick="bhNavGo(1)" aria-label="Next heard" title="Next heard (Shift + Right): the playhead to the start of the earliest stretch heard after it" hidden><svg class="ic" aria-hidden="true"><use href="#i-heard-r"/></svg></button>
               <select id="bh-speed" onchange="bhSpeedSet(this.value)" aria-label="Speed" title="How fast playing goes: 1x real time (the recorded audio is heard at 1x only)"><option value="1">1x</option><option value="2">2x</option><option value="4">4x</option><option value="8">8x</option></select>
-              <!-- the recorded audio with the clock (a receiver with brg_hist.audio - 🔊 BEARING AUDIO, baClkRender): Audio, Skip silence -->
-              <span class="bh-aud" id="bh-aud" hidden><button class="btn sm" type="button" id="bh-aud-on" onclick="baClkToggle()" aria-label="Recorded audio" aria-pressed="true" title="Recorded audio: heard while playing at 1x"><svg class="ic" aria-hidden="true"><use href="#i-speaker"/></svg></button><button class="btn sm" type="button" id="bh-skip" onclick="baClkSkip()" aria-label="Skip silence" aria-pressed="true" title="Skip silence"><svg class="ic" aria-hidden="true"><use href="#i-skipsil"/></svg></button></span>
+              <!-- the recorded audio with the clock (a receiver with brg_hist.audio - 🔊 BEARING AUDIO, baClkRender): Audio, Skip silence, Mark (select by ear) -->
+              <span class="bh-aud" id="bh-aud" hidden><button class="btn sm" type="button" id="bh-aud-on" onclick="baClkToggle()" aria-label="Recorded audio" aria-pressed="true" title="Recorded audio: heard while playing at 1x"><svg class="ic" aria-hidden="true"><use href="#i-speaker"/></svg></button><button class="btn sm" type="button" id="bh-skip" onclick="baClkSkip()" aria-label="Skip silence" aria-pressed="true" title="Skip silence"><svg class="ic" aria-hidden="true"><use href="#i-skipsil"/></svg></button><button class="btn sm" type="button" id="bh-mark" onclick="baMark()" aria-label="Mark" aria-disabled="true" title="Mark (M): add the transmission heard last to the ranges"><svg class="ic" aria-hidden="true"><use href="#i-mark"/></svg></button></span>
               <button class="btn sm bh-clk" type="button" id="bh-clk" onclick="bhPopToggle('go')" aria-haspopup="dialog" aria-expanded="false" aria-controls="bh-gopop" title="The playhead's time - press to type a date and time to go to (local time, as the graph shows times)"><span id="bh-clk-t">--:--:--</span><span class="u" id="bh-clk-ago"></span></button>
               <button class="btn sm bh-zoomb" type="button" id="bh-zoombtn" onclick="bhPopToggle('zoom')" aria-haspopup="dialog" aria-expanded="false" aria-controls="bh-zoompop" aria-label="Time shown" title="The time the graph shows: presets. Over the graph the wheel zooms around the pointer; a drag on the time ruler, Shift + wheel or a sideways wheel moves it; touch: pinch, two fingers"><svg class="ic" aria-hidden="true"><use href="#i-span"/></svg><span id="bh-zoom-t">1 h</span><svg class="ic" aria-hidden="true"><use href="#i-chev-d"/></svg></button>
               <!-- select a range (bhSelModeSet; bearing-history.md "The map, ranges, files (stage 4)"): on, a drag on the graph or a
@@ -6395,7 +6396,7 @@ let baReq = 0, baQFly = null, baQLast = 0, baQT = 0, baQSent = 0, baLaneAsked = 
 // baFin: the newest `final` the receiver gave (status, answers - P6); baAudPrev: the last status' audio (a deletion
 // seen by `oldest` / `bytes`); baCk: a speaker clock that stood still (P4)
 let baFin = -Infinity, baAudPrev = null, baCk = null, baQLostT = 0;
-const baQWant = {ck: null, lane: null};
+const baQWant = {mk: null, ck: null, lane: null};
 // The audio's ONE driver (🔊 BEARING AUDIO, "The window's clock as the driver"): the window's clock, BA_CK - a session
 // (baS.id) and the fetched audio (baSt.id) carry it (a loaded replay drove them before the timeline: no replay plays
 // audio now - bearing-audio.md, "One sound"). baCr: the clock's runs around the playhead (BRG_AUD_Q - Skip silence);
@@ -6403,6 +6404,8 @@ const baQWant = {ck: null, lane: null};
 // code wait for it)
 const BA_CK = {k: 'clk'};
 let baCr = null, baLaneW = null, baLaneWT = 0, baLoaded = false;
+// Mark's state (select by ear on the clock - the BEARING AUDIO section's "Mark")
+const baMk = {R: null, in: null, last: null, lastTr: null, endPlay: -Infinity, play: 0, pn: 0, marks: [], rows: new Map(), rowQ: null, rowT: 0};
 // What the Bearings window shows (stage 4 - the Live | File switch and its remembered kraken_bh_mode are gone): 'file'
 // while a recording file is open in the timeline, being read, or its lists are shown ("..." -> "Open a recording
 // file...", bhFiles); else 'live' - this receiver's recording. A replay belongs to one of them (lrModeOf): a range's heat
@@ -43941,6 +43944,7 @@ function bhHelp() {
     'the graph, the lobe, the map and previous / next heard then follow it on every frequency; the x of its chip in the transport lets go.<br>' +
     'The violet line under the selected lane (when the receiver records audio with the bearings): when its audio was recorded (hatched: not known yet). ' +
     '<b>Playing</b> at 1x plays it in step with the playhead - a picked ID: the audio of the frequency it is heard on; the live audio is silent meanwhile (the speaker beside the speed: the recorded audio on / off; the next button: Skip silence). ' +
+    '<b>Mark</b> (the flag after them, or M) selects by ear: in the past it adds the transmission heard last to the ranges (the run under the playhead once it has sounded 1.5 s, else the one before it; amber in the violet line) - pressed on one it marked, it takes it out again; it never changes a range you made; a transmission without a bearing of its own cannot be marked. ' +
     'Paused, faster than 1x, LIVE, a file or a range\'s heat map: no recorded audio - one sound at a time.<br>' +
     '<b>A recording file</b> (the ... menu: Open a recording file…; or a log dropped here or on the map): the timeline shows ' +
     'the file - its signal, on its own timeline (long pauses shortened, marked with their length), "File: name" over it; the transport plays it, point or click to go there. ' +
@@ -44602,6 +44606,7 @@ function bhClockKey(e) {
   }
   if (k === 'Home') { e.preventDefault(); bhClockSet({t: bhRange()[0], play: false}); return; }
   if (k === '[' || k === ']') { e.preventDefault(); bhRangeKey(k === '['); return; }   // (a range's start / end at the playhead)
+  if ((k === 'm' || k === 'M') && baHas()) { e.preventDefault(); baMark(); return; }   // (Mark: select by ear)
   if (k === 'End' || k === 'l' || k === 'L') { e.preventDefault(); bhGoLive(); }
 }
 // --- go to a date and time; the previous / next heard (bearing-history.md, "Bigger graph, jumping to activity ...") ---
@@ -46875,6 +46880,7 @@ function bhAtParse(q, m) {
   return o;
 }
 function bhOnAt(m) {
+  if (baMkOnAt(m)) return;   // (Mark's question: does the run hold a bearing row of its own)
   const q = bhAtFly;
   if (!q || m.req !== q.req) return;   // not the question out (a lost one's)
   bhAtFly = null;
@@ -49138,6 +49144,7 @@ function baSync() {
   if (id) { baStore(); baFetchPump(); }
   if (baSt && !baKeep(baSt)) { if (baSt.fly) { try { baSt.fly.ctl.abort(); } catch (e) {} } baSt = null; }
   if (baS) baCrAsk();
+  baMkTrack();
   baClkRender();
 }
 // the page's audio switch (the top bar's, fmEnabled) applies to the recorded audio too (the volume does: one gain -
@@ -49300,6 +49307,7 @@ function baOnStatus(m) {
 function baGone() {
   baGones++;
   baCr = null;
+  baMk.R = null;
   if (baLane) baLane.stale = true;
   const St = baSt;
   if (St) {
@@ -49608,7 +49616,7 @@ function baQPump() {
   const now = performance.now();
   if (baQFly && now - baQFly.at < BA_Q_LOST) return;
   if (baQFly) baQLost(baQFly);
-  const k = baQWant.ck ? 'ck' : baQWant.lane ? 'lane' : null;
+  const k = baQWant.mk ? 'mk' : baQWant.ck ? 'ck' : baQWant.lane ? 'lane' : null;   // (Mark's own first)
   if (!k) return;
   if (now - baQLast < BA_Q_GAP) { if (!baQT) baQT = setTimeout(() => { baQT = 0; baQPump(); }, BA_Q_GAP - (now - baQLast) + 1); return; }
   const q = baQWant[k];
@@ -49646,6 +49654,7 @@ function baOnAnswer(m) {
   const A = {track: q.track, t0: q.t0, t1: q.t1, res: Number.isFinite(m.res) && m.res > 0 ? m.res : 1000, runs, at: performance.now(), fin};
   if (q.kind === 'lane') { A.gap = baReGap(baLane && baLane.track === A.track ? baLane : null, A); A.key = q.key; baLane = A; bhDrawSoon(); }
   else if (q.kind === 'ck') { A.gap = baReGap(baCr && baCr.track === A.track ? baCr : null, A); baCr = A; }
+  else if (q.kind === 'mk') { A.w = q.w; A.gap = baReGap(baMk.R && baMk.R.track === A.track ? baMk.R : null, A); baMk.R = A; baMkTrack(); baClkRender(); bhDrawSoon(); }
   baQPump();
 }
 // the clock's runs (Skip silence) for the session's track: [playhead - 2 s, + BA_CR_W), asked when the session starts,
@@ -49734,7 +49743,7 @@ function baLaneDraw(c, g, rp, t0, t1, span) {
   if (!baCol) {
     const cs = getComputedStyle(document.documentElement);
     baCol = {well: cs.getPropertyValue('--s0').trim() || '#05080c', run: cs.getPropertyValue('--spec').trim() || '#9a76d4',
-             h0: cs.getPropertyValue('--s2').trim() || '#11151b', h1: cs.getPropertyValue('--s4').trim() || '#1f252d'};
+             h0: cs.getPropertyValue('--s2').trim() || '#11151b', h1: cs.getPropertyValue('--s4').trim() || '#1f252d', mk: cs.getPropertyValue('--warn-t').trim() || '#e0b050'};
   }
   c.fillStyle = baCol.well;
   c.fillRect(x, g.y0, BA_LANE, mh);
@@ -49767,6 +49776,16 @@ function baLaneDraw(c, g, rp, t0, t1, span) {
     if (r[1] < ta || r[0] > tb) continue;
     const ya = yOf(r[1]), yb = yOf(r[0]);
     c.fillRect(x, ya, BA_LANE, Math.max(1, yb - ya));
+  }
+  // (the run a press on Mark would take: amber, a pixel wider on each side - dim when it cannot be marked; from the
+  // same function a press uses, so what is shown is what a press takes)
+  const T = baMkTarget();
+  if (T && T.r[1] >= ta && T.r[0] <= tb) {
+    const ya = yOf(T.r[1]), yb = yOf(T.r[0]), A = baMkAction(T);
+    c.globalAlpha = A && A.no === 'norow' ? 0.4 : 1;
+    c.fillStyle = baCol.mk;
+    c.fillRect(x, ya - 1, BA_LANE, Math.max(1, yb - ya) + 2);
+    c.globalAlpha = 1;
   }
   c.restore();
 }
@@ -49816,8 +49835,10 @@ function baClkRender() {
     else if (el && baClkSaid && el.textContent === baClkSaid) bhNavSay('');
     baClkSaid = fault;
   }
-  const k = [has, baUi.clk, baUi.skip, fault, heard].join('|');
+  const mk = has ? baMkState() : null;
+  const k = [has, baUi.clk, baUi.skip, fault, heard, mk ? mk.k : ''].join('|');
   if (k === baClkRendered) return;
+  if (mk && baClkRendered && mk.k !== baClkRendered.split('|').pop()) bhDrawSoon();   // (the target in the audio line)
   baClkRendered = k;
   if (box.hidden !== !has) { box.hidden = !has; if (typeof bhSizeDirty === 'function') bhSizeDirty(); bhTrFitSoon(); }
   if (!has) return;
@@ -49835,6 +49856,8 @@ function baClkRender() {
   s.setAttribute('aria-disabled', baUi.clk ? 'false' : 'true');
   baTip(s, baUi.clk ? 'Skip silence: while the recorded audio plays, where the next 2 s have no audio the playhead jumps to just before the next audio'
                     : 'Skip silence (with the recorded audio on)');
+  const b = $id('bh-mark');
+  if (b && mk) { b.setAttribute('aria-disabled', mk.can ? 'false' : 'true'); b.classList.toggle('on', !!mk.rm); baTip(b, mk.tip); }
 }
 // Audio (the transport's speaker): on / off, remembered; in a fault a press tries again (resumes the page's audio -
 // the press is the gesture -, the fetch at once, a new session) and does not switch it off
@@ -49854,6 +49877,142 @@ function baClkSkip() {
   baUi.skip = !baUi.skip;
   baSave();
   baSync();
+}
+
+// --- Mark: select by ear on the clock (the contract's "Select by ear"; bearing-audio.md section 8, "Mark") --------
+// The transmission is a run of audio as BRG_AUD_Q reports it at res 1000, of the track at the playhead
+// (bhAudTrackAt). A listener knows who spoke only once they have spoken, so the target is the run under the playhead
+// only once it has sounded BA_MK_HEARD (1.5 s - or all of it, a shorter one) and the run heard before it ended over
+// BA_MK_AFTER (3 s) of listening ago; until then, and in a pause, the run heard last. "Heard" follows the clock's
+// playhead through the runs (playing at any speed, a scrub, a step; audio on or off) - listening time is performance
+// time while playing, so Skip silence (a jump) shortens a pause. A press adds the run to the window's RANGES
+// (bhSelLive, through lrSelAdd / bhSelPut: the range bar's heat map, export and zoom follow); on a range Mark made
+// it takes that range out; inside a hand-made range it does nothing (never removes or cuts it). A run without a
+// bearing row of its own (one BRG_HIST_AT over the run's seconds of its track finds no lobe) cannot be marked.
+// baMk: {R: Mark's runs around the playhead (+- BA_MK_WIN), in: the run the playhead is in {r, tr, from, hi},
+// last / lastTr, endPlay, play (ms of listening), pn, marks: the ranges Mark made, rows: run -> {v, exp}, rowQ}
+const BA_MK_HEARD = 1500, BA_MK_AFTER = 3000, BA_MK_WIN = 600000;
+// (baMk: in the globals block - the audio line draws its target)
+// Mark works on the recording's clock in the past (coherent mode, the recording's timeline, not a file)
+function baMkCan() { return baHas() && bhReady && !bhClk.live && bhModeNow() === 'live' && !bhRpView() && opMode === 'coherent' && !!ws && ws.readyState === 1; }
+function baMkRunsAt(t) { const R = baMk.R; return R && R.res <= 1000 && t >= R.t0 && t <= R.t1 && t < R.fin ? R : null; }
+function baMkRunAt(R, t) {
+  const g = R.runs;
+  let lo = 0, hi = g.length;
+  while (lo < hi) { const m = (lo + hi) >> 1; if (g[m][1] < t) lo = m + 1; else hi = m; }
+  return lo < g.length && g[lo][0] <= t ? g[lo] : null;
+}
+// Mark's runs: the track at the playhead, BA_MK_WIN either side; asked again when the playhead nears their edge, when
+// the answer is coarser than 1 s (narrower), past their final (P6) and for another track
+function baMkAsk() {
+  const tr = bhAudTrackAt(bhClk.t);
+  if (!Number.isFinite(tr) || !(tr > 0)) return;
+  if ((baQWant.mk && baQWant.mk.track === tr) || (baQFly && baQFly.kind === 'mk' && baQFly.track === tr)) return;
+  const t = bhClk.t * 1000, X = baMk.R && baMk.R.track === tr ? baMk.R : null, now = performance.now();
+  const ask = W => baAsk('mk', tr, t - W, Math.min(t + W, bhNow() * 1000), {w: W});
+  if (!X) { ask(BA_MK_WIN); return; }
+  if (X.res > 1000) { if (X.w > 30000 && now - X.at >= BA_RE_GAP) ask(X.w / 4); return; }
+  const inside = t >= X.t0 + X.w / 4 && (t <= X.t1 - X.w / 4 || X.t1 >= bhNow() * 1000 - 1000);
+  const past = X.fin < X.t1 && t > X.fin - X.w / 4 && now - X.at >= X.gap;
+  if (!inside || past) ask(X.w);
+}
+// a run entry has sounded enough: BA_MK_HEARD of it, or all of it from its start (a shorter run)
+function baMkQual(e) { return e.hi - e.from >= BA_MK_HEARD || (e.from <= e.r[0] + 200 && e.hi >= e.r[1] - 200); }
+// follow what the playhead goes through (baSync: every tick, every change of the clock, every status)
+function baMkTrack() {
+  const M = baMk, now = performance.now();
+  if (bhClk.play && !bhClk.live) M.play += now - (M.pn || now);
+  M.pn = now;
+  if (!baMkCan()) return;
+  baMkAsk();
+  const t = bhClk.t * 1000, R = baMkRunsAt(t);
+  if (!R) return;   // (not known here: what was heard stays)
+  const r = baMkRunAt(R, t);
+  if (M.in && !(r && r[0] === M.in.r[0] && r[1] === M.in.r[1] && R.track === M.in.tr)) {
+    if (baMkQual(M.in)) { M.last = M.in.r; M.lastTr = M.in.tr; M.endPlay = M.play; }
+    M.in = null;
+  }
+  if (r) {
+    if (!M.in) M.in = {r, tr: R.track, from: t, hi: t};
+    if (t > M.in.hi) M.in.hi = t;
+  }
+}
+// the run a press would take: {r: [ms, ms], tr} | null
+function baMkTarget() {
+  const M = baMk;
+  if (!baMkCan()) return null;
+  if (M.in && baMkQual(M.in) && !(M.last && M.play - M.endPlay < BA_MK_AFTER)) return {r: M.in.r, tr: M.in.tr};
+  return M.last ? {r: M.last, tr: M.lastTr} : null;
+}
+// does run r of track tr hold a bearing row of its own: true / false / null (asked - not known yet). One
+// BRG_HIST_AT over the run's seconds of the track (found = a second with a lobe in it); "not known" (ok false) is
+// asked again after 5 s; one question out at a time, inside the moment questions' gap
+function baMkHasRow(T) {
+  const M = baMk, key = T.tr + ':' + T.r[0] + ':' + T.r[1], e = M.rows.get(key);
+  if (e && !(e.exp && performance.now() >= e.exp)) return e.v;
+  const Q = M.rowQ;
+  if (Q && performance.now() - Q.at < BH_ATS_LOST) return null;
+  const wait = bhAtLast + BH_AT_GAP - Date.now();
+  if (wait > 0) { clearTimeout(M.rowT); M.rowT = setTimeout(() => { baClkRendered = ''; baClkRender(); }, wait + 2); return null; }
+  if (!ws || ws.readyState !== 1) return null;
+  M.rowQ = {req: ++bhAtReq, key, at: performance.now()};
+  bhAtLast = Date.now(); bhMqNote();
+  send(`BRG_HIST_AT:${M.rowQ.req}:T${T.tr}:${Math.floor(T.r[0] / 1000)}:${Math.floor(T.r[1] / 1000)}:-1`);
+  return null;
+}
+function baMkOnAt(m) {
+  const Q = baMk.rowQ;
+  if (!Q || !m || m.req !== Q.req) return false;
+  baMk.rowQ = null;
+  baMk.rows.set(Q.key, m.ok === false && !m.found ? {v: null, exp: performance.now() + 5000} : {v: !!m.found});
+  if (baMk.rows.size > 200) baMk.rows.delete(baMk.rows.keys().next().value);
+  baClkRendered = ''; baClkRender(); bhDrawSoon();
+  return true;
+}
+// what a press on target T would do: {rm: the range Mark made that holds it} | {put, y, swallowed, mark} | {no: 'norow'
+// (no bearing row of its own) | 'wait' (not known yet) | 'hand' (inside a range made by hand)}
+function baMkAction(T) {
+  if (!T) return null;
+  const hr = baMkHasRow(T);
+  if (hr !== true) return {no: hr === false ? 'norow' : 'wait'};
+  const S = bhSelLive, M = baMk, r = T.r, isMark = x => M.marks.some(m => m.t0 === x.t0 && m.t1 === x.t1);
+  const hold = S.find(x => x.t0 <= r[0] && x.t1 >= r[1]);
+  if (hold) return isMark(hold) ? {rm: hold} : {no: 'hand'};
+  const put = lrSelAdd(S, r[0], r[1], null, 0), y = put.find(x => x.t0 <= r[0] && x.t1 >= r[1]);
+  const swallowed = S.filter(x => x.t1 >= y.t0 && x.t0 <= y.t1);
+  return {put, y, swallowed, mark: swallowed.every(isMark)};
+}
+// the control's state: {can, rm, tip, k (what it shows, for the render's key)}
+function baMkState() {
+  const T = baMkTarget(), A = T ? baMkAction(T) : null;
+  const span = T ? `${bhTime(T.r[0] / 1000, false, true)} - ${bhTime(T.r[1] / 1000, false, true)} (${bhDurShort(Math.max(1000, T.r[1] - T.r[0]))})` : '';
+  let tip;
+  if (bhClk.live) tip = 'Mark (M): in the past, adds the transmission just heard to the ranges (select by ear) - move the playhead back and play or step through one';
+  else if (!baMkCan()) tip = 'Mark (M): select by ear - not available now';
+  else if (!T) tip = baMk.R ? 'Mark (M): no transmission heard yet - play or step the playhead through one, then press to add it to the ranges' : 'Mark (M): asking the receiver where its recorded audio is…';
+  else if (A.no === 'wait') tip = `Mark (M): the transmission ${span} - asking the receiver whether it has a bearing…`;
+  else if (A.no === 'norow') tip = `Mark (M): the transmission heard last (${span}) has no bearing row of its own (the squelch opened for a moment): it cannot be marked`;
+  else if (A.no === 'hand') tip = `Mark (M): the transmission heard last (${span}) is inside a range you made: a press changes nothing`;
+  else if (A.rm) tip = `Mark (M): take the transmission ${span} out of the ranges (marked before)`;
+  else tip = `Mark (M): add the transmission heard last, ${span}, to the ranges (the range bar: heat map on the map, export, zoom)`;
+  const can = !!A && !A.no;
+  return {can, rm: !!(A && A.rm), tip, k: [can, A && A.rm ? 1 : 0, A ? A.no || '' : '', T ? T.r.join(',') : '', tip.length, bhClk.live ? 1 : 0].join(':')};
+}
+function baMark() {
+  if (!baMkCan()) { if (baHas()) bhNavSay(bhClk.live ? 'Mark works in the past: move the playhead back to a transmission' : ''); return; }
+  const M = baMk, T = baMkTarget(), act = T ? baMkAction(T) : null;
+  if (!act || act.no) { bhNavSay(baMkState().tip.replace(/^Mark \(M\): /, 'Mark: ')); return; }
+  const same = (x, m) => m.t0 === x.t0 && m.t1 === x.t1;
+  if (act.rm) {
+    M.marks = M.marks.filter(m => !same(act.rm, m));
+    bhSelPut(bhSelLive.filter(x => x !== act.rm));
+  } else {
+    M.marks = M.marks.filter(m => !act.swallowed.some(x => same(x, m)));
+    if (act.mark) M.marks.push({t0: act.y.t0, t1: act.y.t1});
+    bhSelPut(act.put);
+  }
+  baClkRendered = '';
+  baClkRender();
 }
 
 // --- the recording controls (drRender) --------------------------------------------

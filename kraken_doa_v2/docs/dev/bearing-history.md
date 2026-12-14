@@ -6015,7 +6015,7 @@ audio (`bhPlayTick`: `bhModeNow() !== 'live'`). So nothing can sound twice, with
 or in LIVE. Removed as unreachable once the replay stopped being an audio driver: the driver gates (`baOffered`,
 `baOn`, `baWant`, `baCtlShown`, `baHeard`), the replay's stretches (`baZones`, `baZAt`, `baZFrom`, `baZTo`,
 `baAudOf`, `baRunAud`, `baSpan`), `baTick` (and its call in `lrTick`), `baSkip`, `baRpAsk` / `baRpGet` / `baRp`,
-Mark (`baMark`, `baMk*`, `BA_MK_*`, the 'mk' / 'rp' question kinds, the M key, its target in the audio line), the
+the replay's Mark (`baMark`, `baMk*`, `BA_MK_*`, the 'mk' / 'rp' question kinds, the M key, its target in the audio line - a feature the user had: REBUILT on the clock in the fix round after the reviews, bearing-audio.md principle 8), the
 strip's audio controls (`baStripHtml`, `baRender`, `baToggle`, `baSetSkip`, `baFaultText`, the strip's `baFit`, the
 `.lr-aud` CSS), the earlier row (`baRowOld`, `baRunNow`, `BA_OLD_TIP`, `baAgeTxt`, `.lr-old`, `lrInfoOld`, the dimmed
 rows and the replay's ring), `bhRpOpen()` and `baDownload`'s two branches on it. `baUi.on` stays (read and saved

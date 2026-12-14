@@ -291,6 +291,10 @@ browser dialogs, shared state only from the receiver's broadcasts).
   not a second "Select": the window's Select is the drag mode - adds the
   transmission heard to the selected timeframes, through the existing
   selection functions, so everything a selection already drives follows.
+  (Since the timeline, 2026-12-15: the Mark button sits in the transport's
+  audio group after Skip silence, M is its key; it adds to the window's
+  RANGES, so the range bar's heat map on the map, export and zoom follow;
+  it works in PAST on the clock, playing or paused - section 8, "Mark".)
   - The transmission is a run of audio as `BRG_AUD_Q` reports it at `res`
     1000 (the stretch between two pauses).
   - Which one: a listener knows who spoke only once they have spoken. The
@@ -304,7 +308,10 @@ browser dialogs, shared state only from the receiver's broadcasts).
   - Pressed on a run it marked before, it removes that mark. A run inside a
     larger timeframe made by hand is already selected: the press changes
     nothing (it never removes or cuts a hand-made timeframe).
-  - It works whenever the replay's runs are known (Audio on or off).
+  - It works whenever the replay's runs are known (Audio on or off) - with
+    the clock: whenever the runs around the playhead are known, the
+    recorded audio on or off, playing or paused; in LIVE it does nothing
+    (its tip says it works in the past).
 - **Download** (the Export popover): the audio of the graph's span as a file
   (`fmt=ogg`).
 
@@ -1150,7 +1157,33 @@ the bearing history; its state `baUi` / `baLane` in the globals block).
    harmless: `decAt` is cleared before the await, so the next chunk resets
    again - at worst one reset too many, never a chunk decoded on a stale
    state.
-8. **Mark** (the contract's Select by ear, class 4). `baMkTrack` (from
+8. **Mark** (the contract's Select by ear, class 4). *Since the timeline (the
+   fix round after the reviews, 2026-12-15)* Mark is rebuilt on the clock - the
+   rest of this principle describes the replay's version it replaces, whose
+   rules it keeps. `#bh-mark` (the `mark` flag) in the transport's audio group
+   `#bh-aud` after Skip silence, and M with the focus in the window
+   (`bhClockKey`). The runs: Mark's own `BRG_AUD_Q` (kind `mk`, first in the
+   queue) of the track at the playhead (`bhAudTrackAt`), +-10 min
+   (`BA_MK_WIN`), narrower while the answer is coarser than 1 s, again near
+   its edges and past its final. `baMkTrack` (from `baSync`: every tick and
+   every change of the clock) follows the clock's playhead: the run it is in
+   and the run heard last, the listening time (performance time while
+   playing - Skip silence's jump shortens a pause). The target
+   (`baMkTarget`, `BA_MK_HEARD` 1.5 s, `BA_MK_AFTER` 3 s) as below. A run's
+   own bearing row: one `BRG_HIST_AT` over the run's seconds of its track
+   (`T<track>`; found = a second with a lobe), cached per run, inside the
+   moment questions' gap (`baMkHasRow`, `baMkOnAt`). A press (`baMark`,
+   `baMkAction`): the run itself (ms) into `bhSelLive` through `lrSelAdd` /
+   `bhSelPut` - the range bar follows; on a range Mark made (`baMk.marks`)
+   it takes it out; inside a hand-made range nothing; a range Mark merged
+   with a hand-made one counts as hand-made. The target is drawn amber in
+   the audio line under the lane (dim when it cannot be marked), from the
+   same function a press uses; the button's tip says what a press would do
+   (add / take out the transmission <time - time>, inside a range you made,
+   no bearing row of its own, nothing heard yet, LIVE). It takes part in the
+   transport's one fit (`bhTrFit`) as one of the audio group's buttons:
+   never hidden, an icon (no word), so the fit's steps are unchanged.
+   The replay's version: `baMkTrack` (from
    `baSync`: every tick, seek and status) follows the playhead through the
    runs at res 1000 (the replay's, or Mark's own window of +-10 min around
    the playhead when the replay's are coarser - `baMkAsk`): the run it is
@@ -1303,8 +1336,10 @@ and never plays (`lrPlay` refuses it), and the play tick drives no audio
 while a file or its lists are shown. `baDvId()` is the clock or nothing;
 `baStart` always opens `BA_CK`. Everything below that speaks of the replay
 as a driver - its stretches (`baZones`, `baAudOf`, `baSpan`), `baTick`,
-`baSkip`, Mark, the strip's Audio controls and `baFit`, the earlier row,
-`bhRpOpen` in `baDownload` - was removed as unreachable; what plays with a
+`baSkip`, the replay's Mark, the strip's Audio controls and `baFit`, the earlier row,
+`bhRpOpen` in `baDownload` - was removed as unreachable (Mark was a feature
+the user had: rebuilt on the clock in the fix round after the reviews -
+principle 8); what plays with a
 picked ID is `bhAudTrackAt` (the moment's track of an X pick). The list
 and the reasons: *bearing-history*, "The audio merged; the transport's fit".
 The audio's buttons give way in the transport's ONE fit (`bhTrFit`); they
@@ -1435,8 +1470,10 @@ Principle 10: pointing at the graph never moves the clock's playhead (only
 a press does), so hover needs no rule. Principle 11: the moment shown at the
 playhead is that second's own (`BRG_HIST_AT` / `_ATS` - nothing held for
 30 s as a replay does), so a call's first half second shows "nothing heard
-then", not the previous call's row - by construction, not measured. Mark
-(principle 8) stays with a loaded replay.
+then", not the previous call's row - by construction (and measured on the
+real receiver with audio in the fix round after the reviews: the test
+history, "the page's fix round after its reviews"). Mark (principle 8) is
+the clock's since that round.
 
 **Decoding in slices** (since the lanes' merge): `baPump` decodes at most
 `BA_DEC_SLICE` (1 ms) in one task, then yields (`setTimeout` 0) - between
