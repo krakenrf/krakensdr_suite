@@ -73,6 +73,7 @@ constexpr int64_t BOUND_MS = 60000;         // the size limit is checked this of
 int64_t floor_div(int64_t a, int64_t b) { return a >= 0 ? a / b : -((-a + b - 1) / b); }
 constexpr int64_t CLOSE_LAG_MS = 1500;      // a second is closed this long after its end (frames come late)
 constexpr int64_t RETUNE_GRACE_MS = 6000;   // after a VFO moved: not watched while its DoA is stale
+constexpr int64_t LANE_CLIP_S = 10;         // (BRG_HIST_LANES) blocks of a lane overlapping less: the newer one starts where the older ends
 constexpr int64_t GONE_MS = 3000;           // a VFO not seen this long lets go of its track
 // IDs (bearing_ids.hpp): an open piece leaves memory this long after its minute's end once written (its late results
 // - a frame waits FRAME_WAIT_S 6 s for its talker, a packet is reported 1-2 s after the air - come before; a later one
@@ -5761,8 +5762,11 @@ struct Worker {
             std::vector<B> o;
             // (fix round 1, C6: blocks of one lane that overlap - rebuilt runs, at minute resolution, of a decimator that
             // changed frequency within a minute; a clock step - are one block too: a lane is one frequency at a time,
-            // never two blocks over the same second)
-            for (const auto& x : out) {
+            // never two blocks over the same second. A live retune overlaps by a few seconds - the frames of the old
+            // frequency still on their way -: an overlap under LANE_CLIP_S starts the newer block where the older
+            // ends, both keep their tracks; rebuilt runs overlap by whole minutes)
+            for (B x : out) {
+                if (!o.empty() && x.a < o.back().b && o.back().b - x.a < LANE_CLIP_S && x.b > o.back().b) x.a = o.back().b;
                 const bool nar = static_cast<double>(x.b - x.a) < w;
                 if (!o.empty() && x.a < o.back().b) {
                     o.back().b = std::max(o.back().b, x.b);
