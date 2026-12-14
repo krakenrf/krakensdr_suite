@@ -756,7 +756,17 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 /* (the graph turned - time across: it takes the width; the lobe plot beside it a square's room, the IDs list a list's) */
 .bh-pane-h {flex:1 1 0;min-width:200px}
 /* (TL_SPEC 2.1: the timeline the window's whole width beside a narrow lobe pane - the lobe, the moment text) */
-.bh-pane-w {flex:0 0 170px;min-width:0}
+.bh-pane-w {flex:0 0 170px;min-width:0;overflow:hidden}   /* (what does not fit scrolls in its own box - never under the transport) */
+/* the small layout this low (bhLowFit): the lobe stays, the moment text two lines under it, the IDs list a popover over
+   the graph's left (its tab or its x closes it) */
+#info-body-brg.bh-low .bh-top {position:relative}
+#info-body-brg.bh-low .bh-pane-w.ids {flex:0 0 170px}
+#info-body-brg.bh-low .bh-pane-w.ids canvas {display:block;flex:1 1 0;min-height:40px}
+#info-body-brg.bh-low .bh-pane-w.ids .bh-cap {display:block}
+#info-body-brg.bh-low .bh-pane-w #bh-view {max-height:32px;line-height:1.3;padding:1px 5px;scrollbar-width:thin}
+#info-body-brg.bh-low .bh-ids {position:absolute;left:178px;top:0;bottom:0;width:min(300px, calc(100% - 190px));z-index:6;background:var(--s1);border:1px solid var(--l3);border-radius:6px;padding:5px;box-shadow:0 6px 18px rgba(0,0,0,.5)}
+.bh-idlow-x {display:none;margin-left:auto}
+#info-body-brg.bh-low .bh-idlow-x {display:inline-flex}
 .bh-pane-w #bh-view {flex:none;max-height:40%;overflow-y:auto;margin-top:3px;font-size:11px}
 .bh-pane-w #bh-view:empty {display:none}
 .bh-cap {font-size:11px;color:var(--t3);margin-bottom:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex-shrink:0}
@@ -848,6 +858,21 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .bh-tr .bh-navmsg {flex:1 1 auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bh-tr .bh-livebtn {margin-left:auto;font-weight:600;letter-spacing:.5px}
 .bh-tr .bh-livebtn.on {background:var(--bad);border-color:var(--bad);color:#fff}
+/* the lanes (round 2, L2-L4): the selected lane's button, the frequencies, the filter's chip; their popovers */
+.bh-tr .bh-laneb {max-width:150px;min-width:0}
+.bh-tr .bh-laneb #bh-lane-t {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.bh-tr .bh-fchip {background:var(--warn-d);border-color:var(--warn-m);color:var(--warn-t2);max-width:160px;min-width:0}
+.bh-tr .bh-fchip span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.bh-lanepop, .bh-frqpop {min-width:220px;max-width:340px}
+.bh-lnl, .bh-frql {display:flex;flex-direction:column;gap:2px;max-height:260px;overflow-y:auto;margin:4px 0}
+.bh-lnl button, .bh-frql button, .bh-lna button {display:flex;align-items:center;gap:6px;width:100%;text-align:left;background:none;border:1px solid transparent;border-radius:4px;color:var(--t2);font:inherit;font-size:12px;padding:3px 6px;cursor:pointer}
+.bh-lnl button:hover, .bh-frql button:hover, .bh-lna button:hover {background:var(--l2)}
+.bh-lnl button[aria-pressed="true"], .bh-frql button[aria-pressed="true"] {border-color:var(--ac);color:var(--t0);font-weight:600}
+.bh-lnl .u, .bh-frql .u {color:var(--t4);margin-left:auto;white-space:nowrap}
+.bh-lnl i, .bh-frql i {flex:none;width:10px;height:10px;border-radius:2px}
+.bh-lna {border-top:1px solid var(--l2);padding-top:4px;display:flex;flex-direction:column;gap:2px}
+.bh-lna .bh-lnn {font-size:11px;color:var(--t4);padding:2px 6px}
+.bh-frql .bh-frqk {font-size:11px;color:var(--t4);padding:2px 6px;cursor:default}
 .rail-btn .n.lr-n.past {background:var(--warn-d);border-color:var(--warn-m);color:var(--warn-t2)}
 @media (max-width:768px) { .bh-tr {flex-wrap:wrap;row-gap:4px} .bh-tr .bh-navmsg {flex:1 1 100%;order:9;white-space:normal} }
 .bh-navmsg {font-size:11px;color:var(--warn-t2);line-height:1.3}
@@ -1049,9 +1074,8 @@ body.ai-dk-off .ai-dk-hist,body.ai-dk-off .ai-dk-head .ai-on {display:none !impo
   .bh-pane {flex:none;height:170px}
   .bh-pane.bh-pane-h {height:300px}
   .bh-pane.bh-pane-w.ids {flex:none;height:280px}
-  /* (the IDs' control on a line of its own: the VFO keeps its width) */
+  /* (the IDs' control on a line of its own) */
   .bh-head.ids .bh-hl {flex-wrap:wrap;row-gap:4px}
-  .bh-head.ids .bh-hl #bh-vfo {flex:1 1 0}
   .bh-head.ids .bh-hl #bh-idm {order:9;flex:1 1 100%;max-width:none;width:auto !important}
   /* (maximised on a phone: the window at least as tall as the content area under the top bar - --bh-max-h,
      bhMaxApply - and the graph itself nearly that tall: scrolled to, it fills the screen; the page scrolls as before) */
@@ -4611,7 +4635,6 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
                 <button type="button" id="bh-m-file" onclick="bhSetMode('file')" aria-pressed="false" title="File: a DoA log to analyse - from this receiver or this computer">File<i class="bh-mk" aria-hidden="true"></i></button>
               </span>
               <span class="bh-hl">
-                <select id="bh-vfo" onchange="bhSetVfo(this.value)" aria-label="VFO" title="Whose bearings: a VFO with DoA (the history of its frequency)"></select>
                 <!-- the frequency's IDs (bhIdRender): only while its recording holds IDs -->
                 <select id="bh-idm" onchange="bhIdSetMode(this.value)" aria-label="IDs" title="What the graph shows: the whole signal, every ID's bearings (a line each, in its colour), or the ID picked in the IDs list (its own history)" hidden></select>
                 <span class="bh-rec" id="bh-rec">
@@ -4808,6 +4831,19 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
               <button class="btn sm" type="button" id="bh-go-btn" onclick="bhGoDo()" title="The graph centred on this moment (Enter in a field goes too); outside the recording: its nearest end; in the future: Now">Go</button>
             </div>
           </div>
+          <!-- a lane's menu (bhLnPopRender): the lanes (pick another - the phone shows the selected one only), the selected
+               lane's export (the Export dialog prefilled) and the delete of a frequency's history -->
+          <div class="view-pop bh-pop bh-lanepop" id="bh-lanepop" role="dialog" aria-label="Lane" hidden>
+            <div class="vp-head">Lanes</div>
+            <div class="bh-lnl" id="bh-lnl" role="group" aria-label="Lanes"></div>
+            <div class="bh-lna" id="bh-lna"></div>
+          </div>
+          <!-- the frequencies recorded in the view (bhFrqRender): a press filters -->
+          <div class="view-pop bh-pop bh-frqpop" id="bh-frqpop" role="dialog" aria-label="Frequencies" hidden>
+            <div class="vp-head">Frequencies in the view</div>
+            <label class="bh-idq" title="Filter the list (part of the frequency in MHz)"><svg class="ic" aria-hidden="true"><use href="#i-search"/></svg><input type="search" id="bh-frq-q" placeholder="Find a frequency…" autocomplete="off" spellcheck="false" maxlength="20" aria-label="Find a frequency" oninput="bhFrqRender()"></label>
+            <div class="bh-frql" id="bh-frql" role="group" aria-label="Frequencies"></div>
+          </div>
           <div class="info-body" id="info-body-dec" style="flex-direction:column">
             <div id="info-dec-top"></div>
             <!-- the decoder's secret options (private-channel keys): digSecretsRender -->
@@ -4910,7 +4946,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
               <canvas id="bh-wf" tabindex="-1" aria-label="The lobe at the moment shown"></canvas>
               <div class="bh-box" id="bh-view"></div>
               <div class="bh-ids" id="bh-ids" hidden>
-                <div class="bh-idh"><span id="bh-idk"></span><span class="u" id="bh-idnm"></span></div>
+                <div class="bh-idh"><span id="bh-idk"></span><span class="u" id="bh-idnm"></span><button type="button" class="bh-x bh-idlow-x" onclick="bhIdSetTab('live')" aria-label="Close the IDs list" title="Close the IDs list (the IDs tab opens it again)"><svg class="ic" aria-hidden="true"><use href="#i-close"/></svg></button></div>
                 <!-- the picked ID on every frequency (brg_hist.ids.across): its frequencies, a press goes to one (bhXRender) -->
                 <div class="bh-xl" id="bh-xl" role="list" aria-label="The frequencies the ID was heard on: a press shows its history there" onpointerdown="bhXDown(event)" onpointerup="bhXUp(event)" onpointercancel="bhX.press = null" onclick="bhXClick(event)" onpointerover="const r = event.target.closest('.bh-xr'); bhXHl(r ? r.dataset.k : null)" onpointerleave="bhXHl(null)" onfocusin="const r = event.target.closest('.bh-xr'); bhXHl(r ? r.dataset.k : null)" onfocusout="bhXHl(null)"></div>
                 <label class="bh-idq" title="Filter the list by ID or name (part of it); the whole recording of this frequency is searched too - its results under the list"><svg class="ic" aria-hidden="true"><use href="#i-search"/></svg><input type="search" id="bh-idq" placeholder="Find an ID…" autocomplete="off" spellcheck="false" maxlength="100" aria-label="Find an ID" oninput="bhIdSetQ(this.value)"></label>
@@ -4934,6 +4970,11 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
               <select id="bh-speed" onchange="bhClockSet({speed: +this.value})" aria-label="Speed" title="How fast playing goes: 1x real time (the recorded audio is heard at 1x only)"><option value="1">1x</option><option value="2">2x</option><option value="4">4x</option><option value="8">8x</option></select>
               <button class="btn sm bh-clk" type="button" id="bh-clk" onclick="bhPopToggle('go')" aria-haspopup="dialog" aria-expanded="false" aria-controls="bh-gopop" title="The playhead's time - press to type a date and time to go to (local time, as the graph shows times)"><span id="bh-clk-t">--:--:--</span><span class="u" id="bh-clk-ago"></span></button>
               <button class="btn sm bh-zoomb" type="button" id="bh-zoombtn" onclick="bhPopToggle('zoom')" aria-haspopup="dialog" aria-expanded="false" aria-controls="bh-zoompop" aria-label="Time shown" title="The time the graph shows: presets. Over the graph the wheel zooms around the pointer; a drag on the time ruler, Shift + wheel or a sideways wheel moves it; touch: pinch, two fingers"><svg class="ic" aria-hidden="true"><use href="#i-span"/></svg><span id="bh-zoom-t">1 h</span><svg class="ic" aria-hidden="true"><use href="#i-chev-d"/></svg></button>
+              <!-- the lanes (bhLnRender; bearing-history.md "The window as a timeline", "Lanes"): the selected lane and its
+                   menu (another lane, export, delete), the frequencies of the view (the filter), the filter's chip -->
+              <button class="btn sm bh-laneb" type="button" id="bh-lanebtn" onclick="bhPopToggle('lane')" aria-haspopup="dialog" aria-expanded="false" aria-controls="bh-lanepop" title="The selected lane - whose bearings the graph, the lobe and the playing show. Its menu: another lane, export, delete (keys in the graph: Up / Down another lane)"><svg class="ic" aria-hidden="true"><use href="#i-vfo"/></svg><span id="bh-lane-t">D0</span><svg class="ic" aria-hidden="true"><use href="#i-chev-d"/></svg></button>
+              <button class="btn sm" type="button" id="bh-frqbtn" onclick="bhPopToggle('frq')" aria-haspopup="dialog" aria-expanded="false" aria-controls="bh-frqpop" aria-label="Frequencies" title="Frequencies: every frequency recorded in the view - press one to filter (its blocks lit on every lane, its history in the graph)" hidden><svg class="ic" aria-hidden="true"><use href="#i-tag"/></svg></button>
+              <button class="btn sm bh-fchip" type="button" id="bh-fchip" onclick="bhLnFilterOff()" title="The frequency filter: the graph shows this frequency's history on every decimator, its blocks lit on every lane - press to remove it" hidden><span id="bh-fchip-t"></span><svg class="ic" aria-hidden="true"><use href="#i-close"/></svg></button>
               <div class="bh-navmsg" id="bh-navmsg" role="status" aria-live="polite"></div>
               <button class="btn sm bh-livebtn" type="button" id="bh-live" onclick="bhGoLive()" aria-pressed="true" title="LIVE: the present - the view follows it, the lobe plot shows the newest frame (End or L)">LIVE</button>
             </div>
@@ -5993,6 +6034,15 @@ const BH_MOMENT_COL = '#fdd89e';
 // playhead's line (bhPlayX: its x, tests), the marks at the plot's edges where the present or the playhead is outside
 // the view (bhEdgeMk: {now, play: 'l' | 'r'}, tests)
 let bhClk = {live: true, t: 0, play: false, speed: 1}, bhPlayX = null, bhEdgeMk = null;
+// The lanes (bearing-history.md "The window as a timeline", "Lanes"): the BRG_HIST_LANES answer kept (ans), the lanes
+// built from it or - a receiver without it - from the status and the earlier frequencies (list, sig: its inputs), the
+// question out (fly), the debounce (t), when asked last (at), the first lane shown (off: they scroll), the labels drawn
+// last (lab: a press on one filters), each frequency's tint (tint: the same frequency the same tint while the page is
+// open), the lanes' images (img), the closed decimators seen (seen)
+let bhLn = {ans: null, list: [], sig: '', req: 0, fly: null, again: false, t: null, at: -1e9, sent: 0, err: '', off: 0, lab: [], tint: new Map(),
+            img: new Map(), seen: new Set(), builds: 0, shown: []};
+// the Export dialog prefilled by a lane's menu ({val: 'L<vfo>' | a track, label, fresh}: bhLnExport, drRender)
+let bhXPre = null;
 let bhClkW = null;   // (the question the playhead's moment waits for {key, q, at, n}: the lobe plot says "waiting" after 300 ms - bhClkWait)
 // every popover's popDismiss (BEARING HISTORY: Esc is Bearings' only when none is open)
 const popDismissAll = [];
@@ -13722,6 +13772,7 @@ function connect() {
           else if(msg.brg_hist) { bhOnStatus(msg.brg_hist); }
           else if(msg.brg_hist_at) { bhOnAt(msg.brg_hist_at); }
           else if(msg.brg_hist_ats) { bhOnAts(msg.brg_hist_ats); }
+          else if(msg.brg_hist_lanes) { bhOnLanes(msg.brg_hist_lanes); }
           else if(msg.brg_hist_ids) { bhIdOnIds(msg.brg_hist_ids); }
           else if(msg.brg_hist_ids_err) { bhIdOnErr(msg.brg_hist_ids_err); }
           else if(msg.brg_hist_next) { bhNavOnNext(msg.brg_hist_next); }
@@ -23215,8 +23266,12 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       // (and the earlier frequency picked in Bearings: its track - BRG_HIST_EXPORT takes any track)
       const tk = typeof bhExportTk === 'function' ? bhExportTk() : null;
       const h = '<option value="-1">All VFOs</option>' + (S.vfos || []).map(v => `<option value="${v.track}">D${v.vfo} ${(+v.mhz).toFixed(4)} MHz</option>`).join('') +
-                (tk ? `<option value="${tk.track}">${(+tk.mhz).toFixed(4)} MHz (earlier)</option>` : '');
+                (tk ? `<option value="${tk.track}">${(+tk.mhz).toFixed(4)} MHz (earlier)</option>` : '') +
+                // (a lane's menu: the decimator's lane, L<vfo>, or a frequency - bhLnExport)
+                (bhXPre && !(S.vfos || []).some(v => String(v.track) === bhXPre.val) && !(tk && String(tk.track) === bhXPre.val)
+                  ? `<option value="${escapeHtml(bhXPre.val)}">${escapeHtml(bhXPre.label)}</option>` : '');
       if (xv.dataset.html !== h) { xv.dataset.html = h; xv.innerHTML = h; xv.value = [...xv.options].some(o => o.value === was) ? was : '-1'; }
+      if (bhXPre && bhXPre.fresh) { bhXPre.fresh = false; xv.value = bhXPre.val; }
     }
     // the export: progress + Cancel, then its result (until closed here)
     const X = S.export;
@@ -23348,7 +23403,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // VFO or one track, in the format chosen, to a new file (named from the span when left empty)
   function drExport() {
     if (!drNew()) return;
-    const sp = $id('dr-x-span').value, track = +$id('dr-x-vfo').value, fmt = $id('dr-x-fmt').value === 'csv' ? 'csv' : 'sqlite';
+    const xv = $id('dr-x-vfo').value, sp = $id('dr-x-span').value, track = /^L\d+$/.test(xv) ? xv : +xv, fmt = $id('dr-x-fmt').value === 'csv' ? 'csv' : 'sqlite';
     let t0, t1;
     if (sp === 'graph') {
       [t0, t1] = bhRange();
@@ -23367,7 +23422,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       const d = s => { const x = new Date((s - bhClockOff) * 1000), p = n => String(n).padStart(2, '0');
                        return [x.getFullYear() + p(x.getMonth() + 1) + p(x.getDate()), p(x.getHours()) + p(x.getMinutes()) + p(x.getSeconds())]; };
       const a = d(t0), b = d(t1), v = (bhStatus.vfos || []).find(x => x.track === track) || (typeof bhTkEntry === 'function' ? bhTkEntry(track) : null);
-      name = `bearings_${a[0]}_${a[1]}-${b[0] === a[0] ? '' : b[0] + '_'}${b[1]}${v ? '_' + (+v.mhz).toFixed(3) + 'MHz' : ''}`;
+      name = `bearings_${a[0]}_${a[1]}-${b[0] === a[0] ? '' : b[0] + '_'}${b[1]}${v ? '_' + (+v.mhz).toFixed(3) + 'MHz' : typeof track === 'string' ? '_D' + track.slice(1) : ''}`;
     }
     if (!/\.(csv|sqlite|sqlite3|db)$/i.test(name)) name += '.' + fmt;
     if (/[:/\\"'<>`&]/.test(name) || name.startsWith('.')) {
@@ -42528,7 +42583,7 @@ const BH_BL = 30, BH_ACT = 12, BH_MARG = 22, BH_AX = 14;
 // per browser (localStorage kraken_bh), each field checked on load: a damaged or
 // hand-edited value is dropped, never used (it went into the span select's HTML)
 const bhUi = (() => {
-  const d = {vfo: null, tk: null, span: 3600, live: true, t1: 0, norm: 'span', peak: true, frame: 'rec', id: null, idm: '', idmMhz: 0, idTab: 'ids', max: false, idx: null};
+  const d = {vfo: null, tk: null, flt: false, span: 3600, live: true, t1: 0, norm: 'span', peak: true, frame: 'rec', id: null, idm: '', idmMhz: 0, idTab: 'ids', max: false, idx: null};
   try {
     const s = JSON.parse(localStorage.getItem('kraken_bh') || '{}') || {};
     if (Number.isInteger(s.vfo) && s.vfo >= 0 && s.vfo < 64) d.vfo = s.vfo;
@@ -42539,6 +42594,9 @@ const bhUi = (() => {
     const k = s.tk, okT = t => Number.isFinite(t) && t > 1e9 && t < 1e10;
     if (k && Number.isSafeInteger(k.id) && k.id > 0 && Number.isFinite(k.mhz) && k.mhz > 0)
       d.tk = {id: k.id, mhz: k.mhz, t1: okT(k.t1) ? k.t1 : 0, last: okT(k.last) ? k.last : 0};
+    // (the lanes: tk is the frequency filter - flt -, else the Earlier lane's block selected; today's page reads tk as
+    // its earlier frequency picked)
+    if (d.tk && s.flt === true) d.flt = true;
     if (Number.isFinite(s.span)) d.span = Math.round(Math.max(120, Math.min(400 * 86400, s.span)));
     if (typeof s.live === 'boolean') d.live = s.live;
     if (Number.isFinite(s.t1) && s.t1 > 1e9 && s.t1 < 1e10) d.t1 = s.t1;
@@ -42738,7 +42796,12 @@ function bhHeadFit() {
   const t = $id('bh-rec-t'), head = $id('bh-head'), rec = $id('bh-rec');
   if (!t || !head || head.hidden || !head.offsetParent) return;
   // (cut: the text's own box, or the chip's - the switch and the state's word, flex:none, clipped by it)
-  const over = () => t.scrollWidth > t.clientWidth + 1 || (!!rec && rec.scrollWidth > rec.clientWidth + 1);
+  // (the IDs' control on its own line - .two: the chip on the title's line too, not wrapped onto a line of its own)
+  // (on the line of the top line's last button: View / ... - the chip did not break away from them)
+  const mid = el => { const r = el.getBoundingClientRect(); return (r.top + r.bottom) / 2; };
+  const lastBtn = () => { const L = rec && rec.parentElement ? [...rec.parentElement.children].filter(e => e.id !== 'bh-idm' && e !== rec && e.offsetParent) : []; return L[L.length - 1] || null; };
+  const wrapped = () => { if (!head.classList.contains('two') || !rec) return false; const e = lastBtn(); return !!e && Math.abs(mid(rec) - mid(e)) > 6; };
+  const over = () => t.scrollWidth > t.clientWidth + 1 || (!!rec && rec.scrollWidth > rec.clientWidth + 1) || wrapped();
   const fit = () => {
     head.classList.remove('tight', 'tighter');
     for (const tight of [false, true]) {
@@ -42760,37 +42823,25 @@ function bhHeadFit() {
   fit();
   // (the chip as fitted on one line: fitted again on a line that may wrap, its text took the room and pushed the
   // switch, Recording and Export onto lines of their own - four lines in all at 1366)
-  if (lv && idm && !idm.hidden && lv.scrollWidth > lv.clientWidth + 1) head.classList.add('two');
-  // (P20: a VFO's select as wide as its frequency only where that cuts nothing beside it - the Recording text whole
-  // in the room the wider select leaves; else its width before, the frequency cut. Measured, not tried)
-  const vsel = $id('bh-vfo'), W = vsel && vsel.bhWide;
-  if (!W || W.tk) return;
-  const whole = () => !head.classList.contains('tight') && !head.classList.contains('tighter') && t.textContent === bhHeadParts.join(' · ');
-  if (vsel.style.width) {
-    if (vsel.style.width !== W.w || !whole()) { vsel.style.width = ''; fit(); }
-    else return;
-  }
-  if (!W.w || !whole()) return;
-  // (the room: the line's free end - its last part's right edge to the line's - and what the text box has spare)
-  const mxb = $id('bh-maxbtn'), hl = vsel.parentElement, hr = mxb && mxb.offsetParent ? mxb.getBoundingClientRect().left - 5 : head.getBoundingClientRect().right - (parseFloat(getComputedStyle(head).paddingRight) || 0);
-  let r = -Infinity;
-  for (const el of hl.children) if (el.offsetParent) r = Math.max(r, el.getBoundingClientRect().right);
-  const room = Math.max(0, hr - r) + Math.max(0, t.clientWidth - t.scrollWidth);
-  const d = parseFloat(W.w) - vsel.getBoundingClientRect().width;
-  if (d > 0 && d <= room - 1) vsel.style.width = W.w;
+  // (fitted again there: the title's line keeps the switch and the state's word where they fit beside the buttons)
+  if (lv && idm && !idm.hidden && lv.scrollWidth > lv.clientWidth + 1) { head.classList.add('two'); fit(); }
 }
 try { new ResizeObserver(() => bhHeadFit()).observe($id('bh-head')); } catch (e) {}
 // the top line's popovers: Recording (the recording's settings) and Export
 let bhPopOn = '';
 // (each popover: its element and its button)
-const BH_POPS = {rec: ['bh-recpop', 'bh-recbtn'], x: ['bh-xpop', 'bh-xbtn'], go: ['bh-gopop', 'bh-clk'], zoom: ['bh-zoompop', 'bh-zoombtn'], more: ['bh-morepop', 'bh-morebtn'], view: ['bh-viewpop', 'bh-viewbtn']};
+const BH_POPS = {rec: ['bh-recpop', 'bh-recbtn'], x: ['bh-xpop', 'bh-xbtn'], go: ['bh-gopop', 'bh-clk'], zoom: ['bh-zoompop', 'bh-zoombtn'], more: ['bh-morepop', 'bh-morebtn'], view: ['bh-viewpop', 'bh-viewbtn'],
+                 lane: ['bh-lanepop', 'bh-lanebtn'], frq: ['bh-frqpop', 'bh-frqbtn']};
 function bhPopToggle(k) {
   if (bhPopOn === k) { bhPopClose(false); return; }
   bhPopClose(false);
   bhPopOn = k;
   const pop = $id(BH_POPS[k][0]), btn = $id(BH_POPS[k][1]);
-  (k === 'rec' ? bhRecDismiss : k === 'go' ? bhGoDismiss : k === 'zoom' ? bhZoomDismiss : k === 'more' ? bhMoreDismiss : k === 'view' ? bhViewDismiss : bhXDismiss).opened();
+  (k === 'rec' ? bhRecDismiss : k === 'go' ? bhGoDismiss : k === 'zoom' ? bhZoomDismiss : k === 'more' ? bhMoreDismiss : k === 'view' ? bhViewDismiss :
+   k === 'lane' ? bhLaneDismiss : k === 'frq' ? bhFrqDismiss : bhXDismiss).opened();
   if (k === 'go') bhGoFill();
+  if (k === 'lane') bhLnPopRender();
+  if (k === 'frq') { const q = $id('bh-frq-q'); if (q) q.value = ''; bhFrqRender(); }
   btn.setAttribute('aria-expanded', 'true');
   if (typeof drRender === 'function') drRender(true);
   if (typeof bhTkAsk === 'function') bhTkAsk();   // (Export may name the picked earlier frequency)
@@ -42798,7 +42849,8 @@ function bhPopToggle(k) {
   bhPopPlace();
   if (k === 'go') { const d = $id('bh-go-d'); if (d) d.focus(); }
   if (k === 'view') { const f = pop.querySelector('select, input'); if (f) f.focus(); }
-  if (k === 'zoom' || k === 'more') { const b = pop.querySelector('button[aria-pressed="true"]') || pop.querySelector('button'); if (b) b.focus(); }
+  if (k === 'zoom' || k === 'more' || k === 'lane') { const b = pop.querySelector('button[aria-pressed="true"]') || pop.querySelector('button'); if (b) b.focus(); }
+  if (k === 'frq') { const q = $id('bh-frq-q'); if (q) q.focus(); }
 }
 function bhPopClose(focusBtn) {
   if (!bhPopOn) return;
@@ -42831,6 +42883,8 @@ const bhZoomDismiss = popDismiss({pop: () => $id('bh-zoompop'), btn: () => bhPop
 const bhViewDismiss = popDismiss({pop: () => $id('bh-viewpop'), btn: () => bhPopOn === 'view' ? $id('bh-viewbtn') : null, close: bhPopClose, place: bhPopPlace});
 const bhMoreDismiss = popDismiss({pop: () => $id('bh-morepop'), btn: () => bhPopOn === 'more' ? $id('bh-morebtn') : null, close: bhPopClose, place: bhPopPlace});
 const bhGoDismiss = popDismiss({pop: () => $id('bh-gopop'), btn: () => bhPopOn === 'go' ? $id('bh-clk') : null, close: bhPopClose, place: bhPopPlace});
+const bhLaneDismiss = popDismiss({pop: () => $id('bh-lanepop'), btn: () => bhPopOn === 'lane' ? $id('bh-lanebtn') : null, close: bhPopClose, place: bhPopPlace});
+const bhFrqDismiss = popDismiss({pop: () => $id('bh-frqpop'), btn: () => bhPopOn === 'frq' ? $id('bh-frqbtn') : null, close: bhPopClose, place: bhPopPlace});
 // --- the window maximised (bearing-history.md, "Bigger graph, jumping to activity, an ID on every frequency") ---------
 // bhUi.max (remembered with the window's state): the Bearings window over the whole spectrum + waterfall pane - in
 // force while the panel shows the Bearings (the panel's other features keep their height; the Bearings come back
@@ -42917,10 +42971,13 @@ function bhVfoIds() { return (decimatorInfo || []).map(d => d.id).sort((a, b) =>
 // VFO list's Earlier frequencies). The pick is the subject only in coherent mode, with a status that has the list
 // (bhTkCap), and not after waiting BH_TK_WAIT for a list that does not come (bhTkGaveUp); otherwise the window is
 // the VFO choice, as without the feature - the pick stays remembered and comes back with those conditions
-function bhVfo() {
-  if (bhTkOn()) return 'T' + bhUi.tk.id;
+// (the lanes: the selected decimator - its lane L<vfo> the graph's subject, bhGSubj -, also a closed one, a lane of a
+// decimator that does not exist now; T<track>: the frequency filter, or the Earlier lane's block selected)
+function bhVfo() { return bhTkOn() ? 'T' + bhUi.tk.id : bhVfoDec(); }
+// the selected decimator (its lane): the one chosen while it exists or - the lanes' wire - has a lane, else the active VFO
+function bhVfoDec() {
   const ids = bhVfoIds();
-  if (bhUi.vfo !== null && ids.includes(+bhUi.vfo)) return +bhUi.vfo;
+  if (bhUi.vfo !== null && (ids.includes(+bhUi.vfo) || bhLnClosedHas(+bhUi.vfo))) return +bhUi.vfo;
   if (ids.includes(activeDecimatorId)) return activeDecimatorId;
   return ids.length ? ids[0] : null;
 }
@@ -42954,7 +43011,8 @@ function bhTkPending() {
   return bhTkOn() && bhTkUnknown();
 }
 // the one "pending" of the graph's subject: an earlier frequency's list, or a picked ID's frequency (bhIdPending)
-function bhPending() { return bhTkPending() || bhIdPending(); }
+// ... or a lane, L<vfo>, while this connection's status has not said it can (R-cap: nothing in its form asked meanwhile)
+function bhPending() { return bhTkPending() || bhIdPending() || bhLnPend(); }
 // Where this page's VFO id is tuned now (MHz, the true RF: the centre + its offset, as the receiver's watch()
 // takes it), or null when the page does not know
 function bhVfoMhzNow(id) {
@@ -43059,9 +43117,11 @@ function bhExportTk() {
 function bhTkResolve() {
   const T = bhUi.tk;
   if (T === null || !bhStatus) return false;
-  if (!bhTkCap()) { bhUi.tk = null; bhSave(); return true; }
+  if (!bhTkCap()) { bhUi.tk = null; bhUi.flt = false; bhSave(); return true; }
   const e0 = bhTkEntry(T.id), mine = e0 && Math.abs(e0.mhz - T.mhz) <= 0.000001;
-  const own = bhTkOwner(T.id, T.mhz);
+  // (the lanes: the filter, and with the lanes' wire the Earlier lane's block, stay what they are - a frequency is not
+  // a decimator's lane there: a VFO tuned onto it takes nothing over)
+  const own = bhUi.flt || bhLnOn() ? null : bhTkOwner(T.id, T.mhz);
   // (the End the user saw: the pick's last second while no VFO was on it - remembered with the pick)
   if (mine && own === null && T.last !== e0.last) { T.last = e0.last; bhSave(); }
   if (own !== null) {
@@ -43074,9 +43134,580 @@ function bhTkResolve() {
     return true;
   }
   if (bhTkUnknown()) return false;
-  if (!mine) { bhUi.tk = null; bhSave(); return true; }
-  if (!(T.t1 > 0)) { T.t1 = e0.last + 1; bhViewSet(T.t1); bhSave(); }   // (a remembered pick without its view's end: at its End)
+  if (!mine) { bhUi.tk = null; bhUi.flt = false; bhSave(); return true; }
+  if (!(T.t1 > 0) && !bhUi.flt) { T.t1 = e0.last + 1; bhViewSet(T.t1); bhSave(); }   // (a remembered pick without its view's end: at its End)
   return false;
+}
+// --- the lanes: one per decimator, a frequency a filter (TL_SPEC 3; bearing-history.md "The window as a timeline",
+// "Lanes (round 2, L2-L4)") ------------------------------------------------------------------------------------------
+// A lane is a decimator (D0, D1, ...): what it recorded over time as blocks, one per stretch on one frequency - tinted
+// by the frequency (bhLnTint: the same frequency the same tint while the page is open), its heard seconds as brightness,
+// where the receiver does not know: hatched (never drawn as silence). With the receiver's brg_hist.lanes (bhLnOn) the
+// lanes come from BRG_HIST_LANES for the view (bhLnAsk: when the view changed - debounced -, at most once a minute
+// otherwise) and the selected lane is the graph's subject L<vfo> (bhGSubj); a recording whose decimator is not known
+// is the lane "Earlier" (its blocks are tracks: selecting one is the subject T<track>). Without it the lanes are the
+// status' VFOs (their current frequency's recording, the subject <vfo>) and the earlier frequencies of BRG_HIST_TRACKS
+// as the "Earlier" lane. The frequency filter (bhUi.flt with bhUi.tk): the subject T<track> - that frequency's blocks lit
+// on every lane, the others dim. Exactly one lane is selected (bhLnSelKey: 'v<vfo>' or 'E'); the lanes scroll when
+// they do not fit (bhLn.off), the selected one stays in sight; the phone shows the selected lane only (its menu picks
+// another).
+const BH_LN_EVERY = 60000;   // ms: the lanes asked at most this often while the view stands (following the present)
+const BH_LN_DEB = 350;       // ms: a view change asked after this calm
+const BH_LN_MAX = 8;         // lanes shown at most (more scroll)
+const BH_LN_PLOT = 56;      // px the plot keeps above the lanes
+// the frequencies' tints: a data palette (fixed; theme.md), given out in the order the frequencies are met
+const BH_LN_TINTS = ['#4e9de0', '#e0a33e', '#5cbf7a', '#c46fd6', '#e06a6a', '#3fc1c0', '#b8b84a', '#8a8fe6', '#d98ab0', '#7fbf3f', '#e0803e', '#5f9fb0'];
+const BH_LN_MERGED = '#6d7784';   // (blocks too narrow for a column, merged by the receiver: several frequencies)
+let bhLnMq = null;
+function bhIsLn(s) { return typeof s === 'string' && s[0] === 'L'; }
+function bhLnCap() { return !!bhStatus && +bhStatus.lanes >= 1; }        // (what is shown: the last status')
+function bhLnCapKnown() { return bhIdCapKnown() && bhLnCap(); }          // (what is asked: this connection's)
+function bhLnOn() { return bhLnCap() && opMode === 'coherent'; }
+// the graph's subject is a lane and this connection's status has not said yet that the receiver answers it (R-cap)
+function bhLnPend() { return bhLnOn() && !bhTkOn() && !bhIdCapKnown(); }
+function bhLnPhone() { if (!bhLnMq) bhLnMq = window.matchMedia('(max-width:768px)'); return bhLnMq.matches; }
+// a closed decimator chosen: a lane of the lanes' answers (seen on this page), not a VFO now
+function bhLnClosedHas(v) { return bhLnOn() && bhLn.seen.has(v); }
+function bhLnSelKey() { return bhTkOn() && !bhUi.flt ? 'E' : 'v' + bhVfoDec(); }
+function bhLnMhzTxt(m) { return (+m).toFixed(4).replace(/0+$/, '').replace(/\.$/, ''); }
+function bhLnTint(mhz) {
+  const k = (+mhz).toFixed(4);
+  let c = bhLn.tint.get(k);
+  if (!c) { c = BH_LN_TINTS[bhLn.tint.size % BH_LN_TINTS.length]; bhLn.tint.set(k, c); }
+  return c;
+}
+// 2 hex digits a column ('--': not known) -> -1 / 0..255
+function bhLnCols(s, n) {
+  if (typeof s !== 'string' || !(n > 0)) return null;
+  const a = new Int16Array(n).fill(-1);
+  for (let i = 0; i < n && 2 * i + 1 < s.length; i++) { const x = parseInt(s.substr(2 * i, 2), 16); a[i] = Number.isFinite(x) && s[2 * i] !== '-' ? x : -1; }
+  return a;
+}
+function bhLnBlocks(B) {
+  if (!Array.isArray(B)) return [];
+  return B.filter(b => b && Number.isFinite(+b.t0) && Number.isFinite(+b.t1) && +b.t1 > +b.t0)
+          .map(b => ({t0: +b.t0, t1: +b.t1, track: Number.isSafeInteger(b.track) && b.track > 0 ? b.track : 0,
+                      mhz: b.mhz !== null && Number.isFinite(+b.mhz) && +b.mhz > 0 ? +b.mhz : null, k: Number.isInteger(b.k) && b.k > 1 ? b.k : 0}))
+          .sort((a, b) => a.t0 - b.t0);
+}
+// The lanes (bhLn.list), built again only when what they come from changed: the lanes' answer, the page's VFOs, the
+// status' VFOs (a receiver without the lanes' wire: their recordings), the earlier frequencies' list, the selection
+function bhLnBuild() {
+  const on = bhLnOn(), A = on ? bhLn.ans : null, ids = bhVfoIds(), sel = bhLnSelKey(), S = bhStatus;
+  const sig = [on, A ? A.req : 0, ids.join(','), sel, on ? '' : (S && S.vfos || []).map(x => x.vfo + ':' + x.track + ':' + x.mhz + ':' + x.first + ':' + x.last).join(','),
+               on ? '' : bhTk.n + ':' + bhTk.ready, opMode].join('|');
+  if (sig === bhLn.sig) return bhLn.list;
+  bhLn.sig = sig;
+  bhLn.builds++;
+  const out = [];
+  if (opMode !== 'coherent') { bhLn.list = out; return out; }
+  if (on) {
+    const by = new Map((A ? A.lanes : []).map(l => [l.vfo, l])), vs = new Set(ids);
+    for (const l of A ? A.lanes : []) vs.add(l.vfo);
+    const sv = +sel.slice(1);
+    if (sel[0] === 'v' && Number.isInteger(sv) && bhLn.seen.has(sv)) vs.add(sv);   // (the selected closed one stays in sight)
+    const now = [...vs].filter(v => ids.includes(v)).sort((a, b) => a - b), closed = [...vs].filter(v => !ids.includes(v)).sort((a, b) => a - b);
+    for (const v of [...now, ...closed]) {
+      const l = by.get(v), live = ids.includes(v);
+      out.push({key: 'v' + v, vfo: v, now: live, name: 'D' + v + (live ? '' : ' closed'), blocks: l ? l.blocks : [], act: l ? l.act : null, aud: l ? l.aud : null,
+                track: live && l ? l.track : 0, mhz: live && l ? l.mhz : null, known: !!l});
+    }
+    const E = A && A.earlier;
+    if ((E && E.blocks.length) || sel === 'E')
+      out.push({key: 'E', vfo: null, earlier: true, now: false, name: 'Earlier', blocks: E ? E.blocks : [], act: E ? E.act : null, aud: E ? E.aud : null, track: 0, mhz: null, known: !!E});
+  } else {
+    // (a receiver without the lanes' wire: a VFO's lane is its current frequency's recording, one block)
+    const now = bhNow();
+    for (const v of ids) {
+      const s = bhVfoStatus(v), ok = s && +s.first > 0 && +s.track > 0;
+      const t1 = ok ? (+s.last > 0 ? +s.last + 1 : now) : 0;
+      out.push({key: 'v' + v, vfo: v, now: true, name: 'D' + v, act: null, aud: null, known: false, track: ok ? +s.track : 0, mhz: ok ? +s.mhz : null,
+                blocks: ok ? [{t0: +s.first, t1: now - t1 < 30 ? Math.max(t1, now) : t1, track: +s.track, mhz: +s.mhz, k: 0, live: now - t1 < 30}] : []});
+    }
+    const E = bhTkCap() && bhTk.ready ? bhTk.list.filter(e => bhTkOwner(e.track, e.mhz) === null && e.first > 0)
+                                          .map(e => ({t0: e.first, t1: Math.max(e.first + 1, e.last + 1), track: e.track, mhz: e.mhz, k: 0})).sort((a, b) => a.t0 - b.t0) : [];
+    if (E.length || sel === 'E') out.push({key: 'E', vfo: null, earlier: true, now: false, name: 'Earlier', blocks: E, act: null, aud: null, track: 0, mhz: null, known: false});
+  }
+  bhLn.list = out;
+  return out;
+}
+function bhLnSel() { const k = bhLnSelKey(); return bhLnBuild().find(l => l.key === k) || null; }
+function bhLnOf(v) { return bhLnBuild().find(l => l.vfo === v) || null; }
+// The lanes' rows (bhGeom): how many are shown (the room under the plot; the phone: the selected one), which (from
+// bhLn.off, the selected one kept in sight), each row's place from the lanes' top (px); the selected lane has the audio
+// line under it (BA_LANE, a receiver that records audio)
+function bhLnLay(h, au) {
+  const L = bhRpView() || bhMode !== 'live' ? [] : bhLnBuild(), n = Math.max(1, L.length), sk = bhLnSelKey();   // (a replay: its one row)
+  let si = L.findIndex(l => l.key === sk);
+  if (si < 0) si = 0;
+  // (as many as leave the plot BH_LN_PLOT and take at most 40 % of the canvas - the graph stays the window's subject)
+  const fit = Math.min(Math.floor((h - BH_AX - 1 - (au ? BA_LANE + 1 : 0) - BH_LN_PLOT) / (BH_ACT + 1)), Math.floor(0.4 * h / (BH_ACT + 1)));
+  const N = bhLnPhone() ? 1 : Math.max(1, Math.min(n, BH_LN_MAX, fit));
+  let off = Math.max(0, Math.min(bhLn.off, n - N));
+  if (si < off) off = si;
+  if (si >= off + N) off = si - N + 1;
+  bhLn.off = off;
+  const rows = [];
+  let y = 0, sy = 0;
+  for (let k = 0; k < N; k++) {
+    const i = off + k;
+    rows.push({i, y0: y, y1: y + BH_ACT});
+    if (i === si) sy = y;
+    y += BH_ACT;
+    if (i === si && au) y += BA_LANE + 1;
+    y += 1;
+  }
+  return {rows, hgt: y, sy, si, n: L.length, off, N};
+}
+// the row of the lanes at a real y in the canvas (bhPos): the list index, or null
+function bhLnRowAt(g, Y) {
+  for (const r of g.L.rows) if (Y >= r.y0 - 0.5 && Y < r.y0 + BH_ACT + (r.i === g.L.si && g.R.au ? BA_LANE + 1 : 0) + 1) return r.i;
+  return null;
+}
+// --- asking: BRG_HIST_LANES for the view -----------------------------------------------------------------------------
+function bhLnColsOf() { const g = bhGeom(); return Math.max(16, Math.min(2000, Math.round(g.R.x1 - g.R.x0))); }
+// the answer kept is not the view's: none, another span or width, following the present and a minute old, or another end
+function bhLnStale() {
+  const A = bhLn.ans;
+  if (!A) return true;
+  const [, t1, span] = bhRange();
+  if (Math.abs((A.t1 - A.t0) - Math.ceil(span)) > 2 || A.cols !== bhLnColsOf()) return true;
+  if (bhLive()) return performance.now() - A.got >= BH_LN_EVERY;
+  return Math.abs(A.t1 - Math.ceil(t1)) > 1;
+}
+// asked after BH_LN_DEB of calm (force: the view changed - bhViewSet)
+function bhLnWant(delay, force) {
+  if (!bhReady) return;
+  if (force) bhLn.force = true;
+  clearTimeout(bhLn.t);
+  bhLn.t = setTimeout(bhLnAsk, delay === undefined ? BH_LN_DEB : delay);
+}
+function bhLnAsk() {
+  bhLn.t = null;
+  // (a page that does not show it does not fetch it; this connection's capability; a socket open)
+  if (!bhReady || !bhShown() || bhMode !== 'live' || bhRpView() || opMode !== 'coherent' || !bhLnCapKnown() || !(ws && ws.readyState === 1)) return;
+  if (!bhLn.force && !bhLnStale()) return;
+  const now = performance.now();
+  if (bhLn.fly && now - bhLn.fly.at < BH_Q_LOST) { bhLn.again = true; return; }   // (one out at a time: the newest view after it)
+  bhLn.force = false; bhLn.again = false;
+  const [t0, t1] = bhRange(), cols = bhLnColsOf(), a = Math.floor(t0), b = Math.ceil(t1);
+  if (!(b > a)) return;
+  bhLn.fly = {req: ++bhLn.req, at: now, t0: a, t1: b, cols};
+  bhLn.at = now;
+  bhLn.sent++;
+  send(`BRG_HIST_LANES:${bhLn.req}:${a}:${b}:${cols}`);
+}
+setInterval(() => {
+  if (!bhReady) return;
+  if (bhLn.fly && performance.now() - bhLn.fly.at >= BH_Q_LOST) { bhLn.fly = null; bhLn.err = 'The receiver did not answer for the lanes - asked again'; bhDrawSoon(); }
+  if (bhShown() && bhLnCapKnown() && !bhLn.fly && !bhLn.t && bhLnStale()) bhLnAsk();
+}, 5000);
+// this connection's status: the lanes asked once it says the receiver has them (and dropped when it says it has not)
+function bhLnOnStatus() {
+  if (!bhLnCap()) {
+    if (bhLn.ans) { bhLn.ans = null; bhLn.sig = ''; bhLn.img.clear(); bhDrawSoon(); }
+    return;
+  }
+  if (!bhLn.conn) { bhLn.conn = true; bhLnWant(0, true); }
+}
+// The answer: only the newest question's (an older one's - another view's - is dropped: R-shown); placed on the graph by
+// its own times, so a view moved meanwhile shows it where it belongs, the rest not known until the next answer
+function bhOnLanes(m) {
+  const f = bhLn.fly;
+  if (!f || !m || m.req !== f.req) return;
+  bhLn.fly = null;
+  const cols = +m.cols > 0 ? Math.round(+m.cols) : f.cols, t0 = Number.isFinite(+m.t0) ? +m.t0 : f.t0, t1 = Number.isFinite(+m.t1) ? +m.t1 : f.t1;
+  const lanes = (Array.isArray(m.lanes) ? m.lanes : []).filter(l => l && Number.isInteger(l.vfo) && l.vfo >= 0 && l.vfo < 64)
+    .map(l => ({vfo: l.vfo, now: !!l.now, track: Number.isSafeInteger(l.track) && l.track > 0 ? l.track : 0, mhz: l.mhz !== null && Number.isFinite(+l.mhz) ? +l.mhz : null,
+                blocks: bhLnBlocks(l.blocks), act: bhLnCols(l.act, cols), aud: typeof l.aud === 'string' ? bhLnCols(l.aud, cols) : null}));
+  const E = m.earlier && typeof m.earlier === 'object' ? {blocks: bhLnBlocks(m.earlier.blocks), act: bhLnCols(m.earlier.act, cols), aud: typeof m.earlier.aud === 'string' ? bhLnCols(m.earlier.aud, cols) : null} : null;
+  bhLn.ans = {req: m.req, t0, t1, cols, from: Number.isFinite(+m.from) ? +m.from : t0, cut: !!m.cut, ok: m.ok !== false, lanes, earlier: E, got: performance.now(), now: bhNow()};
+  for (const l of lanes) if (!l.now) bhLn.seen.add(l.vfo);
+  bhLn.err = '';
+  bhLn.img.clear();
+  bhLn.sig = '';
+  if (bhLn.again) bhLnWant(0, true);
+  if (bhLn.follow) { const F = bhLn.follow; bhLn.follow = null; bhLnFollowRun(F.a, F.b); }
+  bhReconcile();
+}
+// a refusal (over 400 days, a malformed form): said on the lanes; asked again with the next view or minute
+function bhLnRefused(m) {
+  if (!bhLn.fly || m.req !== bhLn.fly.req) return;
+  bhLn.fly = null;
+  bhLn.err = 'The receiver could not give the lanes' + (typeof m.err === 'string' && m.err ? ' (' + m.err + ')' : '');
+  bhDrawSoon();
+}
+// --- drawing -----------------------------------------------------------------------------------------------------
+let bhLnHatchP = null;
+function bhLnHatch(c) {
+  if (!bhLnHatchP) {
+    const p = document.createElement('canvas');
+    p.width = 6; p.height = 6;
+    const x = p.getContext('2d');
+    x.fillStyle = '#11151b'; x.fillRect(0, 0, 6, 6);
+    x.strokeStyle = '#2a313b'; x.lineWidth = 1.2;
+    x.beginPath(); x.moveTo(-1, 7); x.lineTo(7, -1); x.moveTo(-1, 1); x.lineTo(1, -1); x.moveTo(5, 7); x.lineTo(7, 5); x.stroke();
+    bhLnHatchP = c.createPattern(p, 'repeat');
+  }
+  return bhLnHatchP;
+}
+function bhLnRgb(hex) { const n = parseInt(hex.slice(1), 16); return [n >> 16 & 255, n >> 8 & 255, n & 255]; }
+// A lane of the answer as an image in the turned frame (1 px wide, a pixel per column, the newest at the top), made
+// once per answer and filter: a block's tint, its column's heard share as brightness (dim: recorded, nothing heard);
+// a column not known: transparent over the hatch (a block's: its tint faint over it); no block: the plot's dark
+function bhLnImg(L, flt) {
+  const A = bhLn.ans;
+  if (!A || !L.act) return null;
+  const key = L.key + ':' + flt;
+  let I = bhLn.img.get(key);
+  if (I) return I;
+  const n = A.cols, w = (A.t1 - A.t0) / n, cv = document.createElement('canvas');
+  cv.width = 1; cv.height = n;
+  const x = cv.getContext('2d'), im = x.createImageData(1, n), d = im.data, bg = bhLnRgb('#0b0f14'), B = L.blocks;
+  let j = 0;
+  for (let i = 0; i < n; i++) {
+    const tc = A.t0 + (i + 0.5) * w;
+    while (j < B.length && B[j].t1 <= tc) j++;
+    const b = j < B.length && B[j].t0 <= tc ? B[j] : null, a = L.act[i], o = 4 * (n - 1 - i);
+    let r = 0, g = 0, bl = 0, al = 0;
+    if (b) {
+      const c = bhLnRgb(b.k ? BH_LN_MERGED : b.mhz !== null ? bhLnTint(b.mhz) : BH_LN_MERGED);
+      const f = a < 0 ? 0.55 : 0.3 + 0.7 * a / 255, dim = flt && b.track !== flt;
+      [r, g, bl] = c.map((v, k) => { const x2 = v * f; return dim ? bg[k] + (x2 - bg[k]) * 0.25 : x2; });
+      al = a < 0 ? 150 : 255;
+    } else if (a >= 0) { [r, g, bl] = bg; al = 255; }
+    d[o] = r; d[o + 1] = g; d[o + 2] = bl; d[o + 3] = al;
+  }
+  x.putImageData(im, 0, 0);
+  I = {cv, a0: A.t0, a1: A.t1};
+  bhLn.img.set(key, I);
+  return I;
+}
+// The lanes under the plot (bhDrawHist; in the turned frame, then the names and labels in the real frame): each shown
+// lane - hatched where not known, its blocks, the block recorded now drawn on to the present; the selected lane's
+// brightness from the graph's own rows where the answer does not reach (the newest minute) or without the lanes' wire;
+// the selected lane outlined; the names in the gutter (more lanes than shown: a mark where they are); the frequency on
+// each block wide enough (a press on it filters: bhLn.lab); the selected lane's retunes as thin labelled lines across
+// the plot
+function bhLnDraw(c, g, H, t1, span) {
+  const mh = g.y1 - g.y0, R = g.R, A = bhLnOn() ? bhLn.ans : null, now = bhNow(), list = bhLn.list;
+  const yOf = t => g.y0 + (t1 - t) / span * mh;
+  const flt = bhUi.flt && bhUi.tk ? bhUi.tk.id : 0, sk = bhLnSelKey();
+  bhLn.lab = [];
+  bhLn.shown = [];
+  const hatch = bhLnHatch(c);
+  for (const r of g.L.rows) {
+    const L = list[r.i], x0 = r.y0 - R.y0;
+    c.fillStyle = hatch; c.fillRect(x0, g.y0, BH_ACT, mh);
+    if (!L) continue;
+    bhLn.shown.push(L.key);
+    c.save();
+    c.beginPath(); c.rect(x0, g.y0, BH_ACT, mh); c.clip();
+    const I = A ? bhLnImg(L, flt) : null;
+    let ta = Infinity;   // (from where on the graph's rows give the selected lane's activity)
+    if (I) {
+      c.imageSmoothingEnabled = false;
+      c.drawImage(I.cv, x0, yOf(I.a1), BH_ACT, yOf(I.a0) - yOf(I.a1));
+      ta = I.a1;
+      // (its decimator records now: the block on to the present - not known yet how much was heard)
+      const lb = L.blocks.length ? L.blocks[L.blocks.length - 1] : null;
+      if (L.now && L.track > 0 && I.a1 < now && (!lb || (lb.track === L.track && lb.t1 >= I.a1 - 31))) {
+        const c3 = bhLnRgb(bhLnTint(L.mhz !== null ? L.mhz : 0)), dim = flt && L.track !== flt;
+        c.fillStyle = `rgba(${c3.map(v => Math.round(v * 0.55)).join(',')},${dim ? 0.3 : 0.85})`;
+        c.fillRect(x0, yOf(now), BH_ACT, yOf(I.a1) - yOf(now));
+      }
+    } else {
+      // (no answer of the lanes: a block a stretch, its tint - the activity not known but the selected lane's)
+      for (const b of L.blocks) {
+        const ya = yOf(Math.min(b.t1, now)), yb = yOf(b.t0);
+        if (yb < g.y0 || ya > g.y1) continue;
+        const c3 = bhLnRgb(b.mhz !== null ? bhLnTint(b.mhz) : BH_LN_MERGED), dim = flt && b.track !== flt;
+        c.fillStyle = `rgba(${c3.map(v => Math.round(v * 0.6)).join(',')},${dim ? 0.3 : 1})`;
+        c.fillRect(x0, ya, BH_ACT, Math.max(1, yb - ya));
+      }
+      ta = -Infinity;
+    }
+    // the selected lane (not under the filter: the graph's rows are its lane's): heard as brightness from the graph
+    if (L.key === sk && !flt && H && H.rows > 0) {
+      const bin = (H.t1 - H.t0) / H.rows;
+      for (let k = 0; k < H.rows; k++) {
+        const tb = H.t1 - k * bin;
+        if (tb <= ta || (H.cutT !== null && tb <= H.cutT)) break;   // (past a cut: not known - the hatch)
+        const y = yOf(tb), y2 = yOf(Math.max(tb - bin, ta));
+        if (y2 < g.y0 || y > g.y1) continue;
+        if (!H.mon[k]) { if (!I) { c.fillStyle = '#0b0f14'; c.fillRect(x0, y, BH_ACT, Math.max(1, y2 - y) + 0.5); } continue; }
+        c.fillStyle = `rgba(0,0,0,${(0.6 * (1 - H.on[k] / 255)).toFixed(3)})`;
+        c.fillRect(x0, y, BH_ACT, Math.max(1, y2 - y) + 0.5);
+      }
+    }
+    c.restore();
+  }
+  bhRealT(c);
+  // the names, the selected lane outlined, the marks of lanes out of sight
+  c.font = '10px sans-serif'; c.textBaseline = 'middle'; c.textAlign = 'right';
+  for (const r of g.L.rows) {
+    const L = list[r.i];
+    const nm = L ? L.name : 'D' + bhVfoDec(), sel = !L || L.key === sk;
+    c.fillStyle = sel ? '#e6edf3' : L.now || L.earlier ? '#8d98a6' : '#5f6a77';
+    c.font = (sel ? 'bold ' : '') + (nm.length > 4 ? '9px' : '10px') + ' sans-serif';
+    c.fillText(nm, R.x0 - 4, r.y0 + BH_ACT / 2 + 0.5, R.x0 - 6);
+    if (sel && list.length > 1) { c.strokeStyle = BH_LIVE_COL; c.lineWidth = 1; c.strokeRect(R.x0 - 0.5, r.y0 - 0.5, R.x1 - R.x0 + 1, BH_ACT + 1); }
+  }
+  const tri = (y, up) => { c.beginPath(); c.moveTo(3, y + (up ? 4 : 0)); c.lineTo(9, y + (up ? 4 : 0)); c.lineTo(6, y + (up ? 0 : 4)); c.closePath(); c.fill(); };
+  c.fillStyle = '#7ab8f7';
+  if (g.L.rows.length && g.L.off > 0) tri(g.L.rows[0].y0, true);
+  if (g.L.rows.length && g.L.off + g.L.N < g.L.n) tri(g.L.rows[g.L.rows.length - 1].y0 + BH_ACT - 4, false);
+  // the frequencies on the blocks wide enough (the real frame; inside the plot's width)
+  c.font = '9px sans-serif'; c.textAlign = 'center';
+  for (const r of g.L.rows) {
+    const L = list[r.i];
+    if (!L) continue;
+    for (const b of L.blocks) {
+      if (!(b.track > 0) || b.mhz === null || b.k) continue;
+      const Xa = Math.max(R.x0, bhXOfT(g, b.t0, t1, span)), Xb = Math.min(R.x1, bhXOfT(g, Math.min(b.t1, now), t1, span));
+      if (Xb - Xa < 28) continue;
+      const tx = bhLnMhzTxt(b.mhz), tw = c.measureText(tx).width;
+      if (Xb - Xa < tw + 8) continue;
+      const X = (Xa + Xb) / 2, dim = flt && b.track !== flt;
+      c.fillStyle = dim ? 'rgba(11,15,20,0.25)' : 'rgba(11,15,20,0.6)'; c.fillRect(X - tw / 2 - 2, r.y0 + 1, tw + 4, BH_ACT - 2);
+      c.fillStyle = dim ? '#5f6a77' : '#e6edf3'; c.fillText(tx, X, r.y0 + BH_ACT / 2 + 0.5);
+      bhLn.lab.push({X0: X - tw / 2 - 3, X1: X + tw / 2 + 3, Y0: r.y0, Y1: r.y0 + BH_ACT, track: b.track, mhz: b.mhz, i: r.i});
+    }
+  }
+  // the selected lane's retunes: a thin line across the plot at each change of frequency, its new frequency at the top
+  const S = list.find(l => l.key === sk);
+  if (S && !S.earlier && !flt && S.blocks.length > 1) {
+    c.save();
+    c.beginPath(); c.rect(R.x0, R.y0, R.x1 - R.x0, R.y1 - R.y0); c.clip();
+    c.strokeStyle = 'rgba(163,207,253,0.45)'; c.lineWidth = 1; c.textAlign = 'left'; c.textBaseline = 'top';
+    let lastX = -Infinity, n = 0;
+    for (let k = 1; k < S.blocks.length && n < 400; k++) {
+      const b = S.blocks[k], p = S.blocks[k - 1];
+      if (b.track === p.track && b.track > 0 && b.t0 - p.t1 < 31) continue;
+      const X = bhXOfT(g, b.t0, t1, span);
+      if (X < R.x0 || X > R.x1) continue;
+      n++;
+      if (X - lastX < 3) continue;
+      c.beginPath(); c.moveTo(Math.round(X) + 0.5, R.y0); c.lineTo(Math.round(X) + 0.5, R.y1); c.stroke();
+      const tx = b.k ? b.k + ' freq.' : b.mhz !== null ? bhLnMhzTxt(b.mhz) : '';
+      const tw = tx ? c.measureText(tx).width : 0;
+      if (tx && X - lastX >= tw + 8 && X + tw + 4 <= R.x1) {
+        c.fillStyle = 'rgba(11,15,20,0.7)'; c.fillRect(X + 1, R.y0 + 1, tw + 4, 11);
+        c.fillStyle = '#a3cffd'; c.fillText(tx, X + 3, R.y0 + 2);
+        lastX = X + tw + 4;
+      } else lastX = Math.max(lastX, X);
+    }
+    c.restore();
+  }
+  // what is not known, said once over the lanes (the receiver's limit, a part not readable, a refusal / no answer)
+  const note = bhLn.err || (A && A.cut ? 'Lanes: only since ' + bhTime(A.from, false, true) + ' (the receiver\'s limit)' : A && !A.ok ? 'Lanes: some of the recording could not be read (hatched)' : '');
+  if (note && g.L.rows.length) {
+    c.font = '9px sans-serif'; c.textAlign = 'left'; c.textBaseline = 'middle';
+    const tw = c.measureText(note).width, y = g.L.rows[0].y0 + BH_ACT / 2;
+    c.fillStyle = 'rgba(11,15,20,0.8)'; c.fillRect(R.x0 + 2, y - 6, tw + 6, 12);
+    c.fillStyle = '#f4c170'; c.fillText(note, R.x0 + 5, y + 0.5);
+  }
+  bhLn.note = note;
+  bhPlotT(c, g);
+}
+// --- choosing: a lane, the frequency filter ---------------------------------------------------------------------
+// a lane selected (a press on it or its name, Up / Down, its menu): the decimator's lane - its every frequency - or the
+// Earlier lane's block at t (the nearest one; its track). The filter stays (its subject; another lane lit)
+function bhLnSelect(L, t) {
+  if (!L) return;
+  const was = bhLnSelKey(), gsWas = bhGSubj();
+  if (L.earlier) {
+    if (!bhTkCap()) return;
+    const tt = Number.isFinite(t) ? t : bhClk.live ? bhRange()[1] : bhClk.t;
+    let b = null, d = Infinity;
+    for (const x of L.blocks) { if (!(x.track > 0) || x.mhz === null) continue; const e = tt < x.t0 ? x.t0 - tt : tt > x.t1 ? tt - x.t1 : 0; if (e < d) { d = e; b = x; } }
+    if (!b) return;
+    if (!bhUi.flt && bhUi.tk && bhUi.tk.id === b.track) return;
+    const e = bhTkEntry(b.track);
+    bhUi.tk = {id: b.track, mhz: b.mhz, t1: bhRange()[1], last: e ? e.last : Math.floor(b.t1 - 1)};
+    bhUi.flt = false;
+  } else {
+    if (!bhUi.flt) bhUi.tk = null;
+    bhUi.vfo = L.vfo;
+  }
+  if (bhLnSelKey() === was && bhGSubj() === gsWas) { bhSave(); bhRenderSide(); bhDrawSoon(); return; }
+  if (!bhUi.flt) { bhUi.id = null; bhUi.idm = ''; bhUi.idmMhz = 0; }   // (another lane: its whole signal)
+  bhSave();
+  bhReconcile();
+}
+// Up / Down (the graph's keys), and the lane's menu: the lane before / after the selected one
+function bhLnStep(dir) {
+  const L = bhLnBuild(), i = L.findIndex(l => l.key === bhLnSelKey()), j = i + dir;
+  if (j >= 0 && j < L.length) bhLnSelect(L[j]);
+}
+// the frequency filter: a frequency (a track) on every lane - the graph's subject T<track>; pressed again: off
+function bhLnFilter(track, mhz) {
+  if (!(track > 0) || !Number.isFinite(+mhz) || !bhTkCap()) return;
+  if (bhPopOn === 'frq') bhPopClose(true);
+  if (bhUi.flt && bhUi.tk && bhUi.tk.id === track) { bhLnFilterOff(); return; }
+  const e = bhTkEntry(track);
+  bhUi.tk = {id: track, mhz: +mhz, t1: bhRange()[1], last: e ? e.last : 0};
+  bhUi.flt = true;
+  bhUi.id = null; bhUi.idm = ''; bhUi.idmMhz = 0;
+  bhLn.img.clear();
+  bhSave();
+  bhReconcile();
+}
+function bhLnFilterOff() {
+  if (!bhUi.flt) return;
+  bhUi.flt = false; bhUi.tk = null;
+  bhLn.img.clear();
+  bhSave();
+  bhReconcile();
+}
+// previous / next heard under the filter found a run [a, b): the lane it is on selected (its block of the filter's
+// frequency at a); not in the lanes yet (the view moved to it - its lanes asked): when they come
+function bhLnFollowRun(a, b) {
+  if (!bhUi.flt || !bhUi.tk) return;
+  const tr = bhUi.tk.id, m = (a + b) / 2;
+  for (const L of bhLnBuild()) {
+    if (L.earlier) continue;
+    if (L.blocks.some(x => x.track === tr && x.t0 <= m && x.t1 > a)) { if (L.vfo !== bhVfoDec()) { bhUi.vfo = L.vfo; bhSave(); bhRenderSide(); bhDrawSoon(); } return; }
+  }
+  if (bhLnOn()) bhLn.follow = {a, b};
+}
+// The track of the selected lane's block at t (0: none, a merged stretch of several frequencies, not known) - for
+// the audio heard at a playhead time (bearing-audio.md: bhAudTrackAt answers from it)
+function bhLaneTrackAt(t) {
+  const L = bhLnSel();
+  if (!L) return 0;
+  for (const b of L.blocks) if (b.t0 <= t && t < b.t1) return b.k ? 0 : b.track;
+  return 0;
+}
+// A lane's audio columns (the lanes' answer's aud: per column the share of seconds with stored audio, -1 not known):
+// {t0, t1, cols, val: Int16Array} or null (no answer, no audio store) - for the lane row's audio line
+function bhLaneAud(key) {
+  const A = bhLnOn() ? bhLn.ans : null, L = bhLnBuild().find(l => l.key === (key === undefined ? bhLnSelKey() : key));
+  return A && L && L.aud ? {t0: A.t0, t1: A.t1, cols: A.cols, val: L.aud} : null;
+}
+// --- the controls: the selected lane's button, the frequencies, the filter's chip; the menus ------------------------
+function bhLnCan() { return bhMode === 'live' && !bhRpView() && opMode === 'coherent' && !!bhStatus && bhVfo() !== null; }
+let bhLnFrqK = '', bhLnFrqV = [];
+// the frequencies recorded in the view: every block's (not merged), with the lanes they are on and how long; merged
+// stretches counted ({k: the stretches, n: their frequencies})
+function bhLnFreqs() {
+  const L = bhLnBuild(), [t0, t1] = bhRange(), key = bhLn.sig + ':' + Math.floor(t0 / 10) + ':' + Math.floor(t1 / 10);
+  if (key === bhLnFrqK) return bhLnFrqV;
+  const by = new Map();
+  let mk = 0, mn = 0;
+  for (const l of L) for (const b of l.blocks) {
+    const a = Math.max(b.t0, t0), e = Math.min(b.t1, t1);
+    if (e <= a) continue;
+    if (b.k || !(b.track > 0) || b.mhz === null) { if (b.k) { mk++; mn += b.k; } continue; }
+    let f = by.get(b.track);
+    if (!f) { f = {track: b.track, mhz: b.mhz, s: 0, on: new Set()}; by.set(b.track, f); }
+    f.s += e - a; f.on.add(l.name.split(' ')[0]);
+  }
+  bhLnFrqK = key;
+  bhLnFrqV = [...by.values()].sort((a, b) => a.mhz - b.mhz);
+  bhLnFrqV.merged = {k: mk, n: mn};
+  return bhLnFrqV;
+}
+function bhLnRender() {
+  const b = $id('bh-lanebtn'), fb = $id('bh-frqbtn'), ch = $id('bh-fchip');
+  if (!b) return;
+  const on = bhLnCan(), L = on ? bhLnSel() : null;
+  if (b.hidden !== !on) b.hidden = !on;
+  const nm = L ? L.name : on ? 'D' + bhVfoDec() : '';
+  const t = $id('bh-lane-t');
+  if (t.textContent !== nm) t.textContent = nm;
+  const fOn = on && bhTkCap() && bhLnFreqs().length > 0;
+  if (fb.hidden !== !fOn) fb.hidden = !fOn;
+  const F = on && bhUi.flt && bhUi.tk ? bhUi.tk : null, ft = F ? (+F.mhz).toFixed(4) + ' MHz' : '';
+  if (ch.hidden !== !F) ch.hidden = !F;
+  const ct = $id('bh-fchip-t');
+  if (ct.textContent !== ft) { ct.textContent = ft; ch.setAttribute('aria-label', F ? 'Remove the filter ' + ft : 'Remove the filter'); }
+  if (bhPopOn === 'lane' && !on) bhPopClose(false);
+  if (bhPopOn === 'frq' && !fOn) bhPopClose(false);
+}
+// the frequency the lane's menu acts on: the selected lane's block at the playhead (PAST), else its newest in the view
+function bhLnMenuFreq(L) {
+  if (!L) return null;
+  const [t0, t1] = bhRange(), t = bhClk.live ? null : bhClk.t;
+  let best = null;
+  for (const b of L.blocks) {
+    if (!(b.track > 0) || b.mhz === null || b.k) continue;
+    if (t !== null && b.t0 <= t && t < b.t1) return b;
+    if (b.t1 > t0 && b.t0 < t1) best = b;
+  }
+  if (L.earlier && bhUi.tk && !bhUi.flt) return {track: bhUi.tk.id, mhz: bhUi.tk.mhz};
+  return t !== null ? null : best || (L.track > 0 && L.mhz !== null ? {track: L.track, mhz: L.mhz} : null);
+}
+function bhLnPopRender() {
+  const box = $id('bh-lnl'), act = $id('bh-lna');
+  if (!box || !act) return;
+  const L = bhLnBuild(), sk = bhLnSelKey();
+  box.innerHTML = L.map((l, i) => {
+    const b = l.blocks.length ? l.blocks[l.blocks.length - 1] : null;
+    const f = l.earlier ? (l.blocks.length ? l.blocks.length + ' frequenc' + (l.blocks.length === 1 ? 'y' : 'ies') : '') : l.track > 0 && l.mhz !== null ? bhLnMhzTxt(l.mhz) + ' MHz' : b && b.mhz !== null ? bhLnMhzTxt(b.mhz) + ' MHz' : '';
+    const sw = l.earlier ? BH_LN_MERGED : l.mhz !== null ? bhLnTint(l.mhz) : b && b.mhz !== null ? bhLnTint(b.mhz) : BH_LN_MERGED;
+    return `<button type="button" aria-pressed="${l.key === sk}" onclick="bhLnPick(${i})" title="${l.earlier ? 'Recordings whose decimator is not known: the graph shows the one nearest the playhead' : l.now ? 'Decimator ' + l.vfo + ': every frequency it recorded' : 'Decimator ' + l.vfo + ' (closed): what it recorded'}">` +
+           `<i style="background:${sw}"></i>${escapeHtml(l.name)}<span class="u">${escapeHtml(f)}</span></button>`;
+  }).join('') || '<span class="bh-lnn">No lane</span>';
+  const S = L.find(l => l.key === sk), F = bhLnMenuFreq(S), h = [];
+  const fw = F ? (+F.mhz).toFixed(4) + ' MHz' : '';
+  if (S && !S.earlier && bhLnOn()) h.push(`<button type="button" onclick="bhLnExport('L${S.vfo}')" title="The Export dialog for every row this decimator recorded in the view, on every frequency">${icon('download')}<span>Export ${escapeHtml(S.name.split(' ')[0])}'s history…</span></button>`);
+  if (F) {
+    h.push(`<button type="button" onclick="bhLnExport(${F.track})" title="The Export dialog for this frequency's rows in the view (every decimator's)">${icon('download')}<span>Export ${fw}'s history…</span></button>`);
+    if (bhTkCap()) h.push(`<button type="button" onclick="bhPopClose(false); bhLnFilter(${F.track}, ${+F.mhz})" title="Filter: this frequency on every lane, its history in the graph">${icon('tag')}<span>${bhUi.flt && bhUi.tk && bhUi.tk.id === F.track ? 'Remove the filter ' : 'Filter: '}${fw}</span></button>`);
+    h.push(`<button type="button" onclick="bhLnDelete(${F.track}, ${+F.mhz})" title="Delete everything kept for this frequency on the receiver (asks first)">${icon('trash')}<span>Delete ${fw}'s history…</span></button>`);
+  } else if (S) h.push(`<span class="bh-lnn">${bhClk.live ? 'No frequency of this lane in the view' : 'No frequency of this lane at the playhead'}</span>`);
+  act.innerHTML = h.join('');
+}
+function bhLnPick(i) { const L = bhLnBuild()[i]; if (L) bhLnSelect(L); bhLnPopRender(); }
+function bhFrqRender() {
+  const box = $id('bh-frql');
+  if (!box) return;
+  const q = (($id('bh-frq-q') || {}).value || '').trim(), F = bhLnFreqs(), flt = bhUi.flt && bhUi.tk ? bhUi.tk.id : 0;
+  const L = F.filter(f => !q || f.mhz.toFixed(4).includes(q));
+  const h = L.map(f => `<button type="button" aria-pressed="${f.track === flt}" onclick="bhLnFilter(${f.track}, ${f.mhz})" title="${f.track === flt ? 'Remove the filter' : 'Filter: this frequency on every lane, its history in the graph'}">` +
+                       `<i style="background:${bhLnTint(f.mhz)}"></i>${f.mhz.toFixed(4)} MHz<span class="u">${escapeHtml([...f.on].join(' '))} · ${bhDurShort(f.s * 1000)}</span></button>`).join('');
+  const M = F.merged && F.merged.k ? `<span class="bh-frqk" title="Stretches narrower than a column of the view (a decimator hopping, trunk following): zoom in for their frequencies">${F.merged.k} short stretch${F.merged.k === 1 ? '' : 'es'} of ${F.merged.n} frequencies - zoom in</span>` : '';
+  box.innerHTML = (h || `<span class="bh-frqk">${q ? 'None matches' : 'No frequency recorded in the view'}</span>`) + M;
+}
+// the lane's menu: the Export dialog prefilled - the decimator's lane (L<vfo>: every frequency) or a frequency (its
+// track), the span the graph's (an empty lane: the receiver's "no DoA rows in this span" in the dialog)
+function bhLnExport(what) {
+  const L = typeof what === 'string' ? bhLnOf(+what.slice(1)) : null;
+  const e = typeof what === 'number' ? bhLnFreqs().find(f => f.track === what) || bhTkEntry(what) : null;
+  bhXPre = {val: String(what), label: L ? L.name.split(' ')[0] + ' · every frequency (its lane)' : e ? (+e.mhz).toFixed(4) + ' MHz (every decimator)' : 'Track ' + what, fresh: true};
+  bhPopClose(false);
+  const sp = $id('dr-x-span');
+  if (sp) sp.value = 'graph';
+  if (typeof drRender === 'function') drRender();   // (the dialog's subject list with the lane's or frequency's entry, chosen)
+  bhPopToggle('x');
+}
+// a frequency's history deleted (the lane's menu; today's confirmation): by its track
+function bhLnDelete(track, mhz) {
+  if (!(track > 0) || !bhTkCap()) return;
+  bhPopClose(false);
+  uiConfirm({title: 'Delete bearing history', icon: 'trash', ok: 'Delete', danger: true,
+             text: [`Everything kept for ${(+mhz).toFixed(4)} MHz on the receiver? This cannot be undone.`]}).then(yes => {
+    if (!yes) return;
+    send('BRG_HIST_DELETE:T' + track);
+    bhHist = null;
+    bhAtCache.clear();
+    bhIdDeleted();
+    if (bhUi.flt && bhUi.tk && bhUi.tk.id === track) { bhUi.flt = false; bhUi.tk = null; bhSave(); bhReconcile(); }
+    setTimeout(() => { bhQuery(0); bhLnWant(0, true); }, 800);
+  });
+}
+// the lanes' bounds of a lane as the graph's subject (bhNavBounds): its first to last recorded second - the overview's
+// answer (BRG_HIST_ACT 0:0: the lane's runs' whole span), else its blocks in the view, else its VFO's frequency's
+function bhLnBounds(v, s) {
+  const A = bhAct.ans.get('L' + v + '@0'), L = bhLnOf(v), live = bhVfoIds().includes(v);
+  let first = A && !A.empty && !A.unknown && A.t0 > 0 ? A.t0 : 0, last = A && !A.empty && !A.unknown && A.t1 > 0 ? A.t1 : 0;
+  if (L && L.blocks.length) {
+    if (!first) first = L.blocks[0].t0;
+    last = Math.max(last, L.blocks[L.blocks.length - 1].t1 - 1);
+  }
+  if (!first && s && +s.first > 0) { first = +s.first; last = Math.max(last, +s.last || 0); }
+  return first > 0 ? {first, last: last || bhNow(), now: live, name: '', id: false} : null;
 }
 // --- the view: the time range the graph shows - ONE owner, bhViewSet (bearing-history.md "The window as a timeline") -
 // bhUi.span (s); bhUi.live (the view follows the present) or bhUi.t1 (its end while it does not). ONE view for every
@@ -43093,7 +43724,7 @@ function bhLive() { return !!bhUi.live || !(bhUi.t1 > 0); }
 // t1: 'live' - follow the present; a number - the view's end (one within BH_END_NOW of the present - or a 500th of the
 // span - is the present: it follows it); undefined - kept. span (s): undefined - kept
 function bhViewSet(t1, span) {
-  const was = bhLive(), sp = bhUi.span;
+  const was = bhLive(), sp = bhUi.span, k0 = bhUi.live + ':' + bhUi.t1 + ':' + bhUi.span;
   if (span !== undefined && Number.isFinite(span)) bhUi.span = Math.round(Math.max(BH_MIN_SPAN, Math.min(BH_MAX_SPAN, span)));
   if (t1 === 'live') { bhUi.live = true; bhUi.t1 = 0; }
   else if (typeof t1 === 'number' && Number.isFinite(t1)) {
@@ -43101,6 +43732,7 @@ function bhViewSet(t1, span) {
     else { bhUi.live = false; bhUi.t1 = t1; }
   }
   if (was !== bhLive() || sp !== bhUi.span) bhRenderSide();
+  if (bhUi.live + ':' + bhUi.t1 + ':' + bhUi.span !== k0) bhLnWant();   // (the lanes of the new view: asked when it stands - debounced)
 }
 const BH_END_NOW = 1.5;   // s
 // (the day's words kept per local day: toLocaleDateString costs ~80 us - the IDs list writes four a row)
@@ -43152,6 +43784,7 @@ function bhOnStatus(m) {
   bhActEpochCheck();        // (the earlier frequencies / archives changed: every overview asked again)
   bhNavRender();            // (the jumps and the overview: this connection's capability)
   bhXSync(); bhXTrPump();   // (the ID on every frequency: where it was heard, its traces)
+  bhLnOnStatus();           // (the lanes: this connection's capability - asked once it is known)
 }
 // A reconnect (the socket's open, before any of its messages) - perhaps to a receiver that restarted (its frames
 // numbered from 0 again, its exports from 1, nothing of the old connection's questions known): the live frames
@@ -43185,6 +43818,7 @@ function bhReconnect() {
   for (const k of ['q', 't']) { bhId.k[k].fly = null; bhId.k[k].last = -1e9; }
   bhNav.fly = null; bhAct.fly = null;   // (the jumps' and the overview's: asked again when wanted)
   bhAts.fly = null;   // (the playhead's window: asked again while playing - with this connection's status)
+  bhLn.fly = null; bhLn.conn = false; clearTimeout(bhLn.t);   // (the lanes: the answer kept and drawn; asked again after the status)
   bhAct.asked.clear();   // (perhaps another receiver - another store: every overview asked again after its status, the kept one drawn meanwhile)
   if (bhX.fly) { bhX.fly = null; if (bhX.w) bhX.w.at = -1e9; }    // (where the ID was heard: a question lost asked again after the status - an answer had is kept)
   bhX.trFly = null; bhX.trWant = true;                               // (the X traces: the answer kept, asked again once)
@@ -43219,7 +43853,8 @@ function bhReconcile() {
   const v = opMode === 'coherent' ? bhVfo() : null, gs = v === null ? null : bhGSubj();
   // (a VFO the status does not list yet - a receiver that just started lists a VFO
   // from its first frames on - keeps its track: not known is not another one; an earlier frequency: its track)
-  const s = v === null || bhIsTk(v) ? null : bhVfoStatus(v), tr = bhIsTk(v) ? bhTkId(v) : s ? s.track : v !== null && v === bhCurVfo ? bhTrack : null;
+  // (a lane, L<vfo>: no one track - its answers name the track of each second; a retune does not change the subject)
+  const s = v === null || bhIsTk(v) ? null : bhVfoStatus(v), tr = bhIsLn(gs) ? null : bhIsTk(v) ? bhTkId(v) : s ? s.track : v !== null && v === bhCurVfo ? bhTrack : null;
   // (the pointer on a replay's graph belongs to the replay, not to a VFO or a mode: it and the
   // playhead it moved stay - the review's finding 2: outside coherent mode every status reset
   // them and leaving the graph left the replay paused where the pointer had been)
@@ -43241,6 +43876,7 @@ function bhReconcile() {
   if (!bhShown()) { bhRpLeave(); bhHover = null; bhHoverView = null; }   // (the window gone: the playhead back where it was)
   else if (opMode !== 'coherent' && !rpHover) { bhHover = null; bhHoverView = null; }
   bhSync();
+  if (bhShown() && !bhLn.t && !bhLn.fly && bhLnCapKnown() && bhLnStale()) bhLnWant(0);   // (the lanes of the view: shown again, a new mode)
   if (bhPin && (!bhMomentAlive(bhPin) || (bhPin.gs !== undefined && bhPin.src !== 'replay' && bhPin.gs !== bhGSubj()))) bhPin = null;
   if (bhHoverView && !bhMomentAlive(bhHoverView)) bhHoverView = null;
   if (!bhClk.live && !bhPin && !bhPinKey && bhShown()) bhClkAsk();
@@ -43256,6 +43892,8 @@ function bhReconcile() {
 function bhMomentAlive(o) {
   // (a moment of the graph - the frequency's or a picked ID's - while the graph shows that subject)
   if (o && o.src === 'hist' && o.gs !== undefined && o.gs !== bhGSubj()) return false;
+  // (a lane's moment: while the graph shows that lane - its decimator may be closed, its frequency another now)
+  if (o && o.src === 'hist' && bhIsLn(o.gs)) return opMode === 'coherent';
   // (an ID on every frequency: its point's track is the frequency it was heard on, not the VFO's - alive while the
   // graph shows that ID on every frequency)
   if (o && o.src === 'hist' && typeof o.gs === 'string' && o.gs[0] === 'X') return opMode === 'coherent';
@@ -43506,7 +44144,8 @@ function bhSync() {
   // (an earlier frequency: nothing live - no VFO on it; nothing while a remembered pick waits: bhTkPending; nothing
   // while the IDs list stands in the live plot's place - a page that does not show it does not fetch it: the Live
   // tab subscribes again and the receiver sends its ring first (LIVE_ROWS a VFO): the waterfall is whole at once)
-  const key = want === null || bhIsTk(want) || bhTkPending() || bhIdHidesLive() ? -1 : want;
+  // (a closed decimator's lane: no VFO, nothing live)
+  const key = want === null || bhIsTk(want) || !bhVfoIds().includes(want) || bhTkPending() || bhIdHidesLive() ? -1 : want;
   if (bhLiveSub !== key) {
     bhLiveSub = key;
     send('BRG_HIST_LIVE:' + key);
@@ -43526,10 +44165,11 @@ function bhSetVfo(v) {
     const e = bhTkEntry(bhTkId(v));
     if (!e) { bhRenderSide(); return; }
     bhUi.tk = {id: e.track, mhz: e.mhz, t1: e.last + 1, last: e.last};
+    bhUi.flt = false;
     bhViewSet(e.last + 1);
     tkLast = e.last;
   } else {
-    bhUi.tk = null;
+    bhUi.tk = null; bhUi.flt = false;
     bhUi.vfo = v === '' ? null : +v;
   }
   bhUi.id = null; bhUi.idm = ''; bhUi.idmMhz = 0;   // (another frequency: its whole signal)
@@ -43689,6 +44329,7 @@ function bhClockKey(e) {
     if (tag === 'BUTTON') return;
     e.preventDefault(); bhPlayToggle(); return;
   }
+  if ((k === 'ArrowUp' || k === 'ArrowDown') && tag !== 'BUTTON') { e.preventDefault(); bhLnStep(k === 'ArrowUp' ? -1 : 1); return; }   // (another lane)
   if (k === 'ArrowLeft' || k === 'ArrowRight') {
     const dir = k === 'ArrowLeft' ? -1 : 1;
     e.preventDefault();
@@ -43719,8 +44360,11 @@ function bhNavBounds() {
     const first = P.first > 0 ? P.first : s ? +s.first : 0, now = !bhTkOn() && !(P.last > 0 && bhNow() - P.last > BH_ID_HEARD);
     return first > 0 ? {first, last: P.last > 0 ? P.last : bhNow(), now, name: nm, id: true} : null;
   }
+  const gs = bhGSubj();
+  if (bhIsLn(gs)) return bhLnBounds(+gs.slice(1), s);
   if (!s || !(+s.first > 0)) return null;
-  return {first: +s.first, last: +s.last || bhNow(), now: !bhTkOn(), name: '', id: false};
+  // (the frequency filter: recorded now while a VFO is on it)
+  return {first: +s.first, last: +s.last || bhNow(), now: !bhTkOn() || (bhUi.flt && bhTkOwner(bhUi.tk.id, bhUi.tk.mhz) !== null), name: '', id: false};
 }
 // a short note in the window about what a jump did ("The recording starts 3 Dec 14:02", "Nothing earlier"): the side's
 // status line, gone after 8 s or at the next jump
@@ -43803,7 +44447,7 @@ let bhAct = {fly: null, req: 0, ans: new Map(), asked: new Map(), sent: 0, img: 
 // own, 0 for an ID on every frequency; null: not known
 function bhActTrack(gs) {
   if (typeof gs === 'string') {
-    if (gs[0] === 'X') return 0;
+    if (gs[0] === 'X' || gs[0] === 'L') return 0;   // (a lane: every track its decimator was on - the answers say track 0)
     if (gs[0] === 'T') return +gs.slice(1) || null;
     if (gs[0] === 'I') return +gs.slice(1, gs.indexOf('.')) || null;
   }
@@ -43831,7 +44475,7 @@ function bhActEpochCheck() {
 }
 // the subject recorded now: following the present can show more of it (a VFO; an ID on a VFO; an ID on every
 // frequency) - "next" past its newest stretch then ends at Now
-function bhNavRecNow() { const v = bhVfo(); return bhXOn() || (v !== null && !bhIsTk(v)); }
+function bhNavRecNow() { const v = bhVfo(); return bhXOn() || (v !== null && !bhIsTk(v) && bhVfoIds().includes(v)); }
 // What "heard" is for the subject shown (the receiver's rule, bearing-history.md "An ID on every frequency, jumping to
 // activity"): an ID - a second with a point of it; a VFO / an earlier frequency - a watched second with a MUSIC frame,
 // i.e. its squelch open; with the squelch off every watched second, so the jumps then find when it was recorded at all
@@ -43952,6 +44596,7 @@ function bhNavOnNext(m) {
   bhNavEnd(Math.min(end, bhNow()));
   // (the playhead to the run's start - PAST, playing on if it played: the transport's previous / next heard)
   bhClockSet({t: a});
+  bhLnFollowRun(a, b);   // (the frequency filter: the lane the run is on selected - TL_SPEC 3.4)
   // (the next press in the same direction goes on from the run's far end - "to" when the receiver says it)
   const far = onTo ? to : f.dir < 0 ? +m.t0 : +m.t1;
   bhNav.last = {key: f.key, dir: f.dir, t0: +m.t0, t1: +m.t1, from: far, end: bhRange()[1]};
@@ -44902,9 +45547,12 @@ function bhLocT(ms, withS, withDay) {   // a replay's time (its own clock: shown
 function bhGeom() {
   const cv = $id('bh-hist'), sz = bhSize(cv), w = sz.w, h = sz.h, au = baHas();
   const X0 = BH_BL + BH_MARG + 2, X1 = Math.max(X0 + 1, w - 4), Y0 = 2;
-  const ry = h - BH_AX, ay = ry - 1 - BA_LANE, ly1 = au ? ay - 1 : ry - 1, ly0 = ly1 - BH_ACT, Y1 = Math.max(Y0 + 1, ly0 - 2);
+  // (the lanes under the plot - bhLnLay: their rows from la0 down; the selected lane's row ly0..ly1 and its audio line
+  // at ay - the lane row and audio line of the drawing code; one lane: the layout before the lanes)
+  const L = bhLnLay(h, au), ry = h - BH_AX, la0 = ry - L.hgt, ly0 = la0 + L.sy, ly1 = ly0 + BH_ACT, ay = ly1 + 1, Y1 = Math.max(Y0 + 1, la0 - 2);
+  for (const r of L.rows) { r.y0 += la0; r.y1 += la0; }
   return {cv, w, h, x0: 0, x1: Y1 - Y0, y0: 0, y1: X1 - X0, lx0: ly0 - Y0, lx1: ly1 - Y0, ax0: ay - Y0,
-          my0: X1 - (BH_BL + BH_MARG), my1: X1 - BH_BL, R: {x0: X0, x1: X1, y0: Y0, y1: Y1, ly0, ly1, ay, ry, au}};
+          my0: X1 - (BH_BL + BH_MARG), my1: X1 - BH_BL, L, lz: ry - 1 - Y0, R: {x0: X0, x1: X1, y0: Y0, y1: Y1, ly0, ly1, ay, ry, au, la0}};
 }
 function bhPlotT(c, g) { const d = window.devicePixelRatio || 1; c.setTransform(0, d, -d, 0, d * g.R.x1, d * g.R.y0); }
 function bhRealT(c) { const d = window.devicePixelRatio || 1; c.setTransform(d, 0, 0, d, 0, 0); }
@@ -44984,7 +45632,7 @@ function bhOnBinary(v, buf) {
     if (buf.byteLength < o + rows * cols + 3 * rows + cols * 4) return;
     const track = Number(v.getBigInt64(16, true)), gs = bhQSubjOf(req);
     // (an ID's history: its handle is its subject - the answer says vfo -1 and the track)
-    const H = {vfo: bhIdIsH(gs) ? gs : vfo < 0 ? 'T' + track : vfo, track, t0: v.getFloat64(24, true), t1: v.getFloat64(32, true), rows, cols,
+    const H = {vfo: bhIdIsH(gs) || bhIsLn(gs) ? gs : vfo < 0 ? 'T' + track : vfo, track, t0: v.getFloat64(24, true), t1: v.getFloat64(32, true), rows, cols,
                vmax: v.getFloat32(48, true), src_s: v.getUint32(52, true), north: v.getUint32(56, true) === 1};
     // (asked before a retune; an ID on every frequency: track 0 - its subject names no track)
     if (bhTrack !== null && H.track !== bhTrack && !(typeof gs === 'string' && gs[0] === 'X')) return;
@@ -45007,6 +45655,10 @@ function bhOnBinary(v, buf) {
     // rows with frames some of whose seconds lack the frame's heading (left out of the cells)
     H.miss = 0; H.missAll = 0;
     if (H.cov && H.frame) for (let r = 0; r < rows; r++) if (H.on[r] && H.cov[r] < 255) { H.miss++; if (!H.cov[r]) H.missAll++; }
+    // cut by the read limit (flag 16: rows from the newest read, the stop's row partly, the older ones empty): from
+    // where on it is not known (H.cutT - the stop row's older edge; drawn as not known, never as silence: bhDrawHist)
+    H.cutT = null;
+    if (H.aflags & 16) { let k = -1; for (let r = 0; r < rows; r++) if (H.mon[r]) k = r; H.cutT = H.t1 - (k + 1) * (H.t1 - H.t0) / rows; }
     H.ms = Math.round(performance.now() - bhQAt);
     // each row's strongest bearing (the peak line): the argmax of its cells, -1 = none
     H.pk = new Int16Array(rows).fill(-1);
@@ -45243,21 +45895,25 @@ function bhDrawHist() {
     const hb = 0.5 * mw / H.cols;
     c.drawImage(off, g.x0 - hb, ya, mw, yb - ya);
     c.drawImage(off, g.x0 - hb + mw, ya, mw, yb - ya);
+    // (a cut answer: the part older than where the receiver stopped reading - not known: hatched, said; zooming in asks again)
+    if (H.cutT !== null && H.cutT > H.t0) {
+      const yc = g.y0 + (t1 - H.cutT) / span * mh;
+      c.fillStyle = bhLnHatch(c); c.fillRect(g.x0, yc, mw, yb - yc);
+      c.strokeStyle = '#f4c170'; c.lineWidth = 1; c.setLineDash([4, 3]);
+      c.beginPath(); c.moveTo(g.x0, Math.round(yc) + 0.5); c.lineTo(g.x0 + mw, Math.round(yc) + 0.5); c.stroke(); c.setLineDash([]);
+    }
     c.restore();
+    if (H.cutT !== null && H.cutT > H.t0 && H.cutT > t1 - span) {
+      bhRealT(c);
+      const X = bhXOfT(g, H.cutT, t1, span), tx = 'not read (the receiver\'s read limit) - zoom in';
+      c.font = '10px sans-serif'; c.textBaseline = 'top'; c.textAlign = 'right';
+      const tw = c.measureText(tx).width;
+      if (X - g.R.x0 > tw + 8) { c.fillStyle = 'rgba(11,15,20,0.8)'; c.fillRect(X - tw - 7, g.R.y0 + 16, tw + 6, 13); c.fillStyle = '#f4c170'; c.fillText(tx, X - 4, g.R.y0 + 18); }
+      bhPlotT(c, g);
+    }
     // every ID: their traces over the whole signal (dimmed)
     if (!rp && bhIdMode() === '*' && !bhIdOver()) bhIdDrawTraces(c, g, t1, span);
     if (!rp && bhXOn() && !bhIdOver()) bhXDrawTraces(c, g, t1, span);
-    // the lane row: green = the signal there (frames), dark = watched without, hatched = not recorded
-    c.save();
-    c.beginPath(); c.rect(g.lx0, g.y0, BH_ACT, mh); c.clip();
-    for (let r = 0; r < H.rows; r++) {
-      const y = g.y0 + (t1 - H.t1 + r * (H.t1 - H.t0) / H.rows) / span * mh, hh = Math.max(1, (H.t1 - H.t0) / H.rows / span * mh);
-      if (y + hh < g.y0 || y > g.y1) continue;
-      if (!H.mon[r]) { c.fillStyle = (Math.floor(y / 3) % 2) ? '#1f252d' : '#11151b'; }
-      else { const f = H.on[r] / 255; c.fillStyle = `rgb(${Math.round(20 + 40 * f)},${Math.round(24 + 160 * f)},${Math.round(30 + 50 * f)})`; }
-      c.fillRect(g.lx0, y, BH_ACT, hh + 0.5);
-    }
-    c.restore();
     // the bearings of the span shown: the strip at the plot's side, its bars growing towards the plot
     let mm = 0;
     for (let k = 0; k < H.cols; k++) mm = Math.max(mm, H.marg[k]);
@@ -45278,8 +45934,18 @@ function bhDrawHist() {
     bhRealT(c);
     bhCanvasMsg(c, [[H ? (rp ? 'No row of this signal here' : 'Nothing recorded in this span') : 'Loading…', '#707883', 11]], R.x0 + 4, R.x1 - 4, (R.y0 + R.y1) / 2);
     bhPlotT(c, g);
-    c.fillStyle = '#0b0f14'; c.fillRect(g.lx0, g.y0, BH_ACT, mh);
   }
+  // the lanes (a replay shown: its own row - the lane row as before, from its rows)
+  if (rp) {
+    c.fillStyle = '#0b0f14'; c.fillRect(g.lx0, g.y0, BH_ACT, mh);
+    if (H && H.rows > 0) for (let r = 0; r < H.rows; r++) {
+      const y = g.y0 + (t1 - H.t1 + r * (H.t1 - H.t0) / H.rows) / span * mh, hh = Math.max(1, (H.t1 - H.t0) / H.rows / span * mh);
+      if (y + hh < g.y0 || y > g.y1) continue;
+      if (!H.mon[r]) { c.fillStyle = (Math.floor(y / 3) % 2) ? '#1f252d' : '#11151b'; }
+      else { const f = H.on[r] / 255; c.fillStyle = `rgb(${Math.round(20 + 40 * f)},${Math.round(24 + 160 * f)},${Math.round(30 + 50 * f)})`; }
+      c.fillRect(g.lx0, y, BH_ACT, hh + 0.5);
+    }
+  } else bhLnDraw(c, g, H, t1, span);
   baLaneDraw(c, g, rp, t0, t1, span);   // (when audio was recorded - BEARING AUDIO: the lane row's audio line)
   bhGridB(c, g.x0, g.x1, g.y0, g.y1);
   c.strokeStyle = '#333b46'; c.lineWidth = 1; c.strokeRect(g.x0 + 0.5, g.y0 + 0.5, mw - 1, mh - 1);
@@ -45338,11 +46004,11 @@ function bhDrawHist() {
   const yOf = ms => g.y0 + (t1 - ms / 1000) / span * mh, inM = y => y >= g.y0 && y <= g.y1;
   if (bhHover && bhHover.src === 'hist' && bhHover.vfo === vfo) {
     const y = g.y0 + (t1 - bhHover.t) / span * mh;
-    if (inM(y)) { c.save(); c.globalAlpha = 0.45; c.strokeStyle = BH_MOMENT_COL; c.lineWidth = 1; c.beginPath(); c.moveTo(g.x0, y); c.lineTo(g.lx1, y); c.stroke(); c.restore(); }
+    if (inM(y)) { c.save(); c.globalAlpha = 0.45; c.strokeStyle = BH_MOMENT_COL; c.lineWidth = 1; c.beginPath(); c.moveTo(g.x0, y); c.lineTo(g.lz, y); c.stroke(); c.restore(); }
   }
   bhRpHead = null;
-  if (bhPin && bhPin !== bhView && bhPin.vfo === vfo && inM(yOf(bhPin.t_ms))) bhMomentLine(c, bhPin, g.x0, g.lx1, g.x0, mw, yOf(bhPin.t_ms), true);
-  if (bhView && bhView.vfo === vfo && inM(yOf(bhView.t_ms))) bhMomentLine(c, bhView, g.x0, g.lx1, g.x0, mw, yOf(bhView.t_ms), false);
+  if (bhPin && bhPin !== bhView && bhPin.vfo === vfo && inM(yOf(bhPin.t_ms))) bhMomentLine(c, bhPin, g.x0, g.lz, g.x0, mw, yOf(bhPin.t_ms), true);
+  if (bhView && bhView.vfo === vfo && inM(yOf(bhView.t_ms))) bhMomentLine(c, bhView, g.x0, g.lz, g.x0, mw, yOf(bhView.t_ms), false);
   bhRealT(c);
   bhClockDraw(c, g, t1, span);
 }
@@ -45360,7 +46026,7 @@ function bhAxisBV(c, y0, y1, x, north) {
 // handle on the ruler; outside the view a mark at the plot's edge on its side. The present outside the view (the view
 // not following it): "now" and a mark at the ruler's right end (a press there: LIVE - bhClockPress)
 function bhClockDraw(c, g, t1, span) {
-  const R = g.R, foot = R.au ? R.ay + BA_LANE : R.ly1;
+  const R = g.R, foot = R.ry - 1;   // (across the plot and every lane)
   bhPlayX = null; bhEdgeMk = null;
   const mk = (X, dir) => {   // (a small triangle on the ruler pointing out of the view)
     c.beginPath(); c.moveTo(X, R.ry + 7); c.lineTo(X - 6 * dir, R.ry + 2); c.lineTo(X - 6 * dir, R.ry + 12); c.closePath(); c.fill();
@@ -45402,7 +46068,7 @@ function bhNavMarkDraw(c, g, t1, span) {
   c.fillStyle = 'rgba(253,216,158,0.12)'; c.fillRect(g.x0, a, g.x1 - g.x0, b - a);
   c.strokeStyle = BH_MOMENT_COL; c.lineWidth = 2;
   // (the bracket under the lane row, on the ruler's top: the turned frame's x past the lane row)
-  const xb = g.lx1 + (g.R.au ? BA_LANE + 2 : 1) + 1;
+  const xb = g.lz + 2;   // (past the lanes: g.lz their foot)
   c.beginPath(); c.moveTo(xb + 3, a); c.lineTo(xb, a); c.lineTo(xb, b); c.lineTo(xb + 3, b); c.stroke();
   c.restore();
 }
@@ -45880,31 +46546,6 @@ function bhMomentLobe(o) {
   return o.lobe ? b => o.lobe[b] : null;
 }
 let bhTkPolarAt = null;   // (tests: where the earlier frequency's moment was drawn)
-// The VFO list's Earlier frequencies (an <optgroup>; '' without): every listed track no VFO of this page is on
-// (bhTkOwner - the same test as the pick's), by frequency, with when it was last recorded; only in coherent mode,
-// from a receiver with the list; the pick while its list is not known yet, by its remembered frequency. Built
-// only when what it shows changed - the list, the VFOs on tracks, the day (a date on the other days' entries), the
-// pick: bhRenderSide runs at every status, moment and wheel step, the list can hold hundreds
-let bhTkGroupKey = '', bhTkGroupHtml = '', bhTkGroupBuilds = 0, bhVselHtml = null;
-function bhTkGroup(v) {
-  if (!(opMode === 'coherent' && bhTkCap())) return '';
-  const ids = bhVfoIds();
-  // (the inputs of bhTkOwner: the page's VFOs where they are tuned, the receiver's names for them)
-  const key = [bhTk.n, bhTk.ready, ids.map(id => id + '@' + bhVfoMhzNow(id)).join(','), (bhStatus.vfos || []).map(x => x.vfo + ':' + x.track + ':' + x.mhz).join(','),
-               new Date(Date.now()).toDateString(), bhClockOff > 0 ? Math.floor(bhClockOff / 60) : Math.ceil(bhClockOff / 60),
-               bhIsTk(v) ? v + ':' + bhSubjName(v) : ''].join('|');
-  if (key === bhTkGroupKey) return bhTkGroupHtml;
-  bhTkGroupKey = key;
-  bhTkGroupBuilds++;
-  const now = bhNow();
-  const E = bhTk.ready ? bhTk.list.filter(e => bhTkOwner(e.track, e.mhz) === null) : [];
-  const pend = bhIsTk(v) && !E.some(e => 'T' + e.track === v);
-  bhTkGroupHtml = E.length || pend
-    ? '<optgroup label="Earlier frequencies">' + (pend ? `<option value="${v}">${escapeHtml(bhSubjName(v))}</option>` : '') +
-      E.map(e => `<option value="T${e.track}">${e.mhz.toFixed(4)} MHz · ${bhTime(e.last, false, !bhSameDay(e.last, now))}</option>`).join('') + '</optgroup>'
-    : '';
-  return bhTkGroupHtml;
-}
 // a text's width in an element's font (px). The font read from the element's style once per layout change (bhSizeDirty:
 // reading style after a wheel step's writes forced a style recalculation)
 let bhTextCv = null;
@@ -45918,28 +46559,9 @@ function bhTextW(t, el) {
 }
 // --- the side panel: the moment shown, the store -------------------------------
 function bhRenderSide() {
-  const vsel = $id('bh-vfo');
-  if (!vsel) return;
-  const ids = bhVfoIds(), v = bhVfo();
-  const vo = ids.map(id => {
-    const s = bhVfoStatus(id), d = decimatorInfo.find(x => x.id === id);
-    const mhz = s ? s.mhz : d ? (vfoCenterMhz(d) + (d.freq_offset_hz || 0) / 1e6) : null;
-    return `<option value="${id}">D${id}${mhz ? ' ' + (+mhz).toFixed(4) + ' MHz' : ''}</option>`;
-  }).join('');
-  // (the DOM touched only when what it shows changed - an open list stays open; the group's HTML is cached)
-  const html = vo + bhTkGroup(v);
-  if (bhVselHtml !== html) { bhVselHtml = html; vsel.innerHTML = html; }
-  if (v !== null && vsel.value !== String(v)) vsel.value = String(v);
-  // (the closed select wide enough for its frequency and unit - a VFO's at 4-digit MHz, an earlier frequency's)
-  const vsT = vsel.selectedIndex >= 0 && vsel.options[vsel.selectedIndex] ? vsel.options[vsel.selectedIndex].textContent : '';
-  // (a VFO's only where the top line has the room - the Recording text whole beside it, else the select as before:
-  // bhHeadFit)
-  const sw = bhIsTk(v) ? Math.min(170, Math.ceil(bhTextW(bhSubjName(v), vsel)) + 30) + 'px' : vsT ? Math.max(102, Math.min(170, Math.ceil(bhTextW(vsT, vsel)) + 30)) + 'px' : '';
-  if (!vsel.bhWide || vsel.bhWide.w !== sw || vsel.bhWide.tk !== bhIsTk(v)) {
-    vsel.bhWide = {w: sw, tk: bhIsTk(v)};
-    if (bhIsTk(v)) { if (vsel.style.width !== sw) vsel.style.width = sw; } else if (vsel.style.width) vsel.style.width = '';
-    bhHeadFit();
-  }
+  if (!$id('bh-view')) return;
+  const v = bhVfo();
+  bhLnRender();   // (the lanes' controls in the transport: the selected lane, the frequencies, the filter's chip)
   const zt = $id('bh-zoom-t');
   const RV = bhRvGet();
   if (bhPopOn === 'go' && !bhNavCan()) bhPopClose(false);
@@ -45952,10 +46574,6 @@ function bhRenderSide() {
     if (b.getAttribute('aria-pressed') !== on) b.setAttribute('aria-pressed', on);
   }
   bhTrRender();
-  // (the VFO: the live plot's - and the graph's while it shows the recording, not a replay)
-  const vt = RV ? 'Whose live bearings (the live plot). The graph shows the replay - its signal is picked under the graph'
-                : 'Whose bearings: a VFO with DoA (the history of its frequency)' + (bhTkCap() ? ', or an earlier frequency - one no VFO is on now (its history only)' : '');
-  if (tipText(vsel) !== vt) vsel.title = vt;
   $id('bh-norm').value = bhUi.norm;
   $id('bh-peak').checked = bhUi.peak !== false;
   // the moment shown (pinned: the pin before its time)
@@ -45967,7 +46585,7 @@ function bhRenderSide() {
                     : `<b title="${pin && !bhClk.live ? 'The moment at the playhead (PAST): the lobe plot shows it' : 'The moment pointed at'}">${bhTime(o.t_ms / 1000, true, true)}</b>`;
     h = `<div class="bh-reg">${lead}` +
         (rp ? `<button type="button" class="bh-x" onclick="bhCloseMoment()" title="${rp ? 'The live DoA again (Esc) - the replay stays loaded: Play or pointing at the graph shows it here again; its Close under the graph closes it' : 'Back to the live DoA (Esc)'}">${icon('close')}<span>Live</span></button></div>` : '</div>') +
-        (o.gap ? `${escapeHtml(bhSubjName(o.vfo, o.mhz))} · <span class="w">${rp ? 'No row of the replay here' : o.idh ? (o.cut ? 'Not heard in what was read (the receiver\'s read limit)' : o.part ? bhIdPartGap(o) : 'Not heard there') : 'Nothing heard then'}</span>` :
+        (o.gap ? `${escapeHtml(bhSubjName(o.vfo, o.mhz))} · <span class="w">${rp ? 'No row of the replay here' : o.idh ? (o.cut ? 'Not heard in what was read (the receiver\'s read limit)' : o.part ? bhIdPartGap(o) : 'Not heard there') : o.cut ? 'Not heard in what was read (the receiver\'s read limit) - zoom in' : 'Nothing heard then'}</span>` :
         (o.old ? `<span class="lr-dim" title="${BA_OLD_TIP}">${baAgeTxt(o.old)} earlier:</span> <span class="lr-old">` : '') +
         // (a picked ID's moment: its name, its bearing and confidence - its own)
         // (an ID on every frequency: its name, then the frequency of the point - "1203 · 460.1250 MHz · 140.0°")
@@ -45977,7 +46595,7 @@ function bhRenderSide() {
         (o.idh ? ` · <i class="bh-idc" style="background:${rdfTidColor(bhIdOfMoment(o).id)}"></i> ${digEsc(bhIdName(bhIdOfMoment(o)))}` : '')) +
         ` · ${!Number.isFinite(o.peak) ? 'no bearing' : o.north ? bhDeg(o.peak) : bhDeg(o.peak) + ' (relative)'}` +
         (Number.isFinite(+o.conf) ? ` · conf ${(+o.conf).toFixed(2)}` : '') + (o.snr !== null && o.snr !== undefined ? ` · ${o.snr} dB` : '') + (o.old ? '</span>' : '') +
-        (o.idh && o.cut ? '<br><span class="w" title="The receiver reads at most so much a question: its answer is of what it read">A part: the receiver\'s read limit</span>' : '') +
+        (o.cut ? '<br><span class="w" title="The receiver reads at most so much a question: its answer is of what it read">A part: the receiver\'s read limit</span>' : '') +
         (o.xcap ? '<br><span class="w" title="The receiver reads at most 64 of an ID\'s frequencies a question: the 64 heard most recently">Of the 64 frequencies heard most recently</span>' : '') +
         // (the chosen frame's heading missing at that second: shown as recorded - a BRG_HIST_AT moment's and a live row's alike)
         (o.frameMiss && BH_FRAMES[o.frameMiss] ? (o.idh ? `<br><span class="w bh-fmiss" title="That second has no heading for the frame chosen (${escapeHtml(BH_FRAMES[o.frameMiss][1])})">${escapeHtml(BH_FRAMES[o.frameMiss][0])}: no such heading then</span>`
@@ -46062,9 +46680,12 @@ function bhDelete() {
 function bhPos(e, rect) {
   const g = bhGeom(), R = g.R, r = rect || g.cv.getBoundingClientRect();
   const X = e.clientX - r.left, Y = e.clientY - r.top, x = Y - R.y0, y = R.x1 - X;
-  const zone = X < R.x0 - 1 ? (Y <= R.y1 + 1 ? 'marg' : null) : Y <= R.y1 + 1 ? 'm' : Y < R.ry ? 'act' : 'ruler';
+  // ('lname': a lane's name, left of the lanes - a press selects the lane, the wheel scrolls them; lane: the lane's index
+  // in bhLn.list at Y - the lanes and their names)
+  const zone = X < R.x0 - 1 ? (Y <= R.y1 + 1 ? 'marg' : Y < R.ry ? 'lname' : null) : Y <= R.y1 + 1 ? 'm' : Y < R.ry ? 'act' : 'ruler';
   const V = bhGV(), t1 = V.t1, span = V.span;   // (t: a replay's timeline in s while the graph shows one - p.rp)
-  return {x, y, X, Y, zone, g, r, rp: V.rp, t: t1 - (Math.min(Math.max(y, g.y0), g.y1) - g.y0) / (g.y1 - g.y0) * span,
+  const lane = (zone === 'act' || zone === 'lname') && !V.rp ? bhLnRowAt(g, Y) : null;
+  return {x, y, X, Y, zone, lane, g, r, rp: V.rp, t: t1 - (Math.min(Math.max(y, g.y0), g.y1) - g.y0) / (g.y1 - g.y0) * span,
           b: Math.min(359.99, Math.max(0, (x - g.x0) / (g.x1 - g.x0) * 360))};
 }
 function bhInside(cv, e) { const r = cv.getBoundingClientRect(); return e.clientX >= r.left && e.clientX < r.right && e.clientY >= r.top && e.clientY < r.bottom; }
@@ -46169,7 +46790,7 @@ function bhAtParse(q, m) {
     for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i);
     // times are the receiver's clock (epoch ms; bhClockOff turns the page's into it)
     o = {vfo: q.vfo, t_ms: (m.t + 0.5) * 1000, src: 'hist', lobe: u, peak: m.peak, conf: m.conf, north: m.north,
-         hdg: m.hdg, lat: m.lat, lon: m.lon, mhz: m.mhz, snr: m.snr, arch: !!m.arch};
+         hdg: m.hdg, lat: m.lat, lon: m.lon, mhz: m.mhz, snr: m.snr, arch: !!m.arch, cut: !!m.cut};   // (cut: a lane's read limit)
     // the frame (protocol 3): the lobe and peak come as recorded - turned here by the second's headings
     const f = q.frame || 'rec';
     if (f !== 'rec') {
@@ -46180,7 +46801,7 @@ function bhAtParse(q, m) {
     }
     if (bhArgmax(o.lobe) < 0) o.peak = NaN;   // (a flat lobe points nowhere: "no bearing", FINDINGS6 2)
   } else {
-    o = {vfo: q.vfo, t_ms: 500 * (q.t0 + q.t1 + 1), src: 'hist', gap: true};
+    o = {vfo: q.vfo, t_ms: 500 * (q.t0 + q.t1 + 1), src: 'hist', gap: true, cut: !!m.cut};   // (a lane's: maybe beyond what was read)
   }
   o.key = q.key;
   o.track = q.track;
@@ -46837,10 +47458,18 @@ function bhDown(e) {
   if (e.button !== 0 || bhGrab) return;
   const p = bhPos(e);
   if (!p.zone || p.zone === 'marg') return;
+  // (the lanes: a press on a lane's name selects it; on a block's frequency the filter - TL_SPEC 3.3, 3.4)
+  if (p.zone === 'lname') { e.preventDefault(); if (p.lane !== null) bhLnSelect(bhLn.list[p.lane], bhClk.live ? undefined : bhClk.t); return; }
+  if (!p.rp && p.zone === 'act' && bhMode === 'live') {
+    const lb = bhLn.lab.find(l => p.X >= l.X0 && p.X <= l.X1 && p.Y >= l.Y0 && p.Y <= l.Y1);
+    if (lb) { e.preventDefault(); bhHoverEnd(); bhLnFilter(lb.track, lb.mhz); return; }
+  }
   if (!p.rp && (p.zone === 'm' || p.zone === 'act') && bhMode === 'live') {
     e.preventDefault();
     bhPress = null;
     bhHoverEnd();
+    // (a press on another lane: that lane selected, then the playhead there - its moment of the new subject)
+    if (p.zone === 'act' && p.lane !== null && bhLn.list[p.lane] && bhLn.list[p.lane].key !== bhLnSelKey()) bhLnSelect(bhLn.list[p.lane], p.t);
     bhScrub = {id: e.pointerId};
     try { cv.setPointerCapture(e.pointerId); } catch (err) {}
     bhScrubTo(p);
@@ -46948,6 +47577,13 @@ function bhCancel(e) {
 function bhWheel(e) {
   e.preventDefault();
   const p = bhPos(e), V = bhGV(), t1 = V.t1, span = V.span, mh = Math.max(1, p.g.y1 - p.g.y0);
+  // (over the lanes' names: the lane before / after selected - the lanes scroll with it, the selected one in sight;
+  // a notch a lane, a trackpad's steps summed)
+  if (p.zone === 'lname') {
+    bhLn.wsum = (bhLn.wsum || 0) + (e.deltaY || e.deltaX) * (e.deltaMode === 1 ? 33 : 1);
+    if (Math.abs(bhLn.wsum) >= 50) { const d = bhLn.wsum > 0 ? 1 : -1; bhLn.wsum = 0; bhLnStep(d); }
+    return;
+  }
   const unit = e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? mh : 1;
   const side = Math.abs(e.deltaX) > Math.abs(e.deltaY), pan = e.shiftKey || side;
   // (Shift turns a wheel's deltaY into deltaX in some browsers)
@@ -47106,9 +47742,11 @@ function bhIdOfMoment(o) {
 }
 // the graph's subject: the picked ID's handle, else the frequency (bhVfo)
 // (over span_max the receiver has no ID's history: the frequency's graph then - its caption says why)
+// (the lanes' wire - brg_hist.lanes of the last status: a decimator's lane, L<vfo>, every frequency it recorded; without
+// it the VFO's current frequency as before)
 function bhGSubj() {
   const v = bhVfo();
-  if (v === null || !bhIdPickOn() || bhIdOver()) return v;
+  if (v === null || !bhIdPickOn() || bhIdOver()) return typeof v === 'number' && bhLnOn() ? 'L' + v : v;
   if (bhXOn()) return bhXHandle();
   return bhIdHandle(bhIdSubj().track, bhUi.id.tid);
 }
@@ -47392,6 +48030,7 @@ function bhIdOnErr(m) {
     if (bhQWait) bhQuery(0);
     return;
   }
+  if (m.q === 'BRG_HIST_LANES') { bhLnRefused(m); return; }
   if (m.q === 'BRG_HIST_AT' && bhAtFly && bhAtFly.req === m.req) { const f = bhAtFly; bhAtFly = null; bhClkRefused(f, m.err); bhAtPump(); }
   if (m.q === 'BRG_HIST_ATS' && bhAts.fly && bhAts.fly.req === m.req) { bhAts.fly = null; bhAts.off = true; bhClkAsk(true); }   // (refused: one moment a second for the rest of this connection)
   // (a jump refused - an unknown subject: said; the overview's: none drawn, asked again with the next subject / minute)
@@ -47532,6 +48171,8 @@ function bhIdEndOfPick(P, heard) {
   if (P.last > 0) bhViewSet(Math.min(P.last + 1, bhNow()));
 }
 function bhIdSetTab(t) {
+  if (t === 'ids' && bhUi.idTab === 'ids' && bhLowOn()) t = 'live';   // (the low layout: the IDs tab opens and closes the list's popover)
+  if (bhLowOn()) bhLowWas = null;
   bhUi.idTab = t === 'live' ? 'live' : 'ids';
   bhSave();
   bhIdRender();
@@ -47539,7 +48180,24 @@ function bhIdSetTab(t) {
   bhDrawWf();
 }
 // the IDs list shown in the live plot's place (the IDs tab)
-function bhIdHidesLive() { return bhIdShown() && bhUi.idTab !== 'live'; }
+function bhIdHidesLive() { return bhIdShown() && bhUi.idTab !== 'live' && !bhLowOn(); }   // (the low layout: the list a popover, the lobe stays)
+// The small layout this low (the plots under BH_LOW_H px: 1366 x 768 gives ~175): the lobe stays beside the timeline,
+// the moment text two lines under it, the IDs list a popover over the graph's left (its tab opens and closes it) -
+// nothing runs under the transport (.bh-pane-w clips; each list scrolls in its own box)
+const BH_LOW_H = 250;
+let bhLowWas = null;   // (the IDs tab before the low layout closed the list's popover)
+function bhLowOn() { const b = $id('info-body-brg'); return !!b && b.classList.contains('bh-low'); }
+function bhLowFit() {
+  const b = $id('info-body-brg'), top = b && b.querySelector('.bh-top');
+  if (!top) return;
+  const sp = b.closest('.spectrum-panel'), low = !(sp && sp.classList.contains('bh-max')) && !bhLnPhone() && top.clientHeight > 0 && top.clientHeight < BH_LOW_H;
+  if (b.classList.contains('bh-low') === low) return;
+  b.classList.toggle('bh-low', low);
+  // (the list's popover closed when the window becomes this low - opened by its tab; the tab as it was when it is not)
+  if (low) { bhLowWas = bhUi.idTab; bhUi.idTab = 'live'; } else if (bhLowWas) { bhUi.idTab = bhLowWas; bhLowWas = null; }
+  bhSizeDirty(); bhIdRender(); bhSync(); bhDrawWf();
+}
+try { new ResizeObserver(() => bhLowFit()).observe(document.querySelector('#info-body-brg .bh-top')); } catch (e) {}
 // the filter / search text: the list filtered at once (here), then asked again with it, the whole recording searched
 function bhIdSetQ(s) {
   const q = String(s || '').trim().slice(0, 100);
