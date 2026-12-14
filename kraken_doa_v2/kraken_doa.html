@@ -43225,7 +43225,7 @@ function bhLnBlocks(B) {
 // status' VFOs (a receiver without the lanes' wire: their recordings), the earlier frequencies' list, the selection
 function bhLnBuild() {
   const on = bhLnOn(), A = on ? bhLn.ans : null, ids = bhVfoIds(), sel = bhLnSelKey(), S = bhStatus;
-  const sig = [on, A ? A.req : 0, ids.join(','), sel, on ? '' : (S && S.vfos || []).map(x => x.vfo + ':' + x.track + ':' + x.mhz + ':' + x.first + ':' + x.last).join(','),
+  const sig = [on, A ? A.req : 0, ids.join(','), sel, on ? bhLnVfoSig() : (S && S.vfos || []).map(x => x.vfo + ':' + x.track + ':' + x.mhz + ':' + x.first + ':' + x.last).join(','),
                on ? '' : bhTk.n + ':' + bhTk.ready, opMode].join('|');
   if (sig === bhLn.sig) return bhLn.list;
   bhLn.sig = sig;
@@ -43240,8 +43240,11 @@ function bhLnBuild() {
     const now = [...vs].filter(v => ids.includes(v)).sort((a, b) => a - b), closed = [...vs].filter(v => !ids.includes(v)).sort((a, b) => a - b);
     for (const v of [...now, ...closed]) {
       const l = by.get(v), live = ids.includes(v);
+      // (a VFO's frequency now from the status - a retune or a VFO added since the answer: the lane's frequency and the
+      // block recorded now are the one it is on now until the next answer, never the old one; bhLnOnStatus asks)
+      const s = live ? bhVfoStatus(v) : null, st = s && +s.track > 0 && Number.isFinite(+s.mhz) ? s : null;
       out.push({key: 'v' + v, vfo: v, now: live, name: 'D' + v + (live ? '' : ' closed'), blocks: l ? l.blocks : [], act: l ? l.act : null, aud: l ? l.aud : null,
-                track: live && l ? l.track : 0, mhz: live && l ? l.mhz : null, known: !!l});
+                track: live ? (st ? +st.track : l ? l.track : 0) : 0, mhz: live ? (st ? +st.mhz : l ? l.mhz : null) : null, known: !!l});
     }
     const E = A && A.earlier;
     // (present when the answer has it - with no blocks too: a span whose lanes are not known yet, its columns '--')
@@ -43387,7 +43390,12 @@ function bhLnOnStatus() {
     return;
   }
   if (!bhLn.conn) { bhLn.conn = true; bhLnWant(0, true); }
+  // (a live retune, a VFO added or removed: the lanes asked again - debounced, BH_LN_DEB - not a minute later)
+  const vs = bhLnVfoSig();
+  if (bhLn.vsig !== undefined && bhLn.vsig !== vs) { bhLnWant(undefined, true); bhDrawSoon(); bhRenderSide(); }
+  bhLn.vsig = vs;
 }
+function bhLnVfoSig() { return (bhStatus && bhStatus.vfos || []).map(x => x.vfo + ':' + x.track + ':' + x.mhz).join(','); }
 // The answer: only the newest question's (an older one's - another view's - is dropped: R-shown); placed on the graph by
 // its own times, so a view moved meanwhile shows it where it belongs, the rest not known until the next answer
 function bhOnLanes(m) {
@@ -43508,7 +43516,7 @@ function bhLnDraw(c, g, H, t1, span) {
       ta = I.a1;
       // (its decimator records now: the block on to the present - not known yet how much was heard)
       const lb = L.blocks.length ? L.blocks[L.blocks.length - 1] : null;
-      if (L.now && L.track > 0 && I.a1 < now && (!lb || (lb.track === L.track && lb.t1 >= I.a1 - 31))) {
+      if (L.now && L.track > 0 && I.a1 < now && (!lb || lb.track !== L.track || lb.t1 >= I.a1 - 31)) {
         const c3 = bhLnRgb(bhLnTint(L.mhz !== null ? L.mhz : 0)), dim = flt && L.track !== flt;
         c.fillStyle = `rgba(${c3.map(v => Math.round(v * 0.55)).join(',')},${dim ? 0.3 : 0.85})`;
         c.fillRect(x0, yOf(now), r.h, yOf(I.a1) - yOf(now));
@@ -43768,6 +43776,7 @@ function bhLnMenuFreq(L) {
   // (an earlier lane: the frequency the graph shows - never another block holding the playhead; H3e)
   if (L.earlier && bhUi.tk && !bhUi.flt) return {track: bhUi.tk.id, mhz: bhUi.tk.mhz};
   const [t0, t1] = bhRange(), t = bhClk.live ? null : bhClk.t;
+  if (t === null && L.now && L.track > 0 && L.mhz !== null) return {track: L.track, mhz: L.mhz};   // (LIVE: the frequency it is on now)
   let best = null;
   for (const b of L.blocks) {
     if (!(b.track > 0) || b.mhz === null || b.k) continue;
@@ -46284,7 +46293,7 @@ function bhRpDrawHead(c, g, t1, span) {
     }
   }
   c.restore();
-  bhRpHead = inM(y) ? {y, t: lr.t, a: lr.a, g: ga, ri, old} : null;
+  bhRpHead = inM(y) ? {y, t: lr.t, a: lr.a, g: ga, ri} : null;
 }
 let bhTickPts = [];    // the time ticks drawn last (tests)
 let bhRpHead = null;   // where the replay's playhead was drawn on the graph (tests)
