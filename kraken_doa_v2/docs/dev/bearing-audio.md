@@ -1066,7 +1066,15 @@ the bearing history; its state `baUi` / `baLane` in the globals block).
    A lane the graph's subject (`L<vfo>`, the lanes' wire): the lanes'
    answer's `aud` columns (`bhLaneAud`: per column the share of seconds
    with stored audio, -1 not known - every frequency the lane recorded,
-   across retunes), nothing asked by the line itself. Otherwise (a
+   across retunes), nothing asked by the line itself; `--` (-1) is drawn
+   unknown (hatched), never as no audio - a lane's activity not known, a
+   run whose chunks the store could not read, and ALL of them when the
+   receiver records audio but could not open its store (wire point 26):
+   then the transport's line says "The recorded audio cannot be read now:
+   the receiver could not open its audio store" when it begins (taken back
+   when an answer can read it again; `baLaneUnread`: aud all `--` while the
+   lane's activity is known somewhere in the view) and the speaker keeps
+   the warning. `aud` absent: no audio store, no line. Otherwise (a
    frequency - the filter, an Earlier block -, an ID, a replay, a receiver
    without the columns) it asks `BRG_AUD_Q` for the view and a quarter more on each side; again
    when the view leaves that, when the view is much narrower than what was
@@ -1320,12 +1328,15 @@ it: the audio joins without a jump. Anything else that moves the playhead (a
 click, a scrub, a key, previous / next heard, Go) leaves `bhClk.t` where the
 session did not put it (`!== baS.lastT`): `baSync` ends the session and
 starts one there (P2 by construction, as principle 2). The track:
-`bhAudTrackAt(t)` - a lane (`L<vfo>`): from the VFO's current frequency's
-first second on (the status' `first`) that frequency's track, before it the
-track of the lane's block at t (`bhLaneTrackAt`: before a retune the
-earlier frequency's; none in a merged or unknown stretch - the lanes'
-answer covers the view and may end before the present, so the present's
-track comes from the status); the frequency filter or an Earlier block
+`bhAudTrackAt(t)` - a lane (`L<vfo>`): the track of the lane's block at t
+(`bhLaneTrackAt`: before a retune the earlier frequency's; none in a merged
+or not known stretch or between blocks). The lanes' answer covers the view:
+past the lane's last block, or outside the answer (the playhead moved out
+of the view, the answer for the new view not here yet), the track the VFO
+records now, from that track's first second on - a stand-in only: a VFO
+back on a frequency it had before gets that frequency's old track again,
+whose `first` is the old one (so the status' `first` cannot tell where the
+lane's current block begins); the frequency filter or an Earlier block
 (`T<track>`): that track; a picked ID: its frequency's; an ID on every
 frequency: the track it was heard on at t (where two hold t, the one the
 moment shown names, else the newest); a receiver without the lanes' wire:
@@ -1348,9 +1359,17 @@ asked like the replay's - P6) and the fetched chunks; every stored chunk is
 heard (the clock's timeline is real time - principle 5's stretches do not
 apply). The jump is a write of `bhClockSet` (a new session there). Where
 nothing is heard from the playhead up to the receiver's final and that
-final is the present (within 3 s, a subject recorded now - `baClkToNow`) the
-jump goes to the present: LIVE - at 1x the playhead would trail the present
-by the silence for ever.
+final is the present (a subject recorded now - `baClkToNow`) the jump goes
+to the present: LIVE - at 1x the playhead would trail the present by the
+silence for ever. "The present" is measured when the runs arrived: the
+final within 4 s of the page's present at that moment (`BA_FIN_NOW`; the
+receiver's final trails its present by its 2 s hold and 1 s commit), the
+answer at most 3 s old (`BA_FIN_AGE`; the runs are asked again about every
+2 s). The first rule (within 3 s of the page's present now) was seldom
+true with that lag: playing from 45 s back the playhead waited ~5 s behind
+the present in a silence until a lucky tick (the test's 120 s ran out in 2
+of 4 runs; a trace: the final 3.5 - 5 s behind the page's present at most
+ticks).
 
 **What the user hears** (the rule of a replay with Audio on, section 5 -
 one voice at a time, the one the window shows):
@@ -1388,17 +1407,31 @@ the gesture - if the browser still holds the page's audio the transport's
 line says "The browser holds the page's audio: press the speaker beside
 the speed ...", and a press on the speaker (a gesture) starts it. P5, P6
 unchanged (the clock's store and runs have the same horizons). P7: the two
-buttons sit beside the speed and give way first: under 440 px of transport
-(a container query on `.bh-tr`) Skip silence is not shown, under 400 px
-neither (their states kept) - so the transport keeps one line with nothing
-spilling at 1024 - 1366 px, PAST's long clock text included (measured); on
-a phone it wraps by design (`.bh-tr` wraps under 768 px) and shows both.
+buttons sit beside the speed and give way first: while the transport line
+has no room for them Skip silence is not shown, then neither (their states
+kept). Measured, not by width breakpoints (`baFit`: a ResizeObserver on the
+line and its items, the classes set in the next frame - the line's items
+vary since the lanes: the lane, zoom and frequency buttons, the filter
+chip, PAST's long clock text); the first version's container query (440 /
+400 px of transport) went with the lanes' merge. They add nothing to a
+line that spills without them (1280 x 720 and 1024 x 700 with the lanes'
+buttons: the lanes' to fit, not the audio's); on a phone the line wraps by
+design (`.bh-tr` wraps under 768 px) and shows both.
 Principle 10: pointing at the graph never moves the clock's playhead (only
 a press does), so hover needs no rule. Principle 11: the moment shown at the
 playhead is that second's own (`BRG_HIST_AT` / `_ATS` - nothing held for
 30 s as a replay does), so a call's first half second shows "nothing heard
 then", not the previous call's row - by construction, not measured. Mark
 (principle 8) stays with a loaded replay.
+
+**Decoding in slices** (since the lanes' merge): `baPump` decodes at most
+`BA_DEC_SLICE` (1 ms) in one task, then yields (`setTimeout` 0) - between
+chunks and between a chunk's frames; a store or chunk gone meanwhile resets
+the decoder at the next chunk (its state is half way). Before, a fetch's
+burst was decoded in one task: 2.5 - 4 ms, and at 2560 x 1440 ratio 1 the
+wheel step whose interval it fell in went over 5 ms (5.2 - 5.8; without the
+recorded audio 3.0). The first sound after a seek is the first chunk's
+decode, as before.
 
 **Measured** (2026-12-15, the test receiver of `tl-rx` with the fake
 heimdall's time-coded tone, headless Chromium with a fake audio device; the
@@ -1764,3 +1797,44 @@ recorded time (the stored chunks decoded by the test, `kba.py`). The scripts are
 
 Not tested: a Pi; the receiver of 804a3c4a (R-old) with this page's audio; real hardware audio; the hidden browser
 tab (its timers; by code: the play tick and the 100 ms timer go on); the principle-11 claim (by construction).
+
+### The clock with the lanes: merged and tested again (2026-12-15)
+
+`tl-lanes-s2` and `tl-rx` (to 953947c3) merged into the audio's branch; the TEST receiver built from the merged
+tree, a fresh store each time it was rebuilt. What changed for the audio: the track heard (`bhAudTrackAt`) and the
+audio line (`baLineOf`) come from the lanes (above, principle 4 and the clock's session); the transport's buttons
+give way by measure (`baFit`); Skip silence into the present measured when the runs arrived (`BA_FIN_NOW` 4 s,
+`BA_FIN_AGE` 3 s); decoding in 1 ms slices; the unreadable store said (point 26). The tests that drove the VFO
+select now use the lane or the frequency filter.
+- `c1` 45 of 45 (`fin10_c1`): in step at 1x on D1 (75 tone changes, every one within 5.7 ms; drift -0.016 ms/s),
+  gaps (0 sounding windows outside stored audio), Skip silence (9 jumps), pause, jump, scrub, subject, 2x, the
+  window closed, into the present, reconnect.
+- `c2` (`fin8_c2` 37 of 37; `fin10_c2` 35 of 37 - a budget's sample of 9 events, under the 10 asked for, and the
+  fault's "asked again" in a 4 s window the back-off's 1 / 2 / 4 s can fall between: the window is 6 s now - `fin11_fault` 6 of 6): an
+  earlier frequency through the filter, the IDs, a replay (A4), faults, the audio line's questions with the filter as
+  subject, the fit, the budgets; `lanert` - D2 retuned live: its lane two blocks (track 2, then 5), `bhAudTrackAt`
+  [2, 5] either side, the session followed them [2, 5], in step on both sides (12 tone changes, max 7.9 ms), the line
+  from the lanes' columns with no `BRG_AUD_Q` of its own.
+- Skip silence into the present: the first rule (the final within 3 s of the page's present) failed the test's 120 s
+  in 2 of 4 runs; the new one reached LIVE in 4 of 4 runs (~30 s each; a trace: LIVE after 14 s). The mutant that
+  puts the first rule back survived its one run (it fails only part of the time); "never into the present" killed.
+- The fit (`fin4_c2`): with the audio buttons the line spills no more than without them at 1280 x 720, 1366 x 768,
+  1024 x 700, 1600 x 1000 (at 1366 Skip silence gives way, at 1280 / 1024 both - the lanes' buttons alone spill
+  there: 553 px in 518 / 382); a phone wraps. Mutant (no giving way) killed.
+- Budgets with the recorded audio playing, maximised, median / p95 ms (`fin10`): 1600 x 1000 ratio 1 wheel 1.7 / 2.4,
+  drag 1.5 / 2.4; ratio 2 1.9 / 2.2, 0.9 / 1.9; 2560 x 1440 ratio 1 2.6 / 4.0, 1.6 / 2.8; ratio 2 2.4 / 2.7, 1.6 /
+  2.3. Before the decoding slices 2560 ratio 1's wheel had p95 5.2 - 5.8 (without the recorded audio 3.0).
+- The unreadable store (`probe_unread`, `bhLaneAud` stood in with every column -1): said in the transport's line,
+  the speaker warns; taken back when the real answer is back; nothing said with the real answer.
+- Mutants (`fin3_mut`, `fin4_mut`, `fin9_mut`): another subject keeping its track, a jump not ending the session,
+  the live audio not muted, the clock's audio with a replay, a lane's blocks not used for the track, the line not
+  fed from the lanes' columns, the buttons not giving way, Skip silence never into the present - all killed.
+- The lanes' fake-receiver suites on this page: `t_p1` 14, `t_p2` 19, `t_p3` 31 every run; `t_ln` 33 in some runs,
+  in others one of two checks fails - "the filter: blocks lit / dim" and "closed D2: its moment's frequency" (the
+  moment answer without `mhz`) - the same on the page before this round's changes (`page_head`): the fake's timing,
+  not the audio.
+- Found on the way, the receiver's (fixed in `tl-rx` a97ff952): a live retune merged the lane's blocks into one
+  (`k` 2-3) over the whole view - `bhLaneTrackAt` 0, nothing heard.
+
+Not tested here: the receiver tip ee1da109 (points 21 - 28; the page's side of point 26 by a stand-in); a real
+store that cannot be opened.

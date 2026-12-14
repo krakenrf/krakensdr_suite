@@ -881,13 +881,10 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .bh-tr .bh-aud .btn {padding:0 5px}
 .bh-tr .bh-aud .btn.w {color:var(--warn-t2);border-color:var(--warn-m)}
 .bh-tr .bh-aud .btn[aria-disabled="true"] {opacity:.55}
-/* (they give way first - P7: a narrow transport on one line - the window at 1024 px, PAST's longer clock - drops Skip
-   silence, a narrower one both; their states stay as they were. Under 768 px the transport wraps: both shown) */
-.bh-tr {container-type:inline-size}
-@media (min-width:769px) {
-  @container (max-width:440px) { .bh-tr .bh-aud #bh-skip {display:none} }
-  @container (max-width:400px) { .bh-tr .bh-aud {display:none} }
-}
+/* (they give way first - P7: a transport line with no room for them - the window at 1024 px, PAST's longer clock, the
+   lanes' buttons - drops Skip silence, then both (baFit, measured); their states stay as they were. Under 768 px the
+   transport wraps: both shown) */
+.bh-tr .bh-aud.n1 #bh-skip, .bh-tr .bh-aud.n2 {display:none}
 .bh-navmsg {font-size:11px;color:var(--warn-t2);line-height:1.3}
 .bh-navmsg:empty {display:none}
 .bh-row .btn[hidden] {display:none}
@@ -48775,12 +48772,19 @@ function bhAudTrackAt(t) {
   const ok = tr => Number.isSafeInteger(+tr) && +tr > 0 ? +tr : null;
   if (bhIsTk(v)) return ok(bhTkId(v));   // (the frequency filter, an Earlier block: its track)
   if (bhIdPickOn() && !bhIdOver()) { const S = bhIdSubj(); return S ? ok(S.track) : null; }   // (a picked ID: its frequency's)
-  // (since the VFO's current frequency began - the status' first -: its track, whatever the lanes' answer reaches - it
-  // may end before the present or the playhead; a receiver without the lanes' wire: always this)
-  const s = bhVfoStatus(v);
-  if (s && ok(s.track) && (!bhLnOn() || t >= +s.first - 1)) return ok(s.track);
-  if (bhLnOn()) return ok(bhLaneTrackAt(t));   // (a lane before that: its block at t - the frequency it recorded then; none / merged / not known: null)
-  return null;
+  const s = bhVfoStatus(v), now = s ? ok(s.track) : null;   // (a receiver without the lanes' wire: the VFO's frequency)
+  if (!bhLnOn()) return now;
+  // a lane: its block at t - the frequency it recorded then (merged / not known / between blocks: none). The lanes'
+  // answer covers the view: past its last block, or outside the answer (the playhead moved out of the view, the
+  // answer for the new view not here yet), the frequency the VFO records now from its track's first second on (a
+  // stand-in: a track is reused when a VFO comes back to a frequency, its first is the older one)
+  const tr = ok(bhLaneTrackAt(t));
+  if (tr) return tr;
+  const A = bhLn.ans, L = bhLnSel();
+  let end = -Infinity;
+  if (L) for (const b of L.blocks) end = Math.max(end, b.t1);
+  if (A && t >= A.t0 && t < A.t1 && t < end) return null;
+  return now !== null && t >= +s.first - 1 ? now : null;
 }
 function baClkTrack() { return bhAudTrackAt(bhClk.t); }
 // the clock's audio is in force: PAST at 1x (playing; paused - the fetch ahead), Audio on, the window showing the
@@ -49229,12 +49233,17 @@ function baEvict() {
 }
 // decoding: in time order from the playhead, BA_DEC ahead; the decoder reset at a run start, at the
 // first chunk of an answer that was not a continuation, wherever decoding does not continue the chunk
-// before (another store, a seek)
+// before (another store, a seek). In slices (BA_DEC_SLICE): a burst of chunks - a fetch's answer, a seek - is
+// decoded in tasks of its own, an input event between them (TL_SPEC 6: a wheel step's interval at 2560 x 1440
+// carried a whole burst, 3-4 ms)
+const BA_DEC_SLICE = 1;   // ms of decoding, then the task yields (between frames)
 async function baPump() {
   if (baDecBusy) return;
   baDecBusy = true;
   try {
+    let sl = performance.now();
     for (let n = 0; n < 600; n++) {
+      if (performance.now() - sl > BA_DEC_SLICE) { await new Promise(r => setTimeout(r, 0)); sl = performance.now(); }
       const St = baSt;
       if (!St || !baDecOk(St)) break;   // (the clock's: only while it plays - nothing decoded paused, in LIVE, unseen)
       const h = baHeadOf(St.id), ah = document.hidden ? BA_DEC_HID : BA_DEC, t0 = h - 300, t1 = h + ah;
@@ -49258,12 +49267,19 @@ async function baPump() {
       }
       if (baSt !== St || St.ch.indexOf(c) < 0) continue;   // (the store changed meanwhile: decAt is null - the next chunk resets again)
       const pcm = new Float32Array(c.pk.length * 960);
+      let gone = false;
       for (let j = 0; j < c.pk.length; j++) {
+        if (j && performance.now() - sl > BA_DEC_SLICE) {   // (a chunk's frames in slices too: ~2.5 ms for a long chunk)
+          await new Promise(r => setTimeout(r, 0));
+          sl = performance.now();
+          if (baSt !== St || St.ch.indexOf(c) < 0) { St.decAt = null; gone = true; break; }   // (the decoder half way: reset next)
+        }
         try {
           const r = baDec.decodeFrame(c.pk[j]), d = r && r.channelData && r.channelData[0];
           if (d) pcm.set(d.length > 960 ? d.subarray(0, 960) : d, j * 960);   // (20 ms each, whatever came: the time stays exact)
         } catch (e) {}
       }
+      if (gone) continue;
       c.pcm = pcm;
       baFault = '';   // (a decoder fault ends with the next chunk decoded)
       St.decAt = {dec: baDec, t: c.t + c.dur};
@@ -49488,11 +49504,18 @@ function baSkipTo(S, t) {
 }
 // the clock's Skip silence into the present: a subject recorded now, nothing heard from t (ms) up to the receiver's
 // final (its runs and the fetched audio), the final at the present - the playhead goes there (LIVE: the live audio
-// says what comes next); playing at 1x would stay behind the present by the silence for ever
-const BA_FIN_NOW = 3000;   // ms: a final this close to the present is "now"
+// says what comes next); playing at 1x would stay behind the present by the silence for ever. "At the present" is
+// measured when the runs arrived: the receiver's final trails its present by its hold and commit (2 s + 1 s), and the
+// runs are asked again every 2 s or so - against the page's present the final was seldom within 3 s (Skip silence
+// then waited for a lucky moment, or for ever)
+const BA_FIN_NOW = 4000;   // ms: a final this close to the present when its answer arrived is "now"
+const BA_FIN_AGE = 3000;   // ms: ... an answer at most this old
 function baClkToNow(t) {
   const R = baCrGet(), St = baSt, now = bhNow() * 1000;
-  if (!R || bhClkEnd() !== null || t < R.t0 || R.fin > R.t1 || R.fin < now - BA_FIN_NOW || now - t < 500) return false;
+  if (!R) return false;
+  const age = performance.now() - R.at;
+  if (bhClkEnd() !== null || t < R.t0 || R.fin > R.t1 || !(age <= BA_FIN_AGE) || R.fin < now - age - BA_FIN_NOW ||
+      now - t < 500) return false;
   if (R.runs.some(r => r[1] > t)) return false;
   return !(St && St.id === BA_CK && St.ch.some(c => c.t + c.dur > t));
 }
@@ -49643,6 +49666,10 @@ function baLaneAsk() {
 }
 function baLaneDraw(c, g, rp, t0, t1, span) {
   if (!baHas()) return;
+  // (a lanes' answer that cannot read the audio store, or one that can again: said now - the audio's timer may be
+  // still in LIVE; the line is drawn with every lanes answer)
+  const un = baLaneUnread();
+  if (un !== baUnread) { baUnread = un; baClkRendered = ''; baClkRender(); }
   let track = null;
   if (rp) { if (lr.src && lr.src.kind === 'hist') track = +lr.src.track; }
   // (the subject's track - an earlier frequency's own; an ID on every frequency: the one at the playhead / the present;
@@ -49818,7 +49845,19 @@ function baSetSkip() {
 // why the clock's audio cannot sound while it should (PAST, playing at 1x, Audio on, audio kept there): '' = it can
 // (or is not wanted). The autoplay rule: sound needs a press - Play is one (bhClockAudio wakes the page's audio in
 // it); when the browser still holds it, the words say what to press
+// the receiver records audio but could not open its audio store (LANES aud all -- while the lane's activity is known
+// somewhere in the view - wire point 26): the audio line is unknown throughout; said in words
+let baUnread = false;
+function baLaneUnread() {
+  if (!baHas() || bhRpView() || bhMode !== 'live' || !bhIsLn(bhGSubj())) return false;
+  const A = bhLaneAud(), L = bhLnSel();
+  if (!A || !(A.cols > 0) || !L || !L.act) return false;
+  for (let i = 0; i < A.cols; i++) if (A.val[i] >= 0) return false;
+  for (let i = 0; i < L.act.length; i++) if (L.act[i] >= 0) return true;
+  return false;
+}
 function baClkFault() {
+  if (baLaneUnread()) return 'The recorded audio cannot be read now: the receiver could not open its audio store';
   if (!baClkOn() || !bhClk.play || bhScrub) return '';
   const ctx = baCtx();
   if (!ctx) return 'The page\'s audio is not started yet: press the speaker beside the speed to hear the recorded audio';
@@ -49831,9 +49870,31 @@ function baClkFault() {
 }
 // the controls drawn from the state (only on a change); a fault is said once in the transport's line when it begins
 // (and taken back when it ends, if still shown)
+// P7: the transport stays on one line - the audio buttons give way first: Skip silence, then both, while the line has
+// no room for them (whatever else is in it). Measured in the frame after anything in the line changed size (a
+// ResizeObserver on the line and its items; changing the classes in the observer's own callback would loop)
+let baFitRO = null, baFitQ = 0;
+function baFit() {
+  baFitQ = 0;
+  const tr = $id('bh-tr'), b = $id('bh-aud');
+  if (!tr || !b || b.hidden) return;
+  const over = () => tr.scrollWidth > tr.clientWidth + 1;
+  b.classList.remove('n1', 'n2');
+  if (!over()) return;
+  b.classList.add('n1');
+  if (over()) { b.classList.remove('n1'); b.classList.add('n2'); }
+}
+function baFitWatch() {
+  const tr = $id('bh-tr');
+  if (baFitRO || !tr || typeof ResizeObserver !== 'function') return;
+  baFitRO = new ResizeObserver(() => { if (!baFitQ) baFitQ = requestAnimationFrame(baFit); });
+  baFitRO.observe(tr);
+  for (const e of tr.children) baFitRO.observe(e);
+}
 function baClkRender() {
   const box = $id('bh-aud');
   if (!box) return;
+  baFitWatch();
   const has = baHas(), fault = has && baUi.clk ? baClkFault() : '', heard = !!(baS && baS.id === BA_CK);
   if (fault !== baClkSaid) {
     const el = $id('bh-navmsg');
