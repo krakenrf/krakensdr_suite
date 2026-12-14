@@ -767,6 +767,7 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .bh-rbar .bh-sel-t {margin:0 4px;color:var(--t1);white-space:nowrap}
 .bh-rbar.nar .rb-l {display:none}   /* (a narrow graph: the icons alone - their names in the tips - one line) */
 .bh-rbar.nar #bh-rheat .rb-l {display:inline}
+.bh-rbar.nar.nar2 #bh-rheat .rb-l {display:none}   /* (the phone: the heat map's name too - one line over the graph's top, not two over its plot) */
 .bh-tr #bh-selbtn.on {border-color:#7ab8f7;color:#fff;background:rgba(122,184,247,.25)}
 /* (TL_SPEC 2.1: the timeline the window's whole width beside a narrow lobe pane - the lobe, the moment text) */
 .bh-pane-w {flex:0 0 170px;min-width:0;overflow:hidden}   /* (what does not fit scrolls in its own box - never under the transport) */
@@ -852,7 +853,7 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .bh-tr .bh-fchip span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .bh-tr .bh-idbtn #bh-idbtn-n {font-variant-numeric:tabular-nums}
 .bh-tr .bh-idbtn #bh-idbtn-n:empty {display:none}
-.bh-tr .bh-pchip {display:inline-flex;align-items:stretch;min-width:0;max-width:220px;border:1px solid var(--ac);border-radius:5px;background:var(--ac-d)}
+.bh-tr .bh-pchip {display:inline-flex;align-items:stretch;flex:none;min-width:0;max-width:220px;border:1px solid var(--ac);border-radius:5px;background:var(--ac-d)}
 .bh-tr .bh-pchip[hidden] {display:none}
 .bh-tr .bh-pchip button {background:none;border:0;color:var(--t0);font:inherit;font-size:12px;cursor:pointer;display:inline-flex;align-items:center;gap:4px;padding:0 5px;min-width:0}
 .bh-tr .bh-pchip button:hover {background:var(--l2)}
@@ -870,6 +871,18 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .bh-lna .bh-lnn {font-size:11px;color:var(--t4);padding:2px 6px}
 .bh-frql .bh-frqk {font-size:11px;color:var(--t4);padding:2px 6px;cursor:default}
 .rail-btn .n.lr-n.past {background:var(--warn-d);border-color:var(--warn-m);color:var(--warn-t2)}
+/* the transport kept on one line where the pane is narrow (bhTrFit: the steps f1-f6, each only while the one before does
+   not fit): tighter; the span's and the lane's icons; the pick's and the filter's chips short (their whole names in the
+   tips); the IDs count; how long ago; last a second line - never anything cut */
+.bh-tr.f1 {gap:3px}
+.bh-tr.f1 .btn {padding:0 5px}
+.bh-tr.f1 #bh-zoombtn .ic:last-child, .bh-tr.f1 #bh-lanebtn .ic:last-child {display:none}
+.bh-tr.f2 #bh-zoombtn .ic:first-child, .bh-tr.f2 #bh-lanebtn .ic:first-child {display:none}
+.bh-tr.f3 #bh-pchip-t, .bh-tr.f3 #bh-fchip-t {font-size:0;display:inline-flex;align-items:center}
+.bh-tr.f3 #bh-pchip-t::after, .bh-tr.f3 #bh-fchip-t::after {content:attr(data-s);font-size:12px}
+.bh-tr.f4 #bh-idbtn-n {display:none}
+.bh-tr.f5 .bh-clk .u {display:none}
+.bh-tr.f6 {flex-wrap:wrap;row-gap:4px}
 @media (max-width:768px) { .bh-tr {flex-wrap:wrap;row-gap:4px} .bh-tr .bh-navmsg {flex:1 1 100%;order:9;white-space:normal} }
 .bh-navmsg {font-size:11px;color:var(--warn-t2);line-height:1.3}
 .bh-navmsg:empty {display:none}
@@ -43718,7 +43731,8 @@ function bhLnRender() {
   const F = on && bhUi.flt && bhUi.tk ? bhUi.tk : null, ft = F ? (+F.mhz).toFixed(4) + ' MHz' : '';
   if (ch.hidden !== !F) ch.hidden = !F;
   const ct = $id('bh-fchip-t');
-  if (ct.textContent !== ft) { ct.textContent = ft; ch.setAttribute('aria-label', F ? 'Remove the filter ' + ft : 'Remove the filter'); }
+  if (ct.textContent !== ft) { ct.textContent = ft; ct.dataset.s = F ? String(+(+F.mhz).toFixed(4)) : ''; ch.setAttribute('aria-label', F ? 'Remove the filter ' + ft : 'Remove the filter'); }
+  bhTrFitSoon();
   if (bhPopOn === 'lane' && !on) bhPopClose(false);
   if (bhPopOn === 'frq' && !fOn) bhPopClose(false);
 }
@@ -44135,7 +44149,7 @@ function bhSelRender() {
   // (the bar: shown with a range; a file's has no heat map / export / zoom of the recording - its own heat map follows)
   const on = !!S.length && bhSelCan(), file = bhRpView();
   if (bar && bar.hidden !== !on) bar.hidden = !on;
-  if (bar && on) { const w = bar.parentElement ? bar.parentElement.clientWidth : 999; bar.classList.toggle('nar', w < 760); }
+  if (bar && on) { const w = bar.parentElement ? bar.parentElement.clientWidth : 999; bar.classList.toggle('nar', w < 760); bar.classList.toggle('nar2', w < 480); }
   for (const [id, h] of [['bh-rheat', file], ['bh-rexp', file], ['bh-rzoom', file]]) { const x = $id(id); if (x && x.hidden !== h) x.hidden = h; }
   const vh = $id('bh-heat');
   if (vh) { const h = !!S.length || file; if (vh.hidden !== h) vh.hidden = h; }
@@ -44376,6 +44390,7 @@ function bhTrRender() {
   if (tr.hidden !== !show) { tr.hidden = !show; bhSizeDirty(); }
   if (!show) return;
   tr.classList.toggle('file', file);
+  bhTrFitSoon();
   if (file) { bhTrFile(); return; }
   { const lv = $id('bh-live'); if (lv.textContent !== 'LIVE') lv.textContent = 'LIVE'; }
   const pl = $id('bh-play'), sp = $id('bh-speed'), lv = $id('bh-live'), ct = $id('bh-clk-t'), ca = $id('bh-clk-ago');
@@ -44422,6 +44437,35 @@ function bhTrFile() {
   if (ct.textContent !== tx) ct.textContent = tx;
   if (ca.textContent !== '') ca.textContent = '';
   $id('bh-tr').classList.add('past');
+}
+// The transport on one line (the merge of the IDs' and the map's stages): with the range toggle, the lane, the filter's
+// chip, the IDs button and the pick's chip it is wider than the pane of the small layout at 1366 x 768 (~570 px) - it
+// was cut there, LIVE out of sight. It sheds in steps instead (the classes f1-f6 on #bh-tr, CSS above): each step only
+// while the one before does not fit; the last one a second line, never anything cut. The phone's transport wraps (two
+// lines before the IDs and the range toggle came): the same steps keep it to two. Measured in the next frame, only
+// when what it holds or the layout changed (bhSizeGen) - not per pointer move
+let bhTrFitK = '', bhTrFitRaf = 0;
+const BH_TR_FIT = ['f1', 'f2', 'f3', 'f4', 'f5', 'f6'];
+function bhTrFitSoon() { if (!bhTrFitRaf) bhTrFitRaf = requestAnimationFrame(bhTrFit); }
+function bhTrFit() {
+  bhTrFitRaf = 0;
+  const tr = $id('bh-tr');
+  if (!tr || tr.hidden) return;
+  const tx = id => { const e = $id(id); return e ? e.textContent : ''; };
+  const k = [bhSizeGen, window.innerWidth, bhLnPhone(), [...tr.children].map(e => e.hidden ? '' : e.id).join(','), tx('bh-fchip-t'), tx('bh-pchip-t'), tx('bh-idbtn-n'),
+             tx('bh-lane-t'), tx('bh-zoom-t'), tx('bh-clk-t').length, tx('bh-clk-ago').length, tx('bh-live')].join('|');
+  if (k === bhTrFitK) return;
+  bhTrFitK = k;
+  tr.classList.remove(...BH_TR_FIT);
+  const ph = bhLnPhone(), n = ph ? BH_TR_FIT.length - 1 : BH_TR_FIT.length;
+  const over = () => ph ? bhTrLines(tr) > 2 : tr.scrollWidth > tr.clientWidth + 1;
+  for (let i = 0; i < n && over(); i++) tr.classList.add(BH_TR_FIT[i]);
+}
+// the lines the transport's controls take (its message line not counted)
+function bhTrLines(tr) {
+  const s = new Set();
+  for (const e of tr.children) if (!e.hidden && e.id !== 'bh-navmsg' && e.offsetWidth) s.add(Math.round((e.offsetTop + e.offsetHeight / 2) / 12));
+  return s.size;
 }
 // the speed select: the recording's clock, or a file's playing
 function bhSpeedSet(v) { if (bhRpView()) { lrSet('speed', +v); bhTrRender(); } else bhClockSet({speed: +v}); }
@@ -48433,7 +48477,7 @@ function bhIdRender() {
     const sn = rdfShortName(bhIdTk(bhIdPickEntry() || {id: Ph.tid, label: Ph.label, plugin: Ph.pl, packet: Ph.pk}));
     const txt = sn && sn !== pname && !pname.startsWith(sn + ' ') ? sn + ' · ' + pname : pname;
     const pt = $id('bh-pchip-t');
-    if (pt.textContent !== txt) pt.textContent = txt;
+    if (pt.textContent !== txt) { pt.textContent = txt; pt.dataset.s = sn || pname; }
     if (pc.classList.contains('w') === pOn) pc.classList.toggle('w', !pOn);
     const tip = `Picked: ${pname}` + (pOn ? '' : ' (being checked with the receiver…)') +
                 (bhIdX() ? (W ? ` - heard on ${W.total} frequenc${W.total === 1 ? 'y' : 'ies'}` : '') + '. The graph shows its history on every frequency'
@@ -48443,6 +48487,7 @@ function bhIdRender() {
     if (tipText(pb) !== tip) pb.title = tip;
   }
   bhIdChips();
+  bhTrFitSoon();
   if (bhPopOn === 'ids' && !showB) bhPopClose(false);
   if (bhPopOn !== 'ids') { bhIdMarkRows([]); return; }
   // the popover's head (its text set only when it changed)
