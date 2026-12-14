@@ -42830,7 +42830,10 @@ function bhPopToggle(k) {
   if (k === 'zoom' || k === 'more' || k === 'lane') { const b = pop.querySelector('button[aria-pressed="true"]') || pop.querySelector('button'); if (b) b.focus(); }
   if (k === 'frq') { const q = $id('bh-frq-q'); if (q) q.focus(); }
   // (after the press that opened it - a press on the graph's "N more" would take the focus back)
-  if (k === 'ids') setTimeout(() => { if (bhPopOn !== 'ids') return; const r = $id('bh-idl').querySelector('[tabindex="0"]') || $id('bh-idq'); if (r) r.focus({preventScroll: true}); }, 0);
+  // (opened from the keyboard only - Enter / Space on its button, a click of detail 0: after a press or a tap the
+  // focused row's tooltip would cover the list's head and search)
+  const kb = k === 'ids' && !!window.event && window.event.type === 'click' && window.event.detail === 0;
+  if (kb) setTimeout(() => { if (bhPopOn !== 'ids') return; const r = $id('bh-idl').querySelector('[tabindex="0"]') || $id('bh-idq'); if (r) r.focus({preventScroll: true}); }, 0);
 }
 function bhPopClose(focusBtn) {
   if (!bhPopOn) return;
