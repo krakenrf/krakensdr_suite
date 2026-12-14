@@ -763,6 +763,7 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .bh-rbar[hidden] {display:none}
 /* a range's heat map (lrRng): its line - what it is of, Remove, its layers - no transport or timeline of its own */
 .lr-strip.rng .lr-tp, .lr-strip.rng .lr-tl, .lr-strip.rng .lr-end {display:none}
+.lr-strip.rng.compact .lr-tp, .lr-strip.rng.compact .lr-tl, .lr-strip.rng.compact .lr-end {display:none}   /* (the compact form shows .lr-tp as contents) */
 .bh-rbar .btn {height:24px;display:inline-flex;align-items:center;gap:4px;padding:0 7px;flex:none;white-space:nowrap}
 .bh-rbar .bh-sel-t {margin:0 4px;color:var(--t1);white-space:nowrap}
 .bh-rbar.nar .rb-l {display:none}   /* (a narrow graph: the icons alone - their names in the tips - one line) */
@@ -1706,7 +1707,7 @@ body.rp-both .rp-vsplit:hover, body.rp-both .rp-vsplit.dragging {background:var(
 .lr-strip.compact .lr-tp > * {order:2;flex:none}
 .lr-strip.compact #lr-sig {order:3;flex:0 1 auto;min-width:50px}
 .lr-strip.compact .lr-l1 > .lr-sp {order:4}
-.lr-strip.compact .lr-open, .lr-strip.compact #lr-newer, .lr-strip.compact #lr-close, .lr-strip.compact #lr-more {order:5}
+.lr-strip.compact .lr-open, .lr-strip.compact #lr-close, .lr-strip.compact #lr-more {order:5}
 .lr-strip.compact #lr-more .ic {transform:none}
 .lr-strip.compact .lr-tl {height:16px;margin-top:3px}
 /* the message line: one line, shortened (the whole in its tip); in the compact form behind its button */
@@ -4796,7 +4797,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
               </select>
             </div>
             <div class="ctrl-row">
-              <input type="text" id="dr-x-name" placeholder="(auto-named)" aria-label="File name" title="The file's name in File mode's list (a new name; empty: from the span's date and time)" style="flex:1;min-width:0" onkeydown="if(event.key==='Enter'){event.preventDefault();drExport()}">
+              <input type="text" id="dr-x-name" placeholder="(auto-named)" aria-label="File name" title="The file's name in the list of this receiver's files (… → Open a recording file; a new name; empty: from the span's date and time)" style="flex:1;min-width:0" onkeydown="if(event.key==='Enter'){event.preventDefault();drExport()}">
               <button class="btn sm" type="button" id="dr-x-btn" onclick="drExport()" title="Write the span to a file"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span>Export</span></button>
             </div>
             <div class="dr-note" id="dr-x-state"></div>
@@ -23451,11 +23452,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     let t0, t1;
     if (sp === 'graph') {
       [t0, t1] = bhRange();
-      // (the graph showing a replay of the recording: the part of it shown, on the recording's clock;
-      // a file's replay is not the recording - the recording's span the graph shows without it)
-      if (bhRpOpen()) { const R = bhRvGet(); t0 = lrTOfG(Math.max(0, R.a1 - R.span)) / 1000; t1 = lrTOfG(Math.min(lr.G1, R.a1)) / 1000; }
       // (a DoA log's replay shown: the graph is not the recording - not silently the span it showed before)
-      else if (bhRpView()) {
+      if (bhRpView()) {
         uiAlert({title: 'Export', icon: 'download', text: 'The Bearings graph shows a DoA log file, not the recording: choose another span, or close the replay (Close, under the graph) to export the span the graph shows.'});
         return;
       }
@@ -38251,8 +38249,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   let lrTlView = null;   // where the Bearings graph's view was drawn on the timeline [x0, x1] (tests)
   let lrTlSel = [];      // the selected timeframes drawn on the timeline last (tests)
   let lrFilesNeed = null;   // File's lists: what they need / have / the room above / the growth (tests)
-  // where the log being read comes from: null = a file; {kind: 'hist', vfo, track, mhz, t0, t1, now,
-  // rows, keepT, play} = the receiver's DoA recording (the Bearings panel's Replay, BEARING HISTORY)
+  // where the log being read comes from: null = a file; {kind: 'hist', vfo, track, mhz, t0, t1, rows, sel, label,
+  // what, subj, spans} = a span of the receiver's DoA recording: a range's heat map on the map (BEARING HISTORY)
   let lrLoadSrc = null;
   function lrSaveUi() { try { localStorage.setItem('kraken_lr', JSON.stringify(lrUi)); } catch (e) {} }
   function lrSet(k, v) {
@@ -38434,7 +38432,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     lrGraphAxis(L);
     lr = L;
     lrLoadMsg = null;
-    if (!keep && !(L.src && Number.isFinite(L.src.keepT))) bhRv = null;   // (a new replay: the graph shows all of it)
+    if (!keep) bhRv = null;   // (a new replay: the graph shows all of it)
     // the signal with the most lobes (then rows)
     let best = 0;
     info.sigs.forEach((s, i) => { if (s.ns > info.sigs[best].ns || (s.ns === info.sigs[best].ns && s.n > info.sigs[best].n)) best = i; });
@@ -38443,8 +38441,6 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (bhReady) bhRpLoaded();
     lrRender();
     if (keep) { lrSeekAxis(keep.f * lr.A1, true); return; }
-    // the history's newer rows loaded: the playhead where it was (playing on)
-    if (L.src && Number.isFinite(L.src.keepT)) { lrSeekAxis(lrAxisOf(L.src.keepT), true); if (L.src.play) lrPlay(true); return; }
     // (a range's heat map: at its end - the heat map, the track and the bearings of all of it; no playhead of its own)
     lrSeekAxis(lrRng() ? lr.A1 : 0, true);
     lrFit();
@@ -38725,10 +38721,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   }
 
   // --- playback ---
-  // (noAttach: not the user's - a history replay let go with Esc stays let go)
-  function lrSeekAxis(a, keepView, noAttach) {
+  function lrSeekAxis(a, keepView) {
     if (!lr) return;
-    if (!noAttach) bhRpAttach();
     lr.a = Math.max(0, Math.min(lr.A1, a));
     lr.t = lrTimeOf(lr.a);
     if (!keepView) lrFollow();
@@ -38758,10 +38752,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     j = Math.max(0, Math.min(lr.idx.length - 1, j));
     lrSeekTime(T[lr.idx[j]]);
   }
-  function lrPlay(on, noAttach) {
+  function lrPlay(on) {
     if (!lr) return;
     on = on === undefined ? !lr.playing : !!on;
-    if (on && !noAttach) bhRpAttach();
     if (on && lr.a >= lr.A1) { lr.a = 0; lr.t = lrTimeOf(0); }   // at the end: from the start (its time too: read before the first tick)
     lr.playing = on;
     cancelAnimationFrame(lrRaf);
@@ -39072,7 +39065,6 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   function lrSeekRow(i) {
     if (!lr) return;
     lrPlay(false);
-    bhRpAttach();
     lr.a = lrAxisOf(lr.o.t[i]);
     lr.t = lr.o.t[i];
     lrRenderDyn(true);
@@ -39127,7 +39119,6 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
           <span class="lr-sp"></span>
           <button type="button" class="map-btn lr-open" onclick="lrOpenDialog()" title="Open another DoA log: the KrakenSDR Android app's (.csv, or .sqlite / .db - pick its -wal file too if there is one) or a DoA Recording of this receiver. It is read in this browser - nothing is uploaded. Or drop the file on this window or the map">${icon('folder')}</button>
           <button type="button" class="map-btn lr-mb" id="lr-mb" onclick="lrMsgToggle()" style="display:none"></button>
-          <button type="button" class="map-btn" id="lr-newer" onclick="bhReplay(true)" title="Load the rows recorded since: the replay goes on to now (the playhead stays)" style="display:none">${icon('refresh')}</button>
           <button type="button" class="map-btn lr-ld lr-fit" onclick="lrFitShow()" title="Show the whole drive on the map">${icon('fit')}</button>
           <button type="button" class="map-btn" id="lr-close" onclick="lrClose()" title="Close the replay: off the map, and the Bearings graph shows the DoA recording again">${icon('close')}<span>Close</span></button>
           <button type="button" class="map-btn lr-ld" id="lr-more" onclick="lrCtlToggle()" aria-expanded="true">${icon('chev-d')}</button>
@@ -39264,7 +39255,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     }
     else if (!lr) mh = `<div class="lr-help lr-m1"><button type="button" class="map-btn" onclick="lrOpenDialog()">${icon('folder')}<span>Open a DoA log…</span></button><span class="lr-ms">or drop it here or on the map</span>` +
       helpTip('Plays back a <b>DoA log</b>: the KrakenSDR Android app\'s log of a drive (<b>.csv</b>, or <b>.sqlite</b> - with its <b>-wal</b> file if there is one) ' +
-        'or a file of this receiver\'s <b>DoA Recording</b> (File mode lists them: <b>Open</b>); in <b>Live</b>, <b>Replay</b> beside the graph plays the span the graph shows straight from the recording.<br><br>' +
+        'or a file of this receiver\'s <b>DoA Recording</b> (the Bearings window\'s … → Open a recording file lists them: <b>Open</b>).<br><br>' +
         'The graph above then shows the log\'s bearings over its time - point at it, click or drag to go there - and the map its track, bearings, each moment\'s DoA lobe and the heat map of where the transmitter is - ' +
         'at any speed, back and forth. It is read here in the browser: nothing is uploaded.', true) + `</div>`;
     // timestamps a spreadsheet rounded: how the times were rebuilt + the drive's length to set
@@ -39295,8 +39286,6 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     }
     if (msg.dataset.html !== mh) { msg.dataset.html = mh; msg.innerHTML = mh; }
     if (typeof railSync === 'function') setTimeout(railSync, 0);   // (after the layout: seen when shown)
-    const nw = $id('lr-newer');
-    if (nw) nw.style.display = lr && lr.src && lr.src.kind === 'hist' && lr.src.now ? '' : 'none';
     if (lr) {
       $id('lr-nm').textContent = lr.name;
       $id('lr-nm').title = lr.name;
@@ -43834,17 +43823,18 @@ function bhHelp() {
     'kept on the receiver up to the size limit. The row under it: green = the signal was there, dark = not ' +
     '(squelch closed), hatched = not recorded; the strip at its left: the bearings of the time shown. ' +
     'The magenta line (Peak line): the strongest bearing of each column.<br>' +
-    '<b>Point</b> at the graph: that moment\'s lobe. <b>Click or drag</b> on the graph or the row under it: the playhead goes there (the past - the MUSIC DoA display and the map stay live).<br>' +
+    '<b>Point</b> at the graph: that moment\'s lobe. <b>Click or drag</b> on the graph or the row under it: the playhead goes there - the past. ' +
+    'The map then shows that moment instead of the live DoA: its bearing (amber, dashed) from where the station was then, and a line "Past · time · <b>LIVE</b>" (LIVE returns). The MUSIC DoA display stays live.<br>' +
     '<b>The transport</b> under the graph: previous heard, play / pause, next heard, the speed, the playhead\'s time (press it to type a date and time), <b>LIVE</b> back to the present. ' +
     'Keys: Space play / pause, Left / Right one column (Shift: previous / next heard), Home the start of the view, End or L: LIVE.<br>' +
     '<b>Wheel</b>: zoom around the pointer; <b>Shift + wheel</b>, a sideways wheel or a drag on the time ruler: earlier / later; touch: pinch, two-finger drag. The time button: 10 min ... All. ' +
-    '<b>Select</b> on, or <b>Ctrl + drag</b> (Cmd on a Mac): select timeframes for the heat map.<br>' +
+    '<b>Shift + drag</b> (or Ctrl / Cmd + drag; touch: the range button in the transport, then drag; keys: [ at the playhead, ] to end it) on the graph or the lanes: select a <b>range</b> - more add to it, the playhead stays. ' +
+    'The bar over the graph: <b>Heat map on the map</b> (of the ranges, in blue; its line on the map says what it is and removes it), <b>Export…</b>, <b>Zoom to it</b>, <b>Clear</b>.<br>' +
     'The violet line under the row (when the receiver records audio with the bearings): when the VFO\'s audio was recorded. ' +
     'A replay with <b>Audio</b> on plays it in step; <b>Mark</b> (M) puts the transmission heard last into the selected timeframes - the lane lights it in amber.<br>' +
-    '<b>A replay</b> (the ... menu: Heat map of the view on the map; Open, or a log dropped here or on the map): the graph shows ' +
-    'the replay\'s bearings instead - its signal, on its own timeline (long pauses shortened, marked with their length) - and is its timeline: ' +
-    'point or click to go there (or drag along its timeline under the graph); its controls are under the graph (keys there: Space, arrows, Home / End). Close returns to the recording. ' +
-    'The live lobe stays live.', true);
+    '<b>A recording file</b> (the ... menu: Open a recording file…; or a log dropped here or on the map): the timeline shows ' +
+    'the file - its signal, on its own timeline (long pauses shortened, marked with their length), "File: name" over it; the transport plays it, point or click to go there. ' +
+    '<b>Back to live</b> (or Close) returns to the recording. The live lobe stays live.', true);
 }
 
 // --- the receiver's status ---------------------------------------------------
@@ -43920,7 +43910,6 @@ function bhReconnect() {
 // (also after any replay change: bhOnReplay).
 let bhCurVfo;              // the panel's VFO the state was set up for (undefined: not yet)
 let bhHoverView = null;    // the moment the pointer shows (its newest answer / frame)
-let bhRpHold = false;      // a history replay holds its VFO's DoA display (Esc / Live let go)
 let bhRpFetch = null;      // the Replay's fetch in progress {ctl, seq}
 function bhReconcile() {
   if (!bhReady) return;
@@ -44188,18 +44177,13 @@ function bhSelPickG(y) {
 window.addEventListener('keydown', e => { if ((e.key === 'Control' || e.key === 'Meta' || e.key === 'Shift') && !bhSelKey) { bhSelKey = true; bhSelCursor(); } });
 window.addEventListener('keyup', e => { if ((e.key === 'Control' || e.key === 'Meta' || e.key === 'Shift') && bhSelKey) { bhSelKey = false; bhSelCursor(); } });
 window.addEventListener('blur', () => { if (bhSelKey) { bhSelKey = false; bhSelCursor(); } });
-function bhRpHeld() {
-  return bhRpOpen() && bhRpHold && bhMomentAlive({vfo: lr.src.vfo, track: lr.src.track});
-}
-function bhRpAttach() { if (lrReady && lr && lr.src && lr.src.kind === 'hist') bhRpHold = true; }
 // the one moment shown: the pointer on a history replay's plot -> the playhead;
 // the pointer's moment; the pinned one; a held replay's playhead; else live
 function bhWantView() {
   // (pointing at a file's replay: the DoA display is not taken - live, or a pin of the live plot)
-  if (bhHover && bhHover.key === 'rp') return bhRpOpen() ? bhRpMoment() : bhPin && bhMomentAlive(bhPin) ? bhPin : null;
+  if (bhHover && bhHover.key === 'rp') return bhPin && bhMomentAlive(bhPin) ? bhPin : null;
   if (bhHover && bhHoverView && bhMomentAlive(bhHoverView)) return bhHoverView;
   if (bhPin && bhMomentAlive(bhPin)) return bhPin;
-  if (bhRpHeld()) return bhRpMoment();
   return null;
 }
 function bhApplyView(force) {
@@ -47177,7 +47161,7 @@ function bhHoverEnd() {
 // or a seek in the strip take the moment again; its x closes it). true = there
 // was something to let go
 function bhCloseHas() {
-  return !!(((bhPin || bhPinKey) && bhClk.live) || (bhView && bhView !== bhPin) || (bhRpOpen() && bhRpHold) || bhRpAnchor);
+  return !!(((bhPin || bhPinKey) && bhClk.live) || (bhView && bhView !== bhPin) || bhRpAnchor);
 }
 function bhCloseMoment() {
   const had = bhCloseHas();
@@ -47191,7 +47175,6 @@ function bhCloseMoment() {
   bhAtWant = null;
   clearTimeout(bhAtT);
   bhRpLeave();   // (pointing at the replay's graph: the playhead back where it was, playing on if it played)
-  bhRpHold = false;
   bhApplyView();
   return had;
 }
@@ -47321,28 +47304,38 @@ function bhMapKey(M) { return M.st + '|' + (M.o ? M.o.key : '') + '|' + (M.now ?
 function bhMapBadge() {
   const el = $id('map-past');
   if (!el) return;
-  let h = '';
+  const R = [];   // the rows: {k: what the row is (its buttons), t: its words}
   if (bhMapPastOn()) {
     const file = bhRpView(), t = bhClk.t, now = bhNow();
     const M = file ? null : bhMapMoment(), w = M ? (M.st === 'ok' ? (M.now ? 'position: now (none recorded then)' : '') : BH_MAP_WORDS[M.st] || '') : '';
     const tm = file ? lrFmtT(lrClk(lr.t)) : bhTime(t, true, !bhSameDay(t, now));
     const tip = file ? 'The map shows the file opened in the Bearings window, at its playhead - not live'
                      : 'The map shows the Bearings window\'s moment in the past (PAST), from where the station was then - not live';
-    h = `<div class="mp-r" title="${tip}">${icon(file ? 'replay' : 'clock')}<span class="mp-t">${file ? 'File' : 'Past'} · <b>${escapeHtml(tm)}</b>${w ? ` · <span class="mp-w">${escapeHtml(w)}</span>` : ''}</span>` +
-        `<button type="button" onclick="bhGoLive()" title="${file ? 'Back to live: close the file - the window and the map show the present again' : 'LIVE: the Bearings window\'s clock back to the present - the map draws the live DoA again'}">${file ? 'Back to live' : 'LIVE'}</button></div>`;
+    R.push({k: file ? 'f' : 'p', t: `${file ? 'File' : 'Past'} · <b>${escapeHtml(tm)}</b>${w ? ` · <span class="mp-w">${escapeHtml(w)}</span>` : ''}`,
+            h: t2 => `<div class="mp-r" title="${tip}">${icon(file ? 'replay' : 'clock')}<span class="mp-t">${t2}</span>` +
+               `<button type="button" onclick="bhGoLive()" title="${file ? 'Back to live: close the file - the window and the map show the present again' : 'LIVE: the Bearings window\'s clock back to the present - the map draws the live DoA again'}">${file ? 'Back to live' : 'LIVE'}</button></div>`});
   }
   // (a range's heat map on the map - in LIVE or PAST: what it is of, Remove; blue like its band on the timeline - the
   // playhead's bearing is amber)
   if (lrReady && lrOpen && lrRng()) {
-    h += `<div class="mp-r hm" title="A heat map of the recording on the map - the station's track, the bearings and the heat map of what it names, in blue (the range's colour). The playhead's bearing is the amber dashed line">` +
-         `${icon('map')}<span class="mp-t">${escapeHtml(lr.src.label ? 'Heat map · ' + lr.src.label : lr.name)}</span>` +
-         `<button type="button" class="x" onclick="lrClose()" title="Remove the heat map from the map (the selected ranges stay)">Remove</button></div>`;
+    R.push({k: 'h', t: escapeHtml(lr.src.label ? 'Heat map · ' + lr.src.label : lr.name),
+            h: t2 => `<div class="mp-r hm" title="A heat map of the recording on the map - the station's track, the bearings and the heat map of what it names, in blue (the range's colour). The playhead's bearing is the amber dashed line">` +
+               `${icon('map')}<span class="mp-t">${t2}</span>` +
+               `<button type="button" class="x" onclick="lrClose()" title="Remove the heat map from the map (the selected ranges stay)">Remove</button></div>`});
   }
-  if (bhMapSt.html !== h) {
-    bhMapSt.html = h;
-    el.innerHTML = h;
-    el.hidden = !h;
+  const h = R.map(r => r.k + '\u0001' + r.t).join('\u0002');
+  if (bhMapSt.html === h) return;
+  bhMapSt.html = h;
+  // (the same rows: their words only - a button is never replaced under the pointer, a press on LIVE while the
+  // clock plays is never lost between its down and its up)
+  const C = el.children;
+  if (C.length === R.length && R.every((r, i) => C[i].dataset.k === r.k)) {
+    R.forEach((r, i) => { const s = C[i].querySelector('.mp-t'); if (s && s.innerHTML !== r.t) s.innerHTML = r.t; });
+  } else {
+    el.innerHTML = R.map(r => r.h(r.t)).join('');
+    R.forEach((r, i) => { el.children[i].dataset.k = r.k; });
   }
+  el.hidden = !R.length;
 }
 // bhClockSet's hook: the map follows the clock - LIVE <-> PAST redraws it at once (the live DoA back / gone), the badge's
 // time follows; the "waiting" words 300 ms after a new second was asked
@@ -47397,14 +47390,14 @@ function bhRangeSubj() {
 // bearings and heat map, fetched from the recording (bhReplay) - the window's clock and graph stay
 function bhRangeHeat(view) {
   const subj = bhRangeSubj();
-  if (!subj || !bhStatus || bhStatus.interval_ms === undefined) { bhReplay(); return; }   // (it says why there is nothing)
+  if (!subj || !bhStatus || bhStatus.interval_ms === undefined) { bhReplay(null); return; }   // (it says why there is nothing)
   const E = view ? null : bhRangeEnds();
   if (!view && !E) return;
   const [t0, t1] = view ? [bhRange()[0], Math.min(bhRange()[1], bhNow())] : E;
   const S = view ? [] : bhSelShown().map(q => ({t0: q.t0, t1: q.t1}));
   const sp = S.map(q => [q.t0 / 1000, q.t1 / 1000]);
   const what = view ? 'the view' : S.length === 1 ? 'a range' : S.length + ' ranges';
-  bhReplay(false, {t0, t1, spans: !view && bhP3() && sp.length <= 64 ? sp : null, subj, sel: S,
+  bhReplay({t0, t1, spans: !view && bhP3() && sp.length <= 64 ? sp : null, subj, sel: S,
                    label: `${subj.short} · ${bhTime(t0, true, true)} – ${bhTime(t1, true)}${view ? '' : ' · ' + what}`, what});
 }
 // Export...: the dialog with the ranges' outer span and the subject filled in
@@ -47478,32 +47471,24 @@ function bhExportWhy(status, text) {
 }
 let bhRpAnchor = null;   // the playhead before the pointer took it ({a, playing}); null: the pointer has it not
 let bhRpBusy = false;
-// a replay of the recording is loaded (its drawings on the map or not: since 2026-11-24 the map's
-// Layers -> Replay only takes the drawings off the map - the replay stays the graph's and holds)
-// (stage 4: never - a history replay is a range's heat map on the map, not the graph's nor the moment's; M4 takes out
-// what only served it)
-function bhRpOpen() { return !!(bhRpView() && lr.src && lr.src.kind === 'hist'); }
-async function bhReplay(refresh, rng) {
-  let v = rng && rng.subj ? rng.subj.vfo : bhVfo(), vs = rng && rng.subj ? {track: rng.subj.track, mhz: rng.subj.mhz} : bhSubjStatus(v);
-  const sub = !refresh && !rng && bhRpOpen();   // (the part of a history replay the graph shows: that replay's track)
-  if ((refresh || sub) && bhRpOpen()) { v = lr.src.vfo; vs = {track: lr.src.track, mhz: lr.src.mhz}; }
+// a replay of the recording shown in the graph: never since stage 4 (a span of the recording is a range's heat map on
+// the map, bhReplay - never the graph's nor the moment's). Kept, false, for baDownload's test (BEARING AUDIO's part)
+function bhRpOpen() { return false; }
+// a span of the recording on the map as a heat map (bhRangeHeat: rng = {t0, t1, spans, subj, sel, label, what}; none:
+// says why there is nothing to show)
+async function bhReplay(rng) {
+  const v = rng && rng.subj ? rng.subj.vfo : bhVfo(), vs = rng && rng.subj ? {track: rng.subj.track, mhz: rng.subj.mhz} : bhSubjStatus(v);
   if (v === null || !vs || !bhStatus || bhStatus.interval_ms === undefined) {
     uiAlert({title: 'Replay', icon: 'replay', text: !bhStatus || bhStatus.interval_ms === undefined
-      ? 'This receiver keeps no DoA rows to replay (an older kraken_doa): record with Start / Stop (Recording, at the top of this window) and open the file in File mode.'
+      ? 'This receiver keeps no DoA rows to replay (an older kraken_doa): record with Start / Stop (Recording, at the top of this window) and open the file (… → Open a recording file).'
       : bhIsTk(v) ? 'This frequency\'s history is not known (yet): pick it again.' : 'This VFO has no recorded history yet.'});
     return;
   }
   let [t0, t1] = rng ? [rng.t0, rng.t1] : bhRange();
-  if (sub) {   // (the replay's timeline back to the recording's clock: s)
-    const R = bhRvGet();
-    t0 = lrTOfG(Math.max(0, R.a1 - R.span)) / 1000;
-    t1 = lrTOfG(Math.min(lr.G1, R.a1)) / 1000;
-  }
   const src = {kind: 'hist', vfo: v, track: vs.track, mhz: +vs.mhz};
   if (rng && rng.subj) { src.sel = rng.sel || []; src.label = rng.label; src.what = rng.what; src.subj = rng.subj; }   // (a range's heat map: its ranges, its words)
-  if (refresh && bhRpOpen()) { t0 = lr.src.t0; t1 = bhNow(); src.keepT = lr.t; src.play = lr.playing; }
   t0 = Math.floor(t0); t1 = Math.max(t0 + 1, Math.ceil(t1));
-  src.t0 = t0; src.t1 = t1; src.now = t1 >= bhNow() - 5;
+  src.t0 = t0; src.t1 = t1;
   const name = src.label ? 'Heat map · ' + src.label : bhIsTk(v) ? `History ${src.mhz.toFixed(4)} MHz` : `History D${v} ${src.mhz.toFixed(4)} MHz`;
   // one fetch at a time: a newer Replay, another log opened, the strip closed
   // (lrLoadSeq moves on, bhRpCancel aborts it - and the receiver's export with it)
@@ -47540,8 +47525,6 @@ async function bhReplay(refresh, rng) {
     const buf = await resp.arrayBuffer();
     if (stale()) return;
     bhRpFetch = null;
-    bhPin = null;   // (the playhead is the moment now)
-    bhRpHold = true;
     src.quiet = !(mapIsOn() && (opMode !== 'coherent' || mapState.tab !== 'doa'));   // the map hidden meanwhile
     src.quietWin = !bhShown();   // the Bearings window closed meanwhile (the rail's Bearings gets the replay's mark)
     src.noDraw = !lrOpen;        // Layers -> Replay switched off meanwhile: loaded off the map
@@ -47553,7 +47536,6 @@ async function bhReplay(refresh, rng) {
     bhRpBusy = !!bhRpFetch;
   }
 }
-// the replay's row at its playhead as a moment (array-frame lobe: the log's spectrum)
 // a replay row's bearing in the graph's frame (lr.gx: relative, or the frame's heading + the relative bearing; NaN
 // without that heading) - the ring, the moment (the review of 6901ca1, finding 3)
 function bhRpBrgOf(ri) {
@@ -47575,31 +47557,21 @@ function bhRpHvOf(ri) {
   while (lo < hi) { const m = (lo + hi) >> 1; if (lr.idx[m] < ri) lo = m + 1; else hi = m; }
   return lr.idx[lo] === ri ? G.hv[lo] : NaN;
 }
-function bhRpMoment() {
-  const o = lr.o, ri = lrRowAt(lr.t), v = lr.src.vfo;
-  if (ri < 0) return {vfo: v, t_ms: lr.t, src: 'replay', gap: true, track: lr.src.track, key: 'rp:gap:' + Math.round(lr.t / 1000)};
-  const b = o.lob[ri], G = lr.idx && lr.idx.length ? bhRpGx() : null, nth = G ? G.north : Number.isFinite(o.hdg[ri]), pk = bhRpBrgOf(ri);
-  const old = baRowOld(ri);   // (a row from before the transmission heard now: said as an earlier one - 🔊 BEARING AUDIO)
-  return {vfo: v, t_ms: o.t[ri], src: 'replay', arr: b >= 0 ? o.lobes.subarray(b * 360, b * 360 + 360) : null,
-          peak: Number.isFinite(pk) ? (pk + 360) % 360 : NaN, conf: o.conf[ri], north: nth, hdg: o.hdg[ri], rot: bhRpHvOf(ri),
-          lat: Number.isFinite(o.lat[ri]) ? o.lat[ri] : null, lon: Number.isFinite(o.lon[ri]) ? o.lon[ri] : null,
-          mhz: lr.src.mhz, snr: null, track: lr.src.track, key: 'rp:' + ri + '@' + (G ? G.frame : '') + (old ? ':old' + Math.round(old / 1000) : ''), old};   // (another frame: another moment - its peak, its rot)
-}
 // the replay moved / opened / closed (lrSeekAxis, lrTick, lrSeekRow, lrLoaded, lrSetSig, lrClose)
-let bhRpWasOpen = false, bhRpWasView = false, bhRpWasSel = -1;
+let bhRpWasView = false, bhRpWasSel = -1;
 function bhOnReplay() {
   if (!bhReady) return;
   bhTrRender();   // (a file's playhead / playing in the window's transport - stage 4)
   baSync();   // (the replay's audio: stopped when it should not be heard or the playhead moved - 🔊 BEARING AUDIO)
-  const open = bhRpOpen(), view = bhRpView();
+  const view = bhRpView();
   if (!view) bhRpAnchor = null;
   if (bhHover && bhHover.key === 'rp' && !view) bhHover = null;   // (the replay went: the pointer's moment with it)
   if (view && (lr.playing || bhRvFollow)) bhRvKeep();   // (the playhead in the graph's view)
   bhRvFollow = false;
   bhApplyView();
   const sel = view ? lr.sel : -1;
-  if (open !== bhRpWasOpen || view !== bhRpWasView || sel !== bhRpWasSel) {
-    bhRpWasOpen = open; bhRpWasSel = sel;
+  if (view !== bhRpWasView || sel !== bhRpWasSel) {
+    bhRpWasSel = sel;
     if (view !== bhRpWasView) { bhRpWasView = view; if (!view) bhQuery(0); }   // (closed: the recording's graph asked again)
     bhRenderSide();
   }
@@ -47613,7 +47585,6 @@ function bhRpPoint(t, axis) {
   const g = axis ? t * 1000 : 0, a = axis ? lrAxisOf(lrTOfG(g)) : lrAxisOf(t * 1000);   // (the graph: its axis -> the time -> the playback axis)
   if (axis ? g < -1000 || g > lr.G1 + 1000 : t * 1000 < lr.o.t[0] - 1000 || t * 1000 > lr.o.t[lr.n - 1] + 1000) return true;   // outside the replay: the playhead stays
   if (!bhRpAnchor) { bhRpAnchor = {a: lr.a, playing: lr.playing}; lrPlay(false); }
-  if (bhRpOpen()) bhRpHold = true;
   bhRvNoFollow = true;   // (the graph moves the playhead: the graph's view stays)
   try { lrSeekAxis(a); } finally { bhRvNoFollow = false; }
   return true;
@@ -47633,8 +47604,8 @@ function bhRpLeave() {
   bhRpAnchor = null;
   if (!anc || !bhRpView()) return;
   bhRvNoFollow = true;
-  try { lrSeekAxis(anc.a, true, true); } finally { bhRvNoFollow = false; }
-  if (anc.playing) lrPlay(true, true);
+  try { lrSeekAxis(anc.a, true); } finally { bhRvNoFollow = false; }
+  if (anc.playing) lrPlay(true);
 }
 function bhUnfreeze(v) {
   const tag = $id('bh-doa-tag-' + v);
