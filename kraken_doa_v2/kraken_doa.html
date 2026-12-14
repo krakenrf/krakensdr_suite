@@ -44011,7 +44011,7 @@ function bhReconnect() {
   bhAtLast = 0;
   // (the IDs: their questions out on the old socket are never answered - asked again; a pick checked again and
   // given another chance)
-  for (const k of ['q', 't']) { bhId.k[k].fly = null; bhId.k[k].last = -1e9; }
+  for (const k of ['q', 't']) { bhId.k[k].fly = null; bhId.k[k].last = -1e9; bhId.k[k].done = null; }
   bhNav.fly = null; bhAct.fly = null;   // (the jumps' and the overview's: asked again when wanted)
   bhAts.fly = null;   // (the playhead's window: asked again while playing - with this connection's status)
   // (perhaps another store at the same address - a receiver restored, restarted on other files: no moment of the old
@@ -45724,7 +45724,9 @@ function bhBins(t0, t1, px, max) {
 // one is out a newer need only marks itself waiting (bhQWait) and is asked - with the view as it is then - when
 // the answer comes; a question unanswered for BH_Q_LOST ms is given up (a lost answer does not block the graph)
 const BH_Q_LOST = 20000;
-let bhQFly = null, bhQWait = false, bhQSent = 0;   // {req, at}; a need waiting; questions sent (tests)
+let bhQFly = null, bhQWait = false, bhQSent = 0;   // {req, at, key}; a need waiting; questions sent (tests)
+// the store changed (a delete): the answer out is not the store's now - a need for the same view is asked again
+function bhQForget() { if (bhQFly) bhQFly.key = ''; }
 function bhQuery(delay) {
   clearTimeout(bhQueryT);
   bhQueryT = setTimeout(() => {
@@ -45732,16 +45734,19 @@ function bhQuery(delay) {
     const v = bhVfo();
     if (v === null) return;
     if (bhPending()) { bhQWait = true; return; }   // (asked when the list / the status comes: bhTkKick)
-    if (bhQFly && performance.now() - bhQFly.at < BH_Q_LOST) { bhQWait = true; return; }
+    // (the graph's subject: the frequency, or the picked ID's handle - on its own grid, bhGrid: <= 1000 rows)
+    const gs = bhGSubj(), q = bhGrid(), fc = BH_FRAME_CODE[bhLiveFrame()];
+    const key = `${gs}:${q.t0}:${q.t1}:${q.rows}:${fc || ''}`;
+    // (one out: the need waits for its answer - unless it is the same question: its answer is on its way, nothing is
+    // asked again (a status or a second caller at the start, while a slow store answers: the same question twice - L1 a).
+    // bhQuery asks the view as it is then: the newest need decides)
+    if (bhQFly && performance.now() - bhQFly.at < BH_Q_LOST) { bhQWait = bhQFly.key !== key; return; }
     // (no socket open: nothing would be sent - no question is out; the need waits for the reconnect, which asks)
     if (!(ws && ws.readyState === 1)) { bhQWait = true; return; }
     bhQWait = false;
-    // (the graph's subject: the frequency, or the picked ID's handle - on its own grid, bhGrid: <= 1000 rows)
-    const gs = bhGSubj(), q = bhGrid();
     bhLastQ = Date.now();
-    const fc = BH_FRAME_CODE[bhLiveFrame()];
     bhQAt = performance.now();
-    bhQFly = {req: bhReq + 1, at: bhQAt};
+    bhQFly = {req: bhReq + 1, at: bhQAt, key};
     bhQSent++;
     bhQSubj[(bhReq + 1) & 15] = {req: bhReq + 1, gs};
     if (bhIdIsH(gs)) bhId.hAsk = bhId.hAsk && bhId.hAsk.gs === gs ? bhId.hAsk : {gs, at: performance.now()};
@@ -48025,7 +48030,7 @@ const BH_NUM = new Intl.NumberFormat();   // (a number's toLocaleString builds a
 let bhId = {sk: '', dir: null, list: null, tr: null, found: null, req: 0, sent: 0, okTid: '', recheck: '', gaveUp: false, lost: false, waitAt: null,
             hAsk: null, hl: '', freeze: null, renders: 0, rowEl: null, marked: new Map(), key: '', selKey: '', q: '', qT: null,
             // (k.t.g: the filter, span and frame of the traces' question built last - its fly carries them)
-            k: {q: {fly: null, want: {}, last: -1e9, t: null}, t: {fly: null, want: {}, last: -1e9, t: null, g: null}}};
+            k: {q: {fly: null, want: {}, last: -1e9, t: null, done: null}, t: {fly: null, want: {}, last: -1e9, t: null, g: null, done: null}}};
 let bhCurGS;                 // the graph's subject the state was set up for (bhReconcile)
 const bhQSubj = [];          // the subject each of the newest histogram questions named (req & 15)
 // (the capability is THIS connection's: unknown from a reconnect until the new receiver's first status - bhStatusNew;
@@ -48154,7 +48159,8 @@ function bhIdListCur() { const L = bhId.list; return L && L.q === bhId.q ? L : n
 
 // --- the questions --------------------------------------------------------------------------------------------
 const BH_ID_ORDER = ['check', 'probe', 'list', 'find'];
-function bhIdWant(kind, what) { bhId.k[kind].want[what] = true; bhIdPump(); }
+// (a want holds the time it was raised: one raised while the same question was out is answered by it - bhIdPump)
+function bhIdWant(kind, what) { bhId.k[kind].want[what] = performance.now(); bhIdPump(); }
 function bhIdPump() {
   for (const kind of ['q', 't']) {
     const K = bhId.k[kind];
@@ -48168,11 +48174,17 @@ function bhIdPump() {
     if (!bhIdCapKnown()) continue;                        // (no status on this connection yet: kept - bhOnStatus pumps)
     const wait = K.last + BH_ID_GAP - now;
     if (wait > 0) { K.t = setTimeout(bhIdPump, wait + 2); continue; }
+    const wAt = K.want[what];
     delete K.want[what];
     const S = bhIdSubj(), cmd = bhIdCmd(what, S);
     if (!cmd) { if (Object.keys(K.want).length) K.t = setTimeout(bhIdPump, 0); continue; }
+    // (the same question as the one answered last, wanted before that answer came: its answer is the one wanted -
+    // not asked again (a second caller while the first was out: the same question twice - L1 a). A want raised after
+    // that answer - following the present, a store changed - asks; a reconnect and a delete forget the answer)
+    const key = cmd.replace(/^([A-Z_]+):\d+:/, '$1:');
+    if (K.done && K.done.key === key && wAt <= K.done.at) { if (Object.keys(K.want).length) K.t = setTimeout(bhIdPump, 0); continue; }
     // (a check carries the pick it is about: its answer judges only that pick - bhIdOnIds)
-    K.fly = {req: bhId.req, at: now, what, sk: S.sk, track: S.track, q: bhId.q, lane: !!S.lane, tid: what === 'check' && bhUi.id ? bhUi.id.tid : undefined, mhz: S.mhz,
+    K.fly = {req: bhId.req, at: now, what, key, sk: S.sk, track: S.track, q: bhId.q, lane: !!S.lane, tid: what === 'check' && bhUi.id ? bhUi.id.tid : undefined, mhz: S.mhz,
              g: kind === 't' ? K.g : null};
     K.last = now;
     bhId.sent++;
@@ -48289,6 +48301,7 @@ function bhIdOnIds(m) {
   const ids = Array.isArray(m.ids) ? m.ids.filter(e => e && typeof e.h === 'string' && typeof e.id === 'string') : [];
   if (f.sk === bhId.sk && +m.track === f.track) {
     const now = performance.now(), was = bhIdShown();
+    K.done = {key: f.key, at: now};   // (the answer taken: a want of the same question raised before it is answered by it)
     if (f.what === 'probe') {
       // (IDs found where none were known: the span's list and traces asked - already known: the histogram's
       // questions ask them, not the periodic probe again)
@@ -48346,6 +48359,7 @@ function bhIdOnTraces(v, buf) {
   K.fly = null;
   const track = Number(v.getBigInt64(16, true)), rows = v.getUint32(40, true), nids = v.getUint32(48, true);
   if (f.sk === bhId.sk && track === f.track) {
+    K.done = {key: f.key, at: performance.now()};
     const T = {req: f.req, q: f.q, t0: v.getFloat64(24, true), t1: v.getFloat64(32, true), rows, frame: v.getUint32(44, true),
                total: v.getUint32(52, true), flags: v.getUint32(56, true), ids: [], byH: new Map()};
     const dec = new TextDecoder();
@@ -48417,7 +48431,8 @@ function bhIdDeleted() {
   bhActDrop();   // (the overviews: the store changed)
   bhId.dir = null; bhId.list = null; bhId.tr = null; bhId.found = null; bhId.okTid = ''; bhId.recheck = '';
   if (bhX.w) bhX.w.at = -1e9;   // (an X pick: where it was heard asked again - gone: let go)
-  for (const k of ['q', 't']) { bhId.k[k].fly = null; bhId.k[k].want = {}; }
+  for (const k of ['q', 't']) { bhId.k[k].fly = null; bhId.k[k].want = {}; bhId.k[k].done = null; }
+  bhQForget();   // (the histogram out: of the store before the delete)
   bhReconcile();
 }
 function bhQSubjOf(req) { const x = bhQSubj[req & 15]; return x && x.req === req ? x.gs : undefined; }

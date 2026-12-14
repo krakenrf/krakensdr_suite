@@ -5600,6 +5600,16 @@ second is marked needed, and `bhOnStatus` -> `bhClkNeedAsk` asks it once on the 
 by its answers, drawn meanwhile so the lanes never go blank. A question out when the socket closed is asked once on
 the new connection (not again by the old wait's timer - before, the old answer stayed shown as the playhead's and
 nothing was asked).
+*The last round (L1 a): the same question twice.* After a start, a reload or a reconnect the histogram, the IDs'
+list and their traces were each sent twice, identically, a few hundred ms apart: a second caller (a status, the
+probe's answer, `bhIdViewMoved`) raised the need while the first question was out - the histogram's waited
+(`bhQWait`), the IDs' want stayed - and the answer's arrival asked the same view again. Now a need is only kept
+waiting if it is ANOTHER question: `bhQuery` compares the question it would send (subject, rows' edges, rows, frame:
+`bhQFly.key`) with the one out (`bhQWait = key differs`); `bhIdPump` drops a want raised before the answer to the
+same question (request number aside: `K.done = {key, at}`, set only when the answer was taken) came. A want raised
+after it asks (the view following the present refreshes its newest row every 5 s: the same text, new data); a
+reconnect and a delete forget the answers out (`bhQForget`, `K.done = null`). The tester's "asked twice" after a
+reconnect (`t2_rc.py`, 5 s after the reconnect) was that refresh of a view following the present - by design.
 
 **The transport** (`#bh-tr`, under the plots, across the window; a file in the window - stage 4 - is driven by the
 same transport, `bhTrFile`: see below): previous heard (`#bh-prevh`, `bhNavGo(-1)`), play / pause (`#bh-play`, `bhPlayToggle`), next
