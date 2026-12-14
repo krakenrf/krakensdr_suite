@@ -5404,6 +5404,17 @@ sets the canvas transform (a clockwise quarter turn), `bhRealT` restores it; tex
 blue (`BH_LIVE_COL`), else the moment shown in amber (`BH_MOMENT_COL`); its caption "Live ·" / "Past ·" / "Moment ·"
 (pointing) / "Replay ·".
 
+**The layout (round 2, L1).** The side column of controls is gone (TL_SPEC 2.1): the timeline (the graph, its lane
+row, the ruler, the transport under them) takes the window's width beside a narrow lobe pane (`.bh-pane-w`, 170 px;
+200 px while it holds the IDs list - until the lanes' sub-lanes replace it): the lobe plot, the moment text `#bh-view`
+under it. Scale, Peak line and the bearing frame are in the head's View menu (`#bh-viewbtn` / `#bh-viewpop`, the
+same fields - remembered in `kraken_bh` as before); the zoom presets in the transport row; Select (and the selection's
+readout) in the "..." menu until stage 4's range selection. Maximised: a grid of the lobe pane (18 % of the width,
+220-300 px) and the timeline. The graph's plot width (the fake receiver, the IDs list shown), small layout before ->
+after: 1366 x 768 140 -> 300 px, 1600 x 1000 176 -> 436, 1920 x 1080 362 -> 622, 2560 x 1440 733 -> 993; maximised
+1600 344 -> 416, 2560 853 -> 966 (the DoA pane beside the window keeps its width). A press released in the newest
+column of the present (a subject recorded now) goes to LIVE, as a player's end; held there it stays PAST.
+
 **The view: ONE owner, `bhViewSet(t1, span)`.** The visible range is `bhRange()` = [t1 - span, t1] with t1 =
 `bhNow()` while following (`bhLive()`), else `bhUi.t1`. Every writer - the wheel (zoom around the pointer), a drag on
 the ruler, Shift + wheel / a sideways wheel, a pinch / two-finger drag, the presets menu (`#bh-zoombtn`: 10 min, 1 h,
