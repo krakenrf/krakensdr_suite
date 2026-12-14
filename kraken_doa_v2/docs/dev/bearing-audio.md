@@ -1377,8 +1377,11 @@ the gesture - if the browser still holds the page's audio the transport's
 line says "The browser holds the page's audio: press the speaker beside
 the speed ...", and a press on the speaker (a gesture) starts it. P5, P6
 unchanged (the clock's store and runs have the same horizons). P7: the two
-buttons sit beside the speed; the transport keeps one line at 1024 - 1366
-px (measured); on a phone it wraps by design (`.bh-tr` wraps under 768 px).
+buttons sit beside the speed and give way first: under 440 px of transport
+(a container query on `.bh-tr`) Skip silence is not shown, under 400 px
+neither (their states kept) - so the transport keeps one line with nothing
+spilling at 1024 - 1366 px, PAST's long clock text included (measured); on
+a phone it wraps by design (`.bh-tr` wraps under 768 px) and shows both.
 Principle 10: pointing at the graph never moves the clock's playhead (only
 a press does), so hover needs no rule. Principle 11: the moment shown at the
 playhead is that second's own (`BRG_HIST_AT` / `_ATS` - nothing held for
@@ -1702,36 +1705,51 @@ AudioWorklet tap on the recorded audio's output (Goertzel over 40 ms every 10 ms
 with the speaker time; for every tone change heard, the playhead at the speaker time it left less the change's
 recorded time (the stored chunks decoded by the test, `kba.py`). The scripts are not in the repository.
 
-- In step: D1 for 90 s at 1x - 80 tone changes, median 1.3 ms, p95 1.4 ms, max 8.7 ms, no drift (0.000 ms per s
-  over 89 s), the playhead 90.21 s in 90.46 s; the session heard and the live audio muted at every look; no jump.
-  As drawn, the playhead trails the sound by the play tick's age (0 - 100 ms, BH_PLAY_MS) - P1's 150 ms holds.
-- Across gaps (D2, 40 s): every tone change within 7 ms on both sides of each gap; 0 of 1242 (Skip off) and 0 of
-  3141 (Skip on) sounding 10 ms windows outside the stored audio; Skip off: no jump; Skip on: 7 jumps forward, 86 s
-  of recording in 40 s; playing into the present with Skip on: LIVE, the recorded audio stops, the live audio back.
+- In step: D1 for 90 s at 1x - 83 tone changes, median 5.3 ms, p95 5.4 ms, max 5.4 ms (an earlier run: 80, median
+  1.3, max 8.7 - the error is a constant per session, a few ms), no drift (0.000 ms per s over 89 s), the
+  playhead 90.2 s in 90.5 s; the session heard and the live audio muted at every look; no jump. As drawn (the
+  playhead at each animation frame against the sound leaving then) it trails by the play tick's age: median 41 ms,
+  p95 90 ms, max 93 ms - P1's 150 ms holds.
+- Across gaps (D2, 40 s): every tone change within 10 ms on both sides of each gap; no sounding 10 ms window
+  outside the stored audio (of 1285 and 3378); Skip off: no jump; Skip on: 8 jumps, forward only (3.6 - 19.5 s),
+  101 s of the recording played in 40 s; playing into the present with Skip on: LIVE, the recorded audio
+  stops, the live audio back.
 - Pause (a real click on Play), a jump, a real scrub, another subject, 2x, the window closed, the socket closed:
   0 s of sound after the action; a new session in step after a jump (first sound 0.01 - 0.1 s after it), after
   the scrub's release, the window opened again, a press on Play after the reconnect (PAST kept, paused); 2x and the
   closed window fetch nothing; paused, five moves of the playhead 200 ms apart cause one fetch.
-- An earlier frequency (VFO 0 retuned away): its own track heard in step, its end paused with "End of this
-  recording". An every-frequency subject (stood in: `bhXOn` / `bhXW`): `bhAudTrackAt` gives the track the time
+- An earlier frequency (VFO 0 retuned away): its own track heard in step (46 changes, max 6 ms), its end paused
+  with "End of this recording". An every-frequency subject (stood in: `bhXOn` / `bhXW` - the IDs' own code then
+  logs errors for a view it has no data for; they are the stand-in's): `bhAudTrackAt` gives the track the time
   lies on, the session went D1 -> D2 at the boundary, in step on both.
 - A4: the heat map loaded while the clock's audio played - the clock's session ended, the replay's own Audio
   played alone, closing it brought the clock's back; never two sessions.
 - Faults: a fetch the network refused - "The recorded audio could not be fetched: the receiver did not answer -
   trying again" (the speaker's warn icon, its title "press to try again"), asked again; a fetch that hangs - "...
   did not send the audio in time ..." after 6 s; the network back - heard, the fault gone.
+- A deletion (`BRG_AUD_DELETE` from another client) while listening: seen 0.9 s after it was sent (the next
+  status), silent from then, the clock playing on.
 - The autoplay rule (one run WITHOUT `--autoplay-policy=no-user-gesture-required`): a real click on Play starts the
   page's audio and the recorded audio; playing started without a gesture says "The browser holds the page's
   audio: press the speaker beside the speed ..." and a click on the speaker starts it.
 - The audio line (A3): 30 Shift + wheel steps over 2.5 s asked 2 questions (at most one per second while the
   view moves), then one for the view where it stopped (the view and a quarter more each side).
-- Budgets with the recorded audio playing (TL_SPEC 6; the page's work per event incl. the draws and the audio's
-  timer work in its interval): 1600 x 1000 a wheel step median 1.6 ms, p95 4.3; a ruler drag step median 0.7,
-  p95 1.8; 2560 x 1440 wheel 2.4 / 4.3, drag 1.0 / 2.1. The audio's own work per timer call median 0.1 ms, p95
-  0.7 - 2.2, max 2.8.
-- The transport with the two buttons: one line, nothing spilling, its height unchanged at 1024, 1280 and 1366 px
-  wide; on a phone (390 px) it wraps to a second line (by design under 768 px).
-- Mutants, one per rule, each killed by the test that guards it: see the final run below.
+- Budgets with the recorded audio playing (TL_SPEC 6; maximised; the page's work per event incl. the draws and
+  the audio's timer work in its interval), median / p95 ms: 1600 x 1000 ratio 1 a wheel step 2.0 / 4.5, a ruler
+  drag step 1.1 / 3.9 (max 5.5); ratio 2 1.9 / 2.3, 1.5 / 2.4; 2560 x 1440 ratio 1 2.4 / 3.5, 1.2 / 4.3; ratio 2
+  2.2 / 2.6, 1.2 / 2.4. An event in whose interval an answer arrived carries that answer's work (p95 up to 27 ms
+  at 2560 x 1440, the graph's image built anew - as stage 1 measured). The audio's own work per timer call:
+  median 0.1 - 0.2 ms, p95 0.5 - 2.5, max 3.6.
+- The transport with the two buttons: one line, nothing spilling, its height unchanged at 1280 and 1366 px; at
+  1024 px in PAST (the long clock) the buttons gave way; on a phone (390 px) it wraps (by design).
+- Mutants, one per rule, each run against the test that guards it: 12 of 13 killed - the session not ended when
+  not wanted (pause), 2x heard, the window closed still heard, a jump not ending the session, another subject
+  keeping its track, the play tick alone moving the playhead, the live audio not muted, the clock's audio while a
+  replay is the graph (A4; a first version of this mutant was equivalent - `bhNavCan` already excludes a
+  replay), the browser's words for a failed fetch, a fetch at every paused move, the audio line undebounced,
+  Skip silence never reaching the present. Alive: Play not waking the page's audio itself - equivalent while
+  the live audio flows (its packets resume the context once the page has had a press); it matters only with the
+  top bar's audio off, where the recorded audio is muted too.
 
 Not tested: a Pi; the receiver of 804a3c4a (R-old) with this page's audio; real hardware audio; the hidden browser
 tab (its timers; by code: the play tick and the 100 ms timer go on); the principle-11 claim (by construction).
