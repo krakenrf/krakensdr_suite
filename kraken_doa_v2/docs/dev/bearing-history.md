@@ -6058,6 +6058,21 @@ form of the lane; a check puts the page in that state.
 `T<track>`); the fake receiver answered every subject from the VFO's frequency's IDs - it answers a `T` / `I` subject
 from that track's IDs now (`fake_tids.js`).
 
+**F5. A pinch or a two-finger drag moved the playhead** (the test worker, both receivers). TL_SPEC 2.2: pinching zooms,
+a two-finger drag pans, neither moves the playhead - but `bhDown` scrubbed on the FIRST finger's pointerdown, so the
+gesture left the clock PAST where that finger landed. The first finger's scrub keeps the clock as it was
+(`bhScrub.was`); a second finger within the gesture takes the scrub back (`bhClockSet` to it: LIVE stays LIVE, a PAST
+playhead returns to its second), then the pinch. One finger still scrubs at once.
+
+**F6. The lanes after a live retune or a VFO added** (the test worker, the lanes' wire): the lane's newest block and
+its menu kept the old frequency (none for a new VFO) until the periodic `BRG_HIST_LANES` 45-60 s later. `bhLnBuild`'s
+signature holds the status' VFOs with the lanes' wire too; a live lane's frequency is the status' until the answer
+(the block recorded now is drawn in it after the answer's end, the menu in LIVE names it); a change of the status'
+VFOs (`bhLnVfoSig`) asks the lanes again, debounced (`bhLnOnStatus`).
+
+**F7.** `bhRpDrawHead` still named the removed earlier row's `old`: every draw of an open file threw (found by
+t_file's no-page-error checks on the tip; the cleanup's smoke test had opened no file).
+
 ## Storage: what a row costs, what compression gives (the study, 2026-11-25)
 
 The user (2026-11-25): "Investigate if it's possible to compress our sqlite
@@ -9377,3 +9392,36 @@ with the pick (left open above).
 Not run: the older suites (`idb/`, `t_rc`, `t_walk*`, `t_sparse`, `t_trunk`, `t_compat*`), a receiver of 804a3c4a,
 the bearing audio's suites (its branch is not merged here).
 
+
+### The window as a timeline: the audio merged, the transport's fit, the open defects (2026-12-15)
+
+`tl-fin`: `tl-audio-s5` ab8319a2 merged into `tl-merge-s6` 6397ec08, then the one fit, the range bar's place and the
+defects F1-F7 ("The audio merged; the transport's fit" above). The suites were copied and run one at a time with the
+copies' paths, ports (295xx), test exe (`kdtl_h`, a clean test build of the tip's C++ - it holds 60ddb574; no C++
+changed) and commit moved; a check whose control is gone was ported, never deleted.
+
+Fake receiver (headless Chromium, real input), at 276b567d: `t_p1` 14 / 14, `t_p2` 19 / 19, `t_p3` 31 / 31, `t_ln`
+33 / 33 (two fallback checks ported to the earlier frequencies' own lanes), `t_map` 23 / 23, `t_rng` 23 / 23, `t_file`
+19 / 19, `t_ids` 34 / 34, `t_from` 8 / 8, `t_nok` 9 / 9, `s_tr` 50 / 50, `s_lay` 15 / 15; the new ones: `s_fit` 90 /
+90 (the transport and the range bar with the pick, the filter, two ranges, the range toggle and the audio on - 1024 x
+700, 1280 x 720, 1366 x 768 small and maximised, 1600 x 1000 and 2560 x 1440 small and maximised, the phone: no
+overlap, nothing cut, at most two lines, Tab reaches all 15 controls, the bar off the caption and the strip),
+`t_play_pick` 5 / 5 (F1; 3 / 5 before: the moment stayed at the follow's second), `t_follow_fb` 9 / 9 (F2 on the
+fallback and the wire's overlapping Earlier blocks; 1 / 9 before), `t_ids_s3` 6 / 6 (F3), `t_flt_ids` 3 / 3 (F4),
+`t_pinch_fb` 6 / 6 (F5; 2 / 6 before), `t_retune_fb` 6 / 6 (F6; 1 / 6 before), the merge's smoke 5 / 5. Budgets:
+`t_budget_ln` 24, `t_budget_map` 24, `t_budget_ids` 42 PASS (p95 <= 5 ms; the events with an answer in them are
+the answer's own work, said). Mutants: `mut_map` (with `mut_map_more`) 10 / 10, `mut_ln` 4 / 4, `mut_ids` 4 / 4 (the
+three survivors and the 0:0 form, which is not equivalent - F3).
+
+Real TEST receiver (`kdtl_h`, fake heimdall), at 276b567d: `t_map_rx` 24 / 24 (the file's audio check ported: the
+clock's recorded audio is off while a file is shown), `t_ln_rx` 9 / 9, `t_tl_rx2` 15 / 15, `t_ids_rx` 15 / 15 (after
+`mk_nav.sh`; "playing with the pick" passes), `t_h3_rx` 5 / 5 - the wire's Earlier lane over 24 h of the seeded store:
+1309 blocks, 4075 overlapping pairs of different tracks (so it does overlap: F2 holds there too), a follow selects by
+track and the menu names it, the lobe's caption not "Live" in PAST, the filter's sub-lanes from `T<track>` IDQ. The
+audio's: `c1` 45 / 45, `c2` (earlier, lanert, ids, replay - ported to one sound -, fault, lane, fit - ported to the one
+fit -, budget) 33 / 35: its `ids` case stood in for the pick with `bhXOn` / `bhXW` alone, and `bhAudTrackAt` asks
+`bhPickSubj` now - ported (the stand-in stands in for it too): `ids` 4 / 4 on its own run; `c2big` 5 / 5, `g1` 6 / 6, the delete 5 / 5, the unreadable store 3 / 3; its mutants 15 of 17 killed
+(`pause`, `subj`, `a4` - now "a range's heat map plays its replay" -, `words` and `fit` - now `bhTrFit`'s steps -
+ported to the merged code): `finnow` survived as in the author's own run and was killed on a second run (it fails
+only part of the time); `wake` survived two runs - probably equivalent here: the page-wide `handleUserInteraction`
+(FM audio on) makes the AudioContext in the same click, not proven.
