@@ -43730,7 +43730,11 @@ function bhLnFollowRun(a, b) {
     if (L.earlier) continue;
     if (L.blocks.some(x => x.track === tr && x.t0 <= m && x.t1 > a)) { if (L.vfo !== bhVfoDec()) { bhUi.vfo = L.vfo; bhSave(); bhRenderSide(); bhDrawSoon(); } return; }
   }
-  if (bhLnOn()) bhLn.follow = {a, b};
+  if (bhLnOn()) {
+    bhLn.follow = {a, b};
+    // (the lanes' answer not reaching the run: asked at once - debounced as a view change; it waited for the 5 s tick)
+    const A = bhLn.ans; if (!(A && a >= A.t0 - 1 && a <= A.t1 + 1)) bhLnWant(undefined, true);
+  }
 }
 // a picked ID's moment on a frequency (previous / next heard, playing, a click - the X moment's track: bhPinTo): the lane
 // whose block holds that frequency then selected - a decimator's, else the Earlier lane's (the selected one kept while
@@ -43746,7 +43750,9 @@ function bhLnFollowTrack(tr, t, again) {
   // (the lanes of that time not here yet: when they come; here and no block names it - a stretch the receiver merged
   // of several frequencies: said, nothing selected - no lane is guessed)
   const A = bhLn.ans, here = !!A && t >= A.t0 - 1 && t <= A.t1 + 1;
-  if (bhLnOn() && !again && !here) { bhLn.follow = {tr, t}; return; }
+  // (the lanes' answer ends before the moment - next heard onto a moment newer than it: the lane stayed the old one
+  // until the 5 s tick asked the stale lanes; now asked at once, debounced as a view change - once a follow: no storm)
+  if (bhLnOn() && !again && !here) { bhLn.follow = {tr, t}; bhLnWant(undefined, true); return; }
   if (bhLnOn()) {
     const e = bhTk.list && bhTk.list.find(x => x.track === tr);
     bhNavSay(`${e ? (+e.mhz).toFixed(4) + ' MHz' : 'Its frequency'} is on no lane at ${bhTime(t, true)}: the lanes show several frequencies merged there`);

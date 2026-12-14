@@ -9629,4 +9629,6 @@ b is the old receiver's premise (on the lanes wire D0's lane holds that stretch)
 counts two different trace questions (the receiver's 64 before the list, the pick's own after it) - no identical
 question twice. t_ids_rx: next heard landed on a moment of 460.125 newer than the lanes' answer and the lane followed
 only after the next lanes answer: the follow pending over 3 s (twice, the same presses; `bhLnFollowTrack` waits for
-lanes covering the moment, asked by the 5 s tick when the view's lanes are stale). Reported, not changed in this round.
+lanes covering the moment, asked by the 5 s tick when the view's lanes are stale). Fixed in the close-out: a follow
+stored for a moment the answer does not reach asks the lanes at once (`bhLnWant`, debounced 350 ms; once per follow) -
+`t_m4_follow.py` 3/5 before, 5/5 after.
