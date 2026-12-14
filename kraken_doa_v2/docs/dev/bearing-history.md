@@ -8557,3 +8557,46 @@ The receiver side (`tl-rx`: 8e1573fa, a508b6ea). The tests sit in the job's scra
   `BRG_HIST_TRACKS`' `ver`, which is random per start. Then the tip opened the old store: `lanes` appeared after
   its rebuild, and LANES over 30 days gave the earlier lane (the seeded store has no legacy rows) in 3 ms.
 - **Costs**: the table in "Lanes by decimator, a moments window" (`t_lanes cost 7 50`).
+
+### The window as a timeline, round 2: lanes, the filter, the lane's menu - the page (2026-12-15)
+
+Built on `tl-lanes` (L2-L4 of the work order; the receiver's `tl-rx` 80c2655e merged in). Tests in headless Chromium
+with real mouse, key and touch input; first a STRICT fake receiver of the lanes' wire (`fake_ln.js` on the stage-1
+fakes: status `lanes`, `BRG_HIST_LANES` - columns, blocks clipped, neighbours narrower than a column merged with `k`,
+`--` columns and `ok` false, a cut `from`, the Earlier lane, answers held and released in reverse - and the `L<vfo>`
+forms of Q / AT / ATS / NEXT / ACT / IDQ; malformed questions recorded, none sent), then the real TEST receiver
+(CLEAN build of the merged tree, ports 295xx, the fake heimdall live, a store recorded there with live retunes).
+- `t_ln` (34 checks; the world: D0 retuned three times, D1 steady, D2 closed an hour ago, D3 a trunk follower hopping
+  every 3-6 s, an Earlier lane): the lanes and their order; the subject L0 and its histogram; pointer moves ask no
+  lanes; a view change asks once after the calm; a lost question's late answer does not replace the newer one;
+  `--` columns transparent over the hatch (never dark); a cut said; not read yet (the Earlier lane without blocks)
+  said; a press on a name selects its lane, Up back; closed D2 selectable with its moment's frequency and
+  `bhLaneTrackAt`; the Earlier lane's block = `T<track>`; a press on a block's frequency = the filter (chip, `T<track>`
+  histogram, its blocks lit, the rest dim), a run found under it selects its lane, the chip removes it; Frequencies
+  listed, searched, the trunk's short stretches said; the lane's menu (lanes, Export D0 / its frequency, Filter,
+  Delete), Export prefilled `L0` and `BRG_HIST_EXPORT:...:L0:...`; a reconnect keeps a closed lane selected and asks
+  again; fallback without the lanes' wire (lanes from the VFOs and the earlier frequencies, subject `<vfo>`, nothing of
+  the lanes asked; `lanes: 1` seen later: asked, L0); the phone: one lane row, its menu picks another.
+- Mutants (`mut_ln`, each killed by `t_ln`): an answer of another question kept (R-shown), `--` as silence, the
+  selected lane lost on a reconnect, a lanes question per pointer move.
+- `t_ln_rx` on the real receiver (9 checks): `lanes 1`; D0's lane three blocks across the live retunes (+100 kHz,
+  +300, back to +100 - the first frequency's track again) and D1 closed; the subject L0 (Q `L0`); PAST in the +300
+  stretch: the moment's frequency and `bhLaneTrackAt` that block's track; D1 closed selected (histogram `L1`); the
+  filter (`T<track>` histogram, the chip); the lane's export `L0` done by the receiver (215 rows); no page error.
+- The stage-1 suites unchanged and passing (`t_p1` 14, `t_p2` 19, `t_p3` 31); `t_tl_rx2` = `t_tl_rx` with the select
+  replaced (the earlier frequency through the filter).
+- Budgets (`t_budget_ln`: `t_budget_tl` with the lanes' world - 5 lanes shown maximised, 4 small - and each slow
+  event's parts): every pointer move while scrubbing, wheel step and ruler drag step without an answer in its interval
+  within 5 ms at 1600 x 1000 and 2560 x 1440, ratio 1 and 2 (scrub p95 1.3-2.5 ms).
+- Stage 1's two scrub moves over 5 ms (6.3 / 5.6 ms): found with `t_budget_tl2` (each slow move's parts and the answer
+  before it). Each came 6-14 ms after a moment's answer (`bhOnAt`): the answer re-renders the moment text, the IDs'
+  marks and the caption, and the next move's first layout read paid the browser's style and layout of it - 2.4-4.3 ms
+  in `bhPos`'s `getBoundingClientRect`. Flushing the layout right after each answer (a test-only probe) took 2-4.7 ms
+  there and left every move under 1.8 ms. The page now keeps the canvas' place from the press while scrubbing (read
+  again when the layout changed, `bhSizeGen`); the style part is then paid by the next canvas font set (the draw) when
+  a move follows an answer within its frame - the answer's work, not the move's; where it comes from (the moment's
+  DOM with 60 IDs) is open. The selected lane's rows are one image per histogram (`bhLnRowsImg`), not a rectangle a row.
+
+Not tested: a real receiver WITHOUT the lanes' wire (804a3c4a; the fallback on the fake only); a real trunk follower
+(the fake's hops only); the audio author's `bhLaneTrackAt` / `bhLaneAud` in use; Delete from the lane's menu on the
+real receiver (the dialog's code is today's); a real cut / not-read-yet lane answer (the fake's only).
