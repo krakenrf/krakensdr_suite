@@ -119,7 +119,7 @@ bool query(const std::string& cmd, std::function<void(std::string)> reply, uint6
 // to done on the reader thread (have false: no audio store - the answer has no "aud"). false: not queued (done not called)
 using LanePiece = std::array<int64_t, 3>;
 using LaneAudioDone = std::function<void(bool have, std::vector<std::string> hex)>;
-bool lane_audio(int64_t t0, int64_t t1, int cols, int64_t from, std::vector<std::vector<LanePiece>> groups, LaneAudioDone done);
+bool lane_audio(int64_t t0, int64_t t1, int cols, int64_t from, std::vector<std::vector<LanePiece>> groups, LaneAudioDone done, uint64_t page = 0);
 
 // GET /bearing_audio: parse the query parameters (false: 400 + *err)
 struct Fetch {
