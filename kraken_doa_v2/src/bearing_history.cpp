@@ -2566,7 +2566,7 @@ struct Worker {
     bool lane_unknown(int64_t a, int64_t b) const {
         for (const auto& [x, y] : rb_gaps_)
             if (x < b && a < y) return true;
-        if (rb_on_ && rb_at_ < rb_hi_) {
+        if (rb_on_ && (rb_at_ < rb_hi_ || !rb_open_.empty())) {   // (fix round 3, B2: also after the last data step)
             const int64_t lo = rb_unknown_lo();
             if (lo < b && a < rb_hi_) return true;
         }
@@ -2576,7 +2576,7 @@ struct Worker {
     template <typename F> void lane_unknown_each(int64_t a, int64_t b, F f) const {
         for (const auto& [x, y] : rb_gaps_)
             if (x < b && a < y) f(std::max(a, x), std::min(b, y));
-        if (rb_on_ && rb_at_ < rb_hi_) {
+        if (rb_on_ && (rb_at_ < rb_hi_ || !rb_open_.empty())) {   // (fix round 3, B2: also after the last data step)
             const int64_t lo = rb_unknown_lo();
             if (lo < b && a < rb_hi_) f(std::max(a, lo), std::min(b, rb_hi_));
         }
