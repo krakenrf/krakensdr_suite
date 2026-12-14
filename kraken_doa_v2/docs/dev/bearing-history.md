@@ -5663,6 +5663,18 @@ select's choices follow what plays (`bhSpeedOpts`, rebuilt only when the set cha
   (every decimator and earlier). A single frequency's list (the filter, an earlier frequency - the reviewer's
   `s17_idlist` was the 154.43 MHz filter) has no per-ID frequency count on the wire: it would take one IDW question per
   entry, so the count comes with the pick (its chip and the list's head), not per row - not built.
+*Review B's smaller findings (the fix round after the reviews, F4):* a touch scrub the browser cancels
+(`pointercancel`) takes the clock back as a pinch does (`bhScrubUndo` from `bhCancel`), and a pinch whose first finger
+had selected another lane puts the selection back (`bhScrub.was.sel`); the Recording popover's Delete names the MHz
+("Delete D0 446.0000 MHz's history" - it deletes that frequency's track, not the lane); `bhOnLanes` clamps the
+answer's `cols` to what was asked (at most 2000), a span that is not increasing keeps the question's, at most 64 lanes
+and 4000 blocks a lane; the play clock is anchored to wall time (`bhPlayAnc`: t at the anchor + elapsed x speed,
+re-anchored when another writer moved the playhead, the speed changed or no tick ran for 5 s - a throttled tab's 1 Hz
+ticks lose nothing; the recorded audio's speaker clock still drives it while heard). The reconnect (F4 (6)) with G1
+above. Removed as unreachable: `bhAxisB`, `bhFixedHdg`, `bhIdOwnEnd`, `bhTextW` (and `bhFonts`), `lrSelNorm`,
+`bhLowOn`, the CSS `.bh-msel`, `.bh-selrow`, `.lr-row`, `.bh-xl` in the window keys' list selector (the Export
+button's label keeps its `bh-xl` class: its CSS hides the word in a tight head), the comments naming `bhSetEnd` and
+`bhMapDraw`.
 
 **Pointing, scrubbing, the moment.** Pointing (a mouse over the plot or the lane row) shows that moment in the lobe
 plot and the moment text, as before; a press or a drag there (the left button, one finger) moves the playhead
@@ -9499,3 +9511,34 @@ fit -, budget) 33 / 35: its `ids` case stood in for the pick with `bhXOn` / `bhX
 ported to the merged code): `finnow` survived as in the author's own run and was killed on a second run (it fails
 only part of the time); `wake` survived two runs - probably equivalent here: the page-wide `handleUserInteraction`
 (FM audio on) makes the AudioContext in the same click, not proven.
+
+### The window as a timeline: the page's fix round after its reviews (2026-12-15)
+
+The fix order's F1-F5 (review B) and G1-G6 (the user's review), on `tl-fix` from `tl-fin-s7` (9ba074e1). Each fix has a
+fake-receiver test that FAILS on 9ba074e1 and PASSES at the fix (headless Chromium, real input, the strict fake;
+scripts in the job's scratch `tj/fx/`, results `tj/out/{before,after}_<test>.txt`):
+- F1 the question storm over a span answered `ok:false` (`t_f1_nok.py`): before 3 / 9 (~40 ATS questions a second,
+  "waiting" for good), after 9 / 9 (at most 2 moment questions in any second; "Not known" said; asked again after
+  5-10 s).
+- F2 / G3 previous / next from the playhead (`t_f2_nav.py`): before 2 / 13, after 13 / 13 (a VFO's runs with holes from
+  LIVE and from PAST, N previous then N next in reverse, a pick of 1203 in a 1 h view).
+- F3 Mark on the clock (`t_f3_mark.py`): before 0 (no `#bh-mark`: the script stops), after 17 / 17 (the target as the
+  rule says while playing and paused, add / take out, a hand-made range untouched, a run without a row refused and
+  said, M with the focus in the window, audio on and off, LIVE disabled, at most 12 run questions in the session).
+- G1 the playhead's moment across a reconnect (`t_g1_stale.py`): before 3 / 7, after 7 / 7.
+- G2 a file's speeds, no audio controls, row keys (`t_g2_file.py`): before 4 / 9, after 9 / 9.
+- G4 the page's words (`t_g4_words.py`): before 3 / 9, after 9 / 9.
+- G5 (`t_g5.py`, the lanes world: before it stops at the hidden IDs button with 3 failures before it; after 8 / 8;
+  `t_g5b.py`, the IDs world: before 1 / 4 - 212 chips of IDs not heard at the playhead at 24 h -, after 4 / 4).
+- F4 (3), (4), (5), (7) (`t_f4.py`): before 1 / 6, after 6 / 6.
+Suites run again at the fixes (the page's snapshot at each commit, `tj/out/<tag>_summary.txt`): `t_p2` 19 / 19, `t_p3`
+31 / 31, `t_ln` 33 / 33, `t_ids` 34 / 34, `t_rng` 23 / 23, `t_file` 19 / 19, `s_fit` 90 / 90 (the transport's fit with
+Mark: an icon of the audio group, no step changed), `s_tr` 50 / 50, `t_nok` 9 / 9, `t_from` 8 / 8, `t_play_pick` 5 / 5,
+`t_follow_fb` 9 / 9. Ported (a control that moved, no check deleted): `t_nok` (next at the newest run no longer jumps to
+LIVE: the words), `t_file` (the file's speeds: 5x for 4x), `t_rng` (the range toggle goes off after one range).
+NOT done in this round (left for the next worker): F4 (2) the histogram's redraw during gestures; the question sent
+twice after a restart / reload; F5 - every suite on clean test builds of the tip's C++ and of 804a3c4a, the real
+receiver's suites, the audio suites c1 / c2 / c2big / g1 / del / unread, the tester's `ti/e2e` ports, and the real
+receiver runs of F4 (`t_follow.py old`, `t_pinch.py`, `dbg_retune.py`) and of F3's principle 11 (by construction only:
+the clock's moment is the playhead's own second); G6.
+

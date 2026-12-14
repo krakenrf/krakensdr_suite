@@ -598,7 +598,7 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
    in the script; the rail's Bearings) - the side column of controls and notes, the live
    waterfall, the long-term histogram */
 .info-tab-list > .help {align-self:center}   /* the panel title's ? (Bearings): on the title's middle */
-.bh-viewpop .bh-row, .bh-msel {margin-top:4px}
+.bh-viewpop .bh-row {margin-top:4px}
 .bh-viewpop select {background:var(--s1);border:1px solid var(--l2);color:var(--t0);border-radius:5px;height:26px;padding:3px 7px;font-size:12px}
 .bh-row {display:flex;gap:5px;align-items:center;flex-wrap:wrap}
 .bh-row.sws {gap:5px 16px}
@@ -656,8 +656,6 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .bh-notice span {flex:1;min-width:0}
 #dr-a-note .n {display:flex;align-items:center;gap:6px}
 .bh-xpct {font-variant-numeric:tabular-nums}
-.bh-selrow {flex-wrap:nowrap;min-width:0}
-.bh-selrow .btn {flex:none;white-space:nowrap;display:inline-flex;align-items:center;gap:4px}
 .bh-framel {display:flex;align-items:center;gap:4px;min-width:0;flex:1 1 auto}
 .bh-framel select {flex:1 1 auto;min-width:0}
 .bh-sel-t {font-size:11px;line-height:1.35;overflow-wrap:anywhere;margin:2px 0 4px}
@@ -1673,8 +1671,6 @@ body.rp-both .rp-vsplit:hover, body.rp-both .rp-vsplit.dragging {background:var(
 /* ⏯ the DoA log replay's controls (⏯ LOG REPLAY): in the Bearings window, across it under the
    history graph (until 2026-11-24 a strip at the bottom of the map, which the map's panels stood on) */
 .lr-strip {flex-shrink:0;background:var(--s1);border:1px solid var(--warn-m);border-radius:5px;padding:4px 7px 5px;font-size:11px;color:var(--t0);box-sizing:border-box;outline:none}
-.lr-row {display:flex;gap:4px 6px;align-items:center;flex-wrap:wrap}
-.lr-row + .lr-row {margin-top:3px}
 .lr-t {font-weight:bold;color:var(--warn-t2);white-space:nowrap}
 .lr-nm {color:#fff;font-weight:bold;min-width:0;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .lr-fmt {min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:420px}
@@ -43250,6 +43246,7 @@ function bhLnCols(s, n) {
 }
 function bhLnBlocks(B) {
   if (!Array.isArray(B)) return [];
+  if (B.length > 4000) B = B.slice(0, 4000);   // (a malformed answer: bounded - F4 (5))
   return B.filter(b => b && Number.isFinite(+b.t0) && Number.isFinite(+b.t1) && +b.t1 > +b.t0)
           .map(b => ({t0: +b.t0, t1: +b.t1, track: Number.isSafeInteger(b.track) && b.track > 0 ? b.track : 0,
                       mhz: b.mhz !== null && Number.isFinite(+b.mhz) && +b.mhz > 0 ? +b.mhz : null, k: Number.isInteger(b.k) && b.k > 1 ? b.k : 0}))
@@ -43436,8 +43433,11 @@ function bhOnLanes(m) {
   const f = bhLn.fly;
   if (!f || !m || m.req !== f.req) return;
   bhLn.fly = null;
-  const cols = +m.cols > 0 ? Math.round(+m.cols) : f.cols, t0 = Number.isFinite(+m.t0) ? +m.t0 : f.t0, t1 = Number.isFinite(+m.t1) ? +m.t1 : f.t1;
-  const lanes = (Array.isArray(m.lanes) ? m.lanes : []).filter(l => l && Number.isInteger(l.vfo) && l.vfo >= 0 && l.vfo < 64)
+  // (the receiver's counts clamped to what was asked - a column count over the asked (at most 2000) would allocate and
+  // draw that many; a malformed span keeps the question's; at most 64 lanes, 4000 blocks a lane - F4 (5))
+  const cols = +m.cols > 0 ? Math.min(Math.round(+m.cols), f.cols > 0 ? f.cols : 2000, 2000) : f.cols;
+  const t0 = Number.isFinite(+m.t0) ? +m.t0 : f.t0, t1 = Number.isFinite(+m.t1) && +m.t1 > t0 ? +m.t1 : f.t1;
+  const lanes = (Array.isArray(m.lanes) ? m.lanes.slice(0, 64) : []).filter(l => l && Number.isInteger(l.vfo) && l.vfo >= 0 && l.vfo < 64)
     .map(l => ({vfo: l.vfo, now: !!l.now, track: Number.isSafeInteger(l.track) && l.track > 0 ? l.track : 0, mhz: l.mhz !== null && Number.isFinite(+l.mhz) ? +l.mhz : null,
                 blocks: bhLnBlocks(l.blocks), act: bhLnCols(l.act, cols), aud: typeof l.aud === 'string' ? bhLnCols(l.aud, cols) : null}));
   const E = m.earlier && typeof m.earlier === 'object' ? {blocks: bhLnBlocks(m.earlier.blocks), act: bhLnCols(m.earlier.act, cols), aud: typeof m.earlier.aud === 'string' ? bhLnCols(m.earlier.aud, cols) : null} : null;
@@ -44151,7 +44151,6 @@ function lrSelAdd(S, a, b, T, n) {
   if (!put) out.push({t0: a, t1: b});
   return out;
 }
-function lrSelNorm(S, T, n) { let o = []; for (const x of S) o = lrSelAdd(o, x.t0, x.t1, T, n); return o; }
 //  (s9) what a selection lets through: nothing selected = every row (null); ANY timeframe selected = exactly the
 //       rows inside one - none at all when no row is (never every row: the review of 6901ca1, finding 2)
 function lrSelRowsIn(S, T, n) {
@@ -44452,15 +44451,26 @@ let bhClkChanges = 0;   // (tests)
 const BH_SPEEDS = [1, 2, 4, 8];
 // the play tick: the playhead on by the real time passed x the speed (a tick late - a busy page - catches up, at most
 // a second of it)
+// (F4 (7): anchored to WALL time - {w: performance.now(), t, sp} - not a sum of tick lengths: late or throttled ticks
+// (a busy page, a background tab's 1 Hz) lose nothing; the anchor is set again whenever the playhead was moved by
+// anything but the tick, the speed changed, or no tick ran for over 5 s (a sleeping computer: no jump by the sleep))
+let bhPlayAnc = null;
 function bhPlayTick() {
-  const now = performance.now(), dt = Math.min(1000, now - bhPlayAt);
+  const now = performance.now(), gap = now - bhPlayAt;
   bhPlayAt = now;
-  if (!bhClk.play || bhClk.live || bhScrub) return;   // (the pointer holds the playhead: bhScrubTo)
+  if (!bhClk.play || bhClk.live || bhScrub) { bhPlayAnc = null; return; }   // (the pointer holds the playhead: bhScrubTo)
   // (a file - or its lists - in the window: the recording's clock is left where it was, playing or not, and goes on
   // when the file closes; neither the tick nor the recorded audio moves it meanwhile - the transport is the file's)
-  if (bhModeNow() !== 'live') return;
+  if (bhModeNow() !== 'live') { bhPlayAnc = null; return; }
   const ta = typeof baClkT === 'function' ? baClkT() : null;   // (the recorded audio heard: its speaker clock moves the playhead - 🔊 BEARING AUDIO)
-  bhClockSet({t: ta !== null ? ta : bhClk.t + dt / 1000 * bhClk.speed});
+  if (ta !== null) { bhPlayAnc = null; bhClockSet({t: ta}); return; }
+  const A = bhPlayAnc;
+  if (!A || A.set !== bhClk.t || A.sp !== bhClk.speed || gap > 5000) {
+    bhPlayAnc = {w: now - Math.min(1000, Math.max(0, gap)), t: bhClk.t, sp: bhClk.speed, set: bhClk.t};
+  }
+  const t = bhPlayAnc.t + (now - bhPlayAnc.w) / 1000 * bhPlayAnc.sp;
+  bhClockSet({t});
+  if (bhPlayAnc) bhPlayAnc.set = bhClk.t;   // (what the tick set: another writer's change re-anchors)
 }
 // the playhead kept in view (PAST): playing - when it leaves the view's right edge the next stretch (the playhead near
 // the left); a jump elsewhere - centred
@@ -44637,7 +44647,7 @@ function bhClockKey(e) {
   if (bhModeNow() !== 'live') return;
   const tg = e.target, tag = tg && tg.tagName;
   if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || (tg && tg.isContentEditable)) return;
-  if (tg && tg.closest && tg.closest('.bh-idl, .bh-idf, .bh-xl, #bh-ov, .view-pop, .lr-strip')) return;   // (lists and the strip: their own keys)
+  if (tg && tg.closest && tg.closest('.bh-idl, .bh-idf, #bh-ov, .view-pop, .lr-strip')) return;   // (lists and the strip: their own keys)
   const k = e.key;
   if (k === ' ' || k === 'Spacebar') {
     if (tag === 'BUTTON') return;
@@ -45280,7 +45290,7 @@ function bhXOnIdw(m) {
   bhXSync();   // (the pick changed meanwhile: its own)
 }
 // The pick's view end - ONE rule wherever it is set (picked, loaded, reconnected), written through the owner (the
-// pick's end, bhSetEnd): following the present when the ID was heard within BH_ID_HEARD on ANY frequency (a view
+// pick's end): following the present when the ID was heard within BH_ID_HEARD on ANY frequency (a view
 // not following that shows its last heard second anywhere stays); else ending at that second.
 // Waits for the where-heard answer (bhX.endWait) - one lane's last heard is not the ID's
 // Applied once, to the view it was armed on (bhXArm): a view the user moved meanwhile - a pan, the wheel, a drag, a
@@ -45375,11 +45385,6 @@ function bhRvKeep() {
 const BH_FRAMES = {rec: ['As recorded', 'from north, as recorded'], rel: ['Relative', 'relative to the array'],
                    gps: ['By GPS course', 'from north by the GPS course'], cmp: ['By compass', 'from north by the compass (magnetic)'],
                    fix: ['By fixed heading', 'from north by the fixed heading']};
-function bhFixedHdg() {
-  let st = null;
-  try { st = typeof rdfStatus !== 'undefined' && rdfStatus ? rdfStatus.station : null; } catch (e) {}
-  return st && st.src === 'static' && st.hdg !== null && st.hdg !== undefined && Number.isFinite(+st.hdg) ? ((+st.hdg % 360) + 360) % 360 : null;
-}
 // [[key, label, rows of the signal it covers]] - as recorded always; the others where a replay is shown and
 // any of its signal's rows has that heading (relative: every row; fixed: the station is fixed now)
 function bhFrameAvail() {
@@ -45930,16 +45935,6 @@ function bhCanvasMsg(c, parts, x0, x1, cy) {
     y += lh(l);
   }
   c.restore();
-}
-// the bearing axis: from north N E S W; relative the array's front, right, back, left (short words
-// where the plot is narrow)
-function bhAxisB(c, x0, x1, y, north) {
-  c.fillStyle = '#8d98a6'; c.font = '10px sans-serif'; c.textAlign = 'center'; c.textBaseline = 'top';
-  const lab = north ? ['N', 'E', 'S', 'W', 'N'] : x1 - x0 >= 220 ? ['front', 'right', 'back', 'left', 'front'] : ['F', 'R', 'B', 'L', 'F'];
-  for (let i = 0; i <= 4; i++) {
-    const x = x0 + (x1 - x0) * i / 4;
-    c.fillText(lab[i], Math.min(Math.max(x, x0 + (north ? 5 : 14)), x1 - (north ? 5 : 14)), y);
-  }
 }
 function bhGridB(c, x0, x1, y0, y1) {
   c.strokeStyle = 'rgba(255,255,255,0.08)'; c.lineWidth = 1;
@@ -46670,17 +46665,7 @@ function bhMomentLobe(o) {
   return o.lobe ? b => o.lobe[b] : null;
 }
 let bhTkPolarAt = null;   // (tests: where the earlier frequency's moment was drawn)
-// a text's width in an element's font (px). The font read from the element's style once per layout change (bhSizeDirty:
-// reading style after a wheel step's writes forced a style recalculation)
-let bhTextCv = null;
-const bhFonts = new WeakMap();
-function bhTextW(t, el) {
-  if (!bhTextCv) bhTextCv = document.createElement('canvas').getContext('2d');
-  let f = bhFonts.get(el);
-  if (!f || f.g !== bhSizeGen) { const cs = getComputedStyle(el); f = {g: bhSizeGen, f: `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`}; bhFonts.set(el, f); }
-  bhTextCv.font = f.f;
-  return bhTextCv.measureText(t).width;
-}
+let bhTextCv = null;   // (a 2-d context to measure a text's width in - the overview's labels)
 // --- the side panel: the moment shown, the store -------------------------------
 function bhRenderSide() {
   if (!$id('bh-view')) return;
@@ -46741,7 +46726,7 @@ function bhRenderSide() {
     const drop = bhStatus.ids && +bhStatus.ids.dropped > 0 ? +bhStatus.ids.dropped : 0;
     if (drop) lines.push(`<span class="w" title="IDs' results the receiver could not keep since it started (its queue full, the recording's caps, a write that failed)">${drop.toLocaleString()} ID result${drop === 1 ? '' : 's'} not kept</span>`);
     h = lines.join('<br>') +
-        (vs ? `<div class="bh-row" style="margin-top:3px"><button class="btn sm danger" type="button" onclick="bhDelete()" title="Delete everything kept for this frequency on the receiver${bhIdShown() ? ' - the whole signal and every ID\'s bearings (no single ID is deleted)' : ''}">${icon('trash')}<span>Delete ${bhIsTk(v) ? (+vs.mhz).toFixed(4) + ' MHz' : 'D' + v}'s history</span></button></div>` : '');
+        (vs ? `<div class="bh-row" style="margin-top:3px"><button class="btn sm danger" type="button" onclick="bhDelete()" title="Delete everything kept for this frequency (${(+vs.mhz).toFixed(4)} MHz - the frequency, not the decimator's other ones) on the receiver${bhIdShown() ? ' - the whole signal and every ID\'s bearings (no single ID is deleted)' : ''}">${icon('trash')}<span>Delete ${bhIsTk(v) ? (+vs.mhz).toFixed(4) + ' MHz' : 'D' + v + ' ' + (+vs.mhz).toFixed(4) + ' MHz'}'s history</span></button></div>` : '');
   }
   const st = $id('bh-store');
   if (st.dataset.html !== h) { st.dataset.html = h; st.innerHTML = h; }
@@ -46893,7 +46878,7 @@ function bhAtParse(q, m) {
   if (q.idh) {
     // an ID's point: its bearing in the frame asked (null: heard, no bearing - the frame's heading not known then, or
     // its points cancel), its confidence, the station's position that second (null: the recording has none) - no lobe
-    // of its own: on the map its bearing line from there (bhMapDraw, the frequency's moment's code); cut: the
+    // of its own: on the map its bearing line from there (the frequency's moment's code); cut: the
     // receiver's read limit reached (not found: maybe beyond what was read)
     const num = x => typeof x === 'number' && Number.isFinite(x) ? x : null;
     o = m.found ? {vfo: q.vfo, idh: q.idh, tid: typeof m.tid === 'string' ? m.tid : '', t_ms: (+m.t + 0.5) * 1000, src: 'hist',
@@ -47769,7 +47754,7 @@ function bhDown(e) {
       // it was at the first touch, LIVE stays LIVE; H3 (A), found by the test worker)
       const sw = bhScrub && bhScrub.was;
       bhScrub = null;
-      if (sw) bhClockSet(sw.live ? {live: true} : {t: sw.t, play: sw.play});
+      bhScrubUndo(sw);
       if (!bhPinch && bhTouches.size === 2) bhPinchStart();
       try { cv.setPointerCapture(e.pointerId); } catch (err) {}
       e.preventDefault();
@@ -47819,7 +47804,7 @@ function bhDown(e) {
     bhHoverEnd();
     // (a press on another lane: that lane selected, then the playhead there - its moment of the new subject)
     // (a finger: the clock as it is now kept - a second finger within the gesture takes the scrub back: bhDown above)
-    const was = e.pointerType === 'touch' ? {live: bhClk.live, t: bhClk.t, play: bhClk.play} : null;
+    const was = e.pointerType === 'touch' ? {live: bhClk.live, t: bhClk.t, play: bhClk.play, sel: bhLnSelKey()} : null;
     if (p.zone === 'act' && p.lane !== null && bhLn.list[p.lane] && (bhLn.list[p.lane].key !== bhLnSelKey() || bhLn.list[p.lane].earlier)) bhLnSelect(bhLn.list[p.lane], p.t);
     // (the canvas' place read at the press and kept while scrubbing - read again only when the layout changed
     // (bhSizeGen): a moment's answer re-renders the text beside it, and reading the place after that forced a layout of
@@ -47928,11 +47913,20 @@ function bhUp(e) {
     if (e.pointerType !== 'mouse') bhHoverEnd();   // (touch / pen: no hover after the finger is up - the pin shows)
   } else bhHoverEnd();
 }
+// a finger's scrub taken back (a second finger - a pinch - or the browser cancelling the touch): the clock as it was at
+// the first touch, LIVE stays LIVE, and the lane it selected on another lane put back (F4 (3))
+function bhScrubUndo(sw) {
+  if (!sw) return;
+  if (sw.sel !== undefined && sw.sel !== bhLnSelKey()) { const L = bhLn.list.find(l => l.key === sw.sel); if (L) bhLnSelect(L); }
+  bhClockSet(sw.live ? {live: true} : {t: sw.t, play: sw.play});
+}
 function bhCancel(e) {
   bhTouches.delete(e.pointerId);
   if (bhPinch && bhTouches.size < 2) bhPinchEnd();
   bhPress = null;
   bhSelR = null;
+  // (a cancelled touch - the browser took it for a scroll / a gesture: its scrub taken back, as a pinch's)
+  if (bhScrub && bhScrub.id === e.pointerId) { const sw = bhScrub.was; bhScrub = null; bhScrubUndo(sw); }
   bhScrub = null;
   if (bhSelDrag && bhSelDrag.src === 'g') { bhSelDrag = null; bhDrawSoon(); }
   bhGrabEnd();
@@ -48130,8 +48124,6 @@ function bhGSubj() {
 }
 // the span shown is longer than the receiver gives traces and an ID's history for (status ids.span_max)
 function bhIdOver() { return bhRange()[2] > bhIdSpanMax(); }
-// the pick's own view end (an ID not being heard: its last heard second - the earlier frequencies' End): bhRange
-function bhIdOwnEnd() { return bhIdPickOn() && !bhLive(); }
 // an ID's names as the DF panel gives them (a talker-like object for rdfKind / rdfShortName / rdfTalkerName / rdfIcon)
 function bhIdTk(e) { return {tid: e.id !== undefined ? e.id : e.tid, label: e.label || '', pl: e.plugin !== undefined ? e.plugin : e.pl || '', pk: !!(e.packet !== undefined ? e.packet : e.pk)}; }
 function bhIdEntry(h) {
@@ -48575,7 +48567,6 @@ function bhIdEndOfPick(P, heard) {
 // the moment text two lines under it, the chips one line that scrolls - nothing runs under the transport (.bh-pane-w
 // clips)
 const BH_LOW_H = 250;
-function bhLowOn() { const b = $id('info-body-brg'); return !!b && b.classList.contains('bh-low'); }
 function bhLowFit() {
   const b = $id('info-body-brg'), top = b && b.querySelector('.bh-top');
   if (!top) return;
