@@ -3606,7 +3606,11 @@ one second (one reading of the window instead of 120).
   "Live"; amber), and the map draws it from where the station was then
   (amber, dashed, `bhMapDraw`; redrawn once per animation frame however
   fast the pointer moves).
-- Replay (D5, 2026-11-22 stage 2; `bhReplay`, the panel's button): the span
+- Replay (D5, 2026-11-22 stage 2; `bhReplay`, the panel's button). **Since stage 4 (2026-12-15)** a span of the
+  recording is never the graph's: `bhReplay(rng)` loads the selected ranges (or the view) as a heat map on the MAP
+  only, from the range bar / the "..." menu (*The map, ranges, files (stage 4)*); the fetch, the row limit and the
+  refusals below hold, the controls under the graph, "a replay of the recording shown", Replay of its part and the
+  refresh button are history. As built in stage 2: the span
   the graph shows (whole seconds), of the panel's VFO's frequency (its
   track; one VFO only - every VFO's rows are the box's Export + Replay),
   fetched as SQLite from `GET bearing_history/export` with `max=120000`
@@ -3626,7 +3630,7 @@ one second (one reading of the window instead of 120).
   the disk). The recording goes on meanwhile (measured below).
   - A span that reaches the present (Now lit, or its end within 5 s of now)
     is marked so (`src.now`, "– now (19:17:28)") and its controls get a
-    refresh button (`#lr-newer`): the span from its start to now again, the
+    refresh button (`#lr-newer`, gone in stage 4): the span from its start to now again, the
     playhead and play state kept (`src.keepT`) - the rows recorded since
     come in on request; nothing reloads by itself (a replay that changes
     under the user's playhead would be confusing; the rows reach the store
@@ -4041,7 +4045,8 @@ one second (one reading of the window instead of 120).
   (`bhAtFly` / `bhAtWant` / `bhAtPinQ`) and their answers (`bhAtCache`), the
   histogram, the pointer and its moment (`bhHover`, `bhHoverView`), the pin
   (`bhPin`; a moment records its VFO and track), a history replay's hold on
-  its VFO's DoA display (`bhRpHold`) and the Replay's fetch (`bhRpFetch`).
+  its VFO's DoA display (`bhRpHold`; gone in stage 4 with `bhRpHeld` / `bhRpAttach` / `bhRpMoment`: a history
+  replay is a heat map on the map and holds nothing) and the Replay's fetch (`bhRpFetch`).
   `bhReconcile()` re-derives them in one place whenever an input changes,
   and `bhApplyView()` picks the one moment shown: the pointer on a history
   replay's plot -> the playhead; the pointer's moment; the pin; a held
@@ -4191,6 +4196,11 @@ one second (one reading of the window instead of 120).
   messages came without a new-style `brg_hist`).
 
 ### The window's two modes (round 3, 2026-11-25, bt3-page)
+
+**Stage 4 (2026-12-15): the Live | File switch is gone** - `bhMode`, `bhSetMode`, `kraken_bh_mode`, the `.bh-seg`
+CSS and the other mode's dot. The lists below open from the "..." menu's "Open a recording file..." (`bhFilesSet`),
+a file shows in the recording's timeline with "Back to live", and what the window shows is derived (`bhModeNow()`):
+*The map, ranges, files (stage 4)*. The rest of this section is the design as built in round 3.
 
 The user's wishes 4 and 5 (the recording's controls into the window; two
 flows: live, and a file to analyse), 2 (timeframes that feed the heat map),
@@ -5721,6 +5731,145 @@ sub-lanes show every ID's activity and a press picks, the x lets go; Every ID's 
 IDs list (pane) - the popover; the X list's frequencies - the popover's head "Heard on" and a row's frequencies
 column; the low layout's IDs popover - the same popover; the moment's IDs line - the chips; "N of M" - the
 sub-lanes' last row and the popover's head; the latest bearing and last heard - the popover's rows and the chips.
+
+#### The map, ranges, files (stage 4)
+
+Stage 4 (TL_SPEC 5.1-5.3, TL_PAGE5 M1-M4): the map follows the playhead, a selected range has its actions, and a
+recording file opens in the same timeline (the Live | File switch is gone).
+
+**The map at the playhead (M1).** In PAST (`bhMapPastOn()`: the window ready, the clock not live, coherent mode) the
+map draws the playhead's moment and NOT the live DoA (`rdfDraw` returns at its top: heat maps, lines, estimates, lobes
+of the live DF - the "go to the transmitter" button still knows the live estimates). `bhMapPast(c)`, called by
+`mapDrawNow` after the replay's drawings, draws the moment of the map's subject `bhMapSubj()` = the pick's
+(`bhPickSubj()`: the ONE place the map asks for the pick - the pick's handle or null; the IDs' code answers it) else the
+graph's (`bhGSubj()`: the selected lane, the filter's frequency, an earlier frequency): its lobe (not for an ID's
+moment: it has none), its bearing to the map's edge (amber `BH_MOMENT_COL`, dashed, a dark edge under it), the station
+as a filled dot, a label "Past 17:42:11 · D0 446.0000 84.0°". The station is where it was THEN: the moment answer's
+`pos` (TL_WIRE point 7; `bhAtParse` puts it into `o.lat` / `o.lon`, null when the answer says null); without one the
+station's position now (`rdfStatus.station`) as a hollow ring, and the badge says "position: now (none recorded then)".
+The moment is the clock's own (`bhPin`, asked by `bhClkAsk` / `bhAtsPump`): the map asks nothing of its own. Its states
+(`bhMapMoment()`): ok; wait (a second asked over 300 ms ago - the moment before stays for 300 ms, as in the window);
+lost (no answer, asked again); refused; none (nothing recorded then); nok (not read); cut (beyond the receiver's read
+limit); nobrg (no bearing from north: relative only); nopos (no position then nor now). Every state but ok draws no
+bearing; the badge says it in words (`BH_MAP_WORDS`).
+
+**The badge** `#map-past` (top centre of the map, `bhMapBadge`, amber like the rail's PAST mark): "Past · 17:42:11 ·
+LIVE" - the time follows the clock (`bhClockMap(was)`, a hook in `bhClockSet`, renders it per second and redraws the
+map at a LIVE <-> PAST change; a 500 ms check redraws when the moment's state changed without a new moment: lost,
+refused); its LIVE is a button (`bhGoLive`): the clock live, the badge gone, the live DoA drawn at once (the LIVE
+change redraws the map: no past line left). A file at its playhead: "File · <time> · Back to live" (M3). The rail's
+Bearings shows PAST (the clock icon, amber; its tip the time) and opens the window (stage 1's mark).
+
+**Following with the window closed; nothing for nobody.** The map follows the clock while the window is hidden or
+closed (TL_SPEC 1.5). `bhClkSeen()` = the window shown or the map shown (`bhMapSeen()`: the map canvas and `rp-map`):
+when neither, `bhClkAsk` asks nothing and lets the old moment go, `bhAtsPump` fetches no window; the map shown again
+draws "waiting" and asks the playhead's second (`bhMapPast`, once).
+
+**No trail (decision).** A short fading trail of the last moments was tried on paper and left out: every bearing on
+the map in PAST is the playhead's one, so it reads as "this moment from there"; the bearings of a stretch are a
+range's heat map (below), drawn with the station's track and the estimate; and a trail made of whatever the clock
+happened to ask would look different scrubbing (a few seconds asked) and playing (every second) - two pictures of the
+same moment. Screenshot: `rx_m1_past_open.png` (stage 4's test history).
+
+**A range and its actions (M2).** A range is selected by Shift + drag on the plot or a lane (Ctrl / Cmd + drag as
+before), a plain drag with the transport's range toggle on (`#bh-selbtn`, the `selr` icon; touch), or the keys `[`
+(start at the playhead) and `]` (end at the playhead; `bhRangeKey`, said in the transport's message line). Further
+ranges add; a right click on one (a tap with the toggle on) removes it. Each is drawn across the plot AND the lanes
+(`bhSelDraw` to `g.lz`, the lanes' foot). Selecting moves neither the playhead nor the clock (`bhSelAddMs` only stores
+`bhSelLive`; the earlier automatic fetch of the view plus the ranges is gone). The bar `#bh-rbar` (`bhSelRender`: over
+the graph's top right - the caption's and the overview strip's room - never over the transport; icons only below 760
+px of graph but the heat map's name): the readout ("2 ranges · 36 min"), **Heat map on the map** (`bhRangeHeat`),
+**Export...** (`bhRangeExport`: the Export dialog with its span "Selected 2 ranges 17:40 - 18:16" - `dr-x-span`
+value `sel`, the outer ends: the export takes one span - and the subject, `bhXPre`), **Zoom to it** (`bhRangeZoom`:
+the view = the ranges, 5 % either side), **Clear**. The "..." menu's Select, Clear and the readout are gone; its "Heat
+map of the view" stays while nothing is selected (`bhRangeHeat(true)`). A file's ranges keep their own heat map (the
+file's, as before): the bar shows only the readout and Clear there.
+
+**What a heat map is of** (`bhRangeSubj`): the selected lane (`track=L<v>`: every frequency it recorded), the filter's
+frequency or an earlier frequency (its track), the pick: the pick's frequency - the export route keeps no single ID,
+so the heat map holds every ID on it, and its line says so (an open question for a later round: an ID filter on the
+route).
+
+**The heat map on the map** is the replay engine's load of the recording (`bhReplay({t0, t1, spans, subj, sel,
+label})`, `GET bearing_history/export ... &spans=`) with `src.sel` = the ranges it was made of (`lrSelStored` returns
+them: Clear or a new range does not change a heat map already on the map). It never takes the graph: `bhRpView()` is a
+FILE only (M3), `bhRpOpen()` is false for it - the window's graph, clock, moment and DoA display stay the recording's.
+It is loaded at its end (`lrLoaded`: the heat map, the track, the bearings of all of it) and drawn in the range's look
+(`lrRng()` in `lrDraw` / `lrDrawTop`): the track, the bearing lines and the estimate in the range's blue
+(`BH_SEL_COL`, the colour of its band on the timeline), the estimate labelled "Range TX", no lobe, bearing or vehicle
+at a playhead of its own. **Told apart from the playhead's bearing:** the playhead's is amber (the timeline's playhead
+colour), one thick dashed line with a dark edge from a filled dot, with a lobe and a "Past <time>" label; the range's
+is blue (its band's colour), thin solid lines from the track, the heat colours and "Range TX". The map's line
+(`#map-past`, a second row with a blue edge, LIVE or PAST): "Heat map · D0 · 17:40 - 18:16 · 2 ranges" and Remove
+(`lrClose`; the ranges stay). In the window the replay strip shrinks to that line (`.lr-strip.rng`: name, signal,
+fit, Remove, More with the layers; no transport, no timeline, no "to the end").
+
+**Where Replay of a span went** (each thing it did, and where it is now):
+
+| Replay of a span did | now |
+|---|---|
+| "Heat map of the view on the map" (the "..." menu) | "Heat map of the view" (the same menu, nothing selected), or the range bar's "Heat map on the map" |
+| selected timeframes fetched at once (`bhSelAddMs`) | selecting fetches nothing; the bar's "Heat map on the map" fetches the ranges (`spans=`) |
+| the replay's transport, speed, its playhead as THE moment (the DoA display, the lobe plot) | the window's ONE clock: PAST, play, speed; the map draws its moment (M1) |
+| the replay's lobe and bearing at its playhead, the vehicle | the map's amber bearing at the playhead from where the station was then (M1) |
+| the station's track, bearing lines, heat map, estimate, power dots, Follow, ±range | the heat map on the map (its line's More: Track, Lines, Heat, ±range, Power, Follow as before) |
+| the graph as the replay's timeline (`bhRv`) | the recording's graph stays; Zoom to it shows the range |
+| "Load the rows recorded since" (`#lr-newer`) | gone (a heat map is of the ranges selected; select again) |
+| Export of the span the replay showed (`drExport` with `bhRpOpen`) | the bar's Export... (the ranges) or the graph's span |
+| the replay's audio at its playhead (bearing-audio.md) | the window's clock (PAST, play) - the audio author's `bhClockAudio` |
+| Close (the strip's x) | the map line's Remove, or the strip's Remove |
+
+**A recording file in the timeline (M3).** The Live | File switch is gone (its `bhMode` and the remembered
+`kraken_bh_mode` with it; an old `kraken_bh_mode` in a browser is ignored, `kraken_bh` is read as before). What the
+window shows is derived: `bhModeNow()` is 'file' while a file is open in the timeline, being read, or the files' lists
+are shown (`bhFiles`), else 'live'. The "..." menu's **Open a recording file...** (`#bh-openf`, `bhFilesSet(true)`)
+shows today's two lists (archived days, this receiver's files - open / download / CSV / delete; Open from this
+computer in the head) in place of the plots, with a head line and its x (`#bh-files-x`). A file opened there, dropped
+on the window or the map, or opened by the map's Layers -> Replay (with nothing loaded: the lists) lands as before
+(`lrLoadBuffer`) - and shows in the SAME timeline: `bhRpView()` (a file only) makes the graph the file's (its own view
+`bhRv` on the cut axis, as before), its span the view. **A file's lanes** are its signals (`lr.sigs`: each frequency /
+VFO of the log): the graph shows the selected one's row, the signal select in the file's line picks another (the
+receiver's lanes and the lane menu are not shown - they are the recording's). The file's line is the replay strip over
+the timeline (`.lr-strip.inl`, `order:-1`): "File: <name>", the signal, fit, Close, More (the map's layers); its own
+transport, speed, time, "to the end" and timeline give way to the window's transport (`bhTrRender` -> `bhTrFile`):
+Play / Pause play the file (`lrPlay`), the speed is the file's (`bhSpeedSet` -> `lrSet('speed')`), the time is the
+file's ("File · 14:02:11"), and LIVE reads **Back to live**: it closes the file (`bhGoLive` -> `lrClose`, the lists
+closed) and the recording's clock goes LIVE. The bearing audio of a file stays in its line (`baStripHtml`'s buttons are
+not hidden - BEARING AUDIO's `baAudOfFile` unchanged).
+
+**The clock rules inside a file.** One writer: the file's playhead `lr.t` is written only by `lrSeekAxis` (the graph,
+a drag, play, a step all go through it), as the recording's `bhClk` only by `bhClockSet`; the recording's clock is
+left where it was while a file is shown and is back when the file closes. PAST only: a file is never live - the map
+hides the live DoA while a file is shown (`bhMapPastOn()` holds for a file) and its badge reads "File · <time> · Back
+to live". A range in a file is the file's (its `lr.selT`, its heat map follows as before; the bar shows its readout and
+Clear).
+
+**A file's audio.** A DoA log carries no receiver audio: BEARING AUDIO offers its playing for a span of this
+receiver's recording only (`baOffered`: `lr.src.kind === 'hist'`), so a file plays silent, as before stage 4 - the
+recording's audio in PAST is the clock's (`bhClockAudio`, bearing-audio.md). A range's heat map is a span of the
+recording but never plays (no transport of its own; loaded at its end), so it is never heard either.
+
+**The badge under a press.** The badge's words change every second while the clock plays; it changes the words only
+(`.mp-t`) and rebuilds a row only when the rows change (`data-k`) - a rebuild between the press and the release of LIVE
+lost the click (found on the real receiver).
+
+**What M4 took out** (nothing calls them since M1-M3):
+
+| Gone | Why |
+|---|---|
+| `bhReplay`'s `refresh` and "the part of a history replay the graph shows" (`sub`) branches, `src.keepT` / `src.play` / `src.now`, `lrLoaded`'s keep-the-playhead path | a span of the recording is never the graph's; `bhReplay(rng)` is the range's heat map only |
+| `#lr-newer` ("Load the rows recorded since"), its CSS and its show / hide | its replay is gone |
+| `bhRpHold`, `bhRpHeld`, `bhRpAttach`, `bhRpMoment`, the `noAttach` arguments of `lrSeekAxis` / `lrPlay` | a history replay held the VFO's DoA display; a heat map holds nothing, a file's moment was never the display's |
+| `bhRpOpen()`'s test (now `false`), its uses in `bhWantView`, `bhCloseHas`, `bhOnReplay`, `bhRpPoint`, `drExport` | same; `bhRpOpen` stays (false) for `baDownload`'s two uses in BEARING AUDIO's part |
+| the Live | File switch (`#bh-m-live` / `#bh-m-file`, `.bh-seg`, the other mode's dot `.held`), `bhMode`, `bhSetMode`, `kraken_bh_mode` (M3) | `bhModeNow()`, `bhFilesSet` |
+
+Kept: the lists (`#bh-files`, archived days / this receiver's files, `bhFileGone`'s "was closed" notice - a heat map
+fetched while a file is shown still closes it and the lists say which), the replay engine (`lr*`) for a file and a
+range's heat map. Left in others' parts, dead since M4 (theirs to remove): the `src === 'replay'` branches of the lobe
+pane's words and `bhHolds` (the IDs author's lobe pane), `baDownload`'s `bhRpOpen()` branch (BEARING AUDIO).
+
+`kraken_bh` is unchanged (no `mode` member was ever in it); a browser's leftover `kraken_bh_mode` is ignored (tested:
+the page before stage 4 wrote both, with File chosen; this page reads them without an error and shows the recording).
 
 ## Storage: what a row costs, what compression gives (the study, 2026-11-25)
 
@@ -8744,6 +8893,72 @@ forms of Q / AT / ATS / NEXT / ACT / IDQ; malformed questions recorded, none sen
 Not tested: a real receiver WITHOUT the lanes' wire (804a3c4a; the fallback on the fake only); a real trunk follower
 (the fake's hops only); the audio author's `bhLaneTrackAt` / `bhLaneAud` in use; Delete from the lane's menu on the
 real receiver (the dialog's code is today's); a real cut / not-read-yet lane answer (the fake's only).
+
+### The window as a timeline, stage 4: the map, ranges, files - the page (2026-12-15)
+
+Headless Chromium (map tiles blocked: the plain grid), real mouse / key / touch input; a fake receiver (the lanes'
+fakes + `fake_map.js`: AT / ATS answers carry `pos` from a station that MOVES, a held / refused / lost moment, the
+live DF status) and the real TEST receiver (CLEAN build of tl-map's tree with tl-rx d9ae4a36 merged, the fake
+heimdall live, `STATIC_LOCATION` stepped through 9 places 12 s apart while recording, the bearing audio on).
+- `t_map` (23): LIVE draws the live DF and no badge; PAST: the moment drawn from where the station was THEN (two
+  seconds, two places), "position: now" without `pos`, the badge "Past · <time> · LIVE" following the clock, the live
+  DoA not drawn, waiting / refused / lost / not heard put in words and no line; the rail's PAST; the window closed:
+  the map follows; the window closed and the map hidden: no AT / ATS asked while scrubbing and playing, asked when the
+  map shows again; the badge's LIVE by a real press held 1.2 s while the clock plays (the badge's time changes under
+  it): LIVE, the live DoA at once, no past line.
+- `t_rng` (23): Shift + drag on the plot and on a lane add ranges, the clock not changed at all; drawn across the
+  lanes; `[` / `]`; a right click removes one; the bar's Zoom to it (5 % either side, the clock kept), Export...
+  (span "Selected 2 ranges", L0, `BRG_HIST_EXPORT` of the outer span), Heat map on the map (`track=L0`, `spans=`),
+  Clear; the touch toggle; the bar never over the transport at 1600 / 1366 / the phone.
+- `t_file` (19): no switch; "..." -> Open a recording file shows the lists, their x closes them; Layers -> Replay with
+  nothing loaded: the lists; a file (the real receiver's export of the moving drive, `rx_drive.sqlite`) dropped on the
+  MAP: the timeline is the file's, "File: drive_L0.sqlite" over it, the strip's own transport hidden, the window's
+  transport with "Back to live"; the map's badge "File · <time> · Back to live", the live DoA not drawn; the window's
+  Play / Pause play the file, its speed select sets the file's speed, the recording's clock untouched; a range in a
+  file is the file's (no heat map / export / zoom of the recording); Back to live (a real click): the file closed,
+  LIVE; at 1600, 1366 and the phone. A `kraken_bh` and a `kraken_bh_mode` "file" written by the page before stage 4
+  (00a14c61): read without an error, the recording shown, the span and the selected lane kept.
+- `t_map_rx` on the real receiver (24): PAST at places 2 and 6 drawn from the receiver's `pos` of then (two places);
+  the badge; the window closed: the map follows (place 4); Shift + drag: one range over the drive, the clock not
+  moved; Heat map on the map: the receiver's export of L0 with `spans=` (84 rows, positions of the moving station),
+  the clock and the graph unchanged, the map's line "Heat map · D0 ... · Remove" beside the PAST badge with the
+  playhead's bearing still drawn, the strip a line with no transport (also compact, at 1366); Remove: the heat map
+  gone, the ranges and the playhead's bearing stay; "Heat map of the view" with the bearing audio on: loaded, no fetch
+  failure (`t_rp_aud.py`'s "failed to fetch", ported); the badge's LIVE; "Open a recording file..." by real clicks;
+  the receiver's export of the drive dropped on the window: the file in the timeline, its line over it, the badge;
+  Play / Pause and a click on the graph move the file's playhead, not the recording's clock; a DoA log offers no audio
+  (BEARING AUDIO's `baOffered` is for a span of the recording) and nothing is heard; Back to live; no page exception.
+  Found there: a press on the badge's LIVE lost when the badge's words were rebuilt between the press and the release
+  (the fix: words only, `data-k`); the heat map's strip showing its own transport in the compact form (1366).
+- Mutants (`mut_map`, each killed): the live DoA drawn in PAST; the badge's LIVE not returning; a moment asked for a
+  map nobody sees; a stale past line left in LIVE; a range moving the clock; a range drawn over the plot only; Shift +
+  drag not selecting; Back to live leaving the file open; the window's Play playing the recording's clock in a file;
+  the badge rebuilt under a held press.
+- The earlier suites, unchanged and passing: `t_p1` 14, `t_p2` 19, `t_p3` 31 (two checks ported: the menu's heat map
+  of the view is `bhRangeHeat(true)`, the range toggle is in the transport), `t_ln` 33 (its "blocks lit, others dim"
+  check samples two times relative to now and failed twice in about ten runs, on this page and passing on reruns of
+  the same page - a time-of-run dependence of the test, not looked into further), `t_tl_rx2` 15. `t_ln_rx` 8 of 9 on
+  the receiver with tl-rx d9ae4a36 merged: the lanes answer gave D0's three 40-s retunes as ONE merged block (track 0,
+  mhz null, k 4) over a view of ~0.4 s a column - a receiver fault of d9ae4a36 (a retune's short overlap chained into
+  one block), fixed in tl-rx a97ff952: with tl-rx 0f9ef4e0 merged (8357a520, a clean TEST build) `t_ln_rx` 9 of 9
+  (D0's blocks 100.1 / 100.3 / 100.1 with their tracks) and `t_map_rx` 24 of 24. `mut_ln`: 6 killed, "R-shown: an answer for another view kept" survived in the final run - it
+  was killed only by the time-dependent "blocks lit, others dim" check above.
+- The old suites: `t_rp_aud.py` ported into `t_map_rx` (the view's heat map with the audio on; its playing of a
+  history replay's audio is gone - the audio in PAST is the clock's); `t_session.py` retired (it walked the VFO select,
+  Now / End and a history replay in the graph - replaced by the lanes, the clock and stage 4; its surviving subjects,
+  the Earlier lane and a deleted frequency, are `t_ln` / `t_ln_rx`'s); `t_aud_merge.py` retired for the page (its
+  part 3 checked the audio lane's geometry beside the graph before the lanes, `bh-prevh` / `bh-ov`); its receiver
+  parts are the receiver author's.
+- Budgets with the map shown (`t_budget_map`: `t_budget_ln` with the map beside the maximised window, PAST, the
+  playhead's bearing drawn): every scrub move, wheel step and ruler drag step without an answer in its interval within
+  5 ms at 1600 x 1000 and 2560 x 1440, ratio 1 and 2 (scrub p95 1.2-1.8 ms, wheel p95 2.0-2.3, drag p95 1.0-1.3);
+  the map's own draw (`mapDrawNow`, the past bearing included) median 0.5-0.7 ms, max 1.1 ms; it is drawn when the
+  moment changes, not per pointer move.
+
+Not tested: a real touch screen (the toggle by emulated touch only); a real drag-and-drop from the desktop (a
+`DragEvent` with a `DataTransfer` built in the page); an Android app's DoA log in the new flow (the replay engine's
+reading of it is unchanged); a pick's heat map on a frequency several IDs share (the export has no ID filter: the line
+says it is the frequency's); a range's heat map on an archived day.
 
 ### Lanes by decimator, a moments window: the receiver's fix round 1 (2026-12-15)
 
