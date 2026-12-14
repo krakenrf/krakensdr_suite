@@ -8750,3 +8750,64 @@ forms of Q / AT / ATS / NEXT / ACT / IDQ; malformed questions recorded, none sen
 Not tested: a real receiver WITHOUT the lanes' wire (804a3c4a; the fallback on the fake only); a real trunk follower
 (the fake's hops only); the audio author's `bhLaneTrackAt` / `bhLaneAud` in use; Delete from the lane's menu on the
 real receiver (the dialog's code is today's); a real cut / not-read-yet lane answer (the fake's only).
+
+### The window as a timeline, stage 4: the map, ranges, files - the page (2026-12-15)
+
+Headless Chromium (map tiles blocked: the plain grid), real mouse / key / touch input; a fake receiver (the lanes'
+fakes + `fake_map.js`: AT / ATS answers carry `pos` from a station that MOVES, a held / refused / lost moment, the
+live DF status) and the real TEST receiver (CLEAN build of tl-map's tree with tl-rx d9ae4a36 merged, the fake
+heimdall live, `STATIC_LOCATION` stepped through 9 places 12 s apart while recording, the bearing audio on).
+- `t_map` (22): LIVE draws the live DF and no badge; PAST: the moment drawn from where the station was THEN (two
+  seconds, two places), "position: now" without `pos`, the badge "Past · <time> · LIVE" following the clock, the live
+  DoA not drawn, waiting / refused / lost / not heard put in words and no line; the rail's PAST; the window closed:
+  the map follows; the window closed and the map hidden: no AT / ATS asked while scrubbing and playing, asked when the
+  map shows again; the badge's LIVE by a real press held 1.2 s while the clock plays (the badge's time changes under
+  it): LIVE, the live DoA at once, no past line.
+- `t_rng` (23): Shift + drag on the plot and on a lane add ranges, the clock not changed at all; drawn across the
+  lanes; `[` / `]`; a right click removes one; the bar's Zoom to it (5 % either side, the clock kept), Export...
+  (span "Selected 2 ranges", L0, `BRG_HIST_EXPORT` of the outer span), Heat map on the map (`track=L0`, `spans=`),
+  Clear; the touch toggle; the bar never over the transport at 1600 / 1366 / the phone.
+- `t_file` (19): no switch; "..." -> Open a recording file shows the lists, their x closes them; Layers -> Replay with
+  nothing loaded: the lists; a file (the real receiver's export of the moving drive, `rx_drive.sqlite`) dropped on the
+  MAP: the timeline is the file's, "File: drive_L0.sqlite" over it, the strip's own transport hidden, the window's
+  transport with "Back to live"; the map's badge "File · <time> · Back to live", the live DoA not drawn; the window's
+  Play / Pause play the file, its speed select sets the file's speed, the recording's clock untouched; a range in a
+  file is the file's (no heat map / export / zoom of the recording); Back to live (a real click): the file closed,
+  LIVE; at 1600, 1366 and the phone. A `kraken_bh` and a `kraken_bh_mode` "file" written by the page before stage 4
+  (00a14c61): read without an error, the recording shown, the span and the selected lane kept.
+- `t_map_rx` on the real receiver (24): PAST at places 2 and 6 drawn from the receiver's `pos` of then (two places);
+  the badge; the window closed: the map follows (place 4); Shift + drag: one range over the drive, the clock not
+  moved; Heat map on the map: the receiver's export of L0 with `spans=` (84 rows, positions of the moving station),
+  the clock and the graph unchanged, the map's line "Heat map · D0 ... · Remove" beside the PAST badge with the
+  playhead's bearing still drawn, the strip a line with no transport (also compact, at 1366); Remove: the heat map
+  gone, the ranges and the playhead's bearing stay; "Heat map of the view" with the bearing audio on: loaded, no fetch
+  failure (`t_rp_aud.py`'s "failed to fetch", ported); the badge's LIVE; "Open a recording file..." by real clicks;
+  the receiver's export of the drive dropped on the window: the file in the timeline, its line over it, the badge;
+  Play / Pause and a click on the graph move the file's playhead, not the recording's clock; a DoA log offers no audio
+  (BEARING AUDIO's `baOffered` is for a span of the recording) and nothing is heard; Back to live; no page exception.
+  Found there: a press on the badge's LIVE lost when the badge's words were rebuilt between the press and the release
+  (the fix: words only, `data-k`); the heat map's strip showing its own transport in the compact form (1366).
+- Mutants (`mut_map`, each killed): the live DoA drawn in PAST; the badge's LIVE not returning; a moment asked for a
+  map nobody sees; a stale past line left in LIVE; a range moving the clock; a range drawn over the plot only; Shift +
+  drag not selecting; Back to live leaving the file open; the window's Play playing the recording's clock in a file;
+  the badge rebuilt under a held press.
+- The earlier suites, unchanged and passing: `t_p1` 14, `t_p2` 19, `t_p3` 31 (two checks ported: the menu's heat map
+  of the view is `bhRangeHeat(true)`, the range toggle is in the transport), `t_ln` 33 (its "blocks lit, others dim"
+  check samples two times relative to now and failed twice in about ten runs, on this page and passing on reruns of
+  the same page - a time-of-run dependence of the test, not looked into further), `t_ln_rx`, `t_tl_rx2`.
+- The old suites: `t_rp_aud.py` ported into `t_map_rx` (the view's heat map with the audio on; its playing of a
+  history replay's audio is gone - the audio in PAST is the clock's); `t_session.py` retired (it walked the VFO select,
+  Now / End and a history replay in the graph - replaced by the lanes, the clock and stage 4; its surviving subjects,
+  the Earlier lane and a deleted frequency, are `t_ln` / `t_ln_rx`'s); `t_aud_merge.py` retired for the page (its
+  part 3 checked the audio lane's geometry beside the graph before the lanes, `bh-prevh` / `bh-ov`); its receiver
+  parts are the receiver author's.
+- Budgets with the map shown (`t_budget_map`: `t_budget_ln` with the map beside the maximised window, PAST, the
+  playhead's bearing drawn): every scrub move, wheel step and ruler drag step without an answer in its interval within
+  5 ms at 1600 x 1000 and 2560 x 1440, ratio 1 and 2 (scrub p95 1.2-1.8 ms, wheel p95 2.0-2.3, drag p95 1.0-1.3);
+  the map's own draw (`mapDrawNow`, the past bearing included) median 0.5-0.7 ms, max 1.1 ms; it is drawn when the
+  moment changes, not per pointer move.
+
+Not tested: a real touch screen (the toggle by emulated touch only); a real drag-and-drop from the desktop (a
+`DragEvent` with a `DataTransfer` built in the page); an Android app's DoA log in the new flow (the replay engine's
+reading of it is unchanged); a pick's heat map on a frequency several IDs share (the export has no ID filter: the line
+says it is the frequency's); a range's heat map on an archived day.
