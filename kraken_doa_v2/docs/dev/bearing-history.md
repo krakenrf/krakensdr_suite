@@ -5680,8 +5680,8 @@ merged stretch, not known); `bhLaneAud(key)` - the lanes' `aud` columns of a lan
 cols, val: Int16Array}` (per column 0-255, -1 not known) or null (no answer, no audio store).
 
 **The small layout when low** (under 250 px of plots - 1366 x 768 gives ~175; `bhLowFit`, `.bh-low`): the lobe stays
-beside the timeline, the moment text is two lines under it (scrolls in its box), the IDs list is a popover over the
-graph's left opened and closed by its tab (an x in it; closed when the window becomes this low). `.bh-pane-w` clips:
+beside the timeline, the moment text is two lines under it (scrolls in its box), the chips of the IDs heard at the
+playhead one line under that (round 2, L5: the IDs tab and its popover are gone). `.bh-pane-w` clips:
 nothing runs under the transport in any size. The head with the VFO select gone: one line at 1600 x 1000 and at 1366
 x 768 without the IDs control; two at 1366 with it (the IDs control on its own line) - the recording switch and its
 state on the title's line (`bhHeadFit` fits it again there).
@@ -5805,9 +5805,10 @@ map of the view" stays while nothing is selected (`bhRangeHeat(true)`). A file's
 file's, as before): the bar shows only the readout and Clear there.
 
 **What a heat map is of** (`bhRangeSubj`): the selected lane (`track=L<v>`: every frequency it recorded), the filter's
-frequency or an earlier frequency (its track), the pick: the pick's frequency - the export route keeps no single ID,
-so the heat map holds every ID on it, and its line says so (an open question for a later round: an ID filter on the
-route).
+frequency or an earlier frequency (its track), the pick: an X pick on the lanes' wire the selected lane (the one its
+run was found on - `L<v>`), with the filter on the filter's frequency, an I pick (an older receiver) its frequency -
+the export route keeps no single ID, so the heat map holds every ID on it, and its line says so (an open question for
+a later round: an ID filter on the route).
 
 **The heat map on the map** is the replay engine's load of the recording (`bhReplay({t0, t1, spans, subj, sel,
 label})`, `GET bearing_history/export ... &spans=`) with `src.sel` = the ranges it was made of (`lrSelStored` returns
@@ -5884,11 +5885,55 @@ lost the click (found on the real receiver).
 
 Kept: the lists (`#bh-files`, archived days / this receiver's files, `bhFileGone`'s "was closed" notice - a heat map
 fetched while a file is shown still closes it and the lists say which), the replay engine (`lr*`) for a file and a
-range's heat map. Left in others' parts, dead since M4 (theirs to remove): the `src === 'replay'` branches of the lobe
-pane's words and `bhHolds` (the IDs author's lobe pane), `baDownload`'s `bhRpOpen()` branch (BEARING AUDIO).
+range's heat map. Dead since M4 in others' parts: the `src === 'replay'` branches of the lobe pane and `bhHolds` -
+removed at the merge ("The parts merged" below); `baDownload`'s `bhRpOpen()` branch (BEARING AUDIO) stays the audio
+author's.
 
 `kraken_bh` is unchanged (no `mode` member was ever in it); a browser's leftover `kraken_bh_mode` is ignored (tested:
 the page before stage 4 wrote both, with File chosen; this page reads them without an error and shows the recording).
+
+#### The parts merged (round 2: L5 + stage 4)
+
+The IDs as sub-lanes (`tl-ids-s3`) and the map, ranges, files (`tl-map-s4`) were built in parallel on the lanes
+(`tl-lanes-s2`) and merged in `tl-merge`, then the receiver's fix round 2 (`tl-rx`).
+
+**Where the two meet.** The pick has ONE answer, `bhPickSubj()` (the IDs' code): the X handle, on an older receiver
+the I handle of the selected lane's frequency, or null (nothing picked, the pick not checked on this connection yet,
+the view over `span_max`). `bhGSubj()` takes the pick from it, so the graph, the map's moment (`bhMapSubj()`) and a
+range's heat map (`bhRangeSubj`) all name the same subject. A moment's `nok` has one meaning in both parts: the
+answer's `ok` false - the lobe pane says "not known", the map draws no bearing ("could not be read"), the ATS cache
+keeps the seconds as not known. `bhDown`: a Shift (Ctrl / Cmd, or the range toggle) press on the plot or a lane -
+sub-lanes included - starts a range first; a plain press on a sub-lane's name picks, on its ticks scrubs and picks
+at the release under 3 px (`bhUp`). `bhLnLay` / `bhGeom` are the IDs author's (rows and sub-lanes), with stage 4's
+`bhModeNow()` for the old `bhMode`.
+
+**Resolved by hand** (the two conflicts git saw): `bhAtParse`'s I / X branch - the IDs author's `xtrack` and the one
+`nok` both authors added, the map author's note; `bhIdNeed` - `bhModeNow()` with the IDs author's comment. **Merged
+silently and wrong:** `bhIdChipMarks` (new IDs code) still read the removed `bhMode` - a ReferenceError at the first
+chip render on the merged page; now `bhModeNow()`.
+
+**Closed at the merge:**
+- A range's heat map with an X pick on the lanes' wire asked `track=0` ("0.0000 MHz"): `bhIdSubj()` of a lane is
+  `{v: 'L<v>', track: 0, lane: true}`. Now the selected lane's `L<v>` (above, "What a heat map is of").
+- Dead since stage 4 (nothing makes a moment with `src: 'replay'`): `bhHolds` and its two calls in the DoA handler,
+  the lobe pane's replay words and its Live button, `bhMomentLobe`'s replay-row branch, `bhApplyPolar` and
+  `bhUnfreeze` (they acted on a replay moment only) with their calls in `bhSetView` / `bhApplyView` / `bhSync`, the
+  DoA plot's moment marks (`this.marks`, set only by `bhApplyPolar`) and `.bh-doa-tag`, the replay checks in
+  `bhApplyView`, `bhSync` and the frame change.
+- A lane Q's `from` (TL_WIRE point 21: "RLF1" + float64 after the trailer's cov bytes, `L<v>` only): `bhOnBinary`
+  reads it into `H.from`; a cut answer (flag 16) is unknown from exactly there (`H.cutT`, the hatch in `bhDrawHist`
+  and the lane rows' image) - the silent rows newer than it stay known silent. Without it (a receiver before that)
+  the old rule: the older edge of the oldest row with anything in it.
+- **The transport on one line** (`bhTrFit`): the range toggle, the lane, the filter's chip, the IDs button and the
+  pick's chip made it wider than the small layout's pane (1366 x 768: ~570 px; 1600 x 1000 with all three on) - LIVE
+  ran out of sight (at 1366 already with the filter alone before both branches) and the pick's chip shrank to an
+  empty box. It sheds in steps, each only while the one before does not fit (classes `f1`-`f6` on `#bh-tr`):
+  tighter gaps and the chevrons; the span's and the lane's icons; the chips' short names (`data-s`: the pick's ID,
+  the filter's MHz without zeros - the whole names in their tips); the IDs count; how long ago; last a second line -
+  never anything cut. Measured in the next frame (`bhTrFitSoon`), only when what it holds or the layout changed
+  (`bhSizeGen`, the window's width, the texts' lengths) - not per pointer move. The phone wraps as before; the same
+  steps keep it to its two lines. The range bar under 480 px hides the heat map's name too (`.nar2`): one line over
+  the graph's top, not two over its plot.
 
 ## Storage: what a row costs, what compression gives (the study, 2026-11-25)
 
