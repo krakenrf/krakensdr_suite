@@ -266,10 +266,12 @@ public:
     // internal streams of this block (Auto detect, wanted_streams()), copied
     // with it - one queue entry, so the 1 s cap bounds them too. n = 0 with
     // aux: the VFO has no samples this block (the beamformer held them back),
-    // its internal streams still go - they must stay continuous
+    // its internal streams still go - they must stay continuous.
+    // cal: the block is heimdall's noise-source calibration (or the retune
+    // hold), not the antennas - the plugins learn it as kp::Host::calibrating()
     void push(const std::complex<float>* x, size_t n, float rate_hz, double rf_hz, uint64_t pos = NO_POS,
               const std::complex<int16_t>* mc = nullptr, int mc_m = 0, int bw_hz = 0, const AuxStream* aux = nullptr,
-              size_t naux = 0);
+              size_t naux = 0, bool cal = false);
     static constexpr float MC_SCALE = 8192.0f;   // = kp::wire::MC_SCALE
     // a multichannel plugin runs on the VFO's own stream (the pipeline then
     // hands every antenna over; one on an internal stream: StreamWant::mc)
@@ -277,7 +279,7 @@ public:
     // Synchronous processing (offline tests; threaded = false)
     void process(const std::complex<float>* x, size_t n, float rate_hz, double rf_hz, uint64_t pos = NO_POS,
                  const std::complex<int16_t>* mc = nullptr, int mc_m = 0, int bw_hz = 0,
-                 const AuxStream* aux = nullptr, size_t naux = 0);
+                 const AuxStream* aux = nullptr, size_t naux = 0, bool cal = false);
 
     // --- Auto detect's internal streams (StreamWant) ---
     // at most this many widths at once (a VFO in Auto detect)
@@ -420,6 +422,7 @@ private:
         int bw = 0;                              // the VFO's bandwidth (push's bw_hz)
         std::vector<AuxBlock> aux;               // internal streams (push's aux)
         double dur = 0;                          // seconds of signal (the queue's cap)
+        bool cal = false;   // heimdall's calibration noise (kp::Host::calibrating)
     };
     std::atomic<bool> want_mc_{false};
     std::mutex q_mu_;

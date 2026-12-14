@@ -145,19 +145,24 @@ def run(argv, work, cache, plugins, log):
         # command line (CreateProcess appends .exe), and g++ adds none to
         # "-o name.exe.tmp"
         binp = os.path.join(bindir, name + ('.exe' if WINDOWS else ''))
+        # what the binary is built from: the generator, the headers beside it and
+        # the plugin's sources (-I: a generator may #include them - the gnss one
+        # includes the plugin's .cpp files and its tools/gen_<sys>.hpp modules,
+        # dab its dab_gen_*.hpp) - the newest. The .cpp alone kept a stale
+        # binary after a header-only change
+        src_dir = os.path.dirname(os.path.dirname(exe))
+        newest = os.path.getmtime(exe)
+        for d, ext in ((os.path.dirname(exe), ('.hpp', '.h')), (src_dir, ('.cpp', '.hpp', '.h'))):
+            for f in os.listdir(d):
+                if f.endswith(ext) and os.path.isfile(os.path.join(d, f)):
+                    newest = max(newest, os.path.getmtime(os.path.join(d, f)))
         # Windows: plugins/Makefile prebuilds the generators (tools/build/),
         # as a PC running kraken_doa usually has no compiler - an older one
         # is taken too when there is no g++ to rebuild it with
         pre = os.path.join(os.path.dirname(exe), 'build', name + '.exe')
-        # the source's time: the .cpp or a header it can include from its own
-        # folder or its plugin's (-I) - the newest. The .cpp alone kept a
-        # stale binary after a header-only change (dab_gen_*.hpp)
-        src_dir = os.path.dirname(os.path.dirname(exe))
-        src_t = max([os.path.getmtime(exe)] + [os.path.getmtime(os.path.join(d, f)) for d in (os.path.dirname(exe), src_dir)
-                                                for f in os.listdir(d) if f.endswith(('.h', '.hpp'))])
-        if WINDOWS and os.path.exists(pre) and (os.path.getmtime(pre) >= src_t or not shutil.which('g++')):
+        if WINDOWS and os.path.exists(pre) and (os.path.getmtime(pre) >= newest or not shutil.which('g++')):
             binp = pre
-        elif not os.path.exists(binp) or os.path.getmtime(binp) < src_t:
+        elif not os.path.exists(binp) or os.path.getmtime(binp) < newest:
             # a plugin with its own LICENSE (plugins/Makefile): the SDK and
             # pffft only, never the source-available lib/
             libdir = os.path.join(plugins, 'lib', 'build')

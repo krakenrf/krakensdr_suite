@@ -436,6 +436,7 @@ to filter) and shows the one you pick. Any number of VFOs can decode at once.
 | [406 MHz distress beacons](kraken_doa_v2/plugins/beacon406/README.md) | EPIRB / ELT / PLB: beacon ID, country, type, position. Self-tests are shown as tests |
 | [121.5 / 243 MHz distress beacons](kraken_doa_v2/plugins/beacon121/README.md) | ELT / EPIRB / PLB swept-tone homing, also 406 MHz beacons' homers: carrier, sweep, rate, pauses, Morse letter, a bearing per beacon. AM voice and plain carriers are not beacons |
 | [Inmarsat-C / STD-C](kraken_doa_v2/plugins/inmarsat_c/README.md) (L-band satellite, 1530-1545 MHz) | The NCS common channel and the LES TDM channels: network and station identity, EGC SafetyNET / FleetNET messages (navigational and weather warnings, search and rescue, group calls) put together from their packets, repeats shown once |
+| [GNSS](kraken_doa_v2/plugins/gnss/README.md) (L1 1575.42 MHz; BeiDou B1I, GLONASS G1 or NavIC L5 by its Band option) | GPS, Galileo, BeiDou, GLONASS, QZSS, SBAS and NavIC satellites: navigation data, a position and time fix, a bearing per satellite; jammers (kind, strength, bearing) and spoofing checks, Galileo OSNMA authentication too. Needs active GNSS antennas on the bias tees |
 | [Radiosondes](kraken_doa_v2/plugins/radiosonde/README.md) (400-406 MHz) | Weather balloons (RS41, DFM, M10 / M20, iMet, LMS6, MRZ): position, weather data, flight track, a sounding |
 | [ISM devices](kraken_doa_v2/plugins/ism/README.md) (315 / 345 / 433 / 868 / 915 MHz) | About 140 device models: weather stations, tyre pressure sensors, key fobs, alarm sensors, energy meters |
 | [LoRa / Meshtastic / LoRaWAN](kraken_doa_v2/plugins/lora/README.md) | Meshtastic's public default channel (text, node names, positions) and the private channels you enter a key for; the clear headers of everything else |
@@ -448,8 +449,8 @@ to filter) and shows the one you pick. Any number of VFOs can decode at once.
 
 Things to know:
 
-- **Decoders that tune for you.** ADS-B, UAT, the 1030 MHz decoder, AIS and
-  the 406 MHz and 121.5 MHz beacon decoders put the VFO on their own frequency when picked.
+- **Decoders that tune for you.** ADS-B, UAT, the 1030 MHz decoder, AIS,
+  GNSS and the 406 MHz and 121.5 MHz beacon decoders put the VFO on their own frequency when picked.
 - **Whole-band decoders.** ISM, FLARM, LoRa, pulse radar, Digital TV, DAB
   and LTE / NR cells use the tuner's full 2.4 MHz: tune the receiver to the
   band (DAB: to the block, e.g. 12C = 227.360 MHz). Auto detect leaves out ADS-B and any decoder that needs a wider VFO

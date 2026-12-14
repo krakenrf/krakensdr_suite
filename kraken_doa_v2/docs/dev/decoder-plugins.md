@@ -15,7 +15,8 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   gets the VFO's complex baseband at `sample_rate`; `kp::Host`: fact / event /
   valid / audio (8 kHz) + audio_channel (whose talker channel - Voice to
   Text) / voice_state / freq_error / verbose / voice_wanted /
-  time / log, map_point / table_* / message / raw (data log) / talker +
+  time / log, calibrating (heimdall's noise-source bursts / the retune
+  hold: wire CAL 11, see *GNSS*), map_point / table_* / message / raw (data log) / talker +
   talker_end (DoA per radio, see *DoA per talker*) / station / tune
   (retune request, `Info::tunes` plugins only - see *LTE / 5G NR Cell
   Decoder*) / table_detail (a table row's label / value lines) / rf_hz +

@@ -628,6 +628,7 @@ public:
     bool voice_wanted() const override { return voice_wanted_; }
     double time() const override { return array_t_ >= 0 ? array_t_ : samples_ / rate_; }
     double sample_rate() const override { return rate_; }
+    bool calibrating() const override { return cal_; }
     void log(const std::string& t) override { std::cerr << t << std::endl; }
     void spatial(const kp::Spatial& sp) override {
         if (sp.id.empty() || sp.m < 1 || sp.m > 8 || sp.cov.size() != static_cast<size_t>(sp.m * sp.m)) return;
@@ -944,6 +945,7 @@ public:
 
     bool verbose_ = false, voice_wanted_ = false, raw_wanted_ = false;
     double kept_s_ = 0;        // the stream kraken_doa keeps for the packets (OPTION stream_kept; 0 = the default)
+    bool cal_ = false;         // wire CAL: calibration noise
     int audio_channel_ = -1;   // last AUDIO_CHANNEL sent
     bool have_station_ = false;
     double st_lat_ = 0, st_lon_ = 0;
@@ -1153,6 +1155,9 @@ int serve(int argc, char** argv) {
                     break;
                 case kp::wire::VOICE_WANTED:
                     host.voice_wanted_ = !buf.empty() && buf[0];
+                    break;
+                case kp::wire::CAL:
+                    host.cal_ = !buf.empty() && buf[0];
                     break;
                 case kp::wire::SYNC:
                     host.sync_done(buf.data(), buf.size());

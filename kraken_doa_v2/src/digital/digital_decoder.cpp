@@ -51,7 +51,7 @@ constexpr uint32_t W_SAMPLES = 1, W_OPTION = 2, W_RESET = 3, W_VOICE_WANTED = 4,
                    W_SYNC_DONE = 22, W_MAP_POINT = 23, W_MAP_REMOVE = 24, W_TABLE_COLUMNS = 25, W_TABLE_ROW = 26,
                    W_TABLE_REMOVE = 27, W_MESSAGE = 28, W_RAW = 29, W_TALKER = 30, W_TALKER_END = 31,
                    W_TABLE_KEEP = 32, W_TALKER_FORGET = 33, W_AUDIO_CHANNEL = 34, W_SAMPLES_MC = 8,
-                   W_SAMPLES_ARRAY = 9, W_SPATIAL = 35, W_PLOT = 36, W_TUNE = 37, W_TABLE_DETAIL = 38,
+                   W_SAMPLES_ARRAY = 9, W_CAL = 11, W_SPATIAL = 35, W_PLOT = 36, W_TUNE = 37, W_TABLE_DETAIL = 38,
                    W_SPATIAL_REMOVE = 39, W_VIDEO = 40, W_PLOT_EX = 41, W_OPTION_CHOICES = 42, W_TRUNK_SYSTEM = 43,
                    W_TRUNK_CHANNEL = 44, W_CONTROL_CHANNEL = 45, W_GRANT = 46, W_GRANT_END = 47, W_CALL = 48,
                    W_SECRETS = 10, W_PRIVATE = 49, W_STREAM_KEEP = 50;
@@ -227,7 +227,7 @@ struct Runner {
     int64_t retry_ms = 0, started_ms = 0;
     int crashes = 0;
     std::string note;                  // last problem logged (no repeats)
-    int verbose_sent = -1, voice_sent = -1, raw_sent = -1, video_sent = -1;
+    int verbose_sent = -1, voice_sent = -1, raw_sent = -1, video_sent = -1, cal_sent = -1;
     uint64_t station_sent = 0;         // station_gen sent
     double rf_sent = -1;               // kp::Host::rf_hz sent (0 = unknown, -1 = nothing yet)
     std::map<std::string, std::string> opts_sent;   // key (without the id prefix) -> value
@@ -381,12 +381,13 @@ public:
 
     void process(const std::complex<float>* x, size_t n, float rate, double rf, uint64_t pos,
                  const std::complex<int16_t>* mc = nullptr, int mc_m = 0, int bw_hz = 0,
-                 const AuxStream* aux = nullptr, size_t naux = 0) {
+                 const AuxStream* aux = nullptr, size_t naux = 0, bool cal = false) {
         // n = 0 with internal streams: the VFO's samples were held back this
         // block (the beamformer) - only the internal streams' plugins get
         // samples; the VFO stream's state (AFC phase, resamplers, positions)
         // is left as it is, its plugins are only kept up to date
         if (rate <= 0 || (n == 0 && naux == 0)) return;
+        cal_ = cal;
         if (pos == DigitalDecoder::NO_POS) pos = next_pos_;
         next_pos_ = pos + n;
         check_rf(rf);
@@ -646,6 +647,7 @@ private:
     std::map<std::string, uint64_t> totals_;
     std::string detected_;
     float afc_hz_ = 0;
+    bool cal_ = false;   // the block being processed is calibration noise (wire CAL)
     float residual_hz_ = 0;
     float afc_sum_ = 0;
     int afc_n_ = 0;
@@ -1042,7 +1044,7 @@ private:
         r.written = 0;
         r.pos_map.clear();
         if (pi.messages) deliver_message(owner_, true, r.id, "", "", 0);   // get the street data ready
-        r.verbose_sent = r.voice_sent = r.raw_sent = r.video_sent = -1;
+        r.verbose_sent = r.voice_sent = r.raw_sent = r.video_sent = r.cal_sent = -1;
         r.station_sent = 0;
         r.rf_sent = -1;
         r.opts_sent.clear();
@@ -1099,6 +1101,13 @@ private:
             std::string kv = std::string("log_raw=") + (raw ? "1" : "0");
             r.proc->send(W_OPTION, kv.data(), kv.size(), 0);
             r.raw_sent = raw;
+        }
+        // calibration noise (kp::Host::calibrating): before the samples it concerns
+        const int cal = cal_ ? 1 : 0;
+        if (cal != r.cal_sent) {
+            uint8_t b = static_cast<uint8_t>(cal);
+            r.proc->send(W_CAL, &b, 1, 0);
+            r.cal_sent = cal;
         }
         // video plugins: is anyone watching? (kp::Host::video_wanted - they
         // skip the render / encode while not)
@@ -2315,7 +2324,8 @@ void DigitalDecoder::deliver_talker(const TalkerSpan& s) {
 }
 
 void DigitalDecoder::push(const std::complex<float>* x, size_t n, float rate_hz, double rf_hz, uint64_t pos,
-                          const std::complex<int16_t>* mc, int mc_m, int bw_hz, const AuxStream* aux, size_t naux) {
+                          const std::complex<int16_t>* mc, int mc_m, int bw_hz, const AuxStream* aux, size_t naux,
+                          bool cal) {
     // n = 0 with internal streams: the VFO has no samples this block (the
     // beamformer held them back) - its internal streams still go, so they
     // stay continuous
@@ -2340,6 +2350,7 @@ void DigitalDecoder::push(const std::complex<float>* x, size_t n, float rate_hz,
     b.pos = pos;
     b.ns = n;
     b.bw = bw_hz;
+    b.cal = cal;
     b.dur = static_cast<double>(n) / rate_hz;
     if (mc && mc_m >= 2) {
         b.mc.assign(mc, mc + n * static_cast<size_t>(mc_m));
@@ -2499,12 +2510,13 @@ void DigitalDecoder::deliver_video(const VideoFrameReport& f) {
 }
 
 void DigitalDecoder::process(const std::complex<float>* x, size_t n, float rate_hz, double rf_hz, uint64_t pos,
-                             const std::complex<int16_t>* mc, int mc_m, int bw_hz, const AuxStream* aux, size_t naux) {
+                             const std::complex<int16_t>* mc, int mc_m, int bw_hz, const AuxStream* aux, size_t naux,
+                             bool cal) {
     if (reset_pending_.exchange(false)) engine_->reset_all();
     engine_->configure(mode(), options(), plugin_id());
     want_mc_.store(engine_->multichannel(), std::memory_order_relaxed);
     engine_->process(x, n, rate_hz, rf_hz, pos, mc, mc_m, bw_hz, internal_streams_ ? aux : nullptr,
-                     internal_streams_ ? naux : 0);
+                     internal_streams_ ? naux : 0, cal);
 }
 
 void DigitalDecoder::drain(int timeout_ms) { engine_->drain(timeout_ms); }
@@ -2554,7 +2566,7 @@ void DigitalDecoder::run() {
                     s.mc_m = a.m;
                 }
                 engine_->process(b.x.data(), b.x.size(), b.rate, b.rf, b.pos, b.m ? b.mc.data() : nullptr, b.m, b.bw,
-                                 aux, naux);
+                                 aux, naux, b.cal);
             }
         }
         pending = engine_->flush_pending();

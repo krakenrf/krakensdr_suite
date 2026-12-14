@@ -16,7 +16,8 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   *FLARM / OGN*), analog_id (see *Analog FM IDs*; was ctcss), beacon406 (see *406 MHz
   distress beacons*), beacon121 (see *121.5 MHz beacons*), morse (see *Morse / ARDF*), lora (see *LoRa / Meshtastic / LoRaWAN*), wildlife (see
   *Wildlife collars*), rds (see *RDS / RBDS + SCA*), acars (see *ACARS*), vdl2 (see *VDL Mode 2*), dab (see
-  *DAB / DAB+*; multichannel, a talker per transmitter by its TII code), dtv and cells
+  *DAB / DAB+*; multichannel, a talker per transmitter by its TII code), gnss (see
+  *GNSS*; was gps), dtv and cells
   (ARRAY plugins - see *Digital TV* and *LTE / 5G NR Cell Decoder*)
 - Which plugins run in Auto detect is the USER's choice: the "Auto detect"
   tick per plugin in the plugin list (⚙ Setup Settings → Decoders), all on by

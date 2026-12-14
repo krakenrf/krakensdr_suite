@@ -3237,6 +3237,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
 <symbol id="i-phone" viewBox="0 0 16 16"><rect x="4.2" y="1.4" width="7.6" height="13.2" rx="1.5"/><path d="M7 12.2h2"/></symbol>
 <symbol id="i-sos" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.2"/><circle cx="8" cy="8" r="2.7"/><path d="M3.6 3.6l2.5 2.5M12.4 3.6L9.9 6.1M3.6 12.4l2.5-2.5M12.4 12.4L9.9 9.9"/></symbol>
 <symbol id="i-paw" viewBox="0 0 16 16"><path d="M8 8.2c-2 0-3.8 2.2-3.8 3.9 0 1.2 1 1.9 2.1 1.9.7 0 1.1-.4 1.7-.4s1 .4 1.7.4c1.1 0 2.1-.7 2.1-1.9 0-1.7-1.8-3.9-3.8-3.9z"/><circle cx="3.2" cy="6.6" r="1.25" fill="currentColor"/><circle cx="6.1" cy="3.6" r="1.25" fill="currentColor"/><circle cx="9.9" cy="3.6" r="1.25" fill="currentColor"/><circle cx="12.8" cy="6.6" r="1.25" fill="currentColor"/></symbol>
+<symbol id="i-satellite" viewBox="0 0 16 16"><rect x="5.7" y="5.7" width="4.6" height="4.6" rx="0.6"/><path d="M1.2 5.9h3.1v4.2H1.2zM11.7 5.9h3.1v4.2h-3.1zM4.3 8h1.4M10.3 8h1.4M8 5.7V3.6M6.4 2.4a2.3 2.3 0 0 0 3.2 0"/></symbol>
 <symbol id="i-mic" viewBox="0 0 16 16"><rect x="5.8" y="1.4" width="4.4" height="8" rx="2.2"/><path d="M3.4 7.4a4.6 4.6 0 0 0 9.2 0M8 12v2.6M5.4 14.6h5.2"/></symbol>
 <symbol id="i-car" viewBox="0 0 16 16"><path d="M1.6 11.2V8.6l1.7-3.9h9.4l1.7 3.9v2.6zM1.6 8.6h12.8M3.4 11.2v2h2.2v-2M10.4 11.2v2h2.2v-2"/></symbol>
 <symbol id="i-person" viewBox="0 0 16 16"><circle cx="8" cy="2.9" r="1.5"/><path d="M8 5.6v4.6l-2.6 4M8 10.2l2.6 4M4.6 7.6h6.8"/></symbol>
@@ -23688,6 +23689,13 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       const [x, y] = mapProj(la, lo);
       x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y);
     }
+    // x wraps (the map draws the world copy nearest the view): the shortest arc holding every
+    // point - across the antimeridian too (from New Zealand GNSS sub-satellite points east of
+    // 180° made the box the whole world)
+    const xs = ll.map(([la, lo]) => mapProj(la, lo)[0]).sort((a, b) => a - b);
+    let gap = 1 - xs[xs.length - 1] + xs[0], at = 0;
+    for (let i = 1; i < xs.length; i++) if (xs[i] - xs[i - 1] > gap) { gap = xs[i] - xs[i - 1]; at = i; }
+    x0 = xs[at]; x1 = x0 + (1 - gap);
     // margins: labels right of the markers, the zoom buttons, the status line
     const span = Math.max((x1 - x0) / Math.max(1, mapW - 220), (y1 - y0) / Math.max(1, mapH - 130), 1e-9);
     mapState.z = Math.max(MAP_MIN_Z, Math.min(13, Math.log2(1 / (span * 256))));
@@ -24619,6 +24627,13 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       c.beginPath(); c.rect(-2.5, 5, 5, 4); c.fill(); c.stroke();
     } else if (p.k === 'station') {
       c.beginPath(); c.moveTo(0, -8); c.lineTo(7, 6); c.lineTo(-7, 6); c.closePath(); c.fill(); c.stroke();
+    } else if (mapGnssSat(p)) {
+      // a GNSS satellite's sub-satellite point: a satellite - the body in the
+      // VFO's colour, the solar panels in its system's (GNSS_SYS)
+      c.fillStyle = mapGnssSat(p).col;
+      c.beginPath(); c.rect(-10.5, -2.5, 6, 5); c.rect(4.5, -2.5, 6, 5); c.fill(); c.stroke();
+      c.fillStyle = col;
+      c.beginPath(); c.rect(-4, -4, 8, 8); c.fill(); c.stroke();
     } else {
       c.beginPath(); c.arc(0, 0, p.k === 'person' ? 5 : 6, 0, 2 * Math.PI); c.fill(); c.stroke();
     }
@@ -24627,7 +24642,16 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   function mapAltText(p) {
     if (!Number.isFinite(p.a)) return '';
     if (p.k === 'aircraft') return p.a <= 0 ? 'GND' : Math.round(p.a / 0.3048 / 100) * 100 + ' ft';
+    if (p.a >= 100000) return Math.round(p.a / 1000) + ' km';   // a satellite (its sub-satellite point)
     return Math.round(p.a) + ' m';
+  }
+  // a GNSS decoder's satellite point (gnssSat) or null
+  function mapGnssSat(p) { return (p.p === 'gnss' || p.p === 'gps') ? gnssSat(p.i) : null; }
+  // a satellite's second-signal point (G05-L1C, J02-L1S) beside its own: not drawn
+  // (the same sub-satellite point under two labels)
+  function mapGnssDup(p) {
+    const g = mapGnssSat(p);
+    return !!g && !!g.sig && mapPts.has(p.v + '|' + p.p + '|' + p.i.slice(0, p.i.length - g.sig.length - 1));
   }
 
   function mapDrawNow() {
@@ -24669,6 +24693,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const now = Date.now();
     const vis = [];
     for (const [k, p] of mapPts) {
+      if (mapGnssDup(p)) { p.sx = p.sy = undefined; continue; }
       const [x, y] = mapLatLonToScreen(p.la, p.lo);
       p.sx = x; p.sy = y;
       if (x < -60 || y < -40 || x > mapW + 60 || y > mapH + 40) continue;
@@ -24677,7 +24702,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (mapState.trails) {
       c.lineWidth = 1.6;
       for (const [, p] of mapPts) {
-        if (!p.trail || p.trail.length < 2) continue;
+        if (!p.trail || p.trail.length < 2 || p.sx === undefined) continue;
         c.strokeStyle = getDecimatorColor(p.v);
         c.globalAlpha = 0.55;
         c.beginPath();
@@ -24929,10 +24954,18 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
                         device: ['name', 1], path: ['info', 1], cell: ['info', 1], station: ['dist', 1], sonde: ['dist', 1],
                         site: ['name', 1], navaid: ['name', 1], radar: ['name', 1], interrogator: ['name', 1],
                         gs: ['name', 1], flarm: ['dist', 1], sar: ['heard', 1], collar: ['name', 1], node: ['dist', 1],
-                        broadcast: ['name', 1], transmitter: ['name', 1], fox: ['name', 1], talker: ['heard', 1]};
+                        broadcast: ['name', 1], transmitter: ['name', 1], fox: ['name', 1], gnss: ['name', 1],
+                        jammer: ['heard', 1], talker: ['heard', 1]};
   const RDF_SORT_KEYS = {
     vfo: t => t.vfo,
-    name: t => rdfShortName(t).toLowerCase(),
+    // GNSS satellites by system (GPS, Galileo, BeiDou, GLONASS, QZSS, NavIC,
+    // SBAS), then number (G05 before G12; GLONASS slots before the unnamed
+    // channels), the band's jammers / spoofer / DME stations after them
+    name: t => {
+      const g = rdfIsGnss(t) && gnssSat(t.tid);
+      if (g) return '0' + g.order + String(g.n + 100).padStart(4, '0');
+      return (rdfIsGnss(t) ? '1' : '') + rdfShortName(t).toLowerCase();
+    },
     // spatial talkers (sp: [delay, power, ...]): paths by delay, cells by power (strongest first)
     info: t => t.sp ? (t.pl === 'cells' ? -t.sp[1] : t.sp[0])
                     : (rdfKind(t) === 'aircraft' ? t.tid : t.label || '').toLowerCase() || null,
@@ -24953,14 +24986,14 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // and lengths start with the most)
   function rdfSetSort(col) {
     if (!RDF_SORT_KEYS[col]) return;
-    const kinds = rdfKinds(rdfTalkers()), [c, d] = rdfSortOf(kinds);
+    const kinds = rdfListKind(rdfTalkers()), [c, d] = rdfSortOf(kinds);
     mapState.rdfSort = Object.assign({}, mapState.rdfSort, {[kinds]: [col, c === col ? -d : ['tx', 'dur', 'air'].includes(col) ? -1 : 1]});
     mapSave();
     rdfRenderPanel();
   }
   function rdfTalkersListed() {
     const rows = rdfTalkers().map(t => [t, t.pk ? rdfPosCheck(t) : null]);
-    const [col, dir] = rdfSortOf(rdfKinds(rows.map(([t]) => t))), key = RDF_SORT_KEYS[col];
+    const [col, dir] = rdfSortOf(rdfListKind(rows.map(([t]) => t))), key = RDF_SORT_KEYS[col];
     const cmp = (x, y) => typeof x === 'string' ? x.localeCompare(y) : x - y;
     return rows.sort(([a, ca], [b, cb]) => {
       if (!!a.pk !== !!b.pk) return a.pk ? 1 : -1;
@@ -25249,16 +25282,51 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // kinds that report where they are (their decoder's map points, same id):
   // Dist / Δ pos columns, the position check. Some only now and then: LoRa
   // nodes (POSITION packets), DAB transmitters (only an ensemble that sends
-  // its TII database, FIG 0/22)
-  const RDF_POS_KINDS = new Set(['aircraft', 'ship', 'station', 'sonde', 'gs', 'flarm', 'sar', 'node', 'transmitter']);
+  // its TII database, FIG 0/22). GNSS satellites of every system: their
+  // sub-satellite points - the bearing to one is the satellite's azimuth, so
+  // Δ pos is the DF error against the sky
+  const RDF_POS_KINDS = new Set(['aircraft', 'ship', 'station', 'sonde', 'gs', 'flarm', 'sar', 'node', 'transmitter', 'gnss']);
   // what one of their packets is called
   const RDF_PK_UNIT = {beacon: 'pulse pair', device: 'transmission', site: 'slot', sonde: 'frame', navaid: 'block', radar: 'pulse',
                        interrogator: 'interrogation', gs: 'frame', sar: 'burst', node: 'frame', collar: 'pulse',
-                       broadcast: 'group', transmitter: 'null symbol', fox: 'mark'};
+                       broadcast: 'group', transmitter: 'null symbol', fox: 'mark', gnss: 'capture', jammer: 'report'};
   // how a kind is named in "Every ...", counts and the position check
   const RDF_KIND_WORD = {flarm: 'aircraft', gs: 'ground station', sar: 'distress beacon', broadcast: 'broadcast station',
-                         tone: 'analog transmitter', transmitter: 'DAB transmitter', fox: 'Morse transmitter'};
+                         tone: 'analog transmitter', transmitter: 'DAB transmitter', fox: 'Morse transmitter',
+                         gnss: 'satellite', jammer: 'interference source'};
+  // The gnss plugin (was gps) names its satellites by system letter + number:
+  // G05 GPS, E11 Galileo, C19 BeiDou (B1I / B1C), R09 GLONASS (its slot; Rk-2 =
+  // its FDMA channel until string 4 names the slot), J02 QZSS (an L1C/B one
+  // under its C/A number), I10 NavIC, S122 SBAS. A satellite's second signal
+  // has a table row / map point of its own (G05-L1C, J02-L1S) but no talker of
+  // its own (its talker is the satellite's). [system, list order, colour]
+  const GNSS_SYS = {G: ['GPS', 0, '#4fc3f7'], E: ['Galileo', 1, '#ffd54f'], C: ['BeiDou', 2, '#ef5350'],
+                    R: ['GLONASS', 3, '#ce93d8'], J: ['QZSS', 4, '#81c784'], I: ['NavIC', 5, '#ffab91'],
+                    S: ['SBAS', 6, '#b0bec5']};
+  // {sys, name, order, col, n (sort number), sig ('' or the second signal's tag)} or null
+  function gnssSat(id) {
+    const m = /^(?:([GECJI])(\d{2})|(S)(1\d\d)|(R)(\d{2})|(R)k([+-]\d+))(?:-([A-Z0-9]+))?$/.exec(id || '');
+    if (!m) return null;
+    const L = m[1] || m[3] || m[5] || m[7], s = GNSS_SYS[L];
+    // GLONASS: slots 1-24 first, then the channels not yet named (k -7..+6)
+    const n = m[2] || m[4] || m[6] ? +(m[2] || m[4] || m[6]) : 200 + +m[8];
+    return {sys: L, name: s[0], order: s[1], col: s[2], n, sig: m[9] || ''};
+  }
+  function rdfIsGnss(t) { return !!t.pk && (t.pl === 'gnss' || t.pl === 'gps'); }
+  // the DF list's name cell: a satellite's system letter in its system's colour
+  function rdfGnssName(t) {
+    const g = rdfIsGnss(t) && gnssSat(t.tid);
+    return g ? `<b style="color:${g.col}">${digEsc(t.tid.slice(0, 1))}</b>${digEsc(t.tid.slice(1))}` : digEsc(t.tid);
+  }
+  function rdfGnssTip(t) {
+    const g = rdfIsGnss(t) && gnssSat(t.tid);
+    return g ? `${g.name} satellite ${t.tid}${/^Rk/.test(t.tid) ? ' (GLONASS frequency channel k ' + t.tid.slice(2) + ', slot not decoded yet)' : ''}` : '';
+  }
   function rdfKind(t) {
+    // the gnss plugin: satellites by their de-spread covariance ('gnss'), DME
+    // / TACAN stations on L5 (beacons, as the dme plugin's), the rest of the
+    // band's interference - Jammer, CW lines, In-band signal, Spoofer
+    if (rdfIsGnss(t)) return gnssSat(t.tid) ? 'gnss' : /^DME/.test(t.tid) ? 'beacon' : 'jammer';
     // a plugin's spatial talker: a mobile network cell (cells plugin, by
     // its physical cell ID) or a path of a TV signal (dtv plugin with path
     // separation, by delay: a reflection, or another SFN transmitter)
@@ -25284,6 +25352,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   function rdfMapPt(t) {
     const pre = t.vfo + '|', suf = '|' + t.tid;
     for (const [k, q] of mapPts) if (k.startsWith(pre) && k.endsWith(suf) && k.split('|').length === 3) return q;
+    // a GNSS satellite tracked on its second signal alone (L1C, L1S): its point is "G05-L1C"
+    if (rdfKind(t) === 'gnss')
+      for (const [k, q] of mapPts) if (k.startsWith(pre) && q.i && q.i.startsWith(t.tid + '-') && k.split('|').length === 3) return q;
     return null;
   }
   function rdfIcon(t) {
@@ -25301,14 +25372,21 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     // analog FM: a radio's own ID, a selcall / DTMF sequence, a tone / code / burst
     if (k === 'tone')
       return icon(/^(MDC|FleetSync) /.test(t.tid) ? 'id' : /^(DTMF|ZVEI|DZVEI|CCIR|EEA|EIA|NATEL|MODAT) /.test(t.tid) ? 'hash' : 'bell', 't');
+    // the gnss plugin: a satellite; its band's jammers, CW lines, in-band
+    // signals and the spoofer a warning (DME stations on L5: beacons)
     const n = {ship: 'ship', aircraft: 'plane', beacon: 'antenna', device: 'pager', path: 'signal', cell: 'phone', station: 'radio',
                sonde: 'balloon', site: 'tower', navaid: 'bearing', radar: 'radar', gs: 'tower', tone: 'bell', sar: 'sos', node: 'signal',
-               collar: 'paw', broadcast: 'mic', transmitter: 'tower', fox: 'target'}[k];
+               collar: 'paw', broadcast: 'mic', transmitter: 'tower', fox: 'target', gnss: 'satellite', jammer: 'warn'}[k];
     return n ? icon(n, 't') : '';
   }
   function rdfKinds(ts) {   // one word for a list of talkers: the common kind, else 'talker'
     const ks = new Set(ts.map(rdfKind));
     return ks.size === 1 ? [...ks][0] : 'talker';
+  }
+  // the DF list's columns and order: the kind's, and a GNSS VFO's satellites
+  // listed with its jammers / spoofer / DME stations keep the satellites' ones
+  function rdfListKind(ts) {
+    return ts.length && ts.every(rdfIsGnss) && ts.some(t => rdfKind(t) === 'gnss') ? 'gnss' : rdfKinds(ts);
   }
   function rdfPlural(k) { k = RDF_KIND_WORD[k] || k; return k === 'aircraft' ? 'aircraft' : k + 's'; }
   function rdfSigned(x) { const r = Math.round(x * 10) / 10; return (r >= 0 ? '+' : '−') + Math.abs(r).toFixed(1) + '°'; }
@@ -25353,7 +25431,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         const sub = ap ? [ap.cs ? t.tid : '', ap.rest].filter(Boolean).join(' · ') : t.label || '';
         // DME beacons: pulse pairs, ISM devices: transmissions, TETRA / MPT1327
         // sites: slots ... (RDF_PK_UNIT); only some report a position
-        const unit = RDF_PK_UNIT[rdfKind(t)] || 'packet', pos = RDF_POS_KINDS.has(rdfKind(t));
+        // (the gnss plugin's DME stations / jammers: a report per 0.25 s of the band monitor)
+        const unit = (rdfIsGnss(t) && rdfKind(t) !== 'gnss' ? 'report' : RDF_PK_UNIT[rdfKind(t)]) || 'packet', pos = RDF_POS_KINDS.has(rdfKind(t));
         let line = `<b style="color:${getDecimatorColor(t.vfo)}">${rdfIcon(t)}<span>${digEsc(rdfShortName(t))}</span></b>${sub ? ' ' + digEsc(sub) : ''} · ` +
           (t.active ? '<span class="g">heard now</span>' : `heard ${rdfAge(t.age)} ago`) + ` · ${t.tx} ${unit}${t.tx === 1 ? '' : 's'}`;
         if (t.doa !== null) line += ` · bearing ${rdfBearingTxt(t)} (~${t.tx_frames} ${unit}${t.tx_frames === 1 ? '' : 's'} averaged, ${Math.round(100 * t.conf)} %)`;
@@ -25427,8 +25506,10 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
                     broadcast: ['Station (PI)', 'Call sign · PS · MHz', 'Groups'],
                     transmitter: ['TII', 'Ensemble', 'Nulls'],
                     fox: ['ID', 'Fox · callsign', 'Marks'],
+                    gnss: ['Satellite', 'System · direction · C/N0', 'Captures'],
+                    jammer: ['Source', 'Kind · J/N', 'Reports'],
                     talker: ['ID', 'Info', 'Tx']};
-      const head = heads[kinds] || heads.talker;
+      const lkind = rdfListKind(ts), head = heads[lkind] || heads.talker;
       // position columns while a listed talker has a reported position (its
       // decoder's map point + the station): kinds that can report one (not DME
       // beacons / ISM devices / sites / navaids / radars / interrogators) -
@@ -25442,7 +25523,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       // with it the table was 377 px in the 370 px list and Nulls was cut
       // off. The label goes into the row's tooltip (and the line above)
       const noInfo = posCols && kinds === 'transmitter';
-      const [scol, sdir] = rdfSortOf(kinds);
+      const [scol, sdir] = rdfSortOf(lkind);
       const th = (col, text, tip) => `<th data-sort="${col}" title="${tip ? digEsc(tip) + ' - ' : ''}Sort by this column (again: reversed)">` +
         `${text}${col === scol ? (sdir > 0 ? ' ▲' : ' ▼') : ''}</th>`;
       tl = '<table><tr><th></th>' + (multi ? th('vfo', 'VFO') : '') + th('name', head[0]) + (noInfo ? '' : th('info', head[1])) +
@@ -25458,7 +25539,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         tl += `<tr class="t${k === tsel ? ' sel' : ''}" data-k="${digEsc(k)}" title="${digEsc(tip)}">` +
           `<td class="air">${t.active ? '●' : ''}</td>` + (multi ? `<td>D${t.vfo}</td>` : '') +
           (air ? `<td><b>${rdfIcon(t)}<span>${digEsc(ap.cs)}</span></b></td><td class="dim">${digEsc(t.tid)}</td>`
-               : `<td><span class="clip nm" title="${digEsc(t.tid)}">${rdfIcon(t)}<span>${digEsc(t.tid)}</span></span>` +
+               : `<td><span class="clip nm" title="${digEsc(rdfGnssTip(t) || t.tid)}">${rdfIcon(t)}<span>${rdfGnssName(t)}</span></span>` +
                  (t.sp && t.sp[3] && rdfKind(t) === 'path' ? '<span class="ref" title="The main (strongest) path: the other paths\' delays are counted from it">main</span>' : '') + '</td>' +
                  (noInfo ? '' : `<td class="dim"><span class="clip" title="${digEsc(t.label || '')}">${digEsc(t.label || '')}</span></td>`)) +
           (posCols ? `<td class="n">${c ? (c.km < 10 ? c.km.toFixed(1) : Math.round(c.km)) + ' km' : ''}</td>` : '') +
@@ -30372,7 +30453,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     }
     for (const [k, p] of mapPts) {
       const nm = String(p.l || p.i), pn = digShort(digName(p.p));
-      add(`${nm} ${p.i} ${pn} d${p.v}`, nm, {ic: SRCH_KIND_IC[p.k] || 'decoder', n: nm, d: `D${p.v} ${pn}${p.l && p.l !== p.i ? ' · ' + p.i : ''}`,
+      add(`${nm} ${p.i} ${pn} d${p.v}`, nm, {ic: mapGnssSat(p) ? 'satellite' : SRCH_KIND_IC[p.k] || 'decoder', n: nm, d: `D${p.v} ${pn}${p.l && p.l !== p.i ? ' · ' + p.i : ''}`,
                                              lat: p.la, lon: p.lo, z: Math.max(mapState.z, 11), sel: () => { mapSel = k; }});
     }
     for (const L of aimLayers) {
