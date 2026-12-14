@@ -855,6 +855,13 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .bh-tr .bh-aud .btn {padding:0 5px}
 .bh-tr .bh-aud .btn.w {color:var(--warn-t2);border-color:var(--warn-m)}
 .bh-tr .bh-aud .btn[aria-disabled="true"] {opacity:.55}
+/* (they give way first - P7: a narrow transport on one line - the window at 1024 px, PAST's longer clock - drops Skip
+   silence, a narrower one both; their states stay as they were. Under 768 px the transport wraps: both shown) */
+.bh-tr {container-type:inline-size}
+@media (min-width:769px) {
+  @container (max-width:440px) { .bh-tr .bh-aud #bh-skip {display:none} }
+  @container (max-width:400px) { .bh-tr .bh-aud {display:none} }
+}
 .bh-navmsg {font-size:11px;color:var(--warn-t2);line-height:1.3}
 .bh-navmsg:empty {display:none}
 .bh-row .btn[hidden] {display:none}
