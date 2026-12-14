@@ -8122,3 +8122,48 @@ a walk stuck inside the run - then the receiver was fixed.
   history keep what was recorded: the point of the overlapped packet stays (its bearing and its packet count),
   and the bearing computed again is a further point at the same air time, counted as one packet. A talker with
   nothing left has no further point. Not corrected here; known, not measured.
+
+### The window as a timeline, stage 1: the page (2026-12-15)
+
+Built on `tl-page` (P1 the graph turned and one view owner, P2 the clock and the transport, P3 scrubbing and
+playing; P4 - the audio driven by the clock - not built, see "The window as a timeline"). Tests in headless Chromium
+with real mouse, wheel, touch and key input (CDP `Input.*`), first on a STRICT fake receiver (the earlier jobs'
+`fake_rx2` + `fake_nav`, plus `fake_ats`: the frequency's stored seconds - gaps on request -, BRG_HIST_ATS per
+TL_WIRE 3 with its 120 s limit and refusal, moment answers delayed / held and released in reverse / dropped /
+refused), then the real TEST receiver (CLEAN builds, ports 295xx, exe `kdtl_b`; the fake heimdall live; the store
+seeded with `seed_ids.py p25`: 2 h of a P25 frequency ending a minute before, an earlier frequency):
+
+- `t_p1` (14 checks): the maximised graph wide; the wheel zooms around the pointer (the time under it kept); Shift +
+  wheel earlier, a sideways wheel later; a ruler drag of 100 px = 100 px of time; the edge mark of the present; the
+  presets menu (focus, 10 min, All = ~30 days following); LIVE re-attaches; touch: a pinch halves the span around the
+  middle, a two-finger drag pans.
+- `t_p2` (19): every transition of the clock - LIVE at the start; Play in LIVE = PAST at the view's start, playing,
+  the rail marked; 1x ~1 s a second, 8x ~8; Space on the graph pauses; Right / Left one column; Home; L back to LIVE;
+  a pan in LIVE keeps LIVE (the view not following), LIVE re-attaches with the zoom kept; playing into the present
+  becomes LIVE; the time readout opens go-to (focus in its date), Go = PAST at the moment, the view centred; previous
+  heard = the playhead at the run's start; an earlier frequency = PAST at its last second, playing ends there
+  paused ("End of this recording"); LIVE from there.
+- `t_p3` (26): a click = PAST at the pointer, the lobe plot "Past ·" and the moment text, the DoA display not fed
+  (a stand-in plot counts its updates); a drag follows the pointer at <= 10 questions a second; held answers
+  released in reverse: the last click's shown; a dropped answer: "waiting" after 300 ms, said after 1.5 s, asked
+  again, shown, the words gone; a refusal said in words and asked again after 5 s; a ruler drag pans and leaves the
+  playhead; playing 1x without `play`: ~1 BRG_HIST_AT a second, the lobe at the playhead's second; across a gap:
+  "nothing heard then" inside it; with `play`: ATS windows (<= 120 s, strict form), ~no AT, the lobe follows at 8x;
+  an ATS refusal falls back to AT; the "..." menu holds the heat map; touch: a tap and a one-finger drag scrub.
+- `t_tl_rx` on the real receiver (15 checks, twice): the receiver of 804a3c4a (R-old: no `play` - one AT a second)
+  and `tl-rx` (`play` on - ATS windows): the capability, LIVE with D0's live lobe, the earlier frequency = PAST at
+  its last second with a real moment, a click, playing 1x and 8x (the lobe at the playhead's second; <= 10 questions
+  a second), previous heard (the receiver's walk), playing to the end of the recording, LIVE, Space / L.
+- Budgets (`t_budget_tl`, TL_SPEC 6: the page's work per input event incl. the draws until the next event), 1600 x 1000
+  and 2560 x 1440 maximised, pixel ratio 1 and 2, 60 IDs' traces: a pointer move while scrubbing median 1.0-1.4 ms,
+  p95 3.8-4.7 ms; a wheel step median 1.3-1.5, p95 1.8-2.8; a ruler drag step median 0.7-1.0, p95 0.9-2.3. An event in
+  whose interval an answer arrived (a histogram while dragging - at most one per 300 ms - or a moment) costs that
+  answer's work too: p95 8-19 ms, the graph's image built anew for the new histogram (measured apart, not the
+  event's; the most at 2560 x 1440). Moment questions: <= 10 a second (`BH_AT_GAP` 100 ms, one out at a time).
+- Mutants (`run_mut`, one per rule, each killed by the test that guards it): any answer pinned
+  (R-shown), a lost moment never asked again (R-wait), a recording's moment fed to the DoA display (R-live: killed
+  once `t_p3` fed a stand-in plot - the fake has no DoA display, the first check could not see it), playing past an
+  earlier frequency's end (R-clock), the pump unthrottled (R-budget), Space not playing (R-key), no ATS with `play`.
+
+Not tested: the audio (not driven by the clock yet); seed profiles other than `p25` on the real receiver; a
+reconnect while PAST on the real receiver (the fake's `bhReconnect` path only; the close's pause by code).
