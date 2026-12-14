@@ -2630,7 +2630,7 @@ archive leave `idblk` rows the readers skip. Nothing it does corrupts or wipes e
   when the subject's frequency is another one by any route (the selector, the active VFO followed, a retune, a
   takeover, a reload) it is the whole signal and both are forgotten; a subject not resolved yet (an earlier
   frequency's list or the status not here, a VFO not listed yet) changes nothing and forgets nothing.
-- Each view has ONE owner of its end (`bhEndOwner` = the picked ID's, the earlier frequency's or the VFO's;
+- (Until 2026-12-15 - replaced by ONE view for every subject, `bhViewSet`: "The window as a timeline".) Each view had ONE owner of its end (`bhEndOwner` = the picked ID's, the earlier frequency's or the VFO's;
   `bhEndOf`, `bhSetEnd`, `bhEndHome`, `bhVfoEndSet`): every writer - wheel, drag, the pan buttons, Now / End, the
   span select, a takeover - goes through it. Outside the owner a view's end is written only where that view is
   made: a pick (`bhIdPick`; `bhIdEndOfPick` when its check answers, only a view the user has not set), an earlier
@@ -3893,7 +3893,7 @@ and the words). The design: R1 - R5, R8, R9 of the round's brief.
   `bhLayout` / `bhLayoutClasses`): a two-button switch in the panel's top
   line after "Bearings ?". Live is this receiver's recording - the live
   waterfall, the graph following the present, rewinding, a replay of a
-  span (the Replay button) while recording goes on. File is a log to
+  span (the Replay button; since 2026-12-15 the "..." menu's "Heat map of the view on the map") while recording goes on. File is a log to
   analyse - with none shown, two lists (`#bh-files`): "On this receiver"
   (the files in `doa_recordings/`: `#rec-list` with Open / Download /
   Delete; stage 2 adds the archives) and "On this computer" (Open a DoA
@@ -4970,7 +4970,7 @@ maximised (the panel is the pane) - the controls' form as chosen (Less / More).
   close button, the VFO part on at most two rows with the IDs' control alone on the second; whole signal, a pick, the
   X view, maximised) at 1280 / 1366 / 1600.
 
-**Go to a date and time** (no wire; the clock `#bh-gobtn` beside the span select, its popover `#bh-gopop` -
+**Go to a date and time** (since 2026-12-15 opened by the transport's time `#bh-clk` and moving the playhead - "The window as a timeline"; until then: no wire; the clock `#bh-gobtn` beside the span select, its popover `#bh-gopop` -
 `bhPopToggle('go')`, the page's own popover with `popDismiss`: Esc / a press outside close it, the focus back on the
 button). A date and a time field (`type=date` / `time`, seconds) in local time as the graph shows times, filled with the
 view's middle when it opens; Enter in either field or Go goes (`bhGoDo`): the fields -> the receiver's clock
@@ -4984,7 +4984,7 @@ the frequency's first while not known). Before it: the view's bottom at its firs
 ..."); in the future: Now ("That is in the future: now") - an earlier frequency its End. Not a date: "Not a date and
 time", nothing moves. The words go to the side's status line `#bh-navmsg` (`bhNavSay`, `role=status`, 8 s); the
 moment gone to is marked on the graph for 2.5 s (`bhNavMarkSet` / `bhNavMarkDraw`: a bracket in the gutter, a faint
-band). Every move goes through the end's owner (`bhNavEnd` -> `bhSetEnd`), so the VFO's own view stays as it was under
+band). Every move goes through the end's owner (`bhNavEnd` -> `bhSetEnd`; since 2026-12-15 `bhViewSet`, one view), so the VFO's own view stays as it was under
 a pick or an earlier frequency (`t_go`). Shown only where it acts (`bhNavCan`): Live, coherent mode, the recording's
 graph - not in File mode, not while a replay is the graph (its timeline has the transport's own keys), not outside
 coherent mode. Also on an older receiver (no wire). Decision: not for a replay - its axis is the replay's playing
@@ -5101,7 +5101,7 @@ asked twice (`t_fix2b` on the fake with the new keys). An older receiver: no but
 - The X view (`bhXOn`: `bhUi.idx` {tid, pl} = the pick's, the pick the graph's, the capability): the graph's subject
   `X<plugin>.<hex>` (`bhGSubj`; `bhIdIsH` takes `I` and `X` - every ID-history path: its histogram, its moment, the
   caption "<name> on every frequency", previous / next and the overview). Its end is the pick's (the 'id' owner,
-  `bhUi.id.t1`) - decision: a mode of the pick, not a fourth owner; unlike a pick on an earlier frequency it may
+  `bhUi.id.t1`; since 2026-12-15 the one view, `bhViewSet`) - decision: a mode of the pick, not a fourth owner; unlike a pick on an earlier frequency it may
   follow the present (heard now on another frequency: `bhEndOf` / `bhSetEnd` / `bhEndHome` test `!bhXOn()` beside
   `bhTkOn()`). ONE rule for its end wherever it is set - turned on, loaded with the page (fix round 1, F5: `bhXEnd`,
   written through `bhSetEnd`): from where the ID was heard ANYWHERE (IDW's newest `last`, waited for -
@@ -5170,6 +5170,93 @@ and the X view at 1600 x 1000 maximised and 2560 x 1440 ratio 1 and 2 (the page 
 (6.0 before) and 3.4 at 2560 ratio 1 (8.8 before); at ratio 2 the scaled draw itself remains (`bhDrawHist` 4-6 ms).
 Round 2: a wheel step drew the graph twice - once in the handler, once in the frame's draw (`flushDraw`); the wheel's
 zoom now only marks the draw (`bhDrawSoon`), one draw per step.
+
+### The window as a timeline (2026-12-15)
+
+Stage 1 of the timeline (TL_SPEC, Carl's request of 2026-12-15: "the Bearings window as a timeline"): the graph
+turned, ONE clock with a transport, scrubbing and playing at the playhead. The subject is still picked the old way
+(the VFO select, its earlier frequencies, the IDs) - lanes by decimator are stage 2, ID sub-lanes stage 3, the map at
+the playhead and range actions stage 4.
+
+**The graph turned.** Time runs left to right, the present at the right; the bearing axis is vertical (N E S W or
+front / right / back / left at the left, `bhAxisBV`); the bearing histogram of the view is a strip at the graph's
+left; under the plot ONE lane row for the subject (heard / not heard / not recorded, as the old act strip) with the
+audio line under it, then the time ruler. The drawing code keeps its own frame: `bhGeom()` returns the TURNED frame
+(x = bearing, y = time back from the view's end, as before the turn) plus the real rectangles in `g.R`; `bhPlotT`
+sets the canvas transform (a clockwise quarter turn), `bhRealT` restores it; text is always drawn in the real frame
+(`bhRealOf`). `bhPos` gives both frames and the zone ('m' the plot, 'act' the lane row and audio line, 'ruler',
+'marg'). The live waterfall is gone: `#bh-wf` is the lobe plot (`bhDrawWf`) - in LIVE the VFO's newest MUSIC frame in
+blue (`BH_LIVE_COL`), else the moment shown in amber (`BH_MOMENT_COL`); its caption "Live ·" / "Past ·" / "Moment ·"
+(pointing) / "Replay ·".
+
+**The view: ONE owner, `bhViewSet(t1, span)`.** The visible range is `bhRange()` = [t1 - span, t1] with t1 =
+`bhNow()` while following (`bhLive()`), else `bhUi.t1`. Every writer - the wheel (zoom around the pointer), a drag on
+the ruler, Shift + wheel / a sideways wheel, a pinch / two-finger drag, the presets menu (`#bh-zoombtn`: 10 min, 1 h,
+6 h, 24 h, 7 d, All; `bhSetSpan`), the overview strip, previous / next heard (`bhNavEnd`), go-to, a pick, an earlier
+frequency chosen, LIVE, the playhead kept in view while playing (`bhPlayKeep`) - goes through it. ONE view for every
+subject (decision: the old per-subject ends - `bhSetEnd`, `bhEndHome`, `bhVfoEndSet`, `bhEndOwner` - are gone; a
+view does not jump when the subject changes, except where the old rule moved it: an earlier frequency chosen ends at
+its last second, a pick moves to its last heard unless that is in view). A t1 within max(1.5 s, span / 500) of the
+present follows it. Panning or zooming never moves the playhead. `kraken_bh` gains `v: 2` and the view; for
+today's page (`R-old`) the view is mirrored into the old `tk.t1` / `id.t1`; an old record without `v` is read as
+before (its `tk.t1` / `id.t1` become the view).
+
+**The clock: ONE owner, `bhClockSet(o)`.** `bhClk` (globals block) = {live, t, play, speed}: LIVE (the playhead is
+the present) or PAST (a moment of the recording, paused or playing at 1x / 2x / 4x / 8x). `bhClockSet` alone changes
+it - `{live: true}`, `{t}`, `{play}`, `{speed}` - and alone renders the transport (`bhTrRender`), the rail's mark
+(`railSync`), starts / stops the play tick (`bhPlayTick`, 100 ms: t += elapsed x speed, at most 1 s a tick), keeps
+the playhead in view while playing (`bhPlayKeep`: past the right edge the next stretch, a jump centred), asks the
+playhead's moment (`bhClockMoment`) and draws. Where playing ends: a subject recorded now plays into the present and
+becomes LIVE; an earlier frequency or an ID not heard now ends at its newest second (`bhClkEnd` from `bhNavBounds`),
+paused, "End of this recording" in `#bh-navmsg`. Play in LIVE starts at the view's start. Entering or leaving PAST
+changes nothing outside the window (R-live): the recording, the VFO's live audio, the MUSIC DoA display and the map
+stay live - a moment of the recording is drawn in the window only (`bhApplyPolar` / `bhHolds` act for a file
+replay's playhead only; the map's moment lobe `bhMapDraw` is gone until stage 4 draws the playhead there with its
+badge). Closing or hiding the window does not change the clock; the rail's Bearings entry shows a clock mark while
+PAST (`rail-brg-n.past`, its title the playhead's time). A socket that closes pauses playing (PAST stays at its
+moment); a reconnect keeps the subject, the view, the clock and the kept moment (`bhReconnect` re-asks a question
+that was out once).
+
+**The transport** (`#bh-tr`, under the plots, across the window; hidden while a file / a replay is the graph - that
+has the strip's own): previous heard (`#bh-prevh`, `bhNavGo(-1)`), play / pause (`#bh-play`, `bhPlayToggle`), next
+heard (`#bh-nexth`), the speed (`#bh-speed`), the playhead's time (`#bh-clk`: "Live · 01:02:03", in PAST the time and
+"(12 min ago)", `bhAgoTxt`; a press opens the go-to popover `#bh-gopop`), the status line `#bh-navmsg`, and LIVE at
+the right end (`#bh-live`, `bhGoLive`: the clock to LIVE and the view following, the zoom kept; lit in LIVE). Gone:
+the span select, the go-to button, Now / End, the Earlier / Later buttons, the Replay button and its estimate
+(`bhRpBtn`, `bhRpEstimate`). Previous / next heard walk as before and move the playhead to the run found (its start);
+Go moves the playhead to the moment typed (outside the recording: its nearest edge, said; in the future: LIVE).
+Keys with the focus in the window (`bhClockKey` on `#info-body-brg`; not in a field or a list; Space not on a
+button): Space play / pause, Left / Right one graph column, Shift + Left / Right previous / next heard, Home the
+view's start, End or L LIVE. The graph takes the focus on a press (`tabIndex` 0).
+
+**Pointing, scrubbing, the moment.** Pointing (a mouse over the plot or the lane row) shows that moment in the lobe
+plot and the moment text, as before; a press or a drag there (the left button, one finger) moves the playhead
+(`bhScrubTo`: PAST; playing holds while the pointer holds the playhead and goes on from there); a drag on the ruler
+pans; the right / middle button drag pans; Select / Ctrl + drag selects as before. In PAST the kept moment `bhPin`
+is the playhead's: a press asks it with the bearing pointed at (`bhHistPin`: the strongest second of the row there,
+with its IDs); everything else that moves the clock asks the playhead's second (`bhClkAsk`: `BRG_HIST_AT` over that
+one second, bearing -1). While playing with `brg_hist.play` in a status on THIS connection (`bhPlayCap`; unknown from
+the socket's close to its first status) `BRG_HIST_ATS` windows ahead of the playhead (`bhAtsPump`: [s, s + 120) - the
+receiver's most - the next one when the playhead is within 10 s x the speed of the window's end, one out at a time,
+lost after 4 s), each second cached as the `BRG_HIST_AT` answer of it (`bhOnAts` -> `bhAtParse`; a second without an
+entry is "nothing heard then"; the newest 6 s are asked one by one - still being written); without it one
+`BRG_HIST_AT` per second shown. An `_ATS` refusal turns windows off for the connection (one moment a second). The
+moment questions share one pump (`bhAtPump`, `BH_AT_GAP` 100 ms: at most ~10 a second, one out at a time, the newest
+waiting wins); an answer is shown only for the key asked last (subject, seconds, bearing, frame - R-shown), a late
+one is only cached. R-wait: the question the playhead waits for (`bhClkW`, globals) marks the lobe plot "waiting…"
+after 300 ms; unanswered after `BH_AT_LOST` (1.5 s) the window says "The receiver did not answer - trying again" and
+asks again (then 3 s, 4.5 s, at most every 5 s); a refusal says "The receiver could not give this moment (<its
+words>) - trying again" and asks again after 5 s; the words stay up at least 2 s and go when the moment comes. Esc
+no longer lets the playhead's moment go (the clock is not Esc's; LIVE does). The "..." menu (`#bh-morebtn` /
+`#bh-morepop`) keeps what Replay did: "Heat map of the view on the map" (`bhReplay()`, the loader unchanged - the
+graph is then that replay's timeline, the strip under it closes it).
+
+**The audio** (P4 of the work order) is NOT driven by the clock yet: the recorded audio is still heard only with a
+loaded replay of the recording (now opened from the "..." menu), as in bearing-audio.md; PAST playing is silent,
+LIVE audio is today's.
+
+**Budgets** (TL_SPEC 6; measured on the dev machine, headless Chromium, the strict fake receiver): see the test
+history, "The window as a timeline".
 
 ## Storage: what a row costs, what compression gives (the study, 2026-11-25)
 

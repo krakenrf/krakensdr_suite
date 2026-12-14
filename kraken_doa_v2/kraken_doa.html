@@ -4924,7 +4924,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
               </div>
             </div>
             <div class="bh-pane bh-pane-h">
-              <div class="bh-cap fx" id="bh-h-cap" title="Bearing (across) over time (down, newest at the top), weighted by the DoA confidence. Point: that moment; click: keep it; drag (any button): earlier / later; wheel: zoom. Select on, or Ctrl + drag: select timeframes"><span class="t">History</span></div>
+              <div class="bh-cap fx" id="bh-h-cap" title="Bearing (down) over time (across, newest at the right), weighted by the DoA confidence. Point: that moment; click or drag: the playhead there; a drag on the time ruler or Shift + wheel: earlier / later; wheel: zoom. Select on, or Ctrl + drag: select timeframes"><span class="t">History</span></div>
               <!-- the whole recording of the graph's subject (brg_hist.nav; bhOvDraw): heard as density, the view a bracket -->
               <canvas id="bh-ov" class="bh-ov" tabindex="0" role="slider" aria-label="The whole recording: where the view is" title="The whole recording of what the graph shows, oldest at the left: green where it was heard (brighter: more of the time), hatched where the receiver's answer does not reach (not known); the bracket is the graph's view. Click: the view there; drag the bracket: move it; keys: Left / Right, Home / End" hidden onpointerdown="bhOvDown(event)" onpointermove="bhOvMove(event)" onpointerup="bhOvUp()" onpointercancel="bhOvUp()" onkeydown="bhOvKey(event)"></canvas>
               <canvas id="bh-hist" tabindex="-1" aria-label="Bearing history graph"></canvas>
@@ -43121,21 +43121,22 @@ function bhSameDay(a, b) { return new Date((a - bhClockOff) * 1000).toDateString
 function bhDeg(b) { return (Math.round(b * 10) / 10).toFixed(1) + '°'; }
 // the panel title's ? (infoRenderTabs): how the two plots are read and used
 function bhHelp() {
-  return helpTip('<b>Live</b>: every MUSIC frame of the VFO, newest at the top.<br>' +
-    '<b>History</b>: the bearing (across) over time (down, newest at the top), weighted by the DoA confidence, ' +
-    'kept on the receiver up to the size limit. The strip on the left: green = the signal was there, dark = not ' +
-    '(squelch closed), hatched = not recorded; the strip below: the bearings of the span shown. ' +
-    'The magenta line (Peak line): the strongest bearing of each row.<br>' +
-    '<b>Point</b> at either plot: that moment\'s lobe in the DoA display and on the map, from where the station was then. ' +
-    '<b>Click</b>: keep that moment when the pointer leaves (Esc or Live: live again).<br>' +
-    '<b>Drag</b> (any button; one or two fingers on touch; Shift + wheel): earlier / later. <b>Wheel</b>: zoom. ' +
+  return helpTip('<b>The lobe</b> (left): in LIVE the VFO\'s newest MUSIC frame (blue); in the past the moment at the playhead, or the one pointed at (amber).<br>' +
+    '<b>History</b>: the bearing (down) over time (across, newest at the right), weighted by the DoA confidence, ' +
+    'kept on the receiver up to the size limit. The row under it: green = the signal was there, dark = not ' +
+    '(squelch closed), hatched = not recorded; the strip at its left: the bearings of the time shown. ' +
+    'The magenta line (Peak line): the strongest bearing of each column.<br>' +
+    '<b>Point</b> at the graph: that moment\'s lobe. <b>Click or drag</b> on the graph or the row under it: the playhead goes there (the past - the MUSIC DoA display and the map stay live).<br>' +
+    '<b>The transport</b> under the graph: previous heard, play / pause, next heard, the speed, the playhead\'s time (press it to type a date and time), <b>LIVE</b> back to the present. ' +
+    'Keys: Space play / pause, Left / Right one column (Shift: previous / next heard), Home the start of the view, End or L: LIVE.<br>' +
+    '<b>Wheel</b>: zoom around the pointer; <b>Shift + wheel</b>, a sideways wheel or a drag on the time ruler: earlier / later; touch: pinch, two-finger drag. The time button: 10 min ... All. ' +
     '<b>Select</b> on, or <b>Ctrl + drag</b> (Cmd on a Mac): select timeframes for the heat map.<br>' +
-    'The violet lane left of the plot (when the receiver records audio with the bearings): when the VFO\'s audio was recorded. ' +
+    'The violet line under the row (when the receiver records audio with the bearings): when the VFO\'s audio was recorded. ' +
     'A replay with <b>Audio</b> on plays it in step; <b>Mark</b> (M) puts the transmission heard last into the selected timeframes - the lane lights it in amber.<br>' +
-    '<b>A replay</b> (Replay: the span the graph shows, from the recording; Open, or a log dropped here or on the map): the graph shows ' +
+    '<b>A replay</b> (the ... menu: Heat map of the view on the map; Open, or a log dropped here or on the map): the graph shows ' +
     'the replay\'s bearings instead - its signal, on its own timeline (long pauses shortened, marked with their length) - and is its timeline: ' +
     'point or click to go there (or drag along its timeline under the graph); its controls are under the graph (keys there: Space, arrows, Home / End). Close returns to the recording. ' +
-    'The live plot stays live.', true);
+    'The live lobe stays live.', true);
 }
 
 // --- the receiver's status ---------------------------------------------------
@@ -45165,11 +45166,11 @@ function bhMomentLine(c, o, xa, xb, x0, mw, y, pinned) {
 }
 // The caption says what the graph shows: the recording (live, following the present or not) or
 // a replay - its signal, its span, thinned or not (amber, the replay icon)
-const BH_CAP_TIP = 'Bearing (down) over time (across, newest at the right), weighted by the DoA confidence. Point: that moment; click: keep it; drag (any button): earlier / later; wheel: zoom. Select on, or Ctrl + drag: select timeframes';
+const BH_CAP_TIP = 'Bearing (down) over time (across, newest at the right), weighted by the DoA confidence. Point: that moment; click or drag: the playhead there; a drag on the time ruler or Shift + wheel: earlier / later; wheel: zoom. Select on, or Ctrl + drag: select timeframes';
 const BH_CAP_TIP_RP = 'The replay\'s bearings (down) over its time (across, newest at the right; long pauses shortened, marked with their length), weighted by each row\'s confidence - made from the replay\'s rows here in the browser. Point or click: the replay goes there (a drag along the timeline under it too); drag on the graph (any button): earlier / later; wheel: zoom. The replay\'s Close returns to the DoA recording';
 const BH_CAP_TIP_ID = 'One ID\'s own bearings (down) over time (across, newest at the right): each second it was heard, weighted by its confidence. ' +
                       'The row under the graph: hatched = not recorded (no VFO on the frequency), dark = recorded but the ID not heard, green = heard. ' +
-                      'Point: its bearing then; click: keep it; drag: earlier / later; wheel: zoom. Pick it again in the IDs list (or Whole signal) for the frequency\'s graph';
+                      'Point: its bearing then; click or drag: the playhead there; a drag on the time ruler: earlier / later; wheel: zoom. Pick it again in the IDs list (or Whole signal) for the frequency\'s graph';
 const BH_CAP_TIP_EVERY = 'Every ID\'s bearings over time: a line each, in its colour (the IDs list\'s), over the whole signal (dimmed). ' + BH_CAP_TIP;
 function bhCap(html, rp, tip) {
   const cap = $id('bh-h-cap');
