@@ -5769,23 +5769,36 @@ struct Worker {
             if (v < 0) continue;   // (the earlier lane: one block per track and stretch)
             // neighbouring blocks each narrower than a column: one block, track 0, k of them
             std::vector<B> o;
-            // (fix round 1, C6: blocks of one lane that overlap - rebuilt runs, at minute resolution, of a decimator that
-            // changed frequency within a minute; a clock step - are one block too: a lane is one frequency at a time,
-            // never two blocks over the same second. A live retune overlaps by a few seconds - the frames of the old
-            // frequency still on their way -: an overlap under LANE_CLIP_S starts the newer block where the older
-            // ends, both keep their tracks; rebuilt runs overlap by whole minutes)
+            // (fix round 1, C6; round 2, B2) blocks of one lane never overlap - a lane is one frequency at a time. A live
+            // retune overlaps by a few seconds (the old frequency's frames still on their way): under LANE_CLIP_S the
+            // newer block starts where the older ends - the divider at the old frequency's last second -, both keep
+            // their tracks. A longer overlap (rebuilt runs, at minute resolution, of a decimator that changed frequency
+            // within a minute; a clock step back) is not known in its order: ONLY the overlap is a block of track 0,
+            // k 2; before and after it each block keeps its track
+            std::vector<B> nv;
             for (B x : out) {
-                if (!o.empty() && x.a < o.back().b && o.back().b - x.a < LANE_CLIP_S && x.b > o.back().b) x.a = o.back().b;
-                const bool nar = static_cast<double>(x.b - x.a) < w;
-                if (!o.empty() && x.a < o.back().b) {
-                    o.back().b = std::max(o.back().b, x.b);
-                    o.back().k += x.k;
-                    o.back().narrow = o.back().narrow && nar;
+                if (!nv.empty() && x.a < nv.back().b && nv.back().b - x.a < LANE_CLIP_S && x.b > nv.back().b) x.a = nv.back().b;
+                if (nv.empty() || x.a >= nv.back().b) {
+                    nv.push_back(x);
                     continue;
                 }
+                // (three at once: the part of x over the pieces before the last is in an overlap block already)
+                if (x.a < nv.back().a) x.a = nv.back().a;
+                if (x.b <= x.a) continue;
+                B A = nv.back();   // (x.a < A.b, A.a <= x.a)
+                nv.pop_back();
+                if (x.a > A.a) nv.push_back({A.a, x.a, A.track, A.k, false});
+                const int64_t e = std::min(A.b, x.b);
+                nv.push_back({x.a, e, 0, std::max(2, A.k + x.k), false});
+                if (x.b > e) nv.push_back({e, x.b, x.track, x.k, false});
+                else if (A.b > e) nv.push_back({e, A.b, A.track, A.k, false});
+            }
+            // neighbouring blocks each narrower than a column: one block, track 0, k of them
+            for (const auto& x : nv) {
+                const bool nar = static_cast<double>(x.b - x.a) < w;
                 if (nar && !o.empty() && o.back().narrow && static_cast<double>(x.a - o.back().b) < w) {
                     o.back().b = std::max(o.back().b, x.b);
-                    o.back().k += 1;
+                    o.back().k += x.k;
                     continue;
                 }
                 o.push_back(x);
