@@ -5688,7 +5688,7 @@ struct Worker {
     }
     // BRG_HIST_LANES: which decimator recorded which frequency when, per column what was heard and what has audio.
     // Answered on this thread, its audio columns then on the audio store's reader (baud::lane_audio) - reply from there
-    void lanes_q(uint32_t req, int64_t t0, int64_t t1, int cols, Reply reply) {
+    void lanes_q(uint32_t req, int64_t t0, int64_t t1, int cols, Reply reply, uint64_t page = 0) {
         const int64_t st0 = steady_ms();
         flush();
         const NavFiles nfq(this);
@@ -5915,7 +5915,7 @@ struct Worker {
             for (const auto& [tr, iv] : t)
                 for (const auto& [a, b] : iv) groups.back().push_back({tr, a, b});
         }
-        if (!baud::lane_audio(t0, t1, cols, from, std::move(groups), finish)) finish(false, {});
+        if (!baud::lane_audio(t0, t1, cols, from, std::move(groups), finish, page)) finish(false, {});
     }
     // BRG_HIST_ACT of a lane (L<vfo>): BRG_HIST_ACT's answer (binary type 12 sub 4) - vfo -1, track 0; 0:0 its runs' span
     std::string lane_activity(uint32_t req, const Subj& s, int64_t t0, int64_t t1, int rows) {
@@ -9689,7 +9689,7 @@ bool query(const std::string& cmd, Reply reply, uint64_t page) {
             const int64_t t0 = tt[0], t1 = tt[1];
             if (cols < 16 || cols > 2000 || t1 <= t0) return false;
             if (t1 - t0 > 400LL * 86400) return refuse(req, "BRG_HIST_LANES", "lanes: at most 400 days a question");
-            return post_question(page, 7, Q_LANE, [=] { if (g_worker) g_worker->lanes_q(req, t0, t1, cols, reply); });
+            return post_question(page, 7, Q_LANE, [=] { if (g_worker) g_worker->lanes_q(req, t0, t1, cols, reply, page); });
         }
         if (cmd.rfind("BRG_HIST_ATS:", 0) == 0) {
             // BRG_HIST_ATS:<req>:<subject>:<t0 s>:<t1 s>[:<frame>] - every stored second's moment answer (a window to play)
