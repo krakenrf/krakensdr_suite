@@ -5636,6 +5636,33 @@ select's choices follow what plays (`bhSpeedOpts`, rebuilt only when the set cha
 (`bhClockKey` -> `lrKey`, as the file's graph had): Space play / pause, Left / Right the file's previous / next ROW
 (`lrStep` - a file is rows, not seconds of a store: a row is its step), Home / End its start / end, L back to live
 (closes the file; End stays the file's end as on its graph). A key the graph handled already is not handled twice.
+*The user's review's smaller findings (the fix round after the reviews, G5):*
+- The lane menu's Earlier counts FREQUENCIES (`bhLnNFreq`: distinct tracks, else MHz) - it said "44 frequencies" for
+  7 frequencies in 44 blocks.
+- Go-to (`bhGoDo`) never refuses a time the timeline can show: only the store's oldest second bounds it; a subject
+  with nothing then is said ("D2: nothing recorded then - its recording starts ..."; an ID: "first heard ...") and the
+  playhead goes there all the same (before: clamped to the selected lane's first second).
+- The range toggle (`#bh-selbtn`): a drag makes ONE range and the toggle goes off, said ("Range selected: a - b (the
+  range button is off again ...)"); a tap on a range removes it, a tap elsewhere scrubs (before, every later tap on a
+  phone made a 1-s range).
+- The chips under the lobe are the IDs of the playhead's SECOND: paused, the clock's second is asked with its IDs
+  (`bhClkAsk` -> `bhAtOf(..., !bhClk.play)`; a pause re-asks the same second with them); playing (the window's ATS
+  answers carry no IDs) or a second without a bearing, the traces' row only up to `BH_ID_ROW_MAX` = 10 s wide, else the
+  chips say "IDs of this second: zoom in" (`bhIdCoarse`) - at 24 h a chip of an ID heard a minute away pressed to
+  "Not heard there".
+- The IDs button is shown whenever the window can show IDs (`bhIdNeed() && bhIdCap()`); an empty list says "No ID
+  heard on this lane in the view" (or "this frequency").
+- The sub-lanes' last row: "N more" in the gutter only (the row is the list's press); over the plot nothing but a
+  warning (zoom in, a part not read) - "press: the IDs list" was written across the plot.
+- The audio Download of a lane (`baDownload`: the Export's `L<v>`, or All VFOs with a lane as the subject): the lane's
+  track at the playhead, or at the first selected range's middle (`bhAudTrackAt`), one frequency a file; the note under
+  the button (`#dr-x-aud-note`, `baDlSay`) and the window's readout say which frequency it holds. Before: the VFO's
+  current track (a lane that had retuned: another frequency's audio).
+- "On how many frequencies" per entry of the IDs list: shown where the wire gives it - a LANE's list (`hs`: the row's
+  last column, the tag and N, its tip "On N of the lane's frequencies in the view"); a picked entry from its IDW check
+  (every decimator and earlier). A single frequency's list (the filter, an earlier frequency - the reviewer's
+  `s17_idlist` was the 154.43 MHz filter) has no per-ID frequency count on the wire: it would take one IDW question per
+  entry, so the count comes with the pick (its chip and the list's head), not per row - not built.
 
 **Pointing, scrubbing, the moment.** Pointing (a mouse over the plot or the lane row) shows that moment in the lobe
 plot and the moment text, as before; a press or a drag there (the left button, one finger) moves the playhead
