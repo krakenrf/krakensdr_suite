@@ -700,9 +700,14 @@ unaffected): `magic` uint32 0x33544852, `frame` uint32 (as applied: 0 as
 recorded, 1 relative, 2 GPS course, 3 compass, 4 fixed), `flags` uint32 (1
 some rows came from archives, 2 an archive of the span could not be read - for
 an ID's own history also a stored row this receiver cannot decode -, 4
-some rows lack the frame's heading), `arch_t1` f64 (the newest archived
-second, 0 none), `trimmed` f64, then `rows` u8 coverage (the share of the
-row's seconds with frames that had the frame's heading, 255 = all).
+some rows lack the frame's heading, 16 a lane's answer cut by its read
+limit), `arch_t1` f64 (the newest archived second, 0 none), `trimmed` f64,
+then `rows` u8 coverage (the share of the row's seconds with frames that had
+the frame's heading, 255 = all). A lane's answer (`L<vfo>`, section 4) then
+carries `magic` uint32 0x31464C52 ("RLF1") and `from` f64 (epoch s, where
+reading stopped; `t0` when not cut): rows newer than `from` whole, the row
+holding it partial, older rows empty - draw them as unknown. Check the
+length (`>=`) before reading it: other answers end at the coverage bytes.
 
 Sub `2`, a live frame: `vfo` int32, `seq` uint32, `t_ms` f64, `freq_hz` f64,
 `peak` f32 (deg), `conf` f32, `hdg` f32 (NaN = none), `flags` uint32 (1
