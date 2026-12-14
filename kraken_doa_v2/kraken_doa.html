@@ -43344,7 +43344,9 @@ function bhOnLanes(m) {
   bhLn.img.clear();
   bhLn.sig = '';
   if (bhLn.again) bhLnWant(0, true);
-  if (bhLn.follow) { const F = bhLn.follow; bhLn.follow = null; if (F.tr) bhLnFollowTrack(F.tr, F.t, true); else bhLnFollowRun(F.a, F.b); }
+  // (a follow waiting for the lanes: tried with the first answer whose span holds its time - an answer asked before the
+  // view moved to it does not, and would give it up)
+  if (bhLn.follow) { const F = bhLn.follow, ft = F.tr ? F.t : F.a; if (ft >= t0 - 1 && ft <= t1 + 1) { bhLn.follow = null; if (F.tr) bhLnFollowTrack(F.tr, F.t, true); else bhLnFollowRun(F.a, F.b); } }
   bhReconcile();
 }
 // a refusal (over 400 days, a malformed form): said on the lanes; asked again with the next view or minute
@@ -43554,6 +43556,7 @@ function bhLnDraw(c, g, H, t1, span) {
 // Earlier lane's block at t (the nearest one; its track). The filter stays (its subject; another lane lit)
 function bhLnSelect(L, t) {
   if (!L) return;
+  bhLn.follow = null;   // (a lane chosen: a follow still waiting for the lanes is over)
   const was = bhLnSelKey(), gsWas = bhGSubj();
   if (L.earlier) {
     if (!bhTkCap()) return;
@@ -43618,7 +43621,14 @@ function bhLnFollowTrack(tr, t, again) {
   if (cur && has(cur)) return;
   const to = L.find(l => !l.earlier && has(l)) || L.find(l => l.earlier && has(l));
   if (to) { bhLnSelect(to, t); return; }
-  if (bhLnOn() && !again) bhLn.follow = {tr, t};
+  // (the lanes of that time not here yet: when they come; here and no block names it - a stretch the receiver merged
+  // of several frequencies: said, nothing selected - no lane is guessed)
+  const A = bhLn.ans, here = !!A && t >= A.t0 - 1 && t <= A.t1 + 1;
+  if (bhLnOn() && !again && !here) { bhLn.follow = {tr, t}; return; }
+  if (bhLnOn()) {
+    const e = bhTk.list && bhTk.list.find(x => x.track === tr);
+    bhNavSay(`${e ? (+e.mhz).toFixed(4) + ' MHz' : 'Its frequency'} is on no lane at ${bhTime(t, true)}: the lanes show several frequencies merged there`);
+  }
 }
 // The track of the selected lane's block at t (0: none, a merged stretch of several frequencies, not known) - for
 // the audio heard at a playhead time (bearing-audio.md: bhAudTrackAt answers from it)
@@ -46802,7 +46812,10 @@ function bhOnAts(m) {
   if (String(m.h) !== String(f.gs) || f.gs !== bhGSubj() || f.fr !== bhLiveFrame()) { bhAtsPump(); return; }   // (asked for what is no longer shown)
   const at = Array.isArray(m.at) ? m.at : [];
   let end = f.t1;
-  if (m.cut || m.ok === false) end = at.length ? Math.min(f.t1, Math.floor(+at[at.length - 1].t) + 1) : f.t0;
+  // (an ID's points' archive unreadable - ok false of an I / X handle: its seconds without a point are NOT KNOWN, said
+  // so - not asked again and again; a lane's ok false: not read yet - asked again)
+  const nok = m.ok === false && !!f.idh;
+  if (m.cut || (m.ok === false && !nok)) end = at.length ? Math.min(f.t1, Math.floor(+at[at.length - 1].t) + 1) : f.t0;
   const got = new Set(), keyOf = sec => `${f.gs}:${sec}:${sec}:-1:${f.fr}`;
   for (const e of at) {
     const sec = Math.floor(+e.t);
@@ -46813,7 +46826,7 @@ function bhOnAts(m) {
     got.add(sec);
   }
   // (the seconds of the window with nothing stored: nothing recorded then)
-  for (let sec = f.t0; sec < end; sec++) if (!got.has(sec)) bhAtCache.set(keyOf(sec), {vfo: f.vfo, idh: f.idh, t_ms: (sec + 0.5) * 1000, src: 'hist', gap: true, key: keyOf(sec), track: f.track, gs: f.gs});
+  for (let sec = f.t0; sec < end; sec++) if (!got.has(sec)) bhAtCache.set(keyOf(sec), {vfo: f.vfo, idh: f.idh, t_ms: (sec + 0.5) * 1000, src: 'hist', gap: true, key: keyOf(sec), track: f.track, gs: f.gs, nok});
   while (bhAtCache.size > Math.max(BH_AT_KEEP, 2 * BH_ATS_WIN + 50)) bhAtCache.delete(bhAtCache.keys().next().value);
   if (end > f.t0) {
     const H = bhAts.have && bhAts.have.gs === f.gs && bhAts.have.fr === f.fr && bhAts.have.t1 === f.t0 ? bhAts.have : null;
@@ -48151,10 +48164,12 @@ function bhIdBrgTxt(b) { return b === null || b === undefined || !Number.isFinit
 // a row: colour | name | latest bearing | last heard | on how many of the lane's frequencies (a lane's list: hs)
 function bhIdRowHtml(e, L, sel) {
   const t = bhIdTk(e), col = rdfTidColor(e.id), name = rdfTalkerName(t), kind = rdfKind(t);
-  const ap = kind === 'aircraft' ? rdfAirParts(t) : null, nf = Array.isArray(e.hs) ? e.hs.length : 0;
+  const ap = kind === 'aircraft' ? rdfAirParts(t) : null, nl = Array.isArray(e.hs) ? e.hs.length : 0;
+  // (on how many frequencies: the picked ID's from its check (IDW - every decimator and earlier), else the lane's)
+  const W = sel ? bhXW() : null, nw = W && Array.isArray(W.tracks) ? Math.max(W.tracks.length, +W.total || 0) : 0, nf = nw || nl;
   const tip = `${name}${ap && ap.rest ? ' · ' + ap.rest : ''}${!ap && e.label && !name.includes(e.label) ? ' · ' + e.label : ''} - ${RDF_KIND_WORD[kind] || kind}` +
               (e.plugin ? ` (${e.plugin})` : '') + `\n${L.mode === 'dir' ? 'In the recording' : 'In the view'}: ${BH_NUM.format(+e.pts || 0)} s heard, ${bhTime(+e.f, true, true)} – ${bhTime(+e.l, true, true)}` +
-              (nf ? `\nOn ${nf} of the lane's frequencies in the view` : '') + `\nLatest bearing ${bhIdBrgTxt(e.brg)}; recorded: ${bhTime(+e.first, false, true)} – ${bhTime(+e.last, false, true)}` +
+              (nw ? `\nHeard on ${nw} frequencies in the recording (every decimator and earlier)` : nl ? `\nOn ${nl} of the lane's frequencies in the view` : '') + `\nLatest bearing ${bhIdBrgTxt(e.brg)}; recorded: ${bhTime(+e.first, false, true)} – ${bhTime(+e.last, false, true)}` +
               (sel ? '\nPicked - press again to let it go' : '\nPress: pick it - its history on the graph; previous / next heard and playing follow it');
   return `<div class="bh-idr${sel ? ' sel' : ''}" role="option" aria-selected="${!!sel}" tabindex="-1" data-h="${digEsc(e.h)}" title="${digEsc(tip)}"><i class="bh-idc" style="background:${col}"></i>` +
          `<span class="bh-idn">${rdfIcon(t)}<span>${digEsc(name)}</span></span><span class="bh-idb">${bhIdBrgTxt(e.brg)}</span>` +

@@ -2548,7 +2548,7 @@ archive leave `idblk` rows the readers skip. Nothing it does corrupts or wipes e
   histogram at the open (after AUTH), the IDs' questions after the status; a frequency known to hold IDs is not
   probed again (its list and traces come with the histogram's question); a click's question out on the old socket
   is asked again whole (its row, its part).
-- The control (`#bh-idm`, next to the frequency selector): Whole signal / Every <kind> (N) / the picked ID
+- (Since 2026-12-15 ("IDs as sub-lanes", the timeline's round 2 L5) the control, the IDs tab and the list pane are gone: the IDs are sub-lanes under the selected lane, chips at the playhead and the IDs list popover - see that part.) The control (`#bh-idm`, next to the frequency selector): Whole signal / Every <kind> (N) / the picked ID
   (`bhUi.idm`, `bhUi.id`). N = the span's IDs (the list's `total`) - only from an answer to the filter typed
   ("N found" with a filter; no count while that answer is out: a list of another filter is not the span's); the
   kind named as the DF panel's "Every ..." (`rdfKinds`: aircraft, radio, device ...; "talker" when mixed).
@@ -2574,7 +2574,7 @@ archive leave `idblk` rows the readers skip. Nothing it does corrupts or wipes e
   move; a lost answer is asked again); while they are out none are drawn (the dimmed heat); a filter matching
   nothing: none, at once. 'p' one ID: the graph's subject is its handle (`bhGSubj` ->
   `BRG_HIST_Q:..:I<track>.<hex>:..`), the caption names it ("<name> on <frequency>", tooltip `BH_CAP_TIP_ID`).
-- The list (the live pane's IDs tab - `#bh-ptabs` Live | IDs N; the pane 1.35x wider while it shows; on an earlier
+- (Gone since 2026-12-15, L5: the popover `#bh-idpop` holds the list.) The list (the live pane's IDs tab - `#bh-ptabs` Live | IDs N; the pane 1.35x wider while it shows; on an earlier
   frequency below the polar plot): the span's IDs from `IDQ` on the graph's grid (max 300, "N of M" over that),
   each row: the colour, the DF panel's name (`rdfTalkerName`) with its icon, the bearing of its latest point in
   the span (the graph's frame), the time it was last heard, a 48-px activity strip (its trace's rows, else its
@@ -2688,7 +2688,7 @@ archive leave `idblk` rows the readers skip. Nothing it does corrupts or wipes e
   is picked, Delete's that it deletes the whole signal and every ID; nothing claims to be the ID's. Replay's
   pre-check (`bhRpEstimate`, "too long for a replay") works with a pick: the ID's histogram's watched seconds
   (`mon`) are the frequency's.
-- The live frames (`BRG_HIST_LIVE`): not subscribed while the IDs tab stands in the live plot's place (a page that
+- The live frames (`BRG_HIST_LIVE`; since 2026-12-15 no IDs tab - always subscribed in LIVE): not subscribed while the IDs tab stands in the live plot's place (a page that
   does not show it does not fetch it); the Live tab subscribes again and the receiver sends its ring first
   (LIVE_ROWS a VFO, `seq` 0): the waterfall is whole at once. The replay's estimate keeps the last frame rate seen.
 - The frequency select (P20): as wide as "D0 1090.0000 MHz" (its frequency and unit) where the top line has the
@@ -5323,6 +5323,11 @@ asked twice (`t_fix2b` on the fake with the new keys). An older receiver: no but
 
 **An ID on every frequency** (`bhX*`; the wire `BRG_HIST_IDW` and the `X<plugin>.<hex>` subject, NAV_WIRE section
 1; hidden without `brg_hist.ids.across` - `bhXCap`, the last status's; asked only with this connection's).
+Since 2026-12-15 (L5, "IDs as sub-lanes" below) an X pick is simply THE pick: the X view as a mode, `#bh-idm`'s
+"every frequency" option, the X traces (`bhXTrPump`, the colours `bhXColsFor`) and the list pane `#bh-xl` are gone
+with their code; IDW, the end rule (`bhXArm` / `bhXEnd`), the X moment, the refused X history and `bhUi.idx` below
+still hold. What the X list said is in the IDs list popover's head (the frequencies heard on, each a filter button)
+and a row's frequencies column.
 - Where it was heard: `BRG_HIST_IDW:<req>:<plugin>:<hex>` for the picked ID (`bhXSync`, from the list's render and a
   1 s tick, never per draw): once per pick, again when the status's `tracks_ver` changed and at most once a minute
   (`bhX.w`). Used only as the answer to the question out (req) and for the ID text AND plugin asked (an answer of
@@ -5578,6 +5583,68 @@ state on the title's line (`bhHeadFit` fits it again there).
 
 Owners: the lanes `bhLn` (`bhOnLanes` writes the answer, `bhLnBuild` the list); the selection `bhUi.vfo` / `bhUi.tk`
 / `bhUi.flt` (`bhLnSelect`, `bhLnFilter`, `bhLnFilterOff`); the view and the clock as before.
+
+#### IDs as sub-lanes (round 2, L5)
+
+The IDs live on the timeline (TL_SPEC 4; work order TL_PAGE4): the IDs tab, the IDs select `#bh-idm`, the list
+pane, Every ID's traces, the every-frequency (X) view and the low layout's IDs popover are gone with their code.
+The section "IDs in the history" of the BEARING HISTORY script (the render part "the IDs on the timeline" before
+`bhInit`).
+
+**What is asked** (`bhIdSubj` / `bhIdCmd` / `bhIdSync`, debounced as before - one question per view and subject,
+the newest wins, never per pointer move): the selected decimator's lane: `BRG_HIST_IDQ` / `BRG_HIST_IDT` of
+`L<vfo>` in span form (the list is the probe: no `0:0` probe, no check, no find for a lane; a view over
+`span_max` asks nothing and the sub-lanes say "zoom in"); the frequency filter and the Earlier lane: `T<track>`
+as before; without `brg_hist.lanes` (an older receiver): the VFO's current track's per-track forms (probe, list,
+traces). The traces (64) are asked only when the list has IDs; with a pick its X handle is first in the handle
+list, then the busiest. Answers are taken by req and subject key (`bhId.sk`): an answer of another lane is dropped.
+
+**Sub-lanes** (`bhIdSubIds`, `bhLnLay`, `bhIdSubDraw`): under the selected lane (after its audio row) one thin row
+per ID heard on it in the view - the busiest first (`bhIdBusy`: points in the span, `L._busy` cached per answer;
+the pick moved to the top), its name at the left, ticks where heard (the traces' runs, `bhIdRuns`) in the ID's
+colour (`rdfTidColor`). The lanes and sub-lanes take at most 55 % of the canvas: two lanes first, then up to
+BH_SUB_FIRST (6) sub-lanes, then the other lanes, then more sub-lanes up to BH_SUB_MAX (12); a row 9-14 px
+(BH_SUB_H / BH_SUB_BIG), the lanes' rows 14-20 px (BH_ACT / BH_ACT_BIG). A last row (BH_SUB_MORE) says "N more"
+(press: the IDs list), "N of M listed" (the receiver's list cap, R-part), "a part (read limit)", "not read yet",
+"ticks: n of N" or "zoom in" - only when it has something to say. A press on a row's name or a click (under 3 px
+of movement) on its ticks picks the ID (`bhIdSubPress`; `bhDown` / `bhUp`); a press on the last row opens the
+list. The geometry (`bhGeom().L.subs`, `bhLnSubAt`, `bhPos().sub`) is computed with the layout, never per pointer
+move.
+
+**Chips** (`#bh-chips` under the lobe, `bhIdChips` from `bhIdMarksAt`): the IDs heard at the playhead (LIVE: the
+newest 10 s or a trace row; a kept or pointed moment of the lane: its AT answer's IDs, else the traces' row there; a
+picked ID's moment: the lane's traced IDs at its time - nothing is asked for them), at most 8 then "+N",
+each "name bearing°" in its colour, `aria-pressed` for the pick; a press picks (`bhIdChipClick`). In the low layout
+they are one line that scrolls sideways.
+
+**The pick** (`bhIdPick`, `bhIdUnpick`; ONE for the window): a press on a row, a chip or a list entry. With the
+every-frequency forms (`bhIdX()`: `brg_hist.ids.across`, the plugin in `[a-z0-9_]`) the pick is the ID's X handle
+`X<plugin>.<hex>`: window-wide - selecting another lane, the filter or a VFO keeps it. The graph's subject
+(`bhGSubj`) is then its X handle: the graph shows the ID's own history on every frequency (its trace), the other
+sub-lanes are dimmed and its row outlined; the lobe shows its bearing at the playhead (an X moment, `bhAtParse`).
+Previous / next heard and playing ask NEXT / ACT of the X handle and select the lane of what is found
+(`bhLnFollowTrack(track, t)`: the decimator whose block holds that track at t, else Earlier; deferred once until the
+lanes' answer comes). Checked and its frequencies read through `BRG_HIST_IDW` (`bhXSync`, 1 s tick, once per pick and
+when `tracks_ver` moves); a complete empty answer means gone - said, and let go; nothing else lets go of it but
+the x. The transport shows it as a chip "1203 · Unit 1203 x" (`#bh-pchip`, amber while unconfirmed); its x lets go
+(the lane's graph again). Remembered in `kraken_bh` as before (`id` = ID text + plugin + the frequency heard last,
+`idx` = {tid, pl}) - the page at 804a3c4a reads it as its pick on that frequency, and its own saved pick is restored
+here (R-old). An older receiver (no `across`): the pick is the I handle on the VFO's current track, tied to that
+frequency as before. An AT / ATS answer of an I / X handle with `ok: false` (the points' archive could not be read)
+says "Not known: the receiver could not read the ID's points there" - never "not heard".
+
+**The IDs list** (`#bh-idbtn` in the transport with the lane's count, or "N more"; the popover `#bh-idpop`,
+`bhIdRender`): the head "N aircraft / units" and "on this lane" (or the frequency), "N of M listed" under a cap or
+a cut; with a pick: "Heard on" and its frequencies (from IDW), each a button that filters the window to it
+(`bhLnFilter`); a search (`#bh-idq`, sent as the IDQ filter - the sub-lanes follow it; cleared when the list
+closes); rows: colour, the icon and name, latest bearing, last heard, on how many frequencies (`tag` icon + the
+entry's per-track handles `hs`). A listbox: arrows / Home / End / Enter as before, the first row focused on open.
+
+**Where the old IDs view's things are now**: the select's modes (Whole signal / Every <kind> / the ID) - the
+sub-lanes show every ID's activity and a press picks, the x lets go; Every ID's traces - the sub-lanes' ticks; the
+IDs list (pane) - the popover; the X list's frequencies - the popover's head "Heard on" and a row's frequencies
+column; the low layout's IDs popover - the same popover; the moment's IDs line - the chips; "N of M" - the
+sub-lanes' last row and the popover's head; the latest bearing and last heard - the popover's rows and the chips.
 
 ## Storage: what a row costs, what compression gives (the study, 2026-11-25)
 
