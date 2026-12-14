@@ -27,6 +27,7 @@
 
 #include "signal_processing/fm_demodulator.hpp"
 
+#include <array>
 #include <chrono>
 #include <complex>
 #include <cstdint>
@@ -112,6 +113,13 @@ void feed_voice(int vfo, const float* x8k, size_t n);
 // the reader thread; false = malformed (no answer). One question per page is
 // queued: a newer one replaces a waiting older one (that one gets no answer)
 bool query(const std::string& cmd, std::function<void(std::string)> reply, uint64_t page);
+
+// (lanes by decimator, bearing_history's BRG_HIST_LANES) per group of pieces (track, a s, b s) - a lane's runs - the share
+// of each of cols columns of [t0, t1) s with stored audio: 2 hex digits a column ("--" for one starting before from),
+// to done on the reader thread (have false: no audio store - the answer has no "aud"). false: not queued (done not called)
+using LanePiece = std::array<int64_t, 3>;
+using LaneAudioDone = std::function<void(bool have, std::vector<std::string> hex)>;
+bool lane_audio(int64_t t0, int64_t t1, int cols, int64_t from, std::vector<std::vector<LanePiece>> groups, LaneAudioDone done);
 
 // GET /bearing_audio: parse the query parameters (false: 400 + *err)
 struct Fetch {

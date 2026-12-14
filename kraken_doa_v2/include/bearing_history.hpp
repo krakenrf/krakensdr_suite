@@ -222,6 +222,8 @@ std::vector<std::string> live_rows(int vfo, uint64_t* seq, size_t max);
 struct Span {
     int64_t t0_ms = 0, t1_ms = 0;          // [t0, t1)
     int64_t track = -1;                    // a track's rows; -1 = every track (every VFO)
+    int lane = -1;                         // (lanes by decimator, 2026-12-15) >= 0: only decimator <lane>'s rows - "L<lane>" in
+                                           // the track field (track -1 then)
     DoaFormat fmt = DoaFormat::CSV;
     int64_t max_rows = 0;                  // a stream (the replay): at most ~this many - one row of each k (0: all)
     std::string arch;                      // only this archive file's rows, or a day's ("<day>@<store>": every part, rows once in
@@ -230,7 +232,7 @@ struct Span {
 };
 // parse "<a>-<b>,<a>-<b>" (epoch s, decimals allowed; <= 64) into sp->spans; false + *err
 bool parse_spans(const std::string& s, Span* sp, std::string* err);
-// parse "<t0>:<t1>:<track|-1>:<csv|sqlite>" (epoch s, decimals allowed); false + *err
+// parse "<t0>:<t1>:<track|-1|L<vfo>>:<csv|sqlite>" (epoch s, decimals allowed); false + *err
 bool parse_span(const std::string& s, Span* out, std::string* err);
 // write it into doa_recordings/<name> (a new file; one export at a time):
 // progress and the result in the status' "export"; false + *err: refused
