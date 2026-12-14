@@ -2576,12 +2576,15 @@ struct Worker {
         if (out.empty()) return;
         sqlite3_stmt* st = nullptr;
         db.exec("BEGIN");
-        if (sqlite3_prepare_v2(db.db, "INSERT INTO lanes(vfo, track, t0, t1, src) VALUES(?,?,?,?,1)", -1, &st, nullptr) == SQLITE_OK) {
+        // (fix round 1, A1: the ids from the one counter the live runs take theirs from - lane_next_; SQLite's own
+        // would be ones the live writer gives out next, and its INSERT OR REPLACE would replace these)
+        if (sqlite3_prepare_v2(db.db, "INSERT INTO lanes(id, vfo, track, t0, t1, src) VALUES(?,?,?,?,?,1)", -1, &st, nullptr) == SQLITE_OK) {
             for (size_t i = 0; i < out.size(); i++) {
-                sqlite3_bind_int(st, 1, vfos[i]);
-                sqlite3_bind_int64(st, 2, out[i].track);
-                sqlite3_bind_int64(st, 3, out[i].a);
-                sqlite3_bind_int64(st, 4, out[i].b);
+                sqlite3_bind_int64(st, 1, lane_next_++);
+                sqlite3_bind_int(st, 2, vfos[i]);
+                sqlite3_bind_int64(st, 3, out[i].track);
+                sqlite3_bind_int64(st, 4, out[i].a);
+                sqlite3_bind_int64(st, 5, out[i].b);
                 sqlite3_step(st);
                 sqlite3_reset(st);
             }
