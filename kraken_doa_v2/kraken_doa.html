@@ -43939,7 +43939,7 @@ function bhHelp() {
     'The map then shows that moment instead of the live DoA: its bearing (amber, dashed) from where the station was then, and a line "Past · time · <b>LIVE</b>" (LIVE returns). The MUSIC DoA display stays live.<br>' +
     '<b>The transport</b> under the graph: previous heard, play / pause, next heard, the speed, the playhead\'s time (press it to type a date and time), <b>LIVE</b> back to the present. ' +
     'Previous / next heard search from the playhead (in LIVE from now): the latest stretch heard before it, the earliest after it - the playhead to its start; the view moves only when that is out of it. ' +
-    'Keys: Space play / pause, Left / Right one column (Shift: previous / next heard), Home the start of the view, End or L: LIVE.<br>' +
+    'Keys: Space play / pause, Left / Right one column (Shift: previous / next heard), Home the start of the view, End or L: LIVE, M: Mark. A file in the window: its own speeds (0.5x-500x), Left / Right its previous / next row, Home / End its start / end, L back to live; a file has no audio.<br>' +
     '<b>Wheel</b>: zoom around the pointer; <b>Shift + wheel</b>, a sideways wheel or a drag on the time ruler: earlier / later; touch: pinch, two-finger drag. The time button: 10 min ... All. ' +
     '<b>Shift + drag</b> (or Ctrl / Cmd + drag; touch: the range button in the transport, then drag; keys: [ at the playhead, ] to end it) on the graph or the lanes: select a <b>range</b> - more add to it, the playhead stays. ' +
     'The bar above the graph (under the strip of the whole recording): <b>Heat map on the map</b> (of the ranges, in blue; its line on the map says what it is and removes it), <b>Export…</b>, <b>Zoom to it</b>, <b>Clear</b>.<br>' +
@@ -44483,6 +44483,8 @@ function bhTrRender() {
   if (!show) return;
   tr.classList.toggle('file', file);
   bhTrFitSoon();
+  bhSpeedOpts(file);
+  if (typeof baClkRender === 'function') baClkRender();   // (a file: the recording's audio controls hidden)
   if (file) { bhTrFile(); return; }
   { const lv = $id('bh-live'); if (lv.textContent !== 'LIVE') lv.textContent = 'LIVE'; }
   const pl = $id('bh-play'), sp = $id('bh-speed'), lv = $id('bh-live'), ct = $id('bh-clk-t'), ca = $id('bh-clk-ago');
@@ -44508,7 +44510,7 @@ function bhTrRender() {
 }
 // A file in the timeline (stage 4, TL_SPEC 5.3): the window's transport drives the file's playhead - lr.t, whose one writer
 // is lrSeekAxis (the graph, a drag, play, a step all go through it); never LIVE: PAST only; the speed is the file's
-// (1x-8x of its own list); LIVE reads "Back to live" and closes the file. The recording's clock (bhClk) is left where it
+// (its own list, 0.5x-500x: bhSpeedOpts - G2); LIVE reads "Back to live" and closes the file. The recording's clock (bhClk) is left where it
 // was and is back when the file closes
 function bhTrFile() {
   const pl = $id('bh-play'), sp = $id('bh-speed'), lv = $id('bh-live'), ct = $id('bh-clk-t'), ca = $id('bh-clk-ago');
@@ -44519,11 +44521,11 @@ function bhTrFile() {
   if (tipText(pl) !== pt) { pl.title = pt; pl.setAttribute('aria-label', on ? 'Pause' : 'Play'); }
   if (pl.disabled) pl.disabled = false;
   const v = String(lrUi.speed);
-  if (sp.value !== v && [...sp.options].some(o => o.value === v)) sp.value = v;
+  if (sp.value !== v) sp.value = v;
   if (lv.getAttribute('aria-pressed') !== 'false') lv.setAttribute('aria-pressed', 'false');
   lv.classList.remove('on');
   if (lv.textContent !== 'Back to live') lv.textContent = 'Back to live';
-  const lt = 'Back to live: close the file - the window shows this receiver\'s recording again, live (End or L)';
+  const lt = 'Back to live: close the file - the window shows this receiver\'s recording again, live (L)';
   if (tipText(lv) !== lt) lv.title = lt;
   const tx = 'File · ' + lrFmtT(lrClk(lr.t));
   if (ct.textContent !== tx) ct.textContent = tx;
@@ -44585,6 +44587,18 @@ function bhTrLines(tr) {
   return s.size;
 }
 // the speed select: the recording's clock, or a file's playing
+// The speed's choices follow what plays (G2): the recording's clock 1x-8x (bhClk.speed - the recorded audio is heard
+// at 1x only); a file its own list 0.5x-500x (lrUi.speed, LR_SPEEDS - the file's strip offers the same), so the control
+// always shows the speed in force. Rebuilt only when the set changes
+const BH_CLK_SPEEDS = [1, 2, 4, 8], BH_FILE_SPEEDS = [0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500];
+function bhSpeedOpts(file) {
+  const sp = $id('bh-speed');
+  if (!sp || sp.dataset.set === (file ? 'file' : 'clk')) return;
+  sp.dataset.set = file ? 'file' : 'clk';
+  sp.innerHTML = (file ? BH_FILE_SPEEDS : BH_CLK_SPEEDS).map(v => `<option value="${v}">${v}x</option>`).join('');
+  sp.title = file ? 'How fast the file plays: its log time per second (a file has no audio)' : 'How fast playing goes: 1x real time (the recorded audio is heard at 1x only)';
+  sp.value = String(file ? lrUi.speed : bhClk.speed);
+}
 function bhSpeedSet(v) { if (bhRpView()) { lrSet('speed', +v); bhTrRender(); } else bhClockSet({speed: +v}); }
 // how long ago, in a person's words: "12 min ago", "3 h 5 min ago", "2 days ago"
 function bhAgoTxt(s) {
@@ -44599,7 +44613,19 @@ setInterval(() => { if (bhReady && bhShown() && bhClk.live) bhTrRender(); }, 100
 // The keyboard, the focus in the window (TL_SPEC 1.6; not in a field, not Space on a button): Space play / pause,
 // Left / Right one graph column (Shift: previous / next heard), Home the view's start, End or L LIVE
 function bhClockKey(e) {
-  if (bhModeNow() !== 'live' || bhRpView() || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  // (a file in the window: the file's keys anywhere in the window - Space play / pause, Left / Right its previous / next
+  // row, Home / End its start / end (lrKey, as on its graph - which handles its own: not twice), L back to live; G2)
+  if (bhRpView()) {
+    if (e.defaultPrevented) return;
+    const tg = e.target, tag = tg && tg.tagName;
+    if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || (tg && tg.isContentEditable)) return;
+    if (tg && tg.closest && tg.closest('.bh-idl, .bh-idf, #bh-ov, .view-pop, .lr-strip')) return;
+    if (e.key === 'l' || e.key === 'L') { e.preventDefault(); bhGoLive(); return; }
+    if (e.key === 'k' || e.key === 'Home' || e.key === 'End' || e.key === 'ArrowLeft' || e.key === 'ArrowRight' || ((e.key === ' ' || e.key === 'Spacebar') && tag !== 'BUTTON')) lrKey(e);
+    return;
+  }
+  if (bhModeNow() !== 'live') return;
   const tg = e.target, tag = tg && tg.tagName;
   if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || (tg && tg.isContentEditable)) return;
   if (tg && tg.closest && tg.closest('.bh-idl, .bh-idf, .bh-xl, #bh-ov, .view-pop, .lr-strip')) return;   // (lists and the strip: their own keys)
@@ -49865,7 +49891,8 @@ function baClkFault() {
 function baClkRender() {
   const box = $id('bh-aud');
   if (!box) return;
-  const has = baHas(), fault = has && baUi.clk ? baClkFault() : '', heard = !!(baS && baS.id === BA_CK);
+  // (a file in the window: it has no audio - the recording's Audio, Skip silence and Mark hidden while it is shown; G2)
+  const has = baHas() && !bhRpView(), fault = has && baUi.clk ? baClkFault() : '', heard = !!(baS && baS.id === BA_CK);
   if (fault !== baClkSaid) {
     const el = $id('bh-navmsg');
     if (fault) bhNavSay(fault);

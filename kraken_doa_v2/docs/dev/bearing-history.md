@@ -5599,8 +5599,8 @@ by its answers, drawn meanwhile so the lanes never go blank. A question out when
 the new connection (not again by the old wait's timer - before, the old answer stayed shown as the playhead's and
 nothing was asked).
 
-**The transport** (`#bh-tr`, under the plots, across the window; hidden while a file / a replay is the graph - that
-has the strip's own): previous heard (`#bh-prevh`, `bhNavGo(-1)`), play / pause (`#bh-play`, `bhPlayToggle`), next
+**The transport** (`#bh-tr`, under the plots, across the window; a file in the window - stage 4 - is driven by the
+same transport, `bhTrFile`: see below): previous heard (`#bh-prevh`, `bhNavGo(-1)`), play / pause (`#bh-play`, `bhPlayToggle`), next
 heard (`#bh-nexth`), the speed (`#bh-speed`), the playhead's time (`#bh-clk`: "Live · 01:02:03", in PAST the time and
 "(12 min ago)", `bhAgoTxt`; a press opens the go-to popover `#bh-gopop`), the status line `#bh-navmsg`, and LIVE at
 the right end (`#bh-live`, `bhGoLive`: the clock to LIVE and the view following, the zoom kept; lit in LIVE). Gone:
@@ -5621,6 +5621,15 @@ Go moves the playhead to the moment typed (outside the recording: its nearest ed
 Keys with the focus in the window (`bhClockKey` on `#info-body-brg`; not in a field or a list; Space not on a
 button): Space play / pause, Left / Right one graph column, Shift + Left / Right previous / next heard, Home the
 view's start, End or L LIVE. The graph takes the focus on a press (`tabIndex` 0).
+*A file in the window* (the fix round after the reviews, G2 - before, a file played at 10x while the select showed the
+clock's 1x, and the recording's Audio / Skip silence / Mark stayed on screen for a file that has no audio): the speed
+select's choices follow what plays (`bhSpeedOpts`, rebuilt only when the set changes): the clock's 1x / 2x / 4x / 8x
+(`BH_CLK_SPEEDS`, `bhClk.speed`) for the recording, the file's 0.5x ... 500x (`BH_FILE_SPEEDS` = the strip's
+`LR_SPEEDS`, `lrUi.speed`) for a file - the control always shows the speed in force, each keeps its own. `#bh-aud`
+(Audio, Skip silence, Mark) is hidden while a file is shown (`baClkRender`). The window's keys in a file
+(`bhClockKey` -> `lrKey`, as the file's graph had): Space play / pause, Left / Right the file's previous / next ROW
+(`lrStep` - a file is rows, not seconds of a store: a row is its step), Home / End its start / end, L back to live
+(closes the file; End stays the file's end as on its graph). A key the graph handled already is not handled twice.
 
 **Pointing, scrubbing, the moment.** Pointing (a mouse over the plot or the lane row) shows that moment in the lobe
 plot and the moment text, as before; a press or a drag there (the left button, one finger) moves the playhead
