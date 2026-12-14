@@ -48757,8 +48757,9 @@ function baSave() { try { localStorage.setItem('kraken_ba', JSON.stringify({on: 
 const BA_STILL = 400;       // ms: the playhead standing still this long while paused - the fetch ahead of it is made
 const BA_CR_W = 3600000;    // ms: the clock's runs (Skip silence) asked this far ahead of the playhead
 let baStill = {t: NaN, at: 0}, baClkRendered = '', baClkSaid = '';
-// the subject's track at time t (s) - the audio the clock plays there; null: none. ONE function: the lanes of stage 2
-// answer it from the lane's blocks (swap its body)
+// the subject's track at time t (s) - the audio the clock plays there; null: none. A lane (L<vfo>): its block's at t
+// (bhLaneTrackAt - before a retune the earlier frequency's); the frequency filter / an Earlier block: its track; a
+// picked ID: its frequency's; an ID on every frequency: the one it was heard on at t
 function bhAudTrackAt(t) {
   const v = bhVfo();
   if (v === null) return null;
@@ -48771,8 +48772,12 @@ function bhAudTrackAt(t) {
     const e = m || on.reduce((a, b) => +b.first > +a.first ? b : a);
     return +e.track > 0 ? +e.track : null;
   }
-  const s = bhSubjStatus(v);   // (a VFO's track, an earlier frequency's own; a picked ID: its frequency's)
-  return s && Number.isSafeInteger(+s.track) && +s.track > 0 ? +s.track : null;
+  const ok = tr => Number.isSafeInteger(+tr) && +tr > 0 ? +tr : null;
+  if (bhIsTk(v)) return ok(bhTkId(v));   // (the frequency filter, an Earlier block: its track)
+  if (bhIdPickOn() && !bhIdOver()) { const S = bhIdSubj(); return S ? ok(S.track) : null; }   // (a picked ID: its frequency's)
+  if (bhLnOn()) return ok(bhLaneTrackAt(t));   // (a lane: its block at t - the frequency it recorded then; none / merged / not known: null)
+  const s = bhVfoStatus(v);   // (a receiver without the lanes' wire: the VFO's frequency)
+  return s ? ok(s.track) : null;
 }
 function baClkTrack() { return bhAudTrackAt(bhClk.t); }
 // the clock's audio is in force: PAST at 1x (playing; paused - the fetch ahead), Audio on, the window showing the
@@ -49578,16 +49583,32 @@ function baRpAsk() {
 // The lane row's thin audio line under it (the graph turned; drawn in the turned frame): where the subject's track has
 // audio (--spec), on the graph's axis (a replay's: its cut gaps too); what is not known (no answer yet, outside what
 // was answered, past its final, audio that went away - baGone) hatched as the lane row's "not recorded" and the
-// overview's "not known". Its data comes through ONE function, baLineOf (the lanes' aud columns of stage 2 replace
-// its body); its questions follow the view (baLaneFeed).
+// overview's "not known". Its data comes through ONE function, baLineOf: a lane the graph's subject (L<vfo>) - the
+// lanes' answer's aud columns (bhLaneAud: every frequency of the lane, across retunes; asked by the lanes, nothing
+// asked here); otherwise - a frequency (the filter, an earlier frequency's block), an ID, a replay, a receiver
+// without the lanes' aud - BRG_AUD_Q for the track, its questions following the view (baLaneFeed).
 const BA_LANE_DEB = 300, BA_LANE_MAXW = 1000;   // ms: the line's question once the view stood still this long - at the latest this long after it began to move
 let baHatch = null;
-// what is known of where `track` has audio in [ta, tb) (ms, the recording's clock): {runs: [[a, b], ...] in time
-// order, k0, k1: the part of [ta, tb) they are known for - the rest is not known}; null: nothing known
-function baLineOf(track, ta, tb, live) {
+// what is known of where the audio is in [ta, tb) (ms, the recording's clock): {runs: [[a, b], ...] in time order,
+// known: [[a, b], ...] the parts they are known for - the rest is not known}; null: nothing known. lane: the
+// selected lane's aud columns (bhLaneAud) when there are; else `track`'s BRG_AUD_Q answer
+function baLineOf(track, ta, tb, live, lane) {
+  const A = lane ? bhLaneAud() : null;
+  if (A && A.cols > 0 && A.t1 > A.t0) {
+    const w = (A.t1 - A.t0) * 1000 / A.cols, runs = [], known = [];
+    const add = (o, a, b) => { const l = o[o.length - 1]; if (l && l[1] === a) l[1] = b; else o.push([a, b]); };
+    for (let i = 0; i < A.cols; i++) {
+      const v = A.val[i], a = A.t0 * 1000 + i * w, b = a + w;
+      if (b < ta || a > tb || !(v >= 0)) continue;
+      add(known, a, b);
+      if (v > 0) add(runs, a, b);
+    }
+    return {runs, known};
+  }
+  if (track === null || !Number.isFinite(track)) return null;
   baLaneFeed(track, ta, tb, live);
   const L = baLane && baLane.track === track && !baLane.stale ? baLane : null;
-  return L ? {runs: L.runs, k0: Math.max(ta, L.t0), k1: Math.min(tb, L.t1, L.fin)} : null;
+  return L ? {runs: L.runs, known: [[Math.max(ta, L.t0), Math.min(tb, L.t1, L.fin)]]} : null;
 }
 // The line's question (BRG_AUD_Q) follows the view - asked for the view and a quarter more on each side; again when
 // the view leaves that, when it is much narrower than what was asked, and past the answer's final every BA_LANE_LIVE
@@ -49621,8 +49642,10 @@ function baLaneDraw(c, g, rp, t0, t1, span) {
   if (!baHas()) return;
   let track = null;
   if (rp) { if (lr.src && lr.src.kind === 'hist') track = +lr.src.track; }
-  // (the subject's track - an earlier frequency's own; an ID on every frequency: the one at the playhead / the present)
+  // (the subject's track - an earlier frequency's own; an ID on every frequency: the one at the playhead / the present;
+  // a lane: its own columns, every frequency it recorded)
   else track = bhAudTrackAt(bhClk.live ? t1 : bhClk.t);
+  const lane = !rp && bhIsLn(bhGSubj()) && !!bhLaneAud();
   const x = g.ax0, mh = g.y1 - g.y0;   // (the turned frame: the audio line under the lane row - bhGeom)
   if (!baCol) {
     const cs = getComputedStyle(document.documentElement);
@@ -49632,10 +49655,10 @@ function baLaneDraw(c, g, rp, t0, t1, span) {
   }
   c.fillStyle = baCol.well;
   c.fillRect(x, g.y0, BA_LANE, mh);
-  if (track === null || !Number.isFinite(track) || !(span > 0)) return;
+  if ((!lane && (track === null || !Number.isFinite(track))) || !(span > 0)) return;
   // the view on the recording's clock (ms)
   const ta = rp ? lrTOfG(Math.max(0, t0 * 1000)) : t0 * 1000, tb = rp ? lrTOfG(Math.min(lr.G1, t1 * 1000)) : t1 * 1000;
-  const D = baLineOf(track, ta, tb, !rp && bhLive());
+  const D = baLineOf(track, ta, tb, !rp && bhLive(), lane);
   const yOf = ms => g.y0 + (t1 - (rp ? lrGOf(ms) / 1000 : ms / 1000)) / span * mh;
   c.save();
   c.beginPath(); c.rect(x - 1, g.y0, BA_LANE + 2, mh); c.clip();
@@ -49650,9 +49673,10 @@ function baLaneDraw(c, g, rp, t0, t1, span) {
   }
   c.fillStyle = baHatch.p || baCol.h1;
   c.fillRect(x, g.y0, BA_LANE, mh);
-  if (D && D.k1 > D.k0) {
-    const ya = yOf(D.k1), yb = yOf(D.k0);
-    c.fillStyle = baCol.well;
+  c.fillStyle = baCol.well;
+  if (D) for (const k of D.known) {
+    if (!(k[1] > k[0]) || k[1] < ta || k[0] > tb) continue;
+    const ya = yOf(k[1]), yb = yOf(k[0]);
     c.fillRect(x, ya, BA_LANE, yb - ya);
   }
   c.fillStyle = baCol.run;
