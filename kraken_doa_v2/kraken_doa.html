@@ -47586,7 +47586,11 @@ function bhDown(e) {
       if (bhSelDrag && bhSelDrag.src === 'g') { bhSelDrag = null; bhDrawSoon(); }
       if (bhGrab) bhGrabEnd();
       bhPress = null;
-      bhScrub = null;   // (the first finger's scrub ends where it was)
+      // (TL_SPEC 2.2: pinching or panning never moves the playhead - the first finger's scrub is taken back: the clock as
+      // it was at the first touch, LIVE stays LIVE; H3 (A), found by the test worker)
+      const sw = bhScrub && bhScrub.was;
+      bhScrub = null;
+      if (sw) bhClockSet(sw.live ? {live: true} : {t: sw.t, play: sw.play});
       if (!bhPinch && bhTouches.size === 2) bhPinchStart();
       try { cv.setPointerCapture(e.pointerId); } catch (err) {}
       e.preventDefault();
@@ -47635,11 +47639,13 @@ function bhDown(e) {
     bhPress = null;
     bhHoverEnd();
     // (a press on another lane: that lane selected, then the playhead there - its moment of the new subject)
+    // (a finger: the clock as it is now kept - a second finger within the gesture takes the scrub back: bhDown above)
+    const was = e.pointerType === 'touch' ? {live: bhClk.live, t: bhClk.t, play: bhClk.play} : null;
     if (p.zone === 'act' && p.lane !== null && bhLn.list[p.lane] && (bhLn.list[p.lane].key !== bhLnSelKey() || bhLn.list[p.lane].earlier)) bhLnSelect(bhLn.list[p.lane], p.t);
     // (the canvas' place read at the press and kept while scrubbing - read again only when the layout changed
     // (bhSizeGen): a moment's answer re-renders the text beside it, and reading the place after that forced a layout of
     // 2.4-4.3 ms in the next move - stage 1's scrub moves over 5 ms; t_budget_tl2.py)
-    bhScrub = {id: e.pointerId, r: p.r, gen: bhSizeGen, sub: p.sub, x: e.clientX, y: e.clientY};
+    bhScrub = {id: e.pointerId, r: p.r, gen: bhSizeGen, sub: p.sub, x: e.clientX, y: e.clientY, was};
     try { cv.setPointerCapture(e.pointerId); } catch (err) {}
     bhScrubTo(p);
     return;
