@@ -121,6 +121,17 @@ constexpr int64_t ar_sec_cost(int64_t bytes, int64_t rows) { return rows * 18 + 
 // unit, archived noisy seconds ~16)
 BH_TESTABLE int64_t NAV_READ_MAX = int64_t{6} << 20;
 BH_TESTABLE int64_t ACT_READ_MAX = int64_t{10} << 20;   // (BRG_HIST_ACT of a VFO / track under a minute: ~150 ms here - one question a view)
+// lanes by decimator (2026-12-15): a decimator's run on a track goes on across a break of at most RUN_GAP_S without a
+// second of it (and without another decimator's second on that track); a run is at most RUN_MAX_S long (then the next
+// one starts where it ends: a reader of [a, b) looks for runs starting in [a - RUN_MAX_S, b) only)
+constexpr int64_t RUN_GAP_S = 30;
+constexpr int64_t RUN_MAX_S = 3600;
+constexpr size_t LANE_BLOCKS_MAX = 4000;   // BRG_HIST_LANES: blocks in one answer
+// (fix round 1, A2) a lane's BRG_HIST_Q / _AT: the bytes of rows read (a second's row: its lobe + 48, a minute's: its
+// histograms + 48 - counted as read, every row of the tracks' hulls, the other decimators' too)
+BH_TESTABLE int64_t LANE_READ_MAX = int64_t{12} << 20;   // (~240 ms here at load 5: as an X handle's step)
+constexpr int64_t ATS_MAX_S = 120;         // BRG_HIST_ATS: seconds a question
+std::atomic<bool> g_lanes_ready{false};    // the lanes are kept and the old part rebuilt (the status' lanes / play)
 constexpr size_t QUEUE_MAX = 20000;         // frames waiting for the thread
 constexpr size_t RQUEUE_MAX = 20000;        // legacy rows waiting for the thread
 constexpr int64_t SYNC_MS = 30000;          // a session's file is made durable this often (as the logger did)
@@ -496,6 +507,7 @@ void note_row(int vfo, int64_t track, int64_t t) {   // caller holds SH().mu
 // ============================================================================
 struct Db {
     sqlite3* db = nullptr;
+    bool lanes_ok = false;   // (the lanes table exists)
     sqlite3_stmt *ins_sec = nullptr, *ins_min = nullptr, *get_min = nullptr, *ins_rec = nullptr, *up_chunk = nullptr;
     sqlite3_stmt *ins_idp = nullptr, *get_idp = nullptr, *ins_ids = nullptr, *get_ids = nullptr;   // (IDs)
     std::string why;   // open() failed: the reason (the status' err)
@@ -578,6 +590,23 @@ struct Db {
                 std::cerr << "Bearing history: an index of " << DB_FILE << " could not be built (" << (ie ? ie : sqlite3_errmsg(db))
                           << "): the ID / activity questions answer slower" << std::endl;
             sqlite3_free(ie);
+        }
+        // lanes by decimator (2026-12-15; additive - an older program ignores the table): a run = decimator vfo fed track
+        // from second t0 to t1 (exclusive); src 0 written as it happened, 1 rebuilt from the legacy rows, vfo -1: not
+        // known (rebuilt). Not chunked: kept in the store whatever the rotation moves (pruned below the recording's
+        // oldest second). A table that cannot be made: said once, the store records without lanes
+        {
+            char* le = nullptr;
+            lanes_ok = sqlite3_exec(db,
+                                    "CREATE TABLE IF NOT EXISTS lanes(id INTEGER PRIMARY KEY, vfo INTEGER NOT NULL, track INTEGER NOT NULL, t0 INTEGER NOT NULL,"
+                                    " t1 INTEGER NOT NULL, src INTEGER NOT NULL DEFAULT 0);"
+                                    "CREATE INDEX IF NOT EXISTS lanes_t0 ON lanes(t0);"
+                                    "CREATE INDEX IF NOT EXISTS lanes_vt ON lanes(vfo, t0);",
+                                    nullptr, nullptr, &le) == SQLITE_OK;
+            if (!lanes_ok)
+                std::cerr << "Bearing history: the lanes table of " << DB_FILE << " could not be made (" << (le ? le : sqlite3_errmsg(db))
+                          << "): no lanes by decimator" << std::endl;
+            sqlite3_free(le);
         }
         if (fmt0 == "1")
             std::cout << "Bearing history: " << DB_FILE << " now keeps the DoA rows too (format 1 -> 3): "
@@ -2108,6 +2137,39 @@ struct Worker {
             snprintf(sql_, sizeof sql_, "INSERT OR REPLACE INTO meta(key, value) VALUES('k_next', '%lld')", static_cast<long long>(k_next_));
             chk(sqlite3_exec(db.db, sql_, nullptr, nullptr, nullptr));
         }
+        // lanes by decimator: the seconds written extend their decimators' runs (in time order), the runs changed are
+        // written in this transaction - a run is where its seconds are (a write that fails writes neither)
+        if (db.lanes_ok) {
+            std::vector<std::tuple<int64_t, int, int64_t>> ls;
+            ls.reserve(ready.size());
+            for (const auto& [k, s] : ready)
+                if (s.vfo >= 0) ls.emplace_back(k.second, s.vfo, k.first);
+            std::sort(ls.begin(), ls.end());
+            for (const auto& [t, v, tr] : ls) lane_sec(v, tr, t);
+            if (!lane_dirty_.empty()) {
+                sqlite3_stmt* st = nullptr;
+                if (sqlite3_prepare_v2(db.db, "INSERT OR REPLACE INTO lanes(id, vfo, track, t0, t1, src) VALUES(?,?,?,?,?,0)", -1, &st, nullptr) == SQLITE_OK) {
+                    for (const auto& [id, r] : lane_dirty_) {
+                        sqlite3_bind_int64(st, 1, id);
+                        sqlite3_bind_int(st, 2, r.vfo);
+                        sqlite3_bind_int64(st, 3, r.track);
+                        sqlite3_bind_int64(st, 4, r.t0);
+                        sqlite3_bind_int64(st, 5, r.t1);
+                        chk(sqlite3_step(st));
+                        sqlite3_reset(st);
+                    }
+                    sqlite3_finalize(st);
+                } else {
+                    chk(SQLITE_ERROR);
+                }
+            }
+            // (the chunk the lanes are kept up to: chunks above it at the next start were written by an older program -
+            // their runs rebuilt)
+            if (cur_k_ > 0 && cur_k_ != lanes_k_) {
+                snprintf(sql_, sizeof sql_, "INSERT OR REPLACE INTO meta(key, value) VALUES('lanes_k', '%lld')", static_cast<long long>(cur_k_));
+                chk(sqlite3_exec(db.db, sql_, nullptr, nullptr, nullptr));
+            }
+        }
         sqlite3_stmt* up = nullptr;
         if (sqlite3_prepare_v2(db.db, "UPDATE tracks SET last_s=MAX(last_s, ?) WHERE id=?", -1, &up, nullptr) == SQLITE_OK) {
             for (const auto& [tr, s] : last) {
@@ -2120,6 +2182,10 @@ struct Worker {
         }
         if (rc_bad == SQLITE_OK) chk(sqlite3_exec(db.db, "COMMIT", nullptr, nullptr, nullptr));
         if (rc_bad == SQLITE_OK) k_bytes_ += bytes;
+        if (rc_bad == SQLITE_OK && db.lanes_ok) {
+            lane_dirty_.clear();
+            if (cur_k_ > 0) lanes_k_ = cur_k_;
+        }
         const bool again = id_k_new_ && rc_bad == SQLITE_OK;
         if (id_k_new_) {
             cur_k_ = 0;   // (S4: a row this program can't read in the open chunk - the next write starts a new one)
@@ -2234,6 +2300,7 @@ struct Worker {
     void stats_all() {
         stats();
         ids_prune();
+        lanes_prune();
     }
     // a unit of the rotation leaves the store (the archive thread's request)
     bool drop(const rot::Unit& u, int64_t seq, bool lost, std::string* err) {
@@ -2269,6 +2336,471 @@ struct Worker {
         mark_changed();
     }
 
+    // ---- lanes by decimator (2026-12-15, docs "Lanes by decimator, a moments window"): which decimator fed which
+    // track when - runs, written with the seconds they hold (flush), kept across restarts, pruned with the recording
+    struct LRun {
+        int64_t id = 0;
+        int vfo = -1;
+        int64_t track = 0, t0 = 0, t1 = 0;   // seconds [t0, t1)
+        bool open = true;                    // (false: another decimator's second on its track since - it ended)
+    };
+    std::map<int, LRun> lane_open_;          // decimator -> its newest run
+    std::map<int64_t, LRun> lane_dirty_;     // runs changed, not written yet
+    int64_t lane_next_ = 1, lanes_k_ = 0;
+    // a second of decimator vfo on track tr written (in time order)
+    void lane_sec(int vfo, int64_t tr, int64_t t) {
+        for (auto& [v, r] : lane_open_)
+            if (v != vfo && r.open && r.track == tr && t >= r.t0) r.open = false;
+        auto it = lane_open_.find(vfo);
+        bool cont = false;   // (the run reached RUN_MAX_S: the next starts where it ends)
+        if (it != lane_open_.end()) {
+            LRun& r = it->second;
+            if (r.open && r.track == tr && t >= r.t0 && t < r.t1) return;
+            if (r.open && r.track == tr && t >= r.t1 && t - (r.t1 - 1) <= RUN_GAP_S) {
+                if (t < r.t0 + RUN_MAX_S) {
+                    r.t1 = t + 1;
+                    lane_dirty_[r.id] = r;
+                    return;
+                }
+                cont = true;
+            }
+        }
+        LRun n;
+        n.id = lane_next_++;
+        n.vfo = vfo;
+        n.track = tr;
+        n.t0 = cont ? it->second.t1 : t;
+        n.t1 = t + 1;
+        lane_open_[vfo] = n;
+        lane_dirty_[n.id] = n;
+    }
+    void lane_load() {
+        lane_open_.clear();
+        lane_dirty_.clear();
+        if (!db.lanes_ok) return;
+        lane_next_ = std::max<int64_t>(1, db.scalar("SELECT IFNULL(MAX(id), 0) + 1 FROM lanes"));
+        lanes_k_ = std::atoll(db.text("SELECT value FROM meta WHERE key='lanes_k'").c_str());
+        // each decimator's newest run written as it happened: continued by its next second within RUN_GAP_S (a restart)
+        sqlite3_stmt* q = nullptr;
+        if (sqlite3_prepare_v2(db.db, "SELECT id, vfo, track, t0, t1 FROM lanes WHERE id IN (SELECT MAX(id) FROM lanes WHERE src=0 AND vfo>=0 GROUP BY vfo)", -1,
+                               &q, nullptr) == SQLITE_OK)
+            while (sqlite3_step(q) == SQLITE_ROW) {
+                LRun r;
+                r.id = sqlite3_column_int64(q, 0);
+                r.vfo = sqlite3_column_int(q, 1);
+                r.track = sqlite3_column_int64(q, 2);
+                r.t0 = sqlite3_column_int64(q, 3);
+                r.t1 = sqlite3_column_int64(q, 4);
+                lane_open_[r.vfo] = r;
+            }
+        if (q) sqlite3_finalize(q);
+    }
+    // the runs below the recording's oldest second go (the size limit, the rotation's deletes, an archive deleted -
+    // the oldest one: one in the middle leaves its runs, which find nothing). With stats()
+    void lanes_prune() {
+        if (!db.lanes_ok) return;
+        int64_t lo = INT64_MAX;
+        for (const char* tb : {"secs", "mins"}) lo = std::min(lo, db.scalar((std::string("SELECT IFNULL(MIN(t), ") + std::to_string(INT64_MAX) + ") FROM " + tb).c_str()));
+        {
+            std::lock_guard<std::mutex> lk(SH().mu);
+            // (as ids_prune: a unit archived whose file the list does not show yet counts as held; a file of this store
+            // not readable now - its span unknown: nothing pruned)
+            if (drop_pend_) lo = std::min(lo, drop_lo_);
+            for (const auto& f : SH().files) {
+                if (f.store != SH().store) continue;
+                if (!f.ok || f.missing) return;
+                if (f.recs + f.secs + f.mins > 0) lo = std::min(lo, f.t0);
+            }
+        }
+        if (lo == INT64_MAX) {
+            db.exec("DELETE FROM lanes");
+            lane_open_.clear();
+            if (!rb_gaps_.empty() && !rb_on_) {
+                rb_gaps_.clear();
+                rb_gaps_save();
+            }
+            return;
+        }
+        if (!rb_on_ && !rb_gaps_.empty() && rb_gaps_.front().first < lo) {
+            std::vector<std::pair<int64_t, int64_t>> o;
+            for (auto [a, b] : rb_gaps_)
+                if (b > lo) o.push_back({std::max(a, lo), b});
+            rb_gaps_.swap(o);
+            rb_gaps_save();
+        }
+        snprintf(sql_, sizeof sql_, "DELETE FROM lanes WHERE t1 <= %lld", static_cast<long long>(lo));
+        db.exec(sql_);
+        for (auto it = lane_open_.begin(); it != lane_open_.end();) it = it->second.t1 <= lo ? lane_open_.erase(it) : std::next(it);
+    }
+    // the deleted tracks' runs (the delete's transaction)
+    void lanes_drop(const std::vector<int64_t>& trs) {
+        for (auto it = lane_open_.begin(); it != lane_open_.end();)
+            it = std::find(trs.begin(), trs.end(), it->second.track) != trs.end() ? lane_open_.erase(it) : std::next(it);
+        for (auto it = lane_dirty_.begin(); it != lane_dirty_.end();)
+            it = std::find(trs.begin(), trs.end(), it->second.track) != trs.end() ? lane_dirty_.erase(it) : std::next(it);
+        for (int64_t tr : trs) rb_open_.erase(tr);
+        if (!db.lanes_ok) return;
+        for (int64_t tr : trs) db.exec(("DELETE FROM lanes WHERE track=" + std::to_string(tr)).c_str());
+    }
+    // a decimator's runs (vfo -1: those whose decimator is not known) meeting [lo, hi): (track, a, b), a ascending
+    struct LaneIv {
+        int64_t track, a, b;
+    };
+    using TrackIvs = std::map<int64_t, std::vector<std::pair<int64_t, int64_t>>>;   // track -> disjoint [a, b), ascending
+    std::vector<LaneIv> lane_runs(int vfo, int64_t lo, int64_t hi) {
+        std::vector<LaneIv> v;
+        if (!db.lanes_ok || hi <= lo) return v;
+        sqlite3_stmt* q = nullptr;
+        if (sqlite3_prepare_v2(db.db, "SELECT track, t0, t1 FROM lanes WHERE vfo=? AND t0>=? AND t0<? AND t1>? ORDER BY t0, id", -1, &q, nullptr) == SQLITE_OK) {
+            sqlite3_bind_int(q, 1, vfo);
+            sqlite3_bind_int64(q, 2, lo - RUN_MAX_S);
+            sqlite3_bind_int64(q, 3, hi);
+            sqlite3_bind_int64(q, 4, lo);
+            while (sqlite3_step(q) == SQLITE_ROW) v.push_back({sqlite3_column_int64(q, 0), sqlite3_column_int64(q, 1), sqlite3_column_int64(q, 2)});
+        }
+        if (q) sqlite3_finalize(q);
+        return v;
+    }
+    // per track the runs' union clipped to [lo, hi): disjoint, ascending
+    static std::map<int64_t, std::vector<std::pair<int64_t, int64_t>>> lane_by_track(const std::vector<LaneIv>& v, int64_t lo, int64_t hi) {
+        std::map<int64_t, std::vector<std::pair<int64_t, int64_t>>> m;
+        for (const auto& x : v) {
+            const int64_t a = std::max(x.a, lo), b = std::min(x.b, hi);
+            if (b > a) m[x.track].push_back({a, b});
+        }
+        for (auto& [tr, iv] : m) {
+            std::sort(iv.begin(), iv.end());
+            std::vector<std::pair<int64_t, int64_t>> o;
+            for (const auto& p : iv)
+                if (!o.empty() && p.first <= o.back().second) o.back().second = std::max(o.back().second, p.second);
+                else o.push_back(p);
+            iv.swap(o);
+        }
+        return m;
+    }
+    static bool in_ivs(const std::vector<std::pair<int64_t, int64_t>>& iv, int64_t t) {
+        auto it = std::upper_bound(iv.begin(), iv.end(), std::make_pair(t, INT64_MAX));
+        return it != iv.begin() && t < std::prev(it)->second;
+    }
+    static bool meets_ivs(const std::vector<std::pair<int64_t, int64_t>>& iv, int64_t a, int64_t b) {   // [a, b) meets one
+        auto it = std::lower_bound(iv.begin(), iv.end(), std::make_pair(b, INT64_MIN));
+        return it != iv.begin() && std::prev(it)->second > a;
+    }
+    // ---- the lanes' rebuild (docs "Lanes by decimator, a moments window"): a store written before the lanes (no
+    // lanes_k) - everything before this start; chunks of an older program (above lanes_k) - their span. From the legacy
+    // rows' decimator (recs.vfo) per minute of a track, the minutes it was recorded (mins, the archives' too): a minute
+    // with frames of one decimator is its; a minute without frames between two of the same decimator, the track recorded
+    // without a break, too; the rest (several decimators, no frames on one side) not known - vfo -1, the "earlier" lane.
+    // An hour of the span a step on this thread (a few ms - ~100 ms an hour of four busy decimators' rows); a stop cuts
+    // it short: done again at the next start (its runs src 1 replaced)
+    bool rb_on_ = false;
+    int64_t rb_lo_ = 0, rb_hi_ = 0, rb_k_ = 0, rb_at_ = 0, rb_n_ = 0;
+    struct RbM {
+        int64_t m;
+        int attr;   // a decimator; -1 several; -2 no frames
+    };
+    std::map<int64_t, std::vector<RbM>> rb_open_;   // track -> its stretch of recorded minutes still open
+    // (fix round 1, A3) the spans the rebuild could not read (an archive not readable then: its hour's rows not all
+    // read) - meta lanes_gap "lo hi;lo hi..."; UNKNOWN in every lane answer ("--", ok false) until a rebuild of them
+    // succeeds: tried again at every start and, while the receiver runs, when this store's files all read again
+    // (at most every RB_RETRY_MS). While a rebuild runs, the part of its span not done yet is unknown too
+    std::vector<std::pair<int64_t, int64_t>> rb_gaps_;
+    bool rb_retry_ = false;          // (the rebuild running is a gaps' retry: the status' lanes stays)
+    int64_t rb_try_ms_ = 0;
+    static constexpr int64_t RB_RETRY_MS = 600000;
+    void rb_gaps_save() {
+        std::string g;
+        for (const auto& [a, b] : rb_gaps_) g += (g.empty() ? "" : ";") + std::to_string(a) + " " + std::to_string(b);
+        if (g.empty()) {
+            db.exec("DELETE FROM meta WHERE key='lanes_gap'");
+            return;
+        }
+        sqlite3_stmt* st = nullptr;
+        if (sqlite3_prepare_v2(db.db, "INSERT OR REPLACE INTO meta(key, value) VALUES('lanes_gap', ?)", -1, &st, nullptr) == SQLITE_OK) {
+            sqlite3_bind_text(st, 1, g.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_step(st);
+        }
+        if (st) sqlite3_finalize(st);
+    }
+    void rb_gaps_load() {
+        rb_gaps_.clear();
+        const std::string g = db.text("SELECT value FROM meta WHERE key='lanes_gap'");
+        size_t p = 0;
+        while (p < g.size()) {
+            long long a = 0, b = 0;
+            if (std::sscanf(g.c_str() + p, "%lld %lld", &a, &b) == 2 && b > a) rb_gaps_.push_back({a, b});
+            const size_t q = g.find(';', p);
+            if (q == std::string::npos) break;
+            p = q + 1;
+        }
+        std::sort(rb_gaps_.begin(), rb_gaps_.end());
+    }
+    void rb_gap_add(int64_t a, int64_t b) {
+        rb_gaps_.push_back({a, b});
+        std::sort(rb_gaps_.begin(), rb_gaps_.end());
+        std::vector<std::pair<int64_t, int64_t>> o;
+        for (const auto& x : rb_gaps_)
+            if (!o.empty() && x.first <= o.back().second) o.back().second = std::max(o.back().second, x.second);
+            else o.push_back(x);
+        rb_gaps_.swap(o);
+    }
+    // [a, b) meets a span whose lanes are not known: a gap, or the rebuild's part not done yet
+    bool lane_unknown(int64_t a, int64_t b) const {
+        for (const auto& [x, y] : rb_gaps_)
+            if (x < b && a < y) return true;
+        if (rb_on_ && rb_at_ < rb_hi_) {
+            const int64_t lo = std::max(rb_lo_, floor_div(rb_at_, 3600) * 3600 - 3600);   // (the stretches still open: back an hour)
+            if (lo < b && a < rb_hi_) return true;
+        }
+        return false;
+    }
+    // each unknown part of [a, b) to f(x, y)
+    template <typename F> void lane_unknown_each(int64_t a, int64_t b, F f) const {
+        for (const auto& [x, y] : rb_gaps_)
+            if (x < b && a < y) f(std::max(a, x), std::min(b, y));
+        if (rb_on_ && rb_at_ < rb_hi_) {
+            const int64_t lo = std::max(rb_lo_, floor_div(rb_at_, 3600) * 3600 - 3600);
+            if (lo < b && a < rb_hi_) f(std::max(a, lo), std::min(b, rb_hi_));
+        }
+    }
+    // the gaps tried again (rb_plan's part): their hull rebuilt - false: none, or a file of this store not readable now
+    bool rb_plan_gaps(bool need_files) {
+        if (rb_gaps_.empty()) return false;
+        if (need_files) {
+            std::lock_guard<std::mutex> lk(SH().mu);
+            for (const auto& f : SH().files)
+                if (f.store == SH().store && (!f.ok || f.missing)) return false;
+        }
+        rb_lo_ = rb_gaps_.front().first;
+        rb_hi_ = rb_gaps_.back().second;
+        rb_k_ = lanes_k_;
+        rb_at_ = floor_div(rb_lo_, 3600) * 3600;
+        rb_gaps_.clear();   // (what fails again comes back)
+        snprintf(sql_, sizeof sql_, "DELETE FROM lanes WHERE src=1 AND t0>=%lld AND t0<%lld", static_cast<long long>(rb_lo_), static_cast<long long>(rb_hi_));
+        db.exec("BEGIN");
+        db.exec(sql_);
+        snprintf(sql_, sizeof sql_, "INSERT OR REPLACE INTO meta(key, value) VALUES('lanes_rb', '%lld %lld %lld')", static_cast<long long>(rb_lo_),
+                 static_cast<long long>(rb_hi_), static_cast<long long>(rb_k_));
+        db.exec(sql_);
+        db.exec("COMMIT");
+        rb_open_.clear();
+        rb_n_ = 0;
+        rb_on_ = true;
+        rb_retry_ = true;
+        rb_try_ms_ = steady_ms();
+        std::cout << "Bearing history: lanes by decimator - rebuilding the part not readable before" << std::endl;
+        return true;
+    }
+    void rb_plan() {
+        g_lanes_ready = false;   // (rb_plan_gaps: a retry keeps it)
+        rb_on_ = false;
+        rb_retry_ = false;
+        if (!db.lanes_ok || !db.db) return;
+        rb_gaps_load();
+        const std::string lk = db.text("SELECT value FROM meta WHERE key='lanes_k'");
+        const std::string rb = db.text("SELECT value FROM meta WHERE key='lanes_rb'");
+        int64_t maxk = db.scalar("SELECT IFNULL(MAX(k), 0) FROM chunks");
+        const arch::Record rec = arch::rec_copy();
+        for (const auto& [seq, f] : rec.files)
+            for (const auto& sg : f.segs) maxk = std::max(maxk, sg.k1);
+        long long lo = 0, hi = 0, k = 0;
+        if (!rb.empty() && std::sscanf(rb.c_str(), "%lld %lld %lld", &lo, &hi, &k) == 3) {
+            // (a rebuild cut short by a stop: done again)
+        } else if (lk.empty()) {
+            lo = 0;
+            hi = now_ms() / 1000;
+            k = maxk;
+        } else {
+            const int64_t lkv = std::atoll(lk.c_str());
+            if (maxk <= lkv) {
+                g_lanes_ready = true;
+                rb_plan_gaps(false);   // (a span not readable before: tried again at every start)
+                return;
+            }
+            int64_t a = INT64_MAX, b = INT64_MIN;
+            snprintf(sql_, sizeof sql_, "SELECT IFNULL(MIN(t_lo), %lld) FROM chunks WHERE k > %lld", static_cast<long long>(INT64_MAX), static_cast<long long>(lkv));
+            a = std::min(a, db.scalar(sql_));
+            snprintf(sql_, sizeof sql_, "SELECT IFNULL(MAX(t_hi), 0) FROM chunks WHERE k > %lld", static_cast<long long>(lkv));
+            b = std::max(b, db.scalar(sql_));
+            for (const auto& [seq, f] : rec.files)
+                for (const auto& sg : f.segs)
+                    if (!sg.leg && sg.k1 > lkv) a = std::min(a, sg.t0), b = std::max(b, sg.t1);
+            if (a > b) {
+                g_lanes_ready = true;
+                rb_plan_gaps(false);
+                return;
+            }
+            lo = a;
+            hi = b + 1;
+            k = maxk;
+        }
+        rb_lo_ = lo;
+        rb_hi_ = hi;
+        rb_k_ = k;
+        {
+            // (gaps inside the span rebuilt now: done with it - what fails again comes back)
+            std::vector<std::pair<int64_t, int64_t>> o;
+            for (const auto& [a, b] : rb_gaps_) {
+                if (a < lo) o.push_back({a, std::min(b, static_cast<int64_t>(lo))});
+                if (b > hi) o.push_back({std::max(a, static_cast<int64_t>(hi)), b});
+            }
+            rb_gaps_.swap(o);
+        }
+        // (from the oldest minute held - store or archives - in the range)
+        int64_t oldest = db.scalar(("SELECT IFNULL(MIN(t), " + std::to_string(INT64_MAX) + ") FROM mins").c_str());
+        {
+            std::lock_guard<std::mutex> lkm(SH().mu);
+            for (const auto& f : SH().files)
+                if (f.store == SH().store && f.t0 > 0) oldest = std::min(oldest, f.t0);
+        }
+        rb_at_ = oldest == INT64_MAX ? hi : floor_div(std::max<int64_t>(lo, oldest), 3600) * 3600;   // (nothing held: nothing to read)
+        snprintf(sql_, sizeof sql_, "DELETE FROM lanes WHERE src=1 AND t0>=%lld AND t0<%lld", lo, hi);
+        db.exec("BEGIN");
+        db.exec(sql_);
+        snprintf(sql_, sizeof sql_, "INSERT OR REPLACE INTO meta(key, value) VALUES('lanes_rb', '%lld %lld %lld')", lo, hi, k);
+        db.exec(sql_);
+        db.exec("COMMIT");
+        rb_open_.clear();
+        rb_n_ = 0;
+        rb_on_ = true;
+        if (oldest != INT64_MAX && rb_at_ < rb_hi_) std::cout << "Bearing history: rebuilding which decimator recorded what (lanes) from the stored rows" << std::endl;
+    }
+    // a stretch's runs (attr filled) into out
+    void rb_close(int64_t tr, std::vector<RbM>& v, std::vector<LaneIv>* out, std::vector<int>* vfos) {
+        // (a minute without frames between two of the same decimator in the stretch: that one's)
+        for (size_t i = 0; i < v.size(); i++) {
+            if (v[i].attr != -2) continue;
+            size_t j = i;
+            while (j < v.size() && v[j].attr == -2) j++;
+            const int a = i > 0 ? v[i - 1].attr : -1, b = j < v.size() ? v[j].attr : -1;
+            for (size_t x = i; x < j; x++) v[x].attr = a >= 0 && a == b ? a : -1;
+            i = j - 1;
+        }
+        for (size_t i = 0; i < v.size();) {
+            size_t j = i;
+            while (j + 1 < v.size() && v[j + 1].attr == v[i].attr) j++;
+            int64_t a = std::max(v[i].m, rb_lo_);
+            const int64_t b = std::min(v[j].m + 60, rb_hi_);
+            while (a < b) {
+                const int64_t e = std::min(b, a + RUN_MAX_S);
+                out->push_back({tr, a, e});
+                vfos->push_back(v[i].attr);
+                a = e;
+            }
+            i = j + 1;
+        }
+        v.clear();
+    }
+    void rb_write(const std::vector<LaneIv>& out, const std::vector<int>& vfos) {
+        if (out.empty()) return;
+        sqlite3_stmt* st = nullptr;
+        db.exec("BEGIN");
+        // (fix round 1, A1: the ids from the one counter the live runs take theirs from - lane_next_; SQLite's own
+        // would be ones the live writer gives out next, and its INSERT OR REPLACE would replace these)
+        if (sqlite3_prepare_v2(db.db, "INSERT INTO lanes(id, vfo, track, t0, t1, src) VALUES(?,?,?,?,?,1)", -1, &st, nullptr) == SQLITE_OK) {
+            for (size_t i = 0; i < out.size(); i++) {
+                sqlite3_bind_int64(st, 1, lane_next_++);
+                sqlite3_bind_int(st, 2, vfos[i]);
+                sqlite3_bind_int64(st, 3, out[i].track);
+                sqlite3_bind_int64(st, 4, out[i].a);
+                sqlite3_bind_int64(st, 5, out[i].b);
+                sqlite3_step(st);
+                sqlite3_reset(st);
+            }
+            sqlite3_finalize(st);
+        }
+        db.exec("COMMIT");
+        rb_n_ += static_cast<int64_t>(out.size());
+    }
+    void rb_step() {
+        std::vector<LaneIv> out;
+        std::vector<int> vfos;
+        if (rb_at_ >= rb_hi_) {
+            for (auto& [tr, v] : rb_open_) rb_close(tr, v, &out, &vfos);
+            rb_open_.clear();
+            rb_write(out, vfos);
+            snprintf(sql_, sizeof sql_, "INSERT OR REPLACE INTO meta(key, value) VALUES('lanes_k', '%lld')", static_cast<long long>(std::max(rb_k_, lanes_k_)));
+            db.exec("BEGIN");
+            db.exec(sql_);
+            db.exec("DELETE FROM meta WHERE key='lanes_rb'");
+            rb_gaps_save();
+            db.exec("COMMIT");
+            lanes_k_ = std::max(rb_k_, lanes_k_);
+            rb_on_ = false;
+            rb_retry_ = false;
+            g_lanes_ready = true;
+            std::cout << "Bearing history: lanes by decimator rebuilt (" << rb_n_ << " runs" << (rb_gaps_.empty() ? "" : "; a part not readable: tried again later")
+                      << ")" << std::endl;
+            {
+                std::lock_guard<std::mutex> lk(SH().mu);
+                mark_changed();
+            }
+            return;
+        }
+        const int64_t lo = floor_div(std::max(rb_at_, rb_lo_), 60) * 60, hi = std::min(rb_at_ + 3600, rb_hi_);
+        rb_at_ += 3600;
+        std::map<int64_t, std::map<int64_t, int>> mm;   // track -> minute -> attr
+        auto put_m = [&](int64_t tr, int64_t m) { mm[tr].emplace(m, -2); };
+        auto put_v = [&](int64_t tr, int64_t t_ms, int vfo) {
+            const int64_t m = floor_div(floor_div(t_ms, 1000), 60) * 60;
+            if (m < lo || m >= hi) return;
+            auto [it, fresh] = mm[tr].emplace(m, vfo < 0 ? -1 : vfo);
+            if (!fresh && it->second != vfo) it->second = it->second == -2 && vfo >= 0 ? vfo : -1;
+        };
+        const Seen seen = seen_of(db.db);
+        sqlite3_stmt* q = nullptr;
+        if (sqlite3_prepare_v2(db.db, "SELECT t, track FROM mins WHERE t>=? AND t<? AND nsec>0", -1, &q, nullptr) == SQLITE_OK) {
+            sqlite3_bind_int64(q, 1, lo);
+            sqlite3_bind_int64(q, 2, hi);
+            while (sqlite3_step(q) == SQLITE_ROW) put_m(sqlite3_column_int64(q, 1), sqlite3_column_int64(q, 0));
+        }
+        if (q) sqlite3_finalize(q);
+        q = nullptr;
+        const bool okm = arch_each<arch::MinRow>(arch::T_MINS, -1, lo, hi - 1, [](const void* d, size_t n, int64_t t, std::vector<arch::MinRow>* o) { return arch::decode_mins(d, n, t, o, 0); },
+                                                 [&](const arch::MinRow& x) {
+                                                     if (x.nsec > 0 && x.t >= lo && x.t < hi) put_m(x.track, x.t);
+                                                     return true;
+                                                 }, seen);
+        // (the legacy rows - frames: their minute recorded whatever its minute row says)
+        if (sqlite3_prepare_v2(db.db, "SELECT t, track, vfo FROM recs WHERE t>=? AND t<?", -1, &q, nullptr) == SQLITE_OK) {
+            sqlite3_bind_int64(q, 1, lo * 1000);
+            sqlite3_bind_int64(q, 2, hi * 1000);
+            while (sqlite3_step(q) == SQLITE_ROW)
+                put_v(sqlite3_column_int64(q, 1), sqlite3_column_int64(q, 0), sqlite3_column_type(q, 2) == SQLITE_NULL ? -1 : sqlite3_column_int(q, 2));
+        }
+        if (q) sqlite3_finalize(q);
+        const bool okr = arch_each<arch::RecRow>(arch::T_RECS, -1, lo * 1000, hi * 1000 - 1, arch::decode_recs, [&](const arch::RecRow& x) {
+            put_v(x.track, x.t, x.vfo);
+            return true;
+        }, seen);
+        if (!okm || !okr) {
+            // (fix round 1, A3: an archive of this hour not readable - its minutes not all known: none of the hour is
+            // taken; the stretches end before it; the hour kept to be rebuilt later, unknown until then)
+            for (auto& [tr, v] : rb_open_) rb_close(tr, v, &out, &vfos);
+            rb_open_.clear();
+            rb_gap_add(lo, hi);
+            rb_write(out, vfos);
+            return;
+        }
+        // the minutes into their tracks' stretches; a stretch that does not reach this hour's end is complete
+        for (auto& [tr, ms] : mm) {
+            std::vector<RbM>& v = rb_open_[tr];
+            for (const auto& [m, at] : ms) {
+                if (!v.empty() && m != v.back().m + 60) rb_close(tr, v, &out, &vfos);
+                v.push_back({m, at});
+            }
+        }
+        for (auto it = rb_open_.begin(); it != rb_open_.end();) {
+            if (it->second.empty() || it->second.back().m + 60 < hi) {
+                rb_close(it->first, it->second, &out, &vfos);
+                it = rb_open_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        rb_write(out, vfos);
+    }
+
     int64_t cur_k_ = 0, k_next_ = 1, k_start_ms_ = 0, cur_day_ = INT64_MIN;   // the chunk rows join (flush)
     bool drop_pend_ = false;                                                     // units archived, the list not read since (ids_prune)
     int64_t drop_lo_ = INT64_MAX, drop_ms_ = 0;
@@ -2300,6 +2832,7 @@ struct Worker {
             return false;
         } else {
             load();
+            lane_load();
             k_next_ = std::max<int64_t>(1, std::atoll(db.text("SELECT value FROM meta WHERE key='k_next'").c_str()));
             // the archives agree with the store before anything reads them: a crash
             // between an archive's commit and the store's left a copy of rows the
@@ -2334,6 +2867,7 @@ struct Worker {
             }
             publish_files();
             stats();
+            rb_plan();   // (lanes by decimator: what is not known yet rebuilt - after the archives agree with the store)
             // the grace: limits other than those in force (lim_applied) - a page's change the grace
             // has not passed for (its running time so far counted on, plus FLUSH_MS the power may have
             // taken), or limits changed while the receiver was off (a new grace)
@@ -2449,6 +2983,15 @@ struct Worker {
                 stats_all();
                 bounded_ms = ts;
             }
+            // (lanes by decimator: the rebuild - steps of an hour of the span, ~100 ms of them a turn; not in a playback)
+            if (!rb_on_ && !rb_gaps_.empty() && !sandbox && db.db && steady_ms() - rb_try_ms_ >= RB_RETRY_MS) {
+                rb_try_ms_ = steady_ms();
+                rb_plan_gaps(true);
+            }
+            if (rb_on_ && !sandbox && db.db) {
+                const int64_t s0 = steady_ms();
+                while (rb_on_ && steady_ms() - s0 < 100) rb_step();
+            }
             for (auto& j : js) j();
         }
         close(now_ms(), true);
@@ -2527,9 +3070,22 @@ struct Worker {
     // frame (0 as recorded, 1 relative, 2 GPS course, 3 compass, 4 fixed), from
     // the store and this store's archives (protocol 3 trailer: docs)
     // (track_q > 0: a question by track - an earlier frequency; vfo -1 in the answer)
-    std::string histogram(uint32_t req, int vfo, int64_t t0, int64_t t1, int rows, int frame, int64_t track_q = 0) {
+    // (lane >= 0, lanes by decimator: L<lane> - each second from the track the decimator was on then; the header's vfo
+    // -1, track 0)
+    std::string histogram(uint32_t req, int vfo, int64_t t0, int64_t t1, int rows, int frame, int64_t track_q = 0, int lane = -1) {
+        if (lane >= 0) return lane_histogram(req, lane, t0, t1, rows, frame);
         flush();
-        const int64_t tr = track_q > 0 ? track_q : track_of(vfo);
+        const int64_t tr = lane >= 0 ? 0 : track_q > 0 ? track_q : track_of(vfo);
+        // the parts read: (track, a, b) - the track's [t0, t1), or the lane's runs
+        std::vector<LaneIv> parts;
+        if (lane >= 0) {
+            for (const auto& [ptr, iv] : lane_by_track(lane_runs(lane, t0, t1), t0, t1))
+                for (const auto& [a, b] : iv) parts.push_back({ptr, a, b});
+        } else if (tr) {
+            parts.push_back({tr, t0, t1});
+        }
+        std::set<std::pair<int64_t, int64_t>> mins_seen;   // (a lane: a minute meeting two runs on its track read once)
+        int64_t cur_tr = 0;
         const double bin = static_cast<double>(t1 - t0) / rows;
         std::vector<float> cell(static_cast<size_t>(rows) * BINS, 0.f), marg(BINS, 0.f);
         std::vector<double> mon(rows, 0), onn(rows, 0), covn(rows, 0), covd(rows, 0);
@@ -2539,7 +3095,7 @@ struct Worker {
         const bool from_secs = bin < 60;
         auto row_of = [&](double tc) { return static_cast<int>(std::floor((t1 - tc) / bin)); };
         float L[BINS];
-        if (tr && db.db) {
+        if (!parts.empty() && db.db) {
             if (from_secs) {
                 auto take = [&](const arch::SecRow& x) {
                     if (x.arch) hflags |= 1;
@@ -2562,9 +3118,11 @@ struct Worker {
                     for (int k = 0; k < BINS; k++) c[k] += static_cast<float>(w * L[k]);
                     return true;
                 };
-                if (!each_sec(tr, t0, t1 - 1, false, take)) hflags |= 2;
+                for (const auto& pt : parts)
+                    if (!each_sec(pt.track, pt.a, pt.b - 1, false, take)) hflags |= 2;
             } else {
                 auto take = [&](const arch::MinRow& m) {
+                    if (lane >= 0 && !mins_seen.insert({cur_tr, m.t}).second) return true;
                     if (m.arch) hflags |= 1;
                     const int r = row_of(m.t + 30.0);
                     if (r < 0 || r >= rows) return true;
@@ -2581,47 +3139,323 @@ struct Worker {
                         if (h[k]) c[k] += static_cast<float>((std::exp2(h[k] / HIST_K) - 1) / HIST_S);
                     return true;
                 };
-                if (!each_min(tr, t0 - 59, t1 - 1, take, 1u << std::clamp(frame, 0, 4))) hflags |= 2;
+                for (const auto& pt : parts) {
+                    cur_tr = pt.track;
+                    if (!each_min(pt.track, pt.a - 59, pt.b - 1, take, 1u << std::clamp(frame, 0, 4))) hflags |= 2;
+                }
                 // is the track's history north-referenced? (a look at its newest seconds)
                 sqlite3_stmt* q = nullptr;
                 if (sqlite3_prepare_v2(db.db, "SELECT flags FROM secs WHERE t>=? AND t<? AND track=? AND nf>0 LIMIT 200", -1, &q,
                                        nullptr) == SQLITE_OK) {
-                    sqlite3_bind_int64(q, 1, t0);
-                    sqlite3_bind_int64(q, 2, t1);
-                    sqlite3_bind_int64(q, 3, tr);
-                    while (sqlite3_step(q) == SQLITE_ROW) (sqlite3_column_int(q, 0) & F_NORTH) ? north++ : arr++;
+                    for (const auto& pt : parts) {
+                        if (north + arr >= 200) break;
+                        sqlite3_bind_int64(q, 1, pt.a);
+                        sqlite3_bind_int64(q, 2, pt.b);
+                        sqlite3_bind_int64(q, 3, pt.track);
+                        while (sqlite3_step(q) == SQLITE_ROW) (sqlite3_column_int(q, 0) & F_NORTH) ? north++ : arr++;
+                        sqlite3_reset(q);
+                    }
                     sqlite3_finalize(q);
                 }
                 // none of the span in the store (it is archived): the vote from the archives' seconds
                 if (north + arr == 0) {
                     int n = 0;
-                    each_sec(tr, t0, t1 - 1, true, [&](const arch::SecRow& x) {
-                        (x.flags != arch::NONE && (x.flags & F_NORTH)) ? north++ : arr++;
-                        return ++n < 200;
-                    });
+                    for (const auto& pt : parts) {
+                        if (n >= 200) break;
+                        each_sec(pt.track, pt.a, pt.b - 1, true, [&](const arch::SecRow& x) {
+                            (x.flags != arch::NONE && (x.flags & F_NORTH)) ? north++ : arr++;
+                            return ++n < 200;
+                        });
+                    }
                 }
             }
         }
         return hist_msg(req, vfo, tr, t0, t1, rows, frame, from_secs, bin, north, arr, hflags, cell, marg, mon, onn, snr, covn, covd);
     }
 
+    // ---- (fix round 1, A2) a lane's BRG_HIST_Q / _AT: every track of the lane read ONCE a slab over the hull of the
+    // lane's runs on it (filtered by the runs), newest slab first, within LANE_READ_MAX (each row counted as read; a
+    // slab's first row read whatever it costs - the first slab always whole). A slab not read whole is not used: the
+    // answer is the newest part of the span, whole, and nothing older (from: where it is complete). Before, every run was
+    // a reading of its own (a listing, the files opened, the same archive block decoded again a run)
+    // f(track, row): the lane's rows (seconds: the runs' seconds of each track); commit(): the slab was read whole.
+    // Returns the second from which everything was given (t0: all); *bad: something not readable
+    template <typename FR, typename FC>
+    int64_t lane_rows_secs(const TrackIvs& bt, int64_t t0, int64_t t1, bool frames_only, int64_t slab, FR f, FC commit, bool* bad) {
+        bool first = true;
+        for (int64_t hi = t1; hi > t0; hi -= slab) {
+            const int64_t lo = std::max(t0, hi - slab);
+            bool lim = false;
+            for (const auto& [tr, iv] : bt) {
+                if (!meets_ivs(iv, lo, hi)) continue;
+                const int64_t a = std::max(lo, iv.front().first), b = std::min(hi, iv.back().second);
+                if (b <= a) continue;
+                const bool ok = each_sec(tr, a, b - 1, frames_only, [&, trk = tr, ivp = &iv](const arch::SecRow& x) {
+                    if (!rd_take(static_cast<int64_t>(x.lobe.size()) + 48, first)) {
+                        lim = true;
+                        return false;
+                    }
+                    if (in_ivs(*ivp, x.t)) f(trk, x);
+                    return true;
+                });
+                if (!ok) *bad = true;
+                if (lim) break;
+            }
+            if (lim) return hi;
+            commit();
+            first = false;   // (the first slab read whole whatever it costs)
+        }
+        return t0;
+    }
+    // the minutes (start in [t0 - 59, t1)) meeting a run of the lane on their track - each once
+    template <typename FR, typename FC>
+    int64_t lane_rows_mins(const TrackIvs& bt, int64_t t0, int64_t t1, unsigned frames, int64_t slab, FR f, FC commit, bool* bad) {
+        bool first = true;
+        const int64_t m0 = t0 - 59;
+        for (int64_t hi = t1; hi > m0; hi -= slab) {
+            const int64_t lo = std::max(m0, hi - slab);
+            bool lim = false;
+            for (const auto& [tr, iv] : bt) {
+                if (!meets_ivs(iv, lo, hi + 60)) continue;
+                const int64_t a = std::max(lo, iv.front().first - 59), b = std::min(hi, iv.back().second);
+                if (b <= a) continue;
+                const bool ok = each_min(tr, a, b - 1, [&, trk = tr, ivp = &iv](const arch::MinRow& x) {
+                    const int64_t n = static_cast<int64_t>(x.hist.size() + x.hraw.size() + x.hgps.size() + x.hcmp.size() + x.hfix.size()) + 48;
+                    if (!rd_take(n, first)) {
+                        lim = true;
+                        return false;
+                    }
+                    if (x.t >= lo && x.t < hi && meets_ivs(*ivp, x.t, x.t + 60)) f(trk, x);
+                    return true;
+                }, frames);
+                if (!ok) *bad = true;
+                if (lim) break;
+            }
+            if (lim) return std::max(t0, hi);
+            commit();
+            first = false;
+        }
+        return t0;
+    }
+    // BRG_HIST_Q of a lane (L<lane>): as a track's (vfo -1, track 0), each second from the track the decimator was on
+    // then. Cut by LANE_READ_MAX: flag 16, rows from the newest down to `from` whole, older rows empty (as an ID's);
+    // flag 2 also when a part of the span has lanes not known (fix round 1, A3)
+    std::string lane_histogram(uint32_t req, int lane, int64_t t0, int64_t t1, int rows, int frame) {
+        flush();
+        const TrackIvs bt = lane_by_track(lane_runs(lane, t0 - 60, t1), t0 - 60, t1);
+        const double bin = static_cast<double>(t1 - t0) / rows;
+        const bool from_secs = bin < 60;
+        std::vector<float> cell(static_cast<size_t>(rows) * BINS, 0.f), marg(BINS, 0.f);
+        std::vector<double> mon(rows, 0), onn(rows, 0), covn(rows, 0), covd(rows, 0);
+        std::vector<int> snr(rows, -128);
+        // (a slab's part, added once the slab was read whole)
+        std::vector<float> tcell(cell.size(), 0.f);
+        std::vector<double> tmon(rows, 0), tonn(rows, 0), tcovn(rows, 0), tcovd(rows, 0);
+        std::vector<int> tsnr(rows, -128);
+        std::set<int> touched;
+        int north = 0, arr = 0, tnorth = 0, tarr = 0;
+        uint32_t hflags = 0, thflags = 0;
+        bool bad = false;
+        auto row_of = [&](double tc) { return static_cast<int>(std::floor((t1 - tc) / bin)); };
+        auto commit = [&] {
+            for (int r : touched) {
+                for (int k = 0; k < BINS; k++) {
+                    cell[static_cast<size_t>(r) * BINS + k] += tcell[static_cast<size_t>(r) * BINS + k];
+                    tcell[static_cast<size_t>(r) * BINS + k] = 0;
+                }
+                mon[r] += tmon[r];
+                onn[r] += tonn[r];
+                covn[r] += tcovn[r];
+                covd[r] += tcovd[r];
+                snr[r] = std::max(snr[r], tsnr[r]);
+                tmon[r] = tonn[r] = tcovn[r] = tcovd[r] = 0;
+                tsnr[r] = -128;
+            }
+            touched.clear();
+            north += tnorth;
+            arr += tarr;
+            tnorth = tarr = 0;
+            hflags |= thflags;
+            thflags = 0;
+        };
+        float L[BINS];
+        int64_t from = t0;
+        rd_begin(LANE_READ_MAX);
+        if (!bt.empty() && db.db) {
+            if (from_secs) {
+                from = lane_rows_secs(bt, t0, t1, false, 3600, [&](int64_t, const arch::SecRow& x) {
+                    if (x.t < t0 || x.t >= t1) return;
+                    if (x.arch) thflags |= 1;
+                    const int r = row_of(x.t + 0.5);
+                    if (r < 0 || r >= rows) return;
+                    touched.insert(r);
+                    tsnr[r] = std::max(tsnr[r], x.snr == arch::NONE ? -128 : x.snr);
+                    tmon[r] += 1;
+                    if (!x.nf) return;
+                    tonn[r] += 1;
+                    (x.flags != arch::NONE && (x.flags & F_NORTH)) ? tnorth++ : tarr++;
+                    if (x.lobe.size() != static_cast<size_t>(BINS)) return;
+                    tcovd[r] += x.nf;
+                    if (!sec_frame(x, frame, L)) return;
+                    tcovn[r] += x.nf;
+                    double tot = 0;
+                    for (int k = 0; k < BINS; k++) tot += L[k];
+                    if (!(tot > 0)) return;
+                    const double w = x.nf * (x.conf == arch::NONE ? 0 : x.conf) / 255.0 / tot;
+                    float* c = &tcell[static_cast<size_t>(r) * BINS];
+                    for (int k = 0; k < BINS; k++) c[k] += static_cast<float>(w * L[k]);
+                }, commit, &bad);
+            } else {
+                from = lane_rows_mins(bt, t0, t1, 1u << std::clamp(frame, 0, 4), std::max<int64_t>(86400, (t1 - t0 + 7) / 8), [&](int64_t, const arch::MinRow& m) {
+                    if (m.arch) thflags |= 1;
+                    const int r = row_of(m.t + 30.0);
+                    if (r < 0 || r >= rows) return;
+                    touched.insert(r);
+                    tsnr[r] = std::max(tsnr[r], m.snr == arch::NONE ? -128 : m.snr);
+                    tmon[r] += m.nsec;
+                    tonn[r] += m.non;
+                    const std::vector<uint8_t>& h = frame == 1 ? m.hraw : frame == 2 ? m.hgps : frame == 3 ? m.hcmp : frame == 4 ? m.hfix : m.hist;
+                    const int nsrc = frame == 2 ? m.ngps : frame == 3 ? m.ncmp : frame == 4 ? m.nfix : m.nfr;
+                    tcovd[r] += m.nfr;
+                    if (h.size() != static_cast<size_t>(BINS)) return;
+                    tcovn[r] += std::clamp(nsrc == arch::NONE ? 0 : nsrc, 0, m.nfr);
+                    float* c = &tcell[static_cast<size_t>(r) * BINS];
+                    for (int k = 0; k < BINS; k++)
+                        if (h[k]) c[k] += static_cast<float>((std::exp2(h[k] / HIST_K) - 1) / HIST_S);
+                }, commit, &bad);
+                // is the history north-referenced? (a look at the newest seconds of its tracks in the store)
+                sqlite3_stmt* q = nullptr;
+                if (sqlite3_prepare_v2(db.db, "SELECT t, flags FROM secs WHERE t>=? AND t<? AND track=? AND nf>0 ORDER BY t DESC LIMIT 200", -1, &q, nullptr) == SQLITE_OK) {
+                    for (const auto& [tr, iv] : bt) {
+                        if (north + arr >= 200) break;
+                        sqlite3_bind_int64(q, 1, std::max(from, iv.front().first));
+                        sqlite3_bind_int64(q, 2, std::min(t1, iv.back().second));
+                        sqlite3_bind_int64(q, 3, tr);
+                        while (sqlite3_step(q) == SQLITE_ROW)
+                            if (in_ivs(iv, sqlite3_column_int64(q, 0))) (sqlite3_column_int(q, 1) & F_NORTH) ? north++ : arr++;
+                        sqlite3_reset(q);
+                    }
+                    sqlite3_finalize(q);
+                }
+                // (none in the store - archived: the archives' minutes said nothing of it; as recorded = from north when
+                // most of what was read is - unknown: relative, as a track's with no seconds)
+            }
+        }
+        const bool cut = rd_end() || from > t0;
+        if (cut) {
+            hflags |= 16;
+            // (rows older than `from` empty: what a cut slab left is not used - the commit never ran for it)
+        }
+        if (bad || lane_unknown(t0, t1)) hflags |= 2;
+        return hist_msg(req, -1, 0, t0, t1, rows, frame, from_secs, bin, north, arr, hflags, cell, marg, mon, onn, snr, covn, covd);
+    }
+    // BRG_HIST_AT of a lane: the second whose lobe is strongest at b (b < 0: the one nearest the middle) among the lane's
+    // seconds in [t0, t1], read newest slab first within LANE_READ_MAX (and 50,000 seconds looked at): "cut" true =
+    // the best of the newest part read; "ok" false = something not readable / lanes not known there (fix round 1, A2)
+    std::string lane_at(uint32_t req, int lane, int64_t t0, int64_t t1, double b, int frame, bool with_ids) {
+        flush();
+        const TrackIvs bt = lane_by_track(lane_runs(lane, t0, t1 + 1), t0, t1 + 1);
+        const double mid = 0.5 * (t0 + t1);
+        double best = -1, sbest = -1;
+        arch::SecRow bx, sbx;
+        int64_t ftr = 0, sftr = 0;
+        bool found = false, sfound = false, bad = false, capped = false;
+        size_t seen = 0;
+        float L[BINS];
+        rd_begin(LANE_READ_MAX);
+        int64_t from = t0;
+        if (!bt.empty() && db.db)
+            from = lane_rows_secs(bt, t0, t1 + 1, true, 3600, [&](int64_t trk, const arch::SecRow& x) {
+                if (capped || !x.nf || x.lobe.size() != static_cast<size_t>(BINS) || x.t < t0 || x.t > t1) return;
+                if (++seen > 50000) {
+                    capped = true;
+                    return;
+                }
+                double score;
+                if (b >= 0) {
+                    if (!sec_frame(x, frame, L)) return;
+                    float mx = 0;
+                    for (int d = -2; d <= 2; d++) mx = std::max(mx, L[(static_cast<int>(std::lround(b)) + d + 720) % BINS]);
+                    score = std::lround(mx) * ((x.conf == arch::NONE ? 0 : x.conf) + 1) - 1e-6 * std::fabs(x.t - mid);
+                } else {
+                    score = 1e9 - std::fabs(x.t - mid);
+                }
+                if (score < sbest || (score == sbest && sfound && x.t >= sbx.t)) return;   // (a tie: the older, as a track's)
+                sbest = score;
+                sbx = x;
+                sftr = trk;
+                sfound = true;
+            }, [&] {
+                if (sfound && (sbest > best || (sbest == best && found && sbx.t < bx.t))) {
+                    best = sbest;
+                    bx = sbx;
+                    ftr = sftr;
+                    found = true;
+                }
+                sfound = false;
+                sbest = -1;
+            }, &bad);
+        const bool cut = rd_end() || from > t0 || capped;
+        const bool ok = !bad && !lane_unknown(t0, t1 + 1);
+        std::ostringstream o;
+        o << "{\"brg_hist_at\":{\"req\":" << req << ",\"vfo\":-1,\"h\":\"L" << lane << "\",\"track\":" << (found ? ftr : 0);
+        if (found) at_json(o, bx, ftr);
+        else o << ",\"found\":false";
+        o << ",\"cut\":" << (cut ? "true" : "false") << ",\"ok\":" << (ok ? "true" : "false");
+        if (with_ids) o << moment_ids(found ? ftr : 0, t0, t1, frame);
+        o << "}}";
+        return o.str();
+    }
     // BRG_HIST_AT: the stored second in [t0, t1] whose lobe - in the frame - is
     // strongest at the bearing b (b < 0: the one nearest the middle); the lobe
     // sent as recorded + every heading of that second (the page turns it)
-    std::string lobe_at(uint32_t req, int vfo, int64_t t0, int64_t t1, double b, int frame, int64_t track_q = 0, bool with_ids = false) {
+    // a moment answer's second (BRG_HIST_AT, _ATS): from "found" to "hdgs", and where the station was ("pos": the
+    // second's own position - lat / lon as before, in an object - null when not known)
+    void at_json(std::ostream& o, const arch::SecRow& x, int64_t tr) {
+        double mhz = 0;
+        {
+            std::lock_guard<std::mutex> lk(SH().mu);
+            auto it = SH().tracks.find(tr);
+            if (it != SH().tracks.end()) mhz = it->second.freq / 1e6;
+        }
+        const int fl = x.flags == arch::NONE ? 0 : x.flags;
+        const bool pos = x.lat != arch::NONE && x.lon != arch::NONE;
+        const bool hdgv = x.hdg != arch::NONE;
+        o << ",\"found\":true,\"t\":" << x.t << ",\"mhz\":" << num(mhz, 4) << ",\"nf\":" << x.nf
+          << ",\"conf\":" << num((x.conf == arch::NONE ? 0 : x.conf) / 255.0, 2) << ",\"peak\":" << num((x.pk == arch::NONE ? 0 : x.pk) / 100.0, 2)
+          << ",\"north\":" << ((fl & F_NORTH) ? "true" : "false") << ",\"static\":" << ((fl & F_STATIC) ? "true" : "false")
+          << ",\"hdg_ok\":" << ((fl & F_HDG_OK) ? "true" : "false") << ",\"hdg\":" << (hdgv ? num(x.hdg / 100.0, 2) : "null")
+          << ",\"lat\":" << (pos ? num(x.lat / 1e7, 7) : "null") << ",\"lon\":" << (pos ? num(x.lon / 1e7, 7) : "null")
+          << ",\"snr\":" << (x.snr != arch::NONE && x.snr > -128 ? std::to_string(x.snr) : "null") << ",\"lobe\":\"" << b64(x.lobe.data(), BINS) << "\""
+          << ",\"arch\":" << (x.arch ? "true" : "false") << ",\"hdgs\":" << hdgs_json(x) << ",\"pos\":";
+        if (pos) o << "{\"lat\":" << num(x.lat / 1e7, 7) << ",\"lon\":" << num(x.lon / 1e7, 7) << "}";
+        else o << "null";
+    }
+    // (lane >= 0, lanes by decimator: L<lane> - the seconds of its runs; vfo -1, "h", track / mhz those of the second
+    // found - 0 when none)
+    std::string lobe_at(uint32_t req, int vfo, int64_t t0, int64_t t1, double b, int frame, int64_t track_q = 0, bool with_ids = false, int lane = -1) {
+        if (lane >= 0) return lane_at(req, lane, t0, t1, b, frame, with_ids);
         flush();
-        const int64_t tr = track_q > 0 ? track_q : track_of(vfo);
+        int64_t tr = lane >= 0 ? 0 : track_q > 0 ? track_q : track_of(vfo);
+        std::vector<LaneIv> parts;
+        if (lane >= 0) {
+            for (const auto& [ptr, iv] : lane_by_track(lane_runs(lane, t0, t1 + 1), t0, t1 + 1))
+                for (const auto& [a, bb] : iv) parts.push_back({ptr, a, bb});
+        } else if (tr) {
+            parts.push_back({tr, t0, t1 + 1});
+        }
         std::ostringstream o;
-        // (track: the history asked about - the VFO's track then, or the one named)
-        o << "{\"brg_hist_at\":{\"req\":" << req << ",\"vfo\":" << vfo << ",\"track\":" << tr;
         bool found = false;
-        if (tr && db.db) {
+        int64_t ftr = tr;
+        std::ostringstream body;
+        if (!parts.empty() && db.db) {
             const double mid = 0.5 * (t0 + t1);
             double best = -1;
             arch::SecRow bxr;
             const arch::SecRow* bx = nullptr;
             float L[BINS];
             size_t seen = 0;
+            int64_t cur = 0;
             auto take = [&](const arch::SecRow& x) {
                 if (!x.nf || x.lobe.size() != static_cast<size_t>(BINS)) return true;
                 if (++seen > 50000) return false;   // (as before: at most 50,000 seconds looked at)
@@ -2638,34 +3472,27 @@ struct Worker {
                 best = score;
                 bxr = x;
                 bx = &bxr;
+                ftr = cur;
                 return true;
             };
             // in time order as far as it goes: the archives (older) first, then the
             // store - the 50,000 seconds looked at are the oldest of the row, as before
-            each_sec(tr, t0, t1, true, take);
+            for (const auto& pt : parts) {
+                if (seen > 50000) break;
+                cur = pt.track;
+                each_sec(pt.track, pt.a, pt.b - 1, true, take);
+            }
             if (bx) {
                 found = true;
-                const arch::SecRow& x = *bx;
-                double mhz = 0;
-                {
-                    std::lock_guard<std::mutex> lk(SH().mu);
-                    auto it = SH().tracks.find(tr);
-                    if (it != SH().tracks.end()) mhz = it->second.freq / 1e6;
-                }
-                const int fl = x.flags == arch::NONE ? 0 : x.flags;
-                const bool pos = x.lat != arch::NONE && x.lon != arch::NONE;
-                const bool hdgv = x.hdg != arch::NONE;
-                o << ",\"found\":true,\"t\":" << x.t << ",\"mhz\":" << num(mhz, 4) << ",\"nf\":" << x.nf
-                  << ",\"conf\":" << num((x.conf == arch::NONE ? 0 : x.conf) / 255.0, 2) << ",\"peak\":" << num((x.pk == arch::NONE ? 0 : x.pk) / 100.0, 2)
-                  << ",\"north\":" << ((fl & F_NORTH) ? "true" : "false") << ",\"static\":" << ((fl & F_STATIC) ? "true" : "false")
-                  << ",\"hdg_ok\":" << ((fl & F_HDG_OK) ? "true" : "false") << ",\"hdg\":" << (hdgv ? num(x.hdg / 100.0, 2) : "null")
-                  << ",\"lat\":" << (pos ? num(x.lat / 1e7, 7) : "null") << ",\"lon\":" << (pos ? num(x.lon / 1e7, 7) : "null")
-                  << ",\"snr\":" << (x.snr != arch::NONE && x.snr > -128 ? std::to_string(x.snr) : "null") << ",\"lobe\":\"" << b64(x.lobe.data(), BINS) << "\""
-                  << ",\"arch\":" << (x.arch ? "true" : "false") << ",\"hdgs\":" << hdgs_json(x);
+                at_json(body, *bx, ftr);
             }
         }
-        if (!found) o << ",\"found\":false";
-        if (with_ids) o << moment_ids(tr, t0, t1, frame);
+        // (track: the history asked about - the VFO's track then, or the one named; a lane's: the second found's)
+        if (lane >= 0) o << "{\"brg_hist_at\":{\"req\":" << req << ",\"vfo\":-1,\"h\":\"L" << lane << "\",\"track\":" << (found ? ftr : 0);
+        else o << "{\"brg_hist_at\":{\"req\":" << req << ",\"vfo\":" << vfo << ",\"track\":" << tr;
+        if (found) o << body.str();
+        else o << ",\"found\":false";
+        if (with_ids) o << moment_ids(lane >= 0 ? (found ? ftr : 0) : tr, t0, t1, frame);
         o << "}}";
         return o.str();
     }
@@ -3618,8 +4445,10 @@ struct Worker {
     }
     // (an ID on every frequency: xh the X handle asked - "" for an I handle -, the ID's point among the tracks trs;
     // "track" / "mhz" the point's (no point: track 0), "plugin" echoed, "cut_cap" the directory had more tracks)
+    // (a moments window, BRG_HIST_ATS: per_sec - every second in [t0, t1] with a point of the ID: what this answers for
+    // that second alone (b -1), without its "req" - the object's members after it; *cut: the read limit)
     std::string id_at_x(uint32_t req, const std::vector<int64_t>& trs, const std::string& tid, int64_t t0, int64_t t1, double b, int frame, const std::string& xh,
-                        const std::string& plugin, bool capped) {
+                        const std::string& plugin, bool capped, std::map<int64_t, std::string>* per_sec = nullptr, bool* cut_out = nullptr) {
         flush();
         const double mid = 0.5 * (t0 + t1);
         double best = -1e18;
@@ -3627,6 +4456,13 @@ struct Worker {
         bids::DPt bp;
         bids::Hd bh;
         int64_t bt = 0, btr = 0;
+        struct Pick {
+            bids::DPt p;
+            bids::Hd h;
+            int64_t tr;
+            bool arch;
+        };
+        std::map<int64_t, Pick> picks;   // (per_sec: second -> the first point read - BRG_HIST_AT's tie rule for one second)
         const std::set<std::string> want{tid};
         rd_begin();
         if (db.db && !trs.empty())
@@ -3640,6 +4476,10 @@ struct Worker {
                     for (const auto& q : x.pts) {
                         const int64_t t = p.t0 + q.sec;
                         if (t < t0 || t > t1) continue;
+                        if (per_sec) {
+                            picks.insert({t, Pick{q, p.hd[q.sec], p.track, p.arch}});
+                            continue;
+                        }
                         double score;
                         if (b >= 0) {
                             const double fb = bids::frame_brg(q.brg / 10.0, p.hd[q.sec], frame);
@@ -3661,31 +4501,48 @@ struct Worker {
                 }
                 return true;
             }, false, nullptr, false, nullptr);
-        const int64_t otr = xh.empty() ? trs.front() : found ? btr : 0;
-        std::ostringstream o;
-        o << "{\"brg_hist_at\":{\"req\":" << req << ",\"vfo\":-1,\"track\":" << otr << ",\"id\":\"" << (xh.empty() ? bids::handle(otr, tid) : xh) << "\",\"tid\":\""
-          << json_escape(tid) << "\"";
-        if (!xh.empty()) {
-            double mhz = 0;
-            if (found) {
-                std::lock_guard<std::mutex> lk(SH().mu);
-                auto it = SH().tracks.find(btr);
-                if (it != SH().tracks.end()) mhz = it->second.freq / 1e6;
+        // the object's members after "req"
+        auto members = [&](std::ostream& o, bool fnd, const bids::DPt& qp, const bids::Hd& hd, int64_t t, int64_t ptr, bool ar) {
+            const int64_t otr = xh.empty() ? trs.front() : fnd ? ptr : 0;
+            o << "\"vfo\":-1,\"track\":" << otr << ",\"id\":\"" << (xh.empty() ? bids::handle(otr, tid) : xh) << "\",\"tid\":\"" << json_escape(tid) << "\"";
+            if (!xh.empty()) {
+                double mhz = 0;
+                if (fnd) {
+                    std::lock_guard<std::mutex> lk(SH().mu);
+                    auto it = SH().tracks.find(ptr);
+                    if (it != SH().tracks.end()) mhz = it->second.freq / 1e6;
+                }
+                o << ",\"plugin\":\"" << plugin << "\",\"mhz\":" << (fnd ? num(mhz, 6) : std::string("null")) << ",\"cut_cap\":" << (capped ? "true" : "false");
             }
-            o << ",\"plugin\":\"" << plugin << "\",\"mhz\":" << (found ? num(mhz, 6) : std::string("null")) << ",\"cut_cap\":" << (capped ? "true" : "false");
+            if (fnd) {
+                const bool pos = (hd.flags & bids::FL_POS) && hd.has_pos;
+                o << ",\"found\":true,\"t\":" << t << ",\"brg\":" << jnum(bids::frame_brg(qp.brg / 10.0, hd, frame), 1) << ",\"rec\":" << num(qp.brg / 10.0, 1)
+                  << ",\"conf\":" << num(qp.conf / 255.0, 2) << ",\"n\":" << qp.n << ",\"north\":" << ((hd.flags & bids::FL_NORTH) ? "true" : "false")
+                  << ",\"static\":" << ((hd.flags & bids::FL_STATIC) ? "true" : "false") << ",\"hdg_ok\":" << ((hd.flags & bids::FL_HDG_OK) ? "true" : "false")
+                  << ",\"hdg\":" << ((hd.flags & bids::FL_NORTH) && hd.hdg != bids::NONE_H ? num(hd.hdg / 100.0, 2) : "null")
+                  << ",\"lat\":" << (pos ? num(hd.lat / 1e7, 7) : "null") << ",\"lon\":" << (pos ? num(hd.lon / 1e7, 7) : "null") << ",\"arch\":" << (ar ? "true" : "false")
+                  << ",\"hdgs\":" << hdgs_of(hd) << ",\"pos\":";
+                if (pos) o << "{\"lat\":" << num(hd.lat / 1e7, 7) << ",\"lon\":" << num(hd.lon / 1e7, 7) << "}";
+                else o << "null";
+            } else {
+                o << ",\"found\":false";
+            }
+        };
+        const bool cut = rd_end();
+        if (cut_out) *cut_out = cut;
+        if (per_sec) {
+            for (const auto& [t, pk] : picks) {
+                std::ostringstream e;
+                members(e, true, pk.p, pk.h, t, pk.tr, pk.arch);
+                e << ",\"cut\":false";
+                (*per_sec)[t] = e.str();
+            }
+            return std::string();
         }
-        if (found) {
-            o << ",\"found\":true,\"t\":" << bt << ",\"brg\":" << jnum(bids::frame_brg(bp.brg / 10.0, bh, frame), 1) << ",\"rec\":" << num(bp.brg / 10.0, 1)
-              << ",\"conf\":" << num(bp.conf / 255.0, 2) << ",\"n\":" << bp.n << ",\"north\":" << ((bh.flags & bids::FL_NORTH) ? "true" : "false")
-              << ",\"static\":" << ((bh.flags & bids::FL_STATIC) ? "true" : "false") << ",\"hdg_ok\":" << ((bh.flags & bids::FL_HDG_OK) ? "true" : "false")
-              << ",\"hdg\":" << ((bh.flags & bids::FL_NORTH) && bh.hdg != bids::NONE_H ? num(bh.hdg / 100.0, 2) : "null")
-              << ",\"lat\":" << ((bh.flags & bids::FL_POS) && bh.has_pos ? num(bh.lat / 1e7, 7) : "null")
-              << ",\"lon\":" << ((bh.flags & bids::FL_POS) && bh.has_pos ? num(bh.lon / 1e7, 7) : "null") << ",\"arch\":" << (arch_ ? "true" : "false")
-              << ",\"hdgs\":" << hdgs_of(bh);
-        } else {
-            o << ",\"found\":false";
-        }
-        o << ",\"cut\":" << (rd_end() ? "true" : "false") << "}}";
+        std::ostringstream o;
+        o << "{\"brg_hist_at\":{\"req\":" << req << ",";
+        members(o, found, bp, bh, bt, btr, arch_);
+        o << ",\"cut\":" << (cut ? "true" : "false") << "}}";
         return o.str();
     }
 
@@ -3749,7 +4606,7 @@ struct Worker {
     // activity") ----------------------------------------------------------------------------------------------
     // a question's subject: a VFO, a track, one ID on one track (I handle) or one ID on every track (X handle)
     struct Subj {
-        int kind = 0;   // 0 VFO, 1 track, 2 I<track>.<hex>, 3 X<plugin>.<hex>
+        int kind = 0;   // 0 VFO, 1 track, 2 I<track>.<hex>, 3 X<plugin>.<hex>, 4 L<vfo> (a lane: vfo)
         int vfo = -1;
         int64_t track = 0;
         std::string tid, plugin, text;   // (text: as sent)
@@ -4340,6 +5197,7 @@ struct Worker {
     // seconds before it while two neighbours are at most gap apart; 1: the oldest after t, forwards) - searched over the
     // subject's whole recording away from t, within the read limit
     std::string next_run(uint32_t req, const Subj& s, int64_t t, int dir, int64_t gap) {
+        if (s.kind == 4) return lane_next(req, s, t, dir, gap);
         const int64_t st0 = steady_ms();
         flush();
         const bool asc = dir > 0;
@@ -4582,6 +5440,7 @@ struct Worker {
     }
     // BRG_HIST_ACT: heard seconds per row (BRG_HIST_Q's grid; 0:0 the subject's whole recording) - binary type 12 sub 4
     std::string activity(uint32_t req, const Subj& s, int64_t t0, int64_t t1, int rows) {
+        if (s.kind == 4) return lane_activity(req, s, t0, t1, rows);
         flush();
         const NavFiles nfq(this);
         const XPlugin xp(this, s.plugin, s.kind == 3);
@@ -4754,6 +5613,678 @@ struct Worker {
         return m;
     }
 
+    // ---- lanes by decimator, a moments window (2026-12-15; docs "Lanes by decimator, a moments window") ---------------
+    // [a, b) inside one of the disjoint intervals
+    static bool iv_cover(const std::vector<std::pair<int64_t, int64_t>>& iv, int64_t a, int64_t b) {
+        auto it = std::upper_bound(iv.begin(), iv.end(), std::make_pair(a, INT64_MAX));
+        return it != iv.begin() && b <= std::prev(it)->second;
+    }
+    // the heard seconds (BRG_HIST_ACT's "heard": nf > 0) of lanes - each its runs per track - in [t0, t1). fine (cells
+    // under a minute): each heard second inside a run to sec(lane, second); else each heard minute that meets a run of
+    // the lane on its track, its middle in [t0, t1), to min(lane, minute, heard seconds) - whole: a minute shared by two
+    // decimators counts for both. Read the newest first in slabs (every lane's part of a slab before the next older
+    // one) within the read limit begun (rd_begin): returns the second from which the counts are complete (t0: all - the
+    // slab being read when the limit was reached is not). *flags |= 1 something archived, 2 something not readable
+    // (unread: the parts not readable - an archive of the track that failed: the lane's runs on it in the slab; a heard
+    // minute whose seconds were not found: its part - to unread(lane, a, b) when given)
+    template <typename FS, typename FM>
+    int64_t lane_heard(const std::vector<const TrackIvs*>& lanes, int64_t t0, int64_t t1, bool fine, FS sec, FM min, uint32_t* flags,
+                       const std::function<void(size_t, int64_t, int64_t)>& unread = nullptr) {
+        const int64_t slab = fine ? 3 * 3600 : std::max<int64_t>(86400, (t1 - t0 + 7) / 8);
+        std::map<int64_t, SecMasks> sms;   // (per track: its seconds' reading)
+        bool first = true;
+        for (int64_t hi = t1; hi > t0; hi -= slab) {
+            const int64_t lo = std::max(t0, hi - slab);
+            for (size_t li = 0; li < lanes.size(); li++)
+                for (const auto& [tr, iv] : *lanes[li]) {
+                    if (!meets_ivs(iv, lo - 60, hi + 60)) continue;
+                    bool ar = false, bad = false, lim = false;
+                    int64_t from = 0;
+                    const bool ok = each_heard_min(tr, lo - 59, hi - 1, false, [&](int64_t m, int non, bool a) {
+                        ar = ar || a;
+                        if (!fine) {
+                            if (m + 30 < lo || m + 30 >= hi || !meets_ivs(iv, m, m + 60)) return true;
+                            min(li, m, non);
+                            return true;
+                        }
+                        const int64_t sa = std::max(m, lo), sb = std::min(m + 60, hi);
+                        if (sb <= sa || !meets_ivs(iv, sa, sb)) return true;
+                        uint64_t x = ~uint64_t{0};
+                        // (a minute heard throughout inside one run: by its count; else its seconds - the first read whatever
+                        // it costs: a question always gets past where it starts)
+                        if (!(non == 60 && iv_cover(iv, sa, sb))) {
+                            const bool frc = first;
+                            first = false;
+                            bool mbad = false;
+                            if (!sec_mask(tr, m, false, sms[tr], &x, &mbad, frc)) {
+                                lim = true;
+                                return false;
+                            }
+                            if (x == 0) mbad = true;
+                            if (mbad) {
+                                bad = true;
+                                if (unread) unread(li, sa, sb);
+                            }
+                        }
+                        for (int i = 0; i < 60; i++) {
+                            const int64_t t = m + i;
+                            if (t < sa || t >= sb || !(x >> i & 1) || !in_ivs(iv, t)) continue;
+                            sec(li, t);
+                        }
+                        return true;
+                    }, &from, true);
+                    if (!ok || bad) *flags |= 2;
+                    if (!ok && unread)
+                        for (const auto& [a, b] : iv)
+                            if (b > lo && a < hi) unread(li, std::max(a, lo), std::min(b, hi));
+                    if (ar) *flags |= 1;
+                    if (lim || rd_cut_) return hi;
+                }
+        }
+        return t0;
+    }
+    // BRG_HIST_LANES: which decimator recorded which frequency when, per column what was heard and what has audio.
+    // Answered on this thread, its audio columns then on the audio store's reader (baud::lane_audio) - reply from there
+    void lanes_q(uint32_t req, int64_t t0, int64_t t1, int cols, Reply reply) {
+        const int64_t st0 = steady_ms();
+        flush();
+        const NavFiles nfq(this);
+        const int64_t now = now_ms() / 1000;
+        std::map<int, std::vector<LaneIv>> runs;   // vfo (-1: not known) -> its runs meeting the span, by t0
+        bool ok = true;
+        if (db.db && db.lanes_ok) {
+            sqlite3_stmt* q = nullptr;
+            if (sqlite3_prepare_v2(db.db, "SELECT vfo, track, t0, t1 FROM lanes WHERE t0>=? AND t0<? AND t1>? ORDER BY t0, id", -1, &q, nullptr) == SQLITE_OK) {
+                sqlite3_bind_int64(q, 1, t0 - RUN_MAX_S);
+                sqlite3_bind_int64(q, 2, t1);
+                sqlite3_bind_int64(q, 3, t0);
+                int rc;
+                while ((rc = sqlite3_step(q)) == SQLITE_ROW)
+                    runs[std::max(-1, sqlite3_column_int(q, 0))].push_back({sqlite3_column_int64(q, 1), sqlite3_column_int64(q, 2), sqlite3_column_int64(q, 3)});
+                ok = rc == SQLITE_DONE;
+            } else {
+                ok = false;
+            }
+            if (q) sqlite3_finalize(q);
+        }
+        // the decimators now, what each feeds now (recording: its track's live VFO), the frequencies
+        std::set<int> exist;
+        for (const auto& d : decimator_manager.getAllDecimators())
+            if (d && d->id >= 0) exist.insert(d->id);
+        std::map<int, int64_t> feeds;
+        std::map<int64_t, double> mhz;
+        {
+            std::lock_guard<std::mutex> lk(SH().mu);
+            for (const auto& [v, tr] : SH().vfo_track) {
+                auto it = SH().tracks.find(tr);
+                if (it != SH().tracks.end() && it->second.vfo == v) feeds[v] = tr;
+            }
+            for (const auto& [id, t] : SH().tracks) mhz[id] = t.freq / 1e6;
+        }
+        const double w = static_cast<double>(t1 - t0) / cols;
+        struct B {
+            int64_t a, b, track;
+            int k;
+            bool narrow;
+        };
+        std::map<int, std::vector<B>> blocks;
+        for (const auto& [v, rs] : runs) {
+            std::vector<B>& out = blocks[v];
+            std::map<int64_t, size_t> last;   // track -> its newest block
+            for (const auto& r : rs) {
+                int64_t b = r.b;
+                // (still being recorded: to the receiver's present)
+                if (v >= 0 && feeds.count(v) && feeds[v] == r.track && b >= now - RUN_GAP_S && b <= now + 1) b = std::max(b, now);
+                const int64_t ca = std::max(r.a, t0), cb = std::min(b, t1);
+                if (cb <= ca) continue;
+                auto it = last.find(r.track);
+                if (it != last.end() && ca <= out[it->second].b) {
+                    out[it->second].b = std::max(out[it->second].b, cb);
+                    continue;
+                }
+                last[r.track] = out.size();
+                out.push_back({ca, cb, r.track, 1, false});
+            }
+            std::sort(out.begin(), out.end(), [](const B& x, const B& y) { return x.a != y.a ? x.a < y.a : x.track < y.track; });
+            if (v < 0) continue;   // (the earlier lane: one block per track and stretch)
+            // neighbouring blocks each narrower than a column: one block, track 0, k of them
+            std::vector<B> o;
+            for (const auto& x : out) {
+                const bool nar = static_cast<double>(x.b - x.a) < w;
+                if (nar && !o.empty() && o.back().narrow && static_cast<double>(x.a - o.back().b) < w) {
+                    o.back().b = std::max(o.back().b, x.b);
+                    o.back().k += 1;
+                    continue;
+                }
+                o.push_back(x);
+                o.back().narrow = nar;
+            }
+            out.swap(o);
+        }
+        // at most LANE_BLOCKS_MAX: the newest kept, complete from `from`
+        int64_t from = t0;
+        bool cut = false;
+        {
+            std::vector<int64_t> ends;
+            for (const auto& [v, bs] : blocks)
+                for (const auto& x : bs) ends.push_back(x.b);
+            if (ends.size() > LANE_BLOCKS_MAX) {
+                std::nth_element(ends.begin(), ends.begin() + LANE_BLOCKS_MAX, ends.end(), std::greater<int64_t>());
+                from = ends[LANE_BLOCKS_MAX];
+                cut = true;
+                for (auto& [v, bs] : blocks) {
+                    std::vector<B> o;
+                    for (auto x : bs)
+                        if (x.b > from) {
+                            x.a = std::max(x.a, from);
+                            o.push_back(x);
+                        }
+                    bs.swap(o);
+                }
+            }
+        }
+        // the lanes: every decimator now, then every other one with a run in the span (by index); the earlier one apart
+        std::set<int> lv(exist.begin(), exist.end());
+        for (const auto& [v, rs] : runs)
+            if (v >= 0) lv.insert(v);
+        std::vector<int> order(lv.begin(), lv.end());
+        // (also when a part of the span has lanes not known - fix round 1, A3: its columns "--" there, even with no run)
+        const bool earlier = (blocks.count(-1) && !blocks[-1].empty()) || lane_unknown(t0, t1);
+        if (earlier) order.push_back(-1);
+        // heard per column (the same "heard" as BRG_HIST_ACT): from `from` on, within ACT_READ_MAX
+        std::vector<TrackIvs> ivs;
+        for (int v : order) ivs.push_back(lane_by_track(runs[v], from, t1));
+        std::vector<const TrackIvs*> ptrs;
+        for (const auto& x : ivs) ptrs.push_back(&x);
+        std::vector<std::vector<double>> cnt(order.size(), std::vector<double>(static_cast<size_t>(cols), 0.0));
+        uint32_t fl = 0;
+        const bool fine = w < 60;
+        const int64_t span2 = 2 * (t1 - t0);
+        auto col_sec = [&](int64_t s) { return floor_div((2 * (s - t0) + 1) * cols, span2); };
+        auto col_min = [&](int64_t m) { return floor_div((2 * (m - t0) + 60) * cols, span2); };
+        // (columns meeting a part that could not be read: "--" as those before `from` - never drawn as silence; the runs
+        // themselves not read: every column)
+        std::vector<std::vector<uint8_t>> unr(order.size(), std::vector<uint8_t>(static_cast<size_t>(cols), ok ? 0 : 1));
+        auto unread = [&](size_t li, int64_t a, int64_t b) {
+            const int64_t c0 = std::max<int64_t>(0, floor_div((a - t0) * cols, t1 - t0)), c1 = std::min<int64_t>(cols - 1, floor_div((b - 1 - t0) * cols, t1 - t0));
+            for (int64_t c = c0; c <= c1; c++) unr[li][static_cast<size_t>(c)] = 1;
+        };
+        // (fix round 1, A3: a span whose lanes are not known - the rebuild could not read it, or has not got there yet -
+        // is unknown in every lane)
+        lane_unknown_each(t0, t1, [&](int64_t a, int64_t b) {
+            ok = false;
+            for (size_t li = 0; li < order.size(); li++) unread(li, a, b);
+        });
+        rd_begin(ACT_READ_MAX);
+        const int64_t afrom = from < t1 ? lane_heard(ptrs, from, t1, fine, [&](size_t li, int64_t s) {
+            const int64_t c = col_sec(s);
+            if (c >= 0 && c < cols) cnt[li][static_cast<size_t>(c)] += 1;
+        }, [&](size_t li, int64_t m, int non) {
+            const int64_t c = col_min(m);
+            if (c >= 0 && c < cols) cnt[li][static_cast<size_t>(c)] += non;
+        }, &fl, unread) : from;
+        if (rd_end() || afrom > from) cut = true;
+        from = std::max(from, afrom);
+        if (fl & 2) ok = false;
+        static const char* HX = "0123456789abcdef";
+        auto hex = [&](const std::vector<double>& c, const std::vector<uint8_t>& un) {
+            std::string h;
+            h.reserve(static_cast<size_t>(cols) * 2);
+            for (int i = 0; i < cols; i++) {
+                if (t0 + i * w < static_cast<double>(from) || un[static_cast<size_t>(i)]) {
+                    h += "--";
+                    continue;
+                }
+                const int v = static_cast<int>(std::lround(255.0 * std::clamp(c[static_cast<size_t>(i)] / w, 0.0, 1.0)));
+                h += HX[v >> 4];
+                h += HX[v & 15];
+            }
+            return h;
+        };
+        // each lane's object up to its "aud"
+        std::vector<std::string> parts;
+        size_t nb = 0;
+        for (size_t i = 0; i < order.size(); i++) {
+            const int v = order[i];
+            std::ostringstream o;
+            if (v >= 0) {
+                o << "{\"vfo\":" << v << ",\"now\":" << (exist.count(v) ? "true" : "false");
+                if (exist.count(v) && feeds.count(v)) o << ",\"track\":" << feeds[v] << ",\"mhz\":" << num(mhz[feeds[v]], 4);
+                o << ",";
+            } else {
+                o << "{";
+            }
+            o << "\"blocks\":[";
+            bool fb = true;
+            for (const auto& x : blocks[v]) {
+                o << (fb ? "" : ",") << "{\"t0\":" << x.a << ",\"t1\":" << x.b;
+                if (x.k > 1) o << ",\"track\":0,\"mhz\":null,\"k\":" << x.k;
+                else o << ",\"track\":" << x.track << ",\"mhz\":" << (mhz.count(x.track) ? num(mhz[x.track], 4) : std::string("null"));
+                o << "}";
+                fb = false;
+                nb++;
+            }
+            o << "],\"act\":\"" << hex(cnt[i], unr[i]) << "\"";
+            parts.push_back(o.str());
+        }
+        // the audio's columns (the reader of the audio store), then the answer
+        auto finish = [req, t0, t1, cols, from, cut, ok, nb, st0, earlier, parts, reply, unr](bool have, std::vector<std::string> aud) {
+            // (the columns not known in a lane - not read, not rebuilt - are not known in its audio either)
+            for (size_t i = 0; i < aud.size() && i < unr.size(); i++)
+                for (size_t c = 0; c < unr[i].size() && 2 * c + 1 < aud[i].size(); c++)
+                    if (unr[i][c]) aud[i][2 * c] = aud[i][2 * c + 1] = '-';
+            std::ostringstream o;
+            o << "{\"brg_hist_lanes\":{\"req\":" << req << ",\"t0\":" << t0 << ",\"t1\":" << t1 << ",\"cols\":" << cols << ",\"from\":" << from << ",\"lanes\":[";
+            const size_t nl = parts.size() - (earlier ? 1 : 0);
+            for (size_t i = 0; i < nl; i++) {
+                o << (i ? "," : "") << parts[i];
+                if (have && i < aud.size()) o << ",\"aud\":\"" << aud[i] << "\"";
+                o << "}";
+            }
+            o << "]";
+            if (earlier) {
+                o << ",\"earlier\":" << parts.back();
+                if (have && nl < aud.size()) o << ",\"aud\":\"" << aud[nl] << "\"";
+                o << "}";
+            }
+            o << ",\"blocks\":" << nb << ",\"cut\":" << (cut ? "true" : "false") << ",\"ok\":" << (ok ? "true" : "false") << ",\"ms\":" << steady_ms() - st0 << "}}";
+            reply(o.str(), false);
+        };
+        std::vector<std::vector<baud::LanePiece>> groups;
+        for (const auto& t : ivs) {
+            groups.emplace_back();
+            for (const auto& [tr, iv] : t)
+                for (const auto& [a, b] : iv) groups.back().push_back({tr, a, b});
+        }
+        if (!baud::lane_audio(t0, t1, cols, from, std::move(groups), finish)) finish(false, {});
+    }
+    // BRG_HIST_ACT of a lane (L<vfo>): BRG_HIST_ACT's answer (binary type 12 sub 4) - vfo -1, track 0; 0:0 its runs' span
+    std::string lane_activity(uint32_t req, const Subj& s, int64_t t0, int64_t t1, int rows) {
+        flush();
+        const NavFiles nfq(this);
+        uint32_t flags = 0;
+        if (t0 == 0 && t1 == 0 && db.db && db.lanes_ok) {
+            snprintf(sql_, sizeof sql_, "SELECT IFNULL(MIN(t0), 0) FROM lanes WHERE vfo=%d", s.vfo);
+            int64_t a = db.scalar(sql_);
+            snprintf(sql_, sizeof sql_, "SELECT IFNULL(MAX(t1), 0) FROM lanes WHERE vfo=%d", s.vfo);
+            int64_t b = db.scalar(sql_);
+            if (b > a) {
+                a = floor_div(a, 60) * 60;
+                b = floor_div(b - 1, 60) * 60 + 60;
+            } else {
+                a = b = 0;
+            }
+            t0 = a;
+            t1 = b;
+        }
+        std::vector<double> cnt(static_cast<size_t>(rows), 0.0);
+        double c0 = t0, c1 = t1;
+        if (t1 > t0) {
+            const double bin = static_cast<double>(t1 - t0) / rows;
+            const bool fine = bin < 60;
+            if (!fine) flags |= 8;
+            const TrackIvs bt = lane_by_track(lane_runs(s.vfo, t0 - 60, t1 + 60), t0 - 60, t1 + 60);
+            const int64_t span2 = 2 * (t1 - t0);
+            auto row_sec = [&](int64_t sec) { return static_cast<int>(std::clamp<int64_t>(floor_div((2 * (t1 - sec) - 1) * rows, span2), -1, rows)); };
+            auto row_min = [&](int64_t m) { return static_cast<int>(std::clamp<int64_t>(floor_div((2 * (t1 - m) - 60) * rows, span2), -1, rows)); };
+            rd_begin(fine ? std::min(ID_READ_MAX, ACT_READ_MAX) : ID_READ_MAX);
+            const int64_t from = lane_heard({&bt}, t0, t1, fine, [&](size_t, int64_t sec) {
+                if (sec < t0 || sec >= t1) return;
+                const int r = row_sec(sec);
+                if (r >= 0 && r < rows) cnt[static_cast<size_t>(r)] += 1;
+            }, [&](size_t, int64_t m, int non) {
+                const int r = row_min(m);
+                if (r >= 0 && r < rows) cnt[static_cast<size_t>(r)] += non;
+            }, &flags);
+            if (rd_end() || from > t0) {
+                flags |= 16;
+                c0 = std::min<double>(c1, std::max<double>(t0, static_cast<double>(from)));
+            }
+            if (lane_unknown(t0, t1)) flags |= 2;   // (fix round 1, A3: a part whose lanes are not known)
+        } else {
+            c0 = c1 = 0;
+        }
+        std::string m;
+        put<uint32_t>(m, BRG_HIST_BIN_TYPE);
+        put<uint32_t>(m, 4);
+        put<uint32_t>(m, req);
+        put<int32_t>(m, -1);
+        put<int64_t>(m, 0);
+        put<double>(m, static_cast<double>(t0));
+        put<double>(m, static_cast<double>(t1));
+        put<uint32_t>(m, static_cast<uint32_t>(rows));
+        put<uint32_t>(m, flags);
+        put<double>(m, c0);
+        put<double>(m, c1);
+        for (int r = 0; r < rows; r++) put<uint16_t>(m, static_cast<uint16_t>(std::clamp<int64_t>(std::llround(cnt[static_cast<size_t>(r)]), 0, 65535)));
+        return m;
+    }
+    // BRG_HIST_NEXT of a lane (L<vfo>): the nearest run of heard seconds beyond t on the tracks the decimator was on
+    // then - its runs walked away from t, each one's heard minutes / seconds (as BRG_HIST_NEXT's) inside the run; the
+    // runs' breaks are breaks of the heard seconds. Within NAV_READ_MAX as BRG_HIST_NEXT; "to" as its
+    std::string lane_next(uint32_t req, const Subj& s, int64_t t, int dir, int64_t gap) {
+        const int64_t st0 = steady_ms();
+        flush();
+        const bool asc = dir > 0;
+        Run r;
+        r.dir = dir;
+        r.gap = gap;
+        bool ok = true, arch_ = false, bad = false, lim = false;
+        const NavFiles nfq(this);
+        rd_begin(std::min(ID_READ_MAX, NAV_READ_MAX));
+        int64_t reached = t;   // (the search's far edge: dir 1 every second in (t, reached] searched, -1 [reached, t))
+        int64_t edge = t;      // (the lane's last / first second that way)
+        bool first = true;
+        std::map<int64_t, SecMasks> sms;
+        if (db.db && db.lanes_ok) {
+            sqlite3_stmt* q = nullptr;
+            const char* sql = asc ? "SELECT track, t0, t1 FROM lanes WHERE vfo=? AND t0>=? AND t1>? ORDER BY t0, id"
+                                  : "SELECT track, t0, t1 FROM lanes WHERE vfo=? AND t0<? ORDER BY t0 DESC, id DESC";
+            if (sqlite3_prepare_v2(db.db, sql, -1, &q, nullptr) == SQLITE_OK) {
+                sqlite3_bind_int(q, 1, s.vfo);
+                if (asc) {
+                    sqlite3_bind_int64(q, 2, t + 1 - RUN_MAX_S);
+                    sqlite3_bind_int64(q, 3, t + 1);
+                } else {
+                    sqlite3_bind_int64(q, 2, t);
+                }
+                while (!r.done && !lim && sqlite3_step(q) == SQLITE_ROW) {
+                    const int64_t tr = sqlite3_column_int64(q, 0);
+                    // (the part of the run beyond t)
+                    const int64_t a = asc ? std::max<int64_t>(sqlite3_column_int64(q, 1), t + 1) : sqlite3_column_int64(q, 1);
+                    const int64_t b = asc ? sqlite3_column_int64(q, 2) : std::min<int64_t>(sqlite3_column_int64(q, 2), t);
+                    if (b <= a) continue;
+                    edge = asc ? std::max(edge, b - 1) : (edge == t ? a : std::min(edge, a));
+                    // (nothing heard between the run so far and this run's near edge)
+                    r.until(asc ? a : b - 1);
+                    if (r.done) break;
+                    int64_t from = 0;
+                    const bool okr = each_heard_min(tr, floor_div(a, 60) * 60, floor_div(b - 1, 60) * 60, asc, [&](int64_t m, int non, bool ar) {
+                        arch_ = arch_ || ar;
+                        const int64_t sa = std::max(m, a), sb = std::min(m + 60, b);
+                        uint64_t x = ~uint64_t{0};
+                        if (non == 60 && sa == m && sb == m + 60 && (asc ? m > t : m + 59 < t)) {
+                            r.seg(m, m + 59, 60);
+                        } else {
+                            const bool frc = first;
+                            first = false;
+                            if (!sec_mask(tr, m, asc, sms[tr], &x, &bad, frc)) {
+                                lim = true;
+                                return false;
+                            }
+                            if (x == 0) bad = true;
+                            // (only the run's seconds of the minute)
+                            uint64_t keep = 0;
+                            for (int i = 0; i < 60; i++)
+                                if (m + i >= sa && m + i < sb) keep |= uint64_t{1} << i;
+                            r.mask(m, x & keep, t);
+                        }
+                        first = false;
+                        reached = asc ? std::max(reached, sb - 1) : std::min(reached, sa);
+                        return !r.done;
+                    }, &from, true);
+                    if (!okr) ok = false;
+                    if (rd_cut_) lim = true;
+                    if (!lim && !r.done) reached = asc ? std::max(reached, b - 1) : std::min(reached, a);
+                }
+            } else {
+                ok = false;
+            }
+            if (q) sqlite3_finalize(q);
+        }
+        const bool cut = lim || rd_end();
+        if (bad) ok = false;
+        if (r.started && !r.done) r.finish();
+        // (fix round 1, A3: the part searched meets a span whose lanes are not known)
+        if (lane_unknown(asc ? t + 1 : std::min(reached, edge), asc ? std::max(reached, edge) + 1 : t)) ok = false;
+        int64_t to;
+        if (r.started && !cut) to = asc ? r.t1 : r.t0;
+        else if (r.started) to = asc ? r.t1 : r.t0;
+        else if (cut) to = reached != t ? reached : (asc ? t + 1 : t - 1);
+        else to = edge;
+        if (!r.started && !cut && (asc ? to < t : to > t)) to = t;
+        return next_json(req, s, -1, 0, t, dir, gap, r, arch_, ok, cut, st0, false, to);
+    }
+    // BRG_HIST_IDQ / _IDT of a lane (L<vfo>): the IDs whose points lie inside the lane's runs in [t0, t1), one entry per
+    // (plugin, ID text) - "h" its X handle (a pick follows it everywhere), "hs" its handles on the lane's tracks. Every
+    // point read (no head counts: a minute's points can be on either side of a run's edge), the newest minute first
+    // within ID_READ_MAX (cut: the newest part)
+    std::string lane_ids(uint32_t req, int vfo, int64_t t0, int64_t t1, int frame, bool traces, int rows, int mx, const std::string& filt,
+                         const std::vector<std::string>& hs) {
+        const int64_t st0 = steady_ms();
+        flush();
+        const NavFiles nfq(this);
+        const TrackIvs bt = lane_by_track(lane_runs(vfo, t0, t1), t0, t1);
+        std::vector<int64_t> trs;
+        for (const auto& [tr, iv] : bt) trs.push_back(tr);
+        struct Acc {
+            double c = 0, s = 0;
+            int w = 0;
+        };
+        struct E {
+            std::string tid, plugin;
+            bool packet = false;
+            int64_t pts = 0, f = INT64_MAX, l = INT64_MIN, lk = INT64_MIN;
+            double brg = NAN;
+            int conf = -1;
+            std::set<int64_t> trs;
+            std::map<int, Acc> rows;
+        };
+        std::map<std::pair<std::string, std::string>, E> m;   // (plugin, text)
+        std::set<std::pair<std::string, std::string>> want_k;
+        std::set<std::string> want_t;
+        for (const auto& h : hs) {
+            std::string pl, tid;
+            if (bids::parse_xhandle(h, &pl, &tid) && want_k.insert({pl, tid}).second) want_t.insert(tid);
+        }
+        const double bin = traces ? static_cast<double>(t1 - t0) / rows : 1.0;
+        const bool fine = bin < 60;
+        auto row_of = [&](double tc) { return static_cast<int>(std::floor((t1 - tc) / bin)); };
+        const std::vector<float>& cs = cs_table();
+        const std::string fl = lower(filt);
+        bool ok = true, arch_ = false;
+        uint32_t flags = 0;
+        rd_begin();
+        if (db.db && !trs.empty() && (hs.empty() || !want_t.empty()))
+            ok = each_piece_x(trs, t0 - (bids::PIECE_S - 1), t1 - 1, hs.empty() ? nullptr : &want_t, [](const bids::DPiece&) { return true; }, [&](const bids::DPiece& p) {
+                auto ivit = bt.find(p.track);
+                if (ivit == bt.end()) return true;
+                arch_ = arch_ || p.arch;
+                for (const auto& x : p.ids) {
+                    if (x.tid.empty() || !x.have_pts) continue;
+                    if (!want_k.empty() && !want_k.count({x.plugin, x.tid})) continue;
+                    E* e = nullptr;
+                    for (const auto& q : x.pts) {
+                        const int64_t t = p.t0 + q.sec;
+                        if (t < t0 || t >= t1 || !in_ivs(ivit->second, t)) continue;
+                        if (!e) {
+                            e = &m[{x.plugin, x.tid}];
+                            e->tid = x.tid;
+                            e->plugin = x.plugin;
+                            e->packet = e->packet || x.packet;
+                            e->trs.insert(p.track);
+                        }
+                        e->pts++;
+                        e->f = std::min(e->f, t);
+                        if (t > e->l || (t == e->l && p.k > e->lk)) {
+                            e->l = t;
+                            e->lk = p.k;
+                            e->brg = bids::frame_brg(q.brg / 10.0, p.hd[q.sec], frame);
+                            e->conf = q.conf;
+                        }
+                        if (traces) {
+                            const int cd = bids::frame_cd(q.brg, p.hd[q.sec], frame);
+                            const int r = row_of(fine ? t + 0.5 : p.t0 + 30.0);
+                            if (cd < 0 || r < 0 || r >= rows) continue;
+                            Acc& a = e->rows[r];
+                            a.c += cs[2 * static_cast<size_t>(cd)];
+                            a.s += cs[2 * static_cast<size_t>(cd) + 1];
+                            a.w++;
+                        }
+                    }
+                }
+                return true;
+            }, false, nullptr, false, nullptr);
+        const bool cut = rd_end();
+        if (lane_unknown(t0, t1)) ok = false;   // (fix round 1, A3)
+        // the directory's word on each (its tracks of the lane): label, first / last heard, points recorded
+        std::vector<E*> v;
+        std::map<E*, DirE> dir;
+        for (auto& [k, e] : m) {
+            DirE d;
+            int64_t newest = INT64_MIN;
+            for (int64_t tr : e.trs) {
+                const DirE x = dir_of(tr, e.tid);
+                if (!x.found) continue;
+                if (!d.found) {
+                    d = x;
+                } else {
+                    d.first = std::min(d.first, x.first);
+                    d.npts += x.npts;
+                    d.packet = d.packet || x.packet;
+                    if (x.last > newest) d.label = x.label;
+                    d.last = std::max(d.last, x.last);
+                }
+                newest = std::max(newest, x.last);
+            }
+            if (!fl.empty() && lower(e.tid).find(fl) == std::string::npos && lower(d.label).find(fl) == std::string::npos) continue;
+            dir[&e] = d;
+            v.push_back(&e);
+        }
+        const int64_t total = static_cast<int64_t>(v.size());
+        std::sort(v.begin(), v.end(), [](const E* a, const E* b) {
+            return a->pts != b->pts ? a->pts > b->pts : a->l != b->l ? a->l > b->l : a->tid != b->tid ? a->tid < b->tid : a->plugin < b->plugin;
+        });
+        auto handles = [&](const E& e) {
+            std::string o = "[";
+            bool f1 = true;
+            for (int64_t tr : e.trs) {
+                o += std::string(f1 ? "" : ",") + "\"" + bids::handle(tr, e.tid) + "\"";
+                f1 = false;
+            }
+            return o + "]";
+        };
+        if (!traces) {
+            if (static_cast<int64_t>(v.size()) > mx) v.resize(static_cast<size_t>(mx));
+            std::ostringstream o;
+            o << "{\"brg_hist_ids\":{\"req\":" << req << ",\"vfo\":-1,\"track\":0,\"h\":\"L" << vfo << "\",\"t0\":" << t0 << ",\"t1\":" << t1 << ",\"frame\":" << frame
+              << ",\"mode\":\"span\",\"total\":" << total << ",\"n\":" << v.size() << ",\"arch\":" << (arch_ ? "true" : "false") << ",\"ok\":" << (ok ? "true" : "false")
+              << ",\"cut\":" << (cut ? "true" : "false") << ",\"ids\":[";
+            bool f1 = true;
+            for (E* ep : v) {
+                const E& e = *ep;
+                const DirE& d = dir[ep];
+                const std::string xh = bids::xhandle(e.plugin, e.tid);
+                o << (f1 ? "" : ",") << "{\"h\":\"" << xh << "\",\"x\":\"" << xh << "\",\"hs\":" << handles(e) << ",\"id\":\"" << json_escape(e.tid) << "\",\"label\":\""
+                  << json_escape(d.label) << "\",\"plugin\":\"" << json_escape(e.plugin) << "\",\"packet\":" << (e.packet || d.packet ? "true" : "false")
+                  << ",\"first\":" << (d.found ? d.first : e.f) << ",\"last\":" << (d.found ? d.last : e.l) << ",\"recorded\":" << (d.found ? d.npts : e.pts)
+                  << ",\"pts\":" << e.pts << ",\"f\":" << e.f << ",\"l\":" << e.l << ",\"brg\":" << jnum(e.brg, 1) << ",\"conf\":" << (e.conf >= 0 ? num(e.conf / 255.0, 2) : "null")
+                  << "}";
+                f1 = false;
+            }
+            o << "],\"ms\":" << steady_ms() - st0 << "}}";
+            return o.str();
+        }
+        // the traces (BRG_HIST_IDT's binary type 12 sub 3): the handle field is the X handle, then the ID text
+        const int cap = std::max(1, std::min({mx, 64, static_cast<int>(290000 / (static_cast<int64_t>(rows) * 3 + 96))}));
+        if (static_cast<int>(v.size()) > cap) {
+            v.resize(static_cast<size_t>(cap));
+            flags |= 4;
+        }
+        if (arch_) flags |= 1;
+        if (!ok) flags |= 2;
+        if (cut) flags |= 16;
+        std::string o;
+        put<uint32_t>(o, BRG_HIST_BIN_TYPE);
+        put<uint32_t>(o, 3);
+        put<uint32_t>(o, req);
+        put<int32_t>(o, -1);
+        put<int64_t>(o, 0);
+        put<double>(o, static_cast<double>(t0));
+        put<double>(o, static_cast<double>(t1));
+        put<uint32_t>(o, static_cast<uint32_t>(rows));
+        put<uint32_t>(o, static_cast<uint32_t>(frame));
+        put<uint32_t>(o, static_cast<uint32_t>(v.size()));
+        put<uint32_t>(o, static_cast<uint32_t>(total));
+        put<uint32_t>(o, flags | (fine ? 0u : 8u));
+        put<uint32_t>(o, static_cast<uint32_t>(std::min<int64_t>(steady_ms() - st0, 0xffffffff)));
+        for (E* ep : v) {
+            const std::string h = bids::xhandle(ep->plugin, ep->tid);
+            put<uint16_t>(o, static_cast<uint16_t>(h.size()));
+            o += h;
+            put<uint16_t>(o, static_cast<uint16_t>(std::min<size_t>(ep->tid.size(), 1000)));
+            o += ep->tid.substr(0, 1000);
+            for (int r = 0; r < rows; r++) {
+                auto it = ep->rows.find(r);
+                const double b = it != ep->rows.end() && it->second.w > 0 ? bids::mean_deg(it->second.c, it->second.s, it->second.w) : NAN;
+                put<uint16_t>(o, is_finite_value(b) ? static_cast<uint16_t>(static_cast<int>(std::lround(b * 10)) % 3600) : uint16_t{0xffff});
+            }
+            for (int r = 0; r < rows; r++) {
+                auto it = ep->rows.find(r);
+                o += static_cast<char>(it != ep->rows.end() ? std::min(it->second.w, 255) : 0);
+            }
+        }
+        return o;
+    }
+    // BRG_HIST_ATS: every stored second of the subject in [t0, t1) - what BRG_HIST_AT answers for it alone with bearing
+    // -1, without "req" (a VFO / track / lane: the seconds with a lobe; an ID: the seconds with a point of it)
+    std::string moments(uint32_t req, const Subj& s, int64_t t0, int64_t t1, int frame) {
+        const int64_t st0 = steady_ms();
+        flush();
+        const NavFiles nfq(this);
+        std::map<int64_t, std::string> at;
+        bool cut = false, ok = true;
+        if (db.db && s.kind <= 1) {
+            const int64_t tr = s.kind == 0 ? track_of(s.vfo) : s.track;
+            if (tr) {
+                const std::string head = "{\"vfo\":" + std::to_string(s.kind == 0 ? s.vfo : -1) + ",\"track\":" + std::to_string(tr);
+                if (!each_sec(tr, t0, t1 - 1, true, [&](const arch::SecRow& x) {
+                        if (!x.nf || x.lobe.size() != static_cast<size_t>(BINS) || at.count(x.t)) return true;
+                        std::ostringstream o;
+                        o << head;
+                        at_json(o, x, tr);
+                        o << "}";
+                        at[x.t] = o.str();
+                        return true;
+                    }))
+                    ok = false;
+            }
+        } else if (db.db && s.kind == 4) {
+            if (lane_unknown(t0, t1)) ok = false;   // (fix round 1, A3)
+            // (each track read once over its runs' hull, filtered by them - fix round 1, A2)
+            for (const auto& [tr, iv] : lane_by_track(lane_runs(s.vfo, t0, t1), t0, t1))
+                    if (!each_sec(tr, iv.front().first, iv.back().second - 1, true, [&, trk = tr, ivp = &iv](const arch::SecRow& x) {
+                            if (!x.nf || x.lobe.size() != static_cast<size_t>(BINS) || at.count(x.t) || !in_ivs(*ivp, x.t)) return true;
+                            std::ostringstream o;
+                            o << "{\"vfo\":-1,\"h\":\"L" << s.vfo << "\",\"track\":" << trk;
+                            at_json(o, x, trk);
+                            o << "}";
+                            at[x.t] = o.str();
+                            return true;
+                        }))
+                        ok = false;
+        } else if (db.db) {
+            std::map<int64_t, std::string> ps;
+            if (s.kind == 2) {
+                id_at_x(req, std::vector<int64_t>{s.track}, s.tid, t0, t1 - 1, -1.0, frame, "", "", false, &ps, &cut);
+            } else {
+                const XPlugin xp(this, s.plugin);
+                bool capped = false;
+                const std::vector<int64_t> trs = x_tracks(s.plugin, s.tid, t0, t1 - 1, false, &capped);
+                id_at_x(req, trs, s.tid, t0, t1 - 1, -1.0, frame, bids::xhandle(s.plugin, s.tid), s.plugin, capped, &ps, &cut);
+            }
+            for (auto& [t, m] : ps) at[t] = "{" + m + "}";
+        }
+        std::ostringstream o;
+        o << "{\"brg_hist_ats\":{\"req\":" << req << ",\"h\":\"" << json_escape(s.text) << "\",\"t0\":" << t0 << ",\"t1\":" << t1 << ",\"at\":[";
+        bool f1 = true;
+        for (const auto& [t, x] : at) {
+            o << (f1 ? "" : ",") << x;
+            f1 = false;
+        }
+        o << "],\"n\":" << at.size() << ",\"cut\":" << (cut ? "true" : "false") << ",\"ok\":" << (ok ? "true" : "false") << ",\"ms\":" << steady_ms() - st0 << "}}";
+        return o.str();
+    }
     // every stored second of a track with t in [lo, hi] - the archives' (older)
     // first, then the store's - each to f (false: stop). The histogram's and the
     // lobe's reading. false: an archive could not be read (its rows are missing)
@@ -5549,7 +7080,7 @@ bool job_step() {
                 }
                 for (const auto& b : bl) {
                     if (!seen.ok(files[i], b)) continue;   // (the store still holds them)
-                    if (tbl == arch::T_RECS && inside(sv, lo, hi, b.t0, b.t1)) {
+                    if (tbl == arch::T_RECS && inside(sv, lo, hi, b.t0, b.t1) && j->sp.lane < 0) {
                         c += b.n;
                         continue;
                     }
@@ -5566,7 +7097,7 @@ bool job_step() {
                             read_fail_block(files[i].name, b.id);   // (D1: counted - the count leaves it out, as the export will)
                             continue;
                         }
-                        for (const auto& r : v) c += r.t >= lo && r.t < hi && in_sp(sv, r.t);
+                        for (const auto& r : v) c += r.t >= lo && r.t < hi && in_sp(sv, r.t) && (j->sp.lane < 0 || r.vfo == j->sp.lane);
                     } else {
                         std::vector<arch::SecRow> v;
                         if (!arch::decode_secs(d.data(), d.size(), b.track, &v)) {
@@ -5582,15 +7113,19 @@ bool job_step() {
         // the seconds of a history from before the DoA rows existed (format 1): rebuilt,
         // ONLY these - before recs_since, rows from before format 3 (legacy) or of its
         // first chunk (rebuild_k), with no DoA row in their second
+        // (a lane's export - L<vfo>: only the legacy rows, which name their decimator; the rows rebuilt from seconds
+        // name none - the seconds of a time before the DoA rows were kept, before any lane - and are not counted or read)
         const int64_t s_hi2 = std::min(s_hi, seen.recs_since);
-        if (s_hi2 > s_lo) {
+        if (s_hi2 > s_lo && j->sp.lane < 0) {
             const int64_t a = live_count("SELECT COUNT(*) FROM secs WHERE t >= ?1 AND t < ?2 AND nf > 0 AND (?3 < 0 OR track = ?3) AND (k IS NULL OR k <= ?4)"
                                          " AND NOT EXISTS (SELECT 1 FROM recs r WHERE r.t >= secs.t * 1000 AND r.t < secs.t * 1000 + 1000 AND r.track = secs.track)",
                                          s_lo, s_hi2, j->spans_s);
             if (a < 0) return done(500, store_read_fail());
             n0 = a + arch_count(arch::T_SECS, s_lo, s_hi2, j->spans_s);
         }
-        n = live_count("SELECT COUNT(*) FROM recs WHERE t >= ?1 AND t < ?2 AND (?3 < 0 OR track = ?3) AND ?4 = ?4", j->sp.t0_ms, j->sp.t1_ms, j->spans_ms);
+        const std::string lane_sql = "SELECT COUNT(*) FROM recs WHERE t >= ?1 AND t < ?2 AND ?3 = ?3 AND ?4 = ?4 AND vfo = " + std::to_string(j->sp.lane);
+        n = live_count(j->sp.lane >= 0 ? lane_sql.c_str() : "SELECT COUNT(*) FROM recs WHERE t >= ?1 AND t < ?2 AND (?3 < 0 OR track = ?3) AND ?4 = ?4", j->sp.t0_ms,
+                       j->sp.t1_ms, j->spans_ms);
         if (n < 0) return done(500, store_read_fail());
         n += arch_count(arch::T_RECS, j->sp.t0_ms, j->sp.t1_ms, j->spans_ms);
         if (rerr) return done(500, "read error: " + rwhy);
@@ -5799,22 +7334,35 @@ bool job_step() {
         }
         return g_rd.freq(track);
     };
+    // (lanes by decimator, L<vfo>: the legacy rows of that decimator - counted so (the total true); a step reads at
+    // most LANE_READ x a chunk: the others' rows are passed over)
+    const bool lane = j->sp.lane >= 0;
+    const int LANE_READ = 8;
+    if (lane && j->phase == 0) j->phase = 1;   // (no rows rebuilt from seconds: they name no decimator - counted none)
     if (j->phase == 0) {
         arch::SecRow x;
-        while (static_cast<int>(rows.size()) < EXPORT_CHUNK && j->ms->next(&x)) {
+        bool more = true;
+        int got = 0;
+        while (static_cast<int>(rows.size()) < EXPORT_CHUNK && got < LANE_READ * EXPORT_CHUNK && (more = j->ms->next(&x))) {
             rows.emplace_back();
             g_rd.sec_record(x, freq_of(x.src, x.track), j->ant, j->sid, &rows.back());
         }
         if (j->ms->err) return done(500, j->ms->errmsg.empty() ? store_read_fail() : "read error: " + j->ms->errmsg);
-        if (static_cast<int>(rows.size()) < EXPORT_CHUNK) j->phase = 1;
+        if (!more) j->phase = 1;
     } else {
         arch::RecRow x;
-        while (static_cast<int>(rows.size()) < EXPORT_CHUNK && j->mr->next(&x)) {
+        bool more = true;
+        int got = 0;
+        while (static_cast<int>(rows.size()) < EXPORT_CHUNK && got < LANE_READ * EXPORT_CHUNK && (more = j->mr->next(&x))) {
+            if (lane) {
+                got++;
+                if (x.vfo != j->sp.lane) continue;
+            }
             rows.emplace_back();
             g_rd.to_record(x, sid_of(x.src, x.sid), &rows.back());
         }
         if (j->mr->err) return done(500, j->mr->errmsg.empty() ? store_read_fail() : "read error: " + j->mr->errmsg);
-        end = static_cast<int>(rows.size()) < EXPORT_CHUNK;
+        end = !more;
     }
     if (j->every > 1) thin_rows(*j, &rows, end);
     if (!rows.empty()) {
@@ -6556,14 +8104,30 @@ int interval_ms() { return g_interval_ms.load(); }
 bool take_files_changed() { return g_files_changed.exchange(false); }
 
 bool parse_span(const std::string& s, Span* out, std::string* err) {
-    // <t0>:<t1>:<track|-1>:<csv|sqlite>
+    // <t0>:<t1>:<track|-1|L<vfo>>:<csv|sqlite>
     double t0, t1;
     long long tr;
     char fmt[16] = {};
     char tail;
-    if (std::sscanf(s.c_str(), "%lf:%lf:%lld:%15[a-z]%c", &t0, &t1, &tr, fmt, &tail) != 4 || !is_finite_value(t0) ||
+    // (lanes by decimator: L<vfo> - the rows of that decimator, every track)
+    int lane = -1;
+    std::string sl = s;
+    {
+        const size_t c1 = s.find(':'), c2 = c1 == std::string::npos ? c1 : s.find(':', c1 + 1);
+        if (c2 != std::string::npos && c2 + 1 < s.size() && s[c2 + 1] == 'L') {
+            const size_t c3 = s.find(':', c2 + 1);
+            const std::string v = s.substr(c2 + 2, c3 == std::string::npos ? std::string::npos : c3 - c2 - 2);
+            if (v.empty() || v.size() > 3 || v.find_first_not_of("0123456789") != std::string::npos) {
+                if (err) *err = "span format: <t0>:<t1>:<track|-1|L<vfo>>:<csv|sqlite> (epoch s, t1 > t0)";
+                return false;
+            }
+            lane = std::stoi(v);
+            sl = s.substr(0, c2 + 1) + "-1" + (c3 == std::string::npos ? std::string() : s.substr(c3));
+        }
+    }
+    if (std::sscanf(sl.c_str(), "%lf:%lf:%lld:%15[a-z]%c", &t0, &t1, &tr, fmt, &tail) != 4 || !is_finite_value(t0) ||
         !is_finite_value(t1) || t0 < 0 || t1 > 4102444800.0 || !(t1 > t0)) {
-        if (err) *err = "span format: <t0>:<t1>:<track|-1>:<csv|sqlite> (epoch s, t1 > t0)";
+        if (err) *err = "span format: <t0>:<t1>:<track|-1|L<vfo>>:<csv|sqlite> (epoch s, t1 > t0)";
         return false;
     }
     const std::string f = fmt;
@@ -6573,7 +8137,8 @@ bool parse_span(const std::string& s, Span* out, std::string* err) {
     }
     out->t0_ms = std::llround(t0 * 1000);
     out->t1_ms = std::llround(t1 * 1000);
-    out->track = tr < 0 ? -1 : tr;
+    out->track = tr < 0 || lane >= 0 ? -1 : tr;
+    out->lane = lane;
     out->fmt = f == "csv" ? DoaFormat::CSV : DoaFormat::SQLITE;
     return true;
 }
@@ -7586,6 +9151,7 @@ bool delete_store_part(int vfo, int64_t track, std::vector<int64_t>* trsp) {
                     "; DELETE FROM idp WHERE track=" + id + "; DELETE FROM ids WHERE track=" + id)
                        .c_str());
     }
+    w->lanes_drop(trs);   // (lanes by decimator: the runs on those tracks)
     w->db.exec("COMMIT");
     {
         // (the earlier frequencies: none of their rows in the store any more - a scan running keeps them out. After
@@ -7781,6 +9347,10 @@ std::string status_message() {
     o << ",\"ids\":{\"v\":1,\"on\":" << (g_ids_on.load() ? "true" : "false") << ",\"span_max\":" << ID_SPAN_MAX_S << ",\"dropped\":" << g_qi_lost.load()
       << ",\"across\":1}";
     o << ",\"nav\":1";
+    // lanes by decimator (2026-12-15): BRG_HIST_LANES and the L<vfo> subject - once the lanes are kept and the old part
+    // rebuilt; play - BRG_HIST_ATS and the moment answers' "pos" - with the store open
+    if (g_lanes_ready.load() && g_db_ready.load()) o << ",\"lanes\":1";
+    if (g_db_ready.load()) o << ",\"play\":1";
     // the earlier frequencies' list: its version (BRG_HIST_TRACKS answers the list; a page asks again when this moves)
     tk_refresh_locked();
     o << ",\"tracks_ver\":" << S.tk_ver;
@@ -7807,12 +9377,14 @@ std::mutex pq_mu;
 std::map<std::tuple<uint64_t, int, int>, std::function<void()>> pq;
 constexpr int Q_VFOS = 16;   // VFO numbers a question may name: 0 .. 15 (the receiver's VFOs); per page <= 7 x 18 queued
 constexpr int Q_ID = Q_VFOS + 1;   // the slot of a question about an ID (its handle)
+constexpr int Q_LANE = Q_ID + 1;   // (lanes by decimator) the slot of a question about a lane (L<vfo>) and of BRG_HIST_LANES
 // kind: 0 BRG_HIST_Q, 1 BRG_HIST_AT, 2 BRG_HIST_IDQ, 3 BRG_HIST_IDT, 4 BRG_HIST_IDW, 5 BRG_HIST_NEXT, 6 BRG_HIST_ACT
 // slot: the VFO, or Q_VFOS for a question by track (an earlier frequency: one queued per page and kind, whatever track),
 // Q_ID for one by an ID's handle (I or X) and BRG_HIST_IDW
-constexpr int Q_KINDS = 7;
+// (2026-12-15) 7 BRG_HIST_LANES, 8 BRG_HIST_ATS; slot Q_LANE: a lane's (L<vfo>) - per page <= 9 x 19 queued
+constexpr int Q_KINDS = 9;
 bool post_question(uint64_t page, int kind, int slot, std::function<void()> f) {
-    if (slot < 0 || slot > Q_ID || kind < 0 || kind >= Q_KINDS) return false;   // (no such VFO: refused - the bound per page holds whatever the numbers)
+    if (slot < 0 || slot > Q_LANE || kind < 0 || kind >= Q_KINDS) return false;   // (no such VFO: refused - the bound per page holds whatever the numbers)
     if (!page) {
         post(std::move(f));
         return true;
@@ -7898,6 +9470,14 @@ bool query(const std::string& cmd, Reply reply, uint64_t page) {
         reply("{\"brg_hist_ids_err\":{\"req\":" + std::to_string(req) + ",\"q\":\"" + q + "\",\"err\":\"" + json_escape(why) + "\"}}", false);
         return true;
     };
+    // (lanes by decimator) L<vfo>: what decimator <vfo> recorded - digits only; -1: not a lane, -2: malformed, -3: a VFO
+    // number no question slot has
+    auto lane_of = [&](const std::string& v) {
+        if (v.empty() || v[0] != 'L') return -1;
+        if (!digits(v.substr(1), false) || v.size() > 4) return -2;
+        const int n = std::stoi(v.substr(1));
+        return n < Q_VFOS ? n : -3;
+    };
     try {
         // IDs in the history: a question about one ID (BRG_HIST_Q / BRG_HIST_AT with its handle I<track>.<hex>)
         // (an ID on every frequency: the handle X<plugin>.<hex> - the ID on every track it was heard on)
@@ -7953,6 +9533,19 @@ bool query(const std::string& cmd, Reply reply, uint64_t page) {
             const std::vector<std::string> a = split(13);
             if (a.size() < 6 || a.size() > 7 || !digits(a[0], false) || !digits(a[2], true) || !digits(a[3], true) || !digits(a[4], false) || !digits(a[5], false)) return false;
             const uint32_t req = static_cast<uint32_t>(std::stoul(a[0]));
+            if (const int ln = lane_of(a[1]); ln != -1) {
+                // (a lane: its IDs in a span - not the directory's whole recording: 0:0 / beyond span_max refused)
+                if (ln == -2) return false;
+                const int64_t t0 = std::stoll(a[2]), t1 = std::stoll(a[3]);
+                const int mx = std::stoi(a[4]), frame = std::stoi(a[5]);
+                std::string filt;
+                if (a.size() > 6 && (a[6].size() > 200 || !bids::unhex(a[6], &filt))) return false;
+                if (mx < 1 || mx > 500 || frame < 0 || frame > 4 || t0 < 0 || !sane(t0, t1) || (t1 <= t0 && !(t0 == 0 && t1 == 0))) return false;
+                if (ln == -3) return refuse(req, "BRG_HIST_IDQ", "no such VFO: " + a[1]);
+                if (t1 <= t0 || t1 - t0 > ID_SPAN_MAX_S)
+                    return refuse(req, "BRG_HIST_IDQ", "a lane's IDs: a span of at most " + std::to_string(ID_SPAN_MAX_S / 86400) + " days");
+                return post_question(page, 2, Q_LANE, [=] { if (g_worker) reply(g_worker->lane_ids(req, ln, t0, t1, frame, false, 1, mx, filt, {}), false); });
+            }
             int vfo;
             int64_t track;
             if (!strict_who(a[1]) || !who(a[1], &vfo, &track) || (!track && (vfo < 0 || vfo >= Q_VFOS))) return false;
@@ -7980,9 +9573,11 @@ bool query(const std::string& cmd, Reply reply, uint64_t page) {
                 if (t1 - t0 > ID_SPAN_MAX_S) return refuse(req, "BRG_HIST_IDT", "ID traces: at most " + std::to_string(ID_SPAN_MAX_S / 86400) + " days a question");
                 return post_question(page, 3, Q_ID, [=] { if (g_worker) reply(g_worker->ids_traces_x(req, plugin, tid, t0, t1, rows, frame, mx), true); });
             }
-            int vfo;
-            int64_t track;
-            if (!strict_who(a[1]) || !who(a[1], &vfo, &track) || (!track && (vfo < 0 || vfo >= Q_VFOS))) return false;
+            const int ln = lane_of(a[1]);
+            if (ln == -2) return false;
+            int vfo = 0;
+            int64_t track = 0;
+            if (ln == -1 && (!strict_who(a[1]) || !who(a[1], &vfo, &track) || (!track && (vfo < 0 || vfo >= Q_VFOS)))) return false;
             const int64_t t0 = std::stoll(a[2]), t1 = std::stoll(a[3]);
             const int rows = std::stoi(a[4]), frame = std::stoi(a[5]), mx = std::stoi(a[6]);
             std::vector<std::string> hs;
@@ -7999,6 +9594,8 @@ bool query(const std::string& cmd, Reply reply, uint64_t page) {
             }
             if (rows < 1 || rows > 2000 || t1 <= t0 || t0 < 0 || !sane(t0, t1) || frame < 0 || frame > 4 || mx < 1 || mx > 64) return false;
             if (t1 - t0 > ID_SPAN_MAX_S) return refuse(req, "BRG_HIST_IDT", "ID traces: at most " + std::to_string(ID_SPAN_MAX_S / 86400) + " days a question");
+            if (ln == -3) return refuse(req, "BRG_HIST_IDT", "no such VFO: " + a[1]);
+            if (ln >= 0) return post_question(page, 3, Q_LANE, [=] { if (g_worker) reply(g_worker->lane_ids(req, ln, t0, t1, frame, true, rows, mx, "", hs), true); });
             return post_question(page, 3, track ? Q_VFOS : vfo, [=] { if (g_worker) reply(g_worker->ids_traces(req, vfo, track, t0, t1, rows, frame, mx, hs), true); });
         }
         // ---- an ID on every frequency, jumping to activity (2026-12-06)
@@ -8016,6 +9613,12 @@ bool query(const std::string& cmd, Reply reply, uint64_t page) {
                 s->kind = 3;
                 return bids::parse_xhandle(v, &s->plugin, &s->tid) ? 1 : 0;
             }
+            if (v[0] == 'L') {
+                s->kind = 4;
+                const int l = lane_of(v);
+                s->vfo = l;
+                return l >= 0 ? 1 : l == -3 ? 2 : 0;
+            }
             if (!strict_who(v) || !who(v, &s->vfo, &s->track)) return 0;
             if (v[0] == 'T') {
                 s->kind = 1;
@@ -8024,7 +9627,45 @@ bool query(const std::string& cmd, Reply reply, uint64_t page) {
             s->kind = 0;
             return s->vfo >= 0 && s->vfo < Q_VFOS ? 1 : 2;
         };
-        auto slot_of = [](const Worker::Subj& s) { return s.kind == 0 ? s.vfo : s.kind == 1 ? Q_VFOS : Q_ID; };
+        auto slot_of = [](const Worker::Subj& s) { return s.kind == 0 ? s.vfo : s.kind == 1 ? Q_VFOS : s.kind == 4 ? Q_LANE : Q_ID; };
+        if (cmd.rfind("BRG_HIST_LANES:", 0) == 0) {
+            // BRG_HIST_LANES:<req>:<t0 s>:<t1 s>:<cols 16..2000> - which decimator recorded which frequency when (t0 / t1:
+            // digits with an optional fraction - floored)
+            const std::vector<std::string> a = split(15);
+            if (a.size() != 4 || !digits(a[0], false) || !digits(a[3], false) || a[3].size() > 4) return false;
+            int64_t tt[2];
+            for (int i = 0; i < 2; i++) {
+                const std::string& ts = a[1 + i];
+                const size_t dot = ts.find('.');
+                const std::string ti = ts.substr(0, dot);
+                if (!digits(ti, false) || ti.size() > 12 || (dot != std::string::npos && (dot + 1 >= ts.size() || ts.size() - dot - 1 > 9 ||
+                                                                                         ts.find_first_not_of("0123456789", dot + 1) != std::string::npos)))
+                    return false;
+                tt[i] = std::stoll(ti);
+            }
+            const uint32_t req = static_cast<uint32_t>(std::stoul(a[0]));
+            const int cols = std::stoi(a[3]);
+            const int64_t t0 = tt[0], t1 = tt[1];
+            if (cols < 16 || cols > 2000 || t1 <= t0) return false;
+            if (t1 - t0 > 400LL * 86400) return refuse(req, "BRG_HIST_LANES", "lanes: at most 400 days a question");
+            return post_question(page, 7, Q_LANE, [=] { if (g_worker) g_worker->lanes_q(req, t0, t1, cols, reply); });
+        }
+        if (cmd.rfind("BRG_HIST_ATS:", 0) == 0) {
+            // BRG_HIST_ATS:<req>:<subject>:<t0 s>:<t1 s>[:<frame>] - every stored second's moment answer (a window to play)
+            const std::vector<std::string> a = split(13);
+            if (a.size() < 4 || a.size() > 5 || !digits(a[0], false) || !digits(a[2], false) || !digits(a[3], false) || a[2].size() > 12 || a[3].size() > 12 ||
+                (a.size() > 4 && (!digits(a[4], false) || a[4].size() > 1)))
+                return false;
+            const uint32_t req = static_cast<uint32_t>(std::stoul(a[0]));
+            Worker::Subj s;
+            const int sk = subject(a[1], &s);
+            const int64_t t0 = std::stoll(a[2]), t1 = std::stoll(a[3]);
+            const int frame = a.size() > 4 ? std::stoi(a[4]) : 0;
+            if (sk == 0 || t1 <= t0 || frame < 0 || frame > 4) return false;
+            if (sk == 2) return refuse(req, "BRG_HIST_ATS", "no such VFO: " + a[1]);
+            if (t1 - t0 > ATS_MAX_S) return refuse(req, "BRG_HIST_ATS", "moments: at most " + std::to_string(ATS_MAX_S) + " s a question");
+            return post_question(page, 8, slot_of(s), [=] { if (g_worker) reply(g_worker->moments(req, s, t0, t1, frame), false); });
+        }
         if (cmd.rfind("BRG_HIST_IDW:", 0) == 0) {
             // BRG_HIST_IDW:<req>:<plugin>:<hex of the ID text> - where the ID was heard (the directory)
             const std::vector<std::string> a = split(13);
@@ -8074,24 +9715,27 @@ bool query(const std::string& cmd, Reply reply, uint64_t page) {
             // BRG_HIST_Q:<req>:<vfo | T<track>>:<t0 s>:<t1 s>:<rows>
             if (!fields(11, 5, &f)) return false;
             const uint32_t req = static_cast<uint32_t>(std::stoul(f[0]));
-            int vfo;
-            int64_t track;
-            if (!who(f[1], &vfo, &track) || (!track && (vfo < 0 || vfo >= Q_VFOS))) return false;
+            int vfo = 0;
+            int64_t track = 0;
+            const int ln = lane_of(f[1]);   // (L<vfo>: a lane)
+            if (ln < -1 || (ln == -1 && (!who(f[1], &vfo, &track) || (!track && (vfo < 0 || vfo >= Q_VFOS))))) return false;
             const int64_t t0 = std::stoll(f[2]), t1 = std::stoll(f[3]);
             // <rows>[:<frame>] (protocol 3: the bearing frame, 0 as recorded)
             const size_t c = f[4].find(':');
             const int rows = std::stoi(f[4].substr(0, c));
             const int frame = c == std::string::npos ? 0 : std::stoi(f[4].substr(c + 1));
             if (rows < 1 || rows > 2000 || t1 <= t0 || t0 < 0 || !sane(t0, t1) || t1 - t0 > 400LL * 86400 || frame < 0 || frame > 4) return false;
+            if (ln >= 0) return post_question(page, 0, Q_LANE, [=] { if (g_worker) reply(g_worker->histogram(req, -1, t0, t1, rows, frame, 0, ln), true); });
             return post_question(page, 0, track ? Q_VFOS : vfo, [=] { if (g_worker) reply(g_worker->histogram(req, vfo, t0, t1, rows, frame, track), true); });
         }
         if (cmd.rfind("BRG_HIST_AT:", 0) == 0) {
             // BRG_HIST_AT:<req>:<vfo | T<track>>:<t0 s>:<t1 s>:<bearing deg | -1>
             if (!fields(12, 5, &f)) return false;
             const uint32_t req = static_cast<uint32_t>(std::stoul(f[0]));
-            int vfo;
-            int64_t track;
-            if (!who(f[1], &vfo, &track) || (!track && (vfo < 0 || vfo >= Q_VFOS))) return false;
+            int vfo = 0;
+            int64_t track = 0;
+            const int ln = lane_of(f[1]);   // (L<vfo>: a lane)
+            if (ln < -1 || (ln == -1 && (!who(f[1], &vfo, &track) || (!track && (vfo < 0 || vfo >= Q_VFOS))))) return false;
             const int64_t t0 = std::stoll(f[2]), t1 = std::stoll(f[3]);
             const size_t c = f[4].find(':');
             const double b = std::stod(f[4].substr(0, c));
@@ -8102,6 +9746,8 @@ bool query(const std::string& cmd, Reply reply, uint64_t page) {
             if (t1 < t0 || t0 < 0 || !sane(t0, t1) || t1 - t0 > 40LL * 86400 || !is_finite_value(b) || frame < 0 || frame > 4) return false;
             // (the moment's IDs: one graph row - at most ID_MOMENT_MAX_S)
             if (with_ids && t1 - t0 > ID_MOMENT_MAX_S) return refuse(req, "BRG_HIST_AT", "a moment's IDs: at most " + std::to_string(ID_MOMENT_MAX_S) + " s a question");
+            if (ln >= 0)
+                return post_question(page, 1, Q_LANE, [=] { if (g_worker) reply(g_worker->lobe_at(req, -1, t0, t1, b < 0 ? -1.0 : wrap360(b), frame, 0, with_ids, ln), false); });
             return post_question(page, 1, track ? Q_VFOS : vfo,
                                  [=] { if (g_worker) reply(g_worker->lobe_at(req, vfo, t0, t1, b < 0 ? -1.0 : wrap360(b), frame, track, with_ids), false); });
         }

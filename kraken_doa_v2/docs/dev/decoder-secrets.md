@@ -188,7 +188,12 @@ Hidden (shown live on the page, nothing else):
 | talker / packet position | - | array calibration samples (cleared at the source; `array_cal.cpp` untouched) |
 
 The talker ID stays (it comes from the clear header). `rdf_session.bin`
-and the bearing history store only the ID. Talker IDs, bearings, sequence
+and the bearing history store only the ID: the bearing history gets a
+talker's label through `tdoa::history_label` (`talker_doa.hpp`), "" when
+the frame's `TalkerFrame::label_private` is set - carried from the span,
+packet or spatial report that named the talker (`TalkerDoa::update`) -,
+and an empty label leaves the directory's as it was (one learned in the
+clear stays; 2026-12-15, `bearing-history.md` "IDs in the history"). Talker IDs, bearings, sequence
 numbers, packet counters and the facts' counts still show the assistant
 THAT private traffic exists, and from whom - only its content is withheld.
 Facts, `valid` and the plugin's log (stderr tail) are not scoped (SDK). The

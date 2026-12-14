@@ -1976,6 +1976,14 @@ A frequency's history stays in the store (and its archives) after every VFO
 has left it. The Bearings window (Live, coherent mode) lets the user pick
 such an "earlier frequency" and use it like a VFO's history.
 
+(2026-12-15, timeline round 2: the VFO select and its "Earlier frequencies"
+group are GONE. An earlier frequency is now a block of a lane - the
+"Earlier" lane, or a decimator's lane with the receiver's lanes - chosen by
+a press on it, or the frequency filter; see "Lanes (round 2, L2-L4)" under
+"The window as a timeline". The pick `bhUi.tk`, its view, its End, its
+moment, Export and Delete below are unchanged; what this paragraph says of
+the select is history.)
+
 **Behaviour.** The VFO select keeps its VFO entries first, as before; then an
 `<optgroup label="Earlier frequencies">` lists every listed track with no
 VFO on it, by frequency, labelled `433.0500 MHz · 14:02` (when it was last
@@ -2214,6 +2222,15 @@ their bearings over the graph, show who was on the air at a moment and draw one 
   the same way).
   Not: spatial talkers (mobile DF records: their IDs live for one run), the unnamed talker ("" / "?"), volatile
   IDs.
+- The label (2026-12-15, R5): a talker's label sent in a decoder's private scope that is not kept
+  (`label_private`, `decoder-secrets.md`) never reaches the store - `rdf_mapper` passes `tdoa::history_label(f)`:
+  "" for such a frame (the flag rides on `TalkerFrame` from the span / packet / spatial report). The ID is recorded
+  with no label. The directory's label is the latest non-empty one, so a label learned in the clear earlier stays
+  (an empty one never erases it) and a private one can never overwrite it; the same ID heard in the clear later gets
+  its clear label. Tested (`t_privlabel`: the real `TalkerDoa` - transmission, coded packet, spatial - then
+  `id_frame` to the directory; the private labels in none of the store's bytes). Fixed with it: since the granted
+  stream came in from main, a default-stream packet talker's air time was never set (`commit_packet_locked`
+  returned before it) - no packet talker of the default stream had a point in the history; set before the branch now.
 - Not stored when the VFO's seconds are not (`id_frame`): the history off, `BRG_HIST_IDS:0`, before
   `settings_restored()`, calibrating, a debug playback; outside the coherent mode / with DoA off there are no
   talker bearings. After a retune (decision 4, fix round 1 R14) - the VFO moved past RETUNE_HZ: a result of samples
@@ -3043,6 +3060,221 @@ work's scope):
   come from its voice LC, so a call's ID points start with the first decoded LC.
 
 **Tests** ("Test history": "An ID on every frequency, jumping to activity").
+
+### Lanes by decimator, a moments window (2026-12-15)
+
+The Bearings window as a timeline (TL_SPEC): one lane per decimator showing which frequency it recorded when,
+the frequency filter (the subject `T<track>` as before), and the map at the playhead. The store used to keep
+which decimator fed a track only in the legacy rows (`recs.vfo`). This section adds that bookkeeping, a
+subject for a lane, a window of moments and the station's place in the moment answers. Everything is
+additive: today's forms answer as before, and an older page or receiver ignores what it does not know.
+
+**Capabilities** (status `brg_hist`): `lanes: 1` = `BRG_HIST_LANES` and the `L<vfo>` subject. It is present
+once the lanes table exists and the rebuild of an older store (below) has finished: at once on a new store,
+a few seconds to minutes after the start on an older one. `play: 1` = `BRG_HIST_ATS` and the moment answers'
+`pos`, present while the store is open. A page uses a form only after seeing its key on the current socket.
+
+**Bookkeeping** (`Worker::lane_sec`, `lane_load`, `lanes_prune`, `lanes_drop`; table `lanes`).
+`lanes(id INTEGER PRIMARY KEY, vfo, track, t0, t1, src)`, indexed on `t0` and `(vfo, t0)`. A run means
+decimator `vfo` fed `track` over seconds `[t0, t1)`. `src` is 0 when written as it happened and 1 when
+rebuilt; `vfo` -1 means the decimator is not known (rebuilt only).
+- **Written with the seconds it holds.** The seconds of every flush (`ready`, each carrying its decimator)
+  extend their decimators' runs in time order, and the runs that changed are written in the same
+  transaction as the seconds. A failed write writes neither, and the runs are written again next time.
+- **When a run goes on and when a new one starts.**
+  - A run continues while the same decimator writes seconds on the same track at most `RUN_GAP_S` (30 s)
+    after its last one.
+  - A new run starts on: another track, a longer break, a clock step back (a second before the run's
+    start), or `RUN_MAX_S` (1 h) of length. In the last case the next run starts exactly where the old one
+    ends, so a reader of `[a, b)` looks only at runs starting in `[a - 1 h, b)`.
+  - A second of ANOTHER decimator on the run's track ends the run for good, so a run never claims a second
+    that another decimator recorded.
+  - This covers every case in the work order:
+    - a retune within `RETUNE_HZ` keeps the track, so the run goes on;
+    - a retune beyond it moves to another track, so a new run starts;
+    - VFO removed, DoA off, recording off: no seconds, so the run ends at its last second (after more than
+      30 s the decimator's next second starts a new run; within 30 s on the same track it goes on - nobody
+      else wrote there);
+    - a decimator removed and re-added under the same index is the same lane: the lane is the index;
+    - debug playback (sandbox): nothing is written, so no runs;
+    - a restart mid-run: each decimator's newest run is loaded at the start and continued by its next
+      second within 30 s (tested: one run across the restart);
+    - a clock step forward: a break; back: a new run (the two may overlap, both are read).
+  - The store keeps meta `lanes_k`, the chunk up to which the lanes are kept, in the flush transaction.
+- **Kept through rotation.** The runs are not chunked and never move into archives. They stay in the store
+  and are pruned (`lanes_prune`, with the directory's pruning) below the recording's oldest second: the
+  store's oldest second or minute, this store's archive files' oldest `t0`, or a unit just archived that the
+  file list does not show yet. Nothing is pruned while a file of this store is unreadable or missing. A
+  middle archive day deleted by hand leaves its runs in place, and they find no rows. A run is ~40 bytes.
+  Measured: 4 decimators for 7 days are 1,250 runs, and an hour of a trunk follower hopping every 2-5 s is
+  ~790 runs.
+- **The three deletes.**
+  - `BRG_HIST_DELETE:<vfo>`: the runs of that VFO's track.
+  - `T<track>`: the runs of that track.
+  - `-1`: every run.
+  - Each one runs in the delete's own transaction (`delete_store_part`); the in-memory runs and the
+    rebuild's open stretches of those tracks go too.
+- **The rebuild** (`rb_plan`, `rb_step`, `rb_close`).
+  - When it runs:
+    - on a store with no `lanes_k` (written before this version): everything before this start;
+    - on chunks above `lanes_k` (an older program wrote after this one - the store's `chunks` and the
+      archive record's segments): their span.
+  - It reads one hour of the span per step on the worker, with ~100 ms of steps per loop turn, and does
+    not run during a playback. Each hour reads the minutes recorded (`mins` and the archives' minute
+    blocks: integer columns only) and the legacy rows' `(t, track, vfo)` (store and archives). Measured:
+    6 h of 5 decimators, archived hourly, rebuilt in 8 steps, 47 ms in all.
+  - How a minute of a track gets its decimator:
+    - frames of one decimator: that decimator;
+    - no frames, between two minutes of the same decimator in one unbroken stretch of recorded minutes:
+      that decimator (the track was recorded without a break, and a track has one decimator at a time);
+    - frames of several decimators, or no frames on one side: not known, so `vfo` -1. This is the
+      "earlier" lane, never guessed.
+  - Rebuilt runs have minute resolution.
+  - A stop cuts the rebuild short: meta `lanes_rb` stays, and the next start deletes its `src 1` runs and
+    does it again.
+  - Measured: 99.2 % of the watched seconds were attributed, 0.8 % were "earlier", 0 to a wrong decimator.
+
+**`BRG_HIST_LANES:<req>:<t0>:<t1>:<cols>`** → `{"brg_hist_lanes":{req, t0, t1, cols, from, lanes:[...],
+earlier?, blocks, cut, ok, ms}}`, answered on the worker, with the audio columns then on the audio store's
+reader (`baud::lane_audio`).
+- **Arguments.** `t0` < `t1` are epoch seconds (a fraction is floored); `cols` is 16-2000. A span over 400
+  days is refused (`brg_hist_ids_err`, q `BRG_HIST_LANES`). Malformed forms get no answer.
+- **Columns run oldest first.** Column i is `[t0 + i·w, t0 + (i+1)·w)`, with `w = (t1 - t0) / cols`.
+- **Which lanes.** `lanes` lists every decimator that exists now (`now` true; `track` / `mhz` only while it
+  records now - its track's live VFO), then every other one with a run in the span, by index. A lane
+  without a run in the span has `blocks` [].
+- **Blocks** (`{t0, t1, track, mhz}`, `t1` exclusive):
+  - in time order, clipped to the span;
+  - one decimator's runs on one track that touch are one block;
+  - a block still being recorded (its decimator feeds that track now, its end within 30 s of now) ends at
+    the receiver's present;
+  - neighbouring blocks that are each narrower than a column (and less than a column apart) are merged into
+    `{t0, t1, "track":0, "mhz":null, "k":n}`; a single narrow block keeps its track.
+- **`earlier`** (absent when there are none): `{blocks, act, aud?}` with no `vfo` / `now`. It has one block
+  per track and stretch, and its blocks are not merged.
+- **The block cap.** At most 4000 blocks over all lanes. Beyond that, `cut` is true, the newest blocks are
+  kept, `from` is the end of the newest block dropped, and the blocks are clipped to it. Otherwise `from` is
+  `t0`.
+- **`act`**: per column, the share of its seconds heard on the lane (BRG_HIST_ACT's "heard": nf > 0), 2 hex
+  digits, `ff` = all.
+  - Columns of 60 s or more: a heard minute counts whole in the column of its middle when it meets a run of
+    the lane on its track. A minute shared by two decimators (a retune inside it) counts for both.
+  - Shorter columns: every heard second inside a run, in its own column (exact).
+  - Reading: newest first in slabs (3 h for short columns, at least a day for long ones), every lane's part
+    of a slab before the next older slab, within `ACT_READ_MAX` (10 MiB, charged as for BRG_HIST_ACT). If the
+    limit is reached, the slab being read is incomplete, `from` moves to its end and `cut` is true.
+- **`--` columns.** Columns starting before `from` are `--`, in `act` and in `aud`. So are columns that meet
+  a part that could not be read:
+  - an archive of a track that failed: the lane's runs on that track in that slab;
+  - a heard minute whose seconds are nowhere: that minute;
+  - the runs themselves not read: every column.
+
+  `ok` is false in each of these cases. The reader knows these parts, so it never draws them as silence.
+- **`aud`**: the same per column for the seconds with stored audio (the audio store's `chunks` by track,
+  `t` .. `t_end` ms, clipped to the lane's runs).
+  - The key is absent while the audio store is not open: audio never switched on since the start, or no
+    store. With audio off but a store, it is present.
+  - The audio read is not bounded by the read limit: a track's chunks in the lane's runs, by the index
+    `chunks_track`. The audio store's own size limit bounds it to ~70 h of audio at 500 MB.
+
+**`L<vfo>`, a lane as a subject** (`vfo` 0-15; 16+ is refused as an unknown VFO where the form refuses, else
+malformed). It means the union over the decimator's runs of (that run's track, that run's time). Plain
+`<vfo>` keeps its meaning (the track the VFO is on now). The questions about a lane have their own queue
+slot per page (`Q_LANE`), shared with BRG_HIST_LANES, so a page asking `0` and `L0` does not replace one
+with the other.
+- **`BRG_HIST_Q:<req>:L<v>:...`**: one histogram across the retunes. The header has `vfo` -1 and `track` 0.
+  Per-second rows take each second from the track the decimator was on then. Minute rows take every minute
+  meeting a run of the lane on its track (the minute rule above). The north vote looks at the runs' seconds.
+- **`BRG_HIST_AT:<req>:L<v>:...`**: `{"brg_hist_at":{req, "vfo":-1, "h":"L<v>", track, ...}}`. `track` and
+  `mhz` are those of the second found; `track` is 0 when nothing is found. `:1` (IDs) asks about the found
+  second's track.
+- **`BRG_HIST_NEXT`**: `vfo` -1, `track` 0, `h` "L<v>". It walks the runs away from `t` (`lanes_vt`), and
+  each run's heard minutes and seconds inside the run (as for a track). A break between runs is a break of
+  heard seconds. It reads within `NAV_READ_MAX`; `to` / `cut` mean what they mean for a track. When nothing
+  is found and nothing is cut, `to` is the lane's last (forwards) or first (backwards) second.
+- **`BRG_HIST_ACT`**: binary type 12 sub 4 with `vfo` -1 and `track` 0, with the heard counts as LANES `act`
+  on the ACT grid (rows newest first). `0:0` means the lane's runs' whole span, in whole minutes.
+- **`BRG_HIST_IDQ`**:
+  - Span mode only: `0:0` or a span over `span_max` is refused (brg_hist_ids_err), because a lane's IDs need
+    their points.
+  - The answer carries `"vfo":-1,"track":0,"h":"L<v>","mode":"span"`.
+  - One entry per (plugin, ID text) with points inside the lane's runs. `h` and `x` are its X handle (a pick
+    follows it everywhere); `hs` lists its I handles on the lane's tracks.
+  - `first` / `last` / `recorded` / `label` come from the directory entries of those tracks.
+  - Every point of the span's pieces is read (a minute can straddle a run's edge), newest minute first,
+    within `ID_READ_MAX` (`cut`: the newest part).
+- **`BRG_HIST_IDT`**: binary type 12 sub 3 with `vfo` -1 and `track` 0. Each trace's handle field is the X
+  handle, followed by the ID text, with means from the points inside the runs. The optional handle list
+  takes X handles; I handles are ignored. Cap and flags are as for a track.
+- **The export.** The route `track=L<v>` and `BRG_HIST_EXPORT:<t0>:<t1>:L<v>:<fmt>:<name>` give the legacy
+  rows of that decimator in the span (`recs.vfo`). The count is exact: store rows by `vfo`, archive blocks
+  decoded and counted by `vfo`. So the progress reaches 100 %, and a lane with no rows answers 404 "no DoA
+  rows in this span", as a track does. Rows rebuilt from seconds (spans from before the DoA rows were kept)
+  name no decimator, so a lane's export neither counts nor writes them. A step reads at most 8 chunks' worth
+  of rows, passing over the other decimators'.
+- The audio forms take a track: a block names its track.
+
+**`BRG_HIST_ATS:<req>:<subject>:<t0>:<t1>[:<frame>]`** → `{"brg_hist_ats":{req, h, t0, t1, at:[...], n,
+cut, ok, ms}}`, for every subject kind.
+- `t1 - t0` must be at most 120 s, else it is refused (brg_hist_ids_err, q `BRG_HIST_ATS`).
+- `at` holds, oldest first, one object per stored second in `[t0, t1)`: exactly what BRG_HIST_AT answers
+  for that second alone with bearing -1, without `req`:
+  - VFO: `{"vfo":v,"track":...}`;
+  - `T`: `{"vfo":-1,"track":...}`;
+  - `L`: `{"vfo":-1,"h":"L<v>","track":...}`;
+  - each followed by AT's members from `found` on, including `pos`.
+  - `I` / `X`: id_at's / x_at's object for that second, including its own `"cut":false`.
+- A VFO / track / lane has an entry only for seconds with a lobe (frames). A watched but silent second, for
+  which AT answers `found:false`, has none. An ID has an entry for each second with a point of it.
+- It is one reading of the window (`each_sec` per track part, or one `each_piece_x` pass with the first
+  point read per second - AT's tie rule).
+
+**The station's place at a moment.**
+- What existed before: BRG_HIST_AT already carried `lat` / `lon` (the second's stored position, null when
+  not known), `hdg` with `north` / `static` / `hdg_ok`, and the `hdgs` object (every heading source of that
+  second). The I / X AT carried the same from the piece's heading record.
+- Added: `"pos":{"lat","lon"}`, or null when not known, in every found moment answer (lobe AT, ATS, I / X AT).
+  It is the same values as `lat` / `lon`, in the object the map wants.
+- Nothing leaves the receiver that the export route does not already give the same page: position and
+  headings are in every exported row.
+
+**Costs** (x86 dev machine, load 4-7 from other jobs; 7 days of 4 decimators, one retuning every 30 min over 3
+frequencies, 840 runs; every second heard by a coin flip - the worst case for per-second reading; archived
+daily, 63 MB of store and archives; the best of 3; `t_lanes cost 7 50`):
+
+| Answer | Span | ms | Read (counted) |
+|---|---|---|---|
+| LANES, 2000 columns | 7 days (coarse: 302 s) | 15 | 53 KB |
+| LANES, 2000 columns | 1 day (fine: 43 s) | 219 | 6.7 MB |
+| LANES, 500 columns | 1 day (coarse: 173 s) | 2 | 5 KB |
+| LANES, 2000 columns | 1 hour | 12 | 0.3 MB |
+| LANES, 2000 columns, a trunk follower's hour (~400 blocks) | 1 hour | 19-20 | - |
+| BRG_HIST_Q `L3` (336 runs), 500 rows | 7 days | 192 | (unbounded, as a track) |
+| BRG_HIST_Q `T<track>` (as before), 500 rows | 7 days | 21 | |
+| BRG_HIST_ACT `L3`, 2000 rows | 7 days / 1 day (fine) | 6 / 57 | 14 KB / 1.7 MB |
+| BRG_HIST_NEXT `L3` backwards from the end, gap 5 | - | 0.3 | 6 KB |
+| BRG_HIST_NEXT `L3` forwards from the start, gap 600 (one run of 7 days) | - | 224 (cut, asked again) | 6.2 MB |
+| BRG_HIST_AT `T1` / `L3`, one second | - | 0.1 / 0.1 | |
+| BRG_HIST_ATS `T1` / `L3` across a retune, 120 s | - | 0.4 / 4.4 | |
+| BRG_HIST_ATS `L3`, 120 s 3 days back (archived) | - | 5.3 | |
+
+Under the read limit an answer takes a bounded time whatever the store. A page asks for LANES when its view
+changes (debounced) and at most once a minute otherwise, so the costliest answer, a view of 1-1.5 days at 2000
+columns (per-second columns), takes about a quarter-second of the worker at worst, once per view. A lane's
+BRG_HIST_Q reads each run as a part (a frequently retuned decimator is ~10x a track over 7 days); it has no read
+limit, like a track's. Longer
+spans read minute counts (the `mins_on` index and archived minute columns) and cost a few ms; what they
+lose is the minute rule above. An ATS window of 120 s costs about as much as 5-50 BRG_HIST_AT questions of
+one second (one reading of the window instead of 120).
+
+**Not done / limits.**
+- The minute-resolution rule of the rebuild.
+- A hand-deleted middle archive leaves its runs.
+- The `aud` read has no read limit (bounded by the audio store's size).
+- A lane's IDs are read from points, never from heads, so they cost more than a track's.
+- I handles in a lane's IDT handle list are ignored.
+
+**Tests** ("Test history": "Lanes by decimator, a moments window").
 
 ## The page ("Bearings" in the panel under the waterfall, every mode)
 
@@ -5189,6 +5421,17 @@ sets the canvas transform (a clockwise quarter turn), `bhRealT` restores it; tex
 blue (`BH_LIVE_COL`), else the moment shown in amber (`BH_MOMENT_COL`); its caption "Live ·" / "Past ·" / "Moment ·"
 (pointing) / "Replay ·".
 
+**The layout (round 2, L1).** The side column of controls is gone (TL_SPEC 2.1): the timeline (the graph, its lane
+row, the ruler, the transport under them) takes the window's width beside a narrow lobe pane (`.bh-pane-w`, 170 px;
+200 px while it holds the IDs list - until the lanes' sub-lanes replace it): the lobe plot, the moment text `#bh-view`
+under it. Scale, Peak line and the bearing frame are in the head's View menu (`#bh-viewbtn` / `#bh-viewpop`, the
+same fields - remembered in `kraken_bh` as before); the zoom presets in the transport row; Select (and the selection's
+readout) in the "..." menu until stage 4's range selection. Maximised: a grid of the lobe pane (18 % of the width,
+220-300 px) and the timeline. The graph's plot width (the fake receiver, the IDs list shown), small layout before ->
+after: 1366 x 768 140 -> 300 px, 1600 x 1000 176 -> 436, 1920 x 1080 362 -> 622, 2560 x 1440 733 -> 993; maximised
+1600 344 -> 416, 2560 853 -> 966 (the DoA pane beside the window keeps its width). A press released in the newest
+column of the present (a subject recorded now) goes to LIVE, as a player's end; held there it stays PAST.
+
 **The view: ONE owner, `bhViewSet(t1, span)`.** The visible range is `bhRange()` = [t1 - span, t1] with t1 =
 `bhNow()` while following (`bhLive()`), else `bhUi.t1`. Every writer - the wheel (zoom around the pointer), a drag on
 the ruler, Shift + wheel / a sideways wheel, a pinch / two-finger drag, the presets menu (`#bh-zoombtn`: 10 min, 1 h,
@@ -5267,6 +5510,84 @@ the states and the measured step: bearing-audio.md, "The window's clock as the d
 
 **Budgets** (TL_SPEC 6; measured on the dev machine, headless Chromium, the strict fake receiver): see the test
 history, "The window as a timeline".
+
+#### Lanes (round 2, L2-L4)
+
+Under the plot ONE lane per decimator (TL_SPEC 3), on the graph's time axis (one playhead line across the plot and
+every lane), then the time ruler. The section "the lanes" of the BEARING HISTORY script; state in `bhLn` (globals
+block).
+
+**What a lane shows.** A decimator ("D0", "D1", ...; one closed: "D2 closed", dimmer) as blocks: one per stretch on
+one frequency, tinted by the frequency (`bhLnTint`: a fixed data palette `BH_LN_TINTS`, given out in the order the
+frequencies are met, the same frequency the same tint while the page is open), its heard share as brightness
+(dim: recorded, nothing heard), a stretch narrower than a column (the receiver's merged `k` block - a trunk
+follower) grey. Not known is HATCHED, never dark: a `--` column, a column before `from` (a cut), anything outside the
+answer's own span. The frequency is written on each block wide enough (at least the label + 8 px). The selected
+lane is outlined and has the audio line under it (BA_LANE, the bearing audio's own drawing). The selected lane's
+retunes: a thin line across the plot at each change of frequency with the new frequency at its top (labels never
+overlap; `k` merged: "N freq."). Built once per answer and filter as a 1-pixel-wide image per lane (`bhLnImg`), drawn
+placed by the answer's own times; the newest stretch of a lane recording now is drawn on to the present; the
+selected lane's brightness comes from the graph's own rows where the lanes' answer does not reach (one image per
+histogram, `bhLnRowsImg`). Geometry: `bhLnLay` (from `bhGeom`; `g.L` the rows, `g.lz` the lanes' foot) - as many
+lanes as leave the plot 56 px and take at most 40 % of the canvas, at most 8; more scroll (the wheel over the names,
+Up / Down on the graph select the lane above / below; a mark where lanes are out of sight), the selected one is kept
+in sight. The phone (max-width 768 px) shows the selected lane only; its button picks another.
+
+**The subject model.** Exactly one lane is selected (`bhLnSelKey`: `v<vfo>` or `E`).
+- With the receiver's lanes (`brg_hist.lanes` 1 in a status on this connection - `bhLnCapKnown`; `bhLnOn` from the
+  last status): a decimator's lane is the graph's subject `L<vfo>` (`bhGSubj`): the histogram, the lobe at the
+  playhead, the moment (`BRG_HIST_AT` gives the found second's `track` / `mhz`: "D0 462.5000 MHz"), previous / next
+  heard, the overview (`L<v>@0`), playing (`BRG_HIST_ATS`). A plain VFO number is no longer the graph's subject while
+  lanes are on. `bhTrack` is null for an L subject (its answers come with track 0). A closed decimator stays
+  selectable (`bhLn.seen`: lanes the answers named while the page is open). The IDs control and list keep asking the
+  VFO's current track (stage 3 turns them into sub-lanes).
+- The "Earlier" lane (the answer's `earlier`: runs whose decimator is not known): its blocks are tracks; selecting it
+  takes the block at the playhead (the nearest) - the subject `T<track>`, `bhUi.tk` with `flt` false.
+- The frequency filter (L3): a press on a block's frequency, a row of "Frequencies" (`#bh-frqbtn` / `#bh-frqpop`,
+  the view's frequencies from the lanes' blocks, searchable, the merged stretches counted "N short stretches of M
+  frequencies - zoom in") or the lane's menu: `bhUi.tk` with `bhUi.flt` true - the subject `T<track>` (the old
+  earlier-frequency subject), that frequency's blocks lit on every lane, the rest dim, the chip `#bh-fchip`
+  ("462.5000 MHz x", a press removes it; pressing the same frequency again too). The lane selection stays under the
+  filter; previous / next heard select the lane the run found is on (`bhLnFollowRun`; asked again with the lanes of
+  the new view when the run is not in the lanes yet). "Not recorded now" is said only when no VFO records it.
+- Without the receiver's lanes (804a3c4a, or until `lanes: 1` is seen): lanes from the status' VFOs (the subject
+  `<vfo>`; one block: the current frequency's recording, first .. now) plus the "Earlier" lane from
+  `BRG_HIST_TRACKS` (tracks no VFO is on); every stage-1 behaviour as before.
+
+**What is asked when** (`bhLnWant` / `bhLnAsk`): `BRG_HIST_LANES:<req>:<t0>:<t1>:<cols>` with cols = the plot's
+width (16-2000), only while the window is shown, Live, coherent, no replay, `lanes` known on this connection and the
+socket open: after 350 ms of calm when the view changed (`bhViewSet`), when this connection's status first says
+`lanes`, when shown again; while the view follows the present at most once a minute (`BH_LN_EVERY`, a 5-s check).
+One out at a time (the newest view after it); lost after `BH_Q_LOST`. Only the newest question's answer is kept
+(R-shown); a refusal (`brg_hist_ids_err` q `BRG_HIST_LANES`) and a lost answer are said over the lanes, a cut
+("Lanes: only since ...") and `ok` false ("some of the recording could not be read (hatched)") too. Pointer moves
+ask nothing.
+
+**Cut answers of a lane** (the receiver's read limit for `L<vfo>` Q / AT): a histogram with trailer flag 16 - the
+part older than the oldest row read (`H.cutT`) hatched with a dashed edge and "not read (the receiver's read limit) -
+zoom in" (zooming in asks again); the caption says "a part"; a moment `cut`: "Not heard in what was read (the
+receiver's read limit) - zoom in", a found one "A part: the receiver's read limit".
+
+**The lane's menu** (L4; `#bh-lanebtn` in the transport, "D0" with a chevron, `#bh-lanepop`): every lane (a press
+selects it), then for the selected lane: "Export D0's history..." (the Export dialog prefilled: `#dr-x-vfo` = `L0`,
+span = the graph's; `drExport` sends `BRG_HIST_EXPORT:<t0>:<t1>:L<v>:<fmt>:<name>`, the file named `..._D0`; an empty
+lane: the receiver's "no DoA rows in this span" in the dialog's state line), and for its frequency at the playhead
+(in LIVE: its newest in the view): export of that frequency (its track - every decimator's rows), the filter, and
+"Delete <MHz>'s history..." (`BRG_HIST_DELETE:T<track>` after the page's confirmation, as before).
+
+**For the audio** (bearing-audio.md): `bhLaneTrackAt(t)` - the track of the selected lane's block at t (0: none, a
+merged stretch, not known); `bhLaneAud(key)` - the lanes' `aud` columns of a lane (default the selected): `{t0, t1,
+cols, val: Int16Array}` (per column 0-255, -1 not known) or null (no answer, no audio store).
+
+**The small layout when low** (under 250 px of plots - 1366 x 768 gives ~175; `bhLowFit`, `.bh-low`): the lobe stays
+beside the timeline, the moment text is two lines under it (scrolls in its box), the IDs list is a popover over the
+graph's left opened and closed by its tab (an x in it; closed when the window becomes this low). `.bh-pane-w` clips:
+nothing runs under the transport in any size. The head with the VFO select gone: one line at 1600 x 1000 and at 1366
+x 768 without the IDs control; two at 1366 with it (the IDs control on its own line) - the recording switch and its
+state on the title's line (`bhHeadFit` fits it again there).
+
+Owners: the lanes `bhLn` (`bhOnLanes` writes the answer, `bhLnBuild` the list); the selection `bhUi.vfo` / `bhUi.tk`
+/ `bhUi.flt` (`bhLnSelect`, `bhLnFilter`, `bhLnFilterOff`); the view and the clock as before.
 
 ## Storage: what a row costs, what compression gives (the study, 2026-11-25)
 
@@ -8178,3 +8499,115 @@ seeded with `seed_ids.py p25`: 2 h of a P25 frequency ending a minute before, an
 
 Not tested: the audio (not driven by the clock yet); seed profiles other than `p25` on the real receiver; a
 reconnect while PAST on the real receiver (the fake's `bhReconnect` path only; the close's pause by code).
+
+### Lanes by decimator, a moments window (2026-12-15)
+
+The receiver side (`tl-rx`: 8e1573fa, a508b6ea). The tests sit in the job's scratch and are not committed.
+
+- **Truth harness** (`t_lanes.cpp`, BHIST_TEST against the worker's own code, simulated clock).
+  - The scenario runs 4 h:
+    - one decimator over 5 frequencies and back to the first, with a +5 kHz retune within `RETUNE_HZ`;
+    - two decimators swapping frequencies every 15 min;
+    - one removed for 10 min and re-added on another frequency;
+    - a trunk follower hopping every 2-5 s (gaps of 1-3 s) for an hour;
+    - the recording off for 5 min;
+    - a restart mid-run;
+    - the archive pass every hour;
+    - IDs on two decimators.
+  - The truth is taken apart from the new code: after every `watch`, which decimator is on which track
+    (`SH().vfo_track`, existing code) and which seconds were given a frame.
+  - Checks:
+    - every watched second lies in its decimator's runs, and no run second belongs to another decimator;
+    - one run across the restart;
+    - LANES (1 h at 2000 columns, twice): no block second of another decimator, every watched second inside
+      its decimator's block, `act` exact per column;
+    - ATS of L (12 windows of 120 s per decimator): exactly the heard seconds, each on the right track;
+    - ACT of L (2 h, 2000 rows): exact;
+    - NEXT of L (25 random t / direction / gap per decimator): against a model over the heard seconds;
+    - Q of L (1 s rows): watched rows exactly;
+    - IDQ of L: the points against the store's own pieces (read from `idp` before each archive pass)
+      inside the decimator's seconds.
+
+    All of these were run again after more rotation. Then the deletes: a track (its runs gone, LANES no longer
+    names it) and everything (no runs).
+  - Result: 29 / 29 checks for seeds 1 and 2, with 59,070 watched seconds, 0 misplaced.
+  - Two of the first run's findings were test bugs: the ACT header's flags offset, and an IDQ expectation
+    built from the points given rather than the points stored.
+- **Rebuild of an old store.**
+  - The store was written by 804a3c4a's own source (`git archive` into scratch), compiled into the same
+    harness: the 6 h scenario (5 decimators, legacy rows with their decimator, hourly archives).
+  - The new code opened it and rebuilt in 8 steps / 47 ms.
+  - Of the 89,192 watched seconds: 88,472 fell in their own decimator's rebuilt run, 720 in "earlier" (minutes
+    with two decimators, or a stretch edge without frames), 0 in another decimator's, 0 in none. LANES had
+    the earlier lane.
+- **A mixed store.** Old program (3 h), then the new one opens it (a rebuild of everything: 82 runs, 19 ms), then
+  2 h written by the new code (live runs), then 2 h by the old program, then the new code again. The second
+  rebuild covered only the old program's span (chunks above `lanes_k`, 128 runs, 37 ms) beside 452 live runs.
+  Of the 104,315 watched seconds, 1,086 were "earlier", 0 in another decimator's run, 0 in none.
+- **Live run** (`t_live.py`, TEST build kdtl_a on 293xx with the fake heimdall). Recording 30 s per stage:
+  - stages: VFO 0 +100 kHz, then +300, then +303, then back to +100; VFO 1 added at -200, removed,
+    re-added; recording off and on;
+  - LANES: lane 0 has blocks on the first track, the second (the +303 retune in the same block), the first
+    again, and a break at the recording off; lane 1 has a gap while removed, then the same track;
+  - `act` marks the heard columns; `aud` is present with audio on;
+  - AT L0 during +300 has mhz 100.3 and `pos`; ATS L0 across the retune back shows both frequencies, one entry
+    a second;
+  - Q L0 has `vfo` -1 / `track` 0 and watched rows; ACT L1 and NEXT L0 answer, and IDQ L0 answers;
+  - the export of L0 + L1 equals the export of everything, and L9 gives 404 "no DoA rows";
+  - status `lanes` / `play`.
+
+  All checks passed with 40 s stages. With 30 s stages the recording off lasted exactly `RUN_GAP_S`, so the run
+  went on across it as designed; the test now uses 40 s.
+
+  The first run's one failure was the test's: a decimator just added writes a second or two at its default
+  frequency before SET_DECIMATOR_FREQ arrives. That is real, and it shows as a 1-2 s block.
+- **Old forms** (`regress.py` / `regress_cmp.py`, copied from the earlier review): every old question form the
+  page asks, on identical copies of a seeded store (trunk + sparse profiles), base 804a3c4a (kdtl_base) against
+  the tip. The moment answers' new `pos` is checked equal to `lat` / `lon`, then left out. Result: 1,110 questions, all answered by both. 1,109 answers were byte-identical; the one difference was
+  `BRG_HIST_TRACKS`' `ver`, which is random per start. Then the tip opened the old store: `lanes` appeared after
+  its rebuild, and LANES over 30 days gave the earlier lane (the seeded store has no legacy rows) in 3 ms.
+- **Costs**: the table in "Lanes by decimator, a moments window" (`t_lanes cost 7 50`).
+
+### The window as a timeline, round 2: lanes, the filter, the lane's menu - the page (2026-12-15)
+
+Built on `tl-lanes` (L2-L4 of the work order; the receiver's `tl-rx` 80c2655e merged in). Tests in headless Chromium
+with real mouse, key and touch input; first a STRICT fake receiver of the lanes' wire (`fake_ln.js` on the stage-1
+fakes: status `lanes`, `BRG_HIST_LANES` - columns, blocks clipped, neighbours narrower than a column merged with `k`,
+`--` columns and `ok` false, a cut `from`, the Earlier lane, answers held and released in reverse - and the `L<vfo>`
+forms of Q / AT / ATS / NEXT / ACT / IDQ; malformed questions recorded, none sent), then the real TEST receiver
+(CLEAN build of the merged tree, ports 295xx, the fake heimdall live, a store recorded there with live retunes).
+- `t_ln` (33 checks; the world: D0 retuned three times, D1 steady, D2 closed an hour ago, D3 a trunk follower hopping
+  every 3-6 s, an Earlier lane): the lanes and their order; the subject L0 and its histogram; pointer moves ask no
+  lanes; a view change asks once after the calm; a lost question's late answer does not replace the newer one;
+  `--` columns transparent over the hatch (never dark); a cut said; not read yet (the Earlier lane without blocks)
+  said; a press on a name selects its lane, Up back; closed D2 selectable with its moment's frequency and
+  `bhLaneTrackAt`; the Earlier lane's block = `T<track>`; a press on a block's frequency = the filter (chip, `T<track>`
+  histogram, its blocks lit, the rest dim), a run found under it selects its lane, the chip removes it; Frequencies
+  listed, searched, the trunk's short stretches said; the lane's menu (lanes, Export D0 / its frequency, Filter,
+  Delete), Export prefilled `L0` and `BRG_HIST_EXPORT:...:L0:...`; a reconnect keeps a closed lane selected and asks
+  again; fallback without the lanes' wire (lanes from the VFOs and the earlier frequencies, subject `<vfo>`, nothing of
+  the lanes asked; `lanes: 1` seen later: asked, L0); the phone: one lane row, its menu picks another.
+- Mutants (`mut_ln`, each killed by `t_ln`): an answer of another question kept (R-shown - killed by the filter's
+  check that follows: the kept-answer check alone did not see it, the 5-s re-ask mends the view's answer), `--` as
+  silence, the selected lane lost on a reconnect (the test stops with an error), a lanes question per pointer move.
+- `t_ln_rx` on the real receiver (9 checks): `lanes 1`; D0's lane three blocks across the live retunes (+100 kHz,
+  +300, back to +100 - the first frequency's track again) and D1 closed; the subject L0 (Q `L0`); PAST in the +300
+  stretch: the moment's frequency and `bhLaneTrackAt` that block's track; D1 closed selected (histogram `L1`); the
+  filter (`T<track>` histogram, the chip); the lane's export `L0` done by the receiver (215 rows); no page error.
+- The stage-1 suites unchanged and passing (`t_p1` 14, `t_p2` 19, `t_p3` 31); `t_tl_rx2` = `t_tl_rx` with the select
+  replaced (the earlier frequency through the filter).
+- Budgets (`t_budget_ln`: `t_budget_tl` with the lanes' world - 5 lanes shown maximised, 4 small - and each slow
+  event's parts): every pointer move while scrubbing, wheel step and ruler drag step without an answer in its interval
+  within 5 ms at 1600 x 1000 and 2560 x 1440, ratio 1 and 2 (scrub p95 1.3-2.5 ms).
+- Stage 1's two scrub moves over 5 ms (6.3 / 5.6 ms): found with `t_budget_tl2` (each slow move's parts and the answer
+  before it). Each came 6-14 ms after a moment's answer (`bhOnAt`): the answer re-renders the moment text, the IDs'
+  marks and the caption, and the next move's first layout read paid the browser's style and layout of it - 2.4-4.3 ms
+  in `bhPos`'s `getBoundingClientRect`. Flushing the layout right after each answer (a test-only probe) took 2-4.7 ms
+  there and left every move under 1.8 ms. The page now keeps the canvas' place from the press while scrubbing (read
+  again when the layout changed, `bhSizeGen`); the style part is then paid by the next canvas font set (the draw) when
+  a move follows an answer within its frame - the answer's work, not the move's; where it comes from (the moment's
+  DOM with 60 IDs) is open. The selected lane's rows are one image per histogram (`bhLnRowsImg`), not a rectangle a row.
+
+Not tested: a real receiver WITHOUT the lanes' wire (804a3c4a; the fallback on the fake only); a real trunk follower
+(the fake's hops only); the audio author's `bhLaneTrackAt` / `bhLaneAud` in use; Delete from the lane's menu on the
+real receiver (the dialog's code is today's); a real cut / not-read-yet lane answer (the fake's only).
