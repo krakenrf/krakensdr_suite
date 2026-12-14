@@ -43155,6 +43155,7 @@ const BH_LN_EVERY = 60000;   // ms: the lanes asked at most this often while the
 const BH_LN_DEB = 350;       // ms: a view change asked after this calm
 const BH_LN_MAX = 8;         // lanes shown at most (more scroll)
 const BH_LN_PLOT = 56;      // px the plot keeps above the lanes
+const BH_ACT_BIG = 20;      // px a lane's row grows to where its share of the canvas holds it (BH_ACT at least)
 // the frequencies' tints: a data palette (fixed; theme.md), given out in the order the frequencies are met
 const BH_LN_TINTS = ['#4e9de0', '#e0a33e', '#5cbf7a', '#c46fd6', '#e06a6a', '#3fc1c0', '#b8b84a', '#8a8fe6', '#d98ab0', '#7fbf3f', '#e0803e', '#5f9fb0'];
 const BH_LN_MERGED = '#6d7784';   // (blocks too narrow for a column, merged by the receiver: several frequencies)
@@ -43225,7 +43226,12 @@ function bhLnBuild() {
       out.push({key: 'v' + v, vfo: v, now: true, name: 'D' + v, act: null, aud: null, known: false, track: ok ? +s.track : 0, mhz: ok ? +s.mhz : null,
                 blocks: ok ? [{t0: +s.first, t1: now - t1 < 30 ? Math.max(t1, now) : t1, track: +s.track, mhz: +s.mhz, k: 0, live: now - t1 < 30}] : []});
     }
-    const E = bhTkCap() && bhTk.ready ? bhTk.list.filter(e => bhTkOwner(e.track, e.mhz) === null && e.first > 0)
+    // (Earlier: what no VFO lane above shows - judged by the same status the VFO lanes are drawn from, by track and by
+    // frequency. bhTkOwner also asks the page's own tuning of the VFO to agree within 10 kHz: where it did not - a page
+    // whose VFO is not yet where the status says, the fake receiver's 100 MHz - the frequency D0 was on showed in both
+    // D0's lane and Earlier: I5 of the IDs' round)
+    const onNow = out.filter(l => l.track > 0), isNow = e => onNow.some(l => l.track === e.track || Math.abs(l.mhz - e.mhz) <= 0.0000501);
+    const E = bhTkCap() && bhTk.ready ? bhTk.list.filter(e => !isNow(e) && bhTkOwner(e.track, e.mhz) === null && e.first > 0)
                                           .map(e => ({t0: e.first, t1: Math.max(e.first + 1, e.last + 1), track: e.track, mhz: e.mhz, k: 0})).sort((a, b) => a.t0 - b.t0) : [];
     if (E.length || sel === 'E') out.push({key: 'E', vfo: null, earlier: true, now: false, name: 'Earlier', blocks: E, act: null, aud: null, track: 0, mhz: null, known: false});
   }
@@ -43242,8 +43248,11 @@ function bhLnLay(h, au) {
   let si = L.findIndex(l => l.key === sk);
   if (si < 0) si = 0;
   // (as many as leave the plot BH_LN_PLOT and take at most 40 % of the canvas - the graph stays the window's subject)
-  const fit = Math.min(Math.floor((h - BH_AX - 1 - (au ? BA_LANE + 1 : 0) - BH_LN_PLOT) / (BH_ACT + 1)), Math.floor(0.4 * h / (BH_ACT + 1)));
-  const N = bhLnPhone() ? 1 : Math.max(1, Math.min(n, BH_LN_MAX, fit));
+  const room = Math.min(h - BH_AX - 1 - (au ? BA_LANE + 1 : 0) - BH_LN_PLOT, Math.floor(0.4 * h));
+  const N = bhLnPhone() ? 1 : Math.max(1, Math.min(n, BH_LN_MAX, Math.floor(room / (BH_ACT + 1))));
+  // (rows grow up to BH_ACT_BIG where their share holds more - maximised, or fewer lanes than it holds: the rows and
+  // their names readable; a replay's one row as before)
+  const rh = !L.length ? BH_ACT : Math.max(BH_ACT, Math.min(BH_ACT_BIG, Math.floor(room / N) - 1));
   let off = Math.max(0, Math.min(bhLn.off, n - N));
   if (si < off) off = si;
   if (si >= off + N) off = si - N + 1;
@@ -43252,17 +43261,17 @@ function bhLnLay(h, au) {
   let y = 0, sy = 0;
   for (let k = 0; k < N; k++) {
     const i = off + k;
-    rows.push({i, y0: y, y1: y + BH_ACT});
+    rows.push({i, y0: y, y1: y + rh, h: rh});
     if (i === si) sy = y;
-    y += BH_ACT;
+    y += rh;
     if (i === si && au) y += BA_LANE + 1;
     y += 1;
   }
-  return {rows, hgt: y, sy, si, n: L.length, off, N};
+  return {rows, hgt: y, sy, si, n: L.length, off, N, rh};
 }
 // the row of the lanes at a real y in the canvas (bhPos): the list index, or null
 function bhLnRowAt(g, Y) {
-  for (const r of g.L.rows) if (Y >= r.y0 - 0.5 && Y < r.y0 + BH_ACT + (r.i === g.L.si && g.R.au ? BA_LANE + 1 : 0) + 1) return r.i;
+  for (const r of g.L.rows) if (Y >= r.y0 - 0.5 && Y < r.y0 + r.h + (r.i === g.L.si && g.R.au ? BA_LANE + 1 : 0) + 1) return r.i;
   return null;
 }
 // --- asking: BRG_HIST_LANES for the view -----------------------------------------------------------------------------
@@ -43416,23 +43425,23 @@ function bhLnDraw(c, g, H, t1, span) {
   const hatch = bhLnHatch(c);
   for (const r of g.L.rows) {
     const L = list[r.i], x0 = r.y0 - R.y0;
-    c.fillStyle = hatch; c.fillRect(x0, g.y0, BH_ACT, mh);
+    c.fillStyle = hatch; c.fillRect(x0, g.y0, r.h, mh);
     if (!L) continue;
     bhLn.shown.push(L.key);
     c.save();
-    c.beginPath(); c.rect(x0, g.y0, BH_ACT, mh); c.clip();
+    c.beginPath(); c.rect(x0, g.y0, r.h, mh); c.clip();
     const I = A ? bhLnImg(L, flt) : null;
     let ta = Infinity;   // (from where on the graph's rows give the selected lane's activity)
     if (I) {
       c.imageSmoothingEnabled = false;
-      c.drawImage(I.cv, x0, yOf(I.a1), BH_ACT, yOf(I.a0) - yOf(I.a1));
+      c.drawImage(I.cv, x0, yOf(I.a1), r.h, yOf(I.a0) - yOf(I.a1));
       ta = I.a1;
       // (its decimator records now: the block on to the present - not known yet how much was heard)
       const lb = L.blocks.length ? L.blocks[L.blocks.length - 1] : null;
       if (L.now && L.track > 0 && I.a1 < now && (!lb || (lb.track === L.track && lb.t1 >= I.a1 - 31))) {
         const c3 = bhLnRgb(bhLnTint(L.mhz !== null ? L.mhz : 0)), dim = flt && L.track !== flt;
         c.fillStyle = `rgba(${c3.map(v => Math.round(v * 0.55)).join(',')},${dim ? 0.3 : 0.85})`;
-        c.fillRect(x0, yOf(now), BH_ACT, yOf(I.a1) - yOf(now));
+        c.fillRect(x0, yOf(now), r.h, yOf(I.a1) - yOf(now));
       }
     } else {
       // (no answer of the lanes: a block a stretch, its tint - the activity not known but the selected lane's)
@@ -43441,7 +43450,7 @@ function bhLnDraw(c, g, H, t1, span) {
         if (yb < g.y0 || ya > g.y1) continue;
         const c3 = bhLnRgb(b.mhz !== null ? bhLnTint(b.mhz) : BH_LN_MERGED), dim = flt && b.track !== flt;
         c.fillStyle = `rgba(${c3.map(v => Math.round(v * 0.6)).join(',')},${dim ? 0.3 : 1})`;
-        c.fillRect(x0, ya, BH_ACT, Math.max(1, yb - ya));
+        c.fillRect(x0, ya, r.h, Math.max(1, yb - ya));
       }
       ta = -Infinity;
     }
@@ -43452,9 +43461,9 @@ function bhLnDraw(c, g, H, t1, span) {
       const O = bhLnRowsImg(H, !I), lo = Math.max(ta, H.cutT !== null ? H.cutT : -Infinity);   // (past a cut: not known - the hatch)
       if (lo < H.t1) {
         c.save();
-        c.beginPath(); c.rect(x0, g.y0, BH_ACT, Math.min(g.y1, yOf(lo)) - g.y0); c.clip();
+        c.beginPath(); c.rect(x0, g.y0, r.h, Math.min(g.y1, yOf(lo)) - g.y0); c.clip();
         c.imageSmoothingEnabled = false;
-        c.drawImage(O, x0, yOf(H.t1), BH_ACT, yOf(H.t0) - yOf(H.t1));
+        c.drawImage(O, x0, yOf(H.t1), r.h, yOf(H.t0) - yOf(H.t1));
         c.restore();
       }
     }
@@ -43467,16 +43476,17 @@ function bhLnDraw(c, g, H, t1, span) {
     const L = list[r.i];
     const nm = L ? L.name : 'D' + bhVfoDec(), sel = !L || L.key === sk;
     c.fillStyle = sel ? '#e6edf3' : L.now || L.earlier ? '#8d98a6' : '#5f6a77';
-    c.font = (sel ? 'bold ' : '') + (nm.length > 4 ? '9px' : '10px') + ' sans-serif';
-    c.fillText(nm, R.x0 - 4, r.y0 + BH_ACT / 2 + 0.5, R.x0 - 6);
-    if (sel && list.length > 1) { c.strokeStyle = BH_LIVE_COL; c.lineWidth = 1; c.strokeRect(R.x0 - 0.5, r.y0 - 0.5, R.x1 - R.x0 + 1, BH_ACT + 1); }
+    // (the page's small text where the row has the room, never under the ruler's 10 px - I5 of the IDs' round)
+    c.font = (sel ? 'bold ' : '') + (r.h >= 16 ? '11px' : '10px') + ' sans-serif';
+    c.fillText(nm, R.x0 - 4, r.y0 + r.h / 2 + 0.5, R.x0 - 6);
+    if (sel && list.length > 1) { c.strokeStyle = BH_LIVE_COL; c.lineWidth = 1; c.strokeRect(R.x0 - 0.5, r.y0 - 0.5, R.x1 - R.x0 + 1, r.h + 1); }
   }
   const tri = (y, up) => { c.beginPath(); c.moveTo(3, y + (up ? 4 : 0)); c.lineTo(9, y + (up ? 4 : 0)); c.lineTo(6, y + (up ? 0 : 4)); c.closePath(); c.fill(); };
   c.fillStyle = '#7ab8f7';
   if (g.L.rows.length && g.L.off > 0) tri(g.L.rows[0].y0, true);
-  if (g.L.rows.length && g.L.off + g.L.N < g.L.n) tri(g.L.rows[g.L.rows.length - 1].y0 + BH_ACT - 4, false);
+  if (g.L.rows.length && g.L.off + g.L.N < g.L.n) tri(g.L.rows[g.L.rows.length - 1].y0 + g.L.rh - 4, false);
   // the frequencies on the blocks wide enough (the real frame; inside the plot's width)
-  c.font = '9px sans-serif'; c.textAlign = 'center';
+  c.font = (g.L.rh >= 16 ? '11px' : '10px') + ' sans-serif'; c.textAlign = 'center';
   for (const r of g.L.rows) {
     const L = list[r.i];
     if (!L) continue;
@@ -43487,9 +43497,9 @@ function bhLnDraw(c, g, H, t1, span) {
       const tx = bhLnMhzTxt(b.mhz), tw = c.measureText(tx).width;
       if (Xb - Xa < tw + 8) continue;
       const X = (Xa + Xb) / 2, dim = flt && b.track !== flt;
-      c.fillStyle = dim ? 'rgba(11,15,20,0.25)' : 'rgba(11,15,20,0.6)'; c.fillRect(X - tw / 2 - 2, r.y0 + 1, tw + 4, BH_ACT - 2);
-      c.fillStyle = dim ? '#5f6a77' : '#e6edf3'; c.fillText(tx, X, r.y0 + BH_ACT / 2 + 0.5);
-      bhLn.lab.push({X0: X - tw / 2 - 3, X1: X + tw / 2 + 3, Y0: r.y0, Y1: r.y0 + BH_ACT, track: b.track, mhz: b.mhz, i: r.i});
+      c.fillStyle = dim ? 'rgba(11,15,20,0.25)' : 'rgba(11,15,20,0.6)'; c.fillRect(X - tw / 2 - 2, r.y0 + 1, tw + 4, r.h - 2);
+      c.fillStyle = dim ? '#5f6a77' : '#e6edf3'; c.fillText(tx, X, r.y0 + r.h / 2 + 0.5);
+      bhLn.lab.push({X0: X - tw / 2 - 3, X1: X + tw / 2 + 3, Y0: r.y0, Y1: r.y0 + r.h, track: b.track, mhz: b.mhz, i: r.i});
     }
   }
   // the selected lane's retunes: a thin line across the plot at each change of frequency, its new frequency at the top
@@ -43524,8 +43534,8 @@ function bhLnDraw(c, g, H, t1, span) {
   // what is not known, said once over the lanes (the receiver's limit, a part not readable, a refusal / no answer)
   const note = bhLn.err || (A && A.cut ? 'Lanes: only since ' + bhTime(A.from, false, true) + ' (the receiver\'s limit)' : A && !A.ok ? 'Lanes: some of the recording is not read yet (hatched)' : '');
   if (note && g.L.rows.length) {
-    c.font = '9px sans-serif'; c.textAlign = 'left'; c.textBaseline = 'middle';
-    const tw = c.measureText(note).width, y = g.L.rows[0].y0 + BH_ACT / 2;
+    c.font = '10px sans-serif'; c.textAlign = 'left'; c.textBaseline = 'middle';
+    const tw = c.measureText(note).width, y = g.L.rows[0].y0 + g.L.rh / 2;
     c.fillStyle = 'rgba(11,15,20,0.8)'; c.fillRect(R.x0 + 2, y - 6, tw + 6, 12);
     c.fillStyle = '#f4c170'; c.fillText(note, R.x0 + 5, y + 0.5);
   }
@@ -45571,7 +45581,7 @@ function bhGeom() {
   const X0 = BH_BL + BH_MARG + 2, X1 = Math.max(X0 + 1, w - 4), Y0 = 2;
   // (the lanes under the plot - bhLnLay: their rows from la0 down; the selected lane's row ly0..ly1 and its audio line
   // at ay - the lane row and audio line of the drawing code; one lane: the layout before the lanes)
-  const L = bhLnLay(h, au), ry = h - BH_AX, la0 = ry - L.hgt, ly0 = la0 + L.sy, ly1 = ly0 + BH_ACT, ay = ly1 + 1, Y1 = Math.max(Y0 + 1, la0 - 2);
+  const L = bhLnLay(h, au), ry = h - BH_AX, la0 = ry - L.hgt, ly0 = la0 + L.sy, ly1 = ly0 + L.rh, ay = ly1 + 1, Y1 = Math.max(Y0 + 1, la0 - 2);
   for (const r of L.rows) { r.y0 += la0; r.y1 += la0; }
   return {cv, w, h, x0: 0, x1: Y1 - Y0, y0: 0, y1: X1 - X0, lx0: ly0 - Y0, lx1: ly1 - Y0, ax0: ay - Y0,
           my0: X1 - (BH_BL + BH_MARG), my1: X1 - BH_BL, L, lz: ry - 1 - Y0, R: {x0: X0, x1: X1, y0: Y0, y1: Y1, ly0, ly1, ay, ry, au, la0}};
