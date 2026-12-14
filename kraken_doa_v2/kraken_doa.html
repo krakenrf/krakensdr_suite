@@ -621,22 +621,16 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 /* the window: the plots' row on top, a replay's controls (.lr-strip) across the window under it */
 #info-body-brg {flex-direction:column;gap:6px}
 .bh-top {flex:1;display:flex;gap:8px;min-height:0;min-width:0}
-/* the Bearings window's two modes (bhMode; .bh-file on the window's body): Live - this receiver's
-   recording, the live waterfall beside the graph; File - a DoA log, the graph the whole width (no live
-   waterfall, no Replay of the recording), with no file shown the lists (#bh-files) in place of the plots */
+/* a file in the window (bhModeNow() 'file': a file open, being read, or the files' lists - "..." -> "Open a recording
+   file..."; .bh-file on the window's body): the graph the whole width; with no file the lists (#bh-files) in place of
+   the plots */
 #info-body-brg.bh-file .bh-pane-w, #info-body-brg.bh-file .bh-live {display:none}
 #info-body-brg.bh-nofile .bh-top {display:none}
 #info-body-brg:not(.bh-nofile) .bh-files {display:none}
-/* the top line, in the panel's header: Live | File (a dot: the other mode holds a replay), then
-   Live's VFO, the recording's switch and state, Recording / Export; File's Open */
+/* the top line, in the panel's header: the recording's switch and state, Recording / Export, View, "..."; with a file
+   (or the files' lists) Open (stage 4: the Live | File switch is gone - bhModeNow) */
 .bh-head {display:inline-flex;align-items:center;gap:5px;min-width:0;flex:1 1 auto;margin-left:6px}
 .bh-head[hidden] {display:none}
-.bh-seg {display:inline-flex;border:1px solid var(--l4);border-radius:5px;overflow:hidden;flex:none}
-.bh-seg button {background:var(--s3);color:var(--t3);border:0;padding:0 10px;height:22px;font-size:12px;cursor:pointer;position:relative}
-.bh-seg button + button {border-left:1px solid var(--l4)}
-.bh-seg button[aria-pressed="true"] {background:var(--ac-d);color:var(--t0);font-weight:600}
-.bh-seg .bh-mk {display:none;position:absolute;top:3px;right:3px;width:5px;height:5px;border-radius:50%;background:var(--warn-t2)}
-.bh-seg button.held .bh-mk {display:block}
 .bh-hl, .bh-hf {display:inline-flex;align-items:center;gap:4px;min-width:0}
 .bh-head.file .bh-hl, .bh-head:not(.file) .bh-hf {display:none}
 .bh-hl select {height:22px;max-width:170px;min-width:102px;width:102px;flex:none;background:var(--s1);border:1px solid var(--l2);color:var(--t0);border-radius:5px;font-size:12px;padding:0 4px}
@@ -752,6 +746,14 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .bh-flist {flex:1;min-height:60px;overflow-y:auto;border:1px solid var(--l1);border-radius:4px;background:var(--s3)}
 .bh-fbtns {display:flex;gap:6px}
 .bh-fnote {color:var(--t4)}
+.bh-fhead {display:flex;align-items:center;gap:6px;font-size:12px}
+.bh-fhead .btn {margin-left:auto;height:22px;display:inline-flex;align-items:center}
+/* a file in the timeline (stage 4): its line (the strip: "File: <name>", the signal = its lane, Close, More) over the
+   timeline; the window's transport drives it - the strip's own transport, speed, time and timeline give way (the
+   audio's buttons stay: BEARING AUDIO) */
+.lr-strip.inl {order:-1}
+.lr-strip.inl.compact .lr-t > span, .lr-strip.rng.compact .lr-t > span, .lr-strip.inl.compact #lr-close > span {display:inline}   /* ("File: <name> · Close" in the compact form too) */
+.lr-strip.inl .lr-tp > .map-btn, .lr-strip.inl #lr-speed, .lr-strip.inl .lr-time, .lr-strip.inl .lr-pos, .lr-strip.inl .lr-tl, .lr-strip.inl .lr-end {display:none}
 .bh-pane {flex:1 1 0;min-width:120px;display:flex;flex-direction:column;min-height:0}
 /* (the graph turned - time across: it takes the width; the lobe plot beside it a square's room, the IDs list a list's) */
 .bh-pane-h {flex:1 1 0;min-width:200px;position:relative}
@@ -4654,10 +4656,6 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
                  needs most - Live: the VFO, the recording's switch and state, Recording (its settings) and
                  Export (popovers below); File: Open. Shown while the panel shows the bearings -->
             <span class="bh-head" id="bh-head" hidden>
-              <span class="bh-seg" role="group" aria-label="What the window shows">
-                <button type="button" id="bh-m-live" onclick="bhSetMode('live')" aria-pressed="true" title="Live: this receiver's DoA recording - the bearings now, and back in time while it records">Live<i class="bh-mk" aria-hidden="true"></i></button>
-                <button type="button" id="bh-m-file" onclick="bhSetMode('file')" aria-pressed="false" title="File: a DoA log to analyse - from this receiver or this computer">File<i class="bh-mk" aria-hidden="true"></i></button>
-              </span>
               <span class="bh-hl">
                 <!-- the frequency's IDs (bhIdRender): only while its recording holds IDs -->
                 <select id="bh-idm" onchange="bhIdSetMode(this.value)" aria-label="IDs" title="What the graph shows: the whole signal, every ID's bearings (a line each, in its colour), or the ID picked in the IDs list (its own history)" hidden></select>
@@ -4827,6 +4825,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
           <div class="view-pop bh-pop" id="bh-morepop" role="dialog" aria-label="More" hidden>
             <div class="bh-zooms">
               <button class="btn sm" type="button" id="bh-heat" onclick="bhPopClose(false); bhRangeHeat(true)" title="The view on the map, from the DoA recording (the selected lane's, the filter's frequency's or the pick's): the station's track, the bearings and the heat map - the window's clock and graph stay as they are; the line over the map's heat map removes it. With a range selected, the range's bar does this for the range"><svg class="ic" aria-hidden="true"><use href="#i-map"/></svg><span>Heat map of the view</span></button>
+              <button class="btn sm" type="button" id="bh-openf" onclick="bhPopClose(false); bhFilesSet(true)" title="Open a recording file: this receiver's files (exports, archived days) and a file from this computer (the Android app's .csv / .sqlite, a DoA Recording) - it opens in the timeline; Back to live closes it. A file dropped on this window or the map opens the same way"><svg class="ic" aria-hidden="true"><use href="#i-folder"/></svg><span>Open a recording file…</span></button>
             </div>
           </div>
           <!-- the time the graph shows: presets (bhSetSpan) -->
@@ -4921,6 +4920,8 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
                  first) and its files (exports, Start / Stop sessions), side by side, each with its buttons and its
                  own scroll; narrow: one under the other (.bh-fnarrow) -->
             <div class="bh-files" id="bh-files" hidden>
+              <div class="bh-fhead"><b>Open a recording file</b><span class="bh-fnote">- it opens in the timeline</span>
+                <button class="btn sm" type="button" id="bh-files-x" onclick="bhFilesSet(false)" aria-label="Close the lists" title="Close the lists: the window shows this receiver's recording again"><svg class="ic" aria-hidden="true"><use href="#i-close"/></svg></button></div>
               <div class="bh-fgone" id="bh-fgone" hidden></div>
               <!-- narrow (a desktop window under ~520 px for the lists, not a phone): one list at a time, by tabs -->
               <div class="bh-ftabs" role="tablist" aria-label="Lists">
@@ -4995,7 +4996,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
               <button class="btn sm" type="button" id="bh-prevh" onclick="bhNavGo(-1)" aria-label="Previous heard" title="Previous heard: the nearest stretch before the view in which the graph's signal was heard - in view, the span kept (again: the one before it)" hidden><svg class="ic" aria-hidden="true"><use href="#i-heard-l"/></svg></button>
               <button class="btn sm" type="button" id="bh-play" onclick="bhPlayToggle()" aria-label="Play" title="Play from the playhead (Space)"><svg class="ic" aria-hidden="true"><use href="#i-play"/></svg></button>
               <button class="btn sm" type="button" id="bh-nexth" onclick="bhNavGo(1)" aria-label="Next heard" title="Next heard: the nearest stretch after the view in which the graph's signal was heard - in view, the span kept (again: the one after it; after the newest: Now)" hidden><svg class="ic" aria-hidden="true"><use href="#i-heard-r"/></svg></button>
-              <select id="bh-speed" onchange="bhClockSet({speed: +this.value})" aria-label="Speed" title="How fast playing goes: 1x real time (the recorded audio is heard at 1x only)"><option value="1">1x</option><option value="2">2x</option><option value="4">4x</option><option value="8">8x</option></select>
+              <select id="bh-speed" onchange="bhSpeedSet(this.value)" aria-label="Speed" title="How fast playing goes: 1x real time (the recorded audio is heard at 1x only)"><option value="1">1x</option><option value="2">2x</option><option value="4">4x</option><option value="8">8x</option></select>
               <button class="btn sm bh-clk" type="button" id="bh-clk" onclick="bhPopToggle('go')" aria-haspopup="dialog" aria-expanded="false" aria-controls="bh-gopop" title="The playhead's time - press to type a date and time to go to (local time, as the graph shows times)"><span id="bh-clk-t">--:--:--</span><span class="u" id="bh-clk-ago"></span></button>
               <button class="btn sm bh-zoomb" type="button" id="bh-zoombtn" onclick="bhPopToggle('zoom')" aria-haspopup="dialog" aria-expanded="false" aria-controls="bh-zoompop" aria-label="Time shown" title="The time the graph shows: presets. Over the graph the wheel zooms around the pointer; a drag on the time ruler, Shift + wheel or a sideways wheel moves it; touch: pinch, two fingers"><svg class="ic" aria-hidden="true"><use href="#i-span"/></svg><span id="bh-zoom-t">1 h</span><svg class="ic" aria-hidden="true"><use href="#i-chev-d"/></svg></button>
               <!-- select a range (bhSelModeSet; bearing-history.md "The map, ranges, files (stage 4)"): on, a drag on the graph or a
@@ -6406,10 +6407,15 @@ let baFin = -Infinity, baAudPrev = null, baCk = null, baMk = null, baQLostT = 0;
 const baQWant = {mk: null, rp: null, lane: null};
 // the tip of a row shown as an earlier one (a voice is never shown with another transmission's bearing: baRowOld)
 const BA_OLD_TIP = 'A row from before the transmission heard now: its first row comes a moment after its audio starts (about half a second) - until then this bearing is not this voice\'s';
-// the Bearings window's mode (BEARING HISTORY: bhSetMode; remembered per browser): 'live' - this
-// receiver's recording, a replay of a span of it; 'file' - a DoA log file. A replay belongs to one of
-// them (lrModeOf): the graph, the controls and the playing follow the mode shown
-let bhMode = (() => { try { return localStorage.getItem('kraken_bh_mode') === 'file' ? 'file' : 'live'; } catch (e) { return 'live'; } })();
+// What the Bearings window shows (stage 4 - the Live | File switch and its remembered kraken_bh_mode are gone): 'file'
+// while a recording file is open in the timeline, being read, or its lists are shown ("..." -> "Open a recording
+// file...", bhFiles); else 'live' - this receiver's recording. A replay belongs to one of them (lrModeOf): a range's heat
+// map of the recording is 'live' (on the map only), a file 'file'
+let bhFiles = false;   // the recording files' lists shown (bhFilesSet)
+function bhModeNow() {
+  if (typeof lr === 'undefined') return 'live';
+  return bhFiles || (lr && lrModeOf(lr) === 'file') || (lrLoadMsg && (lrLoadMsg.mode || 'file') === 'file') ? 'file' : 'live';
+}
 function lrModeOf(L) { return L && L.src && L.src.kind === 'hist' ? 'live' : 'file'; }
 // R4, the selected timeframes (page-only; the rule: lrSelAdd): a file's in lr.selT (it goes with the
 // file); Live's in bhSelLive - the recording's, in its ms: it outlives a replay of it, a refresh, a
@@ -6428,7 +6434,7 @@ let bhArchAsked = null;   // (File's lists: the archive list asked for this arch
 function bhGoneRender() {
   const el = $id('bh-fgone');
   if (!el) return;
-  const G = bhFileGone, show = !!G && bhMode === 'file' && !$id('bh-files').hidden;
+  const G = bhFileGone, show = !!G && bhModeNow() === 'file' && !$id('bh-files').hidden;
   el.hidden = !show;
   if (!show) return;
   const k = G.src && G.src.kind, how = k === 'rx' ? 'Open it again' : k === 'arch' ? 'Open it again' : 'Open…';
@@ -22826,7 +22832,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     list.innerHTML = html;
     const it = list.querySelector('.bh-aitem.sel');
     if (it && list.contains(document.activeElement)) it.focus({preventScroll: false});
-    if (typeof bhFTabSet === 'function') bhFTabSet(); else if (typeof lrPanelFit === 'function' && bhMode === 'file') lrPanelFit();
+    if (typeof bhFTabSet === 'function') bhFTabSet(); else if (typeof lrPanelFit === 'function' && bhModeNow() === 'file') lrPanelFit();
   }
   function selectRec(i) {
     recSelected = (recFiles[i] && recFiles[i].name) || null;
@@ -23131,7 +23137,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     lrPlay(false);
     const seq = ++lrLoadSeq;
     lrLoadMsg = {busy: `Reading the archived day ${name}…`, mode: 'file'};
-    bhSetMode('file', true);
+    bhFilesSet(true, true);
     lrToggle(true);
     try {
       const resp = await fetch(`bearing_history/export?t0=${t0}&t1=${t1}&track=${track}&fmt=sqlite&max=${BH_RP_MAX_ROWS}&arch=${encodeURIComponent(arch)}`,
@@ -23410,7 +23416,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       if (e && (force || document.activeElement !== e) && +e.value !== +v) e.value = v;
     }
     // (a new archive list - ask for it while File mode's list is shown)
-    if (bhMode === 'file' && !$id('bh-files').hidden) bhArchAsk();
+    if (bhModeNow() === 'file' && !$id('bh-files').hidden) bhArchAsk();
     if (typeof bhArchRender === 'function') bhArchRender();
   }
   // (archives switched on - the archive limit from 0 to a value, by this page or seen in the status: its grace is
@@ -38282,7 +38288,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       if (rpOpen()) { if (!mapIsOn() || mapState.tab === 'doa') rpShow('map'); }
       else if (o.showMap) mapToggle(true);
     }
-    if (lrOpen && !lr && !lrLoadMsg && typeof bhSetMode === 'function') bhSetMode('file', true);
+    if (lrOpen && !lr && !lrLoadMsg && typeof bhFilesSet === 'function') bhFilesSet(true, true);   // (Layers -> Replay with nothing loaded: the files' lists)
     if (lrOpen && !o.noWin && !bhShown()) infoPanelOpen('brg');
     lrRender();
     mapUpdateControls();
@@ -38305,7 +38311,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   }
   function lrFail(msg) {
     if (lr && lr.loading) lr = null;
-    lrLoadMsg = {err: msg, mode: (lrLoadMsg && lrLoadMsg.mode) || bhMode};
+    lrLoadMsg = {err: msg, mode: (lrLoadMsg && lrLoadMsg.mode) || bhModeNow()};
     lrRender();
   }
   // the controls with a message while a log is fetched (the history's replay)
@@ -38317,14 +38323,13 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     lrPlay(false);
     const seq = ++lrLoadSeq;
     lrLoadMsg = {busy: msg, mode: 'live'};   // (a span of the recording being fetched: Live's)
-    if (typeof bhSetMode === 'function') bhSetMode('live', true);
     lrToggle(true);
     return seq;
   }
   // a file that is not read (too big, a -wal alone, a read error): said in the Bearings window
   function lrOpenFail(msg) {
     lrLoadMsg = {err: msg, mode: 'file'};
-    if (typeof bhSetMode === 'function') bhSetMode('file', true);
+    if (typeof bhFilesSet === 'function') bhFilesSet(true, true);   // (the lists say it)
     if (!bhShown()) infoPanelOpen('brg');
     lrRender();
   }
@@ -38363,7 +38368,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     lr = null;
     // (a span of the recording fetched while the user went to File: it loads in Live without pulling the window
     // back - Live's dot says it is there; a file is opened by the user's press now: File)
-    if (typeof bhSetMode === 'function' && mode === 'file') bhSetMode(mode, true);
+    if (typeof bhFilesSet === 'function' && mode === 'file') bhFilesSet(false, true);   // (the file is the window now: the lists give way)
     if (src && src.noDraw) {   // (its drawings switched off the map while it was fetched: they stay off)
       lrOpen = false;
       if (!src.quietWin && !bhShown()) infoPanelOpen('brg');
@@ -38790,7 +38795,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (lr.playing) lrRaf = requestAnimationFrame(lrTick);
   }
   function lrSeen() {
-    return (lrOpen && document.body.classList.contains('rp-map')) || (!driveOn && bhReady && bhShown() && !!lr && lrModeOf(lr) === bhMode);
+    return (lrOpen && document.body.classList.contains('rp-map')) || (!driveOn && bhReady && bhShown() && !!lr && lrModeOf(lr) === bhModeNow());
   }
   // Follow: the map keeps the vehicle in its middle, every frame - it moves
   // with the vehicle (it used to jump once the vehicle neared an edge, the
@@ -39095,9 +39100,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // loaded: the offer to open a log). The panel grows by their height (lrPanelFit), so the
   // graph keeps its height
   function lrStripWanted() {
-    if (lr) return lrModeOf(lr) === bhMode;
-    if (lrLoadMsg) return (lrLoadMsg.mode || 'file') === bhMode;
-    return lrOpen && bhMode === 'file';
+    if (lr) return lrModeOf(lr) === bhModeNow();
+    if (lrLoadMsg) return (lrLoadMsg.mode || 'file') === bhModeNow();
+    return lrOpen && bhModeNow() === 'file';
   }
   function lrRender() {
     const el = $id('lr-strip');
@@ -39237,9 +39242,10 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     // the window's clock is the one clock; its layers, fit, signal and More stay)
     const rng = lrRng() || !!(lrLoadMsg && lrLoadMsg.mode === 'live');
     el.classList.toggle('rng', rng);
-    { const lt = $id('lr-t'), w = rng ? 'Heat map on the map' : 'Replay', cb = $id('lr-close');
+    el.classList.toggle('inl', !rng && !!lr);   // (a file: its line over the timeline, the window's transport its)
+    { const lt = $id('lr-t'), w = rng ? 'On the map:' : 'File:', cb = $id('lr-close');
       if (lt && lt.lastChild && lt.lastChild.textContent !== w) lt.lastChild.textContent = w;
-      if (cb) { const cw = rng ? 'Remove' : 'Close', ct = rng ? 'Remove the heat map from the map (the selected ranges stay)' : 'Close the replay: off the map, and the Bearings graph shows the DoA recording again';
+      if (cb) { const cw = rng ? 'Remove' : 'Close', ct = rng ? 'Remove the heat map from the map (the selected ranges stay)' : 'Close the file: off the map, and the window shows this receiver\'s recording again (as Back to live)';
                 if (cb.lastChild.textContent !== cw) cb.lastChild.textContent = cw; if (tipText(cb) !== ct) cb.title = ct; } }
     // The message line (the review's findings 3): at most ONE line in either form - the first of:
     // reading / fetching, an error, the times rebuilt, the offer to open a log - its text shortened to
@@ -42696,18 +42702,18 @@ function bhSave() {
   if (bhUi.id) bhUi.id.t1 = bhLive() ? 0 : bhUi.t1;
   try { localStorage.setItem('kraken_bh', JSON.stringify(bhUi)); } catch (e) {}
 }
-// Live | File (bhMode, globals block): the graph, the controls and the playing follow the mode; a
-// replay of the other mode stays loaded (its button gets a dot) and comes back with its mode. quiet: a
-// load path sets the mode it lands in (no redraw of what is about to change anyway)
-function bhSetMode(m, quiet) {
-  m = m === 'file' ? 'file' : 'live';
-  if (m === bhMode) { if (!quiet) bhLayout(); return; }
-  bhMode = m;
-  try { localStorage.setItem('kraken_bh_mode', m); } catch (e) {}
+// The recording files' lists ("..." -> "Open a recording file...", stage 4): shown in place of the plots while no file is
+// open; a file opened (from them, a drop, Layers -> Replay) shows in the timeline; their x / "Back to live" closes them.
+// quiet: a load path that redraws anyway
+function bhFilesSet(on, quiet) {
+  on = !!on;
+  if (on === bhFiles) { if (!quiet) bhLayout(); return; }
+  const was = bhModeNow();
+  bhFiles = on;
   bhPopClose(false);
   if (lr && lr.playing && !lrSeen()) lrPlay(false);
   bhLayout();
-  if (bhReady) { bhRv = bhRpView() ? bhRv : bhRv; bhRenderSide(); bhDraw(); bhTkAsk(); }
+  if (bhReady && was !== bhModeNow()) { bhRenderSide(); bhDraw(); bhTkAsk(); bhTrRender(); }
   if (typeof lrRender === 'function') lrRender();
   if (typeof bhOnReplay === 'function' && !quiet) bhOnReplay();
 }
@@ -42720,7 +42726,7 @@ function bhLayout() {
 function bhLayoutClasses() {
   const body = $id('info-body-brg'), head = $id('bh-head');
   if (!body || !head) return;
-  const file = bhMode === 'file', fileLr = !!(lr && lrModeOf(lr) === 'file'), histLr = !!(lr && lrModeOf(lr) === 'live');
+  const file = bhModeNow() === 'file', fileLr = !!(lr && lrModeOf(lr) === 'file');
   const reading = !!(lrLoadMsg && lrLoadMsg.busy && (lrLoadMsg.mode || 'file') === 'file');
   if (body.classList.contains('bh-file') !== file || body.classList.contains('bh-nofile') !== (file && !fileLr && !reading)) bhSizeDirty();
   body.classList.toggle('bh-file', file);
@@ -42730,16 +42736,6 @@ function bhLayoutClasses() {
   bhGoneRender();
   if (typeof bhArchRender === 'function') bhArchRender();
   head.classList.toggle('file', file);
-  const L = $id('bh-m-live'), F = $id('bh-m-file');
-  L.setAttribute('aria-pressed', file ? 'false' : 'true');
-  F.setAttribute('aria-pressed', file ? 'true' : 'false');
-  L.classList.toggle('held', file && histLr);
-  F.classList.toggle('held', !file && fileLr);
-  const tl = file ? 'Live: this receiver\'s DoA recording - the bearings now, and back in time while it records' + (histLr ? ' (a replay of it is loaded there)' : '') :
-                    'Live: this receiver\'s DoA recording - the bearings now, and back in time while it records';
-  const tf = 'File: a DoA log to analyse - from this receiver or this computer' + (!file && fileLr ? ' (' + lr.name + ' is loaded there)' : '');
-  if (tipText(L) !== tl) L.title = tl;
-  if (tipText(F) !== tf) F.title = tf;
 }
 // the recording's line in the top line (Live): its state on the switch (Recording / Off / Error / Playback: paused), then
 // stored of the limit · rows every N · since, as many as fit (bhHeadFit; an older receiver: its Start / Stop logger's state) - the whole in its tip
@@ -43112,7 +43108,7 @@ function bhSubjName(v, mhz) {
 // the list is needed: the Bearings window shows it (Live, coherent mode), the Export popover may name the pick,
 // or a pick waits for it
 function bhTkNeed() {
-  return bhTkCap() && ((bhShown() && bhMode === 'live' && opMode === 'coherent') || bhPopOn === 'x' ||
+  return bhTkCap() && ((bhShown() && bhModeNow() === 'live' && opMode === 'coherent') || bhPopOn === 'x' ||
                        (bhUi.tk !== null && opMode === 'coherent' && bhTkUnknown()));
 }
 // Ask for the list: only while it is needed; at once when the need starts, when none is known or a pick waits
@@ -43298,7 +43294,7 @@ function bhLnOf(v) { return bhLnBuild().find(l => l.vfo === v) || null; }
 // bhLn.off, the selected one kept in sight), each row's place from the lanes' top (px); the selected lane has the audio
 // line under it (BA_LANE, a receiver that records audio)
 function bhLnLay(h, au) {
-  const L = bhRpView() || bhMode !== 'live' ? [] : bhLnBuild(), n = Math.max(1, L.length), sk = bhLnSelKey();   // (a replay: its one row)
+  const L = bhRpView() || bhModeNow() !== 'live' ? [] : bhLnBuild(), n = Math.max(1, L.length), sk = bhLnSelKey();   // (a replay: its one row)
   let si = L.findIndex(l => l.key === sk);
   if (si < 0) si = 0;
   // (as many as leave the plot BH_LN_PLOT and take at most 40 % of the canvas - the graph stays the window's subject)
@@ -43346,7 +43342,7 @@ function bhLnWant(delay, force) {
 function bhLnAsk() {
   bhLn.t = null;
   // (a page that does not show it does not fetch it; this connection's capability; a socket open)
-  if (!bhReady || !bhShown() || bhMode !== 'live' || bhRpView() || opMode !== 'coherent' || !bhLnCapKnown() || !(ws && ws.readyState === 1)) return;
+  if (!bhReady || !bhShown() || bhModeNow() !== 'live' || bhRpView() || opMode !== 'coherent' || !bhLnCapKnown() || !(ws && ws.readyState === 1)) return;
   if (!bhLn.force && !bhLnStale()) return;
   const now = performance.now();
   if (bhLn.fly && now - bhLn.fly.at < BH_Q_LOST) { bhLn.again = true; return; }   // (one out at a time: the newest view after it)
@@ -43668,7 +43664,7 @@ function bhLaneAud(key) {
   return A && L && L.aud ? {t0: A.t0, t1: A.t1, cols: A.cols, val: L.aud} : null;
 }
 // --- the controls: the selected lane's button, the frequencies, the filter's chip; the menus ------------------------
-function bhLnCan() { return bhMode === 'live' && !bhRpView() && opMode === 'coherent' && !!bhStatus && bhVfo() !== null; }
+function bhLnCan() { return bhModeNow() === 'live' && !bhRpView() && opMode === 'coherent' && !!bhStatus && bhVfo() !== null; }
 let bhLnFrqK = '', bhLnFrqV = [];
 // the frequencies recorded in the view: every block's (not merged), with the lanes they are on and how long; merged
 // stretches counted ({k: the stretches, n: their frequencies})
@@ -44076,10 +44072,10 @@ function lrSelEff() {
 }
 // what the graph / the timeline draw: the replay's effective selection, or Live's stored one on the
 // recording's graph (no rows yet)
-function bhSelShown() { return bhRpView() ? lrSelEff() : bhMode === 'live' ? bhSelLive : []; }
+function bhSelShown() { return bhRpView() ? lrSelEff() : bhModeNow() === 'live' ? bhSelLive : []; }
 // a selection can be made on the graph: a replay shown, or Live's recording graph of a VFO
 function bhSelCan() {
-  return bhRpView() || (bhMode === 'live' && opMode === 'coherent' && bhVfo() !== null && !!bhStatus && bhStatus.interval_ms !== undefined);
+  return bhRpView() || (bhModeNow() === 'live' && opMode === 'coherent' && bhVfo() !== null && !!bhStatus && bhStatus.interval_ms !== undefined);
 }
 function bhSelPut(S) {
   if (bhRpView()) lr.selT = S; else bhSelLive = S;
@@ -44093,7 +44089,7 @@ function bhSelPut(S) {
 // the playhead and the clock stay (stage 4: the range bar's "Heat map on the map" fetches - bhRangeHeat)
 function bhSelAddMs(a, b) {
   if (bhRpView()) { bhSelPut(lrSelAdd(lrSelStored(), a, b, lrSelRows(), lr.idx.length)); return; }
-  if (bhMode !== 'live') return;
+  if (bhModeNow() !== 'live') return;
   if (Math.abs(b - a) < 1000) { const m = (a + b) / 2; a = m - 500; b = m + 500; }   // (a press: the second around it - the store's row)
   bhSelLive = lrSelAdd(bhSelLive, a, b, null, 0);
   bhSelRender();
@@ -44124,7 +44120,7 @@ function bhSelRender() {
   const on = !!S.length && bhSelCan(), file = bhRpView();
   if (bar && bar.hidden !== !on) bar.hidden = !on;
   if (bar && on) { const w = bar.parentElement ? bar.parentElement.clientWidth : 999; bar.classList.toggle('nar', w < 760); }
-  for (const [id, h] of [['bh-rheat', file], ['bh-rexp', file], ['bh-rzoom', false]]) { const x = $id(id); if (x && x.hidden !== h) x.hidden = h; }
+  for (const [id, h] of [['bh-rheat', file], ['bh-rexp', file], ['bh-rzoom', file]]) { const x = $id(id); if (x && x.hidden !== h) x.hidden = h; }
   const vh = $id('bh-heat');
   if (vh) { const h = !!S.length || file; if (vh.hidden !== h) vh.hidden = h; }
   bhRangeSpanOpt();
@@ -44286,7 +44282,8 @@ function bhSetSpan(s) {
 }
 // LIVE (the transport's right end; End or L): the clock to the present and the view following it, the zoom kept
 function bhGoLive() {
-  if (bhRpView()) { bhRvSet(null); return; }
+  // (a file - or its lists - in the window: Back to live closes it; the recording's clock LIVE)
+  if (bhRpView() || bhModeNow() === 'file') { if (lr && lrModeOf(lr) === 'file') lrClose(); bhFilesSet(false); }
   bhClockSet({live: true});
   bhViewSet('live');
   bhSave(); bhRenderSide(); bhQuery(0); bhDraw();
@@ -44355,7 +44352,7 @@ function bhPlayKeep() {
   bhQuery(0);
 }
 function bhPlayToggle() {
-  if (bhRpView()) return;
+  if (bhRpView()) { lrPlay(!lr.playing); bhTrRender(); return; }   // (a file: its playing)
   if (bhClk.play) { bhClockSet({play: false}); return; }
   // (from LIVE: playing starts at the view's start - what the graph shows, from its left edge; at the end of a
   // recording: from the view's start too)
@@ -44368,9 +44365,12 @@ function bhPlayToggle() {
 function bhTrRender() {
   const tr = $id('bh-tr');
   if (!tr) return;
-  const show = bhMode === 'live' && !bhRpView();
+  const file = bhRpView(), show = bhModeNow() === 'live' || file;
   if (tr.hidden !== !show) { tr.hidden = !show; bhSizeDirty(); }
   if (!show) return;
+  tr.classList.toggle('file', file);
+  if (file) { bhTrFile(); return; }
+  { const lv = $id('bh-live'); if (lv.textContent !== 'LIVE') lv.textContent = 'LIVE'; }
   const pl = $id('bh-play'), sp = $id('bh-speed'), lv = $id('bh-live'), ct = $id('bh-clk-t'), ca = $id('bh-clk-ago');
   const can = bhNavCan() && bhVfo() !== null;
   const ph = bhClk.play ? '<svg class="ic" aria-hidden="true"><use href="#i-pause"/></svg>' : '<svg class="ic" aria-hidden="true"><use href="#i-play"/></svg>';
@@ -44392,6 +44392,32 @@ function bhTrRender() {
   if (ca.textContent !== ago) ca.textContent = ago;
   tr.classList.toggle('past', !live);
 }
+// A file in the timeline (stage 4, TL_SPEC 5.3): the window's transport drives the file's playhead - lr.t, whose one writer
+// is lrSeekAxis (the graph, a drag, play, a step all go through it); never LIVE: PAST only; the speed is the file's
+// (1x-8x of its own list); LIVE reads "Back to live" and closes the file. The recording's clock (bhClk) is left where it
+// was and is back when the file closes
+function bhTrFile() {
+  const pl = $id('bh-play'), sp = $id('bh-speed'), lv = $id('bh-live'), ct = $id('bh-clk-t'), ca = $id('bh-clk-ago');
+  const on = !!lr.playing;
+  const ph = on ? '<svg class="ic" aria-hidden="true"><use href="#i-pause"/></svg>' : '<svg class="ic" aria-hidden="true"><use href="#i-play"/></svg>';
+  if (pl.dataset.html !== ph) { pl.dataset.html = ph; pl.innerHTML = ph; }
+  const pt = on ? 'Pause (Space)' : 'Play the file from the playhead (Space)';
+  if (tipText(pl) !== pt) { pl.title = pt; pl.setAttribute('aria-label', on ? 'Pause' : 'Play'); }
+  if (pl.disabled) pl.disabled = false;
+  const v = String(lrUi.speed);
+  if (sp.value !== v && [...sp.options].some(o => o.value === v)) sp.value = v;
+  if (lv.getAttribute('aria-pressed') !== 'false') lv.setAttribute('aria-pressed', 'false');
+  lv.classList.remove('on');
+  if (lv.textContent !== 'Back to live') lv.textContent = 'Back to live';
+  const lt = 'Back to live: close the file - the window shows this receiver\'s recording again, live (End or L)';
+  if (tipText(lv) !== lt) lv.title = lt;
+  const tx = 'File · ' + lrFmtT(lrClk(lr.t));
+  if (ct.textContent !== tx) ct.textContent = tx;
+  if (ca.textContent !== '') ca.textContent = '';
+  $id('bh-tr').classList.add('past');
+}
+// the speed select: the recording's clock, or a file's playing
+function bhSpeedSet(v) { if (bhRpView()) { lrSet('speed', +v); bhTrRender(); } else bhClockSet({speed: +v}); }
 // how long ago, in a person's words: "12 min ago", "3 h 5 min ago", "2 days ago"
 function bhAgoTxt(s) {
   s = Math.max(0, Math.round(s));
@@ -44405,7 +44431,7 @@ setInterval(() => { if (bhReady && bhShown() && bhClk.live) bhTrRender(); }, 100
 // The keyboard, the focus in the window (TL_SPEC 1.6; not in a field, not Space on a button): Space play / pause,
 // Left / Right one graph column (Shift: previous / next heard), Home the view's start, End or L LIVE
 function bhClockKey(e) {
-  if (bhMode !== 'live' || bhRpView() || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (bhModeNow() !== 'live' || bhRpView() || e.ctrlKey || e.metaKey || e.altKey) return;
   const tg = e.target, tag = tg && tg.tagName;
   if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || (tg && tg.isContentEditable)) return;
   if (tg && tg.closest && tg.closest('.bh-idl, .bh-idf, .bh-xl, #bh-ov, .view-pop, .lr-strip')) return;   // (lists and the strip: their own keys)
@@ -44430,7 +44456,7 @@ function bhClockKey(e) {
 }
 // --- go to a date and time; the previous / next heard (bearing-history.md, "Bigger graph, jumping to activity ...") ---
 // the recording's graph of a subject (Live, coherent mode, not a replay): where these controls act
-function bhNavCan() { return bhMode === 'live' && !bhRpView() && opMode === 'coherent' && !!bhStatus && bhVfo() !== null; }
+function bhNavCan() { return bhModeNow() === 'live' && !bhRpView() && opMode === 'coherent' && !!bhStatus && bhVfo() !== null; }
 // the graph's subject's recorded time {first, last, now (recorded now: its end is the present), name} - a VFO's / an
 // earlier frequency's from the status / the list, a picked ID's from its directory entry (first / last heard; the
 // frequency's first while its own is not known). null: not known
@@ -45269,7 +45295,7 @@ function bhXRender(P, pname) {
 // (bhUi) is left as it was and comes back when the replay closes.
 // (stage 4: only a FILE takes the graph - a range's heat map of the recording (src.kind hist) is on the map only, the
 // window's graph and clock stay the recording's - bearing-history.md "The map, ranges, files (stage 4)")
-function bhRpView() { return !!(lrReady && lr && lr.idx && lrModeOf(lr) === 'file' && bhMode === 'file'); }
+function bhRpView() { return !!(lrReady && lr && lr.idx && lrModeOf(lr) === 'file' && bhModeNow() === 'file'); }
 function bhRvMin() { return Math.min(Math.max(10000, 4 * ((lr.gx && lr.gx.step) || 1000)), Math.max(1, lr.G1)); }
 // the view, kept inside the replay (a replay shorter than the shortest span: all of it)
 function bhRvGet() {
@@ -47220,7 +47246,7 @@ function bhMapSubj() { const p = bhPickSubj(); return p !== null ? p : bhGSubj()
 function bhMapSeen() { return !!mapCv && document.body.classList.contains('rp-map'); }
 function bhClkSeen() { return bhShown() || bhMapSeen(); }
 // the map shows the past: the clock in PAST (a moment of the recording, or a file's playhead) - the live DoA not drawn
-function bhMapPastOn() { return bhReady && !bhClk.live && opMode === 'coherent'; }
+function bhMapPastOn() { return bhReady && (!bhClk.live || bhRpView()) && opMode === 'coherent'; }
 // The moment the map draws and its state: {st, o, lat, lon, now}. st: 'ok' (drawn), 'wait' (asked, over 300 ms), 'lost'
 // (asked again after no answer), 'refused', 'none' (no bearing recorded then), 'nok' (not read), 'cut' (beyond the
 // receiver's read limit), 'nobrg' (no bearing from north then: relative only, or a flat lobe), 'nopos' (no position then
@@ -47296,10 +47322,10 @@ function bhMapBadge() {
   const el = $id('map-past');
   if (!el) return;
   let h = '';
-  if (bhReady && !bhClk.live && opMode === 'coherent') {
+  if (bhMapPastOn()) {
     const file = bhRpView(), t = bhClk.t, now = bhNow();
     const M = file ? null : bhMapMoment(), w = M ? (M.st === 'ok' ? (M.now ? 'position: now (none recorded then)' : '') : BH_MAP_WORDS[M.st] || '') : '';
-    const tm = file ? bhLocT(lrClk(lr.t), true, false) : bhTime(t, true, !bhSameDay(t, now));
+    const tm = file ? lrFmtT(lrClk(lr.t)) : bhTime(t, true, !bhSameDay(t, now));
     const tip = file ? 'The map shows the file opened in the Bearings window, at its playhead - not live'
                      : 'The map shows the Bearings window\'s moment in the past (PAST), from where the station was then - not live';
     h = `<div class="mp-r" title="${tip}">${icon(file ? 'replay' : 'clock')}<span class="mp-t">${file ? 'File' : 'Past'} · <b>${escapeHtml(tm)}</b>${w ? ` · <span class="mp-w">${escapeHtml(w)}</span>` : ''}</span>` +
@@ -47563,6 +47589,7 @@ function bhRpMoment() {
 let bhRpWasOpen = false, bhRpWasView = false, bhRpWasSel = -1;
 function bhOnReplay() {
   if (!bhReady) return;
+  bhTrRender();   // (a file's playhead / playing in the window's transport - stage 4)
   baSync();   // (the replay's audio: stopped when it should not be heard or the playhead moved - 🔊 BEARING AUDIO)
   const open = bhRpOpen(), view = bhRpView();
   if (!view) bhRpAnchor = null;
@@ -47775,11 +47802,11 @@ function bhDown(e) {
   if (!p.zone || p.zone === 'marg') return;
   // (the lanes: a press on a lane's name selects it; on a block's frequency the filter - TL_SPEC 3.3, 3.4)
   if (p.zone === 'lname') { e.preventDefault(); if (p.lane !== null) bhLnSelect(bhLn.list[p.lane], bhClk.live ? undefined : bhClk.t); return; }
-  if (!p.rp && p.zone === 'act' && bhMode === 'live') {
+  if (!p.rp && p.zone === 'act' && bhModeNow() === 'live') {
     const lb = bhLn.lab.find(l => p.X >= l.X0 && p.X <= l.X1 && p.Y >= l.Y0 && p.Y <= l.Y1);
     if (lb) { e.preventDefault(); bhHoverEnd(); bhLnFilter(lb.track, lb.mhz); return; }
   }
-  if (!p.rp && (p.zone === 'm' || p.zone === 'act') && bhMode === 'live') {
+  if (!p.rp && (p.zone === 'm' || p.zone === 'act') && bhModeNow() === 'live') {
     e.preventDefault();
     bhPress = null;
     bhHoverEnd();
@@ -48007,7 +48034,7 @@ function bhIdSubj() {
   return {v, track: +s.track, mhz, sk: s.track + '@' + mhz.toFixed(4)};
 }
 // something of the IDs is shown: the window in Live, coherent mode, a subject - not while a replay is the graph
-function bhIdNeed() { return bhReady && bhShown() && bhMode === 'live' && !bhRpView() && !!bhIdSubj(); }
+function bhIdNeed() { return bhReady && bhShown() && bhModeNow() === 'live' && !bhRpView() && !!bhIdSubj(); }
 // the IDs are part of the window: the frequency's recording holds IDs (the probe, or the span's list), one is
 // picked, or the filter holds text (the search must stay reachable)
 function bhIdShown() {
@@ -48999,7 +49026,7 @@ function baCtx() { const e = audioEngine; return e && e.init && e.ctx && e.rp ? 
 function baCtxOk() { const c = baCtx(); return !!(c && c.state === 'running'); }
 // the replay's controls are on screen: the Bearings window shows the replay (not drive mode, which hides the page -
 // the map alone may go on showing the replay, silently: the listening ends with its controls gone)
-function baCtlShown() { return !driveOn && bhReady && bhShown() && !!lr && lrModeOf(lr) === bhMode; }
+function baCtlShown() { return !driveOn && bhReady && bhShown() && !!lr && lrModeOf(lr) === bhModeNow(); }
 // the replay is to be heard now (not while the speaker clock stands still - baCk, P4)
 function baWant() { return baOn() && !!lr.playing && lrSeen() && baCtlShown() && baCtxOk() && !baCk; }
 // sound of the replay is being heard (a session exists): no hover scrub over the graph (bhHistScrub)
