@@ -9577,3 +9577,56 @@ receiver's suites, the audio suites c1 / c2 / c2big / g1 / del / unread, the tes
 receiver runs of F4 (`t_follow.py old`, `t_pinch.py`, `dbg_retune.py`) and of F3's principle 11 (by construction only:
 the clock's moment is the playhead's own second); G6.
 
+
+### The window as a timeline, the last round: the whole verified (2026-12-15)
+
+L1 (the page; tests on the strict fake receiver): **a** one question twice after a start / reload / reconnect -
+`bhReconcile` re-asked the histogram while its first question was out, and `bhIdViewMoved` re-wanted the IDs' list
+and traces while out: a question out now carries its key, a want of the same key waits for its answer (`t_l1a_dup.py`
+5/7 before, 7/7 after); the same question again after 5 s is the live view's refresh, by design. **b** a histogram
+answer's image during a gesture: built in a task of its own at most every 300 ms, the image before drawn meanwhile, at
+once after the gesture (`t_l1b_img.py` 7/29 before, 29/29 after; steps with an answer at 2560 x 1440 x 2: drag max 48.9
+-> 4.4 ms). The orchestrator's acceptance on live P25 / ADS-B found two more and L2 one (each fixed with its test):
+retune labels naming a frequency left a moment later (`t_m1_retlab.py` 5/14 -> 14/14), a press on the picked ID's own
+sub-lane letting the pick go (`t_m2_subpick.py`, real mouse, 7/8 -> 8/8), the "Earlier" heading written across the
+sub-lanes' "2 more" on the old receiver (`t_m3_grp.py` 10/13 -> 13/13; the old receiver's picture again: clear).
+
+L2 - every suite, each output headed by its commit; fake = the strict fake receiver; tip = a clean TEST build of
+the tip's C++ (kdtl_k); old = a clean build of 804a3c4a (kdtl_k804) serving the tip's page:
+
+| Suite | Receiver | Page | Result |
+|---|---|---|---|
+| t_p1 / t_p2 / t_p3 / t_ln / t_rng / t_ids / t_flt_ids / t_retune_fb / t_from / t_nok | fake | 61cf6a89 | 14, 19, 31, 33, 23, 34, 3, 6, 8, 9 - all passed |
+| s_tr / s_lay / s_fit / t_ids_s3 / t_play_pick / t_follow_fb / t_pinch_fb / smoke | fake | 61cf6a89 | 50, 15, 90, 6, 5, 9, 6, 5 - all passed (smoke: one check ported) |
+| t_map / t_file | fake | c4cb7e8e | 23/23, 19/19 (t_map: one check's words ported; t_file: its old page restored to scratch) |
+| t_ln / t_p3 / t_ids / t_retune_fb / t_flt_ids / t_ids_s3 / t_follow_fb | fake | 0e3f6f8b-c4cb7e8e | all passed |
+| the fix rounds' tests (t_f1..t_g5b, 9) + t_l1a_dup, t_l1b_img, t_m1..m3 | fake | 61cf6a89 / c4cb7e8e | all passed |
+| the reviewers' rb_smoke / rb_t1 / rb_t2 / rb_t3 | fake | 61cf6a89 | no error, no wrong state |
+| budgets t_budget_ln / _ids / _map, rb_budget (+ L1 b's image accounting) | fake | 61cf6a89 | every step within 5 ms; steps with an answer max 4.5 ms (2560 x 1440 x 2) |
+| mutants mut_map (+more) 20, mut_ids_s3 4, mut_ln 4 | fake | 61cf6a89 / c4cb7e8e | all killed (mut_ln's R-shown ported: a comment moved its text) |
+| t_map_rx 24, t_ln_rx 9, t_h3_rx 5 | tip | 61cf6a89 | all passed |
+| t_tl_rx2 (ats) 15 | tip | 61cf6a89, c4cb7e8e x2 | 14/15 each: previous heard inside the seed's ONE stretch says "Nothing earlier" - 03f5d483's rule; the check ported |
+| t_ids_rx 15 | tip | c4cb7e8e | 13/15, then 14/15 after the sparse check's port (the cu8 fake heimdall restored to scratch); see below |
+| c1 45, c2 35, c2big 5, g1 6, del 5, unread | tip | 61cf6a89 / worktree | 44/45 (recon max 23.1 ms vs 20; again twice: 5/5, 5/5), 35, 5, 6, 5, 3 |
+| ti/e2e t1 (1600 / 1366 / phone), t2_rc, t2_sparse, t2_goto, t2_trunk, t_follow, t_pinch, t1_del | tip | 61cf6a89 / c4cb7e8e | t2_rc 10/10 and t2_goto 7/7 after their ports, t2_sparse 13/13, t_follow 2/2, t_pinch 3/3; the rest below |
+| ti/e2e t1 clock (3 sizes), lanes, ids, map,rc, t1_bh, t_follow, t_pinch, t1_misc, t1_swap | old | 61cf6a89 / c4cb7e8e | 19x3, 14/14, 8/8, 10/10, 7/7, 3/3, 3/3, 4/5, 6/6 |
+| Group 5: the voice rule (100 ms for 60 s, two keyed transmitters 1 s and 4 s apart) and Mark, real input | tip | c4cb7e8e | voice rule: 0 of 928 / 976 shown bearings the other's; Mark: 6 of 6 with 4 s gaps |
+
+Ports (a control or rule that moved; no check deleted): t1's Earlier lane / group (an older receiver: one lane a
+frequency, E<track>), t1's "position: now" (804a3c4a's AT answers carry lat / lon), t1's phone range (the range toggle:
+a touch has no Shift), t1's previous heard under the filter (an earlier session's live retune makes a newer 154.63
+run), t_follow's Earlier group, t2_rc's "twice" (within 4 s; the live view's 5 s refresh), t2_goto's future (LIVE, G5),
+t2_trunk's reload (the pick and the view kept; the clock is not remembered: LIVE), t_tl_rx2's and t_ids_rx's previous
+heard (03f5d483: from the playhead, a stretch at the playhead skipped), t_map's "could not read" words, smoke's Mark,
+mut_ln's R-shown text. The receiver's PATH gets /usr/bin first (the playback generator's python).
+
+Not passed, and why: the voice rule's raw check flagged 8 / 4 samples - each one the audio tap's tone not the
+playhead's own second (a misread at a key edge: 19 / 7 such windows); with the tone equal to the playhead's second,
+none. Mark with 1 s between the transmitters marks the whole 7 min (the receiver's audio run joins gaps under its hang
+and 1 s - by design). t1_misc's refusal race was not reached (the page had selected D0 again). t1's ids / chips on
+the tip pass only with IDVIA=filter and a fresh store (the seed ages out of "an hour back"); t1_del's Earlier at stage
+b is the old receiver's premise (on the lanes wire D0's lane holds that stretch); t2_trunk's "one question each"
+counts two different trace questions (the receiver's 64 before the list, the pick's own after it) - no identical
+question twice. t_ids_rx: next heard landed on a moment of 460.125 newer than the lanes' answer and the lane followed
+only after the next lanes answer: the follow pending over 3 s (twice, the same presses; `bhLnFollowTrack` waits for
+lanes covering the moment, asked by the 5 s tick when the view's lanes are stale). Reported, not changed in this round.
