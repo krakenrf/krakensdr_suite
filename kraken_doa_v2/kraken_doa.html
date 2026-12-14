@@ -607,7 +607,7 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .bh-row > select {flex:1;min-width:0}
 .bh-row label {display:flex;align-items:center;gap:5px;white-space:nowrap;cursor:pointer}
 .bh-row .btn.sm .ic {font-size:13px}
-/* Replay over the receiver's read cap: looks off, keeps its title (the reason) - bhRpBtn */
+/* a button that cannot act now: looks off, keeps its title (the reason) */
 .bh-row .btn[aria-disabled="true"] {opacity:.45;cursor:default}
 .bh-row .btn[aria-disabled="true"]:hover {background:var(--l2);border-color:var(--l4)}
 .bh-box {background:var(--s2);border:1px solid var(--l1);border-radius:5px;padding:4px 6px;line-height:1.45}
@@ -4623,6 +4623,8 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
                 </span>
                 <button type="button" class="btn sm" id="bh-recbtn" onclick="bhPopToggle('rec')" aria-haspopup="dialog" aria-expanded="false" aria-controls="bh-recpop" aria-label="Recording settings" title="Recording settings: since when, the size limit, how often a row is kept, a script's session; delete a frequency's history"><svg class="ic" aria-hidden="true"><use href="#i-gear"/></svg></button>
                 <button type="button" class="btn sm" id="bh-xbtn" onclick="bhPopToggle('x')" aria-haspopup="dialog" aria-expanded="false" aria-controls="bh-xpop" aria-label="Export" title="Export a span of the recording to a file (File mode lists the files)"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span class="bh-xl">Export</span><span class="bh-xpct" id="bh-xpct"></span></button>
+                <!-- the window's "..." menu (bhPopToggle('more')): what the window does beyond the timeline -->
+                <button type="button" class="btn sm" id="bh-morebtn" onclick="bhPopToggle('more')" aria-haspopup="dialog" aria-expanded="false" aria-controls="bh-morepop" aria-label="More" title="More: the heat map of the view on the map"><svg class="ic" aria-hidden="true"><use href="#i-more"/></svg></button>
               </span>
               <span class="bh-hf">
                 <button class="btn sm" type="button" id="bh-open" onclick="lrOpenDialog()" aria-label="Open a DoA log" title="Open a DoA log file from this computer and analyse it here and on the map: the KrakenSDR Android app's (.csv, or .sqlite / .db - pick its -wal file too if there is one) or a file of this receiver's DoA Recording. It is read in this browser - nothing is uploaded. Or drop the file on this window or on the map"><svg class="ic" aria-hidden="true"><use href="#i-folder"/></svg><span>Open</span></button>
@@ -4760,6 +4762,12 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
               <button class="btn sm" type="button" id="dr-x-aud-btn" onclick="baDownload()" title="Download the audio of the span the Bearings graph shows, of the VFO chosen above (All VFOs: the graph's VFO), as one Opus file - the pauses left out, at most 6 h of audio"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span>Download</span></button>
             </div>
           </div>
+          <!-- the window's "..." menu: the heat map of the view (what Replay did: the present loader, bhReplay) -->
+          <div class="view-pop bh-pop" id="bh-morepop" role="dialog" aria-label="More" hidden>
+            <div class="bh-zooms">
+              <button class="btn sm" type="button" id="bh-heat" onclick="bhPopClose(false); bhReplay()" title="The view on the map, from the DoA recording (this frequency's): the station's track, the bearings, the lobes, the heat map - the graph is then that replay's timeline (its strip under the graph closes it)"><svg class="ic" aria-hidden="true"><use href="#i-replay"/></svg><span>Heat map of the view on the map</span></button>
+            </div>
+          </div>
           <!-- the time the graph shows: presets (bhSetSpan) -->
           <div class="view-pop bh-pop bh-zoompop" id="bh-zoompop" role="dialog" aria-label="Time shown" hidden>
             <div class="vp-head">Time shown</div>
@@ -4881,9 +4889,6 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
               </div>
               <div class="bh-row">
                 <label title="Colour scale of the histogram: the whole span (when the signal was there) or each row on its own (the bearing of weak moments too)">Scale <select id="bh-norm" onchange="bhUi.norm = this.value; bhSave(); bhDraw()"><option value="span">Span</option><option value="row">Per row</option></select></label>
-              </div>
-              <div class="bh-row bh-live">
-                <button class="btn sm" type="button" id="bh-replay" onclick="bhReplay()" title="Play the span the graph shows on the map, from the DoA recording (this frequency's): the track, bearings, lobes, the heat map. The graph is then the replay's timeline"><svg class="ic" aria-hidden="true"><use href="#i-replay"/></svg><span>Replay</span></button>
               </div>
               <div class="bh-row sws">
                 <label title="A line along the strongest bearing of each row (where the dominant signal was over time; broken where the signal was off or nothing was recorded, and where it jumps to another bearing), and a tick at the strongest bearing of the span in the strip below"><input type="checkbox" class="sw" id="bh-peak" onchange="bhUi.peak = this.checked; bhSave(); bhDraw()"><span>Peak line</span></label>
@@ -5992,6 +5997,7 @@ const BH_MOMENT_COL = '#fdd89e';
 // playhead's line (bhPlayX: its x, tests), the marks at the plot's edges where the present or the playhead is outside
 // the view (bhEdgeMk: {now, play: 'l' | 'r'}, tests)
 let bhClk = {live: true, t: 0, play: false, speed: 1}, bhPlayX = null, bhEdgeMk = null;
+let bhClkW = null;   // (the question the playhead's moment waits for {key, q, at, n}: the lobe plot says "waiting" after 300 ms - bhClkWait)
 // every popover's popDismiss (BEARING HISTORY: Esc is Bearings' only when none is open)
 const popDismissAll = [];
 // Esc for Bearings (bhEscKey): the page's first keydown listener - added here, while the script
@@ -13635,6 +13641,7 @@ function connect() {
   ws.onclose=()=>{
     netOnClose();   // (no rate without a connection)
     bhStatusNew = false;   // (the bearing history: what the receiver can do is not known until the next status)
+    if (typeof bhClk !== 'undefined' && bhClk.play) bhClockSet({play: false});   // (PAST stays at its moment, paused - R-reconnect)
     swpGainRender(); swpDrawSoon();   // ("not connected": the receiver's word isn't current)
     pwOnClose();
     sigSocketDown();   // (Signal ID: no "not on this receiver" while the socket is down)
@@ -13718,6 +13725,7 @@ function connect() {
           else if(msg.voice2text) { v2tOnMessage(msg.voice2text); }
           else if(msg.brg_hist) { bhOnStatus(msg.brg_hist); }
           else if(msg.brg_hist_at) { bhOnAt(msg.brg_hist_at); }
+          else if(msg.brg_hist_ats) { bhOnAts(msg.brg_hist_ats); }
           else if(msg.brg_hist_ids) { bhIdOnIds(msg.brg_hist_ids); }
           else if(msg.brg_hist_ids_err) { bhIdOnErr(msg.brg_hist_ids_err); }
           else if(msg.brg_hist_next) { bhNavOnNext(msg.brg_hist_next); }
@@ -25000,7 +25008,6 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     rgDraw(c);   // (📏 the range estimate: under the DF lobes)
     rdfDraw(c);
     v2tLobeDraw(c);
-    bhMapDraw(c);   // (bearing history: the past moment's lobe, from where the station was then)
     lrDraw(c);
     mastDraw(c);
     mapRings(c);
@@ -42780,13 +42787,13 @@ try { new ResizeObserver(() => bhHeadFit()).observe($id('bh-head')); } catch (e)
 // the top line's popovers: Recording (the recording's settings) and Export
 let bhPopOn = '';
 // (each popover: its element and its button)
-const BH_POPS = {rec: ['bh-recpop', 'bh-recbtn'], x: ['bh-xpop', 'bh-xbtn'], go: ['bh-gopop', 'bh-clk'], zoom: ['bh-zoompop', 'bh-zoombtn']};
+const BH_POPS = {rec: ['bh-recpop', 'bh-recbtn'], x: ['bh-xpop', 'bh-xbtn'], go: ['bh-gopop', 'bh-clk'], zoom: ['bh-zoompop', 'bh-zoombtn'], more: ['bh-morepop', 'bh-morebtn']};
 function bhPopToggle(k) {
   if (bhPopOn === k) { bhPopClose(false); return; }
   bhPopClose(false);
   bhPopOn = k;
   const pop = $id(BH_POPS[k][0]), btn = $id(BH_POPS[k][1]);
-  (k === 'rec' ? bhRecDismiss : k === 'go' ? bhGoDismiss : k === 'zoom' ? bhZoomDismiss : bhXDismiss).opened();
+  (k === 'rec' ? bhRecDismiss : k === 'go' ? bhGoDismiss : k === 'zoom' ? bhZoomDismiss : k === 'more' ? bhMoreDismiss : bhXDismiss).opened();
   if (k === 'go') bhGoFill();
   btn.setAttribute('aria-expanded', 'true');
   if (typeof drRender === 'function') drRender(true);
@@ -42794,7 +42801,7 @@ function bhPopToggle(k) {
   pop.hidden = false;
   bhPopPlace();
   if (k === 'go') { const d = $id('bh-go-d'); if (d) d.focus(); }
-  if (k === 'zoom') { const b = pop.querySelector('button[aria-pressed="true"]') || pop.querySelector('button'); if (b) b.focus(); }
+  if (k === 'zoom' || k === 'more') { const b = pop.querySelector('button[aria-pressed="true"]') || pop.querySelector('button'); if (b) b.focus(); }
 }
 function bhPopClose(focusBtn) {
   if (!bhPopOn) return;
@@ -42824,6 +42831,7 @@ function bhPopPlace() {
 const bhRecDismiss = popDismiss({pop: () => $id('bh-recpop'), btn: () => bhPopOn === 'rec' ? $id('bh-recbtn') : null, close: bhPopClose, place: bhPopPlace});
 const bhXDismiss = popDismiss({pop: () => $id('bh-xpop'), btn: () => bhPopOn === 'x' ? $id('bh-xbtn') : null, close: bhPopClose, place: bhPopPlace});
 const bhZoomDismiss = popDismiss({pop: () => $id('bh-zoompop'), btn: () => bhPopOn === 'zoom' ? $id('bh-zoombtn') : null, close: bhPopClose, place: bhPopPlace});
+const bhMoreDismiss = popDismiss({pop: () => $id('bh-morepop'), btn: () => bhPopOn === 'more' ? $id('bh-morebtn') : null, close: bhPopClose, place: bhPopPlace});
 const bhGoDismiss = popDismiss({pop: () => $id('bh-gopop'), btn: () => bhPopOn === 'go' ? $id('bh-clk') : null, close: bhPopClose, place: bhPopPlace});
 // --- the window maximised (bearing-history.md, "Bigger graph, jumping to activity, an ID on every frequency") ---------
 // bhUi.max (remembered with the window's state): the Bearings window over the whole spectrum + waterfall pane - in
@@ -42900,7 +42908,7 @@ let bhPinch = null;
 // newest wanted one waits (bhAtWant) - nothing queues up. An answer that is
 // not the one out (lost: no answer in BH_AT_LOST ms) is dropped; answers are
 // kept (bhAtCache) unless they are of the last seconds, still being written.
-const BH_AT_GAP = 50, BH_AT_LOST = 1500, BH_AT_KEEP = 400;
+const BH_AT_GAP = 100, BH_AT_LOST = 1500, BH_AT_KEEP = 400;   // (GAP: at most ~10 moment questions a second - TL_SPEC 6)
 let bhAtFly = null, bhAtWant = null, bhAtPinQ = null, bhAtLast = 0, bhAtT = null, bhAtSent = 0;
 const bhAtCache = new Map();
 
@@ -43177,6 +43185,7 @@ function bhReconnect() {
   // given another chance)
   for (const k of ['q', 't']) { bhId.k[k].fly = null; bhId.k[k].last = -1e9; }
   bhNav.fly = null; bhAct.fly = null;   // (the jumps' and the overview's: asked again when wanted)
+  bhAts.fly = null;   // (the playhead's window: asked again while playing - with this connection's status)
   bhAct.asked.clear();   // (perhaps another receiver - another store: every overview asked again after its status, the kept one drawn meanwhile)
   if (bhX.fly) { bhX.fly = null; if (bhX.w) bhX.w.at = -1e9; }    // (where the ID was heard: a question lost asked again after the status - an answer had is kept)
   bhX.trFly = null; bhX.trWant = true;                               // (the X traces: the answer kept, asked again once)
@@ -43233,8 +43242,9 @@ function bhReconcile() {
   if (!bhShown()) { bhRpLeave(); bhHover = null; bhHoverView = null; }   // (the window gone: the playhead back where it was)
   else if (opMode !== 'coherent' && !rpHover) { bhHover = null; bhHoverView = null; }
   bhSync();
-  if (bhPin && !bhMomentAlive(bhPin)) bhPin = null;
+  if (bhPin && (!bhMomentAlive(bhPin) || (bhPin.gs !== undefined && bhPin.src !== 'replay' && bhPin.gs !== bhGSubj()))) bhPin = null;
   if (bhHoverView && !bhMomentAlive(bhHoverView)) bhHoverView = null;
+  if (!bhClk.live && !bhPin && !bhPinKey && bhShown()) bhClkAsk();
   bhApplyView();
   if (bhView && !$id('bh-doa-tag-' + bhView.vfo)) bhApplyPolar();   // its DoA display was built again
   bhRenderSide();
@@ -43606,7 +43616,7 @@ const BH_SPEEDS = [1, 2, 4, 8];
 function bhPlayTick() {
   const now = performance.now(), dt = Math.min(1000, now - bhPlayAt);
   bhPlayAt = now;
-  if (!bhClk.play || bhClk.live) return;
+  if (!bhClk.play || bhClk.live || bhScrub) return;   // (the pointer holds the playhead: bhScrubTo)
   bhClockSet({t: bhClk.t + dt / 1000 * bhClk.speed});
 }
 // the playhead kept in view (PAST): playing - when it leaves the view's right edge the next stretch (the playhead near
@@ -44667,7 +44677,7 @@ function bhSetFrame(f) {
     for (const r of bhRows) if (r.lobe0) bhLiveTurn(r);
     bhRows = bhRows.slice();   // (the waterfall's image made whole again)
     bhAtCache.clear();
-    if (bhPin && bhPin.src !== 'replay') bhPin = null;
+    if (bhPin && bhPin.src !== 'replay') { bhPin = null; bhClkAsk(); }   // (the playhead's moment in the new frame)
     bhHoverView = null;
     bhApplyView();
     if (!bhRpView()) { bhHist = null; bhQuery(0); }
@@ -45012,7 +45022,6 @@ function bhOnBinary(v, buf) {
     bhHist = H;
     if (typeof H.vfo === 'string' && H.vfo[0] === 'X' && (H.aflags & 64) !== capWas) bhRenderSide();   // (the X list's head: "history: 64 frequencies")
     bhDraw();
-    bhRpBtn();   // (Replay: the span's rows estimated again)
     return;
   }
   if (sub === 3) { bhIdOnTraces(v, buf); return; }
@@ -45779,6 +45788,7 @@ function bhDrawWf() {
   let m = o, col = BH_MOMENT_COL, words = '';
   if (o) {
     words = (o.src === 'replay' ? 'Replay · ' : bhClk.live || o !== bhPin ? 'Moment · ' : 'Past · ') + bhTime(o.t_ms / 1000, true, !bhSameDay(o.t_ms / 1000, bhNow()));
+    if (o === bhPin && bhClkW && performance.now() - bhClkW.at > 300) words += ' · waiting…';
   } else if (!tk && last && !bhClkPastShown()) {
     m = bhWfMoment(last); col = BH_LIVE_COL;
     const north = !!(last.flags & 2), miss = !!last.miss;
@@ -45799,7 +45809,7 @@ function bhDrawWf() {
     }
     const why = tk ? 'No VFO on it: nothing live' : opMode !== 'coherent' ? (genericRtl ? 'No live bearings: generic RTL-SDRs have no coherent mode' : 'Live bearings need the coherent mode')
               : !bhStatus ? 'No live bearings (older kraken_doa?)' : sv === null ? 'No VFO'
-              : !bhClk.live ? 'Past: point at the graph or play'
+              : !bhClk.live ? (bhClkW && performance.now() - bhClkW.at > 300 ? 'Past: waiting for the receiver…' : 'Past: nothing shown yet')
               : typeof doaEnabled !== 'undefined' && doaEnabled === false ? 'DoA is off (MUSIC DoA box)'
               : noiseLive ? 'Calibrating: no DoA frames meanwhile'
               : bhStatus && !bhStatus.on ? 'Recording is off' : 'Waiting for DoA frames…';
@@ -45808,7 +45818,7 @@ function bhDrawWf() {
   }
   setCap(words);
   if (pn && pn.classList.contains('tkq')) {
-    let t = m.gap ? 'Nothing recorded then' : words;
+    let t = m.gap ? 'Nothing heard then' : words;
     c.font = '11px sans-serif'; c.fillStyle = '#707883'; c.textAlign = 'center'; c.textBaseline = 'middle';
     while (t.length > 4 && c.measureText(t).width > w - 6) t = t.slice(0, -2) + '…';
     c.fillText(t, w / 2, h / 2);
@@ -45818,7 +45828,7 @@ function bhDrawWf() {
   if (m.gap) {
     bhLobeShown = {gap: true, t_ms: m.t_ms};
     bhTkPolarAt = null;
-    bhCanvasMsg(c, [[m.idh ? 'Not heard then' : 'Nothing recorded then', '#707883', 11]], x0 + 3, x1 - 3, (y0 + y1) / 2);
+    bhCanvasMsg(c, [[m.idh ? 'Not heard then' : 'Nothing heard then', '#707883', 11]], x0 + 3, x1 - 3, (y0 + y1) / 2);
     return;
   }
   // the polar: north up (bearings from north), else the array's front up (relative)
@@ -45955,10 +45965,10 @@ function bhRenderSide() {
   if (bhView) {
     const o = bhView, pin = o === bhPin, rp = o.src === 'replay';
     const lead = rp ? `<b title="The replay's playhead: the replay and the DoA display show this row (Live or Esc: the DoA display live again - the replay stays loaded; its Close under the graph closes it)">${icon('replay')} ${bhTime(o.t_ms / 1000, true, true)}</b>`
-                    : `<b${pin ? ' title="Pinned: it stays when the pointer leaves the plots"' : ''}>${pin ? icon('pin') + ' ' : ''}${bhTime(o.t_ms / 1000, true, true)}</b>`;
+                    : `<b title="${pin && !bhClk.live ? 'The moment at the playhead (PAST): the lobe plot shows it' : 'The moment pointed at'}">${bhTime(o.t_ms / 1000, true, true)}</b>`;
     h = `<div class="bh-reg">${lead}` +
-        `<button type="button" class="bh-x" onclick="bhCloseMoment()" title="${rp ? 'The live DoA again (Esc) - the replay stays loaded: Play or pointing at the graph shows it here again; its Close under the graph closes it' : 'Back to the live DoA (Esc)'}">${icon('close')}<span>Live</span></button></div>` +
-        (o.gap ? `${escapeHtml(bhSubjName(o.vfo, o.mhz))} · <span class="w">${rp ? 'No row of the replay here' : o.idh ? (o.cut ? 'Not heard in what was read (the receiver\'s read limit)' : o.part ? bhIdPartGap(o) : 'Not heard there') : 'Nothing recorded'}</span>` :
+        (rp ? `<button type="button" class="bh-x" onclick="bhCloseMoment()" title="${rp ? 'The live DoA again (Esc) - the replay stays loaded: Play or pointing at the graph shows it here again; its Close under the graph closes it' : 'Back to the live DoA (Esc)'}">${icon('close')}<span>Live</span></button></div>` : '</div>') +
+        (o.gap ? `${escapeHtml(bhSubjName(o.vfo, o.mhz))} · <span class="w">${rp ? 'No row of the replay here' : o.idh ? (o.cut ? 'Not heard in what was read (the receiver\'s read limit)' : o.part ? bhIdPartGap(o) : 'Not heard there') : 'Nothing heard then'}</span>` :
         (o.old ? `<span class="lr-dim" title="${BA_OLD_TIP}">${baAgeTxt(o.old)} earlier:</span> <span class="lr-old">` : '') +
         // (a picked ID's moment: its name, its bearing and confidence - its own)
         // (an ID on every frequency: its name, then the frequency of the point - "1203 · 460.1250 MHz · 140.0°")
@@ -45968,8 +45978,6 @@ function bhRenderSide() {
         (o.idh ? ` · <i class="bh-idc" style="background:${rdfTidColor(bhIdOfMoment(o).id)}"></i> ${digEsc(bhIdName(bhIdOfMoment(o)))}` : '')) +
         ` · ${!Number.isFinite(o.peak) ? 'no bearing' : o.north ? bhDeg(o.peak) : bhDeg(o.peak) + ' (relative)'}` +
         (Number.isFinite(+o.conf) ? ` · conf ${(+o.conf).toFixed(2)}` : '') + (o.snr !== null && o.snr !== undefined ? ` · ${o.snr} dB` : '') + (o.old ? '</span>' : '') +
-        (rp ? '' : o.lat === null || o.lat === undefined ? `<br><span class="w" title="${o.idh ? 'The recording has no position of the station for that second (none then, or recorded by an older receiver): the ID\'s bearing is not drawn on the map' : 'The station had no position at that moment: the lobe is not drawn on the map'}">Not on the map: no position</span>`
-          : o.north ? '' : `<br><span class="w" title="${o.idh ? 'No north reference in this frame at that second (a relative bearing, or no heading then): the ID\'s bearing is not drawn on the map' : 'The station had no heading at that moment: the lobe is a relative bearing (from the front of the array), not drawn on the map'}">Not on the map: no heading</span>`) +
         (o.idh && o.cut ? '<br><span class="w" title="The receiver reads at most so much a question: its answer is of what it read">A part: the receiver\'s read limit</span>' : '') +
         (o.xcap ? '<br><span class="w" title="The receiver reads at most 64 of an ID\'s frequencies a question: the 64 heard most recently">Of the 64 frequencies heard most recently</span>' : '') +
         // (the chosen frame's heading missing at that second: shown as recorded - a BRG_HIST_AT moment's and a live row's alike)
@@ -45998,63 +46006,11 @@ function bhRenderSide() {
   }
   const st = $id('bh-store');
   if (st.dataset.html !== h) { st.dataset.html = h; st.innerHTML = h; }
-  bhRpBtn();
   bhSelRender();
   bhFrameRender();
   bhIdRender();
 }
-// Replay's button: off without a recording of this VFO; over the receiver's read
-// cap (an estimate of the span's stored rows, bhRpEstimate) it says so before the
-// press - aria-disabled, the reason in its title (a disabled button shows none)
-const BH_RP_TIP = 'Play the span the graph shows on the map, from the DoA recording (this VFO\'s frequency, or the earlier frequency picked): the track, bearings, lobes, the heat map. The graph is then the replay\'s timeline';
-// With a replay of the recording shown, Replay fetches the part of it the graph shows (zoomed in:
-// that part's every row - a long span came thinned); with a file shown it is off (aria-disabled,
-// the reason in its title): the file is not the recording
-const BH_RP_TIP_SUB = 'Replay the part of this replay the graph shows, from the DoA recording - all its rows (a long span came thinned: zoom the graph in, then Replay)';
-function bhRpBtn() {
-  const rb = $id('bh-replay');
-  if (!rb) return;
-  const v = bhVfo(), vs = bhSubjStatus(v), hr = bhRpOpen(), file = bhRpView() && !hr;
-  rb.disabled = !bhStatus || bhStatus.interval_ms === undefined || (!vs && !hr) || (opMode !== 'coherent' && !hr);
-  rb.classList.toggle('on', hr);
-  const n = rb.disabled || file ? null : bhRpEstimate();
-  const over = n !== null && n > BH_RP_MAX_READ;
-  rb.setAttribute('aria-disabled', over || file ? 'true' : 'false');
-  const t = file ? 'A DoA log\'s replay is shown - close it (Close, under the graph) to replay the DoA recording' :
-            over ? `Too long for a replay: about ${(Math.round(n / 1e5) / 10).toLocaleString()} million rows stored in this span - at most ` +
-                   `${(BH_RP_MAX_READ / 1e6).toLocaleString()} million are read. Zoom the graph in (the mouse wheel) or choose a shorter span` : hr ? BH_RP_TIP_SUB :
-            bhIdMode() === 'p' ? BH_RP_TIP + '. An ID is picked: the replay is the whole signal\'s - the frequency\'s rows, not the ID\'s' : BH_RP_TIP;
-  if (tipText(rb) !== t) rb.title = t;
-}
-// The rows a Replay of the span shown would make the receiver read (it refuses
-// more than STREAM_MAX_READ: 413): the seconds with frames in the histogram's
-// rows (each row's fraction with frames x its length) x the rows kept per second
-// - one per interval, at most one per MUSIC frame (the live waterfall's rate,
-// else ~70 a second). The interval is today's: a span recorded at another one is
-// misjudged - the 413 still says so after the press. null: not known yet.
-const BH_RP_MAX_READ = 2000000;   // = STREAM_MAX_READ (bearing_history.hpp)
-let bhRpFps = null;
-function bhRpEstimate() {
-  if (bhRpOpen()) {   // the part of a history replay shown: its rows there x the receiver's thinning
-    const v = bhRvGet(), ax = bhRpGx().ax, bs = a => { let lo = 0, hi = ax.length; while (lo < hi) { const m = (lo + hi) >> 1; if (ax[m] < a) lo = m + 1; else hi = m; } return lo; };
-    return (bs(v.a1 + 0.5) - bs(v.a1 - v.span)) * (lr.src.every || 1);
-  }
-  const v = bhVfo(), H = bhHist;
-  // (an ID picked: the replay is the frequency's - its histogram's watched seconds are the frequency's seconds)
-  const idH = H && bhIdIsH(H.vfo) && H.vfo === bhGSubj();
-  if (v === null || !H || (H.vfo !== v && !idH) || !H.rows || !bhStatus || !(bhStatus.interval_ms > 0)) return null;
-  const bin = (H.t1 - H.t0) / H.rows, sec = idH ? H.mon : H.on;
-  let s = 0;
-  for (let r = 0; r < H.rows; r++) s += sec[r] / 255 * bin;
-  let fps = 0;
-  if (bhRowsVfo === v && bhRows.length > 20) {
-    const i = Math.max(0, bhRows.length - 200), a = bhRows[i], z = bhRows[bhRows.length - 1];
-    if (z.t - a.t > 2000) fps = (bhRows.length - 1 - i) * 1000 / (z.t - a.t);
-  }
-  // (the live frames not subscribed meanwhile - the IDs tab: the rate seen last for this VFO)
-  if (fps > 0) bhRpFps = {v, fps}; else if (bhRpFps && bhRpFps.v === v) fps = bhRpFps.fps;
-  return Math.round(s * Math.min(1000 / bhStatus.interval_ms, fps > 0 ? fps : 70));
-}
+const BH_RP_MAX_READ = 2000000;   // = STREAM_MAX_READ (bearing_history.hpp): the most rows a replay / an export reads
 // a real duration (ms) in words: 45 s, 12 min, 7 h 20 min, 6.5 days, 3.8 years (0: one moment)
 function bhDurName(ms) {
   const s = Math.round(ms / 1000);
@@ -46129,7 +46085,8 @@ function bhAtOf(p, withIds) {
   let ids = !!withIds && !idh && bhIdShown();
   const H = bhHist && bhHist.vfo === gs && bhHist.rows ? bhHist : null;
   let a = null, b = null;
-  if (H) {
+  if (p.s0 !== undefined) { a = p.s0; b = p.s1; }   // (the playhead's second: bhClkAsk)
+  else if (H) {
     const bin = (H.t1 - H.t0) / H.rows, r = Math.floor((H.t1 - p.t) / bin);
     if (r >= 0 && r < H.rows) { a = Math.round(H.t1 - (r + 1) * bin); b = Math.max(a, Math.round(H.t1 - r * bin) - 1); }
   }
@@ -46186,23 +46143,8 @@ function bhAtPump() {
   // (the subject: the frequency, or a picked ID's handle; the moment's IDs: ..:<frame>:1)
   send(`BRG_HIST_AT:${bhAtFly.req}:${q.gs !== undefined ? q.gs : q.vfo}:${q.t0}:${q.t1}:${q.b}` + (fc || q.ids ? ':' + (fc || 0) : '') + (q.ids ? ':1' : ''));
 }
-function bhOnAt(m) {
-  const q = bhAtFly;
-  if (!q || m.req !== q.req) return;   // not the question out (a lost one's)
-  bhAtFly = null;
-  // (the answer names the track it is about - a receiver before the earlier frequencies does not: about another
-  // track than the one asked about - the VFO retuned before it was answered -, not this moment)
-  if (m.track !== undefined && q.track !== null && q.track !== undefined && m.track !== q.track) { bhAtPump(); return; }
-  if (q.idsFor) {
-    if (bhPin === q.idsFor) {
-      const ids = m.found && Array.isArray(m.ids) ? m.ids.filter(e => e && typeof e.h === 'string' && typeof e.id === 'string') : [];
-      bhPin = Object.assign({}, q.idsFor, {ids, idsTotal: m.found ? +m.ids_total || ids.length : 0, idsCut: !!m.ids_cut, idsPart: [q.t0, q.t1, q.row], _mk: null});
-      if (bhHoverView === q.idsFor) bhHoverView = bhPin;   // (the pointer still on it: shown with them)
-      bhApplyView(true);
-    }
-    bhAtPump();
-    return;
-  }
+// a moment's answer (BRG_HIST_AT's, or one second of BRG_HIST_ATS's) as the moment object for the question q
+function bhAtParse(q, m) {
   let o;
   if (q.idh) {
     // an ID's point: its bearing in the frame asked (null: heard, no bearing - the frame's heading not known then, or
@@ -46249,6 +46191,26 @@ function bhOnAt(m) {
     o.ids = m.ids.filter(e => e && typeof e.h === 'string' && typeof e.id === 'string'); o.idsTotal = +m.ids_total || o.ids.length;
     o.idsCut = !!m.ids_cut; o.idsPart = q.part ? [q.t0, q.t1, q.row] : null;
   }
+  return o;
+}
+function bhOnAt(m) {
+  const q = bhAtFly;
+  if (!q || m.req !== q.req) return;   // not the question out (a lost one's)
+  bhAtFly = null;
+  // (the answer names the track it is about - a receiver before the earlier frequencies does not: about another
+  // track than the one asked about - the VFO retuned before it was answered -, not this moment)
+  if (m.track !== undefined && q.track !== null && q.track !== undefined && m.track !== q.track) { bhAtPump(); return; }
+  if (q.idsFor) {
+    if (bhPin === q.idsFor) {
+      const ids = m.found && Array.isArray(m.ids) ? m.ids.filter(e => e && typeof e.h === 'string' && typeof e.id === 'string') : [];
+      bhPin = Object.assign({}, q.idsFor, {ids, idsTotal: m.found ? +m.ids_total || ids.length : 0, idsCut: !!m.ids_cut, idsPart: [q.t0, q.t1, q.row], _mk: null});
+      if (bhHoverView === q.idsFor) bhHoverView = bhPin;   // (the pointer still on it: shown with them)
+      bhApplyView(true);
+    }
+    bhAtPump();
+    return;
+  }
+  const o = bhAtParse(q, m);
   if (q.t1 < bhNow() - 5 && (!q.key.endsWith(':i') || Array.isArray(m.ids))) {   // (the last seconds may still be written; an answer without the IDs is not one with them)
     bhAtCache.set(q.key, o);
     if (bhAtCache.size > BH_AT_KEEP) bhAtCache.delete(bhAtCache.keys().next().value);
@@ -46286,7 +46248,148 @@ function bhHistPin(p) {
   bhPinKey = q.key;   // pinned when its answer comes (perhaps the pointer's question's: bhPinAfter says what follows)
   bhPinAfter = q.idsAfter ? q : null;
   bhAtPinQ = q;
+  bhClkWait(q);
   bhAtPump();
+}
+
+// --- the playhead's moment (TL_SPEC 1.3, 1.4; bearing-history.md "The window as a timeline") -----------------------
+// In PAST the kept moment (bhPin) is the playhead's. A click or a drag on the graph or the lane row asks it with the
+// bearing pointed at (bhScrubTo -> bhHistPin: the strongest second of the row there); everything else that moves the
+// clock - playing, the keys, a typed time, previous / next heard, a subject picked - asks the playhead's second
+// (bhClkAsk: bearing -1, the strongest lobe). Playing asks BRG_HIST_ATS windows ahead of the playhead while this
+// connection's status says brg_hist.play (bhAtsPump; each second cached as a BRG_HIST_AT answer of it), else one
+// BRG_HIST_AT per second shown (the pump: one question out, the newest waiting wins, BH_AT_GAP apart). An answer is
+// kept only for the key asked last (subject, second, bearing, frame): a late one is cached, never shown.
+// bhClkW (globals): the question the playhead waits for - after 300 ms the lobe plot says "waiting"; unanswered after
+// BH_AT_LOST it is said ("The receiver did not answer - trying again") and asked again (R-wait), more slowly each time
+// (at most every 5 s); a refusal is said and asked again after 5 s.
+let bhClkByPtr = false, bhClkWT = null, bhClkSec = null, bhClkSaid = false, bhScrub = null;
+const bhAts = {fly: null, have: null, req: 0, off: false, sent: 0};
+const BH_ATS_WIN = 120, BH_ATS_LOST = 4000;
+function bhPlayCap() { return bhIdCapKnown() && +bhStatus.play >= 1 && !bhAts.off; }
+// bhClockSet's hook: the moment to the clock
+function bhClockMoment(was) {
+  if (bhClk.live) {
+    bhClkGot();
+    bhClkSec = null;
+    if (bhPin || bhPinKey || bhAtPinQ) { bhPin = null; bhPinKey = null; bhAtPinQ = null; bhPinAfter = null; bhApplyView(); }
+    return;
+  }
+  if (bhClkByPtr) { bhClkSec = Math.floor(bhClk.t); return; }   // (the pointer asked: bhHistPin)
+  if (Math.floor(bhClk.t) === bhClkSec && !was.live && (bhPin || bhPinKey)) { if (bhClk.play) bhAtsPump(); return; }   // (the same second)
+  bhClkAsk();
+}
+// the playhead's second asked (force: again, though asked)
+function bhClkAsk(force) {
+  if (bhClk.live || bhRpView() || !bhReady) return;
+  const s = Math.floor(bhClk.t);
+  if (!force && s === bhClkSec && bhPinKey) return;
+  const q = bhAtOf({zone: 'act', t: bhClk.t, s0: s, s1: s});
+  if (!q) return;   // (no status / no subject yet: bhReconcile asks when they come)
+  bhClkSec = s;
+  q.clk = true;
+  const o = bhAtCache.get(q.key);
+  if (o) { if (bhClk.play) bhAtsPump(); bhPinTo(o, q); return; }
+  bhPinKey = q.key; bhPinAfter = null;
+  bhClkWait(q);
+  // (playing: from the window ahead - its answer pins this second; the newest seconds, still being written, are not
+  // in a window: asked one by one)
+  if (bhClk.play && bhPlayCap() && s < bhNow() - 6) { bhAtPinQ = null; bhAtsPump(); return; }
+  bhAtPinQ = q;
+  bhAtPump();
+}
+function bhClkWait(q) {
+  const n = bhClkW && bhClkW.key === q.key ? bhClkW.n : 0;
+  bhClkW = {key: q.key, q, at: performance.now(), n};
+  clearTimeout(bhClkWT);
+  bhClkWT = setTimeout(bhClkWaitTick, 310);
+}
+function bhClkWaitTick() {
+  const W = bhClkW;
+  if (!W || bhPinKey !== W.key) { bhClkW = null; return; }
+  const el = performance.now() - W.at, lost = Math.min(5000, BH_AT_LOST * (W.n + 1));
+  bhDrawSoon();   // ("waiting")
+  if (el < lost) { bhClkWT = setTimeout(bhClkWaitTick, lost - el + 5); return; }
+  // lost: said, asked again
+  W.n++; W.at = performance.now();
+  bhClkSaid = performance.now();
+  if (W.refused) W.refused = false;   // (a refusal's words stay: asked again)
+  else bhNavSay('The receiver did not answer - trying again');
+  if (bhAtFly && bhAtFly.key === W.key) bhAtFly = null;
+  if (bhAts.fly && performance.now() - bhAts.fly.at > BH_ATS_LOST) bhAts.fly = null;
+  if (bhClk.play && bhPlayCap() && Math.floor(bhClk.t) < bhNow() - 6) bhAtsPump();
+  else { bhAtPinQ = Object.assign({}, W.q); bhAtPump(); }
+  bhClkWT = setTimeout(bhClkWaitTick, Math.min(5000, BH_AT_LOST * (W.n + 1)) + 5);
+}
+// the moment waited for came (or is not wanted any more)
+function bhClkGot() {
+  if (bhClkW) { bhClkW = null; clearTimeout(bhClkWT); bhDrawSoon(); }
+  // (the words stay up 2 s at least: read, not flashed)
+  if (bhClkSaid) {
+    const at = bhClkSaid;
+    bhClkSaid = false;
+    setTimeout(() => { if (bhClkSaid) return; const el = $id('bh-navmsg'); if (el && /^The receiver (did not answer|could not give)/.test(el.textContent)) bhNavSay(''); }, Math.max(0, 2000 - (performance.now() - at)));
+  }
+}
+// a moment question refused (an unknown subject, a span too long...): said in a person's words, asked again after 5 s
+function bhClkRefused(f, err) {
+  if (!f || f.key !== bhPinKey) return;
+  bhClkSaid = performance.now();
+  bhNavSay('The receiver could not give this moment' + (typeof err === 'string' && err ? ' (' + err + ')' : '') + ' - trying again');
+  if (bhClkW) { bhClkW.at = performance.now(); bhClkW.n = Math.max(bhClkW.n, 3); bhClkW.refused = true; }
+}
+// Playing with brg_hist.play: the window ahead of the playhead - [s, s + 120) (the receiver's most), the next one asked
+// when the playhead is within 10 s x the speed of the window's end. One out at a time; lost after BH_ATS_LOST.
+function bhAtsPump() {
+  if (!bhClk.play || bhClk.live || !bhPlayCap() || bhRpView()) return;
+  const s = Math.floor(bhClk.t), now = Math.floor(bhNow()), gs = bhGSubj(), fr = bhLiveFrame();
+  if (gs === null || gs === undefined) return;
+  if (bhAts.fly) { if (performance.now() - bhAts.fly.at < BH_ATS_LOST) return; bhAts.fly = null; }
+  const H = bhAts.have && bhAts.have.gs === gs && bhAts.have.fr === fr ? bhAts.have : null;
+  const lead = 10 * bhClk.speed;
+  let t0;
+  if (H && s >= H.t0 && s < H.t1) { if (H.t1 - s > lead) return; t0 = H.t1; }
+  else t0 = s;
+  const t1 = Math.min(t0 + BH_ATS_WIN, now - 5);
+  if (t1 <= t0) return;
+  const fc = BH_FRAME_CODE[fr || 'rec'];
+  bhAts.fly = {req: ++bhAtReq, gs, fr, t0, t1, at: performance.now(), vfo: bhVfo(), track: bhIdIsH(gs) && gs[0] === 'X' ? null : bhTrack, idh: bhIdIsH(gs) ? gs : null};
+  bhAts.sent++;
+  send(`BRG_HIST_ATS:${bhAts.fly.req}:${gs}:${t0}:${t1}` + (fc ? ':' + fc : ''));
+}
+function bhOnAts(m) {
+  const f = bhAts.fly;
+  if (!f || !m || m.req !== f.req) return;   // (a lost one's, another connection's)
+  bhAts.fly = null;
+  if (String(m.h) !== String(f.gs) || f.gs !== bhGSubj() || f.fr !== bhLiveFrame()) { bhAtsPump(); return; }   // (asked for what is no longer shown)
+  const at = Array.isArray(m.at) ? m.at : [];
+  let end = f.t1;
+  if (m.cut || m.ok === false) end = at.length ? Math.min(f.t1, Math.floor(+at[at.length - 1].t) + 1) : f.t0;
+  const got = new Set(), keyOf = sec => `${f.gs}:${sec}:${sec}:-1:${f.fr}`;
+  for (const e of at) {
+    const sec = Math.floor(+e.t);
+    if (!(sec >= f.t0 && sec < end)) continue;
+    const q = {vfo: f.vfo, gs: f.gs, idh: f.idh, ids: false, track: f.track, t0: sec, t1: sec, b: -1, frame: f.fr, part: false, row: 1, key: keyOf(sec)};
+    if (e.track !== undefined && f.track !== null && f.track !== undefined && e.track !== f.track && !f.idh) continue;
+    bhAtCache.set(q.key, bhAtParse(q, Object.assign({found: true}, e)));
+    got.add(sec);
+  }
+  // (the seconds of the window with nothing stored: nothing recorded then)
+  for (let sec = f.t0; sec < end; sec++) if (!got.has(sec)) bhAtCache.set(keyOf(sec), {vfo: f.vfo, idh: f.idh, t_ms: (sec + 0.5) * 1000, src: 'hist', gap: true, key: keyOf(sec), track: f.track, gs: f.gs});
+  while (bhAtCache.size > Math.max(BH_AT_KEEP, 2 * BH_ATS_WIN + 50)) bhAtCache.delete(bhAtCache.keys().next().value);
+  if (end > f.t0) {
+    const H = bhAts.have && bhAts.have.gs === f.gs && bhAts.have.fr === f.fr && bhAts.have.t1 === f.t0 ? bhAts.have : null;
+    bhAts.have = {gs: f.gs, fr: f.fr, t0: H ? H.t0 : f.t0, t1: end};
+  }
+  if (bhPinKey && !bhClk.live) bhClkAsk(true);   // (the second waited for: from the cache now)
+  else bhAtsPump();
+}
+// A press on the graph or the lane row (the left button, one finger; Select off, no Ctrl / Cmd): the playhead follows
+// the pointer (PAST; playing goes on from there after the release - held meanwhile)
+function bhScrubTo(p) {
+  bhClkByPtr = true;
+  try { bhClockSet({t: Math.min(p.t, bhNow() - 1)}); } finally { bhClkByPtr = false; }
+  if (!bhClk.live) bhHistPin(p);
 }
 
 // --- the moment shown ----------------------------------------------------------
@@ -46308,8 +46411,9 @@ function bhPinTo(o, q) {
   bhPinKey = null;
   bhPinAfter = null;
   bhAtPinQ = null;
-  if (o.gap) { bhToast(o.idh && o.part ? bhIdPartGap(o) : 'Nothing recorded at that moment'); return; }
-  if (!bhMomentAlive(o)) return;   // (its VFO retuned / gone meanwhile)
+  bhClkGot();
+  if (bhClk.live) return;   // (LIVE meanwhile: no moment kept)
+  if (!bhMomentAlive(o) || (o.gs !== undefined && o.gs !== bhGSubj())) return;   // (its VFO retuned / gone, another subject meanwhile)
   bhPin = o;
   bhApplyView(true);   // (the tag: the pin)
   if (q && q.idsAfter && !o.idh && Number.isFinite(o.t_ms)) { bhAtPinQ = bhAtIdsOf(o, q); bhAtPump(); }
@@ -46329,11 +46433,16 @@ function bhHoverEnd() {
 // history replay let go (it stays loaded on the map: pointing at its graph, Play
 // or a seek in the strip take the moment again; its x closes it). true = there
 // was something to let go
+function bhCloseHas() {
+  return !!(((bhPin || bhPinKey) && bhClk.live) || (bhView && bhView !== bhPin) || (bhRpOpen() && bhRpHold) || bhRpAnchor);
+}
 function bhCloseMoment() {
-  const had = !!(bhPin || bhView || bhPinKey || (bhRpOpen() && bhRpHold) || bhRpAnchor);
-  bhPin = null;
-  bhPinKey = null;
-  bhAtPinQ = null;
+  const had = bhCloseHas();
+  if (bhClk.live) {   // (PAST: the playhead's moment is the clock's - LIVE lets it go)
+    bhPin = null;
+    bhPinKey = null;
+    bhAtPinQ = null;
+  }
   bhHover = null;
   bhHoverView = null;
   bhAtWant = null;
@@ -46370,7 +46479,7 @@ function bhEscKey(e) {
   if (t && t.closest && t.closest('input,textarea,select,[contenteditable]')) return;   // (a field's own Esc)
   if (bhEscOther()) return;
   // (one press, one effect: a moment shown is let go first; then a maximised window with the focus in it is restored)
-  if (!(bhPin || bhView || bhPinKey || (bhRpOpen() && bhRpHold) || bhRpAnchor) && bhMaxWas && bhMaxFocusIn()) { bhMaxSet(false); return; }
+  if (!bhCloseHas() && bhMaxWas && bhMaxFocusIn()) { bhMaxSet(false); return; }
   bhCloseMoment();
 }
 
@@ -46416,7 +46525,6 @@ let bhRpBusy = false;
 // Layers -> Replay only takes the drawings off the map - the replay stays the graph's and holds)
 function bhRpOpen() { return !!(lrReady && lr && lr.idx && lr.src && lr.src.kind === 'hist' && bhMode === 'live'); }
 async function bhReplay(refresh, rng) {
-  if (!refresh && !rng && $id('bh-replay') && $id('bh-replay').getAttribute('aria-disabled') === 'true') return;   // (over the read cap / a file shown: its title says why)
   let v = bhVfo(), vs = bhSubjStatus(v);
   const sub = !refresh && !rng && bhRpOpen();   // (the part of a history replay the graph shows: that replay's track)
   if ((refresh || sub) && bhRpOpen()) { v = lr.src.vfo; vs = {track: lr.src.track, mhz: lr.src.mhz}; }
@@ -46576,7 +46684,7 @@ function bhUnfreeze(v) {
 // the VFO's DoA display shows the moment (the array frame: the stored heading turns it back)
 function bhApplyPolar() {
   const o = bhView;
-  if (!o) return;
+  if (!o || o.src !== 'replay') return;   // (a moment of the recording: the window's lobe plot only - TL_SPEC 1.3, R-live)
   const plot = doaPlots[o.vfo];
   if (!plot) return;
   const H = o.north && Number.isFinite(o.hdg) ? o.hdg : 0, spec = new Array(360);
@@ -46601,7 +46709,7 @@ function bhApplyPolar() {
       tag = document.createElement('div');
       tag.id = 'bh-doa-tag-' + o.vfo;
       tag.className = 'bh-doa-tag';
-      tag.title = 'A past moment from Bearings, or a replay\'s playhead: click for the live DoA again (Esc) - a replay stays on the map';
+      tag.title = 'A replay\'s playhead: click for the live DoA again (Esc) - the replay stays on the map';
       tag.onclick = bhCloseMoment;
       const h4 = box.querySelector('h4');
       if (h4) h4.after(tag); else box.prepend(tag);
@@ -46614,30 +46722,7 @@ function bhApplyPolar() {
   }
 }
 // hoisted for the DoA handler and mapDrawNow (they can run before this section): globals only
-function bhHolds(id) { return !!(bhView && bhView.vfo === id); }
-function bhMapDraw(c) {
-  const o = bhView;
-  if (!o || o.gap || o.src === 'replay' || !o.north || o.lat === null || o.lat === undefined || !Number.isFinite(o.lat) || opMode !== 'coherent') return;
-  const [sx, sy] = mapLatLonToScreen(o.lat, o.lon), R = 0.3 * Math.min(mapW, mapH);
-  c.save();
-  // (a picked ID's moment has no lobe: its bearing line alone, labelled with its name)
-  if (o.b64) {
-    rdfLobePath(c, o.b64, sx, sy, R);
-    c.globalAlpha = 0.18; c.fillStyle = BH_MOMENT_COL; c.fill();
-    c.globalAlpha = 1; c.strokeStyle = 'rgba(0,0,0,0.75)'; c.lineWidth = 4; c.stroke();
-    c.strokeStyle = BH_MOMENT_COL; c.lineWidth = 2; c.setLineDash([7, 4]); c.stroke();
-    c.setLineDash([]);
-  }
-  const a = o.peak * Math.PI / 180, L = 2 * Math.max(mapW, mapH);
-  c.strokeStyle = BH_MOMENT_COL; c.lineWidth = 1.5; c.globalAlpha = 0.8; c.setLineDash([3, 4]);
-  if (Number.isFinite(a)) { c.beginPath(); c.moveTo(sx, sy); c.lineTo(sx + L * Math.sin(a), sy - L * Math.cos(a)); c.stroke(); }
-  c.setLineDash([]); c.globalAlpha = 1;
-  c.beginPath(); c.arc(sx, sy, 5, 0, 2 * Math.PI); c.fillStyle = BH_MOMENT_COL; c.fill();
-  rdfMapLabel(c, `${o.idh ? rdfShortName(bhIdTk(bhIdOfMoment(o))) : bhSubjName(o.vfo, o.mhz)} ${bhTime(o.t_ms / 1000, true)} ${Number.isFinite(o.peak) ? o.peak.toFixed(1) + "°" : "no bearing"}`,
-              sx + (Number.isFinite(a) ? 1.08 * R * Math.sin(a) + 4 : 8), sy - (Number.isFinite(a) ? 1.08 * R * Math.cos(a) : 0));
-  c.restore();
-}
-
+function bhHolds(id) { return !!(bhView && bhView.vfo === id && bhView.src === 'replay'); }
 // --- pointer events --------------------------------------------------------------
 // History: the pointer scrubs (a mouse by hovering); a left click (a tap) pins the
 // moment there. A drag - the left button (2026-11-29, the user: with Select off
@@ -46719,6 +46804,7 @@ function bhDown(e) {
       if (bhSelDrag && bhSelDrag.src === 'g') { bhSelDrag = null; bhDrawSoon(); }
       if (bhGrab) bhGrabEnd();
       bhPress = null;
+      bhScrub = null;   // (the first finger's scrub ends where it was)
       if (!bhPinch && bhTouches.size === 2) bhPinchStart();
       try { cv.setPointerCapture(e.pointerId); } catch (err) {}
       e.preventDefault();
@@ -46752,6 +46838,15 @@ function bhDown(e) {
   if (e.button !== 0 || bhGrab) return;
   const p = bhPos(e);
   if (!p.zone || p.zone === 'marg') return;
+  if (!p.rp && (p.zone === 'm' || p.zone === 'act') && bhMode === 'live') {
+    e.preventDefault();
+    bhPress = null;
+    bhHoverEnd();
+    bhScrub = {id: e.pointerId};
+    try { cv.setPointerCapture(e.pointerId); } catch (err) {}
+    bhScrubTo(p);
+    return;
+  }
   // (a left press - Select off, no Ctrl / Cmd - is a click until it moves 3 px: then a drag in time - bhMove)
   bhPress = {p, id: e.pointerId, x: e.clientX, y: e.clientY};
   try { cv.setPointerCapture(e.pointerId); } catch (err) {}
@@ -46772,6 +46867,7 @@ function bhMove(e) {
     bhDrawSoon();
     return;
   }
+  if (bhScrub) { if (e.pointerId === bhScrub.id) bhScrubTo(bhPos(e)); return; }
   if (bhSelR && bhSelR.src === 'g' && e.pointerId === bhSelR.id && (Math.abs(e.clientX - bhSelR.x) >= 3 || Math.abs(e.clientY - bhSelR.y) >= 3)) bhSelR.moved = true;
   if (e.pointerType === 'mouse' && !e.buttons && (e.ctrlKey || e.metaKey) !== bhSelKey) { bhSelKey = e.ctrlKey || e.metaKey; bhSelCursor(); }
   // a left press (one finger) that moves 3 px is a drag: the graph in time, as the right button's (the gesture stays
@@ -46805,6 +46901,10 @@ function bhUp(e) {
     bhDrawSoon();
     return;
   }
+  if (bhScrub) {
+    if (e.pointerId === bhScrub.id) { bhScrub = null; bhPlayAt = performance.now(); bhDrawSoon(); }
+    return;
+  }
   if (bhGrab) {
     if (e.pointerId === bhGrab.id) {
       const r = bhSelR;
@@ -46833,6 +46933,7 @@ function bhCancel(e) {
   if (bhPinch && bhTouches.size < 2) bhPinchEnd();
   bhPress = null;
   bhSelR = null;
+  bhScrub = null;
   if (bhSelDrag && bhSelDrag.src === 'g') { bhSelDrag = null; bhDrawSoon(); }
   bhGrabEnd();
   bhHoverEnd();
@@ -47286,7 +47387,8 @@ function bhIdOnErr(m) {
     if (bhQWait) bhQuery(0);
     return;
   }
-  if (m.q === 'BRG_HIST_AT' && bhAtFly && bhAtFly.req === m.req) { bhAtFly = null; bhAtPump(); }
+  if (m.q === 'BRG_HIST_AT' && bhAtFly && bhAtFly.req === m.req) { const f = bhAtFly; bhAtFly = null; bhClkRefused(f, m.err); bhAtPump(); }
+  if (m.q === 'BRG_HIST_ATS' && bhAts.fly && bhAts.fly.req === m.req) { bhAts.fly = null; bhAts.off = true; bhClkAsk(true); }   // (refused: one moment a second for the rest of this connection)
   // (a jump refused - an unknown subject: said; the overview's: none drawn, asked again with the next subject / minute)
   if (m.q === 'BRG_HIST_NEXT' && bhNav.fly && bhNav.fly.req === m.req) {
     bhNav.fly = null; bhNavRender();
