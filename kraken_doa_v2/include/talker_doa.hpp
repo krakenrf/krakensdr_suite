@@ -183,12 +183,18 @@ struct TalkerFrame {
     std::string plugin;
     int kind = 0;                  // TF_FRAME / TF_SPATIAL / TF_PACKET
     int n = 1;                     // frames / packets it is from
+    // the label came from a plugin's private scope not kept (dig::TalkerSpan::label_private): shown live only -
+    // never to the bearing history (rdf_mapper passes "" instead; docs/dev/decoder-secrets.md)
+    bool label_private = false;
 };
 // a TalkerFrame: one frame of a transmission (stamp_ms: when MUSIC computed it); a spatial report (a mobile DF
 // record of a plugin's spatial talker); a packet talker's bearing recomputed (update(): its averaged packets -
 // stamp_ms = the air time of its newest packet: the report's time - the stream's lag then; only to the bearing
 // history - not a heat map's frame)
 constexpr int TF_FRAME = 0, TF_SPATIAL = 1, TF_PACKET = 2;
+// the label the bearing history may store for a frame's talker: "" when it came from a private scope not kept
+// (docs/dev/decoder-secrets.md: the history stores only the ID; an empty label leaves the directory's as it was)
+inline std::string history_label(const TalkerFrame& f) { return f.label_private ? std::string() : f.label; }
 
 // A packet whose talker said where it was (kp::Talker::lat / lon / alt_m):
 // handed to the array calibration (array_cal.hpp) while it collects
@@ -341,7 +347,7 @@ private:
     };
     std::deque<Frame> frames_;
     // spatial reports not yet run through MUSIC as mobile DF records
-    struct SpFrame { std::string id, label; Eigen::MatrixXcd R; int64_t stamp_ms; };
+    struct SpFrame { std::string id, label; Eigen::MatrixXcd R; int64_t stamp_ms; bool label_private = false; };
     std::deque<SpFrame> sp_frames_;
 
     struct Span {
@@ -351,6 +357,7 @@ private:
         int channel;
         uint64_t seq;              // transmission number (unique)
         int64_t updated_ms;
+        bool label_private = false;   // its label's (dig::TalkerSpan::label_private; moves with the label)
     };
     std::deque<Span> spans_;
 

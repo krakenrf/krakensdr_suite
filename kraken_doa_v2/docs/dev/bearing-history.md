@@ -2214,6 +2214,15 @@ their bearings over the graph, show who was on the air at a moment and draw one 
   the same way).
   Not: spatial talkers (mobile DF records: their IDs live for one run), the unnamed talker ("" / "?"), volatile
   IDs.
+- The label (2026-12-15, R5): a talker's label sent in a decoder's private scope that is not kept
+  (`label_private`, `decoder-secrets.md`) never reaches the store - `rdf_mapper` passes `tdoa::history_label(f)`:
+  "" for such a frame (the flag rides on `TalkerFrame` from the span / packet / spatial report). The ID is recorded
+  with no label. The directory's label is the latest non-empty one, so a label learned in the clear earlier stays
+  (an empty one never erases it) and a private one can never overwrite it; the same ID heard in the clear later gets
+  its clear label. Tested (`t_privlabel`: the real `TalkerDoa` - transmission, coded packet, spatial - then
+  `id_frame` to the directory; the private labels in none of the store's bytes). Fixed with it: since the granted
+  stream came in from main, a default-stream packet talker's air time was never set (`commit_packet_locked`
+  returned before it) - no packet talker of the default stream had a point in the history; set before the branch now.
 - Not stored when the VFO's seconds are not (`id_frame`): the history off, `BRG_HIST_IDS:0`, before
   `settings_restored()`, calibrating, a debug playback; outside the coherent mode / with DoA off there are no
   talker bearings. After a retune (decision 4, fix round 1 R14) - the VFO moved past RETUNE_HZ: a result of samples

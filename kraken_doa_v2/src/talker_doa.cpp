@@ -1036,6 +1036,13 @@ void TalkerDoa::commit_packet_locked(Packet& p, int64_t now) {
     }
     tk.clk = clk;
     tk.wall_ms = std::max(tk.wall_ms, pw);
+    // (the bearing history's time of its next bearing: when its newest packet was on the air - reported lag s
+    // after its end in the stream, as the stream's newest sample is now. Both streams: the default stream's
+    // packets returned below before this was reached since the granted stream came in - no packet talker of
+    // the default stream had a point in the history)
+    const int64_t air = p.stamp_ms - (is_finite_value(p.lag) && p.lag > 0 ? static_cast<int64_t>(std::llround(p.lag * 1000)) : 0);
+    tk.air_ms = std::max(tk.air_ms, air);
+    tk.npk++;
     if (!p.granted) {
         // the default stream: summed by stream time as it comes
         const double ts = static_cast<double>(p.a) / p.rate;
@@ -1101,11 +1108,6 @@ void TalkerDoa::commit_packet_locked(Packet& p, int64_t now) {
     tk.info.last_ms = std::max(tk.info.last_ms, p.t1_ms);
     tk.open_ms = std::max(tk.open_ms, p.t1_ms);
     tk.dirty = true;
-    // (the bearing history's time of its next bearing: when its newest packet was on the air - reported lag s
-    // after its end in the stream, as the stream's newest sample is now)
-    const int64_t air = p.stamp_ms - (is_finite_value(p.lag) && p.lag > 0 ? static_cast<int64_t>(std::llround(p.lag * 1000)) : 0);
-    tk.air_ms = std::max(tk.air_ms, air);
-    tk.npk++;
     // kept while the stream still holds its samples: a late packet of another
     // talker overlapping it takes it out again (withdraw_locked)
     done_.push_back({p.id, p.a, p.b, p.rate, p.freq, p.bw, ts, p.R, p.coded, false, p.epoch});
@@ -1178,7 +1180,7 @@ void TalkerDoa::add_spatial(const dig::SpatialReport& s) {
     tk.info.last_ms = t;
     tk.open_ms = t;
     tk.dirty = true;
-    sp_frames_.push_back({s.id, s.label, std::move(R), t});
+    sp_frames_.push_back({s.id, s.label, std::move(R), t, s.label_private});
     while (sp_frames_.size() > MAX_SPATIAL_FRAMES) sp_frames_.pop_front();
 }
 
@@ -1221,7 +1223,7 @@ void TalkerDoa::add_span(const dig::TalkerSpan& s) {
     for (auto it = spans_.rbegin(); it != spans_.rend(); ++it)
         if (it->id == s.id && it->plugin == s.plugin && it->start == s.start) { sp = &*it; break; }
     if (!sp) {
-        spans_.push_back({s.plugin, s.id, s.label, s.start, s.end, s.closed, s.channel, next_seq_++, t});
+        spans_.push_back({s.plugin, s.id, s.label, s.start, s.end, s.closed, s.channel, next_seq_++, t, s.label_private});
         sp = &spans_.back();
         if (unnamed_talker(s.id)) {
             prune_locked(t);
@@ -1237,7 +1239,10 @@ void TalkerDoa::add_span(const dig::TalkerSpan& s) {
         sp->end = std::max(sp->start, s.closed ? s.end : std::max(sp->end, s.end));
         sp->closed = sp->closed || s.closed;
         sp->updated_ms = t;
-        if (!s.label.empty()) sp->label = s.label;
+        if (!s.label.empty()) {
+            sp->label = s.label;
+            sp->label_private = s.label_private;
+        }
     }
     if (unnamed_talker(s.id)) return;
     Talker& tk = talkers_[s.id];
@@ -1292,6 +1297,7 @@ void TalkerDoa::update(MUSICProcessor& mp, std::vector<TalkerFrame>* out) {
         int kind = TF_FRAME;
         int64_t air_ms = 0;
         int n = 1;
+        bool label_private = false;   // (TalkerFrame::label_private)
     };
     std::vector<Job> jobs;
     const int64_t t = now_ms();
@@ -1375,7 +1381,7 @@ void TalkerDoa::update(MUSICProcessor& mp, std::vector<TalkerFrame>* out) {
                 tk.info.frames++;
                 tk.info.tx_end_ms = f.stamp_ms;
                 tk.dirty = true;
-                jobs.push_back({s.id, s.label, 0, false, f.stamp_ms, f.R, 0, s.plugin, TF_FRAME});
+                jobs.push_back({s.id, s.label, 0, false, f.stamp_ms, f.R, 0, s.plugin, TF_FRAME, 0, 1, s.label_private});
                 continue;
             }
             // not decided yet: its talker may still be reported, or extended over it
@@ -1383,7 +1389,7 @@ void TalkerDoa::update(MUSICProcessor& mp, std::vector<TalkerFrame>* out) {
         }
         frames_.swap(keep);
         // spatial reports: each one a mobile DF record of its talker
-        for (auto& f : sp_frames_) jobs.push_back({f.id, f.label, 0, false, f.stamp_ms, std::move(f.R), 1, "", TF_SPATIAL});
+        for (auto& f : sp_frames_) jobs.push_back({f.id, f.label, 0, false, f.stamp_ms, std::move(f.R), 1, "", TF_SPATIAL, 0, 1, f.label_private});
         sp_frames_.clear();
         // 2. the bearings to (re)compute
         const bool all = t - recompute_ms_ > RECOMPUTE_MS;
@@ -1398,7 +1404,7 @@ void TalkerDoa::update(MUSICProcessor& mp, std::vector<TalkerFrame>* out) {
             }
             tk.dirty = false;
             jobs.push_back({id, tk.info.label, tk.seq, true, tk.info.tx_end_ms, tk.R / tk.w, tk.info.spatial || tk.coded ? 1 : 0, tk.info.plugin,
-                            tk.info.packet && !tk.info.spatial ? TF_PACKET : TF_FRAME, tk.air_ms, std::max(1, tk.npk)});
+                            tk.info.packet && !tk.info.spatial ? TF_PACKET : TF_FRAME, tk.air_ms, std::max(1, tk.npk), tk.info.label_private});
             if (tk.info.packet) tk.npk = 0;
             if (tk.info.packet) tk.spec_t_ms = tk.info.tx_end_ms;   // the newest samples behind this bearing
         }
@@ -1449,7 +1455,7 @@ void TalkerDoa::update(MUSICProcessor& mp, std::vector<TalkerFrame>* out) {
         std::vector<float> spec(static_cast<size_t>(res[i].spec.size()));
         for (size_t k = 0; k < spec.size(); k++) spec[k] = static_cast<float>(res[i].spec(static_cast<Eigen::Index>(k)));
         if (!j.talker) {
-            if (out) out->push_back({j.id, j.label, j.stamp_ms, std::move(spec), step, res[i].conf, j.plugin, j.kind, 1});
+            if (out) out->push_back({j.id, j.label, j.stamp_ms, std::move(spec), step, res[i].conf, j.plugin, j.kind, 1, j.label_private});
             continue;
         }
         auto it = talkers_.find(j.id);
@@ -1475,7 +1481,7 @@ void TalkerDoa::update(MUSICProcessor& mp, std::vector<TalkerFrame>* out) {
         in.spec_t_ms = late ? it->second.spec_t_ms : 0;
         if (in.spatial) in.tx_end_ms = t;   // the lobe follows each recomputation (rdf_mapper)
         // a packet talker's new bearing: to the bearing history (its time: its newest packet's air time)
-        if (out && j.kind == TF_PACKET && j.air_ms > 0) out->push_back({j.id, j.label, j.air_ms, spec, step, res[i].conf, j.plugin, TF_PACKET, j.n});
+        if (out && j.kind == TF_PACKET && j.air_ms > 0) out->push_back({j.id, j.label, j.air_ms, spec, step, res[i].conf, j.plugin, TF_PACKET, j.n, j.label_private});
         in.spec = std::move(spec);
         in.res = step;
         in.doa = res[i].peak;
