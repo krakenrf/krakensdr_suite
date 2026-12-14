@@ -6155,7 +6155,10 @@ lane, the FIRST block holding t and ignored the track; without the lanes' wire t
 frequency from its first to its last second, so blocks overlapped as a rule. Now:
 - without the lanes' wire each earlier frequency is its OWN lane (`E<track>`, `bhLnSelKey`), the most recently
   heard first, under an "Earlier" heading (a line across and the word in the gutter; the lane menu's list too) - TL_SPEC
-  section 6 as written; they scroll like the other lanes, the phone shows the selected one;
+  section 6 as written; they scroll like the other lanes, the phone shows the selected one. The word stands in the
+  gutter's left only where the name of the row above (a lane's, an ID's, "N more", right-aligned) leaves it room,
+  else on the line at the plot's left on a dark box (`bhLnGrpDraw`, drawn after the sub-lanes): the last round's
+  picture of the old receiver showed "Earlier" written across the sub-lanes' "2 more" (`t_m3_grp.py`);
 - wherever the track is known (a follow; a filter and a restore were by track already) `bhLnSelect(L, t, tr)` selects
   BY TRACK; `bhLnFollowTrack` no longer keeps the selected Earlier lane only because it holds the track somewhere;
 - the lanes' wire's Earlier lane holds one block per track and stretch (`bearing_history.cpp`: the earlier lane is

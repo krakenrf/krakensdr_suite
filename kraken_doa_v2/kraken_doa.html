@@ -43596,14 +43596,6 @@ function bhLnDraw(c, g, H, t1, span) {
     c.fillText(nm, R.x0 - 4, r.y0 + r.h / 2 + 0.5, R.x0 - 6);
     if (sel && list.length > 1) { c.strokeStyle = BH_LIVE_COL; c.lineWidth = 1; c.strokeRect(R.x0 - 0.5, r.y0 - 0.5, R.x1 - R.x0 + 1, r.h + 1); }
   }
-  // (without the lanes' wire: the "Earlier" heading over its first lane - a line across, the word in the gutter's left)
-  for (const r of g.L.rows) {
-    const L = list[r.i];
-    if (!L || !L.grp) continue;
-    c.strokeStyle = '#8d98a6'; c.lineWidth = 1; c.beginPath(); c.moveTo(2, Math.round(r.y0) - 0.5); c.lineTo(R.x1, Math.round(r.y0) - 0.5); c.stroke();
-    c.save(); c.font = '9px sans-serif'; c.textAlign = 'left'; c.textBaseline = 'bottom'; c.fillStyle = '#8d98a6';
-    c.fillStyle = '#a3cffd'; c.fillText('Earlier', 3, r.y0 - 1, Math.max(10, R.x0 - 30)); c.restore();   // (the gutter's left: the lane above's name is at its right)
-  }
   const tri = (y, up) => { c.beginPath(); c.moveTo(3, y + (up ? 4 : 0)); c.lineTo(9, y + (up ? 4 : 0)); c.lineTo(6, y + (up ? 0 : 4)); c.closePath(); c.fill(); };
   c.fillStyle = '#7ab8f7';
   if (g.L.rows.length && g.L.off > 0) tri(g.L.rows[0].y0, true);
@@ -46102,7 +46094,7 @@ function bhDrawHist() {
       else { const f = H.on[r] / 255; c.fillStyle = `rgb(${Math.round(20 + 40 * f)},${Math.round(24 + 160 * f)},${Math.round(30 + 50 * f)})`; }
       c.fillRect(g.lx0, y, BH_ACT, hh + 0.5);
     }
-  } else { bhLnDraw(c, g, H, t1, span); bhIdSubDraw(c, g, t1, span); }
+  } else { bhLnDraw(c, g, H, t1, span); bhIdSubDraw(c, g, t1, span); bhLnGrpDraw(c, g); }
   baLaneDraw(c, g, rp, t0, t1, span);   // (when audio was recorded - BEARING AUDIO: the lane row's audio line)
   bhGridB(c, g.x0, g.x1, g.y0, g.y1);
   c.strokeStyle = '#333b46'; c.lineWidth = 1; c.strokeRect(g.x0 + 0.5, g.y0 + 0.5, mw - 1, mh - 1);
@@ -49033,6 +49025,42 @@ function bhIdRuns(T, h) {
     T.runs.set(h, r);
   }
   return r;
+}
+// Without the lanes' wire: the "Earlier" heading over its first lane - a line across, the word in the gutter's left
+// where the name of the row above it (a lane's, an ID's, "N more", right-aligned) leaves it room; else on the line at
+// the plot's left on a dark box. Drawn after the sub-lanes (their names are drawn there): "Earlier" was written across
+// the sub-lanes' "2 more" (the old receiver serving the last round's page, 1600 x 1000). bhLn.grpLab: where it went
+function bhLnGrpDraw(c, g) {
+  const list = bhLn.list, R = g.R, SI = g.L.SI;
+  bhLn.grpLab = null;
+  for (const r of g.L.rows) {
+    const L = list[r.i];
+    if (!L || !L.grp) continue;
+    c.save();   // (the frame it was called in comes back at the restore)
+    bhRealT(c);
+    const y = Math.round(r.y0) - 0.5;
+    c.strokeStyle = '#8d98a6'; c.lineWidth = 1; c.beginPath(); c.moveTo(2, y); c.lineTo(R.x1, y); c.stroke();
+    // the row just above: its name's width (the widest font it may be drawn in)
+    let up = null, tx = '';
+    for (const q of g.L.rows.concat(g.L.subs)) if (q.y0 < r.y0 - 0.5 && (!up || q.y0 > up.y0)) up = q;
+    if (up && up.sub === undefined) { const U = list[up.i]; tx = U ? U.name : ''; }
+    else if (up && up.sub < 0) { const nrow = g.L.subs.filter(s => s.sub >= 0).length, more = SI ? SI.ids.length - nrow : 0; tx = more > 0 ? `${more} more` : ''; }
+    else if (up && SI && SI.ids[up.sub]) tx = rdfShortName(bhIdTk(SI.ids[up.sub]));
+    c.font = 'bold 11px sans-serif';
+    const wu = tx ? Math.min(c.measureText(tx).width, R.x0 - 6) : 0;
+    c.font = '9px sans-serif';
+    const we = c.measureText('Earlier').width;
+    c.fillStyle = '#a3cffd';
+    if (3 + we + 4 <= R.x0 - 4 - wu) {
+      c.textAlign = 'left'; c.textBaseline = 'bottom'; c.fillText('Earlier', 3, r.y0 - 1);
+      bhLn.grpLab = {x0: 3, x1: 3 + we, gutter: true, above: tx};
+    } else {
+      c.fillStyle = 'rgba(11,15,20,0.85)'; c.fillRect(R.x0 + 2, y - 5.5, we + 6, 11);
+      c.fillStyle = '#a3cffd'; c.textAlign = 'left'; c.textBaseline = 'middle'; c.fillText('Earlier', R.x0 + 5, y + 0.5);
+      bhLn.grpLab = {x0: R.x0 + 5, x1: R.x0 + 5 + we, gutter: false, above: tx};
+    }
+    c.restore();
+  }
 }
 // drawn in the real frame after the lanes (bhDrawHist); the picked one outlined, the others dimmed while one is picked
 function bhIdSubDraw(c, g, t1, span) {
