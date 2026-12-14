@@ -756,7 +756,7 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .bh-pane {flex:1 1 0;min-width:120px;display:flex;flex-direction:column;min-height:0}
 /* (the graph turned - time across: it takes the width; the lobe plot beside it a square's room, the IDs list a list's) */
 .bh-pane-h {flex:1 1 0;min-width:200px;position:relative}
-/* the range bar (bhSelRender): over the graph's top right, never over the transport; wraps on a narrow window */
+/* the range bar (bhSelRender): its own line between the overview strip and the graph - it covers neither the caption, the strip nor the plot */
 .bh-rbar {flex:none;align-self:flex-end;display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:4px;max-width:100%;margin:0 0 3px;
           background:var(--s1);border:1px solid var(--l3);border-left:3px solid #7ab8f7;border-radius:4px;padding:2px 4px}
 .bh-rbar[hidden] {display:none}
@@ -767,7 +767,7 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .bh-rbar .bh-sel-t {margin:0 4px;color:var(--t1);white-space:nowrap}
 .bh-rbar.nar .rb-l {display:none}   /* (a narrow graph: the icons alone - their names in the tips - one line) */
 .bh-rbar.nar #bh-rheat .rb-l {display:inline}
-.bh-rbar.nar.nar2 #bh-rheat .rb-l {display:none}   /* (the phone: the heat map's name too - one line over the graph's top, not two over its plot) */
+.bh-rbar.nar.nar2 #bh-rheat .rb-l {display:none}   /* (the phone: the heat map's name too - one line) */
 .bh-rbar.nar2 {flex-wrap:nowrap;gap:3px} .bh-rbar.nar2 .btn {padding:0 5px} .bh-rbar.nar2 .bh-sel-t {min-width:0;overflow:hidden;text-overflow:ellipsis;margin:0 2px}   /* (one line over a small graph: the readout gives way - its words in its tip) */
 .bh-tr #bh-selbtn.on {border-color:#7ab8f7;color:#fff;background:rgba(122,184,247,.25)}
 /* (TL_SPEC 2.1: the timeline the window's whole width beside a narrow lobe pane - the lobe, the moment text) */
@@ -43198,7 +43198,8 @@ function bhLnPend() { return bhLnOn() && !bhTkOn() && !bhIdCapKnown(); }
 function bhLnPhone() { if (!bhLnMq) bhLnMq = window.matchMedia('(max-width:768px)'); return bhLnMq.matches; }
 // a closed decimator chosen: a lane of the lanes' answers (seen on this page), not a VFO now
 function bhLnClosedHas(v) { return bhLnOn() && bhLn.seen.has(v); }
-function bhLnSelKey() { return bhTkOn() && !bhUi.flt ? 'E' : 'v' + bhVfoDec(); }
+// ('E': the lanes' wire's one Earlier lane; 'E<track>': without it, an earlier frequency's own lane - TL_SPEC 6)
+function bhLnSelKey() { return bhTkOn() && !bhUi.flt ? (bhLnOn() ? 'E' : 'E' + bhUi.tk.id) : 'v' + bhVfoDec(); }
 function bhLnMhzTxt(m) { return (+m).toFixed(4).replace(/0+$/, '').replace(/\.$/, ''); }
 function bhLnTint(mhz) {
   const k = (+mhz).toFixed(4);
@@ -43260,9 +43261,19 @@ function bhLnBuild() {
     // whose VFO is not yet where the status says, the fake receiver's 100 MHz - the frequency D0 was on showed in both
     // D0's lane and Earlier: I5 of the IDs' round)
     const onNow = out.filter(l => l.track > 0), isNow = e => onNow.some(l => l.track === e.track || Math.abs(l.mhz - e.mhz) <= 0.0000501);
+    // (TL_SPEC 6: "its earlier frequencies as LANES in an 'Earlier' group" - each earlier frequency its OWN lane, the
+    // most recently heard first, under the "Earlier" heading (grp: the first of them). One lane held every earlier
+    // frequency from its first to its last second: they overlapped as a rule, a press took the oldest-starting one and
+    // a follow of a picked ID selected another frequency than the ID's - the lane menu offered to delete it (H3e))
     const E = bhTkCap() && bhTk.ready ? bhTk.list.filter(e => !isNow(e) && bhTkOwner(e.track, e.mhz) === null && e.first > 0)
-                                          .map(e => ({t0: e.first, t1: Math.max(e.first + 1, e.last + 1), track: e.track, mhz: e.mhz, k: 0})).sort((a, b) => a.t0 - b.t0) : [];
-    if (E.length || sel === 'E') out.push({key: 'E', vfo: null, earlier: true, now: false, name: 'Earlier', blocks: E, act: null, aud: null, track: 0, mhz: null, known: false});
+                                          .map(e => ({t0: e.first, t1: Math.max(e.first + 1, e.last + 1), track: e.track, mhz: e.mhz, k: 0})).sort((a, b) => b.t1 - a.t1 || a.track - b.track) : [];
+    const st = sel[0] === 'E' ? +sel.slice(1) : 0;
+    if (st > 0 && !E.some(b => b.track === st) && bhUi.tk) {   // (the selected one stays in sight - its list not here yet, or owned again)
+      const e = bhTkEntry(st);
+      E.push(e && e.first > 0 ? {t0: e.first, t1: Math.max(e.first + 1, e.last + 1), track: st, mhz: e.mhz, k: 0} : {t0: 0, t1: 0, track: st, mhz: bhUi.tk.mhz, k: 0, none: true});
+    }
+    E.forEach((b, i) => out.push({key: 'E' + b.track, vfo: null, earlier: true, grp: i === 0, now: false, name: bhLnMhzTxt(b.mhz), blocks: b.none ? [] : [b], act: null, aud: null,
+                                  track: b.track, mhz: b.mhz, known: false}));
   }
   bhLn.list = out;
   return out;
@@ -43540,6 +43551,14 @@ function bhLnDraw(c, g, H, t1, span) {
     c.fillText(nm, R.x0 - 4, r.y0 + r.h / 2 + 0.5, R.x0 - 6);
     if (sel && list.length > 1) { c.strokeStyle = BH_LIVE_COL; c.lineWidth = 1; c.strokeRect(R.x0 - 0.5, r.y0 - 0.5, R.x1 - R.x0 + 1, r.h + 1); }
   }
+  // (without the lanes' wire: the "Earlier" heading over its first lane - a line across, the word in the gutter's left)
+  for (const r of g.L.rows) {
+    const L = list[r.i];
+    if (!L || !L.grp) continue;
+    c.strokeStyle = '#8d98a6'; c.lineWidth = 1; c.beginPath(); c.moveTo(2, Math.round(r.y0) - 0.5); c.lineTo(R.x1, Math.round(r.y0) - 0.5); c.stroke();
+    c.save(); c.font = '9px sans-serif'; c.textAlign = 'left'; c.textBaseline = 'bottom'; c.fillStyle = '#8d98a6';
+    c.fillStyle = '#a3cffd'; c.fillText('Earlier', 3, r.y0 - 1, Math.max(10, R.x0 - 30)); c.restore();   // (the gutter's left: the lane above's name is at its right)
+  }
   const tri = (y, up) => { c.beginPath(); c.moveTo(3, y + (up ? 4 : 0)); c.lineTo(9, y + (up ? 4 : 0)); c.lineTo(6, y + (up ? 0 : 4)); c.closePath(); c.fill(); };
   c.fillStyle = '#7ab8f7';
   if (g.L.rows.length && g.L.off > 0) tri(g.L.rows[0].y0, true);
@@ -43602,9 +43621,11 @@ function bhLnDraw(c, g, H, t1, span) {
   bhPlotT(c, g);
 }
 // --- choosing: a lane, the frequency filter ---------------------------------------------------------------------
-// a lane selected (a press on it or its name, Up / Down, its menu): the decimator's lane - its every frequency - or the
-// Earlier lane's block at t (the nearest one; its track). The filter stays (its subject; another lane lit)
-function bhLnSelect(L, t) {
+// a lane selected (a press on it or its name, Up / Down, its menu): the decimator's lane - its every frequency - or an
+// earlier frequency: a known track (tr: a follow, a filter, a restore) BY TRACK, never "the first block holding t";
+// else the block under the pointer at t - of the blocks holding t the one drawn last (on top: the lanes' wire's
+// Earlier lane holds one block per track and stretch, which can overlap), else the nearest. The filter stays
+function bhLnSelect(L, t, tr) {
   if (!L) return;
   bhLn.follow = null;   // (a lane chosen: a follow still waiting for the lanes is over)
   const was = bhLnSelKey(), gsWas = bhGSubj();
@@ -43612,7 +43633,12 @@ function bhLnSelect(L, t) {
     if (!bhTkCap()) return;
     const tt = Number.isFinite(t) ? t : bhClk.live ? bhRange()[1] : bhClk.t;
     let b = null, d = Infinity;
-    for (const x of L.blocks) { if (!(x.track > 0) || x.mhz === null) continue; const e = tt < x.t0 ? x.t0 - tt : tt > x.t1 ? tt - x.t1 : 0; if (e < d) { d = e; b = x; } }
+    for (const x of L.blocks) {
+      if (!(x.track > 0) || x.mhz === null || (tr > 0 && x.track !== tr)) continue;
+      const e = tt < x.t0 ? x.t0 - tt : tt >= x.t1 ? tt - x.t1 + 1e-6 : 0;
+      if (e < d || (e === 0 && d === 0)) { d = e; b = x; }   // (holding t: the last one drawn - on top)
+    }
+    if (!b && L.track > 0 && L.mhz !== null && !(tr > 0 && tr !== L.track)) b = {track: L.track, mhz: L.mhz, t1: 0};   // (an earlier lane whose list is not here)
     if (!b) return;
     if (!bhUi.flt && bhUi.tk && bhUi.tk.id === b.track) return;
     const e = bhTkEntry(b.track);
@@ -43668,9 +43694,10 @@ function bhLnFollowTrack(tr, t, again) {
   if (!(tr > 0) || !Number.isFinite(t)) return;
   const L = bhLnBuild(), has = l => l.blocks.some(x => x.track === tr && x.t0 <= t + 1 && x.t1 > t - 1);
   const cur = L.find(l => l.key === bhLnSelKey());
-  if (cur && has(cur)) return;
+  // (the selected lane holds it: kept - an Earlier lane only while the graph's frequency IS that track)
+  if (cur && has(cur) && (!cur.earlier || (bhUi.tk && !bhUi.flt && bhUi.tk.id === tr))) return;
   const to = L.find(l => !l.earlier && has(l)) || L.find(l => l.earlier && has(l));
-  if (to) { bhLnSelect(to, t); return; }
+  if (to) { bhLnSelect(to, t, tr); return; }
   // (the lanes of that time not here yet: when they come; here and no block names it - a stretch the receiver merged
   // of several frequencies: said, nothing selected - no lane is guessed)
   const A = bhLn.ans, here = !!A && t >= A.t0 - 1 && t <= A.t1 + 1;
@@ -43738,6 +43765,8 @@ function bhLnRender() {
 // the frequency the lane's menu acts on: the selected lane's block at the playhead (PAST), else its newest in the view
 function bhLnMenuFreq(L) {
   if (!L) return null;
+  // (an earlier lane: the frequency the graph shows - never another block holding the playhead; H3e)
+  if (L.earlier && bhUi.tk && !bhUi.flt) return {track: bhUi.tk.id, mhz: bhUi.tk.mhz};
   const [t0, t1] = bhRange(), t = bhClk.live ? null : bhClk.t;
   let best = null;
   for (const b of L.blocks) {
@@ -43745,7 +43774,6 @@ function bhLnMenuFreq(L) {
     if (t !== null && b.t0 <= t && t < b.t1) return b;
     if (b.t1 > t0 && b.t0 < t1) best = b;
   }
-  if (L.earlier && bhUi.tk && !bhUi.flt) return {track: bhUi.tk.id, mhz: bhUi.tk.mhz};
   return t !== null ? null : best || (L.track > 0 && L.mhz !== null ? {track: L.track, mhz: L.mhz} : null);
 }
 function bhLnPopRender() {
@@ -43754,9 +43782,9 @@ function bhLnPopRender() {
   const L = bhLnBuild(), sk = bhLnSelKey();
   box.innerHTML = L.map((l, i) => {
     const b = l.blocks.length ? l.blocks[l.blocks.length - 1] : null;
-    const f = l.earlier ? (l.blocks.length ? l.blocks.length + ' frequenc' + (l.blocks.length === 1 ? 'y' : 'ies') : '') : l.track > 0 && l.mhz !== null ? bhLnMhzTxt(l.mhz) + ' MHz' : b && b.mhz !== null ? bhLnMhzTxt(b.mhz) + ' MHz' : '';
+    const f = l.earlier && l.track > 0 ? bhLnMhzTxt(l.mhz) + ' MHz' : l.earlier ? (l.blocks.length ? l.blocks.length + ' frequenc' + (l.blocks.length === 1 ? 'y' : 'ies') : '') : l.track > 0 && l.mhz !== null ? bhLnMhzTxt(l.mhz) + ' MHz' : b && b.mhz !== null ? bhLnMhzTxt(b.mhz) + ' MHz' : '';
     const sw = l.earlier ? BH_LN_MERGED : l.mhz !== null ? bhLnTint(l.mhz) : b && b.mhz !== null ? bhLnTint(b.mhz) : BH_LN_MERGED;
-    return `<button type="button" aria-pressed="${l.key === sk}" onclick="bhLnPick(${i})" title="${l.earlier ? 'Recordings whose decimator is not known: the graph shows the one nearest the playhead' : l.now ? 'Decimator ' + l.vfo + ': every frequency it recorded' : 'Decimator ' + l.vfo + ' (closed): what it recorded'}">` +
+    return (l.grp ? '<span class="bh-lnn">Earlier</span>' : '') + `<button type="button" aria-pressed="${l.key === sk}" onclick="bhLnPick(${i})" title="${l.earlier && l.track > 0 ? 'An earlier frequency: no VFO is on it now' : l.earlier ? 'Recordings whose decimator is not known: the graph shows the one nearest the playhead' : l.now ? 'Decimator ' + l.vfo + ': every frequency it recorded' : 'Decimator ' + l.vfo + ' (closed): what it recorded'}">` +
            `<i style="background:${sw}"></i>${escapeHtml(l.name)}<span class="u">${escapeHtml(f)}</span></button>`;
   }).join('') || '<span class="bh-lnn">No lane</span>';
   const S = L.find(l => l.key === sk), F = bhLnMenuFreq(S), h = [];
@@ -43872,8 +43900,8 @@ function bhHelp() {
     'Keys: Space play / pause, Left / Right one column (Shift: previous / next heard), Home the start of the view, End or L: LIVE.<br>' +
     '<b>Wheel</b>: zoom around the pointer; <b>Shift + wheel</b>, a sideways wheel or a drag on the time ruler: earlier / later; touch: pinch, two-finger drag. The time button: 10 min ... All. ' +
     '<b>Shift + drag</b> (or Ctrl / Cmd + drag; touch: the range button in the transport, then drag; keys: [ at the playhead, ] to end it) on the graph or the lanes: select a <b>range</b> - more add to it, the playhead stays. ' +
-    'The bar over the graph: <b>Heat map on the map</b> (of the ranges, in blue; its line on the map says what it is and removes it), <b>Export…</b>, <b>Zoom to it</b>, <b>Clear</b>.<br>' +
-    '<b>Lanes</b> under the graph: one per decimator (D0, D1, …), a block per frequency - press a lane to select it, a block\'s frequency to show that frequency on every lane (its chip in the transport removes it). ' +
+    'The bar above the graph (under the strip of the whole recording): <b>Heat map on the map</b> (of the ranges, in blue; its line on the map says what it is and removes it), <b>Export…</b>, <b>Zoom to it</b>, <b>Clear</b>.<br>' +
+    '<b>Lanes</b> under the graph: one per decimator (D0, D1, …), a block per frequency - press a lane to select it, a block\'s frequency to show that frequency on every lane (its chip in the transport removes it). Under <b>Earlier</b>: the frequencies no VFO is on now (a receiver without lanes: one lane each). A picked ID heard on another frequency selects that frequency\'s lane. ' +
     '<b>IDs</b>: the thin rows under the selected lane, one per ID heard on it (the IDs button: all of them, searchable). Press a row, a chip beside the lobe or an entry of the list to <b>pick</b> the ID: ' +
     'the graph, the lobe, the map and previous / next heard then follow it on every frequency; the x of its chip in the transport lets go.<br>' +
     'The violet line under the selected lane (when the receiver records audio with the bearings): when its audio was recorded (hatched: not known yet). ' +
@@ -46433,7 +46461,9 @@ function bhDrawWf() {
   if (!m) {
     bhLobeShown = null;
     bhTkPolarAt = null;
-    setCap(tk ? 'Live · ' + bhSubjName(sv) + ' · not recorded now' : 'Live');
+    // (PAST: the playhead's time - never "Live" while the clock is in the past; H3e)
+    const pt = bhClk.live ? 'Live' : 'Past · ' + bhTime(bhClk.t, true, !bhSameDay(bhClk.t, bhNow()));
+    setCap(tk ? pt + ' · ' + bhSubjName(sv) + ' · not recorded now' : pt);
     if (pn && pn.classList.contains('tkq')) {   // (one line: the frequency is in the top line)
       let t = 'Not recorded now · no VFO on it';
       c.font = '11px sans-serif'; c.fillStyle = '#707883'; c.textAlign = 'center'; c.textBaseline = 'middle';
@@ -47605,7 +47635,7 @@ function bhDown(e) {
     bhPress = null;
     bhHoverEnd();
     // (a press on another lane: that lane selected, then the playhead there - its moment of the new subject)
-    if (p.zone === 'act' && p.lane !== null && bhLn.list[p.lane] && bhLn.list[p.lane].key !== bhLnSelKey()) bhLnSelect(bhLn.list[p.lane], p.t);
+    if (p.zone === 'act' && p.lane !== null && bhLn.list[p.lane] && (bhLn.list[p.lane].key !== bhLnSelKey() || bhLn.list[p.lane].earlier)) bhLnSelect(bhLn.list[p.lane], p.t);
     // (the canvas' place read at the press and kept while scrubbing - read again only when the layout changed
     // (bhSizeGen): a moment's answer re-renders the text beside it, and reading the place after that forced a layout of
     // 2.4-4.3 ms in the next move - stage 1's scrub moves over 5 ms; t_budget_tl2.py)

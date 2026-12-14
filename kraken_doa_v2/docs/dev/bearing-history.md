@@ -5634,9 +5634,10 @@ stored run without a jump. The live audio is silent in this browser meanwhile (t
 paused, 2x - 8x, LIVE, the window closed, the socket closed, a scrub held, the recorded audio switched off
 (`#bh-aud-on`, the speaker beside the speed): no recorded audio, the live audio as always. Skip silence (`#bh-skip`)
 jumps over silences through `bhClockSet`, into the present (LIVE) when nothing is heard up to it. The hooks:
-`bhClockSet` -> `bhClockAudio(was)`, `bhPlayTick` -> `baClkT()`, `bhReconcile` -> `baSync()`. A loaded replay (the
-heat map, a file) still plays its own audio while the window shows it - never together with the clock's. Details,
-the states and the measured step: bearing-audio.md, "The window's clock as the driver".
+`bhClockSet` -> `bhClockAudio(was)`, `bhPlayTick` -> `baClkT()`, `bhReconcile` -> `baSync()`. (Corrected at the
+merge, "The audio merged; the transport's fit" below: the clock is the ONLY driver of recorded audio - a file carries
+no receiver audio and a range's heat map never plays; the replay's own audio paths are gone.) Details, the states and
+the measured step: bearing-audio.md, "The window's clock as the driver".
 
 **Budgets** (TL_SPEC 6; measured on the dev machine, headless Chromium, the strict fake receiver): see the test
 history, "The window as a timeline".
@@ -5825,9 +5826,9 @@ before), a plain drag with the transport's range toggle on (`#bh-selbtn`, the `s
 (start at the playhead) and `]` (end at the playhead; `bhRangeKey`, said in the transport's message line). Further
 ranges add; a right click on one (a tap with the toggle on) removes it. Each is drawn across the plot AND the lanes
 (`bhSelDraw` to `g.lz`, the lanes' foot). Selecting moves neither the playhead nor the clock (`bhSelAddMs` only stores
-`bhSelLive`; the earlier automatic fetch of the view plus the ranges is gone). The bar `#bh-rbar` (`bhSelRender`: over
-the graph's top right - the caption's and the overview strip's room - never over the transport; icons only below 760
-px of graph but the heat map's name): the readout ("2 ranges · 36 min"), **Heat map on the map** (`bhRangeHeat`),
+`bhSelLive`; the earlier automatic fetch of the view plus the ranges is gone). The bar `#bh-rbar` (`bhSelRender`: its
+own line between the overview strip and the graph since the audio merge - it lay over the graph's top right, over the
+caption and the strip a user pans with; icons only below 760 px of graph but the heat map's name): the readout ("2 ranges · 36 min"), **Heat map on the map** (`bhRangeHeat`),
 **Export...** (`bhRangeExport`: the Export dialog with its span "Selected 2 ranges 17:40 - 18:16" - `dr-x-span`
 value `sel`, the outer ends: the export takes one span - and the subject, `bhXPre`), **Zoom to it** (`bhRangeZoom`:
 the view = the ranges, 5 % either side), **Clear**. The "..." menu's Select, Clear and the readout are gone; its "Heat
@@ -5910,14 +5911,13 @@ lost the click (found on the real receiver).
 | `bhReplay`'s `refresh` and "the part of a history replay the graph shows" (`sub`) branches, `src.keepT` / `src.play` / `src.now`, `lrLoaded`'s keep-the-playhead path | a span of the recording is never the graph's; `bhReplay(rng)` is the range's heat map only |
 | `#lr-newer` ("Load the rows recorded since"), its CSS and its show / hide | its replay is gone |
 | `bhRpHold`, `bhRpHeld`, `bhRpAttach`, `bhRpMoment`, the `noAttach` arguments of `lrSeekAxis` / `lrPlay` | a history replay held the VFO's DoA display; a heat map holds nothing, a file's moment was never the display's |
-| `bhRpOpen()`'s test (now `false`), its uses in `bhWantView`, `bhCloseHas`, `bhOnReplay`, `bhRpPoint`, `drExport` | same; `bhRpOpen` stays (false) for `baDownload`'s two uses in BEARING AUDIO's part |
+| `bhRpOpen()`'s test (now `false`), its uses in `bhWantView`, `bhCloseHas`, `bhOnReplay`, `bhRpPoint`, `drExport` | same; `bhRpOpen` itself and `baDownload`'s two branches on it removed at the audio merge |
 | the Live | File switch (`#bh-m-live` / `#bh-m-file`, `.bh-seg`, the other mode's dot `.held`), `bhMode`, `bhSetMode`, `kraken_bh_mode` (M3) | `bhModeNow()`, `bhFilesSet` |
 
 Kept: the lists (`#bh-files`, archived days / this receiver's files, `bhFileGone`'s "was closed" notice - a heat map
 fetched while a file is shown still closes it and the lists say which), the replay engine (`lr*`) for a file and a
 range's heat map. Dead since M4 in others' parts: the `src === 'replay'` branches of the lobe pane and `bhHolds` -
-removed at the merge ("The parts merged" below); `baDownload`'s `bhRpOpen()` branch (BEARING AUDIO) stays the audio
-author's.
+removed at the merge ("The parts merged" below); `baDownload`'s `bhRpOpen()` branches went at the audio merge.
 
 `kraken_bh` is unchanged (no `mode` member was ever in it); a browser's leftover `kraken_bh_mode` is ignored (tested:
 the page before stage 4 wrote both, with File chosen; this page reads them without an error and shows the recording).
@@ -5957,13 +5957,13 @@ chip render on the merged page; now `bhModeNow()`.
 - **The transport on one line** (`bhTrFit`): the range toggle, the lane, the filter's chip, the IDs button and the
   pick's chip made it wider than the small layout's pane (1366 x 768: ~570 px; 1600 x 1000 with all three on) - LIVE
   ran out of sight (at 1366 already with the filter alone before both branches) and the pick's chip shrank to an
-  empty box. It sheds in steps, each only while the one before does not fit (classes `f1`-`f6` on `#bh-tr`):
+  empty box. (Superseded at the audio merge by ONE order for the whole transport, the audio's buttons included:
+  "The audio merged; the transport's fit" below.) It sheds in steps, each only while the one before does not fit (classes `f1`-`f6` on `#bh-tr`):
   tighter gaps and the chevrons; the span's and the lane's icons; the chips' short names (`data-s`: the pick's ID,
   the filter's MHz without zeros - the whole names in their tips); the IDs count; how long ago; last a second line -
   never anything cut. Measured in the next frame (`bhTrFitSoon`), only when what it holds or the layout changed
   (`bhSizeGen`, the window's width, the texts' lengths) - not per pointer move. The phone wraps as before; the same
-  steps keep it to its two lines. The range bar under 480 px hides the heat map's name too (`.nar2`): one line over
-  the graph's top, not two over its plot.
+  steps keep it to its two lines. The range bar under 480 px hides the heat map's name too (`.nar2`): one line.
 - A NEXT answered `ok: false` (the receiver's fix round 3, TL_WIRE point 29: beyond `t` in that direction, or next
   to the run found, the lanes are not known): not found - "Not known later / earlier", the clock stays, never LIVE
   and never "Nothing ..."; found - gone there as before, "Next to it the recording is not known" said
@@ -5974,12 +5974,89 @@ chip render on the merged page; now `bhModeNow()`.
   the one before). A live view is stale now also when the end ASKED (`ans.q1`; the receiver rounds the answer's to a
   column) is farther from the view's end than the answer's age.
 
-**Left open** (found at the merge, not fixed): playing with a pick, a lane follow at the first second (the playhead's
+**Left open** (found at the merge; fixed at the audio merge - "The audio merged; the transport's fit", F1): playing with a pick, a lane follow at the first second (the playhead's
 moment on the other lane: `bhLnSelect` -> `bhReconcile`) freezes the playhead's moment - `bhPin` stays at that second
 while the clock plays on, although the one ATS window asked holds every second (`t_ids_rx` "playing with the pick",
 reproduced with the receiver's window answer correct: 1201 on 460.125 at +2..+5 s, on 460.075 at +12..+15 s). Before
 the `bhLnStale` fix that check passed only because next heard had left the lane on D1, so no follow happened at the
 start of the play.
+
+#### The audio merged; the transport's fit (2026-12-15)
+
+`tl-audio-s5` (the recorded audio with the clock, P4) merged into the merged timeline (`tl-merge-s6`), then the
+transport's one fit and the open defects. The test history: "The window as a timeline: the audio merged" below.
+
+**One sound** (the audio author's rule A4, what it means now). The clock is the only driver of recorded audio:
+`baSync` / `baStart` (one session `baS`, the store `BA_CK`) is the one creator of sound sources, the live audio is
+muted while it sounds (`baLiveMute`). A file holds no receiver audio; a range's heat map is a hist replay loaded at its
+end and never plays (`lrPlay` refuses `lrRng()`); while a file or its lists are shown the play tick does not drive the
+audio (`bhPlayTick`: `bhModeNow() !== 'live'`). So nothing can sound twice, with the heat map on the map, a file open
+or in LIVE. Removed as unreachable once the replay stopped being an audio driver: the driver gates (`baOffered`,
+`baOn`, `baWant`, `baCtlShown`, `baHeard`), the replay's stretches (`baZones`, `baZAt`, `baZFrom`, `baZTo`,
+`baAudOf`, `baRunAud`, `baSpan`), `baTick` (and its call in `lrTick`), `baSkip`, `baRpAsk` / `baRpGet` / `baRp`,
+Mark (`baMark`, `baMk*`, `BA_MK_*`, the 'mk' / 'rp' question kinds, the M key, its target in the audio line), the
+strip's audio controls (`baStripHtml`, `baRender`, `baToggle`, `baSetSkip`, `baFaultText`, the strip's `baFit`, the
+`.lr-aud` CSS), the earlier row (`baRowOld`, `baRunNow`, `BA_OLD_TIP`, `baAgeTxt`, `.lr-old`, `lrInfoOld`, the dimmed
+rows and the replay's ring), `bhRpOpen()` and `baDownload`'s two branches on it. `baUi.on` stays (read and saved
+for the older page). The `bhMode` reads git merged silently into the audio code (`baClkOn`, `baClkKeep`,
+`baLaneUnread`) read a variable the timeline had removed: `bhModeNow()`.
+
+**What plays with the pick** (`bhAudTrackAt(t)`): a picked ID's X handle - the track of its moment at the playhead
+(`bhPin.xtrack`, within 1.5 s), else the frequency where it was heard then (`bhXW()`, the moment's MHz first); an I
+handle - its track; no pick - a lane's block at t (`bhLaneTrackAt`), else the VFO's track. The audio line under the
+selected lane reads `bhLaneAud()` (TL_WIRE points 26, 33).
+
+**The transport's fit** (`bhTrFit`, one order in one place - replaces the two fits, the timeline's and the audio's
+`baFit`, which hid Skip silence and then both audio buttons out of reach). What a user needs last goes first: f1 the
+gaps and the chevrons, f2 the span's and the lane's icons (their words stay), f3 the IDs count (the sub-lanes show
+them), f4 the chips' short names (`data-s`; the whole names in their tips), f5 how long ago (then in the time's tip),
+f6 a second line. On two lines the words come back (f5, f4, f3 while it stays two lines without overflow). No control
+is ever hidden; the audio's buttons are part of the order. Asked again by a ResizeObserver on `#bh-tr` and when what
+it holds changes (`bhTrFitSoon`). Measured with the pick, the filter, two ranges, the range toggle and the audio on at
+once (`s_fit.py`): 1024 x 700 and 1280 x 720 two lines (f1 f2 f6), 1366 x 768 small and maximised one line (f1-f5),
+1600 x 1000 one line (f1-f4), 2560 x 1440 one line (nothing shed), the phone two lines (f1-f4); nothing overlaps or
+is cut, Tab reaches all 15 controls.
+
+**The range bar's place.** `#bh-rbar` lay over the graph's top right (absolute), over the graph's caption and the
+overview strip's right part (the strip is a control: a drag there pans). It is now its own line in the pane's flow,
+between the overview strip and the graph, right-aligned: it covers nothing - not the caption, not the strip, not the
+plot, not the transport - at the cost of ~28 px of graph height while a range is selected (`bhSelRender` measures
+the graph again: `bhSizeDirty`). Under 480 px of graph (the phone, a narrow window) it stays one line: icons only and
+the readout "2 · 12 min" (the words in its tip).
+
+**F1. Playing with a pick froze after a lane follow** (`bhClkAsk`). Playing asks the clock's ATS windows; `bhAts.have`
+says which window is answered. A follow (the ID heard on another lane's frequency: `bhLnFollowTrack` ->
+`bhLnSelect` -> `bhReconcile`) clears the moments' cache, but the subject stays the same X handle, so `bhAts.have`
+still held the window: the cache missed, `bhAtsPump` took the window as had and asked nothing - `bhPin` stayed at
+the follow's second while the clock played on. `bhClkAsk` now lets the window go when the second it wants is inside
+it but not in the cache. The audio needs nothing of its own: `bhAudTrackAt` follows the fresh moment's track.
+
+**F2. A follow onto an earlier frequency selected another one** (found by the test worker on the old receiver: the
+lane menu offered to delete 156.8 MHz's history while the moment read 460.0375). `bhLnSelect` took, for the Earlier
+lane, the FIRST block holding t and ignored the track; without the lanes' wire the Earlier lane drew every earlier
+frequency from its first to its last second, so blocks overlapped as a rule. Now:
+- without the lanes' wire each earlier frequency is its OWN lane (`E<track>`, `bhLnSelKey`), the most recently
+  heard first, under an "Earlier" heading (a line across and the word in the gutter; the lane menu's list too) - TL_SPEC
+  section 6 as written; they scroll like the other lanes, the phone shows the selected one;
+- wherever the track is known (a follow; a filter and a restore were by track already) `bhLnSelect(L, t, tr)` selects
+  BY TRACK; `bhLnFollowTrack` no longer keeps the selected Earlier lane only because it holds the track somewhere;
+- the lanes' wire's Earlier lane holds one block per track and stretch (`bearing_history.cpp`: the earlier lane is
+  not cut into overlap blocks like a decimator's) - its blocks CAN overlap: a press there selects the block on top
+  (the last drawn holding the time), also on the lane already selected;
+- the lane menu's frequency (`bhLnMenuFreq`) on an earlier lane is the graph's (`bhUi.tk`) first;
+- the lobe's caption without a moment says "Past · <time>" while the clock is PAST, never "Live".
+
+**F3. The checks that kill the IDs' survivors** (`mut_ids`). Over span_max from a FRESH lane (t_ids' own check passed
+because the lane's list from a shorter view was kept), pointer moves along the sub-lane rows themselves (t_ids moved
+above them, on the overview strip, where `bhPos` is not called), the pick saved as its X handle at once (`bhUi.idx`,
+before its IDW answer). The fourth, "a lane probed with the 0:0 form", is NOT equivalent: the ID questions' wants
+survive a change of subject (`bhId.sk`), so a probe wanted for a frequency and held by `BH_ID_GAP` (or a question in
+flight) goes out after the subject became a lane - the guard in `bhIdCmd` is what keeps it from being sent as the 0:0
+form of the lane; a check puts the page in that state.
+
+**F4. The sub-lanes under the frequency filter** come from the `T<track>` forms of IDQ / IDT (the subject is
+`T<track>`); the fake receiver answered every subject from the VFO's frequency's IDs - it answers a `T` / `I` subject
+from that track's IDs now (`fake_tids.js`).
 
 ## Storage: what a row costs, what compression gives (the study, 2026-11-25)
 

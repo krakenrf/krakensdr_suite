@@ -1296,6 +1296,20 @@ recorded audio now follows that clock; a loaded replay (the heat map of the
 view, a file) keeps its own listening while the window shows it, until
 stage 4 removes the playing of a replay.
 
+**One sound (the merge into the timeline, 2026-12-15).** Stage 4 removed
+the playing of a replay, so at the merge the clock became the ONLY driver:
+a file carries no receiver audio, a range's heat map is loaded at its end
+and never plays (`lrPlay` refuses it), and the play tick drives no audio
+while a file or its lists are shown. `baDvId()` is the clock or nothing;
+`baStart` always opens `BA_CK`. Everything below that speaks of the replay
+as a driver - its stretches (`baZones`, `baAudOf`, `baSpan`), `baTick`,
+`baSkip`, Mark, the strip's Audio controls and `baFit`, the earlier row,
+`bhRpOpen` in `baDownload` - was removed as unreachable; what plays with a
+picked ID is `bhAudTrackAt` (the moment's track of an X pick). The list
+and the reasons: *bearing-history*, "The audio merged; the transport's fit".
+The audio's buttons give way in the transport's ONE fit (`bhTrFit`); they
+are never hidden.
+
 **What changed in the section.** It has two *drivers*: the clock (`BA_CK`)
 and a loaded replay (`lr`). The session (`baS.id`) and the fetched audio
 (`baSt.id`) belong to one driver; `baDvId()` says which one drives now - the
