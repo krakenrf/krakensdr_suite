@@ -46877,6 +46877,11 @@ function bhClkAsk(force) {
   if (o) { if (bhClk.play) bhAtsPump(); bhPinTo(o, q); return; }
   bhPinKey = q.key; bhPinAfter = null;
   bhClkWait(q);
+  // (a second the window answered is not in the cache any more - the cache was cleared (a lane follow of a picked ID:
+  // bhLnSelect -> bhReconcile, the same X subject) or the second evicted: what the window holds is gone with it, so the
+  // window is asked again from here - else bhAtsPump took the window as had and nothing was asked: the playhead's
+  // moment froze while the clock played on)
+  { const H = bhAts.have; if (H && s >= H.t0 && s < H.t1) bhAts.have = null; }
   // (playing: from the window ahead - its answer pins this second; the newest seconds, still being written, are not
   // in a window: asked one by one)
   if (bhClk.play && bhPlayCap() && s < bhNow() - 6) { bhAtPinQ = null; bhAtsPump(); return; }
