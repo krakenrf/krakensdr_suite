@@ -6068,6 +6068,9 @@ let bhLn = {ans: null, list: [], sig: '', req: 0, fly: null, again: false, t: nu
 // the Export dialog prefilled by a lane's menu ({val: 'L<vfo>' | a track, label, fresh}: bhLnExport, drRender)
 let bhXPre = null;
 let bhClkW = null;   // (the question the playhead's moment waits for {key, q, at, n}: the lobe plot says "waiting" after 300 ms - bhClkWait)
+// (the playhead's second that could not be asked - the socket down, the subject not settled, a reconnect: the moment
+// shown is not the playhead's - said "waiting" / "not connected"; asked by itself when it can be: bhClkNeedAsk)
+let bhClkNeed = null;
 // The map at the playhead (bearing-history.md "The map, ranges, files (stage 4)"; bhMapPast draws, bhMapBadge words it):
 // what was drawn last (drawn: {st, key, lat, lon, now: the position is the station's now, brg} - tests), the state's key
 // last seen by the map's check (k), the badge's last html (html)
@@ -13727,6 +13730,7 @@ function connect() {
     netOnClose();   // (no rate without a connection)
     bhStatusNew = false;   // (the bearing history: what the receiver can do is not known until the next status)
     if (typeof bhClk !== 'undefined' && bhClk.play) bhClockSet({play: false});   // (PAST stays at its moment, paused - R-reconnect)
+    if (typeof bhClkDown === 'function') bhClkDown();   // (the playhead's moment waits for the next connection, said)
     swpGainRender(); swpDrawSoon();   // ("not connected": the receiver's word isn't current)
     pwOnClose();
     sigSocketDown();   // (Signal ID: no "not on this receiver" while the socket is down)
@@ -43967,6 +43971,7 @@ function bhOnStatus(m) {
   bhNavRender();            // (the jumps and the overview: this connection's capability)
   bhXSync();   // (the pick on every frequency: where it was heard - its check)
   bhLnOnStatus();           // (the lanes: this connection's capability - asked once it is known)
+  bhClkNeedAsk();           // (the playhead's moment on this connection: asked by itself - G1)
 }
 // A reconnect (the socket's open, before any of its messages) - perhaps to a receiver that restarted (its frames
 // numbered from 0 again, its exports from 1, nothing of the old connection's questions known): the live frames
@@ -44000,6 +44005,14 @@ function bhReconnect() {
   for (const k of ['q', 't']) { bhId.k[k].fly = null; bhId.k[k].last = -1e9; }
   bhNav.fly = null; bhAct.fly = null;   // (the jumps' and the overview's: asked again when wanted)
   bhAts.fly = null;   // (the playhead's window: asked again while playing - with this connection's status)
+  // (perhaps another store at the same address - a receiver restored, restarted on other files: no moment of the old
+  // connection is shown as this one's. The moments' cache, the windows had, Mark's runs and rows go; the playhead's
+  // second is asked again at this connection's first status (bhClkNeed - the moment shown meanwhile says "waiting").
+  // The lanes' and the IDs' answers are asked again at that status too and replaced by its answers - kept drawn until
+  // then, so the lanes never go blank (R-reconnect); F4 (6), G1)
+  bhAtCache.clear(); bhAts.have = null; bhAts.hold = null; bhNok.gs = null; bhNok.n = 0;
+  if (typeof baMk !== 'undefined') { baMk.R = null; baMk.rows.clear(); baMk.rowQ = null; }
+  if (!bhClk.live) { bhClkNeed = Math.floor(bhClk.t); bhClkSec = null; bhPinKey = null; bhAtPinQ = null; bhClkW = null; clearTimeout(bhClkWT); }
   bhLn.fly = null; bhLn.conn = false; clearTimeout(bhLn.t);   // (the lanes: the answer kept and drawn; asked again after the status)
   bhAct.asked.clear();   // (perhaps another receiver - another store: every overview asked again after its status, the kept one drawn meanwhile)
   bhX.fly = null; if (bhX.w) bhX.w.at = -1e9;   // (where the ID was heard - the pick's check: asked again after the status, the answer had kept meanwhile)
@@ -44059,6 +44072,7 @@ function bhReconcile() {
   if (bhPin && (!bhMomentAlive(bhPin) || (bhPin.gs !== undefined && bhPin.gs !== bhGSubj()))) bhPin = null;
   if (bhHoverView && !bhMomentAlive(bhHoverView)) bhHoverView = null;
   if (!bhClk.live && !bhPin && !bhPinKey && bhShown()) bhClkAsk();
+  else bhClkNeedAsk();   // (the playhead's second that could not be asked: now, if it can be)
   bhApplyView();
   bhRenderSide();
   bhDraw();
@@ -46521,7 +46535,8 @@ function bhDrawWf() {
   let m = o, col = BH_MOMENT_COL, words = '';
   if (o) {
     words = (bhClk.live || o !== bhPin ? 'Moment · ' : 'Past · ') + bhTime(o.t_ms / 1000, true, !bhSameDay(o.t_ms / 1000, bhNow()));
-    if (o === bhPin && bhClkW && performance.now() - bhClkW.at > 300) words += ' · waiting…';
+    if (o === bhPin && bhClkNeed !== null) words += ws && ws.readyState === 1 ? ' · waiting…' : ' · not connected';
+    else if (o === bhPin && bhClkW && performance.now() - bhClkW.at > 300) words += ' · waiting…';
   } else if (!tk && last && !bhClkPastShown()) {
     m = bhWfMoment(last); col = BH_LIVE_COL;
     const north = !!(last.flags & 2), miss = !!last.miss;
@@ -46645,7 +46660,9 @@ function bhRenderSide() {
   if (bhView) {
     const o = bhView, pin = o === bhPin;
     const lead = `<b title="${pin && !bhClk.live ? 'The moment at the playhead (PAST): the lobe plot shows it' : 'The moment pointed at'}">${bhTime(o.t_ms / 1000, true, true)}</b>`;
-    h = `<div class="bh-reg">${lead}</div>` +
+    // (the playhead's second not asked yet - the socket down, a reconnect: this is an earlier answer, said - G1)
+    const need = pin && !bhClk.live && bhClkNeed !== null ? `<div class="bh-reg"><span class="w" title="The playhead is at ${bhTime(bhClk.t, true, true)}: its moment is asked when the receiver answers">${ws && ws.readyState === 1 ? 'Waiting for the playhead\'s moment…' : 'Not connected: the playhead\'s moment is asked again on reconnect'}</span></div>` : '';
+    h = need + `<div class="bh-reg">${lead}</div>` +
         (o.gap ? `${escapeHtml(bhSubjName(o.vfo, o.mhz))} · <span class="w">${o.idh ? (o.nok ? 'Not known: the receiver could not read the ID\'s points there' : o.cut ? 'Not heard in what was read (the receiver\'s read limit)' : o.part ? bhIdPartGap(o) : 'Not heard there') : o.cut ? 'Not heard in what was read (the receiver\'s read limit) - zoom in' : o.nok ? 'Not known: the receiver has not read this part yet - asking again' : 'Nothing heard then'}</span>` :
         // (a picked ID's moment: its name, its bearing and confidence - its own)
         // (an ID on every frequency: its name, then the frequency of the point - "1203 · 460.1250 MHz · 140.0°")
@@ -46958,7 +46975,7 @@ function bhPlayCap() { return bhIdCapKnown() && +bhStatus.play >= 1 && !bhAts.of
 function bhClockMoment(was) {
   if (bhClk.live) {
     bhClkGot();
-    bhClkSec = null;
+    bhClkSec = null; bhClkNeed = null;
     if (bhPin || bhPinKey || bhAtPinQ) { bhPin = null; bhPinKey = null; bhAtPinQ = null; bhPinAfter = null; bhApplyView(); }
     return;
   }
@@ -46975,10 +46992,18 @@ function bhClkAsk(force) {
   const s = Math.floor(bhClk.t);
   if (!force && s === bhClkSec && bhPinKey) return;
   const q = bhAtOf({zone: 'act', t: bhClk.t, s0: s, s1: s});
-  if (!q) return;   // (no status / no subject yet: bhReconcile asks when they come)
+  const o = q ? bhAtCache.get(q.key) : null;
+  // (no status / no subject yet / the socket down: not asked - the moment shown is not the playhead's and says so;
+  // asked by itself at this connection's status / when the subject settles - bhClkNeedAsk; G1)
+  if (!o && (!q || !(ws && ws.readyState === 1))) {
+    bhClkNeed = s; bhClkSec = null; bhPinKey = null; bhAtPinQ = null;
+    if (bhClkW) { bhClkW = null; clearTimeout(bhClkWT); }
+    bhApplyView(true); bhDrawSoon();
+    return;
+  }
+  bhClkNeed = null;
   bhClkSec = s;
   q.clk = true;
-  const o = bhAtCache.get(q.key);
   if (o) { if (bhClk.play) bhAtsPump(); bhPinTo(o, q); return; }
   bhPinKey = q.key; bhPinAfter = null;
   bhClkWait(q);
@@ -46996,6 +47021,15 @@ function bhClkAsk(force) {
 // a window the receiver answered cut with nothing in it (its read limit): for a while the playhead's seconds are asked
 // one by one instead (else the same window was asked again at once, for ever)
 function bhAtsHeld(gs) { const h = bhAts.hold; return !!h && h.gs === gs && h.fr === bhLiveFrame() && performance.now() < h.until; }
+// the playhead's second not asked yet (bhClkNeed): asked now if it can be (a status, the subject settled, the socket open)
+function bhClkNeedAsk() { if (bhClkNeed !== null && !bhClk.live && bhReady) bhClkAsk(true); }
+// the socket closed (ws.onclose): a question the playhead waits for is never answered - not asked into a closed socket
+// again and again ("did not answer"): the playhead's second waits for the next connection, "not connected" said
+function bhClkDown() {
+  if (typeof bhClk === 'undefined' || bhClk.live) return;
+  if (bhPinKey || bhClkW) { bhClkNeed = Math.floor(bhClk.t); bhPinKey = null; bhAtPinQ = null; bhClkSec = null; bhClkW = null; clearTimeout(bhClkWT); }
+  bhApplyView(true); bhDrawSoon();
+}
 function bhClkWait(q) {
   const n = bhClkW && bhClkW.key === q.key ? bhClkW.n : 0;
   bhClkW = {key: q.key, q, at: performance.now(), n};
@@ -47118,6 +47152,7 @@ function bhSetView(o) {
 // a click: this moment stays when the pointer leaves (a replay's seek would go here too)
 // (q.idsAfter: the moment found over a row longer than an hour - its IDs asked now, over the hour around it)
 function bhPinTo(o, q) {
+  bhClkNeed = null;
   bhPinKey = null;
   bhPinAfter = null;
   bhAtPinQ = null;
@@ -47229,6 +47264,7 @@ function bhMapMoment() {
   if (bhRpView()) return {st: 'file'};
   const S = bhMapSubj();
   if (S === null || S === undefined) return {st: 'nosubj'};
+  if (bhClkNeed !== null && !bhClk.live) return {st: ws && ws.readyState === 1 ? 'wait' : 'down'};   // (the playhead's second not asked yet: never another second's state)
   const W = bhClkW && bhPinKey === bhClkW.key ? bhClkW : null;
   if (W && W.refused) return {st: 'refused'};
   let o = bhPin && bhPin.src === 'hist' && bhPin.gs === S && bhMomentAlive(bhPin) ? bhPin : null;
@@ -47253,7 +47289,8 @@ function bhMapName(o) {
 }
 const BH_MAP_WORDS = {wait: 'waiting for the receiver…', lost: 'the receiver did not answer - trying again', refused: 'the receiver could not give this moment - trying again',
                       none: 'no bearing recorded then', nok: 'not known: the receiver could not read this part (yet) - asking again', cut: 'beyond what the receiver read - zoom in',
-                      nobrg: 'no bearing from north then (no heading): not on the map', nopos: 'no position known: not on the map', nosubj: ''};
+                      nobrg: 'no bearing from north then (no heading): not on the map', nopos: 'no position known: not on the map', nosubj: '',
+                      down: 'the receiver is not connected'};
 function bhMapPast(c) {
   bhMapSt.drawn = null;
   bhMapBadge();

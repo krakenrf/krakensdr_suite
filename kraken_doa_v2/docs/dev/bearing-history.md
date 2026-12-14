@@ -5585,8 +5585,19 @@ stay live - a moment of the recording is drawn in the window only (`bhApplyPolar
 replay's playhead only - removed at the merge of round 2, a file being the window's own timeline since stage 4; the
 map draws the playhead's moment in PAST with its badge since stage 4). Closing or hiding the window does not change the clock; the rail's Bearings entry shows a clock mark while
 PAST (`rail-brg-n.past`, its title the playhead's time). A socket that closes pauses playing (PAST stays at its
-moment); a reconnect keeps the subject, the view, the clock and the kept moment (`bhReconnect` re-asks a question
-that was out once).
+moment); a reconnect keeps the subject, the view and the clock (`bhReconnect` re-asks a question that was out once).
+*The fix round after the reviews (G1, F4 (6)):* the playhead's moment is never another second's answer shown as the
+playhead's. While the socket is down (`bhClkDown` from `ws.onclose`) or before the new connection's first status, a
+second the playhead moves to is not asked into the closed socket: it is held as `bhClkNeed`, the moment shown stays
+the last one but the lobe pane says "not connected" (or "waiting…" once open), the moment text leads with "Not
+connected: the playhead's moment is asked again on reconnect", the map says "the receiver is not connected"
+(`BH_MAP_WORDS.down`). At the reconnect the moments' cache (`bhAtCache`), the windows had (`bhAts.have`), the "not
+known" back-off and Mark's runs / rows are cleared (perhaps another store at the same address), the playhead's
+second is marked needed, and `bhOnStatus` -> `bhClkNeedAsk` asks it once on the new connection (also
+`bhReconcile`). The lanes' and the IDs' answers are not cleared: they are asked again at that status and replaced
+by its answers, drawn meanwhile so the lanes never go blank. A question out when the socket closed is asked once on
+the new connection (not again by the old wait's timer - before, the old answer stayed shown as the playhead's and
+nothing was asked).
 
 **The transport** (`#bh-tr`, under the plots, across the window; hidden while a file / a replay is the graph - that
 has the strip's own): previous heard (`#bh-prevh`, `bhNavGo(-1)`), play / pause (`#bh-play`, `bhPlayToggle`), next
