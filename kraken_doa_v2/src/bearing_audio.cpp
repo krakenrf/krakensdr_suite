@@ -2915,10 +2915,11 @@ bool lane_audio(int64_t t0, int64_t t1, int cols, int64_t from, std::vector<std:
         if (!rd_lanes.count(page)) rd_lane_order.push_back(page);
         rd_lanes[page] = [t0, t1, cols, from, groups = std::move(groups), done = std::move(done)](sqlite3* db) {
             if (!db) {
-                // (fix round 2, C4) no store to read: the audio recording on and its store not opened (the writer's
-                // fault, or the reader's own open) - every column "--"; no audio store at all - no "aud"
-                bool unk = g_on.load() && g_running.load() && g_store_gen.load() != 0;
-                if (!unk && g_on.load() && g_running.load()) {
+                // (fix round 2, C4; round 3, C7) no store to read: a store that could not be opened (the writer's
+                // fault, or the reader's own open - with the recording on or off) - every column "--"; no audio
+                // store at all - no "aud"
+                bool unk = g_running.load() && g_store_gen.load() != 0;
+                if (!unk && g_running.load()) {
                     std::lock_guard<std::mutex> lk(s_mu);
                     unk = !g_st.err.empty();
                 }
