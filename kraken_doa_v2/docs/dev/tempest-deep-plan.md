@@ -75,7 +75,7 @@ that path. Consequences:
   frame rate on a Pi. Deep reconstruction is therefore **not** a live,
   every-frame mode; it is an **on-demand enhancement** of an accumulated,
   already-aligned still (the screen content is near-static - that is what
-  makes the attack work).
+  makes the reconstruction work).
 
 ## How it attaches to this codebase
 

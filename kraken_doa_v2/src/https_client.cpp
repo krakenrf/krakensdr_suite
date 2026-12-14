@@ -106,7 +106,7 @@ bool connect_tls(Conn* c, const Url& u, int timeout_s, std::string* err) {
     if (!c->ssl) { *err = "TLS setup failed"; return false; }
     SSL_set_fd(c->ssl, c->fd);
     SSL_set_tlsext_host_name(c->ssl, u.host.c_str());
-    SSL_set1_host(c->ssl, u.host.c_str());
+    if (tls_set_peer_name(c->ssl, u.host.c_str()) != 1) { *err = "bad host name " + u.host; return false; }
     if (SSL_connect(c->ssl) != 1) {
         const long vr = SSL_get_verify_result(c->ssl);
         *err = vr != X509_V_OK ? "certificate of " + u.host + " rejected: " + X509_verify_cert_error_string(vr)

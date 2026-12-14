@@ -1,11 +1,13 @@
 # radar - pulse radar analyser (L-band ATC / surveillance)
 
-Every pulsed radar in the 2.4 MHz the tuner receives - airport and en-route
-primary surveillance radars (1215-1400 MHz), wind profilers, any other pulse
-radar the receiver can tune to. There is no protocol and no content: the
-plugin measures what a radar's signal says about the radar itself, like an
-ELINT receiver - its pulses, their timing, its antenna - and gives every
-radar its own bearing.
+A spectrum-management and interference-hunting tool for every pulsed radar
+in the 2.4 MHz the tuner receives - airport and en-route primary
+surveillance radars (1215-1400 MHz), wind profilers, any other pulse radar
+the receiver can tune to. There is no protocol and no content: the plugin
+measures each radar's emission - its pulses, their timing, its antenna - and
+gives every radar its own bearing, so you can see what occupies a band, check
+an emission against its assignment and find the radar behind interference to
+another service.
 
 Pick "Pulse radar (L-band ATC / surveillance)" as a VFO's digital decoder and
 tune the receiver to the radar. Like `ism`, the VFO is locked on its tuner's
@@ -191,9 +193,8 @@ VFO and DoA on (as with ism / adsb).
 
 ## Sources
 
-Public radar / ELINT literature as background (pulse descriptor words,
-PRI deinterleaving by difference histograms, stagger / CPI PRF switching,
-antenna scan analysis): Skolnik, *Radar Handbook*; Wiley, *ELINT: The
-Interception and Analysis of Radar Signals*; Mardia, *New techniques for the
-deinterleaving of repetitive sequences* (IEE Proc. F, 1989). No code from
-elsewhere.
+Public radar literature as background (pulse descriptor words, PRI
+deinterleaving by difference histograms, stagger / CPI PRF switching,
+antenna scan analysis): Skolnik, *Radar Handbook*; Mardia, *New techniques
+for the deinterleaving of repetitive sequences* (IEE Proc. F, 1989). No code
+from elsewhere.

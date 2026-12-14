@@ -31,6 +31,13 @@
 //           Windows' root as the only anchor. Link with -lcrypt32.
 int tls_load_system_roots(SSL_CTX* ctx);
 
+// The name a TLS client's server must carry in its certificate (checked in
+// SSL_connect): an IP literal against the certificate's IP entries, anything
+// else against its DNS names - what OpenSSL 3's SSL_set1_host did (deprecated
+// in 4.0; its replacements SSL_set1_ipaddr / SSL_set1_dnsname are 4.0-only).
+// 1 = set; 0 = nothing would check the name: don't connect.
+int tls_set_peer_name(SSL* ssl, const char* host);
+
 // ---- the web UI's certificate (docs/dev/https-certificate.md) -----------------------
 // scripts/make-cert.sh does this with the openssl CLI on Linux / macOS /
 // Docker (run.sh, install.sh, the container's entrypoint); kraken_doa does it

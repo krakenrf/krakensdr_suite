@@ -4,7 +4,7 @@ The `tempest` plugin (`plugins/tempest/`) reconstructs the picture on a nearby
 monitor or TV from its **unintended video emanations** (Van Eck / TEMPEST),
 automatically detecting the video mode (frame rate, resolution, sync), with
 manual overrides, and - using the KrakenSDR array - a bearing to the leaking
-device. This is emissions-security (EMSEC) research tooling; the reference open
+device. It is an emissions-security (EMSEC) test tool; the reference open
 tool is Martin Marinov's TempestSDR. The neural-network upgrade is planned
 separately and NOT implemented - see `tempest-deep-plan.md`.
 

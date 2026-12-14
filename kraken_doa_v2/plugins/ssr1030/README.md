@@ -2,9 +2,12 @@
 
 The 1030 MHz UPLINK: the interrogations that ground radars (SSR, Mode S),
 fixed interrogators (multilateration / WAM) and aircraft TCAS / ACAS send -
-the questions the 1090 MHz replies (the `adsb` plugin) answer. The plugin
-reads every interrogation in the 2.4 MHz around 1030 MHz, tells the
-interrogators apart and gives each one its own bearing.
+the questions the 1090 MHz replies (the `adsb` plugin) answer. A
+spectrum-management and interference-hunting tool for the 1030 / 1090 MHz
+pair: the plugin reads every interrogation in the 2.4 MHz around 1030 MHz,
+tells the interrogators apart, measures how often each one interrogates and
+gives each one its own bearing - to see which interrogators load the channel
+and to find one that shouldn't be there.
 
 Pick "SSR / Mode S / TCAS interrogations (1030 MHz)" as a VFO's digital
 decoder: like `adsb` it tunes the VFO and its tuner to 1030 MHz at 2.4 MHz

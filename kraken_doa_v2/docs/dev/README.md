@@ -50,6 +50,7 @@ every session needs and points here.
 | `plugin-dme.md` | DME / TACAN plugin |
 | `plugin-dtv.md` | Digital TV plugin |
 | `plugin-flarm.md` | FLARM / OGN plugin |
+| `plugin-gnss.md` | GNSS receiver + jamming / spoofing monitor plugin (GPS, Galileo + OSNMA, BeiDou, GLONASS, QZSS, SBAS, NavIC; a DoA per satellite, jammer, spoofer) |
 | `plugin-ils.md` | ILS / VOR / marker plugin |
 | `plugin-ism.md` | ISM devices plugin |
 | `plugin-lora.md` | LoRa / Meshtastic / LoRaWAN plugin |
@@ -59,7 +60,7 @@ every session needs and points here.
 | `plugin-radiosonde.md` | Radiosonde plugin |
 | `plugin-rds.md` | RDS / RBDS + SCA plugin |
 | `plugin-ssr1030.md` | 1030 MHz interrogations plugin |
-| `plugin-tempest.md` | TEMPEST screen-reconstruction plugin |
+| `plugin-tempest.md` | TEMPEST screen-reconstruction plugin (EMSEC testing) |
 | `plugin-uat.md` | UAT plugin |
 | `plugin-vdl2.md` | VDL Mode 2 plugin |
 | `plugin-wildlife.md` | Wildlife collars plugin |

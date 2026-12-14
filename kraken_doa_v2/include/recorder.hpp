@@ -102,9 +102,14 @@ struct PacketInfo {
 // data receiver thread: one 8091 packet (channel-major uint8 IQ)
 void on_packet(const uint8_t* iq, uint32_t channels, uint32_t samples, const PacketInfo& pi);
 // decimation thread: the band VFO's block of every antenna. seq = the raw
-// packet's number (a jump = packets lost before the decimation)
-void on_band_block(int vfo, uint64_t seq, const std::complex<float>* const* ch, int m, size_t n, float rate_hz,
+// packet's number (a jump = packets lost before the decimation); bw_hz = the
+// width the block was filtered to (MultiChannelDecimated::bandwidth_hz)
+void on_band_block(int vfo, uint64_t seq, const std::complex<float>* const* ch, int m, size_t n, float rate_hz, int bw_hz,
                    double rf_hz, float offset_hz, bool noise, uint32_t phase_state);
+// The passband gain of a VFO of that width (its decimator's plan): the
+// recorder divides it out of a band recording (krakensdr:vfo_gain), the
+// playback out of an older one that holds it (SIGMF.md, "VFO band levels")
+double vfo_gain_for(int bandwidth_hz);
 
 // --- audio taps ---
 bool audio_active();

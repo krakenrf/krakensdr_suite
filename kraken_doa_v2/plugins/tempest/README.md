@@ -1,12 +1,12 @@
 # TEMPEST screen reconstruction (`tempest`)
 
 Reconstructs the picture on a nearby monitor or TV from its **unintended video
-emanations** (Van Eck phreaking / TEMPEST), and — with the KrakenSDR array — a
-**bearing to the leaking device**. This is emissions-security (EMSEC) research
-tooling: it lets an operator verify, from their own receiver against their own
-displays, how much of a screen's content leaks over the air and from which
-direction, so shielding and TEMPEST countermeasures can be evaluated. The
-reference open tool for this attack is TempestSDR; this decoder is a clean-room
+emanations** (Van Eck radiation / TEMPEST), and — with the KrakenSDR array — a
+**bearing to the leaking device**. It is an emissions-security (EMSEC) test
+tool: an operator checks, with their own receiver against their own displays,
+how much of a screen's content leaks over the air and from which direction, so
+shielding and TEMPEST countermeasures can be tested. The reference open tool
+for this kind of test is TempestSDR; this decoder is a clean-room
 implementation from the physics and the published VESA timings (see *Licensing*).
 
 Category: **EMSEC**. It is `manual_only` — it never runs in Auto detect (it
@@ -31,7 +31,7 @@ only timing features the signal carries.
 The whole job is therefore (1) recover the display **timing** with nothing to
 lock to, and (2) because the screen is **near-static**, average many aligned
 frames to lift the picture out of the noise. Averaging is the main SNR win and
-the reason the attack works at all.
+the reason the leakage can be read at all.
 
 ## Auto-detection
 

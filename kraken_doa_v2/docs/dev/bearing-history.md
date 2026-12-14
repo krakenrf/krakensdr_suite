@@ -8024,3 +8024,14 @@ a walk stuck inside the run - then the receiver was fixed.
   decoder 25 / 25 + its page 12 / 12, live P25 on two frequencies 24 / 24 + the every-frequency view on it 18 / 18.
 - Not tested: a Pi, real hardware or a real store, a VFO with its squelch on end to end, trunk following itself,
   the MinGW / zig syntax checks (tools absent here), more than 64 frequencies of one ID on the real wire.
+
+### Merged with the bearing audio and main's withdrawn packets (2026-12-14)
+
+- The bearing audio (`bearing-audio.md`, its last section): a delete is `delete_store_part` then
+  `delete_audio_part`; the audio lane of an earlier frequency asks for that frequency's track; the graph's
+  geometry is the measured size plus the lane.
+- main's per-talker DoA now takes a committed packet out of its talker's sum again when a late packet of another
+  talker overlapped it (`TalkerDoa::withdraw_locked`), and computes that talker's bearing again. The IDs in the
+  history keep what was recorded: the point of the overlapped packet stays (its bearing and its packet count),
+  and the bearing computed again is a further point at the same air time, counted as one packet. A talker with
+  nothing left has no further point. Not corrected here; known, not measured.
