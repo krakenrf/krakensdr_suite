@@ -8872,8 +8872,9 @@ heimdall live, `STATIC_LOCATION` stepped through 9 places 12 s apart while recor
   check samples two times relative to now and failed twice in about ten runs, on this page and passing on reruns of
   the same page - a time-of-run dependence of the test, not looked into further), `t_tl_rx2` 15. `t_ln_rx` 8 of 9 on
   the receiver with tl-rx d9ae4a36 merged: the lanes answer gave D0's three 40-s retunes as ONE merged block (track 0,
-  mhz null, k 4) over a view of ~0.4 s a column - the receiver's, reported to the orchestrator (it passed before the
-  merge, 1722ab43). `mut_ln`: 6 killed, "R-shown: an answer for another view kept" survived in the final run - it
+  mhz null, k 4) over a view of ~0.4 s a column - a receiver fault of d9ae4a36 (a retune's short overlap chained into
+  one block), fixed in tl-rx a97ff952: with tl-rx 0f9ef4e0 merged (8357a520, a clean TEST build) `t_ln_rx` 9 of 9
+  (D0's blocks 100.1 / 100.3 / 100.1 with their tracks) and `t_map_rx` 24 of 24. `mut_ln`: 6 killed, "R-shown: an answer for another view kept" survived in the final run - it
   was killed only by the time-dependent "blocks lit, others dim" check above.
 - The old suites: `t_rp_aud.py` ported into `t_map_rx` (the view's heat map with the audio on; its playing of a
   history replay's audio is gone - the audio in PAST is the clock's); `t_session.py` retired (it walked the VFO select,
