@@ -2107,6 +2107,10 @@ std::condition_variable rd_cv;
 std::map<uint64_t, std::function<void(sqlite3*)>> rd_questions;   // page -> its newest question
 std::deque<uint64_t> rd_order;                                     // pages with a question, in order
 std::deque<std::function<void(sqlite3*)>> rd_fetches;
+// (fix round 1, C8) BRG_HIST_LANES' audio columns: one a page - a newer replaces the one waiting (that question has
+// been replaced at the history's queue too) - taken only when no fetch and no BRG_AUD_Q waits
+std::map<uint64_t, std::function<void(sqlite3*)>> rd_lanes;
+std::deque<uint64_t> rd_lane_order;
 // a download's steps (fmt=ogg: planned and built in pieces, section 7) - taken only
 // when no question and no fetch waits, so a download never holds them up
 std::deque<std::function<void(sqlite3*)>> rd_bulk;
@@ -2138,11 +2142,18 @@ void read_main() {
         std::function<void(sqlite3*)> f;
         {
             std::unique_lock<std::mutex> lk(rd_mu);
-            rd_cv.wait(lk, [] { return !rd_order.empty() || !rd_fetches.empty() || !rd_bulk.empty() || g_stop.load(); });
+            rd_cv.wait(lk, [] { return !rd_order.empty() || !rd_fetches.empty() || !rd_lane_order.empty() || !rd_bulk.empty() || g_stop.load(); });
             if (g_stop.load() && !g_running.load()) break;
             if (!rd_fetches.empty()) {
                 f = std::move(rd_fetches.front());
                 rd_fetches.pop_front();
+            } else if (rd_order.empty() && !rd_lane_order.empty()) {
+                const uint64_t page = rd_lane_order.front();
+                rd_lane_order.pop_front();
+                auto it = rd_lanes.find(page);
+                if (it == rd_lanes.end()) continue;
+                f = std::move(it->second);
+                rd_lanes.erase(it);
             } else if (rd_order.empty()) {
                 f = std::move(rd_bulk.front());
                 rd_bulk.pop_front();
@@ -2164,6 +2175,9 @@ void read_main() {
     rd_fetches.clear();
     for (auto& f : rd_bulk) f(nullptr);
     rd_bulk.clear();
+    for (auto& [pg, f] : rd_lanes) f(nullptr);
+    rd_lanes.clear();
+    rd_lane_order.clear();
     rd_questions.clear();
     rd_order.clear();
 }
@@ -2883,13 +2897,14 @@ bool parse_fetch(const std::string& track, const std::string& t0, const std::str
     return true;
 }
 
-bool lane_audio(int64_t t0, int64_t t1, int cols, int64_t from, std::vector<std::vector<LanePiece>> groups, LaneAudioDone done) {
+bool lane_audio(int64_t t0, int64_t t1, int cols, int64_t from, std::vector<std::vector<LanePiece>> groups, LaneAudioDone done, uint64_t page) {
     if (cols < 1 || t1 <= t0) return false;
     {
-        // (not bounded by READ_Q_MAX: one LANES question a page is queued at most - bearing_history's post_question)
+        // (one a page waits: a newer replaces it - its question was replaced; after the fetches and BRG_AUD_Q - C8)
         std::lock_guard<std::mutex> lk(rd_mu);
         if (!g_running.load()) return false;
-        rd_fetches.push_back([t0, t1, cols, from, groups = std::move(groups), done = std::move(done)](sqlite3* db) {
+        if (!rd_lanes.count(page)) rd_lane_order.push_back(page);
+        rd_lanes[page] = [t0, t1, cols, from, groups = std::move(groups), done = std::move(done)](sqlite3* db) {
             if (!db) return done(false, {});
             // (column i: [t0 + i w, t0 + (i + 1) w) s; a chunk's ms clipped to its piece, spread over the columns it meets)
             const double W = 1000.0 * static_cast<double>(t1 - t0) / cols, T0 = 1000.0 * static_cast<double>(t0);
@@ -2898,13 +2913,15 @@ bool lane_audio(int64_t t0, int64_t t1, int cols, int64_t from, std::vector<std:
             const bool ok = sqlite3_prepare_v2(db, "SELECT t, t_end FROM chunks WHERE track=? AND t>? AND t<? ORDER BY t", -1, &q, nullptr) == SQLITE_OK;
             for (const auto& g : groups) {
                 std::vector<double> cov(static_cast<size_t>(cols), 0.0);
+                std::vector<uint8_t> unr(static_cast<size_t>(cols), 0);   // (C9: a piece the store could not read: "--")
                 for (const auto& pc : g) {
                     if (!ok) break;
                     const int64_t a = pc[1] * 1000, b = pc[2] * 1000;
                     sqlite3_bind_int64(q, 1, pc[0]);
                     sqlite3_bind_int64(q, 2, a - FRAME_MS * CHUNK_PACKETS);
                     sqlite3_bind_int64(q, 3, b);
-                    while (sqlite3_step(q) == SQLITE_ROW) {
+                    int rc;
+                    while ((rc = sqlite3_step(q)) == SQLITE_ROW) {
                         const double x = static_cast<double>(std::max<int64_t>(sqlite3_column_int64(q, 0), a)), y = static_cast<double>(std::min<int64_t>(sqlite3_column_int64(q, 1), b));
                         if (!(y > x)) continue;
                         const int i0 = std::max(0, static_cast<int>(std::floor((x - T0) / W))), i1 = std::min(cols - 1, static_cast<int>(std::floor((y - T0) / W)));
@@ -2913,13 +2930,18 @@ bool lane_audio(int64_t t0, int64_t t1, int cols, int64_t from, std::vector<std:
                             if (ov > 0) cov[static_cast<size_t>(i)] += ov;
                         }
                     }
+                    if (rc != SQLITE_DONE) {
+                        const int i0 = std::max(0, static_cast<int>(std::floor((static_cast<double>(a) - T0) / W)));
+                        const int i1 = std::min(cols - 1, static_cast<int>(std::floor((static_cast<double>(b) - 1 - T0) / W)));
+                        for (int i = i0; i <= i1; i++) unr[static_cast<size_t>(i)] = 1;
+                    }
                     sqlite3_reset(q);
                 }
                 std::string h;
                 h.reserve(static_cast<size_t>(cols) * 2);
                 static const char* X = "0123456789abcdef";
                 for (int i = 0; i < cols; i++) {
-                    if (!ok || T0 + i * W < 1000.0 * static_cast<double>(from)) {
+                    if (!ok || unr[static_cast<size_t>(i)] || T0 + i * W < 1000.0 * static_cast<double>(from)) {
                         h += "--";
                         continue;
                     }
@@ -2931,7 +2953,7 @@ bool lane_audio(int64_t t0, int64_t t1, int cols, int64_t from, std::vector<std:
             }
             if (q) sqlite3_finalize(q);
             done(true, std::move(out));
-        });
+        };
     }
     rd_cv.notify_one();
     return true;
