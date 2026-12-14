@@ -395,8 +395,10 @@ and of the export (`track=L<vfo>`, that decimator's DoA rows): the decimator
 across its retunes. Binary answers carry vfo -1 / track 0; JSON ones `"vfo":-1,
 "h":"L<v>"` with the track of the second found. Plain `<vfo>` is unchanged.
 A lane's `BRG_HIST_Q` and `BRG_HIST_AT` are read newest first within a read
-limit: Q's trailer flag 16 = cut (rows from row 0, the newest, whole; older
-rows empty - draw them as unknown); AT carries `cut` and `ok`. A span whose
+limit: Q's trailer flag 16 = cut; after the trailer a lane's Q carries
+`uint32 0x31464C52` ("RLF1") + `float64 from` (epoch s, where reading stopped;
+t0 when not cut): rows newer than `from` whole, the row holding it partial,
+older rows empty - draw them as unknown. AT carries `cut` and `ok`. A span whose
 lanes are not known (an older store's rebuild could not read an archive
 there, retried later; or the rebuild has not reached it yet) is `--` in
 every lane of `BRG_HIST_LANES` (the `earlier` lane present, maybe without
@@ -405,7 +407,7 @@ also carries `ok` (false: the points' archive could not be read).
 
 | Command | Answer |
 |---|---|
-| `BRG_HIST_LANES:<req>:<t0>:<t1>:<cols 16-2000>` | `{"brg_hist_lanes":{req, t0, t1, cols, from, lanes:[{vfo, now, track?, mhz?, blocks:[{t0, t1, track, mhz[, k]}], act, aud?}], earlier?:{blocks, act, aud?}, blocks, cut, ok, ms}}`: per decimator (those existing now first) the blocks of time it fed one frequency (`t1` exclusive; neighbouring blocks narrower than a column merged: `track` 0, `mhz` null, `k` how many; at most 4000 over all lanes, the newest kept, `from` = where the answer is complete), `act` / `aud` = per column (oldest first, `[t0 + i*w, t0 + (i+1)*w)`) the share of its seconds heard / with stored audio, 2 hex digits (`ff` all), `--` = not known (before `from`, a part that could not be read, lanes not known - `ok` false; `aud` also `--` where `act` is, and where the audio store could not be read). Blocks of one lane never overlap (overlapping runs: one block with `track` 0, `mhz` null, `k`). `track` / `mhz` only while the decimator records now. `aud` absent while the audio store is not open; a newer LANES question of the page supersedes one still waiting for its audio columns (that one gets no answer). Over 400 days: `brg_hist_ids_err`. |
+| `BRG_HIST_LANES:<req>:<t0>:<t1>:<cols 16-2000>` | `{"brg_hist_lanes":{req, t0, t1, cols, from, lanes:[{vfo, now, track?, mhz?, blocks:[{t0, t1, track, mhz[, k]}], act, aud?}], earlier?:{blocks, act, aud?}, blocks, cut, ok, ms}}`: per decimator (those existing now first) the blocks of time it fed one frequency (`t1` exclusive; neighbouring blocks narrower than a column merged: `track` 0, `mhz` null, `k` how many; at most 4000 over all lanes, the newest kept, `from` = where the answer is complete), `act` / `aud` = per column (oldest first, `[t0 + i*w, t0 + (i+1)*w)`) the share of its seconds heard / with stored audio, 2 hex digits (`ff` all), `--` = not known (before `from`, a part that could not be read, lanes not known - `ok` false; `aud` also `--` where `act` is, and where the audio store could not be read). Blocks of one lane never overlap (where runs overlap by 10 s or more, only the overlap is a block with `track` 0, `mhz` null, `k` 2; a shorter overlap - a live retune - starts the newer block where the older ends). `track` / `mhz` only while the decimator records now. `aud` absent when there is no audio store; all `--` when the audio recording is on and its store could not be opened; a newer LANES question of the page supersedes one still waiting for its audio columns (that one gets no answer). Over 400 days: `brg_hist_ids_err`. |
 | `BRG_HIST_ATS:<req>:<subject>:<t0>:<t1>[:<frame>]` | `{"brg_hist_ats":{req, h, t0, t1, at:[...], n, cut, ok, ms}}`: at most 120 s (else `brg_hist_ids_err`); `at` = for every stored second with a lobe (VFO / T / L) or a point (I / X), oldest first, exactly what `BRG_HIST_AT` answers for that second with bearing -1, without `req`. |
 
 Every found moment answer (`BRG_HIST_AT` of a VFO / T / L / I / X, `BRG_HIST_ATS`)
