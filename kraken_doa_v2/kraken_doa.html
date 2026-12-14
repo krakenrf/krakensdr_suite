@@ -6423,6 +6423,9 @@ function lrModeOf(L) { return L && L.src && L.src.kind === 'hist' ? 'live' : 'fi
 // timeframe removes it); bhSelDrag: a selection being dragged {src: 'g' | 'tl', id, a, b, moved,
 // tap}; bhSelR: a right press waiting to see if it moves {src, id, x, y}; bhSelKey: Ctrl / Cmd held
 let bhSelLive = [], bhSelMode = false, bhSelDrag = null, bhSelR = null, bhSelKey = false;
+// the histogram's image during a pointer gesture (bhDrawHist, bhImgLater - L1 b): the last drawn, the timer, made when
+const BH_IMG_GAP = 300;
+let bhImgLast = null, bhImgT = null, bhImgAt = -1e9;
 // a file a Live replay closed {name, src, sel, at, bytes, rows, t0, t1} - File says so and opens it again (bhGoneRender);
 // forgotten when it is stale: the Live replay that closed it is closed, another file is opened in File, the
 // receiver's file or archived day is no longer on the receiver (bhGoneStale)
@@ -46023,16 +46026,18 @@ function bhDrawHist() {
     // the matrix: its rows were asked for the span then; placed by their own
     // times (made once per histogram, colour scale and width)
     const dpr = window.devicePixelRatio || 1, ik = bhUi.norm + ':' + Math.round(mw * dpr);
-    if (H.imgKey !== ik) {
-      const rmax = new Float32Array(H.rows).fill(255);
-      if (bhUi.norm === 'row')
-        for (let r = 0; r < H.rows; r++) { let mx = 1; for (let k = 0; k < H.cols; k++) mx = Math.max(mx, H.cells[r * H.cols + k]); rmax[r] = mx; }
-      H.img = bhImage(H.rows, H.cols, mw * dpr, (r, k) => Math.round(255 * H.cells[r * H.cols + k] / rmax[r]), r => H.mon[r] === 0);
-      H.imgKey = ik;
-    }
-    const off = H.img;
+    // (L1 b: during a pointer gesture a new answer's image is not made here - in the pointer's step or the answer's
+    // task - but by bhImgLater, at most every BH_IMG_GAP ms in a task of its own; meanwhile the last image of the same
+    // subject is drawn, placed by its own times. A subject's first image, every image outside a gesture and a file's: at once)
+    const L = bhImgLast;
+    const keep = !rp && H.imgKey !== ik && bhGesture() && L && L.vfo === H.vfo && L.fr === H.frame && L.ik === ik;
+    if (keep) bhImgLater();
+    else if (H.imgKey !== ik) bhImgMake(H, ik, mw * dpr);
+    const I = keep ? L : H;
+    const off = I.img;
+    if (!keep) bhImgLast = {img: H.img, ik, vfo: H.vfo, fr: H.frame, t0: H.t0, t1: H.t1};
     bhPeakImgW = off.width;
-    const ya = g.y0 + (t1 - H.t1) / span * mh, yb = g.y0 + (t1 - H.t0) / span * mh;
+    const ya = g.y0 + (t1 - I.t1) / span * mh, yb = g.y0 + (t1 - I.t0) / span * mh;
     c.save();
     c.beginPath(); c.rect(g.x0, g.y0, mw, mh); c.clip();
     c.imageSmoothingEnabled = false;
@@ -46044,7 +46049,7 @@ function bhDrawHist() {
     // (a cut answer: the part older than where the receiver stopped reading - not known: hatched, said; zooming in asks again)
     if (H.cutT !== null && H.cutT > H.t0) {
       const yc = g.y0 + (t1 - H.cutT) / span * mh;
-      c.fillStyle = bhLnHatch(c); c.fillRect(g.x0, yc, mw, yb - yc);
+      c.fillStyle = bhLnHatch(c); c.fillRect(g.x0, yc, mw, g.y0 + (t1 - H.t0) / span * mh - yc);
       c.strokeStyle = '#f4c170'; c.lineWidth = 1; c.setLineDash([4, 3]);
       c.beginPath(); c.moveTo(g.x0, Math.round(yc) + 0.5); c.lineTo(g.x0 + mw, Math.round(yc) + 0.5); c.stroke(); c.setLineDash([]);
     }
@@ -46529,25 +46534,62 @@ function bhDrawPeak(c, g, H, t1, span) {
     bhPeakPts.span = {k: mk, b, x};
   }
 }
-// rows x cols values 0..255 (val(r, k)) -> an image at most tw pixels wide: a
+// rows x cols values 0..255 (a cell scaled by its row's max) -> an image at most tw pixels wide: a
 // pixel takes the most of its bins, so a narrow lobe stays visible however
 // narrow the canvas (nearest-neighbour scaling dropped whole columns);
-// hide(r): that row transparent (not recorded)
-function bhImage(rows, cols, tw, val, hide) {
+// a row not recorded (mon 0) transparent
+// (L1 b: the cells read directly, no call per cell, and each pixel one 32-bit write of the colour scale - the same bytes
+// as BH_LUT's four; a value past 255 leaves the pixel clear, as the old four-byte copy of an empty subarray did; the
+// span's scale (a row's max 255) is the cell itself: 255 * c / 255 is c exactly. The same pixels as before, at a
+// fraction of the cost - the test compares them)
+// cells: rows x cols bytes; rmax: each row's max (255: the span's scale); mon: a row 0 = not recorded (left clear)
+function bhImage(rows, cols, tw, cells, rmax, mon) {
   const w = Math.max(1, Math.min(cols, Math.round(tw))), off = document.createElement('canvas');
   off.width = w; off.height = Math.max(1, rows);
-  const oc = off.getContext('2d'), im = oc.createImageData(w, off.height);
+  const oc = off.getContext('2d'), im = oc.createImageData(w, off.height), d32 = new Uint32Array(im.data.buffer);
+  const lut = new Uint32Array(BH_LUT.buffer, BH_LUT.byteOffset, 256), one = w === cols;
+  const ka = new Int32Array(w), kb = new Int32Array(w);
+  for (let j = 0; j < w; j++) { ka[j] = Math.floor(j * cols / w); kb[j] = Math.max(ka[j] + 1, Math.floor((j + 1) * cols / w)); }
   for (let r = 0; r < rows; r++) {
-    if (hide && hide(r)) continue;
+    if (mon && mon[r] === 0) continue;
+    const o = r * w, b = r * cols, m = rmax[r];
+    if (one && m === 255) { for (let j = 0; j < w; j++) d32[o + j] = lut[cells[b + j]]; continue; }
     for (let j = 0; j < w; j++) {
-      const ka = Math.floor(j * cols / w), kb = Math.max(ka + 1, Math.floor((j + 1) * cols / w));
       let q = 0;
-      for (let k = ka; k < kb; k++) q = Math.max(q, val(r, k));
-      im.data.set(BH_LUT.subarray(q * 4, q * 4 + 4), (r * w + j) * 4);
+      for (let k = ka[j]; k < kb[j]; k++) q = Math.max(q, m === 255 ? cells[b + k] : Math.round(255 * cells[b + k] / m));
+      if (q <= 255) d32[o + j] = lut[q];
     }
   }
   oc.putImageData(im, 0, 0);
   return off;
+}
+// The histogram's image (bhDrawHist): made at once, or - while a pointer gesture is on (a scrub, a drag of the graph,
+// the ruler or the overview, a pinch, a range being drawn, a press) - later, in a task of its own, at most every
+// BH_IMG_GAP ms; the gesture's end draws (its handlers' bhDrawSoon / bhQuery answer) and the image is made then.
+// bhImgLast (the globals block): the image drawn last {img, ik, vfo, fr, t0, t1} - drawn meanwhile at its own times
+function bhGesture() { return !!(bhGrab || bhPinch || bhScrub || bhPress || bhSelDrag || bhAct.drag); }
+function bhImgMake(H, ik, tw) {
+  const rmax = new Float32Array(H.rows).fill(255);
+  if (bhUi.norm === 'row')
+    for (let r = 0; r < H.rows; r++) { let mx = 1; for (let k = 0; k < H.cols; k++) mx = Math.max(mx, H.cells[r * H.cols + k]); rmax[r] = mx; }
+  H.img = bhImage(H.rows, H.cols, tw, H.cells, rmax, H.mon);
+  H.imgKey = ik;
+  bhImgAt = performance.now();
+  clearTimeout(bhImgT); bhImgT = null;
+}
+// (the gesture's end, after its handlers: an image waiting is made at once - in the next frame's draw)
+for (const t of ['pointerup', 'pointercancel', 'lostpointercapture'])
+  window.addEventListener(t, () => setTimeout(() => { if (bhImgT && !bhGesture()) bhDrawSoon(); }, 0), true);
+function bhImgLater() {
+  if (bhImgT) return;
+  bhImgT = setTimeout(() => {
+    bhImgT = null;
+    const H = bhHist;
+    if (!H || !bhReady || !bhShown()) return;
+    const g = bhGeom(), dpr = window.devicePixelRatio || 1, mw = g.x1 - g.x0, ik = bhUi.norm + ':' + Math.round(mw * dpr);
+    if (H.imgKey !== ik) bhImgMake(H, ik, mw * dpr);
+    bhDrawSoon();
+  }, Math.max(0, BH_IMG_GAP - (performance.now() - bhImgAt)));
 }
 // The lobe plot (TL_SPEC 1.3; the live pane's Live tab, where the live waterfall was): ONE lobe, polar, north up
 // (bearings from north) or the array's front up (relative). What it shows: the moment shown in the window - pointed at,

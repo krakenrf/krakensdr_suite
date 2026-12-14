@@ -5736,7 +5736,24 @@ no receiver audio and a range's heat map never plays; the replay's own audio pat
 the measured step: bearing-audio.md, "The window's clock as the driver".
 
 **Budgets** (TL_SPEC 6; measured on the dev machine, headless Chromium, the strict fake receiver): see the test
-history, "The window as a timeline".
+history, "The window as a timeline". What the 5 ms covers: ONE pointer step - the pointer event's handler (capture
+to bubble) plus every graph draw (`bhDrawHist`, `bhOvDraw`, `bhDrawWf`) and every histogram image made
+(`bhImage`) from that step until the next one - whatever task it runs in: a frame's draw, an answer arriving in
+between (`bhOnBinary`, `bhOnAt`, `bhIdOnIds`, ...), a timer. Not in it: the browser's own layout / paint / compositing
+after the step, and the answers' parsing outside the draws (`bhOnBinary`'s copy of the rows, the peak line's
+argmax). *The last round (L1 b):* a histogram answer during a gesture made its image in the answer's task - 8-9 ms
+at 1600 x 1000, 20-22 ms at 2560 x 1440 pixel ratio 2, maximised (the step with it 18-49 ms). Now (a) `bhImage`
+reads the cells directly and writes each pixel as one 32-bit word (the same pixels - compared on random rows -,
+1.5-2 ms at 2560 x 1440 x 2, under 1 ms at 1600 x 1000); (b) while a pointer gesture is on (`bhGesture`: a scrub,
+a drag of the graph, the ruler or the overview, a pinch, a range being drawn, a press) a new answer's image is not
+made in the answer's or a pointer event's task: `bhDrawHist` draws the last image of the same subject, frame and
+width (`bhImgLast`) at its own times and `bhImgLater` makes the new one in a timer task, at most every
+`BH_IMG_GAP` (300 ms); another subject's first image and every image outside a gesture are made at once, and the
+gesture's end (pointerup / cancel / lost capture) draws the waiting one in the next frame. Measured with the
+reviewer's load (`rb_budget.py`: 6 lanes, 12 sub-lanes, a pick, two ranges, playing): the steps with an answer in
+them, image builds counted, median / p95 / max - 2560 x 1440 x 2 drag 2.4 / 4.9 / 4.9 ms, scrub 1.7 / 3.8 / 3.8;
+1600 x 1000 x 1 drag 3.4 / 4.2 / 4.2, scrub 1.7 / 3.1 / 3.1 (before: 44.5 / 48.9 / 48.9 and 19.6 / 21.3 / 21.3 for the
+drag); the images 3.2-3.6 a second during a drag (as the questions: one every 300 ms).
 
 #### Lanes (round 2, L2-L4)
 
